@@ -295,3 +295,5 @@ The [unchanged-fixture native retry](surviving-publisher-20261117.md#unchanged-f
 [First-touch attribution in football commentary](football-first-touch-20261117.md) extends SF-06 with a paired regression and a real DeepSeek post observed in a private local peer room. Full editorial qualification remains open.
 
 [Video availability and measured Play](video-playback-readiness-20261117.md) records the distinction between a holder advertisement, a complete local copy, and a viewer actually presenting moving frames after choosing Play. SF-01, SF-02 and physical-device acceptance remain open.
+
+The [three-window real-football Editor check](decisive-football-editor-20261117.md) records a missed goal classification, replay and commercial controls, and the decision to hold the experimental runtime.
