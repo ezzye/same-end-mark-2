@@ -63,21 +63,24 @@ try {
     const {createScreenReadingEngine} = await import(url(runtime.engine));
     window.reader = await createScreenReadingEngine({ worker:url(runtime.worker), core:url(runtime.core), lang:url(runtime.lang) });
   }, OCR_RUNTIME);
+  let previous;
   for (const sample of samples) {
     assert(!owner.resources.stop, 'Browser resource guard stopped the trial.');
     frame = execFileSync('ffmpeg', ['-nostdin','-v','error','-protocol_whitelist','file,pipe','-ss',String(sample.seconds),
       '-i',sample.file,'-frames:v','1','-f','image2pipe','-vcodec','png','pipe:1'], {maxBuffer:24*1024*1024,timeout:20000});
     assert(frame.length, 'No video frame at this offset.');
-    const {score,ms} = await page.evaluate(async () => {
+    const continuous=previous?.file===sample.file && sample.seconds>previous.seconds && sample.seconds-previous.seconds<=25;
+    previous=sample;
+    const {score,ms} = await page.evaluate(async continuous => {
       const bitmap = await createImageBitmap(await (await fetch('/frame.png',{cache:'no-store'})).blob());
       const start = performance.now();
       let crops;
-      try {crops = await window.api.cropScreenReadingFrame(bitmap);} finally {bitmap.close();}
+      try {crops = await window.api.cropScreenReadingFrame(bitmap,continuous?window.priorRegion:undefined);} finally {bitmap.close();}
       if (!crops) throw Error('Frame could not be sampled');
-      const top = await window.reader.recognise(crops.top), bottom = await window.reader.recognise(crops.bottom);
-      const decision = window.api.decideScreenReading(top.text,bottom.text);
+      const decision = await window.api.readScreenReadingFrame(crops,window.reader);
+      window.priorRegion=decision.hint;
       return {score:decision.reading?.score ?? null, ms:Math.round(performance.now()-start)};
-    });
+    },continuous);
     const e = sample.expected;
     let outcome = 'unlabelled';
     if (Object.hasOwn(sample,'expected')) {

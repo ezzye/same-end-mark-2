@@ -1,5 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {readFile} from 'node:fs/promises';import {build} from 'esbuild';
-const b=await build({entryPoints:['src/screen-reading.ts'],bundle:true,format:'esm',platform:'node',write:false});const {parseScreenReading,screenReadingText,screenReadingPost,currentScreenGraphic,appendScreenReadingDraft,createScreenReading,screenReadingScale,screenContextForEditor}=await import('data:text/javascript;base64,'+Buffer.from(b.outputFiles[0].contents).toString('base64'));
+const b=await build({entryPoints:['src/screen-reading.ts'],bundle:true,format:'esm',platform:'node',write:false});const {parseScreenReading,screenReadingText,screenReadingPost,currentScreenGraphic,appendScreenReadingDraft,createScreenReading,screenReadingScale,screenContextForEditor,readScreenReadingFrame}=await import('data:text/javascript;base64,'+Buffer.from(b.outputFiles[0].contents).toString('base64'));
 const tick=async()=>{for(let i=0;i<20;i++)await Promise.resolve()};
 
 test('a scoreboard and a clock are read narrowly; other text is not a reading',()=>{
@@ -179,4 +179,36 @@ test('the host can add a fresh round to a draft without sending it or overwritin
  assert.equal(appendScreenReadingDraft('Good footwork.',round,15),undefined);
  assert.equal(currentScreenGraphic(s,21001),undefined);
  assert.equal(currentScreenGraphic({...s,enabled:false},2000),undefined);
+});
+
+test('a score-only secondary band can corroborate or contradict a qualified primary scoreboard',async()=>{
+ const {decideScreenReading}=await import('data:text/javascript;base64,'+Buffer.from(b.outputFiles[0].contents).toString('base64'));
+ const primary='LIVE HAL 1-0 MAR 34:12';
+ const reading={score:{home:'HAL',homeGoals:1,away:'MAR',awayGoals:0},clock:'34:12'};
+ assert.deepEqual(decideScreenReading(primary,'HAL 1-0 MAR').reading,reading);
+ assert.deepEqual(decideScreenReading(primary,'HAL 2-0 MAR'),{});
+ assert.deepEqual(decideScreenReading(primary,'MATCH STATS\nHAL 1-0 MAR'),{});
+ assert.deepEqual(decideScreenReading(primary,'ACTION REPLAY'),{});
+ assert.deepEqual(decideScreenReading(primary,'34:13'),{});
+ assert.deepEqual(decideScreenReading('','HAL 1-0 MAR'),{});
+});
+
+
+test('score confirmation stays with the sampled capture and edge', async()=>{
+ const line={text:'HAL 4-2 MAR 12:34'}, empty={text:''};
+ let source={},edge='top',timer,replace=false;
+ const controller=createScreenReading({
+  changed(){}, captureIdentity:()=>source, setTimer:run=>(timer=run,1),clearTimer(){},
+  grab:async()=>edge==='top'?{top:line,bottom:empty}:{top:empty,bottom:line},
+  load:async()=>({loadMs:0,close:async()=>{},recognise:async crop=>{
+   if(replace && crop===line)source={};
+   return {text:crop.text,confidence:95};
+  }}),
+ });
+ controller.enable(true);await tick();
+ source={};timer();await tick();assert.equal(controller.state().reading,undefined);
+ edge='bottom';timer();await tick();assert.equal(controller.state().reading,undefined);
+ timer();await tick();assert.equal(controller.state().reading.score.awayGoals,2);
+ replace=true;timer();await tick();assert.equal(controller.state().history.length,0);
+ controller.enable(false);
 });
