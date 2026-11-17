@@ -436,3 +436,20 @@ test('gist fallback cannot recover a recognised ad from a mixed source window',a
 test('the host rejects ad copy returned by an older gateway',async()=>{
  const d=await desk(body=>result(body,{text:'Free delivery, terms and conditions apply.'}));try{await d.say(['United take a free kick near the box.',1000,3000]);await d.until(()=>d.bodies.length===1);await new Promise(r=>setTimeout(r,60));assert.equal(d.f.host.list().length,0)}finally{d.close()}
 });
+
+test('sponsor break quotes are not sent or signed and later sport is retained',async()=>{
+ const d=await desk(body=>result(body,{kind:'quote',headline:'A free kick'}));try{
+  await d.say(['We are taking an advertising break, this programme is brought to you by Meadow Foods.',1000,4000],['United take a free kick near the box.',5000,8000]);
+  await d.until(()=>d.f.host.list().length===1);assert(d.bodies[0].transcripts.every(t=>!t.text.includes('Meadow Foods')));assert.equal(d.f.host.list()[0].kind,'quote');assert.equal(d.f.host.list()[0].text,'United take a free kick near the box.');
+ }finally{d.close()}
+});
+test('editor advertising recognition distinguishes broadcast promotions from team names',async()=>{
+ const {isEditorAdvertising}=await import('../ad-cues.mjs');
+ for(const text of ['This programme is brought to you by Meadow Foods.','We are taking an advertising break.','We are taking an advertising break, this programme is brought to you by Meadow Foods.'])assert.equal(isEditorAdvertising(text),true,text);
+ for(const text of ['United take a free kick near the box.','The sponsor United Airlines is shown beside the team name.','The team sponsor is United Foods.'])assert.equal(isEditorAdvertising(text),false,text);
+});
+test('rejected ad output does not discard another fresh sports excerpt',async()=>{
+ const d=await desk((body,n)=>{if(n!==1)return result(body);const t=body.transcripts[body.freshRefs[0]-1];return {kind:'update',headline:'Programme',significance:1,text:'This programme is brought to you by Meadow Foods.',model:'deepseek-flash',evidence:[{id:t.id,revision:t.revision,quote:t.text}]}});try{
+  await d.say(['The referee signals a throw.',1000,3000],['United take a free kick near the box.',4000,7000]);await d.until(()=>d.f.host.list().length===1);assert(d.bodies.length>=2);assert.equal(d.f.host.list()[0].text,'United take a free kick near the box.');assert(d.f.host.list().every(p=>!p.text.includes('Meadow Foods')));
+ }finally{d.close()}
+});

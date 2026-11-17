@@ -100,7 +100,13 @@ export function createCommentaryController(){
    if(c.editor){
     const desk=c.editor,r=validateEditorResult(data.result,snapshot) as EditorResult;
     const post:EditorPost={kind:r.kind,headline:r.headline,significance:r.significance,text:r.text,evidence:r.evidence,model:r.model};
-    if(post.text&&(isEditorAdvertising(post.text)||isEditorAdvertising(post.headline)||post.evidence.some(e=>isEditorAdvertising(snapshot.find(t=>t.id===e.id&&t.revision===e.revision)?.text)))){for(const t of snapshot)if(freshIds.has(t.id)&&queued.get(t.id)===t)removeQueued(t.id);retryJob=undefined;status(c,'Waiting');return}
+    if(post.text&&(isEditorAdvertising(post.text)||isEditorAdvertising(post.headline)||post.evidence.some(e=>isEditorAdvertising(snapshot.find(t=>t.id===e.id&&t.revision===e.revision)?.text)))){
+     // Retire only the fresh excerpts implicated by this response; other new sport
+     // can be processed on the next pass. Ensure progress if it cited no fresh item.
+     const affected=snapshot.filter(t=>freshIds.has(t.id)&&queued.get(t.id)===t&&post.evidence.some(e=>e.id===t.id&&e.revision===t.revision));
+     if(!affected.length){const first=snapshot.find(t=>freshIds.has(t.id)&&queued.get(t.id)===t);if(first)affected.push(first)}
+     for(const t of affected)removeQueued(t.id);retryJob=undefined;status(c,'Waiting');return
+    }
     // The room is asked a question at most every other post; a second one in a row is dropped, not sent back.
     const latest=desk.story().at(-1);if(latest?.text.trim().endsWith('?')&&post.kind!=='quote'&&post.kind!=='explainer')post.text=dropClosingQuestion(post.text);
     // A developing post is compared with the others, not with the post it replaces.
