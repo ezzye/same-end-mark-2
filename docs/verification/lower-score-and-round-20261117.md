@@ -14,3 +14,11 @@
 The first two corpus attempts stalled loading the test module. The first needed an external close of its owned browser and failed its cleanup audit, with zero remaining observed owned processes. The second reached its deadline and cleaned up. Fixing the test response body type allowed the 11-case run, followed by the expanded 14-case run. The first full-suite attempt found that the updated control label had lost its explicit link to Editor posts. That disclosure was restored on both host controls.
 
 The first native attempt stopped when its resource sampler returned an incomplete process observation. A second native capture of a flat, generated background with the label in CSS produced no confirmed round before the deadline, despite a live capture. The third used the full, generated lower graphic and passed. Real broadcasters’ graphics, very small type, persistent lookalike tickers and replays remain qualification work. This check did not exercise a provider, a real match, hearing from the device speaker or the 90-minute renewal.
+
+## Production readback
+
+[PR 347](https://github.com/ezzye/same-end-mark-2/pull/347) merged as `fd3a0c19419388b853665a0952c45f5406da701e`. The Pages commit was `89e11c4554ff2a0034e7845097f14d8ecbc47675`. At 01:50 UTC the public checker verified all 38 manifest assets, the previously cached app fingerprint, and both control endpoints. The homepage served `app-944c442d48cd1ad6.js`. The release changed the frontend only.
+
+On the public site, two browser pages loaded the verified app bytes. The Mac shared only the generated tab, identified by a unique capture handle. The lower round appeared after two readings. The host appended it to an existing draft and the second page received “I saw the footwork. The shared picture showed Round 4.” after Post. Replacing the graphic with an upper ticker cleared the preview. Both pages left and owned-browser cleanup passed.
+
+The physical Pixel was visible to the Mac over USB with a cellular route, then required its owner to unlock it. This cannot establish receipt or playback on the physical phone for this release.
