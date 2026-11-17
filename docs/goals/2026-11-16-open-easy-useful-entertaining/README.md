@@ -60,3 +60,5 @@ The [second-sharer approval trial](../../verification/second-sharer-approval-202
 [When an additional sharer leaves](../../verification/retained-source-words-20261117.md) records whether a viewer can keep reading and play a saved clip from a phone-width feed while a chat draft is open. It also records a comparison of genuine “Clay” and “Play” in the local recognizer.
 
 [A returning holder serves a saved clip](../../verification/returned-holder-catalogue-20261117.md) records whether a newcomer could play the saved video and which words reached the room with it.
+
+[When only the smaller video remains](../../verification/returned-small-holder-20261117.md) follows a newcomer who joins while the last saved copy is offline and a viewer who returns with only the lower-bandwidth movie.
