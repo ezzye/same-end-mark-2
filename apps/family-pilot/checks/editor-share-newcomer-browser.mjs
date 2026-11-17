@@ -82,6 +82,7 @@ try{
  const lateContext=await fox.newContext(),late=await lateContext.newPage();await late.goto(missing.href);await ready(late);await hasPost(late,first);await hasPost(late,second);
  assert.equal(await late.locator('#room-timeline li[data-shared-post]').count(),0);
  await late.waitForFunction(()=>!document.querySelector('#shared-post-fallback').hidden,null,{timeout:40000});log.fallback=await late.locator('#shared-post-fallback').textContent();
+ assert.equal(log.fallback,'This post isn’t shown in the room right now. You can browse the rest of the room.');
  assert.equal(await late.locator('#chat-send').isDisabled(),false);log.checks.missingPostLeavesRoomUsable=true;
  log.passed=true;
 }catch(error){log.error=String(error?.message??error).slice(0,600);try{log.hostCards=await globalThis.hostPage?.evaluate(()=>[...document.querySelectorAll('#room-timeline li')].map(e=>e.dataset.entryType+': '+e.textContent.slice(0,140)))}catch{}}
