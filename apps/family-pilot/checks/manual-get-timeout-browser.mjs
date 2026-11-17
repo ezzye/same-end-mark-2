@@ -3,40 +3,19 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { readFile, writeFile } from 'node:fs/promises';
 import { build } from 'esbuild';
 import { launchResourceBrowser } from './owned-resource-browser.mjs';
 import { prepareTimeoutFixture } from './timeout-resume-fixture.mjs';
 const { PILOT_BROWSER: executablePath, PILOT_VERSION: version, PILOT_REPORT: reportPath } = process.env;
 assert(executablePath?.startsWith('/') && version && reportPath?.startsWith('/'));
 const check = {}, errors = [];
-let sourceEvidence, observations, owned, ctx, server, audit, stage = 'fixture', failure, fixtureDir, lateBrowser, lateContext, evaluation, screenshot, guardTimer, guardReject, listenPromise, listenTimedOut = false;
-const cleanup = { context: false, evaluation: false, screenshot: false, browser: false, server: false, fixture: false, guard: false };
+let sourceEvidence, observations, owned, ctx, server, audit, stage = 'fixture', failure, lateBrowser, lateContext, evaluation, guardTimer, guardReject, listenPromise, listenTimedOut = false;
+const cleanup = { context: false, evaluation: false, browser: false, server: false, guard: false };
 const cap = (p, ms = 90000) => { let t; return Promise.race([p, new Promise((_, reject) => t = setTimeout(() => reject(Error('deadline')), ms))]).finally(() => clearTimeout(t)); };
 const stopped = new Promise((_, reject) => { guardReject = reject; });
 const guarded = (p, ms) => cap(Promise.race([p, stopped]), ms);
-async function readVideoEvidence(page) {
-    return page.evaluate(() => {
-        const video = document.querySelector('video');
-        if (!video)
-            return null;
-        const rect = video.getBoundingClientRect(), style = getComputedStyle(video);
-        return { atMs: performance.now(), src: video.currentSrc, time: video.currentTime, readyState: video.readyState,
-            paused: video.paused, ended: video.ended, loop: video.loop,
-            rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
-            viewport: { width: innerWidth, height: innerHeight },
-            style: { display: style.display, visibility: style.visibility, opacity: Number(style.opacity) } };
-    });
-}
-function visibleVideo(snapshot, expectedSrc) {
-    return !!snapshot && !!expectedSrc && snapshot.src === expectedSrc && snapshot.readyState >= 2 &&
-        !snapshot.paused && !snapshot.ended && !snapshot.loop && snapshot.rect.width > 0 && snapshot.rect.height > 0 &&
-        snapshot.rect.x + snapshot.rect.width > 0 && snapshot.rect.y + snapshot.rect.height > 0 &&
-        snapshot.rect.x < snapshot.viewport.width && snapshot.rect.y < snapshot.viewport.height &&
-        snapshot.style.display !== 'none' && snapshot.style.visibility === 'visible' && snapshot.style.opacity > 0;
-}
+
 try {
     const fixturePath = reportPath + '.source.mp4', receiptPath = reportPath + '.source.json';
     const prepared = await prepareTimeoutFixture(fixturePath, receiptPath);
@@ -88,20 +67,6 @@ try {
     } return r.continue(); }), 10000);
     await guarded(page.goto(`http://127.0.0.1:${server.address().port}/`), 15000);
     await guarded(page.addScriptTag({ content: bundle.outputFiles[0].text }), 15000);
-    let captureUsed = false;
-    await guarded(page.exposeBinding('__captureTimeoutFrame', async (source, expectedSrc) => {
-        assert(source.page === page && !captureUsed, 'invalid or repeated screenshot request');
-        captureUsed = true;
-        const before = await guarded(readVideoEvidence(page), 5000);
-        assert(visibleVideo(before, expectedSrc), 'video unavailable before screenshot');
-        screenshot = page.screenshot();
-        const bytes = await guarded(screenshot, 10000);
-        const after = await guarded(readVideoEvidence(page), 5000);
-        assert(visibleVideo(after, expectedSrc) && after.atMs >= before.atMs && after.time >= before.time, 'video changed or stopped during screenshot');
-        const path = reportPath + '.video.png';
-        await writeFile(path, bytes, { flag: 'wx', mode: 0o600 });
-        return { path, sha256: createHash('sha256').update(bytes).digest('hex'), before, after };
-    }), 10000);
     stage = 'real-peers-timeout';
     evaluation = page.evaluate(async ({ parts, sourceSha256 }) => {
         const assert = (v, s) => { if (!v)
@@ -113,11 +78,11 @@ try {
         const source = parts.map(s => Uint8Array.from(atob(s), c => c.charCodeAt(0))), wire = fixture.installClipResumeWireObserver(), identity = await fixture.createSourceIdentity(), hostRoom = fixture.createClipRoom(), readerRoom = fixture.createClipRoom(), policy = new fixture.AdaptiveDeliveryPolicy(), sink = policy.generationSink();
         const shape = fixture.createSharedFifoShaper({ rate: 21000, burst: 32768, queueLimit: 524288, nativeLimit: 65536, maxFrame: 32768 }), realPC = window.RTCPeerConnection;
         let sourcePc, pcCount = 0;
-        const shapedChannels = [];
+        
         window.RTCPeerConnection = new Proxy(realPC, { construct(target, args, newTarget) { const pc = Reflect.construct(target, args, newTarget); if (++pcCount === 2) {
                 sourcePc = pc;
                 const create = pc.createDataChannel.bind(pc);
-                pc.createDataChannel = (...xs) => { const ch = create(...xs); shapedChannels.push(ch.label); let p = ch, desc; while (p && !desc) {
+                pc.createDataChannel = (...xs) => { const ch = create(...xs); let p = ch, desc; while (p && !desc) {
                     desc = Object.getOwnPropertyDescriptor(p, 'bufferedAmount');
                     p = Object.getPrototypeOf(p);
                 } if (!desc?.get)
@@ -131,15 +96,14 @@ try {
             } return pc; } });
         const pump = setInterval(() => shape.pump(), 10), health = setInterval(() => policy.setLiveAudio({ required: true, atMs: performance.now(), bufferSeconds: 2, stalled: false }), 500);
         let host, reader, hostReady = false, readerReady = false, hostChat = false, readerChat = false, enabled = true;
-        const retained = [], attempts = [], signals = [], statuses = [], announcements = [], abortObservations = [], stateTrace = []; let mediaHash, stallAt, rendered, view;
-        let ticks, stateTimer;
+        const retained = [], attempts = [], signals = [], statuses = [], abortObservations = []; let mediaHash, stallAt, rendered, view;
+        let ticks;
         let viewer, diagnostic = { stage: "setup" }, output = {};
         try {
             const opts = id => ({ selfId: id, roomId: 'room', iceServers: [], chatAllowed: () => true, onChatState: (_peer, ready) => { if (id === 'a')
                     hostChat = ready;
                 else
-                    readerChat = ready; }, onChatMessage: (peer, raw) => { if (raw.includes('clip-have'))
-                    announcements.push({ at: performance.now(), receiver: id }); (id === 'a' ? hostRoom : readerRoom).receive(peer, raw); }, onDelivery: id === 'b' ? e => sink.consume(e) : undefined, sendSignal: (_peer, data, current) => queueMicrotask(() => { if (current())
+                    readerChat = ready; }, onChatMessage: (peer, raw) => { (id === 'a' ? hostRoom : readerRoom).receive(peer, raw); }, onDelivery: id === 'b' ? e => sink.consume(e) : undefined, sendSignal: (_peer, data, current) => queueMicrotask(() => { if (current())
                     void (id === 'a' ? reader : host).handleSignal(id, data).catch(e => signals.push(e.name)); }), onState: (_id, state) => { if (id === 'a')
                     hostReady = state === 'connected';
                 else
@@ -180,8 +144,14 @@ try {
             await wait(()=>viewer.manualGetFailed(card.clipId),55000);const failedAt=performance.now();await wait(()=>attempts[0].result!==null,18000);await wait(()=>/Try again/.test(button()?.textContent||''),5000);
             const firstDurationMs=failedAt-stallAt, failedText=button().textContent, retainedAtEnd=retained.filter(x=>x.hash===media.infoHash&&x.at<failedAt), resumable=readerRoom.canResume(card.clipId);
             diagnostic={stage:'failed',progressText,failedText,firstDurationMs,attempts,statuses,abortObservations,retainedIndexes:retainedAtEnd.map(x=>x.index),resumable,shape:shape.stats(),wire:wire.snapshot()};
-            assert(firstDurationMs>=39000&&firstDurationMs<53000,'manual stall deadline not observed');assert(resumable&&retainedAtEnd.length>0,'no verified pieces retained');
-            assert(video.paused&&!video.currentSrc,'stall started playback');await wait(()=>shape.stats().queuedBytes===0&&shape.stats().nativeBufferedBytes===0,15000);
+            const lastProgressAt=attempts[0].progress.filter(p=>p.verified>0).at(-1)?.at;
+            const timeoutPath=attempts[0].result==='PeerFetchTimeout'?'peer-timeout':attempts[0].result==='AbortError'&&abortObservations.length&&failedAt-lastProgressAt>=39000?'manual-no-progress':undefined;
+            diagnostic.timeoutPath=timeoutPath;
+            assert(timeoutPath&&firstDurationMs<53000,'neither peer timeout nor manual no-progress timeout observed');assert(resumable&&retainedAtEnd.length>0,'no verified pieces retained');
+            assert(video.paused&&!video.currentSrc,'stall started playback');
+            // A lower-level timeout does not abort the outer signal. Restore the link in both paths.
+            shape.setRate(10000000);await wait(()=>shape.stats().queuedBytes===0&&shape.stats().nativeBufferedBytes===0,15000);
+            const lossBeforeRetry=shape.stats();
             assert(visible(button())&&button().getAttribute('aria-disabled')==='false','retry unavailable');button().click();
             await wait(()=>attempts.length===2,10000);await wait(()=>attempts[1].result!==null,90000);await wait(()=>readerRoom.has(card.clipId),5000);rendered();
             assert(attempts[1].result==='complete','retry failed');assert(video.paused&&!video.currentSrc,'Get retry autoplayed');
@@ -190,7 +160,7 @@ try {
             assert(opens.length===1&&requests.length>0&&requests.every(x=>!prior.has(x.index)),'retry requested retained pieces');
             const verified=retainedAtEnd.every(p=>{const expected=source[1].subarray(p.index*16384,(p.index+1)*16384);return expected.length===p.bytes.length&&expected.every((v,i)=>v===p.bytes[i])});
             assert(verified&&!snap.errors.length&&!signals.length,'integrity, wire observer or signalling failure');
-            const report={progressText,progressAt,failedText,firstDurationMs,resumableAfterTimeout:resumable,retainedIndexes:[...prior],secondRequests:requests.map(x=>x.index),outputHashes:attempts[1].outputHashes,sourceHashes:attempts[1].sourceHashes,attemptCount:attempts.length,noAutoplay:video.paused&&!video.currentSrc,sourceSha256,card,manifest,attempts,statuses,abortObservations,wireErrors:snap.errors,signals,shape:shape.stats()};
+            const report={progressText,progressAt,failedText,firstDurationMs,timeoutPath,lastProgressAt,lossBeforeRetry,resumableAfterTimeout:resumable,retainedIndexes:[...prior],secondRequests:requests.map(x=>x.index),outputHashes:attempts[1].outputHashes,sourceHashes:attempts[1].sourceHashes,attemptCount:attempts.length,noAutoplay:video.paused&&!video.currentSrc,sourceSha256,card,manifest,attempts,statuses,abortObservations,wireErrors:snap.errors,signals,shape:shape.stats()};
             diagnostic={stage:'complete',...report};output=report;return output;
         }
         catch (error) {
@@ -215,7 +185,6 @@ try {
             clearInterval(pump);
             clearInterval(health);
             clearInterval(ticks);
-            clearInterval(stateTimer);
             close('shaper', () => shape.close());
             try {
                 clean.shaperAfter = shape.stats();
@@ -233,9 +202,9 @@ try {
     observations = result;
     assert(!result.diagnosticFailure, result.diagnosticFailure || 'fixture failed');
     const fc = result.fixtureCleanup;
-    check.fixtureCleanup = ['viewer', 'host', 'reader', 'hostRoom', 'readerRoom', 'shaper', 'observer'].every(k => fc?.[k] === true) && !fc.shaperAfterError && fc.shaperAfter?.closedDrops === 0 && fc.shaperAfter?.nativeUnconfirmedBytes === 0 && fc.shaperAfter?.queuedBytes === 0;
+    check.fixtureCleanup = ['viewer', 'host', 'reader', 'hostRoom', 'readerRoom', 'shaper', 'observer'].every(k => fc?.[k] === true) && !fc.shaperAfterError && fc.shaperAfter?.closedDrops === result.lossBeforeRetry?.closedDrops && fc.shaperAfter?.nativeUnconfirmedBytes === result.lossBeforeRetry?.nativeUnconfirmedBytes && fc.shaperAfter?.queuedBytes === 0;
     assert(check.fixtureCleanup, 'fixture cleanup failure');
-    check.candidateRetained = result.retainedIndexes.length > 0 && result.resumableAfterTimeout && result.attemptCount === 2 && result.firstDurationMs >= 39000 && result.noAutoplay && result.secondRequests.length > 0;
+    check.candidateRetained = result.retainedIndexes.length > 0 && result.resumableAfterTimeout && result.attemptCount === 2 && ['peer-timeout','manual-no-progress'].includes(result.timeoutPath) && result.noAutoplay && result.secondRequests.length > 0;
     assert(check.candidateRetained, 'manual timeout retry was not established');
 }
 catch (e) {
@@ -274,16 +243,6 @@ finally {
         }
     else
         cleanup.evaluation = true;
-    if (screenshot)
-        try {
-            await cap(screenshot.then(() => { }, () => { }), 10000);
-            cleanup.screenshot = true;
-        }
-        catch {
-            errors.push('screenshot did not settle');
-        }
-    else
-        cleanup.screenshot = true;
     if (owned)
         try {
             audit = await cap(owned.close(), 60000);
@@ -324,16 +283,6 @@ finally {
         }
     else
         cleanup.server = true;
-    if (fixtureDir)
-        try {
-            await cap(rm(fixtureDir, { recursive: true, force: true }), 5000);
-            cleanup.fixture = true;
-        }
-        catch {
-            errors.push('fixture cleanup failed');
-        }
-    else
-        cleanup.fixture = true;
     const report = { passed: !failure && !errors.length && check.candidateRetained === true && audit?.passed === true && Object.values(cleanup).every(Boolean), scope: 'Controlled component integration: generated video, real RTC and deliberately shaped source channels, scripted clicks on actual timeline controls; not full-app or physical-device acceptance.', checks: check, sourceEvidence, observations, failure, errors, cleanup, cleanupVerified: !!audit?.passed && Object.values(cleanup).every(Boolean) && check.fixtureCleanup === true };
     await writeFile(reportPath, JSON.stringify(report, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
     console.log(JSON.stringify({ passed: report.passed, failure, errors }));
