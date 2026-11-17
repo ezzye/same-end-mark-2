@@ -90,7 +90,7 @@ const bundle=()=>build({stdin:{contents:fixtureSource,resolveDir:process.cwd(),s
 async function main(){
  const declaredScope=process.env.PILOT_COMPOSER_SCOPE??'all';
  assert(['all','components','peers'].includes(declaredScope),'PILOT_COMPOSER_SCOPE must be all, components or peers');
- const expectedCases=declaredScope==='components'?8:declaredScope==='peers'?2:10;
+ const expectedCases=declaredScope==='components'?9:declaredScope==='peers'?2:11;
  const executablePath=process.env.PILOT_BROWSER,version=process.env.PILOT_VERSION,reportPath=process.env.PILOT_REPORT;
  assert(executablePath?.startsWith('/')&&/^\d+\.\d+\.\d+\.\d+$/.test(version||'')&&reportPath?.startsWith('/'),'absolute browser/report and exact version required');
  try{await access(reportPath);throw Error('PILOT_REPORT must be fresh')}catch(e){if(e.code!=='ENOENT')throw e}
