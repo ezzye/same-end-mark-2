@@ -330,7 +330,11 @@ export function createClipContextMoments(deps:Dependencies) {
   function offerEvent(value:TranscriptEvent,current:()=>boolean){
     const r=run;if(!value||!Array.isArray(value.evidence)||!value.evidence.length||value.evidence.length>12||!Number.isSafeInteger(value.startMs)||!Number.isSafeInteger(value.endMs)||!Number.isSafeInteger(value.uncertaintyMs)||value.uncertaintyMs<0||value.uncertaintyMs>10000||!retainsEvent(value.recordingId,value.startMs-value.uncertaintyMs,value.endMs+value.uncertaintyMs)||!r||!valid(r)||r.suspended||!r.clock||r.fallback||r.transitioning||r.recordingRetired||r.recording?.recordingId!==value.recordingId||r.pendingEvent||adBreak())return false;
     try{if(!current())return false}catch{return false}
-    const key=value.evidence.map(e=>e.transcriptSignature).join(':');if(r.ids.has(key)||alreadyShared(r,eventCue(value))||r.queue.some(j=>j.event&&overlap(jobCue(j)!,eventCue(value))))return false;
+    const key=value.evidence.map(e=>e.transcriptSignature).join(':');const interval=eventCue(value);
+    // A local hint already waiting for this moment owns its selection. Replacing
+    // it with an Editor event could lose the hint if that event is later revised,
+    // withdrawn or loses evidence while its post-roll is still being gathered.
+    if(r.ids.has(key)||alreadyShared(r,interval)||r.cues.some(c=>overlap(c.entry,interval))||r.queue.some(j=>j.cue&&overlap(j.cue.entry,interval)||j.event&&overlap(jobCue(j)!,interval)))return false;
     const result=planContextWindow(r.ring,{startMs:value.transcriptStartMs,endMs:value.transcriptEndMs},r.clock,false);
     if(result.state==='unavailable'){say('The audio suggestion is no longer available in the retained recording.');return false}
     makeRoomForEvent(r,eventCue(value));
