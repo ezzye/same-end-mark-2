@@ -19,3 +19,11 @@ The critic independently read the receipts and matched current source and bundle
 The owner has now supplied local Spain–England recordings for future content qualification. Their notes and actual file metadata were checked; full recordings are H.264/AAC and a half-time extract is H.264/Opus. Approximate programme landmarks require event-level annotations, and separately recorded subtitle-on/off versions cannot be assumed time-aligned. No real-footage result is claimed by this generated-picture test.
 
 Publication results are appended after verification. The full social-feed acceptance matrix remains open.
+
+## Published release
+
+[PR #401](https://github.com/ezzye/same-end-mark-2/pull/401) merged as `fa61aa0307f2072caa4f3d4ee7918a4150aa55e2`. Pages commit `2078d41215aa9a99b293fd0597f8fc97c7313142` publishes `app-974fb3d220f23f82.js`. The live manifest, all 38 asset hashes and previous app were verified after propagation. Initial reads during deployment still showed the preceding manifest and an in-progress AWS stack; no unchanged second deployment was attempted.
+
+Both Lambda code packages match SHA-256 `86fd19cc96d3af6dd60583b97c68aa9ed7d99e6c536086c23c28057311701f1c`. The existing template and all settings except the package key were preserved, and affected physical resource identities were verified unchanged. Existing capped OpenAI routing and prepaid DeepSeek settings remain in place. No new AI invocation or balance claim is inferred from the picture checks.
+
+A public Chrome check loaded the exact new files, created and directly joined a room, exchanged messages both ways, approved an additional publisher, and checked desktop conversation layout. The live coordinator advertises both audio and still commitment capabilities, with test mode disabled. Resource and cleanup checks passed. This public check covers text and permissions; the image transfer/decode evidence is the pre-release local four-context trial. No actual capture, phone or WAN test was run.
