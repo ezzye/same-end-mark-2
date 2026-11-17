@@ -27,3 +27,9 @@ The full standard suite passed 2,203 tests with no skips. Build, type checking a
 This is owner-source audio on one Mac with local peer connections and generated tone, not speech recognition, DeepSeek quality, actual capture, physical speaker listening, cellular service, a whole event, or additional-publisher recovery. The additional-publisher retained-audio admission path and retained-image recovery remain separate open work. The full social-feed acceptance matrix remains open. Capture and physical-phone tests remain paused at the owner's request.
 
 Private raw receipts stay in the operator evidence directory `work/retained-formats-n17`; room links, device identifiers and raw diagnostics are not copied into this repository.
+
+## Published release
+
+[PR #397](https://github.com/ezzye/same-end-mark-2/pull/397) merged as `3ec60cc2b1ac2c63f2a02213906d7b6bbaa578ef`. Pages commit `4c72bc07f32eda5f4fd96223902946777eba83f4` publishes app `app-b4eddcc1c4b72ea6.js`, the page and manifest. All 38 public assets, their hashes and content types, the previous fingerprinted app and unchanged control capabilities were verified. A first read during distribution still saw the preceding manifest; the subsequent complete check passed.
+
+Two ordinary browser contexts loaded the exact production page and app, created and directly joined a private room, exchanged messages both ways and checked the conversation field beside settings. Cleanup passed. This public smoke check was text-only; the generated audio recovery result is the pre-release actual-app test above. The shipped app is the same tested build. No tab capture or physical-phone test was resumed. No AWS coordinator or gateway update was needed.
