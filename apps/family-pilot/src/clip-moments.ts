@@ -19,6 +19,7 @@ type Dependencies = {
     objects: MediaInput[],
     duration: number,
     signal: AbortSignal,
+    stillCurrent?:()=>boolean,
   ) => Promise<unknown>;
   capacity: () => { used: number; count: number; busy: boolean };
   current: () => boolean;
@@ -93,6 +94,7 @@ const hintFor = (text: string): Hint | undefined =>
 export function createClipMoments(deps: Dependencies) {
   const pacing = deps.pacing ?? ROUTINE_PACING, INTERVAL = pacing.baselineMs;
   const adBreak = () => { try { return pacing.suppressed?.() === true } catch { return false } };
+  const blocked = (start:number,end:number) => { try { return pacing.blocked?.(start,end) === true } catch { return true } };
   const now = deps.now || (() => ({ mono: performance.now(), wall: Date.now() }));
   const set = deps.setTimer || ((fn, delay) => setTimeout(fn, delay)),
     clear = deps.clearTimer || ((id) => clearTimeout(id));
@@ -169,7 +171,7 @@ export function createClipMoments(deps: Dependencies) {
   function select(r: Run, draft: Draft, reason: "baseline" | Hint) {
     prune(r);
     if (
-      !valid(r) || expired(draft) || r.pending.length >= 2 ||
+      !valid(r) || expired(draft) || blocked(draft.startOffset,draft.endOffset) || r.pending.length >= 2 ||
       reason !== "baseline" && lastEventSelection &&
         roundElapsed(lastEventSelection, now()) < COOLDOWN
     ) return false;
@@ -202,6 +204,7 @@ export function createClipMoments(deps: Dependencies) {
       return;
     }
     const capacity = deps.capacity(), draft = r.pending[0];
+    if(blocked(draft.startOffset,draft.endOffset)){r.pending.shift();pump(r);return;}
     if (
       capacity.busy || draft.bytes + 65536 > CLIP_MAX_BYTES
     ) return;
@@ -214,7 +217,7 @@ export function createClipMoments(deps: Dependencies) {
     const caption = `Recorded moment · ${stamp}${suffix}`.slice(0, 120);
     void (async () => {
       try {
-        await deps.publish(caption, draft.objects, draft.duration, r.abort.signal);
+        await deps.publish(caption, draft.objects, draft.duration, r.abort.signal,()=>valid(r)&&!adBreak()&&!blocked(draft.startOffset,draft.endOffset));
         if (valid(r)) say("Recorded moment shared. Audio hints may be wrong.");
       } catch {
         if (valid(r)) say("The selected moment could not be shared.");

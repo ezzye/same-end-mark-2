@@ -14,7 +14,7 @@ export const MOMENT_PUBLICATION_WINDOW_MS = 300_000;
  * baselineMs: a routine clip only after this long with no clip at all. openingHoldMs: no routine clip this soon after
  * capture starts, so the words lead. limit per windowMs bounds every kind of clip. suppressed(): true during an
  * advertising break, when nothing is cut. */
-export type ClipPacing = {baselineMs:number; openingHoldMs:number; limit:number; windowMs:number; firstBaselineMs?:number; suppressed?:()=>boolean};
+export type ClipPacing = {baselineMs:number; openingHoldMs:number; limit:number; windowMs:number; firstBaselineMs?:number; suppressed?:()=>boolean; blocked?:(startMs:number,endMs:number)=>boolean};
 /** The original cadence: a clip at once, then one a minute. Kept as the default for callers that pass no pacing. */
 export const ROUTINE_PACING:ClipPacing = {baselineMs:MOMENT_BASELINE_MS, openingHoldMs:0, limit:MOMENT_PUBLICATION_LIMIT, windowMs:MOMENT_PUBLICATION_WINDOW_MS};
 /** Highlights (ADR-072): clips are the best bits and follow the words. Events cut a clip; a quiet spell gets one

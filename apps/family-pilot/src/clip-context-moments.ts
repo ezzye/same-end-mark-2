@@ -20,7 +20,7 @@ export type CaptureRecording = {recordingId:string; sourceMonoMs:number; originE
 export type ClipLocalContext = {recordingId?:string; cueMediaStartMs:number; cueMediaEndMs:number; sourceStartMs:number; sourceEndMs:number; coverage:'complete'|'partial'; hint?:Hint; eventCurrent?:()=>boolean; event?:TranscriptEvent};
 type ExportResult = Awaited<ReturnType<typeof remuxClipWindow>>;
 type Dependencies = Omit<Base,'publish'> & {
-  publish:(caption:string, objects:MediaInput[], duration:number, signal:AbortSignal, context?:ClipLocalContext)=>Promise<unknown>;
+  publish:(caption:string, objects:MediaInput[], duration:number, signal:AbortSignal, context?:ClipLocalContext, stillCurrent?:()=>boolean)=>Promise<unknown>;
   captureAccepted?:(stream:MediaStream)=>void;
   retainedFragment?:()=>void;
   captureEnded?:(kind:'video'|'error')=>void;
@@ -87,6 +87,7 @@ export function createClipContextMoments(deps:Dependencies) {
   let detachedBytes=0;
   const pacing=deps.pacing??ROUTINE_PACING;
   const adBreak=()=>{try{return pacing.suppressed?.()===true}catch{return false}};
+  const blocked=(start:number,end:number)=>{try{return pacing.blocked?.(start,end)===true}catch{return true}};
   const retiredFallbacks:Array<ReturnType<typeof createClipMoments>>=[];
 
   const say=(message:string)=>{try{deps.changed(message)}catch{/* UI is an observer */}};
@@ -151,6 +152,7 @@ export function createClipContextMoments(deps:Dependencies) {
         if(r.workOperation)await r.workOperation;
         if(!valid(r)||!r.master||r.transitionGeneration!==transition)return;
         const old=createClipMoments({...deps,
+          pacing:{...pacing,blocked:(start,end)=>{const offset=r.fallbackSourceOffsetMs??0;return blocked(start+offset,end+offset)}},
           publisher:(stream,options)=>deps.publisher(stream,{...options,...(r.nativeVideoFallback?{videoFrameTiming:'native' as const}:{})}),
           onEncoderFailure:detail=>{if(valid(r)&&detail==='Video capture fell more than 5 seconds behind.')r.nativeVideoFallback=true},
           choose:()=>Promise.resolve(r.master!.clone()),
@@ -161,9 +163,9 @@ export function createClipContextMoments(deps:Dependencies) {
             if(value)r.fallbackSourceOffsetMs=value.startedAt-(r.source?.mono??value.startedAt);
             else if(!r.transitioning && r.fallback)deferFallbackEnd(r,old);
           },
-          publish:async(caption,objects,duration,signal)=>{
+          publish:async(caption,objects,duration,signal,stillCurrent)=>{
             if(!valid(r)||publishing||!reserve())throw Error('Automatic clip allowance reached or publication busy');
-            publishing=true;try{return await deps.publish(sourceNoteCaption(r.sourceNote,caption),objects,duration,signal)}finally{publishing=false}
+            publishing=true;try{return await deps.publish(sourceNoteCaption(r.sourceNote,caption),objects,duration,signal,undefined,stillCurrent)}finally{publishing=false}
           }
         });
         r.fallback=old;r.transitioning=false;old.start();
@@ -252,6 +254,14 @@ export function createClipContextMoments(deps:Dependencies) {
     return {startMs:media.startMs+clock.originLatestMonoMs-clock.sourceMonoMs,
       endMs:media.endMs+clock.originEarliestMonoMs-clock.sourceMonoMs};
   }
+  // Use the outer clock bounds: any source time a packet could cover must be safe.
+  function possibleSourceRange(clock:CaptureMediaClock,media:SourceInterval):SourceInterval {
+    return {startMs:media.startMs+clock.originEarliestMonoMs-clock.sourceMonoMs,endMs:media.endMs+clock.originLatestMonoMs-clock.sourceMonoMs};
+  }
+  function safeRing(r:Session){
+    if(!r.clock||r.ring.length<2)return [];
+    return [r.ring[0],...r.ring.slice(1).filter(item=>{const span=possibleSourceRange(r.clock!,{startMs:item.mediaStartMs,endMs:end(item)});return !blocked(span.startMs,span.endMs)})];
+  }
   function queuedRange(clock:CaptureMediaClock,job:Job) {
     return transcriptRange(clock,{startMs:job.objects[1].mediaStartMs,endMs:end(job.objects.at(-1)!)});
   }
@@ -281,7 +291,8 @@ export function createClipContextMoments(deps:Dependencies) {
   }
   function plan(r:Session){
     if(!r.clock||r.ring.length<2||r.transitioning||r.fallback)return;
-    const clock=now();
+    const clock=now(),safe=safeRing(r);
+    if(safe.length<2)return;
     // A delayed cue must not become an old highlight when capacity returns.
     r.cues=r.cues.filter(c=>roundElapsed(c.received,clock)<30000);
     if(r.pendingEvent&&roundElapsed(r.pendingEvent.received,clock)>=30000)r.pendingEvent=undefined;
@@ -292,7 +303,7 @@ export function createClipContextMoments(deps:Dependencies) {
       else if(pinnedCovers(r,interval)){/* Wait for the in-use export to settle. */}
       else if(!usable){r.pendingEvent=undefined;say('The audio suggestion is no longer available in the retained recording.')}
       else{
-        const result=planContextWindow(r.ring,{startMs:pending.value.transcriptStartMs,endMs:pending.value.transcriptEndMs},r.clock,roundElapsed(pending.received,clock)>=15000);
+        const result=planContextWindow(safe,{startMs:pending.value.transcriptStartMs,endMs:pending.value.transcriptEndMs},r.clock,roundElapsed(pending.received,clock)>=15000);
         if(result.state==='ready'){
           if(queue(r,{objects:result.objects,event:{value:pending.value,current:pending.current},coverage:result.coverage,requested:{startMs:result.requestedStartMs,endMs:result.requestedEndMs},cueStart:result.cueMediaStartMs,cueEnd:result.cueMediaEndMs,at:clock})){r.pendingEvent=undefined}
         }else if(result.state==='unavailable'){r.pendingEvent=undefined;say('The audio suggestion is no longer available in the retained recording.')}
@@ -303,7 +314,7 @@ export function createClipContextMoments(deps:Dependencies) {
       if(alreadyShared(r,interval)){r.cues.shift();continue}
       if(pinnedCovers(r,interval))break;
       const partial=roundElapsed(cue.received,clock)>=15000;
-      const result=planContextWindow(r.ring,{startMs:cue.entry.startMs,endMs:cue.entry.endMs},r.clock,partial);
+      const result=planContextWindow(safe,{startMs:cue.entry.startMs,endMs:cue.entry.endMs},r.clock,partial);
       if(result.state==='wait')break;
       r.cues.shift();
       if(result.state==='ready')queue(r,{objects:result.objects,cue,coverage:result.coverage,requested:{startMs:result.requestedStartMs,endMs:result.requestedEndMs},cueStart:result.cueMediaStartMs,cueEnd:result.cueMediaEndMs,at:clock});
@@ -311,7 +322,7 @@ export function createClipContextMoments(deps:Dependencies) {
       else say('The audio hint could not be covered by the retained recording.');
     }
     if(!r.pendingEvent && !r.cues.length && !r.queue.length && !r.pinned && !adBreak() && (!r.baselineDone ? !!r.source&&roundElapsed(r.source,clock)>=Math.max(pacing.openingHoldMs,pacing.firstBaselineMs??0) : roundElapsed(r.lastSelection,clock)>=pacing.baselineMs)){
-      const result=planBaselineWindow(r.ring,!r.baselineDone);
+      const result=safe.length>=2?planBaselineWindow(safe,!r.baselineDone&&!pacing.blocked):{state:'wait' as const,untilMediaMs:0};
       if(result.state==='ready'){r.baselineRefusal=undefined;queue(r,{objects:result.objects,coverage:result.coverage,requested:{startMs:result.requestedStartMs,endMs:result.requestedEndMs},cueStart:result.cueMediaStartMs,cueEnd:result.cueMediaEndMs,at:clock});}
       else if(result.state==='unavailable' && (result.reason==='budget'||result.reason==='missing') && r.baselineRefusal!==result.reason){
         r.baselineRefusal=result.reason;
@@ -335,7 +346,7 @@ export function createClipContextMoments(deps:Dependencies) {
     // it with an Editor event could lose the hint if that event is later revised,
     // withdrawn or loses evidence while its post-roll is still being gathered.
     if(r.ids.has(key)||alreadyShared(r,interval)||r.cues.some(c=>overlap(c.entry,interval))||r.queue.some(j=>j.cue&&overlap(j.cue.entry,interval)||j.event&&overlap(jobCue(j)!,interval)))return false;
-    const result=planContextWindow(r.ring,{startMs:value.transcriptStartMs,endMs:value.transcriptEndMs},r.clock,false);
+    const result=planContextWindow(safeRing(r),{startMs:value.transcriptStartMs,endMs:value.transcriptEndMs},r.clock,false);
     if(result.state==='unavailable'){say('The audio suggestion is no longer available in the retained recording.');return false}
     makeRoomForEvent(r,eventCue(value));
     r.pendingEvent={value:structuredClone(value),current,key,received:now()};wake();return true;
@@ -358,6 +369,8 @@ export function createClipContextMoments(deps:Dependencies) {
           throw Error('The exported context exceeds its duration or size limit.');
         }
         const actual={startMs:result.sourceStartMs,endMs:result.sourceEndMs};
+        if(!r.clock)return;const possible=possibleSourceRange(r.clock,actual);
+        if(blocked(possible.startMs,possible.endMs)){say('A moment overlapping suspected advertising was skipped.');return;}
         if((job.event||job.cue)&&!sourceWindowContains(actual,{startMs:job.cueStart,endMs:job.cueEnd})){
           say('The exported recording did not cover the suggested moment. Recording continues.');return;
         }
@@ -372,7 +385,7 @@ export function createClipContextMoments(deps:Dependencies) {
         const originMidpoint=(r.clock.originEarliestMonoMs+r.clock.originLatestMonoMs)/2;
         const startWall=r.source.wall+(originMidpoint-r.source.mono)+result.sourceStartMs;
         const caption=sourceNoteCaption(r.sourceNote,`Recorded moment · about ${new Date(startWall).toISOString().replace('.000Z','Z')}${suffix}`);
-        const context:ClipLocalContext={recordingId:r.recording?.recordingId,cueMediaStartMs:job.cueStart,cueMediaEndMs:job.cueEnd,sourceStartMs:result.sourceStartMs,sourceEndMs:result.sourceEndMs,coverage,hint:job.cue?.hint,...(job.event?{eventCurrent:()=>eventCurrent(r,job),event:job.event.value}:{})};
+        const context:ClipLocalContext={recordingId:r.recording?.recordingId,cueMediaStartMs:job.cueStart,cueMediaEndMs:job.cueEnd,sourceStartMs:result.sourceStartMs,sourceEndMs:result.sourceEndMs,coverage,hint:job.cue?.hint,eventCurrent:()=>valid(r)&&!adBreak()&&!blocked(possible.startMs,possible.endMs)&&eventCurrent(r,job),...(job.event?{event:job.event.value}:{})};
         publishing=true;
         try {
           const committed=await deps.publish(caption,result.objects,result.durationMs,r.childAbort.signal,context);

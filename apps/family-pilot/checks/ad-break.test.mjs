@@ -22,3 +22,13 @@ test('a break starts on accumulated cues, and ends after quiet',()=>{
  const spaced=createAdBreak();spaced.observe('Sponsored by Halden.',0);assert.equal(spaced.observe('Proud sponsors of the league.',90000),false,'old cues fall out of the window');
  ads.reset();assert.equal(ads.active(t),false);assert.equal(ads.observe('x',NaN),false);
 });
+test('source-time ad intervals survive quiet and delayed transcripts, and reset with the source',()=>{
+ const ads=createAdBreak();
+ ads.observe('Sponsored by Halden.',10000,{startMs:8000,endMs:9000,nowMs:10000});
+ ads.observe('Order now, free delivery.',12000,{startMs:10000,endMs:11000,nowMs:12000});
+ assert(ads.overlaps(8000,9000));assert(ads.overlaps(50000,55000));assert(!ads.overlaps(56000,57000));
+ assert.equal(ads.active(60000),false);assert(ads.overlaps(10000,12000));
+ ads.observe('Terms and conditions apply.',120000,{startMs:60000,endMs:61000,nowMs:120000});
+ assert.equal(ads.active(120000),false,'late ad text does not restart a stale break');assert(ads.overlaps(60000,61000));
+ ads.reset();assert(!ads.overlaps(8000,9000));
+});

@@ -31,8 +31,7 @@ highlights, the best bits, fewer and better.
    stoppage, final whistle and the like), a correction or a surge is written at once.
 4. **No clips from advertising.** `src/ad-break.ts` scores each transcript segment for phrases advertising uses and
    commentary rarely does. Enough of them inside a minute starts a break, which lasts until 45 seconds pass without
-   another. During a break nothing is cut. The Editor's prompt tells it not to report advertising, sponsorship
-   messages or trailers.
+   another. Detected ad-like speech and inferred break intervals are also marked against the local source clock. Automatic clips exclude overlapping retained fragments, recheck the exported range, and skip an overlapping sequential draft; a late transcript can still mark the earlier source time. The Editor's prompt tells it not to report advertising, sponsorship messages or trailers.
 5. **A chosen video arrives or says that it has not.** A deliberate Get or Play had no time limit. It now gives up
    after 40 seconds without verified progress, the post's button reads "Video did not arrive · Try again", and while
    a video is arriving the button shows how far it has got ("Preparing video… 42%").
@@ -42,8 +41,7 @@ highlights, the best bits, fewer and better.
 - In the first two minutes, genuine highlight cues may produce video; routine clips wait until ten minutes without a clip.
 - The sound cue can be wrong: music, a replay with crowd sound and a loud advert also rise. The ten-minute limit
   bounds the cost. It runs only while local transcription is on, because that is where the samples come from.
-- The advertising judgement is made from English phrases. It will miss breaks that say none of them and can take a
-  sponsor-heavy studio link for one; the cost of the second mistake is under a minute without clips.
+- The advertising judgement uses local English transcription. It can miss ads, detect them after an earlier clip was already shared, or mistake programme speech for an ad. Source-time exclusion covers only material detected before publication; it is not a guarantee of ad-free clips. It is unavailable when local transcription is off or lacks shared audio.
 - A slow but moving transfer is never given up on; only one that has stopped.
 
 ## Not done

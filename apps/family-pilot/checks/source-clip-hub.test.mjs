@@ -584,3 +584,8 @@ test('a viewer keeps admitted words when the sharer leaves and rejects further s
     viewer.clear();
   }
 });
+test('additional publication is fenced if its local source interval becomes unsafe during preparation',async()=>{
+ const identity=await createSourceIdentity(),source={member:'b'.repeat(64),sourceKey:identity.publicKey,generation:1},all=new Map(),e=engine(all);let current=true,release,entered;const gate=new Promise(r=>release=r),seen=new Promise(r=>entered=r);
+ const hub=createSourceClipHub({roomId:'room',expiresAtMs:Date.now()+120000,engine:e,current:()=>true,peers:()=>[],send:()=>true,canForward:()=>true,mayPublish:()=>true,changed(){},added(){}});hub.register(source,identity.privateKey);
+ try{const original=e.put;let once=true;e.put=async input=>{const result=await original(input);if(once){once=false;entered();await gate}return result};const pending=hub.publish(source,'Pending',items(9),2000,new AbortController().signal,()=>current);await seen;current=false;release();await assert.rejects(pending,/cancelled/i);assert.equal(hub.list().length,0)}finally{release?.();hub.clear()}
+});

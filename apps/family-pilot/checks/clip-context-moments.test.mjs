@@ -428,3 +428,11 @@ test('queued highlight expires and advertising discards queued work',async()=>{
  ads=true;h.controller.wake();ads=false;ready=true;h.controller.wake();await tick();assert.equal(h.publications.length,0,'queued cue is discarded during break');
  ready=false;h.controller.observeTranscript({id:'later',startMs:38000,endMs:39000,text:'Goal for United!'});await h.fragments(21,27);h.setTime(100000);ready=true;h.controller.wake();await tick();assert.equal(h.publications.length,0,'old cues never publish when capacity returns');h.controller.stop();
 });
+test('known ad fragments are excluded from post-break cue padding and late ad cues',async()=>{
+ const blocked=(a,b)=>a<20000&&b>10000;const h=harness({pacing:{...HIGHLIGHTS,blocked}});h.controller.start();await tick();await h.fragments(1,18);h.setTime(36000);
+ h.controller.observeTranscript({id:'late-ad',startMs:12000,endMs:13000,text:'Goal for United!'});await h.fragments(19,21);assert.equal(h.publications.length,0,'a cue within the known ad is not published');
+ h.setTime(42000);h.controller.observeTranscript({id:'programme',startMs:30000,endMs:31000,text:'Goal for United!'});await h.fragments(22,29);await tick();assert.equal(h.publications.length,1);const c=h.publications[0][4];assert(c.sourceStartMs>=20000,'safe post-break fragments only');assert.equal(c.coverage,'partial');h.controller.stop();
+});
+test('new ad evidence arriving during remux rejects the overlapping exported range',async()=>{
+ let finish,ads=false;const h=harness({pacing:{...HIGHLIGHTS,firstBaselineMs:0,openingHoldMs:0,blocked:(a,b)=>ads&&a<8000&&b>4000},remux:objects=>new Promise(resolve=>{finish=()=>resolve({objects:[...objects],durationMs:objects.at(-1).mediaStartMs+objects.at(-1).durationMs-objects[1].mediaStartMs,sourceStartMs:objects[1].mediaStartMs,sourceEndMs:objects.at(-1).mediaStartMs+objects.at(-1).durationMs})})});h.controller.start();await tick();await h.fragments(1,5);assert(finish);ads=true;finish();await tick();assert.equal(h.publications.length,0);h.controller.stop();
+});
