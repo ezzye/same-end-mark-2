@@ -4,6 +4,33 @@ Object.defineProperty(globalThis,'crypto',{configurable:true,value:webcrypto});
 const built=await build({stdin:{contents:`export {createPublisherControl,applyPublisherMembershipDelta} from './src/publisher-control';export {createSourceIdentity,randomKey} from './src/authority';export {signClipCard} from './src/clip-contract';export {signClipAudioProof,createClipCaptionRoom} from './src/clip-caption-room';`,resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',write:false});
 const {createPublisherControl,applyPublisherMembershipDelta,createSourceIdentity,randomKey,signClipCard,signClipAudioProof,createClipCaptionRoom}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'));
 const tick=()=>new Promise(r=>setTimeout(r,20));
+test('a failed changed-index read retries promptly and resumes normal polling',async()=>{
+ const owner=await createSourceIdentity(),now=Date.now(),expiresAtMs=now+120000;let control;const sends=[];
+ control=createPublisherControl({roomId:'room',ownerKey:owner.publicKey,expiresAtMs,selfId:'viewer',sessionGeneration:1,viewerKey:'',postIndex:true,captionIndex:true,current:()=>true,peerCurrent:()=>true,changed(){},onSources(){},onRevoked(){},send(m){
+  if(m.type!=='publisher-post-sync')return;sends.push(Date.now());const index=sends.length;
+  queueMicrotask(()=>control.receive(index===2?{type:'publisher-post-error',nonce:m.nonce}:{type:'publisher-post-snapshot',nonce:m.nonce,revision:index===1?0:1,asOfMs:Date.now(),roomExpiresAtMs:expiresAtMs,entries:[],captions:[]}));
+ }});
+ try{
+  while(sends.length<1)await tick();await tick();control.receive({type:'publisher-post-changed'});
+  const end=Date.now()+3800;while(sends.length<3&&Date.now()<end)await tick();
+  assert.equal(sends.length,3,'one failed changed read is retried');
+  assert(sends[1]-sends[0]>=1000&&sends[2]-sends[1]>=1000,'all reads respect coordinator spacing');
+  await new Promise(r=>setTimeout(r,150));assert.equal(sends.length,3,'successful retry ends prompt polling');
+ }finally{control.close()}
+});
+test('repeated changed-index failures stop after two prompt retries',async()=>{
+ const owner=await createSourceIdentity(),expiresAtMs=Date.now()+120000;let control;const sends=[];
+ control=createPublisherControl({roomId:'room',ownerKey:owner.publicKey,expiresAtMs,selfId:'viewer',sessionGeneration:1,viewerKey:'',postIndex:true,captionIndex:true,current:()=>true,peerCurrent:()=>true,changed(){},onSources(){},onRevoked(){},send(m){
+  if(m.type!=='publisher-post-sync')return;sends.push(Date.now());const first=sends.length===1;
+  queueMicrotask(()=>control.receive(first?{type:'publisher-post-snapshot',nonce:m.nonce,revision:0,asOfMs:Date.now(),roomExpiresAtMs:expiresAtMs,entries:[],captions:[]}:{type:'publisher-post-error',nonce:m.nonce}));
+ }});
+ try{
+  while(sends.length<1)await tick();await tick();control.receive({type:'publisher-post-changed'});
+  const end=Date.now()+5000;while(sends.length<4&&Date.now()<end)await tick();assert.equal(sends.length,4);
+  await new Promise(r=>setTimeout(r,1400));assert.equal(sends.length,4,'failed change does not cause an unbounded retry loop');
+  for(let i=1;i<sends.length;i++)assert(sends[i]-sends[i-1]>=1000);
+ }finally{control.close()}
+});
 test('a committed caption notification during an older snapshot requests a fresh rate-limited snapshot',async()=>{
  const owner=await createSourceIdentity(),source=await createSourceIdentity(),now=Date.now(),expiresAtMs=now+120000,entry={member:'a'.repeat(64),sourceKey:source.publicKey,generation:1,clipId:randomKey(),cardSha256:'b'.repeat(64),committedAtMs:now,expiresAtMs:now+60000};
  let control,first,revision=0;const sends=[],postTimers=[];const realSetTimeout=globalThis.setTimeout;

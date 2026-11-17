@@ -17,7 +17,7 @@ type Options={identityState?:PublisherIdentityState;roomId:string;ownerKey:strin
 /** Owns one authenticated coordinator connection. A send is never a grant. */
 export function createPublisherControl(o:Options){
  let closed=false,snapshot:any,bindings=new Map<string,string>(),requests=new Map<string,Request>(),identity:Awaited<ReturnType<typeof createSourceIdentity>>|undefined=o.identityState?.identity,member=o.identityState?.member??'',pendingSync:{nonce:string;resolve:()=>void;reject:(e:Error)=>void;timer:ReturnType<typeof setTimeout>}|undefined;
- let postPending:{nonce:string;promise:Promise<void>;resolve:()=>void;reject:(e:Error)=>void;timer:ReturnType<typeof setTimeout>}|undefined,postTimer:ReturnType<typeof setTimeout>|undefined,lastPostSync=-Infinity,postChangeVersion=0,postRefreshRunning=false;const postCommits=new Map<string,{resolve:()=>void;reject:(e:Error)=>void;timer:ReturnType<typeof setTimeout>}>();
+ let postPending:{nonce:string;promise:Promise<void>;resolve:()=>void;reject:(e:Error)=>void;timer:ReturnType<typeof setTimeout>}|undefined,postTimer:ReturnType<typeof setTimeout>|undefined,lastPostSync=-Infinity,postChangeVersion=0,postHandledVersion=0,postRetryVersion=0,postRetryCount=0,postRefreshRunning=false;const postCommits=new Map<string,{resolve:()=>void;reject:(e:Error)=>void;timer:ReturnType<typeof setTimeout>}>();
  const postRegistry=o.postIndex?createPublisherPostRegistry({roomExpiresAtMs:o.expiresAtMs,maxPerSource:o.captionIndex?32:o.postPerSource??8,includeCaptions:o.captionIndex===true}):undefined;
  let chain=Promise.resolve(),requesting=false,lastRequest=-Infinity,lastSync=-Infinity,refreshTimer:ReturnType<typeof setTimeout>|undefined,waiters=new Set<()=>void>();
  const live=()=>!closed&&o.current();
@@ -35,7 +35,30 @@ export function createPublisherControl(o:Options){
   const m=registry.beginSync();lastSync=performance.now();
   return new Promise<void>((resolve,reject)=>{const timer=setTimeout(()=>{if(pendingSync?.nonce===m.nonce){pendingSync=undefined;signal();reject(Error('Publisher sync timed out'))}},5000);pendingSync={nonce:m.nonce,resolve,reject,timer};try{o.send(m)}catch{clearTimeout(timer);pendingSync=undefined;reject(Error('Publisher sync unavailable'))}});
  }
- function schedulePost(ms=20000){if(postTimer!==undefined)clearTimeout(postTimer);if(live()&&postRegistry&&!postRefreshRunning)postTimer=setTimeout(()=>{postTimer=undefined;postRefreshRunning=true;const seen=postChangeVersion;void (async()=>{const prior=postPending?.promise;if(prior)await prior.catch(()=>{});if(live())await syncPosts()})().catch(()=>{}).finally(()=>{postRefreshRunning=false;if(live())schedulePost(postChangeVersion!==seen?0:20000)})},ms)}
+ function schedulePost(ms=20000){
+  if(postTimer!==undefined)clearTimeout(postTimer);
+  if(!live()||!postRegistry||postRefreshRunning)return;
+  postTimer=setTimeout(()=>{
+   postTimer=undefined;postRefreshRunning=true;const seen=postChangeVersion;
+   void (async()=>{
+    const prior=postPending?.promise;
+    if(prior)await prior.catch(()=>{});
+    if(!live())return;
+    await syncPosts();
+    postHandledVersion=seen;postRetryCount=0;
+   })().catch(()=>{
+    if(seen<=postHandledVersion)return;
+    if(postRetryVersion!==seen){postRetryVersion=seen;postRetryCount=0}
+    postRetryCount++;
+   }).finally(()=>{
+    postRefreshRunning=false;
+    if(!live())return;
+    const newer=postChangeVersion!==seen;
+    const retry=seen>postHandledVersion&&postRetryVersion===seen&&postRetryCount<=2;
+    schedulePost(newer?0:retry?1100:20000);
+   });
+  },ms);
+ }
  function syncPosts():Promise<void>{
   if(!live()||!postRegistry)return Promise.reject(Error('Post index unavailable'));if(postPending)return postPending.promise;
   const delay=Math.max(0,1100-(performance.now()-lastPostSync));if(delay)return new Promise((resolve,reject)=>setTimeout(()=>{void syncPosts().then(resolve,reject)},delay));
