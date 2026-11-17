@@ -602,6 +602,9 @@ export function createSourceClipHub(initial:Options){
   async loadObject(hash:string){if(!current())return undefined;for(const c of contexts.values())if((c.local||options.canForward())&&(c.room.ownsObject(hash)||c.stills.ownsObject(hash))&&pool.acquire(c)){for(const room of [c.room,c.stills])if(room.canServeHash(hash)&&(room!==c.room||roomHashAllowed(c,hash))){const result=await room.loadObject(hash);if(result&&(room!==c.room||roomHashAllowed(c,hash)))return result}}return undefined},
   hasLocalPublisher(){return [...contexts.values()].some(c=>c.local)},
   ownsObject(hash:string){return [...contexts.values()].some(c=>c.room.ownsObject(hash)||c.stills.ownsObject(hash)||c.audio.ownsObject(hash))},
+  // Capture shares its own source room with publication and serving. Unrelated
+  // source reads use separate rooms; shared byte reservations remain enforced.
+  captureCapacity(source:Source|undefined){const c=source&&contexts.get(key(source));return {used:[...contexts.values()].reduce((n,x)=>n+x.room.used,0),count:[...contexts.values()].reduce((n,x)=>n+x.room.list().length,0),busy:!c||!c.local||!sameGrant(c,source!)||!!c.publishing||c.room.busy}},
   get used(){return [...contexts.values()].reduce((n,c)=>n+c.room.used,0)},get busy(){return [...contexts.values()].some(c=>c.room.busy)},
   clear(){cancelStorageWaiters();closed=true;epoch++;storageWanted=false;storageEpoch++;if(helloTimer)clearTimeout(helloTimer);helloTimer=undefined;waitingHellos.clear();pool.clear();for(const c of contexts.values()){c.stills.clear();c.audio.clear();c.captions.clear();c.exports.detach();c.room.clear()}contexts.clear();admissions.clear();portable.clear();portableCaptions.clear();portableRenditions.clear();pendingRenditions.clear();delayedRenditions.clear();renditionStorageIndex.clear();storageCards.clear();restoredCaptions.clear();pendingCaptions.clear();discoveries.clear();pendingRetained.clear();pendingHaves.clear()}
  };
