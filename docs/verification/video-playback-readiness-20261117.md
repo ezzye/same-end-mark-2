@@ -16,3 +16,15 @@ The saved-football fixture is private and excluded from the repository. The send
 ## Saved-footage browser result
 
 On 17 November a Mac host and a separate viewer browser context used a private 90-second football excerpt. The publisher's decode check passed. The signed fixture then crossed the peer connection. The viewer kept Play hidden through announcement and download, verified the complete 2,974,338-byte original, and waited for the viewer to press Play. The player advanced 12 frames in 0.57 seconds and decoded 5,222 audio bytes. The viewer and host each displayed one successful start from one press, with a first frame at 0.3 seconds. The fixture used saved footage and bypassed native tab capture. No person assessed the speaker in this trial.
+
+## Released website and physical Pixel
+
+PR #406 merged as `e461ca3`. Pages published `8ff5d88` to www.sameend.com. Both Lambda code hashes, all 38 public assets, the previous entry bundle and the public control capabilities passed readback. The local suite passed all 2,269 tests. The GitHub-hosted composer check could not acquire a runner because of the repository account billing or spending setting.
+
+The Mac host loaded the released HTML and app. A host-only test setting supplied a generated H.264/AAC file to the ordinary publisher in a private room. The physical Pixel opened the production homepage, entered the invitation, and joined over validated cellular 5G with Wi-Fi off. USB carried browser controls, with no reverse network tunnel. Both devices' public app hashes matched the release.
+
+The viewer requested the five-second clip, verified all 605,367 bytes against the source, and pressed Play. Between samples about one second apart, the video advanced from 11 to 34 frames and decoded audio increased from 9,307 to 21,963 bytes. Mute was off. Both dashboards recorded one start within five seconds from one press and a first frame at 0.2 seconds. The room stayed out of the public directory. No provider call occurred. The test tab closed and the USB configuration returned to its starting state.
+
+Earlier trials recorded a transient DNS failure, a host startup timeout and two fixture defects. One fixture supplied an eight-second fragment where the signed format allows six seconds per fragment. Another mistook private-room directory polling for a listing write. The final check used an actual five-second fragment, allowed ordinary private-room actions and verified the public directory independently.
+
+The physical test covered a private invitation entered on the homepage, generated media and one deliberate Play. It did not exercise a public listing, native tab capture, a full match, a real device decoder failure or human speaker audibility. The private football excerpt and device reports remain outside the repository.
