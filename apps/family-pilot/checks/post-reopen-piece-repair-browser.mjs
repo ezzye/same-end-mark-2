@@ -252,6 +252,28 @@ async function runScenario(scenario, receiverContext, media, contracts) {
   await writeFile(reportPath+'.'+scenario+'.video.png',image,{flag:'wx',mode:0o600});
   result.playback.screenshotSha256=sha(image);
   result.checks.signedClipPlaysOnlyAfterTrustedPlay=true;
+  stage(result,'finish-repaired-clip');
+  const end = await until(async () => {
+   const snapshot = await reopened.evaluate(() => window.__socialFeedObserver.snapshot());
+   assert(!snapshot.overflow);
+   return snapshot.ends.find(event => event.id === 'clip-player' && event.post === card.clipId && event.trusted);
+  }, Boolean, 'selected repaired clip to finish', card.durationMs+10000);
+  const seconds = card.durationMs/1000;
+  assert(Math.abs(end.duration-seconds)<0.25 && Math.abs(end.position-end.duration)<0.1, 'Wrong duration at native end');
+  assert(end.ranges===1 && end.from<=0.15 && end.to>=end.duration-0.15, 'Clip did not play continuously from the start');
+  assert(end.at-playback.click.at >= (seconds-0.25)*1000 && end.frames>playback.active.frames, 'Playback did not advance through the clip');
+  await pause(3000);
+  const after = await reopened.evaluate(() => ({
+   ...window.__socialFeedObserver.snapshot(),
+   running:[...document.querySelectorAll('audio,video')].some(element => !element.paused && !element.ended),
+  }));
+  assert(!after.overflow && !after.running);
+  assert.equal(after.calls.length,1,'Unexpected additional playback request');
+  assert(after.starts.length>0 && after.starts.every(event => event.id==='clip-player' && event.post===card.clipId && event.at<=end.at),
+   'Another media item started or the clip restarted');
+  assert.equal(after.ends.length,1,'Unexpected additional end event');
+  result.playback.completion={...end,wallTimeFromPlayMs:end.at-playback.click.at,quietMs:3000};
+  result.checks.repairedClipFinishedAndStayedStopped=true;
   result.passed=true;stage(result,'complete');
  } catch(error) {
   result.failure={stage:result.stage,error:clean(error)};
@@ -281,7 +303,8 @@ try {
  const out=await build({entryPoints:['src/clip-contract.ts'],bundle:true,platform:'node',format:'esm',write:false});
  const contracts=await import('data:text/javascript;base64,'+Buffer.from(out.outputFiles[0].contents).toString('base64'));
  report.source={sha256:fixtureMedia.sha256,bytes:fixtureMedia.bytes,objects:fixtureMedia.parts.map(x=>({length:x.length,sha256:sha(x)}))};
- const tracked=['dist/app.js','src/app.ts','src/clip-room.ts','src/peer-engine.ts','src/social-feed-disk.ts','server.mjs'];
+ const tracked=['checks/post-reopen-piece-repair-browser.mjs','checks/clip-piece-browser-helpers.mjs',
+  'checks/social-feed-journey-observer.mjs','dist/app.js','src/app.ts','src/clip-room.ts','src/peer-engine.ts','src/social-feed-disk.ts','server.mjs'];
  const provenance=async()=>Object.fromEntries(await Promise.all(tracked.map(async x=>[x,sha(await readFile(x))])));
  report.inputHashesBefore=await provenance();
  const head=spawnSync('git',['rev-parse','HEAD'],{encoding:'utf8'});
