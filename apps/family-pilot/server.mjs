@@ -102,7 +102,7 @@ export function createControlServer(options={}){
  const reply=(res,status,data)=>{res.writeHead(status,{...security,'Content-Type':'application/json'});res.end(JSON.stringify(data))};
  // Release deduplication records when the corresponding room expires or is removed.
  const aiRequests=new WeakMap();
- const aiRoomRecord=k=>{const r=rooms.get(k.slice(5));if(!r)return null;const data={roomId:r.roomId,sourceKey:r.sourceKey,profile:r.profile,hostHash:r.hostHash.toString('hex'),expiresAtMs:r.expiresAtMs,started:!r.pendingUntil,publisherRegistry:r.publisherRegistry,members:Object.fromEntries([...r.members].sort(([a],[b])=>a.localeCompare(b)).map(([id,m])=>[id,{id:m.id,role:m.role,ready:true,...(m.sessionHash?{sessionHash:m.sessionHash}:{})}]))};return {version:parseInt(hash(JSON.stringify(data)).toString('hex').slice(0,12),16),data}};
+ const aiRoomRecord=k=>{const r=rooms.get(k.slice(5));if(!r)return null;const data={roomId:r.roomId,sourceKey:r.sourceKey,profile:r.profile,hostHash:r.hostHash.toString('hex'),expiresAtMs:r.expiresAtMs,started:!r.pendingUntil,publisherRegistry:r.publisherRegistry,members:Object.fromEntries([...r.members].sort(([a],[b])=>a.localeCompare(b)).map(([id,m])=>[id,{id:m.id,role:m.role,ready:m.ws.readyState===WebSocket.OPEN,...(m.sessionHash?{sessionHash:m.sessionHash}:{})}]))};return {version:parseInt(hash(JSON.stringify(data)).toString('hex').slice(0,12),16),data}};
  const readAiRecord=key=>{
   if(key.startsWith('ROOM#'))return aiRoomRecord(key);
   const room=rooms.get(key.split('#')[1]);
@@ -129,7 +129,15 @@ export function createControlServer(options={}){
   const room = rooms.get(id);
   return !!room && equal(token, room.hostHash);
  }, options.programmeLookup);
- const screenReading=makeScreenReadingHandler((id,token)=>{expireRooms();const room=rooms.get(id);return room && !room.pendingUntil && [...room.members.values()].some(m=>m.role==='host'&&m.ws.readyState===WebSocket.OPEN) && equal(token,room.hostHash)?{roomId:room.roomId,expiresAtMs:room.expiresAtMs}:null},options.screenVisionReader);
+ const screenReading=makeScreenReadingHandler((id,token)=>{
+  const authorised=()=>{
+   expireRooms();
+   const room=rooms.get(id);
+   return room&&!room.pendingUntil&&[...room.members.values()].some(m=>m.role==='host'&&m.ws.readyState===WebSocket.OPEN)&&equal(token,room.hostHash)?room:null;
+  };
+  const room=authorised();
+  return room?{roomId:room.roomId,expiresAtMs:room.expiresAtMs,roomAuthorizationCheck:()=>!!authorised()}:null;
+ },options.screenVisionReader);
  const directory=makeRoomDirectory({maxPeers,directSecret:createSecret||encode(32),hostAuthorised:(r,t)=>equal(t,r.hostHash),viewerAuthorised:(r,t)=>equal(t,r.viewerHash),list:async()=>{expireRooms();return [...rooms.values()]},mutate:async(id,fn)=>{expireRooms();const room=rooms.get(id);if(!room)throw Error('Room unavailable');fn(room);persist();}});
  const server=http.createServer(async(req,res)=>{
   try{
@@ -148,7 +156,7 @@ export function createControlServer(options={}){
    if(req.method==='GET'&&req.url==='/api/config'){const built=await renditionAssets;return reply(res,200,{testMode,screenVisionAvailable:typeof options.screenVisionReader==='function' && (options.screenVisionAvailable?.()??true),deliveryPolicy,audioDeliveryPolicy,...(mediaLadder?{mediaLadder:mediaLadder.config}:{}),...(holderLookup?{holderLookup:1}:{}),...(built?{renditionWorker:built.asset}:{}),signalPath:'/signal',viewerResume:true,publisherAuthority:1,memberHistory:1,publisherPostIndex:1,publisherPostPerSource:32,publisherCaptionIndex:1,publisherRenditionIndex:1,publisherLadderIndex:2,publisherAudioIndex:1,publisherStillIndex:1,roomChatVersion:1,chatRoomProfile:CHAT_ROOM_PROFILE,maxPeers,...(options.commentaryGenerate?{commentary:{available:true,url:`http://${req.headers.host}/api/commentary`,requestPolicy:'unmetered',intervalMs:30000,maxRequests:240,...(options.commentaryEditor===true?{editor:1}:{})}}:{})});}
    if(req.method==='POST'&&req.url==='/api/commentary'&&options.commentaryGenerate){
     const chunks=[];let size=0;for await(const chunk of req){size+=chunk.length;if(size>20000)return reply(res,413,{code:'COMMENTARY_SIZE'});chunks.push(chunk)}
-    const endpoint=makeCommentaryHandler({store:aiStore,generate:options.commentaryGenerate,origin:`http://${req.headers.host}`,roomKeyForId:id=>typeof id==='string'&&/^[A-Za-z0-9_-]{22}$/.test(id)?'ROOM#'+id:undefined});
+    const endpoint=makeCommentaryHandler({store:aiStore,requestStore:options.commentaryRequestStore,generate:options.commentaryGenerate,origin:`http://${req.headers.host}`,roomKeyForId:id=>typeof id==='string'&&/^[A-Za-z0-9_-]{22}$/.test(id)?'ROOM#'+id:undefined});
     const result=await endpoint({rawPath:'/api/commentary',requestContext:{http:{method:'POST'}},headers:req.headers,body:Buffer.concat(chunks).toString('utf8')});res.writeHead(result.statusCode,{...security,...result.headers});res.end(result.body);return;
    }
    if(req.method==='POST'&&req.url==='/api/rooms'){
@@ -278,16 +286,23 @@ export function createControlServer(options={}){
 if(process.argv[1]===fileURLToPath(import.meta.url)){
  const port=Number(process.env.PORT||4180),bind=process.env.BIND||'127.0.0.1';
  const options={};
- // Use the same durable billing table as the deployed app. A local room store
- // alone cannot enforce the shared OpenAI grant after a process restart.
- if(process.env.TABLE_NAME && screenVisionConfigured(process.env)){
+ // Use the same durable billing table as the deployed app. The in-memory
+ // room authority alone cannot enforce provider budgets across restarts.
+ const {TABLE_NAME,OPENAI_API_KEY,DEEPSEEK_API_KEY,EDITOR_STANDARD}=process.env;
+ const grant=openaiGrantFromEnv();
+ const vision=screenVisionConfigured(process.env);
+ const text=DEEPSEEK_API_KEY||(OPENAI_API_KEY&&grant);
+ if(TABLE_NAME&&(vision||text)){
   const aws=await import('@aws-sdk/client-dynamodb');
-  const store=makeStateStore({db:new aws.DynamoDBClient({}),table:process.env.TABLE_NAME,...aws});
-  options.screenVisionReader=createScreenVisionReaderFromEnv({store});
-  options.screenVisionAvailable=()=>screenVisionConfigured(process.env);
-  if(process.env.DEEPSEEK_API_KEY){
-   options.commentaryEditor=true;
-   options.commentaryGenerate=createAiProviderRouter({store,openaiApiKey:process.env.OPENAI_API_KEY,deepseekApiKey:process.env.DEEPSEEK_API_KEY,grant:openaiGrantFromEnv(),standard:process.env.EDITOR_STANDARD==='strict'?'strict':'gist'});
+  const store=makeStateStore({db:new aws.DynamoDBClient({maxAttempts:1}),table:TABLE_NAME,...aws});
+  if(vision){
+   options.screenVisionReader=createScreenVisionReaderFromEnv({store});
+   options.screenVisionAvailable=()=>screenVisionConfigured(process.env);
+  }
+  if(text){
+   options.commentaryEditor=!!DEEPSEEK_API_KEY;
+   options.commentaryRequestStore=store;
+   options.commentaryGenerate=createAiProviderRouter({store,openaiApiKey:OPENAI_API_KEY,deepseekApiKey:DEEPSEEK_API_KEY,grant,standard:EDITOR_STANDARD==='strict'?'strict':'gist'});
   }
  }
  const control=createControlServer(options);control.server.listen(port,bind,()=>console.log(`Same End pilot ready on port ${port}`));

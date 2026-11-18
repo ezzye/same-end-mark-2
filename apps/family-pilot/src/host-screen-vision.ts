@@ -1,12 +1,13 @@
+import {isRoomAiResetAt} from './ai-request';
 import {inspectScoreStrips, type ScoreStripBox} from './score-strip';
 
 export type GraphicEdge = 'top' | 'bottom';
 export type GraphicRegion = 'top-left' | 'top-centre' | 'top-right' | 'centre' | 'bottom-left' | 'bottom-centre' | 'bottom-right';
 export type GraphicScope = { roomId: string; hostToken: string; track: MediaStreamTrack; startedAt: number };
-export type GraphicReply = { status: 'read'; text: string } | { status: 'empty' | 'unavailable' | 'limited' };
+export type GraphicReply = { status: 'read'; text: string } | { status: 'empty' | 'unavailable' | 'limited' } | { status: 'day-limited'; retryAtMs: number };
 type GraphicSample = { canvas: HTMLCanvasElement; fingerprint: Uint8Array };
 type DetectedSample = GraphicSample & { edge: GraphicEdge; box: ScoreStripBox };
-type Phase = 'off' | 'watching' | 'preparing' | 'preview' | 'sending' | 'read' | 'empty' | 'unchanged' | 'unavailable' | 'limited' | 'no-picture';
+type Phase = 'off' | 'watching' | 'preparing' | 'preview' | 'sending' | 'read' | 'empty' | 'unchanged' | 'unavailable' | 'limited' | 'day-limited' | 'no-picture';
 type Sample = { fingerprint: Uint8Array; capturedAt: number };
 type Preview = Sample & { image: string };
 type Detection = DetectedSample & { capturedAt: number };
@@ -190,7 +191,8 @@ export async function encodeProgrammeGraphic(sample: GraphicSample): Promise<str
 
 export function parseGraphicReply(value: unknown): GraphicReply {
   if (!value || typeof value !== 'object') return {status: 'unavailable'};
-  const {status, text} = value as {status?: unknown; text?: unknown};
+  const {status, text, retryAtMs} = value as {status?: unknown; text?: unknown; retryAtMs?: unknown};
+  if (status === 'day-limited' && isRoomAiResetAt(retryAtMs)) return {status,retryAtMs};
   if (status === 'limited' || status === 'empty') return {status};
   if (status !== 'read' || typeof text !== 'string' || text.length > 1000) return {status: 'unavailable'};
   const line = text.normalize('NFC').replace(/[\p{Cc}\p{Cf}]/gu, ' ').replace(/\s+/gu, ' ').trim();
@@ -208,15 +210,19 @@ export function createHostScreenVision(deps: {
   request: (scope: GraphicScope, image: string, signal: AbortSignal) => Promise<GraphicReply>;
   changed: () => void;
   now?: () => number;
+  wallNow?: () => number;
   setTimer?: (run: () => void, ms: number) => ReturnType<typeof setTimeout>;
   clearTimer?: (timer: ReturnType<typeof setTimeout>) => void;
 }) {
   const now = deps.now ?? (() => performance.now());
+  const wallNow = deps.wallNow ?? Date.now;
   const setTimer = deps.setTimer ?? setTimeout, clearTimer = deps.clearTimer ?? clearTimeout;
   let scope: GraphicScope | undefined, automatic = false, phase: Phase = 'off';
   let operation: AbortController | undefined, timer: ReturnType<typeof setTimeout> | undefined;
   let preview: Preview | undefined, previewTimer: ReturnType<typeof setTimeout> | undefined;
   let result: {text: string; capturedAt: number} | undefined, resultTimer: ReturnType<typeof setTimeout> | undefined;
+  let dayLimit: {roomId: string; retryAtMs: number} | undefined;
+  const waitForDay = (roomId: string) => dayLimit?.roomId===roomId ? Math.max(0,dayLimit.retryAtMs-wallNow()) : 0;
   let limitedRoom: string | undefined, autoPaused = false, lastSent = -Infinity;
   const previous = new Map<GraphicEdge, Omit<Detection, 'canvas' | 'edge'>>();
   const actedOn: Uint8Array[] = [];
@@ -243,7 +249,17 @@ export function createHostScreenVision(deps: {
   }
 
   function schedule() {
-    if (timer !== undefined || !scope || !automatic || autoPaused || limitedRoom === scope.roomId) return;
+    if (timer !== undefined || !scope || limitedRoom === scope.roomId) return;
+    const wait=waitForDay(scope.roomId);
+    if(wait>0){
+      timer=setTimer(()=>{
+        timer=undefined;
+        if(scope&&waitForDay(scope.roomId)===0&&phase==='day-limited')show('watching');
+        schedule();
+      },wait);
+      return;
+    }
+    if(!automatic||autoPaused)return;
     timer = setTimer(() => {
       timer = undefined;
       void scan().finally(schedule);
@@ -262,7 +278,7 @@ export function createHostScreenVision(deps: {
 
   async function send(expected: GraphicScope, sample: Preview, controller: AbortController, auto: boolean) {
     if (!current(expected, controller) || !fresh(sample.capturedAt, PREVIEW_MS) ||
-        (auto && !deps.autoAllowed()) || limitedRoom === expected.roomId) return;
+        (auto && !deps.autoAllowed()) || limitedRoom === expected.roomId || waitForDay(expected.roomId)>0) return;
     lastSent = now();
     actedOn.push(sample.fingerprint);
     if (actedOn.length > 20) actedOn.shift();
@@ -277,6 +293,11 @@ export function createHostScreenVision(deps: {
     }
     if (!current(expected, controller)) return;
     if (reply.status === 'limited') limitedRoom = expected.roomId;
+    if (reply.status === 'day-limited') {
+      dayLimit={roomId:expected.roomId,retryAtMs:reply.retryAtMs};
+      actedOn.pop(); // No provider call was made for this crop.
+      if(waitForDay(expected.roomId)===0){show('watching');return}
+    }
     if (reply.status === 'unavailable') autoPaused = true;
     if (reply.status === 'read' && fresh(sample.capturedAt, GRAPHIC_CONTEXT_MS)) {
       result = {text: reply.text, capturedAt: sample.capturedAt};
@@ -291,7 +312,7 @@ export function createHostScreenVision(deps: {
   async function scan() {
     const expected = scope;
     if (!expected || !current(expected) || operation || preview || !automatic || autoPaused ||
-        limitedRoom === expected.roomId || !deps.autoAllowed()) {
+        limitedRoom === expected.roomId || waitForDay(expected.roomId)>0 || !deps.autoAllowed()) {
       previous.clear();
       return;
     }
@@ -343,13 +364,13 @@ export function createHostScreenVision(deps: {
     clearPreview();
     clearResult();
     previous.clear();
-    show(next ? limitedRoom === next.roomId ? 'limited' : 'watching' : 'off');
+    show(next ? limitedRoom === next.roomId ? 'limited' : waitForDay(next.roomId)>0 ? 'day-limited' : 'watching' : 'off');
     schedule();
   }
 
   async function prepare(region: GraphicRegion) {
     const expected = scope;
-    if (!expected || !current(expected) || operation || limitedRoom === expected.roomId) return;
+    if (!expected || !current(expected) || operation || limitedRoom === expected.roomId || waitForDay(expected.roomId)>0) return;
     clearPreview();
     clearResult();
     const controller = new AbortController();

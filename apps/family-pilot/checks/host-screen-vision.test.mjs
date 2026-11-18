@@ -106,3 +106,41 @@ test('manual preview is local and expired or cancelled work cannot attach text a
   assert.equal(reader.snapshot().phase,'unchanged');
   assert.equal(requests.length,2);
 });
+
+test('a room-day pause expires without latching the same graphic or requiring a reload',async t=>{
+ const original=globalThis.document;
+ t.after(()=>{globalThis.document=original});
+ globalThis.document={createElement:()=>({
+  getContext:()=>({drawImage(){},getImageData:()=>({data:new Uint8ClampedArray(160*32*4)})}),
+  toBlob:resolve=>resolve(new Blob(['test crop'],{type:'image/jpeg'}))
+ })};
+ const midnight=(Math.floor(Date.now()/86400000)+1)*86400000;
+ let time=midnight-100,called=0,id=0;
+ const scheduled=new Map();
+ const reader=createHostScreenVision({
+  scopeCurrent:()=>true,autoAllowed:()=>true,changed(){},now:()=>time,wallNow:()=>time,
+  capture:async()=>({width:1280,height:720,close(){}}),
+  request:async()=>++called===1?{status:'day-limited',retryAtMs:midnight}:{status:'read',text:'FOX 1 - 0 OWL'},
+  setTimer:(run,delay)=>{scheduled.set(++id,{run,delay});return id},
+  clearTimer:timer=>{scheduled.delete(timer)}
+ });
+ assert.deepEqual(parseGraphicReply({status:'day-limited',retryAtMs:midnight}),{status:'day-limited',retryAtMs:midnight});
+ assert.deepEqual(parseGraphicReply({status:'day-limited',retryAtMs:midnight+1}),{status:'unavailable'});
+ reader.setScope({roomId:'vision-day-test',hostToken:'host',track:makeTrack(),startedAt:time-100});
+ await reader.prepare('centre');
+ await reader.confirm();
+ assert.equal(reader.snapshot().phase,'day-limited');
+ await reader.prepare('centre');
+ assert.equal(reader.snapshot().phase,'day-limited');
+ assert.equal(called,1);
+ assert.equal(scheduled.size,1);
+ const [wake]=scheduled.values();
+ assert.equal(wake.delay,100);
+ time=midnight;
+ wake.run();
+ assert.equal(reader.snapshot().phase,'watching');
+ await reader.prepare('centre');
+ await reader.confirm();
+ assert.equal(reader.text(),'FOX 1 - 0 OWL');
+ assert.equal(called,2);
+});

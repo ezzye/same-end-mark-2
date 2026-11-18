@@ -1,6 +1,7 @@
 import {createHash} from 'node:crypto';
 import {openaiGrantFromEnv} from './ai-provider-router.mjs';
-import {reserveAiCredit,validAiCreditGrant} from './ai-credit-budget.mjs';
+import {validAiCreditGrant} from './ai-credit-budget.mjs';
+import {reserveRoomAi,roomAiReservationCurrent,roomAiResetAt} from './room-ai-budget.mjs';
 
 export const SCREEN_VISION_MAX_JPEG_BYTES=96*1024;
 export const SCREEN_VISION_MAX_DIMENSION=768;
@@ -136,8 +137,7 @@ export function createScreenVisionReaderFromEnv({store,env=process.env,fetchImpl
   const roomKey='AI_SCREEN_VISION#'+digest(roomId);
   const id=digest(requestId);
   const active=()=>!signal?.aborted&&now()<started+REQUEST_TIMEOUT_MS&&now()<roomExpiresAtMs&&now()>=grant.startMs&&now()<grant.endMs;
-  const reservation=await reserveAiCredit({store,grant,maxMicroUsd:SCREEN_VISION_REQUEST_MICRO_USD,
-   ...(now===Date.now?{}:{nowMs:started}),prepareTransaction:async()=>{
+  const reservation=await reserveRoomAi({store,roomId,grant,maxMicroUsd:SCREEN_VISION_REQUEST_MICRO_USD,now,prepareTransaction:async()=>{
     const [room,blocked,visionBlocked,authorization]=await Promise.all([store.get(roomKey),store.get(blockedKey),store.get(visionBlockedKey),roomAuthorizationCheck?.()]);
     if(!active()||blocked!==null||visionBlocked!==null||(roomAuthorizationCheck&&!authorization))return failure('unavailable');
     const reserved=room===null?0:room?.data?.reservedMicroUsd;
@@ -151,12 +151,13 @@ export function createScreenVisionReaderFromEnv({store,env=process.env,fetchImpl
     return {ok:true,operations:[
      {key:blockedKey,check:true},
      {key:visionBlockedKey,check:true},
-     ...(authorization?[authorization]:[]),
+     ...(authorization&&typeof authorization==='object'?[authorization]:[]),
      {key:roomKey,expected:room?.version,expiresAtMs:roomExpiresAtMs+DAY_MS,
       data:{schema:1,reservedMicroUsd:reserved+SCREEN_VISION_REQUEST_MICRO_USD,requests:[...requests,id]}}
     ]};
    }});
   if(!reservation.ok){
+   if(['room_day_budget_exhausted','day_changed'].includes(reservation.reason))return {...failure('day_budget_exhausted'),retryAtMs:reservation.retryAtMs};
    if(reservation.reason==='room_budget_exhausted')return failure('budget_exhausted');
    return failure(reservation.reason==='duplicate'?'duplicate':'unavailable');
   }
@@ -168,15 +169,17 @@ export function createScreenVisionReaderFromEnv({store,env=process.env,fetchImpl
   if(remaining<=0)return failure('unavailable');
   const timeout=AbortSignal.timeout(remaining);
   const requestSignal=signal?AbortSignal.any([signal,timeout]):timeout;
+  const body=JSON.stringify({model:MODEL,service_tier:'default',store:false,stream:false,reasoning_effort:'none',
+   max_completion_tokens:MAX_OUTPUT_TOKENS,response_format:{type:'json_object'},messages:[
+    {role:'system',content:INSTRUCTIONS},
+    {role:'user',content:[{type:'image_url',image_url:{url:'data:image/jpeg;base64,'+image.jpeg.toString('base64'),detail:'high'}}]}
+   ]});
   try{
+   if(requestSignal.aborted)return failure('unavailable');
+   if(!roomAiReservationCurrent(reservation,now()))return {...failure('day_budget_exhausted'),retryAtMs:roomAiResetAt(reservation.day)};
    const response=await fetchImpl('https://api.openai.com/v1/chat/completions',{
     method:'POST',redirect:'error',signal:requestSignal,
-    headers:{authorization:`Bearer ${apiKey}`,'content-type':'application/json'},
-    body:JSON.stringify({model:MODEL,service_tier:'default',store:false,stream:false,reasoning_effort:'none',
-     max_completion_tokens:MAX_OUTPUT_TOKENS,response_format:{type:'json_object'},messages:[
-      {role:'system',content:INSTRUCTIONS},
-      {role:'user',content:[{type:'image_url',image_url:{url:'data:image/jpeg;base64,'+image.jpeg.toString('base64'),detail:'high'}}]}
-     ]})
+    headers:{authorization:`Bearer ${apiKey}`,'content-type':'application/json'},body
    });
    if(!response?.ok){
     void response?.body?.cancel().catch(()=>{});

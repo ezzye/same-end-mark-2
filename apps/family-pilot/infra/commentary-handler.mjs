@@ -13,7 +13,7 @@ const exact=(v,keys)=>!!v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v
 const key=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{43}$/.test(v);
 const matches=(token,digest)=>typeof digest==='string'&&/^[a-f0-9]{64}$/.test(digest)&&timingSafeEqual(Buffer.from(hash(token),'hex'),Buffer.from(digest,'hex'));
 /** Separate text-only endpoint: room control and programme media never await it. */
-export function makeCommentaryHandler({store,generate,origin,additionalFrontendOrigins=[],now=Date.now,roomKeyForId=roomStorageKey,reportError=()=>{}}={}){
+export function makeCommentaryHandler({store,requestStore=store,generate,origin,additionalFrontendOrigins=[],now=Date.now,roomKeyForId=roomStorageKey,reportError=()=>{}}={}){
  if(!store||typeof origin!=='string'||!/^https?:\/\//.test(origin)||new URL(origin).origin!==origin)throw Error('Invalid commentary configuration');
  const allowedOrigins=parseFrontendOrigins(additionalFrontendOrigins);
  return async event=>{
@@ -47,8 +47,8 @@ export function makeCommentaryHandler({store,generate,origin,additionalFrontendO
    };
    if(!authorised(room,t))return reply(403,{code:'COMMENTARY_HOST'},true);
    if(typeof generate!=='function')return reply(503,{code:'COMMENTARY_UNAVAILABLE'},true);
-   // Claim this request ID against the authorised room revision before calling
-   // the provider. Different IDs have no shared counter or timing dependency.
+   // Claim the request before billing and include a room revision check when
+   // room authority and request records live in the same store.
    const roomStateKey=roomKeyForId(body.roomId);
    const requestKey='AI_REQ#'+body.roomId+'#'+hash(body.requestId);
    let reserved=false;
@@ -57,21 +57,34 @@ export function makeCommentaryHandler({store,generate,origin,additionalFrontendO
     const authorized=authorization?.data;
     if(!authorised(authorized,now()))return reply(403,{code:'COMMENTARY_HOST'},true);
     if(authorized.creationClass!==undefined&&authorized.creationClass!=='public')return reply(503,{code:'COMMENTARY_UNAVAILABLE'},true);
-    if(await store.get(requestKey))return reply(409,{code:'COMMENTARY_DUPLICATE'},true);
-    reserved=await store.transact([
-     {key:roomStateKey,expected:authorization.version,check:true},
+    if(await requestStore.get(requestKey))return reply(409,{code:'COMMENTARY_DUPLICATE'},true);
+    reserved=await requestStore.transact([
+     ...(requestStore===store?[{key:roomStateKey,expected:authorization.version,check:true}]:[]),
      {key:requestKey,expected:undefined,data:{reservedAt:t},expiresAtMs:authorized.expiresAtMs}
     ]);
     if(reserved)break;
     authorization=await store.get(roomStateKey);
    }
    if(!reserved)return reply(503,{code:'COMMENTARY_UNAVAILABLE'},true);
-   // Reservation precedes billing. Failed or uncertain provider calls retain the claim;
-   // duplicates never replay a call, and no transcript/output is persisted.
-   const beforeProvider=(await store.get(roomKeyForId(body.roomId)))?.data;
-   if(!authorised(beforeProvider,now()))return reply(409,{code:'COMMENTARY_STALE'},true);
+   // Failed or uncertain provider calls retain the claim. Duplicates never
+   // replay a provider call, and the claim contains no transcript or output.
+   const checkRoom=async()=>{
+    const current=await store.get(roomStateKey);
+    if(!authorised(current?.data,now()))return null;
+    return {key:roomStateKey,expected:current.version,check:true};
+   };
+   if(!await checkRoom())return reply(409,{code:'COMMENTARY_STALE'},true);
+   const roomAuthorization={roomId:room.roomId,store,check:checkRoom};
    let result;
-   try{const generated=await generate({transcripts,...(purpose!=='commentary'?{purpose}:{}),...(freshRefs?{freshRefs}:{}),...(context?{context}:{})});result=purpose==='event-selection'?validateEventSelectionResult(generated,transcripts):purpose==='editor'?validateEditorResult({kind:generated.kind,headline:generated.headline,text:generated.text,significance:generated.significance,evidence:generated.evidence,model:generated.model,...(generated.notes?.length?{notes:generated.notes}:{}),...(generated.explainer?{explainer:generated.explainer}:{}),...(generated.revises?{revises:generated.revises}:{})},transcripts,freshRefs):validateCommentaryResult({text:generated.text,evidence:generated.evidence,model:generated.model},transcripts,purpose)}catch(error){report(error);if(error?.code==='COMMENTARY_UNAVAILABLE')return reply(503,{code:'COMMENTARY_UNAVAILABLE'},true);if(error?.code==='COMMENTARY_POLICY')return reply(422,{code:'COMMENTARY_DECLINED'},true);return reply(503,{code:'COMMENTARY_FAILED'},true)}
+   try{const generated=await generate({transcripts,...(purpose!=='commentary'?{purpose}:{}),...(freshRefs?{freshRefs}:{}),...(context?{context}:{})},roomAuthorization);result=purpose==='event-selection'?validateEventSelectionResult(generated,transcripts):purpose==='editor'?validateEditorResult({kind:generated.kind,headline:generated.headline,text:generated.text,significance:generated.significance,evidence:generated.evidence,model:generated.model,...(generated.notes?.length?{notes:generated.notes}:{}),...(generated.explainer?{explainer:generated.explainer}:{}),...(generated.revises?{revises:generated.revises}:{})},transcripts,freshRefs):validateCommentaryResult({text:generated.text,evidence:generated.evidence,model:generated.model},transcripts,purpose)}catch(error){
+    let code,retryAtMs;
+    try{code=error?.code;if(code==='COMMENTARY_ROOM_DAY_LIMIT')retryAtMs=error.retryAtMs}catch{}
+    if(code==='COMMENTARY_ROOM_DAY_LIMIT'&&Number.isSafeInteger(retryAtMs)&&retryAtMs%86400000===0)return reply(429,{code,retryAtMs},true);
+    report(error);
+    if(code==='COMMENTARY_UNAVAILABLE')return reply(503,{code:'COMMENTARY_UNAVAILABLE'},true);
+    if(code==='COMMENTARY_POLICY')return reply(422,{code:'COMMENTARY_DECLINED'},true);
+    return reply(503,{code:'COMMENTARY_FAILED'},true);
+   }
    const current=(await store.get(roomKeyForId(body.roomId)))?.data;
    if(!authorised(current,now()))return reply(409,{code:'COMMENTARY_STALE'},true);
    return reply(200,{requestId:body.requestId,result},true);

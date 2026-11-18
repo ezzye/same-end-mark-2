@@ -1,6 +1,6 @@
 import {repetitiveSpeech} from '../speech-concern.mjs';
 import {randomKey} from './authority';
-import {CommentaryRetryableError,CommentaryRateLimitError,CommentaryUnavailableError} from './ai-request';
+import {CommentaryRetryableError,CommentaryRateLimitError,CommentaryRoomDayLimitError,CommentaryUnavailableError} from './ai-request';
 import {decodeClipAudio,type ClipAudioFocus} from './clip-audio';
 import {acquireLocalSpeechLease,localTranscriberPrepared} from './local-transcriber';
 import {signClipAudioProof} from './clip-caption-room';
@@ -120,7 +120,7 @@ export function createClipCaptionController(){
       if(!result)result=await publishResult(data,requestId,current);
       c.status(result.text?'Caption written from the clip\'s sound.':recognitionPublished?'No caption could be written. The clip\'s transcript remains available.':'No caption could be written. Original clip caption kept.');
     }catch(error){
-      if(ctx===c&&enabled&&v===generation&&c.current())c.status(error instanceof CommentaryUnavailableError?error.message:recognitionPublished?'Caption writing unavailable. The clip\'s transcript remains available.':'Caption writing unavailable. Original caption and clip are ready.');
+      if(ctx===c&&enabled&&v===generation&&c.current())c.status(error instanceof CommentaryUnavailableError||error instanceof CommentaryRoomDayLimitError?error.message:recognitionPublished?'Caption writing unavailable. The clip\'s transcript remains available.':'Caption writing unavailable. Original caption and clip are ready.');
     }finally{
       if(abort===a){abort=undefined;activeJob=undefined}
       if(ctx===c&&enabled&&v===generation)void run();

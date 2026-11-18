@@ -19,6 +19,7 @@ export function makeScreenReadingHandler(authorise, readScreen) {
   if (signal?.aborted || typeof readScreen !== 'function') return {status:200,data:unavailable};
   try {
    const result=await readScreen({roomId:room.roomId,roomExpiresAtMs:room.expiresAtMs,requestId:body.requestId,jpeg,...(signal?{signal}:{}),...(room.roomAuthorizationCheck?{roomAuthorizationCheck:room.roomAuthorizationCheck}:{})});
+   if (!result?.ok && result?.reason==='day_budget_exhausted') return {status:200,data:{status:'day-limited',retryAtMs:result.retryAtMs}};
    if (!result?.ok) return {status:200,data:{status:result?.reason==='budget_exhausted'||result?.reason==='duplicate'?'limited':result?.reason==='no_text'?'empty':'unavailable'}};
    const text=typeof result.text==='string'?result.text.trim():'';
    if (!text) return {status:200,data:{status:'empty'}};

@@ -15,28 +15,29 @@ const same=(a,b)=>a.id===b.id && a.startMs===b.startMs && a.endMs===b.endMs && a
 
 // An optional transaction preparation function rereads related records on each
 // conflict. Its writes must commit with the grant increment or all fail together.
-export async function reserveAiCredit({store,grant,maxMicroUsd,nowMs,prepareTransaction}={}){
- if(!validAiCreditGrant(grant) || !int(maxMicroUsd) || maxMicroUsd<=0 || (nowMs!==undefined && !int(nowMs))) return {ok:false,reason:'invalid_config'};
+export async function reserveAiCredit({store,grant,maxMicroUsd,nowMs,now=Date.now,prepareTransaction}={}){
+ if(!validAiCreditGrant(grant) || !int(maxMicroUsd) || maxMicroUsd<=0 || (nowMs!==undefined ? !int(nowMs) : typeof now!=='function')) return {ok:false,reason:'invalid_config'};
  if(!store || typeof store.get!=='function' || typeof store.transact!=='function') return {ok:false,reason:'store_unavailable'};
+ const time=()=>nowMs===undefined?now():nowMs;
  const g={id:grant.id,startMs:grant.startMs,endMs:grant.endMs,budgetMicroUsd:grant.budgetMicroUsd};
+ const active=ms=>int(ms)&&ms>=g.startMs&&ms<g.endMs;
  const key='AI_CREDIT_GRANT#'+createHash('sha256').update(g.id,'utf8').digest('hex');
  for(let i=0;i<ATTEMPTS;i++){
-  const now=nowMs===undefined?Date.now():nowMs;
-  if(now<g.startMs || now>=g.endMs) return {ok:false,reason:'grant_inactive'};
+  if(!active(time())) return {ok:false,reason:'grant_inactive'};
   let current;
   try{current=await store.get(key)}catch{return {ok:false,reason:'store_unavailable'}}
   if(current!==null && (!current || !int(current.version) || current.version<1 || !validLedger(current.data))) return {ok:false,reason:'corrupt_ledger'};
   if(current!==null && !same(current.data.grant,g)) return {ok:false,reason:'grant_mismatch'};
   const reserved=current===null?0:current.data.reservedMicroUsd;
   if(maxMicroUsd>g.budgetMicroUsd-reserved) return {ok:false,reason:'budget_exhausted'};
-  if((nowMs===undefined?Date.now():nowMs)>=g.endMs) return {ok:false,reason:'grant_inactive'};
+  if(!active(time())) return {ok:false,reason:'grant_inactive'};
   const next=reserved+maxMicroUsd;
   const op={key,data:{schema:1,grant:g,reservedMicroUsd:next},expiresAtMs:g.endMs+RETENTION};
   if(current!==null) op.expected=current.version;
   try{
    const related=prepareTransaction?await prepareTransaction():{ok:true,operations:[]};
    if(!related.ok)return related;
-   if((nowMs===undefined?Date.now():nowMs)>=g.endMs) return {ok:false,reason:'grant_inactive'};
+   if(!active(time())) return {ok:false,reason:'grant_inactive'};
    if(await store.transact([op,...related.operations])) return {ok:true,reservedMicroUsd:next,remainingMicroUsd:g.budgetMicroUsd-next};
   }
   catch{return {ok:false,reason:'store_unavailable'}}
