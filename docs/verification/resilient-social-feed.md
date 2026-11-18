@@ -301,3 +301,5 @@ The [three-window real-football Editor check](decisive-football-editor-20261117.
 [Room creation and invitation continuity](open-room-creation-20261117.md) records the removal of both creation-frequency quotas and the fixed room pool. The public cutover retained an old invitation, admitted a viewer through a newly listed room and delivered a signed, playable post in a separate unlisted room. Cross-network recovery and multi-sharer editorial quality remain separate acceptance gates.
 
 The [two-match Editor evaluation](decisive-football-editor-20261117.md#two-independently-labelled-football-matches) recorded one clear signed goal from two independently labelled incidents. The other goal was missed and the runtime remains held. A separate [physical Pixel check](open-room-creation-20261117.md#new-ordinary-room-ids-on-a-physical-pixel) verified deliberate peer playback in a newly allocated room on 5G.
+
+[Repairing one damaged piece after page closure](post-reopen-piece-repair-20261118.md) adds SF-02 and SF-03 evidence for a returning viewer who completes the original highlight from an alternate holder after the sharer leaves.
