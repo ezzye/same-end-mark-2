@@ -32,6 +32,15 @@ export function buildReceivedRecap(items:readonly TimelineItem[], context:RecapC
   for(const item of items){
     if(item.type==='transcript'){
       if(item.value.uncertainStart)continue;
+      // The visible paragraph can span separately signed excerpts. Preserve its
+      // row target and latest discovery order without inventing a shared recording.
+      const members=item.value.members, joined=members.map(entry=>entry.text).join(' '), first=members[0], last=members.at(-1);
+      if(context.readableOnly&&members.length>1&&first&&last&&readableNarrative(joined)&&members.every(entry=>entry.roomId===first.roomId&&entry.sourceKey===first.sourceKey&&!!entry.id&&Number.isSafeInteger(entry.startMs)&&Number.isSafeInteger(entry.endMs)&&entry.startMs>=0&&entry.endMs>entry.startMs&&!transcriptNeedsReview(entry)&&!correctionLead(entry.text))){
+        const value:RecapExcerpt={key:item.key,kind:'transcript',text:joined,sourceKey:first.sourceKey,sourceId:last.id,captureSession:null,sourceStartMs:first.startMs,sourceEndMs:last.endMs,revised:members.some(entry=>entry.revision>0)};
+        const candidate={value,order:context.discoveryOrder?.('transcript',last.id)};
+        for(const entry of members)transcriptById.set(identity(entry.roomId,entry.sourceKey,entry.id),candidate);
+        candidatesWithEvidence.push(candidate);continue;
+      }
       for(const entry of item.value.members){
         if((context.readableOnly&&!readableNarrative(entry.text)&&!correctionLead(entry.text))||!entry.roomId||!entry.sourceKey||!entry.id||!Number.isSafeInteger(entry.startMs)||!Number.isSafeInteger(entry.endMs)||entry.startMs<0||entry.endMs<=entry.startMs||transcriptNeedsReview(entry)||!complete(entry.text)||entry.text.trim().split(/\s+/u).length<4)continue;
         const p=position('transcript',entry);
