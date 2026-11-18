@@ -125,3 +125,35 @@ test('a contrasting pair of lower score labels and its inked dark cell can veto 
   assert.equal(result.splitGraphic, true);
   assert.equal(result.ribbon, undefined);
 });
+
+test('a complete dark panel with light lettering can be inverted in the full band', () => {
+  const width = 800, height = 123;
+  const data = new Uint8ClampedArray(width * height * 4);
+  function paint(x, y, rgb) { data.set([...rgb, 255], (y * width + x) * 4); }
+  function board(left, top, background, lettering) {
+    for (let y = 0; y < 30; y++) {
+      for (let x = 0; x < 285; x++) {
+        const ink = y >= 6 && y < 24 && x > 9 && x < 268 && x % 14 < 4;
+        paint(left + x, top + y, ink ? lettering : background);
+      }
+    }
+  }
+  const dark = [17, 25, 33], white = [245, 245, 245];
+  const read = () => inspectScoreStrips({ width, height, data });
+  const clear = () => {
+    for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) paint(x, y, [20, 115, 70]);
+  };
+  clear();
+  board(24, 22, dark, white);
+  const { darkPanel, ribbon } = read();
+  assert.equal(ribbon, undefined);
+  assert.ok(darkPanel && darkPanel.x <= 24 && darkPanel.x + darkPanel.width >= 309);
+  assert.ok(darkPanel.y <= 22 && darkPanel.y + darkPanel.height >= 52);
+  board(460, 62, dark, white);
+  assert.equal(read().ambiguous, true, 'two complete dark plates');
+  for (const [left, background, ink] of [[0, dark, white], [24, dark, dark], [24, dark, [65,70,74]], [24, [95,20,15], white]]) {
+    clear();
+    board(left, 22, background, ink);
+    assert.equal(read().darkPanel, undefined);
+  }
+});
