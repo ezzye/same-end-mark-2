@@ -79,3 +79,21 @@ A Pixel 10 Pro XL opened the exact public client in Chrome 157 over cellular wit
 In a new unlisted room on the published client, a viewer with zero peers reopened the 66,750-byte signed AAC. A temporary read interruption affected only this owned test page. A read-only inspection confirmed the local bytes survived. After a trusted press on Retry, the viewer successfully reread its audio store within 140 ms. The post was ready 1.142 seconds after entry. No play or decode occurred before deliberate Play. The first native playback call was muted at 1.644230 seconds, the exact bookmark. The decoder advanced to 4,524 bytes. There were zero new peer requests on this page. The file digest matched the original. Turning off storage stopped the player and removed its audio, and another page reopen confirmed deletion. The owned Mac browser contexts closed. The host used a generated fixture signer; the viewer's public application and coordinator configuration were unchanged.
 
 The [hosted macOS composer job](https://github.com/ezzye/same-end-mark-2/actions/runs/44346114430) recorded zero executed steps. GitHub reported an account billing or spending-limit restriction. The 20 Mac browser cases above were run locally. The Pages deployment job completed successfully.
+
+## Reading saved audio and pictures when a viewer returns
+
+A returning viewer can have clips saved in several rooms. The previous app asked IndexedDB for every audio and picture record twice, then filtered those records in JavaScript. The revised reads use the existing room, clip and source keys. The audio and picture lookups each request only their own media in the active room’s storage namespace, including saved posts from authorised additional sharers.
+
+A desktop Chrome 156 comparison used records written by the previous version. The generated library covered three rooms, a different publisher namespace in the same room, and a second authorised sharer in the active namespace. Both implementations returned the same two audio items and three pictures with matching signed metadata, publisher details and SHA-256 digests.
+
+| Payload returned by IndexedDB | Previous reads | Scoped reads |
+| --- | ---: | ---: |
+| Audio restore | 23 records, 9,854,976 bytes | 2 records, 393,216 bytes |
+| Picture restore | 23 records, 9,854,976 bytes | 3 records, 6,144 bytes |
+| Combined | 19,709,952 bytes | 399,360 bytes |
+
+The predeclared comparison required identical useful records and zero payload from other namespaces or the other media family in the scoped reads. It counts bytes returned to the application. It does not measure physical I/O, peak memory, time saved on a phone or the cause of past sharing interruptions. The first generated JPEG exceeded the allowed metadata length and the browser closed cleanly. Replacing it with a valid JPEG let the comparison run.
+
+In a separate two-browser Mac test, a peer sent a signed audio post, the viewer paused it, and the sender departed. The reopened tab encountered a staged read failure. Retry recovered the saved post with zero peers in 246 ms. Playback waited for the viewer, resumed at the saved position with mute preserved, and opting out removed the saved audio. An independent reviewer checked the key bounds, error handling, legacy records and all publisher keys.
+
+Global quotas still cover every room. The write path checks those limits when saving media, including in-memory items that need saving during storage enablement. The measured improvement applies to restoring the saved audio and picture records. It does not cover those quota checks, other metadata reads or all work during rejoin.

@@ -61,12 +61,12 @@ export function assertMutedAudioResume(played,post,savedPosition){
 export function installDurableAudioReadFailure(){
  // Only this reopened fixture tab. The app's savedAudio() validates and can
  // discard invalid rows in a read-write transaction. Leave our independent
- // readonly inspection, other object stores, and the original bytes alone.
+ // readonly inspection, quota checks on writes, and the original bytes alone.
  const getAll=IDBObjectStore.prototype.getAll;
  const fault=window.__durableAudioReads={blocked:0,afterRetry:0,released:false};
  IDBObjectStore.prototype.getAll=function(...args){
   const tx=this.transaction;
-  if(this.name==='audio'&&tx.db.name==='same-end-social-feed-v1'&&tx.mode==='readwrite'&&tx.objectStoreNames.length===2&&tx.objectStoreNames.contains('state')){
+  if(args[0] instanceof IDBKeyRange&&this.name==='audio'&&tx.db.name==='same-end-social-feed-v1'&&tx.mode==='readwrite'&&tx.objectStoreNames.length===2&&tx.objectStoreNames.contains('state')){
    if(!fault.released){fault.blocked++;throw new DOMException('Synthetic temporary saved audio read error','UnknownError')}
    fault.afterRetry++;
   }
