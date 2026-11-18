@@ -9,6 +9,87 @@ const {createSelectedMediaShare}=mod.exports;
 class Element {constructor(tag){this.tag=tag;this.children=[];this.listeners={};this.hidden=false;this.value='';this.textContent='';this.open=false;this.style={};this.dataset={};this.isConnected=true}append(...nodes){this.children.push(...nodes)}replaceChildren(...nodes){this.children=[...nodes]}insertBefore(node,before){this.children.splice(this.children.indexOf(before),0,node)}setAttribute(){}removeAttribute(){}addEventListener(type,fn){(this.listeners[type]??=[]).push(fn)}dispatch(type){for(const fn of this.listeners[type]||[])fn()}dispatchEvent(event){this.dispatch(event.type)}showModal(){this.open=true}close(){this.open=false;this.dispatch('close')}focus(){document.activeElement=this}pause(){}play(){this.playCalls=(this.playCalls||0)+1;return Promise.resolve()}click(){this.onclick?.()}}
 let active=[];afterEach(()=>{for(const ui of active)ui.close();active=[]});
 const tick=()=>new Promise(resolve=>setTimeout(resolve,0));
+
+test('sharing an automatic capture cue requires words before preparing a link or reading media', async () => {
+  let reads = 0, links = 0;
+  const f = fixture(async () => { reads++; return [Uint8Array.of(1)]; }, true, undefined, () => { links++; });
+  const input = f.dialog.children.find(el => el.children[0]?.tag === 'textarea').children[0];
+  const stamp = '2026-11-17T12:00:00Z';
+  for (const suffix of ['', ' · Audio suggests a possible moment', ' · audio hint: goal · partial clip']) {
+    f.card.caption = `Recorded moment · about ${stamp}${suffix}`;
+    f.ui.close();
+    f.ui.open(f.card);
+    assert.equal(input.value, '');
+    assert(f.button('Use full original caption').hidden);
+    for (const action of ['Prepare caption and room link', 'Prepare selected media']) {
+      f.button(action).click();
+      await tick();
+      assert(f.button('Copy caption').hidden);
+      assert(f.button('Share file').hidden);
+    }
+  }
+  assert.equal(reads, 0);
+  assert.equal(links, 0);
+  input.value = 'The keeper tips the header over.';
+  input.dispatch('input');
+  f.button('Prepare selected media').click();
+  await tick();
+  f.button('Copy caption').click();
+  await tick();
+  assert.equal(f.getCopied(), `${input.value}\n\nSharer’s video, limited context.\nJoin our room: ${directLink}`);
+  assert.equal(reads, 1);
+  assert.equal(links, 1);
+});
+
+test('receiving and withdrawing clip words preserves a member draft and clears the prepared handoff', async () => {
+  let source;
+  const f = fixture(async () => [Uint8Array.of(1)], true, undefined, undefined, () => source);
+  f.ui.close();
+  f.card.caption = 'Recorded moment · 2026-11-17T12:00:00Z';
+  f.ui.open(f.card);
+  const input = f.dialog.children.find(el => el.children[0]?.tag === 'textarea').children[0];
+  assert.equal(input.value, '');
+  input.value = 'Watch how the keeper gets across.';
+  input.dispatch('input');
+  f.button('Prepare caption and room link').click();
+  await tick();
+  assert.equal(f.button('Copy caption').hidden, false);
+  source = {text: 'The keeper pushes it wide.', ai: false, recognition: true};
+  f.ui.sourceChanged();
+  assert(f.button('Copy caption').hidden);
+  assert.equal(input.value, 'Watch how the keeper gets across.');
+  f.button('Use updated source caption').click();
+  assert.equal(input.value, source.text);
+  f.button('Prepare caption and room link').click();
+  await tick();
+  source = undefined;
+  f.ui.sourceChanged();
+  assert(f.button('Copy caption').hidden);
+  f.button('Prepare caption and room link').click();
+  await tick();
+  assert(f.button('Copy caption').hidden);
+});
+
+test('a manual caption, sharer note and scoreboard reading remain shareable', async () => {
+  const f = fixture(async () => [Uint8Array.of(1)]);
+  const cases = [
+    ['Recorded moment from the opening whistle.', 'Recorded moment from the opening whistle.', ''],
+    ['2026-11-17T12:00Z · possible · Source: Cup semi-final', '', 'Sharer’s note · Cup semi-final'],
+    ['Score: ESP ENG 0-0>0-1 · Source: Cup semi-final', 'ENG moved ahead on the shared scoreboard, from ESP 0–0 ENG to ESP 0–1 ENG.', 'Sharer’s note · Cup semi-final'],
+  ];
+  for (const [caption, words, note] of cases) {
+    f.card.caption = caption;
+    f.ui.close();
+    f.ui.open(f.card);
+    const input = f.dialog.children.find(el => el.children[0]?.tag === 'textarea').children[0];
+    assert.equal(input.value, words);
+    f.button('Prepare caption and room link').click();
+    await tick();
+    f.button('Copy caption').click();
+    await tick();
+    assert.equal(f.getCopied(), [note, words, 'Video from the sharer.'].filter(Boolean).join('\n\n') + '\nJoin our room: ' + directLink);
+  }
+});
 function fixture(read,initialAllowed=true,onRequest=()=>{},onLink=()=>{},caption){const body=new Element('body');globalThis.document={body,createElement:t=>new Element(t)};let copied='',shared=0,allowed=initialAllowed;Object.defineProperty(globalThis,'navigator',{configurable:true,value:{clipboard:{writeText:async t=>{copied=t}},share:async()=>{shared++},canShare:()=>true}});const card={roomId:'AAAAAAAAAAAAAAAAAAAAAA',sourceKey:'source',clipId:'clip',durationMs:1000,caption:'My view',manifest:{sha256:'hash'},expiresAtMs:Date.now()+60000};const rep={kind:'video',id:card.clipId,parent:card,binding:{sourceKey:'source',postId:'clip',sha256:'hash'},expiresAtMs:card.expiresAtMs,byteLength:1,label:'Video excerpt',mime:'video/mp4',filename:'same-end-clip.mp4',durationMs:card.durationMs};const ui=createSelectedMediaShare({caption,list:()=>[rep],current:c=>c===rep,authorized:()=>allowed,request:selected=>{onRequest(()=>{allowed=true},selected);return true},read,link:async(...args)=>(await onLink(...args))??directLink});active.push(ui);ui.open(card);const dialog=body.children[0],button=t=>dialog.children.find(x=>x.tag==='button'&&x.textContent===t);return {ui,card,rep,dialog,button,setAllowed:v=>allowed=v,getCopied:()=>copied,getShared:()=>shared}}
 test('shares only selected verified bytes after permission and preserves public link boundary',async()=>{const f=fixture(async()=>[Uint8Array.of(1)]);f.button('Prepare selected media').click();await tick();assert.equal(f.button('Copy caption').hidden,false);f.button('Copy caption').click();await tick();assert.match(f.getCopied(),/room=AAAAAAAAAAAAAAAAAAAAAA&share=/);assert.doesNotMatch(f.getCopied(),/source=|join=|host=/);f.button('Share file').click();await tick();assert.equal(f.getShared(),1);});
 test('revocation fences preparation and handoff; editing invalidates prepared media',async()=>{let resolve;const f=fixture(()=>new Promise(r=>resolve=r));f.button('Prepare selected media').click();f.setAllowed(false);resolve([new Uint8Array([1])]);await tick();assert.equal(f.button('Share file').hidden,true);assert.equal(f.getShared(),0);});

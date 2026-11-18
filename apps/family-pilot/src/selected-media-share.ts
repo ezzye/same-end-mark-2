@@ -2,7 +2,7 @@ import { roomLinkPreparationMessage } from "./public-room-link";
 import { safeOutboundCaption } from "./outbound-safe";
 import { attachSocialShare } from "./social-share";
 import twitterText from "twitter-text";
-import { clipContextNote, clipScoreObservation, clipSourceNote } from "./clip-presentation";
+import { clipContextNote, clipSourceNote, suggestedShareCaption } from "./clip-presentation";
 import type { ClipCard } from "./clip-contract";
 import type {
   ExportKind,
@@ -57,6 +57,7 @@ export function createSelectedMediaShare(options: {
   label.textContent = "Caption";
   const input = document.createElement("textarea");
   input.rows = 5;
+  input.placeholder = "Describe this moment in your own words.";
   label.append(input);
   const useFull = document.createElement("button");
   useFull.type = "button";
@@ -226,7 +227,7 @@ export function createSelectedMediaShare(options: {
   let currentCard: ClipCard | undefined;
   let currentSource: SourceCaption = { text: "", ai: false };
   const readSource = (card: ClipCard): SourceCaption =>
-    options.caption?.(card) ?? { text: clipScoreObservation(card.caption) ?? (clipSourceNote(card) ? "" : card.caption), ai: false };
+    options.caption?.(card) ?? { text: suggestedShareCaption(card.caption), ai: false };
   const matchesDraftSource = () => currentSource.text === draftOriginal &&
     currentSource.ai === draftAI && !!currentSource.recognition === draftRecognition;
   const showSource = () => {
@@ -387,7 +388,12 @@ export function createSelectedMediaShare(options: {
       return;
     }
     const text = input.value.trim();
-    if ((!text && !shareableNote) || !safeOutboundCaption(text)) {
+    if (!text && !shareableNote) {
+      status.textContent = "Add a caption about this moment before sharing.";
+      input.focus();
+      return;
+    }
+    if (!safeOutboundCaption(text)) {
       status.textContent =
         "Add a caption without private links, invitation details or credentials.";
       return;

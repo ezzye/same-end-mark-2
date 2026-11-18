@@ -341,3 +341,5 @@ The [native-capture cellular trial](scoreboard-outcomes-20261118.md#native-captu
 [A football highlight after the sharer leaves](retained-highlight-cellular-20261118.md) records a fresh 5G Pixel receiving a selected post from the sole remaining holder and playing through its natural end. The owner heard football audio. This contributes physical-device evidence to SF-01, SF-02, SF-03 and SF-07. The linked [repair regression](post-reopen-piece-repair-20261118.md#playing-the-repaired-file-to-the-end) separately checks page closure and damaged partials.
 
 [Programme words on an automatic highlight](programme-words-on-highlights-20261118.md) records when the viewer can read source-timed text before requesting the video, when the app withdraws a claim, and why the real Spain–England penalty still needed better recognition.
+
+[Writing a caption for a shared highlight](capture-cue-share-20261118.md) records the automatic recording cue that appeared in a member’s copied post, the corrected share flow, and a blind comparison that rejected shifting the football speech samples.
