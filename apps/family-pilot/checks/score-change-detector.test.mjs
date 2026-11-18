@@ -4,11 +4,12 @@ import { build } from 'esbuild';
 
 const {
   createScoreChangeDetector,
+  createScoreHighlightDelivery,
   createScreenReading,
   readScreenReadingFrame,
 } = await import('data:text/javascript;base64,' + Buffer.from((await build({
   stdin: {
-    contents: "export * from './src/score-change-detector'; export * from './src/screen-reading';",
+    contents: "export * from './src/score-highlight-delivery'; export * from './src/score-change-detector'; export * from './src/screen-reading';",
     resolveDir: process.cwd(),
   },
   bundle: true, format: 'esm', platform: 'node', write: false,
@@ -41,8 +42,8 @@ test('two old and two changed same-board samples bracket each increment once', (
     const cue = detector.observe(reading, i * 10_000, i * 10_000 + 400);
     return cue ? [cue] : [];
   }), [
-    { lastOldMonoMs: 10_000, firstChangedMonoMs: 20_000, confirmedMonoMs: 30_000, score: scoreChange(0, 0, 1, 0) },
-    { lastOldMonoMs: 40_000, firstChangedMonoMs: 50_000, confirmedMonoMs: 60_000, score: scoreChange(1, 0, 1, 1) },
+    { lastOldMonoMs: 10_000, firstChangedMonoMs: 20_000, confirmedMonoMs: 30_000, score: scoreChange(0, 0, 1, 0), observation: {home: 'HAL', away: 'MAR', homeGoals: 1, awayGoals: 0, minute: 12, second: 30} },
+    { lastOldMonoMs: 40_000, firstChangedMonoMs: 50_000, confirmedMonoMs: 60_000, score: scoreChange(1, 0, 1, 1), observation: {home: 'HAL', away: 'MAR', homeGoals: 1, awayGoals: 1, minute: 13, second: 0} },
   ]);
 });
 
@@ -127,13 +128,13 @@ test('a stable score establishes a capture high-water that survives a streak res
   }
   assert.equal(detector.observe(decision(1, 1, '12:40'), 60_000, 60_000), undefined);
   assert.deepEqual(detector.observe(decision(1, 1, '12:50'), 70_000, 70_000),
-    { lastOldMonoMs: 50_000, firstChangedMonoMs: 60_000, confirmedMonoMs: 70_000, score: scoreChange(1, 0, 1, 1) });
+    { lastOldMonoMs: 50_000, firstChangedMonoMs: 60_000, confirmedMonoMs: 70_000, score: scoreChange(1, 0, 1, 1), observation: {home: 'HAL', away: 'MAR', homeGoals: 1, awayGoals: 1, minute: 12, second: 50} });
   detector.resetCapture();
   detector.observe(oldOne, 0, 0);
   detector.observe(oldTwo, 10_000, 10_000);
   detector.observe(changedOne, 20_000, 20_000);
   assert.deepEqual(detector.observe(changedTwo, 30_000, 30_000),
-    { lastOldMonoMs: 10_000, firstChangedMonoMs: 20_000, confirmedMonoMs: 30_000, score: scoreChange(0, 0, 1, 0) });
+    { lastOldMonoMs: 10_000, firstChangedMonoMs: 20_000, confirmedMonoMs: 30_000, score: scoreChange(0, 0, 1, 0), observation: {home: 'HAL', away: 'MAR', homeGoals: 1, awayGoals: 0, minute: 12, second: 30} });
 });
 
 test('restoring an earlier team total cannot cue even when the combined total rises', () => {
@@ -149,7 +150,7 @@ test('restoring an earlier team total cannot cue even when the combined total ri
     return cue ? [cue] : [];
   });
   assert.deepEqual(cues, [
-    { lastOldMonoMs: 50_000, firstChangedMonoMs: 60_000, confirmedMonoMs: 70_000, score: scoreChange(2, 2, 2, 3) },
+    { lastOldMonoMs: 50_000, firstChangedMonoMs: 60_000, confirmedMonoMs: 70_000, score: scoreChange(2, 2, 2, 3), observation: {home: 'HAL', away: 'MAR', homeGoals: 2, awayGoals: 3, minute: 13, second: 10} },
   ]);
 });
 
@@ -237,13 +238,14 @@ test('a conflicting adjacent clock preserves only a uniquely grounded legacy sco
   ]), {});
 });
 
-function producer({ enabled = true, onCue } = {}) {
-  const cues = [];
+function producer({ enabled = true, onCue, onScreenScore } = {}) {
+  const cues = [], observations = [];
   let monoMs = -10_000, frame, timer, nextDelay, capture = {}, gate = enabled;
   const reader = createScreenReading({
     captureIdentity: () => capture,
     scoreCueEnabled: () => gate,
-    onScoreChange: (...times) => { cues.push(times); return onCue?.(); },
+    onScreenScore,
+    onScoreChange: (old, first, confirmed, score, observation) => { cues.push([old, first, confirmed, score]); observations.push(observation); return onCue?.(); },
     now: () => monoMs,
     changed() {},
     setTimer: (fn,ms) => { timer = fn; nextDelay=ms; return fn; },
@@ -277,7 +279,7 @@ function producer({ enabled = true, onCue } = {}) {
     for (let i = 0; i < 30; i++) await Promise.resolve();
   }
   return {
-    reader, cues, sample, delay:()=>nextDelay,
+    reader, cues, observations, sample, delay:()=>nextDelay,
     replaceTrack() { capture = {}; },
     gate(on) { gate = on; },
   };
@@ -295,6 +297,7 @@ test('the running producer reports capture times and isolates a failing cue cons
     assert.deepEqual(h.cues, []);
     await h.sample('HAL 1-0 MAR 12:30', { ocrMs: 400 });
     assert.deepEqual(h.cues, [[10_000, 20_000, 30_000, scoreChange(0, 0, 1, 0)]]);
+    assert.deepEqual(h.observations, [{home:'HAL',away:'MAR',homeGoals:1,awayGoals:0,minute:12,second:30}]);
     assert.equal(h.reader.state().reading.sampleMonoMs, 30_000);
     await h.sample('HAL 1-0 MAR 12:40');
     assert.equal(h.reader.state().metrics.reads, 5);
@@ -431,4 +434,118 @@ test('a plausible first change earns one faster confirmation sample', async () =
   assert.equal(h.delay(), 3_000);
   assert.deepEqual(h.cues, [[70_000, 80_000, 90_000, scoreChange(1, 1, 1, 2)]]);
   h.reader.enable(false);
+});
+
+
+test('a neutral gap can report the independently confirmed screen score without claiming a video', async () => {
+  const readings = [];
+  const h = producer({ onScreenScore: (...args) => readings.push(args) });
+  for (const line of ['HAL 0-0 MAR 44:00', 'HAL 0-0 MAR 44:10', '', 'HAL 0-1 MAR 44:30', 'HAL 0-1 MAR 44:40', 'HAL 0-1 MAR 44:50']) await h.sample(line);
+  assert.deepEqual(h.cues, []);
+  assert.deepEqual(readings, [[{ home: 'HAL', away: 'MAR', homeGoals: 0, awayGoals: 1, minute: 44, second: 40 }, 10_000, 40_000]]);
+  h.reader.enable(false);
+});
+
+test('a strict video transition has priority and never adds a score-only post', async () => {
+  const readings = [];
+  const h = producer({ onScreenScore: score => readings.push(score) });
+  for (const line of ['HAL 0-0 MAR 44:00', 'HAL 0-0 MAR 44:10', 'HAL 0-1 MAR 44:20', 'HAL 0-1 MAR 44:30']) await h.sample(line);
+  assert.equal(h.cues.length, 1);
+  assert.deepEqual(readings, []);
+  h.reader.enable(false);
+});
+
+test('a score-only post still requires trustworthy pairs in one source passage', async () => {
+  const old = ['HAL 0-0 MAR 44:00', 'HAL 0-0 MAR 44:10'];
+  for (const [label, middle, end] of [
+    ['replay', ['ACTION REPLAY'], ['HAL 0-1 MAR 44:30','HAL 0-1 MAR 44:40']],
+    ['conflicting teams', ['BAY 0-1 ROM 44:20'], ['HAL 0-1 MAR 44:30','HAL 0-1 MAR 44:40']],
+    ['conflicting clock', ['HAL 0-0 MAR 77:20'], ['HAL 0-1 MAR 44:30','HAL 0-1 MAR 44:40']],
+    ['metrics board', ['CORNERS HAL 0-1 MAR 44:20'], ['HAL 0-1 MAR 44:30','HAL 0-1 MAR 44:40']],
+    ['score jump', [''], ['HAL 0-2 MAR 44:30','HAL 0-2 MAR 44:40']],
+    ['frozen changed pair', [''], ['HAL 0-1 MAR 44:30','HAL 0-1 MAR 44:30']],
+    ['long break', Array(7).fill(''), ['HAL 0-1 MAR 45:30','HAL 0-1 MAR 45:40']],
+  ]) {
+    const readings = [];
+    const h = producer({onScreenScore: score => readings.push(score)});
+    for(const line of [...old,...middle,...end]) await h.sample(line);
+    assert.deepEqual(readings, [], label);
+    h.reader.enable(false);
+  }
+});
+
+
+test('an established board keeps its low-duty poll through a brief blank and rechecks a changed score promptly',async()=>{
+  const seen = [];
+  const h=producer({onScreenScore:score=>seen.push(score)});
+  await h.sample('HAL 0-0 MAR 44:00');
+  await h.sample('HAL 0-0 MAR 44:10');
+  await h.sample('');
+  await h.sample('');
+  assert.equal(h.delay(),3000,'a 20-second blank formerly fell back to a ten-second poll');
+  await h.sample('HAL 0-1 MAR 44:40');
+  assert.equal(h.delay(),1400,'first returning changed reading gets an early check');
+  await h.sample('HAL 0-1 MAR 44:50');
+  assert.equal(seen.length,1);assert.equal(h.cues.length,0);assert.equal(h.delay(),3000);
+  for(let n=0;n<4;n++)await h.sample('');
+  assert.equal(h.delay(),10000,'longer gaps rest the laptop');
+  h.reader.enable(false);
+});
+
+
+function deliveryHarness() {
+  let now = 0;
+  const timers = new Set(), offers = [], posts = [];
+  const delivery = createScoreHighlightDelivery(() => now,
+    fn => { timers.add(fn); return fn; }, timer => timers.delete(timer));
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  const start = (name, {eligible = () => true, write = () => posts.push(name), admit = true} = {}) =>
+    delivery.start(eligible, now + 30_000, write, (current, outcome) => {
+      offers.push({name, current, ...outcome}); return admit;
+    });
+  return {start, offers, posts, tick, delivery, expire() { now += 30_000; for (const timer of [...timers]) timer(); }};
+}
+
+test('only a committed caption suppresses score text, and a timed-out export can never also publish', async () => {
+  for (const result of ['refused', 'unavailable', 'timeout', 'committed']) {
+    const h = deliveryHarness();
+    h.start('0–1', {admit:result !== 'refused'});
+    const clip = h.offers[0];
+    if (result === 'timeout') h.expire();
+    if (result === 'committed') clip.committed();
+    clip.unavailable(); clip.committed(); h.expire();
+    await h.tick();
+    assert.equal(clip.current(), false);
+    assert.deepEqual(h.posts, result === 'committed' ? [] : ['0–1'], result);
+  }
+});
+
+test('two rapid scores preserve the earlier score before offering the next highlight', async () => {
+  const h = deliveryHarness();
+  let finish;
+  h.start('0–1', {write:async current => {
+    await new Promise(resolve => { finish = resolve; });
+    if (current()) h.posts.push('0–1');
+  }});
+  const first = h.offers[0];
+  h.start('1–1');
+  assert.equal(first.current(), false);
+  assert.equal(h.offers.length, 1);
+  first.committed(); first.unavailable();
+  finish(); await h.tick();
+  assert.deepEqual(h.posts, ['0–1']);
+  assert.equal(h.offers[1].current(), true);
+  h.offers[1].committed(); h.expire(); await h.tick();
+  assert.deepEqual(h.posts, ['0–1']);
+});
+
+test('retired capture, consent and a newly detected ad fence both late video and score text', async () => {
+  for (const reason of ['reset','ineligible']) {
+    const h = deliveryHarness(); let valid = true;
+    h.start('0–1', {eligible:() => valid});
+    if (reason === 'reset') h.delivery.reset(); else valid = false;
+    assert.equal(h.offers[0].current(), false);
+    h.offers[0].unavailable(); h.expire(); await h.tick();
+    assert.deepEqual(h.posts, []);
+  }
 });

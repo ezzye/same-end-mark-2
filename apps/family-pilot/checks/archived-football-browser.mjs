@@ -398,11 +398,6 @@ async function run() {
   await host.click("#moments-start");
   await host.waitForFunction(() => archiveProbe.captures.some((s) => s.getVideoTracks().some((t) => t.readyState === "live") && s.getAudioTracks().some((t) => t.readyState === "live")), null, { timeout: 3e4 });
   checks.capture = true;
-  await host.getByLabel("Home team").fill("Qatar");
-  await host.getByLabel("Away team").fill("Ecuador");
-  await host.getByLabel("Home score").fill("0");
-  await host.getByLabel("Away score").fill("1");
-  await host.getByRole("button", { name: "Update score" }).click();
   await host.getByLabel("Title", { exact: true }).fill("Archived penalty");
   await host.getByLabel("Note", { exact: true }).fill("Earlier Ecuador penalty, 2022. This is a replay, not a second goal.");
   await host.getByRole("button", { name: "Publish note" }).click();
@@ -410,8 +405,7 @@ async function run() {
   await host.click("#chat-send");
   await viewer.locator("li[data-entry-type=text]").filter({ hasText: "archive-private-marker" }).waitFor({ timeout: 3e4 });
   await viewer.locator("li[data-entry-type=match]").filter({ hasText: "Archived penalty" }).waitFor({ timeout: 3e4 });
-  await viewer.locator("#match-context").getByText("Qatar 0 – 1 Ecuador").waitFor({ timeout: 3e4 });
-  checks.chatScoreEditorial = true;
+  checks.chatEditorial = true;
   enter("clip");
   await viewer.waitForFunction(() => document.querySelector("li[data-entry-type=clip][data-local=true] #clip-player")?.readyState >= 2, null, { timeout: remaining() });
   const clipId = await viewer.locator("li[data-entry-type=clip]:has(#clip-player)").getAttribute("data-clip-id");
@@ -541,17 +535,11 @@ async function run() {
   await host.uncheck("#clip-caption-opt-in");
   enter("replay");
   const scoreBefore = await viewer.evaluate(() => new Set(archiveProbe.received.filter((x) => x.type === "match-update" && x.kind === "score").map((x) => x.id)).size);
-  assert.equal(scoreBefore, 1, "exactly one sharer score required");
+  assert.equal(scoreBefore, 0, "no manual score should be published");
   const peerEditorial = await viewer.evaluate(() => archiveProbe.received.find((x) => x.type === "match-update" && x.kind === "editorial" && x.editorial?.title === "Archived penalty"));
   const sentEditorial = await host.evaluate(() => archiveProbe.outgoing.find((x) => x.type === "match-update" && x.kind === "editorial" && x.editorial?.title === "Archived penalty"));
   assert(peerEditorial && sentEditorial && peerEditorial.signature === sentEditorial.signature && peerEditorial.roomId === peerCard.roomId && peerEditorial.sourceKey === peerCard.sourceKey, "editorial peer/source binding missing");
   await viewer.evaluate((entry) => window.__archiveValidators.validateMatchUpdate(entry, entry.roomId, entry.sourceKey), peerEditorial);
-  const peerScore = await viewer.evaluate(() => archiveProbe.received.find((x) => x.type === "match-update" && x.kind === "score"));
-  assert(peerScore && peerScore.roomId === peerCard.roomId && peerScore.sourceKey === peerCard.sourceKey, "score source binding missing");
-  await viewer.evaluate((score) => window.__archiveValidators.validateMatchUpdate(score, score.roomId, score.sourceKey), peerScore);
-  assert.deepEqual([peerScore.score.home, peerScore.score.away, peerScore.score.homeGoals, peerScore.score.awayGoals], ["Qatar", "Ecuador", 0, 1]);
-  const sentScore = await host.evaluate(() => archiveProbe.outgoing.find((x) => x.type === "match-update" && x.kind === "score"));
-  assert(sentScore && sentScore.signature === peerScore.signature, "score was not peer-delivered from sharer");
   const hostCard = host.locator(`li[data-entry-type=clip][data-clip-id="${clipId}"]`), replayButton = hostCard.locator("[data-action=replay]"), details = replayButton.locator("xpath=ancestor::details[1]");
   if (!await details.evaluate((e) => e.open)) await details.locator(":scope > summary").click();
   await replayButton.click();
@@ -569,7 +557,6 @@ async function run() {
   await viewer.waitForTimeout(1e3);
   const scoreAfter = await viewer.evaluate(() => new Set(archiveProbe.received.filter((x) => x.type === "match-update" && x.kind === "score").map((x) => x.id)).size);
   assert.equal(scoreAfter, scoreBefore);
-  assert((await viewer.locator("#match-context").textContent()).includes("Qatar 0 – 1 Ecuador"));
   observations.replay = { originalFirstShared: true, replayShared: true, scoreUpdatesBefore: scoreBefore, scoreUpdatesAfter: scoreAfter, aiGoalClaims: "pending human review" };
   checks.replayAndNoDuplicateScore = true;
   enter("visual-evidence");
@@ -671,7 +658,7 @@ try {
     errors.push("after hashes unavailable");
   }
 }
-const required = ["publicParity", "join", "capture", "chatScoreEditorial", "signedPeerClip", "videoAndDecodedAudio", "signedImages", "separateAudio", "asr", "gatewayCommentaryAndDescription", "replayAndNoDuplicateScore", "labelledSourceAndMix", "screenshots", "privacyAndCleanup"];
+const required = ["publicParity", "join", "capture", "chatEditorial", "signedPeerClip", "videoAndDecodedAudio", "signedImages", "separateAudio", "asr", "gatewayCommentaryAndDescription", "replayAndNoDuplicateScore", "labelledSourceAndMix", "screenshots", "privacyAndCleanup"];
 if(editorMode){
   try{assert(!failure&&!errors.length&&!editorCaptureError,'editor run failed');assert(['selected-video.mp4','selected-audio.mp4','displayed-cards.json','viewer-silent.webm'].every(name=>editorFiles.some(x=>x.name===name)),'editor evidence incomplete');assert(await editorDiskBytes()<=editorLimit,'editor evidence exceeds final limit')}
   catch{editorCaptureError||='editor evidence incomplete or unsafe';errors.push('editor evidence discarded');try{await rm(editorDir,{recursive:true,force:true});editorFiles.length=0}catch{errors.push('editor evidence cleanup failed')}}

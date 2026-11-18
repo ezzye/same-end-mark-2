@@ -30,7 +30,8 @@ import {createLocalScoreEvidence} from './local-score-evidence';
 import {createAdBreak} from './ad-break';
 import {createAudioExcitement} from './audio-excitement';
 import {HIGHLIGHT_PACING} from './clip-policy';
-import type {ScoreChangeReading} from './score-change-detector';
+import {createScoreHighlightDelivery, SCORE_HIGHLIGHT_LIFETIME_MS} from './score-highlight-delivery';
+import type {ScoreChangeReading, ScreenScoreObservation} from './score-change-detector';
 import {createHostScreenVision, grabProgrammeFrame, parseGraphicReply, supportsGraphicTrack, type GraphicRegion, type GraphicScope} from './host-screen-vision';
 import {createScreenReading,currentScreenGraphic,screenReadingText,screenContextForEditor as safeScreenContext,appendScreenReadingDraft,cropScreenReadingFrame,type ScoreRibbonHint,type ScreenReadingEngine} from './screen-reading';
 import {OCR_RUNTIME} from '../ocr-assets.mjs';
@@ -147,8 +148,7 @@ import {createStoryConnection} from './story-connection';
 import {createRoomTimeline} from './room-timeline';
 import {buildReceivedRecap} from './received-recap';
 import {createCatchUpView} from './catch-up-view';
-import {createTimelineView,streamTime} from './timeline-view';
-import type {MatchUpdate} from './match-contract';
+import {createTimelineView} from './timeline-view';
 import {createClipRoom} from './clip-room';
 import {createEarlyDescription} from './early-description';
 import {CLIP_MAX_BYTES,CLIP_MAX_OBJECTS} from './clip-contract';
@@ -329,6 +329,7 @@ const catchUp=createCatchUpView({
   opener:$<HTMLButtonElement>('room-catch-up'),dialog:$<HTMLDialogElement>('catch-up-dialog'),
   read:()=>buildReceivedRecap(localSocialPlaybackCurrent()?timelineView.recapPosts():[],{
     description:id=>captionFor(allClips().find(card=>card.clipId===id)),
+    readableOnly:true,
     commentaryState:entry=>commentary.proofState(entry),
     fragmentPosition:(kind,id)=>programmePositions.get(kind,id),
     discoveryOrder:(kind,id)=>timeline.discoveryOrder(kind,id),
@@ -336,6 +337,7 @@ const catchUp=createCatchUpView({
   target:entry=>{
     const target=timelineView.recapTarget(entry.key)??(entry.correction?timelineView.correctionTarget(entry.sourceKey,entry.sourceId):undefined);
     for(let parent=target?.parentElement;parent;parent=parent.parentElement)if(parent instanceof HTMLDetailsElement)parent.open=true;
+    if(target?.dataset.heldCopy==='true'){const details=target.querySelector('details');if(details)details.open=true}
     return target;
   },
   sourceLabel:entry=>{
@@ -860,7 +862,7 @@ function writeProgramme() {
     const score = $('programme-score-age'), latestScore = matchRoom.score();
     if (score) {
         score.hidden = !latestScore;
-        score.textContent = latestScore && scoreReceipt?.signature === latestScore.signature ? `Latest score received ${Math.max(0, Math.floor((performance.now() - scoreReceipt.at) / 1000))}s ago; it may be out of date${selection ? ' or ahead of this highlight' : ''}.` : 'Latest score receipt time unknown.';
+        score.textContent = latestScore && scoreReceipt?.signature === latestScore.signature ? `Earlier sharer-reported score received ${Math.max(0, Math.floor((performance.now() - scoreReceipt.at) / 1000))}s ago; it may be out of date${selection ? ' or ahead of this highlight' : ''}.` : 'Earlier sharer-reported score receipt time unknown.';
     }
     const back = $<HTMLButtonElement>('programme-back-live');
     const backLabel = returnCopy.label;
@@ -1193,9 +1195,9 @@ function clipCaptionStatus(text:string){const e=$('clip-caption-status');if(e)e.
 async function publishClip(caption:string,objects:MediaInput[],duration:number,signal:AbortSignal,current:()=>boolean=()=>true,context?:ClipLocalContext){
  await qualifyClipDecode(objects,signal);
  if(signal.aborted||!current())throw Error('Sharing permission is no longer current');
- const speechSource=transcriptSource;
+ const speechSource=transcriptSource, owner=storyOwner;
  const provenance=context?.event?localEventProvenance.begin({roomId,sourceKey},context.event):undefined;
- const card=await clips.publish(caption,objects,duration,signal,current,context?.scoreCaption?.());
+ const card=await clips.publish(caption,objects,duration,signal,current,context?.scoreCaption?.(),context?.captionCommitted);
  if(card){
   if(provenance?.commit(card))renderTimeline();
   const startMs=context?Math.floor(Math.max(0,context.cueMediaStartMs-context.sourceStartMs)):0;
@@ -1210,7 +1212,9 @@ async function publishClip(caption:string,objects:MediaInput[],duration:number,s
   clipCaptionController.enqueue(card,focus);
   audioController.enqueue(card);
   syncHostRenditionPressure();renditionController.enqueue(card);
-  const clock=context?.recordingId&&recordingClocks.get(context.recordingId);if(context?.recordingId&&clock&&current()&&!signal.aborted){const uncertainty=Math.min(10000,Math.max(1,Math.ceil((clock.originLatestMonoMs-clock.originEarliestMonoMs)/2)+1000));void programmePositions.publish('clip',card.clipId,{recordingId:context.recordingId,startMs:Math.round(context.sourceStartMs),endMs:Math.round(context.sourceEndMs),precision:'estimated',uncertaintyMs:uncertainty},signal,current).catch(()=>{})}
+  // The signed clip owns its position even if another score is read while the position is signed.
+  const positionCurrent=context?.positionCurrent?()=>storyOwnerCurrent(owner)&&context.positionCurrent!():current;
+  const clock=context?.recordingId&&recordingClocks.get(context.recordingId);if(context?.recordingId&&clock&&positionCurrent()&&!signal.aborted){const uncertainty=Math.min(10000,Math.max(1,Math.ceil((clock.originLatestMonoMs-clock.originEarliestMonoMs)/2)+1000));void programmePositions.publish('clip',card.clipId,{recordingId:context.recordingId,startMs:Math.round(context.sourceStartMs),endMs:Math.round(context.sourceEndMs),precision:'estimated',uncertaintyMs:uncertainty},signal,positionCurrent).catch(()=>{})}
  }
  return card;
 }
@@ -1257,7 +1261,7 @@ let storySoFarSignature='';
 function renderStorySoFar(){
  const root=document.getElementById('story-so-far'),list=document.getElementById('story-so-far-list'),summary=document.getElementById('story-so-far-summary');
  if(!root||!list||!summary||typeof list.replaceChildren!=='function')return;
- const lines=storySoFar(commentary.list(),commentary.proofState);
+ const lines=storySoFar(commentary.list(),commentary.proofState,6,true);
  const signature=JSON.stringify(lines);if(signature===storySoFarSignature)return;
  storySoFarSignature=signature;
  root.hidden=!lines.length;summary.textContent=`Key moments so far (${lines.length})`;
@@ -1270,6 +1274,7 @@ function renderStorySoFar(){
   button.onclick=()=>{
    const target=timelineView.storyTarget(line.id);
    if(!target)return;
+   if(target.dataset.heldCopy==='true'){const details=target.querySelector('details');if(details)details.open=true}
    target.tabIndex=-1;
    target.scrollIntoView({block:'center'});
    target.focus({preventScroll:true});
@@ -1323,13 +1328,11 @@ timelineView.setReplies({
 const matchRoom=createMatchRoom(entry=>{if(entry.kind==='score')scoreReceipt={signature:entry.signature,at:performance.now()};timeline.addMatch(entry)});
 let matchPending=false,matchNotice='',lastStoryState='';
 let matchContextView:ReturnType<typeof createMatchContextView>|undefined;
-function ensureMatchView(){return matchContextView??=createMatchContextView($('match-context'),{onScore:value=>void shareMatch(()=>matchRoom.publishScore(value,matchCurrent)),onEditorial:value=>void shareMatch(()=>matchRoom.publishEditorial(value,matchCurrent))})}
+function ensureMatchView(){return matchContextView??=createMatchContextView($('match-context'),{onEditorial:value=>void shareMatch(()=>matchRoom.publishEditorial(value,matchCurrent))})}
 
 function matchCurrent(){return role==='host'&&roomProfile===CHAT_ROOM_PROFILE&&ws?.readyState===WebSocket.OPEN}
 async function shareMatch(publish:()=>Promise<unknown>){const generation=session;if(!matchCurrent()||matchPending)return;matchPending=true;matchNotice='';renderMatch();try{await publish()}catch{if(generation===session)matchNotice='Could not share the update. Check your entries and connection; the room limit may be reached.'}finally{if(generation===session){matchPending=false;renderMatch()}}}
-/** Pinned scoreboard (ADR-035): the sharer's latest signed score, labelled as theirs. */
-function renderScoreboard(latest:MatchUpdate|null|undefined){const board=document.getElementById('scoreboard');if(!board)return;const score=latest?.kind==='score'?latest.score:null;board.classList.toggle('hidden',!score);if(!score||!latest)return;const set=(id:string,text:string)=>{const node=document.getElementById(id);if(node&&node.textContent!==text)node.textContent=text};set('scoreboard-home',score.home);set('scoreboard-goals',`${score.homeGoals}–${score.awayGoals}`);set('scoreboard-away',score.away);const sent=streamTime(latest.issuedAtMs);set('scoreboard-meta',`Sharer’s score${score.minute===null?'':` · their minute ${score.minute}′`}${sent.source==='shared'?` · sent ${sent.label}`:''} · may be out of date`);board.setAttribute('aria-label',`Sharer’s score: ${score.home} ${score.homeGoals}, ${score.away} ${score.awayGoals}; may be out of date`)}
-function renderMatch(){const inRoom=!!role&&roomProfile===CHAT_ROOM_PROFILE,score=inRoom?matchRoom.score():null,visible=inRoom&&(role==='host'||!!score?.score);$('match-panel').classList.toggle('hidden',!visible);renderScoreboard(score);if(!visible)return;const connected=ws?.readyState===WebSocket.OPEN&&(role==='host'||[...chatReady].some(id=>peers.get(id)?.role==='host'));ensureMatchView().render({host:role==='host',latest:matchRoom.score(),connected,pending:matchPending});$<HTMLButtonElement>('match-refresh').disabled=!visible||!connected;$('match-status').textContent=matchNotice||(connected?'Scores and notes are supplied by the sharer and may be out of date. Request updates if needed.':'Waiting for the sharer. Retained scores and notes may be out of date.')}
+function renderMatch(){const inRoom=!!role&&roomProfile===CHAT_ROOM_PROFILE,score=inRoom?matchRoom.score():null,visible=inRoom&&(role==='host'||!!score?.score||matchRoom.list().some(entry=>entry.kind==='editorial'));$('match-panel').classList.toggle('hidden',!visible);if(!visible)return;const connected=ws?.readyState===WebSocket.OPEN&&(role==='host'||[...chatReady].some(id=>peers.get(id)?.role==='host'));ensureMatchView().render({host:role==='host',latest:matchRoom.score(),connected,pending:matchPending});$<HTMLButtonElement>('match-refresh').disabled=!visible||!connected;$('match-status').textContent=matchNotice||(connected?'Sharer notes appear in the room feed. Earlier sharer-reported scores may be out of date.':'Waiting for the sharer. Retained notes and earlier scores may be out of date.')}
 $('match-refresh').onclick=()=>{matchNotice='';for(const id of chatReady)if(role==='host'||peers.get(id)?.role==='host')matchRoom.ready(id)};
 let lastVideoPresentation:ReturnType<typeof videoSelection>|undefined,lastAudioPresentation:{clipId:string}|undefined;
 function videoSelection(){return viewer.playbackSelection}
@@ -1497,10 +1500,32 @@ function scoreCueEnabled(): boolean {
   screenReadingTrack?.readyState === 'live' && $<HTMLInputElement>('screen-reading-opt-in').checked &&
   $<HTMLSelectElement>('editor-profile').value === 'football' && !adBreak.active(performance.now());
 }
-function selectScoreHighlight(lastOld: number, firstChanged: number, confirmed: number, score: ScoreChangeReading) {
- const track = screenReadingTrack, revision = scoreCueRevision;
- moments.observeScoreChange(lastOld, firstChanged, confirmed,
-  () => screenReadingTrack === track && scoreCueRevision === revision && scoreCueEnabled(), score);
+const scoreDelivery = createScoreHighlightDelivery();
+function selectScoreHighlight(lastOld: number, firstChanged: number, confirmed: number, score: ScoreChangeReading, observation: ScreenScoreObservation) {
+ offerScreenScore(observation, lastOld, confirmed, {firstChanged, score});
+}
+function reportScreenScore(score: ScreenScoreObservation, lastOld: number, confirmed: number) {
+ offerScreenScore(score, lastOld, confirmed);
+}
+function offerScreenScore(score: ScreenScoreObservation, lastOld: number, confirmed: number,
+ highlight?: {firstChanged: number; score: ScoreChangeReading}) {
+ const track = screenReadingTrack, revision = scoreCueRevision, roomSession = session, source = transcriptSource;
+ if (!source || lastOld < source.startedAt || performance.now() - confirmed >= 5_000) return;
+ const deadline = highlight ? highlight.firstChanged + SCORE_HIGHLIGHT_LIFETIME_MS : confirmed;
+ // Allow the text signer five seconds after the clip deadline, including when
+ // a timer wakes late. The match clock always belongs to the confirming frame.
+ const current = () => session === roomSession && screenReadingTrack === track && scoreCueRevision === revision &&
+  scoreCueEnabled() && matchCurrent() && source === transcriptSource && !source.signal.aborted &&
+  performance.now() < deadline + 5_000 && !adBreak.overlaps(lastOld - source.startedAt, confirmed - source.startedAt);
+ scoreDelivery.start(current, deadline, guard => publishScreenReading(score, guard),
+  highlight && ((guard, outcome) => moments.observeScoreChange(lastOld, highlight.firstChanged, confirmed, guard, highlight.score, outcome)));
+}
+async function publishScreenReading(score: ScreenScoreObservation, current: () => boolean) {
+ // A manual note may be signing when OCR finishes. Give it time to finish.
+ for (let attempt = 0; attempt < 3 && current(); attempt++) {
+  try { await matchRoom.publishScreenScore(score, current); return; }
+  catch { if (attempt < 2) await new Promise(resolve => setTimeout(resolve, 250)); }
+ }
 }
 async function grabScoreboardStrip(hint?:ScoreRibbonHint):Promise<{top:Blob;bottom:Blob}|undefined>{
  const track=screenReadingTrack,Capture=(window as any).ImageCapture;if(!track||track.readyState!=='live'||!moments.active||typeof Capture!=='function')return;
@@ -1508,7 +1533,7 @@ async function grabScoreboardStrip(hint?:ScoreRibbonHint):Promise<{top:Blob;bott
  try{return await cropScreenReadingFrame(frame,hint)}finally{frame.close()}
 }
 const screenReading=createScreenReading({grab:grabScoreboardStrip,captureIdentity:()=>screenReadingTrack,
- scoreCueEnabled,onScoreChange:selectScoreHighlight,changed:showScreenReading,load:async(signal):Promise<ScreenReadingEngine>=>{const url=(path:string)=>new URL(path,location.origin).href,engineUrl=url(OCR_RUNTIME.engine);const module=await import(engineUrl);return module.createScreenReadingEngine({worker:url(OCR_RUNTIME.worker),core:url(OCR_RUNTIME.core),lang:url(OCR_RUNTIME.lang)},undefined,{signal})}});
+ scoreCueEnabled,onScreenScore:reportScreenScore,onScoreChange:selectScoreHighlight,changed:showScreenReading,load:async(signal):Promise<ScreenReadingEngine>=>{const url=(path:string)=>new URL(path,location.origin).href,engineUrl=url(OCR_RUNTIME.engine);const module=await import(engineUrl);return module.createScreenReadingEngine({worker:url(OCR_RUNTIME.worker),core:url(OCR_RUNTIME.core),lang:url(OCR_RUNTIME.lang)},undefined,{signal})}});
 type HostGraphicScope = GraphicScope & { owner: StoryOwner; source: TranscriptSource; generation: number };
 let hostGraphicScope: HostGraphicScope | undefined;
 const graphicOptIn = $<HTMLInputElement>('graphic-reading-opt-in');
@@ -2110,7 +2135,7 @@ const speechReadiness=createSourceSpeechReadiness<TranscriptSource>({
 });
 function changeTranscriptSource(source?:TranscriptSource){
  pendingSpeechCaptions.clear();clipCaptionController.resetSource();
- if(source!==transcriptSource)adBreak.reset();transcriptSource=source;stopTranscript();speechReadiness.update(source);
+ if(source!==transcriptSource){adBreak.reset();resetScoreSelection()}transcriptSource=source;stopTranscript();speechReadiness.update(source);
  if(!source&&transcriptEnabled())transcriptStatus('Transcription stopped when screen sharing stopped.');
  syncHostScreenVision();
 }
@@ -2255,6 +2280,7 @@ $('stream-audio-jump').onclick=()=>{director.rearm();audioStage.reveal()};
 $('clip-audio-opt-in').onchange=()=>audioController.enable($<HTMLInputElement>('clip-audio-opt-in').checked);
 function resetScoreSelection() {
  ++scoreCueRevision;
+ scoreDelivery.reset();
  screenReading.resetScoreCue();
 }
 $('screen-reading-opt-in').onchange=()=>{resetScoreSelection();syncScreenReading()};

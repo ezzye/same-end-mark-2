@@ -12,12 +12,13 @@ type Context={
 
 /** Optional enrichment of new, completed clips; it never delays clip publication. */
 export function createClipStillController(){
- let ctx:Context|undefined,enabled=false,generation=0,pending:{card:ClipCard;signature:string;focus?:ClipFocus}|undefined,abort:AbortController|undefined;
- function invalidate(){generation++;pending=undefined;abort?.abort();abort=undefined}
+ let ctx:Context|undefined,enabled=false,generation=0,pending:{card:ClipCard;signature:string;focus?:ClipFocus}[]=[],abort:AbortController|undefined;
+ function invalidate(){generation++;pending=[];abort?.abort()}
  async function run(){
-  const c=ctx,job=pending;if(!c||!enabled||!job||abort||!c.current())return;
+  const c=ctx;if(!c||!enabled||!pending.length||abort||!c.current())return;
+  const job=pending.shift()!;
   const {card,signature,focus}=job;
-  pending=undefined;const v=generation,a=abort=new AbortController();
+  const v=generation,a=abort=new AbortController();
   const current=()=>ctx===c&&enabled&&generation===v&&!a.signal.aborted&&c.current()&&card.expiresAtMs>Date.now()&&card.signature===signature&&c.card(card.clipId)?.signature===signature;
   const check=()=>{if(!current())throw new DOMException('Clip picture cancelled.','AbortError')};
   try{
@@ -38,12 +39,12 @@ export function createClipStillController(){
    }
 
   }catch{if(ctx===c&&enabled&&generation===v&&c.current())c.status('Picture unavailable. The clip and its caption are still ready.')}
-  finally{if(abort===a)abort=undefined;if(ctx===c&&enabled&&generation===v)void run()}
+  finally{if(abort===a)abort=undefined;if(ctx&&enabled)void run()}
  }
  return {
   attach(c:Context){invalidate();ctx=c;enabled=false;c.status('Clip pictures are off.')},
   enable(on:boolean){invalidate();enabled=on;ctx?.status(on?'Pictures will be made from new recorded clips.':'Clip pictures are off.')},
-  enqueue(card:ClipCard,focus?:ClipFocus){if(enabled&&ctx?.current()){pending={card,signature:card.signature,focus:focus && {startMs:focus.startMs,endMs:focus.endMs}};void run()}},
+  enqueue(card:ClipCard,focus?:ClipFocus){if(enabled&&ctx?.current()){pending=pending.filter(item=>item.card.clipId!==card.clipId);if(pending.length>=4)pending.shift();pending.push({card,signature:card.signature,focus:focus && {startMs:focus.startMs,endMs:focus.endMs}});void run()}},
   resetSource:invalidate,
   detach(){invalidate();ctx=undefined;enabled=false},
  };

@@ -258,3 +258,7 @@ The [two-match source and receiver check](../../verification/decisive-football-e
 
 
 - **18 November, programme listing context.** A host can resolve one or several listings against public sources and select the active fixture or programme. The [paired Editor trial](../../verification/programme-listing-context.md) records two unresolved names in both DeepSeek conditions, the lost early-corner update, the independent blind reviews and the subsequent replay of a roster-name safeguard. The feature remains optional.
+
+### 18 November 2026 — Readable paragraphs and affordable media
+
+[ADR-076](../../decisions/076-narrative-and-affordable-moments.md) updates the live desk, receiving feed and clip director. The reader retains complete passages while new speech arrives, with short or damaged source words available in details. Sharers can still post notes. Current scores come from programme evidence. The quiet-period director provides periodic chances to receive video, sound or an image of the same programme interval. Review of a whole live event and audience enjoyment remains open.

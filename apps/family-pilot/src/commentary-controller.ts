@@ -1,3 +1,4 @@
+import {readableNarrative} from './public-narrative';
 import {isSharerEditorAdvertising} from './editor-ad-policy';
 import {isGoalEventCue} from './goal-event-cue';
 import {goalDecisionPending,protectUncertainScore} from './editor-uncertain-score';
@@ -128,13 +129,18 @@ export function createCommentaryController(){
     // A developing post is compared with the others, not with the post it replaces.
     const target=!protectedResult.guarded&&r.revises?storyIds.get(r.revises):undefined;
     const key=firstFresh(),faults=post.text&&!protectedResult.guarded?subedit(post,desk.story().filter(p=>p.entryId!==target),notebook.context().people.map(p=>p.name),{liveText:desk.liveText===true}):[];
+    // Even important or guarded results must be readable; a recovered direct goal is safe to report immediately.
+    const bareGoal=/^\s*goal\s*!+\s*$/iu.test(post.text);
+    const directGoal=bareGoal&&post.evidence.some(e=>/^\s*goal\s*!+\s*$/iu.test(e.quote))&&!snapshot.some(t=>goalDecisionPending(t.text)||/\b(?:replay|replayed|earlier|if|would|could|might|no goal|not a goal)\b/iu.test(t.text));
+    const thin=desk.liveText===true&&!!post.text&&post.kind!=='explainer'&&!protectedResult.recoveredGoal&&(!readableNarrative(post.text)||(bareGoal&&!directGoal));
+    if(thin)faults.unshift('Write a complete standalone paragraph of at least two substantive sentences, using only supported details; otherwise return no post.');
     // Sub-editing: one more attempt at the same excerpts with the specific notes.
     if(faults.length&&key&&reviseNotes?.key!==key){reviseNotes={key,notes:faults};retryJob={snapshot:[...snapshot],freshIds:new Set(freshIds)};job.state='retryable';status(c,'Waiting');return}
     const failedTwice=faults.length>0;reviseNotes=undefined;job.state='completed';retryJob=undefined;
     for(const t of snapshot)if(freshIds.has(t.id)&&queued.get(t.id)===t)removeQueued(t.id);
     const now=performance.now(),routine=post.significance===1&&post.kind!=='correction';
     // A second style failure is published only when the substance matters more than the style.
-    const publishable=!!post.text&&post.evidence.some(e=>freshIds.has(e.id))&&!repeatsAcceptedResult(post,lastResult)&&!(failedTwice&&post.significance<3&&post.kind!=='correction')&&!(routine&&now-lastKeyAt<KEY_MOMENT_QUIET_MS);
+    const publishable=!!post.text&&post.evidence.some(e=>freshIds.has(e.id))&&!repeatsAcceptedResult(post,lastResult)&&!(failedTwice&&(thin||post.significance<3&&post.kind!=='correction'))&&!(routine&&now-lastKeyAt<KEY_MOMENT_QUIET_MS);
     if(publishable&&valid()){
      // A developing post replaces the earlier one in place; if that is no longer possible it is published as new.
      // The app, not the model, states the score, and only from the sharer's own screen. Corrections and quotes are the speakers' words and stay untouched.

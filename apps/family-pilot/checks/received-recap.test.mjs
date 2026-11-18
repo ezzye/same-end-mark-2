@@ -38,7 +38,7 @@ test('grouped excerpts keep their individual local discovery order through corre
   timeline.addTranscript(first);timeline.addMatch(note);timeline.addTranscript(later);
   const context={discoveryOrder:(kind,id)=>timeline.discoveryOrder?.(kind,id)};
   let rows=timeline.reconcile([],[],[first,later],[],[note]);
-  assert.equal(rows[0].value.members.length,2);
+  assert.equal(rows.find(row=>row.type==='transcript').value.members.length,2);
   assert.deepEqual(buildReceivedRecap(rows,context).candidates.map(x=>x.sourceId),['note','later']);
   const corrected={...first,text:'The attack is moving forward.',revision:1};
   rows=timeline.reconcile([],[],[corrected,later],[],[note]);
@@ -95,4 +95,19 @@ test('a transcript correction remains visible when cited by an Editor correction
  const post={type:'ai-commentary',version:'semk2-commentary/2',roomId:'room',sourceKey:'source',id:'editor',text:'The goal was ruled out for offside.',kind:'correction',edited:false,withdrawn:false,evidence:[{transcript:proof,quote:proof.text}]};
  const result=buildReceivedRecap([row('proof',proof),{type:'commentary',key:'commentary:editor',value:post}],{commentaryState:()=> 'current'});
  assert.deepEqual(result.candidates.map(x=>x.sourceId),['proof','editor']);
+});
+
+test('reader recap links held corrections and AI without promoting their thin words',()=>{
+ const correction=t('decision','Correction: it was a save, not a goal.'),thin=t('thin','A cross from the right.'),complete=t('complete','The home side wins the ball. A cross reaches the far post.');
+ const e={roomId:'room',sourceKey:'source',id:'old-ai',version:'semk2-commentary/1',text:'A cross from the right.',revision:0,withdrawn:false,edited:false,evidence:[{transcript:thin,quote:thin.text}]};
+ const recap=buildReceivedRecap([row('decision',correction),row('thin',thin),row('complete',complete),{type:'commentary',key:'old-ai',value:e}],{readableOnly:true,commentaryState:()=> 'current'});
+ assert.deepEqual(recap.candidates.map(x=>x.sourceId),['decision','complete','old-ai']);
+ assert.equal(recap.candidates[0].text,'Correction · open the signed source words');assert.equal(recap.candidates[0].correction,true);assert.equal(recap.candidates[1].text,complete.text);assert.equal(recap.candidates[2].text,'Earlier words · open the source');
+});
+
+
+test('reader recap keeps a multi-excerpt paragraph and its visible row target',()=>{
+ const first=t('one','The home side wins the ball.'),last={...t('two','A cross reaches the far post.'),startMs:200,endMs:300};
+ const recap=buildReceivedRecap([row('group',first,last)],{readableOnly:true});
+ assert.equal(recap.items.length,1);assert.equal(recap.items[0].text,first.text+' '+last.text);assert.equal(recap.items[0].key,'group');assert.equal(recap.items[0].sourceId,'two');assert.equal(recap.items[0].captureSession,null);
 });

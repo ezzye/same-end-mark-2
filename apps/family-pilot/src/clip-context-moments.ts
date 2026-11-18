@@ -1,4 +1,5 @@
 import {createAdjacentScoreCue} from './adjacent-score-cue';
+import {SCORE_HIGHLIGHT_LIFETIME_MS, type ScoreClipOutcome} from './score-highlight-delivery';
 import type {PendingClipCaption} from './clip-room';
 import {createClipMoments, type MomentTranscript} from './clip-moments';
 import {CONTEXT_PADDING_MS, planBaselineWindow, planContextWindow, type CaptureMediaClock} from './clip-window-plan';
@@ -18,7 +19,7 @@ import {randomKey} from './authority';
 type Base = Parameters<typeof createClipMoments>[0];
 type Hint = SpeechHint | 'excitement' | 'scoreboard';
 export type CaptureRecording = {recordingId:string; sourceMonoMs:number; originEarliestMonoMs:number; originLatestMonoMs?:number};
-export type ClipLocalContext = {recordingId?:string; cueMediaStartMs:number; cueMediaEndMs:number; sourceStartMs:number; sourceEndMs:number; coverage:'complete'|'partial'; hint?:Hint; eventCurrent?:()=>boolean; event?:TranscriptEvent; scoreCaption?:()=>PendingClipCaption|undefined};
+export type ClipLocalContext = {recordingId?:string; cueMediaStartMs:number; cueMediaEndMs:number; sourceStartMs:number; sourceEndMs:number; coverage:'complete'|'partial'; hint?:Hint; eventCurrent?:()=>boolean; event?:TranscriptEvent; captionCommitted?:()=>void; positionCurrent?:()=>boolean; scoreCaption?:()=>PendingClipCaption|undefined};
 type ExportResult = Awaited<ReturnType<typeof remuxClipWindow>>;
 type Dependencies = Omit<Base,'publish'> & {
   publish:(caption:string, objects:MediaInput[], duration:number, signal:AbortSignal, context?:ClipLocalContext, stillCurrent?:()=>boolean)=>Promise<unknown>;
@@ -35,7 +36,7 @@ type Dependencies = Omit<Base,'publish'> & {
 };
 type Cue = {interval:SourceInterval; received:RoundClock} & (
   {hint:SpeechHint|'excitement'} |
-  {hint:'scoreboard'; selection:SourceInterval; evidence:SourceInterval; firstChangedMonoMs:number; stillEnabled:()=>boolean; score?:ClipScoreTransition;
+  {hint:'scoreboard'; selection:SourceInterval; evidence:SourceInterval; firstChangedMonoMs:number; stillEnabled:()=>boolean; score?:ClipScoreTransition; outcome?:ScoreClipOutcome;
     tail?:{lastOldMs:number;deadlineMonoMs:number}}
 );
 type ScoreCue = Extract<Cue,{hint:'scoreboard'}>;
@@ -52,7 +53,7 @@ type Session = {
   transitioning:boolean; transitionGeneration:number; baselineRefusal?:'budget'|'missing';
 };
 const LOCAL_LIMIT=6*1024*1024, RING_MS=60000, FRAGMENTS=64, MAX_CUES=2;
-const SCORE_CHANGE_LEAD_MS=12_000, SCORE_CHANGE_MIN_LEAD_MS=5_000, SCORE_CHANGE_AGE_MS=30_000;
+const SCORE_CHANGE_LEAD_MS=12_000, SCORE_CHANGE_MIN_LEAD_MS=5_000;
 const SCORE_CHANGE_MAX_UNSEALED_MS=4_000, SCORE_CHANGE_SEAL_WAIT_MS=6_000;
 const SCORE_CHANGE_PADDING={beforeMs:0,afterMs:2_000};
 const FALLBACK_RESTART_LIMIT=3, FALLBACK_RESTART_WINDOW_MS=60000, FALLBACK_SETTLE_LIMIT_MS=15000, FALLBACK_COOLDOWN_MS=60000;
@@ -298,7 +299,7 @@ export function createClipContextMoments(deps:Dependencies) {
     try{return stillEnabled()}catch{return false}
   }
   function scoreCueCurrent(cue:ScoreCue) {
-    return now().mono-cue.firstChangedMonoMs<SCORE_CHANGE_AGE_MS&&
+    return now().mono-cue.firstChangedMonoMs<SCORE_HIGHLIGHT_LIFETIME_MS&&
       scoreReadingEnabled(cue.stillEnabled)&&!blocked(cue.evidence.startMs,cue.evidence.endMs);
   }
   function coveringScoreCaption(r:Session,job:Job,actual:SourceInterval,partial:boolean):PendingClipCaption|undefined {
@@ -310,7 +311,7 @@ export function createClipContextMoments(deps:Dependencies) {
       overlap(spoken,cue.interval)&&span.startMs<=cue.selection.startMs&&span.endMs>=cue.selection.endMs&&scoreCueCurrent(cue));
     if(matches.length!==1)return;
     const cue=matches[0];
-    return {text:clipScoreChangeCaption(cue.score!,partial,r.sourceNote),current:()=>scoreCueCurrent(cue)};
+    return {text:clipScoreChangeCaption(cue.score!,partial,r.sourceNote),current:()=>scoreCueCurrent(cue),committed:cue.outcome?.committed};
   }
   function scoreCoreState(safe:readonly MediaInput[],clock:CaptureMediaClock,selection:SourceInterval,lastOldMs:number) {
     if(safe.length<2)return 'unavailable';
@@ -476,6 +477,9 @@ export function createClipContextMoments(deps:Dependencies) {
           sourceNoteCaption(r.sourceNote,`Recorded moment · about ${new Date(startWall).toISOString().replace('.000Z','Z')}${suffix}`);
         const context:ClipLocalContext={recordingId:r.recording?.recordingId,cueMediaStartMs:job.cueStart,cueMediaEndMs:job.cueEnd,sourceStartMs:result.sourceStartMs,sourceEndMs:result.sourceEndMs,coverage,hint:job.cue?.hint,eventCurrent:()=>valid(r)&&!adBreak()&&!blocked(possible.startMs,possible.endMs)&&eventCurrent(r,job),...(job.event?{event:job.event.value}:{}),
           // A score can be confirmed while this clip is being decode-checked.
+          captionCommitted:job.cue?.hint==='scoreboard'?job.cue.outcome?.committed:undefined,
+          positionCurrent:score?()=>valid(r)&&!r.recordingRetired&&r.recording?.recordingId===context.recordingId&&
+            !adBreak()&&!blocked(possible.startMs,possible.endMs):undefined,
           scoreCaption:()=>coveringScoreCaption(r,job,actual,coverage==='partial')
         };
         publishing=true;
@@ -498,6 +502,9 @@ export function createClipContextMoments(deps:Dependencies) {
       }catch(error){
         if(valid(r))fallback(r,error instanceof Error?error.message:'The clip format could not be verified.');
       }finally{
+        // The signed score caption settles the outcome at commit. All other
+        // terminal exits (including a refused remux or decode) release it for text.
+        if(job.cue?.hint==='scoreboard')job.cue.outcome?.unavailable();
         r.pinned=undefined;r.output=undefined;exporting=false;
         if(run!==r)detachedBytes=0;
         if(valid(r)){evict(r);schedule(r,1)}
@@ -674,13 +681,13 @@ export function createClipContextMoments(deps:Dependencies) {
   }
   /** All three timestamps are from captured frames on this page's monotonic clock. */
   function observeScoreChange(lastOldMonoMs:number,firstChangedMonoMs:number,confirmedMonoMs:number,
-    stillEnabled:()=>boolean=()=>true,observedScore?:ClipScoreTransition) {
+    stillEnabled:()=>boolean=()=>true,observedScore?:ClipScoreTransition,outcome?:ScoreClipOutcome) {
     const r=run,received=now();
     if(!r||!valid(r)||r.suspended||!r.source||adBreak()||
       ![lastOldMonoMs,firstChangedMonoMs,confirmedMonoMs,received.mono].every(Number.isFinite)||
       lastOldMonoMs<r.source.mono||lastOldMonoMs>=firstChangedMonoMs||firstChangedMonoMs>=confirmedMonoMs||
-      confirmedMonoMs>received.mono||received.mono-firstChangedMonoMs>=SCORE_CHANGE_AGE_MS||
-      firstChangedMonoMs-lastOldMonoMs>SCORE_CHANGE_AGE_MS||!scoreReadingEnabled(stillEnabled))return false;
+      confirmedMonoMs>received.mono||received.mono-firstChangedMonoMs>=SCORE_HIGHLIGHT_LIFETIME_MS||
+      firstChangedMonoMs-lastOldMonoMs>SCORE_HIGHLIGHT_LIFETIME_MS||!scoreReadingEnabled(stillEnabled))return false;
     const score=observedScore===undefined?undefined:{...observedScore};
     if(score!==undefined&&!validClipScoreTransition(score))return false;
     // Timed drafts cannot guarantee which capture frames belong to this transition.
@@ -706,7 +713,7 @@ export function createClipContextMoments(deps:Dependencies) {
     const speculativeIndex=cues.findIndex(c=>c.hint==='excitement');
     if(cues.length>=MAX_CUES&&speculativeIndex<0)return false;
     cues.splice(speculativeIndex<0?cues.length:speculativeIndex,cues.length>=MAX_CUES?1:0,
-      {interval,hint:'scoreboard',received,selection,evidence,firstChangedMonoMs,stillEnabled,score,tail});
+      {interval,hint:'scoreboard',received,selection,evidence,firstChangedMonoMs,stillEnabled,score,tail,outcome});
     r.cues=cues;
     r.queue=r.queue.filter(job=>!lowJob(job)||(!!job.cue&&!overlap(job.cue.interval,interval)));
     wake();return true;

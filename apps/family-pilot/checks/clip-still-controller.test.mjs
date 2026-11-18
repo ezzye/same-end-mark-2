@@ -30,7 +30,7 @@ for(const stage of ['read','extract','publish'])test(`changes while ${stage} is 
   await tick();assert.equal(f.calls.committed.length,0,`${stage}/${mode}`);if(stage!=='publish')assert.equal(f.calls.publish.length,0,`${stage}/${mode}`);f.controller.detach();
  }
 });
-test('retains only the latest pending card while a read is active',async()=>{const f=fixture(),first=f.add('first'),old=f.add('old'),latest=f.add('latest'),d=deferred();f.context.read=(id,signal)=>{f.calls.read.push({id,signal});return id==='first'?d.promise:Promise.resolve({card:f.cards.get(id),parts:[]})};f.controller.enable(true);f.controller.enqueue(first);f.controller.enqueue(old);f.controller.enqueue(latest);assert.deepEqual(f.calls.read.map(x=>x.id),['first']);d.resolve({card:first,parts:[]});await tick();await tick();assert.deepEqual(f.calls.read.map(x=>x.id),['first','latest']);assert.deepEqual(f.calls.committed.map(c=>c.clipId),['first','latest']);f.controller.detach()});
+test('retains waiting cards while a read is active',async()=>{const f=fixture(),first=f.add('first'),old=f.add('old'),latest=f.add('latest'),d=deferred();f.context.read=(id,signal)=>{f.calls.read.push({id,signal});return id==='first'?d.promise:Promise.resolve({card:f.cards.get(id),parts:[]})};f.controller.enable(true);f.controller.enqueue(first);f.controller.enqueue(old);f.controller.enqueue(latest);assert.deepEqual(f.calls.read.map(x=>x.id),['first']);d.resolve({card:first,parts:[]});await tick();await tick();assert.deepEqual(f.calls.read.map(x=>x.id),['first','old','latest']);assert.deepEqual(f.calls.committed.map(c=>c.clipId),['first','old','latest']);f.controller.detach()});
 test('optional extraction or publish failure leaves clip ready and reports safe status',async()=>{for(const stage of ['extract','publish']){const f=fixture(),card=f.add(stage);if(stage==='extract')f.h.extract=async()=>{throw Error('busy')};else f.context.publish=async()=>{throw Error('failure')};f.controller.enable(true);f.controller.enqueue(card);await tick();assert.equal(f.cards.get(stage),card);assert.equal(f.calls.committed.length,0);assert(f.calls.status.some(s=>s.includes('clip and its caption are still ready')));f.controller.detach()}});
 
 test('pending focus is cloned and stays paired with its card and signature',async()=>{
@@ -54,4 +54,10 @@ test('cancellation during second sample never publishes the extra frame',async()
  const f=fixture(),card=f.add('cancel-second'),d=deferred();card.durationMs=30000;let n=0;
  f.h.extract=async()=>++n===1?{...still,atMs:5000}:d.promise;
  f.controller.enable(true);f.controller.enqueue(card);await tick();assert.equal(f.calls.publish.length,1);f.controller.resetSource();d.resolve({...still,atMs:24000});await tick();assert.equal(f.calls.publish.length,1);f.controller.detach();
+});
+test('bounded burst preserves four newest waiting pictures without parallel extractions',async()=>{
+ const f=fixture(),first=f.add('first-burst'),d=deferred();f.context.read=(id,signal)=>{f.calls.read.push({id,signal});return id===first.clipId?d.promise:Promise.resolve({card:f.cards.get(id),parts:[]})};
+ f.controller.enable(true);f.controller.enqueue(first);for(let i=0;i<6;i++)f.controller.enqueue(f.add(`burst-${i}`));
+ assert.deepEqual(f.calls.read.map(x=>x.id),['first-burst']);d.resolve({card:first,parts:[]});await tick();await tick();
+ assert.deepEqual(f.calls.read.map(x=>x.id),['first-burst','burst-2','burst-3','burst-4','burst-5']);f.controller.detach();
 });

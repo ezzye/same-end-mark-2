@@ -327,3 +327,15 @@ The [selected-file size check](selected-post-export-20261113.md#file-size-when-c
 The [scoreboard outcome trial](scoreboard-outcomes-20261118.md) adds single-match, single-sharer evidence for SF-01 and SF-06. A peer read who moved ahead on a delayed highlight, with both readings in screen order. A second match still lacked enough machine evidence to name the scoring side.
 
 The [native-capture cellular trial](scoreboard-outcomes-20261118.md#native-capture-to-the-cellular-pixel) separates a positive physical 5G playback of a signed clip from a missed automatic post. The phone received zero score clips in the native trial although the Mac displayed both scoreboard values. The complete physical SF-01 journey remains open.
+
+[Replying to a highlight in a busy room](replies-in-busy-rooms-20261118.md) records an SF-01 and SF-07 failure after 224 earlier posts, the corrected conversation view and the scope of its browser check. [Dark scoreboard highlights](dark-scoreboard-highlights-20261118.md) records a native Mac capture and deliberate playback on a physical Pixel over 5G, with both score states in the decoded clip.
+
+[One Spain–England highlight on 5G](replies-in-busy-rooms-20261118.md#from-the-sharing-mac-to-the-pixel-and-a-new-viewer) records the signed score card, deliberate playback on a physical Pixel, an acknowledged reply and a fresh viewer landing at that post. The two earlier omissions and the incomplete host link cleanup remain part of the SF-01, SF-02, SF-06 and SF-07 evidence.
+
+[Reading a score across a gap](score-reading-through-a-gap-20261118.md) records how a viewer can receive a corroborated screen observation while the recording lacks a safe score-change bracket. It contributes to SF-01 and SF-06.
+
+[A score after its video export fails](score-reading-through-a-gap-20261118.md#a-confirmed-change-whose-clip-cannot-be-exported) adds SF-01 and SF-06 evidence for delivering useful text to the connected viewer and a late joiner.
+
+[The host turns shared post links off and on](selected-post-link-without-media-20261118.md#the-host-turns-shared-post-links-off-and-on) records what a member sees when preparing a post, how the same draft becomes shareable again, and the distinction between source permission and new room entry. This contributes to SF-01 and SF-07.
+
+[A football highlight after the sharer leaves](retained-highlight-cellular-20261118.md) records a fresh 5G Pixel receiving a selected post from the sole remaining holder and playing through its natural end. The owner heard football audio. This contributes physical-device evidence to SF-01, SF-02, SF-03 and SF-07. The linked [repair regression](post-reopen-piece-repair-20261118.md#playing-the-repaired-file-to-the-end) separately checks page closure and damaged partials.

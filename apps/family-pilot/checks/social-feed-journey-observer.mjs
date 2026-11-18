@@ -5,11 +5,26 @@ import assert from 'node:assert/strict';
 
 export async function installSocialFeedObserver(context) {
  await context.addInitScript(() => {
-  const calls=[], clicks=[], ends=[], max=512, original=HTMLMediaElement.prototype.play;
+  const calls=[], clicks=[], ends=[], starts=[], max=512, original=HTMLMediaElement.prototype.play;
   let overflow=false,maxAudible=0;
   const sampleAudible=()=>{const n=[...document.querySelectorAll('audio,video')].filter(e=>!e.paused&&!e.muted&&!e.ended&&e.volume>0).length;maxAudible=Math.max(maxAudible,n)};
   for(const type of ['playing','pause','volumechange','ended'])document.addEventListener(type,sampleAudible,true);
-  document.addEventListener('ended',event=>{const e=event.target;if(!(e instanceof HTMLMediaElement))return;const row=e.closest('li[data-clip-id],li[data-parent-clip-id]');push(ends,{id:e.id||null,post:row?.dataset.clipId||row?.dataset.parentClipId||null,trusted:event.isTrusted})},true);
+  // The app parks and clears the shared player in its ended listener. Read the
+  // selected post, playback ranges and decoder counters in capture phase.
+  for (const eventName of ['playing','ended']) {
+   document.addEventListener(eventName, event => {
+    const element = event.target;
+    if (!(element instanceof HTMLMediaElement)) return;
+    const row = element.closest('li[data-clip-id],li[data-parent-clip-id]');
+    const record = {id:element.id || null, post:row?.dataset.clipId || row?.dataset.parentClipId || null,
+     trusted:event.isTrusted, at:performance.now()};
+    if (eventName === 'playing') {push(starts, record); return;}
+    const played = element.played;
+    push(ends, {...record, duration:element.duration, position:element.currentTime,
+     ranges:played.length, from:played.length ? played.start(0) : null, to:played.length ? played.end(played.length-1) : null,
+     frames:element.getVideoPlaybackQuality?.().totalVideoFrames ?? null});
+   }, true);
+  }
   setInterval(sampleAudible,100);
   const push=(list,value)=>{if(list.length<max)list.push(value);else overflow=true};
   document.addEventListener('click', event=>{
@@ -28,7 +43,7 @@ export async function installSocialFeedObserver(context) {
    try {const p=original.apply(this,args);Promise.resolve(p).then(()=>{entry.outcome='resolved'},()=>{entry.outcome='rejected'});return p}
    catch(e){entry.outcome='threw';throw e}
   };
-  window.__socialFeedObserver={snapshot:()=>({calls:calls.map(x=>({...x})),clicks:clicks.map(x=>({...x})),ends:ends.map(x=>({...x})),overflow,maxAudible})};
+  window.__socialFeedObserver={snapshot:()=>({calls:calls.map(x=>({...x})),clicks:clicks.map(x=>({...x})),ends:ends.map(x=>({...x})),starts:starts.map(x=>({...x})),overflow,maxAudible})};
  });
 }
 

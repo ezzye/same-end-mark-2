@@ -1,17 +1,19 @@
 import canonicalize from 'canonicalize';
 import { b64, verifySourceSignature } from './authority';
 
-export type MatchScore = { home: string; away: string; homeGoals: number; awayGoals: number; minute: number | null };
+export type MatchScore = { home: string; away: string; homeGoals: number; awayGoals: number; minute: number | null; second?: number };
 export type MatchEditorial = { title: string; text: string; removed: boolean };
 export type MatchUpdate = {
   type: 'match-update'; version: 'semk2-match/1'; roomId: string; sourceKey: string;
   id: string; revision: number; sequence: number; issuedAtMs: number; expiresAtMs: number;
-  kind: 'score' | 'editorial'; score: MatchScore | null; editorial: MatchEditorial | null;
+  kind: 'score' | 'screen-score' | 'editorial'; score: MatchScore | null; editorial: MatchEditorial | null;
   signature: string;
 };
 export type MatchEntry = MatchUpdate;
 export type ScoreSnapshot = MatchScore;
 export type UnsignedMatchUpdate = Omit<MatchUpdate, 'signature'>;
+// Keep recently read cards and their conversation available on the receiving page.
+export const SCREEN_SCORE_HISTORY = 8;
 export const MATCH_LIFETIME_MS = 4 * 60 * 60 * 1000;
 export const matchBytes = (value: string) => new TextEncoder().encode(value).length;
 const exact = (value: unknown, keys: string[]) => !!value && typeof value === 'object' && !Array.isArray(value) &&
@@ -33,12 +35,13 @@ export function validateMatchUpdate(value: unknown, roomId: string, sourceKey: s
       !integer(e.issuedAtMs, 0, Number.MAX_SAFE_INTEGER - MATCH_LIFETIME_MS) ||
       !integer(e.expiresAtMs, e.issuedAtMs + 1, e.issuedAtMs + MATCH_LIFETIME_MS) ||
       e.issuedAtMs > now + 60000 || e.expiresAtMs <= now || matchBytes(JSON.stringify(e)) > 4096) throw Error('Invalid match update');
-  if (e.kind === 'score') {
+  if (e.kind === 'score' || e.kind === 'screen-score') {
     const s = e.score;
-    if (e.revision !== 0 || e.editorial !== null || !exact(s, ['home','away','homeGoals','awayGoals','minute']) ||
+    if (e.revision !== 0 || e.editorial !== null || !exact(s, e.kind === 'screen-score' ? ['home','away','homeGoals','awayGoals','minute','second'] : ['home','away','homeGoals','awayGoals','minute']) ||
         !text(s?.home, 40, 80) || !text(s?.away, 40, 80) || s.home.trim().toLowerCase() === s.away.trim().toLowerCase() ||
         !integer(s.homeGoals, 0, 30) || !integer(s.awayGoals, 0, 30) ||
-        !(s.minute === null || integer(s.minute, 0, 150))) throw Error('Invalid score');
+        !(s.minute === null || integer(s.minute, 0, 150)) ||
+        (e.kind === 'screen-score' && (!/^[A-Z]{2,4}$/.test(s.home) || !/^[A-Z]{2,4}$/.test(s.away) || !integer(s.minute, 0, 150) || !integer(s.second, 0, 59)))) throw Error('Invalid score');
   } else if (e.kind === 'editorial') {
     const d = e.editorial;
     if (e.score !== null || !exact(d, ['title','text','removed']) || typeof d?.removed !== 'boolean' ||

@@ -14,7 +14,7 @@ import {PeerFetchTimeout,PeerFetchUnavailable,PartialSupplierUnresponsive} from 
 import {fetchFromFragmentSuppliers} from './fragment-fetch';
 import type {MediaInput,ObjectDescriptor,PeerEngine} from './contracts';
 const encoder=new TextEncoder(), decoder=new TextDecoder('utf-8',{fatal:true});
-export type PendingClipCaption={text:string;current:()=>boolean};
+export type PendingClipCaption={text:string;current:()=>boolean;committed?:()=>void};
 export type ClipDownloadOptions={deliberate?:boolean;startupFirst?:boolean;onVerifiedFragment?:(bytes:Uint8Array,index:number,descriptor:ObjectDescriptor)=>void};
 export type ClipProgress={clipId:string;verifiedBytes:number;totalBytes:number;source:'peer'|'local';remoteVerifiedBytes?:number};
 type Stored={card:ClipCard;items:{descriptor:ObjectDescriptor;bytes:Uint8Array}[]};
@@ -336,7 +336,7 @@ const syncing=new Map<string,symbol>(), restoreAnnouncements=new Map<string,Set<
    withinRoomDeadline(card,c) && (!c.acceptStored || await c.acceptStored(card,family)),engine:c.engine,current:()=>ctx===c&&version===v&&c.current(),status:(message:string)=>{if(ctx===c&&version===v)c.storageStatus?.(message)},released:(hashes:string[])=>{if(ctx===c&&version===v)dropReleased(c,hashes)},removed:(ids:string[])=>{if(ctx===c&&version===v)removed(ids)}}}
  function attach(c:Context){cancelIdleWaiter();const identity=JSON.stringify([c.roomId,c.sourceKey]);if(resumeRoom&&resumeRoom!==identity){feed?.close();feed=undefined;displacedPosts.clear();resume.clear();cards.clear();receivedAt.clear();renditions.clear();childParents.clear();stored.clear();availability.clear();pins.clear();diskOnly.clear();evictedDiskCards.clear();used=0;busy=false}resumeRoom=identity;ctx=c;version++;fragments.clear();fragmentClaims.clear();fragmentRates.clear();renditionPeers.clear();ladderPeers.clear();ladderHello.clear();ladderAttempts.clear();helloSent.clear();helloAnswered.clear();negotiationRetries.clear();negotiationAttempts.clear();awaitingAck.clear();syncing.clear();restoreAnnouncements.clear();parentRetries.clear();lastSync.clear();lastRefresh=undefined;disk.rebind(diskContext(c,version));purge();notify()}
  async function restore(){const c=ctx;if(!c)return;const v=version;purge();for(const item of stored.values()){for(const part of item.items){check(c,v);const actual=await c.engine.put({...part.descriptor,bytes:part.bytes});check(c,v);if(actual.infoHash!==part.descriptor.infoHash||actual.sha256!==part.descriptor.sha256)throw Error('Clip restoration failed')}if(!item.items.every(x=>c.engine.has(x.descriptor.infoHash)))throw Error('Clip no longer available')}notify()}
- async function publish(caption:string,objects:MediaInput[],durationMs:number,signal:AbortSignal,ownerCurrent:()=>boolean=()=>true,scoreCaption?:PendingClipCaption){
+ async function publish(caption:string,objects:MediaInput[],durationMs:number,signal:AbortSignal,ownerCurrent:()=>boolean=()=>true,scoreCaption?:PendingClipCaption,captionCommitted?:()=>void){
   if(scoreCaption?.current()){
    const original=ctx, generation=version;
    const readingExpired=new Error('The optional scoreboard reading expired before the clip committed.');
@@ -346,14 +346,14 @@ const syncing=new Map<string,symbol>(), restoreAnnouncements=new Map<string,Set<
      // publishCard calls this guard only before installing or announcing the signed card.
      if(!scoreCaption.current())throw readingExpired;
      return true;
-    });
+    },scoreCaption.committed);
    }catch(error){
     if(error!==readingExpired||ctx!==original||version!==generation||signal.aborted||!ownerCurrent())throw error;
    }
   }
-  return publishCard(caption,objects,durationMs,signal,ownerCurrent);
+  return publishCard(caption,objects,durationMs,signal,ownerCurrent,captionCommitted);
  }
- async function publishCard(caption:string,objects:MediaInput[],durationMs:number,signal:AbortSignal,ownerCurrent:()=>boolean){
+ async function publishCard(caption:string,objects:MediaInput[],durationMs:number,signal:AbortSignal,ownerCurrent:()=>boolean,captionCommitted?:()=>void){
   const c=ctx;if(!c?.privateKey||busy)throw Error('Clip capture unavailable');const v=version;const assertCurrent=()=>{check(c,v);if(signal.aborted||!ownerCurrent())throw new DOMException('Clip cancelled','AbortError')};busy=true;notify();const added:string[]=[];let committed=false;try{
    purge();if(!caption.trim()||caption.length>120)throw Error('Enter a caption of up to 120 characters');if(objects.length<2||objects.length>CLIP_MAX_OBJECTS||durationMs<1||durationMs>180000)throw Error('Clip is incomplete or too long');
    const size=objects.reduce((n,x)=>n+x.bytes.length,0);planMemory(size+65536);
@@ -380,6 +380,7 @@ const syncing=new Map<string,symbol>(), restoreAnnouncements=new Map<string,Set<
     if(saved&&ctx===c&&version===v)await disk.discard(clipId,saved).catch(()=>{});
     throw error;
    }
+   try { captionCommitted?.(); } catch { /* An observer cannot undo the signed card. */ }
    emitAdded(card,undefined,now);persistPost(card.clipId);for(const peer of c.peers())if(!send(peer,card))deferParent(peer,card);if(c.canForward()&&(authorized||stored.has(clipId)))broadcast({type:'clip-have',clipIds:[clipId]});notify();return card;
   }finally{if(!committed&&ctx===c&&v===version)dropHashes(added);finishBusy(c,v)}
  }

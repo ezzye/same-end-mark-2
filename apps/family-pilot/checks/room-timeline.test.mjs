@@ -61,11 +61,11 @@ test('social replay explains a missing holder and advances through request and r
  assert(rowOf(container,'text'));
  assert.deepEqual(calls,[]);
 
- state.description=bound(card,'A different description');
+ state.description=bound(card,'The players return to position. The ball remains in play.');
  render();
  assert.equal(heading.hidden,false);
  assert.equal(heading.textContent,card.caption);
- assert(find(row,n=>n.tag==='p'&&n.textContent==='A different description'));
+ assert(find(row,n=>n.tag==='p'&&n.textContent==='The players return to position. The ball remains in play.'));
  state.description=undefined;
  render();
  assert.equal(heading.hidden,true);
@@ -699,23 +699,23 @@ test('a ready audio choice survives video arriving before the listener presses P
 test('social clip displays AI text only when its signed description binds to that clip',()=>{
  globalThis.document={activeElement:null,createElement:tag=>new Node(tag)};
  const card={...clip('bound'),roomId:'room',sourceKey:'source',caption:'Sharer caption',durationMs:2000,manifest:{sha256:'hash'}};
- const entry={signature:'signed',clipId:card.clipId,roomId:card.roomId,sourceKey:card.sourceKey,manifestSha256:card.manifest.sha256,durationMs:card.durationMs,text:'Description of this moment',evidence:[{transcript:{sampleStartMs:0,sampleEndMs:1000}}]};
+ const entry={signature:'signed',clipId:card.clipId,roomId:card.roomId,sourceKey:card.sourceKey,manifestSha256:card.manifest.sha256,durationMs:card.durationMs,text:'The players return to position. The ball remains in play.',evidence:[{transcript:{sampleStartMs:0,sampleEndMs:1000}}]};
  let description=entry;const container=new Node('ol');
  const view=createTimelineView(container,new Node(),new Node('button'),()=>({available:0,local:false,busy:false,description}),()=>{});
  view.setSocialFeed(true);const item={key:'clip:bound',type:'clip',value:card};view.render([item]);const row=container.children[0];
- const body=row.children[1].children[0];assert.match(body.textContent,/Description of this moment/);
+ const body=row.children[1].children[0];assert.match(body.textContent,/The players return to position/);
  for(const [field,value] of Object.entries({clipId:'other',roomId:'other',sourceKey:'other',manifestSha256:'other',durationMs:3000,signature:''})){
-  description={...entry,[field]:value};view.render([item]);assert.equal(container.children[0],row);assert.equal(body.textContent,'Sharer caption',field);assert(!find(row,n=>n.textContent.includes('Description of this moment')),field);
+  description={...entry,[field]:value};view.render([item]);assert.equal(container.children[0],row);assert.equal(body.textContent,'Sharer caption',field);assert(!find(row,n=>n.textContent.includes('The players return to position')),field);
  }
  description={...entry,evidence:[]};view.render([item]);assert.equal(body.textContent,'Sharer caption');
- description=entry;view.render([item]);assert.match(body.textContent,/Description of this moment/);
+ description=entry;view.render([item]);assert.match(body.textContent,/The players return to position/);
 });
 
 
 test('hidden parents expose replies and retained drafts, then restore them without duplication',()=>{
  const f=viewFixture(),item={key:'clip:c',type:'clip',value:clip('c')},parent={kind:'clip',id:'c'},entry={...text('r','A reply'),author:'AAAAAAAAAAAAAAAA',parent};
- f.view.setReplies({entries:()=>[entry],send:()=>false});f.view.render([item]);let row=rowOf(f.container,'clip','c'),section=find(row,n=>n.className==='inline-replies'),input=find(section,n=>n.tag==='textarea');
- find(section,n=>n.dataset.action==='reply').onclick();input.value='my retained draft';input.focus();f.view.setMediaUsability(()=>false);
+ f.view.setReplies({entries:()=>[entry],send:()=>false});f.view.render([item]);let row=rowOf(f.container,'clip','c'),section=find(row,n=>n.className==='inline-replies');
+ find(section,n=>n.dataset.action==='reply').onclick();const input=find(section,n=>n.tag==='textarea');input.value='my retained draft';input.focus();f.view.setMediaUsability(()=>false);
  const orphan=f.container.afterNode;assert.equal(orphan.hidden,false);assert.equal(document.activeElement,input);assert(orphan.contains(input));assert.equal(input.value,'my retained draft');
  const lines=(node)=>{let n=node.textContent==='A reply'?1:0;for(const c of node.children)n+=lines(c);return n};assert.equal(lines(orphan),1);
  f.view.setMediaUsability(()=>true);assert.equal(row.hidden,false);assert(row.contains(input));assert.equal(input.value,'my retained draft');assert.equal(orphan.hidden,true);assert.equal(lines(row),1);
@@ -723,7 +723,7 @@ test('hidden parents expose replies and retained drafts, then restore them witho
 });
 test('transcript replies follow exact members across regrouping and orphan only after the referenced excerpt disappears',()=>{
  const f=viewFixture(),a=transcript('a',0,1000),b=transcript('b',1000,2000),parent={kind:'transcript',id:'b'},entry={...text('r','Reply to b'),author:'AAAAAAAAAAAAAAAA',parent};
- f.view.setReplies({entries:()=>[entry],send:()=>false});const one={key:'transcript:1',type:'transcript',value:{members:[b]}};f.view.render([one]);let row=rowOf(f.container,'transcript'),section=find(row,n=>n.className==='inline-replies'),input=find(section,n=>n.tag==='textarea');find(section,n=>n.dataset.action==='reply').onclick();input.value='draft for b';input.focus();
+ f.view.setReplies({entries:()=>[entry],send:()=>false});const one={key:'transcript:1',type:'transcript',value:{members:[b]}};f.view.render([one]);let row=rowOf(f.container,'transcript'),section=find(row,n=>n.className==='inline-replies');find(section,n=>n.dataset.action==='reply').onclick();const input=find(section,n=>n.tag==='textarea');input.value='draft for b';input.focus();
  const regroup={key:'transcript:2',type:'transcript',value:{members:[a,b]}};f.view.render([regroup]);row=rowOf(f.container,'transcript');assert(row.contains(input));assert.equal(document.activeElement,input);assert.equal(input.value,'draft for b');assert(find(row,n=>n.textContent==='Reply to b'));assert.equal(f.container.afterNode.hidden,true);
  f.view.render([{key:'transcript:3',type:'transcript',value:{members:[a]}},{key:'transcript:4',type:'transcript',value:{members:[b]}}]);row=f.container.children.find(n=>find(n,x=>x.dataset.transcriptId==='b'));assert(row.contains(input));assert(find(row,n=>n.textContent==='Reply to b'));
  f.view.render([{key:'transcript:3',type:'transcript',value:{members:[a]}}]);assert.equal(f.container.afterNode.hidden,false);assert(f.container.afterNode.contains(input));assert(find(f.container.afterNode,n=>n.textContent==='Reply to b'));assert(!find(f.container.children[0],n=>n.textContent==='Reply to b'));
@@ -798,16 +798,16 @@ test('missing shared selection falls back to other posts without deleting text o
 
 test('recognition passage displays concise uncertainty and sampled-audio detail',()=>{
  globalThis.document={activeElement:null,createElement:tag=>new Node(tag)};const card={...clip('recognition'),roomId:'room',sourceKey:'source',caption:'Recorded moment',manifest:{sha256:'hash'}};
- const description={...bound(card,'Green United are attacking, a pass into the box.'),type:'clip-audio-transcript',kind:'speech-recognition'};const container=new Node('ol'),view=createTimelineView(container,new Node(),new Node('button'),()=>({available:0,local:false,busy:false,description}),()=>{});view.setSocialFeed(true);view.render([{key:'clip:recognition',type:'clip',value:card}]);const row=container.children[0],body=row.children[1].children[0];assert.match(body.textContent,/From the clip's sound: Green United are attacking, a pass into the box\./);assert(!body.textContent.includes('AI ·'));const detail=find(row,n=>n.textContent.includes("Transcript from the clip's sound."));assert(detail);assert.match(detail.textContent,/This does not describe the whole clip/);assert(!body.textContent.toLowerCase().includes('goal'));
+ const description={...bound(card,'Green United are attacking, a pass into the box.'),type:'clip-audio-transcript',kind:'speech-recognition'};const container=new Node('ol'),view=createTimelineView(container,new Node(),new Node('button'),()=>({available:0,local:false,busy:false,description}),()=>{});view.setSocialFeed(true);view.render([{key:'clip:recognition',type:'clip',value:card}]);const row=container.children[0],body=row.children[1].children[0];assert.equal(body.textContent,'Recorded moment');assert(!body.textContent.includes('AI ·'));const detail=find(row,n=>n.textContent.includes("Transcript from the clip's sound."));assert(detail);assert.match(detail.textContent,/This does not describe the whole clip/);assert(!body.textContent.toLowerCase().includes('goal'));
 });
 
 
 test('qualified shared clip target never selects a different source or manifest',()=>{const f=viewFixture(),id='A'.repeat(43),source='S'.repeat(43),hash='a'.repeat(64),ref=`clip2:${id}:${source}:${hash}`,card={...clip(id),sourceKey:'T'.repeat(43),manifest:{sha256:hash}};f.view.setSharedPost(ref,()=>true);f.view.render([{key:'clip:'+id,type:'clip',value:card}]);assert.equal(f.view.hasMatchedSharedPost(),false);f.view.render([{key:'clip:'+id,type:'clip',value:{...card,sourceKey:source,manifest:{sha256:'b'.repeat(64)}}}]);assert.equal(f.view.hasMatchedSharedPost(),false);f.view.render([{key:'clip:'+id,type:'clip',value:{...card,sourceKey:source,manifest:{sha256:hash}}}]);assert.equal(f.view.hasMatchedSharedPost(),true)});
 
 test('AI card retains bounded exact signed samples in existing details without duplicating recognition fallback',()=>{
- const f=viewFixture(),m=createRoomTimeline(),card={...clip('sampled'),roomId:'room',sourceKey:'source',caption:'My own concise view.',manifest:{sha256:'hash'}},raw='<b>Green passes.</b>',proof={text:raw,sampleStartMs:0,sampleEndMs:1000},description={...bound(card,'A chance is described.'),type:'ai-clip-caption',evidence:[{transcript:proof},{transcript:{...proof}}]};f.status.description=description;f.status.local=true;f.view.setSocialFeed(true);m.addClip(card);const items=()=>m.reconcile([],[card]);f.view.render(items());const row=rowOf(f.container,'clip'),details=find(row,n=>n.tag==='details'),play=action(row,'play');assert(details&&!details.open);details.open=true;play.focus();const body=row.children[1].children[0];assert.match(body.textContent,/My own concise view\.[\s\S]*Caption: A chance is described\./);let sample=find(details,n=>n.textContent.includes('Transcript ·'));assert(sample);assert.equal(sample.textContent.split(raw).length,2);assert.match(sample.textContent,/Transcript · 0\.0–1\.0s: /);assert.equal(sample.children.length,0,'sample is literal text, not markup');f.view.render(items());assert.equal(rowOf(f.container,'clip'),row);assert.equal(details.open,true);assert.equal(document.activeElement,play);
+ const f=viewFixture(),m=createRoomTimeline(),card={...clip('sampled'),roomId:'room',sourceKey:'source',caption:'My own concise view.',manifest:{sha256:'hash'}},raw='<b>Green passes.</b>',proof={text:raw,sampleStartMs:0,sampleEndMs:1000},description={...bound(card,'A chance is described.'),type:'ai-clip-caption',evidence:[{transcript:proof},{transcript:{...proof}}]};f.status.description=description;f.status.local=true;f.view.setSocialFeed(true);m.addClip(card);const items=()=>m.reconcile([],[card]);f.view.render(items());const row=rowOf(f.container,'clip'),details=find(row,n=>n.tag==='details'),play=action(row,'play');assert(details&&!details.open);details.open=true;play.focus();const body=row.children[1].children[0];assert.equal(body.textContent,'My own concise view.');let sample=find(details,n=>n.textContent.includes('Transcript ·'));assert(sample);assert.equal(sample.textContent.split(raw).length,2);assert.match(sample.textContent,/Transcript · 0\.0–1\.0s: /);assert.equal(sample.children.length,0,'sample is literal text, not markup');f.view.render(items());assert.equal(rowOf(f.container,'clip'),row);assert.equal(details.open,true);assert.equal(document.activeElement,play);
  f.status.description={...description,manifestSha256:'different'};f.view.render(items());assert.equal(find(details,n=>n.textContent.includes('Transcript ·')),undefined);f.status.description={...description,sourceKey:'other'};f.view.render(items());assert.equal(find(details,n=>n.textContent.includes('Transcript ·')),undefined);
- f.status.description={...bound(card,'A clear source sentence.'),type:'clip-audio-transcript',kind:'speech-recognition',evidence:[{transcript:{...proof,text:'A clear source sentence.'}}]};f.view.render(items());assert.match(body.textContent,/From the clip's sound/);assert.equal(find(details,n=>n.textContent.includes('Transcript ·')),undefined);assert.equal(document.activeElement,play);
+ f.status.description={...bound(card,'A clear source sentence.'),type:'clip-audio-transcript',kind:'speech-recognition',evidence:[{transcript:{...proof,text:'A clear source sentence.'}}]};f.view.render(items());assert.equal(body.textContent,'My own concise view.');assert(find(details,n=>n.textContent.includes('Transcript · 0.0–1.0s: A clear source sentence.')));assert.equal(document.activeElement,play);
 });
 
 test('social feed keeps readable posts and local playback when all remote video holders leave', () => {
@@ -918,7 +918,7 @@ test('restored transcript draft remains bound to its exact grouped member',()=>{
 test('a draft storage limit leaves the typed reply visible and reports failure',()=>{
  const f=viewFixture(),expires=Date.now()+60000,item={key:'clip:full',type:'clip',value:{...clip('full'),signature:'signed-full',expiresAtMs:expires}};
  f.view.setReplies({entries:()=>[],send:()=>false,saveDraft:()=>false});f.view.render([item]);
- const row=rowOf(f.container,'clip','full'),input=find(row,n=>n.tag==='textarea');action(row,'reply').onclick();input.value='Keep my words';input.oninput();
+ const row=rowOf(f.container,'clip','full');action(row,'reply').onclick();const input=find(row,n=>n.tag==='textarea');input.value='Keep my words';input.oninput();
  assert.equal(input.value,'Keep my words');const status=find(row,n=>n.dataset.replyStatus!==undefined);assert.match(status.textContent,/not saved|only.*(?:page|tab)|storage|limit/i);
 });
 
@@ -992,4 +992,73 @@ test('the video button says how far a chosen video has got, and that it did not 
  assert.equal(getVideoLabel(undefined),'Get video');assert.equal(getVideoLabel('queued',0.5),'Video queued…');assert.equal(getVideoLabel('preparing'),'Preparing video…');assert.equal(getVideoLabel('preparing',0),'Preparing video…');
  assert.equal(getVideoLabel('preparing',0.004),'Preparing video… 1%');assert.equal(getVideoLabel('preparing',0.416),'Preparing video… 42%');assert.equal(getVideoLabel('preparing',0.999),'Preparing video… 99%');assert.equal(getVideoLabel('preparing',1),'Preparing video…');
  assert.equal(getVideoLabel(undefined,undefined,true),'Video did not arrive · Try again');assert.equal(getVideoLabel('preparing',0.5,true),'Preparing video… 50%','a new attempt in progress replaces the mark');
+});
+
+test('a held passage completed after chat takes its actual later arrival position',()=>{
+ const m=createRoomTimeline(),a=transcript('held',0,1000,{text:'The home side attacks. The ball is'}),b=transcript('continuation',1000,2000,{text:'cleared by the defender.'}),chat=text('intervening','Watching here');
+ m.addTranscript(a);m.addText(chat);m.addTranscript(b);const items=m.reconcile([chat],[],[a,b]);
+ assert.deepEqual(items.map(item=>item.type),['text','transcript']);assert.deepEqual(items[1].value.members.map(member=>member.text),[a.text,b.text]);
+});
+
+test('a complete held single sentence is not linked across unrelated chat',()=>{
+ const m=createRoomTimeline(),a=transcript('one',0,1000,{text:'The home side attacks.'}),b=transcript('two',1000,2000,{text:'The defender clears the ball.'}),chat=text('intervening','Watching here');
+ m.addTranscript(a);m.addText(chat);m.addTranscript(b);const items=m.reconcile([chat],[],[a,b]);assert.deepEqual(items.map(item=>item.type),['transcript','text','transcript']);
+});
+
+test('a new highlight in a busy room retains its conversation and Reply action', () => {
+  const f = viewFixture(), timeline = createRoomTimeline(), sent = [];
+  const member = 'AAAAAAAAAAAAAAAA';
+  const messages = Array.from({length: 200}, (_, i) => ({...text('message-' + i), author: member}));
+  const clips = Array.from({length: 25}, (_, i) => clip('highlight-' + i));
+  for (const message of messages) timeline.addText(message);
+  for (const card of clips.slice(0, -1)) timeline.addClip(card);
+  const latest = clips.at(-1), parent = {kind: 'clip', id: latest.clipId};
+  const reply = {...text('reply', 'That changed the match.'), author: member, parent};
+  f.view.setReplies({entries: () => [reply], send: (target, message) => { sent.push([target, message]); return true; }});
+  f.view.render(timeline.reconcile(messages, clips.slice(0, -1)));
+  timeline.addClip(latest);
+  f.view.render(timeline.reconcile(messages, clips));
+  const row = rowOf(f.container, 'clip', latest.clipId);
+  assert.ok(find(row, n => n.textContent === 'That changed the match.'), 'received reply stays with its highlight');
+  assert.equal(f.container.children.filter(r => find(r, n => n.tag === 'textarea')).length, 0, 'idle posts allocate no editors');
+  const button = action(row, 'reply');
+  assert.ok(button, 'new highlight has Reply');
+  button.onclick();
+  const input = find(row, n => n.tag === 'textarea');
+  input.value = 'Saw it too.';
+  find(row, n => n.tag === 'form').onsubmit({preventDefault() {}});
+  assert.deepEqual(sent, [[parent, 'Saw it too.']]);
+});
+
+test('the reply editor limit preserves every typed draft and releases a slot on cancellation', () => {
+  const f = viewFixture();
+  f.view.setReplies({entries: () => [], send: () => false});
+  const items = Array.from({length:225}, (_, i) => i < 200
+    ? {key:'text:'+i, type:'text', value:{...text(String(i)), author:'AAAAAAAAAAAAAAAA'}}
+    : {key:'clip:'+i, type:'clip', value:clip(String(i))});
+  f.view.render(items);
+  const rows = [...f.container.children], last = rows.pop();
+  for (const [i, row] of rows.entries()) {
+    action(row, 'reply').onclick();
+    find(row, n => n.tag === 'textarea').value = 'Draft ' + i;
+  }
+  action(last, 'reply').onclick();
+  assert.equal(find(last, n => n.tag === 'textarea'), undefined);
+  assert.match(find(last, n => n.dataset.replyStatus !== undefined).textContent, /finish or cancel/i);
+  for (const [i, row] of rows.entries()) assert.equal(find(row, n => n.tag === 'textarea').value, 'Draft ' + i);
+  action(rows[0], 'cancel-reply').onclick();
+  action(last, 'reply').onclick();
+  assert.equal(find(last, n => n.tag === 'textarea'), document.activeElement);
+  assert.equal(find(last, n => n.dataset.replyStatus !== undefined).textContent, '');
+});
+
+test('screen-score is a text-only, clearly sourced observation separate from manual notes',()=>{
+ const f=viewFixture(),m=createRoomTimeline(),now=Date.now(),board={id:'screen1',kind:'screen-score',sequence:1,revision:0,issuedAtMs:now,expiresAtMs:now+60000,score:{home:'ESP',away:'ENG',homeGoals:0,awayGoals:1,minute:44,second:12},editorial:null},note={...board,id:'note',kind:'editorial',sequence:0,score:null,editorial:{title:'Note',text:'Independent note',removed:false}};
+ m.addMatch(note);m.addMatch(board);f.view.render(m.reconcile([],[],[],[],[note,board]));
+ const row=f.container.children.find(r=>r.dataset.matchKind==='screen-score');
+ assert(row);assert(find(row,n=>n.textContent==='Screen reading'));
+ assert(find(row,n=>n.textContent==='The shared scoreboard showed ESP 0–1 ENG at 44:12 on the match clock.'));
+ assert.equal(find(row,n=>n.tag==='video'),undefined);assert.equal(find(row,n=>n.tag==='audio'),undefined);assert.deepEqual(f.calls,[]);
+ const newer={...board,id:'screen2',sequence:2,score:{...board.score,minute:45}};m.addMatch(newer);
+ const items=m.reconcile([],[],[],[],[note,board,newer]);assert.equal(items.length,3);assert(items.some(x=>x.key==='screen-score:screen1'));assert(items.some(x=>x.value.id==='note'));assert(items.some(x=>x.key==='screen-score:screen2'));assert.equal(m.discoveryOrder('match','screen2')>0,true);
 });

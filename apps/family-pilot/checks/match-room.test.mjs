@@ -152,3 +152,35 @@ test('a full replay queue coalesces corrections and prioritises the current scor
     assert(f.wire.every((x,i)=>!i || x.at-f.wire[i-1].at>=250));
   } finally { f.room.clearLeave(); globalThis.setTimeout=realSet; globalThis.clearTimeout=realClear; Date.now=realNow; }
 });
+
+test('screen observations are signed, strict, ordered and separate from manual reports',async()=>{
+ const f=await setup(), board={home:'ESP',away:'ENG',homeGoals:0,awayGoals:1,minute:44,second:12};
+ const manual=await f.room.publishScore(score), note=await f.room.publishEditorial({title:'Note',text:'Keep this'});
+ const first=await f.room.publishScreenScore({...board,minute:0}), latest=await f.room.publishScreenScore(board);
+ assert.equal(validateMatchUpdate(first,'room',f.identity.publicKey).score.minute,0);
+ for(const fields of [{score:{...board,minute:null}},{score:{...board,second:60}},{score:{...board,second:undefined}},{score:{...board,home:'Esp'}},{score:{...board,home:'E'}},{score:{...board,home:'ENG'}},{revision:1},{editorial:{title:'x',text:'y',removed:false}}])
+  await assert.rejects(entry(f,{kind:'screen-score',score:board,sequence:50,...fields}));
+ assert.throws(()=>validateMatchUpdate({...latest,score:{...board,homeGoals:1}},'room',f.identity.publicKey));
+ const viewer=createMatchRoom(),accepted=[];viewer.attach({...f.ctx,privateKey:undefined,changed:()=>accepted.push(1)});
+ for(const e of [latest,first,manual,note,latest])viewer.receive('p',JSON.stringify(e));
+ assert.deepEqual(viewer.list().map(e=>e.kind),['score','editorial','screen-score']);
+ assert.equal(viewer.list().find(e=>e.kind==='screen-score').signature,latest.signature);
+ assert.equal(viewer.score().signature,manual.signature);assert.equal(accepted.length,3);
+ assert.equal(viewer.isCurrent(latest.id,latest.signature),true);assert.equal(viewer.isCurrent(first.id,first.signature),false);
+ viewer.clearLeave();f.room.clearLeave();
+});
+
+test('screen catch-up keeps only latest observation while preserving manual notes and scores',async()=>{
+ const f=await setup(),board={home:'ESP',away:'ENG',homeGoals:0,awayGoals:0,minute:0,second:0};
+ const note=await f.room.publishEditorial({title:'Note',text:'Still here'}), manual=await f.room.publishScore(score);
+ let latest; for(let n=0;n<65;n++)latest=await f.room.publishScreenScore({...board,minute:n});
+ assert.equal(f.room.list().length,10);assert(f.room.list().some(e=>e.signature===note.signature));assert.equal(f.room.score().signature,manual.signature);
+ f.room.forgetPeer('p');f.wire.length=0;f.room.ready('p');await delay(850);
+ const received=f.wire.map(x=>JSON.parse(x.raw));assert.equal(received.length,3);assert(received.some(e=>e.signature===latest.signature));assert(received.some(e=>e.signature===manual.signature));assert(received.some(e=>e.signature===note.signature));f.room.clearLeave();
+});
+
+test('screen observations cannot use the reserved manual-update sequence space',async()=>{
+ const f=await setup(), prior=await entry(f,{sequence:1799});f.room.receive('p',JSON.stringify(prior));
+ await assert.rejects(f.room.publishScreenScore({home:'ESP',away:'ENG',homeGoals:0,awayGoals:1,minute:44,second:12}),/capacity reserved/);
+ const note=await f.room.publishEditorial({title:'Manual note',text:'Remains available'});assert.equal(note.sequence,1800);f.room.clearLeave();
+});

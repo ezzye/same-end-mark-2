@@ -631,3 +631,19 @@ test('the prepared caption deadline prevents a late social handoff while the sou
  assert.equal(document.activeElement, f.button('Prepare caption and room link'));
  assert(f.dialog.children.some(el => el.textContent.includes('preparation expired')));
 });
+
+test('a disabled room link explains the host setting for both a file and caption-only', async () => {
+ for (const withFile of [false,true]) {
+  let reads = 0;
+  const f = fixture(async () => {reads++; return [Uint8Array.of(1)];},true,undefined,
+   () => {throw Error('Shared room links are disabled by the host');});
+  f.button(withFile?'Prepare selected media':'Prepare caption and room link').click();
+  await tick();
+  const notice = f.dialog.children.find(el => el.textContent.includes('The host has turned off shared links'));
+  assert.ok(notice);
+  assert.ok(f.dialog.children.indexOf(notice) < f.dialog.children.indexOf(f.button('Prepare selected media')));
+  assert.equal(f.button('Copy caption').hidden,true);
+  assert.equal(f.button('Share file').hidden,true);
+  assert.equal(reads,withFile?1:0);
+ }
+});
