@@ -179,3 +179,80 @@ test('local HTTP paid routes draw on the same durable store while room authority
   await control.close();
  }
 });
+
+test('successful usage settles the daily balance for OpenAI text and screenshots and both DeepSeek calls',async()=>{
+ const store=storeWith(),roomId=randomKey(16),now=()=>UTC_MIDNIGHT-1000;
+ const daily=()=>store.rows.get(keyOf(roomId,now())).data.reservedMicroUsd;
+ const credit=()=>[...store.rows.entries()].find(([key])=>key.startsWith('AI_CREDIT_GRANT#'))?.[1].data.reservedMicroUsd;
+ const observations=[];
+ const scenario={
+ 'gpt-5.6-luna':{usage:{prompt_tokens:64,completion_tokens:20,total_tokens:84,completion_tokens_details:{reasoning_tokens:10}},content:{text:'FOX 1 - 0 OWL'}},
+ 'gpt-6-luna':{usage:{prompt_tokens:800,completion_tokens:20,total_tokens:820,completion_tokens_details:{reasoning_tokens:10}},content:{text:primarySource,evidence:[{ref:'1',quote:primarySource}]}},
+ writer:{usage:{prompt_tokens:4000,completion_tokens:60,total_tokens:4060,prompt_cache_hit_tokens:3700,prompt_cache_miss_tokens:300},content:draft},
+ verifier:{usage:{prompt_tokens:600,completion_tokens:12,total_tokens:612,prompt_cache_hit_tokens:0,prompt_cache_miss_tokens:600,completion_tokens_details:{reasoning_tokens:5}},content:{supported:true}}
+ };
+ const fetchImpl=async(url,options)=>{
+  const body=JSON.parse(options.body);
+  const sample=scenario[body.model]??scenario[body.max_tokens===32?'verifier':'writer'];
+  observations.push({model:body.model,atDispatch:daily(),envelope:body});
+  return Response.json({object:'chat.completion',model:body.model,service_tier:'default',usage:sample.usage,
+   choices:[{finish_reason:'stop',message:{role:'assistant',content:JSON.stringify(sample.content)}}]});
+ };
+ const generate=createAiProviderRouter({store,grant,now,openaiApiKey:'openai-fixture',deepseekApiKey:'deepseek-fixture',standard:'strict',fetchImpl,checkDeepseekBalance:async()=>true});
+ const vision=createScreenVisionReaderFromEnv({store,now,env:mockEnv,fetchImpl});
+ const context={roomId,check:async()=>true};
+ const clip={transcripts:[{id:'clip',revision:0,text:primarySource,sampleStartMs:0,sampleEndMs:1000}],purpose:'clip-caption'};
+ const editor={transcripts:[{id:'editor',revision:0,text:primarySource,startMs:0,endMs:1000}],freshRefs:[1],purpose:'editor'};
+ assert.equal((await vision({roomId,roomExpiresAtMs:now()+60000,requestId:randomUUID(),jpeg:Buffer.from(jpeg,'base64')})).ok,true);
+ const visionCost=62;
+ assert.equal(daily(),visionCost);
+ assert.equal(credit(),SCREEN_VISION_REQUEST_MICRO_USD);
+ assert.equal(observations[0].atDispatch,SCREEN_VISION_REQUEST_MICRO_USD);
+ assert.equal((await generate(clip,context)).model,'gpt-6-luna');
+ const textCost=252;
+ assert.equal(daily(),visionCost+textCost);
+ assert.equal(observations[1].atDispatch,visionCost+OPENAI_CALL_RESERVE_MICRO_USD);
+ assert.equal(credit(),SCREEN_VISION_REQUEST_MICRO_USD+OPENAI_CALL_RESERVE_MICRO_USD);
+ assert.equal((await generate(editor,context)).model,'deepseek-flash');
+ const writerCost=1690,verifierCost=258;
+ assert.equal(observations[2].atDispatch,visionCost+textCost+deepseekRequestMaxMicroUsd(observations[2].envelope));
+ assert.equal(observations[3].atDispatch,visionCost+textCost+writerCost+deepseekRequestMaxMicroUsd(observations[3].envelope));
+ assert.equal(daily(),visionCost+textCost+writerCost+verifierCost);
+ assert.equal([...store.rows.entries()].filter(([key,row])=>key.startsWith('AI_ROOM_CHARGE#')&&row.data.settledMicroUsd).length,4);
+});
+
+test('settlement IDs prevent repeated refunds and malformed or failed usage leaves the full reserve',async()=>{
+ const store=storeWith(),roomId=randomKey(16),now=()=>UTC_MIDNIGHT-1000;
+ const daily=()=>store.rows.get(keyOf(roomId,now())).data.reservedMicroUsd;
+ const seed=()=>reserveRoomAi({store,roomId,now,maxMicroUsd:50_000});
+ const [first,second]=await Promise.all([seed(),seed()]);
+ assert.equal(daily(),100_000);
+ assert.equal(await first.settle(50_001),false);
+ assert.equal(await first.settle(0),false);
+ assert.equal(await first.settle(400),true);
+ assert.equal(daily(),50_400);
+ assert.deepEqual(await Promise.all([first.settle(400),first.settle(400),first.settle(500),second.settle(500),second.settle(500)]),[true,true,false,true,true]);
+ assert.equal(daily(),900);
+
+ const oldTransact=store.transact;
+ const third=await seed();
+ store.transact=async()=>{throw Error('write unavailable')};
+ assert.equal(await third.settle(600),false);
+ assert.equal(daily(),50_900);
+ store.transact=oldTransact;
+
+ const envelopes=[
+  {model:'gpt-6-luna',usage:{prompt_tokens:800,completion_tokens:20}},
+  {model:'gpt-6-luna',usage:{prompt_tokens:800,completion_tokens:20,total_tokens:823}},
+  {model:'gpt-6-luna',usage:{prompt_tokens:800,completion_tokens:20,total_tokens:820,completion_tokens_details:{reasoning_tokens:21}}},
+  {model:'unpriced-model',usage:{prompt_tokens:800,completion_tokens:20,total_tokens:820}}
+ ];
+ const generate=createAiProviderRouter({store,grant,now,openaiApiKey:'openai-fixture',fetchImpl:async()=>Response.json({
+  object:'chat.completion',...envelopes.shift(),choices:[{finish_reason:'stop',message:{role:'assistant',content:JSON.stringify({text:primarySource,evidence:[{ref:'1',quote:primarySource}]})}}]
+ })});
+ for(let i=0;i<4;i++){
+  const output=await generate({transcripts:[{id:'clip',revision:0,text:primarySource,sampleStartMs:0,sampleEndMs:1000}],purpose:'clip-caption'},{roomId,check:async()=>true});
+  assert.equal(output.model,'gpt-6-luna');
+  assert.equal(daily(),50_900+(i+1)*OPENAI_CALL_RESERVE_MICRO_USD);
+ }
+});

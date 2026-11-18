@@ -13,8 +13,8 @@ const credit=store=>[...store.rows.entries()].find(([key])=>key.startsWith('AI_C
 function setup(options={}){
  const calls=[],store=options.store??memory();
  const router=createAiProviderRouter({store,grant,now:()=>1000,openaiApiKey:'fake-openai',deepseekApiKey:'fake-deepseek',checkDeepseekBalance:async()=>true,
-  openaiFactory:({beforeRequest})=>async()=>{(await beforeRequest(body))();calls.push('openai');return {provider:'openai'}},
-  deepseekFactory:({beforeRequest})=>async()=>{(await beforeRequest(deepseekBody))();calls.push('deepseek');return {provider:'deepseek'}},
+  openaiFactory:({beforeRequest})=>async()=>{(await beforeRequest(body)).checkDispatch();calls.push('openai');return {provider:'openai'}},
+  deepseekFactory:({beforeRequest})=>async()=>{(await beforeRequest(deepseekBody)).checkDispatch();calls.push('deepseek');return {provider:'deepseek'}},
   ...options});
  return {store,calls,generate:input=>router(input,authority)};
 }
@@ -70,7 +70,7 @@ test('each main and entailment request needs a separate permanent reservation',a
 test('passes strict editorial standard to the chosen provider',async()=>{
  const a=setup({standard:'strict',openaiFactory:({beforeRequest,standard})=>async()=>{assert.equal(standard,'strict');await beforeRequest(body);return {provider:'openai'}}});
  assert.equal((await a.generate(input)).provider,'openai');
- const b=setup({standard:'strict',openaiApiKey:undefined,deepseekFactory:({standard,beforeRequest})=>async()=>{assert.equal(standard,'strict');(await beforeRequest(deepseekBody))();return {provider:'deepseek'}}});
+ const b=setup({standard:'strict',openaiApiKey:undefined,deepseekFactory:({standard,beforeRequest})=>async()=>{assert.equal(standard,'strict');(await beforeRequest(deepseekBody)).checkDispatch();return {provider:'deepseek'}}});
  assert.equal((await b.generate(input)).provider,'deepseek');
 });
 

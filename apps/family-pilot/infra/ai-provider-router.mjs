@@ -1,6 +1,7 @@
 import {createHash} from 'node:crypto';
 import {createDeepseekCommentary} from '../deepseek-commentary.mjs';
 import {createOpenaiCommentary} from '../openai-commentary.mjs';
+import {reportedAiCost} from './ai-reported-usage.mjs';
 import {roomStorageKey} from '../room-storage-key.mjs';
 import {reserveRoomAi,roomAiReservationCurrent,roomAiResetAt} from './room-ai-budget.mjs';
 
@@ -11,7 +12,7 @@ const hash=value=>createHash('sha256').update(value).digest('hex');
 // $0.50 output per million tokens; even 12-hour cache writes are $0.25.
 // Complete JSON body <=48k UTF-8 bytes + 4096 framing-token allowance and
 // <=1400 output tokens cost < $0.02 at those rates. Reserve the full $0.02
-// permanently, including rejected output/timeouts; do not estimate refunds.
+// for admission and the grant. The daily ledger can reconcile complete usage.
 export const OPENAI_CALL_RESERVE_MICRO_USD=20_000;
 const boundedTextMessages=messages=>Array.isArray(messages)&&messages.length===2&&messages.every((m,i)=>
  m && typeof m.content==='string' && m.role===(i===0?'system':'user') && Object.keys(m).length===2);
@@ -109,9 +110,18 @@ export function createAiProviderRouter({store,openaiApiKey,deepseekApiKey,grant,
     throw unavailable();
    }
    if(!await roomAuthorization.check())throw unavailable();
-   return ()=>{
-    if(!live()||(isOpenai&&!active()))throw unavailable();
-    if(!roomAiReservationCurrent(reservation,now()))throw dayLimit(roomAiResetAt(reservation.day));
+   const maxInput=wireBytes(body)+4096;
+   return {
+    checkDispatch(){
+     if(!live()||(isOpenai&&!active()))throw unavailable();
+     if(!roomAiReservationCurrent(reservation,now()))throw dayLimit(roomAiResetAt(reservation.day));
+    },
+    async settleUsage(envelope){
+     const cost=reportedAiCost(envelope,{model:body.model,maxInput,
+      maxOutput:isOpenai?body.max_completion_tokens:body.max_tokens,
+      inputRate:isOpenai?30:40,outputRate:isOpenai?60:150,deepseek:!isOpenai});
+     if(cost!==undefined)await reservation.settle(cost);
+    }
    };
   };
   // Luna editorial quality is not yet qualified; keep editor and commentary
