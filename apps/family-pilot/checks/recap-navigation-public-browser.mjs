@@ -19,7 +19,7 @@ const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 assert.equal(digest(release.app), expectedHash);
 const correction = 'Correction: it was a free kick, not a penalty.';
 const headline = 'Free kick replaces penalty';
-const checks = {}, observations = {}, errors = [], contexts = [];
+const checks = {}, observations = {}, errors = [], contexts = [], pages = [];
 const sanitize = err => String(err?.message ?? err).split('\n')[0].replace(/(?:https?|wss?):\/\/[^\s)]+/g, '[URL]').replace(/[A-Za-z0-9_-]{30,}/g, '[id]').slice(0, 250);
 let owned, stage = 'offline author setup';
 
@@ -74,7 +74,8 @@ function observeReceiver() {
       let entry;
       try { entry = JSON.parse(event.data); } catch { return; }
       if (entry?.type === 'commentary-proof/1') probe.messages.push([entry.type, entry.transcript?.signature]);
-      if (entry?.type === 'automatic-transcript' || entry?.type === 'ai-commentary') probe.messages.push([entry.type, entry.signature]);
+      if (['automatic-transcript', 'ai-commentary', 'commentary-snapshot/1'].includes(entry?.type))
+        probe.messages.push([entry.type, entry.signature]);
     });
   }
   window.RTCPeerConnection = new Proxy(RTCPeerConnection, {
@@ -122,10 +123,11 @@ try {
       const url = request.url();
       const method = request.method();
       const address = new URL(url);
-      // The ordinary host checks its shared-link status using a read-only POST.
+      // The ordinary host checks link status and pending requests using read-only POSTs.
       // Block every directory mutation and any call to the model gateway.
-      const forbiddenDirectoryWrite = method === 'POST' && address.pathname === '/api/directory' &&
-        request.postDataJSON()?.action !== 'direct-status';
+      const directory = method === 'POST' && address.pathname === '/api/directory' ? request.postDataJSON() : null;
+      const forbiddenDirectoryWrite = !!directory && directory.action !== 'direct-status' &&
+        !(directory.action === 'review' && !Object.hasOwn(directory, 'id') && !Object.hasOwn(directory, 'decision'));
       if (forbiddenDirectoryWrite ||
           !allowedPublicRequest(release, url, method, await request.allHeaders())) {
         errors.push('Blocked unexpected HTTP request: ' + method + ' ' + address.pathname);
@@ -141,6 +143,7 @@ try {
       return socket.close({code: 1008});
     });
     const page = await context.newPage();
+    pages.push(page);
     page.setDefaultTimeout(18000);
     page.on('pageerror', err => errors.push(sanitize(err)));
     const delivery = page.waitForResponse(r => r.url() === appUrl);
@@ -182,14 +185,18 @@ try {
   const newcomer = await open();
   await join(newcomer);
   await received(newcomer);
-  observations.replay = await newcomer.evaluate(({sourceSignature, postSignature}) => {
+  const replay = await newcomer.waitForFunction(({sourceSignature, postSignature}) => {
     const wire = window.recapReception.messages;
     const proof = wire.findIndex(([kind, sig]) => kind === 'commentary-proof/1' && sig === sourceSignature);
-    const post = wire.findIndex(([kind, sig]) => kind === 'ai-commentary' && sig === postSignature);
-    return {proofPrecedesPost: proof >= 0 && proof < post,
+    if (proof < 0) return false;
+    const marker = wire.findIndex(([kind, sig], index) => index > proof && kind === 'commentary-snapshot/1' && sig === postSignature);
+    if (marker < 0 || !wire.some(([kind, sig], index) => index > marker && kind === 'ai-commentary' && sig === postSignature)) return false;
+    return {proofPrecedesSnapshotAndPost: true,
+      earlierCompatibilityPost: wire.some(([kind, sig], index) => index < proof && kind === 'ai-commentary' && sig === postSignature),
       ordinaryTranscriptReplayed: wire.some(([kind, sig]) => kind === 'automatic-transcript' && sig === sourceSignature)};
   }, signed);
-  assert(observations.replay.proofPrecedesPost && !observations.replay.ordinaryTranscriptReplayed);
+  try { observations.replay = await replay.jsonValue(); } finally { await replay.dispose(); }
+  assert(!observations.replay.ordinaryTranscriptReplayed);
   checks.citedProof = true;
   await newcomer.click('#room-catch-up');
   const item = newcomer.locator('#catch-up-posts > li').filter({has: newcomer.getByText(correction, {exact: true})});
@@ -218,15 +225,21 @@ try {
   })));
   assert(observations.media.every(counters => Object.values(counters).every(value => value === 0)));
   checks.noPlaybackOrCapture = true;
-  stage = 'leave the unlisted room';
-  for (const page of [newcomer, witness, host]) {
-    await page.locator('#unified-leave').click({timeout: 6000});
-    await page.waitForFunction(() => ['board', 'entry'].includes(document.body.dataset.view), null, {timeout: 6000});
-  }
-  checks.leftRoom = true;
 } catch (error) {
   errors.push(stage + ': ' + sanitize(error));
 } finally {
+  let left = true;
+  for (const page of [...pages].reverse()) {
+    try {
+      if (!(await page.locator('#unified-leave').isVisible())) continue;
+      await page.locator('#unified-leave').click({timeout: 6000});
+      await page.waitForFunction(() => ['board', 'entry'].includes(document.body.dataset.view), null, {timeout: 6000});
+    } catch (error) {
+      left = false;
+      errors.push('Leave room: ' + sanitize(error));
+    }
+  }
+  checks.leftRoom = left;
   for (const context of contexts) try { await context.close(); } catch (error) { errors.push(sanitize(error)); }
   if (owned) try { checks.ownedCleanup = (await owned.close()).passed; } catch (error) { errors.push(sanitize(error)); }
 }
