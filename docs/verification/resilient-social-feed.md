@@ -325,3 +325,5 @@ The [selected-file size check](selected-post-export-20261113.md#file-size-when-c
 [File selection after a closed viewer returns](post-reopen-piece-repair-20261118.md#choosing-a-file-after-reopening) adds SF-03 evidence for two available qualities on one Mac. The matched trial records transferred payload, verified piece reuse, time to ready and the file that actually played.
 
 The [scoreboard outcome trial](scoreboard-outcomes-20261118.md) adds single-match, single-sharer evidence for SF-01 and SF-06. A peer read who moved ahead on a delayed highlight, with both readings in screen order. A second match still lacked enough machine evidence to name the scoring side.
+
+The [native-capture cellular trial](scoreboard-outcomes-20261118.md#native-capture-to-the-cellular-pixel) separates a positive physical 5G playback of a signed clip from a missed automatic post. The phone received zero score clips in the native trial although the Mac displayed both scoreboard values. The complete physical SF-01 journey remains open.
