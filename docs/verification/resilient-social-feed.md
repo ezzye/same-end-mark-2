@@ -311,3 +311,5 @@ SF-02 and SF-03 also include [the viewer’s ongoing download during a delayed a
 [Two sharers’ video bookmarks](two-publisher-video-bookmarks-20261118.md) records explicit Get and Play on iOS 27 Simulator Safari, distinct pause positions across two signers, and the interrupted close-and-rejoin check under SF-02 and SF-05.
 
 [Score changes on speech-selected clips](score-on-spoken-highlights-20261118.md) records one signed highlight with both sources of evidence under SF-01, SF-02 and SF-06. It also records the real provider comparison on the two previously labelled matches.
+
+[Opening the current ruling](correction-navigation-20261118.md) records Key moments navigation, revision-zero proof replay into a late viewer’s Catch up, and readable source revisions under SF-03 and SF-06.

@@ -5,7 +5,7 @@ import canonicalize from "canonicalize";
 const mod = await build({
   stdin: {
     contents:
-      "export * from './src/transcript-room.ts';export * from './src/authority.ts';export * from './src/commentary-room.ts'",
+      "export * from './src/transcript-room.ts';export * from './src/authority.ts';export * from './src/commentary-room.ts';export * from './src/commentary-replay.ts';export * from './src/received-recap.ts'",
     resolveDir: process.cwd(),
   },
   bundle: true,
@@ -17,11 +17,176 @@ const {
   createTranscriptRoom,
   createSourceIdentity,
   createCommentaryRoom,
+  createCommentaryReplay,
+  buildReceivedRecap,
   b64,
 } = await import(
   "data:text/javascript;base64," +
     Buffer.from(mod.outputFiles[0].contents).toString("base64")
 );
+
+test("late Catch up receives a signed correction with the latest cited proof", async (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const source = await createSourceIdentity();
+  const common = {
+    roomId: "room",
+    sourceKey: source.publicKey,
+    current: () => true,
+    peers: () => ["peer"],
+    changed: () => {},
+  };
+  const host = createCommentaryRoom(() => {});
+  const transcripts = createTranscriptRoom(() => {});
+  let viewer;
+  const sent = [];
+  transcripts.attach({ ...common, privateKey: source.privateKey, send: () => true });
+  host.attach({
+    ...common,
+    privateKey: source.privateKey,
+    transcripts: transcripts.list,
+    transcriptVersion: transcripts.transcriptVersion,
+    send: (_id, raw) => {
+      sent.push(JSON.parse(raw));
+      viewer?.receive("peer", raw);
+      return true;
+    },
+  });
+  const original = await transcripts.publish("The forward takes a shot.", 0, 1000);
+  const reversal = await transcripts.publish("Correction: it was a save, not a goal.", 2000, 3000);
+  const publish = (kind, headline, proof) => host.publish({
+    kind, headline, significance: 3, model: "deepseek-flash", text: proof.text,
+    evidence: [{ id: proof.id, revision: proof.revision, quote: proof.text }],
+  }, [proof], () => true);
+  await publish("key-moment", "The forward shoots", original);
+  await publish("correction", "Shot saved", reversal);
+  const correctionId = host.list()[1].id;
+  const connect = () => {
+    host.forgetPeer("peer");
+    viewer?.clear();
+    sent.length = 0;
+    viewer = createCommentaryRoom(() => {});
+    viewer.attach({
+      ...common,
+      transcripts: () => [],
+      send: (_id, raw) => host.receive("peer", raw),
+    });
+    viewer.ready("peer");
+  };
+  const tick = () => context.mock.timers.tick(350);
+  const correction = () => viewer.list().find((entry) => entry.id === correctionId);
+  const recap = () => buildReceivedRecap(viewer.list().map((value) => ({
+    type: "commentary", key: "commentary:" + value.id, value,
+  })), { commentaryState: viewer.proofState }).items;
+  const proofs = () => sent.filter((frame) => frame.type === "commentary-proof/1").map((frame) => frame.transcript);
+  try {
+    connect();
+    tick();
+    assert.equal(viewer.list()[0]?.headline, "The forward shoots");
+    assert.deepEqual(proofs(), [], "first-revision proofs do not delay unrelated posts");
+    tick();
+    assert.equal(correction(), undefined, "the cited proof arrives before the correction");
+    tick();
+    assert.deepEqual(proofs().map(({ id, revision }) => [id, revision]), [[reversal.id, 0]]);
+    assert.equal(viewer.proofState(correction()), "current");
+    assert.deepEqual(recap().map(({ text }) => text), [reversal.text]);
+
+    connect();
+    tick();
+    tick();
+    assert.equal(proofs()[0]?.revision, 0);
+    assert.equal(correction(), undefined);
+    await transcripts.correct(reversal.id, "Correction: the goal was allowed.");
+    tick();
+    assert.deepEqual(proofs().map(({ revision }) => revision), [0, 1]);
+    assert.equal(correction(), undefined, "refresh the proof even after the earlier ACK");
+    tick();
+    assert.equal(viewer.proofState(correction()), "stale");
+    assert.deepEqual(recap(), []);
+
+    await host.remove(correctionId);
+    connect();
+    tick();
+    tick();
+    tick();
+    assert.equal(correction()?.withdrawn, true);
+    assert.deepEqual(proofs().map(({ id, revision }) => [id, revision]), [[reversal.id, 1]]);
+    assert.deepEqual(recap(), []);
+
+    connect();
+    tick();
+    assert.equal(proofs()[0]?.revision, 1);
+    host.detach();
+    context.mock.timers.runAll();
+    assert.equal(sent.length, 1, "detaching cancels the remaining replay");
+  } finally {
+    host.clear();
+    viewer?.clear();
+  }
+});
+
+test("replacing or exhausting a dependent proof leaves the next post its own retries", (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const item = (kind, id, revision = 0) => ({
+    kind, id, revision, signature: id + revision, raw: id + revision,
+  });
+  const correction = item("post", "correction");
+  const proof = item("proof", "proof");
+  const unrelated = item("post", "unrelated");
+  const replacement = item("post", correction.id, 1);
+  const tick = (ms) => context.mock.timers.tick(ms);
+  for (const replace of [true, false]) {
+    const sent = [];
+    const queue = createCommentaryReplay({
+      current: () => true,
+      valid: () => true,
+      nextProof: (post) => post === correction ? proof : undefined,
+      send: (_peer, raw) => { sent.push(raw); return true; },
+    });
+    queue.start("peer", [correction, unrelated], true);
+    tick(350);
+    for (let attempt = 1; attempt < 20; attempt++) tick(3000);
+    assert.deepEqual(sent, Array(20).fill(proof.raw));
+
+    if (replace) queue.append("peer", replacement);
+    else tick(3000);
+    tick(350);
+    for (let attempt = 1; attempt < 20; attempt++) tick(3000);
+    assert.deepEqual(sent.slice(20), Array(20).fill(unrelated.raw));
+    queue.acknowledge("peer", unrelated.id, unrelated.revision, unrelated.signature);
+    tick(350);
+    assert.deepEqual(sent.slice(40), replace ? [replacement.raw] : []);
+    queue.clear();
+  }
+});
+
+test("a long-lived replay bounds acknowledged proof history", (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const item = (kind, id) => ({ kind, id, revision: 0, signature: id, raw: id });
+  const last = 605;
+  let lastProofs, postNumber = 0;
+  const queue = createCommentaryReplay({
+    current: () => true,
+    valid: () => true,
+    nextProof: (post, acknowledged) => {
+      lastProofs = new Map(acknowledged);
+      const id = "proof-" + post.id;
+      if (!acknowledged.has(id)) return item("proof", id);
+    },
+    send: (peer, id) => {
+      if (id.startsWith("post-") && ++postNumber < last)
+        queue.append(peer, item("post", "post-" + postNumber));
+      queue.acknowledge(peer, id, 0, id);
+      return true;
+    },
+  });
+  queue.start("peer", [item("post", "post-0")], true);
+  for (let step = 0; step < 2 * last; step++) context.mock.timers.tick(350);
+  assert.equal(postNumber, last);
+  assert.equal(lastProofs.size, 600);
+  assert.equal(lastProofs.has("proof-post-0"), false);
+  assert.equal(lastProofs.has("proof-post-604"), true);
+  queue.clear();
+});
 
 test("reconnect retries loss, advances current snapshots, and preserves stale proof for retained and new viewers", async () => {
   const source = await createSourceIdentity(),
