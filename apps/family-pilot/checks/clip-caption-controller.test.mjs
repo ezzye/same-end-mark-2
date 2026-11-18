@@ -9,11 +9,11 @@ const modules={
  './clip-caption-room':`export const signClipAudioProof=(...args)=>globalThis.__clipTest.sign(...args);export const completeRecognition=text=>/^[A-Z].*[.!?]$/.test(text)&&text.split(/\\s+/).length>=5;`,
  './commentary-contract':`export const validateCommentaryResult=(...args)=>globalThis.__clipTest.validate(...args);`,
 };
-const bundle=await build({stdin:{contents:"export {createClipCaptionController} from './src/clip-caption-controller';export {createCaptionStartupHandoff} from './src/caption-startup-handoff';export {boundedRequest,CommentaryRetryableError,CommentaryRateLimitError} from './src/ai-request';export {createAiRequestQueue} from './src/ai-request-queue';",resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'browser',format:'esm',write:false,plugins:[{name:'test-dependencies',setup(b){
+const bundle=await build({stdin:{contents:"export {createClipCaptionController} from './src/clip-caption-controller';export {createCaptionStartupHandoff} from './src/caption-startup-handoff';export * from './src/clip-focus';export {boundedRequest,CommentaryRetryableError,CommentaryRateLimitError} from './src/ai-request';export {createAiRequestQueue} from './src/ai-request-queue';",resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'browser',format:'esm',write:false,plugins:[{name:'test-dependencies',setup(b){
  b.onResolve({filter:/^\.\//},args=>modules[args.path]?{path:args.path,namespace:'test-module'}:undefined);
  b.onLoad({filter:/.*/,namespace:'test-module'},args=>({contents:modules[args.path],loader:'js'}));
 }}]});
-const {createClipCaptionController,createCaptionStartupHandoff,boundedRequest,CommentaryRetryableError,CommentaryRateLimitError,createAiRequestQueue}=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].text).toString('base64'));
+const {createClipCaptionController,createCaptionStartupHandoff,captureClipFocus,boundedRequest,CommentaryRetryableError,CommentaryRateLimitError,createAiRequestQueue}=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].text).toString('base64'));
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 const deferred=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b});return {promise,resolve,reject}};
 const makeCard=(id='one')=>({clipId:id,signature:'signed-'+id,manifest:{sha256:'sha-'+id},durationMs:12000,expiresAtMs:Date.now()+60000,objectCount:2,totalBytes:2});
@@ -332,6 +332,49 @@ test('an unsupported scoring claim leaves the signed local reading and makes no 
  f.controller.detach();
 });
 
+
+test('two captures use their own retained media origin for the incident picture and words', () => {
+  const cue = {hint:'goal', cueMediaStartMs:2900.8, cueMediaEndMs:6200.5};
+  assert.deepEqual(captureClipFocus({...cue,sourceStartMs:1000}, 8000), {startMs:1900,endMs:5201});
+  assert.deepEqual(captureClipFocus({...cue,sourceStartMs:4000}, 2000), {startMs:0,endMs:2000});
+  assert.equal(captureClipFocus({...cue,sourceStartMs:8000}, 2000), undefined);
+  assert.equal(captureClipFocus({...cue,hint:undefined,sourceStartMs:0}, 8000), undefined);
+  assert.equal(captureClipFocus(undefined, 8000), undefined);
+});
+
+test('the additional caption handoff preserves incident offsets through warm-up and immediate offers', () => {
+  for (const newerIncident of [false, true]) {
+    const f=fixture(), opening=f.add('opening'), incident=f.add('incident'), next=f.add('next'), regular=f.add('routine');
+    const calls=[]; let ready=false;
+    const q=createCaptionStartupHandoff({current:()=>true,ready:()=>ready,card:id=>f.cards.get(id),
+      enqueue:(card,focus)=>calls.push([card.clipId,focus])});
+    const focus={startMs:1000,endMs:2000}, later={startMs:3000,endMs:4000};
+    q.offer(opening); q.offer(incident,focus); focus.startMs=0;
+    if(newerIncident)q.offer(next,later);
+    q.offer(regular);
+    ready=true; q.flush(); q.offer(incident,later);
+    assert.deepEqual(calls, [['opening',undefined],newerIncident?['next',later]:['incident',{startMs:1000,endMs:2000}],['incident',later]]);
+    f.controller.detach();
+  }
+});
+
+test('a stale focused incident cannot crowd a valid routine clip out of a cold handoff', () => {
+  for (const stale of ['expired','absent','replaced','cleared during lookup']) {
+    const f=fixture(), opening=f.add('opening'), incident=f.add('incident'), regular=f.add('regular');
+    const calls=[]; let ready=false, clearOnLookup=false;
+    const q=createCaptionStartupHandoff({current:()=>true,ready:()=>ready,
+      card:id=>{if(clearOnLookup){clearOnLookup=false; q.clear();} return f.cards.get(id);},
+      enqueue:card=>calls.push(card.clipId)});
+    q.offer(opening); q.offer(incident,{startMs:1000,endMs:2000});
+    if(stale==='expired') incident.expiresAtMs=Date.now()-1;
+    if(stale==='absent') f.cards.delete(incident.clipId);
+    if(stale==='replaced') f.cards.set(incident.clipId,{...incident,signature:'replacement'});
+    clearOnLookup=stale==='cleared during lookup';
+    q.offer(regular); ready=true; q.flush();
+    assert.deepEqual(calls,stale==='cleared during lookup'?[]:['opening','regular'],stale);
+    f.controller.detach();
+  }
+});
 
 test('slow preparation preserves first and latest for the real caption controller',async()=>{
  const f=fixture(),gate=deferred(),first=f.add('first'),middle=f.add('middle'),latest=f.add('latest');
