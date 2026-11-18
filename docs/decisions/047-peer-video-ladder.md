@@ -8,6 +8,10 @@ Peers exchange `clip-ladder-hello/2` before transmitting v2 envelopes. The v1 he
 
 For additional publishers, the authenticated coordinator commits each exact envelope digest under the same source grant and parent digest, with an immutable profile slot. The v1 commitment remains untouched. A holder must validate the signed parent and child, retrieve the matching current commitment for that exact profile and verify all objects before restoring or forwarding a copy. Metadata-only snapshots are requested one profile at a time to stay within the existing 32 KiB signalling frame. A completed disk copy is not inferred from a signed descriptor or inventory claim.
 
+## Automatic picture choice
+
+On phone-sized screens and slow connections, Automatic prefers a ready tiny copy whose source is currently reachable or whose bytes are saved on the viewer. The legacy output of the local 320 × 180 converter is also eligible. Browser data-saving and effective connection hints supplement the established peer delivery estimate. A partly saved copy can finish when it needs fewer new bytes. When there is no eligible tiny copy, selection uses the available copies without waiting for conversion. Best available picture can request the original while it is available, subject to existing live-audio protection. The selection does not change an active playback session or the publisher’s cloud opt-in.
+
 ## Adversarial review and remaining qualification
 
 - A swapped room, source, parent signature or manifest, altered profile, altered child, duplicate slot, too-large child, corruption, stale grant or mismatched commitment must fail closed. Tests cover the signed contract and two separately committed children restored and forwarded after source departure; removing one commitment blocks that child's object authority. A v1-only exchange and rejection of unnegotiated v2 are tested.
