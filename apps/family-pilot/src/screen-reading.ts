@@ -2,17 +2,19 @@
  * The app may attach a time-matched reading to an Editor post or let the sharer add it to a message.
  * A reading is not a verified match fact: a replay can show an old score perfectly clearly. */
 import {inspectScoreStrips, readScoreStrip, type ScoreStripBox} from './score-strip';
+import {createScoreChangeDetector,type ScoreChangeReading} from './score-change-detector';
+import {adjacentClockBox, cropClockField, readAdjacentClock, type ClockSide} from './score-clock-field';
 
 export type ScreenReading={score?:{home:string;homeGoals:number;away:string;awayGoals:number};clock?:string};
 export type ScreenReadingEngine={loadMs:number;failure?:AbortSignal;recognise(image:Blob,parameters?:{tessedit_pageseg_mode?:string;tessedit_char_whitelist?:string}):Promise<{text:string;confidence:number;reliable?:string}>;close():Promise<void>};
 type Edge = 'top'|'bottom';
 type Region = {edge:Edge; frameWidth:number; frameHeight:number; box:ScoreStripBox};
 export type ScoreRibbonHint = Region & {leftLabel:string; rightLabel:string};
-type ScreenReadingDecision = {hint?:ScoreRibbonHint;reading?:ScreenReading;round?:number;edge?:Edge;roundEdge?:Edge;layout?:string};
+type ScreenReadingDecision = {hint?:ScoreRibbonHint;reading?:ScreenReading;round?:number;edge?:Edge;roundEdge?:Edge;layout?:string;scoreCueLayout?:string};
 export type ScreenReadingCrops = {
   top: Blob;
   bottom: Blob;
-  strips?: {region:Region; blob:Blob; prior?:ScoreRibbonHint}[];
+  strips?: {region:Region; blob:Blob; prior?:ScoreRibbonHint; clocks?:{side:ClockSide;blob:Blob}[]}[];
   splitEdges?: Edge[];
 };
 export type ScreenReadingState={enabled:boolean;phase:'off'|'loading'|'watching'|'failed';reading?:ScreenReading&{atMs:number;sampleMonoMs:number};round?:{value:number;atMs:number};history:(ScreenReading&{atMs:number;sampleMonoMs:number;confirmed:boolean})[];
@@ -211,7 +213,15 @@ export async function cropScreenReadingFrame(frame:ImageBitmap,hint?:ScoreRibbon
      sampleContext.imageSmoothingQuality='high';
      const xScale=frame.width/local.width,yScale=band/local.height;
      sampleContext.drawImage(frame,strip.x*xScale,y+strip.y*yScale,strip.width*xScale,strip.height*yScale,0,0,sample.width,sample.height);
-     const blob=await png(sample);if(blob)strips.push({region:{edge,frameWidth:frame.width,frameHeight:frame.height,box:strip},blob,prior});
+     const blob=await png(sample);if(!blob)continue;
+     const clocks:{side:ClockSide;blob:Blob}[]=[];
+     for(const side of ['before','after'] as const){
+      const box=adjacentClockBox(pixels,strip,side);
+      const field=box&&cropClockField(frame,box,xScale,yScale,y);
+      const bitmap=field&&await png(field);
+      if(bitmap)clocks.push({side,blob:bitmap});
+     }
+     strips.push({region:{edge,frameWidth:frame.width,frameHeight:frame.height,box:strip},blob,prior,clocks});
     }
    }
   }
@@ -250,15 +260,24 @@ export async function readScreenReadingFrame(image:Blob|ScreenReadingCrops, engi
  ];
  if(bands.some(band=>band.replay))return {};
  const broad=decideScreenReading(top.text,bottom?.text);
- const evidence:{reading:ScreenReading;edge:Edge;layout:string;localized:boolean;hint?:ScoreRibbonHint}[]=[];
+ const evidence:{reading:ScreenReading;edge:Edge;layout:string;localized:boolean;clockSide?:ClockSide;hint?:ScoreRibbonHint}[]=[];
  if(broad.reading?.score&&broad.edge)evidence.push({reading:broad.reading,edge:broad.edge,layout:'line',localized:false});
 
- for(const {region,blob,prior} of crops?.strips??[]){
+ for(const {region,blob,prior,clocks} of crops?.strips??[]){
   const reading=await readScoreStrip(blob,{recognise:(bitmap,parameters)=>current()?engine.recognise(bitmap,parameters):Promise.resolve({text:'',confidence:0})});
   if(!current())return {};
   const score=reading?.score;
   if(score && (!prior || (score.home===prior.leftLabel && score.away===prior.rightLabel))){
-   evidence.push({reading,edge:region.edge,layout:'line',localized:true,hint:{...region,leftLabel:score.home,rightLabel:score.away}});
+   let clockField:{clock:string;side:ClockSide}|undefined;
+   for(const field of clocks??[]){
+    const clock=await readAdjacentClock(field.blob,b=>engine.recognise(b,{tessedit_pageseg_mode:'7'}),current);
+    if(!current())return {};
+    if(!clock)continue;
+    if(clockField)return {}; // Two adjacent time displays cannot identify the programme clock.
+    clockField={clock,side:field.side};
+   }
+   evidence.push({reading:clockField?{...reading,clock:clockField.clock}:reading,edge:region.edge,layout:'line',
+    clockSide:clockField?.side,localized:true,hint:{...region,leftLabel:score.home,rightLabel:score.away}});
   }
  }
  if(!evidence.length)return broad;
@@ -269,7 +288,24 @@ export async function readScreenReadingFrame(image:Blob|ScreenReadingCrops, engi
  const {edge,layout,reading}=strongest;
  const localized=evidence.some(item=>item.edge===edge&&item.localized);
  if(scoreConflicts(bands,edge,reading,localized))return {};
- return {edge,layout,reading,hint:evidence.find(item=>item.edge===edge&&item.hint)?.hint};
+ const decision:ScreenReadingDecision={edge,layout,reading,hint:evidence.find(item=>item.edge===edge&&item.hint)?.hint};
+ const primary=bands.find(band=>band.edge===edge);
+ const board=primary?.boards[0],clock=primary?.clocks[0];
+ const uniqueEdge=!evidence.some(item=>item.edge!==edge) &&
+  !bands.some(band=>band.edge!==edge && band.observed.some(item=>item.qualified));
+ const adjacentSides=new Set(evidence.filter(item=>item.edge===edge && item.clockSide && item.reading.clock===reading.clock).map(item=>item.clockSide));
+ if(reading.clock && uniqueEdge && adjacentSides.size===1){
+  decision.scoreCueLayout='line-clock-'+[...adjacentSides][0];
+ }else if(reading.clock && board && clock && uniqueEdge && !adjacentSides.size){
+  // A stronger bar for automatic cues. Broad OCR over the entire picture
+  // band can have a low average, so also accept clean underlying words.
+  const reliable=primary.reliable && parseScreenReading(primary.reliable);
+  if((primary.confidence??0)>=55 ||
+     (reliable && reliable.clock===reading.clock && (sameScore(reliable.score,reading.score) || (localized && !reliable.score)))){
+   decision.scoreCueLayout=`${layout}-clock-${clock.index<board.index?'before':'after'}`;
+  }
+ }
+ return decision;
 }
 /** Scoreboard lettering in a 1280-wide picture is too small for the recogniser as captured; in the headless trial it read
  * nothing at 1x and read correctly at 2x. The band is enlarged to about 2,560 pixels wide, never more than 3x or less than 1x. */
@@ -292,11 +328,24 @@ export function appendScreenReadingDraft(draft:string,reading:ConfirmedGraphic,m
 }
 
 export function createScreenReading(deps:{grab:(hint?:ScoreRibbonHint)=>Promise<Blob|ScreenReadingCrops|undefined>;load:(signal:AbortSignal)=>Promise<ScreenReadingEngine>;changed:()=>void;now?:()=>number;intervalMs?:number;captureIdentity?:()=>unknown;
+ scoreCueEnabled?:()=>boolean;onScoreChange?:(lastOldMonoMs:number,firstChangedMonoMs:number,confirmedMonoMs:number,score:ScoreChangeReading)=>void;
  setTimer?:(run:()=>void,ms:number)=>unknown;clearTimer?:(timer:unknown)=>void}) {
  const now=deps.now??(()=>performance.now()),interval=Math.max(10000,deps.intervalMs??10000),setTimer=deps.setTimer??((run,ms)=>setTimeout(run,ms)),clearTimer=deps.clearTimer??(timer=>clearTimeout(timer as ReturnType<typeof setTimeout>));
  let generation=0,engine:ScreenReadingEngine|undefined,timer:unknown,candidate:ScreenReading['score'];
  let roundCandidate:number|undefined, candidateEdge:string|undefined, candidateLayout:string|undefined,roundEdge:string|undefined;
  let candidateCapture:unknown;
+ const scoreChange=deps.onScoreChange && createScoreChangeDetector();
+ let scoreCueCapture:unknown, scoreCueRevision=0;
+ let lastFootballBoardMs = -Infinity;
+ function resetScoreCue(){
+  scoreCueRevision++;
+  lastFootballBoardMs = -Infinity;
+  scoreChange?.resetStreak();
+ }
+ function scoreCueEnabled(){
+  try{return !!scoreChange && deps.scoreCueEnabled?.()===true}
+  catch{return false}
+ }
  let ribbonHint:{region:ScoreRibbonHint;at:number}|undefined;
  let pending:Promise<void>|undefined,closing:Promise<void>|undefined,closeFailed=false,startup:AbortController|undefined;
  const fresh=():ScreenReadingState=>({enabled:false,phase:'off',history:[],metrics:{grabs:0,reads:0,withScore:0,totalReadMs:0,totalGrabMs:0}});
@@ -316,6 +365,7 @@ export function createScreenReading(deps:{grab:(hint?:ScoreRibbonHint)=>Promise<
  };
  function workerFailed(){
   ++generation;
+  resetScoreCue();
   if(timer!==undefined){clearTimer(timer);timer=undefined}
   candidate=undefined;roundCandidate=undefined;
   state.reading=undefined;state.round=undefined;state.history=[];
@@ -348,18 +398,27 @@ export function createScreenReading(deps:{grab:(hint?:ScoreRibbonHint)=>Promise<
  }
  async function read(run:number){
   timer=undefined;if(run!==generation||!engine)return;
+  let nextDelay = interval;
   if(state.reading || state.round){state.reading=undefined;state.round=undefined;deps.changed()}
   try{
    const capture=deps.captureIdentity?.();
    const isCurrent=()=>run===generation&&deps.captureIdentity?.()===capture;
+   if(scoreChange && scoreCueCapture!==capture){
+    scoreCueCapture=capture;
+    scoreChange.resetCapture();
+    lastFootballBoardMs = -Infinity;
+   }
+   const cueRevision=scoreCueRevision, cueEnabled=scoreCueEnabled();
+   if(!cueEnabled)scoreChange?.resetStreak();
    const grabbed=now(),sampleAtMs=Date.now();
    const recent=candidateCapture===capture && ribbonHint && grabbed-ribbonHint.at<=25000 ? ribbonHint.region : undefined;
    ribbonHint=undefined;
-   const image=await deps.grab(recent);if(run!==generation)return;
+   const image=await deps.grab(recent),capturedByMonoMs=now();if(run!==generation)return;
    if(image&&isCurrent()){
-    state.metrics.grabs++;state.metrics.lastGrabMs=Math.round(now()-grabbed);state.metrics.totalGrabMs+=state.metrics.lastGrabMs;
+    state.metrics.grabs++;state.metrics.lastGrabMs=Math.round(capturedByMonoMs-grabbed);state.metrics.totalGrabMs+=state.metrics.lastGrabMs;
     const started=now();
-    const {reading:parsed,round,edge,roundEdge:sampleRoundEdge,layout,hint}=await readScreenReadingFrame(image,engine,isCurrent);
+    const decision=await readScreenReadingFrame(image,engine,isCurrent);
+    const {reading:parsed,round,edge,roundEdge:sampleRoundEdge,layout,hint}=decision;
     if(run!==generation)return;
     if(!isCurrent())throw Error('Scoreboard capture changed');
     state.metrics.reads++;
@@ -373,22 +432,41 @@ export function createScreenReading(deps:{grab:(hint?:ScoreRibbonHint)=>Promise<
      state.metrics.withScore++;
      // One frame is not enough: a wipe or a graphic in transition can misread. The same score in two
      // consecutive reads is shown; it is still only a screen reading.
-     const confirmed=sameScore(parsed.score,candidate)&&edge===candidateEdge&&layout===candidateLayout;state.history=[...state.history,{...parsed,atMs:sampleAtMs,sampleMonoMs:grabbed,confirmed}].filter(r=>sampleAtMs-r.atMs<=300000).slice(-30);
+     const confirmed=sameScore(parsed.score,candidate)&&edge===candidateEdge&&layout===candidateLayout;state.history=[...state.history,{...parsed,atMs:sampleAtMs,sampleMonoMs:grabbed,confirmed}].filter(r=>sampleAtMs-r.atMs<=300000).slice(-101);
      if(confirmed)state.reading={...parsed,atMs:sampleAtMs,sampleMonoMs:grabbed};else state.reading=undefined;
      candidate=parsed.score;candidateEdge=edge;candidateLayout=layout;
     }else{candidate=undefined;state.reading=undefined;state.history=[]}
+    if(cueEnabled && scoreCueEnabled() && cueRevision===scoreCueRevision && isCurrent()){
+     const finished=now();
+     if (parsed?.score) lastFootballBoardMs = finished;
+     // A scorer graphic can hide the board before a ten-second poll returns.
+     // Rest for at least four times the measured work when accelerating.
+     if (finished - lastFootballBoardMs <= 16_000)
+      nextDelay = Math.min(interval, Math.max(3_000,Math.ceil(4 * (finished-grabbed))));
+     const cue=scoreChange?.observe(decision,grabbed,finished,capturedByMonoMs);
+     // A plausible first change earns one fresh confirmation before the
+     // broadcaster can replace the scoreboard with a scorer graphic.
+     if(scoreChange?.awaitingConfirmation())
+      nextDelay=Math.min(nextDelay,Math.max(1_400,Math.ceil(2*(finished-grabbed))));
+     if(cue){
+      try{
+       void Promise.resolve(deps.onScoreChange?.(cue.lastOldMonoMs,cue.firstChangedMonoMs,cue.confirmedMonoMs,cue.score)).catch(()=>{});
+      }catch{/* The cue consumer cannot interrupt the reader. */}
+     }
+    }else scoreChange?.resetStreak();
    }
-   else {candidate=undefined;roundCandidate=undefined;state.reading=undefined;state.round=undefined;state.history=[]}
-  }catch{if(run!==generation)return;candidate=undefined;roundCandidate=undefined;state.reading=undefined;state.round=undefined;state.history=[];/* Discard stale readings after a failed frame. */}
+   else {scoreChange?.resetStreak();candidate=undefined;roundCandidate=undefined;state.reading=undefined;state.round=undefined;state.history=[]}
+  }catch{if(run!==generation)return;scoreChange?.resetStreak();candidate=undefined;roundCandidate=undefined;state.reading=undefined;state.round=undefined;state.history=[];/* Discard stale readings after a failed frame. */}
   if(run!==generation)return;
-  deps.changed();timer=setTimer(()=>{void read(run)},interval);
+  deps.changed();timer=setTimer(()=>{void read(run)},nextDelay);
  }
  return {
   state:():ScreenReadingState=>({...state,history:state.history.map(r=>({...r})),metrics:{...state.metrics},...(state.reading?{reading:{...state.reading}}:{})}),
+  resetScoreCue,
   /** Nothing is fetched or started until this is called with true. */
   enable(on:boolean){
    if(on===state.enabled)return;
-   ++generation;ribbonHint=undefined;if(timer!==undefined){clearTimer(timer);timer=undefined}candidate=undefined;roundCandidate=undefined;
+   ++generation;resetScoreCue();ribbonHint=undefined;if(timer!==undefined){clearTimer(timer);timer=undefined}candidate=undefined;roundCandidate=undefined;
    if(!on){startup?.abort();stopEngine();state=fresh();deps.changed();return}
    state={...fresh(),enabled:true,phase:'loading'};deps.changed();
    ensure();

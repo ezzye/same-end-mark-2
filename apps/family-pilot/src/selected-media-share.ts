@@ -1,7 +1,7 @@
 import { safeOutboundCaption } from "./outbound-safe";
 import { attachSocialShare } from "./social-share";
 import twitterText from "twitter-text";
-import { clipContextNote, clipSourceNote } from "./clip-presentation";
+import { clipContextNote, clipScoreObservation, clipSourceNote } from "./clip-presentation";
 import type { ClipCard } from "./clip-contract";
 import type {
   ExportKind,
@@ -201,7 +201,7 @@ export function createSelectedMediaShare(options: {
   let currentCard: ClipCard | undefined;
   let currentSource: SourceCaption = { text: "", ai: false };
   const readSource = (card: ClipCard): SourceCaption =>
-    options.caption?.(card) ?? { text: clipSourceNote(card) ? "" : card.caption, ai: false };
+    options.caption?.(card) ?? { text: clipScoreObservation(card.caption) ?? (clipSourceNote(card) ? "" : card.caption), ai: false };
   const matchesDraftSource = () => currentSource.text === draftOriginal &&
     currentSource.ai === draftAI && !!currentSource.recognition === draftRecognition;
   const showSource = () => {

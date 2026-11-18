@@ -1,0 +1,384 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { build } from 'esbuild';
+
+const {
+  createScoreChangeDetector,
+  createScreenReading,
+  readScreenReadingFrame,
+} = await import('data:text/javascript;base64,' + Buffer.from((await build({
+  stdin: {
+    contents: "export * from './src/score-change-detector'; export * from './src/screen-reading';",
+    resolveDir: process.cwd(),
+  },
+  bundle: true, format: 'esm', platform: 'node', write: false,
+})).outputFiles[0].contents).toString('base64'));
+
+function decision(homeGoals, awayGoals, clock, changes = {}) {
+  return {
+    edge: 'top', scoreCueLayout: 'line-clock-after',
+    reading: { score: { home: 'HAL', away: 'MAR', homeGoals, awayGoals }, clock },
+    ...changes,
+  };
+}
+
+function scoreChange(fromHome, fromAway, toHome, toAway) {
+  return { home: 'HAL', away: 'MAR', fromHome, fromAway, toHome, toAway };
+}
+
+const oldOne = decision(0, 0, '12:00');
+const oldTwo = decision(0, 0, '12:10');
+const changedOne = decision(1, 0, '12:20');
+const changedTwo = decision(1, 0, '12:30');
+
+test('two old and two changed same-board samples bracket each increment once', () => {
+  const detector = createScoreChangeDetector();
+  const readings = [
+    oldOne, oldTwo, changedOne, changedTwo, decision(1, 0, '12:40'),
+    decision(1, 1, '12:50'), decision(1, 1, '13:00'),
+  ];
+  assert.deepEqual(readings.flatMap((reading, i) => {
+    const cue = detector.observe(reading, i * 10_000, i * 10_000 + 400);
+    return cue ? [cue] : [];
+  }), [
+    { lastOldMonoMs: 10_000, firstChangedMonoMs: 20_000, confirmedMonoMs: 30_000, score: scoreChange(0, 0, 1, 0) },
+    { lastOldMonoMs: 40_000, firstChangedMonoMs: 50_000, confirmedMonoMs: 60_000, score: scoreChange(1, 0, 1, 1) },
+  ]);
+});
+
+test('the cue score comes from its own observations and is independent of input and output mutations', () => {
+  const detector = createScoreChangeDetector();
+  const previous = decision(2, 2, '12:10');
+  const changed = decision(2, 3, '12:30');
+  detector.observe(decision(2, 2, '12:00'), 0, 0);
+  detector.observe(previous, 10_000, 10_000);
+  detector.observe(decision(2, 3, '12:20'), 20_000, 20_000);
+  previous.reading.score.homeGoals = 5;
+  const cue = detector.observe(changed, 30_000, 30_000);
+  assert.deepEqual(cue.score, scoreChange(2, 2, 2, 3));
+
+  cue.score.toAway = 6;
+  changed.reading.score.home = 'XYZ';
+  assert.equal(detector.observe(decision(3, 3, '12:40'), 40_000, 40_000), undefined);
+  assert.deepEqual(detector.observe(decision(3, 3, '12:50'), 50_000, 50_000).score, scoreChange(2, 3, 3, 3));
+});
+
+test('incomplete frames, incompatible boards and implausible clocks clear the cue streak', () => {
+  const cases = [
+    ['missing frame', {}],
+    ['no clock', decision(1, 0, undefined)],
+    ['invalid clock', decision(1, 0, '12:72')],
+    ['replay behind the old clock', decision(1, 0, '12:01')],
+    ['frozen clock', decision(1, 0, '12:20')],
+    ['clock crawls', decision(1, 0, '12:21')],
+    ['clock leaps', decision(1, 0, '42:30')],
+    ['layout changes', { ...changedTwo, scoreCueLayout: 'line-clock-before' }],
+    ['edge changes', { ...changedTwo, edge: 'bottom' }],
+    ['unclear graphic', { ...changedTwo, scoreCueLayout: undefined }],
+    ['team changes', decision(1, 0, '12:30', {
+      reading: { score: { home: 'HAL', away: 'BAY', homeGoals: 1, awayGoals: 0 }, clock: '12:30' },
+    })],
+  ];
+  for (const [label, interruption] of cases) {
+    const detector = createScoreChangeDetector();
+    for (const [i, reading] of [oldOne, oldTwo, changedOne, interruption, decision(1, 0, '12:40')].entries()) {
+      assert.equal(detector.observe(reading, i * 10_000, i * 10_000), undefined, label);
+    }
+  }
+});
+
+test('one old reading, a decrease, multiple goals or an unstable change does not cue', () => {
+  const cases = [
+    [{}, oldTwo, changedOne, changedTwo],
+    [changedOne, changedTwo, decision(0, 0, '12:40'), decision(0, 0, '12:50')],
+    [oldOne, oldTwo, decision(2, 0, '12:20'), decision(2, 0, '12:30')],
+    [oldOne, oldTwo, decision(1, 1, '12:20'), decision(1, 1, '12:30')],
+    [oldOne, oldTwo, changedOne, decision(0, 1, '12:30'), decision(0, 1, '12:40')],
+    [oldOne, oldTwo, changedOne, decision(0, 0, '12:30'), decision(1, 0, '12:40'), decision(1, 0, '12:50')],
+  ];
+  for (const readings of cases) {
+    const detector = createScoreChangeDetector();
+    readings.forEach((reading, i) => assert.equal(detector.observe(reading, i * 10_000, i * 10_000), undefined));
+  }
+});
+
+test('duplicate, unordered, aged and widely spaced observations cannot complete the cue', () => {
+  for (const [sample, observed] of [
+    [20_000, 20_300], [15_000, 30_000], [30_000, 35_001], [40_000, 40_500],
+    [30_000, 29_000], [30_000, Infinity], [NaN, 30_000],
+  ]) {
+    const detector = createScoreChangeDetector();
+    detector.observe(oldOne, 0, 300);
+    detector.observe(oldTwo, 10_000, 10_300);
+    detector.observe(changedOne, 20_000, 20_300);
+    assert.equal(detector.observe(changedTwo, sample, observed), undefined);
+    assert.equal(detector.observe(decision(1, 0, '12:50'), 50_000, 50_300), undefined);
+  }
+});
+
+test('a stable score establishes a capture high-water that survives a streak reset', () => {
+  const detector = createScoreChangeDetector();
+  detector.observe(decision(1, 0, '11:40'), 0, 0);
+  detector.observe(decision(1, 0, '11:50'), 10_000, 10_000);
+  detector.resetStreak();
+  for (const [i, reading] of [oldOne, oldTwo, changedOne, changedTwo].entries()) {
+    const time = 20_000 + i * 10_000;
+    assert.equal(detector.observe(reading, time, time), undefined);
+  }
+  assert.equal(detector.observe(decision(1, 1, '12:40'), 60_000, 60_000), undefined);
+  assert.deepEqual(detector.observe(decision(1, 1, '12:50'), 70_000, 70_000),
+    { lastOldMonoMs: 50_000, firstChangedMonoMs: 60_000, confirmedMonoMs: 70_000, score: scoreChange(1, 0, 1, 1) });
+  detector.resetCapture();
+  detector.observe(oldOne, 0, 0);
+  detector.observe(oldTwo, 10_000, 10_000);
+  detector.observe(changedOne, 20_000, 20_000);
+  assert.deepEqual(detector.observe(changedTwo, 30_000, 30_000),
+    { lastOldMonoMs: 10_000, firstChangedMonoMs: 20_000, confirmedMonoMs: 30_000, score: scoreChange(0, 0, 1, 0) });
+});
+
+test('restoring an earlier team total cannot cue even when the combined total rises', () => {
+  const detector = createScoreChangeDetector();
+  const readings = [
+    decision(2, 1, '12:00'), decision(2, 1, '12:10'),
+    decision(1, 2, '12:20'), decision(1, 2, '12:30'),
+    decision(2, 2, '12:40'), decision(2, 2, '12:50'),
+    decision(2, 3, '13:00'), decision(2, 3, '13:10'),
+  ];
+  const cues = readings.flatMap((reading, i) => {
+    const cue = detector.observe(reading, i * 10_000, i * 10_000);
+    return cue ? [cue] : [];
+  });
+  assert.deepEqual(cues, [
+    { lastOldMonoMs: 50_000, firstChangedMonoMs: 60_000, confirmedMonoMs: 70_000, score: scoreChange(2, 2, 2, 3) },
+  ]);
+});
+
+test('team-order changes break the streak and preserve both teams’ prior highs', () => {
+  const detector = createScoreChangeDetector();
+  function reversed(homeGoals, awayGoals, clock) {
+    return decision(homeGoals, awayGoals, clock, {
+      reading: { score: { home: 'MAR', away: 'HAL', homeGoals, awayGoals }, clock },
+    });
+  }
+  const readings = [
+    decision(2, 1, '12:00'), decision(2, 1, '12:10'),
+    reversed(2, 1, '12:20'), reversed(2, 1, '12:30'),
+    reversed(2, 2, '12:40'), reversed(2, 2, '12:50'),
+  ];
+  readings.forEach((reading, i) => assert.equal(detector.observe(reading, i * 10_000, i * 10_000), undefined));
+});
+
+test('frame evaluation requires clear complete one-edge evidence for a transition', async () => {
+  const frame = (text, confidence, reliable) => ({ text, confidence, reliable });
+  const qualified = 'HAL 1-0 MAR 12:30';
+  const cases = [
+    [frame(qualified, 80), frame('', 0), 'line-clock-after'],
+    [frame('', 0), frame('12:30 HAL 1-0 MAR', 80), 'line-clock-before'],
+    [frame(qualified, 30, qualified), frame('', 0), 'line-clock-after'],
+    [frame(qualified, 30, 'HAL 1-0 MAR'), frame('', 0), undefined],
+    [frame(qualified, 80), frame('HAL 1-0 MAR', 80), undefined],
+    [frame(qualified, 80), frame('HAL 2-0 MAR 12:30', 80), undefined],
+    [frame(qualified, 80), frame('ACTION REPLAY', 80), undefined],
+    [frame(qualified, 80), frame('ROUND 3', 80), undefined],
+  ];
+  for (const [top, bottom, layout] of cases) {
+    const result = await readScreenReadingFrame({ top, bottom }, { recognise: async crop => crop });
+    assert.equal(result.scoreCueLayout, layout, JSON.stringify({ top, bottom }));
+  }
+});
+
+function producer({ enabled = true, onCue } = {}) {
+  const cues = [];
+  let monoMs = -10_000, frame, timer, nextDelay, capture = {}, gate = enabled;
+  const reader = createScreenReading({
+    captureIdentity: () => capture,
+    scoreCueEnabled: () => gate,
+    onScoreChange: (...times) => { cues.push(times); return onCue?.(); },
+    now: () => monoMs,
+    changed() {},
+    setTimer: (fn,ms) => { timer = fn; nextDelay=ms; return fn; },
+    clearTimer: () => { timer = undefined; },
+    grab: async () => {
+      monoMs += frame.grabMs ?? 0;
+      if (frame.captureMissing) return;
+      return {
+        top: { text: frame.top, recognise: frame.recognise, ocrMs: frame.ocrMs },
+        bottom: { text: frame.bottom ?? '' },
+      };
+    },
+    load: async () => ({
+      loadMs: 0,
+      close: async () => {},
+      recognise: async crop => {
+        await crop.recognise?.();
+        monoMs += crop.ocrMs ?? 0;
+        return { text: crop.text, confidence: 95 };
+      },
+    }),
+  });
+  async function sample(top, options) {
+    frame = { top, ...options };
+    monoMs = (Math.floor(monoMs / 10_000) + 1) * 10_000;
+    if (reader.state().enabled) {
+      const next = timer;
+      timer = undefined;
+      next();
+    } else reader.enable(true);
+    for (let i = 0; i < 30; i++) await Promise.resolve();
+  }
+  return {
+    reader, cues, sample, delay:()=>nextDelay,
+    replaceTrack() { capture = {}; },
+    gate(on) { gate = on; },
+  };
+}
+
+test('the running producer reports capture times and isolates a failing cue consumer', async () => {
+  for (const onCue of [
+    () => { throw Error('consumer'); },
+    async () => { throw Error('consumer'); },
+  ]) {
+    const h = producer({ onCue });
+    await h.sample('HAL 0-0 MAR 12:00', { ocrMs: 400 });
+    await h.sample('HAL 0-0 MAR 12:10', { ocrMs: 400 });
+    await h.sample('HAL 1-0 MAR 12:20', { ocrMs: 400 });
+    assert.deepEqual(h.cues, []);
+    await h.sample('HAL 1-0 MAR 12:30', { ocrMs: 400 });
+    assert.deepEqual(h.cues, [[10_000, 20_000, 30_000, scoreChange(0, 0, 1, 0)]]);
+    assert.equal(h.reader.state().reading.sampleMonoMs, 30_000);
+    await h.sample('HAL 1-0 MAR 12:40');
+    assert.equal(h.reader.state().metrics.reads, 5);
+    assert.equal(h.reader.state().reading.clock, '12:40');
+    assert.deepEqual(h.cues, [[10_000, 20_000, 30_000, scoreChange(0, 0, 1, 0)]]);
+    h.reader.enable(false);
+  }
+});
+
+test('the producer brackets bounded acquisition and clears the streak if a grab is too slow', async () => {
+  const h = producer();
+  await h.sample('HAL 0-0 MAR 12:00', { grabMs: 50 });
+  await h.sample('HAL 0-0 MAR 12:10', { grabMs: 250 });
+  await h.sample('HAL 1-0 MAR 12:20', { grabMs: 500 });
+  await h.sample('HAL 1-0 MAR 12:30', { grabMs: 1_000 });
+  assert.deepEqual(h.cues, [[10_000, 20_500, 31_000, scoreChange(0, 0, 1, 0)]]);
+
+  await h.sample('HAL 1-1 MAR 12:40', { grabMs: 1_001 });
+  await h.sample('HAL 1-1 MAR 12:50', { grabMs: 400 });
+  assert.deepEqual(h.cues, [[10_000, 20_500, 31_000, scoreChange(0, 0, 1, 0)]]);
+  assert.equal(h.reader.state().reading.clock, '12:50');
+  h.reader.enable(false);
+});
+
+test('scope, track identity and aged OCR fence the producer while preview keeps its cadence', async () => {
+  const cases = [
+    { name: 'disabled gate', change: h => h.gate(false), reading: true },
+    { name: 'disabled gate during OCR', during: h => h.gate(false), reading: true },
+    { name: 'profile reset between samples', change: h => h.reader.resetScoreCue(), reading: true },
+    { name: 'profile reset during OCR', during: h => h.reader.resetScoreCue(), reading: true },
+    { name: 'track replacement before sample', change: h => h.replaceTrack() },
+    { name: 'track replacement during OCR', during: h => h.replaceTrack() },
+    { name: 'aged OCR', ocrMs: 6_000, reading: true },
+    { name: 'no capture', captureMissing: true },
+  ];
+  for (const item of cases) {
+    const h = producer();
+    await h.sample('HAL 0-0 MAR 12:00');
+    await h.sample('HAL 0-0 MAR 12:10');
+    await h.sample('HAL 1-0 MAR 12:20');
+    item.change?.(h);
+    await h.sample('HAL 1-0 MAR 12:30', {
+      recognise: () => item.during?.(h),
+      ocrMs: item.ocrMs, captureMissing: item.captureMissing,
+    });
+    assert.deepEqual(h.cues, [], item.name);
+    assert.equal(!!h.reader.state().reading, !!item.reading, item.name);
+    await h.sample('HAL 1-0 MAR 12:40');
+    assert.deepEqual(h.cues, [], item.name);
+    h.reader.enable(false);
+  }
+});
+
+test('a disabled gate cannot arm the producer and a new track cannot inherit prior high-water', async () => {
+  const h = producer({ enabled: false });
+  await h.sample('HAL 0-0 MAR 12:00');
+  await h.sample('HAL 0-0 MAR 12:10');
+  h.gate(true);
+  await h.sample('HAL 1-0 MAR 12:20');
+  await h.sample('HAL 1-0 MAR 12:30');
+  assert.deepEqual(h.cues, []);
+  h.reader.enable(false);
+  await h.sample('HAL 0-0 MAR 12:00');
+  await h.sample('HAL 0-0 MAR 12:10');
+  await h.sample('HAL 1-0 MAR 12:20');
+  await h.sample('HAL 1-0 MAR 12:30');
+  assert.deepEqual(h.cues, []);
+  h.replaceTrack();
+  await h.sample('HAL 0-0 MAR 12:00');
+  await h.sample('HAL 0-0 MAR 12:10');
+  await h.sample('HAL 1-0 MAR 12:20');
+  await h.sample('HAL 1-0 MAR 12:30');
+  assert.deepEqual(h.cues, [[90_000, 100_000, 110_000, scoreChange(0, 0, 1, 0)]]);
+  h.reader.enable(false);
+});
+
+test('the neighbouring clock crop excludes distant signage and uses a complete legible field', async () => {
+ const source=await build({entryPoints:['src/score-clock-field.ts'],bundle:true,format:'esm',write:false});
+ const {adjacentClockBox,recognisedClockField}=await import('data:text/javascript;base64,'+Buffer.from(source.outputFiles[0].contents).toString('base64'));
+ const width=260,height=80,pixels={width,height,data:new Uint8ClampedArray(width*height*4)};
+ const ribbon={x:110,y:24,width:64,height:24};
+ const stripe=(x,y,w,h)=>{for(let yy=y;yy<y+h;yy++)for(let xx=x;xx<x+w;xx++)pixels.data.fill(255,(yy*width+xx)*4,(yy*width+xx+1)*4)};
+ for(const side of ['before','after']){
+  pixels.data.fill(0);
+  const start=side==='before'?61:190;
+  for(const x of [0,7,14,20,26])stripe(start+x,32,3,8);
+  stripe(side==='before'?37:235,30,5,9);
+  const box=adjacentClockBox(pixels,ribbon,side);
+  assert(box && box.x<=start && box.x+box.width>=start+28);
+  assert(box.width<38,'the separated text beyond the clock is excluded');
+  pixels.data.fill(255);
+  assert.equal(adjacentClockBox(pixels,ribbon,side),undefined);
+ }
+ for(const text of ['44:1','44:67','TEAM 44:12','151:00','L4:02'])assert.equal(recognisedClockField({text,confidence:99}),undefined);
+ assert.equal(recognisedClockField({text:'44:12',confidence:40}),undefined);
+ assert.equal(recognisedClockField({text:'044:12',confidence:96}),'44:12');
+});
+
+
+test('football scoreboard polling accelerates clear reads, yields to slow OCR, and respects the setting', async () => {
+ const h=producer();
+ await h.sample('HAL 0-0 MAR 11:00',{ocrMs:500});
+ assert.equal(h.delay(),3000);
+ await h.sample('HAL 0-0 MAR 11:10',{ocrMs:1600});
+ assert.equal(h.delay(),6400);
+ await h.sample('HAL 0-0 MAR 11:20',{ocrMs:3000});
+ assert.equal(h.delay(),10000);
+ h.gate(false);
+ await h.sample('HAL 0-0 MAR 11:30',{ocrMs:300});
+ assert.equal(h.delay(),10000);
+});
+
+test('a plausible first change earns one faster confirmation sample', async () => {
+  const h = producer();
+  await h.sample('HAL 0-0 MAR 12:00');
+  assert.equal(h.delay(), 3_000);
+  await h.sample('HAL 0-0 MAR 12:10');
+  assert.equal(h.delay(), 3_000);
+  await h.sample('HAL 1-0 MAR 12:20', { ocrMs: 850 });
+  assert.equal(h.delay(), 1_700);
+  assert.deepEqual(h.cues, []);
+  await h.sample('');
+  assert.equal(h.delay(), 3_000);
+  await h.sample('HAL 1-0 MAR 12:40');
+  await h.sample('HAL 1-0 MAR 12:50');
+  assert.deepEqual(h.cues, []);
+
+  await h.sample('HAL 1-1 MAR 12:50');
+  assert.equal(h.delay(), 3_000, 'a frozen clock does not earn a faster read');
+  await h.sample('HAL 1-1 MAR 13:00');
+  await h.sample('HAL 1-2 MAR 13:10');
+  assert.equal(h.delay(), 1_400);
+  await h.sample('HAL 1-2 MAR 13:20');
+  assert.equal(h.delay(), 3_000);
+  assert.deepEqual(h.cues, [[70_000, 80_000, 90_000, scoreChange(1, 1, 1, 2)]]);
+  h.reader.enable(false);
+});

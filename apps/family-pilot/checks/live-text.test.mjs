@@ -61,7 +61,7 @@ test('a new host starts with transcript, DeepSeek and disclosed screen scoring e
  const html=await readFile('index.html','utf8');
  for(const id of ['entry-transcript','transcript-opt-in','entry-commentary','commentary-opt-in','entry-score','screen-reading-opt-in']){
   const label=html.match(new RegExp('<label><input id="'+id+'"[^>]*>[^<]*</label>'))?.[0];
-  assert.ok(label,id);assert.match(label,/<input[^>]*\bchecked\b/);if(id.includes('score')||id==='screen-reading-opt-in')assert.match(label,/Read the score or round on this laptop for Editor posts/);
+  assert.ok(label,id);assert.match(label,/<input[^>]*\bchecked\b/);if(id.includes('score')||id==='screen-reading-opt-in')assert.match(label,/Read the score or round for Editor posts and football highlights/);
  }
  assert.doesNotMatch(html,/reaches the room only if you post it yourself/);
 });

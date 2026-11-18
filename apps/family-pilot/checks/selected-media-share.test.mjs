@@ -113,6 +113,22 @@ test('source note travels with an authorised excerpt, stays independent of edits
  assert.doesNotMatch(full.textContent,/Sharer’s note|example\.test|penalty/);
 });
 
+test('the share draft and copied caption use the readable scoreboard observation',async()=>{
+ const f=fixture(async()=>[Uint8Array.of(7)]);
+ f.ui.close();
+ f.card.caption='Score: ESP ENG 0-0>0-1 · partial · Source: Shared football tab';
+ f.ui.open(f.card);
+ const input=f.dialog.children.find(x=>x.tag==='label'&&x.children[0]?.tag==='textarea').children[0];
+ assert.equal(input.value,'On screen: ESP 0–0 ENG → ESP 0–1 ENG.');
+ f.button('Prepare selected media').click();await tick();
+ f.button('Copy caption').click();await tick();
+ const caption=f.getCopied();
+ assert.match(caption,/On screen: ESP 0–0 ENG → ESP 0–1 ENG\./);
+ assert.match(caption,/Sharer’s note · Shared football tab/);
+ assert.match(caption,/limited context/);
+ assert.doesNotMatch(caption,/Score:|0-0>0-1/);
+});
+
 test('archive note is the complete fitting default and full uncertain recognition can be restored explicitly',async()=>{
  const body=new Element('body');globalThis.document={body,createElement:t=>new Element(t)};let copied;Object.defineProperty(globalThis,'navigator',{configurable:true,value:{clipboard:{writeText:async t=>copied=t}}});
  const note='Archived 2022 Qatar v Ecuador: one repeated goal; generated narration.',original='This voice is generated. An Valencia converted this penalty for Ecuador. It was the opening goal. Ecuador led Qatar one no.';
