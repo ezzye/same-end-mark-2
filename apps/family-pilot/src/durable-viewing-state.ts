@@ -21,7 +21,7 @@ const viewingFields = ['draft', 'muted', 'selected', 'anchor'] as const;
 type ViewingField = typeof viewingFields[number];
 type Field = ViewingField | 'positions' | 'replyDrafts';
 type PositionKey = Pick<ViewingPosition, 'kind' | 'post' | 'asset'>;
-type PositionChange = ViewingPosition | (PositionKey & {remove: true});
+type PositionChange = ViewingPosition | (PositionKey & {remove: true; observed?: readonly ViewingPosition[]});
 const MAX_POSITIONS = 64;
 // Leave room to clear a full set of existing bookmarks and queue a full replacement set.
 const MAX_PENDING_POSITIONS = MAX_POSITIONS * 2;
@@ -84,12 +84,15 @@ function cleanPosition(p: ViewingPosition, until: number, now: number): ViewingP
 }
 
 function mergePositionChanges(saved: ViewingPosition[], changes: Iterable<PositionChange>, until: number, now: number) {
-  const positions = new Map(saved.map(p => [positionKey(p), p]));
+  const positions = new Map(saved.filter(p => p.expires > now).map(p => [positionKey(p), p]));
   for (const change of changes) {
     if (!validPositionKey(change)) continue;
     const key = positionKey(change);
     if ('remove' in change) {
-      if (change.remove === true) positions.delete(key);
+      const current = positions.get(key);
+      if (change.remove === true && current && (change.observed === undefined ||
+          (Array.isArray(change.observed) && change.observed.some(p => validPositionKey(p) && positionKey(p) === key &&
+            p.seconds === current.seconds && p.duration === current.duration && p.expires === current.expires)))) positions.delete(key);
       continue;
     }
     const position = cleanPosition(change, until, now);
@@ -137,6 +140,8 @@ export function createDurableViewing(store: Store, until: number, options: {
   const touched = new Set<ViewingField>(), touchedReplies = new Set<string>();
   const dirtyFields = new Map<ViewingField, number>();
   const dirtyPositions = new Map<string, PositionChange>();
+  let savedPositions: ViewingPosition[] = [];
+  let writingPositions: Map<string, PositionChange> | undefined;
   const dirtyReplies = new Map<string, {patch: ReplyDraftPatch; revision: number}>();
   const snapshot = () => cleanViewing(value, until, now());
   const hasChanges = () => dirtyFields.size || dirtyPositions.size || dirtyReplies.size;
@@ -151,14 +156,17 @@ export function createDurableViewing(store: Store, until: number, options: {
     pending = (async () => {
       while (!closed && hasChanges()) {
         const attempt = revision, copy = snapshot();
-        const fields = [...dirtyFields], positions = [...dirtyPositions];
+        const fields = [...dirtyFields], positions = new Map(dirtyPositions);
+        const positionChanges = [...positions.values()];
         for (const [key, change] of dirtyReplies) if (change.patch.expires <= now()) dirtyReplies.delete(key);
         const changes = [...dirtyReplies].slice(0, 24);
         const editedFields = fields.map(([field]) => field).filter(field => value[field] === null || copy[field] !== null);
         try {
+          writingPositions = positions;
           const result = await store.saveViewing(copy, changes.map(([, change]) => change.patch), {
-            fields: editedFields, positions: positions.map(([, patch]) => patch),
+            fields: editedFields, positions: positionChanges,
           });
+          savedPositions = mergePositionChanges(savedPositions, positionChanges, until, now());
           for (const [field, stamp] of fields) if (dirtyFields.get(field) === stamp) dirtyFields.delete(field);
           for (const [key, change] of positions) if (dirtyPositions.get(key) === change) dirtyPositions.delete(key);
           if (dirtyPositions.size < MAX_PENDING_POSITIONS) positionLimitReported = false;
@@ -177,7 +185,7 @@ export function createDurableViewing(store: Store, until: number, options: {
           options.failed?.();
           if (revision !== attempt) schedule();
           return false;
-        }
+        } finally { writingPositions = undefined; }
       }
       return !closed;
     })();
@@ -227,7 +235,8 @@ export function createDurableViewing(store: Store, until: number, options: {
       for (const field of viewingFields) {
         if (!touched.has(field)) { Object.assign(value, {[field]: saved[field]}); applied.push(field); }
       }
-      value.positions = mergePositionChanges(saved.positions, dirtyPositions.values(), until, now());
+      savedPositions = saved.positions;
+      value.positions = mergePositionChanges(savedPositions, dirtyPositions.values(), until, now());
       const savedKeys = new Set(saved.replyDrafts.map(d => replyKey(d.parent, d.binding)));
       const retainedReplies = saved.replyDrafts.filter(d => !touchedReplies.has(replyKey(d.parent, d.binding)));
       const existingEdits = value.replyDrafts.filter(d => savedKeys.has(replyKey(d.parent, d.binding)));
@@ -257,6 +266,30 @@ export function createDurableViewing(store: Store, until: number, options: {
       if (text) value.replyDrafts.push({parent: {...parent}, binding, expires, text});
       revision++; dirtyReplies.set(key, {patch: {parent: {...parent}, binding, expires, text}, revision}); schedule();
       return true;
+    },
+    pausedVideoAsset(post: string, expires: number, durationSeconds: number) {
+      // Positions are kept in write order, including when hydrating old records.
+      for (let i = value.positions.length - 1; i >= 0; i--) {
+        const p = value.positions[i];
+        if (p.kind === 'video' && p.post === post && p.expires === expires && p.expires > now() &&
+            p.seconds > 0 && Math.abs(p.duration - durationSeconds) <= 0.25) return p.asset;
+      }
+    },
+    finishVideo(post: string, asset: string, expires: number) {
+      // Completing this post should not later offer an older pause in another size.
+      for (const p of value.positions) {
+        if (p.kind !== 'video' || p.post !== post || p.expires !== expires || p.asset === asset) continue;
+        const key = positionKey(p);
+        // Only the last position we read or saved, and our in-flight write, can match.
+        // A buffered edit can disappear locally without overwriting another page first.
+        const saved = savedPositions.find(mark => positionKey(mark) === key);
+        const writing = writingPositions?.get(key);
+        const observed: ViewingPosition[] = [];
+        if (saved?.expires === expires) observed.push(saved);
+        if (writing && !('remove' in writing) && writing.expires === expires) observed.push(writing);
+        changePosition({kind: 'video', post, asset: p.asset, remove: true, observed});
+      }
+      return changePosition({kind: 'video', post, asset, remove: true});
     },
     setPosition(position: ViewingPosition) {
       const clean = cleanPosition(position, until, now());

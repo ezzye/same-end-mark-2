@@ -697,3 +697,200 @@ test('a pending deliberate Play stalls and cannot autoplay after timeout',async(
 test('a retry waits for an abort-ignoring manual transfer to settle and rejects its late result',async()=>{
  const h=setup(1),t=fakeTimers(h);try{const old=deferred();let firstSignal;h.download=(id,signal)=>{h.calls.push(id);if(h.calls.length===1){firstSignal=signal;return old.promise}return Promise.resolve([Uint8Array.of(1)])};h.viewer.request('c0','get');await tick();t.advance(40000);assert.equal(firstSignal.aborted,true);assert.equal(h.viewer.manualGetFailed('c0'),true);h.viewer.request('c0','get');await tick();assert.deepEqual(h.calls,['c0'],'an uncooperative operation keeps the only transfer slot');assert.equal(h.viewer.manualGetState('c0'),'queued');assert.equal(h.created.length,0);old.resolve([Uint8Array.of(9)]);await tick();await tick();assert.deepEqual(h.calls,['c0','c0']);assert.equal(h.created.length,0,'neither a stale result nor a Get starts playback');assert.match(h.statuses.at(-1),/Clip ready/)}finally{h.close();t.restore()}
 });
+
+test('Play waits for bookmark hydration and reads the exact local copy before the normal selector',async()=>{
+ const hydrated=deferred(),requests=[];
+ let saved,normalSelections=0;
+ const h=setup(1,undefined,{
+  clickOnly:true,prepareOnly:true,localPlaybackCurrent:()=>true,
+  has:id=>id==='saved',
+  waitForBookmark:()=>hydrated.promise,
+  bookmarkedLocal:()=>saved,
+  representation(){normalSelections++},
+ });
+ try{
+  h.download=async(id,_signal,_progress,localOnly)=>{requests.push({id,localOnly});return [Uint8Array.of(1)]};
+  h.viewer.request('c0','play');await tick();
+  assert.deepEqual(requests,[]);
+  assert.equal(h.viewer.manualGetState('c0'),'queued');
+  assert.equal(h.viewer.hasManualIntent,true);
+  saved={...h.cards[0],clipId:'saved',signature:'saved',manifest:{lengthBytes:100,sha256:'exact'}};
+  hydrated.resolve();await tick();
+  assert.deepEqual(requests,[{id:'saved',localOnly:true}]);
+  assert.equal(normalSelections,0);
+  assert.equal(h.viewer.selectedVideoManifest('c0'),'exact');
+  assert.equal(h.created.length,1);
+ }finally{h.close()}
+});
+
+test('a stalled or rejected bookmark read leaves one Play using the normal boolean selector',async()=>{
+ for(const outcome of ['timeout','rejected']){
+  const hydrated=deferred(),selectorCalls=[];
+  let saved;
+  const h=setup(1,undefined,{
+   clickOnly:true,prepareOnly:true,localPlaybackCurrent:()=>true,
+   has:id=>id==='saved',
+   waitForBookmark:()=>hydrated.promise,
+   bookmarkedLocal:()=>saved,
+   representation(id,automatic){selectorCalls.push([id,automatic]);return h.cards[0]},
+  }), timers=fakeTimers(h);
+  try{
+   h.viewer.request('c0','play');
+   timers.advance(1499);await tick();assert.deepEqual(h.calls,[],outcome);
+   if(outcome==='timeout')timers.advance(1);
+   else hydrated.reject(Error('Bookmark store unavailable'));
+   await tick();
+   assert.deepEqual(selectorCalls,[['c0',false]],outcome);
+   assert.deepEqual(h.calls,['c0'],outcome);
+   saved={...h.cards[0],clipId:'saved',manifest:{lengthBytes:100,sha256:'late'}};
+   hydrated.resolve();await tick();
+   assert.deepEqual(h.calls,['c0'],outcome);
+   assert.equal(h.created.length,1,outcome);
+  }finally{h.close();timers.restore()}
+ }
+});
+
+test('manual Play preserves or replaces an automatic or Get transfer according to its exact local bookmark',async()=>{
+ for(const origin of ['auto','get'])for(const match of ['different','same','none']){
+  const earlier=deferred(),selected=[];
+  let retainedSignal,prepared,saved,bookmarks=0;
+  const h=setup(1,undefined,{
+   clickOnly:true,prepareOnly:true,localPlaybackCurrent:()=>true,
+   has:id=>id==='saved',
+   bookmarkedLocal(){bookmarks++;return saved},
+   representation(id,automatic){selected.push([id,automatic]);return prepared},
+  });
+  try{
+   const parent=h.cards[0];
+   const local={...parent,clipId:'saved',signature:'saved',manifest:{lengthBytes:100,sha256:'exact'}};
+   prepared=match==='same'?local:{...parent,clipId:'prefetched',signature:'prefetched',manifest:{lengthBytes:100,sha256:'other'}};
+   saved=match==='none'?undefined:local;
+   h.download=(id,signal)=>{
+    h.calls.push(id);
+    if(h.calls.length===1){retainedSignal=signal;return earlier.promise}
+    return Promise.resolve([Uint8Array.of(2)]);
+   };
+   if(origin==='auto')h.viewer.start('highlights');else h.viewer.request('c0','get');
+   await tick();
+   assert.deepEqual(selected,[['c0',origin==='auto']],origin);
+   assert.equal(bookmarks,0,origin);
+   h.peers=0;
+   h.viewer.request('c0','play');
+   assert.equal(retainedSignal.aborted,match==='different',origin+' '+match);
+   await tick();
+   assert.deepEqual(h.calls,[prepared.clipId],origin+' '+match+' should retain the slot until it settles');
+   earlier.resolve([Uint8Array.of(1)]);await tick();
+   assert.deepEqual(h.calls,match==='different'?[prepared.clipId,'saved']:[prepared.clipId],origin+' '+match);
+   assert.equal(h.viewer.selectedVideoManifest('c0'),match==='different'?'exact':prepared.manifest.sha256);
+   assert.equal(h.created.length,1,origin+' '+match);
+  }finally{h.close()}
+ }
+});
+
+test('Play rechecks its local copy, signed parent and authority after a displaced transfer drains',async()=>{
+ for(const loss of ['local copy','parent','authority']){
+  const earlier=deferred();
+  let saved,authorized=true;
+  const h=setup(1,undefined,{
+   clickOnly:true,prepareOnly:true,localPlaybackCurrent:()=>authorized,
+   has:id=>id==='saved'&&!!saved,
+   bookmarkedLocal:()=>saved,
+   representation:()=>h.cards[0],
+  });
+  try{
+   saved={...h.cards[0],clipId:'saved',signature:'saved',manifest:{lengthBytes:100,sha256:'exact'}};
+   h.download=id=>{h.calls.push(id);return h.calls.length===1?earlier.promise:Promise.resolve([Uint8Array.of(1)])};
+   h.viewer.request('c0','get');await tick();
+   h.viewer.request('c0','play');await tick();
+   assert.equal(h.viewer.debugSnapshot().active.aborted,true);
+   if(loss==='local copy')saved=undefined;
+   if(loss==='parent')h.cards[0]={...h.cards[0],signature:'changed'};
+   if(loss==='authority')authorized=false;
+   earlier.resolve([Uint8Array.of(1)]);await tick();
+   assert.deepEqual(h.calls,loss==='local copy'?['c0','c0']:['c0'],loss);
+   assert.equal(h.created.length,loss==='local copy'?1:0,loss);
+  }finally{h.close()}
+ }
+});
+
+test('Get stays queued behind a deliberate Play waiting for bookmark hydration',async()=>{
+ for(const cancelGet of [false,true]){
+  const hydrated=deferred();
+  const selections=[];
+  const h=setup(2,undefined,{
+   clickOnly:true,prepareOnly:true,localPlaybackCurrent:()=>true,
+   waitForBookmark:()=>hydrated.promise,
+   bookmarkedLocal:()=>undefined,
+   programmeSelect:(id,action)=>selections.push([id,action]),
+  });
+  try{
+   h.viewer.request('c0','play');
+   h.viewer.request('c0','get');
+   h.viewer.request('c1','get');
+   assert.equal(h.viewer.manualGetState('c1'),'queued');
+   if(cancelGet)assert.equal(h.viewer.cancelGet(),true);
+   await tick();assert.deepEqual(h.calls,[]);
+   hydrated.resolve();await tick();
+   assert.deepEqual(h.calls,cancelGet?['c0']:['c0','c1']);
+   assert.deepEqual(selections,[['c0','play']]);
+   assert.equal(h.viewer.playbackSelection.clipId,'c0');
+   assert.equal(h.created.length,1);
+  }finally{h.close()}
+ }
+});
+
+test('new Play, skip, cancellation, pause, suspension and signed card changes retire a delayed Play',async()=>{
+ for(const replacement of ['play','skip','cancel','native pause','pause','suspend','stop','expiry','replacement','authority']){
+  const hydrated=deferred(),selections=[];
+  let waiting=false,authorized=true;
+  const h=setup(2,undefined,{
+   clickOnly:true,prepareOnly:true,localPlaybackCurrent:()=>authorized,
+   waitForBookmark:()=>waiting?hydrated.promise:undefined,
+   bookmarkedLocal:()=>undefined,
+   programmeSelect:(id,action)=>selections.push([id,action]),
+  });
+  try{
+   if(replacement==='native pause'){h.viewer.request('c1','play');await tick();assert.deepEqual(h.calls,['c1']);}
+   waiting=true;h.viewer.request('c0','play');
+   if(replacement==='play')h.viewer.request('c1','play');
+   if(replacement==='skip')h.viewer.request('c0','skip');
+   if(replacement==='cancel')assert.equal(h.viewer.cancelGet(),true);
+   if(replacement==='native pause'){h.video.paused=true;h.video.dispatchEvent(new Event('pause'));}
+   if(replacement==='pause')assert.equal(h.viewer.cancelPendingBookmarkPlay(),true);
+   if(replacement==='suspend'){h.viewer.suspend();h.viewer.reattach();}
+   if(replacement==='stop')h.viewer.stop();
+   if(replacement==='expiry')h.clock=h.cards[0].expiresAtMs;
+   if(replacement==='replacement')h.cards[0]={...h.cards[0],signature:'replacement'};
+   if(replacement==='authority')authorized=false;
+   hydrated.resolve();await tick();
+   assert.deepEqual(h.calls,['play','native pause'].includes(replacement)?['c1']:[],replacement);
+   assert.equal(selections.some(([id,action])=>id==='c0'&&action==='play'),false,replacement);
+   assert.equal(h.viewer.manualGetState('c0'),undefined,replacement);
+  }finally{h.close()}
+ }
+});
+
+test('only a positive position from a watched signed file is offered as a session bookmark',async()=>{
+ let preferred='small';
+ const inputs=[];
+ const h=setup(1,undefined,{
+  clickOnly:true,prepareOnly:true,localPlaybackCurrent:()=>true,
+  has:id=>id==='small',
+  bookmarkedLocal(_parent,hash){inputs.push(hash);return hash==='small-hash'?small:undefined},
+  representation:()=>preferred==='small'?small:original,
+ });
+ const original=Object.assign(h.cards[0],{signature:'parent',durationMs:10000,manifest:{sha256:'parent-hash',lengthBytes:100}});
+ const small={...original,clipId:'small',signature:'small',manifest:{sha256:'small-hash',lengthBytes:100}};
+ try{
+  h.video.currentTime=0;h.video.duration=10;
+  h.viewer.request('c0','play');await tick();h.video.dispatchEvent(new Event('loadedmetadata'));
+  h.video.currentTime=3;h.video.dispatchEvent(new Event('timeupdate'));
+  preferred='original';h.viewer.request('c0','play');await tick();
+  assert.deepEqual(inputs,[undefined,'small-hash']);
+  assert.deepEqual(h.calls,['small','small']);
+  h.video.ended=true;h.video.dispatchEvent(new Event('ended'));h.video.ended=false;
+  h.viewer.request('c0','play');await tick();
+  assert.deepEqual(inputs,[undefined,'small-hash',undefined]);
+  assert.deepEqual(h.calls,['small','small','c0']);
+ }finally{h.close()}
+});

@@ -287,3 +287,88 @@ test('an incomplete or malformed position update never deletes a saved bookmark'
   await deleteSocialFeedDisk(room, key);
  }
 });
+
+test('resuming a post uses its recent matching video bookmark and finishing it clears only that video post',async()=>{
+ const pos=(post,asset,kind='video',seconds=2)=>({post,asset,kind,seconds,duration:10,expires:8000});
+ const values=[pos('one','small'),pos('two','original'),pos('one','sound','audio'),pos('one','original')];
+ const viewing=createDurableViewing({viewing:async()=>({...base,positions:values}),saveViewing:async()=>{}},until,{now:()=>now});
+ try{
+  await viewing.hydrate();
+  assert.equal(viewing.pausedVideoAsset('one',8000,10),'original');
+  assert.equal(viewing.pausedVideoAsset('one',7999,10),undefined);
+  assert.equal(viewing.pausedVideoAsset('one',8000,9.5),undefined);
+  viewing.setPosition(pos('one','small','video',4));
+  assert.equal(viewing.pausedVideoAsset('one',8000,10),'small');
+  viewing.finishVideo('one','small',8000);
+  assert.equal(viewing.pausedVideoAsset('one',8000,10),undefined);
+  assert.deepEqual(viewing.snapshot().positions,[values[1],values[2]]);
+ }finally{viewing.close()}
+});
+
+for (const tabUpdatesFirst of [true, false]) {
+ test(`finishing a video preserves a companion bookmark changed ${tabUpdatesFirst ? 'before' : 'after'} completion in another tab`, async () => {
+  const room = `viewing-cross-tab-finish-${tabUpdatesFirst}`, key = 'public', roomUntil = Date.now() + 60000;
+  const diskA = await openSocialFeedDisk(room, key), diskB = await openSocialFeedDisk(room, key);
+  const a = createDurableViewing(diskA, roomUntil, {delay:60000});
+  const b = createDurableViewing(diskB, roomUntil, {delay:60000});
+  const position = asset => ({post:'post', asset, kind:'video', seconds:3, duration:10, expires:roomUntil});
+  const ended = position('small'), companion = position('original'), unchanged = position('medium');
+  const unrelated = {...position('other'), post:'another-post'};
+  const advanced = {...companion, seconds:7};
+  const updateOtherTab = async () => {
+   b.setPosition(advanced);
+   b.setPosition({...ended, seconds:6});
+   b.update('draft', 'Typing from another tab');
+   assert.equal(await b.flush(), true);
+  };
+  try {
+   await diskA.saveViewing({...base, until:roomUntil, positions:[ended, companion, unchanged, unrelated]});
+   await Promise.all([a.hydrate(), b.hydrate()]);
+   a.setPosition({...unchanged, seconds:5});
+   if (tabUpdatesFirst) await updateOtherTab();
+   assert.equal(a.finishVideo(ended.post, ended.asset, ended.expires), true);
+   assert.deepEqual(a.snapshot().positions, [unrelated]);
+   if (!tabUpdatesFirst) await updateOtherTab();
+   assert.equal(await a.flush(), true);
+
+   const saved = await diskB.viewing();
+   assert.deepEqual(saved.positions, [unrelated, advanced]);
+   assert.equal(saved.draft, 'Typing from another tab');
+  } finally {
+   a.close(); b.close(); diskA.close(); diskB.close();
+   await deleteSocialFeedDisk(room, key);
+  }
+ });
+}
+
+test('completion can also clear a companion bookmark already being saved by the same tab', async () => {
+ const room = 'viewing-finish-during-save', key = 'public', roomUntil = Date.now() + 60000;
+ const disk = await openSocialFeedDisk(room, key);
+ const position = {post:'post', asset:'original', kind:'video', seconds:3, duration:10, expires:roomUntil};
+ const {promise:saved, resolve:markSaved} = Promise.withResolvers();
+ const {promise:release, resolve:releaseSave} = Promise.withResolvers();
+ const viewing = createDurableViewing({
+  viewing: disk.viewing,
+  saveViewing: async (...args) => {
+   const result = await disk.saveViewing(...args);
+   markSaved();
+   await release;
+   return result;
+  },
+ }, roomUntil, {delay:60000});
+ try {
+  await disk.saveViewing({...base, until:roomUntil, positions:[position]});
+  await viewing.hydrate();
+  viewing.setPosition({...position, seconds:6});
+  const flushing = viewing.flush();
+  await saved;
+  assert.equal(viewing.finishVideo(position.post, 'small', position.expires), true);
+  releaseSave();
+  assert.equal(await flushing, true);
+  assert.deepEqual((await disk.viewing()).positions, []);
+ } finally {
+  releaseSave();
+  viewing.close(); disk.close();
+  await deleteSocialFeedDisk(room, key);
+ }
+});

@@ -102,3 +102,42 @@ test('offline explicit Play recovers a failed saved child read from the verified
   assert.equal(h.plays,1);
  }finally{h.close()}
 });
+
+test('offline Play waits for hydration and reads its exact saved copy without a preview',async()=>{
+ let resolve,saved;
+ const hydration=new Promise(r=>resolve=r);
+ const rendition={clipId:'child',expiresAtMs:100000,durationMs:1000,signature:'signed-child',manifest:{sha256:'exact',lengthBytes:1},totalBytes:1};
+ const h=rig({
+  waitForBookmark:()=>hydration,
+  bookmarkedLocal:()=>saved,
+  representation:()=>{throw Error('Existing preference must not replace an exact bookmark')},
+ });
+ try{
+  h.disconnect();h.viewer.request('one','play');await tick();
+  assert.deepEqual(h.reads,[]);
+  assert.equal(h.viewer.pausedPreviewPost,undefined);
+  saved=rendition;resolve();await tick();
+  assert.deepEqual(h.reads.map(r=>r.assetId),['child']);
+  assert.equal(h.remote,0);
+  assert.equal(h.plays,1);
+ }finally{h.close()}
+});
+
+test('offline Play loses its bookmark intent if scope, authority or the post expires before hydration',async()=>{
+ for(const invalid of ['leave','authority','expiry','skip']){
+  let resolve;
+  const hydration=new Promise(r=>resolve=r);
+  const h=rig({waitForBookmark:()=>hydration,bookmarkedLocal:()=>h.card});
+  try{
+   h.disconnect();h.viewer.request('one','play');
+   if(invalid==='leave')h.viewer.stop();
+   if(invalid==='authority')h.authorized=false;
+   if(invalid==='expiry')h.now=h.card.expiresAtMs;
+   if(invalid==='skip')h.viewer.request('one','skip');
+   resolve();await tick();
+   assert.deepEqual(h.reads,[],invalid);
+   assert.equal(h.remote,0,invalid);
+   assert.equal(h.plays,0,invalid);
+  }finally{h.close()}
+ }
+});
