@@ -1,3 +1,4 @@
+import { roomLinkPreparationMessage } from "./public-room-link";
 import { safeOutboundCaption } from "./outbound-safe";
 import { attachSocialShare } from "./social-share";
 import twitterText from "twitter-text";
@@ -92,7 +93,7 @@ export function createSelectedChatShare(options: {
       Date.now() - startedAt <= 30000;
     let link: string;
     try { link = await options.link(id, e); }
-    catch { if (current()) status.textContent = "Could not prepare a room link. Try again."; return; }
+    catch (error) { if (current()) status.textContent = roomLinkPreparationMessage(error); return; }
     if (!current()) return;
     return `${text}\n\nJoin our private watchalong: ${link}`;
   }

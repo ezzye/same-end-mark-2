@@ -335,3 +335,5 @@ The [native-capture cellular trial](scoreboard-outcomes-20261118.md#native-captu
 [Reading a score across a gap](score-reading-through-a-gap-20261118.md) records how a viewer can receive a corroborated screen observation while the recording lacks a safe score-change bracket. It contributes to SF-01 and SF-06.
 
 [A score after its video export fails](score-reading-through-a-gap-20261118.md#a-confirmed-change-whose-clip-cannot-be-exported) adds SF-01 and SF-06 evidence for delivering useful text to the connected viewer and a late joiner.
+
+[The host turns shared post links off and on](selected-post-link-without-media-20261118.md#the-host-turns-shared-post-links-off-and-on) records what a member sees when preparing a post, how the same draft becomes shareable again, and the distinction between source permission and new room entry. This contributes to SF-01 and SF-07.

@@ -1,3 +1,4 @@
+import { roomLinkPreparationMessage } from "./public-room-link";
 import { safeOutboundCaption } from "./outbound-safe";
 import { attachSocialShare } from "./social-share";
 import twitterText from "twitter-text";
@@ -145,13 +146,13 @@ export function createSelectedMediaShare(options: {
     suggestionNote,
     attribution,
     fit,
+    status,
     prepareCaption,
     prepare,
     native,
     copy,
     download,
     close,
-    status,
     preview,
     image,
     view,
@@ -479,7 +480,17 @@ export function createSelectedMediaShare(options: {
             file = new File(parts as BlobPart[], rep.filename, { type: rep.mime });
             if (file.size !== rep.byteLength) throw Error("Selected file size mismatch");
           }
-          const link = await bounded(options.link(rep.parent.roomId, operation.signal, rep.parent));
+          let link: string;
+          try {
+            link = await bounded(options.link(rep.parent.roomId, operation.signal, rep.parent));
+          } catch (error) {
+            requireAuthority();
+            if (stillPreparing() && requireCurrentSource()) {
+              clear();
+              status.textContent = roomLinkPreparationMessage(error);
+            }
+            return;
+          }
           if (!stillPreparing() || !requireCurrentSource()) return;
           requireAuthority();
           const caption = `${captionWithSource(text)}\n${inviteLine} ${link}`;

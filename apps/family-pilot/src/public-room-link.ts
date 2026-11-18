@@ -19,6 +19,13 @@ export function parsePublicRoomRoute(search:string,hash:string):PublicRoomRoute 
  return {kind:'target',roomId:values[0]};
 }
 
+/** Show an actionable reason only when supplied by the link service. */
+export function roomLinkPreparationMessage(error: unknown): string {
+ if (error instanceof Error && error.message === 'Shared room links are disabled by the host')
+  return 'The host has turned off shared links. The host can open Room and choose “Enable new shared post links”.';
+ return 'Could not prepare a room link. Try again.';
+}
+
 // The capability is deliberately in the fragment: it is not sent in HTTP requests or referrers.
 export function directRoomLink(origin:string,roomId:string,capability:string,post?:string):string {
  if(!ROOM_ID_PATTERN.test(roomId)||!/^[A-Za-z0-9_-]{43}$/.test(capability)||post!==undefined&&!validSharedPost(post)) throw Error('Invalid room link');
