@@ -48,6 +48,17 @@ test('agrees across scoreboard, late ASR, visible subtitles and a crowd surge du
   feed(reading(44,0,{clock:'0:42'}),reading(49,0,{clock:'0:47'}),reading(53,1),reading(57,1));tick(80);
   assert.equal(goals().length,1);
 });
+test('an immediate goal call followed by a spoken scoreline needs independent support',()=>{
+  for(const [line,surge,expected] of [
+    ["It's in and it's two one!",true,1],["It's in and it's two one!",false,0],
+    ["It's two one.",true,0],["If it's in and it's two one they could win.",true,0],
+  ]){
+    const {feed,tick,goals}=detector();
+    if(surge)feed(crowd(10,12));
+    feed(words('asr',13,line));tick(39);
+    assert.equal(goals().length,expected,line);
+  }
+});
 test('score confirmation needs a real increment and cannot re-announce a rebound after replay or correction',()=>{
   const {feed,tick,goals}=detector();
   feed(reading(3),reading(7),reading(11,1),reading(15,1));

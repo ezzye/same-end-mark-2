@@ -55,7 +55,7 @@ const outcomes: {name:Outcome; pattern:RegExp}[] = [
   {name:'first', pattern:/\b(?:strikes? first|(?:has|have) struck first|opens? the scoring|(?:has|have) opened the scoring|breaks? the deadlock)\b/i},
   {name:'reduce', pattern:/\b(?:pulls?|(?:has|have) pulled) (?:a|one|two) (?:goal )?back\b|\bhalves? the deficit\b/i},
   {name:'extend', pattern:/\b(?:doubles?|(?:has|have) doubled|extends?|(?:has|have) extended) (?:(?:the|his|her|their|its) )?lead\b|\b(?:adds?|(?:has|have) added) a (?:second|third|fourth|fifth)\b/i},
-  {name:'scoreline',pattern:/\b(?:makes? it|(?:has|have) made it|it(?:'s| is) now) (?:[0-9]{1,2}|nil|one|two|three|four|five|six|seven|eight|nine)(?:\s*(?:[-–:]|\bto\b)\s*|\s+)(?:[0-9]{1,2}|nil|one|two|three|four|five|six|seven|eight|nine)\b/i},
+  {name:'scoreline',pattern:/\b(?:makes? it|(?:has|have) made it|it(?:'s| is) now|it(?:'s| is) in[, ]+and it(?:'s| is)) (?:[0-9]{1,2}|nil|one|two|three|four|five|six|seven|eight|nine)(?:\s*(?:[-–:]|\bto\b)\s*|\s+)(?:[0-9]{1,2}|nil|one|two|three|four|five|six|seven|eight|nine)\b/i},
 ];
 const sponsor = /\b(?:sponsored by|sponsors? of|partners? of|brought to you by|in association with)\b/i;
 const timeValid = (ms:number) => Number.isFinite(ms) && ms >= 0 && ms <= 86_400_000;
