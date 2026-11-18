@@ -337,6 +337,37 @@ test('clips and smaller copies share the fixed room deadline, including when pub
  } finally { Date.now = realNow; reader?.close(); viewer?.clear(); f?.host.clear(); }
 });
 
+test('negotiated ladder retains and retrieves independently signed children and reloads their media',async()=>{
+ const f=await fixture(),receiver=createClipRoom(),e=engine(f.hostEngine);try{
+  hello(f.host,'old');hello(f.host,'new');f.host.receive('new',JSON.stringify({type:'clip-ladder-hello/2'}));
+  const profiles=[{name:'tiny',width:320,height:180,frameRate:15,codec:'avc1'},{name:'small',width:640,height:360,frameRate:30,codec:'avc1'},{name:'medium',width:960,height:540,frameRate:30,codec:'avc1'}];
+  const envelopes=[];for(let i=0;i<profiles.length;i++)envelopes.push(await f.host.publishRendition(f.parent,items(100+i*100),2000,new AbortController().signal,()=>true,profiles[i]));
+  assert.deepEqual(f.host.representationCandidates(f.parent.clipId).map(c=>c.card.clipId),[f.parent.clipId,...envelopes.map(x=>x.child.clipId)]);
+  await assert.rejects(f.host.publishRendition(f.parent,items(300),2000,new AbortController().signal,()=>true,profiles[0]));
+  assert.equal(f.sent.filter(([id,m])=>id==='old'&&m.version==='semk2-clip-rendition/2').length,0);
+  receiver.attach({roomId:'room',sourceKey:f.identity.publicKey,engine:e,current:()=>true,peers:()=>['host'],send:()=>true,canForward:()=>true,changed(){}});hello(receiver,'host');receiver.receive('host',JSON.stringify(f.parent));
+  receiver.receive('host',JSON.stringify(envelopes[0]));assert.equal(receiver.renditions(f.parent.clipId).length,0,'v2 requires negotiation');
+  receiver.receive('host',JSON.stringify({type:'clip-ladder-hello/2'}));
+  await receiver.enableStorage();
+  for(const envelope of envelopes){receiver.receive('host',JSON.stringify(envelope));receiver.receive('host',JSON.stringify({type:'clip-rendition-have',clipIds:[envelope.child.clipId]}));const bytes=await receiver.download(envelope.child.clipId,new AbortController().signal);assert.equal(bytes[1].length,envelope.child.totalBytes-2)}
+  assert.equal(receiver.renditions(f.parent.clipId).length,3);receiver.closeStorage();await receiver.enableStorage();
+  for(const envelope of envelopes){assert(receiver.has(envelope.child.clipId));assert(receiver.representationCurrent(f.parent.clipId,envelope.child));assert.equal((await receiver.download(envelope.child.clipId,new AbortController().signal))[1].length,envelope.child.totalBytes-2)}
+ }finally{receiver.clear();f.host.clear()}
+});
+
+test('v1-only peers exchange legacy small video and never receive a v2 envelope',async()=>{
+ const f=await fixture(),old=createClipRoom(),e=engine(f.hostEngine);try{
+  old.attach({roomId:'room',sourceKey:f.identity.publicKey,engine:e,current:()=>true,peers:()=>['host'],send:()=>true,canForward:()=>true,changed(){}});
+  // Simulate the original client by exchanging only its v1 hello/ack messages.
+  hello(f.host,'old');hello(old,'host');old.receive('host',JSON.stringify(f.parent));
+  const legacy=await f.host.publishRendition(f.parent,items(100),2000,new AbortController().signal);
+  old.receive('host',JSON.stringify(legacy));old.receive('host',JSON.stringify({type:'clip-rendition-have',clipIds:[legacy.child.clipId]}));
+  assert.equal((await old.download(legacy.child.clipId,new AbortController().signal))[1].length,100);
+  const tiny=await f.host.publishRendition(f.parent,items(80),2000,new AbortController().signal,()=>true,{name:'tiny',width:320,height:180,frameRate:15,codec:'avc1'});
+  assert.equal(f.sent.some(([peer,m])=>peer==='old'&&m.signature===tiny.signature),false);
+  old.receive('host',JSON.stringify(tiny));assert.equal(old.parentForAsset(tiny.child.clipId),undefined);
+ }finally{old.clear();f.host.clear()}
+});
 
 test('optional score caption commits one signed card, or a single plain card when the reading expires',async()=>{
  for(const expiry of ['never','before','during']){

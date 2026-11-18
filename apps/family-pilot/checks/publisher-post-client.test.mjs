@@ -69,3 +69,10 @@ test('still proof expires during a timed-out refresh',()=>{
  let wall=1000000,mono=0;const expires=wall+120000,entry={member:'a'.repeat(64),sourceKey:key(),generation:1,clipId:key(),cardSha256:'b'.repeat(64),committedAtMs:wall,expiresAtMs:wall+60000},r=createPublisherPostRegistry({roomExpiresAtMs:expires,now:()=>wall,monotonic:()=>mono,maxPerSource:32,includeStills:'extra'});
  let req=r.beginSync();const snap=n=>({type:'publisher-post-snapshot',nonce:n,revision:1,asOfMs:1000000,roomExpiresAtMs:expires,entries:[entry],stills:[{clipId:entry.clipId,stillSha256:'c'.repeat(64)}]});r.reconcile(snap(req.nonce));req=r.beginSync();wall+=30000;mono+=30000;assert.throws(()=>r.reconcile(snap(req.nonce)),/timed out/);assert.equal(r.still(entry.clipId),undefined);
 });
+
+test('v2 rung snapshot is separately negotiated, parent-scoped and revision-fenced',()=>{
+ const f=setup(),r=createPublisherPostRegistry({roomExpiresAtMs:f.expires,now:()=>1000000,monotonic:()=>0,maxPerSource:32,includeRenditions:'tiny'});
+ let req=r.beginSync();assert.throws(()=>r.reconcile(f.snapshot(req.nonce,{renditionsV2:[{clipId:key(),renditionSha256:'c'.repeat(64)}]})),/rendition/);
+ req=r.beginSync();r.reconcile(f.snapshot(req.nonce,{renditionsV2:[{clipId:f.entry.clipId,renditionSha256:'c'.repeat(64)}]}));assert.equal(r.rendition(f.entry.clipId).renditionSha256,'c'.repeat(64));
+ req=r.beginSync();assert.throws(()=>r.reconcile(f.snapshot(req.nonce,{renditionsV2:[{clipId:f.entry.clipId,renditionSha256:'d'.repeat(64)}]})),/Conflicting/);
+});

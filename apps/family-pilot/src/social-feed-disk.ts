@@ -8,6 +8,7 @@ import {mergeReplyDraftPatches, type ReplyDraftPatch, type ViewingState} from ".
 import { validateClipCard, type ClipCard } from "./clip-contract";
 import {
   validateClipRenditionCard,
+  validateClipRenditionFamily,
   type ClipRenditionCard,
 } from "./clip-rendition-contract";
 import {
@@ -37,6 +38,7 @@ export type SocialPostRecord = {
   version: "same-end-local-post/1";
   parent: ClipCard;
   rendition?: ClipRenditionCard;
+  renditions?: ClipRenditionCard[];
   stills: ClipStillCard[];
   audio?: ClipAudioAssetCard;
   caption?: ClipCaptionEntry;
@@ -72,6 +74,7 @@ export function validateSocialPost(
           "version",
           "parent",
           "rendition",
+          "renditions",
           "stills",
           "audio",
           "caption",
@@ -120,6 +123,11 @@ export function validateSocialPost(
         now,
       );
     });
+  if (r.renditions !== undefined) optional(() => {
+    if (!Array.isArray(r.renditions) || r.renditions.some(x => x?.version !== 'semk2-clip-rendition/2')) throw Error('Invalid saved ladder');
+    const family = validateClipRenditionFamily([...(result.rendition ? [result.rendition] : []), ...r.renditions], room, key, parent, now);
+    result.renditions = family.filter(x => x.version === 'semk2-clip-rendition/2');
+  });
   const ids = new Set<string>();
   for (const still of Array.isArray(r.stills) ? r.stills.slice(0, 2) : [])
     optional(() => {
@@ -295,16 +303,16 @@ export async function openSocialFeedDisk(room: string, key: string) {
   };
   // Older clients validate the fields inside record strictly. Keep the optional
   // companion outside that record so they can still open the same saved post.
-  type StoredPost = {ns: string; id: string; record: SocialPostRecord; passages?: ClipAudioPassages};
+  type StoredPost = {ns: string; id: string; record: SocialPostRecord; passages?: ClipAudioPassages; renditions?: ClipRenditionCard[]};
   const readStoredPost = (row: StoredPost) => validateSocialPost(
     {...row.record, receivedAtMs:row.record.receivedAtMs===0?null:row.record.receivedAtMs,
-     ...(row.passages?{passages:row.passages}:{})}, room, key, Date.now(), true,
+     ...(row.passages?{passages:row.passages}:{}), ...(row.renditions?{renditions:row.renditions}:{})}, room, key, Date.now(), true,
   );
   function storedPost(record: SocialPostRecord): StoredPost {
-    const {passages, position, ...legacy} = record;
+    const {passages, position, renditions, ...legacy} = record;
     // Legacy clients require a nonnegative number. Zero predates the app and
     // represents an unavailable arrival only on disk.
-    return {ns, id: record.parent.clipId, record: {...legacy,receivedAtMs:record.receivedAtMs??0}, ...(passages ? {passages} : {})};
+    return {ns, id: record.parent.clipId, record: {...legacy,receivedAtMs:record.receivedAtMs??0}, ...(passages ? {passages} : {}), ...(renditions ? {renditions} : {})};
   }
   // The state row is preserved by older clients when they rewrite post rows.
   // Rebuild this bounded index from authenticated parent records on every access.
@@ -343,7 +351,7 @@ export async function openSocialFeedDisk(room: string, key: string) {
           if (position && Object.keys(positions).length < MAX_POSTS) { positions[r.parent.clipId] = position; r.position = position; }
           out.push(r);
           const clean = storedPost(r);
-          if (JSON.stringify(clean.record) !== JSON.stringify(row.record) || JSON.stringify(clean.passages) !== JSON.stringify(row.passages))
+          if (JSON.stringify(clean.record) !== JSON.stringify(row.record) || JSON.stringify(clean.passages) !== JSON.stringify(row.passages) || JSON.stringify(clean.renditions) !== JSON.stringify(row.renditions))
             store.put(clean);
         } catch {
           store.delete([ns, row.id]);
@@ -416,11 +424,18 @@ export async function openSocialFeedDisk(room: string, key: string) {
             !stills.some((x) => stillId(x) === stillId(item))
           )
             stills.push(item);
+        const ladder = [...(old.renditions ?? [])];
+        for (const item of record.renditions ?? []) {
+          const previous = ladder.find(x => x.version === 'semk2-clip-rendition/2' && item.version === 'semk2-clip-rendition/2' && x.profile.name === item.profile.name);
+          if (previous && JSON.stringify(previous) !== JSON.stringify(item)) throw Error('Saved rendition slot conflict');
+          if (!previous) ladder.push(item);
+        }
         const reading = preferIncomingReading(old,record) ? record : old;
         merged = {
           ...record,
           receivedAtMs: earliestReceipt(old.receivedAtMs, record.receivedAtMs) ?? null,
           rendition: old.rendition ?? record.rendition,
+          ...(old.renditions !== undefined || record.renditions !== undefined ? {renditions:ladder} : {}),
           stills,
           audio: old.audio ?? record.audio,
           caption: old.caption ?? record.caption,

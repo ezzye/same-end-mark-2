@@ -44,7 +44,7 @@ export type DiskHeader = {
     ns: string;
     id: string;
     card: ClipCard;
-    family?: { kind: 'small-video/1'; parent: ClipCard; envelope: ClipRenditionCard };
+    family?: { kind: 'small-video/1' | 'video-ladder/2'; parent: ClipCard; envelope: ClipRenditionCard };
     caption?: unknown;
     count: number;
     bytes: number;
@@ -231,7 +231,7 @@ const unsupportedHeader = (h: unknown) => {
     if (row.format !== undefined && row.format !== 'clip-family/1' && row.format !== 'clip-room-deadline/1') return true;
     if (row.family !== undefined) {
         const family = row.family as Record<string, unknown> | null;
-        if (!family || typeof family !== 'object' || family.kind !== 'small-video/1') return true;
+        if (!family || typeof family !== 'object' || !['small-video/1','video-ladder/2'].includes(String(family.kind))) return true;
     }
     return false;
 };
@@ -257,9 +257,9 @@ function validSignedHeader(h: DiskHeader, at = Date.now()) {
             return false;
         const c = validateClipCard(h.card, scope[0], scope.at(-1), at);
         if (h.family) {
-            if (h.family.kind !== 'small-video/1') return false;
+            if (h.family.kind !== 'small-video/1' && h.family.kind !== 'video-ladder/2') return false;
             const e = validateClipRenditionCard(h.family.envelope, scope[0], scope.at(-1), h.family.parent, at);
-            if (JSON.stringify(e.child) !== JSON.stringify(c)) return false;
+            if ((h.family.kind === 'small-video/1') !== (e.version === 'semk2-clip-rendition/1') || JSON.stringify(e.child) !== JSON.stringify(c)) return false;
         }
         return c.clipId === h.id && c.expiresAtMs === h.expiresAtMs && h.count === c.objectCount + 1 && h.bytes === c.totalBytes + c.manifest.lengthBytes;
     }
@@ -441,7 +441,7 @@ export async function openClipStorage(roomId: string, sourceKey: string, onInval
         const manifest = family
             ? await validateClipRenditionManifest(items[0].bytes, family.envelope, roomId, sourceKey, family.parent)
             : validateClipManifest(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(items[0].bytes)), card);
-        if (family && JSON.stringify(family.envelope.child) !== JSON.stringify(card)) throw Error('Temporary family mismatch');
+        if (family && ((family.kind === 'small-video/1') !== (family.envelope.version === 'semk2-clip-rendition/1') || JSON.stringify(family.envelope.child) !== JSON.stringify(card))) throw Error('Temporary family mismatch');
         for (const item of items) if (!await verifyObjectBytes(item.bytes, item.descriptor)) throw Error('Temporary clip integrity failed');
         for (let i = 0; i < manifest.objects.length; i++)
             if (JSON.stringify(items[i + 1]?.descriptor) !== JSON.stringify(manifest.objects[i]) || items[i + 1].bytes.length !== manifest.objects[i].lengthBytes)

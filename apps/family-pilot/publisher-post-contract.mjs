@@ -27,12 +27,13 @@ export function validatePublisherCaptionCommit(record,roomId,roomExpiresAtMs){
 // coordinator. It is bound to an existing parent and the current grant.
 const renditionFields=['version','roomId','member','sourceKey','generation','clipId','cardSha256','renditionSha256','expiresAtMs','signature'];
 export function publisherRenditionPayload(record){
- return new TextEncoder().encode(canonicalize({domain:'same-end.publisher-rendition-commit.v1',record})||'');
+ return new TextEncoder().encode(canonicalize({domain:record.version==='semk2-source-rendition/2'?'same-end.publisher-rendition-commit.v2':'same-end.publisher-rendition-commit.v1',record})||'');
 }
 export function validatePublisherRenditionCommit(record,roomId,roomExpiresAtMs){
+ const v2=record?.version==='semk2-source-rendition/2', fields=v2?[...renditionFields,'profile']:renditionFields;
  const validShape=record&&typeof record==='object'&&!Array.isArray(record)&&
-  Object.keys(record).length===renditionFields.length&&renditionFields.every(k=>Object.hasOwn(record,k));
- if(!validShape||record.version!=='semk2-source-rendition/1'||record.roomId!==roomId||
+  Object.keys(record).length===fields.length&&fields.every(k=>Object.hasOwn(record,k));
+ if(!validShape||!(record.version==='semk2-source-rendition/1'||v2&&['tiny','small','medium'].includes(record.profile))||record.roomId!==roomId||
     typeof record.member!=='string'||!/^[a-f0-9]{64}$/.test(record.member)||!key(record.sourceKey)||
     !int(record.generation)||record.generation<1||record.generation>1000000||!key(record.clipId)||
     typeof record.cardSha256!=='string'||!/^[a-f0-9]{64}$/.test(record.cardSha256)||

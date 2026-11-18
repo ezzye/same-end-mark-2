@@ -10,7 +10,7 @@ function fixture(opts={}){
  const video=new Video(),calls=[],failures=[],statuses=[];
  const parent={clipId:'parent',signature:'parent-sign',durationMs:1000,totalBytes:1000,expiresAtMs:1000000,manifest:{sha256:'parent-hash',lengthBytes:10}};
  const child={...parent,clipId:'small',totalBytes:500,manifest:{sha256:'small-hash',lengthBytes:10}};
- const viewer=createClipViewer({cards:()=>[parent],has:()=>true,available:()=>1,current:()=>true,video,now:()=>1000,recoveryChild:()=>child,representationCurrent:()=>true,download:async(id,signal)=>{calls.push(id);return opts.download?opts.download(id,signal,calls.length):[Uint8Array.of(1)]},status:s=>statuses.push(s),transfer(){},changed(){},playbackFailed:(id,reason)=>failures.push([id,reason])});
+ const viewer=createClipViewer({cards:()=>[parent],has:()=>true,available:()=>1,current:()=>true,video,now:()=>1000,recoveryChild:()=>child,representation:opts.childFirst?()=>child:undefined,canRecoverPlayback:opts.canRecoverPlayback,representationCurrent:()=>true,download:async(id,signal)=>{calls.push(id);return opts.download?opts.download(id,signal,calls.length):[Uint8Array.of(1)]},status:s=>statuses.push(s),transfer(){},changed(){},playbackFailed:(id,reason)=>failures.push([id,reason])});
  return {viewer,video,calls,failures,statuses,parent,child,close(){viewer.stop();globalThis.URL=oldURL}};
 }
 test('explicit Play retries once, then tries a distinct smaller copy and stops',async()=>{const h=fixture();try{h.viewer.request('parent','play');await tick();assert.deepEqual(h.calls,['parent']);h.video.fail();await tick();assert.deepEqual(h.calls,['parent','parent']);h.video.fail();await tick();assert.deepEqual(h.calls,['parent','parent','small']);h.video.fail();await tick();assert.deepEqual(h.calls,['parent','parent','small']);assert.deepEqual(h.failures,[['parent','decode']]);assert.match(h.statuses.at(-1),/could not play/)}finally{h.close()}});
@@ -37,4 +37,34 @@ for(const offline of [false,true])for(const pauseKind of ['visual','programme'])
   video.fail();await tick();assert(release);if(pauseKind==='visual')programme.pauseVisual();else programme.pause();release([Uint8Array.of(1)]);await tick();video.dispatchEvent(new Event('canplay'));for(let i=0;i<10&&ready<2;i++)await tick();assert.equal(ready,2);assert.equal(video.plays,1,'the recovered video must remain paused');if(pauseKind==='visual')assert.equal(programme.visualPaused,true);else assert.equal(programme.state.intent,'paused');
   viewer.resume();await tick();assert.equal(video.plays,2,'only an explicit resume starts the recovered video');
  }finally{viewer.stop();globalThis.URL=oldURL}
+});
+
+
+for(const code of [3,4])test(`a selected child with native media error ${code} tries the available original once`,async()=>{
+ const h=fixture({childFirst:true});
+ try{
+  h.viewer.request('parent','play');await tick();
+  h.video.fail(code);await tick();
+  assert.deepEqual(h.calls,['small','parent']);
+  assert.equal(h.viewer.selectedVideoManifest('parent'),'parent-hash');
+  assert.deepEqual(h.failures,[]);
+  h.video.fail();await tick();
+  assert.deepEqual(h.calls,['small','parent']);
+  assert.deepEqual(h.failures,[['parent','decode']]);
+ }finally{h.close()}
+});
+
+for(const intent of ['paused','permission refused'])test(`a selected child never restarts playback when ${intent}`,async()=>{
+ const h=fixture({childFirst:true,canRecoverPlayback:()=>intent!=='paused'});
+ try{
+  let attempts=0;
+  if(intent==='permission refused')h.video.play=()=>{attempts++;return Promise.reject(Error('denied'))};
+  h.viewer.request('parent','play');await tick();
+  h.video.fail();await tick();
+  assert.deepEqual(h.calls,['small']);
+  if(intent==='permission refused'){
+   assert.equal(attempts,1);
+   assert.deepEqual(h.failures,[['parent','blocked']]);
+  }
+ }finally{h.close()}
 });

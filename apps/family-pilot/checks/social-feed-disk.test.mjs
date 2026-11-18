@@ -4,8 +4,8 @@ import {webcrypto} from 'node:crypto';
 import 'fake-indexeddb/auto';
 import {build} from 'esbuild';
 Object.defineProperty(globalThis,'crypto',{configurable:true,value:webcrypto});
-const built=await build({stdin:{contents:`export * from './src/social-feed-disk';export {createSourceIdentity,randomKey} from './src/authority';export {signClipCard} from './src/clip-contract';export {signClipStillCard} from './src/clip-still-contract';export {signClipAudioAssetCard} from './src/clip-audio-asset-contract';export {createClipRoom} from './src/clip-room';export {signClipAudioProof} from './src/clip-caption-room';export {createProgrammePositions,formatProgrammeAge} from './src/programme-position';`,resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',write:false});
-const {openSocialFeedDisk,deleteSocialFeedDisk,validateSocialPost,createSourceIdentity,randomKey,signClipCard,signClipStillCard,signClipAudioAssetCard,createClipRoom,signClipAudioProof,createProgrammePositions,formatProgrammeAge}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'));
+const built=await build({stdin:{contents:`export * from './src/social-feed-disk';export {createSourceIdentity,randomKey} from './src/authority';export {signClipCard} from './src/clip-contract';export {signClipRenditionCard} from './src/clip-rendition-contract';export {signClipStillCard} from './src/clip-still-contract';export {signClipAudioAssetCard} from './src/clip-audio-asset-contract';export {createClipRoom} from './src/clip-room';export {signClipAudioProof} from './src/clip-caption-room';export {createProgrammePositions,formatProgrammeAge} from './src/programme-position';`,resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',write:false});
+const {openSocialFeedDisk,deleteSocialFeedDisk,validateSocialPost,createSourceIdentity,randomKey,signClipCard,signClipRenditionCard,signClipStillCard,signClipAudioAssetCard,createClipRoom,signClipAudioProof,createProgrammePositions,formatProgrammeAge}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'));
 async function fixture(){const identity=await createSourceIdentity(),room=randomKey(),now=Date.now();const manifest={kind:'init',track:'muxed',sequence:0,mediaStartMs:0,durationMs:0,mime:'application/vnd.same-end.clip+json',codecConfigId:'clip-manifest/1',lengthBytes:120,infoHash:'a'.repeat(40),sha256:'b'.repeat(64)};const parent=await signClipCard({type:'clip-card',version:'semk2-clip/1',roomId:room,sourceKey:identity.publicKey,clipId:randomKey(),caption:'A useful moment',issuedAtMs:now,expiresAtMs:now+30000,durationMs:20000,totalBytes:20000,objectCount:2,manifest},identity.privateKey);return {identity,room,parent,record:{version:'same-end-local-post/1',parent,stills:[],captureSession:null,sourceOrder:null,eventTime:null,receivedAtMs:now}}}
 const open=async(f)=>openSocialFeedDisk(f.room,f.identity.publicKey);
 const desc={kind:'media',track:'muxed',sequence:1,mediaStartMs:0,durationMs:1000,mime:'video/mp4',codecConfigId:'test',lengthBytes:20000,infoHash:'c'.repeat(40),sha256:'d'.repeat(64)};
@@ -217,4 +217,18 @@ test('failed replacement rolls back displaced post and its position',async t=>{
  await assert.rejects(store.savePost({...f.record,parent:next},[f.parent]),/injected failure/);mock.mock.restore();
  const rows=await store.posts();assert.equal(rows.length,1);assert.deepEqual(rows[0].parent,f.parent);assert.deepEqual(rows[0].position,proof);
  store.close();positions.clear();await deleteSocialFeedDisk(f.room,f.identity.publicKey);
+});
+
+
+test('saved ladder appends independent signed rungs and refuses a conflicting replacement',async()=>{
+ const f=await fixture(),store=await open(f),{signature,...base}=f.parent;
+ const make=async(name,bytes)=>{
+  const child=await signClipCard({...base,clipId:randomKey(),totalBytes:bytes},f.identity.privateKey);
+  const profile={name,width:name==='tiny'?320:960,height:name==='tiny'?180:540,frameRate:name==='tiny'?15:30,codec:'avc1'};
+  return signClipRenditionCard({type:'clip-rendition-card',version:'semk2-clip-rendition/2',roomId:f.room,sourceKey:f.identity.publicKey,parentClipId:f.parent.clipId,parentSignature:f.parent.signature,parentManifestSha256:f.parent.manifest.sha256,rendition:'video-ladder/2',issuedAtMs:Date.now(),expiresAtMs:f.parent.expiresAtMs,profile,child},f.identity.privateKey,f.parent);
+ };
+ const tiny=await make('tiny',100),medium=await make('medium',200),replacement=await make('tiny',300);
+ await store.savePost({...f.record,renditions:[tiny]});await store.savePost({...f.record,renditions:[medium]});
+ await assert.rejects(store.savePost({...f.record,renditions:[replacement]}),/conflict/);store.close();
+ const reopened=await open(f);assert.deepEqual((await reopened.posts())[0].renditions.map(x=>x.profile.name),['tiny','medium']);reopened.close();await deleteSocialFeedDisk(f.room,f.identity.publicKey);
 });

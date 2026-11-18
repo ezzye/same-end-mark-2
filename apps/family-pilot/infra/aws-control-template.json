@@ -104,6 +104,38 @@
         "true"
       ],
       "Description": "Enable only after checking free balance, no Auto Recharge, and no unrelated usage of this allowance."
+    },
+    "MediaLadderEnabled": {
+      "Type": "String",
+      "AllowedValues": [
+        "false",
+        "true"
+      ],
+      "Default": "false"
+    },
+    "MediaLadderRegion": {
+      "Type": "String",
+      "Default": "eu-west-1"
+    },
+    "MediaLadderBucket": {
+      "Type": "String",
+      "Default": ""
+    },
+    "MediaLadderQueueUrl": {
+      "Type": "String",
+      "Default": ""
+    },
+    "MediaLadderResultTable": {
+      "Type": "String",
+      "Default": ""
+    },
+    "MediaLadderStateTable": {
+      "Type": "String",
+      "Default": ""
+    },
+    "MediaLadderPolicyArn": {
+      "Type": "String",
+      "Default": ""
     }
   },
   "Resources": {
@@ -253,7 +285,20 @@
               }
             ]
           }
-        ]
+        ],
+        "ManagedPolicyArns": {
+          "Fn::If": [
+            "HasMediaLadderPolicy",
+            [
+              {
+                "Ref": "MediaLadderPolicyArn"
+              }
+            ],
+            {
+              "Ref": "AWS::NoValue"
+            }
+          ]
+        }
       }
     },
     "Log": {
@@ -340,6 +385,24 @@
             },
             "PILOT_TURN_CHANNEL_ARN": {
               "Ref": "PilotTurnChannelArn"
+            },
+            "MEDIA_LADDER_ENABLED": {
+              "Ref": "MediaLadderEnabled"
+            },
+            "MEDIA_LADDER_REGION": {
+              "Ref": "MediaLadderRegion"
+            },
+            "MEDIA_LADDER_BUCKET": {
+              "Ref": "MediaLadderBucket"
+            },
+            "MEDIA_LADDER_QUEUE_URL": {
+              "Ref": "MediaLadderQueueUrl"
+            },
+            "MEDIA_LADDER_RESULT_TABLE": {
+              "Ref": "MediaLadderResultTable"
+            },
+            "MEDIA_LADDER_STATE_TABLE": {
+              "Ref": "MediaLadderStateTable"
             }
           }
         }
@@ -716,6 +779,18 @@
         },
         {
           "Condition": "HasOpenaiKey"
+        }
+      ]
+    },
+    "HasMediaLadderPolicy": {
+      "Fn::Not": [
+        {
+          "Fn::Equals": [
+            {
+              "Ref": "MediaLadderPolicyArn"
+            },
+            ""
+          ]
         }
       ]
     }

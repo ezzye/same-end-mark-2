@@ -1,0 +1,186 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Opt-in private Same End media ladder processing; publisher retrieval only.
+Parameters:
+  ArtifactBucket: {Type: String, Description: Private bucket holding the audited Lambda zip}
+  ArtifactKey: {Type: String, Description: Zip containing worker/outbox modules SDK and ffmpeg/ffprobe}
+  PublisherOrigin: {Type: String, Description: Exact HTTPS publisher application origin}
+Resources:
+  BrokerState:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions: [{AttributeName: pk, AttributeType: S}]
+      KeySchema: [{AttributeName: pk, KeyType: HASH}]
+      TimeToLiveSpecification: {AttributeName: ttl, Enabled: true}
+      SSESpecification: {SSEEnabled: true}
+      StreamSpecification: {StreamViewType: NEW_IMAGE}
+  PrivateMedia:
+    Type: AWS::S3::Bucket
+    Properties:
+      PublicAccessBlockConfiguration: {BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true}
+      BucketEncryption: {ServerSideEncryptionConfiguration: [{ServerSideEncryptionByDefault: {SSEAlgorithm: AES256}}]}
+      LifecycleConfiguration:
+        Rules:
+          - {Id: ExpireProcessingCopies, Status: Enabled, ExpirationInDays: 2, AbortIncompleteMultipartUpload: {DaysAfterInitiation: 1}}
+      CorsConfiguration:
+        CorsRules:
+          - AllowedOrigins: [!Ref PublisherOrigin]
+            AllowedMethods: [PUT, GET, HEAD]
+            AllowedHeaders: ['content-type', 'if-none-match', 'x-amz-checksum-sha256']
+            MaxAge: 300
+  WorkDLQ:
+    Type: AWS::SQS::Queue
+    Properties: {FifoQueue: true, SqsManagedSseEnabled: true, MessageRetentionPeriod: 172800}
+  WorkQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      FifoQueue: true
+      SqsManagedSseEnabled: true
+      VisibilityTimeout: 540
+      MessageRetentionPeriod: 172800
+      RedrivePolicy: {deadLetterTargetArn: !GetAtt WorkDLQ.Arn, maxReceiveCount: 3}
+  StreamDLQ:
+    Type: AWS::SQS::Queue
+    Properties: {SqsManagedSseEnabled: true, MessageRetentionPeriod: 1209600}
+  Results:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions: [{AttributeName: id, AttributeType: S}]
+      KeySchema: [{AttributeName: id, KeyType: HASH}]
+      TimeToLiveSpecification: {AttributeName: expiresAt, Enabled: true}
+  WorkerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument: {Version: '2012-10-17', Statement: [{Effect: Allow, Principal: {Service: lambda.amazonaws.com}, Action: 'sts:AssumeRole'}]}
+      Policies:
+        - PolicyName: worker
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - {Effect: Allow, Action: ['s3:GetObject'], Resource: !Sub '${PrivateMedia.Arn}/inputs/*'}
+              - {Effect: Allow, Action: ['s3:PutObject', 's3:GetObject'], Resource: !Sub '${PrivateMedia.Arn}/outputs/*'}
+              - {Effect: Allow, Action: ['dynamodb:GetItem', 'dynamodb:UpdateItem'], Resource: !GetAtt Results.Arn}
+              - {Effect: Allow, Action: ['sqs:ReceiveMessage', 'sqs:DeleteMessage', 'sqs:GetQueueAttributes'], Resource: !GetAtt WorkQueue.Arn}
+              - {Effect: Allow, Action: ['logs:CreateLogGroup', 'logs:CreateLogStream', 'logs:PutLogEvents'], Resource: !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:*'}
+  Worker:
+    Type: AWS::Lambda::Function
+    Properties:
+      Runtime: nodejs22.x
+      Architectures: [x86_64]
+      Handler: media-ladder-worker-handler.handler
+      Role: !GetAtt WorkerRole.Arn
+      Timeout: 90
+      MemorySize: 4096
+      ReservedConcurrentExecutions: 1
+      Code: {S3Bucket: !Ref ArtifactBucket, S3Key: !Ref ArtifactKey}
+      Environment:
+        Variables:
+          MEDIA_LADDER_BUCKET: !Ref PrivateMedia
+          MEDIA_LADDER_RESULT_TABLE: !Ref Results
+          MEDIA_LADDER_FFMPEG: /var/task/ffmpeg
+          MEDIA_LADDER_FFPROBE: /var/task/ffprobe
+  QueueMapping:
+    Type: AWS::Lambda::EventSourceMapping
+    Properties: {EventSourceArn: !GetAtt WorkQueue.Arn, FunctionName: !Ref Worker, BatchSize: 1, Enabled: true}
+  OutboxRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument: {Version: '2012-10-17', Statement: [{Effect: Allow, Principal: {Service: lambda.amazonaws.com}, Action: 'sts:AssumeRole'}]}
+      Policies:
+        - PolicyName: outbox
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - {Effect: Allow, Action: ['sqs:SendMessage'], Resource: [!GetAtt WorkQueue.Arn, !GetAtt StreamDLQ.Arn]}
+              - {Effect: Allow, Action: ['dynamodb:DescribeStream', 'dynamodb:GetRecords', 'dynamodb:GetShardIterator'], Resource: !GetAtt BrokerState.StreamArn}
+              - {Effect: Allow, Action: ['dynamodb:ListStreams'], Resource: '*'}
+              - {Effect: Allow, Action: ['logs:CreateLogGroup', 'logs:CreateLogStream', 'logs:PutLogEvents'], Resource: !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:*'}
+  Outbox:
+    Type: AWS::Lambda::Function
+    Properties:
+      Runtime: nodejs22.x
+      Architectures: [x86_64]
+      Handler: media-ladder-dispatch-handler.handler
+      Role: !GetAtt OutboxRole.Arn
+      Timeout: 30
+      MemorySize: 512
+      ReservedConcurrentExecutions: 1
+      Code: {S3Bucket: !Ref ArtifactBucket, S3Key: !Ref ArtifactKey}
+      Environment:
+        Variables: {MEDIA_LADDER_BUCKET: !Ref PrivateMedia, MEDIA_LADDER_RESULT_TABLE: !Ref Results, MEDIA_LADDER_QUEUE_URL: !Ref WorkQueue}
+  QueueAgeAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: Media preparation backlog; original peer video remains available.
+      Namespace: AWS/SQS
+      MetricName: ApproximateAgeOfOldestMessage
+      Dimensions: [{Name: QueueName, Value: !GetAtt WorkQueue.QueueName}]
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 2
+      Threshold: 120
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+  WorkDeadLetterAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions: [{Name: QueueName, Value: !GetAtt WorkDLQ.QueueName}]
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+  StreamDeadLetterAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions: [{Name: QueueName, Value: !GetAtt StreamDLQ.QueueName}]
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+  WorkerLogs:
+    Type: AWS::Logs::LogGroup
+    Properties: {LogGroupName: !Sub '/aws/lambda/${Worker}', RetentionInDays: 3}
+  OutboxLogs:
+    Type: AWS::Logs::LogGroup
+    Properties: {LogGroupName: !Sub '/aws/lambda/${Outbox}', RetentionInDays: 3}
+  CoordinatorPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - {Effect: Allow, Action: ['s3:PutObject', 's3:GetObject'], Resource: !Sub '${PrivateMedia.Arn}/inputs/*'}
+          - {Effect: Allow, Action: ['s3:GetObject'], Resource: !Sub '${PrivateMedia.Arn}/outputs/*'}
+          - {Effect: Allow, Action: ['sqs:SendMessage', 'sqs:GetQueueAttributes'], Resource: !GetAtt WorkQueue.Arn}
+          - {Effect: Allow, Action: ['dynamodb:GetItem', 'dynamodb:PutItem'], Resource: !GetAtt BrokerState.Arn}
+          - {Effect: Allow, Action: ['dynamodb:GetItem'], Resource: !GetAtt Results.Arn}
+  StateStreamMapping:
+    Type: AWS::Lambda::EventSourceMapping
+    Properties:
+      EventSourceArn: !GetAtt BrokerState.StreamArn
+      FunctionName: !Ref Outbox
+      FilterCriteria:
+        Filters:
+          - Pattern: '{"dynamodb":{"NewImage":{"pk":{"S":[{"prefix":"ml:job:"}]}}}}'
+      StartingPosition: TRIM_HORIZON
+      BatchSize: 1
+      MaximumRetryAttempts: 5
+      DestinationConfig: {OnFailure: {Destination: !GetAtt StreamDLQ.Arn}}
+      Enabled: true
+Outputs:
+  BrokerStateTable: {Value: !Ref BrokerState}
+  BucketName: {Value: !Ref PrivateMedia}
+  QueueUrl: {Value: !Ref WorkQueue}
+  ResultTable: {Value: !Ref Results}
+  WorkDeadLetterQueue: {Value: !Ref WorkDLQ}
+  StreamDeadLetterQueue: {Value: !Ref StreamDLQ}
+  CoordinatorPolicyArn: {Value: !Ref CoordinatorPolicy}

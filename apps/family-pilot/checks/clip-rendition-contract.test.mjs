@@ -6,7 +6,7 @@ import {build} from 'esbuild';
 const built=await build({stdin:{contents:`
  export {createSourceIdentity,randomKey} from './src/authority';
  export {signClipCard,validateClipCard,CLIP_MANIFEST_MIME} from './src/clip-contract';
- export {signClipRenditionCard,validateClipRenditionCard,validateClipRenditionManifest} from './src/clip-rendition-contract';
+ export {signClipRenditionCard,validateClipRenditionCard,validateClipRenditionManifest,validateClipRenditionFamily} from './src/clip-rendition-contract';
  export {buildObjectInfo} from './src/object-integrity';
  export {verifyPlayedClip} from './checks/verified-clip-playback';`,resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',write:false});
 const api=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'));
@@ -114,4 +114,50 @@ test('played asset requires signed family, exact manifest and media, and all req
  await assert.rejects(api.verifyPlayedClip({...input,parent:wrongParent}));
  const original=await api.signClipCard({...unsigned(f.child),clipId:f.child.clipId},f.identity.privateKey);
  assert.equal((await api.verifyPlayedClip({...input,parent:original,envelopes:[]})).assetId,original.clipId);
+});
+
+
+test('v2 signed video profile is parent-bound, bounded and rejects tampering',async()=>{
+ const f=await fixture();
+ const {rendition,version,...rest}=f.input;
+ const value={...rest,version:'semk2-clip-rendition/2',rendition:'video-ladder/2',profile:{name:'tiny',width:320,height:180,frameRate:15,codec:'avc1'}};
+ const envelope=await api.signClipRenditionCard(value,f.identity.privateKey,f.parent,f.now);
+ assert.equal(api.validateClipRenditionCard(envelope,f.roomId,f.sourceKey,f.parent,f.now).profile.name,'tiny');
+ await api.validateClipRenditionManifest(f.bytes,envelope,f.roomId,f.sourceKey,f.parent,f.now);
+ for(const profile of [{...value.profile,width:321},{...value.profile,frameRate:16},{...value.profile,codec:'vp9'},{...value.profile,name:'audio'},{...value.profile,extra:true}]){
+  await assert.rejects(api.signClipRenditionCard({...value,profile},f.identity.privateKey,f.parent,f.now));
+  assert.throws(()=>api.validateClipRenditionCard({...envelope,profile},f.roomId,f.sourceKey,f.parent,f.now));
+ }
+ assert.throws(()=>api.validateClipRenditionCard({...envelope,profile:{...value.profile,width:300}},f.roomId,f.sourceKey,f.parent,f.now));
+ assert.throws(()=>api.validateClipRenditionCard(envelope,'other',f.sourceKey,f.parent,f.now));
+ const other=await api.createSourceIdentity();
+ assert.throws(()=>api.validateClipRenditionCard(envelope,f.roomId,other.publicKey,f.parent,f.now));
+ const {signature:ignored,...original}=f.parent;const otherParent=await api.signClipCard({...original,sourceKey:other.publicKey},other.privateKey);
+ assert.throws(()=>api.validateClipRenditionCard(envelope,f.roomId,other.publicKey,otherParent,f.now));
+});
+
+
+test('v2 family is limited to three unique immutable slots and child identities',async()=>{
+ const f=await fixture(),{rendition,version,...rest}=f.input;
+ const tiny=await api.signClipRenditionCard({...rest,version:'semk2-clip-rendition/2',rendition:'video-ladder/2',profile:{name:'tiny',width:320,height:180,frameRate:15,codec:'avc1'}},f.identity.privateKey,f.parent,f.now);
+ assert.equal(api.validateClipRenditionFamily([tiny],f.roomId,f.sourceKey,f.parent,f.now).length,1);
+ assert.throws(()=>api.validateClipRenditionFamily([tiny,tiny],f.roomId,f.sourceKey,f.parent,f.now));
+ assert.throws(()=>api.validateClipRenditionFamily([tiny,tiny,tiny,tiny],f.roomId,f.sourceKey,f.parent,f.now));
+ const small=await api.signClipRenditionCard({...rest,version:'semk2-clip-rendition/2',rendition:'video-ladder/2',profile:{name:'small',width:640,height:360,frameRate:30,codec:'avc1'}},f.identity.privateKey,f.parent,f.now);
+ assert.throws(()=>api.validateClipRenditionFamily([f.envelope,small],f.roomId,f.sourceKey,f.parent,f.now));
+ assert.throws(()=>api.validateClipRenditionFamily([tiny,small],f.roomId,f.sourceKey,f.parent,f.now));
+});
+
+test('v2 signed exact MIME binds the verified manifest and detects forgery',async()=>{
+ const f=await fixture(),{rendition,version,...rest}=f.input,mime=f.manifest.objects[0].mime;
+ const profile={name:'tiny',width:320,height:180,frameRate:15,codec:'avc1',mime};
+ const value={...rest,version:'semk2-clip-rendition/2',rendition:'video-ladder/2',profile};
+ const envelope=await api.signClipRenditionCard(value,f.identity.privateKey,f.parent,f.now);
+ assert.equal(api.validateClipRenditionCard(envelope,f.roomId,f.sourceKey,f.parent,f.now).profile.mime,mime);
+ await api.validateClipRenditionManifest(f.bytes,envelope,f.roomId,f.sourceKey,f.parent,f.now);
+ const altered='video/mp4; codecs="avc1.4D401E"';
+ assert.throws(()=>api.validateClipRenditionCard({...envelope,profile:{...profile,mime:altered}},f.roomId,f.sourceKey,f.parent,f.now),/signature/);
+ const mismatched=await api.signClipRenditionCard({...value,profile:{...profile,mime:altered}},f.identity.privateKey,f.parent,f.now);
+ await assert.rejects(api.validateClipRenditionManifest(f.bytes,mismatched,f.roomId,f.sourceKey,f.parent,f.now),/MIME mismatch/);
+ for(const bad of ['video/webm; codecs="vp9"','video/mp4',undefined])await assert.rejects(api.signClipRenditionCard({...value,profile:{...profile,mime:bad}},f.identity.privateKey,f.parent,f.now));
 });

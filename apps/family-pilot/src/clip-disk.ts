@@ -98,7 +98,7 @@ export function createClipDisk() {
                     const family = h.family;
                     if (family) {
                         const envelope = checked(()=>validateClipRenditionCard(family.envelope, c.roomId, c.sourceKey, family.parent));
-                        if (family.kind !== 'small-video/1' || JSON.stringify(envelope.child) !== JSON.stringify(card)) throw new DamagedClip('Temporary family mismatch');
+                        if ((family.kind === 'small-video/1') !== (envelope.version === 'semk2-clip-rendition/1') || JSON.stringify(envelope.child) !== JSON.stringify(card)) throw new DamagedClip('Temporary family mismatch');
                     }
                     const manifest = checked(()=>validateClipManifest(JSON.parse(decoder.decode(manifestBytes)),card));
                     for (let i = 0; i < manifest.objects.length; i++)

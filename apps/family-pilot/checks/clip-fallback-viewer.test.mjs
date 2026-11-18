@@ -10,7 +10,7 @@ function setup(n=2,policy,hooks={}){
  globalThis.URL={createObjectURL(){const x='blob:'+created.length;created.push(x);return x},revokeObjectURL(x){revoked.push(x)}};
  class Video extends EventTarget {classList={add(){},remove(){}};ended=false;src='';play(){return Promise.resolve()}pause(){}load(){}getAttribute(k){return k==='src'?(this.src||null):null}removeAttribute(){this.src=''}}
  const video=new Video(), cards=Array.from({length:n},(_,i)=>({clipId:'c'+i,totalBytes:1024,expiresAtMs:1000000,manifest:{lengthBytes:100}}));let download=async id=>{calls.push(id);return [Uint8Array.of(1)]};
- const viewer=createClipViewer({...hooks,cards:()=>cards,has:id=>hooks.has?.(id)??local,available:id=>hooks.available?.(id)??peers,download:(id,s,onProgress,localOnly,options)=>download(id,s,onProgress,localOnly,options),...(policy?{delivery:()=>policy}:{}),current:()=>true,busy:()=>busy,video,status:s=>statuses.push(s),transfer:t=>transfers.push(t),changed:hooks.changed??(()=>{}),now:()=>clock,monotonic:()=>monotonic??clock});
+ const viewer=createClipViewer({...hooks,cards:()=>cards,has:id=>hooks.has?.(id)??local,available:id=>hooks.available?.(id)??peers,download:(id,s,onProgress,localOnly,options)=>download(id,s,onProgress,localOnly,options),...(policy?{delivery:()=>policy}:{}),current:()=>hooks.current?.()??true,busy:()=>busy,video,status:s=>statuses.push(s),transfer:t=>transfers.push(t),changed:hooks.changed??(()=>{}),now:()=>clock,monotonic:()=>monotonic??clock});
  return {viewer,video,cards,calls,statuses,transfers,created,revoked,set download(v){download=v},set peers(v){peers=v},set busy(v){busy=v},set local(v){local=v},set clock(v){clock=v},set monotonic(v){monotonic=v},close(){viewer.stop();globalThis.URL=oldURL}};
 }
 test('held original settles before a cheaper child obtains a fresh grant',async()=>{
@@ -179,4 +179,121 @@ test('promoting progressive Get to Play restores saved offset without an unsolic
  const h=setup(1,undefined,{clickOnly:true,prepareOnly:true,localPlaybackCurrent:()=>true,progressive:()=>true,viewingPosition:(_id,_asset,_duration,_expires,time)=>time===undefined?8:undefined,programmeReady(){}});
  h.cards[0].durationMs=30000;h.cards[0].manifest.sha256='a'.repeat(64);h.video.duration=30;h.video.currentTime=0;h.video.play=()=>{plays++;return Promise.resolve()};
  try{h.download=(_id,_signal,_progress,_local,options)=>{fragment=options.onVerifiedFragment;return transfer.promise};h.viewer.request('c0','get');await tick();fragment(Uint8Array.of(1),0,{mime:'video/mp4'});h.video.dispatchEvent(new Event('loadedmetadata'));assert.equal(h.video.currentTime,0);h.viewer.request('c0','play');assert.equal(h.video.currentTime,8);assert.equal(plays,0);transfer.resolve([Uint8Array.of(1)]);await tick()}finally{h.close();globalThis.MediaSource=oldMediaSource}
+});
+
+
+function selectedChild(hooks={}){
+ const child={clipId:'small',totalBytes:400,expiresAtMs:1000000,manifest:{lengthBytes:100,sha256:'child'}};
+ const h=setup(1,undefined,{
+  localPlaybackCurrent:()=>true,clickOnly:true,prepareOnly:true,
+  representation:()=>child,
+  representationCurrent:(id,asset)=>id==='c0'&&(asset===child||asset===h.cards[0]),
+  ...hooks
+ });
+ h.cards[0].manifest.sha256='original';
+ h.cards[0].signature='parent';
+ return h;
+}
+
+for(const action of ['play','get','auto'])test(`a rejected selected child falls back to the verified original for ${action}`,async()=>{
+ const h=selectedChild();
+ let plays=0;
+ h.video.play=()=>{plays++;return Promise.resolve()};
+ try{
+  h.download=async id=>{
+   h.calls.push(id);
+   if(id==='small')throw Error('child unavailable');
+   return [Uint8Array.of(1)];
+  };
+  if(action==='auto')h.viewer.start('highlights');else h.viewer.request('c0',action);
+  await tick();
+  assert.deepEqual(h.calls,['small','c0']);
+  assert.equal(plays,action==='play'?1:0);
+  if(action==='play')assert.equal(h.viewer.selectedVideoManifest('c0'),'original');
+  assert.equal(h.viewer.manualGetFailed('c0'),false);
+ }finally{h.close()}
+});
+
+test('a failed original fallback does not replay the rendition selector',async()=>{
+ const failures=[],h=selectedChild({playbackFailed:(...x)=>failures.push(x)});
+ try{
+  h.download=async id=>{h.calls.push(id);throw Error('unavailable')};
+  h.viewer.request('c0','play');await tick();
+  assert.deepEqual(h.calls,['small','c0']);
+  assert.deepEqual(failures,[['c0','transfer']]);
+  assert.equal(h.created.length,0);
+ }finally{h.close()}
+});
+
+for(const end of ['settle','cancel','skip','expire','replace','session'])test(`a stalled child respects the original fallback fence through ${end}`,async()=>{
+ let online=true,stall,signal;
+ const h=selectedChild({current:()=>online}),originalTimer=globalThis.setTimeout,first=deferred();
+ globalThis.setTimeout=(fn,delay,...args)=>{
+  if(delay===40000){stall=fn;return 0}
+  return originalTimer(fn,delay,...args);
+ };
+ try{
+  h.download=(id,s)=>{
+   h.calls.push(id);
+   if(id==='small'){signal=s;return first.promise}
+   return Promise.resolve([Uint8Array.of(1)]);
+  };
+  h.viewer.request('c0','get');await tick();
+  stall();
+  assert(signal.aborted);
+  assert.deepEqual(h.calls,['small'],'the original needs a settled child transfer slot');
+  if(end==='cancel')assert(h.viewer.cancelGet());
+  if(end==='skip')h.viewer.request('c0','skip');
+  if(end==='expire')h.clock=1000001;
+  if(end==='replace')h.cards[0]={...h.cards[0],signature:'replacement'};
+  if(end==='session')online=false;
+  first.resolve([Uint8Array.of(2)]);
+  await tick();
+  assert.deepEqual(h.calls,end==='settle'?['small','c0']:['small']);
+  assert.equal(h.created.length,0);
+ }finally{h.close();globalThis.setTimeout=originalTimer}
+});
+
+
+test('an unavailable signed child cannot keep the current original from retrieval',async()=>{
+ let childCurrent=true;
+ const h=selectedChild({representationCurrent:(id,asset)=>id==='c0'&&(asset.clipId===id||childCurrent)});
+ const transfer=deferred();
+ try{
+  h.download=(id)=>{h.calls.push(id);return id==='small'?transfer.promise:Promise.resolve([Uint8Array.of(1)])};
+  h.viewer.request('c0','play');await tick();
+  childCurrent=false;
+  transfer.reject(Error('rendition departed'));await tick();
+  assert.deepEqual(h.calls,['small','c0']);
+  assert.equal(h.viewer.selectedVideoManifest('c0'),'original');
+ }finally{h.close()}
+});
+
+test('a progressive child decoder failure drains the transfer before trying the complete original',async()=>{
+ const oldMediaSource=globalThis.MediaSource,transfer=deferred();
+ let source,fragment,signal,parentOptions;
+ globalThis.MediaSource=class extends EventTarget {
+  constructor(){super();source=this}
+  static isTypeSupported(){return true}
+  addSourceBuffer(){throw Error('decoder unavailable')}
+ };
+ const h=selectedChild({progressive:()=>true,programmeReady(){}});
+ try{
+  h.download=(id,s,_progress,_local,options)=>{
+   h.calls.push(id);
+   if(id==='small'){signal=s;fragment=options.onVerifiedFragment;return transfer.promise}
+   parentOptions=options;
+   return Promise.resolve([Uint8Array.of(1)]);
+  };
+  h.viewer.request('c0','play');await tick();
+  fragment(Uint8Array.of(2),0,{mime:'video/mp4'});
+  source.dispatchEvent(new Event('sourceopen'));
+  assert(signal.aborted);
+  assert.equal(h.video.src,'');
+  assert.deepEqual(h.calls,['small']);
+  transfer.resolve([Uint8Array.of(2)]);await tick();
+  assert.deepEqual(h.calls,['small','c0']);
+  assert.deepEqual(parentOptions,{deliberate:true});
+  assert.equal(h.viewer.selectedVideoManifest('c0'),'original');
+ }finally{h.close();globalThis.MediaSource=oldMediaSource}
 });
