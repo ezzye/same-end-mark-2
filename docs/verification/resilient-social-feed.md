@@ -305,3 +305,5 @@ The [two-match Editor evaluation](decisive-football-editor-20261117.md#two-indep
 [Repairing one damaged piece after page closure](post-reopen-piece-repair-20261118.md) adds SF-02 and SF-03 evidence for a returning viewer who completes the original highlight from an alternate holder after the sharer leaves.
 
 [Screen-score highlights](score-change-highlights-20261118.md) records the primary host's automatic selection and the receiving viewer's playback evidence under SF-01, SF-02 and SF-06.
+
+SF-02 and SF-03 also include [the viewer’s ongoing download during a delayed authenticated welcome](inflight-tracker-20261115.md#replacement-tracker-opens-before-the-room-is-authenticated). The final two-browser run on one Mac advanced over the established peer connection, retained all committed pieces across handover and decoded the selected clip after an explicit Play.

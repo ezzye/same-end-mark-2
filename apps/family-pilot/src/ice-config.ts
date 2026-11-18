@@ -23,17 +23,22 @@ const isServer = (s: unknown): s is RTCIceServer => {
   (x.credential === undefined || typeof x.credential === 'string' && x.credential.length <= 1024);
 };
 const validServers = (s: unknown): s is RTCIceServer[] => Array.isArray(s) && s.length <= 16 && s.every(isServer);
-export function createRoomIceConfig(welcome: any, request: () => void, now = () => Date.now()) {
+export function validateWelcomeIceConfig(welcome: any) {
  if (!validServers(welcome.iceServers)) throw Error('Invalid room ICE configuration');
  const enabled = welcome.iceRefresh === true;
  if (welcome.iceRefresh !== undefined && welcome.iceRefresh !== true) throw Error('Invalid room ICE configuration');
  const count = enabled ? welcome.iceStaticCount : welcome.iceServers.length;
  if (!Number.isSafeInteger(count) || count < 0 || count > welcome.iceServers.length) throw Error('Invalid room ICE configuration');
- const base: RTCIceServer[] = welcome.iceServers.slice(0, count), pool = createIcePool(welcome.iceServers);
- let expiry: number | undefined = welcome.iceExpiresAtMs, timer: ReturnType<typeof setTimeout> | undefined, closed = false, lastRequest = -Infinity;
- let pending: Promise<void> | undefined, finishPending: (() => void) | undefined;
+ const expiry: number | undefined = welcome.iceExpiresAtMs;
  if (expiry !== undefined && (!enabled || !Number.isSafeInteger(expiry))) throw Error('Invalid room ICE configuration');
  if (enabled && welcome.iceServers.length > count && expiry === undefined) throw Error('Invalid room ICE configuration');
+ return { enabled, count, expiry };
+}
+export function createRoomIceConfig(welcome: any, request: () => void, now = () => Date.now()) {
+ const { enabled, count, expiry: initialExpiry } = validateWelcomeIceConfig(welcome);
+ const base: RTCIceServer[] = welcome.iceServers.slice(0, count), pool = createIcePool(welcome.iceServers);
+ let expiry = initialExpiry, timer: ReturnType<typeof setTimeout> | undefined, closed = false, lastRequest = -Infinity;
+ let pending: Promise<void> | undefined, finishPending: (() => void) | undefined;
  const schedule = (delay: number) => { if (timer !== undefined) clearTimeout(timer); if (!closed) timer = setTimeout(tick, Math.max(1000, Math.min(delay, 2147483647))); };
  const tick = () => {
   if (closed) return;
