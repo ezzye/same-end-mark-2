@@ -4,8 +4,8 @@ import {createHash,webcrypto} from 'node:crypto';
 import {build} from 'esbuild';
 import 'fake-indexeddb/auto';
 Object.defineProperty(globalThis,'crypto',{configurable:true,value:webcrypto});
-const built=await build({stdin:{contents:`export {createClipRoom} from './src/clip-room';export {openClipStorage,collectExpiredClips} from './src/clip-storage';export {openSocialFeedDisk} from './src/social-feed-disk';export {createSourceIdentity} from './src/authority';export {buildObjectInfo} from './src/object-integrity';export {markClipResumableError} from './src/audio-safety-cancellation';`,resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',write:false});
-const {createClipRoom,openClipStorage,collectExpiredClips,openSocialFeedDisk,createSourceIdentity,buildObjectInfo,markClipResumableError}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'));
+const built=await build({stdin:{contents:`export {createClipRoom} from './src/clip-room';export {openClipStorage,collectExpiredClips} from './src/clip-storage';export {openSocialFeedDisk} from './src/social-feed-disk';export {createSourceIdentity} from './src/authority';export {buildObjectInfo} from './src/object-integrity';export {markClipResumableError} from './src/audio-safety-cancellation';export {validateClipCard} from './src/clip-contract';`,resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',write:false});
+const {createClipRoom,openClipStorage,collectExpiredClips,openSocialFeedDisk,createSourceIdentity,buildObjectInfo,markClipResumableError,validateClipCard}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'));
 const digest=(name,b)=>createHash(name).update(b).digest('hex');
 function engine(source){const cache=new Map();return {cache,async put(input){const {bytes,...rest}=input,copy=bytes.slice(),info=await buildObjectInfo(copy),d={...rest,lengthBytes:copy.length,infoHash:digest('sha1',info.info),sha256:digest('sha256',copy)};cache.set(d.infoHash,copy);return d},has:id=>cache.has(id),drop:id=>cache.delete(id),async fetch(d,_peers,_signal,_progress,lease){const bytes=source?.cache.get(d.infoHash);if(!bytes)throw Error('missing source');lease?.put(0,bytes);cache.set(d.infoHash,bytes.slice());return bytes.slice()}}}
 const item=(kind,sequence,bytes)=>({kind,track:'muxed',sequence,mediaStartMs:0,durationMs:sequence?2000:0,mime:'video/mp4; codecs="avc1.42E01E"',codecConfigId:'test',bytes});
@@ -335,4 +335,43 @@ test('clips and smaller copies share the fixed room deadline, including when pub
   assert.equal(f.host.has(child.child.clipId), false);
   await assert.rejects(f.host.publish('Too late', items(3000), 2000, new AbortController().signal));
  } finally { Date.now = realNow; reader?.close(); viewer?.clear(); f?.host.clear(); }
+});
+
+
+test('optional score caption commits one signed card, or a single plain card when the reading expires',async()=>{
+ for(const expiry of ['never','before','during']){
+  const f=await fixture();let fresh=expiry!=='before',calls=0;const put=f.hostEngine.put;
+  try{
+   f.sent.length=0;
+   f.hostEngine.put=async input=>{const result=await put(input);if(++calls===2&&expiry==='during')fresh=false;return result};
+   const card=await f.host.publish('Plain moment',items(1234),2000,new AbortController().signal,()=>true,{text:'Scoreboard reading',current:()=>fresh});
+   assert.equal(card.caption,expiry==='never'?'Scoreboard reading':'Plain moment');
+   assert.doesNotThrow(()=>validateClipCard(card,'room',f.identity.publicKey));
+   assert.equal(f.host.list().length,2);assert.equal(f.host.list().filter(x=>x.clipId===card.clipId).length,1);
+   assert.equal(f.sent.filter(([,m])=>m.type==='clip-card').length,2,'one card sent to each peer');
+   assert(f.sent.filter(([,m])=>m.type==='clip-card').every(([,m])=>m.clipId===card.clipId));
+   assert.deepEqual(f.host.clipAssociations(card.manifest.infoHash).map(c=>c.clipId),[card.clipId]);
+   assert.equal(f.host.debugSnapshot().totalCards,2);
+  }finally{f.host.clear()}
+ }
+});
+
+test('score caption expiry does not retry after owner, ad or room authority loss or a staging failure',async()=>{
+ for(const failure of ['owner','ad','room','arbitrary']){
+  const f=await fixture();let fresh=true,owner=true,adAllowed=true,calls=0;const put=f.hostEngine.put;
+  try{
+   f.sent.length=0;
+   f.hostEngine.put=async input=>{
+    const result=await put(input);if(++calls===2){fresh=false;
+     if(failure==='owner')owner=false;
+     if(failure==='ad')adAllowed=false;
+     if(failure==='room')f.host.attach({roomId:'room',sourceKey:f.identity.publicKey,privateKey:f.identity.privateKey,engine:f.hostEngine,current:()=>true,peers:()=>['old','new'],send:(id,raw)=>{f.sent.push([id,JSON.parse(raw)]);return true},canForward:()=>true,changed(){}});
+     if(failure==='arbitrary')throw Error('staging failed');
+    }return result;
+   };
+   await assert.rejects(f.host.publish('Plain moment',items(1235),2000,new AbortController().signal,()=>owner&&adAllowed,{text:'Scoreboard reading',current:()=>fresh}));
+   assert.equal(calls,2,'no second publication attempt');
+   assert.equal(f.host.list().length,1);assert.equal(f.sent.filter(([,m])=>m.type==='clip-card').length,0);
+  }finally{f.host.clear()}
+ }
 });

@@ -1,4 +1,5 @@
 import {createAdjacentScoreCue} from './adjacent-score-cue';
+import type {PendingClipCaption} from './clip-room';
 import {createClipMoments, type MomentTranscript} from './clip-moments';
 import {CONTEXT_PADDING_MS, planBaselineWindow, planContextWindow, type CaptureMediaClock} from './clip-window-plan';
 import {remuxClipWindow} from './clip-window-source';
@@ -17,7 +18,7 @@ import {randomKey} from './authority';
 type Base = Parameters<typeof createClipMoments>[0];
 type Hint = SpeechHint | 'excitement' | 'scoreboard';
 export type CaptureRecording = {recordingId:string; sourceMonoMs:number; originEarliestMonoMs:number; originLatestMonoMs?:number};
-export type ClipLocalContext = {recordingId?:string; cueMediaStartMs:number; cueMediaEndMs:number; sourceStartMs:number; sourceEndMs:number; coverage:'complete'|'partial'; hint?:Hint; eventCurrent?:()=>boolean; event?:TranscriptEvent};
+export type ClipLocalContext = {recordingId?:string; cueMediaStartMs:number; cueMediaEndMs:number; sourceStartMs:number; sourceEndMs:number; coverage:'complete'|'partial'; hint?:Hint; eventCurrent?:()=>boolean; event?:TranscriptEvent; scoreCaption?:()=>PendingClipCaption|undefined};
 type ExportResult = Awaited<ReturnType<typeof remuxClipWindow>>;
 type Dependencies = Omit<Base,'publish'> & {
   publish:(caption:string, objects:MediaInput[], duration:number, signal:AbortSignal, context?:ClipLocalContext, stillCurrent?:()=>boolean)=>Promise<unknown>;
@@ -300,6 +301,17 @@ export function createClipContextMoments(deps:Dependencies) {
     return now().mono-cue.firstChangedMonoMs<SCORE_CHANGE_AGE_MS&&
       scoreReadingEnabled(cue.stillEnabled)&&!blocked(cue.evidence.startMs,cue.evidence.endMs);
   }
+  function coveringScoreCaption(r:Session,job:Job,actual:SourceInterval,partial:boolean):PendingClipCaption|undefined {
+    const spoken=jobCue(job);
+    if(!spokenJob(job)||!spoken||!r.clock)return;
+    const span=transcriptRange(r.clock,actual);
+    const waiting=[...r.cues,...r.queue.map(other=>other.cue)];
+    const matches=waiting.filter((cue):cue is ScoreCue=>cue?.hint==='scoreboard'&&!!cue.score&&
+      overlap(spoken,cue.interval)&&span.startMs<=cue.selection.startMs&&span.endMs>=cue.selection.endMs&&scoreCueCurrent(cue));
+    if(matches.length!==1)return;
+    const cue=matches[0];
+    return {text:clipScoreChangeCaption(cue.score!,partial,r.sourceNote),current:()=>scoreCueCurrent(cue)};
+  }
   function scoreCoreState(safe:readonly MediaInput[],clock:CaptureMediaClock,selection:SourceInterval,lastOldMs:number) {
     if(safe.length<2)return 'unavailable';
     const core=planContextWindow(safe,selection,clock,true,SCORE_CHANGE_PADDING);
@@ -462,7 +474,10 @@ export function createClipContextMoments(deps:Dependencies) {
         const scoreChange=job.cue?.hint==='scoreboard'?job.cue.score:undefined;
         const caption=scoreChange?clipScoreChangeCaption(scoreChange,coverage==='partial',r.sourceNote):
           sourceNoteCaption(r.sourceNote,`Recorded moment · about ${new Date(startWall).toISOString().replace('.000Z','Z')}${suffix}`);
-        const context:ClipLocalContext={recordingId:r.recording?.recordingId,cueMediaStartMs:job.cueStart,cueMediaEndMs:job.cueEnd,sourceStartMs:result.sourceStartMs,sourceEndMs:result.sourceEndMs,coverage,hint:job.cue?.hint,eventCurrent:()=>valid(r)&&!adBreak()&&!blocked(possible.startMs,possible.endMs)&&eventCurrent(r,job),...(job.event?{event:job.event.value}:{})};
+        const context:ClipLocalContext={recordingId:r.recording?.recordingId,cueMediaStartMs:job.cueStart,cueMediaEndMs:job.cueEnd,sourceStartMs:result.sourceStartMs,sourceEndMs:result.sourceEndMs,coverage,hint:job.cue?.hint,eventCurrent:()=>valid(r)&&!adBreak()&&!blocked(possible.startMs,possible.endMs)&&eventCurrent(r,job),...(job.event?{event:job.event.value}:{}),
+          // A score can be confirmed while this clip is being decode-checked.
+          scoreCaption:()=>coveringScoreCaption(r,job,actual,coverage==='partial')
+        };
         publishing=true;
         try {
           const committed=await deps.publish(caption,result.objects,result.durationMs,r.childAbort.signal,context);

@@ -665,10 +665,12 @@ test('scoreboard publication guard still checks the reading generation after exp
 
 test('a covering spoken or signed clip wins while a scoreboard cue replaces overlapping queued excitement',async()=>{
  for(const kind of ['spoken','signed','excitement']){
-  let ready=false,recording;
-  const h=harness({pacing:SCORE_PACING,ready:()=>ready,recordingStarted:r=>{recording=r.recordingId}});
+  let ready=false,recording,scoreCaption;
+  const h=harness({pacing:SCORE_PACING,ready:()=>ready,publish:async(...args)=>{scoreCaption=args[4]?.scoreCaption?.();h.publications.push(args);return true},recordingStarted:r=>{recording=r.recordingId}});
   h.controller.start();await tick();await h.fragments(1,21);
-  const score=()=>h.controller.observeScoreChange(23000,27000,37000);
+  let readingEnabled=true;
+  const score=()=>h.controller.observeScoreChange(23000,27000,37000,()=>readingEnabled,
+   {home:'ESP',away:'ENG',fromHome:0,fromAway:0,toHome:0,toAway:1});
   if(kind==='excitement'){
    assert(h.controller.observeExcitement(24000,26000));assert(score());
   }else{
@@ -679,10 +681,37 @@ test('a covering spoken or signed clip wins while a scoreboard cue replaces over
   ready=true;await h.fragments(22,25);
   assert.equal(h.publications.length,1,kind);
   assert.equal(h.publications[0][4].hint,kind==='excitement'?'scoreboard':kind==='spoken'?'goal':undefined);
+  const [caption,,,,context]=h.publications[0];
+  assert.equal(displayClipCaption(scoreCaption?.text??caption),'On screen: ESP 0–0 ENG → ESP 0–1 ENG.');
+  if(kind!=='excitement'){
+   assert.equal(scoreCaption.current(),true);
+   readingEnabled=false;
+   assert.equal(scoreCaption.current(),false);
+   assert.equal(context.eventCurrent(),true,'losing the score leaves the spoken selection valid');
+   readingEnabled=true;
+  }
   if(kind==='signed')assert(h.publications[0][4].event);
   assert.equal(score(),false,'an already shared clip covers the change');
   assert.equal(h.controller.stats().publicationReservations,1);h.controller.stop();
  }
+});
+
+test('a score arriving during decode qualification can still accompany the spoken clip when signing begins',async()=>{
+ let startSigning,scoreCaption;
+ const h=harness({pacing:SCORE_PACING,publish:async(...args)=>{
+  await new Promise(resolve=>{startSigning=resolve});
+  scoreCaption=args[4].scoreCaption();h.publications.push(args);return true;
+ }});
+ h.controller.start();await tick();await h.fragments(1,22);
+ h.controller.observeTranscript({id:'spoken-first',startMs:27600,endMs:28200,text:'Goal for United!'});
+ await h.fragments(23,25);assert(startSigning);
+ assert(h.controller.observeScoreChange(23000,27000,37000,undefined,
+  {home:'ESP',away:'ENG',fromHome:0,fromAway:0,toHome:0,toAway:1}));
+ startSigning();await tick();h.controller.wake();await tick();
+ assert.equal(h.publications.length,1);
+ assert.equal(h.publications[0][4].hint,'goal');
+ assert.equal(displayClipCaption(scoreCaption.text),'On screen: ESP 0–0 ENG → ESP 0–1 ENG.');
+ h.controller.stop();
 });
 
 test('confirmed score changes publish after routine and excitement exhaust the speculative allowance',async()=>{
@@ -706,17 +735,19 @@ test('confirmed score changes publish after routine and excitement exhaust the s
 });
 
 test('an overlapping spoken export that drops the start of the score window leaves the scoreboard clip available',async()=>{
- let ready=false,exports=0;
- const h=harness({pacing:SCORE_PACING,ready:()=>ready,remux:async objects=>{
+ let ready=false,exports=0;const scoreCaptions=[];
+ const h=harness({pacing:SCORE_PACING,ready:()=>ready,publish:async(...args)=>{scoreCaptions.push(args[4]?.scoreCaption?.());h.publications.push(args);return true},remux:async objects=>{
   const sourceStartMs=++exports===1?16000:objects[1].mediaStartMs;
   const sourceEndMs=objects.at(-1).mediaStartMs+objects.at(-1).durationMs;
   return {objects:[...objects],sourceStartMs,sourceEndMs,durationMs:sourceEndMs-sourceStartMs};
  }});
  h.controller.start();await tick();await h.fragments(1,22);
- assert(h.controller.observeScoreChange(23000,27000,37000));
+ assert(h.controller.observeScoreChange(23000,27000,37000,undefined,
+  {home:'ESP',away:'ENG',fromHome:0,fromAway:0,toHome:0,toAway:1}));
  h.controller.observeTranscript({id:'trimmed-goal',startMs:27500,endMs:28000,text:'Goal for United!'});
  ready=true;h.controller.wake();await tick();h.controller.wake();await tick();
  assert.deepEqual(h.publications.map(p=>p[4]?.hint),['goal','scoreboard']);
+ assert.equal(scoreCaptions[0],undefined);
  const context=h.publications[1][4];
  assert(context.sourceStartMs<=15000&&context.sourceEndMs>=27000);
  h.controller.stop();
