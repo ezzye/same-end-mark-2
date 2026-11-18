@@ -3,7 +3,8 @@ import {observation, passiveCheckpoint, requirePost, playPost, assertNoPlaySince
 
 // Frozen case: 30 s generated media, one local publisher/viewer and real page close.
 // Resume tolerance: saved position -0.4 s through saved position +4 s after
-// observed advancing playback. Anchor: same signed row within 32 CSS px.
+// observed advancing playback. The two saved video positions must have disjoint
+// tolerance windows before switches and again before rejoining. Anchor: within 32 CSS px.
 export async function runDurableViewingCase(ctx) {
  const {host,viewerContext,invite,base,inputObjects,audioBytes,actualPost,asset,prepareVideo,pause,ready,wait,observePage,screenshot,result}=ctx;
  let viewer=ctx.viewer;
@@ -52,18 +53,23 @@ export async function runDurableViewingCase(ctx) {
  if(expanded){
  step('switch-video-posts');
  await playPost(viewer,secondVideo.clipId,'video');
- await viewer.waitForTimeout(6000);
+ await viewer.waitForFunction(({id,minimum})=>{
+  const active=document.querySelector('#clip-player');
+  return active?.closest('li[data-clip-id]')?.dataset.clipId===id&&!active.paused&&active.currentTime>=minimum;
+ },{id:secondVideo.clipId,minimum:videoPosition+10},{timeout:22000});
  const secondVideoPause=await pause(viewer,'video');
  secondVideoPosition=secondVideoPause.second.media.find(x=>x.id==='clip-player').time;
- assert(secondVideoPosition>=videoPosition+2,'second video must have a distinct observed position');
+ assert(secondVideoPosition>=videoPosition+8,'the videos must have non-overlapping resume ranges on switch');
  const firstSwitch=await playPost(viewer,video.clipId,'video');
  assert(firstSwitch.active.time>=videoPosition-.4&&firstSwitch.active.time<=videoPosition+4,'first video retains its position on switch');
  const firstSwitchPause=await pause(viewer,'video');videoPosition=firstSwitchPause.second.media.find(x=>x.id==='clip-player').time;
  const secondSwitch=await playPost(viewer,secondVideo.clipId,'video');
  assert(secondSwitch.active.time>=secondVideoPosition-.4&&secondSwitch.active.time<=secondVideoPosition+4,'second video retains its position on switch');
  const secondSwitchPause=await pause(viewer,'video');secondVideoPosition=secondSwitchPause.second.media.find(x=>x.id==='clip-player').time;
- await playPost(viewer,video.clipId,'video');
+ const lastSwitch=await playPost(viewer,video.clipId,'video');
+ assert(lastSwitch.active.time>=videoPosition-.4&&lastSwitch.active.time<=videoPosition+4,'first video retains its position on the final switch before rejoin');
  const finalVideoPause=await pause(viewer,'video');videoPosition=finalVideoPause.second.media.find(x=>x.id==='clip-player').time;
+ assert(secondVideoPosition>=videoPosition+8,'the frozen positions must still have non-overlapping resume ranges before rejoin');
  }
  step('mute-selected-video');
  const sound=viewer.locator('#video-sound');

@@ -307,3 +307,5 @@ The [two-match Editor evaluation](decisive-football-editor-20261117.md#two-indep
 [Screen-score highlights](score-change-highlights-20261118.md) records the primary host's automatic selection and the receiving viewer's playback evidence under SF-01, SF-02 and SF-06.
 
 SF-02 and SF-03 also include [the viewer’s ongoing download during a delayed authenticated welcome](inflight-tracker-20261115.md#replacement-tracker-opens-before-the-room-is-authenticated). The final two-browser run on one Mac advanced over the established peer connection, retained all committed pieces across handover and decoded the selected clip after an explicit Play.
+
+[Two sharers’ video bookmarks](two-publisher-video-bookmarks-20261118.md) records explicit Get and Play on iOS 27 Simulator Safari, distinct pause positions across two signers, and the interrupted close-and-rejoin check under SF-02 and SF-05.
