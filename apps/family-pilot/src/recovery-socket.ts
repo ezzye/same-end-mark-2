@@ -1,3 +1,6 @@
+import {validateArchiveMembershipDelta} from './app-audio-archive-lifecycle';
+import {validateWelcomeIceConfig} from './ice-config';
+
 /** Wait for a recovery socket to open before handing it to its owner. */
 export function awaitOpenRecoverySocket(socket: WebSocket, signal: AbortSignal, timeoutMs = 4000): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -38,5 +41,129 @@ export function awaitOpenRecoverySocket(socket: WebSocket, signal: AbortSignal, 
     if (socket.readyState === 1) return onOpen();
     if (socket.readyState !== 0) return onClose();
     timer = setTimeout(() => fail('Recovery socket open timed out'), timeoutMs);
+  });
+}
+
+export const STARTUP_CONTROL_LIMITS = { count: 64, bytes: 1024 * 1024, frame: 30 * 1024 };
+
+export interface RecoveryWelcome {
+  /** Consume arrival order, including frames delivered during asynchronous room teardown. */
+  adopt(receive: (event: MessageEvent<string>) => Promise<void>): Promise<void>;
+  dispose(): void;
+}
+
+type RecoveryRoom = {roomId: string; sourceKey: string; profile?: string};
+type RecoveryRole = 'host' | 'viewer';
+type RecoveryRejection = 'denied' | 'unconfirmed';
+const accessDenialCodes = new Set(['unauthorized', 'access-denied', 'room-expired']);
+export function isRecoveryAccessDenied(code: unknown): boolean {
+  return typeof code === 'string' && accessDenialCodes.has(code);
+}
+const peerId = (value: unknown) => typeof value === 'string' && /^[A-Za-z0-9_-]{16}$/.test(value);
+const validPeer = (peer: any) => peer && peerId(peer.id) &&
+  (peer.role === 'host' || peer.role === 'viewer') && typeof peer.forwarding === 'boolean';
+
+/** Only the trusted coordinator's compatible room welcome permits replacement. */
+function matchesWelcome(m: any, room: RecoveryRoom, role: RecoveryRole, priorRevision: number) {
+  if (m.roomId !== room.roomId || m.sourceKey !== room.sourceKey || m.role !== role ||
+      m.profile !== room.profile || m.head !== null || !peerId(m.selfId) ||
+      !Number.isSafeInteger(m.expiresAtMs) || m.expiresAtMs <= Date.now() ||
+      !Number.isSafeInteger(m.revision) || m.revision < 0 || priorRevision > m.revision ||
+      !Array.isArray(m.peers)) return false;
+  const ids = new Set([m.selfId]);
+  return m.peers.every((peer: any) => {
+    if (!validPeer(peer) || ids.has(peer.id)) return false;
+    ids.add(peer.id);
+    return true;
+  });
+}
+
+/** Authenticate a candidate without disturbing still-authorised RTC lanes. */
+export function awaitRecoveryWelcome(socket: WebSocket, signal: AbortSignal, room: RecoveryRoom, role: RecoveryRole,
+    authenticate: () => void, rejected: (status: RecoveryRejection) => void, departed: (id: string, revision: number) => void, timeoutMs = 15_000): Promise<RecoveryWelcome> {
+  return new Promise((resolve, reject) => {
+    const frames: MessageEvent<string>[] = [];
+    const revisions = new Map<string, number>();
+    let membershipFloor = 0, priorRevision = 0;
+    let bytes = 0, welcomed = false, adopting = false, disposed = false, failure: Error | undefined;
+    const encoder = new TextEncoder();
+    const timer = setTimeout(() => fail('Room recovery welcome timed out'), timeoutMs);
+
+    function dispose() {
+      if (disposed) return;
+      disposed = true;
+      clearTimeout(timer);
+      signal.removeEventListener('abort', onAbort);
+      socket.removeEventListener('error', onError);
+      socket.removeEventListener('close', onClose);
+      socket.removeEventListener('message', onMessage);
+      frames.length = 0;
+      revisions.clear();
+    }
+    function fail(message: string) {
+      if (disposed) return;
+      failure = new Error(message);
+      dispose();
+      socket.close();
+      reject(failure);
+    }
+    function onAbort() { fail('Room recovery cancelled'); }
+    function onError() { fail('Room recovery socket unavailable'); }
+    function onClose(event: CloseEvent) {
+      if (event.code === 1008) rejected(event.reason === 'Room expired' ? 'denied' : 'unconfirmed');
+      fail('Room recovery socket closed');
+    }
+    async function adopt(receive: (event: MessageEvent<string>) => Promise<void>) {
+      if (!welcomed || adopting || disposed) throw failure ?? new Error('Room recovery was cancelled');
+      adopting = true;
+      while (frames.length) {
+        await receive(frames.shift()!);
+        if (disposed || socket.readyState !== 1) throw failure ?? new Error('Room recovery socket closed');
+      }
+      dispose();
+      socket.onmessage = event => { void receive(event); };
+    }
+    function onMessage(event: MessageEvent) {
+      const raw = event.data;
+      if (typeof raw !== 'string' || raw.length > STARTUP_CONTROL_LIMITS.frame) return fail('Invalid room recovery frame');
+      const length = encoder.encode(raw).byteLength;
+      if (frames.length >= STARTUP_CONTROL_LIMITS.count || length > STARTUP_CONTROL_LIMITS.frame ||
+          bytes + length > STARTUP_CONTROL_LIMITS.bytes) return fail('Room recovery buffer full');
+      try {
+        const m = JSON.parse(raw);
+        if (m?.type === 'error') {
+          if (m.code !== 'room-full') rejected(isRecoveryAccessDenied(m.code) ? 'denied' : 'unconfirmed');
+          return fail('Room recovery request rejected');
+        }
+        if (m?.type === 'welcome') {
+          if (welcomed || !matchesWelcome(m, room, role, priorRevision)) return fail('Invalid room recovery welcome');
+          validateWelcomeIceConfig(m);
+          welcomed = true;
+          membershipFloor = m.revision;
+          revisions.clear();
+          // The intentional handover aborts the previous session's signal.
+          signal.removeEventListener('abort', onAbort);
+        } else if (m?.type === 'peer-left' || m?.type === 'peer-joined') {
+          if (m.type === 'peer-joined' && !validPeer(m.peer)) return fail('Invalid room membership update');
+          const id = m.type === 'peer-left' ? m.id : m.peer.id;
+          const disposition = validateArchiveMembershipDelta(id, m.revision, membershipFloor, revisions,
+            STARTUP_CONTROL_LIMITS.count, () => fail('Invalid room membership update'));
+          if (disposition !== 'apply') return;
+          priorRevision = Math.max(priorRevision, m.revision);
+          if (m.type === 'peer-left') departed(id, m.revision);
+        } else if (!welcomed && m?.type !== 'signal') {
+          return fail('Unexpected room recovery message');
+        }
+        frames.push(event);
+        bytes += length;
+        if (m.type === 'welcome') resolve({adopt, dispose});
+      } catch { fail('Invalid room recovery message'); }
+    }
+    socket.addEventListener('message', onMessage);
+    socket.addEventListener('close', onClose);
+    socket.addEventListener('error', onError);
+    signal.addEventListener('abort', onAbort, {once: true});
+    if (signal.aborted || socket.readyState !== 1) return onAbort();
+    try { authenticate(); } catch { onError(); }
   });
 }
