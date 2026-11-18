@@ -1,12 +1,15 @@
 import canonicalize from 'canonicalize';
+import {PROGRAMME_EVENT_SIGNALS,type ProgrammeEvent} from './programme-event-fusion';
 import { b64, verifySourceSignature } from './authority';
 
 export type MatchScore = { home: string; away: string; homeGoals: number; awayGoals: number; minute: number | null; second?: number };
 export type MatchEditorial = { title: string; text: string; removed: boolean };
+export type MatchProgrammeEvent = ProgrammeEvent & { captureId:string };
 export type MatchUpdate = {
   type: 'match-update'; version: 'semk2-match/1'; roomId: string; sourceKey: string;
   id: string; revision: number; sequence: number; issuedAtMs: number; expiresAtMs: number;
-  kind: 'score' | 'screen-score' | 'editorial'; score: MatchScore | null; editorial: MatchEditorial | null;
+  kind: 'score' | 'screen-score' | 'editorial' | 'programme-event'; score: MatchScore | null; editorial: MatchEditorial | null;
+  programmeEvent?: MatchProgrammeEvent;
   signature: string;
 };
 export type MatchEntry = MatchUpdate;
@@ -26,10 +29,29 @@ const key = (s: unknown): s is string => typeof s === 'string' && /^[A-Za-z0-9_-
 export const matchPayload = (entry: UnsignedMatchUpdate): Uint8Array<ArrayBuffer> =>
   new TextEncoder().encode(canonicalize({ domain: 'same-end.match-update.v1', entry }) || '');
 
+function validProgrammeEvent(value:unknown) {
+  const e=value as MatchProgrammeEvent;
+  if(!exact(e, ['kind','captureId','atMs','detectedAtMs','startMs','endMs','signals',...(e?.score!==undefined?['score']:[])]) ||
+     !['goal','ad-start','ad-end'].includes(e.kind) || !key(e.captureId) ||
+     !integer(e.startMs,0,86_400_000)||!integer(e.endMs,e.startMs+1,86_400_000)||
+     !integer(e.atMs,e.startMs,e.endMs)||!integer(e.detectedAtMs,e.atMs,86_400_000)||
+     e.endMs>e.detectedAtMs ||
+     (e.kind==='ad-start'&&e.atMs!==e.startMs)||(e.kind==='ad-end'&&e.atMs!==e.endMs)||
+     !Array.isArray(e.signals)||!e.signals.length||e.signals.length>PROGRAMME_EVENT_SIGNALS.length||
+     new Set(e.signals).size!==e.signals.length||e.signals.some(signal=>!PROGRAMME_EVENT_SIGNALS.includes(signal)))return false;
+  if(e.score===undefined)return e.kind!=='goal'||(!e.signals.includes('scoreboard')&&e.signals.length>=2);
+  const s=e.score;
+  if(e.kind!=='goal'||!e.signals.includes('scoreboard')||
+     !exact(s,['home','away','fromHome','fromAway','toHome','toAway'])||
+     ![s.home,s.away].every(label=>typeof label==='string'&&/^[A-Z0-9]{2,5}$/.test(label))||s.home===s.away||
+     ![s.fromHome,s.fromAway,s.toHome,s.toAway].every(n=>integer(n,0,30)))return false;
+  return s.toHome>=s.fromHome&&s.toAway>=s.fromAway&&s.toHome+s.toAway===s.fromHome+s.fromAway+1;
+}
+
 /** A signature identifies the sharer, and does not verify the facts in an update. */
 export function validateMatchUpdate(value: unknown, roomId: string, sourceKey: string, now = Date.now()): MatchUpdate {
   const e = value as MatchUpdate;
-  if (!exact(e, ['type','version','roomId','sourceKey','id','revision','sequence','issuedAtMs','expiresAtMs','kind','score','editorial','signature']) ||
+  if (!exact(e, ['type','version','roomId','sourceKey','id','revision','sequence','issuedAtMs','expiresAtMs','kind','score','editorial','signature',...(e?.kind==='programme-event'?['programmeEvent']:[])]) ||
       e.type !== 'match-update' || e.version !== 'semk2-match/1' || e.roomId !== roomId || e.sourceKey !== sourceKey ||
       !key(e.id) || !integer(e.revision, 0, 99) || !integer(e.sequence, 0, 1999) ||
       !integer(e.issuedAtMs, 0, Number.MAX_SAFE_INTEGER - MATCH_LIFETIME_MS) ||
@@ -47,6 +69,8 @@ export function validateMatchUpdate(value: unknown, roomId: string, sourceKey: s
     if (e.score !== null || !exact(d, ['title','text','removed']) || typeof d?.removed !== 'boolean' ||
         (d.removed ? (e.revision === 0 || d.title !== '' || d.text !== '') :
           (!text(d.title, 100, 400) || !text(d.text, 600, 1000, true) || matchBytes(d.title + d.text) > 1000))) throw Error('Invalid editorial');
+  } else if (e.kind === 'programme-event') {
+    if(e.revision!==0 || e.score!==null || e.editorial!==null || !validProgrammeEvent(e.programmeEvent))throw Error('Invalid programme event');
   } else throw Error('Invalid match kind');
   const { signature, ...unsigned } = e;
   if (!verifySourceSignature(signature, matchPayload(unsigned), sourceKey)) throw Error('Match signature rejected');

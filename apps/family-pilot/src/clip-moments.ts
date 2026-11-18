@@ -28,6 +28,7 @@ type Dependencies = {
   changed: (status: string) => void;
   pacing?: ClipPacing;
   budget?: ClipPublicationBudget;
+  fusedGoals?:()=>boolean;
   now?: () => RoundClock;
   setTimer?: (fn: () => void, delay: number) => ReturnType<typeof setTimeout>;
   clearTimer?: (id: ReturnType<typeof setTimeout>) => void;
@@ -471,7 +472,7 @@ export function createClipMoments(deps: Dependencies) {
     const combined = r.adjacentScore.observe(entry, offset, !!individual);
     if (suppressed && (!individual || individual === "score" || individual === "goal")) return;
     const hint = individual || (combined ? "score" : undefined);
-    if (!hint || adBreak()) return;
+    if (!hint || adBreak() || (deps.fusedGoals?.() && (hint==='goal'||hint==='score'))) return;
     if (combined) entry = combined;
     selectInterval(r,entry,hint,offset);
   }
@@ -502,6 +503,13 @@ export function createClipMoments(deps: Dependencies) {
     stop,
     wake,
     observeTranscript,
+    observeFusedGoal(startMs:number,endMs:number){
+      const r=run;
+      if(!r?.source||!valid(r)||adBreak()||!Number.isFinite(startMs)||!Number.isFinite(endMs)||startMs<0||endMs<=startMs)return false;
+      const offset=Math.max(0,now().mono-r.source.mono);
+      if(endMs>offset+1000||offset-endMs>38_000)return false;
+      selectInterval(r,{startMs,endMs},'goal',offset);return true;
+    },
     observeExcitement(startMs:number,endMs:number){
       const r=run;if(!r||!valid(r)||!r.source||adBreak()||!budget.canReserve(true)||!Number.isFinite(startMs)||!Number.isFinite(endMs)||startMs<0||endMs<=startMs||endMs-startMs>30000)return false;
       const offset=Math.max(0,now().mono-r.source.mono);if(endMs>offset+1000||offset-endMs>30000)return false;

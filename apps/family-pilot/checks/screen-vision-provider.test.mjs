@@ -14,8 +14,8 @@ const hash=value=>createHash('sha256').update(value).digest('hex');
 const grantKey='AI_CREDIT_GRANT#'+hash(grant.id);
 const blockedKey='AI_PROVIDER_OPENAI#'+hash(grant.id);
 const visionBlockedKey='AI_PROVIDER_SCREEN_VISION#'+hash(grant.id);
-const roomKey='AI_SCREEN_VISION#'+hash('room-1');
-const input=(requestId,extra={})=>({roomId:'room-1',roomExpiresAtMs:3500,requestId,jpeg,...extra});
+const roomKey='AI_SCREEN_VISION#'+hash('A'.repeat(22));
+const input=(requestId,extra={})=>({roomId:'A'.repeat(22),roomExpiresAtMs:3500,requestId,jpeg,...extra});
 
 function memoryStore(rows=new Map()){
  return {rows,async get(key){return structuredClone(rows.get(key)??null)},async transact(ops){
@@ -104,7 +104,7 @@ test('duplicates and concurrent attempts cannot cross the durable room cap',asyn
  assert.equal(calls,20);
  assert.equal(store.rows.get(roomKey).data.reservedMicroUsd,SCREEN_VISION_ROOM_MICRO_USD);
  assert.equal(store.rows.get(grantKey).data.reservedMicroUsd,SCREEN_VISION_ROOM_MICRO_USD);
- assert.equal((await restarted(input('request-other-room',{roomId:'room-2'}))).ok,true);
+ assert.equal((await restarted(input('request-other-room',{roomId:'B'.repeat(22)}))).ok,true);
  assert.equal(store.rows.get(grantKey).data.reservedMicroUsd,SCREEN_VISION_ROOM_MICRO_USD+SCREEN_VISION_REQUEST_MICRO_USD);
 });
 
@@ -160,7 +160,7 @@ test('empty, oversized or unfinished OCR is not exposed or refunded',async()=>{
 test('rejects an expired or disconnected host before transaction or upstream dispatch',async()=>{
  const store=memoryStore(),fetch=async()=>assert.fail('unexpected HTTP request');
  const write=store.transact;
- const roomAuthorityKey='ROOM#room-1';
+ const roomAuthorityKey='ROOM#'+'A'.repeat(22);
  await write([{key:roomAuthorityKey,data:{host:true},expiresAtMs:3500}]);
  store.transact=async ops=>{
   if(ops.some(op=>op.check&&op.key===roomAuthorityKey)){

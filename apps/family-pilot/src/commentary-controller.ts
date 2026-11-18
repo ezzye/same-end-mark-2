@@ -12,7 +12,7 @@ import {createSessionTranscript} from './session-transcript';
 import {subedit,dropClosingQuestion} from './editor-subedit';
 import {EDITOR_GLOSSARIES} from '../editor-glossary.mjs';
 import {transcriptNeedsReview} from '../speech-concern.mjs';
-import {boundedRequest,CommentaryPublicLimitError,CommentaryRateLimitError,CommentaryUnavailableError} from './ai-request';
+import {boundedRequest,CommentaryPublicLimitError,CommentaryRateLimitError,CommentaryRoomDayLimitError,CommentaryUnavailableError} from './ai-request';
 import {randomKey} from './authority';
 import {validateCommentaryInput,validateCommentaryResult,validateEditorInput,validateEditorResult,EDITOR_LIMITS} from './commentary-contract';
 import type {TranscriptEntry} from './transcript-room';
@@ -155,7 +155,9 @@ export function createCommentaryController(){
     return;
    }
    const result=validateCommentaryResult(data.result,snapshot);job.state='completed';retryJob=undefined;if(!result.text){accepted=[];lastResult=undefined}for(const t of snapshot)if(freshIds.has(t.id)&&queued.get(t.id)===t)removeQueued(t.id);if(result.text&&result.evidence.some(e=>freshIds.has(e.id))&&!repeatsAcceptedResult(result,lastResult)){await c.publish(result,snapshot,valid);if(valid()){accepted=snapshot;lastResult=result}else if(ctx===c&&enabled&&v===generation&&c.current()&&c.active())markOmitted(c)}if(ctx===c&&enabled&&v===generation&&c.current()&&c.active())status(c,'Waiting');
-  }catch(error){if(ctx===c&&enabled&&v===generation){if(error instanceof CommentaryPublicLimitError||error instanceof CommentaryUnavailableError){enabled=false;status(c,error.message)}else {
+  }catch(error){if(ctx===c&&enabled&&v===generation){if(error instanceof CommentaryPublicLimitError||error instanceof CommentaryUnavailableError){enabled=false;status(c,error.message)}else if(error instanceof CommentaryRoomDayLimitError){
+    retryNotBefore=performance.now()+Math.max(0,error.retryAtMs-Date.now());retryJob=undefined;status(c,error.message);
+  }else {
     if(error instanceof CommentaryRateLimitError)retryNotBefore=performance.now()+error.retryAfterMs;
     // Retry the same unmodified selected window once at the ordinary cadence.
     // After two failures release it visibly so later independent windows progress.
