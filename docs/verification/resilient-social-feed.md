@@ -333,3 +333,5 @@ The [native-capture cellular trial](scoreboard-outcomes-20261118.md#native-captu
 [One Spain–England highlight on 5G](replies-in-busy-rooms-20261118.md#from-the-sharing-mac-to-the-pixel-and-a-new-viewer) records the signed score card, deliberate playback on a physical Pixel, an acknowledged reply and a fresh viewer landing at that post. The two earlier omissions and the incomplete host link cleanup remain part of the SF-01, SF-02, SF-06 and SF-07 evidence.
 
 [Reading a score across a gap](score-reading-through-a-gap-20261118.md) records how a viewer can receive a corroborated screen observation while the recording lacks a safe score-change bracket. It contributes to SF-01 and SF-06.
+
+[A score after its video export fails](score-reading-through-a-gap-20261118.md#a-confirmed-change-whose-clip-cannot-be-exported) adds SF-01 and SF-06 evidence for delivering useful text to the connected viewer and a late joiner.

@@ -376,7 +376,10 @@ test('optional score caption commits one signed card, or a single plain card whe
   try{
    f.sent.length=0;
    f.hostEngine.put=async input=>{const result=await put(input);if(++calls===2&&expiry==='during')fresh=false;return result};
-   const card=await f.host.publish('Plain moment',items(1234),2000,new AbortController().signal,()=>true,{text:'Scoreboard reading',current:()=>fresh});
+   const committed=[];
+   const card=await f.host.publish('Plain moment',items(1234),2000,new AbortController().signal,()=>true,
+    {text:'Scoreboard reading',current:()=>fresh,committed:()=>committed.push('score')},()=>committed.push('plain'));
+   assert.deepEqual(committed,[expiry==='never'?'score':'plain']);
    assert.equal(card.caption,expiry==='never'?'Scoreboard reading':'Plain moment');
    assert.doesNotThrow(()=>validateClipCard(card,'room',f.identity.publicKey));
    assert.equal(f.host.list().length,2);assert.equal(f.host.list().filter(x=>x.clipId===card.clipId).length,1);
