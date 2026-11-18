@@ -69,7 +69,7 @@ import {createRoomComposerLayout} from './room-composer-layout';
 import {readableViewport,visibleMediaFraction,targetUnobscured,correctReadableScroll} from './readable-viewport';
 import {stillId,stillParentId} from './clip-still-contract';
 import {RoomDeliveryPolicy} from './room-delivery-policy';
-import {preferSmallClip,createClipRepresentationWindow} from './clip-representation-policy';
+import {createClipRepresentationWindow} from './clip-representation-policy';
 import {createClipRenditionController} from './clip-rendition-controller';
 import {selectMediaRung,type MediaPreference} from './media-ladder-selection';
 import {createMediaLadderCloudClient} from './media-ladder-cloud-client';
@@ -1141,20 +1141,25 @@ function recoveryClipRepresentation(id:string){
  const child=(owner.kind==='source'?sourceHub!:clips).recoveryChild(id);
  return child&&clipAssetOwner(child.clipId)?.card===owner.card&&playableLadderChild(owner.kind==='source'?sourceHub!:clips,id,child)?child:undefined;
 }
-function chooseClipRepresentation(id:string,automatic:boolean){
+function chooseClipRepresentation(id:string){
  const owner=clipOwner(id);if(!owner)return;
- const room=owner.kind==='source'?sourceHub!:clips,parent=owner.card;
- const at=performance.now(),policy=roomDelivery.current;
- const preferSmall=preferSmallClip(parent,policy.snapshot(at),policy.liveAudioHealth(at));
- const candidates=room.representationCandidates(id),snapshot=policy.snapshot(at),health=policy.liveAudioHealth(at),width=Math.max(1,clipVideo.clientWidth||Math.min(innerWidth,960)),height=width*9/16;
- const choice=selectMediaRung(candidates.map(({card,profile})=>({id:card.clipId,kind:'video' as const,bytes:card.totalBytes+card.manifest.lengthBytes,durationMs:card.durationMs,...(profile?{width:profile.width,height:profile.height}:card.clipId!==id?{width:320,height:180}:{}),quality:card.clipId===id?10000:profile?.width??320,local:room.has(card.clipId),available:room.available(card.clipId)>0,compatible:!profile?.mime||typeof MediaSource!=='undefined'&&MediaSource.isTypeSupported(profile.mime)})),{preference:mediaPreference(),screenWidth:width,screenHeight:height,pixelRatio:Math.min(1.5,devicePixelRatio||1),bytesPerSecond:snapshot.confidence>=2?snapshot.estimatedBytesPerSecond:undefined,audioReserveBytesPerSecond:health.required?health.reserveBytesPerSecond:0,criticalAudio:health.required&&health.critical,saveData:(navigator as any).connection?.saveData===true});
- let selected=choice?candidates.find(c=>c.card.clipId===choice.id)?.card:parent;if(!selected)return;
- if(selected.clipId!==id&&clipAssetOwner(selected.clipId)?.card!==parent){
-  selected=parent;
- }
- // An unavailable optional copy must not delay first viewing.
-
- return selected;
+ const room=owner.kind==='source'?sourceHub!:clips;
+ const candidates=room.representationCandidates(id);
+ const at=performance.now(),policy=roomDelivery.current,snapshot=policy.snapshot(at),health=policy.liveAudioHealth(at);
+ const width=Math.max(1,clipVideo.clientWidth||Math.min(innerWidth,960));
+ const choice=selectMediaRung(candidates.map(({card,profile,savedBytes})=>({
+  id:card.clipId,kind:'video' as const,bytes:card.totalBytes+card.manifest.lengthBytes,savedBytes,durationMs:card.durationMs,
+  ...(profile?{width:profile.width,height:profile.height}:card.clipId!==id?{width:320,height:180}:{}),
+  quality:card.clipId===id?10000:profile?.width??320,local:room.has(card.clipId),available:room.available(card.clipId)>0,
+  compatible:!profile?.mime||typeof MediaSource!=='undefined'&&MediaSource.isTypeSupported(profile.mime)
+ })),{
+  preference:mediaPreference(),screenWidth:width,screenHeight:width*9/16,pixelRatio:Math.min(1.5,devicePixelRatio||1),
+  bytesPerSecond:snapshot.confidence>=2?snapshot.estimatedBytesPerSecond:undefined,
+  audioReserveBytesPerSecond:health.required?health.reserveBytesPerSecond:0,
+  criticalAudio:health.required&&health.critical,saveData:(navigator as any).connection?.saveData===true
+ });
+ const selected=candidates.find(candidate=>candidate.card.clipId===choice?.id)?.card;
+ return selected&&selected.clipId!==id&&clipAssetOwner(selected.clipId)?.card===owner.card?selected:owner.card;
 }
 
 const stills=createClipStillRoom(card=>{clips.persistPost(card.clipId);renderClips()});

@@ -821,7 +821,20 @@ const syncing=new Map<string,symbol>(), restoreAnnouncements=new Map<string,Set<
    if(canStageAsset(child.clipId)&&cheaperSmallClip(parent,child,original,partial,available))return child;
   }
  }
- return {ingestDescription(value:unknown){const c=ctx;return !!c&&acceptCard(value,c,'tracker')},directoryEntries,confirmHolder,rendition(parentId:string){purge();return renditions.get(parentId)},renditions(parentId:string){purge();return renditions.all(parentId)},representationCandidates(parentId:string){purge();const parent=cards.get(parentId);if(!parent)return [];return [{card:parent},...renditions.all(parentId).map(e=>({card:e.child,...(e.version==='semk2-clip-rendition/2'?{profile:e.profile}:{})}))]},fallbackChild,recoveryChild,canStageAsset,canResumeAsset(id:string){const card=asset(id);return !!card&&!!resume.find(resumeIdentity(card))},canResume(id:string){return familyHasResume(id)},discardResume(id?:string){if(!id||familyHasResume(id))resume.clear()},retainResumeFor(id:string){if(!familyHasResume(id))resume.clear()},
+ function representationCandidates(parentId:string){
+  purge();
+  const parent=cards.get(parentId);
+  if(!parent)return [];
+  function candidate(card:ClipCard,profile?:VideoLadderProfile){
+   const identity=resumeIdentity(card);
+   const inMemory=resume.find(identity)?.snapshot()?.presentBytes??0;
+   const onDisk=feed?.estimatedSavedBytes(card.clipId,identity)??0;
+   // Disk and memory can contain the same ranges. Count the larger estimate once.
+   return {card,profile,savedBytes:Math.max(inMemory,onDisk)};
+  }
+  return [candidate(parent),...renditions.all(parentId).map(e=>candidate(e.child,e.version==='semk2-clip-rendition/2'?e.profile:undefined))];
+ }
+ return {ingestDescription(value:unknown){const c=ctx;return !!c&&acceptCard(value,c,'tracker')},directoryEntries,confirmHolder,rendition(parentId:string){purge();return renditions.get(parentId)},renditions(parentId:string){purge();return renditions.all(parentId)},representationCandidates,fallbackChild,recoveryChild,canStageAsset,canResumeAsset(id:string){const card=asset(id);return !!card&&!!resume.find(resumeIdentity(card))},canResume(id:string){return familyHasResume(id)},discardResume(id?:string){if(!id||familyHasResume(id))resume.clear()},retainResumeFor(id:string){if(!familyHasResume(id))resume.clear()},
  representation(parentId:string,preferSmall:boolean){
   purge();
   const parent=cards.get(parentId);if(!parent)return;

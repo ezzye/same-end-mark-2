@@ -32,3 +32,16 @@ From `apps/family-pilot`, build the application and run `node checks/post-reopen
 In a fresh unlisted room on the public homepage, one Mac Chrome context recorded a synthetic short clip with the manual recording controls. A second context joined through the private link, received 88,579 bytes on its object channels, remained paused until Play and then decoded 12 frames at 640 × 360. The public source used generated silence. The damaged-disk and supplier-departure tests above ran against the same application bundle on a local coordinator.
 
 The committed local browser check was run again on the published application bytes. Both cases passed and its final resource and cleanup audit passed.
+
+## Choosing a file after reopening
+
+When a browser closes during a download it can retain pieces of one signed copy of a highlight. On return, Automatic and Use less data compare how many bytes each reachable, compatible copy would still need. A complete local copy can play immediately. Explicit Best available picture retains its quality preference, subject to the existing data-saver and audio constraints. The saved-byte estimate influences which file to request. Before using any saved piece, the receiver verifies it against the selected file’s current metadata. The normal bandwidth check still uses the encoded bitrate.
+
+Four isolated Chrome contexts on one Mac exercised the following case. A host published an eight-second generated video and its browser-produced smaller copy. The receiver began getting the smaller copy, persisted three ranges totalling 34,867 bytes, and closed the page. The original host also disconnected. The receiver reopened the room in the same browser profile at 1280×850 with automatic preparation off. Two remaining peers separately offered the complete original and the complete smaller copy. The target was one deliberate Get to ready within 40 seconds, zero repeat requests for verified ranges, and deliberate Play of the exact file within 120 seconds of the initial Get. The test used real peer transfers and browser storage.
+
+| Matched test | File played | Payload received after reopening | Get to ready |
+| --- | --- | ---: | ---: |
+| Public frontend `234b77a6f684f34c` | Original, 640×360 | 819,190 bytes in 53 ranges | 9.821 s |
+| Candidate frontend `5e9223774fcf3132` | Smaller, 320×180 | 220,185 bytes in 17 ranges | 2.934 s |
+
+The candidate requested exactly the missing ranges from the smaller-copy holder and made no request for the original. The played blob matched the verified 252,953-byte copy. Decoded frames advanced from 8 to 16 after Play. Payload above includes the selected manifest and media and excludes network overhead. The initial public test with only the smaller copy available also passed. An earlier two-holder setup attempt timed out before choosing a file. The matched runs disabled optional cloud preparation and passed the browser resource and cleanup checks. These trials cover full page closure with retained browser storage. Physical-device, separate-network, speaker and full-match observations require separate evidence.
