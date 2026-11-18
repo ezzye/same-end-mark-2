@@ -35,7 +35,7 @@ The trial evaluated returned text. It did not establish continuous listening qua
 
 ## Team-sheet hints during speech recognition
 
-In the host room, select a football fixture with a public match squad and tick **Use team-sheet names in local speech recognition (experimental)**. The switch starts off. A host who selects another fixture can enable it for that fixture. The choice persists for the selected fixture in the same room and browser-tab session.
+Selecting a football fixture with a public squad automatically supplies its team and player names to local speech recognition. The host can turn the team-sheet switch off. The browser remembers that choice for the room when switching fixtures or restoring the tab session.
 
 Only team and squad names enter the live Whisper decoder on the host's device. Each audio window carries its own copy. A change drops unfinished audio for that window and suppresses late results from the old selection. Other sharers and later independent clip transcription use their usual recognition settings. The Editor still receives the selected listing in either setting. The local scoreboard reader still uses Tesseract and can pass confirmed graphic text to the Editor.
 

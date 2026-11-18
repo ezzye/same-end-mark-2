@@ -14,7 +14,7 @@ type Options = {scope:()=>Scope|null; lookup:(query:string,signal:AbortSignal)=>
 const monthText = String.raw`(?:January|February|March|April|May|June|July|August|September|October|November|December)`;
 const dateText = String.raw`(?:\d{4}-\d{2}-\d{2}|\d{1,2}[/.]\d{1,2}[/.]\d{2,4}|\d{1,2}(?:st|nd|rd|th)?\s+${monthText}(?:\s+\d{4})?|${monthText}\s+\d{4})`;
 const datePattern = () => new RegExp(`\\b${dateText}\\b`, 'gi');
-const empty = ():State => ({query:'',items:[],selected:null,speechEnabled:false,refresh:{}});
+const empty = ():State => ({query:'',items:[],selected:null,speechEnabled:true,refresh:{}});
 const MINUTE=60_000;
 export function nextSquadRefreshAt(kickoff:number,now:number,record:RefreshRecord):number|null {
   if(!Number.isFinite(kickoff)||record.attempts>=3||now>kickoff+15*MINUTE)return null;
@@ -68,7 +68,7 @@ function restore(storage:Storage|undefined,scope:Scope):State {
     const selected=Number.isInteger(data.selected)&&data.selected>=0&&data.selected<items.length?data.selected:null;
     const refresh:Record<string,RefreshRecord>={};
     if(data.refresh&&typeof data.refresh==='object')for(const [url,r] of Object.entries(data.refresh).slice(0,104)){const v=r as RefreshRecord;if(url.length<=2048&&Number.isInteger(v?.attempts)&&v.attempts>=0&&v.attempts<=3&&Number.isFinite(v.last))refresh[url]={attempts:v.attempts,last:v.last}}
-    return {query,items,selected,speechEnabled:selected!==null&&data.speechEnabled===true,refresh};
+    return {query,items,selected,speechEnabled:data.speechEnabled!==false,refresh};
   } catch {return empty()}
 }
 function node<K extends keyof HTMLElementTagNameMap>(tag:K,text?:string):HTMLElementTagNameMap[K] {
@@ -107,13 +107,13 @@ export function createProgrammeListingController(containers:HTMLElement[],option
   function changed(before:string){if(before!==JSON.stringify(active()))options.onChange?.()}
   function save(){if(!currentKey)return;try{options.storage?.setItem(currentKey,JSON.stringify(state))}catch{message='This browser could not save the selection for this session.'}}
   function select(index:number,container:HTMLElement){
-    sync();if(!currentKey)return;stopSquad();const before=JSON.stringify(active());if(state.selected!==index)state.speechEnabled=false;state.selected=index;speechHints();changed(before);
+    sync();if(!currentKey)return;stopSquad();const before=JSON.stringify(active());state.selected=index;speechHints();changed(before);
     message='Selected. Switch to another choice when the programme changes.';save();render(true);
     container.querySelector<HTMLButtonElement>(`button[data-listing-index="${index}"]`)?.focus();
   }
   function clear(container:HTMLElement){
     sync();if(!currentKey)return;request?.abort();stopSquad();request=undefined;generation++;
-    const before=JSON.stringify(active()),refresh=state.refresh;state=empty();state.refresh=refresh;draft='';changed(before);message='Listing cleared.';save();render(true);
+    const before=JSON.stringify(active()),refresh=state.refresh,speechEnabled=state.speechEnabled;state=empty();state.refresh=refresh;state.speechEnabled=speechEnabled;draft='';changed(before);message='Listing cleared.';save();render(true);
     container.querySelector<HTMLElement>('summary')?.focus();
   }
   function ownEntry(part:string,sharedDate:string|undefined):Candidate|null {
@@ -130,7 +130,7 @@ export function createProgrammeListingController(containers:HTMLElement[],option
     }
     request?.abort();stopSquad();const controller=new AbortController();request=controller;
     const scope=currentKey,id=++generation,before=JSON.stringify(active());
-    state={query,items:[],selected:null,speechEnabled:false,refresh:state.refresh};draft=query;changed(before);message='Looking for listings…';save();render(true);
+    state={query,items:[],selected:null,speechEnabled:state.speechEnabled,refresh:state.refresh};draft=query;changed(before);message='Looking for listings…';save();render(true);
     const dates=[...new Set(query.match(datePattern())??[])],sharedDate=dates.length===1?dates[0]:undefined;
     const groups=await Promise.all(parts.map(async part=>{
       const own=ownEntry(part,sharedDate);

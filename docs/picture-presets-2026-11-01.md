@@ -2,7 +2,7 @@
 
 The family pilot adds one closed, typed source policy selected before requesting screen capture. **Standard** preserves the existing 1280×720, 30 fps, 1.8 Mbit/s video configuration. **Use less data** requests 640×360, 30 fps, 700 kbit/s video. Both request the same 96 kbit/s AAC sound. These are encoder configurations, not measured broadband savings, perceptual quality or room-capacity promises.
 
-The selected policy is immutable for that cast. The selector is disabled while an action is pending and while the browser owns a host session; Leave restores it. A missing control preserves the old default. An invalid choice fails before capture permission or room creation. The existing capture constraints, v1 muxed path, opt-in independent-audio preview, picture-only classification, peer distribution and source ownership remain unchanged. No new control service or media transport is introduced.
+The selected policy is immutable for that cast. The selector is disabled while an action is pending and while the browser owns a host session; Leave restores it. A missing control preserves the old default. An invalid choice fails before capture permission or room creation. The existing capture constraints, v1 muxed path, independent-audio preview (now default for new legacy casts with shared audio; standard and picture-only casts remain available), picture-only classification, peer distribution and source ownership remain unchanged. No new control service or media transport is introduced.
 
 ## Qualification and adversarial scope
 

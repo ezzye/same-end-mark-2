@@ -23,17 +23,17 @@ First use: sharing football with family. It must be flexible enough for any vide
 8. **No input from the room.** The Editor does not accept questions or any other text from members. The owner regards it as a security risk: member text could carry instructions to the model. Member chat must never reach DeepSeek in any form, including quoted inside a post, the running order or a notebook. The Editor may ask the room questions; replies stay as chat between people.
 9. **Working method.** Document as the work goes, in this file. Delegate to cheaper agents where quality is not affected: well-specified pure modules, checks, and mechanical edits are suitable; prompts, contracts, security boundaries and anything that changes what viewers read stay with the lead model and are reviewed before acceptance.
 
-The host can separately opt in to OpenAI reading a cropped programme graphic. The Editor may receive the extracted wording as unverified context for contemporaneous speech. [Selective graphic reading](../../verification/host-graphic-reading.md)
+Automatic reading of cropped programme graphics starts on when the host shares a programme tab. The Editor may receive the extracted wording as unverified context for contemporaneous speech. [Selective graphic reading](../../verification/host-graphic-reading.md)
 
 ## Fixed boundaries
 
 The host may opt to search a published programme listing and select one fixture or episode as background for the Editor. Only structured names and programme metadata from that selection may accompany the signed words. Search providers receive the public listing query. Room chat, private commentary and media stay outside that lookup. The independent verifier continues to use the original cited speech. See the [programme listing trial](../../verification/programme-listing-context.md).
 
-- Only text goes to DeepSeek: signed transcript, the sharer's source note, and the room's recent AI posts. Never audio, video, pictures or member chat. Any new input (for example on-screen text) needs its own opt-in and disclosure update in `apps/family-pilot/index.html`.
+- Only text goes to DeepSeek: signed transcript, the sharer's source note, and the room's recent AI posts. Never audio, video, pictures or member chat. The sharing screen explains the active inputs, including the bounded programme text and recent graphic wording that can accompany a passage.
 - Every factual claim in a post needs an exact quotation from a signed transcript excerpt. The gateway checks quotations as substrings. A quotation does not prove the claim follows.
 - The Editor cannot see the screen and must not write as if it can.
 - The prepaid Editor has no Same End request allowance. Group transcript words into coherent passages and prioritise the most useful posts. Shared media stays peer-to-peer.
-- Media stays peer-to-peer. No media origin, CDN or web seed.
+- Viewers receive programme media from peers. A configured cloud worker can prepare a smaller version for the publisher to verify and share. [Private media ladder](../../../apps/family-pilot/infra/media-ladder-cloud.md)
 - Explicit Play only. Nothing the Editor adds may start playback.
 - If DeepSeek fails, transcript and clips continue.
 - Component checks are not editorial acceptance. Real-provider output must be read by someone other than the author. Keep failed runs on record.
@@ -148,7 +148,7 @@ All from transcript and published posts only. New kinds need `EDITOR_KINDS`, the
 - Split football-specific text out of the prompts, the key-moment definition, the moment selector's kinds and hints (`src/transcript-event-priority.ts`, `event-selection-prompt.mjs`), the score policy and the user-facing wording into a `football` profile. Add a `general` profile.
 - The sharer chooses the profile when sharing; default football. Send it as `profile` in the Editor context (`src/editor-context.ts`); the gateway and adapter already accept it.
 - Each profile may add a glossary in `editor-glossary.mjs`. Keep entries general and timeless, within 400 characters, free of scores, with whole-word `match` terms.
-- On-screen text: a new on-device step that reads text from captured frames, signs it like transcript, and sends only the text to DeepSeek. Separate opt-in and disclosure. Separate decision record.
+- On-screen text: a new on-device step that reads text from captured frames, signs it like transcript, and sends only the text to DeepSeek. The sharing screen discloses the local and cloud reading paths. See the [current graphic reader](../../verification/host-graphic-reading.md).
 
 ### Phase 6 — Keep more on the sharer's laptop
 

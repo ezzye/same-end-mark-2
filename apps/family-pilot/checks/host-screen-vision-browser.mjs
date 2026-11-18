@@ -35,7 +35,7 @@ try {
  const room=host.locator('#room-controls');if(!await room.evaluate(e=>e.open))await room.locator(':scope > summary').click();
  const options=host.locator('#clip-ai-options');if(!await options.evaluate(e=>e.open))await options.locator(':scope > summary').click();
  await host.locator('#screen-reading-opt-in').uncheck();
- const opt=host.locator('#graphic-reading-opt-in');assert.equal(await opt.isChecked(),false,'graphic reading must default off');
+ const opt=host.locator('#graphic-reading-opt-in');assert.equal(await opt.isChecked(),true,'graphic reading must default on');await opt.uncheck();
  stage='off';await host.locator('#moments-start').click();await host.waitForFunction(()=>window.sameEndPilotTest.storyState().captureRecordingId,null,{timeout:30000});
  const started=Date.now();await host.waitForTimeout(1500);assert.equal(reads.length,0,'no reader call when off');
  stage='preview';await opt.check();await host.locator('#graphic-reading-region').selectOption('centre');await host.locator('#graphic-reading-preview').click();
@@ -64,7 +64,10 @@ try {
  assert.equal(reads.length,2,'a steady new edge graphic is sent automatically with no further host action');
  assert(reads[1].dimensions.height<reads[0].dimensions.height,'automatic capture is restricted to the graphic');
  await host.waitForTimeout(18000);assert.equal(reads.length,2,'an unchanged automatic graphic is not sent again');
- assert.deepEqual(await host.evaluate(()=>window.captureProbe),{display:1,user:0},'no camera or microphone requested');
- console.log(JSON.stringify({status:'passed',reads,editorRequests:editorRequests.length,source:'synthetic canvas track',capture:{display:1,user:0}}));
+ stage='source-change';await host.locator('#moments-stop').click();assert.equal(await opt.isChecked(),true,'source stop preserves enabled choice');await opt.uncheck();
+ await host.locator('#moments-start').click();await host.waitForFunction(()=>window.sameEndPilotTest.storyState().captureRecordingId,null,{timeout:30000});
+ assert.equal(await opt.isChecked(),false,'new source preserves explicit off choice');await host.waitForTimeout(1500);assert.equal(reads.length,2,'disabled reading does not send on the new source');
+ assert.deepEqual(await host.evaluate(()=>window.captureProbe),{display:2,user:0},'no camera or microphone requested');
+ console.log(JSON.stringify({status:'passed',reads,editorRequests:editorRequests.length,source:'synthetic canvas track',capture:{display:2,user:0}}));
 } catch(error) {console.error(JSON.stringify({stage,error:String(error),reads,editorRequests:editorRequests.map(r=>({purpose:r.purpose,context:r.context,transcripts:r.transcripts?.map(t=>({signed:!!t.signature,text:t.text}))}))}));throw error}
 finally {await browser.close();await new Promise(resolve=>control.server.close(resolve))}

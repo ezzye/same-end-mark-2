@@ -44,7 +44,7 @@ try{
   const result=panel.locator('li').filter({hasText:'Test registry'});
   await result.getByRole('button',{name:'Select Halden v Marsh Town'}).click();
   const toggle=result.getByRole('checkbox',{name:/team-sheet names/});
-  await toggle.check();
+  assert.equal(await toggle.isChecked(),true);
   await page.locator('#moments-start').click();
   await page.waitForFunction(()=>window.nameHints.length>0,null,{timeout:65000});
   assert.deepEqual(await page.evaluate(()=>window.nameHints[0]),names);
