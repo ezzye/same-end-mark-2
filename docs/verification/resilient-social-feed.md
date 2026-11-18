@@ -327,3 +327,5 @@ The [selected-file size check](selected-post-export-20261113.md#file-size-when-c
 The [scoreboard outcome trial](scoreboard-outcomes-20261118.md) adds single-match, single-sharer evidence for SF-01 and SF-06. A peer read who moved ahead on a delayed highlight, with both readings in screen order. A second match still lacked enough machine evidence to name the scoring side.
 
 The [native-capture cellular trial](scoreboard-outcomes-20261118.md#native-capture-to-the-cellular-pixel) separates a positive physical 5G playback of a signed clip from a missed automatic post. The phone received zero score clips in the native trial although the Mac displayed both scoreboard values. The complete physical SF-01 journey remains open.
+
+[Replying to a highlight in a busy room](replies-in-busy-rooms-20261118.md) records an SF-01 and SF-07 failure after 224 earlier posts, the corrected conversation view and the scope of its browser check. [Dark scoreboard highlights](dark-scoreboard-highlights-20261118.md) records a native Mac capture and deliberate playback on a physical Pixel over 5G, with both score states in the decoded clip.
