@@ -81,11 +81,32 @@ export function assertSavedAudio(snapshot,parent,audio,sha256){
  assert.equal(snapshot.length,1,'exactly one committed audio row for this room and source');
  const row=snapshot[0];assert.equal(row.id,parent.clipId);assert.equal(row.sourceKey,parent.sourceKey);assert.equal(row.parentSignature,parent.signature);assert.equal(row.audioSignature,audio.signature);assert.equal(row.sha256,sha256);assert.equal(row.bytes,audio.audioDescriptor.lengthBytes);assert.equal(row.until,parent.expiresAtMs);assert(row.until>Date.now(),'signed parent must not be expired');
 }
-export async function committedAudio(page,parent,ownerKey=parent.sourceKey){return page.evaluate(async ({parent,ownerKey})=>{
- const req=r=>new Promise((resolve,reject)=>{r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)});
- if(!(await indexedDB.databases()).some(x=>x.name==='same-end-social-feed-v1'))return [];
- const db=await req(indexedDB.open('same-end-social-feed-v1'));try{if(!db.objectStoreNames.contains('audio'))return [];const tx=db.transaction('audio','readonly'),finished=new Promise((ok,no)=>{tx.oncomplete=ok;tx.onabort=tx.onerror=()=>no(tx.error)}),rows=await req(tx.objectStore('audio').getAll());await finished;const ns=JSON.stringify([parent.roomId,ownerKey]);return Promise.all(rows.filter(r=>r.ns===ns&&r.id===parent.clipId).map(async r=>({id:r.id,sourceKey:r.sourceKey,parentSignature:r.parent?.signature,audioSignature:r.audio?.signature,until:r.until,bytes:r.bytes?.length,sha256:[...new Uint8Array(await crypto.subtle.digest('SHA-256',r.bytes))].map(x=>x.toString(16).padStart(2,'0')).join('')})))}finally{db.close()}
- },{parent,ownerKey})}
+export async function committedAudio(page, parent, ownerKey=parent.sourceKey) {
+ return page.evaluate(async ({parent, ownerKey}) => {
+  const req = request => new Promise((resolve, reject) => {
+   request.onsuccess = () => resolve(request.result);
+   request.onerror = () => reject(request.error);
+  });
+  if (!(await indexedDB.databases()).some(db => db.name === 'same-end-social-feed-v1')) return [];
+  const db = await req(indexedDB.open('same-end-social-feed-v1'));
+  try {
+   if (!db.objectStoreNames.contains('audio')) return [];
+   const ns = JSON.stringify([parent.roomId, ownerKey]);
+   const range = IDBKeyRange.bound([ns, parent.clipId], [ns, parent.clipId + '\u0000'], false, true);
+   const tx = db.transaction('audio','readonly');
+   const finished = new Promise((resolve, reject) => {
+    tx.oncomplete = resolve;
+    tx.onabort = tx.onerror = () => reject(tx.error);
+   });
+   const [rows] = await Promise.all([req(tx.objectStore('audio').getAll(range)), finished]);
+   return Promise.all(rows.map(async row => ({
+    id:row.id, sourceKey:row.sourceKey, parentSignature:row.parent?.signature, audioSignature:row.audio?.signature,
+    until:row.until, bytes:row.bytes?.length, sha256:[...new Uint8Array(await crypto.subtle.digest('SHA-256',row.bytes))]
+     .map(byte => byte.toString(16).padStart(2,'0')).join(''),
+   })));
+  } finally { db.close() }
+ }, {parent, ownerKey});
+}
 // Traverse the same disclosure controls available to a person, including the
 // responsive Room rail. Only click closed sections; never toggle an open one.
 export async function openStorageControls(page,step){
