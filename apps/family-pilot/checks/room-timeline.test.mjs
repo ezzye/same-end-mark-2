@@ -1062,3 +1062,67 @@ test('screen-score is a text-only, clearly sourced observation separate from man
  const newer={...board,id:'screen2',sequence:2,score:{...board.score,minute:45}};m.addMatch(newer);
  const items=m.reconcile([],[],[],[],[note,board,newer]);assert.equal(items.length,3);assert(items.some(x=>x.key==='screen-score:screen1'));assert(items.some(x=>x.value.id==='note'));assert(items.some(x=>x.key==='screen-score:screen2'));assert.equal(m.discoveryOrder('match','screen2')>0,true);
 });
+
+test('a recognition blank cannot swallow the next complete programme passage',()=>{
+ const model=createRoomTimeline();
+ const silent=transcript('before',7068,17068,{text:'[BLANK_AUDIO]'});
+ const speech=transcript('speech',37068,45548,{text:'The blue ball rolls across the screen. It reaches the yellow square.'});
+ const tail=transcript('after',47068,57068,{text:'[BLANK_AUDIO]'});
+ for(const item of [silent,speech,tail])model.addTranscript(item);
+ const read=(previous=silent)=>model.reconcile([],[],[previous,speech,tail]).filter(row=>row.type==='transcript');
+ const inspect=(rows)=>rows.find(row=>row.value.members.some(item=>item.id===speech.id)).value;
+ let rows=read();
+ assert.deepEqual(rows.flatMap(row=>row.value.members.map(m=>m.id)),['before','speech','after']);
+ assert.deepEqual(inspect(rows).members.map(m=>m.text),[speech.text]);
+ assert(!inspect(rows).uncertainStart);
+ const revised={...silent,text:'Correction: the original decision was',revision:1,signature:'new'};
+ assert(inspect(read(revised)).uncertainStart,'revision of the blank restores the unfinished lead');
+ assert(!inspect(read()).uncertainStart,'the current marker is again the only preceding evidence');
+});
+
+test('a recognition blank neither completes an unfinished thought nor erases mixed speech',()=>{
+ for(const words of ['The decision will be','Correction:','[BLANK_AUDIO] Correction: the decision was']){
+  const model=createRoomTimeline();
+  const earlier=transcript('earlier',0,10000,{text:words});
+  const blank=transcript('marker',10000,20000,{text:'[BLANK_AUDIO]'});
+  const next=transcript('next',40000,45000,{text:'The referee allows play to continue.'});
+  for(const item of [earlier,blank,next])model.addTranscript(item);
+  const groups=model.reconcile([],[],[earlier,blank,next]).filter(row=>row.type==='transcript');
+  assert(groups.find(row=>row.value.members[0].id==='next').value.uncertainStart);
+  assert(groups.some(row=>row.value.members.some(entry=>entry.text===words)));
+ }
+});
+
+test('late or revised words near a blank are evaluated in source order and within their own source',()=>{
+ const model=createRoomTimeline();
+ const marker=transcript('silence',10000,20000,{text:'[BLANK_AUDIO]'});
+ const speech=transcript('spoken',27000,33000,{text:'An opening appears for the winger. The defender closes the gap.'});
+ const unfinished=transcript('late',0,8000,{text:'The referee will decide if'});
+ model.addTranscript(marker);model.addTranscript(speech);
+ const inspect=items=>model.reconcile([],[],items).find(item=>item.value.members?.some(m=>m.id==='spoken')).value;
+ assert(!inspect([marker,speech]).uncertainStart);
+ model.addTranscript(unfinished);
+ assert(inspect([marker,speech,unfinished]).uncertainStart,'older genuine unfinished speech arrived late');
+ assert(inspect([speech,unfinished]).uncertainStart,'deleting a marker cannot finish the earlier words');
+ const completed={...unfinished,signature:'replacement',revision:1,text:'The referee waves the players on.'};
+ assert(!inspect([speech,completed]).uncertainStart,'a current complete predecessor resolves the unfinished start');
+ const other={...unfinished,id:'elsewhere',sourceKey:'separate'};
+ model.addTranscript(other);
+ assert(!inspect([speech,completed,other]).uncertainStart,'a separate sharer cannot hold this sentence');
+});
+
+test('overlapping blank intervals or missing boundary evidence cannot clear an uncertain start',()=>{
+ const long=transcript('long',0,10000,{text:'[BLANK_AUDIO]'});
+ const short=transcript('short',1000,2000,{text:'[BLANK_AUDIO]'});
+ const speech=transcript('speech',3000,4000,{text:'The ball breaks through the defence.'});
+ for(const order of [[long,short,speech],[speech,short,long]]){
+  const model=createRoomTimeline();for(const member of order)model.addTranscript(member);
+  const passage=model.reconcile([],[],order).find(row=>row.value.members?.some(e=>e.id==='speech')).value;
+  assert(passage.uncertainStart);
+ }
+ const model=createRoomTimeline();model.addTranscript(short);model.addTranscript(speech);
+ assert(model.reconcile([],[],[speech])[0].value.uncertainStart,'the removed marker cannot release the passage');
+ const overlapsLater=transcript('late',3500,5000,{text:'[BLANK_AUDIO]'});
+ model.addTranscript(overlapsLater);
+ assert(model.reconcile([],[],[speech,overlapsLater]).find(row=>row.value.members[0].id==='speech').value.uncertainStart);
+});
