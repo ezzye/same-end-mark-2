@@ -315,3 +315,5 @@ SF-02 and SF-03 also include [the viewer’s ongoing download during a delayed a
 [Opening the current ruling](correction-navigation-20261118.md) records Key moments navigation, revision-zero proof replay into a late viewer’s Catch up, and readable source revisions under SF-03 and SF-06.
 
 The [selected-file size check](selected-post-export-20261113.md#file-size-when-choosing-how-to-share-a-moment) distinguishes the signed size before preparation from the assembled size at handoff. Native receiving applications and separate-network checks remain individual SF-02 gates.
+
+[Sharing a selected post’s caption and room link](selected-post-link-without-media-20261118.md) records local SF-02 and SF-07 caption-only checks and two exact native Files saves on the prior public release in iOS 27 Simulator Safari. The Files caption collision and automatic video preference reset on link reload remain recorded limitations.

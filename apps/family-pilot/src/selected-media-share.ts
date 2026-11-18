@@ -90,14 +90,16 @@ export function createSelectedMediaShare(options: {
     view.textContent = "Play muted preview";
   });
   view.onclick = () => {
+    const p = ready(false);
+    if (!p?.file) return;
     if (preview.paused) {
       void preview
         .play()
         .then(() => {
-          view.textContent = "Pause preview";
+          if (prepared === p) view.textContent = "Pause preview";
         })
         .catch(() => {
-          status.textContent = "Preview could not play on this device.";
+          if (prepared === p) status.textContent = "Preview could not play on this device.";
         });
     } else {
       preview.pause();
@@ -118,12 +120,14 @@ export function createSelectedMediaShare(options: {
     status = document.createElement("p");
   status.setAttribute("role", "status");
   const prepare = document.createElement("button"),
+    prepareCaption = document.createElement("button"),
     download = document.createElement("button"),
     copy = document.createElement("button"),
     native = document.createElement("button"),
     close = document.createElement("button");
-  for (const b of [prepare, download, copy, native, close]) b.type = "button";
+  for (const b of [prepare, prepareCaption, download, copy, native, close]) b.type = "button";
   prepare.textContent = "Prepare selected media";
+  prepareCaption.textContent = "Prepare caption and room link";
   download.textContent = "Download media";
   copy.textContent = "Copy caption";
   native.textContent = "Share file";
@@ -141,6 +145,7 @@ export function createSelectedMediaShare(options: {
     suggestionNote,
     attribution,
     fit,
+    prepareCaption,
     prepare,
     native,
     copy,
@@ -152,8 +157,13 @@ export function createSelectedMediaShare(options: {
     view,
     fullCaption,
   );
-  // The clip file is offered beside the social links, for sites that need the video uploaded by hand.
-  const social = attachSocialShare({ dialog, full: fullCaption, status, mediaKind: () => prepared?.rep.kind, valid: () => !!ready() });
+  const social = attachSocialShare({
+    dialog, full: fullCaption, status,
+    manualOpen: false,
+    mediaKind: () => prepared?.rep.kind,
+    fileReady: () => !!prepared?.file,
+    valid: () => !!ready(),
+  });
   document.body.append(dialog);
   let previewUrl = "",
     draftRoom = "";
@@ -166,7 +176,7 @@ export function createSelectedMediaShare(options: {
       | { rep: ExportRepresentation; operation: AbortController }
       | undefined,
     prepared:
-      | { rep: ExportRepresentation; file: File; text: string; captionReady: boolean; at: number }
+      | { rep: ExportRepresentation; file?: File; text: string; captionReady: boolean; at: number }
       | undefined;
   const drafts = new Map<string, {text:string; ai:boolean;recognition?:boolean;edited?:boolean;original:string}>();
   let draftKey = "", draftAI = false, draftRecognition = false, draftEdited = false, draftOriginal = "", sourceAuthor = "the room sharer";
@@ -183,10 +193,12 @@ export function createSelectedMediaShare(options: {
     native.disabled = false;
   };
   const clear = () => {
-    social.clear();
-    const focusOnAction = dialog.open && [download, copy, native].some(button => button === document.activeElement);
-    prepare.hidden = false;
-    if (focusOnAction && !prepare.disabled) prepare.focus({preventScroll: true});
+    const fallback = prepared && !prepared.file ? prepareCaption : prepare;
+    const focusOnAction = [download, copy, native, view].some(button => button === document.activeElement);
+    prepare.hidden = prepareCaption.hidden = false;
+    const focusFallback = dialog.open && !fallback.disabled ? fallback : undefined;
+    social.clear(focusFallback);
+    if (focusOnAction) focusFallback?.focus({preventScroll: true});
     if (expiryTimer !== undefined) clearTimeout(expiryTimer);
     expiryTimer = undefined;
     if (previewUrl) {
@@ -246,17 +258,19 @@ export function createSelectedMediaShare(options: {
     showSource();
     run++;
     abort?.abort();
-    if (prepared) {
+    if (prepared?.file) {
       // The file still has its own grant and deadline. Only the caption handoff is obsolete.
       prepared.captionReady = false;
       prepared.text = "";
-      prepare.hidden = false;
+      prepare.hidden = prepareCaption.hidden = false;
       if (document.activeElement === copy || document.activeElement === native)
         prepare.focus({preventScroll: true});
       fullCaption.hidden = true;
       fullCaption.textContent = "";
-      social.clear();
+      social.clear(prepare);
       copy.hidden = native.hidden = true;
+    } else if (prepared) {
+      clear();
     }
     status.textContent = reviewNotice();
     return true;
@@ -309,19 +323,31 @@ export function createSelectedMediaShare(options: {
     showSource();
   };
   let returnFocus: HTMLElement | null = null;
-  close.onclick = () => dialog.close();
-  dialog.addEventListener("close", () => {
+  const finishClose = () => {
+    if (dialog.open || !currentCard) return;
     const previous = returnFocus;
     returnFocus = null;
-    if (previous?.isConnected && document.activeElement !== previous) previous.focus();
     run++;
     abort?.abort();
     abort = undefined;
     selected = undefined;
     currentCard = undefined;
     clear();
+    if (previous?.isConnected && document.activeElement !== previous) previous.focus();
+  };
+  const closeDialog = () => {
+    if (!dialog.open) return;
+    dialog.close();
+    finishClose();
+  };
+  close.onclick = closeDialog;
+  dialog.addEventListener("cancel", event => {
+    event.preventDefault();
+    closeDialog();
   });
+  dialog.addEventListener("close", finishClose);
   const ready = (withCaption = true) => {
+    if (!dialog.open) return;
     if (withCaption && !requireCurrentSource()) return;
     const p = prepared;
     if (
@@ -352,10 +378,10 @@ export function createSelectedMediaShare(options: {
     expiryTimer = setTimeout(watchAuthority, 1000);
   };
 
-  prepare.onclick = () => {
-    if (!requireCurrentSource()) return;
+  const prepareSelection = (includeFile: boolean) => {
+    if (!dialog.open || !requireCurrentSource()) return;
     const rep = selected;
-    if (!rep || !options.current(rep)) {
+    if (!rep || !options.current(rep) || rep.expiresAtMs <= Date.now()) {
       status.textContent = "This media is no longer available.";
       return;
     }
@@ -370,8 +396,11 @@ export function createSelectedMediaShare(options: {
     abort?.abort();
     abort = new AbortController();
     const operation = abort;
+    const preparingNotice = includeFile ? "Preparing verified media…" : "Preparing caption and room link…";
+    const stillPreparing = () =>
+      dialog.open && generation === run && selected === rep && input.value.trim() === text;
     clear();
-    status.textContent = "Preparing verified media…";
+    status.textContent = preparingNotice;
     void (async () => {
       try {
         if (!options.authorized(rep)) {
@@ -383,20 +412,21 @@ export function createSelectedMediaShare(options: {
           status.textContent = "Requesting the source author’s permission…";
           const until = Date.now() + 5000;
           while (
-            generation === run &&
+            stillPreparing() &&
             options.current(rep) &&
+            rep.expiresAtMs > Date.now() &&
             !options.authorized(rep) &&
             Date.now() < until
           )
             await new Promise((resolve) => setTimeout(resolve, 100));
-          if (generation !== run) return;
+          if (!stillPreparing()) return;
           if (!valid(rep)) {
             status.textContent =
               "Permission was not received. The source author may need to enable outside sharing.";
             return;
           }
         }
-        status.textContent = "Preparing verified media…";
+        status.textContent = preparingNotice;
         pendingAuthority = { rep, operation };
         // The source grant can expire or be withdrawn during a peer fetch or
         // directory request. Fence both even when a dependency never settles.
@@ -432,53 +462,65 @@ export function createSelectedMediaShare(options: {
               },
             );
           });
-        checkAuthority();
-        try {
+        const requireAuthority = () => {
+          if (!valid(rep) || Date.now() >= deadline) operation.abort();
           if (operation.signal.aborted)
             throw new DOMException("Preparation cancelled", "AbortError");
-          const parts = await bounded(options.read(rep, operation.signal));
-          if (generation !== run || !valid(rep) || input.value.trim() !== text)
-            return;
-          if (!requireCurrentSource()) return;
-          const file = new File(parts as BlobPart[], rep.filename, {
-            type: rep.mime,
-          });
-          if (file.size !== rep.byteLength) throw Error("Selected file size mismatch");
+        };
+        checkAuthority();
+        try {
+          requireAuthority();
+          if (!stillPreparing() || !requireCurrentSource()) return;
+          let file: File | undefined;
+          if (includeFile) {
+            const parts = await bounded(options.read(rep, operation.signal));
+            if (!stillPreparing() || !requireCurrentSource()) return;
+            requireAuthority();
+            file = new File(parts as BlobPart[], rep.filename, { type: rep.mime });
+            if (file.size !== rep.byteLength) throw Error("Selected file size mismatch");
+          }
           const link = await bounded(options.link(rep.parent.roomId, operation.signal, rep.parent));
-          if (generation !== run || !valid(rep) || input.value.trim() !== text) return;
-          if (!requireCurrentSource()) return;
+          if (!stillPreparing() || !requireCurrentSource()) return;
+          requireAuthority();
           const caption = `${captionWithSource(text)}\n${inviteLine} ${link}`;
           const result = twitterText.parseTweet(caption);
           fit.textContent = `X: ${result.weightedLength}/280 weighted characters${result.valid ? "" : " — edit to fit"}`;
           prepared = { rep, file, text: caption, captionReady: true, at: Date.now() };
           fullCaption.textContent = caption;
           fullCaption.hidden = false;
-          previewUrl = URL.createObjectURL(file);
-          if (rep.kind === "video") {
-            preview.src = previewUrl;
-            preview.hidden = false;
-            view.hidden = false;
-          } else if (rep.kind === "image") {
-            image.src = previewUrl;
-            image.hidden = false;
+          copy.hidden = false;
+          if (file) {
+            previewUrl = URL.createObjectURL(file);
+            if (rep.kind === "video") {
+              preview.src = previewUrl;
+              preview.hidden = false;
+              view.hidden = false;
+            } else if (rep.kind === "image") {
+              image.src = previewUrl;
+              image.hidden = false;
+            }
+            const duration = rep.durationMs ? ` · ${(rep.durationMs / 1000).toFixed(1)} seconds` : "";
+            details.textContent = `Verified file size ${formatFileSize(file.size)}${duration}`;
+            download.hidden = false;
+            try {
+              native.hidden = !(
+                typeof navigator.share === "function" &&
+                typeof navigator.canShare === "function" &&
+                navigator.canShare({ files: [file], text: caption })
+              );
+            } catch {
+              native.hidden = true;
+            }
           }
-          const duration = rep.durationMs ? ` · ${(rep.durationMs / 1000).toFixed(1)} seconds` : "";
-          details.textContent = `Verified file size ${formatFileSize(file.size)}${duration}`;
-          download.hidden = copy.hidden = false;
-          try {
-            native.hidden = !(
-              typeof navigator.share === "function" &&
-              typeof navigator.canShare === "function" &&
-              navigator.canShare({ files: [file], text: caption })
-            );
-          } catch {
-            native.hidden = true;
-          }
-          status.textContent = native.hidden
-            ? "Attach the downloaded file and paste the copied caption with its room link."
-            : "File and room link ready. If your share app leaves out the caption, use Copy caption.";
-          const focusOnPrepare = document.activeElement === prepare;
-          prepare.hidden = true;
+          status.textContent = !file
+            ? "Caption and room link ready."
+            : native.hidden
+              ? "Attach the downloaded file and paste the copied caption with its room link."
+              : "File and room link ready. If your share app leaves out the caption, use Copy caption.";
+          const focusOnPrepare = document.activeElement === prepareCaption ||
+            (file && document.activeElement === prepare);
+          prepare.hidden = !!file;
+          prepareCaption.hidden = true;
           if (focusOnPrepare) (native.hidden ? copy : native).focus({preventScroll: true});
           social.show();
           watchAuthority();
@@ -488,18 +530,22 @@ export function createSelectedMediaShare(options: {
             pendingAuthority = undefined;
         }
       } catch {
-        if (generation === run) {
+        if (stillPreparing()) {
           clear();
           status.textContent = operation.signal.aborted
             ? "Permission expired or preparation timed out. Prepare again."
-            : "Could not prepare this verified media. Try again when it is available.";
+            : includeFile
+              ? "Could not prepare this verified media. Try again when it is available."
+              : "Could not prepare the room link. Try again when it is available.";
         }
       }
     })();
   };
+  prepare.onclick = () => prepareSelection(true);
+  prepareCaption.onclick = () => prepareSelection(false);
   download.onclick = () => {
     const p = ready(false);
-    if (!p) return;
+    if (!p?.file) return;
     const url = URL.createObjectURL(p.file),
       a = document.createElement("a");
     a.href = url;
@@ -526,7 +572,7 @@ export function createSelectedMediaShare(options: {
   native.onclick = async () => {
     if (native.disabled) return;
     const p = ready();
-    if (!p) return;
+    if (!p?.file) return;
     const attempt = run;
     native.disabled = true;
     handoffOutcome = "";
@@ -562,7 +608,7 @@ export function createSelectedMediaShare(options: {
         : selected.kind === "video"
           ? selected.asset ? "The smaller video is available on this device." : "This is the selected video excerpt."
           : "This is the selected JPEG image.";
-    prepare.disabled = !selected;
+    prepare.disabled = prepareCaption.disabled = !selected;
     status.textContent = "";
   }
   selection.addEventListener("change", () => {
@@ -662,8 +708,6 @@ export function createSelectedMediaShare(options: {
         status.textContent = expiredNotice();
       }
     },
-    close() {
-      if (dialog.open) dialog.close();
-    },
+    close: closeDialog,
   };
 }

@@ -28,32 +28,49 @@ export function socialTargets(prepared:string):SocialTarget[] {
  ];
 }
 
-/** Adds "Post to social" to a share dialog. The links are built from the prepared text the dialog is showing at that
- * moment, and refuse to open if that text has since changed. */
-export function attachSocialShare(options:{dialog:HTMLElement;full:HTMLElement;status:HTMLElement;mediaKind?:()=>"video"|"image"|"audio"|undefined;valid?:()=>boolean}) {
+/** Offers social destinations from the dialog's current prepared caption. */
+export function attachSocialShare(options:{
+ dialog:HTMLElement;full:HTMLElement;status:HTMLElement;
+ mediaKind?:()=>"video"|"image"|"audio"|undefined;fileReady?:()=>boolean;
+ valid?:()=>boolean;manualOpen?:boolean;
+}) {
  const open=document.createElement('button'),row=document.createElement('div');let built='',generation=0;
  open.type='button';open.textContent='Post to social';open.dataset.action='social-open';row.className='social-share';row.hidden=true;row.setAttribute('role','group');row.setAttribute('aria-label','Post to a social site');
  const current=()=>options.full.hidden?'':(options.full.textContent||'').trim();
- const clear=()=>{generation++;built='';row.hidden=true;row.replaceChildren();};
+ const clear=(focusFallback?:HTMLElement)=>{
+  if(focusFallback && Array.from(row.children).some(child=>child===document.activeElement))
+   focusFallback.focus({preventScroll:true});
+  generation++;built='';row.hidden=true;row.replaceChildren();
+ };
  const build=(quiet:boolean)=>{
   const text=current(),targets=socialTargets(text);clear();
   if(!targets.length){if(!quiet)options.status.textContent='Prepare the share text first, then choose where to post it.';return}
   built=text;
   const version=generation;
   const kind=options.mediaKind?.();
+  const captionOnly=options.fileReady?.()===false;
   if(kind){
    const guidance=document.createElement('p');
-   guidance.textContent=kind==='audio'
-    ? 'X opens with your words and room link only. Audio is link-only here.'
-    : `X opens with your words and room link only. To include the ${kind}, use Download media first, then attach the saved file in X if accepted.`;
+   guidance.textContent=captionOnly
+    ? 'X opens with your words and room link. Choose Prepare selected media to get the file.'
+    : kind==='audio'
+      ? 'X opens with your words and room link only. Audio is link-only here.'
+      : `X opens with your words and room link only. To include the ${kind}, use Download media first, then attach the saved file in X if accepted.`;
    row.append(guidance);
   }
   for(const target of targets){
+   if(captionOnly && (target.id==='instagram' || target.id==='tiktok')) continue;
    const link=document.createElement('button');link.type='button';link.textContent=target.id==='x'&&kind?'Open X':target.label;link.dataset.social=target.id;
    if(target.id==='x'&&!twitterText.parseTweet(built).valid){link.disabled=true;link.title='Edit the text to fit X’s 280 weighted character limit.';link.setAttribute('aria-label','X unavailable: edit the text to fit the 280 weighted character limit')}
    link.onclick=()=>{
     if(version!==generation)return;
-    if(current()!==built||options.valid?.()===false){clear();options.status.textContent='The text changed. Prepare it again, then choose where to post it.';return}
+    if(current()!==built||options.valid?.()===false){
+     if(version===generation){
+      clear();
+      options.status.textContent='The text changed. Prepare it again, then choose where to post it.';
+     }
+     return;
+    }
     window.open(target.href,'_blank','noopener,noreferrer');
     if(target.copies){
      const text=built;options.status.textContent=`Opening ${target.label}. Copy the prepared text if needed.`;
@@ -65,9 +82,12 @@ export function attachSocialShare(options:{dialog:HTMLElement;full:HTMLElement;s
   }
   row.hidden=false;if(!quiet)options.status.textContent='Choose a site. Review and send your post there; some sites require you to paste the text.';
  };
- open.onclick=()=>build(false);
- options.dialog.addEventListener('close',clear);
- options.dialog.append(open,row);
+ if(options.manualOpen!==false){
+  open.onclick=()=>build(false);
+  options.dialog.addEventListener('close',()=>clear());
+  options.dialog.append(open);
+ }
+ options.dialog.append(row);
  /** show(): offer the sites straight away for text the dialog has just prepared itself (ADR-070). */
  return {clear,show:()=>build(true)};
 }
