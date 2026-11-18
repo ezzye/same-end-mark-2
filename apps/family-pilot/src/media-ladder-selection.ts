@@ -20,8 +20,10 @@ export function selectMediaRung(candidates:readonly MediaRung[],conditions:Ladde
  const local=ordered.filter(c=>c.local);
  const list=local.length?local:ordered;
  const cheapest=list.reduce((a,b)=>remainingBytes(b)<remainingBytes(a)?b:a);
- if(conditions.preference==='less-data'||conditions.saveData||conditions.criticalAudio)return cheapest;
+ // Preserve live sound, then honour the viewer's explicit picture choice.
+ if(conditions.criticalAudio)return cheapest;
  if(conditions.preference==='best-picture')return ordered[ordered.length-1];
+ if(conditions.preference==='less-data'||conditions.saveData)return cheapest;
  // When one partially received file takes fewer remaining bytes than every
  // alternative, finish it before starting a different quality from scratch.
  if(!local.length&&remainingBytes(cheapest)<cheapest.bytes&&list.every(c=>c===cheapest||remainingBytes(c)>remainingBytes(cheapest)))return cheapest;
