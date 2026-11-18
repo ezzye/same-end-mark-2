@@ -644,13 +644,13 @@ test('an automatic video carries programme words while Get waits and after arriv
   return f.timeline.children.find(r=>r.dataset.entryType==='clip');
  };
  const initial=render();
- const summary=nodes(initial).find(n=>n.textContent==='Programme transcript · '+entry.text);
+ const summary=nodes(initial).find(n=>n.textContent==='Programme transcript (may contain recognition errors) · '+entry.text);
  assert(summary && !summary.hidden);
  assert.equal(initial.dataset.postFormat,'text');
  assert(nodes(initial).some(n=>n.tag==='button'&&!n.hidden&&n.textContent==='Get video'));
  local=true;
  assert.equal(render(),initial);
- assert.equal(summary.textContent,'Programme transcript · '+entry.text);
+ assert.equal(summary.textContent,'Programme transcript (may contain recognition errors) · '+entry.text);
  recording='different';
  render();
  assert.equal(summary.textContent,'Audio suggests a possible moment');
