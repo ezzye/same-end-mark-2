@@ -207,3 +207,93 @@ test('room receives a single source-signed detection and rejects modified timing
   }finally{host.clearLeave();viewer.clearLeave()}
 
 });
+test('a sponsor ident needs transition evidence and a second ident returns to coverage',()=>{
+  const {feed,tick,events,fusion}=detector();
+  feed(words('asr',2,'This coverage is sponsored by a partner.'));
+  tick(20);assert.equal(fusion.active(),false);
+  feed(words('asr',30,'At half time it remains level.'),words('asr',35,'(upbeat music)'),words('asr',40,'A sponsor sponsors the broadcast coverage.'));
+  assert.equal(fusion.active(),false);
+  feed(words('asr',45,'Free delivery and terms and conditions apply.'));
+  assert.equal(fusion.active(),true);
+  tick(140);assert.equal(fusion.active(),true);
+  feed(words('asr',185,'A sponsor sponsors the broadcast coverage.'));
+  assert.equal(fusion.active(),false);
+  assert.deepEqual(events.map(e=>e.kind),['ad-start','ad-end']);
+  assert.equal(events[1].atMs,186_000);
+});
+test('competition needs a prize offer and finishes at the sign-off',()=>{
+  const {feed,tick,events,fusion}=detector();
+  feed(words('asr',3,'Here is our competition for the league title.'));
+  tick(20);assert.equal(fusion.active(),false);
+  feed(words('asr',30,'Take a look at our competition.'),words('asr',32,'Your chance to win an amazing prize.'));
+  assert.equal(fusion.active(),true);
+  feed(words('asr',62,'Entries close next week, good luck.'));
+  assert.equal(fusion.active(),false);
+  assert.deepEqual(events.map(e=>[e.kind,e.atMs]),[['ad-start',30_000],['ad-end',63_000]]);
+});
+test('a replay and live scoreboard with a sponsor ident do not start a break',()=>{
+  const {feed,tick,events,fusion}=detector();
+  feed(reading(1),reading(5),words('asr',7,'Another look at that replay.'),words('asr',8,'Coverage is sponsored by our partners.'),reading(10),reading(14));
+  tick(25);assert.equal(fusion.active(),false);assert.deepEqual(events,[]);
+});
+
+test('half-time anticipation, music and sponsor read in a studio feature do not establish adverts',()=>{
+  const {feed,tick,events,fusion}=detector();
+  feed(words('asr',2,'We will discuss the first half at half time.'),words('asr',5,'(upbeat music)'),words('asr',8,'A sponsor sponsors the broadcast coverage.'));
+  feed(words('asr',25,'An interview from the training ground.'),words('asr',35,'(upbeat music)'),words('asr',40,'Back in the studio.'));
+  tick(210);assert.equal(fusion.active(),false);assert.deepEqual(events,[]);
+});
+test('a competition mentioned during a running match remains editorial',()=>{
+  const {feed,tick,events,fusion}=detector();
+  feed(reading(1),reading(5),words('asr',6,'Our competition tonight offers a chance to win a prize.'),reading(9));
+  tick(12);assert.equal(fusion.active(),false);assert.deepEqual(events,[]);
+});
+test('an independently supported sponsor transition ends on studio return or an absolute cap',()=>{
+  const a=detector();
+  a.feed(words('asr',3,'At half time.'),words('asr',5,'(music)'),words('asr',8,'A sponsor sponsors the broadcast coverage.'),words('asr',15,'Free delivery and terms and conditions apply.'));
+  a.feed(words('asr',45,'Back in the studio.'));assert.equal(a.fusion.active(),false);
+  const b=detector();
+  b.feed(words('asr',3,'At half time.'),words('asr',5,'(music)'),words('asr',8,'A sponsor sponsors the broadcast coverage.'),words('asr',15,'Free delivery and terms and conditions apply.'));
+  b.tick(184);assert.equal(b.fusion.active(),false);assert.equal(b.events.at(-1).atMs,183_000);
+});
+
+test('an announced interval with music and a coverage ident can precede the first sales line',()=>{
+  const d=detector();
+  d.feed(words('asr',10,'As we head into the half-time interval.'),words('asr',34,'Half time, still goalless.'),
+    words('asr',38,'[MUSIC]'),words('asr',45,'Our partner sponsors the coverage.'));
+  assert.equal(d.fusion.active(),true);
+  const preview=detector();
+  preview.feed(words('asr',10,'If we head into the half-time interval level, there is all to play for.'),words('asr',34,'We look forward to half time.'),
+    words('asr',38,'[MUSIC]'),words('asr',45,'Our partner sponsors the coverage.'));
+  assert.deepEqual(preview.events,[]);
+});
+test('a closing ident needs both a presenter sign-off and supporting programme and music cues',()=>{
+  for(const [listing,farewell,expected] of [
+   ['Join us again next week.','Goodbye everyone.',true],
+   ['Here is our interview.','Goodbye everyone.',false],
+   ['Next Saturday is the semifinal.','The manager said goodbye.',false],
+  ]){
+    const d=detector();
+    d.feed(words('asr',2,listing),words('asr',20,farewell),words('asr',39,'A partner sponsors our coverage.'),words('asr',44,'[MUSIC]'));
+    assert.equal(d.fusion.active(),expected);
+  }
+});
+
+test('subtitle handover and speech ident retain both sources in the break alert',()=>{
+  const d=detector();
+  d.feed(words('subtitle',8,'As we head into the half-time break.'),words('asr',22,'[MUSIC]'),
+    words('asr',28,'A partner sponsors the broadcast coverage.'));
+  assert.deepEqual(d.events[0]?.signals,['asr','subtitle']);
+});
+test('a lone sales line well after a studio sponsor cannot reopen the earlier boundary',()=>{
+  const d=detector();
+  d.feed(words('asr',2,'At half time.'),words('asr',5,'(music)'),words('asr',8,'A partner sponsors our coverage.'));
+  d.feed(words('asr',85,'Free delivery and terms and conditions apply.'));
+  assert.deepEqual(d.events,[]);
+});
+
+test('a cash prize split between two adjacent speech windows corroborates a sponsor ident',()=>{
+  const d=detector();
+  d.feed(words('asr',2,'A partner sponsors the broadcast coverage.'),words('asr',5,'This week’s 12 million',10),words('asr',10,'pound jackpot.'));
+  assert.equal(d.fusion.active(),true);
+});

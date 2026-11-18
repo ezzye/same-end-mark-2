@@ -4,16 +4,21 @@ type Reading = {text:string; confidence:number; reliable?:string};
 export type ProgrammeCueText = {kind:'subtitle'|'graphic';text:string};
 
 /** Captured pixels are the only source of subtitles when sharing another tab, window or screen. */
-export async function cropProgrammeSubtitle(frame:ImageBitmap, region:'lower'|'upper'='lower'):Promise<Blob|undefined> {
+export async function cropProgrammeSubtitle(frame:ImageBitmap, region:'lower'|'upper'|'raised'='lower'):Promise<Blob|undefined> {
   if(frame.width<400||frame.height<225)return;
   const upper=region==='upper';
-  const x=Math.round(frame.width*(upper?.08:.12)), y=Math.round(frame.height*(upper?.11:.72));
-  const width=upper?Math.round(frame.width*.67):frame.width-2*x, height=Math.round(frame.height*(upper?.19:.25));
+  const raised=region==='raised';
+  const x=Math.round(frame.width*(region==='lower'?.12:.08));
+  const y=Math.round(frame.height*(upper?.11:raised?.55:.72));
+  const width=upper?Math.round(frame.width*.67):frame.width-2*x;
+  const height=Math.round(frame.height*(upper?.19:raised?.42:.25));
   const canvas=document.createElement('canvas');
   const scale=Math.min(2.4,1440/width);
   canvas.width=Math.round(width*scale);canvas.height=Math.round(height*scale);
   const ctx=canvas.getContext('2d');
   if(!ctx)return;
+  // Cover both the lower third and the area immediately above it, where captions
+  // may be raised to clear other graphics; exclude the outer capture margins.
   // Upscale small caption fonts without reading the address bar or other tabs.
   ctx.imageSmoothingQuality='high';
   ctx.drawImage(frame,x,y,width,height,0,0,canvas.width,canvas.height);

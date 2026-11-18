@@ -23,13 +23,15 @@ export type ProgrammeEvent = {
 type Span = {startMs:number; endMs:number};
 type Outcome = 'lead'|'level'|'first'|'reduce'|'extend'|'scoreline';
 type TextCue = TextInput & {
-  words:string; goal:boolean; direct:boolean; outcome?:Outcome; replay:boolean; veto:boolean; ad:number; breaks:boolean; returns:boolean;
+  words:string; goal:boolean; direct:boolean; outcome?:Outcome; replay:boolean; veto:boolean;
+  ad:number; breaks:boolean; returns:boolean; sponsorIdent:boolean; transitionContext:boolean;
+  music:boolean; competition:boolean; prize:boolean; competitionEnd:boolean;
 };
 type Read = {atMs:number; score:BoardScore; layout:string; clockMs:number};
 type Stable = {last:Read; first:Read; old?:Read; strong:boolean};
 type ScoreCandidate = {old:Read; first:Read; confirmed:Read; strong:boolean; score:ScoreChangeReading};
 export type ScoreFrameTimes = {lastOldMs:number; firstChangedMs:number; confirmedMs:number};
-type Ad = {startMs:number; lastMs:number; signals:Set<ProgrammeEventSignal>};
+type Ad = {startMs:number; lastMs:number; signals:Set<ProgrammeEventSignal>; mode?:'sponsored'|'competition'};
 
 const ANALYSIS_MS = 90_000;
 const BOARD_PAIR_MS = 17_000;
@@ -45,19 +47,84 @@ const replayLive = /\b(?:back (?:with|to) (?:the )?live|live action (?:again|now
 const adjudication = /\b(?:no goal|goal (?:has been |is )?(?:ruled out|disallowed)|ruled it out|offside|checking (?:the|a) goal|VAR (?:check|review))\b/i;
 const breakAnnouncement = /\b(?:we(?:'ll| will) be (?:right )?back (?:after|in|shortly)|we(?:'ll| will) (?:take|be taking) (?:a|the) (?:short |quick )?break|time for (?:a|the) (?:short |quick |commercial )?break|(?:go|going) to (?:a|the) (?:short |quick |commercial )?break|after (?:these|the) (?:ads|adverts|commercials))\b/i;
 const adMarker = /^(?:ad break|advertisement|advertising break|commercial break)[.! ]*$/i;
-const backAnnouncement = /\b(?:welcome back|back (?:with|to) (?:the )?live (?:action|coverage|match)|back (?:at|with|to) (?:the|our) (?:stadium|match|studio|coverage)|we(?:'re| are) back (?:with|for|in))\b/i;
+const backAnnouncement = /\b(?:welcome back|back (?:with|to) (?:the )?live (?:action|coverage|match)|back (?:at|with|to|in) (?:the|our) (?:stadium|match|studio|coverage)|we(?:'re| are) back (?:with|for|in))\b/i;
 const explicitGraphicGoal = /^(?:GOAL[! ]*|GOAL FOR [A-Z][A-Z .'-]{2,})$/i;
 const presentCall = /\b(?:it(?:'s| is) (?:in|a goal)|scores? (?:for|again)|(?:and|he|she|they) scores?\b|what a (?:goal|finish)|(?:has|have|just) scored|equalis(?:es|ed)|equaliz(?:es|ed))\b|^\s*goal[!.]|\b[A-Z][a-z'-]{2,}\s+scores\s*[!.]$/i;
-const nonCurrent = /\b(?:if|could|might|would|almost|nearly|chance to|looking to|hopes? to|needs? to|looking for|ought to|whether|should|failed to|wanted to|going to|can (?:take|make|score)|who (?:will|can)|next goal|must (?:take|make|score)|chance of|saved|previously|earlier|back then|yesterday|last (?:season|match|week|year|time)|used to|ago|scored by|called (?:off|back)|no goal|not a goal|never scored)\b/i;
+const nonCurrent = /\b(?:in(?:to)? the (?:arms|hands) of|(?:did not|didn't|fails? to|unable to|cannot|can't) scor(?:e|es)|if|could|might|would|almost|nearly|chance to|looking to|hopes? to|needs? to|looking for|ought to|whether|should|failed to|wanted to|going to|can (?:take|make|score)|who (?:will|can)|next goal|must (?:take|make|score)|chance of|saved|previously|earlier|back then|yesterday|last (?:season|match|week|year|time)|used to|ago|scored by|called (?:off|back)|no goal|not a goal|never scored)\b/i;
 const outcomes: {name:Outcome; pattern:RegExp}[] = [
   {name:'lead', pattern:/\b(?:takes?|have taken|has taken|take back|regains?|retakes?|has regained) (?:back )?(?:the|a) lead\b|\b(?:lead|leads) for the first time\b/i},
   {name:'level', pattern:/\b(?:equalis(?:es|ed)|equaliz(?:es|ed)|levels? (?:the (?:match|game|scores?)|things)|(?:has|have) levelled|they(?:'re| are) (?:back )?level|it(?:'s| is) all square)\b/i},
   {name:'first', pattern:/\b(?:strikes? first|(?:has|have) struck first|opens? the scoring|(?:has|have) opened the scoring|breaks? the deadlock)\b/i},
   {name:'reduce', pattern:/\b(?:pulls?|(?:has|have) pulled) (?:a|one|two) (?:goal )?back\b|\bhalves? the deficit\b/i},
-  {name:'extend', pattern:/\b(?:doubles?|(?:has|have) doubled|extends?|(?:has|have) extended) (?:(?:the|his|her|their|its) )?lead\b|\b(?:adds?|(?:has|have) added) a (?:second|third|fourth|fifth)\b/i},
+  {name:'extend', pattern:/\b(?:heads?|towers?|fires?|puts?|sends?)\b[^.!?]{0,45}\binto (?:a|the) (?:one|two|three|four|five|[1-5])[- ]goal lead\b|\b(?:doubles?|(?:has|have) doubled|extends?|(?:has|have) extended) (?:(?:the|his|her|their|its) )?lead\b|\b(?:adds?|(?:has|have) added) a (?:second|third|fourth|fifth)\b/i},
   {name:'scoreline',pattern:/\b(?:makes? it|(?:has|have) made it|it(?:'s| is) now|it(?:'s| is) in[, ]+and it(?:'s| is)) (?:[0-9]{1,2}|nil|one|two|three|four|five|six|seven|eight|nine)(?:\s*(?:[-–:]|\bto\b)\s*|\s+)(?:[0-9]{1,2}|nil|one|two|three|four|five|six|seven|eight|nine)\b/i},
 ];
+const comeback = /\bback in the (?:game|match)\b/i;
+const currentScoreline = /\bit(?:'s| is)\s+(?:[0-9]{1,2}|nil|one|two|three|four|five)[-–:]\s*(?:[0-9]{1,2}|nil|one|two|three|four|five)\s+to\s+[a-z]/i;
+const scoringWithOrdinal = /\b(?:scores|they score)\b[^.!?]{0,25}\b(?:second|third|fourth|fifth)\s+for\s+[a-z]/i;
+// Whisper can split an action immediately before "goal lead". A following
+// present-tense lead statement must independently confirm the same margin.
+const unfinishedLeadAction = /\b(?:heads?|towers?|powers?|fires?|puts?|sends?)\b[^.!?]{0,45}\binto (?:a |the )?(one|two|three|four|five|[1-5])[-, ]*$/i;
+const spokenLeadMargin = /\bleads? by (one|two|three|four|five|[1-5]) goals?\b/i;
+function marginNumber(value:string|undefined) {
+  const names=['one','two','three','four','five'];
+  return value && (Number(value) || names.indexOf(value.toLowerCase())+1);
+}
 const sponsor = /\b(?:sponsored by|sponsors? of|partners? of|brought to you by|in association with)\b/i;
+// These are transition clues, never sufficient on their own: sponsorship also
+// appears over live play, and music can accompany editorial highlights.
+const sponsorIdent = /\b(?:sponsors? (?:the |our )?(?:coverage|broadcast)|sponsors? [a-z0-9 ]{1,40} coverage|coverage of .{1,80} football)\b/i;
+const transitionContext = /\b(?:half[ -]?time|full[ -]?time|final whistle|bye[ -]?bye|goodbye)\b/i;
+const musicCue = /^(?:\[music\]|\(.*music.*\)|♪.*)$/i;
+const competitionIntro = /\b(?:our|the) (?:[a-z0-9]+ ){0,3}competition\b/i;
+const prizeOffer = /\b(?:chance to win\b.{0,30}(?:prize|jackpot|tickets?|trip|cash|£|\d)|win an? (?:amazing |incredible )?(?:£|[0-9])|[\d,]+ (?:million |thousand )?pounds? jackpot|[\d,]+ (?:million |thousand )pound jackpot)|£[\d,]+ jackpot/i;
+const competitionClose = /\bgood luck\b/i;
+// An explicit handover can confirm the boundary before a commercial mentions a price.
+const halfTimeHandover = /\b(?:as we (?:go|head)|we(?:'re| are) (?:going|heading)|we now (?:go|head)) into (?:the |a )?half[ -]?time (?:break|interval)\b/i;
+const signOff = /(?:^|[.!?]\s*)(?:bye[ -]?bye|goodbye|good[ -]?night)(?: everyone| from (?:all of )?us)?[.! ]*$/i;
+const upcomingProgramme = /\b(?:next (?:saturday|sunday|weekend|week)|coming up next|join us (?:again|next)|thanks for (?:watching|joining us))\b/i;
+function programmeHandover(ident:TextCue, recent:TextCue[]):TextCue[]|undefined {
+  const narration=recent.filter(c=>c.kind!=='graphic' && !c.replay);
+  const music=narration.find(c=>c.music && c.startMs>=ident.startMs-16_000 && c.startMs<=ident.endMs+12_000);
+  if(!music)return;
+  const before=narration.filter(c=>c.endMs<=ident.startMs && c.startMs>=ident.startMs-85_000);
+  const interval=before.find(c=>c.endMs>=ident.startMs-55_000 && halfTimeHandover.test(c.text) &&
+    !/\b(?:if|would|might|yesterday|earlier)\b/i.test(c.text));
+  if(interval)return [interval,music];
+  const farewell=before.find(c=>c.endMs>=ident.startMs-45_000 && signOff.test(c.text));
+  const listing=farewell && before.find(c=>c.endMs<=farewell.startMs && upcomingProgramme.test(c.text));
+  if(listing && farewell)return [listing,farewell,music];
+}
+type BreakTransition = {mode:'sponsored'|'competition';anchor:TextCue;evidence:TextCue[]};
+function breakTransition(available:TextCue[],nowMs:number):BreakTransition|undefined {
+  // Accept a recent boundary only. A sales line minutes later cannot retroactively open a break.
+  const recent=available.filter(cue=>cue.endMs>nowMs-50_000 && !cue.replay);
+  for(const ident of recent.filter(cue=>cue.sponsorIdent)){
+    if(recent.some(c=>c.startMs>ident.startMs+20_000 && (c.returns||c.sponsorIdent)))continue;
+    const after=recent.filter(c=>c.startMs>=ident.endMs);
+    const nearby=after.filter(c=>c.startMs-ident.endMs<=15_000);
+    for(const line of nearby){
+      if(line.prize)return {mode:'sponsored',anchor:ident,evidence:[ident,line]};
+      // The prize amount and "pound jackpot" can land in successive speech windows.
+      const next=after.find(c=>c.kind===line.kind && c.startMs>=line.endMs && c.startMs-line.endMs<=2_000 && c!==line);
+      if(next && prizeOffer.test(line.text+' '+next.text))return {mode:'sponsored',anchor:ident,evidence:[ident,line,next]};
+    }
+    const before=available.filter(c=>!c.replay && c.startMs<ident.startMs && ident.startMs-c.endMs<=40_000);
+    const phase=before.find(c=>c.transitionContext);
+    if(!phase)continue;
+    const music=before.find(c=>c.music && ident.startMs-c.endMs<=16_000);
+    const signOffCue=before.find(c=>signOff.test(c.text));
+    const sale=after.find(c=>c.ad>=2 && !c.sponsorIdent);
+    const handover=programmeHandover(ident,available);
+    if(handover)return {mode:'sponsored',anchor:ident,evidence:[ident,phase,...handover]};
+    const bridge=music??signOffCue;
+    if(sale && bridge)return {mode:'sponsored',anchor:ident,evidence:[ident,phase,bridge,sale]};
+  }
+  for(const intro of recent.filter(cue=>cue.competition)){
+    const prize=recent.find(c=>c.prize && Math.abs(c.startMs-intro.startMs)<=15_000);
+    if(prize)return {mode:'competition',anchor:intro,evidence:[intro,prize]};
+  }
+}
 const timeValid = (ms:number) => Number.isFinite(ms) && ms >= 0 && ms <= 86_400_000;
 const overlap = (start:number,end:number,span:Span) => start < span.endMs && end > span.startMs;
 const sameMatch = (a:Read,b:Read) => a.score.home === b.score.home && a.score.away === b.score.away;
@@ -96,16 +163,23 @@ function textCue(input:TextInput):TextCue|undefined {
   let direct=false, outcome:Outcome|undefined;
   if(!isReplay&&!veto&&!breaks&&ad<2)for(const clause of text.match(/[^.!?]+[.!?]?/g)??[]){
     if(nonCurrent.test(clause))continue;
-    direct ||= isGoalEventCue(clause) || presentCall.test(clause) ||
+    direct ||= isGoalEventCue(clause) || presentCall.test(clause) || scoringWithOrdinal.test(clause) ||
       (input.kind==='graphic'&&explicitGraphicGoal.test(clause.trim()));
     outcome ??= outcomes.find(rule=>rule.pattern.test(clause))?.name;
+    if(scoringWithOrdinal.test(clause))outcome ??= 'extend';
   }
-  return {...input,text,words,goal:direct||!!outcome,direct,outcome,replay:isReplay,veto,ad:returns ? 0 : ad,breaks,returns};
+  const narration=input.kind!=='graphic';
+  return {...input,text,words,goal:direct||!!outcome,direct,outcome,replay:isReplay,veto,ad:returns ? 0 : ad,breaks,returns,
+    sponsorIdent:narration&&sponsorIdent.test(text), transitionContext:narration&&transitionContext.test(text),
+    music:narration&&musicCue.test(text), competition:narration&&competitionIntro.test(text),
+    prize:narration&&prizeOffer.test(text), competitionEnd:narration&&competitionClose.test(text)};
 }
 
 export function isUsableProgrammeCueText(text:string,kind:'graphic'|'subtitle') {
   const cue=textCue({kind,text,startMs:0,endMs:1});
-  return !!cue && (cue.goal || cue.replay || cue.veto || cue.ad>0 || cue.breaks || cue.returns);
+  return !!cue && (cue.goal || cue.replay || cue.veto || cue.ad>0 || cue.breaks || cue.returns ||
+    (kind==='subtitle' && (cue.sponsorIdent || cue.transitionContext || cue.music || cue.competition || cue.prize || cue.competitionEnd ||
+      upcomingProgramme.test(text) || comeback.test(text) || currentScoreline.test(text) || unfinishedLeadAction.test(text) || spokenLeadMargin.test(text))));
 }
 
 function relatedWords(a:string,b:string) {
@@ -174,6 +248,8 @@ export function createProgrammeEventFusion(options:{onEvent:(event:ProgrammeEven
     const positive=recent.filter(t=>t.breaks||t.ad>0);
     if(!ad){
       const boundary=positive.find(t=>t.breaks);
+      const available=texts.filter(t=>t.endMs<=nowMs && t.startMs>floor);
+      const candidate=breakTransition(available,nowMs);
       // The same spoken line and subtitle may arrive twice. It is one ad cue.
       const distinct:TextCue[]=[];
       for(const t of positive){
@@ -181,31 +257,43 @@ export function createProgrammeEventFusion(options:{onEvent:(event:ProgrammeEven
         if(!equal)distinct.push(t);
       }
       const qualified=distinct.filter(t=>t.ad>=2);
+      const firstCandidate=candidate?.anchor??positive[0];
       const liveBoard=stable&&!stable.old&&stable.last===lastRead && nowMs-stable.last.atMs<=8_000 &&
-        positive[0] && stable.first.atMs<=positive[0].startMs && stable.last.atMs>=positive[0].startMs-3_000;
+        firstCandidate && stable.first.atMs<=firstCandidate.startMs && stable.last.atMs>=firstCandidate.startMs-3_000;
       // Sales and sponsorship copy can appear below a running match.
-      const evidence=boundary?[boundary]:!liveBoard&&distinct.length>=2&&qualified.length&&distinct.reduce((n,t)=>n+t.ad,0)>=4?distinct:[];
+      const transition=liveBoard||boundary ? undefined : candidate;
+      const salesEvidence=distinct.length>=2 && qualified.length>0 && distinct.reduce((n,t)=>n+t.ad,0)>=4;
+      const evidence=boundary ? [boundary] : transition?.evidence ?? (!liveBoard&&salesEvidence ? distinct : []);
       if(evidence.length){
-        const first=evidence[0];
+        const first=transition?.anchor ?? evidence[0];
         const before=stable?.last;
         const missingBoard=before && first.startMs-before.atMs>=2_000 && first.startMs-before.atMs<=12_000;
-        const startMs=boundary?first.startMs:missingBoard?Math.max(before.atMs,first.startMs-5_000):first.startMs;
-        const corroborating=positive.filter(t=>t.endMs>=first.endMs-3_000);
-        ad={startMs,lastMs:Math.max(...evidence.map(t=>t.endMs)),signals:new Set(corroborating.map(t=>t.kind))};
+        let startMs=first.startMs;
+        if(transition?.mode==='sponsored')startMs=Math.max(0,startMs-5_000);
+        else if(!transition&&!boundary&&missingBoard)startMs=Math.max(before.atMs,startMs-5_000);
+        const corroborating=transition ? evidence : positive.filter(t=>t.endMs>=first.endMs-3_000);
+        ad={startMs,lastMs:Math.max(...evidence.map(t=>t.endMs)),signals:new Set(corroborating.map(t=>t.kind)),mode:transition?.mode};
         emit('ad-start',startMs,{startMs,endMs:Math.max(startMs+1,first.endMs)},ad.signals);
       }
     }
     if(!ad)return;
     const span=ad;
+    // Late ASR can classify an already detected on-screen competition.
+    if(!span.mode && recent.some(t=>t.competition&&t.prize&&Math.abs(t.startMs-span.startMs)<=15_000))span.mode='competition';
     const after=recent.filter(t=>t.startMs>=span.startMs+1_000);
-    const returnCue=after.find(t=>t.returns && t.startMs>=span.lastMs-1_000);
+    const returnCue=after.find(t=>(t.returns && t.startMs>=span.lastMs-1_000) ||
+      (span.mode==='sponsored' && t.sponsorIdent && t.startMs>=span.startMs+30_000) ||
+      (span.mode==='competition' && t.competitionEnd && t.startMs>=span.startMs+10_000));
     for(const t of after){
       if(returnCue&&t.startMs>=returnCue.startMs)break;
       if(t.breaks||t.ad>=2){span.lastMs=Math.max(span.lastMs,t.endMs);span.signals.add(t.kind)}
     }
     const returnBoard=stable && !stable.old && stable.first.atMs>=span.lastMs+11_000 &&
       stable.first.atMs-span.startMs>=18_000 ? stable.first.atMs : undefined;
-    const endMs=returnCue?.startMs ?? returnBoard ?? (nowMs>=span.lastMs+AD_HOLD_MS?span.lastMs+AD_HOLD_MS:undefined);
+    const timeout=span.mode==='sponsored'?180_000:span.mode==='competition'?70_000:AD_HOLD_MS;
+    const deadline=span.mode==='sponsored'?span.startMs+timeout:span.lastMs+timeout;
+    const spokenEnd=returnCue && (returnCue.returns?returnCue.startMs:returnCue.endMs);
+    const endMs=spokenEnd ?? returnBoard ?? (nowMs>=deadline?deadline:undefined);
     if(endMs===undefined||endMs<=span.startMs)return;
     const endSignals=returnCue?[returnCue.kind]:returnBoard!==undefined?['scoreboard' as const]:span.signals;
     mark(span.startMs,endMs);
@@ -232,6 +320,9 @@ export function createProgrammeEventFusion(options:{onEvent:(event:ProgrammeEven
     finishedGoals.push({atMs,score:score&&{...score}});
     emit('goal',atMs,span,evidence,score,scoreFrames);
   }
+  function unchangedBoardDuring(atMs:number) {
+    return stable && !stable.old && stable.first.atMs<=atMs-2_000 && stable.last.atMs>=atMs+15_000 && lastRead===stable.last;
+  }
   function processGoals() {
     const calls=texts.filter(t=>t.goal && t.endMs<=nowMs && !replayAt(t.startMs));
     pendingScore=pendingScore.filter(p=>{
@@ -247,6 +338,20 @@ export function createProgrammeEventFusion(options:{onEvent:(event:ProgrammeEven
         ['scoreboard',...nearby.map(t=>t.kind),...(surges.length?['crowd' as const]:[])],p.score,{lastOldMs:p.old.atMs,firstChangedMs:p.first.atMs,confirmedMs:p.confirmed.atMs});
       return false;
     });
+    // Adjacent clauses can describe the action and its result separately. An
+    // unchanged live board, a replay or a denied goal takes priority over speech.
+    const narration=texts.filter(t=>t.kind!=='graphic'&&!t.replay&&!t.veto&&!nonCurrent.test(t.text)&&t.endMs<=nowMs&&!replayAt(t.startMs));
+    for(const call of narration){
+      const comebackCall=comeback.test(call.text);
+      const margin=marginNumber(unfinishedLeadAction.exec(call.text)?.[1]);
+      if(!comebackCall&&!margin)continue;
+      if(call.startMs+GOAL_TEXT_WAIT_MS>nowMs || nowMs-call.endMs>GOAL_TEXT_WAIT_MS+14_000 || goalBlocked(call.startMs))continue;
+      const result=narration.find(t=>t!==call && t.startMs>=call.startMs && t.startMs<=call.endMs+8_000 &&
+        (comebackCall?currentScoreline.test(t.text):marginNumber(spokenLeadMargin.exec(t.text)?.[1])===margin));
+      const surge=crowds.find(s=>s.endMs<=nowMs&&overlap(call.startMs-(margin?14_000:8_000),call.startMs+2_000,s));
+      if(!surge||!result||unchangedBoardDuring(call.startMs))continue;
+      reportGoal(call.startMs,{startMs:Math.min(call.startMs,surge.startMs),endMs:Math.max(result.endMs,surge.endMs)},[call.kind,result.kind,'crowd']);
+    }
     for(const call of calls){
       if(call.startMs+GOAL_TEXT_WAIT_MS>nowMs||nowMs-call.endMs>GOAL_TEXT_WAIT_MS+14_000||goalBlocked(call.startMs))continue;
       const nearby=calls.filter(t=>Math.abs(t.startMs-call.startMs)<=11_000);
@@ -268,8 +373,7 @@ export function createProgrammeEventFusion(options:{onEvent:(event:ProgrammeEven
       if(!voiced||(!graphic&&!supportedBySound&&!corroborated))continue;
       // A scoreboard that remains continuously unchanged during the call
       // is stronger than caption wording or a crowd rise.
-      if(stable && !stable.old && stable.first.atMs<=call.startMs-2_000 &&
-         stable.last.atMs>=call.startMs+15_000 && lastRead===stable.last)continue;
+      if(unchangedBoardDuring(call.startMs))continue;
       reportGoal(voiced.startMs,{startMs:Math.min(voiced.startMs,surge?.startMs??voiced.startMs),
         endMs:Math.max(...nearby.map(t=>t.endMs),surge?.endMs??voiced.endMs)},
         [...nearby.map(t=>t.kind),...(surge?['crowd' as const]:[])]);

@@ -1641,8 +1641,9 @@ async function grabScoreboardStrip(hint?:ScoreRibbonHint){
  const track=screenReadingTrack,Capture=(window as any).ImageCapture;if(!track||track.readyState!=='live'||!moments.active||typeof Capture!=='function')return;
  const frame:ImageBitmap=await new Capture(track).grabFrame();
  try{
-  const [crops,subtitle,upperSubtitle]=await Promise.all([cropScreenReadingFrame(frame,hint),cropProgrammeSubtitle(frame),cropProgrammeSubtitle(frame,'upper')]);
-  return crops&&{...crops,subtitle,upperSubtitle};
+  const [crops,subtitle,upperSubtitle,raisedSubtitle]=await Promise.all([cropScreenReadingFrame(frame,hint),
+   cropProgrammeSubtitle(frame),cropProgrammeSubtitle(frame,'upper'),cropProgrammeSubtitle(frame,'raised')]);
+  return crops&&{...crops,subtitle,upperSubtitle,raisedSubtitle};
  }finally{frame.close()}
 }
 const screenReading=createScreenReading({

@@ -19,6 +19,7 @@ export type ScreenReadingCrops = {
   splitEdges?: Edge[];
   subtitle?: Blob;
   upperSubtitle?: Blob;
+  raisedSubtitle?: Blob;
 };
 export type ScreenReadingState={enabled:boolean;phase:'off'|'loading'|'watching'|'failed';reading?:ScreenReading&{atMs:number;sampleMonoMs:number};round?:{value:number;atMs:number};history:(ScreenReading&{atMs:number;sampleMonoMs:number;confirmed:boolean})[];
  metrics:{loadMs?:number;grabs:number;reads:number;withScore:number;lastReadMs?:number;totalReadMs:number;lastGrabMs?:number;totalGrabMs:number}};
@@ -274,7 +275,14 @@ export async function readScreenReadingFrame(image:Blob|ScreenReadingCrops, engi
   // Many broadcasts move captions over the top of the picture.
   const upper=crops?.upperSubtitle&&await engine.recognise(crops.upperSubtitle,options).catch(()=>undefined);
   if(!current())return {};
-  observedText(programmeCueText(subtitle,bottom?[top,bottom]:[top],upper));
+  const graphics=bottom?[top,bottom]:[top];
+  let cues=programmeCueText(subtitle,graphics,upper);
+  if(crops?.raisedSubtitle && !cues.some(cue=>cue.kind==='subtitle')){
+    const raised=await engine.recognise(crops.raisedSubtitle,options).catch(()=>undefined);
+    if(!current())return {};
+    cues=programmeCueText(raised,graphics,upper);
+  }
+  observedText(cues);
  }
  if(crops?.splitEdges?.length)return {};
  if(typeof top.text!=='string'||top.text.length>4000||bottom&&(typeof bottom.text!=='string'||bottom.text.length>4000))return {};
