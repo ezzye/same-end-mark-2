@@ -331,3 +331,5 @@ The [native-capture cellular trial](scoreboard-outcomes-20261118.md#native-captu
 [Replying to a highlight in a busy room](replies-in-busy-rooms-20261118.md) records an SF-01 and SF-07 failure after 224 earlier posts, the corrected conversation view and the scope of its browser check. [Dark scoreboard highlights](dark-scoreboard-highlights-20261118.md) records a native Mac capture and deliberate playback on a physical Pixel over 5G, with both score states in the decoded clip.
 
 [One Spain–England highlight on 5G](replies-in-busy-rooms-20261118.md#from-the-sharing-mac-to-the-pixel-and-a-new-viewer) records the signed score card, deliberate playback on a physical Pixel, an acknowledged reply and a fresh viewer landing at that post. The two earlier omissions and the incomplete host link cleanup remain part of the SF-01, SF-02, SF-06 and SF-07 evidence.
+
+[Reading a score across a gap](score-reading-through-a-gap-20261118.md) records how a viewer can receive a corroborated screen observation while the recording lacks a safe score-change bracket. It contributes to SF-01 and SF-06.

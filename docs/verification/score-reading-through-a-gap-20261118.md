@@ -1,0 +1,17 @@
+# Reading a football score when the video evidence has a gap
+
+In two private Spain–England phone trials, the Mac displayed both scores but the viewer received no score-change clip. In the first, the next image grab came only 2.142 seconds after a probable changed reading. This timing is consistent with the reader requesting an early confirmation. The underlying OCR decisions were not recorded. A controlled reproduction with one missed confirmation gave the same visible symptoms. The two original trials do not establish what was in the missing frames.
+
+## What reaches a viewer
+
+Four compatible observations still qualify a score change for video selection. When that sequence breaks, two stable old readings and two independently stable new readings can support a *text* post about the newly observed board. The advancing match clock must be consistent with elapsed capture time, within 60 seconds of the last confirmed old frame. Both stable pairs must have the same teams in the same order, graphic layout and edge. Only one team's single increment above the previously confirmed totals qualifies. An empty OCR result can interrupt the sequence. Recognised replay or competing graphic, stale or reversed clock, lost capture and a changed publication scope discard the text baseline.
+
+The host signs the observed team codes, totals and elapsed clock minute and second in a new `screen-score` match update. The viewer can read it without fetching media. This observation neither changes a manual score nor gives a scorer or promises footage of a goal. The newest observation is replayed to a late joiner in the ordinary signed room inventory. A page can keep up to eight observations it already received, separately from manual notes. Older clients ignore the unfamiliar kind. The fallback requires football screen reading on the primary sharer. It does not contact an AI provider.
+
+## Review and test conditions
+
+The controlled comparison uses a stock application bundle and private loopback room. The host reader receives a controlled OCR sequence. The viewer and late joiner use the normal peer protocol. A second route uses privately held Spain–England footage and the shipped local OCR engine. None of the footage or private join information is included here.
+
+The independent Editor compared the generic sound-cue card with the new text as displayed to a viewer. The first draft rounded 44:12 to 44 minutes and repeated the source heading. The release candidate preserves the seconds signed by the host and uses the past tense to distinguish the observed score from a current match result. The independent usability critic reviewed the distinction between a readable observation, a claim about a goal and an invitation to play video.
+
+During a local recorded-excerpt test, a neutral field covered the real picture from source seconds 34 through 51 while audio continued. With the original polling cadence, five blank frames were read. The next grab came ten seconds later and yielded a single strong changed reading at 60.5 seconds. The score then disappeared and the intended post was absent. This is a measured miss under a deliberate interruption. For the same condition the reader now maintains the cost-adjusted shorter poll for up to 30 seconds after a confirmed board. A plausible returning change gets an early second read. Neither scheduling change reduces the evidence needed for video or text.

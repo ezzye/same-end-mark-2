@@ -1,5 +1,5 @@
 import { randomKey } from './authority';
-import { MATCH_LIFETIME_MS, matchBytes, signMatchUpdate, validateMatchUpdate, type MatchScore, type MatchUpdate, type UnsignedMatchUpdate } from './match-contract';
+import { MATCH_LIFETIME_MS, SCREEN_SCORE_HISTORY, matchBytes, signMatchUpdate, validateMatchUpdate, type MatchScore, type MatchUpdate, type UnsignedMatchUpdate } from './match-contract';
 
 export type MatchRoomContext = {
   roomId: string; sourceKey: string; privateKey?: CryptoKey; current: () => boolean;
@@ -13,6 +13,7 @@ export function createMatchRoom(added: (entry: MatchUpdate) => void = () => {}) 
   let ctx: MatchRoomContext | undefined, binding: string | undefined, generation = 0, nextSequence = 0;
   let pending: object | undefined;
   let latestScore: MatchUpdate | undefined, scoreHigh = -1;
+  let latestScreenScore: MatchUpdate | undefined, screenScoreHigh = -1;
   const history = new Map<string, MatchUpdate>();
   // Keep the latest signed revision for reconciliation, even after it leaves the visible history.
   const retained = new Map<string, MatchUpdate>();
@@ -23,12 +24,13 @@ export function createMatchRoom(added: (entry: MatchUpdate) => void = () => {}) 
   const queues = new Map<string, { items: string[]; failures: number; timer?: ReturnType<typeof setTimeout> }>();
   const identity = (c: MatchRoomContext) => JSON.stringify([c.roomId, c.sourceKey]);
   function stopQueues() { for (const q of queues.values()) if (q.timer) clearTimeout(q.timer); queues.clear(); }
-  function wipe() { history.clear(); retained.clear(); editorialIds.clear(); revisions.clear(); sequences.clear(); latestScore = undefined; scoreHigh = -1; nextSequence = 0; rates.clear(); stopQueues(); }
+  function wipe() { history.clear(); retained.clear(); editorialIds.clear(); revisions.clear(); sequences.clear(); latestScore = undefined; scoreHigh = -1; latestScreenScore = undefined; screenScoreHigh = -1; nextSequence = 0; rates.clear(); stopQueues(); }
   function purge() {
     const now = Date.now();
     for (const [id, entry] of history) if (entry.expiresAtMs <= now) history.delete(id);
     for (const [id, entry] of retained) if (entry.expiresAtMs <= now) retained.delete(id);
     if (latestScore && latestScore.expiresAtMs <= now) latestScore = undefined;
+    if (latestScreenScore && latestScreenScore.expiresAtMs <= now) latestScreenScore = undefined;
   }
   function apply(input: MatchUpdate) {
     // Do not retain mutable objects owned by a caller or a parsed message.
@@ -39,16 +41,19 @@ export function createMatchRoom(added: (entry: MatchUpdate) => void = () => {}) 
     purge();
     const previous = revisions.get(e.id), known = sequences.get(e.sequence);
     if (known !== undefined || sequences.size >= LIMIT || (e.kind === 'editorial' && !editorialIds.has(e.id) && editorialIds.size >= VISIBLE) || (previous && (previous.kind !== e.kind || e.revision <= previous.revision || e.sequence <= previous.sequence)) ||
-        (e.kind === 'score' && e.sequence <= scoreHigh)) return false;
+        (e.kind === 'score' && e.sequence <= scoreHigh) || (e.kind === 'screen-score' && e.sequence <= screenScoreHigh)) return false;
     sequences.set(e.sequence, e.signature);
     revisions.set(e.id, { revision: e.revision, sequence: e.sequence, kind: e.kind });
     nextSequence = Math.max(nextSequence, e.sequence + 1);
     if (e.kind === 'score') { scoreHigh = e.sequence; latestScore = e; }
+    else if (e.kind === 'screen-score') { screenScoreHigh = e.sequence; latestScreenScore = e; }
     else { editorialIds.add(e.id); retained.set(e.id, e); }
     history.delete(e.id);
     history.set(e.id, e);
-    while (history.size > VISIBLE) {
-      const oldest = [...history.values()].reduce((a,b) => a.sequence < b.sequence ? a : b);
+    const screen = e.kind === 'screen-score';
+    const group = [...history.values()].filter(item => (item.kind === 'screen-score') === screen);
+    if (group.length > (screen ? SCREEN_SCORE_HISTORY : VISIBLE)) {
+      const oldest = group.reduce((a,b) => a.sequence < b.sequence ? a : b);
       history.delete(oldest.id);
     }
     try { added(e); } catch {} try { ctx?.changed(); } catch {}
@@ -58,7 +63,7 @@ export function createMatchRoom(added: (entry: MatchUpdate) => void = () => {}) 
     try {
       const m = JSON.parse(raw);
       if (m.type !== 'match-update') return m.type === 'match-hello';
-      return m.expiresAtMs > Date.now() && (m.kind === 'score' ? latestScore?.signature === m.signature : retained.get(m.id)?.signature === m.signature);
+      return m.expiresAtMs > Date.now() && (m.kind === 'score' ? latestScore?.signature === m.signature : m.kind === 'screen-score' ? latestScreenScore?.signature === m.signature : retained.get(m.id)?.signature === m.signature);
     } catch { return false; }
   }
   function enqueue(peer: string, messages: string[]) {
@@ -68,7 +73,7 @@ export function createMatchRoom(added: (entry: MatchUpdate) => void = () => {}) 
     if (!q) { q = { items: [], failures: 0 }; queues.set(peer, q); }
     q.items = q.items.filter(stillRetained);
     for (const raw of messages) {
-      if (q.items.length >= VISIBLE + 1 || q.items.includes(raw) || matchBytes(raw) > 4096) continue;
+      if (q.items.length >= VISIBLE + 2 || q.items.includes(raw) || matchBytes(raw) > 4096) continue;
       let isScore = false;
       try { const message = JSON.parse(raw); isScore = message.type === 'match-update' && message.kind === 'score'; } catch {}
       if (isScore) q.items.unshift(raw); else q.items.push(raw);
@@ -92,12 +97,14 @@ export function createMatchRoom(added: (entry: MatchUpdate) => void = () => {}) 
   }
   function inventory() {
     purge();
-    return [...(latestScore ? [latestScore] : []), ...[...retained.values()].sort((a,b) => a.sequence-b.sequence)].map(e => JSON.stringify(e));
+    return [...(latestScore ? [latestScore] : []), ...(latestScreenScore ? [latestScreenScore] : []), ...[...retained.values()].sort((a,b) => a.sequence-b.sequence)].map(e => JSON.stringify(e));
   }
   function broadcast(e: MatchUpdate) { const c = ctx; if (c) for (const peer of c.peers().slice(0, MAX_PEERS)) enqueue(peer, [JSON.stringify(e)]); }
-  async function publish(kind: 'score' | 'editorial', score: MatchScore | null, editorial: MatchUpdate['editorial'], id: string, revision: number, stillCurrent: () => boolean) {
+  async function publish(kind: 'score' | 'screen-score' | 'editorial', score: MatchScore | null, editorial: MatchUpdate['editorial'], id: string, revision: number, stillCurrent: () => boolean) {
     const c = ctx, v = generation;
     if (!c?.privateKey || !c.current() || !stillCurrent() || pending || nextSequence >= LIMIT || sequences.size >= LIMIT) throw Error('Match updates unavailable');
+    // Keep the final 200 sequence slots available for human updates.
+    if (kind === 'screen-score' && nextSequence >= LIMIT - 200) throw Error('Screen observations unavailable; manual update capacity reserved');
     const now = Date.now(), unsigned: UnsignedMatchUpdate = { type:'match-update', version:'semk2-match/1', roomId:c.roomId, sourceKey:c.sourceKey, id, revision, sequence:nextSequence, issuedAtMs:now, expiresAtMs:now + MATCH_LIFETIME_MS, kind, score, editorial };
     const operation = {};
     pending = operation;
@@ -118,9 +125,10 @@ export function createMatchRoom(added: (entry: MatchUpdate) => void = () => {}) 
       const c = ctx;
       if (!c || !c.current()) return false;
       purge();
-      return (latestScore?.id === id && latestScore.signature === signature) || retained.get(id)?.signature === signature;
+      return (latestScore?.id === id && latestScore.signature === signature) || (history.get(id)?.kind === 'screen-score' && history.get(id)?.signature === signature) || retained.get(id)?.signature === signature;
     },
     publishScore(score: MatchScore, stillCurrent: () => boolean = () => true) { return publish('score', score, null, randomKey(), 0, stillCurrent); },
+    publishScreenScore(score: MatchScore, stillCurrent: () => boolean = () => true) { return publish('screen-score', score, null, randomKey(), 0, stillCurrent); },
     publishEditorial(input: EditorialInput, stillCurrent: () => boolean = () => true) {
       const id = input.id || randomKey(), old = revisions.get(id);
       if ((input.id && (!old || old.kind !== 'editorial')) || (old && old.revision >= 99) || (input.remove && !old)) throw Error('Editorial revision unavailable');

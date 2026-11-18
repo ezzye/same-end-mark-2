@@ -39,3 +39,7 @@ The coordinator's legacy copy of the page does not package the recogniser, so th
 ## Checks
 
 `checks/screen-reading-engine.test.mjs` injects failures, stalls and cancellation at each setup stage and checks worker ownership. `checks/screen-reading.test.mjs`: parsing, including spacing the recogniser really produced; nothing loaded before enabling and nothing scheduled after disabling; two-frame agreement; failed and late loads; same-origin pinned paths and no recogniser in `app.ts`. `checks/clip-context-moments.test.mjs` fences accepted streams against cancelled or ended pickers. Both host capture entry points share that accepted-stream hook; stopping clears the track and worker. `checks/domain-support.test.mjs` and `checks/public-app-assets.test.mjs` include the new pinned files in the Pages manifest.
+
+### Subsequent room observation, 18 November 2026
+
+Football screen reading now can produce a signed text observation in the room when a gap separates two confirmed score pairs and prevents a video bracket. The capture and source checks are described in [the score-reading trial](../verification/score-reading-through-a-gap-20261118.md). Automatic and manually supplied scores have independent signed kinds. The screen observation keeps the source clock and makes no claim about a scorer or the time a goal occurred.

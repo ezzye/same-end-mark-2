@@ -1,6 +1,6 @@
 import {readableNarrative} from './public-narrative';
 import {CLIP_ROOM_CARD_LIMIT} from './clip-policy';
-import type {MatchUpdate} from './match-contract';
+import {SCREEN_SCORE_HISTORY, type MatchUpdate} from './match-contract';
 import type {CommentaryEntry} from './commentary-room';
 import type {FeedEntry} from './room-feed';
 import type {TranscriptEntry} from './transcript-room';
@@ -43,10 +43,16 @@ export function createRoomTimeline() {
   }
   return {
     addMatch(value:MatchUpdate) {
-      const key=`match:${value.id}`;if(entries.has(key))return false;
-      const old=[...entries.values()].filter(e=>e.type==='match');
-      if(old.length>=60){entries.delete(old[0].key);discoveries.delete(old[0].key)}
-      remember(key);entries.set(key,{key,type:'match',value});return true;
+      const screen=value.kind==='screen-score';
+      const key=`${screen?'screen-score':'match'}:${value.id}`;
+      if(entries.has(key))return false;
+      const group=[...entries.values()].filter((item):item is Extract<TimelineItem,{type:'match'}>=>
+        item.type==='match'&&(item.value.kind==='screen-score')===screen);
+      if(group.length>=(screen?SCREEN_SCORE_HISTORY:60)){
+        entries.delete(group[0].key);
+        discoveries.delete(subjectKey('match',group[0].value.id));
+      }
+      remember(subjectKey('match',value.id));entries.set(key,{key,type:'match',value});return true;
     },
     addText(value:FeedEntry) {
       if (textKeys.has(value)) return false;
@@ -151,7 +157,7 @@ export function createRoomTimeline() {
         }else if(item.type==='replay'){
           const entry=liveReplays.get(item.value.id),parent=entry&&liveClips.get(entry.clipId);
           if(!entry||!parent||parent.manifest.sha256!==entry.manifestSha256||entry.expiresAtMs<=Date.now()||parent.expiresAtMs<=Date.now())entries.delete(key);else item.value=entry;
-        }else if(item.type==='match'){const entry=liveMatch.get(item.value.id);if(!entry){entries.delete(key);discoveries.delete(key)}else item.value=entry;} else if (item.type==='text' && !liveText.has(item.value)) {
+        }else if(item.type==='match'){const entry=liveMatch.get(item.value.id);if(!entry){entries.delete(key);discoveries.delete(subjectKey('match',item.value.id))}else item.value=entry;} else if (item.type==='text' && !liveText.has(item.value)) {
           entries.delete(key);textKeys.delete(item.value);
         } else if(item.type==='commentary'){const entry=liveCommentary.get(item.value.id);if(!entry){entries.delete(key);discoveries.delete(key)}else item.value=entry;
         } else if(item.type==='transcript'){for(const member of [...item.value.members]){const entry=liveTranscripts.get(member.id);if(!entry)removeTranscript(member.id);else {const index=item.value.members.findIndex(x=>x.id===member.id);if(index>=0)item.value.members[index]=entry}}
