@@ -69,3 +69,21 @@ test('source note captions use neutral titles and readable original details',()=
  assert.equal(clipPresentation(card).original,'Archive replay.');
  assert.equal(clipPresentation(card).caption,'Archive replay.');
 });
+
+test('a one-point change is read from the side that gained, in the original screen order',()=>{
+ const cases=[
+  ['2-2>3-2','HAL moved ahead'], ['0-0>0-1','MAR moved ahead'],
+  ['1-2>2-2','HAL drew level'], ['4-3>4-4','MAR drew level'],
+  ['1-0>2-0','HAL extended their lead'], ['0-1>0-2','MAR extended their lead'],
+  ['0-3>1-3','HAL narrowed the gap'], ['4-1>4-2','MAR narrowed the gap'],
+ ];
+ for(const [transition,outcome] of cases){
+  const card={caption:`Score: HAL MAR ${transition}`,issuedAtMs:1000};
+  const [before,after]=transition.replaceAll('-','–').split('>');
+  assert.equal(clipPresentation(card).caption,`${outcome} on the shared scoreboard, from HAL ${before} MAR to HAL ${after} MAR.`);
+ }
+ for(const transition of ['0-1>1-0','1-0>0-0','0-0>0-0','0-0>0-2']){
+  const card={caption:`Score: HAL MAR ${transition}`,issuedAtMs:1000};
+  assert.equal(clipPresentation(card).caption,card.caption);
+ }
+});

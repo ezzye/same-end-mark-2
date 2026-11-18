@@ -21,14 +21,28 @@ export function clipScoreChangeCaption(score:ClipScoreTransition,partial:boolean
  return `Score: ${home} ${away} ${fromHome}-${fromAway}>${toHome}-${toAway}${partial?' · partial':''}${note?` · Source: ${note}`:''}`;
 }
 
-type AutomaticCaption={partial:boolean;possible?:boolean;note?:string;score?:string};
+/** Describe only the change reported in the clip, keeping the graphic's team order. */
+function describeScoreChange(change:ClipScoreTransition){
+ const {home,away,fromHome,fromAway,toHome,toAway}=change;
+ const homeChanged=toHome>fromHome;
+ const team=homeChanged?home:away;
+ const previousMargin=homeChanged?fromHome-fromAway:fromAway-fromHome;
+ let outcome:string;
+ if(previousMargin===0)outcome='moved ahead';
+ else if(previousMargin===-1)outcome='drew level';
+ else if(previousMargin>0)outcome='extended their lead';
+ else outcome='narrowed the gap';
+ return `${team} ${outcome} on the shared scoreboard, from ${home} ${fromHome}–${fromAway} ${away} to ${home} ${toHome}–${toAway} ${away}.`;
+}
+
+type AutomaticCaption={partial:boolean;possible?:boolean;note?:string;score?:string;readings?:string};
 function scoreCaptionInfo(caption:string):AutomaticCaption|undefined {
  const match=/^Score: ([A-Z]{2,4}) ([A-Z]{2,4}) (0|[1-9]\d?)-(0|[1-9]\d?)>(0|[1-9]\d?)-(0|[1-9]\d?)( · partial)?(?: · Source: ([^\r\n]{1,71}))?$/.exec(caption);
  if(!match)return;
  const [,home,away,fromHome,fromAway,toHome,toAway,partial,note]=match;
  const change={home,away,fromHome:Number(fromHome),fromAway:Number(fromAway),toHome:Number(toHome),toAway:Number(toAway)};
  if(!validClipScoreTransition(change))return;
- return {partial:!!partial,note,score:`On screen: ${home} ${fromHome}–${fromAway} ${away} → ${home} ${toHome}–${toAway} ${away}.`};
+ return {partial:!!partial,note,score:describeScoreChange(change),readings:`${home} ${fromHome}–${fromAway} ${away} → ${home} ${toHome}–${toAway} ${away}`};
 }
 
 const sharedTimeOptions={hour:'2-digit',minute:'2-digit',second:'2-digit'} as const;
@@ -60,6 +74,10 @@ function automaticCaptionInfo(caption:string):AutomaticCaption|undefined {
 export function clipSourceNote(card:Pick<ClipCard,'caption'>){return automaticCaptionInfo(card.caption)?.note}
 export function clipScoreObservation(caption:string){
  return automaticCaptionInfo(caption)?.score;
+}
+
+export function clipScoreReadings(caption:string){
+ return scoreCaptionInfo(caption)?.readings;
 }
 
 export function displayClipCaption(caption:string){

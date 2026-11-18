@@ -538,7 +538,7 @@ test('structured scoreboard observations preserve the full note and partial mark
  assert.equal(context.coverage,'partial');
  assert.equal(clipContextNote({caption}),'Partial context');
  assert.equal(clipSourceNote({caption}),note);
- assert.equal(displayClipCaption(caption),'On screen: ABCD 98–99 EFGH → ABCD 99–99 EFGH.');
+ assert.equal(displayClipCaption(caption),'ABCD drew level on the shared scoreboard, from ABCD 98–99 EFGH to ABCD 99–99 EFGH.');
  h.controller.stop();
 });
 
@@ -553,7 +553,7 @@ test('the director and caption reader require short team codes and exactly one b
  assert.equal(h.controller.stats().publicationReservations,0);
  assert(h.controller.observeScoreChange(23000,27000,37000,undefined,score));await tick();
  const [caption]=h.publications[0];
- const observed='On screen: ESP 0–0 ENG → ESP 0–1 ENG.';
+ const observed='ENG moved ahead on the shared scoreboard, from ESP 0–0 ENG to ESP 0–1 ENG.';
  assert.equal(displayClipCaption(caption),observed);
  assert.equal(clipPresentation({caption,issuedAtMs:Date.now()}).original,observed);
  const invalidSignedCaption='Score: ESP ENG 0-0>0-2 · partial · Source: Not a validated note';
@@ -682,7 +682,7 @@ test('a covering spoken or signed clip wins while a scoreboard cue replaces over
   assert.equal(h.publications.length,1,kind);
   assert.equal(h.publications[0][4].hint,kind==='excitement'?'scoreboard':kind==='spoken'?'goal':undefined);
   const [caption,,,,context]=h.publications[0];
-  assert.equal(displayClipCaption(scoreCaption?.text??caption),'On screen: ESP 0–0 ENG → ESP 0–1 ENG.');
+  assert.equal(displayClipCaption(scoreCaption?.text??caption),'ENG moved ahead on the shared scoreboard, from ESP 0–0 ENG to ESP 0–1 ENG.');
   if(kind!=='excitement'){
    assert.equal(scoreCaption.current(),true);
    readingEnabled=false;
@@ -710,7 +710,7 @@ test('a score arriving during decode qualification can still accompany the spoke
  startSigning();await tick();h.controller.wake();await tick();
  assert.equal(h.publications.length,1);
  assert.equal(h.publications[0][4].hint,'goal');
- assert.equal(displayClipCaption(scoreCaption.text),'On screen: ESP 0–0 ENG → ESP 0–1 ENG.');
+ assert.equal(displayClipCaption(scoreCaption.text),'ENG moved ahead on the shared scoreboard, from ESP 0–0 ENG to ESP 0–1 ENG.');
  h.controller.stop();
 });
 

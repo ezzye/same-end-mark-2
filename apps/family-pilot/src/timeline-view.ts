@@ -20,7 +20,7 @@ import type {TimelineItem} from './room-timeline';
 import type {ClipReplay} from './clip-replay-contract';
 import {stillId,type ClipStillCard} from './clip-still-contract';
 import type {ClipAudioAssetCard} from './clip-audio-asset-contract';
-import {clipPresentation,clipMomentTitle,clipMomentReference,clipContextNote,clipSourceNote,clipScoreObservation,displayClipCaption,sharedClipTime,createClipClock} from './clip-presentation';
+import {clipPresentation,clipMomentTitle,clipMomentReference,clipContextNote,clipSourceNote,clipScoreObservation,clipScoreReadings,displayClipCaption,sharedClipTime,createClipClock} from './clip-presentation';
 import {directorEntryEligible,directorWordCount,directorStillCurrent,type DirectorCandidate} from './stream-director-policy';
 import {captureTimelineScroll,restoreTimelineScroll,scrollTimelineLatest,captureExplicitLayoutAnchor,captureSharedReplyAnchor} from './timeline-scroll-anchor';
 
@@ -582,7 +582,9 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
       setText(row.detailTime,[`Shared ${sharedClipTime(card.issuedAtMs,clock)}`,arrival,window].filter(Boolean).join(' · '));
     }
     const chipParent=socialFeed?row.details:row.element.children[0];if(row.chipRow.parentElement!==chipParent)chipParent.append(row.chipRow);
-    setText(row.original,`Sharer’s original caption: ${note??score??card.caption}`);let evidence='';try{evidence=eventEvidence(card.clipId)||''}catch{}setText(row.eventEvidence,evidence);row.eventEvidence.hidden=!evidence;
+    if(score)setText(row.original,`Score reported with this clip · ${clipScoreReadings(card.caption)??score}`);
+    else setText(row.original,`Sharer’s original caption: ${note??card.caption}`);
+    let evidence='';try{evidence=eventEvidence(card.clipId)||''}catch{}setText(row.eventEvidence,evidence);row.eventEvidence.hidden=!evidence;
     setText(row.provenance,`${(card.durationMs/1000).toFixed(1)} seconds · ${(card.totalBytes/1048576).toFixed(1)} MiB · ${local?'Copy on this device':available?`${available} ${available===1?'person reports':'people report'} a copy`:'Copy availability unknown'}`);
     if(socialFeed){
       const body=row.media.parentElement;if(body&&row.buttons.play.parentElement!==body){

@@ -235,7 +235,7 @@ test('social scoreboard clips keep their visible observation, sharer note and sa
  const view=createTimelineView(f.timeline,new f.Element(),f.latest,()=>state,()=>{});
  view.setSocialFeed(true);view.render([scoreboard]);
  const row=f.timeline.firstElementChild,[note,description]=row.children[1].children;
- const observation='On screen: ESP 0–0 ENG → ESP 0–1 ENG.';
+ const observation='ENG moved ahead on the shared scoreboard, from ESP 0–0 ENG to ESP 0–1 ENG.';
  assert.equal(note.textContent,'Sharer’s note · Shared football tab');
  assert.equal(description.textContent,observation);
  state.description={clipId:'one',manifestSha256:'hash',durationMs:scoreboard.value.durationMs,signature:'signed',text:'The commentary discusses a pass.',evidence:[{transcript:{sampleStartMs:0,sampleEndMs:1000}}]};
@@ -592,4 +592,31 @@ test('clip controls read current peer state once per row and refresh their local
    assert.notEqual(b.getAttribute('aria-label'),labels[i]);
   }
  }finally{if(zone===undefined)delete process.env.TZ;else process.env.TZ=zone}
+});
+
+test('the score on a highlight survives the arrival and withdrawal of a related Editor post',()=>{
+ const f=fixture({});
+ const identity={roomId:'room',sourceKey:'source'};
+ const scoreClip={...clip,value:{...clip.value,...identity,signature:'clip-sig',caption:'Score: LIL RED 1-2>2-2'}};
+ const transcript={...identity,id:'speech',signature:'speech-sig',revision:0,startMs:1000,endMs:2000,text:'The ball stays in play.'};
+ const input={key:'transcript:speech',type:'transcript',value:{members:[transcript]}};
+ const post={key:'commentary:desk',type:'commentary',value:{...identity,id:'desk',version:'semk2-commentary/2',kind:'key-moment',
+  headline:'Play continues',text:'The ball stays in play.',significance:3,updated:false,revision:0,edited:false,withdrawn:false,
+  evidence:[{transcript,quote:'stays in play'}]}};
+ f.api.setSocialFeed(true);
+ f.api.setFragmentPosition((kind,id)=>({...identity,subject:{kind,id,signature:kind==='clip'?'clip-sig':'speech-sig'},
+  recordingId:'one',startMs:kind==='clip'?0:1000,endMs:kind==='clip'?3000:2000,uncertaintyMs:0}));
+ const nodes=n=>[n,...n.children.flatMap(nodes)];
+ let firstRow;
+ for(const items of [[input,scoreClip],[input,scoreClip,post],[input,scoreClip,{...post,value:{...post.value,withdrawn:true}}]]){
+  f.api.render(items);
+  const row=f.timeline.children.find(r=>r.dataset.entryType==='clip');
+  if(firstRow)assert.equal(row,firstRow);
+  firstRow=row;
+  const outcome=nodes(row).find(n=>n.textContent==='LIL drew level on the shared scoreboard, from LIL 1–2 RED to LIL 2–2 RED.');
+  assert(outcome && !outcome.hidden);
+  const copy=nodes(row).find(n=>n.className==='clip-editor-copy');
+  if(items.includes(post))assert(copy && !copy.hidden && copy.dataset.editorPost==='desk');
+  else assert(!copy || copy.hidden);
+ }
 });

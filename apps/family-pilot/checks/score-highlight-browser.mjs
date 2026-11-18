@@ -58,7 +58,14 @@ const [home, beforeTotals, away] = expectedBefore.split(' ');
 const [afterHome, afterTotals, afterAway] = expectedAfter.split(' ');
 assert(home === afterHome && away === afterAway);
 const expectedWireCaption = `Score: ${home} ${away} ${beforeTotals.replace('–', '-')}>${afterTotals.replace('–', '-')}`;
-const expectedViewerCaption = `On screen: ${expectedBefore} → ${expectedAfter}.`;
+// Read the expected result from the fixture's scores independently of application code.
+const [h0,a0] = beforeTotals.split('–').map(Number);
+const [h1,a1] = afterTotals.split('–').map(Number);
+const team = h1 > h0 ? home : away;
+const verb = h1 === a1 ? 'drew level' : h0 === a0 ? 'moved ahead' :
+  Math.abs(h1-a1) < Math.abs(h0-a0) ? 'narrowed the gap' : 'extended their lead';
+const expectedOutcome = `${team} ${verb}`;
+const expectedViewerCaption = `${expectedOutcome} on the shared scoreboard, from ${expectedBefore} to ${expectedAfter}.`;
 const scope = published ? 'released Pages and coordinator' : 'loopback app and real local coordinator with testMode disabled';
 const report = {scope, scenario: speechOverlap ? 'controlled-speech-overlap' : recorded ? 'local-recorded-excerpt' : unchanged ? 'unchanged' : 'changed', startedAt: new Date().toISOString(), appSha256: expectedDigest,
   fixture: {before: expectedBefore, after: expectedAfter, changeAtMs: recorded || unchanged ? null : changeAtMs,
