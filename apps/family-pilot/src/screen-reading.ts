@@ -3,6 +3,7 @@
  * A reading is not a verified match fact: a replay can show an old score perfectly clearly. */
 import {inspectScoreStrips, readScoreStrip, type ScoreStripBox} from './score-strip';
 import {createScoreChangeDetector,type ScoreChangeReading} from './score-change-detector';
+import {programmeCueText,type ProgrammeCueText} from './programme-cue-text';
 import {adjacentClockBox, cropClockField, readAdjacentClock, type ClockSide} from './score-clock-field';
 
 export type ScreenReading={score?:{home:string;homeGoals:number;away:string;awayGoals:number};clock?:string};
@@ -16,6 +17,8 @@ export type ScreenReadingCrops = {
   bottom: Blob;
   strips?: {region:Region; blob:Blob; prior?:ScoreRibbonHint; clocks?:{side:ClockSide;blob:Blob}[]}[];
   splitEdges?: Edge[];
+  subtitle?: Blob;
+  upperSubtitle?: Blob;
 };
 export type ScreenReadingState={enabled:boolean;phase:'off'|'loading'|'watching'|'failed';reading?:ScreenReading&{atMs:number;sampleMonoMs:number};round?:{value:number;atMs:number};history:(ScreenReading&{atMs:number;sampleMonoMs:number;confirmed:boolean})[];
  metrics:{loadMs?:number;grabs:number;reads:number;withScore:number;lastReadMs?:number;totalReadMs:number;lastGrabMs?:number;totalGrabMs:number}};
@@ -257,13 +260,23 @@ export function decideScreenReading(topText:string,bottomText?:string):ScreenRea
 }
 
 /** Shared by live capture and the recorded browser check. The generation fence runs between OCR jobs. */
-export async function readScreenReadingFrame(image:Blob|ScreenReadingCrops, engine:ScreenReadingEngine, current=()=>true):Promise<ScreenReadingDecision> {
+export async function readScreenReadingFrame(image:Blob|ScreenReadingCrops, engine:ScreenReadingEngine, current=()=>true, observedText?:(text:ProgrammeCueText[])=>void):Promise<ScreenReadingDecision> {
  const crops='top' in image?image:undefined;
- if(!current()||crops?.splitEdges?.length)return {};
+ if(!current()||(!observedText&&crops?.splitEdges?.length))return {};
  const top=await engine.recognise(crops?crops.top:image as Blob);
  if(!current())return {};
  const bottom=crops?await engine.recognise(crops.bottom):undefined;
  if(!current())return {};
+ if(observedText){
+  const options={tessedit_pageseg_mode:'11',tessedit_char_whitelist:"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789:-+!?£&.'/ "};
+  const subtitle=crops?.subtitle&&await engine.recognise(crops.subtitle,options).catch(()=>undefined);
+  if(!current())return {};
+  // Many broadcasts move captions over the top of the picture.
+  const upper=crops?.upperSubtitle&&await engine.recognise(crops.upperSubtitle,options).catch(()=>undefined);
+  if(!current())return {};
+  observedText(programmeCueText(subtitle,bottom?[top,bottom]:[top],upper));
+ }
+ if(crops?.splitEdges?.length)return {};
  if(typeof top.text!=='string'||top.text.length>4000||bottom&&(typeof bottom.text!=='string'||bottom.text.length>4000))return {};
  const bands:BandEvidence[]=[
   {...inspectBand(top.text),edge:'top',confidence:top.confidence,reliable:top.reliable},
@@ -349,6 +362,8 @@ export function appendScreenReadingDraft(draft:string,reading:ConfirmedGraphic,m
 
 export function createScreenReading(deps:{grab:(hint?:ScoreRibbonHint)=>Promise<Blob|ScreenReadingCrops|undefined>;load:(signal:AbortSignal)=>Promise<ScreenReadingEngine>;changed:()=>void;now?:()=>number;intervalMs?:number;captureIdentity?:()=>unknown;
  scoreCueEnabled?:()=>boolean;onScoreChange?:(lastOldMonoMs:number,firstChangedMonoMs:number,confirmedMonoMs:number,score:ScoreChangeReading)=>void;
+ onProgrammeFrame?:(atMonoMs:number,decision:ScreenReadingDecision,text:ProgrammeCueText[])=>void;
+ awaitingProgrammeConfirmation?:()=>boolean;
  setTimer?:(run:()=>void,ms:number)=>unknown;clearTimer?:(timer:unknown)=>void}) {
  const now=deps.now??(()=>performance.now()),interval=Math.max(10000,deps.intervalMs??10000),setTimer=deps.setTimer??((run,ms)=>setTimeout(run,ms)),clearTimer=deps.clearTimer??(timer=>clearTimeout(timer as ReturnType<typeof setTimeout>));
  let generation=0,engine:ScreenReadingEngine|undefined,timer:unknown,candidate:ScreenReading['score'];
@@ -438,7 +453,8 @@ export function createScreenReading(deps:{grab:(hint?:ScoreRibbonHint)=>Promise<
    if(image&&isCurrent()){
     state.metrics.grabs++;state.metrics.lastGrabMs=Math.round(capturedByMonoMs-grabbed);state.metrics.totalGrabMs+=state.metrics.lastGrabMs;
     const started=now();
-    const decision=await readScreenReadingFrame(image,engine,isCurrent);
+    let cueText:ProgrammeCueText[]=[];
+    const decision=await readScreenReadingFrame(image,engine,isCurrent,deps.onProgrammeFrame?text=>{cueText=text}:undefined);
     const {reading:parsed,round,edge,roundEdge:sampleRoundEdge,layout,hint}=decision;
     if(run!==generation)return;
     if(!isCurrent())throw Error('Scoreboard capture changed');
@@ -459,6 +475,17 @@ export function createScreenReading(deps:{grab:(hint?:ScoreRibbonHint)=>Promise<
      if(confirmed)state.reading={...parsed,atMs:sampleAtMs,sampleMonoMs:grabbed};else state.reading=undefined;
      candidate=parsed.score;candidateEdge=edge;candidateLayout=layout;
     }else{candidate=undefined;state.reading=undefined;state.history=[]}
+    if(deps.onProgrammeFrame && cueRevision===scoreCueRevision && isCurrent()){
+     const finished=now();
+     if(parsed?.score)lastFootballBoardMs=finished;
+     if(finished-grabbed<=15_000&&capturedByMonoMs-grabbed<=1_000){
+      try{deps.onProgrammeFrame(grabbed,decision,cueText)}catch{/* Optional consumer. */}
+     }
+     if(finished-lastFootballBoardMs<=16_000)
+      nextDelay=Math.min(interval,Math.max(3_000,Math.ceil(4*(finished-grabbed))));
+     if(deps.awaitingProgrammeConfirmation?.())
+      nextDelay=Math.min(nextDelay,Math.max(1_400,Math.ceil(2*(finished-grabbed))));
+    }
     if(cueEnabled && scoreCueEnabled() && cueRevision===scoreCueRevision && isCurrent()){
      const finished=now();
      if (parsed?.score) lastFootballBoardMs = finished;

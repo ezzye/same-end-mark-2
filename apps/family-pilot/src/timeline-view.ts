@@ -364,7 +364,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
   container.addEventListener('focusin',event=>{const target=event.target as Element|null;if(!target?.closest?.('#clip-playback, #audio-playback'))readerIntent=true});
   function matchRow(entry:MatchUpdate):MatchRow {
     const element=document.createElement('li'),label=document.createElement('small'),heading=document.createElement('strong'),body=document.createElement('p'),edit=document.createElement('button'),remove=document.createElement('button');
-    header(element,entry.kind==='score'?'Score':'Editorial',label);body.className='card-body';element.dataset.entryType='match';element.dataset.matchKind=entry.kind;element.dataset.matchId=entry.id;stamp(element,entry.issuedAtMs);edit.type=remove.type='button';edit.textContent='Edit note';remove.textContent='Remove note';
+    header(element,entry.kind==='score'?'Score':entry.kind==='programme-event'?'Programme':'Editorial',label);body.className='card-body';element.dataset.entryType='match';element.dataset.matchKind=entry.kind;element.dataset.matchId=entry.id;stamp(element,entry.issuedAtMs);edit.type=remove.type='button';edit.textContent='Edit note';remove.textContent='Remove note';
     edit.addEventListener('click',()=>{const text=window.prompt('Edit your match note',body.textContent||'');if(text!==null)matchAction?.(entry.id,'edit',text)});remove.addEventListener('click',()=>matchAction?.(entry.id,'remove'));
     element.append(heading,body,edit,remove);return {type:'match',element,label,heading,body,edit,remove};
   }
@@ -738,7 +738,21 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
       }
       if(item.type==='audio'&&row.type==='audio'){updateAudio(row,item.value);const parent=state(item.value.clipId).card;let button=shareClip?row.element.querySelector<HTMLButtonElement>('[data-action=share-media]'):null;if(shareClip&&parent){if(!button){button=document.createElement('button');button.type='button';button.dataset.action='share-media';button.textContent='Share';row.element.append(button)}button.onclick=()=>shareClip?.(parent,'audio')}else button?.remove();}
       else if(item.type==='image'&&row.type==='image'){updateImage(row,item.value);const parent=state(item.value.clipId).card;let button=shareClip?row.element.querySelector<HTMLButtonElement>('[data-action=share-media]'):null;if(shareClip&&parent){if(!button){button=document.createElement('button');button.type='button';button.dataset.action='share-media';button.textContent='Share';row.element.append(button)}const id=stillId(item.value);button.onclick=()=>shareClip?.(parent,'image',id)}else button?.remove();}
-      else if(item.type==='match'&&row.type==='match'){const e=item.value;setText(row.label,`${e.kind==='score'?'Score update from the sharer':'Note from the sharer'}${e.revision?' · Corrected':''} · Last received; may be out of date`);setText(row.heading,e.score?`${e.score.home} ${e.score.homeGoals} – ${e.score.awayGoals} ${e.score.away}`:e.editorial?.title||'');setText(row.body,e.score?(e.score.minute===null?'':`Minute reported by sharer: ${e.score.minute}`):e.editorial?.text||'');row.edit.hidden=row.remove.hidden=!canCorrect()||e.kind!=='editorial'||!!e.editorial?.removed;}
+      else if(item.type==='match'&&row.type==='match'){
+        const e=item.value, detection=e.programmeEvent;
+        if(detection){
+          const seconds=Math.floor(detection.atMs/1000), offset=`${Math.floor(seconds/60)}:${String(seconds%60).padStart(2,'0')}`;
+          const score=detection.score;
+          setText(row.label,`Detected by the sharer’s browser · About ${offset} into this capture`);
+          setText(row.heading,detection.kind==='goal'?'Possible goal':detection.kind==='ad-start'?'Possible advert break':'Possible return from adverts');
+          setText(row.body,score?`The scoreboard showed ${score.home} ${score.fromHome}–${score.fromAway} ${score.away}, then ${score.home} ${score.toHome}–${score.toAway} ${score.away}.`:'');
+        }else{
+          setText(row.label,`${e.kind==='score'?'Score update from the sharer':'Note from the sharer'}${e.revision?' · Corrected':''} · Last received; may be out of date`);
+          setText(row.heading,e.score?`${e.score.home} ${e.score.homeGoals} – ${e.score.awayGoals} ${e.score.away}`:e.editorial?.title||'');
+          setText(row.body,e.score?(e.score.minute===null?'':`Minute reported by sharer: ${e.score.minute}`):e.editorial?.text||'');
+        }
+        row.edit.hidden=row.remove.hidden=!canCorrect()||e.kind!=='editorial'||!!e.editorial?.removed;
+      }
       else if(item.type==='text'&&row.type==='text'){updateText(row,item.value);let button=shareOwn?row.element.querySelector<HTMLButtonElement>('[data-action=share-own]'):null;if(item.value.own&&shareOwn){if(!button){button=document.createElement('button');button.type='button';button.dataset.action='share-own';button.textContent='Share';row.element.append(button)}const entry=item.value;button.onclick=()=>shareOwn?.(entry)}else button?.remove();}
       else if(item.type==='clip'&&row.type==='clip'){updateClip(row,item.value,clipClock??=createClipClock());
         {const post=clipCopy.get(item.value.clipId);let copy=clipCopies.get(row.element);updateScreenObservation(row.details,post&&!post.edited?post.text:'');

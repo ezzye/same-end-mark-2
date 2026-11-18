@@ -1,5 +1,5 @@
 import { randomKey } from './authority';
-import { MATCH_LIFETIME_MS, matchBytes, signMatchUpdate, validateMatchUpdate, type MatchScore, type MatchUpdate, type UnsignedMatchUpdate } from './match-contract';
+import { MATCH_LIFETIME_MS, matchBytes, signMatchUpdate, validateMatchUpdate, type MatchProgrammeEvent, type MatchScore, type MatchUpdate, type UnsignedMatchUpdate } from './match-contract';
 
 export type MatchRoomContext = {
   roomId: string; sourceKey: string; privateKey?: CryptoKey; current: () => boolean;
@@ -17,13 +17,15 @@ export function createMatchRoom(added: (entry: MatchUpdate) => void = () => {}) 
   // Keep the latest signed revision for reconciliation, even after it leaves the visible history.
   const retained = new Map<string, MatchUpdate>();
   const editorialIds = new Set<string>();
+  const programmeEventKeys = new Set<string>();
+  const eventKey = (event:MatchProgrammeEvent) => [event.captureId,event.kind,event.atMs].join(':');
   const revisions = new Map<string, { revision: number; sequence: number; kind: string }>();
   const sequences = new Map<number, string>();
   const rates = new Map<string, { at: number; count: number }>();
   const queues = new Map<string, { items: string[]; failures: number; timer?: ReturnType<typeof setTimeout> }>();
   const identity = (c: MatchRoomContext) => JSON.stringify([c.roomId, c.sourceKey]);
   function stopQueues() { for (const q of queues.values()) if (q.timer) clearTimeout(q.timer); queues.clear(); }
-  function wipe() { history.clear(); retained.clear(); editorialIds.clear(); revisions.clear(); sequences.clear(); latestScore = undefined; scoreHigh = -1; nextSequence = 0; rates.clear(); stopQueues(); }
+  function wipe() { history.clear(); retained.clear(); editorialIds.clear(); programmeEventKeys.clear(); revisions.clear(); sequences.clear(); latestScore = undefined; scoreHigh = -1; nextSequence = 0; rates.clear(); stopQueues(); }
   function purge() {
     const now = Date.now();
     for (const [id, entry] of history) if (entry.expiresAtMs <= now) history.delete(id);
@@ -35,16 +37,28 @@ export function createMatchRoom(added: (entry: MatchUpdate) => void = () => {}) 
     const e = structuredClone(input);
     if (e.score) Object.freeze(e.score);
     if (e.editorial) Object.freeze(e.editorial);
+    if (e.programmeEvent) {
+      Object.freeze(e.programmeEvent.signals);
+      if(e.programmeEvent.score)Object.freeze(e.programmeEvent.score);
+      Object.freeze(e.programmeEvent);
+    }
     Object.freeze(e);
     purge();
     const previous = revisions.get(e.id), known = sequences.get(e.sequence);
-    if (known !== undefined || sequences.size >= LIMIT || (e.kind === 'editorial' && !editorialIds.has(e.id) && editorialIds.size >= VISIBLE) || (previous && (previous.kind !== e.kind || e.revision <= previous.revision || e.sequence <= previous.sequence)) ||
+    const detection = e.programmeEvent && eventKey(e.programmeEvent);
+    if ((detection && programmeEventKeys.has(detection)) || known !== undefined || sequences.size >= LIMIT || (e.kind === 'editorial' && !editorialIds.has(e.id) && editorialIds.size >= VISIBLE) || (previous && (previous.kind !== e.kind || e.revision <= previous.revision || e.sequence <= previous.sequence)) ||
         (e.kind === 'score' && e.sequence <= scoreHigh)) return false;
     sequences.set(e.sequence, e.signature);
     revisions.set(e.id, { revision: e.revision, sequence: e.sequence, kind: e.kind });
     nextSequence = Math.max(nextSequence, e.sequence + 1);
     if (e.kind === 'score') { scoreHigh = e.sequence; latestScore = e; }
-    else { editorialIds.add(e.id); retained.set(e.id, e); }
+    else {
+      if(e.kind==='editorial')editorialIds.add(e.id);
+      if(detection)programmeEventKeys.add(detection);
+      retained.set(e.id, e);
+      const automatic=[...retained.values()].filter(entry=>entry.kind==='programme-event');
+      while(automatic.length>24)retained.delete(automatic.shift()!.id);
+    }
     history.delete(e.id);
     history.set(e.id, e);
     while (history.size > VISIBLE) {
@@ -92,13 +106,14 @@ export function createMatchRoom(added: (entry: MatchUpdate) => void = () => {}) 
   }
   function inventory() {
     purge();
-    return [...(latestScore ? [latestScore] : []), ...[...retained.values()].sort((a,b) => a.sequence-b.sequence)].map(e => JSON.stringify(e));
+    return [...(latestScore ? [latestScore] : []), ...[...retained.values()].sort((a,b) => Number(a.kind==='programme-event')-Number(b.kind==='programme-event') || a.sequence-b.sequence)].map(e => JSON.stringify(e));
   }
   function broadcast(e: MatchUpdate) { const c = ctx; if (c) for (const peer of c.peers().slice(0, MAX_PEERS)) enqueue(peer, [JSON.stringify(e)]); }
-  async function publish(kind: 'score' | 'editorial', score: MatchScore | null, editorial: MatchUpdate['editorial'], id: string, revision: number, stillCurrent: () => boolean) {
+  async function publish(kind:MatchUpdate['kind'], score: MatchScore | null, editorial: MatchUpdate['editorial'], id: string, revision: number,
+    stillCurrent: () => boolean, programmeEvent?:MatchProgrammeEvent) {
     const c = ctx, v = generation;
     if (!c?.privateKey || !c.current() || !stillCurrent() || pending || nextSequence >= LIMIT || sequences.size >= LIMIT) throw Error('Match updates unavailable');
-    const now = Date.now(), unsigned: UnsignedMatchUpdate = { type:'match-update', version:'semk2-match/1', roomId:c.roomId, sourceKey:c.sourceKey, id, revision, sequence:nextSequence, issuedAtMs:now, expiresAtMs:now + MATCH_LIFETIME_MS, kind, score, editorial };
+    const now = Date.now(), unsigned: UnsignedMatchUpdate = { type:'match-update', version:'semk2-match/1', roomId:c.roomId, sourceKey:c.sourceKey, id, revision, sequence:nextSequence, issuedAtMs:now, expiresAtMs:now + MATCH_LIFETIME_MS, kind, score, editorial, ...(programmeEvent?{programmeEvent:structuredClone(programmeEvent)}:{}) };
     const operation = {};
     pending = operation;
     try {
@@ -121,6 +136,11 @@ export function createMatchRoom(added: (entry: MatchUpdate) => void = () => {}) 
       return (latestScore?.id === id && latestScore.signature === signature) || retained.get(id)?.signature === signature;
     },
     publishScore(score: MatchScore, stillCurrent: () => boolean = () => true) { return publish('score', score, null, randomKey(), 0, stillCurrent); },
+    publishProgrammeEvent(event:MatchProgrammeEvent, stillCurrent:()=>boolean=()=>true) {
+      if(programmeEventKeys.has(eventKey(event)))return Promise.resolve(undefined);
+      if(pending)return Promise.reject(Error('Match update busy'));
+      return publish('programme-event',null,null,randomKey(),0,stillCurrent,event);
+    },
     publishEditorial(input: EditorialInput, stillCurrent: () => boolean = () => true) {
       const id = input.id || randomKey(), old = revisions.get(id);
       if ((input.id && (!old || old.kind !== 'editorial')) || (old && old.revision >= 99) || (input.remove && !old)) throw Error('Editorial revision unavailable');
