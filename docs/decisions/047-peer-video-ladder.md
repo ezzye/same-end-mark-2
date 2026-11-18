@@ -19,3 +19,9 @@ Automatic first chooses among compatible complete copies on the viewer. On phone
 - This does not prove every simultaneous connection, mobile browser, sleep/reconnect, TURN route, quota eviction or physical-device playback. Test those under the intended deployment before release.
 - The shared local post companion is readable without adding fields to the legacy post record, but an older app rewriting that same disk row can discard the v2 companion. Coordinators must be upgraded consistently: an older server process writing a room can discard unknown v2 metadata. Do not claim mixed-version rolling deployment durability without a migration/fencing strategy.
 - An optional child may be unavailable, evicted or uncommitted; the original remains a separate representation. Long-running index syncs and failed capability messages can delay discovery. No central media fallback is introduced.
+
+## Recovering from an error after Play
+
+When a viewer presses Play and the decoder reports a decode error, the player can retry the exact file once. If the browser reports that it cannot play that format, it can go directly to a different representation. When choosing a smaller copy, consider every current child signed for that parent and publisher. Prefer a complete copy on this device, then the smallest eligible peer copy. A known unsupported MIME, the failed manifest, or an unavailable copy must not hide later candidates. During disconnection, recovery can read only verified local media.
+
+The existing selected-child fallback can still try its original. A size reduction is required when moving down the ladder. The final alternate gets one attempt. Pause, replacement playback intent, leaving the room and expiry still take precedence. The [matched playback trials](../verification/video-decoder-recovery-20261118.md) cover recovery from the original into saved small and medium copies.

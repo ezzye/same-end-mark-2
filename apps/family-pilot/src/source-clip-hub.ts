@@ -1,5 +1,5 @@
 import {validateClipRenditionCard,type ClipRenditionCard,type VideoLadderProfile} from './clip-rendition-contract';
-import {createClipRoom} from './clip-room';
+import {createClipRoom,type DecodeRecoveryCriteria} from './clip-room';
 import {createClipCaptionRoom,validateClipCaptionEntry,type ClipCaptionEntry,type ClipCaptionReading} from './clip-caption-room';
 import {createExportPermissionRoom,type ExportBinding} from './export-permission-room';
 import type {CommentaryResult} from './commentary-contract';
@@ -610,7 +610,7 @@ export function createSourceClipHub(initial:Options){
   },
   rendition(parentId:string){return find(parentId)?.room.rendition(parentId)},renditions(parentId:string){return find(parentId)?.room.renditions(parentId)??[]},representationCandidates(parentId:string){return find(parentId)?.room.representationCandidates(parentId)??[]},
   localRepresentationByHash(id:string,hash:string){return find(id)?.room.localRepresentationByHash(id,hash)},
-  representation(id:string,preferSmall=false){return find(id)?.room.representation(id,preferSmall)},fallbackChild(id:string){return find(id)?.room.fallbackChild(id)},recoveryChild(id:string){return find(id)?.room.recoveryChild(id)},representationCurrent(id:string,card:ClipCard){return find(id)?.room.representationCurrent(id,card)??false},
+  representation(id:string,preferSmall=false){return find(id)?.room.representation(id,preferSmall)},fallbackChild(id:string){return find(id)?.room.fallbackChild(id)},recoveryChild(id:string,criteria:DecodeRecoveryCriteria){return find(id)?.room.recoveryChild(id,criteria)},representationCurrent(id:string,card:ClipCard){return find(id)?.room.representationCurrent(id,card)??false},
   hasPlayable(id:string){return find(id)?.room.hasPlayable(id)??false},availablePlayable(id:string){return find(id)?.room.availablePlayable(id)??0},
   async readLocal(parentId:string,signal:AbortSignal,authorised:()=>boolean,transferId=parentId){
    const c=find(parentId),admission=admissions.get(parentId),attempt=epoch;

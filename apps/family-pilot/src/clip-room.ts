@@ -39,6 +39,11 @@ class RenditionFamilyMap {
  *entries():IterableIterator<[string,ClipRenditionCard]>{for(const x of this.children.values())yield [x.parentClipId,x]}
  [Symbol.iterator](){return this.entries()}
 }
+export type DecodeRecoveryCriteria={
+ failed:ClipCard;
+ localOnly:boolean;
+ eligible:(child:ClipCard,profile?:VideoLadderProfile)=>boolean;
+};
 export function createClipRoom(added?:(card:ClipCard,via?:'peer'|'tracker')=>void){
  const resume=createClipResumePool(CLIP_ROOM_RETAINED_BYTES,5*60*1000);let resumeRoom='';
  const resumeIdentity=(card:ClipCard)=>{const parentId=childParents.get(card.clipId);return parentId?JSON.stringify([renditions.get(parentId)?.parentSignature,card]):JSON.stringify(card)};
@@ -803,13 +808,22 @@ const syncing=new Map<string,symbol>(), restoreAnnouncements=new Map<string,Set<
   purge();const card=asset(id);if(!card)return false;if(hasLocal(id)||resume.find(resumeIdentity(card)))return true;
   try{planMemory(card.totalBytes+card.manifest.lengthBytes,childParents.has(id));return true}catch{return false}
  }
- // Decode recovery may use a different viable child even if the parent is local.
- function recoveryChild(parentId:string){
-  purge();const parent=cards.get(parentId),c=ctx;if(!parent||!c)return;
-  for(const envelope of renditions.all(parentId).sort((a,b)=>a.child.totalBytes-b.child.totalBytes)){
-   const child=envelope.child;try{validateClipRenditionCard(envelope,c.roomId,c.sourceKey,parent)}catch{continue}
-   if(child.clipId===parent.clipId||child.manifest.sha256===parent.manifest.sha256||child.totalBytes+child.manifest.lengthBytes>=parent.totalBytes+parent.manifest.lengthBytes)continue;
-   if((hasLocal(child.clipId)||c.peers().some(peer=>availability.get(peer)?.has(child.clipId)))&&canStageAsset(child.clipId))return child;
+ // A decoder fallback belongs to the same post. Prefer complete local media
+ // before asking a peer, then choose the smallest eligible copy in that group.
+ function recoveryChild(parentId:string,{failed,localOnly,eligible}:DecodeRecoveryCriteria){
+  purge();
+  const parent=cards.get(parentId),c=ctx;
+  if(!parent||!c)return;
+  const bytes=(card:ClipCard)=>card.totalBytes+card.manifest.lengthBytes;
+  const candidates=renditions.all(parentId).map(envelope=>({envelope,local:hasLocal(envelope.child.clipId)}));
+  candidates.sort((a,b)=>Number(b.local)-Number(a.local)||bytes(a.envelope.child)-bytes(b.envelope.child));
+  for(const {envelope,local} of candidates){
+   const child=envelope.child;
+   if(child.clipId===failed.clipId||child.manifest.sha256===failed.manifest.sha256||bytes(child)>=bytes(failed))continue;
+   if(!local&&(localOnly||!c.peers().some(peer=>availability.get(peer)?.has(child.clipId))))continue;
+   try{validateClipRenditionCard(envelope,c.roomId,c.sourceKey,parent)}catch{continue}
+   const profile=envelope.version==='semk2-clip-rendition/2'?envelope.profile:undefined;
+   if(eligible(child,profile)&&canStageAsset(child.clipId))return child;
   }
  }
  function fallbackChild(parentId:string){

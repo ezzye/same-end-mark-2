@@ -347,3 +347,5 @@ The [native-capture cellular trial](scoreboard-outcomes-20261118.md#native-captu
 [Keeping drafts and playback positions when the room is open twice](room-drafts-across-tabs-20261118.md) records a reproducible lost comment, two-tab recovery, and the remaining Safari 26.5 two-publisher check under SF-02 and SF-05.
 
 [Playing a saved highlight on a phone](automatic-local-video-20261118.md) records the SF-01/SF-02 check for Automatic choosing between a complete local copy and a smaller advertised one.
+
+[Recovering playback from a saved copy](video-decoder-recovery-20261118.md) extends the SF-01 and SF-02 deliberate-Play and transfer evidence. It compares which file the viewer decoded and which bytes the peer supplied after an error.

@@ -356,6 +356,32 @@ test('negotiated ladder retains and retrieves independently signed children and 
  }finally{receiver.clear();f.host.clear()}
 });
 
+test('decoder recovery considers each signed copy and prefers one already saved',async()=>{
+ const f=await fixture(),receiver=createClipRoom();
+ try{
+  const parent=f.parent, signal=new AbortController().signal;
+  const make=(name,width,height,size)=>f.host.publishRendition(parent,items(size),2000,signal,()=>true,{name,width,height,frameRate:15,codec:'avc1'});
+  const tiny=await make('tiny',320,180,100), medium=await make('medium',960,540,600);
+  receiver.attach({roomId:'room',sourceKey:f.identity.publicKey,engine:engine(f.hostEngine),current:()=>true,peers:()=>['host'],send:()=>true,canForward:()=>true,changed(){}});
+  hello(receiver,'host');receiver.receive('host',JSON.stringify(parent));
+  receiver.receive('host',JSON.stringify({type:'clip-ladder-hello/2'}));
+  for(const envelope of [tiny,medium]){
+   receiver.receive('host',JSON.stringify(envelope));
+   receiver.receive('host',JSON.stringify({type:'clip-rendition-have',clipIds:[envelope.child.clipId]}));
+  }
+  const choose=(failed=parent,localOnly=false,eligible=()=>true)=>receiver.recoveryChild(parent.clipId,{failed,localOnly,eligible})?.clipId;
+  assert.equal(choose(),tiny.child.clipId);
+  assert.equal(choose(parent,true),undefined);
+  assert.equal(choose(parent,false,(_child,profile)=>profile?.name==='medium'),medium.child.clipId);
+  await receiver.download(medium.child.clipId,signal);
+  assert.equal(choose(),medium.child.clipId);
+  assert.equal(choose(parent,true),medium.child.clipId);
+  assert.equal(choose(medium.child),tiny.child.clipId);
+  assert.equal(choose(medium.child,true),undefined);
+  assert.equal(choose(tiny.child),undefined);
+ }finally{receiver.clear();f.host.clear()}
+});
+
 test('v1-only peers exchange legacy small video and never receive a v2 envelope',async()=>{
  const f=await fixture(),old=createClipRoom(),e=engine(f.hostEngine);try{
   old.attach({roomId:'room',sourceKey:f.identity.publicKey,engine:e,current:()=>true,peers:()=>['host'],send:()=>true,canForward:()=>true,changed(){}});

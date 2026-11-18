@@ -1128,17 +1128,19 @@ function syncHostRenditionPressure(){
  }catch{/* Unavailable source health cannot admit optional conversion. */}
  renditionController.setHeld(held);
 }
-function playableLadderChild(room:typeof clips|NonNullable<typeof sourceHub>,id:string,child:ClipCard){const mime=room.representationCandidates(id).find(x=>x.card.clipId===child.clipId)?.profile?.mime;return !mime||typeof MediaSource!=='undefined'&&MediaSource.isTypeSupported(mime)}
+function playableVideoMime(mime?:string){return !mime||typeof MediaSource!=='undefined'&&MediaSource.isTypeSupported(mime)}
+function playableLadderChild(room:typeof clips|NonNullable<typeof sourceHub>,id:string,child:ClipCard){const mime=room.representationCandidates(id).find(x=>x.card.clipId===child.clipId)?.profile?.mime;return playableVideoMime(mime)}
 function fallbackClipRepresentation(id:string){
  const owner=clipOwner(id);if(!owner)return;
  const child=(owner.kind==='source'?sourceHub!:clips).fallbackChild(id);
  if(!child||'waitMs' in child)return child;
  return clipAssetOwner(child.clipId)?.card===owner.card&&playableLadderChild(owner.kind==='source'?sourceHub!:clips,id,child)?child:undefined;
 }
-function recoveryClipRepresentation(id:string){
+function recoveryClipRepresentation(id:string,failed:ClipCard,localOnly:boolean){
  const owner=clipOwner(id);if(!owner)return;
- const child=(owner.kind==='source'?sourceHub!:clips).recoveryChild(id);
- return child&&clipAssetOwner(child.clipId)?.card===owner.card&&playableLadderChild(owner.kind==='source'?sourceHub!:clips,id,child)?child:undefined;
+ return (owner.kind==='source'?sourceHub!:clips).recoveryChild(id,{
+  failed,localOnly,eligible:(child,profile)=>clipAssetOwner(child.clipId)?.card===owner.card&&playableVideoMime(profile?.mime)
+ });
 }
 function chooseClipRepresentation(id:string){
  const owner=clipOwner(id);if(!owner)return;
@@ -1153,7 +1155,7 @@ function chooseClipRepresentation(id:string){
   ...(profile?{width:profile.width,height:profile.height}:card.clipId!==id?{width:320,height:180}:{}),
   quality:card.clipId===id?10000:profile?.width??320,
   tinyVideo:profile?profile.name==='tiny':card.clipId!==id,local:room.has(card.clipId),available:room.available(card.clipId)>0,
-  compatible:!profile?.mime||typeof MediaSource!=='undefined'&&MediaSource.isTypeSupported(profile.mime)
+  compatible:playableVideoMime(profile?.mime)
  })),{
   preference:mediaPreference(),screenWidth:width,screenHeight:width*9/16,pixelRatio:Math.min(1.5,devicePixelRatio||1),
   compactScreen,slowConnection:['slow-2g','2g','3g'].includes(connection?.effectiveType??''),
