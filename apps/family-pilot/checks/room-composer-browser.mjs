@@ -11,6 +11,7 @@ import {build} from 'esbuild';
 import {createControlServer} from '../server.mjs';
 import {FONT_ASSETS} from '../font-assets.mjs';
 import {launchResourceBrowser} from './owned-resource-browser.mjs';
+import {checkSocialVideoIntent, socialVideoCompanions, socialVideoViewports} from './social-video-intent-case.mjs';
 
 export const fixtureSource=String.raw`
 import {createTimelineView} from './src/timeline-view';
@@ -31,12 +32,26 @@ addEventListener('scroll',()=>{if(scrollEvents.length<100)scrollEvents.push({own
 const now=Date.UTC(2026,10,8,12),card={clipId:'base',caption:'Synthetic recorded moment',issuedAtMs:now,durationMs:30000,totalBytes:4096,signature:'fixture-parent',manifest:{sha256:'0'.repeat(64)}};
 const picture='data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180"><rect width="320" height="180" fill="#264e3f"/><circle cx="160" cy="90" r="40" fill="#e6d665"/></svg>');
 let items:any[]=[],sequence=0,videoSelection:any,audioSelection:any,blobUrl='',recordingTracks:MediaStreamTrack[]=[],analysis:any;
-const state=()=>({available:1,local:true,busy:false,card,picture:{url:picture,width:320,height:180,available:true,busy:false},momentPicture:{local:true,reported:true}});
-const view=createTimelineView(list,$('timeline-announcement'),latest,state,()=>{},undefined,()=>false,undefined,()=> 'current',undefined,undefined,undefined,{audioState:()=>({parent:card,available:1,local:true,busy:false,selected:!!audioSelection}),playAudio:()=>{}},director);
+type VideoIntentPhase='offered'|'retry'|'preparing'|'ready'|'unavailable';
+let videoIntent:{phase:VideoIntentPhase;companion:string;actions:string[]}|undefined;
+const state=()=>({available:videoIntent?.phase==='unavailable'?0:1,local:!videoIntent||videoIntent.phase==='ready',
+ manualGet:videoIntent?.phase==='preparing'?'preparing' as const:undefined,manualProgress:.5,
+ manualFailed:videoIntent?.phase==='retry',busy:false,card,picture:!videoIntent||videoIntent.companion==='picture'?{url:picture,width:320,height:180,available:true,busy:false}:undefined,momentPicture:{local:true,reported:true}});
+const view=createTimelineView(list,$('timeline-announcement'),latest,state,(id,kind)=>{
+ if(videoIntent&&id===card.clipId){videoIntent.actions.push(kind);if(kind==='play')void select('video')}
+},undefined,()=>false,undefined,()=> 'current',undefined,undefined,undefined,{
+ audioState:()=>({parent:card,available:1,local:!videoIntent||videoIntent.companion==='audio',busy:false,selected:!!audioSelection}),
+ playAudio:()=>{videoIntent?.actions.push('listen')}
+},director);
 const videoStage=createClipCardStage({playback:$('clip-playback'),media:video,parking:$('clip-player-parking'),timeline:list,jump:$('video-jump') as HTMLButtonElement,target:s=>view.mediaTarget(s),ready:()=>!!video.getAttribute('src'),ownsDirectorScroll:()=>director.ownsWindow(),moveOwned:t=>director.move(t,'nearest'),onFollowingMediaChange:anchors.owner('video')});
 const audioStage=createClipCardStage({playback:$('audio-playback'),media:audio,parking:$('audio-player-parking'),timeline:list,jump:$('audio-jump') as HTMLButtonElement,target:s=>view.audioMediaTarget(s.clipId),ready:()=>!!audio.getAttribute('src'),ownsDirectorScroll:()=>director.ownsWindow(),moveOwned:t=>director.move(t,'nearest'),onFollowingMediaChange:anchors.owner('audio')});
 const frame=()=>new Promise<void>(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r())));
-function render(){view.render(items);for(const item of items)view.directorTarget(item.key)!.dataset.fixtureKey=item.key;view.layoutMedia(()=>{videoStage.update(videoSelection);audioStage.update(audioSelection)})}
+function render(){
+ view.render(items);
+ // The social timeline folds picture and audio entries into their parent clip.
+ for(const item of items){const target=view.directorTarget(item.key);if(target)target.dataset.fixtureKey=item.key}
+ view.layoutMedia(()=>{videoStage.update(videoSelection);audioStage.update(audioSelection)})
+}
 const text=(id:string,words:string)=>({key:'text:'+id,type:'text',value:{id,name:'Fixture',text:words,role:'viewer',own:false,recipients:[],queued:[],accepted:[],arrivedAtMs:now+sequence++}});
 function reset(many=false){
  video.pause();audio.pause();videoSelection=audioSelection=undefined;videoStage.clear();audioStage.clear();view.clear();saved=undefined;document.activeElement instanceof HTMLElement&&document.activeElement.blur();input.value='';name.value='';if(analysis)analysis.lastTone=undefined;$('delivery-hold-note').hidden=true;document.body.style.fontSize='';latest.style.fontSize='';latest.parentElement!.style.fontSize='';
@@ -63,6 +78,25 @@ async function prepareMedia(){
  const context=new AudioContext(),analyser=context.createAnalyser(),silent=context.createGain();silent.gain.value=0;analyser.fftSize=4096;context.createMediaElementSource(audio).connect(analyser);analyser.connect(silent).connect(context.destination);analysis={context,analyser};
 }
 async function select(kind:string){document.activeElement instanceof HTMLElement&&document.activeElement.blur();if(kind==='video'){audio.pause();audioSelection=undefined;videoSelection={clipId:'base'};videoStage.follow();render();video.currentTime=.1;await video.play();videoStage.reveal()}else{video.pause();videoSelection=undefined;audioSelection={clipId:'base'};audioStage.follow();render();audio.currentTime=.1;await analysis.context.resume();await audio.play();director.move($('audio-playback'),'center')}await frame();return snapshot()}
+// Drive the production social timeline at the verified-local-copy boundary.
+function setupVideoIntent(companion:string,retry:boolean){
+ reset(true);
+ video.currentTime=0;
+ videoIntent={phase:retry?'retry':'offered',companion,actions:[]};
+ $('watch-stage').hidden=false;
+ $('stream-status').textContent='Posts appear below. Choose Play when a video or audio post is ready.';
+ view.setShareClip(()=>videoIntent?.actions.push('share'));
+ view.setReplies({entries:()=>[],send:()=>false});
+ view.setSocialFeed(true);
+ render();
+}
+function setVideoIntentPhase(phase:VideoIntentPhase){
+ if(!videoIntent)throw Error('Video intent fixture is inactive');
+ videoIntent.phase=phase;
+ if(phase==='preparing')$('stream-status').textContent='Preparing the complete video…';
+ if(phase==='ready')$('stream-status').textContent='Clip ready. Press Play in the timeline.';
+ render();
+}
 async function tone(){
  const {context,analyser}=analysis,wave=new Float32Array(analyser.fftSize),bins=new Float32Array(analyser.frequencyBinCount),source=audio.currentSrc,started=performance.now(),samples:any[]=[];
  let matches=0,peak=0,band=-120,previousMedia=audio.currentTime,previousContext=context.currentTime;
@@ -80,7 +114,7 @@ async function tone(){
 }
 $('watch-pause-current').onclick=()=>video.pause();$('fixture-fullscreen').onclick=()=>{void $('clip-playback').requestFullscreen()};
 latest.addEventListener('click',()=>{director.layout(()=>{videoStage.follow();audioStage.follow()});const first=list.firstElementChild;if(first instanceof HTMLElement)director.move(first,'start')});
-Object.assign(window,{fixture:{reset,render,prepend,frame,snapshot,save,prepareMedia,select,tone,reader:()=>view.directorTarget('text:reader'),pause:()=>video.pause(),note:(show:boolean)=>view.setDeliveryHold($('delivery-hold-note'),show),enlargeLabel:()=>{document.body.style.fontSize='32px';latest.parentElement!.style.fontSize='48px';view.refreshLatest()},dispose:async()=>{composerLayout.dispose();video.pause();audio.pause();videoStage.clear();audioStage.clear();video.removeAttribute('src');audio.removeAttribute('src');video.load();audio.load();if(blobUrl)URL.revokeObjectURL(blobUrl);recordingTracks.forEach(t=>t.stop());await analysis?.context.close()}}});reset();
+Object.assign(window,{fixture:{reset,render,setupVideoIntent,setVideoIntentPhase,videoIntentActions:()=>videoIntent?.actions,prepend,frame,snapshot,save,prepareMedia,select,tone,reader:()=>view.directorTarget('text:reader'),pause:()=>video.pause(),note:(show:boolean)=>view.setDeliveryHold($('delivery-hold-note'),show),enlargeLabel:()=>{document.body.style.fontSize='32px';latest.parentElement!.style.fontSize='48px';view.refreshLatest()},dispose:async()=>{composerLayout.dispose();video.pause();audio.pause();videoStage.clear();audioStage.clear();video.removeAttribute('src');audio.removeAttribute('src');video.load();audio.load();if(blobUrl)URL.revokeObjectURL(blobUrl);recordingTracks.forEach(t=>t.stop());await analysis?.context.close()}}});reset();
 `;
 
 const bounded=async(p,label,ms=20000)=>{let timer;try{return await Promise.race([p,new Promise((_,reject)=>{timer=setTimeout(()=>{const error=Error(label+' deadline exceeded');error.deadline=true;reject(error)},ms)})])}finally{clearTimeout(timer)}};
@@ -89,13 +123,15 @@ const bundle=()=>build({stdin:{contents:fixtureSource,resolveDir:process.cwd(),s
 
 async function main(){
  const declaredScope=process.env.PILOT_COMPOSER_SCOPE??'all';
- assert(['all','components','peers'].includes(declaredScope),'PILOT_COMPOSER_SCOPE must be all, components or peers');
- const expectedCases=declaredScope==='components'?9:declaredScope==='peers'?2:11;
+ assert(['all','components','peers','video-intent'].includes(declaredScope),'PILOT_COMPOSER_SCOPE must be all, components, peers or video-intent');
+ const videoIntentOnly=declaredScope==='video-intent';
+ const videoIntentCases=socialVideoViewports.length*socialVideoCompanions.length;
+ const expectedCases=videoIntentOnly?videoIntentCases:declaredScope==='components'?9+videoIntentCases:declaredScope==='peers'?2:11+videoIntentCases;
  const executablePath=process.env.PILOT_BROWSER,version=process.env.PILOT_VERSION,reportPath=process.env.PILOT_REPORT;
  assert(executablePath?.startsWith('/')&&/^\d+\.\d+\.\d+\.\d+$/.test(version||'')&&reportPath?.startsWith('/'),'absolute browser/report and exact version required');
  try{await access(reportPath);throw Error('PILOT_REPORT must be fresh')}catch(e){if(e.code!=='ENOENT')throw e}
  await mkdir(dirname(reportPath),{recursive:true,mode:0o700});
- const fingerprintFiles=[...(await readdir('src',{recursive:true})).filter(n=>n.endsWith('.ts')).map(n=>'src/'+n),'index.html','dist/app.js','server.mjs','package-lock.json','checks/room-composer-browser.mjs','checks/owned-resource-browser.mjs',...OWNED_RESOURCE_INPUTS,'checks/owned-browser-safety.mjs','checks/owned-process-native-state.mjs','checks/owned-process-native.c','checks/owned-runtime-census.mjs','checks/owned-process-memory.mjs','checks/owned-process-memory.c','checks/owned-memory-admission.mjs','checks/audio-now-memory-diagnostics.mjs'];
+ const fingerprintFiles=[...(await readdir('src',{recursive:true})).filter(n=>n.endsWith('.ts')).map(n=>'src/'+n),'index.html','dist/app.js','server.mjs','package-lock.json','checks/room-composer-browser.mjs','checks/social-video-intent-case.mjs','checks/owned-resource-browser.mjs',...OWNED_RESOURCE_INPUTS,'checks/owned-browser-safety.mjs','checks/owned-process-native-state.mjs','checks/owned-process-native.c','checks/owned-runtime-census.mjs','checks/owned-process-memory.mjs','checks/owned-process-memory.c','checks/owned-memory-admission.mjs','checks/audio-now-memory-diagnostics.mjs'];
  const digest=b=>createHash('sha256').update(b).digest('hex');
  const hashes=async()=>Object.fromEntries(await Promise.all([...fingerprintFiles.map(p=>[p,p]),['runtime:node',process.execPath],['runtime:chrome',executablePath]].map(async([key,p])=>[key,digest(await readFile(p))])));
  const before=await hashes(),cases=[],errors=[],contexts=[];let owner,audit,fixtureServer,control,after,currentPage,appStage='not-started',appPages=[];
@@ -183,12 +219,28 @@ async function main(){
  try{
   if(declaredScope!=='peers'){
   const built=await bundle(),styles=[...(await readFile('index.html','utf8')).matchAll(/<style[^>]*>[\s\S]*?<\/style>/g)].map(m=>m[0]).join('\n');assert(styles,'production styles missing');
-  const html='<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'+styles+'</head><body class="room-story"><section id="session-panel"><div id="room-main" class="room-main"><div id="scoreboard" style="position:sticky;top:0;z-index:8;background:#173b2d;padding:8px">Synthetic composer qualification fixture</div><div id="room-feed"><div id="room-composer" class="composer"><label class="composer-name">Display name (optional)<input id="chat-name" type="text" maxlength="40" autocomplete="off" placeholder="Your name (optional)"></label><label class="composer-text">Message<input id="chat-text" type="text" maxlength="1000" autocomplete="off" placeholder="Say something to the room"></label><button id="chat-send">Send message</button></div><div id="room-stream"><h2>Your stream</h2><p class="small">Synthetic qualification content. Newest accepted moments appear first.</p><p id="chat-status" role="status">Synthetic local component fixture.</p><p id="delivery-hold-note" class="delivery-hold-note" hidden>Video is waiting. Words, pictures and sound take priority when available.</p><ol id="room-timeline" tabindex="0"></ol><div id="timeline-latest-slot" data-reserve-label="Back to latest"><button id="timeline-latest" class="secondary">Back to latest</button></div><p id="timeline-announcement" class="sr-only" role="status"></p></div></div><div id="clip-player-parking"><div id="clip-playback" hidden><video id="clip-player" playsinline></video><button id="watch-pause-current">Pause picture</button><button id="fixture-fullscreen">Fullscreen picture</button><p>Generated local picture. Native decode component evidence.</p></div></div><div id="audio-player-parking"><div id="audio-playback" hidden><p>Generated local sound. Native decode component evidence.</p><audio id="clip-audio-player" hidden preload="none"></audio><button>Pause this audio</button><p>Sound position and controls remain in this card.</p></div></div><button id="video-jump" hidden>Current picture</button><button id="audio-jump" hidden>Current sound</button></div><div id="room-rail" class="room-rail"></div></section><script src="/fixture.js"></script></body></html>';
+  const html='<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'+styles+'</head><body class="room-story"><section id="session-panel"><div id="room-main" class="room-main"><div id="scoreboard" style="position:sticky;top:0;z-index:8;background:#173b2d;padding:8px">Synthetic composer qualification fixture</div><div id="watch-stage" class="watch-stage" hidden><p id="stream-status" role="status"></p></div><div id="room-feed"><div id="room-composer" class="composer"><label class="composer-name">Display name (optional)<input id="chat-name" type="text" maxlength="40" autocomplete="off" placeholder="Your name (optional)"></label><label class="composer-text">Message<input id="chat-text" type="text" maxlength="1000" autocomplete="off" placeholder="Say something to the room"></label><button id="chat-send">Send message</button></div><div id="room-stream"><h2>Your stream</h2><p class="small">Synthetic qualification content. Newest accepted moments appear first.</p><p id="chat-status" role="status">Synthetic local component fixture.</p><p id="delivery-hold-note" class="delivery-hold-note" hidden>Video is waiting. Words, pictures and sound take priority when available.</p><ol id="room-timeline" tabindex="0"></ol><div id="timeline-latest-slot" data-reserve-label="Back to latest"><button id="timeline-latest" class="secondary">Back to latest</button></div><p id="timeline-announcement" class="sr-only" role="status"></p></div></div><div id="clip-player-parking"><div id="clip-playback" hidden><video id="clip-player" playsinline></video><button id="watch-pause-current">Pause picture</button><button id="fixture-fullscreen">Fullscreen picture</button><p>Generated local picture. Native decode component evidence.</p></div></div><div id="audio-player-parking"><div id="audio-playback" hidden><p>Generated local sound. Native decode component evidence.</p><audio id="clip-audio-player" hidden preload="none"></audio><button>Pause this audio</button><p>Sound position and controls remain in this card.</p></div></div><button id="video-jump" hidden>Current picture</button><button id="audio-jump" hidden>Current sound</button></div><div id="room-rail" class="room-rail"></div></section><script src="/fixture.js"></script></body></html>';
   fixtureServer=createServer(async(req,res)=>{const path=new URL(req.url,'http://localhost').pathname;if(path==='/'){res.writeHead(200,{'content-type':'text/html; charset=utf-8'});return res.end(html)}if(path==='/fixture.js'){res.writeHead(200,{'content-type':'application/javascript; charset=utf-8'});return res.end(built.outputFiles[0].contents)}if(FONT_ASSETS[path]){res.writeHead(200,{'content-type':'font/woff2'});return res.end(await readFile('dist'+path))}res.writeHead(404);res.end()});
   await bounded(new Promise((r,j)=>{fixtureServer.once('error',j);fixtureServer.listen(0,'127.0.0.1',r)}),'fixture listener');
   }
   owner=await launchResourceBrowser({executablePath,version,label:'room-composer-'+declaredScope,autoplayPolicy:'user-gesture-required',args:process.env.PILOT_LOCAL_LOOPBACK==='1'?['--allow-loopback-in-peer-connection','--disable-features=WebRtcHideLocalIpsWithMdns']:[]});
-  for(const viewport of declaredScope==='peers'?[]:[{width:1280,height:900},{width:390,height:844}]){
+  if(declaredScope!=='peers'){
+   const context=await owner.browser.newContext({viewport:socialVideoViewports[0],hasTouch:true});contexts.push(context);
+   const page=await context.newPage();currentPage=page;page.setDefaultTimeout(5000);page.on('pageerror',()=>errors.push('video-intent page error'));
+   await page.goto('http://127.0.0.1:'+fixtureServer.address().port+'/');await page.evaluate(()=>document.fonts.ready);await page.evaluate(()=>window.fixture.prepareMedia());
+   const touch=await context.newCDPSession(page);
+   try{
+    for(const viewport of socialVideoViewports){
+     await page.setViewportSize(viewport);
+     for(const companion of socialVideoCompanions)await run(viewport.width+'-video-intent-'+companion,()=>checkSocialVideoIntent({page,touch,companion,settleScroll,presentedFrames}));
+     await owner.checkpoint('video-intent-'+viewport.width+'-complete');
+    }
+   }finally{
+    await touch.detach();
+    await page.evaluate(()=>window.fixture.dispose());currentPage=undefined;
+   }
+  }
+  for(const viewport of declaredScope==='peers'||videoIntentOnly?[]:[{width:1280,height:900},{width:390,height:844}]){
    const context=await owner.browser.newContext({viewport});contexts.push(context);const page=await context.newPage();currentPage=page;page.setDefaultTimeout(10000);page.on('pageerror',()=>errors.push('component page error'));
    await page.goto('http://127.0.0.1:'+fixtureServer.address().port+'/');await page.evaluate(()=>document.fonts.ready);await page.evaluate(()=>window.fixture.prepareMedia());
    if(viewport.width===390)await run('phone-play-tap-after-composer-edit',async()=>{
@@ -218,7 +270,7 @@ async function main(){
    });
    await page.evaluate(()=>window.fixture.dispose());currentPage=undefined;await owner.checkpoint('viewport-'+viewport.width+'-complete');
   }
-  for(const targetIndex of declaredScope==='components'?[]:[0,1])await run('full-app-peer-'+(targetIndex===0?'desktop':'phone'),async()=>{
+  for(const targetIndex of declaredScope==='components'||videoIntentOnly?[]:[0,1])await run('full-app-peer-'+(targetIndex===0?'desktop':'phone'),async()=>{
    if(!appPages.length){
    control=createControlServer({testMode:true,maxPeers:2});await bounded(new Promise((r,j)=>{control.server.once('error',j);control.server.listen(0,'127.0.0.1',r)}),'coordinator listener');const base='http://127.0.0.1:'+control.server.address().port+'/',pages=[];appPages=pages;appStage='open-app';
    for(const viewport of [{width:1280,height:900},{width:390,height:844}]){const context=await owner.browser.newContext({viewport});contexts.push(context);await context.addInitScript(()=>{const probe=window.__newestPeer={pcs:[],channels:[],received:0,coordinatorContent:0,localCandidates:[],iceErrors:[]},Native=RTCPeerConnection,send=WebSocket.prototype.send;const attach=channel=>{probe.channels.push(channel);channel.addEventListener('message',e=>{if(typeof e.data==='string'&&e.data.includes('newest-peer-fixture-'))probe.received++})};window.RTCPeerConnection=new Proxy(Native,{construct(t,a,n){const pc=Reflect.construct(t,a,n),create=pc.createDataChannel.bind(pc);probe.pcs.push(pc);pc.addEventListener('icecandidate',e=>{if(e.candidate&&probe.localCandidates.length<64)probe.localCandidates.push({type:e.candidate.type||'unknown',protocol:e.candidate.protocol||'unknown',addressKind:e.candidate.address?.endsWith('.local')?'mdns':e.candidate.address==='::1'||e.candidate.address?.startsWith('127.')?'loopback':/^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.)/.test(e.candidate.address||'')?'private':'other'})});pc.addEventListener('icecandidateerror',e=>{if(probe.iceErrors.length<32)probe.iceErrors.push(e.errorCode)});pc.createDataChannel=(...a)=>{const ch=create(...a);attach(ch);return ch};pc.addEventListener('datachannel',e=>attach(e.channel));return pc}});WebSocket.prototype.send=function(data){if(typeof data==='string'&&data.includes('newest-peer-fixture-'))probe.coordinatorContent++;return Reflect.apply(send,this,[data])}});const page=await context.newPage();pages.push(page);currentPage=page;page.setDefaultTimeout(10000);page.on('pageerror',()=>errors.push('app page error'));await page.route('**/*',route=>{const u=new URL(route.request().url());if(['http:','https:'].includes(u.protocol)&&u.origin!==new URL(base).origin){errors.push('unexpected external app request');return route.abort()}return route.continue()});await page.goto(base);await page.evaluate(()=>document.fonts.ready);await page.waitForFunction(()=>!document.querySelector('#start-chat').disabled)}
@@ -290,7 +342,7 @@ async function main(){
  const systemSummary=value=>value?Object.fromEntries(['available','pressureLevel','normalLevel','warningLevel','criticalLevel','swapUsedBytes'].map(key=>[key,key==='available'?safeBoolean(value[key]):safeNumber(value[key])])):null;
  const resourceDiagnostics={contextShutdown:'resource owner drains sampling before closing retained contexts',retainedContexts:contexts.length,cleanup:resources?.cleanup?Object.fromEntries(['sampling','browser','sampler'].map(key=>[key,safeBoolean(resources.cleanup[key])])):null,lastSamples:(resources?.samples||[]).slice(-3).map((sample,index)=>({index:(resources.samples.length-Math.min(3,resources.samples.length))+index,flags:Object.fromEntries(['available','identityComplete','ledgerMetricComplete','laterLedgerMetricComplete','lifetimePeaksComplete','pairedPeakComplete','rowsTruncated','laterRowsTruncated'].map(key=>[key,safeBoolean(sample[key])])),counts:Object.fromEntries(['rowCount','laterRowCount','rowLimit'].map(key=>[key,safeNumber(sample[key])])),ledgerChargeSumBytes:safeNumber(sample.ledgerChargeSumBytes),laterLedgerChargeSumBytes:safeNumber(sample.laterLedgerChargeSumBytes),firstRows:rowCounts(sample.rows),laterRows:rowCounts(sample.laterRows),system:systemSummary(sample.systemMemory),laterSystem:systemSummary(sample.laterSystemMemory),phase:enumValue(sample.diagnosticPhase,['interface','before checkpoint','before identity lookup','native sample','after checkpoint','after identity lookup','comparison']),nativeFailure:sample.nativeFailure?{set:enumValue(sample.nativeFailure.set,['A','B']),phase:enumValue(sample.nativeFailure.phase,['identity-before','usage','identity-after','identity-changed','set-identity-changed','counter-range'])}:null,identityFailure:enumValue(sample.identityLookup?.reason,['missing observed identity','uid mismatch','invalid start identity','invalid status','zombie status']),censusDifference:sample.censusDifference?{added:safeNumber(sample.censusDifference.addedCount),removed:safeNumber(sample.censusDifference.removedCount),truncated:safeBoolean(sample.censusDifference.truncated)}:null}))};
  const cleanup={passed:audit?.passed===true,nativePassed:audit?.originalCleanup?.passed===true,resourcePassed:audit?.resources?.passed===true,resourceSamples:audit?.resources?.samples.length||0,resourcePolicy:audit?.resources?.policy,stop:audit?.resources?.stop?sanitise(audit.resources.stop.reason):null,errors:(audit?.errors||[]).map(sanitise),nativeBackend:audit?.backend?.kind,normalExit:audit?.exit?.code===0&&audit?.exit?.signal===null,observedProcesses:audit?.observed?.length||0,remainingProcesses:audit?.remaining?.length??null,resourceDiagnostics};
- const coverage=declaredScope==='components'?'Persistent composer production layout and components with generated native Blob picture/tone; no actual-app or peer-transport qualification.':declaredScope==='peers'?'Actual app synthetic local P2P chat in desktop and 390px directions; no generated-picture or tone component qualification.':'Persistent composer production layout and components with generated native Blob picture/tone; actual app synthetic local P2P chat in desktop and 390px directions.';
+ const coverage=videoIntentOnly?'Social clip controls in the production timeline and styles with native touch, keyboard and generated local Blob picture. The already-verified local copy transition is driven at the component boundary.':declaredScope==='components'?'Persistent composer and social video controls in production layout with generated native Blob picture/tone; no actual-app or peer-transport qualification.':declaredScope==='peers'?'Actual app synthetic local P2P chat in desktop and 390px directions; no generated-picture or tone component qualification.':'Persistent composer production layout and components with generated native Blob picture/tone; actual app synthetic local P2P chat in desktop and 390px directions.';
  const report={passed:cases.length===expectedCases&&cases.every(c=>c.passed)&&!errors.length&&cleanup.passed,declaredScope,expectedCases,scope:coverage+' Exact-version browser viewport simulation only: no physical phone, separate network, P2P media continuity, capture, ASR/AI or physical audibility. CI-only loopback/mDNS flags, when enabled, qualify that labelled local transport only.',browserVersion:version,ciPeerNetworkFlags:process.env.PILOT_LOCAL_LOOPBACK==='1'?['--allow-loopback-in-peer-connection','--disable-features=WebRtcHideLocalIpsWithMdns']:[],localLoopbackCandidatesEnabled:process.env.PILOT_LOCAL_LOOPBACK==='1',inputsUnchanged:JSON.stringify(before)===JSON.stringify(after),before,after,cases,errors,cleanup};
  await writeFile(reportPath,JSON.stringify(report,null,2)+'\n',{flag:'wx',mode:0o600});console.log(JSON.stringify({passed:report.passed,declaredScope,expectedCases,cases:cases.length,errors,cleanup}));if(!report.passed)process.exitCode=1;
 }
