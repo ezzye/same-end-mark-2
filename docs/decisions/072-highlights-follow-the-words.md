@@ -40,7 +40,7 @@ highlights, the best bits, fewer and better.
 
 ### Football goal clip boundaries
 
-The editor places the scoring call and its corroborating crowd response on the recorder’s time axis. It requests the entire observed span, plus build-up and reaction, subject to the existing media, duration and publication limits. A preceding chance or penalty clip can satisfy the goal request if it covers that context. If it ends during the scoring action, the confirmed goal has priority for a follow-up clip. The recorder measures its start when capture actually begins, so time spent choosing a tab does not count as uncertainty in the recording clock.
+The editor places the scoring call and its corroborating crowd response on the recorder’s time axis. It places a core of up to twelve seconds on either side of the decisive call inside the clip and adds build-up and reaction around it, subject to the existing media, duration and publication limits. This keeps a sustained late crowd surge from pushing the run-up out of the forty-second cut. A preceding chance or penalty clip can satisfy the goal request if it covers that context. If it ends during the scoring action, the confirmed goal has priority for a follow-up clip. The recorder measures its start when capture actually begins, so time spent choosing a tab does not count as uncertainty in the recording clock.
 
 ## Consequences
 

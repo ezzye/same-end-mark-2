@@ -830,3 +830,16 @@ test('a corroborating delayed call prefers the buildup and supersedes a queued c
  assert(context.sourceStartMs<=21_000&&context.sourceEndMs>=57_000);
  h.controller.stop();
 });
+
+test('a sustained roar after the scoring call leaves enough room to see the run-up',async()=>{
+ const h=harness({pacing:HIGHLIGHT_PACING,fusedGoals:()=>true});
+ h.controller.start();await tick();await h.fragments(1,31);
+ assert(h.controller.observeFusedGoal(38_000,undefined,{startMs:38_000,endMs:62_000}));
+ await tick();
+ const goal=h.publications.find(p=>p[4]?.hint==='detected goal');
+ assert.ok(goal);
+ assert(goal[4].sourceStartMs<=24_000,'keeps at least fourteen seconds before the result call');
+ assert(goal[4].sourceEndMs>=60_000,'keeps the first twenty-two seconds of celebration');
+ assert(goal[2]<=40_000);
+ h.controller.stop();
+});

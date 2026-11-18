@@ -700,11 +700,17 @@ export function createClipContextMoments(deps:Dependencies) {
     if(!r?.source||!valid(r)||r.suspended||r.transitioning||adBreak()||!Number.isFinite(monoMs))return false;
     const center=monoMs-r.source.mono, age=now().mono-monoMs;
     if(center<0||age<0||age>38_000)return false;
-    const interval=evidence?{startMs:Math.max(0,evidence.startMs-r.source.mono),endMs:evidence.endMs-r.source.mono}:
+    const observed=evidence?{startMs:Math.max(0,evidence.startMs-r.source.mono),endMs:evidence.endMs-r.source.mono}:
       {startMs:Math.max(0,center-1_500),endMs:center+2_000};
-    if(!Number.isFinite(interval.startMs)||!Number.isFinite(interval.endMs)||interval.startMs>center||interval.endMs<center||
-      interval.endMs<=interval.startMs||interval.endMs-interval.startMs>30_000||evidence&&evidence.endMs>now().mono)return false;
-    if(blocked(interval.startMs,interval.endMs))return false;
+    if(!Number.isFinite(observed.startMs)||!Number.isFinite(observed.endMs)||observed.startMs>center||observed.endMs<center||
+      observed.endMs<=observed.startMs||evidence&&evidence.endMs>now().mono)return false;
+    if(blocked(observed.startMs,observed.endMs))return false;
+    // Keep the decisive call near the middle. In a long roar the detector can
+    // corroborate a finish well into the celebration. Requiring the last loud
+    // packet to be in the cut would remove the approach to the shot. The normal
+    // post-roll still preserves the first reaction beyond this editorial core.
+    const interval={startMs:Math.max(observed.startMs,center-12_000),endMs:Math.min(observed.endMs,center+12_000)};
+    if(interval.endMs<=interval.startMs)return false;
     if(r.fallback){
       const offset=r.fallbackSourceOffsetMs??0;
       return r.fallback.observeFusedGoal(Math.max(0,interval.startMs-offset),interval.endMs-offset);
