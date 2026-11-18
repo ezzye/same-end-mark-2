@@ -24,7 +24,7 @@ assert(new Set(args).size === args.length && args.every(arg => ['--public', '--u
 const published = args.includes('--public'), unchanged = args.includes('--unchanged'), recorded = args.includes('--recorded-excerpt');
 assert(!recorded || (!published && !unchanged), 'Recorded excerpts are confined to the local change check');
 const traceScore = args.includes('--trace-score-clip');
-assert(!traceScore || recorded, 'Score logpoints require a local recorded excerpt');
+assert(!traceScore || (!published && !unchanged), 'Score logpoints require a local score-change run');
 const {PILOT_BROWSER: executablePath, PILOT_VERSION: version, PILOT_REPORT: reportPath,
   PILOT_APP_SHA256: expectedDigest, PILOT_DEPLOYMENT_FILE: deploymentFile, PILOT_PAGES_DIR: pagesDir,
   PILOT_EXCERPT: excerpt, PILOT_EXCERPT_SHA256: excerptDigest,
@@ -600,6 +600,10 @@ try {
     report.laterReading = await waitForReading(expectedAfter, 60_000);
     assert((recorded || report.laterReading.atMs >= changeAtMs) && report.laterReading.grabs > report.firstReading.grabs);
     mark('awaiting-automatic-signed-clip');
+    if (traceScore) {
+      const observed = await host.evaluate(() => window.__scoreHighlight.cueTrace ?? []);
+      await writeFile(reportPath + '.confirmation-trace.json', JSON.stringify({logpoints: report.traceScoreClip, observed}, null, 2) + '\n', {flag: 'wx'});
+    }
     await viewer.waitForFunction(caption => window.__scoreHighlight.cards.some(card =>
       card.caption === caption || card.caption === caption + ' · partial'), expectedWireCaption, {timeout: 43_000});
     const received = await viewer.evaluate(() => ({cards: window.__scoreHighlight.cards, room: window.__scoreHighlight.rooms.at(-1)}));
@@ -694,7 +698,7 @@ try {
     const p = window.__scoreHighlight;
     return {captureRequests: p.captureRequests, microphoneRequests: p.microphoneRequests, draws: p.draws,
       grabTimesMs: p.grabs.map(grab => grab.atMs),
-      ...(p.fileSource ? {recordedGrabWindows: p.grabs.map(({track, ...grab}) => grab), cueTrace: p.cueTrace} : {}), oneGrabTrack: new Set(p.grabs.map(grab => grab.track)).size === 1,
+      ...(p.fileSource ? {recordedGrabWindows: p.grabs.map(({track, ...grab}) => grab)} : {}), cueTrace: p.cueTrace, oneGrabTrack: new Set(p.grabs.map(grab => grab.track)).size === 1,
       audioTracks: p.stream.getAudioTracks().length, videoTracks: p.stream.getVideoTracks().length,
       changeAtMs: p.actualChangeAtMs, elapsedMs: Math.round(performance.now() - p.startedMono),
       unexpectedSocket: !!p.unexpectedSocket, actions: p.actions.map(action => action.id)};
@@ -733,7 +737,7 @@ try {
         unexpectedSocket: !!p?.unexpectedSocket, actions: p?.actions.map(action => action.id),
         draws: p?.draws, grabTimesMs: p?.grabs.map(grab => grab.atMs), changeAtMs: p?.actualChangeAtMs,
         readings: p?.readings,
-        ...(p?.fileSource ? {recordedGrabWindows: p.grabs.map(({track, ...grab}) => grab), cueTrace: p.cueTrace} : {}),
+        ...(p?.fileSource ? {recordedGrabWindows: p.grabs.map(({track, ...grab}) => grab)} : {}), cueTrace: p?.cueTrace,
         activeVideoTracks: p?.stream?.getVideoTracks().filter(track => track.readyState === 'live').length,
         audioTracks: p?.stream?.getAudioTracks().length, excerptPlayhead: p?.fileSource?.currentTime,
         cardCaptions: p?.cards.map(card => card.caption), playAttempts: p?.playAttempts, decoded: p?.decoded,

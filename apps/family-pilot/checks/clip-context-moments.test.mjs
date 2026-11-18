@@ -575,6 +575,54 @@ test('scoreboard admission refuses stale, future, missing and previous-recording
  h.controller.stop();
 });
 
+test('fast score confirmation waits for the same original bracket to seal',async()=>{
+ const h=harness({pacing:SCORE_PACING});h.controller.start();await tick();await h.fragments(1,19);
+ h.setTime(40900);
+ assert(h.controller.observeScoreChange(35000,38823,40363),'the lead-in through the old frame is resident');
+ assert.equal(h.publications.length,0);
+ await h.options.onObject(h.object(20));await tick();
+ assert.equal(h.publications.length,0,'the optional follow-through has yet to seal');
+ h.setTime(42500);await h.options.onObject(h.object(21));await tick();
+ const [,,,,context]=h.publications[0];
+ assert.equal(context.cueMediaEndMs,38823);
+ assert(context.sourceStartMs<=26823&&context.sourceEndMs>=38823);
+ h.controller.stop();
+});
+
+test('an unsealed score bracket expires or declines if its retained path is missing',async()=>{
+ for(const failure of ['late','gap','advert','retired']){
+  let ads=false;
+  const h=harness({pacing:{...SCORE_PACING,blocked:(start,end)=>ads&&start<39500&&end>38900}});
+  h.controller.start();await tick();await h.fragments(1,19);
+  h.setTime(40900);
+  assert.equal(h.controller.observeScoreChange(38200,38823,40363),false,'the old sample is not yet resident');
+  h.setTime(46500);
+  assert.equal(h.controller.observeScoreChange(35000,44000,46000),false,'the amount of unsealed material is excessive');
+  assert(h.controller.observeScoreChange(35000,38823,40363));
+  h.setTime(failure==='late'?52501:47000);
+  if(failure==='advert')ads=true;
+  if(failure==='retired'){assert(await h.controller.suspendRecording());h.controller.wake();}
+  else {
+   if(failure!=='gap')await h.options.onObject(h.object(20));
+   await h.options.onObject(h.object(21));
+   h.setTime(55500);await h.options.onObject(h.object(22));await tick();
+  }
+  assert.equal(h.publications.length,0,failure);assert.equal(h.controller.stats().publicationReservations,0);
+  h.controller.stop();
+ }
+});
+
+test('the remuxed score clip must cover the exact original changed frame',async()=>{
+ const h=harness({pacing:SCORE_PACING,remux:async objects=>{
+  const sourceStartMs=objects[1].mediaStartMs,sourceEndMs=38822;
+  return {objects:[...objects],sourceStartMs,sourceEndMs,durationMs:sourceEndMs-sourceStartMs};
+ }});
+ h.controller.start();await tick();await h.fragments(1,21);
+ assert(h.controller.observeScoreChange(35000,38823,40363));await tick();
+ assert.equal(h.publications.length,0);assert.equal(h.controller.stats().publicationReservations,0);
+ h.controller.stop();
+});
+
 test('scoreboard cue drops known advertising and rechecks ad evidence during export',async()=>{
  let breakNow=false,blockedInterval,finish;
  const h=harness({pacing:{...SCORE_PACING,suppressed:()=>breakNow,blocked:(a,b)=>blockedInterval&&a<blockedInterval[1]&&b>blockedInterval[0]},
