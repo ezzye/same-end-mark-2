@@ -13,7 +13,7 @@ const exact=(v,keys)=>!!v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v
 const key=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{43}$/.test(v);
 const matches=(token,digest)=>typeof digest==='string'&&/^[a-f0-9]{64}$/.test(digest)&&timingSafeEqual(Buffer.from(hash(token),'hex'),Buffer.from(digest,'hex'));
 /** Separate text-only endpoint: room control and programme media never await it. */
-export function makeCommentaryHandler({store,generate,origin,additionalFrontendOrigins=[],now=Date.now,roomKeyForId=roomStorageKey,reportError=()=>{}}={}){
+export function makeCommentaryHandler({store,requestStore=store,generate,origin,additionalFrontendOrigins=[],now=Date.now,roomKeyForId=roomStorageKey,reportError=()=>{}}={}){
  if(!store||typeof origin!=='string'||!/^https?:\/\//.test(origin)||new URL(origin).origin!==origin)throw Error('Invalid commentary configuration');
  const allowedOrigins=parseFrontendOrigins(additionalFrontendOrigins);
  return async event=>{
@@ -32,7 +32,7 @@ export function makeCommentaryHandler({store,generate,origin,additionalFrontendO
   if(!/^application\/json(?:;\s*charset=utf-8)?$/i.test(h['content-type']||''))return reply(400,{code:'COMMENTARY_INPUT'},true);
   const token=String(h.authorization||'').match(/^Bearer ([A-Za-z0-9_-]{43})$/)?.[1];if(!token)return reply(401,{code:'COMMENTARY_HOST'},true);
   let body,transcripts,purpose,freshRefs,publisher,context;
-  try{body=JSON.parse(event.body);purpose=Object.hasOwn(body||{},'purpose')?body.purpose:'commentary';if(!(exact(body,['roomId','sourceKey','requestId','transcripts'])||exact(body,['roomId','sourceKey','requestId','transcripts','purpose'])||exact(body,['roomId','sourceKey','requestId','transcripts','freshRefs'])||exact(body,['roomId','sourceKey','requestId','transcripts','purpose','freshRefs'])||exact(body,['roomId','sourceKey','requestId','transcripts','purpose','publisher'])||exact(body,['roomId','sourceKey','requestId','transcripts','purpose','context'])||exact(body,['roomId','sourceKey','requestId','transcripts','purpose','freshRefs','context']))||!['commentary','clip-caption','event-selection','editor'].includes(purpose)||!roomKeyForId(body.roomId)||!key(body.sourceKey)||!key(body.requestId))throw 0;if(Object.hasOwn(body,'publisher')){publisher=body.publisher;if(purpose!=='clip-caption'||!exact(publisher,['generation','peerId'])||!Number.isSafeInteger(publisher.generation)||publisher.generation<1||typeof publisher.peerId!=='string'||!/^[A-Za-z0-9_-]{16}$/.test(publisher.peerId))throw 0}transcripts=purpose==='clip-caption'?validateClipCaptionInput(body.transcripts,body.roomId,body.sourceKey):purpose==='event-selection'?validateEventSelectionInput(body.transcripts,body.roomId,body.sourceKey):purpose==='editor'?validateEditorInput(body.transcripts,body.roomId,body.sourceKey):validateCommentaryInput(body.transcripts,body.roomId,body.sourceKey);if(Object.hasOwn(body,'freshRefs')){if(purpose!=='commentary'&&purpose!=='editor')throw 0;freshRefs=validateFreshRefs(body.freshRefs,transcripts.length)}if(Object.hasOwn(body,'context')){if(purpose!=='editor'&&purpose!=='clip-caption')throw 0;context=validateEditorContext(body.context);if(purpose==='clip-caption'&&(context.story.length||context.revise||context.explained))throw 0}}catch{return reply(400,{code:'COMMENTARY_INPUT'},true)}
+  try{body=JSON.parse(event.body);purpose=Object.hasOwn(body||{},'purpose')?body.purpose:'commentary';if(!(exact(body,['roomId','sourceKey','requestId','transcripts'])||exact(body,['roomId','sourceKey','requestId','transcripts','purpose'])||exact(body,['roomId','sourceKey','requestId','transcripts','freshRefs'])||exact(body,['roomId','sourceKey','requestId','transcripts','purpose','freshRefs'])||exact(body,['roomId','sourceKey','requestId','transcripts','purpose','publisher'])||exact(body,['roomId','sourceKey','requestId','transcripts','purpose','context'])||exact(body,['roomId','sourceKey','requestId','transcripts','purpose','freshRefs','context']))||!['commentary','clip-caption','event-selection','editor'].includes(purpose)||!roomKeyForId(body.roomId)||!key(body.sourceKey)||!key(body.requestId))throw 0;if(Object.hasOwn(body,'publisher')){publisher=body.publisher;if(purpose!=='clip-caption'||!exact(publisher,['generation','peerId'])||!Number.isSafeInteger(publisher.generation)||publisher.generation<1||typeof publisher.peerId!=='string'||!/^[A-Za-z0-9_-]{16}$/.test(publisher.peerId))throw 0}transcripts=purpose==='clip-caption'?validateClipCaptionInput(body.transcripts,body.roomId,body.sourceKey):purpose==='event-selection'?validateEventSelectionInput(body.transcripts,body.roomId,body.sourceKey):purpose==='editor'?validateEditorInput(body.transcripts,body.roomId,body.sourceKey):validateCommentaryInput(body.transcripts,body.roomId,body.sourceKey);if(Object.hasOwn(body,'freshRefs')){if(purpose!=='commentary'&&purpose!=='editor')throw 0;freshRefs=validateFreshRefs(body.freshRefs,transcripts.length)}if(Object.hasOwn(body,'context')){if(purpose!=='editor'&&purpose!=='clip-caption')throw 0;context=validateEditorContext(body.context);if(purpose==='clip-caption'&&(context.graphicText||context.listing||context.story.length||context.revise||context.explained))throw 0}}catch{return reply(400,{code:'COMMENTARY_INPUT'},true)}
   const report=error=>{let code='COMMENTARY_RESULT',detail='UNSPECIFIED';try{const c=error?.code,d=error?.safeDetail;if(typeof c==='string'&&['COMMENTARY_ABORTED','COMMENTARY_TIMEOUT','COMMENTARY_PROVIDER','COMMENTARY_RESPONSE','COMMENTARY_INPUT','COMMENTARY_CONFIG','COMMENTARY_POLICY'].includes(c))code=c;if(typeof d==='string'&&(/^HTTP_[1-5][0-9]{2}$/.test(d)||['UND_ERR_CONNECT_TIMEOUT','CERT_HAS_EXPIRED','ECONNRESET','ENOTFOUND','UNABLE_TO_VERIFY_LEAF_SIGNATURE','FETCH_FAILED','HTTP_INVALID','BODY_OR_JSON','RESULT_SHAPE_OR_LIMIT','DUPLICATE_REFERENCE','UNMATCHED_QUOTE','SUPPORT_TOO_WIDE'].includes(d)))detail=d}catch{}try{reportError({code,detail})}catch{}};
   try{
    const item=await store.get(roomKeyForId(body.roomId)),room=item?.data,t=now();
@@ -47,8 +47,8 @@ export function makeCommentaryHandler({store,generate,origin,additionalFrontendO
    };
    if(!authorised(room,t))return reply(403,{code:'COMMENTARY_HOST'},true);
    if(typeof generate!=='function')return reply(503,{code:'COMMENTARY_UNAVAILABLE'},true);
-   // Claim this request ID against the authorised room revision before calling
-   // the provider. Different IDs have no shared counter or timing dependency.
+   // Claim the request before billing and include a room revision check when
+   // room authority and request records live in the same store.
    const roomStateKey=roomKeyForId(body.roomId);
    const requestKey='AI_REQ#'+body.roomId+'#'+hash(body.requestId);
    let reserved=false;
@@ -57,21 +57,34 @@ export function makeCommentaryHandler({store,generate,origin,additionalFrontendO
     const authorized=authorization?.data;
     if(!authorised(authorized,now()))return reply(403,{code:'COMMENTARY_HOST'},true);
     if(authorized.creationClass!==undefined&&authorized.creationClass!=='public')return reply(503,{code:'COMMENTARY_UNAVAILABLE'},true);
-    if(await store.get(requestKey))return reply(409,{code:'COMMENTARY_DUPLICATE'},true);
-    reserved=await store.transact([
-     {key:roomStateKey,expected:authorization.version,check:true},
+    if(await requestStore.get(requestKey))return reply(409,{code:'COMMENTARY_DUPLICATE'},true);
+    reserved=await requestStore.transact([
+     ...(requestStore===store?[{key:roomStateKey,expected:authorization.version,check:true}]:[]),
      {key:requestKey,expected:undefined,data:{reservedAt:t},expiresAtMs:authorized.expiresAtMs}
     ]);
     if(reserved)break;
     authorization=await store.get(roomStateKey);
    }
    if(!reserved)return reply(503,{code:'COMMENTARY_UNAVAILABLE'},true);
-   // Reservation precedes billing. Failed or uncertain provider calls retain the claim;
-   // duplicates never replay a call, and no transcript/output is persisted.
-   const beforeProvider=(await store.get(roomKeyForId(body.roomId)))?.data;
-   if(!authorised(beforeProvider,now()))return reply(409,{code:'COMMENTARY_STALE'},true);
+   // Failed or uncertain provider calls retain the claim. Duplicates never
+   // replay a provider call, and the claim contains no transcript or output.
+   const checkRoom=async()=>{
+    const current=await store.get(roomStateKey);
+    if(!authorised(current?.data,now()))return null;
+    return {key:roomStateKey,expected:current.version,check:true};
+   };
+   if(!await checkRoom())return reply(409,{code:'COMMENTARY_STALE'},true);
+   const roomAuthorization={roomId:room.roomId,store,check:checkRoom};
    let result;
-   try{const generated=await generate({transcripts,...(purpose!=='commentary'?{purpose}:{}),...(freshRefs?{freshRefs}:{}),...(context?{context}:{})});result=purpose==='event-selection'?validateEventSelectionResult(generated,transcripts):purpose==='editor'?validateEditorResult({kind:generated.kind,headline:generated.headline,text:generated.text,significance:generated.significance,evidence:generated.evidence,model:generated.model,...(generated.notes?.length?{notes:generated.notes}:{}),...(generated.explainer?{explainer:generated.explainer}:{}),...(generated.revises?{revises:generated.revises}:{})},transcripts,freshRefs):validateCommentaryResult({text:generated.text,evidence:generated.evidence,model:generated.model},transcripts,purpose)}catch(error){report(error);if(error?.code==='COMMENTARY_UNAVAILABLE')return reply(503,{code:'COMMENTARY_UNAVAILABLE'},true);if(error?.code==='COMMENTARY_POLICY')return reply(422,{code:'COMMENTARY_DECLINED'},true);return reply(503,{code:'COMMENTARY_FAILED'},true)}
+   try{const generated=await generate({transcripts,...(purpose!=='commentary'?{purpose}:{}),...(freshRefs?{freshRefs}:{}),...(context?{context}:{})},roomAuthorization);result=purpose==='event-selection'?validateEventSelectionResult(generated,transcripts):purpose==='editor'?validateEditorResult({kind:generated.kind,headline:generated.headline,text:generated.text,significance:generated.significance,evidence:generated.evidence,model:generated.model,...(generated.notes?.length?{notes:generated.notes}:{}),...(generated.explainer?{explainer:generated.explainer}:{}),...(generated.revises?{revises:generated.revises}:{})},transcripts,freshRefs):validateCommentaryResult({text:generated.text,evidence:generated.evidence,model:generated.model},transcripts,purpose)}catch(error){
+    let code,retryAtMs;
+    try{code=error?.code;if(code==='COMMENTARY_ROOM_DAY_LIMIT')retryAtMs=error.retryAtMs}catch{}
+    if(code==='COMMENTARY_ROOM_DAY_LIMIT'&&Number.isSafeInteger(retryAtMs)&&retryAtMs%86400000===0)return reply(429,{code,retryAtMs},true);
+    report(error);
+    if(code==='COMMENTARY_UNAVAILABLE')return reply(503,{code:'COMMENTARY_UNAVAILABLE'},true);
+    if(code==='COMMENTARY_POLICY')return reply(422,{code:'COMMENTARY_DECLINED'},true);
+    return reply(503,{code:'COMMENTARY_FAILED'},true);
+   }
    const current=(await store.get(roomKeyForId(body.roomId)))?.data;
    if(!authorised(current,now()))return reply(409,{code:'COMMENTARY_STALE'},true);
    return reply(200,{requestId:body.requestId,result},true);

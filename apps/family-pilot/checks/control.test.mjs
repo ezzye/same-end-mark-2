@@ -168,3 +168,20 @@ test('local TURN credentials require admission and refresh falls back without cl
   const got=receive(host);host.send(JSON.stringify({type:'ice-config-request'}));assert.deepEqual(await got,{type:'ice-config',iceServers:[]});assert.equal(host.readyState,WebSocket.OPEN);assert.equal(calls,2);
  }finally{await f.end()}
 });
+
+test('local screen reading requires a connected host and bounded JSON crop',async()=>{
+ let calls=0;const f=await fixture({screenVisionReader:async()=>{calls++;return {ok:true,text:'Round 2'}}});
+ try{
+  const room=(await create(f)).body;
+  const image=Buffer.from('ffd8ffc0000b080010001001011100ffda0008010100003f0000ffd9','hex').toString('base64');
+  const body={roomId:room.roomId,hostToken:room.hostToken,requestId:'de305d54-75b4-431b-adb2-eb6b9e546014',image};
+  const post=(b,contentType='application/json')=>fetch(f.base+'/api/screen-reading',{method:'POST',headers:{'content-type':contentType},body:JSON.stringify(b)});
+  assert.equal((await post(body)).status,403);
+  const [ws]=await join(f,room,room.hostToken);
+  assert.equal((await post({...body,hostToken:room.viewerToken})).status,403);
+  assert.equal((await post({...body,image:'bad'})).status,400);
+  assert.equal((await post(body,'text/plain')).status,415);
+  const response=await post(body);assert.deepEqual(await response.json(),{status:'read',text:'Round 2'});assert.equal(calls,1);
+  ws.close();await once(ws,'close');await new Promise(resolve=>setTimeout(resolve,20));assert.equal((await post(body)).status,403);assert.equal(calls,1);
+ }finally{await f.end()}
+});

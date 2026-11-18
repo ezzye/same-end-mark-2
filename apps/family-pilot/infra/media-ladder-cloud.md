@@ -1,6 +1,6 @@
 # Optional private media ladder: integration and deployment contract
 
-Status: local broker and FFmpeg worker modules, deliberately **off by default**.
+New publisher sessions request cloud preparation automatically when the service is configured. A saved off choice is honoured. The private worker stack and authenticated coordinator configuration described below are deployment prerequisites.
 An AWS adapter, FIFO worker handler, DynamoDB Streams outbox and opt-in
 CloudFormation template are included. Authenticated coordinator routes and browser preparation are implemented;
 production deployment and qualification remain separate; these modules are not qualified for production until

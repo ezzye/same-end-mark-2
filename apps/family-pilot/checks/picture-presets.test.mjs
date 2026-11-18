@@ -98,7 +98,7 @@ async function createFixture({ missing = false } = {}) {
     captureResolve = a;
     captureReject = b;
   });
-  let calls = 0, room = 0, opts;
+  let calls = 0, room = 0, opts, selectedProfile;
   const track = { stops: 0, stop() {
     this.stops++;
   } };
@@ -117,7 +117,7 @@ async function createFixture({ missing = false } = {}) {
     return { ok: true, json: async () => ({ roomId: "r", hostToken: "h", viewerToken: "v", expiresAtMs: 1 }) };
   };
   globalThis.__fixture = {
-    async connect() {},
+    async connect(profile) { selectedProfile=profile },
     async publisher(stream, options) {
       opts = options;
       if (this.fail) throw Error("publisher failed");
@@ -132,7 +132,7 @@ async function createFixture({ missing = false } = {}) {
     return calls;
   }, get room() {
     return room;
-  }, get opts() {
+  }, get selectedProfile() { return selectedProfile }, get opts() {
     return opts;
   }, api: window.__presetTest };
 }
@@ -207,4 +207,8 @@ test("publisher failure releases capture and restores control", async () => {
   assert.match(f.el("message").textContent, /publisher failed/);
   assert.ok(f.track.stops > 0);
   assert.equal(f.el("picture-preset").disabled, false);
+});
+
+for (const [preferred,hasAudio,expected] of [[true,true,'independent-audio-v2'],[true,false,undefined],[false,true,undefined]]) test(`new legacy cast selects sound priority: ${preferred}/${hasAudio}`,async()=>{
+ const f=await createFixture();f.el('independent-audio').checked=preferred;if(!hasAudio)f.stream.getAudioTracks=()=>[];f.el('start').onclick();f.captureResolve(f.stream);await tick();assert.equal(f.selectedProfile,expected);assert.ok(f.opts,'publisher started');await f.api.leave();
 });

@@ -68,7 +68,7 @@ export function buildReceivedRecap(items:readonly TimelineItem[], context:RecapC
       candidatesWithEvidence.push({value,order:context.discoveryOrder?.('commentary',e.id),evidence:e.edited?undefined:e.evidence.map(p=>identity(p.transcript.roomId,p.transcript.sourceKey,p.transcript.id))});
     }else if(item.type==='match'){
       const e=item.value;
-      if(!e.signature||!e.sourceKey||!e.roomId||!e.id)continue;
+      if(e.kind==='programme-event'||!e.signature||!e.sourceKey||!e.roomId||!e.id)continue;
       let text='';
       if(e.kind==='editorial'){
         if(e.editorial&&!e.editorial.removed)text=[e.editorial.title,e.editorial.text].filter(Boolean).join(' — ');

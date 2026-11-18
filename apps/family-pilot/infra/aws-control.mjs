@@ -1,3 +1,6 @@
+import {makeScreenReadingHandler,SCREEN_READING_BODY_LIMIT} from './screen-reading-gateway.mjs';
+import {createScreenVisionReaderFromEnv,screenVisionConfigured} from './screen-vision-provider.mjs';
+import {makeProgrammeListingHandler} from './programme-listing.mjs';
 import {createMediaLadderService} from './media-ladder-service.mjs';
 import {ROOM_LIFETIME_MS} from '../room-lifetime.mjs';
 import {descriptionAllowed,validDescription} from './description-relay.mjs';
@@ -36,7 +39,7 @@ const available=(room,now)=>room&&room.expiresAtMs>now&&(!room.pendingUntil||roo
 const copy=x=>structuredClone(x);
 
 // Storage contract supports optimistic, multi-item compare-and-swap; tests inject a memory implementation.
-export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup=false,iceServers=[],turnProvider,now=()=>Date.now(),readAsset,readTranscriptionAsset,readFontAsset,commentary,additionalFrontendOrigins=[],publicCreation=false,publicIdentitySecret,deliveryPolicy,audioDeliveryPolicy,renditionAssets,mediaLadder:mediaLadderConfiguration,logAdmission=entry=>console.log(JSON.stringify(entry))}={}){
+export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup=false,iceServers=[],turnProvider,now=()=>Date.now(),readAsset,readTranscriptionAsset,readFontAsset,commentary,programmeLookup,screenVisionReader,additionalFrontendOrigins=[],publicCreation=false,publicIdentitySecret,deliveryPolicy,audioDeliveryPolicy,renditionAssets,mediaLadder:mediaLadderConfiguration,logAdmission=entry=>console.log(JSON.stringify(entry))}={}){
  deliveryPolicy=deliveryPolicy===undefined?deliverySettingsFromJson(process.env.PILOT_DELIVERY_POLICY_JSON):deliverySettings(deliveryPolicy);
  audioDeliveryPolicy=audioDeliveryPolicy===undefined?audioDeliverySettingsFromJson(process.env.PILOT_AUDIO_DELIVERY_POLICY_JSON):audioDeliverySettings(audioDeliveryPolicy);
  if(!store||!post||!disconnect||typeof secret!=='string'||secret.length<32||!/^wss:\/\//.test(signalUrl||''))throw Error('Invalid coordinator configuration');
@@ -68,6 +71,15 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
   for await(const keys of store.listedRoomKeys?.()??[])await read(keys.filter(key=>typeof key==='string'&&key.startsWith('ROOM#')&&standaloneRoomId(key.slice(5))));
   return [...rooms.values()];
  }
+ const programmeListing = makeProgrammeListingHandler(async (id, token) => {
+  const room = (await getRoom(id))?.data;
+  return available(room, now()) && equal(token, room.hostHash);
+ }, programmeLookup);
+ const screenReading=makeScreenReadingHandler(async(id,token)=>{
+  const authorised=async()=>{const item=await getRoom(id),room=item?.data;return available(room,now())&&room.started&&Object.values(room.members||{}).some(m=>m.role==='host'&&m.ready)&&equal(token,room.hostHash)?item:null};
+  const item=await authorised();if(!item)return null;
+  return {roomId:item.data.roomId,expiresAtMs:item.data.expiresAtMs,roomAuthorizationCheck:async()=>{const live=await authorised();return live?{key:keyForRoom(id),expected:live.version,check:true}:null}};
+ },screenVisionReader ?? createScreenVisionReaderFromEnv({store,now}));
  const directory=makeRoomDirectory({now,directSecret:secret,hostAuthorised:(r,t)=>equal(t,r.hostHash),viewerAuthorised:(r,t)=>equal(t,r.viewerHash),mutate:mutateRoom,list:directoryRooms});
  async function removeConnection(id,expected,quiet=false){const c=await store.get(`CONN#${id}`);if(!c||expected&&(c.version!==expected.version||c.data.memberId!==expected.memberId||c.data.roomId!==expected.roomId))return;for(let attempt=0;attempt<8;attempt++){const item=await getRoom(c.data.roomId);if(!item){await store.transact([{key:`CONN#${id}`,expected:c.version,remove:true}]);return;}const room=copy(item.data),member=room.members[id];if(expected&&member?.id!==expected.memberId)return;delete room.members[id];if(member?.ready)room.membershipRevision=(room.membershipRevision||0)+1;if(room.started&&Object.keys(room.members).length===0&&room.profile!==CHAT_ROOM_PROFILE)room.expiresAtMs=now()-1;if(await store.transact([roomWrite(item,room),{key:`CONN#${id}`,expected:c.version,remove:true}])){if(member?.ready){const message={type:'peer-left',id:member.id,revision:room.membershipRevision};if(quiet)return {room,message};await broadcast(room,message,id)}return;}}}
  async function send(id,value){try{await post(id,JSON.stringify(value));}catch(e){if(e?.name==='GoneException'||e?.$metadata?.httpStatusCode===410)await removeConnection(id);else throw e;}}
@@ -81,15 +93,20 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
   if((method==='POST'||method==='OPTIONS')&&!trusted)return answer(403,{error:'Origin required'});
   if(method==='OPTIONS'){
    const requested=String(h['access-control-request-headers']||'').toLowerCase().split(',').map(x=>x.trim()).filter(Boolean), requestedMethod=h['access-control-request-method'];
-   const route=(['/api/config','/api/directory'].includes(path)&&requestedMethod==='GET')||(['/api/rooms','/api/pilot-rooms','/api/socket-ticket','/api/directory'].includes(path)&&requestedMethod==='POST');
+   const route=(['/api/config','/api/directory'].includes(path)&&requestedMethod==='GET')||(['/api/rooms','/api/pilot-rooms','/api/socket-ticket','/api/directory','/api/programme-listing','/api/screen-reading'].includes(path)&&requestedMethod==='POST');
    const validHeaders=requestedMethod==='GET'?requested.length===0:requested.every(x=>['content-type','x-create-key'].includes(x))&&(['/api/rooms','/api/pilot-rooms'].includes(path)||!requested.includes('x-create-key'));
    if(!route||!validHeaders)return answer(403,{error:'Preflight denied'});
    return answer(204,'',{'Access-Control-Allow-Methods':requestedMethod,'Access-Control-Allow-Headers':['/api/rooms','/api/pilot-rooms'].includes(path)?'content-type, x-create-key':'content-type','Access-Control-Max-Age':'300'});
   }
-  let body={};if(method==='POST'){if(event.isBase64Encoded||typeof event.body!=='string'||Buffer.byteLength(event.body)>2048)return answer(413,{error:'Request too large'});try{body=JSON.parse(event.body)}catch{return answer(400,{error:'Invalid request'})}}
+  if(path==='/api/screen-reading'&&method==='POST'&&(!/^application\/json(?:\s*;\s*charset=utf-8)?$/i.test(h['content-type']||'')||h['content-encoding']))return answer(415,{status:'unavailable'});
+  let body={};if(method==='POST'){if(event.isBase64Encoded||typeof event.body!=='string'||Buffer.byteLength(event.body)>(path==='/api/screen-reading'?SCREEN_READING_BODY_LIMIT:2048))return answer(413,{error:'Request too large'});try{body=JSON.parse(event.body)}catch{return answer(400,{error:'Invalid request'})}}
+  if(path==='/api/screen-reading'&&method==='POST'){const result=await screenReading(body);return answer(result.status,result.data);}
+  if(path==='/api/programme-listing'&&method==='POST'){
+   const result=await programmeListing(body);return answer(result.status,result.data);
+  }
   if(path==='/api/directory'&&['GET','POST'].includes(method)){const result=await directory(method,body);return answer(result.status,result.data);}
   if(method==='GET'&&path==='/health')return answer(200,{ok:true,mediaServer:false});
-  if(method==='GET'&&path==='/api/config')return answer(200,{testMode:false,deliveryPolicy,audioDeliveryPolicy,...(mediaLadder?{mediaLadder:mediaLadder.config}:{}),...(holderLookup?{holderLookup:1}:{}),...(renditionAssets?{renditionWorker:renditionAssets.asset}:{}),publicCreation:admission.enabled,signalUrl,socketAuth:'ticket',viewerResume:true,publisherAuthority:1,memberHistory:1,publisherPostIndex:1,publisherPostPerSource:32,publisherCaptionIndex:1,publisherRenditionIndex:1,publisherLadderIndex:2,publisherAudioIndex:1,publisherStillIndex:1,roomChatVersion:1,chatRoomProfile:CHAT_ROOM_PROFILE,maxPeers:8,...(ai?{commentary:ai}:{})});
+  if(method==='GET'&&path==='/api/config')return answer(200,{testMode:false,screenVisionAvailable:typeof screenVisionReader==='function'||screenVisionConfigured(process.env,now()),deliveryPolicy,audioDeliveryPolicy,...(mediaLadder?{mediaLadder:mediaLadder.config}:{}),...(holderLookup?{holderLookup:1}:{}),...(renditionAssets?{renditionWorker:renditionAssets.asset}:{}),publicCreation:admission.enabled,signalUrl,socketAuth:'ticket',viewerResume:true,publisherAuthority:1,memberHistory:1,publisherPostIndex:1,publisherPostPerSource:32,publisherCaptionIndex:1,publisherRenditionIndex:1,publisherLadderIndex:2,publisherAudioIndex:1,publisherStillIndex:1,roomChatVersion:1,chatRoomProfile:CHAT_ROOM_PROFILE,maxPeers:8,...(ai?{commentary:ai}:{})});
   if(method==='GET'&&(path==='/'||path==='/app.js')){const data=await readAsset(path);return answer(200,data,{'Content-Type':path==='/'?'text/html; charset=utf-8':'text/javascript; charset=utf-8'});}
   if(method==='GET'&&renditionAssets&&path===renditionAssets.asset.path)return {...answer(200,renditionAssets.bytes.toString('base64'),{'Content-Type':renditionAssets.asset.mime,'Cache-Control':'public, max-age=31536000, immutable'}),isBase64Encoded:true};
   if(method==='GET'&&Object.hasOwn(PAGE_ASSETS,path)){

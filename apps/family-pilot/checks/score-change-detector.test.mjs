@@ -238,11 +238,12 @@ test('a conflicting adjacent clock preserves only a uniquely grounded legacy sco
   ]), {});
 });
 
-function producer({ enabled = true, onCue, onScreenScore } = {}) {
+function producer({ enabled = true, onCue, onScreenScore, relaxedPolling } = {}) {
   const cues = [], observations = [];
   let monoMs = -10_000, frame, timer, nextDelay, capture = {}, gate = enabled;
   const reader = createScreenReading({
     captureIdentity: () => capture,
+    relaxedPolling,
     scoreCueEnabled: () => gate,
     onScreenScore,
     onScoreChange: (old, first, confirmed, score, observation) => { cues.push([old, first, confirmed, score]); observations.push(observation); return onCue?.(); },
@@ -408,6 +409,16 @@ test('football scoreboard polling accelerates clear reads, yields to slow OCR, a
  h.gate(false);
  await h.sample('HAL 0-0 MAR 11:30',{ocrMs:300});
  assert.equal(h.delay(),10000);
+});
+
+test('speech-covered polls preserve the two-frame score check and rest when the board disappears',async()=>{
+ const h=producer({relaxedPolling:()=>true});
+ await h.sample('HAL 0-0 MAR 12:00');assert.equal(h.delay(),12_000);
+ await h.sample('HAL 0-0 MAR 12:10');assert.equal(h.delay(),12_000);
+ await h.sample('HAL 0-1 MAR 12:20');assert.equal(h.delay(),1_400);
+ await h.sample('HAL 0-1 MAR 12:30');assert.equal(h.delay(),12_000);
+ assert.equal(h.cues.length,1);
+ await h.sample('');assert.equal(h.delay(),20_000);
 });
 
 test('a plausible first change earns one faster confirmation sample', async () => {

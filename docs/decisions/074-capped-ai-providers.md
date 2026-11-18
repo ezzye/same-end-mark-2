@@ -10,6 +10,8 @@ Use GPT-6 Luna (`gpt-6-luna`, standard tier, reasoning off) for clip captions an
 
 Existing prompts, source checks, corrections and glossary rules remain unchanged. Existing opted-in text inputs can go to either provider. Media and member chat are never provider inputs. The current screen-reading opt-in and disclosure remain in place. Signed records retain the actual provider internally. The accepted ADR-069 presentation remains: no provider line on reader posts; sharer settings disclose both destinations.
 
+A subsequent owner instruction on 18 November 2026 adds one host-opted-in OpenAI image OCR route with a separate room cap. The original text-only provider decision above records the released baseline. [Selective graphic reading and spending evidence](../verification/host-graphic-reading.md)
+
 ## Spending controls
 
 Before every OpenAI outbound request, including any nested verifier, reserve $0.02 permanently in one shared DynamoDB grant ledger. Failed, timed-out, refused or uncertain calls retain reservations. Consistent reads and conditional writes prevent concurrent rooms and cold starts from resetting or exceeding the configured reservation ceiling.

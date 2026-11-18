@@ -769,3 +769,18 @@ test('unqualified timed fallback explicitly declines the scoreboard cue and keep
  assert.equal(h.controller.stats().publicationReservations,before);
  assert.equal(h.controller.active,true);h.controller.stop();
 });
+
+test('confirmed scoreboard samples annotate an audio clip only inside its exported endpoints',async()=>{
+ const score={home:'HAL',away:'MAR',fromHome:0,fromAway:0,toHome:1,toAway:0};
+ const boundaries=[];
+ for(const [lastOldMonoMs,firstChangedMonoMs,covered] of [[22000,28000,true],[1500,28000,false]]){
+  const h=harness({pacing:SCORE_PACING});h.controller.start();await tick();await h.fragments(1,24);
+  h.setTime(48000);assert(h.controller.observeFusedGoal(26000,{score,lastOldMonoMs,firstChangedMonoMs}));
+  await tick();
+  const published=h.publications.find(pub=>pub[4]?.hint==='detected goal');
+  assert.ok(published);assert.equal(published[0].startsWith('Score: '),covered);
+  boundaries.push([published[4].sourceStartMs,published[4].sourceEndMs]);
+  h.controller.stop();
+ }
+ assert.deepEqual(boundaries[0],boundaries[1]);
+});

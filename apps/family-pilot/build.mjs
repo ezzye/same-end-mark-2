@@ -1,7 +1,7 @@
 import {build} from 'esbuild';
 import {copyFile, readFile, mkdir, writeFile, readdir} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
-import {ASR_MODEL, ASR_RUNTIME, ASR_HTTP_ASSETS} from './asr-assets.mjs';
+import {ASR_MODEL, ASR_RUNTIME, ASR_HTTP_ASSETS, LEGACY_ASR_WORKER} from './asr-assets.mjs';
 import {PAGE_ASSETS} from './photo-assets.mjs';
 import {LEGACY_OCR_ENGINE, OCR_RUNTIME, OCR_HTTP_ASSETS} from './ocr-assets.mjs';
 import {RENDITION_WORKER_VERSION} from './rendition-assets.mjs';
@@ -61,6 +61,7 @@ for (const [path, asset] of Object.entries(PAGE_ASSETS)) {
 for (const [entry, path] of [['src/transcription-worker.ts', ASR_RUNTIME.worker], ['src/transcription-audio-worklet.ts', ASR_RUNTIME.worklet]]) {
   await build({entryPoints:[entry],bundle:true,platform:'browser',format:'iife',outfile:'dist'+path,target:['chrome120','safari17'],sourcemap:false});
 }
+await copyFile('dist' + ASR_RUNTIME.worker, 'dist' + LEGACY_ASR_WORKER);
 let model;
 try { model = await readFile('.local/asr/ggml-tiny.en-q5_1.bin'); }
 catch (error) { if (error.code !== 'ENOENT') throw error; }

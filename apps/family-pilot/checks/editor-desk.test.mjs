@@ -685,6 +685,18 @@ test('a tail-only citation cannot keep an invented scorer in the remaining sente
  assert.equal(out.headline,'From the commentary');assert.equal(out.text,'Play pauses.');
 });
 
+test('current graphic text is scoped to fresh speech and cannot populate the confirmed score field',async()=>{
+ const called=[],graphic='HALDEN  •  No. 8  •  ADA HALL';
+ const d=await desk(body=>result(body,{}),'football',{graphicText:endMs=>{called.push(endMs);return endMs===6000?graphic:''}});
+ try{
+  await d.say(['A change on the near side.',2000,6000]);await d.until(()=>d.f.host.list().length===1);
+  assert.equal(d.bodies[0].context.graphicText,graphic);assert.equal(d.bodies[0].context.screen,undefined);
+  await d.say(['The players are back in position.',80000,84000]);await d.until(()=>d.bodies.length===2);
+  assert.equal(d.bodies[1].context.graphicText,undefined);assert(called.includes(6000)&&called.includes(84000));
+ }finally{d.close()}
+ for(const invalid of ['a'.repeat(241),'Tom\u202ePaul','two\nlines',''])assert.throws(()=>validateEditorContext({brief:'',story:[],graphicText:invalid}));
+});
+
 test('live text permits an exact direct GOAL call but holds a thin ungrounded one',async()=>{
  const direct=await desk(body=>result(body,{kind:'key-moment',headline:'A goal',significance:3,text:'GOAL!'}),'football',{liveText:true});
  try{await direct.say(['GOAL!',2000,6000]);await direct.until(()=>direct.f.host.list().length===1);assert.equal(direct.f.host.list()[0].text,'GOAL!')}finally{direct.close()}
