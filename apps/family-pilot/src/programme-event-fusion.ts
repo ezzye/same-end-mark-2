@@ -52,6 +52,16 @@ const backAnnouncement = /\b(?:welcome back|back (?:with|to) (?:the )?live (?:ac
 const explicitGraphicGoal = /^(?:GOAL[! ]*|GOAL FOR [A-Z][A-Z .'-]{2,})$/i;
 const presentCall = /\b(?:it(?:'s| is) (?:in|a goal)|scores? (?:for|again)|(?:and|he|she|they) scores?\b|what a (?:goal|finish)|(?:has|have|just) scored|equalis(?:es|ed)|equaliz(?:es|ed))\b|^\s*goal[!.]|\b[A-Z][a-z'-]{2,}\s+scores\s*[!.]$/i;
 const nonCurrent = /\b(?:in(?:to)? the (?:arms|hands) of|(?:did not|didn't|fails? to|unable to|cannot|can't) scor(?:e|es)|if|could|might|would|almost|nearly|chance to|looking to|hopes? to|needs? to|looking for|ought to|whether|should|failed to|wanted to|going to|can (?:take|make|score)|who (?:will|can)|next goal|must (?:take|make|score)|chance of|saved|previously|earlier|back then|yesterday|last (?:season|match|week|year|time)|used to|ago|scored by|called (?:off|back)|no goal|not a goal|never scored)\b/i;
+// A penalty record can sound like a live goal, particularly when ASR splits
+// "has scored" from "27 of 32". Apply this to the scoring clause only.
+const countWord = String.raw`(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|[a-z]+teen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred)(?:[- ](?:one|two|three|four|five|six|seven|eight|nine))?`;
+const statisticalCount = new RegExp(String.raw`^(?:${countWord}\s+(?:out of|of|from (?:his|her|their)|consecutive|successive|penalties|spot kicks|goals (?:in|this|for))\b|(?:[1-9]\d+|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred)\b)`, 'i');
+const scoringVerb = /\b(?:scor(?:e[ds]?|ing)|convert(?:s|ed|ing)?)\s+(.*)$/i;
+function scoringStatistic(clause:string) {
+ const tail=scoringVerb.exec(clause)?.[1];
+ return !!tail && (statisticalCount.test(tail) ||
+   /^(?:(?:all (?:of )?)?(?:his|her|their|the) )?(?:last|previous|past)\b/i.test(tail));
+}
 const outcomes: {name:Outcome; pattern:RegExp}[] = [
   {name:'lead', pattern:/\b(?:takes?|have taken|has taken|take back|regains?|retakes?|has regained) (?:back )?(?:the|a) lead\b|\b(?:lead|leads) for the first time\b/i},
   {name:'level', pattern:/\b(?:equalis(?:es|ed)|equaliz(?:es|ed)|levels? (?:the (?:match|game|scores?)|things)|(?:has|have) levelled|they(?:'re| are) (?:back )?level|it(?:'s| is) all square)\b/i},
@@ -164,7 +174,7 @@ function textCue(input:TextInput):TextCue|undefined {
   if(sponsor.test(text)&&ad<=2)ad=0;
   let direct=false, outcome:Outcome|undefined;
   if(!isReplay&&!veto&&!breaks&&ad<2)for(const clause of text.match(/[^.!?]+[.!?]?/g)??[]){
-    if(nonCurrent.test(clause))continue;
+    if(nonCurrent.test(clause)||scoringStatistic(clause))continue;
     direct ||= isGoalEventCue(clause) || presentCall.test(clause) || scoringWithOrdinal.test(clause) ||
       (input.kind==='graphic'&&explicitGraphicGoal.test(clause.trim()));
     outcome ??= outcomes.find(rule=>rule.pattern.test(clause))?.name;
@@ -353,7 +363,10 @@ export function createProgrammeEventFusion(options:{onEvent:(event:ProgrammeEven
         p.first.atMs>=atMs-18_000 && p.first.atMs<=atMs+18_000 && sameScore(p.confirmed,stable!.last));
   }
   function processGoals() {
-    const calls=texts.filter(t=>t.goal && t.endMs<=nowMs && !replayAt(t.startMs));
+    const calls=texts.filter(t=>t.goal && t.endMs<=nowMs && !replayAt(t.startMs) &&
+      !(t.kind==='asr' && !t.outcome && /\b(?:scored|converted)[.!… ]*$/i.test(t.text) &&
+        texts.some(next=>next.kind===t.kind && next!==t && next.startMs>=t.endMs-200 &&
+          next.startMs<=t.endMs+2_000 && next.endMs<=nowMs && statisticalCount.test(next.text))));
     // Adjacent clauses can describe the action and its result separately. An
     // unchanged live board, a replay or a denied goal takes priority over speech.
     const narration=texts.filter(t=>t.kind!=='graphic'&&!t.replay&&!t.veto&&!nonCurrent.test(t.text)&&t.endMs<=nowMs&&!replayAt(t.startMs));
@@ -377,10 +390,11 @@ export function createProgrammeEventFusion(options:{onEvent:(event:ProgrammeEven
       const recentBoard=[...highs.values()].some(value=>value.atMs>=call.startMs-120_000 && value.atMs<=call.startMs+5_000) ||
         !!stable&&stable.last.atMs>=call.startMs && stable.last.atMs<=call.startMs+30_000;
       // A transcript timestamp marks the whole spoken segment. The scoring
-      // word can be at its end, or a lead confirmation can follow a roar.
+      // word can be at its end. A delayed crowd reaction may start in the
+      // next acoustic window after a short ASR segment.
       const outcomeCall=!!call.outcome;
       const surge=crowds.find(s=>s.endMs<=nowMs && (outcomeCall
-        ? overlap(call.startMs-10_000,call.endMs+5_000,s)
+        ? overlap(call.startMs-10_000,call.endMs+8_000,s)
         : overlap(call.startMs-5_000,call.startMs+7_000,s)));
       // Captions and ASR often quote the same commentator. Require distinct
       // statements when these are the only available cues. There must be both

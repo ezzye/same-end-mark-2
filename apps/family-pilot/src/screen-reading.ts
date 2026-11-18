@@ -448,6 +448,7 @@ export function createScreenReading(deps:{grab:(hint?:ScoreRibbonHint)=>Promise<
  async function read(run:number){
   timer=undefined;if(run!==generation||!engine)return;
   let nextDelay = interval;
+  let clockVisible = false;
   if(state.reading || state.round){state.reading=undefined;state.round=undefined;deps.changed()}
   try{
    const capture=deps.captureIdentity?.();
@@ -471,6 +472,7 @@ export function createScreenReading(deps:{grab:(hint?:ScoreRibbonHint)=>Promise<
     const {reading:parsed,round,edge,roundEdge:sampleRoundEdge,layout,hint}=decision;
     if(run!==generation)return;
     if(!isCurrent())throw Error('Scoreboard capture changed');
+    clockVisible=!!(parsed?.score && parsed.clock && decision.scoreCueLayout);
     state.metrics.reads++;
     state.metrics.lastReadMs=Math.round(now()-started);state.metrics.totalReadMs+=state.metrics.lastReadMs;
     if(candidateCapture!==capture){candidate=undefined;roundCandidate=undefined;state.history=[]}
@@ -526,7 +528,11 @@ export function createScreenReading(deps:{grab:(hint?:ScoreRibbonHint)=>Promise<
   if(run!==generation)return;
   // Healthy speech permits infrequent score checks; pending corroboration retains
   // the faster score path and missing speech restores the normal cadence.
-  if(deps.relaxedPolling?.())nextDelay=Math.max(nextDelay,20_000);
+  if(deps.relaxedPolling?.() && !scoreChange?.awaitingConfirmation()){
+   // A readable match clock needs a second sample within the 16s validation
+   // window. Longer rests suit unseen boards, where there is nothing to track.
+   nextDelay=Math.max(nextDelay,clockVisible?12_000:20_000);
+  }
   deps.changed();timer=setTimer(()=>{void read(run)},nextDelay);
  }
  return {

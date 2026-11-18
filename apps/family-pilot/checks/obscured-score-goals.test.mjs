@@ -55,6 +55,7 @@ test('local audio keeps punctuation, spoken score forms and the duration of a sc
     return results.filter(e=>e.kind==='goal');
   }
   assert.equal(evidence([[6000,15000,'The visitors strike first.']],[16100,18000]).length,1);
+  assert.equal(evidence([[6000,8000,'The visitors strike first.']],[13700,18800]).length,1);
   assert.equal(evidence([[14000,16000,'Back in the game.'],[17000,18000,"It's two one to the visitors."]],[13000,15000]).length,1);
   assert.equal(evidence([[7000,14000,'They score. A third for the visitors.']],[13000,15500]).length,1);
   assert.equal(evidence([[7000,14000,'A third for the visitors.']],[13000,15500]).length,0);

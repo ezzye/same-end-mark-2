@@ -297,3 +297,19 @@ test('a cash prize split between two adjacent speech windows corroborates a spon
   d.feed(words('asr',2,'A partner sponsors the broadcast coverage.'),words('asr',5,'This week’s 12 million',10),words('asr',10,'pound jackpot.'));
   assert.equal(d.fusion.active(),true);
 });
+
+test('a penalty record and reaction before the kick do not publish a goal, including across ASR windows',()=>{
+ for(const lines of [
+   [[9,'He has scored his previous nine penalties.']],
+   [[9,'He has scored 27 of 32 from the spot.']],
+   [[9,'She has scored twenty-seven.']],
+   [[9,'He has scored.'],[10,'Twenty seven of thirty two from the spot.']],
+ ]){
+   const {feed,tick,goals}=detector();
+   feed(reading(1),reading(4),crowd(7,14));
+   for(const [at,line] of lines)feed(words('asr',at,line));
+   tick(40);assert.deepEqual(goals(),[],JSON.stringify(lines));
+   feed(crowd(50,56),words('asr',52,'The visitors strike first!'));
+   tick(78);assert.equal(goals().length,1);assert.equal(goals()[0].atMs,52_000);
+ }
+});
