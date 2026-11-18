@@ -7,11 +7,9 @@ import {makeAdapter} from '../infra/aws-control.mjs';
 import {makeCommentaryHandler} from '../infra/commentary-handler.mjs';
 import {createAiProviderRouter,deepseekRequestMaxMicroUsd,OPENAI_CALL_RESERVE_MICRO_USD} from '../infra/ai-provider-router.mjs';
 import {reserveRoomAi,ROOM_AI_DAILY_MICRO_USD} from '../infra/room-ai-budget.mjs';
-import {createScreenVisionReaderFromEnv,SCREEN_VISION_REQUEST_MICRO_USD} from '../infra/screen-vision-provider.mjs';
 import {createControlServer} from '../server.mjs';
 
 const UTC_MIDNIGHT=Date.UTC(2026,10,19);
-const jpeg='/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAYEBQYFBAYGBQYHBwYIChAKCgkJChQODwwQFxQYGBcUFhYaHSUfGhsjHBYWICwgIyYnKSopGR8tMC0oMCUoKSj/wAALCAAQABABAREA/8QAFQABAQAAAAAAAAAAAAAAAAAAAAj/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/9oACAEBAAA/AKpAf//Z';
 const grant={id:'mock-ai-grant',startMs:UTC_MIDNIGHT-86400000,endMs:UTC_MIDNIGHT+86400000,budgetMicroUsd:900_000};
 const primarySource='The ball runs out of play.';
 const draft={kind:'update',headline:'Play stops',text:'The ball goes out.',significance:2,evidence:[{ref:'1',quote:primarySource}],notes:[],explain:'',revises:''};
@@ -20,7 +18,6 @@ const secret='test-secret-for-room-authorization';
 const randomKey=(bytes=32)=>randomBytes(bytes).toString('base64url');
 const hash=value=>createHash('sha256').update(value).digest('hex');
 const keyOf=(roomId,now)=>'AI_ROOM_DAY#'+Math.floor(now/86400000)+'#'+hash(roomId);
-const mockEnv={OPENAI_FREE_CREDITS_ONLY:'true',OPENAI_API_KEY:'openai-fixture',OPENAI_CREDIT_GRANT_JSON:JSON.stringify(grant)};
 
 function storeWith(rows=new Map()){
  return {rows,async get(key){return structuredClone(rows.get(key)??null)},async transact(ops){
@@ -45,8 +42,7 @@ function providers(store,now){
  };
  return {
   usage,
-  generate:createAiProviderRouter({store,grant,now,openaiApiKey:'openai-fixture',deepseekApiKey:'deepseek-fixture',standard:'strict',fetchImpl}),
-  screenVisionReader:createScreenVisionReaderFromEnv({store,now,env:mockEnv,fetchImpl})
+  generate:createAiProviderRouter({store,grant,now,openaiApiKey:'openai-fixture',deepseekApiKey:'deepseek-fixture',standard:'strict',fetchImpl})
  };
 }
 const pair=generateKeyPairSync('ed25519');
@@ -57,59 +53,21 @@ function request(roomId,purpose,requestId=randomKey()){
  return {roomId,sourceKey,requestId,transcripts:[{...entry,signature}],...(purpose?{purpose}:{})};
 }
 const setupHeaders=(requestOrigin,extra={})=>({origin:requestOrigin,'content-type':'application/json',...extra});
-const crop=(roomId,hostToken)=>({roomId,hostToken,requestId:randomUUID(),image:jpeg});
 
-test('AWS screenshot, Editor writer and verifier, and failed OpenAI text plus DeepSeek fallback share one room-day ceiling',async()=>{
- let time=UTC_MIDNIGHT-5000;
- const now=()=>time,store=storeWith(),roomId=randomKey(16),hostToken=randomKey();
+test('AWS Editor and failed OpenAI text with DeepSeek fallback share the room-day ceiling',async()=>{
+ let time=UTC_MIDNIGHT-5000;const now=()=>time,store=storeWith(),roomId=randomKey(16),hostToken=randomKey();
  await store.transact([{key:'ROOM#'+roomId,data:{roomId,sourceKey,hostHash:hash(hostToken),profile:'semk2-room/1',started:true,members:{h:{role:'host',ready:true}},expiresAtMs:time+60000}}]);
- const ai=providers(store,now);
- const makeAwsRoutes=(durable,provider)=>({
-  text:makeCommentaryHandler({store:durable,now,origin,generate:provider.generate}),
-  control:makeAdapter({store:durable,now,secret,signalUrl:'wss://control.example',post:async()=>{},disconnect:async()=>{},screenVisionReader:provider.screenVisionReader})
- });
- let routes=makeAwsRoutes(store,ai);
- const text=body=>routes.text({rawPath:'/',requestContext:{http:{method:'POST'}},headers:setupHeaders(origin,{authorization:'Bearer '+hostToken}),body:JSON.stringify(body)});
- const vision=body=>routes.control({rawPath:'/api/screen-reading',requestContext:{domainName:new URL(origin).host,http:{method:'POST'}},headers:setupHeaders(origin),body:JSON.stringify(body)});
+ const ai=providers(store,now);let route=makeCommentaryHandler({store,now,origin,generate:ai.generate});
+ const text=body=>route({rawPath:'/',requestContext:{http:{method:'POST'}},headers:setupHeaders(origin,{authorization:'Bearer '+hostToken}),body:JSON.stringify(body)});
  const daily=()=>store.rows.get(keyOf(roomId,time))?.data.reservedMicroUsd;
- const credit=()=>[...store.rows.entries()].find(([key])=>key.startsWith('AI_CREDIT_GRANT#'))?.[1].data.reservedMicroUsd;
- assert.deepEqual(JSON.parse((await vision(crop(roomId,hostToken))).body),{status:'read',text:'FOX 1 - 0 OWL'});
- assert.equal(daily(),SCREEN_VISION_REQUEST_MICRO_USD);
  assert.equal((await text(request(roomId,'editor'))).statusCode,200);
- assert.deepEqual(ai.usage.map(body=>body.max_tokens),[undefined,1400,32]);
- const editorCost=ai.usage.slice(1).reduce((sum,body)=>sum+deepseekRequestMaxMicroUsd(body),0);
- assert.equal(daily(),SCREEN_VISION_REQUEST_MICRO_USD+editorCost);
-
- // OpenAI fails, but its reservation is retained and the fallback has its own.
- const selection=request(roomId,'event-selection');
- assert.equal((await text(selection)).statusCode,503);
- assert.deepEqual(ai.usage.slice(3).map(body=>body.model),['gpt-6-luna','deepseek-flash']);
- assert.equal(credit(),SCREEN_VISION_REQUEST_MICRO_USD+OPENAI_CALL_RESERVE_MICRO_USD);
- assert.equal(daily(),SCREEN_VISION_REQUEST_MICRO_USD+editorCost+OPENAI_CALL_RESERVE_MICRO_USD+deepseekRequestMaxMicroUsd(ai.usage[4]));
- assert.equal((await text(selection)).statusCode,409);
-
- const prior=daily();
- assert.equal((await reserveRoomAi({store,roomId,now,maxMicroUsd:ROOM_AI_DAILY_MICRO_USD-prior})).ok,true);
- const restarted=storeWith(store.rows),restartedAi=providers(restarted,now);
- routes=makeAwsRoutes(restarted,restartedAi);
- const exhausted=await text(request(roomId,'editor'));
- assert.equal(exhausted.statusCode,429);
- assert.deepEqual(JSON.parse(exhausted.body),{code:'COMMENTARY_ROOM_DAY_LIMIT',retryAtMs:UTC_MIDNIGHT});
- assert.deepEqual(JSON.parse((await vision(crop(roomId,hostToken))).body),{status:'day-limited',retryAtMs:UTC_MIDNIGHT});
- assert.deepEqual(restartedAi.usage,[]);
- assert.equal(credit(),SCREEN_VISION_REQUEST_MICRO_USD+OPENAI_CALL_RESERVE_MICRO_USD);
- time=UTC_MIDNIGHT;
- assert.equal((await text(request(roomId,'editor'))).statusCode,200);
- assert.deepEqual(JSON.parse((await vision(crop(roomId,hostToken))).body),{status:'read',text:'FOX 1 - 0 OWL'});
- assert.deepEqual(restartedAi.usage.map(body=>body.model),['deepseek-flash','deepseek-flash','gpt-5.6-luna']);
- assert.equal(store.rows.get(keyOf(roomId,time-1)).data.reservedMicroUsd,ROOM_AI_DAILY_MICRO_USD);
-
- // If there is enough for a draft alone, the verifier must still reserve.
- const draftCost=deepseekRequestMaxMicroUsd(restartedAi.usage[0]);
- assert.ok((await reserveRoomAi({store,roomId,now,maxMicroUsd:ROOM_AI_DAILY_MICRO_USD-daily()-draftCost})).ok);
+ const editorCost=ai.usage.reduce((sum,body)=>sum+deepseekRequestMaxMicroUsd(body),0);assert.equal(daily(),editorCost);
+ const selection=request(roomId,'event-selection');assert.equal((await text(selection)).statusCode,503);
+ assert.deepEqual(ai.usage.slice(2).map(body=>body.model),['gpt-6-luna','deepseek-flash']);
+ assert.equal(daily(),editorCost+OPENAI_CALL_RESERVE_MICRO_USD+deepseekRequestMaxMicroUsd(ai.usage[3]));assert.equal((await text(selection)).statusCode,409);
+ assert.ok((await reserveRoomAi({store,roomId,now,maxMicroUsd:ROOM_AI_DAILY_MICRO_USD-daily()})).ok);
  assert.equal((await text(request(roomId,'editor'))).statusCode,429);
- assert.deepEqual(restartedAi.usage.slice(3).map(body=>body.max_tokens),[1400]);
- assert.equal(daily(),ROOM_AI_DAILY_MICRO_USD);
+ time=UTC_MIDNIGHT;assert.equal((await text(request(roomId,'editor'))).statusCode,200);
 });
 
 test('concurrent room charges from both providers cannot overshoot or debit the grant if denied',async()=>{
@@ -139,15 +97,8 @@ test('a corrupted ledger or UTC rollover during a transaction fails closed',asyn
 
 test('local HTTP paid routes draw on the same durable store while room authority stays local',async()=>{
  const now=()=>Date.now(),store=storeWith();
- const localGrant={...grant,startMs:now()-60_000,endMs:now()+60_000};
  const ai=providers(store,now);
- const visionEnv={...mockEnv,OPENAI_CREDIT_GRANT_JSON:JSON.stringify(localGrant)};
- let visionCalls=0;
- const screenVisionReader=createScreenVisionReaderFromEnv({store,now,env:visionEnv,fetchImpl:async()=>{
-  visionCalls++;
-  return Response.json({choices:[{finish_reason:'stop',message:{content:'{"text":"FOX 1 - 0 OWL"}'}}],usage:{prompt_tokens:64,completion_tokens:8}});
- }});
- const control=createControlServer({testMode:true,iceServers:[],commentaryGenerate:ai.generate,commentaryRequestStore:store,screenVisionReader});
+ const control=createControlServer({testMode:true,iceServers:[],commentaryGenerate:ai.generate,commentaryRequestStore:store});
  let socket;
  try{
   await new Promise((resolve,reject)=>{control.server.once('error',reject);control.server.listen(0,'127.0.0.1',resolve)});
@@ -162,17 +113,15 @@ test('local HTTP paid routes draw on the same durable store while room authority
    socket.on('message',raw=>{if(JSON.parse(String(raw)).type==='welcome'){clearTimeout(timer);resolve()}});
   });
   const text=body=>post('/api/commentary',body,{authorization:'Bearer '+room.hostToken});
-  assert.deepEqual(await (await post('/api/screen-reading',crop(room.roomId,room.hostToken))).json(),{status:'read',text:'FOX 1 - 0 OWL'});
+  assert.equal((await post('/api/screen-reading',{image:'cached request'})).status,404);
   const draftRequest=request(room.roomId,'editor');
   assert.equal((await text(draftRequest)).status,200);
   const daily=()=>store.rows.get(keyOf(room.roomId,now())).data.reservedMicroUsd;
-  assert.equal(daily(),SCREEN_VISION_REQUEST_MICRO_USD+ai.usage.reduce((sum,body)=>sum+deepseekRequestMaxMicroUsd(body),0));
+  assert.equal(daily(),ai.usage.reduce((sum,body)=>sum+deepseekRequestMaxMicroUsd(body),0));
   assert.ok(store.rows.has('AI_REQ#'+room.roomId+'#'+hash(draftRequest.requestId)));
   assert.equal((await text(draftRequest)).status,409);
   await reserveRoomAi({store,now,roomId:room.roomId,maxMicroUsd:ROOM_AI_DAILY_MICRO_USD-daily()});
   assert.equal((await text(request(room.roomId,'editor'))).status,429);
-  assert.deepEqual(await (await post('/api/screen-reading',crop(room.roomId,room.hostToken))).json(),{status:'day-limited',retryAtMs:(Math.floor(now()/86400000)+1)*86400000});
-  assert.equal(visionCalls,1);
   assert.equal(ai.usage.length,2);
  }finally{
   if(socket&&socket.readyState!==WebSocket.CLOSED)socket.terminate();
@@ -180,13 +129,12 @@ test('local HTTP paid routes draw on the same durable store while room authority
  }
 });
 
-test('successful usage settles the daily balance for OpenAI text and screenshots and both DeepSeek calls',async()=>{
+test('successful usage settles the daily balance for OpenAI text and both DeepSeek calls',async()=>{
  const store=storeWith(),roomId=randomKey(16),now=()=>UTC_MIDNIGHT-1000;
  const daily=()=>store.rows.get(keyOf(roomId,now())).data.reservedMicroUsd;
  const credit=()=>[...store.rows.entries()].find(([key])=>key.startsWith('AI_CREDIT_GRANT#'))?.[1].data.reservedMicroUsd;
  const observations=[];
  const scenario={
- 'gpt-5.6-luna':{usage:{prompt_tokens:64,completion_tokens:20,total_tokens:84,completion_tokens_details:{reasoning_tokens:10}},content:{text:'FOX 1 - 0 OWL'}},
  'gpt-6-luna':{usage:{prompt_tokens:800,completion_tokens:20,total_tokens:820,completion_tokens_details:{reasoning_tokens:10}},content:{text:primarySource,evidence:[{ref:'1',quote:primarySource}]}},
  writer:{usage:{prompt_tokens:4000,completion_tokens:60,total_tokens:4060,prompt_cache_hit_tokens:3700,prompt_cache_miss_tokens:300},content:draft},
  verifier:{usage:{prompt_tokens:600,completion_tokens:12,total_tokens:612,prompt_cache_hit_tokens:0,prompt_cache_miss_tokens:600,completion_tokens_details:{reasoning_tokens:5}},content:{supported:true}}
@@ -199,26 +147,20 @@ test('successful usage settles the daily balance for OpenAI text and screenshots
    choices:[{finish_reason:'stop',message:{role:'assistant',content:JSON.stringify(sample.content)}}]});
  };
  const generate=createAiProviderRouter({store,grant,now,openaiApiKey:'openai-fixture',deepseekApiKey:'deepseek-fixture',standard:'strict',fetchImpl,checkDeepseekBalance:async()=>true});
- const vision=createScreenVisionReaderFromEnv({store,now,env:mockEnv,fetchImpl});
  const context={roomId,check:async()=>true};
  const clip={transcripts:[{id:'clip',revision:0,text:primarySource,sampleStartMs:0,sampleEndMs:1000}],purpose:'clip-caption'};
  const editor={transcripts:[{id:'editor',revision:0,text:primarySource,startMs:0,endMs:1000}],freshRefs:[1],purpose:'editor'};
- assert.equal((await vision({roomId,roomExpiresAtMs:now()+60000,requestId:randomUUID(),jpeg:Buffer.from(jpeg,'base64')})).ok,true);
- const visionCost=62;
- assert.equal(daily(),visionCost);
- assert.equal(credit(),SCREEN_VISION_REQUEST_MICRO_USD);
- assert.equal(observations[0].atDispatch,SCREEN_VISION_REQUEST_MICRO_USD);
  assert.equal((await generate(clip,context)).model,'gpt-6-luna');
  const textCost=252;
- assert.equal(daily(),visionCost+textCost);
- assert.equal(observations[1].atDispatch,visionCost+OPENAI_CALL_RESERVE_MICRO_USD);
- assert.equal(credit(),SCREEN_VISION_REQUEST_MICRO_USD+OPENAI_CALL_RESERVE_MICRO_USD);
+ assert.equal(daily(),textCost);
+ assert.equal(observations[0].atDispatch,OPENAI_CALL_RESERVE_MICRO_USD);
+ assert.equal(credit(),OPENAI_CALL_RESERVE_MICRO_USD);
  assert.equal((await generate(editor,context)).model,'deepseek-flash');
  const writerCost=1690,verifierCost=258;
- assert.equal(observations[2].atDispatch,visionCost+textCost+deepseekRequestMaxMicroUsd(observations[2].envelope));
- assert.equal(observations[3].atDispatch,visionCost+textCost+writerCost+deepseekRequestMaxMicroUsd(observations[3].envelope));
- assert.equal(daily(),visionCost+textCost+writerCost+verifierCost);
- assert.equal([...store.rows.entries()].filter(([key,row])=>key.startsWith('AI_ROOM_CHARGE#')&&row.data.settledMicroUsd).length,4);
+ assert.equal(observations[1].atDispatch,textCost+deepseekRequestMaxMicroUsd(observations[1].envelope));
+ assert.equal(observations[2].atDispatch,textCost+writerCost+deepseekRequestMaxMicroUsd(observations[2].envelope));
+ assert.equal(daily(),textCost+writerCost+verifierCost);
+ assert.equal([...store.rows.entries()].filter(([key,row])=>key.startsWith('AI_ROOM_CHARGE#')&&row.data.settledMicroUsd).length,3);
 });
 
 test('settlement IDs prevent repeated refunds and malformed or failed usage leaves the full reserve',async()=>{

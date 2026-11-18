@@ -3,7 +3,6 @@
  * A reading is not a verified match fact: a replay can show an old score perfectly clearly. */
 import {inspectScoreStrips, readScoreStrip, type ScoreStripBox} from './score-strip';
 import {createScoreChangeDetector,type ScoreChangeReading,type ReportScreenScore,type ScreenScoreObservation} from './score-change-detector';
-import {programmeCueText,type ProgrammeCueText} from './programme-cue-text';
 import {adjacentClockBox, cropClockField, readAdjacentClock, type ClockSide} from './score-clock-field';
 
 export type ScreenReading={score?:{home:string;homeGoals:number;away:string;awayGoals:number};clock?:string};
@@ -17,16 +16,13 @@ export type ScreenReadingCrops = {
   bottom: Blob;
   strips?: {region:Region; blob:Blob; prior?:ScoreRibbonHint; clocks?:{side:ClockSide;blob:Blob}[]}[];
   splitEdges?: Edge[];
-  subtitle?: Blob;
-  upperSubtitle?: Blob;
-  raisedSubtitle?: Blob;
 };
 export type ScreenReadingState={enabled:boolean;phase:'off'|'loading'|'watching'|'failed';reading?:ScreenReading&{atMs:number;sampleMonoMs:number};round?:{value:number;atMs:number};history:(ScreenReading&{atMs:number;sampleMonoMs:number;confirmed:boolean})[];
  metrics:{loadMs?:number;grabs:number;reads:number;withScore:number;lastReadMs?:number;totalReadMs:number;lastGrabMs?:number;totalGrabMs:number}};
 
 export type ConfirmedGraphic = ScreenReading | {round:number};
 
-/** The host preview, draft and external context use the same confirmed, fresh reading. */
+/** The host preview and draft use the same confirmed, fresh reading. */
 export function currentScreenGraphic(state:ScreenReadingState, now:number):ConfirmedGraphic|undefined {
  if(!state.enabled || state.phase!=='watching' || !Number.isFinite(now))return;
  const fresh=(time:number)=>now>=time && now-time<=20000;
@@ -34,27 +30,6 @@ export function currentScreenGraphic(state:ScreenReadingState, now:number):Confi
  if(state.round && fresh(state.round.atMs))return {round:state.round.value};
 }
 
-export function screenContextForEditor(state:ScreenReadingState, now:number):string {
- const graphic=currentScreenGraphic(state,now);
- if(!graphic)return '';
- return 'round' in graphic ? `Round: ${graphic.round}.` : `Scoreboard: ${screenReadingText(graphic)}.`;
-}
-
-/** Pull a scoreboard and a clock out of recognised text. Deliberately narrow: two short team codes
- * around two small numbers, and a minutes:seconds clock. Anything else is not a reading. */
-/** The readable words in recognised screen text, for context: tokens of two letters or more or numbers, kept in order, with
- * recognition debris dropped. At most 200 characters. Nothing is inferred from them here. */
-export function screenWords(text:string):string {
- if(typeof text!=='string'||text.length>4000)return '';
- const kept:string[]=[];for(const token of text.replace(/[–—]/g,'-').split(/\s+/u)){
-  const t=token.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}'+:.-]+$/gu,'').replace(/[^\p{L}\p{N}'+:.-]/gu,'');
-  if(!t||t.length>24)continue;if(/^\p{L}$/u.test(t))continue;if(/^(.)\1{3,}$/u.test(t))continue;
-  if(/^\p{L}+$/u.test(t)&&t.length<=3&&!/[AEIOUY]/i.test(t)&&t!==t.toUpperCase())continue;
-  kept.push(t);
- }
- let out='';for(const t of kept){if((out+' '+t).trim().length>200)break;out=(out+' '+t).trim()}
- return /\p{L}{2,}|\d/u.test(out)?out:'';
-}
 const clockPattern = /(?<![\d:])(\d{1,3}) *: *([0-5]\d)(?![\d:])/g;
 const boardPattern = /(?<![A-Z0-9])([A-Z]{2,4}) (\d{1,2})(?: *- *| )(\d{1,2}) ([A-Z]{2,4})(?![A-Z0-9])/g;
 const observedBoardPattern = /(?<![A-Z0-9])([A-Z]{2,12}) ?(\d{1,2})(?: *- *| )(\d{1,2}) ?([A-Z]{2,12})(?![A-Z0-9])/g;
@@ -261,30 +236,13 @@ export function decideScreenReading(topText:string,bottomText?:string):ScreenRea
 }
 
 /** Shared by live capture and the recorded browser check. The generation fence runs between OCR jobs. */
-export async function readScreenReadingFrame(image:Blob|ScreenReadingCrops, engine:ScreenReadingEngine, current=()=>true, observedText?:(text:ProgrammeCueText[])=>void):Promise<ScreenReadingDecision> {
+export async function readScreenReadingFrame(image:Blob|ScreenReadingCrops, engine:ScreenReadingEngine, current=()=>true):Promise<ScreenReadingDecision> {
  const crops='top' in image?image:undefined;
- if(!current()||(!observedText&&crops?.splitEdges?.length))return {};
+ if(!current()||crops?.splitEdges?.length)return {};
  const top=await engine.recognise(crops?crops.top:image as Blob);
  if(!current())return {};
  const bottom=crops?await engine.recognise(crops.bottom):undefined;
  if(!current())return {};
- if(observedText){
-  const options={tessedit_pageseg_mode:'11',tessedit_char_whitelist:"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789:-+!?£&.'/ "};
-  const subtitle=crops?.subtitle&&await engine.recognise(crops.subtitle,options).catch(()=>undefined);
-  if(!current())return {};
-  // Many broadcasts move captions over the top of the picture.
-  const upper=crops?.upperSubtitle&&await engine.recognise(crops.upperSubtitle,options).catch(()=>undefined);
-  if(!current())return {};
-  const graphics=bottom?[top,bottom]:[top];
-  let cues=programmeCueText(subtitle,graphics,upper);
-  if(crops?.raisedSubtitle && !cues.some(cue=>cue.kind==='subtitle')){
-    const raised=await engine.recognise(crops.raisedSubtitle,options).catch(()=>undefined);
-    if(!current())return {};
-    cues=programmeCueText(raised,graphics,upper);
-  }
-  observedText(cues);
- }
- if(crops?.splitEdges?.length)return {};
  if(typeof top.text!=='string'||top.text.length>4000||bottom&&(typeof bottom.text!=='string'||bottom.text.length>4000))return {};
  const bands:BandEvidence[]=[
   {...inspectBand(top.text),edge:'top',confidence:top.confidence,reliable:top.reliable},
@@ -375,14 +333,13 @@ export function appendScreenReadingDraft(draft:string,reading:ConfirmedGraphic,m
 
 export function createScreenReading(deps:{grab:(hint?:ScoreRibbonHint)=>Promise<Blob|ScreenReadingCrops|undefined>;load:(signal:AbortSignal)=>Promise<ScreenReadingEngine>;changed:()=>void;now?:()=>number;intervalMs?:number;captureIdentity?:()=>unknown;
  scoreCueEnabled?:()=>boolean;onScreenScore?:ReportScreenScore;onScoreChange?:(lastOldMonoMs:number,firstChangedMonoMs:number,confirmedMonoMs:number,score:ScoreChangeReading,observation:ScreenScoreObservation)=>void;
- onProgrammeFrame?:(atMonoMs:number,decision:ScreenReadingDecision,text:ProgrammeCueText[])=>void;
+ onProgrammeFrame?:(atMonoMs:number,decision:ScreenReadingDecision)=>void;
  awaitingProgrammeConfirmation?:()=>boolean;relaxedPolling?:()=>boolean;
  setTimer?:(run:()=>void,ms:number)=>unknown;clearTimer?:(timer:unknown)=>void}) {
  const now=deps.now??(()=>performance.now()),interval=Math.max(10000,deps.intervalMs??10000),setTimer=deps.setTimer??((run,ms)=>setTimeout(run,ms)),clearTimer=deps.clearTimer??(timer=>clearTimeout(timer as ReturnType<typeof setTimeout>));
  let generation=0,engine:ScreenReadingEngine|undefined,timer:unknown,candidate:ScreenReading['score'];
  let roundCandidate:number|undefined, candidateEdge:string|undefined, candidateLayout:string|undefined,roundEdge:string|undefined;
  let candidateCapture:unknown;
- let lastLocalGraphic:{edge:Edge;at:number;capture:unknown}|undefined;
  const scoreChange=deps.onScoreChange && createScoreChangeDetector(deps.onScreenScore);
  let scoreCueCapture:unknown, scoreCueRevision=0;
  let lastFootballBoardMs = -Infinity;
@@ -467,8 +424,7 @@ export function createScreenReading(deps:{grab:(hint?:ScoreRibbonHint)=>Promise<
    if(image&&isCurrent()){
     state.metrics.grabs++;state.metrics.lastGrabMs=Math.round(capturedByMonoMs-grabbed);state.metrics.totalGrabMs+=state.metrics.lastGrabMs;
     const started=now();
-    let cueText:ProgrammeCueText[]=[];
-    const decision=await readScreenReadingFrame(image,engine,isCurrent,deps.onProgrammeFrame?text=>{cueText=text}:undefined);
+    const decision=await readScreenReadingFrame(image,engine,isCurrent);
     const {reading:parsed,round,edge,roundEdge:sampleRoundEdge,layout,hint}=decision;
     if(run!==generation)return;
     if(!isCurrent())throw Error('Scoreboard capture changed');
@@ -477,8 +433,6 @@ export function createScreenReading(deps:{grab:(hint?:ScoreRibbonHint)=>Promise<
     state.metrics.lastReadMs=Math.round(now()-started);state.metrics.totalReadMs+=state.metrics.lastReadMs;
     if(candidateCapture!==capture){candidate=undefined;roundCandidate=undefined;state.history=[]}
     candidateCapture=capture;
-    const recognisedEdge=parsed?.score?edge:round!==undefined?sampleRoundEdge:undefined;
-    if(recognisedEdge)lastLocalGraphic={edge:recognisedEdge,at:grabbed,capture};
     if(hint)ribbonHint={region:hint,at:grabbed};
     if(round!==undefined&&round===roundCandidate&&sampleRoundEdge===roundEdge)state.round={value:round,atMs:sampleAtMs};
     roundCandidate=round;roundEdge=sampleRoundEdge;
@@ -494,7 +448,7 @@ export function createScreenReading(deps:{grab:(hint?:ScoreRibbonHint)=>Promise<
      const finished=now();
      if(parsed?.score)lastFootballBoardMs=finished;
      if(finished-grabbed<=15_000&&capturedByMonoMs-grabbed<=1_000){
-      try{deps.onProgrammeFrame(grabbed,decision,cueText)}catch{/* Optional consumer. */}
+      try{deps.onProgrammeFrame(grabbed,decision)}catch{/* Optional consumer. */}
      }
      if(finished-lastFootballBoardMs<=16_000)
       nextDelay=Math.min(interval,Math.max(3_000,Math.ceil(4*(finished-grabbed))));
@@ -540,14 +494,10 @@ export function createScreenReading(deps:{grab:(hint?:ScoreRibbonHint)=>Promise<
   resetScoreCue,
   // Recheck promptly for a meaningful speech cue without overlapping OCR jobs.
   wake(){if(timer!==undefined && engine && state.enabled){clearTimer(timer);timer=undefined;void read(generation)}},
-  recentlyRecognised(edge:Edge){
-   const graphic=lastLocalGraphic;
-   return state.phase==='watching' && graphic?.edge===edge && graphic.capture===deps.captureIdentity?.() && now()-graphic.at<=20000;
-  },
   /** Nothing is fetched or started until this is called with true. */
   enable(on:boolean){
    if(on===state.enabled)return;
-   ++generation;resetScoreCue();ribbonHint=undefined;lastLocalGraphic=undefined;if(timer!==undefined){clearTimer(timer);timer=undefined}candidate=undefined;roundCandidate=undefined;
+   ++generation;resetScoreCue();ribbonHint=undefined;if(timer!==undefined){clearTimer(timer);timer=undefined}candidate=undefined;roundCandidate=undefined;
    if(!on){startup?.abort();stopEngine();state=fresh();deps.changed();return}
    state={...fresh(),enabled:true,phase:'loading'};deps.changed();
    ensure();

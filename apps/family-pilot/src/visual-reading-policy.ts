@@ -5,7 +5,7 @@ export function programmeSpeech(text:string):string {
  return words;
 }
 
-/** Local policy only: the shared server-side AI budget is enforced separately. */
+/** Local scoreboard polling policy. */
 export function createVisualReadingPolicy(now:()=>number = () => performance.now()) {
  let lastSpeech = -Infinity, corroborateUntil = -Infinity, lastWake = -Infinity;
  const covered = (football:boolean, speechActive:boolean) => football && speechActive && now() >= lastSpeech && now() - lastSpeech < 30_000;
@@ -24,11 +24,6 @@ export function createVisualReadingPolicy(now:()=>number = () => performance.now
    if((decision||uncertainGoal) && at-lastWake>=45_000){lastWake=at;corroborateUntil=at+25_000;return true}
    return false;
   },
-  subtitle(football:boolean,speechActive:boolean,scorePending:boolean){return !covered(football,speechActive)||warranted(scorePending)},
-  // In football, even a local decision cue is not sufficient to spend. With
-  // speech absent or stale, the caller additionally requires an unknown stable
-  // graphic, spacing and deduplication before any automatic provider request.
-  graphic(football:boolean,speechActive:boolean,_scorePending:boolean){return !covered(football,speechActive)},
   relaxed(football:boolean,speechActive:boolean,scorePending:boolean){return covered(football,speechActive)&&!warranted(scorePending)},
  };
 }

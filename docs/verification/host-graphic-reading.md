@@ -1,4 +1,6 @@
-# Selective reading of programme graphics
+# Historical trial of selective programme graphic reading
+
+The trial below describes the experimental build. The release removed its image reader, API and provider integration after the footage comparison. Current clip editing uses the programme audio. Local scoreboard observations remain available for labelled score updates.
 
 The host's programme tab automatically checks for stable graphics and can send small crops to OpenAI. The sharing screen describes this before capture starts. The host can turn automatic reading off or preview and send a specific crop. Audio, continuous video and full-screen desktop capture are outside the graphic reader. The existing local Tesseract scoreboard reader works independently.
 

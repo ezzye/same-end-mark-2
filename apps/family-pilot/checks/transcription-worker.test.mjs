@@ -59,3 +59,15 @@ test('worker clips genuine bounds and applies valid UTF-8 hints to only their au
  assert.equal(messages[10].hintTokens,0);
  assert.equal(calls[9],null);
 });
+
+test('legacy cached pages retain the exact published v1 speech worker',async()=>{
+ const {readFile}=await import('node:fs/promises');
+ const {ASR_HTTP_ASSETS,LEGACY_ASR_WORKER,ASR_RUNTIME}=await import('../asr-assets.mjs');
+ const old=await readFile('../../transcription/vendor/legacy-v1/transcription-worker-v1.js');
+ const deployed=await readFile('dist'+LEGACY_ASR_WORKER);
+ const hash=createHash('sha256').update(old).digest('hex');
+ assert.equal(hash,'f99016ec9556fe1ea3100dcef0e83a48616c12cf772d03034ca3ca578e18e4a8');
+ assert.equal(ASR_HTTP_ASSETS[LEGACY_ASR_WORKER].sha256,hash);
+ assert.deepEqual(deployed,old);
+ assert.notEqual(ASR_RUNTIME.worker,LEGACY_ASR_WORKER);
+});

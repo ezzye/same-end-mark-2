@@ -5,7 +5,6 @@ import test from 'node:test';
 const {outputFiles} = await build({
   stdin:{contents:`
     export * from './src/programme-event-fusion';
-    export * from './src/programme-cue-text';
     export * from './src/screen-reading';
     export * from './src/match-contract';
     export * from './src/match-room';
@@ -13,7 +12,7 @@ const {outputFiles} = await build({
   `,resolveDir:process.cwd()},bundle:true,format:'esm',platform:'node',write:false,
 });
 const {
-  createProgrammeEventFusion, programmeCueText, readScreenReadingFrame,
+  createProgrammeEventFusion, readScreenReadingFrame,
   createMatchRoom, validateMatchUpdate, randomKey, b64,
 }=await import('data:text/javascript;base64,'+Buffer.from(outputFiles[0].contents).toString('base64'));
 
@@ -32,21 +31,21 @@ function detector(football=true){
   const goals=()=>events.filter(event=>event.kind==='goal');
   return {fusion,events,frames,feed,tick,goals};
 }
-test('agrees across scoreboard, late ASR, visible subtitles and a crowd surge during an OCR gap',()=>{
-  const {fusion,feed,tick,goals,frames}=detector();
-  feed(reading(3),reading(7),{kind:'scoreboard',atMs:12_000},{kind:'scoreboard',atMs:17_000});
-  feed(words('subtitle',14,'What a goal!',16),crowd(11,19),reading(29,1),reading(33,1));
-  assert.equal(goals().length,0);
-  fusion.observe(words('asr',12,'Goal for the home side!',13));tick(36);
-  assert.deepEqual(goals(),[{
-    kind:'goal',atMs:12_000,detectedAtMs:36_000,startMs:7_000,endMs:33_000,
-    signals:['scoreboard','asr','subtitle','crowd'],
+test('a confirmed local scoreboard can label a late audio event without changing its boundaries',()=>{
+  const clean=detector(), overlay=detector();
+  overlay.feed(reading(3),reading(7),reading(14,1),reading(18,1));
+  overlay.feed(words('subtitle',12,'No goal, it has been disallowed!'),words('graphic',13,'INSTANT REPLAY'));
+  for(const d of [clean,overlay]){
+    d.feed(crowd(11,19));
+    assert.equal(d.goals().length,0);
+    d.fusion.observe(words('asr',12,'The hosts strike first!',13));d.tick(37);
+  }
+  assert.deepEqual(clean.goals(),[{kind:'goal',atMs:12_000,detectedAtMs:37_000,startMs:11_000,endMs:19_000,signals:['asr','crowd']}]);
+  assert.deepEqual(overlay.goals(),[{
+    ...clean.goals()[0],signals:['scoreboard','asr','crowd'],
     score:{home:'HAL',away:'MAR',fromHome:0,fromAway:0,toHome:1,toAway:0},
   }]);
-  assert.deepEqual(frames[0],{lastOldMs:7_000,firstChangedMs:29_000,confirmedMs:33_000});
-  feed(words('asr',43,'Here comes the replay of that goal.'),words('subtitle',48,'What a goal!'),crowd(44,51));
-  feed(reading(44,0,{clock:'0:42'}),reading(49,0,{clock:'0:47'}),reading(53,1),reading(57,1));tick(80);
-  assert.equal(goals().length,1);
+  assert.deepEqual(overlay.frames[0],{lastOldMs:7_000,firstChangedMs:14_000,confirmedMs:18_000});
 });
 test('an immediate goal call followed by a spoken scoreline needs independent support',()=>{
   for(const [line,surge,expected] of [
@@ -59,44 +58,43 @@ test('an immediate goal call followed by a spoken scoreline needs independent su
     assert.equal(goals().length,expected,line);
   }
 });
-test('score confirmation needs a real increment and cannot re-announce a rebound after replay or correction',()=>{
+test('scoreboard changes alone do not create goals, even when confirmed',()=>{
   const {feed,tick,goals}=detector();
   feed(reading(3),reading(7),reading(11,1),reading(15,1));
   tick(33);
-  assert.equal(goals().length,1);
-  assert.deepEqual(goals()[0].signals,['scoreboard']);
-  assert.equal('scorer' in goals()[0],false);
+  assert.deepEqual(goals(),[]);
   feed(reading(34,0,{clock:'0:50'}),reading(38,0,{clock:'0:54'}),reading(42,1,{clock:'0:58'}),reading(46,1,{clock:'1:02'}));
   tick(70);
-  assert.equal(goals().length,1);
+  assert.deepEqual(goals(),[]);
   feed(reading(71,1),reading(75,1),reading(79,2),reading(83,2));tick(105);
-  assert.equal(goals().length,2);
+  assert.deepEqual(goals(),[]);
 });
-test('one unsupported call, mirrored ASR/subtitle, a replay, an overturned call and a score flash produce no new goal',()=>{
+test('a subtitle or graphic cannot create or corroborate a goal',()=>{
   const {feed,tick,goals}=detector();
   feed(reading(1),reading(5),words('asr',9,'Goal for the home side!'),words('subtitle',10,'Goal for the home side!'),reading(16,1),reading(20,0));
   tick(35);
-  feed(words('graphic',40,'REPLAY'),words('asr',41,'Goal for the home side!'),words('graphic',42,'GOAL'),crowd(40,46));
+  feed(words('asr',41,'Goal for the home side!'),words('graphic',42,'GOAL'),words('subtitle',43,'They strike first!'),crowd(40,46));
   tick(68);
-  feed(reading(70),reading(75),words('asr',77,'They have scored!'),reading(78,1),words('asr',82,'The goal has been ruled out'),reading(83,1),reading(86,0),reading(90,0));
+  feed(words('subtitle',70,'They have scored! They strike first!'),crowd(69,77));
   tick(102);
   assert.deepEqual(goals(),[]);
 });
-test('can use an independent goal graphic and current audio when the scoreboard is unreadable',()=>{
-  const {feed,tick,goals}=detector();
-  feed({kind:'scoreboard',atMs:1_000},words('asr',4,'Goal for Halton!'),words('graphic',6,'GOAL'));
-  tick(29);
-  assert.equal(goals().length,1);
-  assert.deepEqual(goals()[0].signals,['asr','graphic']);
-  assert.equal(goals()[0].score,undefined);
+test('spoken replay and adjudication prevent new goals even during scoreboard changes',()=>{
+  for(const veto of ['Here comes a replay.','The goal has been ruled out.']){
+    const {feed,tick,goals}=detector();
+    feed(reading(2),reading(6),words('asr',8,veto),words('asr',9,'The visitors strike first!'),
+      words('graphic',10,'LIVE'),crowd(9,13),reading(15,1),reading(19,1));
+    tick(45);
+    assert.deepEqual(goals(),[]);
+  }
 });
-test('separate current statements corroborate a goal while captions cover the score',()=>{
+test('separate current audio statements and crowd corroborate a goal while captions cover the score',()=>{
   const {feed,tick,goals}=detector();
   feed({kind:'scoreboard',atMs:1_000},words('asr',6,'What a goal!'),words('subtitle',7,'What a goal!'));
-  feed(words('asr',9,'They take the lead.'),words('subtitle',12,'They take the lead.'));
+  feed(words('asr',9,'They take the lead.'),words('subtitle',12,'They take the lead.'),crowd(8,13));
   tick(34);
   assert.equal(goals().length,1);
-  assert.deepEqual(goals()[0].signals,['asr','subtitle']);
+  assert.deepEqual(goals()[0].signals,['asr','crowd']);
   assert.equal(goals()[0].score,undefined);
   feed(words('asr',39,'Nearly scored then.'),words('subtitle',43,'If they strike first they can win.'),crowd(38,46));
   tick(72);
@@ -104,15 +102,16 @@ test('separate current statements corroborate a goal while captions cover the sc
 });
 test('specific current outcome and crowd rise work without a prior board or mirrored caption',()=>{
   const {feed,tick,goals}=detector();
-  feed(words('subtitle',13,'They pull one back!'),crowd(11,16));
+  feed(words('asr',13,'They pull one back!'),crowd(11,16));
   tick(40);
   assert.equal(goals().length,1);
-  assert.deepEqual(goals()[0].signals,['subtitle','crowd']);
+  assert.deepEqual(goals()[0].signals,['asr','crowd']);
 });
-test('overlaid promotions with a continuous running match clock stay in programme',()=>{
+test('overlaid sales and ad-break announcements stay in programme',()=>{
   const {feed,events}=detector();
   feed(reading(1),reading(6),words('asr',7,'Free delivery available online.'),reading(9),
-    words('graphic',10,'Terms and conditions apply.'),reading(14),reading(20));
+    words('graphic',10,'Terms and conditions apply.'),words('subtitle',12,"We'll be right back after the adverts."),
+    words('graphic',13,'ADVERTISEMENT'),reading(14),reading(20));
   assert.deepEqual(events,[]);
 });
 test('advert transitions retain source times and overlap suppression ends on explicit return',()=>{
@@ -130,48 +129,47 @@ test('advert transitions retain source times and overlap suppression ends on exp
   assert.deepEqual(events.map(({kind,atMs})=>[kind,atMs]),[['ad-start',7_000],['ad-end',27_000]]);
   assert.deepEqual(goals(),[]);
 });
-test('continuous same-score coverage overrides a crowd-backed shout and isolated sponsorship stays in programme',()=>{
+test('continuous same-score coverage does not override crowd-backed spoken outcomes',()=>{
   const {fusion,feed,tick,events}=detector();
   feed(reading(1),reading(5),words('asr',8,'Coverage is brought to you by our partners.'),reading(10));
-  feed(words('asr',12,'Goal for the home side!'),crowd(10,17),reading(15),reading(20),reading(25),reading(30),reading(35));
+  feed(words('asr',12,'The home side have struck first!'),crowd(10,17),reading(15),reading(20),reading(25),reading(30),reading(35));
   tick(37);
   assert.equal(fusion.active(),false);
-  assert.deepEqual(events,[]);
+  assert.deepEqual(events.map(e=>[e.kind,e.atMs,e.signals]),[['goal',12_000,['asr','crowd']]]);
 });
-test('absent spoken return, a new stable board can end an advertising break',()=>{
+test('a new stable board and visible welcome back do not end a spoken advertising break',()=>{
   const {fusion,feed,tick,events}=detector();
-  feed(reading(1),reading(5),words('subtitle',10,'Buy online today. Free delivery.'));
-  feed(words('asr',10,'Buy online today. Free delivery.'));
-  assert.equal(fusion.active(),false);
-  feed(words('graphic',18,'Terms and conditions apply.'),reading(42),reading(47));
+  feed(reading(1),reading(5),words('asr',10,"We'll be right back after these adverts."));
+  feed(words('graphic',18,'Terms and conditions apply.'),reading(42),reading(47),words('subtitle',48,'Welcome back to the stadium.'));
   tick(49);
+  assert.equal(fusion.active(),true);
+  tick(56);
   assert.equal(fusion.active(),false);
-  assert.deepEqual(events.map(({kind,atMs})=>[kind,atMs]),[['ad-start',5_000],['ad-end',42_000]]);
+  assert.deepEqual(events.map(({kind,atMs,signals})=>[kind,atMs,signals]),[['ad-start',10_000,['asr']],['ad-end',56_000,['asr']]]);
 });
 test('non-football programmes still recognise adverts without announcing goals',()=>{
   const {feed,tick,events}=detector(false);
-  feed(words('asr',4,'What a goal!'),words('graphic',6,'GOAL'));
-  feed(words('graphic',30,'ADVERTISEMENT'));
+  feed(words('asr',4,'The hosts strike first!'),crowd(3,6),words('graphic',6,'GOAL'));
+  feed(words('graphic',18,'ADVERTISEMENT'),words('asr',30,"We'll be right back after these adverts."));
   tick(90);
   assert.deepEqual(events.map(({kind,atMs})=>[kind,atMs]),[['ad-start',30_000],['ad-end',76_000]]);
 });
-test('visible text acquisition channels keep upper captions and suppress duplicate graphic readings',async()=>{
-  const candidates=programmeCueText(undefined,[{text:'WHAT A GOAL!\nREPLAY',confidence:89}],{text:'What a goal!',confidence:84});
-  assert.deepEqual(candidates,[{kind:'subtitle',text:'What a goal!'},{kind:'graphic',text:'REPLAY'}]);
-  const top=new Blob(['top']), bottom=new Blob(['bottom']), subtitle=new Blob(['no subtitle']), upper=new Blob(['caption']);
+test('structured screen reading ignores old subtitle and graphic inputs',async()=>{
+  const top=new Blob(['top']), bottom=new Blob(['bottom']), captions=new Blob(['caption']);
   const recognised=[];
   const engine={recognise:async blob=>{
     const key=await blob.text();recognised.push(key);
-    if(key==='caption')return {text:'Goal for the home side!',confidence:89};
-    if(key==='top')return {text:'10:22 HAL 1 - 0 MAR',confidence:90};
-    if(key==='no subtitle')throw Error('visual OCR unavailable');
-    return {text:'',confidence:0};
+    assert.notEqual(key,'caption');
+    return {text:key==='top'?'10:22 HAL 1 - 0 MAR':'GOAL! The home side has scored!',confidence:90};
   }};
-  let visual;
-  const decision=await readScreenReadingFrame({top,bottom,subtitle,upperSubtitle:upper},engine,()=>true,text=>visual=text);
-  assert.deepEqual(visual,[{kind:'subtitle',text:'Goal for the home side!'}]);
+  // JavaScript callers from the previous release shape cannot observe prose.
+  const oldObserver=()=>assert.fail('Screen prose escaped the local reader');
+  const decision=await readScreenReadingFrame({top,bottom,subtitle:captions,upperSubtitle:captions,raisedSubtitle:captions},engine,()=>true,oldObserver);
   assert.deepEqual(decision.reading?.score,score(1));
-  assert.deepEqual(recognised,['top','bottom','no subtitle','caption']);
+  assert.equal(decision.reading.clock,'10:22');
+  assert.deepEqual(recognised,['top','bottom']);
+  const noBoard={recognise:async()=>({text:'The score is HAL 1 - 0 MAR at 10:22! Terms apply.',confidence:98})};
+  assert.deepEqual(await readScreenReadingFrame({top,bottom},noBoard),{});
 });
 test('room receives a single source-signed detection and rejects modified timing/signals',async()=>{
   const keyPair=await crypto.subtle.generateKey('Ed25519',true,['sign','verify']);
@@ -187,7 +185,7 @@ test('room receives a single source-signed detection and rejects modified timing
     return viewer.receive('host',raw);
   }});
   const event={kind:'goal',captureId,atMs:12_000,startMs:11_000,endMs:14_000,detectedAtMs:35_000,
-    signals:['asr','graphic']};
+    signals:['asr','subtitle','graphic']};
   try{
     const signed=await host.publishProgrammeEvent(event);
     assert.equal(signed.kind,'programme-event');
@@ -279,11 +277,11 @@ test('a closing ident needs both a presenter sign-off and supporting programme a
   }
 });
 
-test('subtitle handover and speech ident retain both sources in the break alert',()=>{
+test('subtitle handover cannot establish a break alongside music and a speech ident',()=>{
   const d=detector();
   d.feed(words('subtitle',8,'As we head into the half-time break.'),words('asr',22,'[MUSIC]'),
     words('asr',28,'A partner sponsors the broadcast coverage.'));
-  assert.deepEqual(d.events[0]?.signals,['asr','subtitle']);
+  assert.deepEqual(d.events,[]);
 });
 test('a lone sales line well after a studio sponsor cannot reopen the earlier boundary',()=>{
   const d=detector();

@@ -1,7 +1,5 @@
-import {createScreenVisionReaderFromEnv,screenVisionConfigured} from './infra/screen-vision-provider.mjs';
 import {createAiProviderRouter,openaiGrantFromEnv} from './infra/ai-provider-router.mjs';
 import {makeStateStore} from './infra/state-store.mjs';
-import {makeScreenReadingHandler,SCREEN_READING_BODY_LIMIT} from './infra/screen-reading-gateway.mjs';
 import {makeProgrammeListingHandler} from './infra/programme-listing.mjs';
 import {createMediaLadderService} from './infra/media-ladder-service.mjs';
 import {ROOM_LIFETIME_MS} from './room-lifetime.mjs';
@@ -129,31 +127,15 @@ export function createControlServer(options={}){
   const room = rooms.get(id);
   return !!room && equal(token, room.hostHash);
  }, options.programmeLookup);
- const screenReading=makeScreenReadingHandler((id,token)=>{
-  const authorised=()=>{
-   expireRooms();
-   const room=rooms.get(id);
-   return room&&!room.pendingUntil&&[...room.members.values()].some(m=>m.role==='host'&&m.ws.readyState===WebSocket.OPEN)&&equal(token,room.hostHash)?room:null;
-  };
-  const room=authorised();
-  return room?{roomId:room.roomId,expiresAtMs:room.expiresAtMs,roomAuthorizationCheck:()=>!!authorised()}:null;
- },options.screenVisionReader);
  const directory=makeRoomDirectory({maxPeers,directSecret:createSecret||encode(32),hostAuthorised:(r,t)=>equal(t,r.hostHash),viewerAuthorised:(r,t)=>equal(t,r.viewerHash),list:async()=>{expireRooms();return [...rooms.values()]},mutate:async(id,fn)=>{expireRooms();const room=rooms.get(id);if(!room)throw Error('Room unavailable');fn(room);persist();}});
  const server=http.createServer(async(req,res)=>{
   try{
    if(storageFailed)return reply(res,503,{error:'Local room storage unavailable'});
    if(!allowed(req))return reply(res,403,{error:'Origin denied'});
-   if(req.url==='/api/screen-reading'&&req.method==='POST'){
-    if(!/^application\/json(?:\s*;\s*charset=utf-8)?$/i.test(req.headers['content-type']||'')||req.headers['content-encoding'])return reply(res,415,{status:'unavailable'});
-    let size=0;const chunks=[];for await(const chunk of req){size+=chunk.length;if(size>SCREEN_READING_BODY_LIMIT)return reply(res,413,{status:'unavailable'});chunks.push(chunk)}
-    let body;try{body=JSON.parse(Buffer.concat(chunks).toString('utf8'))}catch{return reply(res,400,{status:'unavailable'})}
-    const abort=new AbortController();res.once('close',()=>abort.abort());
-    const result=await screenReading(body,abort.signal);if(!res.destroyed)return reply(res,result.status,result.data);return;
-   }
    if((req.url==='/api/directory'&&['GET','POST'].includes(req.method))||(req.url==='/api/programme-listing'&&req.method==='POST')){let body={};if(req.method==='POST'){let size=0;const chunks=[];for await(const chunk of req){size+=chunk.length;if(size>2048)return reply(res,413,{error:'Request too large'});chunks.push(chunk)}try{body=JSON.parse(Buffer.concat(chunks).toString())}catch{return reply(res,400,{error:'Invalid request'})}}const result=req.url==='/api/programme-listing'?await programmeListing(body):await directory(req.method,body);return reply(res,result.status,result.data);}
    if(req.method==='GET'&&req.url==='/health')return reply(res,200,{ok:true,mediaServer:false});
  // Older cached pages require these historical wire values to recognise the coordinator.
-   if(req.method==='GET'&&req.url==='/api/config'){const built=await renditionAssets;return reply(res,200,{testMode,screenVisionAvailable:typeof options.screenVisionReader==='function' && (options.screenVisionAvailable?.()??true),deliveryPolicy,audioDeliveryPolicy,...(mediaLadder?{mediaLadder:mediaLadder.config}:{}),...(holderLookup?{holderLookup:1}:{}),...(built?{renditionWorker:built.asset}:{}),signalPath:'/signal',viewerResume:true,publisherAuthority:1,memberHistory:1,publisherPostIndex:1,publisherPostPerSource:32,publisherCaptionIndex:1,publisherRenditionIndex:1,publisherLadderIndex:2,publisherAudioIndex:1,publisherStillIndex:1,roomChatVersion:1,chatRoomProfile:CHAT_ROOM_PROFILE,maxPeers,...(options.commentaryGenerate?{commentary:{available:true,url:`http://${req.headers.host}/api/commentary`,requestPolicy:'unmetered',intervalMs:30000,maxRequests:240,...(options.commentaryEditor===true?{editor:1}:{})}}:{})});}
+   if(req.method==='GET'&&req.url==='/api/config'){const built=await renditionAssets;return reply(res,200,{testMode,screenVisionAvailable:false,deliveryPolicy,audioDeliveryPolicy,...(mediaLadder?{mediaLadder:mediaLadder.config}:{}),...(holderLookup?{holderLookup:1}:{}),...(built?{renditionWorker:built.asset}:{}),signalPath:'/signal',viewerResume:true,publisherAuthority:1,memberHistory:1,publisherPostIndex:1,publisherPostPerSource:32,publisherCaptionIndex:1,publisherRenditionIndex:1,publisherLadderIndex:2,publisherAudioIndex:1,publisherStillIndex:1,roomChatVersion:1,chatRoomProfile:CHAT_ROOM_PROFILE,maxPeers,...(options.commentaryGenerate?{commentary:{available:true,url:`http://${req.headers.host}/api/commentary`,requestPolicy:'unmetered',intervalMs:30000,maxRequests:240,...(options.commentaryEditor===true?{editor:1}:{})}}:{})});}
    if(req.method==='POST'&&req.url==='/api/commentary'&&options.commentaryGenerate){
     const chunks=[];let size=0;for await(const chunk of req){size+=chunk.length;if(size>20000)return reply(res,413,{code:'COMMENTARY_SIZE'});chunks.push(chunk)}
     const endpoint=makeCommentaryHandler({store:aiStore,requestStore:options.commentaryRequestStore,generate:options.commentaryGenerate,origin:`http://${req.headers.host}`,roomKeyForId:id=>typeof id==='string'&&/^[A-Za-z0-9_-]{22}$/.test(id)?'ROOM#'+id:undefined});
@@ -290,15 +272,10 @@ if(process.argv[1]===fileURLToPath(import.meta.url)){
  // room authority alone cannot enforce provider budgets across restarts.
  const {TABLE_NAME,OPENAI_API_KEY,DEEPSEEK_API_KEY,EDITOR_STANDARD}=process.env;
  const grant=openaiGrantFromEnv();
- const vision=screenVisionConfigured(process.env);
  const text=DEEPSEEK_API_KEY||(OPENAI_API_KEY&&grant);
- if(TABLE_NAME&&(vision||text)){
+ if(TABLE_NAME&&text){
   const aws=await import('@aws-sdk/client-dynamodb');
   const store=makeStateStore({db:new aws.DynamoDBClient({maxAttempts:1}),table:TABLE_NAME,...aws});
-  if(vision){
-   options.screenVisionReader=createScreenVisionReaderFromEnv({store});
-   options.screenVisionAvailable=()=>screenVisionConfigured(process.env);
-  }
   if(text){
    options.commentaryEditor=!!DEEPSEEK_API_KEY;
    options.commentaryRequestStore=store;

@@ -7,7 +7,8 @@ const base=`http://127.0.0.1:${control.server.address().port}/`;
 const browser=await chromium.launch({headless:true,executablePath:process.env.PILOT_BROWSER||'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'});
 try {
  const host=await browser.newPage();await host.goto(base);await host.waitForFunction(()=>!document.querySelector('#start-chat').disabled);
- for(const id of ['entry-public','entry-export','clip-export-opt-in','publisher-export-opt-in','cloud-ladder-enabled','entry-cloud','independent-audio'])assert.equal(await host.locator('#'+id).isChecked(),true,id+' defaults on');
+ for(const id of ['entry-public','entry-export','entry-score','entry-transcript','entry-commentary','entry-captions','clip-export-opt-in','publisher-export-opt-in','cloud-ladder-enabled','entry-cloud','independent-audio'])assert.equal(await host.locator('#'+id).isChecked(),true,id+' defaults on');
+ assert.equal(await host.locator('#entry-graphic,#graphic-reading-options').count(),0);
  await host.click('#start-chat');await host.waitForFunction(()=>!!document.querySelector('#invite-output').value);
  let rooms=await (await host.request.get(base+'api/directory')).json();assert.equal(rooms.rooms.length,1);assert.ok(rooms.rooms[0].share);
  assert.equal(await host.locator('#clip-export-opt-in').isChecked(),true);

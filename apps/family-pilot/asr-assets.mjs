@@ -82,7 +82,10 @@ export const ASR_HTTP_ASSETS = Object.freeze({
     "mime": "text/javascript; charset=utf-8"
   },
   [LEGACY_ASR_WORKER]: {
-    "mime": "text/javascript; charset=utf-8"
+    "mime": "text/javascript; charset=utf-8",
+    "bytes": 8856,
+    "sha256": "f99016ec9556fe1ea3100dcef0e83a48616c12cf772d03034ca3ca578e18e4a8",
+    "vendor": "legacy-v1/transcription-worker-v1.js"
   },
   [ASR_RUNTIME.worklet]: {
     "mime": "text/javascript; charset=utf-8"

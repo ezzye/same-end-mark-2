@@ -1,5 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {readFile} from 'node:fs/promises';import {build} from 'esbuild';
-const b=await build({entryPoints:['src/screen-reading.ts'],bundle:true,format:'esm',platform:'node',write:false});const {parseScreenReading,screenReadingText,screenReadingPost,currentScreenGraphic,appendScreenReadingDraft,createScreenReading,screenReadingScale,screenContextForEditor,readScreenReadingFrame}=await import('data:text/javascript;base64,'+Buffer.from(b.outputFiles[0].contents).toString('base64'));
+const b=await build({entryPoints:['src/screen-reading.ts'],bundle:true,format:'esm',platform:'node',write:false});const {parseScreenReading,screenReadingText,screenReadingPost,currentScreenGraphic,appendScreenReadingDraft,createScreenReading,screenReadingScale,readScreenReadingFrame}=await import('data:text/javascript;base64,'+Buffer.from(b.outputFiles[0].contents).toString('base64'));
 const tick=async()=>{for(let i=0;i<20;i++)await Promise.resolve()};
 
 test('a scoreboard and a clock are read narrowly; other text is not a reading',()=>{
@@ -127,17 +127,18 @@ test('an idle worker crash stops sampling, clears the score, and permits an expl
  controller.enable(false);
 });
 
-test('editor context requires an enabled fresh confirmed score and excludes raw words',()=>{
+test('host preview requires an enabled fresh confirmed score or round',()=>{
  const reading={score:{home:'ESP',homeGoals:0,away:'ENG',awayGoals:1},clock:'34:12',atMs:100000,sampleMonoMs:0};
  const state={enabled:true,phase:'watching',reading,round:{value:7,atMs:100000},history:[],metrics:{grabs:0,reads:0,withScore:0}};
- assert.equal(screenContextForEditor(state,120000),'Scoreboard: ESP 0–1 ENG · clock 34:12.');assert.equal(screenContextForEditor({...state,reading:undefined},100000),'Round: 7.');
- for(const [next,now] of [[{...state,enabled:false},100000],[{...state,phase:'failed'},100000],[{...state,reading:undefined,round:undefined},100000],[{...state,round:undefined},120001],[state,99999]])assert.equal(screenContextForEditor(next,now),'');
+ assert.deepEqual(currentScreenGraphic(state,120000),reading);
+ assert.deepEqual(currentScreenGraphic({...state,reading:undefined},100000),{round:7});
+ for(const [next,now] of [[{...state,enabled:false},100000],[{...state,phase:'failed'},100000],[{...state,reading:undefined,round:undefined},100000],[{...state,round:undefined},120001],[state,99999]])assert.equal(currentScreenGraphic(next,now),undefined);
 });
 
-test('only matching standalone round labels become bounded context and disappearance clears them',async()=>{
+test('only matching standalone round labels appear in the preview and disappearance clears them',async()=>{
  const h=harness(['ROUND 7\nprivate message','ROUND 7\nprivate message','ROUND 8\nprivate message','ROUND 8 extra private text','ROUND 8']);
  h.controller.enable(true);await h.ready();assert.equal(h.controller.state().round,undefined);
- await h.next();assert.equal(h.controller.state().round.value,7);assert.match(screenContextForEditor(h.controller.state(),Date.now()),/^Round: 7\.$/);
+ await h.next();assert.deepEqual(currentScreenGraphic(h.controller.state(),Date.now()),{round:7});
  await h.next();assert.equal(h.controller.state().round,undefined);await h.next();assert.equal(h.controller.state().round,undefined);await h.next();assert.equal(h.controller.state().round,undefined);
  h.controller.enable(false);assert.equal(h.controller.state().round,undefined);
 });

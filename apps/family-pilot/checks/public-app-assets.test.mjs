@@ -3,7 +3,7 @@ import test from 'node:test';import assert from 'node:assert/strict';import {mkd
 const control='https://control.example',ai='https://ai.example',domain='www.sameend.com';
 test('directory metadata stays on the coordinator with a narrow preflight',()=>{
  const spec={frontendOrigin:'https://www.sameend.com',controlOrigin:control,assetPaths:['/']};
- assert(allowedPublicRequest(spec,control+'/api/screen-reading','POST'));
+ assert.equal(allowedPublicRequest(spec,control+'/api/screen-reading','POST'),false);
  assert.equal(allowedPublicRequest(spec,control+'/api/screen-reading','GET'),false);
  assert.equal(allowedPublicRequest(spec,spec.frontendOrigin+'/api/screen-reading','POST'),false);
  for(const method of ['GET','POST'])assert(allowedPublicRequest(spec,control+'/api/directory',method));

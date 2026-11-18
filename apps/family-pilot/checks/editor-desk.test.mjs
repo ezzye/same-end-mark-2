@@ -685,16 +685,19 @@ test('a tail-only citation cannot keep an invented scorer in the remaining sente
  assert.equal(out.headline,'From the commentary');assert.equal(out.text,'Play pauses.');
 });
 
-test('current graphic text is scoped to fresh speech and cannot populate the confirmed score field',async()=>{
- const called=[],graphic='HALDEN  •  No. 8  •  ADA HALL';
- const d=await desk(body=>result(body,{}),'football',{graphicText:endMs=>{called.push(endMs);return endMs===6000?graphic:''}});
+test('a locally confirmed score is appended to the post and stays out of future Editor requests',async()=>{
+ const scoreLine='Score on screen: HAL 1–0 MAR.';
+ const d=await desk(body=>result(body,{}),'football',{scoreLine:()=>scoreLine});
  try{
   await d.say(['A change on the near side.',2000,6000]);await d.until(()=>d.f.host.list().length===1);
-  assert.equal(d.bodies[0].context.graphicText,graphic);assert.equal(d.bodies[0].context.screen,undefined);
+  assert.match(d.f.host.list()[0].text,/HAL 1–0 MAR/);
   await d.say(['The players are back in position.',80000,84000]);await d.until(()=>d.bodies.length===2);
-  assert.equal(d.bodies[1].context.graphicText,undefined);assert(called.includes(6000)&&called.includes(84000));
+  assert(d.bodies[1].context.story.length>0,'prior post remains available for continuity');
+  for(const {context} of d.bodies){
+   assert(!Object.hasOwn(context,'screen'));assert(!Object.hasOwn(context,'graphicText'));
+   assert(!JSON.stringify(context).includes(scoreLine));
+  }
  }finally{d.close()}
- for(const invalid of ['a'.repeat(241),'Tom\u202ePaul','two\nlines',''])assert.throws(()=>validateEditorContext({brief:'',story:[],graphicText:invalid}));
 });
 
 test('live text permits an exact direct GOAL call but holds a thin ungrounded one',async()=>{
