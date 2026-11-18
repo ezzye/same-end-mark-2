@@ -72,3 +72,9 @@ On a Mac running Chrome, a dedicated X web draft opened with a synthetic caption
 The app uses the bundled twitter-text parser for the suggested caption, attribution and one room link. X counts a recognised URL as 23 weighted characters and media attached through its client adds no characters. The prepared view counts its actual link. Public X references: [counting characters](https://docs.x.com/fundamentals/counting-characters) and [uploading a video](https://help.x.com/en/using-x/x-videos).
 
 The [mobile share follow-up](mobile-post-share-20261114.md) covers delayed native chooser outcomes, the complete file-and-text capability test and the direct-room newcomer journey.
+
+## File size when choosing how to share a moment
+
+A member can compare the original video, smaller video, sound and still image by selecting each available format in the share dialog. The displayed size comes from that representation’s signed metadata. A signed 8,770-byte JPEG now reads **8.8 KB (8,770 bytes)** in an English locale. Previously a JPEG that size appeared as **0.0 MB**, and the figure appeared only after preparation. The number describes the complete selected file. A device may already hold some or all of it.
+
+Preparing the selection still requires the source’s permission. The normal reader verifies the selected objects. The dialog also compares the assembled file length with the signed size before requesting a share link. On success it labels the file size as verified. Changing format replaces that label with the newly selected file’s size and retains the member’s caption draft.
