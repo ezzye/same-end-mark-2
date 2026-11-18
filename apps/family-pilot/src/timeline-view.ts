@@ -674,7 +674,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
         // The signed interval covers the parent clip. Do not imply a still or shorter audio selection contains these words.
         const transcript=(kind==='video'||kind==='text')&&programmeWords;
         if(transcript)setText(row.sample,'Programme transcript matched by recording time. Automatic transcription can mishear words and names.');
-        setText(row.description,transcript?`Programme transcript · ${programmeWords}`:score||(note?'':fallback||'Shared moment'));
+        setText(row.description,transcript?`Programme transcript (may contain recognition errors) · ${programmeWords}`:score||(note?'':fallback||'Shared moment'));
       }
     }else{if(row.buttons.get.parentElement!==row.details)row.details.append(row.buttons.get);row.buttons.get.textContent='Get clip';row.audioButton.hidden=true;row.buttons.play.hidden=!local;row.buttons.get.hidden=local;row.buttons.skip.hidden=false;}
     const disabled:Record<ClipAction,boolean>={get:local||available===0||!!manualGet,skip:false,play:!local};
