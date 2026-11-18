@@ -1,4 +1,5 @@
 import {adCueScore} from '../ad-cues.mjs';
+import {programmeSpeech} from './visual-reading-policy';
 import {isGoalEventCue} from './goal-event-cue';
 import type {ScoreChangeReading} from './score-change-detector';
 import type {ScreenReading} from './screen-reading';
@@ -60,7 +61,8 @@ const outcomes: {name:Outcome; pattern:RegExp}[] = [
   {name:'scoreline',pattern:/\b(?:makes? it|(?:has|have) made it|it(?:'s| is) now|it(?:'s| is) in[, ]+and it(?:'s| is)) (?:[0-9]{1,2}|nil|one|two|three|four|five|six|seven|eight|nine)(?:\s*(?:[-–:]|\bto\b)\s*|\s+)(?:[0-9]{1,2}|nil|one|two|three|four|five|six|seven|eight|nine)\b/i},
 ];
 const comeback = /\bback in the (?:game|match)\b/i;
-const currentScoreline = /\bit(?:'s| is)\s+(?:[0-9]{1,2}|nil|one|two|three|four|five)[-–:]\s*(?:[0-9]{1,2}|nil|one|two|three|four|five)\s+to\s+[a-z]/i;
+const currentScoreline = /\bit(?:'s| is)\s+(?:[0-9]{1,2}|nil|one|two|three|four|five)(?:\s*[-–:]\s*|\s+)(?:[0-9]{1,2}|nil|one|two|three|four|five)\s+to\s+[a-z]/i;
+const ordinalForSide = /^(?:a|the|his|her|their) (?:second|third|fourth|fifth) for [a-z]/i;
 const scoringWithOrdinal = /\b(?:scores|they score)\b[^.!?]{0,25}\b(?:second|third|fourth|fifth)\s+for\s+[a-z]/i;
 // Whisper can split an action immediately before "goal lead". A following
 // present-tense lead statement must independently confirm the same margin.
@@ -166,7 +168,7 @@ function textCue(input:TextInput):TextCue|undefined {
     direct ||= isGoalEventCue(clause) || presentCall.test(clause) || scoringWithOrdinal.test(clause) ||
       (input.kind==='graphic'&&explicitGraphicGoal.test(clause.trim()));
     outcome ??= outcomes.find(rule=>rule.pattern.test(clause))?.name;
-    if(scoringWithOrdinal.test(clause))outcome ??= 'extend';
+    if(scoringWithOrdinal.test(clause) || (direct && ordinalForSide.test(clause.trim())))outcome ??= 'extend';
   }
   const narration=input.kind!=='graphic';
   return {...input,text,words,goal:direct||!!outcome,direct,outcome,replay:isReplay,veto,ad:returns ? 0 : ad,breaks,returns,
@@ -316,28 +318,42 @@ export function createProgrammeEventFusion(options:{onEvent:(event:ProgrammeEven
     return finishedGoals.some(goal=>Math.abs(atMs-goal.atMs)<(goal.score&&score?7_000:22_000));
   }
   function reportGoal(atMs:number,span:Span,evidence:ProgrammeEventSignal[],score?:ScoreChangeReading,scoreFrames?:ScoreFrameTimes) {
-    if(duplicate(atMs,score)||goalBlocked(atMs))return;
+    if(goalBlocked(atMs))return;
+    // A local, confirmed score can label the audio-led moment without
+    // changing its clip anchor. Discard ambiguous or unrelated increments.
+    if(!score && evidence.includes('asr')){
+      const matches=pendingScore.filter(p=>p.strong && p.confirmed.atMs<=nowMs &&
+        p.first.atMs>=atMs-18_000 && p.first.atMs<=atMs+18_000 && !blocked(p.old.atMs,p.confirmed.atMs));
+      if(matches.length===1){
+        const p=matches[0];
+        score=p.score;
+        scoreFrames={lastOldMs:p.old.atMs,firstChangedMs:p.first.atMs,confirmedMs:p.confirmed.atMs};
+        span={startMs:Math.min(span.startMs,p.old.atMs),endMs:Math.max(span.endMs,p.confirmed.atMs)};
+        evidence=[...evidence,'scoreboard'];
+        pendingScore=pendingScore.filter(candidate=>candidate!==p);
+      }
+    }
+    if(duplicate(atMs,score))return;
     finishedGoals.push({atMs,score:score&&{...score}});
     emit('goal',atMs,span,evidence,score,scoreFrames);
   }
+  // The home/away increment can be known before a delayed commentary window
+  // arrives. Hold its fallback briefly only when the audio has a plausible cue.
+  function awaitingAudioGoal(boardMs:number) {
+    if(!football || nowMs-boardMs>42_000)return false;
+    const near=texts.filter(t=>t.kind==='asr' && t.endMs<=nowMs &&
+      overlap(boardMs-24_000,boardMs+15_000,t) && !t.replay && !t.veto && !t.music && programmeSpeech(t.text));
+    if(!near.length)return false;
+    return near.some(t=>t.goal && t.outcome) ||
+      crowds.some(s=>s.endMs<=nowMs && overlap(boardMs-18_000,boardMs+8_000,s));
+  }
   function unchangedBoardDuring(atMs:number) {
-    return stable && !stable.old && stable.first.atMs<=atMs-2_000 && stable.last.atMs>=atMs+15_000 && lastRead===stable.last;
+    return stable && !stable.old && stable.first.atMs<=atMs-2_000 && stable.last.atMs>=atMs+15_000 &&
+      lastRead===stable.last && !pendingScore.some(p=>p.strong && p.confirmed.atMs<=nowMs &&
+        p.first.atMs>=atMs-18_000 && p.first.atMs<=atMs+18_000 && sameScore(p.confirmed,stable!.last));
   }
   function processGoals() {
     const calls=texts.filter(t=>t.goal && t.endMs<=nowMs && !replayAt(t.startMs));
-    pendingScore=pendingScore.filter(p=>{
-      if(p.confirmed.atMs>nowMs)return true;
-      const nearby=calls.filter(c=>c.startMs>=p.old.atMs-9_000 && c.startMs<=p.first.atMs+5_000);
-      const call=nearby[0];
-      const anchor=call?.startMs ?? p.first.atMs;
-      const surges=crowds.filter(s=>s.endMs<=nowMs && overlap(anchor-4_000,anchor+7_000,s));
-      if(nowMs<p.first.atMs+(call?6_000:GOAL_SCORE_WAIT_MS))return true;
-      if(!p.strong&&!call)return nowMs<p.first.atMs+GOAL_TEXT_WAIT_MS;
-      if(blocked(p.old.atMs,p.confirmed.atMs)||goalBlocked(anchor))return false;
-      reportGoal(anchor,{startMs:Math.min(anchor,p.old.atMs),endMs:Math.max(p.confirmed.atMs,call?.endMs??0)},
-        ['scoreboard',...nearby.map(t=>t.kind),...(surges.length?['crowd' as const]:[])],p.score,{lastOldMs:p.old.atMs,firstChangedMs:p.first.atMs,confirmedMs:p.confirmed.atMs});
-      return false;
-    });
     // Adjacent clauses can describe the action and its result separately. An
     // unchanged live board, a replay or a denied goal takes priority over speech.
     const narration=texts.filter(t=>t.kind!=='graphic'&&!t.replay&&!t.veto&&!nonCurrent.test(t.text)&&t.endMs<=nowMs&&!replayAt(t.startMs));
@@ -355,12 +371,17 @@ export function createProgrammeEventFusion(options:{onEvent:(event:ProgrammeEven
     for(const call of calls){
       if(call.startMs+GOAL_TEXT_WAIT_MS>nowMs||nowMs-call.endMs>GOAL_TEXT_WAIT_MS+14_000||goalBlocked(call.startMs))continue;
       const nearby=calls.filter(t=>Math.abs(t.startMs-call.startMs)<=11_000);
-      const voiced=nearby.find(t=>t.kind==='asr'||t.kind==='subtitle');
+      const voiced=nearby.find(t=>t.kind==='asr') ?? nearby.find(t=>t.kind==='subtitle');
       const graphic=nearby.find(t=>t.kind==='graphic'&&explicitGraphicGoal.test(t.text)&&
         !!voiced&&!relatedWords(t.words,voiced.words));
       const recentBoard=[...highs.values()].some(value=>value.atMs>=call.startMs-120_000 && value.atMs<=call.startMs+5_000) ||
         !!stable&&stable.last.atMs>=call.startMs && stable.last.atMs<=call.startMs+30_000;
-      const surge=crowds.find(s=>s.endMs<=nowMs && overlap(call.startMs-5_000,call.startMs+7_000,s));
+      // A transcript timestamp marks the whole spoken segment. The scoring
+      // word can be at its end, or a lead confirmation can follow a roar.
+      const outcomeCall=!!call.outcome;
+      const surge=crowds.find(s=>s.endMs<=nowMs && (outcomeCall
+        ? overlap(call.startMs-10_000,call.endMs+5_000,s)
+        : overlap(call.startMs-5_000,call.startMs+7_000,s)));
       // Captions and ASR often quote the same commentator. Require distinct
       // statements when these are the only available cues. There must be both
       // an affirmative call and a specific immediate match outcome.
@@ -378,6 +399,21 @@ export function createProgrammeEventFusion(options:{onEvent:(event:ProgrammeEven
         endMs:Math.max(...nearby.map(t=>t.endMs),surge?.endMs??voiced.endMs)},
         [...nearby.map(t=>t.kind),...(surge?['crowd' as const]:[])]);
     }
+    pendingScore=pendingScore.filter(p=>{
+      if(p.confirmed.atMs>nowMs)return true;
+      const nearby=calls.filter(c=>c.startMs>=p.old.atMs-9_000 && c.startMs<=p.first.atMs+5_000);
+      const spoken=nearby.find(t=>t.kind==='asr');
+      if(!spoken && awaitingAudioGoal(p.first.atMs))return true;
+      const call=spoken??nearby[0];
+      const anchor=call?.startMs ?? p.first.atMs;
+      const surges=crowds.filter(s=>s.endMs<=nowMs && overlap(anchor-4_000,anchor+7_000,s));
+      if(nowMs<p.first.atMs+(call?6_000:GOAL_SCORE_WAIT_MS))return true;
+      if(!p.strong&&!call)return nowMs<p.first.atMs+GOAL_TEXT_WAIT_MS;
+      if(blocked(p.old.atMs,p.confirmed.atMs)||goalBlocked(anchor))return false;
+      reportGoal(anchor,{startMs:Math.min(anchor,p.old.atMs),endMs:Math.max(p.confirmed.atMs,call?.endMs??0)},
+        ['scoreboard',...nearby.map(t=>t.kind),...(surges.length?['crowd' as const]:[])],p.score,{lastOldMs:p.old.atMs,firstChangedMs:p.first.atMs,confirmedMs:p.confirmed.atMs});
+      return false;
+    });
   }
   return {
     observe(input:ProgrammeEventInput) {
@@ -410,6 +446,7 @@ export function createProgrammeEventFusion(options:{onEvent:(event:ProgrammeEven
     resetScoreboard() {
       lastRead=stable=undefined;pendingScore=[];
     },
+    awaitingAudioGoal,
     awaitingScoreConfirmation:()=>!!stable?.old,
     active:()=>!!ad,
     suppressesGoal:goalBlocked,

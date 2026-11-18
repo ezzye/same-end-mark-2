@@ -376,7 +376,7 @@ export function appendScreenReadingDraft(draft:string,reading:ConfirmedGraphic,m
 export function createScreenReading(deps:{grab:(hint?:ScoreRibbonHint)=>Promise<Blob|ScreenReadingCrops|undefined>;load:(signal:AbortSignal)=>Promise<ScreenReadingEngine>;changed:()=>void;now?:()=>number;intervalMs?:number;captureIdentity?:()=>unknown;
  scoreCueEnabled?:()=>boolean;onScreenScore?:ReportScreenScore;onScoreChange?:(lastOldMonoMs:number,firstChangedMonoMs:number,confirmedMonoMs:number,score:ScoreChangeReading,observation:ScreenScoreObservation)=>void;
  onProgrammeFrame?:(atMonoMs:number,decision:ScreenReadingDecision,text:ProgrammeCueText[])=>void;
- awaitingProgrammeConfirmation?:()=>boolean;
+ awaitingProgrammeConfirmation?:()=>boolean;relaxedPolling?:()=>boolean;
  setTimer?:(run:()=>void,ms:number)=>unknown;clearTimer?:(timer:unknown)=>void}) {
  const now=deps.now??(()=>performance.now()),interval=Math.max(10000,deps.intervalMs??10000),setTimer=deps.setTimer??((run,ms)=>setTimeout(run,ms)),clearTimer=deps.clearTimer??(timer=>clearTimeout(timer as ReturnType<typeof setTimeout>));
  let generation=0,engine:ScreenReadingEngine|undefined,timer:unknown,candidate:ScreenReading['score'];
@@ -524,11 +524,16 @@ export function createScreenReading(deps:{grab:(hint?:ScoreRibbonHint)=>Promise<
    else {scoreChange?.resetStreak();candidate=undefined;roundCandidate=undefined;state.reading=undefined;state.round=undefined;state.history=[]}
   }catch{if(run!==generation)return;scoreChange?.resetStreak();candidate=undefined;roundCandidate=undefined;state.reading=undefined;state.round=undefined;state.history=[];/* Discard stale readings after a failed frame. */}
   if(run!==generation)return;
+  // Healthy speech permits infrequent score checks; pending corroboration retains
+  // the faster score path and missing speech restores the normal cadence.
+  if(deps.relaxedPolling?.())nextDelay=Math.max(nextDelay,20_000);
   deps.changed();timer=setTimer(()=>{void read(run)},nextDelay);
  }
  return {
   state:():ScreenReadingState=>({...state,history:state.history.map(r=>({...r})),metrics:{...state.metrics},...(state.reading?{reading:{...state.reading}}:{})}),
   resetScoreCue,
+  // Recheck promptly for a meaningful speech cue without overlapping OCR jobs.
+  wake(){if(timer!==undefined && engine && state.enabled){clearTimer(timer);timer=undefined;void read(generation)}},
   recentlyRecognised(edge:Edge){
    const graphic=lastLocalGraphic;
    return state.phase==='watching' && graphic?.edge===edge && graphic.capture===deps.captureIdentity?.() && now()-graphic.at<=20000;

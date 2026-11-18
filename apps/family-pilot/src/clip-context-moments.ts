@@ -36,7 +36,8 @@ type Dependencies = Omit<Base,'publish'> & {
   remux?:typeof remuxClipWindow;
 };
 type Cue = {interval:SourceInterval; received:RoundClock} & (
-  {hint:SpeechHint|'excitement'|'detected goal'} |
+  {hint:SpeechHint|'excitement'} |
+  {hint:'detected goal';screen?:{score:ClipScoreTransition;span:SourceInterval}} |
   {hint:'scoreboard'; selection:SourceInterval; evidence:SourceInterval; firstChangedMonoMs:number; stillEnabled:()=>boolean; score?:ClipScoreTransition; outcome?:ScoreClipOutcome;
     tail?:{lastOldMs:number;deadlineMonoMs:number}}
 );
@@ -473,7 +474,12 @@ export function createClipContextMoments(deps:Dependencies) {
         if(!r.source||!r.clock||!Number.isFinite(result.sourceStartMs))throw Error('Capture clock unavailable.');
         const originMidpoint=(r.clock.originEarliestMonoMs+r.clock.originLatestMonoMs)/2;
         const startWall=r.source.wall+(originMidpoint-r.source.mono)+result.sourceStartMs;
-        const scoreChange=job.cue?.hint==='scoreboard'?job.cue.score:undefined;
+        // Keep the edit anchored to speech. A numeric score caption describes
+        // the change only when both sampled states fit inside the actual export.
+        const screen=job.cue?.hint==='detected goal'?job.cue.screen:undefined;
+        const interior=transcriptRange(r.clock,actual);
+        const scoreChange=job.cue?.hint==='scoreboard'?job.cue.score:
+          screen && interior.startMs<=screen.span.startMs && interior.endMs>=screen.span.endMs ? screen.score : undefined;
         const caption=scoreChange?clipScoreChangeCaption(scoreChange,coverage==='partial',r.sourceNote):
           sourceNoteCaption(r.sourceNote,`Recorded moment · about ${new Date(startWall).toISOString().replace('.000Z','Z')}${suffix}`);
         const context:ClipLocalContext={recordingId:r.recording?.recordingId,cueMediaStartMs:job.cueStart,cueMediaEndMs:job.cueEnd,sourceStartMs:result.sourceStartMs,sourceEndMs:result.sourceEndMs,coverage,hint:job.cue?.hint,eventCurrent:()=>valid(r)&&!adBreak()&&!blocked(possible.startMs,possible.endMs)&&eventCurrent(r,job),...(job.event?{event:job.event.value}:{}),
@@ -672,7 +678,7 @@ export function createClipContextMoments(deps:Dependencies) {
     r.cues.unshift({interval,hint,received:now()});wake();
   }
   /** The event anchor is on the capture's monotonic clock, even across recorder restarts. */
-  function observeFusedGoal(monoMs:number) {
+  function observeFusedGoal(monoMs:number,reading?:{score:ClipScoreTransition;lastOldMonoMs:number;firstChangedMonoMs:number}) {
     const r=run;
     if(!r?.source||!valid(r)||r.suspended||r.transitioning||adBreak()||!Number.isFinite(monoMs))return false;
     const center=monoMs-r.source.mono, age=now().mono-monoMs;
@@ -690,7 +696,11 @@ export function createClipContextMoments(deps:Dependencies) {
       if(low<0)return false;
       r.cues.splice(low,1);
     }
-    r.cues.unshift({interval,hint:'detected goal',received:now()});wake();return true;
+    const screen=reading && validClipScoreTransition(reading.score) &&
+      reading.lastOldMonoMs>=r.source.mono && reading.firstChangedMonoMs>reading.lastOldMonoMs &&
+      reading.firstChangedMonoMs<=now().mono ? {score:{...reading.score},
+        span:{startMs:reading.lastOldMonoMs-r.source.mono,endMs:reading.firstChangedMonoMs-r.source.mono}} : undefined;
+    r.cues.unshift({interval,hint:'detected goal',received:now(),screen});wake();return true;
   }
   /** A rise in the crowd or the commentator's voice, heard locally (ADR-072), asks for a clip of that stretch the way a spoken cue does. */
   function observeExcitement(startMs:number,endMs:number){

@@ -44,3 +44,20 @@ test('a split scoring action needs a matching margin, a recent crowd and a curre
     assert.equal(run([[19,first],[23,second]],false).length,0);
   }
 });
+
+test('local audio keeps punctuation, spoken score forms and the duration of a scoring call',()=>{
+  function evidence(lines,wave) {
+    const results=[];
+    const detector=createProgrammeEventFusion({onEvent:e=>results.push(e)});
+    for(const [start,end,text] of lines)detector.observe({kind:'asr',startMs:start,endMs:end,text});
+    detector.observe({kind:'crowd',startMs:wave[0],endMs:wave[1]});
+    detector.advance(42_000);
+    return results.filter(e=>e.kind==='goal');
+  }
+  assert.equal(evidence([[6000,15000,'The visitors strike first.']],[16100,18000]).length,1);
+  assert.equal(evidence([[14000,16000,'Back in the game.'],[17000,18000,"It's two one to the visitors."]],[13000,15000]).length,1);
+  assert.equal(evidence([[7000,14000,'They score. A third for the visitors.']],[13000,15500]).length,1);
+  assert.equal(evidence([[7000,14000,'A third for the visitors.']],[13000,15500]).length,0);
+  assert.equal(evidence([[7000,14000,'If they score. A third for the visitors.']],[13000,15500]).length,0);
+  assert.equal(evidence([[6000,15000,'The visitors strike first.']],[26000,29500]).length,0);
+});

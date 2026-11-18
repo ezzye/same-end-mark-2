@@ -1,3 +1,4 @@
+import {createVisualReadingPolicy} from './visual-reading-policy';
 import {createProgrammeListingController} from './programme-listing';
 import {createVideoPlaybackReport,videoDevice} from './video-playback-report';
 import {qualifyClipDecode} from './clip-decode-qualification';
@@ -1496,6 +1497,12 @@ function downloadVerifiedLocalVideo(postId:string,assetId:string,signal:AbortSig
 }
 // All detection stays on the sharer's browser and uses the master capture's clock.
 let screenReadingTrack: MediaStreamTrack | undefined;
+const visualReadingPolicy=createVisualReadingPolicy();
+function localSpeechCoversProgramme(){
+ const track=transcriptSource?.track;
+ return transcriptEnabled()&&transcriptActive&&!!track&&track.readyState==='live'&&track.enabled&&!track.muted;
+}
+function visualScorePending(){return hostProgrammeEvents?.detector.awaitingScoreConfirmation()??false}
 const footballEventProfile=()=>{
  const listing=programmeListing.active();
  return listing ? listing.kind==='football' : $<HTMLSelectElement>('editor-profile').value==='football';
@@ -1540,9 +1547,12 @@ function setProgrammeEventSource(source?:TranscriptSource){
      }
     }
     capture.latestFusedGoalMs=origin+event.atMs;
-    const scoreClip=frames&&event.score&&moments.observeScoreChange(origin+frames.lastOldMs,origin+frames.firstChangedMs,
+    const audioLed=event.signals.includes('asr');
+    const scoreClip=!audioLed&&frames&&event.score&&moments.observeScoreChange(origin+frames.lastOldMs,origin+frames.firstChangedMs,
       origin+frames.confirmedMs,()=>programmeEventsCurrent(capture)&&footballEventProfile()&&$<HTMLInputElement>('screen-reading-opt-in').checked,event.score);
-    if(!scoreClip)moments.observeFusedGoal(origin+event.atMs);
+    if(!scoreClip)moments.observeFusedGoal(origin+event.atMs,frames&&score?{
+     score,lastOldMonoMs:origin+frames.lastOldMs,firstChangedMonoMs:origin+frames.firstChangedMs,
+    }:undefined);
    }
    if(capture.queue.length<24)capture.queue.push(event);
    void sendProgrammeEvents(capture);
@@ -1622,7 +1632,8 @@ function programmeEventTick(){
   const anchor=candidate.highlight?.firstChanged??candidate.confirmed;
   // With no local speech stream there is no delayed ASR to wait for.
   const speechCanArrive=transcriptEnabled()&&transcriptSource?.track?.readyState==='live';
-  if(now<anchor+(speechCanArrive?22_000:9_000))continue;
+  if(now<anchor+(speechCanArrive?22_000:9_000) ||
+     (speechCanArrive&&capture.detector.awaitingAudioGoal(anchor-capture.startedAt)))continue;
   capture.scoreCandidates.delete(key);
   if(Math.abs(capture.latestFusedGoalMs-anchor)<=22_000)continue;
   rememberScoreDelivery(capture,key,anchor);
@@ -1634,6 +1645,7 @@ function programmeAudioObservation(source:TranscriptSource,input:Exclude<Program
  const capture=hostProgrammeEvents;
  if(!capture||!programmeEventsCurrent(capture)||source.signal!==capture.signal||source!==transcriptSource)return;
  const offset=source.startedAt-capture.startedAt;
+ if(input.kind==='asr'&&visualReadingPolicy.speech(input.text)&&footballEventProfile())screenReading.wake();
  capture.detector.observe({...input,startMs:offset+input.startMs,endMs:offset+input.endMs});
  programmeEventTick();
 }
@@ -1641,13 +1653,14 @@ async function grabScoreboardStrip(hint?:ScoreRibbonHint){
  const track=screenReadingTrack,Capture=(window as any).ImageCapture;if(!track||track.readyState!=='live'||!moments.active||typeof Capture!=='function')return;
  const frame:ImageBitmap=await new Capture(track).grabFrame();
  try{
+  const readSubtitles=visualReadingPolicy.subtitle(footballEventProfile(),localSpeechCoversProgramme(),visualScorePending());
   const [crops,subtitle,upperSubtitle,raisedSubtitle]=await Promise.all([cropScreenReadingFrame(frame,hint),
-   cropProgrammeSubtitle(frame),cropProgrammeSubtitle(frame,'upper'),cropProgrammeSubtitle(frame,'raised')]);
+   readSubtitles?cropProgrammeSubtitle(frame):undefined,readSubtitles?cropProgrammeSubtitle(frame,'upper'):undefined,readSubtitles?cropProgrammeSubtitle(frame,'raised'):undefined]);
   return crops&&{...crops,subtitle,upperSubtitle,raisedSubtitle};
  }finally{frame.close()}
 }
 const screenReading=createScreenReading({
- grab:grabScoreboardStrip,captureIdentity:()=>screenReadingTrack,scoreCueEnabled,onScreenScore:registerScreenScore,onScoreChange:selectScoreHighlight,
+ grab:grabScoreboardStrip,captureIdentity:()=>screenReadingTrack,relaxedPolling:()=>visualReadingPolicy.relaxed(footballEventProfile(),localSpeechCoversProgramme(),visualScorePending()),scoreCueEnabled,onScreenScore:registerScreenScore,onScoreChange:selectScoreHighlight,
  onProgrammeFrame(atMonoMs,decision,text){
   const capture=hostProgrammeEvents;
   if(!capture||!programmeEventsCurrent(capture)||screenReadingTrack?.muted)return;
@@ -1672,15 +1685,15 @@ function graphicRoomCurrent() {
  return matchCurrent() && !leaving && moments.active && storyOwnerCurrent(owner) &&
   owner?.roomId === roomId && owner.sourceKey === sourceKey && owner.token === token &&
   config.screenVisionAvailable === true && config.commentary?.editor === 1 && config.commentary.available &&
-  $<HTMLInputElement>('commentary-opt-in').checked && $<HTMLInputElement>('transcript-opt-in').checked;
+  $<HTMLInputElement>('commentary-opt-in').checked;
 }
 const hostScreenVision = createHostScreenVision({
  scopeCurrent: scope => scope === hostGraphicScope && hostGraphicScope.generation === session &&
   hostGraphicScope.owner === storyOwner && hostGraphicScope.source === transcriptSource &&
-  !hostGraphicScope.source.signal.aborted && hostGraphicScope.source.track?.readyState === 'live' &&
+  !hostGraphicScope.source.signal.aborted &&
   hostGraphicScope.track === screenReadingTrack &&
   graphicOptIn.checked && graphicRoomCurrent(),
- autoAllowed: () => !programmeAdActive(),
+ autoAllowed: () => !programmeAdActive() && visualReadingPolicy.graphic(footballEventProfile(),localSpeechCoversProgramme(),visualScorePending()),
  knownLocal: edge => screenReading.recentlyRecognised(edge),
  capture: grabProgrammeFrame,
  async request(scope, image, signal) {
@@ -1696,7 +1709,7 @@ const hostScreenVision = createHostScreenVision({
 function syncHostScreenVision() {
  const track = screenReadingTrack, source = transcriptSource, owner = storyOwner;
  if (!graphicOptIn?.checked || !graphicRoomCurrent() || !graphicCapable() ||
-     !supportsGraphicTrack(track) || source?.track?.readyState !== 'live' || source.signal.aborted || !owner) {
+     !supportsGraphicTrack(track) || !source || source.signal.aborted || !owner) {
   hostGraphicScope = undefined;
  } else if (!hostGraphicScope || hostGraphicScope.track !== track || hostGraphicScope.source !== source ||
             hostGraphicScope.owner !== owner || hostGraphicScope.generation !== session) {
@@ -1723,7 +1736,7 @@ function showHostScreenVision() {
  const view = hostScreenVision.snapshot();
  const live = role === 'host' && moments.active && screenReadingTrack?.readyState === 'live';
  const eligible = live && graphicCapable() && supportsGraphicTrack(screenReadingTrack) && graphicRoomCurrent() &&
-  transcriptSource?.track?.readyState === 'live' && !transcriptSource.signal.aborted;
+  !!transcriptSource && !transcriptSource.signal.aborted;
  graphicOptIn.disabled = !eligible && !graphicOptIn.checked;
  controls.hidden = !hostGraphicScope;
  $<HTMLButtonElement>('graphic-reading-preview').disabled = view.busy || view.phase === 'limited' || view.phase === 'day-limited';
@@ -1748,11 +1761,11 @@ function showHostScreenVision() {
   'day-limited': 'This room has reached its daily AI allowance. Cloud reading can resume after midnight UTC. Local reading can continue.',
   'no-picture': 'No usable preview from the shared tab. Try another area.',
  };
- const note = !live ? 'Available when you share a programme tab with sound.' :
+ const note = !live ? 'Available when you share a programme tab.' :
   !graphicCapable() ? 'This browser cannot take a still from the shared tab.' :
   !supportsGraphicTrack(screenReadingTrack) ? 'Select a programme browser tab to use cloud reading.' :
   config?.screenVisionAvailable !== true ? 'Cloud graphic reading is unavailable. Local reading can continue.' :
-  !eligible ? 'Cloud reading needs an active room, shared tab sound, transcription and the AI Editor.' : messages[view.phase];
+  !eligible ? 'Cloud reading needs an active room and the AI Editor.' : messages[view.phase];
  if (status.textContent !== note) status.textContent = note;
  const text = hostScreenVision.text(), result = $('graphic-reading-result');
  result.hidden = !text;
@@ -2268,7 +2281,7 @@ const speechReadiness=createSourceSpeechReadiness<TranscriptSource>({
  }
 });
 function changeTranscriptSource(source?:TranscriptSource){
- pendingSpeechCaptions.clear();clipCaptionController.resetSource();
+ pendingSpeechCaptions.clear();clipCaptionController.resetSource();visualReadingPolicy.reset();
  setProgrammeEventSource(source);transcriptSource=source;stopTranscript();speechReadiness.update(source);
  if(!source&&transcriptEnabled())transcriptStatus('Transcription stopped when screen sharing stopped.');
  syncHostScreenVision();
