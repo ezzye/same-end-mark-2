@@ -1,4 +1,5 @@
 import {createHash} from 'node:crypto';
+import {reportedAiCost} from './ai-reported-usage.mjs';
 import {openaiGrantFromEnv} from './ai-provider-router.mjs';
 import {validAiCreditGrant} from './ai-credit-budget.mjs';
 import {reserveRoomAi,roomAiReservationCurrent,roomAiResetAt} from './room-ai-budget.mjs';
@@ -23,7 +24,7 @@ const int=Number.isSafeInteger;
 // 32px patches (1.2x) give <= 692 tokens for 768x768, plus one rounding token.
 // Static instructions and framing are allowed 1,024 tokens. Reserving with
 // $0.50/M input (above the $0.20 standard rate) and $1.20/M output, plus 10%,
-// costs <= 1,156 micro USD. Reserve 1,250 permanently for each outbound attempt.
+// costs <= 1,156 micro USD. Reserve 1,250 for each outbound attempt.
 // https://developers.openai.com/api/docs/guides/images-vision?api-mode=chat
 // https://developers.openai.com/api/docs/models/gpt-5.6-luna
 const maxPromptTokens=({width,height})=>Math.ceil(Math.ceil(width/32)*Math.ceil(height/32)*1.2)+1+1024;
@@ -191,7 +192,12 @@ export function createScreenVisionReaderFromEnv({store,env=process.env,fetchImpl
    const {prompt_tokens:input,completion_tokens:output}=result.usage??{};
    if(!int(input)||!int(output)||input<1||output<0)return failure('unavailable');
    if(input>maxPromptTokens(image.dimensions)||output>MAX_OUTPUT_TOKENS){await block();return failure('unavailable')}
-   return parseText(result);
+   const reading=parseText(result);
+   if(reading.ok||reading.reason==='no_text'&&result.choices?.length===1&&result.choices[0]?.finish_reason==='stop'&&!result.choices[0]?.message?.refusal){
+    const cost=reportedAiCost(result,{model:MODEL,maxInput:maxPromptTokens(image.dimensions),maxOutput:MAX_OUTPUT_TOKENS,inputRate:55,outputRate:132});
+    if(cost!==undefined)await reservation.settle(cost);
+   }
+   return reading;
   }catch{return failure('unavailable')}
  };
 }
