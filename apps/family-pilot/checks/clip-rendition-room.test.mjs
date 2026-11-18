@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {createHash,webcrypto} from 'node:crypto';
 import {build} from 'esbuild';
 import 'fake-indexeddb/auto';
+import {fixture as appFixture,defer,tick} from './clip-app-fixture.mjs';
 Object.defineProperty(globalThis,'crypto',{configurable:true,value:webcrypto});
 const built=await build({stdin:{contents:`export {createClipRoom} from './src/clip-room';export {openClipStorage,collectExpiredClips} from './src/clip-storage';export {openSocialFeedDisk} from './src/social-feed-disk';export {createSourceIdentity} from './src/authority';export {buildObjectInfo} from './src/object-integrity';export {markClipResumableError} from './src/audio-safety-cancellation';export {validateClipCard} from './src/clip-contract';`,resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',write:false});
 const {createClipRoom,openClipStorage,collectExpiredClips,openSocialFeedDisk,createSourceIdentity,buildObjectInfo,markClipResumableError,validateClipCard}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'));
@@ -10,10 +11,10 @@ const digest=(name,b)=>createHash(name).update(b).digest('hex');
 function engine(source){const cache=new Map();return {cache,async put(input){const {bytes,...rest}=input,copy=bytes.slice(),info=await buildObjectInfo(copy),d={...rest,lengthBytes:copy.length,infoHash:digest('sha1',info.info),sha256:digest('sha256',copy)};cache.set(d.infoHash,copy);return d},has:id=>cache.has(id),drop:id=>cache.delete(id),async fetch(d,_peers,_signal,_progress,lease){const bytes=source?.cache.get(d.infoHash);if(!bytes)throw Error('missing source');lease?.put(0,bytes);cache.set(d.infoHash,bytes.slice());return bytes.slice()}}}
 const item=(kind,sequence,bytes)=>({kind,track:'muxed',sequence,mediaStartMs:0,durationMs:sequence?2000:0,mime:'video/mp4; codecs="avc1.42E01E"',codecConfigId:'test',bytes});
 const items=n=>[item('init',0,Uint8Array.of(1,2)),item('media',1,new Uint8Array(n).fill(3))];
-async function fixture(maxExpiresAtMs){
+async function fixture(maxExpiresAtMs,originalMediaBytes=10000){
  const identity=await createSourceIdentity(),host=createClipRoom(),hostEngine=engine(),sent=[];let peers=['old','new'],protectedIds=[],preferredIds=[];
  host.attach({roomId:'room',maxExpiresAtMs,sourceKey:identity.publicKey,privateKey:identity.privateKey,engine:hostEngine,current:()=>true,peers:()=>peers,send:(id,raw)=>{sent.push([id,JSON.parse(raw)]);return true},canForward:()=>true,protectedClipIds:()=>protectedIds,preferredClipIds:()=>preferredIds,changed(){}});
- const parent=await host.publish('Moment',items(10000),2000,new AbortController().signal);
+ const parent=await host.publish('Moment',items(originalMediaBytes),2000,new AbortController().signal);
  return {identity,host,hostEngine,parent,sent,setPeers(value){peers=value},protect(value){protectedIds=value},prefer(value){preferredIds=value}};
 }
 const hello=(room,id)=>{room.ready(id);room.receive(id,JSON.stringify({type:'clip-rendition-hello'}));room.receive(id,JSON.stringify({type:'clip-rendition-ack'}))};
@@ -406,3 +407,82 @@ test('score caption expiry does not retry after owner, ad or room authority loss
   }finally{f.host.clear()}
  }
 });
+
+for (const preference of ['auto', 'less-data']) {
+ test(`app Get finishes the exact partly saved rendition after reopening with ${preference}`,{timeout:5000},async t=>{
+  const pieceSize=16*1024;
+  const f=await fixture(undefined,4*pieceSize);
+  const receiver=createClipRoom(),remoteRanges=[];
+  const receivingEngine=engine(f.hostEngine),signal=new AbortController().signal;
+  receivingEngine.fetch=async (descriptor,_peers,_signal,_progress,lease)=>{
+   const source=f.hostEngine.cache.get(descriptor.infoHash);
+   assert(source);
+   const parts=[];
+   for(let offset=0,index=0;offset<source.length;offset+=pieceSize,index++){
+    const expected=source.slice(offset,offset+pieceSize);
+    const saved=lease?.get(index);
+    if(saved){assert.deepEqual(saved,expected);parts.push(saved)}
+    else{
+     remoteRanges.push([descriptor.infoHash,index,expected.length]);
+     lease?.put(index,expected);
+     parts.push(expected);
+    }
+   }
+   const bytes=Uint8Array.from(Buffer.concat(parts));
+   receivingEngine.cache.set(descriptor.infoHash,bytes);
+   return bytes;
+  };
+  const publish=(name,width,height,size)=>f.host.publishRendition(f.parent,items(size),2000,signal,()=>true,{name,width,height,frameRate:15,codec:'avc1'});
+  const tiny=await publish('tiny',320,180,250);
+  const small=await publish('small',640,360,2*pieceSize+1);
+  const child=small.child,manifestBytes=f.hostEngine.cache.get(child.manifest.infoHash);
+  const [init,media]=JSON.parse(new TextDecoder().decode(manifestBytes)).objects;
+  const store=await openSocialFeedDisk('room',f.identity.publicKey);
+  try{
+   await store.savePost({version:'same-end-local-post/1',parent:f.parent,renditions:[tiny,small],stills:[],captureSession:null,sourceOrder:null,eventTime:null,receivedAtMs:Date.now()});
+   const identity=JSON.stringify([small.parentSignature,child]);
+   for(const [descriptor,count] of [[child.manifest,1],[init,1],[media,2]]){
+    const bytes=f.hostEngine.cache.get(descriptor.infoHash);
+    for(let index=0;index<count;index++){
+     await store.savePiece(child.clipId,identity,descriptor,index,bytes.slice(index*pieceSize,(index+1)*pieceSize),child.expiresAtMs);
+    }
+   }
+   store.close();
+
+   const app=await appFixture({clipRoom:receiver});
+   const screen=app.elements('clip-player');
+   screen.clientWidth=320;
+   globalThis.devicePixelRatio=1;
+   t.after(()=>{delete globalThis.devicePixelRatio});
+   app.elements('media-quality').value=preference;
+   app.api.connect();
+   receiver.attach({roomId:'room',sourceKey:f.identity.publicKey,engine:receivingEngine,current:()=>true,peers:()=>['holder'],send:()=>true,canForward:()=>false,changed(){}});
+   await receiver.enableStorage();
+   hello(receiver,'holder');
+   receiver.receive('holder',JSON.stringify({type:'clip-ladder-hello/2'}));
+   receiver.receive('holder',JSON.stringify({type:'clip-rendition-have',clipIds:[tiny.child.clipId,child.clipId]}));
+   assert.equal(receiver.available(tiny.child.clipId),1);
+   assert.equal(receiver.available(child.clipId),1);
+   assert.equal(receiver.hasPlayable(f.parent.clipId),false);
+   const finished=defer(),download=receiver.download;
+   t.mock.method(receiver,'download',async (...args)=>{
+    try{
+     const bytes=await download(...args);
+     finished.resolve({id:args[0],bytes});
+     return bytes;
+    }catch(error){finished.resolve({error});throw error}
+   });
+
+   app.api.request(f.parent.clipId,'get');
+   const {id,bytes,error}=await finished.promise;
+   assert.ifError(error);
+   const profile=[tiny,small].find(envelope=>envelope.child.clipId===id)?.profile.name;
+   assert.equal(profile,'small',`Get fetched ${remoteRanges.reduce((total,[,,length])=>total+length,0)} new bytes. The small copy had one byte left.`);
+   assert.deepEqual(remoteRanges,[[media.infoHash,2,1]]);
+   assert.deepEqual(bytes[1],f.hostEngine.cache.get(media.infoHash));
+   await tick();
+   assert.equal(receiver.has(child.clipId),true,'Get finishes verification before marking the copy ready');
+   assert.equal(app.elements('clip-player').paused,true,'Get does not start playback');
+  }finally{store.close();await receiver.deleteStorage('room',f.identity.publicKey);receiver.clear();f.host.clear()}
+ });
+}

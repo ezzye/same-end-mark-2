@@ -230,5 +230,20 @@ test('saved ladder appends independent signed rungs and refuses a conflicting re
  const tiny=await make('tiny',100),medium=await make('medium',200),replacement=await make('tiny',300);
  await store.savePost({...f.record,renditions:[tiny]});await store.savePost({...f.record,renditions:[medium]});
  await assert.rejects(store.savePost({...f.record,renditions:[replacement]}),/conflict/);store.close();
- const reopened=await open(f);assert.deepEqual((await reopened.posts())[0].renditions.map(x=>x.profile.name),['tiny','medium']);reopened.close();await deleteSocialFeedDisk(f.room,f.identity.publicKey);
+ const reopened=await open(f);
+ const records=await reopened.posts();
+ assert.deepEqual(records[0].renditions.map(x=>x.profile.name),['tiny','medium']);
+ for(const envelope of [tiny,medium]){
+  const child=envelope.child,identity=JSON.stringify([envelope.parentSignature,child]);
+  const descriptor={...desc,mime:'video/mp4; codecs="avc1.42E01E"',lengthBytes:child.totalBytes};
+  await reopened.savePiece(child.clipId,identity,descriptor,0,new Uint8Array(child.totalBytes),child.expiresAtMs);
+ }
+ reopened.close();
+ const next=await open(f);await next.restorePieceEstimates(await next.posts());
+ for(const envelope of [tiny,medium]){
+  const child=envelope.child;
+  assert.equal(next.estimatedSavedBytes(child.clipId,JSON.stringify([envelope.parentSignature,child])),child.totalBytes);
+  assert.equal(next.estimatedSavedBytes(child.clipId,JSON.stringify([replacement.signature,child])),0);
+ }
+ next.close();await deleteSocialFeedDisk(f.room,f.identity.publicKey);
 });

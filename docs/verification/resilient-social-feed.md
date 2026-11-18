@@ -321,3 +321,5 @@ The [selected-file size check](selected-post-export-20261113.md#file-size-when-c
 [Remembering video choices across a shared-post reload](selected-post-link-without-media-20261118.md#remembering-a-viewers-video-choices) follows up the Safari reset. The Chromium receiver test covers a new tab, a full refresh, available peer media and deliberate Get and Play under SF-02, SF-03 and SF-07.
 
 [Two supplier departures](two-supplier-departures-20261118.md) records a failed baseline and a four-browser Get that reused verified pieces through both departures.
+
+[File selection after a closed viewer returns](post-reopen-piece-repair-20261118.md#choosing-a-file-after-reopening) adds SF-03 evidence for two available qualities on one Mac. The matched trial records transferred payload, verified piece reuse, time to ready and the file that actually played.

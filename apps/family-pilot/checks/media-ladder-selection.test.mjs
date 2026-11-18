@@ -10,3 +10,23 @@ test('same policy supports image transfer budgets and audio bitrate without mixi
 test('unknown original dimensions do not override a suitable phone copy even when cached',()=>{const unknown={...original,width:undefined,height:undefined,local:true};assert.equal(selectMediaRung([unknown,{...small,local:true},tiny],{...conditions,screenWidth:420,screenHeight:236,pixelRatio:1.5}).id,'small');assert.equal(selectMediaRung([unknown,small,tiny],{...conditions,screenWidth:1280,screenHeight:720}).id,'original')});
 
 test('large display without measured throughput starts with original; an unknown phone starts small',()=>{assert.equal(selectMediaRung([tiny,original],{...conditions,screenWidth:1280,screenHeight:720,bytesPerSecond:undefined}).id,'original');assert.equal(selectMediaRung([tiny,original],{...conditions,bytesPerSecond:undefined}).id,'tiny')});
+
+test('Auto and Use less data can finish the file with the smallest estimated remainder', () => {
+ const phone = {...conditions, bytesPerSecond: undefined};
+ const desktop = {...phone, screenWidth: 1280, screenHeight: 720};
+ const partialOriginal = {...original, savedBytes: 1800000};
+ const partialSmall = {...tiny, savedBytes: 64000};
+ assert.equal(selectMediaRung([partialSmall, original], desktop).id, tiny.id);
+ // Saving part of the original reduces its cost but does not reduce its encoded bitrate.
+ assert.equal(selectMediaRung([tiny, {...original, savedBytes: 1000000}], {...desktop, bytesPerSecond: 90000}).id, tiny.id);
+ for (const preference of ['auto', 'less-data']) {
+  assert.equal(selectMediaRung([tiny, partialOriginal], {...phone, preference}).id, original.id);
+  assert.equal(selectMediaRung([tiny, {...partialOriginal, available: false}], {...phone, preference}).id, tiny.id);
+ }
+ assert.equal(selectMediaRung([partialSmall, original], {...desktop, preference: 'best-picture'}).id, original.id);
+ assert.equal(selectMediaRung([partialSmall, {...original, local: true}], phone).id, original.id);
+ assert.equal(selectMediaRung([tiny, {...partialOriginal, compatible: false}], phone).id, tiny.id);
+ for (const savedBytes of [0, -1, NaN, original.bytes + 1]) {
+  assert.equal(selectMediaRung([tiny, {...original, savedBytes}], phone).id, tiny.id);
+ }
+});

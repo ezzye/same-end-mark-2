@@ -464,11 +464,12 @@ export async function openSocialFeedDisk(room: string, key: string) {
     ensure();
     savedProgress.clear();
     const accepted = new Map<string, {identity: string; limit: number; manifest: string}>();
-    for (const {parent, rendition} of posts) {
+    for (const {parent, rendition, renditions = []} of posts) {
       accepted.set(parent.clipId, {identity: JSON.stringify(parent), limit: parent.totalBytes + parent.manifest.lengthBytes, manifest: JSON.stringify(parent.manifest)});
-      if (!rendition) continue;
-      const child = rendition.child;
-      accepted.set(child.clipId, {identity: JSON.stringify([rendition.parentSignature, child]), limit: child.totalBytes + child.manifest.lengthBytes, manifest: JSON.stringify(child.manifest)});
+      for (const envelope of rendition ? [rendition, ...renditions] : renditions) {
+        const child = envelope.child;
+        accepted.set(child.clipId, {identity: JSON.stringify([envelope.parentSignature, child]), limit: child.totalBytes + child.manifest.lengthBytes, manifest: JSON.stringify(child.manifest)});
+      }
     }
     if (!accepted.size) return;
     const tx = db.transaction(["state", "pieces"], "readonly"), end = done(tx);
