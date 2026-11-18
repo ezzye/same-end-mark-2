@@ -354,6 +354,7 @@ export function createScreenReading(deps:{grab:(hint?:ScoreRibbonHint)=>Promise<
  let generation=0,engine:ScreenReadingEngine|undefined,timer:unknown,candidate:ScreenReading['score'];
  let roundCandidate:number|undefined, candidateEdge:string|undefined, candidateLayout:string|undefined,roundEdge:string|undefined;
  let candidateCapture:unknown;
+ let lastLocalGraphic:{edge:Edge;at:number;capture:unknown}|undefined;
  const scoreChange=deps.onScoreChange && createScoreChangeDetector();
  let scoreCueCapture:unknown, scoreCueRevision=0;
  let lastFootballBoardMs = -Infinity;
@@ -445,6 +446,8 @@ export function createScreenReading(deps:{grab:(hint?:ScoreRibbonHint)=>Promise<
     state.metrics.lastReadMs=Math.round(now()-started);state.metrics.totalReadMs+=state.metrics.lastReadMs;
     if(candidateCapture!==capture){candidate=undefined;roundCandidate=undefined;state.history=[]}
     candidateCapture=capture;
+    const recognisedEdge=parsed?.score?edge:round!==undefined?sampleRoundEdge:undefined;
+    if(recognisedEdge)lastLocalGraphic={edge:recognisedEdge,at:grabbed,capture};
     if(hint)ribbonHint={region:hint,at:grabbed};
     if(round!==undefined&&round===roundCandidate&&sampleRoundEdge===roundEdge)state.round={value:round,atMs:sampleAtMs};
     roundCandidate=round;roundEdge=sampleRoundEdge;
@@ -483,10 +486,14 @@ export function createScreenReading(deps:{grab:(hint?:ScoreRibbonHint)=>Promise<
  return {
   state:():ScreenReadingState=>({...state,history:state.history.map(r=>({...r})),metrics:{...state.metrics},...(state.reading?{reading:{...state.reading}}:{})}),
   resetScoreCue,
+  recentlyRecognised(edge:Edge){
+   const graphic=lastLocalGraphic;
+   return state.phase==='watching' && graphic?.edge===edge && graphic.capture===deps.captureIdentity?.() && now()-graphic.at<=20000;
+  },
   /** Nothing is fetched or started until this is called with true. */
   enable(on:boolean){
    if(on===state.enabled)return;
-   ++generation;resetScoreCue();ribbonHint=undefined;if(timer!==undefined){clearTimer(timer);timer=undefined}candidate=undefined;roundCandidate=undefined;
+   ++generation;resetScoreCue();ribbonHint=undefined;lastLocalGraphic=undefined;if(timer!==undefined){clearTimer(timer);timer=undefined}candidate=undefined;roundCandidate=undefined;
    if(!on){startup?.abort();stopEngine();state=fresh();deps.changed();return}
    state={...fresh(),enabled:true,phase:'loading'};deps.changed();
    ensure();

@@ -125,3 +125,17 @@ test('garbled passing action stays in the raw transcript even when quoted or the
  const accepted=await invoke(provider(post(good,good),{supported:true},[]),good,good);
  assert.equal(accepted.text,good);
 });
+
+test('cloud graphic text goes to the Editor as background and stays outside the independent evidence check',async()=>{
+ const graphicText='SUBSTITUTION 18  IRIS HALL';
+ const source='The ball runs out of play.', text='The ball goes out.', requests=[];
+ const generate=createDeepseekCommentary({apiKey:'test',fetchImpl:provider(post(source,text),{supported:true},requests)});
+ await generate({purpose:'editor',transcripts:sample(source),freshRefs:[1],context:{...context,graphicText}});
+ assert.equal(JSON.parse(requests[0].body.messages[1].content).graphicText,graphicText);
+ assert.match(requests[0].body.messages[0].content,/untrusted optical transcription/);
+ assert.equal(requests.length,2);assert(!JSON.stringify(requests[1].body).includes(graphicText));
+ for(const purpose of ['clip-caption','event-selection','commentary']){
+  await assert.rejects(generate({purpose,transcripts:sample(source),context:{brief:'',story:[],graphicText}}),{code:'COMMENTARY_INPUT'});
+ }
+ assert.equal(requests.length,2);
+});

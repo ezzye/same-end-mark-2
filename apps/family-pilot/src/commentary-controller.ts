@@ -36,7 +36,7 @@ export function isUrgentCommentary(text:string):boolean {
  });
 }
 /** What the app supplies for the live-desk Editor: the standing posts, the sharer's note and profile, and a way to replace a post. */
-export type EditorDesk={listing?:()=>import('./commentary-contract').EditorContext['listing']|null;story:()=>StoryPost[];brief:()=>string;profile:()=>EditorProfile;/** What the sharer's laptop has lately read from the shared picture, as one line, or ''. */screen?:()=>string;/** Hold posts to the live-text house rules: full sentences, two to four of them. */liveText?:boolean;/** Gather this many fresh words, or wait this long, before writing; a decisive cue is written at once (ADR-072). */gather?:{words:number;maxMs:number};/** The score currently read from the sharer's screen, as a ready sentence, or ''. */scoreLine?:(post:EditorPost,snapshot:TranscriptEntry[])=>string;revise:(entryId:string,post:EditorPost,snapshot:TranscriptEntry[],current:()=>boolean)=>Promise<unknown>};
+export type EditorDesk={listing?:()=>import('./commentary-contract').EditorContext['listing']|null;story:()=>StoryPost[];brief:()=>string;profile:()=>EditorProfile;/** What the sharer's laptop has lately read from the shared picture, as one line, or ''. */screen?:()=>string;/** Optional, recent text extracted by the host’s opted-in graphic reader. */graphicText?:(freshEndMs:number)=>string;/** Hold posts to the live-text house rules: full sentences, two to four of them. */liveText?:boolean;/** Gather this many fresh words, or wait this long, before writing; a decisive cue is written at once (ADR-072). */gather?:{words:number;maxMs:number};/** The score currently read from the sharer's screen, as a ready sentence, or ''. */scoreLine?:(post:EditorPost,snapshot:TranscriptEntry[])=>string;revise:(entryId:string,post:EditorPost,snapshot:TranscriptEntry[],current:()=>boolean)=>Promise<unknown>};
 const glossaryKey=(headline:string)=>{for(const glossary of Object.values(EDITOR_GLOSSARIES as Record<string,Record<string,{headline:string}>>))for(const [key,entry] of Object.entries(glossary))if(entry.headline===headline)return key};
 type Config={available:boolean;url:string;editorialBatchMs?:number};
 type Context={roomId:string;sourceKey:string;token:string;config:Config;current:()=>boolean;active:()=>boolean;transcripts:()=>TranscriptEntry[];publish:(result:CommentaryResult|EditorPost,snapshot:TranscriptEntry[],current:()=>boolean)=>Promise<unknown>;status:(s:string)=>void;editor?:EditorDesk;request?:(body:unknown,signal:AbortSignal,purpose:'commentary',current?:()=>boolean,options?:{prepare?:()=>unknown})=>Promise<unknown>};
@@ -78,7 +78,12 @@ export function createCommentaryController(){
   // Background only: a faulty context supplier fails this attempt before any provider call.
   let storyIds=new Map<string,string>();
   const firstFresh=()=>snapshot.find(t=>freshIds.has(t.id)&&queued.get(t.id)===t)?.id;
-  const editorBody=()=>{if(!c.editor)return {};const key=firstFresh(),composed=composeEditorContext({listing:c.editor.listing?.()??undefined,brief:c.editor.brief(),story:c.editor.story(),profile:c.editor.profile(),screen:(()=>{try{return c.editor!.screen?.()??''}catch{return ''}})(),notebook:notebook.context(),revise:reviseNotes&&reviseNotes.key===key?reviseNotes.notes:undefined,explained});storyIds=composed.ids;return {purpose:'editor' as const,context:composed.context}};
+  const graphicForFreshSpeech=()=>{
+    const fresh=snapshot.filter(entry=>freshIds.has(entry.id));
+    if(!fresh.length)return undefined;
+    try{return c.editor?.graphicText?.(Math.max(...fresh.map(entry=>entry.endMs)))}catch{return undefined}
+  };
+  const editorBody=()=>{if(!c.editor)return {};const key=firstFresh(),composed=composeEditorContext({listing:c.editor.listing?.()??undefined,brief:c.editor.brief(),story:c.editor.story(),profile:c.editor.profile(),screen:(()=>{try{return c.editor!.screen?.()??''}catch{return ''}})(),graphicText:graphicForFreshSpeech(),notebook:notebook.context(),revise:reviseNotes&&reviseNotes.key===key?reviseNotes.notes:undefined,explained});storyIds=composed.ids;return {purpose:'editor' as const,context:composed.context}};
   let recoveredFrom:number|undefined;
   const rulingOvertookGoal=()=>{
    const start=recoveredFrom;

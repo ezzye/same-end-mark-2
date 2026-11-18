@@ -3,7 +3,7 @@ import {isDeskVersion} from './desk-version';
 import {splitScoreLine} from './score-line';
 import {validateEditorContext,type EditorContext,type EditorKind,type EditorProfile} from './commentary-contract';
 import type {NotebookContext} from './editor-notebook';
-import {EDITOR_REVISABLE_KINDS} from '../editor-contract.mjs';
+import {EDITOR_REVISABLE_KINDS,validGraphicText} from '../editor-contract.mjs';
 
 const STORY_POSTS=4,BRIEF_CHARS=71;
 const control=/[\x00-\x1f\x7f\u2028\u2029]/;
@@ -42,7 +42,7 @@ export function editorBrief(sourceNote:unknown):string {
  return note.length<=BRIEF_CHARS&&!control.test(note)?note:'';
 }
 
-type Parts={listing?:EditorContext['listing'];brief:string;story:readonly StoryPost[];profile:EditorProfile;notebook?:NotebookContext;revise?:readonly string[];explained?:readonly string[];screen?:string};
+type Parts={listing?:EditorContext['listing'];brief:string;story:readonly StoryPost[];profile:EditorProfile;notebook?:NotebookContext;revise?:readonly string[];explained?:readonly string[];screen?:string;graphicText?:string};
 /** Assemble and bound the context for one request. Revisable posts are given the
  * short ids p1 to p4; `ids` maps those back to the signed posts. If the context is
  * too large the oldest posts are dropped first, then the notebook. */
@@ -52,12 +52,14 @@ function screenLine(text:string|undefined):string {
 }
 export function composeEditorContext(parts:Parts):{context:EditorContext;ids:Map<string,string>} {
  const story=[...parts.story].slice(-STORY_POSTS);let notebook=parts.notebook,listing=parts.listing;
+ let graphicText=validGraphicText(parts.graphicText)?parts.graphicText:undefined;
  const emptyNotebook=(n:NotebookContext)=>!n.programme&&!n.people.length&&!n.threads.length&&!n.settled.length;
  for(;;){
   const ids=new Map<string,string>();
-  const context:EditorContext={brief:parts.brief,...(listing?{listing}:{}),story:story.map((post,index)=>{const id='p'+(index+1);if(post.revisable)ids.set(id,post.entryId);return {kind:post.kind,headline:post.headline,text:post.text,...(post.revisable?{id}:{})}}),profile:parts.profile,...(notebook&&!emptyNotebook(notebook)?{notebook}:{}),...(screenLine(parts.screen)?{screen:screenLine(parts.screen)}:{}),...(parts.revise?.length?{revise:[...parts.revise]}:{}),...(parts.explained?.length?{explained:[...parts.explained]}:{})};
+  const context:EditorContext={brief:parts.brief,...(listing?{listing}:{}),story:story.map((post,index)=>{const id='p'+(index+1);if(post.revisable)ids.set(id,post.entryId);return {kind:post.kind,headline:post.headline,text:post.text,...(post.revisable?{id}:{})}}),profile:parts.profile,...(notebook&&!emptyNotebook(notebook)?{notebook}:{}),...(graphicText?{graphicText}:{}),...(screenLine(parts.screen)?{screen:screenLine(parts.screen)}:{}),...(parts.revise?.length?{revise:[...parts.revise]}:{}),...(parts.explained?.length?{explained:[...parts.explained]}:{})};
   try{return {context:validateEditorContext(context),ids}}catch(error){
-   if(story.length)story.shift();
+   if(graphicText && error instanceof Error && error.message==='Editor context too large')graphicText=undefined;
+   else if(story.length)story.shift();
    else if(notebook)notebook=undefined;
    else if(listing?.people.length && error instanceof Error && error.message==='Editor context too large'){
     // Preserve ambiguity between names on the same full team sheet.

@@ -105,6 +105,12 @@
       ],
       "Description": "Enable only after checking free balance, no Auto Recharge, and no unrelated usage of this allowance."
     },
+    "ScreenVisionEnabled": {
+      "Type": "String",
+      "Default": "auto",
+      "AllowedValues": ["auto", "false", "true"],
+      "Description": "With an eligible existing OpenAI credit grant, allow hosts to opt in to bounded graphic reading. Set false to disable."
+    },
     "MediaLadderEnabled": {
       "Type": "String",
       "AllowedValues": [
@@ -325,7 +331,7 @@
         "Runtime": "nodejs22.x",
         "Handler": "aws-control.handler",
         "MemorySize": 256,
-        "Timeout": 15,
+        "Timeout": 30,
         "ReservedConcurrentExecutions": 10,
         "Code": {
           "S3Bucket": {
@@ -337,6 +343,10 @@
         },
         "Environment": {
           "Variables": {
+            "OPENAI_SCREEN_VISION_ENABLED": {"Ref": "ScreenVisionEnabled"},
+            "OPENAI_API_KEY": {"Fn::If":["VisionAllowed",{"Ref":"OpenaiKey"},{"Ref":"AWS::NoValue"}]},
+            "OPENAI_CREDIT_GRANT_JSON": {"Ref": "OpenaiCreditGrantJson"},
+            "OPENAI_FREE_CREDITS_ONLY": {"Ref": "OpenaiFreeCreditsOnly"},
             "TABLE_NAME": {
               "Ref": "State"
             },
@@ -736,6 +746,7 @@
     }
   },
   "Conditions": {
+    "VisionAllowed": {"Fn::And":[{"Condition":"HasOpenaiKey"},{"Fn::Equals":[{"Ref":"OpenaiFreeCreditsOnly"},"true"]},{"Fn::Not":[{"Fn::Equals":[{"Ref":"ScreenVisionEnabled"},"false"]}]}]},
     "TurnEnabled": {
       "Fn::Not": [
         {

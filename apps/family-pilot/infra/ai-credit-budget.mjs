@@ -9,12 +9,14 @@ import {createHash} from 'node:crypto';
 // {ok:true,reservedMicroUsd,remainingMicroUsd} or {ok:false,reason}.
 const MAX_BUDGET=190_000_000, RETENTION=366*24*60*60*1000, ATTEMPTS=50;
 const int=Number.isSafeInteger;
-const validGrant=g=>g && typeof g==='object' && !Array.isArray(g) && typeof g.id==='string' && g.id.length>0 && g.id.length<=256 && g.id.trim()===g.id && int(g.startMs) && g.startMs>=0 && int(g.endMs) && g.endMs>g.startMs && int(g.endMs+RETENTION) && int(g.budgetMicroUsd) && g.budgetMicroUsd>0 && g.budgetMicroUsd<=MAX_BUDGET;
-const validLedger=d=>d && typeof d==='object' && !Array.isArray(d) && d.schema===1 && validGrant(d.grant) && int(d.reservedMicroUsd) && d.reservedMicroUsd>=0 && d.reservedMicroUsd<=d.grant.budgetMicroUsd;
+export const validAiCreditGrant=g=>g && typeof g==='object' && !Array.isArray(g) && typeof g.id==='string' && g.id.length>0 && g.id.length<=256 && g.id.trim()===g.id && int(g.startMs) && g.startMs>=0 && int(g.endMs) && g.endMs>g.startMs && int(g.endMs+RETENTION) && int(g.budgetMicroUsd) && g.budgetMicroUsd>0 && g.budgetMicroUsd<=MAX_BUDGET;
+const validLedger=d=>d && typeof d==='object' && !Array.isArray(d) && d.schema===1 && validAiCreditGrant(d.grant) && int(d.reservedMicroUsd) && d.reservedMicroUsd>=0 && d.reservedMicroUsd<=d.grant.budgetMicroUsd;
 const same=(a,b)=>a.id===b.id && a.startMs===b.startMs && a.endMs===b.endMs && a.budgetMicroUsd===b.budgetMicroUsd;
 
-export async function reserveAiCredit({store,grant,maxMicroUsd,nowMs}={}){
- if(!validGrant(grant) || !int(maxMicroUsd) || maxMicroUsd<=0 || (nowMs!==undefined && !int(nowMs))) return {ok:false,reason:'invalid_config'};
+// An optional transaction preparation function rereads related records on each
+// conflict. Its writes must commit with the grant increment or all fail together.
+export async function reserveAiCredit({store,grant,maxMicroUsd,nowMs,prepareTransaction}={}){
+ if(!validAiCreditGrant(grant) || !int(maxMicroUsd) || maxMicroUsd<=0 || (nowMs!==undefined && !int(nowMs))) return {ok:false,reason:'invalid_config'};
  if(!store || typeof store.get!=='function' || typeof store.transact!=='function') return {ok:false,reason:'store_unavailable'};
  const g={id:grant.id,startMs:grant.startMs,endMs:grant.endMs,budgetMicroUsd:grant.budgetMicroUsd};
  const key='AI_CREDIT_GRANT#'+createHash('sha256').update(g.id,'utf8').digest('hex');
@@ -31,7 +33,12 @@ export async function reserveAiCredit({store,grant,maxMicroUsd,nowMs}={}){
   const next=reserved+maxMicroUsd;
   const op={key,data:{schema:1,grant:g,reservedMicroUsd:next},expiresAtMs:g.endMs+RETENTION};
   if(current!==null) op.expected=current.version;
-  try{if(await store.transact([op])) return {ok:true,reservedMicroUsd:next,remainingMicroUsd:g.budgetMicroUsd-next}}
+  try{
+   const related=prepareTransaction?await prepareTransaction():{ok:true,operations:[]};
+   if(!related.ok)return related;
+   if((nowMs===undefined?Date.now():nowMs)>=g.endMs) return {ok:false,reason:'grant_inactive'};
+   if(await store.transact([op,...related.operations])) return {ok:true,reservedMicroUsd:next,remainingMicroUsd:g.budgetMicroUsd-next};
+  }
   catch{return {ok:false,reason:'store_unavailable'}}
  }
  return {ok:false,reason:'store_contention'};

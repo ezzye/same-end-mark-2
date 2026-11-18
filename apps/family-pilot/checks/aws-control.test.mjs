@@ -375,3 +375,19 @@ test('TURN is only delivered to admitted members and refresh is rate limited',as
 test('TURN provider failure preserves authenticated direct welcome',async()=>{
  const f=fixture({adapter:{iceServers:[{urls:'stun:example'}],turnProvider:async()=>{throw Error('down')}}}),r=await f.create(),t=await f.ticket(r,r.hostToken);await f.connect('h',t);assert.equal((await f.auth('h',r,r.hostToken)).statusCode,200);const w=f.sent.at(-1)[1];assert.deepEqual(w.iceServers,[{urls:'stun:example'}]);assert.equal(w.iceRefresh,true);await f.message('h',{type:'ice-config-request'});assert.deepEqual(f.sent.at(-1)[1],{type:'ice-config',iceServers:[]});
 });
+
+test('screen reading only accepts an active host, trusted JSON and a bounded crop', async()=>{
+ const calls=[];const f=fixture({adapter:{screenVisionReader:async input=>{calls.push(input);return {ok:true,text:'HOME 1 - 0 AWAY'}}}}),r=await f.create();
+ const image=Buffer.from('ffd8ffc0000b080010001001011100ffda0008010100003f0000ffd9','hex').toString('base64');
+ const body={roomId:r.roomId,hostToken:r.hostToken,requestId:'de305d54-75b4-431b-adb2-eb6b9e546014',image};
+ const post=(b,headers={'content-type':'application/json'})=>f.http('/api/screen-reading',b,headers);
+ assert.equal((await post(body)).statusCode,403);
+ const ticket=await f.ticket(r,r.hostToken);await f.connect('host',ticket);await f.auth('host',r,r.hostToken);
+ assert.equal((await post({...body,hostToken:r.viewerToken})).statusCode,403);
+ assert.equal((await post({...body,extra:'no'})).statusCode,400);
+ assert.equal((await post({...body,image:'A'.repeat(132000)})).statusCode,413);
+ assert.equal((await post(body,{'content-type':'text/plain'})).statusCode,415);
+ assert.equal((await post(body,{'content-type':'application/json',origin:'https://evil.invalid'})).statusCode,403);
+ const result=await post(body);assert.equal(result.statusCode,200);assert.deepEqual(JSON.parse(result.body),{status:'read',text:'HOME 1 - 0 AWAY'});assert.equal(calls.length,1);assert.equal(calls[0].roomId,r.roomId);assert.equal(calls[0].roomExpiresAtMs,r.expiresAtMs);
+ await f.run({requestContext:{routeKey:'$disconnect',connectionId:'host'}});assert.equal((await post(body)).statusCode,403);assert.equal(calls.length,1);
+});

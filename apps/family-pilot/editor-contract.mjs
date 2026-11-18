@@ -45,13 +45,18 @@ export function validateEditorNotebook(value){
  return value;
 }
 
+export function validGraphicText(value){
+ return typeof value==='string' && value.length>0 && value.length<=240 && bytes(value)<=720 &&
+   value===value.trim() && !/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(value);
+}
+
 /** Host-asserted continuity context. It is unsigned background for the model: the
  * sharer's own source note, the room's recent published AI posts, the Editor's own
  * notebook, a sub-editor's notes on a previous attempt and the glossary terms
  * already explained. It is never evidence and never contains member chat. The
  * gateway neither stores it nor treats it as verified. */
 export function validateEditorContext(value){
- if(!keyed(value,['brief','story'],['profile','notebook','revise','explained','screen','listing'])||!line(value.brief)||value.brief.length>EDITOR_LIMITS.briefChars||value.brief.trim()!==value.brief||!Array.isArray(value.story)||value.story.length>EDITOR_LIMITS.storyPosts)throw Error('Invalid editor context');
+ if(!keyed(value,['brief','story'],['profile','notebook','revise','explained','screen','listing','graphicText'])||!line(value.brief)||value.brief.length>EDITOR_LIMITS.briefChars||value.brief.trim()!==value.brief||!Array.isArray(value.story)||value.story.length>EDITOR_LIMITS.storyPosts)throw Error('Invalid editor context');
  const ids=new Set();
  for(const post of value.story){
   if(!keyed(post,['kind','headline','text'],['id'])||!EDITOR_KINDS.includes(post.kind)||!line(post.headline)||post.headline.length>EDITOR_LIMITS.headlineChars||typeof post.text!=='string'||!post.text.trim()||post.text.length>400||bytes(post.text)>640)throw Error('Invalid editor context');
@@ -59,6 +64,7 @@ export function validateEditorContext(value){
   if(Object.hasOwn(post,'id')){if(typeof post.id!=='string'||!/^p[1-4]$/.test(post.id)||ids.has(post.id)||!EDITOR_REVISABLE_KINDS.includes(post.kind))throw Error('Invalid editor context');ids.add(post.id)}
  }
  if(Object.hasOwn(value,'profile')&&!EDITOR_PROFILES.includes(value.profile))throw Error('Invalid editor context');
+ if(Object.hasOwn(value,'graphicText')&&!validGraphicText(value.graphicText))throw Error('Invalid editor graphic text');
  if(Object.hasOwn(value,'listing'))validateProgrammeReference(value.listing);
  if(Object.hasOwn(value,'notebook'))validateEditorNotebook(value.notebook);
  if(Object.hasOwn(value,'revise')&&(!Array.isArray(value.revise)||value.revise.length<1||value.revise.length>EDITOR_LIMITS.revise||value.revise.some(note=>!label(note,160))))throw Error('Invalid editor context');

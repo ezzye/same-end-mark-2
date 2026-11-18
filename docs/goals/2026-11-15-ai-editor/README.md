@@ -23,6 +23,8 @@ First use: sharing football with family. It must be flexible enough for any vide
 8. **No input from the room.** The Editor does not accept questions or any other text from members. The owner regards it as a security risk: member text could carry instructions to the model. Member chat must never reach DeepSeek in any form, including quoted inside a post, the running order or a notebook. The Editor may ask the room questions; replies stay as chat between people.
 9. **Working method.** Document as the work goes, in this file. Delegate to cheaper agents where quality is not affected: well-specified pure modules, checks, and mechanical edits are suitable; prompts, contracts, security boundaries and anything that changes what viewers read stay with the lead model and are reviewed before acceptance.
 
+The host can separately opt in to OpenAI reading a cropped programme graphic. The Editor may receive the extracted wording as unverified context for contemporaneous speech. [Selective graphic reading](../../verification/host-graphic-reading.md)
+
 ## Fixed boundaries
 
 The host may opt to search a published programme listing and select one fixture or episode as background for the Editor. Only structured names and programme metadata from that selection may accompany the signed words. Search providers receive the public listing query. Room chat, private commentary and media stay outside that lookup. The independent verifier continues to use the original cited speech. See the [programme listing trial](../../verification/programme-listing-context.md).

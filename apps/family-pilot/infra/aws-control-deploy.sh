@@ -135,6 +135,11 @@ for name,env in [('OpenaiKey','OPENAI_API_KEY'),('OpenaiCreditGrantJson','OPENAI
  value=os.environ.get(env)
  if value is not None: params.append({'ParameterKey':name,'ParameterValue':value})
  elif name in previous: params.append({'ParameterKey':name,'UsePreviousValue':True})
+vision_enabled=os.environ.get('OPENAI_SCREEN_VISION_ENABLED')
+if vision_enabled is not None:
+ assert vision_enabled in ('auto','true','false'), 'Invalid screen vision setting'
+ params.append({'ParameterKey':'ScreenVisionEnabled','ParameterValue':vision_enabled})
+elif 'ScreenVisionEnabled' in previous: params.append({'ParameterKey':'ScreenVisionEnabled','UsePreviousValue':True})
 for name in ['MediaLadderEnabled','MediaLadderRegion','MediaLadderBucket','MediaLadderQueueUrl','MediaLadderResultTable','MediaLadderStateTable','MediaLadderPolicyArn']:
  if name in previous: params.append({'ParameterKey':name,'UsePreviousValue':True})
 fd=os.open(out,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
