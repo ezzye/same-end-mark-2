@@ -120,7 +120,7 @@ import {createClipReplayRoom} from './clip-replay-room';
 import {clipPresentation} from './clip-presentation';
 import {createClipStillRoom} from './clip-still-room';
 import {createClipStillController} from './clip-still-controller';
-import type {ClipFocus} from './clip-focus';
+import {captureClipFocus, type ClipFocus} from './clip-focus';
 import {createClipPictureViewer} from './clip-picture-viewer';
 import {createClipEnrichmentReader} from './clip-enrichment-reader';
 import {boundClipCaption,chooseClipDescription,isRecognition} from './clip-caption-binding';
@@ -1215,10 +1215,7 @@ async function publishClip(caption:string,objects:MediaInput[],duration:number,s
  const card=await clips.publish(caption,objects,duration,signal,current,context?.scoreCaption?.(),context?.captionCommitted);
  if(card){
   if(provenance?.commit(card))renderTimeline();
-  const startMs=context?Math.floor(Math.max(0,context.cueMediaStartMs-context.sourceStartMs)):0;
-  const endMs=context?Math.ceil(Math.min(card.durationMs,context.cueMediaEndMs-context.sourceStartMs)):0;
-  // Use the same clip-relative event for its picture and sampled-audio caption.
-  const focus=(context?.hint||context?.event)&&endMs>startMs?{startMs,endMs}:undefined;
+  const focus=captureClipFocus(context,card.durationMs);
   clipStillController.enqueue(card,focus);
   if(speechSource&&speechSource===transcriptSource&&!speechSource.signal.aborted){
    for(const id of pendingSpeechCaptions.keys())if(!clips.list().some(c=>c.clipId===id))pendingSpeechCaptions.delete(id);
@@ -2028,7 +2025,7 @@ const extraCaptionStartup = createCaptionStartupHandoff({
   current: () => additionalCurrent() && $<HTMLInputElement>('publisher-caption-opt-in').checked,
   ready: () => extraSpeechSource?.track?.readyState === 'live' && !extraSpeechSource.signal.aborted && localTranscriberPrepared(),
   card: id => sourceHub?.list().find(card => card.clipId === id),
-  enqueue: card => extraCaptionController.enqueue(card),
+  enqueue: (card,focus) => extraCaptionController.enqueue(card,focus),
 });
 const extraAdBreak=createAdBreak(),extraTranscriptLifetime=createTranscriptLifetime();
 let extraTranscriptGeneration=0;
@@ -2114,9 +2111,10 @@ async function publishAdditionalMoment(caption:string,objects:MediaInput[],durat
  const card=await publishAdditionalPost(source,caption,objects,duration,signal,current);
  if(!current())return card;
  renditionController.enqueue(card);
- extraStillController.enqueue(card);extraAudioController.enqueue(card);
+ const focus=captureClipFocus(context,card.durationMs);
+ extraStillController.enqueue(card,focus);extraAudioController.enqueue(card);
  if($<HTMLInputElement>('publisher-caption-opt-in').checked){
-  extraCaptionStartup.offer(card);
+  extraCaptionStartup.offer(card,focus);
  }
 
  return card;
