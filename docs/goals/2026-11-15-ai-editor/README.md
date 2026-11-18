@@ -25,6 +25,8 @@ First use: sharing football with family. It must be flexible enough for any vide
 
 ## Fixed boundaries
 
+The host may opt to search a published programme listing and select one fixture or episode as background for the Editor. Only structured names and programme metadata from that selection may accompany the signed words. Search providers receive the public listing query. Room chat, private commentary and media stay outside that lookup. The independent verifier continues to use the original cited speech. See the [programme listing trial](../../verification/programme-listing-context.md).
+
 - Only text goes to DeepSeek: signed transcript, the sharer's source note, and the room's recent AI posts. Never audio, video, pictures or member chat. Any new input (for example on-screen text) needs its own opt-in and disclosure update in `apps/family-pilot/index.html`.
 - Every factual claim in a post needs an exact quotation from a signed transcript excerpt. The gateway checks quotations as substrings. A quotation does not prove the claim follows.
 - The Editor cannot see the screen and must not write as if it can.
@@ -38,6 +40,7 @@ First use: sharing football with family. It must be flexible enough for any vide
 
 | Phase | What | State |
 | --- | --- | --- |
+| Host programme listing | Host selects public fixture or episode metadata for the active passage | [Implemented on a feature branch and tested on five saved-footage passages](../../verification/programme-listing-context.md). No increase in published name accuracy on the trial. |
 | Slice 1 | Editor purpose, structured posts, signed version 2 posts, feed presentation, clip link | Integrated with current Mark 2. [ADR-057](../../decisions/057-live-desk-editor.md) |
 | 0 | House style; glossary explainers; provider runs and tuning | Done for author-created text. [Provider record](../../verification/editor-desk-provider-run-20261115.md) |
 | 1 | Session transcript, notebook, ninety-second window, selection | Built and checked. [ADR-058](../../decisions/058-editor-desk.md) |
@@ -249,3 +252,6 @@ The [two-match source and receiver check](../../verification/decisive-football-e
 - **18 November, goal coverage and overlapping highlights.** A confirmed scoreboard change can accompany the same video selected by signed speech or an Editor event. The [two-match recogniser comparison and receiving-room checks](../../verification/score-on-spoken-highlights-20261118.md) record why the larger offline recogniser is held. The Foxborough goal still lacks a reliable team attribution in the tested transcript.
 
 - **18 November, opening a corrected ruling.** A viewer can reach a correction even when its duplicate Editor card is folded into the transcript, and a cold peer receives the cited proof for Catch up. [Matched phone-width receiver checks and review](../../verification/correction-navigation-20261118.md).
+
+
+- **18 November, programme listing context.** A host can resolve one or several listings against public sources and select the active fixture or programme. The [paired Editor trial](../../verification/programme-listing-context.md) records two unresolved names in both DeepSeek conditions, the lost early-corner update, the independent blind reviews and the subsequent replay of a roster-name safeguard. The feature remains optional.

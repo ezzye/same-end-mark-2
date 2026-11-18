@@ -1,3 +1,4 @@
+import {makeProgrammeListingHandler} from './infra/programme-listing.mjs';
 import {createMediaLadderService} from './infra/media-ladder-service.mjs';
 import {ROOM_LIFETIME_MS} from './room-lifetime.mjs';
 import {holderInventoryValid,holderLookupValid,replaceHolderInventory,holderLookupAllowed,findHolders} from './infra/holder-directory.mjs';
@@ -119,12 +120,17 @@ export function createControlServer(options={}){
   }
  };
 
+ const programmeListing = makeProgrammeListingHandler((id, token) => {
+  expireRooms();
+  const room = rooms.get(id);
+  return !!room && equal(token, room.hostHash);
+ }, options.programmeLookup);
  const directory=makeRoomDirectory({maxPeers,directSecret:createSecret||encode(32),hostAuthorised:(r,t)=>equal(t,r.hostHash),viewerAuthorised:(r,t)=>equal(t,r.viewerHash),list:async()=>{expireRooms();return [...rooms.values()]},mutate:async(id,fn)=>{expireRooms();const room=rooms.get(id);if(!room)throw Error('Room unavailable');fn(room);persist();}});
  const server=http.createServer(async(req,res)=>{
   try{
    if(storageFailed)return reply(res,503,{error:'Local room storage unavailable'});
    if(!allowed(req))return reply(res,403,{error:'Origin denied'});
-   if(req.url==='/api/directory'&&['GET','POST'].includes(req.method)){let body={};if(req.method==='POST'){let size=0;const chunks=[];for await(const chunk of req){size+=chunk.length;if(size>2048)return reply(res,413,{error:'Request too large'});chunks.push(chunk)}try{body=JSON.parse(Buffer.concat(chunks).toString())}catch{return reply(res,400,{error:'Invalid request'})}}const result=await directory(req.method,body);return reply(res,result.status,result.data);}
+   if((req.url==='/api/directory'&&['GET','POST'].includes(req.method))||(req.url==='/api/programme-listing'&&req.method==='POST')){let body={};if(req.method==='POST'){let size=0;const chunks=[];for await(const chunk of req){size+=chunk.length;if(size>2048)return reply(res,413,{error:'Request too large'});chunks.push(chunk)}try{body=JSON.parse(Buffer.concat(chunks).toString())}catch{return reply(res,400,{error:'Invalid request'})}}const result=req.url==='/api/programme-listing'?await programmeListing(body):await directory(req.method,body);return reply(res,result.status,result.data);}
    if(req.method==='GET'&&req.url==='/health')return reply(res,200,{ok:true,mediaServer:false});
  // Older cached pages require these historical wire values to recognise the coordinator.
    if(req.method==='GET'&&req.url==='/api/config'){const built=await renditionAssets;return reply(res,200,{testMode,deliveryPolicy,audioDeliveryPolicy,...(mediaLadder?{mediaLadder:mediaLadder.config}:{}),...(holderLookup?{holderLookup:1}:{}),...(built?{renditionWorker:built.asset}:{}),signalPath:'/signal',viewerResume:true,publisherAuthority:1,memberHistory:1,publisherPostIndex:1,publisherPostPerSource:32,publisherCaptionIndex:1,publisherRenditionIndex:1,publisherLadderIndex:2,publisherAudioIndex:1,publisherStillIndex:1,roomChatVersion:1,chatRoomProfile:CHAT_ROOM_PROFILE,maxPeers,...(options.commentaryGenerate?{commentary:{available:true,url:`http://${req.headers.host}/api/commentary`,requestPolicy:'unmetered',intervalMs:30000,maxRequests:240,...(options.commentaryEditor===true?{editor:1}:{})}}:{})});}

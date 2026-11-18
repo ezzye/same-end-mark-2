@@ -1,3 +1,4 @@
+import {hasUncitedListedPerson} from './programme-reference.mjs';
 import {isEditorAdvertising} from './ad-cues.mjs';
 import {supportsClipCaption} from './clip-caption-evidence.mjs';
 import {PASSAGE_LIMITS} from './commentary-contract.mjs';
@@ -206,7 +207,7 @@ export function createProviderCommentary(provider, { apiKey, fetchImpl = fetch, 
     // A clip caption with context is written in the Editor's voice. Its context carries
     // names for spelling only: no posts, threads, sub-editing notes or explained terms.
     const deskCaption = purpose === 'clip-caption' && editorContext !== undefined;
-    if (deskCaption && (editorContext.story.length || editorContext.revise || editorContext.explained)) throw fail('COMMENTARY_INPUT');
+    if (deskCaption && (editorContext.listing || editorContext.story.length || editorContext.revise || editorContext.explained)) throw fail('COMMENTARY_INPUT');
     if (!Array.isArray(transcripts) || transcripts.length < 1 || transcripts.length > (purpose === 'clip-caption' ? 2 : purpose === 'editor' ? EDITOR_LIMITS.excerpts : 6) || transcripts.some(segment => !segment || typeof segment.text !== 'string' || !segment.text.trim() || segment.text.length > 500 || !['string', 'number'].includes(typeof segment.id) || !['string', 'number'].includes(typeof segment.revision))) throw fail('COMMENTARY_INPUT');
     if (new Set(transcripts.map(segment => segment.id)).size !== transcripts.length) throw fail('COMMENTARY_INPUT');
     if (bytes(transcripts.map(segment => segment.text).join('')) > (purpose === 'editor' ? EDITOR_LIMITS.textBytes : 6000)) throw fail('COMMENTARY_INPUT');
@@ -247,7 +248,7 @@ export function createProviderCommentary(provider, { apiKey, fetchImpl = fetch, 
       const excerpts = transcripts.map((segment, index) => purpose === 'event-selection' ? { index, text: segment.text } : { ref: String(index + 1), text: segment.text, ...(purpose === 'clip-caption' ? { sampleStartMs: segment.sampleStartMs, sampleEndMs: segment.sampleEndMs } : {}), ...(freshEntries ? { fresh: freshEntries.has(segment) } : {}) });
       const messages = [
         { role: 'system', content: (purpose === 'editor' ? editorPrompt(editorContext.profile ?? EDITOR_DEFAULT_PROFILE) : deskCaption ? editorCaptionPrompt(editorContext.profile ?? EDITOR_DEFAULT_PROFILE) : purpose === 'event-selection' ? EVENT_SELECTION_PROMPT : purpose === 'clip-caption' ? CLIP_CAPTION_PROMPT : COMMENTARY_PROMPT) },
-        { role: 'user', content: JSON.stringify(purpose === 'editor' ? { brief: editorContext.brief, ...(editorContext.screen ? { screen: editorContext.screen } : {}), story: editorContext.story, ...(editorContext.notebook ? { notebook: editorContext.notebook } : {}), ...(editorContext.revise ? { revise: editorContext.revise } : {}), glossary: Object.keys(editorGlossary(editorContext.profile ?? EDITOR_DEFAULT_PROFILE)).filter(term => !(editorContext.explained ?? []).includes(term)), excerpts } : deskCaption ? { brief: editorContext.brief, ...(editorContext.notebook ? { notebook: { programme: editorContext.notebook.programme, people: editorContext.notebook.people } } : {}), excerpts } : excerpts) }
+        { role: 'user', content: JSON.stringify(purpose === 'editor' ? { brief: editorContext.brief, ...(editorContext.listing ? { listing: editorContext.listing } : {}), ...(editorContext.screen ? { screen: editorContext.screen } : {}), story: editorContext.story, ...(editorContext.notebook ? { notebook: editorContext.notebook } : {}), ...(editorContext.revise ? { revise: editorContext.revise } : {}), glossary: Object.keys(editorGlossary(editorContext.profile ?? EDITOR_DEFAULT_PROFILE)).filter(term => !(editorContext.explained ?? []).includes(term)), excerpts } : deskCaption ? { brief: editorContext.brief, ...(editorContext.notebook ? { notebook: { programme: editorContext.notebook.programme, people: editorContext.notebook.people } } : {}), excerpts } : excerpts) }
       ];
       const serializedBody=await reserve(requestBody(messages,purpose==='editor'?1400:512));
       let response;
@@ -631,6 +632,10 @@ export function createProviderCommentary(provider, { apiKey, fetchImpl = fetch, 
         }
       }
       result={...result,model};
+      if (purpose === 'editor' && result.text && editorContext?.listing
+          && hasUncitedListedPerson(result.headline + ' ' + result.text, result.evidence, editorContext.listing.people)) {
+        throw fail('COMMENTARY_POLICY', 'UNCITED_LISTED_PERSON');
+      }
       if(purpose==='editor'&&(isEditorAdvertising(result.text)||isEditorAdvertising(result.headline)||result.evidence.some(e=>isEditorAdvertising(transcripts.find(t=>t.id===e.id&&t.revision===e.revision)?.text))))throw fail('COMMENTARY_POLICY');
       if (bytes(JSON.stringify(result)) > 8192) throw fail('COMMENTARY_RESPONSE');
       return result;
@@ -640,7 +645,7 @@ export function createProviderCommentary(provider, { apiKey, fetchImpl = fetch, 
       if(provider==='openai' && error===reservationError)throw error;
       // Salvage only whole, fresh source words as a neutral signed quotation.
       const recoverable=(error?.code==='COMMENTARY_RESPONSE' && ['RESULT_SHAPE_OR_LIMIT','EVIDENCE_SHAPE','UNMATCHED_QUOTE','SUPPORT_TOO_WIDE'].includes(error.safeDetail)) || error?.safeDetail==='UNSUPPORTED_AUDIENCE_REACTION' || (error?.code==='COMMENTARY_POLICY' && transcripts.some(s=>freshEntries?.has(s)&&strongCorrectionCue.test(s.text)));
-      if(purpose==='editor' && standard==='gist' && freshEntries && recoverable && error.safeDetail!=='UNRELATED_CORRECTION' && error.safeDetail!=='UNSUPPORTED_FIRST_TOUCH' && !closed && !signal?.aborted){
+      if(purpose==='editor' && standard==='gist' && freshEntries && recoverable && error.safeDetail!=='UNRELATED_CORRECTION' && error.safeDetail!=='UNSUPPORTED_FIRST_TOUCH' && error.safeDetail!=='UNCITED_LISTED_PERSON' && !closed && !signal?.aborted){
         const moment=citedSourceMoment(transcripts,freshEntries,editorContext?.profile ?? EDITOR_DEFAULT_PROFILE,selectedEvidence);
         if(moment)return {...moment,model,usage:fallbackUsage};
         if((editorContext?.profile ?? EDITOR_DEFAULT_PROFILE)==='boxing') {

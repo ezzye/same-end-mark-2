@@ -3,6 +3,26 @@ import {roomStorageKey} from '../room-storage-key.mjs';
 import {makeStateStore} from '../infra/state-store.mjs';
 import test from 'node:test';import assert from 'node:assert/strict';import {makeAdapter} from '../infra/aws-control.mjs';
 const sourceKey='A'.repeat(43),origin='https://example.lambda-url.eu-west-2.on.aws',secret='S'.repeat(43);
+
+test('only the correct current room host can submit a public programme search', async () => {
+  const queries = [];
+  const f = fixture({adapter:{programmeLookup:async input => {
+    queries.push(input);
+    return {status:'empty',results:[],sources:[]};
+  }}});
+  const room = await f.create();
+  const other = await f.create();
+  const body = {roomId:room.roomId, hostToken:room.hostToken, query:'  Cup highlights  '};
+  const path = '/api/programme-listing';
+  assert.equal((await f.http(path, {...body, hostToken:room.viewerToken})).statusCode, 403);
+  assert.equal((await f.http(path, {...body, roomId:other.roomId})).statusCode, 403);
+  assert.equal((await f.http(path, {...body, transcripts:[]})).statusCode, 400);
+  assert.equal((await f.http(path, body, {origin:'https://untrusted.example'})).statusCode, 403);
+  assert.equal((await f.http(path, body)).statusCode, 200);
+  f.advance(120001);
+  assert.equal((await f.http(path, body)).statusCode, 403);
+  assert.deepEqual(queries, [{query:'Cup highlights'}]);
+});
 function fixture(options={}){let time=options.clock??Date.now(),hook,postHook;const db=new Map(),sent=[],disconnected=[];const store={async *listedRoomKeys(){yield* options.indexPages??[]},async get(k){await options.onGet?.(k);return structuredClone(db.get(k)||null)},async transact(ops){if(hook)await hook(ops);if(ops.some(o=>(db.get(o.key)?.version)!==o.expected))return false;for(const o of ops)if(o.check)continue;else if(o.remove)db.delete(o.key);else db.set(o.key,{version:(o.expected??0)+1,data:structuredClone(o.data)});return true}};const run=makeAdapter({store,secret,...options.adapter,signalUrl:'wss://example.execute-api.eu-west-2.amazonaws.com/pilot',post:async(id,data)=>{const value=JSON.parse(data);if(postHook)await postHook(id,value);sent.push([id,value])},disconnect:async id=>disconnected.push(id),readAsset:async()=>'<html></html>',now:()=>time});const http=async(path,body,extra={})=>run({rawPath:path,requestContext:{domainName:new URL(origin).host,http:{method:body?'POST':'GET',...(options.sourceIp?{sourceIp:options.sourceIp}:{})}},headers:{origin,...extra},...(body?{body:JSON.stringify(body)}:{})});const create=async()=>{const r=await http('/api/rooms',{sourceKey},{'x-create-key':secret});return JSON.parse(r.body)};const ticket=async(room,token)=>{const r=await http('/api/socket-ticket',{roomId:room.roomId,token,sourceKey,forwarding:true});return JSON.parse(r.body).ticket};const connect=async(id,t)=>run({requestContext:{routeKey:'$connect',connectionId:id},headers:{origin,'sec-websocket-protocol':`semk2, ${t}`}});const message=async(id,m)=>run({requestContext:{routeKey:'$default',connectionId:id},body:JSON.stringify(m)});const auth=(id,r,t)=>message(id,{type:'auth',roomId:r.roomId,token:t,sourceKey,forwarding:true});return {db,sent,disconnected,run,http,create,ticket,connect,message,auth,setHook:x=>hook=x,setPostHook:x=>postHook=x,advance:ms=>time+=ms,setTime:t=>time=t}}
 
 test('ticket single use, origin, token and room capacity are enforced atomically',async()=>{const f=fixture(),room=await f.create();assert.equal((await f.http('/api/socket-ticket',{roomId:room.roomId,sourceKey,token:'bad'})).statusCode,403);const t=await f.ticket(room,room.hostToken);assert.equal((await f.connect('h',t)).statusCode,200);assert.equal((await f.connect('replay',t)).statusCode,403);await f.auth('h',room,room.hostToken);assert.equal(f.sent.at(-1)[1].type,'welcome');const tickets=await Promise.all(Array.from({length:8},()=>f.ticket(room,room.viewerToken)));const results=await Promise.all(tickets.map((t,i)=>f.connect(`v${i}`,t)));assert.equal(results.filter(x=>x.statusCode===200).length,7);const other=await f.ticket(room,room.hostToken);assert.equal(other,undefined);});

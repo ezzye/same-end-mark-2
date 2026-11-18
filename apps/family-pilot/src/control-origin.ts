@@ -5,6 +5,6 @@ export function readControlOrigin(value:string):string {
  throw Error('Invalid Same End control origin configuration');
 }
 export function roomRequestUrl(path:string,origin:string):string {
- if(!['/api/config','/api/rooms','/api/socket-ticket','/api/directory'].includes(path))throw Error('Invalid room request path');
+ if(!['/api/config','/api/rooms','/api/socket-ticket','/api/directory','/api/programme-listing'].includes(path))throw Error('Invalid room request path');
  return origin ? origin+path : path;
 }
