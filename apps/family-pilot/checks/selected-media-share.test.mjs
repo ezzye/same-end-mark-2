@@ -173,11 +173,11 @@ test('the share draft and copied caption use the readable scoreboard observation
  f.card.caption='Score: ESP ENG 0-0>0-1 · partial · Source: Shared football tab';
  f.ui.open(f.card);
  const input=f.dialog.children.find(x=>x.tag==='label'&&x.children[0]?.tag==='textarea').children[0];
- assert.equal(input.value,'On screen: ESP 0–0 ENG → ESP 0–1 ENG.');
+ assert.equal(input.value,'ENG moved ahead on the shared scoreboard, from ESP 0–0 ENG to ESP 0–1 ENG.');
  f.button('Prepare selected media').click();await tick();
  f.button('Copy caption').click();await tick();
  const caption=f.getCopied();
- assert.match(caption,/On screen: ESP 0–0 ENG → ESP 0–1 ENG\./);
+ assert.match(caption,/ENG moved ahead on the shared scoreboard, from ESP 0–0 ENG to ESP 0–1 ENG\./);
  assert.match(caption,/Sharer’s note · Shared football tab/);
  assert.match(caption,/limited context/);
  assert.doesNotMatch(caption,/Score:|0-0>0-1/);
