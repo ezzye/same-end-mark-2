@@ -128,9 +128,14 @@ const completeVideo = value => value.format==='video' && !!(value.card?.memory?.
 const itemDescriptors = value => (value.card?.memory ?? value.card?.disk)?.descriptors;
 const ready = (page,count) => page.waitForFunction(n => window.sameEndPilotTest?.snapshot()?.peers === n &&
  !document.querySelector('#chat-send')?.disabled,count,{timeout:24000});
+async function chooseManualVideo(page) {
+ const option=page.locator('#join-video-auto');
+ if(!await option.isVisible()) await page.getByText('Data preferences',{exact:true}).click();
+ await option.uncheck();
+}
 async function joinRoom(page, invite, peers) {
+ assert.equal(await page.locator('#join-video-auto').isChecked(),false,'Manual video must already be selected before admission');
  await page.fill('#invite-input',invite);
- await page.evaluate(()=>{const b=document.querySelector('#join-video-auto');b.checked=false;b.dispatchEvent(new Event('change',{bubbles:true}));});
  await page.click('#join');
  await ready(page,peers);
  assert(!await page.locator('#stream-video-auto').isChecked());
@@ -184,6 +189,7 @@ async function runScenario(scenario, receiverContext, media, contracts) {
   await source.waitForFunction(()=>!!document.querySelector('#invite-output')?.value);
   const invite=await source.locator('#invite-output').inputValue(), roomId=new URLSearchParams(new URL(invite).hash.slice(1)).get('room');
   const room=control.rooms.get(roomId);assert(room,'Real control-room state not found');
+  await chooseManualVideo(receiver);
   await joinRoom(receiver,invite,1);await ready(source,1);
   await source.evaluate(()=>{for(const id of ['clip-still-opt-in','clip-audio-opt-in','transcript-opt-in','commentary-opt-in','clip-caption-opt-in']){const e=document.getElementById(id);e.checked=false;e.dispatchEvent(new Event('change',{bubbles:true}));}});
   const sourcePeer=[...room.members.values()].find(p=>p.role==='host')?.id;
@@ -236,6 +242,7 @@ async function runScenario(scenario, receiverContext, media, contracts) {
   const alternateContext=await owned(browser.browser.newContext({viewport:{width:1280,height:900},serviceWorkers:'block'}),15000,c=>c.close());
   contexts.push(alternateContext);await configure(alternateContext,false);
   alternate=await pageAt(alternateContext,'alternate');opened.push(alternate);currentPage=alternate;
+  await chooseManualVideo(alternate);
   await joinRoom(alternate,invite,1);
   await getClip(alternate,card.clipId);
   const completeB=await until(()=>state(alternate,card.clipId),completeVideo,'alternate verified complete video');
@@ -284,6 +291,7 @@ async function runScenario(scenario, receiverContext, media, contracts) {
   stage(result,'one-get-from-alternate');
   await reopened.evaluate(()=>window.__wire.setPhase('returning-receiver'));
   await joinRoom(reopened,invite,1);
+  result.checks.manualPreferenceRestored=true;
   assert(room.members.has(alternatePeer)&&!room.members.has(sourcePeer));
   await until(()=>state(reopened,card.clipId),x=>x.card?.freshAvailabilityClaims===1,'alternate holder advertised same signed card');
   await assertNoPlaySinceNavigation(reopened);
