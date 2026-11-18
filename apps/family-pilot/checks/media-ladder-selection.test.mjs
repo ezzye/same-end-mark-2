@@ -32,3 +32,17 @@ test('Auto and Use less data can finish the file with the smallest estimated rem
 });
 
 test('best picture overrides browser Data Saver, while automatic saving and critical audio remain protected',()=>{const all=[tiny,small,original];assert.equal(selectMediaRung(all,{...conditions,saveData:true}).id,'tiny');assert.equal(selectMediaRung(all,{...conditions,preference:'best-picture',saveData:true}).id,'original');assert.equal(selectMediaRung(all,{...conditions,preference:'best-picture',saveData:true,criticalAudio:true}).id,'tiny')});
+
+test('Automatic prefers a ready tiny copy on a high-density phone or a slow connection', () => {
+ const readyTiny = {...tiny, tinyVideo:true};
+ const phone = {...conditions, screenWidth:430, screenHeight:242, pixelRatio:1.5, compactScreen:true};
+ const desktop = {...conditions, screenWidth:1280, screenHeight:720};
+ assert.equal(selectMediaRung([original, small, readyTiny], phone).id, tiny.id);
+ assert.equal(selectMediaRung([original, small, readyTiny], {...desktop, slowConnection:true, bytesPerSecond:undefined}).id, tiny.id);
+ // Enough bandwidth for the middle copy, but not the original with delivery headroom.
+ assert.equal(selectMediaRung([original, small, readyTiny], {...desktop, bytesPerSecond:130000}).id, tiny.id);
+ assert.equal(selectMediaRung([original, small, readyTiny], desktop).id, original.id);
+ assert.equal(selectMediaRung([original, small, readyTiny], {...phone, preference:'best-picture', slowConnection:true}).id, original.id);
+ assert.equal(selectMediaRung([original, {...readyTiny, available:false}], phone).id, original.id);
+ assert.equal(selectMediaRung([original, {...readyTiny, compatible:false}], phone).id, original.id);
+});

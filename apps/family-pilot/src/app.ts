@@ -1147,16 +1147,20 @@ function chooseClipRepresentation(id:string){
  const candidates=room.representationCandidates(id);
  const at=performance.now(),policy=roomDelivery.current,snapshot=policy.snapshot(at),health=policy.liveAudioHealth(at);
  const width=Math.max(1,clipVideo.clientWidth||Math.min(innerWidth,960));
+ const connection=(navigator as Navigator&{connection?:{effectiveType?:string;saveData?:boolean}}).connection;
+ const compactScreen=typeof matchMedia==='function'&&matchMedia('(max-width: 600px), (pointer: coarse) and (max-height: 600px)').matches;
  const choice=selectMediaRung(candidates.map(({card,profile,savedBytes})=>({
   id:card.clipId,kind:'video' as const,bytes:card.totalBytes+card.manifest.lengthBytes,savedBytes,durationMs:card.durationMs,
   ...(profile?{width:profile.width,height:profile.height}:card.clipId!==id?{width:320,height:180}:{}),
-  quality:card.clipId===id?10000:profile?.width??320,local:room.has(card.clipId),available:room.available(card.clipId)>0,
+  quality:card.clipId===id?10000:profile?.width??320,
+  tinyVideo:profile?profile.name==='tiny':card.clipId!==id,local:room.has(card.clipId),available:room.available(card.clipId)>0,
   compatible:!profile?.mime||typeof MediaSource!=='undefined'&&MediaSource.isTypeSupported(profile.mime)
  })),{
   preference:mediaPreference(),screenWidth:width,screenHeight:width*9/16,pixelRatio:Math.min(1.5,devicePixelRatio||1),
+  compactScreen,slowConnection:['slow-2g','2g','3g'].includes(connection?.effectiveType??''),
   bytesPerSecond:snapshot.confidence>=2?snapshot.estimatedBytesPerSecond:undefined,
   audioReserveBytesPerSecond:health.required?health.reserveBytesPerSecond:0,
-  criticalAudio:health.required&&health.critical,saveData:(navigator as any).connection?.saveData===true
+  criticalAudio:health.required&&health.critical,saveData:connection?.saveData===true
  });
  const selected=candidates.find(candidate=>candidate.card.clipId===choice?.id)?.card;
  return selected&&selected.clipId!==id&&clipAssetOwner(selected.clipId)?.card===owner.card?selected:owner.card;
