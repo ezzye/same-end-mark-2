@@ -1,3 +1,4 @@
+import {roomLinkPreparationMessage} from './public-room-link';
 import {safeOutboundCaption} from './outbound-safe';
 import {attachSocialShare} from './social-share';
 import twitterText from 'twitter-text';
@@ -20,22 +21,52 @@ export function createSelectedEditorShare(options:{current:(entry:CommentaryEntr
  let idle:ReturnType<typeof setTimeout>|undefined,draftEdited=false;
  // The text and its room link are prepared without being asked for, on opening and again after an edit settles,
  // so posting is one choice: the site (ADR-070).
- const ready=async()=>{const stamp=generation,next=await payload();if(stamp!==generation||!next)return;prepared=next;native.hidden=!prepared||typeof navigator.share!=='function';if(prepared){show(prepared);preparedAt=Date.now();preparedRoom=options.roomId();social.show()}};
- input.addEventListener('input',()=>{generation++;draftEdited=true;reset();measure(input.value,' before the room link');clearTimeout(idle);idle=setTimeout(()=>{void ready()},700)});
+ async function prepareText(announce = false) {
+  const run = ++generation;
+  reset();
+  status.textContent = '';
+  const next = await payload(run);
+  if (run !== generation || !next) return;
+  prepared = next;
+  native.hidden = typeof navigator.share !== 'function';
+  show(next);
+  preparedAt = Date.now();
+  preparedRoom = options.roomId();
+  social.show();
+  if (announce) status.textContent = 'Text prepared with a shareable room link.';
+ }
+ input.addEventListener('input',()=>{generation++;draftEdited=true;reset();measure(input.value,' before the room link');clearTimeout(idle);idle=setTimeout(()=>{void prepareText()},700)});
  close.onclick=()=>dialog.close();dialog.addEventListener('close',()=>{clearTimeout(idle);generation++;selected=undefined;reset()});
- async function payload():Promise<string|undefined>{
-  const entry=selected,run=generation,id=options.roomId(),text=input.value.trim();
+ async function payload(run:number):Promise<string|undefined>{
+  const entry=selected,id=options.roomId(),text=input.value.trim();
   if(!entry||!options.current(entry)||!text){status.textContent='This post is no longer available.';return}
   if(!safeOutboundCaption(text)){status.textContent='Remove private links, invitation details or credentials before sharing.';return}
-  let link:string;try{link=await options.link(id,entry)}catch{status.textContent='Could not prepare a room link. Try again.';return}
-  if(run!==generation||selected!==entry||!options.current(entry)||id!==options.roomId()||text!==input.value.trim())return;
+  const current = () => run === generation && selected === entry && options.current(entry) &&
+   id === options.roomId() && text === input.value.trim();
+  let link: string;
+  try { link = await options.link(id,entry); }
+  catch (error) { if (current()) status.textContent = roomLinkPreparationMessage(error); return; }
+  if (!current()) return;
   if(!draftEdited)input.value=editorShareCaption(entry,link);
   return editorShareText(input.value.trim(),entry,link);
  }
  const show=(text:string)=>{full.textContent=text;full.hidden=false;measure(text,'')};
- copy.onclick=()=>{void(async()=>{const text=await payload();if(!text)return;show(text);try{await navigator.clipboard.writeText(text);if(selected)status.textContent='Caption copied.'}catch{status.textContent='Could not copy. Select and copy the full prepared caption.'}})()};
- // Native share needs a fresh user gesture, so the text is prepared first.
- prepare.onclick=()=>{void(async()=>{prepared=(await payload())||'';native.hidden=!prepared||typeof navigator.share!=='function';if(prepared){show(prepared);preparedAt=Date.now();preparedRoom=options.roomId();status.textContent='Text prepared with a shareable room link.'}})()};
+ copy.onclick = () => { void (async () => {
+  clearTimeout(idle);
+  const run = ++generation;
+  reset();
+  status.textContent = '';
+  const text = await payload(run);
+  if (run !== generation || !text) return;
+  show(text);
+  try {
+   await navigator.clipboard.writeText(text);
+   if (run === generation) status.textContent = 'Caption copied.';
+  } catch {
+   if (run === generation) status.textContent = 'Could not copy. Select and copy the full prepared caption.';
+  }
+ })(); };
+ prepare.onclick = () => { clearTimeout(idle); void prepareText(true); };
  native.onclick=()=>{const entry=selected;if(!entry||!options.current(entry)||!prepared||options.roomId()!==preparedRoom||Date.now()-preparedAt>30000){status.textContent='Prepare the share again.';return}const text=prepared;prepared='';native.hidden=true;try{void navigator.share({text}).then(()=>{if(selected===entry)status.textContent='Handed to share app.'}).catch(error=>{if(selected===entry)status.textContent=error?.name==='AbortError'?'Share cancelled. Your draft is kept.':'Could not open the share app.'})}catch{status.textContent='Sharing is unavailable on this device.'}};
- return {open(entry:CommentaryEntry){if(!options.current(entry))return;generation++;selected=entry;draftEdited=false;reset();input.value=editorShareCaption(entry);status.textContent='';disclosure.textContent='';disclosure.hidden=true;measure(input.value,' before the room link');if(!dialog.open)dialog.showModal();void ready()},close(){if(dialog.open)dialog.close()}};
+ return {open(entry:CommentaryEntry){if(!options.current(entry))return;generation++;selected=entry;draftEdited=false;reset();input.value=editorShareCaption(entry);status.textContent='';disclosure.textContent='';disclosure.hidden=true;measure(input.value,' before the room link');if(!dialog.open)dialog.showModal();void prepareText()},close(){if(dialog.open)dialog.close()}};
 }

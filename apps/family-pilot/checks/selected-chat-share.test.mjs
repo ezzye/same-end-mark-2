@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {build} from 'esbuild';
 import Module from 'node:module';
-const bundle=await build({entryPoints:['src/selected-chat-share.ts'],bundle:true,platform:'node',format:'cjs',write:false});
+const bundle=await build({stdin:{contents:"export * from './src/selected-chat-share'; export * from './src/selected-editor-share';",resolveDir:process.cwd()},bundle:true,platform:'node',format:'cjs',write:false});
 const mod=new Module(process.cwd()+'/chat-test.cjs');mod.filename=process.cwd()+'/chat-test.cjs';mod._compile(bundle.outputFiles[0].text,mod.filename);
 class Element {
  constructor(tag){Object.assign(this,{tag,children:[],listeners:{},hidden:false,value:'',textContent:'',open:false,style:{},dataset:{}})}
@@ -60,4 +60,39 @@ test('changing post eligibility fences a prepared chooser and delayed native com
  assert.equal(f.shares.length,0);assert.equal(f.status.textContent,'Prepare the share again.');
  f.setAvailability('eligible');f.button('Prepare share text').click();f.links.at(-1).resolve('fresh-link');await tick();f.button('Share text').click();
  f.setAvailability('exhausted');f.shares[0].resolve();await tick();assert.notEqual(f.status.textContent,'Handed to share app.');f.ui.close();
+});
+
+test('a member keeps the draft and gets the host setting when new shared links are off',async()=>{
+ const f=fixture();
+ f.links[0].reject(Error('Shared room links are disabled by the host'));await tick();
+ assert.match(f.status.textContent,/host has turned off shared links/);
+ assert.equal(f.caption.hidden,true);
+ assert.equal(f.input.value,'First');
+ f.button('Prepare share text').click();
+ f.links.at(-1).resolve('fresh-room-link');await tick();
+ assert.match(f.caption.textContent,/fresh-room-link/);f.ui.close();
+});
+
+
+test('an Editor share clears a previously prepared link on refusal and ignores an older request',async()=>{
+ const body=new Element('body'), links=[];
+ globalThis.document={body,createElement:t=>new Element(t)};
+ Object.defineProperty(globalThis,'navigator',{configurable:true,value:{share:async()=>{}}});
+ const ui=mod.exports.createSelectedEditorShare({current:()=>true,roomId:()=>'room',
+  link:()=>{const d=defer();links.push(d);return d.promise;}});
+ ui.open({headline:'Penalty saved',text:'The keeper held the ball.',kind:'commentary'});
+ const dialog=body.children[0], button=text=>dialog.children.find(el=>el.textContent===text);
+ const caption=dialog.children.find(el=>Object.hasOwn(el.dataset,'shareCaption'));
+ const input=dialog.children.find(el=>el.tag==='label').children[0];
+ const draft=input.value;
+ links[0].resolve('first-link');await tick();
+ assert.match(caption.textContent,/first-link/);
+ button('Prepare share text').click();const stale=links.at(-1);
+ button('Copy caption').click();links.at(-1).reject(Error('Shared room links are disabled by the host'));
+ await tick();stale.resolve('stale-link');await tick();
+ assert.ok(dialog.children.some(el=>el.textContent.includes('host has turned off shared links')));
+ assert.equal(caption.hidden,true);assert.equal(caption.textContent,'');
+ assert.equal(button('Share text').hidden,true);assert.equal(input.value,draft);
+ button('Prepare share text').click();links.at(-1).resolve('fresh-link');await tick();
+ assert.match(caption.textContent,/fresh-link/);ui.close();
 });
