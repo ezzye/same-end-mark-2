@@ -18,7 +18,7 @@ export async function installSocialFeedObserver(context) {
     const row = element.closest('li[data-clip-id],li[data-parent-clip-id]');
     const record = {id:element.id || null, post:row?.dataset.clipId || row?.dataset.parentClipId || null,
      trusted:event.isTrusted, at:performance.now()};
-    if (eventName === 'playing') {push(starts, record); return;}
+    if (eventName === 'playing') {push(starts, {...record, position:element.currentTime, muted:element.muted}); return;}
     const played = element.played;
     push(ends, {...record, duration:element.duration, position:element.currentTime,
      ranges:played.length, from:played.length ? played.start(0) : null, to:played.length ? played.end(played.length-1) : null,
@@ -148,4 +148,25 @@ export function decodedAudioEvidence(first,last,id){
  if(a.decodedAudioBytes===null||b.decodedAudioBytes===null)return {qualified:false,reason:'native decoded-audio counter unavailable'};
  assert(b.decodedAudioBytes>a.decodedAudioBytes,'native decoded audio bytes must advance');
  return {qualified:true,decodedAudioBytesBefore:a.decodedAudioBytes,decodedAudioBytesAfter:b.decodedAudioBytes};
+}
+
+/** Match actual peer requests to the signed whole AAC object or every fragment. */
+export async function audioPeerDelivery(viewer, parent, audio) {
+ const wire = await viewer.evaluate(() => ({
+  cards: window.__socialWire.cards.filter(card => card.type === 'clip-audio-fragment-card'),
+  requests: window.__socialWire.requests, overflow: window.__socialWire.overflow,
+ }));
+ assert(!wire.overflow, 'incomplete peer observation');
+ const opened = hash => wire.requests.some(r => r.op === 'OPEN' && r.hash === hash);
+ const fragment = wire.cards.find(c => c.clipId === parent.clipId && c.audioSignature === audio.signature);
+ const fragmentHashes = fragment ? await viewer.evaluate(
+  ({fragment, audio, parent}) => window.__socialFragmentProof(fragment, audio, parent),
+  {fragment, audio, parent},
+ ) : [];
+ const wholeOpen = opened(audio.audioDescriptor.infoHash);
+ const fragmentManifestOpen = !!fragment && opened(fragment.manifest.infoHash);
+ const audioPartsOpened = fragmentHashes.map(opened);
+ assert(wholeOpen || (fragmentManifestOpen && fragmentHashes.length && audioPartsOpened.every(Boolean)),
+  'the whole audio object or its signed manifest and every fragment must be opened on the peer channel');
+ return {wholeOpen, fragmentManifestOpen, fragmentHashes, audioPartsOpened};
 }
