@@ -4,7 +4,7 @@ import {SCREEN_SCORE_HISTORY, type MatchUpdate} from './match-contract';
 import type {CommentaryEntry} from './commentary-room';
 import type {FeedEntry} from './room-feed';
 import type {TranscriptEntry} from './transcript-room';
-import {canAppendTranscript,completeTextEnd,passageComplete,unresolvedEditorialLead,correctionLead,type TranscriptPassage} from './transcript-passage';
+import {isRecognitionBlank,canAppendTranscript,completeTextEnd,passageComplete,unresolvedEditorialLead,correctionLead,type TranscriptPassage} from './transcript-passage';
 import type {ClipCard} from './clip-contract';
 import type {ClipReplay} from './clip-replay-contract';
 import {stillId,type ClipStillCard} from './clip-still-contract';
@@ -33,9 +33,44 @@ export function createRoomTimeline() {
   // At most the same 200 IDs as the authoritative transcript store. Group keys
   // remain stable even when an older member is evicted or corrected.
   const transcriptKeys=new Map<string,string>();
+  // Keep track of starts separated by recognised blank input, including when the marker is revised.
+  const startsAfterBlank=new Set<string>();
+  function refreshRecognitionBoundaries(rows:readonly TimelineItem[]){
+    const passages=rows.flatMap(row=>row.type==='transcript'?[row.value]:[]);
+    if(!startsAfterBlank.size&&!passages.some(p=>isRecognitionBlank(p.members[0].text)))return;
+    const bySource=new Map<string,TranscriptPassage[]>();
+    for(const passage of passages){
+      const first=passage.members[0], scope=JSON.stringify([first.roomId,first.sourceKey]);
+      const grouped=bySource.get(scope);
+      if(grouped)grouped.push(passage);else bySource.set(scope,[passage]);
+    }
+    for(const group of bySource.values()){
+      group.sort((a,b)=>a.members[0].startMs-b.members[0].startMs);
+      const blanks=group.flatMap(p=>isRecognitionBlank(p.members[0].text)?[p.members[0]]:[]);
+      let nextBlank=0, latestBlankEnd=-Infinity, previous:TranscriptPassage|undefined, followsBlank=false;
+      for(const passage of group){
+        const first=passage.members[0];
+        if(isRecognitionBlank(first.text)){followsBlank=true;continue}
+        while(nextBlank<blanks.length&&blanks[nextBlank].startMs<=first.startMs){
+          latestBlankEnd=Math.max(latestBlankEnd,blanks[nextBlank++].endMs);
+        }
+        const next=blanks[nextBlank];
+        const overlap=latestBlankEnd>first.startMs || (next!==undefined&&next.startMs<passage.members.at(-1)!.endMs);
+        if(followsBlank||overlap)startsAfterBlank.add(first.id);
+        if(startsAfterBlank.has(first.id)){
+          // A marker is neither speech nor a resolution of an unfinished or overlapping utterance.
+          const uncertain=previous&&(!passageComplete(previous)||previous.members.at(-1)!.endMs>first.startMs);
+          if(uncertain||overlap||(!previous&&!followsBlank))passage.uncertainStart=true;
+          else delete passage.uncertainStart;
+        }
+        previous=passage;
+        followsBlank=false;
+      }
+    }
+  }
   function removeTranscript(id:string){
     const key=transcriptKeys.get(id);if(!key)return;
-    transcriptKeys.delete(id);discoveries.delete(subjectKey('transcript',id));const item=entries.get(key);
+    startsAfterBlank.delete(id);transcriptKeys.delete(id);discoveries.delete(subjectKey('transcript',id));const item=entries.get(key);
     if(item?.type==='transcript'){
       item.value.members=item.value.members.filter(member=>member.id!==id);
       if(!item.value.members.length)entries.delete(key);
@@ -114,6 +149,8 @@ export function createRoomTimeline() {
       // signed excerpt through that split rather than keeping a stale group key.
       const priorKey=lastTranscriptId?transcriptKeys.get(lastTranscriptId):undefined;
       const last=[...entries.values()].at(-1), prior=priorKey?entries.get(priorKey):undefined;
+      if(prior?.type==='transcript'&&isRecognitionBlank(prior.value.members.at(-1)!.text)&&!isRecognitionBlank(value.text)&&
+         prior.value.members[0].roomId===value.roomId&&prior.value.members[0].sourceKey===value.sourceKey)startsAfterBlank.add(value.id);
       const incomplete=prior?.type==='transcript'&&!passageComplete(prior.value);
       const editorialLead=prior?.type==='transcript'&&unresolvedEditorialLead(prior.value.members.map(t=>t.text).join(' '));
       const newEditorialLead=unresolvedEditorialLead(value.text)||correctionLead(value.text);
@@ -181,10 +218,11 @@ export function createRoomTimeline() {
           for(const member of group.members)transcriptKeys.set(member.id,key);
         }
       }
+      refreshRecognitionBoundaries(rebuilt);
       entries.clear();for(const item of rebuilt)entries.set(item.key,item);
       return rebuilt;
     },
     discoveryOrder(kind:'transcript'|'clip'|'commentary'|'match',id:string) {return discoveries.get(subjectKey(kind,id));},
-    clear() { entries.clear();textKeys.clear();transcriptKeys.clear();discoveries.clear();discoverySequence=0;transcriptSequence=0;lastTranscriptId=undefined;next=0; },
+    clear() { entries.clear();textKeys.clear();transcriptKeys.clear();startsAfterBlank.clear();discoveries.clear();discoverySequence=0;transcriptSequence=0;lastTranscriptId=undefined;next=0; },
   };
 }
