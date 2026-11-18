@@ -15,13 +15,22 @@ const repeated = /\b([\p{L}]{2,})(?:\s+\1){2,}\b/iu;
 /** An isolated unequivocal call can be shown immediately. Other material needs
  * a complete paragraph with at least two substantive sentences. */
 export function readableNarrative(text:string):boolean {
+ return readablePassage(text,2);
+}
+
+/** A clip supplies the surrounding action; one complete recognised sentence can accompany it. */
+export function readableProgrammeExcerpt(text:string):boolean {
+ return readablePassage(text,1);
+}
+
+function readablePassage(text:string,minimumSentences:number):boolean {
  const value=typeof text==='string'?text.trim():'';
  if(goalCall.test(value))return true;
  if(!value||markers.test(value)||repeated.test(value)||!/[.!?]["'”’)]*$/u.test(value))return false;
  const paragraphs=value.split(/\n\s*\n/u).map(p=>p.replace(/\b(?:Mr|Mrs|Ms|Dr|Prof|St|vs)\./giu,m=>m.slice(0,-1)+'\uE000'));
  return paragraphs.every(paragraph=>{
   const sentences=paragraph.match(/[^.!?]+[.!?]+["'”’)]*(?=\s|$)/gu)??[];
-  if(sentences.length<2||sentences.join('').replace(/\s+/gu,'')!==paragraph.replace(/\s+/gu,''))return false;
+  if(sentences.length<minimumSentences||sentences.join('').replace(/\s+/gu,'')!==paragraph.replace(/\s+/gu,''))return false;
   return sentences.every(sentence=>{
    const s=sentence.trim(), words=s.match(/[\p{L}\p{N}]+(?:['’][\p{L}]+)?/gu)??[];
    const dependentWithoutMain=dependentStart.test(s)&&(!s.includes(',')||(s.slice(s.indexOf(',')+1).match(/[\p{L}\p{N}]+/gu)??[]).length<3);

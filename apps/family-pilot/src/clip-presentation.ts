@@ -76,6 +76,12 @@ export function clipScoreObservation(caption:string){
  return automaticCaptionInfo(caption)?.score;
 }
 
+/** Only system-generated captions without a score or sharer note need programme words. */
+export function needsProgrammeWords(caption:string):boolean {
+ const info=automaticCaptionInfo(caption);
+ return !!info && !info.score && !info.note;
+}
+
 export function clipScoreReadings(caption:string){
  return scoreCaptionInfo(caption)?.readings;
 }
