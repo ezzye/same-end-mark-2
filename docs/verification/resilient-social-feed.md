@@ -363,3 +363,5 @@ The [native-capture cellular trial](scoreboard-outcomes-20261118.md#native-captu
 [Deliberate Get and Play on a physical Pixel](get-and-play-touch-targets-20261118.md#requesting-the-download-on-a-physical-pixel) adds two cellular SF-02 trials. A clip prepared automatically or by tapping Get remained stopped until a separate tap on Play.
 
 [Reading a returning viewer’s saved audio and pictures](local-coordinator-restart-20261114.md#reading-saved-audio-and-pictures-when-a-viewer-returns) records SF-02, SF-03 and SF-05 coverage for a multi-room saved library, scoped media reads and deliberate playback after a retry.
+
+[Saved audio recovery on a physical Pixel](local-coordinator-restart-20261114.md#physical-pixel-with-temporary-storage-enabled-for-the-trial) records SF-02 and SF-05 evidence for cellular peer delivery, the original sharer’s departure, explicit Retry and Play at the saved bookmark, and verified opt-out deletion.
