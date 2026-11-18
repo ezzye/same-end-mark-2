@@ -349,19 +349,19 @@ test('caption context carries the note, profile and notebook names only, and is 
  const plain=createCommentaryController();assert.equal(plain.captionContext(),undefined);
 });
 
-test('live text: a short post is accepted and the score is kept out of model context',async()=>{
+test('live text: a thin post is retried and the score is kept out of model context',async()=>{
  const full='Rossi breaks clear of the defence and bears down on goal. The goalkeeper comes out to meet him and smothers the shot at his feet. The speakers call it a big moment for the home side.';
  let line='At 12:34 UTC the scoreboard showed HAL 1–0 MAR with 34:12 on the match clock.';
  const d=await desk((body,n)=>result(body,{headline:'Rossi is denied',significance:2,text:n===1?'Rossi breaks clear.':full}),'football',{liveText:true,scoreLine:()=>line});
  try{
   await d.say(['Rossi breaks clear of the defence.',2000,6000]);await d.until(()=>d.f.host.list().length===1);
-  const first=d.f.host.list()[0];assert.equal(first.text,'Rossi breaks clear. '+line);assert.equal(d.bodies.length,1);
-  await d.say(['The goalkeeper is ready on the line.',80000,84000]);await d.until(()=>d.bodies.length===2);
-  assert.equal(d.bodies[1].context.story[0].text,'Rossi breaks clear.','the model is never shown the score line');
-  line='';await d.until(()=>d.f.host.list().length===2||d.bodies.length>=3);
+  const first=d.f.host.list()[0];assert.equal(first.text,full+' '+line);assert.equal(d.bodies.length,2);
+  await d.say(['The goalkeeper is ready on the line.',80000,84000]);await d.until(()=>d.bodies.length>=3);
+  assert.equal(d.bodies[2].context.story[0].text,full,'the model is never shown the score line');
+  line='';await d.until(()=>d.f.host.list().length===2||d.bodies.length>=4);
  }finally{d.close()}
  const quote=await desk(body=>result(body,{kind:'quote',headline:'On the keeper',significance:2}),'football',{liveText:true,scoreLine:()=>'Score on screen: HAL 1–0 MAR.'});
- try{await quote.say(['The goalkeeper has been outstanding tonight.',2000,6000]);await quote.until(()=>quote.f.host.list().length===1);assert.equal(quote.f.host.list()[0].text,'The goalkeeper has been outstanding tonight.','a quote stays the speakers\' exact words')}finally{quote.close()}
+ try{await quote.say(['The goalkeeper has been outstanding tonight. The defence holds firm.',2000,6000]);await quote.until(()=>quote.f.host.list().length===1);assert.equal(quote.f.host.list()[0].text,'The goalkeeper has been outstanding tonight. The defence holds firm.','a quote stays the speakers\' exact words')}finally{quote.close()}
 });
 
 test('a correction citing two separate excerpts is declined with a policy result', async()=>{
@@ -474,7 +474,7 @@ test('a mixed signed sponsor and sport segment stays raw while a separate sport 
 test('the sharer protects a goal from uncertain score speech even when the provider quotes it',async()=>{
  const source='Goal - The Home Team has scored. The ball is in the net. The Home Team needs one mill.';
  const d=await desk(body=>result(body,{kind:'key-moment',headline:'Home team need a mill',significance:3,text:'The home team have the ball in the net. The home team need a mill.'}),'football',{liveText:true});
- try{await d.say([source,2000,7000]);await d.until(()=>d.f.host.list().length===1);const post=d.f.host.list()[0];assert.equal(post.text,'The home team have the ball in the net.');assert.equal(post.headline,'From the commentary');assert.equal(post.evidence[0].quote,source);assert.equal(d.bodies.length,1)}finally{d.close()}
+ try{await d.say([source,2000,7000]);await d.until(()=>d.bodies.length>=2&&d.statuses.filter(s=>s==='Waiting').length>=2);assert.equal(d.f.host.list().length,0,'a damaged one-sentence fallback stays in source');assert(d.f.transcripts.list().some(t=>t.text===source),'signed words remain available')}finally{d.close()}
 });
 
 test('the uncertain score protection respects names and other profiles and does not invent a goal',async()=>{
@@ -683,4 +683,11 @@ test('a tail-only citation cannot keep an invented scorer in the remaining sente
  const p={kind:'key-moment',headline:'Home team pull one back',text:'The home team has scored. Play pauses.',significance:3,evidence};
  const out=protectUncertainScore(p,'football',[t],new Set(['a'])).post;
  assert.equal(out.headline,'From the commentary');assert.equal(out.text,'Play pauses.');
+});
+
+test('live text permits an exact direct GOAL call but holds a thin ungrounded one',async()=>{
+ const direct=await desk(body=>result(body,{kind:'key-moment',headline:'A goal',significance:3,text:'GOAL!'}),'football',{liveText:true});
+ try{await direct.say(['GOAL!',2000,6000]);await direct.until(()=>direct.f.host.list().length===1);assert.equal(direct.f.host.list()[0].text,'GOAL!')}finally{direct.close()}
+ const thin=await desk(body=>result(body,{kind:'key-moment',headline:'A goal',significance:3,text:'GOAL!'}),'football',{liveText:true});
+ try{await thin.say(['The ball reaches the goalmouth.',2000,6000]);await thin.until(()=>thin.bodies.length>=2&&thin.statuses.filter(s=>s==='Waiting').length>=2);assert.equal(thin.f.host.list().length,0)}finally{thin.close()}
 });

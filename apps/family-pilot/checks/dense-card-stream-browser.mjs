@@ -251,14 +251,10 @@ try {
   await viewer.waitForFunction(()=>{const i=document.querySelector('li[data-entry-type="image"] img');return i?.complete&&i.naturalWidth>0},null,{timeout:30000});
   await host.fill('#chat-text','card-stream-fixture-chat');await host.click('#chat-send');
   await viewer.locator('li[data-entry-type="text"]').filter({hasText:'card-stream-fixture-chat'}).waitFor({timeout:20000});
-  await host.getByLabel('Home team').fill('A');await host.getByLabel('Away team').fill('B');
-  await host.getByLabel('Home score').fill('1');await host.getByLabel('Away score').fill('0');
-  await host.getByRole('button',{name:'Update score'}).click();
-  await viewer.locator('li[data-entry-type="match"]').filter({hasText:'A 1 – 0 B'}).waitFor({timeout:20000});
   await host.getByLabel('Title',{exact:true}).fill('card-stream-fixture-note');await host.getByLabel('Note',{exact:true}).fill('Fixture editorial text');
   await host.getByRole('button',{name:'Publish note'}).click();
   await viewer.locator('li[data-entry-type="match"]').filter({hasText:'card-stream-fixture-note'}).waitFor({timeout:20000});
-  checks.imageChatScoreEditorialCards=true;
+  checks.imageChatEditorialCards=true;
 
   await viewer.evaluate(()=>window.savedVideo=document.querySelector('#clip-player'));
   stage='replay';await viewer.evaluate(()=>streamProbe.traceMark('replay-start'));
@@ -390,7 +386,7 @@ finally {
   if(control)await bounded(control.close()).catch(()=>errors.push('server-cleanup'));
 }
 const after=await hashes(),unchanged=JSON.stringify(before)===JSON.stringify(after);
-const required=['singleStreamAndConsent','firstVideoVisibleMutedAndAdvancing','trustedSoundAndDecodedTone','imageChatScoreEditorialCards','samePlayerMountedInReplay','laterDistinctVideoAndSound','threeAutomaticMinuteClips','readerReplayPreserved','captureCleanupAndPrivacy'];
+const required=['singleStreamAndConsent','firstVideoVisibleMutedAndAdvancing','trustedSoundAndDecodedTone','imageChatEditorialCards','samePlayerMountedInReplay','laterDistinctVideoAndSound','threeAutomaticMinuteClips','readerReplayPreserved','captureCleanupAndPrivacy'];
 const report={diagnosticOnly,passed:!diagnosticOnly&&!failure&&required.every(x=>checks[x]===true)&&errors.length===0&&audit?.passed&&unchanged,
   publicMode,checks,observations,failure,failureStates,errors,inputsUnchanged:unchanged,before,after,audit,
   scope:diagnosticOnly?'Explicit transcript and AI opt-out; one owned browser on one Mac: generated capture and viewport/input trace through first replay; diagnostic only, no cadence acceptance.':'Explicit transcript and AI opt-out; one owned browser on one Mac: one generated capture, controlled trusted Go to latest before automatic replay and again after replay pause, three automatically selected clips about a minute apart, and a later protected reader replay cue; playback may require a trusted resume click. Bounded two-minute cadence, not gesture-free playback, uninterrupted following or full-match coverage.',

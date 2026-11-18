@@ -12,3 +12,16 @@ test('closed preparation cannot schedule more work after a delayed fetch settles
  const prep=createSocialAudioPreparation({cards:()=>[{clipId:'a',expiresAtMs:Date.now()+60000,audioDescriptor:{lengthBytes:100}}],current:()=>true,has:()=>false,available:()=>1,busy:()=>false,delivery:()=>policy,download:async()=>{fetches++;await pending;return new Uint8Array(100)},changed(){}});
  prep.observe();await tick();prep.close();resolve();await tick();await tick();assert.equal(fetches,1);
 });
+
+test('a denied large recording does not block an admissible smaller recording',async()=>{
+ const local=new Set(), fetched=[], cards=[{clipId:'large',expiresAtMs:Date.now()+60000,audioDescriptor:{lengthBytes:400000}},{clipId:'small',expiresAtMs:Date.now()+60000,audioDescriptor:{lengthBytes:20000}}];
+ const policy={decide:x=>x.bytes>100000?{allowed:false,retryAtMs:performance.now()+10000}:{allowed:true,reservationId:1},begin:()=>true,cancel(){},settle(){}};
+ const prep=createSocialAudioPreparation({cards:()=>cards,current:()=>true,has:id=>local.has(id),available:()=>1,busy:()=>false,delivery:()=>policy,download:async id=>{fetched.push(id);local.add(id);return new Uint8Array(1)},changed(){}});
+ try{prep.observe();await tick();await tick();assert.deepEqual(fetched,['small']);assert(local.has('small'));}finally{prep.close()}
+});
+test('new affordable audio wakes a delayed retry without waiting for the older clip',async()=>{
+ const local=new Set(),fetched=[],cards=[{clipId:'large',signature:'l',expiresAtMs:Date.now()+60000,audioDescriptor:{lengthBytes:400000}}];
+ const policy={decide:x=>x.bytes>100000?{allowed:false,retryAtMs:performance.now()+30000}:{allowed:true},begin:()=>true,cancel(){},settle(){}};
+ const prep=createSocialAudioPreparation({cards:()=>cards,current:()=>true,has:id=>local.has(id),available:()=>1,busy:()=>false,delivery:()=>policy,download:async id=>{fetched.push(id);local.add(id);return new Uint8Array(1)},changed(){}});
+ try{prep.observe();await tick();cards.push({clipId:'small',signature:'s',expiresAtMs:Date.now()+60000,audioDescriptor:{lengthBytes:20000}});prep.observe();await tick();assert.deepEqual(fetched,['small'])}finally{prep.close()}
+});

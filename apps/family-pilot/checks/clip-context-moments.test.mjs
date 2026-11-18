@@ -4,8 +4,8 @@ const shortRound={name:'short-round-regressions',setup(b){b.onLoad({filter:/\/cl
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {build} from 'esbuild';
-const built=await build({stdin:{contents:"export * from './src/clip-context-moments'; export * from './src/clip-presentation'",resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',write:false,plugins:[shortRound]});
-const {createClipContextMoments,clipPresentation,clipSourceNote,clipContextNote,displayClipCaption,sourceNoteCaption}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'));
+const built=await build({stdin:{contents:"export * from './src/clip-context-moments'; export * from './src/clip-presentation'; export {HIGHLIGHT_PACING} from './src/clip-policy'",resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',write:false,plugins:[shortRound]});
+const {HIGHLIGHT_PACING,createClipContextMoments,clipPresentation,clipSourceNote,clipContextNote,displayClipCaption,sourceNoteCaption}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'));
 class Track extends EventTarget { constructor(kind){super();this.kind=kind;this.readyState='live'} stop(){this.readyState='ended'} }
 class Stream extends EventTarget {
   constructor(tracks=[new Track('video'),new Track('audio')]){super();this.tracks=tracks;this.clones=[]}
@@ -404,10 +404,16 @@ test('unsupported native processor fails closed and remains subject to recovery 
 
 // ADR-072: clips are highlights that follow the words.
 const HIGHLIGHTS={baselineMs:600000,openingHoldMs:120000,limit:4,windowMs:600000,firstBaselineMs:600000};
-test('highlight pacing: the first routine clip waits for ten quiet minutes',async()=>{
-  const h=harness({pacing:HIGHLIGHTS});h.controller.start();await tick();await h.fragments(1,299);assert.equal(h.publications.length,0);
-  await h.fragments(300,305);await tick();assert.equal(h.publications.length,1,'one routine clip after ten quiet minutes');
-  await h.fragments(306,599);await tick();assert.equal(h.publications.length,1);await h.fragments(600,610);await tick();assert.equal(h.publications.length,2);h.controller.stop();
+test('production highlight pacing publishes quiet coverage at two, seven and twelve minutes',async()=>{
+  const h=harness({pacing:HIGHLIGHT_PACING});h.controller.start();await tick();
+  try {
+    let first=1;
+    for(const [fragment,expected] of [[59,0],[60,1],[209,1],[210,2],[359,2],[360,3]]){
+      await h.fragments(first,fragment);first=fragment+1;
+      assert.equal(h.publications.length,expected,`quiet programme at ${fragment*2} seconds`);
+    }
+    for(const publication of h.publications){assert.equal(publication[4].hint,undefined);assert(publication[2]>0)}
+  } finally {h.controller.stop()}
 });
 test('highlight pacing: a spoken cue or a rise in the sound cuts a clip at once, inside the opening hold',async()=>{
   const h=harness({pacing:HIGHLIGHTS});h.controller.start();await tick();await h.fragments(1,13);h.setTime(26000);

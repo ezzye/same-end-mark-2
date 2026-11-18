@@ -8,7 +8,7 @@ const {createTimelineView,configureRoomControls}=await import('data:text/javascr
 function fixture({nested=false,wrapReserve=false,persistentComposer,correctTranscript,clipState}={}){
  let y=0,reflow=0,selected,reader,scrollCalls=0,actions=0;const events=new Map(),all=[];
  const view={innerWidth:persistentComposer==='top'?390:1000,innerHeight:700,get scrollY(){return y},scrollTo({top}){y=top;scrollCalls++},scrollBy(options,delta){y+=typeof options==='object'?(options.top??0):(delta??0);scrollCalls++},getComputedStyle(node){return {overflowY:node===timeline&&nested?'auto':'visible',display:node.hidden?'none':'block',visibility:'visible',opacity:'1',position:node===composer&&persistentComposer?'sticky':'static',top:persistentComposer==='side'?'40px':'0px'}},addEventListener(k,fn){const list=events.get(k)||[];list.push(fn);events.set(k,list)}};
- const doc={defaultView:view,activeElement:null,fullscreenElement:null,createElement:t=>new Element(t),getElementById:id=>all.find(n=>n.id===id)||null,querySelector:q=>q==='#room-feed .composer'?composer:null,elementFromPoint:()=>reader||null};
+ const doc={defaultView:view,activeElement:null,fullscreenElement:null,createElement:t=>new Element(t),getElementById:id=>all.find(n=>n.id===id)||null,querySelector:q=>q==='#room-feed .composer'?composer:null,querySelectorAll:q=>q==='[data-fragment-key]'?all.filter(n=>n.dataset.fragmentKey!==undefined&&n.isConnected):[],elementFromPoint:()=>reader||null};
  class Element{
   constructor(tag='div'){this.tag=tag;this.children=[];this.parentElement=null;this.dataset={};this.attributes={};this.textContent='';this.hidden=false;this.scrollTop=0;this.clientHeight=400;this.listeners=new Map();this.ownerDocument=doc;this.moves=0;this.style={setProperty(){},removeProperty(){}};const classes=new Set();this.classList={add:(...v)=>v.forEach(c=>classes.add(c)),remove:(...v)=>v.forEach(c=>classes.delete(c)),contains:c=>classes.has(c),toggle:(c,on)=>{if(on)classes.add(c);else classes.delete(c)}};all.push(this)}
   append(...nodes){for(const node of nodes){if(node.parentElement)node.moves++;node.remove();node.parentElement=this;this.children.push(node)}}
@@ -226,7 +226,7 @@ test('social manual captions remain visible before and after AI enrichment',()=>
  const api=createTimelineView(f.timeline,new f.Element(),f.latest,()=>state,()=>{});api.setSocialFeed(true);api.render([manual]);
  const row=f.timeline.firstElementChild,description=row.children[1].children[0];assert.equal(description.textContent,'A supporter explains this moment.');
  state.description={clipId:manual.value.clipId,roomId:manual.value.roomId,sourceKey:manual.value.sourceKey,manifestSha256:manual.value.manifest.sha256,durationMs:manual.value.durationMs,signature:'signed',text:'The commentary discusses a pass.',evidence:[{transcript:{sampleStartMs:0,sampleEndMs:1000}}]};api.render([manual]);
- assert.equal(f.timeline.firstElementChild,row);assert.match(description.textContent,/A supporter explains this moment\./);assert.match(description.textContent,/Caption: The commentary discusses a pass\./);const details=row.children.find(node=>node.tag==='div').children.find(node=>node.tag==='details');assert(details.children.some(node=>/Caption from the clip's sound\. Sampled audio/.test(node.textContent)));
+ assert.equal(f.timeline.firstElementChild,row);assert.match(description.textContent,/A supporter explains this moment\./);assert.doesNotMatch(description.textContent,/Caption: The commentary discusses a pass\./);const details=row.children.find(node=>node.tag==='div').children.find(node=>node.tag==='details');assert(details.children.some(node=>/Words from the clip's sound: The commentary discusses a pass\./.test(node.textContent)));
 });
 
 test('social scoreboard clips keep their visible observation, sharer note and sampled caption',()=>{
@@ -241,7 +241,7 @@ test('social scoreboard clips keep their visible observation, sharer note and sa
  state.description={clipId:'one',manifestSha256:'hash',durationMs:scoreboard.value.durationMs,signature:'signed',text:'The commentary discusses a pass.',evidence:[{transcript:{sampleStartMs:0,sampleEndMs:1000}}]};
  view.render([scoreboard]);
  assert.equal(f.timeline.firstElementChild,row);
- assert.equal(description.textContent,observation+'\n\nCaption: The commentary discusses a pass.');
+ assert.equal(description.textContent,observation);assert(row.children[1].children.some(n=>n.tag==='details'&&n.children.some(x=>x.textContent.includes("Words from the clip's sound: The commentary discusses a pass."))));
  assert.equal(note.hidden,false);
 });
 
@@ -283,7 +283,7 @@ test('social clip shows the original local arrival and only its own signed recor
 test('linked correction moves into clip details without changing draft or selected video',()=>{
  const f=fixture({persistentComposer:'top'}),pending=new f.Element('details'),pendingContent=new f.Element('div');pending.id='transcript-pending';pendingContent.id='transcript-pending-content';pending.append(pendingContent);f.timeline.parentElement.append(pending);const card={...clip,value:{...clip.value,roomId:'room',sourceKey:'source',signature:'clip-signature',manifest:{sha256:'hash'}}};
  const entry={id:'fragment',roomId:'room',sourceKey:'source',signature:'entry-signature',revision:0,text:'Correction to the earlier description, it was a pass, not a',startMs:1200,endMs:2000};
- const part={key:'transcript:fragment',type:'transcript',value:{members:[entry]}},complete={key:'transcript:complete',type:'transcript',value:{members:[{...entry,id:'complete',text:'The defender clears the ball.',signature:'complete-signature'}]}};
+ const part={key:'transcript:fragment',type:'transcript',value:{members:[entry]}},complete={key:'transcript:complete',type:'transcript',value:{members:[{...entry,id:'complete',text:'The defender clears the ball. Another player collects the loose ball.',signature:'complete-signature'}]}};
  const pos=(kind,id)=>kind==='clip'?{roomId:'room',sourceKey:'source',subject:{kind,id,signature:'clip-signature'},recordingId:'r',startMs:0,endMs:5000,uncertaintyMs:0}:{roomId:'room',sourceKey:'source',subject:{kind,id,signature:id==='fragment'?'entry-signature':'complete-signature'},recordingId:'r',startMs:1200,endMs:2000,uncertaintyMs:0};
  f.api.setSocialFeed(true);f.api.setFragmentPosition(pos);f.api.render([card,complete]);const target=f.api.mediaTarget({clipId:'one'}),video=new f.Element('video');video.id='clip-player';video.currentSrc='blob:clip';video.currentTime=12;video.paused=false;target.append(video);f.player=video;f.input.value='Unsent draft';f.doc.activeElement=f.input;f.emit('focusin',{target:f.input});f.emit('input',{target:f.input});const y=f.input.getBoundingClientRect().top;
  f.api.render([card,complete,part]);const nodes=n=>[n,...n.children.flatMap(nodes)],all=nodes(f.timeline),fragment=all.find(n=>n.dataset.transcriptFragments!==undefined);assert(fragment);assert(all.some(n=>n.textContent===entry.text));assert.equal(all.filter(n=>n.dataset.entryType==='transcript').length,1);assert.equal(f.input.value,'Unsent draft');assert.equal(f.input.getBoundingClientRect().top,y);assert.equal(video.currentSrc,'blob:clip');assert.equal(video.currentTime,12);assert.equal(video.paused,false);assert.equal(video.parentElement,target);assert.equal(f.actions,0);assert.equal(pending.hidden,true);
@@ -324,12 +324,12 @@ test('another fragment can move while a pending correction stays focused',()=>{
  const nodes=n=>[n,...n.children.flatMap(nodes)],control=nodes(content).find(n=>n.dataset.fragmentKey===JSON.stringify(['room','source','a']));control.focus();linkB=true;f.api.render([card,item(a),item(b)]);assert.equal(f.doc.activeElement,control);assert.equal(nodes(content).filter(n=>n.textContent===b.text).length,0);assert.equal(nodes(f.timeline).filter(n=>n.textContent===b.text).length,1);
 });
 
-test('social feed promotes only a complete single explicit correction without duplicating its source',()=>{
+test('social feed holds single corrections while retaining signed words and navigation',()=>{
  const f=fixture(),pending=new f.Element('details'),content=new f.Element('div');pending.id='transcript-pending';content.id='transcript-pending-content';pending.append(content);f.timeline.parentElement.append(pending);f.api.setSocialFeed(true);
  const base={id:'f',roomId:'room',sourceKey:'source',signature:'signed',revision:0,startMs:1000,endMs:2000};
  const entry=text=>({...base,text});const item=(members,extra={})=>({key:'transcript:f',type:'transcript',value:{members,...extra}});const nodes=n=>[n,...n.children.flatMap(nodes)];
  for(const text of ['Correction: the referee gave a free kick, not a penalty.','Correction: it was a save, not a goal.','Correction: the umpire called a wide, not a no-ball.']){
-  f.api.render([item([entry(text)])]);const rows=nodes(f.timeline).filter(n=>n.dataset.entryType==='transcript');assert.equal(rows.length,1);assert(!rows[0].hidden);assert(nodes(rows[0]).some(n=>n.textContent===text));assert.equal(content.children.length,0);assert(pending.hidden);assert(nodes(rows[0]).some(n=>n.textContent.includes('Transcript')));
+  f.api.render([item([entry(text)])]);const rows=nodes(f.timeline).filter(n=>n.dataset.entryType==='transcript');assert.equal(rows.length,0);assert(nodes(content).some(n=>n.textContent===text));assert(!pending.hidden);assert(f.api.correctionTarget('source','f'));
  }
  for(const [text,extra,concern] of [['Correction.',{},false],['Correction: he wasn’t.',{},false],['Correction: it was a save, not a',{},false],['Correction: it was a save, not a goal.',{uncertainStart:true},false],['Correction: it was a save, not a goal.',{},true],['Correction: it was a possible save, not a goal.',{},false]]){
   const e={...entry(text),...(concern?{concern:'repetitive-speech'}:{})};f.api.render([item([e],extra)]);assert(!nodes(f.timeline).some(n=>n.dataset.entryType==='transcript'&&!n.hidden),text);assert(nodes(content).some(n=>n.textContent===text),text);
@@ -337,29 +337,17 @@ test('social feed promotes only a complete single explicit correction without du
  const first=entry('Correction: it was a save,'),second={...entry('not a goal.'),id:'g',signature:'second',startMs:2000,endMs:3000};f.api.render([item([first,second])]);assert(!nodes(f.timeline).some(n=>n.dataset.entryType==='transcript'&&!n.hidden));assert(nodes(content).some(n=>n.textContent===first.text));assert(nodes(content).some(n=>n.textContent===second.text));
 });
 
-test('an exact AI-selected correction appears once while its signed transcript is visible',()=>{
- const f=fixture();
- const view=createTimelineView(f.timeline,new f.Element(),f.latest,()=>({local:false,available:0,busy:false}),()=>{},undefined,()=>false,undefined,()=> 'current');
- view.setSocialFeed(true);
+test('an older AI correction is folded, retains exact source and remains a navigation target',()=>{
+ const f=fixture(),pending=new f.Element('details'),content=new f.Element('div');pending.id='transcript-pending';content.id='transcript-pending-content';pending.append(content);f.timeline.parentElement.append(pending);
+ const view=createTimelineView(f.timeline,new f.Element(),f.latest,()=>({local:false,available:0,busy:false}),()=>{},undefined,()=>false,undefined,()=> 'current');view.setSocialFeed(true);
  const text='Correction: it was a save, not a goal.';
  const proof={id:'speech',roomId:'room',sourceKey:'A'.repeat(43),signature:'signed-source',revision:0,startMs:0,endMs:1000,text};
  const original={key:'transcript:speech',type:'transcript',value:{members:[proof]}};
- const id='B'.repeat(43);
- const commentary={key:'commentary:'+id,type:'commentary',value:{id,version:'semk2-commentary/2',kind:'correction',headline:'Shot saved',roomId:'room',sourceKey:'A'.repeat(43),signature:'signed-ai',revision:0,text,evidence:[{transcript:proof,quote:text}],edited:false,withdrawn:false}};
- const shown=()=>f.timeline.children.filter(el=>!el.hidden).map(el=>el.dataset.entryType);
- view.render([original,commentary]);assert.deepEqual(shown(),['transcript']);
- const sourceRow=view.recapTarget(original.key);assert.ok(sourceRow);assert.equal(view.storyTarget(id),sourceRow);assert.equal(view.recapTarget(commentary.key),undefined);
- assert.notEqual(sourceRow.dataset.deskRead,'true','the sole visible correction must remain readable');
- view.setSharedPost('ai:'+id+':'+proof.sourceKey,()=>false);view.render([original,commentary]);
- assert.equal(view.hasMatchedSharedPost(),true);assert.equal(view.storyTarget(id),view.recapTarget(commentary.key));
- assert.equal(view.recapTarget(original.key).dataset.deskRead,'true','source words can fold while the selected Editor account is visible');
- view.setSharedPost(undefined,()=>false);
- view.render([commentary]);assert.deepEqual(shown(),['commentary']);assert.equal(view.storyTarget(id),view.recapTarget(commentary.key));
- const revision={...original,value:{members:[{...proof,signature:'signed-revision',revision:1}]}};
- view.render([revision,commentary]);assert.deepEqual(shown().sort(),['commentary','transcript']);
- const edited={...commentary,value:{...commentary.value,edited:true}};
- view.render([original,edited]);assert.deepEqual(shown().sort(),['commentary','transcript']);
- view.render([original]);assert.equal(view.storyTarget(id),undefined,'a removed correction has no stale navigation target');
+ const id='B'.repeat(43),commentary={key:'commentary:'+id,type:'commentary',value:{id,version:'semk2-commentary/2',kind:'correction',headline:'Shot saved',roomId:'room',sourceKey:proof.sourceKey,signature:'signed-ai',revision:0,text,evidence:[{transcript:proof,quote:text}],edited:false,withdrawn:false}};
+ const nodes=n=>[n,...n.children.flatMap(nodes)];view.render([original,commentary]);
+ const row=view.storyTarget(id);assert(row);assert.equal(row.dataset.heldCopy,'true');assert(nodes(row).some(n=>n.tag==='details'&&nodes(n).some(x=>x.textContent===text)));assert(nodes(content).some(n=>n.textContent===text));assert(view.correctionTarget(proof.sourceKey,proof.id));
+ view.setSharedPost('ai:'+id+':'+proof.sourceKey,()=>false);view.render([original,commentary]);assert(view.hasMatchedSharedPost());assert.equal(view.storyTarget(id),row);
+ view.render([original]);assert.equal(view.storyTarget(id),undefined);
 });
 
 test('restoring a signed disclosure on document and nested scrolling keeps it open without playback',()=>{
@@ -465,7 +453,7 @@ test('the Editor\'s copy is the text of the feed: read transcript folds to sourc
  const card={...clip,value:{...clip.value,caption:'Recorded moment · about 2026-11-17T13:57:00Z · partial context',roomId:'room',sourceKey:'source',signature:'clip-signature',manifest:{sha256:'hash'}}};
  let description;const f=fixture({clipState:()=>({local:true,available:1,busy:false,description})});
  const excerpt=(id,text,startMs)=>({id,roomId:'room',sourceKey:'source',signature:'sig-'+id,revision:0,text,startMs,endMs:startMs+800});
- const before=excerpt('before','wondering past who built trying to pull it back.',200),cited=excerpt('cited','The referee points to the spot.',1200),after=excerpt('after','Play goes on now.',9000);
+ const before=excerpt('before','The defender stops the attack. The ball rolls away.',200),cited=excerpt('cited','The referee points to the spot. The players wait nearby.',1200),after=excerpt('after','Play goes on now. The home side keeps possession.',9000);
  const copy='The referee points to the spot after a tangle in the area. The home side have a penalty and the speakers think it is the right call.',line=' Score on screen: ESP 0–0 ENG (8:42).';
  const value={id:'desk',version:'semk2-commentary/2',kind:'key-moment',headline:'Penalty given',significance:3,updated:false,text:copy+line,model:'deepseek-flash',revision:0,edited:false,withdrawn:false,sourceKey:'source',roomId:'room',evidence:[{transcript:cited,quote:'points to the spot'}]};
  const post={key:'commentary:desk',type:'commentary',value},row=e=>({key:'transcript:'+e.id,type:'transcript',value:{members:[e]}});
@@ -504,7 +492,7 @@ test('the Editor\'s copy is the text of the feed: read transcript folds to sourc
  assert(speech.hidden);
  const words='The referee points to the spot and gives the penalty.';
  description={type:'clip-audio-transcript',roomId:'room',sourceKey:'source',clipId:card.value.clipId,manifestSha256:'hash',durationMs:card.value.durationMs,signature:'signed-sample',text:words,evidence:[{transcript:{text:words,sampleStartMs:0,sampleEndMs:3000}}]};
- f.api.render(items);assert.match(speech.textContent,/From the clip's sound: The referee/);assert.equal(speech.hidden,false,'late words must be visible alongside the Editor post');
+ f.api.render(items);assert.equal(speech.textContent,'Words from the clip are available in details.');assert.equal(speech.hidden,false);assert(nodes(clipRow).some(n=>n.textContent.includes(words)&&n.parentElement?.tag==='details'),'exact sampled words remain in clip details');
  description=undefined;f.api.render(items);assert.equal(speech.hidden,true,'the generic label stays hidden when the reading is removed');
 
  // The host's edit must never keep the AI's superseded headline beside the new words.
@@ -598,10 +586,10 @@ test('the score on a highlight survives the arrival and withdrawal of a related 
  const f=fixture({});
  const identity={roomId:'room',sourceKey:'source'};
  const scoreClip={...clip,value:{...clip.value,...identity,signature:'clip-sig',caption:'Score: LIL RED 1-2>2-2'}};
- const transcript={...identity,id:'speech',signature:'speech-sig',revision:0,startMs:1000,endMs:2000,text:'The ball stays in play.'};
+ const transcript={...identity,id:'speech',signature:'speech-sig',revision:0,startMs:1000,endMs:2000,text:'The ball stays in play. The defender clears it away.'};
  const input={key:'transcript:speech',type:'transcript',value:{members:[transcript]}};
  const post={key:'commentary:desk',type:'commentary',value:{...identity,id:'desk',version:'semk2-commentary/2',kind:'key-moment',
-  headline:'Play continues',text:'The ball stays in play.',significance:3,updated:false,revision:0,edited:false,withdrawn:false,
+  headline:'Play continues',text:'The ball stays in play. The defender clears it away.',significance:3,updated:false,revision:0,edited:false,withdrawn:false,
   evidence:[{transcript,quote:'stays in play'}]}};
  f.api.setSocialFeed(true);
  f.api.setFragmentPosition((kind,id)=>({...identity,subject:{kind,id,signature:kind==='clip'?'clip-sig':'speech-sig'},
@@ -619,4 +607,20 @@ test('the score on a highlight survives the arrival and withdrawal of a related 
   if(items.includes(post))assert(copy && !copy.hidden && copy.dataset.editorPost==='desk');
   else assert(!copy || copy.hidden);
  }
+});
+
+test('social narrative holds a thin signed transcript and preserves its correction control',()=>{
+ const f=fixture({correctTranscript:()=>{}}),pending=new f.Element('details'),content=new f.Element('div');pending.id='transcript-pending';content.id='transcript-pending-content';pending.append(content);f.timeline.parentElement.append(pending);f.api.setSocialFeed(true);
+ const entry={id:'thin',roomId:'room',sourceKey:'source',signature:'signed',revision:0,startMs:0,endMs:1000,text:'A cross from the right.'};
+ f.api.render([{key:'transcript:thin',type:'transcript',value:{members:[entry]}}]);
+ const nodes=n=>[n,...n.children.flatMap(nodes)];assert(!nodes(f.timeline).some(n=>n.dataset.entryType==='transcript'&&!n.hidden));assert(nodes(content).some(n=>n.textContent===entry.text));assert(nodes(content).some(n=>n.dataset.action==='correct-transcript'));
+});
+
+
+test('a readable transcript paragraph stays visible while the next sentence is unfinished',()=>{
+ const f=fixture();f.api.setSocialFeed(true);
+ const entry={id:'para',roomId:'room',sourceKey:'source',signature:'signed',revision:0,startMs:0,endMs:1000,text:'The home side wins the ball. A cross reaches the far post. The keeper then'};
+ f.api.render([{key:'transcript:para',type:'transcript',value:{members:[entry]}}]);
+ const row=f.timeline.children.find(n=>n.dataset.entryType==='transcript');
+ assert(row&&!row.hidden);
 });
