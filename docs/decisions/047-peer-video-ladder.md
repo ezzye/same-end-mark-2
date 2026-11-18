@@ -10,7 +10,7 @@ For additional publishers, the authenticated coordinator commits each exact enve
 
 ## Automatic picture choice
 
-On phone-sized screens and slow connections, Automatic prefers a ready tiny copy whose source is currently reachable or whose bytes are saved on the viewer. The legacy output of the local 320 × 180 converter is also eligible. Browser data-saving and effective connection hints supplement the established peer delivery estimate. A partly saved copy can finish when it needs fewer new bytes. When there is no eligible tiny copy, selection uses the available copies without waiting for conversion. Best available picture can request the original while it is available, subject to existing live-audio protection. The selection does not change an active playback session or the publisher’s cloud opt-in.
+Automatic first chooses among compatible complete copies on the viewer. On phone-sized screens and slow connections it prefers tiny among those local copies. If a transfer is needed, it prefers an eligible tiny copy from a reachable supplier, subject to the saved-progress rule below. The legacy output of the local 320 × 180 converter is also eligible. Browser data-saving and effective connection hints supplement the established peer delivery estimate. A partly saved copy can finish when it needs fewer new bytes. When there is no eligible tiny copy, selection uses the available copies without waiting for conversion. Best available picture can request the original while it is available, subject to existing live-audio protection. The selection does not change an active playback session or the publisher’s cloud opt-in.
 
 ## Adversarial review and remaining qualification
 
