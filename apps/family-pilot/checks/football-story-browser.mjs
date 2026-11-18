@@ -288,11 +288,6 @@ try {
   await host.waitForFunction(() => storyProbe.audio.ready > 0, null, { timeout: 12e4 });
   observations.automaticModelReadyAfterAudioSelection = true;
   checks.onePicker = true;
-  await host.getByLabel("Home team").fill("Green United");
-  await host.getByLabel("Away team").fill("Blue City");
-  await host.getByLabel("Home score").fill("1");
-  await host.getByLabel("Away score").fill("1");
-  await host.getByRole("button", { name: "Update score" }).click();
   await host.getByLabel("Title", { exact: true }).fill("Fictional match note");
   await host.getByLabel("Note", { exact: true }).fill("story-private-marker: Green United press forward.");
   await host.getByRole("button", { name: "Publish note" }).click();
@@ -361,14 +356,7 @@ try {
   checks.pictureDecodedAndBound = true;
   assert.equal(await pictures.evaluate(() => storyProbe.urls.filter((x) => x.type === "video/mp4").length), 0);
   checks.sceneAutomaticallyWatchedAndPictureOnly = true;
-  await host.getByLabel("Home score").fill("2");
-  await host.getByLabel("Away score").fill("1");
-  await host.getByRole("button", { name: "Update score" }).click();
-  for (const p of [auto, pictures]) {
-    await p.locator("#match-context").getByText("Green United 2 \u2013 1 Blue City").waitFor({ timeout: 3e4 });
-    assert((await p.locator("#match-context").textContent()).includes("Sharer\u2019s score update"));
-  }
-  checks.manualScoreAndEditorial = true;
+  checks.sharerEditorial = true;
   enter("ai");
   await auto.waitForFunction(() => document.querySelectorAll('li[data-entry-type="transcript"]').length > 0, null, { timeout: 12e4 });
   observations.automaticTranscriptAfterAudioSelection = true;
@@ -447,7 +435,6 @@ try {
   assert(replayPicture.rowMatchesParent&&replayPicture.rowMatchesVersion&&replayPicture.frameLabelMatches&&replayPicture.matchingSignedMetadata>0&&replayPicture.matchingPeerRequestCount>0&&replayPicture.sourcePresent&&replayPicture.imageComplete&&replayPicture.naturalWidth>0&&replayPicture.naturalHeight>0,'replay must retain the same signed and decoded picture');
   observations.replaySelectedPicture={samePreviouslySelectedSignedFrame:true,sourcePresent:true,decoded:true};
   assert.equal(await pictures.evaluate(() => storyProbe.urls.filter((x) => x.type === "video/mp4").length), 0);
-  assert((await pictures.locator("#match-context").textContent()).includes("Green United 2 \u2013 1 Blue City"));
   const replayCard = replay(pictures, id);
   if (!(await replayCard.locator("details").first().evaluate((e) => e.open))) await replayCard.getByText("Replay details", { exact: true }).click();
   await replayCard.locator("[data-action=play]").click();
@@ -530,7 +517,7 @@ try {
   if (owned) audit = await owned.close().catch(() => void 0);
   if (control) await bounded(control.close()).catch(() => errors.push("server-cleanup"));
 }
-const after = await hashes(), unchanged = JSON.stringify(before) === JSON.stringify(after), required = ["onePicker", "captureOverlapsKnownScene", "pictureDecodedAndBound", "sceneClipAudioEvidence", "sceneAutomaticallyWatchedAndPictureOnly", "manualScoreAndEditorial", "aiEvidenceBoundToCard", "replayContextAndManualPictureChoice", "layouts", "stopAndPrivacy"];
+const after = await hashes(), unchanged = JSON.stringify(before) === JSON.stringify(after), required = ["onePicker", "captureOverlapsKnownScene", "pictureDecodedAndBound", "sceneClipAudioEvidence", "sceneAutomaticallyWatchedAndPictureOnly", "sharerEditorial", "aiEvidenceBoundToCard", "replayContextAndManualPictureChoice", "layouts", "stopAndPrivacy"];
 const report = { passed: !failure && required.every((k) => checks[k] === true) && errors.length === 0 && audit?.passed && unchanged, publicMode, checks, observations, failure, errors, inputsUnchanged: unchanged, before, after, audit, scope: "One owned Chrome on one Mac; locally generated fictional audio and canvas; private peer story with default automatic local speech recognition and bounded text-only AI; automatic goal playback follows an explicit trusted Return to Watching after chat. No physical device, separate network, real programme, or strict gesture acceptance.", physicalDevices: false, separateNetworks: false };
 await writeFile(reportPath, JSON.stringify(report, null, 2) + "\n", { mode: 384 });
 console.log(JSON.stringify({ passed: report.passed, checks, failure, errors, inputsUnchanged: unchanged, normalCleanup: audit?.passed }));

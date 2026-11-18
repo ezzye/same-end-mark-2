@@ -275,14 +275,10 @@ try {
   await viewer.waitForFunction(()=>{const i=document.querySelector('li[data-entry-type="image"] img');return i?.complete&&i.naturalWidth>0},null,{timeout:30000});
   await host.fill('#chat-text','card-stream-fixture-chat');await host.click('#chat-send');
   await viewer.locator('li[data-entry-type="text"]').filter({hasText:'card-stream-fixture-chat'}).waitFor({timeout:20000});
-  await host.getByLabel('Home team').fill('A');await host.getByLabel('Away team').fill('B');
-  await host.getByLabel('Home score').fill('1');await host.getByLabel('Away score').fill('0');
-  await host.getByRole('button',{name:'Update score'}).click();
-  await viewer.locator('li[data-entry-type="match"]').filter({hasText:'A 1 – 0 B'}).waitFor({timeout:20000});
   await host.getByLabel('Title',{exact:true}).fill('card-stream-fixture-note');await host.getByLabel('Note',{exact:true}).fill('Fixture editorial text');
   await host.getByRole('button',{name:'Publish note'}).click();
   await viewer.locator('li[data-entry-type="match"]').filter({hasText:'card-stream-fixture-note'}).waitFor({timeout:20000});
-  checks.imageChatScoreEditorialCards=true;
+  checks.imageChatEditorialCards=true;
 
   stage='replay';
   // A replay cue for the currently playing clip is intentionally ignored; wait
@@ -412,7 +408,7 @@ finally {
   if(control)await bounded(control.close()).catch(()=>errors.push('server-cleanup'));
 }
 const after=await hashes(),unchanged=JSON.stringify(before)===JSON.stringify(after);
-const required=['singleStreamAndConsent','firstVideoVisibleMutedAndAdvancing','trustedSoundAndDecodedTone','imageChatScoreEditorialCards','incomingTextPreservesReader','samePlayerMountedInReplay','later-video-within-bounded-window','captureCleanupAndPrivacy'];
+const required=['singleStreamAndConsent','firstVideoVisibleMutedAndAdvancing','trustedSoundAndDecodedTone','imageChatEditorialCards','incomingTextPreservesReader','samePlayerMountedInReplay','later-video-within-bounded-window','captureCleanupAndPrivacy'];
 const report={scenario:'same-end-card-bounded-video/1',passed:!failure&&required.every(x=>checks[x]===true)&&errors.length===0&&audit?.passed&&unchanged,
   publicMode,ciPeerNetworkFlags:process.env.PILOT_LOCAL_LOOPBACK==='1'?['--allow-loopback-in-peer-connection','--disable-features=WebRtcHideLocalIpsWithMdns']:[],localLoopbackCandidatesEnabled:process.env.PILOT_LOCAL_LOOPBACK==='1',checks,observations,failure,failureStates,errors,inputsUnchanged:unchanged,before,after,audit,
   scope:'Bounded automatic video after recapture, with a new signed clip and live generated 660 Hz audio; a stricter 55-second observation is reported separately and does not erase qualified18. Explicit transcript and AI opt-out; one owned browser on one Mac; following resumed after reader and playback-control interactions. No 55-second latency, continuous sound, sustained cadence, separate-network, physical-device or physical-listening claim.',

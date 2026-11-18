@@ -1,3 +1,6 @@
+// Retired: this historical qualification depends on a pinned manual scoreboard removed on 18 November 2026.
+// Retain the original scenario for evidence provenance; use current room-composer/readable-viewport checks instead.
+throw new Error('Retired: pinned manual scoreboard no longer exists; run current room layout checks');
 import {OWNED_RESOURCE_INPUTS} from './owned-resource-inputs.mjs';
 // Actual app layout plus production scrolling components on synthetic cards and player.
 // No capture, transfer, decode, screen reader or physical-device claim.

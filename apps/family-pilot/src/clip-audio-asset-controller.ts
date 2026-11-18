@@ -2,13 +2,13 @@ import {extractClipAudioAsset} from './clip-audio-asset-source';
 import type {ClipCard} from './clip-contract';
 type Asset={bytes:Uint8Array;durationMs:number};
 type Context={current:()=>boolean;card:(id:string)=>ClipCard|undefined;read:(id:string,signal:AbortSignal)=>Promise<{card:ClipCard;parts:Uint8Array[]}>;publish:(card:ClipCard,asset:Asset,signal:AbortSignal,current:()=>boolean)=>Promise<unknown>;status:(text:string)=>void};
-/** One active extraction and the newest pending clip; never delays video publication. */
+/** One active extraction and up to four waiting clips; never delays video publication. */
 export function createClipAudioAssetController(){
- let ctx:Context|undefined,enabled=false,generation=0,pending:ClipCard|undefined,active:AbortController|undefined;
- function invalidate(){generation++;pending=undefined;active?.abort()}
+ let ctx:Context|undefined,enabled=false,generation=0,pending:ClipCard[]=[],active:AbortController|undefined;
+ function invalidate(){generation++;pending=[];active?.abort()}
  async function run(){
-  const c=ctx,card=pending;if(!c||!enabled||!card||active||!c.current())return;
-  pending=undefined;const v=generation,a=active=new AbortController();
+  const c=ctx;if(!c||!enabled||!pending.length||active||!c.current())return;
+  const card=pending.shift()!;const v=generation,a=active=new AbortController();
   const current=()=>ctx===c&&enabled&&generation===v&&!a.signal.aborted&&c.current()&&card.expiresAtMs>Date.now()&&c.card(card.clipId)?.signature===card.signature;
   const check=()=>{if(!current())throw new DOMException('Clip audio cancelled.','AbortError')};
   try{
@@ -23,7 +23,7 @@ export function createClipAudioAssetController(){
  return {
   attach(c:Context){invalidate();ctx=c;enabled=false;c.status('Clip audio is off.')},
   enable(on:boolean){invalidate();enabled=on;ctx?.status(on?'Audio will be prepared from new recorded clips.':'Clip audio is off.')},
-  enqueue(card:ClipCard){if(enabled&&ctx?.current()){pending=card;void run()}},
+  enqueue(card:ClipCard){if(enabled&&ctx?.current()){pending=pending.filter(item=>item.clipId!==card.clipId);if(pending.length>=4)pending.shift();pending.push(card);void run()}},
   resetSource:invalidate,
   detach(){invalidate();ctx=undefined;enabled=false},
  };

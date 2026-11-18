@@ -1,3 +1,4 @@
+import {readableNarrative} from './public-narrative';
 import {CLIP_ROOM_CARD_LIMIT} from './clip-policy';
 import type {MatchUpdate} from './match-contract';
 import type {CommentaryEntry} from './commentary-room';
@@ -118,9 +119,13 @@ export function createRoomTimeline() {
       const append=candidate?.type==='transcript'&&!candidate.value.uncertainStart&&canAppendTranscript(candidate.value,value);
       const key=append?candidate!.key:`transcript:${++transcriptSequence}`;
       if(append&&candidate?.type==='transcript'){
-        const previouslyVisible=!candidate.value.uncertainStart&&completeTextEnd(candidate.value.members.map(x=>x.text).join(' '))>0;
+        const previousText=candidate.value.members.map(x=>x.text).join(' ');
+        const previouslyVisible=!candidate.value.uncertainStart&&completeTextEnd(previousText)>0,previouslyReadable=readableNarrative(previousText);
         candidate.value.members.push(value);
-        if(!previouslyVisible&&completeTextEnd(candidate.value.members.map(x=>x.text).join(' '))>0){entries.delete(key);entries.set(key,candidate)}
+        const nextText=candidate.value.members.map(x=>x.text).join(' ');
+        // A formerly held passage becomes visible at the later arrival, even if
+        // an earlier sentence had punctuation before an intervening chat post.
+        if((!previouslyVisible&&completeTextEnd(nextText)>0)||(!previouslyReadable&&readableNarrative(nextText))){entries.delete(key);entries.set(key,candidate)}
       }
       else entries.set(key,{key,type:'transcript',value:{members:[value],...(incomplete&&!editorialLead&&!newEditorialLead&&prior?.type==='transcript'&&prior.value.members[0].roomId===value.roomId&&prior.value.members[0].sourceKey===value.sourceKey?{uncertainStart:true}:{})}});
       lastTranscriptId=value.id;transcriptKeys.set(value.id,key);remember(subjectKey('transcript',value.id));return true;

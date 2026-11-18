@@ -38,7 +38,7 @@ test('grouped excerpts keep their individual local discovery order through corre
   timeline.addTranscript(first);timeline.addMatch(note);timeline.addTranscript(later);
   const context={discoveryOrder:(kind,id)=>timeline.discoveryOrder?.(kind,id)};
   let rows=timeline.reconcile([],[],[first,later],[],[note]);
-  assert.equal(rows[0].value.members.length,2);
+  assert.equal(rows.find(row=>row.type==='transcript').value.members.length,2);
   assert.deepEqual(buildReceivedRecap(rows,context).candidates.map(x=>x.sourceId),['note','later']);
   const corrected={...first,text:'The attack is moving forward.',revision:1};
   rows=timeline.reconcile([],[],[corrected,later],[],[note]);

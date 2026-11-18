@@ -1,3 +1,4 @@
+import {readableNarrative,publicCommentary} from './public-narrative';
 import type {TimelineItem} from './room-timeline';
 import {boundClipCaption,isRecognition,type ClipDescription} from './clip-caption-binding';
 import type {CommentaryEntry} from './commentary-room';
@@ -13,7 +14,7 @@ export type RecapExcerpt = {
   sharedAtMs?:number; matchMinute?:number; reportType?:'score'|'editorial'; edited?:boolean; revised?:boolean; correction?:boolean;
 };
 export type ReceivedRecap = {items:RecapExcerpt[]; candidates:RecapExcerpt[]; limitation:string};
-export type RecapContext={description?:(id:string)=>ClipDescription|undefined; commentaryState?:(entry:CommentaryEntry)=>'current'|'unknown'|'stale'; fragmentPosition?:(kind:'clip'|'transcript',id:string)=>ProgrammePosition|undefined; discoveryOrder?:(kind:'transcript'|'clip'|'commentary'|'match',id:string)=>number|undefined};
+export type RecapContext={readableOnly?:boolean; description?:(id:string)=>ClipDescription|undefined; commentaryState?:(entry:CommentaryEntry)=>'current'|'unknown'|'stale'; fragmentPosition?:(kind:'clip'|'transcript',id:string)=>ProgrammePosition|undefined; discoveryOrder?:(kind:'transcript'|'clip'|'commentary'|'match',id:string)=>number|undefined};
 const limitation='Up to five updates in the order they reached this feed. There may be gaps between posts.';
 const identity=(room:string,source:string,id:string)=>JSON.stringify([room,source,id]);
 const complete=(text:string)=>!!text.trim()&&completeTextEnd(text.trim())===text.trim().length;
@@ -32,9 +33,9 @@ export function buildReceivedRecap(items:readonly TimelineItem[], context:RecapC
     if(item.type==='transcript'){
       if(item.value.uncertainStart)continue;
       for(const entry of item.value.members){
-        if(!entry.roomId||!entry.sourceKey||!entry.id||!Number.isSafeInteger(entry.startMs)||!Number.isSafeInteger(entry.endMs)||entry.startMs<0||entry.endMs<=entry.startMs||transcriptNeedsReview(entry)||!complete(entry.text)||entry.text.trim().split(/\s+/u).length<4)continue;
+        if((context.readableOnly&&!readableNarrative(entry.text)&&!correctionLead(entry.text))||!entry.roomId||!entry.sourceKey||!entry.id||!Number.isSafeInteger(entry.startMs)||!Number.isSafeInteger(entry.endMs)||entry.startMs<0||entry.endMs<=entry.startMs||transcriptNeedsReview(entry)||!complete(entry.text)||entry.text.trim().split(/\s+/u).length<4)continue;
         const p=position('transcript',entry);
-        const value:RecapExcerpt={key:item.key,kind:'transcript',correction:correctionLead(entry.text),revised:entry.revision>0,text:entry.text.trim(),sourceKey:entry.sourceKey,sourceId:entry.id,captureSession:p?.recordingId??null,sourceStartMs:entry.startMs,sourceEndMs:entry.endMs,...(p?{position:p}:{})};
+        const value:RecapExcerpt={key:item.key,kind:'transcript',correction:correctionLead(entry.text),revised:entry.revision>0,text:!context.readableOnly||readableNarrative(entry.text)?entry.text.trim():'Correction · open the signed source words',sourceKey:entry.sourceKey,sourceId:entry.id,captureSession:p?.recordingId??null,sourceStartMs:entry.startMs,sourceEndMs:entry.endMs,...(p?{position:p}:{})};
         const candidate={value,order:context.discoveryOrder?.('transcript',entry.id)};
         transcriptById.set(identity(entry.roomId,entry.sourceKey,entry.id),candidate);
         candidatesWithEvidence.push(candidate);
@@ -42,7 +43,7 @@ export function buildReceivedRecap(items:readonly TimelineItem[], context:RecapC
     }else if(item.type==='clip'){
       const card=item.value;
       const description=boundClipCaption(card,context.description?.(card.clipId));
-      if(!description||!complete(description.text))continue;
+      if(!description||!complete(description.text)||(context.readableOnly&&!readableNarrative(description.text)))continue;
       const p=position('clip',{...card,id:card.clipId});
       const value:RecapExcerpt={key:item.key,kind:isRecognition(description)?'clip-transcript':'ai',text:description.text.trim(),sourceKey:card.sourceKey,sourceId:card.clipId,captureSession:p?.recordingId??null,sharedAtMs:card.issuedAtMs,...(p?{position:p}:{})};
       candidatesWithEvidence.push({value,order:context.discoveryOrder?.('clip',card.clipId)});
@@ -52,7 +53,7 @@ export function buildReceivedRecap(items:readonly TimelineItem[], context:RecapC
       // Match the main feed: an edited post no longer carries its original
       // signed Editor classification, even though its text remains usable.
       const correction=isDeskVersion(e.version)&&!e.edited&&e.kind==='correction';
-      const value:RecapExcerpt={key:item.key,kind:'ai',text:e.text.trim(),sourceKey:e.sourceKey,sourceId:e.id,captureSession:null,edited:e.edited,correction};
+      const value:RecapExcerpt={key:item.key,kind:'ai',text:!context.readableOnly||publicCommentary(e)?e.text.trim():(correction?'Correction · open the held words':'Earlier words · open the source'),sourceKey:e.sourceKey,sourceId:e.id,captureSession:null,edited:e.edited,correction};
       candidatesWithEvidence.push({value,order:context.discoveryOrder?.('commentary',e.id),evidence:e.edited?undefined:e.evidence.map(p=>identity(p.transcript.roomId,p.transcript.sourceKey,p.transcript.id))});
     }else if(item.type==='match'){
       const e=item.value;
