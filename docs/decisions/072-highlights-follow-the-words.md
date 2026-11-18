@@ -38,6 +38,10 @@ highlights, the best bits, fewer and better.
    after 40 seconds without verified progress, the post's button reads "Video did not arrive · Try again", and while
    a video is arriving the button shows how far it has got ("Preparing video… 42%").
 
+### Football goal clip boundaries
+
+The editor places the scoring call and its corroborating crowd response on the recorder’s time axis. It requests the entire observed span, plus build-up and reaction, subject to the existing media, duration and publication limits. A preceding chance or penalty clip can satisfy the goal request if it covers that context. If it ends during the scoring action, the confirmed goal has priority for a follow-up clip. The recorder measures its start when capture actually begins, so time spent choosing a tab does not count as uncertainty in the recording clock.
+
 ## Consequences
 
 - In the first two minutes, genuine highlight cues may produce video; routine clips wait until ten minutes without a clip.

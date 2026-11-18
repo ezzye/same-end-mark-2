@@ -1632,7 +1632,7 @@ function setProgrammeEventSource(source?:TranscriptSource){
     }
     moments.observeFusedGoal(origin+event.atMs,frames&&score?{
      score,lastOldMonoMs:origin+frames.lastOldMs,firstChangedMonoMs:origin+frames.firstChangedMs,
-    }:undefined);
+    }:undefined,{startMs:origin+event.startMs,endMs:origin+event.endMs});
    }
    if(capture.queue.length<24)capture.queue.push(event);
    void sendProgrammeEvents(capture);

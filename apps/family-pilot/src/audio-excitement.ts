@@ -7,7 +7,7 @@ export type ExcitementEvent = {startMs:number; endMs:number; levelRiseDb:number;
 export type ExcitementOptions = {rate?:number; onEvent:(event:ExcitementEvent)=>void};
 
 const WARM_UP_MS=10_000, BASE_TAU_MS=30_000, SHORT_TAU_MS=1_000;
-const RISE_DB=6, RISE_WITH_PITCH_DB=2, PITCH_RISE=1.22, OPEN_MS=1_200, GAP_MS=400, CLOSE_MS=1_500, MAX_MS=20_000, COOLDOWN_MS=45_000;
+const RISE_DB=6, RISE_WITH_PITCH_DB=2, PITCH_RISE=1.22, OPEN_MS=1_200, GAP_MS=400, CLOSE_MS=1_500, MAX_MS=20_000, COOLDOWN_MS=45_000, REARM_QUIET_MS=2_500;
 const SILENCE_DB=-60, WHISTLE_LOW_HZ=2_500, WHISTLE_HIGH_HZ=4_800, WHISTLE_SHARE=0.45, WHISTLE_BLOCKS=2;
 
 function fftMagnitudes(block:Float32Array):Float32Array {
@@ -28,11 +28,12 @@ const median=(values:number[])=>{if(!values.length)return 0;const s=[...values].
 export function createAudioExcitement(options:ExcitementOptions) {
   const rate=options.rate??16000;
   let first:number|undefined,base:number|undefined,short:number|undefined,whistleRun=0,lastWhistle=-Infinity,cooldownUntil=-Infinity;
+  let quietSince:number|undefined;
   let pitches:{at:number;hz:number}[]=[],basePitch=0,pitchChecked=-Infinity;
   let voiceLevels:{at:number;db:number}[]=[],voiceBase:number|undefined;
   let rising:{since:number;last:number}|undefined,surge:{start:number;last:number;level:number;pitch:number}|undefined,events=0,whistles=0;
   const close=(endMs:number,endedBy:ExcitementEvent['endedBy'])=>{
-    const s=surge!;surge=undefined;rising=undefined;cooldownUntil=endMs+COOLDOWN_MS;events++;
+    const s=surge!;surge=undefined;rising=undefined;quietSince=undefined;cooldownUntil=endMs+COOLDOWN_MS;events++;
     try{options.onEvent({startMs:Math.round(s.start),endMs:Math.round(Math.max(endMs,s.start+1)),levelRiseDb:Math.round(s.level*10)/10,pitchRise:Math.round(s.pitch*100)/100,endedBy})}catch{/* The listener is an observer. */}
   };
   return {
@@ -41,10 +42,15 @@ export function createAudioExcitement(options:ExcitementOptions) {
       const n=block.length;if(!(block instanceof Float32Array)||n<256||(n&(n-1))!==0||!Number.isFinite(startMs))return;
       const ms=n/rate*1000,at=startMs+ms;first??=startMs;
       let sum=0;for(let i=0;i<n;i++)sum+=block[i]*block[i];const db=10*Math.log10(sum/n+1e-12);
-      if(db<SILENCE_DB){whistleRun=0;if(surge&&at-surge.last>=CLOSE_MS)close(surge.last,'quiet');return}
+      if(db<SILENCE_DB){
+        whistleRun=0;
+        if(surge&&at-surge.last>=CLOSE_MS)close(surge.last,'quiet');
+        if(!surge){quietSince??=startMs;if(at-quietSince>=REARM_QUIET_MS)cooldownUntil=-Infinity;}
+        return;
+      }
       short=short===undefined?db:short+(db-short)*Math.min(1,ms/SHORT_TAU_MS);
       // The baseline follows the programme's ordinary level and stands still while something is happening.
-      if(base===undefined)base=db;else if(!surge&&!rising)base+=(db-base)*Math.min(1,ms/BASE_TAU_MS);
+      if(base===undefined)base=db;else if(!surge&&!rising&&at>=cooldownUntil)base+=(db-base)*Math.min(1,ms/BASE_TAU_MS);
       const spectrum=fftMagnitudes(block),hz=rate/n,lo=Math.round(WHISTLE_LOW_HZ/hz),hi=Math.min(spectrum.length-3,Math.round(WHISTLE_HIGH_HZ/hz));
       let total=0,peak=lo;for(let i=Math.round(300/hz);i<spectrum.length;i++)total+=spectrum[i];for(let i=lo;i<=hi;i++)if(spectrum[i]>spectrum[peak])peak=i;
       let narrow=0;for(let i=peak-2;i<=peak+2;i++)narrow+=spectrum[i]??0;
@@ -68,11 +74,17 @@ export function createAudioExcitement(options:ExcitementOptions) {
         else if(at-surge.last>=CLOSE_MS)close(surge.last,'quiet');
         return;
       }
-      if(at<cooldownUntil){rising=undefined;return}
+      if(at<cooldownUntil){
+        // One sustained roar stays one event, but a genuine return to the
+        // learned level lets us hear the next reaction during live play.
+        quietSince=rise<=RISE_WITH_PITCH_DB?quietSince??startMs:undefined;
+        if(quietSince===undefined||at-quietSince<REARM_QUIET_MS)return;
+        cooldownUntil=-Infinity;
+      }
       if(hot){rising=rising?{since:rising.since,last:at}:{since:startMs,last:at};if(at-rising.since>=OPEN_MS)surge={start:rising.since,last:at,level:rise,pitch:pitchRise}}
       else if(rising&&at-rising.last>GAP_MS)rising=undefined;
     },
-    reset(){first=base=short=undefined;whistleRun=0;lastWhistle=cooldownUntil=pitchChecked=-Infinity;pitches=[];voiceLevels=[];voiceBase=undefined;basePitch=0;rising=surge=undefined},
+    reset(){first=base=short=quietSince=undefined;whistleRun=0;lastWhistle=cooldownUntil=pitchChecked=-Infinity;pitches=[];voiceLevels=[];voiceBase=undefined;basePitch=0;rising=surge=undefined},
     stats(){return {events,whistles,surging:!!surge,baseDb:base===undefined?null:Math.round(base*10)/10,basePitchHz:Math.round(basePitch)}},
   };
 }

@@ -73,6 +73,18 @@ const comeback = /\bback in the (?:game|match)\b/i;
 const currentScoreline = /\bit(?:'s| is)\s+(?:[0-9]{1,2}|nil|one|two|three|four|five)(?:\s*[-–:]\s*|\s+)(?:[0-9]{1,2}|nil|one|two|three|four|five)\s+to\s+[a-z]/i;
 const ordinalForSide = /^(?:a|the|his|her|their) (?:second|third|fourth|fifth) for [a-z]/i;
 const scoringWithOrdinal = /\b(?:scores|they score)\b[^.!?]{0,25}\b(?:second|third|fourth|fifth)\s+for\s+[a-z]/i;
+// Recognition can drop the separator from a two-part score immediately after
+// a live call, or split an ordinal result into a second sentence.
+const compactScoreCall = /\bit(?:'s| is) in\b[, ]+(?:and )?it(?:'s| is) [0-9]{2}\s*[!.?…]*$/i;
+const ordinalCall = /\b(?:scores|has scored|have scored)\b[!.…]+\s*(?:a|the|his|her|their) (?:second|third|fourth|fifth) for [a-z]/i;
+// When ASR loses the scoring verb, only a team ordinal spoken at the end of
+// the play can qualify. Require the attacking move, a commentator reaction
+// and the crowd independently; a third corner or substitution is routine.
+const scoredAtEnd = /\b(?:scores|has scored|have scored)\s*[!.…]*$/i;
+const teamOrdinalAtEnd = /(?:^|[,!.…]\s*|\band\s+)(?:a|the) (?:second|third|fourth|fifth) for (?:the )?[a-z][a-z' -]{0,35}[.!…]*$/i;
+const attackingPass = /\b(?:through ball|through on goal|one[ -]on[ -]one|(?:plays?|sends?|slips?|feeds?|feeding) (?:it|the ball|him|her) through)\b/i;
+const scoringReaction = /\b(?:what(?:'s| is)? (?:on earth|a finish|a goal)|unbelievable|what a moment|cannot believe|can't believe)\b/i;
+const otherOrdinal = /\b(?:corners?|bookings?|cards?|fouls?|free[ -]kicks?|throw[ -]ins?|substitut(?:e|es|ion|ions)|saves?|attempts?|shots? on target)\b/i;
 // Whisper can split an action immediately before "goal lead". A following
 // present-tense lead statement must independently confirm the same margin.
 const unfinishedLeadAction = /\b(?:heads?|towers?|powers?|fires?|puts?|sends?)\b[^.!?]{0,45}\binto (?:a |the )?(one|two|three|four|five|[1-5])[-, ]*$/i;
@@ -172,11 +184,15 @@ function textCue(input:TextInput):TextCue|undefined {
   // A sponsor line shown over live action is commonplace.
   if(sponsor.test(text)&&ad<=2)ad=0;
   let direct=false, outcome:Outcome|undefined;
-  if(!isReplay&&!veto&&!breaks&&ad<2)for(const clause of text.match(/[^.!?]+[.!?]?/g)??[]){
-    if(nonCurrent.test(clause)||scoringStatistic(clause))continue;
-    direct ||= isGoalEventCue(clause) || presentCall.test(clause) || scoringWithOrdinal.test(clause);
-    outcome ??= outcomes.find(rule=>rule.pattern.test(clause))?.name;
-    if(scoringWithOrdinal.test(clause) || (direct && ordinalForSide.test(clause.trim())))outcome ??= 'extend';
+  if(!isReplay&&!veto&&!breaks&&ad<2){
+    for(const clause of text.match(/[^.!?]+[.!?]?/g)??[]){
+      if(nonCurrent.test(clause)||scoringStatistic(clause))continue;
+      direct ||= isGoalEventCue(clause) || presentCall.test(clause) || scoringWithOrdinal.test(clause);
+      outcome ??= outcomes.find(rule=>rule.pattern.test(clause))?.name;
+      if(!outcome&&compactScoreCall.test(clause))outcome='scoreline';
+      if(scoringWithOrdinal.test(clause) || (direct && ordinalForSide.test(clause.trim())))outcome ??= 'extend';
+    }
+    if(!outcome&&!nonCurrent.test(text)&&ordinalCall.test(text))outcome='extend';
   }
   return {...input,text,words,goal:direct||!!outcome,outcome,replay:isReplay,veto,ad:returns ? 0 : ad,breaks,returns,
     sponsorIdent:sponsorIdent.test(text), transitionContext:transitionContext.test(text),
@@ -301,6 +317,16 @@ export function createProgrammeEventFusion(options:{onEvent:(event:ProgrammeEven
     return blocked(Math.max(0,atMs-2_000),atMs+2_000)||replayAt(atMs)||
       texts.some(t=>t.veto && t.startMs>=atMs-5_000 && t.startMs<=atMs+10_000);
   }
+  function nearestCrowd(call:TextCue,beforeMs:number,afterMs:number) {
+    let closest:CrowdInput|undefined, distance=Infinity;
+    for(const surge of crowds){
+      if(surge.endMs>nowMs || !overlap(call.startMs-beforeMs,call.endMs+afterMs,surge) ||
+        goalBlocked(surge.startMs))continue;
+      const gap=Math.max(call.startMs-surge.endMs,surge.startMs-call.endMs,0);
+      if(gap<distance){closest=surge;distance=gap;}
+    }
+    return closest;
+  }
   function reportGoal(atMs:number,span:Span) {
     if(goalBlocked(atMs)||finishedGoals.some(goal=>Math.abs(atMs-goal)<22_000))return;
     finishedGoals.push(atMs);
@@ -334,13 +360,24 @@ export function createProgrammeEventFusion(options:{onEvent:(event:ProgrammeEven
     // Adjacent spoken clauses can describe the action and its result separately.
     const narration=texts.filter(t=>!t.replay&&!t.veto&&!nonCurrent.test(t.text)&&t.endMs<=nowMs&&!replayAt(t.startMs));
     for(const call of narration){
+      if(!call.outcome && (teamOrdinalAtEnd.test(call.text) || (call.goal && scoredAtEnd.test(call.text))) &&
+         call.startMs+GOAL_TEXT_WAIT_MS<=nowMs &&
+         nowMs-call.endMs<=GOAL_TEXT_WAIT_MS+14_000 && !goalBlocked(call.startMs)){
+        const move=narration.find(t=>t.endMs>=call.startMs-6_000 && t.startMs<=call.startMs && attackingPass.test(t.text));
+        const reaction=narration.find(t=>t.startMs>=call.endMs && t.startMs<=call.endMs+7_000 && scoringReaction.test(t.text));
+        const surge=nearestCrowd(call,8_000,4_000);
+        if(move && reaction && surge && !texts.some(t=>overlap(move.startMs,reaction.endMs,t) &&
+          (t.veto || t.replay || otherOrdinal.test(t.text) || nonCurrent.test(t.text)))){
+          reportGoal(call.startMs,{startMs:Math.min(move.startMs,surge.startMs),endMs:Math.max(call.endMs,reaction.endMs,surge.endMs)});
+        }
+      }
       const comebackCall=comeback.test(call.text);
       const margin=marginNumber(unfinishedLeadAction.exec(call.text)?.[1]);
       if(!comebackCall&&!margin)continue;
       if(call.startMs+GOAL_TEXT_WAIT_MS>nowMs || nowMs-call.endMs>GOAL_TEXT_WAIT_MS+14_000 || goalBlocked(call.startMs))continue;
       const result=narration.find(t=>t!==call && t.startMs>=call.startMs && t.startMs<=call.endMs+8_000 &&
         (comebackCall?currentScoreline.test(t.text):marginNumber(spokenLeadMargin.exec(t.text)?.[1])===margin));
-      const surge=crowds.find(s=>s.endMs<=nowMs&&overlap(call.startMs-(margin?14_000:8_000),call.startMs+2_000,s));
+      const surge=nearestCrowd(call,margin?14_000:8_000,2_000);
       if(!surge||!result)continue;
       reportGoal(call.startMs,{startMs:Math.min(call.startMs,surge.startMs),endMs:Math.max(result.endMs,surge.endMs)});
     }
@@ -351,10 +388,7 @@ export function createProgrammeEventFusion(options:{onEvent:(event:ProgrammeEven
       // A transcript timestamp marks the whole spoken segment. The scoring
       // word can be at its end. A delayed crowd reaction may start in the
       // next acoustic window after a short ASR segment.
-      const outcomeCall=!!call.outcome;
-      const surge=crowds.find(s=>s.endMs<=nowMs && (outcomeCall
-        ? overlap(call.startMs-10_000,call.endMs+8_000,s)
-        : overlap(call.startMs-5_000,call.startMs+7_000,s)));
+      const surge=nearestCrowd(call,call.outcome?10_000:5_000,call.outcome?8_000:7_000);
       if(!surge||!nearby.some(t=>t.outcome))continue;
       reportGoal(voiced.startMs,{startMs:Math.min(voiced.startMs,surge.startMs),
         endMs:Math.max(...nearby.map(t=>t.endMs),surge.endMs)});

@@ -42,3 +42,9 @@ test('ordinary voices returning after silence do not spend the acoustic allowanc
 test('reset discards the previous source speech baseline',()=>{
  const events=[],listener=createAudioExcitement({onEvent:e=>events.push(e)});let clock={sample:0};feed(listener,clock,20,{crowd:.003,voice:0});feed(listener,clock,12,{crowd:.003,voice:.09});listener.reset();clock={sample:0};feed(listener,clock,30,{crowd:.003,voice:0});feed(listener,clock,10,{crowd:.003,voice:.02});feed(listener,clock,5,{crowd:.2,voice:.02});feed(listener,clock,10,{crowd:.003,voice:.02});assert.equal(events.length,1);assert(events[0].startMs>=39000&&events[0].startMs<42000);
 });
+
+test('a settled crowd lets a new reaction through before the previous cooldown expires',()=>{
+ const {events}=run([[40,{}],[5,{crowd:0.2}],[8,{}],[6,{crowd:0.2}],[10,{}]]);
+ assert.equal(events.length,2);
+ assert(events[1].startMs>52_000&&events[1].startMs<55_000);
+});
