@@ -13,3 +13,9 @@ The independent Editor inspected the received writing and sampled frames. The in
 The underlying cohort has two goals, two replays and two advertisement windows. One of the six had a signed score transition suitable for this change. The Foxborough goal still lacked reliable contemporaneous team attribution. The surrounding automatic speech can be fragmentary. The native trial did not produce an Editor post. The provider and its prompts were unchanged, so this trial made no new external model calls. With synthetic aligned evidence, a separate view test checks the clip before, during and after the arrival of an Editor passage.
 
 This increment contributes evidence to SF-01 and SF-06. The whole-match, supporter, editorial and cross-device gates remain open.
+
+## Combined candidate
+
+The subsequent Best Picture release changed viewer quality selection. On the combined source, one native capture of the same match produced a speech-selected clip and eight transcript packets. The last displayed old score and the first displayed new score were 27.6 seconds apart. The monitor waited 43 seconds for a signed score clip and timed out. Its absence is consistent with the detector’s 16-second continuity requirement. The interval of the underlying raw OCR decisions was not fully instrumented. A separate recorded-input trial on this combined build reached the peer with the signed before-and-after outcome. The browser resource guard stopped that trial before deliberate playback could be verified. These runs remain partial.
+
+The full local regression suite passed 2,407 checks, along with 75 directory checks. GitHub did not start the hosted composer job because of the account’s billing restriction.
