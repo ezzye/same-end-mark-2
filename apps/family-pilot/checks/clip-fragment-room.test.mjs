@@ -53,7 +53,7 @@ function engine(sources = {}) {
     },
   };
 }
-const item = (kind, sequence, value) => ({
+const item = (kind, sequence, value, length = 100 + sequence) => ({
   kind,
   track: 'muxed',
   sequence,
@@ -61,9 +61,9 @@ const item = (kind, sequence, value) => ({
   durationMs: sequence ? 1000 : 0,
   mime: 'video/mp4; codecs="avc1.42E01E"',
   codecConfigId: 'test',
-  bytes: new Uint8Array(100 + sequence).fill(value),
+  bytes: new Uint8Array(length).fill(value),
 });
-async function setup() {
+async function setup(mediaBytes) {
   const identity = await createSourceIdentity(),
     host = createClipRoom(),
     he = engine();
@@ -78,7 +78,7 @@ async function setup() {
     canForward: () => true,
     changed() {},
   });
-  const inputs = [item('init', 0, 1), item('media', 1, 2), item('media', 2, 3)];
+  const inputs = [item('init', 0, 1), item('media', 1, 2, mediaBytes), item('media', 2, 3)];
   const card = await host.publish('Moment', inputs, 2000, new AbortController().signal);
   return { identity, host, he, card, inputs };
 }
@@ -406,4 +406,136 @@ test('a rejoined fragment supplier can retry under the same member id without lo
   try { result = await download; } finally { clearTimeout(timeout); }
   assert.deepEqual(result, f.inputs.map(x => x.bytes));
   assert.equal(calls.filter(peers => peers.includes('helper')).length, 2);
+});
+
+async function handoverFixture(t, {deliberate = true, staleInventory = false, secondFails = false} = {}) {
+  const pieceLength = 16384;
+  const f = await setup(2 * pieceLength + 113), receiver = createClipRoom();
+  const e = engine({host: f.he, first: f.he, second: f.he, third: f.he});
+  const abort = new AbortController(), reads = [], reports = [], delivered = [], attempts = [];
+  const peers = ['host', 'first', 'second', 'third'];
+  const fetch = e.fetch.bind(e);
+  let firstLeft, secondLeft;
+  const firstDeparture = new Promise(resolve => { firstLeft = resolve; });
+  const secondDeparture = new Promise(resolve => { secondLeft = resolve; });
+  t.after(() => { abort.abort(); receiver.clear(); f.host.clear(); });
+  e.fetch = async (d, candidates, signal, progress, lease) => {
+    if (d.kind !== 'media' || d.sequence !== 1) return fetch(d, candidates, signal, progress, lease);
+    const [peer] = candidates;
+    assert(candidates.length === 1 && peers.includes(peer));
+    attempts.push(peer);
+    const received = new Uint8Array(d.lengthBytes);
+    let verifiedBytes = 0, remoteVerifiedBytes = 0;
+    // Model the engine's resume contract: seeded pieces are local and only
+    // missing pieces contribute to this supplier's verified remote payload.
+    for (let index = 0, offset = 0; offset < d.lengthBytes; index++, offset += pieceLength) {
+      let piece = lease.get(index);
+      if (!piece) {
+        piece = f.he.cache.get(d.infoHash).slice(offset, offset + pieceLength);
+        assert(lease.put(index, piece));
+        reads.push([peer, index]);
+        remoteVerifiedBytes += piece.length;
+      }
+      received.set(piece, offset);
+      verifiedBytes += piece.length;
+      progress?.({verifiedBytes, totalBytes: d.lengthBytes, remoteVerifiedBytes});
+      if ((peer === 'host' || peer === 'first' || peer === 'second' && secondFails) && remoteVerifiedBytes) {
+        if (!staleInventory) {
+          peers.splice(peers.indexOf(peer), 1);
+          receiver.forgetPeer(peer);
+        }
+        if (peer === 'host') firstLeft();
+        else if (peer === 'first') secondLeft();
+        else claim('third');
+        throw new PeerFetchUnavailable(`${peer} left during object`);
+      }
+    }
+    e.cache.set(d.infoHash, received);
+    return received;
+  };
+  receiver.attach({roomId:'room', sourceKey:f.identity.publicKey, engine:e, current:()=>true,
+    peers:()=>peers, send:()=>true, canForward:()=>true, changed() {}});
+  const claim = peer => receiver.receive(peer, JSON.stringify({type:'clip-have', clipIds:[f.card.clipId]}));
+  receiver.receive('host', JSON.stringify(f.card));
+  claim('host');
+  const download = receiver.download(f.card.clipId, abort.signal, p => reports.push(p), false, {
+    deliberate, startupFirst: true, onVerifiedFragment: (_bytes, index) => delivered.push(index),
+  });
+  // Race failure against each stage so a regression fails with the transfer's own error.
+  await Promise.race([firstDeparture, download]);
+  if (staleInventory) {
+    claim('host');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(attempts, ['host']);
+  }
+  claim('first');
+  await Promise.race([secondDeparture, download]);
+  return {f, receiver, abort, claim, download, attempts, reads, reports, delivered};
+}
+
+test('one Get keeps verified pieces through two departures during the same object', {timeout: 1500}, async t => {
+  const {f, receiver, claim, download, attempts, reads, reports, delivered} = await handoverFixture(t);
+  claim('second');
+  const result = await download;
+  assert.deepEqual(result, f.inputs.map(x => x.bytes));
+  assert.deepEqual(attempts, ['host', 'first', 'second']);
+  assert.deepEqual(reads, [['host', 0], ['first', 1], ['second', 2]]);
+  assert.deepEqual(delivered, [0, 1, 2]);
+  assert(reports.every((p, i) => !i || p.verifiedBytes > reports[i - 1].verifiedBytes));
+  assert.equal(reports.at(-1).verifiedBytes, f.card.totalBytes);
+  assert.equal(reports.at(-1).remoteVerifiedBytes, f.inputs[1].bytes.length);
+  assert.equal(receiver.reservedBytes, 0);
+  assert.equal(receiver.has(f.card.clipId), true);
+});
+
+test('repeated failed holders cannot spend either handover and cancellation clears the wait', {timeout: 1500}, async t => {
+  const {f, receiver, abort, claim, download, attempts, reads, delivered} = await handoverFixture(t, {staleInventory:true});
+  for (let i = 0; i < 3; i++) {
+    claim('first');
+    claim('host');
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  assert.deepEqual(attempts, ['host', 'first']);
+  assert.deepEqual(reads, [['host', 0], ['first', 1]]);
+  abort.abort();
+  await assert.rejects(download, {name:'AbortError'});
+  assert.equal(receiver.reservedBytes, 0);
+  assert.equal(receiver.has(f.card.clipId), false);
+  assert.equal(receiver.busy, false);
+  assert.deepEqual(delivered, [0]);
+  claim('second');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(attempts, ['host', 'first']);
+});
+
+test('background preparation still ends after one handover', {timeout: 1500}, async t => {
+  const {f, receiver, claim, download, attempts} = await handoverFixture(t, {deliberate:false});
+  claim('second');
+  await assert.rejects(download, {name:'PeerFetchUnavailable', message:'first left during object'});
+  assert.deepEqual(attempts, ['host', 'first']);
+  assert(receiver.reservationFor(f.card.clipId) > 0, 'verified pieces remain resumable');
+  assert.equal(receiver.has(f.card.clipId), false);
+});
+
+test('a deliberate download releases its slot when the second supplier wait expires', {timeout: 1500}, async t => {
+  t.mock.timers.enable({apis:['setTimeout']});
+  const {f, receiver, claim, download, attempts} = await handoverFixture(t);
+  const failed = assert.rejects(download, {name:'PeerFetchUnavailable', message:'first left during object'});
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(15000);
+  await failed;
+  claim('second');
+  assert.deepEqual(attempts, ['host', 'first']);
+  assert(receiver.reservationFor(f.card.clipId) > 0, 'verified pieces remain resumable');
+  assert.equal(receiver.busy, false);
+});
+
+test('a deliberate download ends after two handovers even when another supplier offers', {timeout: 1500}, async t => {
+  const {f, receiver, claim, download, attempts} = await handoverFixture(t, {secondFails:true});
+  claim('second');
+  await assert.rejects(download, {name:'PeerFetchUnavailable', message:'second left during object'});
+  assert.deepEqual(attempts, ['host', 'first', 'second']);
+  assert.equal(receiver.available(f.card.clipId), 1, 'another supplier still offers');
+  assert(receiver.reservationFor(f.card.clipId) > 0, 'verified pieces remain resumable');
+  assert.equal(receiver.busy, false);
 });

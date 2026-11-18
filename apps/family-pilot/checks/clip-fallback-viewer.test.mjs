@@ -116,7 +116,7 @@ test('reentrant Get during admission retains the later request and current playe
 test('Get preempts unrelated automatic preparation when no player needs protection',async()=>{
  const automatic=deferred(), manual=deferred(), h=setup(2,undefined,{clickOnly:true,prepareOnly:true});let signal;
  try{
-  h.download=(id,s)=>{h.calls.push(id);if(id==='c1'){signal=s;return automatic.promise}return manual.promise};
+  h.download=(id,s,_progress,_local,options)=>{h.calls.push(id);if(id==='c1'){assert.equal(options,undefined);signal=s;return automatic.promise}assert.deepEqual(options,{deliberate:true});return manual.promise};
   h.viewer.start('highlights');await tick();assert.deepEqual(h.calls,['c1']);
   h.viewer.request('c0','get');assert.equal(signal.aborted,true);automatic.reject(Error('cancelled'));await tick();await tick();assert.deepEqual(h.calls,['c1','c0']);manual.resolve([Uint8Array.of(1)]);await tick();
  }finally{h.close()}
@@ -166,7 +166,7 @@ test('Get waits for an in-flight progressively mounted Play and preserves it',as
  globalThis.MediaSource=class extends EventTarget {static isTypeSupported(){return true}};
  const h=setup(2,undefined,{clickOnly:true,prepareOnly:true,localPlaybackCurrent:()=>true,progressive:()=>true});
  try{
-  h.download=(id,s,_progress,_local,options)=>{h.calls.push(id);if(id==='c0'){signalA=s;fragmentA=options.onVerifiedFragment;return a.promise}return b.promise};
+  h.download=(id,s,_progress,_local,options)=>{h.calls.push(id);assert.equal(options?.deliberate,true);if(id==='c0'){signalA=s;fragmentA=options.onVerifiedFragment;return a.promise}return b.promise};
   h.viewer.request('c0','play');await tick();fragmentA(Uint8Array.of(1),0,{mime:'video/mp4'});const url=h.video.src;assert(url);
   h.video.currentTime=5;h.video.muted=false;h.viewer.request('c1','get');await tick();assert.equal(signalA.aborted,false);assert.deepEqual(h.calls,['c0']);assert.equal(h.video.src,url);
   a.resolve([Uint8Array.of(1)]);await tick();await tick();assert.deepEqual(h.calls,['c0','c1']);b.resolve([Uint8Array.of(2)]);await tick();assert.equal(h.video.src,url);assert.equal(h.video.currentTime,5);assert.equal(h.video.muted,false);assert.equal(h.viewer.selection.clipId,'c0');
