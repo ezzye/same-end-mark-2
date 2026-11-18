@@ -8,11 +8,16 @@ const correction = /\b(?:correction|I (?:stand corrected|meant|was wrong)|rather
 const revisedCall = /(?:^|[.!?]\s+)no,?\s+(?:it|that) (?:is|was)\b/i;
 const replayOrUncertainty = /\b(?:replays?|replayed|shown again|earlier in the (?:game|match|half)|may(?:be| have| be)|might|perhaps|possibly|not sure|can(?:not|[’']t) tell|looks? (?:like|as (?:if|though)))\b/i;
 
+/** Preserve a recorded correction, replay or qualification when choosing words to quote. */
+export function clipSpeechQualification(text:string):number {
+ return (correction.test(text)||revisedCall.test(text))?2:replayOrUncertainty.test(text)?1:0;
+}
+
 export function qualifiedClipSample(samples: readonly ClipAudioProof[]): ClipAudioProof | undefined {
   let selected: ClipAudioProof | undefined;
   let priority = 0;
   for (const sample of samples) {
-    const rank = (correction.test(sample.text) || revisedCall.test(sample.text)) ? 2 : replayOrUncertainty.test(sample.text) ? 1 : 0;
+    const rank = clipSpeechQualification(sample.text);
     if (rank > priority || rank > 0 && rank === priority && selected && sample.sampleStartMs > selected.sampleStartMs) {
       selected = sample;
       priority = rank;

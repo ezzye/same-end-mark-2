@@ -624,3 +624,40 @@ test('a readable transcript paragraph stays visible while the next sentence is u
  const row=f.timeline.children.find(n=>n.dataset.entryType==='transcript');
  assert(row&&!row.hidden);
 });
+
+test('an automatic video carries programme words while Get waits and after arrival, until the evidence changes',()=>{
+ let local=false;
+ const f=fixture({clipState:()=>({local,available:1,busy:false})});
+ f.api.setSocialFeed(true);
+ const identity={roomId:'room',sourceKey:'source'};
+ const card={...clip,value:{...clip.value,...identity,signature:'video',
+  caption:'Recorded moment · about 2026-11-17T13:57:00Z · Audio suggests a possible moment · partial context'}};
+ const entry={...identity,id:'speech',signature:'words',revision:0,startMs:1200,endMs:2500,
+  text:'The goalkeeper palms the shot away. The defender clears the loose ball.'};
+ const passage={key:'transcript:speech',type:'transcript',value:{members:[entry]}};
+ let recording='r';
+ f.api.setFragmentPosition((kind,id)=>({...identity,subject:{kind,id,signature:kind==='clip'?'video':'words'},
+  recordingId:kind==='clip'?'r':recording,startMs:kind==='clip'?0:1200,endMs:kind==='clip'?10000:2500,uncertaintyMs:30}));
+ const nodes=n=>[n,...n.children.flatMap(nodes)];
+ const render=(row=passage,video=card)=>{
+  f.api.render([video,row]);
+  return f.timeline.children.find(r=>r.dataset.entryType==='clip');
+ };
+ const initial=render();
+ const summary=nodes(initial).find(n=>n.textContent==='Programme transcript · '+entry.text);
+ assert(summary && !summary.hidden);
+ assert.equal(initial.dataset.postFormat,'text');
+ assert(nodes(initial).some(n=>n.tag==='button'&&!n.hidden&&n.textContent==='Get video'));
+ local=true;
+ assert.equal(render(),initial);
+ assert.equal(summary.textContent,'Programme transcript · '+entry.text);
+ recording='different';
+ render();
+ assert.equal(summary.textContent,'Audio suggests a possible moment');
+ recording='r';
+ render({...passage,value:{members:[{...entry,text:'A revised statement awaits a new signed time.',signature:'new-signature',revision:1}]}});
+ assert.equal(summary.textContent,'Audio suggests a possible moment');
+ render(passage,{...card,value:{...card.value,caption:'The goalkeeper warms up'}});
+ assert.equal(summary.textContent,'The goalkeeper warms up');
+ assert.equal(f.actions,0);
+});
