@@ -8,7 +8,7 @@ export function createMediaLadderControlClient(send:(message:unknown)=>void,curr
   if(!current()||signal.aborted||pending.size>=2){reject(Error('Smaller-video session unavailable'));return}
   const requestId=crypto.randomUUID();const abort=()=>{const p=pending.get(requestId);if(p){pending.delete(requestId);p.clear();reject(new DOMException('Cancelled','AbortError'))}},timer=setTimeout(()=>{const p=pending.get(requestId);if(p){pending.delete(requestId);p.clear();reject(Error('Smaller-video request timed out'))}},15000);
   const clear=()=>{clearTimeout(timer);signal.removeEventListener('abort',abort)};pending.set(requestId,{resolve,reject,clear});signal.addEventListener('abort',abort,{once:true});
-  try{send({type:'media-ladder-request',requestId,sourceKey,operation,body})}catch(e){pending.delete(requestId);clear();reject(e)}
+  try{const message={type:'media-ladder-request',requestId,sourceKey,operation,body};if(new TextEncoder().encode(JSON.stringify(message)).byteLength>30*1024)throw Error('Smaller-video metadata exceeds socket limit');send(message)}catch(e){pending.delete(requestId);clear();reject(e)}
  })}
  };
 }

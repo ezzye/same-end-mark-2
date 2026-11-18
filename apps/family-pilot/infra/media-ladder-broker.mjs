@@ -13,13 +13,21 @@ const eq=(a,b)=>{if(!isHash(a)||!isHash(b))return false;return timingSafeEqual(B
  * is durable and idempotent by job.id; getJobResult(job) returns pending or a
  * trusted {status:'complete', key, sha256, bytes} / {status:'failed',code};
  * signDownload({key,expiresSeconds}) issues a publisher-only short-lived URL.
+ * getQueueDepth() reports approximate queued, delayed and in-flight work.
  * Store implements state-store.mjs get/transact optimistic CAS semantics.
  */
 export function createMediaLadderBroker({enabled=false,authorizePublisher,verifySignedParent,store,cloud,clock=()=>Date.now(),limits={}}={}){
  const maxDailyPublisher=limits.maxDailyPublisher??30,maxDailyRoom=limits.maxDailyRoom??100,maxMinutePublisher=limits.maxMinutePublisher??3,maxMinuteRoom=limits.maxMinuteRoom??10;
- if(enabled && (![authorizePublisher,verifySignedParent,clock].every(x=>typeof x==='function') || !store?.get || !store?.transact || !cloud?.signUpload || !cloud?.headInput || !cloud?.startJob || !cloud?.getJobResult || !cloud?.signDownload)) throw new Error('missing required trusted adapters');
- if(![maxDailyPublisher,maxDailyRoom,maxMinutePublisher,maxMinuteRoom].every(x=>Number.isInteger(x)&&x>0)) throw new Error('invalid limits');
+ const maxDailyJobs=limits.maxDailyJobs??100;
+ const maxDailyInputBytes=limits.maxDailyInputBytes??512*1024*1024;
+ const maxQueueDepth=limits.maxQueueDepth??10;
+ if(enabled && (![authorizePublisher,verifySignedParent,clock].every(x=>typeof x==='function') || !store?.get || !store?.transact || !cloud?.signUpload || !cloud?.headInput || !cloud?.startJob || !cloud?.getJobResult || !cloud?.signDownload || typeof cloud?.getQueueDepth!=='function')) throw new Error('missing required trusted adapters');
+ if(![maxDailyPublisher,maxDailyRoom,maxMinutePublisher,maxMinuteRoom,maxDailyJobs,maxDailyInputBytes,maxQueueDepth].every(x=>Number.isSafeInteger(x)&&x>0)) throw new Error('invalid limits');
  const requireOn=()=>{if(!enabled)fail('disabled')};
+ async function requireQueueCapacity(){
+  const depth=await cloud.getQueueDepth();
+  if(!Number.isSafeInteger(depth)||depth<0||depth>=maxQueueDepth)fail('queue_busy');
+ }
  async function authorize(ctx,roomId,publisherId){if(await authorizePublisher({publisherContext:ctx,roomId,publisherId})!==true)fail('not_authorized')}
  function credential(job,token,now){if(!nonempty(token)||now>=job.expiresAtMs||now>=job.tokenExpiresAtMs||!eq(hash(token),job.tokenHash))fail('invalid_or_expired_ticket')}
  function urlTTL(job){const seconds=Math.min(300,Math.floor((Math.min(job.tokenExpiresAtMs,job.expiresAtMs)-clock())/1000));if(seconds<1)fail('invalid_or_expired_ticket');return seconds}
@@ -49,11 +57,16 @@ export function createMediaLadderBroker({enabled=false,authorizePublisher,verify
     return {jobId:next.id,token:auth.token,tokenExpiresAtMs:auth.tokenExpiresAtMs,expiresAtMs:next.expiresAtMs,status:next.status,...(upload?{uploadUrl:upload.url,uploadHeaders:upload.headers??{}}:{})};
    }
    const day=Math.floor(now/86400000), pub='ml:quota:pub:'+hash(parent.roomId+'\0'+parent.publisherId)+':'+day, room='ml:quota:room:'+hash(parent.roomId)+':'+day;
+   const account='ml:quota:account:'+day;
    const minute=Math.floor(now/60000),pubMinute='ml:rate:pub:'+hash(parent.roomId+'\0'+parent.publisherId)+':'+minute,roomMinute='ml:rate:room:'+hash(parent.roomId)+':'+minute;
-   const [p,r,pm,rm]=await Promise.all([store.get(pub),store.get(room),store.get(pubMinute),store.get(roomMinute)]);if((p?.data.count??0)>=maxDailyPublisher||(r?.data.count??0)>=maxDailyRoom)fail('quota_exceeded');if((pm?.data.count??0)>=maxMinutePublisher||(rm?.data.count??0)>=maxMinuteRoom)fail('rate_limited');
+   const [p,r,pm,rm,global]=await Promise.all([store.get(pub),store.get(room),store.get(pubMinute),store.get(roomMinute),store.get(account)]);if((p?.data.count??0)>=maxDailyPublisher||(r?.data.count??0)>=maxDailyRoom)fail('quota_exceeded');if((pm?.data.count??0)>=maxMinutePublisher||(rm?.data.count??0)>=maxMinuteRoom)fail('rate_limited');
+   const count=(global?.data.count??0)+1,bytes=(global?.data.bytes??0)+inputBytes;
+   if(count>maxDailyJobs||bytes>maxDailyInputBytes)fail('quota_exceeded');
+   await requireQueueCapacity();
    const id=randomBytes(16).toString('hex'), expiresAtMs=Math.min(now+JOB_MS,parent.expiresAtMs);if(expiresAtMs-now<1000)fail('invalid_parent');let job={id,roomId:parent.roomId,publisherId:parent.publisherId,parentId:parent.parentId,manifestDigest:parent.manifestDigest,inputObjects,profile,inputSha256,inputBytes,inputKey:`inputs/${id}.mp4`,outputKey:`outputs/${id}.mp4`,createdAtMs:now,expiresAtMs,status:'created'};const auth=tokenFor(job);job={...job,tokenHash:auth.tokenHash,tokenExpiresAtMs:auth.tokenExpiresAtMs};
    const end=(day+2)*86400000;
    const ops=[{key:'ml:job:'+id,data:job,expiresAtMs},{key:idem,...(old?{expected:old.version}:{}),data:{jobId:id,fingerprint,expiresAtMs},expiresAtMs},{key:pub,...(p?{expected:p.version}:{}),data:{count:(p?.data.count??0)+1},expiresAtMs:end},{key:room,...(r?{expected:r.version}:{}),data:{count:(r?.data.count??0)+1},expiresAtMs:end},{key:pubMinute,...(pm?{expected:pm.version}:{}),data:{count:(pm?.data.count??0)+1},expiresAtMs:(minute+2)*60000},{key:roomMinute,...(rm?{expected:rm.version}:{}),data:{count:(rm?.data.count??0)+1},expiresAtMs:(minute+2)*60000}];
+   ops.push({key:account,expected:global?.version,data:{count,bytes},expiresAtMs:end});
    if(!await store.transact(ops))continue;
    const upload=await cloud.signUpload({key:job.inputKey,bytes:inputBytes,sha256:inputSha256,expiresSeconds:urlTTL(job)});
    return {jobId:id,token:auth.token,tokenExpiresAtMs:auth.tokenExpiresAtMs,expiresAtMs,status:'created',uploadUrl:upload.url,uploadHeaders:upload.headers??{}};
@@ -63,6 +76,7 @@ export function createMediaLadderBroker({enabled=false,authorizePublisher,verify
   for(let i=0;i<12;i++){
    const rec=await validJob(request),job=rec.data;
    if(job.status==='created'){
+    await requireQueueCapacity();
     const h=await cloud.headInput({key:job.inputKey});if(!h||h.bytes!==job.inputBytes)fail('input_not_ready');
     const next={...job,status:'processing'};if(!await store.transact([{key:'ml:job:'+job.id,expected:rec.version,data:next,expiresAtMs:job.expiresAtMs}]))continue;
     await cloud.startJob(next);return {jobId:job.id,status:'processing'};

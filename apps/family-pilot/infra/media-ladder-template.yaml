@@ -3,9 +3,17 @@ Description: Opt-in private Same End media ladder processing; publisher retrieva
 Parameters:
   ArtifactBucket: {Type: String, Description: Private bucket holding the audited Lambda zip}
   ArtifactKey: {Type: String, Description: Zip containing worker/outbox modules SDK and ffmpeg/ffprobe}
-  CoordinatorStreamArn: {Type: String, Description: Existing coordinator state table DynamoDB NEW_IMAGE stream ARN}
   PublisherOrigin: {Type: String, Description: Exact HTTPS publisher application origin}
 Resources:
+  BrokerState:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions: [{AttributeName: pk, AttributeType: S}]
+      KeySchema: [{AttributeName: pk, KeyType: HASH}]
+      TimeToLiveSpecification: {AttributeName: ttl, Enabled: true}
+      SSESpecification: {SSEEnabled: true}
+      StreamSpecification: {StreamViewType: NEW_IMAGE}
   PrivateMedia:
     Type: AWS::S3::Bucket
     Properties:
@@ -13,7 +21,7 @@ Resources:
       BucketEncryption: {ServerSideEncryptionConfiguration: [{ServerSideEncryptionByDefault: {SSEAlgorithm: AES256}}]}
       LifecycleConfiguration:
         Rules:
-          - {Id: ExpirePrivateTests, Status: Enabled, ExpirationInDays: 2, AbortIncompleteMultipartUpload: {DaysAfterInitiation: 1}}
+          - {Id: ExpireProcessingCopies, Status: Enabled, ExpirationInDays: 2, AbortIncompleteMultipartUpload: {DaysAfterInitiation: 1}}
       CorsConfiguration:
         CorsRules:
           - AllowedOrigins: [!Ref PublisherOrigin]
@@ -85,7 +93,7 @@ Resources:
             Version: '2012-10-17'
             Statement:
               - {Effect: Allow, Action: ['sqs:SendMessage'], Resource: [!GetAtt WorkQueue.Arn, !GetAtt StreamDLQ.Arn]}
-              - {Effect: Allow, Action: ['dynamodb:DescribeStream', 'dynamodb:GetRecords', 'dynamodb:GetShardIterator'], Resource: !Ref CoordinatorStreamArn}
+              - {Effect: Allow, Action: ['dynamodb:DescribeStream', 'dynamodb:GetRecords', 'dynamodb:GetShardIterator'], Resource: !GetAtt BrokerState.StreamArn}
               - {Effect: Allow, Action: ['dynamodb:ListStreams'], Resource: '*'}
               - {Effect: Allow, Action: ['logs:CreateLogGroup', 'logs:CreateLogStream', 'logs:PutLogEvents'], Resource: !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:*'}
   Outbox:
@@ -101,12 +109,49 @@ Resources:
       Code: {S3Bucket: !Ref ArtifactBucket, S3Key: !Ref ArtifactKey}
       Environment:
         Variables: {MEDIA_LADDER_BUCKET: !Ref PrivateMedia, MEDIA_LADDER_RESULT_TABLE: !Ref Results, MEDIA_LADDER_QUEUE_URL: !Ref WorkQueue}
+  QueueAgeAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: Media preparation backlog; original peer video remains available.
+      Namespace: AWS/SQS
+      MetricName: ApproximateAgeOfOldestMessage
+      Dimensions: [{Name: QueueName, Value: !GetAtt WorkQueue.QueueName}]
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 2
+      Threshold: 120
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+  WorkDeadLetterAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions: [{Name: QueueName, Value: !GetAtt WorkDLQ.QueueName}]
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+  StreamDeadLetterAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions: [{Name: QueueName, Value: !GetAtt StreamDLQ.QueueName}]
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
   WorkerLogs:
     Type: AWS::Logs::LogGroup
-    Properties: {LogGroupName: !Sub '/aws/lambda/${Worker}', RetentionInDays: 2}
+    Properties: {LogGroupName: !Sub '/aws/lambda/${Worker}', RetentionInDays: 3}
   OutboxLogs:
     Type: AWS::Logs::LogGroup
-    Properties: {LogGroupName: !Sub '/aws/lambda/${Outbox}', RetentionInDays: 2}
+    Properties: {LogGroupName: !Sub '/aws/lambda/${Outbox}', RetentionInDays: 3}
   CoordinatorPolicy:
     Type: AWS::IAM::ManagedPolicy
     Properties:
@@ -115,19 +160,24 @@ Resources:
         Statement:
           - {Effect: Allow, Action: ['s3:PutObject', 's3:GetObject'], Resource: !Sub '${PrivateMedia.Arn}/inputs/*'}
           - {Effect: Allow, Action: ['s3:GetObject'], Resource: !Sub '${PrivateMedia.Arn}/outputs/*'}
-          - {Effect: Allow, Action: ['sqs:SendMessage'], Resource: !GetAtt WorkQueue.Arn}
+          - {Effect: Allow, Action: ['sqs:SendMessage', 'sqs:GetQueueAttributes'], Resource: !GetAtt WorkQueue.Arn}
+          - {Effect: Allow, Action: ['dynamodb:GetItem', 'dynamodb:PutItem'], Resource: !GetAtt BrokerState.Arn}
           - {Effect: Allow, Action: ['dynamodb:GetItem'], Resource: !GetAtt Results.Arn}
   StateStreamMapping:
     Type: AWS::Lambda::EventSourceMapping
     Properties:
-      EventSourceArn: !Ref CoordinatorStreamArn
+      EventSourceArn: !GetAtt BrokerState.StreamArn
       FunctionName: !Ref Outbox
+      FilterCriteria:
+        Filters:
+          - Pattern: '{"dynamodb":{"NewImage":{"pk":{"S":[{"prefix":"ml:job:"}]}}}}'
       StartingPosition: TRIM_HORIZON
       BatchSize: 1
       MaximumRetryAttempts: 5
       DestinationConfig: {OnFailure: {Destination: !GetAtt StreamDLQ.Arn}}
       Enabled: true
 Outputs:
+  BrokerStateTable: {Value: !Ref BrokerState}
   BucketName: {Value: !Ref PrivateMedia}
   QueueUrl: {Value: !Ref WorkQueue}
   ResultTable: {Value: !Ref Results}

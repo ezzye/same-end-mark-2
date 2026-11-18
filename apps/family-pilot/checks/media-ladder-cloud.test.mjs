@@ -9,13 +9,14 @@ import {createMediaLadderBroker} from '../infra/media-ladder-broker.mjs';
 import {createMediaLadderWorker} from '../infra/media-ladder-worker.mjs';
 const sha=b=>createHash('sha256').update(b).digest('hex');
 function memoryStore(){const records=new Map();return {async get(k){const r=records.get(k);return r?structuredClone(r):null},async transact(ops){for(const op of ops){const r=records.get(op.key);if(op.expected===undefined?r!==undefined:r?.version!==op.expected)return false}for(const op of ops)records.set(op.key,{version:(op.expected??0)+1,data:structuredClone(op.data)});return true}}}
-function fixture(){
- let now=1000000,active=true,starts=0;const inputSha256='a'.repeat(64),inputBytes=1000;const parent={roomId:'room',publisherId:'publisher',parentId:'parent',manifestDigest:sha('manifest-data'),inputSha256,inputBytes,inputObjects:[{lengthBytes:400,sha256:'1'.repeat(64)},{lengthBytes:600,sha256:'2'.repeat(64)}],expiresAtMs:1000000+48*3600000};const items=new Map();
- const cloud={async signUpload(x){assert.equal(x.bytes,inputBytes);assert.equal(x.sha256,inputSha256);assert.equal(x.expiresSeconds,300);return {url:'private-upload',fields:{}}},async headInput(){return {bytes:inputBytes}},async startJob(j){if(!items.has(j.id)){starts++;items.set(j.id,{status:'pending'})}},async getJobResult(j){return items.get(j.id)},async signDownload({key,expiresSeconds}){assert.match(key,/^outputs\/[a-f0-9]{32}\.mp4$/);assert.equal(expiresSeconds,300);return 'private-download'}};
- const auth=async({publisherContext,roomId,publisherId})=>active&&publisherContext==='publisher-session'&&roomId==='room'&&publisherId==='publisher';
- const broker=createMediaLadderBroker({enabled:true,authorizePublisher:auth,verifySignedParent:async()=>parent,store:memoryStore(),cloud,clock:()=>now,limits:{maxDailyPublisher:2,maxDailyRoom:3}});
+function fixture(limits={}){
+ let now=1000000,active=true,starts=0,depth=0;const inputSha256='a'.repeat(64),inputBytes=1000;const parent={roomId:'room',publisherId:'publisher',parentId:'parent',manifestDigest:sha('manifest-data'),inputSha256,inputBytes,inputObjects:[{lengthBytes:400,sha256:'1'.repeat(64)},{lengthBytes:600,sha256:'2'.repeat(64)}],expiresAtMs:1000000+48*3600000};const items=new Map();
+ const cloud={async signUpload(x){assert.equal(x.bytes,inputBytes);assert.equal(x.sha256,inputSha256);assert.equal(x.expiresSeconds,300);return {url:'private-upload',fields:{}}},async headInput(){return {bytes:inputBytes}},async startJob(j){if(!items.has(j.id)){starts++;items.set(j.id,{status:'pending'})}},async getJobResult(j){return items.get(j.id)},async signDownload({key,expiresSeconds}){assert.match(key,/^outputs\/[a-f0-9]{32}\.mp4$/);assert.equal(expiresSeconds,300);return 'private-download'},async getQueueDepth(){return depth}};
+ const scope=context=>context==='publisher-session'?parent:/^room-[a-z]+$/.test(context)?{roomId:context,publisherId:context}:undefined;
+ const auth=async({publisherContext,roomId,publisherId})=>{const current=scope(publisherContext);return active&&current?.roomId===roomId&&current.publisherId===publisherId};
+ const broker=createMediaLadderBroker({enabled:true,authorizePublisher:auth,verifySignedParent:async({publisherContext})=>({...parent,...scope(publisherContext)}),store:memoryStore(),cloud,clock:()=>now,limits:{maxDailyPublisher:2,maxDailyRoom:3,...limits}});
  const req={publisherContext:'publisher-session',signedParent:'signed',manifest:'manifest-data',profile:'tiny',idempotencyKey:'unique',inputSha256,inputBytes};
- return {broker,req,items,clock:n=>now+=n,disable:()=>active=false,starts:()=>starts};
+ return {broker,req,items,clock:n=>now+=n,disable:()=>active=false,starts:()=>starts,queue:n=>depth=n};
 }
 test('disabled by default and all trusted adapters required',async()=>{await assert.rejects(createMediaLadderBroker().createTicket({}),/disabled/);assert.throws(()=>createMediaLadderBroker({enabled:true}),/missing/)});
 test('ticket binds source and parent, authorizes every operation, and handles idempotency',async()=>{
@@ -46,6 +47,55 @@ test('worker rejects changed audio packets before storing output and uses file-o
 });
 test('concurrent repeated ticket creation charges quota once and rotates bearer',async()=>{
  const f=fixture();const [a,b]=await Promise.all([f.broker.createTicket(f.req),f.broker.createTicket(f.req)]);assert.equal(a.jobId,b.jobId);await f.broker.createTicket({...f.req,idempotencyKey:'second'});await assert.rejects(f.broker.createTicket({...f.req,idempotencyKey:'third'}),/quota_exceeded/);
+});
+test('account-wide daily ticket quota is atomic across publishers and lets a winner retry',async()=>{
+ const f=fixture({maxDailyJobs:1});
+ const requests=['room-one','room-two'].map(publisherContext=>({...f.req,publisherContext}));
+ const results=await Promise.allSettled(requests.map(request=>f.broker.createTicket(request)));
+ const winner=results.findIndex(result=>result.status==='fulfilled');
+ assert.notEqual(winner,-1);
+ assert.equal(results[1-winner].status,'rejected');
+ assert.match(results[1-winner].reason.message,/quota_exceeded/);
+ const retry=await f.broker.createTicket(requests[winner]);
+ assert.equal(retry.jobId,results[winner].value.jobId);
+ f.clock(86400000);
+ await f.broker.createTicket(requests[1-winner]);
+});
+test('account-wide daily input-byte quota counts reserved bytes even before upload',async()=>{
+ const f=fixture({maxDailyInputBytes:2000});
+ await f.broker.createTicket({...f.req,publisherContext:'room-one'});
+ await f.broker.createTicket({...f.req,publisherContext:'room-two'});
+ await assert.rejects(f.broker.createTicket({...f.req,publisherContext:'room-three'}),/quota_exceeded/);
+});
+test('queue pressure prevents new uploads and dispatch but retains previously admitted tickets',async()=>{
+ const f=fixture({maxQueueDepth:2,maxDailyJobs:1});
+ f.queue(2);
+ await assert.rejects(f.broker.createTicket(f.req),/queue_busy/);
+ f.queue(1);
+ const ticket=await f.broker.createTicket(f.req);
+ f.queue(2);
+ const renewed=await f.broker.createTicket(f.req);
+ assert.equal(renewed.jobId,ticket.jobId);
+ const request={publisherContext:f.req.publisherContext,jobId:renewed.jobId,token:renewed.token};
+ await assert.rejects(f.broker.completeTicket(request),/queue_busy/);
+ assert.equal((await f.broker.pollResult(request)).status,'created');
+ assert.equal(f.starts(),0);
+ f.queue(0);
+ await f.broker.completeTicket(request);
+ f.queue(2);
+ await f.broker.completeTicket(request);
+ assert.equal(f.starts(),1);
+});
+test('AWS queue pressure includes visible, in-flight and delayed messages',async()=>{
+ const {createAwsMediaLadderCloud}=await import('../infra/media-ladder-aws.mjs');
+ class GetQueueAttributesCommand{constructor(input){this.input=input}}
+ const names=['ApproximateNumberOfMessages','ApproximateNumberOfMessagesNotVisible','ApproximateNumberOfMessagesDelayed'];
+ const attributes=Object.fromEntries(names.map((name,i)=>[name,String(i+1)]));
+ const sqs={async send(command){assert.ok(command instanceof GetQueueAttributesCommand);assert.deepEqual(command.input,{QueueUrl:'private-queue',AttributeNames:names});return {Attributes:attributes}}};
+ const cloud=await createAwsMediaLadderCloud({region:'eu-west-2',bucket:'private',queueUrl:'private-queue',resultTable:'results',clients:{s3:{},sqs,ddb:{}},modules:[{},{GetQueueAttributesCommand},{},{}]});
+ assert.equal(await cloud.getQueueDepth(),6);
+ delete attributes[names[1]];
+ await assert.rejects(cloud.getQueueDepth(),/invalid queue depth/);
 });
 test('AWS FIFO adapter strips bearer secrets and outbox dispatches only processing jobs',async()=>{
  const {createAwsMediaLadderCloud}=await import('../infra/media-ladder-aws.mjs');const {createMediaLadderOutbox}=await import('../infra/media-ladder-dispatch-handler.mjs');class Cmd{constructor(input){this.input=input}};const sent=[];const mod={PutObjectCommand:Cmd,HeadObjectCommand:Cmd,GetObjectCommand:Cmd,SendMessageCommand:Cmd,GetItemCommand:Cmd};const cloud=await createAwsMediaLadderCloud({region:'eu-west-2',bucket:'private',queueUrl:'private-queue',resultTable:'results',clients:{s3:{send:async()=>({ContentLength:42})},sqs:{send:async c=>sent.push(c.input)},ddb:{send:async()=>({})}},modules:[mod,mod,mod,{getSignedUrl:async()=> 'signed-url'}]});

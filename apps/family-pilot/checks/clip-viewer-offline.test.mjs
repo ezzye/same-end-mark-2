@@ -88,3 +88,17 @@ test('paused restore uses the exact saved copy even when the normal choice diffe
   k.viewer.restorePausedLocal('one','missing-hash');await tick();assert.equal(k.reads.length,0);assert.equal(k.plays,0);assert.equal(k.remote,0);assert.equal(k.viewer.pausedPreviewStatus.state,'unavailable');
  }finally{k.close()}
 });
+
+
+test('offline explicit Play recovers a failed saved child read from the verified local original',async()=>{
+ const child={clipId:'child',expiresAtMs:100000,durationMs:1000,signature:'signed-child',manifest:{sha256:'child-hash',lengthBytes:1},totalBytes:1};
+ const h=rig({representation:()=>child});
+ try{
+  h.disconnect();
+  h.read=async id=>{if(id==='child')throw Error('read error');return [Uint8Array.of(1)]};
+  h.viewer.request('one','play');await tick();
+  assert.deepEqual(h.reads.map(read=>read.assetId),['child','one']);
+  assert.equal(h.remote,0);
+  assert.equal(h.plays,1);
+ }finally{h.close()}
+});

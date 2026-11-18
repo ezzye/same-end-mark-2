@@ -15,6 +15,7 @@ export function createMediaLadderCloudClient(options:{request:LadderRequest;stor
   const check=()=>{if(signal.aborted||!input.current()||parent.expiresAtMs<=Date.now())throw new DOMException('Cancelled','AbortError')};check();
   const manifestBytes=input.manifestBytes.slice();if(!await verifyObjectBytes(manifestBytes,parent.manifest))throw Error('Original manifest is unverified');
   const manifest=validateClipManifest(JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(manifestBytes)),parent);if(input.parts.length!==manifest.objects.length)throw Error('Original is incomplete');
+  if(!/^video\/mp4; codecs="avc1\.[a-f0-9]{6}, mp4a\.40\.2"$/i.test(manifest.objects[0]?.mime??''))throw Error('Cloud preparation requires AVC and AAC');
   const parts:Uint8Array[]=[];let total=0;for(let i=0;i<input.parts.length;i++){check();const p=input.parts[i].slice();if(!await verifyObjectBytes(p,manifest.objects[i]))throw Error('Original media is unverified');total+=p.length;if(total>CLIP_MAX_BYTES)throw Error('Original too large');parts.push(p)}
   const all=new Uint8Array(total);let at=0;for(const p of parts){all.set(p,at);at+=p.length}const inputSha256=await sha(all),audio=/mp4a\.40\.2/.test(manifest.objects[0].mime);
   const renditions=[];for(const profile of [...new Set(profiles)].slice(0,3)){

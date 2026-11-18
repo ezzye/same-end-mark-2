@@ -13,6 +13,13 @@ export async function createAwsMediaLadderCloud({region,bucket,queueUrl,resultTa
    const url=await presign.getSignedUrl(s3,cmd,{expiresIn:expiresSeconds,unhoistableHeaders:new Set(['x-amz-checksum-sha256'])});return {url,headers:{'if-none-match':'*','x-amz-checksum-sha256':checksum,'content-type':'video/mp4'}};
   },
   async headInput({key}){validKey(key,'inputs');try{const r=await s3.send(new s3mod.HeadObjectCommand({Bucket:bucket,Key:key}));return {bytes:r.ContentLength}}catch(e){if(e.$metadata?.httpStatusCode===404||e.name==='NotFound'||e.name==='NoSuchKey')return null;throw e}},
+  async getQueueDepth(){
+   const names=['ApproximateNumberOfMessages','ApproximateNumberOfMessagesNotVisible','ApproximateNumberOfMessagesDelayed'];
+   const result=await sqs.send(new sqsmod.GetQueueAttributesCommand({QueueUrl:queueUrl,AttributeNames:names}));
+   const counts=names.map(name=>result.Attributes?.[name]);
+   if(!counts.every(count=>typeof count==='string'&&/^\d+$/.test(count)&&Number.isSafeInteger(Number(count))))throw Error('invalid queue depth');
+   return counts.reduce((depth,count)=>depth+Number(count),0);
+  },
   async startJob(job){
    if(!/^[a-f0-9]{32}$/.test(job.id)||job.inputKey!==`inputs/${job.id}.mp4`||job.outputKey!==`outputs/${job.id}.mp4`)throw new Error('invalid job');
    // Strip room, publisher, bearer hash and other coordinator metadata from queue.

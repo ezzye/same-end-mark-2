@@ -15,6 +15,8 @@ export function selectMediaRung(candidates:readonly MediaRung[],conditions:Ladde
  if(conditions.preference==='best-picture')return list[list.length-1];
  const ratio=finite(conditions.pixelRatio)?Math.min(2,conditions.pixelRatio):1;
  const width=finite(conditions.screenWidth)?conditions.screenWidth*ratio:640,height=finite(conditions.screenHeight)?conditions.screenHeight*ratio:360;
+ // Large displays start with the original until real delivery evidence warrants a downgrade.
+ if(kind==='video'&&!finite(conditions.bytesPerSecond)&&width>=800&&height>=450)return list[list.length-1];
  const coversScreen=kind!=='audio'&&list.some(c=>finite(c.width)&&finite(c.height)&&c.width<=width*1.25&&c.height<=height*1.25&&c.width>=width*0.8&&c.height>=height*0.8);
  const matching=kind==='audio'?list:list.filter(c=>finite(c.width)&&finite(c.height)?c.width<=width*1.25&&c.height<=height*1.25:!coversScreen);
  const sized=matching.length?matching:[list[0]];

@@ -40,7 +40,9 @@ The worker verifies the whole uploaded MP4 hash and each consecutive object
 slice against that list before encoding. Together those checks bind the uploaded
 bytes to the signed parent's manifest; a browser assertion is not proof. `authorizePublisher({publisherContext,roomId,
 publisherId})` must independently check the active publisher and current room on
-**every** operation. A shared room code or self-declared publisher ID is not
+**every** operation. The global cap reserves at most 100 new jobs and 512 MiB of original bytes per UTC day across all rooms. These are atomic hard admission caps; retries of the same ticket do not reserve twice. An approximate SQS depth of ten pauses new admission/dispatch; it is a pressure threshold, not an exact concurrency cap.
+
+A shared room code or self-declared publisher ID is not
 authorization.
 
 `store` must implement the existing state-store `get(key)` and atomic,
@@ -71,7 +73,7 @@ clients and the S3 presigner. The trusted `cloud` interface implements:
   `processing` calls this again. A DynamoDB Streams outbox dispatches the committed processing state even if the
   coordinator crashes before its direct send; FIFO deduplication and the worker
   ledger guard duplicates. Plain asynchronous Lambda invoke alone is not enough.
-  Configure the existing state table NEW_IMAGE stream, the outbox mapping and
+  The dedicated BrokerState table has a NEW_IMAGE stream; configure, the outbox mapping and
   alarms/recovery for both dead-letter queues; replay failed records before
   stream retention or ticket expiry. The worker ledger uses a 110-second lease
   with a 90-second maximum function timeout and reserved concurrency one.
@@ -164,9 +166,8 @@ The exact signed codec MIME lets receivers skip unsupported candidates.
 Enable the coordinator only after deploying the reviewed private stack and
 attaching its CoordinatorPolicyArn to the coordinator role. Set
 `MEDIA_LADDER_ENABLED=true`, `MEDIA_LADDER_REGION`, `MEDIA_LADDER_BUCKET`,
-`MEDIA_LADDER_QUEUE_URL` and `MEDIA_LADDER_RESULT_TABLE`. Its state table must have
-NEW_IMAGE streams and the deployed outbox mapping; in-memory stores are test only.
-The client exposes an explicit publisher checkbox inside the joined room.
+`MEDIA_LADDER_QUEUE_URL`, `MEDIA_LADDER_RESULT_TABLE` and `MEDIA_LADDER_STATE_TABLE`. The separate processing-state table must use its deployed filtered outbox mapping; in-memory stores are test only. Set MEDIA_LADDER_STATE_TABLE to that table. Existing room state remains separate.
+The client exposes an explicit publisher checkbox inside the joined room and remembers that device choice. The default cloud policy creates tiny only; the signed protocol accepts small/medium from capable sources.
 Processing is off by default, never enabled for a viewer request.
 
 For the static frontend, pass the exact storage origin as the optional sixth
@@ -185,5 +186,6 @@ Roll out the coordinator metadata capability before enabling publisher cloud
 preparation. New pages negotiate v2; old pages still use original/v1 assets.
 Rollback: unset MEDIA_LADDER_ENABLED, return clients to automatic/local preparation;
 allow already issued jobs/URLs to expire, then drain/delete only the owned stack.
-The source-controlled template has been syntax-validated; no production stack
-or public page is deployed by this change.
+The release qualification and provider receipts are recorded separately.
+
+The deployment template includes queue-age and dead-letter alarms. They expose state in CloudWatch; no external notification subscription is installed. Logical job serving expiry is exact, while S3 physical deletion is asynchronous.
