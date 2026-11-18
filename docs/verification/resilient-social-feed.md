@@ -349,3 +349,5 @@ The [native-capture cellular trial](scoreboard-outcomes-20261118.md#native-captu
 [Playing a saved highlight on a phone](automatic-local-video-20261118.md) records the SF-01/SF-02 check for Automatic choosing between a complete local copy and a smaller advertised one.
 
 [Recovering playback from a saved copy](video-decoder-recovery-20261118.md) extends the SF-01 and SF-02 deliberate-Play and transfer evidence. It compares which file the viewer decoded and which bytes the peer supplied after an error.
+
+[Returning to a saved video post on cellular](reopen-bookmarked-rendition-20261118.md) records an actual tab closure, a selected-post link, local bytes and deliberate Play under SF-01, SF-02 and SF-05. It distinguishes the single-copy control from a reproducible wrong-file restart when two sizes were saved.
