@@ -38,6 +38,10 @@ highlights, the best bits, fewer and better.
    after 40 seconds without verified progress, the post's button reads "Video did not arrive · Try again", and while
    a video is arriving the button shows how far it has got ("Preparing video… 42%").
 
+### Football goal clip boundaries
+
+The editor places the scoring call and its corroborating crowd response on the recorder’s time axis. It places a core of up to twelve seconds on either side of the decisive call inside the clip and adds build-up and reaction around it, subject to the existing media, duration and publication limits. This keeps a sustained late crowd surge from pushing the run-up out of the forty-second cut. A preceding chance or penalty clip can satisfy the goal request if it covers that context. If it ends during the scoring action, the confirmed goal has priority for a follow-up clip. The recorder measures its start when capture actually begins, so time spent choosing a tab does not count as uncertainty in the recording clock.
+
 ## Consequences
 
 - In the first two minutes, genuine highlight cues may produce video; routine clips wait until ten minutes without a clip.
@@ -56,3 +60,5 @@ highlights, the best bits, fewer and better.
 - Measured with generated programme audio and real browser tab capture. Separate browser peers exercised a shaped transfer failure and retry, and an ordinary viewer fetched an earlier clip during a generated break. Real broadcast and household measurements remain outstanding. [Release evidence](../verification/highlight-pacing-20261117.md).
 
 A sharer-side Editor check also withholds signed speech segments containing recognised promotion from generated posts and quotations. A segment that combines a sponsor message and match action is withheld as a whole from Editor copy; its original transcript remains unchanged, and separate sporting excerpts remain eligible. A suspect generated response is retried once, then any omission is shown in the Editor status. The deployed gateway's existing advertising thresholds are unchanged by this client check.
+
+When a commentator describes the outcome after the finish, the editor gives more of the available clip to the preceding play. In a steadily loud stadium a through ball, a scoring call and an immediate spoken reaction can also earn a clip. The published caption identifies that selection as a commentary cue. Reporting a goal to the room still requires independent evidence.

@@ -326,7 +326,7 @@ test('suspension is idempotent while stopping and can stop a just-restarted enco
  h.controller.start();await tick();const first=h.controller.suspendRecording(),duplicate=h.controller.suspendRecording();await tick();finish();assert.equal(await first,true);assert.equal(await duplicate,true);assert.equal(await h.controller.resumeRecording(),true);await tick();const again=h.controller.suspendRecording();await tick();finish();assert.equal(await again,true);assert.equal(h.chooseCount,1);h.controller.stop();
 });
 
-test('capture bounds include picker provenance, prebuffered frames, and delayed fragments',async()=>{
+test('recorder startup excludes picker delay while a late first packet stays uncertain',async()=>{
  const run=async({earliest=0,prep=2100,first=310,fragment=2200,hooks=true})=>{
   const clocks=[],ended=[];let h;
   h=harness({captureEarliest:()=>earliest,recordingClock:r=>clocks.push(r),recordingEnded:(id,reason)=>ended.push(reason),publisher:async(_stream,o)=>{
@@ -334,10 +334,9 @@ test('capture bounds include picker provenance, prebuffered frames, and delayed 
    h.setTime(prep+first+fragment);await o.onObject(h.object(0));return {stop:async()=>{}}}});
   h.controller.start();await tick();await tick();const result={clocks,ended};h.controller.stop();await tick();return result;
  };
- const slow=await run({});assert.equal(slow.clocks.length,1);assert.equal(slow.clocks[0].originEarliestMonoMs,0);assert.equal(slow.clocks[0].originLatestMonoMs,2410);
+ const slow=await run({earliest:-30_000});assert.equal(slow.clocks.length,1);assert.equal(slow.clocks[0].originEarliestMonoMs,2100);assert.equal(slow.clocks[0].originLatestMonoMs,2410);
  assert.equal((await run({hooks:false})).clocks.length,0,'unobserved packet uses the conservative fragment bound');
  assert.equal((await run({first:4300})).clocks.length,0,'late packet remains uncertain');
- assert.equal((await run({earliest:-2000})).clocks.length,0,'older prebuffered material expands the bound beyond four seconds');
  assert.equal((await run({earliest:NaN})).clocks.length,0,'unknown provenance falls back');
 });
 
@@ -374,7 +373,7 @@ test('reconnect restarts fallback without releasing master picture',async()=>{
  const h=harness({remux:async()=>{throw Error('unsupported')}});h.controller.start();await tick();await h.fragments(1,5);await tick();await tick();assert.equal(h.calls.length,2);const video=h.master.getVideoTracks()[0];assert.equal(await h.controller.restartRecording(),true);await new Promise(r=>setTimeout(r,150));await tick();assert.equal(video.readyState,'live');assert.equal(h.chooseCount,1);assert(h.calls.length>=3);h.controller.stop();
 });
 
-test('slow picker fallback publishes its clip without inventing a bounded source position',async()=>{
+test('fallback without recorder origin callbacks publishes without inventing a bounded source position',async()=>{
  const clocks=[];const h=harness({captureEarliest:()=>-5000,recordingClock:r=>clocks.push(r)});
  h.controller.start();await tick();await tick();assert.equal(h.calls.length,2,'uncertain clock enters fallback');assert.equal(clocks.length,0);
  for(let i=1;i<=5;i++)await h.options.onObject(h.object(i));h.setTime(10000);h.controller.wake();await tick();
@@ -783,4 +782,64 @@ test('confirmed scoreboard samples annotate an audio clip only inside its export
   h.controller.stop();
  }
  assert.deepEqual(boundaries[0],boundaries[1]);
+});
+
+test('a fused goal keeps the buildup and long reaction even after an overlapping early highlight',async()=>{
+ const h=harness({pacing:HIGHLIGHT_PACING,fusedGoals:()=>true});
+ h.controller.start();await tick();await h.fragments(1,16);
+ h.controller.observeTranscript({id:'early',startMs:14_000,endMs:16_000,text:'He took the penalty.'});
+ await tick();assert.deepEqual(h.publications.map(p=>p[4]?.hint),['penalty']);
+ // The spoken result arrives late and overlaps the previous highlight, but
+ // its full reaction is still open and must not be clipped at the old edge.
+ await h.fragments(17,20);
+ assert(h.controller.observeFusedGoal(33_000,undefined,{startMs:21_000,endMs:39_000}));
+ await h.fragments(21,24);assert.equal(h.publications.length,1);
+ await h.fragments(25,25);
+ const goal=h.publications.find(p=>p[4]?.hint==='detected goal');
+ assert.ok(goal);assert.equal(goal[4].cueMediaStartMs,21_000);assert.equal(goal[4].cueMediaEndMs,39_000);
+ assert(goal[4].sourceStartMs<=12_000&&goal[4].sourceEndMs>=48_000);
+ assert(goal[2]<=40_000);
+ h.controller.stop();
+});
+
+test('a commentary-only scoring call uses the highlight window and keeps an audio-hint caption',async()=>{
+ const h=harness({pacing:HIGHLIGHT_PACING,fusedGoals:()=>true});
+ h.controller.start();await tick();await h.fragments(1,18);
+ assert(h.controller.observeScoringCall(31_000,{startMs:27_000,endMs:35_000}));
+ await h.fragments(19,23);
+ const [caption,,,,context]=h.publications[0];
+ assert.match(caption,/audio hint: goal/);
+ assert.equal(context.hint,'goal');
+ assert(context.sourceStartMs<=13_000&&context.sourceEndMs>=46_000);
+ h.controller.stop();
+});
+
+test('a corroborating delayed call prefers the buildup and supersedes a queued commentary-only cut',async()=>{
+ let ready=false;
+ const h=harness({pacing:HIGHLIGHT_PACING,fusedGoals:()=>true,ready:()=>ready});
+ h.controller.start();await tick();await h.fragments(1,32);
+ const evidence={startMs:45_000,endMs:52_000};
+ assert(h.controller.observeScoringCall(49_000,evidence));
+ assert.equal(h.controller.stats().pending,1);
+ assert(h.controller.observeFusedGoal(49_000,undefined,evidence,true));
+ ready=true;await h.fragments(33,33);
+ assert.equal(h.publications.length,1);
+ const [caption,,,,context]=h.publications[0];
+ assert.match(caption,/Possible goal detected/);
+ assert.equal(context.hint,'detected goal');
+ assert(context.sourceStartMs<=21_000&&context.sourceEndMs>=57_000);
+ h.controller.stop();
+});
+
+test('a sustained roar after the scoring call leaves enough room to see the run-up',async()=>{
+ const h=harness({pacing:HIGHLIGHT_PACING,fusedGoals:()=>true});
+ h.controller.start();await tick();await h.fragments(1,31);
+ assert(h.controller.observeFusedGoal(38_000,undefined,{startMs:38_000,endMs:62_000}));
+ await tick();
+ const goal=h.publications.find(p=>p[4]?.hint==='detected goal');
+ assert.ok(goal);
+ assert(goal[4].sourceStartMs<=24_000,'keeps at least fourteen seconds before the result call');
+ assert(goal[4].sourceEndMs>=60_000,'keeps the first twenty-two seconds of celebration');
+ assert(goal[2]<=40_000);
+ h.controller.stop();
 });

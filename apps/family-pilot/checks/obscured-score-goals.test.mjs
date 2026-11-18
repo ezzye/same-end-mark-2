@@ -62,3 +62,59 @@ test('local audio keeps punctuation, spoken score forms and the duration of a sc
   assert.equal(evidence([[7000,14000,'If they score. A third for the visitors.']],[13000,15500]).length,0);
   assert.equal(evidence([[6000,15000,'The visitors strike first.']],[26000,29500]).length,0);
 });
+
+test('recognises a two-part score joined by ASR only immediately after a completed goal call',()=>{
+ for(const [phrase,want] of [
+  ["The winger cuts in. It's in and it's 22.",1],
+  ["It's in and it's 22 minutes gone.",0],
+  ["It's in the keeper's arms and it's 22.",0],
+  ["If it's in and it's 22, there could be a review.",0],
+ ]) {
+  assert.equal(run([[12,phrase]]).length,want,phrase);
+  assert.equal(run([[12,phrase]],false).length,0);
+ }
+});
+test('a team ordinal with a lost scoring verb needs a move, reaction and crowd, and excludes set pieces',()=>{
+ const move=[10,'The winger feeds it through.'],call=[13,'A third for the visitors!'],reaction=[16,'What a finish!'];
+ assert.equal(run([move,call,reaction]).length,1);
+ assert.equal(run([move,[13,'A huge chance, Taylor scores.'],reaction]).length,1);
+ assert.equal(run([move,[13,'Earlier, Taylor scores.'],reaction]).length,0);
+ for(const lines of [[call,reaction],[move,call],[move,call,[42,reaction[1]]],
+    [move,[12,'Another corner!'],call,reaction],[move,[12,'The keeper saved it.'],call,reaction],
+    [move,call,[14,'Offside!'],reaction],[[6,'Another look at the replay.'],move,call,reaction]]){
+  assert.equal(run(lines).length,0,JSON.stringify(lines));
+ }
+ assert.equal(run([move,call,reaction],false).length,0);
+});
+
+test('a sustained earlier crowd rise does not displace the reaction beside the scoring call',()=>{
+ const goals=[];
+ const engine=createProgrammeEventFusion({onEvent:e=>{if(e.kind==='goal')goals.push(e)}});
+ engine.observe({kind:'crowd',startMs:9_000,endMs:13_000});
+ engine.observe({kind:'asr',startMs:19_000,endMs:22_000,text:'The visitors strike first!'});
+ engine.observe({kind:'crowd',startMs:20_000,endMs:25_000});
+ engine.advance(45_000);
+ assert.deepEqual(goals.map(g=>[g.atMs,g.startMs,g.endMs]),[[19_000,19_000,25_000]]);
+});
+
+test('three spoken cues select a clip in continuous stadium noise without reporting a goal',()=>{
+  const move='The forward feeds it through.',call='A huge chance, Wilson scores.',reaction='What on earth is going on here!';
+  function trial(phrases){
+    const goals=[],clips=[];
+    const detector=createProgrammeEventFusion({
+      onEvent:e=>{if(e.kind==='goal')goals.push(e)},
+      onScoringHighlight:(at,span)=>clips.push([at,span.startMs,span.endMs]),
+    });
+    phrases.forEach((text,i)=>detector.observe({kind:'asr',startMs:10_000+i*2500,endMs:12_000+i*2500,text}));
+    for(let at=24_000;at<58_000;at+=1000)detector.advance(at);
+    assert.equal(goals.length,0);
+    return clips;
+  }
+  assert.deepEqual(trial([move,call,reaction]),[[12500,10000,17000]]);
+  assert.deepEqual(trial([move,'A third for the visitors!',reaction]),[[12500,10000,17000]]);
+  for(const phrases of [[move,reaction],[call,reaction],[move,call],[move,call,'Offside!',reaction],
+      [move,'Their third corner.','A third for the visitors!',reaction],
+      [move,'If Wilson scores.',reaction],['Another look at the replay.',move,call,reaction]]){
+    assert.deepEqual(trial(phrases),[],JSON.stringify(phrases));
+  }
+});
