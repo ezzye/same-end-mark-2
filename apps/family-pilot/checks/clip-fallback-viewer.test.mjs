@@ -293,7 +293,7 @@ test('a progressive child decoder failure drains the transfer before trying the 
   assert.deepEqual(h.calls,['small']);
   transfer.resolve([Uint8Array.of(2)]);await tick();
   assert.deepEqual(h.calls,['small','c0']);
-  assert.equal(parentOptions,undefined);
+  assert.deepEqual(parentOptions,{deliberate:true});
   assert.equal(h.viewer.selectedVideoManifest('c0'),'original');
  }finally{h.close();globalThis.MediaSource=oldMediaSource}
 });
