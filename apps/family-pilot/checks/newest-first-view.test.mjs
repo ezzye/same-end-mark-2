@@ -235,7 +235,7 @@ test('social scoreboard clips keep their visible observation, sharer note and sa
  const view=createTimelineView(f.timeline,new f.Element(),f.latest,()=>state,()=>{});
  view.setSocialFeed(true);view.render([scoreboard]);
  const row=f.timeline.firstElementChild,[note,description]=row.children[1].children;
- const observation='On screen: ESP 0–0 ENG → ESP 0–1 ENG.';
+ const observation='ENG moved ahead on the shared scoreboard, from ESP 0–0 ENG to ESP 0–1 ENG.';
  assert.equal(note.textContent,'Sharer’s note · Shared football tab');
  assert.equal(description.textContent,observation);
  state.description={clipId:'one',manifestSha256:'hash',durationMs:scoreboard.value.durationMs,signature:'signed',text:'The commentary discusses a pass.',evidence:[{transcript:{sampleStartMs:0,sampleEndMs:1000}}]};
