@@ -187,6 +187,56 @@ test('frame evaluation requires clear complete one-edge evidence for a transitio
   }
 });
 
+test('a conflicting adjacent clock preserves only a uniquely grounded legacy score', async t => {
+  const previousDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  const previousBitmap = Object.getOwnPropertyDescriptor(globalThis, 'createImageBitmap');
+  t.after(() => {
+    if (previousDocument) Object.defineProperty(globalThis, 'document', previousDocument);
+    else delete globalThis.document;
+    if (previousBitmap) Object.defineProperty(globalThis, 'createImageBitmap', previousBitmap);
+    else delete globalThis.createImageBitmap;
+  });
+  globalThis.createImageBitmap = async blob => ({ blob, width: 64, height: 16, close() {} });
+  globalThis.document = {
+    createElement() {
+      let source;
+      return {
+        getContext: () => ({
+          fillRect() {}, drawImage(image) { source = image.blob; }, putImageData() {},
+          getImageData: (_x, _y, width, height) => ({ width, height, data: new Uint8ClampedArray(width * height * 4) }),
+        }),
+        toBlob: ready => ready(source),
+      };
+    },
+  };
+
+  const ocr = (text, confidence = 95) => ({ text, confidence });
+  const region = { edge: 'top', frameWidth: 1280, frameHeight: 628, box: { x: 20, y: 20, width: 64, height: 16 } };
+  const adjacentClock = { side: 'before', blob: ocr('37:06', 93) };
+  const read = (top, bottom = '', clocks = [adjacentClock]) => readScreenReadingFrame({
+    top: ocr(top, 17), bottom: ocr(bottom),
+    strips: [{ region, blob: ocr('ESP 0-0 ENG'), clocks }],
+  }, { recognise: async crop => crop });
+
+  const fallback = await read('7:00');
+  assert.deepEqual(fallback.reading, { score: { home: 'ESP', homeGoals: 0, away: 'ENG', awayGoals: 0 } });
+  assert.equal(fallback.scoreCueLayout, undefined);
+  assert.equal((await read('37:06')).scoreCueLayout, 'line-clock-before');
+  for (const [top, bottom] of [
+    ['7:00', '8:00'],
+    ['7:00', 'ESP 0-0 ENG'],
+    ['7:00', 'ESP 0-1 ENG'],
+    ['7:00', 'ROUND 3'],
+    ['7:00\nACTION REPLAY', ''],
+    ['7:00\nESP 0-0 ENG\nITA 1-0 FRA', ''],
+  ]) {
+    assert.deepEqual(await read(top, bottom), {}, `${top} / ${bottom}`);
+  }
+  assert.deepEqual(await read('7:00', '', [
+    adjacentClock, { side: 'after', blob: ocr('20:13') },
+  ]), {});
+});
+
 function producer({ enabled = true, onCue } = {}) {
   const cues = [];
   let monoMs = -10_000, frame, timer, nextDelay, capture = {}, gate = enabled;

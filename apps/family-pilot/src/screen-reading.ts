@@ -282,17 +282,26 @@ export async function readScreenReadingFrame(image:Blob|ScreenReadingCrops, engi
  }
  if(!evidence.length)return broad;
  const strongest=evidence.find(item=>item.reading.clock)??evidence[0];
- if(evidence.some(({reading})=>!sameScore(reading.score,strongest.reading.score) ||
-   !!reading.clock&&!!strongest.reading.clock&&reading.clock!==strongest.reading.clock))return {};
+ if(evidence.some(({reading})=>!sameScore(reading.score,strongest.reading.score)))return {};
 
  const {edge,layout,reading}=strongest;
  const localized=evidence.some(item=>item.edge===edge&&item.localized);
- if(scoreConflicts(bands,edge,reading,localized))return {};
- const decision:ScreenReadingDecision={edge,layout,reading,hint:evidence.find(item=>item.edge===edge&&item.hint)?.hint};
- const primary=bands.find(band=>band.edge===edge);
- const board=primary?.boards[0],clock=primary?.clocks[0];
  const uniqueEdge=!evidence.some(item=>item.edge!==edge) &&
   !bands.some(band=>band.edge!==edge && band.observed.some(item=>item.qualified));
+ const hint=evidence.find(item=>item.edge===edge&&item.hint)?.hint;
+ const conflictingClocks=evidence.some(item=>item.reading.clock&&item.reading.clock!==reading.clock);
+ if(conflictingClocks||scoreConflicts(bands,edge,reading,localized)){
+  // A single added adjacent clock can disagree with the uncut band's OCR.
+  // Keep the score only if the earlier evidence still passes every veto.
+  const adjacent=new Set(evidence.filter(item=>item.clockSide).map(item=>`${item.clockSide}/${item.reading.clock}`));
+  const first=evidence[0];
+  const legacy=first.clockSide?{score:first.reading.score}:first.reading;
+  if(!uniqueEdge||adjacent.size!==1||scoreConflicts(bands,edge,legacy,localized))return {};
+  return {edge,layout,reading:{score:reading.score},hint};
+ }
+ const decision:ScreenReadingDecision={edge,layout,reading,hint};
+ const primary=bands.find(band=>band.edge===edge);
+ const board=primary?.boards[0],clock=primary?.clocks[0];
  const adjacentSides=new Set(evidence.filter(item=>item.edge===edge && item.clockSide && item.reading.clock===reading.clock).map(item=>item.clockSide));
  if(reading.clock && uniqueEdge && adjacentSides.size===1){
   decision.scoreCueLayout='line-clock-'+[...adjacentSides][0];
