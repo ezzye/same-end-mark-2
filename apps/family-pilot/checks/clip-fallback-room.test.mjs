@@ -270,3 +270,59 @@ test('a repeated direct offer does not cause more than one timeout retry',async 
  receiver.attach({roomId:'room',sourceKey:f.identity.publicKey,engine:e,current:()=>true,peers:()=>['old'],send:()=>true,canForward:()=>true,changed(){}});receiver.receive('old',JSON.stringify(f.parent));const claim=()=>receiver.receive('old',JSON.stringify({type:'clip-have',clipIds:[f.parent.clipId]}));claim();
  e.fetch=async()=>{calls++;claim();throw new PeerFetchTimeout('metadata')};await assert.rejects(receiver.download(f.parent.clipId,new AbortController().signal),PeerFetchUnavailable);assert.equal(calls,2);
 });
+
+test('deliberate recovery waits for the returning member to offer on its replacement link', {timeout:1500}, async t => {
+ const f=await fixture(20000), receiver=createClipRoom(), e=engine(f.hostEngine), lost=Promise.withResolvers();
+ const abort=new AbortController(), fetch=e.fetch;
+ let identity={}, attempts=0;
+ t.after(()=>{abort.abort();receiver.clear();f.host.clear()});
+ e.peekPeers=()=>identity?[{id:'old',identity}]:[];
+ e.fetch=async(d,peers,signal,progress,lease)=>{
+  if(d.infoHash===f.parent.manifest.infoHash&&++attempts===1){lost.resolve();throw new PeerFetchTimeout('metadata')}
+  return fetch(d,peers,signal,progress,lease);
+ };
+ receiver.attach({roomId:'room',sourceKey:f.identity.publicKey,engine:e,current:()=>true,peers:()=>['old'],send:()=>true,canForward:()=>true,changed(){}});
+ receiver.receive('old',JSON.stringify(f.parent));
+ const claim=()=>receiver.receive('old',JSON.stringify({type:'clip-have',clipIds:[f.parent.clipId]}));
+ claim();
+ const result=receiver.download(f.parent.clipId,abort.signal,undefined,false,{deliberate:true});
+ await Promise.race([lost.promise,result]);
+ receiver.forgetPeer('old');
+ claim();
+ identity=undefined;
+ receiver.confirmHolder('old',f.parent.clipId,f.parent.manifest.sha256);
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(attempts,1,'a recreated inventory needs a live link');
+ identity={};
+ receiver.confirmHolder('old',f.parent.clipId,f.parent.manifest.sha256);
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(attempts,1,'an old direct offer plus a new link does not qualify');
+ claim();
+ assert.deepEqual(await result,items(20000).map(x=>x.bytes));
+ assert.equal(attempts,2);
+});
+
+test('deliberate recovery accepts a tracker-confirmed holder with a usable untried link', {timeout:1500}, async t => {
+ const f=await fixture(20000), receiver=createClipRoom(), e=engine(f.hostEngine), attempts=[];
+ const abort=new AbortController(), fetch=e.fetch, old={};
+ let replacement={};
+ t.after(()=>{abort.abort();receiver.clear();f.host.clear()});
+ e.peekPeers=()=>[{id:'old',identity:old},{id:'new',identity:replacement}];
+ e.fetch=async(d,peers,signal,progress,lease)=>{
+  if(d.infoHash===f.parent.manifest.infoHash){
+   attempts.push([...peers]);
+   if(attempts.length===1){
+    receiver.receive('new',JSON.stringify({type:'clip-have',clipIds:[f.parent.clipId]}));
+    replacement={};
+    receiver.confirmHolder('new',f.parent.clipId,f.parent.manifest.sha256);
+    throw new PeerFetchUnavailable('old left during manifest');
+   }
+  }
+  return fetch(d,peers,signal,progress,lease);
+ };
+ receiver.attach({roomId:'room',sourceKey:f.identity.publicKey,engine:e,current:()=>true,peers:()=>['old','new'],send:()=>true,canForward:()=>true,changed(){}});
+ receiver.receive('old',JSON.stringify(f.parent));
+ receiver.receive('old',JSON.stringify({type:'clip-have',clipIds:[f.parent.clipId]}));
+ assert.deepEqual(await receiver.download(f.parent.clipId,abort.signal,undefined,false,{deliberate:true}),items(20000).map(x=>x.bytes));
+ assert.deepEqual(attempts,[['old'],['new']]);
+});

@@ -319,3 +319,5 @@ The [selected-file size check](selected-post-export-20261113.md#file-size-when-c
 [Sharing a selected post’s caption and room link](selected-post-link-without-media-20261118.md) records local SF-02 and SF-07 caption-only checks and two exact native Files saves on the prior public release in iOS 27 Simulator Safari. The Files caption collision and automatic video preference reset on link reload remain recorded limitations.
 
 [Remembering video choices across a shared-post reload](selected-post-link-without-media-20261118.md#remembering-a-viewers-video-choices) follows up the Safari reset. The Chromium receiver test covers a new tab, a full refresh, available peer media and deliberate Get and Play under SF-02, SF-03 and SF-07.
+
+[Two supplier departures](two-supplier-departures-20261118.md) records a failed baseline and a four-browser Get that reused verified pieces through both departures.
