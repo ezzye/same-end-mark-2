@@ -32,7 +32,7 @@ The host may opt to search a published programme listing and select one fixture 
 - Only text goes to DeepSeek: signed transcript, the sharer's source note, and the room's recent AI posts. Never audio, video, pictures or member chat. The sharing screen explains the active inputs, including the bounded programme listing that can accompany a passage.
 - Every factual claim in a post needs an exact quotation from a signed transcript excerpt. The gateway checks quotations as substrings. A quotation does not prove the claim follows.
 - The Editor cannot see the screen and must not write as if it can.
-- Text providers share the 15p room-day allowance. Group transcript words into coherent passages and prioritise the most useful posts. Shared media stays peer-to-peer.
+- The 15p room-day allowance is specific to paid screen interpretation. The Editor uses text under the existing provider terms. Group transcript words into coherent passages and prioritise the most useful posts. Shared media stays peer-to-peer.
 - Viewers receive programme media from peers. A configured cloud worker can prepare a smaller version for the publisher to verify and share. [Private media ladder](../../../apps/family-pilot/infra/media-ladder-cloud.md)
 - Explicit Play only. Nothing the Editor adds may start playback.
 - If DeepSeek fails, transcript and clips continue.

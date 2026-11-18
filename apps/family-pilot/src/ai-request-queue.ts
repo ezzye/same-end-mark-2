@@ -1,21 +1,11 @@
-import {boundedRequest,CommentaryRetryableError,CommentaryPublicLimitError,CommentaryRateLimitError,CommentaryRoomDayLimitError,CommentaryUnavailableError} from './ai-request';
+import {boundedRequest,CommentaryRetryableError,CommentaryPublicLimitError,CommentaryRateLimitError,CommentaryUnavailableError} from './ai-request';
 
 type Purpose='commentary'|'clip-caption'|'event-selection';
 type Config={url:string;token:string;current:()=>boolean;scope?:string;onPublicLimit?:()=>void};
 type Job={body:unknown;purpose:Purpose;signal:AbortSignal;current:()=>boolean;recovery:boolean;onDispatch?:()=>void;prepare?:()=>unknown;resolve:(v:unknown)=>void;reject:(e:Error)=>void;cancel:()=>void};
 // Shared by the host and additional sharer queues for this room during this page session.
 const unavailableRooms=new Set<string>();
-const dailyLimits=new Map<string,number>();
 const roomScope=(scope?:string)=>scope?.split(':',1)[0];
-const purposeScope=(c:Config,purpose:Purpose)=>roomScope(c.scope)?roomScope(c.scope)+':'+purpose:undefined;
-function dailyLimit(c:Config,purpose:Purpose) {
- const key=purposeScope(c,purpose);
- if(!key)return;
- const retryAt=dailyLimits.get(key);
- if(retryAt===undefined)return;
- if(retryAt>Date.now())return new CommentaryRoomDayLimitError(retryAt);
- dailyLimits.delete(key);
-}
 const cancelled=()=>new DOMException('AI request cancelled.','AbortError');
 
 /** One shared, text-only gateway. Alternate waiting purposes so a dense feed cannot starve commentary. */
@@ -44,8 +34,6 @@ export function createAiRequestQueue(){
     const job=forced||followup||(lastPurpose==='clip-caption'&&!lastCaptionWasRecovery&&recovery?.recovery?recovery:undefined)||(next?pending.get(next):undefined)!;
     pending.delete(job.purpose);
     if(job.signal.aborted){remove(job);job.reject(cancelled());pump();return}
-    const limit=dailyLimit(c,job.purpose);
-    if(limit){remove(job);job.reject(limit);pump();return}
     const jobCurrent=valid(job.current);
     // Guard callbacks can reconfigure the queue synchronously.
     if(!jobCurrent||job.signal.aborted||config!==c||generation!==v){remove(job);job.reject(cancelled());pump();return}
@@ -71,18 +59,7 @@ export function createAiRequestQueue(){
       return v===generation&&config===c&&!job.signal.aborted;
     };
     void boundedRequest(c.url,{method:'POST',headers:{Authorization:'Bearer '+c.token,'Content-Type':'application/json'},body,credentials:'omit',redirect:'error'},a.signal)
-      .then(value=>{
-        if(stillCurrent())job.resolve(value);else job.reject(cancelled());
-      },error=>{
-        if(!stillCurrent()){job.reject(cancelled());return}
-        const scope=roomScope(c.scope),key=purposeScope(c,job.purpose);
-        if(error instanceof CommentaryUnavailableError&&scope)unavailableRooms.add(scope);
-        if(error instanceof CommentaryRoomDayLimitError&&key)dailyLimits.set(key,error.retryAtMs);
-        if(error instanceof CommentaryPublicLimitError)try{c.onPublicLimit?.()}catch{}
-        const recognised=error instanceof CommentaryRetryableError||error instanceof CommentaryPublicLimitError||
-          error instanceof CommentaryRateLimitError||error instanceof CommentaryRoomDayLimitError||error instanceof CommentaryUnavailableError;
-        job.reject(recognised?error:Error('AI request unavailable.'));
-      })
+      .then(value=>{if(stillCurrent())job.resolve(value);else job.reject(cancelled())},error=>{if(!stillCurrent())job.reject(cancelled());else {if(error instanceof CommentaryUnavailableError&&roomScope(c.scope))unavailableRooms.add(roomScope(c.scope)!);if(error instanceof CommentaryPublicLimitError)try{c.onPublicLimit?.()}catch{}job.reject(error instanceof CommentaryRetryableError||error instanceof CommentaryPublicLimitError||error instanceof CommentaryRateLimitError||error instanceof CommentaryUnavailableError?error:Error('AI request unavailable.'))}})
       .finally(()=>{clearTimeout(timeout);remove(job);if(v!==generation)return;running=undefined;abort=undefined;pump()});
   }
   function detach(){
@@ -94,8 +71,6 @@ export function createAiRequestQueue(){
     request(body:unknown,signal:AbortSignal,purpose:Purpose,current:()=>boolean=()=>true,options:{recovery?:boolean;onDispatch?:()=>void;prepare?:()=>unknown}={}):Promise<unknown>{
       const c=config,v=generation;if(!c||signal.aborted)return Promise.reject(cancelled());
       if(roomScope(c.scope)&&unavailableRooms.has(roomScope(c.scope)!))return Promise.reject(new CommentaryUnavailableError());
-      const limit=dailyLimit(c,purpose);
-      if(limit)return Promise.reject(limit);
       const currentConfig=valid(c.current);
       if(!currentConfig||signal.aborted||config!==c||generation!==v)return Promise.reject(cancelled());
       return new Promise((resolve,reject)=>{
