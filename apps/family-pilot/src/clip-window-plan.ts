@@ -78,6 +78,7 @@ function ready(
 export function planContextWindow(
   objects: readonly MediaInput[], cue: CueInterval, clock: CaptureMediaClock,
   allowPartialPost = false,
+  padding: {beforeMs: number; afterMs: number} = {beforeMs: CONTEXT_PADDING_MS, afterMs: CONTEXT_PADDING_MS},
 ): ClipWindowPlan {
   const {sourceMonoMs, originEarliestMonoMs: earliest, originLatestMonoMs: latest} = clock;
   if (![sourceMonoMs, earliest, latest, cue.startMs, cue.endMs].every(Number.isFinite) ||
@@ -93,8 +94,8 @@ export function planContextWindow(
   const cueEnd = Math.max(cueStart, intendedCueEnd);
   // Keep a negative requested boundary: starting the recording late does not
   // manufacture the missing lead-in, even when the surviving cue is covered.
-  const start = intendedCueStart - CONTEXT_PADDING_MS;
-  const end = cueEnd + CONTEXT_PADDING_MS;
+  const start = intendedCueStart - padding.beforeMs;
+  const end = cueEnd + padding.afterMs;
   const media = objects.slice(1);
   const availableEnd = fragmentEnd(media.at(-1)!);
   if (availableEnd < end - 5 && !allowPartialPost) return {state: 'wait', untilMediaMs: end};

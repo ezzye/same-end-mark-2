@@ -229,6 +229,22 @@ test('social manual captions remain visible before and after AI enrichment',()=>
  assert.equal(f.timeline.firstElementChild,row);assert.match(description.textContent,/A supporter explains this moment\./);assert.match(description.textContent,/Caption: The commentary discusses a pass\./);const details=row.children.find(node=>node.tag==='div').children.find(node=>node.tag==='details');assert(details.children.some(node=>/Caption from the clip's sound\. Sampled audio/.test(node.textContent)));
 });
 
+test('social scoreboard clips keep their visible observation, sharer note and sampled caption',()=>{
+ const f=fixture(),state={local:true,available:1,busy:false};
+ const scoreboard={...clip,value:{...clip.value,manifest:{sha256:'hash'},caption:'Score: ESP ENG 0-0>0-1 · partial · Source: Shared football tab'}};
+ const view=createTimelineView(f.timeline,new f.Element(),f.latest,()=>state,()=>{});
+ view.setSocialFeed(true);view.render([scoreboard]);
+ const row=f.timeline.firstElementChild,[note,description]=row.children[1].children;
+ const observation='On screen: ESP 0–0 ENG → ESP 0–1 ENG.';
+ assert.equal(note.textContent,'Sharer’s note · Shared football tab');
+ assert.equal(description.textContent,observation);
+ state.description={clipId:'one',manifestSha256:'hash',durationMs:scoreboard.value.durationMs,signature:'signed',text:'The commentary discusses a pass.',evidence:[{transcript:{sampleStartMs:0,sampleEndMs:1000}}]};
+ view.render([scoreboard]);
+ assert.equal(f.timeline.firstElementChild,row);
+ assert.equal(description.textContent,observation+'\n\nCaption: The commentary discusses a pass.');
+ assert.equal(note.hidden,false);
+});
+
 test('standalone still retains hidden state until a picture is loaded',()=>{
  const f=fixture(),still={key:'image:one',type:'image',value:{clipId:'one',version:'semk2-clip-still/1',issuedAtMs:1000,atMs:500,width:320,height:180,imageDescriptor:{}}},state={local:false,available:0,busy:false,picture:{available:false,busy:false}};
  const api=createTimelineView(f.timeline,new f.Element(),f.latest,()=>state,()=>{});api.setSocialFeed(true);api.render([still]);const picture=f.timeline.firstElementChild.children[1].children[0];assert.equal(picture.hidden,true);
@@ -326,16 +342,24 @@ test('an exact AI-selected correction appears once while its signed transcript i
  const view=createTimelineView(f.timeline,new f.Element(),f.latest,()=>({local:false,available:0,busy:false}),()=>{},undefined,()=>false,undefined,()=> 'current');
  view.setSocialFeed(true);
  const text='Correction: it was a save, not a goal.';
- const proof={id:'speech',roomId:'room',sourceKey:'publisher',signature:'signed-source',revision:0,startMs:0,endMs:1000,text};
+ const proof={id:'speech',roomId:'room',sourceKey:'A'.repeat(43),signature:'signed-source',revision:0,startMs:0,endMs:1000,text};
  const original={key:'transcript:speech',type:'transcript',value:{members:[proof]}};
- const commentary={key:'commentary:ai',type:'commentary',value:{id:'ai',roomId:'room',sourceKey:'publisher',signature:'signed-ai',revision:0,text,evidence:[{transcript:proof,quote:text}],edited:false,withdrawn:false}};
+ const id='B'.repeat(43);
+ const commentary={key:'commentary:'+id,type:'commentary',value:{id,version:'semk2-commentary/2',kind:'correction',headline:'Shot saved',roomId:'room',sourceKey:'A'.repeat(43),signature:'signed-ai',revision:0,text,evidence:[{transcript:proof,quote:text}],edited:false,withdrawn:false}};
  const shown=()=>f.timeline.children.filter(el=>!el.hidden).map(el=>el.dataset.entryType);
  view.render([original,commentary]);assert.deepEqual(shown(),['transcript']);
- view.render([commentary]);assert.deepEqual(shown(),['commentary']);
+ const sourceRow=view.recapTarget(original.key);assert.ok(sourceRow);assert.equal(view.storyTarget(id),sourceRow);assert.equal(view.recapTarget(commentary.key),undefined);
+ assert.notEqual(sourceRow.dataset.deskRead,'true','the sole visible correction must remain readable');
+ view.setSharedPost('ai:'+id+':'+proof.sourceKey,()=>false);view.render([original,commentary]);
+ assert.equal(view.hasMatchedSharedPost(),true);assert.equal(view.storyTarget(id),view.recapTarget(commentary.key));
+ assert.equal(view.recapTarget(original.key).dataset.deskRead,'true','source words can fold while the selected Editor account is visible');
+ view.setSharedPost(undefined,()=>false);
+ view.render([commentary]);assert.deepEqual(shown(),['commentary']);assert.equal(view.storyTarget(id),view.recapTarget(commentary.key));
  const revision={...original,value:{members:[{...proof,signature:'signed-revision',revision:1}]}};
  view.render([revision,commentary]);assert.deepEqual(shown().sort(),['commentary','transcript']);
  const edited={...commentary,value:{...commentary.value,edited:true}};
  view.render([original,edited]);assert.deepEqual(shown().sort(),['commentary','transcript']);
+ view.render([original]);assert.equal(view.storyTarget(id),undefined,'a removed correction has no stale navigation target');
 });
 
 test('restoring a signed disclosure on document and nested scrolling keeps it open without playback',()=>{
@@ -457,10 +481,24 @@ test('the Editor\'s copy is the text of the feed: read transcript folds to sourc
  assert.equal(tr(cited).hidden,false,'folded, not removed');assert(nodes(tr(cited)).some(n=>n.textContent==='Read the source words'));assert(nodes(tr(cited)).some(n=>n.dataset.transcriptId==='cited'),'the excerpt is still there to open');assert(nodes(tr(cited)).some(n=>/Transcript/.test(n.textContent)),'opened source details retain the automatic transcript warning');
  // The post: copy without the score sentence, score on its own line.
  const editor=f.timeline.children.find(r=>r.dataset.entryType==='commentary');assert(nodes(editor).some(n=>n.textContent===copy));assert(!nodes(editor).some(n=>n.className==='card-body'&&n.textContent.includes('Score on screen')));
- const score=nodes(editor).find(n=>n.className==='score-line');assert.equal(score.textContent,'ESP 0–0 ENG · 8:42');assert.equal(score.hidden,false);
+ const score=nodes(editor).find(n=>n.className==='score-line');assert.equal(score.textContent,'Screen: ESP 0–0 ENG · 8:42');assert.equal(score.hidden,false);
+ const screenNotice=nodes(editor).find(n=>n.dataset.screenObservation==='true');
+ assert(screenNotice&&!screenNotice.hidden);assert.equal(screenNotice.parentElement.tag,'details');
+ assert.match(screenNotice.textContent,/This sentence describes a screen observation, which may be wrong or from a replay/);
+ assert.match(screenNotice.textContent,/Labels retain the sentence's order/);assert.doesNotMatch(screenNotice.textContent,/automatic|detected|verified|current score|home|away/iu);
  // The clip: the same copy as its text, labelled as AI.
  const clipRow=f.timeline.children.find(r=>r.dataset.entryType==='clip'),clipCopy=nodes(clipRow).find(n=>n.className==='clip-editor-copy');assert(clipCopy&&!clipCopy.hidden);assert.equal(clipCopy.dataset.editorPost,'desk');
  assert.deepEqual(clipCopy.children.map(n=>n.textContent),['Penalty given','',copy,'']);
+ // A new signed score sentence keeps its exact labels in the post and its source-linked clip.
+ const longLine=' At 12:34 UTC the scoreboard showed IRE 0–2 POR with 65:43 on screen.';
+ f.api.render(items.map(i=>i===post?{...post,value:{...value,text:copy+longLine}}:i));
+ assert(nodes(editor).some(n=>n.className==='card-body'&&n.textContent===copy+longLine),'current score prose remains part of the signed post display');
+ assert.equal(score.hidden,true,'a legacy score label cannot remain after updating to current prose');
+ assert.deepEqual(clipCopy.children.map(n=>n.textContent),['Penalty given','',copy+longLine,'']);
+ assert.equal(clipCopy.dataset.editorPost,'desk','the displayed prose still belongs to the same source-linked post');
+ assert.match(screenNotice.textContent,/IRE 0–2 POR · 65:43 · 12:34 UTC/);
+ const clipScreenNotice=nodes(clipRow).find(n=>n.dataset.screenObservation==='true');assert(clipScreenNotice&&!clipScreenNotice.hidden);assert.equal(clipScreenNotice.parentElement.tag,'details');assert.equal(clipScreenNotice.textContent,screenNotice.textContent);
+ f.api.render(items);assert.equal(score.textContent,'Screen: ESP 0–0 ENG · 8:42');assert.equal(score.hidden,false,'old signed data still displays after a newer sentence');
  // The same card receives its signed audio transcript after its Editor post.
  const speech=nodes(clipRow).find(n=>n.textContent==='From the shared screen');
  assert(speech.hidden);
@@ -471,11 +509,27 @@ test('the Editor\'s copy is the text of the feed: read transcript folds to sourc
 
  // The host's edit must never keep the AI's superseded headline beside the new words.
  f.api.render(items.map(i=>i===post?{...post,value:{...value,edited:true,text:'The sharer changed the account.'}}:i));
+ assert.equal(screenNotice.hidden,true);assert.equal(clipScreenNotice.hidden,true,'superseded screen observations do not remain under an edited post');
  assert.equal(clipCopy.children[0].hidden,true);assert.equal(clipCopy.children[0].textContent,'');assert.equal(clipCopy.children[2].textContent,'The sharer changed the account.');assert.match(clipCopy.children[3].textContent,/Edited by the sharer/);
  f.api.render(items);assert.equal(clipCopy.children[0].textContent,'Penalty given');
+ // Editing a sentence that happens to have the old app suffix cannot claim automatic observation provenance.
+ f.api.render(items.map(i=>i===post?{...post,value:{...value,edited:true,text:copy+longLine}}:i));
+ assert.equal(screenNotice.hidden,true);assert.equal(clipScreenNotice.hidden,true);
  // Withdrawn: the clip loses the copy and the source words come back as text.
  f.api.render(items.map(i=>i===post?{...post,value:{...value,withdrawn:true,text:'',headline:''}}:i));
+ assert.equal(screenNotice.hidden,true);assert.equal(clipScreenNotice.hidden,true);
  assert.equal(clipCopy.hidden,true);assert.equal(tr(cited).dataset.deskRead,undefined);assert.equal(prose(cited).hidden,false);assert.equal(prose(before).hidden,false);
+});
+
+test('a scoreboard-shaped model sentence does not establish automatic reading provenance',()=>{
+ const f=fixture(),text='The visitors win a corner. At 12:34 UTC the scoreboard showed IRE 0–2 POR with 65:43 on screen.';
+ // This rendering fixture has no capture, OCR engine or reading state. Even an unedited signed post's wording alone cannot authenticate an OCR origin.
+ const post={key:'commentary:model-board',type:'commentary',value:{id:'model-board',version:'semk2-commentary/2',kind:'update',headline:'A corner',significance:2,text,signature:'signed-post',edited:false,withdrawn:false,revision:0,evidence:[{quote:'A corner.',transcript:{id:'speech',revision:0,text:'A corner.',startMs:0,endMs:1000}}]}};
+ f.api.render([post]);
+ const nodes=n=>[n,...n.children.flatMap(nodes)],all=nodes(f.timeline),notice=all.find(n=>n.dataset.screenObservation==='true');
+ assert(notice&&!notice.hidden);assert.match(notice.textContent,/This sentence describes a screen observation/);
+ assert.match(notice.textContent,/may be wrong or from a replay/);assert.doesNotMatch(notice.textContent,/automatic|detected|verified|confirmed/iu);
+ assert(all.some(n=>n.className==='card-body'&&n.textContent===text),'the exact received sentence remains visible without an invented origin');
 });
 
 test('position snapshot is lazy, built once per render and refreshed across renders',()=>{

@@ -20,7 +20,7 @@ import type {TimelineItem} from './room-timeline';
 import type {ClipReplay} from './clip-replay-contract';
 import {stillId,type ClipStillCard} from './clip-still-contract';
 import type {ClipAudioAssetCard} from './clip-audio-asset-contract';
-import {clipPresentation,clipMomentTitle,clipMomentReference,clipContextNote,clipSourceNote,displayClipCaption,sharedClipTime,createClipClock} from './clip-presentation';
+import {clipPresentation,clipMomentTitle,clipMomentReference,clipContextNote,clipSourceNote,clipScoreObservation,displayClipCaption,sharedClipTime,createClipClock} from './clip-presentation';
 import {directorEntryEligible,directorWordCount,directorStillCurrent,type DirectorCandidate} from './stream-director-policy';
 import {captureTimelineScroll,restoreTimelineScroll,scrollTimelineLatest,captureExplicitLayoutAnchor,captureSharedReplyAnchor} from './timeline-scroll-anchor';
 
@@ -77,7 +77,7 @@ type ClipRow={sourceNote:HTMLElement;details:HTMLDetailsElement;chipRow:HTMLElem
 type ReplayRow={type:'replay';media:HTMLElement;element:HTMLLIElement;heading:HTMLElement;body:HTMLElement;availability:HTMLElement;timing:HTMLElement;provenance:HTMLElement;original:HTMLElement;play:HTMLButtonElement;get:HTMLButtonElement;picture:HTMLImageElement;pictureButton:HTMLButtonElement;figure:HTMLElement};
 type TranscriptMemberRow={fullText:string;element:HTMLElement;gap:HTMLElement;time:HTMLElement;body:HTMLElement;details:HTMLDetailsElement;offset:HTMLElement;correct:HTMLButtonElement};
 type TranscriptRow={type:'transcript';element:HTMLLIElement;label:HTMLElement;body:HTMLElement;prose:HTMLElement;details:HTMLDetailsElement;reviewActive:boolean;members:Map<string,TranscriptMemberRow>};
-type CommentaryRow={type:'commentary';element:HTMLLIElement;label:HTMLElement;badge:HTMLElement;headline:HTMLElement;sourceOffsets:HTMLElement;clip:HTMLButtonElement;body:HTMLElement;quotes:HTMLElement;caveat:HTMLElement;edit:HTMLButtonElement;remove:HTMLButtonElement};
+type CommentaryRow={type:'commentary';element:HTMLLIElement;details:HTMLDetailsElement;label:HTMLElement;badge:HTMLElement;headline:HTMLElement;sourceOffsets:HTMLElement;clip:HTMLButtonElement;body:HTMLElement;quotes:HTMLElement;caveat:HTMLElement;edit:HTMLButtonElement;remove:HTMLButtonElement};
 type MatchRow={type:'match';element:HTMLLIElement;label:HTMLElement;heading:HTMLElement;body:HTMLElement;edit:HTMLButtonElement;remove:HTMLButtonElement};
 type ImageRow={type:'image';element:HTMLLIElement;title:HTMLElement;frame:HTMLElement;picture:HTMLImageElement;message:HTMLElement;button:HTMLButtonElement;timing:HTMLElement};
 type Row=AudioRow|TextRow|ClipRow|ReplayRow|TranscriptRow|CommentaryRow|MatchRow|ImageRow;
@@ -162,6 +162,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
   let sharedFallback:HTMLElement|undefined,sharedFallbackTimer:ReturnType<typeof setTimeout>|undefined,sharedFallbackReady=false;
   let sharedFallbackChanged:(()=>void)|undefined;
   function updateSharedFallback(){if(!sharedFallback)return;sharedFallback.hidden=!sharedFallbackReady||!sharedTarget.current()||sharedTarget.matched();if(!sharedFallback.hidden)sharedFallback.textContent='This post isn’t shown in the room right now. You can browse the rest of the room.'}
+  const correctionSourceRows=new Map<string,string>();
   const rows=new Map<string,Row>(),newAbove=new Set<string>(),programmeLabels=new Map<string,HTMLElement>(),mediaProof=new Map<string,{src:string;asset:string}>();let replyOptions:ReplyOptions|undefined;let textReplayNotice:(entry:FeedEntry)=>string=()=>'';let shareOwn:((entry:FeedEntry)=>void)|undefined;let shareEditor:{allowed:(entry:CommentaryEntry)=>boolean;open:(entry:CommentaryEntry)=>void}|undefined;const editorShareButtons=new WeakMap<HTMLElement,HTMLButtonElement>();const scoreLines=new WeakMap<HTMLElement,HTMLElement>(),clipCopies=new WeakMap<HTMLElement,HTMLElement>();let shareClip:((card:ClipCard,kind?:'video'|'audio'|'image',imageId?:string)=>void)|undefined;const replyViews=new Map<string,ReplyForm>();let visibleReplyTargets=new Set<string>();let orphan:{root:HTMLElement;list:HTMLElement;drafts:HTMLElement}|undefined;let replyFocus:{input:HTMLTextAreaElement;start:number|null;end:number|null;direction:'forward'|'backward'|'none'|null}|undefined;let mediaUsability:((kind:'video'|'audio',clipId:string)=>boolean)|undefined;let socialFeed=false;let lastItems:readonly TimelineItem[]=[];let programmeTime:ProgrammeTimeProvider=()=>undefined;let eventEvidence:(id:string)=>string|undefined=()=>undefined;let announcementVersion=0,readerIntent=false,preferReaderAnchor=false,editingIntent=false,initialised=false,ownedScrollY:number|undefined,ownedElementScrollTop:number|undefined;
   let fragmentPositionProvider:(kind:'clip'|'transcript',id:string)=>ProgrammePosition|undefined=()=>undefined;
   let fragmentPositionSnapshot:(()=>((kind:'clip'|'transcript',id:string)=>ProgrammePosition|undefined))|undefined;
@@ -515,12 +516,28 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     }
     return {removedFocus,added};
   }
+  const screenObservations=new WeakMap<HTMLElement,HTMLElement>();
+  /** Explain a score sentence without inferring an authenticated recognition origin from its wording. */
+  function updateScreenObservation(details:HTMLElement,text:string){
+    const parts=splitScoreLine(text);let notice=screenObservations.get(details);
+    if(parts.score&&!notice){notice=document.createElement('p');notice.className='small';notice.dataset.screenObservation='true';details.insertBefore(notice,details.children[1]??null);screenObservations.set(details,notice)}
+    if(notice){notice.hidden=!parts.score;setText(notice,parts.score?`Scoreboard sentence: ${parts.score}${parts.clock?` · ${parts.clock}`:''}${parts.sampleTime?` · ${parts.sampleTime}`:''}. This sentence describes a screen observation, which may be wrong or from a replay. Labels retain the sentence's order.`:'')}
+  }
   function commentaryRow(e:CommentaryEntry):CommentaryRow {
     const element=document.createElement('li'),label=document.createElement('strong'),body=document.createElement('p'),details=document.createElement('details'),summary=document.createElement('summary'),quotes=document.createElement('div'),caveat=document.createElement('p'),edit=document.createElement('button'),remove=document.createElement('button');
     const badge=header(element,'Live text',label),headline=document.createElement('p'),clip=document.createElement('button');headline.className='card-headline';headline.hidden=true;
     // A reader-initiated jump to the clip that covers this post's cited words; it never starts playback.
     clip.type='button';clip.textContent='See the clip';clip.dataset.action='moment-clip';clip.hidden=true;clip.addEventListener('click',()=>{const id=clip.dataset.clipId,destination=id?rows.get(`clip:${id}`):undefined;if(destination?.type!=='clip'||destination.element.hidden)return;destination.element.scrollIntoView?.({block:'start'});const target=destination.buttons.play.hidden?destination.buttons.get:destination.buttons.play;try{target.focus({preventScroll:true})}catch{try{target.focus()}catch{}}});
-    body.className='card-body';caveat.textContent='';caveat.hidden=true;caveat.className='small';element.dataset.entryType='commentary';stamp(element);summary.textContent='Source quotes';const provider=document.createElement('p');provider.hidden=true;const sourceOffsets=document.createElement('p');details.append(summary,provider,sourceOffsets,caveat,quotes);edit.type=remove.type='button';edit.textContent='Edit';remove.textContent='Remove';edit.addEventListener('click',()=>{const text=window.prompt('Edit this post',body.textContent||'');if(text!==null)commentaryAction?.(e.id,'edit',text)});remove.addEventListener('click',()=>commentaryAction?.(e.id,'remove'));element.append(headline,body,clip,details,edit,remove);return {type:'commentary',element,label,badge,headline,sourceOffsets,clip,body,quotes,caveat,edit,remove};
+    body.className='card-body';caveat.textContent='';caveat.hidden=true;caveat.className='small';element.dataset.entryType='commentary';stamp(element);summary.textContent='Source quotes';const provider=document.createElement('p');provider.hidden=true;const sourceOffsets=document.createElement('p');details.append(summary,provider,sourceOffsets,caveat,quotes);edit.type=remove.type='button';edit.textContent='Edit';remove.textContent='Remove';edit.addEventListener('click',()=>{const text=window.prompt('Edit this post',body.textContent||'');if(text!==null)commentaryAction?.(e.id,'edit',text)});remove.addEventListener('click',()=>commentaryAction?.(e.id,'remove'));element.append(headline,body,clip,details,edit,remove);return {type:'commentary',element,details,label,badge,headline,sourceOffsets,clip,body,quotes,caveat,edit,remove};
+  }
+  function placeCommentaryCopy(row:CommentaryRow,earlier:boolean){
+    const parent=earlier?row.details:row.element;
+    const before=earlier?row.sourceOffsets:row.clip;
+    if(row.body.parentElement!==parent){
+      parent.insertBefore(row.headline,before);
+      parent.insertBefore(row.body,before);
+    }
+    setText(row.details.children[0] as HTMLElement,earlier?'Read the earlier account and source quotes':'Source quotes');
   }
   function updateText(row:TextRow,e:FeedEntry){
     setText(row.who,(e.own?'You':(e.name||'Participant'))+': ');
@@ -551,7 +568,9 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     const fallback=displayClipCaption(card.caption),context=clipContextNote(card);
     const note=clipSourceNote(card);
     row.sourceNote.hidden=!note;setText(row.sourceNote,note?`Sharer’s note · ${note}`:'');
-    setText(row.description,description?`${socialFeed&&fallback===card.caption&&fallback.trim()?`${fallback}\n\n`:''}${isRecognition(description)?'From the clip\'s sound':'Caption'}: ${description.text}`:fallback===card.caption||note?'':fallback);const speech=sampledSpeech(description,card);setText(row.sample,description?`${isRecognition(description)?'Transcript':'Caption'} from the clip's sound. Sampled audio ${[...new Set(description.evidence.map(p=>`${(p.transcript.sampleStartMs/1000).toFixed(1)}–${(p.transcript.sampleEndMs/1000).toFixed(1)}s`))].join(', ')} · This does not describe the whole clip.${speech?`\n${speech}`:''}`:'');
+    const score=clipScoreObservation(card.caption);
+    const lead=score||(socialFeed&&fallback===card.caption&&fallback.trim()?fallback:'');
+    setText(row.description,description?`${lead?`${lead}\n\n`:''}${isRecognition(description)?'From the clip\'s sound':'Caption'}: ${description.text}`:score||(fallback===card.caption||note?'':fallback));const speech=sampledSpeech(description,card);setText(row.sample,description?`${isRecognition(description)?'Transcript':'Caption'} from the clip's sound. Sampled audio ${[...new Set(description.evidence.map(p=>`${(p.transcript.sampleStartMs/1000).toFixed(1)}–${(p.transcript.sampleEndMs/1000).toFixed(1)}s`))].join(', ')} · This does not describe the whole clip.${speech?`\n${speech}`:''}`:'');
     const title=clipMomentTitle(card,clock);setText(row.label,title);
     // Automatic titles already show the first-shared time; manual titles stay literal.
     const timing=[title===card.caption&&Number.isFinite(card.issuedAtMs)?`First shared ${sharedClipTime(card.issuedAtMs,clock)}`:'',!mediaUsability?(local?'Copy on this device':available?`${available} ${available===1?'person reports':'people report'} a copy`:'Copy availability unknown'):'',context||''].filter(Boolean).join(' · ');setText(row.time,timing);
@@ -563,7 +582,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
       setText(row.detailTime,[`Shared ${sharedClipTime(card.issuedAtMs,clock)}`,arrival,window].filter(Boolean).join(' · '));
     }
     const chipParent=socialFeed?row.details:row.element.children[0];if(row.chipRow.parentElement!==chipParent)chipParent.append(row.chipRow);
-    setText(row.original,`Sharer’s original caption: ${clipSourceNote(card)??card.caption}`);let evidence='';try{evidence=eventEvidence(card.clipId)||''}catch{}setText(row.eventEvidence,evidence);row.eventEvidence.hidden=!evidence;
+    setText(row.original,`Sharer’s original caption: ${note??score??card.caption}`);let evidence='';try{evidence=eventEvidence(card.clipId)||''}catch{}setText(row.eventEvidence,evidence);row.eventEvidence.hidden=!evidence;
     setText(row.provenance,`${(card.durationMs/1000).toFixed(1)} seconds · ${(card.totalBytes/1048576).toFixed(1)} MiB · ${local?'Copy on this device':available?`${available} ${available===1?'person reports':'people report'} a copy`:'Copy availability unknown'}`);
     if(socialFeed){
       const body=row.media.parentElement;if(body&&row.buttons.play.parentElement!==body){
@@ -586,7 +605,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
       row.audioButton.setAttribute('aria-disabled',String(!!sound?.busy||!sound?.local&&!sound?.available));
       row.pictureButton.textContent=row.figure.classList?.contains('picture-expanded')?'Close image':'Open image';row.pictureButton.setAttribute('aria-disabled',String(!visual));
       row.buttons.get.textContent=getVideoLabel(manualGet,manualProgress,manualFailed);row.buttons.get.hidden=local||!available&&!manualGet&&!manualFailed;row.buttons.skip.hidden=true;
-      if(!description)setText(row.description,note?'':fallback||'Shared moment');
+      if(!description)setText(row.description,score||(note?'':fallback||'Shared moment'));
     }else{if(row.buttons.get.parentElement!==row.details)row.details.append(row.buttons.get);row.buttons.get.textContent='Get clip';row.audioButton.hidden=true;row.buttons.play.hidden=!local;row.buttons.get.hidden=local;row.buttons.skip.hidden=false;}
     const disabled:Record<ClipAction,boolean>={get:local||available===0||!!manualGet,skip:false,play:!local};
     for(const kind of ['get','skip','play'] as const){const button=row.buttons[kind],isDisabled=String(disabled[kind]),label=`${kind==='get'?(socialFeed?getVideoLabel(manualGet,manualProgress,manualFailed):'Get clip'):kind==='skip'?'Skip':socialFeed?'Play video':'Play'}: ${reference}`;if(button.getAttribute('aria-disabled')!==isDisabled)button.setAttribute('aria-disabled',isDisabled);if(button.getAttribute('aria-label')!==label)button.setAttribute('aria-label',label)}
@@ -626,7 +645,8 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
       if(!id)continue;const held=clipCopy.get(id);if(!held||(item.value.significance??1)>=(held.significance??1))clipCopy.set(id,item.value)
     }
     const suppressed=new Set<string>();
-    const visibleCorrectionSources=new Set<string>();
+    correctionSourceRows.clear();
+    const visibleCorrectionSources=new Map<string,string>();
     for(const item of items)if(item.type==='transcript'){
       const full=item.value.members.map(member=>member.text).join(' ');
       const standalone=item.value.members.length===1&&standaloneDecisionCorrection(full);
@@ -634,7 +654,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
       const end=item.value.uncertainStart||caution?0:completeTextEnd(full);let offset=0;
       if(!end)suppressed.add(item.key);
       if(socialFeed && standalone && end === full.length && item.value.members[0].signature) {
-        visibleCorrectionSources.add(item.value.members[0].signature);
+        visibleCorrectionSources.set(citationKey(item.value.members[0]),item.key);
       }
       for(const entry of item.value.members){const start=Math.max(0,Math.min(entry.text.length,end-offset));const text=entry.text.slice(start).trim();if(text)fragments.push({entry,text,...(socialFeed?{clipId:fragmentClip(entry,clips,fragmentPosition)}:{})});offset+=entry.text.length+1}
     }
@@ -670,13 +690,20 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
       for(const item of items) {
         if(item.type !== 'commentary') continue;
         const entry = item.value, proof = entry.evidence[0]?.transcript;
-        if(!proof || entry.edited || entry.withdrawn || entry.evidence.length !== 1 ||
-           entry.text !== proof.text || !visibleCorrectionSources.has(proof.signature) ||
+        if(!proof)continue;
+        const sourceRow=visibleCorrectionSources.get(citationKey(proof));
+        if(!sourceRow || entry.edited || entry.withdrawn || entry.evidence.length !== 1 ||
+           entry.text !== proof.text ||
            commentaryState(entry) !== 'current' || discussed.has(entry.id)) continue;
+        const sharedRef=sharedTarget.current();
+        if(sharedRef&&matchesEditorPost(sharedRef,entry))continue;
         const row = rows.get(item.key);
         const form = replyViews.get(formKey({parent:{kind:'commentary', id:entry.id}, binding:entry.signature}));
         if(form?.input.value || (activeFragment && row?.element.contains(activeFragment))) continue;
         suppressed.add(item.key);
+        correctionSourceRows.set(item.key,sourceRow);
+        // The transcript is the only remaining account of this ruling. Keep its words visible.
+        deskRead.delete(sourceRow);
       }
     }
     const displayItems=newestFirstMoments(items).filter(item=>!socialFeed||item.type!=='audio'&&item.type!=='image'||!items.some(parent=>parent.type==='clip'&&parent.value.clipId===item.value.clipId&&parent.value.manifest.sha256===item.value.manifestSha256)).filter(item=>!suppressed.has(item.key));
@@ -712,7 +739,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
       else if(item.type==='match'&&row.type==='match'){const e=item.value;setText(row.label,`${e.kind==='score'?'Score update from the sharer':'Note from the sharer'}${e.revision?' · Corrected':''} · Last received; may be out of date`);setText(row.heading,e.score?`${e.score.home} ${e.score.homeGoals} – ${e.score.awayGoals} ${e.score.away}`:e.editorial?.title||'');setText(row.body,e.score?(e.score.minute===null?'':`Minute reported by sharer: ${e.score.minute}`):e.editorial?.text||'');row.edit.hidden=row.remove.hidden=!canCorrect()||e.kind!=='editorial'||!!e.editorial?.removed;}
       else if(item.type==='text'&&row.type==='text'){updateText(row,item.value);let button=shareOwn?row.element.querySelector<HTMLButtonElement>('[data-action=share-own]'):null;if(item.value.own&&shareOwn){if(!button){button=document.createElement('button');button.type='button';button.dataset.action='share-own';button.textContent='Share';row.element.append(button)}const entry=item.value;button.onclick=()=>shareOwn?.(entry)}else button?.remove();}
       else if(item.type==='clip'&&row.type==='clip'){updateClip(row,item.value,clipClock??=createClipClock());
-        {const post=clipCopy.get(item.value.clipId);let copy=clipCopies.get(row.element);
+        {const post=clipCopy.get(item.value.clipId);let copy=clipCopies.get(row.element);updateScreenObservation(row.details,post&&!post.edited?post.text:'');
          if(post&&!copy){copy=document.createElement('div');copy.className='clip-editor-copy';const head=document.createElement('strong'),text=document.createElement('p'),score=document.createElement('p'),caveat=document.createElement('small');score.className='score-line';caveat.hidden=true;copy.append(head,score,text,caveat);clipCopies.set(row.element,copy);const parent=row.description.parentElement;if(parent)parent.insertBefore(copy,row.description);else row.element.append(copy)}
          if(copy){copy.hidden=!post;if(post){const parts=splitScoreLine(post.text),[head,score,text,caveat]=copy.children as unknown as HTMLElement[];setText(head,post.edited?'':post.headline||'');head.hidden=post.edited||!post.headline;setText(score,'');score.hidden=true;setText(text,parts.prose?post.text:parts.body);setText(caveat,post.edited?'Edited by the sharer.':'');caveat.hidden=!post.edited;copy.dataset.editorPost=post.id}
           // The stock label adds nothing beside real copy.
@@ -720,13 +747,16 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
       else if(item.type==='replay'&&row.type==='replay')updateReplay(row,item.value);
       else if(item.type==='commentary'&&row.type==='commentary'){const e=item.value,state=commentaryState(e),stale=state==='stale';
         {let button=editorShareButtons.get(row.element);const offered=!!shareEditor&&!stale&&shareEditor.allowed(e);if(offered&&!button){button=document.createElement('button');button.type='button';button.dataset.action='share-editor';button.textContent='Share';editorShareButtons.set(row.element,button);row.element.append(button)}if(button){button.hidden=!offered;button.onclick=offered?()=>shareEditor?.open(e):null}}const displayedEvidence=[...e.evidence].sort((a,b)=>a.transcript.startMs-b.transcript.startMs);const offsets=displayedEvidence.map(p=>`${(p.transcript.startMs/1000).toFixed(1)}–${(p.transcript.endMs/1000).toFixed(1)}s`).join(', ');const editor=isDeskVersion(e.version);
+        const earlier=socialFeed&&stale&&!e.withdrawn;
+        placeCommentaryCopy(row,earlier);
         const status=[e.updated?'Updated':'',e.edited?'Edited by sharer':'',e.withdrawn?'Removed':stale?'Stale: transcript corrected':''].filter(Boolean);
         const sourceLabel=`Source offsets ${offsets} (may restart)`;
         setText(row.label,[editor?'Room':sourceLabel,...status].join(' · '));
         setText(row.sourceOffsets,editor?sourceLabel:'');row.sourceOffsets.hidden=!editor;
-        {const parts=splitScoreLine(e.text),shown=!e.withdrawn&&editor&&!!parts.score&&!parts.prose;setText(row.body,e.withdrawn?'Commentary removed':editor&&!parts.prose?parts.body:e.text);let score=scoreLines.get(row.element);if(shown&&!score){score=document.createElement('p');score.className='score-line';scoreLines.set(row.element,score);row.body.parentElement?.insertBefore(score,row.body)}if(score){score.hidden=!shown;setText(score,shown?`${parts.score}${parts.clock?` · ${parts.clock}`:''}${parts.sampleTime?` · ${parts.sampleTime}`:''}`:'')}}
+        {const parts=splitScoreLine(e.text),shown=!e.withdrawn&&!earlier&&editor&&!!parts.score&&!parts.prose;setText(row.body,e.withdrawn?'Commentary removed':editor&&!parts.prose?parts.body:e.text);let score=scoreLines.get(row.element);if(shown&&!score){score=document.createElement('p');score.className='score-line';scoreLines.set(row.element,score);row.body.parentElement?.insertBefore(score,row.body)}if(score){score.hidden=!shown;setText(score,shown?`Screen: ${parts.score}${parts.clock?` · ${parts.clock}`:''}${parts.sampleTime?` · ${parts.sampleTime}`:''}`:'')}}
+        updateScreenObservation(row.details,editor&&!e.withdrawn&&!e.edited?e.text:'');
         // Live-desk Editor posts carry a signed kind, headline and significance; their signing provenance remains in the record.
-        const desk=editor&&!e.edited&&!e.withdrawn&&!!e.kind,kind=desk?e.kind!:undefined;setText(row.badge,kind?EDITOR_KIND_LABEL[kind]:'Live text');setText(row.headline,desk?e.headline||'':'');row.headline.hidden=!desk||!e.headline;if(kind){row.element.dataset.editorKind=kind;row.element.dataset.significance=String(e.significance)}else{delete row.element.dataset.editorKind;delete row.element.dataset.significance}
+        const desk=editor&&!e.edited&&!e.withdrawn&&!!e.kind,kind=desk?e.kind!:undefined;setText(row.badge,earlier?'Earlier account':kind?EDITOR_KIND_LABEL[kind]:'Live text');setText(row.headline,desk?e.headline||'':'');row.headline.hidden=!desk||!e.headline;if(kind){row.element.dataset.editorKind=kind;row.element.dataset.significance=String(e.significance)}else{delete row.element.dataset.editorKind;delete row.element.dataset.significance}
         setText(row.caveat,kind==='explainer'?'General background, not taken from the broadcast.':'');row.caveat.hidden=kind!=='explainer';
         const momentClip=socialFeed&&!e.withdrawn&&!stale?clipForPost(e):undefined,momentRow=momentClip?rows.get(`clip:${momentClip}`):undefined;if(momentClip&&momentRow?.type==='clip'&&!momentRow.element.hidden){row.clip.dataset.clipId=momentClip;row.clip.hidden=false}else{delete row.clip.dataset.clipId;row.clip.hidden=true}
         updateSourceQuotes(row.quotes,displayedEvidence,kind==='correction'&&!stale&&displayedEvidence.length===1?splitScoreLine(e.text).body:undefined);row.edit.hidden=!canCorrect()||e.withdrawn||stale;row.remove.hidden=!canCorrect()||e.withdrawn;}
@@ -750,6 +780,8 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
         const folded=deskRead.has(item.key)&&!row.reviewActive&&!(active&&row.element.contains(active)&&isEditing(active));
         if(folded){row.element.dataset.deskRead='true';row.prose.hidden=true;setText(row.label,'Source words · written up by the Editor');const summary=row.details.children[0];if(summary&&summary.textContent!=='Read the source words')summary.textContent='Read the source words'}
         else if(row.element.dataset.deskRead){delete row.element.dataset.deskRead;row.prose.hidden=false;const summary=row.details.children[0];if(summary)summary.textContent='Transcript details'}
+        if(socialFeed&&row.label.textContent==='Transcript'&&item.value.members.some(entry=>entry.revision>0))setText(row.label,'Updated source words');
+        row.label.hidden=socialFeed&&row.label.textContent==='Transcript';
       }
       updateProgrammeLabel(item,row);
       if(mediaUsability&&!socialFeed){
@@ -941,6 +973,10 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     const row=rows.get(key)?.element;
     return row&&container.contains(row)&&!row.closest('[hidden]')?row:undefined;
   }
+  function storyTarget(id:string){
+    const key='commentary:'+id;
+    return recapTarget(correctionSourceRows.get(key)??key);
+  }
   function correctionTarget(source:string,id:string){
     const member=lastItems.flatMap(item=>item.type==='transcript'?item.value.members:[]).find(entry=>entry.id===id&&entry.sourceKey===source&&correctionLead(entry.text));
     if(!member)return;
@@ -957,7 +993,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     });
   }
   function selectDurablePost(post:string|null){if(sharedTarget.matched())return;for(const [key,row] of rows){if(row.type==='clip'){if(key==='clip:'+post)row.element.setAttribute('aria-current','true');else row.element.removeAttribute('aria-current')}}}
-  return {render,recapPosts,recapTarget,correctionTarget,layoutMedia,restoreReplyDrafts,markUnsavedReplyDrafts,waitingForSharedPost(){return !!sharedTarget.current()&&!sharedTarget.matched()&&!sharedFallbackReady},setSharedPostFallback(element:HTMLElement,changed?:()=>void){sharedFallback=element;sharedFallbackChanged=changed;updateSharedFallback()},setSharedPost(ref:string|undefined,canScroll:()=>boolean){if(sharedFallbackTimer)clearTimeout(sharedFallbackTimer);sharedFallbackTimer=undefined;sharedFallbackReady=false;sharedTarget.set(ref,canScroll);if(sharedTarget.current())sharedFallbackTimer=setTimeout(()=>{sharedFallbackTimer=undefined;sharedFallbackReady=true;updateSharedFallback();sharedFallbackChanged?.()},3000);if(ref)for(const row of rows.values())row.element.removeAttribute('aria-current');render(lastItems)},hasSharedPost(){return !!sharedTarget.current()},hasMatchedSharedPost(){return sharedTarget.matched()},canMoveSharedPost(){return sharedTarget.canMove()},blockSharedPostScroll(){sharedTarget.blockScroll()},durableAnchor,restoreDurableAnchor,selectDurablePost,setSocialFeed(value:boolean){socialFeed=value;container.dataset.socialFeed=String(value);render(lastItems)},setMediaUsability(provider?:(kind:'video'|'audio',clipId:string)=>boolean){mediaUsability=provider;render(lastItems)},setEventEvidence(provider?:(id:string)=>string|undefined){eventEvidence=provider??(()=>undefined)},setFragmentPosition(provider?:(kind:'clip'|'transcript',id:string)=>ProgrammePosition|undefined){fragmentPositionProvider=provider??(()=>undefined);fragmentPositionSnapshot=undefined},setFragmentPositionSnapshot(provider?:()=>((kind:'clip'|'transcript',id:string)=>ProgrammePosition|undefined)){fragmentPositionSnapshot=provider},videoTargets(){return directorItems.flatMap<{key:string;id:string;element:HTMLElement;presentation?:ClipReplay}>(item=>{const row=rows.get(item.key);if(row?.element.hidden)return [];if(item.type==='clip'&&row?.type==='clip')return [{key:item.key,id:item.value.clipId,element:row.media,presentation:undefined}];if(item.type==='replay'&&row?.type==='replay')return [{key:item.key,id:item.value.clipId,element:row.media,presentation:item.value}];return []})},setProgrammeTime(provider?:ProgrammeTimeProvider){programmeTime=provider??(()=>undefined)},setDeliveryHold,refreshLatest:syncLatest,directorCandidates,directorTarget(key:string){return rows.get(key)?.element},audioMediaTarget(id:string){const row=rows.get(socialFeed?`clip:${id}`:`audio:${id}`);return socialFeed?row?.type==='clip'&&row.element.dataset.clipId===id?row.media:undefined:row?.type==='audio'&&row.element.dataset.parentClipId===id?row.media:undefined},mediaTarget(selection:{clipId:string;replayId?:string}){const row=rows.get(selection.replayId?`replay:${selection.replayId}`:`clip:${selection.clipId}`);return row&&(row.type==='clip'||row.type==='replay')&&((row.type==='clip'&&row.element.dataset.clipId===selection.clipId)||(row.type==='replay'&&row.element.dataset.parentClipId===selection.clipId))?row.media:undefined},announce(kind:'text'|'clip'|'transcript'|'replay'|'audio'){if(mediaUsability&&kind!=='text')return;const version=announcementVersion;queueMicrotask(()=>{if(version===announcementVersion){setText(announce,'');setText(announce,kind==='replay'?'An earlier highlight is available again.':kind==='text'?'New message.':kind==='clip'?'New clip.':kind==='audio'?'New clip audio.':'New automatic transcript.')}})},setShareClip(callback:(card:ClipCard,kind?:'video'|'audio'|'image',imageId?:string)=>void){shareClip=callback},setShareOwn(callback:(entry:FeedEntry)=>void){shareOwn=callback},setShareEditor(options:{allowed:(entry:CommentaryEntry)=>boolean;open:(entry:CommentaryEntry)=>void}){shareEditor=options},setTextReplayNotice(callback:(entry:FeedEntry)=>string){textReplayNotice=callback},setReplies(options:ReplyOptions){replyOptions=options},clear(){if(sharedFallbackTimer)clearTimeout(sharedFallbackTimer);sharedFallbackTimer=undefined;sharedFallbackReady=false;sharedTarget.clear();updateSharedFallback();replyReferences.clear();for(const view of replyViews.values())view.root.remove();replyViews.clear();visibleReplyTargets.clear();orphan?.root.remove();orphan=undefined;releaseLatestPress(false);directorItems=[];newAbove.clear();initialised=false;announcementVersion++;readerIntent=false;syncLatest();editingIntent=false;preferReader(false);ownedScrollY=undefined;ownedElementScrollTop=undefined;for(const row of rows.values())row.element.remove();lastItems=[];rows.clear();programmeLabels.clear();mediaProof.clear();setText(announce,'');}};
+  return {render,recapPosts,recapTarget,storyTarget,correctionTarget,layoutMedia,restoreReplyDrafts,markUnsavedReplyDrafts,waitingForSharedPost(){return !!sharedTarget.current()&&!sharedTarget.matched()&&!sharedFallbackReady},setSharedPostFallback(element:HTMLElement,changed?:()=>void){sharedFallback=element;sharedFallbackChanged=changed;updateSharedFallback()},setSharedPost(ref:string|undefined,canScroll:()=>boolean){if(sharedFallbackTimer)clearTimeout(sharedFallbackTimer);sharedFallbackTimer=undefined;sharedFallbackReady=false;sharedTarget.set(ref,canScroll);if(sharedTarget.current())sharedFallbackTimer=setTimeout(()=>{sharedFallbackTimer=undefined;sharedFallbackReady=true;updateSharedFallback();sharedFallbackChanged?.()},3000);if(ref)for(const row of rows.values())row.element.removeAttribute('aria-current');render(lastItems)},hasSharedPost(){return !!sharedTarget.current()},hasMatchedSharedPost(){return sharedTarget.matched()},canMoveSharedPost(){return sharedTarget.canMove()},blockSharedPostScroll(){sharedTarget.blockScroll()},durableAnchor,restoreDurableAnchor,selectDurablePost,setSocialFeed(value:boolean){socialFeed=value;container.dataset.socialFeed=String(value);render(lastItems)},setMediaUsability(provider?:(kind:'video'|'audio',clipId:string)=>boolean){mediaUsability=provider;render(lastItems)},setEventEvidence(provider?:(id:string)=>string|undefined){eventEvidence=provider??(()=>undefined)},setFragmentPosition(provider?:(kind:'clip'|'transcript',id:string)=>ProgrammePosition|undefined){fragmentPositionProvider=provider??(()=>undefined);fragmentPositionSnapshot=undefined},setFragmentPositionSnapshot(provider?:()=>((kind:'clip'|'transcript',id:string)=>ProgrammePosition|undefined)){fragmentPositionSnapshot=provider},videoTargets(){return directorItems.flatMap<{key:string;id:string;element:HTMLElement;presentation?:ClipReplay}>(item=>{const row=rows.get(item.key);if(row?.element.hidden)return [];if(item.type==='clip'&&row?.type==='clip')return [{key:item.key,id:item.value.clipId,element:row.media,presentation:undefined}];if(item.type==='replay'&&row?.type==='replay')return [{key:item.key,id:item.value.clipId,element:row.media,presentation:item.value}];return []})},setProgrammeTime(provider?:ProgrammeTimeProvider){programmeTime=provider??(()=>undefined)},setDeliveryHold,refreshLatest:syncLatest,directorCandidates,directorTarget(key:string){return rows.get(key)?.element},audioMediaTarget(id:string){const row=rows.get(socialFeed?`clip:${id}`:`audio:${id}`);return socialFeed?row?.type==='clip'&&row.element.dataset.clipId===id?row.media:undefined:row?.type==='audio'&&row.element.dataset.parentClipId===id?row.media:undefined},mediaTarget(selection:{clipId:string;replayId?:string}){const row=rows.get(selection.replayId?`replay:${selection.replayId}`:`clip:${selection.clipId}`);return row&&(row.type==='clip'||row.type==='replay')&&((row.type==='clip'&&row.element.dataset.clipId===selection.clipId)||(row.type==='replay'&&row.element.dataset.parentClipId===selection.clipId))?row.media:undefined},announce(kind:'text'|'clip'|'transcript'|'replay'|'audio'){if(mediaUsability&&kind!=='text')return;const version=announcementVersion;queueMicrotask(()=>{if(version===announcementVersion){setText(announce,'');setText(announce,kind==='replay'?'An earlier highlight is available again.':kind==='text'?'New message.':kind==='clip'?'New clip.':kind==='audio'?'New clip audio.':'New automatic transcript.')}})},setShareClip(callback:(card:ClipCard,kind?:'video'|'audio'|'image',imageId?:string)=>void){shareClip=callback},setShareOwn(callback:(entry:FeedEntry)=>void){shareOwn=callback},setShareEditor(options:{allowed:(entry:CommentaryEntry)=>boolean;open:(entry:CommentaryEntry)=>void}){shareEditor=options},setTextReplayNotice(callback:(entry:FeedEntry)=>string){textReplayNotice=callback},setReplies(options:ReplyOptions){replyOptions=options},clear(){if(sharedFallbackTimer)clearTimeout(sharedFallbackTimer);sharedFallbackTimer=undefined;sharedFallbackReady=false;sharedTarget.clear();updateSharedFallback();replyReferences.clear();for(const view of replyViews.values())view.root.remove();replyViews.clear();visibleReplyTargets.clear();orphan?.root.remove();orphan=undefined;releaseLatestPress(false);directorItems=[];newAbove.clear();initialised=false;announcementVersion++;readerIntent=false;syncLatest();editingIntent=false;preferReader(false);ownedScrollY=undefined;ownedElementScrollTop=undefined;for(const row of rows.values())row.element.remove();lastItems=[];rows.clear();correctionSourceRows.clear();programmeLabels.clear();mediaProof.clear();setText(announce,'');}};
 }
 
 // Supporter badge for chat lines (ADR-042): presentational only. The initial

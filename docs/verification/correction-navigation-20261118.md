@@ -1,0 +1,27 @@
+# Opening the current ruling
+
+A spectator already in a room could tap a correction in **Key moments so far** and stay on the button. The signed Editor post and its signed transcript had identical wording. The feed hid the duplicate Editor card and folded the only remaining account. In a separate cold join, the Editor post arrived without its original revision-zero source proof. The late viewer could see the headline but find no ruling in **Catch up**.
+
+## How the viewer reaches it
+
+The feed now binds the Key moments action to the exact transcript row that took the Editor card's place. That row retains readable prose. An explicit link to the signed Editor post still selects the Editor card. A room member's focused interaction, reply draft or discussion also retains its own row. A later, signed revision of the cited source removes the old account from Key moments. The earlier headline and words stay accessible in a disclosure on the original card. A correction alone does not identify each other post it might dispute.
+
+When a new peer joins, the publisher replays a correction's signed source proof just before the correction and waits for an acknowledgement. The proof is checked against current local history again when the post is ready. A higher revision takes precedence. Retries, per-peer proof history and queue sizes are bounded. The relay, media paths, stored private-room grants and provider policy have the same protocol interfaces as the preceding release.
+
+## Matched receiver checks
+
+The Chromium test starts an isolated private room and supplies synthetic signed text to the normal Editor and transcript paths. An independent viewer at phone width navigates with the keyboard, then a fresh context joins. The former release left focus on the button, displayed no visible copy of the free-kick ruling and omitted it from the newcomer's Catch up. The ordinary key moment control passed. Both the baseline and the changed application removed the obsolete Key moments action when the signed transcript changed.
+
+On the final candidate, all 11 checks passed at both 375 and 390 CSS pixels. The original viewer reached the exact transcript row with one visible ruling. The fresh viewer received the revision-zero proof before the post, opened Catch up and focused the signed Editor card. When the source was revised to a corner, the current viewer reached the corrected words and could separately disclose the earlier free-kick account. Play, capture and active-media counters remained at zero in the three contexts. The replay regression also covered a revision between acknowledgement and post, an exhausted proof, a withdrawn post, queue-head replacement and cancellation on detach.
+
+The independent Editor and usability critic read the delivered text and inspected the revised phone screenshots. The corner ruling is legible and the old free-kick headline no longer competes with it in the default view. A separate, earlier penalty claim remains in the historical feed. There is no signed link identifying it as the subject of this correction. The newcomer screenshot concerns the original free-kick correction. The trials used fictional words, one Mac and phone-width browsers. Audio, real-match interpretation, physical phone use and owner acceptance were outside these text checks.
+
+Two optional controller deadline checks failed identically on the baseline and candidate. An initial standard-suite attempt lacked the eight ASR model chunks in the fresh worktree. The rerun used the chunks verified against the last public release.
+
+## Public release
+
+[PR #424](https://github.com/ezzye/same-end-mark-2/pull/424) merged as `141a6bfb9c38`. [Pages publication](https://github.com/ezzye/same-end/commit/ddc6a6062240886270fa7eb99e480a909889ea4d) serves `app-af8553141aab89ab.js`. All 39 public assets, the previous app and rendition worker, the coordinator configuration and its origin checks were verified. The worker fingerprint changed because the fresh build used local dependency paths. Replacing the old build's 58 path prefixes reproduced the new worker byte for byte. The production gate verified this before release. No coordinator or provider deployment was needed. The suite passed 2,336 standard and 75 directory tests on the Mac. GitHub's hosted composer job did not start because its account had a billing restriction.
+
+A disposable host in a private, unlisted production room supplied a fictional signed correction. Its local fixture used the normal room signer. The two receivers ran the unmodified, verified public application on one Mac. A receiver present for publication got the correction. A fresh entrant received its signed proof before the acknowledged replay, read exactly one free-kick correction in Catch up and used Go to post to focus the signed Editor card. The compatibility post could arrive before the acknowledged replay. No player started, and all three participants left. Browser cleanup passed.
+
+The first public attempt sampled the initial compatibility delivery, before the acknowledged replay, and stopped on the host's read-only directory review. The second waited for the particular signed proof and matching replay, permitting the ordinary read-only requests while continuing to block listing changes. All seven checks passed. The private publisher supplied test text. These public checks did not call a model, capture a tab, drive the locked physical Pixel or test a new entrant after a later transcript revision.

@@ -1,9 +1,9 @@
 import {build} from 'esbuild';
-import {readFile, mkdir, writeFile, readdir} from 'node:fs/promises';
+import {copyFile, readFile, mkdir, writeFile, readdir} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 import {ASR_MODEL, ASR_RUNTIME, ASR_HTTP_ASSETS} from './asr-assets.mjs';
 import {PAGE_ASSETS} from './photo-assets.mjs';
-import {OCR_RUNTIME, OCR_HTTP_ASSETS} from './ocr-assets.mjs';
+import {LEGACY_OCR_ENGINE, OCR_RUNTIME, OCR_HTTP_ASSETS} from './ocr-assets.mjs';
 import {RENDITION_WORKER_VERSION} from './rendition-assets.mjs';
 import './scripts/patch-mediabunny.mjs';
 
@@ -47,6 +47,8 @@ for (const [path, asset] of Object.entries(OCR_HTTP_ASSETS)) {
   await writeFile('dist' + path, bytes);
 }
 await build({entryPoints:['src/screen-reading-engine.ts'],bundle:true,platform:'browser',format:'esm',outfile:'dist'+OCR_RUNTIME.engine,target:['chrome120','safari17'],sourcemap:false,minify:true});
+// A tab opened on the preceding release can turn the reader on later.
+await copyFile('dist' + OCR_RUNTIME.engine, 'dist' + LEGACY_OCR_ENGINE);
 await writeFile('dist/ocr/NOTICE.txt',(await Promise.all([['tesseract.js','LICENSE.md'],['tesseract.js-core','LICENSE'],['@tesseract.js-data/eng','README.md']].map(async([name,file])=>name+'\n\n'+await readFile(new URL(`./node_modules/${name}/${file}`,import.meta.url),'utf8')))).join('\n\n------------------------------\n\n'));
 // The public page, local server and coordinator all serve the same pinned assets.
 await mkdir('dist/fonts', {recursive:true});

@@ -8,10 +8,12 @@ export type ReplayItem = {
   marker?: string;
   kind: "post" | "proof";
   rawProof?: string;
+  dependentPost?: string;
 };
 type Queue = {
   items: ReplayItem[];
   acknowledged: boolean;
+  proofs: Map<string, string>;
   attempts: number;
   timer?: ReturnType<typeof setTimeout>;
 };
@@ -24,6 +26,10 @@ const PACE_MS = 350,
 export function createCommentaryReplay(options: {
   current: (peer: string) => boolean;
   valid: (item: ReplayItem) => boolean;
+  nextProof?: (
+    post: ReplayItem,
+    acknowledged: ReadonlyMap<string, string>,
+  ) => ReplayItem | undefined;
   send: (peer: string, raw: string) => boolean;
 }) {
   const queues = new Map<string, Queue>();
@@ -49,6 +55,14 @@ export function createCommentaryReplay(options: {
       q.items.shift();
       q.attempts = 0;
     }
+    const head = q.items[0];
+    const proof = q.acknowledged && head?.kind === "post"
+      ? options.nextProof?.(head, q.proofs)
+      : undefined;
+    if (proof && head) {
+      q.items.unshift({ ...proof, dependentPost: head.signature });
+      q.attempts = 0;
+    }
     const item = q.items[0];
     if (!item) {
       stop(peer);
@@ -56,6 +70,9 @@ export function createCommentaryReplay(options: {
     }
     if (++q.attempts > MAX_ATTEMPTS) {
       q.items.shift();
+      // A correction whose cited proof could not be confirmed is skipped.
+      if (item.dependentPost && q.items[0]?.signature === item.dependentPost)
+        q.items.shift();
       q.attempts = 0;
       schedule(peer, q, PACE_MS);
       return;
@@ -80,6 +97,7 @@ export function createCommentaryReplay(options: {
     const q: Queue = {
       items: items.slice(0, MAX_ITEMS),
       acknowledged,
+      proofs: new Map(),
       attempts: 0,
     };
     queues.set(peer, q);
@@ -92,8 +110,18 @@ export function createCommentaryReplay(options: {
       return;
     }
     // Replace superseded unsent states of this post; never retain old bodies.
-    q.items = q.items.filter((x) => x.kind !== item.kind || x.id !== item.id);
+    const head = q.items[0];
+    const previous = q.items.find((x) => x.kind === item.kind && x.id === item.id);
+    if (previous)
+      q.items = q.items.filter(
+        (x) => x !== previous && x.dependentPost !== previous.signature,
+      );
     if (q.items.length < MAX_ITEMS) q.items.push(item);
+    if (q.items[0] !== head) {
+      q.attempts = 0;
+      if (q.timer !== undefined) clearTimeout(q.timer);
+      schedule(peer, q, PACE_MS);
+    }
   }
   function acknowledge(
     peer: string,
@@ -111,6 +139,12 @@ export function createCommentaryReplay(options: {
       item.signature !== signature
     )
       return;
+    if (item.kind === "proof") {
+      q.proofs.delete(item.id);
+      if (q.proofs.size >= MAX_ITEMS)
+        q.proofs.delete(q.proofs.keys().next().value!);
+      q.proofs.set(item.id, item.signature);
+    }
     q.items.shift();
     q.attempts = 0;
     if (q.timer !== undefined) clearTimeout(q.timer);

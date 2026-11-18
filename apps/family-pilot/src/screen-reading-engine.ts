@@ -14,6 +14,25 @@ type WorkerOptions = {
 };
 type PendingJob = {resolve: (data: unknown) => void; reject: (error: Error) => void};
 
+// Retain only uninterrupted, well-read words from each OCR line. Never join
+// fragments across rejected words, rows, blocks or pages. These words only
+// assess potential conflicts in the uncut band, and never supply a score.
+export function confidentScreenWords(tsv:unknown):string|undefined {
+  if(typeof tsv!=='string'||tsv.length>256000)return;
+  const parts:string[]=[];
+  let previous='';
+  for(const line of tsv.split('\n')){
+    const fields=line.split('\t');
+    if(fields[0]!=='5'||fields.length!==12)continue;
+    const row=fields.slice(1,5).join('/');
+    if(row!==previous)parts.push('\n');
+    previous=row;
+    const confidence=Number(fields[10]);
+    parts.push(fields[10].trim()&&Number.isFinite(confidence)&&confidence>=48?fields[11]+' ':'\n');
+  }
+  return parts.join('');
+}
+
 export async function createScreenReadingEngine(
   paths: AssetPaths,
   parameters: Record<string, string> = DEFAULT_PARAMETERS,
@@ -110,11 +129,13 @@ export async function createScreenReadingEngine(
   return {
     failure: failure.signal,
     loadMs: Math.round(performance.now() - started),
-    async recognise(image: Blob) {
+    async recognise(image: Blob, options: {tessedit_pageseg_mode?: string; tessedit_char_whitelist?: string} = {}) {
       const bytes = new Uint8Array(await image.arrayBuffer());
-      const result = await runJob('recognize', {image: bytes, options: {}, output: {text: true}});
-      const {text, confidence} = result as {text: string; confidence: number};
-      return {text, confidence};
+      const broad = !options.tessedit_pageseg_mode;
+      const result = await runJob('recognize', {image: bytes, options, output: broad ? {text: true,tsv:true} : {text:true}});
+      const {text, confidence, tsv} = result as {text:string;confidence:number;tsv?:string};
+      const reliable=broad?confidentScreenWords(tsv):undefined;
+      return reliable===undefined?{text,confidence}:{text,confidence,reliable};
     },
     async close() {
       stop(abortError());

@@ -14,9 +14,11 @@ import {PeerFetchTimeout,PeerFetchUnavailable,PartialSupplierUnresponsive} from 
 import {fetchFromFragmentSuppliers} from './fragment-fetch';
 import type {MediaInput,ObjectDescriptor,PeerEngine} from './contracts';
 const encoder=new TextEncoder(), decoder=new TextDecoder('utf-8',{fatal:true});
-export type ClipDownloadOptions={startupFirst?:boolean;onVerifiedFragment?:(bytes:Uint8Array,index:number,descriptor:ObjectDescriptor)=>void};
+export type PendingClipCaption={text:string;current:()=>boolean};
+export type ClipDownloadOptions={deliberate?:boolean;startupFirst?:boolean;onVerifiedFragment?:(bytes:Uint8Array,index:number,descriptor:ObjectDescriptor)=>void};
 export type ClipProgress={clipId:string;verifiedBytes:number;totalBytes:number;source:'peer'|'local';remoteVerifiedBytes?:number};
 type Stored={card:ClipCard;items:{descriptor:ObjectDescriptor;bytes:Uint8Array}[]};
+type HolderClaim={wall:number;mono:number;direct?:{link?:object};trackerLink?:object};
 type Context={selfId?:string;holderObserved?:(card:ClipCard,peer:string,via:'peer'|'tracker')=>void;roomId:string;sourceKey:string;storageOwnerKey?:string;mediaOnlyStorage?:boolean;acceptStored?:(card:ClipCard,family?:import('./clip-storage').DiskHeader['family'])=>Promise<boolean>;engine:PeerEngine;privateKey?:CryptoKey;current:()=>boolean;peers:()=>string[];send:(id:string,raw:string)=>boolean;canForward:()=>boolean;changed:()=>void;storageStatus?:(message:string)=>void;maxExpiresAtMs?:number;preferredClipIds?:()=>readonly string[];protectedClipIds?:()=>readonly string[];protectedMetadataClipIds?:()=>readonly string[];keepObject?:(hash:string)=>boolean;proofs?:(id:string)=>Pick<SocialPostRecord,'stills'|'audio'|'caption'|'recognition'|'passages'|'position'>;restoreProofs?:(record:SocialPostRecord)=>void};
 function withinRoomDeadline(card: ClipCard, c: Context) {
  return c.maxExpiresAtMs === undefined || card.expiresAtMs <= c.maxExpiresAtMs;
@@ -63,7 +65,7 @@ export function createClipRoom(added?:(card:ClipCard,via?:'peer'|'tracker')=>voi
    if(ctx===c&&feed===store)c.storageStatus?.('Post context could not be saved. It remains available in this page.');
   });
  }
-const syncing=new Map<string,symbol>(), restoreAnnouncements=new Map<string,Set<string>>(), lastSync=new Map<string,{wall:number;mono:number}>();const diskOnly=new Set<string>(), evictedDiskCards=new Map<string,number>();const cards=new Map<string,ClipCard>(),stored=new Map<string,Stored>(),availability=new Map<string,Map<string,{wall:number;mono:number;direct?:object}>>(), pins=new Map<string,Set<symbol>>();let used=0, lastRefresh: {wall:number;mono:number}|undefined;
+const syncing=new Map<string,symbol>(), restoreAnnouncements=new Map<string,Set<string>>(), lastSync=new Map<string,{wall:number;mono:number}>();const diskOnly=new Set<string>(), evictedDiskCards=new Map<string,number>();const cards=new Map<string,ClipCard>(),stored=new Map<string,Stored>(),availability=new Map<string,Map<string,HolderClaim>>(), pins=new Map<string,Set<symbol>>();let used=0, lastRefresh: {wall:number;mono:number}|undefined;
  // Partial ownership exists only while the download holds its bounded reservation.
  const fragments=new Map<string,{card:ClipCard;indices:Map<number,ObjectDescriptor>;live:()=>boolean}>();
  const fragmentClaims=new Map<string,Map<string,{indices:Set<number>;at:ReturnType<typeof stamp>}>>();
@@ -334,7 +336,24 @@ const syncing=new Map<string,symbol>(), restoreAnnouncements=new Map<string,Set<
    withinRoomDeadline(card,c) && (!c.acceptStored || await c.acceptStored(card,family)),engine:c.engine,current:()=>ctx===c&&version===v&&c.current(),status:(message:string)=>{if(ctx===c&&version===v)c.storageStatus?.(message)},released:(hashes:string[])=>{if(ctx===c&&version===v)dropReleased(c,hashes)},removed:(ids:string[])=>{if(ctx===c&&version===v)removed(ids)}}}
  function attach(c:Context){cancelIdleWaiter();const identity=JSON.stringify([c.roomId,c.sourceKey]);if(resumeRoom&&resumeRoom!==identity){feed?.close();feed=undefined;displacedPosts.clear();resume.clear();cards.clear();receivedAt.clear();renditions.clear();childParents.clear();stored.clear();availability.clear();pins.clear();diskOnly.clear();evictedDiskCards.clear();used=0;busy=false}resumeRoom=identity;ctx=c;version++;fragments.clear();fragmentClaims.clear();fragmentRates.clear();renditionPeers.clear();ladderPeers.clear();ladderHello.clear();ladderAttempts.clear();helloSent.clear();helloAnswered.clear();negotiationRetries.clear();negotiationAttempts.clear();awaitingAck.clear();syncing.clear();restoreAnnouncements.clear();parentRetries.clear();lastSync.clear();lastRefresh=undefined;disk.rebind(diskContext(c,version));purge();notify()}
  async function restore(){const c=ctx;if(!c)return;const v=version;purge();for(const item of stored.values()){for(const part of item.items){check(c,v);const actual=await c.engine.put({...part.descriptor,bytes:part.bytes});check(c,v);if(actual.infoHash!==part.descriptor.infoHash||actual.sha256!==part.descriptor.sha256)throw Error('Clip restoration failed')}if(!item.items.every(x=>c.engine.has(x.descriptor.infoHash)))throw Error('Clip no longer available')}notify()}
- async function publish(caption:string,objects:MediaInput[],durationMs:number,signal:AbortSignal,ownerCurrent:()=>boolean=()=>true){
+ async function publish(caption:string,objects:MediaInput[],durationMs:number,signal:AbortSignal,ownerCurrent:()=>boolean=()=>true,scoreCaption?:PendingClipCaption){
+  if(scoreCaption?.current()){
+   const original=ctx, generation=version;
+   const readingExpired=new Error('The optional scoreboard reading expired before the clip committed.');
+   try {
+    return await publishCard(scoreCaption.text,objects,durationMs,signal,()=>{
+     if(!ownerCurrent())return false;
+     // publishCard calls this guard only before installing or announcing the signed card.
+     if(!scoreCaption.current())throw readingExpired;
+     return true;
+    });
+   }catch(error){
+    if(error!==readingExpired||ctx!==original||version!==generation||signal.aborted||!ownerCurrent())throw error;
+   }
+  }
+  return publishCard(caption,objects,durationMs,signal,ownerCurrent);
+ }
+ async function publishCard(caption:string,objects:MediaInput[],durationMs:number,signal:AbortSignal,ownerCurrent:()=>boolean){
   const c=ctx;if(!c?.privateKey||busy)throw Error('Clip capture unavailable');const v=version;const assertCurrent=()=>{check(c,v);if(signal.aborted||!ownerCurrent())throw new DOMException('Clip cancelled','AbortError')};busy=true;notify();const added:string[]=[];let committed=false;try{
    purge();if(!caption.trim()||caption.length>120)throw Error('Enter a caption of up to 120 characters');if(objects.length<2||objects.length>CLIP_MAX_OBJECTS||durationMs<1||durationMs>180000)throw Error('Clip is incomplete or too long');
    const size=objects.reduce((n,x)=>n+x.bytes.length,0);planMemory(size+65536);
@@ -395,15 +414,17 @@ const syncing=new Map<string,symbol>(), restoreAnnouncements=new Map<string,Set<
    renditionBroadcast(envelope);if(c.canForward()&&(stored.has(clipId)||(authorized&&disk.has(clipId))))renditionBroadcast({type:'clip-rendition-have',clipIds:[clipId]});notify();return envelope;
   }finally{if(!committed&&ctx===c&&version===v)dropHashes(added);release();finishBusy(c,v)}
  }
- function recordHolder(c:Context,claims:Map<string,ReturnType<typeof stamp>&{direct?:object}>,card:ClipCard,peer:string,via:'peer'|'tracker'){
+ const holderLink=(c:Context,peer:string)=>c.engine.peekPeers?.().find(link=>link.id===peer)?.identity;
+ function recordHolder(c:Context,claims:Map<string,HolderClaim>,card:ClipCard,peer:string,via:'peer'|'tracker',link?:object){
   if(!claims.has(card.clipId)&&claims.size>=CLIP_ROOM_CARD_LIMIT)return false;
-  claims.set(card.clipId,{...stamp(),direct:via==='peer'?{}:claims.get(card.clipId)?.direct});c.holderObserved?.(card,peer,via);return true;
+  const prior=claims.get(card.clipId);
+  claims.set(card.clipId,{...stamp(),direct:via==='peer'?{link}:prior?.direct,trackerLink:via==='tracker'?link:prior?.trackerLink});c.holderObserved?.(card,peer,via);return true;
  }
  function confirmHolder(peer:string,id:string,hash:string){
   const c=ctx,card=asset(id);
   if(!c?.current()||!c.peers().includes(peer)||!card||card.expiresAtMs<=Date.now()||card.manifest.sha256!==hash)return;
   let claims=availability.get(peer);if(!claims){claims=new Map();availability.set(peer,claims)}
-  if(recordHolder(c,claims,card,peer,'tracker'))notify();
+  if(recordHolder(c,claims,card,peer,'tracker',holderLink(c,peer)))notify();
  }
  function directoryEntries(){
   purge();const c=ctx;if(!c?.current())return [];
@@ -433,12 +454,14 @@ const syncing=new Map<string,symbol>(), restoreAnnouncements=new Map<string,Set<
   if(m.type==='clip-rendition-have'||m.type==='clip-rendition-withdraw'){
    if(!renditionPeers.has(peer)||Object.keys(m).length!==2||!Array.isArray(m.clipIds)||m.clipIds.length>CLIP_INVENTORY_CHUNK||!m.clipIds.every((id:unknown)=>typeof id==='string'&&id.length<=64))return true;
    purge();let claims=availability.get(peer);if(!claims){claims=new Map();availability.set(peer,claims)}
-   for(const id of m.clipIds){if(m.type==='clip-rendition-withdraw')claims.delete(id);else if(childParents.has(id)){const card=asset(id);if(card)recordHolder(c,claims,card,peer,'peer')}}notify();return true;
+   const link=m.type==='clip-rendition-have'?holderLink(c,peer):undefined;
+   for(const id of m.clipIds){if(m.type==='clip-rendition-withdraw')claims.delete(id);else if(childParents.has(id)){const card=asset(id);if(card)recordHolder(c,claims,card,peer,'peer',link)}}notify();return true;
   }
   if(m.type==='clip-have'||m.type==='clip-withdraw'){
    if(Object.keys(m).length!==2||!Array.isArray(m.clipIds)||m.clipIds.length>CLIP_INVENTORY_CHUNK||!m.clipIds.every((id:unknown)=>typeof id==='string'&&id.length<=64))return true;
    purge();let claims=availability.get(peer);if(!claims){claims=new Map();availability.set(peer,claims)}
-   for(const id of m.clipIds){if(m.type==='clip-withdraw')claims.delete(id);else {const card=cards.get(id);if(card)recordHolder(c,claims,card,peer,'peer')}}
+   const link=m.type==='clip-have'?holderLink(c,peer):undefined;
+   for(const id of m.clipIds){if(m.type==='clip-withdraw')claims.delete(id);else {const card=cards.get(id);if(card)recordHolder(c,claims,card,peer,'peer',link)}}
    notify();return true;
   }
   if(m.type!=='clip-card')return false;
@@ -526,20 +549,18 @@ const syncing=new Map<string,symbol>(), restoreAnnouncements=new Map<string,Set<
   }finally{if(claimedBusy)finishBusy(c,v)}
  }
  async function downloadOperation(id:string,signal:AbortSignal,onProgress?:(progress:ClipProgress)=>void,reserved=false,localOnly=false,owner?:NonNullable<typeof downloadOwner>,options?:ClipDownloadOptions){const c=ctx;if(!c||busy&&!reserved)throw Error('Another clip operation is in progress');const v=version;purge();const card=asset(id);if(!card)throw Error('Clip expired');const assertCurrent=()=>{check(c,v);if(signal.aborted||card.expiresAtMs<=Date.now()||asset(id)!==card)throw new DOMException('Clip expired or cancelled','AbortError')};const report=(verifiedBytes:number,source:'peer'|'local',remoteVerifiedBytes=0)=>{assertCurrent();try{onProgress?.({clipId:id,verifiedBytes,totalBytes:card.totalBytes,source,remoteVerifiedBytes})}catch{/* Progress observers cannot affect accepted data. */}};const emit=(bytes:Uint8Array,index:number,descriptor:ObjectDescriptor)=>{assertCurrent();try{options?.onVerifiedFragment?.(bytes.slice(),index,{...descriptor})}catch{/* Playback observers cannot affect accepted data. */}};const cached=stored.get(id);if(options?.startupFirst&&(cached||disk.has(id))){const parts=await readLocal(id,signal,()=>ctx===c&&version===v&&c.current());assertCurrent();const manifestEntry=cached?.items[0]??await disk.load(card.manifest.infoHash);assertCurrent();if(!manifestEntry||!await verifyObjectBytes(manifestEntry.bytes,card.manifest))throw Error('Clip manifest integrity failed');assertCurrent();const parentId=childParents.get(id),parent=parentId?cards.get(parentId):undefined,envelope=parentId?renditions.byChild(id):undefined;const manifest=parentId?(parent&&envelope?await validateClipRenditionManifest(manifestEntry.bytes,envelope,c.roomId,c.sourceKey,parent):(()=>{throw Error('Rendition parent unavailable')})()):validateClipManifest(JSON.parse(decoder.decode(manifestEntry.bytes)),card);assertCurrent();if(parts.length!==manifest.objects.length)throw Error('Local clip incomplete');for(let i=0;i<parts.length;i++)emit(parts[i],i,manifest.objects[i]);report(card.totalBytes,'local');return parts}if(cached){assertCurrent();if(childParents.has(id)){const parentId=childParents.get(id)!,parent=cards.get(parentId),envelope=renditions.byChild(id);if(!parent||!envelope)throw Error('Rendition parent unavailable');const manifest=await validateClipRenditionManifest(cached.items[0].bytes,envelope,c.roomId,c.sourceKey,parent);assertCurrent();const copies=cached.items.slice(1).map(x=>x.bytes.slice());if(copies.length!==manifest.objects.length)throw Error('Rendition objects incomplete');for(let i=0;i<copies.length;i++){if(!await verifyObjectBytes(copies[i],manifest.objects[i]))throw Error('Rendition object integrity failed');assertCurrent()}report(card.totalBytes,'local');return copies}report(card.totalBytes,'local');assertCurrent();return cached.items.slice(1).map(x=>x.bytes)}if(disk.has(id)){if(!reserved){busy=true;notify()}try{const bytes=await disk.readClip(id,signal);assertCurrent();report(card.totalBytes,'local');assertCurrent();return bytes}finally{if(!reserved)finishBusy(c,v)}}if(localOnly)throw Error('Local clip copy unavailable');const suppliers=()=>{purge();return c.peers().filter(p=>availability.get(p)?.has(id))};const source=suppliers();if(!source.length)throw new PeerFetchUnavailable('Clip is not currently available from connected peers');const identity=resumeIdentity(card),reservation=card.totalBytes+card.manifest.lengthBytes,family=resumeFamily(card);resume.retainFamily(family);let entry=resume.find(identity);if(!entry){for(const victim of planMemory(reservation,childParents.has(id)))removeMemory(victim);entry=resume.begin(family,identity,card.expiresAtMs,reservation,used)}if(owner)owner.resume=entry;if(!reserved){busy=true;notify()}let savedPieces:Awaited<ReturnType<NonNullable<typeof feed>['pieces']>>=[];const added:string[]=[];let committed=false;const ownsResume=entry.alive;const onAbort=()=>{if(ownsResume()&&!isAudioSafetyHold(signal)&&!isClipReconnect(signal)&&!isAutomaticClipTimeout(signal)&&!isManualClipStall(signal)){entry.clear();if(feed)void feed.removePieces(id).catch(()=>{})}};signal.addEventListener('abort',onAbort,{once:true});if(signal.aborted)onAbort();const lease=(descriptor:ObjectDescriptor)=>{const owned=entry.object(descriptor,16384);for(const row of savedPieces){if(row.descriptor===JSON.stringify(descriptor))try{owned.put(row.index,row.bytes)}catch{/* Damaged pieces are ignored; the peer engine rechecks accepted pieces. */}}const alive=()=>ctx===c&&version===v&&c.current()&&!signal.aborted&&asset(id)===card&&card.expiresAtMs>Date.now()&&owned.alive();return {alive,discard:()=>{owned.discard();savedPieces=[];if(feed)void feed.removePieces(id).catch(()=>{})},invalidate:()=>{if(!ownsResume())return;entry.clear();if(feed)void feed.removePieces(id).catch(()=>{});if(savedPieces.length&&ctx===c&&version===v)c.storageStatus?.('Saved transfer progress could not be verified and will restart.')},get:(index:number)=>alive()?owned.get(index):undefined,put:(index:number,bytes:Uint8Array)=>{if(!alive()||!owned.put(index,bytes))return false;const store=feed;if(store&&pieceWrites<32){pieceWrites++;void store.savePiece(id,identity,descriptor,index,bytes,card.expiresAtMs).catch(()=>{if(ctx===c&&feed===store)c.storageStatus?.('Some transfer progress could not be saved and may restart after closing this page.')}).finally(()=>{pieceWrites--})}else if(store)c.storageStatus?.('Some transfer progress could not be saved and may restart after closing this page.');return true}}};try{
-  // One handover per download. Keep verified pieces while a new holder's
-  // inventory catches up with a supplier departure.
-  let refreshed=false,receivedPayload=false;
+  // Keep verified pieces across up to two handovers for a deliberate request.
+  // Background preparation and enrichment keep their single recovery round.
+  const deliberate=options?.deliberate===true,refreshLimit=deliberate?2:1;
+  let refreshes=0,receivedPayload=false;
   // An unavailable partial holder should not delay every subsequent object.
   type FragmentInventory=NonNullable<ReturnType<typeof fragmentClaims.get>>;
   const partialCooldown=new WeakMap<FragmentInventory,number>();
   const fetchObject=async(descriptor:ObjectDescriptor,initial:string[],progress?:Parameters<PeerEngine['fetch']>[3],partialSuppliers?:()=>string[],selected?:(partial:boolean)=>void)=>{
    const objectLease=lease(descriptor);
-   // A rejoined full supplier must have supplied a new inventory. A partial
-   // supplier may only stand in for this particular signed manifest object.
-   const attemptedInventories=new Map(initial.map(peer=>[peer,availability.get(peer)]));
-   const attemptedDirect=new Map(initial.map(peer=>[peer,availability.get(peer)?.get(id)?.direct]));
-   const initialPartial=partialSuppliers?.()??[];
-   const initialFragmentInventories=new Map(initialPartial.map(peer=>[peer,fragmentClaims.get(peer)]));
+   const attemptedInventories=new Map<string,{inventory:ReturnType<typeof availability.get>;direct?:HolderClaim['direct'];link?:object}>();
+   const attemptedFragmentInventories=new Map<string,ReturnType<typeof fragmentClaims.get>>();
+   const peerLinks=()=>deliberate&&c.engine.peekPeers?new Map(c.engine.peekPeers().map(peer=>[peer.id,peer.identity])):undefined;
    let priorRemote=0;
    const attempt=async(complete:string[],partial:string[])=>{
     let active=true,attemptRemote=0,attemptVerified=0;
@@ -577,26 +598,48 @@ const syncing=new Map<string,symbol>(), restoreAnnouncements=new Map<string,Set<
      return result;
     }finally{active=false;priorRemote+=attemptRemote}
    };
-   try{return await attempt(initial,initialPartial)}catch(error){
-    if(!(error instanceof PeerFetchUnavailable)||refreshed||!objectLease.alive())throw error;
-    assertCurrent();
-    const alternatives=()=>({
-     complete:suppliers().filter(peer=>{const inventory=availability.get(peer),direct=inventory?.get(id)?.direct;return !attemptedInventories.has(peer)||!!direct&&direct!==attemptedDirect.get(peer)}).sort((a,b)=>Number(attemptedInventories.has(a))-Number(attemptedInventories.has(b))),
-     partial:(partialSuppliers?.()??[]).filter(peer=>initialFragmentInventories.get(peer)!==fragmentClaims.get(peer)),
-    });
-    const offered=()=>{const {complete,partial}=alternatives();return complete.length+partial.length>0};
-    let holders=alternatives();
-    const started=stamp();
-    const limit=Math.min(CLIP_INVENTORY_REFRESH_MS+5_000,card.expiresAtMs-started.wall);
-    while(!holders.complete.length&&!holders.partial.length){
-     if(!receivedPayload&&!(error instanceof PeerFetchTimeout)||elapsed(started)>=limit)throw error;
-     const changed=await waitForHolder(()=>!objectLease.alive()||offered(),signal,started,limit);
+   const alternatives=()=>{
+    const links=peerLinks();
+    return {
+     complete:suppliers().filter(peer=>{
+      const prior=attemptedInventories.get(peer);
+      const inventory=availability.get(peer),claim=inventory?.get(id),direct=claim?.direct;
+      if(links){
+       const link=links.get(peer);
+       if(!link)return false;
+       // A new holder can come from the tracker. Retrying a previous holder
+       // requires a direct offer on its replacement link.
+       const directOffer=direct?.link===link;
+       return prior?directOffer&&link!==prior.link:directOffer||claim?.trackerLink===link;
+      }
+      if(!prior)return true;
+      if(!direct)return false;
+      return deliberate?inventory!==prior.inventory:direct!==prior.direct;
+     }).sort((a,b)=>Number(attemptedInventories.has(a))-Number(attemptedInventories.has(b))),
+     partial:(partialSuppliers?.()??[]).filter(peer=>(!links||links.has(peer))&&attemptedFragmentInventories.get(peer)!==fragmentClaims.get(peer)),
+    };
+   };
+   const offered=()=>{const {complete,partial}=alternatives();return !!(complete.length||partial.length)};
+   let holders={complete:initial,partial:partialSuppliers?.()??[]};
+   for(;;){
+    const links=peerLinks();
+    for(const peer of holders.complete){const inventory=availability.get(peer);attemptedInventories.set(peer,{inventory,direct:inventory?.get(id)?.direct,link:links?.get(peer)})}
+    for(const peer of holders.partial)attemptedFragmentInventories.set(peer,fragmentClaims.get(peer));
+    try{return await attempt(holders.complete,holders.partial)}catch(error){
+     if(!(error instanceof PeerFetchUnavailable)||refreshes>=refreshLimit||!objectLease.alive())throw error;
      assertCurrent();
-     if(!changed||!objectLease.alive())throw error;
      holders=alternatives();
+     const started=stamp();
+     const limit=Math.min(CLIP_INVENTORY_REFRESH_MS+5_000,card.expiresAtMs-started.wall);
+     while(!holders.complete.length&&!holders.partial.length){
+      if(!receivedPayload&&!(error instanceof PeerFetchTimeout)||elapsed(started)>=limit)throw error;
+      const changed=await waitForHolder(()=>!objectLease.alive()||offered(),signal,started,limit);
+      assertCurrent();
+      if(!changed||!objectLease.alive())throw error;
+      holders=alternatives();
+     }
+     refreshes++;
     }
-    refreshed=true;
-    return attempt(holders.complete,holders.partial);
    }
   };
   savedPieces=feed?await feed.pieces(id,identity).catch(()=>{if(ctx===c&&version===v)c.storageStatus?.('Saved transfer progress could not be read; this download is restarting.');return []}):[];assertCurrent();

@@ -301,3 +301,23 @@ The [three-window real-football Editor check](decisive-football-editor-20261117.
 [Room creation and invitation continuity](open-room-creation-20261117.md) records the removal of both creation-frequency quotas and the fixed room pool. The public cutover retained an old invitation, admitted a viewer through a newly listed room and delivered a signed, playable post in a separate unlisted room. Cross-network recovery and multi-sharer editorial quality remain separate acceptance gates.
 
 The [two-match Editor evaluation](decisive-football-editor-20261117.md#two-independently-labelled-football-matches) recorded one clear signed goal from two independently labelled incidents. The other goal was missed and the runtime remains held. A separate [physical Pixel check](open-room-creation-20261117.md#new-ordinary-room-ids-on-a-physical-pixel) verified deliberate peer playback in a newly allocated room on 5G.
+
+[Repairing one damaged piece after page closure](post-reopen-piece-repair-20261118.md) adds SF-02 and SF-03 evidence for a returning viewer who completes the original highlight from an alternate holder after the sharer leaves.
+
+[Screen-score highlights](score-change-highlights-20261118.md) records the primary host's automatic selection and the receiving viewer's playback evidence under SF-01, SF-02 and SF-06.
+
+SF-02 and SF-03 also include [the viewer’s ongoing download during a delayed authenticated welcome](inflight-tracker-20261115.md#replacement-tracker-opens-before-the-room-is-authenticated). The final two-browser run on one Mac advanced over the established peer connection, retained all committed pieces across handover and decoded the selected clip after an explicit Play.
+
+[Two sharers’ video bookmarks](two-publisher-video-bookmarks-20261118.md) records explicit Get and Play on iOS 27 Simulator Safari, distinct pause positions across two signers, and the interrupted close-and-rejoin check under SF-02 and SF-05.
+
+[Score changes on speech-selected clips](score-on-spoken-highlights-20261118.md) records one signed highlight with both sources of evidence under SF-01, SF-02 and SF-06. It also records the real provider comparison on the two previously labelled matches.
+
+[Opening the current ruling](correction-navigation-20261118.md) records Key moments navigation, revision-zero proof replay into a late viewer’s Catch up, and readable source revisions under SF-03 and SF-06.
+
+The [selected-file size check](selected-post-export-20261113.md#file-size-when-choosing-how-to-share-a-moment) distinguishes the signed size before preparation from the assembled size at handoff. Native receiving applications and separate-network checks remain individual SF-02 gates.
+
+[Sharing a selected post’s caption and room link](selected-post-link-without-media-20261118.md) records local SF-02 and SF-07 caption-only checks and two exact native Files saves on the prior public release in iOS 27 Simulator Safari. The Files caption collision and automatic video preference reset on link reload remain recorded limitations.
+
+[Remembering video choices across a shared-post reload](selected-post-link-without-media-20261118.md#remembering-a-viewers-video-choices) follows up the Safari reset. The Chromium receiver test covers a new tab, a full refresh, available peer media and deliberate Get and Play under SF-02, SF-03 and SF-07.
+
+[Two supplier departures](two-supplier-departures-20261118.md) records a failed baseline and a four-browser Get that reused verified pieces through both departures.

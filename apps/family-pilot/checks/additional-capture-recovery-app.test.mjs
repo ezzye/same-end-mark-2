@@ -7,13 +7,14 @@ const app=await readFile(new URL('../src/app.ts',import.meta.url),'utf8');
 const helper=app.slice(app.indexOf('function suspendExtraCaptureForReconnect(){'),app.indexOf('\nfunction handleExtraCaptureSocketClose('));
 
 test('socket close invokes the real suspension helper, which stops recording and bounds held tracks',async()=>{
- const close=app.slice(app.indexOf('activeSocket.onclose=event=>'),app.indexOf('activeSocket.onmessage=event=>'));
+ const close=app.slice(app.indexOf('activeSocket.onclose=event=>'),app.indexOf('const receive=async(event:'));
  assert.match(close,/handleExtraCaptureSocketClose\(!!\(socialSession/);assert.match(close,/!joined&&\[1000,1001,1006,1011,1012,1013\]\.includes\(event\?\.code\)&&!signal\.aborted&&generation===session&&!leaving/);
  let suspended=0,stopped=0,callback,delay;
  const context={extraCaptureRecoveryEpoch:0,extraCaptureSuspended:false,extraCaptureSource:{member:'member'},extraCaptureRoom:{wallDeadline:Date.now()+300000,monoDeadline:300000},extraCaptureTimer:undefined,extraMoments:{suspendRecording(){suspended++;return Promise.resolve(true)},stop(){stopped++}},Date,performance:{now:()=>0},clearTimeout(){},setTimeout(fn,ms){callback=fn;delay=ms;return 1},renderPublisher(){}};
  vm.runInNewContext(helper.replaceAll('scope!.','scope.')+'\nsuspendExtraCaptureForReconnect();',context);await Promise.resolve();
  assert.equal(suspended,1);assert.equal(delay,120000);assert.equal(context.extraCaptureSuspended,true);callback();assert.equal(stopped,1);
- assert.match(app,/const visible=.*extraCaptureSuspended&&extraMoments\.active/);
+ // Stop remains accessible for every active capture, including suspended recovery.
+ assert.match(app,/const visible=.*\|\|extraMoments\.active;/);
  assert.match(app,/publisher-stop'\)\.classList\.toggle\('hidden',!extraMoments\.active\|\|role!=='viewer'&&!extraCaptureSuspended\)/);
 });
 
@@ -41,4 +42,34 @@ test('failed retries cannot retain expired or foreign room scope',async()=>{
 test('denied room recovery retires held capture without needing an interrupted socket',async()=>{
  const {transform}=await import('esbuild');const fn=app.slice(app.indexOf('function retireDeniedRecovery('),app.indexOf('// Keep already admitted peers'));const js=(await transform(fn,{loader:'ts'})).code;let stops=0;const ctx={roomId:'room',extraCaptureSuspended:true,extraCaptureRoom:{roomId:'room'},extraMoments:{stop(){stops++}},ws:undefined,interruptedRoomSockets:new WeakSet(),activeEngine:()=>undefined};vm.createContext(ctx);vm.runInContext(js,ctx);ctx.retireDeniedRecovery(503,'room');ctx.retireDeniedRecovery(403,'different');assert.equal(stops,0);ctx.retireDeniedRecovery(403,'room');assert.equal(stops,1);
  assert.match(app,/reason instanceof RoomTicketError&&preserved&&generation===session&&!leaving/);
+});
+
+test('recovery keeps the old engine until welcome and closes it before replacement teardown',async()=>{
+ const {transform}=await import('esbuild');
+ const fn=app.slice(app.indexOf('async function withRecoverySocket('),app.indexOf('\nasync function connectRoom('));
+ const js=(await transform(fn,{loader:'ts'})).code;
+ let resolveWelcome,resolveReplace,replaceStarted=false,oldCloses=0,newCloses=0;
+ const previous={},controller=new AbortController(),interruptedRoomSockets=new WeakSet([previous]);
+ let suspended=0;
+ const oldEngine={close(reason){assert.equal(suspended,1);assert.equal(reason,'reconnect');oldCloses++}},newEngine={close(){newCloses++}};
+ let currentEngine=oldEngine;
+ class Socket {static OPEN=1;readyState=1;send(){} close(){this.readyState=3}}
+ const welcome={dispose(){}};
+ const ctx={ws:previous,session:1,controller,interruptedRoomSockets,peersEnabled:true,hasUsablePeer:()=>true,
+  CHAT_ROOM_PROFILE:'chat',roomId:'room',sourceKey:'source',role:'viewer',localSocialPlaybackCurrent:()=>true,
+  config:{},WebSocket:Socket,signalUrl:()=>'',awaitOpenRecoverySocket:async()=>{},
+  awaitRecoveryWelcome:()=>new Promise(resolve=>{resolveWelcome=resolve}),roomAuthentication:()=>'',
+  viewer:{suspend(){suspended++}},activeEngine:()=>currentEngine,peers:new Map(),membershipFloor:0,membershipRevisions:new Map(),DOMException,
+  RoomTicketError:class extends Error{},retireDeniedRecovery(){throw Error('unexpected denial')}};
+ vm.createContext(ctx);vm.runInContext(js,ctx);
+ const pending=ctx.withRecoverySocket({roomId:'room',sourceKey:'source',profile:'chat'},'viewer',true,'',async()=>{
+  replaceStarted=true;
+  currentEngine=newEngine;await new Promise(resolve=>{resolveReplace=resolve});
+ });
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(oldCloses,0);assert.equal(suspended,0);assert.equal(replaceStarted,false);
+ resolveWelcome(welcome);await new Promise(resolve=>setImmediate(resolve));
+ const closesDuringTeardown=oldCloses;
+ assert.equal(replaceStarted,true);assert.equal(newCloses,0);
+ resolveReplace();await pending;assert.equal(closesDuringTeardown,1,'old engine must close before teardown awaits');assert.equal(newCloses,0);
 });

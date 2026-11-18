@@ -36,13 +36,154 @@ const built=await build({stdin:{contents:source+`\nwindow.__clipApp={prepare:()=
 globalThis.setInterval=()=>0;globalThis.clearInterval=()=>{};
 const url='data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'),tick=()=>new Promise(r=>setTimeout(r,0)),defer=()=>{let resolve;const promise=new Promise(r=>resolve=r);return {promise,resolve}};
 class Element extends EventTarget{insertBefore(node,before){node.parent=this;const index=this.children.indexOf(before);if(index<0)this.children.push(node);else this.children.splice(index,0,node);return node}after(...nodes){const parent=this.parent;if(!parent)return;let index=parent.children.indexOf(this)+1;for(const node of nodes){if(node.parent){const old=node.parent.children.indexOf(node);if(old>=0){node.parent.children.splice(old,1);if(node.parent===parent&&old<index)index--}}node.parent=parent;parent.children.splice(index++,0,node)}}get parentElement(){return this.parent??null}constructor(){super();this.style=fakeStyle();this.classList=fakeClassList();this.textContent='';this.children=[];this.value='';this.paused=true;this.src='';this.currentSrc='';this.srcObject=null;this.buffered={length:0};this.dataset={};this.attrs={};this.scrollTop=0;this.scrollHeight=0;this.clientHeight=100;}replaceChildren(){this.children=[]}append(...nodes){for(const n of nodes){n.parent=this;this.children.push(n)}}remove(){if(this.parent)this.parent.children=this.parent.children.filter(x=>x!==this);this.parent=null}contains(node){return node===this||this.children.some(x=>x.contains(node))}querySelector(){return null}get isConnected(){return !!this.parent}getBoundingClientRect(){return {top:0,bottom:100}}setAttribute(k,v){this.attrs[k]=v}getAttribute(k){return k==='src'?(this.src||null):(this.attrs[k]??null)}focus(){}cloneNode(){return new Element()}replaceWith(){}removeAttribute(){this.src=''}pause(){this.paused=true}play(){this.paused=false;return Promise.resolve()}load(){}}
-let serial=0;async function fixture({checkedBefore=false,realRoom}={}){const els=new Map(),elements=id=>{if(!els.has(id))els.set(id,new Element());return els.get(id)},gate=defer(),track={readyState:'live',getSettings:()=>({displaySurface:'browser'}),addEventListener(){},removeEventListener(){},stop(){this.readyState='ended'}},stream={getTracks:()=>[track],getVideoTracks:()=>[track],getAudioTracks:()=>[],addEventListener(){},removeEventListener(){},clone(){return this}};for(const id of ['stream-video-auto','join-video-auto','join-pictures-auto','clip-pictures-auto','clip-audio-opt-in','clip-still-opt-in','transcript-opt-in','clip-caption-opt-in','commentary-opt-in'])elements(id).checked=true;elements('clip-storage-opt-in').checked=checkedBefore;globalThis.document=Object.assign(new EventTarget(),{body:new Element(),querySelector:()=>null,getElementById:elements,createElement:()=>new Element()});globalThis.window=new EventTarget();window.top=window;window.self=window;globalThis.location=new URL('http://localhost/');Object.defineProperty(globalThis,'navigator',{configurable:true,value:{mediaDevices:{getDisplayMedia:()=>gate.promise}}});globalThis.fetch=async()=>({ok:true,json:async()=>({testMode:false,maxPeers:4,signalPath:'/signal'})});let opts,publisher={stop:async()=>{}};const room={parentForAsset:id=>room.list().some(card=>card.clipId===id)?id:undefined,hasPlayable:id=>room.has(id),availablePlayable:id=>room.available(id),representation:id=>room.list().find(c=>c.clipId===id),representationCurrent:(id,asset)=>JSON.stringify(room.list().find(c=>c.clipId===id))===JSON.stringify(asset),discardResume(){},retainResumeFor(){},hasResume:()=>false,list:()=>[],has:()=>false,available:()=>0,storageEnabled:()=>false,postStorageEnabled:()=>false,postStorageFailure:()=>undefined,viewingStore:()=>undefined,enableStorage:async()=>{throw Error('fixture storage unavailable')},diskBytes:0,deleteStorage:async()=>{},clearStorage:async()=>{},closeStorage(){},clear(){},detach(){},get busy(){return false},get used(){return 0},download:()=>new Promise(()=>{})};globalThis.__clip={room:realRoom||room,realRoom:!!realRoom,audioEvents:[],start:async(s,o)=>{opts=o;return publisher}};await import(url+'#'+(++serial));await tick();elements('clip-caption').value='Test';window.__clipApp.prepare();return {api:window.__clipApp,elements,gate,track,stream,get options(){return opts},room}};
+let serial=0;async function fixture({checkedBefore=false,realRoom,storage}={}){
+ Object.defineProperty(globalThis,'localStorage',{configurable:true,value:storage});
+ const els=new Map(),elements=id=>{if(!els.has(id))els.set(id,new Element());return els.get(id)},gate=defer(),track={readyState:'live',getSettings:()=>({displaySurface:'browser'}),addEventListener(){},removeEventListener(){},stop(){this.readyState='ended'}},stream={getTracks:()=>[track],getVideoTracks:()=>[track],getAudioTracks:()=>[],addEventListener(){},removeEventListener(){},clone(){return this}};for(const id of ['stream-video-auto','join-video-auto','join-pictures-auto','clip-pictures-auto','clip-audio-opt-in','clip-still-opt-in','transcript-opt-in','clip-caption-opt-in','commentary-opt-in'])elements(id).checked=true;elements('clip-storage-opt-in').checked=checkedBefore;globalThis.document=Object.assign(new EventTarget(),{body:new Element(),querySelector:()=>null,getElementById:elements,createElement:()=>new Element()});globalThis.window=new EventTarget();window.top=window;window.self=window;globalThis.location=new URL('http://localhost/');Object.defineProperty(globalThis,'navigator',{configurable:true,value:{mediaDevices:{getDisplayMedia:()=>gate.promise}}});globalThis.fetch=async()=>({ok:true,json:async()=>({testMode:false,maxPeers:4,signalPath:'/signal'})});let opts,publisher={stop:async()=>{}};const room={parentForAsset:id=>room.list().some(card=>card.clipId===id)?id:undefined,hasPlayable:id=>room.has(id),availablePlayable:id=>room.available(id),representation:id=>room.list().find(c=>c.clipId===id),representationCurrent:(id,asset)=>JSON.stringify(room.list().find(c=>c.clipId===id))===JSON.stringify(asset),discardResume(){},retainResumeFor(){},hasResume:()=>false,list:()=>[],has:()=>false,available:()=>0,storageEnabled:()=>false,postStorageEnabled:()=>false,postStorageFailure:()=>undefined,viewingStore:()=>undefined,enableStorage:async()=>{throw Error('fixture storage unavailable')},diskBytes:0,deleteStorage:async()=>{},clearStorage:async()=>{},closeStorage(){},clear(){},detach(){},get busy(){return false},get used(){return 0},download:()=>new Promise(()=>{})};globalThis.__clip={room:realRoom||room,realRoom:!!realRoom,audioEvents:[],start:async(s,o)=>{opts=o;return publisher}};await import(url+'#'+(++serial));await tick();elements('clip-caption').value='Test';window.__clipApp.prepare();return {api:window.__clipApp,elements,gate,track,stream,get options(){return opts},room}};
 test('fresh join applies the selected data choices before connection begins',async()=>{
  const f=await fixture();f.api.setConfig({testMode:false,maxPeers:4,signalPath:'/signal',roomChatVersion:1,chatRoomProfile:'semk2-room/1'});
  f.elements('join-video-auto').checked=false;f.elements('join-pictures-auto').checked=false;
  const previous=globalThis.WebSocket;let observed;globalThis.WebSocket=class{constructor(){observed={video:f.elements('stream-video-auto').checked,pictures:f.elements('clip-pictures-auto').checked};throw Error('socket unavailable')}};
  try{const invite='http://localhost/#'+new URLSearchParams({room:'room',source:'B'.repeat(43),join:'J'.repeat(43),mode:'semk2-room/1'});await assert.rejects(f.api.joinInvitation(invite));assert.deepEqual(observed,{video:false,pictures:false})}finally{globalThis.WebSocket=previous}
 });
+
+const autoPreferenceKey='same-end.video-preparation.automatic.v1';
+const keyOnlyPreferenceKey='same-end.video-preparation.key-moments-only.v1';
+
+function memoryStorage(entries=[]){
+ const values=new Map(entries);
+ return {values,getItem:key=>values.get(key)??null,setItem:(key,value)=>values.set(key,value)};
+}
+
+function videoPreferences(f){
+ return {
+  join:f.elements('join-video-auto').checked,
+  room:f.elements('stream-video-auto').checked,
+  keyOnly:f.elements('stream-video-key-only').checked,
+ };
+}
+
+function choose(f,id,value){
+ const input=f.elements(id);
+ input.checked=value;
+ input.onchange();
+}
+
+async function preferencesAtConnection(f,fragment){
+ f.api.setConfig(roomConfig);
+ const previous=globalThis.WebSocket;
+ const unavailable=Error('socket unavailable');
+ let observed;
+ globalThis.WebSocket=class{
+  constructor(){
+   observed=videoPreferences(f);
+   throw unavailable;
+  }
+ };
+ try {
+  await assert.rejects(f.api.joinInvitation('http://localhost/#'+new URLSearchParams(fragment)),error=>error===unavailable);
+  return observed;
+ } finally {
+  globalThis.WebSocket=previous;
+ }
+}
+
+test('viewing options persist across leave and new page loads before joining a room or a shared post',async()=>{
+ const storage=memoryStorage();
+ const f=await fixture({storage});
+ assert.deepEqual(videoPreferences(f),{join:true,room:true,keyOnly:false});
+ assert.equal(storage.values.size,0);
+ choose(f,'stream-video-auto',false);
+ choose(f,'stream-video-key-only',true);
+ await f.api.leave();
+ const selected={join:false,room:false,keyOnly:true};
+ assert.deepEqual(videoPreferences(f),selected);
+ assert.deepEqual(storage.values,new Map([[autoPreferenceKey,'off'],[keyOnlyPreferenceKey,'on']]));
+
+ const reload=await fixture({storage});
+ assert.deepEqual(videoPreferences(reload),selected);
+ const invitation={room:'R'.repeat(22),source:'S'.repeat(43),join:'J'.repeat(43),mode:roomConfig.chatRoomProfile};
+ assert.deepEqual(await preferencesAtConnection(reload,invitation),selected);
+
+ const shared=await fixture({storage});
+ globalThis.fetch=async()=>({ok:true,json:async()=>({sourceKey:invitation.source,profile:invitation.mode})});
+ const link={room:invitation.room,share:'C'.repeat(43),post:'clip:'+'A'.repeat(43)};
+ assert.deepEqual(await preferencesAtConnection(shared,link),selected);
+ assert.deepEqual(storage.values,new Map([[autoPreferenceKey,'off'],[keyOnlyPreferenceKey,'on']]));
+
+ choose(shared,'join-video-auto',true);
+ choose(shared,'stream-video-key-only',false);
+ assert.deepEqual(videoPreferences(await fixture({storage})),{join:true,room:true,keyOnly:false});
+ assert.deepEqual(storage.values,new Map([[autoPreferenceKey,'on'],[keyOnlyPreferenceKey,'off']]));
+});
+
+test('unavailable or unsupported saved preferences retain defaults, with changes kept on the current page',async()=>{
+ const blocked=()=>{throw Error('storage unavailable')};
+ for(const storage of [
+  {getItem:blocked,setItem:blocked},
+  memoryStorage([[autoPreferenceKey,'obsolete'],[keyOnlyPreferenceKey,'obsolete']]),
+ ]){
+  const f=await fixture({storage});
+  assert.deepEqual(videoPreferences(f),{join:true,room:true,keyOnly:false});
+  choose(f,'stream-video-auto',false);
+  choose(f,'stream-video-key-only',true);
+  await f.api.leave();
+  assert.deepEqual(videoPreferences(f),{join:false,room:false,keyOnly:true});
+ }
+});
+
+test('a rejected save is visible on both surfaces until each failed choice is saved',async()=>{
+ const storage=memoryStorage([[autoPreferenceKey,'on'],[keyOnlyPreferenceKey,'off']]);
+ const failedKeys=new Set([autoPreferenceKey]);
+ const f=await fixture({storage:{
+  getItem:storage.getItem,
+  setItem(key,value){
+   if(failedKeys.has(key))throw Error('storage write rejected');
+   storage.setItem(key,value);
+  },
+ }});
+ const warning='This video choice applies while this page is open. Your browser could not save it.';
+ const assertSaveStatus=expected=>{
+  assert.equal(f.elements('join-video-save-status').textContent,expected);
+  assert.equal(f.elements('stream-video-save-status').textContent,expected);
+ };
+ assertSaveStatus('');
+ choose(f,'stream-video-auto',false);
+ assert.equal(storage.getItem(autoPreferenceKey),'on');
+ await f.api.leave();
+ assert.deepEqual(videoPreferences(f),{join:false,room:false,keyOnly:false});
+ assertSaveStatus(warning);
+
+ choose(f,'stream-video-key-only',true);
+ assertSaveStatus(warning);
+ failedKeys.add(keyOnlyPreferenceKey);
+ choose(f,'stream-video-key-only',false);
+ assertSaveStatus(warning);
+
+ failedKeys.delete(autoPreferenceKey);
+ choose(f,'join-video-auto',true);
+ choose(f,'join-video-auto',false);
+ assert.equal(storage.getItem(autoPreferenceKey),'off');
+ assertSaveStatus(warning);
+ failedKeys.delete(keyOnlyPreferenceKey);
+ choose(f,'stream-video-key-only',true);
+ assert.equal(storage.getItem(keyOnlyPreferenceKey),'on');
+ assertSaveStatus('');
+});
+
+test('changing the current watch state does not change the saved preparation choice',async()=>{
+ const storage=memoryStorage();
+ const f=await fixture({storage});
+ f.api.connect();
+ f.elements('watch-start').onclick();
+ assert.equal(f.api.watch().enabled,true);
+ f.api.clearClipPlayer();
+ assert.equal(f.api.watch().enabled,false);
+ assert.equal(f.elements('stream-video-auto').checked,false);
+ assert.equal(storage.values.size,0);
+ await f.api.leave();
+ assert.deepEqual(videoPreferences(f),{join:true,room:true,keyOnly:false});
+});
+
 test('host starting capture does not resume a deliberately paused clip',async()=>{
  const f=await fixture(),video=f.elements('clip-player');f.api.connect();f.elements('watch-start').onclick();
  const card={clipId:'id',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1,manifest:{lengthBytes:1}};f.room.list=()=>[card];f.room.available=()=>1;f.room.download=async()=>[Uint8Array.of(1)];

@@ -4,8 +4,8 @@ const shortRound={name:'short-round-regressions',setup(b){b.onLoad({filter:/\/cl
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {build} from 'esbuild';
-const built=await build({entryPoints:['src/clip-context-moments.ts'],bundle:true,platform:'node',format:'esm',write:false,plugins:[shortRound]});
-const {createClipContextMoments}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'));
+const built=await build({stdin:{contents:"export * from './src/clip-context-moments'; export * from './src/clip-presentation'",resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',write:false,plugins:[shortRound]});
+const {createClipContextMoments,clipPresentation,clipSourceNote,clipContextNote,displayClipCaption,sourceNoteCaption}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'));
 class Track extends EventTarget { constructor(kind){super();this.kind=kind;this.readyState='live'} stop(){this.readyState='ended'} }
 class Stream extends EventTarget {
   constructor(tracks=[new Track('video'),new Track('audio')]){super();this.tracks=tracks;this.clones=[]}
@@ -495,4 +495,271 @@ test('an overlapping spoken goal waits for pinned sound and survives only when i
   h.controller.observeTranscript({id:'spoken',startMs:28000,endMs:29000,text:'Goal! United have scored.'});release();await tick();h.controller.wake();await tick();
   assert.equal(h.publications.filter(p=>p[4]?.hint==='goal').length,fail?1:0);assert.equal(h.publications.filter(p=>p[4]?.hint==='excitement').length,fail?0:1);h.controller.stop();
  }
+});
+
+const SCORE_PACING={...HIGHLIGHTS,lowPriorityLimit:2};
+const SCORE_OBSERVATION='The score changed on the shared screen.';
+
+test('scoreboard clip uses the retained lead-in and the first changed frame on the capture clock',async()=>{
+ const note='x'.repeat(71);
+ const h=harness({pacing:SCORE_PACING,initDelay:500});
+ h.setTime(1000);h.controller.start(note);await tick();await h.fragments(1,22);
+ assert(h.controller.observeScoreChange(19000,28000,39000));
+ await tick();
+ assert.equal(h.publications.length,1);
+ const [caption,,,,context]=h.publications[0];
+ assert.equal(context.hint,'scoreboard');
+ assert.equal(context.event,undefined);
+ assert.equal(context.cueMediaStartMs,14500);
+ assert.equal(context.cueMediaEndMs,27000);
+ assert(context.sourceStartMs<=14500&&context.sourceEndMs>=27000&&context.sourceEndMs<33000);
+ assert(caption.length<=120,'the complete sharer note fits the signed caption');
+ assert.equal(clipSourceNote({caption}),note);
+ assert.equal(displayClipCaption(caption),SCORE_OBSERVATION);
+ assert.equal(clipPresentation({caption,issuedAtMs:Date.now()},'Sampled words.').caption,SCORE_OBSERVATION+'\n\nSampled words.');
+ const captionWithoutNote='Recorded moment · about 2026-11-18T00:30:00Z · '+SCORE_OBSERVATION+' · partial context';
+ assert.equal(displayClipCaption(captionWithoutNote),SCORE_OBSERVATION);
+ const partialWithNote=sourceNoteCaption(note,captionWithoutNote);
+ assert.equal(clipContextNote({caption:partialWithNote}),'Partial context');
+ assert.equal(clipSourceNote({caption:partialWithNote}),note);
+ assert.equal(h.controller.observeScoreChange(19000,28000,41000),false,'another confirmation does not select the clip twice');
+ h.controller.stop();
+});
+
+test('structured scoreboard observations preserve the full note and partial marker at the signed caption limit',async()=>{
+ const note='x'.repeat(71),score={home:'ABCD',away:'EFGH',fromHome:98,fromAway:99,toHome:99,toAway:99};
+ const h=harness({pacing:SCORE_PACING});h.controller.start(note);await tick();await h.fragments(1,15);
+ h.setTime(40000);assert(h.controller.observeScoreChange(23400,29400,39500,undefined,score));
+ score.toHome=2;
+ h.setTime(55000);h.controller.wake();await tick();
+ assert.equal(h.publications.length,1);
+ const [caption,,,,context]=h.publications[0];
+ assert.equal(caption.length,120);
+ assert.equal(context.coverage,'partial');
+ assert.equal(clipContextNote({caption}),'Partial context');
+ assert.equal(clipSourceNote({caption}),note);
+ assert.equal(displayClipCaption(caption),'On screen: ABCD 98–99 EFGH → ABCD 99–99 EFGH.');
+ h.controller.stop();
+});
+
+test('the director and caption reader require short team codes and exactly one bounded increment',async()=>{
+ const h=harness({pacing:SCORE_PACING});h.controller.start();await tick();await h.fragments(1,20);
+ const score={home:'ESP',away:'ENG',fromHome:0,fromAway:0,toHome:0,toAway:1};
+ for(const invalid of [null,{}, {...score,home:'Esp'}, {...score,home:'ABCDE'}, {...score,home:'ES\n'},
+   {...score,home:'1SP'}, {...score,away:'ESP'}, {...score,toAway:0}, {...score,toAway:2},
+   {...score,toHome:1}, {...score,fromHome:-1}, {...score,toAway:0.25}, {...score,fromAway:99,toAway:100}]){
+  assert.equal(h.controller.observeScoreChange(23000,27000,37000,undefined,invalid),false);
+ }
+ assert.equal(h.controller.stats().publicationReservations,0);
+ assert(h.controller.observeScoreChange(23000,27000,37000,undefined,score));await tick();
+ const [caption]=h.publications[0];
+ const observed='On screen: ESP 0–0 ENG → ESP 0–1 ENG.';
+ assert.equal(displayClipCaption(caption),observed);
+ assert.equal(clipPresentation({caption,issuedAtMs:Date.now()}).original,observed);
+ const invalidSignedCaption='Score: ESP ENG 0-0>0-2 · partial · Source: Not a validated note';
+ assert.equal(clipSourceNote({caption:invalidSignedCaption}),undefined);
+ assert.equal(clipContextNote({caption:invalidSignedCaption}),'');
+ h.controller.stop();
+});
+
+test('scoreboard admission refuses stale, future, missing and previous-recording footage',async()=>{
+ const h=harness({pacing:SCORE_PACING});h.controller.start();await tick();
+ await h.fragments(1,9);await h.fragments(11,20);
+ assert.equal(h.controller.observeScoreChange(18000,24000,34000),false,'a gap through the original action is not joined');
+ for(const stamps of [[NaN,32000,39000],[30000,31000,41000],[31000,31000,39000],[4000,10000,28000]]){
+   assert.equal(h.controller.observeScoreChange(...stamps),false);
+ }
+ assert(await h.controller.restartRecording());
+ h.setTime(42000);assert.equal(h.controller.observeScoreChange(35000,39000,42000),false);
+ assert.equal(h.publications.length,0);assert.equal(h.controller.stats().publicationReservations,0);
+ h.controller.stop();
+});
+
+test('fast score confirmation waits for the same original bracket to seal',async()=>{
+ const h=harness({pacing:SCORE_PACING});h.controller.start();await tick();await h.fragments(1,19);
+ h.setTime(40900);
+ assert(h.controller.observeScoreChange(35000,38823,40363),'the lead-in through the old frame is resident');
+ assert.equal(h.publications.length,0);
+ await h.options.onObject(h.object(20));await tick();
+ assert.equal(h.publications.length,0,'the optional follow-through has yet to seal');
+ h.setTime(42500);await h.options.onObject(h.object(21));await tick();
+ const [,,,,context]=h.publications[0];
+ assert.equal(context.cueMediaEndMs,38823);
+ assert(context.sourceStartMs<=26823&&context.sourceEndMs>=38823);
+ h.controller.stop();
+});
+
+test('an unsealed score bracket expires or declines if its retained path is missing',async()=>{
+ for(const failure of ['late','gap','advert','retired']){
+  let ads=false;
+  const h=harness({pacing:{...SCORE_PACING,blocked:(start,end)=>ads&&start<39500&&end>38900}});
+  h.controller.start();await tick();await h.fragments(1,19);
+  h.setTime(40900);
+  assert.equal(h.controller.observeScoreChange(38200,38823,40363),false,'the old sample is not yet resident');
+  h.setTime(46500);
+  assert.equal(h.controller.observeScoreChange(35000,44000,46000),false,'the amount of unsealed material is excessive');
+  assert(h.controller.observeScoreChange(35000,38823,40363));
+  h.setTime(failure==='late'?52501:47000);
+  if(failure==='advert')ads=true;
+  if(failure==='retired'){assert(await h.controller.suspendRecording());h.controller.wake();}
+  else {
+   if(failure!=='gap')await h.options.onObject(h.object(20));
+   await h.options.onObject(h.object(21));
+   h.setTime(55500);await h.options.onObject(h.object(22));await tick();
+  }
+  assert.equal(h.publications.length,0,failure);assert.equal(h.controller.stats().publicationReservations,0);
+  h.controller.stop();
+ }
+});
+
+test('the remuxed score clip must cover the exact original changed frame',async()=>{
+ const h=harness({pacing:SCORE_PACING,remux:async objects=>{
+  const sourceStartMs=objects[1].mediaStartMs,sourceEndMs=38822;
+  return {objects:[...objects],sourceStartMs,sourceEndMs,durationMs:sourceEndMs-sourceStartMs};
+ }});
+ h.controller.start();await tick();await h.fragments(1,21);
+ assert(h.controller.observeScoreChange(35000,38823,40363));await tick();
+ assert.equal(h.publications.length,0);assert.equal(h.controller.stats().publicationReservations,0);
+ h.controller.stop();
+});
+
+test('scoreboard cue drops known advertising and rechecks ad evidence during export',async()=>{
+ let breakNow=false,blockedInterval,finish;
+ const h=harness({pacing:{...SCORE_PACING,suppressed:()=>breakNow,blocked:(a,b)=>blockedInterval&&a<blockedInterval[1]&&b>blockedInterval[0]},
+   remux:objects=>new Promise(resolve=>{finish=()=>resolve({objects:[...objects],durationMs:objects.at(-1).mediaStartMs+objects.at(-1).durationMs-objects[1].mediaStartMs,sourceStartMs:objects[1].mediaStartMs,sourceEndMs:objects.at(-1).mediaStartMs+objects.at(-1).durationMs})})
+ });
+ h.controller.start();await tick();await h.fragments(1,20);
+ breakNow=true;assert.equal(h.controller.observeScoreChange(23000,26000,37000),false);breakNow=false;
+ blockedInterval=[16000,19000];assert.equal(h.controller.observeScoreChange(23000,26000,37000),false);
+ blockedInterval=undefined;assert(h.controller.observeScoreChange(23000,26000,37000));assert(finish);
+ blockedInterval=[32000,34000];finish();await tick();
+ assert.equal(h.publications.length,0,'late ad evidence covers the corroborating frames');
+ assert.equal(h.controller.stats().publicationReservations,0);h.controller.stop();
+});
+
+test('scoreboard clip and later footage never publish after the reading generation is revoked',async()=>{
+ let ready=false,readingGeneration=1;
+ const h=harness({pacing:SCORE_PACING,ready:()=>ready});h.controller.start();await tick();await h.fragments(1,20);
+ const offeredGeneration=readingGeneration;
+ assert(h.controller.observeScoreChange(24000,27000,37000,()=>readingGeneration===offeredGeneration));
+ readingGeneration=2;ready=true;h.controller.wake();await tick();
+ assert.equal(h.publications.length,0);assert.equal(h.controller.stats().publicationReservations,0);
+ assert.equal(h.controller.observeScoreChange(24000,27000,37000,()=>{throw Error('reading unavailable')}),false);
+ h.controller.stop();
+});
+
+test('scoreboard publication guard still checks the reading generation after export',async()=>{
+ let enabled=true,release;
+ const h=harness({pacing:SCORE_PACING,publish:async(...args)=>{
+   const context=args[4];
+   assert(context.eventCurrent());
+   await new Promise(resolve=>{release=resolve});
+   if(!context.eventCurrent())return false;
+   h.publications.push(args);return true;
+ }});
+ h.controller.start();await tick();await h.fragments(1,20);
+ assert(h.controller.observeScoreChange(24000,27000,37000,()=>enabled));await tick();assert(release);
+ enabled=false;release();await tick();
+ assert.equal(h.publications.length,0);h.controller.stop();
+});
+
+test('a covering spoken or signed clip wins while a scoreboard cue replaces overlapping queued excitement',async()=>{
+ for(const kind of ['spoken','signed','excitement']){
+  let ready=false,recording,scoreCaption;
+  const h=harness({pacing:SCORE_PACING,ready:()=>ready,publish:async(...args)=>{scoreCaption=args[4]?.scoreCaption?.();h.publications.push(args);return true},recordingStarted:r=>{recording=r.recordingId}});
+  h.controller.start();await tick();await h.fragments(1,21);
+  let readingEnabled=true;
+  const score=()=>h.controller.observeScoreChange(23000,27000,37000,()=>readingEnabled,
+   {home:'ESP',away:'ENG',fromHome:0,fromAway:0,toHome:0,toAway:1});
+  if(kind==='excitement'){
+   assert(h.controller.observeExcitement(24000,26000));assert(score());
+  }else{
+   assert(score());
+   if(kind==='spoken')h.controller.observeTranscript({id:'spoken',startMs:27600,endMs:28200,text:'Goal for United!'});
+   else assert(h.controller.offerEvent({recordingId:recording,startMs:24000,endMs:25000,uncertaintyMs:0,transcriptStartMs:24000,transcriptEndMs:25000,evidence:[{transcriptSignature:'signed'}]},()=>true));
+  }
+  ready=true;await h.fragments(22,25);
+  assert.equal(h.publications.length,1,kind);
+  assert.equal(h.publications[0][4].hint,kind==='excitement'?'scoreboard':kind==='spoken'?'goal':undefined);
+  const [caption,,,,context]=h.publications[0];
+  assert.equal(displayClipCaption(scoreCaption?.text??caption),'On screen: ESP 0–0 ENG → ESP 0–1 ENG.');
+  if(kind!=='excitement'){
+   assert.equal(scoreCaption.current(),true);
+   readingEnabled=false;
+   assert.equal(scoreCaption.current(),false);
+   assert.equal(context.eventCurrent(),true,'losing the score leaves the spoken selection valid');
+   readingEnabled=true;
+  }
+  if(kind==='signed')assert(h.publications[0][4].event);
+  assert.equal(score(),false,'an already shared clip covers the change');
+  assert.equal(h.controller.stats().publicationReservations,1);h.controller.stop();
+ }
+});
+
+test('a score arriving during decode qualification can still accompany the spoken clip when signing begins',async()=>{
+ let startSigning,scoreCaption;
+ const h=harness({pacing:SCORE_PACING,publish:async(...args)=>{
+  await new Promise(resolve=>{startSigning=resolve});
+  scoreCaption=args[4].scoreCaption();h.publications.push(args);return true;
+ }});
+ h.controller.start();await tick();await h.fragments(1,22);
+ h.controller.observeTranscript({id:'spoken-first',startMs:27600,endMs:28200,text:'Goal for United!'});
+ await h.fragments(23,25);assert(startSigning);
+ assert(h.controller.observeScoreChange(23000,27000,37000,undefined,
+  {home:'ESP',away:'ENG',fromHome:0,fromAway:0,toHome:0,toAway:1}));
+ startSigning();await tick();h.controller.wake();await tick();
+ assert.equal(h.publications.length,1);
+ assert.equal(h.publications[0][4].hint,'goal');
+ assert.equal(displayClipCaption(scoreCaption.text),'On screen: ESP 0–0 ENG → ESP 0–1 ENG.');
+ h.controller.stop();
+});
+
+test('confirmed score changes publish after routine and excitement exhaust the speculative allowance',async()=>{
+ const h=harness({pacing:{...SCORE_PACING,openingHoldMs:0,firstBaselineMs:0}});h.controller.start();await tick();
+ await h.fragments(1,18);
+ assert(h.controller.observeExcitement(30000,31000));await h.fragments(19,25);
+ assert.deepEqual(h.publications.map(p=>p[4]?.hint),[undefined,'excitement']);
+ await h.fragments(26,41);
+ assert.equal(h.controller.observeExcitement(62000,66000),false,'speculative allowance is exhausted');
+ assert(h.controller.observeScoreChange(62000,66000,76000));await tick();
+ const [,objects,duration,,covered]=h.publications[2];
+ assert.equal(covered.hint,'scoreboard');
+ assert(covered.sourceStartMs<=54000&&covered.sourceEndMs>=66000&&duration>0);
+ assert.equal(objects[0].kind,'init');assert(objects.slice(1).every(object=>object.kind==='media'));
+ await h.fragments(42,59);
+ h.controller.observeTranscript({id:'reserve',startMs:100000,endMs:101000,text:'Penalty awarded.'});
+ await h.fragments(60,66);
+ assert.deepEqual(h.publications.map(p=>p[4]?.hint),[undefined,'excitement','scoreboard','penalty']);
+ assert.equal(h.controller.observeScoreChange(120000,123000,131000),false,'the room-wide limit still applies');
+ h.controller.stop();
+});
+
+test('an overlapping spoken export that drops the start of the score window leaves the scoreboard clip available',async()=>{
+ let ready=false,exports=0;const scoreCaptions=[];
+ const h=harness({pacing:SCORE_PACING,ready:()=>ready,publish:async(...args)=>{scoreCaptions.push(args[4]?.scoreCaption?.());h.publications.push(args);return true},remux:async objects=>{
+  const sourceStartMs=++exports===1?16000:objects[1].mediaStartMs;
+  const sourceEndMs=objects.at(-1).mediaStartMs+objects.at(-1).durationMs;
+  return {objects:[...objects],sourceStartMs,sourceEndMs,durationMs:sourceEndMs-sourceStartMs};
+ }});
+ h.controller.start();await tick();await h.fragments(1,22);
+ assert(h.controller.observeScoreChange(23000,27000,37000,undefined,
+  {home:'ESP',away:'ENG',fromHome:0,fromAway:0,toHome:0,toAway:1}));
+ h.controller.observeTranscript({id:'trimmed-goal',startMs:27500,endMs:28000,text:'Goal for United!'});
+ ready=true;h.controller.wake();await tick();h.controller.wake();await tick();
+ assert.deepEqual(h.publications.map(p=>p[4]?.hint),['goal','scoreboard']);
+ assert.equal(scoreCaptions[0],undefined);
+ const context=h.publications[1][4];
+ assert(context.sourceStartMs<=15000&&context.sourceEndMs>=27000);
+ h.controller.stop();
+});
+
+test('unqualified timed fallback explicitly declines the scoreboard cue and keeps recording',async()=>{
+ const h=fallbackHarness();await h.start();await h.advance(27000);
+ const before=h.controller.stats().publicationReservations;
+ assert.equal(h.controller.observeScoreChange(14000,17000,26000),false);
+ assert(h.reports.some(s=>s.includes('could not place the scoreboard change')));
+ await h.advance(15000);
+ assert(!h.publications.some(([caption])=>displayClipCaption(caption)===SCORE_OBSERVATION));
+ assert.equal(h.controller.stats().publicationReservations,before);
+ assert.equal(h.controller.active,true);h.controller.stop();
 });

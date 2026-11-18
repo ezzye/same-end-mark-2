@@ -29,11 +29,12 @@ import {createLocalScoreEvidence} from './local-score-evidence';
 import {createAdBreak} from './ad-break';
 import {createAudioExcitement} from './audio-excitement';
 import {HIGHLIGHT_PACING} from './clip-policy';
-import {createScreenReading,currentScreenGraphic,screenReadingText,screenContextForEditor as safeScreenContext,appendScreenReadingDraft,cropScreenReadingFrame,type ScreenReadingEngine} from './screen-reading';
+import type {ScoreChangeReading} from './score-change-detector';
+import {createScreenReading,currentScreenGraphic,screenReadingText,screenContextForEditor as safeScreenContext,appendScreenReadingDraft,cropScreenReadingFrame,type ScoreRibbonHint,type ScreenReadingEngine} from './screen-reading';
 import {OCR_RUNTIME} from '../ocr-assets.mjs';
 import type {CommentaryEntry} from './commentary-room';
 import {createDurableViewing,type ViewingAnchor} from './durable-viewing-state';
-import {awaitOpenRecoverySocket} from './recovery-socket';
+import {awaitOpenRecoverySocket, awaitRecoveryWelcome, isRecoveryAccessDenied, STARTUP_CONTROL_LIMITS, type RecoveryWelcome} from './recovery-socket';
 import {createSocialPlaybackAuthority} from './social-playback-authority';
 import {createSocialAudioPreparation} from './social-audio-preparation';
 import {archiveTerminalQualification} from './archive-terminal-qualification';
@@ -174,6 +175,7 @@ import {createSourceIdentity,randomKey,signHead,verifyHead} from './authority';
 import {createInviteEntry,isCompleteInvitation,swarmLabel} from './invite-entry';
 import {createInviteEntryView} from './invite-entry-view';
 import {observeMediaPlaying} from './media-playing-evidence';
+import {readVideoPreparationPreference,saveVideoPreparationPreference,type VideoPreparationPreference} from './video-preparation-preferences';
 import type {PeerEngine,PeerOptions,PeerInfo,Publisher,Playout,LiveHead,ObjectDescriptor,MediaInput,MuxedTimingStatus} from './contracts';
 
 // Refuse embedded use before reading invitation fragments or starting requests.
@@ -1181,7 +1183,7 @@ async function publishClip(caption:string,objects:MediaInput[],duration:number,s
  if(signal.aborted||!current())throw Error('Sharing permission is no longer current');
  const speechSource=transcriptSource;
  const provenance=context?.event?localEventProvenance.begin({roomId,sourceKey},context.event):undefined;
- const card=await clips.publish(caption,objects,duration,signal,current);
+ const card=await clips.publish(caption,objects,duration,signal,current,context?.scoreCaption?.());
  if(card){
   if(provenance?.commit(card))renderTimeline();
   const startMs=context?Math.floor(Math.max(0,context.cueMediaStartMs-context.sourceStartMs)):0;
@@ -1254,7 +1256,7 @@ function renderStorySoFar(){
   button.type='button';button.dataset.momentId=line.id;
   button.textContent=line.kind==='correction'&&!/^correction\b/i.test(line.headline)?'Correction · '+line.headline:line.headline;
   button.onclick=()=>{
-   const target=timelineView.recapTarget('commentary:'+line.id);
+   const target=timelineView.storyTarget(line.id);
    if(!target)return;
    target.tabIndex=-1;
    target.scrollIntoView({block:'center'});
@@ -1475,22 +1477,33 @@ function downloadVerifiedLocalVideo(postId:string,assetId:string,signal:AbortSig
  if(sourceClip(postId))return sourceHub!.readLocal(postId,signal,authorised,assetId);
  return clips.readLocal(assetId,signal,authorised);
 }
-// On-screen text trial (sharer opt-in). The recogniser is fetched on first use; frames stay on this laptop.
-// The app can add a time-matched reading to Editor posts, labelled as an automatic screen reading.
-let screenReadingTrack:MediaStreamTrack|undefined;
-async function grabScoreboardStrip():Promise<{top:Blob;bottom:Blob}|undefined>{
+// Only structured readings leave this laptop. A football highlight uses the capture clock.
+let screenReadingTrack: MediaStreamTrack | undefined;
+let scoreCueRevision = 0;
+function scoreCueEnabled(): boolean {
+ return role === 'host' && roomProfile === CHAT_ROOM_PROFILE && moments.active &&
+  screenReadingTrack?.readyState === 'live' && $<HTMLInputElement>('screen-reading-opt-in').checked &&
+  $<HTMLSelectElement>('editor-profile').value === 'football' && !adBreak.active(performance.now());
+}
+function selectScoreHighlight(lastOld: number, firstChanged: number, confirmed: number, score: ScoreChangeReading) {
+ const track = screenReadingTrack, revision = scoreCueRevision;
+ moments.observeScoreChange(lastOld, firstChanged, confirmed,
+  () => screenReadingTrack === track && scoreCueRevision === revision && scoreCueEnabled(), score);
+}
+async function grabScoreboardStrip(hint?:ScoreRibbonHint):Promise<{top:Blob;bottom:Blob}|undefined>{
  const track=screenReadingTrack,Capture=(window as any).ImageCapture;if(!track||track.readyState!=='live'||!moments.active||typeof Capture!=='function')return;
  const frame:ImageBitmap=await new Capture(track).grabFrame();
- try{return await cropScreenReadingFrame(frame)}finally{frame.close()}
+ try{return await cropScreenReadingFrame(frame,hint)}finally{frame.close()}
 }
-const screenReading=createScreenReading({grab:grabScoreboardStrip,changed:showScreenReading,load:async(signal):Promise<ScreenReadingEngine>=>{const url=(path:string)=>new URL(path,location.origin).href,engineUrl=url(OCR_RUNTIME.engine);const module=await import(engineUrl);return module.createScreenReadingEngine({worker:url(OCR_RUNTIME.worker),core:url(OCR_RUNTIME.core),lang:url(OCR_RUNTIME.lang)},undefined,{signal})}});
+const screenReading=createScreenReading({grab:grabScoreboardStrip,captureIdentity:()=>screenReadingTrack,
+ scoreCueEnabled,onScoreChange:selectScoreHighlight,changed:showScreenReading,load:async(signal):Promise<ScreenReadingEngine>=>{const url=(path:string)=>new URL(path,location.origin).href,engineUrl=url(OCR_RUNTIME.engine);const module=await import(engineUrl);return module.createScreenReadingEngine({worker:url(OCR_RUNTIME.worker),core:url(OCR_RUNTIME.core),lang:url(OCR_RUNTIME.lang)},undefined,{signal})}});
 function syncScreenReading(){
  screenReading.enable(role==='host'&&moments.active&&screenReadingTrack?.readyState==='live'&&$<HTMLInputElement>('screen-reading-opt-in').checked);
 }
 function showScreenReading(){
  const status=document.getElementById('screen-reading-status'),result=document.getElementById('screen-reading-result'),text=document.getElementById('screen-reading-text');if(!status||!result||!text)return;
  const s=screenReading.state(),m=s.metrics,seconds=(ms:number)=>(ms/1000).toFixed(1);
- status.textContent=s.phase==='off'?'':s.phase==='loading'?'Downloading the text recogniser to this laptop…':s.phase==='failed'?'Screen reading stopped. Turn the trial off and on to try again.':typeof (window as any).ImageCapture!=='function'?'This browser cannot take a still from the shared screen, so nothing is being read.':!m.reads?`Recogniser ready in ${seconds(m.loadMs??0)} s. Waiting for a shared screen to read.`:`Checking the top and bottom of the shared picture about every 10 seconds on this laptop. Recogniser ready in ${seconds(m.loadMs??0)} s; last read took ${m.lastReadMs} ms (average ${Math.round(m.totalReadMs/m.reads)} ms over ${m.reads}); ${m.withScore} of those pictures contained a recognisable score.`;
+ status.textContent=s.phase==='off'?'':s.phase==='loading'?'Downloading the text recogniser to this laptop…':s.phase==='failed'?'Screen reading stopped. Turn the trial off and on to try again.':typeof (window as any).ImageCapture!=='function'?'This browser cannot take a still from the shared screen, so nothing is being read.':!m.reads?`Recogniser ready in ${seconds(m.loadMs??0)} s. Waiting for a shared screen to read.`:`Checking both edges of the shared picture on this laptop. Football scores are checked more often when a board is visible and the laptop can keep up. Recogniser ready in ${seconds(m.loadMs??0)} s; last read took ${m.lastReadMs} ms (average ${Math.round(m.totalReadMs/m.reads)} ms over ${m.reads}); ${m.withScore} of those pictures contained a recognisable score.`;
  const graphic=currentScreenGraphic(s,Date.now());
  result.hidden=!graphic;text.textContent=graphic?`On screen: ${screenReadingText(graphic)}.`:'';
 }
@@ -2115,11 +2128,37 @@ $('audio-resume').onclick=()=>{director.rearm();audioStage.follow();audioPlayer.
 $('audio-stop').onclick=()=>{explicitProgrammePause=true;programme.pause();if(programmeAudioToken)programme.skipClip(programmeAudioToken);audioPlayer.stop('Audio stopped.')};
 $('stream-audio-jump').onclick=()=>{director.rearm();audioStage.reveal()};
 $('clip-audio-opt-in').onchange=()=>audioController.enable($<HTMLInputElement>('clip-audio-opt-in').checked);
-$('screen-reading-opt-in').onchange=()=>{syncScreenReading()};
+function resetScoreSelection() {
+ ++scoreCueRevision;
+ screenReading.resetScoreCue();
+}
+$('screen-reading-opt-in').onchange=()=>{resetScoreSelection();syncScreenReading()};
+$('editor-profile').addEventListener('change',resetScoreSelection);
 $('screen-reading-use').onclick=()=>{const reading=currentScreenGraphic(screenReading.state(),Date.now()),input=$<HTMLInputElement>('chat-text');if(!reading||role!=='host')return;const draft=appendScreenReadingDraft(input.value,reading,input.maxLength);if(draft===undefined){$('screen-reading-status').textContent='There is not enough room in your message for the complete reading. Your message is unchanged.';input.focus();return}input.value=draft;input.dispatchEvent(new Event('input',{bubbles:true}));input.focus()};
-$('stream-video-key-only').onchange=()=>{keyMomentCache=undefined;viewer.recheckAutomatic()};
-$('stream-video-auto').onchange=()=>{
- if($<HTMLInputElement>('stream-video-auto').checked){viewer.releaseManualHold();startStreamWatching()}else stopWatching();
+const joinVideoAuto=$<HTMLInputElement>('join-video-auto');
+const streamVideoAuto=$<HTMLInputElement>('stream-video-auto');
+const streamVideoKeyOnly=$<HTMLInputElement>('stream-video-key-only');
+joinVideoAuto.checked=streamVideoAuto.checked=readVideoPreparationPreference('automatic',true);
+streamVideoKeyOnly.checked=readVideoPreparationPreference('keyMomentsOnly',false);
+const unsavedVideoChoices=new Set<VideoPreparationPreference>();
+function rememberVideoPreparation(choice:VideoPreparationPreference,value:boolean){
+ if(saveVideoPreparationPreference(choice,value))unsavedVideoChoices.delete(choice);
+ else unsavedVideoChoices.add(choice);
+ const status=unsavedVideoChoices.size?'This video choice applies while this page is open. Your browser could not save it.':'';
+ for(const id of ['join-video-save-status','stream-video-save-status']){
+  const message=$(id);
+  if(message.textContent!==status)message.textContent=status;
+ }
+}
+joinVideoAuto.onchange=()=>rememberVideoPreparation('automatic',joinVideoAuto.checked);
+streamVideoKeyOnly.onchange=()=>{
+ rememberVideoPreparation('keyMomentsOnly',streamVideoKeyOnly.checked);
+ keyMomentCache=undefined;viewer.recheckAutomatic();
+};
+streamVideoAuto.onchange=()=>{
+ joinVideoAuto.checked=streamVideoAuto.checked;
+ rememberVideoPreparation('automatic',streamVideoAuto.checked);
+ if(streamVideoAuto.checked){viewer.releaseManualHold();startStreamWatching()}else stopWatching();
 };
 // Native volumechange is queued: an earlier app-set unmute can arrive before
 // the live play promise establishes owner. Only the retained provisional grant
@@ -2288,7 +2327,12 @@ type PreservedRoom = {
  bridge:typeof retainedAudio
 };
 type RoomConnectionInfo = {roomId:string;token:string;sourceKey:string;profile?:RoomProfile};
-type ReadyRoomSocket = {socket:WebSocket; ticket?:string};
+type ReadyRoomSocket = {socket:WebSocket; ticket?:string; welcome:RecoveryWelcome};
+function roomAuthentication(info:RoomConnectionInfo, newRole:'host'|'viewer', forwarding:boolean, viewerKey:string) {
+ const {roomId,token,sourceKey,profile}=info;
+ return JSON.stringify({type:'auth',roomId,token,sourceKey,forwarding,...(config.roomChatVersion===1?{roomChatVersion:1}:{}),
+  ...(newRole==='viewer'&&config.viewerResume&&!config.socketAuth&&viewerKey?{viewerSessionKey:viewerKey}:{}),...(profile?{profile}:{})});
+}
 const interruptedRoomSockets=new WeakSet<WebSocket>();
 const signalUrl=()=>config.signalUrl || new URL(config.signalPath!,location.href).href.replace(/^http/,'ws');
 async function requestRoomTicket(info:RoomConnectionInfo,newRole:'host'|'viewer',forwarding:boolean,viewerKey:string,signal:AbortSignal){
@@ -2309,26 +2353,43 @@ function retireDeniedRecovery(status:number,expectedRoom:string){
 }
 
 // Keep already admitted peers while the coordinator is unreachable. A replacement
-// socket carries no room messages until connectRoom authenticates it. Normal leaves,
+// socket must authenticate and present a compatible welcome before handover. Normal leaves,
 // authority denials and genuine peer departures keep their existing teardown paths.
 async function withRecoverySocket(info:RoomConnectionInfo,newRole:'host'|'viewer',forwarding:boolean,viewerKey:string,
                                  replace:(prepared?:ReadyRoomSocket)=>Promise<void>){
  const previous=ws, generation=session, signal=controller.signal;
  if(!previous||!interruptedRoomSockets.has(previous)||!peersEnabled||!hasUsablePeer()||
     info.profile!==CHAT_ROOM_PROFILE||info.roomId!==roomId||info.sourceKey!==sourceKey||!localSocialPlaybackCurrent())return replace();
+ const previousEngine=activeEngine();
  const sameRoom=()=>!signal.aborted&&generation===session&&ws===previous&&role===newRole&&roomId===info.roomId&&sourceKey===info.sourceKey;
- let socket:WebSocket|undefined;
+ let socket:WebSocket|undefined,welcome:RecoveryWelcome|undefined;
  try{
    const ticket=config.socketAuth==='ticket'?await requestRoomTicket(info,newRole,forwarding,viewerKey,signal):undefined;
    if(!sameRoom())throw new DOMException('Room reconnection cancelled','AbortError');
    socket=new WebSocket(signalUrl(),ticket?['semk2',ticket]:undefined);
    await awaitOpenRecoverySocket(socket,signal);
    if(!sameRoom()||!localSocialPlaybackCurrent())throw new DOMException('Room reconnection cancelled','AbortError');
-   await replace({socket,ticket});
+   const candidate=socket;
+   welcome=await awaitRecoveryWelcome(candidate,signal,info,newRole,
+    ()=>candidate.send(roomAuthentication(info,newRole,forwarding,viewerKey)),
+    status=>{
+     if(!sameRoom())return;
+     if(status==='denied')retireDeniedRecovery(403,info.roomId);
+     // A generic policy failure fences peer service while a fresh ticket is sought.
+     else if(interruptedRoomSockets.delete(previous))previousEngine?.close();
+    },
+    (id,revision)=>{if(sameRoom()&&peers.has(id)&&revision>Math.max(membershipFloor,membershipRevisions.get(id)??0))previousEngine?.closePeer(id)});
+   if(!sameRoom()||!localSocialPlaybackCurrent()||candidate.readyState!==WebSocket.OPEN)throw new DOMException('Room reconnection cancelled','AbortError');
+   // The new membership is authoritative. Retire every old lane before teardown can
+   // await pending disk or player work, including peers missing from the new roster.
+   interruptedRoomSockets.delete(previous);
+   viewer.suspend();
+   previousEngine?.close('reconnect');
+   await replace({socket:candidate,ticket,welcome});
  }catch(error){
    if(error instanceof RoomTicketError&&sameRoom())if(error.code!=='room-full')retireDeniedRecovery(error.status,info.roomId);
    throw error;
- }finally{if(socket&&ws!==socket)socket.close()}
+ }finally{welcome?.dispose();if(socket&&ws!==socket)socket.close()}
 }
 async function connectRoom(info:RoomConnectionInfo,newRole:'host'|'viewer',forwarding=true,signal=controller.signal,retry?:{attempted:boolean;viewerKey:string},preserved?:PreservedRoom,prepared?:ReadyRoomSocket){
  if(signal.aborted)throw abortReason(signal);
@@ -2339,7 +2400,7 @@ async function connectRoom(info:RoomConnectionInfo,newRole:'host'|'viewer',forwa
  // Before welcome the cloud may deliver control messages out of order. Bound
  // storage to 64 messages and 1 MiB (14 lane signals plus signed heads), while
  // the existing 15-second join deadline bounds how long it can remain owned.
- const MAX_STAGED_MESSAGES=64,MAX_STAGED_BYTES=1024*1024,MAX_CONTROL_BYTES=30*1024;
+ const {count:MAX_STAGED_MESSAGES,bytes:MAX_STAGED_BYTES,frame:MAX_CONTROL_BYTES}=STARTUP_CONTROL_LIMITS;
  const staged:{message:any;size:number}[]=[],headQueue:{head:LiveHead;size:number}[]=[];
  let stagedBytes=0,headBytes=0;
  const sizeOf=(value:unknown)=>new TextEncoder().encode(JSON.stringify(value)).length;
@@ -2353,6 +2414,12 @@ async function connectRoom(info:RoomConnectionInfo,newRole:'host'|'viewer',forwa
  }
  const activeSocket=socket=ws=prepared?.socket??new WebSocket(signalUrl(),ticket?['semk2',ticket]:undefined),sessionSignal=controller.signal;
  cloudLadderControl?.close();const ladderControl=cloudLadderControl=createMediaLadderControlClient(message=>activeSocket.send(JSON.stringify(message)),()=>generation===session&&ws===activeSocket&&activeSocket.readyState===WebSocket.OPEN);sessionSignal.addEventListener('abort',()=>ladderControl.close(),{once:true});
+ let adoptingRecovery=!!prepared;
+ const requireCurrentRecovery=(expiresAtMs:number)=>{
+  if(!prepared)return;
+  if(signal.aborted||generation!==session||ws!==activeSocket||activeSocket.readyState!==WebSocket.OPEN)throw new DOMException('Room reconnection cancelled','AbortError');
+  if(!socialPlaybackAuthority.valid(info.roomId,info.sourceKey)||!Number.isSafeInteger(expiresAtMs)||expiresAtMs<=Date.now())throw Error('Room access has expired.');
+ };
  const sharedSender=roomProfile===CHAT_ROOM_PROFILE?createSharedSendArbiter():undefined;
  const outgoing=createSignalQueue({signal,current:()=>generation===session&&ws===activeSocket&&peersEnabled,send:wire=>{if(activeSocket.readyState!==WebSocket.OPEN)throw Error('closed');activeSocket.send(wire)},error:(text,detail)=>{if(generation===session&&ws===activeSocket)outgoingSignalFailure(text,detail)}});
  const disposeSessionSender=()=>sharedSender?.close();sessionSignal.addEventListener('abort',outgoing.dispose,{once:true});sessionSignal.addEventListener('abort',disposeSessionSender,{once:true});disposeOutgoing=()=>{outgoing.dispose();disposeSessionSender();sessionSignal.removeEventListener('abort',outgoing.dispose);sessionSignal.removeEventListener('abort',disposeSessionSender)};
@@ -2360,8 +2427,8 @@ async function connectRoom(info:RoomConnectionInfo,newRole:'host'|'viewer',forwa
  await limit(new Promise<void>((resolve,reject)=>{
   abortJoin=()=>{if(!joined)joinFailed=true;reject(abortReason(signal));activeSocket.close()};
   signal.addEventListener('abort',abortJoin,{once:true});if(signal.aborted)abortJoin();
-  const authenticate=()=>{if(signal.aborted||generation!==session||ws!==activeSocket){abortJoin();return}opened=true;activeSocket.send(JSON.stringify({type:'auth',roomId,token,sourceKey,forwarding,...(config.roomChatVersion===1?{roomChatVersion:1}:{}),...(newRole==='viewer'&&config.viewerResume&&!config.socketAuth&&joinViewerKey?{viewerSessionKey:joinViewerKey}:{}),...(roomProfile?{profile:roomProfile}:{})}))};
-  activeSocket.onopen=authenticate;
+  const authenticate=()=>{if(signal.aborted||generation!==session||ws!==activeSocket){abortJoin();return}opened=true;activeSocket.send(roomAuthentication(info,newRole,forwarding,joinViewerKey))};
+  if(!prepared)activeSocket.onopen=authenticate;
   activeSocket.onerror=()=>{if(ws!==activeSocket)return;if(!joined)joinFailed=true;reject(ticket&&!opened&&!receivedBeforeOpen?new TicketUpgradeError('Cannot reach the private room coordinator'):Error('Cannot reach the private room coordinator'))};
   activeSocket.onclose=event=>{if(ws!==activeSocket)return;ladderControl.close();
    const socialSession=joined&&generation===session&&!leaving&&roomProfile===CHAT_ROOM_PROFILE;
@@ -2373,14 +2440,15 @@ async function connectRoom(info:RoomConnectionInfo,newRole:'host'|'viewer',forwa
    // sender until the authenticated session ends or the peer actually leaves.
    if(keepPeers)outgoing.dispose();else disposeOutgoing();
    if(!joined)joinFailed=true;if(!joined&&signal.aborted){reject(abortReason(signal));return}if(generation!==session||leaving){reject(new DOMException('Join cancelled','AbortError'));return}if(!joined&&ticket&&!opened&&!receivedBeforeOpen){reject(new TicketUpgradeError('Cannot reach the private room coordinator'));return}if(joined&&newRole==='viewer'&&config.viewerResume)scheduleRecovery();else if(joined&&newRole==='host'&&storyOwner&&moments.active)storyConnection.lost();else if(joined&&newRole==='host'&&roomProfile===CHAT_ROOM_PROFILE)reconnectIdleHost();else message(roomProfile===CHAT_ROOM_PROFILE?'The room connection was interrupted. Leave and start a new room to invite people again.':'The room connection was interrupted. Existing verified playback may continue; use Rejoin live if it stops.',true);reject(Error('The room connection closed'))};
-  activeSocket.onmessage=event=>{if(!opened)receivedBeforeOpen=true;void(async()=>{
-   if(generation!==session||ws!==activeSocket||membershipBroken||(!joined&&signal.aborted))return;
-   const m=JSON.parse(event.data);if(!m||typeof m!=='object'||Array.isArray(m))throw Error('Invalid room message');if(m.type==='error'){if(!joined&&preserved&&extraCaptureSuspended&&extraCaptureRoom?.roomId===info.roomId)extraMoments.stop('Sharing stopped because room access was denied.');lastControlError=m.message==='Control request rejected'?'Control request rejected':'other';throw Error(m.message||'Room request rejected')}
+  const receive=async(event:MessageEvent<string>)=>{if(!opened)receivedBeforeOpen=true;await(async()=>{
+   if(generation!==session||ws!==activeSocket||membershipBroken||signal.aborted||joinFailed)return;
+   const m=JSON.parse(event.data);if(!m||typeof m!=='object'||Array.isArray(m))throw Error('Invalid room message');if(m.type==='error'){if(!joined&&preserved&&isRecoveryAccessDenied(m.code))retireDeniedRecovery(403,info.roomId);lastControlError=m.message==='Control request rejected'?'Control request rejected':'other';throw Error(m.message||'Room request rejected')}
    if(m.type===undefined)throw Error(classifyUntypedMessage(m));
    if(welcomeSeen&&ladderControl.receive(m))return;
    if(!welcomeSeen&&m.type!=='welcome'){queueBeforeWelcome(m,sizeOf(m));return;}
    if(m.type==='welcome'){
     if(welcomeSeen)throw Error('Duplicate room welcome. Rejoin live.');welcomeSeen=true;
+    requireCurrentRecovery(m.expiresAtMs);
     if(m.sourceKey!==sourceKey||m.roomId!==roomId||m.role!==newRole)throw Error('The invitation does not match this source');
     if(m.profile!==roomProfile)throw Error('This invitation uses a different room mode. Open its original invitation.');
     if(roomProfile===CHAT_ROOM_PROFILE&&(m.head!==null||staged.some(item=>item.message.type==='head')))throw Error('Unexpected media in chat room.');
@@ -2462,6 +2530,8 @@ async function connectRoom(info:RoomConnectionInfo,newRole:'host'|'viewer',forwa
     staged.length=0;stagedBytes=0;
     while(headQueue.length){const next=headQueue.shift()!;headBytes-=next.size;await acceptHead(next.head);if(generation!==session||joinFailed)return;}
     headFlushing=false;if(generation!==session||joinFailed)return;
+    // Awaited setup may outlast the original authority or the candidate's lease.
+    requireCurrentRecovery(m.expiresAtMs);
     // Only verified, supported startup heads may activate transports or fetch.
     peersEnabled=true;renderFeed();for(const p of peers.values())void linkPeer(p).catch(error=>{if(generation===session)failure(error)});
     manifestDiscovery=undefined;
@@ -2484,7 +2554,7 @@ async function connectRoom(info:RoomConnectionInfo,newRole:'host'|'viewer',forwa
      const retryBinding=()=>{if(bindingRetries>=3||memberHistory!==h||generation!==session||ws!==activeSocket||activeSocket.readyState!==WebSocket.OPEN||h.isReady())return;bindingRetries++;activeSocket.send(JSON.stringify({type:'member-bindings-sync'}));bindingTimer=setTimeout(retryBinding,1200)};
      bindingTimer=setTimeout(retryBinding,1200);sessionSignal.addEventListener('abort',()=>{if(bindingTimer!==undefined)clearTimeout(bindingTimer)},{once:true});
     }
-    showSession();if(joinedRoom)activateRoomStorage(()=>generation===session&&ws===activeSocket&&!signal.aborted&&activeSocket.readyState===WebSocket.OPEN);if(roomProfile===CHAT_ROOM_PROFILE){disposeKeepalive=startChatKeepalive({current:()=>generation===session&&ws===activeSocket&&!signal.aborted&&activeSocket.readyState===WebSocket.OPEN,send:()=>activeSocket.send(JSON.stringify({type:'ping'})),onError:error=>{if(generation===session&&ws===activeSocket){failure(error);activeSocket.close()}}});sessionSignal.addEventListener('abort',disposeKeepalive,{once:true});}resolve();return;
+    showSession();if(joinedRoom)activateRoomStorage(()=>generation===session&&ws===activeSocket&&!signal.aborted&&activeSocket.readyState===WebSocket.OPEN);if(roomProfile===CHAT_ROOM_PROFILE){disposeKeepalive=startChatKeepalive({current:()=>generation===session&&ws===activeSocket&&!signal.aborted&&activeSocket.readyState===WebSocket.OPEN,send:()=>activeSocket.send(JSON.stringify({type:'ping'})),onError:error=>{if(generation===session&&ws===activeSocket){failure(error);activeSocket.close()}}});sessionSignal.addEventListener('abort',disposeKeepalive,{once:true});}if(!prepared)resolve();return;
    }
    if(m.type==='ice-config'){if(!iceConfig?.receive(m))throw Error('Invalid room ICE configuration');return;}
    if(earlyDescription?.receive(m))return;
@@ -2501,11 +2571,15 @@ async function connectRoom(info:RoomConnectionInfo,newRole:'host'|'viewer',forwa
    }
    if(m.type==='holder-result'){manifestDiscovery?.result(m.hash,m.peers);return}
    if(m.type==='head'){if(roomProfile===CHAT_ROOM_PROFILE){activeSocket.close();throw Error('Unexpected media in chat room.');}if(headFlushing)enqueueHead(m.head);else await acceptHead(m.head);}
-  })().catch(error=>{if(generation!==session||ws!==activeSocket)return;if(error instanceof MembershipOverflowError&&joined){membershipBroken=true;archiveNetworkClose();peersEnabled=false;activeEngine()?.close();peers.clear();peerStates.clear();display();if(newRole==='viewer'&&config.viewerResume)scheduleRecovery();else message('Room membership changed too often. Use Rejoin live.',true);return}if(!joined)joinFailed=true;if(error instanceof ViewingUnavailableError && joined){void leave().catch(()=>{}).then(()=>{if(session===generation+1)failure(error)});}else if(joined)failure(error);reject(error)})};
+  })().catch(error=>{if(generation!==session||ws!==activeSocket)return;if(adoptingRecovery){joinFailed=true;reject(error);return}if(error instanceof MembershipOverflowError&&joined){membershipBroken=true;archiveNetworkClose();peersEnabled=false;activeEngine()?.close();peers.clear();peerStates.clear();display();if(newRole==='viewer'&&config.viewerResume)scheduleRecovery();else message('Room membership changed too often. Use Rejoin live.',true);return}if(!joined)joinFailed=true;if(error instanceof ViewingUnavailableError && joined){void leave().catch(()=>{}).then(()=>{if(session===generation+1)failure(error)});}else if(joined)failure(error);reject(error)})};
   if(prepared){
-    if(activeSocket.readyState===WebSocket.OPEN)authenticate();
-    else reject(Error('The replacement connection closed before room authentication.'));
-  }
+    opened=true;
+    void prepared.welcome.adopt(receive).then(()=>{
+      adoptingRecovery=false;
+      if(joined&&!joinFailed&&!membershipBroken&&generation===session&&!signal.aborted&&ws===activeSocket&&activeSocket.readyState===WebSocket.OPEN)resolve();
+      else reject(Error('Room recovery failed.'));
+    },reject);
+  }else activeSocket.onmessage=event=>{void receive(event)};
  }), 'Room join').finally(()=>signal.removeEventListener('abort',abortJoin));}catch(error){
   disposeIce();disposeKeepalive();disposeOutgoing();const reason=signal.aborted?abortReason(signal):error;
   if(reason instanceof RoomTicketError&&preserved&&generation===session&&!leaving)if(reason.code!=='room-full')retireDeniedRecovery(reason.status,info.roomId);
@@ -2668,7 +2742,7 @@ function stopPublishing():Promise<void>{
  })();
  return stoppingPublisher;
 }
-async function leave(preserveFeed=false,deleteDisk=false,keepStory=false){
+async function leave(preserveFeed=false,deleteDisk=false,keepStory=false,viewerAlreadySuspended=false){
  if(!preserveFeed)catchUp.clear();
  memberHistory?.close();memberHistory=undefined;suspendMemberHistory(feed,config.memberHistory===1&&roomProfile===CHAT_ROOM_PROFILE);if(!preserveFeed)memberHistorySelected=undefined;
  if(!preserveFeed){captureEndedKind=undefined;publisherVideoStorageFailed=false;memberWrites.reset();memberHydrateFailed=false;idleHostConnection.stop();idleHostOwner=undefined;}
@@ -2701,7 +2775,7 @@ async function leave(preserveFeed=false,deleteDisk=false,keepStory=false){
  if(!keepMoments){storyConnection.stop();storyOwner=undefined;chatRoomExpiresAt=0;chatRoomDeadlineMono=0;}
  const retainedSource=keepMoments?transcriptSource:undefined;
  if(!preserveFeed)document.body?.classList?.remove('room-story');
- const preservePicture=preserveFeed&&$<HTMLInputElement>('clip-pictures-auto').checked;if(preserveFeed){audioPlayer.suspend();viewer.suspend()}else{audioPlayer.stop();audioStage.clear();viewer.stop();viewer.clearTransfer();clipStage.clear();streamSoundEnabled=true;hostMonitorAllowed=false;hostMonitorStream=undefined;hostSoundIntent.reset();clipVideo.muted=true;clipAudio.muted=true;$<HTMLInputElement>('stream-video-auto').checked=true}if(preserveFeed)pictures.suspend();else {pictures.clear();readingVideoFocus=false;videoFocus.clear()}exportPermissions.detach();selectedMediaShare?.authorityChanged();if(!preserveFeed)$<HTMLInputElement>('clip-export-opt-in').checked=false;clipReader.clear();clipStillController.detach();audioController.detach();renditionController.detach();hostRenditionAudioGate.reset();$<HTMLInputElement>('clip-pictures-auto').checked=preservePicture;roomMessages.clear(preserveFeed);replayPending=false;matchPending=false;matchNotice='';lastStoryState='';aiRequests.detach();clipCaptionController.detach();commentaryController.detach();speechReadiness.clear();stopTranscript();transcriptSource=retainedSource;roomDelivery.leave(preserveFeed);
+ const preservePicture=preserveFeed&&$<HTMLInputElement>('clip-pictures-auto').checked;if(preserveFeed){audioPlayer.suspend();if(!viewerAlreadySuspended)viewer.suspend()}else{audioPlayer.stop();audioStage.clear();viewer.stop();viewer.clearTransfer();clipStage.clear();streamSoundEnabled=true;hostMonitorAllowed=false;hostMonitorStream=undefined;hostSoundIntent.reset();clipVideo.muted=true;clipAudio.muted=true;streamVideoAuto.checked=joinVideoAuto.checked}if(preserveFeed)pictures.suspend();else {pictures.clear();readingVideoFocus=false;videoFocus.clear()}exportPermissions.detach();selectedMediaShare?.authorityChanged();if(!preserveFeed)$<HTMLInputElement>('clip-export-opt-in').checked=false;clipReader.clear();clipStillController.detach();audioController.detach();renditionController.detach();hostRenditionAudioGate.reset();$<HTMLInputElement>('clip-pictures-auto').checked=preservePicture;roomMessages.clear(preserveFeed);replayPending=false;matchPending=false;matchNotice='';lastStoryState='';aiRequests.detach();clipCaptionController.detach();commentaryController.detach();speechReadiness.clear();stopTranscript();transcriptSource=retainedSource;roomDelivery.leave(preserveFeed);
  const timelineHadFocus=!!$('room-timeline')?.contains(document.activeElement)||!!$('clip-player')?.contains(document.activeElement);
  const sessionHadFocus=!!$('session-panel')?.contains(document.activeElement);
  const previousRoom=joinedRoom,shouldDelete=!preserveFeed&&deleteDisk&&!!previousRoom,deleteId=previousRoom?.roomId??'',deleteKey=previousRoom?.sourceKey??'';let deletion:Promise<unknown>|undefined;if(!preserveFeed){matchContextView?.reset();storageDeleting=false;storageRetry=false;$<HTMLInputElement>('clip-storage-opt-in').checked=false;storageMessage='Temporary browser copies are off. Clips use memory only.'}if(shouldDelete)deletion=clips.deleteStorage(deleteId,deleteKey).then(()=>null,error=>error)
@@ -2758,7 +2832,7 @@ if(mode!==null&&mode!==INDEPENDENT_AUDIO_PROFILE&&mode!==CHAT_ROOM_PROFILE)throw
  const info:RoomConnectionInfo={roomId:id,token:join,sourceKey:key,profile:mode===INDEPENDENT_AUDIO_PROFILE?INDEPENDENT_AUDIO_PROFILE:mode===CHAT_ROOM_PROFILE?CHAT_ROOM_PROFILE:undefined};
  const replace=async(prepared?:ReadyRoomSocket)=>{
   if(prepared&&!entryCurrent())throw new DOMException('Join cancelled','AbortError');
-  const preserve=!!role&&roomId===id&&sourceKey===key&&lastInvitation===invitation;const sameStoredRoom=joinedRoom?.roomId===id&&joinedRoom?.sourceKey===key;const freshChoices={video:$<HTMLInputElement>('join-video-auto').checked,pictures:$<HTMLInputElement>('join-pictures-auto').checked};const expected=session+1;await leave(preserve,!sameStoredRoom);if(session!==expected||(options.recovery&&options.epoch!==recoveryEpoch))throw new DOMException('Join cancelled','AbortError');lastInvitation=invitation;if(directIdentity)publisherIdentity={identity:directIdentity.identity,member:directIdentity.member};wantsPlay=options.recovery?recoveryIntent:!direct;
+  const preserve=!!role&&roomId===id&&sourceKey===key&&lastInvitation===invitation;const sameStoredRoom=joinedRoom?.roomId===id&&joinedRoom?.sourceKey===key;const freshChoices={video:$<HTMLInputElement>('join-video-auto').checked,pictures:$<HTMLInputElement>('join-pictures-auto').checked};const expected=session+1;await leave(preserve,!sameStoredRoom,false,!!prepared);if(session!==expected||(options.recovery&&options.epoch!==recoveryEpoch))throw new DOMException('Join cancelled','AbortError');lastInvitation=invitation;if(directIdentity)publisherIdentity={identity:directIdentity.identity,member:directIdentity.member};wantsPlay=options.recovery?recoveryIntent:!direct;
   if(mode===CHAT_ROOM_PROFILE&&!preserve&&!options.recovery){$<HTMLInputElement>('stream-video-auto').checked=freshChoices.video;$<HTMLInputElement>('clip-pictures-auto').checked=freshChoices.pictures;}
   if(!options.recovery)memberHistorySelected=direct?.post;
   if(direct&&mode===CHAT_ROOM_PROFILE&&!preserve&&!options.recovery){programme.pause();timelineView.setSharedPost(direct.post,()=>{const active=document.activeElement as HTMLElement|null;return sharedPostInteractionVersion===interactionAtEntry&&!active?.matches('input,textarea,select,[contenteditable="true"]')})}
@@ -2777,7 +2851,7 @@ async function restoreHostConnection(owner:StoryOwner,keepStory:boolean){
  await withRecoverySocket(info,'host',true,'',async prepared=>{
    if(!current())throw new DOMException('Room reconnection cancelled','AbortError');
    const expected=session+1;
-   await leave(true,false,keepStory);
+   await leave(true,false,keepStory,!!prepared);
    if(!current()||session!==expected)throw new DOMException('Room reconnection cancelled','AbortError');
    sourcePrivate=owner.privateKey;sourceKey=owner.sourceKey;
    await connectRoom(info,'host',true,controller.signal,undefined,undefined,prepared);
