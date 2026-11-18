@@ -111,3 +111,125 @@ test('reader recap keeps a multi-excerpt paragraph and its visible row target',(
  const recap=buildReceivedRecap([row('group',first,last)],{readableOnly:true});
  assert.equal(recap.items.length,1);assert.equal(recap.items[0].text,first.text+' '+last.text);assert.equal(recap.items[0].key,'group');assert.equal(recap.items[0].sourceId,'two');assert.equal(recap.items[0].captureSession,null);
 });
+
+test('received screen score keeps its signed post and match clock alongside a manual report',async()=>{
+ const bundle=await build({
+  stdin:{contents:"export * from './src/authority'; export * from './src/match-contract'; export * from './src/match-room'; export * from './src/room-timeline';",resolveDir:process.cwd(),sourcefile:'test.ts',loader:'ts'},
+  bundle:true,platform:'node',format:'esm',write:false,
+ });
+ const {createSourceIdentity,signMatchUpdate,createMatchRoom,createRoomTimeline,randomKey}=
+  await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].contents).toString('base64'));
+ const authority=await createSourceIdentity();
+ const timeline=createRoomTimeline(), room=createMatchRoom(entry=>timeline.addMatch(entry));
+ const roomId='room',sourceKey=authority.publicKey,issuedAtMs=Date.now();
+ room.attach({roomId,sourceKey,current:()=>true,peers:()=>['sharer'],isHostPeer:peer=>peer==='sharer',send:()=>true,changed:()=>{}});
+ const sign=(kind,sequence,score)=>signMatchUpdate({
+  type:'match-update',version:'semk2-match/1',roomId,sourceKey,id:randomKey(),revision:0,
+  sequence,issuedAtMs,expiresAtMs:issuedAtMs+60_000,kind,score,editorial:null,
+ },authority.privateKey);
+ const board={home:'ESP',away:'ENG',homeGoals:1,awayGoals:0,minute:42,second:7};
+ const first=await sign('screen-score',0,{...board,homeGoals:0,minute:35});
+ const manual=await sign('score',1,{home:'Spain',away:'England',homeGoals:0,awayGoals:0,minute:40});
+ const delayed=await sign('screen-score',2,{...board,homeGoals:0,minute:41});
+ const latest=await sign('screen-score',3,board);
+ const read=()=>buildReceivedRecap(timeline.reconcile([],[],[],[],room.list()),{
+  readableOnly:true,discoveryOrder:(kind,id)=>timeline.discoveryOrder(kind,id),
+ });
+ const receive=entry=>room.receive('sharer',JSON.stringify(entry));
+
+ receive(first);
+ receive({...latest,score:{...board,homeGoals:8}});
+ assert.deepEqual(read().candidates.map(entry=>entry.sourceId),[first.id]);
+
+ receive(latest);
+ receive(delayed);
+ receive(manual);
+ assert.ok(room.list().some(entry=>entry.id===first.id));
+ assert.ok(!room.list().some(entry=>entry.id===delayed.id));
+ const recap=read();
+ assert.deepEqual(recap.candidates.map(entry=>entry.sourceId),[first.id,latest.id,manual.id]);
+ assert.equal(recap.candidates[0].earlierScreenReading,true);
+ assert.deepEqual(recap.items.map(entry=>entry.sourceId),[latest.id,manual.id]);
+ const [screen,report]=recap.items;
+ assert.equal(screen.key,'screen-score:'+latest.id);
+ assert.equal(screen.kind,'screen-score');
+ assert.equal(screen.sourceKey,sourceKey);
+ assert.equal(screen.text,'The shared scoreboard showed ESP 1–0 ENG at 42:07 on the match clock.');
+ assert.equal(screen.sharedAtMs,issuedAtMs);
+ assert.equal(screen.captureSession,null);
+ assert.equal(screen.position,undefined);
+ assert.equal(report.key,'match:'+manual.id);
+ assert.equal(report.kind,'sharer-report');
+ assert.equal(report.reportType,'score');
+ room.clearLeave();
+});
+
+const screenRow=(id,sequence,score,sourceKey='source',roomId='room')=>({
+ type:'match',key:'screen-score:'+id,value:{
+  type:'match-update',version:'semk2-match/1',roomId,sourceKey,id,revision:0,sequence,
+  issuedAtMs:sequence,expiresAtMs:60_000,kind:'screen-score',score,editorial:null,signature:'admitted',
+ },
+});
+const boardReading={home:'ESP',away:'ENG',homeGoals:1,awayGoals:0,minute:42,second:7};
+
+test('reversed sides keep the same team pair while other games, sharers and rooms stay independent',()=>{
+ const board=boardReading;
+ const primary=screenRow('primary',12,board);
+ const reversed=screenRow('reversed',4,{...board,home:'ENG',away:'ESP',homeGoals:0,awayGoals:1});
+ const otherFixture=screenRow('another-match',3,{...board,away:'FRA'});
+ const otherSource=screenRow('another-source',2,board,'other');
+ const otherRoom=screenRow('another-room',1,board,'source','other-room');
+ const input=[primary,otherFixture,reversed,otherSource,otherRoom];
+ const result=buildReceivedRecap(input);
+ assert.deepEqual(result.items.map(entry=>entry.sourceId),['primary','another-match','another-source','another-room']);
+});
+
+test('catch up keeps the latest screen reading, earlier sharer report and correction within five updates',()=>{
+ const reading=screenRow('board',2,boardReading);
+ const manual={
+  type:'match',key:'match:reported',value:{...reading.value,id:'reported',sequence:1,kind:'score',
+   score:{home:'Spain',away:'England',homeGoals:0,awayGoals:0,minute:40}},
+ };
+ const correction=row('transcript:correction',t('correction','Correction: the goalkeeper saved the earlier effort.'));
+ const other=row('transcript:other',t('other','The game has restarted after the check.',0,'other'));
+ const later=Array.from({length:6},(_,i)=>row('transcript:later'+i,t('later'+i,'Another account from the touchline.')));
+ const result=buildReceivedRecap([correction,manual,reading,other,...later]);
+ assert.deepEqual(result.items.map(entry=>entry.sourceId),['correction','reported','board','other','later5']);
+});
+
+test('a lower team tally keeps the preceding different reading when the total stays the same',()=>{
+ const earliest=screenRow('earliest',1,boardReading);
+ const previous=screenRow('previous',2,{...boardReading,homeGoals:2,minute:60});
+ const changed=screenRow('changed',3,{home:'ENG',away:'ESP',homeGoals:1,awayGoals:1,minute:41,second:4});
+ const repeated=screenRow('repeated',4,{...boardReading,awayGoals:1,minute:41,second:5});
+ const account=row('transcript:account',t('account','A cross reaches the far post.'));
+ const orders={earliest:1,previous:2,account:3,changed:4,repeated:5};
+
+ const recap=buildReceivedRecap([repeated,previous,account,earliest,changed],{
+  discoveryOrder:(_kind,id)=>orders[id],
+ });
+ assert.deepEqual(recap.items.map(entry=>entry.sourceId),['previous','account','repeated']);
+ const [earlier,,latest]=recap.items;
+ assert.equal(earlier.key,'screen-score:previous');
+ assert.equal(earlier.earlierScreenReading,true);
+ assert.equal(earlier.text,'The shared scoreboard showed ESP 2–0 ENG at 60:07 on the match clock.');
+ assert.equal(latest.key,'screen-score:repeated');
+ assert.equal(latest.text,'The shared scoreboard showed ESP 1–1 ENG at 41:05 on the match clock.');
+ assert.ok(!earlier.correction&&!latest.correction);
+});
+
+test('an earlier screen reading leaves room for manual, correction and two-source coverage at the recap limit',()=>{
+ const previous=screenRow('previous',2,{...boardReading,homeGoals:2});
+ const latest=screenRow('latest',3,boardReading);
+ const manual={
+  type:'match',key:'match:reported',value:{...previous.value,id:'reported',sequence:1,kind:'score',
+   score:{home:'Spain',away:'England',homeGoals:0,awayGoals:0,minute:40}},
+ };
+ const correction=row('transcript:correction',t('correction','Correction: the goalkeeper saved the earlier effort.'));
+ const other=row('transcript:other',t('other','The game has restarted after the check.',0,'other'));
+ const later=row('transcript:later',t('later','Another account from the touchline.'));
+
+ const recap=buildReceivedRecap([correction,manual,previous,latest,other,later]);
+ assert.deepEqual(recap.items.map(entry=>entry.sourceId),['correction','reported','latest','other','later']);
+ assert.equal(recap.candidates.find(entry=>entry.sourceId==='previous')?.earlierScreenReading,true);
+});

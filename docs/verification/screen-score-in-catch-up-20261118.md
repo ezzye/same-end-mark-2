@@ -1,0 +1,15 @@
+# A scoreboard reading in Catch up
+
+A viewer could receive a signed scoreboard post, discuss it in the main feed and then open Catch up and find no trace of the score. The recap builder explicitly discarded screen-score posts. The feed and recap now share the wording that identifies what the screen showed, including both teams and the match clock down to the second. The recap also gives the source and the time the post was shared. A sharer's manual score still has its own provenance and link to the original post.
+
+The selection uses the newest received signed sequence for a source and pair of team codes. Swapping sides on the graphic preserves the pair. The match clock can run backwards on a replay. An earlier displayed tally can also differ from a later one. If either team's tally fell relative to the preceding different reading, Catch up includes that earlier observation when a slot remains after selecting corrections, current scores, a narrative update and a second source where available. Each links to its own post. This describes the observations that reached the device and leaves the reason for the change open. Catch up retains its five-item limit.
+
+An open selection keeps earlier readings under the reader's fingers while their posts remain in the feed. When a newer observation arrives, the older one gains the label “Earlier screen reading”. The reader chooses **Show latest updates** to refresh the selection. The label explains that a screen reading may be wrong or from a replay. The reading pane and the refresh control occupy separate areas of the dialog.
+
+## Evidence and limits
+
+Node tests passed real signed readings through the match room, timeline and recap. They exercised signature rejection, a delayed lower sequence, independent manual reports, swapped sides, different games and publishers, protected selections, and links back to the exact observed score.
+
+A guarded three-context Chromium trial used a fictional scoreboard fixture on the publishing Mac. The fixture entered at the existing signed publisher API. The viewer used the ordinary application and received the score over a peer data channel. The trial covered an original reading, a manual report, a later reading, a lower subsequent tally and a newcomer. No media played. This trial measures delivery and presentation. OCR accuracy, a complete score history and physical-device coverage require other evidence. The [real-match score trial](scoreboard-outcomes-20261118.md) records separate capture results and limitations.
+
+In the 390-pixel viewer the first candidate let **Show latest updates** cover the bottom of a line. The independent Editor identified the obstruction in a screenshot. After the layout change the reading pane ended above the footer. With a signed update arriving, the pane kept its 60-pixel scroll offset, focused post and reading anchor. After scrolling, the earlier and current texts and each **Go to post** target were fully reachable above the button. The case checked all three contexts for unexpected playback. No audio or video started.

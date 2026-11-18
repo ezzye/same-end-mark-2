@@ -1,5 +1,16 @@
 import assert from 'node:assert/strict';
 import {writeFile} from 'node:fs/promises';
+export async function assertCatchUpFooterSeparate(dialog) {
+  const geometry = await dialog.evaluate(element => {
+    const pane = element.querySelector('.catch-up-content')?.getBoundingClientRect();
+    const footer = element.querySelector('.catch-up-notice')?.getBoundingClientRect();
+    return {paneHeight: pane?.height ?? 0, footerHeight: footer?.height ?? 0,
+      overlap: pane && footer ? pane.bottom - footer.top : null};
+  });
+  assert(geometry.paneHeight > 0 && geometry.footerHeight > 0 && geometry.overlap !== null && geometry.overlap <= 1,
+    'The Catch up footer must stay outside the reading pane');
+}
+
 // Real signed user-entered editorial updates traverse the normal room P2P path.
 export async function runCatchUpCase({host,a,pages,notes,checks,errors,reportPath,setStage}) {
  setStage('publish');const title='Match update',body='Mara shoots from the edge of the box. The keeper pushes it wide.',edited='Mara shoots from the edge of the box. The shot hits the post.',later='The next corner is headed over.';
@@ -52,6 +63,7 @@ async function checkRecordingOrder({host,viewer,notes,checks,reportPath,setStage
   await speech(outcome,5000,8000,secondRecording);
   await transcript.filter({hasText:outcome}).first().waitFor();
   await viewer.locator('#catch-up-refresh').waitFor({state:'visible'});
+  await assertCatchUpFooterSeparate(dialog);
   assert.equal(await list.innerText(),snapshot);
   assert(await retained.evaluate(el=>document.activeElement===el));
   await viewer.click('#catch-up-refresh');
