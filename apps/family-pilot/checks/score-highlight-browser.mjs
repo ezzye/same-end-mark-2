@@ -8,6 +8,9 @@
 // use the screen-reader format, e.g. HAL 0–0 MAR. This mode cannot run publicly.
 // PILOT_EXCERPT_START_SECONDS optionally seeks within the pinned file before capture.
 // --trace-score-clip uses local Chromium logpoints on the pinned build for diagnosis.
+// --speech-overlap privately feeds a controlled score bracket and recognised speech
+// at the app's cue boundaries. Its host-only adapter holds readiness for both jobs.
+// Run the regular change case separately to exercise OCR on the original app.
 import assert from 'node:assert/strict';
 import {createHash, randomBytes} from 'node:crypto';
 import {open, readFile, stat, writeFile} from 'node:fs/promises';
@@ -18,13 +21,16 @@ import {createControlServer} from '../server.mjs';
 import {installClipResumeWireObserver} from './clip-resume-wire-observer.mjs';
 import {launchResourceBrowser} from './owned-resource-browser.mjs';
 import {allowedPublicRequest, cleanAppHash, publicAppAssets} from './public-app-assets.mjs';
+import {buildScoreOverlapHost} from './score-highlight-overlap-adapter.mjs';
 
 const args = process.argv.slice(2);
-assert(new Set(args).size === args.length && args.every(arg => ['--public', '--unchanged', '--recorded-excerpt', '--trace-score-clip'].includes(arg)));
+assert(new Set(args).size === args.length && args.every(arg => ['--public', '--unchanged', '--recorded-excerpt', '--trace-score-clip', '--speech-overlap'].includes(arg)));
 const published = args.includes('--public'), unchanged = args.includes('--unchanged'), recorded = args.includes('--recorded-excerpt');
 assert(!recorded || (!published && !unchanged), 'Recorded excerpts are confined to the local change check');
 const traceScore = args.includes('--trace-score-clip');
 assert(!traceScore || (!published && !unchanged), 'Score logpoints require a local score-change run');
+const speechOverlap = args.includes('--speech-overlap');
+assert(!speechOverlap || args.length === 1, 'The overlap adapter is confined to the local synthetic scenario');
 const {PILOT_BROWSER: executablePath, PILOT_VERSION: version, PILOT_REPORT: reportPath,
   PILOT_APP_SHA256: expectedDigest, PILOT_DEPLOYMENT_FILE: deploymentFile, PILOT_PAGES_DIR: pagesDir,
   PILOT_EXCERPT: excerpt, PILOT_EXCERPT_SHA256: excerptDigest,
@@ -54,12 +60,13 @@ assert(home === afterHome && away === afterAway);
 const expectedWireCaption = `Score: ${home} ${away} ${beforeTotals.replace('–', '-')}>${afterTotals.replace('–', '-')}`;
 const expectedViewerCaption = `On screen: ${expectedBefore} → ${expectedAfter}.`;
 const scope = published ? 'released Pages and coordinator' : 'loopback app and real local coordinator with testMode disabled';
-const report = {scope, scenario: recorded ? 'local-recorded-excerpt' : unchanged ? 'unchanged' : 'changed', startedAt: new Date().toISOString(), appSha256: expectedDigest,
+const report = {scope, scenario: speechOverlap ? 'controlled-speech-overlap' : recorded ? 'local-recorded-excerpt' : unchanged ? 'unchanged' : 'changed', startedAt: new Date().toISOString(), appSha256: expectedDigest,
   fixture: {before: expectedBefore, after: expectedAfter, changeAtMs: recorded || unchanged ? null : changeAtMs,
     ...(recorded ? {source: 'Local file-backed video captured with its audio; browser file data stays local', excerptSha256: excerptDigest} :
-      {source: 'Native canvas capture stream supplied in place of the screen picker', audioTracks: 0})},
+      {source: 'Native canvas capture stream supplied in place of the screen picker', audioTracks: 0}),
+    ...(speechOverlap ? {cueInputs: 'Four timed synthetic board frames and controlled recognised speech at the host controller boundary'} : {})},
   checks: {}, assets: [], controlResponses: [], errors: [], blocked: [], passed: false};
-let owner, control, host, viewer, watchdog, stage = 'setup', spec;
+let owner, control, host, viewer, watchdog, stage = 'setup', spec, overlapHostBundle;
 const localPeerFlags = ['--allow-loopback-in-peer-connection', '--disable-features=WebRtcHideLocalIpsWithMdns'];
 function mark(name) {
   report.stage = stage = name;
@@ -100,9 +107,9 @@ async function verifyAsset(path, bytes, phase) {
   }
 }
 
-// The only supplied app input is the picker result. Channel and media observers
-// observe native traffic and presentation. They cannot supply a score or clip.
-function instrument({source, signalUrl, unchanged, changeAtMs, recorded}) {
+// The ordinary scenarios supply the picker result only. The overlap scenario
+// additionally records the controlled canvas frames for the private adapter.
+function instrument({source, signalUrl, unchanged, changeAtMs, recorded, speechOverlap}) {
   const probe = window.__scoreHighlight = {connections: [], rooms: [], cards: [], captureRequests: 0,
     draws: 0, grabs: [], readings: [], microphoneRequests: 0, playAttempts: 0, playEvents: 0, binaryBytes: 0, actions: []};
   const seenCards = new Set();
@@ -214,10 +221,16 @@ function instrument({source, signalUrl, unchanged, changeAtMs, recorded}) {
     const context = canvas.getContext('2d');
     probe.startedMono = performance.now();
     probe.startedAt = Date.now();
+    const sampleOffsetsMs = [-6500, -3000, 400, 3400];
+    if (speechOverlap) probe.fixtureFrames = [];
     function draw() {
-      const elapsed = performance.now() - probe.startedMono;
+      const monoMs = performance.now();
+      const elapsed = monoMs - probe.startedMono;
       const changed = !unchanged && elapsed >= changeAtMs;
-      if (changed) probe.actualChangeAtMs ??= Math.round(elapsed);
+      if (changed && probe.actualChangeAtMs === undefined) {
+        probe.actualChangeAtMs = Math.round(elapsed);
+        probe.actualChangeMonoMs = monoMs;
+      }
       const clock = 34 * 60 + Math.floor(elapsed / 1000);
       const timeText = `${Math.floor(clock / 60)}:${String(clock % 60).padStart(2, '0')}`;
       for (let index = 0; index < 12; index++) {
@@ -236,6 +249,11 @@ function instrument({source, signalUrl, unchanged, changeAtMs, recorded}) {
       context.fillRect(1088, 316, 128, 88);
       context.fillStyle = '#ffdb41';
       context.fillRect(50 + (elapsed / 7) % 900, 270, 54, 54);
+      if (speechOverlap && elapsed >= changeAtMs + sampleOffsetsMs[probe.fixtureFrames.length]) {
+        const expectedChanged = probe.fixtureFrames.length >= 2;
+        if (changed !== expectedChanged) throw Error('Canvas timing missed a controlled board observation');
+        probe.fixtureFrames.push({monoMs, changed});
+      }
       probe.draws++;
     }
     draw();
@@ -261,6 +279,9 @@ async function routeRequest(route, source) {
     const hostRead = source && ['review', 'direct-status'].includes(body?.action) &&
       Object.keys(body).sort().join(',') === 'action,hostToken,roomId';
     if (!hostRead && !['direct-create', 'direct-resolve'].includes(body?.action)) return block('directory');
+  }
+  if (speechOverlap && source && url.origin === spec.frontendOrigin && path === spec.appPath) {
+    return route.fulfill({contentType: 'text/javascript; charset=utf-8', body: overlapHostBundle});
   }
   if (!published) return route.continue();
   try {
@@ -320,7 +341,7 @@ async function installScoreLogpoints(context, page) {
 
 async function newPage(source) {
   const context = await owner.browser.newContext({viewport: source ? {width: 1280, height: 900} : {width: 390, height: 844}, serviceWorkers: 'block'});
-  const scriptOptions = JSON.stringify({source, signalUrl: spec.signalUrl, unchanged, changeAtMs, recorded});
+  const scriptOptions = JSON.stringify({source, signalUrl: spec.signalUrl, unchanged, changeAtMs, recorded, speechOverlap});
   await context.addInitScript({content: `window.__scoreWire = (${installClipResumeWireObserver.toString()})();\n(${instrument.toString()})(${scriptOptions});`});
   await context.route('**/*', route => routeRequest(route, source));
   const page = await context.newPage();
@@ -334,13 +355,21 @@ async function newPage(source) {
       report.controlResponses.push({page: label, path: url.pathname, method: response.request().method(), status: response.status()});
     }
     if (!published && url.origin === spec.frontendOrigin && spec.assetPaths.includes(url.pathname)) {
-      void response.body().then(bytes => verifyAsset(url.pathname, bytes, label))
+      void response.body().then(bytes => {
+        if (speechOverlap && source && url.pathname === spec.appPath) {
+          assert(bytes.equals(overlapHostBundle), 'Host received different private adapter bytes');
+          report.assets.push({path: url.pathname, bytes: bytes.length, sha256: sha(bytes), phase: 'host-adapter'});
+          return;
+        }
+        return verifyAsset(url.pathname, bytes, label);
+      })
         .catch(error => report.errors.push({stage: label, path: url.pathname, error: compact(error)}));
     }
   });
   await page.goto((source && spec.hostUrl) || spec.base);
   await page.waitForFunction(id => document.getElementById(id)?.disabled === false, source ? 'start-chat' : 'join');
   assert.equal(await page.evaluate(() => !!window.sameEndPilotTest), false, 'Production app test hooks are forbidden');
+  assert.equal(await page.evaluate(() => !!window.__scoreOverlapHost), speechOverlap && source);
   return page;
 }
 
@@ -517,11 +546,49 @@ const beforePlay = () => viewer.evaluate(() => {
   return {attempts: p.playAttempts, playingEvents: p.playEvents, seconds: video.currentTime, paused: video.paused};
 });
 
+async function capturePhoneBeforePlay(row, play) {
+  await row.evaluate(element => element.scrollIntoView({block: 'center', inline: 'nearest', behavior: 'instant'}));
+  const view = await viewer.evaluate(() => {
+    const {roomId, sourceKey} = window.__scoreHighlight.rooms.at(-1);
+    const invite = document.querySelector('#invite-input')?.value ?? '';
+    const credentials = [roomId, sourceKey, invite];
+    if (invite) {
+      const fragment = new URLSearchParams(new URL(invite).hash.slice(1));
+      credentials.push(fragment.get('join'), fragment.get('share'));
+    }
+    const visibleText = document.body.innerText;
+    return {width: innerWidth, height: innerHeight, privateTextVisible:
+      credentials.some(value => value && visibleText.includes(value)) ||
+      /#(?:host|room|join|share|source)=/iu.test(visibleText)};
+  });
+  assert.deepEqual(view, {width: 390, height: 844, privateTextVisible: false});
+  for (const target of [row.getByText(expectedViewerCaption, {exact: true}), play]) {
+    const bounds = await target.boundingBox();
+    assert(bounds && bounds.x >= 0 && bounds.y >= 0 && bounds.x + bounds.width <= view.width &&
+      bounds.y + bounds.height <= view.height, 'The actual viewer caption and Play must fit in the phone viewport');
+  }
+  // Browser screenshots exclude the address bar. Mask form values as well,
+  // because innerText does not contain the private invitation input's value.
+  const image = await viewer.screenshot({
+    fullPage: false,
+    mask: [viewer.locator('input:not([type="checkbox"]):not([type="range"]), textarea')],
+    maskColor: '#161616',
+    timeout: 5_000,
+  });
+  await writeFile(reportPath + '.viewer-before-play.png', image, {flag: 'wx'});
+  report.phoneBeforePlay = {viewport: [view.width, view.height], screenshotSha256: sha(image)};
+}
+
 try {
   mark('source-and-release-pins');
   assert.equal(sha(await readFile('dist/app.js')), expectedDigest, 'Unexpected built application hash');
   assert.equal(await cleanAppHash(), expectedDigest, 'Application differs from a clean source build');
   spec = await (published ? setupRelease() : setupLocal());
+  if (speechOverlap) {
+    overlapHostBundle = await buildScoreOverlapHost();
+    report.overlapHostAppSha256 = sha(overlapHostBundle);
+    assert.notEqual(report.overlapHostAppSha256, expectedDigest);
+  }
   for (const path of ['/', spec.appPath, OCR_RUNTIME.engine]) {
     const response = await fetch(new URL(path, spec.base), {redirect: 'error', signal: AbortSignal.timeout(10_000)});
     assert(response.ok);
@@ -578,11 +645,27 @@ try {
   assert.deepEqual(before, {grabs: 0, hidden: true, checked: false});
   assert(!report.assets.some(asset => asset.phase === 'host' && asset.path.startsWith('/ocr/')));
   report.checks.optInAndNoEarlyOcr = true;
-  await screen.check();
-  report.firstReading = await waitForReading(expectedBefore, 33_000);
-  assert((recorded || report.firstReading.atMs < changeAtMs) && report.firstReading.grabs >= 2);
-  assert(report.assets.some(asset => asset.phase === 'host' && asset.path === OCR_RUNTIME.engine));
-  report.checks.stableStartingScoreRead = true;
+  if (speechOverlap) {
+    mark('covering-speech-and-score-admissions');
+    await host.waitForFunction(() => window.__scoreHighlight.fixtureFrames.length === 4 &&
+      window.__scoreOverlapHost.retainedThrough() >= 54_000, null, {timeout: 70_000});
+    await screen.check();
+    report.overlap = await host.evaluate(() => {
+      const {fixtureFrames, actualChangeMonoMs} = window.__scoreHighlight;
+      const offered = window.__scoreOverlapHost.offer(fixtureFrames, actualChangeMonoMs);
+      return {...offered, samples: fixtureFrames.map(frame =>
+        ({relativeMs: Math.round(frame.monoMs - actualChangeMonoMs), changed: frame.changed}))};
+    });
+    assert.equal(report.overlap.scoreOffered, true, 'The controlled score bracket must be accepted');
+    assert.equal(report.overlap.pending, 2, 'Both prepared jobs must be present before releasing the publication gate');
+    report.checks.bothJobsPendingBeforeArbitration = true;
+  } else {
+    await screen.check();
+    report.firstReading = await waitForReading(expectedBefore, 33_000);
+    assert((recorded || report.firstReading.atMs < changeAtMs) && report.firstReading.grabs >= 2);
+    assert(report.assets.some(asset => asset.phase === 'host' && asset.path === OCR_RUNTIME.engine));
+    report.checks.stableStartingScoreRead = true;
+  }
 
   mark(unchanged ? 'no-change-control' : 'changed-score-and-signed-clip');
   if (unchanged) {
@@ -595,8 +678,10 @@ try {
     assert.deepEqual(await beforePlay(), {attempts: 0, playingEvents: 0, seconds: 0, paused: true});
     report.checks.unchangedScoreProducedNoClip = true;
   } else {
-    report.laterReading = await waitForReading(expectedAfter, 60_000);
-    assert((recorded || report.laterReading.atMs >= changeAtMs) && report.laterReading.grabs > report.firstReading.grabs);
+    if (!speechOverlap) {
+      report.laterReading = await waitForReading(expectedAfter, 60_000);
+      assert((recorded || report.laterReading.atMs >= changeAtMs) && report.laterReading.grabs > report.firstReading.grabs);
+    }
     mark('awaiting-automatic-signed-clip');
     if (traceScore) {
       const observed = await host.evaluate(() => window.__scoreHighlight.cueTrace ?? []);
@@ -634,6 +719,18 @@ try {
     report.clip = {caption: card.caption, durationMs: card.durationMs, totalBytes: card.totalBytes,
       manifestSha256: card.manifest.sha256, objectCount: card.objectCount};
     report.checks.signedPeerCardMatchedViewerRow = true;
+    if (speechOverlap) {
+      const commits = await host.evaluate(() => window.__scoreOverlapHost.commits());
+      assert.equal(commits.length, 1, 'Expected exactly one committed job');
+      const [{id: committedId, ...winner}] = commits;
+      assert.equal(committedId, id, 'The browser received a different job from the one the host committed');
+      assert.equal(winner.hint, 'goal', 'Expected the spoken job to supply the publication');
+      assert.equal(winner.signedEvent, false);
+      assert(winner.sourceStartMs < report.overlap.changeInRecording.earliestMs &&
+        winner.sourceEndMs > report.overlap.changeInRecording.latestMs, 'The winning export must span the actual change');
+      report.overlap.winner = winner;
+      report.checks.speechJobPublishedScoreEvidence = true;
+    }
 
     mark('viewer-object-and-deliberate-play');
     await viewer.bringToFront();
@@ -649,6 +746,11 @@ try {
     }, id, {timeout: 25_000});
     report.beforePlay = await beforePlay();
     assert.deepEqual(report.beforePlay, {attempts: 0, playingEvents: 0, seconds: 0, paused: true});
+    if (speechOverlap) {
+      await capturePhoneBeforePlay(row, play);
+      assert.deepEqual(await beforePlay(), report.beforePlay);
+      report.checks.phoneViewportShowsCaptionAndPlay = true;
+    }
     await observePresentedFrames(id);
     await play.click();
     await viewer.waitForFunction(({recorded, duration}) => {
@@ -689,6 +791,14 @@ try {
       playAttempts: playback.playAttempts, manifestRequestedBytes: requestedManifest.length, manifestServedBytes: servedManifest.length};
     report.checks.selectedManifestFetchedFromSharer = true;
     if (!recorded) await viewer.locator('#clip-player').screenshot({path: reportPath + '.video.png', timeout: 5_000});
+    if (speechOverlap) {
+      assert.equal((await host.evaluate(() => window.__scoreOverlapHost.commits())).length, 1);
+      assert.equal((await viewer.evaluate(() => window.__scoreHighlight.cards)).length, 1);
+      for (const page of [host, viewer]) {
+        assert.equal(await page.locator('#room-timeline > li[data-entry-type="clip"]').count(), 1);
+      }
+      report.checks.oneSignedClipAfterPlayback = true;
+    }
   }
 
   mark('input-and-capture-integrity');
@@ -702,7 +812,7 @@ try {
       unexpectedSocket: !!p.unexpectedSocket, actions: p.actions.map(action => action.id)};
   });
   report.capture = hostCapture;
-  assert(hostCapture.oneGrabTrack && hostCapture.draws > 300 && hostCapture.videoTracks === 1 && !hostCapture.unexpectedSocket);
+  assert((speechOverlap || hostCapture.oneGrabTrack) && hostCapture.draws > 300 && hostCapture.videoTracks === 1 && !hostCapture.unexpectedSocket);
   assert.equal(hostCapture.captureRequests, 1);
   assert.equal(hostCapture.microphoneRequests, 0);
   assert.equal(hostCapture.audioTracks, recorded ? 1 : 0);
@@ -713,6 +823,11 @@ try {
   }), [0, 0, false]);
   assert.equal(sha(await readFile('dist/app.js')), expectedDigest, 'Built application changed during the browser run');
   assert.equal(await cleanAppHash(), expectedDigest, 'Application source changed during the browser run');
+  if (speechOverlap) {
+    assert(report.assets.some(asset => asset.phase === 'host-adapter' && asset.sha256 === report.overlapHostAppSha256));
+    assert(report.assets.some(asset => asset.phase === 'viewer' && asset.path === spec.appPath && asset.sha256 === expectedDigest));
+    report.checks.adapterRestrictedToHost = true;
+  }
   if (published) {
     assert.equal(sha(await readFile(deploymentFile)), report.release.deploymentSha256);
     assert.equal(sha(await readFile(resolve(pagesDir, 'manifest.json'))), report.release.manifestSha256);
@@ -739,6 +854,8 @@ try {
         activeVideoTracks: p?.stream?.getVideoTracks().filter(track => track.readyState === 'live').length,
         audioTracks: p?.stream?.getAudioTracks().length, excerptPlayhead: p?.fileSource?.currentTime,
         cardCaptions: p?.cards.map(card => card.caption), playAttempts: p?.playAttempts, decoded: p?.decoded,
+        ...(window.__scoreOverlapHost ? {overlapCommits: window.__scoreOverlapHost.commits().map(({id, ...info}) => info),
+          retainedThroughMs: window.__scoreOverlapHost.retainedThrough()} : {}),
         cards: document.querySelectorAll('#room-timeline > li[data-entry-type="clip"]').length};
     }).catch(() => null);
     if (diagnostic) {

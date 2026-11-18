@@ -1167,7 +1167,7 @@ async function publishClip(caption:string,objects:MediaInput[],duration:number,s
  if(signal.aborted||!current())throw Error('Sharing permission is no longer current');
  const speechSource=transcriptSource;
  const provenance=context?.event?localEventProvenance.begin({roomId,sourceKey},context.event):undefined;
- const card=await clips.publish(caption,objects,duration,signal,current);
+ const card=await clips.publish(caption,objects,duration,signal,current,context?.scoreCaption?.());
  if(card){
   if(provenance?.commit(card))renderTimeline();
   const startMs=context?Math.floor(Math.max(0,context.cueMediaStartMs-context.sourceStartMs)):0;

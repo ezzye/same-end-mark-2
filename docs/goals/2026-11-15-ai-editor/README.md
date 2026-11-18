@@ -245,3 +245,5 @@ The [boxing replay trial](../../verification/boxing-replay-20261117.md) compares
 - **17 November, first-touch attribution.** A [saved-match replay and private peer-room trial](../../verification/football-first-touch-20261117.md) reproduced an invented touch, checked a targeted fix and delivered one independently reviewed post. Its match context was thin.
 
 The [two-match source and receiver check](../../verification/decisive-football-editor-20261117.md#two-independently-labelled-football-matches) reports the first independently confirmed goal post, one missed goal and the recorded-frame score-reader results. The experimental runtime remains held from release.
+
+- **18 November, goal coverage and overlapping highlights.** A confirmed scoreboard change can accompany the same video selected by signed speech or an Editor event. The [two-match recogniser comparison and receiving-room checks](../../verification/score-on-spoken-highlights-20261118.md) record why the larger offline recogniser is held. The Foxborough goal still lacks a reliable team attribution in the tested transcript.
