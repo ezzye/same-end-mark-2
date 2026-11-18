@@ -21,3 +21,17 @@ An earlier attempt at this two-copy setup stopped before the first original fini
 After a deliberate Play in Automatic quality, the viewer looks for the signed, complete local rendition carrying the latest applicable pause position for that post. A newer playback choice can cancel the pending Play. Choosing Best picture or Less data still uses that preference. Finishing a video retires older observed pause positions for its other sizes. The storage update preserves a sibling position that another tab has changed in the meantime.
 
 The independent reviewer identified the multiple-size failure, a race with loading the bookmark and an already pending transfer. The revised viewer passed 250 focused viewer, playback authority, recovery and reconnect cases. The app waits up to 1.5 seconds for bookmarks to load. If storage is still unresponsive, a tap can use the ordinary rendition choice and that rendition’s position.
+
+## Candidate on the physical Pixel
+
+The test delivered the candidate HTML and app only inside test-owned browser tabs, while using the real coordinator and direct cellular peer path. The 212,106-byte tiny copy and the 1,841,039-byte original were both retained. Reopening the actual tab with the selected-post link in Automatic quality resumed the original at 1.547 seconds after a pause at 1.536 seconds. Three seconds before the tap had no playback calls, playback events, video range requests or media payload. One tap produced one native play call. Six distinct frame timestamps were presented and the frame counter advanced by five, with zero additional media requests or payload. The played blob matched the entire original file by SHA-256. The trial revoked the link, cleared the test's stored media and bookmark, and restored the phone and browser state.
+
+The application passed 2,450 automated tests, the directory passed 75 tests, and the locally executed Mac browser composer suite passed all 11 cases. Source [PR #468](https://github.com/ezzye/same-end-mark-2/pull/468) merged at `4ad671e9`. Its Pages release is `fa994a05` and its application fingerprint begins `2ffcca79f254eecf`.
+
+The first attempt with the deployed app fetched and verified the tiny copy. The selected peer-path measurement after transfer no longer showed enough bytes to prove which route carried the file. The test stopped before pausing or reopening the video. Its storage, device and browser cleanup passed.
+
+## Public repeat
+
+On the public site the Pixel paused the original at 1.772 seconds, closed its tab and reopened the same post. Both saved copies were present. The phone waited for a tap and then resumed the original at 1.784 seconds, within 12 milliseconds of the bookmark. The played file matched the 1,841,039-byte original. The browser presented 7 distinct frame timestamps with zero new peer video requests and zero video bytes downloaded on return.
+
+The repeat used the deployed HTML and JavaScript on the phone. The Mac published generated assets into an unlisted test room. All 39 public assets matched the release manifest. The source and previous frontend fingerprint remained accessible. The test revoked its post link and removed its local data. This playback check sampled moving frames after deliberate Play. It did not test full-match viewing, iPhone restart or recovery from unreadable storage.
