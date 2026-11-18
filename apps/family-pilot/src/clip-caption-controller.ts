@@ -1,3 +1,4 @@
+import {validClipFocus} from './clip-focus';
 import {repetitiveSpeech} from '../speech-concern.mjs';
 import {randomKey} from './authority';
 import {CommentaryRetryableError,CommentaryRateLimitError,CommentaryRoomDayLimitError,CommentaryUnavailableError} from './ai-request';
@@ -10,7 +11,6 @@ import type {ClipAudioProof} from './clip-caption-contract';
 import type {ClipCard} from './clip-contract';
 
 type CaptionJob={card:ClipCard;clipId:string;signature:string;focus?:ClipAudioFocus};
-const validFocus=(focus:ClipAudioFocus,card:ClipCard)=>Number.isSafeInteger(focus.startMs)&&Number.isSafeInteger(focus.endMs)&&focus.startMs>=0&&focus.startMs<focus.endMs&&focus.endMs<=card.durationMs;
 // Match only work currently active or pending; completed jobs may be retried.
 function sameJob(a:CaptionJob,b:CaptionJob){
   if(a.clipId!==b.clipId||a.signature!==b.signature)return false;
@@ -134,7 +134,7 @@ export function createClipCaptionController(){
       const sourceCurrent=c.current();if(ctx!==c||!enabled||generation!==v||pending!==initialPending)return;
       if(!sourceCurrent){if(pending===initialPending)pending=undefined;return}
       // Malformed focus is rejected, rather than silently promoted or sampled as a regular clip.
-      if(focus!==undefined&&(!focus||!validFocus(focus,card)))return;
+      if(focus!==undefined&&(!focus||!validClipFocus(focus,card.durationMs)))return;
       const job:CaptionJob={card,clipId:card.clipId,signature:card.signature,focus:focus?{startMs:focus.startMs,endMs:focus.endMs}:undefined};
       const prior=pending;
       if(prior){const priorLive=live(prior,c,v);if(ctx!==c||generation!==v||pending!==prior)return;if(!priorLive)pending=undefined}
