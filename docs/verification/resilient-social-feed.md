@@ -337,3 +337,5 @@ The [native-capture cellular trial](scoreboard-outcomes-20261118.md#native-captu
 [A score after its video export fails](score-reading-through-a-gap-20261118.md#a-confirmed-change-whose-clip-cannot-be-exported) adds SF-01 and SF-06 evidence for delivering useful text to the connected viewer and a late joiner.
 
 [The host turns shared post links off and on](selected-post-link-without-media-20261118.md#the-host-turns-shared-post-links-off-and-on) records what a member sees when preparing a post, how the same draft becomes shareable again, and the distinction between source permission and new room entry. This contributes to SF-01 and SF-07.
+
+[A football highlight after the sharer leaves](retained-highlight-cellular-20261118.md) records a fresh 5G Pixel receiving a selected post from the sole remaining holder and playing through its natural end. The owner heard football audio. This contributes physical-device evidence to SF-01, SF-02, SF-03 and SF-07. The linked [repair regression](post-reopen-piece-repair-20261118.md#playing-the-repaired-file-to-the-end) separately checks page closure and damaged partials.
