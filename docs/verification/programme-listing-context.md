@@ -32,3 +32,24 @@ The host controls, participant visibility, multiple choices, selection, clearing
 Closeout on 18 November 2026 passed the TypeScript check, the application build, the offline documentation validator and all 2,426 tests in the full regression command, with zero skips. Four additional local Chromium checks covered listing selection and restoration, host and viewer permissions, the signed Editor request across a fixture switch, and squad refresh.
 
 The trial evaluated returned text. It did not establish continuous listening quality, viewer enjoyment, editorial quality for other sports or a deployed result. Private transcripts, recordings, invites, raw model replies and assignments are excluded from this repository. The reproducible operator harness is [recorded-programme-listing-editor.mjs](../../apps/family-pilot/checks/recorded-programme-listing-editor.mjs); its command-line mode runs against a local GGUF model.
+
+## Team-sheet hints during speech recognition
+
+In the host room, select a football fixture with a public match squad and tick **Use team-sheet names in local speech recognition (experimental)**. The switch starts off. A host who selects another fixture can enable it for that fixture. The choice persists for the selected fixture in the same room and browser-tab session.
+
+Only team and squad names enter the live Whisper decoder on the host's device. Each audio window carries its own copy. A change drops unfinished audio for that window and suppresses late results from the old selection. Other sharers and later independent clip transcription use their usual recognition settings. The Editor still receives the selected listing in either setting. The local scoreboard reader still uses Tesseract and can pass confirmed graphic text to the Editor.
+
+On 18 November 2026 we decoded 98.06 seconds of the same saved Spain–England broadcast twice through the production browser worker, with identical samples, boundaries, English model and decoding settings. Each of the 12 treated windows used 148 prompt tokens from the public 46-player squad and the two team names. A larger unprompted local recogniser provided a second reading. Time-aligned broadcast subtitle cues in another saved copy corroborated names. Captions can lag or paraphrase. The advert audio differed between editions. No human listening assessment took place.
+
+| Measure | Hints off | Hints on |
+| --- | --- | --- |
+| Three predefined ASR name targets | 1/3, Bellingham | 0/3, with a partial Simón |
+| Secondary Rice and Anderson targets | 2/2 | 2/2 |
+| Supplemental opening-goal target, Kane | 0/1 | 0/1 |
+| Clear reports across three match events, independent blind reading | 2/3 | 1/3 |
+| Replay and advert correctly withheld by DeepSeek | 2/2 | 2/2 |
+| Events selected by OpenAI | Opening goal and corner save | Opening goal |
+
+Ben White was missed both times. The hinted save transcript recovered the goalkeeper's surname amid garbled words and lost Bellingham. The Editor reported England taking the lead in both runs. The hinted Editor described Rice taking the corner but missed the save, and its early-corner quotation omitted the corner. Some detail in the otherwise clear reports remained unsupported. Ten DeepSeek Flash Editor calls and six evidence checks returned successfully with the same listing in both arms. Ten OpenAI Luna event-selection calls also succeeded using the excerpts alone. All calls used the normal provider adapters. No private media was sent. This local branch has not been deployed.
+
+To repeat the local recognition comparison, build the pilot and use [the recorded audio runner](../../apps/family-pilot/checks/recorded-roster-asr-browser.mjs) with the model prepared, a private PCM fixture manifest and frozen rubric outside the checkout. Set `PILOT_BROWSER` and `PILOT_VERSION` to a local Chromium executable and its version. The runner accepts the absolute manifest path, its SHA-256, the absolute rubric path, its SHA-256, and a new private output path. [The host capture check](../../apps/family-pilot/checks/programme-speech-host-browser.mjs) exercises the switch on a synthetic track during ordinary host capture.

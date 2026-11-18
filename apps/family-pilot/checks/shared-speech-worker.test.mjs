@@ -88,3 +88,15 @@ test('continuous live requests allow a waiting clip after at most one running li
 test('a cancelled hung job with another lease still reaches the fatal deadline',async()=>{
  const native=setTimeout;globalThis.setTimeout=(fn,ms,...args)=>native(fn,ms===45000?20:ms,...args);try{const service=createSharedSpeechWorker(Uint8Array.of(1)),events=[],abort=new AbortController(),clip=service.acquire('clip',{signal:abort.signal}),live=service.acquire('live',{onFatal:e=>events.push(['fatal',e.message])}),worker=FakeWorker.all.at(-1);worker.emit({type:'ready',memoryBytes:1});await clip.ready;request(clip,events,'clip');abort.abort();request(live,events,'live');await new Promise(r=>native(r,40));assert.equal(worker.terminated,true);assert.equal(service.closed,true);assert.deepEqual(events.map(e=>e[0]),['clip','live','fatal']);assert.equal(events.at(-1)[1],'Local transcription could not keep up.')}finally{globalThis.setTimeout=native}
 });
+
+test('a queued live window owns its names and the next clip inherits none',async()=>{
+ const service=createSharedSpeechWorker(Uint8Array.of(1)),events=[];
+ const live=service.acquire('live'),clip=service.acquire('clip'),worker=FakeWorker.all.at(-1);
+ worker.emit({type:'ready',memoryBytes:1});await live.ready;
+ request(clip,events,'clip');const names=['Spain','England','Ben White'];
+ live.submit(pcm(),{result(){},error:assert.fail},names);
+ names[2]='Other player';
+ worker.emit(result(1));assert.deepEqual(worker.messages.at(-1).hints,['Spain','England','Ben White']);
+ request(clip,events,'next clip');worker.emit(result(2));assert.equal(Object.hasOwn(worker.messages.at(-1),'hints'),false);
+ live.release();clip.release();
+});

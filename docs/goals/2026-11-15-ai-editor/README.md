@@ -41,6 +41,7 @@ The host may opt to search a published programme listing and select one fixture 
 | Phase | What | State |
 | --- | --- | --- |
 | Host programme listing | Host selects public fixture or episode metadata for the active passage | [Implemented on a feature branch and tested on five saved-footage passages](../../verification/programme-listing-context.md). No increase in published name accuracy on the trial. |
+| Team sheet during host speech recognition | Optional names in local Whisper decoding before the text reaches either provider | [Paired saved-footage trial](../../verification/programme-listing-context.md#team-sheet-hints-during-speech-recognition). Three primary names scored 1/3 without hints and 0/3 with hints. The switch defaults off. |
 | Slice 1 | Editor purpose, structured posts, signed version 2 posts, feed presentation, clip link | Integrated with current Mark 2. [ADR-057](../../decisions/057-live-desk-editor.md) |
 | 0 | House style; glossary explainers; provider runs and tuning | Done for author-created text. [Provider record](../../verification/editor-desk-provider-run-20261115.md) |
 | 1 | Session transcript, notebook, ninety-second window, selection | Built and checked. [ADR-058](../../decisions/058-editor-desk.md) |

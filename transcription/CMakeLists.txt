@@ -14,5 +14,5 @@ target_link_options(same-end-asr PRIVATE
   -sENVIRONMENT=worker,node -sALLOW_MEMORY_GROWTH=1
   -sINITIAL_MEMORY=268435456 -sMAXIMUM_MEMORY=805306368
   -sSTACK_SIZE=5242880 -sFILESYSTEM=0 -sMALLOC=emmalloc
-  "-sEXPORTED_FUNCTIONS=['_malloc','_free','_asr_init','_asr_transcribe','_asr_result','_asr_error','_asr_destroy']"
+  "-sEXPORTED_FUNCTIONS=['_malloc','_free','_asr_init','_asr_transcribe','_asr_transcribe_with_hints','_asr_result','_asr_error','_asr_destroy']"
   "-sEXPORTED_RUNTIME_METHODS=['UTF8ToString','HEAPU8','HEAPF32']")

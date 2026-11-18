@@ -20,7 +20,7 @@ async function fixture(config={}){
  class FakeWorker{
   onmessage=null;onerror=null;onmessageerror=null;terminated=false;messages=[];
   constructor(){workers.push(this)}
-  postMessage(message,transfer=[]){const copy=structuredClone(message,{transfer});this.messages.push({type:copy.type,id:copy.id,bytes:copy.pcm?.byteLength});if(copy.type==='init'&&!config.holdInit)queueMicrotask(()=>this.onmessage?.({data:{type:'ready',memoryBytes:268435456}}))}
+  postMessage(message,transfer=[]){const copy=structuredClone(message,{transfer});this.messages.push({type:copy.type,id:copy.id,bytes:copy.pcm?.byteLength,...(copy.hints?{hints:copy.hints}:{})});if(copy.type==='init'&&!config.holdInit)queueMicrotask(()=>this.onmessage?.({data:{type:'ready',memoryBytes:268435456}}))}
   emit(data){this.onmessage?.({data})}terminate(){this.terminated=true}
  }
  replace('Worker',FakeWorker);replace('AudioContext',Context);replace('AudioWorkletNode',Worklet);replace('MediaStream',Stream);replace('isSecureContext',true);replace('location',{href:'https://asr.local.test/'});replace('caches',config.caches);
@@ -189,5 +189,29 @@ test('stop discards the unfinished boundary and ignores late audio and worker ca
   await run.stop();lateAudio({data:{type:'pcm',frame,pcm:new Float32Array(2048).fill(.1).buffer}});
   lateWorker({data:{type:'result',id:1,segments:[{text:'late',startMs:0,endMs:1000}],memoryBytes:1}});
   assert.deepEqual(seen,[]);assert.equal(worker.messages.filter(x=>x.type==='chunk').length,1);assert.equal(f.original.readyState,'live');
+ }finally{await f.close()}
+});
+
+test('changing the team sheet discards the partial window and late results before new words are published',async()=>{
+ const f=await fixture();
+ try{
+  await f.module.prepareLocalTranscriber();
+  let hints=[],frame=0;
+  const seen=[],run=await f.start({speechHints:()=>hints,onSegment:(s,e)=>seen.push([s.text,e.continuity])});
+  const worker=f.workers[0],port=f.nodes[0].port;
+  function blocks(count){
+   for(let i=0;i<count;i++){
+    port.onmessage({data:{type:'pcm',frame,pcm:new Float32Array(2048).fill(.1).buffer}});frame+=2048;
+   }
+  }
+  const reply=(id,text)=>worker.emit({type:'result',id,segments:[{text,startMs:0,endMs:1000}],memoryBytes:268435456});
+  blocks(110);assert.equal(worker.messages[1].hints,undefined);
+  hints=Object.freeze(['Team A','Team B','Actor One']);
+  reply(1,'old listing');assert.deepEqual(seen,[]);
+  blocks(48);assert.equal(worker.messages.length,2,'a partial old window must not become new evidence');
+  blocks(31);assert.deepEqual(worker.messages[2].hints,hints);reply(2,'current listing');
+  hints=[];blocks(79);assert.equal(worker.messages[3].hints,undefined);reply(3,'current without names');
+  assert.deepEqual(seen,[['current listing',1],['current without names',2]]);
+  await run.stop();
  }finally{await f.close()}
 });

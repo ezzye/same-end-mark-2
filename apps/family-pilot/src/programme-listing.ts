@@ -1,5 +1,7 @@
 import {validateProgrammeReference} from '../programme-reference.mjs';
 
+import {programmeSpeechHints} from './programme-speech-hints';
+
 export type ProgrammeReference = {
   title:string; kind:'football'|'programme'; teams:string[]; people:string[];
   competition?:string; date?:string; peopleContext?:string; episode?:string; dateScope?:string;
@@ -7,12 +9,12 @@ export type ProgrammeReference = {
 type Candidate = ProgrammeReference & {source:string; url?:string};
 type Scope = {roomId:string; sourceKey:string};
 type RefreshRecord = {attempts:number;last:number};
-type State = {query:string; items:Candidate[]; selected:number|null; refresh:Record<string,RefreshRecord>};
+type State = {query:string; items:Candidate[]; selected:number|null; speechEnabled:boolean; refresh:Record<string,RefreshRecord>};
 type Options = {scope:()=>Scope|null; lookup:(query:string,signal:AbortSignal)=>Promise<unknown>; storage?:Storage; onChange?:()=>void};
 const monthText = String.raw`(?:January|February|March|April|May|June|July|August|September|October|November|December)`;
 const dateText = String.raw`(?:\d{4}-\d{2}-\d{2}|\d{1,2}[/.]\d{1,2}[/.]\d{2,4}|\d{1,2}(?:st|nd|rd|th)?\s+${monthText}(?:\s+\d{4})?|${monthText}\s+\d{4})`;
 const datePattern = () => new RegExp(`\\b${dateText}\\b`, 'gi');
-const empty = ():State => ({query:'',items:[],selected:null,refresh:{}});
+const empty = ():State => ({query:'',items:[],selected:null,speechEnabled:false,refresh:{}});
 const MINUTE=60_000;
 export function nextSquadRefreshAt(kickoff:number,now:number,record:RefreshRecord):number|null {
   if(!Number.isFinite(kickoff)||record.attempts>=3||now>kickoff+15*MINUTE)return null;
@@ -66,7 +68,7 @@ function restore(storage:Storage|undefined,scope:Scope):State {
     const selected=Number.isInteger(data.selected)&&data.selected>=0&&data.selected<items.length?data.selected:null;
     const refresh:Record<string,RefreshRecord>={};
     if(data.refresh&&typeof data.refresh==='object')for(const [url,r] of Object.entries(data.refresh).slice(0,104)){const v=r as RefreshRecord;if(url.length<=2048&&Number.isInteger(v?.attempts)&&v.attempts>=0&&v.attempts<=3&&Number.isFinite(v.last))refresh[url]={attempts:v.attempts,last:v.last}}
-    return {query,items,selected,refresh};
+    return {query,items,selected,speechEnabled:selected!==null&&data.speechEnabled===true,refresh};
   } catch {return empty()}
 }
 function node<K extends keyof HTMLElementTagNameMap>(tag:K,text?:string):HTMLElementTagNameMap[K] {
@@ -90,10 +92,22 @@ export function createProgrammeListingController(containers:HTMLElement[],option
     const {source,url,...reference}=state.items[state.selected];
     return {...reference,teams:[...reference.teams],people:[...reference.people]};
   }
+  // The live transcriber uses array identity to keep audio windows and late results
+  // inside their original selection. Reuse the array across blocks of the same audio.
+  let speechEntry:Candidate|undefined, speechEnabled=false, speechNames:readonly string[]=[];
+  function speechHints():readonly string[] {
+    sync();
+    const item=state.selected===null?undefined:state.items[state.selected];
+    if(speechEntry!==item||speechEnabled!==state.speechEnabled){
+      speechEntry=item;speechEnabled=state.speechEnabled;
+      speechNames=speechEnabled&&item?.url?programmeSpeechHints(item):[];
+    }
+    return speechNames;
+  }
   function changed(before:string){if(before!==JSON.stringify(active()))options.onChange?.()}
   function save(){if(!currentKey)return;try{options.storage?.setItem(currentKey,JSON.stringify(state))}catch{message='This browser could not save the selection for this session.'}}
   function select(index:number,container:HTMLElement){
-    sync();if(!currentKey)return;stopSquad();const before=JSON.stringify(active());state.selected=index;changed(before);
+    sync();if(!currentKey)return;stopSquad();const before=JSON.stringify(active());if(state.selected!==index)state.speechEnabled=false;state.selected=index;speechHints();changed(before);
     message='Selected. Switch to another choice when the programme changes.';save();render(true);
     container.querySelector<HTMLButtonElement>(`button[data-listing-index="${index}"]`)?.focus();
   }
@@ -116,7 +130,7 @@ export function createProgrammeListingController(containers:HTMLElement[],option
     }
     request?.abort();stopSquad();const controller=new AbortController();request=controller;
     const scope=currentKey,id=++generation,before=JSON.stringify(active());
-    state={query,items:[],selected:null,refresh:state.refresh};draft=query;changed(before);message='Looking for listings…';save();render(true);
+    state={query,items:[],selected:null,speechEnabled:false,refresh:state.refresh};draft=query;changed(before);message='Looking for listings…';save();render(true);
     const dates=[...new Set(query.match(datePattern())??[])],sharedDate=dates.length===1?dates[0]:undefined;
     const groups=await Promise.all(parts.map(async part=>{
       const own=ownEntry(part,sharedDate);
@@ -164,7 +178,12 @@ export function createProgrammeListingController(containers:HTMLElement[],option
       if(controller.signal.aborted||sameScope()!==scope||state.selected!==index||state.items[index]?.url!==url)return;
       const matches=Array.isArray(raw?.results)?raw.results.map(candidate).filter((v:Candidate|null):v is Candidate=>!!v):[];
       const match=matches.find(v=>v.url===url&&v.kind==='football'&&v.teams.length===2&&v.teams.every((team,i)=>team===entry.teams[i])&&v.people.length>0&&v.peopleContext==='match squad');
-      if(match){state.items[index]={...entry,people:[...match.people],peopleContext:match.peopleContext};message='Squad refreshed from the same fixture. Check the names before relying on them.';save()}
+      if(match){
+        if(entry.peopleContext!==match.peopleContext||entry.people.length!==match.people.length||entry.people.some((name,i)=>name!==match.people[i])){
+          state.items[index]={...entry,people:[...match.people],peopleContext:match.peopleContext};
+        }
+        message='Squad refreshed from the same fixture. Check the names before relying on them.';save();
+      }
       else message='No squad found for this fixture. Existing details were kept.';
     }catch{if(!controller.signal.aborted)message='Could not refresh the squad. Existing details were kept.'}
     finally{if(squadRequest===controller){squadRequest=undefined;if(sameScope()===scope&&state.selected===index)render(true)}}
@@ -181,6 +200,14 @@ export function createProgrammeListingController(containers:HTMLElement[],option
       const button=node('button','Refresh squad');button.type='button';button.className='secondary';button.addEventListener('click',()=>void refreshSquad(false));li.append(document.createTextNode(' '),button);
       if(!entry.people.length&&kickoffTime(entry.date)!==null){const note=node('p','While this room is open, Same End can check this fixture up to three times around kick-off for a squad. You can also check manually.');note.className='small';li.append(note)}
     }
+    if(index===state.selected&&entry.url&&programmeSpeechHints(entry).length){
+      const label=node('label'),box=node('input');box.type='checkbox';box.checked=state.speechEnabled;
+      box.addEventListener('change',()=>{
+        sync();if(state.items[state.selected??-1]!==entry)return;
+        state.speechEnabled=box.checked;speechHints();save();
+      });
+      label.append(box,document.createTextNode(' Use team-sheet names in local speech recognition (experimental)'));li.append(label);
+    }
     if(entry.url){li.append(document.createTextNode(' '));const link=node('a','Check listing');link.href=entry.url;link.target='_blank';link.rel='noopener noreferrer';li.append(link)}
     return li;
   }
@@ -193,7 +220,7 @@ export function createProgrammeListingController(containers:HTMLElement[],option
       const details=node('details');details.className='programme-listing';details.open=expanded;
       details.addEventListener('toggle',()=>{if(details.isConnected)expanded=details.open});
       details.append(node('summary','Programme listing (optional)'),node('p','Paste a programme or match listing, or several listings on separate lines. Review the choices and select the one you are sharing now.'));
-      const privacy=node('p','Your pasted text is sent to public listing services. When the Editor is on, the selected title, teams, people, competition and date may be sent to OpenAI or DeepSeek as unverified background. Do not include private information.');privacy.className='small';details.append(privacy);
+      const privacy=node('p','Your pasted text is sent to public listing services. When the Editor is on, the selected title, teams, people, competition and date may be sent to DeepSeek as unverified background. Do not include private information.');privacy.className='small';details.append(privacy);
       const form=node('form'),label=node('label','Programme or match listings'),input=node('textarea');
       input.value=draft;input.maxLength=4000;input.rows=3;input.placeholder='e.g. Arsenal v Chelsea\nFrance v Germany';
       input.addEventListener('input',()=>{draft=input.value});label.append(input);form.append(label);
@@ -206,5 +233,5 @@ export function createProgrammeListingController(containers:HTMLElement[],option
     }
     scheduleSquad();
   }
-  return {render,active,clearView(){request?.abort();stopSquad();generation++;currentKey='';state=empty();draft='';render(true)}};
+  return {render,active,speechHints,clearView(){request?.abort();stopSquad();generation++;currentKey='';state=empty();draft='';render(true)}};
 }
