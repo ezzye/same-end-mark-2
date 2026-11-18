@@ -342,16 +342,24 @@ test('an exact AI-selected correction appears once while its signed transcript i
  const view=createTimelineView(f.timeline,new f.Element(),f.latest,()=>({local:false,available:0,busy:false}),()=>{},undefined,()=>false,undefined,()=> 'current');
  view.setSocialFeed(true);
  const text='Correction: it was a save, not a goal.';
- const proof={id:'speech',roomId:'room',sourceKey:'publisher',signature:'signed-source',revision:0,startMs:0,endMs:1000,text};
+ const proof={id:'speech',roomId:'room',sourceKey:'A'.repeat(43),signature:'signed-source',revision:0,startMs:0,endMs:1000,text};
  const original={key:'transcript:speech',type:'transcript',value:{members:[proof]}};
- const commentary={key:'commentary:ai',type:'commentary',value:{id:'ai',roomId:'room',sourceKey:'publisher',signature:'signed-ai',revision:0,text,evidence:[{transcript:proof,quote:text}],edited:false,withdrawn:false}};
+ const id='B'.repeat(43);
+ const commentary={key:'commentary:'+id,type:'commentary',value:{id,version:'semk2-commentary/2',kind:'correction',headline:'Shot saved',roomId:'room',sourceKey:'A'.repeat(43),signature:'signed-ai',revision:0,text,evidence:[{transcript:proof,quote:text}],edited:false,withdrawn:false}};
  const shown=()=>f.timeline.children.filter(el=>!el.hidden).map(el=>el.dataset.entryType);
  view.render([original,commentary]);assert.deepEqual(shown(),['transcript']);
- view.render([commentary]);assert.deepEqual(shown(),['commentary']);
+ const sourceRow=view.recapTarget(original.key);assert.ok(sourceRow);assert.equal(view.storyTarget(id),sourceRow);assert.equal(view.recapTarget(commentary.key),undefined);
+ assert.notEqual(sourceRow.dataset.deskRead,'true','the sole visible correction must remain readable');
+ view.setSharedPost('ai:'+id+':'+proof.sourceKey,()=>false);view.render([original,commentary]);
+ assert.equal(view.hasMatchedSharedPost(),true);assert.equal(view.storyTarget(id),view.recapTarget(commentary.key));
+ assert.equal(view.recapTarget(original.key).dataset.deskRead,'true','source words can fold while the selected Editor account is visible');
+ view.setSharedPost(undefined,()=>false);
+ view.render([commentary]);assert.deepEqual(shown(),['commentary']);assert.equal(view.storyTarget(id),view.recapTarget(commentary.key));
  const revision={...original,value:{members:[{...proof,signature:'signed-revision',revision:1}]}};
  view.render([revision,commentary]);assert.deepEqual(shown().sort(),['commentary','transcript']);
  const edited={...commentary,value:{...commentary.value,edited:true}};
  view.render([original,edited]);assert.deepEqual(shown().sort(),['commentary','transcript']);
+ view.render([original]);assert.equal(view.storyTarget(id),undefined,'a removed correction has no stale navigation target');
 });
 
 test('restoring a signed disclosure on document and nested scrolling keeps it open without playback',()=>{

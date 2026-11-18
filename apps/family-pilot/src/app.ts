@@ -1240,7 +1240,7 @@ function renderStorySoFar(){
   button.type='button';button.dataset.momentId=line.id;
   button.textContent=line.kind==='correction'&&!/^correction\b/i.test(line.headline)?'Correction · '+line.headline:line.headline;
   button.onclick=()=>{
-   const target=timelineView.recapTarget('commentary:'+line.id);
+   const target=timelineView.storyTarget(line.id);
    if(!target)return;
    target.tabIndex=-1;
    target.scrollIntoView({block:'center'});

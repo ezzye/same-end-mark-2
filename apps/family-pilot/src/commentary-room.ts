@@ -55,7 +55,24 @@ export function createCommentaryRoom(added:(entry:CommentaryEntry)=>void, locall
  function allowControl(peer:string,type:string){const k=peer+':'+type,now=Date.now(),r=controlRates.get(k);if(!r||now-r.at>=10000){controlRates.set(k,{at:now,count:1});return true}return ++r.count<=40}
  const replayQueue=createCommentaryReplay({
   current:peer=>!!ctx?.privateKey&&ctx.current()&&ctx.peers().includes(peer),
-  valid:item=>item.kind==='post'?(entries.get(item.id)?.signature===item.signature||fallbacks.get(item.id)?.signature===item.signature):history.get(item.id)?.canonical===item.rawProof,
+  valid:item=>{
+   if(item.kind==='post')return entries.get(item.id)?.signature===item.signature||fallbacks.get(item.id)?.signature===item.signature;
+   if(item.dependentPost)observeCurrentTranscripts();
+   return history.get(item.id)?.canonical===item.rawProof;
+  },
+  nextProof:(post,acknowledged)=>{
+   const c=ctx,e=entries.get(post.id);
+   if(!c||!e||e.roomId!==c.roomId||e.sourceKey!==c.sourceKey||e.kind!=='correction'||e.edited||e.withdrawn)return;
+   observeCurrentTranscripts();
+   // A newly spoken correction usually cites a new transcript at revision zero.
+   // Send only its cited proofs here, just before the replayed correction.
+   for(const {transcript} of e.evidence){
+    const h=history.get(transcript.id);
+    if(!h||h.revision<transcript.revision||(h.revision===transcript.revision&&h.canonical!==canonicalize(transcript)))continue;
+    const proof=proofItem(h.canonical,c);
+    if(proof&&acknowledged.get(proof.id)!==proof.signature)return proof;
+   }
+  },
   send:(peer,raw)=>sendWire(peer,raw),
  });
  function sendWire(peer:string,raw:string){
@@ -70,6 +87,12 @@ export function createCommentaryRoom(added:(entry:CommentaryEntry)=>void, locall
   const marker=modern?JSON.stringify({type:'commentary-snapshot/1',id:e.id,revision:e.revision,signature:e.signature}):undefined;
   return {kind:'post',id:e.id,revision:e.revision,signature:e.signature,raw:JSON.stringify(e),marker};
  }
+ function proofItem(canonical:string,c:Context):ReplayItem|undefined {
+  try{
+   const t=validateTranscript(JSON.parse(canonical),c.roomId,c.sourceKey);
+   return {kind:'proof',id:t.id,revision:t.revision,signature:t.signature,raw:JSON.stringify({type:'commentary-proof/1',transcript:t}),rawProof:canonical};
+  }catch{}
+ }
  function replay(peer:string,modern:boolean) {
   const c=ctx;if(!c?.privateKey||!c.current()||!c.peers().includes(peer))return;
   const proofs:ReplayItem[]=[];
@@ -78,10 +101,8 @@ export function createCommentaryRoom(added:(entry:CommentaryEntry)=>void, locall
    const ids=new Set([...entries.values()].flatMap(e=>e.evidence.map(p=>p.transcript.id)));
    for(const id of ids){
     const h=history.get(id);if(!h||h.revision===0)continue;
-    try{
-     const t=validateTranscript(JSON.parse(h.canonical),c.roomId,c.sourceKey);
-     proofs.push({kind:'proof',id:t.id,revision:t.revision,signature:t.signature,raw:JSON.stringify({type:'commentary-proof/1',transcript:t}),rawProof:h.canonical});
-    }catch{}
+    const proof=proofItem(h.canonical,c);
+    if(proof)proofs.push(proof);
    }
   }
   replayQueue.start(peer,[...proofs,...[...entries.values()].map(e=>postItem(passagePeers.has(peer)?e:(fallbacks.get(e.id)??e),modern))],modern);

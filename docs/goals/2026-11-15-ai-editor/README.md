@@ -44,7 +44,7 @@ First use: sharing football with family. It must be flexible enough for any vide
 | 2 | Sub-editing with one retry, developing posts, pacing | Built and checked. The second model read of key moments was decided against |
 | Speech and scores | A damaged spoken football score can be withheld while the goal remains in the post | [Published capture and scope](../../verification/editor-score-speech-20261117.md) |
 | Corrections | Ruling, reason and restart from one signed source | [Matched capture, real provider and release evidence](../../verification/decision-passage-20261117.md) |
-| 3 | Scene, quote and recap kinds; "Key moments so far" | Built and checked in Chrome. Each summary entry opens its associated received post |
+| 3 | Scene, quote and recap kinds; "Key moments so far" | Built and checked in Chrome. The summary opens a displayed Editor card or the exact signed correction that represents it |
 | 4 | Clip captions, sharing an Editor post and identifying its sources | Released on sameend.com in PRs #308–310 and #312. Cited words stay fully readable in place. |
 | 5 | Profiles | Football and general built, chosen by the sharer. Optional local scoreboard trial in ADR-062 |
 | 6 | Local retention: stills, sound, more video | **Not started** (session transcript done in Phase 1) |
@@ -247,3 +247,5 @@ The [boxing replay trial](../../verification/boxing-replay-20261117.md) compares
 The [two-match source and receiver check](../../verification/decisive-football-editor-20261117.md#two-independently-labelled-football-matches) reports the first independently confirmed goal post, one missed goal and the recorded-frame score-reader results. The experimental runtime remains held from release.
 
 - **18 November, goal coverage and overlapping highlights.** A confirmed scoreboard change can accompany the same video selected by signed speech or an Editor event. The [two-match recogniser comparison and receiving-room checks](../../verification/score-on-spoken-highlights-20261118.md) record why the larger offline recogniser is held. The Foxborough goal still lacks a reliable team attribution in the tested transcript.
+
+- **18 November, opening a corrected ruling.** A viewer can reach a correction even when its duplicate Editor card is folded into the transcript, and a cold peer receives the cited proof for Catch up. [Matched phone-width receiver checks and review](../../verification/correction-navigation-20261118.md).
