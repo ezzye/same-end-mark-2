@@ -29,7 +29,7 @@ import {createLocalScoreEvidence} from './local-score-evidence';
 import {createAdBreak} from './ad-break';
 import {createAudioExcitement} from './audio-excitement';
 import {HIGHLIGHT_PACING} from './clip-policy';
-import type {ScoreChangeReading} from './score-change-detector';
+import type {ScoreChangeReading, ScreenScoreObservation} from './score-change-detector';
 import {createScreenReading,currentScreenGraphic,screenReadingText,screenContextForEditor as safeScreenContext,appendScreenReadingDraft,cropScreenReadingFrame,type ScoreRibbonHint,type ScreenReadingEngine} from './screen-reading';
 import {OCR_RUNTIME} from '../ocr-assets.mjs';
 import type {CommentaryEntry} from './commentary-room';
@@ -1499,13 +1499,25 @@ function selectScoreHighlight(lastOld: number, firstChanged: number, confirmed: 
  moments.observeScoreChange(lastOld, firstChanged, confirmed,
   () => screenReadingTrack === track && scoreCueRevision === revision && scoreCueEnabled(), score);
 }
+async function reportScreenScore(score: ScreenScoreObservation, lastOldMs: number, confirmedMs: number) {
+ const track = screenReadingTrack, revision = scoreCueRevision, roomSession = session, source = transcriptSource;
+ if (!source || lastOldMs < source.startedAt) return;
+ const current = () => session === roomSession && screenReadingTrack === track && scoreCueRevision === revision &&
+  scoreCueEnabled() && matchCurrent() && source === transcriptSource && !source.signal.aborted &&
+  performance.now() - confirmedMs < 5_000 && !adBreak.overlaps(lastOldMs - source.startedAt, confirmedMs - source.startedAt);
+ // A manual note may be signing when OCR finishes. Give it time to finish.
+ for (let attempt = 0; attempt < 3 && current(); attempt++) {
+  try { await matchRoom.publishScreenScore(score, current); return; }
+  catch { if (attempt < 2) await new Promise(resolve => setTimeout(resolve, 250)); }
+ }
+}
 async function grabScoreboardStrip(hint?:ScoreRibbonHint):Promise<{top:Blob;bottom:Blob}|undefined>{
  const track=screenReadingTrack,Capture=(window as any).ImageCapture;if(!track||track.readyState!=='live'||!moments.active||typeof Capture!=='function')return;
  const frame:ImageBitmap=await new Capture(track).grabFrame();
  try{return await cropScreenReadingFrame(frame,hint)}finally{frame.close()}
 }
 const screenReading=createScreenReading({grab:grabScoreboardStrip,captureIdentity:()=>screenReadingTrack,
- scoreCueEnabled,onScoreChange:selectScoreHighlight,changed:showScreenReading,load:async(signal):Promise<ScreenReadingEngine>=>{const url=(path:string)=>new URL(path,location.origin).href,engineUrl=url(OCR_RUNTIME.engine);const module=await import(engineUrl);return module.createScreenReadingEngine({worker:url(OCR_RUNTIME.worker),core:url(OCR_RUNTIME.core),lang:url(OCR_RUNTIME.lang)},undefined,{signal})}});
+ scoreCueEnabled,onScreenScore:reportScreenScore,onScoreChange:selectScoreHighlight,changed:showScreenReading,load:async(signal):Promise<ScreenReadingEngine>=>{const url=(path:string)=>new URL(path,location.origin).href,engineUrl=url(OCR_RUNTIME.engine);const module=await import(engineUrl);return module.createScreenReadingEngine({worker:url(OCR_RUNTIME.worker),core:url(OCR_RUNTIME.core),lang:url(OCR_RUNTIME.lang)},undefined,{signal})}});
 function syncScreenReading(){
  screenReading.enable(role==='host'&&moments.active&&screenReadingTrack?.readyState==='live'&&$<HTMLInputElement>('screen-reading-opt-in').checked);
 }
@@ -1996,7 +2008,7 @@ const speechReadiness=createSourceSpeechReadiness<TranscriptSource>({
 });
 function changeTranscriptSource(source?:TranscriptSource){
  pendingSpeechCaptions.clear();clipCaptionController.resetSource();
- if(source!==transcriptSource)adBreak.reset();transcriptSource=source;stopTranscript();speechReadiness.update(source);
+ if(source!==transcriptSource){adBreak.reset();resetScoreSelection()}transcriptSource=source;stopTranscript();speechReadiness.update(source);
  if(!source&&transcriptEnabled())transcriptStatus('Transcription stopped when screen sharing stopped.');
 }
 function enableHostEnrichment(){

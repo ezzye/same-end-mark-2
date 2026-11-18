@@ -237,12 +237,13 @@ test('a conflicting adjacent clock preserves only a uniquely grounded legacy sco
   ]), {});
 });
 
-function producer({ enabled = true, onCue } = {}) {
+function producer({ enabled = true, onCue, onScreenScore } = {}) {
   const cues = [];
   let monoMs = -10_000, frame, timer, nextDelay, capture = {}, gate = enabled;
   const reader = createScreenReading({
     captureIdentity: () => capture,
     scoreCueEnabled: () => gate,
+    onScreenScore,
     onScoreChange: (...times) => { cues.push(times); return onCue?.(); },
     now: () => monoMs,
     changed() {},
@@ -430,5 +431,61 @@ test('a plausible first change earns one faster confirmation sample', async () =
   await h.sample('HAL 1-2 MAR 13:20');
   assert.equal(h.delay(), 3_000);
   assert.deepEqual(h.cues, [[70_000, 80_000, 90_000, scoreChange(1, 1, 1, 2)]]);
+  h.reader.enable(false);
+});
+
+
+test('a neutral gap can report the independently confirmed screen score without claiming a video', async () => {
+  const readings = [];
+  const h = producer({ onScreenScore: (...args) => readings.push(args) });
+  for (const line of ['HAL 0-0 MAR 44:00', 'HAL 0-0 MAR 44:10', '', 'HAL 0-1 MAR 44:30', 'HAL 0-1 MAR 44:40', 'HAL 0-1 MAR 44:50']) await h.sample(line);
+  assert.deepEqual(h.cues, []);
+  assert.deepEqual(readings, [[{ home: 'HAL', away: 'MAR', homeGoals: 0, awayGoals: 1, minute: 44, second: 40 }, 10_000, 40_000]]);
+  h.reader.enable(false);
+});
+
+test('a strict video transition has priority and never adds a score-only post', async () => {
+  const readings = [];
+  const h = producer({ onScreenScore: score => readings.push(score) });
+  for (const line of ['HAL 0-0 MAR 44:00', 'HAL 0-0 MAR 44:10', 'HAL 0-1 MAR 44:20', 'HAL 0-1 MAR 44:30']) await h.sample(line);
+  assert.equal(h.cues.length, 1);
+  assert.deepEqual(readings, []);
+  h.reader.enable(false);
+});
+
+test('a score-only post still requires trustworthy pairs in one source passage', async () => {
+  const old = ['HAL 0-0 MAR 44:00', 'HAL 0-0 MAR 44:10'];
+  for (const [label, middle, end] of [
+    ['replay', ['ACTION REPLAY'], ['HAL 0-1 MAR 44:30','HAL 0-1 MAR 44:40']],
+    ['conflicting teams', ['BAY 0-1 ROM 44:20'], ['HAL 0-1 MAR 44:30','HAL 0-1 MAR 44:40']],
+    ['conflicting clock', ['HAL 0-0 MAR 77:20'], ['HAL 0-1 MAR 44:30','HAL 0-1 MAR 44:40']],
+    ['metrics board', ['CORNERS HAL 0-1 MAR 44:20'], ['HAL 0-1 MAR 44:30','HAL 0-1 MAR 44:40']],
+    ['score jump', [''], ['HAL 0-2 MAR 44:30','HAL 0-2 MAR 44:40']],
+    ['frozen changed pair', [''], ['HAL 0-1 MAR 44:30','HAL 0-1 MAR 44:30']],
+    ['long break', Array(7).fill(''), ['HAL 0-1 MAR 45:30','HAL 0-1 MAR 45:40']],
+  ]) {
+    const readings = [];
+    const h = producer({onScreenScore: score => readings.push(score)});
+    for(const line of [...old,...middle,...end]) await h.sample(line);
+    assert.deepEqual(readings, [], label);
+    h.reader.enable(false);
+  }
+});
+
+
+test('an established board keeps its low-duty poll through a brief blank and rechecks a changed score promptly',async()=>{
+  const seen = [];
+  const h=producer({onScreenScore:score=>seen.push(score)});
+  await h.sample('HAL 0-0 MAR 44:00');
+  await h.sample('HAL 0-0 MAR 44:10');
+  await h.sample('');
+  await h.sample('');
+  assert.equal(h.delay(),3000,'a 20-second blank formerly fell back to a ten-second poll');
+  await h.sample('HAL 0-1 MAR 44:40');
+  assert.equal(h.delay(),1400,'first returning changed reading gets an early check');
+  await h.sample('HAL 0-1 MAR 44:50');
+  assert.equal(seen.length,1);assert.equal(h.cues.length,0);assert.equal(h.delay(),3000);
+  for(let n=0;n<4;n++)await h.sample('');
+  assert.equal(h.delay(),10000,'longer gaps rest the laptop');
   h.reader.enable(false);
 });

@@ -66,6 +66,7 @@ export function buildReceivedRecap(items:readonly TimelineItem[], context:RecapC
       candidatesWithEvidence.push({value,order:context.discoveryOrder?.('commentary',e.id),evidence:e.edited?undefined:e.evidence.map(p=>identity(p.transcript.roomId,p.transcript.sourceKey,p.transcript.id))});
     }else if(item.type==='match'){
       const e=item.value;
+      if(e.kind==='screen-score')continue; // Screen observations stay in the feed; recap labels cover sharer reports only.
       if(!e.signature||!e.sourceKey||!e.roomId||!e.id)continue;
       let text='';
       if(e.kind==='score'&&e.score){

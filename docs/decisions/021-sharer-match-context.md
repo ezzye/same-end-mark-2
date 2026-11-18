@@ -33,3 +33,5 @@ All nine public-service gates passed with unchanged inputs and normal owned clea
 ## Later change, 18 November 2026
 
 The manual score form and quick-goal controls have been removed, while sharer notes remain available independently. Previously signed score updates remain readable as earlier sharer reports for compatibility; they are not automatic readings. The pinned legacy scoreboard was removed. Screen readings can supply grounded score lines for Editor posts and score-change highlight selection; this does not establish a live room-wide scoreboard. These readings may be wrong or refer to a replay.
+
+A subsequent [automatic screen observation](../verification/score-reading-through-a-gap-20261118.md) uses the signed match envelope with kind `screen-score`, separate from the original `score` and `editorial` reports. Earlier hosts and viewers keep their original message handling. Receivers that understand the new kind validate its team codes and exact clock and keep it separate from human match updates.

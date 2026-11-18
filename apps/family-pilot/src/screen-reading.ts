@@ -2,7 +2,7 @@
  * The app may attach a time-matched reading to an Editor post or let the sharer add it to a message.
  * A reading is not a verified match fact: a replay can show an old score perfectly clearly. */
 import {inspectScoreStrips, readScoreStrip, type ScoreStripBox} from './score-strip';
-import {createScoreChangeDetector,type ScoreChangeReading} from './score-change-detector';
+import {createScoreChangeDetector,type ScoreChangeReading,type ReportScreenScore} from './score-change-detector';
 import {adjacentClockBox, cropClockField, readAdjacentClock, type ClockSide} from './score-clock-field';
 
 export type ScreenReading={score?:{home:string;homeGoals:number;away:string;awayGoals:number};clock?:string};
@@ -10,7 +10,7 @@ export type ScreenReadingEngine={loadMs:number;failure?:AbortSignal;recognise(im
 type Edge = 'top'|'bottom';
 type Region = {edge:Edge; frameWidth:number; frameHeight:number; box:ScoreStripBox};
 export type ScoreRibbonHint = Region & {leftLabel:string; rightLabel:string};
-type ScreenReadingDecision = {hint?:ScoreRibbonHint;reading?:ScreenReading;round?:number;edge?:Edge;roundEdge?:Edge;layout?:string;scoreCueLayout?:string};
+type ScreenReadingDecision = {hint?:ScoreRibbonHint;reading?:ScreenReading;round?:number;edge?:Edge;roundEdge?:Edge;layout?:string;scoreCueLayout?:string;blankScoreFrame?:true};
 export type ScreenReadingCrops = {
   top: Blob;
   bottom: Blob;
@@ -291,7 +291,12 @@ export async function readScreenReadingFrame(image:Blob|ScreenReadingCrops, engi
     clockSide:clockField?.side,localized:true,hint:{...region,leftLabel:score.home,rightLabel:score.away}});
   }
  }
- if(!evidence.length)return broad;
+ if(!evidence.length){
+  // Only a blank OCR result may bridge two independently corroborated scores.
+  // Unrecognised text or a detected panel can be a replay or another graphic.
+  if(!top.text.trim() && !bottom?.text.trim() && !crops?.strips?.length)return {blankScoreFrame:true};
+  return broad;
+ }
  const strongest=evidence.find(item=>item.reading.clock)??evidence[0];
  if(evidence.some(({reading})=>!sameScore(reading.score,strongest.reading.score)))return {};
 
@@ -348,13 +353,13 @@ export function appendScreenReadingDraft(draft:string,reading:ConfirmedGraphic,m
 }
 
 export function createScreenReading(deps:{grab:(hint?:ScoreRibbonHint)=>Promise<Blob|ScreenReadingCrops|undefined>;load:(signal:AbortSignal)=>Promise<ScreenReadingEngine>;changed:()=>void;now?:()=>number;intervalMs?:number;captureIdentity?:()=>unknown;
- scoreCueEnabled?:()=>boolean;onScoreChange?:(lastOldMonoMs:number,firstChangedMonoMs:number,confirmedMonoMs:number,score:ScoreChangeReading)=>void;
+ scoreCueEnabled?:()=>boolean;onScreenScore?:ReportScreenScore;onScoreChange?:(lastOldMonoMs:number,firstChangedMonoMs:number,confirmedMonoMs:number,score:ScoreChangeReading)=>void;
  setTimer?:(run:()=>void,ms:number)=>unknown;clearTimer?:(timer:unknown)=>void}) {
  const now=deps.now??(()=>performance.now()),interval=Math.max(10000,deps.intervalMs??10000),setTimer=deps.setTimer??((run,ms)=>setTimeout(run,ms)),clearTimer=deps.clearTimer??(timer=>clearTimeout(timer as ReturnType<typeof setTimeout>));
  let generation=0,engine:ScreenReadingEngine|undefined,timer:unknown,candidate:ScreenReading['score'];
  let roundCandidate:number|undefined, candidateEdge:string|undefined, candidateLayout:string|undefined,roundEdge:string|undefined;
  let candidateCapture:unknown;
- const scoreChange=deps.onScoreChange && createScoreChangeDetector();
+ const scoreChange=deps.onScoreChange && createScoreChangeDetector(deps.onScreenScore);
  let scoreCueCapture:unknown, scoreCueRevision=0;
  let lastFootballBoardMs = -Infinity;
  function resetScoreCue(){
@@ -461,9 +466,12 @@ export function createScreenReading(deps:{grab:(hint?:ScoreRibbonHint)=>Promise<
      if (parsed?.score) lastFootballBoardMs = finished;
      // A scorer graphic can hide the board before a ten-second poll returns.
      // Rest for at least four times the measured work when accelerating.
-     if (finished - lastFootballBoardMs <= 16_000)
-      nextDelay = Math.min(interval, Math.max(3_000,Math.ceil(4 * (finished-grabbed))));
      const cue=scoreChange?.observe(decision,grabbed,finished,capturedByMonoMs);
+     // Stay on the short poll through a brief empty picture after a confirmed
+     // board. Dropping to ten seconds here can miss both returning readings.
+     const pollWindow = decision.blankScoreFrame && scoreChange?.hasConfirmedBoard() ? 30_000 : 16_000;
+     if (finished - lastFootballBoardMs <= pollWindow)
+      nextDelay = Math.min(interval, Math.max(3_000,Math.ceil(4 * (finished-grabbed))));
      // A plausible first change earns one fresh confirmation before the
      // broadcaster can replace the scoreboard with a scorer graphic.
      if(scoreChange?.awaitingConfirmation())

@@ -1051,3 +1051,14 @@ test('the reply editor limit preserves every typed draft and releases a slot on 
   assert.equal(find(last, n => n.tag === 'textarea'), document.activeElement);
   assert.equal(find(last, n => n.dataset.replyStatus !== undefined).textContent, '');
 });
+
+test('screen-score is a text-only, clearly sourced observation separate from manual notes',()=>{
+ const f=viewFixture(),m=createRoomTimeline(),now=Date.now(),board={id:'screen1',kind:'screen-score',sequence:1,revision:0,issuedAtMs:now,expiresAtMs:now+60000,score:{home:'ESP',away:'ENG',homeGoals:0,awayGoals:1,minute:44,second:12},editorial:null},note={...board,id:'note',kind:'editorial',sequence:0,score:null,editorial:{title:'Note',text:'Independent note',removed:false}};
+ m.addMatch(note);m.addMatch(board);f.view.render(m.reconcile([],[],[],[],[note,board]));
+ const row=f.container.children.find(r=>r.dataset.matchKind==='screen-score');
+ assert(row);assert(find(row,n=>n.textContent==='Screen reading'));
+ assert(find(row,n=>n.textContent==='The shared scoreboard showed ESP 0–1 ENG at 44:12 on the match clock.'));
+ assert.equal(find(row,n=>n.tag==='video'),undefined);assert.equal(find(row,n=>n.tag==='audio'),undefined);assert.deepEqual(f.calls,[]);
+ const newer={...board,id:'screen2',sequence:2,score:{...board.score,minute:45}};m.addMatch(newer);
+ const items=m.reconcile([],[],[],[],[note,board,newer]);assert.equal(items.length,3);assert(items.some(x=>x.key==='screen-score:screen1'));assert(items.some(x=>x.value.id==='note'));assert(items.some(x=>x.key==='screen-score:screen2'));assert.equal(m.discoveryOrder('match','screen2')>0,true);
+});
