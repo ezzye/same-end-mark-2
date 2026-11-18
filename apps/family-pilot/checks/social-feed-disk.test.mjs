@@ -4,8 +4,8 @@ import {webcrypto} from 'node:crypto';
 import 'fake-indexeddb/auto';
 import {build} from 'esbuild';
 Object.defineProperty(globalThis,'crypto',{configurable:true,value:webcrypto});
-const built=await build({stdin:{contents:`export * from './src/social-feed-disk';export {createSourceIdentity,randomKey} from './src/authority';export {signClipCard} from './src/clip-contract';export {signClipRenditionCard} from './src/clip-rendition-contract';export {signClipStillCard} from './src/clip-still-contract';export {signClipAudioAssetCard} from './src/clip-audio-asset-contract';export {createClipRoom} from './src/clip-room';export {signClipAudioProof} from './src/clip-caption-room';export {createProgrammePositions,formatProgrammeAge} from './src/programme-position';`,resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',write:false});
-const {openSocialFeedDisk,deleteSocialFeedDisk,validateSocialPost,createSourceIdentity,randomKey,signClipCard,signClipRenditionCard,signClipStillCard,signClipAudioAssetCard,createClipRoom,signClipAudioProof,createProgrammePositions,formatProgrammeAge}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'));
+const built=await build({stdin:{contents:`export * from './src/social-feed-disk'; export * from './checks/fixtures/saved-media-scope.mjs';export {createSourceIdentity,randomKey} from './src/authority';export {signClipCard} from './src/clip-contract';export {signClipRenditionCard} from './src/clip-rendition-contract';export {signClipStillCard} from './src/clip-still-contract';export {signClipAudioAssetCard} from './src/clip-audio-asset-contract';export {createClipRoom} from './src/clip-room';export {signClipAudioProof} from './src/clip-caption-room';export {createProgrammePositions,formatProgrammeAge} from './src/programme-position';`,resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',write:false});
+const {seedSavedMedia,readSavedMedia,expectedScopedReads,openSocialFeedDisk,deleteSocialFeedDisk,validateSocialPost,createSourceIdentity,randomKey,signClipCard,signClipRenditionCard,signClipStillCard,signClipAudioAssetCard,createClipRoom,signClipAudioProof,createProgrammePositions,formatProgrammeAge}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'));
 async function fixture(){const identity=await createSourceIdentity(),room=randomKey(),now=Date.now();const manifest={kind:'init',track:'muxed',sequence:0,mediaStartMs:0,durationMs:0,mime:'application/vnd.same-end.clip+json',codecConfigId:'clip-manifest/1',lengthBytes:120,infoHash:'a'.repeat(40),sha256:'b'.repeat(64)};const parent=await signClipCard({type:'clip-card',version:'semk2-clip/1',roomId:room,sourceKey:identity.publicKey,clipId:randomKey(),caption:'A useful moment',issuedAtMs:now,expiresAtMs:now+30000,durationMs:20000,totalBytes:20000,objectCount:2,manifest},identity.privateKey);return {identity,room,parent,record:{version:'same-end-local-post/1',parent,stills:[],captureSession:null,sourceOrder:null,eventTime:null,receivedAtMs:now}}}
 const open=async(f)=>openSocialFeedDisk(f.room,f.identity.publicKey);
 const desc={kind:'media',track:'muxed',sequence:1,mediaStartMs:0,durationMs:1000,mime:'video/mp4',codecConfigId:'test',lengthBytes:20000,infoHash:'c'.repeat(40),sha256:'d'.repeat(64)};
@@ -246,4 +246,9 @@ test('saved ladder appends independent signed rungs and refuses a conflicting re
   assert.equal(next.estimatedSavedBytes(child.clipId,JSON.stringify([replacement.signature,child])),0);
  }
  next.close();await deleteSocialFeedDisk(f.room,f.identity.publicKey);
+});
+
+test('saved media reads return only active namespace and requested family payloads', async () => {
+ const seeded = await seedSavedMedia();
+ assert.deepEqual(await readSavedMedia(seeded), expectedScopedReads(seeded.inventory));
 });

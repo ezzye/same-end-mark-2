@@ -361,3 +361,5 @@ The [native-capture cellular trial](scoreboard-outcomes-20261118.md#native-captu
 [Reopening and retrying a saved audio post](local-coordinator-restart-20261114.md#retrying-a-saved-post-with-the-sharer-offline-18-november) adds the canonical no-peer audio recovery and opt-out checks, and a matched temporary storage read failure under SF-02, SF-03 and SF-04.
 
 [Deliberate Get and Play on a physical Pixel](get-and-play-touch-targets-20261118.md#requesting-the-download-on-a-physical-pixel) adds two cellular SF-02 trials. A clip prepared automatically or by tapping Get remained stopped until a separate tap on Play.
+
+[Reading a returning viewer’s saved audio and pictures](local-coordinator-restart-20261114.md#reading-saved-audio-and-pictures-when-a-viewer-returns) records SF-02, SF-03 and SF-05 coverage for a multi-room saved library, scoped media reads and deliberate playback after a retry.
