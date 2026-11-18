@@ -10,7 +10,7 @@ import {markAudioSafetyHold,markClipReconnect,markAutomaticClipTimeout,markManua
 type Mode='pictures'|'highlights';
 type ReplayCue={id:string;clipId:string;issuedAtMs:number;expiresAtMs:number};
 type Request={id:string; action:'get'|'play'|'auto'|'preview'; replay?:ReplayCue; presentation?:ReplayCue; focused?:boolean; resumable?:boolean; continuation?:VideoContinuation;transfer?:ClipCard;fallbackEligible?:boolean;fallbackTried?:boolean;originalFallback?:{signature:string;completeOnly:boolean};adoptedReplay?:boolean;recoveryStage?:1|2;failureReported?:boolean};
-type Context={/** Viewer's own choice of which posts may be prepared without being asked for. Manual Get and Play never consult it. */automatic?:(card:ClipCard)=>boolean;/** True for a clip of one of the programme's most valuable moments: it is prepared ahead of routine clips. */priority?:(card:ClipCard)=>boolean;waitForPosition?:()=>Promise<unknown>|undefined;progressive?:()=>boolean;onRetainedPausedReconnect?:()=>void;downloadVerifiedLocal?:(postId:string,assetId:string,signal:AbortSignal)=>Promise<Uint8Array[]>;viewingPosition?:(post:string,asset:string,duration:number,expires:number,time?:number|null)=>number|undefined;prepareOnly?:boolean;clickOnly?:boolean;localPlaybackCurrent?:()=>boolean;canContinueLocal?:()=>boolean;canStageAsset?:(id:string)=>boolean;fallbackChild?:(id:string)=>ClipCard|{waitMs:number}|undefined;recoveryChild?:(id:string)=>ClipCard|undefined;canRecoverPlayback?:()=>boolean;canResumeAsset?:(id:string)=>boolean;availableMoment?:(parentId:string)=>number;representation?:(parentId:string,automatic:boolean)=>ClipCard|{waitMs:number}|undefined;representationCurrent?:(parentId:string,transfer:ClipCard)=>boolean;localRepresentationByHash?:(parentId:string,hash:string)=>ClipCard|undefined;canResume?:(id:string)=>boolean;discardResume?:(id?:string)=>void;retainResumeFor?:(id:string)=>void;cards:()=>ClipCard[]; has:(id:string)=>boolean; available:(id:string)=>number; download:(id:string,signal:AbortSignal,onProgress?:(progress:ClipProgress)=>void,localOnly?:boolean,options?:ClipDownloadOptions)=>Promise<Uint8Array[]>; delivery?:()=>AdaptiveDeliveryPolicy; current:()=>boolean; busy?:()=>boolean; beforeClear?:()=>void; layoutAutomaticEnd?:(change:()=>void)=>void; beforeAutomaticPlay?:()=>boolean; onAutomaticEnd?:()=>void; onReplayAccepted?:()=>void; onPlaybackStart?:()=>void;playbackFailed?:(clipId:string,reason:'decode'|'transfer'|'unsupported'|'blocked')=>void; programmeSelect?:(id:string,action:'play'|'skip')=>void; programmeReady?:(id:string,origin:'auto'|'manual',proof:ClipReadyProof)=>number|undefined|void; programmeClear?:(token:number)=>void; programmeEnd?:(id:string,reason:'ended'|'error')=>void; programmePause?:()=>boolean; programmeResume?:()=>void; video:HTMLVideoElement; status:(text:string)=>void; transfer:(text:string)=>void; changed:()=>void; now?:()=>number; monotonic?:()=>number};
+type Context={/** Viewer's own choice of which posts may be prepared without being asked for. Manual Get and Play never consult it. */automatic?:(card:ClipCard)=>boolean;/** True for a clip of one of the programme's most valuable moments: it is prepared ahead of routine clips. */priority?:(card:ClipCard)=>boolean;waitForPosition?:()=>Promise<unknown>|undefined;progressive?:()=>boolean;onRetainedPausedReconnect?:()=>void;downloadVerifiedLocal?:(postId:string,assetId:string,signal:AbortSignal)=>Promise<Uint8Array[]>;viewingPosition?:(post:string,asset:string,duration:number,expires:number,time?:number|null)=>number|undefined;prepareOnly?:boolean;clickOnly?:boolean;localPlaybackCurrent?:()=>boolean;canContinueLocal?:()=>boolean;canStageAsset?:(id:string)=>boolean;fallbackChild?:(id:string)=>ClipCard|{waitMs:number}|undefined;recoveryChild?:(id:string,failed:ClipCard,localOnly:boolean)=>ClipCard|undefined;canRecoverPlayback?:()=>boolean;canResumeAsset?:(id:string)=>boolean;availableMoment?:(parentId:string)=>number;representation?:(parentId:string,automatic:boolean)=>ClipCard|{waitMs:number}|undefined;representationCurrent?:(parentId:string,transfer:ClipCard)=>boolean;localRepresentationByHash?:(parentId:string,hash:string)=>ClipCard|undefined;canResume?:(id:string)=>boolean;discardResume?:(id?:string)=>void;retainResumeFor?:(id:string)=>void;cards:()=>ClipCard[]; has:(id:string)=>boolean; available:(id:string)=>number; download:(id:string,signal:AbortSignal,onProgress?:(progress:ClipProgress)=>void,localOnly?:boolean,options?:ClipDownloadOptions)=>Promise<Uint8Array[]>; delivery?:()=>AdaptiveDeliveryPolicy; current:()=>boolean; busy?:()=>boolean; beforeClear?:()=>void; layoutAutomaticEnd?:(change:()=>void)=>void; beforeAutomaticPlay?:()=>boolean; onAutomaticEnd?:()=>void; onReplayAccepted?:()=>void; onPlaybackStart?:()=>void;playbackFailed?:(clipId:string,reason:'decode'|'transfer'|'unsupported'|'blocked')=>void; programmeSelect?:(id:string,action:'play'|'skip')=>void; programmeReady?:(id:string,origin:'auto'|'manual',proof:ClipReadyProof)=>number|undefined|void; programmeClear?:(token:number)=>void; programmeEnd?:(id:string,reason:'ended'|'error')=>void; programmePause?:()=>boolean; programmeResume?:()=>void; video:HTMLVideoElement; status:(text:string)=>void; transfer:(text:string)=>void; changed:()=>void; now?:()=>number; monotonic?:()=>number};
 const MIB=1024*1024;
 /** Container evidence only; native decoding and audible output are separate facts. */
 export type ClipReadyProof={durationSeconds:number;audioTrack:'supported'|'absent'|'unknown'};
@@ -518,22 +518,28 @@ export function createClipViewer(ctx:Context){
     const wantsPlayback=request.action==='play'&&!userPaused&&!blocked&&ctx.canRecoverPlayback?.()!==false;
     if((wantsPlayback||request.action==='get')&&(video.error.code===3||video.error.code===4)){
      const localOnly=offline&&!ctx.current();
-     const canRecover=()=>owned()&&(localOnly||valid(stamp,c.clipId))&&(!request.replay||request.replay.expiresAtMs>now());
-     const fallback=!pending&&canRecover()?originalFallback(request,c,signature,localOnly,true):undefined;
+     const canRecover=()=>!pending&&owned()&&(localOnly||valid(stamp,c.clipId))&&(!request.replay||request.replay.expiresAtMs>now());
+     const fallback=canRecover()?originalFallback(request,c,signature,localOnly,true):undefined;
      const asset=request.transfer??c;let next:ClipCard|undefined;
      if(fallback)next=c;
      else if(wantsPlayback&&canRecover()&&!request.originalFallback&&video.error.code===3&&!request.recoveryStage)next=asset;
-     else if(wantsPlayback&&canRecover()&&!request.originalFallback&&video.error.code===3&&request.recoveryStage===1){
-      try{const child=ctx.recoveryChild?.(c.clipId);if(child&&child.clipId!==asset.clipId&&child.manifest.sha256!==asset.manifest.sha256&&child.totalBytes+child.manifest.lengthBytes<asset.totalBytes+asset.manifest.lengthBytes&&(ctx.has(child.clipId)||ctx.available(child.clipId)>0)&&(!ctx.representationCurrent||ctx.representationCurrent(c.clipId,child)))next=child}catch{/* An unavailable optional copy ends recovery. */}
+     else if(wantsPlayback&&canRecover()&&!request.originalFallback&&request.recoveryStage!==2){
+      try{
+       const child=ctx.recoveryChild?.(c.clipId,asset,localOnly);
+       if(child&&child.clipId!==asset.clipId&&child.manifest.sha256!==asset.manifest.sha256&&
+          child.totalBytes+child.manifest.lengthBytes<asset.totalBytes+asset.manifest.lengthBytes&&
+          (ctx.has(child.clipId)||!localOnly&&ctx.available(child.clipId)>0)&&
+          (!ctx.representationCurrent||ctx.representationCurrent(c.clipId,child)))next=child;
+      }catch{/* An unavailable optional copy ends recovery. */}
      }
      if(next){
-      const recovery:Request=fallback??{...request,transfer:next,recoveryStage:request.recoveryStage?2:1,resumable:false,continuation:undefined};
+      const recovery:Request=fallback??{...request,transfer:next,recoveryStage:next===asset?1:2,resumable:false,continuation:undefined};
       if(active?.request===request)active.abort.abort();
       if(!canRecover())return;
       clearPlayer();
-      if(stamp!==epoch||fallback&&pending)return;
+      if(stamp!==epoch||pending)return;
       if(wantsPlayback){ctx.programmeSelect?.(c.clipId,'play');paused=false;blocked=false}
-      if(stamp!==epoch||fallback&&pending)return;
+      if(stamp!==epoch||pending)return;
       say(fallback?'Trying the original video…':recovery.recoveryStage===1?'Trying the video again…':'Trying a smaller video copy…');notify();
       if(offline&&!ctx.current()){
        // Offline recovery can only read a fully verified local asset.

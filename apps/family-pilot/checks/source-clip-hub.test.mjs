@@ -474,6 +474,9 @@ test('publisher signed small video negotiates and downloads through source hub, 
   const signal=new AbortController().signal,p=hubs.get('p'),v=hubs.get('v'),late=hubs.get('late');const parent=await p.publish(source,'Parent',items(20000),2000,signal);await drain();
   const envelope=await p.publishRendition(source,parent,items(3000),2000,signal,()=>true);const packets=wire.filter(x=>JSON.parse(x.raw).payload.type==='clip-rendition-card');assert(packets.length);const raw=packets.find(x=>x.to==='late').raw;
   wire.splice(0,wire.length,...wire.filter(x=>x.to!=='late'));await drain();assert.equal(v.parentForAsset(envelope.child.clipId),parent.clipId);assert.equal(v.available(envelope.child.clipId),1);assert.equal(v.representationCurrent(parent.clipId,envelope.child),true);assert.equal((await v.download(envelope.child.clipId,signal))[1].length,3000);assert.equal(v.has(envelope.child.clipId),true);
+  const recovery={failed:parent,localOnly:true,eligible:child=>v.parentForAsset(child.clipId)===parent.clipId};
+  assert.equal(v.recoveryChild(parent.clipId,recovery)?.clipId,envelope.child.clipId);
+  assert.equal(v.recoveryChild(parent.clipId,{...recovery,eligible:()=>false}),undefined);
   const forged=JSON.parse(raw);forged.payload.parentSignature='forged';late.receive('p',JSON.stringify(forged));assert.equal(late.parentForAsset(envelope.child.clipId),undefined);
   assert.equal(p.canSend('late',raw),true);allowed=false;assert.equal(p.canSend('late',raw),false);late.receive('p',raw);assert.equal(late.parentForAsset(envelope.child.clipId),undefined);v.receive('p',raw);assert.equal(v.has(envelope.child.clipId),true);assert.equal((await v.download(envelope.child.clipId,signal))[1].length,3000);
   await assert.rejects(p.publishRendition(source,parent,items(500),2000,signal,()=>true),/authorization/i);
