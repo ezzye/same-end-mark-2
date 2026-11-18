@@ -21,3 +21,7 @@ One matched ordinary-app Get/Play pair used the same 22.23-second captured footb
 The tiny file survived actual phone tab closure/reopening and its hash was rechecked. After the publisher left, a new Mac viewer downloaded that same file from the phone and played to the end: 14.298 seconds Get-to-first-picture, no later waiting. No phone cloud-media request was observed. Phone preferences, the USB forward and the temporary awake setting were restored. The driver had previously mistaken Leave room (which deliberately deletes room copies) for tab closure; those failed attempts are preserved separately.
 
 The standalone private HTML report opened successfully; Save HTML and forced Share-file download fallback both produced usable HTML. Native share-sheet completion, human visual/listening preference, iOS and broad network reliability remain unqualified. Detailed private receipts remain outside the repository.
+
+## Owner feedback
+
+On 18 November the owner tried **Play tiny** and reported that it was good. The report did not specify the device, network, or whether sound was heard in that trial.
