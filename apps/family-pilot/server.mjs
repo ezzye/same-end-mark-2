@@ -265,23 +265,22 @@ export function createControlServer(options={}){
  server.on('close',()=>{clearInterval(sweep);for(const ws of wss.clients)ws.terminate();wss.close()});
  return {server,close:async()=>{const closed=[...wss.clients].map(ws=>new Promise(resolve=>{if(ws.readyState===WebSocket.CLOSED)return resolve();ws.once('close',resolve);ws.terminate()}));await Promise.all(closed);await new Promise(resolve=>server.close(resolve));if(storageFailed)throw Error('Local room storage unavailable')},rooms};
 }
+// OpenAI requires durable grant accounting. DeepSeek is prepaid and can run
+// locally without a DynamoDB table; its room authority remains the local server.
+export async function localAiOptions(env=process.env,{makeRouter=createAiProviderRouter,makeStore}={}){
+ const {TABLE_NAME,OPENAI_API_KEY,DEEPSEEK_API_KEY,EDITOR_STANDARD}=env;
+ const grant=openaiGrantFromEnv(env);let store;
+ if(TABLE_NAME){
+  if(makeStore)store=await makeStore(TABLE_NAME);
+  else {const aws=await import('@aws-sdk/client-dynamodb');store=makeStateStore({db:new aws.DynamoDBClient({maxAttempts:1}),table:TABLE_NAME,...aws});}
+ }
+ const text=DEEPSEEK_API_KEY||(store&&OPENAI_API_KEY&&grant);
+ if(!text)return {};
+ return {commentaryEditor:!!DEEPSEEK_API_KEY,...(store?{commentaryRequestStore:store}:{}),commentaryGenerate:makeRouter({store,openaiApiKey:store?OPENAI_API_KEY:undefined,deepseekApiKey:DEEPSEEK_API_KEY,grant,standard:EDITOR_STANDARD==='strict'?'strict':'gist'})};
+}
 if(process.argv[1]===fileURLToPath(import.meta.url)){
  const port=Number(process.env.PORT||4180),bind=process.env.BIND||'127.0.0.1';
- const options={};
- // Use the same durable billing table as the deployed app. The in-memory
- // room authority alone cannot enforce provider budgets across restarts.
- const {TABLE_NAME,OPENAI_API_KEY,DEEPSEEK_API_KEY,EDITOR_STANDARD}=process.env;
- const grant=openaiGrantFromEnv();
- const text=DEEPSEEK_API_KEY||(OPENAI_API_KEY&&grant);
- if(TABLE_NAME&&text){
-  const aws=await import('@aws-sdk/client-dynamodb');
-  const store=makeStateStore({db:new aws.DynamoDBClient({maxAttempts:1}),table:TABLE_NAME,...aws});
-  if(text){
-   options.commentaryEditor=!!DEEPSEEK_API_KEY;
-   options.commentaryRequestStore=store;
-   options.commentaryGenerate=createAiProviderRouter({store,openaiApiKey:OPENAI_API_KEY,deepseekApiKey:DEEPSEEK_API_KEY,grant,standard:EDITOR_STANDARD==='strict'?'strict':'gist'});
-  }
- }
+ const options=await localAiOptions();
  const control=createControlServer(options);control.server.listen(port,bind,()=>console.log(`Same End pilot ready on port ${port}`));
  for(const signal of ['SIGINT','SIGTERM'])process.on(signal,()=>control.close().then(()=>process.exit(0),error=>{console.error(error.message);process.exit(1)}));
 }

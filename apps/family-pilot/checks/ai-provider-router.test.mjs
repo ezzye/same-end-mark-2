@@ -24,16 +24,21 @@ test('editor uses DeepSeek; clip and selection use OpenAI then DeepSeek across r
 test('no grants, expired grant, missing credentials or failed store cannot spend OpenAI',async()=>{
  for(const overrides of [{grant:undefined},{grant:{...grant,endMs:999}},{openaiApiKey:undefined}]){const a=setup(overrides);assert.equal((await a.generate(input)).provider,'deepseek');assert.deepEqual(a.calls,['deepseek'])}
 });
-test('paid router requires server room authority and durable accounting for both providers',async()=>{
- const offline=setup({store:{get:async()=>{throw Error('offline')},transact:async()=>true}});
- await assert.rejects(offline.generate(input),{code:'COMMENTARY_UNAVAILABLE'});
- assert.deepEqual(offline.calls,[]);
+test('paid router requires server room authority and fails closed without it',async()=>{
  const generate=createAiProviderRouter({store:memory(),deepseekApiKey:'fake',fetchImpl:async()=>assert.fail('no HTTP expected')});
  await assert.rejects(generate({...input,roomId:authority.roomId}),{code:'COMMENTARY_UNAVAILABLE'});
  assert.equal(deepseekRequestMaxMicroUsd({...deepseekBody,thinking:{type:'enabled'}}),undefined);
  assert.equal(deepseekRequestMaxMicroUsd({...deepseekBody,tools:[{}]}),undefined);
  assert.equal(deepseekRequestMaxMicroUsd({...deepseekBody,max_tokens:1401}),undefined);
  assert.ok(deepseekRequestMaxMicroUsd(deepseekBody)>0);
+});
+test('exhausted old screen allowance cannot stop either text provider',async()=>{
+ const store=memory();const key='AI_ROOM_DAY#0#legacy';store.rows.set(key,{version:1,data:{reservedMicroUsd:166666}});
+ const a=setup({store});assert.equal((await a.generate({...input,purpose:'editor'})).provider,'deepseek');
+ assert.equal((await a.generate(input)).provider,'openai');assert.deepEqual(a.calls,['deepseek','openai']);
+ assert.equal(store.rows.get(key).data.reservedMicroUsd,166666);
+ assert.equal([...store.rows.keys()].filter(k=>k.startsWith('AI_ROOM')).length,1);
+ assert.equal(credit(store).reservedMicroUsd,20000);
 });
 test('prepaid DeepSeek exhaustion uses remaining OpenAI or no AI without provider calls',async()=>{
  const a=setup({checkDeepseekBalance:async()=>false});assert.equal((await a.generate({...input,purpose:'clip-caption'})).provider,'openai');await a.generate(input);await assert.rejects(a.generate(input),{code:'COMMENTARY_UNAVAILABLE'});assert.deepEqual(a.calls,['openai','openai']);
@@ -96,4 +101,45 @@ test('real OpenAI adapter reserves before both generation and entailment fetch',
 
 test('editor and commentary never route to OpenAI when DeepSeek is unavailable',async()=>{
  for(const purpose of ['editor','commentary']){const a=setup({checkDeepseekBalance:async()=>false});await assert.rejects(a.generate({...input,purpose}),{code:'COMMENTARY_UNAVAILABLE'});assert.deepEqual(a.calls,[]);assert.equal(a.store.rows.size,0)}
+});
+
+test('room authorization is checked again before either provider can dispatch',async()=>{
+ for(const purpose of ['editor','clip-caption']){
+  let checks=0,calls=0;const store=memory();
+  const router=createAiProviderRouter({store,grant,now:()=>1000,openaiApiKey:'fixture',deepseekApiKey:'fixture',checkDeepseekBalance:async()=>true,
+   openaiFactory:({beforeRequest})=>async()=>{(await beforeRequest(body)).checkDispatch();calls++;return {}},
+   deepseekFactory:({beforeRequest})=>async()=>{(await beforeRequest(deepseekBody)).checkDispatch();calls++;return {}}});
+  const room={roomId:authority.roomId,check:async()=>++checks===1};
+  await assert.rejects(router({...input,purpose},room),{code:'COMMENTARY_UNAVAILABLE'});assert.equal(calls,0);
+ }
+});
+
+test('local DeepSeek does not need a DynamoDB table; OpenAI still requires durable grant accounting',async()=>{
+ const {localAiOptions}=await import('../server.mjs');let selected;
+ const makeRouter=options=>{selected=options;return async()=>({})};
+ const local=await localAiOptions({DEEPSEEK_API_KEY:'fixture'},{makeRouter});
+ assert.equal(typeof local.commentaryGenerate,'function');assert.equal(local.commentaryRequestStore,undefined);assert.equal(selected.deepseekApiKey,'fixture');assert.equal(selected.store,undefined);
+ const noTable=await localAiOptions({OPENAI_API_KEY:'fixture',OPENAI_FREE_CREDITS_ONLY:'true',OPENAI_CREDIT_GRANT_JSON:JSON.stringify(grant)},{makeRouter});assert.deepEqual(noTable,{});
+ const store=memory();const withTable=await localAiOptions({TABLE_NAME:'fixture',OPENAI_API_KEY:'fixture',OPENAI_FREE_CREDITS_ONLY:'true',OPENAI_CREDIT_GRANT_JSON:JSON.stringify(grant)},{makeRouter,makeStore:async()=>store});
+ assert.equal(withTable.commentaryRequestStore,store);assert.equal(selected.openaiApiKey,'fixture');
+});
+
+test('local prepaid DeepSeek dispatches without durable billing table',async()=>{
+ let calls=0;const router=createAiProviderRouter({deepseekApiKey:'fixture',checkDeepseekBalance:async()=>true,
+  deepseekFactory:({beforeRequest})=>async()=>{(await beforeRequest(deepseekBody)).checkDispatch();calls++;return {provider:'deepseek'}}});
+ assert.equal((await router({...input,purpose:'editor'},authority)).provider,'deepseek');assert.equal(calls,1);
+});
+
+test('production role permits the OpenAI reservation to check its disable flag atomically', async () => {
+ const {readFile} = await import('node:fs/promises');
+ const template = JSON.parse(await readFile(new URL('../infra/aws-control-template.json',import.meta.url)));
+ const policies = template.Resources.AiRole.Properties.Policies;
+ const statements = policies.flatMap(p => p.PolicyDocument.Statement);
+ const permits = (action,key) => statements.some(s => s.Effect === 'Allow' && s.Action.includes(action) &&
+   s.Condition?.['ForAllValues:StringLike']?.['dynamodb:LeadingKeys']?.some(pattern => pattern.endsWith('*') && key.startsWith(pattern.slice(0,-1))));
+ assert(permits('dynamodb:ConditionCheckItem','ROOM#1'));
+ assert(permits('dynamodb:ConditionCheckItem','AI_PROVIDER_OPENAI#grant'));
+ assert(permits('dynamodb:PutItem','AI_CREDIT_GRANT#grant'));
+ assert.equal(permits('dynamodb:PutItem','ROOM#1'),false);
+ assert.equal(permits('dynamodb:PutItem','AI_ROOM_DAY#screen-budget'),false);
 });

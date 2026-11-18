@@ -10,7 +10,7 @@ Use GPT-6 Luna (`gpt-6-luna`, standard tier, reasoning off) for clip captions an
 
 Existing prompts, source checks, corrections and glossary rules remain unchanged. Existing opted-in text inputs can go to either provider. Media and member chat are never provider inputs. The current screen-reading opt-in and disclosure remain in place. Signed records retain the actual provider internally. The accepted ADR-069 presentation remains: no provider line on reader posts; sharer settings disclose both destinations.
 
-The 18 November graphic-reading trial was retired after the saved-footage comparison. Screenshots and picture-derived wording are excluded from provider requests. Local scoreboard recognition remains available for labelled observations. DeepSeek edits the signed speech; eligible OpenAI text requests handle clip descriptions and event selection within the shared 15p room-day allowance. [Historical graphic-reading trial](../verification/host-graphic-reading.md)
+The 18 November graphic-reading trial was retired after the saved-footage comparison. Screenshots and picture-derived wording are excluded from provider requests. Local scoreboard recognition remains available for labelled observations. DeepSeek edits the signed speech; eligible OpenAI text requests handle clip descriptions and event selection under the existing grant. The owner reserved the 15p room-day ceiling exclusively for screen interpretation. [Historical graphic-reading trial](../verification/host-graphic-reading.md)
 
 ## Spending controls
 

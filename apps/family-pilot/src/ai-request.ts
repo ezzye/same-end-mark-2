@@ -12,13 +12,6 @@ export class CommentaryRateLimitError extends Error {
 export class CommentaryPublicLimitError extends Error {
  constructor(){super('The shared daily AI allowance is reached. Video and chat can continue.');this.name='CommentaryPublicLimitError'}
 }
-export class CommentaryRoomDayLimitError extends Error {
- constructor(readonly retryAtMs:number){super('This room has reached its daily AI allowance. AI can resume after midnight UTC.');this.name='CommentaryRoomDayLimitError'}
-}
-const ROOM_DAY_MS=86_400_000;
-export function isRoomAiResetAt(value:unknown,now=Date.now()):value is number {
- return typeof value==='number'&&Number.isSafeInteger(value)&&value%ROOM_DAY_MS===0&&value>=now-60_000&&value<=now+ROOM_DAY_MS+60_000;
-}
 /** The deadline covers headers and body, including implementations that ignore abort. */
 export async function boundedRequest(url:string,init:RequestInit,signal:AbortSignal):Promise<unknown>{
  let reader:ReadableStreamDefaultReader<Uint8Array>|undefined;
@@ -42,8 +35,6 @@ export async function boundedRequest(url:string,init:RequestInit,signal:AbortSig
    if(response.status===429&&/^application\/json(?:;\s*charset=utf-8)?$/i.test(response.headers.get('content-type')||'')){
     let body:unknown;try{body=await readJson(response,ERROR_LIMIT)}catch{throw Error('Request failed')}
     if(body&&typeof body==='object'&&!Array.isArray(body)&&Object.keys(body).length===1&&(body as {code?:unknown}).code==='COMMENTARY_PUBLIC_LIMIT')throw new CommentaryPublicLimitError();
-    const daily=body as {code?:unknown;retryAtMs?:unknown};
-    if(daily&&Object.keys(daily).sort().join(',')==='code,retryAtMs'&&daily.code==='COMMENTARY_ROOM_DAY_LIMIT'&&isRoomAiResetAt(daily.retryAtMs))throw new CommentaryRoomDayLimitError(daily.retryAtMs);
     const rate=body as {code?:unknown;retryAfterMs?:unknown};if(rate&&Object.keys(rate).sort().join(',')==='code,retryAfterMs'&&rate.code==='COMMENTARY_LIMIT'&&Number.isSafeInteger(rate.retryAfterMs)&&Number(rate.retryAfterMs)>=1&&Number(rate.retryAfterMs)<=60000)throw new CommentaryRateLimitError(Number(rate.retryAfterMs));
    }else if(response.status===503&&/^application\/json(?:;\s*charset=utf-8)?$/i.test(response.headers.get('content-type')||'')){
     let body:unknown;try{body=await readJson(response,ERROR_LIMIT,true)}catch{throw Error('Request failed')}
