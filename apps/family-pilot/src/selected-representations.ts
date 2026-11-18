@@ -23,6 +23,7 @@ export type ExportRepresentation = {
   label: string;
   mime: string;
   filename: string;
+  byteLength: number;
   durationMs?: number;
 };
 type Context = {
@@ -78,6 +79,7 @@ export function createSelectedRepresentations(ctx: Context) {
         label: "Video excerpt",
         mime: "video/mp4",
         filename: "same-end-clip.mp4",
+        byteLength: parent.totalBytes,
         durationMs: parent.durationMs,
       });
     const small = signedSmall(parent);
@@ -88,7 +90,8 @@ export function createSelectedRepresentations(ctx: Context) {
         binding: {sourceKey, postId: parent.clipId, sha256: small.child.manifest.sha256},
         parent, asset: small, expiresAtMs: small.expiresAtMs,
         label: "Smaller video excerpt", mime: "video/mp4",
-        filename: "same-end-smaller-clip.mp4", durationMs: small.child.durationMs,
+        filename: "same-end-smaller-clip.mp4", byteLength: small.child.totalBytes,
+        durationMs: small.child.durationMs,
       });
     }
     const audio = ctx.audio(parent.clipId);
@@ -109,6 +112,7 @@ export function createSelectedRepresentations(ctx: Context) {
           label: "Audio excerpt",
           mime: "audio/mp4",
           filename: "same-end-audio.m4a",
+          byteLength: audio.audioDescriptor.lengthBytes,
           durationMs: audio.durationMs,
         });
       } catch {}
@@ -132,6 +136,7 @@ export function createSelectedRepresentations(ctx: Context) {
           label: `Image at ${(image.atMs / 1000).toFixed(1)}s`,
           mime: "image/jpeg",
           filename: "same-end-image.jpg",
+          byteLength: image.imageDescriptor.lengthBytes,
         });
       } catch {}
     }
@@ -148,7 +153,8 @@ export function createSelectedRepresentations(ctx: Context) {
         (r.kind === "video" && r.id !== r.parent.clipId
           ? JSON.stringify(candidate.asset) === JSON.stringify(r.asset)
           : candidate.asset === r.asset) &&
-        candidate.expiresAtMs === r.expiresAtMs,
+        candidate.expiresAtMs === r.expiresAtMs &&
+        candidate.byteLength === r.byteLength,
     );
   }
   async function read(

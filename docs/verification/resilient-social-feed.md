@@ -313,3 +313,5 @@ SF-02 and SF-03 also include [the viewer’s ongoing download during a delayed a
 [Score changes on speech-selected clips](score-on-spoken-highlights-20261118.md) records one signed highlight with both sources of evidence under SF-01, SF-02 and SF-06. It also records the real provider comparison on the two previously labelled matches.
 
 [Opening the current ruling](correction-navigation-20261118.md) records Key moments navigation, revision-zero proof replay into a late viewer’s Catch up, and readable source revisions under SF-03 and SF-06.
+
+The [selected-file size check](selected-post-export-20261113.md#file-size-when-choosing-how-to-share-a-moment) distinguishes the signed size before preparation from the assembled size at handoff. Native receiving applications and separate-network checks remain individual SF-02 gates.

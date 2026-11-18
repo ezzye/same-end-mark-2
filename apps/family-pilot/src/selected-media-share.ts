@@ -10,6 +10,14 @@ import type {
 
 type SourceCaption = { text: string; ai: boolean; recognition?: boolean };
 
+function formatFileSize(bytes: number): string {
+  if (bytes < 1000) return `${bytes} B`;
+  const size = bytes < 1_000_000
+    ? `${(bytes / 1000).toFixed(1)} KB`
+    : `${(bytes / 1_000_000).toFixed(1)} MB`;
+  return `${size} (${bytes.toLocaleString()} bytes)`;
+}
+
 /** Exports only the exact signed clip selected by the user. Authority and byte
  * verification are supplied by the source-grant manager and clip room. */
 export function createSelectedMediaShare(options: {
@@ -97,6 +105,9 @@ export function createSelectedMediaShare(options: {
     }
   };
   const details = document.createElement("p");
+  details.id = "selected-media-share-file-details";
+  details.dataset.shareFileDetails = "";
+  selection.setAttribute("aria-describedby", details.id);
   const fullCaption = document.createElement("p");
   fullCaption.dataset.shareCaption = "";
   fullCaption.style.whiteSpace = "pre-wrap";
@@ -122,6 +133,7 @@ export function createSelectedMediaShare(options: {
     note,
     selectionLabel,
     formatNote,
+    details,
     sourceNote,
     label,
     updatedSource,
@@ -138,7 +150,6 @@ export function createSelectedMediaShare(options: {
     preview,
     image,
     view,
-    details,
     fullCaption,
   );
   // The clip file is offered beside the social links, for sites that need the video uploaded by hand.
@@ -189,7 +200,8 @@ export function createSelectedMediaShare(options: {
     image.hidden = true;
     view.hidden = true;
     view.textContent = "Play muted preview";
-    details.textContent = "";
+    details.hidden = !selected;
+    details.textContent = selected ? `File size ${formatFileSize(selected.byteLength)}` : "";
     fullCaption.textContent = "";
     fullCaption.hidden = true;
     prepared = undefined;
@@ -428,15 +440,16 @@ export function createSelectedMediaShare(options: {
           if (generation !== run || !valid(rep) || input.value.trim() !== text)
             return;
           if (!requireCurrentSource()) return;
+          const file = new File(parts as BlobPart[], rep.filename, {
+            type: rep.mime,
+          });
+          if (file.size !== rep.byteLength) throw Error("Selected file size mismatch");
           const link = await bounded(options.link(rep.parent.roomId, operation.signal, rep.parent));
           if (generation !== run || !valid(rep) || input.value.trim() !== text) return;
           if (!requireCurrentSource()) return;
           const caption = `${captionWithSource(text)}\n${inviteLine} ${link}`;
           const result = twitterText.parseTweet(caption);
           fit.textContent = `X: ${result.weightedLength}/280 weighted characters${result.valid ? "" : " — edit to fit"}`;
-          const file = new File(parts as BlobPart[], rep.filename, {
-            type: rep.mime,
-          });
           prepared = { rep, file, text: caption, captionReady: true, at: Date.now() };
           fullCaption.textContent = caption;
           fullCaption.hidden = false;
@@ -449,7 +462,8 @@ export function createSelectedMediaShare(options: {
             image.src = previewUrl;
             image.hidden = false;
           }
-          details.textContent = `${rep.label}${rep.durationMs ? ` · ${(rep.durationMs / 1000).toFixed(1)} seconds` : ""} · ${(file.size / 1048576).toFixed(1)} MB`;
+          const duration = rep.durationMs ? ` · ${(rep.durationMs / 1000).toFixed(1)} seconds` : "";
+          details.textContent = `Verified file size ${formatFileSize(file.size)}${duration}`;
           download.hidden = copy.hidden = false;
           try {
             native.hidden = !(
