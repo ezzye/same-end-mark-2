@@ -2,7 +2,7 @@
 
 ## What a member could share
 
-Two Chrome peers exchanged a generated video in a local room. The clip had been cut on a sound cue and carried a signed recording timestamp. The Share dialog on the receiving peer offered “Recorded moment · about 2026-11-17T12:00:00Z · Audio suggests a possible moment” as its editable caption. Preparing and copying it sent the same text to the clipboard with the sharer's credit and room link. The text described how a recording started and gave the reader no account of the action.
+Two Chrome peers exchanged a generated video in a local room. The host recorded a generated moving picture and entered the exact caption format an automatic sound cue produces. The app signed and transferred the clip through its ordinary media path. This tested the receiver’s Share behaviour on a known input. The Share dialog on the receiving peer offered “Recorded moment · about 2026-11-17T12:00:00Z · Audio suggests a possible moment” as its editable caption. Preparing and copying it sent the same text to the clipboard with the sharer's credit and room link. The text described how a recording started and gave the reader no account of the action.
 
 With the change, the same clip opens Share with an empty Caption field. Preparing without words focuses that field and asks the member to describe the moment. The verifier checked that this requests neither a room link nor file bytes. Once the member entered a caption, the preview and copy contained their words, the existing media credit and one link to the selected post. The clip downloaded as an MP4. Its bytes matched the file passed to the intercepted native sharing API. This did not send anything to a social service.
 
