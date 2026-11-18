@@ -9,7 +9,7 @@ test('late hydrate preserves independent user edits and cannot write before read
 test('serialized writes cannot resurrect a sent draft',async()=>{let finish;const writes=[],store={viewing:async()=>base,saveViewing:v=>new Promise(r=>{writes.push(v);if(writes.length===1)finish=r;else r()})};const c=createDurableViewing(store,until,{now:()=>now});await c.hydrate();c.update('draft','unsent');const flushing=c.flush();c.update('draft','');const again=c.flush();finish();await Promise.all([flushing,again]);assert.deepEqual(writes.map(v=>v.draft),['unsent','']);c.close()});
 test('expires and rejects incompatible or malformed positions without playback intent',()=>{const p={post:'post',asset:'hash',kind:'video',seconds:2,duration:10,expires:8000};const saved={...base,positions:[p,{...p,kind:'audio',seconds:12},{...p,expires:1000}],playing:true};const clean=cleanViewing(saved,until,now);assert.deepEqual(clean.positions,[p]);assert.equal('playing' in clean,false);assert.deepEqual(cleanViewing(saved,until,until).positions,[]);assert.equal(cleanViewing(saved,until+1,now).draft,'')});
 test('viewing state shares R73 generation fence and room namespace',async()=>{const room='durable-room',key='public-a',a=await openSocialFeedDisk(room,key),b=await openSocialFeedDisk(room,'public-b');await a.saveViewing(base);assert.equal((await a.viewing()).draft,'old');assert.equal(await b.viewing(),undefined);await deleteSocialFeedDisk(room,key);await assert.rejects(a.saveViewing(base),/changed/);await assert.rejects(a.viewing(),/changed/);const fresh=await openSocialFeedDisk(room,key);assert.equal(await fresh.viewing(),undefined);a.close();b.close();fresh.close();await deleteSocialFeedDisk(room,'public-b')});
-test('a newer position for A preserves hydrated B and an ended A stays deleted',async()=>{const a={post:'a',asset:'a-hash',kind:'video',seconds:3,duration:10,expires:8000},b={...a,post:'b',asset:'b-hash'};let resolve;const store={viewing:()=>new Promise(r=>resolve=r),saveViewing:async()=>{}};const c=createDurableViewing(store,until,{now:()=>now});const loading=c.hydrate();c.update('positions',[{...a,seconds:4}]);resolve({...base,positions:[a,b]});await loading;assert.deepEqual(c.snapshot().positions.map(x=>[x.post,x.seconds]),[['b',3],['a',4]]);c.close();let resolve2;const d=createDurableViewing({...store,viewing:()=>new Promise(r=>resolve2=r)},until,{now:()=>now});const loading2=d.hydrate();d.update('positions',[a]);d.update('positions',[]);resolve2({...base,positions:[a,b]});await loading2;assert.deepEqual(d.snapshot().positions.map(x=>x.post),['b']);d.close()});
+test('a newer position for A preserves hydrated B and an ended A stays deleted',async()=>{const a={post:'a',asset:'a-hash',kind:'video',seconds:3,duration:10,expires:8000},b={...a,post:'b',asset:'b-hash'};let resolve;const store={viewing:()=>new Promise(r=>resolve=r),saveViewing:async()=>{}};const c=createDurableViewing(store,until,{now:()=>now});const loading=c.hydrate();c.setPosition({...a,seconds:4});resolve({...base,positions:[a,b]});await loading;assert.deepEqual(c.snapshot().positions.map(x=>[x.post,x.seconds]),[['b',3],['a',4]]);c.close();let resolve2;const d=createDurableViewing({...store,viewing:()=>new Promise(r=>resolve2=r)},until,{now:()=>now});const loading2=d.hydrate();d.setPosition(a);d.removePosition(a.kind,a.post,a.asset);resolve2({...base,positions:[a,b]});await loading2;assert.deepEqual(d.snapshot().positions.map(x=>x.post),['b']);d.close()});
 
 test('a failed write reports failure and can be retried without losing the draft',async()=>{let failures=0, attempts=0,written;const c=createDurableViewing({viewing:async()=>base,saveViewing:async value=>{if(++attempts===1)throw Error('quota');written=value} },until,{now:()=>now,failed:()=>failures++});await c.hydrate();c.update('draft','keep');assert.equal(await c.flush(),false);assert.equal(failures,1);assert.equal(await c.flush(),true);assert.equal(written.draft,'keep');c.close()});
 
@@ -61,7 +61,7 @@ test('late hydration keeps saved drafts at capacity and reports unsaved new edit
 
 test('two owners merge distinct draft edits and stale playback cannot resurrect a cleared draft',async()=>{
  const room='reply-cross-tab',key='public',diskA=await openSocialFeedDisk(room,key),diskB=await openSocialFeedDisk(room,key),roomUntil=Date.now()+60000;
- const make=disk=>createDurableViewing({viewing:()=>disk.viewing(),saveViewing:(v,p)=>disk.saveViewing(v,p)},roomUntil);
+ const make=disk=>createDurableViewing({viewing:()=>disk.viewing(),saveViewing:(...args)=>disk.saveViewing(...args)},roomUntil);
  const a=make(diskA),b=make(diskB),pa={kind:'clip',id:'a'},pb={kind:'clip',id:'b'}; await Promise.all([a.hydrate(),b.hydrate()]);
  a.setReplyDraft(pa,'sig',roomUntil,'A'); await a.flush(); b.setReplyDraft(pb,'sig',roomUntil,'B'); await b.flush();
  assert.deepEqual((await diskA.viewing()).replyDrafts.map(d=>d.text).sort(),['A','B']);
@@ -71,7 +71,7 @@ test('two owners merge distinct draft edits and stale playback cannot resurrect 
 });
 test('cross-owner capacity rejection reports the unsaved draft and keeps all saved drafts',async()=>{
  const room='reply-cross-cap',key='public',diskA=await openSocialFeedDisk(room,key),diskB=await openSocialFeedDisk(room,key),roomUntil=Date.now()+60000;let rejected;
- const make=(disk,options={})=>createDurableViewing({viewing:()=>disk.viewing(),saveViewing:(v,p)=>disk.saveViewing(v,p)},roomUntil,options);
+ const make=(disk,options={})=>createDurableViewing({viewing:()=>disk.viewing(),saveViewing:(...args)=>disk.saveViewing(...args)},roomUntil,options);
  const a=make(diskA),b=make(diskB,{replyDraftsRejected:d=>rejected=d});await Promise.all([a.hydrate(),b.hydrate()]);
  for(let i=0;i<24;i++)a.setReplyDraft({kind:'clip',id:`p-${i}`},'sig',roomUntil,`draft ${i}`);await a.flush();
  const parent={kind:'clip',id:'overflow'};assert.equal(b.setReplyDraft(parent,'sig',roomUntil,'keep visible'),true);await b.flush();
@@ -99,4 +99,191 @@ test('reading presentation is optional, finite and scoped to the retained anchor
  assert.deepEqual(clean({...anchor,detailsOpen:'true',pausedVideo:[]}),anchor);
  assert.deepEqual(clean({...anchor,pausedVideo:'x'.repeat(257)}),anchor);
  assert.equal(clean({...expanded,expires:now}),null);
+});
+
+test('independent viewing edits survive saves by another hydrated page', async () => {
+ const room = 'viewing-cross-tab', key = 'public', roomUntil = Date.now() + 60000;
+ const diskA = await openSocialFeedDisk(room, key), diskB = await openSocialFeedDisk(room, key);
+ const a = createDurableViewing(diskA, roomUntil), b = createDurableViewing(diskB, roomUntil);
+ const positionA = {post:'a', asset:'a-hash', kind:'video', seconds:3, duration:10, expires:roomUntil};
+ const positionB = {...positionA, post:'b', asset:'b-hash', kind:'audio'};
+ const selected = {post:positionA.post, asset:positionA.asset, expires:roomUntil};
+ const anchor = {post:positionB.post, asset:positionB.asset, expires:roomUntil, offset:-134};
+ try {
+  await Promise.all([a.hydrate(), b.hydrate()]);
+  a.update('draft', 'Type here');
+  a.update('muted', true);
+  a.update('selected', selected);
+  a.setPosition(positionA);
+  assert.equal(await a.flush(), true);
+  b.update('anchor', anchor);
+  b.setPosition(positionB);
+  assert.equal(await b.flush(), true);
+
+  const saved = await diskA.viewing();
+  assert.equal(saved.draft, 'Type here');
+  assert.equal(saved.muted, true);
+  assert.deepEqual(saved.selected, selected);
+  assert.deepEqual(saved.anchor, anchor);
+  assert.deepEqual(saved.positions, [positionA, positionB]);
+ } finally {
+  a.close(); b.close(); diskA.close(); diskB.close();
+  await deleteSocialFeedDisk(room, key);
+ }
+});
+
+test('stale page cannot resurrect cleared viewing fields or an ended asset', async () => {
+ const room = 'viewing-cross-tab-clear', key = 'public', roomUntil = Date.now() + 60000;
+ const diskA = await openSocialFeedDisk(room, key), diskB = await openSocialFeedDisk(room, key);
+ const a = createDurableViewing(diskA, roomUntil), b = createDurableViewing(diskB, roomUntil);
+ const ended = {post:'ended', asset:'ended-hash', kind:'video', seconds:3, duration:10, expires:roomUntil};
+ const paused = {...ended, post:'paused', asset:'paused-hash'};
+ const selected = {post:ended.post, asset:ended.asset, expires:roomUntil};
+ try {
+  await diskA.saveViewing({...base, until:roomUntil, selected, anchor:{...selected, offset:25}, positions:[ended]});
+  await Promise.all([a.hydrate(), b.hydrate()]);
+  a.update('draft', '');
+  a.update('muted', false);
+  a.update('selected', null);
+  a.update('anchor', null);
+  a.removePosition(ended.kind, ended.post, ended.asset);
+  assert.equal(await a.flush(), true);
+  b.setPosition(paused);
+  assert.equal(await b.flush(), true);
+
+  const saved = await diskA.viewing();
+  assert.equal(saved.draft, '');
+  assert.equal(saved.muted, false);
+  assert.equal(saved.selected, null);
+  assert.equal(saved.anchor, null);
+  assert.deepEqual(saved.positions, [paused]);
+ } finally {
+  a.close(); b.close(); diskA.close(); diskB.close();
+  await deleteSocialFeedDisk(room, key);
+ }
+});
+
+test('position cap evicts the oldest saved asset when another page adds a bookmark', async () => {
+ const room = 'viewing-cross-tab-cap', key = 'public', roomUntil = Date.now() + 60000;
+ const diskA = await openSocialFeedDisk(room, key), diskB = await openSocialFeedDisk(room, key);
+ const a = createDurableViewing(diskA, roomUntil), b = createDurableViewing(diskB, roomUntil);
+ const position = i => ({post:`post-${i}`, asset:`hash-${i}`, kind:'video', seconds:3, duration:10, expires:roomUntil});
+ const original = Array.from({length:64}, (_, i) => position(i));
+ const renewed = {...original[0], seconds:5};
+ try {
+  await diskA.saveViewing({...base, until:roomUntil, positions:original});
+  await Promise.all([a.hydrate(), b.hydrate()]);
+  a.setPosition(renewed);
+  assert.equal(await a.flush(), true);
+  b.setPosition(position(64));
+  assert.equal(await b.flush(), true);
+
+  assert.equal(b.snapshot().positions.length, 64);
+  assert.deepEqual((await diskA.viewing()).positions, [...original.slice(2), renewed, position(64)]);
+ } finally {
+  a.close(); b.close(); diskA.close(); diskB.close();
+  await deleteSocialFeedDisk(room, key);
+ }
+});
+
+test('a queued edit retries after a pending save fails and a flush already joined it', async t => {
+ t.mock.timers.enable({apis:['setTimeout']});
+ const p = {post:'a', asset:'hash', kind:'video', seconds:3, duration:10, expires:8000};
+ let reject, resolveRetry;
+ const calls = [], retry = new Promise(resolve => { resolveRetry = resolve; });
+ const c = createDurableViewing({
+  viewing: async () => base,
+  saveViewing: async (_value, _replies, changes) => {
+   calls.push(changes.positions);
+   if (calls.length === 1) return new Promise((_, fail) => { reject = fail; });
+   resolveRetry();
+  },
+ }, until, {now:() => now});
+ try {
+  await c.hydrate();
+  c.setPosition(p);
+  const first = c.flush();
+  c.removePosition(p.kind, p.post, p.asset);
+  const joined = c.flush();
+  reject(Error('quota'));
+  assert.deepEqual(await Promise.all([first, joined]), [false, false]);
+
+  t.mock.timers.runAll();
+  assert.equal(calls.length, 2);
+  await retry;
+  assert.deepEqual(calls, [[p], [{kind:p.kind, post:p.post, asset:p.asset, remove:true}]]);
+ } finally {
+  c.close();
+ }
+});
+
+for (const beforeHydration of [true, false]) {
+ test(`pending position edits stay bounded ${beforeHydration ? 'before hydration' : 'after repeated write failures'}`, async () => {
+  const room = `pending-position-cap-${beforeHydration}`, key = 'public', roomUntil = Date.now() + 60000;
+  const disk = await openSocialFeedDisk(room, key), writes = [], failures = [];
+  const position = i => ({post:`post-${i}`, asset:`hash-${i}`, kind:'video', seconds:3, duration:10, expires:roomUntil});
+  const ended = position('ended'), extra = position('extra');
+  let fail = !beforeHydration;
+  const controller = createDurableViewing({
+   viewing: () => disk.viewing(),
+   saveViewing: (state, replies, changes) => {
+    writes.push(changes.positions);
+    if (fail) throw Error('Storage unavailable');
+    return disk.saveViewing(state, replies, changes);
+   },
+  }, roomUntil, {failed: reason => failures.push(reason)});
+  try {
+   await disk.saveViewing({...base, until:roomUntil, positions:[ended]});
+   if (!beforeHydration) await controller.hydrate();
+   assert.equal(controller.removePosition(ended.kind, ended.post, ended.asset), true);
+   for (let i = 0; i < 127; i++) assert.equal(controller.setPosition(position(i)), true);
+   if (!beforeHydration) {
+    assert.equal(await controller.flush(), false);
+    assert.equal(await controller.flush(), false);
+   }
+   for (let i = 0; i < 10; i++) {
+    assert.equal(controller.setPosition(extra), false);
+    assert.equal(controller.removePosition('audio', extra.post, extra.asset), false);
+   }
+   assert.equal(failures.filter(reason => reason === 'position-capacity').length, 1);
+   if (beforeHydration) {
+    assert.equal(writes.length, 0);
+    await controller.hydrate();
+   }
+   assert.equal(controller.setPosition({...position(0), seconds:5}), true);
+   fail = false;
+   assert.equal(await controller.flush(), true);
+   const last = writes.at(-1);
+   assert.ok(writes.every(batch => batch.length === 128));
+   assert.deepEqual(last[0], {kind:ended.kind, post:ended.post, asset:ended.asset, remove:true});
+   assert.deepEqual(last.at(-1), {...position(0), seconds:5});
+   const saved = (await disk.viewing()).positions;
+   assert.equal(saved.length, 64);
+   assert.ok(saved.every(p => p.post !== ended.post && p.post !== extra.post));
+
+   assert.equal(controller.setPosition(extra), true);
+   assert.equal(await controller.flush(), true);
+   assert.deepEqual((await disk.viewing()).positions.at(-1), extra);
+  } finally {
+   controller.close(); disk.close();
+   await deleteSocialFeedDisk(room, key);
+  }
+ });
+}
+
+test('an incomplete or malformed position update never deletes a saved bookmark', async () => {
+ const room = 'malformed-position-update', key = 'public', roomUntil = Date.now() + 60000;
+ const disk = await openSocialFeedDisk(room, key);
+ const position = {post:'post', asset:'asset', kind:'video', seconds:3, duration:10, expires:roomUntil};
+ const initial = {...base, until:roomUntil, positions:[position]};
+ try {
+  await disk.saveViewing(initial);
+  await disk.saveViewing(initial, [], {fields:[], positions:[
+   null, {kind:'video', post:'post', asset:'asset'}, {...position, seconds:NaN}, {...position, remove:false},
+  ]});
+  assert.deepEqual((await disk.viewing()).positions, [position]);
+ } finally {
+  disk.close();
+  await deleteSocialFeedDisk(room, key);
+ }
 });
