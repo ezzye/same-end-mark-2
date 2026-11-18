@@ -52,6 +52,9 @@ const cases = [
     expected: 'NOR 1-1 SOU 45:00',
     light: true,
   },
+  { id: 'dark-stat-caption', top: 'HAL 1 - 0 MAR 34:36', qualifier: 'CORNERS', expected: null },
+  { id: 'dark-replay-caption', top: 'HAL 1 - 0 MAR 34:36', qualifier: 'REPLAY', expected: null },
+  { id: 'dark-repeat', top: 'HAL 1 - 0 MAR 34:36', qualifier: 'HAL 1 - 0 MAR 34:36', expected: null },
   { id: 'adjacent-stat-caption', top: 'NOR 1 - 1 SOU', qualifier: 'CORNERS', light: true, expected: null },
   { id: 'adjacent-replay-caption', top: 'NOR 1 - 1 SOU', qualifier: 'REPLAY', light: true, expected: null },
   { id: 'lower-round-4', bottom: 'ROUND 4', expected: 'ROUND 4' },
@@ -182,9 +185,9 @@ try {
           draw(test.top, 36);
           draw(test.bottom, 620);
           if (test.qualifier) {
-            // The dark label belongs to the statistic/replay but sits outside the light ribbon.
+            // Keep the entire secondary label visible to the full-band OCR pass.
             c.fillStyle='#18232a';
-            c.fillRect(40,84,210,41);
+            c.fillRect(40,84,Math.max(210, Math.ceil(c.measureText(test.qualifier).width) + 28),41);
             c.fillStyle='white';
             c.fillText(test.qualifier,54,88);
           }

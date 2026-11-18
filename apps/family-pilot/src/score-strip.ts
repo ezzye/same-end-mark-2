@@ -16,6 +16,7 @@ type StripReader = {
 
 type BandRibbons = {
   ribbon?: ScoreStripBox;
+  darkPanel?: ScoreStripBox;
   splitGraphic: boolean;
   ambiguous?: true;
 };
@@ -222,6 +223,7 @@ export function inspectScoreStrips(image: Pixels): BandRibbons {
     w = Math.ceil(width / stride),
     h = Math.ceil(height / stride);
   const mask = new Uint8Array(w * h);
+  const dark = new Uint8Array(mask.length);
   for (let y = 0; y < h; y++)
     for (let x = 0; x < w; x++) {
       const i = (y * stride * width + x * stride) * 4,
@@ -229,7 +231,9 @@ export function inspectScoreStrips(image: Pixels): BandRibbons {
         g = data[i + 1],
         b = data[i + 2],
         lo = Math.min(r, g, b);
-      if (lo >= 151 && r + g + b >= 535 && Math.max(r, g, b) - lo < 62)
+      const hi = Math.max(r, g, b);
+      if (hi < 68 && hi - lo < 32) dark[y * w + x] = 1;
+      if (lo >= 151 && r + g + b >= 535 && hi - lo < 62)
         mask[y * w + x] = 1;
     }
   const queue = new Int32Array(mask.length);
@@ -343,18 +347,31 @@ export function inspectScoreStrips(image: Pixels): BandRibbons {
   if (splitGraphic) return { splitGraphic };
   const straight = straightRibbon(light, w, h);
   if (straight === 'ambiguous') return { splitGraphic, ambiguous: true };
-  if (!straight) return { splitGraphic };
-  const x = Math.max(0, (straight.x - 1) * stride);
-  const y = Math.max(0, (straight.y - 1) * stride);
-  return {
-    ribbon: {
-      x,
-      y,
-      width: Math.min(width, (straight.x + straight.width + 1) * stride) - x,
-      height: Math.min(height, (straight.y + straight.height + 1) * stride) - y,
-    },
-    splitGraphic,
+  const panel = straight ?? straightRibbon(dark, w, h);
+  if (panel === 'ambiguous') return { splitGraphic, ambiguous: true };
+  if (!panel) return { splitGraphic };
+  if (!straight) {
+    // Only invert a dark plate with visible light lettering. Both the full
+    // plate and the rest of the band still go through the usual OCR checks.
+    let darkPixels = 0, lightPixels = 0;
+    for (let y = panel.y; y < panel.y + panel.height; y++) {
+      for (let x = panel.x; x < panel.x + panel.width; x++) {
+        darkPixels += dark[y * w + x];
+        lightPixels += light[y * w + x];
+      }
+    }
+    const area = panel.width * panel.height;
+    if (darkPixels < area * 0.65 || lightPixels < area * 0.035) return { splitGraphic };
+  }
+  const x = Math.max(0, (panel.x - 1) * stride);
+  const y = Math.max(0, (panel.y - 1) * stride);
+  const box = {
+    x,
+    y,
+    width: Math.min(width, (panel.x + panel.width + 1) * stride) - x,
+    height: Math.min(height, (panel.y + panel.height + 1) * stride) - y,
   };
+  return straight ? { ribbon: box, splitGraphic } : { darkPanel: box, splitGraphic };
 }
 
 export function parseScoreStrip(text: string) {

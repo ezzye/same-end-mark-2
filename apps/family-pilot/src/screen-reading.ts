@@ -195,10 +195,12 @@ export async function cropScreenReadingFrame(frame:ImageBitmap,hint?:ScoreRibbon
  const strips:NonNullable<ScreenReadingCrops['strips']>=[];
  const splitEdges:Edge[]=[];
  const crop=async(edge:Edge,y:number)=>{
+  let darkPanel:ScoreStripBox|undefined;
   if(localContext&&local.width>=320&&local.height>=38){
    localContext.drawImage(frame,0,y,frame.width,band,0,0,local.width,local.height);
    const pixels=localContext.getImageData(0,0,local.width,local.height);
    const found=inspectScoreStrips(pixels);
+   darkPanel=found.darkPanel;
    if(found.splitGraphic || ('ambiguous' in found && found.ambiguous))splitEdges.push(edge);
    const candidates:{box:ScoreStripBox;prior?:ScoreRibbonHint}[]=[];
    if(found.ribbon)candidates.push({box:found.ribbon});
@@ -226,6 +228,15 @@ export async function cropScreenReadingFrame(frame:ImageBitmap,hint?:ScoreRibbon
    }
   }
   context.drawImage(frame,0,y,frame.width,band,0,0,size.width,size.height);
+  if(darkPanel){
+   const sx=size.width/local.width,sy=size.height/local.height;
+   const x=Math.floor(darkPanel.x*sx),y=Math.floor(darkPanel.y*sy);
+   context.save();
+   context.globalCompositeOperation='difference';
+   context.fillStyle='white';
+   context.fillRect(x,y,Math.ceil((darkPanel.x+darkPanel.width)*sx)-x,Math.ceil((darkPanel.y+darkPanel.height)*sy)-y);
+   context.restore();
+  }
   return png(canvas);
  };
  const top=await crop('top',0),bottom=await crop('bottom',frame.height-band);
