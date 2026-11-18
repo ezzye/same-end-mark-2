@@ -21,3 +21,15 @@ A separate private check replayed four fixed sampling schedules through the real
 A private remux preserved the original video pixels at seven times across the 80-second archive excerpt. A receiving-room trial starting at the beginning confirmed both scores on the host, with an unreadable gap on the old-score side. No clip arrived. A detector-only replay produced the right bracket when four consecutive readings were clear. Adding one actual unreadable frame suppressed it. These results measure the same recorded play.
 
 A generated peer-room trace reproduced a recorder race. The reader proposed the interval through 38.861 seconds while the newest sealed fragment still started at 36 seconds. The controller discarded the cue before it entered the queue. It can now wait up to six seconds for a missing tail of at most four seconds when the contiguous recording already spans the lead-in through the old score. Publication rechecks the exact exported interval, source, advertising and current permission. No new footage can stand in for the missing earlier interval.
+
+## Receiving-room evidence
+
+On the fixed bundle, a generated two-peer room delivered a signed 18-second highlight. The receiver fetched its manifest from the other participant. The verified score glyph changed across the 300 frames presented after Play. There was no playback before Play.
+
+The trial beginning at the start of the saved Spain–England excerpt delivered an 18.023-second, 1,162,599-byte signed clip. The viewer had to choose Play. Its browser presented 439 frames and decoded 213,785 audio bytes. No one listened to the speaker during this trial.
+
+The independent editorial reviewer read ESP 0–0 ENG at 44:29 and ESP 0–1 ENG at 44:33 in the received footage. The penalty setup, strike and celebration were visible. The card said “On screen: ESP 0–0 ENG → ESP 0–1 ENG.”
+
+Starting three seconds later missed the same play. Both scores reached the host preview, but the graphic disappeared between qualifying samples. Four fixed offline sampling schedules of this single event separately yielded one correct nomination and three misses. One raw frame misidentified a team code, which did not produce a highlight. This is timing sensitivity for one goal.
+
+The full application suite in the release worktree passed 2,315 tests, with TypeScript and document validation also passing. Trials used independent Mac Chromium contexts. The private match trial used the programme’s original video stream in a local file capture with its audio. None of its pixels or sound were published to the public site. Phone and separate-network checks for this addition remain open.
