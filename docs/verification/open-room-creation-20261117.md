@@ -29,3 +29,5 @@ A Mac started an unlisted room using the deployed coordinator after PR #409. Wit
 The first browser launch used a mismatched executable version and stopped before the room test. A run with the pinned executable then timed out after the phone touched Join. The successful diagnostic run waited for the button handler and recorded trusted touch events. The control was enabled when measured, so the earlier timeout has no confirmed cause.
 
 At 01:45 UTC on 18 November, four consecutive requests from the same Mac network created four unlisted rooms using the production homepage's coordinator and room profile. All four returned HTTP 201. This exercised the public creation endpoint. The two homepage button checks are recorded above.
+
+At 05:29 UTC on 18 November, a fresh production check from one network started four distinct rooms consecutively with the normal homepage room profile. Each returned HTTP 201, and all four were absent from the public directory. Independent review confirmed the current ordinary coordinator bypasses the historical creation counters and slot pool.
