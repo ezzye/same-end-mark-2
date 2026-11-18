@@ -229,6 +229,22 @@ test('social manual captions remain visible before and after AI enrichment',()=>
  assert.equal(f.timeline.firstElementChild,row);assert.match(description.textContent,/A supporter explains this moment\./);assert.match(description.textContent,/Caption: The commentary discusses a pass\./);const details=row.children.find(node=>node.tag==='div').children.find(node=>node.tag==='details');assert(details.children.some(node=>/Caption from the clip's sound\. Sampled audio/.test(node.textContent)));
 });
 
+test('social scoreboard clips keep their visible observation, sharer note and sampled caption',()=>{
+ const f=fixture(),state={local:true,available:1,busy:false};
+ const scoreboard={...clip,value:{...clip.value,manifest:{sha256:'hash'},caption:'Score: ESP ENG 0-0>0-1 · partial · Source: Shared football tab'}};
+ const view=createTimelineView(f.timeline,new f.Element(),f.latest,()=>state,()=>{});
+ view.setSocialFeed(true);view.render([scoreboard]);
+ const row=f.timeline.firstElementChild,[note,description]=row.children[1].children;
+ const observation='On screen: ESP 0–0 ENG → ESP 0–1 ENG.';
+ assert.equal(note.textContent,'Sharer’s note · Shared football tab');
+ assert.equal(description.textContent,observation);
+ state.description={clipId:'one',manifestSha256:'hash',durationMs:scoreboard.value.durationMs,signature:'signed',text:'The commentary discusses a pass.',evidence:[{transcript:{sampleStartMs:0,sampleEndMs:1000}}]};
+ view.render([scoreboard]);
+ assert.equal(f.timeline.firstElementChild,row);
+ assert.equal(description.textContent,observation+'\n\nCaption: The commentary discusses a pass.');
+ assert.equal(note.hidden,false);
+});
+
 test('standalone still retains hidden state until a picture is loaded',()=>{
  const f=fixture(),still={key:'image:one',type:'image',value:{clipId:'one',version:'semk2-clip-still/1',issuedAtMs:1000,atMs:500,width:320,height:180,imageDescriptor:{}}},state={local:false,available:0,busy:false,picture:{available:false,busy:false}};
  const api=createTimelineView(f.timeline,new f.Element(),f.latest,()=>state,()=>{});api.setSocialFeed(true);api.render([still]);const picture=f.timeline.firstElementChild.children[1].children[0];assert.equal(picture.hidden,true);
