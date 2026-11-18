@@ -118,7 +118,8 @@ async function verifyAsset(path, bytes, phase) {
 // additionally records the controlled canvas frames for the private adapter.
 function instrument({source, signalUrl, unchanged, changeAtMs, recorded, speechOverlap}) {
   const probe = window.__scoreHighlight = {connections: [], rooms: [], cards: [], captureRequests: 0,
-    draws: 0, grabs: [], readings: [], microphoneRequests: 0, playAttempts: 0, playEvents: 0, binaryBytes: 0, actions: []};
+    draws: 0, grabs: [], readings: [], microphoneRequests: 0, playAttempts: 0, playEvents: 0, binaryBytes: 0, actions: [],
+    standaloneScoreMessages: 0};
   const seenCards = new Set();
   function watch(channel) {
     channel.addEventListener('message', event => {
@@ -128,6 +129,7 @@ function instrument({source, signalUrl, unchanged, changeAtMs, recorded, speechO
       }
       try {
         const message = JSON.parse(event.data);
+        if (message.type === 'match-update' && message.kind === 'screen-score') probe.standaloneScoreMessages++;
         if (message.type === 'clip-card' && !seenCards.has(message.clipId) && probe.cards.length < 64) {
           seenCards.add(message.clipId);
           probe.cards.push(message);
@@ -318,7 +320,7 @@ async function installScoreLogpoints(context, page) {
   };
   const offer = unique(/function observeScoreChange\(lastOldMonoMs,/);
   const endOffer = unique(/^    }$/, offer + 1, lines.findIndex((line, index) => index > offer && line.includes('return { start, stop, wake, observeExcitement,')));
-  const event = unique(/function selectScoreHighlight\(lastOld, firstChanged, confirmed, score\)/);
+  const event = unique(/function selectScoreHighlight\(lastOld, firstChanged, confirmed, score, observation\)/);
   const plan = unique(/const result = planContextWindow\(safe, score \? cue\.selection/);
   const exportJob = unique(/const scoreChange = job\.cue\?\.hint === "scoreboard"/);
   const reading = unique(/const \{ reading: parsed, round, edge, roundEdge: sampleRoundEdge, layout, hint \} = decision;/);
@@ -798,6 +800,16 @@ try {
       playAttempts: playback.playAttempts, manifestRequestedBytes: requestedManifest.length, manifestServedBytes: servedManifest.length};
     report.checks.selectedManifestFetchedFromSharer = true;
     if (!recorded) await viewer.locator('#clip-player').screenshot({path: reportPath + '.video.png', timeout: 5_000});
+    if (!recorded && !speechOverlap) {
+      mark('confirm-no-standalone-score-after-video');
+      // Wait past the fallback deadline measured from the confirmed newer board.
+      await host.waitForFunction(until => performance.now() - window.__scoreHighlight.startedMono >= until,
+        report.laterReading.atMs + 31_000, {timeout: 35_000});
+      assert.equal(await viewer.evaluate(() => window.__scoreHighlight.standaloneScoreMessages), 0);
+      assert.equal(await viewer.locator('#room-timeline > li[data-match-kind="screen-score"]').count(), 0);
+      assert.equal((await viewer.evaluate(() => window.__scoreHighlight.cards)).length, 1);
+      report.checks.noStandaloneScoreAfterVideo = true;
+    }
     if (speechOverlap) {
       assert.equal((await host.evaluate(() => window.__scoreOverlapHost.commits())).length, 1);
       assert.equal((await viewer.evaluate(() => window.__scoreHighlight.cards)).length, 1);

@@ -4,6 +4,8 @@
 // pinned by PILOT_EXCERPT_SHA256, with unmodified OCR. --recorded-omission
 // deliberately blanks part of the excerpt's picture, using the same stock OCR.
 // --published runs only the synthetic scenario against pinned Pages plus coordinator.
+// --export-failure, --export-failure-baseline and --published-export-failure
+// run the same four-reading transition with a host-only remux input failure.
 // Set PILOT_DEPLOYMENT_FILE and PILOT_PAGES_DIR to the release's local readback inputs.
 import assert from 'node:assert/strict';
 import {createHash, randomBytes} from 'node:crypto';
@@ -17,9 +19,11 @@ import {launchResourceBrowser} from './owned-resource-browser.mjs';
 import {allowedPublicRequest, publicAppAssets} from './public-app-assets.mjs';
 
 const args = process.argv.slice(2);
-assert(args.length <= 1 && args.every(arg => ['--baseline', '--recorded-excerpt', '--recorded-omission', '--published'].includes(arg)));
-const baseline = args.includes('--baseline'), omitted = args.includes('--recorded-omission');
-const recorded = omitted || args.includes('--recorded-excerpt'), published = args.includes('--published');
+assert(args.length <= 1 && args.every(arg => ['--baseline', '--recorded-excerpt', '--recorded-omission', '--published',
+  '--export-failure', '--export-failure-baseline', '--published-export-failure'].includes(arg)));
+const exportFailure = args[0]?.includes('export-failure') ?? false;
+const baseline = args[0]?.endsWith('baseline') ?? false, omitted = args.includes('--recorded-omission');
+const recorded = omitted || args.includes('--recorded-excerpt'), published = args[0]?.startsWith('--published') ?? false;
 const omission = omitted ? {startSeconds: 34, endSeconds: 51} : undefined;
 const {PILOT_BROWSER: executablePath, PILOT_VERSION: version, PILOT_REPORT: reportPath,
   PILOT_APP_SHA256: appHash, PILOT_EXCERPT: excerpt, PILOT_EXCERPT_SHA256: excerptHash,
@@ -33,7 +37,8 @@ const compact = error => String(error?.message ?? error).split(/\r?\n/, 1)[0]
   .replace(/(?:https?|wss?|file):\/\/\S+/gi, '[URL]').replace(/[A-Za-z0-9_-]{26,}/g, '[id]').slice(0, 180);
 const before = 'ESP 0–0 ENG', after = 'ESP 0–1 ENG';
 const scoreWireCaption = 'Score: ESP ENG 0-0>0-1';
-const scenario = published ? 'published-controlled-omission' : baseline ? 'baseline' :
+const scenario = exportFailure ? (published ? 'published-export-failure' : baseline ? 'export-failure-baseline' : 'export-failure') :
+  published ? 'published-controlled-omission' : baseline ? 'baseline' :
   omitted ? 'private-excerpt-with-omission' : recorded ? 'private-excerpt' : 'controlled-omission';
 const report = {scenario,
   appHash, startedAt: new Date().toISOString(), checks: {}, errors: [], blocked: [], observations: {}, passed: false};
@@ -54,16 +59,36 @@ function mark(value) {
 }
 
 // Observe real room traffic. The only source substitution is the picker result.
-// In the controlled scenario only the OCR worker runtime is also substituted.
-function probePage({source, recorded, omission, signal}) {
+// Controlled runs substitute the OCR runtime. The export failure run also
+// denies the remuxer's multi-part raw MP4 Blob at the host's browser boundary.
+function probePage({source, recorded, omission, signal, exportFailure}) {
   const probe = window.__screenScoreBrowser = {connected: false, matches: [], clips: [], reads: [],
     captured: [], captureRequests: 0, playCalls: 0, playingEvents: 0, microphoneRequests: 0};
+  if (exportFailure) probe.firstScoreReceiptAtMs = null;
+  if (source && exportFailure) {
+    probe.exportFaults = [];
+    const box = part => part instanceof ArrayBuffer && part.byteLength >= 8
+      ? String.fromCharCode(...new Uint8Array(part, 4, 4)) : '';
+    window.Blob = new Proxy(window.Blob, {construct(target, args, newTarget) {
+      const [parts, options] = args;
+      if (probe.captured[3]?.fixtureDecision === 'changed score' && !options &&
+          Array.isArray(parts) && parts.length >= 2 && parts.every(part => part instanceof ArrayBuffer) &&
+          box(parts[0]) === 'ftyp' && box(parts[1]) === 'moof') {
+        probe.exportFaults.push({atMs: Math.round(performance.now() - probe.started), wallMs: Date.now(), parts: parts.length});
+        throw new DOMException('Controlled clip-window input refused', 'QuotaExceededError');
+      }
+      return Reflect.construct(target, args, newTarget);
+    }});
+  }
   function watch(channel) {
     channel.addEventListener('message', ({data}) => {
       if (typeof data !== 'string') return;
       try {
         const entry = JSON.parse(data);
-        if (entry.type === 'match-update' && probe.matches.length < 32) probe.matches.push(entry);
+        if (entry.type === 'match-update' && probe.matches.length < 32) {
+          probe.matches.push(entry);
+          if (exportFailure && entry.kind === 'screen-score') probe.firstScoreReceiptAtMs ??= Date.now();
+        }
         if (entry.type === 'clip-card' && probe.clips.length < 32 && !probe.clips.includes(entry.caption)) probe.clips.push(entry.caption);
       } catch {}
     });
@@ -173,14 +198,15 @@ export async function createScreenReadingEngine() {
   const isTop = lastFrame !== frame;
   lastFrame = frame;
   if (!isTop) return {text: '', confidence: 0};
-  if (number === 3) {
+  if (${!exportFailure} && number === 3) {
    frame.fixtureDecision = 'blank';
    return {text: '', confidence: 0};
   }
   const seconds = 44 * 60 + Math.floor(frame.atMs / 1000);
   const clock = Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
-  const goals = Number(number >= 4);
+  const goals = Number(number >= ${exportFailure ? 3 : 4});
   frame.fixtureDecision = goals ? 'changed score' : 'old score';
+  frame.fixtureClock = clock;
   return {text: 'ESP 0-' + goals + ' ENG ' + clock, confidence: 98};
  }};
 }
@@ -206,7 +232,7 @@ async function traceRecordedReads(context, page) {
 
 async function addPeer(label, source, createKey) {
   const context = await owner.browser.newContext({viewport: source ? {width: 1280, height: 900} : {width: 390, height: 844}, serviceWorkers: 'block'});
-  await context.addInitScript(probePage, {source, recorded, omission, signal: spec.signal});
+  await context.addInitScript(probePage, {source, recorded, omission, signal: spec.signal, exportFailure});
   await context.route('**/*', async route => {
     const request = route.request(), url = new URL(request.url());
     const path = url.pathname, method = request.method();
@@ -282,16 +308,17 @@ async function loadExcerpt() {
 }
 async function observations(page) {
   return page.evaluate(() => {
-    const {captured, reads, matches, clips, playCalls, playingEvents, microphoneRequests,
-      omittedPictureWithAudioTracks} = window.__screenScoreBrowser;
+    const {captured, reads, matches, clips, playCalls, playingEvents, microphoneRequests, exportFaults,
+      firstScoreReceiptAtMs, omittedPictureWithAudioTracks} = window.__screenScoreBrowser;
     return {captured, reads, clips, screenScores: new Set(matches.filter(e => e.kind === 'screen-score').map(e => e.id)).size,
-      playCalls, playingEvents, microphoneRequests, omittedPictureWithAudioTracks};
+      playCalls, playingEvents, microphoneRequests, exportFaults, firstScoreReceiptAtMs, omittedPictureWithAudioTracks,
+      ...(exportFaults ? {captureStatus: document.querySelector('#moments-status')?.textContent} : {})};
   });
 }
 async function verifiedScore(page) {
   const wire = await page.evaluate(() => {
     const {matches, authority} = window.__screenScoreBrowser;
-    return {authority, entries: [...new Map(matches.filter(e => e.kind === 'screen-score').map(e => [e.id, e])).values()]};
+    return {authority, entries: [...new Map(matches.filter(e => e.kind === 'screen-score').map(e => [e.signature, e])).values()]};
   });
   assert.equal(wire.entries.length, 1);
   const {signature, ...entry} = wire.entries[0];
@@ -305,7 +332,7 @@ async function verifiedScore(page) {
   assert.equal(verifySourceSignature(signature, payload(tampered), wire.authority.sourceKey), false);
   assert.deepEqual([entry.score.home, entry.score.away, entry.score.homeGoals, entry.score.awayGoals], ['ESP', 'ENG', 0, 1]);
   assert.equal(entry.score.minute, 44);
-  return {signature, clock: '44:' + String(second).padStart(2, '0')};
+  return {signature, issuedAtMs: entry.issuedAtMs, clock: '44:' + String(second).padStart(2, '0')};
 }
 async function renderedScore(page, clock, imagePath) {
   const card = page.locator('#room-timeline > li').filter({hasText: 'The shared scoreboard showed ESP 0–1 ENG'});
@@ -376,10 +403,25 @@ try {
   await host.bringToFront();
   await (await expose(host, 'moments-start')).click();
   assert.equal((await observations(host)).captured.length, 0);
+  if (exportFailure) await host.waitForFunction(() => performance.now() - window.__screenScoreBrowser.started >= 8_000);
   await screen.check();
   await host.waitForFunction(({before, after}) => [before, after].every(score =>
     window.__screenScoreBrowser.reads.some(item => item.text.startsWith('On screen: ' + score))), {before, after}, {timeout: 75_000});
-  if (!recorded) {
+  if (exportFailure) {
+    mark('prove-export-failure');
+    await host.waitForFunction(() => window.__screenScoreBrowser.exportFaults.length > 0, null, {timeout: 24_000});
+    await host.waitForFunction(() => window.__screenScoreBrowser.captured[6]?.fixtureDecision, null, {timeout: 18_000});
+    const {captured, exportFaults} = await observations(host);
+    const four = captured.slice(0, 4);
+    assert.deepEqual(four.map(sample => sample.fixtureDecision), ['old score', 'old score', 'changed score', 'changed score']);
+    assert(four.every((sample, i) => i === 0 || sample.atMs > four[i - 1].atMs && sample.fixtureClock > four[i - 1].fixtureClock));
+    assert.equal(exportFaults.length, 1);
+    assert(exportFaults[0].atMs >= four[3].atMs);
+    report.checks.fourConsecutiveGoodOcrFrames = true;
+    report.checks.remuxInputFailed = true;
+    report.observations.confirmationClock = four[3].fixtureClock;
+    report.observations.exportFailedAtMs = exportFaults[0].wallMs;
+  } else if (!recorded) {
     await host.waitForFunction(() => window.__screenScoreBrowser.captured[6]?.fixtureDecision, null, {timeout: 18_000});
     assert.deepEqual((await observations(host)).captured.slice(0, 5).map(sample => sample.fixtureDecision),
       ['old score', 'old score', 'blank', 'changed score', 'changed score']);
@@ -391,6 +433,17 @@ try {
     const seen = await observations(viewer);
     assert.deepEqual([seen.screenScores, seen.clips.length], [0, 0]);
     report.checks.expectedBaselineGap = true;
+    if (exportFailure) {
+      late = await addPeer('late-viewer', false);
+      await join(late, invite);
+      // A catch-up request rides the data channels; wait for another real OCR
+      // reading after the peer connects before asserting the absence again.
+      const captured = (await observations(host)).captured.length;
+      await host.waitForFunction(count => window.__screenScoreBrowser.captured.length > count, captured);
+      const lateSeen = await observations(late);
+      assert.deepEqual([lateSeen.screenScores, lateSeen.clips.length], [0, 0]);
+      report.checks.expectedBaselineLateViewerGap = true;
+    }
   } else {
     await viewer.waitForFunction(({recorded, caption}) => {
       const probe = window.__screenScoreBrowser;
@@ -404,6 +457,14 @@ try {
       const observedText = 'On screen: ' + after + ' · clock ' + verified.clock + '.';
       if (recorded) assert(hostReads.some(read => read.text === observedText));
       else assert.equal(hostReads[0].text, observedText);
+      if (exportFailure) {
+        assert.equal(verified.clock, report.observations.confirmationClock);
+        assert(Number.isSafeInteger(verified.issuedAtMs) && verified.issuedAtMs >= report.observations.exportFailedAtMs);
+        assert(Number.isSafeInteger(seen.firstScoreReceiptAtMs) && seen.firstScoreReceiptAtMs >= verified.issuedAtMs);
+        report.observations.scoreIssuedAtMs = verified.issuedAtMs;
+        report.checks.signedConfirmationClock = true;
+        report.checks.scoreArrivedAfterExportFailure = true;
+      }
       report.observations.viewerText = await renderedScore(viewer, verified.clock, reportPath + '.score-card.png');
       report.checks.signedReadableScore = true;
       if (!recorded) {
@@ -437,6 +498,10 @@ try {
       await late.waitForFunction(() => window.__screenScoreBrowser.matches.some(e => e.kind === 'screen-score'));
       assert.deepEqual(await verifiedScore(late), verified);
       await renderedScore(late, verified.clock);
+      if (exportFailure) {
+        assert.equal((await observations(late)).clips.length, 0);
+        report.checks.lateViewerReceivedNoClip = true;
+      }
       report.checks.lateViewerReceivedSameScore = true;
     } else {
       assert(recorded);

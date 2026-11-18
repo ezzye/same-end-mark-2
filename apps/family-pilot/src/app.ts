@@ -29,6 +29,7 @@ import {createLocalScoreEvidence} from './local-score-evidence';
 import {createAdBreak} from './ad-break';
 import {createAudioExcitement} from './audio-excitement';
 import {HIGHLIGHT_PACING} from './clip-policy';
+import {createScoreHighlightDelivery, SCORE_HIGHLIGHT_LIFETIME_MS} from './score-highlight-delivery';
 import type {ScoreChangeReading, ScreenScoreObservation} from './score-change-detector';
 import {createScreenReading,currentScreenGraphic,screenReadingText,screenContextForEditor as safeScreenContext,appendScreenReadingDraft,cropScreenReadingFrame,type ScoreRibbonHint,type ScreenReadingEngine} from './screen-reading';
 import {OCR_RUNTIME} from '../ocr-assets.mjs';
@@ -1191,9 +1192,9 @@ function clipCaptionStatus(text:string){const e=$('clip-caption-status');if(e)e.
 async function publishClip(caption:string,objects:MediaInput[],duration:number,signal:AbortSignal,current:()=>boolean=()=>true,context?:ClipLocalContext){
  await qualifyClipDecode(objects,signal);
  if(signal.aborted||!current())throw Error('Sharing permission is no longer current');
- const speechSource=transcriptSource;
+ const speechSource=transcriptSource, owner=storyOwner;
  const provenance=context?.event?localEventProvenance.begin({roomId,sourceKey},context.event):undefined;
- const card=await clips.publish(caption,objects,duration,signal,current,context?.scoreCaption?.());
+ const card=await clips.publish(caption,objects,duration,signal,current,context?.scoreCaption?.(),context?.captionCommitted);
  if(card){
   if(provenance?.commit(card))renderTimeline();
   const startMs=context?Math.floor(Math.max(0,context.cueMediaStartMs-context.sourceStartMs)):0;
@@ -1208,7 +1209,9 @@ async function publishClip(caption:string,objects:MediaInput[],duration:number,s
   clipCaptionController.enqueue(card,focus);
   audioController.enqueue(card);
   syncHostRenditionPressure();renditionController.enqueue(card);
-  const clock=context?.recordingId&&recordingClocks.get(context.recordingId);if(context?.recordingId&&clock&&current()&&!signal.aborted){const uncertainty=Math.min(10000,Math.max(1,Math.ceil((clock.originLatestMonoMs-clock.originEarliestMonoMs)/2)+1000));void programmePositions.publish('clip',card.clipId,{recordingId:context.recordingId,startMs:Math.round(context.sourceStartMs),endMs:Math.round(context.sourceEndMs),precision:'estimated',uncertaintyMs:uncertainty},signal,current).catch(()=>{})}
+  // The signed clip owns its position even if another score is read while the position is signed.
+  const positionCurrent=context?.positionCurrent?()=>storyOwnerCurrent(owner)&&context.positionCurrent!():current;
+  const clock=context?.recordingId&&recordingClocks.get(context.recordingId);if(context?.recordingId&&clock&&positionCurrent()&&!signal.aborted){const uncertainty=Math.min(10000,Math.max(1,Math.ceil((clock.originLatestMonoMs-clock.originEarliestMonoMs)/2)+1000));void programmePositions.publish('clip',card.clipId,{recordingId:context.recordingId,startMs:Math.round(context.sourceStartMs),endMs:Math.round(context.sourceEndMs),precision:'estimated',uncertaintyMs:uncertainty},signal,positionCurrent).catch(()=>{})}
  }
  return card;
 }
@@ -1494,17 +1497,27 @@ function scoreCueEnabled(): boolean {
   screenReadingTrack?.readyState === 'live' && $<HTMLInputElement>('screen-reading-opt-in').checked &&
   $<HTMLSelectElement>('editor-profile').value === 'football' && !adBreak.active(performance.now());
 }
-function selectScoreHighlight(lastOld: number, firstChanged: number, confirmed: number, score: ScoreChangeReading) {
- const track = screenReadingTrack, revision = scoreCueRevision;
- moments.observeScoreChange(lastOld, firstChanged, confirmed,
-  () => screenReadingTrack === track && scoreCueRevision === revision && scoreCueEnabled(), score);
+const scoreDelivery = createScoreHighlightDelivery();
+function selectScoreHighlight(lastOld: number, firstChanged: number, confirmed: number, score: ScoreChangeReading, observation: ScreenScoreObservation) {
+ offerScreenScore(observation, lastOld, confirmed, {firstChanged, score});
 }
-async function reportScreenScore(score: ScreenScoreObservation, lastOldMs: number, confirmedMs: number) {
+function reportScreenScore(score: ScreenScoreObservation, lastOld: number, confirmed: number) {
+ offerScreenScore(score, lastOld, confirmed);
+}
+function offerScreenScore(score: ScreenScoreObservation, lastOld: number, confirmed: number,
+ highlight?: {firstChanged: number; score: ScoreChangeReading}) {
  const track = screenReadingTrack, revision = scoreCueRevision, roomSession = session, source = transcriptSource;
- if (!source || lastOldMs < source.startedAt) return;
+ if (!source || lastOld < source.startedAt || performance.now() - confirmed >= 5_000) return;
+ const deadline = highlight ? highlight.firstChanged + SCORE_HIGHLIGHT_LIFETIME_MS : confirmed;
+ // Allow the text signer five seconds after the clip deadline, including when
+ // a timer wakes late. The match clock always belongs to the confirming frame.
  const current = () => session === roomSession && screenReadingTrack === track && scoreCueRevision === revision &&
   scoreCueEnabled() && matchCurrent() && source === transcriptSource && !source.signal.aborted &&
-  performance.now() - confirmedMs < 5_000 && !adBreak.overlaps(lastOldMs - source.startedAt, confirmedMs - source.startedAt);
+  performance.now() < deadline + 5_000 && !adBreak.overlaps(lastOld - source.startedAt, confirmed - source.startedAt);
+ scoreDelivery.start(current, deadline, guard => publishScreenReading(score, guard),
+  highlight && ((guard, outcome) => moments.observeScoreChange(lastOld, highlight.firstChanged, confirmed, guard, highlight.score, outcome)));
+}
+async function publishScreenReading(score: ScreenScoreObservation, current: () => boolean) {
  // A manual note may be signing when OCR finishes. Give it time to finish.
  for (let attempt = 0; attempt < 3 && current(); attempt++) {
   try { await matchRoom.publishScreenScore(score, current); return; }
@@ -2151,6 +2164,7 @@ $('stream-audio-jump').onclick=()=>{director.rearm();audioStage.reveal()};
 $('clip-audio-opt-in').onchange=()=>audioController.enable($<HTMLInputElement>('clip-audio-opt-in').checked);
 function resetScoreSelection() {
  ++scoreCueRevision;
+ scoreDelivery.reset();
  screenReading.resetScoreCue();
 }
 $('screen-reading-opt-in').onchange=()=>{resetScoreSelection();syncScreenReading()};

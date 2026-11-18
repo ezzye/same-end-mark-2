@@ -144,6 +144,7 @@ export function createScoreChangeDetector(reportScreenScore?: ReportScreenScore)
           highs.set(matchup, { firstGoals, secondGoals, total });
         }
         streak.confirmed = true;
+        const observation = { ...score, minute: Math.floor(current.clockMs / 60_000), second: current.clockMs / 1_000 % 60 };
         if (prior.lastOld) {
           // The old frame occurred after its request and the changed frame
           // occurred before its return. Keep that full interval in the cue.
@@ -159,11 +160,11 @@ export function createScoreChangeDetector(reportScreenScore?: ReportScreenScore)
             lastOldMonoMs: prior.lastOld.monoMs,
             firstChangedMonoMs: prior.last.capturedByMonoMs,
             confirmedMonoMs: current.capturedByMonoMs,
-            score: reading,
+            score: reading, observation,
           };
         }
         if (anchor && newHigh && total === anchor.score.homeGoals + anchor.score.awayGoals + 1) {
-          reportScreenScore?.({ ...score, minute: Math.floor(current.clockMs / 60_000), second: current.clockMs / 1_000 % 60 }, anchor.monoMs, current.capturedByMonoMs);
+          reportScreenScore?.(observation, anchor.monoMs, current.capturedByMonoMs);
         }
         return;
       }

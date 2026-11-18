@@ -43,3 +43,5 @@ The coordinator's legacy copy of the page does not package the recogniser, so th
 ### Subsequent room observation, 18 November 2026
 
 Football screen reading now can produce a signed text observation in the room when a gap separates two confirmed score pairs and prevents a video bracket. The capture and source checks are described in [the score-reading trial](../verification/score-reading-through-a-gap-20261118.md). Automatic and manually supplied scores have independent signed kinds. The screen observation keeps the source clock and makes no claim about a scorer or the time a goal occurred.
+
+The same text update can preserve a four-frame score change when its selected video never commits. A successfully signed score caption fulfils the reading. See [the score export checks](../verification/score-reading-through-a-gap-20261118.md#a-confirmed-change-whose-clip-cannot-be-exported).

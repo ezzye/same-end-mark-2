@@ -110,7 +110,7 @@ export function createMatchRoom(added: (entry: MatchUpdate) => void = () => {}) 
     pending = operation;
     try {
       const entry = await signMatchUpdate(unsigned, c.privateKey, () => ctx === c && generation === v && c.current() && stillCurrent());
-      if (!entry) return;
+      if (!entry || ctx !== c || generation !== v || !c.current() || !stillCurrent()) return;
       if (!apply(entry)) throw Error('Match update rejected or session limit reached');
       broadcast(entry); return entry;
     } finally { if (pending === operation) pending = undefined; }

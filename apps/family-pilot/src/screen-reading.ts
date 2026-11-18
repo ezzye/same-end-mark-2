@@ -2,7 +2,7 @@
  * The app may attach a time-matched reading to an Editor post or let the sharer add it to a message.
  * A reading is not a verified match fact: a replay can show an old score perfectly clearly. */
 import {inspectScoreStrips, readScoreStrip, type ScoreStripBox} from './score-strip';
-import {createScoreChangeDetector,type ScoreChangeReading,type ReportScreenScore} from './score-change-detector';
+import {createScoreChangeDetector,type ScoreChangeReading,type ReportScreenScore,type ScreenScoreObservation} from './score-change-detector';
 import {adjacentClockBox, cropClockField, readAdjacentClock, type ClockSide} from './score-clock-field';
 
 export type ScreenReading={score?:{home:string;homeGoals:number;away:string;awayGoals:number};clock?:string};
@@ -353,7 +353,7 @@ export function appendScreenReadingDraft(draft:string,reading:ConfirmedGraphic,m
 }
 
 export function createScreenReading(deps:{grab:(hint?:ScoreRibbonHint)=>Promise<Blob|ScreenReadingCrops|undefined>;load:(signal:AbortSignal)=>Promise<ScreenReadingEngine>;changed:()=>void;now?:()=>number;intervalMs?:number;captureIdentity?:()=>unknown;
- scoreCueEnabled?:()=>boolean;onScreenScore?:ReportScreenScore;onScoreChange?:(lastOldMonoMs:number,firstChangedMonoMs:number,confirmedMonoMs:number,score:ScoreChangeReading)=>void;
+ scoreCueEnabled?:()=>boolean;onScreenScore?:ReportScreenScore;onScoreChange?:(lastOldMonoMs:number,firstChangedMonoMs:number,confirmedMonoMs:number,score:ScoreChangeReading,observation:ScreenScoreObservation)=>void;
  setTimer?:(run:()=>void,ms:number)=>unknown;clearTimer?:(timer:unknown)=>void}) {
  const now=deps.now??(()=>performance.now()),interval=Math.max(10000,deps.intervalMs??10000),setTimer=deps.setTimer??((run,ms)=>setTimeout(run,ms)),clearTimer=deps.clearTimer??(timer=>clearTimeout(timer as ReturnType<typeof setTimeout>));
  let generation=0,engine:ScreenReadingEngine|undefined,timer:unknown,candidate:ScreenReading['score'];
@@ -478,7 +478,7 @@ export function createScreenReading(deps:{grab:(hint?:ScoreRibbonHint)=>Promise<
       nextDelay=Math.min(nextDelay,Math.max(1_400,Math.ceil(2*(finished-grabbed))));
      if(cue){
       try{
-       void Promise.resolve(deps.onScoreChange?.(cue.lastOldMonoMs,cue.firstChangedMonoMs,cue.confirmedMonoMs,cue.score)).catch(()=>{});
+       void Promise.resolve(deps.onScoreChange?.(cue.lastOldMonoMs,cue.firstChangedMonoMs,cue.confirmedMonoMs,cue.score,cue.observation)).catch(()=>{});
       }catch{/* The cue consumer cannot interrupt the reader. */}
      }
     }else scoreChange?.resetStreak();
