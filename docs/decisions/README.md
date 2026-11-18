@@ -105,3 +105,5 @@ These decisions are proposed for Mark 2. “Accepted baseline” means the docum
 - [ADR-074: Capped OpenAI and prepaid DeepSeek](074-capped-ai-providers.md).
 
 - [ADR-075: Saved pictures can return with a peer](075-retained-still-images.md).
+
+- [076 — Reporting a shared programme on different connections](076-narrative-and-affordable-moments.md) records quiet-period video, source-backed prose and per-viewer media preparation.

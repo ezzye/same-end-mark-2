@@ -249,3 +249,7 @@ The [two-match source and receiver check](../../verification/decisive-football-e
 - **18 November, goal coverage and overlapping highlights.** A confirmed scoreboard change can accompany the same video selected by signed speech or an Editor event. The [two-match recogniser comparison and receiving-room checks](../../verification/score-on-spoken-highlights-20261118.md) record why the larger offline recogniser is held. The Foxborough goal still lacks a reliable team attribution in the tested transcript.
 
 - **18 November, opening a corrected ruling.** A viewer can reach a correction even when its duplicate Editor card is folded into the transcript, and a cold peer receives the cited proof for Catch up. [Matched phone-width receiver checks and review](../../verification/correction-navigation-20261118.md).
+
+### 18 November 2026 — Readable paragraphs and affordable media
+
+[ADR-076](../../decisions/076-narrative-and-affordable-moments.md) updates the live desk, receiving feed and clip director. The reader retains complete passages while new speech arrives, with short or damaged source words available in details. Sharers can still post notes. Current scores come from programme evidence. The quiet-period director provides periodic chances to receive video, sound or an image of the same programme interval. Review of a whole live event and audience enjoyment remains open.

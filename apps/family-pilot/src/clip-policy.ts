@@ -18,9 +18,12 @@ export const MOMENT_PUBLICATION_WINDOW_MS = 300_000;
 export type ClipPacing = {baselineMs:number; openingHoldMs:number; limit:number; windowMs:number; firstBaselineMs?:number; lowPriorityLimit?:number; suppressed?:()=>boolean; blocked?:(startMs:number,endMs:number)=>boolean};
 /** The original cadence: a clip at once, then one a minute. Kept as the default for callers that pass no pacing. */
 export const ROUTINE_PACING:ClipPacing = {baselineMs:MOMENT_BASELINE_MS, openingHoldMs:0, limit:MOMENT_PUBLICATION_LIMIT, windowMs:MOMENT_PUBLICATION_WINDOW_MS};
-/** Highlights (ADR-072): clips are the best bits and follow the words. Events cut a clip; a quiet spell gets one
- * routine clip every ten minutes; nothing routine in the first two minutes; at most four clips in ten minutes. */
-export const HIGHLIGHT_PACING:ClipPacing = {baselineMs:600_000, openingHoldMs:120_000, limit:4, windowMs:600_000, firstBaselineMs:600_000, lowPriorityLimit:2};
+/** A first look after two quiet minutes, then five minutes since the last published clip.
+ * Keep two slots in the ten-minute window for more important events. */
+export const HIGHLIGHT_PACING:ClipPacing = {
+  openingHoldMs:120_000, firstBaselineMs:120_000, baselineMs:300_000,
+  limit:4, windowMs:600_000, lowPriorityLimit:2,
+};
 
 /** Shared across continuous and fallback capture, including recorder restarts. */
 export function createClipPublicationBudget(pacing:ClipPacing,now:()=>RoundClock){

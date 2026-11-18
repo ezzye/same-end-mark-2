@@ -615,3 +615,12 @@ test('social narrative holds a thin signed transcript and preserves its correcti
  f.api.render([{key:'transcript:thin',type:'transcript',value:{members:[entry]}}]);
  const nodes=n=>[n,...n.children.flatMap(nodes)];assert(!nodes(f.timeline).some(n=>n.dataset.entryType==='transcript'&&!n.hidden));assert(nodes(content).some(n=>n.textContent===entry.text));assert(nodes(content).some(n=>n.dataset.action==='correct-transcript'));
 });
+
+
+test('a readable transcript paragraph stays visible while the next sentence is unfinished',()=>{
+ const f=fixture();f.api.setSocialFeed(true);
+ const entry={id:'para',roomId:'room',sourceKey:'source',signature:'signed',revision:0,startMs:0,endMs:1000,text:'The home side wins the ball. A cross reaches the far post. The keeper then'};
+ f.api.render([{key:'transcript:para',type:'transcript',value:{members:[entry]}}]);
+ const row=f.timeline.children.find(n=>n.dataset.entryType==='transcript');
+ assert(row&&!row.hidden);
+});

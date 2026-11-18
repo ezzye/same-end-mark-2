@@ -70,3 +70,5 @@ The [second-sharer approval trial](../../verification/second-sharer-approval-202
 [Football scoreboard qualification](../../verification/football-score-ribbons-20261117.md) covers 19 correct readings across 21 readable positions in a new saved-match trial, two misses and the signed score received by a second browser. Stacked and half-time-only graphics still need qualification.
 
 [Screen-score highlights](../../verification/score-change-highlights-20261118.md) links the football scoreboard and the retained-clip director, including saved-match, generated-room and release evidence.
+
+On 18 November the owner asked for regular quiet-period pictures, sound and video alongside longer reporting. [ADR-076](../../decisions/076-narrative-and-affordable-moments.md) supersedes the ten-minute routine interval recorded above. A publishing-controller trial with a synthetic clock selected quiet moments at two, seven and twelve minutes. A phone-width browser received a still and played the associated audio after a click with the host's application sends limited to 16 KiB/s and automatic video disabled.
