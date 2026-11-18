@@ -32,8 +32,8 @@ export function selectMediaRung(candidates:readonly MediaRung[],conditions:Ladde
   const largest=ordered[ordered.length-1];
   const slow=conditions.saveData||conditions.slowConnection||speed!==undefined&&finite(largest.durationMs)&&largest.bytes/(largest.durationMs/1000)>speed*0.6;
   if(conditions.compactScreen||slow){
-   // A ready tiny copy takes priority even when a high-density phone could fit a larger one.
-   const tiny=ordered.filter(rung=>rung.tinyVideo).sort((a,b)=>remainingBytes(a)-remainingBytes(b))[0];
+   // Prefer tiny within the local copies, or among reachable copies when a transfer is needed.
+   const tiny=list.filter(rung=>rung.tinyVideo).sort((a,b)=>remainingBytes(a)-remainingBytes(b))[0];
    if(tiny)return tiny;
   }
  }

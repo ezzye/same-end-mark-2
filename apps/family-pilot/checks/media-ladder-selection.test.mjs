@@ -46,3 +46,17 @@ test('Automatic prefers a ready tiny copy on a high-density phone or a slow conn
  assert.equal(selectMediaRung([original, {...readyTiny, available:false}], phone).id, original.id);
  assert.equal(selectMediaRung([original, {...readyTiny, compatible:false}], phone).id, original.id);
 });
+
+test('Automatic uses a complete local video before requesting a remote tiny copy', () => {
+ const remoteTiny = {...tiny, tinyVideo:true};
+ const localOriginal = {...original, local:true, available:false};
+ const localSmall = {...small, local:true, available:false};
+ for (const screen of [{compactScreen:true}, {slowConnection:true}, {saveData:true}, {bytesPerSecond:1200}]) {
+  const automatic = {...conditions, ...screen, preference:'auto'};
+  for (const local of [localOriginal, localSmall]) {
+   assert.equal(selectMediaRung([remoteTiny, local], automatic)?.id, local.id);
+  }
+  assert.equal(selectMediaRung([remoteTiny, {...localOriginal, compatible:false}], automatic)?.id, remoteTiny.id);
+  assert.equal(selectMediaRung([{...remoteTiny, local:true}, localOriginal], automatic)?.id, remoteTiny.id);
+ }
+});
