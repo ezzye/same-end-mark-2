@@ -83,7 +83,95 @@ test('read-only per-peer counters match actual object traffic and inspection doe
  const f=await fixture();try{const before=f.reader.peekPeers();assert.equal(before.length,1);assert.equal(before[0].id,'b');const task=f.reader.fetch(f.d,['b']);await until(f.hasAck);f.ack();assert.deepEqual(await task,f.bytes);const peers=f.reader.peekPeers(),aggregate=f.reader.peekStats(),served=f.writer.peekPeers();assert(peers[0].bytesReceived>0);assert.equal(peers[0].bytesReceived,aggregate.bytesReceived);assert(served[0].bytesSent>0);assert.equal(served[0].bytesSent,f.writer.peekStats().bytesSent);assert(f.reader.inspectCache(f.d.infoHash));const old=Date.now;try{Date.now=()=>old()+300000;assert.equal(f.reader.inspectCache(f.d.infoHash),false);assert.equal(f.reader.peekStats().cacheBytes,aggregate.cacheBytes,'inspection must not purge')}finally{Date.now=old}}finally{f.close()}
 });
 
-test('corrupted persisted candidate is not counted, is deleted, and a later retry fetches the real object',async()=>{const f=await fixture(),store=await mod.exports.openSocialFeedDisk('progress-test','key'),id=crypto.randomUUID(),identity='exact signed identity';try{await store.savePiece(id,identity,f.d,0,new Uint8Array(16384).fill(99),Date.now()+30000);const rows=await store.pieces(id,identity);assert.equal(rows.length,1);let invalidated=false,cleanup;const seen=[],lease={alive:()=>!invalidated,get:index=>rows.find(r=>r.index===index)?.bytes,put:()=>true,invalidate:()=>{invalidated=true;cleanup=store.removePieces(id)}};await assert.rejects(f.reader.fetch(f.d,['b'],undefined,p=>seen.push(p),lease),/clip resume invalidated|cached piece hash mismatch/);await cleanup;assert.deepEqual(seen,[]);assert.deepEqual(await store.pieces(id,identity),[]);const retry=f.reader.fetch(f.d,['b']);await until(f.hasAck);f.ack();assert.deepEqual(await retry,f.bytes)}finally{store.close();await mod.exports.deleteSocialFeedDisk('progress-test','key');f.close()}});
+test('one Get repairs a damaged saved piece while keeping other verified pieces', async () => {
+ const f = await fixture();
+ const room = 'progress-test', key = 'key', id = crypto.randomUUID(), identity = 'exact signed identity';
+ const store = await mod.exports.openSocialFeedDisk(room, key);
+ const size = 16384, expiry = Date.now() + 30000;
+ try {
+  await store.savePiece(id, identity, f.d, 0, new Uint8Array(size).fill(99), expiry);
+  await store.savePiece(id, identity, f.d, 1, f.bytes.slice(size, 2 * size), expiry);
+  const rows = await store.pieces(id, identity);
+  const writes = [], progress = [];
+  const lease = {
+   alive: () => true,
+   get: index => rows.find(row => row.index === index)?.bytes,
+   put(index, bytes) {
+    writes.push({index, saved: store.savePiece(id, identity, f.d, index, bytes, expiry)});
+    return true;
+   }
+  };
+  const pending = f.reader.fetch(f.d, ['b'], undefined, p => progress.push(p), lease);
+  const result = await Promise.race([pending.then(() => 'complete'), until(f.hasAck).then(() => 'open')]);
+  assert.equal(result, 'open');
+  f.ack();
+  assert.deepEqual(await pending, f.bytes);
+  assert.deepEqual(progress[0], {verifiedBytes: size, totalBytes: f.bytes.length, remoteVerifiedBytes: 0});
+  assert.equal(progress.at(-1).remoteVerifiedBytes, f.bytes.length - size);
+  assert.deepEqual(writes.map(w => w.index), [0, 2, 3]);
+  await Promise.all(writes.map(w => w.saved));
+  const repaired = await store.pieces(id, identity);
+  assert.deepEqual(repaired.find(row => row.index === 0)?.bytes, f.bytes.slice(0, size));
+ } finally {
+  store.close();
+  await mod.exports.deleteSocialFeedDisk(room, key);
+  f.close();
+ }
+});
+
+for (const lateResult of ['mismatch', 'error']) {
+ test(`cancelled saved piece check drains without clearing new progress after a late ${lateResult}`, async () => {
+  const f = await fixture(1);
+  await f.addSecond();
+  const native = globalThis.crypto;
+  let release, held = false, calls = 0;
+  const gate = new Promise(resolve => { release = resolve; });
+  Object.defineProperty(globalThis, 'crypto', {configurable: true, value: {
+   randomUUID: () => native.randomUUID(),
+   getRandomValues: a => native.getRandomValues(a),
+   subtle: {async digest(algorithm, bytes) {
+    if (algorithm === 'SHA-1' && bytes.byteLength === 16384) {
+     calls++;
+     if (!held) {
+      held = true;
+      await gate;
+      if (lateResult === 'error') throw Error('saved piece digest failed');
+      return new Uint8Array(20).buffer;
+     }
+    }
+    return native.subtle.digest(algorithm, bytes);
+   }}
+  }});
+  let invalidations = 0;
+  const lease = {alive: () => true, get: index => index === 0 ? f.bytes.slice(0, 16384) : undefined,
+   put: () => true, invalidate: () => { invalidations++; }};
+  try {
+   const controller = new AbortController(), oldProgress = [];
+   const old = f.reader.fetch(f.d, ['b'], controller.signal, p => oldProgress.push(p), lease);
+   const oldStopped = assert.rejects(old, e => e.name === 'AbortError');
+   await until(() => held);
+   controller.abort();
+   let drained = false;
+   const draining = f.reader.whenDigestsSettled().then(() => { drained = true; });
+   const fresh = f.reader.fetch(f.d, ['c'], undefined, undefined, lease);
+   await pause(50);
+   assert.equal(calls, 1, 'the second peer shares the permit held by the cancelled check');
+   assert.equal(drained, false);
+   release();
+   await oldStopped;
+   await until(f.hasAck);
+   f.ack();
+   assert.deepEqual(await fresh, f.bytes);
+   await draining;
+   assert.equal(invalidations, 0);
+   assert.deepEqual(oldProgress, []);
+  } finally {
+   release();
+   Object.defineProperty(globalThis, 'crypto', {configurable: true, value: native});
+   f.close();
+  }
+ });
+}
 
 test('opaque signed-audio fragment metadata works through real peer engine transfer',async()=>{
  const f=await fixture();try{const bytes=new Uint8Array(65536).map((_,i)=>(i*17+(i>>9))%251),d=await f.writer.put({kind:'init',track:'muxed',sequence:0,mediaStartMs:0,durationMs:0,mime:'application/octet-stream',codecConfigId:'audio-fragments/1',bytes});const task=f.reader.fetch(d,['b']);await until(f.hasAck);f.ack();assert.deepEqual(await task,bytes);assert(f.reader.has(d.infoHash));assert(Number(f.reader.peekStats().bytesReceived)>=bytes.length)}finally{f.close()}

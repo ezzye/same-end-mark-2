@@ -151,6 +151,24 @@ export function createObjectPeerEngine<T extends ObjectTrack>(options: ObjectPee
  };
  const stop = (id: string, reason = 'closed', expected?: Link, cause:Error = new Error(reason), repairDelayMs=0) => { const l=links.get(id); if (!l || l.closed || (expected && l !== expected)) return; l.closeCause=cause;l.closed=true;unregisterIcePeer(options.iceServers,l.pc);supplierSelection.reset(l);links.delete(id);if(repair){if(cause instanceof PeerFetchUnavailable && reason!=='archive permission revoked')repair.closed(id,l.token,repairDelayMs);else repair.forget(id);}for(const handle of l.senders.values())handle.close();l.senders.clear();l.chatQueue?.close();l.chatQueue=undefined;if(l.chat)try{options.onChatState?.(id,false)}catch{} delivery.resetPath(); for (const m of l.metas.values()) m.reject(cause); l.metas.clear(); for (const slot of l.slots) { for (const job of slot.queue.splice(0)) { if(job.abort)job.signal?.removeEventListener('abort',job.abort); job.reject(cause); } failure(slot.transfer,cause); disposeTransfer(slot.transfer); slot.transfer=undefined; try {slot.channel?.close();} catch {} } try {l.chat?.close();l.control?.close();l.pc.close();} catch {} try{options.onLinkClosed?.(id,l.token)}catch{} counters.activePC = Math.max(0,Number(counters.activePC)-1); options.onState(id,'closed',reason); report(); };
  const until = async (predicate: () => boolean, l: Link, t?: Transfer, signal?: AbortSignal, ms=TIMEOUT, phase='unknown') => { const end=Date.now()+ms; while (true) { if (signal?.aborted) throw engineAbort(); if (t?.failed) throw t.failed; if (l.closed) throw l.closeCause ?? Error('peer closed'); if (predicate()) return; if (Date.now()>end) throw new PeerFetchTimeout(phase); await wait(10); } };
+ // A closed page or cancelled request can leave WebCrypto work outstanding.
+ // Disk and wire verification draw from the same permits and drain together.
+ function hashPiece(bytes:Uint8Array, link:Link, transfer:Transfer|undefined, signal:AbortSignal|undefined, checkCurrent:()=>void, onDigestError?:()=>void) {
+  const task = (async () => {
+   do {
+    await until(() => progressDigests < pieceWindow, link, transfer, signal);
+    checkCurrent();
+   } while (progressDigests >= pieceWindow);
+   progressDigests++;
+   try { return await digest('SHA-1', bytes); }
+   catch (error) { onDigestError?.(); throw error; }
+   finally { progressDigests--; }
+  })();
+  digestTasks.add(task);
+  const settled = () => digestTasks.delete(task);
+  void task.then(settled, settled);
+  return task;
+ }
  const enqueue = <T>(s: Slot, task: () => Promise<T>, signal?: AbortSignal): Promise<T> => {
   ensureOpen(); if(signal?.aborted) return Promise.reject(engineAbort());
   if(s.queue.length >= 16) return Promise.reject(new PeerFetchUnavailable('peer queue full'));
@@ -384,7 +402,37 @@ export function createObjectPeerEngine<T extends ObjectTrack>(options: ObjectPee
    const reportedPieces = new Set<number>(); let verifiedBytes=0,remoteVerifiedBytes=0;
    for(const id of ordered){const l=links.get(id),slot=l?.slots[options.selfId<id?0:1];(l&&!l.closed&&l.control?.readyState==='open'&&slot?.channel?.readyState==='open'?ready:waiting).push(id);}
    const ranked=rankSuppliers?supplierSelection.order(ready.map(id=>{const link=links.get(id)!;const slot=link.slots[options.selfId<id?0:1];return {link,queued:slot.queue.length+(slot.active?1:0)}}),d.lengthBytes).map(link=>ready.find(id=>links.get(id)===link)!):ready;
-   let remoteAttempts=0;let last: Error=new PeerFetchUnavailable('no supplier available');for(const id of [...ranked,...waiting]){ensureFetchOpen();checkResume();if(signal?.aborted)throw engineAbort();const l=links.get(id);if(!l||l.closed)continue;const pathEpoch=l.pathEpoch,pathPair=selectedPairKey(l.pathMonitor);remoteAttempts++;const slotIndex=options.selfId<id?0:1,s=l.slots[slotIndex],measurement=supplierSelection.begin(l);let measureStart=0,firstPiece=NaN,measuredBytes=0;const task=async()=>{const receivePermit=options.captureReceive?.(d.infoHash,id);const permitted=()=>!options.captureReceive||!!receivePermit&&receivePermit();const checkReceive=()=>{if(!permitted())throw Error('object authorization revoked')};checkReceive();await until(()=>l.control?.readyState==='open'&&s.channel?.readyState==='open',l,undefined,signal,TIMEOUT,'channels');checkReceive();checkResume();measureStart=performance.now();const req=crypto.randomUUID();let info: Uint8Array|undefined,metaError: Error|undefined; l.metas.set(req,{resolve:v=>{info=v},reject:e=>{metaError=e}}); try{sendControl(l,{op:'META_REQ',hash:d.infoHash,req},permitted);if(rankSuppliers)measurement.attempt();observation.remote();ensureFetchOpen();checkResume();if(signal?.aborted)throw engineAbort();await until(()=>!!info||!!metaError,l,undefined,signal,TIMEOUT,'metadata');checkReceive();checkResume();if(metaError)throw metaError;}finally{l.metas.delete(req);}const hashes=await parseInfo(info!,d);checkReceive();ensureFetchOpen();checkResume();if(signal?.aborted)throw engineAbort();const initial=new Map<number,Uint8Array>();const beforeSeeds=verifiedBytes;if(resume){for(let index=0;index<Math.ceil(d.lengthBytes/PIECE);index++){if(!resume.alive())throw Error('clip resume invalidated');const piece=resume.get(index);if(!piece)continue;const expected=Math.min(PIECE,d.lengthBytes-index*PIECE);if(piece.length!==expected||hex(await digest('SHA-1',piece))!==hex(hashes.subarray(index*20,index*20+20)))throw Error('cached piece hash mismatch');ensureFetchOpen();checkResume();if(signal?.aborted)throw engineAbort();if(!resume.alive())throw Error('clip resume invalidated');initial.set(index,piece);if(!reportedPieces.has(index)){reportedPieces.add(index);verifiedBytes+=piece.length;}}}if(verifiedBytes>beforeSeeds){try{onProgress?.({verifiedBytes,totalBytes:d.lengthBytes,remoteVerifiedBytes})}catch{}}if(s.gen>=0xfffffffe)throw Error('generation exhausted');const gen=++s.gen,t=attach(id,l,slotIndex,gen,d.infoHash,false,undefined,permitted);try{sendControl(l,{op:'OPEN',slot:slotIndex,g:gen,hash:d.infoHash},permitted);await until(()=>t.ack,l,t,signal,TIMEOUT,'open-ack');checkReceive();checkResume();startHandshake(t);await until(()=>t.handshake,l,t,signal,TIMEOUT,'handshake');checkResume();t.wire.interested();await until(()=>!t.wire.peerChoking,l,t,signal,TIMEOUT,'unchoke');checkResume();const bytes=await fetchPieceWindow(d.lengthBytes,PIECE,pieceWindow,(index,length,callback)=>{
+   let remoteAttempts=0;let last: Error=new PeerFetchUnavailable('no supplier available');for(const id of [...ranked,...waiting]){ensureFetchOpen();checkResume();if(signal?.aborted)throw engineAbort();const l=links.get(id);if(!l||l.closed)continue;const pathEpoch=l.pathEpoch,pathPair=selectedPairKey(l.pathMonitor);remoteAttempts++;const slotIndex=options.selfId<id?0:1,s=l.slots[slotIndex],measurement=supplierSelection.begin(l);let measureStart=0,firstPiece=NaN,measuredBytes=0;const task=async()=>{const receivePermit=options.captureReceive?.(d.infoHash,id);const permitted=()=>!options.captureReceive||!!receivePermit&&receivePermit();const checkReceive=()=>{if(!permitted())throw Error('object authorization revoked')};checkReceive();await until(()=>l.control?.readyState==='open'&&s.channel?.readyState==='open',l,undefined,signal,TIMEOUT,'channels');checkReceive();checkResume();measureStart=performance.now();const req=crypto.randomUUID();let info: Uint8Array|undefined,metaError: Error|undefined; l.metas.set(req,{resolve:v=>{info=v},reject:e=>{metaError=e}}); try{sendControl(l,{op:'META_REQ',hash:d.infoHash,req},permitted);if(rankSuppliers)measurement.attempt();observation.remote();ensureFetchOpen();checkResume();if(signal?.aborted)throw engineAbort();await until(()=>!!info||!!metaError,l,undefined,signal,TIMEOUT,'metadata');checkReceive();checkResume();if(metaError)throw metaError;}finally{l.metas.delete(req);}const hashes=await parseInfo(info!,d);checkReceive();ensureFetchOpen();checkResume();if(signal?.aborted)throw engineAbort();
+    const initial = new Map<number, Uint8Array>();
+    const beforeSeeds = verifiedBytes;
+    if (resume) {
+     const checkCandidate = () => {
+      if (signal?.aborted || !resume.alive()) throw engineAbort();
+      ensureFetchOpen();
+      if (l.closed) throw l.closeCause ?? new PeerFetchUnavailable('peer closed');
+      checkReceive();
+     };
+     for (let index = 0; index < Math.ceil(d.lengthBytes / PIECE); index++) {
+      checkCandidate();
+      const piece = resume.get(index);
+      if (!piece || piece.length !== Math.min(PIECE, d.lengthBytes - index * PIECE)) continue;
+      let hash: Uint8Array;
+      try { hash = await hashPiece(piece, l, undefined, signal, checkCandidate); }
+      finally { checkCandidate(); }
+      // Disk is a candidate source. Missing or damaged pieces follow the normal
+      // peer request path, where verified bytes replace that individual piece.
+      if (hex(hash) !== hex(hashes.subarray(index * 20, (index + 1) * 20))) continue;
+      initial.set(index, piece);
+      if (!reportedPieces.has(index)) {
+       reportedPieces.add(index);
+       verifiedBytes += piece.length;
+      }
+     }
+    }
+    if (verifiedBytes > beforeSeeds) {
+     try { onProgress?.({verifiedBytes, totalBytes: d.lengthBytes, remoteVerifiedBytes}); } catch {}
+    }
+    if(s.gen>=0xfffffffe)throw Error('generation exhausted');const gen=++s.gen,t=attach(id,l,slotIndex,gen,d.infoHash,false,undefined,permitted);try{sendControl(l,{op:'OPEN',slot:slotIndex,g:gen,hash:d.infoHash},permitted);await until(()=>t.ack,l,t,signal,TIMEOUT,'open-ack');checkReceive();checkResume();startHandshake(t);await until(()=>t.handshake,l,t,signal,TIMEOUT,'handshake');checkResume();t.wire.interested();await until(()=>!t.wire.peerChoking,l,t,signal,TIMEOUT,'unchoke');checkResume();const bytes=await fetchPieceWindow(d.lengthBytes,PIECE,pieceWindow,(index,length,callback)=>{
      if(!onProgress && !options.onDelivery && !resume){
       if(!rankSuppliers){t.wire.request(index,0,length,callback);return;}
       t.wire.request(index,0,length,(error:Error|null,block?:Uint8Array)=>{
@@ -401,15 +449,9 @@ export function createObjectPeerEngine<T extends ObjectTrack>(options: ObjectPee
       // Retain a global permit until WebCrypto settles, even after cancellation.
       // This bounds work across peers and repeated aborted generations.
       const owned=block.slice();
-      const digestTask=(async()=>{
-       while(true){
-        await until(()=>progressDigests<pieceWindow,l,t,signal);
-        if(closed || signal?.aborted || l.closed || links.get(id)!==l || s.transfer!==t || s.gen!==gen || t.failed)throw Error('stale piece');
-        // Several waiters can awaken together: recheck and acquire synchronously.
-        if(progressDigests<pieceWindow){progressDigests++;break;}
-       }
-       try{return await digest('SHA-1',owned);}catch(error){poison();throw error}finally{progressDigests--;}
-      })();digestTasks.add(digestTask);void digestTask.then(()=>digestTasks.delete(digestTask),()=>digestTasks.delete(digestTask));
+      const digestTask = hashPiece(owned, l, t, signal, () => {
+       if (closed || signal?.aborted || l.closed || links.get(id)!==l || s.transfer!==t || s.gen!==gen || t.failed) throw Error('stale piece');
+      }, poison);
       void digestTask.then(hash=>{
        const current=!closed&&!signal?.aborted&&!l.closed&&links.get(id)===l&&s.transfer===t&&s.gen===gen&&!t.failed;
        // A digest already in flight can expose corruption after cancellation.
