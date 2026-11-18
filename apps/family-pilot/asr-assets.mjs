@@ -46,28 +46,48 @@ export const ASR_MODEL = Object.freeze({
   ]
 });
 export const ASR_RUNTIME = Object.freeze({
-  "script": "/asr/same-end-asr-7aa36f392106.js",
-  "wasm": "/asr/same-end-asr-f6b7434fe7ba.wasm",
-  "worker": "/asr/transcription-worker-v1.js",
+  "script": "/asr/same-end-asr-9331b0cd503a.js",
+  "wasm": "/asr/same-end-asr-7380023d6c17.wasm",
+  "worker": "/asr/transcription-worker-v2.js",
   "worklet": "/asr/transcription-audio-worklet-v1.js"
 });
+export const LEGACY_ASR_WORKER = "/asr/transcription-worker-v1.js";
 export const ASR_HTTP_ASSETS = Object.freeze({
+  [ASR_RUNTIME.script]: {
+    "mime": "text/javascript; charset=utf-8",
+    "bytes": 11668,
+    "sha256": "9331b0cd503a8f36c6bb962ad2b373793dc42f7e7e91cd3f2c1c68bcb0a00432",
+    "vendor": "same-end-asr.js"
+  },
+  [ASR_RUNTIME.wasm]: {
+    "mime": "application/wasm",
+    "bytes": 1228122,
+    "sha256": "7380023d6c177b663be26c7e497610499b87814926c9977de581597f58d91bf9",
+    "vendor": "same-end-asr.wasm"
+  },
+  // Cached v1 worker code still needs its original fingerprinted runtime.
   "/asr/same-end-asr-7aa36f392106.js": {
     "mime": "text/javascript; charset=utf-8",
     "bytes": 11614,
     "sha256": "7aa36f392106d2902734321aa09636379c8d50840385e3bf1c6684abe5c8f5f2",
-    "vendor": "same-end-asr.js"
+    "vendor": "legacy-v1/same-end-asr.js"
   },
   "/asr/same-end-asr-f6b7434fe7ba.wasm": {
     "mime": "application/wasm",
     "bytes": 1228142,
     "sha256": "f6b7434fe7bade5ed76d5604bda3b8f1b804d92bf6857c70eebe8a2b51252f0f",
-    "vendor": "same-end-asr.wasm"
+    "vendor": "legacy-v1/same-end-asr.wasm"
   },
-  "/asr/transcription-worker-v1.js": {
+  [ASR_RUNTIME.worker]: {
     "mime": "text/javascript; charset=utf-8"
   },
-  "/asr/transcription-audio-worklet-v1.js": {
+  [LEGACY_ASR_WORKER]: {
+    "mime": "text/javascript; charset=utf-8",
+    "bytes": 8856,
+    "sha256": "f99016ec9556fe1ea3100dcef0e83a48616c12cf772d03034ca3ca578e18e4a8",
+    "vendor": "legacy-v1/transcription-worker-v1.js"
+  },
+  [ASR_RUNTIME.worklet]: {
     "mime": "text/javascript; charset=utf-8"
   },
   "/asr/tiny-en-q5_1-c77c5766-00.bin": {

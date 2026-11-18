@@ -4,12 +4,12 @@ export type SpeechSegment = {text:string; startMs:number; endMs:number};
 export type SpeechResult = {segments:SpeechSegment[]; omittedSegments:number; adjustedSegments:number};
 export type SpeechLease = {
   ready: Promise<void>;
-  submit(pcm:Float32Array, callbacks:{result:(result:SpeechResult)=>void; error:(error:Error)=>void}): void;
+  submit(pcm:Float32Array, callbacks:{result:(result:SpeechResult)=>void; error:(error:Error)=>void}, hints?:readonly string[]): void;
   release():void;
 };
 type Priority = 'live'|'clip';
 type Lease = {priority:Priority; active:boolean; onFatal:(error:Error)=>void; signal?:AbortSignal; abort?:()=>void; rejectReady:(error:Error)=>void};
-type Job = {id:number; lease:Lease; pcm:Float32Array; duration:number; result:(result:SpeechResult)=>void; error:(error:Error)=>void; cancelled:boolean};
+type Job = {id:number; lease:Lease; pcm:Float32Array; hints?:readonly string[]; duration:number; result:(result:SpeechResult)=>void; error:(error:Error)=>void; cancelled:boolean};
 const MAX_HEAP=768*1024*1024, MIN_SAMPLES=16000, MAX_SAMPLES=160000;
 const cancelled=()=>new DOMException('Transcription cancelled.','AbortError');
 const safely=(fn:()=>void)=>{try{fn()}catch{/* Consumer callbacks do not own the shared worker. */}};
@@ -51,7 +51,7 @@ export function createSharedSpeechWorker(model:Uint8Array): {readonly closed:boo
     if(job===pendingLive)pendingLive=undefined;else pendingClip=undefined;
     if(!job.lease.active){rejectJob(job,cancelled());pump();return}
     running=job;lastPriority=job.lease.priority;timer=setTimeout(()=>fatal(Error('Local transcription could not keep up.')),45000);
-    try{worker!.postMessage({type:'chunk',id:job.id,pcm:job.pcm.buffer},[job.pcm.buffer])}catch(error){fatal(error instanceof Error?error:Error('Local transcription worker failed.'))}
+    try{worker!.postMessage({type:'chunk',id:job.id,pcm:job.pcm.buffer,...(job.hints?{hints:job.hints}:{})},[job.pcm.buffer])}catch(error){fatal(error instanceof Error?error:Error('Local transcription worker failed.'))}
   }
   function release(lease:Lease){
     if(!lease.active)return;lease.active=false;lease.signal?.removeEventListener('abort',lease.abort!);leases.delete(lease);lease.rejectReady(cancelled());
@@ -92,10 +92,10 @@ export function createSharedSpeechWorker(model:Uint8Array): {readonly closed:boo
     void leaseReady.catch(()=>{});
     if(!lease.active)rejectLeaseReady(cancelled());
     startWorker();
-    return {ready:leaseReady,release:()=>release(lease),submit(pcm,callbacks){
+    return {ready:leaseReady,release:()=>release(lease),submit(pcm,callbacks,hints){
       if(!lease.active||dead){safely(()=>callbacks.error(cancelled()));return}
       if(!(pcm instanceof Float32Array)||pcm.length<MIN_SAMPLES||pcm.length>MAX_SAMPLES||pcm.byteOffset!==0||pcm.byteLength!==pcm.buffer.byteLength||pcm.some(sample=>!Number.isFinite(sample)||Math.abs(sample)>1)){safely(()=>callbacks.error(Error('Invalid speech audio window.')));return}
-      const job:Job={id:++nextId,lease,pcm,duration:pcm.length/16,result:callbacks.result,error:callbacks.error,cancelled:false};
+      const job:Job={id:++nextId,lease,pcm,hints:hints?.length?[...hints]:undefined,duration:pcm.length/16,result:callbacks.result,error:callbacks.error,cancelled:false};
       if(priority==='live'){if(pendingLive)rejectJob(pendingLive,Error('Speech window superseded.'));pendingLive=job}
       else {if(pendingClip){rejectJob(job,Error('Clip speech queue is full.'));return}pendingClip=job}
       pump();

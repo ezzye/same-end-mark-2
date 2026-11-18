@@ -12,6 +12,8 @@ type Options = {
   track: MediaStreamTrack; sourceStartedAt: number; signal?: AbortSignal;
   onSegment: (segment: Segment, evidence: SpeechWindowEvidence) => void;
   onState?: (state: string) => void; onError?: (error: Error) => void;
+  /** Returns the same immutable array for the lifetime of the selected roster. */
+  speechHints?: () => readonly string[];
   /** Each block of the shared sound as it is heard, with its time in the programme. For local listening only. */
   onPcm?: (block: Float32Array, startMs: number) => void;
 };
@@ -180,11 +182,13 @@ export async function createLocalTranscriber(options: Options): Promise<{stop():
   options.track.addEventListener('ended', ended, {once: true}); clone.addEventListener('ended', ended, {once: true});
 
   let expectedFrame: number | undefined, anchor: number | undefined, continuity = 0;
+  let currentHints=options.speechHints?.();
   const enqueue = (pcm:Float32Array, startMs:number) => {
+    const hints=currentHints;
     const windowContinuity=continuity, windowStart=Math.round(startMs), windowEnd=Math.round(startMs+pcm.length/16);
     lease!.submit(pcm, {
       result: result => {
-        if (stopped) return;
+        if (stopped || hints!==options.speechHints?.()) return;
         try {
           const concern=repetitiveSpeech(result.segments.map(segment=>segment.text).join(' '))?'repetitive-speech':undefined;
           const evidence=Object.freeze({continuity:windowContinuity,startMs:windowStart,endMs:windowEnd,omittedSegments:result.omittedSegments,concern});
@@ -198,7 +202,7 @@ export async function createLocalTranscriber(options: Options): Promise<{stop():
         } catch (error) { fail(error instanceof Error ? error : Error('Local transcription failed.')); }
       },
       error: error => { if (error.message === 'Speech window superseded.') state('behind'); else if (error.name !== 'AbortError') fail(error); }
-    });
+    }, hints);
   };
   const boundaries = createSpeechBoundaries(({pcm, startSample}) => {
     // Preserve the fixed-window silence policy; R92 did not gate candidate windows.
@@ -219,6 +223,8 @@ export async function createLocalTranscriber(options: Options): Promise<{stop():
         const m = event.data;
         if (m?.type !== 'pcm' || !(m.pcm instanceof ArrayBuffer) || m.pcm.byteLength !== 2048 * 4 || !Number.isSafeInteger(m.frame) || m.frame < 0) throw Error('Invalid shared audio samples.');
         const block = new Float32Array(m.pcm);
+        const hints=options.speechHints?.();
+        if(currentHints!==hints){boundaries.reset();continuity++;currentHints=hints}
         if (anchor === undefined) anchor = Math.max(0, performance.now() - options.sourceStartedAt - block.length / 16) - m.frame / 16;
         if (expectedFrame !== undefined && m.frame !== expectedFrame) { boundaries.reset(); continuity++; state('behind'); }
         if (options.onPcm) { try { options.onPcm(block, anchor + m.frame / 16); } catch { /* A listener cannot stop transcription. */ } }

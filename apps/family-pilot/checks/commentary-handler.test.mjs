@@ -39,6 +39,25 @@ test('Editor accepts a standalone room only at its exact storage key',async()=>{
  assert.equal((await f.handler(request())).statusCode,403);
  assert.equal(f.calls,1);
 });
+test('legacy visual context is removed before Editor and clip-caption generation',async()=>{
+ const context={brief:'Fictional football',story:[],profile:'football'};
+ const received=[],f=fixture({provider:input=>{
+  received.push(input.context);
+  const t=input.transcripts[0],result={text:t.text,evidence:[{id:t.id,revision:t.revision,quote:t.text}],model:'deepseek-flash'};
+  return input.purpose==='editor'?{...result,kind:'update',headline:'Opening play',significance:1}:result;
+ }});
+ const roomId=f.create(),editorProof=f.proof(roomId,'The play moves down the wing.');
+ const clip={type:'clip-audio-transcript',version:'semk2-clip-audio/1',roomId,sourceKey,clipId:randomBytes(32).toString('base64url'),manifestSha256:'a'.repeat(64),durationMs:10000,sampleStartMs:0,sampleEndMs:5000,id:randomBytes(32).toString('base64url'),revision:0,text:'The play moves down the wing.'};
+ const clipProof={...clip,signature:sign(null,Buffer.from(canonicalize({domain:'same-end.clip-audio-transcript.v1',entry:clip})),pair.privateKey).toString('base64url')};
+ for(const [purpose,transcript] of [['editor',editorProof],['clip-caption',clipProof]]){
+  const e=f.event(roomId);
+  e.body=JSON.stringify({...JSON.parse(e.body),purpose,transcripts:[transcript],
+   context:{...context,screen:'Scoreboard: FOX 1–0 BIR · clock 34:12.',graphicText:'RED CARD. THE CAPTAIN IS SENT OFF.'}});
+  assert.equal((await f.handler(e)).statusCode,200);
+ }
+ assert.deepEqual(received,[context,context]);
+});
+
 test('origin preflight permits precisely the required headers and no wildcard',async()=>{
  const f=fixture(),e={rawPath:'/',requestContext:{http:{method:'OPTIONS'}},headers:{origin,'access-control-request-method':'POST','access-control-request-headers':'authorization, content-type'}};const ok=await f.handler(e);assert.equal(ok.statusCode,204);assert.equal(ok.headers['Access-Control-Allow-Origin'],origin);assert.equal((await f.handler({...e,headers:{...e.headers,'access-control-request-headers':'x-unknown'}})).statusCode,403);
 });

@@ -25,7 +25,8 @@ test('late failed restart after leaving does not mark a replacement session inte
 async function scoreRecovery(){
  const helperStart=source.indexOf('function syncScreenReading(){'),helperEnd=source.indexOf('function showScreenReading(){',helperStart);
  const reset=source.slice(source.indexOf('function resetScoreSelection()'),source.indexOf("$('screen-reading-opt-in').onchange="));
- const helper=source.slice(helperStart,helperEnd)+reset;
+ // Recovery exercises local OCR; cloud graphic lifetime has separate host checks.
+ const helper=`const hostProgrammeEvents={detector:{resetScoreboard:()=>calls.push(['reset programme scoreboard'])},scoreCandidates:new Map()};function programmeEventTick(){calls.push(['evaluate programme events'])}function syncHostScreenVision(){}\n`+source.slice(helperStart,helperEnd)+reset;
  const change=source.split('\n').find(line=>line.startsWith("$('screen-reading-opt-in').onchange="));assert(change);
  const fixture=`let session=0,role='host',ws={readyState:1},audioInterrupted=false,transcriptSource;let screenReadingTrack={readyState:'live'},enabled=false,restarts=0,scoreCueRevision=0;const WebSocket={OPEN:1},storyOwner={};const storyOwnerCurrent=()=>true;const calls=[],elements=new Map();const $=id=>{if(!elements.has(id))elements.set(id,{checked:true});return elements.get(id)};const scoreDelivery={reset:()=>calls.push(['cancel score delivery'])};const screenReading={resetScoreCue(){},enable:on=>{enabled=on;calls.push(['ocr',on])}};let finish;let deferred=false;const moments={active:true,restartRecording:()=>{restarts++;return deferred?new Promise(resolve=>finish=resolve):Promise.resolve(true)},wake:()=>{}};const make=()=>({enable:()=>{}});const audioController=make(),clipStillController=make(),clipCaptionController=make(),commentaryController=make(),speechReadiness={update:()=>{}},renderProgramme=()=>{};`;
  const exports=`export {retryStoryRecording};export const state=()=>({enabled,restarts,calls});export const setRole=value=>role=value;export const track=value=>screenReadingTrack=value;export const active=value=>moments.active=value;export const toggle=value=>{$('screen-reading-opt-in').checked=value;$('screen-reading-opt-in').onchange()};export const defer=()=>deferred=true;export const complete=()=>finish(true);`;
@@ -35,7 +36,7 @@ async function scoreRecovery(){
 
 test('same-room recording retry reconciles score opt-in changed while the host role was absent',async()=>{
  const f=await scoreRecovery();f.setRole(undefined);f.toggle(true);assert.equal(f.state().enabled,false);
- f.setRole('host');await f.retryStoryRecording();assert.equal(f.state().restarts,1);assert.equal(f.state().enabled,true);
+ f.setRole('host');await f.retryStoryRecording();assert.equal(f.state().restarts,1);assert.equal(f.state().enabled,true);assert.ok(f.state().calls.some(([name])=>name==='reset programme scoreboard'));
 });
 test('same-room recording retry keeps score opt-out made while the host role was absent',async()=>{
  const f=await scoreRecovery();f.toggle(true);assert.equal(f.state().enabled,true);f.setRole(undefined);f.toggle(false);assert.deepEqual(f.state().calls.filter(row=>row[0]==='cancel score delivery').length,2);f.setRole('host');await f.retryStoryRecording();assert.equal(f.state().enabled,false);

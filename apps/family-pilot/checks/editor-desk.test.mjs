@@ -685,6 +685,21 @@ test('a tail-only citation cannot keep an invented scorer in the remaining sente
  assert.equal(out.headline,'From the commentary');assert.equal(out.text,'Play pauses.');
 });
 
+test('a locally confirmed score is appended to the post and stays out of future Editor requests',async()=>{
+ const scoreLine='Score on screen: HAL 1–0 MAR.';
+ const d=await desk(body=>result(body,{}),'football',{scoreLine:()=>scoreLine});
+ try{
+  await d.say(['A change on the near side.',2000,6000]);await d.until(()=>d.f.host.list().length===1);
+  assert.match(d.f.host.list()[0].text,/HAL 1–0 MAR/);
+  await d.say(['The players are back in position.',80000,84000]);await d.until(()=>d.bodies.length===2);
+  assert(d.bodies[1].context.story.length>0,'prior post remains available for continuity');
+  for(const {context} of d.bodies){
+   assert(!Object.hasOwn(context,'screen'));assert(!Object.hasOwn(context,'graphicText'));
+   assert(!JSON.stringify(context).includes(scoreLine));
+  }
+ }finally{d.close()}
+});
+
 test('live text permits an exact direct GOAL call but holds a thin ungrounded one',async()=>{
  const direct=await desk(body=>result(body,{kind:'key-moment',headline:'A goal',significance:3,text:'GOAL!'}),'football',{liveText:true});
  try{await direct.say(['GOAL!',2000,6000]);await direct.until(()=>direct.f.host.list().length===1);assert.equal(direct.f.host.list()[0].text,'GOAL!')}finally{direct.close()}

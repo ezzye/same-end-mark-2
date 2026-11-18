@@ -61,7 +61,7 @@ test('a new host starts with transcript, DeepSeek and disclosed screen scoring e
  const html=await readFile('index.html','utf8');
  for(const id of ['entry-transcript','transcript-opt-in','entry-commentary','commentary-opt-in','entry-score','screen-reading-opt-in']){
   const label=html.match(new RegExp('<label><input id="'+id+'"[^>]*>[^<]*</label>'))?.[0];
-  assert.ok(label,id);assert.match(label,/<input[^>]*\bchecked\b/);if(id.includes('score')||id==='screen-reading-opt-in')assert.match(label,/Read the score or round for Editor posts and football highlights/);
+  assert.ok(label,id);assert.match(label,/<input[^>]*\bchecked\b/);if(id.includes('score')||id==='screen-reading-opt-in')assert.match(label,/Read the scoreboard or round number on this device/);
  }
  assert.doesNotMatch(html,/reaches the room only if you post it yourself/);
 });
@@ -117,17 +117,17 @@ test('each kind of programme names its most valuable moments, and the Editor mar
  assert(Object.keys(EDITOR_GLOSSARIES.boxing).length>=6);assert(EDITOR_GLOSSARIES.boxing.knockdown.match.includes('knockdown'));
 });
 
-test('only a structured scoreboard reaches the editor, and model scores are refused',async()=>{
+test('legacy visual context is discarded and model scores are refused',async()=>{
  const {createDeepseekCommentary}=await import('../deepseek-commentary.mjs');const {validateEditorContext}=await import('../editor-contract.mjs');
  const screen='Scoreboard: ESP 0–1 ENG · clock 34:12.';
- assert.equal(validateEditorContext({brief:'',story:[],screen}).screen,screen);assert.equal(validateEditorContext({brief:'',story:[],screen:'Round: 7.'}).screen,'Round: 7.');
- for(const bad of ['Words on screen: private message','Scoreboard: ESP 0–1 ENG. Words on screen: private message','Scoreboard: ESP 99–1 ENG.','two\nlines'])assert.throws(()=>validateEditorContext({brief:'',story:[],screen:bad}));
+ for(const retired of [screen,'Round: 7.','Words on screen: private message','two\nlines','x'.repeat(6500)]) {
+  assert.deepEqual(validateEditorContext({brief:'',story:[],screen:retired,graphicText:'RED CARD'}),{brief:'',story:[]});
+ }
  const lines=['England take the lead through a header at the far post.','The away end is bouncing and the home crowd has gone quiet.'],transcripts=lines.map((text,i)=>({id:'s'+i,revision:0,text,startMs:i*9000,endMs:i*9000+8000}));
  const reply=content=>new Response(JSON.stringify({choices:[{finish_reason:'stop',message:{role:'assistant',content:JSON.stringify(content)}}]}),{status:200});
  let sent;const run=(text,ctxScreen)=>createDeepseekCommentary({apiKey:'k',timeoutMs:1000,standard:'gist',entailmentCheck:async()=>({supported:true}),fetchImpl:async(_u,o)=>{sent=JSON.parse(o.body);return reply({kind:'key-moment',headline:'England lead',text,significance:3,evidence:[{ref:'1',quote:'England take the lead'}],notes:[],explain:'',revises:''})}})({transcripts,purpose:'editor',freshRefs:[1,2],context:{brief:'',story:[],profile:'football',...(ctxScreen?{screen:ctxScreen}:{})}});
  const plain='England take the lead through a header at the far post. The away end is bouncing and the home crowd has gone quiet.';
- await run(plain,screen);assert.equal(JSON.parse(sent.messages[1].content).screen,screen);
- await run(plain,undefined);assert.equal(JSON.parse(sent.messages[1].content).screen,undefined);
+ await run(plain,screen);assert(!Object.hasOwn(JSON.parse(sent.messages[1].content),'screen'));
  for(const score of ['0-1','1–0','2-1'])await assert.rejects(run(`England lead ${score} after a header at the far post. The away end is bouncing and the home crowd has gone quiet.`,screen),{code:'COMMENTARY_POLICY'});
 });
 
@@ -196,7 +196,7 @@ test('a sparse single source cannot be padded with invented play, while longer s
  const result=await run([segment],model);
  assert.equal(result.text,source);assert.equal(result.kind,'quote');assert.equal(result.headline,'From the commentary');
  assert.deepEqual(result.evidence,[{id:'event-a',revision:4,quote:source}]);assert.equal(checkCalls,0);
- assert.equal(JSON.parse(request.messages[1].content).screen,'Scoreboard: HAL 1–0 MAR · clock 34:12.');
+ assert(!Object.hasOwn(JSON.parse(request.messages[1].content),'screen'));
  assert.doesNotMatch(result.text,/to feet|wide|carries on|1–0/);
  const second={id:'event-b',revision:0,text:'Joe controls the ball and passes back to Mara.',startMs:8001,endMs:16000};
  const richer='Mara passes to Joe on the left. Joe controls the ball and passes it back to Mara.';

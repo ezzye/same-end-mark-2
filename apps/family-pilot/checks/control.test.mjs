@@ -168,3 +168,8 @@ test('local TURN credentials require admission and refresh falls back without cl
   const got=receive(host);host.send(JSON.stringify({type:'ice-config-request'}));assert.deepEqual(await got,{type:'ice-config',iceServers:[]});assert.equal(host.readyState,WebSocket.OPEN);assert.equal(calls,2);
  }finally{await f.end()}
 });
+
+test('local cached screenshot requests are rejected without invoking a provider',async()=>{
+ let calls=0;const f=await fixture({screenVisionReader:async()=>{calls++;throw Error('must not call')}});
+ try{const r=await fetch(f.base+'/api/screen-reading',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({image:'cached'})});assert.equal(r.status,404);assert.equal(calls,0);const config=await (await fetch(f.base+'/api/config')).json();assert.equal(config.screenVisionAvailable,false)}finally{await f.end()}
+});

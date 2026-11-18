@@ -17,7 +17,7 @@ import type {AudioSample} from 'mediabunny';
 import {randomKey} from './authority';
 
 type Base = Parameters<typeof createClipMoments>[0];
-type Hint = SpeechHint | 'excitement' | 'scoreboard';
+type Hint = SpeechHint | 'excitement' | 'scoreboard' | 'detected goal';
 export type CaptureRecording = {recordingId:string; sourceMonoMs:number; originEarliestMonoMs:number; originLatestMonoMs?:number};
 export type ClipLocalContext = {recordingId?:string; cueMediaStartMs:number; cueMediaEndMs:number; sourceStartMs:number; sourceEndMs:number; coverage:'complete'|'partial'; hint?:Hint; eventCurrent?:()=>boolean; event?:TranscriptEvent; captionCommitted?:()=>void; positionCurrent?:()=>boolean; scoreCaption?:()=>PendingClipCaption|undefined};
 type ExportResult = Awaited<ReturnType<typeof remuxClipWindow>>;
@@ -25,6 +25,7 @@ type Dependencies = Omit<Base,'publish'> & {
   publish:(caption:string, objects:MediaInput[], duration:number, signal:AbortSignal, context?:ClipLocalContext, stillCurrent?:()=>boolean)=>Promise<unknown>;
   captureAccepted?:(stream:MediaStream)=>void;
   retainedFragment?:()=>void;
+  fusedGoals?:()=>boolean;
   captureEnded?:(kind:'video'|'error')=>void;
   captureEarliest?:(stream:MediaStream)=>number|undefined;
   recordingStarted?:(recording:CaptureRecording)=>ExperimentalAudioRemux|undefined;
@@ -36,6 +37,7 @@ type Dependencies = Omit<Base,'publish'> & {
 };
 type Cue = {interval:SourceInterval; received:RoundClock} & (
   {hint:SpeechHint|'excitement'} |
+  {hint:'detected goal';screen?:{score:ClipScoreTransition;span:SourceInterval}} |
   {hint:'scoreboard'; selection:SourceInterval; evidence:SourceInterval; firstChangedMonoMs:number; stillEnabled:()=>boolean; score?:ClipScoreTransition; outcome?:ScoreClipOutcome;
     tail?:{lastOldMs:number;deadlineMonoMs:number}}
 );
@@ -73,7 +75,7 @@ export function sourceNoteCaption(note:string, automaticCaption:string){
   if(note.length>71 || /[\r\n]/.test(note))throw Error('Invalid source note');
   const match=/^Recorded moment · (?:about )?(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}):\d{2}(?:\.\d{3})?Z.*?( · partial (?:clip|context))?$/.exec(automaticCaption);
   if(!match)throw Error('Automatic caption unavailable');
-  const possible=/ · (?:Audio suggests a possible moment|audio hint: )/.test(automaticCaption);
+  const possible=/ · (?:Audio suggests a possible moment|Possible goal detected|audio hint: )/.test(automaticCaption);
   const scoreChange=automaticCaption.includes(SCORE_CHANGE_CAPTION);
   const caption=`${match[1]}Z${match[2]?' · partial':''}${possible?' · possible':''}${scoreChange?SCORE_CHANGE_NOTE_MARKER:''} · Source: ${note}`;
   if(caption.length>120)throw Error('Source note does not fit');
@@ -234,7 +236,7 @@ export function createClipContextMoments(deps:Dependencies) {
     if(old){old.stop();retiredFallbacks.push(old)}
     retireRecording(r,'error');r.childAbort.abort();r.releaseChild?.();
     r.ring=[];r.cues=[];r.queue=[];r.pendingEvent=undefined;
-    const at=now();source({track:undefined,startedAt:at.mono,signal:r.abort.signal});
+    source({track:undefined,startedAt:r.source?.mono??now().mono,signal:r.abort.signal});
     say('Shared sound ended. Continuing with silent video; stop sharing and choose the tab again to restore sound.');
     void (async()=>{
       await Promise.resolve();if(r.publisherOperation)await r.publisherOperation;if(r.workOperation)await r.workOperation;
@@ -413,7 +415,7 @@ export function createClipContextMoments(deps:Dependencies) {
     const media=r.ring.slice(1);let cursor=startMs;for(let i=0;i<media.length;i++){const item=media[i];if(end(item)<=cursor)continue;if(item.mediaStartMs>cursor+5)return false;cursor=end(item);if(cursor>=endMs)return true}return false;
   }
   function offerEvent(value:TranscriptEvent,current:()=>boolean){
-    const r=run;if(!value||!Array.isArray(value.evidence)||!value.evidence.length||value.evidence.length>12||!Number.isSafeInteger(value.startMs)||!Number.isSafeInteger(value.endMs)||!Number.isSafeInteger(value.uncertaintyMs)||value.uncertaintyMs<0||value.uncertaintyMs>10000||!retainsEvent(value.recordingId,value.startMs-value.uncertaintyMs,value.endMs+value.uncertaintyMs)||!r||!valid(r)||r.suspended||!r.clock||r.fallback||r.transitioning||r.recordingRetired||r.recording?.recordingId!==value.recordingId||r.pendingEvent||adBreak())return false;
+    const r=run;if(!value||!Array.isArray(value.evidence)||!value.evidence.length||value.evidence.length>12||!Number.isSafeInteger(value.startMs)||!Number.isSafeInteger(value.endMs)||!Number.isSafeInteger(value.uncertaintyMs)||value.uncertaintyMs<0||value.uncertaintyMs>10000||!retainsEvent(value.recordingId,value.startMs-value.uncertaintyMs,value.endMs+value.uncertaintyMs)||!r||!valid(r)||r.suspended||!r.clock||r.fallback||r.transitioning||r.recordingRetired||r.recording?.recordingId!==value.recordingId||r.pendingEvent||adBreak()||(value.kind==='goal-like'&&deps.fusedGoals?.()))return false;
     try{if(!current())return false}catch{return false}
     const key=value.evidence.map(e=>e.transcriptSignature).join(':');const interval=eventCue(value);
     // A local hint already waiting for this moment owns its selection. Replacing
@@ -465,14 +467,19 @@ export function createClipContextMoments(deps:Dependencies) {
         if(!budget.reserve(lowJob(job)))return;
         const coverage = job.coverage === 'partial' || !sourceWindowContains(actual,job.requested) || (!job.cue && result.durationMs < MOMENT_DRAFT_MS - 100) ? 'partial' : 'complete';
         const hint=job.cue?.hint;
-        const observation=score?` · ${SCORE_CHANGE_CAPTION}`:job.event||hint==='excitement'?' · Audio suggests a possible moment':hint?` · audio hint: ${hint}`:'';
+        const observation=score?` · ${SCORE_CHANGE_CAPTION}`:hint==='detected goal'?' · Possible goal detected':job.event||hint==='excitement'?' · Audio suggests a possible moment':hint?` · audio hint: ${hint}`:'';
         const suffix=observation+(coverage==='partial'?' · partial context':'');
         // Capture media zero is only known within the measured interval. Use
         // its midpoint and label the wall-clock time as an approximation.
         if(!r.source||!r.clock||!Number.isFinite(result.sourceStartMs))throw Error('Capture clock unavailable.');
         const originMidpoint=(r.clock.originEarliestMonoMs+r.clock.originLatestMonoMs)/2;
         const startWall=r.source.wall+(originMidpoint-r.source.mono)+result.sourceStartMs;
-        const scoreChange=job.cue?.hint==='scoreboard'?job.cue.score:undefined;
+        // Keep the edit anchored to speech. A numeric score caption describes
+        // the change only when both sampled states fit inside the actual export.
+        const screen=job.cue?.hint==='detected goal'?job.cue.screen:undefined;
+        const interior=transcriptRange(r.clock,actual);
+        const scoreChange=job.cue?.hint==='scoreboard'?job.cue.score:
+          screen && interior.startMs<=screen.span.startMs && interior.endMs>=screen.span.endMs ? screen.score : undefined;
         const caption=scoreChange?clipScoreChangeCaption(scoreChange,coverage==='partial',r.sourceNote):
           sourceNoteCaption(r.sourceNote,`Recorded moment · about ${new Date(startWall).toISOString().replace('.000Z','Z')}${suffix}`);
         const context:ClipLocalContext={recordingId:r.recording?.recordingId,cueMediaStartMs:job.cueStart,cueMediaEndMs:job.cueEnd,sourceStartMs:result.sourceStartMs,sourceEndMs:result.sourceEndMs,coverage,hint:job.cue?.hint,eventCurrent:()=>valid(r)&&!adBreak()&&!blocked(possible.startMs,possible.endMs)&&eventCurrent(r,job),...(job.event?{event:job.event.value}:{}),
@@ -657,7 +664,7 @@ export function createClipContextMoments(deps:Dependencies) {
     r.ids.set(entry.id,offset);while(r.ids.size>256)r.ids.delete(r.ids.keys().next().value!);
     const individual=momentSpeechHint(entry.text),suppressed=r.adjacentScore.suppressIndividual(entry,offset),combined=r.adjacentScore.observe(entry,offset,!!individual);
     if(suppressed&&(!individual||individual==='score'||individual==='goal'))return;
-    const hint=individual||(combined?'score':undefined);if(!hint||adBreak())return;if(combined)entry=combined;
+    const hint=individual||(combined?'score':undefined);if(!hint||adBreak()||(deps.fusedGoals?.()&&(hint==='goal'||hint==='score')))return;if(combined)entry=combined;
     const interval={startMs:entry.startMs,endMs:entry.endMs};
     // Keep the scoreboard candidate until a covering clip actually commits.
     const higher=[...r.cues.filter(spokenCue).map(c=>c.interval),...r.queue.filter(spokenJob).map(jobCue).filter((c):c is SourceInterval=>!!c),...(r.pendingEvent?[eventCue(r.pendingEvent.value)]:[])];
@@ -669,6 +676,31 @@ export function createClipContextMoments(deps:Dependencies) {
     // A pinned export retains ownership: success suppresses the duplicate;
     // failure leaves the spoken cue available for selection.
     r.cues.unshift({interval,hint,received:now()});wake();
+  }
+  /** The event anchor is on the capture's monotonic clock, even across recorder restarts. */
+  function observeFusedGoal(monoMs:number,reading?:{score:ClipScoreTransition;lastOldMonoMs:number;firstChangedMonoMs:number}) {
+    const r=run;
+    if(!r?.source||!valid(r)||r.suspended||r.transitioning||adBreak()||!Number.isFinite(monoMs))return false;
+    const center=monoMs-r.source.mono, age=now().mono-monoMs;
+    if(center<0||age<0||age>38_000)return false;
+    const interval={startMs:Math.max(0,center-1_500),endMs:center+2_000};
+    if(blocked(interval.startMs,interval.endMs))return false;
+    if(r.fallback){
+      const offset=r.fallbackSourceOffsetMs??0;
+      return r.fallback.observeFusedGoal(Math.max(0,interval.startMs-offset),interval.endMs-offset);
+    }
+    if(alreadyShared(r,interval))return false;
+    if(queuedCues(r).some(c=>overlap(c,interval)))return false;
+    if(r.cues.length>=MAX_CUES){
+      const low=r.cues.findIndex(c=>c.hint==='excitement');
+      if(low<0)return false;
+      r.cues.splice(low,1);
+    }
+    const screen=reading && validClipScoreTransition(reading.score) &&
+      reading.lastOldMonoMs>=r.source.mono && reading.firstChangedMonoMs>reading.lastOldMonoMs &&
+      reading.firstChangedMonoMs<=now().mono ? {score:{...reading.score},
+        span:{startMs:reading.lastOldMonoMs-r.source.mono,endMs:reading.firstChangedMonoMs-r.source.mono}} : undefined;
+    r.cues.unshift({interval,hint:'detected goal',received:now(),screen});wake();return true;
   }
   /** A rise in the crowd or the commentator's voice, heard locally (ADR-072), asks for a clip of that stretch the way a spoken cue does. */
   function observeExcitement(startMs:number,endMs:number){
@@ -718,7 +750,7 @@ export function createClipContextMoments(deps:Dependencies) {
     r.queue=r.queue.filter(job=>!lowJob(job)||(!!job.cue&&!overlap(job.cue.interval,interval)));
     wake();return true;
   }
-  return {start,stop,wake,observeExcitement,observeScoreChange,restartRecording,suspendRecording,resumeRecording,canRetainCapture:()=>!!run?.master&&!picker&&!run.fallback&&(!run.transitioning||!!run.suspended)&&run.master.getVideoTracks().some(t=>t.readyState==='live')&&run.master.getTracks().every(t=>t.readyState==='live'),observeTranscript,offerEvent,retainsEvent,inspect(){const last=run?.ring.at(-1);return {active:!!run,picker,publishing,publisherPending:!!closing,pending:run?.queue.length??0,latestMs:last&&last.kind==='media'?last.mediaStartMs+last.durationMs:null}},resetTranscriptContext(){run?.adjacentScore.reset();run?.fallback?.resetTranscriptContext()},stats(){
+  return {start,stop,wake,observeExcitement,observeFusedGoal,observeScoreChange,restartRecording,suspendRecording,resumeRecording,canRetainCapture:()=>!!run?.master&&!picker&&!run.fallback&&(!run.transitioning||!!run.suspended)&&run.master.getVideoTracks().some(t=>t.readyState==='live')&&run.master.getTracks().every(t=>t.readyState==='live'),observeTranscript,offerEvent,retainsEvent,inspect(){const last=run?.ring.at(-1);return {active:!!run,picker,publishing,publisherPending:!!closing,pending:run?.queue.length??0,latestMs:last&&last.kind==='media'?last.mediaStartMs+last.durationMs:null}},resetTranscriptContext(){run?.adjacentScore.reset();run?.fallback?.resetTranscriptContext()},stats(){
     const legacy=run?.fallback?.stats();
     const retiredBytes=retiredFallbacks.reduce((sum,old)=>sum+old.stats().retainedBytes,0);
     return {active:!!run,picker,drafts:(run?.ring.length?1:0)+(legacy?.drafts||0),

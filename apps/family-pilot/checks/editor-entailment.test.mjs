@@ -125,3 +125,28 @@ test('garbled passing action stays in the raw transcript even when quoted or the
  const accepted=await invoke(provider(post(good,good),{supported:true},[]),good,good);
  assert.equal(accepted.text,good);
 });
+
+test('visual context is discarded from the draft, source check and clip caption',async()=>{
+ const screen='Scoreboard: FOX 1–0 BIR · clock 34:12.',graphicText='RED CARD. THE CAPTAIN IS SENT OFF.';
+ const source='The ball runs out of play.', text='The ball goes out.', requests=[];
+ const generate=createDeepseekCommentary({apiKey:'test',fetchImpl:provider(post(source,text),{supported:true},requests)});
+ await generate({purpose:'editor',transcripts:sample(source),freshRefs:[1],context:{...context,screen,graphicText,revise:['Keep the supporting quote.']}});
+ assert.equal(requests.length,2);
+ assert.match(requests[0].body.messages[0].content,/subtitles, captions, graphics and scores are not sources/);
+ assert.deepEqual(JSON.parse(requests[0].body.messages[1].content).revise,['Keep the supporting quote.']);
+
+ const captionRequests=[];
+ const caption=createDeepseekCommentary({apiKey:'test',fetchImpl:provider({text:source,evidence:[{ref:'1',quote:source}]},null,captionRequests)});
+ await caption({purpose:'clip-caption',transcripts:[{...sample(source)[0],sampleStartMs:0,sampleEndMs:1000}],context:{...context,screen,graphicText}});
+ assert.equal(captionRequests.length,1);
+ for(const request of [...requests,...captionRequests]){
+  const user=JSON.parse(request.body.messages[1].content);
+  assert(!Object.hasOwn(user,'screen'));assert(!Object.hasOwn(user,'graphicText'));
+  const wire=JSON.stringify(request.body);
+  assert(!wire.includes(screen));assert(!wire.includes(graphicText));
+ }
+ for(const purpose of ['event-selection','commentary']){
+  await assert.rejects(generate({purpose,transcripts:sample(source),context:{brief:'',story:[],graphicText}}),{code:'COMMENTARY_INPUT'});
+ }
+ assert.equal(requests.length,2);
+});

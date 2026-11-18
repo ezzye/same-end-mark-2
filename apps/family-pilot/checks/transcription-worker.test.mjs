@@ -22,14 +22,52 @@ test('malformed, nonfinite, wrong text and excessive inputs remain errors',()=>{
  for(const duration of [0,10001,NaN])assert.throws(()=>normalize({segments:[]},duration));
 });
 
-test('worker returns clipped genuine bounds and continues with the next audio chunk',async()=>{
+test('worker clips genuine bounds and applies valid UTF-8 hints to only their audio chunk',async()=>{
  const model=Uint8Array.of(1,2,3,4),hash=createHash('sha256').update(model).digest('hex');
  const built=await build({entryPoints:['src/transcription-worker.ts'],bundle:true,format:'iife',platform:'browser',write:false,plugins:[{name:'small-test-model',setup(b){b.onLoad({filter:/asr-assets\.mjs$/},()=>({contents:`export const ASR_MODEL=${JSON.stringify({bytes:model.length,sha256:hash})};export const ASR_RUNTIME={script:'/engine.js',wasm:'/engine.wasm'};`,loader:'js'}))}}]});
- const messages=[];let call=0;const heap=new ArrayBuffer(1024*1024),module={HEAPU8:new Uint8Array(heap),HEAPF32:new Float32Array(heap),_malloc:()=>8,_free(){},_asr_init:()=>0,_asr_transcribe:()=>0,_asr_result:()=>1,_asr_error:()=>2,_asr_destroy(){},UTF8ToString:()=>JSON.stringify({segments:call++===0?phaseSix:[{text:'next',startMs:0,endMs:1000}]})};
- const scope={ArrayBuffer,Float32Array,Uint8Array,Number,Math,JSON,Error,crypto:webcrypto,performance,importScripts(){},createSameEndAsr:async()=>module,postMessage:m=>messages.push(m)};scope.globalThis=scope;
+ const messages=[],calls=[],frees=[];
+ const heap=new ArrayBuffer(1024*1024),bytes=new Uint8Array(heap);
+ const read=pointer=>new TextDecoder().decode(bytes.subarray(pointer,bytes.indexOf(0,pointer)));
+ const module={
+  HEAPU8:bytes,HEAPF32:new Float32Array(heap),_malloc:count=>count===4||count===640000?8:650000,
+  _free:pointer=>frees.push(pointer),_asr_init:()=>0,_asr_result:()=>1,_asr_error:()=>2,_asr_destroy(){},
+  _asr_transcribe:()=>{calls.push(null);return 0},
+  _asr_transcribe_with_hints:(_pcm,_length,full,compact)=>{calls.push({full:read(full),compact:read(compact)});return 0},
+  UTF8ToString:()=>JSON.stringify({segments:calls.length===1?phaseSix:[{text:'next',startMs:0,endMs:1000}],hintTokens:18}),
+ };
+ const scope={ArrayBuffer,Float32Array,Uint8Array,Number,Math,JSON,Error,TextEncoder,crypto:webcrypto,performance,importScripts(){},createSameEndAsr:async()=>module,postMessage:m=>messages.push(m)};scope.globalThis=scope;
  runInNewContext(built.outputFiles[0].text,scope);
  const waitFor=async n=>{for(let i=0;i<200&&messages.length<n;i++)await new Promise(r=>setTimeout(r,2));assert.equal(messages.length,n)};
  scope.onmessage({data:{type:'init',model:model.buffer}});await waitFor(1);assert.equal(messages[0].type,'ready');
  scope.onmessage({data:{type:'chunk',id:1,pcm:new Float32Array(160000).buffer}});await waitFor(2);assert.equal(messages[1].type,'result');assert.equal(messages[1].adjustedSegments,1);assert.equal(messages[1].omittedSegments,0);assert.equal(messages[1].segments[5].endMs,10000);
- scope.onmessage({data:{type:'chunk',id:2,pcm:new Float32Array(160000).buffer}});await waitFor(3);assert.equal(messages[2].type,'result');assert.equal(messages[2].id,2);assert.equal(messages[2].segments[0].text,'next');
+ const chunk=(id,hints,amplitude=0.02)=>scope.onmessage({data:{type:'chunk',id,pcm:new Float32Array(160000).fill(amplitude).buffer,hints}});
+ chunk(2,['Málaga CF','Brighton & Hove Albion','Vicky Lo\u0301pez','Virgil van Dijk','Lucy Bronze']);await waitFor(3);
+ assert.equal(messages[2].type,'result');assert.equal(messages[2].id,2);assert.equal(messages[2].segments[0].text,'next');
+ assert.equal(messages[2].hintTokens,18);
+ assert.deepEqual(calls[1],{
+  full:' Málaga CF, Brighton & Hove Albion, Vicky López, Virgil van Dijk, Lucy Bronze.',
+  compact:' Málaga CF, Brighton & Hove Albion, López, van Dijk, Bronze.',
+ });
+ assert.deepEqual(frees,[8,8,650000,8]);
+ for(const [i,hints] of [undefined,[],['A\u0000B'],['A\nB'],[42],['A'.repeat(81)],Array(63).fill('A')].entries()){
+  chunk(i+3,hints);await waitFor(i+4);
+  assert.equal(messages[i+3].type,'result');
+  assert.equal(Object.hasOwn(messages[i+3],'hintTokens'),false);
+  assert.equal(calls[i+2],null);
+ }
+ chunk(10,['Málaga CF'],0);await waitFor(11);
+ assert.equal(messages[10].hintTokens,0);
+ assert.equal(calls[9],null);
+});
+
+test('legacy cached pages retain the exact published v1 speech worker',async()=>{
+ const {readFile}=await import('node:fs/promises');
+ const {ASR_HTTP_ASSETS,LEGACY_ASR_WORKER,ASR_RUNTIME}=await import('../asr-assets.mjs');
+ const old=await readFile('../../transcription/vendor/legacy-v1/transcription-worker-v1.js');
+ const deployed=await readFile('dist'+LEGACY_ASR_WORKER);
+ const hash=createHash('sha256').update(old).digest('hex');
+ assert.equal(hash,'f99016ec9556fe1ea3100dcef0e83a48616c12cf772d03034ca3ca578e18e4a8');
+ assert.equal(ASR_HTTP_ASSETS[LEGACY_ASR_WORKER].sha256,hash);
+ assert.deepEqual(deployed,old);
+ assert.notEqual(ASR_RUNTIME.worker,LEGACY_ASR_WORKER);
 });
