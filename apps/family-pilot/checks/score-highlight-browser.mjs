@@ -60,7 +60,6 @@ const report = {scope, scenario: recorded ? 'local-recorded-excerpt' : unchanged
       {source: 'Native canvas capture stream supplied in place of the screen picker', audioTracks: 0})},
   checks: {}, assets: [], controlResponses: [], errors: [], blocked: [], passed: false};
 let owner, control, host, viewer, watchdog, stage = 'setup', spec;
-const contexts = [];
 const localPeerFlags = ['--allow-loopback-in-peer-connection', '--disable-features=WebRtcHideLocalIpsWithMdns'];
 function mark(name) {
   report.stage = stage = name;
@@ -321,7 +320,6 @@ async function installScoreLogpoints(context, page) {
 
 async function newPage(source) {
   const context = await owner.browser.newContext({viewport: source ? {width: 1280, height: 900} : {width: 390, height: 844}, serviceWorkers: 'block'});
-  contexts.push(context);
   const scriptOptions = JSON.stringify({source, signalUrl: spec.signalUrl, unchanged, changeAtMs, recorded});
   await context.addInitScript({content: `window.__scoreWire = (${installClipResumeWireObserver.toString()})();\n(${instrument.toString()})(${scriptOptions});`});
   await context.route('**/*', route => routeRequest(route, source));
@@ -750,20 +748,11 @@ try {
   }
 } finally {
   if (watchdog) clearTimeout(watchdog);
-  if (host && !host.isClosed()) await host.evaluate(() => {
-    const p = window.__scoreHighlight;
-    clearInterval(p?.drawTimer);
-    if (p?.fileSource) { p.fileSource.pause(); URL.revokeObjectURL(p.fileSource.src); }
-    p?.stream?.getTracks().forEach(track => track.stop());
-  }).catch(() => {});
-  for (const page of [viewer, host]) {
-    if (page && !page.isClosed()) await page.locator('#unified-leave').click({timeout: 2_000}).catch(() => {});
-  }
-  for (const context of contexts) await context.close().catch(() => { report.passed = false; });
+  // Stop resource sampling before Chromium closes its owned contexts and capture.
   if (owner) report.resourcePassed = (await owner.close().catch(() => null))?.passed === true;
   await control?.close().catch(() => { report.passed = false; });
   report.finishedAt = new Date().toISOString();
-  report.passed &&= !!report.resourcePassed && !report.deadlineExceeded;
+  report.passed &&= !!report.resourcePassed && !report.deadlineExceeded && !report.errors.length && !report.blocked.length;
   await receipt.writeFile(JSON.stringify(report, null, 2) + '\n');
   await receipt.close();
   console.log(JSON.stringify({passed: report.passed, stage, checks: report.checks, failure: report.failure, resources: report.resourcePassed}));
