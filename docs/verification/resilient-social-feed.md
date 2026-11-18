@@ -351,3 +351,5 @@ The [native-capture cellular trial](scoreboard-outcomes-20261118.md#native-captu
 [Recovering playback from a saved copy](video-decoder-recovery-20261118.md) extends the SF-01 and SF-02 deliberate-Play and transfer evidence. It compares which file the viewer decoded and which bytes the peer supplied after an error.
 
 [Returning to a saved video post on cellular](reopen-bookmarked-rendition-20261118.md) records an actual tab closure, a selected-post link, local bytes and deliberate Play under SF-01, SF-02 and SF-05. It distinguishes the single-copy control from a reproducible wrong-file restart when two sizes were saved.
+
+[Two video sharers on iPhone Safari 26.5](two-sharer-safari-confirmation-20261118.md) records source attribution, publisher confirmation, deliberate playback and the surviving publisher under SF-01, SF-02 and SF-05.

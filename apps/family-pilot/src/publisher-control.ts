@@ -12,6 +12,8 @@ import {validateClipCaptionEntry,type ClipCaptionEntry} from './clip-caption-roo
 
 type Source={member:string;sourceKey:string;generation:number};
 type Request={member:string;sourceKey:string;peerId:string};
+type PostRegistry=ReturnType<typeof createPublisherPostRegistry>;
+type PostIndexKind='post'|'rendition'|'tiny'|'small'|'medium'|'audio'|'primary'|'extra';
 export type PublisherIdentityState={identity?:Awaited<ReturnType<typeof createSourceIdentity>>;member?:string};
 type Options={identityState?:PublisherIdentityState;roomId:string;ownerKey:string;expiresAtMs:number;selfId:string;sessionGeneration:number;viewerKey:string;ownerPrivate?:CryptoKey;
  current:()=>boolean;peerCurrent:(peer:string)=>boolean;send:(message:unknown)=>void;
@@ -20,7 +22,7 @@ type Options={identityState?:PublisherIdentityState;roomId:string;ownerKey:strin
 /** Owns one authenticated coordinator connection. A send is never a grant. */
 export function createPublisherControl(o:Options){
  let closed=false,snapshot:any,bindings=new Map<string,string>(),requests=new Map<string,Request>(),identity:Awaited<ReturnType<typeof createSourceIdentity>>|undefined=o.identityState?.identity,member=o.identityState?.member??'',pendingSync:{nonce:string;resolve:()=>void;reject:(e:Error)=>void;timer:ReturnType<typeof setTimeout>}|undefined;
- let postPending:{nonce:string;promise:Promise<void>;resolve:()=>void;reject:(e:Error)=>void;timer:ReturnType<typeof setTimeout>;registry:ReturnType<typeof createPublisherPostRegistry>}|undefined,postTimer:ReturnType<typeof setTimeout>|undefined,lastPostSync=-Infinity,postChangeVersion=0,postHandledVersion=0,postRetryVersion=0,postRetryCount=0,postRefreshRunning=false;const postCommits=new Map<string,{resolve:()=>void;reject:(e:Error)=>void;timer:ReturnType<typeof setTimeout>}>();
+ let postPending:{nonce:string;resolve:()=>void;reject:(e:Error)=>void;timer:ReturnType<typeof setTimeout>;registry:PostRegistry}|undefined,postTimer:ReturnType<typeof setTimeout>|undefined,lastPostSync=-Infinity,postChangeVersion=0,postHandledVersion=0,postRetryVersion=0,postRetryCount=0,postRefreshRunning=false;const postCommits=new Map<string,{resolve:()=>void;reject:(e:Error)=>void;timer:ReturnType<typeof setTimeout>}>();
  let lastCommitSent=-Infinity;
  const postRegistry=o.postIndex?createPublisherPostRegistry({roomExpiresAtMs:o.expiresAtMs,maxPerSource:o.captionIndex||o.renditionIndex||o.audioIndex||o.stillIndex?32:o.postPerSource??8,includeCaptions:o.captionIndex===true}):undefined;
  const renditionRegistry=o.postIndex&&o.renditionIndex?createPublisherPostRegistry({roomExpiresAtMs:o.expiresAtMs,maxPerSource:32,includeRenditions:true}):undefined;
@@ -49,13 +51,9 @@ export function createPublisherControl(o:Options){
   if(!live()||!postRegistry||postRefreshRunning)return;
   postTimer=setTimeout(()=>{
    postTimer=undefined;postRefreshRunning=true;const seen=postChangeVersion;
-   void (async()=>{
-    const prior=postPending?.promise;
-    if(prior)await prior.catch(()=>{});
-    if(!live())return;
-    await syncPosts();
+   void syncPosts().then(()=>{
     postHandledVersion=seen;postRetryCount=0;
-   })().catch(()=>{
+   }).catch(()=>{
     if(seen<=postHandledVersion)return;
     if(postRetryVersion!==seen){postRetryVersion=seen;postRetryCount=0}
     postRetryCount++;
@@ -68,17 +66,33 @@ export function createPublisherControl(o:Options){
    });
   },ms);
  }
- let postSyncRun:Promise<void>|undefined;
- function syncPosts():Promise<void>{
-  if(!live()||!postRegistry)return Promise.reject(Error('Post index unavailable'));if(postSyncRun)return postSyncRun;
-  postSyncRun=syncIndex(postRegistry,'post').then(()=>renditionRegistry?syncIndex(renditionRegistry,'rendition'):undefined).then(()=>ladderRegistries?syncIndex(ladderRegistries.tiny,'tiny'):undefined).then(()=>ladderRegistries?syncIndex(ladderRegistries.small,'small'):undefined).then(()=>ladderRegistries?syncIndex(ladderRegistries.medium,'medium'):undefined).then(()=>audioRegistry?syncIndex(audioRegistry,'audio'):undefined).then(()=>primaryStillRegistry?syncIndex(primaryStillRegistry,'primary'):undefined).then(()=>extraStillRegistry?syncIndex(extraStillRegistry,'extra'):undefined).finally(()=>{postSyncRun=undefined});
-  return postSyncRun;
+ async function syncPosts(){
+  if(!postRegistry)throw Error('Post index unavailable');
+  await syncIndex(postRegistry,'post');
+  if(renditionRegistry)await syncIndex(renditionRegistry,'rendition');
+  if(ladderRegistries)for(const profile of ['tiny','small','medium'] as const)await syncIndex(ladderRegistries[profile],profile);
+  if(audioRegistry)await syncIndex(audioRegistry,'audio');
+  if(primaryStillRegistry)await syncIndex(primaryStillRegistry,'primary');
+  if(extraStillRegistry)await syncIndex(extraStillRegistry,'extra');
  }
- function syncIndex(target:ReturnType<typeof createPublisherPostRegistry>,kind:'post'|'rendition'|'tiny'|'small'|'medium'|'audio'|'primary'|'extra'):Promise<void>{
-  if(!live())return Promise.reject(Error('Post index unavailable'));if(postPending)return postPending.promise.then(()=>syncIndex(target,kind));
-  const delay=Math.max(0,1100-(performance.now()-lastPostSync));if(delay)return new Promise((resolve,reject)=>setTimeout(()=>{void syncIndex(target,kind).then(resolve,reject)},delay));
-  const m=target.beginSync();lastPostSync=performance.now();let resolve!:()=>void,reject!:(e:Error)=>void;const promise=new Promise<void>((ok,no)=>{resolve=ok;reject=no});
-  const timer=setTimeout(()=>{if(postPending?.nonce===m.nonce){target.suspend();postPending=undefined;reject(Error('Post index timed out'))}},5000);postPending={nonce:m.nonce,promise,resolve,reject,timer,registry:target};try{o.send(kind==='tiny'||kind==='small'||kind==='medium'?{...m,maxPerSource:32,includeRenditions:`ladder-${kind}/2`}:kind==='primary'||kind==='extra'?{...m,maxPerSource:32,includeStills:kind}:kind==='audio'?{...m,maxPerSource:32,includeAudio:1}:kind==='rendition'?{...m,maxPerSource:32,includeRenditions:1}:o.captionIndex?{...m,maxPerSource:32,includeCaptions:1}:o.postPerSource===32||o.renditionIndex||o.audioIndex||o.stillIndex?{...m,maxPerSource:32}:m)}catch{target.suspend();clearTimeout(timer);postPending=undefined;reject(Error('Post index unavailable'))}return promise;
+ // Queue individual reads so local confirmation can run between reads of a background sweep.
+ let postIndexTail=Promise.resolve();
+ function syncIndex(target:PostRegistry,kind:PostIndexKind):Promise<void>{
+  const read=postIndexTail.then(async()=>{
+   if(!live())throw Error('Post index unavailable');
+   const delay=Math.max(0,1100-(performance.now()-lastPostSync));
+   if(delay)await new Promise(resolve=>setTimeout(resolve,Math.ceil(delay)));
+   if(!live())throw Error('Post index unavailable');
+   const m=target.beginSync();lastPostSync=performance.now();
+   return new Promise<void>((resolve,reject)=>{
+    const timer=setTimeout(()=>{if(postPending?.nonce===m.nonce){target.suspend();postPending=undefined;reject(Error('Post index timed out'))}},5000);
+    postPending={nonce:m.nonce,resolve,reject,timer,registry:target};
+    try{o.send(kind==='tiny'||kind==='small'||kind==='medium'?{...m,maxPerSource:32,includeRenditions:`ladder-${kind}/2`}:kind==='primary'||kind==='extra'?{...m,maxPerSource:32,includeStills:kind}:kind==='audio'?{...m,maxPerSource:32,includeAudio:1}:kind==='rendition'?{...m,maxPerSource:32,includeRenditions:1}:o.captionIndex?{...m,maxPerSource:32,includeCaptions:1}:o.postPerSource===32||o.renditionIndex||o.audioIndex||o.stillIndex?{...m,maxPerSource:32}:m)}
+    catch{target.suspend();clearTimeout(timer);postPending=undefined;reject(Error('Post index unavailable'))}
+   });
+  });
+  postIndexTail=read.then(()=>{},()=>{});
+  return read;
  }
  /** Commit acknowledgements are nonce-correlated; the serialized caller confirms
   * the resulting signed digest in a fresh authenticated index afterwards. */
@@ -95,54 +109,87 @@ export function createPublisherControl(o:Options){
  async function signCommit(key:CryptoKey,payload:Uint8Array):Promise<string>{
   return b64(new Uint8Array(await crypto.subtle.sign('Ed25519',key,new Uint8Array(payload))));
  }
+ function matchesPost(entry:Source&{cardSha256:string},source:Source,cardSha256:string){
+  return entry.member===source.member&&entry.sourceKey===source.sourceKey&&entry.generation===source.generation&&entry.cardSha256===cardSha256;
+ }
  async function commitPostNow(source:Source,card:ClipCard){
   if(!postRegistry||!identity||!live()||postCommits.size>=1||source.member!==member||source.sourceKey!==identity.publicKey||card.roomId!==o.roomId||card.sourceKey!==source.sourceKey||!mayPublish(source,'',true))throw Error('Publisher post authority unavailable');
-  const own=identity,original=card;card=validateClipCard(structuredClone(card),o.roomId,source.sourceKey);const cardSha256=await publisherPostCardDigest(card);if(!live()||own!==identity||!mayPublish(source,'',true)||JSON.stringify(original)!==JSON.stringify(card))throw Error('Publisher post cancelled');
+  const own=identity,original=card;card=validateClipCard(structuredClone(card),o.roomId,source.sourceKey);
+  const valid=()=>own===identity&&mayPublish(source,'',true)&&JSON.stringify(original)===JSON.stringify(card);
+  const cardSha256=await publisherPostCardDigest(card);if(!valid())throw Error('Publisher post cancelled');
   const unsigned={version:'semk2-source-post/1',roomId:o.roomId,...source,clipId:card.clipId,cardSha256,expiresAtMs:card.expiresAtMs};
-  const signature=await signCommit(own.privateKey,publisherPostPayload(unsigned));if(!live()||own!==identity||!mayPublish(source,'',true)||JSON.stringify(original)!==JSON.stringify(card))throw Error('Publisher post cancelled');
+  const signature=await signCommit(own.privateKey,publisherPostPayload(unsigned));if(!valid())throw Error('Publisher post cancelled');
   await sendCommit('publisher-post-commit',{...unsigned,signature},'post');
-  if(!live())throw Error('Publisher post cancelled');await syncPosts();const found=postRegistry.find(card.clipId);if(!found||found.entry.member!==source.member||found.entry.sourceKey!==source.sourceKey||found.entry.generation!==source.generation||found.entry.cardSha256!==cardSha256)throw Error('Publisher post was not confirmed');return found;
+  if(!valid())throw Error('Publisher post cancelled');
+  await syncIndex(postRegistry,'post');
+  const found=postRegistry.find(card.clipId);
+  if(!valid()||!found||!matchesPost(found.entry,source,cardSha256))throw Error('Publisher post was not confirmed');
+  return found;
  }
  async function commitCaptionNow(source:Source,card:ClipCard,entry:ClipCaptionEntry,stillCurrent:()=>boolean=()=>true){
   if(!o.captionIndex||!postRegistry||!identity||!live()||!stillCurrent()||source.member!==member||source.sourceKey!==identity.publicKey||!mayPublish(source,'',true))throw Error('Publisher caption authority unavailable');
-  if(!postRegistry.find(card.clipId))await syncPosts();
+  if(!postRegistry.find(card.clipId))await syncIndex(postRegistry,'post');
   const own=identity,original=entry,parent=validateClipCard(structuredClone(card),o.roomId,source.sourceKey),snapshot=validateClipCaptionEntry(structuredClone(entry),o.roomId,source.sourceKey,parent),cardSha256=await publisherPostCardDigest(parent),captionSha256=await publisherCaptionDigest(snapshot),indexed=postRegistry.find(parent.clipId);
-  if(!live()||!stillCurrent()||own!==identity||!mayPublish(source,'',true)||JSON.stringify(original)!==JSON.stringify(snapshot)||!indexed||indexed.entry.cardSha256!==cardSha256||indexed.entry.member!==source.member||indexed.entry.generation!==source.generation)throw Error('Publisher caption cancelled');
+  const valid=()=>live()&&stillCurrent()&&own===identity&&mayPublish(source,'',true)&&JSON.stringify(original)===JSON.stringify(snapshot);
+  if(!valid()||!indexed||!matchesPost(indexed.entry,source,cardSha256))throw Error('Publisher caption cancelled');
   const unsigned={version:'semk2-source-caption/1',roomId:o.roomId,...source,clipId:parent.clipId,cardSha256,captionSha256,expiresAtMs:parent.expiresAtMs};
-  const signature=await signCommit(own.privateKey,publisherCaptionPayload(unsigned));if(!live()||!stillCurrent()||own!==identity||!mayPublish(source,'',true)||JSON.stringify(original)!==JSON.stringify(snapshot))throw Error('Publisher caption cancelled');
+  const signature=await signCommit(own.privateKey,publisherCaptionPayload(unsigned));if(!valid())throw Error('Publisher caption cancelled');
   await sendCommit('publisher-caption-commit',{...unsigned,signature},'caption');
-  if(!live()||!stillCurrent())throw Error('Publisher caption cancelled');await syncPosts();const found=postRegistry.caption(parent.clipId);if(!found||found.captionSha256!==captionSha256||found.entry.cardSha256!==cardSha256)throw Error('Publisher caption was not confirmed');return found;
+  if(!valid())throw Error('Publisher caption cancelled');
+  await syncIndex(postRegistry,'post');
+  const found=postRegistry.caption(parent.clipId);
+  if(!valid()||!found||found.captionSha256!==captionSha256||!matchesPost(found.entry,source,cardSha256))throw Error('Publisher caption was not confirmed');
+  return found;
  }
  async function commitRenditionNow(source:Source,card:ClipCard,entry:ClipRenditionCard,stillCurrent:()=>boolean=()=>true){
   if(!o.renditionIndex||!postRegistry||!renditionRegistry||!identity||!live()||!stillCurrent()||source.member!==member||source.sourceKey!==identity.publicKey||!mayPublish(source,'',true))throw Error('Publisher rendition authority unavailable');
-  if(!postRegistry.find(card.clipId))await syncPosts();
+  if(!postRegistry.find(card.clipId))await syncIndex(postRegistry,'post');
   const own=identity,original=entry,parent=validateClipCard(structuredClone(card),o.roomId,source.sourceKey),snapshot=validateClipRenditionCard(structuredClone(entry),o.roomId,source.sourceKey,parent),cardSha256=await publisherPostCardDigest(parent),renditionSha256=await publisherRenditionDigest(snapshot),indexed=postRegistry.find(parent.clipId);
-  if(!live()||!stillCurrent()||own!==identity||!mayPublish(source,'',true)||JSON.stringify(original)!==JSON.stringify(snapshot)||!indexed||indexed.entry.cardSha256!==cardSha256||indexed.entry.member!==source.member||indexed.entry.generation!==source.generation)throw Error('Publisher rendition cancelled');
-  const profile=snapshot.version==='semk2-clip-rendition/2'?snapshot.profile.name:undefined;if(profile&&!ladderRegistries)throw Error('Publisher ladder index unavailable');const unsigned={version:profile?'semk2-source-rendition/2':'semk2-source-rendition/1',roomId:o.roomId,...source,clipId:parent.clipId,cardSha256,renditionSha256,expiresAtMs:parent.expiresAtMs,...(profile?{profile}:{})};
-  const signature=await signCommit(own.privateKey,publisherRenditionPayload(unsigned));if(!live()||!stillCurrent()||own!==identity||!mayPublish(source,'',true)||JSON.stringify(original)!==JSON.stringify(snapshot))throw Error('Publisher rendition cancelled');
+  const valid=()=>live()&&stillCurrent()&&own===identity&&mayPublish(source,'',true)&&JSON.stringify(original)===JSON.stringify(snapshot);
+  if(!valid()||!indexed||!matchesPost(indexed.entry,source,cardSha256))throw Error('Publisher rendition cancelled');
+  const profile=snapshot.version==='semk2-clip-rendition/2'?snapshot.profile.name:undefined;
+  const target=profile?ladderRegistries?.[profile]:renditionRegistry;
+  if(!target)throw Error('Publisher ladder index unavailable');
+  const unsigned={version:profile?'semk2-source-rendition/2':'semk2-source-rendition/1',roomId:o.roomId,...source,clipId:parent.clipId,cardSha256,renditionSha256,expiresAtMs:parent.expiresAtMs,...(profile?{profile}:{})};
+  const signature=await signCommit(own.privateKey,publisherRenditionPayload(unsigned));if(!valid())throw Error('Publisher rendition cancelled');
   await sendCommit('publisher-rendition-commit',{...unsigned,signature},'rendition');
-  if(!live()||!stillCurrent())throw Error('Publisher rendition cancelled');await syncPosts();const found=(profile?ladderRegistries?.[profile]:renditionRegistry)?.rendition(parent.clipId);if(!found||found.renditionSha256!==renditionSha256||found.entry.cardSha256!==cardSha256)throw Error('Publisher rendition was not confirmed');return found;
+  if(!valid())throw Error('Publisher rendition cancelled');
+  await syncIndex(target,profile??'rendition');
+  const found=target.rendition(parent.clipId);
+  if(!valid()||!found||found.renditionSha256!==renditionSha256||!matchesPost(found.entry,source,cardSha256))throw Error('Publisher rendition was not confirmed');
+  return found;
  }
  async function commitAudioNow(source:Source,card:ClipCard,entry:ClipAudioAssetCard,stillCurrent:()=>boolean=()=>true){
   if(!o.audioIndex||!postRegistry||!audioRegistry||!identity||!live()||!stillCurrent()||source.member!==member||source.sourceKey!==identity.publicKey||!mayPublish(source,'',true))throw Error('Publisher audio authority unavailable');
-  if(!postRegistry.find(card.clipId))await syncPosts();
+  if(!postRegistry.find(card.clipId))await syncIndex(postRegistry,'post');
   const own=identity,original=entry,parent=validateClipCard(structuredClone(card),o.roomId,source.sourceKey),snapshot=validateClipAudioAssetCard(structuredClone(entry),o.roomId,source.sourceKey,parent),cardSha256=await publisherPostCardDigest(parent),audioSha256=await publisherAudioDigest(snapshot),indexed=postRegistry.find(parent.clipId);
-  if(!live()||!stillCurrent()||own!==identity||!mayPublish(source,'',true)||JSON.stringify(original)!==JSON.stringify(snapshot)||!indexed||indexed.entry.cardSha256!==cardSha256||indexed.entry.member!==source.member||indexed.entry.generation!==source.generation)throw Error('Publisher audio cancelled');
+  const valid=()=>live()&&stillCurrent()&&own===identity&&mayPublish(source,'',true)&&JSON.stringify(original)===JSON.stringify(snapshot);
+  if(!valid()||!indexed||!matchesPost(indexed.entry,source,cardSha256))throw Error('Publisher audio cancelled');
   const unsigned={version:'semk2-source-audio/1',roomId:o.roomId,...source,clipId:parent.clipId,cardSha256,audioSha256,expiresAtMs:parent.expiresAtMs};
-  const signature=await signCommit(own.privateKey,publisherAudioPayload(unsigned));if(!live()||!stillCurrent()||own!==identity||!mayPublish(source,'',true)||JSON.stringify(original)!==JSON.stringify(snapshot))throw Error('Publisher audio cancelled');
+  const signature=await signCommit(own.privateKey,publisherAudioPayload(unsigned));if(!valid())throw Error('Publisher audio cancelled');
   await sendCommit('publisher-audio-commit',{...unsigned,signature},'audio');
-  if(!live()||!stillCurrent())throw Error('Publisher audio cancelled');await syncPosts();const found=audioRegistry?.audio(parent.clipId);if(!found||found.audioSha256!==audioSha256||found.entry.cardSha256!==cardSha256)throw Error('Publisher audio was not confirmed');return found;
+  if(!valid())throw Error('Publisher audio cancelled');
+  await syncIndex(audioRegistry,'audio');
+  const found=audioRegistry.audio(parent.clipId);
+  if(!valid()||!found||found.audioSha256!==audioSha256||!matchesPost(found.entry,source,cardSha256))throw Error('Publisher audio was not confirmed');
+  return found;
  }
  async function commitStillNow(source:Source,card:ClipCard,entry:ClipStillCard,stillCurrent:()=>boolean=()=>true){
   if(!o.stillIndex||!postRegistry||!primaryStillRegistry||!extraStillRegistry||!identity||!live()||!stillCurrent()||source.member!==member||source.sourceKey!==identity.publicKey||!mayPublish(source,'',true))throw Error('Publisher still authority unavailable');
-  if(!postRegistry.find(card.clipId))await syncPosts();
+  if(!postRegistry.find(card.clipId))await syncIndex(postRegistry,'post');
   const own=identity,original=entry,parent=validateClipCard(structuredClone(card),o.roomId,source.sourceKey),snapshot=validateClipStillCard(structuredClone(entry),o.roomId,source.sourceKey,parent),cardSha256=await publisherPostCardDigest(parent),stillSha256=await publisherStillDigest(snapshot),indexed=postRegistry.find(parent.clipId);
-  if(!live()||!stillCurrent()||own!==identity||!mayPublish(source,'',true)||JSON.stringify(original)!==JSON.stringify(snapshot)||!indexed||indexed.entry.cardSha256!==cardSha256||indexed.entry.member!==source.member||indexed.entry.generation!==source.generation)throw Error('Publisher still cancelled');
+  const valid=()=>live()&&stillCurrent()&&own===identity&&mayPublish(source,'',true)&&JSON.stringify(original)===JSON.stringify(snapshot);
+  if(!valid()||!indexed||!matchesPost(indexed.entry,source,cardSha256))throw Error('Publisher still cancelled');
   const variant=snapshot.version==='semk2-clip-still/2'?'extra':'primary';
+  const target=variant==='primary'?primaryStillRegistry:extraStillRegistry;
   const unsigned={variant,version:'semk2-source-still/1',roomId:o.roomId,...source,clipId:parent.clipId,cardSha256,stillSha256,expiresAtMs:parent.expiresAtMs};
-  const signature=await signCommit(own.privateKey,publisherStillPayload(unsigned));if(!live()||!stillCurrent()||own!==identity||!mayPublish(source,'',true)||JSON.stringify(original)!==JSON.stringify(snapshot))throw Error('Publisher still cancelled');
+  const signature=await signCommit(own.privateKey,publisherStillPayload(unsigned));if(!valid())throw Error('Publisher still cancelled');
   await sendCommit('publisher-still-commit',{...unsigned,signature},'still');
-  if(!live()||!stillCurrent())throw Error('Publisher still cancelled');await syncPosts();const found=(variant==='primary'?primaryStillRegistry:extraStillRegistry)?.still(parent.clipId);if(!live()||!stillCurrent()||own!==identity||!mayPublish(source,'',true)||JSON.stringify(original)!==JSON.stringify(snapshot)||!found||found.stillSha256!==stillSha256||found.entry.cardSha256!==cardSha256)throw Error('Publisher still was not confirmed');return found;
+  if(!valid())throw Error('Publisher still cancelled');
+  await syncIndex(target,variant);
+  const found=target.still(parent.clipId);
+  if(!valid()||!found||found.stillSha256!==stillSha256||!matchesPost(found.entry,source,cardSha256))throw Error('Publisher still was not confirmed');
+  return found;
  }
  // Bound and serialize the whole operation, including hashing/signing. The shared
  // coordinator rate limit applies across post, caption and rendition writes.
