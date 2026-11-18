@@ -1621,7 +1621,11 @@ function setProgrammeEventSource(source?:TranscriptSource){
  const capture:HostProgrammeEvents={
   id:randomKey(),startedAt:source.startedAt,signal:source.signal,owner:storyOwner,queue:[],sending:false,
   scoreCandidates:new Map(),handledScores:new Map(),
-  detector:createProgrammeEventFusion({football:footballEventProfile(),onEvent:(event,frames)=>{
+  detector:createProgrammeEventFusion({football:footballEventProfile(),onScoringHighlight:(at,span)=>{
+   if(!programmeEventsCurrent(capture))return;
+   const origin=capture.startedAt;
+   moments.observeScoringCall(origin+at,{startMs:origin+span.startMs,endMs:origin+span.endMs});
+  },onEvent:(event,frames,followUp)=>{
    if(!programmeEventsCurrent(capture))return;
    if(event.kind==='goal'){
     const origin=capture.startedAt, score=event.score;
@@ -1632,7 +1636,7 @@ function setProgrammeEventSource(source?:TranscriptSource){
     }
     moments.observeFusedGoal(origin+event.atMs,frames&&score?{
      score,lastOldMonoMs:origin+frames.lastOldMs,firstChangedMonoMs:origin+frames.firstChangedMs,
-    }:undefined,{startMs:origin+event.startMs,endMs:origin+event.endMs});
+    }:undefined,{startMs:origin+event.startMs,endMs:origin+event.endMs},followUp);
    }
    if(capture.queue.length<24)capture.queue.push(event);
    void sendProgrammeEvents(capture);

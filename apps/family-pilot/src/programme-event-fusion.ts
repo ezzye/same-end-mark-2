@@ -208,16 +208,20 @@ function relatedWords(a:string,b:string) {
 }
 
 /** One instance per capture. Observations use its source clock, regardless of OCR/ASR completion order. */
-export function createProgrammeEventFusion(options:{onEvent:(event:ProgrammeEvent,scoreFrames?:ScoreFrameTimes)=>void; football?:boolean}) {
+export function createProgrammeEventFusion(options:{
+  onEvent:(event:ProgrammeEvent,scoreFrames?:ScoreFrameTimes,followUp?:boolean)=>void;
+  onScoringHighlight?:(atMs:number,span:Span)=>void;
+  football?:boolean;
+}) {
   let football=options.football!==false, nowMs=0, lastBoardMs=-Infinity;
   let lastRead:Read|undefined, stable:Stable|undefined, pendingScore:ScoreCandidate[]=[];
-  let texts:TextCue[]=[], crowds:CrowdInput[]=[], finishedGoals:number[]=[];
+  let texts:TextCue[]=[], crowds:CrowdInput[]=[], finishedGoals:number[]=[], scoringHighlights:number[]=[];
   let ad:Ad|undefined, floor=-Infinity, ranges:Span[]=[];
   const highs = new Map<string,{score:BoardScore;atMs:number}>();
 
-  function emit(kind:ProgrammeEvent['kind'], atMs:number, span:Span, evidence:readonly ActiveSignal[], score?:ScoreChangeReading, scoreFrames?:ScoreFrameTimes) {
+  function emit(kind:ProgrammeEvent['kind'], atMs:number, span:Span, evidence:readonly ActiveSignal[], score?:ScoreChangeReading, scoreFrames?:ScoreFrameTimes, followUp=false) {
     const startMs=Math.round(span.startMs), endMs=Math.max(startMs+1,Math.round(span.endMs));
-    try{options.onEvent({kind,atMs:Math.round(atMs),detectedAtMs:Math.round(nowMs),startMs,endMs,signals:signals(evidence),...(score?{score:{...score}}:{})},scoreFrames)}
+    try{options.onEvent({kind,atMs:Math.round(atMs),detectedAtMs:Math.round(nowMs),startMs,endMs,signals:signals(evidence),...(score?{score:{...score}}:{})},scoreFrames,followUp)}
     catch{/* The consumer cannot prevent the detector from settling. */}
   }
   function replaceHigh(reading:Read) {
@@ -327,7 +331,7 @@ export function createProgrammeEventFusion(options:{onEvent:(event:ProgrammeEven
     }
     return closest;
   }
-  function reportGoal(atMs:number,span:Span) {
+  function reportGoal(atMs:number,span:Span,followUp=false) {
     if(goalBlocked(atMs)||finishedGoals.some(goal=>Math.abs(atMs-goal)<22_000))return;
     finishedGoals.push(atMs);
 
@@ -336,11 +340,11 @@ export function createProgrammeEventFusion(options:{onEvent:(event:ProgrammeEven
     const matches=pendingScore.filter(p=>p.strong && p.confirmed.atMs<=nowMs &&
       Math.abs(p.first.atMs-atMs)<=18_000 && !blocked(p.old.atMs,p.confirmed.atMs));
     const score=matches.length===1 ? matches[0] : undefined;
-    if(!score){emit('goal',atMs,span,['asr','crowd']);return}
+    if(!score){emit('goal',atMs,span,['asr','crowd'],undefined,undefined,followUp);return}
     pendingScore=pendingScore.filter(candidate=>candidate!==score);
     emit('goal',atMs,span,['scoreboard','asr','crowd'],score.score,{
       lastOldMs:score.old.atMs,firstChangedMs:score.first.atMs,confirmedMs:score.confirmed.atMs,
-    });
+    },followUp);
   }
   // The home/away increment can be known before a delayed commentary window
   // arrives. Hold its fallback briefly only when the audio has a plausible cue.
@@ -360,15 +364,22 @@ export function createProgrammeEventFusion(options:{onEvent:(event:ProgrammeEven
     // Adjacent spoken clauses can describe the action and its result separately.
     const narration=texts.filter(t=>!t.replay&&!t.veto&&!nonCurrent.test(t.text)&&t.endMs<=nowMs&&!replayAt(t.startMs));
     for(const call of narration){
-      if(!call.outcome && (teamOrdinalAtEnd.test(call.text) || (call.goal && scoredAtEnd.test(call.text))) &&
+      if((teamOrdinalAtEnd.test(call.text) || (call.goal && scoredAtEnd.test(call.text))) &&
          call.startMs+GOAL_TEXT_WAIT_MS<=nowMs &&
          nowMs-call.endMs<=GOAL_TEXT_WAIT_MS+14_000 && !goalBlocked(call.startMs)){
         const move=narration.find(t=>t.endMs>=call.startMs-6_000 && t.startMs<=call.startMs && attackingPass.test(t.text));
         const reaction=narration.find(t=>t.startMs>=call.endMs && t.startMs<=call.endMs+7_000 && scoringReaction.test(t.text));
         const surge=nearestCrowd(call,8_000,4_000);
-        if(move && reaction && surge && !texts.some(t=>overlap(move.startMs,reaction.endMs,t) &&
+        if(move && reaction && !texts.some(t=>overlap(move.startMs,reaction.endMs,t) &&
           (t.veto || t.replay || otherOrdinal.test(t.text) || nonCurrent.test(t.text)))){
-          reportGoal(call.startMs,{startMs:Math.min(move.startMs,surge.startMs),endMs:Math.max(call.endMs,reaction.endMs,surge.endMs)});
+          if(surge){
+            reportGoal(call.startMs,{startMs:Math.min(move.startMs,surge.startMs),endMs:Math.max(reaction.endMs,surge.endMs)});
+          }else if(options.onScoringHighlight && ![...finishedGoals,...scoringHighlights].some(at=>Math.abs(at-call.startMs)<22_000)){
+            // A move, finish and immediate reaction can select footage even in
+            // a continuously loud stadium. Only corroborated goals enter the feed.
+            scoringHighlights.push(call.startMs);
+            options.onScoringHighlight(call.startMs,{startMs:move.startMs,endMs:reaction.endMs});
+          }
         }
       }
       const comebackCall=comeback.test(call.text);
@@ -379,7 +390,7 @@ export function createProgrammeEventFusion(options:{onEvent:(event:ProgrammeEven
         (comebackCall?currentScoreline.test(t.text):marginNumber(spokenLeadMargin.exec(t.text)?.[1])===margin));
       const surge=nearestCrowd(call,margin?14_000:8_000,2_000);
       if(!surge||!result)continue;
-      reportGoal(call.startMs,{startMs:Math.min(call.startMs,surge.startMs),endMs:Math.max(result.endMs,surge.endMs)});
+      reportGoal(call.startMs,{startMs:Math.min(call.startMs,surge.startMs),endMs:Math.max(result.endMs,surge.endMs)},true);
     }
     for(const call of calls){
       if(call.startMs+GOAL_TEXT_WAIT_MS>nowMs||nowMs-call.endMs>GOAL_TEXT_WAIT_MS+14_000||goalBlocked(call.startMs))continue;
@@ -391,7 +402,7 @@ export function createProgrammeEventFusion(options:{onEvent:(event:ProgrammeEven
       const surge=nearestCrowd(call,call.outcome?10_000:5_000,call.outcome?8_000:7_000);
       if(!surge||!nearby.some(t=>t.outcome))continue;
       reportGoal(voiced.startMs,{startMs:Math.min(voiced.startMs,surge.startMs),
-        endMs:Math.max(...nearby.map(t=>t.endMs),surge.endMs)});
+        endMs:Math.max(...nearby.map(t=>t.endMs),surge.endMs)},voiced.outcome==='extend' && /\binto (?:a|the) (?:[a-z]+|\d+)[- ]goal lead\b/i.test(voiced.text));
     }
   }
   return {
@@ -418,6 +429,7 @@ export function createProgrammeEventFusion(options:{onEvent:(event:ProgrammeEven
       crowds=crowds.filter(t=>t.endMs>=nowMs-ANALYSIS_MS);
       pendingScore=pendingScore.filter(p=>p.confirmed.atMs>=nowMs-ANALYSIS_MS).slice(-8);
       finishedGoals=finishedGoals.filter(at=>at>=nowMs-ANALYSIS_MS);
+      scoringHighlights=scoringHighlights.filter(at=>at>=nowMs-ANALYSIS_MS);
       processAds();
       if(football)processGoals();
     },

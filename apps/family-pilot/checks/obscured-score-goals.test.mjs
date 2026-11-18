@@ -96,3 +96,25 @@ test('a sustained earlier crowd rise does not displace the reaction beside the s
  engine.advance(45_000);
  assert.deepEqual(goals.map(g=>[g.atMs,g.startMs,g.endMs]),[[19_000,19_000,25_000]]);
 });
+
+test('three spoken cues select a clip in continuous stadium noise without reporting a goal',()=>{
+  const move='The forward feeds it through.',call='A huge chance, Wilson scores.',reaction='What on earth is going on here!';
+  function trial(phrases){
+    const goals=[],clips=[];
+    const detector=createProgrammeEventFusion({
+      onEvent:e=>{if(e.kind==='goal')goals.push(e)},
+      onScoringHighlight:(at,span)=>clips.push([at,span.startMs,span.endMs]),
+    });
+    phrases.forEach((text,i)=>detector.observe({kind:'asr',startMs:10_000+i*2500,endMs:12_000+i*2500,text}));
+    for(let at=24_000;at<58_000;at+=1000)detector.advance(at);
+    assert.equal(goals.length,0);
+    return clips;
+  }
+  assert.deepEqual(trial([move,call,reaction]),[[12500,10000,17000]]);
+  assert.deepEqual(trial([move,'A third for the visitors!',reaction]),[[12500,10000,17000]]);
+  for(const phrases of [[move,reaction],[call,reaction],[move,call],[move,call,'Offside!',reaction],
+      [move,'Their third corner.','A third for the visitors!',reaction],
+      [move,'If Wilson scores.',reaction],['Another look at the replay.',move,call,reaction]]){
+    assert.deepEqual(trial(phrases),[],JSON.stringify(phrases));
+  }
+});

@@ -801,3 +801,32 @@ test('a fused goal keeps the buildup and long reaction even after an overlapping
  assert(goal[2]<=40_000);
  h.controller.stop();
 });
+
+test('a commentary-only scoring call uses the highlight window and keeps an audio-hint caption',async()=>{
+ const h=harness({pacing:HIGHLIGHT_PACING,fusedGoals:()=>true});
+ h.controller.start();await tick();await h.fragments(1,18);
+ assert(h.controller.observeScoringCall(31_000,{startMs:27_000,endMs:35_000}));
+ await h.fragments(19,23);
+ const [caption,,,,context]=h.publications[0];
+ assert.match(caption,/audio hint: goal/);
+ assert.equal(context.hint,'goal');
+ assert(context.sourceStartMs<=13_000&&context.sourceEndMs>=46_000);
+ h.controller.stop();
+});
+
+test('a corroborating delayed call prefers the buildup and supersedes a queued commentary-only cut',async()=>{
+ let ready=false;
+ const h=harness({pacing:HIGHLIGHT_PACING,fusedGoals:()=>true,ready:()=>ready});
+ h.controller.start();await tick();await h.fragments(1,32);
+ const evidence={startMs:45_000,endMs:52_000};
+ assert(h.controller.observeScoringCall(49_000,evidence));
+ assert.equal(h.controller.stats().pending,1);
+ assert(h.controller.observeFusedGoal(49_000,undefined,evidence,true));
+ ready=true;await h.fragments(33,33);
+ assert.equal(h.publications.length,1);
+ const [caption,,,,context]=h.publications[0];
+ assert.match(caption,/Possible goal detected/);
+ assert.equal(context.hint,'detected goal');
+ assert(context.sourceStartMs<=21_000&&context.sourceEndMs>=57_000);
+ h.controller.stop();
+});
