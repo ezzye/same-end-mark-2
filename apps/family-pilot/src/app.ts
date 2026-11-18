@@ -1464,12 +1464,28 @@ function persistSavedAudio(parent:import('./clip-contract').ClipCard,card:import
  const store=clips.viewingStore();if(!store||!storagePreference.desired||!localSocialPlaybackCurrent())return;
  void store.saveAudio(parent,card,bytes,source).catch(()=>{if(clips.viewingStore()===store&&storagePreference.desired){audioStorageFailed=true;storageController.external('Some audio could not be saved on this device. It remains available in this page.',true)}});
 }
+type PostStore = NonNullable<ReturnType<typeof clips.viewingStore>>;
+const failedAudioReads = new WeakSet<PostStore>();
+const failedPictureReads = new WeakSet<PostStore>();
+
+function savedMediaReadProblem() {
+ const store = clips.viewingStore();
+ if (!store || !storagePreference.desired) return '';
+ const media = [failedAudioReads.has(store) && 'audio', failedPictureReads.has(store) && 'pictures'].filter(Boolean).join(' and ');
+ return media ? `This device could not read its saved ${media}. Choose Retry temporary storage.` : '';
+}
 let audioHydration:Promise<void>|undefined,audioHydrationAgain=false;
 function hydrateSavedAudio(){
  if(audioHydration){audioHydrationAgain=true;return audioHydration}
  const store=clips.viewingStore(),room=joinedRoom,hub=sourceHub;if(!store||!room||!storagePreference.desired||!localSocialPlaybackCurrent())return Promise.resolve();
  const valid=()=>clips.viewingStore()===store&&joinedRoom===room&&storagePreference.desired&&localSocialPlaybackCurrent();
- const run=(async()=>{try{const rows=await store.savedAudio();for(const row of rows){if(!valid())return;if(row.source){if(sourceHub===hub)await hub?.restoreSavedAudio(row.parent,row.audio,row.bytes,row.source,valid)}else if(row.parent.sourceKey===room.sourceKey&&clips.list().some(c=>JSON.stringify(c)===JSON.stringify(row.parent))){await audioAssets.restoreLocal(row.audio,row.bytes,valid).catch(()=>{})}}if(valid())renderClips()}catch{if(valid())storageController.external('Saved audio could not be read. It remains available from participants.',true)}})();
+ const run=(async()=>{try{const rows=await store.savedAudio();
+  if(!valid())return;
+  if(failedAudioReads.delete(store))storageController.external('Saved audio checked on this device.');
+  for(const row of rows){if(!valid())return;if(row.source){if(sourceHub===hub)await hub?.restoreSavedAudio(row.parent,row.audio,row.bytes,row.source,valid)}else if(row.parent.sourceKey===room.sourceKey&&clips.list().some(c=>JSON.stringify(c)===JSON.stringify(row.parent))){await audioAssets.restoreLocal(row.audio,row.bytes,valid).catch(()=>{})}}if(valid())renderClips()}catch{if(valid()){
+   failedAudioReads.add(store);
+   storageController.external(savedMediaReadProblem(),true);
+  }}})();
  audioHydration=run.finally(()=>{audioHydration=undefined;if(audioHydrationAgain){audioHydrationAgain=false;void hydrateSavedAudio()}});return audioHydration;
 }
 function persistCurrentAudio(){for(const item of audioAssets.localSnapshot())persistSavedAudio(item.parent,item.card,item.bytes);for(const item of sourceHub?.localAudioSnapshot()??[])persistSavedAudio(item.parent,item.card,item.bytes,item.source)}
@@ -1482,11 +1498,73 @@ function hydrateSavedStills(){
  if(stillHydration){stillHydrationAgain=true;return stillHydration}
  const store=clips.viewingStore(),room=joinedRoom,hub=sourceHub;if(!store||!room||!storagePreference.desired||!localSocialPlaybackCurrent())return Promise.resolve();
  const valid=()=>clips.viewingStore()===store&&joinedRoom===room&&storagePreference.desired&&localSocialPlaybackCurrent();
- const run=(async()=>{try{const rows=await store.savedStills();for(const row of rows){if(!valid())return;try{if(row.source){if(sourceHub===hub)await hub?.restoreSavedStill(row.parent,row.card,row.bytes,row.source,valid)}else if(row.parent.sourceKey===room.sourceKey&&clips.list().some(c=>JSON.stringify(c)===JSON.stringify(row.parent))){const id=stillId(row.card),cached=stills.objectAssociations(row.card.imageDescriptor.infoHash).some(x=>x.id===id)&&stills.list().some(x=>JSON.stringify(x)===JSON.stringify(row.card));if(!cached)await stills.restoreLocal(row.card,row.bytes,valid)}}catch{/* Missing authority or a changed parent must not block other images. */}}if(valid())renderClips()}catch{if(valid())storageController.external('Saved pictures could not be read. They remain available from participants.',true)}})();
+ const run=(async()=>{try{const rows=await store.savedStills();
+  if(!valid())return;
+  if(failedPictureReads.delete(store))storageController.external('Saved pictures checked on this device.');
+  for(const row of rows){if(!valid())return;try{if(row.source){if(sourceHub===hub)await hub?.restoreSavedStill(row.parent,row.card,row.bytes,row.source,valid)}else if(row.parent.sourceKey===room.sourceKey&&clips.list().some(c=>JSON.stringify(c)===JSON.stringify(row.parent))){const id=stillId(row.card),cached=stills.objectAssociations(row.card.imageDescriptor.infoHash).some(x=>x.id===id)&&stills.list().some(x=>JSON.stringify(x)===JSON.stringify(row.card));if(!cached)await stills.restoreLocal(row.card,row.bytes,valid)}}catch{/* Missing authority or a changed parent must not block other images. */}}if(valid())renderClips()}catch{if(valid()){
+   failedPictureReads.add(store);
+   storageController.external(savedMediaReadProblem(),true);
+  }}})();
  stillHydration=run.finally(()=>{stillHydration=undefined;if(stillHydrationAgain){stillHydrationAgain=false;void hydrateSavedStills()}});return stillHydration;
 }
 function persistCurrentStills(){for(const item of stills.localSnapshot())persistSavedStill(item.parent,item.card,item.bytes);for(const item of sourceHub?.localStillSnapshot()??[])persistSavedStill(item.parent,item.card,item.bytes,item.source)}
-const storageController=createClipStorageDefault({enabled:()=>clips.storageEnabled(),failureReason:()=>clips.postStorageFailure(),needsRetry:()=>!clips.postStorageEnabled()||!!durableViewing&&!durableViewing.hydrated||!!viewingStorageFailure||memberHydrateFailed||memberWrites.failed||audioStorageFailed||stillStorageFailed||publisherVideoStorageFailed,busy:()=>clips.busy,enable:async()=>{const d=durableViewing;if(d&&!d.hydrated)startDurableOpening();try{if(clips.postStorageEnabled()){if(d&&!d.hydrated){await d.hydrate();releaseDurableOpening(d)}await enablePublisherVideoStorage();await hydrateSavedStills();if(audioStorageFailed){audioStorageFailed=false;persistCurrentAudio()}if(stillStorageFailed){stillStorageFailed=false;persistCurrentStills()}if(viewingStorageFailure&&d===durableViewing&&d&&await d.flush()&&d===durableViewing)viewingStorageFailure='';if(memberHydrateFailed)await hydrateMembers();else await flushMembers();return}await clips.enableStorage();await enablePublisherVideoStorage();if(d&&d===durableViewing&&clips.viewingStore()){await d.hydrate();releaseDurableOpening(d);if(viewingStorageFailure&&d===durableViewing&&await d.flush()&&d===durableViewing)viewingStorageFailure='';await hydrateMembers()}persistCurrentAudio();persistCurrentStills();await hydrateSavedAudio();await hydrateSavedStills()}finally{releaseDurableOpening(d)}},remove:async(id,key)=>{archiveNetworkClose();const old=archiveController;archiveController=undefined;archiveScope=undefined;archiveStore=undefined;archiveBoot=false;archiveMissing=false;archiveHeads.clear();const [,result]=await Promise.all([clips.deleteStorage(id,key),old?.delete()]);if(old&&result!=='deleted')throw Error('Audio deletion unavailable')},beforeRemove:()=>{releaseDurableOpening();publisherVideoStorageFailed=false;sourceHub?.closeStorage();audioStorageFailed=false;stillStorageFailed=false;audioPlayer.stop();audioAssets.clearLocal();sourceHub?.clearLocalAudio();stills.clearLocal();sourceHub?.clearLocalStills();memberStorageEpoch++;memberWrites.reset();memberHydrateFailed=false;durableViewing?.close();durableViewing=undefined;durableUntil=0;viewingStorageFailure='';cancelClipOperation();clearClipPlayer()},show:view=>{storageDeleting=view.deleting;storageRetry=view.retry||!!viewingStorageFailure||memberHydrateFailed||memberWrites.failed||audioStorageFailed||stillStorageFailed||publisherVideoStorageFailed||(storagePreference.desired&&(archiveStatus?.readiness==='unavailable'||archiveMissing&&(archiveWaitReason==='unavailable'||archiveRepairState==='timed-out')));storageClipMessage=clips.postStorageFailure()==='blocked'?view.message:publisherVideoStorageFailed?publisherVideoStorageMessage:viewingStorageFailure||view.message;storageMessage=storageClipMessage+archiveStorageText();const box=$<HTMLInputElement>('clip-storage-opt-in');if(box)box.checked=view.checked;renderClips()}},storagePreference);
+function roomStorageProblem() {
+ if (!storagePreference.desired) return '';
+ if (publisherVideoStorageFailed) return publisherVideoStorageMessage;
+ if (viewingStorageFailure) return viewingStorageFailure;
+ const readProblem = savedMediaReadProblem();
+ if (readProblem) return readProblem;
+ if (audioStorageFailed) return 'Some audio could not be saved on this device. It remains available in this page.';
+ if (stillStorageFailed) return 'Some pictures could not be saved on this device. They remain available in this page.';
+ if (memberHydrateFailed) return 'Could not restore member posts on this device. New messages remain in this page.';
+ if (memberWrites.failed) return 'Could not save some member posts on this device. They remain in this page.';
+ return '';
+}
+
+const storageController=createClipStorageDefault({
+ enabled:()=>clips.storageEnabled(),
+ failureReason:()=>clips.postStorageFailure(),
+ needsRetry:()=>!clips.postStorageEnabled()||!!durableViewing&&!durableViewing.hydrated||!!roomStorageProblem(),
+ busy:()=>clips.busy,
+ async enable(){
+  const d=durableViewing;
+  if(d&&!d.hydrated)startDurableOpening();
+  try {
+   if(clips.postStorageEnabled()){
+    if(d&&!d.hydrated){await d.hydrate();releaseDurableOpening(d)}
+    await enablePublisherVideoStorage();
+    const store=clips.viewingStore();
+    if(store&&failedAudioReads.has(store))await hydrateSavedAudio();
+    await hydrateSavedStills();
+    if(audioStorageFailed){audioStorageFailed=false;persistCurrentAudio()}
+    if(stillStorageFailed){stillStorageFailed=false;persistCurrentStills()}
+    if(viewingStorageFailure&&d===durableViewing&&d&&await d.flush()&&d===durableViewing)viewingStorageFailure='';
+    if(memberHydrateFailed)await hydrateMembers();else await flushMembers();
+    return;
+   }
+   await clips.enableStorage();
+   await enablePublisherVideoStorage();
+   if(d&&d===durableViewing&&clips.viewingStore()){
+    await d.hydrate();releaseDurableOpening(d);
+    if(viewingStorageFailure&&d===durableViewing&&await d.flush()&&d===durableViewing)viewingStorageFailure='';
+    await hydrateMembers();
+   }
+   persistCurrentAudio();persistCurrentStills();
+   await hydrateSavedAudio();await hydrateSavedStills();
+  } finally { releaseDurableOpening(d) }
+ },
+ remove:async(id,key)=>{archiveNetworkClose();const old=archiveController;archiveController=undefined;archiveScope=undefined;archiveStore=undefined;archiveBoot=false;archiveMissing=false;archiveHeads.clear();const [,result]=await Promise.all([clips.deleteStorage(id,key),old?.delete()]);if(old&&result!=='deleted')throw Error('Audio deletion unavailable')},
+ beforeRemove:()=>{releaseDurableOpening();publisherVideoStorageFailed=false;sourceHub?.closeStorage();audioStorageFailed=false;stillStorageFailed=false;audioPlayer.stop();audioAssets.clearLocal();sourceHub?.clearLocalAudio();stills.clearLocal();sourceHub?.clearLocalStills();memberStorageEpoch++;memberWrites.reset();memberHydrateFailed=false;durableViewing?.close();durableViewing=undefined;durableUntil=0;viewingStorageFailure='';cancelClipOperation();clearClipPlayer()},
+ show(view){
+  storageDeleting=view.deleting;
+  const issue=roomStorageProblem();
+  storageRetry=view.retry||!!issue||(storagePreference.desired&&(archiveStatus?.readiness==='unavailable'||archiveMissing&&(archiveWaitReason==='unavailable'||archiveRepairState==='timed-out')));
+  storageClipMessage=clips.postStorageFailure()==='blocked'?view.message:issue||view.message;
+  storageMessage=storageClipMessage+archiveStorageText();
+  const box=$<HTMLInputElement>('clip-storage-opt-in');if(box)box.checked=view.checked;
+  renderClips();
+ }
+},storagePreference);
 function activateRoomStorage(current:()=>boolean){
  const room=joinedRoom;
  if(!room)return;

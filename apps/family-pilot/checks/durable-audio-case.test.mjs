@@ -1,9 +1,24 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {assertSavedAudio,openStorageControls,committedAudio} from './durable-audio-case.mjs';
+import {assertMutedAudioResume,assertSavedAudio,openStorageControls,committedAudio} from './durable-audio-case.mjs';
 test('durable receipt rejects wrong source, signature, bytes, digest, expiry and duplicates',()=>{
  const until=Date.now()+60000,parent={clipId:'p',sourceKey:'s',signature:'parent',expiresAtMs:until},audio={signature:'audio',audioDescriptor:{lengthBytes:12}},row={id:'p',sourceKey:'s',parentSignature:'parent',audioSignature:'audio',sha256:'digest',bytes:12,until};
  assertSavedAudio([row],parent,audio,'digest');for(const field of ['id','sourceKey','parentSignature','audioSignature','sha256','bytes','until'])assert.throws(()=>assertSavedAudio([{...row,[field]:field==='until'?Date.now()-1:'wrong'}],parent,audio,'digest'));assert.throws(()=>assertSavedAudio([row,row],parent,audio,'digest'));
+});
+
+test('saved position and mute must be verified at the native start and during playback',()=>{
+ const nativeStart={trusted:true,id:'clip-audio-player',post:'saved',muted:true,position:3};
+ const active={post:'saved',muted:true,paused:false,time:3.5};
+ const result={before:{observer:{calls:[],starts:[]}},after:{observer:{starts:[nativeStart]}},active};
+ assert.deepEqual(assertMutedAudioResume(result,'saved',3),nativeStart);
+ for(const change of [{trusted:false},{post:'another'},{muted:false},{position:0}]){
+  assert.throws(()=>assertMutedAudioResume({...result,after:{observer:{starts:[{...nativeStart,...change}]}}},'saved',3));
+ }
+ for(const change of [{muted:false},{paused:true},{time:3}]){
+  assert.throws(()=>assertMutedAudioResume({...result,active:{...active,...change}},'saved',3));
+ }
+ assert.throws(()=>assertMutedAudioResume({...result,before:{observer:{calls:[{}],starts:[]}}},'saved',3));
+ assert.throws(()=>assertMutedAudioResume({...result,before:{observer:{calls:[],starts:[nativeStart]}}},'saved',3));
 });
 
 

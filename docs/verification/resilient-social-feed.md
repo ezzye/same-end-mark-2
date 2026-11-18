@@ -357,3 +357,5 @@ The [native-capture cellular trial](scoreboard-outcomes-20261118.md#native-captu
 [Getting a clip without starting playback](get-and-play-touch-targets-20261118.md) records the transition from an available download to deliberate playback, including a native Safari touch that selected the neighbouring audio button on the first candidate.
 
 [A scoreboard reading in Catch up](screen-score-in-catch-up-20261118.md) records signed readings and manual score reports in the five-item recap, navigation to the source, and preservation of an already-open selection under SF-06.
+
+[Reopening and retrying a saved audio post](local-coordinator-restart-20261114.md#retrying-a-saved-post-with-the-sharer-offline-18-november) adds the canonical no-peer audio recovery and opt-out checks, and a matched temporary storage read failure under SF-02, SF-03 and SF-04.
