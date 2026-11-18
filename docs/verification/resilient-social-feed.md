@@ -355,3 +355,5 @@ The [native-capture cellular trial](scoreboard-outcomes-20261118.md#native-captu
 [Two video sharers on iPhone Safari 26.5](two-sharer-safari-confirmation-20261118.md) records source attribution, publisher confirmation, deliberate playback and the surviving publisher under SF-01, SF-02 and SF-05.
 
 [Getting a clip without starting playback](get-and-play-touch-targets-20261118.md) records the transition from an available download to deliberate playback, including a native Safari touch that selected the neighbouring audio button on the first candidate.
+
+[A scoreboard reading in Catch up](screen-score-in-catch-up-20261118.md) records signed readings and manual score reports in the five-item recap, navigation to the source, and preservation of an already-open selection under SF-06.

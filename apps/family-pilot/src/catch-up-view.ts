@@ -20,6 +20,7 @@ function clock(ms:number){
 
 function detail(entry:RecapExcerpt,source:string,recordingNumber?:number){
   const provenance=entry.kind==='ai'?(entry.edited?'Live text, edited by the sharer':entry.correction?'Live text correction':'Live text'):
+    entry.kind==='screen-score'?`${entry.earlierScreenReading?'Earlier screen reading':'Screen reading'} · may be wrong or from a replay`:
     entry.correction?'Transcript correction, check the original words':
     entry.kind==='transcript'||entry.kind==='clip-transcript'?'Automatic transcript':
     entry.reportType==='score'?'Reported score':'Editorial note';

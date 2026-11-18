@@ -1,3 +1,4 @@
+import {screenScoreObservationText} from './score-line';
 import type {ReplyDraft, ViewingAnchor} from './durable-viewing-state';
 import {isDeskVersion} from './desk-version';
 import {splitScoreLine} from './score-line';
@@ -849,8 +850,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
         if(e.kind==='screen-score'&&e.score){
           setText(row.label,'Screen reading');
           setText(row.heading,'');
-          const clock=e.score.minute+':'+String(e.score.second).padStart(2,'0');
-          setText(row.body,`The shared scoreboard showed ${e.score.home} ${e.score.homeGoals}–${e.score.awayGoals} ${e.score.away} at ${clock} on the match clock.`);
+          setText(row.body,screenScoreObservationText(e.score));
         }else{
           setText(row.label,`${e.kind==='score'?'Earlier score reported by the sharer':'Note from the sharer'}${e.revision?' · Corrected':''} · Last received; may be out of date`);
           setText(row.heading,e.score?`${e.score.home} ${e.score.homeGoals} – ${e.score.awayGoals} ${e.score.away}`:e.editorial?.title||'');
