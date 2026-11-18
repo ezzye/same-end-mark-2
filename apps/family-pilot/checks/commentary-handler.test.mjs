@@ -101,7 +101,13 @@ test('provider diagnostics contain only allowlisted codes, never key, words or a
  const reports=[],f=fixture({provider:()=>{const e=Error('private phrase and key');e.code='secret-key';e.safeDetail='private phrase';throw e},reportError:r=>reports.push(r)});const room=f.create();await f.handler(f.event(room));assert.deepEqual(reports,[{code:'COMMENTARY_RESULT',detail:'UNSPECIFIED'}]);
  for(const thrown of [Object.assign(Error('private'),{safeDetail:{secret:'must not log',toString(){return 'HTTP_403'}}}),Object.defineProperty({},'code',{get(){throw Error('private getter')}})]){const logs=[],x=fixture({provider:()=>{throw thrown},reportError:r=>logs.push(r)});assert.equal((await x.handler(x.event(x.create()))).statusCode,503);assert.deepEqual(logs,[{code:'COMMENTARY_RESULT',detail:'UNSPECIFIED'}]);}
  const useful=[],g=fixture({provider:()=>{throw Object.assign(Error('not retained'),{code:'COMMENTARY_PROVIDER',safeDetail:'HTTP_403'})},reportError:r=>useful.push(r)});await g.handler(g.event(g.create()));assert.deepEqual(useful,[{code:'COMMENTARY_PROVIDER',detail:'HTTP_403'}]);
- const support=[],s=fixture({provider:()=>{throw Object.assign(Error('private generated text'),{code:'COMMENTARY_RESPONSE',safeDetail:'SUPPORT_TOO_WIDE'})},reportError:r=>support.push(r)});assert.equal((await s.handler(s.event(s.create()))).statusCode,503);assert.deepEqual(support,[{code:'COMMENTARY_RESPONSE',detail:'SUPPORT_TOO_WIDE'}]);
+ for (const detail of ['SUPPORT_TOO_WIDE','EVIDENCE_SHAPE','EVIDENCE_QUOTE_LIMIT','RESULT_TOO_LARGE']) {
+  const logs=[], f=fixture({provider:()=>{throw Object.assign(Error('private generated text'),{code:'COMMENTARY_RESPONSE',safeDetail:detail})},reportError:r=>logs.push(r)});
+  const response=await f.handler(f.event(f.create()));
+  assert.equal(response.statusCode,503);
+  assert.deepEqual(JSON.parse(response.body),{code:'COMMENTARY_FAILED'});
+  assert.deepEqual(logs,[{code:'COMMENTARY_RESPONSE',detail}]);
+ }
 });
 
 test('overlapping AI requests retain their own origin across asynchronous provider work',async()=>{

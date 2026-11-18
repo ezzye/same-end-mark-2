@@ -253,26 +253,3 @@ for(const outcome of ['empty','failure'])test(`accepted context is cleared after
   await f.emit('The ball is cleared.',10000,14000);await clock.tick(0);body=JSON.parse(calls.at(-1).options.body);assert.deepEqual(body.transcripts.map(t=>t.text),['The ball is cleared.']);calls.at(-1).deferred.resolve(response({requestId:body.requestId,result:{text:'',model:'deepseek-flash',evidence:[]}}));await flush();
  }finally{f.c.detach();f.q.detach()}
 }));
-
-test('commentary pauses through the room-day limit and dispatches again at midnight UTC',()=>withMocks(async({clock,calls})=>{
- const realNow=Date.now,reset=Date.UTC(2026,10,19);
- Date.now=()=>reset-2000+performance.now();
- const f=await setup();
- try{
-  await f.emit('The ball goes out of play.',0,2000);
-  await clock.tick(0);
-  assert.equal(calls.length,1);
-  calls[0].deferred.resolve(Response.json({code:'COMMENTARY_ROOM_DAY_LIMIT',retryAtMs:reset},{status:429}));
-  await flush();
-  assert.match(f.statuses.at(-1),/daily AI allowance/);
-  await clock.tick(1999);
-  assert.equal(calls.length,1);
-  await clock.tick(1);
-  assert.equal(calls.length,2);
-  const body=JSON.parse(calls[1].options.body);
-  assert.deepEqual(body.transcripts.map(item=>item.text),['The ball goes out of play.']);
-  calls[1].deferred.resolve(response({requestId:body.requestId,result:{text:'',model:'deepseek-flash',evidence:[]}}));
-  await flush();
-  assert.equal(f.statuses.at(-1),'Waiting');
- }finally{f.c.detach();f.q.detach();Date.now=realNow}
-}));

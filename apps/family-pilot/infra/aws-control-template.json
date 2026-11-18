@@ -584,7 +584,8 @@
                   "Condition": {
                     "ForAllValues:StringLike": {
                       "dynamodb:LeadingKeys": [
-                        "ROOM#*"
+                        "ROOM#*",
+                        "AI_PROVIDER_OPENAI#*"
                       ]
                     }
                   }
@@ -606,8 +607,6 @@
                       "dynamodb:LeadingKeys": [
                         "AI_REQ#*",
                         "AI_CREDIT_GRANT#*",
-                        "AI_ROOM_DAY#*",
-                        "AI_ROOM_CHARGE#*",
                         "AI_PROVIDER_OPENAI#*"
                       ]
                     }

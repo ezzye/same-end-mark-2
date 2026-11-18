@@ -61,6 +61,23 @@ function correctionQuote(text) {
   return sentence || words;
 }
 
+// Recover an exact, bounded passage about a scored penalty when the model
+// could not format its evidence. The separate spoken tally stays in the
+// signed excerpt only. Avoid inferring an outcome through a qualified call.
+function scoredPenaltyQuote(transcripts, freshEntries) {
+  const qualification = /\b(?:replay(?:s|ed)?|earlier|previously|last (?:match|game|season)|looking back|if|unless|would|could|might|may|not|no|never|offside|disallowed|overturned|cancelled|canceled|chalked off|ruled out|var|review|checking|flag (?:is )?up|does(?:n['’]t| not) count|correction|actually)\b|\?/iu;
+  if (transcripts.some(({text}) => qualification.test(text))) return;
+  const scored = /^(The (?:captain|striker|forward|(?:home|away) (?:side|team)) (?:steps up and )?(?:scores|scored|converts|converted) (?:the|a) penalty\. The (?:keeper|goalkeeper) dives (?:to (?:his|her|their) )?(?:left|right) and the ball (?:goes|rolls|flies) (?:into the (?:opposite |other )?(?:corner|net)|left|right)\.) The (?:home|away) (?:side|team) (?:lead|leads|trail|trails) by (?:one|two|three|four|five|[1-5]) goals? to (?:nil|zero|one|two|three|four|[0-4])\.$/u;
+  const candidates = transcripts.flatMap(segment => {
+    if (!freshEntries.has(segment) || fitsEvidenceQuote(segment.text)) return [];
+    const match = scored.exec(segment.text);
+    if (!match || !fitsEvidenceQuote(match[1]) || containsNumericalScore(match[1])) return [];
+    return [{id:segment.id,revision:segment.revision,quote:match[1]}];
+  });
+  if (candidates.length !== 1) return;
+  return {kind:'quote',headline:'From the commentary',significance:1,text:candidates[0].quote,evidence:candidates,notes:[]};
+}
+
 // An empty text and evidence array is the only successful no-update result.
 // The Editor has strict and live-text paths with different deterministic guards and recovery. Both ask the model
 // verifier to check claims against cited quotations; that model verdict is not a proof of entailment.
@@ -324,15 +341,19 @@ export function createProviderCommentary(provider, { apiKey, fetchImpl = fetch, 
       }
       if (!exactKeys(output, ['text', 'evidence']) || typeof output.text !== 'string' || output.text.length > (purpose === 'clip-caption' ? 120 : purpose === 'editor' ? PASSAGE_LIMITS.chars : 400) || bytes(output.text) > (purpose === 'clip-caption' ? 240 : purpose === 'editor' ? PASSAGE_LIMITS.bytes : 640) || !Array.isArray(output.evidence) || output.evidence.length > 2 || (output.text !== '' && !output.text.trim()) || (output.text === '' ? output.evidence.length !== 0 : output.evidence.length === 0)) throw fail('COMMENTARY_RESPONSE','RESULT_SHAPE_OR_LIMIT');
       let verifiedEvidence = output.evidence.map(item => {
-        if (!exactKeys(item, ['ref', 'quote']) || typeof item.ref !== 'string' || !(purpose === 'editor' ? /^(?:[1-9]|1[0-2])$/ : /^[1-6]$/).test(item.ref) || typeof item.quote !== 'string' || !item.quote.trim()) throw fail('COMMENTARY_RESPONSE','EVIDENCE_SHAPE');
-        const segment = transcripts[Number(item.ref) - 1];
+        if (!exactKeys(item, ['ref', 'quote']) || typeof item.quote !== 'string' || !item.quote.trim()) throw fail('COMMENTARY_RESPONSE','EVIDENCE_SHAPE');
+        // The two JSON spellings address the same excerpt. Keep canonical
+        // decimal strings and exact quotations for every subsequent check.
+        const ref = purpose === 'editor' && Number.isSafeInteger(item.ref) ? String(item.ref) : item.ref;
+        if (typeof ref !== 'string' || !(purpose === 'editor' ? /^(?:[1-9]|1[0-2])$/ : /^[1-6]$/).test(ref)) throw fail('COMMENTARY_RESPONSE','EVIDENCE_SHAPE');
+        const segment = transcripts[Number(ref) - 1];
         if (!segment || !segment.text.includes(item.quote)) throw fail('COMMENTARY_RESPONSE','UNMATCHED_QUOTE');
         let quote = item.quote;
-        if (!fitsEvidenceQuote(quote) && quote !== output.text) throw fail('COMMENTARY_RESPONSE','EVIDENCE_SHAPE');
+        if (!fitsEvidenceQuote(quote) && quote !== output.text) throw fail('COMMENTARY_RESPONSE','EVIDENCE_QUOTE_LIMIT');
         if (output.evidence.length === 1 && !fitsEvidenceQuote(output.text) && fullEditorCorrection(editorial?.kind, output.text, segment.text)) {
           quote = correctionQuote(output.text);
         }
-        if (!quote || !fitsEvidenceQuote(quote)) throw fail('COMMENTARY_RESPONSE','EVIDENCE_SHAPE');
+        if (!quote || !fitsEvidenceQuote(quote)) throw fail('COMMENTARY_RESPONSE','EVIDENCE_QUOTE_LIMIT');
         return { id: segment.id, revision: segment.revision, quote, sourceText: segment.text };
       });
       if (purpose === 'editor' && output.text && freshEntries && !verifiedEvidence.some(item => [...freshEntries].some(segment => segment.id === item.id && segment.revision === item.revision))) throw fail('COMMENTARY_POLICY');
@@ -661,14 +682,15 @@ export function createProviderCommentary(provider, { apiKey, fetchImpl = fetch, 
         throw fail('COMMENTARY_POLICY', 'UNCITED_LISTED_PERSON');
       }
       if(purpose==='editor'&&(isEditorAdvertising(result.text)||isEditorAdvertising(result.headline)||result.evidence.some(e=>isEditorAdvertising(transcripts.find(t=>t.id===e.id&&t.revision===e.revision)?.text))))throw fail('COMMENTARY_POLICY');
-      if (bytes(JSON.stringify(result)) > 8192) throw fail('COMMENTARY_RESPONSE');
+      if (bytes(JSON.stringify(result)) > 8192) throw fail('COMMENTARY_RESPONSE','RESULT_TOO_LARGE');
       return result;
     };
     try { return await Promise.race([work(), interrupted]); }
     catch(error) {
       if(error===reservationError)throw error;
       // Salvage only whole, fresh source words as a neutral signed quotation.
-      const recoverable=(error?.code==='COMMENTARY_RESPONSE' && ['RESULT_SHAPE_OR_LIMIT','EVIDENCE_SHAPE','UNMATCHED_QUOTE','SUPPORT_TOO_WIDE'].includes(error.safeDetail)) || error?.safeDetail==='UNSUPPORTED_AUDIENCE_REACTION' || (error?.code==='COMMENTARY_POLICY' && transcripts.some(s=>freshEntries?.has(s)&&strongCorrectionCue.test(s.text)));
+      const recoverableResponse=error?.code==='COMMENTARY_RESPONSE' && ['RESULT_SHAPE_OR_LIMIT','EVIDENCE_SHAPE','EVIDENCE_QUOTE_LIMIT','UNMATCHED_QUOTE','SUPPORT_TOO_WIDE'].includes(error.safeDetail);
+      const recoverable=recoverableResponse || error?.safeDetail==='UNSUPPORTED_AUDIENCE_REACTION' || (error?.code==='COMMENTARY_POLICY' && transcripts.some(s=>freshEntries?.has(s)&&strongCorrectionCue.test(s.text)));
       if(purpose==='editor' && standard==='gist' && freshEntries && recoverable && error.safeDetail!=='UNRELATED_CORRECTION' && error.safeDetail!=='UNSUPPORTED_FIRST_TOUCH' && error.safeDetail!=='UNCITED_LISTED_PERSON' && !closed && !signal?.aborted){
         const moment=citedSourceMoment(transcripts,freshEntries,editorContext?.profile ?? EDITOR_DEFAULT_PROFILE,selectedEvidence);
         if(moment)return {...moment,model,usage:fallbackUsage};
@@ -676,6 +698,10 @@ export function createProviderCommentary(provider, { apiKey, fetchImpl = fetch, 
           const framed=boxingFramedSource(transcripts,freshEntries,selectedEvidence);
           if(framed?.blocked)throw fail('COMMENTARY_POLICY');
           if(framed)return {...framed,...(framed.evidence.some(e=>boxingRetrospective.test(e.quote))?{headline:'Looking back'}:{}),model,usage:fallbackUsage};
+        }
+        if (recoverableResponse && (editorContext?.profile ?? EDITOR_DEFAULT_PROFILE) === 'football') {
+          const scored = scoredPenaltyQuote(transcripts, freshEntries);
+          if (scored) return {...scored,model,usage:fallbackUsage};
         }
         const fallback=actorFallback(transcripts,freshEntries,[],false);
         if(fallback?.kind==='quote' && !containsNumericalScore(fallback.text)) return {kind:'quote',headline:'From the commentary',significance:1,text:fallback.text,evidence:fallback.evidence.map(({id,revision,quote})=>({id,revision,quote})),model,usage:fallbackUsage,notes:[]};

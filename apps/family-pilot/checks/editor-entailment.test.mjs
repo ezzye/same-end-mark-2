@@ -150,3 +150,68 @@ test('visual context is discarded from the draft, source check and clip caption'
  }
  assert.equal(requests.length,2);
 });
+
+const longerPenaltyPassages = [
+ 'The referee points to the spot. It is a penalty for the home side after the defender brought the striker down inside the box.',
+ 'The captain steps up and scores the penalty. The keeper dives to his left and the ball goes into the opposite corner. The home side lead by one goal to nil.'
+];
+const scoredAction = 'The captain steps up and scores the penalty. The keeper dives to his left and the ball goes into the opposite corner.';
+const penaltyDraft = (evidence, text = scoredAction) => ({
+ kind:'key-moment', headline:'Penalty scored', significance:3, text, evidence
+});
+const timedPenaltyPassages = texts => texts.map((text, i) => ({text, id:'p'+i, revision:0, startMs:1000+i*8000, endMs:8000+i*8000}));
+
+test('the Editor resolves integer reference spellings to their original excerpts without relaxing quote checks', async()=>{
+ const transcripts=timedPenaltyPassages(longerPenaltyPassages);
+ const first=longerPenaltyPassages[0].split('. ')[1], evidence=[{ref:1,quote:first},{ref:2,quote:scoredAction}];
+ const draft=penaltyDraft(evidence,first+' '+scoredAction);
+ const requests=[];
+ const generate=createDeepseekCommentary({apiKey:'fixture',standard:'gist',fetchImpl:provider(draft,{supported:true},requests)});
+ const result=await generate({purpose:'editor',transcripts,freshRefs:[1,2],context});
+ assert.equal(result.kind,'key-moment');
+ assert.equal(result.text,draft.text);
+ assert.deepEqual(result.evidence,[{id:'p0',revision:0,quote:first},{id:'p1',revision:0,quote:scoredAction}]);
+ assert.equal(requests.length,2);
+ assert(!Object.hasOwn(result,'screen'));
+});
+
+test('the exact long live smoke fixture falls back to a complete scored penalty from fresh speech after malformed evidence', async()=>{
+ const transcripts=timedPenaltyPassages(longerPenaltyPassages);
+ for(const [evidence, detail] of [
+  [[{ref:'1',quote:longerPenaltyPassages[0]},{ref:'2',quote:longerPenaltyPassages[1]}],'EVIDENCE_QUOTE_LIMIT'],
+  [[{ref:'second',quote:scoredAction}],'EVIDENCE_SHAPE']
+ ]){
+  const draft=penaltyDraft(evidence);
+  const requests=[];
+  const generate=createDeepseekCommentary({apiKey:'fixture',standard:'gist',fetchImpl:provider(draft,{supported:true},requests)});
+  const result=await generate({purpose:'editor',transcripts,freshRefs:[1,2],context});
+  assert.equal(requests.length,1,'fallback makes no verifier/provider calls');
+  assert.equal(result.kind,'quote');
+  assert.equal(result.text,scoredAction);
+  assert.equal(result.headline,'From the commentary');
+  assert.deepEqual(result.evidence,[{id:'p1',revision:0,quote:scoredAction}]);
+  const {usage,...post}=result;
+  assert.deepEqual(validateEditorResult(post,transcripts,[1,2]),post);
+
+  const strict=createDeepseekCommentary({apiKey:'fixture',fetchImpl:async()=>envelope(draft)});
+  await assert.rejects(strict({purpose:'editor',transcripts,freshRefs:[1,2],context}),{code:'COMMENTARY_RESPONSE',safeDetail:detail});
+ }
+});
+
+test('malformed drafts cannot recover a stale, replayed, conditional or denied score', async()=>{
+ const lead=longerPenaltyPassages[0], scored=longerPenaltyPassages[1];
+ const draft=penaltyDraft([{ref:'second',quote:scoredAction}]);
+ for(const [texts,freshRefs] of [
+  [[lead,scored],[1]],
+  [[lead,'A replay shows the earlier penalty. '+scored],[1,2]],
+  [[lead,'If the penalty stands, the home side might lead. '+scored],[1,2]],
+  [[lead,scored+' The goal was disallowed.'],[1,2]],
+  [[lead,scored+' The captain is later ruled offside.'],[1,2]],
+  [[lead,scored+' The referee is checking the decision with VAR.'],[1,2]],
+  [[lead,scored.replace('The home side lead by one goal to nil.','The home side lead by one goal to nil and the game is finished.')],[1,2]]
+ ]){
+  const transcripts=timedPenaltyPassages(texts);
+  const generate=createDeepseekCommentary({apiKey:'fixture',standard:'gist',fetchImpl:async()=>envelope(draft)});
+  await assert.rejects(generate({purpose:'editor',transcripts,freshRefs,context}),{code:'COMMENTARY_RESPONSE',safeDetail:'EVIDENCE_SHAPE'});
+ }
+});
