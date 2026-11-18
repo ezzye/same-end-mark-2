@@ -171,6 +171,7 @@ import {createSourceIdentity,randomKey,signHead,verifyHead} from './authority';
 import {createInviteEntry,isCompleteInvitation,swarmLabel} from './invite-entry';
 import {createInviteEntryView} from './invite-entry-view';
 import {observeMediaPlaying} from './media-playing-evidence';
+import {readVideoPreparationPreference,saveVideoPreparationPreference,type VideoPreparationPreference} from './video-preparation-preferences';
 import type {PeerEngine,PeerOptions,PeerInfo,Publisher,Playout,LiveHead,ObjectDescriptor,MediaInput,MuxedTimingStatus} from './contracts';
 
 // Refuse embedded use before reading invitation fragments or starting requests.
@@ -2119,9 +2120,30 @@ function resetScoreSelection() {
 $('screen-reading-opt-in').onchange=()=>{resetScoreSelection();syncScreenReading()};
 $('editor-profile').addEventListener('change',resetScoreSelection);
 $('screen-reading-use').onclick=()=>{const reading=currentScreenGraphic(screenReading.state(),Date.now()),input=$<HTMLInputElement>('chat-text');if(!reading||role!=='host')return;const draft=appendScreenReadingDraft(input.value,reading,input.maxLength);if(draft===undefined){$('screen-reading-status').textContent='There is not enough room in your message for the complete reading. Your message is unchanged.';input.focus();return}input.value=draft;input.dispatchEvent(new Event('input',{bubbles:true}));input.focus()};
-$('stream-video-key-only').onchange=()=>{keyMomentCache=undefined;viewer.recheckAutomatic()};
-$('stream-video-auto').onchange=()=>{
- if($<HTMLInputElement>('stream-video-auto').checked){viewer.releaseManualHold();startStreamWatching()}else stopWatching();
+const joinVideoAuto=$<HTMLInputElement>('join-video-auto');
+const streamVideoAuto=$<HTMLInputElement>('stream-video-auto');
+const streamVideoKeyOnly=$<HTMLInputElement>('stream-video-key-only');
+joinVideoAuto.checked=streamVideoAuto.checked=readVideoPreparationPreference('automatic',true);
+streamVideoKeyOnly.checked=readVideoPreparationPreference('keyMomentsOnly',false);
+const unsavedVideoChoices=new Set<VideoPreparationPreference>();
+function rememberVideoPreparation(choice:VideoPreparationPreference,value:boolean){
+ if(saveVideoPreparationPreference(choice,value))unsavedVideoChoices.delete(choice);
+ else unsavedVideoChoices.add(choice);
+ const status=unsavedVideoChoices.size?'This video choice applies while this page is open. Your browser could not save it.':'';
+ for(const id of ['join-video-save-status','stream-video-save-status']){
+  const message=$(id);
+  if(message.textContent!==status)message.textContent=status;
+ }
+}
+joinVideoAuto.onchange=()=>rememberVideoPreparation('automatic',joinVideoAuto.checked);
+streamVideoKeyOnly.onchange=()=>{
+ rememberVideoPreparation('keyMomentsOnly',streamVideoKeyOnly.checked);
+ keyMomentCache=undefined;viewer.recheckAutomatic();
+};
+streamVideoAuto.onchange=()=>{
+ joinVideoAuto.checked=streamVideoAuto.checked;
+ rememberVideoPreparation('automatic',streamVideoAuto.checked);
+ if(streamVideoAuto.checked){viewer.releaseManualHold();startStreamWatching()}else stopWatching();
 };
 // Native volumechange is queued: an earlier app-set unmute can arrive before
 // the live play promise establishes owner. Only the retained provisional grant
@@ -2736,7 +2758,7 @@ async function leave(preserveFeed=false,deleteDisk=false,keepStory=false,viewerA
  if(!keepMoments){storyConnection.stop();storyOwner=undefined;chatRoomExpiresAt=0;chatRoomDeadlineMono=0;}
  const retainedSource=keepMoments?transcriptSource:undefined;
  if(!preserveFeed)document.body?.classList?.remove('room-story');
- const preservePicture=preserveFeed&&$<HTMLInputElement>('clip-pictures-auto').checked;if(preserveFeed){audioPlayer.suspend();if(!viewerAlreadySuspended)viewer.suspend()}else{audioPlayer.stop();audioStage.clear();viewer.stop();viewer.clearTransfer();clipStage.clear();streamSoundEnabled=true;hostMonitorAllowed=false;hostMonitorStream=undefined;hostSoundIntent.reset();clipVideo.muted=true;clipAudio.muted=true;$<HTMLInputElement>('stream-video-auto').checked=true}if(preserveFeed)pictures.suspend();else {pictures.clear();readingVideoFocus=false;videoFocus.clear()}exportPermissions.detach();selectedMediaShare?.authorityChanged();if(!preserveFeed)$<HTMLInputElement>('clip-export-opt-in').checked=false;clipReader.clear();clipStillController.detach();audioController.detach();renditionController.detach();hostRenditionAudioGate.reset();$<HTMLInputElement>('clip-pictures-auto').checked=preservePicture;roomMessages.clear(preserveFeed);replayPending=false;matchPending=false;matchNotice='';lastStoryState='';aiRequests.detach();clipCaptionController.detach();commentaryController.detach();speechReadiness.clear();stopTranscript();transcriptSource=retainedSource;roomDelivery.leave(preserveFeed);
+ const preservePicture=preserveFeed&&$<HTMLInputElement>('clip-pictures-auto').checked;if(preserveFeed){audioPlayer.suspend();if(!viewerAlreadySuspended)viewer.suspend()}else{audioPlayer.stop();audioStage.clear();viewer.stop();viewer.clearTransfer();clipStage.clear();streamSoundEnabled=true;hostMonitorAllowed=false;hostMonitorStream=undefined;hostSoundIntent.reset();clipVideo.muted=true;clipAudio.muted=true;streamVideoAuto.checked=joinVideoAuto.checked}if(preserveFeed)pictures.suspend();else {pictures.clear();readingVideoFocus=false;videoFocus.clear()}exportPermissions.detach();selectedMediaShare?.authorityChanged();if(!preserveFeed)$<HTMLInputElement>('clip-export-opt-in').checked=false;clipReader.clear();clipStillController.detach();audioController.detach();renditionController.detach();hostRenditionAudioGate.reset();$<HTMLInputElement>('clip-pictures-auto').checked=preservePicture;roomMessages.clear(preserveFeed);replayPending=false;matchPending=false;matchNotice='';lastStoryState='';aiRequests.detach();clipCaptionController.detach();commentaryController.detach();speechReadiness.clear();stopTranscript();transcriptSource=retainedSource;roomDelivery.leave(preserveFeed);
  const timelineHadFocus=!!$('room-timeline')?.contains(document.activeElement)||!!$('clip-player')?.contains(document.activeElement);
  const sessionHadFocus=!!$('session-panel')?.contains(document.activeElement);
  const previousRoom=joinedRoom,shouldDelete=!preserveFeed&&deleteDisk&&!!previousRoom,deleteId=previousRoom?.roomId??'',deleteKey=previousRoom?.sourceKey??'';let deletion:Promise<unknown>|undefined;if(!preserveFeed){matchContextView?.reset();storageDeleting=false;storageRetry=false;$<HTMLInputElement>('clip-storage-opt-in').checked=false;storageMessage='Temporary browser copies are off. Clips use memory only.'}if(shouldDelete)deletion=clips.deleteStorage(deleteId,deleteKey).then(()=>null,error=>error)
