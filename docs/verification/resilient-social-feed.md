@@ -343,3 +343,5 @@ The [native-capture cellular trial](scoreboard-outcomes-20261118.md#native-captu
 [Programme words on an automatic highlight](programme-words-on-highlights-20261118.md) records when the viewer can read source-timed text before requesting the video, when the app withdraws a claim, and why the real Spain–England penalty still needed better recognition.
 
 [Writing a caption for a shared highlight](capture-cue-share-20261118.md) records the automatic recording cue that appeared in a member’s copied post, the corrected share flow, and a blind comparison that rejected shifting the football speech samples.
+
+[Keeping drafts and playback positions when the room is open twice](room-drafts-across-tabs-20261118.md) records a reproducible lost comment, two-tab recovery, and the remaining Safari 26.5 two-publisher check under SF-02 and SF-05.

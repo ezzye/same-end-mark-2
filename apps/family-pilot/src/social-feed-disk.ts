@@ -4,7 +4,7 @@ import {CLIP_STILL_MAX_BYTES} from './clip-still-contract';
 import {earliestReceipt, receiptTime} from './post-receipt-time';
 import {memberTextParent} from './member-text-parent';
 import { parentKey, type FeedEntry } from "./room-feed";
-import {mergeReplyDraftPatches, type ReplyDraftPatch, type ViewingState} from "./durable-viewing-state";
+import {mergeReplyDraftPatches, mergeViewingChanges, type ReplyDraftPatch, type ViewingChanges, type ViewingState} from "./durable-viewing-state";
 import { validateClipCard, type ClipCard } from "./clip-contract";
 import {
   validateClipRenditionCard,
@@ -714,7 +714,7 @@ export async function openSocialFeedDisk(room: string, key: string) {
       return row.viewing as unknown;
     } catch (e) { abort(tx); await end.catch(() => {}); throw e; }
   }
-  async function saveViewing(value: unknown, patches: readonly ReplyDraftPatch[] = []) {
+  async function saveViewing(value: unknown, patches: readonly ReplyDraftPatch[] = [], changes?: ViewingChanges) {
     ensure();
     // Bound the entire local record, even if a caller malfunctions.
     if (new TextEncoder().encode(JSON.stringify(value)).length > 524288) throw Error("Viewing state too large");
@@ -724,10 +724,16 @@ export async function openSocialFeedDisk(room: string, key: string) {
       if (!row || row.epoch !== epoch) throw Error("Feed storage changed in another page");
       const incoming = value as ViewingState;
       let viewing: unknown = value, rejected: ReplyDraftPatch[] = [];
-      if (incoming && incoming.version === 1 && Number.isSafeInteger(incoming.until) && incoming.until > Date.now()) {
-        const merged = mergeReplyDraftPatches(row.viewing, incoming, patches);
-        viewing = {...incoming, replyDrafts: merged.drafts}; rejected = merged.rejected;
-      } else if (patches.length) throw Error('Invalid viewing state');
+      const now = Date.now();
+      if (changes && incoming?.version === 1 && Number.isSafeInteger(incoming.until) && incoming.until <= now) {
+        await end;
+        return {rejected};
+      }
+      if (incoming && incoming.version === 1 && Number.isSafeInteger(incoming.until) && incoming.until > now) {
+        const merged = mergeReplyDraftPatches(row.viewing, incoming, patches, now);
+        viewing = {...(changes ? mergeViewingChanges(row.viewing, incoming, changes, now) : incoming), replyDrafts: merged.drafts};
+        rejected = merged.rejected;
+      } else if (changes || patches.length) throw Error('Invalid viewing state');
       else if (value && typeof value === 'object' && row.viewing?.replyDrafts) viewing = {...value, replyDrafts: row.viewing.replyDrafts};
       if (new TextEncoder().encode(JSON.stringify(viewing)).length > 524288) throw Error("Viewing state too large");
       store.put({...row, ns, epoch, viewing});
