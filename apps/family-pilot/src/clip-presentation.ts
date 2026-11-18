@@ -76,6 +76,12 @@ export function clipScoreObservation(caption:string){
  return automaticCaptionInfo(caption)?.score;
 }
 
+/** The share composer presents a signed source note separately from the editable caption. */
+export function suggestedShareCaption(caption:string):string {
+ const automatic=automaticCaptionInfo(caption);
+ return automatic ? automatic.score ?? '' : caption;
+}
+
 /** Only system-generated captions without a score or sharer note need programme words. */
 export function needsProgrammeWords(caption:string):boolean {
  const info=automaticCaptionInfo(caption);
