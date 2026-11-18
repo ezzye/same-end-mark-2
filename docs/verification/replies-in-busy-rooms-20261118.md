@@ -1,0 +1,7 @@
+# Replying to a highlight in a busy room
+
+A local reproduction on 18 November found that a room with 200 member posts and 24 clips could lose the conversation on its next highlight. The card itself appeared. The view had already allocated 224 reply forms. It silently skipped the new Reply button and the thread under it, including a reply the receiver already held.
+
+Each visible post now has an entry point for its conversation. The view creates a text editor when a member opens it or restores a saved draft. Closing an empty editor releases it. A typed draft keeps its parent binding, caret and eligibility checks. At the simultaneous editor limit, an idle empty box can be reclaimed. If all 224 contain drafts, the member sees how to free a box and existing replies remain readable.
+
+The regression uses the ordinary timeline collection with 200 member entries and 25 clips. The final candidate was also tested in an owned Mac Chrome instance. The last clip showed its received reply and Reply control, and 225 idle posts allocated zero textareas. Typing opened one editor. The same focused field, draft and selection (characters 2–8) survived a rerender. Pressing Send passed the expected clip parent and message. No playback started. This large-history browser case used synthetic entries at the view boundary and a send callback. It did not measure a live 225-post P2P room or physical phone traffic.

@@ -714,8 +714,8 @@ test('social clip displays AI text only when its signed description binds to tha
 
 test('hidden parents expose replies and retained drafts, then restore them without duplication',()=>{
  const f=viewFixture(),item={key:'clip:c',type:'clip',value:clip('c')},parent={kind:'clip',id:'c'},entry={...text('r','A reply'),author:'AAAAAAAAAAAAAAAA',parent};
- f.view.setReplies({entries:()=>[entry],send:()=>false});f.view.render([item]);let row=rowOf(f.container,'clip','c'),section=find(row,n=>n.className==='inline-replies'),input=find(section,n=>n.tag==='textarea');
- find(section,n=>n.dataset.action==='reply').onclick();input.value='my retained draft';input.focus();f.view.setMediaUsability(()=>false);
+ f.view.setReplies({entries:()=>[entry],send:()=>false});f.view.render([item]);let row=rowOf(f.container,'clip','c'),section=find(row,n=>n.className==='inline-replies');
+ find(section,n=>n.dataset.action==='reply').onclick();const input=find(section,n=>n.tag==='textarea');input.value='my retained draft';input.focus();f.view.setMediaUsability(()=>false);
  const orphan=f.container.afterNode;assert.equal(orphan.hidden,false);assert.equal(document.activeElement,input);assert(orphan.contains(input));assert.equal(input.value,'my retained draft');
  const lines=(node)=>{let n=node.textContent==='A reply'?1:0;for(const c of node.children)n+=lines(c);return n};assert.equal(lines(orphan),1);
  f.view.setMediaUsability(()=>true);assert.equal(row.hidden,false);assert(row.contains(input));assert.equal(input.value,'my retained draft');assert.equal(orphan.hidden,true);assert.equal(lines(row),1);
@@ -723,7 +723,7 @@ test('hidden parents expose replies and retained drafts, then restore them witho
 });
 test('transcript replies follow exact members across regrouping and orphan only after the referenced excerpt disappears',()=>{
  const f=viewFixture(),a=transcript('a',0,1000),b=transcript('b',1000,2000),parent={kind:'transcript',id:'b'},entry={...text('r','Reply to b'),author:'AAAAAAAAAAAAAAAA',parent};
- f.view.setReplies({entries:()=>[entry],send:()=>false});const one={key:'transcript:1',type:'transcript',value:{members:[b]}};f.view.render([one]);let row=rowOf(f.container,'transcript'),section=find(row,n=>n.className==='inline-replies'),input=find(section,n=>n.tag==='textarea');find(section,n=>n.dataset.action==='reply').onclick();input.value='draft for b';input.focus();
+ f.view.setReplies({entries:()=>[entry],send:()=>false});const one={key:'transcript:1',type:'transcript',value:{members:[b]}};f.view.render([one]);let row=rowOf(f.container,'transcript'),section=find(row,n=>n.className==='inline-replies');find(section,n=>n.dataset.action==='reply').onclick();const input=find(section,n=>n.tag==='textarea');input.value='draft for b';input.focus();
  const regroup={key:'transcript:2',type:'transcript',value:{members:[a,b]}};f.view.render([regroup]);row=rowOf(f.container,'transcript');assert(row.contains(input));assert.equal(document.activeElement,input);assert.equal(input.value,'draft for b');assert(find(row,n=>n.textContent==='Reply to b'));assert.equal(f.container.afterNode.hidden,true);
  f.view.render([{key:'transcript:3',type:'transcript',value:{members:[a]}},{key:'transcript:4',type:'transcript',value:{members:[b]}}]);row=f.container.children.find(n=>find(n,x=>x.dataset.transcriptId==='b'));assert(row.contains(input));assert(find(row,n=>n.textContent==='Reply to b'));
  f.view.render([{key:'transcript:3',type:'transcript',value:{members:[a]}}]);assert.equal(f.container.afterNode.hidden,false);assert(f.container.afterNode.contains(input));assert(find(f.container.afterNode,n=>n.textContent==='Reply to b'));assert(!find(f.container.children[0],n=>n.textContent==='Reply to b'));
@@ -918,7 +918,7 @@ test('restored transcript draft remains bound to its exact grouped member',()=>{
 test('a draft storage limit leaves the typed reply visible and reports failure',()=>{
  const f=viewFixture(),expires=Date.now()+60000,item={key:'clip:full',type:'clip',value:{...clip('full'),signature:'signed-full',expiresAtMs:expires}};
  f.view.setReplies({entries:()=>[],send:()=>false,saveDraft:()=>false});f.view.render([item]);
- const row=rowOf(f.container,'clip','full'),input=find(row,n=>n.tag==='textarea');action(row,'reply').onclick();input.value='Keep my words';input.oninput();
+ const row=rowOf(f.container,'clip','full');action(row,'reply').onclick();const input=find(row,n=>n.tag==='textarea');input.value='Keep my words';input.oninput();
  assert.equal(input.value,'Keep my words');const status=find(row,n=>n.dataset.replyStatus!==undefined);assert.match(status.textContent,/not saved|only.*(?:page|tab)|storage|limit/i);
 });
 
@@ -1003,4 +1003,51 @@ test('a held passage completed after chat takes its actual later arrival positio
 test('a complete held single sentence is not linked across unrelated chat',()=>{
  const m=createRoomTimeline(),a=transcript('one',0,1000,{text:'The home side attacks.'}),b=transcript('two',1000,2000,{text:'The defender clears the ball.'}),chat=text('intervening','Watching here');
  m.addTranscript(a);m.addText(chat);m.addTranscript(b);const items=m.reconcile([chat],[],[a,b]);assert.deepEqual(items.map(item=>item.type),['transcript','text','transcript']);
+});
+
+test('a new highlight in a busy room retains its conversation and Reply action', () => {
+  const f = viewFixture(), timeline = createRoomTimeline(), sent = [];
+  const member = 'AAAAAAAAAAAAAAAA';
+  const messages = Array.from({length: 200}, (_, i) => ({...text('message-' + i), author: member}));
+  const clips = Array.from({length: 25}, (_, i) => clip('highlight-' + i));
+  for (const message of messages) timeline.addText(message);
+  for (const card of clips.slice(0, -1)) timeline.addClip(card);
+  const latest = clips.at(-1), parent = {kind: 'clip', id: latest.clipId};
+  const reply = {...text('reply', 'That changed the match.'), author: member, parent};
+  f.view.setReplies({entries: () => [reply], send: (target, message) => { sent.push([target, message]); return true; }});
+  f.view.render(timeline.reconcile(messages, clips.slice(0, -1)));
+  timeline.addClip(latest);
+  f.view.render(timeline.reconcile(messages, clips));
+  const row = rowOf(f.container, 'clip', latest.clipId);
+  assert.ok(find(row, n => n.textContent === 'That changed the match.'), 'received reply stays with its highlight');
+  assert.equal(f.container.children.filter(r => find(r, n => n.tag === 'textarea')).length, 0, 'idle posts allocate no editors');
+  const button = action(row, 'reply');
+  assert.ok(button, 'new highlight has Reply');
+  button.onclick();
+  const input = find(row, n => n.tag === 'textarea');
+  input.value = 'Saw it too.';
+  find(row, n => n.tag === 'form').onsubmit({preventDefault() {}});
+  assert.deepEqual(sent, [[parent, 'Saw it too.']]);
+});
+
+test('the reply editor limit preserves every typed draft and releases a slot on cancellation', () => {
+  const f = viewFixture();
+  f.view.setReplies({entries: () => [], send: () => false});
+  const items = Array.from({length:225}, (_, i) => i < 200
+    ? {key:'text:'+i, type:'text', value:{...text(String(i)), author:'AAAAAAAAAAAAAAAA'}}
+    : {key:'clip:'+i, type:'clip', value:clip(String(i))});
+  f.view.render(items);
+  const rows = [...f.container.children], last = rows.pop();
+  for (const [i, row] of rows.entries()) {
+    action(row, 'reply').onclick();
+    find(row, n => n.tag === 'textarea').value = 'Draft ' + i;
+  }
+  action(last, 'reply').onclick();
+  assert.equal(find(last, n => n.tag === 'textarea'), undefined);
+  assert.match(find(last, n => n.dataset.replyStatus !== undefined).textContent, /finish or cancel/i);
+  for (const [i, row] of rows.entries()) assert.equal(find(row, n => n.tag === 'textarea').value, 'Draft ' + i);
+  action(rows[0], 'cancel-reply').onclick();
+  action(last, 'reply').onclick();
+  assert.equal(find(last, n => n.tag === 'textarea'), document.activeElement);
+  assert.equal(find(last, n => n.dataset.replyStatus !== undefined).textContent, '');
 });
