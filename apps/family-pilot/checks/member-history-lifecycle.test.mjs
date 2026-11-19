@@ -24,7 +24,7 @@ test('late storage reads cannot restore after opt-out, opt-out then re-enable, o
   assert.equal(await pending,false,change);assert.deepEqual(observed,[],change);
  }
  const removal=source.match(/beforeRemove:\(\)=>\{([^}]*)\}/)?.[1];assert(removal,'storage removal callback required');
- assert.match(removal,/audioPlayer\.stop\(\);audioAssets\.clearLocal\(\);sourceHub\?\.clearLocalAudio\(\);memberStorageEpoch\+\+/);
+ assert.match(removal,/audioPlayer\.stop\(\);audioAssets\.clearLocal\(\);sourceHub\?\.clearLocalAudio\(\);stills\.clearLocal\(\);sourceHub\?\.clearLocalStills\(\);memberStorageEpoch\+\+/);
  assert.match(removal,/memberWrites\.reset\(\).*?durableViewing\?\.close\(\);durableViewing=undefined/s);
  assert.match(source,/restoreSignedMemberSnapshot\(\{current,readPosts:/);
 });

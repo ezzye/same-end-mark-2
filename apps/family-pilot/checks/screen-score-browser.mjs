@@ -488,7 +488,7 @@ try {
       report.observations.viewer = seen;
       await saveReport();
       if (recorded) {
-        await (await expose(host, 'moments-stop')).click();
+        await (await expose(host, 'moments-stop-global')).click();
         report.checks.stoppedSourceBeforeLateJoin = true;
       }
       await viewer.context().close();

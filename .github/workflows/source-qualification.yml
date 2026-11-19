@@ -1,0 +1,88 @@
+name: Source qualification
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  source:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: apps/family-pilot
+    env:
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Set up pinned Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: apps/family-pilot/.node-version
+          cache: npm
+          cache-dependency-path: apps/family-pilot/package-lock.json
+      - name: Install locked dependencies and build
+        id: build
+        timeout-minutes: 5
+        run: |
+          npm ci
+          npm run prepare:transcription -- --download
+          npm run build
+      - name: Check types
+        run: npm run check
+      - name: Prepare synthetic media tools
+        id: media
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 3
+        run: |
+          if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
+          ffmpeg -version
+          ffprobe -version
+      - name: Run all Node test files
+        if: ${{ !cancelled() && steps.media.outcome == 'success' }}
+        timeout-minutes: 8
+        run: npm test
+      - name: Reproduce the public build in a fresh checkout
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 5
+        run: |
+          control=https://control.example
+          ai=https://ai.example
+          domain=www.sameend.com
+          node scripts/prepare-pages.mjs "$RUNNER_TEMP/pages" "$control" "$ai" "$domain"
+          git worktree add --detach "$RUNNER_TEMP/reference" HEAD
+          model="$PWD/.local/asr/ggml-tiny.en-q5_1.bin"
+          cd "$RUNNER_TEMP/reference/apps/family-pilot"
+          npm ci --prefer-offline
+          npm run prepare:transcription -- --from "$model"
+          npm run build
+          node scripts/prepare-pages.mjs "$RUNNER_TEMP/reference-pages" "$control" "$ai" "$domain"
+          diff -qr "$RUNNER_TEMP/pages" "$RUNNER_TEMP/reference-pages"
+
+  macos-memory:
+    runs-on: macos-15
+    timeout-minutes: 5
+    defaults:
+      run:
+        working-directory: apps/family-pilot
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Set up pinned Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: apps/family-pilot/.node-version
+      - name: Check native process accounting
+        run: node --test --test-timeout=60000 checks/owned-process-memory.test.mjs

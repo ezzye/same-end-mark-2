@@ -1,13 +1,19 @@
 import {build} from 'esbuild';
-import {copyFile, readFile, mkdir, writeFile, readdir} from 'node:fs/promises';
+import {copyFile, readFile, mkdir, writeFile, readdir, rm} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
+import {fileURLToPath} from 'node:url';
 import {ASR_MODEL, ASR_RUNTIME, ASR_HTTP_ASSETS} from './asr-assets.mjs';
 import {PAGE_ASSETS} from './photo-assets.mjs';
 import {LEGACY_OCR_ENGINE, OCR_RUNTIME, OCR_HTTP_ASSETS} from './ocr-assets.mjs';
 import {RENDITION_WORKER_VERSION} from './rendition-assets.mjs';
 import './scripts/patch-mediabunny.mjs';
-
+import {buildProvenancePath, cleanSourceCommit, sha256} from './scripts/build-provenance.mjs';
 import {readApplicationNotices} from './dependency-notices.mjs';
+
+const root = fileURLToPath(new URL('.', import.meta.url));
+process.chdir(root);
+const initialCommit = cleanSourceCommit(root);
+await rm('dist', {recursive:true, force:true});
 const notices = await readApplicationNotices();
 const workerNotices = await readApplicationNotices({ includePeerTransport: false });
 // A fingerprinted, cacheable executable prevents a fresh megabyte of code
@@ -69,3 +75,14 @@ if (model) {
   let offset=0;
   for (const part of ASR_MODEL.parts) { await writeFile('dist'+part.path,model.subarray(offset,offset+part.bytes)); offset+=part.bytes; }
 }
+
+const publicPaths = ['/app.js', renditionPath, ...Object.keys(PAGE_ASSETS),
+  ...Object.keys(ASR_HTTP_ASSETS), ...Object.keys(OCR_HTTP_ASSETS)];
+const absentModelParts = new Set(model ? [] : ASR_MODEL.parts.map(part => part.path));
+const assets = Object.fromEntries(await Promise.all(publicPaths
+  .filter(path => !absentModelParts.has(path))
+  .map(async path => [path, sha256(await readFile('dist' + path))])));
+const sources = Object.fromEntries(await Promise.all(['index.html', 'pages-retirement-sw.js', 'package-lock.json']
+  .map(async path => [path, sha256(await readFile(path))])));
+const sourceCommit = initialCommit === cleanSourceCommit(root) ? initialCommit : null;
+await writeFile(buildProvenancePath, JSON.stringify({sourceCommit, sources, assets}, null, 2) + '\n');

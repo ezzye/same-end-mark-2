@@ -6,8 +6,9 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 
-// This is a real signing/verification boundary test, not a four-hour browser run.
-test('a four-hour paced transcript fits bounded ID history, keeps only 200 texts, and rejects old replays',async()=>{
+// Exercise the production signing and verification paths at the four-hour ID boundary.
+// Slower CI hosts verify 64,000 Ed25519 signatures in this case.
+test('a four-hour paced transcript fits bounded ID history, keeps only 200 texts, and rejects old replays',{timeout:10*60_000},async()=>{
  const dir=await mkdtemp(join(tmpdir(),'same-end-transcript-durability-'));
  const originalNow=Date.now;
  try{

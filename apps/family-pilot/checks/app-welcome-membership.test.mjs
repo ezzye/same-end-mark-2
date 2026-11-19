@@ -158,8 +158,20 @@ test('failed recovery retries with the same viewer capability and play intent',a
  }finally{f.api.cancelRecovery();await f.close()}
 });
 
-test('recovery with no supplier retries after its bounded path deadline',async()=>{
- const f=await setup(false);try{f.socket.emit(welcome(f,[peer(A)],false));await f.join;f.api.prepareRecovery();f.api.scheduleRecovery();await new Promise(r=>setTimeout(r,2100));const first=Socket.instances.at(-1);first.onopen();first.emit({type:'welcome',roomId:'r'.repeat(22),sourceKey:'A'.repeat(43),role:'viewer',selfId:'aaaaaaaaaaaaaaaa',iceServers:[],peers:[],head:null});await tick();await new Promise(r=>setTimeout(r,19200));assert.notEqual(Socket.instances.at(-1),first);
+test('recovery with no supplier retries after its bounded path deadline',async(t)=>{
+ const f=await setup(false);try{
+  f.socket.emit(welcome(f,[peer(A)],false));await f.join;f.api.prepareRecovery();
+  t.mock.timers.enable({apis:['setTimeout']});
+  const settle=()=>new Promise(resolve=>setImmediate(resolve));
+  f.api.scheduleRecovery();t.mock.timers.tick(2000);
+  await settle();
+  const first=Socket.instances.at(-1);assert.notEqual(first,f.socket);first.onopen();
+  first.emit({...welcome(f,[],false),head:null});
+  await settle();
+  t.mock.timers.tick(14999);assert.equal(Socket.instances.at(-1),first);
+  t.mock.timers.tick(1);
+  t.mock.timers.tick(3999);assert.equal(Socket.instances.at(-1),first);
+  t.mock.timers.tick(1);await settle();assert.notEqual(Socket.instances.at(-1),first);
  }finally{f.api.cancelRecovery();await f.close()}
 });
 

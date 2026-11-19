@@ -1,7 +1,6 @@
 import {validateSourceNote} from './clip-context-moments';
 
-const help='Optional; up to 71 characters (some emoji count as two).';
-const error='Shorten the source note to 71 characters or fewer (some emoji count as two), or clear it to continue without a note.';
+const error='Shorten the source note to 71 characters or fewer, or clear it to continue.';
 
 /** Use the same validation as capture startup. */
 export function sourceNoteError(value:string):string {
@@ -19,7 +18,7 @@ export function bindSourceNote(input:HTMLInputElement,status:HTMLElement) {
     const message=sourceNoteError(input.value);
     input.setCustomValidity?.(message);
     input.setAttribute?.('aria-invalid',String(!!message));
-    status.textContent=message||help;
+    status.textContent=message;
     return !message;
   }
   input.addEventListener('input',update);

@@ -1,6 +1,14 @@
 import {PAGE_ASSETS} from '../photo-assets.mjs';import {ASR_HTTP_ASSETS} from '../asr-assets.mjs';import {OCR_HTTP_ASSETS} from '../ocr-assets.mjs';
-import test from 'node:test';import assert from 'node:assert/strict';import {mkdtemp,readFile,writeFile,rm} from 'node:fs/promises';import {tmpdir} from 'node:os';import {join} from 'node:path';import {preparePages} from '../scripts/prepare-pages.mjs';import {publicAppAssets,allowedPublicRequest,cleanAppHash,verifyEditorPolicy} from './public-app-assets.mjs';
+import test from 'node:test';import assert from 'node:assert/strict';import {mkdtemp,readFile,writeFile,rm} from 'node:fs/promises';import {tmpdir} from 'node:os';import {join} from 'node:path';import {preparePages,renderPagesIndex} from '../scripts/prepare-pages.mjs';import {publicAppAssets,allowedPublicRequest,cleanAppHash,verifyEditorPolicy} from './public-app-assets.mjs';
 const control='https://control.example',ai='https://ai.example',domain='www.sameend.com';
+test('public HTML distinguishes release, local preview and legacy pages',async()=>{
+ const options={template:await readFile('index.html','utf8'),controlOrigin:control,aiOrigin:ai,appPath:'/app-0123456789abcdef.js'};
+ const sourceCommit='a'.repeat(40);
+ assert(renderPagesIndex({...options,sourceCommit}).includes(`name="same-end-source-commit" content="${sourceCommit}"`));
+ assert(renderPagesIndex({...options,sourceCommit:null}).includes('name="same-end-source-commit" content="local-preview"'));
+ assert(!renderPagesIndex(options).includes('same-end-source-commit'));
+ assert.throws(()=>renderPagesIndex({...options,sourceCommit:'<unsafe>'}),/Invalid source commit/);
+});
 test('directory metadata stays on the coordinator with a narrow preflight',()=>{
  const spec={frontendOrigin:'https://www.sameend.com',controlOrigin:control,assetPaths:['/']};
  assert.equal(allowedPublicRequest(spec,control+'/api/screen-reading','POST'),false);

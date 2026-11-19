@@ -26,7 +26,41 @@ test('clip negotiation waits through an invalid clock and forget cancels retry',
 });
 for(const type of ['clip-rendition-hello','clip-rendition-ack']) test(`discarding queued ${type} on chat loss and re-ready restores signed small clip`,async()=>{const f=await harness('clip',type);try{const parent=await f.rooms.a.publish('Moment',[item('init',0,2),item('media',1,30)],2000,new AbortController().signal);const child=await f.rooms.a.publishRendition(parent,[item('init',0,2),item('media',1,10)],2000,new AbortController().signal);f.rooms.a.ready('b');f.rooms.b.ready('a');await f.step(1000);assert(f.budgets.a.inspect().frames>0);f.budgets.a.forget('b');f.unblock();f.rooms.a.ready('b');f.rooms.b.ready('a');for(let i=0;i<12;i++)await f.step(1000);assert.equal(f.rooms.b.representation(parent.clipId,true)?.clipId,child.child.clipId,'receiver accepts child after chat is ready again')}finally{f.close()}});
 test('re-ready and duplicate hello are coalesced and paced per peer; removal clears retries',()=>{let now=100000,peers=['b'];const sent=[];const before=Object.getOwnPropertyDescriptor(performance,'now');Object.defineProperty(performance,'now',{configurable:true,value:()=>now});const room=createClipRoom();room.attach({roomId:'r',sourceKey:'x',engine:engine(),current:()=>true,peers:()=>peers,send:(id,raw)=>(sent.push(JSON.parse(raw).type),true),canForward:()=>false,changed(){}});try{room.ready('b');room.receive('b',JSON.stringify({type:'clip-rendition-hello'}));for(let i=0;i<100;i++){room.ready('b');room.receive('b',JSON.stringify({type:'clip-rendition-hello'}))}const count=type=>sent.filter(x=>x===type).length;assert.equal(count('clip-rendition-hello'),1);assert.equal(count('clip-rendition-ack'),1);now+=3000;room.tick();assert.equal(count('clip-rendition-hello'),2);assert.equal(count('clip-rendition-ack'),2);room.ready('b');room.receive('b',JSON.stringify({type:'clip-rendition-hello'}));room.forgetPeer('b');peers=[];now+=3000;room.tick();assert.equal(count('clip-rendition-hello'),2);assert.equal(count('clip-rendition-ack'),2)}finally{room.clear();if(before)Object.defineProperty(performance,'now',before);else delete performance.now}});
-test('pre-ack child remains parent-bound and availability returns after acknowledgement',async()=>{const f=await harness('clip','clip-rendition-ack');try{const parent=await f.rooms.a.publish('Moment',[item('init',0,2),item('media',1,30)],2000,new AbortController().signal);const child=await f.rooms.a.publishRendition(parent,[item('init',0,2),item('media',1,10)],2000,new AbortController().signal);f.rooms.a.ready('b');f.rooms.b.ready('a');await f.step(1000);f.rooms.b.receive('a',JSON.stringify({type:'clip-rendition-hello'}));f.rooms.b.receive('a',JSON.stringify(parent));for(const bad of [{...child,signature:'A'.repeat(86)},{...child,parentClipId:'Z'.repeat(43)},{...child,expiresAtMs:99999}]){f.rooms.b.receive('a',JSON.stringify(bad));assert.equal(f.rooms.b.debugSnapshot().renditions.length,0)}f.rooms.b.receive('a',JSON.stringify(child));assert.equal(f.rooms.b.debugSnapshot().renditions[0]?.clipId,child.child.clipId);f.rooms.b.receive('a',JSON.stringify({type:'clip-rendition-have',clipIds:[child.child.clipId]}));assert.equal(f.rooms.b.available(child.child.clipId),0,'pre-ack availability is not trusted');f.unblock();for(let i=0;i<6;i++)await f.step(1000);assert.equal(f.rooms.b.available(child.child.clipId),1,'negotiated inventory restores availability')}finally{f.close()}});
+test('mutual rendition hellos restore parent-bound inventory while the explicit ack is queued', async () => {
+ const f = await harness('clip','clip-rendition-ack');
+ try {
+  const publisher = f.rooms.a, viewer = f.rooms.b;
+  const signal = new AbortController().signal;
+  const parent = await publisher.publish('Moment',[item('init',0,2),item('media',1,30)],2000,signal);
+  const child = await publisher.publishRendition(parent,[item('init',0,2),item('media',1,10)],2000,signal);
+  const receive = message => viewer.receive('a', JSON.stringify(message));
+  const claim = {type:'clip-rendition-have',clipIds:[child.child.clipId]};
+  receive(parent);
+  receive(child);
+  receive(claim);
+  assert.equal(viewer.debugSnapshot().renditions.length,0,'no rendition negotiation yet');
+  assert.equal(viewer.available(child.child.clipId),0);
+
+  publisher.ready('b');
+  viewer.ready('a');
+  await f.step(1000);
+  assert(f.delivered.some(([peer,type])=>peer==='b' && type==='clip-rendition-hello'));
+  assert(!f.delivered.some(([peer,type])=>peer==='a' && type==='clip-rendition-ack'));
+  receive({type:'clip-rendition-hello'});
+  for (const bad of [{...child,signature:'A'.repeat(86)},{...child,parentClipId:'Z'.repeat(43)},{...child,expiresAtMs:99999}]) {
+   receive(bad);
+   assert.equal(viewer.debugSnapshot().renditions.length,0);
+  }
+  receive(child);
+  assert.equal(viewer.debugSnapshot().renditions[0]?.clipId,child.child.clipId);
+  receive(claim);
+  assert.equal(viewer.available(child.child.clipId),1,'both peers have advertised v1 rendition capability');
+
+  f.unblock();
+  for(let i=0;i<6;i++) await f.step(1000);
+  assert.equal(viewer.available(child.child.clipId),1,'late ack does not duplicate the holder');
+ } finally { f.close(); }
+});
 test('detach clears pending repeated clip negotiation',()=>{let now=100000,calls=0;const before=Object.getOwnPropertyDescriptor(performance,'now');Object.defineProperty(performance,'now',{configurable:true,value:()=>now});const room=createClipRoom();room.attach({roomId:'r',sourceKey:'x',engine:engine(),current:()=>true,peers:()=>['b'],send:(id,raw)=>{if(JSON.parse(raw).type==='clip-rendition-hello')calls++;return true},canForward:()=>false,changed(){}});try{room.ready('b');room.ready('b');assert.equal(calls,1);room.detach();now+=3000;room.tick();assert.equal(calls,1)}finally{room.clear();if(before)Object.defineProperty(performance,'now',before);else delete performance.now}});
 
 test('expired signed modern audio metadata cannot be resurrected by queue retry',async()=>{const f=await harness('audio','live-audio-rendition-head','b');try{f.rooms.a.ready('b');f.rooms.b.ready('a');await f.step(2000);f.rooms.b.beginCapture(Buffer.alloc(32,1).toString('base64url'));await f.rooms.b.publish({kind:'init',sequence:0,bytes:Uint8Array.of(1),mapping:map});await f.rooms.b.publish({kind:'media',sequence:1,bytes:Uint8Array.of(2),mapping:map,fragment:{startTicks:0,durationTicks:48000}});await f.rooms.b.whenRenditionsSettled();assert(f.rooms.b.currentRenditionHead('aac96')?.signature);await f.step(16000);assert(f.failed.includes('expired'));f.unblock();for(let i=0;i<5;i++)await f.step(1000);assert.equal(f.rooms.a.currentRenditionHead('aac96'),undefined);assert.equal(f.delivered.filter(([from,type])=>from==='b'&&type==='live-audio-rendition-head').length,0)}finally{f.close()}});

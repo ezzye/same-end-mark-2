@@ -61,11 +61,23 @@ test('a reconnect marker cannot waive an ordinary engine close',async()=>{
  try{const pending=f.reader.fetch(f.d,['b'],ac.signal,()=>{mod.exports.markClipReconnect(ac.signal);ac.abort();f.reader.close()},lease);pending.catch(()=>{});await until(f.hasAck);f.ack();await assert.rejects(pending,e=>!mod.exports.isClipResumableError(e))}finally{f.close()}
 });
 
-test('a concurrent corrupt seed is not waived by reconnect shutdown',async()=>{
+test('reconnect rechecks saved pieces and repairs a damaged piece before admitting the object',async()=>{
  const f=await fixture(),original=globalThis.crypto,ac=new AbortController();let entered=false,release;
  const lease={alive:()=>true,get:i=>{const b=f.bytes.slice(i*16384,Math.min(f.bytes.length,(i+1)*16384));if(i===0)b[0]^=1;return b},put:()=>true};
  Object.defineProperty(globalThis,'crypto',{configurable:true,value:{randomUUID:original.randomUUID.bind(original),getRandomValues:original.getRandomValues.bind(original),subtle:{digest:async(algorithm,bytes)=>{if(algorithm==='SHA-1'&&bytes.byteLength===16384&&!entered){entered=true;await new Promise(resolve=>{release=resolve})}return original.subtle.digest(algorithm,bytes)}}}});
- try{const pending=f.reader.fetch(f.d,['b'],ac.signal,undefined,lease);pending.catch(()=>{});await until(()=>entered);mod.exports.markClipReconnect(ac.signal);ac.abort();f.reader.close('reconnect');release();await assert.rejects(pending,e=>!mod.exports.isClipResumableError(e));assert.equal(f.reader.has(f.d.infoHash),false)}finally{Object.defineProperty(globalThis,'crypto',{configurable:true,value:original});f.close()}
+ try{const pending=f.reader.fetch(f.d,['b'],ac.signal,undefined,lease);pending.catch(()=>{});await until(()=>entered);mod.exports.markClipReconnect(ac.signal);ac.abort();f.reader.close('reconnect');release();
+  await assert.rejects(pending,e=>e.name==='AbortError' && mod.exports.isClipResumableError(e));
+  assert.equal(f.reader.has(f.d.infoHash),false);
+ } finally { Object.defineProperty(globalThis,'crypto',{configurable:true,value:original}); f.close(); }
+
+ const next=await fixture(), progress=[];
+ try {
+  const recovered=next.reader.fetch(next.d,['b'],undefined,p=>progress.push(p),lease);
+  await until(next.hasAck); next.ack();
+  assert.deepEqual(await recovered,next.bytes);
+  assert.equal(progress.at(-1).remoteVerifiedBytes,16384,'only the damaged saved piece is fetched again');
+  assert.equal(next.reader.has(next.d.infoHash),true);
+ } finally { next.close(); }
 });
 
 test('reverified staged bytes advance clip progress but are excluded from remote delivery',async()=>{

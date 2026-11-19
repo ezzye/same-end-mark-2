@@ -231,8 +231,8 @@ try {
   let left = true;
   for (const page of [...pages].reverse()) {
     try {
-      if (!(await page.locator('#unified-leave').isVisible())) continue;
-      await page.locator('#unified-leave').click({timeout: 6000});
+      if (!(await page.locator('#leave').isVisible())) continue;
+      await page.locator('#leave').click({timeout: 6000});
       await page.waitForFunction(() => ['board', 'entry'].includes(document.body.dataset.view), null, {timeout: 6000});
     } catch (error) {
       left = false;

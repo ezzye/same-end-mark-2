@@ -42,6 +42,21 @@ test('unlisted, malformed and unavailable targets expose no other room',async()=
  }
 });
 
+test('a directory link joins only a listed room and uses its saved title',async()=>{
+ const direct='C'.repeat(43),joined=[];
+ const join=async (url,title)=>joined.push({url,title});
+ const unlisted=setup(`?publicRoom=${id}`,[{...room(other),share:direct}],'',{join});
+ await tick();
+ assert.match(unlisted.nodes.get('directory-status').textContent,/unavailable/);
+ assert.deepEqual(joined,[]);
+
+ setup(`?publicRoom=${id}`,[{...room(id),title:'Programme discussion',share:direct}],'',{join});
+ await tick();
+ assert.equal(joined.length,1);
+ assert.equal(joined[0].title,'Programme discussion');
+ assert.equal(new URLSearchParams(new URL(joined[0].url).hash.slice(1)).get('share'),direct);
+});
+
 test('changing the fragment invalidates and restores a public target',async()=>{
  const f=setup(`?publicRoom=${id}`,[room(id)]);await tick();const stale=f.nodes.get('directory-rooms').children[0].children.at(-1);f.changeHash('#host=secret');await tick();assert.equal(f.nodes.get('directory-rooms').children.length,0);await stale.onsubmit({preventDefault(){}});assert.equal(f.calls.filter(x=>x?.action==='request').length,0);f.changeHash('');await tick();assert.equal(f.nodes.get('directory-rooms').children.length,1);assert.equal(f.joins.length,0);
 });
