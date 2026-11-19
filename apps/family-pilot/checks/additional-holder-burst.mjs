@@ -1,3 +1,4 @@
+import {openJoinSettings} from './room-settings-browser-controls.mjs';
 // Opt-in two-holder departure and newcomer burst, using the normal native browser harness.
 import assert from 'node:assert/strict';
 import {descriptorEvidence} from './holder-receipt.mjs';
@@ -56,9 +57,9 @@ export async function runAdditionalHolderBurst({
  const b = await app();
  async function joinNewcomer(entry) {
   await entry.p.fill('#invite-input', invite);
-  await entry.p.getByText('Data preferences', {exact:true}).first().click();
+  await openJoinSettings(entry.p);
   await entry.p.uncheck('#join-video-auto');
-  await entry.p.getByText('Sharing preferences', {exact:true}).click();
+
   await entry.p.uncheck('#forwarding');
   const startedAt = Date.now();
   await entry.p.click('#join');
