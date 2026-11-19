@@ -163,6 +163,6 @@ test('every actual app capture call uses the shared options with its original fr
  // Homepage, in-room and additional sharers use the same timed 15fps picker.
  assert.match(source,/choose:chooseTimedMomentsCapture/);
  assert.match(source,/selected\s*\?\?\s*await chooseTimedMomentsCapture\(\)/);
- assert.equal(calls.length,4);
- assert.deepEqual(calls.map(c=>c.arguments.map(a=>a.getText(file)).join(',')),['displayCaptureOptions(30)','displayCaptureOptions(15)','displayCaptureOptions(30)','displayCaptureOptions(30)']);
+ assert.equal(calls.length,2);
+ assert.deepEqual(calls.map(c=>c.arguments.map(a=>a.getText(file)).join(',')),['displayCaptureOptions(15)','displayCaptureOptions(30)']);
 });

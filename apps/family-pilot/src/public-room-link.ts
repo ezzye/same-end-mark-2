@@ -22,7 +22,7 @@ export function parsePublicRoomRoute(search:string,hash:string):PublicRoomRoute 
 /** Show an actionable reason only when supplied by the link service. */
 export function roomLinkPreparationMessage(error: unknown): string {
  if (error instanceof Error && error.message === 'Shared room links are disabled by the host')
-  return 'The host has turned off shared links. The host can open Room and choose “Enable new shared post links”.';
+  return 'The host has turned off member and post links. The host can enable new links in Room access.';
  return 'Could not prepare a room link. Try again.';
 }
 

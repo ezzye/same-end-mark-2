@@ -1,4 +1,4 @@
-import {roundElapsed, type RoundClock} from './clip-round-schedule';
+import {roundElapsed, type RoundClock} from './clip-clock';
 /** Retained room payloads; engine caches, capture drafts and active players have separate bounds. */
 export const CLIP_ROOM_RETAINED_BYTES = 32 * 1024 * 1024;
 export const CLIP_ROOM_CARD_LIMIT = 64;

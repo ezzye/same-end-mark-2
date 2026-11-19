@@ -10,6 +10,7 @@ try {
  for(const id of ['entry-public','entry-export','entry-score','entry-transcript','entry-commentary','entry-captions','clip-export-opt-in','publisher-export-opt-in','cloud-ladder-enabled','entry-cloud','independent-audio'])assert.equal(await host.locator('#'+id).isChecked(),true,id+' defaults on');
  assert.equal(await host.locator('#entry-graphic,#graphic-reading-options').count(),0);
  await host.click('#start-chat');await host.waitForFunction(()=>!!document.querySelector('#invite-output').value);
+ await host.waitForFunction(()=>document.querySelector('#room-visibility')?.textContent==='Listed on the homepage');
  let rooms=await (await host.request.get(base+'api/directory')).json();assert.equal(rooms.rooms.length,1);assert.ok(rooms.rooms[0].share);
  assert.equal(await host.locator('#clip-export-opt-in').isChecked(),true);
  await host.evaluate(()=>document.querySelector('#directory-unlist').click());await host.waitForFunction(()=>document.querySelector('#directory-host-status').textContent.includes('hidden'));

@@ -65,7 +65,7 @@ test('changing post eligibility fences a prepared chooser and delayed native com
 test('a member keeps the draft and gets the host setting when new shared links are off',async()=>{
  const f=fixture();
  f.links[0].reject(Error('Shared room links are disabled by the host'));await tick();
- assert.match(f.status.textContent,/host has turned off shared links/);
+ assert.match(f.status.textContent,/host has turned off member and post links/);
  assert.equal(f.caption.hidden,true);
  assert.equal(f.input.value,'First');
  f.button('Prepare share text').click();
@@ -90,7 +90,7 @@ test('an Editor share clears a previously prepared link on refusal and ignores a
  button('Prepare share text').click();const stale=links.at(-1);
  button('Copy caption').click();links.at(-1).reject(Error('Shared room links are disabled by the host'));
  await tick();stale.resolve('stale-link');await tick();
- assert.ok(dialog.children.some(el=>el.textContent.includes('host has turned off shared links')));
+ assert.ok(dialog.children.some(el=>el.textContent.includes('host has turned off member and post links')));
  assert.equal(caption.hidden,true);assert.equal(caption.textContent,'');
  assert.equal(button('Share text').hidden,true);assert.equal(input.value,draft);
  button('Prepare share text').click();links.at(-1).resolve('fresh-link');await tick();

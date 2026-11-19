@@ -720,7 +720,7 @@ test('a disabled room link explains the host setting for both a file and caption
    () => {throw Error('Shared room links are disabled by the host');});
   f.button(withFile?'Prepare selected media':'Prepare caption and room link').click();
   await tick();
-  const notice = f.dialog.children.find(el => el.textContent.includes('The host has turned off shared links'));
+  const notice = f.dialog.children.find(el => el.textContent.includes('The host has turned off member and post links'));
   assert.ok(notice);
   assert.ok(f.dialog.children.indexOf(notice) < f.dialog.children.indexOf(f.button('Prepare selected media')));
   assert.equal(f.button('Copy caption').hidden,true);
