@@ -59,7 +59,7 @@ test('backward or invalid clocks fail closed and do not recover under an old wel
         assert.equal(lease.current(),false);f.wall=1700000000000;f.mono=50;assert.equal(f.session.currentForNetwork(),false);}
 });
 test('invalid welcomes, duplicate peers and accessors are rejected before authority is created',()=>{
-    for(const overrides of [{revision:undefined},{revision:-1},{expiresAtMs:0},{expiresAtMs:1700000000000+4*3600000+1},
+    for(const overrides of [{revision:undefined},{revision:-1},{expiresAtMs:0},{expiresAtMs:1700000000000+24*3600000+1},
         {sourceKey:'wrong'},{selfId:'bad'},{role:'host'},{profile:'other'},{peers:[remote,remote]},
         {peers:[{...remote,forwarding:'yes'}]},{peers:[{...remote,roomChatVersion:2}]}])assert.throws(()=>fixture(overrides));
     let reads=0;const malicious={...remote};Object.defineProperty(malicious,'id',{enumerable:true,get(){reads++;return remote.id}});

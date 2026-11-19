@@ -1,3 +1,4 @@
+import {ROOM_LIFETIME_MS} from '../room-lifetime.mjs';
 import canonicalize from 'canonicalize';
 import {PROGRAMME_EVENT_SIGNALS,type ProgrammeEvent} from './programme-event-fusion';
 import { b64, verifySourceSignature } from './authority';
@@ -17,7 +18,7 @@ export type ScoreSnapshot = MatchScore;
 export type UnsignedMatchUpdate = Omit<MatchUpdate, 'signature'>;
 // Keep recently read cards and their conversation available on the receiving page.
 export const SCREEN_SCORE_HISTORY = 8;
-export const MATCH_LIFETIME_MS = 4 * 60 * 60 * 1000;
+export const MATCH_LIFETIME_MS = ROOM_LIFETIME_MS;
 export const matchBytes = (value: string) => new TextEncoder().encode(value).length;
 const exact = (value: unknown, keys: string[]) => !!value && typeof value === 'object' && !Array.isArray(value) &&
   Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));

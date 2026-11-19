@@ -1,3 +1,4 @@
+import {ROOM_LIFETIME_MS} from '../room-lifetime.mjs';
 import {ROOM_ID_PATTERN} from '../room-profile.mjs';
 /** Current coordinator membership is network authority, never a playback owner. */
 export type ArchiveMember = Readonly<{
@@ -24,7 +25,7 @@ type Options = {
     clock?: () => number;
     onInvalidated?: () => void;
 };
-const MAX_ROOM_MS = 4 * 60 * 60 * 1000;
+const MAX_ROOM_MS = ROOM_LIFETIME_MS;
 const MAX_MEMBERS = 8;
 const peerId = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9_-]{16}$/.test(value);
 const integer = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;

@@ -1,3 +1,4 @@
+import {ROOM_LIFETIME_MS} from '../room-lifetime.mjs';
 import canonicalize from 'canonicalize';
 import type {ClipCard} from './clip-contract';
 import { b64, verifySourceSignature } from './authority';
@@ -47,7 +48,8 @@ const signature = (s: unknown): s is string => typeof s === 'string' && /^[A-Za-
 const integer = (n: unknown, min: number, max: number): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= min && n <= max;
 const exact = (o: unknown, names: string[]) => !!o && typeof o === 'object' && !Array.isArray(o) && Object.keys(o).length === names.length && names.every(n => Object.prototype.hasOwnProperty.call(o, n));
 const payload = (entry: Unsigned) => encoder.encode(canonicalize({ domain: 'same-end.programme-position.v1', entry }) || '');
-const FOUR_HOURS = 4 * 60 * 60 * 1000, LIMIT = 264;
+// Offsets and lifetimes are bounded by the life of a room (a day, ADR-077); the name is historical.
+const FOUR_HOURS = ROOM_LIFETIME_MS, LIMIT = 264;
 const itemKey = (kind: ProgrammeSubjectKind, id: string) => `${kind}:${id}`;
 /** Caller supplies an already authenticated local subject, including its current signature. */
 export function validateProgrammePosition(value: unknown, roomId: string, sourceKey: string, subject: PositionSubject, now = Date.now()): ProgrammePosition {
