@@ -1,11 +1,8 @@
 name: Persistent room composer qualification
+# The Mac publishes routine release qualification directly to the commit.
 on:
-  pull_request:
-    types: [opened, synchronize, reopened]
-    paths:
-      - 'apps/family-pilot/**'
-      - '.github/workflows/room-composer-qualification.yml'
   workflow_dispatch:
+
 permissions:
   contents: read
 concurrency:
