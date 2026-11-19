@@ -89,7 +89,6 @@ export const independentUnitFiles = [
   'room-composer-layout.test.mjs',
   'transcript-passage.test.mjs',
   'timeline-scroll-anchor.test.mjs',
-  'clip-rounds.test.mjs',
   'clip-moments.test.mjs',
   'longer-moments.test.mjs',
   'clip-window-plan.test.mjs',

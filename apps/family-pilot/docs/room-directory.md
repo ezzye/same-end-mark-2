@@ -6,6 +6,12 @@ The selected-media preview budgets one room link when suggesting a caption and c
 
 The directory and request/approval workflow described below is retained as historical design and evidence. It is not the acceptance route for shared post links. This direction does not establish deployment, end-to-end qualification or owner acceptance.
 
+## Room access in the local candidate — 19 November 2026
+
+Hosts can use **Copy invitation** or **Share invitation** from the room header. That invitation admits guests while the room is open and has space. In **Room settings**, open **Room access** to save or hide a homepage listing, check its current visibility, manage member and post links, or review invitation requests.
+
+The room header reports the visibility the app can confirm. Saving a listing checks the homepage before showing it as listed. If the check cannot confirm the change, use **Check access settings**. Hiding a listing closes its homepage route while invitations and member links can still admit guests. Turning off member and post links revokes those links for new visitors. A listed room then offers invitation requests. The host’s invitation and approved requests still work, and eligible existing participants can reconnect. Enabling new links leaves previously revoked links closed to new visitors.
+
 ## Looking up a clip holder
 
 The coordinator can advertise `holderLookup: 1` for private supporter-feed rooms. Enable it on a self-hosted coordinator with `PILOT_HOLDER_LOOKUP=1`. The AWS deployment uses the same setting and the existing DynamoDB control table. The CloudFormation default is off, and deployments preserve the previous setting unless the operator supplies a value.

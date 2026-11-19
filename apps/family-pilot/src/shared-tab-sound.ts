@@ -1,4 +1,4 @@
-type CaptureScope = 'story' | 'additional' | 'rounds' | 'clip' | 'cast';
+type CaptureScope = 'story' | 'additional' | 'cast';
 
 /** Route the selected tab's captured audio locally while the room is hidden.
  * Browsers do not tell the room which other tab the sharer has selected. */

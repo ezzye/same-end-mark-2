@@ -8,7 +8,7 @@ globalThis.setInterval = () => 0;
 globalThis.clearInterval = () => {};
 const original = await readFile("src/app.ts", "utf8");
 // Exercise the actual capture and publisher paths with a controlled room connection.
-const app = original.replace("await connectRoom({roomId:created.roomId,token:created.hostToken,sourceKey,profile},'host',true,lifetime.signal)", "await globalThis.__fixture.connect(profile);role='host';display()"
+const app = original.replace("await connectRoom({roomId:created.roomId,token:created.hostToken,sourceKey,profile,listNewRoom:listOnHomepage},'host',true,lifetime.signal)", "await globalThis.__fixture.connect(profile);role='host';display()"
 );
 assert.notEqual(app, original);
 const stubs = {

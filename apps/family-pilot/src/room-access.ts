@@ -1,0 +1,246 @@
+import {directRoomLink} from './public-room-link';
+
+type Host = {roomId: string; hostToken: string};
+type Listing = {title: string; description: string; host: string};
+type Visibility = 'checking' | 'off-homepage' | 'join' | 'request' | 'unknown';
+type LinkSetting = 'checking' | 'enabled' | 'disabled' | 'unknown';
+type DirectoryRequest = (body?: object) => Promise<unknown>;
+
+const listingFields = ['title', 'description', 'host'] as const;
+const defaultListing: Listing = {title: 'Live room', description: 'Join the conversation.', host: 'Host'};
+
+export function directoryJoinLink(origin: string, room: {roomId: string; share?: unknown}) {
+  if (typeof room.share !== 'string') return;
+  try { return directRoomLink(origin, room.roomId, room.share); } catch { return; }
+}
+
+const visibilityLabel: Record<Visibility, string> = {
+  checking: 'Checking homepage visibility…',
+  'off-homepage': 'Off the homepage',
+  join: 'Listed on the homepage',
+  request: 'Listed · invitation requests',
+  unknown: 'Homepage visibility unknown',
+};
+const visibilityMessage: Record<Visibility, string> = {
+  checking: 'Checking the homepage…',
+  'off-homepage': 'This room is hidden from the homepage.',
+  join: 'Listed on the homepage. Visitors can join while there is space.',
+  request: 'Listed on the homepage. Visitors must request an invitation.',
+  unknown: 'Could not confirm homepage visibility. Check again.',
+};
+const linkLabel: Record<LinkSetting, string> = {
+  checking: 'Checking member and post links…',
+  enabled: 'Member and post links enabled.',
+  disabled: 'Member and post links disabled. Existing participants can stay or reconnect.',
+  unknown: 'Could not confirm link settings. Check again.',
+};
+
+function directoryState(data: unknown, id: string) {
+  if (!data || typeof data !== 'object' || !('rooms' in data) || !Array.isArray(data.rooms))
+    throw Error('Invalid homepage response');
+  const row = data.rooms.find(room => room?.roomId === id);
+  if (row && (typeof row.title !== 'string' || typeof row.description !== 'string' || typeof row.host !== 'string' ||
+    (row.share !== undefined && (typeof row.share !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(row.share)))))
+    throw Error('Invalid room listing');
+  return row as (Listing & {roomId: string; share?: string}) | undefined;
+}
+
+/** The settings show observed homepage availability separately from the host's invitation. */
+export function mountHostRoomAccess({document, origin, request, onTitle, closeSharePanels}: {
+  document: Document;
+  origin: string;
+  request: DirectoryRequest;
+  onTitle: (title: string) => void;
+  closeSharePanels: () => void;
+}) {
+  const element = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T | null;
+  const form = element<HTMLFormElement>('directory-listing');
+  const input = (name: string) => form?.elements?.namedItem(name) as HTMLInputElement | HTMLTextAreaElement | null;
+  const listed = input('listed') as HTMLInputElement | null;
+  const save = element<HTMLButtonElement>('directory-save');
+  const hide = element<HTMLButtonElement>('directory-unlist');
+  const revoke = element<HTMLButtonElement>('direct-links-revoke');
+  const enable = element<HTMLButtonElement>('direct-links-enable');
+  const refresh = element<HTMLButtonElement>('room-access-refresh');
+  let connection: Host | undefined;
+  let hostInRoom = false;
+  let visibility: Visibility = 'checking', links: LinkSetting = 'checking';
+  let revision = 0, linkEpoch = 0;
+  const pending = new Set<string>();
+  const linkWrites = new Set<string>();
+
+  function show(id: string, message: string) {
+    const label = element(id);
+    if (label && label.textContent !== message) label.textContent = message;
+  }
+  function render(listingMessage = visibilityMessage[visibility], linkMessage = linkLabel[links]) {
+    const busy = !!connection && pending.has(connection.roomId);
+    const label = element('room-visibility');
+    if (label) label.hidden = !hostInRoom;
+    show('room-visibility', visibilityLabel[visibility]);
+    show('directory-host-status', listingMessage);
+    show('direct-links-status', linkMessage);
+    for (const action of [save, hide, revoke, enable, refresh, listed, ...listingFields.map(input)]) if (action) action.disabled = !connection || busy;
+    if (revoke && links === 'disabled') revoke.disabled = true;
+    if (enable && links === 'enabled') enable.disabled = true;
+  }
+  function selectListing(selected: boolean) {
+    if (listed) listed.checked = selected;
+    for (const name of listingFields) {
+      const field = input(name);
+      if (field) field.required = selected;
+    }
+  }
+  function setForm(value?: Listing, selected = false) {
+    for (const name of listingFields) {
+      const field = input(name);
+      if (field) field.value = value?.[name] ?? '';
+    }
+    selectListing(selected);
+  }
+  function hostRequest(host: Host, body: object) {
+    return request({roomId: host.roomId, hostToken: host.hostToken, ...body});
+  }
+  async function readListing(host: Host, version: number, updateForm: boolean, expected?: false | (Listing & {direct: boolean}), allowDirect = true) {
+    try {
+      const row = directoryState(await request(), host.roomId);
+      if (host !== connection || version !== revision) return false;
+      const direct = !!row && !!directoryJoinLink(origin, row);
+      if ((!allowDirect && direct) || (expected === false && row) ||
+          expected && (!row || row.title !== expected.title || row.description !== expected.description ||
+            row.host !== expected.host || direct !== expected.direct))
+        throw Error('Homepage change not confirmed');
+      visibility = !row ? 'off-homepage' : direct ? 'join' : 'request';
+      if (row) onTitle(row.title);
+      if (updateForm && row) setForm(row, true);
+      else if (updateForm) selectListing(false);
+      return true;
+    } catch {
+      if (host === connection && version === revision) visibility = 'unknown';
+      return false;
+    }
+  }
+  async function readLinks(host: Host, version: number) {
+    let setting: LinkSetting = 'unknown';
+    try {
+      const data = await hostRequest(host, {action: 'direct-status'});
+      if (data && typeof data === 'object' && 'enabled' in data && typeof data.enabled === 'boolean')
+        setting = data.enabled ? 'enabled' : 'disabled';
+    } catch {}
+    if (host === connection && revision === version) links = setting;
+  }
+  async function check(updateForm = false) {
+    const host = connection;
+    if (!host || pending.has(host.roomId)) return;
+    const version = ++revision;
+    visibility = links = 'checking';
+    render();
+    await Promise.all([readListing(host, version, updateForm), readLinks(host, version)]);
+    if (host === connection && revision === version) render();
+  }
+  async function write(host: Host, body: object & {action: string}, isLinkWrite: boolean, value?: Listing) {
+    if (connection !== host || pending.has(host.roomId)) return;
+    pending.add(host.roomId);
+    const version = ++revision;
+    const previousLinks = links;
+    visibility = 'checking';
+    if (isLinkWrite) {
+      linkWrites.add(host.roomId);
+      linkEpoch++;
+      links = 'checking';
+      if (body.action === 'direct-revoke') closeSharePanels();
+    }
+    render(isLinkWrite ? undefined : 'Saving homepage settings…');
+    let listingMessage: string | undefined, linkMessage: string | undefined;
+    try {
+      const result = await hostRequest(host, body);
+      const key = isLinkWrite ? body.action === 'direct-revoke' ? 'revoked' : 'enabled' : 'saved';
+      if (!result || typeof result !== 'object' || (result as Record<string, unknown>)[key] !== true)
+        throw Error('Unconfirmed room setting');
+      if (connection !== host) return;
+      if (isLinkWrite) {
+        links = body.action === 'direct-revoke' ? 'disabled' : 'enabled';
+        if (links === 'enabled') linkMessage = 'New member and post links enabled. Previously revoked links stay closed to new visitors.';
+      } else {
+        if (!('direct' in result) || typeof result.direct !== 'boolean') throw Error('Unconfirmed listing');
+        if (value) setForm(value, true);
+        else selectListing(false);
+        const expected = value ? {...value, direct: result.direct} : false;
+        const [confirmed] = await Promise.all([
+          readListing(host, version, false, expected),
+          previousLinks === 'checking' ? readLinks(host, version) : undefined,
+        ]);
+        if (!confirmed) listingMessage = 'Settings saved. Could not confirm homepage visibility. Check again.';
+        return;
+      }
+      await readListing(host, version, false, undefined, body.action !== 'direct-revoke');
+    } catch {
+      if (connection !== host) return;
+      visibility = 'unknown';
+      if (isLinkWrite) {
+        links = 'unknown';
+        linkMessage = 'Could not confirm the link change. Check again.';
+      } else {
+        listingMessage = 'Could not confirm the listing change. Check again or save again.';
+        if (previousLinks === 'checking') await readLinks(host, version);
+      }
+    } finally {
+      pending.delete(host.roomId);
+      linkWrites.delete(host.roomId);
+      if (connection === host && revision === version) render(listingMessage, linkMessage);
+      else if (connection?.roomId === host.roomId) void check(true);
+    }
+  }
+  function saveListing(value?: Listing) {
+    const host = connection;
+    if (!host) return;
+    const body = value ? {action: 'listing', listed: true, openDirect: true, ...value} : {action: 'listing', listed: false};
+    return write(host, body, false, value);
+  }
+
+  if (listed) listed.onchange = () => selectListing(listed.checked);
+  if (form) form.onsubmit = event => {
+    event.preventDefault();
+    if (listed?.checked) void saveListing({title: input('title')?.value.trim() ?? '', description: input('description')?.value.trim() ?? '', host: input('host')?.value.trim() ?? ''});
+    else void saveListing();
+  };
+  if (hide) hide.onclick = () => { void saveListing(); };
+  if (revoke) revoke.onclick = () => { if (connection) void write(connection, {action: 'direct-revoke'}, true); };
+  if (enable) enable.onclick = () => { if (connection) void write(connection, {action: 'direct-enable'}, true); };
+  if (refresh) refresh.onclick = () => { void check(); };
+
+  return {
+    async connect(host: Host, listNewRoom?: boolean) {
+      connection = host;
+      hostInRoom = true;
+      if (listNewRoom === undefined) {
+        if (pending.has(host.roomId)) render();
+        await check(true);
+      } else if (listNewRoom) {
+        links = 'checking';
+        await saveListing(defaultListing);
+      } else {
+        const version = ++revision;
+        visibility = 'off-homepage';
+        links = 'checking';
+        render();
+        await readLinks(host, version);
+        if (connection === host && revision === version) render();
+      }
+    },
+    disconnect(reset = false) {
+      connection = undefined;
+      revision++;
+      visibility = links = 'unknown';
+      if (reset) {
+        hostInRoom = false;
+        setForm();
+        show('directory-request-status', '');
+        element('directory-requests')?.replaceChildren();
+      }
+      render();
+    },
+    linkEpoch: () => linkEpoch,
+    linkWriting: (roomId: string) => linkWrites.has(roomId),
+  };
+}

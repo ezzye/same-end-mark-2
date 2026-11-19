@@ -51,11 +51,11 @@ try{
  const share=viewer.locator('#room-timeline li').filter({hasText:post}).getByRole('button',{name:/share/i}).first();
  const revoke = await reveal(host,'direct-links-revoke');
  assert.equal(await revoke.getAttribute('aria-describedby'),'direct-links-help');
- assert.match(await host.locator('#direct-links-help').innerText(),/If your homepage listing allows direct joining/);
+ assert.match(await host.locator('#direct-links-help').innerText(),/homepage visitors request an invitation/);
  await revoke.click();
  await host.waitForFunction(()=>document.querySelector('#direct-links-status').textContent.includes('links disabled'));
  await share.click();const panel=viewer.locator('dialog.selected-share[open]');
- await panel.getByText(/The host has turned off shared links/).waitFor();
+ await panel.getByText(/The host has turned off member and post links/).waitFor();
  assert.equal(await panel.locator('textarea').inputValue(),post);
  assert.equal(await panel.locator('[data-share-caption]').isVisible(),false);
  log.checks.disabledExplainedAndDraftKept=true;

@@ -2,6 +2,7 @@
 // Local control server, two real browser engines on one machine, text chat only.
 // EDITOR_REPORT=/absolute/private/path.json node checks/directory-direct-join-browser.mjs
 import assert from 'node:assert/strict';
+import {openRoomSettings} from './room-settings-browser-controls.mjs';
 import {writeFile} from 'node:fs/promises';
 import {chromium,firefox} from 'playwright';
 import {createControlServer} from '../server.mjs';
@@ -12,14 +13,14 @@ const ready=p=>p.waitForFunction(()=>!!document.querySelector('#chat-status')?.t
 const directoryPosts=page=>{const seen=[];page.on('request',r=>{if(r.method()==='POST'&&new URL(r.url()).pathname==='/api/directory'){try{seen.push(JSON.parse(r.postData()||'{}').action)}catch{}}});return seen};
 try{
  await new Promise(r=>control.server.listen(0,'127.0.0.1',r));const base='http://127.0.0.1:'+control.server.address().port+'/';
- chrome=await chromium.launch({...(process.env.PILOT_BROWSER?{executablePath:process.env.PILOT_BROWSER}:{})});fox=await firefox.launch();
+ chrome=await chromium.launch({...(process.env.PILOT_BROWSER?{executablePath:process.env.PILOT_BROWSER}:{})});fox=await firefox.launch(process.env.PILOT_FIREFOX?{executablePath:process.env.PILOT_FIREFOX}:{});
  const host=await chrome.newPage();
  await step('host starts a room and lists it');
  await host.goto(base);await host.click('#start-chat');await host.waitForFunction(()=>document.querySelector('#invite-output').value);
- await host.locator('#directory-host > summary').click();const form=host.locator('#directory-listing');
+ await openRoomSettings(host,'#directory-host');const form=host.locator('#directory-listing');
  await form.locator('[name="title"]').fill('Generated listed room');await form.locator('[name="description"]').fill('Local test listing');await form.locator('[name="host"]').fill('Test host');await form.locator('[name="listed"]').check();
  await form.locator('button[type="submit"], button:not([type])').first().click();
- await host.waitForFunction(()=>document.querySelector('#directory-host-status')?.textContent.includes('can now join this room from the homepage'),null,{timeout:20000});log.checks.hostToldAnyoneCanJoin=true;
+ await host.waitForFunction(()=>document.querySelector('#directory-host-status')?.textContent.includes('Visitors can join while there is space'),null,{timeout:20000});log.checks.hostSawDirectAdmissionConfirmed=true;
  await step('a visitor opens the homepage in Firefox and follows the room link');
  const visitorContext=await fox.newContext(),visitor=await visitorContext.newPage(),visitorPosts=directoryPosts(visitor);
  await visitor.goto(base);const card=visitor.locator('#directory-rooms .directory-card');await card.first().waitFor({timeout:20000});
@@ -36,12 +37,12 @@ try{
  const coldContext=await fox.newContext(),cold=await coldContext.newPage(),coldPosts=directoryPosts(cold);await cold.goto(href);await ready(cold);
  assert.deepEqual(coldPosts.filter(a=>['request','status'].includes(a)),[]);log.checks.copiedLinkOpensRoom=true;
  await step('a link naming only the listed room goes straight in');
- const namedContext=await chrome.newContext(),named=await namedContext.newPage(),namedPosts=directoryPosts(named);await named.goto(base+'?publicRoom='+roomId);try{await ready(named)}catch(e){log.named=await named.evaluate(()=>({status:document.querySelector('#directory-status')?.textContent,cards:document.querySelector('#directory-rooms')?.textContent.slice(0,300),message:document.querySelector('#message')?.textContent,chat:document.querySelector('#chat-status')?.textContent,url:location.href}));throw e}
+ const namedContext=await chrome.newContext(),named=await namedContext.newPage(),namedPosts=directoryPosts(named);await named.goto(base+'?publicRoom='+roomId);try{await ready(named)}catch(e){log.named=await named.evaluate(()=>({status:document.querySelector('#directory-status')?.textContent,cards:document.querySelector('#directory-rooms')?.textContent.slice(0,300),message:document.querySelector('#message')?.textContent,chat:document.querySelector('#chat-status')?.textContent,publicRoomRoute:new URLSearchParams(location.search).has('publicRoom')}));throw e}
  assert.deepEqual(namedPosts.filter(a=>['request','status'].includes(a)),[]);log.checks.roomNameLinkOpensRoom=true;
  await step('hiding invalidates the copied public link');
  await host.click('#directory-unlist');await host.waitForFunction(()=>document.querySelector('#directory-host-status')?.textContent.includes('hidden'),null,{timeout:20000});
- const hidden=await fox.newPage();await hidden.goto(href);await hidden.waitForFunction(()=>/unavailable|no longer listed/i.test(document.querySelector('#directory-status')?.textContent||''),null,{timeout:20000});assert.equal(await hidden.locator('#viewer-panel').isVisible().catch(()=>false),false);log.checks.unlistedCopiedLinkUnavailable=true;
- await form.locator('[name=listed]').check();await form.locator('button[type=submit],button:not([type])').first().click();await host.waitForFunction(()=>document.querySelector('#directory-host-status')?.textContent.includes('can now join this room'),null,{timeout:20000});
+ const hidden=await fox.newPage();await hidden.goto(href);await hidden.waitForFunction(()=>/unavailable|no longer listed/i.test(document.querySelector('#directory-status')?.textContent||''),null,{timeout:20000});assert.equal(await hidden.locator('#session-panel').isVisible().catch(()=>false),false);log.checks.unlistedCopiedLinkUnavailable=true;
+ await form.locator('[name=listed]').check();await form.locator('button[type=submit],button:not([type])').first().click();await host.waitForFunction(()=>document.querySelector('#directory-host-status')?.textContent.includes('Visitors can join while there is space'),null,{timeout:20000});
  await step('the host turns shared links off: the homepage offers no link');
  await host.evaluate(()=>{const b=document.querySelector('#direct-links-revoke');b?.closest('details')?.setAttribute('open','');let d=b?.parentElement;while(d){if(d.tagName==='DETAILS')d.open=true;d=d.parentElement}});
  await host.click('#direct-links-revoke');await host.waitForFunction(()=>document.querySelector('#direct-links-status')?.textContent.includes('disabled'),null,{timeout:20000});

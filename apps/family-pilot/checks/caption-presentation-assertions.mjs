@@ -1,6 +1,8 @@
 // Optional native-app acceptance helpers. Generated media travels over the real room;
 // the helper never creates or alters a displayed card or a production API.
 import assert from 'node:assert/strict';
+import {openRoomSettings} from './room-settings-browser-controls.mjs';
+import {startAutomaticClipCapture, waitForAutomaticClip, stopAutomaticClipCapture} from './automatic-clip-browser-fixture.mjs';
 const fallback='From the shared screen',prefix='Sharer’s original caption: ';
 async function checkFrameLabels(viewer,id,title){
  await viewer.waitForFunction(id=>document.querySelectorAll(`li[data-entry-type=image][data-parent-clip-id="${CSS.escape(id)}"]`).length>=2,id,{timeout:45000});
@@ -20,20 +22,20 @@ export async function checkNoAiGenerated({host,viewer}){
  const replay=hostRow.locator('[data-action=replay]'),replayDetails=replay.locator('xpath=ancestor::details[1]');if(!await replayDetails.evaluate(e=>e.open))await replayDetails.locator(':scope > summary').click();await replay.waitFor({state:'visible',timeout:30000});await host.waitForFunction(id=>document.querySelector(`li[data-entry-type=clip][data-clip-id="${CSS.escape(id)}"] [data-action=replay]`)?.getAttribute('aria-disabled')==='false',id,{timeout:30000});await replay.click();const replayRow=viewer.locator(`li[data-entry-type=replay][data-parent-clip-id="${id}"]`).first();await replayRow.waitFor({timeout:30000});assert.equal(await replayRow.locator('header strong').first().textContent(),title);assert.equal(await replayRow.locator('.card-body > p').first().textContent(),fallback);assert.equal(await replayRow.locator('[data-action=play]').getAttribute('aria-label'),'Play earlier video: '+title);assert.equal(await replayRow.locator('details p').filter({hasText:prefix}).first().textContent(),prefix+original);assert.match(await replayRow.locator('details p').first().textContent(),/First shared.*replay shared/);
  return {video:true,audio:true,replay:true,context:true,accessibleLabels:true,pictureAlt:true,distinctFrames:true,originalRetained:true,noAi:true};
 }
-export async function checkManualCaption({host,viewer,onDiagnostic=()=>{}}){
- await host.evaluate(()=>{
-  const media=navigator.mediaDevices,original=media.getDisplayMedia,prior=(window.probe?.captures||[]).flatMap(s=>s.getTracks()),trace={events:[],dropped:0,seenVisible:false};const listeners=[];let currentTracks=[];
-  const record=(type,extra={})=>{const button=document.querySelector('#clip-finish'),status=document.querySelector('#clip-status');const visible=!!button&&!button.hidden&&!button.classList.contains('hidden');if(visible)trace.seenVisible=true;if(trace.events.length>=80){trace.dropped++;return}trace.events.push({type,at:performance.now(),finishVisible:visible,finishDisabled:button?.disabled??null,documentFocused:document.hasFocus(),visibility:document.visibilityState,transientActivation:navigator.userActivation?.isActive??null,status:(status?.textContent||'').slice(0,200),tracks:currentTracks.map(t=>({kind:t.kind,state:t.readyState,sameAsPrior:prior.includes(t)})),...extra})};
-  const wrapped=async function(...args){record('capture-start');try{const stream=await Reflect.apply(original,this,args);const tracks=stream.getTracks();currentTracks=tracks;record('capture-resolved',{tracks:tracks.map(t=>({kind:t.kind,state:t.readyState,sameAsPrior:prior.includes(t)}))});for(const track of tracks){const ended=()=>record('track-ended',{kind:track.kind,state:track.readyState,sameAsPrior:prior.includes(track)});track.addEventListener('ended',ended);listeners.push([track,ended])}return stream}catch(e){record('capture-rejected',{name:e?.name||'Error'});throw e}};
-  media.getDisplayMedia=wrapped;const observer=new MutationObserver(()=>record('ui-change'));for(const element of [document.querySelector('#clip-finish'),document.querySelector('#clip-status')])if(element)observer.observe(element,{attributes:true,childList:true,characterData:true,subtree:true});record('installed');window.__manualCaptionDiagnostic={trace,record,stop(){record('final');observer.disconnect();for(const [track,listener] of listeners)track.removeEventListener('ended',listener);if(media.getDisplayMedia===wrapped)media.getDisplayMedia=original;return trace}};
- });
+export async function checkSourceNote({host,viewer}){
+ const stop=host.locator('#moments-stop-global');
+ if(await stop.isVisible())await stopAutomaticClipCapture(host);
+ await openRoomSettings(host,'#clip-ai-options');
+ await host.uncheck('#transcript-opt-in');
+ const literal='Family <b>literal</b> caption';
+ await startAutomaticClipCapture(host,literal);
+ const row=await waitForAutomaticClip(viewer,literal);
  try{
-  await host.evaluate(()=>window.__manualCaptionDiagnostic.record('before-foreground'));await host.bringToFront();const active=await host.evaluate(()=>{window.__manualCaptionDiagnostic.record('after-foreground');return document.hasFocus()&&document.visibilityState==='visible'});assert(active,'manual capture test host must be focused and visible');
-  const literal='Family <b>literal</b> caption',options=host.locator('#manual-clip-options');if(!await options.evaluate(e=>e.open))await options.locator('summary').click();await host.locator('#clip-caption').fill(literal);await host.locator('#clip-record').click();await host.evaluate(()=>window.__manualCaptionDiagnostic.record('record-clicked'));
-  await host.waitForFunction(()=>{const t=window.__manualCaptionDiagnostic.trace,b=document.querySelector('#clip-finish'),visible=b&&!b.hidden&&!b.classList.contains('hidden');return !!(visible&&!b.disabled||t.seenVisible&&!visible)},null,{timeout:30000});
-  const ready=await host.evaluate(()=>{window.__manualCaptionDiagnostic.record('ready-check');const b=document.querySelector('#clip-finish');return {enabled:!!b&&!b.hidden&&!b.classList.contains('hidden')&&!b.disabled,status:(document.querySelector('#clip-status')?.textContent||'').slice(0,200)}});assert(ready.enabled,'manual capture ended before encoder ready: '+ready.status);
-  await host.waitForTimeout(6500);await host.evaluate(()=>window.__manualCaptionDiagnostic.record('before-finish'));const stillReady=await host.locator('#clip-finish').isEnabled()&&await host.locator('#clip-finish').isVisible();assert(stillReady,'manual capture ended before finish');await host.locator('#clip-finish').click();const row=viewer.locator('li[data-entry-type=clip]').filter({hasText:literal}).first();await row.waitFor({timeout:45000});const label=row.locator('header strong').first();assert.equal(await label.textContent(),literal);assert.equal(await label.locator('b').count(),0);assert.equal(await row.locator('details p').filter({hasText:prefix}).first().textContent(),prefix+literal);return {literal:true,originalRetained:true};
- }finally{let diagnostic;try{diagnostic=await host.evaluate(()=>window.__manualCaptionDiagnostic?.stop()??null)}catch{diagnostic={unavailable:true}}onDiagnostic(diagnostic)}
+  assert.equal(await row.locator('b').count(),0);
+  assert.equal(await row.locator('details p').filter({hasText:prefix}).first().textContent(),prefix+literal);
+  assert((await row.textContent()).includes(literal));
+  return {literal:true,originalRetained:true};
+ }finally{await stopAutomaticClipCapture(host)}
 }
 export async function checkAiAudioPresentation(viewer){
  const candidate=await viewer.waitForFunction(()=>[...document.querySelectorAll('li[data-entry-type=audio]')].find(row=>{const id=row.dataset.parentClipId,clip=id&&document.querySelector(`li[data-entry-type=clip][data-clip-id="${CSS.escape(id)}"]`),audio=row.querySelector('.card-body > p')?.textContent||'',video=clip?.querySelector('.card-body > p')?.textContent||'',provenance=row.querySelector('.audio-provenance')?.textContent||'';return !!audio&&/AI · from audio/.test(video)&&/AI description of sampled clip audio.*may be wrong/.test(provenance)}),null,{timeout:45000});

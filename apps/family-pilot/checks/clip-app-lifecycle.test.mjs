@@ -30,12 +30,36 @@ test('app startup and room leave preserve validated policy without renewing spen
  assert(safe.settle(initial.reservationId,1001,0));
  assert.equal(safe.decide(input(121000)).reason,'recovery-probe');
 });
-test('cancel while picker is pending stops late returned tracks and never starts publisher',async()=>{const f=await fixture(),pending=f.api.recordClip();f.elements('clip-cancel').onclick();f.gate.resolve(f.stream);await pending;assert.equal(f.track.readyState,'ended');assert.equal(f.options,undefined);assert.equal(f.api.capture(),undefined)});
-test('capture-ended during active recording releases tracks and clears UI ownership',async()=>{const f=await fixture(),pending=f.api.recordClip();f.gate.resolve(f.stream);await pending;assert.ok(f.api.capture());f.options.onState('capture-ended','Capture stopped');assert.equal(f.track.readyState,'ended');assert.equal(f.api.capture(),undefined);assert.equal(f.elements('clip-status').textContent,'Capture stopped')});
+test('Stop sharing cancels the pending picker and releases late tracks',async()=>{
+ const f=await fixture();f.api.openCaptureRoom();
+ f.elements('moments-start').onclick();
+ assert.equal(f.api.moments.stats().picker,true);
+ f.elements('moments-stop-global').onclick();
+ f.gate.resolve(f.stream);await tick();
+ assert.equal(f.track.readyState,'ended');
+ assert.equal(f.options,undefined);
+ assert.equal(f.api.moments.active,false);
+});
+test('browser-ended picture releases sharing and exposes recovery',async()=>{
+ const f=await fixture();f.api.openCaptureRoom();
+ f.elements('moments-start').onclick();f.gate.resolve(f.stream);await tick();
+ assert.equal(f.api.moments.active,true);
+ f.track.stop();f.track.dispatchEvent(new Event('ended'));
+ assert.equal(f.track.readyState,'ended');
+ assert.equal(f.api.moments.active,false);
+ assert.equal(f.elements('capture-ended-bar').classList.contains('hidden'),false);
+ assert.match(f.elements('capture-ended-message').textContent,/room is still open/);
+});
 test('cancel selected download aborts only its operation',async()=>{const f=await fixture();let signal;f.api.connect();f.api.authenticatePlayback();const card={clipId:'id',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1,manifest:{lengthBytes:1,sha256:'a'.repeat(64)}};f.room.list=()=>[card];f.room.available=()=>1;f.room.download=(id,s)=>{signal=s;return new Promise((resolve,reject)=>s.addEventListener('abort',()=>reject(s.reason),{once:true}))};f.api.request('id','get');await tick();assert.equal(signal.aborted,false);f.elements('clip-download-cancel').onclick();await tick();assert.equal(signal.aborted,true);assert.match(f.elements('clip-status').textContent,/Download cancelled/)});
-test('capture ends during publisher preparation and late publisher is stopped',async()=>{const f=await fixture(),gate=defer();let stopped=0,options;globalThis.__clip.start=async(s,o)=>{options=o;return gate.promise};const pending=f.api.recordClip();f.gate.resolve(f.stream);await tick();options.onState('capture-ended','Capture stopped');gate.resolve({stop:async()=>{stopped++}});await pending;assert.equal(f.track.readyState,'ended');assert.equal(f.api.capture(),undefined);assert.equal(stopped,1)});
-test('an overdue capture callback stops tracks and cannot emit another fragment',async()=>{const f=await fixture(),pending=f.api.recordClip();f.gate.resolve(f.stream);await pending;f.api.capture().startedAt=performance.now()-180001;await assert.rejects(f.options.onObject({bytes:new Uint8Array([1])}),/three minutes/);assert.equal(f.track.readyState,'ended');assert.equal(f.options.signal.aborted,true);f.elements('clip-cancel').onclick()});
-
+test('browser-ended picture stops a publisher that finishes preparing late',async()=>{
+ const f=await fixture(),ready=defer();let stopped=0;
+ f.api.openCaptureRoom();globalThis.__clip.start=()=>ready.promise;
+ f.elements('moments-start').onclick();f.gate.resolve(f.stream);await tick();
+ assert.equal(f.api.moments.active,true);
+ f.track.stop();f.track.dispatchEvent(new Event('ended'));
+ ready.resolve({stop:async()=>{stopped++}});await tick();
+ assert.equal(f.api.moments.active,false);assert.equal(stopped,1);
+});
 test('explicit Leave clears rendered clip cards',async()=>{const f=await fixture(),card={clipId:'id',caption:'Test',durationMs:1000};let cards=[card];f.room.list=()=>cards;f.room.clear=()=>{cards=[]};f.api.addClip(card);f.api.renderClips();assert.equal(f.elements('room-timeline').children.length,1);await f.api.leave();assert.equal(f.elements('room-timeline').children.length,0)});
 
 test('Get waits for a reported peer copy and updates the visible card availability',async()=>{
@@ -49,17 +73,6 @@ test('Get waits for a reported peer copy and updates the visible card availabili
  assert.equal(item.hidden,false);assert.match(status.textContent,/Copy availability unknown/);assert.equal(get.getAttribute('aria-disabled'),'true');
  available=1;f.api.renderClips();
  assert.match(status.textContent,/1 person reports a copy/);assert.equal(get.getAttribute('aria-disabled'),'false');
-});
-test('a delayed deadline timer releases capture and never publishes an overlong clip',async()=>{
- const originalPerformance=Object.getOwnPropertyDescriptor(globalThis,'performance'),nativeSetTimeout=globalThis.setTimeout,nativeClearTimeout=globalThis.clearTimeout;let now=1000,timer,published=0;
- Object.defineProperty(globalThis,'performance',{configurable:true,value:{now:()=>now}});
- globalThis.setTimeout=(fn,ms,...args)=>{if(ms===179000){timer=fn;return 987654}return nativeSetTimeout(fn,ms,...args)};
- globalThis.clearTimeout=id=>{if(id!==987654)nativeClearTimeout(id)};
- try{const f=await fixture();f.room.publish=async()=>{published++};const pending=f.api.recordClip();f.gate.resolve(f.stream);await pending;assert.equal(typeof timer,'function');now=181001;timer();await tick();assert.equal(f.track.readyState,'ended');assert.equal(published,0);assert.equal(f.api.capture(),undefined);assert.match(f.elements('clip-status').textContent,/exceeded the three-minute limit/)}finally{globalThis.setTimeout=nativeSetTimeout;globalThis.clearTimeout=nativeClearTimeout;if(originalPerformance)Object.defineProperty(globalThis,'performance',originalPerformance)}
-});
-test('an object callback at the deadline aborts capture before publication',async()=>{
- const originalPerformance=Object.getOwnPropertyDescriptor(globalThis,'performance');let now=1000,published=0;Object.defineProperty(globalThis,'performance',{configurable:true,value:{now:()=>now}});
- try{const f=await fixture();f.room.publish=async()=>{published++};const pending=f.api.recordClip();f.gate.resolve(f.stream);await pending;now=181000;await assert.rejects(f.options.onObject({bytes:new Uint8Array([1])}),/three minutes/);assert.equal(f.track.readyState,'ended');assert.equal(f.options.signal.aborted,true);assert.equal(published,0);f.elements('clip-cancel').onclick()}finally{if(originalPerformance)Object.defineProperty(globalThis,'performance',originalPerformance)}
 });
 
 test('unjoined cleanup does not delete storage; explicit joined Leave does',async()=>{const f=await fixture();let deletes=0;f.room.deleteStorage=async()=>{deletes++};await f.api.leave(false,true);assert.equal(deletes,0);f.api.prepare();f.api.authenticate();await f.api.leave(false,true);assert.equal(deletes,1)});
@@ -76,7 +89,7 @@ test('Leave from focused clip player moves focus to the directory heading',async
 
 test('explicit Leave moves focus from its hidden panel to the directory heading',async()=>{const f=await fixture(),leave=f.elements('leave'),panel=f.elements('session-panel'),heading=f.elements('directory-heading');panel.contains=node=>node===leave;heading.focus=()=>{document.activeElement=heading};document.activeElement=leave;await f.api.leave(false,true);assert.equal(document.activeElement,heading)});
 test('Leave preserves focus outside the session',async()=>{const f=await fixture(),other=f.elements('invite-input'),heading=f.elements('directory-heading');heading.focus=()=>{document.activeElement=heading};document.activeElement=other;await f.api.leave(false,true);assert.equal(document.activeElement,other)});
-test('stopping rounds moves focus from the hidden Stop button to Start',async()=>{const f=await fixture();f.elements('rounds-start').focus=()=>{document.activeElement=f.elements('rounds-start')};f.elements('rounds-start').onclick();document.activeElement=f.elements('rounds-stop');f.elements('rounds-stop').onclick();assert.equal(document.activeElement,f.elements('rounds-start'));f.gate.resolve(f.stream);await tick();assert.equal(f.track.readyState,'ended')});
+
 test('recovery retains automatic clip intent and the independent picture preference',async()=>{
  const f=await fixture();f.api.connect();f.api.authenticatePlayback();f.elements('clip-pictures-auto').checked=false;
  f.elements('watch-start').onclick();assert.equal(f.elements('clip-pictures-auto').checked,false);
@@ -113,7 +126,7 @@ test('paused intent survives reconnect and enabling sound cannot restart fetchin
 test('audio sharing choice follows capture and survives teardown and explicit leave',async()=>{
  const f=await fixture(),choice=f.elements('clip-audio-opt-in'),events=globalThis.__clip.audioEvents;
  choice.checked=false;choice.onchange();assert.deepEqual(events.at(-1),['enable',false]);events.length=0;
- const capture=f.api.recordClip();f.gate.resolve(f.stream);await capture;
+ f.api.openCaptureRoom();f.elements('moments-start').onclick();f.gate.resolve(f.stream);await tick();
  assert(events.some(event=>Array.isArray(event)&&event[0]==='enable'&&event[1]===false));
  await f.api.leave(true);assert.equal(choice.checked,false);assert(events.includes('assets-detach'));assert(events.includes('controller-detach'));
  await f.api.leave(false);assert.equal(choice.checked,false);assert(events.includes('assets-clear'));
@@ -407,7 +420,6 @@ test('failed playback reports unavailable rather than finished',async()=>{
  const f=await fixture(),video=f.elements('clip-player');f.api.connect();f.api.authenticatePlayback();video.duration=30;video.seekable={length:1,start:()=>0,end:()=>30};const card={clipId:'id',caption:'Shared clip',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1,manifest:{lengthBytes:1,sha256:'a'.repeat(64)}};f.room.list=()=>[card];f.room.download=async()=>[Uint8Array.of(1)];f.api.addClip(card);f.api.renderClips();f.api.request('id','play');await tick();readyVideo(f);await tick();video.error={code:4};video.dispatchEvent(new Event('error'));await tick();assert.equal(f.api.programme().selection.finishReason,'error');assert.match(f.elements('video-programme-position').textContent,/unavailable/i);
 });
 
-
 test('ending and replacing a source never starts source audio',async()=>{
  const f=await fixture();f.api.connect();f.api.authenticatePlayback();let plays=0;let state={epochId:'a',sourceState:'ended',state:'ending',recordingId:'a',bufferSeconds:1,startReady:true,native:{state:'ending',buffered:[[0,3]]}};const audio={status:()=>state,pause(){},play(){plays++;return Promise.resolve()},close(){}};f.api.setLiveAudioHarness(audio,{currentHead:()=>({}),close(){}});await tick();assert.equal(plays,0);state={...state,epochId:'b',recordingId:'b',sourceState:'running',state:'ready'};f.api.syncProgrammeLive();await tick();assert.equal(plays,0);assert.equal(f.api.delivery().required,false);
 });
@@ -457,7 +469,6 @@ test('legacy recovery request does not start source audio',async()=>{
  const f=await fixture();f.api.connect();f.api.authenticatePlayback();let joins=0,plays=0;let state={epochId:'epoch',positionExpired:false,joiningLatest:false,sourceState:'running',state:'waiting',failureClass:'availability',retryAttempts:3,retryExhausted:true,recordingId:null,receivedEdgeMs:null,stalled:true,bufferSeconds:0,native:undefined};const audio={status:()=>state,rejoin(){joins++;state={...state,joiningLatest:true,failureClass:null,retryAttempts:0,retryExhausted:false};return true},pause(){},play(){plays++;return Promise.resolve()},close(){}};f.api.setLiveAudioHarness(audio,{currentHead:()=>({}),close(){}});f.elements('programme-back-live').onclick();assert.equal(joins,1);assert.equal(plays,0);assert.equal(f.api.programme().intent,'paused');
 });
 
-
 test('Back retries a missing fatal player even when stalled display masks its error',()=>{const fPromise=fixture();return fPromise.then(f=>{f.api.connect();f.api.authenticatePlayback();let joins=0,plays=0;const state={epochId:'epoch',positionExpired:false,joiningLatest:false,sourceState:'running',state:'waiting',failureClass:'unrecoverable',retryAttempts:3,retryExhausted:true,recordingId:null,receivedEdgeMs:null,stalled:true,bufferSeconds:0,native:undefined};f.api.setLiveAudioHarness({status:()=>state,rejoin(){joins++;return true},pause(){},play(){plays++;return Promise.resolve()},close(){}},{currentHead:()=>({}),close(){}});f.elements('programme-back-live').onclick();assert.equal(joins,1);assert.equal(plays,0)})});
 
 test('source recovery cannot replace a manually selected audio post',async()=>{
@@ -466,7 +477,6 @@ test('source recovery cannot replace a manually selected audio post',async()=>{
 });
 
 test('an actual unowned scroll releases a focused control hold without blurring or releasing editing',async()=>{const f=await fixture();f.api.connect();f.api.authenticatePlayback();f.elements('watch-start').onclick();const button={matches:s=>s==='button,a,summary',closest:s=>s==='#room-timeline'?{}:null,isContentEditable:false};document.activeElement=button;f.api.videoControlHold.arm();assert.equal(f.api.videoFocusHeld(),true);f.api.observeVideoScroll(100,0);assert.equal(document.activeElement,button);assert.equal(f.api.videoFocusHeld(),false);const input={matches:s=>s==='input,textarea,select',closest:()=>null,isContentEditable:false};document.activeElement=input;f.api.observeVideoScroll(200,0);assert.equal(document.activeElement,input);assert.equal(f.api.videoFocusHeld(),true)});
-
 
 test('test-only follow diagnostics record the actual unowned movement without room or card identifiers',async()=>{
  const f=await fixture({testMode:true});f.api.connect();f.api.authenticatePlayback();f.elements('watch-start').onclick();const before=window.sameEndPilotTest.sharedLinkState().following;assert.equal(before.reading,false);assert.equal(before.focusManaged,false);
@@ -589,7 +599,6 @@ test('host source audio health is wired to the optional conversion hold',async()
  }finally{restore()}
 });
 
-
 test('continuous-audio transition states do not reserve feed delivery',async()=>{
  const f=await fixture();f.api.connect();f.api.authenticatePlayback();
  for(const transition of ['initial-wait','waiting-head','preparing','fading','grace','rollback','unknown']){
@@ -640,24 +649,30 @@ test('viewing and storage settings are nested under Room settings',async()=>{
  assert.match(settings,/<details id="clip-storage"><summary>Temporary browser copies<\/summary>/);
 });
 
-test('manual capture requests quiet local playback once, handles rejection and never retries the picker',async()=>{
- const f=await fixture();let calls=0,options; navigator.mediaDevices.getDisplayMedia=o=>{calls++;options=o;return Promise.reject(new DOMException('Denied','NotAllowedError'))};
- await f.api.recordClip();assert.equal(calls,1);assert.equal(options.audio.suppressLocalAudioPlayback,true);assert.equal(f.api.capture(),undefined);
+test('normal sharing requests quiet local playback once and handles picker denial',async()=>{
+ const f=await fixture();f.api.openCaptureRoom();
+ let calls=0,options;navigator.mediaDevices.getDisplayMedia=o=>{calls++;options=o;return Promise.reject(new DOMException('Denied','NotAllowedError'))};
+ f.elements('moments-start').onclick();await tick();
+ assert.equal(calls,1);assert.equal(options.audio.suppressLocalAudioPlayback,true);
+ assert.equal(f.api.moments.active,false);
 });
-
-test('manual capture handles missing capture support and a video-only stream',async()=>{
- const f=await fixture();delete navigator.mediaDevices.getDisplayMedia;await f.api.recordClip();assert.equal(f.api.capture(),undefined);assert.match(f.elements('clip-status').textContent,/unavailable/i);
- navigator.mediaDevices.getDisplayMedia=()=>Promise.resolve(f.stream);await f.api.recordClip();assert(f.api.capture());assert.equal(f.stream.getAudioTracks().length,0);f.elements('clip-cancel').onclick();assert.equal(f.track.readyState,'ended');
+test('normal sharing handles missing capture support and a video-only selection',async()=>{
+ const f=await fixture();f.api.openCaptureRoom();
+ delete navigator.mediaDevices.getDisplayMedia;f.elements('moments-start').onclick();
+ assert.equal(f.api.moments.active,false);assert.match(f.elements('clip-status').textContent,/use a laptop browser/i);
+ navigator.mediaDevices.getDisplayMedia=()=>Promise.resolve(f.stream);
+ f.elements('moments-start').onclick();await tick();
+ assert(f.api.moments.active&&f.options);assert.equal(f.stream.getAudioTracks().length,0);
+ f.elements('moments-stop-global').onclick();assert.equal(f.track.readyState,'ended');
 });
-
 test('a sharer’s sound control includes local tab sound and returns to the post label after release',async()=>{
  const f=await fixture(),nativeAudio=globalThis.Audio,monitor=new Element();
- const sound=Object.assign(new EventTarget(),{readyState:'live',getSettings:()=>({suppressLocalAudioPlayback:true}),stop(){this.readyState='ended'}});
- Object.assign(f.track,{getSettings:()=>({displaySurface:'browser'}),addEventListener(){},removeEventListener(){}});
+ const sound=Object.assign(new EventTarget(),{kind:'audio',readyState:'live',getSettings:()=>({suppressLocalAudioPlayback:true}),stop(){this.readyState='ended'}});
+ f.track.getSettings=()=>({displaySurface:'browser'});
  f.stream.getTracks=()=>[f.track,sound];f.stream.getAudioTracks=()=>[sound];
  globalThis.Audio=class{constructor(){return monitor}};
  try{
-  const pending=f.api.recordClip();f.gate.resolve(f.stream);await pending;await tick();
+  f.api.openCaptureRoom();f.elements('moments-start').onclick();f.gate.resolve(f.stream);await tick();
   const control=f.elements('stream-sound');
   assert.equal(control.textContent,'Mute sound here');
   document.hidden=true;document.dispatchEvent(new Event('visibilitychange'));
@@ -665,7 +680,7 @@ test('a sharer’s sound control includes local tab sound and returns to the pos
   control.onclick();
   assert.equal(control.textContent,'Unmute sound here');
   assert.equal(monitor.muted,true);
-  f.elements('clip-cancel').onclick();
+  f.elements('moments-stop-global').onclick();
   assert.equal(control.textContent,'Unmute post');
   assert.equal(monitor.srcObject,null);
  }finally{if(nativeAudio)globalThis.Audio=nativeAudio;else delete globalThis.Audio;}
@@ -684,7 +699,6 @@ test('Leave pauses an active post before a held durable write settles',async()=>
  assert.equal(video.paused,true,'Leave must pause synchronously before storage completes');assert.equal(closed,false);
  gate.resolve(true);await leaving;assert.equal(closed,true);
 });
-
 
 test('additional capture prepares its own smaller copy with captions off and drops a result when permission ends',async()=>{
  const previousWorker=globalThis.Worker;globalThis.Worker=function(){};

@@ -4,7 +4,7 @@ import {momentSpeechHint} from './moment-speech-hint';
 import type { MediaInput, Publisher, PublisherOptions } from "./contracts";
 import { CLIP_MAX_BYTES, CLIP_MAX_OBJECTS } from "./clip-contract";
 import { ownCaptureTracks, selectCaptureTracks } from "./capture-lifetime";
-import { type RoundClock, roundElapsed } from "./clip-round-schedule";
+import { type RoundClock, roundElapsed } from "./clip-clock";
 
 const DRAFT_MAX_AGE_MS = 30 * 60 * 1000;
 

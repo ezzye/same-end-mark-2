@@ -92,27 +92,10 @@ test('hosts have one capture entry point and can stop or recover while settings 
   assert.equal(get('room-controls').open, false);
 });
 
-test('active manual recordings can finish or cancel with Room settings closed', () => {
-  const {view, get, hidden} = fixture();
+test('cast hosts keep the separate Stop cast control', () => {
+  const {view, hidden} = fixture();
   view.enter('host', true);
-  view.manualCapture({recording:false, canFinish:false, rounds:false});
-  assert.equal(hidden('manual-capture-actions'), true);
   assert.equal(hidden('stop'), true);
-
-  view.manualCapture({recording:true, canFinish:false, rounds:false});
-  assert.equal(hidden('manual-capture-actions'), false);
-  assert.equal(hidden('clip-cancel'), false);
-  assert.equal(get('clip-finish').disabled, true);
-  view.manualCapture({recording:true, canFinish:true, rounds:false});
-  assert.equal(get('clip-finish').disabled, false);
-
-  view.manualCapture({recording:false, canFinish:false, rounds:true});
-  assert.equal(hidden('rounds-stop'), false);
-  assert.equal(hidden('clip-cancel'), true);
-  assert.equal(get('room-controls').open, false);
-  view.manualCapture({recording:false, canFinish:false, rounds:false});
-  assert.equal(hidden('manual-capture-actions'), true);
-
   view.enter('host', false);
   assert.equal(hidden('stop'), false);
   view.enter('viewer', false);
@@ -125,12 +108,11 @@ test('the page has one Leave control and one settings entry point for secondary 
   assert.equal([...room.matchAll(/>Leave room<\/button>/g)].length, 1);
   assert.match(room, /id="room-controls" class="room-rail"><summary>Room settings<\/summary>/);
   const settings = room.slice(room.indexOf('<details id="room-controls"'));
-  for (const id of ['publisher-request','manual-clip-options','clip-storage-delete','diagnostics','rejoin']) {
+  for (const id of ['publisher-request','clip-storage-delete','diagnostics','rejoin']) {
     assert.doesNotMatch(room.slice(0, room.indexOf('<details id="room-controls"')), new RegExp('id="'+id+'"'));
     assert.match(settings, new RegExp('id="'+id+'"'));
   }
   assert.match(room.slice(0, room.indexOf('<details id="room-controls"')), /id="moments-start"[^>]*>Share screen and sound/);
-  assert.match(room, /id="manual-capture-actions" class="actions hidden"[^>]*><button id="rounds-stop"[^>]*>[^<]+<\/button><button id="clip-finish"[^>]*>[^<]+<\/button><button id="clip-cancel"/);
-  assert.match(settings, /<details id="manual-clip-options">[^]*?id="clip-record"[^]*?id="rounds-start"/);
+  assert.doesNotMatch(room, /id="(?:manual-clip-options|manual-capture-actions|rounds-start|rounds-stop|clip-record|clip-finish|clip-cancel)"/);
   assert.doesNotMatch(html, /Find a live room|Private watch rooms|>Private room</);
 });

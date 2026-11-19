@@ -1,8 +1,12 @@
 # Same End release status
 
-## What is live
+## Check the current release
 
-The public frontend for [sameend.com](https://www.sameend.com/) is built from [Mark 2 commit 910f599c](https://github.com/ezzye/same-end-mark-2/commit/910f599cad566785869c132ed4fa2eb5492b4232), merged in [PR #485](https://github.com/ezzye/same-end-mark-2/pull/485). The Pages publication is `b6c9606cd2a0435f1170d43e43e2f4733ce9f236`. The homepage source stamp and [public manifest](https://www.sameend.com/manifest.json) identify that revision. The app SHA-256 is `0f576a6da886cf7ad0805f5fd1792588f12410e94866e7712d2f355c79556623`. All 42 listed assets were checked against the served bytes. This change required only a frontend deployment.
+The [public manifest](https://www.sameend.com/manifest.json) names the Mark 2 source commit in `sourceCommit` and the browser bundle in `appPath`. The homepage includes the same source commit. A merge into main and a successful publication are separate events.
+
+## Verified publication on 19 November 2026, prior to the room-access update
+
+The public frontend for [sameend.com](https://www.sameend.com/) was built from [Mark 2 commit 910f599c](https://github.com/ezzye/same-end-mark-2/commit/910f599cad566785869c132ed4fa2eb5492b4232), merged in [PR #485](https://github.com/ezzye/same-end-mark-2/pull/485). The Pages publication was `b6c9606cd2a0435f1170d43e43e2f4733ce9f236`. The homepage source stamp and [public manifest](https://www.sameend.com/manifest.json) identified that revision. The app SHA-256 is `0f576a6da886cf7ad0805f5fd1792588f12410e94866e7712d2f355c79556623`. All 42 listed assets were checked against the served bytes. This change required only a frontend deployment.
 
 ## What was tested
 

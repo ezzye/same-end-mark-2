@@ -94,13 +94,5 @@ export function createRoomShellView(document: Document) {
       const reselect = element<HTMLButtonElement>('capture-reselect');
       if (reselect) reselect.disabled = unavailable;
     },
-    manualCapture({recording, canFinish, rounds}: {recording: boolean; canFinish: boolean; rounds: boolean}) {
-      hide('manual-capture-actions', !recording && !rounds);
-      hide('clip-finish', !recording);
-      hide('clip-cancel', !recording);
-      hide('rounds-stop', !rounds);
-      const finish = element<HTMLButtonElement>('clip-finish');
-      if (finish) finish.disabled = !canFinish;
-    },
   };
 }

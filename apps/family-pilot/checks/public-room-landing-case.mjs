@@ -32,9 +32,8 @@ export async function runPublicRoomLandingCase({host,viewer,invite,base,publicRo
  await host.evaluate(()=>{let e=document.querySelector('#direct-links-revoke');for(let p=e?.parentElement;p;p=p.parentElement)if(p.tagName==='DETAILS')p.open=true});
  await host.locator('#direct-links-revoke').click();
  await wait(host,()=>document.querySelector('#direct-links-status')?.textContent.includes('disabled'),undefined,20000);
- await host.locator('#directory-host > summary').click();
  const form=host.locator('#directory-listing');await form.locator('[name="title"]').fill('Synthetic public room');await form.locator('[name="description"]').fill('Generated local test listing');await form.locator('[name="host"]').fill('Synthetic host');await form.locator('[name="listed"]').check();await form.locator('button[type="submit"], button:not([type])').first().click();
- await wait(host,()=>document.querySelector('#directory-host-status')?.textContent.includes('visitors must ask'),undefined,20000);
+ await wait(host,()=>document.querySelector('#directory-host-status')?.textContent.includes('Visitors must request an invitation'),undefined,20000);
  // The public route is a stable room-name URL with no admission capability.
  await viewer.goto(local,{waitUntil:'load'});await wait(viewer,()=>document.querySelector('#directory-rooms form')!=null,undefined,20000);
  assert.equal(events.directoryRequests,0);await notJoined('listed before request');
@@ -44,7 +43,7 @@ export async function runPublicRoomLandingCase({host,viewer,invite,base,publicRo
  await card.getByRole('button',{name:'Request invitation'}).click();await wait(viewer,()=>document.querySelector('#directory-rooms')?.textContent.includes('Request sent'),undefined,20000);
  assert.equal(events.directoryRequests,1);await notJoined('request pending');
  await host.locator('#directory-review').click();await wait(host,()=>[...document.querySelectorAll('#directory-requests button')].some(x=>x.textContent==='Approve'),undefined,20000);
- await host.locator('#directory-requests').getByRole('button',{name:'Approve',exact:true}).click();await wait(host,()=>document.querySelector('#directory-host-status')?.textContent.includes('Invitation approved'),undefined,20000);
+ await host.locator('#directory-requests').getByRole('button',{name:'Approve',exact:true}).click();await wait(host,()=>document.querySelector('#directory-request-status')?.textContent.includes('Invitation approved'),undefined,20000);
  await wait(viewer,()=>[...document.querySelectorAll('#directory-pending button')].some(x=>x.textContent==='Join room'),undefined,25000);
  assert.equal(events.directoryRequests,1);await notJoined('approved before explicit join');
  await viewer.evaluate(()=>{document.querySelector('#join-video-auto').checked=false});

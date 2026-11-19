@@ -14,7 +14,7 @@ const checks = [
   ...independentUnitFiles.map(file => [file]),
   ['local-transcription-browser.mjs', {PILOT_BROWSER:c2Args[c2Args.indexOf('--browser')+1], PILOT_VERSION:c2Args[c2Args.indexOf('--version')+1], PILOT_REPORT:directory+'/local-transcription.json', PILOT_PUBLIC:'0', PILOT_LEGACY_ROOT:'', PILOT_AI_CHECK:'0'}],
   ...(process.env.PILOT_AI_CHECK==='1' ? [['ai-commentary-browser.mjs', {PILOT_BROWSER:c2Args[c2Args.indexOf('--browser')+1], PILOT_VERSION:c2Args[c2Args.indexOf('--version')+1], PILOT_REPORT:directory+'/ai-commentary.json', PILOT_PUBLIC:'0', PILOT_LEGACY_ROOT:''}]] : []),
-  ['clip-rounds-browser.mjs', {PILOT_BROWSER:c2Args[c2Args.indexOf('--browser')+1], PILOT_VERSION:c2Args[c2Args.indexOf('--version')+1], PILOT_REPORT:directory+'/clip-rounds.json', PILOT_PUBLIC:'0'}],
+  ['room-capture-lifecycle-browser.mjs', {PILOT_BROWSER:c2Args[c2Args.indexOf('--browser')+1], PILOT_VERSION:c2Args[c2Args.indexOf('--version')+1], PILOT_REPORT:directory+'/room-capture-lifecycle.json', PILOT_PUBLIC:'0'}],
   ['room-timeline-browser.mjs', {PILOT_BROWSER:c2Args[c2Args.indexOf('--browser')+1], PILOT_VERSION:c2Args[c2Args.indexOf('--version')+1], PILOT_REPORT:directory+'/room-timeline.json', PILOT_PUBLIC:'0', PILOT_CLIP_SOUNDLESS:'0'}],
   ['temporary-clip-storage-browser.mjs', {PILOT_BROWSER:c2Args[c2Args.indexOf('--browser')+1], PILOT_VERSION:c2Args[c2Args.indexOf('--version')+1], PILOT_REPORT:directory+'/temporary-clip-storage.json', PILOT_PUBLIC:'0', PILOT_LEGACY_ROOT:''}],
   ['clip-storage-browser.mjs', {PILOT_BROWSER:c2Args[c2Args.indexOf('--browser')+1], PILOT_VERSION:c2Args[c2Args.indexOf('--version')+1], PILOT_REPORT:directory+'/clip-storage.json'}],

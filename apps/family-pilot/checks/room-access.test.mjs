@@ -1,0 +1,144 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {fileURLToPath} from 'node:url';
+import {build} from 'esbuild';
+
+const {outputFiles} = await build({
+  entryPoints: [fileURLToPath(new URL('../src/room-access.ts', import.meta.url))],
+  bundle: true, format: 'esm', write: false
+});
+const {mountHostRoomAccess} = await import('data:text/javascript;base64,' + Buffer.from(outputFiles[0].text).toString('base64'));
+const roomId = 'A'.repeat(22);
+const host = {roomId, hostToken: 'host-capability'};
+const details = {title: 'Live room', description: 'Join the conversation.', host: 'Host'};
+const share = 'S'.repeat(43);
+const tick = () => new Promise(setImmediate);
+const deferred = () => {
+  let resolve;
+  const promise = new Promise(accept => { resolve = accept; });
+  return {promise, resolve};
+};
+const room = (data = {}, id = roomId) => ({roomId: id, ...details, ...data});
+
+function fixture(request) {
+  const nodes = new Map();
+  const stored = (id) => {
+    if (!nodes.has(id)) nodes.set(id, {textContent: '', checked: false, replaceChildren() {}});
+    return nodes.get(id);
+  };
+  stored('directory-listing').elements = {namedItem: name => stored(name)};
+  const document = {getElementById: stored};
+  const calls = [], titles = [];
+  let closed = 0;
+  const access = mountHostRoomAccess({
+    document, origin: 'https://sameend.example',
+    request: body => {
+      calls.push(body);
+      return request(body);
+    },
+    onTitle: title => titles.push(title),
+    closeSharePanels: () => { closed++; }
+  });
+  return {access, stored, calls, titles, get closed() { return closed; },
+    state: () => stored('room-visibility').textContent};
+}
+
+test('a new room set to stay off the homepage sends no listing write and no directory scan', async () => {
+  const f = fixture(async () => ({enabled: true}));
+  await f.access.connect(host, false);
+  assert.equal(f.state(), 'Off the homepage');
+  assert.equal(f.stored('listed').checked, false);
+  assert.deepEqual(f.calls, [{...host, action: 'direct-status'}]);
+});
+
+test('a new room is listed only after matching homepage readback', async () => {
+  const read = deferred();
+  const f = fixture(async body => !body ? read.promise :
+    body.action === 'direct-status' ? {enabled: true} : {saved: true, direct: true});
+  const listing = f.access.connect(host, true);
+  await tick();
+  assert.equal(f.calls[0].action, 'listing');
+  assert.equal(f.calls[0].openDirect, true);
+  assert.equal(f.state(), 'Checking homepage visibility…');
+  assert.deepEqual(f.titles, []);
+  read.resolve({rooms: [room({share})]});
+  await listing;
+  assert.equal(f.state(), 'Listed on the homepage');
+  assert.equal(f.stored('listed').checked, true);
+  assert.deepEqual(f.titles, ['Live room']);
+});
+
+test('a write acknowledgement with stale or unavailable directory data remains unknown', async () => {
+  for (const response of [null, {rooms: []}, {rooms: [room({title: 'Old title', share})]}, {rooms: [room({share: 'invalid'})]}]) {
+    const f = fixture(async body => !body ? response :
+      body.action === 'direct-status' ? {enabled: true} : {saved: true, direct: true});
+    await f.access.connect(host, true);
+    assert.equal(f.state(), 'Homepage visibility unknown');
+    assert.match(f.stored('directory-host-status').textContent, /Could not confirm homepage visibility/);
+  }
+});
+
+test('hiding waits for confirmation and prevents crossing a pending listing mutation', async () => {
+  const hide = deferred(), readback = deferred();
+  let active = true;
+  const f = fixture(async body => !body ? (active ? {rooms: [room({share})]} : readback.promise) :
+    body.action === 'direct-status' ? {enabled: true} : hide.promise);
+  await f.access.connect(host);
+  active = false;
+  f.stored('directory-unlist').onclick();
+  assert.equal(f.stored('directory-save').disabled, true);
+  f.stored('directory-listing').onsubmit({preventDefault() {}});
+  f.stored('direct-links-revoke').onclick();
+  assert.equal(f.calls.filter(body => body?.action === 'listing').length, 1);
+  assert.equal(f.calls.some(body => body?.action === 'direct-revoke'), false);
+  hide.resolve({saved: true, direct: false});
+  await tick();
+  assert.equal(f.state(), 'Checking homepage visibility…');
+  readback.resolve({rooms: [room({share})]});
+  await tick();
+  assert.equal(f.state(), 'Homepage visibility unknown');
+  assert.equal(f.stored('directory-save').disabled, false);
+});
+
+test('revoking switches a confirmed direct listing to approval and re-enabling checks again', async () => {
+  let enabled = true;
+  const f = fixture(async body => {
+    if (!body) return {rooms: [room(enabled ? {share} : {})]};
+    if (body.action === 'direct-status') return {enabled};
+    enabled = body.action === 'direct-enable';
+    return enabled ? {enabled} : {revoked: true};
+  });
+  await f.access.connect(host);
+  assert.equal(f.state(), 'Listed on the homepage');
+  f.stored('direct-links-revoke').onclick();
+  assert.equal(f.access.linkWriting(roomId), true);
+  assert.equal(f.closed, 1);
+  await tick();
+  assert.equal(f.access.linkWriting(roomId), false);
+  assert.equal(f.state(), 'Listed · invitation requests');
+  assert.match(f.stored('directory-host-status').textContent, /Visitors must request an invitation/);
+  f.stored('direct-links-enable').onclick();
+  await tick();
+  assert.equal(f.state(), 'Listed on the homepage');
+  assert.match(f.stored('direct-links-status').textContent, /Previously revoked links stay closed/);
+});
+
+test('a late listing and request status cannot cross a reset into a new room', async () => {
+  const old = deferred();
+  const next = {...host, roomId: 'B'.repeat(22)};
+  const f = fixture(async body => !body ? old.promise : {enabled: true});
+  const connection = f.access.connect(host);
+  f.stored('title').value = 'Draft title';
+  f.stored('directory-request-status').textContent = 'Old request';
+  f.access.disconnect(true);
+  assert.equal(f.stored('room-visibility').hidden, true);
+  assert.equal(f.stored('title').value, '');
+  assert.equal(f.stored('directory-request-status').textContent, '');
+  await f.access.connect(next, false);
+  old.resolve({rooms: [room({share})]});
+  await connection;
+  assert.equal(f.state(), 'Off the homepage');
+  assert.deepEqual(f.titles, []);
+  f.access.disconnect();
+  assert.equal(f.state(), 'Homepage visibility unknown');
+});
