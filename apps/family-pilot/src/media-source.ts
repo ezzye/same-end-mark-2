@@ -8,7 +8,6 @@ import {prepareVideoEncoder} from './encoder-preparation';
 import {sameProgrammeConfig} from './encoder-profile';
 import {abortReason, CaptureEndedError, createCaptureLifetime, selectCaptureTracks} from './capture-lifetime';
 import type {CaptureLifetime} from './capture-lifetime';
-import {createAudioLagMeter,reportCaptureAudioLag} from './capture-health';
 import { AppendOnlyStreamTarget, MediaStreamAudioTrackSource, MediaStreamVideoTrackSource, Mp4OutputFormat, Output } from 'mediabunny';
 import type {VideoEncodingConfig} from 'mediabunny';
 import type { MediaInput, Publisher, PublisherOptions, MuxedTimingObject, MuxedTimingStatus } from './contracts';
@@ -168,10 +167,6 @@ async function startCapturePublisher(stream: MediaStream, options: PublisherOpti
   // Preserve the live input format. Forcing a format transform here activates
   // Mediabunny's five-second batch resampler, starving this live muxed stream.
   const observeAudio = packetObserver('audio-packet');
-  // How late encoded sound is arriving against the recording's own clock: the sign that the page is not keeping up
-  // with the sound it captures (ADR-079). Reported at most once a second.
-  const lagMeter = createAudioLagMeter(); let lagWorst = 0, lagReported = performance.now();
-  const observeAudioLag = (mediaSeconds: number) => { lagWorst = Math.max(lagWorst, lagMeter.observe(mediaSeconds)); const at = performance.now(); if (at - lagReported >= 1000) { const worst = lagWorst; lagWorst = 0; lagReported = at; reportCaptureAudioLag(worst); } };
   const a = audio ? new MediaStreamAudioTrackSource(audio, {codec: 'aac', bitrate: audioBitrate,
     ...(options.onAudioSample ? {onEncodedSample: sample => {
       // Isolate sample lifetime and timestamp mutations from the primary encoder.
@@ -185,7 +180,9 @@ async function startCapturePublisher(stream: MediaStream, options: PublisherOpti
         } catch { } finally { try { borrowed?.close(); } catch { } }
       }
     }} : {}),
-    onEncoderConfig: config => trace('audio-config', {sampleRate: config.sampleRate, channels: config.numberOfChannels}), onEncodedPacket: (packet, meta) => { observeOrigin(); observeAudio(packet); observeAudioLag(packet.timestamp); experimentalAudio?.tap(packet, meta); }}, {timestampBase: 'synced-zero'}) : undefined;
+    onEncoderConfig: config => trace('audio-config', {sampleRate: config.sampleRate, channels: config.numberOfChannels}), onEncodedPacket: (packet, meta) => { observeOrigin(); observeAudio(packet);
+      try { options.onAudioPacket?.(packet.timestamp); } catch { /* Local diagnostics. */ }
+      experimentalAudio?.tap(packet, meta); }}, {timestampBase: 'synced-zero'}) : undefined;
   output.addVideoTrack(v, options.videoFrameTiming==='native'?{}:{frameRate}); if (a) output.addAudioTrack(a);
   const abort = () => {
     if(options.onMuxedTimingObject&&!timingDone){timingFailed=true;videoPackets.length=0;videoInspector=undefined;settleTiming({state:'cancelled',detail:'Capture aborted'});}

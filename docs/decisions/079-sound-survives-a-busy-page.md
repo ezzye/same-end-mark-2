@@ -1,76 +1,44 @@
-# ADR-079: Captured sound survives a busy page
+# ADR-079 · Preserve clip sound while the sharing tab is busy
 
-Date: 2026-11-19
-Status: Proposed patch (owner report, 19 November). Not released.
+19 November 2026. Applies to local clip production.
 
-## What the owner heard
+## Incident
 
-Over a two-hour match the sound of downloaded clips got steadily worse and was almost unusable by the end.
+Thirteen distinct MP4 files saved during the reported evening contained AAC-LC stereo at 44.1 kHz. Decoding at the original sample rate and counting spans of at least 5 ms with *both* channels within two signed 16-bit amplitude units of zero gave these results. Times refer to the local files' modification times in UTC.
 
-## What the clips show
+| Saved | Distinct files | Near-silence as a share of decoded audio |
+| --- | ---: | ---: |
+| 18:48–19:55 | 5 | 0–3.74% |
+| 20:03–20:13 | 3 | 2.26–7.60% |
+| 20:23–20:25 | 2 | 18.71–18.80% |
+| 21:02–21:08 | 3 | 25.33–26.43% |
 
-Thirteen clips saved between 18:48 and 21:08 were decoded and measured. The format never changed (AAC-LC, 44.1 kHz,
-stereo, about 90 kbit/s) and the video kept a steady 25 frames a second. The sound has stretches of exact digital
-silence that the programme did not contain, and they grow through the evening:
+Two late clips averaged about 12.5–12.7 video frames per second. The original programme audio and a performance trace for the incident were unavailable. Quiet samples in a recording alone cannot identify where they arose.
 
-| Saved | Silence in the clip | Holes |
-|---|---|---|
-| 18:48 to 19:55 (five clips) | 0 to 4% | 0 to 3 |
-| 20:03 | 5% | 25 |
-| 20:08 | 2% | 22 |
-| 20:13 | 8% | 47 |
-| 20:23 | 19% | 77 |
-| 20:25 | 19% | 90 |
-| 21:02 to 21:08 (three clips) | 26 to 27% | 76 to 85 |
+## Change
 
-The holes are not spread evenly. They come in runs of 8 to 10 seconds about every 28 seconds. Inside a run, damage
-recurs every 1.1 seconds: at 20:08 one 40 ms hole per 1.1 seconds; at 21:02 about a second of every 1.1, with only
-8 ms slivers of sound left, 55 to 130 ms apart.
+The pinned Mediabunny native audio-track processor now requests a queue of 3,000 captured buffers, previously 256. At 10 ms per buffer this gives about 30 seconds of capacity. The actual window depends on the browser and buffer duration. At 48 kHz stereo, 30 seconds of float PCM represents about 11 MiB per full queue before overhead. The existing encoder backpressure and video recovery paths still apply. Browsers using the ScriptProcessor fallback do not use this queue.
 
-## Why sound is lost
+The first-choice recorder mixes H.264 video with AAC. Its fixed-rate video path can switch recorders after a delay exceeding five seconds and retire the current clip window. A measurement of the audio queue in isolation cannot establish that an entire video clip will survive such a switch.
 
-Sound from the shared tab arrives as buffers of about 10 ms. The page's main thread takes each one and hands it to
-the encoder. While the page is busy the buffers wait in a queue, which held 256 of them: about 2.5 seconds. When the
-queue is full the oldest sound is discarded. The encoder then notices the missing time and fills it with silence so
-that sound and picture stay in step (`AudioEncoderWrapper`, gap padding). So any stretch in which the page cannot
-keep up for more than 2.5 seconds becomes silence in the clip. The picture is unaffected because the video path
-re-times frames.
+During host or additional-sharer capture, a local message appears beside the sharing controls if encoded sound has recently run at least two seconds late. Longer delays prompt a warning about possible gaps. Packet timestamps measure lag and cannot establish that a gap was filled with silence. Each recorder has its own baseline. Local capture statistics clear for the next sharing session and retain the last session's maxima after stop.
 
-This was reproduced with the app's own capture code in a real browser (`checks/audio-queue-browser.mjs`): a steady
-tone recorded while the page is held for 6 seconds loses 3.4 seconds (6 minus the 2.5 the queue holds), and held for
-12 seconds loses 9.4.
+On the sharing tab, `window.sameEndCaptureHealth` gives `active`, `worstLagMs`, `worstHeldMs` (foreground timer delay), and `worstRoomUpdateMs` (synchronous duration of the 1.1-second room update). This uses constant space per active meter. Comparing callback runtime with observed delay helps distinguish expensive room updates from delays before they run. Asynchronous work scheduled by the update is outside its runtime measurement.
 
-## Decision
+## Verification
 
-1. **The sound queue holds about 30 seconds** (3000 buffers, was 256; `AUDIO_QUEUE` in
-   `scripts/patch-mediabunny.mjs`). A busy page now delays sound instead of losing it; the sound is encoded when the
-   page is free again, with its original timing. Worst case about 11 MB of waiting sound.
-2. **The page reports whether it is keeping up** (`src/capture-health.ts`). The publisher measures how late encoded
-   sound arrives against the recording's clock. From two seconds late the sharer sees one plain line; near thirty,
-   that sound is being lost. The last minute and the worst of the capture are kept on `window.sameEndCaptureHealth`.
-3. **A way to measure clips** (`scripts/measure-clip-silence.mjs`): the table above for any set of saved clips.
+The reproducible queue regression in `checks/audio-queue-browser.mjs` uses a continuous Web Audio tone, established pre-roll, two hold durations, and decoded Opus. The native Mac trial uses an actual captured Chrome tab with moving frames and a continuous independently generated tone. Independent checks include source audio-clock progression, video frames, decoded AAC duration, interior quiet intervals and tone at the end of the downloaded clip.
 
-## What is not settled
+In the paired Mac trial the original and revised apps shared the same kind of generated Chrome tab, with a 440 Hz tone and moving square. The sharing page was held for 3.600 seconds about 104 seconds after capture started. The source advanced its audio clock and continued generating picture during the hold. Both builds published a normal highlight at about 121 seconds, which was exported through the post’s Share and Download controls. Both exports decoded to 30.000 seconds of stereo AAC with H.264 video. The original had a 2.862-second interior gap (9.54%). The revised export had zero qualifying quiet intervals and tone in the final second. This is local generated-source evidence. No listener or full broadcast was part of this trial.
 
-- **What keeps the page busy, and why more as the match goes on.** The 1.1 second rhythm is the period of the page's
-  housekeeping timer in `app.ts` (`setInterval(..., 1100)`), which walks everything the room has accumulated, so its
-  cost can grow with the length of the match; the 28 second rhythm has not been matched to anything. This is an
-  inference from the timing. It was not reproduced, because that needs a real two-hour capture. The new report on
-  `window.sameEndCaptureHealth` is there to confirm or refute it at the next match.
-- A queue of thirty seconds hides holds of up to thirty seconds. If the page becomes busier still, sound is lost
-  again; the sharer is now told. The lasting cure is to stop the page's own work growing with the match, or to take
-  the sound off the main thread.
-- While sound is late, the fragments that carry it are late too, so a clip cut during a busy stretch can arrive
-  later or with partial context.
+To measure saved clips on the Mac:
 
-## Checked
+```sh
+node apps/family-pilot/scripts/measure-clip-silence.mjs ~/Downloads/same-end-clip*.mp4
+```
 
-- `checks/audio-queue-browser.mjs`, Chromium, Opus in place of AAC (this build cannot encode AAC; the queue and the
-  gap filling are the same code): with 256 buffers, page held 6 s loses 3.41 s and held 12 s loses 9.42 s; with 3000
-  buffers both lose nothing and the recording contains the extra sound.
-- `checks/capture-health.test.mjs`; the Mediabunny patch tests, including the upgrade from the released 256 state.
+The measurement streams decoded audio, keeps channels separate and reports near-silence. Compare with a known audible source where possible, and check audio and video durations separately for truncation.
 
-## Not checked
+## Remaining evidence
 
-Real tab capture, AAC on a Mac, a match. Proof for the owner's own case is `scripts/measure-clip-silence.mjs` on
-clips saved late in the next match, beside the figures above.
+A continuous recorder retains finalized MP4 sample metadata. A synthetic 6,000-packet mux retained 5,916 finalized sample records during capture and 6,000 after finalization, with cleared payload fields in those records. That establishes growth in record count. Its memory cost, any CPU or garbage-collection impact, and the cause of the reported periodic pauses require profiling during a long capture. A late-match comparison on fresh clips remains open.
