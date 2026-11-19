@@ -19,7 +19,7 @@ test('directory private listing and approved invitation end-to-end',async()=>{
  const result=data(await action('status',{id:q.id,token:q.token}));assert.equal(result.status,'approved');assert.equal(result.sourceKey,sourceKey);
  const ticket=await f.ticket(r,q.token);assert.ok(ticket);await f.connect('guest',ticket);assert.equal((await f.auth('guest',r,q.token)).statusCode,200);assert.equal(f.sent.find(([id,m])=>id==='guest'&&m.type==='welcome')[1].role,'viewer');
  await action('listing',{listed:false,hostToken:r.hostToken});assert.deepEqual(data(await f.http('/api/directory')).rooms,[]);assert.equal((await action('request',{name:'Hidden',message:''})).statusCode,400);
- f.advance(24*3600000+1);assert.equal((await action('status',{id:q.id,token:q.token})).statusCode,400);
+ f.advance(4*3600000+1);assert.equal((await action('status',{id:q.id,token:q.token})).statusCode,400);
 });
 test('declines, bounded requests, host departure and directory CORS',async()=>{
  const f=fixture(),r=await f.create();await f.connect('host',await f.ticket(r,r.hostToken));await f.auth('host',r,r.hostToken);
@@ -43,7 +43,7 @@ test('unlisted direct links join as viewers, revoke new joins, and leave existin
  assert.equal((await action('direct-revoke',{hostToken:cap})).statusCode,400);
  assert.equal((await action('direct-revoke',{hostToken:r.hostToken})).statusCode,200);
  assert.equal((await action('direct-resolve',{token:cap})).statusCode,400);assert.equal(await f.ticket(r,cap),undefined);assert.ok(f.db.has('CONN#viewer'));assert.equal(f.disconnected.includes('viewer'),false);
- assert.ok(await f.ticket(r,r.viewerToken));f.advance(24*3600000+1);assert.equal((await action('direct-resolve',{token:cap})).statusCode,400);
+ assert.ok(await f.ticket(r,r.viewerToken));f.advance(4*3600000+1);assert.equal((await action('direct-resolve',{token:cap})).statusCode,400);
 });
 test('one link is stable across repeated and concurrent preparation; revocation rotates it',async()=>{
  const f=fixture(),r=await f.create();await f.connect('host',await f.ticket(r,r.hostToken));await f.auth('host',r,r.hostToken);

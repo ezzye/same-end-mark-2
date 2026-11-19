@@ -25,8 +25,8 @@ test('reverse-settling preparations cannot replace or erase newer result',async(
  f.button('Share text').click();assert.match(f.shares[0].data.text,/new-link/);f.shares[0].resolve();await tick();assert.equal(f.status.textContent,'Handed to share app.');f.ui.close();
 });
 test('late link errors and clipboard results cannot alter another or reopened post',async()=>{
- const f=fixture();f.button('Copy caption').click();const oldCopyLink=f.links.at(-1);f.ui.open(f.b);oldCopyLink.reject(Error());await tick();assert.equal(f.status.textContent,'');
- f.ui.open(f.a);f.button('Copy caption').click();f.links.at(-1).resolve('link');await tick();assert.equal(f.copies.length,1);
+ const f=fixture();const oldCopyLink=f.links.at(-1);f.ui.open(f.b);oldCopyLink.reject(Error());await tick();assert.equal(f.status.textContent,'');
+ f.ui.open(f.a);f.links.at(-1).resolve('link');await tick();f.button('Copy caption').click();assert.equal(f.copies.length,1,'clipboard write starts before the click returns');
  f.ui.close();f.ui.open(f.a);f.copies[0].reject(Error());await tick();assert.equal(f.status.textContent,'');assert.equal(f.caption.hidden,true);f.ui.close();
 });
 test('editing and restoring draft fences old work and clears public link',async()=>{
@@ -88,11 +88,51 @@ test('an Editor share clears a previously prepared link on refusal and ignores a
  links[0].resolve('first-link');await tick();
  assert.match(caption.textContent,/first-link/);
  button('Prepare share text').click();const stale=links.at(-1);
- button('Copy caption').click();links.at(-1).reject(Error('Shared room links are disabled by the host'));
+ button('Prepare share text').click();links.at(-1).reject(Error('Shared room links are disabled by the host'));
  await tick();stale.resolve('stale-link');await tick();
  assert.ok(dialog.children.some(el=>el.textContent.includes('host has turned off member and post links')));
  assert.equal(caption.hidden,true);assert.equal(caption.textContent,'');
  assert.equal(button('Share text').hidden,true);assert.equal(input.value,draft);
  button('Prepare share text').click();links.at(-1).resolve('fresh-link');await tick();
  assert.match(caption.textContent,/fresh-link/);ui.close();
+});
+
+test('an edited chat caption reuses the already requested room link and copies in the final gesture',async()=>{
+ const f=fixture();
+ f.input.value='A clearer first message.';
+ f.input.dispatch('input');
+ await new Promise(resolve=>setTimeout(resolve,750));
+ assert.equal(f.links.length,1);
+ f.links[0].resolve('shared-link');
+ await tick();
+ assert.match(f.caption.textContent,/^A clearer first message\.[\s\S]*shared-link$/);
+ f.button('Copy caption').click();
+ assert.equal(f.copies.length,1,'clipboard write starts before the click returns');
+ assert.equal(f.copies[0].text,f.caption.textContent);
+ f.copies[0].resolve();
+ f.ui.close();
+});
+
+test('an edited Editor caption shares one pending room link and copies in the final gesture',async()=>{
+ const body=new Element('body');
+ const links=[], copies=[];
+ globalThis.document={body,createElement:t=>new Element(t)};
+ Object.defineProperty(globalThis,'navigator',{configurable:true,value:{clipboard:{writeText:async text=>copies.push(text)}}});
+ const ui=mod.exports.createSelectedEditorShare({current:()=>true,roomId:()=>'room',link:()=>{const d=defer();links.push(d);return d.promise}});
+ ui.open({headline:'Penalty saved',text:'The keeper held the ball.',kind:'key-moment'});
+ const dialog=body.children[0];
+ const button=text=>dialog.children.find(el=>el.textContent===text);
+ const input=dialog.children.find(el=>el.tag==='label').children[0];
+ const caption=dialog.children.find(el=>Object.hasOwn(el.dataset,'shareCaption'));
+ input.value='The keeper has saved the penalty.';
+ input.dispatch('input');
+ await new Promise(resolve=>setTimeout(resolve,750));
+ assert.equal(links.length,1);
+ assert.equal(caption.hidden,true);
+ links[0].resolve('shared-link');
+ await tick();
+ assert.match(caption.textContent,/^The keeper has saved the penalty\.[\s\S]*shared-link$/);
+ button('Copy caption').click();
+ assert.deepEqual(copies,[caption.textContent]);
+ ui.close();
 });

@@ -9,6 +9,11 @@ test('share preview states room fallback and fences a changing post reference',a
  globalThis.document={createElement:tag=>new Element(tag),body:new Element('body')};let copied='';Object.defineProperty(globalThis,'navigator',{value:{clipboard:{writeText:async s=>{copied=s}}},configurable:true});
  let state='exhausted',release;const entry={id:'x',own:true,text:'My words'};let pending=false;
  const share=createSelectedChatShare({current:()=>true,roomId:()=> 'room',availability:()=>state,link:async()=>{if(pending)await new Promise(r=>{release=r});return state==='eligible'?'https://example.test/#room&post=x':'https://example.test/#room'}});
- share.open(entry);const button=created.find(e=>e.textContent==='Copy caption'),note=created.find(e=>e.textContent.includes('cannot be offered'));assert(note);button.onclick();await new Promise(r=>setImmediate(r));assert.match(copied,/#room$/);
- state='eligible';pending=true;copied='';button.onclick();await new Promise(r=>setImmediate(r));state='older';release();await new Promise(r=>setImmediate(r));assert.equal(copied,'');
+ share.open(entry);const button=created.find(e=>e.textContent==='Copy caption'),note=created.find(e=>e.textContent.includes('cannot be offered'));assert(note);
+ const tick=()=>new Promise(r=>setImmediate(r));
+ await tick();button.onclick();assert.match(copied,/#room$/);
+ state='eligible';pending=true;copied='';button.onclick();assert.equal(copied,'');
+ const prepare=created.find(e=>e.textContent==='Prepare share text');
+ prepare.onclick();await tick();state='older';release();await tick();
+ assert.equal(copied,'');assert.equal(button.hidden,true);
 });

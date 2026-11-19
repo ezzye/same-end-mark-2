@@ -1,55 +1,50 @@
 # ADR-077: A room lasts a day, and its owner can return to it
 
 Date: 2026-11-19
-Status: Proposed patch (owner request, 19 November). Not released.
-
-## Context
-
-A room ended four hours after it was made. The owner's place in it lived only in the page that made it: the host
-credential and the signing key were held in memory, so closing or reloading that page, or a laptop restart, left the
-room without an owner and without anyone who could add to it. The owner asked that a room's contents and ownership
-last at least a day, or until the owner stops sharing the room, whether or not a tab is being shared.
+Status: Implementation and verification in progress
 
 ## Decision
 
-1. **A room lasts 24 hours** (`ROOM_LIFETIME_MS`). The limits that were written as "four hours" and are really the
-   life of a room follow it: programme positions, match updates and the audio archive session.
-2. **Stopping a screen share does not end the room.** It did not before; this is now the stated rule.
-3. **The owner can come back.** When a room is made, the owner's browser keeps the room id, the host credential, the
-   signing key and the invitation in IndexedDB (`src/owner-room-store.ts`). On the home page that browser shows
-   "Your room is still open" with **Return to your room**, which reconnects as the owner with the same identity, using
-   the path that already reconnects an idle host. The record is removed when the owner presses Leave room, when the
-   room's life ends, or when the server refuses the credential.
-4. **The owner ends the room by leaving it.** "Close my room" on the home page forgets the way back without entering.
+New watch rooms in the current app ask the coordinator for 24 hours from creation. The coordinator advertises
+`roomLifetimeHours: 24` in `GET /api/config` and accepts the same field on room creation for `semk2-room/1`.
+Clients that omit the field receive four hours, and rooms created before rollout keep their original deadline.
+Clients already open during rollout may need a reload to read media and programme metadata issued for a day-long room.
 
-## Consequences
+Stopping screen sharing leaves the room available. Closing or reloading the page lets the owner return from
+the homepage in the same browser profile. Same End uses the saved room credential and Ed25519 signing key to
+join the original room as its owner with the original invitation and room settings. Screen sharing needs a new
+selection after the page closes. If another tab is still the active owner, close it and retry. If all eight
+places are occupied, the owner can retry after a participant leaves.
 
-- The host credential and signing key now rest in the browser profile for up to a day. Anyone using that profile can
-  return as the owner. They were already in that page's memory; they are not sent anywhere.
-- While the owner is away the room is not on the homepage list, which shows only rooms whose owner is present.
-  People already in it stay, and shared links still open it.
-- The server is unchanged apart from the lifetime. There is still no server-side "close room": after the owner
-  leaves, the room record and any shared links last until the 24 hours are up, as they did for four.
-- More rooms are alive at once, six times as long. Storage of room records and listings grows accordingly.
-- **Release order.** A page from before this change rejects positions and match updates that live longer than four
-  hours, and rooms that end more than four hours ahead in the audio archive. Release the site first, then the
-  coordinator.
+**Leave room** removes that room’s saved owner credentials from the browser. **Forget on this browser** removes
+them from the homepage, with the same effect on returning. A direct link for friends can still admit guests until
+the room expires unless the owner has revoked it. A public directory link admits new guests while the owner is present.
 
-## Checked
+## Storage and content
 
-- `checks/owner-room-store.test.mjs`: kept for the room's life and no longer; cleared on leaving; damaged or
-  future-dated records refused; no storage means no way back and no error.
-- `checks/owner-return-browser.mjs` (two Chromium contexts, text only): the owner reloads, is offered the room,
-  returns in one press to the same room and invitation, exchanges messages with a friend who never left, sees the
-  earlier posts again, and after Leave room is no longer offered it.
-- Lifetime tests in `room-directory` and `audio-archive-session` moved from four hours to twenty-four.
+The browser stores the room credential, signing key and viewer invitation in IndexedDB on the app origin.
+New signing keys are non-extractable. The server receives the host credential through the existing authenticated
+room protocol. The signing key stays in the browser. Another person using the same browser profile can return as
+the owner. Separate browser profiles keep separate copies. If the browser blocks storage or clears it at the end
+of a private session, it can still create a room and host it while the page is open. Each recently created room
+keeps its own record, and the homepage offers the latest eligible room.
 
-## Not checked, and limits
+Posts and media still depend on browser holders. The coordinator stores metadata, not the content. People who
+stay connected can continue the conversation and supply media they kept. After a browser restart, previous posts
+can also return through connected peers or this browser’s local copies. After everyone has gone, a newcomer has to
+wait for a holder to return. The room’s lifetime governs access and is not a guarantee of playback or storage for
+every piece of media. The day also does not extend any one WebSocket connection.
 
-- Returning while a tab was being shared: the owner comes back to the room and shares again; the capture itself does
-  not resume. Not tried with real capture.
-- What is still in the room after a day depends on who kept it. Posts and media live in the browsers of the people in
-  the room; nothing is stored centrally. A room everyone has left has nothing to serve a newcomer until someone who
-  holds it comes back.
-- After returning, the owner's earlier messages arrive back from the others and show as a participant's, not "You".
-- A phone, Safari, a full day, and the coordinator under 24-hour rooms.
+## Verification
+
+- `checks/owner-room-store.test.mjs` covers IndexedDB storage and cleanup, key binding, damaged records,
+  unavailable storage and concurrent tabs.
+- `checks/control.test.mjs` and `checks/tracker-recovery-r115.test.mjs` exercise day opt-in, original deadlines,
+  reconnecting after four simulated hours, and retrying capacity without evicting live members.
+- `checks/story-connection.test.mjs` checks that capture reconnects after four simulated hours and cannot retain
+  a capture after the room’s deadline.
+- Build the app and run `checks/owner-return-browser.mjs` against the local coordinator with `EDITOR_REPORT` set
+  to a private absolute path. It exercises normal browser room creation, authenticated owner return after reload,
+  restored conversation, and explicit leave.
+- An actual capture restart, Safari and physical phones, a real elapsed day, and the live coordinator require
+  separate evidence.

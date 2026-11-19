@@ -6,23 +6,40 @@ import {writeFile} from 'node:fs/promises';
 import {chromium,firefox} from 'playwright';
 import {createControlServer} from '../server.mjs';
 const reportPath=process.env.EDITOR_REPORT;assert(reportPath?.startsWith('/'),'Set EDITOR_REPORT to a private absolute path');
-// Scripted copy that meets the live-text house rules: two full sentences and enough words.
-const first=['The referee points to the spot after a tangle in the area. It is a penalty to the home side and the speakers think the decision is the right one.','The move began on the left, where the winger got past his man and cut the ball back. The defender had hold of the striker for a long time before the whistle went, and nobody in the home end is complaining.','It is the first real opening of the evening, and the speakers say the visitors have only themselves to blame for letting the cross come in.'].join('\n\n'),second='The goalkeeper is ready on his line and the taker is taking his time. The whole ground has gone quiet while everybody waits for the whistle to go.';
-const control=createControlServer({testMode:true,iceServers:[],commentaryEditor:true,commentaryGenerate:async({transcripts})=>{const t=transcripts.at(-1);return {kind:'update',headline:t.text===first?'Penalty given':'The goalkeeper waits',significance:2,text:t.text,model:'deepseek-flash',usage:{},notes:[],evidence:[{id:t.id,revision:t.revision,quote:t.text.split('. ')[0]+'.'}]}}});
+// Every paragraph must pass the public readability gate.
+const first=[
+ 'The referee points to the spot after a tangle in the area. It is a penalty to the home side and the decision stands.',
+ 'The winger went past his marker and cut the ball back. The defender held the striker before the whistle went.',
+ 'It is the first clear opening of the evening. The defending side had several chances to stop the cross.'
+].join('\n\n');
+const second='The goalkeeper is ready on his line and the taker is taking his time. The whole ground has gone quiet while everybody waits for the whistle to go.';
+let providerCalls=0;
+const control=createControlServer({testMode:true,iceServers:[],commentaryEditor:true,commentaryGenerate:async({transcripts,freshRefs})=>{
+ providerCalls++;
+ const source=transcripts[(freshRefs?.at(-1)??transcripts.length)-1];
+ return {kind:'update',headline:source.text===first?'Penalty given':'The goalkeeper waits',
+  significance:2,text:source.text,model:'deepseek-flash',usage:{},notes:[],
+  evidence:[{id:source.id,revision:source.revision,quote:source.text.split('. ')[0]+'.'}]};
+}});
 const log={steps:[],checks:{},passed:false};const step=async name=>{log.steps.push(name);await writeFile(reportPath,JSON.stringify(log,null,2),{mode:0o600})};
 const ready=p=>p.waitForFunction(()=>!!document.querySelector('#chat-status')?.textContent.match(/\d+ chat connection/)&&!document.querySelector('#chat-send')?.disabled,null,{timeout:60000});
 const hasPost=(p,text)=>p.waitForFunction(expected=>[...document.querySelectorAll('#room-timeline li[data-entry-type="commentary"] .card-body')].some(b=>b.textContent===expected),text,{timeout:70000});
 let chrome,fox;
 try{
- await new Promise(r=>control.server.listen(0,'127.0.0.1',r));const base='http://127.0.0.1:'+control.server.address().port+'/';delete process.env.DEEPSEEK_API_KEY;
+ await new Promise(r=>control.server.listen(0,'127.0.0.1',r));const base='http://127.0.0.1:'+control.server.address().port+'/';
  chrome=await chromium.launch({...(process.env.PILOT_BROWSER?{executablePath:process.env.PILOT_BROWSER}:{})});fox=await firefox.launch();log.browsers={host:chrome.version(),newcomer:fox.version()};
  const hostContext=await chrome.newContext();await hostContext.grantPermissions(['clipboard-read','clipboard-write'],{origin:new URL(base).origin}).catch(()=>{});const host=await hostContext.newPage();globalThis.hostPage=host;
  await step('open room and publish two Editor posts');
  await host.goto(base);await host.click('#start-chat');await host.waitForFunction(()=>document.querySelector('#invite-output').value);
  const invite=await host.locator('#invite-output').inputValue(),witness=await chrome.newPage();await witness.goto(base);await witness.locator('#invite-input').fill(invite);await witness.click('#join');await ready(witness);
  await host.waitForFunction(()=>parseInt(document.querySelector('#chat-status').textContent,10)>=1,null,{timeout:60000});
- await host.evaluate(async words=>{await sameEndPilotTest.enableFixtureEditor();await sameEndPilotTest.publishFixtureTranscript(words,0,9000)},first);await hasPost(host,first);
- await host.evaluate(async words=>{await sameEndPilotTest.publishFixtureTranscript(words,45000,52000)},second);await hasPost(host,second);
+ await host.evaluate(()=>sameEndPilotTest.enableFixtureEditor());
+ const publish=async(text,start,end)=>host.evaluate(({text,start,end})=>sameEndPilotTest.publishFixtureTranscript(text,start,end).then(entry=>!!entry?.signature),{text,start,end});
+ assert(await publish(first,0,9000),'the first transcript was signed');
+ await hasPost(host,first);
+ await step('publish a second signed post in the same room');
+ assert(await publish(second,45000,52000),'the second transcript was signed');
+ await hasPost(host,second);
  const sourceWords=await host.evaluate(()=>[...document.querySelectorAll('#room-timeline > li[data-entry-type="transcript"]')].map(e=>({cited:e.dataset.cited,hidden:e.hidden,opacity:getComputedStyle(e.querySelector('.card-body')).opacity})));
  log.sourceWords=sourceWords;assert(sourceWords.length>=2&&sourceWords.every(w=>w.cited==='true'&&!w.hidden&&w.opacity==='1'),'cited source words are marked, shown and not dimmed');log.checks.citedSourceWordsReadable=true;
  const folded=await host.evaluate(()=>[...document.querySelectorAll('#room-timeline > li[data-entry-type="transcript"]')].map(e=>({read:e.dataset.deskRead,proseShown:!!e.querySelector('.card-body > p')&&getComputedStyle(e.querySelector('.card-body > p')).display!=='none',label:e.querySelector('.card-header strong, strong')?.textContent,summary:e.querySelector('details > summary')?.textContent})));
@@ -30,19 +47,21 @@ try{
  await step('sharer prepares share text for one post');
  const card=host.locator('#room-timeline > li[data-entry-type="commentary"]',{hasText:'Penalty given'});await card.locator('[data-action="share-editor"]').click();
  const dialog=host.locator('dialog.selected-share[open]');
- // One choice to post (ADR-070): the text, its room link and the sites are ready on opening, with nothing pressed.
- await host.waitForFunction(()=>{const d=document.querySelector('dialog.selected-share[open]'),x=d?.querySelector('.social-share:not([hidden]) button[data-social="x"]');return !!x&&!d.querySelector('[data-share-caption]').hidden},null,{timeout:20000});
+ // The share dialog prepares its link and offers text destinations on opening.
+ const xButton=dialog.locator('.social-share:not([hidden]) button[data-social="x"]');
+ await xButton.waitFor({state:'visible'});
+ await dialog.locator('[data-share-caption]').waitFor({state:'visible'});
  const draft=await dialog.locator('textarea').inputValue();assert(draft.startsWith('Penalty given.')&&draft.length>=14&&draft.length<=250,'a meaningful opening is offered');
  await host.evaluate(()=>{window.__socialHandoff='';window.open=(url)=>{window.__socialHandoff=String(url);return null}});log.initialXDisabled=await dialog.locator('button[data-social="x"]').isDisabled();assert.equal(log.initialXDisabled,false,'the suggested text fits X alongside the resolved room link');await dialog.locator('button[data-social="x"]').click();const firstX=new URL(await host.evaluate(()=>window.__socialHandoff));assert.equal(firstX.searchParams.get('text'),`${draft}\n\nJoin our private watchalong:`);assert.match(firstX.searchParams.get('url'),/#room=.*post=/);log.checks.sitesOfferedOnOpening=true;
  await dialog.locator('textarea').fill('What a moment for the home side.');
  await host.waitForFunction(()=>{const d=document.querySelector('dialog.selected-share[open]');return !!d?.querySelector('.social-share:not([hidden]) button[data-social="x"]')},null,{timeout:20000});await dialog.locator('button[data-social="x"]').click();assert(new URL(await host.evaluate(()=>window.__socialHandoff)).searchParams.get('text').startsWith('What a moment for the home side.'));log.checks.sitesFollowAnEdit=true;
- const exported=await dialog.locator('[data-share-caption]').textContent();log.exported=exported.replace(/share=[A-Za-z0-9_-]+/,'share=…');
- assert.match(exported,/^What a moment for the home side\.\n\nJoin our private watchalong: http/);assert.doesNotMatch(exported,/\bAI\b|can be wrong/);log.checks.disclosureSurvivesEditing=true;
+ const exported=await dialog.locator('[data-share-caption]').textContent();log.exported=exported.replace(/https?:\/\/\S+$/,'[room link]');
+ assert.match(exported,/^What a moment for the home side\.\n\nJoin our private watchalong: http/);assert.doesNotMatch(exported,/\bAI\b|can be wrong/);log.checks.invitationSurvivesEditing=true;
  const link=exported.match(/https?:\/\/\S+$/)[0],params=new URLSearchParams(new URL(link).hash.slice(1)),reference=params.get('post');
  assert.match(reference,/^ai:[A-Za-z0-9_-]{43}:[A-Za-z0-9_-]{43}$/);assert.equal(new URL(link).search,'');log.checks.linkCarriesSignedPostReference=true;
- // Social sites: ordinary links built from the prepared text, on a laptop with no share sheet.
- await dialog.locator('[data-action="social-open"]').click();const social=await dialog.locator('.social-share button').evaluateAll(as=>as.map(a=>({id:a.dataset.social,hasHref:a.hasAttribute('href')})));
- log.social=social.map(s=>s.id);assert.deepEqual(social.map(s=>s.id),['x','whatsapp','threads','bluesky','telegram','facebook','instagram','tiktok']);assert(social.every(s=>!s.hasHref));
+ // Text destinations appear without a second menu and open only through the selected button.
+ const social=await dialog.locator('.social-share button').evaluateAll(as=>as.map(a=>({id:a.dataset.social,hasHref:a.hasAttribute('href')})));
+ log.social=social.map(s=>s.id);assert.deepEqual(social.map(s=>s.id),['x','whatsapp','threads','bluesky','telegram','facebook']);assert(social.every(s=>!s.hasHref));
  const xUrl=new URL(await host.evaluate(()=>window.__socialHandoff));assert.equal(xUrl.searchParams.get('url'),link);assert.match(xUrl.searchParams.get('text'),/^What a moment for the home side\./);
  await dialog.locator('textarea').fill('Changed after preparing.');const blocked=await host.evaluate(()=>{const d=document.querySelector('dialog.selected-share[open]'),t=d.querySelector('textarea');t.value='Changed again.';t.dispatchEvent(new Event('input',{bubbles:true}));return d.querySelectorAll('.social-share button').length===0&&d.querySelector('.social-share').hidden});
  log.checks.socialLinksCarryRoomLink=true;assert.equal(blocked,true,'controls built from text that has since changed are withdrawn at once');log.checks.staleSocialLinkRefused=true;
@@ -85,5 +104,9 @@ try{
  assert.equal(log.fallback,'This post isn’t shown in the room right now. You can browse the rest of the room.');
  assert.equal(await late.locator('#chat-send').isDisabled(),false);log.checks.missingPostLeavesRoomUsable=true;
  log.passed=true;
-}catch(error){log.error=String(error?.message??error).slice(0,600);try{log.hostCards=await globalThis.hostPage?.evaluate(()=>[...document.querySelectorAll('#room-timeline li')].map(e=>e.dataset.entryType+': '+e.textContent.slice(0,140)))}catch{}}
-finally{await writeFile(reportPath,JSON.stringify(log,null,2),{mode:0o600});await chrome?.close().catch(()=>{});await fox?.close().catch(()=>{});await new Promise(r=>control.server.close(r));console.log(JSON.stringify({passed:log.passed,checks:log.checks,error:log.error}));process.exit(log.passed?0:1)}
+}catch(error){log.error=String(error?.message??error).slice(0,600);try{log.hostState=await globalThis.hostPage?.evaluate(()=>({
+ chat:document.querySelector('#chat-status')?.textContent,
+ editor:document.querySelector('#commentary-status')?.textContent,
+ cards:[...document.querySelectorAll('#room-timeline li')].map(e=>[e.dataset.entryType,e.dataset.editorKind,e.hidden])
+ }))}catch{}}
+finally{log.providerCalls=providerCalls;await writeFile(reportPath,JSON.stringify(log,null,2),{mode:0o600});await chrome?.close().catch(()=>{});await fox?.close().catch(()=>{});await new Promise(r=>control.server.close(r));console.log(JSON.stringify({passed:log.passed,checks:log.checks,error:log.error}));process.exit(log.passed?0:1)}

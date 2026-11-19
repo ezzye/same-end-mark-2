@@ -1,51 +1,23 @@
-# ADR-078: Two presses to share a highlight
+# ADR-078 — Two presses to share a highlight
 
 Date: 2026-11-19
-Status: Proposed patch (owner request, 19 November). Not released. Builds on ADR-065 and ADR-070.
+
+Status: Implementation candidate. Builds on ADR-065 and ADR-070.
 
 ## Context
 
-Sharing a post with its video, sound or picture took many presses and some thought: open the share dialog, choose
-the media, write a caption (the box was often empty), press Prepare, download the file, open the site, attach the
-file. The owner asked for engaging copy, the media and a link to the room in two presses.
+Sharing a post took several actions to choose a file, write a caption, prepare it and open a social site. The owner asked for usable words, the media and a link back to the room from **Share** on the post and one choice of destination.
 
 ## Decision
 
-The first press is **Share** on the post. The second is where to send it.
+1. **Share** opens the selected image, sound or video with editable words. The default uses the current Editor headline and a contiguous opening that fits in full sentences when available. Other descriptions and transcripts are offered whole. When no suitable source words fit, the draft invites people to watch, listen or see the moment without making a claim about what happened. A cleared or edited draft is kept.
+2. The dialog prepares the selected verified file and the link to the post while the source author’s permission and room access are current. A member without permission can request it through **Prepare selected media**. A source author must have enabled outside sharing. Edits hide the previous caption and its handoff actions immediately. Within their freshness window, the verified file and room-link request can serve the updated caption.
+3. **Share file** invokes the device share sheet in the same gesture with the file, caption and room link together when the browser supports that combination. The person reviews the result in the chosen app. Some apps may omit the caption, so the dialog also provides **Copy caption** and **Download media**.
+4. Desktop links such as X take the caption and room link to the composer. The same click starts the video download or requests a PNG clipboard write for a still. If the browser declines that clipboard write, **Download media** is available. The person adds the file in the composer.
+5. Facebook, Instagram and TikTok visual handoffs start a file download and copy the caption once, leaving the user to create the post, attach the file and paste. Instagram caption URLs are plain text. Web handoffs for audio carry the caption and room link. **Share file** and **Download media** provide the audio file.
 
-1. **The words are ready.** For a highlight that an Editor post tells, the words offered are that post's headline
-   and opening. When they are too long to post, the opening is cut back to whole sentences that fit beside the room
-   link. Any other source keeps the older rule: it is offered whole or not at all, because later words in a caption
-   or transcript may correct the earlier ones.
-2. **The media and the room link are prepared on opening**, and again when an edit to the words settles, when the
-   person sharing is the source of the media or already has its author's permission. A member without permission
-   still asks by pressing Prepare, as before.
-3. **Choosing a site hands the media over in the same press.**
-   - On a phone, **Share file** passes the video, picture or sound, the words and the link to the phone's share
-     sheet together. The app chosen there (X, WhatsApp, Instagram) opens with all of them.
-   - On a computer, choosing a site opens it with the words and the room link filled in. In that same press a
-     picture is copied to the clipboard, ready to paste into the post, and a video is saved to downloads, ready to
-     add. Sound stays link-only on sites that take no sound file.
+Every destination requires the person to review and send the post. Same End hands off locally verified bytes and keeps room media distribution peer-to-peer.
 
-## What this cannot do
+## Verification
 
-A web page cannot attach a file to a post on X or any other site from a link; only the phone's share sheet can.
-So on a computer the media arrives beside the composer (clipboard or downloads) and the person adds it: one paste
-for a picture, one drag for a video. Showing the video in the post from the link alone would need a public page and
-picture per post served from a server, which the project's rule against a media origin excludes. That is the
-owner's decision to change, not this patch's.
-
-Nothing is posted for anyone. The person sends the post on the site.
-
-## Checked
-
-Unit tests with a scripted page (`checks/selected-media-share.test.mjs`, `checks/social-share.test.mjs`): the video,
-words and link are prepared on opening; one press on Share file passes all three to the share sheet; an over-long
-Editor post is offered as whole sentences that fit X with the real link; transcripts are still never cut; nothing is
-prepared unasked without permission; an edit withdraws what was prepared and prepares again; a picture goes to the
-clipboard, a video to downloads, and a refused clipboard falls back to saving.
-
-## Not checked
-
-A real browser with a real clip (the test machine cannot capture), a phone's share sheet, the real X composer, and
-whether X on a given phone accepts the video and words together from the share sheet.
+The focused scripted suites cover link and file identity, permission and expiry, draft changes and reuse, whole-sentence captions, copy and download failure, and browser activation order. Actual native chooser support and recipient-app handling depend on the phone and app version. A composer intent passes the room link and text where supported. Posting and playback on the destination are separate checks.

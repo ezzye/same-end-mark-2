@@ -1,3 +1,4 @@
-// New rooms and what they contain share this maximum lifetime: a day (ADR-077). A room ends sooner only when its
-// owner closes it. Stopping a screen share does not end the room.
-export const ROOM_LIFETIME_MS = 24 * 60 * 60 * 1000;
+// New watch rooms opt in to a day. Keep the previous default for older clients.
+export const LEGACY_ROOM_LIFETIME_MS = 4 * 60 * 60 * 1000;
+export const DAY_ROOM_HOURS = 24;
+export const ROOM_LIFETIME_MS = DAY_ROOM_HOURS * 60 * 60 * 1000;

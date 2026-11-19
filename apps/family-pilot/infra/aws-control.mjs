@@ -1,6 +1,6 @@
 import {makeProgrammeListingHandler} from './programme-listing.mjs';
 import {createMediaLadderService} from './media-ladder-service.mjs';
-import {ROOM_LIFETIME_MS} from '../room-lifetime.mjs';
+import {DAY_ROOM_HOURS, LEGACY_ROOM_LIFETIME_MS, ROOM_LIFETIME_MS} from '../room-lifetime.mjs';
 import {descriptionAllowed,validDescription} from './description-relay.mjs';
 import {makeKinesisTurnProvider} from './turn-provider.mjs';
 import {holderInventoryValid,holderLookupValid,replaceHolderInventory,holderLookupAllowed,findHolders} from './holder-directory.mjs';
@@ -97,7 +97,7 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
   }
   if(path==='/api/directory'&&['GET','POST'].includes(method)){const result=await directory(method,body);return answer(result.status,result.data);}
   if(method==='GET'&&path==='/health')return answer(200,{ok:true,mediaServer:false});
-  if(method==='GET'&&path==='/api/config')return answer(200,{testMode:false,screenVisionAvailable:false,deliveryPolicy,audioDeliveryPolicy,...(mediaLadder?{mediaLadder:mediaLadder.config}:{}),...(holderLookup?{holderLookup:1}:{}),...(renditionAssets?{renditionWorker:renditionAssets.asset}:{}),publicCreation:admission.enabled,signalUrl,socketAuth:'ticket',viewerResume:true,publisherAuthority:1,memberHistory:1,publisherPostIndex:1,publisherPostPerSource:32,publisherCaptionIndex:1,publisherRenditionIndex:1,publisherLadderIndex:2,publisherAudioIndex:1,publisherStillIndex:1,roomChatVersion:1,chatRoomProfile:CHAT_ROOM_PROFILE,maxPeers:8,...(ai?{commentary:ai}:{})});
+  if(method==='GET'&&path==='/api/config')return answer(200,{testMode:false,screenVisionAvailable:false,deliveryPolicy,audioDeliveryPolicy,...(mediaLadder?{mediaLadder:mediaLadder.config}:{}),...(holderLookup?{holderLookup:1}:{}),...(renditionAssets?{renditionWorker:renditionAssets.asset}:{}),publicCreation:admission.enabled,signalUrl,socketAuth:'ticket',viewerResume:true,publisherAuthority:1,memberHistory:1,publisherPostIndex:1,publisherPostPerSource:32,publisherCaptionIndex:1,publisherRenditionIndex:1,publisherLadderIndex:2,publisherAudioIndex:1,publisherStillIndex:1,roomChatVersion:1,chatRoomProfile:CHAT_ROOM_PROFILE,roomLifetimeHours:DAY_ROOM_HOURS,maxPeers:8,...(ai?{commentary:ai}:{})});
   if(method==='GET'&&(path==='/'||path==='/app.js')){const data=await readAsset(path);return answer(200,data,{'Content-Type':path==='/'?'text/html; charset=utf-8':'text/javascript; charset=utf-8'});}
   if(method==='GET'&&renditionAssets&&path===renditionAssets.asset.path)return {...answer(200,renditionAssets.bytes.toString('base64'),{'Content-Type':renditionAssets.asset.mime,'Cache-Control':'public, max-age=31536000, immutable'}),isBase64Encoded:true};
   if(method==='GET'&&Object.hasOwn(PAGE_ASSETS,path)){
@@ -118,7 +118,7 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
    if((isPilot&&!hasKey)||(hasKey&&!equal(h['x-create-key'],secretHash)))return answer(403,{error:'Host access key required'});
    const isPublic=!hasKey;
    if(isPublic&&!admission.enabled)return answer(403,{error:'Host access key required'});
-   if(!(exact(body,['sourceKey'])&&body.profile===undefined||exactV2(body,['sourceKey','profile'])&&[PROFILE_V2,CHAT_ROOM_PROFILE].includes(body.profile))||!safeKey(body.sourceKey)||body.profile!==undefined&&!validSourceKeyV2(body.sourceKey))return answer(400,{error:'Invalid source key'});
+   if(!(exact(body,['sourceKey'])&&body.profile===undefined||exactV2(body,['sourceKey','profile'])&&[PROFILE_V2,CHAT_ROOM_PROFILE].includes(body.profile)||exactV2(body,['sourceKey','profile','roomLifetimeHours'])&&body.profile===CHAT_ROOM_PROFILE&&body.roomLifetimeHours===DAY_ROOM_HOURS)||!safeKey(body.sourceKey)||body.profile!==undefined&&!validSourceKeyV2(body.sourceKey))return answer(400,{error:'Invalid source key'});
    if(isPublic&&!admission.hasTrustedAddress(event.requestContext?.http?.sourceIp))return answer(403,{error:'Room creation unavailable'});
    const nowMs=now(),hostToken=random(32),viewerToken=random(32);
    const denied=()=>{
@@ -129,7 +129,7 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
     try{logAdmission(record)}catch{} // Diagnostics must not change the admission decision.
     return answer(429,{error,code,reasons,...(requestId?{requestId}:{})});
    };
-   const expiresAtMs=nowMs+ROOM_LIFETIME_MS;
+   const expiresAtMs=nowMs+(body.roomLifetimeHours===DAY_ROOM_HOURS?ROOM_LIFETIME_MS:LEGACY_ROOM_LIFETIME_MS);
    const reserveRoom=async(roomId,old)=>{
     const room={roomId,hostHash:hash(hostToken),viewerHash:hash(viewerToken),sourceKey:body.sourceKey,...(body.profile?{profile:body.profile}:{}),...(isPublic?{creationClass:'public'}:{}),expiresAtMs,pendingUntil:nowMs+120000,members:{},head:null,lastHeadSequence:-1,epochId:null};
     if(await store.transact([roomWrite(old,room)]))return answer(201,{roomId,hostToken,viewerToken,sourceKey:body.sourceKey,expiresAtMs,...(body.profile?{profile:body.profile}:{})});
@@ -163,7 +163,9 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
      // Socket-ticket admission only; directory requests retain existing capacity behavior.
      // Only an authenticated admission may claim the room-wide cooldown. Never
      // evict on age, a timeout, or an error other than API Gateway Gone.
-     if(probed||room.capacityProbeUntil>now())return answer(403,{error:new RoomCapacityError().message,code:'room-full'});
+     if(probed||room.capacityProbeUntil>now())return hostConflict
+      ?answer(403,{error:'Your room is open in another tab. Close that tab and try again.',code:'owner-active'})
+      :answer(403,{error:new RoomCapacityError().message,code:'room-full'});
      room.capacityProbeUntil=now()+10000;if(!await store.transact([roomWrite(item,room)]))continue;probed=true;
      const candidates=hostConflict?currentMembers.filter(([,m])=>m.ready&&m.role==='host'):currentMembers.filter(([,m])=>m.ready);
      await Promise.all(candidates.map(async([id,member])=>{

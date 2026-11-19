@@ -84,3 +84,33 @@ test('legacy host conflict does not probe and last-member departure still expire
  const f=setup(),create=await f.http('/api/rooms',{sourceKey:f.owner.publicKey},{'x-create-key':'s'.repeat(43)});assert.equal(create.statusCode,201);const r=JSON.parse(create.body);await f.join(r,'host',r.hostToken);let probes=0;f.setPostHook(async(_id,m)=>{if(m.type==='pong')probes++});
  const req={roomId:r.roomId,token:r.hostToken,sourceKey:f.owner.publicKey,forwarding:true,roomChatVersion:1};assert.equal((await f.http('/api/socket-ticket',req)).statusCode,403);assert.equal(probes,0);await f.close('host');assert.equal((await f.http('/api/socket-ticket',req)).statusCode,403);
 });
+
+test('AWS day room opts in, keeps its link and owner through hour four, and refuses admission at hour twenty-four',async()=>{
+ const f=setup(),first=f.now(),hour=3600000,profile='semk2-room/1';
+ assert.equal(JSON.parse((await f.run({rawPath:'/api/config',requestContext:{domainName:'example.test',http:{method:'GET'}}})).body).roomLifetimeHours,24);
+ const r=JSON.parse((await f.http('/api/rooms',{sourceKey:f.owner.publicKey,profile,roomLifetimeHours:24},{'x-create-key':'s'.repeat(43)})).body);
+ assert.equal(r.expiresAtMs,first+24*hour);
+ const short=await f.create();
+ assert.equal(short.expiresAtMs,first+4*hour);
+ await f.join(r,'host',r.hostToken);
+ const {token}=JSON.parse((await f.http('/api/directory',{action:'direct-create',roomId:r.roomId,hostToken:r.hostToken})).body);
+ await f.close('host');
+ f.restart();f.advance(4*hour+1);
+ const resolve=()=>f.http('/api/directory',{action:'direct-resolve',roomId:r.roomId,token});
+ assert.equal((await resolve()).statusCode,200);
+ for(let i=0;i<8;i++)await f.join(r,'viewer'+i,token,String(i).repeat(43));
+ const request={roomId:r.roomId,token:r.hostToken,sourceKey:f.owner.publicKey,forwarding:true,profile,roomChatVersion:1};
+ const limited=await f.http('/api/socket-ticket',request);
+ assert.equal(JSON.parse(limited.body).code,'room-full');
+ assert.equal(Object.keys(f.db.get(roomStorageKey(r.roomId)).data.members).length,8);
+ await f.close('viewer0');
+ await f.join(r,'owner-returned',r.hostToken);
+ const welcome=f.last('owner-returned','welcome');
+ assert.equal(welcome.role,'host');
+ assert.equal(welcome.expiresAtMs,r.expiresAtMs);
+ assert.equal(welcome.peers.length,7);
+ f.advance(r.expiresAtMs-f.now());
+ assert.equal((await resolve()).statusCode,400);
+ assert.equal((await f.http('/api/socket-ticket',request)).statusCode,403);
+ assert.equal((await f.socket('owner-returned',{type:'ping'})).statusCode,403);
+});
