@@ -15,7 +15,7 @@ If the Mac is asleep or the user is logged out, an approved request waits until 
 - Clean builds and type checking using the project’s pinned Node version, lockfile and verified transcription model.
 - The full Node suite on macOS, including native process-memory accounting, plus local CI tooling tests where present.
 - A second clean checkout producing byte-identical Pages output.
-- Chrome for Testing checks for the composer and loopback peer messaging, with normal browser cleanup. These use generated media. A release that changes capture, physical devices, mobile network behaviour or the coordinator still needs the corresponding separate acceptance checks.
+- Chrome for Testing checks for the composer and loopback peer messaging, with normal browser cleanup. These use generated media and Chromium’s mock Keychain in the disposable test profile. A “Keychain Not Found” dialog during a test can be cancelled. Release checks require the test browser to exit normally. A release that changes capture, physical devices, mobile network behaviour or the coordinator still needs the corresponding separate acceptance checks.
 
 GitHub receives the outcome and a short summary. Detailed evidence is private on the Mac, under `~/Library/Application Support/SameEnd/mark2-mac-ci/runs/`. Each run keeps a SHA-bound receipt and a `qualification/result.json` with individual stage outcomes. The historical newest-first diagnostics remain available in their manual workflow.
 
