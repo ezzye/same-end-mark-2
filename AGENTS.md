@@ -25,3 +25,5 @@ This repository is an architecture and specification baseline. The current reque
 - For work on the DeepSeek Editor, read and keep current [the AI Editor goal, plan and handover](docs/goals/2026-11-15-ai-editor/README.md): owner decisions, phase status, file map and log.
 
 End-user publisher and viewer experiences are browser-only by explicit owner decision. No companion/native end-user apps or external receiver devices. Native operator peers are optional infrastructure, never a client workaround.
+
+For a Mark 2 release, run the Mac qualification on the reviewed PR head before merging and verify its GitHub commit status. Verify the separate result on the merged commit before deployment. The owner can request a run with an exact-SHA PR comment. An operator on the Mac can use the local command. See [Mac release checks](docs/mac-release-checks.md) for both paths and the scope of the evidence.

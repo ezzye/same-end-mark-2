@@ -1,14 +1,7 @@
 name: Newest-first native qualification
 
+# The Mac publishes routine release qualification directly to the commit.
 on:
-  pull_request:
-    types: [opened, synchronize, reopened]
-    paths:
-      - 'apps/family-pilot/**'
-      - 'transcription/**'
-      - 'docs/**'
-      - 'tools/validate_docs.py'
-      - '.github/workflows/newest-first-qualification.yml'
   workflow_dispatch:
 
 permissions:
