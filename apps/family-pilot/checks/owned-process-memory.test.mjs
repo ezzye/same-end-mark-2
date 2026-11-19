@@ -14,7 +14,9 @@ const paired=(a,b=a)=>({schema:2,setA:{processes:a,startMonotonicMs:1,endMonoton
 function ownedFor(row, mutate=()=>{}){
  const owned={audit:{snapshots:[],observed:[{...row,status:2}]},async checkpoint(label){this.audit.snapshots.push({label,pids:[row.pid]});mutate(this,label)}};return owned;
 }
-test('owned child accounting, missing process and invalid native inputs',async()=>{
+test('owned child accounting, missing process and invalid native inputs',{
+ skip:process.platform==='darwin'?false:'native Mach process accounting requires macOS',
+},async()=>{
  const temp=await mkdtemp(join(tmpdir(),'memory-test-'));const binary=join(temp,'test-helper');let child,sampler;
  try{
   execFileSync('/usr/bin/clang',['-std=c11','-Wall','-Wextra','-Werror','-O2','-o',binary,join(dir,'owned-process-memory.c')]);

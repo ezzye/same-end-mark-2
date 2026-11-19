@@ -12,6 +12,7 @@ import {PAGE_ASSETS} from '../photo-assets.mjs';
 import {validOrigin} from '../infra/frontend-origins.mjs';
 import {pagesIconPath,pagesRetirementWorkerPath,renderPagesIndex} from '../scripts/prepare-pages.mjs';
 import {readRenditionAssets} from '../scripts/read-rendition-assets.mjs';
+import {buildProvenancePath,isSourceCommit} from '../scripts/build-provenance.mjs';
 const hash=b=>createHash('sha256').update(b).digest('hex');
 export async function publicAppAssets({base,pagesDir}={}) {
  const template=await readFile('index.html'),app=await readFile('dist/app.js');
@@ -19,15 +20,20 @@ export async function publicAppAssets({base,pagesDir}={}) {
  const renditionProof={renditionPath:rendition.asset.path,renditionSha256:rendition.asset.sha256};
  if(!pagesDir){const origin=new URL(base).origin;return {base,frontendOrigin:origin,controlOrigin:origin,aiOrigin:null,appPath:'/app.js',index:template,app,...renditionProof,assetPaths:['/', '/app.js',rendition.asset.path,...Object.keys(PAGE_ASSETS),...Object.keys(ASR_HTTP_ASSETS),...Object.keys(OCR_HTTP_ASSETS)],staticMode:false};}
  const manifest=JSON.parse(await readFile(join(pagesDir,'manifest.json'),'utf8'));
- assert.deepEqual(Object.keys(manifest).sort(),['aiOrigin','appPath','assets','controlOrigin','domain','version',...(manifest.mediaLadderOrigin?['mediaLadderOrigin']:[])].sort());
- const {domain,controlOrigin,aiOrigin,appPath,assets,mediaLadderOrigin}=manifest;
+ assert.deepEqual(Object.keys(manifest).sort(),['aiOrigin','appPath','assets','controlOrigin','domain','version',...(manifest.mediaLadderOrigin?['mediaLadderOrigin']:[]),...(Object.hasOwn(manifest,'sourceCommit')?['sourceCommit']:[])].sort());
+ const {domain,controlOrigin,aiOrigin,appPath,assets,mediaLadderOrigin,sourceCommit}=manifest;
  assert.equal(manifest.version,1);assert(typeof domain==='string'&&validOrigin('https://'+domain)&&!domain.includes(':'));
  assert(validOrigin(controlOrigin)&&validOrigin(aiOrigin));
  assert.equal(controlOrigin,new URL(base).origin,'Control origin differs from deployment');
  assert.equal('https://'+domain,process.env.PILOT_PAGES_ORIGIN||'https://www.sameend.com','Frontend origin differs from expected domain');
  assert.equal(appPath,'/app-'+hash(app).slice(0,16)+'.js');
  assert.equal(await readFile(join(pagesDir,'CNAME'),'utf8'),domain+'\n');assert.equal((await readFile(join(pagesDir,'.nojekyll'))).length,0);
- const index=Buffer.from(renderPagesIndex({template:template.toString('utf8'),controlOrigin,aiOrigin,appPath,mediaLadderOrigin}));
+ if(sourceCommit!==undefined&&sourceCommit!==null){
+  assert(isSourceCommit(sourceCommit),'Invalid source commit in Pages manifest');
+  const built=JSON.parse(await readFile(buildProvenancePath,'utf8'));
+  assert.equal(sourceCommit,built.sourceCommit,'Prepared source commit differs from the local build');
+ }
+ const index=Buffer.from(renderPagesIndex({template:template.toString('utf8'),controlOrigin,aiOrigin,appPath,mediaLadderOrigin,sourceCommit}));
  const pagePaths=Object.keys(PAGE_ASSETS).flatMap(path=>path==='/favicon.ico'?[path,pagesIconPath]:[path]);
  const expectedPaths=['/index.html',appPath,pagesRetirementWorkerPath,rendition.asset.path,...pagePaths,...Object.keys(ASR_HTTP_ASSETS),...Object.keys(OCR_HTTP_ASSETS)];
  assert(Array.isArray(assets));assert.deepEqual(assets.map(x=>x.path),expectedPaths);
@@ -38,7 +44,7 @@ export async function publicAppAssets({base,pagesDir}={}) {
   assert(bytes.equals(source)&&entry.bytes===bytes.length&&entry.sha256===hash(bytes),'Prepared static asset mismatch');
   const pin=entry.path===rendition.asset.path?rendition.asset:PAGE_ASSETS[sourcePath]||ASR_HTTP_ASSETS[entry.path]||OCR_HTTP_ASSETS[entry.path];if(pin?.bytes!==undefined)assert.equal(bytes.length,pin.bytes);if(pin?.sha256)assert.equal(hash(bytes),pin.sha256);
  }
- return {base:'https://'+domain+'/',frontendOrigin:'https://'+domain,controlOrigin,aiOrigin,appPath,index,app,...renditionProof,assetPaths:['/',...expectedPaths.filter(p=>p!=='/index.html')],staticMode:true};
+ return {base:'https://'+domain+'/',frontendOrigin:'https://'+domain,controlOrigin,aiOrigin,appPath,index,app,sourceCommit,...renditionProof,assetPaths:['/',...expectedPaths.filter(p=>p!=='/index.html')],staticMode:true};
 }
 export function allowedPublicRequest(spec,url,method,headers={}){
  const u=new URL(url);if(u.search||u.hash)return false;

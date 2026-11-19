@@ -374,7 +374,7 @@ test('nearby picture pause freezes picture while preserving stream intent',async
 
 test('seeking an explicitly played video preserves its token and does not start another post',async()=>{
  const f=await fixture(),video=f.elements('clip-player');f.api.connect();f.api.authenticatePlayback();video.duration=30;video.currentTime=0;video.seekable={length:1,start:()=>0,end:()=>30};
- const card={clipId:'id',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1,manifest:{lengthBytes:1,sha256:'a'.repeat(64)}};f.room.list=()=>[card];f.room.has=()=>true;f.room.download=async()=>[Uint8Array.of(1)];
+ const card={clipId:'id',caption:'Shared clip',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1,manifest:{lengthBytes:1,sha256:'a'.repeat(64)}};f.room.list=()=>[card];f.room.has=()=>true;f.room.download=async()=>[Uint8Array.of(1)];
  let plays=0;video.play=()=>{plays++;video.paused=false;return Promise.resolve()};f.api.addClip(card);f.api.renderClips();f.api.request('id','play');await tick();await tick();readyVideo(f);await tick();const before=f.api.programme();assert.equal(before.visual.playing,true);assert.equal(video.muted,true);assert.equal(before.selection.origin,'manual');const url=video.src;
  const slider=f.elements('video-seek');assert.equal(slider.disabled,false);slider.dispatchEvent(new Event('pointerdown'));slider.value='12';slider.dispatchEvent(new Event('input'));
  assert.equal(video.currentTime,12);assert.equal(video.src,url);assert.equal(plays,1);assert.equal(f.api.programme().visual.playing,true);assert.equal(video.muted,true);assert.equal(f.api.programme().selection.token,before.selection.token);assert.equal(f.api.programme().selection.origin,'manual');
@@ -404,7 +404,7 @@ test('sound aliases do not resume explicitly paused audio',async()=>{
 });
 
 test('failed playback reports unavailable rather than finished',async()=>{
- const f=await fixture(),video=f.elements('clip-player');f.api.connect();f.api.authenticatePlayback();video.duration=30;video.seekable={length:1,start:()=>0,end:()=>30};const card={clipId:'id',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1,manifest:{lengthBytes:1,sha256:'a'.repeat(64)}};f.room.list=()=>[card];f.room.download=async()=>[Uint8Array.of(1)];f.api.addClip(card);f.api.renderClips();f.api.request('id','play');await tick();video.error={code:3};video.dispatchEvent(new Event('error'));await tick();assert.equal(f.api.programme().selection.finishReason,'error');assert.match(f.elements('video-programme-position').textContent,/unavailable/i);
+ const f=await fixture(),video=f.elements('clip-player');f.api.connect();f.api.authenticatePlayback();video.duration=30;video.seekable={length:1,start:()=>0,end:()=>30};const card={clipId:'id',caption:'Shared clip',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1,manifest:{lengthBytes:1,sha256:'a'.repeat(64)}};f.room.list=()=>[card];f.room.download=async()=>[Uint8Array.of(1)];f.api.addClip(card);f.api.renderClips();f.api.request('id','play');await tick();readyVideo(f);await tick();video.error={code:4};video.dispatchEvent(new Event('error'));await tick();assert.equal(f.api.programme().selection.finishReason,'error');assert.match(f.elements('video-programme-position').textContent,/unavailable/i);
 });
 
 
@@ -421,7 +421,7 @@ test('ending a selected post does not restart ended source audio',async()=>{
 });
 
 test('automatic ready video remains unmounted until an explicit Play',async()=>{
- const f=await fixture(),video=f.elements('clip-player');f.api.connect();f.api.authenticatePlayback();const card={clipId:'first',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1,manifest:{lengthBytes:1,sha256:'a'.repeat(64)}};let local=false,plays=0;f.room.list=()=>[card];f.room.has=()=>local;f.room.available=()=>1;f.room.download=async()=>{local=true;return [Uint8Array.of(1)]};video.play=()=>{plays++;video.paused=false;return Promise.resolve()};
+ const f=await fixture(),video=f.elements('clip-player');f.api.connect();f.api.authenticatePlayback();const card={clipId:'first',caption:'Shared clip',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1,manifest:{lengthBytes:1,sha256:'a'.repeat(64)}};let local=false,plays=0;f.room.list=()=>[card];f.room.has=()=>local;f.room.available=()=>1;f.room.download=async()=>{local=true;return [Uint8Array.of(1)]};video.play=()=>{plays++;video.paused=false;return Promise.resolve()};
  f.api.addClip(card);f.api.renderClips();f.elements('watch-start').onclick();await tick();await tick();assert(local);assert.equal(video.src,'');assert.equal(plays,0);f.api.request('first','play');await tick();readyVideo(f);await tick();assert.equal(plays,1);assert.equal(f.api.viewer.selection.clipId,'first');
 });
 
@@ -522,7 +522,7 @@ test('Latest navigation retains the source and ownership of a manually chosen vi
 test('toolbar scroll, global pause, Latest and hidden document retain the explicitly played video and position',async()=>{
  const previous=globalThis.HTMLElement;globalThis.HTMLElement=Element;
  try{
-  const f=await fixture({testMode:true});f.api.connect();f.api.authenticatePlayback();const card={clipId:'automatic',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1,manifest:{lengthBytes:1,sha256:'a'.repeat(64)}};
+  const f=await fixture({testMode:true});f.api.connect();f.api.authenticatePlayback();const card={clipId:'automatic',caption:'Shared clip',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1,manifest:{lengthBytes:1,sha256:'a'.repeat(64)}};
   f.room.list=()=>[card];f.room.has=()=>true;f.room.download=async()=>[Uint8Array.of(1)];f.api.addClip(card);f.api.renderClips();f.api.request('automatic','play');await tick();await tick();readyVideo(f);await tick();
   const video=f.elements('clip-player'),source=video.src;assert(source);video.currentTime=7;
   const target=f.api.timelineView.videoTargets().find(x=>x.id==='automatic');assert(target);target.element.getBoundingClientRect=()=>({top:-500,bottom:-200,left:0,right:100,width:100,height:300});
@@ -535,7 +535,7 @@ test('toolbar scroll, global pause, Latest and hidden document retain the explic
 });
 
 test('picture pause holds focus synchronously before the native pause event',async()=>{
- const f=await fixture();f.api.connect();f.api.authenticatePlayback();const card={clipId:'automatic',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1,manifest:{lengthBytes:1,sha256:'a'.repeat(64)}};
+ const f=await fixture();f.api.connect();f.api.authenticatePlayback();const card={clipId:'automatic',caption:'Shared clip',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1,manifest:{lengthBytes:1,sha256:'a'.repeat(64)}};
  f.room.list=()=>[card];f.room.has=()=>true;f.room.download=async()=>[Uint8Array.of(1)];f.api.addClip(card);f.api.renderClips();f.api.request('automatic','play');await tick();await tick();readyVideo(f);await tick();
  const video=f.elements('clip-player');assert(video.src);assert.equal(f.api.videoFocusHeld(),true);
  f.elements('watch-pause-current').onclick();assert.equal(f.api.videoFocusHeld(),true);assert.equal(f.api.viewer.userPaused,false,'native pause event has not fired');
@@ -544,8 +544,8 @@ test('picture pause holds focus synchronously before the native pause event',asy
 
 test('app retains committed event provenance after revision, but leave fences a delayed commit',async()=>{
  const f=await fixture();f.api.setEventScope('room','source');const event={recordingId:'rec',evidence:[{id:'t',revision:1,transcriptSignature:'sig',positionSignature:'pos',quote:'audio'}]},context={event,cueMediaStartMs:0,cueMediaEndMs:1000,sourceStartMs:0,sourceEndMs:1000};
- let current=true,gate=defer();f.room.publish=()=>gate.promise;const first=f.api.publishClip('Audio suggests',[],1000,new AbortController().signal,()=>current,context);gate.resolve({roomId:'room',sourceKey:'source',clipId:'committed',durationMs:1000});current=false;await first;assert.equal(f.api.getEvent('committed').current,false);
- gate=defer();const later=f.api.publishClip('Audio suggests',[],1000,new AbortController().signal,()=>true,context);await f.api.leave();gate.resolve({roomId:'room',sourceKey:'source',clipId:'late',durationMs:1000});await later;f.api.setEventScope('room','source');assert.equal(f.api.getEvent('late'),undefined);assert.equal(f.api.getEvent('committed'),undefined);
+ let current=true,gate=defer(),entered=defer();f.room.publish=()=>{entered.resolve();return gate.promise};const first=f.api.publishClip('Audio suggests',[],1000,new AbortController().signal,()=>current,context);await entered.promise;gate.resolve({roomId:'room',sourceKey:'source',clipId:'committed',durationMs:1000});current=false;await first;assert.equal(f.api.getEvent('committed').current,false);
+ gate=defer();entered=defer();const later=f.api.publishClip('Audio suggests',[],1000,new AbortController().signal,()=>true,context);await entered.promise;await f.api.leave();gate.resolve({roomId:'room',sourceKey:'source',clipId:'late',durationMs:1000});await later;f.api.setEventScope('room','source');assert.equal(f.api.getEvent('late'),undefined);assert.equal(f.api.getEvent('committed'),undefined);
 });
 
 test('test-mode event lineage exposes only exact committed host card and bounded independent snapshots',async()=>{
@@ -628,12 +628,16 @@ test('background clip preparation and scrolling never start media',async()=>{
 
 test('viewer match panel waits for a real score while host controls stay available',async()=>{
  const f=await fixture();f.api.connect();f.api.authenticatePlayback();f.api.setRole('viewer');f.api.renderClips();assert.equal(f.elements('match-panel').classList.contains('hidden'),true);
- globalThis.__clip.matchScore={kind:'score',issuedAtMs:Date.now(),score:{home:'A',away:'B',homeGoals:1,awayGoals:0,minute:25}};f.api.renderClips();assert.equal(f.elements('match-panel').classList.contains('hidden'),false);assert.equal(f.elements('scoreboard-goals').textContent,'1–0');
+ globalThis.__clip.matchScore={kind:'score',issuedAtMs:Date.now(),score:{home:'A',away:'B',homeGoals:1,awayGoals:0,minute:25}};f.api.renderClips();assert.equal(f.elements('match-panel').classList.contains('hidden'),false);const earlierScore=f.elements('match-context').children[1].children[0];assert.equal(earlierScore.hidden,false);assert.equal(earlierScore.children[1].textContent,'A 1 – 0 B · minute 25');
  globalThis.__clip.matchScore=undefined;f.api.renderClips();assert.equal(f.elements('match-panel').classList.contains('hidden'),true);f.api.setRole('host');f.api.renderClips();assert.equal(f.elements('match-panel').classList.contains('hidden'),false);
 });
 
-test('viewing settings remain accessible under connection details without an empty standalone box',async()=>{
- const html=await readFile('index.html','utf8'),connection=html.indexOf('<summary>Connection details and viewing options</summary>'),settings=html.indexOf('<details id="viewing-options">'),prior=html.indexOf('<p id="clip-picture-status"');assert(connection>prior);assert(settings>connection);assert(html.indexOf('<summary>Temporary browser copies</summary>',settings)>settings);
+test('viewing and storage settings are nested under Room settings',async()=>{
+ const html=await readFile('index.html','utf8');
+ const settings=html.match(/<details id="room-controls"[^>]*><summary>Room settings<\/summary>([\s\S]*?)<footer>/)?.[1];
+ assert(settings);
+ assert.match(settings,/<summary>Viewing and data settings<\/summary><details id="viewing-options"><summary>Playback and downloads<\/summary>/);
+ assert.match(settings,/<details id="clip-storage"><summary>Temporary browser copies<\/summary>/);
 });
 
 test('manual capture requests quiet local playback once, handles rejection and never retries the picker',async()=>{
@@ -646,9 +650,29 @@ test('manual capture handles missing capture support and a video-only stream',as
  navigator.mediaDevices.getDisplayMedia=()=>Promise.resolve(f.stream);await f.api.recordClip();assert(f.api.capture());assert.equal(f.stream.getAudioTracks().length,0);f.elements('clip-cancel').onclick();assert.equal(f.track.readyState,'ended');
 });
 
+test('a sharer’s sound control includes local tab sound and returns to the post label after release',async()=>{
+ const f=await fixture(),nativeAudio=globalThis.Audio,monitor=new Element();
+ const sound=Object.assign(new EventTarget(),{readyState:'live',getSettings:()=>({suppressLocalAudioPlayback:true}),stop(){this.readyState='ended'}});
+ Object.assign(f.track,{getSettings:()=>({displaySurface:'browser'}),addEventListener(){},removeEventListener(){}});
+ f.stream.getTracks=()=>[f.track,sound];f.stream.getAudioTracks=()=>[sound];
+ globalThis.Audio=class{constructor(){return monitor}};
+ try{
+  const pending=f.api.recordClip();f.gate.resolve(f.stream);await pending;await tick();
+  const control=f.elements('stream-sound');
+  assert.equal(control.textContent,'Mute sound here');
+  document.hidden=true;document.dispatchEvent(new Event('visibilitychange'));
+  assert.equal(monitor.muted,false);
+  control.onclick();
+  assert.equal(control.textContent,'Unmute sound here');
+  assert.equal(monitor.muted,true);
+  f.elements('clip-cancel').onclick();
+  assert.equal(control.textContent,'Unmute post');
+  assert.equal(monitor.srcObject,null);
+ }finally{if(nativeAudio)globalThis.Audio=nativeAudio;else delete globalThis.Audio;}
+});
 
 test('post end never starts another video or overrides reader movement',async()=>{
- const f=await fixture({testMode:true,layoutViewport:true});f.api.setRole('viewer');f.api.connect();f.api.authenticatePlayback();const card={clipId:'end',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1,manifest:{lengthBytes:1,sha256:'a'.repeat(64)}};f.room.list=()=>[card];f.room.download=async()=>[Uint8Array.of(1)];const video=f.elements('clip-player');let plays=0;video.play=()=>{plays++;video.paused=false;return Promise.resolve()};f.api.addClip(card);f.api.renderClips();f.api.request('end','play');await tick();readyVideo(f);await tick();window.scrollY=510;window.dispatchEvent(new Event('scroll'));video.ended=true;video.dispatchEvent(new Event('ended'));await tick();assert.equal(plays,1);assert.equal(f.api.programme().selection.finishReason,'ended');assert.equal(window.scrollY,510);
+ const f=await fixture({testMode:true,layoutViewport:true});f.api.setRole('viewer');f.api.connect();f.api.authenticatePlayback();const card={clipId:'end',caption:'Shared clip',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1,manifest:{lengthBytes:1,sha256:'a'.repeat(64)}};f.room.list=()=>[card];f.room.download=async()=>[Uint8Array.of(1)];const video=f.elements('clip-player');let plays=0;video.play=()=>{plays++;video.paused=false;return Promise.resolve()};f.api.addClip(card);f.api.renderClips();f.api.request('end','play');await tick();readyVideo(f);await tick();window.scrollY=510;window.dispatchEvent(new Event('scroll'));video.ended=true;video.dispatchEvent(new Event('ended'));await tick();assert.equal(plays,1);assert.equal(f.api.programme().selection.finishReason,'ended');assert.equal(window.scrollY,510);
 });
 
 test('Leave pauses an active post before a held durable write settles',async()=>{

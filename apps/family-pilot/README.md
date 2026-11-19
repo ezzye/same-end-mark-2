@@ -40,16 +40,19 @@ Default pilot parameters: at most eight room participants, four-hour room validi
 
 ## Build and local checks
 
-Node.js 20.19 or newer, npm and an installed Google Chrome are required for the current browser harnesses:
+Use the Node.js version in [`.node-version`](.node-version) with its bundled npm. The browser harnesses also require an installed Google Chrome.
 
 ```sh
 npm ci
+npm run prepare:transcription -- --download
 npm run build
 npm run verify
 npm run test:stress
 npm run test:media
 npm run test:startup
 ```
+
+`npm test` discovers every `checks/**/*.test.mjs` file and runs against the local build. The source qualification workflow is configured for pull requests and pushes to `main`. It compares the complete static release from two fresh builds of the same source commit. The native process accounting check requires macOS.
 
 Viewers verify source signatures with a bundled, pinned portable Ed25519 verifier, so native WebCrypto Ed25519 is required only for hosting. All receivers use the same explicit strict verification policy; source binding, freshness and the app's replay checks remain separate. This removes one capability barrier without establishing support for an older OS or browser. See the [receiver verification record](../../docs/portable-receiver-2026-10-31.md) for the policy, dependency audit limits and device prerequisites. `npm test` includes published signature vectors and independent malformed/edge-case checks; the stability suite includes a receiver with native Ed25519 deliberately denied.
 
@@ -228,7 +231,7 @@ The final-source full20 and twelve native checks passed their recorded scopes; P
 
 The [mobile reflow record](../../docs/mobile-player-reflow-2026-11-05.md) preserves a failed public phone-cadence run in which video played partly above the viewport. The stage now corrects an unscrolled layout shift while media is actively playing and following is enabled, with queued reader/assistive scroll, typing, pause and oversize guards. The original strict generated cadence and reader gates passed their local scopes; fresh public and physical/default-workload acceptance remain separate.
 
-Static custom-domain preparation: run `npm run build`, then `node scripts/prepare-pages.mjs OUTPUT CONTROL_ORIGIN AI_ORIGIN www.sameend.com` with the reviewed exact HTTPS origins and an empty output directory. The prepared result contains the public app, pinned fonts and speech assets, a hash manifest, CNAME and `.nojekyll`; it contains no room or provider credentials. Direct Pages creation for the private Mark 2 repository returned HTTP 422 under the current plan. The host is the existing public `ezzye/same-end` repository's dedicated `mark2-live` branch using legacy Pages. The actual sameend.com HTTPS page redirects to www; all 20 public assets and the public generated A/V smoke passed. Locally staged fulfillment is a separate scope. The domain and DNS configuration were retained, and Mark 1 source/backend were not deleted. Set `ADDITIONAL_FRONTEND_ORIGINS` to a JSON array of exact HTTPS origins when explicitly deploying the coordinator; omission preserves an existing parameter. The AI provider key remains a server-side stack parameter. See [ADR 036](../../docs/decisions/036-static-domain.md) and the [release evidence ledger](../../docs/card-stream-release-2026-11-06.md) for scope and remaining verification.
+To prepare the static custom-domain release, use a clean checkout of the approved commit. Run `npm ci`, prepare the integrity-checked transcription model with `npm run prepare:transcription -- --download` (or supply its local path with `--from`), and run `npm run build`. Then run `node scripts/prepare-pages.mjs OUTPUT CONTROL_ORIGIN AI_ORIGIN www.sameend.com` with the reviewed exact HTTPS origins and an empty output directory outside the checkout. The preparer checks that the built assets still match the clean source revision. The public HTML and manifest identify that source commit, and the manifest lists the hashes of the prepared assets. The output contains the public app, pinned fonts and speech assets, CNAME and `.nojekyll`, and excludes room and provider credentials. Direct Pages creation for the private Mark 2 repository returned HTTP 422 under the current plan. The host is the existing public `ezzye/same-end` repository's dedicated `mark2-live` branch using legacy Pages. The actual sameend.com HTTPS page redirects to www; all 20 public assets and the public generated A/V smoke passed. Locally staged fulfillment is a separate scope. The domain and DNS configuration were retained, and Mark 1 source/backend were not deleted. Set `ADDITIONAL_FRONTEND_ORIGINS` to a JSON array of exact HTTPS origins when explicitly deploying the coordinator; omission preserves an existing parameter. The AI provider key remains a server-side stack parameter. See [ADR 036](../../docs/decisions/036-static-domain.md) and the [release evidence ledger](../../docs/card-stream-release-2026-11-06.md) for scope and remaining verification.
 
 
 The actual public card-stream trial passed local English ASR and two successful DeepSeek-backed text replies with video, sound, images, supplied score/editorial/chat and replay. Its independent Editor review found garbled scorer/name and score transcripts, generic headings and repeated media scanning burden; source caveats do not resolve those quality defects. The replay AI disclosure correction in PR 97 is separately qualified by full components and affected native gates, with public screenshot evidence recorded in the release ledger. Physical listening, full-match continuity and owner acceptance remain open.

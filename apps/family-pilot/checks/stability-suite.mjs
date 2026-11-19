@@ -48,7 +48,7 @@ const checks = [
   ['playout-intent-browser.mjs'],
   ['audio-native-browser.mjs'],
   ['playback-stability-browser.mjs'],
-  ['experimental-native-audio-faults.mjs'],
+  ['experimental-native-audio-faults.test.mjs'],
   ['experimental-mp4-map.test.mjs'],
   ['experimental-paced-evidence.test.mjs'],
   ['experimental-tone-spectrum.test.mjs'],

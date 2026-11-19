@@ -30,10 +30,10 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      - name: Use Node 24
+      - name: Set up pinned Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
-          node-version: '24'
+          node-version-file: apps/family-pilot/.node-version
           cache: npm
           cache-dependency-path: apps/family-pilot/package-lock.json
       - name: Prepare private evidence directories
@@ -48,11 +48,15 @@ jobs:
           npm run prepare:transcription -- --download
           npm run build
       - name: Types and applicable source regressions
-        timeout-minutes: 4
+        timeout-minutes: 2
         run: |
           npm run check
-          npm test
-          node --test checks/clip-card-stage.test.mjs checks/media-anchoring.test.mjs checks/latest-control-layout.test.mjs
+          # The source qualification workflow runs the complete Node suite.
+          node --test --test-timeout=30000 \
+            checks/clip-card-stage.test.mjs checks/media-anchoring.test.mjs \
+            checks/latest-control-layout.test.mjs checks/room-composer-layout.test.mjs \
+            checks/room-shell-view.test.mjs checks/newest-first-view.test.mjs \
+            checks/composer-scroll-reserve.test.mjs checks/timeline-scroll-anchor.test.mjs
       - name: Freeze the declared component browser
         timeout-minutes: 3
         run: |
