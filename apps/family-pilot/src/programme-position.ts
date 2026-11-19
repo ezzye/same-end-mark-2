@@ -1,3 +1,4 @@
+import {ROOM_LIFETIME_MS} from '../room-lifetime.mjs';
 import canonicalize from 'canonicalize';
 import type {ClipCard} from './clip-contract';
 import { b64, verifySourceSignature } from './authority';
@@ -31,6 +32,7 @@ export type PositionSubject = {
 type Context = {
     roomId: string;
     sourceKey: string;
+    expiresAtMs?: number;
     privateKey?: CryptoKey;
     current: () => boolean;
     peers: () => string[];
@@ -47,7 +49,7 @@ const signature = (s: unknown): s is string => typeof s === 'string' && /^[A-Za-
 const integer = (n: unknown, min: number, max: number): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= min && n <= max;
 const exact = (o: unknown, names: string[]) => !!o && typeof o === 'object' && !Array.isArray(o) && Object.keys(o).length === names.length && names.every(n => Object.prototype.hasOwnProperty.call(o, n));
 const payload = (entry: Unsigned) => encoder.encode(canonicalize({ domain: 'same-end.programme-position.v1', entry }) || '');
-const FOUR_HOURS = 4 * 60 * 60 * 1000, LIMIT = 264;
+const LIMIT = 264;
 const itemKey = (kind: ProgrammeSubjectKind, id: string) => `${kind}:${id}`;
 /** Caller supplies an already authenticated local subject, including its current signature. */
 export function validateProgrammePosition(value: unknown, roomId: string, sourceKey: string, subject: PositionSubject, now = Date.now()): ProgrammePosition {
@@ -56,12 +58,12 @@ export function validateProgrammePosition(value: unknown, roomId: string, source
         e.type !== 'programme-position' || e.version !== 'semk2-programme-position/1' || e.roomId !== roomId || e.sourceKey !== sourceKey || !key(sourceKey) ||
         !exact(e.subject, ['kind', 'id', 'signature']) || !['clip', 'transcript'].includes(e.subject.kind) || !key(e.subject.id) || !signature(e.subject.signature) ||
         !subject || subject.signature !== e.subject.signature || !key(e.recordingId) ||
-        !integer(e.startMs, -300, FOUR_HOURS) || !integer(e.endMs, -299, FOUR_HOURS) || e.endMs <= e.startMs ||
+        !integer(e.startMs, -300, ROOM_LIFETIME_MS) || !integer(e.endMs, -299, ROOM_LIFETIME_MS) || e.endMs <= e.startMs ||
         e.endMs - e.startMs > (e.subject.kind === 'clip' ? 180000 : 10000) ||
         (e.precision !== 'exact' && e.precision !== 'estimated') ||
         !integer(e.uncertaintyMs, e.precision === 'exact' ? 0 : 1, e.precision === 'exact' ? 0 : 10000) ||
         !integer(e.issuedAtMs, 0, Number.MAX_SAFE_INTEGER) || e.issuedAtMs > now + 60000 ||
-        !integer(e.expiresAtMs, e.issuedAtMs + 1, Number.MAX_SAFE_INTEGER) || e.expiresAtMs <= now || e.expiresAtMs - e.issuedAtMs > FOUR_HOURS ||
+        !integer(e.expiresAtMs, e.issuedAtMs + 1, Number.MAX_SAFE_INTEGER) || e.expiresAtMs <= now || e.expiresAtMs - e.issuedAtMs > ROOM_LIFETIME_MS ||
         (e.subject.kind === 'clip' && (!integer(subject.expiresAtMs, 0, Number.MAX_SAFE_INTEGER) || !integer(subject.durationMs, 1, 180000))) ||
         (subject.expiresAtMs !== undefined && (!integer(subject.expiresAtMs, 0, Number.MAX_SAFE_INTEGER) || e.expiresAtMs > subject.expiresAtMs)) ||
         (subject.durationMs !== undefined && (!integer(subject.durationMs, 1, 180000) || Math.abs((e.endMs - e.startMs) - subject.durationMs) > 100 + 2 * e.uncertaintyMs)) ||
@@ -91,7 +93,7 @@ export function formatProgrammeAge(ref: Pick<ProgrammePosition, 'recordingId' | 
     recordingId: string;
     edgeMs: number;
 } | undefined): string {
-    if (!ref || !latest || !key(ref.recordingId) || ref.recordingId !== latest.recordingId || !integer(ref.endMs, -300, FOUR_HOURS) || !integer(latest.edgeMs, -300, FOUR_HOURS) || latest.edgeMs < ref.endMs)
+    if (!ref || !latest || !key(ref.recordingId) || ref.recordingId !== latest.recordingId || !integer(ref.endMs, -300, ROOM_LIFETIME_MS) || !integer(latest.edgeMs, -300, ROOM_LIFETIME_MS) || latest.edgeMs < ref.endMs)
         return 'Position unknown';
     const seconds = Math.floor((latest.edgeMs - ref.endMs) / 1000);
     if (seconds < 60)
@@ -201,7 +203,7 @@ export function createProgrammePositions() {
                 throw Error('Programme position room limit reached');
             issuedClock = issuedAtMs;
             issuedFloors.set(scope, issuedAtMs);
-            const unsigned: Unsigned = { type: 'programme-position', version: 'semk2-programme-position/1', roomId: c.roomId, sourceKey: c.sourceKey, subject: { kind, id, signature: subject.signature }, recordingId: input.recordingId, startMs: input.startMs, endMs: input.endMs, precision: input.precision, uncertaintyMs: input.uncertaintyMs, issuedAtMs, expiresAtMs: Math.min(now + FOUR_HOURS, subject.expiresAtMs ?? now + FOUR_HOURS) };
+            const unsigned: Unsigned = { type: 'programme-position', version: 'semk2-programme-position/1', roomId: c.roomId, sourceKey: c.sourceKey, subject: { kind, id, signature: subject.signature }, recordingId: input.recordingId, startMs: input.startMs, endMs: input.endMs, precision: input.precision, uncertaintyMs: input.uncertaintyMs, issuedAtMs, expiresAtMs: Math.min(now + ROOM_LIFETIME_MS, c.expiresAtMs ?? Infinity, subject.expiresAtMs ?? Infinity) };
             pending++;
             try {
                 const signed = b64(new Uint8Array(await crypto.subtle.sign('Ed25519', c.privateKey, payload(unsigned))));

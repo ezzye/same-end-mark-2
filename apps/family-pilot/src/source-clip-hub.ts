@@ -712,6 +712,12 @@ export function createSourceClipHub(initial:Options){
    finally{releaseAfterDigests(release,engine)}
   },
   exportCan(binding:ExportBinding){const c=find(stillParentId(binding.postId)),a=admissions.get(stillParentId(binding.postId));return !!c&&!!a&&sameGrant(a,sourceOf(c))&&binding.sourceKey===c.sourceKey&&!!options.resolveExport?.(binding)&&c.exports.canExport(binding)},
+  exportLocalConsent(binding:ExportBinding){
+   const c=find(stillParentId(binding.postId)),a=admissions.get(stillParentId(binding.postId));
+   if(!c?.local||binding.sourceKey!==c.sourceKey)return;
+   const source=sourceOf(c);
+   return current()&&!!a&&sameGrant(a,source)&&!!options.resolveExport?.(binding)&&options.mayPublish(source,'',true)&&!!options.exportConsent?.(source);
+  },
   exportRequest(binding:ExportBinding){const c=find(stillParentId(binding.postId)),a=admissions.get(stillParentId(binding.postId));if(!c||!a||!sameGrant(a,sourceOf(c))||binding.sourceKey!==c.sourceKey||!options.resolveExport?.(binding))return false;if(c.local)return c.exports.issueLocal(binding);const peer=options.publisherPeer?.(sourceOf(c));return !!peer&&c.exports.request(peer,binding)},
   async revokeLocalExports(){return (await Promise.all([...contexts.values()].filter(c=>c.local).map(c=>c.exports.revokeAll()))).every(Boolean)},
   captionFor(card:ClipCard):ClipCaptionReading{

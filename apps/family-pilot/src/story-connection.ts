@@ -1,3 +1,5 @@
+import {ROOM_LIFETIME_MS} from '../room-lifetime.mjs';
+
 type Clock = {mono:number;wall:number};
 type Options = {
  current:()=>boolean;
@@ -32,22 +34,23 @@ export function createStoryConnection(options:Options){
  function arm(ms:number){stopTimer();timer=schedule(()=>{timer=undefined;wake()},ms)}
  // A hung renewal must not extend permission to retain the selected screen.
  // This deadline is independent of the retry timer and is fenced by stop().
+ const remaining=(from:Clock,to:Clock)=>Math.min(expires-to.wall, Math.min(ROOM_LIFETIME_MS,expires-from.wall)-elapsed(from,to));
+ const expiryMessage='This room has reached its time limit. Start a new room to invite people again.';
  function armExpiry(){
   if(!start||!options.preserveCapture)return;
-  const clock=now(),remaining=Math.max(0,Math.min(expires-clock.wall,4*60*60*1000-elapsed(start,clock)));
-  expiryTimer=schedule(()=>{expiryTimer=undefined;if(!start)return;const clock=now();if(clock.wall>=expires||elapsed(start,clock)>=4*60*60*1000)end('This room has reached its time limit. Stop and start a new room to invite people again.');else armExpiry()},Math.max(1,remaining));
+  expiryTimer=schedule(()=>{expiryTimer=undefined;if(!start)return;if(remaining(start,now())<=0)end(expiryMessage);else armExpiry()},Math.max(1,remaining(start,now())));
  }
  function wake(lost=false){
   if(!start||!renewed||!options.current()){stop();return}
   const current=now();
-  if(current.wall>=expires||elapsed(start,current)>=4*60*60*1000)return end('This room has reached its time limit. Stop and start a new room to invite people again.');
+  if(remaining(start,current)<=0)return end(expiryMessage);
   if(running){again ||= lost;return}
   if(cooldownUntil>current.mono){arm(Math.min(60000,cooldownUntil-current.mono));return}
   if(cooldownUntil){cooldownUntil=0;attempts=0}
   if(!lost&&!retryFailed&&options.connected()&&elapsed(renewed,current)<90*60*1000)return arm(Math.min(60000,90*60*1000-elapsed(renewed,current)));
-  // Closing the last member would delete the room. Do not rotate an empty room.
+  // Avoid reconnecting a healthy room while there are no other participants.
   if(options.connected()&&!options.hasParticipants()){
-   // A capture failure must not rotate the sole socket and delete its room.
+   // A capture failure can retry locally without rotating the sole socket.
    // Wait within the same bounded retry allowance for another participant.
    if(retryFailed&&!options.retryLocal){
     if(attempts>=maxAttempts){if(options.preserveCapture){cooldownUntil=current.mono+60000;options.status('Recording is paused. The selected screen remains shared while we retry.');return arm(60000)}return end('Recording could not restart. The room is still open; stop and start sharing again.');}

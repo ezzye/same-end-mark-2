@@ -1,6 +1,6 @@
 import {makeProgrammeListingHandler} from './programme-listing.mjs';
 import {createMediaLadderService} from './media-ladder-service.mjs';
-import {ROOM_LIFETIME_MS} from '../room-lifetime.mjs';
+import {DAY_ROOM_HOURS, LEGACY_ROOM_LIFETIME_MS, ROOM_LIFETIME_MS} from '../room-lifetime.mjs';
 import {descriptionAllowed,validDescription} from './description-relay.mjs';
 import {makeKinesisTurnProvider} from './turn-provider.mjs';
 import {holderInventoryValid,holderLookupValid,replaceHolderInventory,holderLookupAllowed,findHolders} from './holder-directory.mjs';
@@ -17,7 +17,7 @@ import {randomBytes, createHash, timingSafeEqual} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import {ASR_HTTP_ASSETS} from '../asr-assets.mjs';
 import {PAGE_ASSETS} from '../photo-assets.mjs';
-import {readRenditionAssets} from '../scripts/read-rendition-assets.mjs';
+import {readRenditionAssets,readPreviousRenditionAsset} from '../scripts/read-rendition-assets.mjs';
 import {makeStateStore} from './state-store.mjs';
 import {makePublicAdmission} from './public-admission.mjs';
 import {roomStorageKey as keyForRoom,standaloneRoomId} from '../room-storage-key.mjs';
@@ -37,7 +37,7 @@ const available=(room,now)=>room&&room.expiresAtMs>now&&(!room.pendingUntil||roo
 const copy=x=>structuredClone(x);
 
 // Storage contract supports optimistic, multi-item compare-and-swap; tests inject a memory implementation.
-export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup=false,iceServers=[],turnProvider,now=()=>Date.now(),readAsset,readTranscriptionAsset,readFontAsset,commentary,programmeLookup,additionalFrontendOrigins=[],publicCreation=false,publicIdentitySecret,deliveryPolicy,audioDeliveryPolicy,renditionAssets,mediaLadder:mediaLadderConfiguration,logAdmission=entry=>console.log(JSON.stringify(entry))}={}){
+export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup=false,iceServers=[],turnProvider,now=()=>Date.now(),readAsset,readTranscriptionAsset,readFontAsset,commentary,programmeLookup,additionalFrontendOrigins=[],publicCreation=false,publicIdentitySecret,deliveryPolicy,audioDeliveryPolicy,renditionAssets,previousRenditionAsset,mediaLadder:mediaLadderConfiguration,logAdmission=entry=>console.log(JSON.stringify(entry))}={}){
  deliveryPolicy=deliveryPolicy===undefined?deliverySettingsFromJson(process.env.PILOT_DELIVERY_POLICY_JSON):deliverySettings(deliveryPolicy);
  audioDeliveryPolicy=audioDeliveryPolicy===undefined?audioDeliverySettingsFromJson(process.env.PILOT_AUDIO_DELIVERY_POLICY_JSON):audioDeliverySettings(audioDeliveryPolicy);
  if(!store||!post||!disconnect||typeof secret!=='string'||secret.length<32||!/^wss:\/\//.test(signalUrl||''))throw Error('Invalid coordinator configuration');
@@ -97,9 +97,10 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
   }
   if(path==='/api/directory'&&['GET','POST'].includes(method)){const result=await directory(method,body);return answer(result.status,result.data);}
   if(method==='GET'&&path==='/health')return answer(200,{ok:true,mediaServer:false});
-  if(method==='GET'&&path==='/api/config')return answer(200,{testMode:false,screenVisionAvailable:false,deliveryPolicy,audioDeliveryPolicy,...(mediaLadder?{mediaLadder:mediaLadder.config}:{}),...(holderLookup?{holderLookup:1}:{}),...(renditionAssets?{renditionWorker:renditionAssets.asset}:{}),publicCreation:admission.enabled,signalUrl,socketAuth:'ticket',viewerResume:true,publisherAuthority:1,memberHistory:1,publisherPostIndex:1,publisherPostPerSource:32,publisherCaptionIndex:1,publisherRenditionIndex:1,publisherLadderIndex:2,publisherAudioIndex:1,publisherStillIndex:1,roomChatVersion:1,chatRoomProfile:CHAT_ROOM_PROFILE,maxPeers:8,...(ai?{commentary:ai}:{})});
+  if(method==='GET'&&path==='/api/config')return answer(200,{testMode:false,screenVisionAvailable:false,deliveryPolicy,audioDeliveryPolicy,...(mediaLadder?{mediaLadder:mediaLadder.config}:{}),...(holderLookup?{holderLookup:1}:{}),...(renditionAssets?{renditionWorker:renditionAssets.asset}:{}),publicCreation:admission.enabled,signalUrl,socketAuth:'ticket',viewerResume:true,publisherAuthority:1,memberHistory:1,publisherPostIndex:1,publisherPostPerSource:32,publisherCaptionIndex:1,publisherRenditionIndex:1,publisherLadderIndex:2,publisherAudioIndex:1,publisherStillIndex:1,roomChatVersion:1,chatRoomProfile:CHAT_ROOM_PROFILE,roomLifetimeHours:DAY_ROOM_HOURS,maxPeers:8,...(ai?{commentary:ai}:{})});
   if(method==='GET'&&(path==='/'||path==='/app.js')){const data=await readAsset(path);return answer(200,data,{'Content-Type':path==='/'?'text/html; charset=utf-8':'text/javascript; charset=utf-8'});}
-  if(method==='GET'&&renditionAssets&&path===renditionAssets.asset.path)return {...answer(200,renditionAssets.bytes.toString('base64'),{'Content-Type':renditionAssets.asset.mime,'Cache-Control':'public, max-age=31536000, immutable'}),isBase64Encoded:true};
+  const rendition=path===renditionAssets?.asset.path?renditionAssets:path===previousRenditionAsset?.asset.path?previousRenditionAsset:undefined;
+  if(method==='GET'&&rendition)return {...answer(200,rendition.bytes.toString('base64'),{'Content-Type':rendition.asset.mime,'Cache-Control':'public, max-age=31536000, immutable'}),isBase64Encoded:true};
   if(method==='GET'&&Object.hasOwn(PAGE_ASSETS,path)){
    if(!readFontAsset)return answer(404,{error:'Font assets unavailable'});
    const asset=PAGE_ASSETS[path],data=Buffer.from(await readFontAsset(path));
@@ -118,7 +119,7 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
    if((isPilot&&!hasKey)||(hasKey&&!equal(h['x-create-key'],secretHash)))return answer(403,{error:'Host access key required'});
    const isPublic=!hasKey;
    if(isPublic&&!admission.enabled)return answer(403,{error:'Host access key required'});
-   if(!(exact(body,['sourceKey'])&&body.profile===undefined||exactV2(body,['sourceKey','profile'])&&[PROFILE_V2,CHAT_ROOM_PROFILE].includes(body.profile))||!safeKey(body.sourceKey)||body.profile!==undefined&&!validSourceKeyV2(body.sourceKey))return answer(400,{error:'Invalid source key'});
+   if(!(exact(body,['sourceKey'])&&body.profile===undefined||exactV2(body,['sourceKey','profile'])&&[PROFILE_V2,CHAT_ROOM_PROFILE].includes(body.profile)||exactV2(body,['sourceKey','profile','roomLifetimeHours'])&&body.profile===CHAT_ROOM_PROFILE&&body.roomLifetimeHours===DAY_ROOM_HOURS)||!safeKey(body.sourceKey)||body.profile!==undefined&&!validSourceKeyV2(body.sourceKey))return answer(400,{error:'Invalid source key'});
    if(isPublic&&!admission.hasTrustedAddress(event.requestContext?.http?.sourceIp))return answer(403,{error:'Room creation unavailable'});
    const nowMs=now(),hostToken=random(32),viewerToken=random(32);
    const denied=()=>{
@@ -129,7 +130,7 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
     try{logAdmission(record)}catch{} // Diagnostics must not change the admission decision.
     return answer(429,{error,code,reasons,...(requestId?{requestId}:{})});
    };
-   const expiresAtMs=nowMs+ROOM_LIFETIME_MS;
+   const expiresAtMs=nowMs+(body.roomLifetimeHours===DAY_ROOM_HOURS?ROOM_LIFETIME_MS:LEGACY_ROOM_LIFETIME_MS);
    const reserveRoom=async(roomId,old)=>{
     const room={roomId,hostHash:hash(hostToken),viewerHash:hash(viewerToken),sourceKey:body.sourceKey,...(body.profile?{profile:body.profile}:{}),...(isPublic?{creationClass:'public'}:{}),expiresAtMs,pendingUntil:nowMs+120000,members:{},head:null,lastHeadSequence:-1,epochId:null};
     if(await store.transact([roomWrite(old,room)]))return answer(201,{roomId,hostToken,viewerToken,sourceKey:body.sourceKey,expiresAtMs,...(body.profile?{profile:body.profile}:{})});
@@ -163,7 +164,9 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
      // Socket-ticket admission only; directory requests retain existing capacity behavior.
      // Only an authenticated admission may claim the room-wide cooldown. Never
      // evict on age, a timeout, or an error other than API Gateway Gone.
-     if(probed||room.capacityProbeUntil>now())return answer(403,{error:new RoomCapacityError().message,code:'room-full'});
+     if(probed||room.capacityProbeUntil>now())return hostConflict
+      ?answer(403,{error:'Your room is open in another tab. Close that tab and try again.',code:'owner-active'})
+      :answer(403,{error:new RoomCapacityError().message,code:'room-full'});
      room.capacityProbeUntil=now()+10000;if(!await store.transact([roomWrite(item,room)]))continue;probed=true;
      const candidates=hostConflict?currentMembers.filter(([,m])=>m.ready&&m.role==='host'):currentMembers.filter(([,m])=>m.ready);
      await Promise.all(candidates.map(async([id,member])=>{
@@ -297,9 +300,13 @@ async function production(){
  const db=new DynamoDBClient({}),api=new ApiGatewayManagementApiClient({endpoint:process.env.WS_ENDPOINT}),table=process.env.TABLE_NAME;
  const store=makeStateStore({db,table,GetItemCommand,TransactWriteItemsCommand,QueryCommand});
  const turnProvider=process.env.PILOT_TURN_CHANNEL_ARN?await makeKinesisTurnProvider(process.env.PILOT_TURN_CHANNEL_ARN):undefined;
- const renditionAssets=await readRenditionAssets(new URL('./',import.meta.url)).catch(()=>undefined);
+ const root=new URL('./',import.meta.url);
+ const [renditionAssets,previousRenditionAsset]=await Promise.all([
+  readRenditionAssets(root).catch(()=>undefined),
+  readPreviousRenditionAsset(root).catch(()=>undefined),
+ ]);
  let mediaLadder;if(process.env.MEDIA_LADDER_ENABLED==='true'){try{const {createAwsMediaLadderCloud}=await import('./media-ladder-aws.mjs');const region=process.env.MEDIA_LADDER_REGION||process.env.AWS_REGION,bucket=process.env.MEDIA_LADDER_BUCKET;if(!process.env.MEDIA_LADDER_STATE_TABLE)throw Error('Missing processing state table');mediaLadder={enabled:true,store:makeStateStore({db:new DynamoDBClient({region}),table:process.env.MEDIA_LADDER_STATE_TABLE,GetItemCommand,TransactWriteItemsCommand,QueryCommand}),storageOrigin:`https://${bucket}.s3.${region}.amazonaws.com`,cloud:await createAwsMediaLadderCloud({region,bucket,queueUrl:process.env.MEDIA_LADDER_QUEUE_URL,resultTable:process.env.MEDIA_LADDER_RESULT_TABLE})};}catch{console.warn('Optional media preparation configuration unavailable')}}
- return makeAdapter({store,renditionAssets,mediaLadder,turnProvider,holderLookup:process.env.PILOT_HOLDER_LOOKUP==='1',publicCreation:process.env.PUBLIC_CREATION_ENABLED==='true',publicIdentitySecret:process.env.PUBLIC_IDENTITY_SECRET,additionalFrontendOrigins:process.env.ADDITIONAL_FRONTEND_ORIGINS||'[]',commentary:process.env.PILOT_COMMENTARY_URL?{url:process.env.PILOT_COMMENTARY_URL,available:process.env.PILOT_COMMENTARY_ENABLED==='true'}:undefined,secret:process.env.PILOT_CREATE_SECRET,signalUrl:process.env.SIGNAL_URL,iceServers:JSON.parse(process.env.PILOT_ICE_SERVERS||'[]'),post:(id,data,options)=>api.send(new PostToConnectionCommand({ConnectionId:id,Data:Buffer.from(data)}),options),disconnect:id=>api.send(new DeleteConnectionCommand({ConnectionId:id})),readAsset:path=>readFile(new URL(path==='/'?'./index.html':'./app.js',import.meta.url),'utf8'),readTranscriptionAsset:path=>readFile(new URL('.'+path,import.meta.url)),readFontAsset:path=>readFile(new URL('.'+path,import.meta.url))});
+ return makeAdapter({store,renditionAssets,previousRenditionAsset,mediaLadder,turnProvider,holderLookup:process.env.PILOT_HOLDER_LOOKUP==='1',publicCreation:process.env.PUBLIC_CREATION_ENABLED==='true',publicIdentitySecret:process.env.PUBLIC_IDENTITY_SECRET,additionalFrontendOrigins:process.env.ADDITIONAL_FRONTEND_ORIGINS||'[]',commentary:process.env.PILOT_COMMENTARY_URL?{url:process.env.PILOT_COMMENTARY_URL,available:process.env.PILOT_COMMENTARY_ENABLED==='true'}:undefined,secret:process.env.PILOT_CREATE_SECRET,signalUrl:process.env.SIGNAL_URL,iceServers:JSON.parse(process.env.PILOT_ICE_SERVERS||'[]'),post:(id,data,options)=>api.send(new PostToConnectionCommand({ConnectionId:id,Data:Buffer.from(data)}),options),disconnect:id=>api.send(new DeleteConnectionCommand({ConnectionId:id})),readAsset:path=>readFile(new URL(path==='/'?'./index.html':'./app.js',import.meta.url),'utf8'),readTranscriptionAsset:path=>readFile(new URL('.'+path,import.meta.url)),readFontAsset:path=>readFile(new URL('.'+path,import.meta.url))});
 }
 export async function handler(event){cached??=production();return (await cached)(event);}
 

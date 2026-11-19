@@ -1,6 +1,6 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {build} from 'esbuild';
 const b=await build({entryPoints:['src/shared-post-reference.ts','src/public-room-link.ts','src/editor-share-caption.ts'],bundle:true,format:'esm',platform:'browser',outdir:'out',write:false});const load=async name=>import('data:text/javascript;base64,'+Buffer.from(b.outputFiles.find(x=>x.path.endsWith(name+'.js')).contents).toString('base64'));
-const {validSharedPost,editorPostReference,matchesEditorPost}=await load('shared-post-reference');const {directRoomLink,parseDirectRoomLink}=await load('public-room-link');const {editorShareCaption,editorShareText}=await load('editor-share-caption');
+const {validSharedPost,editorPostReference,matchesEditorPost}=await load('shared-post-reference');const {directRoomLink,parseDirectRoomLink}=await load('public-room-link');const {editorShareCaption,editorShareText,openingThatFits}=await load('editor-share-caption');
 const id='E'.repeat(43),source='S'.repeat(43),room='R'.repeat(22),cap='C'.repeat(43),ref=`ai:${id}:${source}`;
 test('an Editor post reference is the signed entry id and its source key, with exact syntax',()=>{
  assert.equal(editorPostReference({id,sourceKey:source}),ref);assert(validSharedPost(ref));assert(matchesEditorPost(ref,{id,sourceKey:source}));
@@ -41,4 +41,14 @@ test('default caption includes the weight of the actual prepared URL', async () 
  const caption=editorShareCaption(entry,link);
  assert(caption.includes('Penalty given'));
  assert(twitterText.parseTweet(editorShareText(caption,entry,link)).valid);
+});
+
+test('a compact introduction keeps abbreviations intact and does not cut a correction',()=>{
+ const opening='The U.S. team leads. England have time to respond.';
+ assert.equal(openingThatFits(opening,candidate=>candidate.length<30),'The U.S. team leads.');
+ assert.equal(openingThatFits('Mr. Smith was at the far post. They score.',candidate=>candidate.length<20),'');
+ assert.equal(openingThatFits('First sentence. Unfinished second phrase',()=>true),'First sentence.');
+ const correction='The room initially called it a goal. The replay shows the ball went wide. '+'The published score is unchanged. '.repeat(12);
+ const caption=editorShareCaption({headline:'Correction',kind:'correction',text:correction});
+ assert.equal(caption,'Correction. '+correction.trim());
 });

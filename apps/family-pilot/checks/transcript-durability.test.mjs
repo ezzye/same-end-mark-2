@@ -6,9 +6,9 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 
-// Exercise the production signing and verification paths at the four-hour ID boundary.
+// Exercise production signing and verification across the previous transcript cap.
 // Slower CI hosts verify 64,000 Ed25519 signatures in this case.
-test('a four-hour paced transcript fits bounded ID history, keeps only 200 texts, and rejects old replays',{timeout:10*60_000},async()=>{
+test('a day-long room can keep transcribing past the old cap and rejects replays of evicted text',{timeout:10*60_000},async()=>{
  const dir=await mkdtemp(join(tmpdir(),'same-end-transcript-durability-'));
  const originalNow=Date.now;
  try{
@@ -26,12 +26,15 @@ test('a four-hour paced transcript fits bounded ID history, keeps only 200 texts
   assert.equal(host.list().length,200);assert.equal(viewer.list().length,200);
   assert.equal(viewer.list()[0].text,'speech 31800');
   assert.equal(viewer.list().at(-1).text,'speech 31999');
-  await assert.rejects(host.publish('over the bounded ID limit',16000000,16000450),/limit/);
+  time+=500;
+  await host.publish('past the old cap',16000000,16000450);
   time+=10000;viewer.receive('host',firstRaw);host.receive('viewer',firstRaw);
-  assert.equal(hostAdded,32000);assert.equal(viewerAdded,32000);
-  assert.equal(viewer.list()[0].text,'speech 31800');
+  assert.equal(hostAdded,32001);assert.equal(viewerAdded,32001);
+  assert.equal(viewer.list().length,200);
+  assert.equal(viewer.list()[0].text,'speech 31801');
   host.detach();host.attach({...base,privateKey:source.privateKey});
-  await assert.rejects(host.publish('reconnect keeps lifetime bound',16001000,16001450),/limit/);
+  host.receive('viewer',firstRaw);
+  assert.equal(hostAdded,32001,'reconnect keeps the replay history');
   host.clear();host.attach({...base,privateKey:source.privateKey});
   await host.publish('new room',0,450);assert.equal(host.list().length,1);
  }finally{Date.now=originalNow;await rm(dir,{recursive:true,force:true})}

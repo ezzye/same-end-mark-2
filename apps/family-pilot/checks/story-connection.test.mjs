@@ -46,3 +46,20 @@ test('stop while renewal hangs cancels the independent expiry deadline',async()=
  const h=harness({preserveCapture:true}),d=deferred();h.connected=false;h.pending=d;h.connection.lost();h.connection.stop();assert.equal(h.timers,0);
  await h.tick(4*60*60*1000);d.resolve();await flush();assert.equal(h.endings.length,0);assert.equal(h.timers,0);
 });
+
+test('day-long rooms can reconnect after four hours and expire at their remaining monotonic deadline',async()=>{
+ const h=harness({preserveCapture:true});
+ h.connection.start(100000+24*3600000);
+ h.peers=false;
+ await h.tick(4*3600000+1);
+ assert(h.connection.active);
+ h.connected=false;
+ h.connection.lost();
+ await flush();
+ assert.equal(h.renewals,1);
+ h.connection.start(100000+24*3600000);
+ h.connection.wake();
+ h.jump(20*3600000,-1000);
+ assert.equal(h.connection.active,false,'clock rollback cannot add time to a partially elapsed room');
+ assert.equal(h.endings.length,1);
+});

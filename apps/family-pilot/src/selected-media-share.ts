@@ -1,6 +1,7 @@
 import { roomLinkPreparationMessage } from "./public-room-link";
 import { safeOutboundCaption } from "./outbound-safe";
-import { attachSocialShare } from "./social-share";
+import { attachSocialShare, startShareDownload } from "./social-share";
+import { openingThatFits } from "./editor-share-caption";
 import twitterText from "twitter-text";
 import { clipContextNote, clipSourceNote, suggestedShareCaption } from "./clip-presentation";
 import type { ClipCard } from "./clip-contract";
@@ -9,7 +10,7 @@ import type {
   ExportRepresentation,
 } from "./selected-representations";
 
-type SourceCaption = { text: string; ai: boolean; recognition?: boolean };
+type SourceCaption = { text: string; ai: boolean; recognition?: boolean; /** An Editor post: when too long to post whole, offer its opening. */ shorten?: boolean };
 
 function formatFileSize(bytes: number): string {
   if (bytes < 1000) return `${bytes} B`;
@@ -19,8 +20,9 @@ function formatFileSize(bytes: number): string {
   return `${size} (${bytes.toLocaleString()} bytes)`;
 }
 
-/** Exports only the exact signed clip selected by the user. Authority and byte
- * verification are supplied by the source-grant manager and clip room. */
+export { openingThatFits };
+
+/** Export the exact signed clip selected by the user. */
 export function createSelectedMediaShare(options: {
   list: (card: ClipCard) => ExportRepresentation[];
   current: (rep: ExportRepresentation) => boolean;
@@ -33,6 +35,11 @@ export function createSelectedMediaShare(options: {
   author?: (card: ClipCard) => string;
   caption?: (card: ClipCard) => SourceCaption | undefined;
   link: (roomId: string, signal: AbortSignal, parent: ClipCard) => Promise<string>;
+  /** Prepare the chosen media and link as soon as the dialog opens, when sharing is already permitted. */
+  autoPrepare?: boolean;
+  /** True or false for the source's own media. Other members use the signed grant. */
+  localConsent?: (rep: ExportRepresentation) => boolean | undefined;
+  linksDisabled?: () => boolean;
 }) {
   const dialog = document.createElement("dialog");
   dialog.className = "selected-share";
@@ -133,10 +140,13 @@ export function createSelectedMediaShare(options: {
   download.textContent = "Download media";
   copy.textContent = "Copy caption";
   native.textContent = "Share file";
+  native.dataset.action = "share-native";
   close.textContent = "Close";
   dialog.append(
     title,
     note,
+    status,
+    native,
     selectionLabel,
     formatNote,
     details,
@@ -147,10 +157,8 @@ export function createSelectedMediaShare(options: {
     suggestionNote,
     attribution,
     fit,
-    status,
     prepareCaption,
     prepare,
-    native,
     copy,
     download,
     close,
@@ -163,8 +171,10 @@ export function createSelectedMediaShare(options: {
     dialog, full: fullCaption, status,
     manualOpen: false,
     mediaKind: () => prepared?.rep.kind,
+    file: () => prepared?.file,
     fileReady: () => !!prepared?.file,
     valid: () => !!ready(),
+    before: selectionLabel,
   });
   document.body.append(dialog);
   let previewUrl = "",
@@ -180,6 +190,9 @@ export function createSelectedMediaShare(options: {
     prepared:
       | { rep: ExportRepresentation; file?: File; text: string; captionReady: boolean; at: number }
       | undefined;
+  const freshnessMs = 30000;
+  let verifiedFile: {rep: ExportRepresentation; file: File; at: number} | undefined;
+  let linkResource: {rep: ExportRepresentation; operation: AbortController; at: number; result: Promise<string>} | undefined;
   const drafts = new Map<string, {text:string; ai:boolean;recognition?:boolean;edited?:boolean;original:string}>();
   let draftKey = "", draftAI = false, draftRecognition = false, draftEdited = false, draftOriginal = "", sourceAuthor = "the room sharer";
 
@@ -187,6 +200,34 @@ export function createSelectedMediaShare(options: {
     options.current(rep) &&
     options.authorized(rep) &&
     rep.expiresAtMs > Date.now();
+  const fresh = (at: number) => Date.now() - at <= freshnessMs;
+  const resetResources = () => {
+    linkResource?.operation.abort();
+    linkResource = undefined;
+    verifiedFile = undefined;
+  };
+  function shareLink(rep: ExportRepresentation, signal: AbortSignal) {
+    if (!options.autoPrepare) return options.link(rep.parent.roomId, signal, rep.parent);
+    if (linkResource?.rep === rep && fresh(linkResource.at) && !linkResource.operation.signal.aborted)
+      return linkResource.result;
+    linkResource?.operation.abort();
+    const operation = new AbortController();
+    const at = Date.now();
+    const result = options.link(rep.parent.roomId, operation.signal, rep.parent);
+    const resource = linkResource = {rep, operation, at, result};
+    // Caption edits may replace the display operation while its room link
+    // is still in flight. Keep the same request under the same grant.
+    const guard = setInterval(() => {
+      if (!valid(rep) || !fresh(at)) operation.abort();
+    }, 250);
+    const stop = () => clearInterval(guard);
+    operation.signal.addEventListener("abort", stop, {once: true});
+    void result.then(stop, () => {
+      stop();
+      if (linkResource === resource) linkResource = undefined;
+    });
+    return result;
+  }
   let handoffOutcome = "";
   const expiredNotice = () =>
     [handoffOutcome, "Permission or preparation expired. Prepare again."].filter(Boolean).join(" ");
@@ -222,6 +263,12 @@ export function createSelectedMediaShare(options: {
     download.hidden = copy.hidden = native.hidden = true;
   };
   const mediaLabels: Record<ExportKind, string> = {video: "Video", audio: "Audio", image: "Image"};
+  const defaultCaption: Record<ExportKind, string> = {
+    video: "Watch this moment from our room.",
+    audio: "Listen to this moment from our room.",
+    image: "See this moment from our room.",
+  };
+  let usingDefaultCaption = false;
   const inviteLine = "Join our room:";
   let shareableNote = "", partialContext = false;
   let currentCard: ClipCard | undefined;
@@ -255,7 +302,8 @@ export function createSelectedMediaShare(options: {
     if (!dialog.open || !currentCard) return false;
     const next = readSource(currentCard);
     if (next.text === currentSource.text && next.ai === currentSource.ai &&
-        !!next.recognition === !!currentSource.recognition) return false;
+        !!next.recognition === !!currentSource.recognition &&
+        !!next.shorten === !!currentSource.shorten) return false;
     currentSource = next;
     showSource();
     run++;
@@ -287,27 +335,50 @@ export function createSelectedMediaShare(options: {
   const linkAllowance = "https://example.com/room";
   const captionWithSource = (text: string) =>
     [shareableNote, text.trim(), attribution.textContent].filter(Boolean).join("\n\n");
-  const attributionFor = (kind: ExportKind, author: string, text: string, ai: boolean, recognition: boolean, edited: boolean) => {
+  const attributionFor = (kind: ExportKind, author: string) => {
     const media = mediaLabels[kind];
     const sharer = author === "the room sharer";
     const origin = partialContext && sharer
       ? `Sharer’s ${media.toLowerCase()}`
       : `${media} from ${sharer ? "the sharer" : author}`;
     const context = partialContext ? ", limited context" : "";
-    const provenance = ai ? "Caption" : recognition ? "Transcript" : "";
-    const label = edited && recognition && !ai ? "Edited transcript" : edited ? `Edited ${provenance}` : provenance;
     return `${origin}${context}.`;
   };
   const update = () => {
     resetHandoff();
     attribution.textContent = selected
-      ? attributionFor(selected.kind, sourceAuthor, input.value, draftAI, draftRecognition, draftEdited)
+      ? attributionFor(selected.kind, sourceAuthor)
       : "";
     const result = twitterText.parseTweet(`${captionWithSource(input.value)}\n${inviteLine} ${linkAllowance}`);
     fit.textContent = `X: ${result.weightedLength}/280 weighted characters including room link allowance${result.valid ? "" : " — edit to fit"}`;
     clear();
   };
+  // Start on Share, and reuse the verified file and link when the draft settles.
+  let settle: ReturnType<typeof setTimeout> | undefined;
+  const prepareWhenReady = () => {
+    clearTimeout(settle);
+    if (!options.autoPrepare || !dialog.open || !selected || !options.current(selected)) return;
+    if (options.linksDisabled?.()) {
+      status.textContent = roomLinkPreparationMessage(Error("Shared room links are disabled by the host"));
+      return;
+    }
+    const consent = options.localConsent?.(selected);
+    if (consent === false) {
+      status.textContent = "Enable outside sharing in Room controls to share this media.";
+      return;
+    }
+    if (!options.authorized(selected) && !consent) {
+      status.textContent = "Prepare selected media to request the source author’s permission.";
+      return;
+    }
+    if (!input.value.trim() && !shareableNote) return;
+    if (!safeOutboundCaption(input.value.trim())) return;
+    prepareSelection(true);
+  };
   input.addEventListener("input", () => {
+    clearTimeout(settle);
+    settle = setTimeout(prepareWhenReady, 700);
+    usingDefaultCaption = false;
     draftEdited = input.value.trim() !== draftOriginal.trim();
     if (selected) drafts.set(draftKey, {text:input.value, ai:draftAI,recognition:draftRecognition,edited:draftEdited,original:draftOriginal});
     run++;
@@ -332,6 +403,8 @@ export function createSelectedMediaShare(options: {
     run++;
     abort?.abort();
     abort = undefined;
+    clearTimeout(settle);
+    resetResources();
     selected = undefined;
     currentCard = undefined;
     clear();
@@ -357,8 +430,10 @@ export function createSelectedMediaShare(options: {
       !selected ||
       p.rep !== selected ||
       !valid(p.rep) ||
-      Date.now() - p.at > 30000
+      !fresh(p.at) ||
+      options.linksDisabled?.()
     ) {
+      resetResources();
       clear();
       status.textContent = expiredNotice();
       return;
@@ -372,7 +447,8 @@ export function createSelectedMediaShare(options: {
 
   const watchAuthority = () => {
     if (!prepared) return;
-    if (!valid(prepared.rep) || Date.now() - prepared.at > 30000) {
+    if (!valid(prepared.rep) || !fresh(prepared.at) || options.linksDisabled?.()) {
+      resetResources();
       clear();
       status.textContent = expiredNotice();
       return;
@@ -387,6 +463,14 @@ export function createSelectedMediaShare(options: {
       status.textContent = "This media is no longer available.";
       return;
     }
+    if (options.linksDisabled?.()) {
+      status.textContent = roomLinkPreparationMessage(Error("Shared room links are disabled by the host"));
+      return;
+    }
+    if (options.localConsent?.(rep) === false) {
+      status.textContent = "Enable outside sharing in Room controls to share this media.";
+      return;
+    }
     const text = input.value.trim();
     if (!text && !shareableNote) {
       status.textContent = "Add a caption about this moment before sharing.";
@@ -398,6 +482,7 @@ export function createSelectedMediaShare(options: {
         "Add a caption without private links, invitation details or credentials.";
       return;
     }
+    clearTimeout(settle);
     const generation = ++run;
     resetHandoff();
     abort?.abort();
@@ -437,7 +522,7 @@ export function createSelectedMediaShare(options: {
         pendingAuthority = { rep, operation };
         // The source grant can expire or be withdrawn during a peer fetch or
         // directory request. Fence both even when a dependency never settles.
-        const deadline = Date.now() + 30000;
+        const deadline = Date.now() + freshnessMs;
         let guard: ReturnType<typeof setTimeout> | undefined;
         const checkAuthority = () => {
           if (operation.signal.aborted) return;
@@ -479,16 +564,24 @@ export function createSelectedMediaShare(options: {
           requireAuthority();
           if (!stillPreparing() || !requireCurrentSource()) return;
           let file: File | undefined;
+          let at = Date.now();
           if (includeFile) {
-            const parts = await bounded(options.read(rep, operation.signal));
-            if (!stillPreparing() || !requireCurrentSource()) return;
-            requireAuthority();
-            file = new File(parts as BlobPart[], rep.filename, { type: rep.mime });
-            if (file.size !== rep.byteLength) throw Error("Selected file size mismatch");
+            if (verifiedFile?.rep === rep && fresh(verifiedFile.at)) {
+              file = verifiedFile.file;
+              at = verifiedFile.at;
+            } else {
+              const parts = await bounded(options.read(rep, operation.signal));
+              if (!stillPreparing() || !requireCurrentSource()) return;
+              requireAuthority();
+              file = new File(parts as BlobPart[], rep.filename, { type: rep.mime });
+              if (file.size !== rep.byteLength) throw Error("Selected file size mismatch");
+              if (options.autoPrepare) verifiedFile = {rep, file, at};
+            }
           }
           let link: string;
           try {
-            link = await bounded(options.link(rep.parent.roomId, operation.signal, rep.parent));
+            link = await bounded(shareLink(rep, operation.signal));
+            if (linkResource?.rep === rep) at = Math.min(at, linkResource.at);
           } catch (error) {
             requireAuthority();
             if (stillPreparing() && requireCurrentSource()) {
@@ -502,7 +595,7 @@ export function createSelectedMediaShare(options: {
           const caption = `${captionWithSource(text)}\n${inviteLine} ${link}`;
           const result = twitterText.parseTweet(caption);
           fit.textContent = `X: ${result.weightedLength}/280 weighted characters${result.valid ? "" : " — edit to fit"}`;
-          prepared = { rep, file, text: caption, captionReady: true, at: Date.now() };
+          prepared = { rep, file, text: caption, captionReady: true, at };
           fullCaption.textContent = caption;
           fullCaption.hidden = false;
           copy.hidden = false;
@@ -532,8 +625,8 @@ export function createSelectedMediaShare(options: {
           status.textContent = !file
             ? "Caption and room link ready."
             : native.hidden
-              ? "Attach the downloaded file and paste the copied caption with its room link."
-              : "File and room link ready. If your share app leaves out the caption, use Copy caption.";
+              ? "Choose a site, or download the file and copy the caption."
+              : "Share file sends the file and caption with its room link to your device. Use Copy caption if the chosen app leaves it out.";
           const focusOnPrepare = document.activeElement === prepareCaption ||
             (file && document.activeElement === prepare);
           prepare.hidden = !!file;
@@ -563,12 +656,10 @@ export function createSelectedMediaShare(options: {
   download.onclick = () => {
     const p = ready(false);
     if (!p?.file) return;
-    const url = URL.createObjectURL(p.file),
-      a = document.createElement("a");
-    a.href = url;
-    a.download = p.file.name;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    if (!startShareDownload(p.file)) {
+      status.textContent = "Could not start the download. Try Download media again.";
+      return;
+    }
     sourceChanged();
     status.textContent = p.captionReady ? "File download started." : `File download started. ${reviewNotice()}`;
   };
@@ -596,7 +687,7 @@ export function createSelectedMediaShare(options: {
     let outcome: string;
     try {
       await navigator.share({ files: [p.file], text: p.text });
-      outcome = "Handed to share app.";
+      outcome = "Handed to share app. Check the file and caption before posting.";
     } catch (error) {
       outcome = (error as Error | null)?.name === "AbortError"
         ? "Share cancelled. Your draft is kept."
@@ -611,8 +702,10 @@ export function createSelectedMediaShare(options: {
     }
   };
   function choose() {
+    clearTimeout(settle);
     run++;
     abort?.abort();
+    resetResources();
     selected =
       selection.value === "" ? undefined : choices[Number(selection.value)];
     clear();
@@ -630,7 +723,9 @@ export function createSelectedMediaShare(options: {
   }
   selection.addEventListener("change", () => {
     choose();
+    if (usingDefaultCaption && selected) input.value = defaultCaption[selected.kind];
     update();
+    prepareWhenReady();
   });
   clear();
   return {
@@ -683,24 +778,30 @@ export function createSelectedMediaShare(options: {
       const saved = drafts.get(draftKey);
       // Never extract a prefix: later words may correct or reverse it.
       // Include the complete safe caption alongside a note only when distinct and fitting.
-      let suggestion = source.text;
+      let suggestion = source.text.trim();
       suggestionNote.textContent = "";
+      const kind = (selection.value ? choices[Number(selection.value)]?.kind : undefined) || preferred || "video";
       if (!saved) {
         const author = options.author?.(card) || "the room sharer";
-        const kind = choices[Number(selection.value)]?.kind || "video";
-        const recognition = "recognition" in source && source.recognition === true;
-        const suffix = attributionFor(kind, author, source.text, source.ai, recognition, false);
+        const suffix = attributionFor(kind, author);
         const combined = [shareableNote, source.text.trim(), suffix].filter(Boolean).join("\n\n") + `\n${inviteLine} ${linkAllowance}`;
         // Punctuation and symbols can change a score or turn a claim into a question.
         const sameWords = (value: string) => value.normalize("NFC").trim().replace(/\s+/gu, " ");
         const redundant = !!shareableNote && sameWords(signedNote!) === sameWords(source.text);
         if (!source.text.trim() || !safeOutboundCaption(source.text) || redundant || !twitterText.parseTweet(combined).valid) {
-          suggestion = "";
-          if (!shareableNote && source.text.trim())
-            suggestionNote.textContent = "Write a caption to fit. The full original is available above; check it for context and private details.";
+          // An Editor post too long to post whole is offered as its opening in whole sentences, so the words are ready
+          // and the person only has to choose where to post (ADR-078). Any other source keeps the older rule: never
+          // cut, because later words may correct or reverse the earlier ones.
+          const fitted = !source.shorten || !source.text.trim() || !safeOutboundCaption(source.text) || redundant ? "" :
+            openingThatFits(source.text, text => twitterText.parseTweet([shareableNote, text, suffix].filter(Boolean).join("\n\n") + `\n${inviteLine} ${linkAllowance}`).valid);
+          suggestion = fitted;
+          if (fitted) suggestionNote.textContent = "This is the opening of the post. The full original is available above.";
+          else if (!shareableNote && source.text.trim())
+            suggestionNote.textContent = "Check the full original before adding more detail.";
         }
       }
-      const initial = saved ?? {...source, text:suggestion};
+      usingDefaultCaption = !saved && !suggestion;
+      const initial = saved ?? {...source, text:suggestion || defaultCaption[kind]};
       input.value = initial.text;
       draftAI = initial.ai;
       draftRecognition = 'recognition' in initial && initial.recognition === true;
@@ -715,11 +816,14 @@ export function createSelectedMediaShare(options: {
         dialog.showModal();
       }
       title.focus();
+      prepareWhenReady();
     },
     sourceChanged,
     authorityChanged() {
       if (pendingAuthority && !valid(pendingAuthority.rep))
         pendingAuthority.operation.abort();
+      if ((linkResource && !valid(linkResource.rep)) || (verifiedFile && !valid(verifiedFile.rep)))
+        resetResources();
       if (prepared && !valid(prepared.rep)) {
         clear();
         status.textContent = expiredNotice();

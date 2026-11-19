@@ -49,6 +49,7 @@ export function createSelectedChatShare(options: {
   let selected: FeedEntry | undefined,
     generation = 0,
     draftRoom = "";
+  let linkResource: {entry: FeedEntry; room: string; availability: string | undefined; at: number; result: Promise<string>} | undefined;
   const drafts = new Map<string, string>();
 
   const update = () => {
@@ -66,12 +67,22 @@ export function createSelectedChatShare(options: {
     generation++;
     clearTimeout(idle);
     selected = undefined;
+    linkResource = undefined;
     fullCaption.textContent = "";
     fullCaption.hidden = true;
+    social.clear();
   });
-  async function payload(run: number): Promise<string | undefined> {
+  function linkFor(entry: FeedEntry, room: string, availability: string | undefined) {
+    if (linkResource?.entry === entry && linkResource.room === room &&
+        linkResource.availability === availability && Date.now() - linkResource.at <= 30000)
+      return linkResource;
+    const next = {entry, room, availability, at: Date.now(), result: options.link(room, entry)};
+    linkResource = next;
+    void next.result.catch(() => { if (linkResource === next) linkResource = undefined; });
+    return next;
+  }
+  async function payload(run: number): Promise<{text: string; at: number} | undefined> {
     const e = selected,
-      startedAt = Date.now(),
       id = options.roomId(),
       text = input.value.trim(),
       availability = e && options.availability?.(e);
@@ -89,42 +100,40 @@ export function createSelectedChatShare(options: {
     }
     const current = () => run === generation && selected === e &&
       options.current(e) && availability === options.availability?.(e) &&
-      id === options.roomId() && text === input.value.trim() &&
-      Date.now() - startedAt <= 30000;
-    let link: string;
-    try { link = await options.link(id, e); }
-    catch (error) { if (current()) status.textContent = roomLinkPreparationMessage(error); return; }
-    if (!current()) return;
-    return `${text}\n\nJoin our private watchalong: ${link}`;
+      id === options.roomId() && text === input.value.trim();
+    try {
+      const resource = linkFor(e, id, availability);
+      const link = await resource.result;
+      if (!current() || Date.now() - resource.at > 30000) return;
+      return {text: `${text}\n\nJoin our private watchalong: ${link}`, at: resource.at};
+    } catch (error) {
+      if (current()) status.textContent = roomLinkPreparationMessage(error);
+    }
   }
   function begin(): number {
     prepared = "";
-    native.hidden = true;
+    copy.hidden = native.hidden = true;
     fullCaption.textContent = "";
     fullCaption.hidden = true;
     social.clear();
     status.textContent = "";
     return ++generation;
   }
-  copy.onclick = () => {
-    void (async () => {
-      const run = begin();
-      const text = await payload(run);
-      if (!text) return;
-      fullCaption.textContent = text;
-      fullCaption.hidden = false;
-      const parsed = twitterText.parseTweet(text);
-      fit.textContent = `X: ${parsed.weightedLength}/280 weighted characters${parsed.valid ? "" : " — edit to fit"}`;
-      const e = selected, room = options.roomId(), availability = e && options.availability?.(e), startedAt = Date.now();
-      const current = () => run === generation && !!e && selected === e && options.current(e) &&
-        room === options.roomId() && availability === options.availability?.(e) && Date.now() - startedAt <= 30000;
-      try {
-        await navigator.clipboard.writeText(text);
-        if (current()) status.textContent = "Caption copied.";
-      } catch {
-        if (current()) status.textContent = "Could not copy. Select and copy the full prepared caption.";
-      }
-    })();
+  copy.onclick = async () => {
+    if (!validPrepared()) {
+      begin();
+      status.textContent = "Prepare the share again.";
+      return;
+    }
+    const text = prepared;
+    const run = generation;
+    const current = () => run === generation && text === prepared && validPrepared();
+    try {
+      await navigator.clipboard.writeText(text);
+      if (current()) status.textContent = "Caption copied.";
+    } catch {
+      if (current()) status.textContent = "Could not copy. Select and copy the full prepared caption.";
+    }
   };
   // Native share must retain a user activation: prepare the confirmed payload first,
   // then expose a separate button for the user gesture.
@@ -136,22 +145,28 @@ export function createSelectedChatShare(options: {
   prepare.type = "button";
   prepare.textContent = "Prepare share text";
   dialog.insertBefore(prepare, native);
-  const social = attachSocialShare({ dialog, full: fullCaption, status, valid: () => !!selected && options.current(selected) && options.roomId() === preparedRoom && options.availability?.(selected) === preparedAvailability && Date.now() - preparedAt <= 30000 });
+  const validPrepared = () => !!prepared && !!selected && options.current(selected) &&
+    dialog.open && options.roomId() === preparedRoom && options.availability?.(selected) === preparedAvailability &&
+    Date.now() - preparedAt <= 30000;
+  const social = attachSocialShare({ dialog, full: fullCaption, status, valid: validPrepared, manualOpen: false });
   let idle: ReturnType<typeof setTimeout> | undefined;
-  native.hidden = true;
-  prepare.onclick = () => {
+  let sharing = false;
+  copy.hidden = native.hidden = true;
+  function prepareText() {
+    clearTimeout(idle);
     void (async () => {
       const run = begin();
       const result = await payload(run);
       if (run !== generation) return;
-      prepared = result || "";
+      prepared = result?.text || "";
       native.hidden = !prepared || typeof navigator.share !== "function";
-      if (prepared) {
+      native.disabled = sharing;
+      if (result) {
         fullCaption.textContent = prepared;
-        fullCaption.hidden = false;
+        fullCaption.hidden = copy.hidden = false;
         preparedRoom = options.roomId();
         preparedAvailability = selected && options.availability?.(selected);
-        preparedAt = Date.now();
+        preparedAt = result.at;
         social.show();
         const parsed = twitterText.parseTweet(prepared);
         fit.textContent = `X: ${parsed.weightedLength}/280 weighted characters${parsed.valid ? "" : " — edit to fit"}`;
@@ -159,6 +174,10 @@ export function createSelectedChatShare(options: {
           "Text prepared with a shareable room link.";
       }
     })();
+  }
+  prepare.onclick = () => {
+    linkResource = undefined;
+    prepareText();
   };
   input.addEventListener("input", () => {
     generation++;
@@ -166,44 +185,31 @@ export function createSelectedChatShare(options: {
     fullCaption.textContent = "";
     fullCaption.hidden = true;
     prepared = "";
-    native.hidden = true;
+    copy.hidden = native.hidden = true;
     social.clear();
     clearTimeout(idle);
-    idle = setTimeout(() => prepare.click(), 700);
+    idle = setTimeout(prepareText, 700);
   });
-  native.onclick = () => {
-    const e = selected;
-    if (
-      !e ||
-      !options.current(e) ||
-      !prepared ||
-      options.roomId() !== preparedRoom ||
-      options.availability?.(e) !== preparedAvailability ||
-      Date.now() - preparedAt > 30000
-    ) {
+  native.onclick = async () => {
+    if (sharing) return;
+    const entry = selected;
+    if (!entry || !validPrepared()) {
       status.textContent = "Prepare the share again.";
       return;
     }
-    const text = prepared, run = ++generation, room = preparedRoom, availability = preparedAvailability;
-    const current = () => run === generation && selected === e && options.current(e) &&
-      options.roomId() === room && options.availability?.(e) === availability;
-    prepared = "";
-    native.hidden = true;
+    const text = prepared, run = generation, room = preparedRoom, availability = preparedAvailability;
+    const current = () => run === generation && selected === entry && options.current(entry) &&
+      options.roomId() === room && options.availability?.(entry) === availability;
+    sharing = native.disabled = true;
     try {
-      void navigator
-        .share({ text })
-        .then(() => {
-          if (current()) status.textContent = "Handed to share app.";
-        })
-        .catch((err) => {
-          if (current())
-            status.textContent =
-              err?.name === "AbortError"
-                ? "Share cancelled. Your draft is kept."
-                : "Could not open the share app.";
-        });
-    } catch {
-      if (current()) status.textContent = "Sharing is unavailable on this device.";
+      await navigator.share({ text });
+      if (current()) status.textContent = "Handed to share app.";
+    } catch (error) {
+      if (current()) status.textContent = (error as Error | null)?.name === "AbortError"
+        ? "Share cancelled. Your draft is kept."
+        : "Could not open the share app.";
+    } finally {
+      sharing = native.disabled = false;
     }
   };
   return {
@@ -218,8 +224,9 @@ export function createSelectedChatShare(options: {
         drafts.delete(drafts.keys().next().value!);
       generation++;
       selected = entry;
+      linkResource = undefined;
       prepared = "";
-      native.hidden = true;
+      copy.hidden = native.hidden = true;
       fullCaption.textContent = "";
       fullCaption.hidden = true;
       input.value = drafts.get(entry.id) ?? entry.text;
@@ -237,7 +244,7 @@ export function createSelectedChatShare(options: {
       }
       title.focus();
       clearTimeout(idle);
-      prepare.click();
+      prepareText();
     },
     close() {
       if (dialog.open) dialog.close();

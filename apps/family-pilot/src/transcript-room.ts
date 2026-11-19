@@ -1,3 +1,4 @@
+import {ROOM_LIFETIME_MS} from '../room-lifetime.mjs';
 import {validateTranscript as validateSignedTranscript,transcriptPayload} from '../transcript-contract.mjs';
 import {b64,randomKey} from './authority';
 
@@ -5,9 +6,8 @@ export type TranscriptEntry={type:'automatic-transcript';version:'semk2-transcri
 type Unsigned=Omit<TranscriptEntry,'signature'>;
 type Context={roomId:string;sourceKey:string;privateKey?:CryptoKey;current:()=>boolean;peers:()=>string[];send:(id:string,raw:string)=>boolean;changed:()=>void};
 export function validateTranscript(value:unknown,roomId:string,sourceKey:string):TranscriptEntry{return validateSignedTranscript(value,roomId,sourceKey) as TranscriptEntry}
-// One new publication per 500 ms for a four-hour room is at most 28,801 IDs.
-// Keep a bounded margin without retaining evicted text or accepting old-ID replays.
-const MAX_TRANSCRIPT_IDS=32000;
+// Retain IDs for a day of one new publication per 500 ms, without retaining evicted text.
+const MAX_TRANSCRIPT_IDS=ROOM_LIFETIME_MS/500+1;
 /** Private bounded in-memory room state. Only the source key may issue revisions. */
 export function createTranscriptRoom(added:(entry:TranscriptEntry)=>void){
  let ctx:Context|undefined,version=0,pending=0,transcriptVersion=0;const entries=new Map<string,TranscriptEntry>(),seen=new Set<string>(),rates=new Map<string,{at:number,count:number}>();

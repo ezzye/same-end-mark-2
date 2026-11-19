@@ -2,7 +2,13 @@ import {fakeStyle} from './fake-style.mjs';
 import {fakeClassList} from './fake-class-list.mjs';
 import test from 'node:test';import assert from 'node:assert/strict';import {readFile} from 'node:fs/promises';import {build} from 'esbuild';
 const rawSource=await readFile('src/app.ts','utf8');
-const source=rawSource.replace("await connectRoom({roomId:created.roomId,token:created.hostToken,sourceKey,profile:CHAT_ROOM_PROFILE,listNewRoom:listOnHomepage},'host',true,signal);", "role='host';roomProfile=CHAT_ROOM_PROFILE;ws={readyState:WebSocket.OPEN,close(){}};joinedRoom={roomId:'room',sourceKey};socialPlaybackAuthority.begin('room',sourceKey,Date.now()+60000);liveAudioRoom=globalThis.__clip.hostRoom;if(globalThis.__clip.realRoom){joinedRoom={roomId:'room',sourceKey};clips.attach({roomId:'room',sourceKey,engine:{drop(){},has(){return false}},privateKey:sourcePrivate,current:()=>true,peers:()=>[],send:()=>true,canForward:()=>true,changed:()=>{}});activateRoomStorage(()=>true)};").replace("const {response,data:created}=await roomRequest('/api/rooms',{method:'POST',headers:{'Content-Type':'application/json',...(hostAccess?{'X-Create-Key':hostAccess}:{})},body:JSON.stringify({sourceKey,profile:CHAT_ROOM_PROFILE})},signal);", "const response={ok:true},created={profile:CHAT_ROOM_PROFILE,sourceKey,roomId:'room',hostToken:'host',viewerToken:'viewer',expiresAtMs:Date.now()+60000};");
+const connectHost = /await connectRoom\(\{roomId:created\.roomId,[^\n]*\},'host',true,signal\);/g;
+const createRoom = /const \{response,data:created\}=await roomRequest\('\/api\/rooms',[^\n]*\},signal\);/g;
+assert.equal([...rawSource.matchAll(connectHost)].length,1,'stub the fresh watch room host welcome');
+assert.equal([...rawSource.matchAll(createRoom)].length,1,'stub the watch room creation response');
+const source=rawSource
+ .replace(connectHost, "role='host';roomProfile=CHAT_ROOM_PROFILE;ws={readyState:WebSocket.OPEN,close(){}};joinedRoom={roomId:'room',sourceKey};chatRoomExpiresAt=created.expiresAtMs;chatRoomDeadlineMono=performance.now()+Math.max(0,created.expiresAtMs-Date.now());socialPlaybackAuthority.begin('room',sourceKey,created.expiresAtMs);liveAudioRoom=globalThis.__clip.hostRoom;if(globalThis.__clip.realRoom){joinedRoom={roomId:'room',sourceKey};clips.attach({roomId:'room',sourceKey,engine:{drop(){},has(){return false}},privateKey:sourcePrivate,current:()=>true,peers:()=>[],send:()=>true,canForward:()=>true,changed:()=>{}});activateRoomStorage(()=>true)};")
+ .replace(createRoom, "const response={ok:true},created={profile:CHAT_ROOM_PROFILE,sourceKey,roomId:'room',hostToken:'host',viewerToken:'viewer',expiresAtMs:Date.now()+60000};");
 const stubs={
  // The real entry/focus view is qualified in invite-entry-browser.mjs; keep this non-UI boundary isolated.
  './retained-programme-audio-bridge':`export const createRetainedProgrammeAudioBridge=o=>globalThis.__clip.createBridge(o)`,

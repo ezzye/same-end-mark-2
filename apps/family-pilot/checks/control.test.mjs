@@ -173,3 +173,45 @@ test('local cached screenshot requests are rejected without invoking a provider'
  let calls=0;const f=await fixture({screenVisionReader:async()=>{calls++;throw Error('must not call')}});
  try{const r=await fetch(f.base+'/api/screen-reading',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({image:'cached'})});assert.equal(r.status,404);assert.equal(calls,0);const config=await (await fetch(f.base+'/api/config')).json();assert.equal(config.screenVisionAvailable,false)}finally{await f.end()}
 });
+
+test('local day room opts in, keeps its invitation after the owner leaves, and rejects an owner at capacity without evicting viewers',async t=>{
+ const now=1700000000000,hour=3600000,profile='semk2-room/1';
+ t.mock.timers.enable({apis:['Date'],now});
+ const f=await fixture({maxPeers:2});
+ try{
+  const config=await (await fetch(f.base+'/api/config')).json();
+  assert.equal(config.roomLifetimeHours,24);
+  const createRoom=async fields=>fetch(f.base+'/api/rooms',{method:'POST',body:JSON.stringify({sourceKey,profile,...fields})});
+  const legacy=await (await createRoom({})).json();
+  assert.equal(legacy.expiresAtMs,now+4*hour);
+  assert.equal((await createRoom({roomLifetimeHours:25})).status,400);
+  const room=await (await createRoom({roomLifetimeHours:24})).json();
+  assert.equal(room.expiresAtMs,now+24*hour);
+  const auth=async token=>{
+   const ws=await wsOpen(f),welcome=receive(ws);
+   ws.send(JSON.stringify({type:'auth',roomId:room.roomId,token,sourceKey,forwarding:true,profile,roomChatVersion:1}));
+   return [ws,await welcome];
+  };
+  const [host]=await auth(room.hostToken);
+  const [,conflict]=await auth(room.hostToken);
+  assert.equal(conflict.code,'owner-active');
+  const closed=once(host,'close');host.close();await closed;
+  t.mock.timers.setTime(now+4*hour+1);
+  const [viewer,view]=await auth(room.viewerToken);
+  assert.equal(view.role,'viewer');
+  const joining=receive(viewer);
+  const [second]=await auth(room.viewerToken);
+  assert.equal((await joining).type,'peer-joined');
+  const [,full]=await auth(room.hostToken);
+  assert.equal(full.code,'room-full');
+  assert.equal(viewer.readyState,WebSocket.OPEN);
+  const departure=receive(viewer);second.close();assert.equal((await departure).type,'peer-left');
+  const [,returned]=await auth(room.hostToken);
+  assert.equal(returned.role,'host');
+  assert.equal(returned.expiresAtMs,room.expiresAtMs);
+  assert.equal(returned.peers.length,1);
+  t.mock.timers.setTime(room.expiresAtMs);
+  const [,expired]=await auth(room.hostToken);
+  assert.equal(expired.code,'room-unavailable');
+ }finally{await f.end();t.mock.timers.reset()}
+});

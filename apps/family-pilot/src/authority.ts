@@ -56,8 +56,8 @@ export function validateDescriptor(o: ObjectDescriptor) {
   )
     throw Error("Invalid media metadata");
 }
-export async function createSourceIdentity() {
-  const keys = (await crypto.subtle.generateKey({ name: "Ed25519" }, true, [
+export async function createSourceIdentity(extractable = true) {
+  const keys = (await crypto.subtle.generateKey({ name: "Ed25519" }, extractable, [
     "sign",
     "verify",
   ])) as CryptoKeyPair;

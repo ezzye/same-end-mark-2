@@ -1,74 +1,212 @@
-import test from 'node:test';import assert from 'node:assert/strict';import {build} from 'esbuild';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {build} from 'esbuild';
 import Module from 'node:module';
-const b=await build({entryPoints:['src/social-share.ts'],bundle:true,format:'cjs',platform:'node',write:false});const mod=new Module(process.cwd()+'/social-share-test.cjs');mod.filename=process.cwd()+'/social-share-test.cjs';mod._compile(b.outputFiles[0].text,mod.filename);const {socialTargets,splitShareText,attachSocialShare}=mod.exports;
-const link='https://www.sameend.com/#room=R0om&share=Cap&post=ai%3Aabc%3Adef',words='Kane goes close. England press high & win it back.',prepared=`${words}\n\nJoin our private watchalong: ${link}`;
 
-test('prepared share text splits into the words and the room link that ends it',()=>{
- assert.deepEqual(splitShareText(prepared),{body:`${words}\n\nJoin our private watchalong:`,link});
- for(const bad of ['','No link here.','ends with ftp://example.test/x',undefined,'javascript:alert(1)'])assert.equal(splitShareText(bad),undefined);
+const bundle = await build({entryPoints:['src/social-share.ts'],bundle:true,format:'cjs',platform:'node',write:false});
+const mod = new Module(process.cwd()+'/social-share-test.cjs');
+mod.filename = process.cwd()+'/social-share-test.cjs';
+mod._compile(bundle.outputFiles[0].text,mod.filename);
+const {socialTargets,splitShareText,attachSocialShare} = mod.exports;
+
+const link = 'https://www.sameend.com/#room=R0om&share=Cap&post=ai%3Aabc%3Adef';
+const words = 'Kane goes close. England press high & win it back.';
+const prepared = words+'\n\nJoin our private watchalong: '+link;
+const picture = new File([Uint8Array.of(1)],'same-end-image.png',{type:'image/png'});
+const video = new File([Uint8Array.of(2)],'same-end-clip.mp4',{type:'video/mp4'});
+const audio = new File([Uint8Array.of(3)],'same-end-audio.m4a',{type:'audio/mp4'});
+const tick = () => new Promise(resolve => setTimeout(resolve, 0));
+
+class Element {
+ constructor(tag){this.tag=tag;this.children=[];this.hidden=false;this.dataset={};this.textContent='';}
+ append(...children){this.children.push(...children);}
+ replaceChildren(...children){this.children=children;}
+ setAttribute(){}
+ addEventListener(){}
+}
+function fixture(t, {kind, file, fileReady, noClipboard = false, denyPicture = false} = {}) {
+ let active = false;
+ let allowed = true;
+ const calls = [];
+ const clipboardPictures = [];
+ const clipboardText = [];
+ t.mock.method(URL, 'createObjectURL', () => 'blob:share-test');
+ t.mock.method(URL, 'revokeObjectURL', () => {});
+ const setGlobal = (name,value) => {
+  const old = Object.getOwnPropertyDescriptor(globalThis,name);
+  Object.defineProperty(globalThis,name,{configurable:true,value});
+  t.after(() => old ? Object.defineProperty(globalThis,name,old) : delete globalThis[name]);
+ };
+ setGlobal('document', {createElement(tag){
+   const el = new Element(tag);
+   if (tag === 'a') el.click = () => {assert(active);calls.push(['download',el.download]);};
+   return el;
+ }});
+ setGlobal('window', {open(href,target,features){
+   assert(active);
+   active = false;
+   calls.push(['open',href,target,features]);
+ }});
+ setGlobal('ClipboardItem', class {constructor(items){this.items=items;}});
+ const deferredWrite = results => value => {
+  assert(active);
+  calls.push([results === clipboardText ? 'text' : 'picture', value]);
+  if (results === clipboardPictures && denyPicture) return Promise.reject(Error('denied'));
+  return new Promise((resolve,reject) => results.push({value,resolve,reject}));
+ };
+ const clipboard = noClipboard ? undefined : {write:deferredWrite(clipboardPictures),writeText:deferredWrite(clipboardText)};
+ setGlobal('navigator', {clipboard});
+ const dialog = new Element('dialog');
+ const status = new Element('p');
+ const full = new Element('p');
+ full.textContent = prepared;
+ const ui = attachSocialShare({dialog,full,status,mediaKind:()=>kind,
+  ...(file ? {file:()=>file} : {}),
+  ...(fileReady === undefined ? {} : {fileReady:()=>fileReady}),
+  valid:()=>allowed});
+ ui.show();
+ const row = dialog.children.find(el => el.className === 'social-share');
+ const button = site => row.children.find(el => el.dataset.social === site);
+ const click = site => {
+  active = true;
+  try { button(site).onclick(); } finally { active = false; }
+ };
+ return {full, status, ui, row, button, click, calls, clipboardPictures, clipboardText, allow:(value)=>allowed=value};
+}
+
+test('share text preserves the final room link including its fragment',()=>{
+ assert.deepEqual(splitShareText(prepared),{body:words+'\n\nJoin our private watchalong:',link});
+ for (const bad of ['','No link here.','ends with ftp://example.test/x',undefined,'javascript:alert(1)'])
+  assert.equal(splitShareText(bad),undefined);
 });
 
-test('every social target is a plain https link carrying the words and the full room link, fragment included',()=>{
- const targets=socialTargets(prepared),by=Object.fromEntries(targets.map(t=>[t.id,t]));
- assert.deepEqual(targets.map(t=>t.id),['x','whatsapp','threads','bluesky','telegram','facebook','instagram','tiktok']);
- for(const t of targets){const u=new URL(t.href);assert.equal(u.protocol,'https:');assert(t.label)}
- const x=new URL(by.x.href);assert.equal(x.origin+x.pathname,'https://x.com/intent/tweet');assert.equal(x.searchParams.get('url'),link,'the room and post reference survive encoding');assert.equal(x.searchParams.get('text'),`${words}\n\nJoin our private watchalong:`);
- for(const id of ['whatsapp','threads','bluesky'])assert.equal(new URL(by[id].href).searchParams.get('text'),prepared);
- assert.equal(new URL(by.telegram.href).searchParams.get('url'),link);assert.equal(new URL(by.facebook.href).searchParams.get('u'),link);
- for(const id of ['facebook','instagram','tiktok']){assert.equal(by[id].copies,true);assert(by[id].note.includes('copied'))}
- for(const id of ['x','whatsapp','threads','bluesky','telegram'])assert.equal(by[id].copies,undefined);
- assert.equal(by.instagram.href,'https://www.instagram.com/');assert.match(by.instagram.note,/cannot be tapped/);
- assert.deepEqual(socialTargets('No link.'),[],'no room link, no targets');
+test('the site intent describes the text it can prefill and carries the exact URL when supported',()=>{
+ const targets = socialTargets(prepared);
+ const by = Object.fromEntries(targets.map(target=>[target.id,target]));
+ for (const target of targets) assert.equal(new URL(target.href).protocol,'https:');
+ const x = new URL(by.x.href);
+ assert.equal(x.origin+x.pathname,'https://x.com/intent/tweet');
+ assert.equal(x.searchParams.get('url'),link);
+ assert.equal(x.searchParams.get('text'),words+'\n\nJoin our private watchalong:');
+ for (const id of ['whatsapp','threads','bluesky']) assert.equal(new URL(by[id].href).searchParams.get('text'),prepared);
+ assert.equal(new URL(by.telegram.href).searchParams.get('url'),link);
+ assert.equal(new URL(by.facebook.href).searchParams.get('u'),link);
+ assert.equal(by.facebook.prefill,'link');
+ assert.equal(by.instagram.prefill,'none');
+ assert.equal(by.tiktok.prefill,'none');
+ assert.equal(socialTargets(prepared,'image').find(target=>target.id==='facebook').href,'https://www.facebook.com/');
+ assert.deepEqual(socialTargets('No link.'),[]);
 });
 
-test('clipboard handoff reports success only after copying and reports unavailable clipboard',async()=>{
-
- class E {constructor(){this.children=[];this.hidden=false;this.dataset={};this.textContent=''} append(...x){this.children.push(...x)} replaceChildren(...x){this.children=x} setAttribute(){} addEventListener(){} }
- globalThis.document={createElement:()=>new E()};globalThis.window={open(){}};const dialog=new E(),full=new E(),status=new E();full.textContent=prepared;
- Object.defineProperty(globalThis,'navigator',{configurable:true,value:{}});
- const ui=attachSocialShare({dialog,full,status});ui.show();const row=dialog.children.find(x=>x.className==='social-share');
- row.children.find(x=>x.dataset.social==='instagram').onclick();
- assert.match(status.textContent,/Could not copy/);
- let resolve;Object.defineProperty(globalThis,'navigator',{configurable:true,value:{clipboard:{writeText:()=>new Promise(r=>resolve=r)}}});
- row.children.find(x=>x.dataset.social==='instagram').onclick();
- assert.doesNotMatch(status.textContent,/copied/i);resolve();await Promise.resolve();assert.match(status.textContent,/copied/i);
+test('an oversized or outdated caption cannot open a site',t=>{
+ const f = fixture(t);
+ f.full.textContent = 'a'.repeat(256)+' '+link;
+ f.ui.show();
+ const old = f.button('x');
+ assert.equal(old.disabled,undefined);
+ assert.equal('href' in old,false);
+ for (const text of ['a'.repeat(257),'a'.repeat(254)+' ⚽']){
+  f.full.textContent = text+' '+link;
+  f.ui.show();
+  assert.equal(f.button('x').disabled,true);
+  f.click('x');
+ }
+ old.onclick();
+ f.full.textContent = prepared;
+ f.ui.show();
+ f.allow(false);
+ f.click('x');
+ assert.equal(f.calls.length,0);
+ assert.equal(f.row.hidden,true);
 });
 
-test('X control counts the room link, CJK and emoji and withdraws stale handoffs',async()=>{
-
- class E{constructor(){this.children=[];this.hidden=false;this.dataset={};this.textContent=''}append(...x){this.children.push(...x)}replaceChildren(...x){this.children=x}setAttribute(){}addEventListener(){}}
- globalThis.document={createElement:()=>new E()};let opened=0;globalThis.window={open(){opened++}};
- const dialog=new E(),full=new E(),status=new E();full.textContent=`${'a'.repeat(256)} ${link}`;let allowed=true;
- const social=attachSocialShare({dialog,full,status,valid:()=>allowed});social.show();let row=dialog.children.find(x=>x.className==='social-share'),x=row.children.find(e=>e.dataset.social==='x');
- assert.equal(x.disabled,undefined);assert.equal('href' in x,false,'no context-menu link can bypass validation');
- full.textContent=`${'a'.repeat(257)} ${link}`;social.show();x=row.children.find(e=>e.dataset.social==='x');assert.equal(x.disabled,true);
- full.textContent=`${'a'.repeat(254)} ⚽ ${link}`;social.show();x=row.children.find(e=>e.dataset.social==='x');assert.equal(x.disabled,true);
- full.textContent=`Moment ${link}`;social.show();x=row.children.find(e=>e.dataset.social==='x');allowed=false;x.onclick();assert.equal(opened,0);assert.equal(row.hidden,true);
+test('desktop video downloads the exact file before opening X in the same gesture',t=>{
+ const f = fixture(t,{kind:'video',file:video,fileReady:true});
+ f.click('x');
+ assert.deepEqual(f.calls.map(call=>call[0]),['download','open']);
+ assert.equal(f.calls[0][1],video.name);
+ assert.equal(new URL(f.calls[1][1]).searchParams.get('url'),link);
+ assert.deepEqual(f.calls[1].slice(2),['_blank','noopener,noreferrer']);
+ assert.match(f.status.textContent,/download started.*Attach.*Review.*room link/i);
 });
 
-
-test('media guidance is visible before X opens and stale selections cannot open',()=>{
- class E{constructor(){this.children=[];this.hidden=false;this.dataset={};this.textContent=''}append(...x){this.children.push(...x)}replaceChildren(...x){this.children=x}setAttribute(){}addEventListener(){}}
- globalThis.document={createElement:()=>new E()};let opened=0;globalThis.window={open(){opened++}};
- const dialog=new E(),full=new E(),status=new E();full.textContent=prepared;let kind='video',allowed=true;
- const social=attachSocialShare({dialog,full,status,mediaKind:()=>kind,valid:()=>allowed});social.show();const row=dialog.children.find(x=>x.className==='social-share');
- assert.match(row.children[0].textContent,/words and room link only.*Download media first.*attach.*if accepted/);
- const old=row.children.find(x=>x.dataset.social==='x');assert.equal(old.textContent,'Open X');
- kind='image';social.show();assert.match(row.children[0].textContent,/image/);status.textContent='New handoff';old.onclick();assert.equal(opened,0);assert.equal(row.hidden,false);assert.equal(status.textContent,'New handoff');
- row.children.find(x=>x.dataset.social==='x').onclick();assert.equal(opened,1);
- allowed=false;row.children.find(x=>x.dataset.social==='x').onclick();assert.equal(opened,1);assert.equal(row.hidden,true);
- allowed=true;kind='audio';social.show();assert.match(row.children[0].textContent,/Audio is link-only/);assert.doesNotMatch(row.children[0].textContent,/Download/);
- row.children.find(x=>x.dataset.social==='x').onclick();assert.equal(opened,2);
+test('desktop picture starts one PNG clipboard write before opening X',async t=>{
+ const f = fixture(t,{kind:'image',file:picture,fileReady:true});
+ f.click('x');
+ assert.deepEqual(f.calls.map(call=>call[0]),['picture','open']);
+ assert.equal(await f.clipboardPictures[0].value[0].items['image/png'],picture);
+ assert.doesNotMatch(f.status.textContent,/Picture copied/);
+ f.clipboardPictures[0].resolve();
+ await tick();
+ assert.match(f.status.textContent,/Picture copied.*Paste/);
 });
 
+test('a blocked picture clipboard keeps the download action available for a new gesture',async t=>{
+ const f = fixture(t,{kind:'image',file:picture,fileReady:true,denyPicture:true});
+ f.click('x');
+ await tick();
+ assert.deepEqual(f.calls.map(call=>call[0]),['picture','open']);
+ assert.match(f.status.textContent,/Could not copy the picture. Use Download media/);
+});
 
-test('obsolete clipboard results cannot overwrite the newer handoff status',async()=>{
- class E{constructor(){this.children=[];this.hidden=false;this.dataset={};this.textContent=''}append(...x){this.children.push(...x)}replaceChildren(...x){this.children=x}setAttribute(){}addEventListener(){}}
- globalThis.document={createElement:()=>new E()};let opened=0;globalThis.window={open(){opened++}};
- const dialog=new E(),full=new E(),status=new E();full.textContent=prepared;let resolve,reject;
- Object.defineProperty(globalThis,'navigator',{configurable:true,value:{clipboard:{writeText:()=>new Promise((a,b)=>{resolve=a;reject=b})}}});
- const social=attachSocialShare({dialog,full,status});social.show();const row=dialog.children.find(x=>x.className==='social-share');
- row.children.find(x=>x.dataset.social==='instagram').onclick();social.show();status.textContent='New share';resolve();await Promise.resolve();assert.equal(status.textContent,'New share');assert.equal(row.hidden,false);
- row.children.find(x=>x.dataset.social==='instagram').onclick();social.show();status.textContent='New share again';reject(new Error('failed'));await Promise.resolve();await Promise.resolve();assert.equal(status.textContent,'New share again');assert.equal(row.hidden,false);
- row.children.find(x=>x.dataset.social==='x').onclick();assert.equal(opened,3);assert.match(status.textContent,/Opening X/);
+test('a browser without image clipboard starts the download in the initial gesture',t=>{
+ const f = fixture(t,{kind:'image',file:picture,fileReady:true,noClipboard:true});
+ f.click('x');
+ assert.deepEqual(f.calls.map(call=>call[0]),['download','open']);
+ assert.match(f.status.textContent,/picture download started/);
+});
+
+for (const {site,kind,file} of [
+ {site:'facebook',kind:'image',file:picture},
+ {site:'instagram',kind:'image',file:picture},
+ {site:'tiktok',kind:'video',file:video},
+]){
+ test(site+' attaches downloaded media separately and does one caption clipboard write',async t=>{
+  const f = fixture(t,{kind,file,fileReady:true});
+  f.click(site);
+  assert.deepEqual(f.calls.map(call=>call[0]),['download','text','open']);
+  assert.equal(f.calls[0][1],file.name);
+  assert.equal(f.clipboardText[0].value,prepared);
+  assert.doesNotMatch(f.status.textContent,/copied/i);
+  f.clipboardText[0].resolve();
+  await tick();
+  assert.match(f.status.textContent,/Caption copied.*Create a post.*paste the caption/);
+  if (site === 'instagram') assert.match(f.status.textContent,/caption links are plain text/);
+ });
+}
+
+test('Facebook link-only sharing copies the caption without a duplicate room link',async t=>{
+ const f = fixture(t);
+ f.click('facebook');
+ assert.deepEqual(f.calls.map(call=>call[0]),['text','open']);
+ assert.equal(f.clipboardText[0].value,words);
+ assert.equal(new URL(f.calls[1][1]).searchParams.get('u'),link);
+ f.clipboardText[0].reject(Error('denied'));
+ await tick();
+ assert.match(f.status.textContent,/Could not copy the caption/);
+});
+
+test('web links leave audio in the room and show full-file options only where they apply',t=>{
+ const f = fixture(t,{kind:'audio',file:audio,fileReady:true});
+ assert.match(f.row.children[0].textContent,/Share file or Download media/);
+ assert.equal(f.button('tiktok'),undefined);
+ assert.equal(f.button('instagram'),undefined);
+ f.click('x');
+ assert.deepEqual(f.calls.map(call=>call[0]),['open']);
+});
+
+test('a late clipboard result cannot overwrite a new draft or a later site click',async t=>{
+ const f = fixture(t,{kind:'image',file:picture,fileReady:true});
+ f.click('instagram');
+ f.click('x');
+ const png = f.clipboardPictures[0].value[0].items['image/png'];
+ const obsoleteImage = assert.rejects(png);
+ f.ui.show();
+ f.status.textContent = 'New share';
+ f.clipboardText[0].resolve();
+ f.clipboardPictures[0].reject(Error('denied'));
+ await obsoleteImage;
+ await tick();
+ assert.equal(f.status.textContent,'New share');
+ assert.equal(f.row.hidden,false);
 });

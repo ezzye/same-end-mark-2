@@ -241,6 +241,7 @@ export function mountHostRoomAccess({document, origin, request, onTitle, closeSh
       render();
     },
     linkEpoch: () => linkEpoch,
+    linksDisabled: (roomId: string) => connection?.roomId === roomId && links === 'disabled',
     linkWriting: (roomId: string) => linkWrites.has(roomId),
   };
 }
