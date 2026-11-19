@@ -175,6 +175,7 @@ import {createIndependentViewer} from './independent-viewer';
 import {INDEPENDENT_AUDIO_PROFILE} from './contracts-v2';
 import {classifyPictureEnding} from './source-ending';
 import {startPublisher} from './media-source';
+import {createCaptureHealth,captureHealthText,observeCaptureAudioLag} from './capture-health';
 import {createPlayout} from './playout';
 import {abortReason,CaptureEndedError,createCaptureLifetime,selectCaptureTracks,ownCaptureTracks,type CaptureLifetime} from './capture-lifetime';
 import {createSourceIdentity,randomKey,signHead,verifyHead} from './authority';
@@ -2022,6 +2023,12 @@ async function selectMomentsCapture(){
  return checkHostCapture(selected??await chooseTimedMomentsCapture());
 }
 let captureEndedKind:'video'|'error'|undefined;
+// Whether this page is keeping up with the sound it captures (ADR-079). A timer that should fire every quarter of a
+// second shows how long the page was held; the publisher reports how late encoded sound is arriving. The sharer is
+// told only when sound is late. The figures are also kept on window.sameEndCaptureHealth for a later look.
+const captureHealth=createCaptureHealth();
+{let last=performance.now();setInterval(()=>{const at=performance.now(),held=at-last-250;last=at;if(held>=200&&!document.hidden)captureHealth.noteHold(held);},250);}
+observeCaptureAudioLag(ms=>{captureHealth.noteAudioLag(ms);const state=captureHealth.state(),line=document.getElementById('capture-health'),text=role==='host'?captureHealthText(state):'';if(line){if(line.textContent!==text)line.textContent=text;line.hidden=!text}(window as unknown as {sameEndCaptureHealth?:unknown}).sameEndCaptureHealth=state});
 // Clips are highlights that follow the words, and nothing is cut from an advertising break (ADR-072).
 // The crowd, the commentator's voice and the whistle, heard on this laptop, ask for a clip and hurry the writing.
 const excitement=createAudioExcitement({onEvent:event=>{

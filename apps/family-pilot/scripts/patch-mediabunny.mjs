@@ -107,6 +107,9 @@ function edits(indent, typed, bufferSize = 256, boundVideo = false) {
   ];
 }
 
+// How many captured sound buffers (about 10 ms each) may wait while the page is busy. At 256 a page held for more
+// than about 2.5 seconds lost sound, which the encoder then replaced with silence. 3000 is about 30 seconds.
+const AUDIO_QUEUE = 3000;
 const targets = [
   {
     path: 'src/media-source.ts',
@@ -114,9 +117,11 @@ const targets = [
     priorHash: '8e64f8885b984f032550a75f5a70adedfc318a7c1eefeec7743a454e090c3e56',
     previousHash: 'c08e5d326342eb646ac8c70db9c665ae852d567dab81b379e3cdcc44e4d9bf56',
     previousChanges: edits('\t', true),
-    patchedHash: '51df1391a5d060610d24f6ef8ceb1947c247b2a99c9b8683939ceb655362309f',
+    formerHash: '51df1391a5d060610d24f6ef8ceb1947c247b2a99c9b8683939ceb655362309f',
+    formerChanges: edits('\t', true, 256, true),
+    patchedHash: '654419549714c2d4c3012aeb19ba3f6c419ab14c93a9d9b4c25125d671d046be',
     priorChanges: edits('\t', true, 64),
-    changes: edits('\t', true, 256, true),
+    changes: edits('\t', true, AUDIO_QUEUE, true),
   },
   {
     path: 'dist/modules/src/media-source.js',
@@ -124,9 +129,11 @@ const targets = [
     priorHash: 'c10471ad7ac265d34e5a5b467d3b23f7d3cbf11eb6cb36da13ed325946bc0411',
     previousHash: '71a3dc03152d9dfffefdf283c3e327a74901bd17642b3ebff97c11a47a5b37cb',
     previousChanges: edits('    ', false),
-    patchedHash: '5729f03cf599859cd070de06a9f41d75cb128a9b88275f019c76473e12e088db',
+    formerHash: '5729f03cf599859cd070de06a9f41d75cb128a9b88275f019c76473e12e088db',
+    formerChanges: edits('    ', false, 256, true),
+    patchedHash: '75e583dbf19e872d169024a63a6114e4c916b42b892a7ddc0cc5dc15a5c8404e',
     priorChanges: edits('    ', false, 64),
-    changes: edits('    ', false, 256, true),
+    changes: edits('    ', false, AUDIO_QUEUE, true),
   },
 ];
 // The profile adapter intentionally calls one pinned internal pure configuration builder.
@@ -155,11 +162,13 @@ for (const target of targets) {
   const installedHash = createHash('sha256').update(installed).digest('hex');
   const state = installedHash === target.hash ? 'upstream' :
     installedHash === target.priorHash ? 'prior' :
-    installedHash === target.previousHash ? 'previous' : installedHash === target.patchedHash ? 'current' : null;
+    installedHash === target.previousHash ? 'previous' : installedHash === target.formerHash ? 'former' :
+    installedHash === target.patchedHash ? 'current' : null;
   if (!state) throw Error(`Unexpected Mediabunny source at ${target.path}; review the patch.`);
   installedStates.add(state);
   let original = installed;
-  const applied = state === 'prior' ? target.priorChanges : state === 'previous' ? target.previousChanges : state === 'current' ? target.changes : [];
+  const applied = state === 'prior' ? target.priorChanges : state === 'previous' ? target.previousChanges :
+    state === 'former' ? target.formerChanges : state === 'current' ? target.changes : [];
   for (const [before, after] of [...applied].reverse()) {
     if (count(original, after) !== 1) throw Error(`Mediabunny patch reversal failed in ${target.path}.`);
     original = original.replace(after, before);
