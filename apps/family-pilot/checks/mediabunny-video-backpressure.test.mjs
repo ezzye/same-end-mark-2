@@ -10,12 +10,14 @@ import {resolve,dirname} from 'node:path';
 const modulePath=resolve('node_modules/mediabunny/dist/modules/src/media-source.js');
 const source=await readFile(modulePath,'utf8'),patch=await readFile('scripts/patch-mediabunny.mjs','utf8');
 const edits=new Function(patch.slice(patch.indexOf('function edits('),patch.indexOf('const targets ='))+';return edits;')();
-const videoEditCount=edits('    ',false,256,true).length-edits('    ',false).length;
+const videoEditCount=edits('    ',false,3000,true).length-edits('    ',false).length;
 let previous=source;
-for(const [before,after] of edits('    ',false,256,true).slice(0,videoEditCount).reverse()){
+for(const [before,after] of edits('    ',false,3000,true).slice(0,videoEditCount).reverse()){
  assert.equal(previous.split(after).length,2,'installed video patch must match');previous=previous.replace(after,before);
 }
-assert.equal(createHash('sha256').update(previous).digest('hex'),'71a3dc03152d9dfffefdf283c3e327a74901bd17642b3ebff97c11a47a5b37cb');
+// The released comparison state had the 256-buffer sound queue; only the video edits differ from it here.
+assert.equal(previous.split('maxBufferSize: 3000').length,2);const released=previous.replace('maxBufferSize: 3000','maxBufferSize: 256');
+assert.equal(createHash('sha256').update(released).digest('hex'),'71a3dc03152d9dfffefdf283c3e327a74901bd17642b3ebff97c11a47a5b37cb');
 const load=async code=>{
  code=code.replace(/(from\s+['"])(\.{1,2}\/[^'"]+)(['"])/g,(_,a,p,b)=>a+pathToFileURL(resolve(dirname(modulePath),p)).href+b);
  return (await import('data:text/javascript;base64,'+Buffer.from(code).toString('base64'))).MediaStreamVideoTrackSource;

@@ -27,7 +27,8 @@ export function validateOwnedBrowserOptions({executablePath,version,label,args=[
   return {executablePath,version,label,args:args.filter(x=>!x.startsWith('--autoplay-policy')),autoplayPolicy,runtimeAsyncCensus,headless};
 }
 export function ownedBrowserFlags({profile,args,autoplayPolicy,headless}) {
-  return [...(headless?['--headless']:[]),'--no-first-run','--no-default-browser-check','--disable-background-timer-throttling','--disable-renderer-backgrounding','--disable-backgrounding-occluded-windows',`--autoplay-policy=${autoplayPolicy}`,'--remote-debugging-address=127.0.0.1','--remote-debugging-port=0',`--user-data-dir=${profile}`,...args,'about:blank'];
+  // Disposable macOS profiles use Chromium's test keychain so the browser can close unattended.
+  return [...(headless?['--headless']:[]), '--use-mock-keychain', '--no-first-run','--no-default-browser-check','--disable-background-timer-throttling','--disable-renderer-backgrounding','--disable-backgrounding-occluded-windows',`--autoplay-policy=${autoplayPolicy}`,'--remote-debugging-address=127.0.0.1','--remote-debugging-port=0',`--user-data-dir=${profile}`,...args,'about:blank'];
 }
 // Both historical option values share one serialized ownership queue.
 export function createOwnedRuntimeQueue(runtimeAsyncCensus, callbacks){if(typeof runtimeAsyncCensus!=='boolean')throw Error('Invalid runtime census option');return createRuntimeCensus(callbacks)}

@@ -9,7 +9,7 @@ import {resolve, dirname} from 'node:path';
 const modulePath = resolve('node_modules/mediabunny/dist/modules/src/media-source.js');
 const source = await readFile(modulePath, 'utf8');
 const encodePatch = 'return this._encoder.add(audioSample, true)';
-const processorPatch = 'const processor = new MediaStreamTrackProcessor({ track: this._track, maxBufferSize: 256 });';
+const processorPatch = 'const processor = new MediaStreamTrackProcessor({ track: this._track, maxBufferSize: 3000 });';
 assert.equal(source.split(encodePatch).length, 2, 'run postinstall first');
 assert.equal(source.split(processorPatch).length, 2, 'run postinstall first');
 async function loadClass(old) {
@@ -84,7 +84,7 @@ test('real source propagates backpressure; previous source overruns its eight-it
       assert.equal(f.accepted.length, expected);
       assert.equal(f.maxActive, expected);
       assert.equal(f.processor.options.track, f.track);
-      assert.equal(f.processor.options.maxBufferSize, Class === Current ? 256 : undefined);
+      assert.equal(f.processor.options.maxBufferSize, Class === Current ? 3000 : undefined);
       if (Class === Previous) assert.ok(f.samples.slice(8).every(sample => sample.closed));
       await f.instance._flushAndClose(true);
       assert.deepEqual(f.closed, [true]);

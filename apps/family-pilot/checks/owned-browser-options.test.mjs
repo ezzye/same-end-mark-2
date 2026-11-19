@@ -9,7 +9,7 @@ test('headed mode removes only the headless flag and retains owned browser isola
  const defaults=flags(valid),headed=flags({...valid,headless:false});
  assert.deepEqual(headed,defaults.filter(flag=>flag!=='--headless'));
  assert.equal(defaults.filter(flag=>flag==='--headless').length,1);
- for(const required of ['--remote-debugging-address=127.0.0.1','--remote-debugging-port=0','--user-data-dir=/private/owned-profile','--autoplay-policy=no-user-gesture-required','about:blank'])assert(headed.includes(required),required);
+ for(const required of ['--use-mock-keychain','--remote-debugging-address=127.0.0.1','--remote-debugging-port=0','--user-data-dir=/private/owned-profile','--autoplay-policy=no-user-gesture-required','about:blank'])assert(headed.includes(required),required);
 });
 
 test('strict autoplay and permitted arguments remain intact in headed mode',()=>{

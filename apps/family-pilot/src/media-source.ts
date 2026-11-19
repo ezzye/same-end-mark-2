@@ -180,7 +180,9 @@ async function startCapturePublisher(stream: MediaStream, options: PublisherOpti
         } catch { } finally { try { borrowed?.close(); } catch { } }
       }
     }} : {}),
-    onEncoderConfig: config => trace('audio-config', {sampleRate: config.sampleRate, channels: config.numberOfChannels}), onEncodedPacket: (packet, meta) => { observeOrigin(); observeAudio(packet); experimentalAudio?.tap(packet, meta); }}, {timestampBase: 'synced-zero'}) : undefined;
+    onEncoderConfig: config => trace('audio-config', {sampleRate: config.sampleRate, channels: config.numberOfChannels}), onEncodedPacket: (packet, meta) => { observeOrigin(); observeAudio(packet);
+      try { options.onAudioPacket?.(packet.timestamp); } catch { /* Local diagnostics. */ }
+      experimentalAudio?.tap(packet, meta); }}, {timestampBase: 'synced-zero'}) : undefined;
   output.addVideoTrack(v, options.videoFrameTiming==='native'?{}:{frameRate}); if (a) output.addAudioTrack(a);
   const abort = () => {
     if(options.onMuxedTimingObject&&!timingDone){timingFailed=true;videoPackets.length=0;videoInspector=undefined;settleTiming({state:'cancelled',detail:'Capture aborted'});}

@@ -84,6 +84,8 @@ export interface PublisherOptions {
   /** Use native track timestamps instead of the fixed-rate sampling timer. */
   videoFrameTiming?: 'native';
   videoBitrate?: number; audioBitrate?: number; fragmentSeconds?: number;
+  /** Presentation time of encoded AAC packets for local clip capture diagnostics. */
+  onAudioPacket?: (mediaSeconds: number) => void;
   /** Local opt-in experiment; auxiliary objects are never delivered through onObject. */
   experimentalAudio?: ExperimentalAudioRemux;
   /** Borrowed timestamped PCM before the primary encoder; observer must clone synchronously to retain it. */
