@@ -489,7 +489,7 @@ window.__socialDiskProof=async parent=>{
  const autoPeer={manifestOpen:autoWire.requests.some(r=>r.op==='OPEN'&&r.hash===captured.manifest.infoHash),objectOpens:autoManifest.hashes.map(h=>autoWire.requests.some(r=>r.op==='OPEN'&&r.hash===h)),overflow:autoWire.overflow};
  result.evidence.automaticCapture={source:'owned generated canvas and 440 Hz tab; no real football',capture:await host.evaluate(()=>window.__socialCapture),parent:privateReceipt(captured),manifest:autoManifest,peer: autoPeer,asr:'disabled',ai:'disabled'};
  assert(!known.includes(captured.clipId)&&autoManifest.valid&&!autoPeer.overflow&&autoPeer.manifestOpen&&autoPeer.objectOpens.every(Boolean),'automatic capture media must be verified and fetched from the peer');
- await host.click('#moments-stop');mark('automaticCapturedPostDeliveredOverP2P');
+ await host.click('#moments-stop-global');mark('automaticCapturedPostDeliveredOverP2P');
  stage='replay';
  await passiveCheckpoint(viewer,'replay arrival',async()=>{const rows=host.locator('li[data-entry-type="clip"]');let row;for(let i=0;i<await rows.count();i++)if(await rows.nth(i).getAttribute('data-clip-id')===videoCard.clipId)row=rows.nth(i);assert(row);await row.locator('details > summary').click();await row.locator('[data-action="replay"]').click();await wait(viewer,id=>[...document.querySelectorAll('li[data-entry-type="replay"]')].some(x=>x.dataset.parentClipId===id),videoCard.clipId,30000)},1000);mark('replayArrivalNoPlay');
  stage='scroll';await passiveCheckpoint(viewer,'scroll',async()=>{await viewer.mouse.wheel(0,600);await viewer.mouse.wheel(0,-350)},1000);mark('scrollNoPlay');

@@ -1,0 +1,106 @@
+type RoomRole = 'host' | 'viewer';
+
+type HostCapture = {
+  host: boolean;
+  active: boolean;
+  picker: boolean;
+  unavailable: boolean;
+  ended?: 'video' | 'error';
+};
+
+/** Room shell only. Session ownership, playback and settings values stay with their existing controllers. */
+export function createRoomShellView(document: Document) {
+  const element = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T | null;
+  const hide = (id: string, hidden: boolean) => element(id)?.classList.toggle('hidden', hidden);
+  const setText = (id: string, text: string) => {
+    const label = element(id);
+    if (label && label.textContent !== text) label.textContent = text;
+  };
+  let inRoom = false;
+
+  function status(role: RoomRole | null) {
+    const text = role === 'host' ? 'Hosting' : role === 'viewer' ? 'In the room' : inRoom ? 'Reconnecting…' : 'No room joined';
+    setText('room-status', text);
+  }
+
+  function name(title: string) {
+    setText('unified-room-name', title.trim() || 'Room');
+  }
+
+  function captureNotice(text: string) {
+    const notice = element('host-capture-notice');
+    if (notice) {
+      notice.textContent = text;
+      notice.hidden = !text;
+    }
+  }
+
+  function move(id: string, slotId: string) {
+    const content = element(id);
+    const slot = element(slotId);
+    if (content && slot && content.parentElement !== slot) slot.append?.(content);
+  }
+
+  return {
+    name,
+    status,
+    captureNotice,
+    enter(role: RoomRole, story: boolean) {
+      inRoom = true;
+      document.body?.classList?.toggle('legacy-room', !story);
+      document.body?.classList?.toggle('room-story', story);
+      document.body?.classList?.toggle('room-host', story && role === 'host');
+
+      hide('welcome', true);
+      hide('session-panel', false);
+      hide('host-panel', role !== 'host');
+      hide('viewer-panel', role !== 'viewer');
+      hide('rejoin', role !== 'viewer');
+      for (const id of ['host-media', 'viewer-media', 'reserve-panel']) hide(id, story);
+      hide('stop', story || role !== 'host');
+      hide('clips-panel', !story);
+      hide('watch-stage', !story);
+      hide('clip-host', !story || role !== 'host');
+      setText('rejoin', story ? 'Reconnect to room' : 'Rejoin live');
+
+      // The same invitation controls serve both roles without duplicating link actions.
+      move('unified-invite', role === 'host' ? 'host-invite-slot' : 'viewer-invite-slot');
+      move('privacy-disclosure', 'room-privacy-slot');
+    },
+    home() {
+      inRoom = false;
+      name('');
+      captureNotice('');
+      move('privacy-disclosure', 'home-privacy-slot');
+      setText('unified-invite-status', '');
+      const settings = element<HTMLDetailsElement>('room-controls');
+      if (settings) settings.open = false;
+      hide('welcome', false);
+      for (const id of ['host-panel', 'viewer-panel', 'session-panel']) hide(id, true);
+    },
+    hostCapture({host, active, picker, unavailable, ended}: HostCapture) {
+      hide('story-capture-bar', !active);
+      setText('capture-bar-label', picker ? 'Choose what to share' : 'Sharing your screen');
+      setText('moments-stop-global', picker ? 'Cancel sharing' : 'Stop sharing');
+      hide('host-capture-actions', !host);
+      const start = element<HTMLButtonElement>('moments-start');
+      if (start) {
+        start.hidden = active || !!ended;
+        start.disabled = unavailable;
+      }
+      hide('capture-ended-bar', !ended || !host);
+      if (ended) captureNotice('');
+      setText('capture-ended-message', ended === 'error' ? 'Recording stopped. Your room is still open.' : 'Browser sharing ended. Your room is still open.');
+      const reselect = element<HTMLButtonElement>('capture-reselect');
+      if (reselect) reselect.disabled = unavailable;
+    },
+    manualCapture({recording, canFinish, rounds}: {recording: boolean; canFinish: boolean; rounds: boolean}) {
+      hide('manual-capture-actions', !recording && !rounds);
+      hide('clip-finish', !recording);
+      hide('clip-cancel', !recording);
+      hide('rounds-stop', !rounds);
+      const finish = element<HTMLButtonElement>('clip-finish');
+      if (finish) finish.disabled = !canFinish;
+    },
+  };
+}

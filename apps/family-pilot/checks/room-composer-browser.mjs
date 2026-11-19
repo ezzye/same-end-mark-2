@@ -291,13 +291,40 @@ async function main(){
    }
    const viewer=appPages[targetIndex],host=appPages[1-targetIndex],label=targetIndex===0?'desktop':'phone',marker='newest-peer-fixture-'+label+'-';currentPage=viewer;
    const appSnap=()=>viewer.evaluate(()=>{const s=window.__composerSnapshot();delete s.readerNode;return s});
-   const safeShot=async suffix=>{await viewer.evaluate(()=>{for(const id of ['invite-input','invite-output']){const node=document.getElementById(id),r=node?.getBoundingClientRect();if(r&&r.width>0&&r.height>0&&r.bottom>0&&r.top<innerHeight)throw Error('invitation control would be visible in evidence')}});await viewer.screenshot({path:join(artifacts,'full-app-peer-stream-'+label+'-'+suffix+'.png'),fullPage:false})};
+   // Mask invitation fields even when the controls rail is open or moves during a screenshot.
+   const safeShot = suffix => viewer.screenshot({
+    path: join(artifacts, 'full-app-peer-stream-' + label + '-' + suffix + '.png'),
+    fullPage: false,
+    mask: [viewer.locator('#invite-input'), viewer.locator('#invite-output')],
+    maskColor: '#202020',
+   });
    let emptyRoom;const settingsViews=[];
    if(targetIndex===0){
     appStage='empty-desktop-host-rail-end';assert.equal(await viewer.locator('#room-timeline > li').count(),0,'empty-room check must precede synthetic messages');
-    const initial=await appSnap();await viewer.locator('#room-rail').evaluate(e=>e.scrollIntoView({block:'end',behavior:'instant'}));await settleScroll(viewer);const railEnd=await appSnap();stuck(railEnd);assert.equal(railEnd.viewport.width,1280);assert.equal(railEnd.input.value,'');
-    const rail=await viewer.locator('#room-rail').evaluate(e=>e.getBoundingClientRect().toJSON());assert(rail.height>railEnd.viewport.height,'empty host check requires the actual long controls rail');await safeShot('empty-host-rail-end');
-    await viewer.locator('#leave').evaluate(e=>e.scrollIntoView({block:'center',behavior:'instant'}));await settleScroll(viewer);const atControl=await appSnap(),leave=await viewer.locator('#leave').evaluate(e=>e.getBoundingClientRect().toJSON());stuck(atControl);assert(visible(leave,atControl.bounds),'room control must remain visible beside the composer');assert(!intersects(leave,atControl.composer.rect),'composer must not cover the room control');emptyRoom={initial,railEnd,rail,atControl,leave};
+    const initial = await appSnap();
+    const settings = viewer.locator('#room-controls');
+    assert.equal(await settings.evaluate(e => e.open), false, 'settings start folded in an ordinary room');
+    const leaveButton = viewer.locator('#leave');
+    assert.equal(await leaveButton.count(), 1);
+    await leaveButton.scrollIntoViewIfNeeded();
+    const atControl = await appSnap();
+    const leave = await leaveButton.boundingBox();
+    assert(leave && leave.y >= 0 && leave.y + leave.height <= atControl.viewport.height, 'Leave must be reachable with settings closed');
+    assert(await leaveButton.evaluate(e => {
+     const r = e.getBoundingClientRect();
+     return e.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+    }), 'the composer must not cover Leave');
+    await settings.locator(':scope > summary').click();
+    await viewer.locator('#room-rail').evaluate(e => e.scrollIntoView({block: 'end', behavior: 'instant'}));
+    await settleScroll(viewer);
+    const railEnd = await appSnap();
+    const rail = await viewer.locator('#room-rail').evaluate(e => e.getBoundingClientRect().toJSON());
+    controlsVisible(railEnd);
+    assert.equal(railEnd.viewport.width, 1280);
+    assert.equal(railEnd.input.value, '');
+    if (rail.height > railEnd.viewport.height) stuck(railEnd);
+    await safeShot('empty-host-rail-end');
+    emptyRoom = {initial, railEnd, rail, atControl, leave};
    }
    if(targetIndex===0){
     // Room settings share the composer's containing area. They must remain

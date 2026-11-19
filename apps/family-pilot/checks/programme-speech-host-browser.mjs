@@ -50,6 +50,6 @@ try{
   assert.deepEqual(await page.evaluate(()=>window.nameHints[0]),names);
   await toggle.uncheck();
   await page.waitForFunction(()=>window.nameHints.some(h=>!h.length),null,{timeout:45000});
-  await page.locator('#moments-stop').click();
+  await page.locator('#moments-stop-global').click();
   console.log('Host selected a fixture and changed its team-sheet switch during capture. The real local worker received the roster then received an unhinted window.');
 }finally{await browser?.close();await new Promise(resolve=>control.server.close(resolve))}

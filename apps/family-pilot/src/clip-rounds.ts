@@ -14,6 +14,7 @@ type Dependencies = {
     };
     current: () => boolean;
     changed: (status: string) => void;
+    captureAccepted?: (stream: MediaStream) => void;
     sourceChanged?: (source: {track?:MediaStreamTrack;startedAt:number;signal:AbortSignal}|undefined) => void;
     now?: () => RoundClock;
     setTimer?: (fn: () => void, delay: number) => ReturnType<typeof setTimeout>;
@@ -228,6 +229,7 @@ export function createClipRounds(deps: Dependencies) {
                     track.addEventListener('ended', ended, { once: true });
                     r.listeners.push(() => track.removeEventListener('ended', ended));
                 }
+                try { deps.captureAccepted?.(returned); } catch { /* Optional local monitor. */ }
                 try { deps.sourceChanged?.({track:r.stream.getAudioTracks()[0],startedAt:performance.now(),signal:r.abort.signal}); } catch {}
                 void startRound(r);
             }

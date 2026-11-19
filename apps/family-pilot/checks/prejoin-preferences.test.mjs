@@ -32,7 +32,7 @@ const stubs={
  './capture-lifetime':`export const abortReason=s=>s.reason;export class CaptureEndedError extends Error{};export const selectCaptureTracks=s=>s;export const ownCaptureTracks=s=>()=>s.getTracks().forEach(t=>t.stop());export function createCaptureLifetime(){}`,
  './authority':`export const unb64=text=>Uint8Array.from(atob(text.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0));export const b64=()=>'';export const verifySourceSignature=()=>false;export async function createSourceIdentity(){return {privateKey:'key',publicKey:'A'.repeat(43)}};export function randomKey(){return 'K'.repeat(43)};export function signHead(){};export function verifyHead(){}`,
 };
-const built=await build({stdin:{contents:source+`\nwindow.__clipApp={prepare:()=>{role='host';roomProfile=CHAT_ROOM_PROFILE},authenticate:()=>{joinedRoom={roomId:'room',sourceKey:'A'.repeat(43)}},setConfig:v=>config=v,connect:()=>{ws={readyState:WebSocket.OPEN,close(){}};joinedRoom={roomId:'room',sourceKey:'A'.repeat(43)};socialPlaybackAuthority.begin(joinedRoom.roomId,joinedRoom.sourceKey,Date.now()+60000)},watch:()=>({enabled:viewer.enabled,mode:viewer.mode,suspended:viewer.suspended}),request:(id,action)=>viewer.request(id,action),userPaused:()=>viewer.userPaused,reattach:()=>viewer.reattach(),startChatRoom,joinInvitation,recordClip,finishClip,clearClipPlayer,leave,renderClips,addClip:card=>timeline.addClip(card),capture:()=>clipCapture,programme:()=>programme.state,soundEnabled:()=>streamSoundEnabled,acceptHostHead:head=>acceptRoomLegacyHead('host',head,liveAudioRoom,session,ws),retained:()=>retainedAudio,sourceChoice:()=>retainedSourceChoice?.state()};`,resolveDir:process.cwd()+'/src',sourcefile:'app.ts',loader:'ts'},bundle:true,platform:'node',format:'esm',write:false,alias:{punycode:'punycode/'},plugins:[{name:'boundaries',setup(b){b.onResolve({filter:/^\.\//},a=>stubs[a.path]?{path:a.path,namespace:'stub'}:undefined);b.onLoad({filter:/.*/,namespace:'stub'},a=>({contents:stubs[a.path],loader:'js'}))}}]});
+const built=await build({stdin:{contents:source+`\nwindow.__clipApp={prepare:()=>{role='host';roomProfile=CHAT_ROOM_PROFILE},authenticate:()=>{joinedRoom={roomId:'room',sourceKey:'A'.repeat(43)}},setConfig:v=>config=v,connect:()=>{ws={readyState:WebSocket.OPEN,close(){}};joinedRoom={roomId:'room',sourceKey:'A'.repeat(43)};socialPlaybackAuthority.begin(joinedRoom.roomId,joinedRoom.sourceKey,Date.now()+60000)},watch:()=>({enabled:viewer.enabled,mode:viewer.mode,suspended:viewer.suspended}),request:(id,action)=>viewer.request(id,action),userPaused:()=>viewer.userPaused,reattach:()=>viewer.reattach(),startChatRoom,testDefaultListing:()=>{roomId='room';return listNewRoom({roomId:'room',hostToken:'host'},new AbortController().signal)},joinInvitation,recordClip,finishClip,clearClipPlayer,leave,renderClips,addClip:card=>timeline.addClip(card),capture:()=>clipCapture,programme:()=>programme.state,soundEnabled:()=>streamSoundEnabled,acceptHostHead:head=>acceptRoomLegacyHead('host',head,liveAudioRoom,session,ws),retained:()=>retainedAudio,sourceChoice:()=>retainedSourceChoice?.state()};`,resolveDir:process.cwd()+'/src',sourcefile:'app.ts',loader:'ts'},bundle:true,platform:'node',format:'esm',write:false,alias:{punycode:'punycode/'},plugins:[{name:'boundaries',setup(b){b.onResolve({filter:/^\.\//},a=>stubs[a.path]?{path:a.path,namespace:'stub'}:undefined);b.onLoad({filter:/.*/,namespace:'stub'},a=>({contents:stubs[a.path],loader:'js'}))}}]});
 globalThis.setInterval=()=>0;globalThis.clearInterval=()=>{};
 const url='data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'),tick=()=>new Promise(r=>setTimeout(r,0)),defer=()=>{let resolve;const promise=new Promise(r=>resolve=r);return {promise,resolve}};
 class Element extends EventTarget{insertBefore(node,before){node.parent=this;const index=this.children.indexOf(before);if(index<0)this.children.push(node);else this.children.splice(index,0,node);return node}after(...nodes){const parent=this.parent;if(!parent)return;let index=parent.children.indexOf(this)+1;for(const node of nodes){if(node.parent){const old=node.parent.children.indexOf(node);if(old>=0){node.parent.children.splice(old,1);if(node.parent===parent&&old<index)index--}}node.parent=parent;parent.children.splice(index++,0,node)}}get parentElement(){return this.parent??null}constructor(){super();this.style=fakeStyle();this.classList=fakeClassList();this.textContent='';this.children=[];this.value='';this.paused=true;this.src='';this.currentSrc='';this.srcObject=null;this.buffered={length:0};this.dataset={};this.attrs={};this.scrollTop=0;this.scrollHeight=0;this.clientHeight=100;}replaceChildren(){this.children=[]}append(...nodes){for(const n of nodes){n.parent=this;this.children.push(n)}}remove(){if(this.parent)this.parent.children=this.parent.children.filter(x=>x!==this);this.parent=null}contains(node){return node===this||this.children.some(x=>x.contains(node))}querySelector(){return null}get isConnected(){return !!this.parent}getBoundingClientRect(){return {top:0,bottom:100}}setAttribute(k,v){this.attrs[k]=v}getAttribute(k){return k==='src'?(this.src||null):(this.attrs[k]??null)}focus(){}cloneNode(){return new Element()}replaceWith(){}removeAttribute(){this.src=''}pause(){this.paused=true}play(){this.paused=false;return Promise.resolve()}load(){}}
@@ -44,6 +44,31 @@ test('fresh join applies the selected data choices before connection begins',asy
  f.elements('join-video-auto').checked=false;f.elements('join-pictures-auto').checked=false;
  const previous=globalThis.WebSocket;let observed;globalThis.WebSocket=class{constructor(){observed={video:f.elements('stream-video-auto').checked,pictures:f.elements('clip-pictures-auto').checked};throw Error('socket unavailable')}};
  try{const invite='http://localhost/#'+new URLSearchParams({room:'room',source:'B'.repeat(43),join:'J'.repeat(43),mode:'semk2-room/1'});await assert.rejects(f.api.joinInvitation(invite));assert.deepEqual(observed,{video:false,pictures:false})}finally{globalThis.WebSocket=previous}
+});
+
+test('the default listing status requires a saved listing and direct admission from the service',async()=>{
+ const f=await fixture();
+ const status=f.elements('directory-host-status');
+ let response={},requests=[];
+ globalThis.fetch=async(_url,options)=>{requests.push(JSON.parse(options.body));return {ok:true,json:async()=>response}};
+ f.elements('entry-public').checked=false;
+ await f.api.testDefaultListing();
+ assert.match(status.textContent,/not listed/);
+ assert.equal(requests.length,0);
+
+ f.elements('entry-public').checked=true;
+ await f.api.testDefaultListing();
+ assert.match(status.textContent,/could not be listed/);
+ assert.equal(requests.length,1);
+ assert.equal(requests[0].openDirect,true);
+
+ response={saved:true,direct:false};
+ await f.api.testDefaultListing();
+ assert.match(status.textContent,/Visitors must request an invitation/);
+ response={saved:true,direct:true};
+ await f.api.testDefaultListing();
+ assert.match(status.textContent,/Anyone can join/);
+ await f.api.leave();
 });
 
 const autoPreferenceKey='same-end.video-preparation.automatic.v1';

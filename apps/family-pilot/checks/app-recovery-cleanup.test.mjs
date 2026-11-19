@@ -22,7 +22,7 @@ for(const intent of ['paused','live'])test(`failed same-room recovery retains ${
   assert.equal(f.api.retained(),b);assert.equal(b.closed,0);assert.equal(b.status().receiver.ledger.cursor,17.25);assert.equal(b.status().receiver.ledger.receivedEdge,40);assert.equal(f.api.soundEnabled(),true);assert.equal(programme.state.intent,prior);
   // A later pre-welcome failure follows a distinct asynchronous socket path.
   globalThis.WebSocket=class {static OPEN=1;constructor(){queueMicrotask(()=>this.onerror?.())}close(){}};
-  await assert.rejects(f.api.retryRecovery(invite()),/coordinator/);
+  await assert.rejects(f.api.retryRecovery(invite()),/Could not connect to the room service/);
   assert.equal(f.api.retained(),b);assert.equal(b.closed,0);assert.equal(b.status().receiver.ledger.cursor,17.25);assert.equal(f.api.soundEnabled(),true);assert.equal(programme.state.intent,prior);assert(b.suspended>=2);
   await f.api.leave();assert.equal(b.closed,1);assert.equal(b.plays,0);assert.equal(f.api.retained(),undefined);assert.equal(f.api.soundEnabled(),true);
  }finally{globalThis.WebSocket=old}
