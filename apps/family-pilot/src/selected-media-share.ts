@@ -9,7 +9,7 @@ import type {
   ExportRepresentation,
 } from "./selected-representations";
 
-type SourceCaption = { text: string; ai: boolean; recognition?: boolean };
+type SourceCaption = { text: string; ai: boolean; recognition?: boolean; /** An Editor post: when too long to post whole, offer its opening. */ shorten?: boolean };
 
 function formatFileSize(bytes: number): string {
   if (bytes < 1000) return `${bytes} B`;
@@ -21,6 +21,14 @@ function formatFileSize(bytes: number): string {
 
 /** Exports only the exact signed clip selected by the user. Authority and byte
  * verification are supplied by the source-grant manager and clip room. */
+/** The opening of a caption, in whole sentences, as long as fits(). Empty when not even the first sentence fits. */
+export function openingThatFits(text: string, fits: (candidate: string) => boolean): string {
+  const first = text.trim().split(/\n\s*\n/u)[0]!.replace(/\s+/gu, " ").trim();
+  const sentences = first.match(/[^.!?]+[.!?]+(?:["'”’)\]]+)?(?=\s|$)/gu) ?? [];
+  let out = "";
+  for (const sentence of sentences) { const next = (out + " " + sentence.trim()).trim(); if (!fits(next)) break; out = next; }
+  return out;
+}
 export function createSelectedMediaShare(options: {
   list: (card: ClipCard) => ExportRepresentation[];
   current: (rep: ExportRepresentation) => boolean;
@@ -33,6 +41,10 @@ export function createSelectedMediaShare(options: {
   author?: (card: ClipCard) => string;
   caption?: (card: ClipCard) => SourceCaption | undefined;
   link: (roomId: string, signal: AbortSignal, parent: ClipCard) => Promise<string>;
+  /** Prepare the chosen media and link as soon as the dialog opens, when sharing is already permitted. */
+  autoPrepare?: boolean;
+  /** The person sharing is the source of this media, so no permission has to be asked for. */
+  ownSource?: (rep: ExportRepresentation) => boolean;
 }) {
   const dialog = document.createElement("dialog");
   dialog.className = "selected-share";
@@ -163,6 +175,7 @@ export function createSelectedMediaShare(options: {
     dialog, full: fullCaption, status,
     manualOpen: false,
     mediaKind: () => prepared?.rep.kind,
+    file: () => prepared?.file,
     fileReady: () => !!prepared?.file,
     valid: () => !!ready(),
   });
@@ -307,7 +320,19 @@ export function createSelectedMediaShare(options: {
     fit.textContent = `X: ${result.weightedLength}/280 weighted characters including room link allowance${result.valid ? "" : " — edit to fit"}`;
     clear();
   };
+  // The media and the room link are prepared without being asked for, on opening and again when an edit settles,
+  // so that sharing is two presses: Share on the post, then where to send it (ADR-077).
+  let settle: ReturnType<typeof setTimeout> | undefined;
+  const prepareWhenReady = () => {
+    clearTimeout(settle);
+    if (!options.autoPrepare || !dialog.open || !selected || !options.current(selected) || !(options.authorized(selected) || options.ownSource?.(selected))) return;
+    if (!input.value.trim() && !shareableNote) return;
+    if (!safeOutboundCaption(input.value.trim())) return;
+    prepareSelection(true);
+  };
   input.addEventListener("input", () => {
+    clearTimeout(settle);
+    settle = setTimeout(prepareWhenReady, 700);
     draftEdited = input.value.trim() !== draftOriginal.trim();
     if (selected) drafts.set(draftKey, {text:input.value, ai:draftAI,recognition:draftRecognition,edited:draftEdited,original:draftOriginal});
     run++;
@@ -695,8 +720,14 @@ export function createSelectedMediaShare(options: {
         const sameWords = (value: string) => value.normalize("NFC").trim().replace(/\s+/gu, " ");
         const redundant = !!shareableNote && sameWords(signedNote!) === sameWords(source.text);
         if (!source.text.trim() || !safeOutboundCaption(source.text) || redundant || !twitterText.parseTweet(combined).valid) {
-          suggestion = "";
-          if (!shareableNote && source.text.trim())
+          // An Editor post too long to post whole is offered as its opening in whole sentences, so the words are ready
+          // and the person only has to choose where to post (ADR-077). Any other source keeps the older rule: never
+          // cut, because later words may correct or reverse the earlier ones.
+          const fitted = !source.shorten || !source.text.trim() || !safeOutboundCaption(source.text) || redundant ? "" :
+            openingThatFits(source.text, text => twitterText.parseTweet([shareableNote, text, attributionFor(kind, author, text, source.ai, recognition, false)].filter(Boolean).join("\n\n") + `\n${inviteLine} ${linkAllowance}`).valid);
+          suggestion = fitted;
+          if (fitted) suggestionNote.textContent = "This is the opening of the post. The full original is available above.";
+          else if (!shareableNote && source.text.trim())
             suggestionNote.textContent = "Write a caption to fit. The full original is available above; check it for context and private details.";
         }
       }
@@ -715,6 +746,7 @@ export function createSelectedMediaShare(options: {
         dialog.showModal();
       }
       title.focus();
+      prepareWhenReady();
     },
     sourceChanged,
     authorityChanged() {

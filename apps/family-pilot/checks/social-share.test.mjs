@@ -72,3 +72,19 @@ test('obsolete clipboard results cannot overwrite the newer handoff status',asyn
  row.children.find(x=>x.dataset.social==='instagram').onclick();social.show();status.textContent='New share again';reject(new Error('failed'));await Promise.resolve();await Promise.resolve();assert.equal(status.textContent,'New share again');assert.equal(row.hidden,false);
  row.children.find(x=>x.dataset.social==='x').onclick();assert.equal(opened,3);assert.match(status.textContent,/Opening X/);
 });
+
+// ADR-077: choosing a site hands the prepared media over in the same press.
+test('a picture goes to the clipboard, a video to downloads, sound stays link-only, and a refused clipboard falls back to saving',async()=>{
+ const {handOverMedia}=mod.exports;
+ const saved=[],written=[];const old={document:globalThis.document,URL:globalThis.URL,ClipboardItem:globalThis.ClipboardItem,navigator:Object.getOwnPropertyDescriptor(globalThis,'navigator')};
+ const NativeURL=URL;globalThis.URL=Object.assign(function(...a){return new NativeURL(...a)},{createObjectURL:()=>'blob:x',revokeObjectURL(){}});
+ globalThis.document={createElement:()=>({click(){saved.push(this.download)}})};globalThis.ClipboardItem=class{constructor(items){this.items=items}};
+ let refuse=false;Object.defineProperty(globalThis,'navigator',{configurable:true,value:{clipboard:{write:async items=>{if(refuse)throw Error('denied');written.push(Object.keys(items[0].items))}}}});
+ try{
+  const video=new File([Uint8Array.of(1)],'same-end-clip.mp4',{type:'video/mp4'}),picture=new File([Uint8Array.of(1)],'same-end-image.png',{type:'image/png'}),sound=new File([Uint8Array.of(1)],'same-end-audio.m4a',{type:'audio/mp4'});
+  assert.equal(await handOverMedia(video,'video'),'saved');assert.deepEqual(saved,['same-end-clip.mp4']);
+  assert.equal(await handOverMedia(picture,'image'),'copied');assert.deepEqual(written,[['image/png']]);assert.equal(saved.length,1,'a copied picture is not also downloaded');
+  refuse=true;assert.equal(await handOverMedia(picture,'image'),'saved');assert.deepEqual(saved,['same-end-clip.mp4','same-end-image.png']);
+  assert.equal(handOverMedia(sound,'audio'),undefined);assert.equal(handOverMedia(undefined,'video'),undefined);assert.equal(handOverMedia(video,undefined),undefined);
+ }finally{globalThis.document=old.document;globalThis.URL=old.URL;globalThis.ClipboardItem=old.ClipboardItem;if(old.navigator)Object.defineProperty(globalThis,'navigator',old.navigator);else delete globalThis.navigator}
+});

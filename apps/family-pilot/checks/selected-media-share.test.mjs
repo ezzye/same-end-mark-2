@@ -728,3 +728,36 @@ test('a disabled room link explains the host setting for both a file and caption
   assert.equal(reads,withFile?1:0);
  }
 });
+
+// ADR-077: two presses to share. Share on the post, then where to send it.
+const settled=async()=>{for(let i=0;i<12;i++)await tick()};
+function quick(options={}){const body=new Element('body');globalThis.document={body,createElement:t=>new Element(t)};let shared;const calls={reads:0,requests:0,links:0};
+ Object.defineProperty(globalThis,'navigator',{configurable:true,value:{clipboard:{writeText:async()=>{}},share:async data=>{shared=data},canShare:()=>true}});
+ const card={roomId:'AAAAAAAAAAAAAAAAAAAAAA',sourceKey:'source',clipId:'clip',durationMs:1000,caption:'My view',manifest:{sha256:'hash'},expiresAtMs:Date.now()+60000};
+ const rep={kind:'video',id:card.clipId,parent:card,binding:{sourceKey:'source',postId:'clip',sha256:'hash'},expiresAtMs:card.expiresAtMs,byteLength:1,label:'Video excerpt',mime:'video/mp4',filename:'same-end-clip.mp4',durationMs:card.durationMs};
+ let allowed=options.allowed??true;
+ const ui=mod.exports.createSelectedMediaShare({list:()=>[rep],current:c=>c===rep,authorized:()=>allowed,request:()=>{calls.requests++;allowed=true;return true},read:async()=>{calls.reads++;return [Uint8Array.of(1)]},link:async()=>{calls.links++;return directLink},caption:()=>options.caption,autoPrepare:options.autoPrepare??true,...(options.ownSource?{ownSource:()=>true}:{})});
+ active.push(ui);ui.open(card,'video');const dialog=body.children[0],button=t=>dialog.children.find(x=>x.tag==='button'&&x.textContent===t),input=dialog.children.find(x=>x.tag==='label'&&x.children[0]?.tag==='textarea').children[0];
+ const sites=()=>dialog.children.flatMap(x=>x.children??[]).filter(x=>x.tag==='button'&&x.dataset.social).map(x=>x.dataset.social);
+ return {ui,dialog,button,input,calls,sites,getShared:()=>shared,full:()=>dialog.children.find(x=>Object.hasOwn(x.dataset,'shareCaption'))};}
+test('opening Share prepares the video, the words and the room link without another press',async()=>{
+ const f=quick({caption:{text:'Penalty given. The referee points to the spot after a tangle in the area.',ai:true,shorten:true}});await settled();
+ assert.deepEqual(f.calls,{reads:1,requests:0,links:1},'prepared once, on opening');assert.equal(f.button('Share file').hidden,false,'the phone path is ready: one more press hands video and words to the share sheet');
+ assert.match(f.full().textContent,/^Penalty given\. The referee points to the spot[\s\S]*Join our room: https:\/\/www\.sameend\.com\/#room=/);assert(f.sites().includes('x'),'the sites are offered at once');
+ f.button('Share file').click();await tick();const shared=f.getShared();assert.equal(shared.files.length,1);assert.equal(shared.files[0].name,'same-end-clip.mp4');assert.match(shared.text,/Penalty given[\s\S]*#room=/,'second press: the video, the words and the link leave together');
+});
+test('an Editor post too long to post is offered as its opening in whole sentences; other long sources are still never cut',async()=>{
+ const long='Penalty given. The referee points to the spot after a tangle in the area. '+'The winger had already beaten two men on the left before the foul came. '.repeat(5);
+ const f=quick({caption:{text:long,ai:true,shorten:true}});await settled();
+ assert(f.input.value.startsWith('Penalty given. The referee points to the spot'));assert(/\.$/.test(f.input.value)&&f.input.value.length<long.trim().length,'whole sentences, shorter than the post');
+ const twitterText=(await import('twitter-text')).default;assert(twitterText.parseTweet(f.full().textContent).valid,'what is prepared fits X with the real link');assert.equal(f.calls.reads,1);
+ const raw=quick({caption:{text:long,ai:false,recognition:true}});await tick();assert.equal(raw.input.value,'','a transcript is not shortened: later words may reverse earlier ones');assert.equal(raw.calls.reads,0,'and nothing is prepared without words');
+ const {openingThatFits}=mod.exports;assert.equal(openingThatFits('One. Two. Three.',t=>t.length<=9),'One. Two.');assert.equal(openingThatFits('A sentence far too long to fit.',t=>t.length<5),'');assert.equal(openingThatFits('First para here.\n\nSecond para.',()=>true),'First para here.');
+});
+test('nothing is prepared unasked when permission is still needed; the owner of the media needs no permission; an edit prepares again once it settles',async()=>{
+ const member=quick({allowed:false,caption:{text:'A save.',ai:true}});await tick();assert.deepEqual(member.calls,{reads:0,requests:0,links:0},'a member without permission still asks by pressing Prepare');assert.equal(member.button('Share file').hidden,true);
+ const owner=quick({allowed:false,ownSource:true,caption:{text:'A save.',ai:true}});await settled();assert.equal(owner.calls.requests,1);assert.equal(owner.calls.reads,1);assert.equal(owner.button('Share file').hidden,false);
+ const off=quick({autoPrepare:false,caption:{text:'A save.',ai:true}});await tick();assert.equal(off.calls.reads,0,'callers that do not opt in behave as before');
+ const f=quick({caption:{text:'A save.',ai:true}});await settled();f.input.value='What a save that is.';f.input.dispatch('input');assert.equal(f.button('Share file').hidden,true,'an edit withdraws what was prepared');
+ await new Promise(r=>setTimeout(r,800));await settled();assert.equal(f.calls.reads,2);assert.equal(f.button('Share file').hidden,false);assert.match(f.full().textContent,/^What a save that is\./);
+});

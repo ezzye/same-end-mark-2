@@ -29,6 +29,7 @@ import {keyMomentClips} from './key-moment-clips';
 import {preferUploadObject} from './upload-object-priority';
 import {scoreLine,scoreSampleForEvent} from './score-line';
 import {createLocalScoreEvidence} from './local-score-evidence';
+import {editorShareCaption} from './editor-share-caption';
 import {createOwnerRoomStore,type OwnerRoomRecord} from './owner-room-store';
 import {createAdBreak} from './ad-break';
 import {createAudioExcitement} from './audio-excitement';
@@ -3686,8 +3687,10 @@ selectedMediaShare=createSelectedMediaShare({
  request:rep=>{if(sourceClip(rep.parent.clipId))return sourceHub?.exportRequest(rep.binding)??false;if(role==='host')return exportPermissions.issueLocal(rep.binding);const source=[...chatReady].find(id=>peers.get(id)?.role==='host');return !!source&&exportPermissions.request(source,rep.binding)},
  read:selectedRepresentations.read,
  author:card=>{const source=sourceClip(card.clipId)?sourceHub?.sourceFor(card.clipId):undefined;return source?`Member ${source.member.slice(0,8)}`:'the room sharer'},
- caption:card=>{const e=captionFor(card);return e?{text:e.text,ai:!isRecognition(e),recognition:isRecognition(e)}:undefined},
+ // The words offered with a highlight are the Editor's post about it when there is one: headline and opening (ADR-077).
+ caption:card=>{const post=timelineView.editorPostForClip(card.clipId);if(post&&!post.withdrawn&&post.text.trim())return {text:editorShareCaption(post),ai:true,shorten:true};const e=captionFor(card);return e?{text:e.text,ai:!isRecognition(e),recognition:isRecognition(e)}:undefined},
  link:(id,signal,parent)=>makeDirectRoomLink(id,signal,clipShareReference(parent)),
+ autoPrepare:true,ownSource:rep=>sourceClip(rep.parent.clipId)?(sourceHub?.exportCan(rep.binding)??false):role==='host',
 });
 timelineView.setShareClip((card,kind,imageId)=>{
  const manifest=kind==='video'||kind===undefined?viewer.selectedVideoManifest(card.clipId):undefined;
