@@ -42,3 +42,19 @@ export function dialogueSegments(text,evidence,transcripts){
  const whole=evidence.map(e=>transcripts.find(t=>t.id===e.id&&t.revision===e.revision).text).join('\n\n');
  return text===whole?evidence.map(e=>({...e,quote:transcripts.find(t=>t.id===e.id&&t.revision===e.revision).text})):evidence;
 }
+
+
+// Some provider replies return a bare quotation in the evidence array. Accept
+// it only if its exact words identify a single source excerpt in this window.
+export function resolveDramaCitation(item, transcripts) {
+ if (typeof item !== 'string' || !item.trim()) return item;
+ const matching = transcripts.flatMap((entry, index) => entry.text.includes(item) ? [index + 1] : []);
+ return matching.length === 1 ? {ref:String(matching[0]), quote:item} : item;
+}
+
+export function dramaQuotationsMatch(copy, sourceTexts) {
+ const normalise = value => value.replace(/[’‘]/gu,"'").replace(/\s+/gu,' ').trim();
+ const sources = sourceTexts.map(normalise);
+ return [...copy.matchAll(/["“]([^"“”]+)["”]/gu)].every(([, words]) =>
+  sources.some(source => source.includes(normalise(words))));
+}

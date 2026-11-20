@@ -1,38 +1,25 @@
-# ADR-080 · Films and television drama
+# ADR-080 · Watch films and television drama together
 
-20 November 2026. Applies to the Editor, the gateway's check and local clip cues.
+20 November 2026. The family and friends room now also covers films and scripted television. The aim is an enjoyable shared watch. Someone joining halfway through a conversation should be able to follow the scene, read a good exchange and play the moment that goes with it.
 
-## Why
+## The host and the Editor
 
-Same End began with family and friends following a live football match together. The owner wants to keep that and add films and television drama: clips of the good bits, with text that tells the story the way a friend watching alongside would type it, as it happens.
+The host can choose **Film or TV drama** before sharing a tab or in Room settings. Dialogue is recognised in English on the sharer’s computer. The Editor writes what the characters ask, admit, refuse or decide as it happens. It can leave a passage quiet. It must preserve uncertainty about speakers, avoid future plot details and avoid claiming a physical action from words alone. A second text-only model call checks narrative against the cited speech. Verbatim dialogue uses exact signed excerpts. A model and an automatic recogniser can both make mistakes.
 
-A drama differs from a match in what the heard words are. In a match a commentator describes the action. In a drama the words are the characters' own, and the story has to be read from them. The football rules do not fit: the word "penalty" in a script is not a penalty, and the check that guards every passage refused any reading of who is doing what to whom.
+The optional public programme search supports a film title, TV series, or a numbered episode. Hosts can review cast and available role information. The drama gateway projects the selected reference down to safe structured fields. It removes plot summaries, character mappings, episode names and episode-specific appearances before writing. Series and film cast names can help with spelling. A listing cannot establish who is speaking now. Football retains its existing programme rules and sources.
 
-## Change
+## Quoting an exchange
 
-**A fourth programme choice.** The sharer chooses Football, Boxing, **Film or TV drama** or Something else. A football listing still makes the room a football room whatever is chosen.
+There is no editorial allowance of lines or words for a drama room. A new host advertises the dialogue capability. The writer can select consecutive excerpt numbers; the gateway resolves the selection to full signed words. The next passage can continue the exchange. No guesses about character labels are added.
 
-**The Editor's instructions.** For this choice the Editor is told that the excerpts are characters talking to each other, and to tell the scene in its own words for people who cannot see the screen: who is talking to whom, what they want, what has just happened or been revealed, how the scene turns. It names a character only when the dialogue names them, and otherwise says "a man", "a woman" or "someone". It does not describe what only the picture could show. It does not reproduce the script: at most one line of up to twelve words is repeated. It must not use the listing, the sharer's note or anything it knows about the film to say what happens later. The moments that get the fullest writing are a death, a confession or reveal, a confrontation that changes how things stand, a decision that sends the story a new way, a parting or reunion, and the ending.
+A single request covers up to 12 excerpts, 90 seconds and 9,000 bytes of source text. Signed room posts travel in smaller pieces that older readers already understand. Each carries its own verifiable source. New peers acknowledge ordered delivery; a legacy viewer can use reconnect replay within retained history. The live transcript and room history have finite retention. This feature is an editorial selection of speech, with no promise to transcribe or keep every word of a film. The normal narrative format still uses up to two supporting citations.
 
-**The check.** The second, source-only call uses instructions written for dialogue. A fair reading of the cited lines and the stretches of dialogue they were heard in passes. A passage fails if it states an event, identity, relationship, place, outcome or motive the dialogue does not show, names someone the dialogue does not name, describes something only seen, repeats more than one line, or tells anything from later in the story. Football, boxing and other programmes keep their existing check unchanged.
+## Selecting the video
 
-**Clips.** In a film or drama, sport words in the speech are not clip cues. The sound cue stays, but a film's score swells often, so only a rise of at least 15 dB lasting at least five seconds asks for a clip or hurries the writing. The Editor's key moments still bring a clip, and the pacing and advertising rules of ADR-072 are unchanged.
+A significant turn selected by the Editor can bring a clip from the overlapping captured recording. The host samples small local frames for sustained shot changes and transitions through darkness. It can confirm a qualifying title card from repeated local optical character recognition. A scene clip carries a caption reporting what the detector measured or read. Nearby cut times can guide the start and end of a clip around spoken lines. The existing limits on clip frequency still apply. A rise of 15 dB lasting five seconds can also qualify. Spoken sports keywords alone do not trigger a drama replay.
 
-**Wording.** When a draft cannot be used and a heard line is posted instead, its heading in a drama is "From the scene". The badge on a quoted line now reads "In their words" for every programme, since the words may be a character's.
+Images, original sound and room chat do not go to the external text writer. Textual picture captions do not identify actors, their expressions or silent plot actions. Media distribution to viewers uses the existing peer paths. TURN, when needed, relays encrypted peer traffic. Opting out of screen reading disables the visual observations.
 
-## What still goes to the provider
+## Release and verification
 
-Only text: the heard words, the Editor's own earlier posts and notes, the sharer's one-line note, words read from the screen and the public listing the sharer chose. No sound, pictures or member chat. Nothing in this change adds a source.
-
-## Limits
-
-- A post still rests on at most two cited lines, each up to 120 characters, as the room protocol requires. That suits "this just happened" but not a long scene told whole. Raising it is a protocol change for every viewer and is not made here.
-- The Editor works from recognised speech. Speech recognition does not say who is speaking, so in a scene where nobody is named the telling stays anonymous. Scenes with no dialogue produce no text; only the sound cue can offer a clip.
-- The listing gives actors, not characters, and is used for spelling only.
-- The sound thresholds were set on one film, Sintel (Blender Foundation, CC BY 3.0): 17 surges in 14 min 48 s without the rule, 7 with it, each a loud passage of ten seconds or more except one of seven. What was on screen at those times was not checked. Other films will differ. `scripts/measure-sound-cues.mjs <recording>` shows the surges for any recording.
-- The model check is a model. Nothing here proves it catches every spoiler or invented motive.
-- The gateway must be deployed before or with the web client: an older gateway refuses the new choice, and the room would get no Editor text.
-
-## Verification
-
-`checks/drama-profile.test.mjs` covers the choice, the instructions, which check the gateway sends, that an unsupported passage is not published, the fallback heading, and the clip cue rules. `checks/drama-provider.mjs <subtitles.srt>` is a manual trial with a real provider key on a film's own subtitles; without a key it sends nothing. No provider run and no real capture of a film were possible where this change was built.
+Deploy the new gateway and listing coordinator before the new Pages client. The new gateway accepts older clients. A legacy gateway cannot accept a new host’s drama context. The film, room and release verification are recorded in the dated operator report. Qualify the reviewed branch and merge separately on the Mac. Automated source validation and clip playback cannot establish family enjoyment.

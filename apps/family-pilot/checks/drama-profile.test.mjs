@@ -90,3 +90,12 @@ test('drama context strips episode spoilers even from an older direct request',(
  assert.equal(drama.listing.episode,undefined);assert.deepEqual(drama.listing.people,['An actor']);
  assert.equal(validateEditorContext({brief:'',story:[],profile:'general',listing}).listing.episode,'The hidden identity');
 });
+
+test('a narrative citation can recover a uniquely matching string while dialogue quotes require exact words', async () => {
+ const {resolveDramaCitation,dramaQuotationsMatch} = await import('../drama-dialogue.mjs');
+ const heard = [{text:'I came for the letters.'},{text:'I burned the letters.'}];
+ assert.deepEqual(resolveDramaCitation('I burned the letters.', heard),{ref:'2',quote:'I burned the letters.'});
+ assert.equal(resolveDramaCitation('the letters', heard),'the letters');
+ assert.equal(dramaQuotationsMatch('Someone answers “I burned the letters.”',heard.map(t=>t.text)),true);
+ assert.equal(dramaQuotationsMatch('Someone answers “I lost the letters.”',heard.map(t=>t.text)),false);
+});

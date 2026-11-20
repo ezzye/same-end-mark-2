@@ -52,6 +52,7 @@ The host may opt to search a published programme listing and select one fixture 
 | Corrections | Ruling, reason and restart from one signed source | [Matched capture, real provider and release evidence](../../verification/decision-passage-20261117.md) |
 | 3 | Scene, quote and recap kinds; "Key moments so far" | Built and checked in Chrome. The summary opens a displayed Editor card or the exact signed correction that represents it |
 | 4 | Clip captions, sharing an Editor post and identifying its sources | Released on sameend.com in PRs #308–310 and #312. Cited words stay fully readable in place. |
+| Drama | Live family film/TV reading, dialogue exchanges, optional public programme credits, screen changes and scene clips | [ADR-080](../../decisions/080-films-and-drama.md). Physical viewing and audience reaction are recorded separately in the 20 November release report. |
 | 5 | Profiles | Football and general built, chosen by the sharer. Optional local scoreboard trial in ADR-062 |
 | 6 | Local retention: stills, sound, more video | **Not started** (session transcript done in Phase 1) |
 | 7 | Bandwidth and significance-driven delivery | Viewer Save data released in PR #311 and measured on the public site. Fewer routine clips at the source and human experience comparisons remain open. |
@@ -262,3 +263,7 @@ The [two-match source and receiver check](../../verification/decisive-football-e
 ### 18 November 2026 — Readable paragraphs and affordable media
 
 [ADR-076](../../decisions/076-narrative-and-affordable-moments.md) updates the live desk, receiving feed and clip director. The reader retains complete passages while new speech arrives, with short or damaged source words available in details. Sharers can still post notes. Current scores come from programme evidence. The quiet-period director provides periodic chances to receive video, sound or an image of the same programme interval. Review of a whole live event and audience enjoyment remains open.
+
+### 20 November 2026 — Films and scripted television
+
+The host can start a film room at the homepage. The drama Editor writes from fresh signed speech, checks its account against that speech, and can quote a full exchange by source reference. Local measured cuts, black transitions and confirmed time or title cards can lead to a clip. Online programme credits supply background in the host’s chosen listing. Character mappings and episode details that could reveal later developments stay out of the drama prompt. Audio and pictures remain outside the text provider. See [ADR-080](../../decisions/080-films-and-drama.md) for the detailed behaviour, older-client support and the limits of visual interpretation.
