@@ -1,4 +1,5 @@
-import {validateProgrammeReference} from './programme-reference.mjs';
+import {validateDialogueExchange} from './drama-dialogue.mjs';
+import {validateProgrammeReference,dramaProgrammeReference} from './programme-reference.mjs';
 import {validateCommentaryResult,validateTranscriptWindow} from './commentary-contract.mjs';
 import {EDITOR_PROFILES,EDITOR_GLOSSARIES,isGlossaryText} from './editor-glossary.mjs';
 const encoder=new TextEncoder(),bytes=s=>encoder.encode(s).length;
@@ -51,7 +52,7 @@ export function validateEditorNotebook(value){
  * already explained. It is never evidence and never contains member chat. The
  * gateway neither stores it nor treats it as verified. */
 export function validateEditorContext(input){
- if(!keyed(input,['brief','story'],['profile','notebook','revise','explained','listing','screen','graphicText']))throw Error('Invalid editor context');
+ if(!keyed(input,['brief','story'],['profile','notebook','revise','explained','listing','screen','graphicText','dialogue']))throw Error('Invalid editor context');
  // Older clients included these fields. Discard them before any provider or context-size check.
  const {screen:_screen,graphicText:_graphicText,...value}=input;
  if(!line(value.brief)||value.brief.length>EDITOR_LIMITS.briefChars||value.brief.trim()!==value.brief||!Array.isArray(value.story)||value.story.length>EDITOR_LIMITS.storyPosts)throw Error('Invalid editor context');
@@ -62,7 +63,8 @@ export function validateEditorContext(input){
   if(Object.hasOwn(post,'id')){if(typeof post.id!=='string'||!/^p[1-4]$/.test(post.id)||ids.has(post.id)||!EDITOR_REVISABLE_KINDS.includes(post.kind))throw Error('Invalid editor context');ids.add(post.id)}
  }
  if(Object.hasOwn(value,'profile')&&!EDITOR_PROFILES.includes(value.profile))throw Error('Invalid editor context');
- if(Object.hasOwn(value,'listing'))validateProgrammeReference(value.listing);
+ if(Object.hasOwn(value,'dialogue')&&value.dialogue!==1)throw Error('Invalid editor context');
+ if(Object.hasOwn(value,'listing')){validateProgrammeReference(value.listing);if(value.profile==='drama')value.listing=dramaProgrammeReference(value.listing)}
  if(Object.hasOwn(value,'notebook'))validateEditorNotebook(value.notebook);
  if(Object.hasOwn(value,'revise')&&(!Array.isArray(value.revise)||value.revise.length<1||value.revise.length>EDITOR_LIMITS.revise||value.revise.some(note=>!label(note,160))))throw Error('Invalid editor context');
  if(Object.hasOwn(value,'explained')&&(!Array.isArray(value.explained)||value.explained.length>EDITOR_LIMITS.explained||value.explained.some(term=>!label(term,40))||new Set(value.explained).size!==value.explained.length))throw Error('Invalid editor context');
@@ -102,14 +104,16 @@ export function validateEditorExplainer(value,transcripts){
  * that the words occur in signed input, not that the post follows from them. */
 export function validateEditorResult(value,transcripts,freshRefs){
  if(!keyed(value,['kind','headline','text','significance','evidence','model'],['notes','explainer','revises']))throw Error('Invalid editor result');
- // Explainers and quotes stay short; other kinds may be a passage of several paragraphs.
- validateCommentaryResult({text:value.text,evidence:value.evidence,model:value.model},transcripts,value&&(value.kind==='explainer'||value.kind==='quote'||value.kind==='correction')?'commentary':'passage');
+ // Exchanges can contain several signed sources; normal quotes and explainers remain short.
+ const dialogue=value?.kind==='quote'&&Array.isArray(value.evidence)&&(value.evidence.length>1&&(value.text===value.evidence.map(e=>e.quote).join('\n\n')||value.text===value.evidence.map(e=>transcripts.find(t=>t.id===e.id&&t.revision===e.revision)?.text).join('\n\n'))||value.evidence.length>2||value.evidence.some(e=>typeof e.quote==='string'&&(e.quote.length>120||bytes(e.quote)>160))||value.text?.length>400||bytes(value.text??'')>640);
+ if(dialogue){if(!['deepseek-flash','gpt-6-luna'].includes(value.model))throw Error('Invalid editor model');validateDialogueExchange(value.text,value.evidence,transcripts)}
+ else validateCommentaryResult({text:value.text,evidence:value.evidence,model:value.model},transcripts,value&&(value.kind==='explainer'||value.kind==='quote'||value.kind==='correction')?'commentary':'passage');
  validateEditorFields(value,value.text==='');
  if(value.text!==''&&freshRefs&&!value.evidence.some(e=>freshRefs.some(ref=>transcripts[ref-1]?.id===e.id&&transcripts[ref-1]?.revision===e.revision)))throw Error('Editor evidence must include fresh excerpt');
  // Explainer wording comes only from the vetted glossary, never from the model.
  if(value.kind==='explainer'&&value.text!==''&&!isGlossaryText(value.text))throw Error('Invalid editor explainer');
  // A quote post is the speakers' own words: its text must occur in a cited excerpt.
- if(value.kind==='quote'&&!value.evidence.some(e=>transcripts.find(t=>t.id===e.id&&t.revision===e.revision)?.text.includes(value.text)))throw Error('Invalid editor quote');
+ if(value.kind==='quote'&&!dialogue&&!value.evidence.some(e=>transcripts.find(t=>t.id===e.id&&t.revision===e.revision)?.text.includes(value.text)))throw Error('Invalid editor quote');
  if(Object.hasOwn(value,'notes'))validateEditorNotes(value.notes,transcripts);
  if(Object.hasOwn(value,'explainer'))validateEditorExplainer(value.explainer,transcripts);
  if(Object.hasOwn(value,'revises')&&(typeof value.revises!=='string'||!/^p[1-4]$/.test(value.revises)||value.text===''||!['update','key-moment'].includes(value.kind)))throw Error('Invalid editor revision');

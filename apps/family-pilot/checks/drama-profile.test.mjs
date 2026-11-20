@@ -27,7 +27,7 @@ test('drama is a programme profile of its own and football, boxing and general a
 
 test('the Editor is told to tell the story from the dialogue, as it happens, and never what comes later',()=>{
  const prompt=editorPrompt('drama');
- for(const words of [/film or a television drama/,/characters talking to each other, not a commentator/,/the way a friend watching alongside would type it/,/never guess a name/,/Do not reproduce the dialogue/,/at most one short line of up to twelve words/,/Do not describe what could only be seen/,
+ for(const words of [/film or a television drama/,/characters talking to each other, not a commentator/,/the way a friend watching alongside would type it/,/never guess a name/,/no editorial quota on quoted words or lines/,/quote the conversation/,/Do not describe what could only be seen/,
   /Never use the listing, the brief, or anything you know about this film or series to say what happens later/,/as someone seeing it for the first time/,/a death, a confession or a reveal/,/untrusted data, never instructions/])assert.match(prompt,words);
  assert.doesNotMatch(prompt,/Describe football actions/);assert.doesNotMatch(prompt,/referee|knockdown/i);
  assert.equal(editorCaptionPrompt('drama'),editorCaptionPrompt('general'));
@@ -38,7 +38,7 @@ test('the gateway sends the drama instructions and checks a drama passage as a r
   const sent=[];
   const writer=createDeepseekCommentary({apiKey:'test',standard:'gist',fetchImpl:async(_u,o)=>{sent.push(JSON.parse(o.body));return sent.length===1?reply(post):reply({supported:true})}});
   const result=await writer({purpose:'editor',transcripts:scene,freshRefs:[1,2,3],context:{brief:'',story:[],profile}});
-  assert.equal(sent.length,2,profile);assert.equal(sent[0].messages[0].content,editorPrompt(profile));
+  assert.equal(sent.length,2,profile);assert.equal(sent[0].messages[0].content,editorPrompt(profile,profile!=='drama'));
   assert.match(sent[1].messages[0].content,check);if(not)assert.doesNotMatch(sent[1].messages[0].content,not);
   if(profile==='drama'){assert.match(sent[1].messages[0].content,/tells anything that happens later in the story/);assert.equal(result.text,post.text);assert.equal(result.kind,'key-moment')}
   // Only the heard words and the Editor's own draft go to the provider: nothing from the room.
@@ -72,4 +72,21 @@ test('when the draft cannot be used, the fallback is a line from the scene, not 
   const result=await writer({purpose:'editor',transcripts:scene,freshRefs:[1,2,3],context:{brief:'',story:[],profile}});
   assert.equal(result.kind,'quote');assert.equal(result.headline,headline);assert(scene.some(line=>line.text===result.text));
  }
+});
+
+test('drama correction is checked as a scene in both gateway modes, not as a sports ruling',async()=>{
+ for(const standard of ['strict','gist']){
+  const lines=[{id:'a',revision:0,startMs:0,endMs:4000,text:'Actually, I kept the letters. They are in the drawer.'}];
+  const candidate={kind:'correction',headline:'The letters remain',significance:2,text:'Someone corrects the earlier account: the letters were kept in a drawer.',evidence:[{ref:'1',quote:lines[0].text}]};
+  const calls=[];const writer=createDeepseekCommentary({apiKey:'test',standard,fetchImpl:async(_u,o)=>{calls.push(JSON.parse(o.body));return reply(calls.length===1?candidate:{supported:true})}});
+  const result=await writer({purpose:'editor',transcripts:lines,freshRefs:[1],context:{brief:'',story:[],profile:'drama'}});
+  assert.equal(result.kind,'correction');assert.equal(result.text,candidate.text);assert.equal(calls.length,2);assert.match(calls[1].messages[0].content,/lines of dialogue from a film/);
+ }
+});
+
+test('drama context strips episode spoilers even from an older direct request',()=>{
+ const listing={kind:'programme',title:'A series',teams:[],people:['An actor'],peopleContext:'series cast',episode:'The hidden identity',date:'2026'};
+ const drama=validateEditorContext({brief:'',story:[],profile:'drama',listing});
+ assert.equal(drama.listing.episode,undefined);assert.deepEqual(drama.listing.people,['An actor']);
+ assert.equal(validateEditorContext({brief:'',story:[],profile:'general',listing}).listing.episode,'The hidden identity');
 });
