@@ -17,12 +17,12 @@ type PostIndexKind='post'|'rendition'|'tiny'|'small'|'medium'|'audio'|'primary'|
 export type PublisherIdentityState={identity?:Awaited<ReturnType<typeof createSourceIdentity>>;member?:string};
 type Options={identityState?:PublisherIdentityState;roomId:string;ownerKey:string;expiresAtMs:number;selfId:string;sessionGeneration:number;viewerKey:string;ownerPrivate?:CryptoKey;
  current:()=>boolean;peerCurrent:(peer:string)=>boolean;send:(message:unknown)=>void;
- postIndex?:boolean;postPerSource?:32;captionIndex?:boolean;renditionIndex?:boolean;ladderIndex?:boolean;audioIndex?:boolean;stillIndex?:boolean;onPostIndex?:(entries:CommittedPublisherPost[])=>void;changed:()=>void; onSources:(sources:Source[],local?:{source:Source;privateKey:CryptoKey})=>void; onRevoked:()=>void};
+ postIndex?:boolean;postPerSource?:32;captionIndex?:boolean;renditionIndex?:boolean;ladderIndex?:boolean;audioIndex?:boolean;stillIndex?:boolean;onPostIndex?:(entries:CommittedPublisherPost[],kind:PostIndexKind)=>void;changed:()=>void; onSources:(sources:Source[],local?:{source:Source;privateKey:CryptoKey})=>void; onRevoked:()=>void};
 
 /** Owns one authenticated coordinator connection. A send is never a grant. */
 export function createPublisherControl(o:Options){
  let closed=false,snapshot:any,bindings=new Map<string,string>(),requests=new Map<string,Request>(),identity:Awaited<ReturnType<typeof createSourceIdentity>>|undefined=o.identityState?.identity,member=o.identityState?.member??'',pendingSync:{nonce:string;resolve:()=>void;reject:(e:Error)=>void;timer:ReturnType<typeof setTimeout>}|undefined;
- let postPending:{nonce:string;resolve:()=>void;reject:(e:Error)=>void;timer:ReturnType<typeof setTimeout>;registry:PostRegistry}|undefined,postTimer:ReturnType<typeof setTimeout>|undefined,lastPostSync=-Infinity,postChangeVersion=0,postHandledVersion=0,postRetryVersion=0,postRetryCount=0,postRefreshRunning=false;const postCommits=new Map<string,{resolve:()=>void;reject:(e:Error)=>void;timer:ReturnType<typeof setTimeout>}>();
+ let postPending:{nonce:string;resolve:()=>void;reject:(e:Error)=>void;timer:ReturnType<typeof setTimeout>;registry:PostRegistry;kind:PostIndexKind}|undefined,postTimer:ReturnType<typeof setTimeout>|undefined,lastPostSync=-Infinity,postChangeVersion=0,postHandledVersion=0,postRetryVersion=0,postRetryCount=0,postRefreshRunning=false;const postCommits=new Map<string,{resolve:()=>void;reject:(e:Error)=>void;timer:ReturnType<typeof setTimeout>}>();
  let lastCommitSent=-Infinity;
  const postRegistry=o.postIndex?createPublisherPostRegistry({roomExpiresAtMs:o.expiresAtMs,maxPerSource:o.captionIndex||o.renditionIndex||o.audioIndex||o.stillIndex?32:o.postPerSource??8,includeCaptions:o.captionIndex===true}):undefined;
  const renditionRegistry=o.postIndex&&o.renditionIndex?createPublisherPostRegistry({roomExpiresAtMs:o.expiresAtMs,maxPerSource:32,includeRenditions:true}):undefined;
@@ -86,7 +86,7 @@ export function createPublisherControl(o:Options){
    const m=target.beginSync();lastPostSync=performance.now();
    return new Promise<void>((resolve,reject)=>{
     const timer=setTimeout(()=>{if(postPending?.nonce===m.nonce){target.suspend();postPending=undefined;reject(Error('Post index timed out'))}},5000);
-    postPending={nonce:m.nonce,resolve,reject,timer,registry:target};
+    postPending={nonce:m.nonce,resolve,reject,timer,registry:target,kind};
     try{o.send(kind==='tiny'||kind==='small'||kind==='medium'?{...m,maxPerSource:32,includeRenditions:`ladder-${kind}/2`}:kind==='primary'||kind==='extra'?{...m,maxPerSource:32,includeStills:kind}:kind==='audio'?{...m,maxPerSource:32,includeAudio:1}:kind==='rendition'?{...m,maxPerSource:32,includeRenditions:1}:o.captionIndex?{...m,maxPerSource:32,includeCaptions:1}:o.postPerSource===32||o.renditionIndex||o.audioIndex||o.stillIndex?{...m,maxPerSource:32}:m)}
     catch{target.suspend();clearTimeout(timer);postPending=undefined;reject(Error('Post index unavailable'))}
    });
@@ -222,7 +222,7 @@ export function createPublisherControl(o:Options){
  }
  function receive(message:any){
   if(!live())return false;
-  if(message?.type==='publisher-post-snapshot'&&postRegistry){const p=postPending;if(!p||p.nonce!==message.nonce)return true;try{p.registry.reconcile(message);postPending=undefined;clearTimeout(p.timer);o.onPostIndex?.(postRegistry.entries());p.resolve()}catch{if(p.registry===renditionRegistry||Object.values(ladderRegistries??{}).includes(p.registry)||p.registry===audioRegistry||p.registry===primaryStillRegistry||p.registry===extraStillRegistry)p.registry.suspend();postPending=undefined;clearTimeout(p.timer);p.reject(Error('Post index rejected'))}return true}
+  if(message?.type==='publisher-post-snapshot'&&postRegistry){const p=postPending;if(!p||p.nonce!==message.nonce)return true;try{p.registry.reconcile(message);postPending=undefined;clearTimeout(p.timer);o.onPostIndex?.(postRegistry.entries(),p.kind);p.resolve()}catch{if(p.registry===renditionRegistry||Object.values(ladderRegistries??{}).includes(p.registry)||p.registry===audioRegistry||p.registry===primaryStillRegistry||p.registry===extraStillRegistry)p.registry.suspend();postPending=undefined;clearTimeout(p.timer);p.reject(Error('Post index rejected'))}return true}
   if(message?.type==='publisher-post-changed'&&postRegistry){postChangeVersion++;if(!postRefreshRunning)schedulePost(0);return true}
   if(message?.type==='publisher-post-committed'||message?.type==='publisher-post-error'){const p=postCommits.get(message.nonce);if(p){postCommits.delete(message.nonce);clearTimeout(p.timer);message.type==='publisher-post-committed'?p.resolve():p.reject(Error('Publisher post rejected'))}else if(message.type==='publisher-post-error'){const q=postPending;if(q&&q.nonce===message.nonce){q.registry.suspend();postPending=undefined;clearTimeout(q.timer);q.reject(Error('Post index rejected'))}}return true}
   if(message?.type==='publisher-snapshot'){update(message);return true}

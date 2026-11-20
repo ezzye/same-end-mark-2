@@ -13,7 +13,7 @@ export async function prepareDurableAudioJoin(page,invite,wait){
  await wait(page,()=>document.querySelector('#join')?.disabled===false);
  const video=page.locator('#join-video-auto');
  if(await video.isChecked()){
-  const summary=page.locator('.home-invitation summary').filter({hasText:/^Data preferences$/});
+  const summary=page.locator('.home-invitation details').filter({has:video}).locator(':scope > summary');
   if(!(await video.isVisible()))await summary.click();
   await video.uncheck();
  }
@@ -62,15 +62,15 @@ export function installDurableAudioReadFailure(){
  // Only this reopened fixture tab. The app's savedAudio() validates and can
  // discard invalid rows in a read-write transaction. Leave our independent
  // readonly inspection, quota checks on writes, and the original bytes alone.
- const getAll=IDBObjectStore.prototype.getAll;
+ const getAllKeys=IDBObjectStore.prototype.getAllKeys;
  const fault=window.__durableAudioReads={blocked:0,afterRetry:0,released:false};
- IDBObjectStore.prototype.getAll=function(...args){
+ IDBObjectStore.prototype.getAllKeys=function(...args){
   const tx=this.transaction;
   if(args[0] instanceof IDBKeyRange&&this.name==='audio'&&tx.db.name==='same-end-social-feed-v1'&&tx.mode==='readwrite'&&tx.objectStoreNames.length===2&&tx.objectStoreNames.contains('state')){
    if(!fault.released){fault.blocked++;throw new DOMException('Synthetic temporary saved audio read error','UnknownError')}
    fault.afterRetry++;
   }
-  return Reflect.apply(getAll,this,args);
+  return Reflect.apply(getAllKeys,this,args);
  };
  document.addEventListener('click',event=>{
   if(event.isTrusted&&event.target instanceof Element&&event.target.closest('#clip-storage-retry'))fault.released=true;

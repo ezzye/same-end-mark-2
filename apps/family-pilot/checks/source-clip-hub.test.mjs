@@ -375,9 +375,12 @@ test('saved source audio requires fresh exact live admission and verified bytes'
  try{const parent=await producer.publish(source,'saved',items(5),2000,signal),audio=await producer.publishAudio(source,parent,{bytes:Uint8Array.of(1,2,3),durationMs:2000},signal,()=>true);
   assert.equal(await viewer.restoreSavedAudio(parent,audio,Uint8Array.of(1,2,3),source,()=>true),false);
   viewer.receive('publisher',JSON.stringify({type:'source-clip/1',source,payload:parent}));viewer.receive('publisher',JSON.stringify({type:'source-asset/1',source,payload:audio}));
+  assert.equal(viewer.savedAudioCandidate(parent.clipId,source.sourceKey),'disk');
+  assert.equal(viewer.savedAudioCandidate(parent.clipId,'A'.repeat(43)),undefined);
   assert.equal(await viewer.restoreSavedAudio(parent,audio,Uint8Array.of(9,2,3),source,()=>true),false);assert.equal(viewer.audioHasLocal(parent.clipId),false);
   assert.equal(await viewer.restoreSavedAudio(parent,audio,Uint8Array.of(1,2,3),source,()=>true),true);assert.deepEqual([...await viewer.readLocalAudio(parent.clipId,signal,()=>true)],[1,2,3]);
-  allowed=false;viewer.clearLocalAudio();assert.equal(await viewer.restoreSavedAudio(parent,audio,Uint8Array.of(1,2,3),source,()=>true),false);
+  assert.equal(viewer.savedAudioCandidate(parent.clipId,source.sourceKey),undefined,'the legacy live-source candidate is already complete');
+  allowed=false;viewer.clearLocalAudio();assert.equal(viewer.savedAudioCandidate(parent.clipId,source.sourceKey),undefined);assert.equal(await viewer.restoreSavedAudio(parent,audio,Uint8Array.of(1,2,3),source,()=>true),false);
  }finally{producer.clear();viewer.clear()}
 });
 
@@ -613,18 +616,37 @@ test('capture capacity ignores an unrelated source read but preserves local oper
 
 
 test('saved additional-publisher audio needs exact current committed child and survives source departure',async()=>{
- const identity=await createSourceIdentity(),source={member:'a'.repeat(64),sourceKey:identity.publicKey,generation:1},all=new Map(),expiresAtMs=Date.now()+120000,signal=new AbortController().signal;let proof,audioProof,grant=true,forward=true;
+ const identity=await createSourceIdentity(),source={member:'a'.repeat(64),sourceKey:identity.publicKey,generation:1},all=new Map(),expiresAtMs=Date.now()+120000,signal=new AbortController().signal;let proof,audioProof,grant=true,forward=true,changes=0,restoreRequests=0;
+ const holderEngine=engine(all);
  const common={roomId:'room',expiresAtMs,current:()=>true,peers:()=>['newcomer'],send:()=>true,canForward:()=>forward,changed(){},added(){},committed:()=>proof,committedAudio:()=>audioProof,mayDisplayAccepted:s=>grant&&s.generation===1};
- const producer=createSourceClipHub({...common,peers:()=>[],mayPublish:(_s,_p,local)=>local,engine:engine(all)}),holder=createSourceClipHub({...common,mayPublish:()=>false,engine:engine(all)});producer.register(source,identity.privateKey);await holder.enableStorage();
+ const producer=createSourceClipHub({...common,peers:()=>[],mayPublish:(_s,_p,local)=>local,engine:engine(all)}),holder=createSourceClipHub({...common,mayPublish:()=>false,engine:holderEngine,changed:()=>changes++,restoreCandidate:()=>restoreRequests++});producer.register(source,identity.privateKey);await holder.enableStorage();
  try{const parent=await producer.publish(source,'saved',items(5),2000,signal),bytes=Uint8Array.of(1,2,3),audio=await producer.publishAudio(source,parent,{bytes,durationMs:2000},signal,()=>true),now=Date.now();
   proof={entry:{...source,clipId:parent.clipId,cardSha256:await publisherPostCardDigest(parent),committedAtMs:now,expiresAtMs:parent.expiresAtMs},now};audioProof={...proof,audioSha256:await publisherAudioDigest(audio)};
   const correct=audioProof;audioProof=undefined;assert.equal(await holder.restoreSavedAudio(parent,audio,bytes,source,()=>true),false);
-  audioProof={...correct,audioSha256:'0'.repeat(64)};assert.equal(await holder.restoreSavedAudio(parent,audio,bytes,source,()=>true),false);
+  audioProof={...correct,audioSha256:'0'.repeat(64)};assert.equal(holder.savedAudioCandidate(parent.clipId,source.sourceKey),'disk');assert.equal(await holder.restoreSavedAudio(parent,audio,bytes,source,()=>true),false);
+  assert.equal(holder.savedAudioCandidate(parent.clipId,source.sourceKey),undefined,'an identical proof does not reload a known mismatched signed row');
+  holder.savedAudioWritten(parent.clipId);assert.equal(holder.savedAudioCandidate(parent.clipId,source.sourceKey),'disk');
   audioProof={...correct,entry:{...correct.entry,generation:2}};assert.equal(await holder.restoreSavedAudio(parent,audio,bytes,source,()=>true),false);
   audioProof={...correct,now:parent.expiresAtMs};assert.equal(await holder.restoreSavedAudio(parent,audio,bytes,source,()=>true),false);
   audioProof=correct;const {signature,...unsigned}=audio;const resigned=await signClipAudioAssetCard({...unsigned,manifestSha256:'f'.repeat(64)},identity.privateKey);assert.equal(await holder.restoreSavedAudio(parent,resigned,bytes,source,()=>true),false,'re-signed cross-parent child is not the committed child');
   assert.equal(await holder.restoreSavedAudio(parent,audio,bytes,{...source,generation:2},()=>true),false,'new grant cannot restore old audio');
   assert.equal(await holder.restoreSavedAudio(parent,audio,bytes,source,()=>true),true);assert.deepEqual([...await holder.readLocalAudio(parent.clipId,signal,()=>true)],[1,2,3]);
+  assert.equal(holder.savedAudioCandidate(parent.clipId,source.sourceKey),undefined,'the verified portable copy is already complete');
+  const before=changes;
+  holder.receive('newcomer',JSON.stringify({type:'source-retained-audio/1',source,payload:audio}));
+  await new Promise(resolve=>setTimeout(resolve,10));
+  assert.equal(restoreRequests,0);assert.equal(changes,before,'a repeated authenticated audio card leaves the feed alone');
+  holderEngine.cache.delete(audio.audioDescriptor.infoHash);
+  const reseed=holder.savedAudioCandidate(parent.clipId,source.sourceKey);
+  assert.equal(reseed?.audio?.signature,audio.signature);assert.deepEqual(reseed.source,source);
+  const put=holderEngine.put;holderEngine.put=async()=>{throw Error('peer cache full')};
+  assert.equal(holder.audioHas(parent.clipId),false,'withdraw the previous holder claim after eviction');
+  const beforeFailure=changes;
+  assert(await holder.restoreSavedAudio(reseed.parent,reseed.audio,undefined,reseed.source,()=>true));
+  assert.equal(changes,beforeFailure,'a refused memory reseed leaves local playback and the feed unchanged');
+  holderEngine.put=put;
+  assert(await holder.restoreSavedAudio(reseed.parent,reseed.audio,undefined,reseed.source,()=>true));
+  assert.equal(holder.savedAudioCandidate(parent.clipId,source.sourceKey),undefined);
   assert.equal(await holder.authorizeObject(audio.audioDescriptor.infoHash),true);grant=false;assert.equal(await holder.authorizeObject(audio.audioDescriptor.infoHash),false);assert.equal(holder.audioHasLocal(parent.clipId),false);grant=true;
   audioProof=undefined;assert.equal(await holder.authorizeObject(audio.audioDescriptor.infoHash),false);audioProof=correct;forward=false;assert.equal(await holder.authorizeObject(audio.audioDescriptor.infoHash),false);
  }finally{producer.clear();holder.clear()}

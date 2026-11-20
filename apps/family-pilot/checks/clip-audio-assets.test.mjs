@@ -335,3 +335,53 @@ test('a stale restore cannot discard a concurrent successful same-hash restore',
   assert(f.guestEngine.cache.has(card.audioDescriptor.infoHash));assert(f.guest.has(card.clipId));assert(f.guest.canServeHash(card.audioDescriptor.infoHash));
  }finally{f.guest.clear();f.host.clear()}
 });
+
+test('an evicted peer object can be reseeded from its signed page copy without inspecting disk media again',async()=>{
+ const f=await setup(),card=await publish(f);
+ try{
+  await f.guest.restoreLocal(card,Uint8Array.of(1,2,3),()=>true);
+  assert.equal(f.guest.retainedCopy(card.clipId).seeded,true);
+  f.guestEngine.cache.delete(card.audioDescriptor.infoHash);
+  assert.equal(f.guest.retainedCopy(card.clipId).seeded,false);
+  await assert.rejects(f.guest.restoreLocal({...card,signature:'A'.repeat(86)},undefined,()=>true));
+  await assert.rejects(f.guest.restoreLocal(card,undefined,()=>false));
+  await f.guest.restoreLocal(card,undefined,()=>true);
+  assert.equal(f.guest.retainedCopy(card.clipId).seeded,true);
+  f.guest.clearLocal();
+  assert.equal(f.guest.retainedCopy(card.clipId),undefined);
+  await assert.rejects(f.guest.restoreLocal(card,undefined,()=>true));
+ }finally{f.guest.clear();f.host.clear()}
+});
+
+test('a same-key signed replacement needs the current parent binding before it can restore',async()=>{
+ const f=await setup(),original=await publish(f),bytes=Uint8Array.of(1,2,3);
+ try{
+  let admitted=f.parent;
+  f.guest.attach({roomId:'room',sourceKey:f.identity.publicKey,engine:f.guestEngine,current:()=>true,card:()=>admitted,peers:()=>[],send:()=>true,changed(){},canForward:()=>true});
+  await f.guest.restoreLocal(original,bytes,()=>true);
+  const {signature,...unsignedParent}=f.parent;
+  const replacementParent=await signClipCard({...unsignedParent,caption:'Replacement',manifest:{...f.parent.manifest,sha256:'c'.repeat(64)}},f.identity.privateKey);
+  const {signature:oldAudioSignature,...unsignedAudio}=original;
+  const replacement=await signClipAudioAssetCard({...unsignedAudio,manifestSha256:replacementParent.manifest.sha256},f.identity.privateKey);
+  await assert.rejects(f.guest.restoreLocal(replacement,bytes,()=>true));
+  assert.equal(f.guest.retainedCopy(original.clipId).card.signature,original.signature);
+  admitted=replacementParent;
+  assert.equal(f.guest.retainedCopy(original.clipId),undefined);
+  await assert.rejects(f.guest.restoreLocal(original,bytes,()=>true));
+  await f.guest.restoreLocal(replacement,bytes,()=>true);
+  assert.equal(f.guest.retainedCopy(original.clipId).card.signature,replacement.signature);
+ }finally{f.guest.clear();f.host.clear()}
+});
+
+test('only verified byte corruption invokes storage repair',async()=>{
+ const f=await setup(),card=await publish(f);let repairs=0;
+ try{
+  const repair=async()=>{repairs++};
+  await assert.rejects(f.guest.restoreLocal(card,Uint8Array.of(9,2,3),()=>true,undefined,repair));
+  assert.equal(repairs,1);
+  await assert.rejects(f.guest.restoreLocal(card,Uint8Array.of(9,2,3),()=>false,undefined,repair));
+  globalThis.__inspectAudio=async()=>{throw Error('temporary decoder failure')};
+  await assert.rejects(f.guest.restoreLocal(card,Uint8Array.of(1,2,3),()=>true,undefined,repair));
+  assert.equal(repairs,1);
+ }finally{f.guest.clear();f.host.clear()}
+});

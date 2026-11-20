@@ -74,10 +74,22 @@ test('complete audio is atomic, scoped by room and parent, expires and is fenced
  const makeAudio=parent=>signClipAudioAssetCard({type:'clip-audio-asset-card',version:'semk2-audio-asset/1',roomId:f.room,sourceKey:f.identity.publicKey,clipId:parent.clipId,manifestSha256:parent.manifest.sha256,issuedAtMs:at,expiresAtMs:parent.expiresAtMs,durationMs:1000,audioDescriptor:{kind:'init',track:'muxed',sequence:0,mediaStartMs:0,durationMs:0,mime:'audio/mp4; codecs="mp4a.40.2"',codecConfigId:'semk2-audio-asset/1',lengthBytes:3,infoHash:'3'.repeat(40),sha256:'4'.repeat(64)}},f.identity.privateKey);
  const {signature,...base}=f.parent,parent2=await signClipCard({...base,clipId:randomKey()},f.identity.privateKey),audio=await makeAudio(f.parent),audio2=await makeAudio(parent2),bytes=Uint8Array.of(1,2,3);
  await a.saveAudio(f.parent,audio,bytes);await a.saveAudio(parent2,audio2,bytes);bytes[0]=8;
+ const delivered=[],get=IDBObjectStore.prototype.get,all=IDBObjectStore.prototype.getAll;
+ try{
+  IDBObjectStore.prototype.get=function(key){if(this.name==='audio')delivered.push(key[1]);return get.apply(this,arguments)};
+  IDBObjectStore.prototype.getAll=function(){assert.notEqual(this.name,'audio','selective reads must not clone all audio rows');return all.apply(this,arguments)};
+  assert.deepEqual(await a.savedAudio(()=>false),[]);assert.deepEqual(delivered,[]);
+  assert.deepEqual((await a.savedAudio((id,key)=>key===f.identity.publicKey&&id===parent2.clipId)).map(x=>x.parent.clipId),[parent2.clipId]);
+  assert.deepEqual(delivered,[parent2.clipId]);
+ }finally{IDBObjectStore.prototype.get=get;IDBObjectStore.prototype.getAll=all}
  assert.equal((await a.savedAudio()).length,2);assert.deepEqual(await b.savedAudio(),[]);a.close();const reopened=await open(f);assert.equal((await reopened.savedAudio())[0].bytes[0],1);
  await assert.rejects(reopened.saveAudio(f.parent,audio,Uint8Array.of(1,2)),/Invalid/);assert.equal((await reopened.savedAudio()).length,2);
  const put=IDBObjectStore.prototype.put;try{IDBObjectStore.prototype.put=function(...args){const request=put.apply(this,args);if(this.name==='audio')this.transaction.abort();return request};await assert.rejects(reopened.saveAudio(f.parent,audio,Uint8Array.of(9,9,9)))}finally{IDBObjectStore.prototype.put=put}assert.deepEqual([...(await reopened.savedAudio()).find(x=>x.parent.clipId===f.parent.clipId).bytes],[1,2,3]);
- const now=Date.now;try{Date.now=()=>f.parent.expiresAtMs;assert.deepEqual(await reopened.savedAudio(),[])}finally{Date.now=now}
+ await reopened.discardCorruptAudio(f.parent,audio,Uint8Array.of(9,2,3));
+ assert.equal((await reopened.savedAudio()).length,2,'a concurrent repair at the same signed key survives');
+ await reopened.discardCorruptAudio(f.parent,audio,Uint8Array.of(1,2,3));
+ assert.deepEqual((await reopened.savedAudio()).map(row=>row.parent.clipId),[parent2.clipId]);
+ const now=Date.now;try{Date.now=()=>f.parent.expiresAtMs;assert.deepEqual(await reopened.savedAudio(()=>false),[]);Date.now=now;assert.deepEqual(await reopened.savedAudio(),[])}finally{Date.now=now}
  await reopened.saveAudio(f.parent,audio,Uint8Array.of(1,2,3));await deleteSocialFeedDisk(f.room,f.identity.publicKey);await assert.rejects(reopened.savedAudio(),/changed/);await assert.rejects(reopened.saveAudio(f.parent,audio,Uint8Array.of(1,2,3)),/changed/);reopened.close();b.close();const clean=await open(f);assert.deepEqual(await clean.savedAudio(),[]);clean.close();await deleteSocialFeedDisk(f.room,f.identity.publicKey);await deleteSocialFeedDisk(other.room,other.identity.publicKey);
 });
 
