@@ -165,3 +165,14 @@ test('unnamed audio windows cannot establish how many people spoke',async()=>{
  const result=await writer({purpose:'editor',transcripts,freshRefs:[1],context:{brief:'',story:[],profile:'drama',dialogue:2}});
  assert.equal(result.text,'Someone says they must follow their passion. One wants to go to space.');
 });
+
+test('a personal contrast keeps its original voice when a paraphrase assigns ownership to unnamed characters',async()=>{
+ const source='You have your violin and I want to be a pilot.';
+ const transcripts=[{id:'a',revision:0,startMs:0,endMs:8000,text:source}];
+ const draft={kind:'update',headline:'Different ambitions',text:'Someone contrasts their own violin with the other person’s wish to fly.',significance:2,evidence:[{ref:'1',quote:source}]};
+ const writer=createDeepseekCommentary({apiKey:'test',standard:'gist',fetchImpl:async()=>reply(draft)});
+ const result=await writer({purpose:'editor',transcripts,freshRefs:[1],context:{brief:'',story:[],profile:'drama',dialogue:2}});
+ assert.equal(result.kind,'quote');
+ assert.equal(result.text,'FULL_DIALOGUE');
+ assert.deepEqual(result.evidence,[{id:'a',revision:0,quote:''}]);
+});
