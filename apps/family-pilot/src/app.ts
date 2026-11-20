@@ -2587,6 +2587,18 @@ $('watch-resume').onclick=()=>{clearRetainedClipCue();director.rearm();audioPlay
 $('clip-caption-opt-in').onchange=()=>{clipCaptionController.enable($<HTMLInputElement>('clip-caption-opt-in').checked);speechReadiness.update(transcriptSource)};
 $('commentary-opt-in').onchange=()=>{editorClipSource?.clear();transcriptEventSelection.cancel();commentaryController.enable($<HTMLInputElement>('commentary-opt-in').checked);};
 $('transcript-opt-in').onchange=()=>{stopTranscript();speechReadiness.update(transcriptSource);if(!transcriptEnabled())transcriptStatus('Automatic live transcription is off.');else if(!transcriptSource)transcriptStatus('Share a tab with sound to start automatic transcription.');};
+// Use the same programme options before capture and in an active room.
+const entryProgramme = document.getElementById('entry-profile') as HTMLSelectElement | null;
+const roomProgramme = document.getElementById('editor-profile') as HTMLSelectElement | null;
+if (entryProgramme && roomProgramme?.options && entryProgramme.replaceChildren) {
+ entryProgramme.replaceChildren(...Array.from(roomProgramme.options, option => option.cloneNode(true)));
+ entryProgramme.value = roomProgramme.value;
+ entryProgramme.addEventListener('change', () => {
+  roomProgramme.value = entryProgramme.value;
+  roomProgramme.dispatchEvent(new Event('change', {bubbles:true}));
+ });
+ roomProgramme.addEventListener('change', () => { entryProgramme.value = roomProgramme.value; });
+}
 // Entry choices mirror the existing controls; their defaults remain authoritative.
 for(const [entryId,actualId] of [['entry-transcript','transcript-opt-in'],['entry-commentary','commentary-opt-in'],['entry-captions','clip-caption-opt-in'],['entry-score','screen-reading-opt-in'],['entry-export','clip-export-opt-in'],['entry-cloud','cloud-ladder-enabled']]){
  const entry=document.getElementById(entryId) as HTMLInputElement|null,actual=document.getElementById(actualId) as HTMLInputElement|null;

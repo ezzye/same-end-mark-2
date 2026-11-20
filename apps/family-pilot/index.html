@@ -394,6 +394,7 @@ body.room-story .site-nav,body.tuning-in .site-nav,body.invite-failed .site-nav{
 .home-hero::before{content:"";position:absolute;inset:0;z-index:-1;background:linear-gradient(90deg,#060d13f5 0%,#060d13c9 38%,#060d1338 100%),linear-gradient(0deg,#060d13e6,transparent 65%)}
 .eyebrow{font:700 13px/1.4 var(--body);text-transform:uppercase;letter-spacing:.14em;color:var(--signal)}
 #welcome .home-hero h2{font:800 clamp(48px,6.5vw,88px)/.95 var(--cond);letter-spacing:-.02em;max-width:680px;margin:12px 0 20px;text-wrap:balance}
+.home-programme-choice{display:flex;align-items:center;gap:.65rem;flex-wrap:wrap;width:100%;margin:0 0 .3rem}.home-programme-choice select{font:inherit;max-width:100%}
 .hero-description{font-size:18px;max-width:540px;color:#e0e8ed}.hero-actions{max-width:650px;margin-top:14px}.hero-actions>p{max-width:530px}.hero-actions button{min-height:48px}.hero-actions #share-create{background:var(--signal);border-color:var(--signal);color:#081910;padding:12px 24px;box-shadow:0 6px 24px #0004}.hero-actions #start-chat{border-color:#ffffff6b;background:#080e1273;color:#fff}
 .home-photo-credit{font-size:11px;color:#c4cfd6;margin:16px 0 0}.home-photo-credit a{color:inherit}
 .home-how{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:20px;margin:24px 0 36px;padding:0;list-style:none;counter-reset:steps}.home-how li{counter-increment:steps;display:flex;gap:12px;padding:16px 12px;border-bottom:1px solid var(--touchline);color:var(--muted)}.home-how li::before{content:counter(steps,decimal-leading-zero);font:800 32px/1 var(--cond);color:var(--signal)}.home-how strong{display:block;font-size:16px;color:#fff}.home-how p{margin:3px 0;font-size:14px}
@@ -610,6 +611,7 @@ body.room-story #room-rail{padding:0 12px 12px;border-radius:0 0 12px 12px}
   <p class="hero-description">Send one link. Your friends can watch moments from your tab and post their take.</p>
   <p id="private-host-guidance" class="hidden">Use your hosting link to start a room, or browse live rooms.</p>
   <div class="se-start-row"><div id="host-start-controls" class="hero-actions hidden">
+  <label class="home-programme-choice" for="entry-profile">What are you watching? <select id="entry-profile" aria-label="Programme for the Editor"></select></label>
   <button id="share-create" disabled>Share screen and sound</button>
   <button id="start-chat" class="se-chat-start" disabled>Start a text room</button>
   <p id="entry-device-hint" class="se-entry-note" hidden>To share a tab, open Same End in desktop Chrome or Edge. You can join and post here.</p>
