@@ -40,7 +40,7 @@ export function isUrgentCommentary(text:string):boolean {
 export type EditorDesk={listing?:(fresh:readonly TranscriptEntry[])=>import('./commentary-contract').EditorContext['listing']|null;story:()=>StoryPost[];brief:()=>string;profile:()=>EditorProfile;/** Hold posts to the live-text house rules: full sentences, two to four of them. */liveText?:boolean;/** Gather this many fresh words, or wait this long, before writing; a decisive cue is written at once (ADR-072). */gather?:{words:number;maxMs:number};/** The score currently read from the sharer's screen, as a ready sentence, or ''. */scoreLine?:(post:EditorPost,snapshot:TranscriptEntry[])=>string;revise:(entryId:string,post:EditorPost,snapshot:TranscriptEntry[],current:()=>boolean)=>Promise<unknown>};
 const glossaryKey=(headline:string)=>{for(const glossary of Object.values(EDITOR_GLOSSARIES as Record<string,Record<string,{headline:string}>>))for(const [key,entry] of Object.entries(glossary))if(entry.headline===headline)return key};
 type Config={available:boolean;url:string;editorialBatchMs?:number};
-type Context={roomId:string;sourceKey:string;token:string;config:Config;current:()=>boolean;active:()=>boolean;transcripts:()=>TranscriptEntry[];publish:(result:CommentaryResult|EditorPost,snapshot:TranscriptEntry[],current:()=>boolean)=>Promise<unknown>;status:(s:string)=>void;editor?:EditorDesk;request?:(body:unknown,signal:AbortSignal,purpose:'commentary',current?:()=>boolean,options?:{prepare?:()=>unknown})=>Promise<unknown>};
+type Context={roomId:string;sourceKey:string;token:string;config:Config;current:()=>boolean;active:()=>boolean;transcripts:()=>TranscriptEntry[];publish:(result:CommentaryResult|EditorPost,snapshot:TranscriptEntry[],current:()=>boolean,profile?:'drama')=>Promise<unknown>;status:(s:string)=>void;editor?:EditorDesk;request?:(body:unknown,signal:AbortSignal,purpose:'commentary',current?:()=>boolean,options?:{prepare?:()=>unknown})=>Promise<unknown>};
 /** One request at a time; only newly seen signed segments enter a bounded batch.
  * With an Editor desk the controller acts as the live desk: it sends a longer window
  * (twelve excerpts, ninety seconds) to the Editor purpose with the room's running order
@@ -141,7 +141,7 @@ export function createCommentaryController(){
      // The app, not the model, states the score, and only from the sharer's own screen. Corrections and quotes are the speakers' words and stay untouched.
      let line='';try{line=post.kind==='correction'||post.kind==='quote'?'':desk.scoreLine?.(post,snapshot)??''}catch{line=''}
      const sent=line?{...post,text:withScoreLine(post.text,line,1500,2400)}:post;
-     if(target)await desk.revise(target,sent,snapshot,valid);else await c.publish(sent,snapshot,valid);
+     if(target)await desk.revise(target,sent,snapshot,valid);else await c.publish(sent,snapshot,valid,desk.profile()==='drama'?'drama':undefined);
      if(valid()){if(!protectedResult.guarded&&r.notes?.length)notebook.apply(r.notes);accepted=snapshot;lastResult=post;if(post.significance===3)lastKeyAt=now}else if(ctx===c&&enabled&&v===generation&&c.current()&&c.active())markOmitted(c);
     }else if(!post.text){if(valid()&&!protectedResult.guarded&&r.notes?.length)notebook.apply(r.notes);accepted=[];lastResult=undefined}
     // The glossary explainer follows the news as its own post, once per term per source.

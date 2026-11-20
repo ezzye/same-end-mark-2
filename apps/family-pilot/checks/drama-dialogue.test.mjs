@@ -107,3 +107,15 @@ test('a late capability handshake upgrades identical legacy cards to signed exch
  const deadline=Date.now()+3000;while(peer.list().some(p=>p.version!=='semk2-commentary/4')&&Date.now()<deadline)await new Promise(resolve=>setTimeout(resolve,50));
  assert.deepEqual(peer.list().map(p=>p.version),['semk2-commentary/4','semk2-commentary/4']);assert.deepEqual(peer.list().map(p=>p.dialogue.index),[0,1]);host.clear();peer.clear();
 });
+test('drama narrative is signed with a scoped profile and old peers get v2 fallback',async()=>{
+ const source=await createSourceIdentity(),frames=[],base={roomId:'room',sourceKey:source.publicKey,current:()=>true,changed:()=>{}};
+ const tr=createTranscriptRoom(()=>{});tr.attach({...base,privateKey:source.privateKey,peers:()=>[],send:()=>true});
+ const transcript=await tr.publish('They speak of robotics and going to space.',0,1000);
+ const host=createCommentaryRoom(()=>{}),peer=createCommentaryRoom(()=>{});host.attach({...base,privateKey:source.privateKey,peers:()=>['peer'],transcripts:()=>[transcript],send:(_id,raw)=>{frames.push(raw);return true}});peer.attach({...base,peers:()=>['host'],transcripts:()=>[transcript],send:()=>true});
+ const text='One speaker talks of robotics and going to space.',post={kind:'update',headline:'A plan for space',significance:1,text,model:'deepseek-flash',evidence:[{id:transcript.id,revision:0,quote:transcript.text}]};
+ await host.publish(post,[transcript],()=>true,'drama');assert.equal(host.list()[0].profile,'drama');assert.equal(host.list()[0].version,'semk2-commentary/4');
+ const legacy=JSON.parse(frames.find(raw=>JSON.parse(raw).type==='ai-commentary'));assert.equal(legacy.version,'semk2-commentary/2');assert.equal(legacy.profile,undefined);peer.receive('host',JSON.stringify(legacy));
+ host.receive('peer',JSON.stringify({type:'commentary-hello/3'}));const deadline=Date.now()+2000;while(!frames.some(raw=>{const m=JSON.parse(raw);return m.type==='ai-commentary'&&m.version==='semk2-commentary/4'})&&Date.now()<deadline)await new Promise(r=>setTimeout(r,50));
+ const modern=frames.find(raw=>{const m=JSON.parse(raw);return m.type==='ai-commentary'&&m.version==='semk2-commentary/4'});assert(modern);peer.receive('host',modern);assert.equal(peer.list()[0].profile,'drama');assert.equal(peer.proofState(peer.list()[0]),'current');
+ const modified={...JSON.parse(modern),profile:'football'};const fresh=createCommentaryRoom(()=>{});fresh.attach({...base,peers:()=>[],transcripts:()=>[transcript],send:()=>true});fresh.receive('host',JSON.stringify(modified));assert.equal(fresh.list().length,0);host.clear();peer.clear();fresh.clear();
+});

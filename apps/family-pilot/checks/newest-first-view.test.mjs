@@ -507,7 +507,7 @@ test('the Editor\'s copy is the text of the feed: read transcript folds to sourc
  // Withdrawn: the clip loses the copy and the source words come back as text.
  f.api.render(items.map(i=>i===post?{...post,value:{...value,withdrawn:true,text:'',headline:''}}:i));
  assert.equal(screenNotice.hidden,true);assert.equal(clipScreenNotice.hidden,true);
- assert.equal(clipCopy.hidden,true);assert.equal(tr(cited).dataset.deskRead,undefined);assert.equal(prose(cited).hidden,false);assert.equal(prose(before).hidden,false);
+ assert(!nodes(clipRow).includes(clipCopy),'withdrawn Editor copy is removed from the clip');assert.equal(tr(cited).dataset.deskRead,undefined);assert.equal(prose(cited).hidden,false);assert.equal(prose(before).hidden,false);
 });
 
 test('a scoreboard-shaped model sentence does not establish automatic reading provenance',()=>{
@@ -672,4 +672,13 @@ test('signed dialogue cards display source order, including same-clock late join
  view.render(modern);assert.deepEqual(f.timeline.children.map(n=>[0,1,2].find(i=>view.storyTarget('g'+i)===n)).map(i=>'g'+i),['g0','g1','g2']);
  for(const i of [0,1,2]){const row=view.storyTarget('g'+i);assert.equal(row.dataset.heldCopy,'false');assert(descendants(row).some(n=>n.textContent===parts[i]));}
  const late=fixture(),second=createTimelineView(late.timeline,new late.Element(),late.latest,()=>({local:true,available:1,busy:false}),()=>{},undefined,()=>false,undefined,()=> 'current');second.setSocialFeed(true);second.render([modern[2],modern[0],modern[1]]);assert.deepEqual(late.timeline.children.map(n=>[0,1,2].find(i=>second.storyTarget('g'+i)===n)).map(i=>'g'+i),['g0','g1','g2']);
+});
+
+test('source-signed drama narrative renders the captured complete sentences; football and incomplete copy stay held',()=>{
+ const f=fixture();let proofState='current';const view=createTimelineView(f.timeline,new f.Element(),f.latest,()=>({local:true,available:1,busy:false}),()=>{},undefined,()=>false,undefined,()=>proofState);view.setSocialFeed(true);
+ const texts=["Ten minutes is enough for them, since they're only one, and then they urge someone to go.",'One speaker tells Celia they must follow their passion, saying they want to be awesome in space while Celia has robotics.'];
+ const make=(text,i,drama=true)=>{const proof={id:'s'+i,roomId:'room',sourceKey:'source',signature:'proof',revision:0,startMs:i*1000,endMs:i*1000+900,text:'A signed source excerpt.'};return {key:'commentary:p'+i,type:'commentary',value:{id:'p'+i,version:drama?'semk2-commentary/4':'semk2-commentary/2',...(drama?{profile:'drama'}:{}),kind:'update',headline:'From the scene',significance:1,updated:false,roomId:'room',sourceKey:'source',signature:'signed',revision:0,text,evidence:[{transcript:proof,quote:proof.text}],edited:false,withdrawn:false}}};
+ const items=texts.map((t,i)=>make(t,i));view.render(items);for(let i=0;i<2;i++){const row=view.storyTarget('p'+i);assert.equal(row.dataset.heldCopy,'false');assert(descendants(row).some(n=>n.textContent===texts[i]));}
+ view.render([make(texts[0],0,false),make('Because the voice is',1)]);assert.equal(view.storyTarget('p0').dataset.heldCopy,'true');assert.equal(view.storyTarget('p1').dataset.heldCopy,'true');
+ proofState='stale';view.render(items);assert.equal(view.storyTarget('p0').dataset.heldCopy,'false');assert(descendants(view.storyTarget('p0')).some(n=>n.textContent==='Earlier account'));
 });
