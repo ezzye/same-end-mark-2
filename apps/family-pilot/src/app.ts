@@ -1612,7 +1612,7 @@ function localSpeechCoversProgramme(){
  return transcriptEnabled()&&transcriptActive&&!!track&&track.readyState==='live'&&track.enabled&&!track.muted;
 }
 function visualScorePending(){return hostProgrammeEvents?.detector.awaitingScoreConfirmation()??false}
-const dramaSelected=()=>document.getElementById('editor-profile') instanceof HTMLSelectElement&&$<HTMLSelectElement>('editor-profile').value==='drama';
+const dramaSelected=()=>$<HTMLSelectElement>('editor-profile')?.value==='drama';
 const dramaProfile=()=>programmeListing.active()?.kind!=='football'&&dramaSelected();
 const footballEventProfile=()=>{
  const listing=programmeListing.active();
