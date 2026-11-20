@@ -381,3 +381,18 @@ test('cached screenshot requests are rejected and cannot invoke a provider',asyn
  const reply=await f.http('/api/screen-reading',{image:'cached'});assert.equal(reply.statusCode,404);assert.equal(calls,0);
  assert.equal(JSON.parse((await f.http('/api/config',undefined,{},'GET')).body).screenVisionAvailable,false);
 });
+
+test('AWS picture policy allows only the four Wikimedia image store paths',async()=>{
+ const response=await fixture().http('/api/config');
+ assert.equal(response.statusCode,200);
+ const allowed=[
+  'https://thumb.wikimedia.org/wikipedia/commons/thumb/',
+  'https://thumb.wikimedia.org/wikipedia/en/thumb/',
+  'https://upload.wikimedia.org/wikipedia/commons/',
+  'https://upload.wikimedia.org/wikipedia/en/',
+ ];
+ const directives=Object.fromEntries(response.headers['Content-Security-Policy'].split(';').map(value=>value.trim().split(/ +/u)).map(([name,...values])=>[name,values]));
+ assert.deepEqual(directives['connect-src'].filter(value=>value.includes('wikimedia.org')),allowed);
+ assert.deepEqual(directives['img-src'].filter(value=>value.includes('wikimedia.org')),allowed);
+ assert.equal(response.headers['Referrer-Policy'],'no-referrer');
+});

@@ -19,8 +19,11 @@ const article = (title, description, extract, file) => ({
 });
 const filmArticle = article('The Long Field (1998 film)','1998 British drama film',
   'The Long Field is a 1998 British drama film directed by Lee Grey. The review explains what happens next.','Long_Field.webp');
-const castArticle = article(performer,'British actor',
-  'Bea Player is a British actor who has appeared in radio plays and theatre productions. Player trained at a drama school.','Bea_Player.webp');
+const castArticle = {
+  ...article(performer,'British actor',
+    'Bea Player is a British actor who has appeared in radio plays and theatre productions. Player trained at a drama school.','Bea_Player.webp'),
+  thumbnail:{source:'https://upload.wikimedia.org/wikipedia/en/a/ab/Bea_Player.webp',width:220,height:330},
+};
 const fixtureImage = await readFile(new URL('../assets/photos/listening-room-960.webp',import.meta.url));
 const text = [
   'The lights go down in the hall. The audience settles into their seats as the room goes quiet.',
@@ -60,11 +63,9 @@ const control = createControlServer({
       const summary = input.role === 'film' ? filmArticle : input.role === 'cast' ? castArticle : undefined;
       if (!summary) return;
       const card = backgroundCard(summary,input.term,input);
-      if (!card || input.role !== 'film') return card;
-      // Model the verified Commons reuse marker as a deterministic entitlement fixture.
-      const marked = {...card,text:card.text+'\n\nImage reuse: CC0.'};
-      assert.equal(backgroundSource(marked.text)?.pictureReusable,true,'browser fixture follows the signed Commons marker format');
-      return marked;
+      assert(card && backgroundSource(card.text)?.picture, 'both signed cards have a vetted picture');
+      assert(!card.text.includes('Image reuse:'), 'file preparation must work without a public-domain marker');
+      return card;
     };
     return createDeepseekCommentary({apiKey:'fixture',standard:'gist',fetchImpl,
       entailmentCheck:async()=>({supported:true}),takeCheck:async()=>({ok:true}),backgroundLookup})(input);
@@ -94,13 +95,20 @@ try {
   result.browsers = {sharer:chrome.version(),peer:fox.version()};
   const hostContext = await chrome.newContext({acceptDownloads:true,permissions:['clipboard-read','clipboard-write']});
   const peerContext = await fox.newContext({viewport:{width:440,height:800}});
+  const mimeRejected = 'text/html';
   const mountThumbnails = async (context, role) => {
-    await context.route('https://thumb.wikimedia.org/**', async route => {
+    await context.route(url => ['thumb.wikimedia.org','upload.wikimedia.org'].includes(url.hostname), async route => {
       const request = route.request(), url = new URL(request.url());
       const headers = await request.allHeaders();
-      thumbnails.push({role,path:url.pathname,type:request.resourceType(),referrer:headers.referer??null});
+      const headersForFixture = {'access-control-allow-origin':'*'};
+      const record = {role,host:url.hostname,path:url.pathname,type:request.resourceType(),referrer:headers.referer??null,hasCredentials:!!headers.cookie||!!headers.authorization};
+      thumbnails.push(record);
       if (role === 'peer' && url.pathname.includes('Bea_Player')) return route.abort('failed');
-      return route.fulfill({contentType:'image/webp',headers:{'access-control-allow-origin':'*'},body:fixtureImage});
+      if (role === 'sharer' && url.pathname.includes('Bea_Player') && record.type === 'fetch' &&
+          thumbnails.filter(item => item.role === 'sharer' && item.type === 'fetch' && item.path === record.path).length === 1) {
+        return route.fulfill({contentType:mimeRejected,headers:headersForFixture,body:'This response is not a picture.'});
+      }
+      return route.fulfill({contentType:'image/webp',headers:headersForFixture,body:fixtureImage});
     });
   };
   await mountThumbnails(hostContext,'sharer');await mountThumbnails(peerContext,'peer');
@@ -192,6 +200,7 @@ try {
   const copied = await host.evaluate(()=>navigator.clipboard.readText());
   assert.match(copied,/Picture credit https:\/\/commons\.wikimedia\.org\/wiki\/File:Long_Field\.webp/u);
   assert(copied.endsWith(route));
+  assert.match(copied,/Wikipedia \(CC BY-SA 4\.0\) https:\/\/en\.wikipedia\.org\/wiki\//u);
   check.creditedPictureDownloaded = true;
   await dialog.getByRole('button',{name:'Close',exact:true}).click();
   const newcomer = await peerContext.newPage();
@@ -228,6 +237,32 @@ try {
   check.failedPhotoLeftReadableCastCard = true;
   await viewer.screenshot({path:out+'/richer-feed-photo-fallback.png',fullPage:true});
 
+  stage = 'prepare the exact small original and retain text on a bad response';
+  const hostCast = findArticle(host,performer);
+  await hostCast.locator('img').scrollIntoViewIfNeeded();
+  await hostCast.locator('img').evaluate(image=>image.decode());
+  assert.equal(await hostCast.locator('img').getAttribute('src'),castArticle.thumbnail.source);
+  await hostCast.getByRole('button',{name:'Share',exact:true}).click();
+  await prepared.waitFor();
+  const castText = await prepared.textContent();
+  const preparePicture = dialog.getByRole('button',{name:'Prepare picture',exact:true});
+  const savePicture = dialog.getByRole('button',{name:'Save picture',exact:true});
+  await preparePicture.click();
+  await dialog.getByRole('status').filter({hasText:'The picture could not load.'}).waitFor();
+  assert.equal(await savePicture.isVisible(),false);
+  assert.equal(await prepared.textContent(),castText,'a wrong image type keeps the text share usable');
+  await preparePicture.click();
+  const originalPending = host.waitForEvent('download');
+  await savePicture.click();
+  assert.deepEqual(await readFile(await (await originalPending).path()),fixtureImage);
+  await dialog.getByRole('button',{name:'Copy caption with picture credit',exact:true}).click();
+  const castCopied = await host.evaluate(()=>navigator.clipboard.readText());
+  assert.match(castCopied,/Wikipedia \(CC BY-SA 4\.0\) https:\/\/en\.wikipedia\.org\/wiki\/Bea_Player/u);
+  assert.match(castCopied,/Picture credit https:\/\/en\.wikipedia\.org\/wiki\/File:Bea_Player\.webp/u);
+  assert.equal(thumbnails.filter(request=>request.type==='fetch'&&request.host==='upload.wikimedia.org'&&request.path==='/wikipedia/en/a/ab/Bea_Player.webp').length,2);
+  await dialog.getByRole('button',{name:'Close',exact:true}).click();
+  check.smallOriginalSharedAndUnsupportedResponseKeptText = true;
+
   stage = 'switch both settings off';
   await host.evaluate(()=>{window.__editorClockOffset += 181000});
   await host.locator('#background-opt-in').uncheck();await host.locator('#takes-opt-in').uncheck();
@@ -236,7 +271,9 @@ try {
   assert.equal(requestHistory.find(request=>request.index===3).take,undefined);
   assert.equal(await articles(viewer).count(),2);
   assert(thumbnails.length>=3&&thumbnails.every(thumbnail=>thumbnail.referrer===null));
-  assert.equal(thumbnails.filter(thumbnail=>thumbnail.type==='fetch').length,1);
+  const pictureFetches = thumbnails.filter(thumbnail=>thumbnail.type==='fetch');
+  assert.equal(pictureFetches.length,3);
+  assert(pictureFetches.every(thumbnail=>!thumbnail.hasCredentials));
   check.optOutAndNoReferrer = true;
   result.passed = true;
 } catch (error) {

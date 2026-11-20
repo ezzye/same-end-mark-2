@@ -12,6 +12,12 @@ const fitsCard = value => value.length <= 400 && encoder.encode(value).length <=
 export const BACKGROUND_LIMITS = Object.freeze({ term: 60, title: 60, body: 230, lookedUp: 24 });
 export const BACKGROUND_ROLES = Object.freeze(['name', 'film', 'series', 'cast', 'competition']);
 export const isProgrammeBackground = role => role === 'film' || role === 'series';
+export const WIKIMEDIA_PICTURE_CSP = [
+  'https://thumb.wikimedia.org/wikipedia/commons/thumb/',
+  'https://thumb.wikimedia.org/wikipedia/en/thumb/',
+  'https://upload.wikimedia.org/wikipedia/commons/',
+  'https://upload.wikimedia.org/wikipedia/en/',
+].join(' ');
 
 /** Listing cards cite the excerpt that places them in the feed. */
 export function anyQuote(text) {
@@ -26,15 +32,16 @@ export function anyQuote(text) {
 const PICTURE = String.raw`(?:upload\/)?(?:commons|en)\/[0-9a-f]\/[0-9a-f]{2}\/[^\s\/\\?#]{1,110}\.(?:jpe?g|png|gif|webp|svg)`;
 const PICTURE_REFERENCE = new RegExp('^' + PICTURE + '$', 'iu');
 const SOURCE = new RegExp(String.raw`\n\nSource: Wikipedia, “([^”\n]{1,60})”\.(?:\n\nPicture: (${PICTURE}))?(?:\n\nContext: (Programme|Cast|Competition) listing\.)?(?:\n\nImage reuse: (CC0|Public domain)\.)?$`, 'u');
-export function pictureFile(reference) {
+function pictureFile(reference) {
   if (typeof reference !== 'string' || !PICTURE_REFERENCE.test(reference)) return undefined;
   const scaled = !reference.startsWith('upload/');
   const path = scaled ? reference : reference.slice('upload/'.length);
   const [store, , , encodedName] = path.split('/');
+  if (store !== 'commons' && store !== 'en') return undefined;
   try {
     const name = decodeURIComponent(encodedName);
     if (/[/\\\p{Cc}\p{Cf}]/u.test(name)) return undefined;
-    return { store, encodedName, name, scaled, path };
+    return { store, encodedName, scaled, path };
   } catch { return undefined; }
 }
 
@@ -68,18 +75,20 @@ export function pictureUrl(reference) {
 export function backgroundSource(text) {
   const match = typeof text === 'string' ? SOURCE.exec(text) : null;
   if (!match || !fitsCard(text) || clean(match[1]) !== match[1] || /[\uD800-\uDFFF]/u.test(match[1])) return undefined;
-  const body = text.slice(0, match.index), file = pictureFile(match[2]);
-  if (!body || body.length > BACKGROUND_LIMITS.body || clean(body) !== body || (match[2] && !pictureUrl(match[2])) || (match[4] && (file?.store !== 'commons' || !file.scaled))) return undefined;
+  const body = text.slice(0, match.index), file = pictureFile(match[2]), picture = pictureUrl(match[2]);
+  // Earlier signed cards optionally carried a reuse marker. Keep their text
+  // readable and use the same per-file creator and licence link as new cards.
+  if (!body || body.length > BACKGROUND_LIMITS.body || clean(body) !== body || (match[2] && !picture) || (match[4] && (file?.store !== 'commons' || !file.scaled))) return undefined;
   return {
     title: match[1],
     url: `https://en.wikipedia.org/wiki/${encodeURIComponent(match[1].replace(/ /g, '_'))}`,
     body,
     ...(file ? {
-      picture: pictureUrl(match[2]),
+      picture,
+      pictureReference: match[2],
       pictureCredit: `https://${file.store === 'commons' ? 'commons.wikimedia.org' : 'en.wikipedia.org'}/wiki/File:${file.encodedName}`,
     } : {}),
     ...(match[3] ? { context: match[3].toLowerCase() } : {}),
-    ...(match[4] ? { pictureReusable: true } : {}),
   };
 }
 
@@ -129,7 +138,7 @@ function programmeIntroduction(body, screenKind) {
 }
 
 /** Only ordinary articles that identify the heard name or selected listing qualify. */
-export function backgroundCard(summary, term, { profile = 'general', avoid = [], role = 'name', year, pictureReuse } = {}) {
+export function backgroundCard(summary, term, { profile = 'general', avoid = [], role = 'name', year } = {}) {
   const title = clean(summary?.title), description = clean(summary?.description), extract = clean(summary?.extract);
   if (summary?.type !== 'standard' || !title || title.length > BACKGROUND_LIMITS.title || /[“”]/u.test(title) || extract.length < 40) return undefined;
   const programme = isProgrammeBackground(role), exact = equalBackgroundTitle(term, title);
@@ -173,10 +182,6 @@ export function backgroundCard(summary, term, { profile = 'general', avoid = [],
   const reference = pictureReference(summary?.thumbnail?.source, summary?.thumbnail);
   if (reference) {
     const pictured = `${text}\n\nPicture: ${reference}${context}`;
-    if (reference.startsWith('commons/') && ['CC0', 'Public domain'].includes(pictureReuse)) {
-      const reusable = `${pictured}\n\nImage reuse: ${pictureReuse}.`;
-      if (backgroundSource(reusable)?.pictureReusable) return { headline: title, text: reusable };
-    }
     if (backgroundSource(pictured)?.picture) return { headline: title, text: pictured };
   }
   return backgroundSource(text + context) ? { headline: title, text: text + context } : undefined;

@@ -220,34 +220,32 @@ test('listing competition and small film posters keep their distinct provenance'
  assert.equal(pictureReference(address,{width:2200,height:3300}),undefined);
  assert.equal(pictureReference('https://thumb.wikimedia.org/wikipedia/commons/thumb/a/ab/X%2fy.jpg/330px-X%2fy.jpg'),undefined);
  const film=page('The Last Guest','1999 film','The Last Guest is a 1999 British film directed by Jo Lane and released by Northfield Studios.');
- const poster=backgroundCard({...film,thumbnail:{source:address,width:220,height:330}},'The Last Guest',{role:'film',pictureReuse:'CC0'});
+ const poster=backgroundCard({...film,thumbnail:{source:address,width:220,height:330}},'The Last Guest',{role:'film'});
  const source=backgroundSource(poster.text);
  assert.equal(source.picture,address);
  assert.equal(source.pictureCredit,'https://en.wikipedia.org/wiki/File:The_Last_Guest.png');
- assert.equal(source.pictureReusable,undefined,'local hosted poster is display-only');
+ assert.equal(source.pictureReference,'upload/en/a/a4/The_Last_Guest.png');
+ assert.doesNotMatch(poster.text,/Image reuse:/u);
 });
 
-test('Commons must confirm unrestricted reuse for the exact pictured file',async()=>{
+test('a picture keeps its exact credit without a licence lookup or marker on new cards',async()=>{
  const title='Northfield Ground',address='https://thumb.wikimedia.org/wikipedia/commons/thumb/a/ab/Northfield_Ground.jpg/330px-Northfield_Ground.jpg';
  const summary={...page(title,'football stadium','Northfield Ground is a football stadium and the home of the town club since 1904.'),thumbnail:{source:address}};
- const run=async (license,file='File:Northfield Ground.jpg')=>{
-  const urls=[];
-  const card=await lookupBackground({term:title,profile:'football',fetchImpl:async input=>{
-   const url=new URL(input); urls.push(url);
-   const data=urls.length===1 ? {query:{search:[{title}]}} : urls.length===2 ? summary
-    : {query:{pages:[{title:file,imageinfo:[{extmetadata:{LicenseUrl:{value:license}}}]}]}};
-   return new Response(JSON.stringify(data));
-  }});
-  assert.equal(urls.at(-1).origin,'https://commons.wikimedia.org');
-  assert.equal(urls.at(-1).searchParams.get('titles'),'File:Northfield_Ground.jpg');
-  return backgroundSource(card.text);
- };
- const licensed=await run('https://creativecommons.org/publicdomain/zero/1.0/');
- assert.equal(licensed.pictureCredit,'https://commons.wikimedia.org/wiki/File:Northfield_Ground.jpg');
- assert.equal(licensed.pictureReusable,true);
- assert.equal((await run('https://creativecommons.org/publicdomain/mark/1.0/')).pictureReusable,true);
- assert.equal((await run('https://creativecommons.org/licenses/by-sa/4.0/')).pictureReusable,undefined);
- assert.equal((await run('https://creativecommons.org/publicdomain/zero/1.0/','File:Wrong image.jpg')).pictureReusable,undefined);
+ const urls=[];
+ const card=await lookupBackground({term:title,profile:'football',fetchImpl:async input=>{
+  const url=new URL(input);urls.push(url);
+  assert.equal(url.origin,'https://en.wikipedia.org');
+  return new Response(JSON.stringify(urls.length===1 ? {query:{search:[{title}]}} : summary));
+ }});
+ assert.equal(urls.length,2);
+ const source=backgroundSource(card.text);
+ assert.equal(source.picture,address);
+ assert.equal(source.pictureReference,'commons/a/ab/Northfield_Ground.jpg');
+ assert.equal(source.pictureCredit,'https://commons.wikimedia.org/wiki/File:Northfield_Ground.jpg');
+ assert.doesNotMatch(card.text,/Image reuse:/u);
+ for(const marker of ['CC0','Public domain']) {
+  assert.deepEqual(backgroundSource(card.text+'\n\nImage reuse: '+marker+'.'),source);
+ }
 });
 
 test('background can follow compact dialogue without spending a second provider call',async()=>{

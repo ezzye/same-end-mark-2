@@ -5,6 +5,7 @@ import {fileURLToPath} from 'node:url';
 import {ASR_HTTP_ASSETS,ASR_MODEL} from '../asr-assets.mjs';
 import {OCR_HTTP_ASSETS} from '../ocr-assets.mjs';
 import {PAGE_ASSETS} from '../photo-assets.mjs';
+import {WIKIMEDIA_PICTURE_CSP} from '../background-card.mjs';
 import {validOrigin} from '../infra/frontend-origins.mjs';
 import {readRenditionAssets} from './read-rendition-assets.mjs';
 import {buildProvenancePath, cleanSourceCommit, isSourceCommit, sha256} from './build-provenance.mjs';
@@ -18,7 +19,7 @@ export function renderPagesIndex({template,controlOrigin,aiOrigin,appPath,mediaL
  if(!validOrigin(controlOrigin)||!validOrigin(aiOrigin)||!/^\/app-[a-f0-9]{16}\.js$/.test(appPath))throw Error('Invalid static page configuration');
  if(mediaLadderOrigin!==undefined&&(!validOrigin(mediaLadderOrigin)||!/^https:\/\/[-a-z0-9]+\.s3\.[a-z0-9-]+\.amazonaws\.com$/.test(mediaLadderOrigin)))throw Error('Invalid media ladder storage origin');
  if(sourceCommit!==undefined&&sourceCommit!==null&&!isSourceCommit(sourceCommit))throw Error('Invalid source commit');
- const policy="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; media-src 'self' blob:; connect-src 'self' wss: "+[...new Set([controlOrigin,aiOrigin,...mediaLadderOrigin?[mediaLadderOrigin]:[]])].join(' ')+" https://thumb.wikimedia.org/wikipedia/commons/thumb/; img-src 'self' data: blob: https://thumb.wikimedia.org/wikipedia/ https://upload.wikimedia.org/wikipedia/; base-uri 'none'; form-action 'self'";
+ const policy="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; media-src 'self' blob:; connect-src 'self' wss: "+[...new Set([controlOrigin,aiOrigin,...mediaLadderOrigin?[mediaLadderOrigin]:[]])].join(' ')+" "+WIKIMEDIA_PICTURE_CSP+"; img-src 'self' data: blob: "+WIKIMEDIA_PICTURE_CSP+"; base-uri 'none'; form-action 'self'";
  const escape=s=>s.replaceAll('&','&amp;').replaceAll('"','&quot;').replaceAll('<','&lt;').replaceAll('>','&gt;');
  const marker='<meta name="same-end-control-origin" content="">';if(template.split(marker).length!==2)throw Error('Control origin marker missing or duplicated');
  const sourceMeta=sourceCommit===undefined?'':`<meta name="same-end-source-commit" content="${sourceCommit??'local-preview'}">`;

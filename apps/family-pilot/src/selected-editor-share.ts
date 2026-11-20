@@ -1,6 +1,6 @@
 import {roomLinkPreparationMessage} from './public-room-link';
 import {safeOutboundCaption} from './outbound-safe';
-import {backgroundSource,pictureReference,pictureUrl} from '../background-card.mjs';
+import {backgroundSource,pictureUrl,WIKIMEDIA_PICTURE_CSP} from '../background-card.mjs';
 import {attachSocialShare,startShareDownload} from './social-share';
 import twitterText from 'twitter-text';
 import type {CommentaryEntry} from './commentary-room';
@@ -13,12 +13,19 @@ const pictureExtensions = new Map([
   ['image/jpeg','jpg'], ['image/png','png'], ['image/gif','gif'], ['image/webp','webp'],
 ]);
 
-async function readSharePicture(url: string, signal: AbortSignal): Promise<File> {
+const picturePaths = WIKIMEDIA_PICTURE_CSP.split(' ');
+type BackgroundSource = NonNullable<ReturnType<typeof backgroundSource>>;
+
+async function readSharePicture(source: BackgroundSource, signal: AbortSignal): Promise<File> {
+  const url = source.picture;
+  if (!url || pictureUrl(source.pictureReference) !== url || !picturePaths.some(prefix => url.startsWith(prefix))) {
+    throw new Error('Picture unavailable');
+  }
   const parsed = new URL(url);
-  const reference = pictureReference(url);
-  if (!reference || pictureUrl(reference) !== url || parsed.origin !== 'https://thumb.wikimedia.org' || !parsed.pathname.startsWith('/wikipedia/commons/thumb/') ||
-      parsed.search || parsed.hash || parsed.username || parsed.password) throw new Error('Picture unavailable');
-  const response = await fetch(url, {credentials:'omit', referrerPolicy:'no-referrer', redirect:'error', signal});
+  if (parsed.href !== url || parsed.search || parsed.hash || parsed.username || parsed.password) {
+    throw new Error('Picture unavailable');
+  }
+  const response = await fetch(url, {mode:'cors', credentials:'omit', referrerPolicy:'no-referrer', redirect:'error', signal});
   const type = response.headers.get('Content-Type')?.split(';')[0]?.trim().toLowerCase() ?? '';
   const extension = pictureExtensions.get(type);
   if (!response.ok || !response.body || !extension || Number(response.headers.get('Content-Length')) > maxPictureBytes) {
@@ -122,7 +129,7 @@ export function createSelectedEditorShare(options: {
     pictureTools.hidden = !source?.pictureCredit;
     if (source?.pictureCredit) pictureCredit.href = source.pictureCredit;
     else pictureCredit.removeAttribute('href');
-    loadPicture.hidden = !source?.pictureReusable || !prepared || !!pictureFile;
+    loadPicture.hidden = !source?.picture || !prepared || !!pictureFile;
     savePicture.hidden = copyPictureCaption.hidden = !prepared || !pictureFile;
     sharePicture.hidden = !prepared || !pictureFile || typeof navigator.share !== 'function' || typeof navigator.canShare !== 'function' ||
       !navigator.canShare({files:[pictureFile]});
@@ -250,13 +257,13 @@ export function createSelectedEditorShare(options: {
   };
   loadPicture.onclick = async () => {
     const current = ready(), source = pictureSource();
-    if (!current || !source?.pictureReusable || !source.picture || pictureLoad) return;
+    if (!current || !source?.picture || pictureLoad) return;
     const controller = pictureLoad = new AbortController();
     const timer = setTimeout(() => controller.abort(), 7000);
     loadPicture.disabled = true;
     status.textContent = 'Loading the picture from Wikimedia…';
     try {
-      const file = await readSharePicture(source.picture, controller.signal);
+      const file = await readSharePicture(source, controller.signal);
       if (pictureLoad !== controller || !dialog.open || selected !== current.entry || !options.current(current.entry)) return;
       pictureFile = file;
       status.textContent = 'The picture is ready. Save it and copy the credited caption to attach it yourself.';

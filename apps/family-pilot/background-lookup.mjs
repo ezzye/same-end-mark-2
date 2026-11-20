@@ -1,6 +1,5 @@
 // Only a short heard or selected listing name and its lookup hint go to Wikipedia.
-// Commons receives a single public filename if its image might be shared.
-import { backgroundCard, backgroundSource, BACKGROUND_LIMITS, bareBackgroundTitle, equalBackgroundTitle, isProgrammeBackground, pictureFile, pictureReference } from './background-card.mjs';
+import { backgroundCard, BACKGROUND_LIMITS, bareBackgroundTitle, equalBackgroundTitle, isProgrammeBackground } from './background-card.mjs';
 const MAX_BYTES = 256 * 1024;
 const HEADERS = { accept: 'application/json', 'user-agent': 'SameEndBackground/1.0 (https://sameend.com; public encyclopaedia summaries)' };
 
@@ -28,28 +27,14 @@ function apiUrl(origin, params) {
   return url;
 }
 
-async function commonsReuse(file, fetchImpl, signal) {
-  const url = apiUrl('https://commons.wikimedia.org', {
-    action: 'query', titles: 'File:' + file.name, prop: 'imageinfo',
-    iiprop: 'extmetadata', iiextmetadatafilter: 'LicenseUrl',
-  });
-  const data = await readJson(url, fetchImpl, signal);
-  const page = data?.query?.pages?.[0], image = page?.imageinfo?.[0];
-  if (page?.title?.replaceAll(' ', '_') !== ('File:' + file.name).replaceAll(' ', '_')) return undefined;
-  const license = image?.extmetadata?.LicenseUrl?.value;
-  if (/^https?:\/\/creativecommons\.org\/publicdomain\/zero\/1\.0\/?$/u.test(license)) return 'CC0';
-  if (/^https?:\/\/creativecommons\.org\/publicdomain\/mark\/1\.0\/?$/u.test(license)) return 'Public domain';
-  return undefined;
-}
-
 /** Resolve a card before the lookup deadline. An uncertain page produces no card. */
 export async function lookupBackground({ term, profile = 'general', avoid = [], role = 'name', year, fetchImpl = globalThis.fetch, timeoutMs = 2500, signal } = {}) {
   if (typeof term !== 'string' || !term.trim() || term.length > BACKGROUND_LIMITS.term || typeof fetchImpl !== 'function' || signal?.aborted) return undefined;
   const controller = new AbortController();
-  let timer, best, onAbort;
+  let timer, onAbort;
   const stop = new Promise(resolve => {
     onAbort = () => { controller.abort(); resolve(undefined); };
-    timer = setTimeout(() => { controller.abort(); resolve(best); }, timeoutMs);
+    timer = setTimeout(() => { controller.abort(); resolve(undefined); }, timeoutMs);
   });
   signal?.addEventListener('abort', onAbort, { once: true });
   try {
@@ -72,19 +57,13 @@ export async function lookupBackground({ term, profile = 'general', avoid = [], 
         try {
           const uri = encodeURIComponent(title.replace(/ /g, '_'));
           const summary = await readJson(`https://en.wikipedia.org/api/rest_v1/page/summary/${uri}?redirect=true`, fetchImpl, controller.signal);
-          const card = backgroundCard(summary, term, { profile, role, year });
-          return card && { summary, card };
+          return backgroundCard(summary, term, { profile, role, year });
         } catch { return undefined; }
       }))).filter(Boolean);
-      if (controller.signal.aborted || matches.length !== 1 || avoid.some(title => equalBackgroundTitle(title, matches[0].card.headline))) return undefined;
-      const { summary, card } = matches[0];
-      best = card;
-      const file = pictureFile(pictureReference(summary?.thumbnail?.source, summary?.thumbnail));
-      if (file?.store !== 'commons' || !file.scaled || !backgroundSource(card.text)?.picture) return card;
-      const pictureReuse = await commonsReuse(file, fetchImpl, AbortSignal.any([controller.signal, AbortSignal.timeout(450)])).catch(() => undefined);
-      return pictureReuse ? backgroundCard(summary, term, { profile, role, year, pictureReuse }) : card;
+      if (controller.signal.aborted || matches.length !== 1 || avoid.some(title => equalBackgroundTitle(title, matches[0].headline))) return undefined;
+      return matches[0];
     })()]);
-  } catch { return best; }
+  } catch { return undefined; }
   finally {
     clearTimeout(timer);
     signal?.removeEventListener('abort', onAbort);
