@@ -15,6 +15,7 @@ function fixture({nested=false,wrapReserve=false,persistentComposer,correctTrans
   replaceChildren(...nodes){for(const node of [...this.children])node.remove();this.append(...nodes)}
   insertBefore(node,next){if(node.parentElement)node.moves++;node.remove();const at=this.children.indexOf(next);node.parentElement=this;this.children.splice(at<0?this.children.length:at,0,node)}
   remove(){if(this.parentElement){const p=this.parentElement;this.parentElement=null;p.children.splice(p.children.indexOf(this),1)}}
+  get nextElementSibling(){if(!this.parentElement)return null;return this.parentElement.children[this.parentElement.children.indexOf(this)+1]??null}
   get firstElementChild(){return this.children[0]}get lastElementChild(){return this.children.at(-1)}get scrollHeight(){return this===timeline?this.children.length*180:400}
   get isConnected(){return this===body||!!this.parentElement?.isConnected}
   contains(n){return this===n||this.children.some(c=>c.contains(n))}
@@ -660,4 +661,15 @@ test('an automatic video carries programme words while Get waits and after arriv
  render(passage,{...card,value:{...card.value,caption:'The goalkeeper warms up'}});
  assert.equal(summary.textContent,'The goalkeeper warms up');
  assert.equal(f.actions,0);
+});
+
+test('signed dialogue cards display source order, including same-clock late join upgrades and short questions',()=>{
+ const f=fixture(),view=createTimelineView(f.timeline,new f.Element(),f.latest,()=>({local:true,available:1,busy:false}),()=>{},undefined,()=>false,undefined,()=> 'current');view.setSocialFeed(true);
+ const parts=['Where are they?','I kept the letters.','Here.'];
+ const make=(index,modern=true,group='g')=>{const text=parts[index],proof={id:'s'+index,roomId:'room',sourceKey:'source',signature:'proof',revision:0,startMs:index*1000,endMs:index*1000+900,text};return {key:'commentary:'+group+index,type:'commentary',value:{id:group+index,version:modern?'semk2-commentary/4':'semk2-commentary/2',...(modern?{dialogue:{id:group,index,total:3}}:{}),kind:'quote',headline:'From the scene',significance:1,updated:false,roomId:'room',sourceKey:'source',signature:'signed',revision:0,text,evidence:[{transcript:proof,quote:text}],edited:false,withdrawn:false,receivedAtMs:1000}}};
+ const modern=parts.map((_,i)=>make(i)),old=parts.map((_,i)=>make(i,false));
+ view.render(old);assert.deepEqual(f.timeline.children.map(n=>[0,1,2].find(i=>view.storyTarget('g'+i)===n)).map(i=>'g'+i),['g2','g1','g0']);
+ view.render(modern);assert.deepEqual(f.timeline.children.map(n=>[0,1,2].find(i=>view.storyTarget('g'+i)===n)).map(i=>'g'+i),['g0','g1','g2']);
+ for(const i of [0,1,2]){const row=view.storyTarget('g'+i);assert.equal(row.dataset.heldCopy,'false');assert(descendants(row).some(n=>n.textContent===parts[i]));}
+ const late=fixture(),second=createTimelineView(late.timeline,new late.Element(),late.latest,()=>({local:true,available:1,busy:false}),()=>{},undefined,()=>false,undefined,()=> 'current');second.setSocialFeed(true);second.render([modern[2],modern[0],modern[1]]);assert.deepEqual(late.timeline.children.map(n=>[0,1,2].find(i=>second.storyTarget('g'+i)===n)).map(i=>'g'+i),['g0','g1','g2']);
 });

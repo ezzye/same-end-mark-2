@@ -79,7 +79,7 @@ export function createCommentaryController(){
   // Background only: a faulty context supplier fails this attempt before any provider call.
   let storyIds=new Map<string,string>();
   const firstFresh=()=>snapshot.find(t=>freshIds.has(t.id)&&queued.get(t.id)===t)?.id;
-  const editorBody=()=>{if(!c.editor)return {};const key=firstFresh(),composed=composeEditorContext({listing:c.editor.listing?.()??undefined,brief:c.editor.brief(),story:c.editor.story(),profile:c.editor.profile(),notebook:notebook.context(),revise:reviseNotes&&reviseNotes.key===key?reviseNotes.notes:undefined,explained});storyIds=composed.ids;return {purpose:'editor' as const,context:{...composed.context,...(c.editor.profile()==='drama'?{dialogue:1 as const}:{})}}};
+  const editorBody=()=>{if(!c.editor)return {};const key=firstFresh(),composed=composeEditorContext({listing:c.editor.listing?.()??undefined,brief:c.editor.brief(),story:c.editor.story(),profile:c.editor.profile(),notebook:notebook.context(),revise:reviseNotes&&reviseNotes.key===key?reviseNotes.notes:undefined,explained});storyIds=composed.ids;return {purpose:'editor' as const,context:{...composed.context,...(c.editor.profile()==='drama'?{dialogue:2 as const}:{})}}};
   let recoveredFrom:number|undefined;
   const rulingOvertookGoal=()=>{
    const start=recoveredFrom;

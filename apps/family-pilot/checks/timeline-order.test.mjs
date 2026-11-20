@@ -58,3 +58,10 @@ test('corrected and split transcript passages stay separate without reversing th
   const corrected={...first,value:{members:[{id:'one',text:'Another correction'},members[1]]}};
   assert.equal(newestFirstMoments([input[0],corrected,split])[1],corrected,'the helper uses the current canonical object for a stable key');
 });
+
+test('only the same signed dialogue exchange is grouped in source order, independent of arrival time',()=>{
+ const quote=(id,group,index,total=3)=>({key:'commentary:'+id,type:'commentary',value:{id,version:'semk2-commentary/4',roomId:'room',sourceKey:'source',dialogue:{id:group,index,total},receivedAtMs:1000}});
+ const a=quote('a','exchange1',0),b=quote('b','exchange1',1),c=quote('c','exchange1',2),other=quote('d','exchange2',0,2),chat=item('text','chat');
+ assert.deepEqual(keys(newestFirstMoments([a,chat,c,other,b])),['commentary:a','commentary:b','commentary:c','commentary:d','text:chat']);
+ assert.deepEqual(keys(newestFirstMoments([c,a,b])),['commentary:a','commentary:b','commentary:c']);
+});

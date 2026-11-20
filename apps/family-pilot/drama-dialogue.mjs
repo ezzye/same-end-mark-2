@@ -83,3 +83,20 @@ export function narrowerDramaPassage(evidence, transcripts, freshEntries) {
  const index = cited.indexOf(focus);
  return index ? [cited[index-1],focus] : cited.slice(0,2);
 }
+
+// Gateway v2 response carries only source identities. The already authenticated
+// transcript window reconstructs the exact words locally, without JSON escaping
+// or duplicate citation text inflating the network response.
+export function hydrateDialogueResult(value,transcripts){
+ if(value?.kind!=='quote'||value.text!=='FULL_DIALOGUE'||!Array.isArray(value.evidence)||!value.evidence.length||value.evidence.some(e=>e?.quote!==''))return value;
+ const evidence=value.evidence.map(e=>{
+  if(!e||Object.keys(e).sort().join(',')!=='id,quote,revision')throw Error('Invalid dialogue evidence');
+  const source=transcripts.find(t=>t.id===e.id&&t.revision===e.revision);
+  if(!source)throw Error('Unmatched dialogue evidence');
+  let quote='';for(const ch of source.text){if(quote.length+ch.length>120||new TextEncoder().encode(quote+ch).length>160)break;quote+=ch}
+  return {...e,quote};
+ });
+ const text=evidence.map(e=>transcripts.find(t=>t.id===e.id&&t.revision===e.revision).text).join('\n\n');
+ validateDialogueExchange(text,evidence,transcripts);
+ return {...value,text,evidence};
+}

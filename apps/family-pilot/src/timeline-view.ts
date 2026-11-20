@@ -937,6 +937,15 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
         if(wasHidden&&usable){added=true;beforeKeys.delete(item.key)}
       }else row.element.hidden=item.type==='transcript'&&(!!item.value.uncertainStart||completeTextEnd(item.value.members.map(member=>member.text).join(' '))===0);
     }
+    // A v2 opening may be upgraded after the capability handshake. Reposition
+    // only signed dialogue cards so their exchange reads in source order; never
+    // move players or unrelated cards. A focused editor keeps its current place.
+    let nextDialogueAnchor:Element|null=null;
+    for(const item of [...displayItems].reverse()){
+      const node=rows.get(item.key)?.element;if(!node)continue;
+      if(item.type==='commentary'&&item.value.version==='semk2-commentary/4'&&item.value.dialogue&&node.nextElementSibling!==nextDialogueAnchor&&!(active&&node.contains(active)))container.insertBefore(node,nextDialogueAnchor);
+      nextDialogueAnchor=node;
+    }
     const visibleItems=displayItems.filter(item=>!rows.get(item.key)?.element.hidden);
     const parentsByTarget=new Map<string,TimelineItem>(),formKeys=new Set<string>();
     for(const item of visibleItems){const targets=replyTargets(item);if(targets[0])formKeys.add(formKey(targets[0]));for(const target of targets)parentsByTarget.set(formKey(target),item)}
@@ -948,8 +957,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
       if(!formKeys.has(key)&&view.editor?.input.value&&visibleReplyTargets.has(key)){const item=parentsByTarget.get(key)!,row=rows.get(item.key);if(view.editor)view.editor.send.disabled=false;if(row)moveView(view,row.element);if(view.list.children.length){view.list.replaceChildren();view.signature=''}}
     }
     renderOrphans(visibleItems);
-    // Existing card trees never move. Removing a barrier must not disconnect
-    // a player or retroactively group cards displayed above their own clip.
+    // Media card trees never move. Removing a barrier must not disconnect a player.
     const itemByElement=new Map(items.map(item=>[rows.get(item.key)?.element,item]));
     const displayed=[...container.children].flatMap(element=>{const item=itemByElement.get(element as HTMLLIElement);return item&&!((element as HTMLElement).hidden)?[item]:[]});
     const roles=momentRoles(displayed),continued=chatContinuations(displayed);

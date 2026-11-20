@@ -288,7 +288,7 @@ export function createProviderCommentary(provider, { apiKey, fetchImpl = fetch, 
     const work = async (narrowed = false) => {
       const excerpts = transcripts.map((segment, index) => purpose === 'event-selection' ? { index, text: segment.text } : { ref: String(index + 1), text: segment.text, ...(purpose === 'clip-caption' ? { sampleStartMs: segment.sampleStartMs, sampleEndMs: segment.sampleEndMs } : {}), ...(freshEntries ? { fresh: freshEntries.has(segment) } : {}) });
       const messages = [
-        { role: 'system', content: (purpose === 'editor' ? editorPrompt(editorContext.profile ?? EDITOR_DEFAULT_PROFILE,editorContext.dialogue===1) : deskCaption ? editorCaptionPrompt(editorContext.profile ?? EDITOR_DEFAULT_PROFILE) : purpose === 'event-selection' ? EVENT_SELECTION_PROMPT : purpose === 'clip-caption' ? CLIP_CAPTION_PROMPT : COMMENTARY_PROMPT) },
+        { role: 'system', content: (purpose === 'editor' ? editorPrompt(editorContext.profile ?? EDITOR_DEFAULT_PROFILE,!!editorContext.dialogue) : deskCaption ? editorCaptionPrompt(editorContext.profile ?? EDITOR_DEFAULT_PROFILE) : purpose === 'event-selection' ? EVENT_SELECTION_PROMPT : purpose === 'clip-caption' ? CLIP_CAPTION_PROMPT : COMMENTARY_PROMPT) },
         { role: 'user', content: JSON.stringify(purpose === 'editor' ? { brief: editorContext.brief, ...(editorContext.listing ? { listing: editorContext.listing } : {}), story: editorContext.story, ...(editorContext.notebook ? { notebook: editorContext.notebook } : {}), ...(editorContext.revise ? { revise: editorContext.revise } : {}), glossary: Object.keys(editorGlossary(editorContext.profile ?? EDITOR_DEFAULT_PROFILE)).filter(term => !(editorContext.explained ?? []).includes(term)), excerpts } : deskCaption ? { brief: editorContext.brief, ...(editorContext.notebook ? { notebook: { programme: editorContext.notebook.programme, people: editorContext.notebook.people } } : {}), excerpts } : excerpts) }
       ];
       if (narrowed) {
@@ -350,7 +350,7 @@ export function createProviderCommentary(provider, { apiKey, fetchImpl = fetch, 
       // Drama dialogue exchanges use exact source substrings rather than a model's
       // reconstruction. They are split into legacy-compatible signed posts by the
       // publisher, so no old peer has to understand a new wire format.
-      if(purpose==='editor' && profile==='drama' && editorContext?.dialogue===1 && editorial.kind==='quote' && output.text){
+      if(purpose==='editor' && profile==='drama' && !!editorContext?.dialogue && editorial.kind==='quote' && output.text){
         if(!exactKeys(output,['text','evidence'])||!Array.isArray(output.evidence)||output.evidence.length<1||output.evidence.length>12)throw fail('COMMENTARY_RESPONSE','RESULT_SHAPE_OR_LIMIT');
         if(output.text==='FULL_DIALOGUE'){
           const selected=output.evidence.map(item=>{
@@ -363,13 +363,13 @@ export function createProviderCommentary(provider, { apiKey, fetchImpl = fetch, 
           try{validateDialogueExchange(full,selected,transcripts)}catch{throw fail('COMMENTARY_POLICY','DIALOGUE_EVIDENCE')}
           if(freshEntries&&!selected.some(e=>[...freshEntries].some(t=>t.id===e.id&&t.revision===e.revision)))throw fail('COMMENTARY_POLICY','DIALOGUE_EVIDENCE');
           if(selected.some(e=>isEditorAdvertising(transcripts.find(t=>t.id===e.id&&t.revision===e.revision).text)))throw fail('COMMENTARY_POLICY');
-          const result={kind:'quote',headline:'From the scene',significance:editorial.significance,text:full,evidence:selected,model,usage:usageOf(),notes:[]};
-          if(bytes(JSON.stringify(result))>11000)throw fail('COMMENTARY_RESPONSE','RESULT_TOO_LARGE');
+          const result={kind:'quote',headline:'From the scene',significance:editorial.significance,text:editorContext.dialogue===2?'FULL_DIALOGUE':full,evidence:editorContext.dialogue===2?selected.map(e=>({...e,quote:''})):selected,model,usage:usageOf(),notes:[]};
+          if(editorContext.dialogue===1&&bytes(JSON.stringify(result))>11000)throw fail('COMMENTARY_RESPONSE','RESULT_TOO_LARGE');
           return result;
         }
         throw fail('COMMENTARY_POLICY','DIALOGUE_EVIDENCE');
       }
-      if (purpose === 'editor' && profile === 'drama' && editorContext.dialogue === 1 && !narrowed && editorial.kind !== 'quote' && output.text) {
+      if (purpose === 'editor' && profile === 'drama' && !!editorContext.dialogue && !narrowed && editorial.kind !== 'quote' && output.text) {
         const selection = narrowerDramaPassage(output.evidence, transcripts, freshEntries);
         if (selection) {
           const initialUsage = usageOf();
