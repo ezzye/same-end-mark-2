@@ -130,3 +130,29 @@ test('a garbled number cannot become the reason for the film countdown',async()=
  const writer=createDeepseekCommentary({apiKey:'test',standard:'gist',fetchImpl:async()=>reply(draft)});
  await assert.rejects(writer({purpose:'editor',transcripts:heard,freshRefs:[1],context:{brief:'',story:[],profile:'drama',dialogue:2}}),e=>e.safeDetail==='UNSUPPORTED_DRAMA_CAUSE');
 });
+
+test('a friend watching a drama does not make the characters friends',async()=>{
+ const result=async spoken=>{
+  const transcripts=[{id:'a',revision:0,startMs:1000,endMs:5000,text:spoken}];
+  const draft={kind:'update',headline:'Two different plans',text:'One friend says they want to work in space.',significance:2,evidence:[{ref:'1',quote:spoken}]};
+  let calls=0;
+  const writer=createDeepseekCommentary({apiKey:'test',standard:'gist',fetchImpl:async()=>reply(++calls===1?draft:{supported:true})});
+  return writer({purpose:'editor',transcripts,freshRefs:[1],context:{brief:'',story:[],profile:'drama',dialogue:2}});
+ };
+ assert.equal((await result('You have your robots. I want to work in space.')).text,'Someone says they want to work in space.');
+ assert.equal((await result('We are old friends. I want to work in space.')).text,'One friend says they want to work in space.');
+});
+
+test('a causal word in an unrelated sentence cannot explain the countdown',async()=>{
+ const heard=[{id:'a',revision:0,startMs:0,endMs:8200,text:"Are you ready? Because you are ready. We have ten minutes. Perfect. We are only one."}];
+ const draft={kind:'update',headline:'The countdown',text:"They have ten minutes, and that is perfect since they are only one.",significance:2,evidence:[{ref:'1',quote:heard[0].text}]};
+ const writer=createDeepseekCommentary({apiKey:'test',standard:'gist',fetchImpl:async()=>reply(draft)});
+ await assert.rejects(writer({purpose:'editor',transcripts:heard,freshRefs:[1],context:{brief:'',story:[],profile:'drama',dialogue:2}}),e=>e.safeDetail==='UNSUPPORTED_DRAMA_CAUSE');
+});
+
+test('an audio boundary cannot establish another speaker',async()=>{
+ const heard=[{id:'a',revision:0,startMs:0,endMs:8200,text:'Look, Celia, we must follow our passion. You have your robots and I want to work in space.'}];
+ const draft={kind:'update',headline:'Robots and space',text:'One voice mentions passion, and the other says they want to work in space.',significance:2,evidence:[{ref:'1',quote:heard[0].text}]};
+ const writer=createDeepseekCommentary({apiKey:'test',standard:'gist',fetchImpl:async()=>reply(draft)});
+ await assert.rejects(writer({purpose:'editor',transcripts:heard,freshRefs:[1],context:{brief:'',story:[],profile:'drama',dialogue:2}}),e=>e.safeDetail==='UNSUPPORTED_DRAMA_SPEAKER_CHANGE');
+});
