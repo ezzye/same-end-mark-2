@@ -127,7 +127,7 @@ export function createCommentaryController(){
     // Even important or guarded results must be readable; a recovered direct goal is safe to report immediately.
     const bareGoal=/^\s*goal\s*!+\s*$/iu.test(post.text);
     const directGoal=bareGoal&&post.evidence.some(e=>/^\s*goal\s*!+\s*$/iu.test(e.quote))&&!snapshot.some(t=>goalDecisionPending(t.text)||/\b(?:replay|replayed|earlier|if|would|could|might|no goal|not a goal)\b/iu.test(t.text));
-    const thin=desk.liveText===true&&!!post.text&&post.kind!=='explainer'&&!(desk.profile()==='drama'&&post.kind==='quote')&&!protectedResult.recoveredGoal&&(!readableNarrative(post.text)||(bareGoal&&!directGoal));
+    const thin=desk.liveText===true&&!!post.text&&post.kind!=='explainer'&&desk.profile()!=='drama'&&!protectedResult.recoveredGoal&&(!readableNarrative(post.text)||(bareGoal&&!directGoal));
     if(thin)faults.unshift('Write a complete standalone paragraph of at least two substantive sentences, using only supported details; otherwise return no post.');
     // Sub-editing: one more attempt at the same excerpts with the specific notes.
     if(faults.length&&key&&reviseNotes?.key!==key){reviseNotes={key,notes:faults};retryJob={snapshot:[...snapshot],freshIds:new Set(freshIds)};job.state='retryable';status(c,'Waiting');return}
