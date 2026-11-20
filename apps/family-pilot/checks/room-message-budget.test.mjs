@@ -31,10 +31,11 @@ test('audio history preserves chat and audio withdrawal reserve under backpressu
  blocked=false;f.advance(5000);assert(f.calls.some(x=>x.raw.includes('Hello')));assert(f.calls.some(x=>x.raw.includes('clip-audio-asset-withdraw')));assert.equal(f.tasks.size,0);
 });
 
-test('v2 picture history uses background reserve and preserves chat under backpressure',()=>{
+test('picture and programme still history use background reserve and preserve chat under backpressure',()=>{
  let blocked=true;const f=fixture(()=>!blocked);
- for(let i=0;i<56;i++)assert(f.budget.send('p',JSON.stringify({type:i%2?'clip-still-v2-have':'clip-still-v2-card',id:i})));
- assert.equal(f.budget.send('p',JSON.stringify({type:'clip-still-v2-card',id:56})),false);assert(f.budget.send('p',JSON.stringify({type:'room-text',text:'Hello'})));
+ for(let i=0;i<56;i++)assert(f.budget.send('p',JSON.stringify({type:['clip-still-v2-have','clip-still-v2-card','programme-still-card','programme-still-receipt'][i%4],id:i})));
+ assert.equal(f.budget.send('p',JSON.stringify({type:'programme-still-card',id:56})),false);
+ assert.equal(f.budget.send('p',JSON.stringify({type:'programme-still-receipt',id:57})),false);assert(f.budget.send('p',JSON.stringify({type:'room-text',text:'Hello'})));
  blocked=false;f.advance(5000);assert(f.calls.some(x=>x.raw.includes('Hello')));assert.equal(f.tasks.size,0);
 });
 test('queue inspection never pumps, validates, prunes or changes pending messages',()=>{let validations=0;const f=fixture(()=>false,()=>{validations++;return true});assert(f.budget.send('p','one'));const prior=validations,calls=f.calls.length,tasks=f.tasks.size;f.setTime(20000);assert.deepEqual(f.budget.inspect(),{peers:1,frames:1,bytes:3});assert.equal(validations,prior);assert.equal(f.calls.length,calls);assert.equal(f.tasks.size,tasks);f.budget.clear()});

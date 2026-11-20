@@ -1,7 +1,14 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {build} from 'esbuild';
 const b=await build({entryPoints:['src/shared-post-reference.ts','src/public-room-link.ts'],bundle:true,format:'esm',platform:'node',outdir:'out',write:false});const load=async name=>import('data:text/javascript;base64,'+Buffer.from(b.outputFiles.find(x=>x.path.endsWith(name+'.js')).contents).toString('base64'));
-const {validSharedPost,ownShareReference,createSharedPostTarget,clipShareReference,matchesSharedClip}=await load('shared-post-reference');const {directRoomLink,parseDirectRoomLink}=await load('public-room-link');
+const {validSharedPost,ownShareReference,createSharedPostTarget,clipShareReference,matchesSharedClip,programmeStillShareReference,matchesProgrammeStill}=await load('shared-post-reference');const {directRoomLink,parseDirectRoomLink}=await load('public-room-link');
 const clip='A'.repeat(43),peer='B'.repeat(16),uuid='12345678-1234-4234-8234-123456789abc',ref=`text:${peer}:${uuid}`,room='R'.repeat(22),cap='C'.repeat(43);
+test('programme still links identify the signed photo and source in the fragment',()=>{
+ const card={stillId:clip,sourceKey:'S'.repeat(43)},post=programmeStillShareReference(card);
+ const url=new URL(directRoomLink('https://example.test',room,cap,post));
+ assert.equal(url.search,'');assert.equal(parseDirectRoomLink(url.hash).post,post);
+ assert(matchesProgrammeStill(post,card));assert(!matchesProgrammeStill(post,{...card,sourceKey:'T'.repeat(43)}));
+ assert.equal(parseDirectRoomLink(`${url.hash}&post=still%3A${clip}`),undefined);
+});
 test('shared reference has bounded exact syntax and cannot carry authority or extra fragment fields',()=>{for(const value of [`clip:${clip}`,ref]){assert(validSharedPost(value));const u=new URL(directRoomLink('https://example.test',room,cap,value));assert.equal(u.search,'');assert.equal(parseDirectRoomLink(u.hash).post,value);for(const x of ['&host=secret','&post=clip%3A'+clip,'&session=secret'])assert.equal(parseDirectRoomLink(u.hash+x),undefined)}for(const value of ['clip:bad','text:'+peer+':bogus',ref+':secret','clip:'+('X'.repeat(44))]){assert(!validSharedPost(value));assert.throws(()=>directRoomLink('https://example.test',room,cap,value))}});
 test('sharing own text and replies targets the exported words, not their parent',()=>{
  const entry={id:uuid,author:peer,own:true,text:'private words'},otherId='abcdef12-1234-4234-8234-123456789abc';

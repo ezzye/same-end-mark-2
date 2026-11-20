@@ -1,0 +1,254 @@
+import {adCueScore} from './ad-break';
+import {isSharerEditorAdvertising} from './editor-ad-policy';
+import type {ProgrammeStillInput} from './programme-still-contract';
+import {programmeSpeech} from './visual-reading-policy';
+import {
+  openProgrammeStillSampler,programmeStillDifference,
+  type ProgrammeStillFrame,type ProgrammeStillImage,
+} from './programme-still-frame';
+
+export const PROGRAMME_STILL_PACING={
+  openingMs:22_000,
+  intervalMs:60_000,
+  afterClipMs:38_000,
+  adHoldMs:28_000,
+} as const;
+const SAMPLE_SPACING_MS=1_300;
+const SAMPLE_MAX_AGE_MS=5_000;
+const PUBLISH_MAX_AGE_MS=42_000;
+const RETRY_MS=18_000;
+const AUDIO_MATCH_MS=2_000;
+const AD_MARGIN_MS=4_000;
+const MIN_CHANGE=.024;
+const RECENT_COUNT=8;
+
+type Speech={text:string; startMs:number; endMs:number};
+type CaptureSource={startedAt:number; signal:AbortSignal};
+type TimedFrame={frame:ProgrammeStillFrame; mono:number; wall:number; title?:string};
+type Pending=ProgrammeStillImage & {mono:number; wall:number; title?:string; shown:Uint8Array[]; revision:number};
+type Timer=ReturnType<typeof setTimeout>;
+type Dependencies={
+  publish:(input:ProgrammeStillInput,signal:AbortSignal,current:()=>boolean)=>Promise<unknown>;
+  current:()=>boolean;
+  busy:()=>boolean;
+  advertising:()=>boolean;
+  overlapsAdvertising:(startMs:number,endMs:number)=>boolean;
+  programmeTitle?:()=>string|undefined;
+  now?:()=>number;
+  wallNow?:()=>number;
+  setTimer?:(task:()=>void,delayMs:number)=>Timer;
+  clearTimer?:(timer:Timer)=>void;
+};
+type Run={
+  track:MediaStreamTrack;
+  source:CaptureSource;
+  sample:NonNullable<ReturnType<typeof openProgrammeStillSampler>>;
+  abort:AbortController;
+  removeListeners:()=>void;
+  timer?:Timer;
+  nextAt:number;
+  earliestCueAt:number;
+  revision:number;
+  pending?:Pending;
+  speech:Speech[];
+  adSpeech:Pick<Speech,'startMs'|'endMs'>[];
+  recent:Uint8Array[];
+};
+
+function captionAt(speech:readonly Speech[],at:number,title:string|undefined){
+  let closest:Speech|undefined, best=AUDIO_MATCH_MS;
+  for(const entry of speech){
+    const gap=Math.max(entry.startMs-at,at-entry.endMs,0);
+    if(gap<best){closest=entry;best=gap}
+  }
+  if(closest)return `Heard near this picture (automatic) · “${closest.text}”`;
+  const seconds=Math.floor(at/1_000);
+  const elapsed=`${Math.floor(seconds/60)}:${String(seconds%60).padStart(2,'0')}`;
+  return `${title||'From the shared programme'} · ${elapsed} into this share.`;
+}
+
+/** One small candidate per beat. Delay publication so timely local advertising
+ * evidence can veto the picture, including evidence received after capture. */
+export function createProgrammeStillCapture(deps:Dependencies){
+  const now=deps.now??(()=>performance.now());
+  const wallNow=deps.wallNow??Date.now;
+  const set=deps.setTimer??setTimeout;
+  const clear=deps.clearTimer??clearTimeout;
+  let run:Run|undefined, working=false;
+  const active=(r:Run)=>run===r&&!r.abort.signal.aborted&&!r.source.signal.aborted&&r.track.readyState==='live';
+  const permitted=(r:Run)=>active(r)&&r.track.enabled&&!r.track.muted&&deps.current()&&!deps.busy()&&!deps.advertising();
+  const allowedNear=(r:Run,mono:number)=>{
+    const at=mono-r.source.startedAt;
+    const start=Math.max(0,at-AD_MARGIN_MS),end=at+AD_MARGIN_MS;
+    return at>=0&&!r.adSpeech.some(cue=>cue.startMs<end&&cue.endMs>start)&&!deps.overlapsAdvertising(start,end);
+  };
+  function schedule(r:Run,at:number){
+    if(r.timer!==undefined)clear(r.timer);
+    r.timer=undefined;
+    if(!active(r))return;
+    r.timer=set(()=>{
+      r.timer=undefined;
+      void tick(r);
+    },Math.max(1,at-now()));
+  }
+  function stop(){
+    const r=run;
+    if(!r)return;
+    run=undefined;
+    if(r.timer!==undefined)clear(r.timer);
+    r.pending=undefined;
+    r.speech.length=0;
+    r.adSpeech.length=0;
+    r.recent.length=0;
+    r.removeListeners();
+    r.abort.abort();
+  }
+  function invalidate(r:Run){
+    r.revision++;
+    r.pending=undefined;
+    schedule(r,r.nextAt);
+  }
+  function delay(r:Run,ms:number){
+    return new Promise<void>(resolve=>{
+      const signal=r.abort.signal;
+      if(signal.aborted){resolve();return}
+      const finish=()=>{clear(timer);signal.removeEventListener('abort',finish);resolve()};
+      const timer=set(finish,ms);
+      signal.addEventListener('abort',finish,{once:true});
+    });
+  }
+  async function take(r:Run,current:()=>boolean):Promise<TimedFrame|undefined>{
+    const requested=now(), wallRequested=wallNow();
+    const frame=await r.sample(current);
+    const mono=now(),wall=wallNow();
+    if(!frame||!current()||mono-requested>SAMPLE_MAX_AGE_MS||wall-wallRequested>SAMPLE_MAX_AGE_MS)return;
+    const title=deps.programmeTitle?.()?.replace(/\s+/g,' ').trim();
+    return {frame,mono,wall,title:title&&title.length<=96&&!/[\u0000-\u001f\u007f]/.test(title)?title:undefined};
+  }
+  async function collect(r:Run,revision:number){
+    const current=()=>r.revision===revision&&permitted(r);
+    const first=await take(r,current);
+    if(!first)return;
+    await delay(r,SAMPLE_SPACING_MS);
+    if(!current()||now()-first.mono>SAMPLE_MAX_AGE_MS)return;
+    const second=await take(r,current);
+    if(!second||second.mono-first.mono>SAMPLE_MAX_AGE_MS||second.wall-first.wall>SAMPLE_MAX_AGE_MS||
+      programmeStillDifference(first.frame.rgb,second.frame.rgb)<MIN_CHANGE)return;
+    const ranked=first.frame.detail>second.frame.detail?[first,second]:[second,first];
+    const chosen=ranked.find(frame=>allowedNear(r,frame.mono)&&
+      !r.recent.some(rgb=>programmeStillDifference(rgb,frame.frame.rgb)<MIN_CHANGE));
+    if(!chosen)return;
+    const image=await chosen.frame.encode(current);
+    if(image&&current()&&now()-chosen.mono<=SAMPLE_MAX_AGE_MS&&wallNow()-chosen.wall<=SAMPLE_MAX_AGE_MS){
+      r.pending={...image,mono:chosen.mono,wall:chosen.wall,title:chosen.title,shown:[first.frame.rgb,second.frame.rgb],revision};
+      schedule(r,chosen.mono+PROGRAMME_STILL_PACING.adHoldMs);
+    }
+  }
+  async function tick(r:Run){
+    if(!active(r))return;
+    const candidate=r.pending;
+    const at=now();
+    if(candidate&&at<candidate.mono+PROGRAMME_STILL_PACING.adHoldMs){
+      schedule(r,candidate.mono+PROGRAMME_STILL_PACING.adHoldMs);return;
+    }
+    if(!candidate&&at<r.nextAt){schedule(r,r.nextAt);return}
+    if(working||!permitted(r)){
+      r.pending=undefined;
+      r.nextAt=Math.max(r.nextAt,at+RETRY_MS);
+      schedule(r,r.nextAt);
+      return;
+    }
+    r.pending=undefined;
+    working=true;
+    try{
+      if(candidate){
+        const current=()=>{
+          const age=now()-candidate.mono,wallAge=wallNow()-candidate.wall;
+          return r.revision===candidate.revision&&age>=0&&age<=PUBLISH_MAX_AGE_MS&&
+            wallAge>=0&&wallAge<=PUBLISH_MAX_AGE_MS&&permitted(r)&&allowedNear(r,candidate.mono);
+        };
+        if(!current())return;
+        const {bytes,width,height,wall,mono,title,shown}=candidate;
+        const caption=captionAt(r.speech,mono-r.source.startedAt,title);
+        r.nextAt=Math.max(r.nextAt,at+PROGRAMME_STILL_PACING.intervalMs-PROGRAMME_STILL_PACING.adHoldMs);
+        await deps.publish({bytes,width,height,capturedAtMs:wall,caption},r.abort.signal,current);
+        if(active(r)){
+          r.earliestCueAt=Math.max(r.earliestCueAt,mono+PROGRAMME_STILL_PACING.intervalMs);
+          r.recent.push(...shown);
+          r.recent=r.recent.slice(-RECENT_COUNT);
+        }
+      }else{
+        r.nextAt=at+PROGRAMME_STILL_PACING.intervalMs;
+        r.earliestCueAt=Math.max(r.earliestCueAt,at+RETRY_MS);
+        await collect(r,r.revision);
+      }
+    }catch{
+      // Unsupported capture, encoder failure and a lost route are local misses.
+    }finally{
+      working=false;
+      if(active(r)&&r.timer===undefined)schedule(r,r.nextAt);
+    }
+  }
+  return {
+    start(track:MediaStreamTrack|undefined,source:CaptureSource){
+      if(run?.track===track&&run?.source===source)return;
+      stop();
+      if(!track||track.readyState!=='live'||source.signal.aborted||!Number.isFinite(source.startedAt))return;
+      let sample:Run['sample']|undefined;
+      try{if(track.getSettings().displaySurface==='browser')sample=openProgrammeStillSampler(track)}catch{return}
+      if(!sample)return;
+      const r:Run={
+        track,source,sample,abort:new AbortController(),nextAt:now()+PROGRAMME_STILL_PACING.openingMs,
+        earliestCueAt:now()+5_000,revision:0,speech:[],adSpeech:[],recent:[],
+        removeListeners(){
+          track.removeEventListener('ended',end);
+          track.removeEventListener('mute',mute);
+          source.signal.removeEventListener('abort',end);
+        },
+      };
+      const end=()=>{if(run===r)stop()};
+      const mute=()=>{if(run===r)invalidate(r)};
+      run=r;
+      track.addEventListener('ended',end,{once:true});
+      track.addEventListener('mute',mute);
+      source.signal.addEventListener('abort',end,{once:true});
+      schedule(r,r.nextAt);
+    },
+    stop,
+    // A local scene, score or sound cue can bring forward a sample. It never
+    // describes what the image shows or relaxes the interval after a post.
+    noteMoment(){
+      const r=run,at=now();
+      if(!r||working||r.pending||!permitted(r)||at<r.earliestCueAt||at>=r.nextAt)return;
+      r.nextAt=at;
+      schedule(r,at);
+    },
+    noteClip(){
+      const r=run;
+      if(!r)return;
+      r.earliestCueAt=Math.max(r.earliestCueAt,now()+PROGRAMME_STILL_PACING.afterClipMs);
+      r.nextAt=Math.max(r.nextAt,r.earliestCueAt);
+      invalidate(r);
+    },
+    observeSpeech(segment:Speech){
+      const r=run;
+      if(!r||!active(r)||!Number.isFinite(segment.startMs)||!Number.isFinite(segment.endMs)||
+        segment.startMs<0||segment.endMs<=segment.startMs||segment.endMs>now()-r.source.startedAt+1_000)return;
+      const text=segment.text.replace(/\s+/g,' ').trim();
+      if(isSharerEditorAdvertising(text)){
+        r.adSpeech.push({startMs:segment.startMs,endMs:segment.endMs});
+        if(r.adSpeech.length>24)r.adSpeech.shift();
+        return;
+      }
+      if(text.length<10||text.length>200||!programmeSpeech(text)||adCueScore(text)>0)return;
+      r.speech.push({...segment,text});
+      if(r.speech.length>64)r.speech.shift();
+    },
+    // A later gap does not erase valid, precisely timed words from the picture
+    // already held. Reject words overlapping a recognition window under review.
+    discardSpeech(start:number,end:number){
+      if(run)run.speech=run.speech.filter(segment=>segment.endMs<=start||segment.startMs>=end);
+    },
+    clearSpeech(){if(run)run.speech.length=0},
+  };
+}
