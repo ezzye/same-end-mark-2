@@ -1786,9 +1786,12 @@ const screenReading=createScreenReading({
 });
 function syncScreenReading(){
  const drama=dramaProfile(),read=$<HTMLInputElement>('screen-reading-opt-in').checked;
- $('screen-reading-label').textContent=drama?'Use picture changes and title cards to find scene clips on this device':'Read the scoreboard or round number on this device';
+ const label=drama?'Use picture changes and title cards to find scene clips on this device':'Read the scoreboard or round number on this device';
+ $('screen-reading-label').textContent=label;
+ const entryLabel=$('entry-score-label');
+ if(entryLabel)entryLabel.textContent=label;
  const enabled=role==='host'&&moments.active&&screenReadingTrack?.readyState==='live'&&read;
- $('screen-reading-help').textContent=drama?'A reader (about 7 MB) looks for centred title cards and picture changes on this device. The picture stays in the room.':'A local reader (about 7 MB) checks the edges of the picture for a score, clock or round number. With sound, commentary and crowd reaction determine clip timing. A confirmed score change can suggest a clip during silent sharing.';
+ $('screen-reading-help').textContent=drama?'This device checks for picture changes and uses a local reader (about 7 MB) to look for centred title cards. These observations can select and label scene clips in the room.':'A local recogniser (about 7 MB) checks the edges of the picture for a score, clock or round number. It can label a goal heard in the commentary or add a score update to the room. With shared sound, commentary and crowd reaction determine clip timing. If the host shares a silent picture, a confirmed score change can suggest a replay. Small or old scoreboards can give misleading readings.';
  const wasReading=screenReading.state().enabled;
  screenReading.enable(!!enabled&&!drama);
  if(wasReading&&drama){$('screen-reading-status').textContent='';$('screen-reading-result').hidden=true;}
