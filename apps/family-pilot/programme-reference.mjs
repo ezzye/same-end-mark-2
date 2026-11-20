@@ -15,11 +15,20 @@ export function validateProgrammeReference(value) {
     || (Object.hasOwn(value, 'date') && !simpleLine(value.date, 40))
     || (Object.hasOwn(value, 'dateScope') && !simpleLine(value.dateScope, 40))
     || (Object.hasOwn(value, 'episode') && !simpleLine(value.episode, 240))
-    || (Object.hasOwn(value, 'peopleContext') && !['match squad', 'episode title credits', 'episode presenter', 'episode guest cast', 'series cast'].includes(value.peopleContext))
+    || (Object.hasOwn(value, 'peopleContext') && !['match squad', 'episode title credits', 'episode presenter', 'episode guest cast', 'series cast', 'film cast'].includes(value.peopleContext))
     || new TextEncoder().encode(JSON.stringify(value)).length > 4200) {
     throw Error('Invalid programme reference');
   }
   return value;
+}
+
+/** A selected screen title and public credits provide context for spelling. */
+export function dramaProgrammeReference(reference) {
+  if (reference.kind === 'football') return reference;
+  const {title, date, dateScope, peopleContext} = reference;
+  const cast = peopleContext === 'film cast' || peopleContext === 'series cast';
+  return {kind:'programme', title, teams:[], people:cast ? [...reference.people] : [],
+    ...(cast ? {peopleContext} : {}), ...(date ? {date} : {}), ...(dateScope ? {dateScope} : {})};
 }
 
 const words = text => (text.normalize('NFKD').replace(/\p{M}+/gu, '')

@@ -12,7 +12,7 @@ const EXTRA_LEAGUES = [
 ];
 
 function cleanText(value, max = 200) {
-  return typeof value === 'string' ? value.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max) : '';
+  return typeof value === 'string' ? value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, max) : '';
 }
 
 // Outside the approved episode-page fetches, public paths can supply a search term;
@@ -77,6 +77,79 @@ function tvmaze(data) {
     return [{ title, url: `https://www.tvmaze.com/shows/${id}`, source: 'TVmaze', kind: 'programme', people: [], teams: [] }];
   }).slice(0, 4);
 }
+function castOf(cast) {
+  if (!Array.isArray(cast)) throw Error('cast unavailable');
+  const roles = [];
+  const people = new Set();
+  for (const item of cast) {
+    const person = cleanText(item?.person?.name, 80), role = cleanText(item?.character?.name, 90);
+    if (!person) continue;
+    if (people.size < 40) people.add(person);
+    if (role && roles.length < 24 && !roles.some(entry => entry.person === person && entry.role === role)) roles.push({person, role});
+  }
+  return {people:[...people], ...(roles.length ? {roles} : {})};
+}
+
+const filmTypes = new Set(['Q11424','Q24862','Q506240','Q202866','Q24869','Q93204','Q17517379','Q18011172']);
+const filmLabel = /\s+\((?:(?:18|19|20)\d{2}\s+)?(?:[a-z]+\s+)?film\)$/i;
+const itemId = snak => /^Q[1-9]\d*$/.test(snak?.datavalue?.value?.id) ? snak.datavalue.value.id : '';
+const statements = (entity, prop) => Array.isArray(entity?.claims?.[prop]) ? entity.claims[prop].filter(row => row.rank !== 'deprecated') : [];
+function wikiUrl(options) {
+  const url = new URL('https://www.wikidata.org/w/api.php');
+  for (const [key,value] of Object.entries({action:'wbgetentities',format:'json',...options})) url.searchParams.set(key,value);
+  return url;
+}
+function listingKey(title) {
+  return title.normalize('NFKD').replace(/\p{M}/gu,'').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
+}
+function filmMatch(query, title) {
+  const key = listingKey(title.replace(filmLabel,''));
+  const searched = listingKey(query.replace(/\b(?:18|19|20)\d{2}\b/g,'').replace(/\b(?:film|movie)\b/gi,''));
+  return !!key && (key===searched || !!filmLabel.test(title) && searched.startsWith(key+' '));
+}
+
+async function addFilmCredits(results, query, fetchImpl) {
+  const matches = results.filter(result => result.source === 'Wikipedia' && filmMatch(query,result.title)).slice(0,2);
+  if (!matches.length) return false;
+  const response = await readJson(wikiUrl({sites:'enwiki',titles:matches.map(item=>item.title).join('|'),redirects:'yes',props:'claims|sitelinks'}), fetchImpl);
+  if (!response?.entities || typeof response.entities !== 'object') throw Error('credits unavailable');
+  const films = [];
+  const ids = new Set();
+  for (const entity of Object.values(response.entities)) {
+    const title = entity?.sitelinks?.enwiki?.title;
+    const match = matches.find(item => item.title === title);
+    if (!match || !statements(entity,'P31').some(row => filmTypes.has(itemId(row.mainsnak)))) continue;
+    const cast = [];
+    for (const row of statements(entity,'P161').slice(0,24)) {
+      const actor = itemId(row.mainsnak);
+      if (!actor) continue;
+      const role = itemId(row.qualifiers?.P453?.[0]);
+      const namedRole = cleanText(row.qualifiers?.P4633?.[0]?.datavalue?.value,90);
+      cast.push({actor, role, namedRole});
+      ids.add(actor);
+      if (role && !namedRole) ids.add(role);
+    }
+    const date = statements(entity,'P577').flatMap(row => {
+      const year = /^\+((?:18|19|20)\d{2})-/.exec(row.mainsnak?.datavalue?.value?.time)?.[1];
+      return year ? [year] : [];
+    }).sort()[0];
+    films.push({match,cast,date});
+  }
+  const labels = {};
+  // The ordinary two-title enquiry is limited to one label lookup.
+  if (ids.size) {
+    const reply = await readJson(wikiUrl({ids:[...ids].slice(0,48).join('|'),props:'labels',languages:'en',languagefallback:'1'}),fetchImpl);
+    if (!reply?.entities || typeof reply.entities !== 'object') throw Error('credits unavailable');
+    for (const [id,entity] of Object.entries(reply.entities)) if (ids.has(id)) labels[id] = cleanText(entity?.labels?.en?.value,80);
+  }
+  for (const {match,cast,date} of films) {
+    if (date) match.dateScope = date;
+    Object.assign(match,castOf(cast.map(({actor,role,namedRole})=>({person:{name:labels[actor]},character:{name:namedRole||labels[role]}}))));
+    if (match.people.length) match.peopleContext = 'film cast';
+  }
+  return films.length > 0;
+}
+
 function fixtureMatches(query, names) {
   const normalise = str => str.toLocaleLowerCase('en').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
   const q = ` ${normalise(query)} `;
@@ -189,7 +262,7 @@ async function lookupEpisodeUrl(query, fetchImpl) {
     const title = cleanText(ep?._embedded?.show?.name, 120);
     if (!title || !Array.isArray(cast)) throw Error('episode unavailable');
     const code = Number.isInteger(ep.season) && Number.isInteger(ep.number) ? ` S${String(ep.season).padStart(2,'0')}E${String(ep.number).padStart(2,'0')}` : '';
-    return {status:'results', results:[{title:title+code, source:'TVmaze', url:`https://www.tvmaze.com/episodes/${id}`, kind:'programme', people:[...new Set(cast.map(c=>cleanText(c?.person?.name,80)).filter(Boolean))].slice(0,60), teams:[], peopleContext:'episode guest cast'}], sources:[{name:'TVmaze',status:'ok'}]};
+    return {status:'results', results:[{title:title+code, source:'TVmaze', url:`https://www.tvmaze.com/episodes/${id}`, kind:'programme', ...castOf(cast), teams:[], peopleContext:'episode guest cast'}], sources:[{name:'TVmaze',status:'ok'}]};
   } catch { return {status:'unavailable',results:[],sources:[{name:'TVmaze',status:'unavailable'}]}; }
 }
 
@@ -224,7 +297,10 @@ export async function lookupProgrammeListing({ query, fetchImpl = globalThis.fet
   // A fixture match is stronger evidence than general search hits, which can
   // mention unrelated events and reveal outcomes in their titles.
   if (episodeCode) results = results.filter(item => item.source === 'TVmaze');
-  if (results.some(item => item.kind === 'football') || /\b(?:v|vs|versus|against)\b|\b(?:football|soccer|nations league|champions league|europa league|fa cup|women.?s?\s*euro)\b/i.test(text)) results = results.filter(item => item.kind === 'football');
+  const footballWords = /\b(?:football|soccer|nations league|champions league|europa league|fa cup|women.?s?\s*euro)\b/i.test(text);
+  const matchedFilmTitle = results.some(item => item.source === 'Wikipedia' && filmLabel.test(item.title) && filmMatch(text,item.title));
+  if (results.some(item => item.kind === 'football') || footballWords ||
+      !matchedFilmTitle && /\b(?:v|vs|versus|against)\b/i.test(text)) results = results.filter(item => item.kind === 'football');
   results = results.slice(0, MAX_RESULTS);
   // Only top fixture gets a roster lookup, bounded to one additional fixed-host request.
   const fixture = results.find(item => item.kind === 'football');
@@ -240,7 +316,9 @@ export async function lookupProgrammeListing({ query, fetchImpl = globalThis.fet
       fixture.people = [...new Set(data.rosters.flatMap(team => Array.isArray(team.roster) ? team.roster.map(player => cleanText(player?.athlete?.displayName, 80)).filter(Boolean) : []))].slice(0, 60);
     } catch { sources.find(source => source.name === fixture.source).status = 'partial'; }
   }
-  if (!fixture) {
+  if (!fixture) await Promise.all([
+    addFilmCredits(results,text,fetchImpl).catch(()=>{const source=sources.find(item=>item.name==='Wikipedia');if(source)source.status='partial'}),
+    (async () => {
     const programme = results.find(item => item.source === 'TVmaze' && text.toLocaleLowerCase('en').includes(item.title.toLocaleLowerCase('en')));
     if (programme) {
       try {
@@ -258,10 +336,11 @@ export async function lookupProgrammeListing({ query, fetchImpl = globalThis.fet
         } else programme.peopleContext = 'series cast';
         const cast = await readJson(castUrl, fetchImpl);
         if (!Array.isArray(cast)) throw new Error('cast unavailable');
-        programme.people = [...new Set(cast.map(entry => cleanText(entry?.person?.name, 80)).filter(Boolean))].slice(0, 60);
+        Object.assign(programme,castOf(cast));
       } catch { sources.find(source => source.name === 'TVmaze').status = 'partial'; }
     }
-  }
+    })(),
+  ]);
   const good = sources.filter(source => source.status !== 'unavailable').length;
   const status = good === 0 ? 'unavailable' : sources.some(source => source.status !== 'ok') ? 'partial' : results.length ? 'results' : 'empty';
   return { status, results, sources };

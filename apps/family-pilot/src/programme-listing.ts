@@ -6,11 +6,12 @@ export type ProgrammeReference = {
   title:string; kind:'football'|'programme'; teams:string[]; people:string[];
   competition?:string; date?:string; peopleContext?:string; episode?:string; dateScope?:string;
 };
-type Candidate = ProgrammeReference & {source:string; url?:string};
+type CastRole = {person:string; role:string};
+type Candidate = ProgrammeReference & {source:string; url?:string; roles?:CastRole[]};
 type Scope = {roomId:string; sourceKey:string};
 type RefreshRecord = {attempts:number;last:number};
 type State = {query:string; items:Candidate[]; selected:number|null; speechEnabled:boolean; refresh:Record<string,RefreshRecord>};
-type Options = {scope:()=>Scope|null; lookup:(query:string,signal:AbortSignal)=>Promise<unknown>; storage?:Storage; onChange?:()=>void};
+type Options = {scope:()=>Scope|null; lookup:(query:string,signal:AbortSignal)=>Promise<unknown>; storage?:Storage; onChange?:()=>void; drama?:()=>boolean};
 const monthText = String.raw`(?:January|February|March|April|May|June|July|August|September|October|November|December)`;
 const dateText = String.raw`(?:\d{4}-\d{2}-\d{2}|\d{1,2}[/.]\d{1,2}[/.]\d{2,4}|\d{1,2}(?:st|nd|rd|th)?\s+${monthText}(?:\s+\d{4})?|${monthText}\s+\d{4})`;
 const datePattern = () => new RegExp(`\\b${dateText}\\b`, 'gi');
@@ -44,7 +45,11 @@ function candidate(value:unknown):Candidate|null {
   const reference:ProgrammeReference={title,kind:v.kind,teams:Array.isArray(v.teams)?v.teams:[],people:Array.isArray(v.people)?v.people:[],
     ...(competition?{competition}:{}),...(date?{date}:{}),...(peopleContext?{peopleContext}:{}),...(episode?{episode}:{}),...(dateScope?{dateScope}:{})};
   try {validateProgrammeReference(reference)} catch {return null}
-  return {...reference,source,...(url?{url}:{})};
+  const roles = Array.isArray(v.roles) ? v.roles.slice(0,24).flatMap(row=>{
+    const person=clean(row?.person,80), role=clean(row?.role,90);
+    return person&&role&&reference.people.includes(person)&&!/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(role) ? [{person,role}] : [];
+  }) : [];
+  return {...reference,source,...(url?{url}:{}),...(roles.length?{roles}:{})};
 }
 
 /** Split only clear list boundaries; retain uncertain prose for host review. */
@@ -89,7 +94,7 @@ export function createProgrammeListingController(containers:HTMLElement[],option
   }
   function active():ProgrammeReference|null {
     sync();if(!currentKey||state.selected===null)return null;
-    const {source,url,...reference}=state.items[state.selected];
+    const {source,url,roles,...reference}=state.items[state.selected];
     return {...reference,teams:[...reference.teams],people:[...reference.people]};
   }
   // The live transcriber uses array identity to keep audio windows and late results
@@ -121,7 +126,7 @@ export function createProgrammeListingController(containers:HTMLElement[],option
     if(!title)return null; // A link alone is not an intelligible programme name.
     const date=part.match(datePattern())?.[0]??sharedDate;
     const monthOnly=date&&new RegExp(`^${monthText}\\s+\\d{4}$`,'i').test(date);
-    return {title,source:'Your listing (not checked)',kind:/\b(?:v(?:s\.?|\.)?|versus|against)\b/i.test(part)?'football':'programme',teams:[],people:[],...(date?(monthOnly?{dateScope:date}:{date}):{})};
+    return {title,source:'Your listing (not checked)',kind:!options.drama?.()&&/\b(?:v(?:s\.?|\.)?|versus|against)\b/i.test(part)?'football':'programme',teams:[],people:[],...(date?(monthOnly?{dateScope:date}:{date}):{})};
   }
   async function search(query:string) {
     const parts=splitProgrammeInput(query);
@@ -196,6 +201,12 @@ export function createProgrammeListingController(containers:HTMLElement[],option
     const extra=[entry.episode?`Episode: ${entry.episode}`:'',entry.teams.length?`Teams: ${entry.teams.join(', ')}`:'',entry.competition||'',entry.date?`Date: ${readableDate(entry.date)}`:'',entry.dateScope?`Date context: ${entry.dateScope}`:''].filter(Boolean).join(' · ');
     if(extra)li.append(document.createTextNode(` (${extra})`));
     if(entry.people.length){const roster=node('details'),summary=node('summary',`${entry.peopleContext||'People'} (${entry.people.length})`);roster.append(summary,node('p',entry.people.join(', ')));li.append(roster)}
+    if(entry.roles?.length){
+      const roles=node('details'),cast=node('ul');
+      for(const {person,role} of entry.roles)cast.append(node('li',`${person} as ${role}`));
+      roles.append(node('summary','Character credits (may contain spoilers)'),cast);
+      li.append(roles);
+    }
     if(index===state.selected&&refreshable(entry)){
       const button=node('button','Refresh squad');button.type='button';button.className='secondary';button.addEventListener('click',()=>void refreshSquad(false));li.append(document.createTextNode(' '),button);
       if(!entry.people.length&&kickoffTime(entry.date)!==null){const note=node('p','While this room is open, Same End can check this fixture up to three times around kick-off for a squad. You can also check manually.');note.className='small';li.append(note)}
@@ -219,8 +230,8 @@ export function createProgrammeListingController(containers:HTMLElement[],option
       container.replaceChildren();if(!currentKey){container.hidden=true;continue}container.hidden=false;
       const details=node('details');details.className='programme-listing';details.open=expanded;
       details.addEventListener('toggle',()=>{if(details.isConnected)expanded=details.open});
-      details.append(node('summary','Programme listing (optional)'),node('p','Paste a programme or match listing, or several listings on separate lines. Review the choices and select the one you are sharing now.'));
-      const privacy=node('p','Your pasted text is sent to public listing services. When the Editor is on, the selected title, teams, people, competition and date may be sent to DeepSeek as unverified background. Do not include private information.');privacy.className='small';details.append(privacy);
+      details.append(node('summary','Programme listing (optional)'),node('p','Enter a film title and year, a programme and episode such as S02E03, or a match listing. You can add several on separate lines. Review the choices and select the one you are sharing now.'));
+      const privacy=node('p','Your pasted text is sent to public listing services. When the Editor is on, the chosen public listing can provide title and name spellings. Character credits stay in your browser. Do not include private information.');privacy.className='small';details.append(privacy);
       const form=node('form'),label=node('label','Programme or match listings'),input=node('textarea');
       input.value=draft;input.maxLength=4000;input.rows=3;input.placeholder='e.g. Arsenal v Chelsea\nFrance v Germany';
       input.addEventListener('input',()=>{draft=input.value});label.append(input);form.append(label);

@@ -136,3 +136,44 @@ test('explicit women’s competition never returns a men’s league result', asy
   const scoreboards=calls.filter(u=>u.pathname.endsWith('/scoreboard'));
   assert.equal(scoreboards.length,1);assert.ok(scoreboards[0].pathname.includes('uefa.weuro'));
 });
+
+test('looks up a named film and keeps character credits separate from Editor context', async () => {
+  const {validateProgrammeReference, dramaProgrammeReference} = await import('../programme-reference.mjs');
+  const calls = [];
+  const item = id => ({datavalue:{value:{id}}});
+  const title = 'Ford v Ferrari (film)';
+  const fetchImpl = async url => {
+    const u=new URL(url); calls.push(u);
+    if(u.hostname==='en.wikipedia.org')return response({query:{search:[{title, snippet:'A spoiler in the search snippet'}]}});
+    if(u.hostname==='api.tvmaze.com')return response([]);
+    if(u.hostname!=='www.wikidata.org')return response({events:[]});
+    if(u.searchParams.has('titles'))return response({entities:{Q1:{sitelinks:{enwiki:{title}},claims:{
+      P31:[{mainsnak:item('Q11424')}], P577:[{mainsnak:{datavalue:{value:{time:'+2019-08-30T00:00:00Z'}}}}],
+      P161:[{mainsnak:item('Q2'),qualifiers:{P453:[item('Q3')]}},{rank:'deprecated',mainsnak:item('Q4')}],
+    }}}});
+    return response({entities:{Q2:{labels:{en:{value:'Matt Damon'}}},Q3:{labels:{en:{value:'Carroll Shelby'}}}}});
+  };
+  const result = await lookupProgrammeListing({query:'Ford v Ferrari 2019',fetchImpl});
+  assert.equal(result.status,'results');
+  assert.deepEqual(result.results[0], {title,kind:'programme',teams:[],people:['Matt Damon'],dateScope:'2019',
+    peopleContext:'film cast',roles:[{person:'Matt Damon',role:'Carroll Shelby'}],source:'Wikipedia',
+    url:'https://en.wikipedia.org/wiki/Ford_v_Ferrari_(film)'});
+  assert.equal(calls.filter(u=>u.hostname==='www.wikidata.org').length,2);
+  assert.doesNotMatch(JSON.stringify(result),/spoiler/i);
+  const {roles,source,url,...reference}=result.results[0];
+  const safe=dramaProgrammeReference(validateProgrammeReference(reference));
+  assert.deepEqual(safe,{kind:'programme',title,teams:[],people:['Matt Damon'],dateScope:'2019',peopleContext:'film cast'});
+  assert.throws(()=>validateProgrammeReference({...reference,roles}),/Invalid programme reference/);
+});
+
+test('TV episode role, synopsis and episode title stay outside the drama Editor', async () => {
+  const {dramaProgrammeReference} = await import('../programme-reference.mjs');
+  const data = await lookupProgrammeListing({query:'https://www.tvmaze.com/episodes/123/example',fetchImpl:async url=>
+    response(new URL(url).pathname.endsWith('guestcast')?
+      [{person:{name:'Guest Name'},character:{name:'The Stranger'},summary:'a spoiler'}]:
+      {_embedded:{show:{name:'Example Show'}},season:2,number:3,name:'The culprit',summary:'a spoiler'})});
+  const {roles,source,url,...reference}=data.results[0];
+  assert.deepEqual(roles,[{person:'Guest Name',role:'The Stranger'}]);
+  assert.deepEqual(dramaProgrammeReference({...reference,episode:'The culprit'}),{kind:'programme',title:'Example Show S02E03',people:[],teams:[]});
+  assert.doesNotMatch(JSON.stringify(data),/a spoiler|The culprit/);
+});
