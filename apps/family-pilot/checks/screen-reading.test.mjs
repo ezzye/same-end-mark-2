@@ -224,3 +224,25 @@ test('score confirmation stays with the sampled capture and edge', async()=>{
  replace=true;timer();await tick();assert.equal(controller.state().history.length,0);
  controller.enable(false);
 });
+
+test('a later replay reading keeps its original frame time for photos and stays within its capture',async()=>{
+ let timer,mono=1000,track={},text='ESP 0-2 ENG 56:54';
+ const reader=createScreenReading({
+  now:()=>mono,captureIdentity:()=>track,changed(){},setTimer:fn=>(timer=fn,1),clearTimer(){},
+  grab:async()=>new Blob([text]),
+  load:async()=>({loadMs:0,close:async()=>{},recognise:async image=>({text:await image.text(),confidence:95})}),
+ });
+ reader.enable(true);await tick();
+ mono=11000;text='ESP 0-2 ENG 57:04';timer();await tick();
+ assert.equal(reader.recentPhotoScores().at(-1).confirmed,true);
+ mono=12000;text='INSTANT REPLAY';timer();await tick();
+ assert.deepEqual(reader.state().history,[]);
+ mono=42000;text='';timer();await tick();
+ assert.deepEqual(reader.recentPhotoScores().map(sample=>[sample.sampleMonoMs,!!sample.score,sample.confirmed]),[
+  [1000,true,false],[11000,true,true],[12000,false,false],[42000,false,false],
+ ]);
+ track={};
+ assert.deepEqual(reader.recentPhotoScores(),[]);
+ reader.enable(false);
+ assert.deepEqual(reader.recentPhotoScores(),[]);
+});

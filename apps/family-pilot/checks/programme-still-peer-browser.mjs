@@ -4,7 +4,8 @@
 // requires EXPECTED_SOURCE to pin the deployed manifest and each room page.
 // STILL_NARRATION optionally supplies local WAV, MP3, M4A, or Ogg speech for the
 // generated source. Use STILL_TRANSCRIBE=1 to run local English recognition and
-// STILL_EXPECT_QUOTE=1 to require a caption with an observed speech excerpt.
+// STILL_EXPECT_QUOTE=1 to require attributed programme speech. STILL_EXPECT_WORDS
+// can require a known phrase from the supplied narration.
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {createHash, randomUUID} from 'node:crypto';
@@ -19,7 +20,7 @@ import {openRoomSettings} from './room-settings-browser-controls.mjs';
 
 const {
   STILL_REPORT_DIR, STILL_ORIGIN, STILL_FILM, EXPECTED_SOURCE,
-  STILL_TRANSCRIBE = '0', STILL_NARRATION, STILL_EXPECT_QUOTE = '0',
+  STILL_TRANSCRIBE = '0', STILL_NARRATION, STILL_EXPECT_QUOTE = '0', STILL_EXPECT_WORDS,
   STILL_WAIT_MS = STILL_EXPECT_QUOTE === '1' ? '240000' : '190000', STILL_BRACKET_MS = '0',
   STILL_LINK_REJOIN = '0',
   PILOT_BROWSER = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
@@ -404,9 +405,10 @@ try {
   await viewer.bringToFront();
 
   await stage('Wait for standalone photo on mobile-sized peer');
-  const quote = /^Heard near this picture \(automatic\) · “[^”]+”$/u;
+  const quote = /In the programme, someone said, “[^”]+[.!]”/u;
   const captions = viewer.locator(photoSelector + ' figcaption:visible');
-  const visiblePhoto = (STILL_EXPECT_QUOTE === '1' ? captions.filter({hasText: quote}) : captions).first();
+  const accepted = STILL_EXPECT_QUOTE === '1' ? captions.filter({hasText: quote}) : captions;
+  const visiblePhoto = (STILL_EXPECT_WORDS ? accepted.filter({hasText: STILL_EXPECT_WORDS}) : accepted).first();
   await visiblePhoto.waitFor({timeout: stillWait});
   report.checks.peerPhotoRowVisible = true;
   const viewerCard = visiblePhoto.locator('xpath=ancestor::li[1]');

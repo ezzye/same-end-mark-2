@@ -1,7 +1,9 @@
-import {adCueScore} from './ad-break';
 import {isSharerEditorAdvertising} from './editor-ad-policy';
+import {
+  programmeStillCaption,programmeStillSpeechText,
+  type ProgrammeStillContext,type ProgrammeStillSpeech,
+} from './programme-still-caption';
 import type {ProgrammeStillInput} from './programme-still-contract';
-import {programmeSpeech} from './visual-reading-policy';
 import {
   openProgrammeStillSampler,programmeStillDifference,
   type ProgrammeStillFrame,type ProgrammeStillImage,
@@ -17,15 +19,13 @@ const SAMPLE_SPACING_MS=1_300;
 const SAMPLE_MAX_AGE_MS=5_000;
 const PUBLISH_MAX_AGE_MS=42_000;
 const RETRY_MS=18_000;
-const AUDIO_MATCH_MS=2_000;
 const AD_MARGIN_MS=4_000;
 const MIN_CHANGE=.024;
 const RECENT_COUNT=8;
 
-type Speech={text:string; startMs:number; endMs:number};
 type CaptureSource={startedAt:number; signal:AbortSignal};
-type TimedFrame={frame:ProgrammeStillFrame; mono:number; wall:number; title?:string};
-type Pending=ProgrammeStillImage & {mono:number; wall:number; title?:string; shown:Uint8Array[]; revision:number};
+type TimedFrame={frame:ProgrammeStillFrame; mono:number; wall:number; context?:ProgrammeStillContext};
+type Pending=ProgrammeStillImage & {mono:number; wall:number; context?:ProgrammeStillContext; shown:Uint8Array[]; revision:number};
 type Timer=ReturnType<typeof setTimeout>;
 type Dependencies={
   publish:(input:ProgrammeStillInput,signal:AbortSignal,current:()=>boolean)=>Promise<unknown>;
@@ -33,7 +33,7 @@ type Dependencies={
   busy:()=>boolean;
   advertising:()=>boolean;
   overlapsAdvertising:(startMs:number,endMs:number)=>boolean;
-  programmeTitle?:()=>string|undefined;
+  programmeContext?:(frameMonoMs:number,source:CaptureSource)=>ProgrammeStillContext|undefined;
   now?:()=>number;
   wallNow?:()=>number;
   setTimer?:(task:()=>void,delayMs:number)=>Timer;
@@ -49,23 +49,12 @@ type Run={
   nextAt:number;
   earliestCueAt:number;
   revision:number;
+  speechFromMs:number;
   pending?:Pending;
-  speech:Speech[];
-  adSpeech:Pick<Speech,'startMs'|'endMs'>[];
+  speech:ProgrammeStillSpeech[];
+  adSpeech:Pick<ProgrammeStillSpeech,'startMs'|'endMs'>[];
   recent:Uint8Array[];
 };
-
-function captionAt(speech:readonly Speech[],at:number,title:string|undefined){
-  let closest:Speech|undefined, best=AUDIO_MATCH_MS;
-  for(const entry of speech){
-    const gap=Math.max(entry.startMs-at,at-entry.endMs,0);
-    if(gap<best){closest=entry;best=gap}
-  }
-  if(closest)return `Heard near this picture (automatic) · “${closest.text}”`;
-  const seconds=Math.floor(at/1_000);
-  const elapsed=`${Math.floor(seconds/60)}:${String(seconds%60).padStart(2,'0')}`;
-  return `${title||'From the shared programme'} · ${elapsed} into this share.`;
-}
 
 /** One small candidate per beat. Delay publication so timely local advertising
  * evidence can veto the picture, including evidence received after capture. */
@@ -108,6 +97,17 @@ export function createProgrammeStillCapture(deps:Dependencies){
     r.pending=undefined;
     schedule(r,r.nextAt);
   }
+  function clearSpeech(r:Run){
+    r.speech.length=0;
+  }
+  function frameContext(r:Run,mono:number):ProgrammeStillContext|undefined{
+    // Unavailable optional evidence must not suppress the picture.
+    try{
+      const local=deps.programmeContext?.(mono,r.source);
+      if(local)return {...local,teams:local.teams?.slice(),score:local.score?{...local.score}:local.score,
+        priorTeams:local.priorTeams?[...local.priorTeams]:local.priorTeams};
+    }catch{}
+  }
   function delay(r:Run,ms:number){
     return new Promise<void>(resolve=>{
       const signal=r.abort.signal;
@@ -122,8 +122,7 @@ export function createProgrammeStillCapture(deps:Dependencies){
     const frame=await r.sample(current);
     const mono=now(),wall=wallNow();
     if(!frame||!current()||mono-requested>SAMPLE_MAX_AGE_MS||wall-wallRequested>SAMPLE_MAX_AGE_MS)return;
-    const title=deps.programmeTitle?.()?.replace(/\s+/g,' ').trim();
-    return {frame,mono,wall,title:title&&title.length<=96&&!/[\u0000-\u001f\u007f]/.test(title)?title:undefined};
+    return {frame,mono,wall,context:frameContext(r,mono)};
   }
   async function collect(r:Run,revision:number){
     const current=()=>r.revision===revision&&permitted(r);
@@ -140,7 +139,7 @@ export function createProgrammeStillCapture(deps:Dependencies){
     if(!chosen)return;
     const image=await chosen.frame.encode(current);
     if(image&&current()&&now()-chosen.mono<=SAMPLE_MAX_AGE_MS&&wallNow()-chosen.wall<=SAMPLE_MAX_AGE_MS){
-      r.pending={...image,mono:chosen.mono,wall:chosen.wall,title:chosen.title,shown:[first.frame.rgb,second.frame.rgb],revision};
+      r.pending={...image,mono:chosen.mono,wall:chosen.wall,context:chosen.context,shown:[first.frame.rgb,second.frame.rgb],revision};
       schedule(r,chosen.mono+PROGRAMME_STILL_PACING.adHoldMs);
     }
   }
@@ -168,10 +167,35 @@ export function createProgrammeStillCapture(deps:Dependencies){
             wallAge>=0&&wallAge<=PUBLISH_MAX_AGE_MS&&permitted(r)&&allowedNear(r,candidate.mono);
         };
         if(!current())return;
-        const {bytes,width,height,wall,mono,title,shown}=candidate;
-        const caption=captionAt(r.speech,mono-r.source.startedAt,title);
+        const {bytes,width,height,wall,mono,context,shown}=candidate;
         r.nextAt=Math.max(r.nextAt,at+PROGRAMME_STILL_PACING.intervalMs-PROGRAMME_STILL_PACING.adHoldMs);
-        await deps.publish({bytes,width,height,capturedAtMs:wall,caption},r.abort.signal,current);
+        const captionAt=()=>{
+          const latest=frameContext(r,mono);
+          const sameContext=latest&&latest.title===context?.title&&latest.fixtureNote===context?.fixtureNote&&latest.football===context?.football;
+          const evidence=sameContext?{
+            ...context,
+            ...(latest.score!==undefined?{score:latest.score,clock:latest.clock}:{}),
+            ...(latest.priorTeams!==undefined?{priorTeams:latest.priorTeams}:{}),
+          }:context;
+          return programmeStillCaption(r.speech,mono-r.source.startedAt,evidence);
+        };
+        let superseded=false;
+        const publish=()=>{
+          const caption=captionAt();
+          superseded=false;
+          return deps.publish({bytes,width,height,capturedAtMs:wall,caption},r.abort.signal,()=>{
+            if(!current()||superseded)return false;
+            // Speech and OCR can still correct a shutter-time observation
+            // during signing. Unrelated later evidence leaves it valid.
+            superseded=captionAt()!==caption;
+            return !superseded;
+          });
+        };
+        try{await publish()}
+        catch(error){
+          if(!superseded||!current())throw error;
+          await publish();
+        }
         if(active(r)){
           r.earliestCueAt=Math.max(r.earliestCueAt,mono+PROGRAMME_STILL_PACING.intervalMs);
           r.recent.push(...shown);
@@ -199,7 +223,7 @@ export function createProgrammeStillCapture(deps:Dependencies){
       if(!sample)return;
       const r:Run={
         track,source,sample,abort:new AbortController(),nextAt:now()+PROGRAMME_STILL_PACING.openingMs,
-        earliestCueAt:now()+5_000,revision:0,speech:[],adSpeech:[],recent:[],
+        earliestCueAt:now()+5_000,revision:0,speechFromMs:0,speech:[],adSpeech:[],recent:[],
         removeListeners(){
           track.removeEventListener('ended',end);
           track.removeEventListener('mute',mute);
@@ -230,17 +254,22 @@ export function createProgrammeStillCapture(deps:Dependencies){
       r.nextAt=Math.max(r.nextAt,r.earliestCueAt);
       invalidate(r);
     },
-    observeSpeech(segment:Speech){
+    observeSpeech(segment:ProgrammeStillSpeech){
       const r=run;
       if(!r||!active(r)||!Number.isFinite(segment.startMs)||!Number.isFinite(segment.endMs)||
         segment.startMs<0||segment.endMs<=segment.startMs||segment.endMs>now()-r.source.startedAt+1_000)return;
-      const text=segment.text.replace(/\s+/g,' ').trim();
-      if(isSharerEditorAdvertising(text)){
+      const existing=r.speech.findIndex(entry=>entry.startMs===segment.startMs&&entry.endMs===segment.endMs);
+      const text=segment.startMs>=r.speechFromMs?programmeStillSpeechText(segment.text):'';
+      if(existing>=0){
+        if(r.speech[existing].text===text)return;
+        r.speech.splice(existing,1);
+      }
+      if(isSharerEditorAdvertising(segment.text)){
         r.adSpeech.push({startMs:segment.startMs,endMs:segment.endMs});
         if(r.adSpeech.length>24)r.adSpeech.shift();
         return;
       }
-      if(text.length<10||text.length>200||!programmeSpeech(text)||adCueScore(text)>0)return;
+      if(!text)return;
       r.speech.push({...segment,text});
       if(r.speech.length>64)r.speech.shift();
     },
@@ -249,6 +278,12 @@ export function createProgrammeStillCapture(deps:Dependencies){
     discardSpeech(start:number,end:number){
       if(run)run.speech=run.speech.filter(segment=>segment.endMs<=start||segment.startMs>=end);
     },
-    clearSpeech(){if(run)run.speech.length=0},
+    clearSpeech(){if(run)clearSpeech(run)},
+    resetContext(){
+      if(!run)return;
+      run.speechFromMs=Math.max(0,now()-run.source.startedAt);
+      clearSpeech(run);
+      invalidate(run);
+    },
   };
 }
