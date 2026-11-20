@@ -120,7 +120,7 @@ test('the Editor reads up to twelve excerpts; context is refused outside the Edi
 });
 
 test('every glossary entry is within the post limits, score-free and matchable by its own terms',()=>{
- assert.deepEqual(EDITOR_PROFILES,['football','boxing','general']);assert.deepEqual(EDITOR_GLOSSARIES.general,{});
+ assert.deepEqual(EDITOR_PROFILES,['football','boxing','drama','general']);assert.deepEqual(EDITOR_GLOSSARIES.general,{});
  const bytes=t=>new TextEncoder().encode(t).length;
  for(const [key,entry] of [...Object.entries(EDITOR_GLOSSARIES.football),...Object.entries(EDITOR_GLOSSARIES.boxing)]){
   assert.equal(key,key.toLowerCase().trim());assert.ok(validateEditorFields({kind:'explainer',headline:entry.headline,significance:1},false));

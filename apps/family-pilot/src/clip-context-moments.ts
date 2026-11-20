@@ -26,6 +26,8 @@ type Dependencies = Omit<Base,'publish'> & {
   captureAccepted?:(stream:MediaStream)=>void;
   retainedFragment?:()=>void;
   fusedGoals?:()=>boolean;
+  /** False when words such as "goal" or "penalty" are not cues, as in a film or drama (ADR-080). Sound and the Editor still cut clips. */
+  spokenCues?:()=>boolean;
   captureEnded?:(kind:'video'|'error')=>void;
   captureEarliest?:(stream:MediaStream)=>number|undefined;
   recordingStarted?:(recording:CaptureRecording)=>ExperimentalAudioRemux|undefined;
@@ -679,6 +681,7 @@ export function createClipContextMoments(deps:Dependencies) {
     if(!r.source||!entry||typeof entry.id!=='string'||!entry.id||entry.id.length>128||typeof entry.text!=='string'||entry.text.length>500||!Number.isFinite(entry.startMs)||!Number.isFinite(entry.endMs)||entry.startMs<0||entry.endMs<=entry.startMs||entry.endMs-entry.startMs>30000){r.adjacentScore.reset();return;}
     const offset=Math.max(0,now().mono-r.source.mono);if(entry.endMs>offset+1000||offset-entry.endMs>30000||r.ids.has(entry.id)){r.adjacentScore.reset();return;}
     r.ids.set(entry.id,offset);while(r.ids.size>256)r.ids.delete(r.ids.keys().next().value!);
+    if(deps.spokenCues?.()===false){r.adjacentScore.reset();return}
     const individual=momentSpeechHint(entry.text),suppressed=r.adjacentScore.suppressIndividual(entry,offset),combined=r.adjacentScore.observe(entry,offset,!!individual);
     if(suppressed&&(!individual||individual==='score'||individual==='goal'))return;
     const hint=individual||(combined?'score':undefined);if(!hint||adBreak()||(deps.fusedGoals?.()&&(hint==='goal'||hint==='score')))return;if(combined)entry=combined;

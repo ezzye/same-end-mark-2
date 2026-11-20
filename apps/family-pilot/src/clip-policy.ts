@@ -25,6 +25,11 @@ export const HIGHLIGHT_PACING:ClipPacing = {
   limit:4, windowMs:600_000, lowPriorityLimit:2,
 };
 
+/** In a film or drama the score swells often, so only a long, strong rise in the sound asks for a clip (ADR-080).
+ * The numbers come from one film, Sintel, where they keep the long loud passages and drop the short swells. */
+export const DRAMA_SOUND_CUE = {minRiseDb:15, minMs:5_000} as const;
+export const dramaSoundCue = (event:{startMs:number; endMs:number; levelRiseDb:number}):boolean => event.levelRiseDb>=DRAMA_SOUND_CUE.minRiseDb&&event.endMs-event.startMs>=DRAMA_SOUND_CUE.minMs;
+
 /** Shared across continuous and fallback capture, including recorder restarts. */
 export function createClipPublicationBudget(pacing:ClipPacing,now:()=>RoundClock){
  let entries:RoundClock[]=[];
