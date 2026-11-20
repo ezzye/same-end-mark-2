@@ -123,3 +123,10 @@ test('the final drama writer cannot see an uncited speaker name from the wider e
  assert.equal(r.text,final.text);assert.equal(calls.length,3);assert.doesNotMatch(calls[1].messages[1].content,/Mara|Tom/);
  assert.deepEqual(r.evidence.map(e=>e.id),['c']);
 });
+
+test('a garbled number cannot become the reason for the film countdown',async()=>{
+ const heard=[{id:'a',revision:0,startMs:0,endMs:8200,text:"10 minutes? Well that's perfect. We're only one! All systems go!"}];
+ const draft={kind:'update',headline:'Ten minutes is enough',text:"Ten minutes is enough since they're only one.",significance:2,evidence:[{ref:'1',quote:heard[0].text}]};
+ const writer=createDeepseekCommentary({apiKey:'test',standard:'gist',fetchImpl:async()=>reply(draft)});
+ await assert.rejects(writer({purpose:'editor',transcripts:heard,freshRefs:[1],context:{brief:'',story:[],profile:'drama',dialogue:2}}),e=>e.safeDetail==='UNSUPPORTED_DRAMA_CAUSE');
+});
