@@ -116,6 +116,17 @@ export function createProgrammeListingController(containers:HTMLElement[],option
     message='Selected. Switch to another choice when the programme changes.';save();render(true);
     container.querySelector<HTMLButtonElement>(`button[data-listing-index="${index}"]`)?.focus();
   }
+  function deselect() {
+    sync();if(!currentKey||state.selected===null)return false;
+    stopSquad();
+    const before=JSON.stringify(active());
+    state.selected=null;
+    speechHints();
+    changed(before);
+    message='Choose a listing for the programme you are sharing now.';
+    save();render(true);
+    return true;
+  }
   function clear(container:HTMLElement){
     sync();if(!currentKey)return;request?.abort();stopSquad();request=undefined;generation++;
     const before=JSON.stringify(active()),refresh=state.refresh,speechEnabled=state.speechEnabled;state=empty();state.refresh=refresh;state.speechEnabled=speechEnabled;draft='';changed(before);message='Listing cleared.';save();render(true);
@@ -244,5 +255,5 @@ export function createProgrammeListingController(containers:HTMLElement[],option
     }
     scheduleSquad();
   }
-  return {render,active,speechHints,clearView(){request?.abort();stopSquad();generation++;currentKey='';state=empty();draft='';render(true)}};
+  return {render,active,deselect,speechHints,clearView(){request?.abort();stopSquad();generation++;currentKey='';state=empty();draft='';render(true)}};
 }

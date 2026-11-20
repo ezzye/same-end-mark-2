@@ -94,10 +94,11 @@ test('named and short UK dates select the relevant competition and day', async (
 });
 
 test('series episode number resolves episode guest cast', async () => {
-  const fetchImpl=async url=>{const u=new URL(url); if(u.pathname.endsWith('episodebynumber')) return response({id:123}); if(u.pathname.endsWith('guestcast')) return response([{person:{name:'Guest Name'}}]); if(u.hostname==='api.tvmaze.com') return response([{show:{name:'Example Show',id:4}}]); if(u.hostname==='en.wikipedia.org') return response({query:{search:[{title:'Irrelevant'}]}}); return response({events:[]});};
+  const fetchImpl=async url=>{const u=new URL(url); if(u.pathname.endsWith('episodebynumber')) return response({id:123,airdate:'2024-05-01'}); if(u.pathname.endsWith('guestcast')) return response([{person:{name:'Guest Name'}}]); if(u.hostname==='api.tvmaze.com') return response([{show:{name:'Example Show: Discussion',id:7}},{show:{name:'Example Show',id:4}}]); if(u.hostname==='en.wikipedia.org') return response({query:{search:[{title:'Irrelevant'}]}}); return response({events:[]});};
   const x=await lookupProgrammeListing({query:'Example Show S02E03',fetchImpl});
   assert.equal(x.results.length,1);
   assert.equal(x.results[0].title,'Example Show S02E03');
+  assert.equal(x.results[0].date,'2024-05-01');
   assert.deepEqual(x.results[0].people,['Guest Name']);
 });
 

@@ -23,7 +23,7 @@ import type {TimelineItem} from './room-timeline';
 import type {ClipReplay} from './clip-replay-contract';
 import {stillId,type ClipStillCard} from './clip-still-contract';
 import type {ClipAudioAssetCard} from './clip-audio-asset-contract';
-import {needsProgrammeWords,clipPresentation,clipMomentTitle,clipMomentReference,clipContextNote,clipSourceNote,clipScoreObservation,clipScoreReadings,displayClipCaption,sharedClipTime,createClipClock} from './clip-presentation';
+import {needsProgrammeWords,clipPresentation,clipMomentTitle,clipMomentReference,clipContextNote,clipSourceNote,clipScoreObservation,clipSceneObservation,clipScoreReadings,displayClipCaption,sharedClipTime,createClipClock} from './clip-presentation';
 import {directorEntryEligible,directorWordCount,directorStillCurrent,type DirectorCandidate} from './stream-director-policy';
 import {captureTimelineScroll,restoreTimelineScroll,scrollTimelineLatest,captureExplicitLayoutAnchor,captureSharedReplyAnchor} from './timeline-scroll-anchor';
 
@@ -660,8 +660,8 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     const fallback=displayClipCaption(card.caption),context=clipContextNote(card);
     const note=clipSourceNote(card);
     row.sourceNote.hidden=!note;setText(row.sourceNote,note?`Sharer’s note · ${note}`:'');
-    const score=clipScoreObservation(card.caption);
-    const lead=score||(socialFeed&&fallback===card.caption&&fallback.trim()?fallback:'');
+    const score=clipScoreObservation(card.caption),scene=clipSceneObservation(card.caption);
+    const lead=score||scene||(socialFeed&&fallback===card.caption&&fallback.trim()?fallback:'');
     const heldDescription=!!(socialFeed&&description&&!readableNarrative(description.text));
     setText(row.description,description&&!heldDescription?`${lead?`${lead}\n\n`:''}${isRecognition(description)?'From the clip\'s sound':'Caption'}: ${description.text}`:score||lead||(heldDescription?'Words from the clip are available in details.':fallback===card.caption||note?'':fallback));const speech=sampledSpeech(description,card);setText(row.sample,description?`${isRecognition(description)?'Transcript':'Caption'} from the clip's sound. Sampled audio ${[...new Set(description.evidence.map(p=>`${(p.transcript.sampleStartMs/1000).toFixed(1)}–${(p.transcript.sampleEndMs/1000).toFixed(1)}s`))].join(', ')} · This does not describe the whole clip.${heldDescription?`\n${heldClipWords(description)}`:speech?`\n${speech}`:''}`:'');
     const title=clipMomentTitle(card,clock);setText(row.label,title);
@@ -676,6 +676,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     }
     const chipParent=socialFeed?row.details:row.element.children[0];if(row.chipRow.parentElement!==chipParent)chipParent.append(row.chipRow);
     if(score)setText(row.original,`Score reported with this clip · ${clipScoreReadings(card.caption)??score}`);
+    else if(scene)setText(row.original,`Observed on the shared screen · ${scene}`);
     else setText(row.original,`Sharer’s original caption: ${note??card.caption}`);
     let evidence='';try{evidence=eventEvidence(card.clipId)||''}catch{}setText(row.eventEvidence,evidence);row.eventEvidence.hidden=!evidence;
     setText(row.provenance,`${(card.durationMs/1000).toFixed(1)} seconds · ${(card.totalBytes/1048576).toFixed(1)} MiB · ${local?'Copy on this device':available?`${available} ${available===1?'person reports':'people report'} a copy`:'Copy availability unknown'}`);

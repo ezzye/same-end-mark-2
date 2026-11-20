@@ -104,8 +104,9 @@ function listingKey(title) {
 }
 function filmMatch(query, title) {
   const key = listingKey(title.replace(filmLabel,''));
-  const searched = listingKey(query.replace(/\b(?:18|19|20)\d{2}\b/g,'').replace(/\b(?:film|movie)\b/gi,''));
-  return !!key && (key===searched || !!filmLabel.test(title) && searched.startsWith(key+' '));
+  const searched = listingKey(query);
+  const qualified = listingKey(query.replace(filmLabel,'').replace(/\s+(?:film|movie)$/i,'').replace(/\s+(?:18|19|20)\d{2}$/,''));
+  return !!key && (key===searched || key===qualified);
 }
 
 async function addFilmCredits(results, query, fetchImpl) {
@@ -133,7 +134,8 @@ async function addFilmCredits(results, query, fetchImpl) {
       const year = /^\+((?:18|19|20)\d{2})-/.exec(row.mainsnak?.datavalue?.value?.time)?.[1];
       return year ? [year] : [];
     }).sort()[0];
-    films.push({match,cast,date});
+    if (date) match.dateScope = date;
+    films.push({match,cast});
   }
   const labels = {};
   // The ordinary two-title enquiry is limited to one label lookup.
@@ -142,8 +144,7 @@ async function addFilmCredits(results, query, fetchImpl) {
     if (!reply?.entities || typeof reply.entities !== 'object') throw Error('credits unavailable');
     for (const [id,entity] of Object.entries(reply.entities)) if (ids.has(id)) labels[id] = cleanText(entity?.labels?.en?.value,80);
   }
-  for (const {match,cast,date} of films) {
-    if (date) match.dateScope = date;
+  for (const {match,cast} of films) {
     Object.assign(match,castOf(cast.map(({actor,role,namedRole})=>({person:{name:labels[actor]},character:{name:namedRole||labels[role]}}))));
     if (match.people.length) match.peopleContext = 'film cast';
   }
@@ -316,10 +317,14 @@ export async function lookupProgrammeListing({ query, fetchImpl = globalThis.fet
       fixture.people = [...new Set(data.rosters.flatMap(team => Array.isArray(team.roster) ? team.roster.map(player => cleanText(player?.athlete?.displayName, 80)).filter(Boolean) : []))].slice(0, 60);
     } catch { sources.find(source => source.name === fixture.source).status = 'partial'; }
   }
+  let episodeMatch;
   if (!fixture) await Promise.all([
     addFilmCredits(results,text,fetchImpl).catch(()=>{const source=sources.find(item=>item.name==='Wikipedia');if(source)source.status='partial'}),
     (async () => {
-    const programme = results.find(item => item.source === 'TVmaze' && text.toLocaleLowerCase('en').includes(item.title.toLocaleLowerCase('en')));
+    const series = text.replace(/\bS\d{1,2}\s*E\d{1,3}\b/i,'').trim();
+    const candidates = results.filter(item => item.source === 'TVmaze');
+    const programme = candidates.find(item => listingKey(item.title) === listingKey(series))
+      || candidates.find(item => listingKey(item.title) === listingKey(series.replace(/\s+(?:19|20)\d{2}$/,'')));
     if (programme) {
       try {
         const id = programme.url.split('/').pop();
@@ -333,6 +338,8 @@ export async function lookupProgrammeListing({ query, fetchImpl = globalThis.fet
           programme.url = `https://www.tvmaze.com/episodes/${episode.id}`;
           castUrl = new URL(`https://api.tvmaze.com/episodes/${episode.id}/guestcast`);
           programme.peopleContext = 'episode guest cast';
+          episodeMatch = programme;
+          if (typeof episode.airdate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(episode.airdate)) programme.date = episode.airdate;
         } else programme.peopleContext = 'series cast';
         const cast = await readJson(castUrl, fetchImpl);
         if (!Array.isArray(cast)) throw new Error('cast unavailable');
@@ -341,6 +348,13 @@ export async function lookupProgrammeListing({ query, fetchImpl = globalThis.fet
     }
     })(),
   ]);
+  if (episodeCode) results = episodeMatch ? [episodeMatch] : [];
+  if (!fixture && !episodeCode) {
+    const filmYear = /\s((?:18|19|20)\d{2})(?:\s+(?:film|movie))?$/i.exec(text)?.[1];
+    const rank = item => item.source !== 'Wikipedia' || !filmMatch(text,item.title) ? 2
+      : item.dateScope && filmYear === item.dateScope ? 0 : 1;
+    results.sort((a,b)=>rank(a)-rank(b));
+  }
   const good = sources.filter(source => source.status !== 'unavailable').length;
   const status = good === 0 ? 'unavailable' : sources.some(source => source.status !== 'ok') ? 'partial' : results.length ? 'results' : 'empty';
   return { status, results, sources };
