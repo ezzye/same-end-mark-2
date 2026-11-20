@@ -37,15 +37,16 @@ const boxing = {
   'jab': { headline: 'What the jab is', match: ['jab', 'jabs', 'jabbing'], text: 'The jab is a straight punch thrown with the lead hand. It is used to keep an opponent at a distance, to score, and to set up heavier punches from the other hand.' },
 };
 
-export const EDITOR_PROFILES = Object.freeze(['football', 'boxing', 'general']);
+export const EDITOR_PROFILES = Object.freeze(['football', 'boxing', 'drama', 'general']);
 export const EDITOR_DEFAULT_PROFILE = 'football';
-export const EDITOR_GLOSSARIES = Object.freeze({ football: Object.freeze(football), boxing: Object.freeze(boxing), general: Object.freeze({}) });
+export const EDITOR_GLOSSARIES = Object.freeze({ football: Object.freeze(football), boxing: Object.freeze(boxing), drama: Object.freeze({}), general: Object.freeze({}) });
 
 // Not all bytes are the same: what each kind of programme treats as its most valuable moments. The Editor marks these as
 // key moments (significance 3); the fullest writing and the first clips go to them.
 export const EDITOR_VALUABLE_MOMENTS = Object.freeze({
   football: 'a goal, a clear chance to score (a shot saved, blocked, off the woodwork or just wide, or a player through on goal), a penalty award, a sending-off or the final whistle',
   boxing: 'a knockdown, a knockout, a stoppage, a boxer badly hurt or in real trouble, a point deduction, or the announcement of the result',
+  drama: 'a death, a confession or a reveal, a confrontation that changes how things stand between people, a decision that sends the story a new way, a parting or a reunion, or the ending',
   general: 'a result announced, a decision made, a reveal or the end of the programme',
 });
 export const editorGlossary = profile => EDITOR_GLOSSARIES[profile] ?? {};

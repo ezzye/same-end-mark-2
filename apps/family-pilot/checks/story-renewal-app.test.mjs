@@ -25,11 +25,27 @@ test('late failed restart after leaving does not mark a replacement session inte
 async function scoreRecovery(){
  const helperStart=source.indexOf('function syncScreenReading(){'),helperEnd=source.indexOf('function showScreenReading(){',helperStart);
  const reset=source.slice(source.indexOf('function resetScoreSelection()'),source.indexOf("$('screen-reading-opt-in').onchange="));
- // Recovery exercises local OCR; cloud graphic lifetime has separate host checks.
- const helper=`const hostProgrammeEvents={detector:{resetScoreboard:()=>calls.push(['reset programme scoreboard'])},scoreCandidates:new Map()};function programmeEventTick(){calls.push(['evaluate programme events'])}function syncHostScreenVision(){}\n`+source.slice(helperStart,helperEnd)+reset;
+ const profiles=source.match(/^const dramaSelected=.*\nconst dramaProfile=.*$/m)?.[0];assert(profiles);
+ const helper=`const hostProgrammeEvents={detector:{resetScoreboard:()=>calls.push(['reset programme scoreboard'])},scoreCandidates:new Map()};
+ function programmeEventTick(){calls.push(['evaluate programme events'])}
+ let dramaTrack;
+ const dramaScreen={sync:track=>{dramaTrack=track;calls.push(['drama',track])}};
+ const programmeListing={active:()=>undefined};
+ screenReading.state=()=>({enabled});
+ $('editor-profile').value='football';
+ `+profiles+'\n'+source.slice(helperStart,helperEnd)+reset;
  const change=source.split('\n').find(line=>line.startsWith("$('screen-reading-opt-in').onchange="));assert(change);
  const fixture=`let session=0,role='host',ws={readyState:1},audioInterrupted=false,transcriptSource;let screenReadingTrack={readyState:'live'},enabled=false,restarts=0,scoreCueRevision=0;const WebSocket={OPEN:1},storyOwner={};const storyOwnerCurrent=()=>true;const calls=[],elements=new Map();const $=id=>{if(!elements.has(id))elements.set(id,{checked:true});return elements.get(id)};const scoreDelivery={reset:()=>calls.push(['cancel score delivery'])};const screenReading={resetScoreCue(){},enable:on=>{enabled=on;calls.push(['ocr',on])}};let finish;let deferred=false;const moments={active:true,restartRecording:()=>{restarts++;return deferred?new Promise(resolve=>finish=resolve):Promise.resolve(true)},wake:()=>{}};const make=()=>({enable:()=>{}});const audioController=make(),clipStillController=make(),clipCaptionController=make(),commentaryController=make(),speechReadiness={update:()=>{}},renderProgramme=()=>{};`;
- const exports=`export {retryStoryRecording};export const state=()=>({enabled,restarts,calls});export const setRole=value=>role=value;export const track=value=>screenReadingTrack=value;export const active=value=>moments.active=value;export const toggle=value=>{$('screen-reading-opt-in').checked=value;$('screen-reading-opt-in').onchange()};export const defer=()=>deferred=true;export const complete=()=>finish(true);`;
+ const exports=`export {retryStoryRecording};
+ export const state=()=>({enabled,restarts,calls,dramaTrack});
+ export const setRole=value=>role=value;
+ export const profile=value=>{$('editor-profile').value=value;syncScreenReading()};
+ export const label=id=>$(id).textContent;
+ export const track=value=>screenReadingTrack=value;
+ export const active=value=>moments.active=value;
+ export const toggle=value=>{$('screen-reading-opt-in').checked=value;$('screen-reading-opt-in').onchange()};
+ export const defer=()=>deferred=true;
+ export const complete=()=>finish(true);`;
  const built=await transform(fixture+helper+change+'\n'+source.slice(start,source.indexOf('async function renewStoryConnection(){',start))+exports,{loader:'ts',format:'esm'});
  return import('data:text/javascript;base64,'+Buffer.from(built.code).toString('base64')+'#'+Math.random());
 }
@@ -48,4 +64,22 @@ test('score reading never starts for a nonhost or without an active live capture
  for(const role of [undefined,'viewer']){const f=await scoreRecovery();f.setRole(role);f.toggle(true);assert.equal(f.state().enabled,false);await assert.rejects(f.retryStoryRecording(),/unavailable/);assert.equal(f.state().restarts,0)}
  for(const track of [undefined,{readyState:'ended'}]){const f=await scoreRecovery();f.track(track);f.toggle(true);assert.equal(f.state().enabled,false);await f.retryStoryRecording();assert.equal(f.state().enabled,false)}
  const f=await scoreRecovery();f.active(false);f.toggle(true);assert.equal(f.state().enabled,false);await assert.rejects(f.retryStoryRecording(),/unavailable/);assert.equal(f.state().restarts,0);
+});
+
+test('drama discloses local scene selection at both host controls and renews only with current consent',async()=>{
+ const f=await scoreRecovery(),track={readyState:'live'};
+ f.track(track);f.setRole(undefined);f.profile('drama');f.toggle(true);
+ for(const id of ['entry-score-label','screen-reading-label'])assert.equal(f.label(id),'Use picture changes and title cards to find scene clips on this device');
+ assert.match(f.label('screen-reading-help'),/select and label scene clips in the room/);
+ assert.equal(f.state().dramaTrack,undefined);
+ f.setRole('host');await f.retryStoryRecording();
+ assert.equal(f.state().dramaTrack,track);assert.equal(f.state().enabled,false);
+ f.defer();
+ const pending=f.retryStoryRecording();
+ f.toggle(false);f.complete();await pending;
+ assert.equal(f.state().dramaTrack,undefined);assert.equal(f.state().enabled,false);
+ f.profile('football');f.toggle(true);
+ for(const id of ['entry-score-label','screen-reading-label'])assert.equal(f.label(id),'Read the scoreboard or round number on this device');
+ assert.match(f.label('screen-reading-help'),/add a score update to the room/);
+ assert.equal(f.state().enabled,true);assert.equal(f.state().dramaTrack,undefined);
 });

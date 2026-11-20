@@ -8,16 +8,17 @@ import {sourceWindowContains,type SourceInterval} from './clip-window-coverage';
 import {roundElapsed, type RoundClock} from './clip-clock';
 import {MOMENT_DRAFT_MS, ROUTINE_PACING, createClipPublicationBudget} from './clip-policy';
 import {momentSpeechHint, type SpeechHint} from './moment-speech-hint';
-import {clipScoreChangeCaption, SCORE_CHANGE_CAPTION, SCORE_CHANGE_NOTE_MARKER, validClipScoreTransition, type ClipScoreTransition} from './clip-presentation';
+import {clipSceneCaption, clipScoreChangeCaption, SCORE_CHANGE_CAPTION, SCORE_CHANGE_NOTE_MARKER, validClipScoreTransition, type ClipScoreTransition} from './clip-presentation';
 import {ownCaptureTracks} from './capture-lifetime';
 import type {MediaInput, Publisher} from './contracts';
 import type {TranscriptEvent} from './transcript-event-selection';
 import type {ExperimentalAudioRemux} from './experimental-audio';
 import type {AudioSample} from 'mediabunny';
 import {randomKey} from './authority';
+import type {SceneObservation} from './drama-scene';
 
 type Base = Parameters<typeof createClipMoments>[0];
-type Hint = SpeechHint | 'excitement' | 'scoreboard' | 'detected goal';
+type Hint = SpeechHint | 'excitement' | 'scoreboard' | 'detected goal' | 'scene';
 export type CaptureRecording = {recordingId:string; sourceMonoMs:number; originEarliestMonoMs:number; originLatestMonoMs?:number};
 export type ClipLocalContext = {recordingId?:string; cueMediaStartMs:number; cueMediaEndMs:number; sourceStartMs:number; sourceEndMs:number; coverage:'complete'|'partial'; hint?:Hint; eventCurrent?:()=>boolean; event?:TranscriptEvent; captionCommitted?:()=>void; positionCurrent?:()=>boolean; scoreCaption?:()=>PendingClipCaption|undefined};
 type ExportResult = Awaited<ReturnType<typeof remuxClipWindow>>;
@@ -26,6 +27,9 @@ type Dependencies = Omit<Base,'publish'> & {
   captureAccepted?:(stream:MediaStream)=>void;
   retainedFragment?:()=>void;
   fusedGoals?:()=>boolean;
+  /** False when words such as "goal" or "penalty" are not cues, as in a film or drama (ADR-080). Sound and the Editor still cut clips. */
+  spokenCues?:()=>boolean;
+  eventPadding?:(startMonoMs:number,endMonoMs:number)=>{beforeMs:number;afterMs:number}|undefined;
   captureEnded?:(kind:'video'|'error')=>void;
   captureEarliest?:(stream:MediaStream)=>number|undefined;
   recordingStarted?:(recording:CaptureRecording)=>ExperimentalAudioRemux|undefined;
@@ -37,6 +41,7 @@ type Dependencies = Omit<Base,'publish'> & {
 };
 type Cue = {interval:SourceInterval; received:RoundClock} & (
   {hint:SpeechHint|'excitement'} |
+  {hint:'scene'; scene:SceneObservation; stillEnabled:()=>boolean} |
   {hint:'detected goal';commentaryOnly?:boolean;followUp?:boolean;screen?:{score:ClipScoreTransition;span:SourceInterval}} |
   {hint:'scoreboard'; selection:SourceInterval; evidence:SourceInterval; firstChangedMonoMs:number; stillEnabled:()=>boolean; score?:ClipScoreTransition; outcome?:ScoreClipOutcome;
     tail?:{lastOldMs:number;deadlineMonoMs:number}}
@@ -50,7 +55,7 @@ type Session = {
   ring:MediaInput[]; cues:Cue[]; ids:Map<string,number>; adjacentScore:ReturnType<typeof createAdjacentScoreCue>; timer?:ReturnType<typeof setTimeout>;
   queue:Job[]; pendingEvent?:{value:TranscriptEvent;current:()=>boolean;key:string;received:RoundClock}; pinned?:Job; output?:MediaInput[]; workOperation?:Promise<void>; baselineDone:boolean; lastSelection:RoundClock;
   recording?:CaptureRecording; audioTap?:ExperimentalAudioRemux; recordingRetired?:boolean; suspended?:boolean; suspendOperation?:Promise<void>;
-  shared:Array<{cue?:SourceInterval; source:SourceInterval; scoreboard?:boolean}>;
+  shared:Array<{cue?:SourceInterval; source:SourceInterval; scoreboard?:boolean; scene?:boolean}>;
   fallback?:ReturnType<typeof createClipMoments>; fallbackRestarts:RoundClock[]; fallbackEndTimer?:ReturnType<typeof setTimeout>; fallbackSourceOffsetMs?:number; nativeVideoFallback?:boolean;
   transitioning:boolean; transitionGeneration:number; baselineRefusal?:'budget'|'missing';
 };
@@ -60,6 +65,7 @@ const GOAL_FOLLOW_UP_PADDING={beforeMs:24_000,afterMs:5_000};
 const SCORE_CHANGE_LEAD_MS=12_000, SCORE_CHANGE_MIN_LEAD_MS=5_000;
 const SCORE_CHANGE_MAX_UNSEALED_MS=4_000, SCORE_CHANGE_SEAL_WAIT_MS=6_000;
 const SCORE_CHANGE_PADDING={beforeMs:0,afterMs:2_000};
+const SCENE_PADDING={beforeMs:7_000,afterMs:6_000};
 const FALLBACK_RESTART_LIMIT=3, FALLBACK_RESTART_WINDOW_MS=60000, FALLBACK_SETTLE_LIMIT_MS=15000, FALLBACK_COOLDOWN_MS=60000;
 function end(o:MediaInput){return o.mediaStartMs+o.durationMs}
 function release(stream:MediaStream){for(const track of stream.getTracks())track.stop()}
@@ -100,9 +106,9 @@ export function createClipContextMoments(deps:Dependencies) {
   const say=(message:string)=>{try{deps.changed(message)}catch{/* UI is an observer */}};
   const source=(value:Parameters<NonNullable<Base['sourceChanged']>>[0])=>{try{deps.sourceChanged?.(value)}catch{/* observer */}};
   const budget=createClipPublicationBudget(pacing,now);
-  const spokenCue=(cue:Cue)=>cue.hint!=='scoreboard'&&cue.hint!=='excitement';
+  const spokenCue=(cue:Cue)=>cue.hint!=='scoreboard'&&cue.hint!=='excitement'&&cue.hint!=='scene';
   const spokenJob=(job:Job)=>!!job.event||!!job.cue&&spokenCue(job.cue);
-  const lowJob=(job:Job)=>!job.event&&(!job.cue||job.cue.hint==='excitement'||
+  const lowJob=(job:Job)=>!job.event&&(!job.cue||job.cue.hint==='excitement'||job.cue.hint==='scene'||
     deps.fusedGoals?.()===true&&job.cue.hint!=='detected goal'&&job.cue.hint!=='scoreboard');
   const goalJob=(job:Job)=>job.cue?.hint==='detected goal';
   const valid=(r:Session)=>run===r&&!r.abort.signal.aborted&&deps.current();
@@ -281,9 +287,9 @@ export function createClipContextMoments(deps:Dependencies) {
   function queuedRange(clock:CaptureMediaClock,job:Job) {
     return transcriptRange(clock,{startMs:job.objects[1].mediaStartMs,endMs:end(job.objects.at(-1)!)});
   }
-  function alreadyShared(r:Session,cue:SourceInterval) {
+  function alreadyShared(r:Session,cue:SourceInterval,semantic=false) {
     const required=desired(cue);
-    return r.shared.some(s=>s.cue?overlap(s.cue,cue)&&(!s.scoreboard||sourceWindowContains(s.source,cue)):sourceWindowContains(s.source,required));
+    return r.shared.some(s=>s.cue?overlap(s.cue,cue)&&(!(s.scoreboard||semantic&&s.scene)||sourceWindowContains(s.source,cue)):sourceWindowContains(s.source,required));
   }
   function goalAlreadyShared(r:Session,cue:SourceInterval,padding:typeof GOAL_PADDING) {
     const context={startMs:Math.max(0,cue.startMs-padding.beforeMs),endMs:cue.endMs+padding.afterMs};
@@ -296,6 +302,10 @@ export function createClipContextMoments(deps:Dependencies) {
     const cue=jobCue(job);
     return !!r.clock&&spokenJob(job)&&!!cue&&overlap(cue,score.interval)&&
       sourceWindowContains(queuedRange(r.clock,job),score.selection)&&eventCurrent(r,job);
+  }
+  function editingPadding(r:Session,cue:SourceInterval) {
+    const origin=r.source?.mono;
+    return origin===undefined?undefined:deps.eventPadding?.(origin+cue.startMs,origin+cue.endMs);
   }
   function pinnedCovers(r:Session,cue:SourceInterval) {
     if(!r.pinned||!r.clock)return false;
@@ -372,11 +382,11 @@ export function createClipContextMoments(deps:Dependencies) {
     if(goalWaiting&&r.queue.length>=2){const i=r.queue.findIndex(j=>!goalJob(j)&&j.cue?.hint!=='scoreboard');if(i>=0)r.queue.splice(i,1)}
     if(r.pendingEvent&&r.queue.length<(goalWaiting?1:2)){
       const pending=r.pendingEvent;const interval=eventCue(pending.value);let usable=false;try{usable=r.recording?.recordingId===pending.value.recordingId&&!r.recordingRetired&&retainsEvent(pending.value.recordingId,pending.value.startMs-pending.value.uncertaintyMs,pending.value.endMs+pending.value.uncertaintyMs)&&pending.current()}catch{}
-      if(alreadyShared(r,interval)){r.pendingEvent=undefined}
+      if(alreadyShared(r,interval,true)){r.pendingEvent=undefined}
       else if(pinnedCovers(r,interval)){/* Wait for the in-use export to settle. */}
       else if(!usable){r.pendingEvent=undefined;say('The audio suggestion is no longer available in the retained recording.')}
       else{
-        const result=planContextWindow(safe,{startMs:pending.value.transcriptStartMs,endMs:pending.value.transcriptEndMs},r.clock,roundElapsed(pending.received,clock)>=15000);
+        const result=planContextWindow(safe,interval,r.clock,roundElapsed(pending.received,clock)>=15000,editingPadding(r,interval));
         if(result.state==='ready'){
           if(queue(r,{objects:result.objects,event:{value:pending.value,current:pending.current},coverage:result.coverage,requested:{startMs:result.requestedStartMs,endMs:result.requestedEndMs},cueStart:result.cueMediaStartMs,cueEnd:result.cueMediaEndMs,at:clock})){r.pendingEvent=undefined}
         }else if(result.state==='unavailable'){r.pendingEvent=undefined;say('The audio suggestion is no longer available in the retained recording.')}
@@ -386,9 +396,10 @@ export function createClipContextMoments(deps:Dependencies) {
       const cue=r.cues[index],interval=cue.interval;
       const score=cue.hint==='scoreboard';
       const goal=cue.hint==='detected goal';
+      const scene=cue.hint==='scene';
       const goalPadding=goal&&cue.followUp?GOAL_FOLLOW_UP_PADDING:GOAL_PADDING;
       const obsolete=score?(!scoreCueCurrent(cue)||scoreAlreadyCovered(r,cue.selection)):goal?goalAlreadyShared(r,interval,goalPadding):alreadyShared(r,interval);
-      if(obsolete){r.cues.splice(index,1);continue}
+      if(obsolete||scene&&!scoreReadingEnabled(cue.stillEnabled)){r.cues.splice(index,1);continue}
       if(!score&&!goal&&pinnedCovers(r,interval)){index++;continue}
       if(score&&cue.tail){
         const state=clock.mono>=cue.tail.deadlineMonoMs?'unavailable':
@@ -400,12 +411,12 @@ export function createClipContextMoments(deps:Dependencies) {
         cue.tail=undefined;
       }
       const partial=roundElapsed(cue.received,clock)>=15000;
-      const result=planContextWindow(safe,score?cue.selection:interval,r.clock,partial,score?SCORE_CHANGE_PADDING:goal?goalPadding:undefined);
+      const result=planContextWindow(safe,score?cue.selection:interval,r.clock,partial,score?SCORE_CHANGE_PADDING:goal?goalPadding:scene?SCENE_PADDING:undefined);
       if(result.state==='wait'){index++;continue}
       r.cues.splice(index,1);
       if(result.state==='ready')queue(r,{objects:result.objects,cue,coverage:result.coverage,requested:{startMs:result.requestedStartMs,endMs:result.requestedEndMs},cueStart:result.cueMediaStartMs,cueEnd:result.cueMediaEndMs,at:clock});
       else if(result.reason==='clock'||result.reason==='input')fallback(r,'The capture clock or format could not be verified.');
-      else say(score?'The retained recording did not cover the scoreboard change.':'The audio hint could not be covered by the retained recording.');
+      else say(score?'The retained recording did not cover the scoreboard change.':scene?'The retained recording did not cover the picture change.':'The audio hint could not be covered by the retained recording.');
     }
     if(budget.canReserve(true) && !r.pendingEvent && !r.cues.length && !r.queue.length && !r.pinned && !adBreak() && (!r.baselineDone ? !!r.source&&roundElapsed(r.source,clock)>=Math.max(pacing.openingHoldMs,pacing.firstBaselineMs??0) : roundElapsed(r.lastSelection,clock)>=pacing.baselineMs)){
       const result=safe.length>=2?planBaselineWindow(safe,!r.baselineDone&&!pacing.blocked):{state:'wait' as const,untilMediaMs:0};
@@ -420,6 +431,7 @@ export function createClipContextMoments(deps:Dependencies) {
     if(job.cue?.hint==='scoreboard'){
       return scoreCueCurrent(job.cue)&&!scoreAlreadyCovered(r,job.cue.selection);
     }
+    if(job.cue?.hint==='scene')return scoreReadingEnabled(job.cue.stillEnabled);
     if(!job.event)return true;
     try{return valid(r)&&r.recording?.recordingId===job.event.value.recordingId&&!r.recordingRetired&&job.event.current()&&job.objects.every(o=>r.ring.includes(o))}catch{return false}
   }
@@ -434,8 +446,8 @@ export function createClipContextMoments(deps:Dependencies) {
     // A local hint already waiting for this moment owns its selection. Replacing
     // it with an Editor event could lose the hint if that event is later revised,
     // withdrawn or loses evidence while its post-roll is still being gathered.
-    if(r.ids.has(key)||alreadyShared(r,interval)||r.cues.some(c=>spokenCue(c)&&overlap(c.interval,interval))||r.queue.some(j=>spokenJob(j)&&overlap(jobCue(j)!,interval)))return false;
-    const result=planContextWindow(safeRing(r),{startMs:value.transcriptStartMs,endMs:value.transcriptEndMs},r.clock,false);
+    if(r.ids.has(key)||alreadyShared(r,interval,true)||r.cues.some(c=>spokenCue(c)&&overlap(c.interval,interval))||r.queue.some(j=>spokenJob(j)&&overlap(jobCue(j)!,interval)))return false;
+    const result=planContextWindow(safeRing(r),interval,r.clock,false,editingPadding(r,interval));
     if(result.state==='unavailable'){say('The audio suggestion is no longer available in the retained recording.');return false}
     makeRoomForEvent(r,eventCue(value));
     r.pendingEvent={value:structuredClone(value),current,key,received:now()};wake();return true;
@@ -450,7 +462,8 @@ export function createClipContextMoments(deps:Dependencies) {
     if(!budget.canReserve(lowJob(r.queue[index]))){schedule(r,1000);return}
     const [job]=r.queue.splice(index,1);
     const score=job.cue?.hint==='scoreboard';
-    const unavailable=()=>say(score?'The scoreboard clip was skipped.':'The audio suggestion is no longer available in the retained recording.');
+    const scene=job.cue?.hint==='scene'?job.cue.scene:undefined;
+    const unavailable=()=>say(score?'The scoreboard clip was skipped.':scene?'The scene clip was skipped.':'The audio suggestion is no longer available in the retained recording.');
     if(!eventCurrent(r,job)){unavailable();schedule(r,1);return}
     r.pinned=job;exporting=true;
     const operation=(async()=>{
@@ -470,7 +483,7 @@ export function createClipContextMoments(deps:Dependencies) {
         const actual={startMs:result.sourceStartMs,endMs:result.sourceEndMs};
         if(!r.clock)return;const possible=possibleSourceRange(r.clock,actual);
         if(blocked(possible.startMs,possible.endMs)){say('A moment overlapping suspected advertising was skipped.');return;}
-        const coversCue=score?actual.startMs<=job.cueStart&&actual.endMs>=job.cueEnd:
+        const coversCue=score||scene?actual.startMs<=job.cueStart&&actual.endMs>=job.cueEnd:
           sourceWindowContains(actual,{startMs:job.cueStart,endMs:job.cueEnd});
         if((job.event||job.cue)&&!coversCue){
           say('The exported recording did not cover the suggested moment. Recording continues.');return;
@@ -494,11 +507,12 @@ export function createClipContextMoments(deps:Dependencies) {
         const scoreChange=job.cue?.hint==='scoreboard'?job.cue.score:
           screen && interior.startMs<=screen.span.startMs && interior.endMs>=screen.span.endMs ? screen.score : undefined;
         const caption=scoreChange?clipScoreChangeCaption(scoreChange,coverage==='partial',r.sourceNote):
+          scene?clipSceneCaption(scene,coverage==='partial',r.sourceNote):
           sourceNoteCaption(r.sourceNote,`Recorded moment · about ${new Date(startWall).toISOString().replace('.000Z','Z')}${suffix}`);
         const context:ClipLocalContext={recordingId:r.recording?.recordingId,cueMediaStartMs:job.cueStart,cueMediaEndMs:job.cueEnd,sourceStartMs:result.sourceStartMs,sourceEndMs:result.sourceEndMs,coverage,hint,eventCurrent:()=>valid(r)&&!adBreak()&&!blocked(possible.startMs,possible.endMs)&&eventCurrent(r,job),...(job.event?{event:job.event.value}:{}),
           // A score can be confirmed while this clip is being decode-checked.
           captionCommitted:job.cue?.hint==='scoreboard'?job.cue.outcome?.committed:undefined,
-          positionCurrent:score?()=>valid(r)&&!r.recordingRetired&&r.recording?.recordingId===context.recordingId&&
+          positionCurrent:score||scene?()=>valid(r)&&!r.recordingRetired&&r.recording?.recordingId===context.recordingId&&
             !adBreak()&&!blocked(possible.startMs,possible.endMs):undefined,
           scoreCaption:()=>coveringScoreCaption(r,job,actual,coverage==='partial')
         };
@@ -512,9 +526,9 @@ export function createClipContextMoments(deps:Dependencies) {
               r.ids.set(key,now().mono);
               while(r.ids.size>256)r.ids.delete(r.ids.keys().next().value!);
             }
-            r.shared.push({cue:jobCue(job),source:transcriptRange(r.clock,actual),scoreboard:score});
+            r.shared.push({cue:jobCue(job),source:transcriptRange(r.clock,actual),scoreboard:score,scene:!!scene});
             if(r.shared.length>256)r.shared.shift();
-            say(score?'Scoreboard clip shared.':'Recorded moment shared. Audio hints may be wrong.');
+            say(score?'Scoreboard clip shared.':scene?'Scene clip shared.':'Recorded moment shared. Audio hints may be wrong.');
           }
         }
         catch{if(valid(r))say('The selected moment could not be shared.')}
@@ -679,6 +693,7 @@ export function createClipContextMoments(deps:Dependencies) {
     if(!r.source||!entry||typeof entry.id!=='string'||!entry.id||entry.id.length>128||typeof entry.text!=='string'||entry.text.length>500||!Number.isFinite(entry.startMs)||!Number.isFinite(entry.endMs)||entry.startMs<0||entry.endMs<=entry.startMs||entry.endMs-entry.startMs>30000){r.adjacentScore.reset();return;}
     const offset=Math.max(0,now().mono-r.source.mono);if(entry.endMs>offset+1000||offset-entry.endMs>30000||r.ids.has(entry.id)){r.adjacentScore.reset();return;}
     r.ids.set(entry.id,offset);while(r.ids.size>256)r.ids.delete(r.ids.keys().next().value!);
+    if(deps.spokenCues?.()===false){r.adjacentScore.reset();return}
     const individual=momentSpeechHint(entry.text),suppressed=r.adjacentScore.suppressIndividual(entry,offset),combined=r.adjacentScore.observe(entry,offset,!!individual);
     if(suppressed&&(!individual||individual==='score'||individual==='goal'))return;
     const hint=individual||(combined?'score':undefined);if(!hint||adBreak()||(deps.fusedGoals?.()&&(hint==='goal'||hint==='score')))return;if(combined)entry=combined;
@@ -748,6 +763,27 @@ export function createClipContextMoments(deps:Dependencies) {
     if(alreadyShared(r,interval)||queuedCues(r).some(c=>overlap(interval,c))||r.cues.length>=MAX_CUES)return false;
     r.cues.push({interval,hint:'excitement',received:now()});wake();return true;
   }
+  /** A bounded visual cue leaves slots available for higher-priority semantic moments. */
+  function observeScene(scene:SceneObservation,current:()=>boolean) {
+    const r=run,received=now();
+    if(!r||!valid(r)||r.suspended||r.transitioning||r.fallback||!r.source||!r.clock||r.recordingRetired||
+      adBreak()||!budget.canReserve(true)||!scoreReadingEnabled(current))return false;
+    const {startMonoMs,endMonoMs}=scene;
+    if(![startMonoMs,endMonoMs].every(Number.isFinite)||startMonoMs<Math.max(r.source.mono,r.clock.originLatestMonoMs)||
+      endMonoMs<=startMonoMs||endMonoMs-startMonoMs>15_000||endMonoMs>received.mono||received.mono-endMonoMs>8_000)return false;
+    const interval={startMs:startMonoMs-r.source.mono,endMs:endMonoMs-r.source.mono};
+    if(blocked(interval.startMs,interval.endMs)||alreadyShared(r,interval)||pinnedCovers(r,interval))return false;
+    // A measured title has more explanatory value than a speculative sound or wide change.
+    const replaceable=(cue:Cue|undefined)=>!!cue&&overlap(cue.interval,interval)&&
+      (cue.hint==='excitement'||scene.kind==='title'&&cue.hint==='scene'&&cue.scene.kind!=='title');
+    r.cues=r.cues.filter(cue=>!replaceable(cue));
+    r.queue=r.queue.filter(job=>!replaceable(job.cue));
+    if(queuedCues(r).some(cue=>overlap(cue,interval))||r.cues.length>=MAX_CUES)return false;
+    r.cues.push({interval,hint:'scene',scene:{...scene},stillEnabled:current,received});
+    wake();
+    return true;
+  }
+
   /** All three timestamps are from captured frames on this page's monotonic clock. */
   function observeScoreChange(lastOldMonoMs:number,firstChangedMonoMs:number,confirmedMonoMs:number,
     stillEnabled:()=>boolean=()=>true,observedScore?:ClipScoreTransition,outcome?:ScoreClipOutcome) {
@@ -787,7 +823,7 @@ export function createClipContextMoments(deps:Dependencies) {
     r.queue=r.queue.filter(job=>!lowJob(job)||(!!job.cue&&!overlap(job.cue.interval,interval)));
     wake();return true;
   }
-  return {start,stop,wake,observeExcitement,observeFusedGoal,observeScoringCall,observeScoreChange,restartRecording,suspendRecording,resumeRecording,canRetainCapture:()=>!!run?.master&&!picker&&!run.fallback&&(!run.transitioning||!!run.suspended)&&run.master.getVideoTracks().some(t=>t.readyState==='live')&&run.master.getTracks().every(t=>t.readyState==='live'),observeTranscript,offerEvent,retainsEvent,inspect(){const last=run?.ring.at(-1);return {active:!!run,picker,publishing,publisherPending:!!closing,pending:run?.queue.length??0,latestMs:last&&last.kind==='media'?last.mediaStartMs+last.durationMs:null}},resetTranscriptContext(){run?.adjacentScore.reset();run?.fallback?.resetTranscriptContext()},stats(){
+  return {start,stop,wake,observeExcitement,observeScene,observeFusedGoal,observeScoringCall,observeScoreChange,restartRecording,suspendRecording,resumeRecording,canRetainCapture:()=>!!run?.master&&!picker&&!run.fallback&&(!run.transitioning||!!run.suspended)&&run.master.getVideoTracks().some(t=>t.readyState==='live')&&run.master.getTracks().every(t=>t.readyState==='live'),observeTranscript,offerEvent,retainsEvent,inspect(){const last=run?.ring.at(-1);return {active:!!run,picker,publishing,publisherPending:!!closing,pending:run?.queue.length??0,latestMs:last&&last.kind==='media'?last.mediaStartMs+last.durationMs:null}},resetTranscriptContext(){run?.adjacentScore.reset();run?.fallback?.resetTranscriptContext()},stats(){
     const legacy=run?.fallback?.stats();
     const retiredBytes=retiredFallbacks.reduce((sum,old)=>sum+old.stats().retainedBytes,0);
     return {active:!!run,picker,drafts:(run?.ring.length?1:0)+(legacy?.drafts||0),

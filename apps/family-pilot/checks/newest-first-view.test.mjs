@@ -15,6 +15,7 @@ function fixture({nested=false,wrapReserve=false,persistentComposer,correctTrans
   replaceChildren(...nodes){for(const node of [...this.children])node.remove();this.append(...nodes)}
   insertBefore(node,next){if(node.parentElement)node.moves++;node.remove();const at=this.children.indexOf(next);node.parentElement=this;this.children.splice(at<0?this.children.length:at,0,node)}
   remove(){if(this.parentElement){const p=this.parentElement;this.parentElement=null;p.children.splice(p.children.indexOf(this),1)}}
+  get nextElementSibling(){if(!this.parentElement)return null;return this.parentElement.children[this.parentElement.children.indexOf(this)+1]??null}
   get firstElementChild(){return this.children[0]}get lastElementChild(){return this.children.at(-1)}get scrollHeight(){return this===timeline?this.children.length*180:400}
   get isConnected(){return this===body||!!this.parentElement?.isConnected}
   contains(n){return this===n||this.children.some(c=>c.contains(n))}
@@ -506,7 +507,7 @@ test('the Editor\'s copy is the text of the feed: read transcript folds to sourc
  // Withdrawn: the clip loses the copy and the source words come back as text.
  f.api.render(items.map(i=>i===post?{...post,value:{...value,withdrawn:true,text:'',headline:''}}:i));
  assert.equal(screenNotice.hidden,true);assert.equal(clipScreenNotice.hidden,true);
- assert.equal(clipCopy.hidden,true);assert.equal(tr(cited).dataset.deskRead,undefined);assert.equal(prose(cited).hidden,false);assert.equal(prose(before).hidden,false);
+ assert(!nodes(clipRow).includes(clipCopy),'withdrawn Editor copy is removed from the clip');assert.equal(tr(cited).dataset.deskRead,undefined);assert.equal(prose(cited).hidden,false);assert.equal(prose(before).hidden,false);
 });
 
 test('a scoreboard-shaped model sentence does not establish automatic reading provenance',()=>{
@@ -660,4 +661,24 @@ test('an automatic video carries programme words while Get waits and after arriv
  render(passage,{...card,value:{...card.value,caption:'The goalkeeper warms up'}});
  assert.equal(summary.textContent,'The goalkeeper warms up');
  assert.equal(f.actions,0);
+});
+
+test('signed dialogue cards display source order, including same-clock late join upgrades and short questions',()=>{
+ const f=fixture(),view=createTimelineView(f.timeline,new f.Element(),f.latest,()=>({local:true,available:1,busy:false}),()=>{},undefined,()=>false,undefined,()=> 'current');view.setSocialFeed(true);
+ const parts=['Where are they?','I kept the letters.','Here.'];
+ const make=(index,modern=true,group='g')=>{const text=parts[index],proof={id:'s'+index,roomId:'room',sourceKey:'source',signature:'proof',revision:0,startMs:index*1000,endMs:index*1000+900,text};return {key:'commentary:'+group+index,type:'commentary',value:{id:group+index,version:modern?'semk2-commentary/4':'semk2-commentary/2',...(modern?{dialogue:{id:group,index,total:3}}:{}),kind:'quote',headline:'From the scene',significance:1,updated:false,roomId:'room',sourceKey:'source',signature:'signed',revision:0,text,evidence:[{transcript:proof,quote:text}],edited:false,withdrawn:false,receivedAtMs:1000}}};
+ const modern=parts.map((_,i)=>make(i)),old=parts.map((_,i)=>make(i,false));
+ view.render(old);assert.deepEqual(f.timeline.children.map(n=>[0,1,2].find(i=>view.storyTarget('g'+i)===n)).map(i=>'g'+i),['g2','g1','g0']);
+ view.render(modern);assert.deepEqual(f.timeline.children.map(n=>[0,1,2].find(i=>view.storyTarget('g'+i)===n)).map(i=>'g'+i),['g0','g1','g2']);
+ for(const i of [0,1,2]){const row=view.storyTarget('g'+i);assert.equal(row.dataset.heldCopy,'false');assert(descendants(row).some(n=>n.textContent===parts[i]));}
+ const late=fixture(),second=createTimelineView(late.timeline,new late.Element(),late.latest,()=>({local:true,available:1,busy:false}),()=>{},undefined,()=>false,undefined,()=> 'current');second.setSocialFeed(true);second.render([modern[2],modern[0],modern[1]]);assert.deepEqual(late.timeline.children.map(n=>[0,1,2].find(i=>second.storyTarget('g'+i)===n)).map(i=>'g'+i),['g0','g1','g2']);
+});
+
+test('source-signed drama narrative renders the captured complete sentences; football and incomplete copy stay held',()=>{
+ const f=fixture();let proofState='current';const view=createTimelineView(f.timeline,new f.Element(),f.latest,()=>({local:true,available:1,busy:false}),()=>{},undefined,()=>false,undefined,()=>proofState);view.setSocialFeed(true);
+ const texts=["Ten minutes is enough for them, since they're only one, and then they urge someone to go.",'One speaker tells Celia they must follow their passion, saying they want to be awesome in space while Celia has robotics.'];
+ const make=(text,i,drama=true)=>{const proof={id:'s'+i,roomId:'room',sourceKey:'source',signature:'proof',revision:0,startMs:i*1000,endMs:i*1000+900,text:'A signed source excerpt.'};return {key:'commentary:p'+i,type:'commentary',value:{id:'p'+i,version:drama?'semk2-commentary/4':'semk2-commentary/2',...(drama?{profile:'drama'}:{}),kind:'update',headline:'From the scene',significance:1,updated:false,roomId:'room',sourceKey:'source',signature:'signed',revision:0,text,evidence:[{transcript:proof,quote:proof.text}],edited:false,withdrawn:false}}};
+ const items=texts.map((t,i)=>make(t,i));view.render(items);for(let i=0;i<2;i++){const row=view.storyTarget('p'+i);assert.equal(row.dataset.heldCopy,'false');assert(descendants(row).some(n=>n.textContent===texts[i]));}
+ view.render([make(texts[0],0,false),make('Because the voice is',1)]);assert.equal(view.storyTarget('p0').dataset.heldCopy,'true');assert.equal(view.storyTarget('p1').dataset.heldCopy,'true');
+ proofState='stale';view.render(items);assert.equal(view.storyTarget('p0').dataset.heldCopy,'false');assert(descendants(view.storyTarget('p0')).some(n=>n.textContent==='Earlier account'));
 });

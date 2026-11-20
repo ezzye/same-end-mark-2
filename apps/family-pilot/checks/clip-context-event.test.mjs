@@ -133,3 +133,24 @@ test('signed decision replaces an overlapping sound-only cue while preserving ot
  assert(h.controller.offerEvent(event,()=>true),'signed evidence supersedes a waiting sound-only candidate');assert.equal(h.controller.offerEvent({...event,evidence:[{transcriptSignature:'duplicate'}]},()=>true),false,'a pending signed event cannot be displaced');
  await h.fragments(16,23);ready=true;h.controller.wake();await tick();assert.equal(h.publications.filter(p=>p[4]?.event).length,1);assert.equal(h.publications.filter(p=>p[4]?.hint==='excitement').length,0);h.controller.stop();
 });
+
+test('a verified dialogue decision replaces a quiet picture cue and uses the sampled cut for post-roll',async()=>{
+ let recording,ready=false;
+ const h=harness({
+  recordingStarted:r=>recording=r.recordingId,ready:()=>ready,spokenCues:()=>false,
+  eventPadding:(start,end)=>{assert.deepEqual([start,end],[24000,27000]);return {beforeMs:6000,afterMs:4500}},
+  pacing:{baselineMs:600000,openingHoldMs:120000,firstBaselineMs:600000,windowMs:600000,limit:4,lowPriorityLimit:2},
+ });
+ h.controller.start();await tick();await h.fragments(1,16);
+ assert(h.controller.observeScene({kind:'cut',startMonoMs:24000,endMonoMs:30000},()=>true));
+ h.controller.observeTranscript({id:'fictional-confession',startMs:24000,endMs:27000,text:'I burned the letter, Nora. I did not want him to read it.'});
+ const event={kind:'other',recordingId:recording,startMs:24000,endMs:27000,uncertaintyMs:0,transcriptStartMs:24000,transcriptEndMs:27000,evidence:[{transcriptSignature:'signed-fictional-confession'}]};
+ assert(h.controller.offerEvent(event,()=>true));
+ await h.fragments(17,20);ready=true;h.controller.wake();await tick();
+ assert.equal(h.publications.length,1);
+ const published=h.publications[0][4];
+ assert.equal(published.event.evidence[0].transcriptSignature,'signed-fictional-confession');
+ assert.equal(published.sourceStartMs,18000);
+ assert.equal(published.sourceEndMs,32000);
+ h.controller.stop();
+});

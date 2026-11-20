@@ -1,4 +1,5 @@
 import type {ClipCard} from './clip-contract';
+import type {SceneObservation} from './drama-scene';
 
 export const SCORE_CHANGE_CAPTION='The score changed on the shared screen.';
 export const SCORE_CHANGE_NOTE_MARKER=' · score';
@@ -35,7 +36,26 @@ function describeScoreChange(change:ClipScoreTransition){
  return `${team} ${outcome} on the shared scoreboard, from ${home} ${fromHome}–${fromAway} ${away} to ${home} ${toHome}–${toAway} ${away}.`;
 }
 
-type AutomaticCaption={partial:boolean;possible?:boolean;note?:string;score?:string;readings?:string};
+/** Keep the description in the ordinary signed caption for older room peers. */
+export function clipSceneCaption(scene: Pick<SceneObservation,'kind'|'title'>, partial:boolean, note:string) {
+ const suffix = (partial?' · partial':'') + (note?` · Source: ${note}`:'');
+ const marker = scene.kind==='title' && scene.title && validSceneTitle(scene.title) &&
+   16+scene.title.length+suffix.length<=120 ? `title "${scene.title}"` :
+   scene.kind==='title'?'title card':scene.kind==='dark-transition'?'dark transition':'picture change';
+ return `Screen: ${marker}${suffix}`;
+}
+const validSceneTitle=(title:string)=>title.length>=4&&title.length<=58&&/^[\p{L}\p{N}][\p{L}\p{M}\p{N} ,.'’!?-]*$/u.test(title);
+function sceneCaptionInfo(caption:string):AutomaticCaption|undefined {
+ const match=/^Screen: (picture change|dark transition|title card|title "([^"]+)")( · partial)?(?: · Source: ([^\r\n]{1,71}))?$/.exec(caption);
+ if(!match)return;
+ const [,marker,title,partial,note]=match;
+ if(title&&!validSceneTitle(title))return;
+ const scene=title?`A title card reads “${title}”.`:marker==='title card'?'A title card appears.':
+   marker==='dark transition'?'The picture goes dark, then returns on a different shot.':'The picture cuts to a distinctly different shot.';
+ return {scene,partial:!!partial,note};
+}
+
+type AutomaticCaption={partial:boolean;possible?:boolean;note?:string;score?:string;scene?:string;readings?:string};
 function scoreCaptionInfo(caption:string):AutomaticCaption|undefined {
  const match=/^Score: ([A-Z]{2,4}) ([A-Z]{2,4}) (0|[1-9]\d?)-(0|[1-9]\d?)>(0|[1-9]\d?)-(0|[1-9]\d?)( · partial)?(?: · Source: ([^\r\n]{1,71}))?$/.exec(caption);
  if(!match)return;
@@ -69,9 +89,10 @@ function sourceNoteInfo(caption:string){
  return {note:match[5],partial:!!match[2],possible:!!match[3],score:match[4]?SCORE_CHANGE_CAPTION:undefined};
 }
 function automaticCaptionInfo(caption:string):AutomaticCaption|undefined {
- return scoreCaptionInfo(caption)||recordedCaptionInfo(caption)||sourceNoteInfo(caption);
+ return scoreCaptionInfo(caption)||sceneCaptionInfo(caption)||recordedCaptionInfo(caption)||sourceNoteInfo(caption);
 }
 export function clipSourceNote(card:Pick<ClipCard,'caption'>){return automaticCaptionInfo(card.caption)?.note}
+export function clipSceneObservation(caption:string){return sceneCaptionInfo(caption)?.scene}
 export function clipScoreObservation(caption:string){
  return automaticCaptionInfo(caption)?.score;
 }
@@ -79,13 +100,13 @@ export function clipScoreObservation(caption:string){
 /** The share composer presents a signed source note separately from the editable caption. */
 export function suggestedShareCaption(caption:string):string {
  const automatic=automaticCaptionInfo(caption);
- return automatic ? automatic.score ?? '' : caption;
+ return automatic ? automatic.score ?? automatic.scene ?? '' : caption;
 }
 
 /** Only system-generated captions without a score or sharer note need programme words. */
 export function needsProgrammeWords(caption:string):boolean {
  const info=automaticCaptionInfo(caption);
- return !!info && !info.score && !info.note;
+ return !!info && !info.score && !info.scene && !info.note;
 }
 
 export function clipScoreReadings(caption:string){
@@ -94,7 +115,7 @@ export function clipScoreReadings(caption:string){
 
 export function displayClipCaption(caption:string){
  const info=automaticCaptionInfo(caption);
- return info?.score ?? info?.note ?? (info?.possible?'Audio suggests a possible moment':info?'From the shared screen':caption);
+ return info?.score ?? info?.scene ?? info?.note ?? (info?.possible?'Audio suggests a possible moment':info?'From the shared screen':caption);
 }
 
 type ClipMoment=Pick<ClipCard,'caption'|'issuedAtMs'>;
@@ -102,7 +123,7 @@ type ClipMoment=Pick<ClipCard,'caption'|'issuedAtMs'>;
 /** A shared reference across media cards, not a capture time or match clock. */
 export function clipMomentTitle(card:ClipMoment,clock?:Intl.DateTimeFormat){
  const info=automaticCaptionInfo(card.caption);
- return info?`${info.possible?'Possible moment':'Screen clip'} · first shared ${sharedClipTime(card.issuedAtMs,clock)}`:card.caption;
+ return info?`${info.scene?'Scene clip':info.possible?'Possible moment':'Screen clip'} · first shared ${sharedClipTime(card.issuedAtMs,clock)}`:card.caption;
 }
 
 /** Manual captions stay literal in headings; controls also identify their clip. */
@@ -118,12 +139,13 @@ export function clipContextNote(card:Pick<ClipCard,'caption'>){
 /** Publication time is known; a caption's reported capture time is not inferred. */
 export function clipPresentation(card:ClipCard,description?:string,replay=false,recognition=false){
  const context=clipContextNote(card),suffix=context?` · ${context}`:'';
- const score=clipScoreObservation(card.caption);
+ const score=clipScoreObservation(card.caption),scene=clipSceneObservation(card.caption);
+ const observation=score??scene;
  return {
-  heading:replay?'Replay · earlier highlight':'Recorded highlight',
-  caption:description?(score?`${score}\n\n${description}`:description):displayClipCaption(card.caption),
+  heading:replay?'Replay · earlier highlight':scene?'Scene clip':'Recorded highlight',
+  caption:description?(observation?`${observation}\n\n${description}`:description):displayClipCaption(card.caption),
   timing:`First shared ${sharedClipTime(card.issuedAtMs)} · times supplied by the sharer${suffix}`,
-  provenance:(description?(recognition?'From the clip\'s sound.':'Written from the clip\'s sound.'):'Caption supplied by the sharer.')+suffix,
-  original:clipSourceNote(card) ?? score ?? card.caption,
+  provenance:(description?(recognition?'From the clip\'s sound.':'Written from the clip\'s sound.'):scene?'Observed on the shared screen.':'Caption supplied by the sharer.')+suffix,
+  original:clipSourceNote(card) ?? observation ?? card.caption,
  };
 }

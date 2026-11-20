@@ -57,12 +57,14 @@ test('delayed post uses a confirmed event-time frame and rejects score transitio
 });
 
 
-test('a new host starts with transcript, DeepSeek and disclosed screen scoring enabled',async()=>{
+test('a new host starts with transcript, AI commentary and disclosed screen scoring enabled',async()=>{
  const html=await readFile('index.html','utf8');
  for(const id of ['entry-transcript','transcript-opt-in','entry-commentary','commentary-opt-in','entry-score','screen-reading-opt-in']){
-  const label=html.match(new RegExp('<label><input id="'+id+'"[^>]*>[^<]*</label>'))?.[0];
+  const label=html.match(new RegExp('<label><input id="'+id+'"[^>]*>[\\s\\S]*?</label>'))?.[0];
   assert.ok(label,id);assert.match(label,/<input[^>]*\bchecked\b/);if(id.includes('score')||id==='screen-reading-opt-in')assert.match(label,/Read the scoreboard or round number on this device/);
  }
+ assert.match(html,/<select id="editor-profile"><option value="football" selected>/);
+ assert.match(html,/<p id="screen-reading-help"[^>]*>[^<]*add a score update to the room/);
  assert.doesNotMatch(html,/reaches the room only if you post it yourself/);
 });
 

@@ -120,7 +120,7 @@ test('the Editor reads up to twelve excerpts; context is refused outside the Edi
 });
 
 test('every glossary entry is within the post limits, score-free and matchable by its own terms',()=>{
- assert.deepEqual(EDITOR_PROFILES,['football','boxing','general']);assert.deepEqual(EDITOR_GLOSSARIES.general,{});
+ assert.deepEqual(EDITOR_PROFILES,['football','boxing','drama','general']);assert.deepEqual(EDITOR_GLOSSARIES.general,{});
  const bytes=t=>new TextEncoder().encode(t).length;
  for(const [key,entry] of [...Object.entries(EDITOR_GLOSSARIES.football),...Object.entries(EDITOR_GLOSSARIES.boxing)]){
   assert.equal(key,key.toLowerCase().trim());assert.ok(validateEditorFields({kind:'explainer',headline:entry.headline,significance:1},false));
@@ -705,4 +705,16 @@ test('live text permits an exact direct GOAL call but holds a thin ungrounded on
  try{await direct.say(['GOAL!',2000,6000]);await direct.until(()=>direct.f.host.list().length===1);assert.equal(direct.f.host.list()[0].text,'GOAL!')}finally{direct.close()}
  const thin=await desk(body=>result(body,{kind:'key-moment',headline:'A goal',significance:3,text:'GOAL!'}),'football',{liveText:true});
  try{await thin.say(['The ball reaches the goalmouth.',2000,6000]);await thin.until(()=>thin.bodies.length>=2&&thin.statuses.filter(s=>s==='Waiting').length>=2);assert.equal(thin.f.host.list().length,0)}finally{thin.close()}
+});
+
+test('drama dialogue is not discarded by sports correction cues or routine pacing',async()=>{
+ const d=await desk((body,n)=>{const t=body.transcripts[body.freshRefs[0]-1];return {kind:n===1?'key-moment':'quote',headline:'From the scene',significance:n===1?3:1,text:t.text,model:'deepseek-flash',evidence:[{id:t.id,revision:t.revision,quote:t.text}]};},'drama',{liveText:true});
+ try{
+  await d.say(['Mara asks Tom where he put the letters. Tom admits he burned them.',1000,3000]);
+  await d.until(()=>d.f.host.list().length===1);
+  await d.say(['Actually, I kept the envelope.',4000,6000],['No goal was ever worth this.',7000,9000]);
+  await d.until(()=>d.f.host.list().length===3);
+  assert.deepEqual(d.f.host.list().slice(1).map(p=>p.text),['Actually, I kept the envelope.','No goal was ever worth this.']);
+  assert(d.bodies.length>=3,'the uncited fresh excerpt remains queued for another request');
+ }finally{d.close()}
 });

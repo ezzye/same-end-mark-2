@@ -23,7 +23,7 @@ import type {TimelineItem} from './room-timeline';
 import type {ClipReplay} from './clip-replay-contract';
 import {stillId,type ClipStillCard} from './clip-still-contract';
 import type {ClipAudioAssetCard} from './clip-audio-asset-contract';
-import {needsProgrammeWords,clipPresentation,clipMomentTitle,clipMomentReference,clipContextNote,clipSourceNote,clipScoreObservation,clipScoreReadings,displayClipCaption,sharedClipTime,createClipClock} from './clip-presentation';
+import {needsProgrammeWords,clipPresentation,clipMomentTitle,clipMomentReference,clipContextNote,clipSourceNote,clipScoreObservation,clipSceneObservation,clipScoreReadings,displayClipCaption,sharedClipTime,createClipClock} from './clip-presentation';
 import {directorEntryEligible,directorWordCount,directorStillCurrent,type DirectorCandidate} from './stream-director-policy';
 import {captureTimelineScroll,restoreTimelineScroll,scrollTimelineLatest,captureExplicitLayoutAnchor,captureSharedReplyAnchor} from './timeline-scroll-anchor';
 
@@ -87,7 +87,7 @@ type MatchRow={type:'match';element:HTMLLIElement;label:HTMLElement;heading:HTML
 type ImageRow={type:'image';element:HTMLLIElement;title:HTMLElement;frame:HTMLElement;picture:HTMLImageElement;message:HTMLElement;button:HTMLButtonElement;timing:HTMLElement};
 type Row=AudioRow|TextRow|ClipRow|ReplayRow|TranscriptRow|CommentaryRow|MatchRow|ImageRow;
 const setText=(node:HTMLElement,text:string)=>{if(node.textContent!==text)node.textContent=text};
-const EDITOR_KIND_LABEL={'key-moment':'Key moment','update':'Live update','atmosphere':'Atmosphere','explainer':'Explainer','correction':'Correction','scene':'Setting the scene','quote':'From the commentary','recap':'Recap'} as const;
+const EDITOR_KIND_LABEL={'key-moment':'Key moment','update':'Live update','atmosphere':'Atmosphere','explainer':'Explainer','correction':'Correction','scene':'Setting the scene','quote':'In their words','recap':'Recap'} as const;
 function heldClipWords(description:ClipDescription|undefined){
  if(!description)return '';
  const samples=[...new Set(description.evidence.flatMap(({transcript:p})=>p&&typeof p.text==='string'&&p.text.trim()?[`Transcript · ${(p.sampleStartMs/1000).toFixed(1)}–${(p.sampleEndMs/1000).toFixed(1)}s: ${p.text}`]:[]))];
@@ -660,8 +660,8 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     const fallback=displayClipCaption(card.caption),context=clipContextNote(card);
     const note=clipSourceNote(card);
     row.sourceNote.hidden=!note;setText(row.sourceNote,note?`Sharer’s note · ${note}`:'');
-    const score=clipScoreObservation(card.caption);
-    const lead=score||(socialFeed&&fallback===card.caption&&fallback.trim()?fallback:'');
+    const score=clipScoreObservation(card.caption),scene=clipSceneObservation(card.caption);
+    const lead=score||scene||(socialFeed&&fallback===card.caption&&fallback.trim()?fallback:'');
     const heldDescription=!!(socialFeed&&description&&!readableNarrative(description.text));
     setText(row.description,description&&!heldDescription?`${lead?`${lead}\n\n`:''}${isRecognition(description)?'From the clip\'s sound':'Caption'}: ${description.text}`:score||lead||(heldDescription?'Words from the clip are available in details.':fallback===card.caption||note?'':fallback));const speech=sampledSpeech(description,card);setText(row.sample,description?`${isRecognition(description)?'Transcript':'Caption'} from the clip's sound. Sampled audio ${[...new Set(description.evidence.map(p=>`${(p.transcript.sampleStartMs/1000).toFixed(1)}–${(p.transcript.sampleEndMs/1000).toFixed(1)}s`))].join(', ')} · This does not describe the whole clip.${heldDescription?`\n${heldClipWords(description)}`:speech?`\n${speech}`:''}`:'');
     const title=clipMomentTitle(card,clock);setText(row.label,title);
@@ -676,6 +676,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     }
     const chipParent=socialFeed?row.details:row.element.children[0];if(row.chipRow.parentElement!==chipParent)chipParent.append(row.chipRow);
     if(score)setText(row.original,`Score reported with this clip · ${clipScoreReadings(card.caption)??score}`);
+    else if(scene)setText(row.original,`Observed on the shared screen · ${scene}`);
     else setText(row.original,`Sharer’s original caption: ${note??card.caption}`);
     let evidence='';try{evidence=eventEvidence(card.clipId)||''}catch{}setText(row.eventEvidence,evidence);row.eventEvidence.hidden=!evidence;
     setText(row.provenance,`${(card.durationMs/1000).toFixed(1)} seconds · ${(card.totalBytes/1048576).toFixed(1)} MiB · ${local?'Copy on this device':available?`${available} ${available===1?'person reports':'people report'} a copy`:'Copy availability unknown'}`);
@@ -871,7 +872,8 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
         updateClip(row,item.value,clipClock??=createClipClock(),post?undefined:relatedSpeech?.get(item.value.clipId));
         {let copy=clipCopies.get(row.element);updateScreenObservation(row.details,post&&!post.edited?post.text:'');
          if(post&&!copy){copy=document.createElement('div');copy.className='clip-editor-copy';const head=document.createElement('strong'),text=document.createElement('p'),score=document.createElement('p'),caveat=document.createElement('small');score.className='score-line';caveat.hidden=true;copy.append(head,score,text,caveat);clipCopies.set(row.element,copy);const parent=row.description.parentElement;if(parent)parent.insertBefore(copy,row.description);else row.element.append(copy)}
-         if(copy){copy.hidden=!post;if(post){const parts=splitScoreLine(post.text),[head,score,text,caveat]=copy.children as unknown as HTMLElement[];setText(head,post.edited?'':post.headline||'');head.hidden=post.edited||!post.headline;setText(score,'');score.hidden=true;setText(text,parts.prose?post.text:parts.body);setText(caveat,post.edited?'Edited by the sharer.':'');caveat.hidden=!post.edited;copy.dataset.editorPost=post.id}
+         if(copy&&!post){copy.remove();clipCopies.delete(row.element);copy=undefined;row.description.hidden=false}
+         if(copy&&post){const parts=splitScoreLine(post.text),[head,score,text,caveat]=copy.children as unknown as HTMLElement[];setText(head,post.edited?'':post.headline||'');head.hidden=post.edited||!post.headline;setText(score,'');score.hidden=true;setText(text,parts.prose?post.text:parts.body);setText(caveat,post.edited?'Edited by the sharer.':'');caveat.hidden=!post.edited;copy.dataset.editorPost=post.id
           // The stock label adds nothing beside real copy.
           row.description.hidden=!!post&&needsProgrammeWords(item.value.caption)&&row.description.textContent===displayClipCaption(item.value.caption)}}let button=shareClip?row.element.querySelector<HTMLButtonElement>('[data-action=share-clip]'):null;if(shareClip){if(!button){button=document.createElement('button');button.type='button';button.dataset.action='share-clip';button.textContent='Share';row.element.append(button)}const card=item.value;button.onclick=()=>{const kind=row!.element.dataset.postFormat;shareClip?.(card,kind==='video'||kind==='audio'||kind==='image'?kind:undefined,kind==='image'?(row!.element.dataset.shareImageId||'unavailable'):undefined)}}else button?.remove();}
       else if(item.type==='replay'&&row.type==='replay')updateReplay(row,item.value);
@@ -936,6 +938,15 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
         if(wasHidden&&usable){added=true;beforeKeys.delete(item.key)}
       }else row.element.hidden=item.type==='transcript'&&(!!item.value.uncertainStart||completeTextEnd(item.value.members.map(member=>member.text).join(' '))===0);
     }
+    // A v2 opening may be upgraded after the capability handshake. Reposition
+    // only signed dialogue cards so their exchange reads in source order; never
+    // move players or unrelated cards. A focused editor keeps its current place.
+    let nextDialogueAnchor:Element|null=null;
+    for(const item of [...displayItems].reverse()){
+      const node=rows.get(item.key)?.element;if(!node)continue;
+      if(item.type==='commentary'&&item.value.version==='semk2-commentary/4'&&item.value.dialogue&&node.nextElementSibling!==nextDialogueAnchor&&!(active&&node.contains(active)))container.insertBefore(node,nextDialogueAnchor);
+      nextDialogueAnchor=node;
+    }
     const visibleItems=displayItems.filter(item=>!rows.get(item.key)?.element.hidden);
     const parentsByTarget=new Map<string,TimelineItem>(),formKeys=new Set<string>();
     for(const item of visibleItems){const targets=replyTargets(item);if(targets[0])formKeys.add(formKey(targets[0]));for(const target of targets)parentsByTarget.set(formKey(target),item)}
@@ -947,8 +958,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
       if(!formKeys.has(key)&&view.editor?.input.value&&visibleReplyTargets.has(key)){const item=parentsByTarget.get(key)!,row=rows.get(item.key);if(view.editor)view.editor.send.disabled=false;if(row)moveView(view,row.element);if(view.list.children.length){view.list.replaceChildren();view.signature=''}}
     }
     renderOrphans(visibleItems);
-    // Existing card trees never move. Removing a barrier must not disconnect
-    // a player or retroactively group cards displayed above their own clip.
+    // Media card trees never move. Removing a barrier must not disconnect a player.
     const itemByElement=new Map(items.map(item=>[rows.get(item.key)?.element,item]));
     const displayed=[...container.children].flatMap(element=>{const item=itemByElement.get(element as HTMLLIElement);return item&&!((element as HTMLElement).hidden)?[item]:[]});
     const roles=momentRoles(displayed),continued=chatContinuations(displayed);

@@ -27,6 +27,8 @@ type Dependencies = {
   onEncoderFailure?: (detail:string) => void;
   changed: (status: string) => void;
   pacing?: ClipPacing;
+  /** False when sport words in the speech are not cues, as in a film or drama (ADR-080). */
+  spokenCues?: () => boolean;
   budget?: ClipPublicationBudget;
   fusedGoals?:()=>boolean;
   now?: () => RoundClock;
@@ -467,6 +469,7 @@ export function createClipMoments(deps: Dependencies) {
     if (entry.endMs > offset + 1000 || offset - entry.endMs > 30000 || r.ids.has(entry.id)) { r.adjacentScore.reset(); return; }
     r.ids.set(entry.id, offset);
     while (r.ids.size > 256) r.ids.delete(r.ids.keys().next().value!);
+    if (deps.spokenCues?.() === false) { r.adjacentScore.reset(); return; }
     const individual = momentSpeechHint(entry.text);
     const suppressed = r.adjacentScore.suppressIndividual(entry, offset);
     const combined = r.adjacentScore.observe(entry, offset, !!individual);
