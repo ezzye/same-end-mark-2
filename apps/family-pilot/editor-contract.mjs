@@ -106,7 +106,7 @@ export function validateEditorResult(value,transcripts,freshRefs){
  if(!keyed(value,['kind','headline','text','significance','evidence','model'],['notes','explainer','revises']))throw Error('Invalid editor result');
  // Validate compact references against the exact signed input, but preserve the
  // compact representation for the HTTP response; the client hydrates locally.
- if(value.kind==='quote'&&value.text==='FULL_DIALOGUE'){const expanded=hydrateDialogueResult(value,transcripts);if(expanded===value)throw Error('Invalid dialogue exchange');validateEditorResult(expanded,transcripts,freshRefs);return value}
+ if(value.kind==='quote'&&value.text==='FULL_DIALOGUE'&&Array.isArray(value.evidence)&&value.evidence.some(e=>e?.quote==='')){const expanded=hydrateDialogueResult(value,transcripts);if(expanded===value)throw Error('Invalid dialogue exchange');validateEditorResult(expanded,transcripts,freshRefs);return value}
  // Exchanges can contain several signed sources; normal quotes and explainers remain short.
  const dialogue=value?.kind==='quote'&&Array.isArray(value.evidence)&&(value.evidence.length>1&&(value.text===value.evidence.map(e=>e.quote).join('\n\n')||value.text===value.evidence.map(e=>transcripts.find(t=>t.id===e.id&&t.revision===e.revision)?.text).join('\n\n'))||value.evidence.length>2||value.evidence.some(e=>typeof e.quote==='string'&&(e.quote.length>120||bytes(e.quote)>160))||value.text?.length>400||bytes(value.text??'')>640);
  if(dialogue){if(!['deepseek-flash','gpt-6-luna'].includes(value.model))throw Error('Invalid editor model');validateDialogueExchange(value.text,value.evidence,transcripts)}
