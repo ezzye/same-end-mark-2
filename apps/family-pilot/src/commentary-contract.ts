@@ -17,9 +17,9 @@ export type EditorFields={kind:EditorKind;headline:string;significance:1|2|3};
 /** What is signed and shown: a post without the host-local extras. */
 export type EditorPost=CommentaryResult&EditorFields;
 /** A gateway result: the post, plus notebook notes, an optional glossary explainer and an optional developing-post reference. */
-export type EditorResult=EditorPost&{notes?:NotebookNote[];explainer?:{headline:string;text:string;evidence:CommentaryEvidence[]};revises?:string};
+export type EditorResult=EditorPost&{notes?:NotebookNote[];explainer?:{headline:string;text:string;evidence:CommentaryEvidence[]};/** Wikipedia's words about something a quoted excerpt named (ADR-081). */background?:{headline:string;text:string;evidence:CommentaryEvidence[]};/** The Editor's opinion on the post (ADR-081). */take?:{text:string;evidence:CommentaryEvidence[]};revises?:string};
 export type EditorProfile='football'|'boxing'|'drama'|'general';
-export type EditorContext={dialogue?:1|2;listing?:import('./programme-listing').ProgrammeReference;brief:string;story:{kind:EditorKind;headline:string;text:string;id?:string}[];profile?:EditorProfile;notebook?:NotebookContext;revise?:string[];explained?:string[]};
+export type EditorContext={dialogue?:1|2;listing?:import('./programme-listing').ProgrammeReference;brief:string;story:{kind:EditorKind;headline:string;text:string;id?:string}[];profile?:EditorProfile;notebook?:NotebookContext;revise?:string[];explained?:string[];/** Present when the room wants a "Worth knowing" card; the pages already shown (ADR-081). */lookedUp?:string[];/** The next name from the sharer's own listing to look up. */suggest?:{term:string;role:'name'|'film'|'series'|'cast'|'competition';year?:number};/** True when the room wants the Editor's opinion as a separate post. */take?:true};
 export const EDITOR_LIMITS=editorLimits as {excerpts:number;windowMs:number;storyPosts:number};
 export const validateEditorContext=(value:unknown):EditorContext=>editorContext(value) as EditorContext;
 export const validateEditorInput=(value:unknown,roomId:string,sourceKey:string):TranscriptEntry[]=>editorInput(value,roomId,sourceKey) as TranscriptEntry[];

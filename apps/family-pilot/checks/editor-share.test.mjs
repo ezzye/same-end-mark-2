@@ -22,6 +22,15 @@ test('exported text is the room\'s words and the room link, with nothing added',
  const text=editorShareText('  What a moment.  ',post,link);assert.equal(text,'What a moment.\n\nJoin our private watchalong: '+link);
  assert.doesNotMatch(editorShareText('Offside, explained.',{kind:'explainer'},link),/\bAI\b|glossary|can be wrong/);
 });
+test('a Worth knowing card leaves the room with its Wikipedia credit (ADR-081)',()=>{
+ const card={kind:'explainer',headline:'Ada Marlow',text:'Ada Marlow is an English footballer who plays as a winger. She joined the club in 2021.\n\nSource: Wikipedia, “Ada Marlow”.'};
+ assert.equal(editorShareCaption(card),'Ada Marlow is an English footballer who plays as a winger. She joined the club in 2021. (Wikipedia)');
+ const link='https://www.sameend.com/#room';
+ assert.match(editorShareText('Edited selection',card,link),/Wikipedia \(CC BY-SA 4\.0\) https:\/\/en\.wikipedia\.org\/wiki\/Ada_Marlow/);
+ assert.match(editorShareCaption({...card,text:card.text.replace('She joined the club in 2021.','She joined…')}),/She joined… \(Wikipedia\)$/);
+ assert.equal(editorShareCaption({kind:'atmosphere',headline:'Hot take',text:'I think they did well.'}),'Hot take (Editor’s opinion). I think they did well.');
+ assert.equal(editorShareCaption({kind:'explainer',headline:'What a penalty is',text:'A penalty is a free shot from twelve yards.'}),'What a penalty is. A penalty is a free shot from twelve yards.','glossary explainers are unchanged');
+});
 
 test('a long default opening reserves the invitation and shortened URL using the weighted X limit', async () => {
  const {default:twitterText}=await import('twitter-text');
@@ -51,4 +60,17 @@ test('a compact introduction keeps abbreviations intact and does not cut a corre
  const correction='The room initially called it a goal. The replay shows the ball went wide. '+'The published score is unchanged. '.repeat(12);
  const caption=editorShareCaption({headline:'Correction',kind:'correction',text:correction});
  assert.equal(caption,'Correction. '+correction.trim());
+});
+
+test('a default picture caption reserves space for the article, file credit and room link', async () => {
+ const {default:twitterText}=await import('twitter-text');
+ const link='https://www.sameend.com/#shared='+('x'.repeat(210));
+ const body='Alva North is an English professional footballer. '+'Another long sentence about the player and her football club. '.repeat(2).trim()+' Several clubs followed her career…';
+ const entry={kind:'explainer',headline:'Alva North',text:body+'\n\nSource: Wikipedia, “Alva North”.\n\nPicture: commons/a/ab/Alva.jpg'};
+ const text=editorShareText(editorShareCaption(entry,link,true),entry,link,true);
+ assert(text.startsWith('Alva North is an English professional footballer.'));
+ assert(text.includes('https://en.wikipedia.org/wiki/Alva_North'));
+ assert(text.includes('https://commons.wikimedia.org/wiki/File:Alva.jpg'));
+ assert(text.endsWith(link));
+ assert(twitterText.parseTweet(text).valid);
 });

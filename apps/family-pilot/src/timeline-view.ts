@@ -8,6 +8,8 @@ import {isPersistentComposerControl} from './room-composer-layout';
 import {newestFirstMoments} from './timeline-order';
 import {latestObstacles,latestPlacement} from './latest-control-layout';
 import {transcriptNeedsReview} from '../speech-concern.mjs';
+import {backgroundSource} from '../background-card.mjs';
+import {isHotTake} from '../hot-take.mjs';
 import type {MatchUpdate} from './match-contract';
 import {boundClipCaption,isRecognition,type ClipDescription} from './clip-caption-binding';
 import type {CommentaryEntry} from './commentary-room';
@@ -176,7 +178,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
   function updateSharedFallback(){if(!sharedFallback)return;sharedFallback.hidden=!sharedFallbackReady||!sharedTarget.current()||sharedTarget.matched();if(!sharedFallback.hidden)sharedFallback.textContent='This post isn’t shown in the room right now. You can browse the rest of the room.'}
   const correctionSourceRows=new Map<string,string>();
   let latestClipCopy=new Map<string,CommentaryEntry>();
-  const rows=new Map<string,Row>(),newAbove=new Set<string>(),programmeLabels=new Map<string,HTMLElement>(),mediaProof=new Map<string,{src:string;asset:string}>();let replyOptions:ReplyOptions|undefined;let textReplayNotice:(entry:FeedEntry)=>string=()=>'';let shareOwn:((entry:FeedEntry)=>void)|undefined;let shareEditor:{allowed:(entry:CommentaryEntry)=>boolean;open:(entry:CommentaryEntry)=>void}|undefined;const editorShareButtons=new WeakMap<HTMLElement,HTMLButtonElement>();const scoreLines=new WeakMap<HTMLElement,HTMLElement>(),clipCopies=new WeakMap<HTMLElement,HTMLElement>();let shareClip:((card:ClipCard,kind?:'video'|'audio'|'image',imageId?:string)=>void)|undefined;const replyViews=new Map<string,ReplyThread>();let visibleReplyTargets=new Set<string>();let orphan:{root:HTMLElement;list:HTMLElement;drafts:HTMLElement}|undefined;let replyFocus:{input:HTMLTextAreaElement;start:number|null;end:number|null;direction:'forward'|'backward'|'none'|null}|undefined;let mediaUsability:((kind:'video'|'audio',clipId:string)=>boolean)|undefined;let socialFeed=false;let lastItems:readonly TimelineItem[]=[];let programmeTime:ProgrammeTimeProvider=()=>undefined;let eventEvidence:(id:string)=>string|undefined=()=>undefined;let announcementVersion=0,readerIntent=false,preferReaderAnchor=false,editingIntent=false,initialised=false,ownedScrollY:number|undefined,ownedElementScrollTop:number|undefined;
+  const rows=new Map<string,Row>(),newAbove=new Set<string>(),programmeLabels=new Map<string,HTMLElement>(),mediaProof=new Map<string,{src:string;asset:string}>();let replyOptions:ReplyOptions|undefined;let textReplayNotice:(entry:FeedEntry)=>string=()=>'';let shareOwn:((entry:FeedEntry)=>void)|undefined;let shareEditor:{allowed:(entry:CommentaryEntry)=>boolean;open:(entry:CommentaryEntry)=>void}|undefined;const editorShareButtons=new WeakMap<HTMLElement,HTMLButtonElement>();const scoreLines=new WeakMap<HTMLElement,HTMLElement>(),backgroundLinks=new WeakMap<HTMLElement,{line:HTMLElement;credit:HTMLElement;anchor:HTMLAnchorElement;imageCredit:HTMLAnchorElement;picture:HTMLImageElement}>(),clipCopies=new WeakMap<HTMLElement,HTMLElement>();let shareClip:((card:ClipCard,kind?:'video'|'audio'|'image',imageId?:string)=>void)|undefined;const replyViews=new Map<string,ReplyThread>();let visibleReplyTargets=new Set<string>();let orphan:{root:HTMLElement;list:HTMLElement;drafts:HTMLElement}|undefined;let replyFocus:{input:HTMLTextAreaElement;start:number|null;end:number|null;direction:'forward'|'backward'|'none'|null}|undefined;let mediaUsability:((kind:'video'|'audio',clipId:string)=>boolean)|undefined;let socialFeed=false;let lastItems:readonly TimelineItem[]=[];let programmeTime:ProgrammeTimeProvider=()=>undefined;let eventEvidence:(id:string)=>string|undefined=()=>undefined;let announcementVersion=0,readerIntent=false,preferReaderAnchor=false,editingIntent=false,initialised=false,ownedScrollY:number|undefined,ownedElementScrollTop:number|undefined;
   let fragmentPositionProvider:(kind:'clip'|'transcript',id:string)=>ProgrammePosition|undefined=()=>undefined;
   let fragmentPositionSnapshot:(()=>((kind:'clip'|'transcript',id:string)=>ProgrammePosition|undefined))|undefined;
   let renderPosition:((kind:'clip'|'transcript',id:string)=>ProgrammePosition|undefined)|undefined;
@@ -734,7 +736,8 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     const citedExcerpts = new Set<string>();
     for (const item of items) {
       if (item.type !== 'commentary' || !isDeskVersion(item.value.version) ||
-          item.value.withdrawn || commentaryState(item.value) === 'stale') continue;
+          item.value.withdrawn || isHotTake(item.value) ||
+          item.value.kind==='explainer'&&!!backgroundSource(item.value.text) || commentaryState(item.value) === 'stale') continue;
       for (const {transcript} of item.value.evidence) citedExcerpts.add(citationKey(transcript));
     }
     // Signed recording positions place an excerpt only when one clip unambiguously contains it.
@@ -746,7 +749,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     const clipForPost=(entry:CommentaryEntry)=>{const ids=entry.evidence.map(proof=>fragmentClip(proof.transcript,clips,fragmentPosition)),id=ids[0];return id&&ids.every(other=>other===id)?id:undefined};
     const clipCopy=new Map<string,CommentaryEntry>();latestClipCopy=clipCopy;
     if(socialFeed)for(const item of items){
-      if(item.type!=='commentary'||!isDeskVersion(item.value.version)||item.value.withdrawn||item.value.kind==='explainer'||!item.value.text.trim()||commentaryState(item.value)==='stale'||!publicCommentary(item.value))continue;
+      if(item.type!=='commentary'||!isDeskVersion(item.value.version)||item.value.withdrawn||item.value.kind==='explainer'||isHotTake(item.value)||!item.value.text.trim()||commentaryState(item.value)==='stale'||!publicCommentary(item.value))continue;
       const id=clipForPost(item.value);
       if(!id)continue;const held=clipCopy.get(id);if(!held||(item.value.significance??1)>=(held.significance??1))clipCopy.set(id,item.value)
     }
@@ -889,8 +892,58 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
         updateScreenObservation(row.details,editor&&!e.withdrawn&&!e.edited?e.text:'');
         // Live-desk Editor posts carry a signed kind, headline and significance; their signing provenance remains in the record.
         const desk=editor&&!e.edited&&!e.withdrawn&&!!e.kind,kind=desk?e.kind!:undefined;setText(row.badge,held?'Words awaiting context':earlier?'Earlier account':kind?EDITOR_KIND_LABEL[kind]:'Live text');setText(row.headline,desk?e.headline||'':'');row.headline.hidden=held||!desk||!e.headline;if(kind){row.element.dataset.editorKind=kind;row.element.dataset.significance=String(e.significance)}else{delete row.element.dataset.editorKind;delete row.element.dataset.significance}
-        setText(row.caveat,kind==='explainer'?'General background, not taken from the broadcast.':'');row.caveat.hidden=kind!=='explainer';
-        const momentClip=socialFeed&&!e.withdrawn&&!stale?clipForPost(e):undefined,momentRow=momentClip?rows.get(`clip:${momentClip}`):undefined;if(momentClip&&momentRow?.type==='clip'&&!momentRow.element.hidden){row.clip.dataset.clipId=momentClip;row.clip.hidden=false}else{delete row.clip.dataset.clipId;row.clip.hidden=true}
+        const background=kind==='explainer'?backgroundSource(e.text):undefined;
+        const opinion=!!kind&&isHotTake(e);
+        const source=!stale&&!held?background:undefined,take=!stale&&!held&&opinion;
+        let attachment=backgroundLinks.get(row.element);
+        if(source&&!attachment){
+          const line=document.createElement('p'),credit=document.createElement('span'),anchor=document.createElement('a');
+          const imageCredit=document.createElement('a'),picture=document.createElement('img');
+          line.className='small background-source';
+          for(const link of [anchor,imageCredit]){link.target='_blank';link.rel='noopener noreferrer'}
+          line.append(credit,anchor,imageCredit);
+          picture.className='background-picture';picture.loading='lazy';picture.decoding='async';picture.referrerPolicy='no-referrer';
+          picture.alt='';picture.hidden=true;
+          picture.addEventListener('error',()=>{picture.hidden=true;imageCredit.hidden=true});
+          picture.addEventListener('load',()=>{if(picture.dataset.source){picture.hidden=false;imageCredit.hidden=!imageCredit.hasAttribute('href')}});
+          attachment={line,credit,anchor,imageCredit,picture};backgroundLinks.set(row.element,attachment);
+          row.element.insertBefore(line,row.details);row.element.insertBefore(picture,row.body);
+        }
+        if(attachment){
+          const {line,credit,anchor,imageCredit,picture}=attachment;
+          line.hidden=!source;
+          if(source){
+            const context=source.context==='cast'?'From the cast listing.':source.context==='programme'?'From the programme listing.':source.context==='competition'?'From the match listing.':'Related to a name heard in the programme.';
+            setText(credit,`Text from Wikipedia. ${context}`);
+            if(anchor.href!==source.url)anchor.href=source.url;
+            setText(anchor,`Read “${source.title}” on Wikipedia`);
+          }
+          if(source?.picture){
+            if(picture.dataset.source!==source.picture){
+              picture.dataset.source=source.picture;
+              if(source.pictureCredit){imageCredit.href=source.pictureCredit;setText(imageCredit,'Picture credit and licence')}
+              else imageCredit.removeAttribute('href');
+              imageCredit.hidden=true;picture.hidden=false;picture.src=source.picture;
+            }
+          }else{
+            picture.hidden=true;imageCredit.hidden=true;
+            if(picture.dataset.source){delete picture.dataset.source;picture.removeAttribute('src')}
+          }
+        }
+        if(source)setText(row.body,source.body);
+        if(source){
+          setText(row.badge,'Worth knowing');
+          setText(row.details.children[0] as HTMLElement,source.context?'Programme excerpt near this card':'Programme words that prompted this card');
+          row.element.dataset.background='wikipedia';
+        }else delete row.element.dataset.background;
+        if(take){setText(row.badge,'Hot take · Editor’s opinion');row.headline.hidden=true;row.element.dataset.hotTake='true'}
+        else delete row.element.dataset.hotTake;
+        setText(row.caveat,source?'Text from Wikipedia, CC BY-SA 4.0. The page was selected automatically.':kind==='explainer'&&!background?'General background, not taken from the broadcast.':'');
+        row.caveat.hidden=!row.caveat.textContent;
+        const momentClip=socialFeed&&!e.withdrawn&&!stale&&!background&&!opinion?clipForPost(e):undefined;
+        const momentRow=momentClip?rows.get(`clip:${momentClip}`):undefined;
+        if(momentClip&&momentRow?.type==='clip'&&!momentRow.element.hidden){row.clip.dataset.clipId=momentClip;row.clip.hidden=false}
+        else{delete row.clip.dataset.clipId;row.clip.hidden=true}
         updateSourceQuotes(row.quotes,displayedEvidence,kind==='correction'&&!stale&&displayedEvidence.length===1?splitScoreLine(e.text).body:undefined);row.edit.hidden=!canCorrect()||e.withdrawn||stale;row.remove.hidden=!canCorrect()||e.withdrawn;}
       else if(item.type==='transcript'&&row.type==='transcript'){const result=updateTranscript(row,item.value,active);removedFocus=result.removedFocus||removedFocus;if(result.added&&items.at(-1)?.key===item.key)added=true;
         let hasCitation = false;

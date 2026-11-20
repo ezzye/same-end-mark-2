@@ -248,7 +248,7 @@ export function createProgrammeListingController(containers:HTMLElement[],option
       const details=node('details');details.className='programme-listing';details.open=expanded;
       details.addEventListener('toggle',()=>{if(details.isConnected)expanded=details.open});
       details.append(node('summary','Programme listing (optional)'),node('p','Enter a film title and year, a programme and episode such as S02E03, or a match listing. You can add several on separate lines. Review the choices and select the one you are sharing now.'));
-      const privacy=node('p','Your pasted text is sent to public listing services. When the Editor is on, the chosen listing can help spell names already heard in the scene. The full character credits stay in your browser. Do not include private information.');privacy.className='small';details.append(privacy);
+      const privacy=node('p','Your pasted text is sent to public listing services. When the Editor is on, the chosen listing can help spell names already heard in the scene. The full character credits stay in your browser. With “Worth knowing” on, the programme’s title and its cast names are looked up on Wikipedia one at a time. Do not include private information.');privacy.className='small';details.append(privacy);
       const form=node('form'),label=node('label','Programme or match listings'),input=node('textarea');
       input.value=draft;input.maxLength=4000;input.rows=3;input.placeholder='e.g. Arsenal v Chelsea\nFrance v Germany';
       input.addEventListener('input',()=>{draft=input.value});label.append(input);form.append(label);

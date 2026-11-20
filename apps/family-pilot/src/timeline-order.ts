@@ -1,8 +1,25 @@
+import {isHotTake} from '../hot-take.mjs';
+import {isDeskVersion} from './desk-version';
+import type {CommentaryEntry} from './commentary-room';
 import type {TimelineItem} from './room-timeline';
+
+const supplement = (entry:CommentaryEntry) =>
+  isHotTake(entry) || entry.kind==='explainer';
+
+function isRelatedSupplement(item:TimelineItem, lead:TimelineItem):boolean {
+  if(item.type!=='commentary'||lead.type!=='commentary')return false;
+  const extra=item.value,report=lead.value;
+  if(!isDeskVersion(extra.version)||!isDeskVersion(report.version)||extra.edited||extra.withdrawn||
+     report.edited||report.withdrawn||!extra.roomId||extra.roomId!==report.roomId||extra.sourceKey!==report.sourceKey||
+     !report.kind||!['key-moment','update','atmosphere','scene'].includes(report.kind)||supplement(report)||!supplement(extra))return false;
+  return extra.evidence.some(({transcript:a})=>a.signature&&report.evidence.some(({transcript:b})=>
+    a.id===b.id&&a.revision===b.revision&&a.signature===b.signature));
+}
 
 /** Present the newest discovered moments first without changing source order.
  * A clip and the picture/audio entries immediately following that clip stay in
  * their existing order, so the clip remains the head of its accessible moment.
+ * A report stays ahead of adjacent opinion and background that cite its signed words.
  * Other entries, including already-grouped transcript passages, are single units.
  */
 export function newestFirstMoments(items:readonly TimelineItem[]):TimelineItem[]{
@@ -21,7 +38,10 @@ export function newestFirstMoments(items:readonly TimelineItem[]):TimelineItem[]
     }else if(current&&(item.type==='image'||item.type==='audio')&&item.value.clipId===clipId){
       current.push(item);
     }else{
-      moments.push([item]);current=undefined;clipId=undefined;
+      const latest=moments.at(-1);
+      if(latest&&isRelatedSupplement(item,latest[0]))latest.push(item);
+      else moments.push([item]);
+      current=undefined;clipId=undefined;
     }
   }
   return moments.reverse().flat();

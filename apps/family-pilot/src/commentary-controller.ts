@@ -11,6 +11,8 @@ import {createEditorNotebook} from './editor-notebook';
 import {createSessionTranscript} from './session-transcript';
 import {subedit,dropClosingQuestion} from './editor-subedit';
 import {EDITOR_GLOSSARIES} from '../editor-glossary.mjs';
+import {BACKGROUND_LIMITS,backgroundSource} from '../background-card.mjs';
+import {HOT_TAKE_HEADLINE,isHotTake} from '../hot-take.mjs';
 import {transcriptNeedsReview} from '../speech-concern.mjs';
 import {boundedRequest,CommentaryPublicLimitError,CommentaryRateLimitError,CommentaryUnavailableError} from './ai-request';
 import {randomKey} from './authority';
@@ -21,6 +23,10 @@ const MAX_PENDING_FRAMES=48,MAX_PENDING_AGE_MS=10*60*1000;
 const KEY_MOMENT_QUIET_MS=40000,MAX_EXPLAINED=24;
 // Explainers are a garnish: at most one every three minutes, and never on the heels of a correction.
 const EXPLAINER_GAP_MS=180000;
+/** "Worth knowing" cards (ADR-081): at most one in three minutes, and never the same page twice in a room. */
+const BACKGROUND_GAP_MS=180000;
+/** "Hot take" (ADR-081): the Editor's opinion, at most one in three minutes. */
+const TAKE_GAP_MS=180000;
 // Words that mean the room should hear now, not when the passage is full.
 export function isUrgentCommentary(text:string):boolean {
  if(typeof text!=='string'||!text.trim()||text.length>2000)return false;
@@ -37,7 +43,7 @@ export function isUrgentCommentary(text:string):boolean {
  });
 }
 /** What the app supplies for the live-desk Editor: the standing posts, the sharer's note and profile, and a way to replace a post. */
-export type EditorDesk={listing?:(fresh:readonly TranscriptEntry[])=>import('./commentary-contract').EditorContext['listing']|null;story:()=>StoryPost[];brief:()=>string;profile:()=>EditorProfile;/** Hold posts to the live-text house rules: full sentences, two to four of them. */liveText?:boolean;/** Gather this many fresh words, or wait this long, before writing; a decisive cue is written at once (ADR-072). */gather?:{words:number;maxMs:number};/** The score currently read from the sharer's screen, as a ready sentence, or ''. */scoreLine?:(post:EditorPost,snapshot:TranscriptEntry[])=>string;revise:(entryId:string,post:EditorPost,snapshot:TranscriptEntry[],current:()=>boolean)=>Promise<unknown>};
+export type EditorDesk={listing?:(fresh:readonly TranscriptEntry[])=>import('./commentary-contract').EditorContext['listing']|null;story:()=>StoryPost[];brief:()=>string;profile:()=>EditorProfile;/** Hold posts to the live-text house rules: full sentences, two to four of them. */liveText?:boolean;/** Gather this many fresh words, or wait this long, before writing; a decisive cue is written at once (ADR-072). */gather?:{words:number;maxMs:number};/** The score currently read from the sharer's screen, as a ready sentence, or ''. */scoreLine?:(post:EditorPost,snapshot:TranscriptEntry[])=>string;/** True while the sharer wants background from Wikipedia about names the programme says (ADR-081). */background?:()=>boolean;/** The sharer's chosen listing, for cards about the programme and its cast. Cast names leave this device one at a time, only as a lookup. */programme?:()=>{title:string;kind:string;people:readonly string[];peopleContext?:string;competition?:string;dateScope?:string}|null;/** True while the sharer wants the Editor's opinions as separate posts (ADR-081). */takes?:()=>boolean;revise:(entryId:string,post:EditorPost,snapshot:TranscriptEntry[],current:()=>boolean)=>Promise<unknown>};
 const glossaryKey=(headline:string)=>{for(const glossary of Object.values(EDITOR_GLOSSARIES as Record<string,Record<string,{headline:string}>>))for(const [key,entry] of Object.entries(glossary))if(entry.headline===headline)return key};
 type Config={available:boolean;url:string;editorialBatchMs?:number};
 type Context={roomId:string;sourceKey:string;token:string;config:Config;current:()=>boolean;active:()=>boolean;transcripts:()=>TranscriptEntry[];publish:(result:CommentaryResult|EditorPost,snapshot:TranscriptEntry[],current:()=>boolean,profile?:'drama')=>Promise<unknown>;status:(s:string)=>void;editor?:EditorDesk;request?:(body:unknown,signal:AbortSignal,purpose:'commentary',current?:()=>boolean,options?:{prepare?:()=>unknown})=>Promise<unknown>};
@@ -53,8 +59,31 @@ export function createCommentaryController(){
  let ctx:Context|undefined,enabled=false,generation=0,abort:AbortController|undefined,timer:ReturnType<typeof setTimeout>|undefined,last=0,retryNotBefore=0;const queued=new Map<string,TranscriptEntry>(),queuedAt=new Map<string,number>(),observed=new Map<string,string>();let accepted:TranscriptEntry[]=[],lastResult:CommentaryResult|undefined,omitted=false,phase='Off',correctionFence=-1,correctionEpoch=0;const attempts=new Map<string,number>();let retryJob:{snapshot:TranscriptEntry[];freshIds:Set<string>}|undefined;
  // Keep a source-switch fence through reconnects to the same room/source.
  const excludedBeforeSource=new Set<string>();let excludedScope='';
- const notebook=createEditorNotebook(),session=createSessionTranscript();let explained:string[]=[],reviseNotes:{key:string;notes:string[]}|undefined,lastKeyAt=-Infinity,lastExplainerAt=-Infinity;
+ const notebook=createEditorNotebook(),session=createSessionTranscript();
+ let explained:string[]=[],reviseNotes:{key:string;notes:string[]}|undefined,lastKeyAt=-Infinity,lastExplainerAt=-Infinity;
+ let enrichmentRoom='',lookedUp=new Map<string,string>(),suggested=new Set<string>(),lastBackgroundAt=-Infinity,lastTakeAt=-Infinity;
+ const wantsTake=(desk:EditorDesk)=>desk.takes?.()===true&&performance.now()-lastTakeAt>=TAKE_GAP_MS;
+ type Suggestion=NonNullable<import('./commentary-contract').EditorContext['suggest']>;
+ const suggestionKey=(s:Suggestion)=>`${s.role}:${s.term.toLowerCase()}:${s.year??''}`;
+ function nextSuggestion(desk:EditorDesk):Suggestion|undefined {
+  const programme=desk.programme?.();
+  if(!programme)return;
+  const {title,kind,people,peopleContext,competition,dateScope}=programme;
+  const film=peopleContext==='film cast'||/^\d{4}$/u.test(dateScope??'')||/\(\d{4}(?: film)?\)$/iu.test(title);
+  const term=film?title:title.replace(/\s+S\d{1,2}E\d{1,3}$/iu,'');
+  const year=film&&dateScope&&/^\d{4}$/u.test(dateScope)?Number(dateScope):undefined;
+  const suggestions:Suggestion[]=kind==='programme'
+   ?[{term,role:film?'film':'series',...(year?{year}:{})},...people.slice(0,10).map(term=>({term,role:'cast' as const}))]
+   :competition?[{term:competition,role:'competition'}]:[];
+  return suggestions.find(s=>s.term.trim()===s.term&&s.term.length>=3&&s.term.length<=BACKGROUND_LIMITS.term
+   &&!/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(s.term)&&!suggested.has(suggestionKey(s))&&!lookedUp.has(s.term.toLowerCase()));
+ }
+ const wantsBackground=(desk:EditorDesk)=>desk.background?.()===true&&performance.now()-lastBackgroundAt>=BACKGROUND_GAP_MS;
  function resetEditor(){notebook.clear();session.clear();if(ctx)session.reset(ctx.roomId,ctx.sourceKey);explained=[];reviseNotes=undefined;lastKeyAt=-Infinity;lastExplainerAt=-Infinity}
+ function selectEnrichmentRoom(roomId:string){
+  if(enrichmentRoom===roomId)return;
+  enrichmentRoom=roomId;lookedUp=new Map();suggested=new Set();lastBackgroundAt=-Infinity;lastTakeAt=-Infinity;
+ }
  const status=(c:Context,text:string)=>{phase=text;c.status(omitted?`${text} · Some older excerpts were not written up.`:text)};
  const markOmitted=(c:Context)=>{omitted=true;status(c,phase)};
  const stopTimer=()=>{if(timer)clearTimeout(timer);timer=undefined};
@@ -77,9 +106,19 @@ export function createCommentaryController(){
   let snapshot=editorialWindow(availableAccepted(),[...queued.values()],limits),freshIds=new Set(queued.keys()),prepared=false,snapshotCorrectionEpoch=correctionEpoch;
   const job:{state:'queued'|'inflight'|'retryable'|'completed'|'superseded'}={state:'queued'};
   // Background only: a faulty context supplier fails this attempt before any provider call.
-  let storyIds=new Map<string,string>();
+  let storyIds=new Map<string,string>(),askedBackground=false,askedTake=false,suggestion:Suggestion|undefined;
   const firstFresh=()=>snapshot.find(t=>freshIds.has(t.id)&&queued.get(t.id)===t)?.id;
-  const editorBody=()=>{if(!c.editor)return {};const key=firstFresh(),composed=composeEditorContext({listing:c.editor.listing?.(snapshot.filter(t=>freshIds.has(t.id)))??undefined,brief:c.editor.brief(),story:c.editor.story(),profile:c.editor.profile(),notebook:notebook.context(),revise:reviseNotes&&reviseNotes.key===key?reviseNotes.notes:undefined,explained});storyIds=composed.ids;return {purpose:'editor' as const,context:{...composed.context,...(c.editor.profile()==='drama'?{dialogue:2 as const}:{})}}};
+  const editorBody=()=>{
+   const desk=c.editor;
+   if(!desk)return {};
+   const key=firstFresh(),profile=desk.profile();
+   askedBackground=wantsBackground(desk);askedTake=wantsTake(desk);suggestion=askedBackground?nextSuggestion(desk):undefined;
+   const composed=composeEditorContext({listing:desk.listing?.(snapshot.filter(t=>freshIds.has(t.id)))??undefined,
+    brief:desk.brief(),story:desk.story(),profile,notebook:notebook.context(),revise:reviseNotes&&reviseNotes.key===key?reviseNotes.notes:undefined,
+    explained,lookedUp:askedBackground?[...lookedUp.values()].slice(-BACKGROUND_LIMITS.lookedUp):undefined,suggest:suggestion,take:askedTake});
+   storyIds=composed.ids;
+   return {purpose:'editor' as const,context:{...composed.context,...(profile==='drama'?{dialogue:2 as const}:{})}};
+  };
   let recoveredFrom:number|undefined;
   const rulingOvertookGoal=()=>{
    const start=recoveredFrom;
@@ -110,6 +149,9 @@ export function createCommentaryController(){
    if(!data||Object.keys(data).sort().join(',')!=='requestId,result'||data.requestId!==requestId)throw Error('Invalid response');
    if(c.editor){
     const desk=c.editor,r=validateEditorResult(data.result,snapshot) as EditorResult;
+    // A listing name is offered once: whether or not Wikipedia had a card for it, the next request moves on.
+    if(suggestion)suggested.add(suggestionKey(suggestion));
+    let posted=false;
     const protectedResult=protectUncertainScore({kind:r.kind,headline:r.headline,significance:r.significance,text:r.text,evidence:r.evidence,model:r.model},desk.profile(),snapshot,freshIds);
     if(protectedResult.recoveredGoal)recoveredFrom=snapshot.at(-1)?.startMs;
     const post:EditorPost=protectedResult.post;
@@ -142,10 +184,30 @@ export function createCommentaryController(){
      let line='';try{line=post.kind==='correction'||post.kind==='quote'?'':desk.scoreLine?.(post,snapshot)??''}catch{line=''}
      const sent=line?{...post,text:withScoreLine(post.text,line,1500,2400)}:post;
      if(target)await desk.revise(target,sent,snapshot,valid);else await c.publish(sent,snapshot,valid,desk.profile()==='drama'?'drama':undefined);
-     if(valid()){if(!protectedResult.guarded&&r.notes?.length)notebook.apply(r.notes);accepted=snapshot;lastResult=post;if(post.significance===3)lastKeyAt=now}else if(ctx===c&&enabled&&v===generation&&c.current()&&c.active())markOmitted(c);
+     if(valid()){if(!protectedResult.guarded&&r.notes?.length)notebook.apply(r.notes);accepted=snapshot;lastResult=post;posted=true;if(post.significance===3)lastKeyAt=now}else if(ctx===c&&enabled&&v===generation&&c.current()&&c.active())markOmitted(c);
     }else if(!post.text){if(valid()&&!protectedResult.guarded&&r.notes?.length)notebook.apply(r.notes);accepted=[];lastResult=undefined}
     // The glossary explainer follows the news as its own post, once per term per source.
     if(!protectedResult.guarded&&r.explainer&&!isSharerEditorAdvertising(r.explainer.text)&&!isSharerEditorAdvertising(r.explainer.headline)&&!r.explainer.evidence.some(unsafeEvidence)&&post.kind!=='correction'&&now-lastExplainerAt>=EXPLAINER_GAP_MS&&valid()){const term=glossaryKey(r.explainer.headline);if(term&&!explained.includes(term)){lastExplainerAt=now;explained=[...explained,term].slice(-MAX_EXPLAINED);await c.publish({kind:'explainer',headline:r.explainer.headline,significance:1,text:r.explainer.text,evidence:r.explainer.evidence,model:r.model},snapshot,valid).catch(()=>{})}}
+    // Supplements follow a published report. Recheck the room switches at signature time as well.
+    if(posted&&!protectedResult.guarded&&askedTake&&r.take&&wantsTake(desk)&&!isHotTake(post)
+       &&!isSharerEditorAdvertising(r.take.text)&&!r.take.evidence.some(unsafeEvidence)
+       &&['key-moment','update','atmosphere','scene'].includes(post.kind)&&valid()){
+     const allowed=()=>valid()&&wantsTake(desk);
+     try{
+      await c.publish({kind:'atmosphere',headline:HOT_TAKE_HEADLINE,significance:1,text:r.take.text,evidence:r.take.evidence,model:r.model},snapshot,allowed);
+      if(allowed())lastTakeAt=performance.now();
+     }catch{/* The report stands without the opinion. */}
+    }
+    const background=r.background,source=background?backgroundSource(background.text):undefined;
+    if(posted&&!protectedResult.guarded&&askedBackground&&background&&source?.title===background.headline
+       &&wantsBackground(desk)&&!lookedUp.has(source.title.toLowerCase())
+       &&!isSharerEditorAdvertising(background.text)&&!background.evidence.some(unsafeEvidence)&&post.kind!=='correction'&&valid()){
+     const allowed=()=>valid()&&wantsBackground(desk);
+     try{
+      await c.publish({kind:'explainer',headline:background.headline,significance:1,text:background.text,evidence:background.evidence,model:r.model},snapshot,allowed);
+      if(allowed()){lastBackgroundAt=performance.now();lookedUp.set(source.title.toLowerCase(),source.title)}
+     }catch{/* The report stands without the card. */}
+    }
     if(ctx===c&&enabled&&v===generation&&c.current()&&c.active())status(c,'Waiting');
     return;
    }
@@ -163,7 +225,7 @@ export function createCommentaryController(){
   hurry(){if(!ctx?.editor?.gather||!enabled||!queued.size)return;urgent=true;schedule()},
   /** Background for a clip caption in the Editor's voice: the sharer's note, the profile and the names the notebook holds, for spelling only. Undefined when the desk is off. */
   captionContext(){const c=ctx;if(!c?.editor||!enabled)return;try{const n=notebook.context();return composeEditorContext({brief:c.editor.brief(),story:[],profile:c.editor.profile(),notebook:{programme:n.programme,people:n.people,threads:[],settled:[]}}).context}catch{return}},
-  attach(c:Context){invalidate();const scope=c.roomId+':'+c.sourceKey;if(scope!==excludedScope){excludedBeforeSource.clear();excludedScope=scope}ctx=c;retryNotBefore=0;resetEditor();enabled=false;omitted=false;last=0;queued.clear();queuedAt.clear();attempts.clear();retryJob=undefined;correctionFence=-1;correctionEpoch=0;observed.clear();accepted=[];lastResult=undefined;status(c,c.config.available?'Off':'Unavailable')},enable(on:boolean){invalidate();retryNotBefore=0;resetEditor();enabled=on;omitted=false;queued.clear();queuedAt.clear();attempts.clear();retryJob=undefined;correctionFence=-1;correctionEpoch=0;observed.clear();accepted=[];lastResult=undefined;last=performance.now();const c=ctx;if(!c)return;if(!on){status(c,'Off');return}if(!c.config.available){enabled=false;status(c,'Unavailable');return}for(const t of c.transcripts())observed.set(t.id,JSON.stringify(t));status(c,'Waiting')},observe(){const c=ctx;if(!c||!enabled)return;if(c.editor)session.observe(c.transcripts().filter(t=>!excludedBeforeSource.has(t.id)));for(const t of c.transcripts()){if(excludedBeforeSource.has(t.id))continue;const raw=JSON.stringify(t),old=observed.get(t.id);if(old===raw)continue;observed.set(t.id,raw);
+  attach(c:Context){invalidate();const scope=c.roomId+':'+c.sourceKey;if(scope!==excludedScope){excludedBeforeSource.clear();excludedScope=scope}ctx=c;selectEnrichmentRoom(c.roomId);retryNotBefore=0;resetEditor();enabled=false;omitted=false;last=0;queued.clear();queuedAt.clear();attempts.clear();retryJob=undefined;correctionFence=-1;correctionEpoch=0;observed.clear();accepted=[];lastResult=undefined;status(c,c.config.available?'Off':'Unavailable')},enable(on:boolean){invalidate();retryNotBefore=0;resetEditor();enabled=on;omitted=false;queued.clear();queuedAt.clear();attempts.clear();retryJob=undefined;correctionFence=-1;correctionEpoch=0;observed.clear();accepted=[];lastResult=undefined;last=performance.now();const c=ctx;if(!c)return;if(!on){status(c,'Off');return}if(!c.config.available){enabled=false;status(c,'Unavailable');return}for(const t of c.transcripts())observed.set(t.id,JSON.stringify(t));status(c,'Waiting')},observe(){const c=ctx;if(!c||!enabled)return;if(c.editor)session.observe(c.transcripts().filter(t=>!excludedBeforeSource.has(t.id)));for(const t of c.transcripts()){if(excludedBeforeSource.has(t.id))continue;const raw=JSON.stringify(t),old=observed.get(t.id);if(old===raw)continue;observed.set(t.id,raw);
   // A new or revised cue fences old work, even when noisy or overlong. It
   // still must meet ordinary safeguards before entering a model request.
   const cue=c.active()&&c.editor?.profile()!=='drama'&&isCorrectionCue(t.text);

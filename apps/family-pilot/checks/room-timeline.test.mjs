@@ -770,6 +770,26 @@ test('revising a later excerpt to a pending heading keeps the earlier focused co
 });
 
 
+test('a Worth knowing card shows Wikipedia\'s words, says whose they are and links to the page (ADR-081)',()=>{
+ const f=viewFixture(),m=createRoomTimeline(),base={model:'deepseek-flash',revision:0,edited:false,withdrawn:false,version:'semk2-commentary/2',kind:'explainer',significance:1,evidence:[{transcript:{startMs:1000,endMs:2000},quote:'Ada Marlow again'}]};
+ const card={...base,id:'bg-1',headline:'Ada Marlow',text:'Ada Marlow is an English footballer who plays as a winger.\n\nSource: Wikipedia, “Ada Marlow”.'},glossary={...base,id:'bg-2',headline:'What a penalty is',text:'A penalty is a free shot from twelve yards.'};
+ for(const e of [card,glossary])m.addCommentary(e);f.view.render(m.reconcile([],[],[],[card,glossary]));f.view.render(m.reconcile([],[],[],[card,glossary]));
+ const rows=f.container.children.filter(row=>row.dataset.entryType==='commentary'),text=(row,value)=>find(row,n=>n.textContent===value);
+ const shown=rows.find(row=>row.dataset.background==='wikipedia');assert(shown);assert(text(shown,'Worth knowing'));assert(text(shown,'Ada Marlow is an English footballer who plays as a winger.'),'the source line is shown as a link, not as body text');
+ const links=[];(function walk(n){if(n.tag==='a')links.push(n);n.children.forEach(walk)})(shown);assert.equal(links.filter(link=>!link.hidden).length,1,'one visible link, however often the card is drawn');
+ assert.equal(links[0].href,'https://en.wikipedia.org/wiki/Ada_Marlow');assert.equal(links[0].textContent,'Read “Ada Marlow” on Wikipedia');assert.equal(links[0].rel,'noopener noreferrer');
+ assert(text(shown,'Text from Wikipedia. Related to a name heard in the programme.'));assert(text(shown,'Text from Wikipedia, CC BY-SA 4.0. The page was selected automatically.'));
+ const details=find(shown,n=>n.tag==='details');assert(!find(details,n=>n===links[0]),'the link is in view, not folded away with the source quotes');
+ const noPicture=find(shown,n=>n.tag==='img'&&n.className==='background-picture');assert(noPicture&&noPicture.hidden,'no picture is fetched for a card without one');
+ const pictured={...card,id:'bg-3',headline:'Northfield Ground',text:'Northfield Ground is a football stadium.\n\nSource: Wikipedia, “Northfield Ground”.\n\nPicture: commons/a/ab/Northfield_Ground.jpg'},take={...base,id:'ht-1',kind:'atmosphere',headline:'Hot take',text:'That looks soft to me.'},mood={...base,id:'at-1',kind:'atmosphere',headline:'The crowd rises',text:'The noise builds around the ground.'};
+ for(const e of [pictured,take,mood])m.addCommentary(e);f.view.render(m.reconcile([],[],[],[card,glossary,pictured,take,mood]));
+ const all=f.container.children.filter(row=>row.dataset.entryType==='commentary'),withPicture=all.find(row=>find(row,n=>n.textContent==='Northfield Ground is a football stadium.')),image=find(withPicture,n=>n.tag==='img'&&n.className==='background-picture');
+ assert.equal(image.src,'https://thumb.wikimedia.org/wikipedia/commons/thumb/a/ab/Northfield_Ground.jpg/330px-Northfield_Ground.jpg');assert.equal(image.hidden,false);assert.equal(image.referrerPolicy,'no-referrer');assert.equal(image.alt,'','a decorative thumbnail does not repeat the headline');
+ const opinion=all.find(row=>row.dataset.hotTake==='true');assert(opinion);assert(text(opinion,'Hot take · Editor’s opinion'));assert(text(opinion,'That looks soft to me.'));assert(find(opinion,n=>n.className==='card-headline').hidden,'the fixed headline is the badge, not shown twice');
+ const ordinary=all.find(row=>find(row,n=>n.textContent==='The noise builds around the ground.'));assert.equal(ordinary.dataset.hotTake,undefined);assert(text(ordinary,'Atmosphere'));
+ const plain=rows.find(row=>row.dataset.editorKind==='explainer'&&row!==shown);assert(text(plain,'Explainer'));assert(text(plain,'General background, not taken from the broadcast.'));assert.equal(plain.dataset.background,undefined);
+});
+
 test('delayed AI commentary shows the signed source offsets separately from arrival',()=>{
  const f=viewFixture(),m=createRoomTimeline(),entry={id:'comment-1',text:'A pass was described.',model:'deepseek-flash',revision:0,edited:false,withdrawn:false,evidence:[{transcript:{startMs:12000,endMs:18500},quote:'a pass'}]};
  m.addCommentary(entry);f.view.render(m.reconcile([],[],[],[entry]));const row=rowOf(f.container,'commentary');assert(row);assert(find(row,n=>typeof n.textContent==='string'&&n.textContent.includes('Source offsets 12.0–18.5s (may restart)')));assert(find(row,n=>typeof n.textContent==='string'&&n.textContent.includes('Arrived')));

@@ -718,3 +718,48 @@ test('drama dialogue is not discarded by sports correction cues or routine pacin
   assert(d.bodies.length>=3,'the uncited fresh excerpt remains queued for another request');
  }finally{d.close()}
 });
+
+test('a Worth knowing card follows the post once, only when the sharer wants background, and is then paced (ADR-081)',async()=>{
+ const text='Ada Marlow is an English footballer who plays as a winger.\n\nSource: Wikipedia, “Ada Marlow”.';
+ const withCard=body=>{const t=fresh(body);return result(body,{headline:'Marlow down the left',significance:2,background:{headline:'Ada Marlow',text,evidence:[{id:t.id,revision:0,quote:t.text}]}})};
+ const on=await desk(withCard,'football',{background:()=>true});
+ try{
+  await on.say(['And that is Ada Marlow again down the left.',2000,6000]);await on.until(()=>on.f.host.list().length===2);
+  assert.deepEqual(on.bodies[0].context.lookedUp,[],'the room asks by sending the pages it has already shown');
+  const [post,card]=on.f.host.list();assert.equal(post.kind,'update');assert.equal(card.kind,'explainer');assert.equal(card.headline,'Ada Marlow');assert.equal(card.text,text);assert.equal(card.evidence[0].quote,'And that is Ada Marlow again down the left.');
+  on.c.resetSource();
+  await on.say(['Ada Marlow wins another corner on the left.',50000,54000]);await on.until(()=>on.bodies.length===2);await on.until(()=>on.f.host.list().length===3);await new Promise(r=>setTimeout(r,40));
+  assert.equal(Object.hasOwn(on.bodies[1].context,'lookedUp'),false,'the gap is kept when the sharer switches sources');assert.equal(on.f.host.list().filter(e=>e.kind==='explainer').length,1,'and an unasked card is not shown');
+ }finally{on.close()}
+ const off=await desk(withCard,'football');
+ try{await off.say(['And that is Ada Marlow again down the left.',2000,6000]);await off.until(()=>off.f.host.list().length===1);await new Promise(r=>setTimeout(r,40));
+  assert.equal(Object.hasOwn(off.bodies[0].context,'lookedUp'),false);assert.equal(off.f.host.list().length,1,'background is the sharer\'s choice');}finally{off.close()}
+ const forged=await desk(body=>{const t=fresh(body);return result(body,{background:{headline:'Ada Marlow',text:'Ada Marlow is the best player in the world.',evidence:[{id:t.id,revision:0,quote:t.text}]}})},'football',{background:()=>true});
+ try{await forged.say(['And that is Ada Marlow again down the left.',2000,6000]);await new Promise(r=>setTimeout(r,150));assert.equal(forged.f.host.list().filter(e=>e.kind==='explainer').length,0,'wording without its Wikipedia source line is refused');}finally{forged.close()}
+});
+
+test('a Hot take follows the report as its own post, is paced, and is kept out of what the Editor reads back (ADR-081)',async()=>{
+ const withTake=body=>{const t=fresh(body);return result(body,{headline:'Marlow down the left',significance:2,take:{text:'That looks a lovely bit of play to me.',evidence:[{id:t.id,revision:0,quote:t.text}]}})};
+ const on=await desk(withTake,'football',{takes:()=>true});
+ try{
+  await on.say(['And that is Ada Marlow again down the left.',2000,6000]);await on.until(()=>on.f.host.list().length===2);
+  assert.equal(on.bodies[0].context.take,true);const [post,take]=on.f.host.list();assert.equal(post.kind,'update');assert.equal(take.kind,'atmosphere');assert.equal(take.headline,'Hot take');assert.equal(take.text,'That looks a lovely bit of play to me.');
+  on.c.enable(false);on.c.enable(true);
+  await on.say(['Ada Marlow wins another corner on the left.',50000,54000]);await on.until(()=>on.bodies.length===2);await on.until(()=>on.f.host.list().length===3);await new Promise(r=>setTimeout(r,40));
+  assert.equal(Object.hasOwn(on.bodies[1].context,'take'),false,'the gap is kept when the sharer turns the desk off and back on');assert.equal(on.f.host.list().filter(e=>e.headline==='Hot take').length,1);
+  assert(!on.bodies[1].context.story.some(p=>p.headline==='Hot take'),'the Editor is never shown its own opinion as part of the story');assert(on.bodies[1].context.story.some(p=>p.headline==='Marlow down the left'));
+ }finally{on.close()}
+ const off=await desk(withTake,'football');
+ try{await off.say(['And that is Ada Marlow again down the left.',2000,6000]);await off.until(()=>off.f.host.list().length===1);await new Promise(r=>setTimeout(r,40));assert.equal(Object.hasOwn(off.bodies[0].context,'take'),false);assert.equal(off.f.host.list().length,1,'opinion is the sharer\'s choice');}finally{off.close()}
+});
+
+test('the sharer\'s chosen programme is offered for a card first, then its cast, one name at a time (ADR-081)',async()=>{
+ const film=await desk(body=>result(body,{headline:'A quiet start',significance:2}),'drama',{background:()=>true,programme:()=>({title:'The Long Field (1998 film)',kind:'programme',people:['Bea Player','Cal Actor'],peopleContext:'film cast'})});
+ try{await film.say(['You should not have come back here.',2000,6000]);await film.until(()=>film.bodies.length>=1);
+  assert.deepEqual(film.bodies[0].context.suggest,{term:'The Long Field (1998 film)',role:'film'});assert.deepEqual(film.bodies[0].context.lookedUp,[]);
+  assert(!JSON.stringify(film.bodies[0].context).includes('Cal Actor'),'the rest of the cast stays on this device');}finally{film.close()}
+ const match=await desk(body=>result(body),'football',{background:()=>true,programme:()=>({title:'Northfield v Easton',kind:'football',people:['Ada Marlow'],competition:'Northern Cup'})});
+ try{await match.say(['And that is Ada Marlow again down the left.',2000,6000]);await match.until(()=>match.bodies.length>=1);assert.deepEqual(match.bodies[0].context.suggest,{term:'Northern Cup',role:'competition'});}finally{match.close()}
+ const none=await desk(body=>result(body),'football',{background:()=>true});
+ try{await none.say(['And that is Ada Marlow again down the left.',2000,6000]);await none.until(()=>none.bodies.length>=1);assert.equal(Object.hasOwn(none.bodies[0].context,'suggest'),false);}finally{none.close()}
+});

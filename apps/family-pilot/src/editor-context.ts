@@ -1,3 +1,5 @@
+import {backgroundSource} from '../background-card.mjs';
+import {isHotTake} from '../hot-take.mjs';
 import type {CommentaryEntry} from './commentary-room';
 import {isDeskVersion} from './desk-version';
 import {splitScoreLine} from './score-line';
@@ -27,6 +29,8 @@ export function editorStory(entries:readonly CommentaryEntry[],state:(entry:Comm
  const story:StoryPost[]=[];
  for(const entry of entries){
   if(entry.withdrawn||!entry.text.trim())continue;
+  // Opinion and Wikipedia's words are not the Editor's reporting: they stay out of the running order it reads (ADR-081).
+  if(isHotTake(entry)||entry.kind==='explainer'&&backgroundSource(entry.text))continue;
   let standing=false,current=false;try{const s=state(entry);standing=s!=='stale';current=s==='current'}catch{standing=false}
   if(!standing)continue;
   const kind=entry.kind??'update';
@@ -42,7 +46,7 @@ export function editorBrief(sourceNote:unknown):string {
  return note.length<=BRIEF_CHARS&&!control.test(note)?note:'';
 }
 
-type Parts={listing?:EditorContext['listing'];brief:string;story:readonly StoryPost[];profile:EditorProfile;notebook?:NotebookContext;revise?:readonly string[];explained?:readonly string[]};
+type Parts={listing?:EditorContext['listing'];brief:string;story:readonly StoryPost[];profile:EditorProfile;notebook?:NotebookContext;revise?:readonly string[];explained?:readonly string[];lookedUp?:readonly string[];suggest?:EditorContext['suggest'];take?:boolean};
 /** Assemble and bound the context for one request. Revisable posts are given the
  * short ids p1 to p4; `ids` maps those back to the signed posts. If the context is
  * too large the oldest posts are dropped first, then the notebook. */
@@ -51,7 +55,7 @@ export function composeEditorContext(parts:Parts):{context:EditorContext;ids:Map
  const emptyNotebook=(n:NotebookContext)=>!n.programme&&!n.people.length&&!n.threads.length&&!n.settled.length;
  for(;;){
   const ids=new Map<string,string>();
-  const context:EditorContext={brief:parts.brief,...(listing?{listing}:{}),story:story.map((post,index)=>{const id='p'+(index+1);if(post.revisable)ids.set(id,post.entryId);return {kind:post.kind,headline:post.headline,text:post.text,...(post.revisable?{id}:{})}}),profile:parts.profile,...(notebook&&!emptyNotebook(notebook)?{notebook}:{}),...(parts.revise?.length?{revise:[...parts.revise]}:{}),...(parts.explained?.length?{explained:[...parts.explained]}:{})};
+  const context:EditorContext={brief:parts.brief,...(listing?{listing}:{}),story:story.map((post,index)=>{const id='p'+(index+1);if(post.revisable)ids.set(id,post.entryId);return {kind:post.kind,headline:post.headline,text:post.text,...(post.revisable?{id}:{})}}),profile:parts.profile,...(notebook&&!emptyNotebook(notebook)?{notebook}:{}),...(parts.revise?.length?{revise:[...parts.revise]}:{}),...(parts.explained?.length?{explained:[...parts.explained]}:{}),...(parts.lookedUp?{lookedUp:[...parts.lookedUp],...(parts.suggest?{suggest:parts.suggest}:{})}:{}),...(parts.take?{take:true as const}:{})};
   try{return {context:validateEditorContext(context),ids}}catch(error){
    if(story.length)story.shift();
    else if(notebook)notebook=undefined;

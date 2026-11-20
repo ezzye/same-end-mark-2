@@ -1,3 +1,5 @@
+import {backgroundSource} from '../background-card.mjs';
+import {isHotTake} from '../hot-take.mjs';
 import {screenScoreObservationText} from './score-line';
 import {readableNarrative,publicCommentary} from './public-narrative';
 import type {TimelineItem} from './room-timeline';
@@ -60,7 +62,7 @@ export function buildReceivedRecap(items:readonly TimelineItem[], context:RecapC
       candidatesWithEvidence.push({value,order:context.discoveryOrder?.('clip',card.clipId)});
     }else if(item.type==='commentary'){
       const e=item.value;
-      if(e.withdrawn||context.commentaryState?.(e)!=='current'||!complete(e.text)||!e.evidence.length||e.evidence.some(p=>p.transcript.roomId!==e.roomId||p.transcript.sourceKey!==e.sourceKey))continue;
+      if(e.withdrawn||isHotTake(e)||e.kind==='explainer'&&backgroundSource(e.text)||context.commentaryState?.(e)!=='current'||!complete(e.text)||!e.evidence.length||e.evidence.some(p=>p.transcript.roomId!==e.roomId||p.transcript.sourceKey!==e.sourceKey))continue;
       // Match the main feed: an edited post no longer carries its original
       // signed Editor classification, even though its text remains usable.
       const correction=isDeskVersion(e.version)&&!e.edited&&e.kind==='correction';

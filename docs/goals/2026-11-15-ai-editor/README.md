@@ -267,3 +267,7 @@ The [two-match source and receiver check](../../verification/decisive-football-e
 ### 20 November 2026 — Films and scripted television
 
 The host can start a film room at the homepage. The drama Editor writes from fresh signed speech, checks its account against that speech, and can quote a full exchange by source reference. Local measured cuts, black transitions and confirmed time or title cards can lead to a clip. Online programme credits supply background in the host’s chosen listing. Character mappings and episode details that could reveal later developments stay out of the drama prompt. Audio and pictures remain outside the text provider. See [ADR-080](../../decisions/080-films-and-drama.md) for the detailed behaviour, older-client support and the limits of visual interpretation.
+
+### 20 November 2026 — Background cards and opinions
+
+The [background-card decision and evidence](../../decisions/081-worth-knowing.md) covers Wikipedia lookups grounded in current speech or a selected listing, source credits when sharing, and optional opinions checked against the programme report. The room keeps the main report when the external lookup or opinion check fails.
