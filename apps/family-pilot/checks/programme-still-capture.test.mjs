@@ -27,7 +27,7 @@ function jpeg(width,height){
     ...seg(0xc0,[8,height>>8,height&255,width>>8,width&255,1,1,17,0]),...seg(0xda,[1,1,0,0,63,0]),1,255,217]);
 }
 
-function fixture(t,{surface='browser',frames,oversizeFirst=false,title}={}){
+function fixture(t,{surface='browser',frames,oversizeFirst=false,context,publishHook}={}){
   const timesteps=new Map(),sent=[],encodes=[];
   let time=0,next=0,grabs=0,closed=0,advertising=false,overlap,clipBusy=false,room=true;
   const epoch=1_731_000_000_000;
@@ -58,10 +58,11 @@ function fixture(t,{surface='browser',frames,oversizeFirst=false,title}={}){
     }
   };
   const capture=createProgrammeStillCapture({
-    current:()=>room,busy:()=>clipBusy,advertising:()=>advertising,programmeTitle:()=>title,
+    current:()=>room,busy:()=>clipBusy,advertising:()=>advertising,programmeContext:(frame,source)=>context?.(frame,source),
     overlapsAdvertising:(start,end)=>!!overlap&&start<overlap.end&&end>overlap.start,
     publish:async (input,signal,current)=>{
       assert.equal(signal.aborted,false);
+      await publishHook?.(input,current);
       assert.equal(current(),true);
       sent.push(input);
     },
@@ -86,11 +87,11 @@ function fixture(t,{surface='browser',frames,oversizeFirst=false,title}={}){
   }
   return {capture,track,controller,until,sent,encodes,epoch,grabs:()=>grabs,closed:()=>closed,pending:()=>timesteps.size,
     advert:state=>advertising=state,overlap:span=>overlap=span,busy:state=>clipBusy=state,room:state=>room=state,
-    title:value=>title=value};
+    context:value=>context=value};
 }
 
 test('posts one paced standalone capture with tightly aligned speech and bounded JPEG fallback',async t=>{
-  const f=fixture(t,{oversizeFirst:true});
+  const f=fixture(t,{oversizeFirst:true,context:()=>({football:true})});
   await f.until(openingMs+1_500);
   assert.equal(f.grabs(),2);
   assert.equal(f.closed(),2);
@@ -101,7 +102,7 @@ test('posts one paced standalone capture with tightly aligned speech and bounded
   assert.equal(f.sent.length,0);
   await f.until(openingMs+adHoldMs+2_000);
   assert.equal(f.sent.length,1);
-  assert.equal(f.sent[0].caption,'Heard near this picture (automatic) · “The goalkeeper moves across his line.”');
+  assert.equal(f.sent[0].caption,'The commentary described the goalkeeper moving across the goal line.');
   assert.equal(f.sent[0].capturedAtMs,f.epoch+23_300);
   assert.deepEqual(f.encodes.map(({width,height})=>[width,height]),[[544,306],[432,243]]);
   assert.ok(f.sent[0].bytes.byteLength<=PROGRAMME_STILL_TARGET_BYTES);
@@ -151,15 +152,44 @@ test('a clip invalidates pending pictures, while loss of speech produces the fac
   assert.equal(f.grabs(),2);
   await f.until(openingMs+intervalMs+adHoldMs+2_000);
   assert.equal(f.sent.length,1);
-  assert.equal(f.sent[0].caption,'From the shared programme · 1:23 into this share.');
+  assert.equal(f.sent[0].caption,'A photo from the shared programme.');
 });
 
-test('captures the chosen programme title with the picture, keeping share elapsed separate from it',async t=>{
-  const f=fixture(t,{title:'The night train'});
+test('keeps the selected programme title and reading with the shutter frame instead of a later listing',async t=>{
+  const f=fixture(t,{context:()=>({title:'The night train'})});
   await f.until(openingMs+2_000);
-  f.title('The morning train');
+  f.context(()=>({title:'The morning train'}));
   await f.until(openingMs+adHoldMs+2_000);
-  assert.equal(f.sent[0].caption,'The night train · 0:23 into this share.');
+  assert.equal(f.sent[0].caption,'A photo from The night train.');
+});
+
+test('keeps a shutter reading after the later programme loses the scoreboard',async t=>{
+  const score={home:'ESP',away:'ENG',homeGoals:0,awayGoals:2};
+  const f=fixture(t,{context:()=>({title:'Spain v England',football:true,score,clock:'56:54'})});
+  await f.until(openingMs+2_000);
+  f.context(()=>({title:'Spain v England',football:true}));
+  await f.until(openingMs+adHoldMs+2_000);
+  assert.equal(f.sent[0].caption,'Spain v England. Just before the photo, the scoreboard read ESP 0–2 ENG at 56:54 on the match clock.');
+});
+
+test('a late local scoreboard conflict removes the score and keeps a useful fixture caption',async t=>{
+  const f=fixture(t,{context:()=>({football:true,title:'Spain v England',score:{home:'ESP',away:'ENG',homeGoals:0,awayGoals:2}})});
+  await f.until(openingMs+2_000);
+  f.context(()=>({title:'Spain v England',football:true,score:null}));
+  await f.until(openingMs+adHoldMs+2_000);
+  assert.equal(f.sent[0].caption,'A photo from Spain v England.');
+});
+
+test('an explicit editorial context change or scoreboard opt-out clears the held picture and its speech',async t=>{
+  const f=fixture(t,{context:()=>({title:'Spain v England',football:true})});
+  await f.until(openingMs+3_000);
+  f.capture.observeSpeech({text:'What a save!',startMs:openingMs,endMs:openingMs+2_000});
+  f.context(()=>({title:'France v Germany',football:true}));
+  f.capture.resetContext();
+  await f.until(openingMs+adHoldMs+3_000);
+  assert.equal(f.sent.length,0);
+  await f.until(openingMs+intervalMs+adHoldMs+2_000);
+  assert.equal(f.sent[0].caption,'A photo from France v Germany.');
 });
 
 test('connected clip work and a new room route veto a pending still',async t=>{
@@ -220,14 +250,14 @@ test('a programme cue brings forward a suitable frame while repeat cues respect 
   assert.equal(f.grabs(),2);
 });
 
-test('a later recognition gap preserves an earlier picture’s complete timed quotation',async t=>{
+test('a later recognition gap preserves a complete timed quotation from the earlier picture',async t=>{
   const f=fixture(t);
   await f.until(openingMs+5_000);
   const text='The circle moves across the board. The squares behind it change colour as it passes.';
   f.capture.observeSpeech({text,startMs:openingMs-200,endMs:openingMs+2_000});
   f.capture.discardSpeech(openingMs+4_000,openingMs+8_000);
   await f.until(openingMs+adHoldMs+3_000);
-  assert.ok(f.sent[0].caption.includes(text));
+  assert.equal(f.sent[0].caption,'In the programme, someone said, “The circle moves across the board.”');
 });
 
 test('a rejected recognition window cannot supply the caption of an overlapping photo',async t=>{
@@ -236,5 +266,32 @@ test('a rejected recognition window cannot supply the caption of an overlapping 
   f.capture.observeSpeech({text:'The ball crosses the line.',startMs:openingMs-200,endMs:openingMs+2_000});
   f.capture.discardSpeech(openingMs,openingMs+4_000);
   await f.until(openingMs+adHoldMs+3_000);
-  assert.match(f.sent[0].caption,/into this share/);
+  assert.equal(f.sent[0].caption,'A photo from the shared programme.');
+});
+
+test('a same-interval recognition correction replaces the previous words even when it is unusable',async t=>{
+  const f=fixture(t,{context:()=>({title:'Spain v England',football:true})});
+  await f.until(openingMs+5_000);
+  const timing={startMs:openingMs-200,endMs:openingMs+2_000};
+  f.capture.observeSpeech({text:'The referee points to the penalty spot.',...timing});
+  f.capture.observeSpeech({text:'Okay, Virgil.',...timing});
+  await f.until(openingMs+adHoldMs+3_000);
+  assert.equal(f.sent[0].caption,'A photo from Spain v England.');
+});
+
+test('losing speech permission during signing retries the same photo without speech',async t=>{
+  let f,checks=0;
+  f=fixture(t,{context:()=>({title:'The night train'}),
+    publishHook(_input,current){
+      if(++checks!==1)return;
+      f.capture.clearSpeech();
+      assert.equal(current(),false);
+      throw Error('Stale caption');
+    },
+  });
+  await f.until(openingMs+5_000);
+  f.capture.observeSpeech({text:'Watch the circle move across the board.',startMs:openingMs,endMs:openingMs+2_000});
+  await f.until(openingMs+adHoldMs+3_000);
+  assert.equal(checks,2);
+  assert.equal(f.sent[0].caption,'A photo from The night train.');
 });

@@ -125,6 +125,7 @@ import {createMediaAnchoring,automaticFollowingEligible} from './media-anchoring
 import {createClipReplayRoom} from './clip-replay-room';
 import {clipPresentation} from './clip-presentation';
 import {createProgrammeStillCapture} from './programme-still-capture';
+import {programmeStillScoreAt} from './programme-still-caption';
 import {createProgrammeStillRoom} from './programme-still-room';
 import {createProgrammeStillViewer} from './programme-still-viewer';
 import type {ProgrammeStillCard} from './programme-still-contract';
@@ -1223,11 +1224,20 @@ const programmePictures=createProgrammeStillViewer({
  current:()=>!!role&&roomProfile===CHAT_ROOM_PROFILE&&ws?.readyState===WebSocket.OPEN,
  delivery:()=>roomDelivery.current,changed:()=>queueMicrotask(renderClips),
 });
+let programmeStillContextSince=0;
 const programmeStillCapture=createProgrammeStillCapture({
  publish:programmeStills.publish,
  current:()=>matchCurrent()&&storyOwnerCurrent()&&moments.active&&$<HTMLInputElement>('clip-still-opt-in').checked,
  busy:()=>moments.inspect().publishing||clips.busy,
- advertising:programmeAdActive,overlapsAdvertising:programmeAdOverlaps,programmeTitle:()=>programmeListing.active()?.title,
+ advertising:programmeAdActive,overlapsAdvertising:programmeAdOverlaps,
+ programmeContext:(frameMonoMs,source)=>{
+  if(source!==transcriptSource||source.signal.aborted)return;
+  const football=footballEventProfile();
+  const state=football&&$<HTMLInputElement>('screen-reading-opt-in').checked?screenReading.state():undefined;
+  const reading=state?.enabled&&state.phase==='watching'
+   ?programmeStillScoreAt(state.history,frameMonoMs,Math.max(source.startedAt,programmeStillContextSince)):undefined;
+  return {football,title:programmeListing.active()?.title,...reading};
+ },
 });
 function setAutomaticPictures(enabled:boolean){
  pictures.enableAuto(enabled);
@@ -2407,7 +2417,12 @@ function syncListingProfile(){
  if(entry)entry.value=profile;
  resetScoreSelection();
 }
+function resetProgrammeStillContext(){
+ programmeStillContextSince=performance.now();
+ programmeStillCapture.resetContext();
+}
 function resetListingEditor(){
+ resetProgrammeStillContext();
  syncListingProfile();
  priorListingPosts = new Set(commentary.list().map(entry=>entry.id));
  commentaryController.resetSource();
@@ -2599,7 +2614,7 @@ function resetScoreSelection() {
  hostProgrammeEvents?.scoreCandidates.clear();
  programmeEventTick();
 }
-$('screen-reading-opt-in').onchange=()=>{resetScoreSelection();syncScreenReading()};
+$('screen-reading-opt-in').onchange=()=>{resetProgrammeStillContext();resetScoreSelection();syncScreenReading()};
 $('editor-profile').addEventListener('change',()=>{
  resetScoreSelection();
  const listing=programmeListing.active();

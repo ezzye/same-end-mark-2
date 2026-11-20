@@ -1,0 +1,135 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {build} from 'esbuild';
+
+const bundle=await build({stdin:{contents:`
+  export * from './src/programme-still-caption';
+  export {validProgrammeStillCaption} from './src/programme-still-contract';
+`,resolveDir:process.cwd()},bundle:true,format:'esm',write:false});
+const {programmeStillCaption,programmeStillScoreAt,programmeStillSpeechText,validProgrammeStillCaption}=
+  await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].text).toString('base64'));
+
+const at=56_340;
+const score={home:'ESP',away:'ENG',homeGoals:0,awayGoals:2};
+const title='Spain v England';
+const football={title,football:true};
+const speech=(text,startMs=at-1_700,endMs=at+300)=>({text,startMs,endMs});
+const reading=(sampleMonoMs,clock,extra={})=>({score,clock,sampleMonoMs,confirmed:true,atMs:1_700_000_000_000+sampleMonoMs,...extra});
+const garbledHandball='There was claiming a handball against the Manchester City man.';
+
+test('a football caption combines the selected fixture with grounded play and an attributed scoreboard reading',()=>{
+  const caption=programmeStillCaption([
+    speech('Okay, Virgil.'),
+    speech('The goalkeeper tips the ball over the bar!',at-2_900,at-500),
+  ],at,{...football,score,clock:'56:54'});
+  assert.equal(caption,'Spain v England. The commentator described the goalkeeper tipping the ball over the bar. Just before the photo, the scoreboard read ESP 0–2 ENG at 56:54 on the match clock.');
+});
+
+test('keeps a clear nearby football action even when an adjacent segment is malformed',()=>{
+  const words='The defender gets a foot to the ball before the striker can shoot.';
+  assert.equal(programmeStillCaption([
+    speech(garbledHandball),
+    speech(words,at-3_000,at-750),
+  ],at,football),`Spain v England. The commentator said, “${words}”`);
+});
+
+test('reports a clear handball topic without repeating the malformed sentence, team or decision',()=>{
+  assert.equal(programmeStillCaption([speech(garbledHandball)],at,{...football,score}),
+    'Spain v England. The commentary mentioned a possible handball. Just before the photo, the scoreboard read ESP 0–2 ENG.');
+  for(const earlier of ['On the replay now.','That was during last season.','No handball.']){
+    assert.equal(programmeStillCaption([speech(earlier,at-2_000,at),speech(garbledHandball)],at,football),
+      'A photo from Spain v England.');
+  }
+});
+
+test('recovers a clear corner call from noisy speech without forwarding uncertainty or names',()=>{
+  for(const text of ['He wins the corner.','Still going, Belling him and he wins the corner. That’s good, that’s.']){
+    assert.equal(programmeStillCaption([speech(text)],at,football),'Spain v England. The commentator called a corner.');
+  }
+  for(const text of ['He might win a corner.','Last season he won a corner.','He wins the corner?']){
+    assert.equal(programmeStillCaption([speech(text)],at,football),'A photo from Spain v England.');
+  }
+  assert.equal(programmeStillCaption([speech('It’s a corner.'),speech('No, it’s a goal kick instead.',at+500,at+1_700)],at,football),
+    'A photo from Spain v England.');
+});
+
+test('a fixture and a read score stand alone when nearby speech is filler, past, disputed, or incomplete',()=>{
+  const expected='Spain v England. Just before the photo, the scoreboard read ESP 0–2 ENG.';
+  for(const text of [
+    'Okay, Virgil.',
+    'Manchester City and then the handball it wasn’t, he did with, on the.',
+    'It’s a goal? I think it might be.',
+    'What a goal last season for Cape Verde. Colombia were level at the break.',
+    'Here is another look. The goalkeeper tips the ball over the bar.',
+    'He gets there first.',
+    'The shot goes to the',
+    '[Crowd cheering]',
+  ])assert.equal(programmeStillCaption([speech(text)],at,{...football,score}),expected,text);
+});
+
+test('an adjacent correction vetoes a goal or penalty call before the photo is sent',()=>{
+  for(const [call,correction] of [
+    ['It’s a goal.','No goal. The offside flag goes up.'],
+    ['That’s a penalty.','No, never a penalty.'],
+    ['The referee gives a penalty.','VAR review.'],
+  ]){
+    const caption=programmeStillCaption([speech(call),speech(correction,at+500,at+1_700)],at,football);
+    assert.doesNotMatch(caption,/called a goal|penalty had been awarded|gives a penalty/i);
+  }
+  assert.equal(programmeStillCaption([speech('The referee points to the spot.')],at,football),
+    'Spain v England. The commentator said a penalty had been awarded.');
+});
+
+test('speech source timestamps bound caption evidence independently of recognition arrival time',()=>{
+  const text='What a save!';
+  assert.equal(programmeStillCaption([
+    speech(text,at-9_000,at-3_001),
+    speech(text,at+2_001,at+3_000),
+    speech(text,at-10_001,at+100),
+  ],at,football),'A photo from Spain v England.');
+  assert.equal(programmeStillCaption([speech(text,at+1_000,at+2_500)],at,football),
+    'Spain v England. The commentator described a save.');
+});
+
+test('general programme captions preserve useful narration without guessing what is visible',()=>{
+  assert.equal(programmeStillCaption([speech('Watch the circle move across the board.')],at),
+    'In the programme, someone said, “Watch the circle move across the board.”');
+  assert.equal(programmeStillCaption([speech('Okay, Virgil.')],at,{title:'The night train'}),
+    'A photo from The night train.');
+  assert.equal(programmeStillCaption([],at),'A photo from the shared programme.');
+  assert.equal(programmeStillSpeechText('[music]'), '');
+  assert.equal(programmeStillSpeechText('Order now. Terms and conditions apply.'), '');
+  assert.equal(programmeStillSpeechText('[crowd] The goalkeeper gathers the ball.'),'The goalkeeper gathers the ball.');
+});
+
+test('photo captions satisfy text and UTF-8 protocol limits without cutting a sentence',()=>{
+  const label='界'.repeat(240);
+  const words='The '+('界'.repeat(25)+' ').repeat(7)+'train is here.';
+  const caption=programmeStillCaption([speech(words)],at,{title:label});
+  assert.ok(caption.startsWith(label+'.'));
+  assert.ok(caption.endsWith('train is here.”'));
+  assert.ok(validProgrammeStillCaption(caption));
+  assert.ok(Buffer.byteLength(caption)<1800);
+  assert.equal(programmeStillCaption([],at,{title:'界'.repeat(241)}),'A photo from the shared programme.');
+  assert.equal(programmeStillCaption([],at,{title:'The\u202enight train'}),'A photo from the shared programme.');
+});
+
+test('the latest confirmed pre-shutter scoreboard supplies an observed clock without extrapolation',()=>{
+  const history=[reading(42_000,'56:42',{confirmed:false}),reading(54_000,'56:54'),reading(67_000,'57:07',{score:{...score,homeGoals:1}})];
+  assert.deepEqual(programmeStillScoreAt(history,at,30_000),{score,clock:'56:54'});
+  assert.deepEqual(programmeStillScoreAt([reading(51_000),reading(54_000)],at,30_000),{score});
+  assert.deepEqual(programmeStillScoreAt([reading(53_900,'56:54'),reading(54_000,'56:54')],at,30_000),{score});
+});
+
+test('stale, future, ineligible-source, corrected, and replay-like OCR readings cannot supply match details',()=>{
+  assert.equal(programmeStillScoreAt([reading(44_339,'56:54')],at,30_000),undefined);
+  assert.equal(programmeStillScoreAt([reading(at+1,'56:54')],at,30_000),undefined);
+  assert.equal(programmeStillScoreAt([reading(54_000,'56:54')],at,55_000),undefined);
+  assert.equal(programmeStillScoreAt([reading(51_000,'56:51'),reading(54_000,'56:54')],at,52_000),undefined);
+  assert.deepEqual(programmeStillScoreAt([reading(54_000,'56:54',{confirmed:false})],at,30_000),{score:null});
+  assert.deepEqual(programmeStillScoreAt([reading(50_000,'56:54'),reading(55_000,'56:52')],at,30_000),{score:null});
+  assert.deepEqual(programmeStillScoreAt([
+    reading(51_000,'56:51'),reading(54_000,'56:54'),
+    reading(at+1,'56:57',{score:{...score,homeGoals:1},confirmed:false}),
+  ],at,30_000),{score:null});
+});
