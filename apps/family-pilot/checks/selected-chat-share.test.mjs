@@ -6,7 +6,7 @@ const bundle=await build({stdin:{contents:"export * from './src/selected-chat-sh
 const mod=new Module(process.cwd()+'/chat-test.cjs');mod.filename=process.cwd()+'/chat-test.cjs';mod._compile(bundle.outputFiles[0].text,mod.filename);
 class Element {
  constructor(tag){Object.assign(this,{tag,children:[],listeners:{},hidden:false,value:'',textContent:'',open:false,style:{},dataset:{}})}
- append(...nodes){this.children.push(...nodes)} replaceChildren(...nodes){this.children=[...nodes]} insertBefore(node,before){this.children.splice(this.children.indexOf(before),0,node)} setAttribute(){} addEventListener(type,fn){(this.listeners[type]??=[]).push(fn)} dispatch(type){for(const fn of this.listeners[type]||[])fn()} showModal(){this.open=true} close(){this.open=false;this.dispatch('close')} focus(){} click(){this.onclick?.()}
+ append(...nodes){this.children.push(...nodes)} replaceChildren(...nodes){this.children=[...nodes]} insertBefore(node,before){this.children.splice(this.children.indexOf(before),0,node)} setAttribute(){} removeAttribute(name){delete this[name]} addEventListener(type,fn){(this.listeners[type]??=[]).push(fn)} dispatch(type){for(const fn of this.listeners[type]||[])fn()} showModal(){this.open=true} close(){this.open=false;this.dispatch('close')} focus(){} click(){this.onclick?.()}
 }
 const defer=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b});return {promise,resolve,reject}};
 const tick=()=>new Promise(r=>setTimeout(r,0));
