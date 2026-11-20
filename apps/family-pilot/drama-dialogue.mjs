@@ -58,3 +58,28 @@ export function dramaQuotationsMatch(copy, sourceTexts) {
  return [...copy.matchAll(/["“]([^"“”]+)["”]/gu)].every(([, words]) =>
   sources.some(source => source.includes(normalise(words))));
 }
+
+// A broad narrative draft cannot be published with only two citation slots.
+// Retell a single turn using the freshest substantial cited utterance and the
+// preceding cited utterance. All identities still refer to the signed records.
+export function narrowerDramaPassage(evidence, transcripts, freshEntries) {
+ if (!Array.isArray(evidence) || !evidence.length || evidence.length > 12) return;
+ const sources = new Set();
+ for (const raw of evidence) {
+  const item = resolveDramaCitation(raw, transcripts);
+  if (!item || typeof item.quote !== 'string' || !item.quote.trim()) return;
+  const ref = String(item.ref);
+  if (!/^(?:[1-9]|1[0-2])$/.test(ref)) return;
+  const source = transcripts[Number(ref)-1];
+  if (!source || !source.text.includes(item.quote)) return;
+  sources.add(source);
+ }
+ const cited = transcripts.filter(t => sources.has(t));
+ if (!cited.length || (cited.length <= 2 && cited.length === transcripts.length)) return;
+ const fresh = cited.filter(t => !freshEntries || freshEntries.has(t));
+ const focus = fresh.filter(t => t.text.trim().split(/\s+/u).length >= 4).at(-1) ?? fresh.at(-1);
+ if (!focus) return;
+ if (cited.length <= 2) return cited;
+ const index = cited.indexOf(focus);
+ return index ? [cited[index-1],focus] : cited.slice(0,2);
+}

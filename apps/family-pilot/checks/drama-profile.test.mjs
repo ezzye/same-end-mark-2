@@ -99,3 +99,27 @@ test('a narrative citation can recover a uniquely matching string while dialogue
  assert.equal(dramaQuotationsMatch('Someone answers “I burned the letters.”',heard.map(t=>t.text)),true);
  assert.equal(dramaQuotationsMatch('Someone answers “I lost the letters.”',heard.map(t=>t.text)),false);
 });
+
+test('a broad real-film narrative is retold against two exact signed sources and checked again',async()=>{
+ const wide={...post,evidence:scene.map((line,index)=>({ref:String(index+1),quote:line.text}))};
+ const focused={...post,text:'The search for the letters ends with an admission that they were burned.',evidence:[{ref:'1',quote:scene[1].text},{ref:'2',quote:scene[2].text}]};
+ const sent=[];
+ const writer=createDeepseekCommentary({apiKey:'test',standard:'gist',fetchImpl:async(_u,o)=>{
+  sent.push(JSON.parse(o.body));return reply([wide,focused,{supported:true}][sent.length-1]);
+ }});
+ const r=await writer({purpose:'editor',transcripts:scene,freshRefs:[1,2,3],context:{brief:'',story:[],profile:'drama',dialogue:1}});
+ assert.equal(sent.length,3);assert.deepEqual(JSON.parse(sent[1].messages[1].content).excerpts.map(x=>x.text),scene.slice(1).map(x=>x.text));
+ assert.deepEqual(r.evidence.map(e=>e.id),['b','c']);assert.equal(r.text,focused.text);
+});
+
+test('the final drama writer cannot see an uncited speaker name from the wider exchange', async () => {
+ const calls=[];
+ const final={kind:'update',headline:'The letters are gone',text:'The letters were burned the night someone left.',significance:2,evidence:[{ref:'1',quote:scene[2].text}]};
+ const writer=createDeepseekCommentary({apiKey:'test',standard:'gist',fetchImpl:async(_u,o)=>{
+  calls.push(JSON.parse(o.body));
+  return reply([{...post,evidence:[{ref:'3',quote:scene[2].text}]},final,{supported:true}][calls.length-1]);
+ }});
+ const r=await writer({purpose:'editor',transcripts:scene,context:{profile:'drama',dialogue:1,brief:'',story:[]},freshRefs:[3]});
+ assert.equal(r.text,final.text);assert.equal(calls.length,3);assert.doesNotMatch(calls[1].messages[1].content,/Mara|Tom/);
+ assert.deepEqual(r.evidence.map(e=>e.id),['c']);
+});

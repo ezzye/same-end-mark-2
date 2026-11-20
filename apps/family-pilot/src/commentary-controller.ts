@@ -123,7 +123,7 @@ export function createCommentaryController(){
     const latest=desk.story().at(-1);if(latest?.text.trim().endsWith('?')&&post.kind!=='quote'&&post.kind!=='explainer')post.text=dropClosingQuestion(post.text);
     // A developing post is compared with the others, not with the post it replaces.
     const target=!protectedResult.guarded&&r.revises?storyIds.get(r.revises):undefined;
-    const key=firstFresh(),faults=post.text&&!protectedResult.guarded?subedit(post,desk.story().filter(p=>p.entryId!==target),notebook.context().people.map(p=>p.name),{liveText:desk.liveText===true}):[];
+    const key=firstFresh(),faults=post.text&&!protectedResult.guarded&&!(desk.profile()==='drama'&&post.kind==='quote')?subedit(post,desk.story().filter(p=>p.entryId!==target),notebook.context().people.map(p=>p.name),{liveText:desk.liveText===true}):[];
     // Even important or guarded results must be readable; a recovered direct goal is safe to report immediately.
     const bareGoal=/^\s*goal\s*!+\s*$/iu.test(post.text);
     const directGoal=bareGoal&&post.evidence.some(e=>/^\s*goal\s*!+\s*$/iu.test(e.quote))&&!snapshot.some(t=>goalDecisionPending(t.text)||/\b(?:replay|replayed|earlier|if|would|could|might|no goal|not a goal)\b/iu.test(t.text));
