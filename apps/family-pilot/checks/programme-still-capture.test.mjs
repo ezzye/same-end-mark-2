@@ -357,3 +357,33 @@ test('a blank shutter-time OCR result arriving during signing retries with fixtu
   assert.equal(checks,2);
   assert.equal(f.sent[0].caption,'A photo from Spain v England.');
 });
+
+test('a captured pair survives ordinary OCR gaps but not a competing pairing during signing',async t=>{
+  let f,checks=0;
+  f=fixture(t,{
+    context:()=>({football:true,priorTeams:['ESP','ENG']}),
+    publishHook(input,current){
+      if(++checks!==1)return;
+      assert.equal(input.caption,'Earlier in this broadcast, the scoreboard listed ESP and ENG.');
+      f.context(()=>({football:true,priorTeams:null}));
+      assert.equal(current(),false);
+      throw Error('Superseded labels');
+    },
+  });
+  await f.until(openingMs+2_000);
+  f.context(()=>({football:true,score:null}));
+  await f.until(openingMs+adHoldMs+3_000);
+  assert.equal(checks,2);
+  assert.equal(f.sent[0].caption,'A photo from the shared football coverage.');
+});
+
+test('switching off screen reading invalidates the held pair and subsequent photos omit it',async t=>{
+  const f=fixture(t,{context:()=>({football:true,priorTeams:['ESP','ENG']})});
+  await f.until(openingMs+3_000);
+  f.context(()=>({football:true}));
+  f.capture.resetContext();
+  await f.until(openingMs+adHoldMs+3_000);
+  assert.equal(f.sent.length,0);
+  await f.until(openingMs+intervalMs+adHoldMs+2_000);
+  assert.equal(f.sent[0].caption,'A photo from the shared football coverage.');
+});

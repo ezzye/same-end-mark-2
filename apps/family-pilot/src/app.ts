@@ -125,7 +125,7 @@ import {createMediaAnchoring,automaticFollowingEligible} from './media-anchoring
 import {createClipReplayRoom} from './clip-replay-room';
 import {clipPresentation} from './clip-presentation';
 import {createProgrammeStillCapture} from './programme-still-capture';
-import {programmeStillScoreAt} from './programme-still-caption';
+import {programmeStillScoreAt,programmeStillTeamsAt} from './programme-still-caption';
 import {createProgrammeStillRoom} from './programme-still-room';
 import {createProgrammeStillViewer} from './programme-still-viewer';
 import type {ProgrammeStillCard} from './programme-still-contract';
@@ -1234,10 +1234,12 @@ const programmeStillCapture=createProgrammeStillCapture({
   if(source!==transcriptSource||source.signal.aborted)return;
   const football=footballEventProfile();
   const listing=programmeListing.active();
-  const reading=football&&$<HTMLInputElement>('screen-reading-opt-in').checked
-   ?programmeStillScoreAt(screenReading.recentPhotoScores(),frameMonoMs,Math.max(source.startedAt,programmeStillContextSince)):undefined;
+  const samples=football&&$<HTMLInputElement>('screen-reading-opt-in').checked?screenReading.recentPhotoScores():[];
+  const since=Math.max(source.startedAt,programmeStillContextSince);
+  const reading=programmeStillScoreAt(samples,frameMonoMs,since);
+  const priorTeams=programmeStillTeamsAt(samples,frameMonoMs,since);
   return {football,title:listing?.title,teams:listing?.teams,
-   fixtureNote:football&&!listing?$<HTMLInputElement>('moments-source-note').value:undefined,...reading};
+   fixtureNote:football&&!listing?$<HTMLInputElement>('moments-source-note').value:undefined,...reading,...priorTeams};
  },
 });
 function setAutomaticPictures(enabled:boolean){

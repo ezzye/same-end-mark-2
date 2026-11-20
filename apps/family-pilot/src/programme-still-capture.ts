@@ -100,11 +100,12 @@ export function createProgrammeStillCapture(deps:Dependencies){
   function clearSpeech(r:Run){
     r.speech.length=0;
   }
-  function frameContext(r:Run,mono:number){
+  function frameContext(r:Run,mono:number):ProgrammeStillContext|undefined{
     // Unavailable optional evidence must not suppress the picture.
     try{
       const local=deps.programmeContext?.(mono,r.source);
-      if(local)return {...local,teams:local.teams?.slice(),score:local.score?{...local.score}:local.score};
+      if(local)return {...local,teams:local.teams?.slice(),score:local.score?{...local.score}:local.score,
+        priorTeams:local.priorTeams?[...local.priorTeams]:local.priorTeams};
     }catch{}
   }
   function delay(r:Run,ms:number){
@@ -170,9 +171,12 @@ export function createProgrammeStillCapture(deps:Dependencies){
         r.nextAt=Math.max(r.nextAt,at+PROGRAMME_STILL_PACING.intervalMs-PROGRAMME_STILL_PACING.adHoldMs);
         const captionAt=()=>{
           const latest=frameContext(r,mono);
-          const updatedScore=latest?.score!==undefined&&latest.title===context?.title&&
-            latest.fixtureNote===context?.fixtureNote&&latest.football===context?.football;
-          const evidence=updatedScore?{...context,score:latest.score,clock:latest.clock}:context;
+          const sameContext=latest&&latest.title===context?.title&&latest.fixtureNote===context?.fixtureNote&&latest.football===context?.football;
+          const evidence=sameContext?{
+            ...context,
+            ...(latest.score!==undefined?{score:latest.score,clock:latest.clock}:{}),
+            ...(latest.priorTeams!==undefined?{priorTeams:latest.priorTeams}:{}),
+          }:context;
           return programmeStillCaption(r.speech,mono-r.source.startedAt,evidence);
         };
         let superseded=false;

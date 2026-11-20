@@ -10,12 +10,14 @@ export type ProgrammeStillContext={
   football?:boolean;
   fixtureNote?:string;
   teams?:readonly string[];
-  // An explicit null vetoes a previously saved reading when evidence conflicts.
+  // An explicit null vetoes previously saved scoreboard evidence.
   score?:NonNullable<ScreenReading['score']>|null;
   clock?:string;
+  priorTeams?:readonly [string,string]|null;
 };
 
 const MAX_SCORE_AGE_MS=12_000;
+const MAX_PRIOR_TEAMS_AGE_MS=75_000;
 const SCORE_CHANGE_MARGIN_MS=3_000;
 const SCORE_CONFIRMATION_GAP_MS=18_000;
 const MAX_SPEECH_SEGMENT_MS=10_000;
@@ -34,6 +36,7 @@ const footballClause=/^(?:The|A|An) (?:goalkeeper|keeper|referee|assistant refer
 const generalClause=/^(?:(?:The|A|An)\s+\p{L}|Watch (?:the|a|an)\s+\p{L})/u;
 const unfinishedClause=/\b(?:a|an|the|this|that|to|at|from|for|with|and|or|but)[.!]$/i;
 const sentenceEnding=/[.!?]$/;
+const teamCode=/^[A-Z]{2,4}$/;
 const knownTeamCodes=new Map([
   ['england','ENG'],['spain','ESP'],['france','FRA'],['germany','GER'],
   ['liverpool','LIV'],['manchester city','MCI'],['manchester united','MUN'],['arsenal','ARS'],['chelsea','CHE'],
@@ -118,6 +121,30 @@ export function programmeStillScoreAt(history:Readonly<ScreenReadingState['histo
   return {score:{...score}};
 }
 
+/** A scoreboard may disappear during a replay or graphic. Prior team labels
+ * can orient the reader without carrying its former score or clock forward. */
+export function programmeStillTeamsAt(history:Readonly<ScreenReadingState['history']>, frameMonoMs:number, sourceStartedAt:number):Pick<ProgrammeStillContext,'priorTeams'>|undefined{
+  if(!Number.isFinite(frameMonoMs)||!Number.isFinite(sourceStartedAt)||frameMonoMs<sourceStartedAt)return;
+  const start=Math.max(sourceStartedAt,frameMonoMs-MAX_PRIOR_TEAMS_AGE_MS);
+  const readings=history.flatMap(({score,confirmed,sampleMonoMs})=>validScore(score)&&
+    sampleMonoMs>=start&&sampleMonoMs<=frameMonoMs+SCORE_CHANGE_MARGIN_MS?[{score,confirmed,sampleMonoMs}]:[])
+    .sort((a,b)=>a.sampleMonoMs-b.sampleMonoMs);
+  const latest=readings.at(-1);
+  if(!latest)return;
+  const {home,away}=latest.score;
+  if(readings.some(({score})=>!(
+    score.home===home&&score.away===away||score.home===away&&score.away===home
+  )))return {priorTeams:null};
+  for(let i=1;i<readings.length;i++){
+    const before=readings[i-1],after=readings[i];
+    const gap=after.sampleMonoMs-before.sampleMonoMs;
+    if(after.sampleMonoMs<=frameMonoMs&&after.confirmed&&gap>0&&gap<=SCORE_CONFIRMATION_GAP_MS&&
+      sameScore(before.score,after.score))return {priorTeams:[after.score.home,after.score.away]};
+  }
+  // A solitary observation at the shutter cannot corroborate a saved pair.
+  if(latest.sampleMonoMs>=frameMonoMs-SCORE_CHANGE_MARGIN_MS)return {priorTeams:null};
+}
+
 export function programmeStillSpeechText(text:string):string{
   // ASR labels describe the audio, not words a person said.
   const clean=text.replace(/\[[^\]]*\]|\([^)]*\)|[♪♫♬]+/gu,' ').replace(/\s+/g,' ').trim();
@@ -193,7 +220,7 @@ function knownFixtureTeam(name:string){
 
 function fixtureAgrees(teams:readonly string[]|undefined,score:NonNullable<ScreenReading['score']>|undefined){
   if(!score||teams?.length!==2)return true;
-  const hasExplicitCodes=teams.every(name=>/^[A-Z]{2,4}$/.test(name));
+  const hasExplicitCodes=teams.every(name=>teamCode.test(name));
   const codes=teams.map(name=>hasExplicitCodes?name:knownTeamCodes.get(name.toLowerCase()));
   if(codes.some(code=>!code))return true;
   const observed=[score.home,score.away];
@@ -216,7 +243,10 @@ export function programmeStillCaption(speech:readonly ProgrammeStillSpeech[], at
   const clock=clockSeconds(context.clock)!==undefined?` at ${context.clock} on the match clock`:'';
   const reading=score?`Just before the photo, the scoreboard read ${score.home} ${score.homeGoals}–${score.awayGoals} ${score.away}${clock}.`:'';
   const subject=title?(spoken||reading?endSentence(title):endSentence(`A photo from ${title}`)):'';
-  const caption=[subject,spoken,reading].filter(Boolean).join(' ');
+  const prior=football&&!title&&!reading?context.priorTeams:undefined;
+  const previous=prior&&prior[0]!==prior[1]&&prior.every(code=>teamCode.test(code))
+    ?`Earlier in this broadcast, the scoreboard listed ${prior[0]} and ${prior[1]}.`:'';
+  const caption=[subject,spoken,reading,previous].filter(Boolean).join(' ');
   if(validProgrammeStillCaption(caption))return caption;
   return football?'A photo from the shared football coverage.':'A photo from the shared programme.';
 }

@@ -6,7 +6,7 @@ const bundle=await build({stdin:{contents:`
   export * from './src/programme-still-caption';
   export {validProgrammeStillCaption} from './src/programme-still-contract';
 `,resolveDir:process.cwd()},bundle:true,format:'esm',write:false});
-const {programmeStillCaption,programmeStillScoreAt,programmeStillSpeechText,validProgrammeStillCaption}=
+const {programmeStillCaption,programmeStillScoreAt,programmeStillSpeechText,programmeStillTeamsAt,validProgrammeStillCaption}=
   await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].text).toString('base64'));
 
 const at=56_340;
@@ -176,4 +176,40 @@ test('blank or ambiguous OCR near either side of the shutter vetoes earlier conf
   assert.deepEqual(programmeStillScoreAt([...pair,reading(at-50,undefined,missing)],at,30_000),{score:null});
   assert.deepEqual(programmeStillScoreAt([...pair,reading(at+50,undefined,missing)],at,30_000),{score:null});
   assert.deepEqual(programmeStillScoreAt([...pair,reading(at+3_001,undefined,missing)],at,30_000),{score,clock:'56:53'});
+});
+
+test('a missing score graphic can use corroborated earlier labels without repeating its score or clock',()=>{
+  const history=[
+    reading(27_000,'51:04',{confirmed:false}),
+    reading(31_000,'51:08'),
+    reading(at-20,undefined,{score:undefined,confirmed:false}),
+  ];
+  const prior=programmeStillTeamsAt(history,at,0);
+  assert.deepEqual(prior,{priorTeams:['ESP','ENG']});
+  const earlier='Earlier in this broadcast, the scoreboard listed ESP and ENG.';
+  assert.equal(programmeStillCaption([speech('Okay, Virgil.')],at,{football:true,...prior}),earlier);
+  assert.equal(programmeStillCaption([speech('He wins the corner.')],at,{football:true,...prior}),
+    'The commentator called a corner. '+earlier);
+  assert.equal(programmeStillCaption([],at,{...football,...prior}),'A photo from Spain v England.');
+  assert.equal(programmeStillCaption([],at,{football:true,score,...prior}),'Just before the photo, the scoreboard read ESP 0–2 ENG.');
+  assert.equal(programmeStillCaption([],at,prior),'A photo from the shared programme.');
+});
+
+test('prior team labels expire and require two source-local pre-shutter readings',()=>{
+  const first=reading(25_000,'51:04',{confirmed:false}),second=reading(30_000,'51:09');
+  assert.equal(programmeStillTeamsAt([first,second],100_001,0),undefined);
+  assert.equal(programmeStillTeamsAt([first,second],at,27_000),undefined);
+  assert.equal(programmeStillTeamsAt([first,second],at,at+1),undefined);
+  assert.equal(programmeStillTeamsAt([first,reading(at+10,'51:12')],at,0)?.priorTeams,null);
+  assert.deepEqual(programmeStillTeamsAt([first,second,reading(at-10,'51:29',{score:{...score,awayGoals:3},confirmed:false})],at,0),{
+    priorTeams:['ESP','ENG'],
+  });
+});
+
+test('a competing scoreboard pairing vetoes earlier identity despite a blank frame',()=>{
+  const pair=[reading(27_000,'51:04'),reading(31_000,'51:08')];
+  const other=reading(at+10,'14:18',{score:{home:'COL',away:'CPV',homeGoals:0,awayGoals:0},confirmed:false});
+  const prior=programmeStillTeamsAt([...pair,other],at,0);
+  assert.deepEqual(prior,{priorTeams:null});
+  assert.equal(programmeStillCaption([],at,{football:true,...prior}),'A photo from the shared football coverage.');
 });
