@@ -156,3 +156,12 @@ test('an audio boundary cannot establish another speaker',async()=>{
  const writer=createDeepseekCommentary({apiKey:'test',standard:'gist',fetchImpl:async()=>reply(draft)});
  await assert.rejects(writer({purpose:'editor',transcripts:heard,freshRefs:[1],context:{brief:'',story:[],profile:'drama',dialogue:2}}),e=>e.safeDetail==='UNSUPPORTED_DRAMA_SPEAKER_CHANGE');
 });
+
+test('unnamed audio windows cannot establish how many people spoke',async()=>{
+ const transcripts=[{id:'a',revision:0,startMs:0,endMs:8000,text:'We have to follow our passion. You have your robots. I want to go to space.'}];
+ const draft={kind:'update',headline:'Different ambitions',text:'Two people say they must follow their passion. One wants to go to space.',significance:2,evidence:[{ref:'1',quote:transcripts[0].text}]};
+ let calls=0;
+ const writer=createDeepseekCommentary({apiKey:'test',standard:'gist',fetchImpl:async()=>reply(++calls===1?draft:{supported:true})});
+ const result=await writer({purpose:'editor',transcripts,freshRefs:[1],context:{brief:'',story:[],profile:'drama',dialogue:2}});
+ assert.equal(result.text,'They must follow their passion. One wants to go to space.');
+});
