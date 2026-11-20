@@ -192,6 +192,18 @@ test('an explicit editorial context change or scoreboard opt-out clears the held
   assert.equal(f.sent[0].caption,'A photo from France v Germany.');
 });
 
+test('late recognition from a window straddling a context change cannot enter a new caption',async t=>{
+  const f=fixture(t,{context:()=>({title:'Spain v England',football:true})});
+  await f.until(openingMs-1_500);
+  f.context(()=>({title:'France v Germany',football:true}));
+  f.capture.resetContext();
+  await f.until(openingMs+3_000);
+  f.capture.observeSpeech({text:'The referee points to the spot.',startMs:openingMs-1_501,endMs:openingMs+2_000});
+  f.capture.observeSpeech({text:'The goalkeeper saves the shot.',startMs:openingMs+1_500,endMs:openingMs+2_400});
+  await f.until(openingMs+adHoldMs+3_000);
+  assert.equal(f.sent[0].caption,'France v Germany. The commentator described a save.');
+});
+
 test('connected clip work and a new room route veto a pending still',async t=>{
   const f=fixture(t);
   await f.until(openingMs+3_000);
@@ -294,4 +306,54 @@ test('losing speech permission during signing retries the same photo without spe
   await f.until(openingMs+adHoldMs+3_000);
   assert.equal(checks,2);
   assert.equal(f.sent[0].caption,'A photo from The night train.');
+});
+
+test('a distinct nearby call correction during signing retries with the updated evidence',async t=>{
+  let f,checks=0;
+  f=fixture(t,{context:()=>({title:'Spain v England',football:true}),
+    publishHook(input,current){
+      if(++checks!==1)return;
+      assert.equal(input.caption,'Spain v England. The commentator called a goal.');
+      f.capture.observeSpeech({text:'No goal. The offside flag goes up.',startMs:openingMs+1_500,endMs:openingMs+2_500});
+      assert.equal(current(),false);
+      throw Error('Stale caption');
+    },
+  });
+  await f.until(openingMs+5_000);
+  f.capture.observeSpeech({text:'It’s a goal.',startMs:openingMs-300,endMs:openingMs+1_400});
+  await f.until(openingMs+adHoldMs+3_000);
+  assert.equal(checks,2);
+  assert.equal(f.sent[0].caption,'A photo from Spain v England.');
+});
+
+test('speech unrelated to a photo does not interrupt signing',async t=>{
+  let f,checks=0;
+  f=fixture(t,{context:()=>({title:'Spain v England',football:true}),
+    publishHook(){
+      checks++;
+      f.capture.observeSpeech({text:'The referee points to the spot.',startMs:openingMs+8_000,endMs:openingMs+9_000});
+    },
+  });
+  await f.until(openingMs+5_000);
+  f.capture.observeSpeech({text:'The goalkeeper saves the shot.',startMs:openingMs,endMs:openingMs+2_000});
+  await f.until(openingMs+adHoldMs+3_000);
+  assert.equal(checks,1);
+  assert.equal(f.sent[0].caption,'Spain v England. The commentator described a save.');
+});
+
+test('a blank shutter-time OCR result arriving during signing retries with fixture-only wording',async t=>{
+  let f,checks=0;
+  f=fixture(t,{
+    context:()=>({title:'Spain v England',football:true,score:{home:'ESP',away:'ENG',homeGoals:0,awayGoals:2}}),
+    publishHook(input,current){
+      if(++checks!==1)return;
+      assert.match(input.caption,/ESP 0–2 ENG/);
+      f.context(()=>({title:'Spain v England',football:true,score:null}));
+      assert.equal(current(),false);
+      throw Error('Stale score');
+    },
+  });
+  await f.until(openingMs+adHoldMs+3_000);
+  assert.equal(checks,2);
+  assert.equal(f.sent[0].caption,'A photo from Spain v England.');
 });

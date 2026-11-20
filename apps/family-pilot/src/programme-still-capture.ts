@@ -49,7 +49,7 @@ type Run={
   nextAt:number;
   earliestCueAt:number;
   revision:number;
-  speechRevision:number;
+  speechFromMs:number;
   pending?:Pending;
   speech:ProgrammeStillSpeech[];
   adSpeech:Pick<ProgrammeStillSpeech,'startMs'|'endMs'>[];
@@ -98,15 +98,13 @@ export function createProgrammeStillCapture(deps:Dependencies){
     schedule(r,r.nextAt);
   }
   function clearSpeech(r:Run){
-    if(!r.speech.length)return;
     r.speech.length=0;
-    r.speechRevision++;
   }
   function frameContext(r:Run,mono:number){
     // Unavailable optional evidence must not suppress the picture.
     try{
       const local=deps.programmeContext?.(mono,r.source);
-      if(local)return {...local,score:local.score?{...local.score}:local.score};
+      if(local)return {...local,teams:local.teams?.slice(),score:local.score?{...local.score}:local.score};
     }catch{}
   }
   function delay(r:Run,ms:number){
@@ -169,19 +167,29 @@ export function createProgrammeStillCapture(deps:Dependencies){
         };
         if(!current())return;
         const {bytes,width,height,wall,mono,context,shown}=candidate;
-        const latest=frameContext(r,mono);
-        const updatedScore=latest?.score!==undefined&&latest.title===context?.title&&latest.football===context?.football;
-        const evidence=updatedScore?{...context,score:latest.score,clock:latest.clock}:context;
         r.nextAt=Math.max(r.nextAt,at+PROGRAMME_STILL_PACING.intervalMs-PROGRAMME_STILL_PACING.adHoldMs);
-        const publish=()=>{
-          const speechRevision=r.speechRevision;
-          const caption=programmeStillCaption(r.speech,mono-r.source.startedAt,evidence);
-          return deps.publish({bytes,width,height,capturedAtMs:wall,caption},r.abort.signal,()=>current()&&speechRevision===r.speechRevision);
+        const captionAt=()=>{
+          const latest=frameContext(r,mono);
+          const updatedScore=latest?.score!==undefined&&latest.title===context?.title&&
+            latest.fixtureNote===context?.fixtureNote&&latest.football===context?.football;
+          const evidence=updatedScore?{...context,score:latest.score,clock:latest.clock}:context;
+          return programmeStillCaption(r.speech,mono-r.source.startedAt,evidence);
         };
-        const revision=r.speechRevision;
+        let superseded=false;
+        const publish=()=>{
+          const caption=captionAt();
+          superseded=false;
+          return deps.publish({bytes,width,height,capturedAtMs:wall,caption},r.abort.signal,()=>{
+            if(!current()||superseded)return false;
+            // Speech and OCR can still correct a shutter-time observation
+            // during signing. Unrelated later evidence leaves it valid.
+            superseded=captionAt()!==caption;
+            return !superseded;
+          });
+        };
         try{await publish()}
         catch(error){
-          if(revision===r.speechRevision||!current())throw error;
+          if(!superseded||!current())throw error;
           await publish();
         }
         if(active(r)){
@@ -211,7 +219,7 @@ export function createProgrammeStillCapture(deps:Dependencies){
       if(!sample)return;
       const r:Run={
         track,source,sample,abort:new AbortController(),nextAt:now()+PROGRAMME_STILL_PACING.openingMs,
-        earliestCueAt:now()+5_000,revision:0,speechRevision:0,speech:[],adSpeech:[],recent:[],
+        earliestCueAt:now()+5_000,revision:0,speechFromMs:0,speech:[],adSpeech:[],recent:[],
         removeListeners(){
           track.removeEventListener('ended',end);
           track.removeEventListener('mute',mute);
@@ -247,11 +255,10 @@ export function createProgrammeStillCapture(deps:Dependencies){
       if(!r||!active(r)||!Number.isFinite(segment.startMs)||!Number.isFinite(segment.endMs)||
         segment.startMs<0||segment.endMs<=segment.startMs||segment.endMs>now()-r.source.startedAt+1_000)return;
       const existing=r.speech.findIndex(entry=>entry.startMs===segment.startMs&&entry.endMs===segment.endMs);
-      const text=programmeStillSpeechText(segment.text);
+      const text=segment.startMs>=r.speechFromMs?programmeStillSpeechText(segment.text):'';
       if(existing>=0){
         if(r.speech[existing].text===text)return;
         r.speech.splice(existing,1);
-        r.speechRevision++;
       }
       if(isSharerEditorAdvertising(segment.text)){
         r.adSpeech.push({startMs:segment.startMs,endMs:segment.endMs});
@@ -265,17 +272,12 @@ export function createProgrammeStillCapture(deps:Dependencies){
     // A later gap does not erase valid, precisely timed words from the picture
     // already held. Reject words overlapping a recognition window under review.
     discardSpeech(start:number,end:number){
-      const r=run;
-      if(!r)return;
-      const remaining=r.speech.filter(segment=>segment.endMs<=start||segment.startMs>=end);
-      if(remaining.length!==r.speech.length){
-        r.speech=remaining;
-        r.speechRevision++;
-      }
+      if(run)run.speech=run.speech.filter(segment=>segment.endMs<=start||segment.startMs>=end);
     },
     clearSpeech(){if(run)clearSpeech(run)},
     resetContext(){
       if(!run)return;
+      run.speechFromMs=Math.max(0,now()-run.source.startedAt);
       clearSpeech(run);
       invalidate(run);
     },

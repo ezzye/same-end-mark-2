@@ -89,6 +89,39 @@ test('speech source timestamps bound caption evidence independently of recogniti
   ],at,football),'A photo from Spain v England.');
   assert.equal(programmeStillCaption([speech(text,at+1_000,at+2_500)],at,football),
     'Spain v England. The commentator described a save.');
+  assert.equal(programmeStillCaption([speech('The ball is in midfield. It’s a goal!',at+1_900,at+11_900)],at,football),
+    'A photo from Spain v England.');
+});
+
+test('nearby explicit replay or overturned calls veto otherwise eligible football lines',()=>{
+  for(const [call,correction] of [
+    ['The midfielder wins a corner.','Goal kick instead.'],
+    ['What a brilliant goal!','The flag was up.'],
+    ['The goalkeeper makes a great save.','Here is another look at yesterday’s match.'],
+  ]){
+    assert.equal(programmeStillCaption([speech(call),speech(correction,at+500,at+1_700)],at,{...football,score}),
+      'Spain v England. Just before the photo, the scoreboard read ESP 0–2 ENG.');
+  }
+});
+
+test('football notes identify complete familiar fixture names but do not publish private notes',()=>{
+  assert.equal(programmeStillCaption([],at,{football:true,fixtureNote:'Spain v England'}),'A photo from Spain v England.');
+  for(const note of ['Spain v England call me after', 'Spain v England. Password: example', 'Alice v Bob', 'My secret notes v Another private note']){
+    assert.equal(programmeStillCaption([],at,{football:true,fixtureNote:note}),'A photo from the shared football coverage.');
+  }
+  assert.equal(programmeStillCaption([],at,{football:false,fixtureNote:'Spain v England'}),'A photo from the shared programme.');
+});
+
+test('a clearly different on-screen matchup disqualifies the local title while unknown code mappings stay unknown',()=>{
+  const expected='Just before the photo, the scoreboard read ESP 0–2 ENG.';
+  for(const context of [
+    {title:'Liverpool v Manchester City'},
+    {title:'Our Saturday football',teams:['Liverpool','Manchester City']},
+    {title:'LIV v MCI'},
+    {fixtureNote:'France v Germany'},
+  ])assert.equal(programmeStillCaption([],at,{...context,football:true,score}),expected);
+  assert.equal(programmeStillCaption([],at,{...football,score:{...score,home:'SPA'}}),
+    'Spain v England. Just before the photo, the scoreboard read SPA 0–2 ENG.');
 });
 
 test('general programme captions preserve useful narration without guessing what is visible',()=>{
@@ -132,4 +165,12 @@ test('stale, future, ineligible-source, corrected, and replay-like OCR readings 
     reading(51_000,'56:51'),reading(54_000,'56:54'),
     reading(at+1,'56:57',{score:{...score,homeGoals:1},confirmed:false}),
   ],at,30_000),{score:null});
+});
+
+test('blank or ambiguous OCR near either side of the shutter vetoes earlier confirmed evidence',()=>{
+  const pair=[reading(49_000,'56:49'),reading(53_000,'56:53')];
+  const missing={score:undefined,confirmed:false};
+  assert.deepEqual(programmeStillScoreAt([...pair,reading(at-50,undefined,missing)],at,30_000),{score:null});
+  assert.deepEqual(programmeStillScoreAt([...pair,reading(at+50,undefined,missing)],at,30_000),{score:null});
+  assert.deepEqual(programmeStillScoreAt([...pair,reading(at+3_001,undefined,missing)],at,30_000),{score,clock:'56:53'});
 });

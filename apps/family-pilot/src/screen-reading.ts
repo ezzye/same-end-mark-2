@@ -354,6 +354,16 @@ export function createScreenReading(deps:{grab:(hint?:ScoreRibbonHint)=>Promise<
  }
  let ribbonHint:{region:ScoreRibbonHint;at:number}|undefined;
  let pending:Promise<void>|undefined,closing:Promise<void>|undefined,closeFailed=false,startup:AbortController|undefined;
+ // Keep recent frame observations separately from the current display. A blank
+ // or disputed frame can invalidate a photo captured near it, even after the
+ // live scoreboard has moved on or cleared.
+ let photoCapture:unknown;
+ let photoScores:ScreenReadingState['history']=[];
+ function rememberPhotoSample(capture:unknown,sample:ScreenReadingState['history'][number]){
+  if(photoCapture!==capture){photoCapture=capture;photoScores=[]}
+  photoScores.push(sample);
+  photoScores=photoScores.filter(item=>sample.sampleMonoMs-item.sampleMonoMs<=80_000).slice(-64);
+ }
  const fresh=():ScreenReadingState=>({enabled:false,phase:'off',history:[],metrics:{grabs:0,reads:0,withScore:0,totalReadMs:0,totalGrabMs:0}});
  let state=fresh();
  // Do not start a replacement until termination settles. A failed close leaves
@@ -376,6 +386,7 @@ export function createScreenReading(deps:{grab:(hint?:ScoreRibbonHint)=>Promise<
   candidate=undefined;roundCandidate=undefined;
   state.reading=undefined;state.round=undefined;state.history=[];
   state.phase='failed';
+  photoScores=[];
   stopEngine();
   deps.changed();
  }
@@ -407,8 +418,11 @@ export function createScreenReading(deps:{grab:(hint?:ScoreRibbonHint)=>Promise<
   let nextDelay = interval;
   let clockVisible = false;
   if(state.reading || state.round){state.reading=undefined;state.round=undefined;deps.changed()}
+  let capture:unknown;
+  const grabbed=now(),sampleAtMs=Date.now();
+  const noPhotoScore=()=>rememberPhotoSample(capture,{atMs:sampleAtMs,sampleMonoMs:grabbed,confirmed:false});
   try{
-   const capture=deps.captureIdentity?.();
+   capture=deps.captureIdentity?.();
    const isCurrent=()=>run===generation&&deps.captureIdentity?.()===capture;
    if(scoreChange && scoreCueCapture!==capture){
     scoreCueCapture=capture;
@@ -417,7 +431,6 @@ export function createScreenReading(deps:{grab:(hint?:ScoreRibbonHint)=>Promise<
    }
    const cueRevision=scoreCueRevision, cueEnabled=scoreCueEnabled();
    if(!cueEnabled)scoreChange?.resetStreak();
-   const grabbed=now(),sampleAtMs=Date.now();
    const recent=candidateCapture===capture && ribbonHint && grabbed-ribbonHint.at<=25000 ? ribbonHint.region : undefined;
    ribbonHint=undefined;
    const image=await deps.grab(recent),capturedByMonoMs=now();if(run!==generation)return;
@@ -440,10 +453,13 @@ export function createScreenReading(deps:{grab:(hint?:ScoreRibbonHint)=>Promise<
      state.metrics.withScore++;
      // One frame is not enough: a wipe or a graphic in transition can misread. The same score in two
      // consecutive reads is shown; it is still only a screen reading.
-     const confirmed=sameScore(parsed.score,candidate)&&edge===candidateEdge&&layout===candidateLayout;state.history=[...state.history,{...parsed,atMs:sampleAtMs,sampleMonoMs:grabbed,confirmed}].filter(r=>sampleAtMs-r.atMs<=300000).slice(-101);
+     const confirmed=sameScore(parsed.score,candidate)&&edge===candidateEdge&&layout===candidateLayout;
+     const sample={...parsed,atMs:sampleAtMs,sampleMonoMs:grabbed,confirmed};
+     rememberPhotoSample(capture,sample);
+     state.history=[...state.history,sample].filter(r=>sampleAtMs-r.atMs<=300000).slice(-101);
      if(confirmed)state.reading={...parsed,atMs:sampleAtMs,sampleMonoMs:grabbed};else state.reading=undefined;
      candidate=parsed.score;candidateEdge=edge;candidateLayout=layout;
-    }else{candidate=undefined;state.reading=undefined;state.history=[]}
+    }else{noPhotoScore();candidate=undefined;state.reading=undefined;state.history=[]}
     if(deps.onProgrammeFrame && cueRevision===scoreCueRevision && isCurrent()){
      const finished=now();
      if(parsed?.score)lastFootballBoardMs=finished;
@@ -477,8 +493,8 @@ export function createScreenReading(deps:{grab:(hint?:ScoreRibbonHint)=>Promise<
      }
     }else scoreChange?.resetStreak();
    }
-   else {scoreChange?.resetStreak();candidate=undefined;roundCandidate=undefined;state.reading=undefined;state.round=undefined;state.history=[]}
-  }catch{if(run!==generation)return;scoreChange?.resetStreak();candidate=undefined;roundCandidate=undefined;state.reading=undefined;state.round=undefined;state.history=[];/* Discard stale readings after a failed frame. */}
+   else {if(isCurrent())noPhotoScore();scoreChange?.resetStreak();candidate=undefined;roundCandidate=undefined;state.reading=undefined;state.round=undefined;state.history=[]}
+  }catch{if(run!==generation)return;noPhotoScore();scoreChange?.resetStreak();candidate=undefined;roundCandidate=undefined;state.reading=undefined;state.round=undefined;state.history=[];/* Discard stale readings after a failed frame. */}
   if(run!==generation)return;
   // Healthy speech permits infrequent score checks; pending corroboration retains
   // the faster score path and missing speech restores the normal cadence.
@@ -491,12 +507,14 @@ export function createScreenReading(deps:{grab:(hint?:ScoreRibbonHint)=>Promise<
  }
  return {
   state:():ScreenReadingState=>({...state,history:state.history.map(r=>({...r})),metrics:{...state.metrics},...(state.reading?{reading:{...state.reading}}:{})}),
+  recentPhotoScores:():Readonly<ScreenReadingState['history']>=>state.enabled&&photoCapture===deps.captureIdentity?.()?photoScores.slice():[],
   resetScoreCue,
   // Recheck promptly for a meaningful speech cue without overlapping OCR jobs.
   wake(){if(timer!==undefined && engine && state.enabled){clearTimer(timer);timer=undefined;void read(generation)}},
   /** Nothing is fetched or started until this is called with true. */
   enable(on:boolean){
    if(on===state.enabled)return;
+   photoScores=[];
    ++generation;resetScoreCue();ribbonHint=undefined;if(timer!==undefined){clearTimer(timer);timer=undefined}candidate=undefined;roundCandidate=undefined;
    if(!on){startup?.abort();stopEngine();state=fresh();deps.changed();return}
    state={...fresh(),enabled:true,phase:'loading'};deps.changed();

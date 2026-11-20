@@ -8,6 +8,8 @@ export type ProgrammeStillSpeech={text:string;startMs:number;endMs:number};
 export type ProgrammeStillContext={
   title?:string;
   football?:boolean;
+  fixtureNote?:string;
+  teams?:readonly string[];
   // An explicit null vetoes a previously saved reading when evidence conflicts.
   score?:NonNullable<ScreenReading['score']>|null;
   clock?:string;
@@ -24,15 +26,21 @@ const unsafeText=/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
 const retrospectiveFootball=/\b(?:replays?|another look|look(?:ing)? back|last (?:season|match|game|week|year|time)|yesterday|earlier|previous(?:ly)?|ago|used to|back then|when (?:he|she|it) was)\b/i;
 const uncertainFootball=/\b(?:if|would|could|might|almost|nearly|needs? to|wanted to|not|never|no goal|ruled (?:out|off)|disallowed)\b/i;
 const footballContext=/\b(?:football|goal(?:s|keeper)?|handball|penalty|offside|VAR|referee|corner kick|free[ -]kick|woodwork|the shot|the ball)\b/i;
-const footballCorrection=/\b(?:ruled (?:out|off)|disallowed|offside|(?:not|never|no) (?:a )?(?:goal|penalty|handball)|(?:checking|reviewing) (?:the |a |for )?(?:goal|penalty|handball)|VAR (?:check|review))\b/i;
+const overturnedCall=/\b(?:ruled (?:out|off)|disallowed|(?:not|never|no) (?:a )?(?:goal|penalty|handball|corner)|(?:the )?flag was up|goal kick (?:instead|after all)|handball .{0,24}(?:dismissed|rejected|denied)|(?:dismissed|rejected|denied) .{0,18}handball)\b/i;
+const unsettledCall=/\b(?:offside|(?:checking|reviewing) (?:the |a |for )?(?:goal|penalty|handball)|VAR (?:check|review))\b/i;
 const handballTopic=/\b(?:(?:appeal(?:s|ing)?|check(?:s|ing)?) for|claim(?:s|ing)?|possible) (?:a )?handball\b/i;
-const handballCorrection=/\b(?:(?:not|never|no) (?:a )?handball|handball .{0,24}(?:ruled out|dismissed|rejected|denied)|(?:ruled out|dismissed|rejected|denied) .{0,18}handball)\b/i;
 const cornerCall=/\b(?:he|she|they) (?:wins?|won) (?:a|the) corner[.!](?=\s|$)/i;
-const cornerCorrection=/\b(?:(?:not|never|no) (?:a )?corner|goal kick (?:instead|after all))\b/i;
 const footballClause=/^(?:The|A|An) (?:goalkeeper|keeper|referee|assistant referee|defender|full[- ]back|centre[- ]back|midfielder|winger|forward|striker|substitute|shot|header|cross|pass|ball) (?:has (?:played|knocked|cleared|pushed|blocked|hit|given|taken|sent|saved)|(?:plays|knocks|clears|sends|heads|blocks|takes|puts|hits|gets|turns|pushes|keeps|beats|catches|gathers|wins|falls|comes|goes|runs|picks|spills|leaves|cuts|shoots|strikes|moves|drives|rolls|saves|gives|swings|curls|makes|crosses|collects)) (?:[a-z]+[ -]){1,26}[a-z]+[.!]$/u;
 const generalClause=/^(?:(?:The|A|An)\s+\p{L}|Watch (?:the|a|an)\s+\p{L})/u;
 const unfinishedClause=/\b(?:a|an|the|this|that|to|at|from|for|with|and|or|but)[.!]$/i;
 const sentenceEnding=/[.!?]$/;
+const knownTeamCodes=new Map([
+  ['england','ENG'],['spain','ESP'],['france','FRA'],['germany','GER'],
+  ['liverpool','LIV'],['manchester city','MCI'],['manchester united','MUN'],['arsenal','ARS'],['chelsea','CHE'],
+]);
+const knownScreenCodes=new Set(knownTeamCodes.values());
+const homeNations=['england','scotland','wales','northern ireland'];
+let regionNames:Set<string>|undefined;
 
 const footballActions=[
   {pattern:/^(?:the )?(?:goalkeeper|keeper) (?:tips?|pushes|turns|palms) (?:it|the (?:ball|shot)) over (?:the )?(?:cross)?bar$/i,
@@ -62,7 +70,7 @@ const footballActions=[
   {pattern:/^(?:he|she|they) (?:has |have )?equali[sz]ed$/i,
    text:'The commentator said the match was level.',decision:true},
   {pattern:/^(?:the ball goes (?:behind|out) for a corner|a corner (?:is|has been) awarded|(?:it(?:'s| is)|that(?:'s| is)) a corner|(?:he|she|they) (?:wins?|won) (?:a|the) corner)$/i,
-   text:'The commentator called a corner.',corner:true},
+   text:'The commentator called a corner.'},
   {pattern:/^(?:the referee awards? a free[ -]kick|a free[ -]kick (?:is|has been) awarded)$/i,
    text:'The commentator said a free kick had been awarded.'},
   {pattern:/^(?:the )?(?:goalkeeper|keeper) moves? across (?:his|her|the) line$/i,
@@ -89,12 +97,13 @@ export function programmeStillScoreAt(history:Readonly<ScreenReadingState['histo
   const readings=history.filter(reading=>reading.sampleMonoMs>=sourceStartedAt&&
     reading.sampleMonoMs>=frameMonoMs-MAX_SCORE_AGE_MS-SCORE_CONFIRMATION_GAP_MS&&reading.sampleMonoMs<=frameMonoMs+SCORE_CHANGE_MARGIN_MS)
     .sort((a,b)=>b.sampleMonoMs-a.sampleMonoMs);
+  const nearShutter=readings.filter(reading=>reading.sampleMonoMs>=frameMonoMs-SCORE_CHANGE_MARGIN_MS);
+  if(nearShutter.some(reading=>!validScore(reading.score)))return {score:null};
   const before=readings.filter(reading=>reading.sampleMonoMs<=frameMonoMs);
   const observed=before[0];
   if(!observed||frameMonoMs-observed.sampleMonoMs>MAX_SCORE_AGE_MS||!validScore(observed.score))return;
   const score=observed.score;
-  if(!observed.confirmed||readings.some(reading=>reading.sampleMonoMs>=frameMonoMs-SCORE_CHANGE_MARGIN_MS&&
-    validScore(reading.score)&&!sameScore(reading.score,score)))return {score:null};
+  if(!observed.confirmed||nearShutter.some(reading=>validScore(reading.score)&&!sameScore(reading.score,score)))return {score:null};
   // The recogniser's confirmation can span a local listing/permission change.
   // Require both observations on this side of the supplied capture cutoff.
   const prior=before[1],elapsedMs=prior?observed.sampleMonoMs-prior.sampleMonoMs:0;
@@ -118,14 +127,13 @@ function nearbyCommentary(speech:readonly ProgrammeStillSpeech[], at:number, foo
   const nearby=speech.filter(entry=>entry.endMs-entry.startMs<=MAX_SPEECH_SEGMENT_MS&&
     entry.endMs>=at-SPEECH_BEFORE_MS&&entry.startMs<=at+SPEECH_AFTER_MS)
     .sort((a,b)=>distance(a,at)-distance(b,at)||Math.abs(at-a.startMs)-Math.abs(at-b.startMs));
-  const retrospective=football&&nearby.some(entry=>retrospectiveFootball.test(entry.text));
-  const disputedHandball=football&&nearby.some(entry=>handballCorrection.test(entry.text));
-  const disputedCorner=football&&nearby.some(entry=>cornerCorrection.test(entry.text));
-  const revisedDecision=football&&nearby.some(entry=>footballCorrection.test(entry.text));
+  if(football&&nearby.some(entry=>retrospectiveFootball.test(entry.text)||overturnedCall.test(entry.text)))return;
+  const revisedDecision=football&&nearby.some(entry=>unsettledCall.test(entry.text));
   let topic:string|undefined;
   for(const entry of nearby){
-    if(football&&(retrospectiveFootball.test(entry.text)||uncertainFootball.test(entry.text)))continue;
+    if(football&&(entry.endMs>at+4_500||uncertainFootball.test(entry.text)))continue;
     const sentences=entry.text.match(/[^.!?]+[.!?](?!\S)/gu)??[];
+    if(football&&sentences.length>1&&entry.endMs-entry.startMs>6_000)continue;
     for(const raw of sentences){
       const sentence=raw.trim();
       if(football){
@@ -133,21 +141,19 @@ function nearbyCommentary(speech:readonly ProgrammeStillSpeech[], at:number, foo
         const words=sentence.replace(/[.!]$/,'').replace(/’/g,"'").replace(/^(?:and |oh,? )/i,'');
         const action=footballActions.find(item=>item.pattern.test(words));
         if(action){
-          if(action.corner&&(retrospective||disputedCorner))continue;
-          if(!action.decision||!retrospective&&!revisedDecision)return action.text;
+          if(!action.decision||!revisedDecision)return action.text;
           continue;
         }
         if(sentence.length<=200&&!unfinishedClause.test(sentence)&&footballClause.test(sentence)&&
-          (!(retrospective||revisedDecision)||
-            !/\b(?:goal|penalty(?! area| spot)|handball)\b/i.test(sentence)))return `The commentator said, “${sentence}”`;
+          (!revisedDecision||!/\b(?:goal|penalty(?! area| spot)|handball)\b/i.test(sentence)))return `The commentator said, “${sentence}”`;
       }else if(sentence.length<=200&&generalClause.test(sentence)&&
         sentence.split(/\s+/).length>=5&&!unfinishedClause.test(sentence)&&!/[“”"?]/u.test(sentence)&&!footballContext.test(sentence)){
         return `In the programme, someone said, “${sentence}”`;
       }
     }
-    if(football&&!retrospective){
-      if(!disputedCorner&&cornerCall.test(entry.text))topic??='The commentator called a corner.';
-      if(!disputedHandball&&handballTopic.test(entry.text))topic??='The commentary mentioned a possible handball.';
+    if(football){
+      if(cornerCall.test(entry.text))topic??='The commentator called a corner.';
+      if(handballTopic.test(entry.text))topic??='The commentary mentioned a possible handball.';
     }
   }
   return topic;
@@ -159,12 +165,49 @@ function distance(entry:ProgrammeStillSpeech,at:number){
 
 function endSentence(text:string){return sentenceEnding.test(text)?text:text+'.'}
 
+function twoTeamFixture(value:string|undefined):string[]|undefined{
+  if(!value||value.length>100||unsafeText.test(value))return;
+  const names=value.trim().split(/ +(?:v|vs\.?|versus) +/i);
+  if(names.length===2&&names[0].toLowerCase()!==names[1].toLowerCase()&&
+    names.every(name=>/^\p{L}[\p{L}\p{M}’' .-]{1,47}$/u.test(name)))return names;
+}
+
+function knownFixtureTeam(name:string){
+  const lower=name.toLowerCase();
+  if(knownTeamCodes.has(lower)||homeNations.includes(lower))return true;
+  if(!regionNames){
+    regionNames=new Set();
+    // Locale data supplies a closed vocabulary, so a freeform host note is
+    // never published merely because two arbitrary strings surround "v".
+    if(typeof Intl.DisplayNames==='function'){
+      const regions=new Intl.DisplayNames(['en'],{type:'region',fallback:'none'});
+      for(const first of 'ABCDEFGHIJKLMNOPQRSTUVWXYZ')for(const second of 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'){
+        const region=regions.of(first+second);
+        if(region)regionNames.add(region.toLowerCase());
+      }
+    }
+  }
+  return regionNames.has(lower);
+}
+
+function fixtureAgrees(teams:readonly string[]|undefined,score:NonNullable<ScreenReading['score']>|undefined){
+  if(!score||teams?.length!==2)return true;
+  const hasExplicitCodes=teams.every(name=>/^[A-Z]{2,4}$/.test(name));
+  if(!hasExplicitCodes&&(!knownScreenCodes.has(score.home)||!knownScreenCodes.has(score.away)))return true;
+  const codes=teams.map(name=>hasExplicitCodes?name:knownTeamCodes.get(name.toLowerCase()));
+  return codes.some(code=>!code)||(codes.includes(score.home)&&codes.includes(score.away));
+}
+
 export function programmeStillCaption(speech:readonly ProgrammeStillSpeech[], at:number, context:ProgrammeStillContext={}):string{
   const listed=context.title?.replace(/\s+/g,' ').trim()??'';
-  const title=listed.length<=240&&!unsafeText.test(listed)?listed:'';
   const football=context.football===true;
   const spoken=nearbyCommentary(speech,at,football);
   const score=football&&context.score&&validScore(context.score)?context.score:undefined;
+  const listedTeams=context.teams?.length===2?context.teams:twoTeamFixture(listed);
+  const notedTeams=football&&!listed?twoTeamFixture(context.fixtureNote):undefined;
+  const knownNote=notedTeams?.every(name=>knownFixtureTeam(name)||context.teams?.includes(name));
+  const title=listed.length<=240&&!unsafeText.test(listed)&&fixtureAgrees(listedTeams,score)&&listed?listed:
+    knownNote&&fixtureAgrees(notedTeams,score)?notedTeams?.join(' v '):'';
   const clock=clockSeconds(context.clock)!==undefined?` at ${context.clock} on the match clock`:'';
   const reading=score?`Just before the photo, the scoreboard read ${score.home} ${score.homeGoals}–${score.awayGoals} ${score.away}${clock}.`:'';
   const subject=title?(spoken||reading?endSentence(title):endSentence(`A photo from ${title}`)):'';

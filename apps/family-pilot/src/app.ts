@@ -1233,10 +1233,11 @@ const programmeStillCapture=createProgrammeStillCapture({
  programmeContext:(frameMonoMs,source)=>{
   if(source!==transcriptSource||source.signal.aborted)return;
   const football=footballEventProfile();
-  const state=football&&$<HTMLInputElement>('screen-reading-opt-in').checked?screenReading.state():undefined;
-  const reading=state?.enabled&&state.phase==='watching'
-   ?programmeStillScoreAt(state.history,frameMonoMs,Math.max(source.startedAt,programmeStillContextSince)):undefined;
-  return {football,title:programmeListing.active()?.title,...reading};
+  const listing=programmeListing.active();
+  const reading=football&&$<HTMLInputElement>('screen-reading-opt-in').checked
+   ?programmeStillScoreAt(screenReading.recentPhotoScores(),frameMonoMs,Math.max(source.startedAt,programmeStillContextSince)):undefined;
+  return {football,title:listing?.title,teams:listing?.teams,
+   fixtureNote:football&&!listing?$<HTMLInputElement>('moments-source-note').value:undefined,...reading};
  },
 });
 function setAutomaticPictures(enabled:boolean){
