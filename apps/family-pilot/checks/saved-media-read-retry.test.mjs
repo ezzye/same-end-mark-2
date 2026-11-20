@@ -75,3 +75,59 @@ test('a read from a replaced room store cannot report a failure on the new store
  await tick(); await tick();
  assert.doesNotMatch(f.elements('clip-storage-status').textContent, /could not read its saved/i);
 });
+
+test('saved audio restores missing owner items in one render and leaves an unchanged refresh idle', async () => {
+ const f=await fixture(), key='A'.repeat(43), verified=new Map(), reads=[], restores=[];
+ const rows=['first','second','late'].map(clipId=>({
+  parent:{clipId,sourceKey:key,signature:clipId},audio:{clipId},bytes:Uint8Array.of(1,2,3)
+ }));
+ let late=false,entered,release;
+ const gate=new Promise(resolve=>{release=resolve});
+ const started=new Promise(resolve=>{entered=resolve});
+ f.room.card=id=>rows.find(row=>row.parent.clipId===id&&(id!=='late'||late))?.parent;
+ const store={savedAudio:async needed=>rows.filter(row=>{
+  if(!needed(row.parent.clipId,key))return false;
+  reads.push(row.parent.clipId);return true;
+ })};
+ f.room.viewingStore=()=>store;
+ const assets=globalThis.__clip.assets;
+ assets.retainedCopy=id=>verified.get(id);
+ assets.restoreLocal=async(card,bytes,valid,update)=>{
+  assert(valid());restores.push([card.clipId,!!bytes]);
+  update(()=>f.api.renderClips());
+  if(card.clipId==='first'&&restores.length===1){entered();await gate}
+  verified.set(card.clipId,{card,parent:f.room.card(card.clipId),seeded:true});
+  update(()=>f.api.renderClips());
+ };
+ let renders=0;
+ const status=f.elements('clip-storage-status');
+ Object.defineProperty(status,'textContent',{configurable:true,set(){renders++},get:()=>''});
+ f.api.authenticatePlayback();
+ const first=f.api.hydrateSavedAudio();await started;
+ assert.equal(renders,0);
+ f.api.renderClips();assert.equal(renders,1,'input can render while restoration awaits media');
+ const overlapping=f.api.hydrateSavedAudio();assert.equal(first,overlapping);
+ release();await overlapping;
+ assert.equal(renders,2,'two restored items produce one additional render');
+ assert.deepEqual(reads,['first','second']);
+ await f.api.hydrateSavedAudio();assert.deepEqual(reads,['first','second']);assert.equal(renders,2);
+ late=true;verified.delete('second');verified.get('first').seeded=false;
+ await f.api.hydrateSavedAudio();
+ assert.deepEqual(reads,['first','second','second','late']);
+ assert.deepEqual(restores,[['first',true],['second',true],['second',true],['late',true],['first',false]]);
+ assert.equal(renders,3);
+});
+
+test('a replaced room store can finish warming while the previous store is waiting', async()=>{
+ const f=await fixture(),pending=Promise.withResolvers(),entered=Promise.withResolvers();
+ f.api.authenticatePlayback();
+ f.room.viewingStore=()=>old;
+ const old={savedAudio:()=>{entered.resolve();return pending.promise}};
+ const previous=f.api.hydrateSavedAudio();await entered.promise;
+ let reads=0;
+ const current={savedAudio:async()=>{reads++;return []}};
+ f.room.viewingStore=()=>current;
+ await f.api.hydrateSavedAudio();assert.equal(reads,1);
+ pending.reject(Error('closed'));await previous;
+ assert.doesNotMatch(f.elements('clip-storage-status').textContent,/could not read its saved/i);
+});

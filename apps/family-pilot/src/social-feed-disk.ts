@@ -663,28 +663,66 @@ export async function openSocialFeedDisk(room: string, key: string) {
   // interval. ';' is the next code unit after ':' in the still prefix.
   const stillPrefix = 'still:';
   const stillStart = [ns, stillPrefix], stillEnd = [ns, 'still;'];
+  const audioExpiryKey=(id:string,sourceKey:string)=>JSON.stringify([id,sourceKey]);
   // Metadata is evidence, not a grant. Restore requires fresh admission.
   async function saveAudio(parent:ClipCard, audio:ClipAudioAssetCard, bytes:Uint8Array, source?:{member:string;sourceKey:string;generation:number}) {
     ensure();validateClipCard(parent,room,parent.sourceKey);validateClipAudioAssetCard(audio,room,parent.sourceKey,parent);
     if(source && (!/^[a-f0-9]{64}$/.test(source.member)||source.sourceKey!==parent.sourceKey||!Number.isSafeInteger(source.generation)||source.generation<1))throw Error('Invalid audio source');
     if(!(bytes instanceof Uint8Array)||bytes.length!==audio.audioDescriptor.lengthBytes||bytes.length>3*1024*1024)throw Error('Invalid audio bytes');
     const tx=db.transaction(['state','audio'],'readwrite'),end=done(tx),store=tx.objectStore('audio');
-    try{await state(tx.objectStore('state'),ns,epoch);const rows=await req(store.getAll());let total=0,count=0;
-      for(const row of rows){if(typeof row.id==='string'&&row.id.startsWith(stillPrefix))continue;if(!Number.isSafeInteger(row.until)||row.until<=Date.now()){store.delete([row.ns,row.id,row.sourceKey]);continue}if(row.ns===ns&&row.id===parent.clipId&&row.sourceKey===parent.sourceKey)continue;total+=row.bytes instanceof Uint8Array?row.bytes.length:32*1024*1024;count++}
+    try{const states=tx.objectStore('state'),scope=await state(states,ns,epoch),rows=await req(store.getAll());let total=0,count=0;
+      const audioUntil:Record<string,number>={};
+      for(const row of rows){if(typeof row.id==='string'&&row.id.startsWith(stillPrefix))continue;if(!Number.isSafeInteger(row.until)||row.until<=Date.now()){store.delete([row.ns,row.id,row.sourceKey]);continue}if(row.ns===ns){if(row.id===parent.clipId&&row.sourceKey===parent.sourceKey)continue;audioUntil[audioExpiryKey(row.id,row.sourceKey)]=row.until}total+=row.bytes instanceof Uint8Array?row.bytes.length:32*1024*1024;count++}
       if(total+bytes.length>32*1024*1024||count>=256)throw Error('Audio storage full');
+      audioUntil[audioExpiryKey(parent.clipId,parent.sourceKey)]=parent.expiresAtMs;states.put({...scope,audioUntil});
       store.put({ns,id:parent.clipId,sourceKey:parent.sourceKey,parent,audio,source,bytes:bytes.slice(),until:parent.expiresAtMs});await end;
     }catch(e){abort(tx);await end.catch(()=>{});throw e}
   }
-  async function savedAudio(){
+  async function savedAudio(needed?: (id:string, sourceKey:string)=>boolean){
     ensure();const tx=db.transaction(['state','audio'],'readwrite'),end=done(tx),store=tx.objectStore('audio');
     try {
-      await state(tx.objectStore('state'),ns,epoch);
-      const beforeStills = await req(store.getAll(IDBKeyRange.bound([ns], stillStart, false, true)));
-      const afterStills = await req(store.getAll(IDBKeyRange.bound(stillEnd, [ns + '\u0000'], false, true)));
+      const states=tx.objectStore('state'),scope=await state(states,ns,epoch);
+      const audioUntil:Record<string,number>={...scope.audioUntil};
+      const requested=new Set<string>();
+      let expiryChanged=false;
+      const ranges = [IDBKeyRange.bound([ns], stillStart, false, true), IDBKeyRange.bound(stillEnd, [ns + '\u0000'], false, true)];
+      let rows:any[];
+      if (needed) {
+        // Inspect keys before structured-cloning any media into this page. Old
+        // stores acquire compact expiry hints on their first read. Confirm the
+        // actual row at expiry before deleting a possible cross-tab replacement.
+        const keys = (await Promise.all(ranges.map(range => req(store.getAllKeys(range))))).flat();
+        const selected = keys.filter(key => {
+          if (!Array.isArray(key)||typeof key[1]!=='string'||typeof key[2]!=='string')return false;
+          const id=audioExpiryKey(key[1],key[2]);
+          if(needed(key[1],key[2])){requested.add(id);return true}
+          return !Number.isSafeInteger(audioUntil[id])||audioUntil[id]<=Date.now();
+        });
+        rows = await Promise.all(selected.map(key => req(store.get(key))));
+      } else {
+        rows = (await Promise.all(ranges.map(range => req(store.getAll(range))))).flat();
+      }
       const out:{parent:ClipCard;audio:ClipAudioAssetCard;bytes:Uint8Array;source?:{member:string;sourceKey:string;generation:number}}[]=[];
-      for(const row of [...beforeStills, ...afterStills]){try{const parent=validateClipCard(row.parent,room,row.sourceKey),audio=validateClipAudioAssetCard(row.audio,room,row.sourceKey,parent);if(row.id!==parent.clipId||row.until!==parent.expiresAtMs||!(row.bytes instanceof Uint8Array)||row.bytes.length!==audio.audioDescriptor.lengthBytes||row.bytes.length>3*1024*1024)throw Error('Invalid audio');if(row.source&&(!/^[a-f0-9]{64}$/.test(row.source.member)||row.source.sourceKey!==row.sourceKey||!Number.isSafeInteger(row.source.generation)||row.source.generation<1))throw Error('Invalid source');out.push({parent,audio,bytes:row.bytes,source:row.source})}catch{store.delete([row.ns,row.id,row.sourceKey])}}
+      for(const row of rows){try{const parent=validateClipCard(row.parent,room,row.sourceKey),audio=validateClipAudioAssetCard(row.audio,room,row.sourceKey,parent);if(row.id!==parent.clipId||row.until!==parent.expiresAtMs||!(row.bytes instanceof Uint8Array)||row.bytes.length!==audio.audioDescriptor.lengthBytes||row.bytes.length>3*1024*1024)throw Error('Invalid audio');if(row.source&&(!/^[a-f0-9]{64}$/.test(row.source.member)||row.source.sourceKey!==row.sourceKey||!Number.isSafeInteger(row.source.generation)||row.source.generation<1))throw Error('Invalid source');const id=audioExpiryKey(row.id,row.sourceKey);if(audioUntil[id]!==row.until){audioUntil[id]=row.until;expiryChanged=true}if(!needed||requested.has(id))out.push({parent,audio,bytes:row.bytes,source:row.source})}catch{store.delete([row.ns,row.id,row.sourceKey]);delete audioUntil[audioExpiryKey(row.id,row.sourceKey)];expiryChanged=true}}
+      if(expiryChanged)states.put({...scope,audioUntil});
       await end;return out;
     }catch(e){abort(tx);await end.catch(()=>{});throw e}
+  }
+  async function discardCorruptAudio(parent:ClipCard,audio:ClipAudioAssetCard,bytes:Uint8Array){
+    ensure();
+    const tx=db.transaction(['state','audio'],'readwrite'),end=done(tx);
+    try{
+      const states=tx.objectStore('state'),scope=await state(states,ns,epoch),store=tx.objectStore('audio');
+      const key=[ns,parent.clipId,parent.sourceKey],row=await req(store.get(key));
+      // A concurrent writer may have repaired the same signed card's bytes.
+      if(row?.parent?.signature===parent.signature&&row?.audio?.signature===audio.signature&&
+         row.bytes instanceof Uint8Array&&row.bytes.length===bytes.length&&bytes.every((value,index)=>value===row.bytes[index])){
+        store.delete(key);
+        const audioUntil={...scope.audioUntil};delete audioUntil[audioExpiryKey(parent.clipId,parent.sourceKey)];
+        states.put({...scope,audioUntil});
+      }
+      await end;
+    }catch(error){abort(tx);await end.catch(()=>{});throw error}
   }
   type StillSource = {member:string;sourceKey:string;generation:number};
   const validStillSource = (source:StillSource|undefined,key:string) => !source || (!!source && Object.keys(source).sort().join(',')==='generation,member,sourceKey' && /^[a-f0-9]{64}$/.test(source.member) && source.sourceKey===key && Number.isSafeInteger(source.generation) && source.generation>=1);
@@ -830,6 +868,7 @@ export async function openSocialFeedDisk(room: string, key: string) {
     savePost,
     saveAudio,
     savedAudio,
+    discardCorruptAudio,
     saveStill,
     savedStills,
     pieces,
