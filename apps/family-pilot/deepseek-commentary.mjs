@@ -405,10 +405,12 @@ export function createProviderCommentary(provider, { apiKey, fetchImpl = fetch, 
         // “A friend watching” describes the audience. It cannot establish a
         // relationship between the characters whose voices were recognised.
         const citedSpeech = verifiedEvidence.map(item => item.sourceText).join(' ');
-        // Speech windows have no diarization. Remove an unverified attribution
-        // count when the reported clause is itself a complete statement.
-        output.text = output.text.replace(/^(?:two|both|several) (?:people|speakers|voices|characters) (?:say|agree) (?:that )?([a-z])/iu, (_, first) => first.toUpperCase());
-
+        // Preserve reported speech while avoiding a speaker count that cannot
+        // be established from the boundaries of the recognition windows.
+        const countedVoices = /^(?:two|both|several) (?:people|speakers|voices|characters) (?:say|agree)\b/iu;
+        if (!verifiedEvidence.some(item => countedVoices.test(item.sourceText))) {
+          output.text = output.text.replace(countedVoices, 'Someone says');
+        }
         if (!/\bfriends?\b/iu.test(citedSpeech)) {
           const attribution = /\b(?:one|a) friend(?= (?:says|tells|asks|admits|insists|wants|replies|argues|promises|warns|refuses)\b)/giu;
           output.text = output.text.replace(attribution, match => /^[A-Z]/u.test(match) ? 'Someone' : 'someone');

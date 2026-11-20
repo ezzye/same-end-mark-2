@@ -163,5 +163,5 @@ test('unnamed audio windows cannot establish how many people spoke',async()=>{
  let calls=0;
  const writer=createDeepseekCommentary({apiKey:'test',standard:'gist',fetchImpl:async()=>reply(++calls===1?draft:{supported:true})});
  const result=await writer({purpose:'editor',transcripts,freshRefs:[1],context:{brief:'',story:[],profile:'drama',dialogue:2}});
- assert.equal(result.text,'They must follow their passion. One wants to go to space.');
+ assert.equal(result.text,'Someone says they must follow their passion. One wants to go to space.');
 });
