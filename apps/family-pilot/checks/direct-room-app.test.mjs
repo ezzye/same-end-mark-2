@@ -4,7 +4,7 @@ const scaffold=`import {parseDirectRoomLink} from './src/public-room-link';
 let sharedPostInteractionVersion=0,memberHistorySelected;const document={activeElement:null},timelineView={setSharedPost:(ref,canScroll)=>{f.ref=ref;f.canScroll=canScroll}};
 const f=new Proxy({}, {get:(_t,k)=>globalThis.__directFixture[k],set:(_t,k,v)=>(globalThis.__directFixture[k]=v,true)}),location={origin:'https://example.test'},controller={signal:new AbortController().signal};let session=0,role=null,roomId='',sourceKey='',lastInvitation='',viewerSessionKey='',recoveryEpoch=0,recoveryIntent=false,wantsPlay=false,joinedRoom=undefined,retainedOwner=undefined,retainedAudio=undefined,pictureEpisodes=0,pictureLimitNotified=false,roomProfile='';
 const INDEPENDENT_AUDIO_PROFILE='independent-audio-v2',CHAT_ROOM_PROFILE='chat-room-v1',config={roomChatVersion:1,chatRoomProfile:CHAT_ROOM_PROFILE,viewerResume:false,testMode:false};
-const roomRequest=async(_p,init)=>{f.requests.push(JSON.parse(init.body));return f.resolve()},checkRoomCapabilities=()=>{},checkViewerCapabilities=()=>{},cancelRecovery=()=>{},pictureWatchdog={reset(){}},randomKey=()=>'',leave=async()=>{session++},connectRoom=async(info,role)=>{f.connected={info,role,selectedAtConnect:memberHistorySelected}},setTuneIn=()=>{},programme={pause:()=>f.pause++,backToLive:()=>f.play++},pictures={enableAuto(){}},startStreamWatching=()=>f.prepare++,enableAudioMeasurement=()=>{},$=(id)=>({checked:id==='join-video-auto'?f.videoAuto!==false:true});
+const roomRequest=async(_p,init)=>{f.requests.push(JSON.parse(init.body));return f.resolve()},checkRoomCapabilities=()=>{},checkViewerCapabilities=()=>{},cancelRecovery=()=>{},pictureWatchdog={reset(){}},randomKey=()=>'',leave=async()=>{session++},connectRoom=async(info,role)=>{f.connected={info,role,selectedAtConnect:memberHistorySelected}},setTuneIn=()=>{},programme={pause:()=>f.pause++,backToLive:()=>f.play++},programmePictures={setTarget:ref=>{f.photoTarget=ref}},setAutomaticPictures=value=>{f.autoPictures=value},startStreamWatching=()=>f.prepare++,enableAudioMeasurement=()=>{},$=(id)=>({checked:id==='join-video-auto'?f.videoAuto!==false:true});
 ${src.slice(start,end)}
 export {joinInvitation};`;
 const out=await build({stdin:{contents:scaffold,resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',write:false});const {joinInvitation}=await import('data:text/javascript;base64,'+Buffer.from(out.outputFiles[0].contents).toString('base64'));
@@ -15,3 +15,17 @@ test('actual join carries a shared post target without playback',async()=>{const
 test('direct join respects an explicit preparation opt-out without starting playback',async()=>{const f=globalThis.__directFixture={requests:[],pause:0,play:0,prepare:0,videoAuto:false,resolve:async()=>({response:{ok:true},data:{sourceKey:'S'.repeat(43),profile:'chat-room-v1'}})},url='https://example.test/#room='+('Q'.repeat(22))+'&share='+('C'.repeat(43));await joinInvitation(url);assert.equal(f.connected.role,'viewer');assert.equal(f.pause,1);assert.equal(f.play,0);assert.equal(f.prepare,0)});
 
 test('actual join carries qualified clip selection without playback',async()=>{const f=globalThis.__directFixture={requests:[],pause:0,play:0,prepare:0,resolve:async()=>({response:{ok:true},data:{sourceKey:'S'.repeat(43),profile:'chat-room-v1'}})},ref='clip2:'+('A'.repeat(43))+':'+('S'.repeat(43))+':'+('a'.repeat(64)),url='https://example.test/#room='+('R'.repeat(22))+'&share='+('C'.repeat(43))+'&post='+encodeURIComponent(ref);await joinInvitation(url);assert.equal(f.ref,ref);assert.equal(f.connected.selectedAtConnect,ref);assert.equal(f.play,0)});
+
+test('a private photo link targets the photo with video preparation off',async()=>{
+ const room='R'.repeat(22),source='S'.repeat(43),post='still:'+'A'.repeat(43)+':'+source;
+ const f=globalThis.__directFixture={
+  requests:[],pause:0,play:0,prepare:0,videoAuto:false,
+  resolve:async()=>({response:{ok:true},data:{sourceKey:source,profile:'chat-room-v1'}}),
+ };
+ await joinInvitation('https://example.test/#room='+room+'&share='+'C'.repeat(43)+'&post='+encodeURIComponent(post));
+ assert.equal(f.photoTarget,post);
+ assert.equal(f.connected.selectedAtConnect,post);
+ assert.equal(f.autoPictures,true);
+ assert.equal(f.play,0);
+ assert.equal(f.prepare,0);
+});

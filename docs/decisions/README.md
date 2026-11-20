@@ -106,6 +106,7 @@ These decisions are proposed for Mark 2. “Accepted baseline” means the docum
 
 - [ADR-075: Saved pictures can return with a peer](075-retained-still-images.md).
 
+- [082 — Captioned photos between clips](082-standalone-programme-photos.md) describes selection on the shared tab, the viewer’s image allowance and sharing the verified JPEG.
 - [081 — A richer feed: “Worth knowing” cards with pictures, and the Editor’s “Hot take”](081-worth-knowing.md): Wikipedia’s words and picture for names the programme says and for the sharer’s chosen programme and cast; the Editor’s opinion as a separate, checked post.
 - [080 — Films and television drama](080-films-and-drama.md): proposed patch. A fourth programme choice; the Editor tells the story from the dialogue as it happens, with a dialogue check and film-aware clip cues.
 - [ADR-079 · Preserve clip sound while the sharing tab is busy](079-sound-survives-a-busy-page.md) records the local capture queue, lag measurements, Mac trial and remaining long-match evidence.

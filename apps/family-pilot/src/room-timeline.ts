@@ -9,6 +9,8 @@ import type {ClipCard} from './clip-contract';
 import type {ClipReplay} from './clip-replay-contract';
 import {stillId,type ClipStillCard} from './clip-still-contract';
 import type {ClipAudioAssetCard} from './clip-audio-asset-contract';
+import type {ProgrammeStillCard} from './programme-still-contract';
+import {PROGRAMME_STILL_LIMIT} from './programme-still-room';
 
 export type TimelineItem =
   | {key:string; type:'match'; value:MatchUpdate}
@@ -16,6 +18,7 @@ export type TimelineItem =
   | {key:string; type:'clip'; value:ClipCard}
   | {key:string; type:'replay'; value:ClipReplay}
   | {key:string; type:'image'; value:ClipStillCard}
+  | {key:string; type:'programme-still'; value:ProgrammeStillCard}
   | {key:string; type:'audio'; value:ClipAudioAssetCard}
   | {key:string; type:'transcript'; value:TranscriptPassage}
   | {key:string; type:'commentary'; value:CommentaryEntry};
@@ -134,6 +137,22 @@ export function createRoomTimeline() {
       if(old.length>=CLIP_ROOM_CARD_LIMIT)entries.delete(old[0].key);
       entries.set(key,{key,type:'image',value});return true;
     },
+    addProgrammeStill(value:ProgrammeStillCard) {
+      const key=`programme-still:${value.stillId}`;
+      if(entries.has(key))return false;
+      const item:TimelineItem={key,type:'programme-still',value};
+      // Catch-up offers arrive newest first. Insert backfilled photos behind
+      // later captures without rearranging the room's existing rows.
+      const rows=[...entries.values()];
+      const before=rows.findIndex(row=>row.type==='programme-still'&&row.value.capturedAtMs>value.capturedAtMs);
+      rows.splice(before<0?rows.length:before,0,item);
+      const photos=rows.filter(row=>row.type==='programme-still');
+      const evicted=photos.length>PROGRAMME_STILL_LIMIT?photos[0]:undefined;
+      if(evicted===item)return false;
+      entries.clear();
+      for(const row of rows)if(row!==evicted)entries.set(row.key,row);
+      return true;
+    },
     addReplay(value:ClipReplay){
       const key=`replay:${value.id}`;
       if(entries.has(key))return false;
@@ -177,11 +196,12 @@ export function createRoomTimeline() {
       const key=`commentary:${value.id}`;if(entries.has(key))return false;
       remember(key);entries.set(key,{key,type:'commentary',value});return true;
     },
-    reconcile(text:readonly FeedEntry[], clips:readonly ClipCard[], transcripts:readonly TranscriptEntry[] = [], commentary:readonly CommentaryEntry[] = [], match:readonly MatchUpdate[] = [], replays:readonly ClipReplay[] = [], images:readonly ClipStillCard[] = [], audio:readonly ClipAudioAssetCard[] = []) {
+    reconcile(text:readonly FeedEntry[], clips:readonly ClipCard[], transcripts:readonly TranscriptEntry[] = [], commentary:readonly CommentaryEntry[] = [], match:readonly MatchUpdate[] = [], replays:readonly ClipReplay[] = [], images:readonly ClipStillCard[] = [], audio:readonly ClipAudioAssetCard[] = [], programmeStills:readonly ProgrammeStillCard[] = []) {
       const liveText = new Set(text), liveClips = new Map(clips.map(card=>[card.clipId,card])), liveTranscripts=new Map(transcripts.map(entry=>[entry.id,entry]));
       const liveMatch=new Map(match.map(entry=>[entry.id,entry]));
       const liveCommentary=new Map(commentary.map(entry=>[entry.id,entry]));
       const liveImages=new Map(images.map(entry=>[stillId(entry),entry]));
+      const liveProgrammeStills=new Map(programmeStills.map(entry=>[entry.stillId,entry]));
       const liveAudio=new Map(audio.map(entry=>[entry.clipId,entry]));
       const liveReplays=new Map(replays.map(entry=>[entry.id,entry]));
       for (const [key,item] of entries) {
@@ -191,6 +211,9 @@ export function createRoomTimeline() {
         }else if(item.type==='image'){
           const entry=liveImages.get(stillId(item.value)),parent=entry&&liveClips.get(entry.clipId);
           if(!entry||!parent||parent.manifest.sha256!==entry.manifestSha256||entry.expiresAtMs<=Date.now())entries.delete(key);else item.value=entry;
+        }else if(item.type==='programme-still'){
+          const entry=liveProgrammeStills.get(item.value.stillId);
+          if(!entry||entry.expiresAtMs<=Date.now())entries.delete(key);else item.value=entry;
         }else if(item.type==='replay'){
           const entry=liveReplays.get(item.value.id),parent=entry&&liveClips.get(entry.clipId);
           if(!entry||!parent||parent.manifest.sha256!==entry.manifestSha256||entry.expiresAtMs<=Date.now()||parent.expiresAtMs<=Date.now())entries.delete(key);else item.value=entry;

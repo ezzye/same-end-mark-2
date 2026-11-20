@@ -12,6 +12,49 @@ function find(node,predicate){if(predicate(node))return node;for(const child of 
 const action=(node,name)=>find(node,n=>n.dataset.action===name);
 const rowOf=(container,type,id)=>container.children.find(row=>row.dataset.entryType===type&&(id===undefined||row.dataset.clipId===id||row.dataset.parentClipId===id));
 function viewFixture(){globalThis.document={activeElement:null,createElement:tag=>new Node(tag)};const container=new Node('ol'),announcement=new Node(),latest=new Node('button'),calls=[],status={available:1,local:false,busy:false};return {container,announcement,latest,calls,status,view:createTimelineView(container,announcement,latest,()=>status,(id,action)=>calls.push([id,action]))}}
+test('an independently signed programme photo needs a native image and targets only its own signed reference',()=>{
+ const f=viewFixture(), model=createRoomTimeline(), stream=new Node('section');stream.append(f.container);
+ const now=Date.now(), card={stillId:'P'.repeat(43),sourceKey:'S'.repeat(43),capturedAtMs:now,issuedAtMs:now,expiresAtMs:now+60000,
+  caption:'Pressure builds on the touchline.\nThe players wait for the restart.',width:32,height:18,signature:'signed'};
+ const older={...card,stillId:'O'.repeat(43),capturedAtMs:now-1000};
+ const chat=text('after','Newer room message'), requested=[], shared=[];
+ const pictures=new Map(), states=new Map([[card.stillId,'offered']]);let lease=false;
+ f.view.setProgrammeStills({picture:id=>pictures.get(id),state:id=>states.get(id)||'unavailable',request:id=>requested.push(id),
+  rejectPicture(){},share:{allowed:()=>lease,open:photo=>shared.push(photo)}});
+ f.view.setSocialFeed(true);
+ model.addProgrammeStill(card);model.addText(chat);model.addProgrammeStill(older);
+ assert.equal(model.addProgrammeStill(card),false);
+ const reconcile=(photos=[card,older])=>model.reconcile([chat],[],[],[],[],[],[],[],photos);
+ const items=reconcile();
+ f.view.render(items);
+ const row=f.container.children.find(node=>node.dataset.stillId===card.stillId), image=find(row,node=>node.tag==='img');
+ const recovery=find(stream,node=>node.dataset.programmeStillRecovery!==undefined);
+ assert.equal(row.hidden,true);
+ assert.equal(recovery.hidden,false);
+ action(recovery,'get-programme-still').onclick();
+ assert.deepEqual(requested,[card.stillId]);
+ assert.equal(find(row,node=>node.tag==='figcaption').textContent,'');
+ pictures.set(card.stillId,{card,url:'blob:one-photo',blob:new Blob()});states.set(card.stillId,'ready');
+ f.view.render(items);
+ assert.equal(row.hidden,true,'object URL without matching native decode is insufficient');
+ Object.assign(image,{complete:true,naturalWidth:32,naturalHeight:18});
+ const share=action(row,'share-programme-still');
+ const wrongRef=`still:${card.stillId}:${'X'.repeat(43)}`, exactRef=`still:${card.stillId}:${card.sourceKey}`;
+ f.view.setSharedPost(wrongRef,()=>true);
+ assert.equal(f.view.hasMatchedSharedPost(),false);
+ f.view.setSharedPost(exactRef,()=>true);
+ assert.equal(f.view.hasMatchedSharedPost(),true);
+ assert.equal(row.hidden,false);
+ assert.equal(row.dataset.sharedPost,exactRef);
+ assert.equal(row.dataset.parentClipId,undefined);
+ assert.equal(recovery.hidden,true);
+ assert.equal(find(row,node=>node.tag==='figcaption').textContent,card.caption);
+ assert.deepEqual(f.container.children.filter(node=>!node.hidden).map(node=>node.dataset.entryType),['text','programme-still']);
+ assert.equal(share.hidden,true);
+ lease=true;f.view.render(items);share.onclick();assert.deepEqual(shared,[card]);
+ f.view.render(reconcile([older]));assert.equal(f.view.hasMatchedSharedPost(),false);assert.equal(row.isConnected,false);
+ f.view.clear();
+});
 test('keyed updates keep focus and buttons while guarding disabled actions',()=>{const f=viewFixture(),m=createRoomTimeline(),a=text('a'),c=clip('c');m.addText(a);m.addClip(c);f.view.render(m.reconcile([a],[c]));const row=rowOf(f.container,'clip','c'),get=action(row,'get');get.focus();f.status.available=0;f.view.render(m.reconcile([a],[c]));assert.equal(rowOf(f.container,'clip','c'),row);assert.equal(document.activeElement,get);assert.equal(get.getAttribute('aria-disabled'),'true');get.click();assert.deepEqual(f.calls,[]);f.status.available=1;f.view.render(m.reconcile([a],[c]));get.click();assert.deepEqual(f.calls,[['c','get']])});
 test('expiration preserves a surviving reader anchor and moves removed focus to latest',()=>{const f=viewFixture(),m=createRoomTimeline(),texts=Array.from({length:7},(_,i)=>text(String(i))),c=clip('c');m.addText(texts[0]);m.addText(texts[1]);m.addClip(c);for(const e of texts.slice(2))m.addText(e);f.view.render(m.reconcile(texts,[c]));const removed=rowOf(f.container,'clip','c'),survivor=f.container.children[f.container.children.indexOf(removed)+1];f.container.scrollTop=f.container.children.indexOf(removed)*40;const before=survivor.getBoundingClientRect().top;action(removed,'get').focus();f.view.render(m.reconcile(texts,[]));assert.equal(survivor.getBoundingClientRect().top,before);assert.equal(document.activeElement,f.latest);assert.match(f.announcement.textContent,/no longer available/);f.latest.click();assert.equal(f.container.scrollTop,0)});
 test('consecutive new-entry notifications change the live region without receipt updates',async()=>{const f=viewFixture(),changes=[];let value='';Object.defineProperty(f.announcement,'textContent',{get:()=>value,set:v=>{value=v;changes.push(v)}});f.view.announce('text');await Promise.resolve();f.view.announce('text');await Promise.resolve();assert.equal(changes.filter(x=>x==='New message.').length,2);const count=changes.length;f.view.render([]);assert.equal(changes.length,count);f.view.announce('clip');f.view.clear();await Promise.resolve();assert.equal(value,'')});
