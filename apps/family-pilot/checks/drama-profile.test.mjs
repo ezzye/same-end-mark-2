@@ -87,7 +87,7 @@ test('drama correction is checked as a scene in both gateway modes, not as a spo
 test('drama context strips episode spoilers even from an older direct request',()=>{
  const listing={kind:'programme',title:'A series',teams:[],people:['An actor'],peopleContext:'series cast',episode:'The hidden identity',date:'2026'};
  const drama=validateEditorContext({brief:'',story:[],profile:'drama',listing});
- assert.equal(drama.listing.episode,undefined);assert.deepEqual(drama.listing.people,['An actor']);
+ assert.equal(drama.listing.episode,undefined);assert.deepEqual(drama.listing.people,[]);
  assert.equal(validateEditorContext({brief:'',story:[],profile:'general',listing}).listing.episode,'The hidden identity');
 });
 

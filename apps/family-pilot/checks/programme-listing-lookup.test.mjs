@@ -163,7 +163,7 @@ test('looks up a named film and keeps character credits separate from Editor con
   assert.doesNotMatch(JSON.stringify(result),/spoiler/i);
   const {roles,source,url,...reference}=result.results[0];
   const safe=dramaProgrammeReference(validateProgrammeReference(reference));
-  assert.deepEqual(safe,{kind:'programme',title,teams:[],people:['Matt Damon'],dateScope:'2019',peopleContext:'film cast'});
+  assert.deepEqual(safe,{kind:'programme',title,teams:[],people:[],dateScope:'2019'});
   assert.throws(()=>validateProgrammeReference({...reference,roles}),/Invalid programme reference/);
 });
 

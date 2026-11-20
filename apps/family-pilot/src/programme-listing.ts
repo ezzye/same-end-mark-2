@@ -1,4 +1,4 @@
-import {validateProgrammeReference} from '../programme-reference.mjs';
+import {dramaCharacterReference,validateProgrammeReference} from '../programme-reference.mjs';
 
 import {programmeSpeechHints} from './programme-speech-hints';
 
@@ -97,6 +97,11 @@ export function createProgrammeListingController(containers:HTMLElement[],option
     const {source,url,roles,...reference}=state.items[state.selected];
     return {...reference,teams:[...reference.teams],people:[...reference.people]};
   }
+  function dramaReference(excerpts:readonly {text:string;concern?:string}[]):ProgrammeReference|null {
+    const reference=active();
+    const selected=state.selected===null?undefined:state.items[state.selected];
+    return reference&&selected?{...dramaCharacterReference(reference,selected.roles??[],excerpts),kind:'programme'}:null;
+  }
   // The live transcriber uses array identity to keep audio windows and late results
   // inside their original selection. Reuse the array across blocks of the same audio.
   let speechEntry:Candidate|undefined, speechEnabled=false, speechNames:readonly string[]=[];
@@ -109,17 +114,18 @@ export function createProgrammeListingController(containers:HTMLElement[],option
     }
     return speechNames;
   }
-  function changed(before:string){if(before!==JSON.stringify(active()))options.onChange?.()}
+  function fingerprint(){sync();return JSON.stringify(state.selected===null?null:state.items[state.selected]);}
+  function changed(before:string){if(before!==fingerprint())options.onChange?.()}
   function save(){if(!currentKey)return;try{options.storage?.setItem(currentKey,JSON.stringify(state))}catch{message='This browser could not save the selection for this session.'}}
   function select(index:number,container:HTMLElement){
-    sync();if(!currentKey)return;stopSquad();const before=JSON.stringify(active());state.selected=index;speechHints();changed(before);
+    sync();if(!currentKey)return;stopSquad();const before=fingerprint();state.selected=index;speechHints();changed(before);
     message='Selected. Switch to another choice when the programme changes.';save();render(true);
     container.querySelector<HTMLButtonElement>(`button[data-listing-index="${index}"]`)?.focus();
   }
   function deselect() {
     sync();if(!currentKey||state.selected===null)return false;
     stopSquad();
-    const before=JSON.stringify(active());
+    const before=fingerprint();
     state.selected=null;
     speechHints();
     changed(before);
@@ -129,7 +135,7 @@ export function createProgrammeListingController(containers:HTMLElement[],option
   }
   function clear(container:HTMLElement){
     sync();if(!currentKey)return;request?.abort();stopSquad();request=undefined;generation++;
-    const before=JSON.stringify(active()),refresh=state.refresh,speechEnabled=state.speechEnabled;state=empty();state.refresh=refresh;state.speechEnabled=speechEnabled;draft='';changed(before);message='Listing cleared.';save();render(true);
+    const before=fingerprint(),refresh=state.refresh,speechEnabled=state.speechEnabled;state=empty();state.refresh=refresh;state.speechEnabled=speechEnabled;draft='';changed(before);message='Listing cleared.';save();render(true);
     container.querySelector<HTMLElement>('summary')?.focus();
   }
   function ownEntry(part:string,sharedDate:string|undefined):Candidate|null {
@@ -145,7 +151,7 @@ export function createProgrammeListingController(containers:HTMLElement[],option
       message='Enter up to eight listings, each no more than 500 characters.';render(true);return;
     }
     request?.abort();stopSquad();const controller=new AbortController();request=controller;
-    const scope=currentKey,id=++generation,before=JSON.stringify(active());
+    const scope=currentKey,id=++generation,before=fingerprint();
     state={query,items:[],selected:null,speechEnabled:state.speechEnabled,refresh:state.refresh};draft=query;changed(before);message='Looking for listings…';save();render(true);
     const dates=[...new Set(query.match(datePattern())??[])],sharedDate=dates.length===1?dates[0]:undefined;
     const groups=await Promise.all(parts.map(async part=>{
@@ -242,7 +248,7 @@ export function createProgrammeListingController(containers:HTMLElement[],option
       const details=node('details');details.className='programme-listing';details.open=expanded;
       details.addEventListener('toggle',()=>{if(details.isConnected)expanded=details.open});
       details.append(node('summary','Programme listing (optional)'),node('p','Enter a film title and year, a programme and episode such as S02E03, or a match listing. You can add several on separate lines. Review the choices and select the one you are sharing now.'));
-      const privacy=node('p','Your pasted text is sent to public listing services. When the Editor is on, the chosen public listing can provide title and name spellings. Character credits stay in your browser. Do not include private information.');privacy.className='small';details.append(privacy);
+      const privacy=node('p','Your pasted text is sent to public listing services. When the Editor is on, the chosen listing can help spell names already heard in the scene. The full character credits stay in your browser. Do not include private information.');privacy.className='small';details.append(privacy);
       const form=node('form'),label=node('label','Programme or match listings'),input=node('textarea');
       input.value=draft;input.maxLength=4000;input.rows=3;input.placeholder='e.g. Arsenal v Chelsea\nFrance v Germany';
       input.addEventListener('input',()=>{draft=input.value});label.append(input);form.append(label);
@@ -255,5 +261,5 @@ export function createProgrammeListingController(containers:HTMLElement[],option
     }
     scheduleSquad();
   }
-  return {render,active,deselect,speechHints,clearView(){request?.abort();stopSquad();generation++;currentKey='';state=empty();draft='';render(true)}};
+  return {render,active,dramaReference,deselect,speechHints,clearView(){request?.abort();stopSquad();generation++;currentKey='';state=empty();draft='';render(true)}};
 }

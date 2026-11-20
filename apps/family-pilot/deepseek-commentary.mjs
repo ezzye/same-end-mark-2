@@ -1,5 +1,5 @@
 import {validateDialogueExchange,resolveDramaCitation,dramaQuotationsMatch,narrowerDramaPassage} from './drama-dialogue.mjs';
-import {hasUncitedListedPerson} from './programme-reference.mjs';
+import {dramaProgrammeReference, hasUncitedDramaCharacter, hasUncitedListedPerson} from './programme-reference.mjs';
 import {isEditorAdvertising} from './ad-cues.mjs';
 import {supportsClipCaption} from './clip-caption-evidence.mjs';
 import {PASSAGE_LIMITS} from './commentary-contract.mjs';
@@ -245,6 +245,9 @@ export function createProviderCommentary(provider, { apiKey, fetchImpl = fetch, 
       const eligible=transcripts.filter(segment=>!isEditorAdvertising(segment.text));
       if(!eligible.some(segment=>!freshEntries||freshEntries.has(segment)))return {kind:'update',headline:'',significance:1,text:'',evidence:[],model,usage:{},notes:[]};
       transcripts=eligible;
+      if(editorContext.profile==='drama'&&editorContext.listing) {
+        editorContext.listing=dramaProgrammeReference(editorContext.listing,eligible.filter(segment=>freshEntries?.has(segment)));
+      }
     }
     // Preserve evidence identity while numbering a caller's reversed live excerpts.
     // V1 offsets cannot establish a common recording epoch or semantic continuity.
@@ -730,8 +733,9 @@ export function createProviderCommentary(provider, { apiKey, fetchImpl = fetch, 
         }
       }
       result={...result,model};
+      const unsupportedName = profile === 'drama' ? hasUncitedDramaCharacter : hasUncitedListedPerson;
       if (purpose === 'editor' && result.text && editorContext?.listing
-          && hasUncitedListedPerson(result.headline + ' ' + result.text, result.evidence, editorContext.listing.people)) {
+          && unsupportedName(result.headline + ' ' + result.text, result.evidence, editorContext.listing.people)) {
         throw fail('COMMENTARY_POLICY', 'UNCITED_LISTED_PERSON');
       }
       if(purpose==='editor'&&(isEditorAdvertising(result.text)||isEditorAdvertising(result.headline)||result.evidence.some(e=>isEditorAdvertising(transcripts.find(t=>t.id===e.id&&t.revision===e.revision)?.text))))throw fail('COMMENTARY_POLICY');
