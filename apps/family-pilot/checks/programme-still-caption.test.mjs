@@ -120,6 +120,8 @@ test('a clearly different on-screen matchup disqualifies the local title while u
     {title:'LIV v MCI'},
     {fixtureNote:'France v Germany'},
   ])assert.equal(programmeStillCaption([],at,{...context,football:true,score}),expected);
+  assert.equal(programmeStillCaption([],at,{...football,score:{...score,home:'COL',away:'CPV'}}),
+    'Just before the photo, the scoreboard read COL 0–2 CPV.');
   assert.equal(programmeStillCaption([],at,{...football,score:{...score,home:'SPA'}}),
     'Spain v England. Just before the photo, the scoreboard read SPA 0–2 ENG.');
 });
@@ -170,6 +172,7 @@ test('stale, future, ineligible-source, corrected, and replay-like OCR readings 
 test('blank or ambiguous OCR near either side of the shutter vetoes earlier confirmed evidence',()=>{
   const pair=[reading(49_000,'56:49'),reading(53_000,'56:53')];
   const missing={score:undefined,confirmed:false};
+  assert.deepEqual(programmeStillScoreAt([reading(42_000,'56:42'),reading(49_000,'56:49'),reading(at-3_500,undefined,missing)],at,30_000),{score:null});
   assert.deepEqual(programmeStillScoreAt([...pair,reading(at-50,undefined,missing)],at,30_000),{score:null});
   assert.deepEqual(programmeStillScoreAt([...pair,reading(at+50,undefined,missing)],at,30_000),{score:null});
   assert.deepEqual(programmeStillScoreAt([...pair,reading(at+3_001,undefined,missing)],at,30_000),{score,clock:'56:53'});

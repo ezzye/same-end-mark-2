@@ -101,7 +101,8 @@ export function programmeStillScoreAt(history:Readonly<ScreenReadingState['histo
   if(nearShutter.some(reading=>!validScore(reading.score)))return {score:null};
   const before=readings.filter(reading=>reading.sampleMonoMs<=frameMonoMs);
   const observed=before[0];
-  if(!observed||frameMonoMs-observed.sampleMonoMs>MAX_SCORE_AGE_MS||!validScore(observed.score))return;
+  if(!observed||frameMonoMs-observed.sampleMonoMs>MAX_SCORE_AGE_MS)return;
+  if(!validScore(observed.score))return {score:null};
   const score=observed.score;
   if(!observed.confirmed||nearShutter.some(reading=>validScore(reading.score)&&!sameScore(reading.score,score)))return {score:null};
   // The recogniser's confirmation can span a local listing/permission change.
@@ -193,9 +194,13 @@ function knownFixtureTeam(name:string){
 function fixtureAgrees(teams:readonly string[]|undefined,score:NonNullable<ScreenReading['score']>|undefined){
   if(!score||teams?.length!==2)return true;
   const hasExplicitCodes=teams.every(name=>/^[A-Z]{2,4}$/.test(name));
-  if(!hasExplicitCodes&&(!knownScreenCodes.has(score.home)||!knownScreenCodes.has(score.away)))return true;
   const codes=teams.map(name=>hasExplicitCodes?name:knownTeamCodes.get(name.toLowerCase()));
-  return codes.some(code=>!code)||(codes.includes(score.home)&&codes.includes(score.away));
+  if(codes.some(code=>!code))return true;
+  const observed=[score.home,score.away];
+  if(hasExplicitCodes||observed.every(code=>knownScreenCodes.has(code)))return observed.every(code=>codes.includes(code));
+  // Broadcasters may use a different spelling for one side (SPA / ESP).
+  // Retain the fixture only if the other abbreviation actually identifies it.
+  return observed.some(code=>codes.includes(code));
 }
 
 export function programmeStillCaption(speech:readonly ProgrammeStillSpeech[], at:number, context:ProgrammeStillContext={}):string{
