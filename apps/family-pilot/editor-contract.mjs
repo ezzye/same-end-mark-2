@@ -2,6 +2,8 @@ import {validateDialogueExchange,hydrateDialogueResult} from './drama-dialogue.m
 import {validateProgrammeReference,dramaProgrammeReference} from './programme-reference.mjs';
 import {validateCommentaryResult,validateTranscriptWindow} from './commentary-contract.mjs';
 import {EDITOR_PROFILES,EDITOR_GLOSSARIES,isGlossaryText} from './editor-glossary.mjs';
+import {backgroundSource,BACKGROUND_LIMITS,BACKGROUND_ROLES,isProgrammeBackground} from './background-card.mjs';
+import {HOT_TAKE_LIMITS} from './hot-take.mjs';
 const encoder=new TextEncoder(),bytes=s=>encoder.encode(s).length;
 const exact=(v,keys)=>!!v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).sort().join(',')===[...keys].sort().join(',');
 // Required keys must all be present; any other key must be in the optional list.
@@ -52,7 +54,7 @@ export function validateEditorNotebook(value){
  * already explained. It is never evidence and never contains member chat. The
  * gateway neither stores it nor treats it as verified. */
 export function validateEditorContext(input){
- if(!keyed(input,['brief','story'],['profile','notebook','revise','explained','listing','screen','graphicText','dialogue']))throw Error('Invalid editor context');
+ if(!keyed(input,['brief','story'],['profile','notebook','revise','explained','listing','screen','graphicText','dialogue','lookedUp','suggest','take']))throw Error('Invalid editor context');
  // Older clients included these fields. Discard them before any provider or context-size check.
  const {screen:_screen,graphicText:_graphicText,...value}=input;
  if(!line(value.brief)||value.brief.length>EDITOR_LIMITS.briefChars||value.brief.trim()!==value.brief||!Array.isArray(value.story)||value.story.length>EDITOR_LIMITS.storyPosts)throw Error('Invalid editor context');
@@ -68,6 +70,12 @@ export function validateEditorContext(input){
  if(Object.hasOwn(value,'notebook'))validateEditorNotebook(value.notebook);
  if(Object.hasOwn(value,'revise')&&(!Array.isArray(value.revise)||value.revise.length<1||value.revise.length>EDITOR_LIMITS.revise||value.revise.some(note=>!label(note,160))))throw Error('Invalid editor context');
  if(Object.hasOwn(value,'explained')&&(!Array.isArray(value.explained)||value.explained.length>EDITOR_LIMITS.explained||value.explained.some(term=>!label(term,40))||new Set(value.explained).size!==value.explained.length))throw Error('Invalid editor context');
+ // Its presence asks for a "Worth knowing" card (ADR-081); it lists the pages this room has already been shown.
+ if(Object.hasOwn(value,'lookedUp')&&(!Array.isArray(value.lookedUp)||value.lookedUp.length>BACKGROUND_LIMITS.lookedUp||value.lookedUp.some(title=>!label(title,BACKGROUND_LIMITS.title))||new Set(value.lookedUp).size!==value.lookedUp.length))throw Error('Invalid editor context');
+ // The next name from the sharer's own chosen listing to look up when the Editor chooses nothing: the programme or a cast member.
+ if(Object.hasOwn(value,'suggest')&&(!Object.hasOwn(value,'lookedUp')||!keyed(value.suggest,['term','role'],['year'])||!label(value.suggest.term,BACKGROUND_LIMITS.term)||!BACKGROUND_ROLES.includes(value.suggest.role)||(Object.hasOwn(value.suggest,'year')&&(!isProgrammeBackground(value.suggest.role)||!Number.isInteger(value.suggest.year)||value.suggest.year<1800||value.suggest.year>2099))))throw Error('Invalid editor context');
+ // Present, and true, when the room wants the Editor's opinion as a separate "Hot take" post.
+ if(Object.hasOwn(value,'take')&&value.take!==true)throw Error('Invalid editor context');
  if(bytes(JSON.stringify(value))>EDITOR_LIMITS.contextBytes)throw Error('Editor context too large');
  return value;
 }
@@ -100,10 +108,29 @@ export function validateEditorExplainer(value,transcripts){
  return value;
 }
 
+/** The Editor's opinion beside a post (ADR-081): a short line resting on the post's own citations. The check shows
+ * its size and that the quotations are real, not that the opinion is fair. */
+export function validateEditorTake(value,transcripts){
+ if(!exact(value,['text','evidence'])||!label(value.text,HOT_TAKE_LIMITS.chars)||value.text.length<HOT_TAKE_LIMITS.min||bytes(value.text)>HOT_TAKE_LIMITS.bytes||!Array.isArray(value.evidence)||value.evidence.length<1)throw Error('Invalid editor take');
+ validateCommentaryResult({text:value.text,evidence:value.evidence,model:'deepseek-flash'},transcripts,'commentary');
+ return value;
+}
+
+/** Background beside a post (ADR-081): Wikipedia's own words about something one quoted excerpt named, closing with
+ * its source line. The wording is never the model's. The check shows the shape and the quotation, not that the page
+ * is the right one. */
+export function validateEditorBackground(value,transcripts){
+ if(!exact(value,['headline','text','evidence'])||!Array.isArray(value.evidence)||value.evidence.length!==1)throw Error('Invalid editor background');
+ const source=backgroundSource(value.text);
+ if(!source||source.title!==value.headline||!source.body.trim()||!label(value.headline,EDITOR_LIMITS.headlineChars))throw Error('Invalid editor background');
+ validateCommentaryResult({text:value.text,evidence:value.evidence,model:'deepseek-flash'},transcripts,'commentary');
+ return value;
+}
+
 /** Text and quotations follow the commentary contract unchanged. Exact quotes show
  * that the words occur in signed input, not that the post follows from them. */
 export function validateEditorResult(value,transcripts,freshRefs){
- if(!keyed(value,['kind','headline','text','significance','evidence','model'],['notes','explainer','revises']))throw Error('Invalid editor result');
+ if(!keyed(value,['kind','headline','text','significance','evidence','model'],['notes','explainer','revises','background','take']))throw Error('Invalid editor result');
  // Validate compact references against the exact signed input, but preserve the
  // compact representation for the HTTP response; the client hydrates locally.
  if(value.kind==='quote'&&value.text==='FULL_DIALOGUE'&&Array.isArray(value.evidence)&&value.evidence.some(e=>e?.quote==='')){const expanded=hydrateDialogueResult(value,transcripts);if(expanded===value)throw Error('Invalid dialogue exchange');validateEditorResult(expanded,transcripts,freshRefs);return value}
@@ -113,12 +140,24 @@ export function validateEditorResult(value,transcripts,freshRefs){
  else validateCommentaryResult({text:value.text,evidence:value.evidence,model:value.model},transcripts,value&&(value.kind==='explainer'||value.kind==='quote'||value.kind==='correction')?'commentary':'passage');
  validateEditorFields(value,value.text==='');
  if(value.text!==''&&freshRefs&&!value.evidence.some(e=>freshRefs.some(ref=>transcripts[ref-1]?.id===e.id&&transcripts[ref-1]?.revision===e.revision)))throw Error('Editor evidence must include fresh excerpt');
- // Explainer wording comes only from the vetted glossary, never from the model.
- if(value.kind==='explainer'&&value.text!==''&&!isGlossaryText(value.text))throw Error('Invalid editor explainer');
+ // Explainer wording comes only from the vetted glossary or, for a "Worth knowing" card, from Wikipedia with its
+ // source line (ADR-081); never from the model.
+ if(value.kind==='explainer'&&value.text!==''&&!isGlossaryText(value.text)&&backgroundSource(value.text)?.title!==value.headline)throw Error('Invalid editor explainer');
  // A quote post is the speakers' own words: its text must occur in a cited excerpt.
  if(value.kind==='quote'&&!dialogue&&!value.evidence.some(e=>transcripts.find(t=>t.id===e.id&&t.revision===e.revision)?.text.includes(value.text)))throw Error('Invalid editor quote');
  if(Object.hasOwn(value,'notes'))validateEditorNotes(value.notes,transcripts);
  if(Object.hasOwn(value,'explainer'))validateEditorExplainer(value.explainer,transcripts);
+ if(Object.hasOwn(value,'background')){
+  validateEditorBackground(value.background,transcripts);
+  if(!value.text||value.kind==='correction'||(freshRefs&&!freshRefs.some(ref=>{
+   const excerpt=transcripts[ref-1], citation=value.background.evidence[0];
+   return excerpt?.id===citation.id&&excerpt?.revision===citation.revision;
+  })))throw Error('Invalid editor background');
+ }
+ if(Object.hasOwn(value,'take')){
+  validateEditorTake(value.take,transcripts);
+  if(!value.text||!['key-moment','update','atmosphere','scene'].includes(value.kind)||!value.take.evidence.every(citation=>value.evidence.some(e=>e.id===citation.id&&e.revision===citation.revision&&e.quote===citation.quote)))throw Error('Invalid editor take');
+ }
  if(Object.hasOwn(value,'revises')&&(typeof value.revises!=='string'||!/^p[1-4]$/.test(value.revises)||value.text===''||!['update','key-moment'].includes(value.kind)))throw Error('Invalid editor revision');
  return value;
 }

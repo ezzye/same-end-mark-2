@@ -65,3 +65,22 @@ test('only the same signed dialogue exchange is grouped in source order, indepen
  assert.deepEqual(keys(newestFirstMoments([a,chat,c,other,b])),['commentary:a','commentary:b','commentary:c','commentary:d','text:chat']);
  assert.deepEqual(keys(newestFirstMoments([c,a,b])),['commentary:a','commentary:b','commentary:c']);
 });
+
+test('related Editor supplements follow their report while unrelated arrivals remain newest first',()=>{
+  const signed = (id, signature = `signed-${id}`) => ({id,revision:0,signature});
+  const commentary = (key,kind,headline,text,evidence) => ({
+    key,type:'commentary',value:{kind,headline,text,version:'semk2-commentary/2',roomId:'room',sourceKey:'source',
+      evidence:[{transcript:evidence}]},
+  });
+  const words=signed('the-scene');
+  const report=commentary('report','scene','The hall goes quiet','The audience takes their seats.',words);
+  const take=commentary('take','atmosphere','Hot take','I think the quiet makes the scene tense.',words);
+  const glossary=commentary('glossary','explainer','What is a scene','A scene takes place in one setting.',words);
+  const body='The Long Field is a 1998 British drama film.\n\nSource: Wikipedia, “The Long Field”.';
+  const background=commentary('background','explainer','The Long Field',body,words);
+  const different=commentary('other-background','explainer','The Long Field',body,signed('the-scene','different-signature'));
+  const older={key:'old-chat',type:'text',value:{}},newer={key:'new-chat',type:'text',value:{}};
+  assert.deepEqual(keys(newestFirstMoments([older,report,glossary,take,background,newer])),['new-chat','report','glossary','take','background','old-chat']);
+  assert.deepEqual(keys(newestFirstMoments([older,report,take,newer,background,different])),['other-background','background','new-chat','report','take','old-chat']);
+  assert.deepEqual(keys(newestFirstMoments([report,different])),['other-background','report']);
+});

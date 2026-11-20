@@ -1,5 +1,6 @@
 import {createHash} from 'node:crypto';
 import {createDeepseekCommentary} from '../deepseek-commentary.mjs';
+import {lookupBackground} from '../background-lookup.mjs';
 import {createOpenaiCommentary} from '../openai-commentary.mjs';
 import {roomStorageKey} from '../room-storage-key.mjs';
 import {reserveAiCredit} from './ai-credit-budget.mjs';
@@ -72,7 +73,7 @@ export async function deepseekHasBalance({apiKey,fetchImpl=fetch,signal,timeoutM
  * Application reservations cannot cover unrelated users of the API organisation;
  * enable only after checking free balance, purchased credits and Auto Recharge.
  */
-export function createAiProviderRouter({store,openaiApiKey,deepseekApiKey,grant,fetchImpl=fetch,now=Date.now,openaiFactory=createOpenaiCommentary,deepseekFactory=createDeepseekCommentary,checkDeepseekBalance=deepseekHasBalance,standard='gist'}={}){
+export function createAiProviderRouter({store,openaiApiKey,deepseekApiKey,grant,fetchImpl=fetch,now=Date.now,openaiFactory=createOpenaiCommentary,deepseekFactory=createDeepseekCommentary,checkDeepseekBalance=deepseekHasBalance,standard='gist',backgroundLookup=lookupBackground}={}){
  const blockKey=grant&&typeof grant.id==='string'?'AI_PROVIDER_OPENAI#'+hash(grant.id):undefined;
  const active=()=>grant&&Number.isSafeInteger(grant.startMs)&&Number.isSafeInteger(grant.endMs)&&now()>=grant.startMs&&now()<grant.endMs;
  async function openaiAllowed(){
@@ -110,12 +111,12 @@ export function createAiProviderRouter({store,openaiApiKey,deepseekApiKey,grant,
    try{
     if(provider==='openai'){
      if(!await openaiAllowed())continue;
-     const generate=openaiFactory({apiKey:openaiApiKey,fetchImpl,standard,timeoutMs:Math.max(1,Math.min(14000,deadline-now())),beforeRequest:body=>beforeRequest('openai',body)});
+     const generate=openaiFactory({apiKey:openaiApiKey,fetchImpl,standard,backgroundLookup,timeoutMs:Math.max(1,Math.min(14000,deadline-now())),beforeRequest:body=>beforeRequest('openai',body)});
      return await generate(input);
     }
     if(!deepseekApiKey||!await checkDeepseekBalance({apiKey:deepseekApiKey,fetchImpl,signal:input?.signal,timeoutMs:Math.max(1,Math.min(1200,deadline-now()))}))continue;
     if(now()>=deadline||input?.signal?.aborted)break;
-    return await deepseekFactory({apiKey:deepseekApiKey,fetchImpl,standard,timeoutMs:Math.max(1,Math.min(14000,deadline-now())),beforeRequest:body=>beforeRequest('deepseek',body)})(input);
+    return await deepseekFactory({apiKey:deepseekApiKey,fetchImpl,standard,backgroundLookup,timeoutMs:Math.max(1,Math.min(14000,deadline-now())),beforeRequest:body=>beforeRequest('deepseek',body)})(input);
    }catch(error){
     // A valid editorial refusal/empty result is not a reason to buy another opinion.
     if(['COMMENTARY_POLICY','COMMENTARY_RESPONSE','COMMENTARY_INPUT','COMMENTARY_ABORTED'].includes(error?.code))throw error;

@@ -1,11 +1,54 @@
 import {roomLinkPreparationMessage} from './public-room-link';
 import {safeOutboundCaption} from './outbound-safe';
-import {attachSocialShare} from './social-share';
+import {backgroundSource,pictureUrl,WIKIMEDIA_PICTURE_CSP} from '../background-card.mjs';
+import {attachSocialShare,startShareDownload} from './social-share';
 import twitterText from 'twitter-text';
 import type {CommentaryEntry} from './commentary-room';
 import {editorShareCaption,editorShareText} from './editor-share-caption';
 
 const freshnessMs = 30000;
+
+const maxPictureBytes = 2 * 1024 * 1024;
+const pictureExtensions = new Map([
+  ['image/jpeg','jpg'], ['image/png','png'], ['image/gif','gif'], ['image/webp','webp'],
+]);
+
+const picturePaths = WIKIMEDIA_PICTURE_CSP.split(' ');
+type BackgroundSource = NonNullable<ReturnType<typeof backgroundSource>>;
+
+async function readSharePicture(source: BackgroundSource, signal: AbortSignal): Promise<File> {
+  const url = source.picture;
+  if (!url || pictureUrl(source.pictureReference) !== url || !picturePaths.some(prefix => url.startsWith(prefix))) {
+    throw new Error('Picture unavailable');
+  }
+  const parsed = new URL(url);
+  if (parsed.href !== url || parsed.search || parsed.hash || parsed.username || parsed.password) {
+    throw new Error('Picture unavailable');
+  }
+  const response = await fetch(url, {mode:'cors', credentials:'omit', referrerPolicy:'no-referrer', redirect:'error', signal});
+  const type = response.headers.get('Content-Type')?.split(';')[0]?.trim().toLowerCase() ?? '';
+  const extension = pictureExtensions.get(type);
+  if (!response.ok || !response.body || !extension || Number(response.headers.get('Content-Length')) > maxPictureBytes) {
+    await response.body?.cancel().catch(() => {});
+    throw new Error('Picture unavailable');
+  }
+  const reader = response.body.getReader();
+  const parts: ArrayBuffer[] = [];
+  let length = 0;
+  try {
+    while (true) {
+      const {done,value} = await reader.read();
+      if (done) break;
+      length += value.byteLength;
+      if (length > maxPictureBytes) throw new Error('Picture too large');
+      parts.push(value.slice().buffer);
+    }
+    if (!length) throw new Error('Empty picture');
+    return new File(parts, `wikipedia-picture.${extension}`, {type});
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+}
 
 /** Share a standing Editor post under the authority of its source sharer. */
 export function createSelectedEditorShare(options: {
@@ -27,6 +70,23 @@ export function createSelectedEditorShare(options: {
   input.rows = 7;
   label.textContent = 'Caption';
   label.append(input);
+  const pictureTools = document.createElement('div');
+  pictureTools.className = 'editor-share-picture';
+  pictureTools.hidden = true;
+  const pictureCredit = document.createElement('a');
+  pictureCredit.textContent = 'Picture credit and licence';
+  pictureCredit.target = '_blank';
+  pictureCredit.rel = 'noopener noreferrer';
+  const loadPicture = document.createElement('button');
+  const savePicture = document.createElement('button');
+  const copyPictureCaption = document.createElement('button');
+  const sharePicture = document.createElement('button');
+  for (const button of [loadPicture,savePicture,copyPictureCaption,sharePicture]) button.type = 'button';
+  loadPicture.textContent = 'Prepare picture';
+  savePicture.textContent = 'Save picture';
+  copyPictureCaption.textContent = 'Copy caption with picture credit';
+  sharePicture.textContent = 'Share with picture';
+  pictureTools.append(pictureCredit,loadPicture,savePicture,copyPictureCaption,sharePicture);
   const fit = document.createElement('p');
   const status = document.createElement('p');
   status.setAttribute('role','status');
@@ -45,7 +105,7 @@ export function createSelectedEditorShare(options: {
   native.textContent = 'Share text';
   close.textContent = 'Close';
   copy.hidden = native.hidden = true;
-  dialog.append(title, note, status, native, label, full, fit, copy, prepare, close);
+  dialog.append(title, note, status, native, label, full, fit, copy, prepare, pictureTools, close);
   const social = attachSocialShare({dialog, full, status, valid: () => !!ready(), manualOpen: false, before: label});
   document.body.append(dialog);
 
@@ -55,8 +115,25 @@ export function createSelectedEditorShare(options: {
   let draftEdited = false;
   let sharing = false;
   let linkResource: { room: string; started: number; result: Promise<string> } | undefined;
-  let prepared: { entry: CommentaryEntry; room: string; started: number; text: string } | undefined;
+  let prepared: { entry: CommentaryEntry; room: string; started: number; text: string; link: string } | undefined;
   let returnFocus: HTMLElement | null = null;
+  let pictureLoad: AbortController | undefined;
+  let pictureFile: File | undefined;
+
+  const captionWithPicture = (p: NonNullable<typeof prepared>) => editorShareText(
+    draftEdited ? input.value : editorShareCaption(p.entry,p.link,true), p.entry, p.link, true,
+  );
+  const pictureSource = () => selected?.kind === 'explainer' && !selected.edited ? backgroundSource(selected.text) : undefined;
+  function syncPictureTools() {
+    const source = pictureSource();
+    pictureTools.hidden = !source?.pictureCredit;
+    if (source?.pictureCredit) pictureCredit.href = source.pictureCredit;
+    else pictureCredit.removeAttribute('href');
+    loadPicture.hidden = !source?.picture || !prepared || !!pictureFile;
+    savePicture.hidden = copyPictureCaption.hidden = !prepared || !pictureFile;
+    sharePicture.hidden = !prepared || !pictureFile || typeof navigator.share !== 'function' || typeof navigator.canShare !== 'function' ||
+      !navigator.canShare({files:[pictureFile]});
+  }
 
   function measure(text: string, suffix = '') {
     const result = twitterText.parseTweet(text);
@@ -68,6 +145,7 @@ export function createSelectedEditorShare(options: {
     full.hidden = copy.hidden = native.hidden = true;
     prepare.hidden = false;
     social.clear(dialog.open ? prepare : undefined);
+    syncPictureTools();
   }
   function ready() {
     const p = prepared;
@@ -120,7 +198,7 @@ export function createSelectedEditorShare(options: {
       }
       input.value = body;
       const text = editorShareText(body, entry, link);
-      prepared = {entry, room, started: resource.started, text};
+      prepared = {entry, room, started: resource.started, text, link};
       full.textContent = text;
       full.hidden = copy.hidden = false;
       native.hidden = typeof navigator.share !== 'function';
@@ -130,6 +208,7 @@ export function createSelectedEditorShare(options: {
       measure(text);
       status.textContent = 'Choose a site or copy the caption with its room link.';
       social.show();
+      syncPictureTools();
     } catch (error) {
       if (stillPreparing()) status.textContent = roomLinkPreparationMessage(error);
     }
@@ -176,6 +255,66 @@ export function createSelectedEditorShare(options: {
     }
     if (prepared === p && options.current(p.entry)) status.textContent = message;
   };
+  loadPicture.onclick = async () => {
+    const current = ready(), source = pictureSource();
+    if (!current || !source?.picture || pictureLoad) return;
+    const controller = pictureLoad = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 7000);
+    loadPicture.disabled = true;
+    status.textContent = 'Loading the picture from Wikimedia…';
+    try {
+      const file = await readSharePicture(source, controller.signal);
+      if (pictureLoad !== controller || !dialog.open || selected !== current.entry || !options.current(current.entry)) return;
+      pictureFile = file;
+      status.textContent = 'The picture is ready. Save it and copy the credited caption to attach it yourself.';
+      syncPictureTools();
+      savePicture.focus({preventScroll:true});
+    } catch {
+      if (pictureLoad === controller) status.textContent = 'The picture could not load. You can still share the caption or open the picture’s credit page.';
+    } finally {
+      clearTimeout(timer);
+      if (pictureLoad === controller) {pictureLoad = undefined;loadPicture.disabled = false}
+    }
+  };
+  savePicture.onclick = () => {
+    if (!ready() || !pictureFile) return;
+    status.textContent = startShareDownload(pictureFile) ? 'Picture download started.' : 'Could not start the picture download.';
+  };
+  copyPictureCaption.onclick = async () => {
+    const p = ready();
+    if (!p || !pictureFile) return;
+    const text = captionWithPicture(p);
+    try {
+      await navigator.clipboard.writeText(text);
+      if (prepared === p) status.textContent = 'Caption copied with picture credit.';
+    } catch {
+      if (prepared === p) {
+        full.textContent = text;
+        status.textContent = 'Select and copy the full caption with picture credit.';
+      }
+    }
+  };
+  sharePicture.onclick = async () => {
+    const p = ready(), file = pictureFile;
+    if (!p || !file || sharePicture.hidden || sharePicture.disabled) return;
+    sharePicture.disabled = true;
+    try {
+      await navigator.share({files:[file], text: captionWithPicture(p)});
+      if (prepared === p) status.textContent = 'Handed the picture and caption to the share app.';
+    } catch (error) {
+      if (prepared === p) status.textContent = (error as Error | null)?.name === 'AbortError'
+        ? 'Share cancelled.' : 'Could not open the share app. Save the picture and copy the credited caption.';
+    } finally {
+      sharePicture.disabled = false;
+    }
+  };
+  function clearPicture() {
+    pictureLoad?.abort();
+    pictureLoad = undefined;
+    pictureFile = undefined;
+    loadPicture.disabled = false;
+    syncPictureTools();
+  }
   function finishClose() {
     if (dialog.open || !selected) return;
     const previous = returnFocus;
@@ -183,6 +322,7 @@ export function createSelectedEditorShare(options: {
     generation++;
     clearTimeout(idle);
     selected = linkResource = undefined;
+    clearPicture();
     reset();
     if (previous?.isConnected && document.activeElement !== previous) previous.focus();
   }
@@ -199,6 +339,7 @@ export function createSelectedEditorShare(options: {
       if (!options.current(entry)) return;
       generation++;
       selected = entry;
+      clearPicture();
       linkResource = undefined;
       draftEdited = false;
       input.value = editorShareCaption(entry);

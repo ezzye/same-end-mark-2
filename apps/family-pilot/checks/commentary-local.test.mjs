@@ -36,3 +36,22 @@ test('local gateway authenticates the active additional publisher after the room
   const response=await fetch(base+'/api/commentary',{method:'POST',headers:{Origin:base,Authorization:'Bearer '+session,'Content-Type':'application/json'},body:JSON.stringify({roomId:room.roomId,sourceKey:pubKey,requestId:rand(),purpose:'clip-caption',transcripts:[proof],publisher:{generation:1,peerId:publisher.welcome.selfId}})});assert.equal(response.status,200);assert.equal(calls,1);
  }finally{for(const ws of sockets)if(ws.readyState!==WebSocket.CLOSED)ws.terminate();await control.close()}
 });
+
+test('local picture policy allows only the four Wikimedia image store paths',async()=>{
+ const control=createControlServer({testMode:true,iceServers:[]});
+ try {
+  await new Promise((resolve,reject)=>{control.server.once('error',reject);control.server.listen(0,'127.0.0.1',resolve)});
+  const response=await fetch('http://127.0.0.1:'+control.server.address().port+'/api/config');
+  assert.equal(response.status,200);
+  const allowed=[
+   'https://thumb.wikimedia.org/wikipedia/commons/thumb/',
+   'https://thumb.wikimedia.org/wikipedia/en/thumb/',
+   'https://upload.wikimedia.org/wikipedia/commons/',
+   'https://upload.wikimedia.org/wikipedia/en/',
+  ];
+  const directives=Object.fromEntries(response.headers.get('content-security-policy').split(';').map(value=>value.trim().split(/ +/u)).map(([name,...values])=>[name,values]));
+  assert.deepEqual(directives['connect-src'].filter(value=>value.includes('wikimedia.org')),allowed);
+  assert.deepEqual(directives['img-src'].filter(value=>value.includes('wikimedia.org')),allowed);
+  assert.equal(response.headers.get('referrer-policy'),'no-referrer');
+ } finally { await control.close(); }
+});

@@ -1,3 +1,4 @@
+import {isHotTake} from '../hot-take.mjs';
 import type {CommentaryEntry} from './commentary-room';
 import {splitScoreLine} from './score-line';
 /** Conservative presentation checks, not a grammar or source-fidelity proof.
@@ -42,6 +43,7 @@ function readablePassage(text:string,minimumSentences:number):boolean {
 /** Keep older signed posts and their proof, but do not promote thin copy. */
 export function publicCommentary(e:CommentaryEntry):boolean {
  if(e.edited||e.kind==='explainer'||e.withdrawn)return true;
+ if(isHotTake(e))return readableProgrammeExcerpt(e.text);
  // Dialogue may be a short question, or one transport piece of a longer
  // exchange. Its signed source, rather than a sports prose heuristic, is the check.
  if(e.kind==='quote'&&(e.version==='semk2-commentary/4'||e.headline==='From the scene'))return e.evidence.some(p=>p.transcript.text.includes(e.text));

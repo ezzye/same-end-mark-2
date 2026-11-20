@@ -1,5 +1,7 @@
 import twitterText from 'twitter-text';
 import type {CommentaryEntry} from './commentary-room';
+import {isHotTake} from '../hot-take.mjs';
+import {backgroundSource} from '../background-card.mjs';
 
 const invitation = 'Join our private watchalong: ';
 const sentenceEnd = /[.!?…。！？](?:["'”’)\]]+)?$/u;
@@ -33,9 +35,27 @@ export function openingThatFits(text: string, fits: (candidate: string) => boole
 const fits = (caption: string, link: string) =>
   twitterText.parseTweet(`${caption}\n\n${invitation}${link}`).valid;
 
-export function editorShareCaption(entry: Pick<CommentaryEntry, 'headline' | 'text' | 'kind'>, link = 'https://www.sameend.com/'): string {
+export function editorShareCaption(entry: Pick<CommentaryEntry, 'headline' | 'text' | 'kind'>, link = 'https://www.sameend.com/', includePicture = false): string {
+  // A "Worth knowing" card is Wikipedia's wording, so the credit travels with it when it leaves the room (ADR-081).
+  const source = entry.kind === 'explainer' ? backgroundSource(entry.text.trim()) : undefined;
+  if (source) {
+    const credit = ' (Wikipedia)', body = source.body.replace(/\s+/gu, ' ').trim();
+    const fitsWithSource = (text: string) => twitterText.parseTweet(editorShareText(text + credit, entry, link, includePicture)).valid;
+    if (fitsWithSource(body)) return body + credit;
+    const opening = openingThatFits(body, fitsWithSource);
+    if (opening) return opening + credit;
+    const words = body.split(' ');
+    while (words.length > 4) {
+      words.pop();
+      const excerpt = words.join(' ').replace(/[,;:\s]+$/u, '') + '…';
+      if (fitsWithSource(excerpt)) return excerpt + credit;
+    }
+    // Local or unusual invitation URLs may consume the site's entire text allowance.
+    // Keep a usable excerpt for copy and native sharing in that case.
+    return (openingThatFits(body, () => true) || body) + credit;
+  }
   const first = entry.text.trim().split(/\n\s*\n/u)[0]!.replace(/\s+/gu, ' ').trim();
-  const headline = (entry.headline ?? '').trim();
+  const headline = isHotTake(entry) ? 'Hot take (Editor’s opinion)' : (entry.headline ?? '').trim();
   const title = headline && !/[.!?:。！？]$/u.test(headline) ? headline + '.' : headline;
   if (!first) return title;
   const lead = first.toLowerCase().startsWith(headline.toLowerCase()) ? '' : title;
@@ -46,6 +66,9 @@ export function editorShareCaption(entry: Pick<CommentaryEntry, 'headline' | 'te
   return title || first;
 }
 
-export function editorShareText(caption: string, _entry: Pick<CommentaryEntry, 'kind'>, link: string): string {
-  return `${caption.trim()}\n\n${invitation}${link}`;
+export function editorShareText(caption: string, entry: Pick<CommentaryEntry, 'kind'> & Partial<Pick<CommentaryEntry, 'text'>>, link: string, includePicture = false): string {
+  const source = entry.kind === 'explainer' ? backgroundSource(entry.text?.trim()) : undefined;
+  const credit = source ? `\n\nWikipedia (CC BY-SA 4.0) ${source.url}` : '';
+  const imageCredit = includePicture && source?.pictureCredit ? `\nPicture credit ${source.pictureCredit}` : '';
+  return `${caption.trim()}${credit}${imageCredit}\n\n${invitation}${link}`;
 }
