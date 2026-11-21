@@ -9,6 +9,7 @@ import {createServer} from 'node:http';
 import {join} from 'node:path';
 import {createControlServer} from '../server.mjs';
 import {PAGE_ASSETS} from '../photo-assets.mjs';
+import {pagesIconPath} from '../scripts/prepare-pages.mjs';
 import {ASR_HTTP_ASSETS} from '../asr-assets.mjs';
 import {OCR_HTTP_ASSETS} from '../ocr-assets.mjs';
 import {launchOwnedBrowser} from './owned-browser.mjs';
@@ -169,7 +170,8 @@ async function pageFor(context) {
     const url = new URL(request.url());
     if (['blob:','data:'].includes(url.protocol)) return route.continue();
     const controlPaths = ['/api/config','/api/rooms','/api/socket-ticket',directoryPath,coverPath];
-    const toolAsset = Object.hasOwn(ASR_HTTP_ASSETS,url.pathname) || Object.hasOwn(OCR_HTTP_ASSETS,url.pathname) ||
+    const publicShellAsset = release && url.pathname===pagesIconPath && !url.search;
+    const toolAsset = publicShellAsset || Object.hasOwn(ASR_HTTP_ASSETS,url.pathname) || Object.hasOwn(OCR_HTTP_ASSETS,url.pathname) ||
       /^\/rendition\/small-video-[a-f0-9]{16}\.js$/.test(url.pathname);
     const staticAsset = request.method()==='GET' && url.origin===origin &&
       (['/',appPath].includes(url.pathname) || Object.hasOwn(PAGE_ASSETS,url.pathname) || toolAsset);
@@ -264,6 +266,10 @@ try {
     assert.match(manifest.controlOrigin,/^https:\/\/[a-z0-9-]+\.lambda-url\.[a-z0-9-]+\.on\.aws$/,
       'Live control origin was not in the expected form');
     assert.match(manifest.appPath,/^\/app-[a-f0-9]{16}\.js$/);
+    const icons = manifest.assets.filter(asset=>asset.path===pagesIconPath);
+    assert.equal(icons.length,1,'Live manifest must list the pinned favicon once');
+    assert.equal(icons[0].sha256,PAGE_ASSETS['/favicon.ico'].sha256,'Live favicon must match the pinned asset');
+    assert.equal(icons[0].bytes,PAGE_ASSETS['/favicon.ico'].bytes,'Live favicon size must match the pinned asset');
     controlOrigin = manifest.controlOrigin;
     appPath = manifest.appPath;
   } else {
