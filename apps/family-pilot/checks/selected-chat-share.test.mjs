@@ -136,3 +136,96 @@ test('an edited Editor caption shares one pending room link and copies in the fi
  assert.deepEqual(copies,[caption.textContent]);
  ui.close();
 });
+
+const publicLink = 'https://www.sameend.com/#room=' + 'R'.repeat(22) + '&share=' + 'S'.repeat(43);
+function textSocialRound(t, kind) {
+ const body = new Element('body'), page = new EventTarget(), tab = new EventTarget();
+ const links = [], launches = [];
+ let availability = 'eligible';
+ const oldWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
+ globalThis.window = Object.assign(tab, {open: href => launches.push(href)});
+ t.after(() => oldWindow ? Object.defineProperty(globalThis, 'window', oldWindow) : delete globalThis.window);
+ globalThis.document = {
+  body, createElement: tag => new Element(tag),
+  addEventListener: page.addEventListener.bind(page), removeEventListener: page.removeEventListener.bind(page),
+ };
+ Object.defineProperty(globalThis, 'navigator', {configurable: true, value: {}});
+ const options = {current: () => true, roomId: () => 'room', availability: () => availability,
+  link: () => {const link = defer(); links.push(link); return link.promise;}};
+ const ui = kind === 'chat' ? mod.exports.createSelectedChatShare(options) : mod.exports.createSelectedEditorShare(options);
+ ui.open({id: 'a', own: true, headline: 'Penalty saved', text: 'The keeper held the ball.', kind: 'key-moment'});
+ const dialog = body.children[0];
+ const row = dialog.children.find(el => el.className === 'social-share');
+ const input = dialog.children.find(el => el.tag === 'label').children[0];
+ const caption = dialog.children.find(el => Object.hasOwn(el.dataset, 'shareCaption'));
+ return {ui, row, input, caption, links, launches, setAvailability: value => {availability = value;},
+  site: id => row.children.find(el => el.dataset.social === id),
+  afterExpiry() {
+   const expired = Date.now() + 31000;
+   t.mock.method(Date, 'now', () => expired);
+  },
+  returnToPage() {
+   document.hidden = false;
+   page.dispatchEvent(new Event('visibilitychange'));
+   tab.dispatchEvent(new Event('focus'));
+  }};
+}
+
+for (const kind of ['chat', 'Editor']) {
+ test(`${kind} refreshes an expired social share and keeps the last selected site`, async t => {
+  const f = textSocialRound(t, kind);
+  try {
+   f.links[0].resolve(publicLink);
+   await tick();
+   const words = f.input.value;
+   f.site('x').click();
+   assert.equal(f.site('x').dataset.selected, 'true');
+   f.afterExpiry();
+   f.returnToPage();
+   assert.equal(f.links.length, 2, 'the two return events produce only one request');
+   assert.equal(f.row.hidden, true);
+   f.links[1].resolve(publicLink);
+   await tick();
+   assert.equal(f.input.value, words);
+   assert.equal(f.site('x').dataset.selected, 'true');
+   assert.equal(f.site('bluesky').dataset.next, 'true');
+   assert.equal(f.launches.length, 1);
+  } finally { f.ui.close(); }
+ });
+
+ test(`${kind} edits invalidate a pending refresh before its link returns`, async t => {
+  const f = textSocialRound(t, kind);
+  try {
+   f.links[0].resolve(publicLink);
+   await tick();
+   f.site('x').click();
+   f.afterExpiry();
+   f.returnToPage();
+   assert.equal(f.links.length, 2);
+   f.input.value = 'My edited words.';
+   f.input.dispatch('input');
+   f.links[1].resolve(publicLink);
+   await tick();
+   assert.equal(f.input.value, 'My edited words.');
+   assert.equal(f.caption.hidden, true);
+   assert.equal(f.row.hidden, true);
+   assert.equal(f.launches.length, 1);
+  } finally { f.ui.close(); }
+ });
+}
+
+test('a chat share whose eligibility changes is not automatically renewed', async t => {
+ const f = textSocialRound(t, 'chat');
+ try {
+  f.links[0].resolve(publicLink);
+  await tick();
+  f.site('x').click();
+  f.setAvailability('exhausted');
+  f.afterExpiry();
+  f.returnToPage();
+  assert.equal(f.caption.hidden, true);
+  assert.equal(f.row.hidden, true);
+  assert.equal(f.links.length, 1);
+  assert.equal(f.launches.length, 1);
+ } finally { f.ui.close(); }
+});

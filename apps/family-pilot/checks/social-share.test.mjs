@@ -24,7 +24,7 @@ class Element {
  setAttribute(){}
  addEventListener(){}
 }
-function fixture(t, {kind, file, fileReady, noClipboard = false, denyPicture = false} = {}) {
+function fixture(t, {kind, file, fileReady, fileKey, durationMs, onHandoff, noClipboard = false, denyPicture = false} = {}) {
  let active = false;
  let allowed = true;
  const calls = [];
@@ -60,7 +60,7 @@ function fixture(t, {kind, file, fileReady, noClipboard = false, denyPicture = f
  const status = new Element('p');
  const full = new Element('p');
  full.textContent = prepared;
- const ui = attachSocialShare({dialog,full,status,mediaKind:()=>kind,
+ const ui = attachSocialShare({dialog,full,status,mediaKind:()=>kind,fileKey,durationMs,onHandoff,
   ...(file ? {file:()=>file} : {}),
   ...(fileReady === undefined ? {} : {fileReady:()=>fileReady}),
   valid:()=>allowed});
@@ -71,7 +71,7 @@ function fixture(t, {kind, file, fileReady, noClipboard = false, denyPicture = f
   active = true;
   try { button(site).onclick(); } finally { active = false; }
  };
- return {full, status, ui, row, button, click, calls, clipboardPictures, clipboardText, allow:(value)=>allowed=value};
+ return {dialog, full, status, ui, row, button, click, calls, manualDownload(){active=true;try{return ui.downloadOriginal(file);}finally{active=false;}}, setFile:(next)=>{file=next;}, clipboardPictures, clipboardText, allow:(value)=>allowed=value};
 }
 
 test('share text preserves the final room link including its fragment',()=>{
@@ -127,7 +127,7 @@ test('desktop video downloads the exact file before opening X in the same gestur
  assert.equal(f.calls[0][1],video.name);
  assert.equal(new URL(f.calls[1][1]).searchParams.get('url'),link);
  assert.deepEqual(f.calls[1].slice(2),['_blank','noopener,noreferrer']);
- assert.match(f.status.textContent,/download started.*Attach.*Review.*room link/i);
+ assert.match(f.status.textContent,/Download requested.*Attach same-end-clip\.mp4 in X.*Review.*room link/i);
 });
 
 test('desktop picture starts one PNG clipboard write before opening X',async t=>{
@@ -153,7 +153,7 @@ test('a browser without image clipboard starts the download in the initial gestu
  const f = fixture(t,{kind:'image',file:picture,fileReady:true,noClipboard:true});
  f.click('x');
  assert.deepEqual(f.calls.map(call=>call[0]),['download','open']);
- assert.match(f.status.textContent,/picture download started/);
+ assert.match(f.status.textContent,/Download requested.*Attach same-end-image\.png/);
 });
 
 for (const {site,kind,file} of [
@@ -186,9 +186,10 @@ test('Facebook link-only sharing copies the caption without a duplicate room lin
  assert.match(f.status.textContent,/Could not copy the caption/);
 });
 
-test('web links leave audio in the room and show full-file options only where they apply',t=>{
+test('unsupported audio falls back to the room link for video sites and keeps audio sharing available',async t=>{
  const f = fixture(t,{kind:'audio',file:audio,fileReady:true});
- assert.match(f.row.children[0].textContent,/Share file or Download media/);
+ await tick();
+ assert.match(f.row.children[0].textContent,/Video copy unavailable/);
  assert.equal(f.button('tiktok'),undefined);
  assert.equal(f.button('instagram'),undefined);
  f.click('x');
@@ -209,4 +210,135 @@ test('a late clipboard result cannot overwrite a new draft or a later site click
  await tick();
  assert.equal(f.status.textContent,'New share');
  assert.equal(f.row.hidden,false);
+});
+
+test('one prepared post goes to each site in turn: X, then Bluesky, then Threads', t => {
+  const f = fixture(t, {});
+  const order = f.row.children.flatMap(el => el.dataset.social ?? []);
+  assert.deepEqual(order.slice(0, 3), ['x', 'bluesky', 'threads']);
+  const progress = f.row.children.find(el => 'socialProgress' in el.dataset);
+  assert.equal(f.button('x').dataset.next, 'true', 'the first site is the one to press');
+  assert.equal(progress.hidden, true);
+
+  f.click('x');
+  assert.equal(f.button('x').dataset.selected, 'true');
+  assert.equal(f.button('x').textContent, 'X ✓');
+  assert.equal(f.button('x').dataset.next, undefined);
+  assert.equal(f.button('bluesky').dataset.next, 'true');
+  assert.equal(progress.textContent, 'Selected: X. Next: Bluesky.');
+  assert.match(f.status.textContent, /Come back for Bluesky\./);
+
+  f.click('bluesky');
+  assert.equal(f.button('threads').dataset.next, 'true');
+  assert.equal(progress.textContent, 'Selected: X, Bluesky. Next: Threads.');
+  assert.match(f.status.textContent, /Come back for Threads\./);
+  assert.deepEqual(f.calls.map(call => new URL(call[1]).hostname), ['x.com', 'bsky.app']);
+
+  // Drawing the same prepared post again keeps its place; a changed post starts the round again.
+  f.ui.show();
+  const again = f.dialog.children.find(el => el.className === 'social-share');
+  const site = id => again.children.find(el => el.dataset.social === id);
+  assert.equal(site('x').dataset.selected, 'true');
+  assert.equal(site('threads').dataset.next, 'true');
+  f.full.textContent = 'Different words.\n\nJoin our private watchalong: ' + link;
+  f.ui.show();
+  const fresh = f.dialog.children.find(el => el.className === 'social-share');
+  assert.equal(fresh.children.find(el => el.dataset.social === 'x').dataset.selected, undefined);
+  assert.equal(fresh.children.find(el => el.dataset.social === 'x').dataset.next, 'true');
+});
+
+test('a video is saved once for the whole round and each later site is told to attach that file', t => {
+  const f = fixture(t, {kind: 'video', file: video, fileReady: true});
+  f.click('x');
+  f.click('bluesky');
+  f.click('threads');
+  assert.deepEqual(f.calls.map(call => call[0]), ['download', 'open', 'open', 'open'], 'one download, three sites');
+  assert.match(f.status.textContent, /Attach same-end-clip\.mp4 from Downloads in Threads\./);
+});
+
+test('a picture is copied afresh for each site so that it can be pasted into each post', async t => {
+  const f = fixture(t, {kind: 'image', file: picture, fileReady: true});
+  f.click('x');
+  f.click('bluesky');
+  assert.deepEqual(f.calls.map(call => call[0]), ['picture', 'open', 'picture', 'open']);
+});
+
+test('the original sound download is requested once across WhatsApp and Telegram', async t => {
+  const f = fixture(t, {kind: 'audio', file: audio, fileReady: true});
+  await tick();
+  f.click('x');
+  assert.deepEqual(f.calls.map(call => call[0]), ['open']);
+  f.click('whatsapp');
+  assert.deepEqual(f.calls.map(call => call[0]), ['open', 'download', 'open']);
+  assert.match(f.status.textContent, /Download requested.*Attach same-end-audio\.m4a in WhatsApp\./);
+  f.click('telegram');
+  assert.deepEqual(f.calls.map(call => call[0]), ['open', 'download', 'open', 'open']);
+  assert.match(f.status.textContent, /Attach same-end-audio\.m4a from Downloads in Telegram\./);
+});
+
+test('switching files clears site selections even with identical text and link', t => {
+  let key = 'original';
+  const f = fixture(t,{kind:'video', file:video, fileReady:true, fileKey:()=>key});
+  f.click('x');
+  key = 'smaller';
+  f.setFile(new File([Uint8Array.of(7)], 'smaller.mp4', {type:'video/mp4'}));
+  f.ui.show();
+  assert.equal(f.button('x').dataset.selected, undefined);
+  f.click('x');
+  assert.deepEqual(f.calls.filter(([action])=>action==='download').map(([,name])=>name), [video.name,'smaller.mp4']);
+});
+
+test('renewing the same signed file keeps selections and the existing download request', t => {
+  const f = fixture(t,{kind:'video',file:video,fileReady:true,fileKey:()=> 'signed-sha'});
+  f.click('x');
+  f.setFile(new File([video], video.name, {type:video.type}));
+  f.ui.show();
+  assert.equal(f.button('x').dataset.selected, 'true');
+  assert.equal(f.button('bluesky').dataset.next, 'true');
+  f.click('bluesky');
+  assert.equal(f.calls.filter(([action])=>action==='download').length, 1);
+  assert.match(f.status.textContent,/If it is missing, choose Download media/);
+  f.ui.reset();
+  f.ui.show();
+  assert.equal(f.button('x').dataset.selected, undefined);
+  f.click('x');
+  assert.equal(f.calls.filter(([action])=>action==='download').length, 2);
+});
+
+test('a destination that throws stays available to retry without advancing', t => {
+  let handoffs=0;
+  const f=fixture(t,{onHandoff:()=>{handoffs++;}});
+  t.mock.method(window,'open',()=>{throw Error('blocked');});
+  f.click('x');
+  assert.equal(f.button('x').dataset.next,'true');
+  assert.equal(f.button('x').dataset.selected,undefined);
+  assert.match(f.status.textContent,/Could not open X/);
+  assert.equal(handoffs,0);
+});
+
+test('an opaque popup result records the selection only',t=>{
+  const f=fixture(t);
+  t.mock.method(window,'open',()=>null);
+  f.click('x');
+  const progress=f.row.children.find(el=>'socialProgress' in el.dataset);
+  assert.equal(progress.textContent,'Selected: X. Next: Bluesky.');
+  assert.match(f.status.textContent,/If X did not open, select it again/);
+  assert.doesNotMatch(progress.textContent,/posted|opened/i);
+});
+
+test('manual download and site clicks suggest one content-specific file', t => {
+  const digest = 'a'.repeat(64);
+  const f = fixture(t,{kind:'video',file:video,fileReady:true,fileKey:()=>digest});
+  assert(f.manualDownload());
+  f.click('x');
+  assert.deepEqual(f.calls.filter(([op])=>op==='download'), [['download','same-end-clip-aaaaaaaaaaaa.mp4']]);
+  assert.match(f.status.textContent,/Attach same-end-clip-aaaaaaaaaaaa.mp4 from Downloads in X/);
+});
+
+test('a long X attachment warns that the destination may ask for a trim', t => {
+  const f = fixture(t, {kind:'video',file:video,fileReady:true,durationMs:()=>175_000});
+  f.click('x');
+  assert.match(f.status.textContent,/X may ask you to trim/);
+  f.click('threads');
+  assert.doesNotMatch(f.status.textContent,/trim/);
 });

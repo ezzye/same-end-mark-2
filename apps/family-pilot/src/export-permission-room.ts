@@ -16,7 +16,7 @@ export type ExportPermissionContext = {
     authority: (peer: string, sourceKey: string) => boolean;
     resolvePublished: (binding: ExportBinding) => boolean;
     consent: (binding: ExportBinding) => boolean;
-    changed?: () => void;
+    changed?: (revoked?: ExportBinding) => void;
     now?: () => number;
     wallNow?: () => number;
 };
@@ -88,8 +88,8 @@ export function createExportPermissionRoom() {
     };
     const active = (c: ExportPermissionContext, v: number) => ctx === c && generation === v && c.current();
     const peerActive = (c: ExportPermissionContext, p: string) => c.peers().includes(p);
-    const notify = (c: ExportPermissionContext) => { try {
-        c.changed?.();
+    const notify = (c: ExportPermissionContext, revoked?: ExportBinding) => { try {
+        c.changed?.(revoked);
     }
     catch { } };
     function prune(c: ExportPermissionContext) { const t = now(c); for (const [k, p] of pending)
@@ -125,7 +125,7 @@ export function createExportPermissionRoom() {
         return false; epoch++; if (isAll(b))
         local.clear();
     else
-        local.delete(key(b)); notify(c); if (pendingRevokes >= 2)
+        local.delete(key(b)); notify(c, pick(b)); if (pendingRevokes >= 2)
         return false; pendingRevokes++; try {
         const t = now(c);
         if (!validTime(t))
@@ -209,7 +209,7 @@ export function createExportPermissionRoom() {
                 if (g)
                     grants.delete(k);
             }
-            notify(c);
+            notify(c, pick(m));
             return true;
         } if (isAll(m))
             return true; const k = key(m), p = pending.get(k); if (!p || p.peer !== peer || p.nonce !== m.nonce)

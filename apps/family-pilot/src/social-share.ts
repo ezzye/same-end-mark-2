@@ -9,6 +9,8 @@ export type SocialTarget = {
 };
 
 const LINK = /https?:\/\/\S+$/u;
+const soundAsVideoSites = new Set(["x", "bluesky", "threads"]);
+const soundFileSites = new Set(["whatsapp", "telegram"]);
 
 export function splitShareText(prepared: string): { body: string; link: string } | undefined {
   const text = typeof prepared === "string" ? prepared.trim() : "";
@@ -32,9 +34,9 @@ export function socialTargets(prepared: string, media?: MediaKind): SocialTarget
   const visual = media === "image" || media === "video";
   return [
     { id: "x", label: "X", href: `https://x.com/intent/tweet?text=${body}&url=${link}`, prefill: "caption" },
-    { id: "whatsapp", label: "WhatsApp", href: `https://wa.me/?text=${all}`, prefill: "caption" },
-    { id: "threads", label: "Threads", href: `https://www.threads.net/intent/post?text=${all}`, prefill: "caption" },
     { id: "bluesky", label: "Bluesky", href: `https://bsky.app/intent/compose?text=${all}`, prefill: "caption" },
+    { id: "threads", label: "Threads", href: `https://www.threads.com/intent/post?text=${all}`, prefill: "caption" },
+    { id: "whatsapp", label: "WhatsApp", href: `https://wa.me/?text=${all}`, prefill: "caption" },
     { id: "telegram", label: "Telegram", href: `https://t.me/share/url?url=${link}&text=${body}`, prefill: "caption" },
     visual
       ? { id: "facebook", label: "Facebook", href: "https://www.facebook.com/", prefill: "none" }
@@ -44,14 +46,20 @@ export function socialTargets(prepared: string, media?: MediaKind): SocialTarget
   ];
 }
 
-export function startShareDownload(file: File): boolean {
+// A browser may add a number to a suggested name when the download already exists.
+function socialFilename(file: File, key?: string): string {
+  if (!key || !/^[a-f0-9]{64}$/u.test(key)) return file.name;
+  return file.name.replace(/(\.[^.]+)$/u, `-${key.slice(0, 12)}$1`);
+}
+
+export function startShareDownload(file: File, filename = file.name): boolean {
   let url: string | undefined;
   try {
     url = URL.createObjectURL(file);
     const downloadUrl = url;
     const anchor = document.createElement("a");
     anchor.href = downloadUrl;
-    anchor.download = file.name;
+    anchor.download = filename;
     anchor.click();
     const timer = setTimeout(() => URL.revokeObjectURL(downloadUrl), 60000);
     (timer as unknown as { unref?: () => void }).unref?.();
@@ -102,7 +110,10 @@ export function attachSocialShare(options: {
   status: HTMLElement;
   mediaKind?: () => MediaKind | undefined;
   fileReady?: () => boolean;
+  durationMs?: () => number | undefined;
   file?: () => File | undefined;
+  fileKey?: () => string | undefined;
+  onHandoff?: () => void;
   valid?: () => boolean;
   manualOpen?: boolean;
   before?: HTMLElement;
@@ -111,6 +122,26 @@ export function attachSocialShare(options: {
   const row = document.createElement("div");
   let generation = 0;
   let attempt = 0;
+  let preparedText = "";
+  let preparedFileKey: string | undefined;
+  const selectedSites = new Set<string>();
+  const downloadsRequested = new Map<string, string>();
+  let audioPreparation: AbortController | undefined;
+  const fileIds = new WeakMap<File, string>();
+  let nextFileId = 0;
+  function fileKey(file?: File): string | undefined {
+    if (!file) return;
+    const signedKey = options.fileKey?.();
+    if (signedKey) return signedKey;
+    if (!fileIds.has(file)) fileIds.set(file, String(++nextFileId));
+    return fileIds.get(file);
+  }
+  function reset() {
+    preparedText = "";
+    preparedFileKey = undefined;
+    selectedSites.clear();
+    downloadsRequested.clear();
+  }
   open.type = "button";
   open.textContent = "Post to social";
   open.dataset.action = "social-open";
@@ -121,6 +152,8 @@ export function attachSocialShare(options: {
 
   const current = () => options.full.hidden ? "" : (options.full.textContent || "").trim();
   const clear = (focusFallback?: HTMLElement) => {
+    audioPreparation?.abort();
+    audioPreparation = undefined;
     if (focusFallback && Array.from(row.children).some(child => child === document.activeElement))
       focusFallback.focus({ preventScroll: true });
     generation++;
@@ -128,9 +161,10 @@ export function attachSocialShare(options: {
     row.replaceChildren();
   };
 
-  function build(quiet: boolean) {
+  function build(quiet: boolean, focusNext = false) {
     const text = current();
     const file = options.file?.();
+    const key = fileKey(file);
     const kind = options.mediaKind?.();
     const captionOnly = options.fileReady?.() === false;
     const targets = socialTargets(text, file ? kind : undefined);
@@ -140,24 +174,58 @@ export function attachSocialShare(options: {
       return;
     }
     const version = generation;
+    const stillPrepared = () =>
+      version === generation && current() === text && key === fileKey(options.file?.());
+    if (text !== preparedText || key !== preparedFileKey) {
+      reset();
+      preparedText = text;
+      preparedFileKey = key;
+    }
+    let audioVideo: File | undefined;
+    const preparingVideo = file && kind === "audio" ? new AbortController() : undefined;
+    audioPreparation = preparingVideo;
+    const guidance = document.createElement("p");
     if (kind) {
-      const guidance = document.createElement("p");
       guidance.textContent = captionOnly
         ? "These sites receive the caption or room link. Prepare selected media to include the file."
         : kind === "audio"
-          ? "These sites receive the caption or room link. Use Share file or Download media to take the audio with you."
+          ? "Preparing a video copy of this sound for X, Bluesky and Threads. Share file uses the original audio."
           : options.file
-            ? "Choose a site, then add the picture or video in its composer."
+            ? `Choose a site, then add the ${kind === "image" ? "picture" : "video"} to your post there.`
             : `To include the ${kind}, use Download media, then attach the file in the composer.`;
       row.append(guidance);
     }
+    const progress = document.createElement("p");
+    progress.dataset.socialProgress = "";
+    progress.setAttribute("aria-live", "polite");
+    row.append(progress);
+    const buttons = new Map<string, { button: HTMLButtonElement; label: string }>();
+    const nextSite = () => [...buttons].find(([id, site]) => !selectedSites.has(id) && (!site.button.disabled || site.button.dataset.preparing === "true"));
+    const showProgress = (moveFocus: boolean) => {
+      const next = nextSite();
+      for (const [id, site] of buttons) {
+        const done = selectedSites.has(id);
+        site.button.textContent = done ? `${site.label} ✓` : site.label;
+        if (done) {
+          site.button.dataset.selected = "true";
+          site.button.setAttribute("aria-label", `${site.label}, selected. Open again`);
+        }
+        if (next?.[0] === id) site.button.dataset.next = "true";
+        else delete site.button.dataset.next;
+      }
+      const done = [...buttons].filter(([id]) => selectedSites.has(id)).map(([, site]) => site.label);
+      progress.hidden = !done.length;
+      progress.textContent = !done.length ? "" : `Selected: ${done.join(", ")}.${next ? ` Next: ${next[1].label}.` : ""}`;
+      if (moveFocus && next && !next[1].button.disabled) next[1].button.focus?.({ preventScroll: true });
+    };
     for (const target of targets) {
       if ((target.id === "instagram" && (!file || (kind !== "image" && kind !== "video"))) ||
           (target.id === "tiktok" && (!file || kind !== "video"))) continue;
       const button = document.createElement("button");
       button.type = "button";
-      button.textContent = target.id === "x" && kind ? "Open X" : target.label;
+      button.textContent = target.label;
       button.dataset.social = target.id;
+      buttons.set(target.id, { button, label: target.label });
       if (target.id === "x" && !twitterText.parseTweet(text).valid) {
         button.disabled = true;
         button.title = "Edit the caption to fit X’s 280 weighted character limit.";
@@ -165,7 +233,7 @@ export function attachSocialShare(options: {
       }
       button.onclick = () => {
         if (version !== generation || button.disabled) return;
-        if (current() !== text || options.valid?.() === false) {
+        if (!stillPrepared() || options.valid?.() === false) {
           if (version === generation) {
             clear();
             options.status.textContent = "Prepare the caption and room link again.";
@@ -173,7 +241,7 @@ export function attachSocialShare(options: {
           return;
         }
         const request = ++attempt;
-        const sameHandoff = () => version === generation && request === attempt && current() === text;
+        const sameHandoff = () => request === attempt && stillPrepared();
         const label = target.label;
         const picture = kind === "image";
         const media = picture ? "picture" : "video";
@@ -191,12 +259,22 @@ export function attachSocialShare(options: {
         // Start every activation-gated operation before opening a new tab.
         // A destination that needs copied text gets a file download and one
         // clipboard write, so the caption never replaces a copied picture.
-        if (file && (picture || kind === "video")) {
+        const useAudioVideo = kind === "audio" && soundAsVideoSites.has(target.id);
+        const supportsAttachment = useAudioVideo || picture || kind === "video" ||
+          (kind === "audio" && soundFileSites.has(target.id));
+        const attachment = supportsAttachment ? (useAudioVideo ? audioVideo : file) : undefined;
+        const downloadKey = useAudioVideo ? "audio-video" : "original";
+        const previousDownload = downloadsRequested.get(downloadKey);
+        const filename = attachment ? socialFilename(attachment, key) : "";
+        if (attachment) {
           if (picture && !copyCaption) {
-            try { copying = startPictureCopy(file, () => sameHandoff() && options.valid?.() !== false); } catch {}
+            try { copying = startPictureCopy(attachment, () => sameHandoff() && options.valid?.() !== false); } catch {}
             copyingPicture = !!copying;
           }
-          if (!copying) downloaded = startShareDownload(file);
+          if (!copying && !previousDownload) {
+            downloaded = startShareDownload(attachment, filename);
+            if (downloaded) downloadsRequested.set(downloadKey, filename);
+          }
         }
         if (copyCaption) {
           const caption = target.prefill === "link"
@@ -204,13 +282,20 @@ export function attachSocialShare(options: {
             : text;
           try { copying = navigator.clipboard?.writeText(caption); } catch {}
         }
-        const fileNote = downloaded
-          ? `The ${media} download started. Attach the file in ${label}.`
-          : file && (picture || kind === "video") && !copyingPicture
-            ? `Use Download media to save the ${media}, then attach it in ${label}.`
-            : "";
+        const thing = useAudioVideo ? "video" : kind === "audio" ? "sound file" : media;
+        const retry = useAudioVideo ? "Download audio as video" : "Download media";
+        const fileNote = !attachment || copyingPicture ? "" : downloaded
+          ? `Download requested. Attach ${filename} in ${label}.`
+          : previousDownload
+            ? `Attach ${previousDownload} from Downloads in ${label}. If it is missing, choose ${retry}.`
+            : `Use ${retry} to save the ${thing}, then attach it in ${label}.`;
+        const durationNote = target.id === "x" && attachment && (kind === "video" || useAudioVideo) &&
+          (options.durationMs?.() ?? 0) > 140_000 ? "X may ask you to trim this clip to 2 minutes 20 seconds." : "";
         const report = (handoff = "") => {
-          if (sameHandoff()) options.status.textContent = [fileNote, handoff, review].filter(Boolean).join(" ");
+          if (!sameHandoff()) return;
+          const next = nextSite();
+          const onward = selectedSites.has(target.id) && next ? `Come back for ${next[1].label}. If ${label} did not open, select it again.` : "";
+          options.status.textContent = [fileNote, durationNote, handoff, review, onward].filter(Boolean).join(" ");
         };
         try {
           window.open(target.href, "_blank", "noopener,noreferrer");
@@ -219,6 +304,11 @@ export function attachSocialShare(options: {
           void copying?.catch(() => {});
           return;
         }
+        // With noopener a successful popup and a blocked one both return null.
+        // Track the user's choice; only the destination knows if they posted.
+        selectedSites.add(target.id);
+        options.onHandoff?.();
+        showProgress(true);
         const copyFailed = copyCaption
           ? "Could not copy the caption. Select it in this dialog and copy it."
           : "Could not copy the picture. Use Download media to attach it.";
@@ -230,15 +320,64 @@ export function attachSocialShare(options: {
       };
       row.append(button);
     }
+    if (file && preparingVideo) {
+      const controls = [...buttons].filter(([id, site]) => soundAsVideoSites.has(id) && !site.button.disabled);
+      for (const [, site] of controls) {
+        site.button.dataset.preparing = "true";
+        site.button.disabled = true;
+      }
+      const focusBeforePreparation = document.activeElement;
+      const signal = preparingVideo.signal;
+      void import("./audio-share-video").then(module => {
+        signal.throwIfAborted();
+        return module.createAudioShareVideo(file, signal);
+      }).then(video => {
+        if (signal.aborted || !stillPrepared() || options.valid?.() === false) return;
+        audioVideo = video;
+        guidance.textContent = "X, Bluesky and Threads use a video copy with the original sound. WhatsApp and Telegram can take the audio file.";
+        const save = document.createElement("button");
+        save.type = "button";
+        save.textContent = "Download audio as video";
+        save.onclick = () => {
+          if (!stillPrepared() || options.valid?.() === false) return;
+          const name = socialFilename(video, key);
+          if (startShareDownload(video, name)) {
+            downloadsRequested.set("audio-video", name);
+            options.status.textContent = `Download requested: ${name}.`;
+          } else options.status.textContent = "Could not start the video download. Try again.";
+        };
+        row.append(save);
+      }).catch(() => {
+        if (!signal.aborted && version === generation)
+          guidance.textContent = "Video copy unavailable. X, Bluesky and Threads can take the words and room link. WhatsApp and Telegram can take the sound file.";
+      }).finally(() => {
+        if (signal.aborted || version !== generation) return;
+        for (const [, site] of controls) {
+          delete site.button.dataset.preparing;
+          site.button.disabled = false;
+        }
+        showProgress(focusNext && focusBeforePreparation === document.activeElement);
+      });
+    }
     row.hidden = false;
+    showProgress(focusNext);
   }
 
   if (options.manualOpen !== false) {
     open.onclick = () => build(false);
-    options.dialog.addEventListener("close", () => clear());
+    options.dialog.addEventListener("close", () => { clear(); reset(); });
     options.dialog.append(open);
   }
   if (options.before) options.dialog.insertBefore(row, options.before);
   else options.dialog.append(row);
-  return { clear, show: () => build(true) };
+  return {
+    clear, reset,
+    show: (focusNext = false) => build(true, focusNext),
+    downloadOriginal(file: File) {
+      const name = socialFilename(file, fileKey(file));
+      if (!startShareDownload(file, name)) return false;
+      downloadsRequested.set("original", name);
+      return true;
+    },
+  };
 }
