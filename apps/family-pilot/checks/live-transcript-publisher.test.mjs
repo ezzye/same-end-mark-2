@@ -10,6 +10,51 @@ const sent=r=>r.events.filter(x=>x[0]!=='status');
 test('nine synchronous segments coalesce without lost words',async()=>{const r=rig();r.controller.start(r.context);for(let i=0;i<9;i++)r.controller.enqueue(seg(`word${i}`,i*100,(i+1)*100));await ticks();assert.equal(sent(r).length,1);assert.equal(sent(r)[0][0],Array.from({length:9},(_,i)=>`word${i}`).join(' '));assert.deepEqual(sent(r)[0].slice(1,3),[0,900])});
 test('groups split at 500 characters and ten seconds and pace FIFO',async()=>{const r=rig();r.controller.start(r.context);r.controller.enqueue(seg('a'.repeat(300),0,100));r.controller.enqueue(seg('b'.repeat(300),100,200));r.controller.enqueue(seg('c',11000,11100));await ticks();assert.equal(sent(r).length,1);await r.advance(499);assert.equal(sent(r).length,1);await r.advance(1);assert.equal(sent(r)[1][0],'b'.repeat(300));await r.advance(500);assert.equal(sent(r)[2][0],'c')});
 test('restart invalidates current callback and keeps the true in-flight slot',async()=>{let release;let active=0,max=0;const calls=[];const r=rig((text,start,end,current)=>{active++;max=Math.max(max,active);calls.push({text,current});return new Promise(resolve=>{release=()=>{active--;resolve()}})});r.controller.start(r.context);r.controller.enqueue(seg('old'));await ticks();const old=calls[0];assert.equal(old.current(),true);r.controller.enqueue(seg('queued old'));await ticks();r.controller.stop();r.controller.start(r.context);r.controller.enqueue(seg('new'));await ticks();await r.advance(1000);assert.equal(calls.length,1);assert.equal(old.current(),false);release();await ticks();assert.equal(calls.length,2);assert.equal(calls[1].text,'new');assert.equal(max,1);release();await ticks();assert.equal(r.controller.stats().inFlight,false)});
+test('a correction fences old signing and queued words while the same capture publishes fresh words',async()=>{
+ const signing=Promise.withResolvers();
+ const attempts=[],committed=[],evidence=[];
+ const r=rig(async(text,_start,_end,current)=>{
+   attempts.push({text,current});
+   if(text==='signing')await signing.promise;
+   if(!current())return;
+   committed.push(text);
+   return {text};
+ });
+ r.context.published=(entry,window,current)=>evidence.push({entry,window,current});
+ r.controller.start(r.context);
+ const oldWindow={continuity:1,startMs:0,endMs:400,omittedSegments:0};
+ r.controller.enqueue(seg('signing'),oldWindow);
+ await ticks();
+ r.controller.enqueue(seg('queued old',100,200),oldWindow);
+ await r.advance(10000);
+ assert.equal(r.controller.stats().queuedGroups,1);
+ r.controller.enqueue(seg('unflushed old',200,300),oldWindow);
+ r.controller.resetContext();
+ assert.equal(attempts[0].current(),false);
+ assert.deepEqual(r.controller.stats(),{
+   published:0,failed:0,omitted:2,invalid:0,stale:0,queuedGroups:0,pendingChars:7,rawSegments:0,inFlight:true,
+ });
+
+ const freshWindow={continuity:2,startMs:400,endMs:800,omittedSegments:0};
+ assert.equal(r.controller.enqueue(seg('fresh',500,600),freshWindow),true);
+ await ticks();
+ await r.advance(20000);
+ assert(r.events.some(event=>event[0]==='status'&&/still pending after 30 seconds/.test(event[1])));
+ assert.deepEqual(attempts.map(attempt=>attempt.text),['signing']);
+ signing.resolve();
+ await ticks();
+ await ticks();
+
+ assert.deepEqual(attempts.map(attempt=>attempt.text),['signing','fresh']);
+ assert.deepEqual(committed,['fresh']);
+ assert.equal(evidence.length,1);
+ assert.deepEqual(evidence[0].entry,{text:'fresh'});
+ assert.deepEqual(evidence[0].window,freshWindow);
+ assert.equal(evidence[0].current(),true);
+ assert.equal(r.controller.stats().published,1);
+ assert.equal(r.controller.stats().inFlight,false);
+ assert.equal(r.timers.size,0);
+});
 test('pacing persists across restart even after a fast completion',async()=>{const r=rig();r.controller.start(r.context);r.controller.enqueue(seg('first'));await ticks();r.controller.stop();r.controller.start(r.context);r.controller.enqueue(seg('second'));await ticks();assert.equal(sent(r).length,1);await r.advance(499);assert.equal(sent(r).length,1);await r.advance(1);assert.equal(sent(r).length,2)});
 test('overload and stale items are reported and later text recovers',async()=>{let release;const calls=[];const r=rig((text)=>{calls.push(text);return calls.length===1?new Promise(resolve=>release=resolve):Promise.resolve()});r.controller.start(r.context);r.controller.enqueue(seg('held'));await ticks();for(let i=0;i<70;i++){r.controller.enqueue(seg('x'.repeat(500)));await ticks()}assert(r.controller.stats().omitted>0);assert.equal(r.controller.stats().queuedGroups,31);await r.advance(30000);release();await ticks();assert(r.controller.stats().stale>0);assert.equal(calls.length,1);r.controller.enqueue(seg('recovered'));await ticks();assert.equal(calls.at(-1),'recovered');assert(r.events.some(e=>e[0]==='status'&&/omitted/.test(e[1])))});
 test('raw batch bound, invalid inputs, and failing publication do not stop later text',async()=>{let attempts=0;const r=rig(async()=>{if(++attempts===1)throw Error('no')});r.context.status=()=>{throw Error('observer')};r.controller.start(r.context);assert.equal(r.controller.enqueue(seg('',0,1)),false);for(let i=0;i<65;i++)r.controller.enqueue(seg('z',i,i+1));await ticks();assert.equal(r.controller.stats().invalid,1);assert(r.controller.stats().omitted>=2);r.controller.enqueue(seg('later'));await ticks();await r.advance(500);assert.equal(attempts,2);assert.equal(r.controller.stats().failed,1);assert.equal(r.controller.stats().published,1)});

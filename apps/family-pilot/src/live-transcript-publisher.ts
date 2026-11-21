@@ -27,7 +27,14 @@ export function createLiveTranscriptPublisher(options:Timers = {}) {
   const watchStall=()=>{cancelStall();const c=ctx,v=generation;if(!inFlight||!c||!valid(c,v))return;stallTimerSet=true;stallTimer=setTimer(()=>{stallTimerSet=false;stallTimer=undefined;if(inFlight&&valid(c,v))report('A transcription publication is still pending after 30 seconds; further publication is waiting.',c)},Math.max(0,30000-(now()-lastAttempt)))};
   const cancelTimer=()=>{if(timerSet){clearTimer(timer);timerSet=false;timer=undefined}};
   const omit=(n:number, message:string)=>{if(n){evidenceGeneration++;counts.omitted+=n;report(message)}};
-  const invalidate=()=>{generation++;cancelTimer();cancelStall();const removed=batch.length+queue.length;batch=[];batchChars=0;batchScheduled=false;queue=[];queueChars=0;omit(removed,'Some queued transcription was omitted when the source changed.')};
+  function invalidate(reason='Some queued transcription was omitted when the source changed.') {
+    generation++;
+    cancelTimer();
+    cancelStall();
+    const removed=batch.length+queue.length;
+    batch=[];batchChars=0;batchScheduled=false;queue=[];queueChars=0;
+    omit(removed,reason);
+  }
   function pump() {
     cancelTimer();
     const c=ctx, v=generation;
@@ -69,6 +76,10 @@ export function createLiveTranscriptPublisher(options:Timers = {}) {
   }
   return {
     start(context:Context){invalidate();ctx=context;watchStall()},
+    resetContext(){
+      invalidate('Some queued transcription was omitted when the programme changed.');
+      watchStall();
+    },
     enqueue(segment:TranscriptionSegment,evidence?:SpeechWindowEvidence){
       const c=ctx,v=generation;if(!c||!valid(c,v))return false;
       if(!segment||typeof segment.text!=='string'||!segment.text.trim()||segment.text.length>500||!Number.isFinite(segment.startMs)||!Number.isFinite(segment.endMs)||segment.startMs<0||segment.endMs<=segment.startMs||segment.endMs-segment.startMs>10000){counts.invalid++;omit(1,'An invalid transcription segment was omitted.');return false}
