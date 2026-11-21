@@ -48,7 +48,12 @@ export function publicCommentary(e:CommentaryEntry):boolean {
  // exchange. Its signed source, rather than a sports prose heuristic, is the check.
  if(e.kind==='quote'&&(e.version==='semk2-commentary/4'||e.headline==='From the scene'))return e.evidence.some(p=>p.transcript.text.includes(e.text));
  const body=splitScoreLine(e.text).body;
- if(!(e.version==='semk2-commentary/4'&&e.profile==='drama'?readableProgrammeExcerpt(body):readableNarrative(body)))return false;
+ const singleSentence=e.kind==='correction'||(e.version==='semk2-commentary/4'&&e.profile==='drama');
+ if(!(singleSentence?readableProgrammeExcerpt(body):readableNarrative(body)))return false;
  if(!/^\s*goal\s*!+\s*$/iu.test(body))return true;
  return e.evidence.some(p=>/^\s*goal\s*!+\s*$/iu.test(p.quote))&&!e.evidence.some(p=>/\b(?:replay|replayed|earlier|if|would|could|might|no goal|not a goal|disallowed|offside|under review)\b/iu.test(p.transcript.text));
+}
+
+export function commentaryPublishable(entry:CommentaryEntry,state:'current'|'unknown'|'stale'):boolean {
+ return !entry.withdrawn&&state!=='stale'&&publicCommentary(entry);
 }

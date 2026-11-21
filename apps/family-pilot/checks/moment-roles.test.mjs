@@ -136,13 +136,13 @@ test('possible moment titles and partial warnings survive AI enrichment across m
  const all=n=>[n,...n.children.flatMap(all)];
  const shown=n=>{for(let p=n;p;p=p.parent)if(p.hidden||p.tag==='details')return false;return true};
  const title=row=>all(row).find(n=>n.tag==='strong').textContent;
- for(const row of original)assert.match(title(row),/^Possible moment · first shared /);
+ for(const row of original)assert.match(title(row),/^Clip shared at /);
  assert(video.children[0].children.some(n=>n.className==='card-time'&&/Partial context/.test(n.textContent)));
  description={clipId:'possible',roomId:'room',sourceKey:'source',manifestSha256:'test-hash',durationMs:2000,signature:'signed-caption',text:'The audio describes a save.',evidence:[{transcript:{sampleStartMs:0,sampleEndMs:1000}}]};
  view.render(items);assert.deepEqual(container.children,original);
  assert(all(video).some(n=>shown(n)&&/Caption: The audio describes a save/.test(n.textContent)));
  assert(all(video).some(n=>shown(n)&&/Partial context/.test(n.textContent)));
  for(const row of [sound,replay])assert(all(row).some(n=>shown(n)&&/Partial context/.test(n.textContent)));
- for(const row of original)assert.match(title(row),/^Possible moment · first shared /);
+ for(const row of original)assert.match(title(row),/^Clip shared at /);
  assert.equal(c.value.caption,caption);
 });

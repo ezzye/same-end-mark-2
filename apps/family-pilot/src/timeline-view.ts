@@ -15,7 +15,8 @@ import {boundClipCaption,isRecognition,type ClipDescription} from './clip-captio
 import type {CommentaryEntry} from './commentary-room';
 import type {TranscriptEntry} from './transcript-room';
 import {completeTextEnd,correctionLead,standaloneDecisionCorrection,type TranscriptPassage} from './transcript-passage';
-import {readableNarrative,publicCommentary} from './public-narrative';
+import {commentaryPublishable,readableNarrative,readableProgrammeExcerpt,publicCommentary} from './public-narrative';
+import {feedCopy} from './feed-copy';
 import {fragmentClip} from './transcript-fragment-placement';
 import {selectRelatedClipSpeech} from './related-clip-speech';
 import {formatRecordingWindow,positionForClip,type ProgrammePosition} from './programme-position';
@@ -179,7 +180,7 @@ export function configureRoomControls(room:HTMLDetailsElement,wide:MediaQueryLis
 
 /** Keyed updates keep existing controls and the reader's scroll anchor intact. */
 export function createTimelineView(container:HTMLOListElement, announce:HTMLElement, latest:HTMLButtonElement,
-  state:(id:string)=>ClipState, action:(id:string,kind:ClipAction,presentation?:ClipReplay)=>void, correct?:(id:string,text:string)=>void, canCorrect:()=>boolean=()=>false, commentaryAction?:(id:string,kind:'edit'|'remove',text?:string)=>void, commentaryState:(entry:CommentaryEntry)=>'current'|'unknown'|'stale'=()=> 'unknown',matchAction?:(id:string,kind:'edit'|'remove',text?:string)=>void,pictureAction?:(id:string)=>void,replayAction?:(id:string)=>void,audioOptions?:TimelineAudioOptions, directorScroll?:{ownsWindow:()=>boolean;ownsElement:()=>boolean;mark:()=>void;write?:(change:()=>void)=>void;layout?:(change:()=>void)=>void}) {
+  state:(id:string)=>ClipState, action:(id:string,kind:ClipAction,presentation?:ClipReplay)=>void, correct?:(id:string,text:string)=>void, canCorrect:(entry?:CommentaryEntry)=>boolean=()=>false, commentaryAction?:(id:string,kind:'edit'|'remove',text?:string)=>void, commentaryState:(entry:CommentaryEntry)=>'current'|'unknown'|'stale'=()=> 'unknown',matchAction?:(id:string,kind:'edit'|'remove',text?:string)=>void,pictureAction?:(id:string)=>void,replayAction?:(id:string)=>void,audioOptions?:TimelineAudioOptions, directorScroll?:{ownsWindow:()=>boolean;ownsElement:()=>boolean;mark:()=>void;write?:(change:()=>void)=>void;layout?:(change:()=>void)=>void}) {
   const roomControls=container.ownerDocument?.getElementById?.('room-controls') as HTMLDetailsElement|null;
   const wide=container.ownerDocument?.defaultView?.matchMedia?.('(min-width: 1100px)');
   if(roomControls&&wide)configureRoomControls(roomControls,wide);
@@ -449,7 +450,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
   function textRow(entry:FeedEntry):TextRow {
     const element=document.createElement('li'), paragraph=document.createElement('p');
     const title=document.createElement('strong');title.textContent='Message';header(element,'Chat',title);paragraph.className='card-body';element.dataset.entryType='text';stampArrived(element,entry.arrivedAtMs);
-    const replayNotice=document.createElement('p');replayNotice.className='small';const who=document.createElement('strong'),body=document.createElement('span'),receipt=document.createElement('small'),details=document.createElement('details'),summary=document.createElement('summary'),receiptDetail=document.createElement('p');summary.textContent='Delivery details';details.append(summary,receiptDetail);
+    const replayNotice=document.createElement('p');replayNotice.className='small';const who=document.createElement('strong'),body=document.createElement('span'),receipt=document.createElement('small'),details=document.createElement('details'),summary=document.createElement('summary'),receiptDetail=document.createElement('p');summary.textContent=feedCopy.delivery;details.append(summary,receiptDetail);
     paragraph.append(who,body);details.append(receipt);element.append(paragraph,replayNotice,details);
     return {type:'text',element,who,body,receipt,receiptDetail,receiptDetails:details,replayNotice};
   }
@@ -484,7 +485,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
   }
   function clipRow(card:ClipCard):ClipRow {
     const element=document.createElement('li'),label=document.createElement('strong'),description=document.createElement('p'),details=document.createElement('details'),summary=document.createElement('summary'),provenance=document.createElement('p'),body=document.createElement('div'),media=document.createElement('div');
-    const detailTime=document.createElement('p'),time=document.createElement('small'),original=document.createElement('p'),sample=document.createElement('p'),eventEvidence=document.createElement('p');time.className='card-time';description.className='small';element.dataset.entryType='clip';element.dataset.clipId=card.clipId;stamp(element,card.issuedAtMs);header(element,'Video',label);element.children[0].append(time);const chipRow=document.createElement('div'),chips={} as ClipRow['chips'];chipRow.className='arrival-chips';chipRow.setAttribute('aria-label','Arrivals for this clip');for(const kind of ['words','picture','sound','video'] as const){const chip=document.createElement('span');chip.className='arrival-chip';chip.dataset.arrival=kind;chipRow.append(chip);chips[kind]=chip}element.children[0].append(chipRow);body.className='card-body';media.className='card-media';summary.textContent='Clip details and options';const fragments=document.createElement('section');fragments.dataset.transcriptFragments='';details.append(summary,provenance,original,sample,eventEvidence,fragments);detailTime.hidden=true;details.append(detailTime);
+    const detailTime=document.createElement('p'),time=document.createElement('small'),original=document.createElement('p'),sample=document.createElement('p'),eventEvidence=document.createElement('p');time.className='card-time';description.className='small';element.dataset.entryType='clip';element.dataset.clipId=card.clipId;stamp(element,card.issuedAtMs);header(element,'Video',label);element.children[0].append(time);const chipRow=document.createElement('div'),chips={} as ClipRow['chips'];chipRow.className='arrival-chips';chipRow.setAttribute('aria-label','Arrivals for this clip');for(const kind of ['words','picture','sound','video'] as const){const chip=document.createElement('span');chip.className='arrival-chip';chip.dataset.arrival=kind;chipRow.append(chip);chips[kind]=chip}element.children[0].append(chipRow);body.className='card-body';media.className='card-media';summary.textContent=feedCopy.more;const fragments=document.createElement('section');fragments.dataset.transcriptFragments='';details.append(summary,provenance,original,sample,eventEvidence,fragments);detailTime.hidden=true;details.append(detailTime);
     const picture=document.createElement('img'),pictureButton=document.createElement('button'),figure=document.createElement('figure'),caption=document.createElement('figcaption');figure.className='video-placeholder';figure.dataset.videoPlaceholder='';figure.hidden=false;picture.dataset.videoPoster='';picture.hidden=false;picture.loading='lazy';picture.decoding='async';picture.className='clip-picture';for(const event of ['load','error'])picture.addEventListener(event,()=>{if(socialFeed&&rows.get(`clip:${card.clipId}`)?.element===element)queueMicrotask(()=>render(lastItems))});pictureButton.type='button';pictureButton.dataset.action='picture';pictureButton.textContent='Show picture';pictureButton.addEventListener('click',()=>{if(pictureButton.getAttribute('aria-disabled')==='true')return;if(socialFeed&&picture.getAttribute('src')){const open=figure.classList.toggle('picture-expanded');pictureButton.setAttribute('aria-expanded',String(open));pictureButton.textContent=open?'Close image':'Open image';return}pictureAction?.(card.clipId)});caption.textContent='Picture from the recorded clip';figure.append(picture,caption);
     const buttons={} as Record<ClipAction,HTMLButtonElement>;
     for(const kind of ['get','skip','play'] as const){const button=document.createElement('button');button.type='button';button.dataset.action=kind;button.textContent=kind==='get'?'Get clip':kind==='skip'?'Skip':'Play video';button.addEventListener('click',()=>{if(button.getAttribute('aria-disabled')!=='true')action(card.clipId,kind)});buttons[kind]=button;}
@@ -499,7 +500,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
   }
   function replayRow(cue:ClipReplay):ReplayRow{
     const element=document.createElement('li'),heading=document.createElement('strong'),body=document.createElement('p'),timing=document.createElement('p'),provenance=document.createElement('small'),play=document.createElement('button'),get=document.createElement('button'),pictureButton=document.createElement('button'),figure=document.createElement('figure'),picture=document.createElement('img'),original=document.createElement('p'),content=document.createElement('div'),media=document.createElement('div'),details=document.createElement('details'),summary=document.createElement('summary');
-    element.dataset.entryType='replay';element.dataset.replayId=cue.id;stamp(element,cue.issuedAtMs);element.dataset.parentClipId=cue.clipId;header(element,'Replay',heading);content.className='card-body';media.className='card-media';summary.textContent='Replay details';
+    element.dataset.entryType='replay';element.dataset.replayId=cue.id;stamp(element,cue.issuedAtMs);element.dataset.parentClipId=cue.clipId;header(element,'Replay',heading);content.className='card-body';media.className='card-media';summary.textContent=feedCopy.more;
     play.type=get.type=pictureButton.type='button';get.dataset.action='get';play.dataset.action='play';play.textContent='Play video';pictureButton.dataset.action='replay-picture';pictureButton.textContent='Show picture';picture.className='clip-picture';picture.loading='lazy';picture.decoding='async';figure.className='video-placeholder';figure.dataset.videoPlaceholder='';figure.hidden=false;picture.dataset.videoPoster='';picture.hidden=false;figure.append(picture);
     play.addEventListener('click',()=>{if(!play.hidden&&play.getAttribute('aria-disabled')!=='true')action(cue.clipId,'play',cue)});get.addEventListener('click',()=>{if(!get.hidden&&get.getAttribute('aria-disabled')!=='true')action(cue.clipId,'get')});pictureButton.addEventListener('click',()=>{if(pictureButton.getAttribute('aria-disabled')!=='true')pictureAction?.(cue.clipId)});
     const availability=document.createElement('p');
@@ -524,15 +525,15 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
   }
   function withSourceNote(card:ClipCard|undefined, text:string){
     const note=card&&clipSourceNote(card);
-    return note ? [`Sharer’s note · ${note}`,text!==note?text:''].filter(Boolean).join('\n\n') : text;
+    return note ? [note,text!==note?text:''].filter(Boolean).join('\n\n') : text;
   }
   function updateAudio(row:AudioRow,card:ClipAudioAssetCard){
     const value=audioOptions?.audioState(card.clipId),parent=value?.parent,description=value?.description;
-    const bound=parent?boundClipCaption(parent,description):undefined;const held=socialFeed&&!!bound&&!readableNarrative(bound.text);const present=parent?clipPresentation(parent,held?undefined:bound?.text,false,!!bound&&isRecognition(bound)):undefined;
+    const bound=parent?boundClipCaption(parent,description):undefined;const held=socialFeed&&!!bound&&!readableProgrammeExcerpt(bound.text);const present=parent?clipPresentation(parent,held?undefined:bound?.text,false):undefined;
     setText(row.heading,parent?clipMomentTitle(parent):'Audio from shared clip');
     setText(row.description,withSourceNote(parent,present?present.caption:'Shared clip audio'));
     setText(row.timing,`${(card.durationMs/1000).toFixed(1)} seconds · ${Math.ceil(card.audioDescriptor.lengthBytes/1024)} KB · Audio shared ${sharedClipTime(card.issuedAtMs)}${parent?` · Clip first shared ${sharedClipTime(parent.issuedAtMs)}`:''}`);
-    setText(row.provenance,present?.provenance||'Audio supplied by the sharer.');
+    setText(row.provenance,present?.provenance||'');row.provenance.hidden=!present?.provenance;
     setText(row.original,present?`Sharer’s original caption: ${present.original}${held?`\n${heldClipWords(bound)}`:''}`:'');
     const available=value?.available||0,local=!!value?.local,busy=!!value?.busy;
     setText(row.availability,busy?'Getting the sound…':local?'Audio copy on this device':available?`Audio copy reported by ${available} participant${available===1?'':'s'}.`:'Audio copy unavailable.');
@@ -671,11 +672,11 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
   function updateReplay(row:ReplayRow,cue:ClipReplay){
     const value=state(cue.clipId),card=value.card;
     setText(row.heading,card?clipMomentTitle(card):'Earlier video');
-    const bound=card?boundClipCaption(card,value.description):undefined;const held=socialFeed&&!!bound&&!readableNarrative(bound.text);const text=card?clipPresentation(card,held?undefined:bound?.text,true,!!bound&&isRecognition(bound)):undefined;
+    const bound=card?boundClipCaption(card,value.description):undefined;const held=socialFeed&&!!bound&&!readableProgrammeExcerpt(bound.text);const text=card?clipPresentation(card,held?undefined:bound?.text,true):undefined;
     setText(row.body,withSourceNote(card,text?text.caption:'Earlier clip is unavailable.'));setText(row.timing,text?`${text.timing} · replay shared ${sharedClipTime(cue.issuedAtMs)}`:'');setText(row.provenance,text?.provenance||'');row.original.hidden=!text;setText(row.original,text?`Sharer’s original caption: ${text.original}${held?`\n${heldClipWords(bound)}`:''}`:'');
     row.heading.hidden=!!(socialFeed&&row.heading.textContent&&row.heading.textContent===row.body.textContent);
     const waiting=!!(socialFeed&&card&&text?.caption.trim()&&!value.local&&!value.available&&!value.manualGet);
-    setText(row.availability,waiting?'Waiting for a peer to offer this video.':'');
+    setText(row.availability,waiting?feedCopy.videoNotHereYet:'');
     row.availability.hidden=!waiting;
     const body=row.media.parentElement;
     const ready=!!card&&value.local;
@@ -750,8 +751,11 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     const badge=header(element,'Live text',label),headline=document.createElement('p'),clip=document.createElement('button');headline.className='card-headline';headline.hidden=true;
     // A reader-initiated jump to the clip that covers this post's cited words; it never starts playback.
     clip.type='button';clip.textContent='See the clip';clip.dataset.action='moment-clip';clip.hidden=true;clip.addEventListener('click',()=>{const id=clip.dataset.clipId,destination=id?rows.get(`clip:${id}`):undefined;if(destination?.type!=='clip'||destination.element.hidden)return;destination.element.scrollIntoView?.({block:'start'});const target=destination.buttons.play.hidden?destination.buttons.get:destination.buttons.play;try{target.focus({preventScroll:true})}catch{try{target.focus()}catch{}}});
-    body.className='card-body';caveat.textContent='';caveat.hidden=true;caveat.className='small';element.dataset.entryType='commentary';stamp(element);summary.textContent='Source quotes';const provider=document.createElement('p');provider.hidden=true;const sourceOffsets=document.createElement('p');details.append(summary,provider,sourceOffsets,caveat,quotes);edit.type=remove.type='button';edit.textContent='Edit';remove.textContent='Remove';edit.addEventListener('click',()=>{const text=window.prompt('Edit this post',body.textContent||'');if(text!==null)commentaryAction?.(e.id,'edit',text)});remove.addEventListener('click',()=>commentaryAction?.(e.id,'remove'));element.append(headline,body,clip,details,edit,remove);return {type:'commentary',element,details,label,badge,headline,sourceOffsets,clip,body,quotes,caveat,edit,remove};
+    body.className='card-body';caveat.textContent='';caveat.hidden=true;caveat.className='small';element.dataset.entryType='commentary';stamp(element);summary.textContent=feedCopy.whatWasSaid;const provider=document.createElement('p');provider.hidden=true;const sourceOffsets=document.createElement('p');details.append(summary,provider,sourceOffsets,caveat,quotes);edit.type=remove.type='button';edit.textContent='Edit';remove.textContent='Remove';edit.addEventListener('click',()=>{const text=window.prompt('Edit this post',body.textContent||'');if(text!==null)commentaryAction?.(e.id,'edit',text)});remove.addEventListener('click',()=>commentaryAction?.(e.id,'remove'));element.append(headline,body,clip,details,edit,remove);return {type:'commentary',element,details,label,badge,headline,sourceOffsets,clip,body,quotes,caveat,edit,remove};
   }
+  // A post that is out of date or not fit to read is not a post: only someone who can put it right sees it.
+  const unshown=(e:CommentaryEntry)=>
+    socialFeed&&!canCorrect(e)&&!e.withdrawn&&!commentaryPublishable(e,commentaryState(e));
   function placeCommentaryCopy(row:CommentaryRow,earlier:boolean,held=false){
     const folded=earlier||held;
     const parent=folded?row.details:row.element;
@@ -760,7 +764,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
       parent.insertBefore(row.headline,before);
       parent.insertBefore(row.body,before);
     }
-    setText(row.details.children[0] as HTMLElement,held?'Read the held words and source quotes':earlier?'Read the earlier account and source quotes':'Source quotes');
+    setText(row.details.children[0] as HTMLElement,held||earlier?feedCopy.more:feedCopy.whatWasSaid);
   }
   function updateText(row:TextRow,e:FeedEntry){
     setText(row.who,(e.own?'You':(e.name||'Participant'))+': ');
@@ -790,20 +794,21 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     row.pictureButton.hidden=!picture;row.pictureButton.setAttribute('aria-disabled',String(!picture?.available||picture.busy||!!picture.url));row.pictureButton.setAttribute('aria-label',`Show picture: ${reference}`);const poster=clipState.poster||(picture?.url?{url:picture.url,width:picture.width||0,height:picture.height||0,id:undefined}:undefined);row.element.dataset.shareImageId=poster?.id||'';renderVideoPoster(row.picture,poster,`Picture from clip: ${reference}`);
     const fallback=displayClipCaption(card.caption),context=clipContextNote(card);
     const note=clipSourceNote(card);
-    row.sourceNote.hidden=!note;setText(row.sourceNote,note?`Sharer’s note · ${note}`:'');
+    row.sourceNote.hidden=!note;setText(row.sourceNote,note??'');
     const score=clipScoreObservation(card.caption),scene=clipSceneObservation(card.caption);
     const lead=score||scene||(socialFeed&&fallback===card.caption&&fallback.trim()?fallback:'');
-    const heldDescription=!!(socialFeed&&description&&!readableNarrative(description.text));
-    setText(row.description,description&&!heldDescription?`${lead?`${lead}\n\n`:''}${isRecognition(description)?'From the clip\'s sound':'Caption'}: ${description.text}`:score||lead||(heldDescription?'Words from the clip are available in details.':fallback===card.caption||note?'':fallback));const speech=sampledSpeech(description,card);setText(row.sample,description?`${isRecognition(description)?'Transcript':'Caption'} from the clip's sound. Sampled audio ${[...new Set(description.evidence.map(p=>`${(p.transcript.sampleStartMs/1000).toFixed(1)}–${(p.transcript.sampleEndMs/1000).toFixed(1)}s`))].join(', ')} · This does not describe the whole clip.${heldDescription?`\n${heldClipWords(description)}`:speech?`\n${speech}`:''}`:'');
+    // One complete sentence from the clip's own sound can stand beside it; anything less is left unsaid.
+    const heldDescription=!!(socialFeed&&description&&!readableProgrammeExcerpt(description.text));
+    setText(row.description,description&&!heldDescription?`${lead?`${lead}\n\n`:''}${socialFeed?'':`${isRecognition(description)?'From the clip\'s sound':'Caption'}: `}${description.text}`:score||lead||(fallback===card.caption||note?'':fallback));const speech=sampledSpeech(description,card);setText(row.sample,description?`${isRecognition(description)?'Transcript':'Caption'} from the clip's sound. Sampled audio ${[...new Set(description.evidence.map(p=>`${(p.transcript.sampleStartMs/1000).toFixed(1)}–${(p.transcript.sampleEndMs/1000).toFixed(1)}s`))].join(', ')} · This does not describe the whole clip.${heldDescription?`\n${heldClipWords(description)}`:speech?`\n${speech}`:''}`:'');
     const title=clipMomentTitle(card,clock);setText(row.label,title);
     // Automatic titles already show the first-shared time; manual titles stay literal.
-    const timing=[title===card.caption&&Number.isFinite(card.issuedAtMs)?`First shared ${sharedClipTime(card.issuedAtMs,clock)}`:'',!mediaUsability?(local?'Copy on this device':available?`${available} ${available===1?'person reports':'people report'} a copy`:'Copy availability unknown'):'',context||''].filter(Boolean).join(' · ');setText(row.time,timing);
+    const timing=[title===card.caption&&Number.isFinite(card.issuedAtMs)?`First shared ${sharedClipTime(card.issuedAtMs,clock)}`:'',!mediaUsability?(local?'Copy on this device':available?`${available} ${available===1?'person reports':'people report'} a copy`:'Copy availability unknown'):'',socialFeed?'':context||''].filter(Boolean).join(' · ');setText(row.time,timing);
     row.detailTime.hidden=!socialFeed;
     if(socialFeed){
       const position=positionForClip(card,fragmentPosition('clip',card.clipId));
       const arrival=receivedAtMs===undefined?'Original arrival unknown':`Arrived ${sharedClipTime(receivedAtMs,clock)}`;
       const window=position?formatRecordingWindow(position):undefined;
-      setText(row.detailTime,[`Shared ${sharedClipTime(card.issuedAtMs,clock)}`,arrival,window].filter(Boolean).join(' · '));
+      setText(row.detailTime,[`Shared ${sharedClipTime(card.issuedAtMs,clock)}`,arrival,window,context].filter(Boolean).join(' · '));
     }
     const chipParent=socialFeed?row.details:row.element.children[0];if(row.chipRow.parentElement!==chipParent)chipParent.append(row.chipRow);
     if(score)setText(row.original,`Score reported with this clip · ${clipScoreReadings(card.caption)??score}`);
@@ -819,7 +824,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
       }
       const activeAudio=!!sound?.selected,visual=!!poster?.url&&row.picture.complete&&row.picture.naturalWidth>0;
       const kind=activeAudio?'audio':local?'video':sound?.local?'audio':visual?'image':'text';
-      setText(row.time,[context,!local&&available===0?'Waiting for a peer to offer this video.':''].filter(Boolean).join(' · '));
+      setText(row.time,!local&&available===0?feedCopy.videoNotHereYet:'');
       row.figure.hidden=!visual;
       if(title===card.caption)setText(row.label,kind==='video'?'Shared video':kind==='audio'?'Shared audio':kind==='image'?'Shared image':'Shared post');
       row.element.dataset.postFormat=kind;row.element.dataset.readiness=kind==='video'||kind==='audio'?'verified-copy; playback readiness checked on play':kind==='image'?'image loaded':'text';
@@ -836,7 +841,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
         // The signed interval covers the parent clip. Do not imply a still or shorter audio selection contains these words.
         const transcript=(kind==='video'||kind==='text')&&programmeWords;
         if(transcript)setText(row.sample,'Programme transcript matched by recording time. Automatic transcription can mishear words and names.');
-        setText(row.description,transcript?`Programme transcript (may contain recognition errors) · ${programmeWords}`:score||(note?'':fallback||'Shared moment'));
+        setText(row.description,transcript?programmeWords:score||(note?'':fallback));
       }
     }else{
       if(row.videoActions.parentElement!==row.details)row.details.append(row.videoActions);
@@ -866,7 +871,8 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     for (const item of items) {
       if (item.type !== 'commentary' || !isDeskVersion(item.value.version) ||
           item.value.withdrawn || isHotTake(item.value) ||
-          item.value.kind==='explainer'&&!!backgroundSource(item.value.text) || commentaryState(item.value) === 'stale') continue;
+          item.value.kind==='explainer'&&!!backgroundSource(item.value.text) || commentaryState(item.value) === 'stale' ||
+          socialFeed&&!publicCommentary(item.value)) continue;
       for (const {transcript} of item.value.evidence) citedExcerpts.add(citationKey(transcript));
     }
     // Signed recording positions place an excerpt only when one clip unambiguously contains it.
@@ -927,7 +933,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     }
     // Keep a single readable copy when AI selected the entire visible source verbatim.
     // A separate discussion, an active interaction or the sharer's editing tools still need their own row.
-    if(visibleCorrectionSources.size && !canCorrect()) {
+    if(visibleCorrectionSources.size) {
       const discussed = new Set(replyOptions?.entries().flatMap(entry =>
         entry.parent?.kind === 'commentary' ? [entry.parent.id] : []) ?? []);
       for(const item of items) {
@@ -935,7 +941,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
         const entry = item.value, proof = entry.evidence[0]?.transcript;
         if(!proof)continue;
         const sourceRow=visibleCorrectionSources.get(citationKey(proof));
-        if(!sourceRow || entry.edited || entry.withdrawn || entry.evidence.length !== 1 ||
+        if(!sourceRow || canCorrect(entry) || entry.edited || entry.withdrawn || entry.evidence.length !== 1 ||
            entry.text !== proof.text ||
            commentaryState(entry) !== 'current' || discussed.has(entry.id)) continue;
         const sharedRef=sharedTarget.current();
@@ -1017,7 +1023,18 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
           row.description.hidden=!!post&&needsProgrammeWords(item.value.caption)&&row.description.textContent===displayClipCaption(item.value.caption)}}let button=shareClip?row.element.querySelector<HTMLButtonElement>('[data-action=share-clip]'):null;if(shareClip){if(!button){button=document.createElement('button');button.type='button';button.dataset.action='share-clip';button.textContent='Share';row.element.append(button)}const card=item.value;button.onclick=()=>{const kind=row!.element.dataset.postFormat;shareClip?.(card,kind==='video'||kind==='audio'||kind==='image'?kind:undefined,kind==='image'?(row!.element.dataset.shareImageId||'unavailable'):undefined)}}else button?.remove();}
       else if(item.type==='replay'&&row.type==='replay')updateReplay(row,item.value);
       else if(item.type==='commentary'&&row.type==='commentary'){const e=item.value,state=commentaryState(e),stale=state==='stale';
-        {let button=editorShareButtons.get(row.element);const offered=!!shareEditor&&!stale&&shareEditor.allowed(e);if(offered&&!button){button=document.createElement('button');button.type='button';button.dataset.action='share-editor';button.textContent='Share';editorShareButtons.set(row.element,button);row.element.append(button)}if(button){button.hidden=!offered;button.onclick=offered?()=>shareEditor?.open(e):null}}const displayedEvidence=[...e.evidence].sort((a,b)=>a.transcript.startMs-b.transcript.startMs);const offsets=displayedEvidence.map(p=>`${(p.transcript.startMs/1000).toFixed(1)}–${(p.transcript.endMs/1000).toFixed(1)}s`).join(', ');const editor=isDeskVersion(e.version);
+        const canShare=()=>!!shareEditor&&shareEditor.allowed(e)&&
+          (socialFeed?commentaryPublishable(e,commentaryState(e)):!e.withdrawn&&commentaryState(e)!=='stale');
+        let button=editorShareButtons.get(row.element);
+        const offered=canShare();
+        if(offered&&!button){
+          button=document.createElement('button');button.type='button';button.dataset.action='share-editor';
+          button.textContent='Share';editorShareButtons.set(row.element,button);row.element.append(button);
+        }
+        if(button){button.hidden=!offered;button.onclick=offered?()=>{if(canShare())shareEditor?.open(e)}:null}
+        const displayedEvidence=[...e.evidence].sort((a,b)=>a.transcript.startMs-b.transcript.startMs);
+        const offsets=displayedEvidence.map(p=>`${(p.transcript.startMs/1000).toFixed(1)}–${(p.transcript.endMs/1000).toFixed(1)}s`).join(', ');
+        const editor=isDeskVersion(e.version);
         const earlier=socialFeed&&stale&&!e.withdrawn,held=socialFeed&&!earlier&&!publicCommentary(e);
         placeCommentaryCopy(row,earlier,held);row.element.dataset.heldCopy=String(held);
         const status=[e.updated?'Updated':'',e.edited?'Edited by sharer':'',e.withdrawn?'Removed':stale?'Stale: transcript corrected':''].filter(Boolean);
@@ -1027,7 +1044,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
         {const parts=splitScoreLine(e.text),shown=!e.withdrawn&&!earlier&&!held&&editor&&!!parts.score&&!parts.prose;setText(row.body,e.withdrawn?'Commentary removed':editor&&!parts.prose?parts.body:e.text);let score=scoreLines.get(row.element);if(shown&&!score){score=document.createElement('p');score.className='score-line';scoreLines.set(row.element,score);row.body.parentElement?.insertBefore(score,row.body)}if(score){score.hidden=!shown;setText(score,shown?`Screen: ${parts.score}${parts.clock?` · ${parts.clock}`:''}${parts.sampleTime?` · ${parts.sampleTime}`:''}`:'')}}
         updateScreenObservation(row.details,editor&&!e.withdrawn&&!e.edited?e.text:'');
         // Live-desk Editor posts carry a signed kind, headline and significance; their signing provenance remains in the record.
-        const desk=editor&&!e.edited&&!e.withdrawn&&!!e.kind,kind=desk?e.kind!:undefined;setText(row.badge,held?'Words awaiting context':earlier?'Earlier account':kind?EDITOR_KIND_LABEL[kind]:'Live text');setText(row.headline,desk?e.headline||'':'');row.headline.hidden=held||!desk||!e.headline;if(kind){row.element.dataset.editorKind=kind;row.element.dataset.significance=String(e.significance)}else{delete row.element.dataset.editorKind;delete row.element.dataset.significance}
+        const desk=editor&&!e.edited&&!e.withdrawn&&!!e.kind,kind=desk?e.kind!:undefined;setText(row.badge,held?feedCopy.notShown:earlier?feedCopy.outOfDate:kind?EDITOR_KIND_LABEL[kind]:'Live text');setText(row.headline,desk?e.headline||'':'');row.headline.hidden=held||!desk||!e.headline;if(kind){row.element.dataset.editorKind=kind;row.element.dataset.significance=String(e.significance)}else{delete row.element.dataset.editorKind;delete row.element.dataset.significance}
         const background=kind==='explainer'?backgroundSource(e.text):undefined;
         const opinion=!!kind&&isHotTake(e);
         const source=!stale&&!held?background:undefined,take=!stale&&!held&&opinion;
@@ -1080,7 +1097,10 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
         const momentRow=momentClip?rows.get(`clip:${momentClip}`):undefined;
         if(momentClip&&momentRow?.type==='clip'&&!momentRow.element.hidden){row.clip.dataset.clipId=momentClip;row.clip.hidden=false}
         else{delete row.clip.dataset.clipId;row.clip.hidden=true}
-        updateSourceQuotes(row.quotes,displayedEvidence,kind==='correction'&&!stale&&displayedEvidence.length===1?splitScoreLine(e.text).body:undefined);row.edit.hidden=!canCorrect()||e.withdrawn||stale;row.remove.hidden=!canCorrect()||e.withdrawn;}
+        updateSourceQuotes(row.quotes,displayedEvidence,kind==='correction'&&!stale&&displayedEvidence.length===1?splitScoreLine(e.text).body:undefined);
+        row.remove.hidden=!canCorrect(e)||e.withdrawn;
+        row.edit.hidden=row.remove.hidden||stale;
+      }
       else if(item.type==='transcript'&&row.type==='transcript'){const result=updateTranscript(row,item.value,active);removedFocus=result.removedFocus||removedFocus;if(result.added&&items.at(-1)?.key===item.key)added=true;
         let hasCitation = false;
         for (const entry of item.value.members) {
@@ -1089,7 +1109,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
           if (citedExcerpts.has(citationKey(entry))) {
             hasCitation = true;
             element.dataset.cited = 'true';
-            element.title = 'Cited by an Editor post';
+            element.title = 'Quoted in the room';
           } else if (element.dataset.cited) {
             delete element.dataset.cited;
             element.removeAttribute('title');
@@ -1099,7 +1119,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
         else delete row.element.dataset.cited;
         // Folded source words: the prose is hidden, the excerpts remain under the disclosure. Never while the sharer is correcting it.
         const folded=deskRead.has(item.key)&&!row.reviewActive&&!(active&&row.element.contains(active)&&isEditing(active));
-        if(folded){row.element.dataset.deskRead='true';row.prose.hidden=true;setText(row.label,'Source words · written up by the Editor');const summary=row.details.children[0];if(summary&&summary.textContent!=='Read the source words')summary.textContent='Read the source words'}
+        if(folded){row.element.dataset.deskRead='true';row.prose.hidden=true;setText(row.label,'Transcript');const summary=row.details.children[0];if(summary&&summary.textContent!=='Read the source words')summary.textContent='Read the source words'}
         else if(row.element.dataset.deskRead){delete row.element.dataset.deskRead;row.prose.hidden=false;const summary=row.details.children[0];if(summary)summary.textContent='Transcript details'}
         if(socialFeed&&row.label.textContent==='Transcript'&&item.value.members.some(entry=>entry.revision>0))setText(row.label,'Updated source words');
         row.label.hidden=socialFeed&&row.label.textContent==='Transcript';
@@ -1125,7 +1145,21 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
         if(!usable&&(item.type==='transcript'||item.type==='commentary'||item.type==='text')&&active&&row.element.contains(active)&&isEditing(active))usable=true;
         const wasHidden=row.element.hidden;row.element.hidden=!usable;
         if(wasHidden&&usable){added=true;beforeKeys.delete(item.key)}
-      }else row.element.hidden=item.type==='transcript'&&(!!item.value.uncertainStart||completeTextEnd(item.value.members.map(member=>member.text).join(' '))===0);
+      }else if(socialFeed&&row.type==='clip'&&item.type==='clip'){
+        // A signed announcement can arrive before its words, media or first reachable holder.
+        const hasCopy = row.element.dataset.postFormat!=='text' || !!clipCopy.get(item.value.clipId) ||
+          !!row.description.textContent?.trim() || !!row.sourceNote.textContent?.trim();
+        const hasAction = !row.buttons.get.hidden || !row.buttons.play.hidden;
+        const show = hasCopy || hasAction || !!(active && row.element.contains(active));
+        if(row.element.hidden && show){added=true;beforeKeys.delete(item.key)}
+        row.element.hidden=!show;
+      }else if(item.type==='commentary'){
+        const hide=unshown(item.value);
+        if(hide&&active&&row.element.contains(active)&&!focusedReply?.value)removedFocus=true;
+        if(row.element.hidden&&!hide){added=true;beforeKeys.delete(item.key)}
+        row.element.hidden=hide;
+      }else row.element.hidden=item.type==='transcript'&&
+        (!!item.value.uncertainStart||completeTextEnd(item.value.members.map(member=>member.text).join(' '))===0);
     }
     // A v2 opening may be upgraded after the capability handshake. Reposition
     // only signed dialogue cards so their exchange reads in source order; never

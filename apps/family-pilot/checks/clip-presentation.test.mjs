@@ -1,89 +1,139 @@
-import test from 'node:test';import assert from 'node:assert/strict';import {build} from 'esbuild';
-const b=await build({stdin:{contents:"export * from './src/clip-presentation';",resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',write:false});const {clipPresentation,sharedClipTime,clipMomentTitle,clipMomentReference}=await import('data:text/javascript;base64,'+Buffer.from(b.outputFiles[0].contents).toString('base64'));
-test('replay presentation keeps original first-shared time and content caption separate from current match',()=>{const card={caption:'Recorded at 18:00 UTC',issuedAtMs:1000};const text=clipPresentation(card,'A chance is saved',true);assert.match(text.heading,/Replay.*earlier/);assert.equal(text.caption,'A chance is saved');assert.equal(text.original,card.caption);assert(text.timing.includes(sharedClipTime(1000)));assert.match(text.provenance,/^Written from the clip's sound\./);assert.equal(Object.hasOwn(text,'score'),false)});
-test('manual caption stays literal without an AI claim or invented capture timestamp',()=>{const c={caption:'<script>unsafe</script>',issuedAtMs:1000},text=clipPresentation(c);assert.equal(text.caption,c.caption);assert.equal(text.heading,'Recorded highlight');assert.match(text.timing,/First shared/);assert.match(text.provenance,/supplied by the sharer/);assert.equal(sharedClipTime(NaN),'time unavailable')});
-test('only recognised complete producer captions receive a neutral display caption',()=>{const utc='2026-11-04T12:34:56Z';for(const caption of [`Recorded moment · about ${utc}`,`Recorded moment · about ${utc} · audio hint: red card · partial context`,`Recorded moment · ${utc} · partial clip`,`Recorded moment · 2026-11-04T12:34:56.123Z · audio hint: goal`]){const c=Object.freeze({caption,issuedAtMs:1000}),p=clipPresentation(c);assert.equal(p.caption,'From the shared screen');assert.equal(p.original,caption);assert.equal(c.caption,caption);assert.match(p.timing,/First shared/)}for(const caption of [`Recorded moment · about ${utc} extra`,`Recorded moment · about ${utc} · audio hint: other`,`Recorded moment · about 2026-02-30T12:34:56Z`,`Recorded moment · about ${utc} · partial`,`Recorded moment · 2026-11-04T12:34:56+00:00`,`<b>Recorded moment · about ${utc}</b>`])assert.equal(clipPresentation({caption,issuedAtMs:1000}).caption,caption)});
-test('AI description stays literal and generatedness comes from the original caption',()=>{const generated='Recorded moment · about 2026-11-04T12:34:56Z',ai='Recorded moment · 2026-11-04T12:34:56Z';for(const caption of [generated,'A manual caption']){const p=clipPresentation({caption,issuedAtMs:1000},ai,true);assert.equal(p.caption,ai);assert.equal(p.original,caption);assert.match(p.provenance,/^Written from the clip's sound\./);assert.match(p.heading,/Replay/)}assert.equal(clipPresentation({caption:generated,issuedAtMs:1000}).caption,'From the shared screen')});
+// What a clip says about itself in the feed. A clip with nothing natural to say carries no caption.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {build} from 'esbuild';
 
+const bundle = await build({
+  entryPoints: ['src/clip-context-moments.ts', 'src/clip-presentation.ts'],
+  outdir: 'out', bundle: true, platform: 'node', format: 'esm', write: false,
+});
+const modules = await Promise.all(
+  bundle.outputFiles.map(file => import('data:text/javascript;base64,' + Buffer.from(file.contents).toString('base64'))),
+);
+const {sourceNoteCaption} = modules.find(m => m.sourceNoteCaption);
+const {clipPresentation, sharedClipTime, clipMomentTitle, clipMomentReference, clipSourceNote, clipContextNote, displayClipCaption,
+  suggestedShareCaption, needsProgrammeWords} = modules.find(m => m.clipSourceNote);
 
-test('moment labels distinguish first-sharing times without promoting audio hints into picture claims',()=>{
- const caption='Recorded moment · about 2026-11-04T12:34:56Z · audio hint: goal · partial context';
- const first=Object.freeze({caption,issuedAtMs:1000}),second=Object.freeze({caption,issuedAtMs:62000});
- const a=`Screen clip · first shared ${sharedClipTime(first.issuedAtMs)}`,b=`Screen clip · first shared ${sharedClipTime(second.issuedAtMs)}`;
- assert.notEqual(a,b);assert.equal(clipMomentTitle(first),a);assert.equal(clipMomentReference(first),a);assert.equal(clipMomentTitle(second),b);assert.equal(clipMomentReference(second),b);
- for(const title of [a,b]){assert.doesNotMatch(title,/2026-|goal|partial|score/i)}assert.equal(first.caption,caption);
- const manual={caption:'Family <b>literal</b>',issuedAtMs:1000};assert.equal(clipMomentTitle(manual),manual.caption);assert.equal(clipMomentReference(manual),`${manual.caption} · first shared ${sharedClipTime(manual.issuedAtMs)}`);
- const unavailable={caption,issuedAtMs:NaN};assert.equal(clipMomentTitle(unavailable),'Screen clip · first shared time unavailable');assert.equal(clipMomentReference(unavailable),'Screen clip · first shared time unavailable');
- for(const bad of ['Recorded moment · about 2026-02-30T12:34:56Z','Recorded moment · about 2026-11-04T12:34:56Z extra'])assert.equal(clipMomentTitle({caption:bad,issuedAtMs:1000}),bad);
+const utc = '2026-11-04T12:34:56Z';
+const automatic = `Recorded moment · about ${utc}`;
+const card = (caption, issuedAtMs = 1000) => Object.freeze({caption, issuedAtMs});
+const systemWords = /shared screen|possible moment|audio suggests|scoreboard|supplied by|clip's sound|picture (?:cuts|goes)|title card/i;
+
+test('a caption the sharer typed is shown exactly as typed', () => {
+  const typed = card('<script>unsafe</script>');
+  const shown = clipPresentation(typed);
+  assert.equal(shown.caption, typed.caption);
+  assert.equal(shown.heading, 'Highlight');
+  assert.equal(shown.timing, `First shared ${sharedClipTime(1000)}`);
+  assert.equal(shown.provenance, '');
+  assert.equal(clipMomentTitle(typed), typed.caption);
+  assert.equal(clipMomentReference(typed), `${typed.caption} · first shared ${sharedClipTime(1000)}`);
+  assert.equal(sharedClipTime(NaN), 'time unavailable');
 });
 
-test('first-shared title uses local display time, can coincide within one second, and never infers capture time',()=>{
- const caption='Recorded moment · about 2026-11-04T12:34:56Z',issuedAtMs=Date.UTC(2026,10,5,12,34,5,100),previous=process.env.TZ;
- try{process.env.TZ='UTC';const a=clipMomentTitle({caption,issuedAtMs}),same=clipMomentTitle({caption,issuedAtMs:issuedAtMs+500});assert.equal(a,same);assert.equal(a,`Screen clip · first shared ${sharedClipTime(issuedAtMs)}`);assert.doesNotMatch(a,/2026-11-04|12:34:56/);process.env.TZ='America/New_York';const local=clipMomentTitle({caption,issuedAtMs});assert.equal(local,`Screen clip · first shared ${sharedClipTime(issuedAtMs)}`);assert.notEqual(local,a)}finally{if(previous===undefined)delete process.env.TZ;else process.env.TZ=previous}
-});
-
-test('current possible-moment caption format becomes a short shared reference',()=>{
- for(const fraction of ['', '.123']) for(const partial of ['', ' · partial context']){
-  const caption=`Recorded moment · about 2026-11-04T12:34:56${fraction}Z · Audio suggests a possible moment${partial}`;
-  const card=Object.freeze({caption,issuedAtMs:1000});
-  assert.equal(clipMomentTitle(card),`Possible moment · first shared ${sharedClipTime(1000)}`);
-  assert.equal(clipMomentReference(card),clipMomentTitle(card));
-  assert.equal(clipPresentation(card).caption,'Audio suggests a possible moment');
-  assert.equal(clipPresentation(card).original,caption);assert.equal(card.caption,caption);
- }
-});
-
-test('partial context remains in provenance and time even with an AI caption',()=>{
- for(const suffix of [' · audio hint: goal · partial context',' · Audio suggests a possible moment · partial context',' · partial clip']){
-  const card={caption:'Recorded moment · about 2026-11-04T12:34:56Z'+suffix,issuedAtMs:1000};
-  for(const replay of [false,true])for(const ai of [undefined,'The audio describes a save.']){
-   const p=clipPresentation(card,ai,replay);assert.match(p.provenance,/Partial context/);assert.match(p.timing,/Partial context/);
-   if(ai){assert.equal(p.caption,ai);assert.match(p.provenance,/^Written from the clip's sound\./)}
-   assert.equal(p.original,card.caption);
+test('an automatic clip with no words says nothing, whatever cue made it', () => {
+  const cues = ['', ' · Possible goal detected', ' · audio hint: red card · partial context', ' · partial clip', ' · Audio suggests a possible moment',
+    ' · Audio suggests a possible moment · partial context'];
+  for (const cue of cues) {
+    const clip = card(automatic + cue);
+    assert.equal(clipPresentation(clip).caption, '', cue);
+    assert.equal(displayClipCaption(clip.caption), '');
+    assert.equal(suggestedShareCaption(clip.caption), '');
+    assert.equal(needsProgrammeWords(clip.caption), true);
+    assert.equal(clipMomentTitle(clip), `Clip shared at ${sharedClipTime(1000)}`);
+    assert.equal(clipMomentReference(clip), clipMomentTitle(clip));
+    assert.equal(clipPresentation(clip).original, clip.caption, 'the signed caption is kept for the details');
   }
- }
+  assert.equal(clipMomentTitle(card(automatic, NaN)), 'Clip shared at time unavailable');
 });
 
-test('event-shaped near matches remain literal rather than proving origin or chronology',()=>{
- const base='Recorded moment · about 2026-11-04T12:34:56Z';
- for(const caption of [base+' · Audio suggests a possible moment extra',base+' · partial context · Audio suggests a possible moment',base+' · Audio suggests a possible momen',base+' · Audio suggests a possible moment · audio hint: goal',base.replace('2026-11-04','2026-02-30')+' · Audio suggests a possible moment']){
-  assert.equal(clipMomentTitle({caption,issuedAtMs:1000}),caption);assert.equal(clipPresentation({caption,issuedAtMs:1000}).caption,caption);
- }
+test('words written for the clip replace the silence, for a first showing and a replay', () => {
+  const words = 'A chance is saved at the near post.';
+  for (const caption of [automatic, 'A typed caption']) {
+    const first = clipPresentation(card(caption), words);
+    const again = clipPresentation(card(caption), words, true);
+    assert.equal(first.caption, words);
+    assert.equal(again.caption, words);
+    assert.equal(first.heading, 'Highlight');
+    assert.equal(again.heading, 'Earlier highlight');
+    assert.equal(first.original, caption);
+    assert.doesNotMatch(Object.values(first).join(' '), systemWords);
+  }
 });
 
-test('signed dated source notes preserve exact text and partial context',async()=>{
- const out=await build({entryPoints:['src/clip-context-moments.ts','src/clip-presentation.ts'],outdir:'out',bundle:true,platform:'node',format:'esm',write:false});
- const modules=await Promise.all(out.outputFiles.map(f=>import('data:text/javascript;base64,'+Buffer.from(f.contents).toString('base64'))));
- const {sourceNoteCaption}=modules.find(m=>m.sourceNoteCaption),{clipSourceNote,clipContextNote}=modules.find(m=>m.clipSourceNote);
- const note='Archive: Qatar v Ecuador, 2022. Same penalty replayed. Generated voice.';
- const caption=sourceNoteCaption(note,'Recorded moment · about 2026-11-14T09:00:15Z · audio hint: penalty · partial context');
- assert.equal(caption.length<=120,true);assert.equal(clipSourceNote({caption}),note);assert.equal(clipContextNote({caption}),'Partial context');assert.match(caption,/ · partial · possible · Source: /);
- assert.equal(clipSourceNote({caption:'Source: a manually supplied caption'}),undefined);
- assert.throws(()=>sourceNoteCaption('x'.repeat(72),'Recorded moment · 2026-11-14T09:00:15Z'));
+test('a clip cut short keeps that fact for the details only', () => {
+  const clip = card(automatic + ' · partial clip');
+  assert.equal(clipContextNote(clip), 'Partial context');
+  for (const words of [undefined, 'The keeper holds it.']) {
+    const shown = clipPresentation(clip, words);
+    assert.match(shown.timing, /Partial context/);
+    assert.equal(shown.provenance, 'Partial context');
+    assert.doesNotMatch(shown.caption, /partial/i);
+  }
 });
 
-test('source note captions use neutral titles and readable original details',()=>{
- const card={caption:'2026-11-14T09:00Z · partial · possible · Source: Archive replay.',issuedAtMs:1000};
- assert.equal(clipMomentTitle(card),`Possible moment · first shared ${sharedClipTime(1000)}`);
- assert.equal(clipMomentReference(card),clipMomentTitle(card));
- assert.equal(clipPresentation(card).original,'Archive replay.');
- assert.equal(clipPresentation(card).caption,'Archive replay.');
+test('text that only looks like an automatic caption is treated as typed', () => {
+  const lookalikes = [`${automatic} extra`, `${automatic} · audio hint: other`, 'Recorded moment · about 2026-02-30T12:34:56Z',
+    `${automatic} · partial`, 'Recorded moment · 2026-11-04T12:34:56+00:00', `<b>${automatic}</b>`,
+    `${automatic} · Audio suggests a possible momen`, `${automatic} · partial context · Audio suggests a possible moment`];
+  for (const caption of lookalikes) {
+    assert.equal(clipPresentation(card(caption)).caption, caption);
+    assert.equal(clipMomentTitle(card(caption)), caption);
+  }
 });
 
-test('a one-point change is read from the side that gained, in the original screen order',()=>{
- const cases=[
-  ['2-2>3-2','HAL moved ahead'], ['0-0>0-1','MAR moved ahead'],
-  ['1-2>2-2','HAL drew level'], ['4-3>4-4','MAR drew level'],
-  ['1-0>2-0','HAL extended their lead'], ['0-1>0-2','MAR extended their lead'],
-  ['0-3>1-3','HAL narrowed the gap'], ['4-1>4-2','MAR narrowed the gap'],
- ];
- for(const [transition,outcome] of cases){
-  const card={caption:`Score: HAL MAR ${transition}`,issuedAtMs:1000};
-  const [before,after]=transition.replaceAll('-','–').split('>');
-  assert.equal(clipPresentation(card).caption,`${outcome} on the shared scoreboard, from HAL ${before} MAR to HAL ${after} MAR.`);
- }
- for(const transition of ['0-1>1-0','1-0>0-0','0-0>0-0','0-0>0-2']){
-  const card={caption:`Score: HAL MAR ${transition}`,issuedAtMs:1000};
-  assert.equal(clipPresentation(card).caption,card.caption);
- }
+test('the clip title follows the reader\'s clock and never the time inside the caption', () => {
+  const issuedAtMs = Date.UTC(2026, 10, 5, 12, 34, 5, 100);
+  const previous = process.env.TZ;
+  try {
+    process.env.TZ = 'UTC';
+    const inUtc = clipMomentTitle(card(automatic, issuedAtMs));
+    assert.equal(inUtc, clipMomentTitle(card(automatic, issuedAtMs + 500)));
+    assert.doesNotMatch(inUtc, /2026-11-04|12:34:56/);
+    process.env.TZ = 'America/New_York';
+    assert.notEqual(clipMomentTitle(card(automatic, issuedAtMs)), inUtc);
+  } finally {
+    if (previous === undefined) delete process.env.TZ; else process.env.TZ = previous;
+  }
+});
+
+test('the sharer\'s own note is shown as the note and nothing else', () => {
+  const note = 'Archive: Qatar v Ecuador, 2022. Same penalty replayed. Generated voice.';
+  const caption = sourceNoteCaption(note, `${automatic} · audio hint: penalty · partial context`);
+  assert(caption.length <= 120);
+  assert.match(caption, / · partial · possible · Source: /);
+  assert.equal(clipSourceNote({caption}), note);
+  assert.equal(clipPresentation(card(caption)).caption, note);
+  assert.equal(clipPresentation(card(caption)).original, note);
+  assert.equal(clipMomentTitle(card(caption)), `Clip shared at ${sharedClipTime(1000)}`);
+  assert.equal(clipSourceNote({caption: 'Source: a manually supplied caption'}), undefined);
+  assert.throws(() => sourceNoteCaption('x'.repeat(72), automatic));
+});
+
+test('a score change is said the way a person would say it', () => {
+  const cases = [
+    ['2-2>3-2', 'The scoreboard showed HAL 3–2 MAR.'], ['0-0>0-1', 'The scoreboard showed HAL 0–1 MAR.'],
+    ['1-2>2-2', 'The scoreboard showed HAL 2–2 MAR.'], ['4-3>4-4', 'The scoreboard showed HAL 4–4 MAR.'],
+    ['1-0>2-0', 'The scoreboard showed HAL 2–0 MAR.'], ['0-1>0-2', 'The scoreboard showed HAL 0–2 MAR.'],
+    ['0-3>1-3', 'The scoreboard showed HAL 1–3 MAR.'], ['4-1>4-2', 'The scoreboard showed HAL 4–2 MAR.'],
+  ];
+  for (const [change, said] of cases) {
+    const shown = clipPresentation(card(`Score: HAL MAR ${change}`));
+    assert.equal(shown.caption, said);
+    assert.equal(suggestedShareCaption(`Score: HAL MAR ${change}`), said);
+  }
+  for (const impossible of ['0-1>1-0', '1-0>0-0', '0-0>0-0', '0-0>0-2']) {
+    const caption = `Score: HAL MAR ${impossible}`;
+    assert.equal(clipPresentation(card(caption)).caption, caption);
+  }
+});
+
+test('a scene clip says a title it read, and nothing for a cut or a fade', () => {
+  assert.equal(clipPresentation(card('Screen: title "The Long Field"')).caption, 'The title comes up: “The Long Field”.');
+  for (const caption of ['Screen: picture change', 'Screen: dark transition', 'Screen: title card', 'Screen: picture change · partial']) {
+    assert.equal(clipPresentation(card(caption)).caption, '', caption);
+    assert.equal(needsProgrammeWords(caption), false);
+    assert.equal(clipMomentTitle(card(caption)), `Clip shared at ${sharedClipTime(1000)}`);
+  }
+  assert.equal(clipPresentation(card('Screen: picture change · Source: The Long Field')).caption, '');
 });

@@ -769,7 +769,7 @@ export function createSelectedMediaShare(options: {
               : "";
       const signedNote = clipSourceNote(card);
       partialContext = !!clipContextNote(card);
-      shareableNote = signedNote && safeOutboundCaption(signedNote) ? `Sharer’s note · ${signedNote}` : "";
+      shareableNote = signedNote && safeOutboundCaption(signedNote) ? signedNote : "";
       sourceNote.hidden = !signedNote;
       sourceNote.textContent = shareableNote || (signedNote ? "The source note was left out because it may contain a private link or key." : "");
       currentCard = card;

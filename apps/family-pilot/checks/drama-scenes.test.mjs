@@ -70,12 +70,12 @@ test('ordinary signed clip captions present a picture cue without losing the sha
   const note = 'A'.repeat(65);
   const title = clipSceneCaption({kind:'title',title:'THREE YEARS LATER'},true,note);
   assert.ok(title.length<=120);
-  assert.equal(clipSceneObservation(title),'A title card reads “THREE YEARS LATER”.');
+  assert.equal(clipSceneObservation(title),'The title comes up: “THREE YEARS LATER”.');
   assert.equal(clipSourceNote({caption:title}),note);
   assert.equal(clipContextNote({caption:title}),'Partial context');
   assert.equal(needsProgrammeWords(title),false);
   const long = clipSceneCaption({kind:'title',title:'A'.repeat(58)},true,'A'.repeat(71));
   assert.ok(long.length<=120);
-  assert.equal(clipSceneObservation(long),'A title card appears.');
+  assert.equal(clipSceneObservation(long),'');
   assert.equal(clipSceneObservation('Score: ENG ESP 0-0>1-0'),undefined);
 });

@@ -294,7 +294,7 @@ try {
   observations.replayReturnToWatching.after=await following();observations.replayReturnToWatching.trusted=await viewer.evaluate(()=>window.replayLatestTrusted);
   assert(observations.replayReturnToWatching.trusted,'return to watching must be a trusted click');
   const hostCard=host.locator(`li[data-entry-type="clip"][data-clip-id="${first.id}"]`);
-  await hostCard.getByText('Clip details and options',{exact:true}).click();await hostCard.locator('[data-action="replay"]').click();
+  await hostCard.getByText('More',{exact:true}).click();await hostCard.locator('[data-action="replay"]').click();
   await viewer.waitForFunction(id=>{const v=document.querySelector('#clip-player');return v===window.savedVideo&&v.closest('li[data-entry-type="replay"]')?.dataset.parentClipId===id},first.id,{timeout:30000});
   await viewer.waitForFunction(()=>{const v=document.querySelector('#clip-player');return !v.paused&&!v.ended&&v.currentTime>.5&&v.getVideoPlaybackQuality().totalVideoFrames>=5},null,{timeout:15000});
   const replayProgress=await viewer.evaluate(()=>{const v=document.querySelector('#clip-player');return {time:v.currentTime,frames:v.getVideoPlaybackQuality().totalVideoFrames,duration:v.duration}});

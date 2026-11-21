@@ -41,6 +41,7 @@ import {createDramaScreen} from './drama-screen';
 import {createScreenReading,currentScreenGraphic,screenReadingText,appendScreenReadingDraft,cropScreenReadingFrame,type ScoreRibbonHint,type ScreenReadingEngine} from './screen-reading';
 import {OCR_RUNTIME} from '../ocr-assets.mjs';
 import type {CommentaryEntry} from './commentary-room';
+import {commentaryPublishable} from './public-narrative';
 import {createDurableViewing,type ViewingAnchor} from './durable-viewing-state';
 import {awaitOpenRecoverySocket, awaitRecoveryWelcome, isRecoveryAccessDenied, STARTUP_CONTROL_LIMITS, type RecoveryWelcome} from './recovery-socket';
 import {createSocialPlaybackAuthority} from './social-playback-authority';
@@ -326,6 +327,7 @@ const timeline=createRoomTimeline();
 const directorScroll=createDirectorScroll($('room-timeline'));
 let sharedPostInteractionVersion=0;
 for(const type of ['pointerdown','keydown','wheel','touchstart'])document.addEventListener(type,event=>{if(event.isTrusted)sharedPostInteractionVersion++},{capture:true,passive:true});
+const canCorrectCommentary=(entry:CommentaryEntry)=>role==='host'&&entry.sourceKey===sourceKey;
 const timelineView=createTimelineView($<HTMLOListElement>('room-timeline'),$('timeline-announcement'),$<HTMLButtonElement>('timeline-latest'),
  id=>{
   const parentId=stillParentId(id), owner=clipOwner(parentId), source=owner?.kind==='source'?sourceHub?.sourceFor(parentId):undefined;
@@ -338,7 +340,15 @@ const timelineView=createTimelineView($<HTMLOListElement>('room-timeline'),$('ti
    picture:allImages().some(c=>stillId(c)===id)?{...pictures.get(id),available:imageHas(id)||imageAvailable(id)>0,busy:pictures.busy}:undefined};
  },
  (id,action,presentation)=>requestTimelineClip(id,action,presentation),
- (id,text)=>{const generation=session,old=programmePositions.get('transcript',id);void transcripts.correct(id,text).then(entry=>{if(entry&&old&&generation===session)void programmePositions.publish('transcript',id,{recordingId:old.recordingId,startMs:old.startMs,endMs:old.endMs,precision:old.precision,uncertaintyMs:old.uncertaintyMs},undefined,()=>generation===session).catch(()=>{})}).catch(()=>{if(generation===session)transcriptStatus('Correction could not be shared. Use 1–500 characters.')})},()=>role==='host',(id,kind,text)=>{try{void (kind==='edit'?commentary.edit(id,text||''):commentary.remove(id)).catch(()=>commentaryStatus('Error'))}catch{commentaryStatus('Error')}},entry=>commentary.proofState(entry),(id,kind,text)=>{const entry=matchRoom.list().find(e=>e.id===id);if(entry?.editorial)void shareMatch(()=>matchRoom.publishEditorial({id,title:entry.editorial!.title,text:text||'',remove:kind==='remove'},matchCurrent))},id=>void pictures.open(id),id=>void shareReplay(id),{audioState:id=>({parent:allClips().find(c=>c.clipId===id),description:captionFor(allClips().find(c=>c.clipId===id)),available:audioAvailable(id),local:audioHas(id),busy:(audioPlayer.busy&&audioPlayer.selection?.clipId===id)||socialAudioPreparation.isPreparing(id),selected:audioPlayer.selection?.clipId===id}),playAudio:playTimelineAudio},directorScroll);
+ (id,text)=>{const generation=session,old=programmePositions.get('transcript',id);void transcripts.correct(id,text).then(entry=>{if(entry&&old&&generation===session)void programmePositions.publish('transcript',id,{recordingId:old.recordingId,startMs:old.startMs,endMs:old.endMs,precision:old.precision,uncertaintyMs:old.uncertaintyMs},undefined,()=>generation===session).catch(()=>{})}).catch(()=>{if(generation===session)transcriptStatus('Correction could not be shared. Use 1–500 characters.')})},
+ entry=>entry?canCorrectCommentary(entry):role==='host',
+ (id,kind,text)=>{
+  const entry=commentary.list().find(post=>post.id===id);
+  if(!entry||!canCorrectCommentary(entry))return;
+  try{
+   void (kind==='edit'?commentary.edit(id,text||''):commentary.remove(id)).catch(()=>commentaryStatus('Error'));
+  }catch{commentaryStatus('Error')}
+ },entry=>commentary.proofState(entry),(id,kind,text)=>{const entry=matchRoom.list().find(e=>e.id===id);if(entry?.editorial)void shareMatch(()=>matchRoom.publishEditorial({id,title:entry.editorial!.title,text:text||'',remove:kind==='remove'},matchCurrent))},id=>void pictures.open(id),id=>void shareReplay(id),{audioState:id=>({parent:allClips().find(c=>c.clipId===id),description:captionFor(allClips().find(c=>c.clipId===id)),available:audioAvailable(id),local:audioHas(id),busy:(audioPlayer.busy&&audioPlayer.selection?.clipId===id)||socialAudioPreparation.isPreparing(id),selected:audioPlayer.selection?.clipId===id}),playAudio:playTimelineAudio},directorScroll);
 timelineView.setSharedPostFallback($('shared-post-fallback'),tryDurableAnchor);
 const catchUp=createCatchUpView({
   opener:$<HTMLButtonElement>('room-catch-up'),dialog:$<HTMLDialogElement>('catch-up-dialog'),
@@ -2559,7 +2569,7 @@ function clipNotice(text:string){const e=$('clip-status');if(e)e.textContent=tex
 function renderClipContext(){
  const panel=$('clip-context'),selection=viewer.selection,card=selection&&clipOwner(selection.clipId)?.card;
  if(!panel)return;panel.classList.toggle('hidden',!card);if(!card){for(const id of ['clip-context-heading','clip-context-caption','clip-context-original','clip-context-time','clip-context-source'])$(id).textContent='';return}
- const description=captionFor(card);const text=clipPresentation(card,description?.text,!!selection?.replayId,!!description&&isRecognition(description));
+ const description=captionFor(card);const text=clipPresentation(card,description?.text,!!selection?.replayId);
  const original=$('clip-context-original');original.classList.toggle('hidden',text.caption===text.original);original.textContent=text.caption===text.original?'':`Sharer’s original caption: ${text.original}`;
  $('clip-context-heading').textContent=text.heading;$('clip-context-caption').textContent=text.caption;$('clip-context-time').textContent=text.timing;$('clip-context-source').textContent=text.provenance;
 }
@@ -3934,7 +3944,8 @@ timelineView.setProgrammeStills({picture:programmePictures.get,share:programmePh
  state:programmePictures.state,rejectPicture:programmePictures.rejectPicture});
 timelineView.setShareOwn(entry=>selectedChatShare.open(entry));
 // The sharer may share one of the Editor's standing posts. The link names the signed post, so a newcomer is taken to it.
-const editorShareCurrent=(entry:CommentaryEntry)=>role==='host'&&entry.sourceKey===sourceKey&&!entry.withdrawn&&commentary.list().includes(entry)&&commentary.proofState(entry)!=='stale';
+const editorShareCurrent=(entry:CommentaryEntry)=>canCorrectCommentary(entry)&&
+ commentary.list().includes(entry)&&commentaryPublishable(entry,commentary.proofState(entry));
 const selectedEditorShare=createSelectedEditorShare({current:editorShareCurrent,roomId:()=>roomId,link:(id,entry)=>makeDirectRoomLink(id,undefined,editorPostReference(entry))});
 timelineView.setShareEditor({allowed:editorShareCurrent,open:entry=>selectedEditorShare.open(entry)});
 

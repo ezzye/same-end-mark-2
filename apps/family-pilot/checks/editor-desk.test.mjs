@@ -230,6 +230,12 @@ test('key moments so far lists standing key moments and corrections from signed 
  assert.equal(storySoFar(Array.from({length:9},(_,i)=>entry(i,{kind:'key-moment',significance:3})),()=>'current').length,6);assert.deepEqual(storySoFar(entries,()=>'current',0),[]);
 });
 
+test('the room summary only links to commentary readers can see',()=>{
+ const held=entry(1,{kind:'key-moment',text:'A cross from the right.'});
+ const readable=entry(2,{kind:'correction',text:'It was Rice, not Kane.'});
+ assert.deepEqual(storySoFar([held,readable],()=>'current',6,true).map(({id})=>id),['id2']);
+});
+
 // The host controller as the live desk, with the gateway replaced by a scripted responder.
 async function desk(responder,profile='football',extra={}){
  const f=await room(),bodies=[],statuses=[],original=globalThis.fetch;

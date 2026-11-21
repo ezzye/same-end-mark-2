@@ -173,7 +173,7 @@ async function runLastHolderReturnCase({
     };
     const absent = await until(async () => {
       const s = await unavailable();
-      return (s.text.includes("Waiting for a peer to offer this video.") ||
+      return (s.text.includes("No video copy is available here yet.") ||
         s.text.includes("Video · not here yet")) &&
         (!s.getVisible || s.getDisabled === "true") &&
         (!s.playVisible || s.playDisabled === "true")
@@ -194,9 +194,9 @@ async function runLastHolderReturnCase({
     e.missing = {
       sinceCloseMs: Date.now() - closedAt,
       waitingText: absent.text.includes(
-        "Waiting for a peer to offer this video.",
+        "No video copy is available here yet.",
       )
-        ? "Waiting for a peer to offer this video."
+        ? "No video copy is available here yet."
         : "Video · not here yet",
       freshAvailabilityClaims: absent.storage.freshAvailabilityClaims,
       videoControlsUnavailable: true,
@@ -213,7 +213,7 @@ async function runLastHolderReturnCase({
     await sleep(5e3);
     const stable = await unavailable();
     assert(
-      (stable.text.includes("Waiting for a peer to offer this video.") ||
+      (stable.text.includes("No video copy is available here yet.") ||
         stable.text.includes("Video · not here yet")) &&
         (!stable.getVisible || stable.getDisabled === "true") &&
         (!stable.playVisible || stable.playDisabled === "true") &&
