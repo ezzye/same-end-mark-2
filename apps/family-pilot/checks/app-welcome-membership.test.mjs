@@ -25,7 +25,7 @@ const stubs={
  './capture-lifetime':`export const abortReason=s=>s.reason;export class CaptureEndedError extends Error{};export function createCaptureLifetime(){};export function selectCaptureTracks(){};export function ownCaptureTracks(){}`,
  './authority':`export const unb64=text=>Uint8Array.from(atob(text.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0));export const b64=bytes=>btoa(String.fromCharCode(...bytes)).replace(/=/g,'').replace(/\\+/g,'-').replace(/\\//g,'_');export const verifySourceSignature=()=>false;export const validateDescriptor=()=>{};export function createSourceIdentity(){return globalThis.__membershipSigningIdentity};export function randomKey(){return 'K'.repeat(43)};export function signHead(){};export const verifyHead=(...a)=>globalThis.__fixture.verifyHead(...a);`,
 };
-const built=await build({stdin:{contents:app+`\nwindow.__membershipTest={connectRoom,joinInvitation,openInvitation,leave,ui,getRole:()=>role,setClipRestore:fn=>{clips.restore=fn},suppliers,snapshot,processMedia,feed,validConfig,setConfig:v=>config=v,setIdentity:(id,key,invite)=>{roomId=id;sourceKey=key;lastInvitation=invite},prepareRecovery:()=>{config.viewerResume=true;viewerSessionKey='K'.repeat(43);lastInvitation='http://localhost/#room=rrrrrrrrrrrrrrrrrrrrrr&join='+('J'.repeat(43))+'&source='+('A'.repeat(43));},scheduleRecovery,cancelRecovery,recoverNow:()=>joinInvitation(lastInvitation,true,{recovery:true,epoch:recoveryEpoch}),getIntent:()=>wantsPlay,testDeliveryHold:(overrides,testRole)=>{if(testRole!==undefined)role=testRole;window.__holdDescriptors??={};for(const [k,v] of Object.entries(overrides)){window.__holdDescriptors[k]??=Object.getOwnPropertyDescriptor(viewer,k);Object.defineProperty(viewer,k,{value:v,configurable:true})}renderStreamControls()},restoreDeliveryViewer:()=>{for(const [k,v] of Object.entries(window.__holdDescriptors||{}))Object.defineProperty(viewer,k,v)}};`,resolveDir:process.cwd()+'/src',sourcefile:'app.ts',loader:'ts'},bundle:true,platform:'node',format:'esm',write:false,alias:{punycode:'punycode/'},plugins:[{name:'app-boundaries',setup(b){b.onResolve({filter:/^\.\//},a=>stubs[a.path]?{path:a.path,namespace:'stub'}:undefined);b.onLoad({filter:/.*/,namespace:'stub'},a=>({contents:stubs[a.path],loader:'js'}));}}]});
+const built=await build({stdin:{contents:app+`\nwindow.__membershipTest={connectRoom,joinInvitation,cancelPendingRoomEntry,openInvitation,leave,ui,getRole:()=>role,setClipRestore:fn=>{clips.restore=fn},setClipDelete:fn=>{clips.deleteStorage=fn},suppliers,snapshot,processMedia,feed,validConfig,setConfig:v=>config=v,setIdentity:(id,key,invite)=>{roomId=id;sourceKey=key;lastInvitation=invite},prepareRecovery:()=>{config.viewerResume=true;viewerSessionKey='K'.repeat(43);lastInvitation='http://localhost/#room=rrrrrrrrrrrrrrrrrrrrrr&join='+('J'.repeat(43))+'&source='+('A'.repeat(43));},scheduleRecovery,cancelRecovery,recoverNow:()=>joinInvitation(lastInvitation,true,{recovery:true,epoch:recoveryEpoch}),getIntent:()=>wantsPlay,testDeliveryHold:(overrides,testRole)=>{if(testRole!==undefined)role=testRole;window.__holdDescriptors??={};for(const [k,v] of Object.entries(overrides)){window.__holdDescriptors[k]??=Object.getOwnPropertyDescriptor(viewer,k);Object.defineProperty(viewer,k,{value:v,configurable:true})}renderStreamControls()},restoreDeliveryViewer:()=>{for(const [k,v] of Object.entries(window.__holdDescriptors||{}))Object.defineProperty(viewer,k,v)}};`,resolveDir:process.cwd()+'/src',sourcefile:'app.ts',loader:'ts'},bundle:true,platform:'node',format:'esm',write:false,alias:{punycode:'punycode/'},plugins:[{name:'app-boundaries',setup(b){b.onResolve({filter:/^\.\//},a=>stubs[a.path]?{path:a.path,namespace:'stub'}:undefined);b.onLoad({filter:/.*/,namespace:'stub'},a=>({contents:stubs[a.path],loader:'js'}));}}]});
 const dataUrl='data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'),tick=()=>new Promise(r=>setTimeout(r,0)),defer=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b});return {promise,resolve,reject}};
 class Element extends EventTarget{after(...nodes){const parent=this.parent;if(!parent)return;let index=parent.children.indexOf(this)+1;for(const node of nodes){if(node.parent){const old=node.parent.children.indexOf(node);if(old>=0){node.parent.children.splice(old,1);if(node.parent===parent&&old<index)index--}}node.parent=parent;parent.children.splice(index++,0,node)}}get parentElement(){return this.parent??null}constructor(){super();this.style=fakeStyle();this.classList=fakeClassList();this.textContent='';this.children=[];this.value='';this.paused=true;this.src='';this.currentSrc='';this.srcObject=null;this.buffered={length:0};this.dataset={};this.attrs={};this.scrollTop=0;this.scrollHeight=0;this.clientHeight=100;}replaceChildren(){this.children=[]}append(...nodes){for(const n of nodes){n.parent=this;this.children.push(n)}}insertBefore(node,reference){node.remove();const index=this.children.indexOf(reference);if(index<0)return this.append(node);node.parent=this;this.children.splice(index,0,node)}remove(){if(this.parent)this.parent.children=this.parent.children.filter(x=>x!==this);this.parent=null}contains(node){return node===this||this.children.some(x=>x.contains(node))}querySelector(selector){if(selector!=='source')return null;for(const child of this.children){if(child.tagName?.toLowerCase()==='source')return child;const nested=child.querySelector?.(selector);if(nested)return nested}return null}get isConnected(){return !!this.parent}getBoundingClientRect(){return {top:0,bottom:100}}setAttribute(k,v){this.attrs[k]=v}getAttribute(k){return k==='src'?(this.attrs[k]??(this.src||null)):(this.attrs[k]??null)}focus(){}cloneNode(){return new Element()}replaceWith(){}removeAttribute(){this.src=''}pause(){this.paused=true}load(){}}
 class Socket extends EventTarget {static OPEN=1;static instances=[];static connecting=false;constructor(url,protocols){super();this.protocols=protocols;this.readyState=Socket.connecting?0:1;this.sent=[];this.welcomed=false;this.revision=0;Socket.instances.push(this)}send(value){this.sent.push(JSON.parse(value))}close(){this.readyState=3}emit(value,raw=false){value={...value};if(!raw&&value.type==='welcome'){if(value.revision===undefined)value.revision=0;if(value.expiresAtMs===undefined)value.expiresAtMs=Date.now()+60000;this.revision=value.revision;this.welcomed=true}else if(!raw&&(value.type==='peer-joined'||value.type==='peer-left')){if(value.revision===undefined)value.revision=this.welcomed?++this.revision:0;else if(this.welcomed&&Number.isSafeInteger(value.revision))this.revision=Math.max(this.revision,value.revision)}const event=new MessageEvent('message',{data:JSON.stringify(value)});this.dispatchEvent(event);this.onmessage?.(event)}}
@@ -209,6 +209,132 @@ test('same invitation rejoins with feed and draft, different invitation clears t
  }finally{await f.close()}
 });
 
+test('a different room keeps the active seat and draft until a single successful admission', async () => {
+ const f = await setup('chat');
+ try {
+  const profile = 'semk2-room/1', roomB = 'o'.repeat(22), sourceKey = 'B'.repeat(43);
+  f.api.setConfig({ testMode: false, maxPeers: 8, signalPath: '/signal', roomChatVersion: 1, chatRoomProfile: profile });
+  f.socket.emit({ ...welcome(f, [{ ...peer(A), roomChatVersion: 1 }], false), head: null });
+  await f.join;
+  const oldPlayer = document.getElementById('player'), draft = document.getElementById('chat-text');
+  oldPlayer.paused = false;
+  oldPlayer.currentTime = 17.25;
+  draft.value = 'Unsent in room A';
+  const link = 'http://localhost/#' + new URLSearchParams({ room: roomB, join: 'J'.repeat(43), source: sourceKey, mode: profile });
+  const candidateWelcome = { type: 'welcome', roomId: roomB, sourceKey, profile, role: 'viewer',
+   selfId: 'eeeeeeeeeeeeeeee', head: null, peers: [{ ...peer(B), roomChatVersion: 1 }], iceServers: [] };
+  const constructCandidate = async () => {
+   const result = f.api.joinInvitation(link);
+   void result.catch(() => {});
+   await tick();
+   const candidate = Socket.instances.at(-1);
+   assert.notEqual(candidate, f.socket);
+   assert.equal(candidate.sent.filter(x => x.type === 'auth').length, 1);
+   assert.equal(f.socket.readyState, Socket.OPEN);
+   assert.equal(f.engines.length, 1);
+   return { result, candidate };
+  };
+  for (const rejectCandidate of [
+   socket => socket.emit({ type: 'error', code: 'room-full', message: 'This room is full.' }),
+   socket => socket.emit({ ...candidateWelcome, peers: [] }),
+   socket => socket.dispatchEvent(new Event('error')),
+   () => assert.equal(f.api.cancelPendingRoomEntry(), true),
+  ]) {
+   const { result, candidate } = await constructCandidate();
+   await assert.rejects(f.api.joinInvitation(link), { name: 'AbortError' });
+   rejectCandidate(candidate);
+   await assert.rejects(result);
+   candidate.emit(candidateWelcome);
+   assert.equal(candidate.readyState, 3);
+   assert.equal(f.socket.readyState, Socket.OPEN);
+   assert.equal(f.engines[0].closed, false);
+   assert.equal(draft.value, 'Unsent in room A');
+   assert.equal(oldPlayer.paused, false);
+   assert.equal(oldPlayer.currentTime, 17.25);
+  }
+
+  const { result, candidate } = await constructCandidate();
+  f.api.setClipRestore(async () => {
+   assert.equal(f.socket.readyState, 3, 'room A must have released its seat');
+   assert.equal(f.engines[0].closed, true, 'room A must have retired its peer engine');
+   assert.equal(oldPlayer.paused, true, 'room A sound must stop before B restores media');
+   assert.equal(draft.value, '');
+  });
+  candidate.emit(candidateWelcome);
+  await result;
+  assert.equal(f.api.getRole(), 'viewer');
+  assert.equal(f.engines.length, 2);
+  assert.deepEqual(f.api.suppliers(), [B]);
+  f.socket.emit({ type: 'peer-joined', peer: peer(A) });
+  await tick();
+  assert.deepEqual(f.api.suppliers(), [B]);
+ } finally { await f.close(); }
+});
+
+test('a capacity race during socket upgrade keeps the current room and reports full', async () => {
+ const f = await setup('chat'), oldFetch = globalThis.fetch;
+ try {
+  f.socket.emit({ ...welcome(f, [peer(A)], false), head: null });
+  await f.join;
+  const profile = 'semk2-room/1';
+  f.api.setConfig({ testMode: false, maxPeers: 8, signalPath: '/signal', socketAuth: 'ticket',
+   roomChatVersion: 1, chatRoomProfile: profile });
+  const draft = document.getElementById('chat-text');
+  draft.value = 'Keep me in A';
+  let tickets = 0;
+  globalThis.fetch = async () => {
+   tickets++;
+   return tickets === 1 ? { ok: true, json: async () => ({ ticket: 'T'.repeat(43) }) }
+    : { ok: false, status: 403, json: async () => ({ code: 'room-full', error: 'This room is full.' }) };
+  };
+  Socket.connecting = true;
+  const params = new URLSearchParams({ room: 'b'.repeat(22), source: 'B'.repeat(43), join: 'J'.repeat(43), mode: profile });
+  const result = f.api.joinInvitation('http://localhost/#' + params);
+  const rejected = assert.rejects(result, { code: 'room-full', status: 403 });
+  await tick();
+  Socket.instances.at(-1).dispatchEvent(new Event('error'));
+  await rejected;
+  assert.equal(tickets, 2);
+  assert.equal(f.socket.readyState, Socket.OPEN);
+  assert.equal(draft.value, 'Keep me in A');
+ } finally {
+  Socket.connecting = false;
+  globalThis.fetch = oldFetch;
+  await f.close();
+ }
+});
+
+test('a disconnect after admission reports the interrupted switch and discards the candidate', async () => {
+ const f = await setup('chat'), cleanup = defer();
+ try {
+  f.socket.emit({ ...welcome(f, [peer(A)], false), head: null });
+  await f.join;
+  const profile = 'semk2-room/1', roomB = 'o'.repeat(22), sourceKey = 'B'.repeat(43);
+  f.api.setConfig({ testMode: false, maxPeers: 8, signalPath: '/signal', roomChatVersion: 1, chatRoomProfile: profile });
+  f.api.setClipDelete(() => cleanup.promise);
+  const link = 'http://localhost/#' + new URLSearchParams({ room: roomB, join: 'J'.repeat(43), source: sourceKey, mode: profile });
+  const result = f.api.joinInvitation(link);
+  const rejected = assert.rejects(result, error => error.constructor.name === 'CommittedRoomSwitchError');
+  await tick();
+  const candidate = Socket.instances.at(-1);
+  candidate.emit({ type: 'welcome', roomId: roomB, sourceKey, profile, role: 'viewer',
+   selfId: 'eeeeeeeeeeeeeeee', head: null, peers: [peer(B)], iceServers: [] });
+  await tick();
+  assert.equal(f.socket.readyState, 3);
+  assert.equal(f.api.cancelPendingRoomEntry(), true, 'leave and cancel cannot start teardown a second time');
+  candidate.readyState = 3;
+  candidate.dispatchEvent(new Event('close'));
+  cleanup.resolve();
+  await rejected;
+  assert.equal(f.api.getRole(), null);
+  assert.equal(f.engines.length, 1, 'the disconnected candidate must never activate its peer engine');
+  assert.equal(f.api.cancelPendingRoomEntry(), false);
+ } finally {
+  cleanup.resolve();
+  await f.close();
+ }
+});
+
 test('future advertised chat version leaves casting config valid without enabling chat',async()=>{const f=await setup(false);try{assert.equal(f.api.validConfig({testMode:false,maxPeers:4,signalPath:'/signal',roomChatVersion:2}),true);f.api.setConfig({testMode:false,maxPeers:4,signalPath:'/signal',roomChatVersion:2});f.socket.onopen();assert.equal(f.socket.sent.at(-1).roomChatVersion,undefined);f.socket.emit(welcome(f,[{...peer(A),roomChatVersion:1}],false));await f.join;assert.equal(f.engines[0].options.chatAllowed(A),false)}finally{await f.close()}});
 
 
@@ -330,6 +456,79 @@ test('direct-entry upgrade race resets provisional role and displays full-room s
   assert.equal(f.sockets[0].readyState,3);assert.equal(f.api.getRole(),null);assert.equal(f.api.snapshot().joined,false);
   assert.equal(elements.get('tune-in-status-text').textContent,'This room is full. Try again when someone leaves.');
  }finally{await f.close()}
+});
+
+test('a direct post link opens Home only after confirmed expiry', async () => {
+ const { location: oldLocation, fetch: oldFetch, history: oldHistory } = globalThis;
+ try {
+  for (const kind of ['expired', 'temporary', 'network']) {
+   elements.clear();
+   globalThis.window = new EventTarget();
+   window.top = window;
+   window.self = window;
+   const link = 'http://localhost/#' + new URLSearchParams({ room: 'r'.repeat(22), share: 'J'.repeat(43),
+    post: 'clip:' + 'C'.repeat(43) });
+   globalThis.location = new URL(link);
+   globalThis.history = { replaceState(_state, _title, path) { location.href = new URL(path, location.href).href; } };
+   const notice = document.getElementById('home-ended-notice');
+   notice.hidden = true;
+   let lookups = 0;
+   globalThis.fetch = async (url, init) => {
+    const path = new URL(url, location.origin).pathname;
+    if (path === '/api/config') return { ok: true, json: async () => ({ testMode: false, maxPeers: 8, signalPath: '/signal' }) };
+    assert.equal(path, '/api/directory');
+    if (init?.method !== 'POST') return { ok: true, json: async () => ({ rooms: [] }) };
+    assert.equal(JSON.parse(init.body).action, 'direct-resolve');
+    lookups++;
+    if (kind === 'network') throw new TypeError('The room service could not be reached');
+    return kind === 'temporary'
+     ? { ok: false, status: 503, json: async () => ({ error: 'Could not check this room. Try again.' }) }
+     : { ok: false, status: 410, json: async () => ({ code: 'room-expired', error: 'This room has ended.' }) };
+   };
+   await import(dataUrl + '#' + (++n));
+   await tick();
+   assert.equal(lookups, 1, kind);
+   assert.equal(notice.hidden, kind !== 'expired', kind);
+   assert.equal(location.href, kind === 'expired' ? 'http://localhost/' : link, kind);
+   assert.equal(window.__membershipTest.getRole(), null);
+   if (kind !== 'expired') assert.match(elements.get('tune-in-status-text').textContent, /Try again/i);
+  }
+ } finally { Object.assign(globalThis, { location: oldLocation, fetch: oldFetch, history: oldHistory }); }
+});
+
+test('an active room survives a temporary disconnect and returns Home at its confirmed expiry', async () => {
+ const f = await setup('chat');
+ const { location: oldLocation, history: oldHistory } = globalThis;
+ try {
+  const link = 'http://localhost/#' + new URLSearchParams({ room: f.info.roomId, share: 'J'.repeat(43) });
+  globalThis.location = new URL(link);
+  globalThis.history = { replaceState(_state, _title, path) { location.href = new URL(path, location.href).href; } };
+  const notice = document.getElementById('home-ended-notice');
+  notice.hidden = true;
+  let copiesDeleted = 0;
+  f.api.setClipDelete(async (id, key) => {
+   assert.equal(id, f.info.roomId);
+   assert.equal(key, f.info.sourceKey);
+   copiesDeleted++;
+  });
+  f.socket.emit({ ...welcome(f, [peer(A)], false), head: null, expiresAtMs: Date.now() + 250 });
+  await f.join;
+  f.socket.readyState = 3;
+  f.socket.onclose({ code: 1006 });
+  assert.equal(f.api.getRole(), 'viewer');
+  assert.equal(notice.hidden, true);
+  assert.equal(location.href, link);
+  assert.equal(copiesDeleted, 0);
+  const deadline = Date.now() + 1500;
+  while (notice.hidden && Date.now() < deadline) await tick();
+  assert.equal(notice.hidden, false);
+  assert.equal(f.api.getRole(), null);
+  assert.equal(location.href, 'http://localhost/');
+  assert.equal(copiesDeleted, 1);
+ } finally {
+  await f.close();
+  Object.assign(globalThis, { location: oldLocation, history: oldHistory });
+ }
 });
 
 

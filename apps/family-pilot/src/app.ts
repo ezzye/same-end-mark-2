@@ -43,7 +43,8 @@ import {OCR_RUNTIME} from '../ocr-assets.mjs';
 import type {CommentaryEntry} from './commentary-room';
 import {commentaryPublishable} from './public-narrative';
 import {createDurableViewing,type ViewingAnchor} from './durable-viewing-state';
-import {awaitOpenRecoverySocket, awaitRecoveryWelcome, isRecoveryAccessDenied, STARTUP_CONTROL_LIMITS, type RecoveryWelcome} from './recovery-socket';
+import {awaitOpenRecoverySocket, awaitRecoveryWelcome, awaitRoomSwitchWelcome, isRecoveryAccessDenied,
+ RoomAdmissionError, STARTUP_CONTROL_LIMITS, type RecoveryWelcome} from './recovery-socket';
 import {createSocialPlaybackAuthority} from './social-playback-authority';
 import {createSocialAudioPreparation} from './social-audio-preparation';
 import {archiveTerminalQualification} from './archive-terminal-qualification';
@@ -67,11 +68,12 @@ import {openAudioArchiveStore} from './audio-archive-store';
 import {packAudioRenditionDescriptor, type AudioMediaTuple} from './live-audio-rendition-contract';
 import {deriveProgrammeAudioIntent} from './programme-audio-intent';
 import {roomCreationError,shareTabAndCreateRoom} from './share-tab-room';
+import {createRoomHome} from './room-home';
 import {mountRoomDirectory} from './room-directory';
 import {mountHostRoomAccess} from './room-access';
 import {parsePublicRoomRoute,parseDirectRoomLink,directRoomLink} from './public-room-link';
 import {ownShareReference,clipShareReference,editorPostReference} from './shared-post-reference';
-import {directViewerSession,clearDirectViewerSession} from './direct-viewer-session';
+import {directViewerSession,prepareDirectViewerSession,clearDirectViewerSession} from './direct-viewer-session';
 import {createTranscriptEventSelection} from './transcript-event-selection';
 import {createLocalEventProvenance} from './local-event-provenance';
 import {readControlOrigin,roomRequestUrl} from './control-origin';
@@ -278,7 +280,15 @@ function viewingPosition(kind:'video'|'audio',post:string,asset:string,duration:
  else d.removePosition(kind,post,asset);
 }
 
-const socialPlaybackAuthority=createSocialPlaybackAuthority({onExpire:()=>{if(joinedRoom&&joinedRoom.roomId===roomId&&joinedRoom.sourceKey===sourceKey){activeEngine()?.close();if(role==='host')void forgetOwnerRoom(roomId);}clearRetainedClipCue();programme.pause();viewer.stop();audioPlayer.stop();programme.reset();streamStatus('Room access has expired.')}});
+const socialPlaybackAuthority=createSocialPlaybackAuthority({onExpire:()=>{if(joinedRoom&&joinedRoom.roomId===roomId&&joinedRoom.sourceKey===sourceKey){activeEngine()?.close();if(role==='host')void forgetOwnerRoom(roomId);}clearRetainedClipCue();programme.pause();viewer.stop();audioPlayer.stop();programme.reset();streamStatus('Room access has expired.');
+ const expired=joinedRoom, generation=session;
+ if(expired)queueMicrotask(()=>{if(expired!==joinedRoom||session!==generation||leaving)return;
+  cancelPendingRoomEntry(); cancelRecovery();
+  history.replaceState(null,'',location.pathname);
+  // This grant has expired. Stop serving immediately, then restore the directory after teardown.
+  void leave(false,true).catch(failure).finally(()=>{if(!joinedRoom||joinedRoom===expired)showEndedRoomHome()});
+ });
+}});
 function localSocialPlaybackCurrent(){return !!joinedRoom&&socialPlaybackAuthority.valid(joinedRoom.roomId,joinedRoom.sourceKey)}
 function requireSocialPlaybackAuthority(){if((joinedRoom||roomProfile===CHAT_ROOM_PROFILE)&&!localSocialPlaybackCurrent())throw Error('Room access has expired.')}
 
@@ -1419,6 +1429,7 @@ function renderMatch(){const inRoom=!!role&&roomProfile===CHAT_ROOM_PROFILE,scor
 $('match-refresh').onclick=()=>{matchNotice='';for(const id of chatReady)if(role==='host'||peers.get(id)?.role==='host')matchRoom.ready(id)};
 let lastVideoPresentation:ReturnType<typeof videoSelection>|undefined,lastAudioPresentation:{clipId:string}|undefined;
 function videoSelection(){return viewer.playbackSelection}
+function browsingRoomHome(){return !!document.getElementById('room-home-dialog')?.hasAttribute?.('open')}
 function renderTimeline(){
  directorScroll.layout(writeTimeline);
 }
@@ -1974,12 +1985,12 @@ const audioPlayer=createClipAudioPlayer({waitForPosition:()=>durableViewing?.wai
 timelineView.setSocialFeed(true);
 const director=createStreamDirector({
  candidates:()=>timelineView.directorCandidates(),
- valid:choice=>!document.hidden&&!audioPlayer.ownsPlayback&&timelineView.directorCandidates().some(candidate=>candidate.key===choice.key&&candidate.readable&&directorVersionMatches(choice,candidate)),
+ valid:choice=>!browsingRoomHome()&&!document.hidden&&!audioPlayer.ownsPlayback&&timelineView.directorCandidates().some(candidate=>candidate.key===choice.key&&candidate.readable&&directorVersionMatches(choice,candidate)),
  present:choice=>{const target=timelineView.directorTarget(choice.key);if(!target)return false;directorScroll.move(target);return targetUnobscured(target.getBoundingClientRect(),readableViewport($('room-timeline')))},
  released:()=>viewer.wakeAutomatic(),
 });
 let readingVideoFocus=false;
-refreshAutomaticAnchoring=()=>automaticFollowing.update(automaticFollowingEligible({viewer:role==='viewer'&&roomProfile===CHAT_ROOM_PROFILE,connected:ws?.readyState===WebSocket.OPEN&&hasUsablePeer(),visible:!document.hidden,reading:readingVideoFocus,enabled:viewer.enabled,highlights:viewer.mode==='highlights',suspended:viewer.suspended,userPaused:viewer.userPaused,manual:viewer.hasManualIntent||programme.state.intent==='manual'||programme.state.selection?.origin==='manual',programmePaused:programme.state.intent==='paused'}));
+refreshAutomaticAnchoring=()=>automaticFollowing.update(automaticFollowingEligible({viewer:role==='viewer'&&roomProfile===CHAT_ROOM_PROFILE,connected:ws?.readyState===WebSocket.OPEN&&hasUsablePeer(),visible:!browsingRoomHome()&&!document.hidden,reading:readingVideoFocus,enabled:viewer.enabled,highlights:viewer.mode==='highlights',suspended:viewer.suspended,userPaused:viewer.userPaused,manual:viewer.hasManualIntent||programme.state.intent==='manual'||programme.state.selection?.origin==='manual',programmePaused:programme.state.intent==='paused'}));
 type FollowingTrace={seq:number;at:number;reason:string;reading:boolean;focusManaged:boolean;focused:'clip'|'replay'|'none';focusSerial:number;directorArmed:boolean;directorWaiting:boolean;callbackPhase:string;windowY?:number;timelineY?:number;windowDelta?:number;timelineDelta?:number;windowOwned?:boolean;timelineOwned?:boolean};
 const followingTrace:FollowingTrace[]=[];
 let followingSerial=0,followingTransitionCount=0,followingDropped=0,followingErrors=0;
@@ -2016,6 +2027,7 @@ function vetoFollowing(reason:string){
  followingDiagnostic(()=>{if(wasArmed){lastDirectorReason=reason;traceFollowing(reason)}});
 }
 function applyVideoFocus(key:string|undefined,deliberate=false){
+ if(browsingRoomHome())return;
  const target=timelineView.videoTargets().find(x=>x.key===key);
  let before:boolean|undefined;followingDiagnostic(()=>{if(config?.testMode)before=viewer.focusManaged});
  viewer.focus(target?.id,target?.presentation,deliberate&&!document.hidden);
@@ -2028,7 +2040,7 @@ function videoFocusHeld(){
  return !!document.fullscreenElement||explicitProgrammePause||programme.visualPaused||viewer.hasManualIntent||audioPlayer.ownsPlayback||!!active&&(!!active.matches?.('input,textarea,select')||!!active.isContentEditable||videoControlHold.holdsControl(!!active.matches?.('button,a,summary')&&!!active.closest?.('#room-timeline')));
 }
 function mayStartAutomaticVideo(){
- if(document.hidden||programme.state.intent==='paused')return false;
+ if(browsingRoomHome()||document.hidden||programme.state.intent==='paused')return false;
  if(!readingVideoFocus)return !director.waiting;
  if(videoFocusHeld()||!videoFocus.current)return false;
  const target=timelineView.videoTargets().find(x=>x.key===videoFocus.current);if(!target)return false;
@@ -2036,7 +2048,7 @@ function mayStartAutomaticVideo(){
  return visibleMediaFraction(r,bounds)>=.2;
 }
 function updateVideoFocus(deliberate=false){
- if(!readingVideoFocus||!viewer.enabled)return;
+ if(browsingRoomHome()||!readingVideoFocus||!viewer.enabled)return;
  const bounds=readableViewport($('room-timeline'));
  if(document.hidden){videoFocus.update([],bounds,true);return}
  const hold=videoFocusHeld();
@@ -2048,7 +2060,7 @@ function updateVideoFocus(deliberate=false){
  if(!hold){if(!targets.length)viewer.followLatest();viewer.wakeAutomatic()}
 }
 function beginReadingVideo(deliberate=false,reason='reading'){
- if(!role||roomProfile!==CHAT_ROOM_PROFILE||!viewer.enabled)return;
+ if(browsingRoomHome()||!role||roomProfile!==CHAT_ROOM_PROFILE||!viewer.enabled)return;
  const changed=!readingVideoFocus;
  if(changed){
   const owned=viewer.ownership,selection=viewer.selection;
@@ -2845,6 +2857,7 @@ function showSession(){
 }
 function writeSession(){
  if(!role)return;
+ $('home-ended-notice').hidden=true;
  programmeListing.render();
  unifiedEntry.room();
  roomShell.enter(role,roomProfile===CHAT_ROOM_PROFILE);
@@ -2870,7 +2883,7 @@ type PreservedRoom = {
  bridge:typeof retainedAudio
 };
 type RoomConnectionInfo = {roomId:string;token:string;sourceKey:string;profile?:RoomProfile;listNewRoom?:boolean;expectedExpiresAt?:number};
-type ReadyRoomSocket = {socket:WebSocket; ticket?:string; welcome:RecoveryWelcome};
+type ReadyRoomSocket = {socket:WebSocket; ticket?:string; welcome:RecoveryWelcome; switching?:true};
 function roomAuthentication(info:RoomConnectionInfo, newRole:'host'|'viewer', forwarding:boolean, viewerKey:string) {
  const {roomId,token,sourceKey,profile}=info;
  return JSON.stringify({type:'auth',roomId,token,sourceKey,forwarding,...(config.roomChatVersion===1?{roomChatVersion:1}:{}),
@@ -2958,11 +2971,13 @@ async function connectRoom(info:RoomConnectionInfo,newRole:'host'|'viewer',forwa
  }
  const activeSocket=socket=ws=prepared?.socket??new WebSocket(signalUrl(),ticket?['semk2',ticket]:undefined),sessionSignal=controller.signal;
  cloudLadderControl?.close();const ladderControl=cloudLadderControl=createMediaLadderControlClient(message=>activeSocket.send(JSON.stringify(message)),()=>generation===session&&ws===activeSocket&&activeSocket.readyState===WebSocket.OPEN);sessionSignal.addEventListener('abort',()=>ladderControl.close(),{once:true});
- let adoptingRecovery=!!prepared;
- const requireCurrentRecovery=(expiresAtMs:number)=>{
+ let adoptingPreparedRoom=!!prepared;
+ const requireCurrentPreparedRoom=(expiresAtMs:number)=>{
   if(!prepared)return;
-  if(signal.aborted||generation!==session||ws!==activeSocket||activeSocket.readyState!==WebSocket.OPEN)throw new DOMException('Room reconnection cancelled','AbortError');
-  if(!socialPlaybackAuthority.valid(info.roomId,info.sourceKey)||!Number.isSafeInteger(expiresAtMs)||expiresAtMs<=Date.now())throw Error('Room access has expired.');
+  if(signal.aborted||generation!==session||ws!==activeSocket)throw new DOMException('Join cancelled','AbortError');
+  if(activeSocket.readyState!==WebSocket.OPEN)throw Error('The room connection closed');
+  if(!Number.isSafeInteger(expiresAtMs)||expiresAtMs<=Date.now()||
+    (!prepared.switching&&!socialPlaybackAuthority.valid(info.roomId,info.sourceKey)))throw Error('Room access has expired.');
  };
  const sharedSender=roomProfile===CHAT_ROOM_PROFILE?createSharedSendArbiter():undefined;
  const outgoing=createSignalQueue({signal,current:()=>generation===session&&ws===activeSocket&&peersEnabled,send:wire=>{if(activeSocket.readyState!==WebSocket.OPEN)throw Error('closed');activeSocket.send(wire)},error:(text,detail)=>{if(generation===session&&ws===activeSocket)outgoingSignalFailure(text,detail)}});
@@ -2993,7 +3008,7 @@ async function connectRoom(info:RoomConnectionInfo,newRole:'host'|'viewer',forwa
    if(!welcomeSeen&&m.type!=='welcome'){queueBeforeWelcome(m,sizeOf(m));return;}
    if(m.type==='welcome'){
     if(welcomeSeen)throw Error('Duplicate room welcome. Rejoin live.');welcomeSeen=true;
-    requireCurrentRecovery(m.expiresAtMs);
+    requireCurrentPreparedRoom(m.expiresAtMs);
     if(m.sourceKey!==sourceKey||m.roomId!==roomId||m.role!==newRole)throw Error('The invitation does not match this source');
     if(m.profile!==roomProfile)throw Error('This invitation uses a different room mode. Open its original invitation.');
     if(info.expectedExpiresAt!==undefined&&(m.expiresAtMs!==info.expectedExpiresAt||m.expiresAtMs<=Date.now()))throw new RoomTicketError(410,'That room has ended.');
@@ -3085,7 +3100,7 @@ async function connectRoom(info:RoomConnectionInfo,newRole:'host'|'viewer',forwa
     while(headQueue.length){const next=headQueue.shift()!;headBytes-=next.size;await acceptHead(next.head);if(generation!==session||joinFailed)return;}
     headFlushing=false;if(generation!==session||joinFailed)return;
     // Awaited setup may outlast the original authority or the candidate's lease.
-    requireCurrentRecovery(m.expiresAtMs);
+    requireCurrentPreparedRoom(m.expiresAtMs);
     // Only verified, supported startup heads may activate transports or fetch.
     peersEnabled=true;renderFeed();for(const p of peers.values())void linkPeer(p).catch(error=>{if(generation===session)failure(error)});
     manifestDiscovery=undefined;
@@ -3126,11 +3141,11 @@ async function connectRoom(info:RoomConnectionInfo,newRole:'host'|'viewer',forwa
    }
    if(m.type==='holder-result'){manifestDiscovery?.result(m.hash,m.peers);return}
    if(m.type==='head'){if(roomProfile===CHAT_ROOM_PROFILE){activeSocket.close();throw Error('Unexpected media in chat room.');}if(headFlushing)enqueueHead(m.head);else await acceptHead(m.head);}
-  })().catch(error=>{if(generation!==session||ws!==activeSocket)return;if(adoptingRecovery){joinFailed=true;reject(error);return}if(error instanceof MembershipOverflowError&&joined){membershipBroken=true;archiveNetworkClose();peersEnabled=false;activeEngine()?.close();peers.clear();peerStates.clear();display();if(newRole==='viewer'&&config.viewerResume)scheduleRecovery();else message('Room membership changed too often. Use Rejoin live.',true);return}if(!joined)joinFailed=true;if(error instanceof ViewingUnavailableError && joined){void leave().catch(()=>{}).then(()=>{if(session===generation+1)failure(error)});}else if(joined)failure(error);reject(error)})};
+  })().catch(error=>{if(generation!==session||ws!==activeSocket)return;if(adoptingPreparedRoom){joinFailed=true;reject(error);return}if(error instanceof MembershipOverflowError&&joined){membershipBroken=true;archiveNetworkClose();peersEnabled=false;activeEngine()?.close();peers.clear();peerStates.clear();display();if(newRole==='viewer'&&config.viewerResume)scheduleRecovery();else message('Room membership changed too often. Use Rejoin live.',true);return}if(!joined)joinFailed=true;if(error instanceof ViewingUnavailableError && joined){void leave().catch(()=>{}).then(()=>{if(session===generation+1)failure(error)});}else if(joined)failure(error);reject(error)})};
   if(prepared){
     opened=true;
     void prepared.welcome.adopt(receive).then(()=>{
-      adoptingRecovery=false;
+      adoptingPreparedRoom=false;
       if(joined&&!joinFailed&&!membershipBroken&&generation===session&&!signal.aborted&&ws===activeSocket&&activeSocket.readyState===WebSocket.OPEN)resolve();
       else reject(Error('Room recovery failed.'));
     },reject);
@@ -3301,7 +3316,7 @@ function stopPublishing():Promise<void>{
  })();
  return stoppingPublisher;
 }
-async function leave(preserveFeed=false,deleteDisk=false,keepStory=false,viewerAlreadySuspended=false){
+async function leave(preserveFeed=false,deleteDisk=false,keepStory=false,viewerAlreadySuspended=false,closeForSwitch=false){
  if(!preserveFeed){catchUp.clear();priorListingPosts.clear();}
  memberHistory?.close();memberHistory=undefined;suspendMemberHistory(feed,config.memberHistory===1&&roomProfile===CHAT_ROOM_PROFILE);if(!preserveFeed)memberHistorySelected=undefined;
  if(!preserveFeed){captureEndedKind=undefined;publisherVideoStorageFailed=false;memberWrites.reset();memberHydrateFailed=false;idleHostConnection.stop();idleHostOwner=undefined;}
@@ -3326,6 +3341,12 @@ async function leave(preserveFeed=false,deleteDisk=false,keepStory=false,viewerA
  if(preserveFeed&&oldRetained)retainedSettlement=oldRetained.suspendNetwork();
  else {programme.setLive({sourceId:null,available:false,connected:false,decodable:false});retainedSettlement=oldRetained?.close();}
  leaving=true;hostRoomAccess.disconnect(!preserveFeed);oldController.abort();
+ if(closeForSwitch){
+  programme.pause();
+  audioPlayer.stop();viewer.stop();
+  independentViewer?.pause();player.pause();
+  ws?.close();
+ }
  if(exitingDurable){programme.pause();await exitingDurable.flush();exitingDurable.close()}
  try{if(retainedSettlement)await retainedSettlement;}catch(error){leaving=false;throw error;}
  if(!preserveFeed){const oldArchive=archiveController;if(deleteDisk){const result=await oldArchive?.delete();if(oldArchive&&result!=='deleted')message('Could not delete this room’s saved programme audio.',true)}else await oldArchive?.close();if(archiveController===oldArchive){archiveController=undefined;archiveScope=undefined;archiveStore=undefined}archiveMissing=false}
@@ -3353,7 +3374,7 @@ async function leave(preserveFeed=false,deleteDisk=false,keepStory=false,viewerA
  if(!preserveFeed)$<HTMLInputElement>('invite-output').value='';
  captureCleanup?.();captureCleanup=undefined;syntheticCleanup?.();syntheticCleanup=undefined;
  if(!preserveFeed)sharedTabSound.muteSource(false);
- oldSocket?.close();oldEngine?.close(preserveFeed?'reconnect':undefined);oldIndependentEngine?.close();try{oldPlayer.pause()}catch{}
+ if(!closeForSwitch)oldSocket?.close();oldEngine?.close(preserveFeed?'reconnect':undefined);oldIndependentEngine?.close();try{oldPlayer.pause()}catch{}
  // Detach the old element before awaiting cleanup, so a replacement session owns a different player.
  player=oldPlayer.cloneNode(false) as HTMLVideoElement;player.controls=true;player.muted=false;player.removeAttribute('src');player.srcObject=null;oldPlayer.replaceWith(player);bindPlayerIntent();
  $('host-profile').textContent='';$('viewer-profile').textContent='Waiting for the source profile.';
@@ -3366,7 +3387,13 @@ async function leave(preserveFeed=false,deleteDisk=false,keepStory=false,viewerA
   try {await oldIndependentViewer?.close()}catch{/* Finish the remaining detached-session cleanup. */}
   try { await oldPlayout?.close(); } catch { /* Finish teardown even if playback cleanup fails. */ }
   await oldAudio?.close().catch(()=>{});
-  const deletionError=await deletion;if(deletionError)throw Error('Could not delete this room’s temporary browser copies.');if(shouldDelete&&joinedRoom===previousRoom)joinedRoom=undefined;
+  const deletionError = await deletion;
+  if (deletionError) {
+   const warning = 'Could not delete this room’s temporary browser copies.';
+   if (!closeForSwitch) throw Error(warning);
+   message(warning, true);
+  }
+  if (shouldDelete && joinedRoom === previousRoom) joinedRoom = undefined;
  } finally {
   // Best effort applies only to the detached element and its old object URL.
   try { oldPlayer.pause();oldPlayer.srcObject=null;oldPlayer.removeAttribute('src');oldPlayer.load(); } catch {}
@@ -3374,37 +3401,190 @@ async function leave(preserveFeed=false,deleteDisk=false,keepStory=false,viewerA
   if(generation===session){leaving=false;if(welcomeLocationPending)syncWelcomeLocation()}
  }
 }
-async function joinInvitation(invitation:string,forwarding=true,options:{recovery?:boolean;epoch?:number}={}){
- const interactionAtEntry=sharedPostInteractionVersion, entrySession=session, entryController=controller;
- const entryCurrent=()=>entrySession===session&&entryController===controller&&!entryController.signal.aborted&&(!options.recovery||options.epoch===recoveryEpoch);
- let directIdentity:Awaited<ReturnType<typeof directViewerSession>>|undefined;
- const url=new URL(invitation);if(url.origin!==location.origin)throw Error('Open this invitation in its original website.');
- const p=new URLSearchParams(url.hash.slice(1)),direct=parseDirectRoomLink(url.hash);let id=p.get('room'),join=p.get('join'),key=p.get('source'),mode=p.get('mode');
- if(p.has('share')){if(!direct||url.search)throw Error('This room link is invalid');let store:Storage|undefined;try{store=sessionStorage}catch{}if(!options.recovery&&config.viewerResume){directIdentity=await directViewerSession(store,direct.roomId,randomKey,entryCurrent);if(!entryCurrent())throw new DOMException('Join cancelled','AbortError');viewerSessionKey=directIdentity.key;}const {response,data}=await roomRequest('/api/directory',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'direct-resolve',roomId:direct.roomId,token:direct.capability,...(viewerSessionKey?{viewerSessionKey}:{})})},controller.signal);if(!entryCurrent())throw new DOMException('Join cancelled','AbortError');if(!response.ok){
-   if(options.recovery)retireDeniedRecovery(response.status,direct.roomId);
-   throw Error(data.error||'This room link is unavailable');
+async function joinInvitation(invitation: string, forwarding = true, options: { recovery?: boolean; epoch?: number } = {}) {
+ const url = new URL(invitation);
+ if (url.origin !== location.origin) throw Error('Open this invitation in its original website.');
+ const params = new URLSearchParams(url.hash.slice(1)), direct = parseDirectRoomLink(url.hash);
+ let id = params.get('room'), join = params.get('join'), key = params.get('source'), mode = params.get('mode');
+ if (!options.recovery && pendingRoomEntry) throw new DOMException('Join cancelled', 'AbortError');
+ const switching = !options.recovery && role && roomId && id && id !== roomId
+  ? { abort: new AbortController(), committing: false } : undefined;
+ if (switching) pendingRoomEntry = switching;
+ const interactionAtEntry = sharedPostInteractionVersion, entrySession = session, entryController = controller;
+ const signal = switching?.abort.signal ?? entryController.signal;
+ let committed = false;
+ const entryCurrent = () => entrySession === session && entryController === controller && !leaving &&
+  !entryController.signal.aborted && !signal.aborted && (!options.recovery || options.epoch === recoveryEpoch);
+ const retireEntry = () => { if (switching && !switching.committing) switching.abort.abort(); };
+ if (switching) entryController.signal.addEventListener('abort', retireEntry, { once: true });
+
+ try {
+  if (!entryCurrent()) throw new DOMException('Join cancelled', 'AbortError');
+  let directIdentity: Awaited<ReturnType<typeof directViewerSession>> | undefined;
+  let commitIdentity: (() => void) | undefined;
+  if (params.has('share')) {
+   if (!direct || url.search) throw Error('This room link is invalid');
+   if (!options.recovery && config.viewerResume) {
+    let store: Storage | undefined;
+    try { store = sessionStorage; } catch { /* A page session still works. */ }
+    if (switching) {
+     const preparedIdentity = await prepareDirectViewerSession(store, direct.roomId, randomKey, entryCurrent);
+     directIdentity = preparedIdentity;
+     commitIdentity = preparedIdentity.commit;
+    } else directIdentity = await directViewerSession(store, direct.roomId, randomKey, entryCurrent);
+   }
+   if (!entryCurrent()) throw new DOMException('Join cancelled', 'AbortError');
+   const resolveKey = options.recovery ? viewerSessionKey : directIdentity?.key;
+   const { response, data } = await roomRequest('/api/directory', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'direct-resolve', roomId: direct.roomId, token: direct.capability,
+     ...(resolveKey ? { viewerSessionKey: resolveKey } : {}) }),
+   }, signal);
+   if (!entryCurrent()) throw new DOMException('Join cancelled', 'AbortError');
+   if (!response.ok) {
+    if (options.recovery) retireDeniedRecovery(response.status, direct.roomId);
+    throw new RoomTicketError(response.status, data.error || 'This room link is unavailable', data.code);
+   }
+   id = direct.roomId;
+   join = direct.capability;
+   key = data.sourceKey;
+   mode = data.profile || null;
   }
-  id=direct.roomId;join=direct.capability;key=data.sourceKey;mode=data.profile||null;
+  if (mode !== null && mode !== INDEPENDENT_AUDIO_PROFILE && mode !== CHAT_ROOM_PROFILE) {
+   throw Error('This invitation uses an unsupported sound mode. Open its original app.');
+  }
+  if (switching && roomProfile === CHAT_ROOM_PROFILE && mode !== CHAT_ROOM_PROFILE) {
+   throw Error('Open this earlier room link in a separate tab to keep your current room.');
+  }
+  if (mode === CHAT_ROOM_PROFILE) {
+   checkRoomCapabilities();
+   if (config.roomChatVersion !== 1 || config.chatRoomProfile !== CHAT_ROOM_PROFILE) {
+    throw Error('This watch room is not supported by this service.');
+   }
+  } else checkViewerCapabilities();
+  if (!id || !join || !key || !/^[A-Za-z0-9_-]{43}$/.test(join) || !/^[A-Za-z0-9_-]{43}$/.test(key)) {
+   throw Error('The room link is incomplete');
+  }
+  const info: RoomConnectionInfo = { roomId: id, token: join, sourceKey: key, profile: mode ?? undefined };
+  const joinViewerKey = options.recovery ? viewerSessionKey : config.viewerResume
+   ? directIdentity?.key ?? (invitation === lastInvitation && viewerSessionKey ? viewerSessionKey : randomKey()) : '';
+  const replace = async (prepared?: ReadyRoomSocket) => {
+   if (!entryCurrent()) throw new DOMException('Join cancelled', 'AbortError');
+   if (prepared?.switching) prepared.welcome.assertReady();
+   committed = true;
+   if (switching) switching.committing = true;
+   if (!options.recovery) {
+    cancelRecovery();
+    pictureEpisodes = 0;
+    pictureLimitNotified = false;
+    pictureWatchdog.reset();
+   }
+   const preserve = !!role && roomId === info.roomId && sourceKey === info.sourceKey && lastInvitation === invitation;
+   const sameStoredRoom = joinedRoom?.roomId === info.roomId && joinedRoom?.sourceKey === info.sourceKey;
+   const freshChoices = { video: $<HTMLInputElement>('join-video-auto').checked,
+    pictures: $<HTMLInputElement>('join-pictures-auto').checked };
+   const expected = session + 1;
+   await leave(preserve, !sameStoredRoom, false, !!prepared, !!prepared?.switching);
+   if (session !== expected || (options.recovery && options.epoch !== recoveryEpoch)) {
+    throw new DOMException('Join cancelled', 'AbortError');
+   }
+   if (prepared?.switching) prepared.welcome.assertReady();
+   lastInvitation = invitation;
+   viewerSessionKey = joinViewerKey;
+   if (directIdentity) publisherIdentity = { identity: directIdentity.identity, member: directIdentity.member };
+   wantsPlay = options.recovery ? recoveryIntent : !direct;
+   const freshStoryRoom = mode === CHAT_ROOM_PROFILE && !preserve && !options.recovery;
+   if (freshStoryRoom) {
+    $<HTMLInputElement>('stream-video-auto').checked = freshChoices.video;
+    $<HTMLInputElement>('clip-pictures-auto').checked = freshChoices.pictures;
+   }
+   if (!options.recovery) {
+    memberHistorySelected = direct?.post;
+    programmePictures.setTarget(direct?.post);
+   }
+   if (direct && freshStoryRoom) {
+    programme.pause();
+    timelineView.setSharedPost(direct.post, () => {
+     const active = document.activeElement as HTMLElement | null;
+     return sharedPostInteractionVersion === interactionAtEntry &&
+      !active?.matches('input,textarea,select,[contenteditable="true"]');
+    });
+   }
+   const preserved: PreservedRoom | undefined = preserve
+    ? { roomId: info.roomId, sourceKey: info.sourceKey, owner: retainedOwner, bridge: retainedAudio } : undefined;
+   await connectRoom(info, 'viewer', forwarding, controller.signal, undefined, preserved, prepared);
+   if (session !== expected) throw new DOMException('Join cancelled', 'AbortError');
+   commitIdentity?.();
+   setTuneIn('off');
+   if (freshStoryRoom) {
+    if (!direct) programme.backToLive();
+    setAutomaticPictures(freshChoices.pictures);
+    if (freshChoices.video) startStreamWatching();
+   }
+   if (config.testMode && roomProfile !== CHAT_ROOM_PROFILE) enableAudioMeasurement();
+  };
+  if (options.recovery) await withRecoverySocket(info, 'viewer', forwarding, joinViewerKey, replace);
+  else if (switching && mode === CHAT_ROOM_PROFILE) {
+   await withRoomSwitchSocket(info, forwarding, joinViewerKey, signal, entryCurrent, replace);
+  } else await replace();
+ } catch (error) {
+  if (!committed && signal.aborted) throw abortReason(signal);
+  if (switching?.committing && mode === CHAT_ROOM_PROFILE) throw new CommittedRoomSwitchError(error);
+  throw error;
+ } finally {
+  if (switching) {
+   entryController.signal.removeEventListener('abort', retireEntry);
+   if (pendingRoomEntry === switching) pendingRoomEntry = undefined;
+  }
  }
-if(mode!==null&&mode!==INDEPENDENT_AUDIO_PROFILE&&mode!==CHAT_ROOM_PROFILE)throw Error('This invitation uses an unsupported sound mode. Open its original app.');
- if(mode===CHAT_ROOM_PROFILE){checkRoomCapabilities();if(config.roomChatVersion!==1||config.chatRoomProfile!==CHAT_ROOM_PROFILE)throw Error('This watch room is not supported by this service.');}else checkViewerCapabilities();
- if(!id||!join||!key||!/^[A-Za-z0-9_-]{43}$/.test(join)||!/^[A-Za-z0-9_-]{43}$/.test(key))throw Error('The room link is incomplete');
- if(!options.recovery){cancelRecovery();pictureEpisodes=0;pictureLimitNotified=false;pictureWatchdog.reset();if(!viewerSessionKey||invitation!==lastInvitation){let store:Storage|undefined;try{store=sessionStorage}catch{}viewerSessionKey=config.viewerResume?(direct?directIdentity!.key:randomKey()):'';}}
- const info:RoomConnectionInfo={roomId:id,token:join,sourceKey:key,profile:mode===INDEPENDENT_AUDIO_PROFILE?INDEPENDENT_AUDIO_PROFILE:mode===CHAT_ROOM_PROFILE?CHAT_ROOM_PROFILE:undefined};
- const replace=async(prepared?:ReadyRoomSocket)=>{
-  if(prepared&&!entryCurrent())throw new DOMException('Join cancelled','AbortError');
-  const preserve=!!role&&roomId===id&&sourceKey===key&&lastInvitation===invitation;const sameStoredRoom=joinedRoom?.roomId===id&&joinedRoom?.sourceKey===key;const freshChoices={video:$<HTMLInputElement>('join-video-auto').checked,pictures:$<HTMLInputElement>('join-pictures-auto').checked};const expected=session+1;await leave(preserve,!sameStoredRoom,false,!!prepared);if(session!==expected||(options.recovery&&options.epoch!==recoveryEpoch))throw new DOMException('Join cancelled','AbortError');lastInvitation=invitation;if(directIdentity)publisherIdentity={identity:directIdentity.identity,member:directIdentity.member};wantsPlay=options.recovery?recoveryIntent:!direct;
-  if(mode===CHAT_ROOM_PROFILE&&!preserve&&!options.recovery){$<HTMLInputElement>('stream-video-auto').checked=freshChoices.video;$<HTMLInputElement>('clip-pictures-auto').checked=freshChoices.pictures;}
-  if(!options.recovery){memberHistorySelected=direct?.post;programmePictures.setTarget(direct?.post)}
-  if(direct&&mode===CHAT_ROOM_PROFILE&&!preserve&&!options.recovery){programme.pause();timelineView.setSharedPost(direct.post,()=>{const active=document.activeElement as HTMLElement|null;return sharedPostInteractionVersion===interactionAtEntry&&!active?.matches('input,textarea,select,[contenteditable="true"]')})}
-  const preserved:PreservedRoom|undefined=preserve?{roomId:id,sourceKey:key,owner:retainedOwner,bridge:retainedAudio}:undefined;
-  await connectRoom(info,'viewer',forwarding,controller.signal,undefined,preserved,prepared);
-  setTuneIn('off');
-  if(mode===CHAT_ROOM_PROFILE&&!preserve&&!options.recovery){if(!direct)programme.backToLive();setAutomaticPictures(freshChoices.pictures);if(freshChoices.video)startStreamWatching();}
-  if(config.testMode&&roomProfile!==CHAT_ROOM_PROFILE)enableAudioMeasurement();
- };
- if(options.recovery)return withRecoverySocket(info,'viewer',forwarding,viewerSessionKey,replace);
- await replace();
+}
+
+let pendingRoomEntry: { abort: AbortController; committing: boolean } | undefined;
+function pendingRoomEntryCommitting() { return pendingRoomEntry?.committing === true; }
+function cancelPendingRoomEntry() {
+ if (!pendingRoomEntry) return false;
+ if (!pendingRoomEntry.committing) pendingRoomEntry.abort.abort();
+ return true;
+}
+
+class CommittedRoomSwitchError extends Error {
+ constructor(cause: unknown) { super('The connection changed while switching rooms. Try opening the new room again.', {cause}); }
+}
+
+async function withRoomSwitchSocket(
+ info: RoomConnectionInfo, forwarding: boolean, viewerKey: string, signal: AbortSignal,
+ current: () => boolean, replace: (prepared: ReadyRoomSocket) => Promise<void>,
+) {
+ let socket: WebSocket | undefined, welcome: RecoveryWelcome | undefined;
+ try {
+  let ticket: string | undefined;
+  for (let attempt = 0; ; attempt++) {
+   ticket = config.socketAuth === 'ticket' ? await requestRoomTicket(info, 'viewer', forwarding, viewerKey, signal) : undefined;
+   if (!current()) throw new DOMException('Join cancelled', 'AbortError');
+   socket = new WebSocket(signalUrl(), ticket ? ['semk2', ticket] : undefined);
+   try {
+    await awaitOpenRecoverySocket(socket, signal);
+    break;
+   } catch (error) {
+    // An upgrade rejection can hide a capacity race. A fresh ticket diagnoses it.
+    if (!ticket || attempt > 0 || !current()) throw error;
+   }
+  }
+  const candidate = socket;
+  if (!current()) throw new DOMException('Join cancelled', 'AbortError');
+  welcome = await awaitRoomSwitchWelcome(candidate, signal, info,
+   () => candidate.send(roomAuthentication(info, 'viewer', forwarding, viewerKey)));
+  await replace({ socket: candidate, ticket, welcome, switching: true });
+ } catch (error) {
+  if (error instanceof RoomAdmissionError) {
+   const ended = error.code === 'room-ended' || error.code === 'room-expired';
+   throw new RoomTicketError(ended ? 410 : 403, error.message, error.code);
+  }
+  throw error;
+ } finally {
+  welcome?.dispose();
+  if (socket && ws !== socket) socket.close();
+ }
 }
 async function restoreHostConnection(owner:StoryOwner,keepStory:boolean){
  const info:RoomConnectionInfo={roomId:owner.roomId,sourceKey:owner.sourceKey,token:owner.token,profile:CHAT_ROOM_PROFILE};
@@ -3708,12 +3888,21 @@ function writeTuneIn(state:'off'|'joining'|'failed'){
  $('tune-in-status-text').textContent=state==='failed'?'Try again, or ask the sender for a new invitation.':'Tuning in to the group…';
  inviteEntryView.set(state,role==='viewer'?(roomProfile===CHAT_ROOM_PROFILE?$('programme-orientation'):$('play')):$('join'));
 }
+function showEndedRoomHome(){
+ inviteEntryAttempt++; invitationBeingOpened=''; lastInvitation='';
+ history.replaceState(null,'',location.pathname);
+ homeBrowser.finish(); setTuneIn('off'); roomShell.home(); unifiedEntry.board();
+ $<HTMLInputElement>('invite-input').value=''; $('home-ended-notice').hidden=false;
+ homeDirectory.navigate(); $('home-ended-notice').focus({preventScroll:true});
+}
 function openInvitation(href:string){
  if(uiBusy)return;
  invitationBeingOpened=href;
  const attempt=++inviteEntryAttempt;
  setTuneIn('joining');cancelRecovery();
- void ui(async()=>{try{await joinInvitation(href,selectedForwarding())}catch(error){if(attempt===inviteEntryAttempt)setTuneIn(error instanceof DOMException&&error.name==='AbortError'?'off':'failed');throw error}if(attempt===inviteEntryAttempt)setTuneIn(role?'off':'failed')}).then(()=>{const reason=$('message').textContent?.trim();if(attempt===inviteEntryAttempt&&inviteEntryView.state==='failed'&&!role&&reason){const explanation=reason==='Control request rejected'?'The room may have ended, or this invitation may no longer be valid.':reason+(/[.!?]$/.test(reason)?'':'.');$('tune-in-status-text').textContent=reason.startsWith('This room is full.')?reason:explanation+(parseDirectRoomLink(new URL(href).hash)?' Try again, or ask the sender for a current room link.':' Try again, or ask the sender for a new invitation.')}});
+ void ui(async()=>{try{await joinInvitation(href,selectedForwarding())}catch(error){if(attempt===inviteEntryAttempt&&error instanceof RoomTicketError&&error.status===410&&error.code==='room-expired'){
+  showEndedRoomHome();return;
+ }if(attempt===inviteEntryAttempt)setTuneIn(error instanceof DOMException&&error.name==='AbortError'?'off':'failed');throw error}if(attempt===inviteEntryAttempt)setTuneIn(role?'off':'failed')}).then(()=>{const reason=$('message').textContent?.trim();if(attempt===inviteEntryAttempt&&inviteEntryView.state==='failed'&&!role&&reason){const explanation=reason==='Control request rejected'?'The room may have ended, or this invitation may no longer be valid.':reason+(/[.!?]$/.test(reason)?'':'.');$('tune-in-status-text').textContent=reason.startsWith('This room is full.')?reason:explanation+(parseDirectRoomLink(new URL(href).hash)?' Try again, or ask the sender for a current room link.':' Try again, or ask the sender for a new invitation.')}});
 }
 $('tune-in-retry').onclick=()=>{const href=invitationBeingOpened;if(!href||!(isCompleteInvitation(new URL(href).hash)||parseDirectRoomLink(new URL(href).hash)))return;openInvitation(href)};
 // Membership and connected peer links, not a claim about route type or delivery.
@@ -3803,7 +3992,7 @@ window.addEventListener('pageshow', event => {
  transferDashboard?.resume();
  if (storageOptIn && !clips.storageEnabled()) storageController.external('Temporary clip storage unavailable. Clips use memory only.');
 });
-window.addEventListener('pagehide',()=>{programmeStillCapture.stop();programmePictures.clear();programmePhotoShare?.authorityChanged();dramaScreen.stop();startupConfig.suspend();publisherControl?.close();stopExtraEnrichment();extraViewerCredential='';extraExportConsentSource=undefined;extraStillController.detach();extraAudioController.detach();extraReader.clear();extraMoments.stop();sourceHub?.clear();publisherIdentity={};const durable=durableViewing;idleHostConnection.stop();idleHostOwner=undefined;transferDashboard?.suspend();programme.pause();archiveNetworkClose();const closingOwner=retainedOwner,closingArchive=archiveController;void closingArchive?.close().finally(()=>{if(closingOwner)closingOwner.active=false;if(retainedOwner===closingOwner)retainedOwner=undefined;if(archiveController===closingArchive){archiveController=undefined;archiveScope=undefined;archiveStore=undefined}});if(!closingArchive&&closingOwner)closingOwner.active=false;if(initialRetainedTimer!==undefined){clearTimeout(initialRetainedTimer);initialRetainedTimer=undefined;}retainedSourceChoice?.close();retainedSourceChoice=undefined;sourceChoiceBridge=undefined;void audioSlot.cancel();if(retainedAudio)void retainedAudio.close();retainedAudio=undefined;adaptiveRetainedAudio=undefined;if(modernAudio)void modernAudio.close();modernAudio=undefined;liveAudioRoom?.close();renditionController.detach();localEventProvenance.clear();audioController.detach();audioPlayer.stop();audioAssets.clear();audioStage.clear();pictures.clear();exportPermissions.detach();selectedMediaShare?.authorityChanged();$<HTMLInputElement>('clip-export-opt-in').checked=false;clipReader.clear();clipStillController.detach();stills.clear();programmeStills.clear();matchContextView?.reset();roomMessages.clear();matchRoom.clearLeave();replays.clearLeave();aiRequests.detach();clipCaptionController.detach();clipCaptions.clear();commentaryController.detach();commentary.clear();speechReadiness.clear();stopTranscript();cancelClipOperation();void durable?.flush().finally(()=>{durable.close();clips.clear()});if(!durable)clips.clear();transcripts.clear();clearClipPlayer();cancelRecovery();viewerSessionKey='';captureRequest++;session++;captureCleanup?.();controller.abort();independentSource?.close();void independentViewer?.close().catch(()=>{});independentEngine?.close();engine?.close();ws?.close();syntheticCleanup?.()});
+window.addEventListener('pagehide',()=>{pendingRoomEntry?.abort.abort();programmeStillCapture.stop();programmePictures.clear();programmePhotoShare?.authorityChanged();dramaScreen.stop();startupConfig.suspend();publisherControl?.close();stopExtraEnrichment();extraViewerCredential='';extraExportConsentSource=undefined;extraStillController.detach();extraAudioController.detach();extraReader.clear();extraMoments.stop();sourceHub?.clear();publisherIdentity={};const durable=durableViewing;idleHostConnection.stop();idleHostOwner=undefined;transferDashboard?.suspend();programme.pause();archiveNetworkClose();const closingOwner=retainedOwner,closingArchive=archiveController;void closingArchive?.close().finally(()=>{if(closingOwner)closingOwner.active=false;if(retainedOwner===closingOwner)retainedOwner=undefined;if(archiveController===closingArchive){archiveController=undefined;archiveScope=undefined;archiveStore=undefined}});if(!closingArchive&&closingOwner)closingOwner.active=false;if(initialRetainedTimer!==undefined){clearTimeout(initialRetainedTimer);initialRetainedTimer=undefined;}retainedSourceChoice?.close();retainedSourceChoice=undefined;sourceChoiceBridge=undefined;void audioSlot.cancel();if(retainedAudio)void retainedAudio.close();retainedAudio=undefined;adaptiveRetainedAudio=undefined;if(modernAudio)void modernAudio.close();modernAudio=undefined;liveAudioRoom?.close();renditionController.detach();localEventProvenance.clear();audioController.detach();audioPlayer.stop();audioAssets.clear();audioStage.clear();pictures.clear();exportPermissions.detach();selectedMediaShare?.authorityChanged();$<HTMLInputElement>('clip-export-opt-in').checked=false;clipReader.clear();clipStillController.detach();stills.clear();programmeStills.clear();matchContextView?.reset();roomMessages.clear();matchRoom.clearLeave();replays.clearLeave();aiRequests.detach();clipCaptionController.detach();clipCaptions.clear();commentaryController.detach();commentary.clear();speechReadiness.clear();stopTranscript();cancelClipOperation();void durable?.flush().finally(()=>{durable.close();clips.clear()});if(!durable)clips.clear();transcripts.clear();clearClipPlayer();cancelRecovery();viewerSessionKey='';captureRequest++;session++;captureCleanup?.();controller.abort();independentSource?.close();void independentViewer?.close().catch(()=>{});independentEngine?.close();engine?.close();ws?.close();syntheticCleanup?.()});
 $('copy-delivery').onclick=async()=>{try{await navigator.clipboard.writeText(healthReport(health));$('copy-delivery-status').textContent='Report copied.'}catch{$('copy-delivery-status').textContent='Copy unavailable. Select the report text to copy it.'}};
 setInterval(()=>{if(role==='viewer'&&roomProfile===CHAT_ROOM_PROFILE)adaptiveRetainedAudio?.tick()},200);
 function updateRoom() {
@@ -3845,7 +4034,55 @@ async function directoryRequest(body?: object){
 const hostRoomAccess=mountHostRoomAccess({document,origin:location.origin,request:directoryRequest,onTitle:setUnifiedRoomName,closeSharePanels:()=>{
  selectedChatShare.close();selectedEditorShare.close();selectedMediaShare?.close();programmePhotoShare?.close();
 }});
-mountRoomDirectory({request:directoryRequest,host:()=>role==='host'&&ws?.readyState===WebSocket.OPEN?{roomId,hostToken:token}:null,join:async(invite:string,title?:string)=>{await ui(()=>joinInvitation(invite,selectedForwarding()));if(role)setUnifiedRoomName(title||'');},ready:()=>!!config,canEnter:()=>!role&&!uiBusy});
+const homeBrowser = createRoomHome({
+ dialog: $<HTMLDialogElement>('room-home-dialog'), directory: $('directory-home-section'), timeline: $('room-timeline'),
+ button: $<HTMLButtonElement>('room-home'), returnButton: $<HTMLButtonElement>('home-return-room'), status: $('home-browse-status'),
+ onBrowse(){ directorScroll.cancel(); director.veto(); refreshAutomaticAnchoring(); homeDirectory.navigate(); },
+ onReturn(){ refreshAutomaticAnchoring(); },
+ cancelEntry:()=>cancelPendingRoomEntry(), committing:pendingRoomEntryCommitting,
+});
+const homeDirectory = mountRoomDirectory({
+ request:directoryRequest, ready:()=>!!config,
+ host:()=>role==='host'&&ws?.readyState===WebSocket.OPEN?{roomId,hostToken:token}:null,
+ canBrowse:()=>!role||homeBrowser.open,
+ canEnter:()=>!uiBusy&&(!role||role==='viewer'&&homeBrowser.open), browsingFromRoom:()=>homeBrowser.open,
+ join:async(invite,title)=>{
+  const browsing=homeBrowser.open;
+  const target=new URL(invite);
+  const id=new URLSearchParams(target.hash.slice(1)).get('room');
+  if (browsing && id===roomId) { homeBrowser.resume(); return; }
+  if (browsing) $('home-browse-status').textContent='Joining '+(title||'room')+'…';
+  await ui(async()=>{
+   try { await joinInvitation(invite,selectedForwarding()); }
+   catch(error) {
+    if (!browsing) throw error;
+    if (error instanceof CommittedRoomSwitchError) {
+     homeBrowser.finish();
+     history.replaceState(null,'',location.pathname);
+     cancelRecovery();
+     await leave();
+     unifiedEntry.board();
+     message(error.message,true);
+     homeDirectory.navigate();
+     return;
+    }
+    if(homeBrowser.open) $('home-browse-status').textContent=
+     error instanceof RoomTicketError&&error.code==='room-full'?'This room is full. You can return to your room.':
+     error instanceof RoomTicketError&&error.code==='room-expired'?'This room has ended. You can return to your room.':
+     'Could not join this room. Try again or return to your room.';
+    return;
+   }
+   if (!role) return;
+   setUnifiedRoomName(title||'');
+   if (browsing) {
+    homeBrowser.finish();
+    history.replaceState(null,'',target.href);
+    window.scrollTo(0,0);
+    $('unified-room-name').focus({preventScroll:true});
+   }
+  });
+ }
+});
 // The transfer panel samples only local read-only counters while it is open.
 function readTransferSnapshot():TransferSnapshot{
  const media=activeEngine(),audio=liveAudioRoom,mediaCounters=media?.peekStats?.(),audioInfo=audio?.inspectTransfer(),activity=[...(media?.peekPeers?.()??[]).map(p=>({...p,label:p.channel==='audio'?'Sound lane':'Video/object lane'})),...(audioInfo?.peers??[]).map(p=>({...p,label:'Programme sound'}))];

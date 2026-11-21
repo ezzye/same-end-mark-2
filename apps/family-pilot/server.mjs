@@ -78,6 +78,7 @@ export function validSignalV2(data){
 export function createControlServer(options={}){
  const rooms=new Map();
  const mediaLadder=createMediaLadderService({configuration:options.mediaLadder,getRoom:async id=>rooms.get(id)});
+ const expiredRoomLinks=new Map();
  const holderLookup=options.holderLookup??process.env.PILOT_HOLDER_LOOKUP==='1';
  const renditionAssets=readRenditionAssets(new URL('./dist/',import.meta.url)).catch(()=>undefined);
  const deliveryPolicy=options.deliveryPolicy!==undefined?deliverySettings(options.deliveryPolicy):deliverySettingsFromJson(process.env.PILOT_DELIVERY_POLICY_JSON);
@@ -99,7 +100,24 @@ export function createControlServer(options={}){
  if(mediaLadder)security['Content-Security-Policy']=security['Content-Security-Policy'].replace("connect-src 'self' ws: wss:","connect-src 'self' ws: wss: "+mediaLadder.config.storageOrigin);
  const isLoopback=req=>['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress);
  const allowed=(req)=>{const address=server.address();if(!address||typeof address==='string')return false;const port=address.port;const host=req.headers.host;if(typeof host!=='string')return false;const validHosts=new Set([`127.0.0.1:${port}`,`localhost:${port}`,`[::1]:${port}`]);for(const origin of allowedOrigins){try{validHosts.add(new URL(origin).host)}catch{}}if(!validHosts.has(host))return false;const origin=req.headers.origin;if(!origin)return true;return allowedOrigins.has(origin)||((host===`127.0.0.1:${port}`||host===`localhost:${port}`||host===`[::1]:${port}`)&&origin===`http://${host}`);};
- const expireRooms=()=>{const now=Date.now();let changed=false;for(const [id,room]of rooms)if(room.expiresAtMs<=now||(room.pendingUntil&&room.pendingUntil<=now)){for(const p of room.members.values())p.ws.close(1008,'Room expired');rooms.delete(id);changed=true};if(changed)persist()};
+ const expireRooms=()=>{
+  const now=Date.now();
+  let changed=false;
+  for(const [id,room] of rooms){
+   if(room.expiresAtMs>now&&(!room.pendingUntil||room.pendingUntil>now))continue;
+   for(const member of room.members.values())member.ws.close(1008,'Room expired');
+   rooms.delete(id);
+   changed=true;
+   if(room.started&&room.expiresAtMs<=now&&(room.directJoinHash||room.listedJoinHash)){
+    expiredRoomLinks.set(id,{started:true,expiresAtMs:room.expiresAtMs,directJoinHash:room.directJoinHash,listedJoinHash:room.listedJoinHash});
+   }
+  }
+  // Retain only bounded proof of a previously valid link after sweeping its room.
+  for(const [id,proof] of expiredRoomLinks){
+   if(proof.expiresAtMs+ROOM_LIFETIME_MS<=now||expiredRoomLinks.size>256)expiredRoomLinks.delete(id);
+  }
+  if(changed)persist();
+ };
  const reply=(res,status,data)=>{res.writeHead(status,{...security,'Content-Type':'application/json'});res.end(JSON.stringify(data))};
  // Release deduplication records when the corresponding room expires or is removed.
  const aiRequests=new WeakMap();
@@ -130,7 +148,7 @@ export function createControlServer(options={}){
   const room = rooms.get(id);
   return !!room && equal(token, room.hostHash);
  }, options.programmeLookup);
- const directory=makeRoomDirectory({maxPeers,directSecret:createSecret||encode(32),hostAuthorised:(r,t)=>equal(t,r.hostHash),viewerAuthorised:(r,t)=>equal(t,r.viewerHash),list:async()=>{expireRooms();return [...rooms.values()]},mutate:async(id,fn)=>{expireRooms();const room=rooms.get(id);if(!room)throw Error('Room unavailable');fn(room);persist();}});
+ const directory=makeRoomDirectory({maxPeers,directSecret:createSecret||encode(32),hostAuthorised:(r,t)=>equal(t,r.hostHash),viewerAuthorised:(r,t)=>equal(t,r.viewerHash),list:async()=>{expireRooms();return [...rooms.values()]},read:async id=>{expireRooms();return rooms.get(id)??expiredRoomLinks.get(id);},mutate:async(id,fn)=>{expireRooms();const room=rooms.get(id);if(!room)throw Error('Room unavailable');fn(room);persist();}});
  const server=http.createServer(async(req,res)=>{
   try{
    if(storageFailed)return reply(res,503,{error:'Local room storage unavailable'});

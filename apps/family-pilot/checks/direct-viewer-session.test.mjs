@@ -9,3 +9,14 @@ test('reload restores the verified signing identity and member in the same room'
 test('corrupt, mismatched, expired and room-changed storage rotates both member and source',async()=>{for(const mutation of ['json','pair','expired','room']){const s=storage(),a=await fresh(),first=await a.directViewerSession(s,'room',random,()=>true,1000);let saved=JSON.parse(s.data.get(key));if(mutation==='json')s.data.set(key,'{');if(mutation==='pair'){const other=await (await fresh()).directViewerSession(storage(),'other',random);saved.publicKey=other.identity.publicKey;s.data.set(key,JSON.stringify(saved))}if(mutation==='expired'){saved.expiresAt=1000;s.data.set(key,JSON.stringify(saved))}const next=await (await fresh()).directViewerSession(s,mutation==='room'?'other':'room',random,()=>true,1001);assert.notEqual(next.key,first.key,mutation);assert.notEqual(next.identity.publicKey,first.identity.publicKey,mutation);}});
 test('unavailable or quota-limited storage keeps same-page identity but reload rotates',async()=>{for(const s of [{getItem(){throw Error('denied')},setItem(){throw Error('denied')},removeItem(){}},{getItem(){return null},setItem(){throw Error('quota')},removeItem(){}}]){const a=await fresh(),first=await a.directViewerSession(s,'room',random);assert.equal((await a.directViewerSession(s,'room',random)).key,first.key);assert.notEqual((await (await fresh()).directViewerSession(s,'room',random)).key,first.key)}});
 test('clear and stale asynchronous work cannot restore or write an obsolete identity',async()=>{const s=storage(),a=await fresh();let current=true;const pending=a.directViewerSession(s,'room',random,()=>current);current=false;await assert.rejects(pending,{name:'AbortError'});assert.equal(s.data.size,0);const first=await a.directViewerSession(s,'room',random);a.clearDirectViewerSession(s);assert.equal(s.data.size,0);const next=await a.directViewerSession(s,'room',random);assert.notEqual(next.key,first.key);});
+
+test('a candidate room preserves the current resume identity until it is committed',async()=>{
+ const s=storage(),tab=await fresh();
+ const a=await tab.directViewerSession(s,'room-a',random);
+ const b=await tab.prepareDirectViewerSession(s,'room-b',random);
+ assert.equal(JSON.parse(s.data.get(key)).key,a.key);
+ assert.equal((await (await fresh()).directViewerSession(s,'room-a',random)).member,a.member);
+ b.commit();
+ assert.equal(JSON.parse(s.data.get(key)).key,b.key);
+ assert.equal((await (await fresh()).directViewerSession(s,'room-b',random)).member,b.member);
+});

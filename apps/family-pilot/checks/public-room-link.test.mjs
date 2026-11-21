@@ -25,7 +25,7 @@ function setup(search,rooms,hash='',options={}){
  globalThis.HTMLAnchorElement=Element;globalThis.location=new URL('https://www.sameend.com/'+search+hash);let onHash;globalThis.window={addEventListener:(name,fn)=>{if(name==='hashchange')onHash=fn}};let poll;const old=globalThis.setInterval;globalThis.setInterval=fn=>{poll=fn;return 0};
  const calls=[],joins=[];let status='pending';
  const request=async body=>{calls.push(body);if(!body)return options.list?options.list():{rooms};if(body.action==='request')return {id:'request',token:'requester'};if(body.action==='status')return {status,...(status==='approved'?{sourceKey:'source'}:{})};throw Error('unexpected action')};
- mountRoomDirectory({request,host:()=>null,ready:options.ready||(()=>true),canEnter:options.canEnter||(()=>true),join:options.join|| (async url=>joins.push(url))});globalThis.setInterval=old;
+ mountRoomDirectory({request,host:()=>null,ready:options.ready||(()=>true),canEnter:options.canEnter||(()=>true),browsingFromRoom:options.browsingFromRoom,join:options.join|| (async url=>joins.push(url))});globalThis.setInterval=old;
  return {nodes,calls,joins,poll,changeHash:value=>{location.hash=value;onHash()},approve:()=>{status='approved'}};
 }
 const room=roomId=>({roomId,title:'Listed room',description:'Description',host:'Host',participants:1,capacity:4});
@@ -143,4 +143,19 @@ test('an older directory read cannot open a room after navigation or entry into 
  await tick();
  assert.equal(page.joins.length, 0);
  assert.equal(page.nodes.get('directory-rooms').children.length, 0);
+});
+
+test('Home inside a room lists both rooms without joining the original public URL again', async () => {
+ const share='C'.repeat(43);
+ const rooms=[id,other].map(roomId=>({...room(roomId),share,expiresAtMs:Date.now()+60*60*1000}));
+ const page=setup('?publicRoom='+id,rooms,'',{browsingFromRoom:()=>true});
+ await tick();
+ const cards=page.nodes.get('directory-rooms').children;
+ assert.equal(cards.length,2);
+ assert.equal(page.joins.length,0);
+ assert.match(cards[0].children.map(child=>child.textContent).join(' '),/1 hr left/);
+ const link=cards[1].children.find(child=>child.textContent==='Join room');
+ link.onclick({preventDefault(){}});
+ await tick();
+ assert.equal(new URLSearchParams(new URL(page.joins[0]).hash.slice(1)).get('room'),other);
 });

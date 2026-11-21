@@ -12,19 +12,36 @@ export const approvedDirect=(room,token)=>typeof token==='string'&&token.length=
 export const admittedViewerSession=(room,sessionHash,token)=>typeof sessionHash==='string'&&/^[a-f0-9]{64}$/.test(sessionHash)&&typeof token==='string'&&token.length===43&&(room.admittedViewerSessions||[]).some(x=>x.sessionHash===sessionHash&&x.tokenHash===digest(token));
 export function rememberViewerSession(room,sessionHash,token){if(!sessionHash||!approvedDirect(room,token)&&!approvedListed(room,token))return;room.admittedViewerSessions ||= [];room.admittedViewerSessions=room.admittedViewerSessions.filter(x=>x.sessionHash!==sessionHash);room.admittedViewerSessions.push({sessionHash,tokenHash:digest(token)});if(room.admittedViewerSessions.length>256)room.admittedViewerSessions.shift();}
 // Directory responses expose only the listing-specific admission capability, never private links or request credentials.
-export function makeRoomDirectory({list,mutate,hostAuthorised,viewerAuthorised,directSecret,now=Date.now,maxPeers=8}){
+export function makeRoomDirectory({list,read,mutate,hostAuthorised,viewerAuthorised,directSecret,now=Date.now,maxPeers=8}){
  if(typeof directSecret!=='string'||directSecret.length<16)throw Error('Direct room secret required');
  const listedToken=r=>createHmac('sha256',directSecret).update('same-end-listed-room-v1\0').update(r.roomId).update('\0'+(r.listingGeneration||0)).update('\0'+(r.directGeneration||0)).digest('base64url');
  const directToken=r=>createHmac('sha256',directSecret).update('same-end-direct-room-v1\0').update(r.roomId).update('\0'+(r.directGeneration||0)).digest('base64url');
+ async function resolveDirectLink({roomId,token,viewerSessionKey}) {
+  let room;
+  try { room=await read(roomId); }
+  catch { return {status:503,data:{error:'Could not check this room. Try again.'}}; }
+  const unavailable={status:400,data:{error:'Room link unavailable'}};
+  if(!room?.started||typeof token!=='string'||!/^[A-Za-z0-9_-]{43}$/.test(token))return unavailable;
+  const direct=approvedDirect(room,token);
+  if(room.expiresAtMs<=now()){
+   const listed=room.listedJoinHash===digest(token);
+   return direct||listed?{status:410,data:{code:'room-expired',error:'This room has ended.'}}:unavailable;
+  }
+  const sessionHash=typeof viewerSessionKey==='string'&&/^[A-Za-z0-9_-]{43}$/.test(viewerSessionKey)
+   ?digest(viewerSessionKey):undefined;
+  if(!direct&&!approvedListed(room,token)&&!admittedViewerSession(room,sessionHash,token))return unavailable;
+  return {status:200,data:{sourceKey:room.sourceKey,...(room.profile?{profile:room.profile}:{})}};
+ }
  return async function directory(method,body={}){
   try{
    // Listings publish a separate capability only after explicit consent; hiding or disabling invalidates it.
    const listedShare=r=>{if(r.directDisabled===true||!r.started||r.listing?.directConsent!==true)return;const token=listedToken(r);return r.listedJoinHash===digest(token)?token:undefined};
    if(method==='GET')return {status:200,data:{rooms:(await list()).filter(r=>active(r,now())&&r.listing?.listed).map(r=>{const share=listedShare(r);return {roomId:r.roomId,title:r.listing.title,description:r.listing.description,host:r.listing.host,participants:members(r).filter(m=>m.ready!==false).length,capacity:maxPeers,expiresAtMs:r.expiresAtMs,...(share?{share}:{})}})}};
    if(method!=='POST'||!body||typeof body!=='object'||Array.isArray(body)||typeof body.roomId!=='string')return {status:400,data:{error:'Invalid directory request'}};
+   if(body.action==='direct-resolve')return await resolveDirectLink(body);
    let result;
    await mutate(body.roomId,r=>{
-    const directAction=['direct-create','direct-resolve','direct-revoke','direct-enable','direct-status'].includes(body.action);
+    const directAction=['direct-create','direct-revoke','direct-enable','direct-status'].includes(body.action);
     if(!(directAction?r&&r.started&&r.expiresAtMs>now():active(r,now())))throw Error('This room is no longer available');
     const host=hostAuthorised(r,body.hostToken);
     r.directoryRequests ||= [];
@@ -33,10 +50,6 @@ export function makeRoomDirectory({list,mutate,hostAuthorised,viewerAuthorised,d
      const liveSession=typeof body.viewerSessionKey==='string'&&/^[A-Za-z0-9_-]{43}$/.test(body.viewerSessionKey)&&members(r).some(m=>m.role==='viewer'&&m.ready!==false&&m.sessionHash===digest(body.viewerSessionKey));
      if(!host&&!liveSession&&!viewerAuthorised(r,body.token)&&(!approvedViewer(r,body.token)||approvedListed(r,body.token)))throw Error('Room membership required');
      const token=directToken(r);r.directJoinHash=digest(token);result={token,generation:r.directGeneration||0};
-    }else if(body.action==='direct-resolve'){
-     const sessionHash=typeof body.viewerSessionKey==='string'&&/^[A-Za-z0-9_-]{43}$/.test(body.viewerSessionKey)?digest(body.viewerSessionKey):undefined;
-     if(!approvedDirect(r,body.token)&&!approvedListed(r,body.token)&&!admittedViewerSession(r,sessionHash,body.token))throw Error('Room link unavailable');
-     result={sourceKey:r.sourceKey,...(r.profile?{profile:r.profile}:{})};
     }else if(body.action==='direct-revoke'){
      if(!host)throw Error('Host access required');r.directGeneration=(r.directGeneration||0)+1;r.directDisabled=true;delete r.directJoinHash;delete r.listedJoinHash;result={revoked:true,generation:r.directGeneration};
     }else if(body.action==='direct-enable'){

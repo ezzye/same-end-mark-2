@@ -114,3 +114,5 @@ These decisions are proposed for Mark 2. “Accepted baseline” means the docum
 - [078 — Two presses to share a highlight](078-two-presses-to-share-a-highlight.md): proposed patch. Words, media and room link prepared on opening; choosing a site hands the media over in the same press.
 - [077 — A room lasts a day, and its owner can return to it](077-a-room-lasts-a-day-and-its-owner-can-return.md): proposed patch. 24-hour rooms; the owner's way back is kept in the owner's browser.
 - [076 — Reporting a shared programme on different connections](076-narrative-and-affordable-moments.md) records quiet-period video, source-backed prose and per-viewer media preparation.
+
+- [084 — Browse Home while in a room](084-browse-home-while-in-a-room.md) covers reading, drafts, single-room sound and admission.

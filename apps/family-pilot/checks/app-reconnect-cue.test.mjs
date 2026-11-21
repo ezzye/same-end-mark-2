@@ -29,7 +29,15 @@ test('removing the selected player clears the recovery cue',async()=>{
 });
 test('room expiry removes the cue and the selected player',async()=>{
  const original=Date.now;let now=original();Date.now=()=>now;
- try{const {f,v}=await selected(),cue=f.elements('clip-reconnect-cue');f.elements('watch-pause-current').onclick();f.api.viewer.suspend();f.api.viewer.reattach();assert.equal(cue.hidden,false);now+=60000;v.dispatchEvent(new Event('timeupdate'));assert.equal(cue.hidden,true);assert.equal(cue.textContent,'');assert.equal(f.api.viewer.selection,undefined)}finally{Date.now=original}
+ try{
+  const {f,v}=await selected(),cue=f.elements('clip-reconnect-cue');
+  location.hash='#example-room';
+  f.elements('watch-pause-current').onclick();f.api.viewer.suspend();f.api.viewer.reattach();
+  assert.equal(cue.hidden,false);
+  now+=60000;v.dispatchEvent(new Event('timeupdate'));
+  assert.equal(cue.hidden,true);assert.equal(cue.textContent,'');assert.equal(f.api.viewer.selection,undefined);
+  await f.waitForExpiry();
+ }finally{Date.now=original}
 });
 test('a later global pause updates the cue and a seek updates its position',async()=>{
  const {f,v}=await selected(),cue=f.elements('clip-reconnect-cue');f.elements('watch-pause-current').onclick();f.api.viewer.suspend();f.api.viewer.reattach();f.elements('watch-stop').onclick();assert.equal(cue.textContent,'Reconnected. Clip paused at 0:08. Resume stream, then choose Play this clip.');v.currentTime=12;v.dispatchEvent(new Event('seeked'));assert.equal(cue.textContent,'Reconnected. Clip paused at 0:12. Resume stream, then choose Play this clip.');
