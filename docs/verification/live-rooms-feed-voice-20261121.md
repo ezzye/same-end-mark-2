@@ -14,4 +14,6 @@ The supplied patch predates the richer programme-photo captions. The integration
 
 A candidate peer-room test delivered a complete scripted free-kick sentence. The guest could open its source words. A signed incomplete sentence was received but stayed out of the guest feed while its author could review it. This text fixture used no capture or model. It does not establish the accuracy of live provider writing, a physical speaker result, or an hour of football or film. The first fixture's headline named a side absent from its source. The run also exposed a folded-transcript heading about the Editor, which was removed before qualification.
 
+A revised two-browser fixture used distinct source passages and a headline supported by the words heard. The signed two-sentence account reached the receiver. The guest opened the cited words, kept a draft through two incoming score readings and saw the later match clock above the earlier one. An independent Editor read the screenshot and source text. This uncovered another processing label just outside the cards. The disclosure now reads “More from the programme”.
+
 PR and main qualification are recorded independently on GitHub. Publication and post-release evidence belong to the deployment receipt; a passing local run alone does not establish release.
