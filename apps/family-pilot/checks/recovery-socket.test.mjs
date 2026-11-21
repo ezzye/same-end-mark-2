@@ -309,3 +309,29 @@ test('recovery rejects repeated pages and an inaccurate membership count', async
     socket.clean();
   }
 });
+
+test('prepared host welcome retains typed denial and leaves owner-active retryable', async () => {
+  for (const [code,expected,rejected] of [
+    ['owner-active', undefined, []], ['room-expired', 'room-expired', ['denied']], ['access-denied', 'access-denied', ['denied']],
+  ]) {
+    const socket = new Socket(), states = [];
+    socket.readyState = 1;
+    const pending = awaitRecoveryWelcome(socket, controller().signal, room, 'host', () => {},
+      status => states.push(status), () => {});
+    socket.message({ type: 'error', code });
+    await assert.rejects(pending, error => error.code === expected);
+    assert.deepEqual(states, rejected);
+    socket.clean();
+  }
+});
+test('prepared host welcome cannot extend the original monotonic deadline', async () => {
+  const socket = new Socket();
+  const expiresAtMs = Date.now() + 60_000;
+  socket.readyState = 1;
+  const pending = awaitRecoveryWelcome(socket, controller().signal,
+    { ...room, expectedExpiresAt: expiresAtMs, expectedDeadlineMono: performance.now() - 1 },
+    'host', () => {}, () => {}, () => {});
+  socket.message(welcome({ role: 'host', expiresAtMs }));
+  await assert.rejects(pending, error => error.code === 'room-expired');
+  socket.clean();
+});

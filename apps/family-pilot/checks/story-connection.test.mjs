@@ -18,37 +18,37 @@ test('a failed restart does not disconnect the only member of an open room',asyn
 test('a successful retry clears the failure latch and avoids repeated reconnects',async()=>{const h=harness(),d=deferred();h.pending=d;h.connected=false;h.connection.lost();h.connected=true;d.reject(Error('capture restart failed'));await flush();h.pending=undefined;await h.tick(2000);assert.equal(h.renewals,2);await h.tick(120000);assert.equal(h.renewals,2);assert.equal(h.connection.active,true);h.connection.stop()});
 test('empty-room restart failure is bounded without rotating the only connection',async()=>{const h=harness(),d=deferred();h.pending=d;h.connected=false;h.connection.lost();h.connected=true;h.peers=false;d.reject(Error('capture restart failed'));await flush();await h.tick(12000);assert.equal(h.renewals,1);assert.equal(h.endings.length,1);assert.match(h.endings[0],/room is still open/i);assert.equal(h.connection.active,false)});
 test('a long host outage retains the selected capture after the rapid retry cap',async()=>{
- const h=harness({preserveCapture:true});h.connected=false;const d=deferred();h.pending=d;h.connection.lost();d.reject(Error('temporary outage'));await flush();
+ const h=harness({retryUntilExpiry:true});h.connected=false;const d=deferred();h.pending=d;h.connection.lost();d.reject(Error('temporary outage'));await flush();
  await h.tick(14000);assert.equal(h.renewals,3);assert.equal(h.endings.length,0,'temporary outage must not stop capture');assert.equal(h.connection.active,true);h.connection.stop();
 });
 test('host cooldown resists repeated losses, retries after a minute, then recovers',async()=>{
- const h=harness({preserveCapture:true});h.connected=false;const d=deferred();h.pending=d;h.connection.lost();d.reject(Error('temporary outage'));await flush();await h.tick(14000);
+ const h=harness({retryUntilExpiry:true});h.connected=false;const d=deferred();h.pending=d;h.connection.lost();d.reject(Error('temporary outage'));await flush();await h.tick(14000);
  for(let i=0;i<5;i++)h.connection.lost();assert.equal(h.renewals,3);await h.tick(59999);assert.equal(h.renewals,3);
  h.pending=undefined;await h.tick(1);assert.equal(h.renewals,4);assert.equal(h.endings.length,0);assert(h.connection.active);h.connection.stop();
 });
 test('sole connected host retries recording locally without replacing its socket',async()=>{
- let local=0;const h=harness({preserveCapture:true,retryLocal:async()=>{local++}}),d=deferred();h.connected=false;h.pending=d;h.connection.lost();h.connected=true;h.peers=false;d.reject(Error('restart failed'));await flush();await h.tick(2000);
+ let local=0;const h=harness({retryUntilExpiry:true,retryLocal:async()=>{local++}}),d=deferred();h.connected=false;h.pending=d;h.connection.lost();h.connected=true;h.peers=false;d.reject(Error('restart failed'));await flush();await h.tick(2000);
  assert.equal(h.renewals,1);assert.equal(local,1);assert.equal(h.endings.length,0);h.connection.stop();
 });
 test('explicit denial ends retained capture and user stop cancels cooldown',async()=>{
- const denied=harness({preserveCapture:true,terminal:e=>e.message==='denied'}),d=deferred();denied.connected=false;denied.pending=d;denied.connection.lost();d.reject(Error('denied'));await flush();assert.equal(denied.endings.length,1);assert.equal(denied.connection.active,false);
- const h=harness({preserveCapture:true}),outage=deferred();h.connected=false;h.pending=outage;h.connection.lost();outage.reject(Error('offline'));await flush();await h.tick(14000);h.connection.stop();await h.tick(120000);assert.equal(h.renewals,3);assert.equal(h.timers,0);
+ const denied=harness({retryUntilExpiry:true,terminal:e=>e.message==='denied'}),d=deferred();denied.connected=false;denied.pending=d;denied.connection.lost();d.reject(Error('denied'));await flush();assert.equal(denied.endings.length,1);assert.equal(denied.connection.active,false);
+ const h=harness({retryUntilExpiry:true}),outage=deferred();h.connected=false;h.pending=outage;h.connection.lost();outage.reject(Error('offline'));await flush();await h.tick(14000);h.connection.stop();await h.tick(120000);assert.equal(h.renewals,3);assert.equal(h.timers,0);
 });
 test('room expiry ends retained capture during cooldown',async()=>{
- const h=harness({preserveCapture:true}),d=deferred();h.connected=false;h.pending=d;h.connection.lost();d.reject(Error('offline'));await flush();await h.tick(14000);h.jump(0,4*60*60*1000);assert.equal(h.endings.length,1);assert.equal(h.connection.active,false);
+ const h=harness({retryUntilExpiry:true}),d=deferred();h.connected=false;h.pending=d;h.connection.lost();d.reject(Error('offline'));await flush();await h.tick(14000);h.jump(0,4*60*60*1000);assert.equal(h.endings.length,1);assert.equal(h.connection.active,false);
 });
 test('hung host renewal cannot outlive room authority and late completion cannot revive it',async()=>{
- const h=harness({preserveCapture:true}),d=deferred();h.connected=false;h.pending=d;h.connection.lost();assert.equal(h.renewals,1);
+ const h=harness({retryUntilExpiry:true}),d=deferred();h.connected=false;h.pending=d;h.connection.lost();assert.equal(h.renewals,1);
  await h.tick(4*60*60*1000);assert.equal(h.endings.length,1);assert.equal(h.connection.active,false);assert.equal(h.timers,0);
  d.resolve();await flush();assert.equal(h.connection.active,false);assert.equal(h.timers,0);assert.equal(h.renewals,1);
 });
 test('stop while renewal hangs cancels the independent expiry deadline',async()=>{
- const h=harness({preserveCapture:true}),d=deferred();h.connected=false;h.pending=d;h.connection.lost();h.connection.stop();assert.equal(h.timers,0);
+ const h=harness({retryUntilExpiry:true}),d=deferred();h.connected=false;h.pending=d;h.connection.lost();h.connection.stop();assert.equal(h.timers,0);
  await h.tick(4*60*60*1000);d.resolve();await flush();assert.equal(h.endings.length,0);assert.equal(h.timers,0);
 });
 
 test('day-long rooms can reconnect after four hours and expire at their remaining monotonic deadline',async()=>{
- const h=harness({preserveCapture:true});
+ const h=harness({retryUntilExpiry:true});
  h.connection.start(100000+24*3600000);
  h.peers=false;
  await h.tick(4*3600000+1);
