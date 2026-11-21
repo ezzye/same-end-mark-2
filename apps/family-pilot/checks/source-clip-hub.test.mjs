@@ -151,24 +151,6 @@ test('source captions require the authenticated publisher and exact admitted sou
  }finally{producer.clear();viewer.clear()}
 });
 
-test('additional source sampled speech reaches gateway once and produces a verified peer caption after owner departure',async()=>{
- const owner=await createSourceIdentity(),identity=await createSourceIdentity(),session=randomKey(),member=digest('sha256',session),peerId=randomKey().slice(0,16),source={member,sourceKey:identity.publicKey,generation:1},roomId='0-'+randomKey().slice(0,22),expiresAtMs=Date.now()+120000,engines=new Map(),wire=[],statuses=[];
- const grant={version:'semk2-publisher/1',roomId,member,sourceKey:source.sourceKey,generation:1,action:'grant',issuedAtMs:Date.now(),expiresAtMs};
- const signature=Buffer.from(await crypto.subtle.sign('Ed25519',owner.privateKey,publisherPayload(grant))).toString('base64url');
- const room={roomId,sourceKey:owner.publicKey,profile:'semk2-room/1',started:true,hostHash:'0'.repeat(64),expiresAtMs,members:{p:{id:peerId,role:'viewer',ready:true,sessionHash:member}},publisherRegistry:{revision:1,records:{[member]:{...grant,signature}}}},db=new Map([['ROOM#0',{version:1,data:room}]]);
- const store={async get(k){return structuredClone(db.get(k)||null)},async transact(ops){if(ops.some(o=>db.get(o.key)?.version!==o.expected))return false;for(const o of ops)if(!o.check)db.set(o.key,{version:(o.expected??0)+1,data:structuredClone(o.data)});return true}};
- let calls=0,modelInput;const gateway=makeCommentaryHandler({store,origin:'https://example.test',generate:async input=>{calls++;modelInput=input;const t=input.transcripts[0];return {text:'A shot is described.',model:'deepseek-flash',evidence:[{id:t.id,revision:0,quote:'shot'}]}}});
- for(const id of ['p','v'])engines.set(id,engine(engines));const hubs=new Map();
- for(const id of ['p','v']){const hub=createSourceClipHub({roomId,expiresAtMs,engine:engines.get(id),current:()=>true,peers:()=>[id==='p'?'v':'p'],send:(to,raw)=>{wire.push({from:id,to,raw});return true},canForward:()=>true,mayPublish:(_source,peer,local)=>local?id==='p':peer==='p',changed(){},added(){}});hub.register(source,id==='p'?identity.privateKey:undefined);hubs.set(id,hub)}
- const producer=hubs.get('p'),receiver=hubs.get('v'),controller=createClipCaptionController();let complete;const done=new Promise(r=>complete=r);
- globalThis.__captionPipeline={decode:async()=>[{startMs:0,endMs:2000,pcm:new Float32Array(32000).fill(.25)}],acquire:()=>({ready:Promise.resolve(),submit(_pcm,cb){cb.result({segments:[{text:'A shot and a goal.',startMs:0,endMs:2000}],omittedSegments:0,adjustedSegments:0})},release(){}})};
- try{
-  const card=await producer.publish(source,'Original',items(8),2000,new AbortController().signal);receiver.receive('p',wire.find(m=>m.to==='v'&&JSON.parse(m.raw).payload.type==='clip-card').raw);wire.length=0;
-  controller.attach({roomId,sourceKey:source.sourceKey,privateKey:identity.privateKey,available:true,current:()=>true,card:id=>producer.list().find(c=>c.clipId===id),read:async()=>({card,parts:[Uint8Array.of(1)]}),request:async(body,_signal)=>{const response=await gateway({rawPath:'/',requestContext:{http:{method:'POST'}},headers:{origin:'https://example.test',authorization:'Bearer '+session,'content-type':'application/json'},body:JSON.stringify({...body,publisher:{generation:1,peerId}})});assert.equal(response.statusCode,200);return JSON.parse(response.body)},publish:(card,result,proofs,current)=>producer.publishCaption(source,card,result,proofs,current),status:text=>{statuses.push(text);if(text.includes('Caption written from'))complete()}});
-  controller.enable(true);controller.enqueue(card);let timeout;try{await Promise.race([done,new Promise((_,reject)=>{timeout=setTimeout(()=>reject(Error(statuses.join(' | '))),3000)})])}finally{clearTimeout(timeout)};
-  const frame=wire.find(m=>m.to==='v'&&JSON.parse(m.raw).payload.type==='ai-clip-caption');assert(frame);receiver.receive('p',frame.raw);assert.equal(receiver.captions().length,1);assert.equal(calls,1);assert.equal(modelInput.transcripts[0].text,'A shot and a goal.');assert(!JSON.stringify(modelInput).includes('0.25'));assert.equal(receiver.captions()[0].sourceKey,source.sourceKey);
- }finally{controller.detach();producer.clear();receiver.clear();delete globalThis.__captionPipeline}
-});
 
 test('additional source alone grants exact video, audio and image exports and withdrawal fences queued decisions',async()=>{
  const identity=await createSourceIdentity(),source={member:'e'.repeat(64),sourceKey:identity.publicKey,generation:1},all=new Map(),wire=[],hubs=new Map(),peers=['p','v','r'];let authorized=true,consent=false,generation=1;

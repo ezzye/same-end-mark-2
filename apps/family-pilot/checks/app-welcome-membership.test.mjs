@@ -458,10 +458,15 @@ test('direct-entry upgrade race resets provisional role and displays full-room s
  }finally{await f.close()}
 });
 
-test('a direct post link opens Home only after confirmed expiry', async () => {
- const { location: oldLocation, fetch: oldFetch, history: oldHistory } = globalThis;
+test('a direct post link shows Home for confirmed expiry, stop or host-away', async () => {
+ const { location: oldLocation, fetch: oldFetch, history: oldHistory, sessionStorage: oldStorage } = globalThis;
  try {
-  for (const kind of ['expired', 'temporary', 'network']) {
+  const unavailable = {
+   expired: { status: 410, code: 'room-expired', notice: 'This room has ended.' },
+   stopped: { status: 410, code: 'room-sharing-stopped', notice: 'The host has stopped sharing.' },
+   away: { status: 503, code: 'room-host-away', notice: 'The host is away.' },
+  };
+  for (const kind of ['expired', 'stopped', 'away', 'temporary', 'network']) {
    elements.clear();
    globalThis.window = new EventTarget();
    window.top = window;
@@ -472,28 +477,50 @@ test('a direct post link opens Home only after confirmed expiry', async () => {
    globalThis.history = { replaceState(_state, _title, path) { location.href = new URL(path, location.href).href; } };
    const notice = document.getElementById('home-ended-notice');
    notice.hidden = true;
+   const sessionKey = 'V'.repeat(43);
+   const keySlot = 'same-end-direct-viewer-session-v2';
+   const savedSession = new Map([[keySlot, JSON.stringify({
+    roomId: 'r'.repeat(22),
+    key: sessionKey,
+    expiresAt: Date.now() + 60000,
+    publicKey: globalThis.__membershipSigningIdentity.publicKey,
+    privateKey: Buffer.from(await crypto.subtle.exportKey('pkcs8', fixtureKeys.privateKey)).toString('base64url'),
+   })]]);
+   globalThis.sessionStorage = {
+    getItem: key => savedSession.get(key) ?? null,
+    setItem: (key, value) => savedSession.set(key, value),
+    removeItem: key => savedSession.delete(key),
+   };
    let lookups = 0;
    globalThis.fetch = async (url, init) => {
     const path = new URL(url, location.origin).pathname;
-    if (path === '/api/config') return { ok: true, json: async () => ({ testMode: false, maxPeers: 8, signalPath: '/signal' }) };
+    if (path === '/api/config') return { ok: true, json: async () => ({ testMode: false, maxPeers: 8, signalPath: '/signal', roomSharing: 1, viewerResume: true }) };
     assert.equal(path, '/api/directory');
     if (init?.method !== 'POST') return { ok: true, json: async () => ({ rooms: [] }) };
-    assert.equal(JSON.parse(init.body).action, 'direct-resolve');
+    const request = JSON.parse(init.body);
+    assert.equal(request.action, 'direct-resolve');
+    assert.equal(request.viewerSessionKey, sessionKey);
+    assert.equal(request.resume, false, 'a saved key does not turn a new link visit into an in-room reconnect');
     lookups++;
     if (kind === 'network') throw new TypeError('The room service could not be reached');
-    return kind === 'temporary'
-     ? { ok: false, status: 503, json: async () => ({ error: 'Could not check this room. Try again.' }) }
-     : { ok: false, status: 410, json: async () => ({ code: 'room-expired', error: 'This room has ended.' }) };
+    const ended = unavailable[kind];
+    return ended
+     ? { ok: false, status: ended.status, json: async () => ({ code: ended.code, error: ended.notice }) }
+     : { ok: false, status: 503, json: async () => ({ error: 'Could not check this room. Try again.' }) };
    };
    await import(dataUrl + '#' + (++n));
+   for (let attempt = 0; attempt < 30 && lookups === 0; attempt++) await tick();
    await tick();
    assert.equal(lookups, 1, kind);
-   assert.equal(notice.hidden, kind !== 'expired', kind);
-   assert.equal(location.href, kind === 'expired' ? 'http://localhost/' : link, kind);
+   assert.equal(notice.hidden, !unavailable[kind], kind);
+   assert.equal(location.href, kind === 'expired' || kind === 'stopped' ? 'http://localhost/' : link, kind);
    assert.equal(window.__membershipTest.getRole(), null);
-   if (kind !== 'expired') assert.match(elements.get('tune-in-status-text').textContent, /Try again/i);
+   if (unavailable[kind]) {
+    assert.equal(notice.textContent.trim(), unavailable[kind].notice);
+    assert.deepEqual(notice.children.map(child=>child.textContent), kind === 'away' ? ['Try this room again'] : []);
+   } else assert.match(elements.get('tune-in-status-text').textContent, /Try again/i);
   }
- } finally { Object.assign(globalThis, { location: oldLocation, fetch: oldFetch, history: oldHistory }); }
+ } finally { Object.assign(globalThis, { location: oldLocation, fetch: oldFetch, history: oldHistory, sessionStorage: oldStorage }); }
 });
 
 test('an active room survives a temporary disconnect and returns Home at its confirmed expiry', async () => {

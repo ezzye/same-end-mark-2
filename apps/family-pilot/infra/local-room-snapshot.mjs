@@ -6,7 +6,7 @@ import {randomBytes, createHmac, timingSafeEqual} from 'node:crypto';
 const MAX_BYTES = 16 * 1024 * 1024;
 const FIELDS = ['roomId', 'sourceKey', 'profile', 'expiresAtMs', 'pendingUntil', 'started',
  'listing', 'directoryRequests', 'directJoinHash', 'directGeneration', 'directDisabled',
- 'admittedViewerSessions', 'publisherRegistry', 'publisherPostIndex', 'memberBindings'];
+ 'admittedViewerSessions', 'sharing', 'publisherRegistry', 'publisherPostIndex', 'memberBindings'];
 const KEYS = new Set([...FIELDS, 'hostHash', 'viewerHash']);
 const hex = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -22,6 +22,11 @@ function validRoom(room) {
  if (room.directJoinHash !== undefined && !hex(room.directJoinHash)) return false;
  if (room.directGeneration !== undefined && !integer(room.directGeneration)) return false;
  if (room.directDisabled !== undefined && typeof room.directDisabled !== 'boolean') return false;
+ if (room.sharing !== undefined) {
+  const sharing = room.sharing;
+  if (!object(sharing) || !['active', 'stopped'].includes(sharing.state) || !integer(sharing.sequence)
+   || sharing.sequence < 1 || !/^[A-Za-z0-9_-]{16}$/.test(sharing.hostId)) return false;
+ }
  if (room.listing !== undefined && !object(room.listing)) return false;
  if (room.directoryRequests !== undefined && (!Array.isArray(room.directoryRequests) || room.directoryRequests.length > 24)) return false;
  if (room.admittedViewerSessions !== undefined && (!Array.isArray(room.admittedViewerSessions) || room.admittedViewerSessions.length > 256

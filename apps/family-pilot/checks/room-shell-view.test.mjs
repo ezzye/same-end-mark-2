@@ -108,11 +108,11 @@ test('the page has one Leave control and one settings entry point for secondary 
   assert.equal([...room.matchAll(/>Leave room<\/button>/g)].length, 1);
   assert.match(room, /id="room-controls" class="room-rail"><summary>Room settings<\/summary>/);
   const settings = room.slice(room.indexOf('<details id="room-controls"'));
-  for (const id of ['publisher-request','clip-storage-delete','diagnostics','rejoin']) {
+  for (const id of ['clip-storage-delete','diagnostics','rejoin']) {
     assert.doesNotMatch(room.slice(0, room.indexOf('<details id="room-controls"')), new RegExp('id="'+id+'"'));
     assert.match(settings, new RegExp('id="'+id+'"'));
   }
   assert.match(room.slice(0, room.indexOf('<details id="room-controls"')), /id="moments-start"[^>]*>Share screen and sound/);
-  assert.doesNotMatch(room, /id="(?:manual-clip-options|manual-capture-actions|rounds-start|rounds-stop|clip-record|clip-finish|clip-cancel)"/);
+  assert.doesNotMatch(room, /id="(?:publisher-request|publisher-panel|publisher-start|publisher-stop|unified-add-tab|manual-clip-options|manual-capture-actions|rounds-start|rounds-stop|clip-record|clip-finish|clip-cancel)"/);
   assert.doesNotMatch(html, /Find a live room|Private watch rooms|>Private room</);
 });

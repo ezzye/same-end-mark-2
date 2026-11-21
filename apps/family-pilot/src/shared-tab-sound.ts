@@ -1,10 +1,10 @@
-type CaptureScope = 'story' | 'additional' | 'cast';
+type CaptureScope = 'story' | 'cast';
 
-/** Route the selected tab's captured audio locally while the room is hidden.
- * Browsers do not tell the room which other tab the sharer has selected. */
+/** Give the source the speakers until a sound-bearing post is playing. */
 export function createSharedTabSound(deps: {
   document: Pick<Document, 'hidden' | 'addEventListener'>;
   setRoomQuiet: () => void;
+  postPlaying: () => boolean;
   retryChanged?: (state: 'hidden' | 'ready' | 'retrying') => void;
   audio?: () => HTMLAudioElement;
   audioStream?: (track: MediaStreamTrack) => MediaStream;
@@ -19,12 +19,13 @@ export function createSharedTabSound(deps: {
     blocked?: boolean;
     starting?: boolean;
   } | undefined;
-  let quiet = false, muteApplied = true, userMuted = false;
+  let quiet = false, muteApplied = true;
 
   function sync() {
     const monitor = capture?.monitor;
-    const roomQuiet = !!capture && (!capture.suppressed || deps.document.hidden);
-    const sourceAudible = !!monitor && roomQuiet && !userMuted && !capture?.blocked && !capture?.starting;
+    const roomQuiet = !!capture && (!capture.suppressed ||
+      (capture.scope === 'cast' ? deps.document.hidden : !deps.postPlaying()));
+    const sourceAudible = !!monitor && roomQuiet && !capture?.blocked && !capture?.starting;
     // Silence the output losing ownership before enabling the other one.
     if (monitor && !sourceAudible) monitor.muted = true;
     if (roomQuiet !== quiet || !muteApplied) {
@@ -102,7 +103,6 @@ export function createSharedTabSound(deps: {
     attach, detach, refresh: sync,
     get quietRoom() { return quiet; },
     get monitoring() { return !!capture?.monitor; },
-    muteSource(muted: boolean) { userMuted = muted; sync(); },
     retry() { if (capture?.blocked) startMonitor(capture); },
   };
 }
