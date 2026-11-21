@@ -115,6 +115,39 @@ test('invalid or inaccessible snapshot fails closed', () => {
  } finally { state.remove(); }
 });
 
+test('local expiry keeps only temporary proof that the old direct link ended', async t => {
+ const state = temporaryState();
+ const startTime = Date.now();
+ const clock = t.mock.method(Date, 'now', () => startTime);
+ let f;
+ try {
+  f = await start(state.path);
+  const [status, room] = await f.post('/api/rooms', {sourceKey, profile});
+  assert.equal(status, 201);
+  await f.join(room, room.hostToken);
+  const [created, link] = await f.post('/api/directory', {
+   action: 'direct-create', roomId: room.roomId, hostToken: room.hostToken
+  });
+  assert.equal(created, 200);
+  const resolve = (token = link.token) => f.post('/api/directory', {action: 'direct-resolve', roomId: room.roomId, token});
+
+  assert.equal((await resolve())[0], 200);
+  clock.mock.mockImplementation(() => room.expiresAtMs);
+  const directory = await fetch(f.base + '/api/directory');
+  assert.deepEqual(await directory.json(), {rooms: []});
+  assert.deepEqual(await resolve(), [410, {code: 'room-expired', error: 'This room has ended.'}]);
+  assert.equal((await resolve('Z'.repeat(43)))[0], 400);
+  assert.deepEqual(JSON.parse(JSON.parse(readFileSync(state.path, 'utf8')).payload), []);
+
+  await f.control.close();
+  f = await start(state.path);
+  assert.equal((await resolve())[0], 400);
+ } finally {
+  clock.mock.restore();
+  await cleanup(f, state);
+ }
+});
+
 test('write failure rejects creation and leaves coordinator unavailable until restart', async () => {
  const state = temporaryState();
  const f = await start(state.path);

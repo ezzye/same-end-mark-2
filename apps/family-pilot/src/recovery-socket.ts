@@ -47,6 +47,7 @@ export function awaitOpenRecoverySocket(socket: WebSocket, signal: AbortSignal, 
 export const STARTUP_CONTROL_LIMITS = { count: 64, bytes: 1024 * 1024, frame: 30 * 1024 };
 
 export interface RecoveryWelcome {
+  assertReady(): void;
   /** Consume arrival order, including frames delivered during asynchronous room teardown. */
   adopt(receive: (event: MessageEvent<string>) => Promise<void>): Promise<void>;
   dispose(): void;
@@ -56,6 +57,9 @@ type RecoveryRoom = {roomId: string; sourceKey: string; profile?: string};
 type RecoveryRole = 'host' | 'viewer';
 type RecoveryRejection = 'denied' | 'unconfirmed';
 const accessDenialCodes = new Set(['unauthorized', 'access-denied', 'room-expired']);
+export class RoomAdmissionError extends Error {
+  constructor(readonly code: string, message: string) { super(message); }
+}
 export function isRecoveryAccessDenied(code: unknown): boolean {
   return typeof code === 'string' && accessDenialCodes.has(code);
 }
@@ -78,13 +82,21 @@ function matchesWelcome(m: any, room: RecoveryRoom, role: RecoveryRole, priorRev
   });
 }
 
+export function awaitRoomSwitchWelcome(
+  socket: WebSocket, signal: AbortSignal, room: RecoveryRoom, authenticate: () => void, timeoutMs?: number,
+) {
+  return awaitRecoveryWelcome(socket, signal, room, 'viewer', authenticate, () => {}, () => {}, timeoutMs, true);
+}
+
 /** Authenticate a candidate without disturbing still-authorised RTC lanes. */
 export function awaitRecoveryWelcome(socket: WebSocket, signal: AbortSignal, room: RecoveryRoom, role: RecoveryRole,
-    authenticate: () => void, rejected: (status: RecoveryRejection) => void, departed: (id: string, revision: number) => void, timeoutMs = 15_000): Promise<RecoveryWelcome> {
+    authenticate: () => void, rejected: (status: RecoveryRejection) => void, departed: (id: string, revision: number) => void,
+    timeoutMs = 15_000, switching = false): Promise<RecoveryWelcome> {
   return new Promise((resolve, reject) => {
     const frames: MessageEvent<string>[] = [];
     const revisions = new Map<string, number>();
     let membershipFloor = 0, priorRevision = 0;
+    let expiresAtMs = 0;
     let bytes = 0, welcomed = false, adopting = false, disposed = false, failure: Error | undefined;
     const encoder = new TextEncoder();
     const timer = setTimeout(() => fail('Room recovery welcome timed out'), timeoutMs);
@@ -100,9 +112,9 @@ export function awaitRecoveryWelcome(socket: WebSocket, signal: AbortSignal, roo
       frames.length = 0;
       revisions.clear();
     }
-    function fail(message: string) {
+    function fail(reason: string | Error) {
       if (disposed) return;
-      failure = new Error(message);
+      failure = typeof reason === 'string' ? new Error(reason) : reason;
       dispose();
       socket.close();
       reject(failure);
@@ -110,11 +122,21 @@ export function awaitRecoveryWelcome(socket: WebSocket, signal: AbortSignal, roo
     function onAbort() { fail('Room recovery cancelled'); }
     function onError() { fail('Room recovery socket unavailable'); }
     function onClose(event: CloseEvent) {
+      if (switching && event.code === 1008 && event.reason === 'Room expired') {
+        return fail(new RoomAdmissionError('room-expired', 'This room has ended.'));
+      }
       if (event.code === 1008) rejected(event.reason === 'Room expired' ? 'denied' : 'unconfirmed');
       fail('Room recovery socket closed');
     }
+    function assertReady() {
+      if (!welcomed || disposed || socket.readyState !== 1) {
+        throw failure ?? new Error('The room connection closed');
+      }
+      if (expiresAtMs <= Date.now()) throw new RoomAdmissionError('room-expired', 'This room has ended.');
+    }
     async function adopt(receive: (event: MessageEvent<string>) => Promise<void>) {
-      if (!welcomed || adopting || disposed) throw failure ?? new Error('Room recovery was cancelled');
+      if (adopting) throw new Error('The room connection is already in use');
+      assertReady();
       adopting = true;
       while (frames.length) {
         await receive(frames.shift()!);
@@ -132,17 +154,25 @@ export function awaitRecoveryWelcome(socket: WebSocket, signal: AbortSignal, roo
       try {
         const m = JSON.parse(raw);
         if (m?.type === 'error') {
+          if (switching && ['room-full', 'room-unavailable', 'room-ended', 'room-expired'].includes(m.code)) {
+            const message = typeof m.message === 'string' ? m.message : 'Could not join this room.';
+            return fail(new RoomAdmissionError(m.code, message));
+          }
           if (m.code !== 'room-full') rejected(isRecoveryAccessDenied(m.code) ? 'denied' : 'unconfirmed');
           return fail('Room recovery request rejected');
         }
         if (m?.type === 'welcome') {
           if (welcomed || !matchesWelcome(m, room, role, priorRevision)) return fail('Invalid room recovery welcome');
           validateWelcomeIceConfig(m);
+          if (switching && !m.peers.some((peer: { role: RecoveryRole }) => peer.role === 'host')) {
+            return fail(new RoomAdmissionError('room-unavailable', 'The sharer is temporarily away.'));
+          }
           welcomed = true;
+          expiresAtMs = m.expiresAtMs;
           membershipFloor = m.revision;
           revisions.clear();
-          // The intentional handover aborts the previous session's signal.
-          signal.removeEventListener('abort', onAbort);
+          // A recovery handover aborts its old session's signal. A switch has a separate signal.
+          if (!switching) signal.removeEventListener('abort', onAbort);
         } else if (m?.type === 'peer-left' || m?.type === 'peer-joined') {
           if (m.type === 'peer-joined' && !validPeer(m.peer)) return fail('Invalid room membership update');
           const id = m.type === 'peer-left' ? m.id : m.peer.id;
@@ -156,7 +186,7 @@ export function awaitRecoveryWelcome(socket: WebSocket, signal: AbortSignal, roo
         }
         frames.push(event);
         bytes += length;
-        if (m.type === 'welcome') resolve({adopt, dispose});
+        if (m.type === 'welcome') resolve({assertReady, adopt, dispose});
       } catch { fail('Invalid room recovery message'); }
     }
     socket.addEventListener('message', onMessage);

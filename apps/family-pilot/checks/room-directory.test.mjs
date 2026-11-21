@@ -60,6 +60,28 @@ test('one link is stable across repeated and concurrent preparation; revocation 
  const second=data(await action('direct-create',{hostToken:r.hostToken})).token;assert.notEqual(second,first);
  assert.equal((await action('direct-create',{token:first})).statusCode,400);
 });
+test('a matching direct link confirms expiry while missing or invalid links stay unconfirmed', async () => {
+ const f=fixture(),r=await f.create();
+ await f.connect('host',await f.ticket(r,r.hostToken));
+ assert.equal((await f.auth('host',r,r.hostToken)).statusCode,200);
+ const action=(action,fields={})=>f.http('/api/directory',{action,roomId:r.roomId,...fields});
+ const {token}=data(await action('direct-create',{hostToken:r.hostToken}));
+
+ f.setTime(r.expiresAtMs-1);
+ assert.equal((await action('direct-resolve',{token})).statusCode,200);
+ f.setTime(r.expiresAtMs);
+ const expired=await action('direct-resolve',{token});
+ assert.equal(expired.statusCode,410);
+ assert.deepEqual(data(expired),{code:'room-expired',error:'This room has ended.'});
+ assert.equal((await action('direct-resolve',{token:'Z'.repeat(43)})).statusCode,400);
+ assert.equal((await action('direct-create',{hostToken:r.hostToken})).statusCode,400);
+ assert.deepEqual(data(await f.http('/api/directory')).rooms,[]);
+
+ f.db.delete('ROOM#'+r.roomId);
+ const missing=await action('direct-resolve',{token});
+ assert.equal(missing.statusCode,400);
+ assert.equal(data(missing).code,undefined);
+});
 test('resolve leaves full and stale membership decisions to authoritative join',async()=>{
  const f=fixture(),r=await f.create();await f.connect('host',await f.ticket(r,r.hostToken));await f.auth('host',r,r.hostToken);
  const action=(action,extra={})=>f.http('/api/directory',{action,roomId:r.roomId,...extra});const cap=data(await action('direct-create',{hostToken:r.hostToken})).token;

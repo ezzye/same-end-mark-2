@@ -1,9 +1,10 @@
+import {roomTimeLeft} from './room-home';
 import {parsePublicRoomRoute} from './public-room-link';
 import {directoryJoinLink} from './room-access';
 
 type Host={roomId:string;hostToken:string};
 type RequestRecord={roomId:string;id:string;token:string;title:string};
-export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()=>true}:{request:(body?:object)=>Promise<any>;host:()=>Host|null;join:(url:string,title?:string)=>Promise<void>;ready?:()=>boolean;canEnter?:()=>boolean}){
+export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()=>true,canBrowse=canEnter,browsingFromRoom=()=>false}:{request:(body?:object)=>Promise<any>;host:()=>Host|null;join:(url:string,title?:string)=>Promise<void>;ready?:()=>boolean;canEnter?:()=>boolean;canBrowse?:()=>boolean;browsingFromRoom?:()=>boolean}){
  const el=(id:string)=>document.getElementById(id)!;
  const pending=new Map<string,RequestRecord>();let refreshing=false,checking=false,openedTarget='',entryGeneration=0;
  // Consented listings use a separate admission capability; the visible link names the room only.
@@ -16,12 +17,12 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
   if(generation!==entryGeneration||location.href!==route||!canEnter())return;
   await join(href,title);status.textContent=''}catch(e){status.textContent=(e as Error).message||'This room could not be opened.'}}
  const sameHost=(expected:Host)=>{const active=host();return active?.roomId===expected.roomId&&active.hostToken===expected.hostToken;};
- const currentRoute=()=>parsePublicRoomRoute(location.search||'',location.hash||'');
+ const currentRoute=()=>browsingFromRoom()?{kind:'none' as const}:parsePublicRoomRoute(location.search||'',location.hash||'');
  const node=(tag:string,text?:string)=>{const n=document.createElement(tag);if(text)n.textContent=text;return n;};
  const button=(label:string,action:()=>Promise<void>)=>{const b=document.createElement('button');b.type='button';b.textContent=label;b.onclick=()=>{b.disabled=true;void action().catch(e=>{el(host()?'directory-request-status':'directory-status').textContent=e.message;}).finally(()=>{b.disabled=false;});};return b;};
  // A viewer already in a room has no use for a fresh homepage directory.
  // Protect a visitor's form even if they move focus before a slow poll returns.
- const browsing = () => !host() && canEnter();
+ const browsing = () => !host() && canBrowse();
  function visitorIsEditing() {
   const list = el('directory-rooms');
   return !!document.activeElement?.closest('#directory-rooms') ||
@@ -38,12 +39,12 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
    const data = await request();
    if (!stillNeeded()) return;
    const route=currentRoute();el('directory-rooms').replaceChildren();const rooms=route.kind==='target'?data.rooms.filter((room:{roomId:string})=>room.roomId===route.roomId):route.kind==='invalid'?[]:data.rooms;el('directory-status').textContent=route.kind!=='none'&&!rooms.length?'This room is unavailable or no longer listed.':route.kind==='target'?(rooms.some((room:{roomId:string;share?:unknown;participants:number;capacity:number})=>roomHref(room)&&room.participants<room.capacity)?'Opening this room…':rooms.some(roomHref)?'This room is full.':'Request an invitation below. The host of this room approves each visitor.'):data.rooms.length?`${data.rooms.length} room${data.rooms.length===1?'':'s'} listed. Choose a room to join or request an invitation.`:'No rooms listed right now. Have a room link? Open it below.';
- for(const room of rooms){const card=node('article');card.className='directory-card';card.append(node('span','● Host connected'),node('h3',room.title),node('p',room.description),node('p',`Hosted by ${room.host} · ${room.participants}/${room.capacity} in room`));const href=roomHref(room),full=room.participants>=room.capacity;
+ for(const room of rooms){const card=node('article');card.className='directory-card';card.append(node('span','● Host connected'),node('h3',room.title),node('p',room.description),node('p',`Hosted by ${room.host} · ${room.participants}/${room.capacity} in room${room.expiresAtMs ? ' · '+roomTimeLeft(room.expiresAtMs) : ''}`));const href=roomHref(room),full=room.participants>=room.capacity;
   if(href){const link=full?node('p','Room full'):document.createElement('a'),status=node('p');link.className='directory-join';status.setAttribute('role','status');
    if(!full&&link instanceof HTMLAnchorElement){link.textContent='Join room';const publicUrl=new URL('/',location.origin);publicUrl.searchParams.set('publicRoom',room.roomId);link.href=publicUrl.href;link.onclick=e=>{if(e.metaKey||e.ctrlKey||e.shiftKey||e.altKey||e.button)return;e.preventDefault();void enter(href,room.title,status)}}
    card.append(link,status);el('directory-rooms').append(card);
    // A link to one listed room goes straight in, once per page.
-   if(route.kind==='target'&&!full&&!host()&&openedTarget!==room.roomId){openedTarget=room.roomId;void enter(href,room.title,status)}
+   if(!browsingFromRoom()&&route.kind==='target'&&!full&&!host()&&openedTarget!==room.roomId){openedTarget=room.roomId;void enter(href,room.title,status)}
    continue}
   card.append(node('p','This room requires an invitation request. The host approves each visitor.'));
   const form=document.createElement('form');const name=document.createElement('input'),message=document.createElement('textarea');name.name='name';name.required=true;name.maxLength=60;message.name='message';message.maxLength=300;const nameLabel=node('label','Your display name');nameLabel.append(name);const messageLabel=node('label','Message to the host (optional)');messageLabel.append(message);const submit=document.createElement('button');submit.textContent=room.participants>=room.capacity?'Room full':pending.has(room.roomId)?'Request sent':'Request invitation';submit.disabled=room.participants>=room.capacity||pending.has(room.roomId);const status=node('p');status.setAttribute('role','status');form.append(nameLabel,messageLabel,submit,status);form.onsubmit=async e=>{e.preventDefault();const current=currentRoute();if(current.kind==='invalid'||current.kind==='target'&&current.roomId!==room.roomId){status.textContent='This room is unavailable.';return}submit.disabled=true;try{const result=await request({action:'request',roomId:room.roomId,name:name.value,message:message.value});pending.set(room.roomId,{roomId:room.roomId,id:result.id,token:result.token,title:room.title});status.textContent='Request sent. Keep this page open for the host’s reply.';submit.textContent='Request sent';}catch(e){status.textContent=(e as Error).message;submit.disabled=false;}};card.append(form);el('directory-rooms').append(card);}
@@ -82,4 +83,5 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
   if (host() || pending.size) void check();
   void refresh(true);
  }, 10000);
+ return {navigate};
 }

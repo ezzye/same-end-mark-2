@@ -27,9 +27,15 @@ for(const intent of ['paused','live'])test(`failed same-room recovery retains ${
   await f.api.leave();assert.equal(b.closed,1);assert.equal(b.plays,0);assert.equal(f.api.retained(),undefined);assert.equal(f.api.soundEnabled(),true);
  }finally{globalThis.WebSocket=old}
 });
-test('failed different-room join retires old owned audio',async()=>{
+test('an unreachable different room leaves the active sound and position available',async()=>{
  const f=await fixture(),b=bridge(),old=globalThis.WebSocket;config(f);f.api.setupRecovery(invite(),b);
- try{globalThis.WebSocket=class {static OPEN=1;constructor(){throw Error('offline')}};await assert.rejects(f.api.joinInvitation(invite('other','B'.repeat(43))),/offline/);assert.equal(b.closed,1);assert.equal(b.plays,0);assert.equal(f.api.retained(),undefined);assert.equal(f.api.soundEnabled(),true)}finally{globalThis.WebSocket=old}
+ try{
+  globalThis.WebSocket=class {static OPEN=1;constructor(){throw Error('offline')}};
+  await assert.rejects(f.api.joinInvitation(invite('other','B'.repeat(43))),/offline/);
+  assert.equal(b.closed,0);assert.equal(b.suspended,0);assert.equal(b.plays,0);
+  assert.equal(f.api.retained(),b);assert.equal(b.status().receiver.ledger.cursor,17.25);
+  assert.equal(f.api.soundEnabled(),true);
+ }finally{globalThis.WebSocket=old}
 });
 test('intentional leave during a pending reconnect fences late socket callbacks',async()=>{
  const f=await fixture(),b=bridge(),old=globalThis.WebSocket;config(f);f.api.setupRecovery(invite(),b);let socket;
