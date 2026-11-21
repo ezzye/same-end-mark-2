@@ -21,9 +21,19 @@ test('peer removal, replacement, inactive owner and close fence pending retries'
  let now=100000,current=true,calls=0;const r=createLiveAudioRoom({selfId:'a',roomId:'r',sourceKey:'x',iceServers:[],current:()=>current,canForward:()=>false,now:()=>now,clock:()=>now,send:()=>{calls++;return false}});
  r.ready('b');r.forgetPeer('b');now+=3000;r.tick();assert.equal(calls,1);r.ready('b');current=false;now+=3000;r.tick();assert.equal(calls,2);current=true;r.forgetPeer('b');now+=3000;r.tick();assert.equal(calls,2);r.ready('b');r.close();now+=3000;r.tick();assert.equal(calls,3);
 });
-test('retry eligibility remains bounded by seven existing peer slots',()=>{
- let now=100000,calls=0;const r=createLiveAudioRoom({selfId:'a',roomId:'r',sourceKey:'x',iceServers:[],current:()=>true,canForward:()=>false,now:()=>now,clock:()=>now,send:()=>{calls++;return false}});
- try{for(let i=0;i<8;i++)r.ready('peer'+i);assert.equal(calls,7);now+=3000;r.tick();assert.equal(calls,14)}finally{r.close()}
+test('each ready peer gets audio hello retries, including later arrivals',()=>{
+ let now=100000;
+ const calls=new Map();
+ const room=createLiveAudioRoom({selfId:'a',roomId:'r',sourceKey:'x',iceServers:[],current:()=>true,canForward:()=>false,now:()=>now,clock:()=>now,
+  send:id=>{calls.set(id,(calls.get(id)??0)+1);return false}});
+ const ids=Array.from({length:12},(_,i)=>'peer'+i);
+ try{
+  for(const id of ids)room.ready(id);
+  assert.deepEqual(ids.map(id=>calls.get(id)),ids.map(()=>1));
+  room.forgetPeer(ids[0]);
+  now+=3000;room.tick();
+  assert.deepEqual(ids.map(id=>calls.get(id)),[1,...ids.slice(1).map(()=>2)]);
+ }finally{room.close()}
 });
 test('a rejected hello reply is retried without disturbing an admitted initial hello',async()=>{
  let now=100000,calls=0;globalThis.__connects=[];const r=createLiveAudioRoom({selfId:'a',roomId:'r',sourceKey:'x',iceServers:[],current:()=>true,canForward:()=>false,now:()=>now,clock:()=>now,send:()=>++calls!==2});
