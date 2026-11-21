@@ -4,6 +4,8 @@ const control='https://control.example',ai='https://ai.example',domain='www.same
 test('public HTML distinguishes release, local preview and legacy pages',async()=>{
  const options={template:await readFile('index.html','utf8'),controlOrigin:control,aiOrigin:ai,appPath:'/app-0123456789abcdef.js'};
  const sourceCommit='a'.repeat(40);
+ const head=renderPagesIndex({...options,sourceCommit}).split('</head>')[0];
+ assert.deepEqual(head.match(/<meta\b[^>]*\bname=["']robots["'][^>]*>/gi),['<meta name="robots" content="noindex">']);
  assert(renderPagesIndex({...options,sourceCommit}).includes(`name="same-end-source-commit" content="${sourceCommit}"`));
  assert(renderPagesIndex({...options,sourceCommit:null}).includes('name="same-end-source-commit" content="local-preview"'));
  assert(!renderPagesIndex(options).includes('same-end-source-commit'));
