@@ -110,7 +110,12 @@ test('AWS day room opts in, keeps its link and owner through hour four, and refu
  assert.equal(welcome.expiresAtMs,r.expiresAtMs);
  assert.equal(welcome.peers.length,7);
  f.advance(r.expiresAtMs-f.now());
- assert.equal((await resolve()).statusCode,400);
+ const expired=await resolve();
+ assert.equal(expired.statusCode,410);
+ assert.deepEqual(JSON.parse(expired.body),{code:'room-expired',error:'This room has ended.'});
+ const unauthorized=await f.http('/api/directory',{action:'direct-resolve',roomId:r.roomId,token:'x'.repeat(43)});
+ assert.equal(unauthorized.statusCode,400);
+ assert.equal(JSON.parse(unauthorized.body).code,undefined);
  assert.equal((await f.http('/api/socket-ticket',request)).statusCode,403);
  assert.equal((await f.socket('owner-returned',{type:'ping'})).statusCode,403);
 });

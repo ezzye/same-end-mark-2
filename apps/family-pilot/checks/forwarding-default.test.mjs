@@ -24,10 +24,12 @@ const stubs={
 };
 
 const source=await readFile('src/app.ts','utf8');
-const connectCall="await connectRoom(info,'viewer',forwarding,controller.signal,undefined,preserved,prepared)";
+const connectCall=/await connectRoom\(\s*info,\s*'viewer',\s*forwarding,\s*controller\.signal,\s*undefined,\s*preserved,\s*prepared\s*\)/;
+const audioMeasurement=/if\s*\(\s*config\.testMode\s*&&\s*roomProfile\s*!==\s*CHAT_ROOM_PROFILE\s*\)\s*enableAudioMeasurement\(\);/;
 assert.equal(source.split(connectCall).length,2,'viewer connect boundary must match exactly once');
+assert.equal(source.split(audioMeasurement).length,2,'audio measurement boundary must match exactly once');
 const app=source.replace(connectCall,'await globalThis.__fixture.connect(forwarding,controller.signal)')
-  .replace('if(config.testMode&&roomProfile!==CHAT_ROOM_PROFILE)enableAudioMeasurement();','');
+  .replace(audioMeasurement,'');
 assert.notEqual(app,source);
 const built=await build({stdin:{contents:app,resolveDir:process.cwd()+'/src',sourcefile:'app.ts',loader:'ts'},
   bundle:true,platform:'node',format:'esm',write:false,alias:{punycode:'punycode/'},
