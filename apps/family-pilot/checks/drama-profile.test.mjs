@@ -53,9 +53,9 @@ test('a drama passage the check does not support is not published',async()=>{
 });
 
 test('in a film, sport words in the dialogue do not cut clips; the host choice decides',async()=>{
- const source=await readFile(new URL('../src/clip-context-moments.ts',import.meta.url),'utf8'),older=await readFile(new URL('../src/clip-moments.ts',import.meta.url),'utf8'),app=await readFile(new URL('../src/app.ts',import.meta.url),'utf8'),html=await readFile(new URL('../index.html',import.meta.url),'utf8');
+ const source=await readFile(new URL('../src/clip-context-moments.ts',import.meta.url),'utf8'),older=await readFile(new URL('../src/clip-moments.ts',import.meta.url),'utf8'),app=await readFile(new URL('../src/app.ts',import.meta.url),'utf8');
  assert.match(source,/if\(deps\.spokenCues\?\.\(\)===false\)\{r\.adjacentScore\.reset\(\);return\}\n\s*const individual=momentSpeechHint/);assert.match(older,/deps\.spokenCues\?\.\(\) === false/);
- assert.match(app,/spokenCues:\(\)=>!dramaProfile\(\)/);assert.match(app,/chosen==='drama'\?'drama'/);assert.match(html,/<option value="drama">Film or TV drama<\/option>/);
+ assert.match(app,/spokenCues:\(\)=>!dramaProfile\(\)/);assert.match(app,/const dramaProfile=\(\)=>programmeListing\.profile\(\)==='drama'/);
  const built=await build({stdin:{contents:"export {momentSpeechHint} from './src/clip-moments'",resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',write:false}).catch(()=>null);
  assert.match(app,/if\(dramaProfile\(\)&&!dramaSoundCue\(event\)\)return;/);
  const policy=await build({stdin:{contents:"export {dramaSoundCue} from './src/clip-policy'",resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',write:false});
