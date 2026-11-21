@@ -24,7 +24,7 @@ export type TimelineItem =
   | {key:string; type:'commentary'; value:CommentaryEntry};
 
 /** Local discovery order only; the bounded source stores remain authoritative. */
-export function createRoomTimeline() {
+export function createRoomTimeline(startsSavedPassage:(id:string)=>boolean=()=>false) {
   let next = 0, transcriptSequence = 0, lastTranscriptId: string | undefined;
   const textKeys = new Map<FeedEntry,string>();
   const entries = new Map<string,TimelineItem>();
@@ -178,7 +178,7 @@ export function createRoomTimeline() {
       // Start a new pending passage at a standalone editorial heading, so the
       // heading is not stranded at the previous card's member limit.
       const candidate=newEditorialLead?undefined:(incomplete?prior:last);
-      const append=candidate?.type==='transcript'&&!candidate.value.uncertainStart&&canAppendTranscript(candidate.value,value);
+      const append=!startsSavedPassage(value.id)&&candidate?.type==='transcript'&&!candidate.value.uncertainStart&&canAppendTranscript(candidate.value,value);
       const key=append?candidate!.key:`transcript:${++transcriptSequence}`;
       if(append&&candidate?.type==='transcript'){
         const previousText=candidate.value.members.map(x=>x.text).join(' ');
@@ -233,7 +233,7 @@ export function createRoomTimeline() {
       for(const item of ordered){
         if(item.type!=='transcript'||item.value.members.length<2){rebuilt.push(item);continue}
         const groups:TranscriptPassage[]=[];
-        for(const member of item.value.members){const current=groups.at(-1);if(current&&!unresolvedEditorialLead(member.text)&&!correctionLead(member.text)&&canAppendTranscript(current,member))current.members.push(member);else groups.push({members:[member]})}
+        for(const member of item.value.members){const current=groups.at(-1);if(current&&!startsSavedPassage(member.id)&&!unresolvedEditorialLead(member.text)&&!correctionLead(member.text)&&canAppendTranscript(current,member))current.members.push(member);else groups.push({members:[member]})}
         if(item.value.uncertainStart)groups[0].uncertainStart=true;
         item.value=groups[0];rebuilt.push(item);
         for(const group of groups.slice(1)){

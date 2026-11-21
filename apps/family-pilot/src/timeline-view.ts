@@ -853,13 +853,13 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     for(const kind of ['get','skip','play'] as const){const button=row.buttons[kind],isDisabled=String(disabled[kind]),label=`${kind==='get'?(socialFeed?getVideoLabel(manualGet,manualProgress,manualFailed):'Get clip'):kind==='skip'?'Skip':socialFeed?'Play video':'Play'}: ${reference}`;if(button.getAttribute('aria-disabled')!==isDisabled)button.setAttribute('aria-disabled',isDisabled);if(button.getAttribute('aria-label')!==label)button.setAttribute('aria-label',label)}
   }
   let directorItems:readonly TimelineItem[]=[];
-  function render(items:readonly TimelineItem[]){
+  function render(items:readonly TimelineItem[],restoreOrder=false){
     // Include DOM visibility and insertion changes in the same owned layout as
     // anchor restoration: browser scroll clamping can happen before restore.
     const previous=renderPosition;renderPosition=undefined;
-    try{if(directorScroll?.write)directorScroll.write(()=>renderItems(items));else renderItems(items)}finally{renderPosition=previous}
+    try{if(directorScroll?.write)directorScroll.write(()=>renderItems(items,restoreOrder));else renderItems(items,restoreOrder)}finally{renderPosition=previous}
   }
-  function renderItems(items:readonly TimelineItem[]){
+  function renderItems(items:readonly TimelineItem[],restoreOrder:boolean){
     // All clip rows in this synchronous render use the same local time settings.
     let clipClock:Intl.DateTimeFormat|undefined;
     lastItems=items;directorItems=items;
@@ -1169,6 +1169,18 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
       const node=rows.get(item.key)?.element;if(!node)continue;
       if(item.type==='commentary'&&item.value.version==='semk2-commentary/4'&&item.value.dialogue&&node.nextElementSibling!==nextDialogueAnchor&&!(active&&node.contains(active)))container.insertBefore(node,nextDialogueAnchor);
       nextDialogueAnchor=node;
+    }
+    if(restoreOrder){
+      // Rows may already be mounted when the disk returns their saved positions.
+      // Move existing nodes so a decoded image, open details or draft survives.
+      const atomicMove=(container as HTMLElement & {moveBefore?:(node:Node,before:Node|null)=>void}).moveBefore;
+      for(const [index,item] of displayItems.entries()){
+        const element=rows.get(item.key)?.element,before=container.children[index];
+        if(!element||element===before)continue;
+        if(atomicMove){atomicMove.call(container,element,before??null);continue}
+        if(active&&element.contains(active)||element.querySelector?.('video[src],audio[src]'))continue;
+        container.insertBefore(element,before??null);
+      }
     }
     renderProgrammeStillRecovery(displayItems);
     const visibleItems=displayItems.filter(item=>!rows.get(item.key)?.element.hidden);

@@ -28,7 +28,9 @@ export function createHostSharingState() {
       tell();
     },
     acknowledge(channel: Channel, value: unknown, seq: unknown) {
-      if (socket === channel && value === state && seq === sequence) acknowledged = true;
+      if (acknowledged || socket !== channel || value !== state || seq !== sequence) return false;
+      acknowledged = true;
+      return true;
     },
     retry: tell,
     clear() { room = ''; state = undefined; socket = undefined; acknowledged = false; },

@@ -1,10 +1,12 @@
 import canonicalize from 'canonicalize';
 import {ROOM_ID_PATTERN} from '../room-profile.mjs';
 import {b64,verifySourceSignature} from './authority';
-import {CLIP_JPEG_MAX_BYTES} from './clip-jpeg';
+import {CLIP_JPEG_MAX_BYTES,validateClipJpeg} from './clip-jpeg';
+import {verifyObjectBytes} from './object-integrity';
 import type {ObjectDescriptor} from './contracts';
 
 export const PROGRAMME_STILL_ID = /^[A-Za-z0-9_-]{43}$/;
+export const PROGRAMME_STILL_LIMIT = 48;
 export const PROGRAMME_STILL_MAX_BYTES = CLIP_JPEG_MAX_BYTES;
 export const PROGRAMME_STILL_CAPTION_LIMIT = 600;
 
@@ -67,4 +69,18 @@ export function validateProgrammeStillCard(value: unknown, scope: ProgrammeStill
   const {signature,...unsigned} = card;
   if (!verifySourceSignature(signature,payload(unsigned),scope.sourceKey)) throw Error('Programme still signature rejected');
   return card;
+}
+
+export type ProgrammeStillCopy = Readonly<{card: ProgrammeStillCard; bytes?: Uint8Array}>;
+
+export function programmeStillOrder(a: ProgrammeStillCard, b: ProgrammeStillCard) {
+  return a.capturedAtMs-b.capturedAtMs || a.issuedAtMs-b.issuedAtMs || (a.stillId < b.stillId ? -1 : a.stillId > b.stillId ? 1 : 0);
+}
+
+export async function verifiedProgrammeStillBytes(bytes: Uint8Array, card: ProgrammeStillCard) {
+  if (!(bytes instanceof Uint8Array) || bytes.length !== card.imageDescriptor.lengthBytes) throw Error('Programme still size changed');
+  const verified = bytes.slice();
+  validateClipJpeg(verified,card);
+  if (!await verifyObjectBytes(verified,card.imageDescriptor)) throw Error('Programme still integrity failed');
+  return verified;
 }
