@@ -417,11 +417,9 @@ try {
   assert.equal(await host.evaluate(() => window.returnCheckCaptureCount),0,'Owner return opened the capture picker');
   await host.locator('#moments-start').waitFor();
   await board.bringToFront();
-  await card(board).getByText('Waiting for sharing',{exact:true}).waitFor();
+  await card(board).getByRole('link',{name:'Join room'}).waitFor();
   await card(board).getByText(/1 person in the room/).waitFor();
-  assert.equal(await card(board).getByRole('link',{name:'Join room'}).count(),0);
   report.checks.sameOwnerAndLinkWithoutCapture = true;
-  report.checks.waitingForShareWithoutJoin = true;
 
   if (content) {
     stage = 'restore mixed feed and verify the decoded photo with no peers';
@@ -453,19 +451,24 @@ try {
     report.checks.publicNativePhotoAndChatReturned=true;
   }
 
-  stage = 'share again and join from Home';
-  await host.bringToFront();
-  await disableRoomProviders(host);
-  await host.locator('#moments-start').click();
-  await captureAttached(host,sourceOrigin);
+  stage = 'join from Home before the owner shares another tab';
   await board.bringToFront();
   await card(board).getByRole('link',{name:'Join room'}).click();
   await Promise.all([waitPeople(host,2),waitPeople(board,2)]);
   await say(board,'Visitor chat after the owner returned.');
   await sees(host,'Visitor chat after the owner returned.');
-  await say(host,'Owner chat after sharing again.');
-  await sees(board,'Owner chat after sharing again.');
-  report.checks.recaptureAndTwoWayChat = true;
+  await say(host,'Owner chat before sharing again.');
+  await sees(board,'Owner chat before sharing again.');
+  assert.equal(await host.evaluate(() => window.returnCheckCaptureCount),0,'Chat opened the capture picker');
+  report.checks.returnedOwnerAndGuestChatWithoutCapture = true;
+
+  stage = 'share again while the visitor stays in the room';
+  await host.bringToFront();
+  await disableRoomProviders(host);
+  await host.locator('#moments-start').click();
+  await captureAttached(host,sourceOrigin);
+  await waitPeople(board,2);
+  report.checks.recaptureWithGuestStillConnected = true;
   if (content) {
     stage = 'receive restored photo across the peer connection';
     assert.deepEqual(await renderedPhoto(board),originalPhoto,'Fresh peer did not receive the restored photo');

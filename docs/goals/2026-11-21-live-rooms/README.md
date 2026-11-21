@@ -4,7 +4,7 @@ For Codex and Claude. Set from the owner's vision of 21 November and clarified a
 
 ## The product
 
-Same End is live, non-persistent social media built around what people are watching. A person shares a browser tab: a match, a film, music, or shopping on Vinted. That makes a **live room**. The room has a feed of clips, sound, pictures and writing made from the tab, and a chat. Anyone can open the home page, see the rooms that are live now, step into one, read, watch and talk, step out and into another, or start their own.
+Same End is live, non-persistent social media built around what people are watching. A host can open a **live room**, send its link and chat. If they share a browser tab, the room also has a feed of clips, sound, pictures and writing from the programme. Anyone can open the home page, see the rooms that are live now, step into one, read, watch and talk, step out and into another, or start their own.
 
 Same End has no room archive. A room expires within 24 hours of creation. An exported file or a post shared elsewhere can outlive it. Its link opens the room while it is live and takes the visitor Home once the room has ended.
 
@@ -19,12 +19,12 @@ It looks like X: a home list of rooms that read like posts. It behaves like Redd
 3. **Chat.** Post text, replies and pictures, as on any social site. A visitor contributes through chat only.
 4. **Share out.** Offer the post's standalone words, any media the author permits sharing, and the link to that post in its room. Include the scheduled end time with date and time zone so it still makes sense tomorrow. If a destination cannot take all the parts, offer the media as a file and the words and link together to copy. Apply the same permission rule to a guest's picture.
 5. **Come back.** While reading a room, open Home and return to the same post, playback position and unsent draft. Joining a different room releases the old seat and stops its sound when the switch succeeds. If the other room cannot be joined, keep the original room, draft and playback available. Only one room supplies sound at a time.
-6. **Start a room.** Share a tab. No form. Before sharing, show who can join and let the sharer choose unlisted. The room learns what it is from what the sharer types in chat.
+6. **Start a room.** Open a room and invite people without selecting a tab. The host can add or stop sharing a tab at any time. Keep a shortcut for starting with a tab. Show who can join and let the host choose unlisted. The room learns what it is from what the sharer types in chat.
 
 ### When a room has ended
 
 - **Presence.** Show how many people have joined each listed room. The live room also shows how many peers this device is connected to. The service admits guests regardless of the current headcount.
-- **Temporarily unavailable.** A phone losing 5G or a sharer's laptop sleeping can interrupt a connection. Preserve the existing link and offer reconnection. When the sharer closes the room tab or loses their connection, keep a previously listed room on Home until its original expiry. Show that the host is away and how many people are still connected. Members already in it can use content they hold. Returning in the same browser restores the host’s room and invitation. If they were sharing a tab, they choose it again before the public listing offers entry. Unlisting or explicitly leaving removes the listing.
+- **Temporarily unavailable.** A phone losing 5G or a sharer's laptop sleeping can interrupt a connection. Preserve the existing link and offer reconnection. When the sharer closes the room tab or loses their connection, keep a previously listed room on Home until its original expiry. Show that the host is away and how many people are still connected. Members already in it can use content they hold. Returning in the same browser restores the host’s room and invitation. Once the host returns, guests can join again. The host chooses whether to share a tab again. Unlisting or explicitly leaving removes the listing.
 - **Ended.** Only confirmed closure or expiry sends an old room or post link Home with “This room has ended.” If the tracker cannot be reached, show the temporary connection state. At the end, remove the listing, stop serving the room and clear its temporary browser copies. An offline or closed browser clears those copies before making the room available again on its next visit. This promise covers Same End's room storage. External shares and providers have their own retention.
 
 ## The feed reads as written by a person

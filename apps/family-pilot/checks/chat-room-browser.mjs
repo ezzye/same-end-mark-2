@@ -1,18 +1,38 @@
 import {OWNED_RESOURCE_INPUTS} from './owned-resource-inputs.mjs';
-// Private chat-room integration. Local or existing deployed coordinator; no captured media.
+// Tab-free room journey with generated text, isolated Chrome profiles and no capture.
+// Run after npm run build. Set PILOT_REPORT to a fresh private absolute path.
+// PILOT_EXPECTED_RELEASE pins an expressly authorised www.sameend.com run.
+// PILOT_CHAT_JOURNEY_ONLY=1 limits a local check to the ordinary room journey.
 import assert from 'node:assert/strict';
-import {createHash} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
 import {readFile,writeFile,readdir} from 'node:fs/promises';
 import {createControlServer} from '../server.mjs';
 import {launchOwnedBrowser} from './owned-browser.mjs';
+import {openJoinSettings,openRoomSettings} from './room-settings-browser-controls.mjs';
+import {PAGE_ASSETS} from '../photo-assets.mjs';
+import {pagesIconPath,pagesRetirementWorkerPath} from '../scripts/prepare-pages.mjs';
 const executablePath=process.env.PILOT_BROWSER,version=process.env.PILOT_VERSION,reportPath=process.env.PILOT_REPORT;
-const publicMode=process.env.PILOT_PUBLIC==='1';
+const release=process.env.PILOT_EXPECTED_RELEASE;
+const publicMode=!!release;
+const recovery=!publicMode&&process.env.PILOT_CHAT_JOURNEY_ONLY!=='1';
+assert(!release||/^[a-f0-9]{40}$/.test(release),'Expected a full release commit SHA');
+assert(process.env.PILOT_PUBLIC!=='1'||publicMode,'Live checks require PILOT_EXPECTED_RELEASE');
 assert(executablePath?.startsWith('/')&&version&&reportPath?.startsWith('/'));
-const inputs=[...(await readdir('src',{recursive:true})).filter(n=>n.endsWith('.ts')).map(n=>'src/'+n),...(await readdir('.')).filter(n=>n.endsWith('.mjs')||n.endsWith('.mts')),'infra/aws-control.mjs','index.html','dist/app.js','package-lock.json','checks/chat-room-browser.mjs',...OWNED_RESOURCE_INPUTS,'checks/owned-browser-safety.mjs','checks/owned-process-native.c','checks/owned-process-native-state.mjs',executablePath,process.execPath];
+const inputs=[...(await readdir('src',{recursive:true})).filter(n=>n.endsWith('.ts')).map(n=>'src/'+n),...(await readdir('.')).filter(n=>n.endsWith('.mjs')||n.endsWith('.mts')),'infra/aws-control.mjs','index.html','dist/app.js','package-lock.json','checks/chat-room-browser.mjs','checks/room-settings-browser-controls.mjs',...OWNED_RESOURCE_INPUTS,'checks/owned-browser-safety.mjs','checks/owned-process-native.c','checks/owned-process-native-state.mjs',executablePath,process.execPath];
 const hash=b=>createHash('sha256').update(b).digest('hex');
 const hashes=async()=>Object.fromEntries(await Promise.all(inputs.map(async n=>[n,hash(await readFile(n))])));
-const before=await hashes(),control=publicMode?undefined:createControlServer({testMode:true,maxPeers:8,iceServers:[]});
-let base,secret,owned,audit,failure,stage='setup',lastMediaObservation;const failureStates=[],contexts=[],pages=[],errors=[],observations=[],checks={};
+const before=await hashes(),control=publicMode?undefined:createControlServer({testMode:true,maxPeers:8,iceServers:[],stateFile:''});
+let base,controlOrigin,trial,owned,audit,failure,stage='setup',lastMediaObservation;
+let appPath='/app.js',withdrawn=false;
+const title='Same End chat verification '+randomUUID().slice(0,8);
+const requestTimeout=()=>AbortSignal.timeout(12000);
+const directoryRooms=async()=>{
+ const response=await fetch(controlOrigin+'/api/directory?includeAway=1',{
+  headers:{Origin:new URL(base).origin},signal:requestTimeout(),
+ });
+ assert(response.ok,'Directory response failed');
+ return (await response.json()).rooms;
+};const failureStates=[],contexts=[],pages=[],errors=[],observations=[],checks={};
 const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const bounded=async(p,ms=15000)=>{let t;try{return await Promise.race([p,new Promise((_,reject)=>{t=setTimeout(()=>reject(Error('Deadline exceeded')),ms)})])}finally{clearTimeout(t)}};
 const status=p=>p.evaluate(()=>JSON.parse(document.querySelector('#diagnostics').textContent));
@@ -21,14 +41,39 @@ async function send(p,text,accepted){await p.fill('#chat-text',text);await p.cli
 async function ready(p,count){await p.waitForFunction(count=>document.querySelector('#chat-status').textContent.startsWith(count+' chat connection')&&!document.querySelector('#chat-send').disabled&&roomProbe.sockets.at(-1)?.readyState===WebSocket.OPEN&&roomProbe.channels.filter(ch=>ch.label.includes('room-chat')&&ch.readyState==='open').length>=count,count,{timeout:20000});}
 async function zeroMedia(p){const s=await status(p),probe=await p.evaluate(()=>({capture:roomProbe.capture,userMedia:roomProbe.userMedia,heads:roomProbe.heads,leaks:roomProbe.leaks,attached:[...document.querySelectorAll('video,audio')].some(e=>e.srcObject||e.currentSrc||e.getAttribute('src'))}));lastMediaObservation={profileMatches:s.profile==='semk2-room/1',received:s.receivedObjects,peerMedia:Object.fromEntries(['objectsVerified','objectsServed','bytesSent','bytesReceived','cacheBytes'].map(k=>[k,Number(s.peerStats[k]??0)])),probe,errorCount:s.errors.length};assert.equal(s.profile,'semk2-room/1');assert.equal(s.receivedObjects,0);for(const key of ['objectsVerified','objectsServed','bytesSent','bytesReceived','cacheBytes'])assert.equal(Number(s.peerStats[key]??0),0);assert.equal(probe.capture,0);assert.equal(probe.userMedia,0);assert.equal(probe.heads,0);assert.equal(probe.leaks,0);assert.equal(probe.attached,false);assert.equal(s.errors.length,0);return {mediaObjects:0,captureCalls:0,mediaHeads:0,observedCoordinatorMarkers:0};}
 try{
- if(control){await bounded(new Promise((resolve,reject)=>{control.server.once('error',reject);control.server.listen(0,'127.0.0.1',resolve)}));base=`http://127.0.0.1:${control.server.address().port}/`;}
- else{const outputs=JSON.parse(await readFile(process.env.PILOT_DEPLOYMENT_FILE,'utf8'));base=Array.isArray(outputs)?outputs.find(x=>x.OutputKey==='FrontendUrl').OutputValue:outputs.FrontendUrl;secret=(await readFile(process.env.PILOT_SECRET_FILE,'utf8')).trim();for(const [path,file]of [['/','index.html'],['/app.js','dist/app.js']]){const r=await fetch(new URL(path,base));assert(r.ok);assert.equal(hash(Buffer.from(await r.arrayBuffer())),hash(await readFile(file)),'deployed asset matches');}}
- const config=await(await fetch(new URL('/api/config',base))).json();assert.equal(config.chatRoomProfile,'semk2-room/1');assert.equal(config.roomChatVersion,1);assert.equal(config.testMode,!publicMode);
- owned=await launchOwnedBrowser({executablePath,version,label:'chat-room',args:['--autoplay-policy=no-user-gesture-required','--disable-background-timer-throttling','--disable-renderer-backgrounding']});
+ if(control){
+  await bounded(new Promise((resolve,reject)=>{control.server.once('error',reject);control.server.listen(0,'127.0.0.1',resolve)}));
+  base=`http://127.0.0.1:${control.server.address().port}/`;
+  controlOrigin=new URL(base).origin;
+ }else{
+  base='https://www.sameend.com/';
+  const manifestResponse=await fetch(new URL('/manifest.json',base),{cache:'no-store',signal:requestTimeout()});
+  assert(manifestResponse.ok,'Could not fetch the live manifest');
+  const manifest=await manifestResponse.json();
+  assert.equal(manifest.sourceCommit,release,'Live manifest differs from the requested release');
+  assert.match(manifest.controlOrigin,/^https:\/\/[a-z0-9-]+\.lambda-url\.[a-z0-9-]+\.on\.aws$/);
+  const bundle=await readFile('dist/app.js');
+  appPath='/app-'+hash(bundle).slice(0,16)+'.js';
+  assert.equal(manifest.appPath,appPath,'Live manifest differs from the local bundle');
+  const delivered=await fetch(new URL(appPath,base),{signal:requestTimeout()});
+  assert(delivered.ok,'Live application bundle unavailable');
+  assert(hash(Buffer.from(await delivered.arrayBuffer()))===hash(bundle),'Live executable differs from the local bundle');
+  controlOrigin=manifest.controlOrigin;
+ }
+ const configResponse=await fetch(controlOrigin+'/api/config',{headers:{Origin:new URL(base).origin},signal:requestTimeout()});
+ assert(configResponse.ok,'Room configuration unavailable');
+ const config=await configResponse.json();
+ assert.equal(config.chatRoomProfile,'semk2-room/1');assert.equal(config.roomChatVersion,1);assert.equal(config.testMode,!publicMode);
+ owned=await launchOwnedBrowser({executablePath,version,label:'chat-room',args:[
+  '--allow-loopback-in-peer-connection','--disable-features=WebRtcHideLocalIpsWithMdns',
+ ]});
  for(let i=0;i<3;i++){
-  const context=await owned.browser.newContext(i===1?{viewport:{width:393,height:852},isMobile:true,hasTouch:true}:{});contexts.push(context);
+  const phone=i===1?{viewport:{width:393,height:852},isMobile:true,hasTouch:true}:{};
+  const context=await owned.browser.newContext({...phone,serviceWorkers:'block'});contexts.push(context);
   await context.addInitScript(()=>{
    const probe=window.roomProbe={capture:0,userMedia:0,heads:0,leaks:0,pings:0,pongs:0,sockets:[],channels:[],pcs:[]};
+   Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{probe.copied=text}}});
+   Object.defineProperty(navigator,'share',{configurable:true,value:async value=>{probe.shared=value}});
    const media=navigator.mediaDevices;if(media){media.getDisplayMedia=async()=>{probe.capture++;throw Error('Capture disabled in fixture')};media.getUserMedia=async()=>{probe.userMedia++;throw Error('Microphone disabled in fixture')}}
    for(const name of ['MediaSource','ManagedMediaSource','AudioContext','webkitAudioContext','VideoEncoder','AudioEncoder','VideoDecoder','AudioDecoder'])Object.defineProperty(window,name,{configurable:true,value:undefined});
    const interval=window.setInterval.bind(window);window.setInterval=(fn,ms,...args)=>interval(fn,ms===240000?3000:ms,...args);
@@ -37,20 +82,180 @@ try{
    window.WebSocket=new Proxy(NativeWS,{construct(target,args,newTarget){const ws=Reflect.construct(target,args,newTarget);probe.sockets.push(ws);ws.addEventListener('message',e=>{if(typeof e.data==='string'){if(e.data.includes('chat-room-fixture-'))probe.leaks++;try{const m=JSON.parse(e.data);if(m.type==='head')probe.heads++;if(m.type==='pong')probe.pongs++}catch{}}});return ws}});
    window.RTCPeerConnection=new Proxy(NativePC,{construct(target,args,newTarget){const pc=Reflect.construct(target,args,newTarget);probe.pcs.push(pc);const create=pc.createDataChannel.bind(pc);pc.createDataChannel=(...args)=>{const ch=create(...args);probe.channels.push(ch);return ch};pc.addEventListener('datachannel',e=>probe.channels.push(e.channel));return pc}});
   });
-  const p=await context.newPage();pages.push(p);p.on('pageerror',e=>errors.push(e.name));p.on('request',r=>{const u=new URL(r.url());if(['http:','https:'].includes(u.protocol)&&(u.origin!==new URL(base).origin||u.search||!['/','/app.js','/api/config','/api/rooms','/api/socket-ticket'].includes(u.pathname)))errors.push('unexpected-http');if(r.url().includes('chat-room-fixture-')||r.postData()?.includes('chat-room-fixture-'))errors.push('text-in-http')});
-  const url=new URL(base);if(i===0&&secret)url.hash=new URLSearchParams({host:secret}).toString();await p.goto(url.href);await p.waitForFunction(()=>!document.querySelector('#start-chat').disabled);
+  const p=await context.newPage();pages.push(p);
+  p.setDefaultTimeout(20000);
+  p.on('pageerror',e=>errors.push(e.name));
+  p.on('request',r=>{
+   if(r.url().includes('chat-room-fixture-')||r.postData()?.includes('chat-room-fixture-'))errors.push('text-in-http');
+  });
+  await context.route('**/*',route=>{
+   const request=route.request(),url=new URL(request.url()),method=request.method(),path=url.pathname;
+   const isApp=url.origin===new URL(base).origin&&method==='GET'&&
+    (['/',appPath,pagesIconPath,pagesRetirementWorkerPath].includes(path)||Object.hasOwn(PAGE_ASSETS,path));
+   const isControl=url.origin===controlOrigin&&(
+    ['/api/config','/api/directory','/api/rooms','/api/socket-ticket'].includes(path)||
+    path==='/api/directory-cover'&&method!=='GET'
+   );
+   // The live homepage may have other hosts' thumbnails. Exercise only this test's text room.
+   if(publicMode&&url.origin===controlOrigin&&path==='/api/directory-cover'&&method==='GET')return route.abort();
+   if(isApp||isControl)return route.continue();
+   errors.push('unexpected-http');
+   return route.abort();
+  });
  }
- const [host,a,b]=pages;stage='open-room';await host.click('#start-chat');await host.waitForFunction(()=>!!document.querySelector('#invite-output').value,null,{timeout:20000});const invite=await host.locator('#invite-output').inputValue();stage='invite-mode';assert.equal(new URLSearchParams(new URL(invite).hash.slice(1)).get('mode'),'semk2-room/1');
- stage='host-ui';assert(await host.locator('#host-media').isHidden());assert(await host.locator('#stop').isHidden());stage='empty-room';await wait(2500);assert.equal(await host.evaluate(()=>roomProbe.sockets.length),1,'empty room does not reconnect');stage='zero-media-host';await zeroMedia(host);
- for(const [index,p] of [a,b].entries()){stage='join-viewer-'+index;await p.fill('#invite-input',invite);await p.locator('.home-invitation details > summary').click();await p.uncheck('#forwarding');await p.click('#join');await p.waitForSelector('#session-panel:not(.hidden)',{timeout:20000});await p.waitForFunction(()=>document.querySelector('#room-status').textContent==='In the room',null,{timeout:20000});assert(await p.locator('#viewer-media').isHidden());assert(await p.locator('#reserve-panel').isHidden());assert.equal(await p.locator('#rejoin').textContent(),'Reconnect to room');}
- for(const p of pages)await ready(p,2);
- stage='exchange';const first='chat-room-fixture-first';await send(host,first,2);for(const p of [a,b])await row(p,first).waitFor();await send(a,'chat-room-fixture-reply',2);
+ const [host,a,b]=pages;
+ stage='home-and-start';
+ await host.goto(base);
+ if(release)assert.equal(await host.locator('meta[name="same-end-source-commit"]').getAttribute('content'),release);
+ await host.getByText('Hosting settings',{exact:true}).click();
+ assert(await host.locator('#entry-public').isChecked(),'New rooms should be listed by default');
+ if(publicMode)await host.locator('#entry-public').uncheck();
+ for(const id of ['entry-transcript','entry-commentary','entry-captions','entry-score','entry-cloud']){
+  await host.locator('#'+id).uncheck();
+ }
+ const create=host.waitForResponse(response=>response.request().method()==='POST'&&
+  new URL(response.url()).pathname==='/api/rooms'&&response.ok()).then(async response=>{
+   const {roomId,hostToken,expiresAtMs}=await response.json();
+   assert.match(roomId,/^[A-Za-z0-9_-]{22}$/);
+   assert.match(hostToken,/^[A-Za-z0-9_-]{43}$/);
+   trial={roomId,hostToken,expiresAtMs};
+  });
+ await Promise.all([create,host.getByRole('button',{name:'Start a room',exact:true}).click()]);
+ await host.waitForSelector('#session-panel:not(.hidden)');
+ await host.waitForFunction(()=>!!document.querySelector('#invite-output').value);
+ const invite=await host.locator('#invite-output').inputValue();
+ const params=new URLSearchParams(new URL(invite).hash.slice(1));
+ assert.equal(params.get('mode'),'semk2-room/1');
+ assert(params.get('room')===trial.roomId&&params.has('join')&&!params.has('host'),'Expected a guest invitation');
+ assert(await host.locator('#host-media').isHidden());
+ assert(await host.locator('#stop').isHidden());
+ await zeroMedia(host);
+ checks.startedWithoutCapture=true;
+
+ stage='copy-and-share-invite';
+ await host.locator('#unified-invite-copy').click();
+ await host.waitForFunction(()=>!!roomProbe.copied);
+ const copied=await host.evaluate(()=>roomProbe.copied);
+ assert(copied===invite,'Copy button wrote the guest invitation');
+ await host.locator('#unified-invite-share').click();
+ await host.waitForFunction(()=>!!roomProbe.shared);
+ assert(await host.evaluate(invite=>roomProbe.shared.url===invite,invite),'Share button passed the guest invitation');
+ checks.copyAndWebSharePassedGuestInvitation=true;
+ await host.evaluate(()=>{
+  Object.defineProperty(navigator,'share',{configurable:true,value:undefined});
+  delete roomProbe.copied;
+ });
+ await host.getByRole('button',{name:'Share room',exact:true}).click();
+ await host.waitForFunction(expected=>roomProbe.copied===expected,invite);
+ checks.shareWithoutNativeSheetCopiedInvitation=true;
+
+ stage='open-invitation-in-fresh-mobile-profile';
+ await a.goto(copied);
+ await a.waitForSelector('#session-panel:not(.hidden)');
+ if(release)assert.equal(await a.locator('meta[name="same-end-source-commit"]').getAttribute('content'),release);
+ await ready(a,1);await ready(host,1);
+ assert(await a.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'phone layout fits');
+ await zeroMedia(a);
+ checks.copiedInviteOpenedInMobileViewport=true;
+
+ stage='join-from-homepage';
+ if(publicMode){
+  await openRoomSettings(host,'#directory-host');
+  const form=host.locator('#directory-listing');
+  await form.locator('[name="title"]').fill(title);
+  await form.locator('[name="description"]').fill('Temporary automated chat verification.');
+  await form.locator('[name="host"]').fill('Same End');
+  await form.locator('[name="listed"]').check();
+  await host.locator('#directory-save').click();
+ }
+ const directoryActions=[];
+ b.on('request',request=>{
+  if(request.method()==='POST'&&new URL(request.url()).pathname==='/api/directory')
+   directoryActions.push(request.postDataJSON()?.action);
+ });
+ await b.goto(base);
+ if(release)assert.equal(await b.locator('meta[name="same-end-source-commit"]').getAttribute('content'),release);
+ const roomCard=b.locator('#directory-rooms .directory-card').filter({
+  has:b.locator('a.directory-join[href$="?publicRoom='+trial.roomId+'"]'),
+ });
+ const join=roomCard.getByRole('link',{name:'Join room',exact:true});
+ await join.waitFor();
+ if(publicMode)assert.equal(await roomCard.getByRole('heading').textContent(),title);
+ const rowInDirectory=(await directoryRooms()).find(room=>room.roomId===trial.roomId);
+ assert(rowInDirectory?.share&&!rowInDirectory.availability,'Home listing should be joinable');
+ assert(!rowInDirectory.coverRevision,'Chat room should have no programme thumbnail');
+ await join.click();
+ await b.waitForSelector('#session-panel:not(.hidden)');
+ for(const page of pages)await ready(page,2);
+ assert(!directoryActions.some(action=>['request','status'].includes(action)),'Listed guest made an approval request');
+ checks.joinedFromHomeWithoutApprovalOrCapture=true;
+
+ stage='exchange';
+ const first='chat-room-fixture-first',reply='chat-room-fixture-reply';
+ await send(host,first,2);
+ for(const page of [a,b])await row(page,first).waitFor();
+ await send(a,reply,2);
+ for(const page of [host,b])await row(page,reply).waitFor();
+ checks.twoWayTextAcrossThreeProfiles=true;
+ if(recovery){
  stage='manual-rejoin';const manualSockets=await a.evaluate(()=>roomProbe.sockets.length);await a.click('#room-controls > summary');await a.click('#rejoin');await a.click('#room-controls > summary');stage='manual-new-socket';await a.waitForFunction(n=>roomProbe.sockets.length>n,manualSockets,{timeout:20000});stage='manual-chat-ready';await ready(a,2);stage='manual-retained-feed';assert.equal(await row(a,first).count(),1);stage='manual-exchange';await send(a,'chat-room-fixture-manual-rejoined',2);checks.manualRejoin=true;
- stage='socket-loss';const oldSockets=await a.evaluate(()=>roomProbe.sockets.length);await a.evaluate(()=>roomProbe.sockets.at(-1).close());await a.waitForFunction(n=>roomProbe.sockets.length>n,oldSockets,{timeout:20000});await ready(a,2);assert.equal(await row(a,first).count(),1);assert.equal(await a.locator('#forwarding').isChecked(),false);await send(a,'chat-room-fixture-socket-recovered',2);checks.socketRecovery=true;
+ stage='socket-loss';const oldSockets=await a.evaluate(()=>roomProbe.sockets.length);await a.evaluate(()=>roomProbe.sockets.at(-1).close());await a.waitForFunction(n=>roomProbe.sockets.length>n,oldSockets,{timeout:20000});await ready(a,2);assert.equal(await row(a,first).count(),1);await send(a,'chat-room-fixture-socket-recovered',2);checks.socketRecovery=true;
  stage='channel-loss';const sockets=await a.evaluate(()=>roomProbe.sockets.length);assert(await a.evaluate(()=>roomProbe.pcs.some(pc=>pc.connectionState==='connected')));await a.evaluate(()=>{roomProbe.faultPCs=roomProbe.pcs.filter(pc=>pc.connectionState==='connected');for(const ch of roomProbe.channels)if(ch.label.includes('room-chat')&&ch.readyState==='open')ch.close()});await wait(100);assert(await a.evaluate(()=>roomProbe.faultPCs.length>0&&roomProbe.faultPCs.every(pc=>pc.connectionState==='connected')),'peer connections survive chat close');await a.waitForFunction(n=>roomProbe.sockets.length>n,sockets,{timeout:22000});await ready(a,2);await send(a,'chat-room-fixture-channel-recovered',2);checks.channelRecovery=true;const oldPingCounts=await a.evaluate(()=>roomProbe.sockets.slice(0,-1).map(ws=>ws.fixturePings||0));await wait(3100);assert.deepEqual(await a.evaluate(()=>roomProbe.sockets.slice(0,-1).map(ws=>ws.fixturePings||0)),oldPingCounts,'no stale socket ping');for(const p of pages)assert(await p.evaluate(()=>roomProbe.pings>0&&roomProbe.pongs>0),'actual ping and pong');checks.keepalive=true;
- stage='owner-leaves';observations.push(await zeroMedia(host));await host.click('#leave');const hostPingsAfterLeave=await host.evaluate(()=>roomProbe.pings);assert.equal(await host.locator('#room-timeline > li[data-entry-type="text"]').count(),0);await ready(a,1);await ready(b,1);await wait(1100);await send(a,'chat-room-fixture-after-host-leaves',1);await row(b,'chat-room-fixture-after-host-leaves').waitFor();checks.ownerLeaveContinuation=true;
- stage='leave-and-return';await a.click('#leave');assert.equal(await a.locator('#room-timeline > li[data-entry-type="text"]').count(),0);await a.fill('#invite-input',invite);await a.click('#join');await ready(a,1);assert.equal(await a.locator('#room-timeline > li[data-entry-type="text"]').count(),0);await send(a,'chat-room-fixture-new-join',1);checks.explicitLeaveClears=true;checks.noHistoryReplay=true;
- await wait(3100);assert.equal(await host.evaluate(()=>roomProbe.pings),hostPingsAfterLeave,'no ping after Leave');checks.keepaliveLeaveCleanup=true;for(const p of [a,b])observations.push(await zeroMedia(p));assert(await a.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'phone layout fits');assert.deepEqual(errors,[]);
-}catch(error){failure={stage,name:error.name,reason:'Chat-room verification failed; private inputs omitted'};for(const p of pages)try{failureStates.push(await p.evaluate(()=>{const d=JSON.parse(document.querySelector('#diagnostics').textContent);return {roomStatus:document.querySelector('#room-status').textContent,role:d.role,profile:d.profile,peers:d.peers,errors:d.errors.length,controlError:d.lastControlError,socketStates:roomProbe.sockets.map(ws=>ws.readyState),openChat:roomProbe.channels.filter(ch=>ch.label.includes('room-chat')&&ch.readyState==='open').length,readyCount:Number(document.querySelector('#chat-status').textContent.match(/^(\d+) chat/)?.[1]??0),pings:roomProbe.pings,pongs:roomProbe.pongs}}))}catch{}process.exitCode=1}
-finally{for(const p of pages)if(!p.isClosed())await bounded(p.evaluate(()=>{const leave=document.querySelector('#leave');if(leave&&!leave.classList.contains('hidden'))leave.click()})).catch(()=>errors.push('room-cleanup'));for(const c of contexts)await bounded(c.close()).catch(()=>errors.push('context-cleanup'));if(owned)audit=await owned.close().catch(()=>undefined);if(control)await bounded(control.close()).catch(()=>errors.push('server-cleanup'));}
-const after=await hashes(),unchanged=JSON.stringify(before)===JSON.stringify(after);const report={passed:!failure&&observations.length===3&&errors.length===0&&audit?.passed&&unchanged,publicMode,keepaliveIntervalAcceleratedFromMs:240000,keepaliveIntervalObservedMs:3000,scope:'three Chrome contexts on one Mac; media APIs disabled; generated text; phone viewport only',observations,checks,failureStates,failure,lastMediaObservation,errors,inputsUnchanged:unchanged,before,after,audit,separateNetworks:false};await writeFile(reportPath,JSON.stringify(report,null,2)+'\n',{mode:0o600});console.log(JSON.stringify({passed:report.passed,publicMode,failure,lastMediaObservation,errors,inputsUnchanged:unchanged,normalCleanup:audit?.passed}));if(!report.passed)process.exitCode=1;
+ stage='leave-and-return-with-host-present';
+ await a.click('#leave');
+ await a.waitForSelector('#session-panel',{state:'hidden'});
+ assert.equal(await a.locator('#room-timeline > li[data-entry-type="text"]').count(),0);
+ await openJoinSettings(a);
+ await a.uncheck('#forwarding');
+ await a.fill('#invite-input',invite);
+ await a.click('#join');
+ await ready(a,2);
+ assert.equal(await a.locator('#room-timeline > li[data-entry-type="text"]').count(),0);
+ assert.equal(await a.locator('#forwarding').isChecked(),false);
+ await send(a,'chat-room-fixture-new-join',2);
+ checks.explicitLeaveClears=true;checks.noHistoryReplay=true;
+ stage='owner-leaves';
+ observations.push(await zeroMedia(host));
+ await host.click('#leave');
+ await host.waitForSelector('#session-panel',{state:'hidden'});
+ const hostPingsAfterLeave=await host.evaluate(()=>roomProbe.pings);
+ assert.equal(await host.locator('#room-timeline > li[data-entry-type="text"]').count(),0);
+ await ready(a,1);await ready(b,1);
+ await send(a,'chat-room-fixture-after-host-leaves',1);
+ await row(b,'chat-room-fixture-after-host-leaves').waitFor();
+ checks.ownerLeaveContinuation=true;
+ await wait(3100);assert.equal(await host.evaluate(()=>roomProbe.pings),hostPingsAfterLeave,'no ping after Leave');checks.keepaliveLeaveCleanup=true;
+ }else{
+  stage='leave-and-withdraw';
+  for(const p of pages)observations.push(await zeroMedia(p));
+  await host.click('#leave');
+  await host.waitForSelector('#session-panel',{state:'hidden'});
+  withdrawn=!(await directoryRooms()).some(room=>room.roomId===trial.roomId);
+  assert(withdrawn,'Trial listing remained on Home after Leave');
+ }
+ if(recovery)for(const p of [a,b])observations.push(await zeroMedia(p));
+ assert.deepEqual(errors,[]);
+}catch(error){failure={stage,name:error.name,reason:String(error.message).split('\n')[0].replace(/https?:\/\/\S+/g,'[url]')
+ .replace(/[A-Za-z0-9_-]{22,}/g,'[value]').slice(0,160)};for(const p of pages)try{failureStates.push(await p.evaluate(()=>{const d=JSON.parse(document.querySelector('#diagnostics').textContent);return {roomStatus:document.querySelector('#room-status').textContent,role:d.role,profile:d.profile,peers:d.peers,errors:d.errors.length,controlError:d.lastControlError,socketStates:roomProbe.sockets.map(ws=>ws.readyState),openChat:roomProbe.channels.filter(ch=>ch.label.includes('room-chat')&&ch.readyState==='open').length,readyCount:Number(document.querySelector('#chat-status').textContent.match(/^(\d+) chat/)?.[1]??0),pings:roomProbe.pings,pongs:roomProbe.pongs}}))}catch{}process.exitCode=1}
+finally{
+ if(trial&&!withdrawn){
+  try{
+   const response=await fetch(controlOrigin+'/api/directory',{
+    method:'POST',headers:{Origin:new URL(base).origin,'Content-Type':'application/json'},
+    body:JSON.stringify({action:'listing',listed:false,roomId:trial.roomId,hostToken:trial.hostToken}),
+    signal:requestTimeout(),
+   });
+   assert(response.ok,'Cleanup request failed');
+   assert((await response.json()).saved===true,'Cleanup was not confirmed');
+   withdrawn=!(await directoryRooms()).some(room=>room.roomId===trial.roomId);
+  }catch{errors.push('trial-withdrawal')}
+ }
+ for(const p of pages)if(!p.isClosed())await bounded(p.evaluate(()=>{
+  const panel=document.querySelector('#session-panel');
+  if(panel&&!panel.classList.contains('hidden'))document.querySelector('#leave')?.click();
+ })).catch(()=>errors.push('room-cleanup'));
+ for(const c of contexts)await bounded(c.close()).catch(()=>errors.push('context-cleanup'));
+ if(owned)audit=await owned.close().catch(()=>undefined);
+ if(control?.server.listening)await bounded(control.close()).catch(()=>errors.push('server-cleanup'));
+}
+const after=await hashes(),unchanged=JSON.stringify(before)===JSON.stringify(after);const report={passed:!failure&&observations.length===3&&errors.length===0&&audit?.passed&&unchanged&&withdrawn,publicMode,release,withdrawn,recovery,keepaliveIntervalAcceleratedFromMs:240000,keepaliveIntervalObservedMs:3000,scope:'Three isolated Chrome contexts on one Mac. Capture APIs instrumented to count and reject calls; generated text; clipboard and Web Share API inputs observed without contacting a recipient; phone viewport only.',observations,checks,failureStates,failure,lastMediaObservation,errors,inputsUnchanged:unchanged,before,after,audit,separateNetworks:false};await writeFile(reportPath,JSON.stringify(report,null,2)+'\n',{mode:0o600,flag:'wx'});console.log(JSON.stringify({passed:report.passed,publicMode,checks,failure,lastMediaObservation,errors,inputsUnchanged:unchanged,withdrawn,normalCleanup:audit?.passed}));if(!report.passed)process.exitCode=1;

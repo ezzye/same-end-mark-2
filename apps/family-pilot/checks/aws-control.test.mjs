@@ -338,7 +338,37 @@ test('actual AWS room welcomes start protected audio sessions for host and recei
  }
 });
 
-test('social room authority survives empty membership only until original expiry',async()=>{const f=fixture(),profile='semk2-room/1',r=JSON.parse((await f.http('/api/rooms',{sourceKey,profile},{'x-create-key':secret})).body),body=token=>({roomId:r.roomId,token,sourceKey,forwarding:true,profile,roomChatVersion:1});const ticket=async token=>JSON.parse((await f.http('/api/socket-ticket',body(token))).body).ticket;let t=await ticket(r.hostToken);assert.equal((await f.connect('host',t)).statusCode,200);assert.equal((await f.message('host',{type:'auth',...body(r.hostToken)})).statusCode,200);await f.run({requestContext:{routeKey:'$disconnect',connectionId:'host'}});assert.equal(f.db.get(roomStorageKey(r.roomId)).data.expiresAtMs,r.expiresAtMs);assert.equal(await ticket('invalid'),undefined);t=await ticket(r.viewerToken);assert.ok(t);assert.equal((await f.connect('viewer',t)).statusCode,200);assert.equal((await f.message('viewer',{type:'auth',...body(r.viewerToken)})).statusCode,200);const welcome=f.sent.filter(([id,m])=>id==='viewer'&&m.type==='welcome').at(-1)[1];assert.deepEqual(welcome.peers,[]);assert.equal(welcome.expiresAtMs,r.expiresAtMs);await f.run({requestContext:{routeKey:'$disconnect',connectionId:'viewer'}});f.setTime(r.expiresAtMs);assert.equal(await ticket(r.viewerToken),undefined);const replacement=await f.create();assert.match(replacement.roomId,/^[A-Za-z0-9_-]{22}$/);assert.notEqual(replacement.roomId,r.roomId)});
+test('social room authority survives empty membership only until original expiry',async()=>{
+ const f=fixture(),profile='semk2-room/1',session='z'.repeat(43);
+ const r=JSON.parse((await f.http('/api/rooms',{sourceKey,profile},{'x-create-key':secret})).body);
+ const body=token=>({roomId:r.roomId,token,sourceKey,forwarding:true,profile,roomChatVersion:1});
+ const request=(token,extra)=>f.http('/api/socket-ticket',{...body(token),...extra});
+ const join=async(id,token,extra)=>{
+  const {ticket}=JSON.parse((await request(token,extra)).body);
+  assert.ok(ticket);
+  assert.equal((await f.connect(id,ticket)).statusCode,200);
+  assert.equal((await f.message(id,{type:'auth',...body(token)})).statusCode,200);
+ };
+ const close=connectionId=>f.run({requestContext:{routeKey:'$disconnect',connectionId}});
+ await join('host',r.hostToken);
+ await join('viewer',r.viewerToken,{viewerSessionKey:session});
+ await close('viewer');
+ await close('host');
+
+ assert.equal(f.db.get(roomStorageKey(r.roomId)).data.expiresAtMs,r.expiresAtMs);
+ assert.equal((await request('invalid')).statusCode,403);
+ assert.equal((await request(r.viewerToken)).statusCode,503);
+ await join('viewer-returned',r.viewerToken,{viewerSessionKey:session});
+ const welcome=f.sent.find(([id,m])=>id==='viewer-returned'&&m.type==='welcome')[1];
+ assert.deepEqual(welcome.peers,[]);
+ assert.equal(welcome.expiresAtMs,r.expiresAtMs);
+ await close('viewer-returned');
+ f.setTime(r.expiresAtMs);
+ assert.equal((await request(r.viewerToken,{viewerSessionKey:session})).statusCode,410);
+ const replacement=await f.create();
+ assert.match(replacement.roomId,/^[A-Za-z0-9_-]{22}$/);
+ assert.notEqual(replacement.roomId,r.roomId);
+});
 
 test('AWS concurrent guests join across the former capacity without disclosing membership to invalid tokens',async()=>{
  const f=fixture(),r=await f.create(),tickets=await Promise.all(Array.from({length:8},()=>f.ticket(r,r.viewerToken)));

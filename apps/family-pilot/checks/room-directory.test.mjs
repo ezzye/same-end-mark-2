@@ -180,10 +180,8 @@ test('the cover sees the inline host in a paged room and remains available when 
  const {coverRevision}=data(await publish(enabled));
  assert.equal((await coverRequest(coverRevision)).statusCode,200);
  await sharing('stopped',2);
- assert.equal((await coverRequest(coverRevision)).statusCode,404);
- assert.deepEqual(await rooms(),[]);
- await sharing('active',3);
  assert.equal((await coverRequest(coverRevision)).statusCode,200);
+ assert.equal((await rooms())[0].coverRevision,coverRevision);
  await f.run({requestContext:{routeKey:'$disconnect',connectionId:'host'}});
  assert.equal((await coverRequest(coverRevision)).statusCode,200);
  const {rooms:[away]}=data(await f.run({rawPath:'/api/directory',queryStringParameters:{includeAway:'1'},
@@ -313,7 +311,14 @@ test('an authenticated viewer can make a direct link after the room owner discon
  const f=fixture(),r=data(await f.http('/api/rooms',{sourceKey,profile:'semk2-room/1'},{'x-create-key':secret})),base={roomId:r.roomId,sourceKey,forwarding:true,profile:'semk2-room/1',roomChatVersion:1},session='Y'.repeat(43);
  for(const [id,token,viewerSessionKey] of [['host',r.hostToken,undefined],['viewer',r.viewerToken,session]]){const ticket=data(await f.http('/api/socket-ticket',{...base,token,...(viewerSessionKey?{viewerSessionKey}:{})})).ticket;assert(ticket);assert.equal((await f.connect(id,ticket)).statusCode,200);assert.equal((await f.message(id,{type:'auth',...base,token})).statusCode,200)}
  await f.run({requestContext:{routeKey:'$disconnect',connectionId:'host'}});
- const create=await f.http('/api/directory',{action:'direct-create',roomId:r.roomId,token:r.viewerToken,viewerSessionKey:session});assert.equal(create.statusCode,200);const cap=data(create).token;assert.equal((await f.http('/api/directory',{action:'direct-resolve',roomId:r.roomId,token:cap})).statusCode,200);
+ const create=await f.http('/api/directory',{action:'direct-create',roomId:r.roomId,token:r.viewerToken,viewerSessionKey:session});
+ assert.equal(create.statusCode,200);
+ const resolve=()=>f.http('/api/directory',{action:'direct-resolve',roomId:r.roomId,token:data(create).token});
+ assert.equal((await resolve()).statusCode,503);
+ const ticket=data(await f.http('/api/socket-ticket',{...base,token:r.hostToken})).ticket;
+ assert.equal((await f.connect('returning-host',ticket)).statusCode,200);
+ assert.equal((await f.message('returning-host',{type:'auth',...base,token:r.hostToken})).statusCode,200);
+ assert.equal((await resolve()).statusCode,200);
  await f.run({requestContext:{routeKey:'$disconnect',connectionId:'viewer'}});assert.equal((await f.http('/api/directory',{action:'direct-create',roomId:r.roomId,token:'invalid',viewerSessionKey:session})).statusCode,400);
 });
 
