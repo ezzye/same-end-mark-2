@@ -9,7 +9,7 @@ export type EditorialInput = { id?: string; title: string; text: string; remove?
 const LIMIT = 2000, VISIBLE = 60, FRAME_MS = 250;
 
 /** A bounded in-memory store; text must be rendered as text, never as HTML. */
-export function createMatchRoom(added: (entry: MatchUpdate) => void = () => {}) {
+export function createMatchRoom(added: (entry: MatchUpdate) => void = () => {}, accepted?: (entry: MatchUpdate) => void) {
   let ctx: MatchRoomContext | undefined, binding: string | undefined, generation = 0, nextSequence = 0;
   let pending: object | undefined;
   let latestScore: MatchUpdate | undefined, scoreHigh = -1;
@@ -34,7 +34,7 @@ export function createMatchRoom(added: (entry: MatchUpdate) => void = () => {}) 
     if (latestScore && latestScore.expiresAtMs <= now) latestScore = undefined;
     if (latestScreenScore && latestScreenScore.expiresAtMs <= now) latestScreenScore = undefined;
   }
-  function apply(input: MatchUpdate) {
+  function apply(input: MatchUpdate, restored = false) {
     // Do not retain mutable objects owned by a caller or a parsed message.
     const e = structuredClone(input);
     if (e.score) Object.freeze(e.score);
@@ -70,7 +70,11 @@ export function createMatchRoom(added: (entry: MatchUpdate) => void = () => {}) 
       const oldest = group.reduce((a,b) => a.sequence < b.sequence ? a : b);
       history.delete(oldest.id);
     }
-    try { added(e); } catch {} try { ctx?.changed(); } catch {}
+    if (!restored) {
+      try { added(e); } catch {}
+      try { accepted?.(e); } catch {}
+      try { ctx?.changed(); } catch {}
+    }
     return true;
   }
   function stillRetained(raw: string) {
@@ -135,6 +139,20 @@ export function createMatchRoom(added: (entry: MatchUpdate) => void = () => {}) 
     detach() { pending = undefined; ctx = undefined; generation++; stopQueues(); rates.clear(); },
     clearLeave() { pending = undefined; ctx = undefined; binding = undefined; generation++; wipe(); },
     list() { purge(); return [...history.values()].filter(e => !e.editorial?.removed).sort((a,b) => a.sequence-b.sequence); },
+    storedUpdates() {
+      purge();
+      const current = new Map([...retained, ...history]);
+      if (latestScore) current.set(latestScore.id,latestScore);
+      return [...current.values()];
+    },
+    restore(value: unknown) {
+      const c = ctx;
+      if (!c?.current()) return;
+      try {
+        const entry = validateMatchUpdate(value,c.roomId,c.sourceKey);
+        if (apply(entry,true)) return history.get(entry.id) ?? retained.get(entry.id);
+      } catch { /* A stale or unauthenticated update cannot replace room state. */ }
+    },
     score() { purge(); return latestScore; },
     isCurrent(id: string, signature: string) {
       const c = ctx;

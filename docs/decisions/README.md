@@ -120,3 +120,5 @@ These decisions are proposed for Mark 2. “Accepted baseline” means the docum
 - [086 — One shared tab per room](086-one-tab-per-room.md) records host-only capture, local sound and room link behaviour.
 - [087 — Share one post to several sites](087-post-to-each-site-in-turn.md) records destination progress, attaching selected files and turning sound into a shareable video.
 - [088 — Room presence and admission](088-room-presence-and-admission.md) records how Same End counts people and connects larger rooms.
+
+- [ADR-089 · Return to a listed room after closing the browser tab](089-return-to-a-listed-room.md)

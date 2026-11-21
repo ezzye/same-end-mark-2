@@ -149,7 +149,7 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
  }
  const boundedPost=(id,message)=>boundedConnectionCall(options=>post(id,JSON.stringify(message),options));
  async function refreshPresence(root){
-  if(!probeConnection||!root.started)return root;
+  if(!probeConnection||!root.started||root.participantCount===0)return root;
   const at=now(),key=`PRESENCE#${root.roomId}`;
   const previous=await store.get(key);
   if(previous?.data.next>at)return root;
@@ -195,10 +195,10 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
   if(path==='/api/programme-listing'&&method==='POST'){
    const result=await programmeListing(body);return answer(result.status,result.data);
   }
-  if(path==='/api/directory'&&['GET','POST'].includes(method)){const result=await directory(method,body);return answer(result.status,result.data);}
+  if(path==='/api/directory'&&['GET','POST'].includes(method)){const result=await directory(method,body,event.queryStringParameters?.includeAway==='1');return answer(result.status,result.data);}
   if(method==='GET'&&path==='/health')return answer(200,{ok:true,mediaServer:false});
   // Cached clients require maxPeers to parse config; admission has no such cap.
-  if(method==='GET'&&path==='/api/config')return answer(200,{testMode:false,screenVisionAvailable:false,deliveryPolicy,audioDeliveryPolicy,...(mediaLadder?{mediaLadder:mediaLadder.config}:{}),...(holderLookup?{holderLookup:1}:{}),...(renditionAssets?{renditionWorker:renditionAssets.asset}:{}),publicCreation:admission.enabled,signalUrl,socketAuth:'ticket',viewerResume:true,roomSharing:1,memberHistory:1,roomChatVersion:1,chatRoomProfile:CHAT_ROOM_PROFILE,roomLifetimeHours:DAY_ROOM_HOURS,maxPeers:8,membershipPages:1,...(ai?{commentary:ai}:{})});
+  if(method==='GET'&&path==='/api/config')return answer(200,{testMode:false,screenVisionAvailable:false,deliveryPolicy,audioDeliveryPolicy,...(mediaLadder?{mediaLadder:mediaLadder.config}:{}),...(holderLookup?{holderLookup:1}:{}),...(renditionAssets?{renditionWorker:renditionAssets.asset}:{}),publicCreation:admission.enabled,signalUrl,socketAuth:'ticket',viewerResume:true,roomSharing:1,roomAwayListing:1,memberHistory:1,roomChatVersion:1,chatRoomProfile:CHAT_ROOM_PROFILE,roomLifetimeHours:DAY_ROOM_HOURS,maxPeers:8,membershipPages:1,...(ai?{commentary:ai}:{})});
   if(method==='GET'&&(path==='/'||path==='/app.js')){const data=await readAsset(path);return answer(200,data,{'Content-Type':path==='/'?'text/html; charset=utf-8':'text/javascript; charset=utf-8'});}
   const rendition=path===renditionAssets?.asset.path?renditionAssets:path===previousRenditionAsset?.asset.path?previousRenditionAsset:undefined;
   if(method==='GET'&&rendition)return {...answer(200,rendition.bytes.toString('base64'),{'Content-Type':rendition.asset.mime,'Cache-Control':'public, max-age=31536000, immutable'}),isBase64Encoded:true};
@@ -345,7 +345,7 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
     member.ready=true;
     if(member.role==='viewer')rememberViewerSession(r,member.sessionHash,m.token);
     r.membershipRevision=(r.membershipRevision||0)+1;
-    if(member.role==='host'){r.started=true;r.pendingUntil=null;}
+    if(member.role==='host'){r.started=true;r.pendingUntil=null;if(r.profile===CHAT_ROOM_PROFILE)r.lastHostId=member.id;}
    });
    const turn=turnProvider?await Promise.resolve().then(()=>turnProvider(`${room.roomId}:${current.id}`)).catch(()=>null):null;
    const active=await getRoom(room.roomId),activeConn=await store.get(`CONN#${id}`);

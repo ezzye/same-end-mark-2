@@ -17,7 +17,11 @@ test('public links are canonical and routes reject pollution and private authori
 });
 class Element {
  constructor(tag='div'){this.tagName=tag;this.children=[];this.textContent='';this.disabled=false;this.value='';this.elements={namedItem:()=>({checked:false})};}
- append(...nodes){this.children.push(...nodes)} replaceChildren(...nodes){this.children=nodes} setAttribute(){} closest(){return null}
+ append(...nodes){for(const node of nodes)node.parent=this;this.children.push(...nodes)}
+ replaceChildren(...nodes){this.children=[];this.append(...nodes)}
+ replaceWith(node){const parent=this.parent;node.parent=parent;parent.children[parent.children.indexOf(this)]=node}
+ remove(){if(this.parent)this.parent.children=this.parent.children.filter(node=>node!==this)}
+ setAttribute(){} closest(){return null}
  querySelectorAll(){return this.fields||[]}
 }
 function setup(search,rooms,hash='',options={}){
@@ -25,7 +29,7 @@ function setup(search,rooms,hash='',options={}){
  globalThis.HTMLAnchorElement=Element;globalThis.location=new URL('https://www.sameend.com/'+search+hash);let onHash;globalThis.window={addEventListener:(name,fn)=>{if(name==='hashchange')onHash=fn}};let poll;const old=globalThis.setInterval;globalThis.setInterval=fn=>{poll=fn;return 0};
  const calls=[],joins=[];let status='pending';
  const request=async body=>{calls.push(body);if(!body)return options.list?options.list():{rooms};if(body.action==='request')return {id:'request',token:'requester'};if(body.action==='status')return {status,...(status==='approved'?{sourceKey:'source'}:{})};throw Error('unexpected action')};
- mountRoomDirectory({request,host:()=>null,ready:options.ready||(()=>true),canEnter:options.canEnter||(()=>true),browsingFromRoom:options.browsingFromRoom,join:options.join|| (async url=>joins.push(url))});globalThis.setInterval=old;
+ mountRoomDirectory({request,host:()=>null,ready:options.ready||(()=>true),canEnter:options.canEnter||(()=>true),canAutoJoin:options.canAutoJoin,browsingFromRoom:options.browsingFromRoom,join:options.join|| (async url=>joins.push(url))});globalThis.setInterval=old;
  return {nodes,calls,joins,poll,changeHash:value=>{location.hash=value;onHash()},approve:()=>{status='approved'}};
 }
 const room=roomId=>({roomId,title:'Listed room',description:'Description',host:'Host',participants:1,capacity:4});
@@ -155,6 +159,46 @@ test('an older directory read cannot open a room after navigation or entry into 
  await tick();
  assert.equal(page.joins.length, 0);
  assert.equal(page.nodes.get('directory-rooms').children.length, 0);
+});
+
+test('a public link preserves other rows while its host is absent or awaiting screen sharing', async () => {
+ const share='C'.repeat(43);
+ let availability='host-away';
+ const page=setup('?publicRoom='+id,[],'',{list:()=>({
+  rooms:[{...room(id),participants:2,availability,share},room(other)]
+ })});
+ await tick();
+ const list=page.nodes.get('directory-rooms');
+ assert.equal(list.children.length,2);
+ assert.match(list.children[0].children[1].textContent,/The host is away.*2 people/);
+ assert(!list.children[0].children.some(child=>['a','form'].includes(child.tagName)));
+ assert.deepEqual(page.joins,[]);
+
+ list.fields=[{value:'A message for another host'}];
+ const otherCard=list.children[1];
+ availability='waiting-for-share';
+ page.poll();
+ await tick();
+ assert.match(list.children[0].children[1].textContent,/Waiting for screen sharing/);
+ assert.equal(list.children[1],otherCard);
+ assert.equal(list.fields[0].value,'A message for another host');
+ assert.deepEqual(page.joins,[]);
+
+ availability=undefined;
+ list.fields=[];
+ page.poll();
+ await tick();
+ assert.equal(page.joins.length,1);
+});
+
+test('a saved owner opening their public link can decline automatic guest admission',async()=>{
+ const page=setup('?publicRoom='+id,[{...room(id),share:'C'.repeat(43)}],'',{canAutoJoin:async()=>false});
+ await tick();
+ assert.equal(page.joins.length,0);
+ const join=page.nodes.get('directory-rooms').children[0].children.find(child=>child.tagName==='a');
+ join.onclick({button:0,preventDefault(){}});
+ await tick();
+ assert.equal(page.joins.length,1);
 });
 
 test('Home inside a room lists both rooms without joining the original public URL again', async () => {

@@ -10,6 +10,8 @@ const source=rawSource
  .replace(connectHost, "role='host';roomProfile=CHAT_ROOM_PROFILE;ws={readyState:WebSocket.OPEN,close(){}};joinedRoom={roomId:'room',sourceKey};chatRoomExpiresAt=created.expiresAtMs;chatRoomDeadlineMono=performance.now()+Math.max(0,created.expiresAtMs-Date.now());socialPlaybackAuthority.begin('room',sourceKey,created.expiresAtMs);liveAudioRoom=globalThis.__clip.hostRoom;if(globalThis.__clip.realRoom){joinedRoom={roomId:'room',sourceKey};clips.attach({roomId:'room',sourceKey,engine:{drop(){},has(){return false}},privateKey:sourcePrivate,current:()=>true,peers:()=>[],send:()=>true,canForward:()=>true,changed:()=>{}});activateRoomStorage(()=>true)};")
  .replace(createRoom, "const response={ok:true},created={profile:CHAT_ROOM_PROFILE,sourceKey,roomId:'room',hostToken:'host',viewerToken:'viewer',expiresAtMs:Date.now()+60000};");
 const stubs={
+ // IndexedDB retention is verified through its own store and browser fixture.
+ './social-feed-disk':`export async function collectExpiredProgrammeStills(){};export async function collectExpiredRoomFeedState(){};export async function openSocialFeedDisk(){throw Error('Feed storage unavailable in this fixture')}`,
  // The real entry/focus view is qualified in invite-entry-browser.mjs; keep this non-UI boundary isolated.
  './retained-programme-audio-bridge':`export const createRetainedProgrammeAudioBridge=o=>globalThis.__clip.createBridge(o)`,
  './invite-entry-view':`export const createInviteEntryView=()=>{let state='off';return {get state(){return state},set(next){state=next},restoreFocus(){}}}`,

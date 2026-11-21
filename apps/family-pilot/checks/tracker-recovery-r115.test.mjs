@@ -3,7 +3,7 @@ import test from 'node:test';import assert from 'node:assert/strict';import {gen
 import {publisherPayload} from '../publisher-contract.mjs';import {makeAdapter} from '../infra/aws-control.mjs';
 const pair=()=>{const {publicKey,privateKey}=generateKeyPairSync('ed25519');return {publicKey:publicKey.export({format:'der',type:'spki'}).subarray(-32).toString('base64url'),privateKey}};
 const digest=s=>createHash('sha256').update(s).digest('hex');
-function setup(){let time=1700000000000,postHook;const db=new Map(),sent=[];const store={async *listedRoomKeys(){yield [...db].filter(([,row])=>row.listedDirectory).map(([key])=>key)},async get(k){return structuredClone(db.get(k)||null)},async transact(ops){if(ops.some(o=>db.get(o.key)?.version!==o.expected))return false;for(const o of ops)if(!o.check){if(o.remove)db.delete(o.key);else db.set(o.key,{version:(o.expected??0)+1,data:structuredClone(o.data),listedDirectory:o.listedDirectory})}return true}};const origin='https://example.test',owner=pair(),secret='s'.repeat(43);const make=()=>makeAdapter({store,secret,signalUrl:'wss://example.test/x',now:()=>time,post:async(id,msg,options)=>{const value=JSON.parse(msg);if(postHook)await postHook(id,value,options);sent.push([id,value])},disconnect:async()=>{},readAsset:async()=>''});let run=make();const http=async(path,body,extra={})=>run({rawPath:path,headers:{origin,...extra},body:JSON.stringify(body),requestContext:{domainName:'example.test',http:{method:'POST'}}});const socket=(id,m)=>run({requestContext:{routeKey:'$default',connectionId:id},body:JSON.stringify(m)});const close=id=>run({requestContext:{routeKey:'$disconnect',connectionId:id}});const last=(id,type)=>sent.filter(([x,m])=>x===id&&m.type===type).at(-1)?.[1];return {db,sent,store,owner,http,socket,close,last,now:()=>time,advance:ms=>time+=ms,restart:()=>run=make(),setPostHook:fn=>postHook=fn,run:(...args)=>run(...args),async create(){return JSON.parse((await http('/api/rooms',{sourceKey:owner.publicKey,profile:'semk2-room/1'},{'x-create-key':secret})).body)},async join(room,id,token,session){const base={roomId:room.roomId,token,sourceKey:owner.publicKey,forwarding:true,profile:room.profile,roomChatVersion:1};const t=JSON.parse((await http('/api/socket-ticket',{...base,...(session?{viewerSessionKey:session}:{})})).body).ticket;assert.ok(t);assert.equal((await run({requestContext:{routeKey:'$connect',connectionId:id},headers:{origin,'sec-websocket-protocol':`semk2, ${t}`}})).statusCode,200);assert.equal((await socket(id,{type:'auth',...base})).statusCode,200);return last(id,'welcome').selfId},record(room,member,sourceKey,generation,action='grant'){const body={version:'semk2-publisher/1',roomId:room.roomId,member:digest(member),sourceKey,generation,action,issuedAtMs:time,expiresAtMs:Math.min(time+120000,room.expiresAtMs)};return {...body,signature:sign(null,publisherPayload(body),owner.privateKey).toString('base64url')}}};}
+function setup({probeConnection}={}){let time=1700000000000,postHook;const db=new Map(),sent=[];const store={async *listedRoomKeys(){yield [...db].filter(([,row])=>row.listedDirectory).map(([key])=>key)},async get(k){return structuredClone(db.get(k)||null)},async transact(ops){if(ops.some(o=>db.get(o.key)?.version!==o.expected))return false;for(const o of ops)if(!o.check){if(o.remove)db.delete(o.key);else db.set(o.key,{version:(o.expected??0)+1,data:structuredClone(o.data),listedDirectory:o.listedDirectory})}return true}};const origin='https://example.test',owner=pair(),secret='s'.repeat(43);const make=()=>makeAdapter({store,secret,probeConnection,signalUrl:'wss://example.test/x',now:()=>time,post:async(id,msg,options)=>{const value=JSON.parse(msg);if(postHook)await postHook(id,value,options);sent.push([id,value])},disconnect:async()=>{},readAsset:async()=>''});let run=make();const http=async(path,body,extra={})=>run({rawPath:path,headers:{origin,...extra},body:JSON.stringify(body),requestContext:{domainName:'example.test',http:{method:'POST'}}});const socket=(id,m)=>run({requestContext:{routeKey:'$default',connectionId:id},body:JSON.stringify(m)});const close=id=>run({requestContext:{routeKey:'$disconnect',connectionId:id}});const last=(id,type)=>sent.filter(([x,m])=>x===id&&m.type===type).at(-1)?.[1];return {db,sent,store,owner,http,socket,close,last,now:()=>time,advance:ms=>time+=ms,restart:()=>run=make(),setPostHook:fn=>postHook=fn,run:(...args)=>run(...args),async create(){return JSON.parse((await http('/api/rooms',{sourceKey:owner.publicKey,profile:'semk2-room/1'},{'x-create-key':secret})).body)},async join(room,id,token,session){const base={roomId:room.roomId,token,sourceKey:owner.publicKey,forwarding:true,profile:room.profile,roomChatVersion:1};const t=JSON.parse((await http('/api/socket-ticket',{...base,...(session?{viewerSessionKey:session}:{})})).body).ticket;assert.ok(t);assert.equal((await run({requestContext:{routeKey:'$connect',connectionId:id},headers:{origin,'sec-websocket-protocol':`semk2, ${t}`}})).statusCode,200);assert.equal((await socket(id,{type:'auth',...base})).statusCode,200);return last(id,'welcome').selfId},record(room,member,sourceKey,generation,action='grant'){const body={version:'semk2-publisher/1',roomId:room.roomId,member:digest(member),sourceKey,generation,action,issuedAtMs:time,expiresAtMs:Math.min(time+120000,room.expiresAtMs)};return {...body,signature:sign(null,publisherPayload(body),owner.privateKey).toString('base64url')}}};}
 test('recreated coordinator retires old guest grants and keeps stable links and ordinary holders',async()=>{
  const {publisherPostPayload}=await import('../publisher-post-contract.mjs');
  const f=setup(),room=await f.create(),author='a'.repeat(43),holder='b'.repeat(43),source=pair(),nonce='A'.repeat(43);
@@ -149,8 +149,9 @@ test('AWS day room opts in, keeps its link and owner through hour four, and refu
 test('fresh links distinguish a stopped share from host departure while admitted viewers can recover',async()=>{
  const f=setup(),room=await f.create(),session='g'.repeat(43);
  const action=(action,extra)=>f.http('/api/directory',{action,roomId:room.roomId,...extra});
- const rooms=async()=>JSON.parse((await f.run({
-  rawPath:'/api/directory',requestContext:{domainName:'example.test',http:{method:'GET'}}
+ const rooms=async(includeAway=true)=>JSON.parse((await f.run({
+  rawPath:'/api/directory',requestContext:{domainName:'example.test',http:{method:'GET'}},
+  ...(includeAway?{queryStringParameters:{includeAway:'1'}}:{})
  })).body).rooms;
  const request=(token,extra)=>f.http('/api/socket-ticket',{
   roomId:room.roomId,token,sourceKey:room.sourceKey,forwarding:true,
@@ -201,15 +202,96 @@ test('fresh links distinguish a stopped share from host departure while admitted
  assert.equal(away.statusCode,503);
  assert.equal(JSON.parse(away.body).code,'room-host-away');
  assert.equal((await request(room.viewerToken,{resume:false})).statusCode,503);
- assert.deepEqual(await rooms(),[]);
+ const [awayRow]=await rooms();
+ assert.equal(awayRow.roomId,room.roomId);
+ assert.equal(awayRow.expiresAtMs,room.expiresAtMs);
+ assert.equal(awayRow.participants,1);
+ assert.equal(awayRow.availability,'host-away');
+ assert.equal(awayRow.share,undefined);
  const returned=await f.join(room,'return-host',room.hostToken);
  assert.notEqual(returned,host);
- assert.equal((await action('direct-resolve',{token:direct,resume:false})).statusCode,503);
+ const waiting=await action('direct-resolve',{token:direct,resume:false});
+ assert.equal(waiting.statusCode,503);
+ assert.equal(JSON.parse(waiting.body).code,'room-waiting-for-share');
+ assert.equal((await rooms())[0].availability,'waiting-for-share');
+ assert.equal((await rooms())[0].share,undefined);
+ assert.equal((await action('request',{name:'New guest',message:''})).statusCode,400);
+ assert.equal(JSON.parse((await request(room.viewerToken,{resume:false})).body).code,'room-waiting-for-share');
+ assert.equal((await request(room.viewerToken,{viewerSessionKey:session,resume:true})).statusCode,200);
  assert.equal((await report('return-host','active',1)).statusCode,200);
+ assert.equal((await rooms())[0].availability,undefined);
  assert.equal((await rooms())[0].share,listed);
  assert.equal((await action('direct-resolve',{token:direct,resume:false})).statusCode,200);
  assert.equal((await report('guest-reconnected','stopped',99)).statusCode,403);
  assert.equal((await action('direct-resolve',{token:direct,resume:false})).statusCode,200);
+});
+
+test('an empty listed live room remains public through owner return, deliberate withdrawal and original expiry',async()=>{
+ const f=setup(),room=await f.create();
+ const rooms=async(includeAway=true)=>JSON.parse((await f.run({
+  rawPath:'/api/directory',requestContext:{domainName:'example.test',http:{method:'GET'}},
+  ...(includeAway?{queryStringParameters:{includeAway:'1'}}:{})
+ })).body).rooms;
+ const listing={listed:true,title:'Friends',description:'Room description',host:'Host',openDirect:true};
+ const save=(params,hostToken=room.hostToken)=>f.http('/api/directory',{action:'listing',roomId:room.roomId,hostToken,...params});
+ const originalHost=await f.join(room,'host',room.hostToken);
+ assert.equal((await save(listing)).statusCode,200);
+ const [live]=await rooms();
+ await f.close('host');
+ f.restart();
+ const {share,...withoutShare}=live;
+ assert.deepEqual(await rooms(),[{...withoutShare,participants:0,availability:'host-away'}]);
+ assert.deepEqual(await rooms(false),[],'cached clients only see active rooms');
+ assert.equal((await save({listed:false,leavingHostId:originalHost},room.viewerToken)).statusCode,400);
+ const returned=await f.join(room,'returned',room.hostToken);
+ assert.deepEqual(await rooms(),[live],'a chat-only room accepts guests when its owner returns');
+ assert.equal((await save({listed:false,leavingHostId:originalHost})).statusCode,400);
+ await f.close('returned');
+ assert.equal((await save({listed:false,leavingHostId:originalHost})).statusCode,400);
+ assert.equal((await save({listed:false,leavingHostId:returned})).statusCode,200);
+ assert.deepEqual(await rooms(),[]);
+ await f.join(room,'listed-again',room.hostToken);
+ assert.equal((await save(listing)).statusCode,200);
+ assert.notEqual((await rooms())[0].share,share);
+ await f.close('listed-again');
+ f.advance(room.expiresAtMs-f.now()-1);
+ assert.equal((await rooms())[0].expiresAtMs,room.expiresAtMs);
+ f.advance(1);
+ assert.deepEqual(await rooms(),[]);
+});
+
+test('directory presence confirms a lost host socket and still permits the same owner to return',async()=>{
+ let disappeared=false;
+ let reads=0;
+ const f=setup({probeConnection:async id=>{
+  assert.equal(id,'host');
+  reads++;
+  if(disappeared)throw Object.assign(Error('Connection gone'),{name:'GoneException'});
+ }});
+ const room=await f.create();
+ const before=await f.join(room,'host',room.hostToken);
+ const listing=await f.http('/api/directory',{
+  action:'listing',roomId:room.roomId,hostToken:room.hostToken,listed:true,title:'Friends',
+  description:'An evening together',host:'Host'
+ });
+ assert.equal(listing.statusCode,200);
+ const rooms=async()=>JSON.parse((await f.run({
+  rawPath:'/api/directory',requestContext:{domainName:'example.test',http:{method:'GET'}},
+  queryStringParameters:{includeAway:'1'}
+ })).body).rooms;
+ const [active]=await rooms();
+ assert.equal(active.participants,1);
+ assert.equal(active.availability,undefined);
+ disappeared=true;
+ f.advance(10001);
+ const [away]=await rooms();
+ assert.deepEqual(away,{...active,participants:0,availability:'host-away'});
+ assert.equal(f.db.has('CONN#host'),false);
+ assert.equal((await rooms())[0].availability,'host-away');
+ assert.equal(reads,2,'an empty listing does not probe disconnected sockets');
+ const after=await f.join(room,'returning',room.hostToken);
+ assert.notEqual(before,after);
+ assert.deepEqual(await rooms(),[active]);
 });
 
 test('an expired full invitation is confirmed only with its matching viewer credential and retained room',async()=>{

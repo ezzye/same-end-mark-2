@@ -5,8 +5,8 @@ import {randomBytes, createHmac, timingSafeEqual} from 'node:crypto';
 // One operator process owns this private metadata file. It never contains media or sockets.
 const MAX_BYTES = 16 * 1024 * 1024;
 const FIELDS = ['roomId', 'sourceKey', 'profile', 'expiresAtMs', 'pendingUntil', 'started',
- 'listing', 'directoryRequests', 'directJoinHash', 'directGeneration', 'directDisabled',
- 'admittedViewerSessions', 'sharing', 'publisherRegistry', 'publisherPostIndex', 'memberBindings'];
+ 'listing', 'listingGeneration', 'listedJoinHash', 'directoryRequests', 'directJoinHash', 'directGeneration', 'directDisabled',
+ 'admittedViewerSessions', 'lastHostId', 'sharing', 'publisherRegistry', 'publisherPostIndex', 'memberBindings'];
 const KEYS = new Set([...FIELDS, 'hostHash', 'viewerHash']);
 const hex = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -19,9 +19,12 @@ function validRoom(room) {
  if (room.profile !== undefined && !['semk2-room/1', 'independent-audio-v2'].includes(room.profile)) return false;
  if (room.pendingUntil != null && !integer(room.pendingUntil)) return false;
  if (room.started !== undefined && typeof room.started !== 'boolean') return false;
+ if (room.listingGeneration !== undefined && !integer(room.listingGeneration)) return false;
+ if (room.listedJoinHash !== undefined && !hex(room.listedJoinHash)) return false;
  if (room.directJoinHash !== undefined && !hex(room.directJoinHash)) return false;
  if (room.directGeneration !== undefined && !integer(room.directGeneration)) return false;
  if (room.directDisabled !== undefined && typeof room.directDisabled !== 'boolean') return false;
+ if (room.lastHostId !== undefined && !/^[A-Za-z0-9_-]{16}$/.test(room.lastHostId)) return false;
  if (room.sharing !== undefined) {
   const sharing = room.sharing;
   if (!object(sharing) || !['active', 'stopped'].includes(sharing.state) || !integer(sharing.sequence)

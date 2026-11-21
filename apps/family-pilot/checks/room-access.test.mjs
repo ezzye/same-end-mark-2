@@ -142,3 +142,35 @@ test('a late listing and request status cannot cross a reset into a new room', a
   f.access.disconnect();
   assert.equal(f.state(), 'Homepage visibility unknown');
 });
+
+test('a restored owner sees that the listing is waiting for screen sharing', async () => {
+  let availability = 'waiting-for-share';
+  const f = fixture(async body => body ? {enabled:true} : {rooms:[room(availability ? {availability} : {share})]});
+  await f.access.connect(host);
+  assert.equal(f.state(),'Listed · waiting for screen sharing');
+  assert.equal(f.stored('listed').checked,true);
+  availability = undefined;
+  await f.access.refreshAvailability();
+  assert.equal(f.state(),'Listed on the homepage');
+});
+
+test('Leave waits for a listing already being saved and withdraws using the exact host session', async () => {
+  const write = deferred(), withdrawal = deferred();
+  const f = fixture(async body => {
+    if(!body) return {rooms:[room({share})]};
+    if(body.action==='direct-status') return {enabled:true};
+    return body.listed ? write.promise : withdrawal.promise;
+  });
+  const connect = f.access.connect(host,true);
+  const leave = f.access.withdrawOnLeave(host,'current-member');
+  await tick();
+  assert.equal(f.calls.filter(body=>body?.action==='listing').length,1);
+  write.resolve({saved:true,direct:true});
+  await tick();
+  assert.deepEqual(f.calls.find(body=>body?.action==='listing'&&!body.listed),{...host,action:'listing',listed:false,leavingHostId:'current-member'});
+  assert.equal(f.stored('directory-save').disabled,true);
+  withdrawal.resolve({});
+  await assert.rejects(leave,/Could not confirm/);
+  await connect;
+  assert.equal(f.stored('directory-save').disabled,false);
+});

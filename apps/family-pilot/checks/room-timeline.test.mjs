@@ -1256,3 +1256,26 @@ test('a clip announcement with no words, copy or supplier stays out of the feed 
   const details = find(row, node => node.tag === 'details');
   assert(find(details, node => /Partial context/.test(node.textContent)), 'More explains the limited capture');
 });
+
+test('restoring saved passage boundaries after transcript data keeps separately published passages separate',()=>{
+ const boundaries=new Set();
+ const model=createRoomTimeline(id=>boundaries.has(id));
+ const entries=['first','second','third'].map((id,i)=>transcript(id,i*1000,(i+1)*1000));
+ entries.forEach(entry=>model.addTranscript(entry));
+ assert.deepEqual(model.reconcile([],[],entries).map(row=>row.value.members.length),[3]);
+ boundaries.add('second');
+ const restored=model.reconcile([],[],entries);
+ assert.deepEqual(restored.map(row=>row.value.members.map(entry=>entry.id)),[['first'],['second','third']]);
+});
+
+test('saved order corrects mounted rows in place when the order arrives after the cards',()=>{
+ const f=viewFixture(),model=createRoomTimeline();
+ const chat=text('home'),card=clip('saved'),word=transcript('saved-word',0,1000);
+ model.addText(chat);model.addClip(card);model.addTranscript(word);
+ const [c,v,t]=model.reconcile([chat],[card],[word]);
+ f.view.render([v,t,c]);
+ const initial=[...f.container.children];
+ assert.deepEqual(initial.map(el=>el.dataset.entryType),['text','transcript','clip']);
+ f.view.render([c,v,t],true);
+ assert.deepEqual(f.container.children,[initial[1],initial[2],initial[0]]);
+});

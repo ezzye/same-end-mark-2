@@ -1,7 +1,13 @@
+import {mergeFeedOrder, readFeedOrder} from './room-feed-order';
 import {validateClipJpeg} from './clip-jpeg';
 import {verifyObjectBytes} from './object-integrity';
 import {CLIP_STILL_MAX_BYTES} from './clip-still-contract';
+import {
+  PROGRAMME_STILL_LIMIT, programmeStillOrder, validateProgrammeStillCard, verifiedProgrammeStillBytes,
+  type ProgrammeStillCopy,
+} from './programme-still-contract';
 import {earliestReceipt, receiptTime} from './post-receipt-time';
+import {expiredRoomText, mergeRoomText, readRoomText, roomTextCandidates, roomTextKey, roomTextKinds, roomTextRange, type RoomTextCopy} from './room-text-storage';
 import {memberTextParent} from './member-text-parent';
 import { parentKey, type FeedEntry } from "./room-feed";
 import {mergeReplyDraftPatches, mergeViewingChanges, type ReplyDraftPatch, type ViewingChanges, type ViewingState} from "./durable-viewing-state";
@@ -263,6 +269,7 @@ function open(): Promise<IDBDatabase> {
   });
 }
 const nsFor = (room: string, key: string) => JSON.stringify([room, key]);
+const programmeStillPrefix = 'still:programme:';
 async function state(store: IDBObjectStore, ns: string, epoch: number) {
   const s = await req(store.get(ns));
   if (!s || s.epoch !== epoch)
@@ -301,6 +308,39 @@ export async function openSocialFeedDisk(room: string, key: string) {
   const ensure = () => {
     if (closed) throw Error("Feed storage closed");
   };
+
+  async function savedRoomText(until: number) {
+    ensure();
+    const tx = db.transaction('state','readonly'), end = done(tx), store = tx.objectStore('state');
+    try {
+      await state(store,ns,epoch);
+      const rows = await Promise.all(roomTextKinds.map(kind => req(store.get(roomTextKey(ns,kind)))));
+      await end;
+      const copies = roomTextKinds.flatMap((kind,index) => readRoomText(rows[index],kind,epoch,until,room,key));
+      ensure();
+      const check = db.transaction('state','readonly'), checked = done(check);
+      try { await state(check.objectStore('state'),ns,epoch); await checked; }
+      catch (error) {abort(check); await checked.catch(() => {}); throw error;}
+      return until>Date.now()?copies:[];
+    } catch (error) {abort(tx); await end.catch(() => {}); throw error;}
+  }
+
+  async function saveRoomText(copies: RoomTextCopy[], until: number) {
+    ensure();
+    if (!Number.isSafeInteger(until) || until <= Date.now() || !copies.length) return;
+    const tx = db.transaction('state','readwrite'), end = done(tx), store = tx.objectStore('state');
+    try {
+      await state(store,ns,epoch);
+      for (const kind of roomTextKinds) {
+        const updates = copies.filter(copy => copy.entry.type === kind);
+        if (!updates.length) continue;
+        const rowKey = roomTextKey(ns,kind), row = await req(store.get(rowKey));
+        const previous = roomTextCandidates(row,kind,epoch,until);
+        store.put({ns:rowKey,epoch,until,copies:mergeRoomText(previous,updates,kind,room,key)});
+      }
+      await end;
+    } catch (error) {abort(tx); await end.catch(() => {}); throw error;}
+  }
   // Older clients validate the fields inside record strictly. Keep the optional
   // companion outside that record so they can still open the same saved post.
   type StoredPost = {ns: string; id: string; record: SocialPostRecord; passages?: ClipAudioPassages; renditions?: ClipRenditionCard[]};
@@ -663,6 +703,15 @@ export async function openSocialFeedDisk(room: string, key: string) {
   // interval. ';' is the next code unit after ':' in the still prefix.
   const stillPrefix = 'still:';
   const stillStart = [ns, stillPrefix], stillEnd = [ns, 'still;'];
+  // Existing clients skip this still subrange when scanning audio and leave
+  // unknown picture rows alone. Scoped deletion already covers this store.
+  const programmeStart = [ns, programmeStillPrefix], programmeEnd = [ns, 'still:programme;'];
+  const programmeRange = () => IDBKeyRange.bound(programmeStart,programmeEnd,false,true);
+  const programmeScope = (roomExpiresAtMs:number) => ({roomId:room,sourceKey:key,roomExpiresAtMs});
+  const stillByteLimit = 6*1024*1024;
+  const stillRowLimit = 128;
+  const pictureBytes = (row: {id:string;bytes?:unknown}) => row.bytes instanceof Uint8Array
+    ? row.bytes.length : row.id.startsWith(programmeStillPrefix) && row.bytes===undefined ? 0 : stillByteLimit;
   const audioExpiryKey=(id:string,sourceKey:string)=>JSON.stringify([id,sourceKey]);
   // Metadata is evidence, not a grant. Restore requires fresh admission.
   async function saveAudio(parent:ClipCard, audio:ClipAudioAssetCard, bytes:Uint8Array, source?:{member:string;sourceKey:string;generation:number}) {
@@ -736,14 +785,102 @@ export async function openSocialFeedDisk(room: string, key: string) {
     ensure();if(!(bytes instanceof Uint8Array))throw Error('Invalid still data');const copy=bytes.slice();await validateStillBytes(parent,card,copy,source);ensure();
     const tx=db.transaction(['state','audio'],'readwrite'),end=done(tx),store=tx.objectStore('audio');
     try{await state(tx.objectStore('state'),ns,epoch);const rows=await req(store.getAll());let count=0,total=0,id=stillPrefix+stillId(card);
-      for(const row of rows){if(typeof row.id!=='string'||!row.id.startsWith(stillPrefix))continue;if(!Number.isSafeInteger(row.until)||row.until<=Date.now()){store.delete([row.ns,row.id,row.sourceKey]);continue}if(row.ns===ns&&row.id===id&&row.sourceKey===parent.sourceKey)continue;count++;total+=row.bytes instanceof Uint8Array?row.bytes.length:6*1024*1024}
-      if(count>=128||total+copy.length>6*1024*1024)throw Error('Still storage full');
+      for(const row of rows){if(typeof row.id!=='string'||!row.id.startsWith(stillPrefix))continue;if(!Number.isSafeInteger(row.until)||row.until<=Date.now()){store.delete([row.ns,row.id,row.sourceKey]);continue}if(row.ns===ns&&row.id===id&&row.sourceKey===parent.sourceKey)continue;count++;total+=pictureBytes(row)}
+      if(count>=stillRowLimit||total+copy.length>stillByteLimit)throw Error('Still storage full');
       store.put({ns,id,sourceKey:parent.sourceKey,parent,card,source,bytes:copy,until:card.expiresAtMs});await end;
     }catch(e){abort(tx);await end.catch(()=>{});throw e}
   }
+  type StoredProgrammeStill = ProgrammeStillCopy & {ns:string; id:string; sourceKey:string; until:number};
+
+  async function saveProgrammeStill(copy:ProgrammeStillCopy,roomExpiresAtMs:number) {
+    ensure();
+    const card = validateProgrammeStillCard(copy.card,programmeScope(roomExpiresAtMs));
+    const bytes = copy.bytes === undefined ? undefined : await verifiedProgrammeStillBytes(copy.bytes,card);
+    ensure();
+    const id = programmeStillPrefix+card.stillId;
+    const tx=db.transaction(['state','audio'],'readwrite'),end=done(tx),store=tx.objectStore('audio');
+    try {
+      await state(tx.objectStore('state'),ns,epoch);
+      const keys = await req(store.getAllKeys());
+      const existing = keys.filter(row => Array.isArray(row) && typeof row[1]==='string' && row[1].startsWith(stillPrefix));
+      const rows = await Promise.all(existing.map(row => req(store.get(row))));
+      let count = 0, total = 0;
+      const inRoom:StoredProgrammeStill[]=[];
+      for (const row of rows) {
+        if (!Number.isSafeInteger(row.until)||row.until<=Date.now()) {store.delete([row.ns,row.id,row.sourceKey]);continue}
+        if (row.ns===ns && row.id===id && row.sourceKey===key) {
+          if (row.card?.signature!==card.signature) {
+            let prior;
+            try {prior=validateProgrammeStillCard(row.card,programmeScope(roomExpiresAtMs))}catch{}
+            if (prior?.stillId===card.stillId) throw Error('Saved programme still identity changed');
+          } else if (!bytes && row.bytes instanceof Uint8Array) {await end;return}
+          continue;
+        }
+        if (row.ns===ns && row.sourceKey===key && row.id.startsWith(programmeStillPrefix)) {
+          if (row.id!==programmeStillPrefix+row.card?.stillId || !Number.isSafeInteger(row.card?.capturedAtMs) ||
+              !Number.isSafeInteger(row.card?.issuedAtMs)) {
+            store.delete([row.ns,row.id,row.sourceKey]);
+            continue;
+          }
+          inRoom.push(row);
+        }
+        count++;
+        total+=pictureBytes(row);
+      }
+      const record:StoredProgrammeStill = {ns,id,sourceKey:key,card,bytes,until:card.expiresAtMs};
+      inRoom.push(record);
+      inRoom.sort((a,b)=>programmeStillOrder(b.card,a.card));
+      for (const displaced of inRoom.slice(PROGRAMME_STILL_LIMIT)) {
+        if (displaced===record){await end;return}
+        store.delete([ns,displaced.id,key]);
+        count--;
+        total-=pictureBytes(displaced);
+      }
+      if (card.expiresAtMs<=Date.now()) throw Error('Programme still expired');
+      if (count>=stillRowLimit || total+(bytes?.length??0)>stillByteLimit) throw Error('Still storage full');
+      store.put(record);
+      await end;
+    }catch(error){abort(tx);await end.catch(()=>{});throw error}
+  }
+
+  async function savedProgrammeStills(roomExpiresAtMs:number):Promise<ProgrammeStillCopy[]> {
+    ensure();
+    const tx=db.transaction(['state','audio'],'readonly'),end=done(tx);
+    let rows:StoredProgrammeStill[];
+    try {
+      await state(tx.objectStore('state'),ns,epoch);
+      rows=await req(tx.objectStore('audio').getAll(programmeRange()));
+      await end;
+    }catch(error){abort(tx);await end.catch(()=>{});throw error}
+    const copies:ProgrammeStillCopy[]=[];
+    for (const row of rows) {
+      try {
+        const card=validateProgrammeStillCard(row.card,programmeScope(roomExpiresAtMs));
+        if (row.ns!==ns||row.id!==programmeStillPrefix+card.stillId||row.sourceKey!==key||row.until!==card.expiresAtMs) continue;
+        let bytes:Uint8Array|undefined;
+        if (row.bytes!==undefined) {
+          try {bytes=await verifiedProgrammeStillBytes(row.bytes,card)}catch{/* The signed caption is still readable. */}
+        }
+        copies.push({card,bytes});
+      }catch{/* Ignore unauthenticated or expired photos. */}
+    }
+    ensure();
+    const check=db.transaction('state','readonly'),checked=done(check);
+    try {await state(check.objectStore('state'),ns,epoch);await checked}
+    catch(error){abort(check);await checked.catch(()=>{});throw error}
+    return copies.sort((a,b)=>programmeStillOrder(a.card,b.card));
+  }
+
   async function savedStills(){
     ensure();const tx=db.transaction(['state','audio'],'readonly'),end=done(tx);
-    let rows:any[];try{await state(tx.objectStore('state'),ns,epoch);rows=await req(tx.objectStore('audio').getAll(IDBKeyRange.bound(stillStart, stillEnd, false, true)));await end}catch(e){abort(tx);await end.catch(()=>{});throw e}
+    let rows:any[];
+    try {
+      await state(tx.objectStore('state'),ns,epoch);
+      const store=tx.objectStore('audio');
+      const ranges=[IDBKeyRange.bound(stillStart,programmeStart,false,true),IDBKeyRange.bound(programmeEnd,stillEnd,false,true)];
+      rows=(await Promise.all(ranges.map(range=>req(store.getAll(range))))).flat();
+      await end;
+    }catch(e){abort(tx);await end.catch(()=>{});throw e}
     const out:{parent:ClipCard;card:ClipStillCard;bytes:Uint8Array;source?:StillSource}[]=[];
     for(const row of rows){try{if(row.id!==stillPrefix+stillId(row.card)||row.sourceKey!==row.parent.sourceKey||row.until!==row.card.expiresAtMs)throw Error('Invalid still binding');await validateStillBytes(row.parent,row.card,row.bytes,row.source);out.push({parent:row.parent,card:row.card,bytes:row.bytes.slice(),source:row.source})}catch{/* untrusted or expired row */}}
     ensure();const check=db.transaction('state','readonly'),checked=done(check);try{await state(check.objectStore('state'),ns,epoch);await checked}catch(e){abort(check);await checked.catch(()=>{});throw e}
@@ -843,6 +980,24 @@ export async function openSocialFeedDisk(room: string, key: string) {
       if(!values.includes(raw))values.push(raw);store.put({...row,signedMembersUntil:until,signedMembers:trimSigned(values,cleanPins(row,until))});await end;
     }catch(e){abort(tx);await end.catch(()=>{});throw e}
   }
+  async function feedOrder(until:number){
+    ensure();
+    if(!Number.isSafeInteger(until)||until<=Date.now())return [];
+    const tx=db.transaction('state','readonly');
+    const row=await state(tx.objectStore('state'),ns,epoch);
+    return row.feedOrderUntil===until?readFeedOrder(row.feedOrder):[];
+  }
+  async function saveFeedOrder(keys:string[],until:number){
+    ensure();
+    if(!Number.isSafeInteger(until)||until<=Date.now())return;
+    const tx=db.transaction('state','readwrite'),end=done(tx),store=tx.objectStore('state');
+    try{
+      const row=await state(store,ns,epoch);
+      const prior=row.feedOrderUntil===until?readFeedOrder(row.feedOrder):[];
+      store.put({...row,feedOrderUntil:until,feedOrder:mergeFeedOrder(prior,readFeedOrder(keys))});
+      await end;
+    }catch(e){abort(tx);await end.catch(()=>{});throw e}
+  }
   async function signedMemberPins(until:number):Promise<string[]> {
     ensure();const tx=db.transaction('state','readonly'),end=done(tx);
     try{const row=await req(tx.objectStore('state').get(ns));if(!row||row.epoch!==epoch)throw Error('Feed storage changed in another page');await end;return until>Date.now()?cleanPins(row,until):[]}catch(e){abort(tx);await end.catch(()=>{});throw e}
@@ -857,6 +1012,7 @@ export async function openSocialFeedDisk(room: string, key: string) {
   }
   return {
     posts,
+    feedOrder,saveFeedOrder,
     memberPosts,
     saveMember,
     signedMembers,
@@ -865,12 +1021,16 @@ export async function openSocialFeedDisk(room: string, key: string) {
     pinSignedMember,
     viewing,
     saveViewing,
+    savedRoomText,
+    saveRoomText,
     savePost,
     saveAudio,
     savedAudio,
     discardCorruptAudio,
     saveStill,
     savedStills,
+    saveProgrammeStill,
+    savedProgrammeStills,
     pieces,
     savePiece,
     removePieces,
@@ -882,6 +1042,45 @@ export async function openSocialFeedDisk(room: string, key: string) {
     },
   };
 }
+export async function collectExpiredProgrammeStills() {
+  const db = await open();
+  const tx = db.transaction('audio','readwrite'), end = done(tx), store = tx.objectStore('audio');
+  try {
+    const keys = await req(store.getAllKeys());
+    const photos = keys.filter(key=>Array.isArray(key) && typeof key[1]==='string' && key[1].startsWith(programmeStillPrefix));
+    const rows = await Promise.all(photos.map(key=>req(store.get(key))));
+    const now = Date.now();
+    for (let i=0;i<rows.length;i++) {
+      const row=rows[i];
+      if (!Number.isSafeInteger(row.until) || row.until!==row.card?.expiresAtMs || row.until<=now) store.delete(photos[i]);
+    }
+    await end;
+  }catch(error){abort(tx);await end.catch(()=>{});throw error}
+  finally {db.close();}
+}
+
+export async function collectExpiredRoomFeedState() {
+  const db = await open();
+  const tx = db.transaction('state','readwrite'), end = done(tx), store = tx.objectStore('state');
+  try {
+    const rows = await req(store.getAll(roomTextRange()));
+    const now = Date.now();
+    for (const row of rows) if (expiredRoomText(row,now)) store.delete(row.ns);
+    // Room/source scopes start with ["; this scan excludes the text records
+    // above and leaves other data in each room's state row untouched.
+    const scopes = await req(store.getAll(IDBKeyRange.bound('["','[#',false,true)));
+    for (const row of scopes) {
+      if (row.feedOrder === undefined && row.feedOrderUntil === undefined) continue;
+      if (Number.isSafeInteger(row.feedOrderUntil) && row.feedOrderUntil > now) continue;
+      delete row.feedOrder;
+      delete row.feedOrderUntil;
+      store.put(row);
+    }
+    await end;
+  } catch (error) {abort(tx); await end.catch(() => {}); throw error;}
+  finally {db.close();}
+}
+
 export async function deleteSocialFeedDisk(room: string, key: string) {
   const ns = nsFor(room, key),
     db = await open(),
@@ -894,6 +1093,7 @@ export async function deleteSocialFeedDisk(room: string, key: string) {
     if (!Number.isSafeInteger(epoch) || epoch < 1)
       throw Error("Feed storage generation exhausted");
     states.put({ ns, epoch });
+    for (const kind of roomTextKinds) states.delete(roomTextKey(ns,kind));
     for (const name of ["posts", "pieces", "audio"]) {
       const store = tx.objectStore(name);
       for (const row of await req(store.getAll()))

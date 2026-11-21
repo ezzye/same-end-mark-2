@@ -2,15 +2,22 @@ import {directRoomLink} from './public-room-link';
 
 type Host = {roomId: string; hostToken: string};
 type Listing = {title: string; description: string; host: string};
-type Visibility = 'checking' | 'off-homepage' | 'join' | 'request' | 'unknown';
+export type DirectoryAvailability = 'host-away' | 'waiting-for-share';
+type Visibility = 'checking' | 'off-homepage' | 'join' | 'request' | 'unknown' | DirectoryAvailability;
 type LinkSetting = 'checking' | 'enabled' | 'disabled' | 'unknown';
 type DirectoryRequest = (body?: object) => Promise<unknown>;
 
 const listingFields = ['title', 'description', 'host'] as const;
 const defaultListing: Listing = {title: 'Live room', description: 'Join the conversation.', host: 'Host'};
 
-export function directoryJoinLink(origin: string, room: {roomId: string; share?: unknown}) {
-  if (typeof room.share !== 'string') return;
+export function directoryAvailabilityLabel(availability?: DirectoryAvailability) {
+  if (availability === 'host-away') return 'The host is away';
+  if (availability === 'waiting-for-share') return 'Waiting for screen sharing';
+  return '';
+}
+
+export function directoryJoinLink(origin: string, room: {roomId: string; share?: unknown; availability?: DirectoryAvailability}) {
+  if (room.availability || typeof room.share !== 'string') return;
   try { return directRoomLink(origin, room.roomId, room.share); } catch { return; }
 }
 
@@ -19,6 +26,8 @@ const visibilityLabel: Record<Visibility, string> = {
   'off-homepage': 'Off the homepage',
   join: 'Listed on the homepage',
   request: 'Listed · invitation requests',
+  'host-away': 'Listed · host away',
+  'waiting-for-share': 'Listed · waiting for screen sharing',
   unknown: 'Homepage visibility unknown',
 };
 const visibilityMessage: Record<Visibility, string> = {
@@ -26,6 +35,8 @@ const visibilityMessage: Record<Visibility, string> = {
   'off-homepage': 'This room is hidden from the homepage.',
   join: 'Listed on the homepage. Visitors can join while there is space.',
   request: 'Listed on the homepage. Visitors must request an invitation.',
+  'host-away': 'Listed on the homepage. Visitors can join after you return.',
+  'waiting-for-share': 'Listed on the homepage. Visitors can join after you share a tab.',
   unknown: 'Could not confirm homepage visibility. Check again.',
 };
 const linkLabel: Record<LinkSetting, string> = {
@@ -40,9 +51,10 @@ function directoryState(data: unknown, id: string) {
     throw Error('Invalid homepage response');
   const row = data.rooms.find(room => room?.roomId === id);
   if (row && (typeof row.title !== 'string' || typeof row.description !== 'string' || typeof row.host !== 'string' ||
-    (row.share !== undefined && (typeof row.share !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(row.share)))))
+    (row.share !== undefined && (typeof row.share !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(row.share))) ||
+    (row.availability !== undefined && !directoryAvailabilityLabel(row.availability))))
     throw Error('Invalid room listing');
-  return row as (Listing & {roomId: string; share?: string}) | undefined;
+  return row as (Listing & {roomId: string; share?: string; availability?: DirectoryAvailability}) | undefined;
 }
 
 /** The settings show observed homepage availability separately from the host's invitation. */
@@ -63,10 +75,13 @@ export function mountHostRoomAccess({document, origin, request, onTitle, closeSh
   const enable = element<HTMLButtonElement>('direct-links-enable');
   const refresh = element<HTMLButtonElement>('room-access-refresh');
   let connection: Host | undefined;
+  let knownPrivateRoom = '';
   let hostInRoom = false;
   let visibility: Visibility = 'checking', links: LinkSetting = 'checking';
   let revision = 0, linkEpoch = 0;
   const pending = new Set<string>();
+  const mutations = new Map<string, Promise<unknown>>();
+  const withdrawing = new Set<string>();
   const linkWrites = new Set<string>();
 
   function show(id: string, message: string) {
@@ -74,7 +89,7 @@ export function mountHostRoomAccess({document, origin, request, onTitle, closeSh
     if (label && label.textContent !== message) label.textContent = message;
   }
   function render(listingMessage = visibilityMessage[visibility], linkMessage = linkLabel[links]) {
-    const busy = !!connection && pending.has(connection.roomId);
+    const busy = !!connection && (pending.has(connection.roomId) || withdrawing.has(connection.roomId));
     const label = element('room-visibility');
     if (label) label.hidden = !hostInRoom;
     show('room-visibility', visibilityLabel[visibility]);
@@ -108,9 +123,9 @@ export function mountHostRoomAccess({document, origin, request, onTitle, closeSh
       const direct = !!row && !!directoryJoinLink(origin, row);
       if ((!allowDirect && direct) || (expected === false && row) ||
           expected && (!row || row.title !== expected.title || row.description !== expected.description ||
-            row.host !== expected.host || direct !== expected.direct))
+            row.host !== expected.host || (!row.availability && direct !== expected.direct)))
         throw Error('Homepage change not confirmed');
-      visibility = !row ? 'off-homepage' : direct ? 'join' : 'request';
+      visibility = !row ? 'off-homepage' : row.availability ?? (direct ? 'join' : 'request');
       if (row) onTitle(row.title);
       if (updateForm && row) setForm(row, true);
       else if (updateForm) selectListing(false);
@@ -139,8 +154,9 @@ export function mountHostRoomAccess({document, origin, request, onTitle, closeSh
     if (host === connection && revision === version) render();
   }
   async function write(host: Host, body: object & {action: string}, isLinkWrite: boolean, value?: Listing) {
-    if (connection !== host || pending.has(host.roomId)) return;
+    if (connection !== host || pending.has(host.roomId) || withdrawing.has(host.roomId)) return;
     pending.add(host.roomId);
+    if (value && knownPrivateRoom === host.roomId) knownPrivateRoom = '';
     const version = ++revision;
     const previousLinks = links;
     visibility = 'checking';
@@ -153,7 +169,9 @@ export function mountHostRoomAccess({document, origin, request, onTitle, closeSh
     render(isLinkWrite ? undefined : 'Saving homepage settings…');
     let listingMessage: string | undefined, linkMessage: string | undefined;
     try {
-      const result = await hostRequest(host, body);
+      const mutation = hostRequest(host, body);
+      mutations.set(host.roomId, mutation);
+      const result = await mutation.finally(() => mutations.delete(host.roomId));
       const key = isLinkWrite ? body.action === 'direct-revoke' ? 'revoked' : 'enabled' : 'saved';
       if (!result || typeof result !== 'object' || (result as Record<string, unknown>)[key] !== true)
         throw Error('Unconfirmed room setting');
@@ -164,7 +182,7 @@ export function mountHostRoomAccess({document, origin, request, onTitle, closeSh
       } else {
         if (!('direct' in result) || typeof result.direct !== 'boolean') throw Error('Unconfirmed listing');
         if (value) setForm(value, true);
-        else selectListing(false);
+        else { knownPrivateRoom = host.roomId; selectListing(false); }
         const expected = value ? {...value, direct: result.direct} : false;
         const [confirmed] = await Promise.all([
           readListing(host, version, false, expected),
@@ -210,7 +228,24 @@ export function mountHostRoomAccess({document, origin, request, onTitle, closeSh
   if (refresh) refresh.onclick = () => { void check(); };
 
   return {
+    async withdrawOnLeave(host: Host, leavingHostId: string) {
+      if (knownPrivateRoom === host.roomId && !mutations.has(host.roomId)) return;
+      withdrawing.add(host.roomId);
+      render();
+      try {
+        await mutations.get(host.roomId)?.catch(() => {});
+        const result = await hostRequest(host, {action: 'listing', listed: false, leavingHostId});
+        if (!result || typeof result !== 'object' || !('saved' in result) || result.saved !== true)
+          throw Error('Could not confirm the room was removed from the homepage.');
+      } finally {
+        withdrawing.delete(host.roomId);
+        render();
+      }
+    },
+    refreshAvailability: () => check(),
     async connect(host: Host, listNewRoom?: boolean) {
+      if (listNewRoom === false) knownPrivateRoom = host.roomId;
+      else if (knownPrivateRoom !== host.roomId) knownPrivateRoom = '';
       connection = host;
       hostInRoom = true;
       if (listNewRoom === undefined) {

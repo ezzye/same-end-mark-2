@@ -2,13 +2,14 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import test from 'node:test';
 import {build} from 'esbuild';
+import 'fake-indexeddb/auto';
 
 const compiled = await build({
-  stdin:{contents:`export * from './src/programme-still-room'; export * from './src/programme-still-contract'; export {createSourceIdentity,randomKey} from './src/authority'; export {buildObjectInfo} from './src/object-integrity';`,resolveDir:process.cwd()},
+  stdin:{contents:`export * from './src/programme-still-room'; export {openSocialFeedDisk,deleteSocialFeedDisk,collectExpiredProgrammeStills} from './src/social-feed-disk'; export * from './src/programme-still-contract'; export {createSourceIdentity,randomKey} from './src/authority'; export {buildObjectInfo} from './src/object-integrity';`,resolveDir:process.cwd()},
   bundle:true,platform:'node',format:'esm',write:false,
 });
 const {createProgrammeStillRoom, createSourceIdentity, randomKey, buildObjectInfo, signProgrammeStillCard,
-  validateProgrammeStillCard, PROGRAMME_STILL_LIMIT} = await import(`data:text/javascript;base64,${Buffer.from(compiled.outputFiles[0].contents).toString('base64')}`);
+  validateProgrammeStillCard, PROGRAMME_STILL_LIMIT, openSocialFeedDisk, deleteSocialFeedDisk, collectExpiredProgrammeStills} = await import(`data:text/javascript;base64,${Buffer.from(compiled.outputFiles[0].contents).toString('base64')}`);
 
 const digest = (algorithm,bytes) => createHash(algorithm).update(bytes).digest('hex');
 async function put(input) {
@@ -32,7 +33,7 @@ const signal = () => new AbortController().signal;
 
 async function fixture(t,{now,drop} = {}) {
   const identity = await createSourceIdentity();
-  const scope = {roomId:'R'.repeat(22),sourceKey:identity.publicKey,roomExpiresAtMs:Date.now()+60_000};
+  const scope = {roomId:randomKey().slice(0,22),sourceKey:identity.publicKey,roomExpiresAtMs:Date.now()+60_000};
   const people = new Map();
   const chat = [], transfers = [];
   function member(id,options = {}) {
@@ -49,7 +50,7 @@ async function fixture(t,{now,drop} = {}) {
       throw Error('No authorised supplier');
     }};
     const state = {room,peers,arrivals,forward:options.host || false,current:true};
-    const context = {...scope,engine,privateKey:options.host ? identity.privateKey : undefined,selected:options.selected,
+    const context = {...scope,engine,privateKey:options.host ? identity.privateKey : undefined,selected:options.selected,retained:options.retained,
       current:() => state.current,canForward:() => state.forward,changed() {},peers:() => [...peers],
       send(peer,raw) {
         const message = {peer,from:id,frame:JSON.parse(raw)};
@@ -233,4 +234,130 @@ test('repair resends only unacknowledged metadata; a three-minute warm sweep is 
   f.connect(host,missed);
   assert.equal(missed.room.available(card.stillId),1);
   assert.deepEqual(fullOffers(),['warm','missed','missed','missed']);
+});
+
+test('signed photos and verified JPEGs survive closing and a returned owner can supply them to a late guest',async t=>{
+  const f=await fixture(t),{roomId,sourceKey,roomExpiresAtMs}=f.scope;
+  const open=()=>openSocialFeedDisk(roomId,sourceKey);
+  let disk=await open();
+  t.after(async()=>{disk.close();await deleteSocialFeedDisk(roomId,sourceKey)});
+  const writes=[];
+  const host=f.member('host',{host:true,retained:copy=>writes.push(disk.saveProgrammeStill(copy,roomExpiresAtMs))});
+  const older=await host.room.publish(capture(1,Date.now()-1000),signal());
+  const newer=await host.room.publish(capture(2),signal());
+  await Promise.all(writes);
+  // Late metadata must not replace an already verified JPEG.
+  await disk.saveProgrammeStill({card:older},roomExpiresAtMs);
+  assert.deepEqual(await disk.savedStills(),[]);
+  assert.deepEqual(await disk.savedAudio(),[]);
+  host.room.clear();
+  disk.close();
+
+  disk=await open();
+  const copies=await disk.savedProgrammeStills(roomExpiresAtMs);
+  assert.deepEqual(copies.map(({card})=>card.caption),[caption,caption]);
+  assert.deepEqual(copies.map(({card})=>card.stillId),[older.stillId,newer.stillId]);
+  const returned=f.member('returned',{host:true}), guest=f.member('guest');
+  f.connect(returned,guest);
+  await returned.room.restoreLocal(copies,()=>true);
+  await returned.room.restoreLocal(copies,()=>true);
+  assert.deepEqual(returned.arrivals,[older,newer],'restored photos retain their original IDs and are added once');
+  assert.deepEqual(await returned.room.download(older.stillId,signal(),true),jpeg(1));
+  assert.equal(guest.room.available(older.stillId),1,'a verified restored copy is advertised over the existing peer lane');
+  assert.deepEqual(await guest.room.download(older.stillId,signal()),jpeg(1));
+  assert.deepEqual(f.transfers.at(-1).suppliers,['returned']);
+  await deleteSocialFeedDisk(roomId,sourceKey);
+  await assert.rejects(disk.saveProgrammeStill({card:older,bytes:jpeg(1)},roomExpiresAtMs),/changed/);
+  await assert.rejects(disk.savedProgrammeStills(roomExpiresAtMs),/changed/);
+  disk.close();
+  disk=await open();
+  assert.deepEqual(await disk.savedProgrammeStills(roomExpiresAtMs),[]);
+});
+
+test('saved captions survive damaged JPEGs but cannot advertise unverified bytes or cross room expiry',async t=>{
+  const f=await fixture(t),{roomId,sourceKey,roomExpiresAtMs}=f.scope;
+  const host=f.member('host',{host:true}), card=await host.room.publish(capture(3),signal());
+  const disk=await openSocialFeedDisk(roomId,sourceKey);
+  t.after(async()=>{disk.close();await deleteSocialFeedDisk(roomId,sourceKey)});
+  const other=await openSocialFeedDisk('X'.repeat(22),sourceKey);
+  t.after(async()=>{other.close();await deleteSocialFeedDisk('X'.repeat(22),sourceKey)});
+  assert.deepEqual(await other.savedProgrammeStills(roomExpiresAtMs),[]);
+  await assert.rejects(other.saveProgrammeStill({card,bytes:jpeg(3)},roomExpiresAtMs),/Invalid programme still/);
+  await assert.rejects(disk.saveProgrammeStill({card,bytes:jpeg(4)},roomExpiresAtMs),/integrity/);
+  await disk.saveProgrammeStill({card,bytes:jpeg(3)},roomExpiresAtMs);
+  const db=await new Promise((resolve,reject)=>{
+    const request=indexedDB.open('same-end-social-feed-v1');
+    request.onsuccess=()=>resolve(request.result);
+    request.onerror=()=>reject(request.error);
+  });
+  await new Promise((resolve,reject)=>{
+    const tx=db.transaction('audio','readwrite');
+    tx.objectStore('audio').put({ns:JSON.stringify([roomId,sourceKey]),id:'still:programme:'+card.stillId,
+      sourceKey,until:card.expiresAtMs,card,bytes:jpeg(4)});
+    tx.oncomplete=resolve;
+    tx.onerror=()=>reject(tx.error);
+  });
+  db.close();
+  const copies=await disk.savedProgrammeStills(roomExpiresAtMs);
+  assert.deepEqual(copies,[{card,bytes:undefined}]);
+  const returned=f.member('returned',{host:true}), guest=f.member('guest');
+  f.connect(returned,guest);
+  await returned.room.restoreLocal(copies,()=>false);
+  assert.deepEqual(returned.room.list(),[]);
+  await returned.room.restoreLocal(copies,()=>true);
+  assert.deepEqual(returned.room.list(),[card]);
+  assert.equal(returned.room.canServeHash(card.imageDescriptor.infoHash),false);
+  assert.equal(guest.room.object(card.stillId),undefined);
+  assert.deepEqual(await disk.savedProgrammeStills(roomExpiresAtMs-1),[]);
+  t.mock.method(Date,'now',()=>roomExpiresAtMs);
+  assert.deepEqual(await disk.savedProgrammeStills(roomExpiresAtMs),[]);
+});
+
+test('a guest saves signed photo words first and upgrades its own copy only after a verified peer download',async t=>{
+  const f=await fixture(t),{roomId,sourceKey,roomExpiresAtMs}=f.scope;
+  const disk=await openSocialFeedDisk(roomId,sourceKey);
+  t.after(async()=>{disk.close();await deleteSocialFeedDisk(roomId,sourceKey)});
+  const writes=[];
+  const host=f.member('host',{host:true});
+  const guest=f.member('guest',{retained:copy=>writes.push(disk.saveProgrammeStill(copy,roomExpiresAtMs))});
+  f.connect(host,guest);
+  const card=await host.room.publish(capture(5),signal());
+  await Promise.all(writes);
+  assert.deepEqual(await disk.savedProgrammeStills(roomExpiresAtMs),[{card,bytes:undefined}]);
+  assert.deepEqual(f.transfers,[]);
+  await guest.room.download(card.stillId,signal());
+  await Promise.all(writes);
+  assert.deepEqual(await disk.savedProgrammeStills(roomExpiresAtMs),[{card,bytes:jpeg(5)}]);
+});
+
+test('the startup cleanup erases expired programme JPEGs and leaves live photos and other assets alone',async t=>{
+  const f=await fixture(t),{roomId,sourceKey,roomExpiresAtMs}=f.scope;
+  const host=f.member('host',{host:true});
+  const expired=await host.room.publish(capture(6),signal());
+  const {signature,...fields}=await host.room.publish(capture(7),signal());
+  const live=await signProgrammeStillCard({...fields,expiresAtMs:roomExpiresAtMs+5000},f.identity.privateKey);
+  const disk=await openSocialFeedDisk(roomId,sourceKey);
+  t.after(async()=>{disk.close();await deleteSocialFeedDisk(roomId,sourceKey)});
+  await disk.saveProgrammeStill({card:expired,bytes:jpeg(6)},live.expiresAtMs);
+  await disk.saveProgrammeStill({card:live,bytes:jpeg(7)},live.expiresAtMs);
+  const db=await new Promise((resolve,reject)=>{
+    const request=indexedDB.open('same-end-social-feed-v1');
+    request.onsuccess=()=>resolve(request.result);
+    request.onerror=()=>reject(request.error);
+  });
+  t.after(()=>db.close());
+  const ns=JSON.stringify([roomId,sourceKey]),legacyId='still:other';
+  await new Promise((resolve,reject)=>{
+    const tx=db.transaction('audio','readwrite');
+    tx.objectStore('audio').put({ns,id:legacyId,sourceKey,until:expired.expiresAtMs});
+    tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);
+  });
+  t.mock.method(Date,'now',()=>roomExpiresAtMs);
+  await collectExpiredProgrammeStills();
+  const ids=await new Promise((resolve,reject)=>{
+    const request=db.transaction('audio','readonly').objectStore('audio').getAllKeys();
+    request.onsuccess=()=>resolve(request.result.filter(key=>key[0]===ns).map(key=>key[1]));
+    request.onerror=()=>reject(request.error);
+  });
+  assert.deepEqual(ids.sort(),[legacyId,'still:programme:'+live.stillId].sort());
 });

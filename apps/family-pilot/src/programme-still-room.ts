@@ -5,11 +5,12 @@ import type {PeerEngine} from './contracts';
 import {verifyObjectBytes} from './object-integrity';
 import {createPacedRoomSnapshot} from './paced-room-snapshot';
 import {
-  PROGRAMME_STILL_ID,PROGRAMME_STILL_MAX_BYTES,signProgrammeStillCard,validProgrammeStillCaption,validateProgrammeStillCard,
-  type ProgrammeStillCard,type ProgrammeStillInput,type ProgrammeStillScope
+  PROGRAMME_STILL_ID,PROGRAMME_STILL_MAX_BYTES,PROGRAMME_STILL_LIMIT,programmeStillOrder,
+  signProgrammeStillCard,validProgrammeStillCaption,validateProgrammeStillCard,verifiedProgrammeStillBytes,
+  type ProgrammeStillCard,type ProgrammeStillCopy,type ProgrammeStillInput,type ProgrammeStillScope
 } from './programme-still-contract';
 
-export const PROGRAMME_STILL_LIMIT = 48;
+export {PROGRAMME_STILL_LIMIT} from './programme-still-contract';
 const HELLO = 'programme-still-hello';
 const CARD = 'programme-still-card';
 const RECEIPT = 'programme-still-receipt';
@@ -23,6 +24,7 @@ type Context = ProgrammeStillScope & {
   canForward: () => boolean;
   changed: () => void;
   selected?: () => string | undefined;
+  retained?: (copy: ProgrammeStillCopy) => void;
 };
 type Entry = {card: ProgrammeStillCard; wire: string; canonical: string; bytes?: Uint8Array; suppliers: Set<string>; receipts: Set<string>};
 type Frame = {type: string; stillId?: string};
@@ -40,10 +42,6 @@ function readFrame(raw: string): Frame | undefined {
 function validHello(frame: Frame) {
   return Object.keys(frame).length === 1 || Object.keys(frame).length === 2 &&
     typeof frame.stillId === 'string' && PROGRAMME_STILL_ID.test(frame.stillId);
-}
-
-function chronological(a: ProgrammeStillCard,b: ProgrammeStillCard) {
-  return a.capturedAtMs-b.capturedAtMs || a.issuedAtMs-b.issuedAtMs || (a.stillId < b.stillId ? -1 : a.stillId > b.stillId ? 1 : 0);
 }
 
 /** All JPEG bytes use the peer object's verified media lane. Chat carries signed descriptions. */
@@ -80,13 +78,13 @@ export function createProgrammeStillRoom(added: (card: ProgrammeStillCard) => vo
   }
   function ordered() {
     purge();
-    return [...entries.values()].sort((a,b) => chronological(b.card,a.card));
+    return [...entries.values()].sort((a,b) => programmeStillOrder(b.card,a.card));
   }
   function admit(input: ProgrammeStillCard,bytes?: Uint8Array) {
     if (entries.size >= PROGRAMME_STILL_LIMIT) {
       const oldest = ordered().at(-1);
       if (oldest && entries.size >= PROGRAMME_STILL_LIMIT) {
-        if (chronological(input,oldest.card) <= 0) return;
+        if (programmeStillOrder(input,oldest.card) <= 0) return;
         entries.delete(oldest.card.stillId);
         downloads.get(oldest.card.stillId)?.abort();
       }
@@ -141,6 +139,9 @@ export function createProgrammeStillRoom(added: (card: ProgrammeStillCard) => vo
   }
   function offer(entry: Entry) {
     for (const peer of compatible) send(peer,entry.wire);
+  }
+  function retain(entry: Entry) {
+    try { context?.retained?.({card:entry.card,bytes:entry.bytes}); } catch {}
   }
   function servable(hash: string) {
     const c = context;
@@ -227,6 +228,7 @@ export function createProgrammeStillRoom(added: (card: ProgrammeStillCard) => vo
           if (!entry) return true;
           entry.suppliers.add(peer);
           changed = true;
+          retain(entry);
           try { added(entry.card); } catch {}
         }
         send(peer,JSON.stringify({type:RECEIPT,stillId:entry.card.stillId}));
@@ -260,6 +262,7 @@ export function createProgrammeStillRoom(added: (card: ProgrammeStillCard) => vo
         const entry = admit(validateProgrammeStillCard(signed,c),bytes);
         if (!entry) throw Error('Programme still is outside the retained history');
         offer(entry);
+        retain(entry);
         try { added(entry.card); } catch {}
         notify();
         return entry.card;
@@ -280,12 +283,10 @@ export function createProgrammeStillRoom(added: (card: ProgrammeStillCard) => vo
       try {
         const bytes = await c.engine.fetch(entry.card.imageDescriptor,suppliers,operation.signal);
         if (!active(c) || operation.signal.aborted || retained(id) !== entry) throw aborted();
-        if (!(bytes instanceof Uint8Array) || bytes.length !== entry.card.imageDescriptor.lengthBytes) throw Error('Programme still size changed');
-        const verified = bytes.slice();
-        validateClipJpeg(verified,entry.card);
-        if (!await verifyObjectBytes(verified,entry.card.imageDescriptor)) throw Error('Programme still integrity failed');
+        const verified = await verifiedProgrammeStillBytes(bytes,entry.card);
         if (!active(c) || operation.signal.aborted || retained(id) !== entry) throw aborted();
         entry.bytes = verified;
+        retain(entry);
         offer(entry);
         notify();
         return verified.slice();
@@ -293,6 +294,37 @@ export function createProgrammeStillRoom(added: (card: ProgrammeStillCard) => vo
         signal.removeEventListener('abort',cancel);
         downloads.delete(id);
       }
+    },
+    async restoreLocal(copies: readonly ProgrammeStillCopy[], current: () => boolean) {
+      const c = context;
+      if (!active(c) || !current()) return;
+      let changed = false;
+      for (const copy of copies) {
+        if (!active(c) || !current()) return;
+        try {
+          const card = validateProgrammeStillCard(copy.card,c);
+          let entry = retained(card.stillId);
+          if (entry && (entry.canonical !== canonicalize(card) || entry.bytes || !copy.bytes)) continue;
+          const bytes = copy.bytes && await verifiedProgrammeStillBytes(copy.bytes,card);
+          if (!active(c) || !current() || card.expiresAtMs <= Date.now()) return;
+          // A peer can deliver this card or its bytes while the disk copy is checked.
+          entry = retained(card.stillId);
+          if (entry) {
+            if (entry.canonical !== canonicalize(card) || entry.bytes || !bytes) continue;
+            entry.bytes = bytes;
+          } else {
+            entry = admit(card,bytes);
+            if (!entry) continue;
+            try { added(entry.card); } catch {}
+          }
+          if (bytes) offer(entry);
+          changed = true;
+        } catch { /* A bad local copy must not block the other photos. */ }
+      }
+      if (changed) notify();
+    },
+    localSnapshot(): ProgrammeStillCopy[] {
+      return ordered().map(entry => ({card:entry.card,bytes:entry.bytes}));
     },
     list() { return ordered().map(entry => entry.card); },
     object(id: string) { return retained(id)?.card; },
