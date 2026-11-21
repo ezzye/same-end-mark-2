@@ -116,3 +116,4 @@ These decisions are proposed for Mark 2. “Accepted baseline” means the docum
 - [076 — Reporting a shared programme on different connections](076-narrative-and-affordable-moments.md) records quiet-period video, source-backed prose and per-viewer media preparation.
 
 - [084 — Browse Home while in a room](084-browse-home-while-in-a-room.md) covers reading, drafts, single-room sound and admission.
+- [085 — The sharer names the programme in chat](085-the-sharer-names-the-programme-in-chat.md) records declaration and correction, guest privacy and the proposed cap for future web search.

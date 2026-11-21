@@ -42,6 +42,13 @@ The drop-downs and programme search go. “This is a Nations League game, Spain 
 
 Other members' chat is background only. A guest's prediction or score cannot change the programme, trigger a search or supply evidence for a reported event. The homepage notice explains that chat may reach the writing provider. Direct-link arrivals can see the same notice by the composer before their first post. Keep it outside the feed and avoid repeating it for someone who has already seen it.
 
+**Slice 3, 21 November 2026.** The candidate removes the programme selectors and accepts declarations and corrections
+in the sharer’s chat. Its readback is visible to the sharer. Home retains the listing text the sharer chose, and guest
+messages stay in the room. The candidate passed 13 checks using Mac tab capture and a physical Pixel on 5G. This
+run established chat delivery and the two catalogue requests, with captioning and writing off. A separate browser
+test verified later writing using scripted responses. See the [decision](../../decisions/085-the-sharer-names-the-programme-in-chat.md)
+and [verification record](../../verification/chat-programme-n21.md) for the evidence and release status.
+
 ## What changes from main today
 
 The original comparison used `16ab5239` (20 November, after PRs #492 to #494). The 21 November review checked main at `94066fc0`. PR #495 also improved standalone programme-photo captions using nearby commentary and match context. Preserve that behaviour through the post-model changes.
@@ -123,7 +130,9 @@ What follows from these:
 
 Agents take the default until the owner says otherwise.
 
-1. **Which search service, and what it may cost.** Today the gateway can reach only Wikipedia, TVmaze and ESPN. Searching the whole web needs a search service with a key and a spending limit. Default: the first agent on slice 3 writes a one-page ADR comparing two or three services with their price per search and proposes a monthly limit; the existing three sources stay in use until the owner picks one.
+1. **Which search service, and what it may cost.** The existing listing sources stay in use. Slice 3 compares Brave
+   Search and Tavily and proposes a $5 monthly ceiling for an optional pilot. The owner’s choice and spending
+   approval are pending. [Decision and prices](../../decisions/085-the-sharer-names-the-programme-in-chat.md).
 2. **Listed by default.** Before capture or publication, the sharer sees that anyone visiting Home can join a listed room and can choose unlisted instead. An unlisted room stays off Home and a person with its shared link can still join. A public preview uses only the text described above.
 3. **Pictures in chat.** Default: the sharer can remove a post and remove a member.
 

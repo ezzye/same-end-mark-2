@@ -21,6 +21,7 @@ import {createControlServer} from '../server.mjs';
 import {installClipResumeWireObserver} from './clip-resume-wire-observer.mjs';
 import {launchResourceBrowser} from './owned-resource-browser.mjs';
 import {allowedPublicRequest, cleanAppHash, publicAppAssets} from './public-app-assets.mjs';
+import {postProgramme} from './programme-chat-browser-controls.mjs';
 import {buildScoreOverlapHost} from './score-highlight-overlap-adapter.mjs';
 
 const args = process.argv.slice(2);
@@ -88,7 +89,8 @@ async function setupRelease() {
 
 async function setupLocal() {
   const key = randomBytes(24).toString('hex');
-  control = createControlServer({testMode: false, createSecret: key, stateFile: '', iceServers: [], maxRooms: 1});
+  control = createControlServer({testMode: false, createSecret: key, stateFile: '', iceServers: [], maxRooms: 1,
+    programmeLookup: async () => ({status: 'empty', results: []})});
   await new Promise((resolveListen, reject) => control.server.once('error', reject).listen(0, '127.0.0.1', resolveListen));
   const base = `http://127.0.0.1:${control.server.address().port}/`;
   return {...await publicAppAssets({base}), hostUrl: `${base}#host=${key}`, signalUrl: new URL('/signal', base).href.replace(/^http:/, 'ws:')};
@@ -635,7 +637,9 @@ try {
   mark('opt-in-and-stable-score');
   const screen = await expose(host, '#screen-reading-opt-in');
   await screen.uncheck();
-  assert.equal(await host.locator('#editor-profile').inputValue(), 'football');
+  const programmeTitle = `${home} v ${away}`;
+  await postProgramme(host, `We’re watching ${programmeTitle}`, programmeTitle);
+  assert.match(await host.locator('#screen-reading-label').textContent(), /scoreboard/);
   for (const id of ['transcript-opt-in', 'commentary-opt-in', 'clip-caption-opt-in', 'clip-still-opt-in', 'clip-audio-opt-in']) {
     await (await expose(host, '#' + id)).uncheck();
   }

@@ -8,14 +8,17 @@ import {join} from 'node:path';
 import {createControlServer} from '../server.mjs';
 import {launchOwnedBrowser} from './owned-browser.mjs';
 import {prepareTimeoutFixture} from './timeout-resume-fixture.mjs';
+import {postProgramme,sendChat,waitForRoomChat} from './programme-chat-browser-controls.mjs';
 
 const executablePath=process.env.PILOT_BROWSER,version=process.env.PILOT_VERSION;
 assert(executablePath?.startsWith('/')&&version);
 const programmes=[
-  {title:'After the Fire',source:'Controlled listing',kind:'programme',teams:[],people:['Same Actor'],dateScope:'2018',
-    peopleContext:'film cast',roles:[{person:'Same Actor',role:'Élodie D’Orsay / Mara'}]},
-  {title:'The Key S01E02',source:'Controlled listing',kind:'programme',teams:[],people:['Same Actor'],date:'2021-04-12',
-    peopleContext:'episode guest cast',roles:[{person:'Same Actor',role:'Eve Hart'}]},
+  {title:'After the Fire',source:'Controlled listing',url:'https://example.com/film',kind:'programme',
+    teams:[],people:['Same Actor'],dateScope:'2018',peopleContext:'film cast',
+    roles:[{person:'Same Actor',role:'Élodie D’Orsay / Mara'}]},
+  {title:'The Key S01E02',source:'Controlled listing',url:'https://example.com/episode',kind:'programme',
+    teams:[],people:['Same Actor'],date:'2021-04-12',peopleContext:'episode guest cast',
+    roles:[{person:'Same Actor',role:'Eve Hart'}]},
 ];
 const scenes=[
   {source:'Mara, listen to me. I burned the letters so you could never read them.',
@@ -57,16 +60,12 @@ try {
   await host.waitForFunction(()=>!!document.querySelector('#invite-output').value);
   await viewer.goto(await host.locator('#invite-output').inputValue());
   await host.waitForFunction(()=>document.querySelector('#chat-status').textContent.startsWith('1 chat connection'));
-  const controls=host.locator('#room-controls');
-  if(!await controls.evaluate(node=>node.open))await controls.locator(':scope > summary').click();
-  const ai=host.locator('#clip-ai-options');if(!await ai.evaluate(node=>node.open))await ai.locator(':scope > summary').click();
-  await host.locator('#editor-profile').selectOption('drama');
-  const listing=host.locator('#host-programme-listing');
-  await listing.locator(':scope > details > summary').click();
-  await listing.locator('textarea').fill(programmes.map(item=>item.title).join('\n'));
-  await listing.getByRole('button',{name:'Find and review'}).click();
-  const select=title=>listing.locator('li').filter({hasText:'Controlled listing'}).getByRole('button',{name:`Select ${title}`,exact:true}).click();
-  await select(programmes[0].title);await host.evaluate(()=>sameEndPilotTest.enableFixtureEditor());
+  const firstTitle=programmes[0].title;
+  await postProgramme(host,`We’re watching the film ${firstTitle}`,firstTitle,firstTitle);
+  const spoiler='Mara is secretly the mayor. The detective learns it in the final scene.';
+  await sendChat(viewer,spoiler);
+  await waitForRoomChat(host,spoiler);
+  await host.evaluate(()=>sameEndPilotTest.enableFixtureEditor());
 
   const position=(kind,id,recordingId,start,end)=>host.evaluate(args=>sameEndPilotTest.publishFixturePosition(...args),[kind,id,recordingId,start,end]);
   const clip=async(recording,start)=>{
@@ -91,8 +90,10 @@ try {
   const expectCopy=async ({row},scene)=>{
     const text=row.locator('.clip-editor-copy');
     await text.waitFor({state:'visible'});
-    assert.equal(await text.locator('strong').textContent(),scene.headline);
-    assert.equal(await text.locator('p').last().textContent(),scene.copy);
+    const headline=await text.locator('strong').innerText(), copy=await text.locator('p').last().innerText();
+    assert.equal(headline,scene.headline);
+    assert.equal(copy,scene.copy);
+    return {source:scene.source,headline,copy};
   };
 
   stage='clip arrives first';
@@ -100,7 +101,7 @@ try {
   const first=await clip(firstId,10_000);
   assert.equal(await first.row.locator('.clip-editor-copy').count(),0);
   await speak(scenes[0],firstId,11_000);
-  await expectCopy(first,scenes[0]);
+  const initialCopy=await expectCopy(first,scenes[0]);
 
   stage='ambiguity';
   const unrelated=await clip(secondId,10_000);
@@ -111,15 +112,18 @@ try {
   assert.equal(await competing.row.locator('.clip-editor-copy').count(),0);
 
   stage='Editor arrives first after switching programme';
-  await select(programmes[1].title);
+  const secondTitle=programmes[1].title;
+  await postProgramme(host,`Actually, we’re watching the TV drama ${secondTitle}`,'The Key',secondTitle);
   const evidence=await speak(scenes[1],secondId,51_000);
   assert.equal(await viewer.locator('.clip-editor-copy').count(),0);
   const second=await clip(secondId,50_000);
-  await expectCopy(second,scenes[1]);
+  const correctedCopy=await expectCopy(second,scenes[1]);
   assert.equal(await second.row.getAttribute('data-local'),'false','copy is available before a peer download');
   assert.deepEqual(outgoing.map(item=>item.listing.people),[['Mara'],['Eve Hart']]);
+  assert.deepEqual(outgoing.map(item=>item.profile),['drama','drama']);
   assert.deepEqual(admitted.map(item=>item.listing.people),[['Mara'],['Eve Hart']]);
   assert.doesNotMatch(JSON.stringify(admitted),/Same Actor|Unheard Alias|D’Orsay/);
+  assert(!JSON.stringify(outgoing).includes(spoiler),'guest spoiler is never sent to the Editor');
 
   stage='corrected transcript invalidates clip copy';
   const correct=host.locator(`[data-transcript-id="${evidence.id}"] [data-action="correct-transcript"]`).first();
@@ -131,7 +135,8 @@ try {
   assert.deepEqual(errors,[]);
   console.log(JSON.stringify({passed:true,signedClipAndEditorBothArrivalOrders:true,oneSentenceReadBeforeGet:true,
     sameTimeDifferentRecordingRejected:true,ambiguousClipMatchWithheld:true,transcriptCorrectionRemovesCopy:true,
-    freshCharacterNamesSurviveProgrammeSwitch:true,gatewayStripsUnsupportedNames:true}));
+    freshCharacterNamesSurviveProgrammeSwitch:true,gatewayStripsUnsupportedNames:true,
+    viewerCopy:[initialCopy,correctedCopy],gatewayCharacterNames:admitted.map(item=>item.listing.people)}));
 }catch(error){console.error(`Drama clip copy check failed at ${stage}`);throw error}
 finally{
   try{if(owned)assert((await owned.close()).passed,'the isolated Chrome process did not close cleanly')}

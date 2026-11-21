@@ -63,7 +63,7 @@ test('a new host starts with transcript, AI commentary and disclosed screen scor
   const label=html.match(new RegExp('<label><input id="'+id+'"[^>]*>[\\s\\S]*?</label>'))?.[0];
   assert.ok(label,id);assert.match(label,/<input[^>]*\bchecked\b/);if(id.includes('score')||id==='screen-reading-opt-in')assert.match(label,/Read the scoreboard or round number on this device/);
  }
- assert.match(html,/<select id="editor-profile"><option value="football" selected>/);
+ assert.doesNotMatch(html,/<select id="(?:entry|editor)-profile"/);
  assert.match(html,/<p id="screen-reading-help"[^>]*>[^<]*add a score update to the room/);
  assert.doesNotMatch(html,/reaches the room only if you post it yourself/);
 });
