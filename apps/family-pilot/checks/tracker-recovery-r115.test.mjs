@@ -29,10 +29,7 @@ test('recreated coordinator retires old guest grants and keeps stable links and 
  const pending=await f.http('/api/socket-ticket',auth);
  assert.equal(pending.statusCode,200);
  const {ticket:oldTicket}=JSON.parse(pending.body);
- const first=await f.join(room,'holder-return',token,holder);
- await f.join(room,'author-direct',token,author);
- await f.close('holder-return');
- await f.close('author-direct');
+ await f.close('author');
  await f.close('host');
  f.restart();
  f.advance(10001);
@@ -40,11 +37,12 @@ test('recreated coordinator retires old guest grants and keeps stable links and 
   headers:{origin:'https://example.test','sec-websocket-protocol':`semk2, ${oldTicket}`}});
  assert.equal(expired.statusCode,403);
  const direct=await f.http('/api/directory',{action:'direct-resolve',roomId:room.roomId,token});
- assert.equal(direct.statusCode,503);
+ assert.equal(direct.statusCode,200);
 
+ const first=await f.join(room,'holder-return',token,holder);
  for(let i=0;i<3;i++){
   const id='holder-'+i;
-  if(i)await f.close('holder-'+(i-1));
+  await f.close(i?'holder-'+(i-1):'holder-return');
   f.restart();
   f.advance(1001);
   assert.notEqual(await f.join(room,id,token,holder),first);
@@ -125,13 +123,11 @@ test('AWS day room opts in, keeps its link and owner through hour four, and refu
  assert.equal(short.expiresAtMs,first+4*hour);
  await f.join(r,'host',r.hostToken);
  const {token}=JSON.parse((await f.http('/api/directory',{action:'direct-create',roomId:r.roomId,hostToken:r.hostToken})).body);
- const view=async i=>f.join(r,'viewer'+i,token,String(i).repeat(43));
- for(let i=0;i<8;i++){await view(i);await f.close('viewer'+i);}
  await f.close('host');
  f.restart();f.advance(4*hour+1);
  const resolve=()=>f.http('/api/directory',{action:'direct-resolve',roomId:r.roomId,token});
- assert.equal((await resolve()).statusCode,503);
- for(let i=0;i<8;i++)await view(i);
+ assert.equal((await resolve()).statusCode,200);
+ for(let i=0;i<8;i++)await f.join(r,'viewer'+i,token,String(i).repeat(43));
  const request={roomId:r.roomId,token:r.hostToken,sourceKey:f.owner.publicKey,forwarding:true,profile,roomChatVersion:1};
  await f.join(r,'owner-returned',r.hostToken);
  const welcome=f.last('owner-returned','welcome');

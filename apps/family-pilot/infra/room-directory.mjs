@@ -77,7 +77,8 @@ export function rememberViewerSession(room,sessionHash,token){
 }
 
 export function viewerSharingError(room,sessionHash,token,resume){
- if(room.profile===CHAT_ROOM_PROFILE&&room.started&&!hostPresent(room)&&
+ // Existing invitations to chat-only rooms remain usable by peers while the host is away.
+ if(room.profile===CHAT_ROOM_PROFILE&&room.sharing&&!hostPresent(room)&&
   !admittedViewerSession(room,sessionHash,token,resume))return new RoomSharingUnavailableError();
 }
 

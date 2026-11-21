@@ -90,7 +90,7 @@ test('local social room survives restart with link and membership; revocation pe
 
   await f.control.close();
   f = await start(state.path);
-  assert.equal((await f.post('/api/directory', {action: 'direct-resolve', roomId: room.roomId, token: link.token}))[0], 503);
+  assert.equal((await f.post('/api/directory', {action: 'direct-resolve', roomId: room.roomId, token: link.token}))[0], 200);
   const [returned, welcome] = await f.join(room, link.token, 'B'.repeat(43));
   assert.equal(welcome.role, 'viewer');
   assert.deepEqual(welcome.peers, []);
@@ -217,7 +217,6 @@ test('a restored local room ignores prior guest authority and keeps its expiry a
    cardSha256: '1'.repeat(64), expiresAtMs: now + 120000
   };
   const stored = f.control.rooms.get(room.roomId);
-  await f.join(room, room.viewerToken, session, owner.publicKey);
   stored.publisherRegistry = {revision: 1, records: {[member]: grant}};
   stored.publisherPostIndex = {revision: 2, observedAtMs: now, entries: [{...entry, committedAtMs: now}]};
   await f.post('/api/directory', {action: 'direct-create', roomId: room.roomId, hostToken: room.hostToken});
@@ -252,7 +251,7 @@ test('a restored local room ignores prior guest authority and keeps its expiry a
  } finally { await cleanup(f, state); }
 });
 
-test('local fresh invitations require a present host once started and allow a room without tab capture',async()=>{
+test('local links work before capture, after a stop and on host return',async()=>{
  const state=temporaryState();
  const session='g'.repeat(43);
  let f;
