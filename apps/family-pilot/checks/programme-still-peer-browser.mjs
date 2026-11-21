@@ -290,19 +290,53 @@ function requireSamePhoto(viewer, host) {
 
 async function downloadShare(page, row, photo, offer) {
   await page.bringToFront();
-  await row.locator(shareSelector).click();
-  const dialog = page.locator('dialog[aria-labelledby="selected-programme-still-share-title"][open]');
+  // Exercise the real destination controls without posting a private fixture anywhere.
+  await page.evaluate(() => {
+    window.__photoDestinations = [];
+    window.__photoClipboardWrites = 0;
+    Object.defineProperty(navigator, 'clipboard', {configurable:true,value:{
+      async write(items) {
+        for (const item of items) await item.getType('image/png');
+        window.__photoClipboardWrites++;
+      },
+      async writeText() { window.__photoClipboardWrites++; },
+    }});
+    window.open = url => { window.__photoDestinations.push(String(url)); return null; };
+    Object.defineProperty(navigator, 'share', {configurable:true, value:() => {
+      window.__photoDestinations.push('native');
+      return Promise.resolve();
+    }});
+  });
+  const action = row.locator(shareSelector);
+  assert.equal(await action.textContent(), 'Share');
+  await action.click();
+  const dialog = page.getByRole('dialog', {name:'Share selected media'});
   const shareCaption = dialog.locator('[data-share-caption]:visible');
   await shareCaption.waitFor({timeout: 15_000});
+  const edit = dialog.getByRole('textbox', {name:'Caption',exact:true});
+  assert.equal(await edit.inputValue(), photo.caption, 'The opened photo has the wrong caption');
   const words = await shareCaption.textContent();
-  const prefix = photo.caption + '\n\nJoin our private watchalong: ';
-  assert(words.startsWith(prefix), 'Share caption differs from published caption');
-  const link = new URL(words.slice(prefix.length));
+  assert(words.startsWith(photo.caption), 'Share caption differs from published caption');
+  const link = new URL(words.trim().split(/\s+/u).at(-1));
   const destination = new URLSearchParams(link.hash.slice(1));
   assert(link.origin === origin && link.pathname === '/' && !link.search &&
     destination.get('room') === offer.roomId && /^[A-Za-z0-9_-]{43}$/.test(destination.get('share') || '') &&
     destination.get('post') === 'still:' + offer.stillId + ':' + offer.sourceKey, 'Share link does not identify the exact still');
-  const saveJpeg = dialog.getByRole('button', {name: 'Save JPEG', exact: true});
+  const targets = dialog.getByRole('group', {name:'Post to a social site'});
+  const x = targets.locator('[data-social="x"]'), whatsapp = targets.locator('[data-social="whatsapp"]');
+  assert(await x.isVisible() && await whatsapp.isVisible(), 'Expected the usual social destinations');
+  assert.deepEqual(await page.evaluate(() => window.__photoDestinations), [], 'Opening Share launched a destination');
+  assert.equal(await page.evaluate(() => window.__photoClipboardWrites),0,'Opening Share changed the clipboard');
+  const edited = 'My pick from this programme.';
+  await edit.fill(edited);
+  await page.waitForFunction(text => document.querySelector('dialog[open] [data-share-caption]:not([hidden])')?.textContent.startsWith(text), edited);
+  await whatsapp.click();
+  const handoff = await page.evaluate(() => window.__photoDestinations);
+  assert(handoff.length === 1 && new URL(handoff[0]).hostname === 'wa.me', 'Expected only the chosen WhatsApp intent');
+  const message = new URL(handoff[0]).searchParams.get('text') || '';
+  assert(message.startsWith(edited) && message.endsWith(link.href), 'Edited caption and exact room link did not reach the destination');
+  assert.equal(await row.locator('figcaption').textContent(), photo.caption, 'Export edit changed the programme caption');
+  const saveJpeg = dialog.getByRole('button', {name:'Download media',exact:true});
   const [download] = await Promise.all([
     page.waitForEvent('download', {timeout: 10_000}),
     saveJpeg.click(),

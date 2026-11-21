@@ -581,7 +581,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     figure.append(picture,caption);
     share.type='button';
     share.dataset.action='share-programme-still';
-    share.textContent='Share photo';
+    share.textContent='Share';
     element.append(figure,share);
     return {type:'programme-still',element,picture,caption,share};
   }

@@ -5,6 +5,7 @@ import { openingThatFits } from "./editor-share-caption";
 import twitterText from "twitter-text";
 import { clipContextNote, clipSourceNote, suggestedShareCaption } from "./clip-presentation";
 import type { ClipCard } from "./clip-contract";
+import type { ProgrammeStillCard } from "./programme-still-contract";
 import type {
   ExportKind,
   ExportRepresentation,
@@ -23,22 +24,25 @@ function formatFileSize(bytes: number): string {
 export { openingThatFits };
 
 /** Export the exact signed clip selected by the user. */
-export function createSelectedMediaShare(options: {
-  list: (card: ClipCard) => ExportRepresentation[];
-  current: (rep: ExportRepresentation) => boolean;
-  authorized: (rep: ExportRepresentation) => boolean;
-  request: (rep: ExportRepresentation) => boolean;
+export function createSelectedMediaShare<
+  Card extends ClipCard | ProgrammeStillCard = ClipCard,
+  Representation extends ExportRepresentation<Card> = ExportRepresentation<Card>,
+>(options: {
+  list: (card: Card) => Representation[];
+  current: (rep: Representation) => boolean;
+  authorized: (rep: Representation) => boolean;
+  request: (rep: Representation) => boolean;
   read: (
-    rep: ExportRepresentation,
+    rep: Representation,
     signal: AbortSignal,
   ) => Promise<Uint8Array[]>;
-  author?: (card: ClipCard) => string;
-  caption?: (card: ClipCard) => SourceCaption | undefined;
-  link: (roomId: string, signal: AbortSignal, parent: ClipCard) => Promise<string>;
+  author?: (card: Card) => string;
+  caption?: (card: Card) => SourceCaption | undefined;
+  link: (roomId: string, signal: AbortSignal, parent: Card) => Promise<string>;
   /** Prepare the chosen media and link as soon as the dialog opens, when sharing is already permitted. */
   autoPrepare?: boolean;
   /** True or false for the source's own media. Other members use the signed grant. */
-  localConsent?: (rep: ExportRepresentation) => boolean | undefined;
+  localConsent?: (rep: Representation) => boolean | undefined;
   linksDisabled?: () => boolean;
 }) {
   const dialog = document.createElement("dialog");
@@ -180,23 +184,23 @@ export function createSelectedMediaShare(options: {
   let previewUrl = "",
     draftRoom = "";
   let expiryTimer: ReturnType<typeof setTimeout> | undefined;
-  let selected: ExportRepresentation | undefined,
-    choices: ExportRepresentation[] = [],
+  let selected: Representation | undefined,
+    choices: Representation[] = [],
     run = 0,
     abort: AbortController | undefined,
     pendingAuthority:
-      | { rep: ExportRepresentation; operation: AbortController }
+      | { rep: Representation; operation: AbortController }
       | undefined,
     prepared:
-      | { rep: ExportRepresentation; file?: File; text: string; captionReady: boolean; at: number }
+      | { rep: Representation; file?: File; text: string; captionReady: boolean; at: number }
       | undefined;
   const freshnessMs = 30000;
-  let verifiedFile: {rep: ExportRepresentation; file: File; at: number} | undefined;
-  let linkResource: {rep: ExportRepresentation; operation: AbortController; at: number; result: Promise<string>} | undefined;
+  let verifiedFile: {rep: Representation; file: File; at: number} | undefined;
+  let linkResource: {rep: Representation; operation: AbortController; at: number; result: Promise<string>} | undefined;
   const drafts = new Map<string, {text:string; ai:boolean;recognition?:boolean;edited?:boolean;original:string}>();
   let draftKey = "", draftAI = false, draftRecognition = false, draftEdited = false, draftOriginal = "", sourceAuthor = "the room sharer";
 
-  const valid = (rep: ExportRepresentation) =>
+  const valid = (rep: Representation) =>
     options.current(rep) &&
     options.authorized(rep) &&
     rep.expiresAtMs > Date.now();
@@ -206,7 +210,7 @@ export function createSelectedMediaShare(options: {
     linkResource = undefined;
     verifiedFile = undefined;
   };
-  function shareLink(rep: ExportRepresentation, signal: AbortSignal) {
+  function shareLink(rep: Representation, signal: AbortSignal) {
     if (!options.autoPrepare) return options.link(rep.parent.roomId, signal, rep.parent);
     if (linkResource?.rep === rep && fresh(linkResource.at) && !linkResource.operation.signal.aborted)
       return linkResource.result;
@@ -271,10 +275,10 @@ export function createSelectedMediaShare(options: {
   let usingDefaultCaption = false;
   const inviteLine = "Join our room:";
   let shareableNote = "", partialContext = false;
-  let currentCard: ClipCard | undefined;
+  let currentCard: Card | undefined;
   let currentSource: SourceCaption = { text: "", ai: false };
-  const readSource = (card: ClipCard): SourceCaption =>
-    options.caption?.(card) ?? { text: suggestedShareCaption(card.caption), ai: false };
+  const readSource = (card: Card): SourceCaption =>
+    options.caption?.(card) ?? { text: "stillId" in card ? card.caption : suggestedShareCaption(card.caption), ai: false };
   const matchesDraftSource = () => currentSource.text === draftOriginal &&
     currentSource.ai === draftAI && !!currentSource.recognition === draftRecognition;
   const showSource = () => {
@@ -367,7 +371,7 @@ export function createSelectedMediaShare(options: {
       status.textContent = "Enable outside sharing in Room controls to share this media.";
       return;
     }
-    if (!options.authorized(selected) && !consent) {
+    if (!options.authorized(selected) && !consent && !("stillId" in selected.parent)) {
       status.textContent = "Prepare selected media to request the source author’s permission.";
       return;
     }
@@ -502,7 +506,7 @@ export function createSelectedMediaShare(options: {
             return;
           }
           status.textContent = "Requesting the source author’s permission…";
-          const until = Date.now() + 5000;
+          const until = Date.now() + ("stillId" in rep.parent ? 7000 : 5000);
           while (
             stillPreparing() &&
             options.current(rep) &&
@@ -729,12 +733,15 @@ export function createSelectedMediaShare(options: {
   });
   clear();
   return {
-    open(card: ClipCard, preferred?: ExportKind, preferredImageId?: string, videoManifest?: string) {
+    open(card: Card, preferred?: ExportKind, preferredImageId?: string, videoManifest?: string) {
       if (draftRoom !== card.roomId) {
         drafts.clear();
         draftRoom = card.roomId;
       }
-      draftKey = `${card.roomId}:${card.sourceKey}:${card.clipId}:${card.manifest.sha256}`;
+      const photo = "stillId" in card;
+      draftKey = photo
+        ? `${card.roomId}:${card.sourceKey}:photo:${card.stillId}:${card.imageDescriptor.sha256}`
+        : `${card.roomId}:${card.sourceKey}:${card.clipId}:${card.manifest.sha256}`;
       if (drafts.size >= 200 && !drafts.has(draftKey))
         drafts.delete(drafts.keys().next().value!);
       choices = options.list(card);
@@ -767,8 +774,8 @@ export function createSelectedMediaShare(options: {
             : choices.length
               ? "0"
               : "";
-      const signedNote = clipSourceNote(card);
-      partialContext = !!clipContextNote(card);
+      const signedNote = photo ? undefined : clipSourceNote(card);
+      partialContext = !photo && !!clipContextNote(card);
       shareableNote = signedNote && safeOutboundCaption(signedNote) ? signedNote : "";
       sourceNote.hidden = !signedNote;
       sourceNote.textContent = shareableNote || (signedNote ? "The source note was left out because it may contain a private link or key." : "");
@@ -788,7 +795,7 @@ export function createSelectedMediaShare(options: {
         // Punctuation and symbols can change a score or turn a claim into a question.
         const sameWords = (value: string) => value.normalize("NFC").trim().replace(/\s+/gu, " ");
         const redundant = !!shareableNote && sameWords(signedNote!) === sameWords(source.text);
-        if (!source.text.trim() || !safeOutboundCaption(source.text) || redundant || !twitterText.parseTweet(combined).valid) {
+        if (!source.text.trim() || !safeOutboundCaption(source.text) || redundant || (!photo && !twitterText.parseTweet(combined).valid)) {
           // An Editor post too long to post whole is offered as its opening in whole sentences, so the words are ready
           // and the person only has to choose where to post (ADR-078). Any other source keeps the older rule: never
           // cut, because later words may correct or reverse the earlier ones.
