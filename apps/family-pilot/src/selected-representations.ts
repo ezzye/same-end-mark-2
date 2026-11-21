@@ -13,11 +13,11 @@ import { validateClipRenditionCard, type ClipRenditionCard } from "./clip-rendit
 import type { ExportBinding } from "./export-permission-room";
 
 export type ExportKind = "video" | "audio" | "image";
-export type ExportRepresentation = {
+export type ExportRepresentation<Parent = ClipCard> = {
   kind: ExportKind;
   id: string;
   binding: ExportBinding;
-  parent: ClipCard;
+  parent: Parent;
   asset?: ClipAudioAssetCard | ClipStillCard | ClipRenditionCard;
   expiresAtMs: number;
   label: string;

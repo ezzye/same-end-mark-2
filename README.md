@@ -81,6 +81,8 @@ Share only content you are entitled to share. Browser capture and a source's exp
 
 ### Pictures without waiting for a clip
 
+Use **Share** beneath a programme photo to open the social composer. The selected JPEG, editable caption and link back to that photo are prepared together. Choose a destination to continue. On a computer the destination may ask you to paste or attach the picture.
+
 The sharing laptop selects changed, detailed frames locally, rejects dark, flat and repeated samples, and waits about a minute between successful photos. Publishing a clip postpones the next photo. Known nearby advertising, a stopped track or a changed source can cancel a candidate; unrecognised adverts can still pass. No AI call is needed to select or caption these photos. A programme title or recognised fixture can orient the caption; an isolated spoken name must not identify the person on camera. An earlier photo cannot acquire a later score during its publication delay.
 
 Turn off **Share pictures from clips and between highlights** in the host's settings to stop new pictures, or disable automatic pictures on a viewer. The JPEG must verify and decode before its card appears. Up to 48 signed photos are retained in room memory; an exact private photo link still needs a reachable holder. These photos have their own identity, separate from clip poster images. They are not an unlimited saved-photo archive.
