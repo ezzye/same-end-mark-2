@@ -34,7 +34,7 @@ const visibilityLabel: Record<Visibility, string> = {
 const visibilityMessage: Record<Visibility, string> = {
   checking: 'Checking the homepage…',
   'off-homepage': 'This room is hidden from the homepage.',
-  join: 'Listed on the homepage. Visitors can join while there is space.',
+  join: 'Listed on the homepage. Anyone can join while you’re here.',
   request: 'Listed on the homepage. Visitors must request an invitation.',
   'host-away': 'Listed on the homepage. Visitors can join after you return.',
   'waiting-for-share': 'Listed on the homepage. Visitors can join after you share a tab.',

@@ -3347,7 +3347,7 @@ async function startChatRoom(){
   lastInvitation=invite.href;$<HTMLInputElement>('invite-output').value=lastInvitation;updateUnifiedInvite();hideOwnerReturn();
   $<HTMLInputElement>('clip-pictures-auto').checked=true;setAutomaticPictures(true);
   if($<HTMLInputElement>('stream-video-auto').checked)startStreamWatching();
-  streamStatus('Invite people, then share your screen and sound. The first short clip appears automatically.');
+  streamStatus('Your room is open. Share the room link to invite friends.');
   return {inviteUrl:lastInvitation};
  }catch(error){if(generation===session)await leave();throw error}
 }
@@ -4037,7 +4037,7 @@ async function ui(action:()=>Promise<unknown>,homeCreate=false){if(uiBusy)return
   }else failure(error);
  }}finally{directorScroll.write(()=>{uiBusy=false;if(setting)setting.disabled=role==='host';$('cancel-action').classList.add('hidden');updateWelcomeControls();inviteEntryView.restoreFocus()});if(welcomeLocationPending)syncWelcomeLocation()}}
 $('start').onclick=()=>{cancelRecovery();void ui(async()=>{if(typeof navigator.mediaDevices?.getDisplayMedia!=='function')throw Error('Screen sharing is unavailable here. Use a computer with an up-to-date regular browser to start the cast.');const picture=picturePreset($<HTMLSelectElement>('picture-preset')?.value);const soundPriority=$<HTMLInputElement>('independent-audio')?.checked===true;const request=++captureRequest;const generation=session;const returned=await navigator.mediaDevices.getDisplayMedia(displayCaptureOptions(30));const stream=selectCaptureTracks(returned),releaseCapture=ownCaptureTracks(returned);const profile=(soundPriority&&stream.getAudioTracks().length>0)?INDEPENDENT_AUDIO_PROFILE:undefined;if(request!==captureRequest||generation!==session){releaseCapture();return}try{await leave(false,true);await beginPublishing(stream,returned,releaseCapture,profile,picture)}catch(error){releaseCapture();throw error}})};
-$('share-create').onclick=()=>{if(!homepageSourceNote.check())return;cancelRecovery();void ui(async()=>{if(typeof navigator.mediaDevices?.getDisplayMedia!=='function')throw Error('To share a tab, use Chrome or Edge on a computer. You can still join a room on this device.');const request=++captureRequest,generation=session,sourceNote=$<HTMLInputElement>('homepage-source-note').value;await shareTabAndCreateRoom({choose:chooseTimedMomentsCapture,current:()=>request===captureRequest&&generation===session,create:startChatRoom,attach:stream=>{homepageCapture=stream;try{$<HTMLInputElement>('moments-source-note').value=sourceNote;startRoomMoments(sourceNote);if(homepageCapture)throw Error('The room is ready. Choose Share screen and sound in your room to start sharing.');}finally{homepageCapture=undefined;}}});},true);};
+$('share-create').onclick=()=>{if(!homepageSourceNote.check())return;cancelRecovery();void ui(async()=>{if(typeof navigator.mediaDevices?.getDisplayMedia!=='function')throw Error('To share a tab, use Chrome or Edge on a computer. You can still start a room and chat on this device.');const request=++captureRequest,generation=session,sourceNote=$<HTMLInputElement>('homepage-source-note').value;await shareTabAndCreateRoom({choose:chooseTimedMomentsCapture,current:()=>request===captureRequest&&generation===session,create:startChatRoom,attach:stream=>{homepageCapture=stream;try{$<HTMLInputElement>('moments-source-note').value=sourceNote;startRoomMoments(sourceNote);if(homepageCapture)throw Error('The room is ready. Choose Share screen and sound in your room to start sharing.');}finally{homepageCapture=undefined;}}});},true);};
 $('start-chat').onclick=()=>{cancelRecovery();void ui(startChatRoom,true)};
 $('join').onclick=()=>{
  cancelRecovery();
@@ -4243,8 +4243,6 @@ async function makeDirectRoomLink(id:string,signal:AbortSignal=new AbortControll
 }
 function updateUnifiedInvite(){
  const section=document.getElementById('unified-invite');if(!section)return;
- $('unified-invite-copy').textContent=role==='host'?'Copy invitation':'Copy room link';
- $('unified-invite-share').textContent=role==='host'?'Share invitation':'Share room link';
  const available=role==='host'&&!!lastInvitation||role==='viewer'&&!!roomId;
  section.hidden=!available;
 }
@@ -4265,8 +4263,33 @@ function selectHostInvite(){
  input.focus?.();input.select?.();return true;
 }
 function inviteCopyFailed(){unifiedInviteStatus(selectHostInvite()?'Copy unavailable. The invitation is selected in Room settings.':'Copy unavailable. Try sharing the link instead.')}
-document.getElementById('unified-invite-copy')?.addEventListener?.('click',()=>{void (async()=>{try{const link=role==='host'?lastInvitation:await unifiedInviteLink();if(!link)return;if(!navigator.clipboard?.writeText){inviteCopyFailed();return}try{await navigator.clipboard.writeText(link);unifiedInviteStatus(role==='host'?'Room invitation copied.':'Room link copied.')}catch{inviteCopyFailed()}}catch(error){unifiedInviteStatus(error instanceof Error&&error.message==='Shared room links are disabled by the host'?'The host has turned off member links. Ask the host to share an invitation.':'Could not prepare a room link. Try again.')}})()});
-document.getElementById('unified-invite-share')?.addEventListener?.('click',()=>{void (async()=>{try{const link=role==='host'?lastInvitation:await unifiedInviteLink();if(!link)return;if(!navigator.share){unifiedInviteStatus('Sharing is unavailable here. Use the copy button.');return}try{await navigator.share({title:'Join my room',url:link});unifiedInviteStatus('')}catch(error){if(!(error instanceof Error&&error.name==='AbortError'))unifiedInviteStatus('Sharing was unavailable. Use the copy button.')}}catch(error){unifiedInviteStatus(error instanceof Error&&error.message==='Shared room links are disabled by the host'?'The host has turned off member links. Ask the host to share an invitation.':'Could not prepare a room link. Try again.')}})()});
+async function sendRoomInvitation(useShareSheet: boolean) {
+ try {
+  // Use the host's existing guest invitation synchronously to preserve native sharing activation.
+  const link = role === 'host' ? lastInvitation : await unifiedInviteLink();
+  if (!link) return;
+  if (useShareSheet && typeof navigator.share === 'function') {
+   try {
+    await navigator.share({title:'Join my room', url:link});
+    unifiedInviteStatus('');
+   } catch (error) {
+    if (!(error instanceof Error && error.name === 'AbortError'))
+     unifiedInviteStatus('Could not share. Use Copy room link instead.');
+   }
+   return;
+  }
+  try {
+   await navigator.clipboard.writeText(link);
+   unifiedInviteStatus('Room link copied.');
+  } catch { inviteCopyFailed(); }
+ } catch (error) {
+  unifiedInviteStatus(error instanceof Error && error.message === 'Shared room links are disabled by the host'
+   ? 'The host has turned off member links. Ask the host for an invitation.'
+   : 'Could not prepare a room link. Try again.');
+ }
+}
+document.getElementById('unified-invite-copy')?.addEventListener?.('click',()=>{void sendRoomInvitation(false)});
+document.getElementById('unified-invite-share')?.addEventListener?.('click',()=>{void sendRoomInvitation(true)});
 (document.querySelectorAll?.<HTMLButtonElement>('[data-start-tab]')??[]).forEach(button=>button.addEventListener?.('click',()=>{const target=$<HTMLButtonElement>('share-create');if(!target.disabled)target.click()}));
 
 const memberPostAvailability=(entry:Parameters<typeof feed.replayState>[0])=>{if(feed.isSigned(entry)){if(entry.author!==selfId)return 'identity';const ref=ownShareReference(entry);return ref&&memberHistory?.has(ref)?'eligible':'older'}return feed.replayState(entry,selfId)};

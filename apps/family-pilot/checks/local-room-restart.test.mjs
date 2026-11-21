@@ -251,7 +251,7 @@ test('a restored local room ignores prior guest authority and keeps its expiry a
  } finally { await cleanup(f, state); }
 });
 
-test('local fresh links stop on host departure and recover only when the returned host shares',async()=>{
+test('local links work before capture, after a stop and on host return',async()=>{
  const state=temporaryState();
  const session='g'.repeat(43);
  let f;
@@ -261,8 +261,8 @@ test('local fresh links stop on host departure and recover only when the returne
   const [host]=await f.join(room,room.hostToken);
   const [guest]=await f.join(room,room.viewerToken,session);
   const [,direct]=await f.post('/api/directory',{action:'direct-create',roomId:room.roomId,hostToken:room.hostToken});
-  const fresh=()=>f.post('/api/directory',{
-   action:'direct-resolve',roomId:room.roomId,token:direct.token,viewerSessionKey:session,resume:false
+  const fresh=(token=direct.token)=>f.post('/api/directory',{
+   action:'direct-resolve',roomId:room.roomId,token,viewerSessionKey:session,resume:false
   });
   const share=(ws,state,sequence)=>exchange(ws,{type:'room-sharing',state,sequence},'room-sharing');
   const rooms=async(includeAway=true)=>(await (await fetch(f.base+'/api/directory'+(includeAway?'?includeAway=1':''))).json()).rooms;
@@ -272,13 +272,34 @@ test('local fresh links stop on host departure and recover only when the returne
   });
   assert.equal(saved,200);
   const listed=(await rooms())[0].share;
-  assert.equal((await fresh())[0],200);
+  assert.ok(listed);
+  const joinFresh=async()=>{
+   for(const token of [direct.token,listed]){
+    assert.equal((await fresh(token))[0],200);
+    const [ws,welcome]=await f.join(room,token);
+    assert.equal(welcome.role,'viewer');
+    ws.close();
+    await once(ws,'close');
+   }
+  };
+  await joinFresh();
   assert.equal((await share(host,'active',1)).state,'active');
-  assert.equal((await fresh())[0],200);
   assert.equal((await share(host,'stopped',2)).state,'stopped');
   assert.equal((await share(host,'active',1)).state,'stopped');
-  assert.equal((await fresh())[1].code,'room-sharing-stopped');
-  assert.deepEqual(await rooms(),[]);
+  assert.equal((await rooms())[0].share,listed);
+  await joinFresh();
+  const [newGuest]=await f.join(room,room.viewerToken);
+  newGuest.close();
+  await once(newGuest,'close');
+  await exchange(guest,{type:'ping'},'pong');
+
+  const departure=receive(guest,'peer-left');
+  host.close();
+  await departure;
+  for(const token of [direct.token,listed])assert.equal((await fresh(token))[1].code,'room-host-away');
+  assert.equal((await rooms())[0].availability,'host-away');
+  assert.deepEqual(await rooms(false),[]);
+
   const auth={
    type:'auth',roomId:room.roomId,token:room.viewerToken,sourceKey,profile,
    forwarding:true,roomChatVersion:1,viewerSessionKey:session
@@ -287,29 +308,19 @@ test('local fresh links stop on host departure and recover only when the returne
   const deliberate=socket();
   await once(deliberate,'open');
   const declined=await exchange(deliberate,{...auth,resume:false},'error');
-  assert.equal(declined.code,'room-sharing-stopped');
-  await exchange(guest,{type:'ping'},'pong');
+  assert.equal(declined.code,'room-host-away');
   const resumed=socket();
   await once(resumed,'open');
   assert.equal((await exchange(resumed,{...auth,resume:true},'welcome')).role,'viewer');
-  assert.equal((await share(host,'active',3)).state,'active');
-  const departure=receive(resumed,'peer-left');
-  host.close();
-  await departure;
-  assert.equal((await fresh())[1].code,'room-host-away');
-  assert.equal((await rooms())[0].availability,'host-away');
-  assert.deepEqual(await rooms(false),[]);
 
   await f.control.close();
   f=await start(state.path);
   assert.equal((await fresh())[1].code,'room-host-away');
   assert.equal((await rooms())[0].participants,0);
-  const [returned]=await f.join(room,room.hostToken);
-  assert.equal((await fresh())[1].code,'room-waiting-for-share');
-  assert.equal((await rooms())[0].availability,'waiting-for-share');
-  assert.equal((await share(returned,'active',1)).state,'active');
-  assert.equal((await fresh())[0],200);
+  await f.join(room,room.hostToken);
+  assert.equal((await rooms())[0].availability,undefined);
   assert.equal((await rooms())[0].share,listed);
+  await joinFresh();
  }finally{await cleanup(f,state)}
 });
 

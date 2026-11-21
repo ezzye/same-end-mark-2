@@ -33,7 +33,7 @@ function setCoverEnabled(room,enabled){
 }
 
 function publicCoverRevision(room,at){
- if(!unexpiredStarted(room,at)||unavailableSharing(room)==='stopped')return;
+ if(!unexpiredStarted(room,at))return;
  if(room.profile!==CHAT_ROOM_PROFILE&&!hostPresent(room))return;
  return coverState(room).coverRevision;
 }
@@ -44,26 +44,11 @@ export const approvedListed=(room,token)=>isListedInvite(room,token)&&
  hostPresent(room);
 
 export class RoomSharingUnavailableError extends Error {
- constructor(state){
-  const stopped=state==='stopped';
-  if(state==='waiting-for-share'){
-   super('Waiting for the host to share again.');
-   this.code='room-waiting-for-share';
-  }else{
-   super(stopped?'The host has stopped sharing.':'The host is temporarily away.');
-   this.code=stopped?'room-sharing-stopped':'room-host-away';
-  }
-  this.status=stopped?410:503;
+ constructor(){
+  super('The host is temporarily away.');
+  this.code='room-host-away';
+  this.status=503;
  }
-}
-
-function unavailableSharing(room){
- const sharing=room.sharing;
- if(!sharing)return undefined;
- if(sharing.state==='stopped')return 'stopped';
- const host=members(room).find(member=>member.role==='host'&&ready(member));
- if(!host)return 'host-away';
- if(host.id!==sharing.hostId)return 'waiting-for-share';
 }
 
 export function roomSharingMessage(message){
@@ -92,8 +77,9 @@ export function rememberViewerSession(room,sessionHash,token){
 }
 
 export function viewerSharingError(room,sessionHash,token,resume){
- const state=unavailableSharing(room);
- if(state&&!admittedViewerSession(room,sessionHash,token,resume))return new RoomSharingUnavailableError(state);
+ // Existing invitations to chat-only rooms remain usable by peers while the host is away.
+ if(room.profile===CHAT_ROOM_PROFILE&&room.sharing&&!hostPresent(room)&&
+  !admittedViewerSession(room,sessionHash,token,resume))return new RoomSharingUnavailableError();
 }
 
 // Directory responses expose only the listing-specific admission capability, never private links or request credentials.
@@ -133,9 +119,7 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
     const rooms=[];
     for(const room of await list()){
      if(!unexpiredStarted(room,now())||!publiclyListed(room))continue;
-     const sharing=unavailableSharing(room);
-     if(sharing==='stopped')continue;
-     const availability=sharing??(!hostPresent(room)?'host-away':undefined);
+     const availability=!hostPresent(room)?'host-away':undefined;
      if(availability&&(!includeAway||room.profile!==CHAT_ROOM_PROFILE))continue;
      const share=availability?undefined:listedShare(room);
      const coverRevision=coverState(room).coverRevision;
@@ -196,7 +180,7 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
     }else if(body.action==='cover-publish'){
      if(!host)throw Error('Host approval required');
      const current=coverState(r);
-     if(!current.enabled||unavailableSharing(r))throw Error('This cover is no longer available');
+     if(!current.enabled)throw Error('This cover is no longer available');
      if(body.generation!==current.generation||body.previousRevision!==(current.coverRevision??null))throw Error('This cover has changed');
      if(Object.keys(body).length!==6)throw Error('Invalid cover request');
      const jpegBase64=sanitizeDirectoryCover(body.jpegBase64);
@@ -205,7 +189,7 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
      writeCover(jpegBase64);
      result=coverState(r);
     }else if(body.action==='request'){
-     if(!r.listing?.listed||unavailableSharing(r))throw Error('This room is not accepting requests');
+     if(!r.listing?.listed)throw Error('This room is not accepting requests');
      if(!text(body.name,60)||typeof body.message!=='string'||body.message.length>300||/[\x00-\x1f\x7f]/.test(body.message))throw Error('Enter your name and a short message');
      if(r.directoryRequests.filter(request=>request.status==='pending').length>=24)throw Error('This room has too many pending requests');
      if(maxPeers!==undefined&&members(r).length>=maxPeers)throw Error('This room is full');

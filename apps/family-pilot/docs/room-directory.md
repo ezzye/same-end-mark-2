@@ -6,6 +6,10 @@ The selected-media preview budgets one room link when suggesting a caption and c
 
 The directory and request/approval workflow described below is retained as historical design and evidence. It is not the acceptance route for shared post links. This direction does not establish deployment, end-to-end qualification or owner acceptance.
 
+## Hosting without a shared tab — 21 November 2026
+
+Choose **Start a room**, then **Share room** or **Copy room link**. A guest can join and chat before the host shares a tab, after capture stops, or after the host returns. A host who wants to open the screen picker immediately can choose **Start with a tab**. Only the host can share a tab. Homepage listing, link revocation and expiry keep their own rules.
+
 ## Room access in the local candidate — 19 November 2026
 
 Hosts can use **Copy invitation** or **Share invitation** from the room header. That invitation admits guests while the room is open and has space. In **Room settings**, open **Room access** to save or hide a homepage listing, check its current visibility, manage member and post links, or review invitation requests.

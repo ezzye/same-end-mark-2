@@ -180,10 +180,8 @@ test('the cover sees the inline host in a paged room and remains available when 
  const {coverRevision}=data(await publish(enabled));
  assert.equal((await coverRequest(coverRevision)).statusCode,200);
  await sharing('stopped',2);
- assert.equal((await coverRequest(coverRevision)).statusCode,404);
- assert.deepEqual(await rooms(),[]);
- await sharing('active',3);
  assert.equal((await coverRequest(coverRevision)).statusCode,200);
+ assert.equal((await rooms())[0].coverRevision,coverRevision);
  await f.run({requestContext:{routeKey:'$disconnect',connectionId:'host'}});
  assert.equal((await coverRequest(coverRevision)).statusCode,200);
  const {rooms:[away]}=data(await f.run({rawPath:'/api/directory',queryStringParameters:{includeAway:'1'},
