@@ -31,9 +31,8 @@ export function validateHeadTransitionV2(head,previous){
  if(head.roomId!==previous.roomId||head.sourceKey!==previous.sourceKey||head.epochId!==previous.epochId||head.sequence<=previous.sequence)throw Error('Stale v2 head');
  for(const name of ['muxed','audio']) {const a=previous.tracks[name],b=head.tracks[name];if(stable(a.init)!==stable(b.init)||a.mime!==b.mime||a.codecConfigId!==b.codecConfigId||stable(a.map)!==stable(b.map)||a.state!=='running'&&(a.state!==b.state||a.error!==b.error))throw Error('Changed v2 track identity');if(a.media.length&&!b.media.length)throw Error('Empty v2 window');const old=new Map(a.media.map(o=>[o.sequence,stable(o)])),max=a.media.at(-1)?.sequence??-1;for(const o of b.media){const prior=old.get(o.sequence);if(prior!==undefined?prior!==stable(o):o.sequence<=max||a.state!=='running')throw Error('Changed or replayed v2 media');}if(a.media.length&&b.media.length&&b.media[0].sequence<a.media[0].sequence)throw Error('Rewound v2 window');}
 }
-/** Account for a full late-join welcome, including real ICE configuration and max peers. */
-export function validateWelcomeCapacityV2(head,roomId,sourceKey,expiresAtMs,iceServers,maxPeers=8){
- const peers=Array.from({length:Math.max(0,maxPeers-1)},()=>({id:'x'.repeat(16),role:'viewer',forwarding:false,roomChatVersion:1}));
- const welcome={type:'welcome',roomId,selfId:'x'.repeat(16),role:'viewer',sourceKey,expiresAtMs,peers,iceServers,head,profile:PROFILE_V2};
+// The authenticated roster can travel in separate WebSocket frames.
+export function validateWelcomeCapacityV2(head,roomId,sourceKey,expiresAtMs,iceServers){
+ const welcome={type:'welcome',roomId,selfId:'x'.repeat(16),role:'viewer',sourceKey,expiresAtMs,peers:[{id:'x'.repeat(16),role:'host',forwarding:true,roomChatVersion:1}],iceServers,head,profile:PROFILE_V2,revision:MAX,participants:MAX,membershipPages:MAX,iceRefresh:true,iceStaticCount:iceServers.length,descriptionRelay:1};
  if(utf8(JSON.stringify(welcome))>CONTROL_LIMIT_V2)throw Error('V2 welcome exceeds control limit');
 }

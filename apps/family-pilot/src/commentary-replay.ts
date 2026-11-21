@@ -20,7 +20,6 @@ type Queue = {
 const PACE_MS = 350,
   ACK_MS = 3000,
   MAX_ATTEMPTS = 20,
-  MAX_PEERS = 8,
   MAX_ITEMS = 600;
 
 export function createCommentaryReplay(options: {
@@ -88,11 +87,7 @@ export function createCommentaryReplay(options: {
     }
   }
   function start(peer: string, items: ReplayItem[], acknowledged: boolean) {
-    if (
-      !options.current(peer) ||
-      (!queues.has(peer) && queues.size >= MAX_PEERS)
-    )
-      return;
+    if (!options.current(peer)) return;
     stop(peer);
     const q: Queue = {
       items: items.slice(0, MAX_ITEMS),

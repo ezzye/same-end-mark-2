@@ -28,7 +28,7 @@ export interface SharedSendArbiter {
   close(): void;
 }
 
-const MAX_CHANNELS = 64, MAX_PEERS = 7, MAX_JOBS = 128, MAX_PENDING = 256 * 1024;
+const MAX_CHANNELS_PER_PEER = 9, MAX_JOBS = 128, MAX_PENDING = 256 * 1024;
 const MAX_NATIVE = 64 * 1024, MAX_OPTIONAL_NATIVE = 2 * 1024;
 const MAX_RETIRED = 256 * 1024, MAX_TOTAL = MAX_PENDING + MAX_NATIVE + MAX_RETIRED;
 const OPTIONAL_FRAME = 1024, ESSENTIAL_FRAME = 64 * 1024, QUEUE_TIMEOUT_MS = 12000;
@@ -149,11 +149,10 @@ export function createSharedSendArbiter(): SharedSendArbiter {
   }
   return {
     register(channel, peer, kind) {
-      const peerSet = new Set([...entries].map(entry => entry.peer));
-      if (closed || !Number.isFinite(retiredNative) || retiredNative >= MAX_RETIRED || entries.size >= MAX_CHANNELS || !peer ||
+      const channelsForPeer = [...entries].filter(entry => entry.peer === peer).length;
+      if (closed || !Number.isFinite(retiredNative) || retiredNative >= MAX_RETIRED || channelsForPeer >= MAX_CHANNELS_PER_PEER || !peer ||
           !['essential', 'optional'].includes(kind) ||
-          [...entries].some(entry => entry.channel === channel) ||
-          (!peerSet.has(peer) && peerSet.size >= MAX_PEERS)) {
+          [...entries].some(entry => entry.channel === channel)) {
         throw Error('sender registration unavailable');
       }
       const entry: Entry = {channel, peer, kind, queue: [], closed: false, lastNative: 0};

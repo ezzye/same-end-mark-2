@@ -373,7 +373,7 @@ export function createAudioArchiveTransport(options: TransportOptions) {
     if (old?.current()) return old;
     if (old) forgetHints(peer);
     const current = chatFence(peer);
-    if (!current() || hints.size >= 7) return undefined;
+    if (!current()) return undefined;
     const state = { current, pending: new Map<string, object>(), lastSent: 0, lastReceived: 0, pushTokens:6, pushUpdatedAt:Date.now(),
       timer: undefined as ReturnType<typeof setTimeout> | undefined };
     hints.set(peer, state);

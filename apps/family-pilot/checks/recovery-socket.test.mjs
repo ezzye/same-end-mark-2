@@ -279,3 +279,33 @@ test('welcome with invalid ICE configuration cannot qualify for handover', async
     socket.clean();
   }
 });
+
+test('recovery waits for all announced roster pages and hands them off with interleaved changes', async () => {
+  const {socket, pending} = candidate();
+  let ready = false;
+  void pending.then(() => {ready = true;});
+  const guest = {id:peer, role:'viewer', forwarding:true};
+  const host = {id:'h'.repeat(16), role:'host', forwarding:true};
+  socket.message(welcome({participants:3, membershipPages:2}));
+  socket.message({type:'membership-page', revision:5, page:2, peers:[guest]});
+  socket.message({type:'peer-left', revision:6, id:guest.id});
+  await Promise.resolve();
+  assert.equal(ready,false);
+  socket.message({type:'membership-page', revision:5, page:1, peers:[host]});
+  const handoff = await pending;
+  const frames = [];
+  await handoff.adopt(async event => {frames.push(JSON.parse(event.data).type);});
+  assert.deepEqual(frames,['welcome','membership-page','peer-left','membership-page']);
+  socket.clean();
+});
+
+test('recovery rejects repeated pages and an inaccurate membership count', async () => {
+  for (const repeat of [true,false]) {
+    const {socket,pending} = candidate();
+    socket.message(welcome({participants:4,membershipPages:2}));
+    socket.message({type:'membership-page',revision:5,page:1,peers:[{id:peer,role:'viewer',forwarding:true}]});
+    socket.message({type:'membership-page',revision:5,page:repeat?1:2,peers:[{id:'h'.repeat(16),role:'host',forwarding:true}]});
+    await assert.rejects(pending);
+    socket.clean();
+  }
+});

@@ -80,9 +80,11 @@ test('duplicate exact live text can be acknowledged again, conflicting duplicate
 test('receipt bookkeeping is bounded to concurrent peers and released on departure',()=>{
  const self='abcdefghijklmnop',peers=Array.from({length:9},(_,i)=>String(i).repeat(16)),sent=[];
  const f=createRoomFeed((peer,raw)=>{sent.push(peer);return true},()=>{});assert(f.send('','A bounded post',[],'host',undefined,self));const e=f.entries[0];
- for(const peer of peers.slice(0,7))f.ready(peer,self);assert.equal(e.recipients.length,7);f.ready(peers[7],self);assert.equal(sent.length,7);
- f.unready(peers[0]);f.ready(peers[7],self);assert.equal(sent.length,8);assert.equal(e.recipients.length,7);assert(!e.recipients.includes(peers[0]));
- f.unready(peers[1]);f.ready(peers[8],self);assert.equal(sent.length,9);assert.equal(e.recipients.length,7);
+ for(const peer of peers)f.ready(peer,self);
+ assert.deepEqual(sent,peers);assert.deepEqual(e.recipients,peers);
+ f.unready(peers[0]);assert.deepEqual(e.recipients,peers.slice(1));
+ f.ready(peers[0],self);assert.equal(sent.length,10);assert.equal(e.recipients.length,9);
+ assert(f.send('','Everyone gets this one',peers,'host',undefined,self));assert.deepEqual(sent.slice(-9),peers);
 });
 test('live original viewer posts and replies replay only from the original authenticated identity',()=>{
  const a='abcdefghijklmnop',b='qrstuvwxyzABCDEF',c='1234567890abcdef',frames=[];const f=createRoomFeed((peer,raw)=>{frames.push([peer,JSON.parse(raw)]);return true},()=>{});const parent={kind:'text',id:crypto.randomUUID(),author:b};

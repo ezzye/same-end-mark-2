@@ -66,9 +66,14 @@ test('invalid welcomes, duplicate peers and accessors are rejected before author
     assert.throws(()=>fixture({peers:[malicious]}));const list=[remote];Object.defineProperty(list,'0',{enumerable:true,get(){reads++;return remote}});
     assert.throws(()=>fixture({peers:list}));assert.equal(reads,0);
 });
-test('peer overflow retires the network session and cannot silently discard a member',()=>{
-    const f=fixture();for(let i=0;i<6;i++)f.session.acceptPeer({...remote,id:String(i).repeat(16)});
-    assert.throws(()=>f.session.acceptPeer({...remote,id:'Z'.repeat(16)}));assert.equal(f.session.currentForNetwork(),false);
+test('every authenticated room member can use the archive beyond the eighth person',()=>{
+    const f=fixture();
+    for(let i=0;i<12;i++){
+        const peer={...remote,id:String(i).padStart(16,'0')};
+        f.session.acceptPeer(peer);
+        assert.equal(f.session.peer(peer.id).role,peer.role);
+    }
+    assert.equal(f.session.currentForNetwork(),true);
 });
 test('late old channel callbacks cannot mark a replacement or re-added peer ready',()=>{
     const f=fixture();const first=f.ready();const replacement=f.session.bindArchive(remote.id);

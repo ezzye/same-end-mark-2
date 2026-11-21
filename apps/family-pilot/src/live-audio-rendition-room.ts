@@ -6,7 +6,7 @@ const exact=(value:unknown,keys:string[])=>!!value&&typeof value==='object'&&!Ar
 /** This helper tracks negotiated interest only: no signatures, availability or transfer ownership. */
 export function createRenditionSubscriptions(){
  const peers=new Map<string,{hello:boolean;wanted:AudioRenditionProfile[]|undefined;priority:AudioRenditionProfile[]|undefined}>();let closed=false;
- const add=(id:string)=>{if(closed||!id||id.length>256||!peers.has(id)&&peers.size>=7)return false;if(!peers.has(id))peers.set(id,{hello:false,wanted:undefined,priority:undefined});return true};
+ const add=(id:string)=>{if(closed||!id||id.length>256)return false;if(!peers.has(id))peers.set(id,{hello:false,wanted:undefined,priority:undefined});return true};
  const hello=(id:string)=>{const peer=peers.get(id);if(closed||!peer)return false;peer.hello=true;return true};
  const receive=(id:string,value:unknown)=>{const peer=peers.get(id);if(closed||!peer?.hello)return false;const m=value as SubscribeMessage;
   if(!(exact(m,['type','version','profiles'])||exact(m,['type','version','profiles','priorityProfiles']))||m.type!=='live-audio-rendition-subscribe'||m.version!==2||!Array.isArray(m.profiles)||m.profiles.length<1||m.profiles.length>2||Object.keys(m.profiles).length!==m.profiles.length||m.profiles.some(p=>!PROFILES.includes(p))||new Set(m.profiles).size!==m.profiles.length)return false;

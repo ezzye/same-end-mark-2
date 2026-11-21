@@ -1,4 +1,5 @@
 import {generateKeyPairSync,sign,createHash} from 'node:crypto';import canonicalize from 'canonicalize';import {validatePublisherRecord} from '../publisher-contract.mjs';import test from 'node:test';import assert from 'node:assert/strict';import {makeAdapter} from '../infra/aws-control.mjs';
+import {membershipRefreshFrames,welcomeFrames} from '../infra/membership-frames.mjs';
 const sourceKey='A'.repeat(43),origin='https://example.lambda-url.eu-west-2.on.aws',secret='S'.repeat(43);
 function fixture(options={}){let time=options.clock??Date.now(),hook,postHook;const db=new Map(),sent=[],disconnected=[];const store={async *listedRoomKeys(){yield [...db.entries()].filter(([,row])=>row.listedDirectory).map(([key])=>key)},async get(k){return structuredClone(db.get(k)||null)},async transact(ops){if(hook)await hook(ops);if(ops.some(o=>(db.get(o.key)?.version)!==o.expected))return false;for(const o of ops)if(o.check)continue;else if(o.remove)db.delete(o.key);else db.set(o.key,{version:(o.expected??0)+1,data:structuredClone(o.data),listedDirectory:o.listedDirectory});return true}};const run=makeAdapter({store,secret,...options.adapter,signalUrl:'wss://example.execute-api.eu-west-2.amazonaws.com/pilot',post:async(id,data)=>{const value=JSON.parse(data);if(postHook)await postHook(id,value);sent.push([id,value])},disconnect:async id=>disconnected.push(id),readAsset:async()=>'<html></html>',now:()=>time});const http=async(path,body,extra={})=>run({rawPath:path,requestContext:{domainName:new URL(origin).host,http:{method:body?'POST':'GET',...(options.sourceIp?{sourceIp:options.sourceIp}:{})}},headers:{origin,...extra},...(body?{body:JSON.stringify(body)}:{})});const create=async()=>{const r=await http('/api/rooms',{sourceKey},{'x-create-key':secret});return JSON.parse(r.body)};const ticket=async(room,token)=>{const r=await http('/api/socket-ticket',{roomId:room.roomId,token,sourceKey,forwarding:true});return JSON.parse(r.body).ticket};const connect=async(id,t)=>run({requestContext:{routeKey:'$connect',connectionId:id},headers:{origin,'sec-websocket-protocol':`semk2, ${t}`}});const message=async(id,m)=>run({requestContext:{routeKey:'$default',connectionId:id},body:JSON.stringify(m)});const auth=(id,r,t)=>message(id,{type:'auth',roomId:r.roomId,token:t,sourceKey,forwarding:true});return {db,sent,disconnected,run,http,create,ticket,connect,message,auth,setHook:x=>hook=x,setPostHook:x=>postHook=x,advance:ms=>time+=ms,setTime:t=>time=t}}
 
@@ -26,7 +27,7 @@ test('declines, bounded requests, host departure and directory CORS',async()=>{
  const action=(a,extra={})=>f.http('/api/directory',{action:a,roomId:r.roomId,...extra});
  await action('listing',{listed:true,title:'Room',description:'Description',host:'Host',hostToken:r.hostToken});
  const q=data(await action('request',{name:'Guest',message:''}));await action('review',{id:q.id,decision:'declined',hostToken:r.hostToken});assert.equal(await f.ticket(r,q.token),undefined);
- for(let i=1;i<24;i++)assert.equal((await action('request',{name:'Guest',message:''})).statusCode,200);assert.equal((await action('request',{name:'Guest',message:''})).statusCode,400);
+ for(let i=0;i<24;i++)assert.equal((await action('request',{name:'Guest',message:''})).statusCode,200);assert.equal((await action('request',{name:'Guest',message:''})).statusCode,400);
  await f.run({requestContext:{routeKey:'$disconnect',connectionId:'host'}});assert.deepEqual(data(await f.http('/api/directory')).rooms,[]);
  const g=fixture({adapter:{additionalFrontendOrigins:['https://sameend.com']}}),event={rawPath:'/api/directory',requestContext:{domainName:new URL(origin).host,http:{method:'OPTIONS'}},headers:{origin:'https://sameend.com','access-control-request-method':'POST','access-control-request-headers':'content-type'}};
  assert.equal((await g.run(event)).statusCode,204);assert.equal((await g.run({...event,headers:{...event.headers,origin:'https://unknown.invalid'}})).statusCode,403);
@@ -82,15 +83,15 @@ test('a matching direct link confirms expiry while missing or invalid links stay
  assert.equal(missing.statusCode,400);
  assert.equal(data(missing).code,undefined);
 });
-test('resolve leaves full and stale membership decisions to authoritative join',async()=>{
+test('direct resolution supports new and resumed viewers beyond eight',async()=>{
  const f=fixture(),r=await f.create();await f.connect('host',await f.ticket(r,r.hostToken));await f.auth('host',r,r.hostToken);
  const action=(action,extra={})=>f.http('/api/directory',{action,roomId:r.roomId,...extra});const cap=data(await action('direct-create',{hostToken:r.hostToken})).token;
  const viewerSessionKey='J'.repeat(43),body={roomId:r.roomId,token:cap,sourceKey,forwarding:true,viewerSessionKey};
  let t=data(await f.http('/api/socket-ticket',body)).ticket;await f.connect('same',t);await f.auth('same',r,cap);
  for(let i=0;i<6;i++){t=await f.ticket(r,cap);await f.connect('v'+i,t);await f.auth('v'+i,r,cap)}
  assert.equal((await action('direct-resolve',{token:cap})).statusCode,200);
- assert.equal((await f.http('/api/socket-ticket',{roomId:r.roomId,token:cap,sourceKey,forwarding:true})).statusCode,403);
- t=data(await f.http('/api/socket-ticket',body)).ticket;assert.ok(t,'same session can replace its previous membership in a full room');
+ assert.equal((await f.http('/api/socket-ticket',{roomId:r.roomId,token:cap,sourceKey,forwarding:true})).statusCode,200);
+ t=data(await f.http('/api/socket-ticket',body)).ticket;assert.ok(t,'same session can replace its previous membership');
  assert.equal((await f.connect('replacement',t)).statusCode,200);assert.equal((await f.auth('replacement',r,cap)).statusCode,200);
 });
 test('revocation blocks new visitors while an admitted viewer can resume using their own bounded session',async()=>{
@@ -176,4 +177,155 @@ test('listing ticket and remembered session respect hide without exposing privat
 
 test('a listing capability cannot admit a new guest after the host disconnects',async()=>{
  const f=fixture(),r=await f.create();await f.connect('host',await f.ticket(r,r.hostToken));await f.auth('host',r,r.hostToken);await f.http('/api/directory',{action:'listing',roomId:r.roomId,hostToken:r.hostToken,listed:true,openDirect:true,title:'Room',description:'Public',host:'Host'});const cap=data(await f.http('/api/directory')).rooms[0].share;await f.run({requestContext:{routeKey:'$disconnect',connectionId:'host'}});assert.deepEqual(data(await f.http('/api/directory')).rooms,[]);assert.equal(await f.ticket(r,cap),undefined);
+});
+
+test('listed participant counts exclude reservations and remove only confirmed departed sockets',async()=>{
+ const probes=[],gone=new Set(),transient=new Set(['viewer1']);
+ const f=fixture({adapter:{probeConnection:async id=>{
+  probes.push(id);
+  if(gone.has(id))throw Object.assign(Error('gone'),{name:'GoneException'});
+  if(transient.has(id))throw Error('temporary management error');
+ }}});
+ const room=await f.create();
+ const action=(action,extra={})=>f.http('/api/directory',{action,roomId:room.roomId,...extra});
+ const listed=async()=>data(await f.http('/api/directory')).rooms;
+ const close=id=>f.run({requestContext:{routeKey:'$disconnect',connectionId:id}});
+ await f.connect('host',await f.ticket(room,room.hostToken));
+ await f.auth('host',room,room.hostToken);
+ await action('listing',{listed:true,title:'Fixture',description:'Ready connections',host:'Host',hostToken:room.hostToken});
+ for(let i=0;i<10;i++){
+  const id=`viewer${i}`;
+  await f.connect(id,await f.ticket(room,room.viewerToken));
+  assert.equal((await f.auth(id,room,room.viewerToken)).statusCode,200);
+ }
+ await f.connect('reserved',await f.ticket(room,room.viewerToken));
+ assert.equal((await listed())[0].participants,11);
+ assert.equal(probes.includes('reserved'),false);
+ assert.equal((await listed())[0].participants,11);
+ assert.equal(probes.length,11,'directory traffic shares the probe cooldown');
+ gone.add('viewer0');
+ f.advance(10001);
+ assert.equal((await listed())[0].participants,10);
+ assert.equal(f.db.has('CONN#viewer0'),false);
+ assert.equal(f.db.has('CONN#viewer1'),true);
+ assert(f.sent.some(([id,m])=>id==='host'&&m.type==='peer-left'));
+ await close('viewer0');
+ assert.equal((await listed())[0].participants,10,'a delayed disconnect does not double count');
+ await close('viewer2');
+ assert.equal((await listed())[0].participants,9);
+ gone.add('host');
+ f.advance(10001);
+ assert.deepEqual(await listed(),[]);
+});
+
+test('approved requests release pending capacity and invitations survive across persisted pages',async()=>{
+ const f=fixture(),room=await f.create();
+ const action=(action,extra={})=>f.http('/api/directory',{action,roomId:room.roomId,...extra});
+ await f.connect('host',await f.ticket(room,room.hostToken));
+ await f.auth('host',room,room.hostToken);
+ await action('listing',{listed:true,title:'Fixture',description:'Approval route',host:'Host',hostToken:room.hostToken});
+ const requests=[];
+ for(let i=0;i<38;i++){
+  const response=await action('request',{name:`Guest ${i}`,message:''});
+  assert.equal(response.statusCode,200);
+  const request=data(response);
+  requests.push(request);
+  assert.equal((await action('review',{id:request.id,decision:'approved',hostToken:room.hostToken})).statusCode,200);
+ }
+ assert([...f.db.keys()].some(key=>key.startsWith(`ROOM-PAGE#${room.roomId}#requests#`)));
+ for(const [i,request] of [requests[0],requests.at(-1)].entries()){
+  const id=`approved-${i}`;
+  assert.equal(data(await action('status',{id:request.id,token:request.token})).status,'approved');
+  const ticket=await f.ticket(room,request.token);
+  assert.equal((await f.connect(id,ticket)).statusCode,200);
+  assert.equal((await f.auth(id,room,request.token)).statusCode,200);
+ }
+});
+
+test('existing room spills membership and signing history across pages through 136 distinct participants',async()=>{
+ const f=fixture(),profile='semk2-room/1';
+ const room=data(await f.http('/api/rooms',{sourceKey,profile},{'x-create-key':secret}));
+ const base={roomId:room.roomId,sourceKey,profile,forwarding:true,roomChatVersion:1};
+ const listed=async()=>data(await f.http('/api/directory')).rooms[0];
+ const last=(id,type)=>f.sent.findLast(([peer,message])=>id===peer&&message.type===type)?.[1];
+ const close=id=>f.run({requestContext:{routeKey:'$disconnect',connectionId:id}});
+ let writes=0;
+ f.setHook(ops=>{
+  writes++;
+  assert(ops.length<100);
+  for(const op of ops)if(op.data)assert(Buffer.byteLength(JSON.stringify(op.data))<390*1024);
+ });
+ async function join(id,token,{legacy=false}={}){
+  const body={...base,token,...(legacy?{}:{membershipPages:1})};
+  const ticket=await f.http('/api/socket-ticket',body);
+  assert.equal(ticket.statusCode,200);
+  assert.equal((await f.connect(id,data(ticket).ticket)).statusCode,200);
+  assert.equal((await f.message(id,{type:'auth',...body})).statusCode,200);
+  return last(id,'welcome');
+ }
+ const host=await join('host',room.hostToken,{legacy:true});
+ // Represent a room existing before presence counts or membership pages.
+ const root=`ROOM#${room.roomId}`;
+ delete f.db.get(root).data.participantCount;
+ await f.http('/api/directory',{action:'listing',roomId:room.roomId,listed:true,title:'Fixture',
+  description:'Existing invite',host:'Host',hostToken:room.hostToken});
+ assert.equal((await listed()).participants,1);
+ const hostKey=Buffer.alloc(32,1).toString('base64url');
+ await f.message('host',{type:'member-bind',key:hostKey});
+ for(let i=0;i<135;i++){
+  if(i%12===0)f.advance(10001);
+  const id=`guest-${i}`,welcome=await join(id,room.viewerToken);
+  assert.equal(welcome.participants,Math.min(i+2,42));
+  const key=Buffer.alloc(32,i+2).toString('base64url');
+  assert.equal((await f.message(id,{type:'member-bind',key})).statusCode,200);
+  if(i===134){
+   assert.equal((await f.message(id,{type:'ping',membershipSync:1})).statusCode,200);
+   const refresh=last(id,'membership-refresh');
+   assert.equal(refresh.selfId,welcome.selfId);
+   assert.equal(refresh.revision,welcome.revision);
+   assert.equal(refresh.participants,42);
+   assert.equal(refresh.peers.length,41);
+  }
+  if(i>=40)await close(id); // Retain these keys while releasing the sockets.
+  if(i===64||i===134){
+   const revision=i+2;
+   const pages=f.sent.filter(([peer,m])=>peer===id&&m.type==='member-bindings-page'&&m.revision===revision).map(([,m])=>m);
+   const records=pages.flatMap(page=>page.records);
+   assert.equal(records.length,revision);
+   assert(records.some(record=>record.peerId===welcome.selfId&&record.key===key));
+   assert(records.some(record=>record.peerId===host.selfId&&record.key===hostKey));
+  }
+  // Avoid retaining all test delivery evidence as the roster grows.
+  f.sent.length=0;
+ }
+ assert(writes>300);
+ const listing=await listed();
+ assert.equal(listing.participants,41);
+ assert.equal(listing.capacity,'Infinity');
+ assert(listing.participants<listing.capacity,'cached clients still allow entry');
+ assert([...f.db.keys()].some(key=>key.startsWith(`ROOM-PAGE#${room.roomId}#members#`)));
+ assert([...f.db.keys()].some(key=>key.startsWith(`ROOM-PAGE#${room.roomId}#bindings#`)));
+});
+
+test('large roster welcomes and corrections fit bounded frames without dropping members',()=>{
+ const peers=Array.from({length:410},(_,i)=>({
+  id:i.toString(16).padStart(16,'0'),role:i===0?'host':'viewer',forwarding:true,roomChatVersion:1
+ }));
+ const selfId='S'.repeat(16),revision=419;
+ const welcome={type:'welcome',selfId,revision,peers,roomId:'R'.repeat(22),role:'viewer',
+  sourceKey,expiresAtMs:90000,iceServers:[],head:null};
+ const initial=welcomeFrames(welcome,{iceServers:[],paged:true});
+ const repair=membershipRefreshFrames(selfId,revision,peers);
+ for(const [frames,kind] of [[initial,'membership-page'],[repair,'membership-refresh-page']]){
+  assert.equal(frames[0].participants,peers.length+1);
+  assert.equal(frames[0].membershipPages,2);
+  assert.deepEqual(frames.slice(1).map(frame=>[frame.type,frame.page,frame.revision]),[[kind,1,revision],[kind,2,revision]]);
+  assert.deepEqual(frames.flatMap(frame=>frame.peers),peers);
+  assert(frames.every(frame=>Buffer.byteLength(JSON.stringify(frame))<=30*1024));
+ }
+ const [legacy,...deltas]=welcomeFrames(welcome,{iceServers:[],paged:false});
+ assert.deepEqual(legacy.peers,[peers[0]]);
+ assert.equal(legacy.participants,2);
+ assert.deepEqual(deltas.map(delta=>delta.peer),peers.slice(1));
+ assert(deltas.every(delta=>delta.type==='peer-joined'&&delta.revision===revision));
 });

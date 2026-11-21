@@ -28,7 +28,7 @@ function validRoom(room) {
    || sharing.sequence < 1 || !/^[A-Za-z0-9_-]{16}$/.test(sharing.hostId)) return false;
  }
  if (room.listing !== undefined && !object(room.listing)) return false;
- if (room.directoryRequests !== undefined && (!Array.isArray(room.directoryRequests) || room.directoryRequests.length > 24)) return false;
+ if (room.directoryRequests !== undefined && (!Array.isArray(room.directoryRequests) || room.directoryRequests.filter(request => request?.status === 'pending').length > 24)) return false;
  if (room.admittedViewerSessions !== undefined && (!Array.isArray(room.admittedViewerSessions) || room.admittedViewerSessions.length > 256
   || room.admittedViewerSessions.some(item => !object(item) || !hex(item.sessionHash) || !hex(item.tokenHash)))) return false;
  for (const key of ['publisherRegistry', 'publisherPostIndex', 'memberBindings']) {

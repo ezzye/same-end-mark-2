@@ -7,7 +7,7 @@ export type ClipReplayRoomContext = {
   peers: () => string[]; isHostPeer: (peer: string) => boolean; send: (peer: string, raw: string) => boolean;
   card: (clipId: string) => ClipCard | undefined; changed: () => void;
 };
-const MAX_EVENTS = 240, MAX_IDS = 2000, MAX_VISIBLE = 12, COOLDOWN = 30_000, MAX_PEERS = 8, FRAME_MS = 250;
+const MAX_EVENTS = 240, MAX_IDS = 2000, MAX_VISIBLE = 12, COOLDOWN = 30_000, FRAME_MS = 250;
 
 export function createClipReplayRoom(added: (cue: ClipReplay) => void = () => {}) {
   let ctx: ClipReplayRoomContext | undefined, binding: string | undefined, generation = 0, nextSequence = 0;
@@ -41,7 +41,7 @@ export function createClipReplayRoom(added: (cue: ClipReplay) => void = () => {}
   }
   function enqueue(peer: string, messages: string[]) {
     const c = ctx, v = generation;
-    if (!c || !c.current() || !c.peers().includes(peer) || (!queues.has(peer) && queues.size >= MAX_PEERS)) return;
+    if (!c || !c.current() || !c.peers().includes(peer)) return;
     let q = queues.get(peer); if (!q) { q = { items: [], failures: 0 }; queues.set(peer, q); }
     q.items = q.items.filter(raw => validRaw(peer, raw));
     for (const raw of messages) if (q.items.length < MAX_VISIBLE + 1 && !q.items.includes(raw) && validRaw(peer, raw)) q.items.push(raw);
@@ -78,7 +78,7 @@ export function createClipReplayRoom(added: (cue: ClipReplay) => void = () => {}
         if (!currentCard) return;
         try { validateClipReplay(cue, c.roomId, c.sourceKey, currentCard); } catch { return; }
         if (!apply(cue)) throw Error('Replay rejected or limit reached');
-        for (const peer of c.peers().slice(0, MAX_PEERS)) enqueue(peer, [JSON.stringify(cue)]);
+        for (const peer of c.peers()) enqueue(peer, [JSON.stringify(cue)]);
         return cue;
       } finally { if (pending === operation) pending = undefined; }
     },
@@ -89,7 +89,7 @@ export function createClipReplayRoom(added: (cue: ClipReplay) => void = () => {}
       if (m?.type !== 'clip-replay' && m?.type !== 'clip-replay-hello') return false;
       const c = ctx; if (!c || !c.current() || !c.peers().includes(peer)) return true;
       const now = Date.now(), rate = rates.get(peer);
-      if (!rate || now-rate.at >= 10_000) { if (!rate && rates.size >= MAX_PEERS) return true; rates.set(peer, {at:now,count:1}); }
+      if (!rate || now-rate.at >= 10_000) { rates.set(peer, {at:now,count:1}); }
       else if (++rate.count > 40) return true;
       if (m.type === 'clip-replay-hello') { if (c.privateKey && Object.keys(m).length === 1) enqueue(peer, inventory()); return true; }
       if (!c.isHostPeer(peer)) return true;

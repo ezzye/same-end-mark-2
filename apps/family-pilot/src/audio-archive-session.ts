@@ -26,7 +26,6 @@ type Options = {
     onInvalidated?: () => void;
 };
 const MAX_ROOM_MS = ROOM_LIFETIME_MS;
-const MAX_MEMBERS = 8;
 const peerId = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9_-]{16}$/.test(value);
 const integer = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
 function own(value: unknown, key: string): unknown {
@@ -58,7 +57,7 @@ export function createAudioArchiveSession(welcome: unknown, options: Options) {
         !integer(options.generation) || !integer(initialWall) || !Number.isFinite(initialClock) || initialClock < 0 ||
         !integer(expiresAtMs) || expiresAtMs <= initialWall || expiresAtMs - initialWall > MAX_ROOM_MS ||
         !integer(revision) || !Array.isArray(roster) || Object.getPrototypeOf(roster) !== Array.prototype ||
-        roster.length >= MAX_MEMBERS || Reflect.ownKeys(roster).length !== roster.length + 1)
+        Reflect.ownKeys(roster).length !== roster.length + 1)
         throw Error('Archive welcome rejected');
     const expiry = expiresAtMs;
     const deadline = initialClock + expiry - initialWall;
@@ -89,13 +88,13 @@ export function createAudioArchiveSession(welcome: unknown, options: Options) {
         return false;
     }
     function nextGeneration() {
-        if (++serial > 65536) { invalidate(); throw Error('Archive peer generations exhausted'); }
+        if (!Number.isSafeInteger(++serial)) { invalidate(); throw Error('Archive peer generations exhausted'); }
         return serial;
     }
     function install(raw: unknown) {
         const value = member(raw);
-        if (closed || value.id === selfId || peers.size >= MAX_MEMBERS - 1 && !peers.has(value.id)) {
-            invalidate(); throw Error('Archive membership capacity exceeded');
+        if (closed || value.id === selfId) {
+            invalidate(); throw Error('Invalid archive member');
         }
         const previous = peers.get(value.id);
         if (previous && previous.role === value.role && previous.forwarding === value.forwarding &&

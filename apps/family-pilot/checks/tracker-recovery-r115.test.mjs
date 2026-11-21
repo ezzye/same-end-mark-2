@@ -73,40 +73,25 @@ test('recreated coordinator retires old guest grants and keeps stable links and 
  assert.deepEqual(returned.peers.map(peer=>[peer.role,peer.forwarding]),[['viewer',true],['viewer',true]]);
 });
 
-test('lost ready sockets survive recreation and still reserve capacity until disconnect is observed',async()=>{
+test('lost ready sockets survive recreation without blocking fresh viewers',async()=>{
  const f=setup(),r=await f.create();await f.join(r,'host',r.hostToken);const created=await f.http('/api/directory',{action:'direct-create',roomId:r.roomId,hostToken:r.hostToken});assert.equal(created.statusCode,200);const token=JSON.parse(created.body).token;
  for(let i=0;i<7;i++)await f.join(r,'lost-'+i,token,String(i).repeat(43));
  f.restart();f.advance(60000);assert.equal((await f.http('/api/directory',{action:'direct-resolve',roomId:r.roomId,token})).statusCode,200);
  const request={roomId:r.roomId,token,sourceKey:f.owner.publicKey,forwarding:true,profile:r.profile,roomChatVersion:1,viewerSessionKey:'z'.repeat(43)};
- assert.equal((await f.http('/api/socket-ticket',request)).statusCode,403,'lost ready sockets retain all room slots');
- await f.close('lost-0');assert.equal((await f.http('/api/socket-ticket',request)).statusCode,200,'an observed departure releases a slot');
+ assert.equal((await f.http('/api/socket-ticket',request)).statusCode,200);
+ await f.close('lost-0');assert.equal((await f.http('/api/socket-ticket',request)).statusCode,200);
+ assert.equal(f.db.get(roomStorageKey(r.roomId)).data.participantCount,7);
 });
 
 
-test('full-room probe removes only confirmed gone sockets and bounds concurrent callers',async()=>{
- const f=setup(),r=await f.create();await f.join(r,'host',r.hostToken);for(let i=0;i<7;i++)await f.join(r,'v'+i,r.viewerToken,String(i).repeat(43));
- let probes=0,release,started;const gate=new Promise(resolve=>release=resolve),seen=new Promise(resolve=>started=resolve);
- f.setPostHook(async(id,m)=>{if(m.type!=='pong')return;probes++;if(id==='v0'){started();await gate;const e=Error('gone');e.name='GoneException';throw e}if(id==='v1')throw Error('transient')});
- const req={roomId:r.roomId,token:r.viewerToken,sourceKey:f.owner.publicKey,forwarding:true,profile:r.profile,roomChatVersion:1,viewerSessionKey:'z'.repeat(43)};
- const first=f.http('/api/socket-ticket',req);await seen;const others=await Promise.all(Array.from({length:5},()=>f.http('/api/socket-ticket',req)));assert(others.every(x=>x.statusCode===403));release();assert.equal((await first).statusCode,200);assert.equal(probes,8);const members=f.db.get(roomStorageKey(r.roomId)).data.members;assert(!members.v0);assert(members.v1&&members.host&&members.v2);
-});
-
-test('delayed Gone cannot delete a newer same-session replacement',async()=>{
- const f=setup(),r=await f.create();await f.join(r,'host',r.hostToken);for(let i=0;i<7;i++)await f.join(r,'v'+i,r.viewerToken,String(i).repeat(43));
- let release,started;const gate=new Promise(resolve=>release=resolve),seen=new Promise(resolve=>started=resolve);f.setPostHook(async(id,m)=>{if(id==='v0'&&m.type==='pong'){started();await gate;const e=Error('gone');e.name='GoneException';throw e}});
- const req={roomId:r.roomId,token:r.viewerToken,sourceKey:f.owner.publicKey,forwarding:true,profile:r.profile,roomChatVersion:1,viewerSessionKey:'z'.repeat(43)};
- const pending=f.http('/api/socket-ticket',req);await seen;await f.join(r,'new-v0',r.viewerToken,'0'.repeat(43));release();assert.equal((await pending).statusCode,403);assert(f.db.get(roomStorageKey(r.roomId)).data.members['new-v0']);assert(f.db.has('CONN#new-v0'));
-});
-
-test('unauthorized callers cannot cause probes; timeouts keep live capacity and cooldown is enforced',async()=>{
- const f=setup(),r=await f.create();await f.join(r,'host',r.hostToken);for(let i=0;i<7;i++)await f.join(r,'v'+i,r.viewerToken,String(i).repeat(43));let probes=0,aborted=0;
+test('unauthorized callers cannot cause owner probes and timeouts preserve healthy connections',async()=>{
+ const f=setup(),r=await f.create();await f.join(r,'host',r.hostToken);let probes=0,aborted=0;
  f.setPostHook(async(_id,m,opt)=>{if(m.type==='pong'){probes++;await new Promise(resolve=>opt.abortSignal.addEventListener('abort',()=>{aborted++;resolve()},{once:true}))}});
- const req={roomId:r.roomId,token:r.viewerToken,sourceKey:f.owner.publicKey,forwarding:true,profile:r.profile,roomChatVersion:1,viewerSessionKey:'z'.repeat(43)};
+ const req={roomId:r.roomId,token:r.hostToken,sourceKey:f.owner.publicKey,forwarding:true,profile:r.profile,roomChatVersion:1};
  assert.equal((await f.http('/api/socket-ticket',{...req,token:'invalid'})).statusCode,403);assert.equal(probes,0);
- assert.equal((await f.http('/api/socket-ticket',req)).statusCode,403);assert.equal(probes,8);assert.equal(aborted,8);assert.equal(Object.keys(f.db.get(roomStorageKey(r.roomId)).data.members).length,8);
- assert.equal((await f.http('/api/socket-ticket',req)).statusCode,403);assert.equal(probes,8);
+ assert.equal((await f.http('/api/socket-ticket',req)).statusCode,403);assert.equal(probes,1);assert.equal(aborted,1);assert.equal(f.db.get(roomStorageKey(r.roomId)).data.participantCount,1);
+ assert.equal((await f.http('/api/socket-ticket',req)).statusCode,403);assert.equal(probes,1);
 });
-
 
 test('host admission probes an existing host without evicting a healthy idle connection',async()=>{
  const f=setup(),r=await f.create();await f.join(r,'host',r.hostToken);const req={roomId:r.roomId,token:r.hostToken,sourceKey:f.owner.publicKey,forwarding:true,profile:r.profile,roomChatVersion:1};let gone=false,probes=0;
@@ -119,8 +104,8 @@ test('missing or mismatched same-session connection fails before issuing a ticke
 
 test('probe aborts timed out posts and bounds failing or hung departure notifications',async()=>{
  const f=setup(),r=await f.create();await f.join(r,'host',r.hostToken);for(let i=0;i<7;i++)await f.join(r,'v'+i,r.viewerToken,String(i).repeat(43));let aborted=0;
- f.setPostHook(async(id,m,opt)=>{if(m.type==='pong'&&id==='v0'){const e=Error();e.name='GoneException';throw e}if(m.type==='peer-left'&&id==='v1')throw Error('transient');if(m.type==='peer-left'&&id==='v2')await new Promise(resolve=>opt.abortSignal.addEventListener('abort',()=>{aborted++;resolve()},{once:true}))});
- const resp=await f.http('/api/socket-ticket',{roomId:r.roomId,token:r.viewerToken,sourceKey:f.owner.publicKey,forwarding:true,profile:r.profile,roomChatVersion:1,viewerSessionKey:'z'.repeat(43)});assert.equal(resp.statusCode,200);assert(!f.db.has('CONN#v0'));assert(f.db.has('CONN#v1'));assert(f.db.has('CONN#v2'));assert.equal(aborted,1);
+ f.setPostHook(async(id,m,opt)=>{if(m.type==='pong'&&id==='host'){const e=Error();e.name='GoneException';throw e}if(m.type==='peer-left'&&id==='v1')throw Error('transient');if(m.type==='peer-left'&&id==='v2')await new Promise(resolve=>opt.abortSignal.addEventListener('abort',()=>{aborted++;resolve()},{once:true}))});
+ const resp=await f.http('/api/socket-ticket',{roomId:r.roomId,token:r.hostToken,sourceKey:f.owner.publicKey,forwarding:true,profile:r.profile,roomChatVersion:1});assert.equal(resp.statusCode,200);assert(!f.db.has('CONN#host'));assert(f.db.has('CONN#v1'));assert(f.db.has('CONN#v2'));assert.equal(aborted,1);
 });
 
 
@@ -144,15 +129,12 @@ test('AWS day room opts in, keeps its link and owner through hour four, and refu
  assert.equal((await resolve()).statusCode,200);
  for(let i=0;i<8;i++)await f.join(r,'viewer'+i,token,String(i).repeat(43));
  const request={roomId:r.roomId,token:r.hostToken,sourceKey:f.owner.publicKey,forwarding:true,profile,roomChatVersion:1};
- const limited=await f.http('/api/socket-ticket',request);
- assert.equal(JSON.parse(limited.body).code,'room-full');
- assert.equal(Object.keys(f.db.get(roomStorageKey(r.roomId)).data.members).length,8);
- await f.close('viewer0');
  await f.join(r,'owner-returned',r.hostToken);
  const welcome=f.last('owner-returned','welcome');
  assert.equal(welcome.role,'host');
  assert.equal(welcome.expiresAtMs,r.expiresAtMs);
- assert.equal(welcome.peers.length,7);
+ assert.equal(welcome.peers.length,8);
+ assert.equal(welcome.participants,9);
  f.advance(r.expiresAtMs-f.now());
  const expired=await resolve();
  assert.equal(expired.statusCode,410);

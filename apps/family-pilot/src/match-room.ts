@@ -6,7 +6,7 @@ export type MatchRoomContext = {
   peers: () => string[]; isHostPeer: (peer: string) => boolean; send: (peer: string, raw: string) => boolean; changed: () => void;
 };
 export type EditorialInput = { id?: string; title: string; text: string; remove?: boolean };
-const LIMIT = 2000, VISIBLE = 60, FRAME_MS = 250, MAX_PEERS = 8;
+const LIMIT = 2000, VISIBLE = 60, FRAME_MS = 250;
 
 /** A bounded in-memory store; text must be rendered as text, never as HTML. */
 export function createMatchRoom(added: (entry: MatchUpdate) => void = () => {}) {
@@ -82,7 +82,7 @@ export function createMatchRoom(added: (entry: MatchUpdate) => void = () => {}) 
   }
   function enqueue(peer: string, messages: string[]) {
     const c = ctx, v = generation;
-    if (!c || !c.current() || !c.peers().includes(peer) || (!queues.has(peer) && queues.size >= MAX_PEERS)) return;
+    if (!c || !c.current() || !c.peers().includes(peer)) return;
     let q = queues.get(peer);
     if (!q) { q = { items: [], failures: 0 }; queues.set(peer, q); }
     q.items = q.items.filter(stillRetained);
@@ -113,7 +113,7 @@ export function createMatchRoom(added: (entry: MatchUpdate) => void = () => {}) 
     purge();
     return [...(latestScore ? [latestScore] : []), ...(latestScreenScore ? [latestScreenScore] : []), ...[...retained.values()].sort((a,b) => Number(a.kind==='programme-event')-Number(b.kind==='programme-event') || a.sequence-b.sequence)].map(e => JSON.stringify(e));
   }
-  function broadcast(e: MatchUpdate) { const c = ctx; if (c) for (const peer of c.peers().slice(0, MAX_PEERS)) enqueue(peer, [JSON.stringify(e)]); }
+  function broadcast(e: MatchUpdate) { const c = ctx; if (c) for (const peer of c.peers()) enqueue(peer, [JSON.stringify(e)]); }
   async function publish(kind:MatchUpdate['kind'], score: MatchScore | null, editorial: MatchUpdate['editorial'], id: string, revision: number,
     stillCurrent: () => boolean, programmeEvent?:MatchProgrammeEvent) {
     const c = ctx, v = generation;
@@ -161,7 +161,7 @@ export function createMatchRoom(added: (entry: MatchUpdate) => void = () => {}) 
       if (m?.type !== 'match-update' && m?.type !== 'match-hello') return false;
       const c = ctx; if (!c || !c.current() || !c.peers().includes(peer)) return true;
       const now = Date.now(), rate = rates.get(peer);
-      if (!rate || now-rate.at >= 10000) { if (!rate && rates.size >= MAX_PEERS) return true; rates.set(peer, { at:now, count:1 }); }
+      if (!rate || now-rate.at >= 10000) { rates.set(peer, { at:now, count:1 }); }
       else if (++rate.count > 40) return true;
       if (m.type === 'match-hello') { if (c.privateKey && Object.keys(m).length === 1) enqueue(peer, inventory()); return true; }
       if (!c.isHostPeer(peer)) return true;

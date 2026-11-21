@@ -9,12 +9,13 @@ import {createHash,createHmac,randomBytes} from 'node:crypto';
 const digest=s=>createHash('sha256').update(s).digest('hex');
 const text=(s,n)=>typeof s==='string'&&s.trim().length>0&&s.length<=n&&!/[\x00-\x1f\x7f]/.test(s);
 const members=r=>r.members instanceof Map?[...r.members.values()]:Object.values(r.members);
-const active=(r,now)=>r&&r.started&&r.expiresAtMs>now&&members(r).some(m=>m.role==='host'&&(m.ready!==false));
+const ready=m=>m.ready!==false&&(m.ws===undefined||m.ws.readyState===1);
+const active=(r,now)=>r&&r.started&&r.expiresAtMs>now&&members(r).some(m=>m.role==='host'&&ready(m));
 export const isListedInvite=(room,token)=>typeof token==='string'&&token.length===43&&
  room.listing?.listed===true&&room.listing.directConsent===true&&room.directDisabled!==true&&
  room.listedJoinHash===digest(token);
 export const approvedListed=(room,token)=>isListedInvite(room,token)&&
- members(room).some(m=>m.role==='host'&&m.ready!==false);
+ members(room).some(m=>m.role==='host'&&ready(m));
 
 export class RoomSharingUnavailableError extends Error {
  constructor(state){
@@ -29,7 +30,7 @@ function unavailableSharing(room){
  const sharing=room.sharing;
  if(!sharing)return undefined;
  if(sharing.state==='stopped')return 'stopped';
- if(!members(room).some(member=>member.id===sharing.hostId&&member.role==='host'&&member.ready!==false))return 'away';
+ if(!members(room).some(member=>member.id===sharing.hostId&&member.role==='host'&&ready(member)))return 'away';
 }
 
 export function roomSharingMessage(message){
@@ -63,7 +64,7 @@ export function viewerSharingError(room,sessionHash,token,resume){
 }
 
 // Directory responses expose only the listing-specific admission capability, never private links or request credentials.
-export function makeRoomDirectory({list,read,mutate,hostAuthorised,viewerAuthorised,directSecret,now=Date.now,maxPeers=8}){
+export function makeRoomDirectory({list,read,mutate,hostAuthorised,viewerAuthorised,directSecret,now=Date.now,maxPeers}){
  if(typeof directSecret!=='string'||directSecret.length<16)throw Error('Direct room secret required');
  const listedToken=r=>createHmac('sha256',directSecret).update('same-end-listed-room-v1\0').update(r.roomId).update('\0'+(r.listingGeneration||0)).update('\0'+(r.directGeneration||0)).digest('base64url');
  const directToken=r=>createHmac('sha256',directSecret).update('same-end-direct-room-v1\0').update(r.roomId).update('\0'+(r.directGeneration||0)).digest('base64url');
@@ -93,7 +94,9 @@ export function makeRoomDirectory({list,read,mutate,hostAuthorised,viewerAuthori
   try{
    // Listings publish a separate capability only after explicit consent; hiding or disabling invalidates it.
    const listedShare=r=>{if(r.directDisabled===true||!r.started||r.listing?.directConsent!==true)return;const token=listedToken(r);return r.listedJoinHash===digest(token)?token:undefined};
-   if(method==='GET')return {status:200,data:{rooms:(await list()).filter(r=>active(r,now())&&r.listing?.listed&&!unavailableSharing(r)).map(r=>{const share=listedShare(r);return {roomId:r.roomId,title:r.listing.title,description:r.listing.description,host:r.listing.host,participants:members(r).filter(m=>m.ready!==false).length,capacity:maxPeers,expiresAtMs:r.expiresAtMs,...(share?{share}:{})}})}};
+   // Cached directory code compares the capacity numerically. Preserve its
+   // rendering and admission affordance with an unbounded legacy value.
+   if(method==='GET')return {status:200,data:{rooms:(await list()).filter(r=>active(r,now())&&r.listing?.listed&&!unavailableSharing(r)).map(r=>{const share=listedShare(r);return {roomId:r.roomId,title:r.listing.title,description:r.listing.description,host:r.listing.host,participants:r.participantCount??members(r).filter(ready).length,capacity:maxPeers??'Infinity',expiresAtMs:r.expiresAtMs,...(share?{share}:{})}})}};
    if(method!=='POST'||!body||typeof body!=='object'||Array.isArray(body)||typeof body.roomId!=='string')return {status:400,data:{error:'Invalid directory request'}};
    if(body.action==='direct-resolve')return await resolveDirectLink(body);
    let result;
@@ -104,7 +107,7 @@ export function makeRoomDirectory({list,read,mutate,hostAuthorised,viewerAuthori
     r.directoryRequests ||= [];
     if(body.action==='direct-create'){
      if(r.directDisabled===true)throw Error('Shared room links are disabled by the host');
-     const liveSession=typeof body.viewerSessionKey==='string'&&/^[A-Za-z0-9_-]{43}$/.test(body.viewerSessionKey)&&members(r).some(m=>m.role==='viewer'&&m.ready!==false&&m.sessionHash===digest(body.viewerSessionKey));
+     const liveSession=typeof body.viewerSessionKey==='string'&&/^[A-Za-z0-9_-]{43}$/.test(body.viewerSessionKey)&&members(r).some(m=>m.role==='viewer'&&ready(m)&&m.sessionHash===digest(body.viewerSessionKey));
      if(!host&&!liveSession&&!viewerAuthorised(r,body.token)&&(!approvedViewer(r,body.token)||approvedListed(r,body.token)))throw Error('Room membership required');
      const token=directToken(r);r.directJoinHash=digest(token);result={token,generation:r.directGeneration||0};
     }else if(body.action==='direct-revoke'){
@@ -122,8 +125,8 @@ export function makeRoomDirectory({list,read,mutate,hostAuthorised,viewerAuthori
     }else if(body.action==='request'){
      if(!r.listing?.listed||unavailableSharing(r))throw Error('This room is not accepting requests');
      if(!text(body.name,60)||typeof body.message!=='string'||body.message.length>300||/[\x00-\x1f\x7f]/.test(body.message))throw Error('Enter your name and a short message');
-     if(r.directoryRequests.length>=24)throw Error('This room has reached its request limit');
-     if(members(r).length>=maxPeers)throw Error('This room is full');
+     if(r.directoryRequests.filter(request=>request.status==='pending').length>=24)throw Error('This room has too many pending requests');
+     if(maxPeers!==undefined&&members(r).length>=maxPeers)throw Error('This room is full');
      const token=randomBytes(32).toString('base64url'),id=randomBytes(12).toString('base64url');
      r.directoryRequests.push({id,tokenHash:digest(token),name:body.name.trim(),message:body.message.trim(),status:'pending'});result={id,token,status:'pending'};
     }else if(body.action==='status'){
@@ -132,7 +135,10 @@ export function makeRoomDirectory({list,read,mutate,hostAuthorised,viewerAuthori
     }else if(body.action==='review'){
      if(!host)throw Error('Host approval required');
      if(body.id){const request=r.directoryRequests.find(q=>q.id===body.id);if(!request||!['approved','declined'].includes(body.decision)||request.status!=='pending')throw Error('Request unavailable');request.status=body.decision;}
-     result={requests:r.directoryRequests.map(({tokenHash,...q})=>q)};
+     // Keep routine host review responses small. Older decided requests
+     // retain their own status endpoint and any approved invitation.
+     const recent=new Set(r.directoryRequests.filter(q=>q.status!=='pending').slice(-24));
+     result={requests:r.directoryRequests.filter(q=>q.status==='pending'||recent.has(q)).map(({tokenHash,...q})=>q)};
     }else throw Error('Unknown directory action');
    });
    return {status:200,data:result};

@@ -19,6 +19,8 @@ export function createPacedRoomSnapshot(options: Options) {
   const jobs = new Map<string, Job>();
   const nextFrame = new Map<string, number>();
   let nextSweep = 0;
+  let lastScheduled: string | undefined;
+  const concurrentRepairs = 8;
 
   function forget(peer: string) {
     const job = jobs.get(peer);
@@ -38,7 +40,7 @@ export function createPacedRoomSnapshot(options: Options) {
     job.timer = setTimer(() => step(peer, job), 500);
   }
   function start(peer: string) {
-    if (jobs.has(peer) || jobs.size >= 8 || !options.peers().includes(peer)) return;
+    if (jobs.has(peer) || jobs.size >= concurrentRepairs || !options.peers().includes(peer)) return;
     const available = options.frames();
     const previous = nextFrame.get(peer) ?? 0;
     const start = previous < available.length ? previous : 0;
@@ -60,8 +62,15 @@ export function createPacedRoomSnapshot(options: Options) {
       for (const peer of jobs.keys()) if (!options.peers().includes(peer)) forget(peer);
       if (now() < nextSweep) return;
       nextSweep = now() + 45_000;
-      for (const peer of options.peers().slice(0, 8)) start(peer);
+      const peers = options.peers();
+      const first = lastScheduled === undefined ? 0 : peers.indexOf(lastScheduled) + 1;
+      for (let offset = 0; offset < peers.length && jobs.size < concurrentRepairs; offset++) {
+        const peer = peers[(first + offset) % peers.length];
+        if (jobs.has(peer)) continue;
+        start(peer);
+        lastScheduled = peer;
+      }
     },
-    clear() { for (const peer of [...jobs.keys()]) forget(peer); nextFrame.clear(); nextSweep = 0; },
+    clear() { for (const peer of [...jobs.keys()]) forget(peer); nextFrame.clear(); nextSweep = 0; lastScheduled = undefined; },
   };
 }

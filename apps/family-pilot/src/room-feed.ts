@@ -18,7 +18,7 @@ export function createRoomFeed(send:(peer:string,raw:string)=>boolean,changed:()
  return {
   entries,
   send(name:string,text:string,peers:string[],role:'host'|'viewer',parent?:ParentRef,author?:string){
-   name=name.trim();text=text.trim();const ids=[...new Set(peers)].slice(0,7);
+   name=name.trim();text=text.trim();const ids=[...new Set(peers)];
    const localOnly=!ids.length&&role==='host'&&!parent&&typeof author==='string'&&/^[A-Za-z0-9_-]{16}$/.test(author);
    if((!ids.length&&!localOnly)||!text||text.length>1000||name.length>40||parent&&!validParent(parent)||!allowed('local'))return false;
    const id=crypto.randomUUID(),entry:FeedEntry={id,name,text,role,author,...(parent?{parent}:{}),own:true,recipients:ids,queued:[],accepted:[]};
@@ -39,12 +39,12 @@ export function createRoomFeed(send:(peer:string,raw:string)=>boolean,changed:()
   // Only this page's own originals, under the current authenticated identity, may be replayed.
   // Restored observations are display-only and never enter this set.
   replayState,
-  canRetry(self:string,peers:string[]){return peers.some(peer=>entries.some(e=>replayState(e,self)==='eligible'&&!e.accepted.includes(peer)&&(e.recipients.includes(peer)||e.recipients.length<7)))},
-  retry(self:string,peers:string[]){if(!allowed('local'))return;for(const peer of [...new Set(peers)].slice(0,7))this.ready(peer,self,true)},
+  canRetry(self:string,peers:string[]){return peers.some(peer=>entries.some(e=>replayState(e,self)==='eligible'&&!e.accepted.includes(peer)))},
+  retry(self:string,peers:string[]){if(!allowed('local'))return;for(const peer of [...new Set(peers)])this.ready(peer,self,true)},
   ready(peer:string,self:string,force=false){
    if(!/^[A-Za-z0-9_-]{16}$/.test(self)||!peer||peer===self)return;
    let changed=false;for(const e of entries.filter(e=>originals.has(e)&&e.own&&e.author===self).slice(-8)){
-    if(e.accepted.includes(peer)||!force&&attempted.get(e)?.has(peer)||!e.recipients.includes(peer)&&e.recipients.length>=7)continue;
+    if(e.accepted.includes(peer)||!force&&attempted.get(e)?.has(peer))continue;
     const raw=JSON.stringify(e.parent?{type:'reply',id:e.id,name:e.name,text:e.text,parent:e.parent}:{type:'text',id:e.id,name:e.name,text:e.text});
     if(!e.recipients.includes(peer))e.recipients.push(peer);
     if(send(peer,raw)){let peers=attempted.get(e);if(!peers){peers=new Set();attempted.set(e,peers)}peers.add(peer);if(!e.queued.includes(peer))e.queued.push(peer);if(e.notSent)e.notSent=e.notSent.filter(id=>id!==peer)}else if(!e.notSent?.includes(peer))(e.notSent??=[]).push(peer);
@@ -67,7 +67,7 @@ export function createRoomFeed(send:(peer:string,raw:string)=>boolean,changed:()
    entries.sort((a,b)=>(a.arrivedAtMs??0)-(b.arrivedAtMs??0));if(entries.length>200)entries.splice(0,entries.length-200);const retained=inserted.filter(e=>entries.includes(e)).sort((a,b)=>(a.arrivedAtMs??0)-(b.arrivedAtMs??0));beforeNotify?.(retained);notify();return retained;
   },
   markNotSent(peer:string,id:string){const e=entries.find(e=>e.own&&e.id===id);if(!e||!e.queued.includes(peer)||e.accepted.includes(peer)||e.notSent?.includes(peer))return;(e.notSent??=[]).push(peer);notify()},
-  markQueued(peer:string,id:string){const e=entries.find(e=>e.own&&e.id===id&&signedOriginals.has(e));if(!e||e.accepted.includes(peer)||!e.recipients.includes(peer)&&e.recipients.length>=7)return;if(!e.recipients.includes(peer))e.recipients.push(peer);if(!e.queued.includes(peer))e.queued.push(peer);if(e.notSent)e.notSent=e.notSent.filter(x=>x!==peer);notify()},
+  markQueued(peer:string,id:string){const e=entries.find(e=>e.own&&e.id===id&&signedOriginals.has(e));if(!e||e.accepted.includes(peer))return;if(!e.recipients.includes(peer))e.recipients.push(peer);if(!e.queued.includes(peer))e.queued.push(peer);if(e.notSent)e.notSent=e.notSent.filter(x=>x!==peer);notify()},
   clear(){entries.length=0;seen.clear();seenOrder.length=0;rate.clear();notify()}
  };
 }
