@@ -172,6 +172,11 @@ async function verifyCaption(dialog, text, reference) {
   return {prepared, body: prepared.slice(0, match.index).trim(), link};
 }
 
+async function allowRealFocus(page) {
+  const session = await page.context().newCDPSession(page);
+  await session.send('Emulation.setFocusEmulationEnabled', {enabled: false});
+}
+
 async function openSite(page, dialog, id, expected, beforeReturn) {
   const [popup] = await Promise.all([
     page.context().waitForEvent('page', {timeout: 12000}),
@@ -227,23 +232,48 @@ async function verifyRound({page, name, entry, action, text, reference, file, fo
     const sites = name === 'sound' ? [...mainSites, 'whatsapp', 'telegram'] : mainSites;
     for (const [i, id] of sites.entries()) {
       stage = name + ' / ' + id;
+      let originalHandoffStatus;
       const testExpiry = checkExpiredRound && name === 'video' && id === 'x';
+      if (testExpiry) {
+        await allowRealFocus(page);
+        await page.evaluate(() => {
+          const events = window.socialRoundProbe.returnEvents = [];
+          window.addEventListener('focus', event => events.push(['focus', event.isTrusted]));
+          window.addEventListener('blur', event => events.push(['blur', event.isTrusted]));
+          document.addEventListener('visibilitychange', event => events.push([document.visibilityState, event.isTrusted]));
+        });
+      }
       await openSite(page, dialog, id, expected, testExpiry ? async popup => {
         stage = 'video / waiting for the file grant to expire on X';
+        originalHandoffStatus = await dialog.getByRole('status').first().textContent();
+        await allowRealFocus(popup);
         await popup.bringToFront();
         const started = Date.now();
-        const roomWasHidden = await page.evaluate(() => document.hidden);
+        const roomIsAway = await page.evaluate(() => ({hidden: document.hidden, focused: document.hasFocus()}));
         await new Promise(resolve => setTimeout(resolve, 31500));
-        const result = state.expiredReturn = {waitedMs: Date.now() - started, roomWasHidden};
+        const result = state.expiredReturn = {waitedMs: Date.now() - started, roomIsAway};
         const full = dialog.locator('[data-share-caption]');
         await full.waitFor({state: 'hidden', timeout: 5000});
         result.oldCaptionWithdrawn = true;
+        result.statusWhileExpired = redacted(await dialog.getByRole('status').first().textContent());
         assert(await siteButton(dialog, 'bluesky').isHidden(), 'expired file authority withdraws outbound sites');
+        result.eventsWhileAway = await page.evaluate(() => socialRoundProbe.returnEvents.length);
       } : undefined);
       if (testExpiry) {
         stage = 'video / returning after the file grant expired';
         await page.bringToFront();
-        const restored = await verifyCaption(dialog, text, reference);
+        const realReturn = await page.waitForFunction(from => socialRoundProbe.returnEvents
+          .slice(from).some(([name, trusted]) => trusted && (name === 'focus' || name === 'visible')),
+          state.expiredReturn.eventsWhileAway, {timeout: 2000}).then(() => true, () => false);
+        state.expiredReturn.returnEvent = realReturn ? 'native' : 'not observed';
+        state.expiredReturn.tabEvents = await page.evaluate(() => socialRoundProbe.returnEvents);
+        assert(realReturn, 'Chrome did not deliver a trusted return event');
+        let restored;
+        try {
+          restored = await verifyCaption(dialog, text, reference);
+        } finally {
+          state.expiredReturn.statusAfterReturn = redacted(await dialog.getByRole('status').first().textContent());
+        }
         assert(restored.prepared === expected.prepared, 'return restores the original words and exact post link');
         await siteButton(dialog, 'bluesky').waitFor({state: 'visible'});
         state.expiredReturn.captionAndPostLinkRenewed = true;
@@ -271,7 +301,8 @@ async function verifyRound({page, name, entry, action, text, reference, file, fo
         } else {
           assert(saved.equals(file), 'browser saved the exact prepared media bytes');
         }
-        assert((await dialog.getByRole('status').first().textContent()).includes(download.suggestedFilename()),
+        const status = originalHandoffStatus ?? await dialog.getByRole('status').first().textContent();
+        assert(status.includes(download.suggestedFilename()),
           'guidance includes the saved file name');
         state.expectedAttachments.push({type: promotedAudio ? 'audio as MP4' : name, byteLength: saved.length, sha256: digest(saved)});
       }
@@ -341,7 +372,7 @@ try {
   // A reserved public-looking domain preserves X's URL weighting while all
   // application traffic resolves to our test server on loopback.
   owned = await launchOwnedBrowser({
-    executablePath, version, label: 'social-round', autoplayPolicy: 'user-gesture-required',
+    executablePath, version, label: 'social-round', autoplayPolicy: 'user-gesture-required', headless: !checkExpiredRound,
     args: ['--host-resolver-rules=MAP ' + loopbackAlias + ' 127.0.0.1',
       '--unsafely-treat-insecure-origin-as-secure=' + origin, '--no-proxy-server'],
   });
