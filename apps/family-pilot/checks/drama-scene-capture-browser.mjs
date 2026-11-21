@@ -3,13 +3,14 @@ import assert from 'node:assert/strict';
 import {createControlServer} from '../server.mjs';
 import {launchOwnedBrowser} from './owned-browser.mjs';
 import {OCR_HTTP_ASSETS} from '../ocr-assets.mjs';
+import {postProgramme} from './programme-chat-browser-controls.mjs';
 
 const executablePath=process.env.PILOT_BROWSER, version=process.env.PILOT_VERSION;
 assert(executablePath?.startsWith('/')&&version);
 const control=createControlServer({testMode:true,maxPeers:8,iceServers:[],
   programmeLookup:async ({query})=>{
-    assert.equal(query,'England v Spain');
-    return {status:'results',results:[{title:'England v Spain football fixture',kind:'football',teams:['England','Spain'],
+    if(query!=='England v Spain')return {status:'no-results',results:[]};
+    return {status:'results',results:[{title:'England v Spain',kind:'football',teams:['England','Spain'],
       people:[],source:'Controlled listing',url:'https://example.com/football'}]};
   }
 });
@@ -81,22 +82,15 @@ try {
   if(!await panel.evaluate(element=>element.open))await panel.locator(':scope > summary').click();
   const ai=host.locator('#clip-ai-options');
   if(!await ai.evaluate(element=>element.open))await ai.locator(':scope > summary').click();
-  stage='listing-profile-switch';
-  const profile=host.locator('#editor-profile');
-  await profile.selectOption('drama');
-  const listing=host.locator('#host-programme-listing');
-  await listing.locator('details > summary').first().click();
-  const listingName='England v Spain football fixture';
-  await listing.locator('textarea').fill('England v Spain');
-  await listing.getByRole('button',{name:'Find and review'}).click();
-  await listing.getByRole('button',{name:`Select ${listingName}`,exact:true}).click();
-  assert.equal(await profile.inputValue(),'football','a newly selected football listing sets the effective profile');
-  await profile.selectOption('drama');
-  assert.equal(await listing.getByRole('button',{name:`Selected: ${listingName}`,exact:true}).count(),0);
-  assert.equal(await listing.getByRole('button',{name:`Select ${listingName}`,exact:true}).count(),1);
-  assert.equal(await profile.inputValue(),'drama','an explicit move to drama clears the incompatible selection');
+  stage='chat-profile-switch';
+  const film='Controlled Silent Scene';
+  await postProgramme(host,'We’re watching England v Spain','England v Spain','England v Spain');
+  assert.match(await host.locator('#screen-reading-label').textContent(),/scoreboard/);
+  await postProgramme(host,`Actually, we’re watching the film ${film}`,film);
+  assert.doesNotMatch(await host.locator('#room-programme-context').textContent(),/England v Spain/);
+  assert.match(await host.locator('#screen-reading-label').textContent(),/scene clips/);
   await host.locator('#screen-reading-opt-in').setChecked(true);
-  await host.locator('#moments-source-note').fill('Controlled silent scene');
+  await host.locator('#moments-source-note').fill(film);
   stage='capture';
   await host.bringToFront();
   await owned.checkpoint('before-real-tab-capture');
@@ -126,7 +120,7 @@ try {
   await source.evaluate(()=>window.scene('second'));
   assert.equal(await card.getAttribute('data-local'),'false');
   assert.match(await card.textContent(),/Scene clip/);
-  assert.match(await card.textContent(),/Controlled silent scene/);
+  assert.match(await card.textContent(),/Controlled Silent Scene/);
   await card.locator('[data-action="get"]').click();
   await viewer.waitForFunction(()=>[...document.querySelectorAll('#room-timeline [data-entry-type="clip"][data-local="true"]')].some(card=>card.textContent.includes('THREE YEARS LATER')),null,{timeout:35_000});
   stage='play-peer-clip';

@@ -5,7 +5,7 @@ import test from 'node:test';import assert from 'node:assert/strict';import {rea
 const entry=process.env.TEST_ORIGINAL||'src/app.ts',app=await readFile(entry,'utf8');
 const stubs={
  // Programme listing controls have their own real-browser checks. This fake DOM exercises reconnection.
- './programme-listing':`export const createProgrammeListingController=()=>({render(){},active(){return null}})`,
+ './programme-listing':`export const createProgrammeListingController=()=>({enriched(){return false},profile(){return 'general'},active(){return null}})`,
  // The real entry/focus view is qualified in invite-entry-browser.mjs; keep this non-UI boundary isolated.
  './invite-entry-view':`export const createInviteEntryView=()=>{let state='off';return {get state(){return state},set(next){state=next},restoreFocus(){}}}`,
  './capture-profile':`export const declaredSoundProfile=()=>'';export const profileNotice=()=>'';`,

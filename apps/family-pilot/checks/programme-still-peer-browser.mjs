@@ -17,6 +17,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {createControlServer} from '../server.mjs';
 import {launchOwnedBrowser} from './owned-browser.mjs';
 import {openRoomSettings} from './room-settings-browser-controls.mjs';
+import {postProgramme} from './programme-chat-browser-controls.mjs';
 
 const {
   STILL_REPORT_DIR, STILL_ORIGIN, STILL_FILM, EXPECTED_SOURCE,
@@ -53,6 +54,7 @@ const clipSelector = '#room-timeline > li[data-entry-type="clip"][data-clip-id]'
 const shareSelector = '[data-action="share-programme-still"]';
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const title = 'Same End programme still fixture ' + randomUUID().slice(0, 8);
+const programmeTitle = STILL_FILM ? 'The Programme Photo Film' : 'The Programme Photo Test';
 const handle = randomUUID();
 const fixtureFile = STILL_FILM || STILL_NARRATION;
 const fixtureLength = fixtureFile ? (await stat(fixtureFile)).size : 0;
@@ -137,15 +139,28 @@ function listen(server) {
   });
 }
 
-function observeHttp(page) {
+function observeHttp(page, host = false) {
   const controlPaths = new Set(['/api/directory', '/api/rooms', '/api/socket-ticket']);
   const counters = {fixtureRequests: 0, videoOrAudioResponses: 0, nonControlPosts: 0};
+  let controlOrigin;
   page.on('request', request => {
     const url = new URL(request.url());
     if (url.origin === sourceOrigin) counters.fixtureRequests++;
-    if (request.method() === 'POST' && !controlPaths.has(url.pathname)) counters.nonControlPosts++;
+    if (request.method() === 'POST' && !controlPaths.has(url.pathname)) {
+      if (host && url.origin === controlOrigin && url.pathname === '/api/programme-listing') {
+        try {
+          const body = request.postDataJSON();
+          if (body.query === programmeTitle && Object.keys(body).sort().join(',') === 'hostToken,query,roomId') return;
+        } catch { /* An unrecognized request counts as failure. */ }
+      }
+      counters.nonControlPosts++;
+    }
   });
   page.on('response', response => {
+    const url = new URL(response.url());
+    if (response.ok() && url.pathname === '/api/config' && response.request().method() === 'GET') {
+      controlOrigin = url.origin;
+    }
     if (/^https?:/.test(response.url()) && /^(video|audio)\//i.test(response.headers()['content-type'] || '')) {
       counters.videoOrAudioResponses++;
     }
@@ -320,7 +335,8 @@ try {
     assert(response.ok && (await response.json()).sourceCommit === EXPECTED_SOURCE, 'Wrong deployed manifest provenance');
     origin = STILL_ORIGIN;
   } else {
-    control = createControlServer({testMode: true, iceServers: []});
+    control = createControlServer({testMode: true, iceServers: [],
+      programmeLookup: async () => ({status: 'empty', results: []})});
     origin = await listen(control.server);
     const bundle = await fetch(origin + '/app.js', {signal: AbortSignal.timeout(12000)});
     assert(bundle.ok, 'Build the local family-pilot bundle first');
@@ -353,7 +369,7 @@ try {
 
   host = await hostContext.newPage();
   host.setDefaultTimeout(12_000);
-  const hostHttp = observeHttp(host);
+  const hostHttp = observeHttp(host, true);
   await observeRtc(host);
   await host.addInitScript(() => {
     const capture = navigator.mediaDevices.getDisplayMedia.bind(navigator.mediaDevices);
@@ -371,7 +387,6 @@ try {
   await stage('Share programme tab in an unlisted room');
   await host.bringToFront();
   await host.locator('#share-create:enabled').waitFor({timeout: 30_000});
-  await host.locator('#entry-profile').selectOption(STILL_FILM ? 'drama' : 'general');
   await host.getByText('Hosting settings', {exact: true}).click();
   for (const id of ['entry-public', 'entry-cloud', 'entry-captions', 'entry-commentary']) {
     await host.locator('#' + id).uncheck();
@@ -381,6 +396,8 @@ try {
   await host.locator('#entry-export').check();
   await host.locator('#share-create').click();
   await host.waitForFunction(() => !!document.querySelector('#invite-output')?.value, null, {timeout: 45_000});
+  const programmeType = STILL_FILM ? 'film' : 'programme';
+  await postProgramme(host, `We’re watching the ${programmeType} ${programmeTitle}`, programmeTitle);
   await host.waitForFunction(handle => window.__programmeCapture?.getVideoTracks()[0]?.getCaptureHandle?.()?.handle === handle,
     handle, {timeout: 15_000});
   report.capture = await host.evaluate(({sourceOrigin, handle}) => {
@@ -401,6 +418,7 @@ try {
   await joinViewer(viewer, invite);
   await ready(host);
   report.checks.privateJoin = true;
+  report.checks.hostNamedProgrammeInChat = true;
   report.checks.videoPreparationOff = true;
   await viewer.bringToFront();
 

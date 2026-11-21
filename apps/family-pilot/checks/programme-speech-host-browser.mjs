@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
 import {createControlServer} from '../server.mjs';
 import {ASR_RUNTIME} from '../asr-assets.mjs';
+import {postProgramme} from './programme-chat-browser-controls.mjs';
 
 const names=['Halden','Marsh Town','Ada Hall'];
 const control=createControlServer({testMode:true,maxPeers:2,iceServers:[],programmeLookup:async()=>({
@@ -35,21 +36,14 @@ try{
   await page.goto('http://127.0.0.1:'+control.server.address().port);
   await page.locator('#start-chat').click();
   await page.waitForFunction(()=>document.body.classList.contains('room-host'));
-  const room=page.locator('#room-controls');
-  if(!await room.evaluate(el=>el.open))await room.locator(':scope > summary').click();
-  const panel=page.locator('#host-programme-listing');
-  await panel.locator(':scope > details > summary').click();
-  await panel.locator('textarea').fill('Halden v Marsh Town');
-  await panel.getByRole('button',{name:'Find and review'}).click();
-  const result=panel.locator('li').filter({hasText:'Test registry'});
-  await result.getByRole('button',{name:'Select Halden v Marsh Town'}).click();
-  const toggle=result.getByRole('checkbox',{name:/team-sheet names/});
-  assert.equal(await toggle.isChecked(),true);
+  const fixture='Halden v Marsh Town';
+  await postProgramme(page,`We’re watching ${fixture}`,fixture,fixture);
   await page.locator('#moments-start').click();
   await page.waitForFunction(()=>window.nameHints.length>0,null,{timeout:65000});
   assert.deepEqual(await page.evaluate(()=>window.nameHints[0]),names);
-  await toggle.uncheck();
-  await page.waitForFunction(()=>window.nameHints.some(h=>!h.length),null,{timeout:45000});
+  await postProgramme(page,'Actually, we’re watching the programme Meridian','Meridian');
+  const earlier=await page.evaluate(()=>window.nameHints.length);
+  await page.waitForFunction(earlier=>window.nameHints.slice(earlier).some(h=>!h.length),earlier,{timeout:45000});
   await page.locator('#moments-stop-global').click();
-  console.log('Host selected a fixture and changed its team-sheet switch during capture. The real local worker received the roster then received an unhinted window.');
+  console.log('The local worker received a roster after the sharer named a fixture. A correction cleared the hints.');
 }finally{await browser?.close();await new Promise(resolve=>control.server.close(resolve))}

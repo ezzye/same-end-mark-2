@@ -182,7 +182,7 @@ function fixtures(data, query, competition, source, scope) {
 }
 
 
-function listingDate(text) {
+export function listingDate(text) {
   const iso = /\b((?:19|20)\d{2})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])\b/.exec(text);
   if (iso) return `${iso[1]}-${iso[2]}-${iso[3]}`;
   const uk = /\b([0-2]?\d|3[01])[\/\.](0?[1-9]|1[0-2])[\/\.]((?:19|20)\d{2}|\d{2})\b/.exec(text);

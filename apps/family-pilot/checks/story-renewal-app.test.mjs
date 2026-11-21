@@ -25,7 +25,7 @@ test('late failed restart after leaving does not mark a replacement session inte
 async function scoreRecovery(){
  const helperStart=source.indexOf('function syncScreenReading(){'),helperEnd=source.indexOf('function showScreenReading(){',helperStart);
  const reset=source.slice(source.indexOf('function resetScoreSelection()'),source.indexOf("$('screen-reading-opt-in').onchange="));
- const profiles=source.match(/^const dramaSelected=.*\nconst dramaProfile=.*$/m)?.[0];assert(profiles);
+ const profiles=source.match(/^const dramaProfile=.*$/m)?.[0];assert(profiles);
  const resetPhoto=source.slice(source.indexOf('function resetProgrammeStillContext()'),source.indexOf('function resetListingEditor()'));
  const helper=`let programmeStillContextSince=0;
  const programmeStillCapture={resetContext:()=>calls.push(['discard earlier photo context'])};
@@ -33,16 +33,16 @@ async function scoreRecovery(){
  function programmeEventTick(){calls.push(['evaluate programme events'])}
  let dramaTrack;
  const dramaScreen={sync:track=>{dramaTrack=track;calls.push(['drama',track])}};
- const programmeListing={active:()=>undefined};
+ let chosen='football';const programmeListing={active:()=>undefined,profile:()=>chosen};
  screenReading.state=()=>({enabled});
- $('editor-profile').value='football';
+
  `+profiles+'\n'+source.slice(helperStart,helperEnd)+reset+resetPhoto;
  const change=source.split('\n').find(line=>line.startsWith("$('screen-reading-opt-in').onchange="));assert(change);
  const fixture=`let session=0,role='host',ws={readyState:1},audioInterrupted=false,transcriptSource;let screenReadingTrack={readyState:'live'},enabled=false,restarts=0,scoreCueRevision=0;const WebSocket={OPEN:1},storyOwner={};const storyOwnerCurrent=()=>true;const calls=[],elements=new Map();const $=id=>{if(!elements.has(id))elements.set(id,{checked:true});return elements.get(id)};const scoreDelivery={reset:()=>calls.push(['cancel score delivery'])};const screenReading={resetScoreCue(){},enable:on=>{enabled=on;calls.push(['ocr',on])}};let finish;let deferred=false;const moments={active:true,restartRecording:()=>{restarts++;return deferred?new Promise(resolve=>finish=resolve):Promise.resolve(true)},wake:()=>{}};const make=()=>({enable:()=>{}});const audioController=make(),clipStillController=make(),clipCaptionController=make(),commentaryController=make(),speechReadiness={update:()=>{}},renderProgramme=()=>{};`;
  const exports=`export {retryStoryRecording};
  export const state=()=>({enabled,restarts,calls,dramaTrack});
  export const setRole=value=>role=value;
- export const profile=value=>{$('editor-profile').value=value;syncScreenReading()};
+ export const profile=value=>{chosen=value;syncScreenReading()};
  export const label=id=>$(id).textContent;
  export const track=value=>screenReadingTrack=value;
  export const active=value=>moments.active=value;

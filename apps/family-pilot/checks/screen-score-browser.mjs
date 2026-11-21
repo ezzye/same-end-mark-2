@@ -17,6 +17,7 @@ import {verifySourceSignature} from '../source-signature.mjs';
 import {OCR_RUNTIME} from '../ocr-assets.mjs';
 import {launchResourceBrowser} from './owned-resource-browser.mjs';
 import {allowedPublicRequest, publicAppAssets} from './public-app-assets.mjs';
+import {postProgramme} from './programme-chat-browser-controls.mjs';
 
 const args = process.argv.slice(2);
 assert(args.length <= 1 && args.every(arg => ['--baseline', '--recorded-excerpt', '--recorded-omission', '--published',
@@ -357,7 +358,8 @@ async function openRoomEnvironment() {
     return;
   }
   const key = randomBytes(24).toString('hex');
-  control = createControlServer({testMode: false, createSecret: key, stateFile: '', iceServers: [], maxRooms: 1});
+  control = createControlServer({testMode: false, createSecret: key, stateFile: '', iceServers: [], maxRooms: 1,
+    programmeLookup: async () => ({status: 'empty', results: []})});
   await new Promise((resolve, reject) => control.server.once('error', reject).listen(0, '127.0.0.1', resolve));
   const base = 'http://127.0.0.1:' + control.server.address().port + '/';
   spec = {...await publicAppAssets({base}), signal: new URL('/signal', base).href.replace(/^http:/, 'ws:')};
@@ -396,7 +398,8 @@ try {
   mark('capture-and-read');
   const screen = await expose(host, 'screen-reading-opt-in');
   await screen.uncheck();
-  assert.equal(await host.locator('#editor-profile').inputValue(), 'football');
+  await postProgramme(host, 'We’re watching Spain v England', 'Spain v England');
+  assert.match(await host.locator('#screen-reading-label').textContent(), /scoreboard/);
   for (const id of ['transcript-opt-in', 'commentary-opt-in', 'clip-caption-opt-in', 'clip-still-opt-in', 'clip-audio-opt-in'])
     await (await expose(host, id)).uncheck();
   if (recorded) await loadExcerpt();

@@ -6,6 +6,7 @@ import {chromium, firefox} from 'playwright';
 import {createControlServer} from '../server.mjs';
 import {createDeepseekCommentary} from '../deepseek-commentary.mjs';
 import {backgroundCard,backgroundSource} from '../background-card.mjs';
+import {postProgramme} from './programme-chat-browser-controls.mjs';
 
 const out = process.env.EDITOR_REPORT_DIR;
 assert(out?.startsWith('/'), 'Set EDITOR_REPORT_DIR to an absolute private directory.');
@@ -55,8 +56,10 @@ const control = createControlServer({
       const body = JSON.parse(init.body);
       if (body.messages[0].content.includes('only') && body.messages[1].content.includes('"take"') &&
           body.messages[1].content.includes('"report"')) return providerReply({ok:true});
+      const excerpt = JSON.parse(body.messages[1].content).excerpts.find(part => part.text === fresh.text);
+      assert(excerpt, 'the provider sees the fresh passage after drama narrows its references');
       return providerReply({kind:'scene',headline:headlines[index],significance:2,text:fresh.text,
-        notes:[],evidence:[{ref:String(ref),quote:fresh.text}],...(context.take&&index===0?{take:opinion}:{})});
+        notes:[],evidence:[{ref:excerpt.ref,quote:fresh.text}],...(context.take&&index===0?{take:opinion}:{})});
     };
     const backgroundLookup = async input => {
       lookups.push({term:input.term,role:input.role,year:input.year});
@@ -127,13 +130,9 @@ try {
   await connected(viewer);await connected(host);
   check.privatePeersConnected = true;
 
-  stage = 'select a film and publish signed fixture words';
+  stage = 'name a film in chat and publish signed fixture words';
   if (!await host.locator('#room-controls').evaluate(node=>node.open)) await host.locator('#room-controls > summary').click();
-  const listing = host.locator('#host-programme-listing');
-  await listing.locator(':scope > details > summary').click();
-  await listing.locator('textarea').fill(film);
-  await listing.getByRole('button',{name:'Find and review'}).click();
-  await listing.locator('li').filter({hasText:'Synthetic Film Register'}).getByRole('button',{name:`Select ${film}`,exact:true}).click();
+  await postProgramme(host,`We’re watching the film ${film}`,film,film);
   await host.locator('#clip-ai-options > summary').click();
   assert(await host.locator('#background-opt-in').isChecked());
   assert(await host.locator('#takes-opt-in').isChecked());
