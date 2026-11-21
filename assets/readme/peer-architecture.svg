@@ -1,9 +1,9 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="720" viewBox="0 0 1200 720" role="img">
-<title>Peer media delivery with optional publisher-only cloud preparation</title>
+<title>Peer programme media, publisher cloud preparation and Wikimedia thumbnails</title>
 <rect width="1200" height="720" rx="24" fill="#0b251d"/>
 <style>text{font-family:Arial,sans-serif;fill:#f3f3e7}.h{font-size:26px;font-weight:700}.p{font-size:20px}.s{font-size:18px}.muted{fill:#afc9ba}.mint{fill:#8de6b0}</style>
 <defs><marker id="a" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto-start-reverse"><path d="M0 0L7 3L0 6" fill="none" stroke="#91e8b3" stroke-width="1.5"/></marker></defs>
-<text x="48" y="53" class="h">Viewers get media from peers. Publishers control cloud preparation.</text>
+<text x="48" y="53" class="h">Programme media comes from peers. Publishers control cloud preparation.</text>
 <rect x="330" y="86" width="590" height="110" rx="15" fill="#34423e"/>
 <text x="355" y="124" class="h">AWS room coordinator</text>
 <text x="355" y="156" class="p muted">Membership, grants, signed commitments, discovery</text>
@@ -22,10 +22,12 @@
 <text x="72" y="497" class="h">Optional private clip preparation</text>
 <text x="72" y="531" class="p">AWS worker / private S3 · starts on when available</text>
 <text x="72" y="562" class="s muted">Two-day deletion lifecycle; removal is asynchronous</text>
-<text x="680" y="477" class="p">Saved copies remain on peers.</text>
-<text x="680" y="512" class="s muted">A returning holder can supply</text>
-<text x="680" y="539" class="s muted">verified video, sound or pictures.</text>
-<text x="680" y="575" class="s mint">No viewer cloud-media fallback.</text>
+<path d="M1000 387V454" stroke="#91e8b3" stroke-width="3" marker-start="url(#a)" marker-end="url(#a)"/>
+<text x="680" y="426" class="s mint">HTTPS · background cards only</text>
+<rect x="670" y="460" width="482" height="130" rx="15" fill="#34423e"/>
+<text x="694" y="497" class="h">Wikimedia thumbnails</text>
+<text x="694" y="531" class="p">Viewer IP visible to Wikimedia</text>
+<text x="694" y="562" class="s muted">No referrer or credentials in image request</text>
 <text x="48" y="631" class="p">The publisher verifies and signs a prepared copy before offering it to the room.</text>
 <text x="48" y="667" class="s muted">OpenAI / DeepSeek receive permitted text and context; no programme media or member chat.</text>
 <text x="48" y="696" class="s muted">Static app and recognition assets use HTTPS. TURN relays encrypted peer traffic.</text>
