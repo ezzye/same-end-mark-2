@@ -9,6 +9,8 @@ export type SocialTarget = {
 };
 
 const LINK = /https?:\/\/\S+$/u;
+/** Sites whose own composer accepts a sound file as an attachment. */
+const SOUND_FILE_SITES = ["whatsapp", "telegram"];
 
 export function splitShareText(prepared: string): { body: string; link: string } | undefined {
   const text = typeof prepared === "string" ? prepared.trim() : "";
@@ -32,9 +34,9 @@ export function socialTargets(prepared: string, media?: MediaKind): SocialTarget
   const visual = media === "image" || media === "video";
   return [
     { id: "x", label: "X", href: `https://x.com/intent/tweet?text=${body}&url=${link}`, prefill: "caption" },
-    { id: "whatsapp", label: "WhatsApp", href: `https://wa.me/?text=${all}`, prefill: "caption" },
-    { id: "threads", label: "Threads", href: `https://www.threads.net/intent/post?text=${all}`, prefill: "caption" },
     { id: "bluesky", label: "Bluesky", href: `https://bsky.app/intent/compose?text=${all}`, prefill: "caption" },
+    { id: "threads", label: "Threads", href: `https://www.threads.net/intent/post?text=${all}`, prefill: "caption" },
+    { id: "whatsapp", label: "WhatsApp", href: `https://wa.me/?text=${all}`, prefill: "caption" },
     { id: "telegram", label: "Telegram", href: `https://t.me/share/url?url=${link}&text=${body}`, prefill: "caption" },
     visual
       ? { id: "facebook", label: "Facebook", href: "https://www.facebook.com/", prefill: "none" }
@@ -111,6 +113,11 @@ export function attachSocialShare(options: {
   const row = document.createElement("div");
   let generation = 0;
   let attempt = 0;
+  // One prepared post goes to several sites in turn. These remember, for the post as prepared, which sites have been
+  // opened and whether its file is already saved on this device, so the next site is one press and one attachment.
+  let preparedText = "";
+  let opened = new Set<string>();
+  let savedFile: File | undefined;
   open.type = "button";
   open.textContent = "Post to social";
   open.dataset.action = "social-open";
@@ -140,24 +147,53 @@ export function attachSocialShare(options: {
       return;
     }
     const version = generation;
+    if (text !== preparedText) {
+      preparedText = text;
+      opened = new Set();
+      savedFile = undefined;
+    }
     if (kind) {
       const guidance = document.createElement("p");
       guidance.textContent = captionOnly
         ? "These sites receive the caption or room link. Prepare selected media to include the file."
         : kind === "audio"
-          ? "These sites receive the caption or room link. Use Share file or Download media to take the audio with you."
+          ? "Post to each site in turn. WhatsApp and Telegram take the sound file, which is saved once; the other sites carry the words and the room link."
           : options.file
-            ? "Choose a site, then add the picture or video in its composer."
+            ? `Post to each site in turn. Your words open in the site; add the ${kind === "image" ? "picture" : "video"} there.`
             : `To include the ${kind}, use Download media, then attach the file in the composer.`;
       row.append(guidance);
     }
+    const progress = document.createElement("p");
+    progress.dataset.socialProgress = "";
+    progress.setAttribute("aria-live", "polite");
+    row.append(progress);
+    const buttons = new Map<string, { button: HTMLButtonElement; label: string }>();
+    const nextSite = () => [...buttons].find(([id, site]) => !opened.has(id) && !site.button.disabled);
+    const showProgress = (moveFocus: boolean) => {
+      const next = nextSite();
+      for (const [id, site] of buttons) {
+        const done = opened.has(id);
+        site.button.textContent = done ? `${site.label} ✓` : site.label;
+        if (done) {
+          site.button.dataset.posted = "true";
+          site.button.setAttribute("aria-label", `${site.label}, opened. Open again`);
+        }
+        if (next?.[0] === id) site.button.dataset.next = "true";
+        else delete site.button.dataset.next;
+      }
+      const done = [...buttons].filter(([id]) => opened.has(id)).map(([, site]) => site.label);
+      progress.hidden = !done.length;
+      progress.textContent = !done.length ? "" : `Opened: ${done.join(", ")}.${next ? ` Next: ${next[1].label}.` : " That is every site."}`;
+      if (moveFocus && next) next[1].button.focus?.({ preventScroll: true });
+    };
     for (const target of targets) {
       if ((target.id === "instagram" && (!file || (kind !== "image" && kind !== "video"))) ||
           (target.id === "tiktok" && (!file || kind !== "video"))) continue;
       const button = document.createElement("button");
       button.type = "button";
-      button.textContent = target.id === "x" && kind ? "Open X" : target.label;
+      button.textContent = target.label;
       button.dataset.social = target.id;
+      buttons.set(target.id, { button, label: target.label });
       if (target.id === "x" && !twitterText.parseTweet(text).valid) {
         button.disabled = true;
         button.title = "Edit the caption to fit X’s 280 weighted character limit.";
@@ -191,12 +227,18 @@ export function attachSocialShare(options: {
         // Start every activation-gated operation before opening a new tab.
         // A destination that needs copied text gets a file download and one
         // clipboard write, so the caption never replaces a copied picture.
-        if (file && (picture || kind === "video")) {
+        // A file is saved once for the whole round of sites, not once a site.
+        const alreadySaved = !!file && savedFile === file;
+        const takesSound = kind === "audio" && SOUND_FILE_SITES.includes(target.id);
+        if (file && (picture || kind === "video" || takesSound)) {
           if (picture && !copyCaption) {
             try { copying = startPictureCopy(file, () => sameHandoff() && options.valid?.() !== false); } catch {}
             copyingPicture = !!copying;
           }
-          if (!copying) downloaded = startShareDownload(file);
+          if (!copying && !alreadySaved) {
+            downloaded = startShareDownload(file);
+            if (downloaded) savedFile = file;
+          }
         }
         if (copyCaption) {
           const caption = target.prefill === "link"
@@ -204,13 +246,19 @@ export function attachSocialShare(options: {
             : text;
           try { copying = navigator.clipboard?.writeText(caption); } catch {}
         }
+        const thing = kind === "audio" ? "sound file" : media;
         const fileNote = downloaded
-          ? `The ${media} download started. Attach the file in ${label}.`
-          : file && (picture || kind === "video") && !copyingPicture
-            ? `Use Download media to save the ${media}, then attach it in ${label}.`
-            : "";
+          ? `The ${thing} is saving as ${file!.name}. Attach it in ${label}.`
+          : alreadySaved && !copyingPicture && (picture || kind === "video" || takesSound)
+            ? `Attach ${file!.name}, already saved on this device, in ${label}.`
+            : file && (picture || kind === "video") && !copyingPicture
+              ? `Use Download media to save the ${media}, then attach it in ${label}.`
+              : "";
         const report = (handoff = "") => {
-          if (sameHandoff()) options.status.textContent = [fileNote, handoff, review].filter(Boolean).join(" ");
+          if (!sameHandoff()) return;
+          const next = nextSite();
+          const onward = opened.has(target.id) && next ? `When it is posted, come back for ${next[1].label}.` : "";
+          options.status.textContent = [fileNote, handoff, review, onward].filter(Boolean).join(" ");
         };
         try {
           window.open(target.href, "_blank", "noopener,noreferrer");
@@ -219,6 +267,8 @@ export function attachSocialShare(options: {
           void copying?.catch(() => {});
           return;
         }
+        opened.add(target.id);
+        showProgress(true);
         const copyFailed = copyCaption
           ? "Could not copy the caption. Select it in this dialog and copy it."
           : "Could not copy the picture. Use Download media to attach it.";
@@ -230,6 +280,7 @@ export function attachSocialShare(options: {
       };
       row.append(button);
     }
+    showProgress(false);
     row.hidden = false;
   }
 

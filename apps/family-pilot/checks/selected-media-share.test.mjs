@@ -554,7 +554,7 @@ test('preparing a caption waits for the exact source grant and does not read or 
  assert.equal(row.hidden, false);
  assert.match(row.children[0].textContent, /Prepare selected media/);
  assert.deepEqual(row.children.flatMap(el => el.dataset.social ?? []),
-  ['x', 'whatsapp', 'threads', 'bluesky', 'telegram', 'facebook']);
+  ['x', 'bluesky', 'threads', 'whatsapp', 'telegram', 'facebook']);
 
  copy.click();
  await tick();

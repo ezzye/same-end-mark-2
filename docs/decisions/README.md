@@ -117,4 +117,5 @@ These decisions are proposed for Mark 2. “Accepted baseline” means the docum
 
 - [084 — Browse Home while in a room](084-browse-home-while-in-a-room.md) covers reading, drafts, single-room sound and admission.
 - [085 — The sharer names the programme in chat](085-the-sharer-names-the-programme-in-chat.md) records declaration and correction, guest privacy and the proposed cap for future web search.
+- [087 — Post to each site in turn](087-post-to-each-site-in-turn.md): proposed patch. One prepared post goes to X, Bluesky, Threads and the rest in order; sites are ticked, the next is marked, and the file is saved once.
 - [086 — One shared tab per room](086-one-tab-per-room.md) records host-only capture, local sound and room link behaviour.

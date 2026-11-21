@@ -71,7 +71,7 @@ function fixture(t, {kind, file, fileReady, noClipboard = false, denyPicture = f
   active = true;
   try { button(site).onclick(); } finally { active = false; }
  };
- return {full, status, ui, row, button, click, calls, clipboardPictures, clipboardText, allow:(value)=>allowed=value};
+ return {dialog, full, status, ui, row, button, click, calls, clipboardPictures, clipboardText, allow:(value)=>allowed=value};
 }
 
 test('share text preserves the final room link including its fragment',()=>{
@@ -127,7 +127,7 @@ test('desktop video downloads the exact file before opening X in the same gestur
  assert.equal(f.calls[0][1],video.name);
  assert.equal(new URL(f.calls[1][1]).searchParams.get('url'),link);
  assert.deepEqual(f.calls[1].slice(2),['_blank','noopener,noreferrer']);
- assert.match(f.status.textContent,/download started.*Attach.*Review.*room link/i);
+ assert.match(f.status.textContent,/saving as same-end-clip\.mp4.*Attach it in X.*Review.*room link/i);
 });
 
 test('desktop picture starts one PNG clipboard write before opening X',async t=>{
@@ -153,7 +153,7 @@ test('a browser without image clipboard starts the download in the initial gestu
  const f = fixture(t,{kind:'image',file:picture,fileReady:true,noClipboard:true});
  f.click('x');
  assert.deepEqual(f.calls.map(call=>call[0]),['download','open']);
- assert.match(f.status.textContent,/picture download started/);
+ assert.match(f.status.textContent,/picture is saving as same-end-image\.png/);
 });
 
 for (const {site,kind,file} of [
@@ -188,7 +188,7 @@ test('Facebook link-only sharing copies the caption without a duplicate room lin
 
 test('web links leave audio in the room and show full-file options only where they apply',t=>{
  const f = fixture(t,{kind:'audio',file:audio,fileReady:true});
- assert.match(f.row.children[0].textContent,/Share file or Download media/);
+ assert.match(f.row.children[0].textContent,/WhatsApp and Telegram take the sound file/);
  assert.equal(f.button('tiktok'),undefined);
  assert.equal(f.button('instagram'),undefined);
  f.click('x');
@@ -209,4 +209,67 @@ test('a late clipboard result cannot overwrite a new draft or a later site click
  await tick();
  assert.equal(f.status.textContent,'New share');
  assert.equal(f.row.hidden,false);
+});
+
+test('one prepared post goes to each site in turn: X, then Bluesky, then Threads', t => {
+  const f = fixture(t, {});
+  const order = f.row.children.flatMap(el => el.dataset.social ?? []);
+  assert.deepEqual(order.slice(0, 3), ['x', 'bluesky', 'threads']);
+  const progress = f.row.children.find(el => 'socialProgress' in el.dataset);
+  assert.equal(f.button('x').dataset.next, 'true', 'the first site is the one to press');
+  assert.equal(progress.hidden, true);
+
+  f.click('x');
+  assert.equal(f.button('x').dataset.posted, 'true');
+  assert.equal(f.button('x').textContent, 'X ✓');
+  assert.equal(f.button('x').dataset.next, undefined);
+  assert.equal(f.button('bluesky').dataset.next, 'true');
+  assert.equal(progress.textContent, 'Opened: X. Next: Bluesky.');
+  assert.match(f.status.textContent, /When it is posted, come back for Bluesky\./);
+
+  f.click('bluesky');
+  assert.equal(f.button('threads').dataset.next, 'true');
+  assert.equal(progress.textContent, 'Opened: X, Bluesky. Next: Threads.');
+  assert.match(f.status.textContent, /come back for Threads\./);
+  assert.deepEqual(f.calls.map(call => new URL(call[1]).hostname), ['x.com', 'bsky.app']);
+
+  // Drawing the same prepared post again keeps its place; a changed post starts the round again.
+  f.ui.show();
+  const again = f.dialog.children.find(el => el.className === 'social-share');
+  const site = id => again.children.find(el => el.dataset.social === id);
+  assert.equal(site('x').dataset.posted, 'true');
+  assert.equal(site('threads').dataset.next, 'true');
+  f.full.textContent = 'Different words.\n\nJoin our private watchalong: ' + link;
+  f.ui.show();
+  const fresh = f.dialog.children.find(el => el.className === 'social-share');
+  assert.equal(fresh.children.find(el => el.dataset.social === 'x').dataset.posted, undefined);
+  assert.equal(fresh.children.find(el => el.dataset.social === 'x').dataset.next, 'true');
+});
+
+test('a video is saved once for the whole round and each later site is told to attach that file', t => {
+  const f = fixture(t, {kind: 'video', file: video, fileReady: true});
+  f.click('x');
+  f.click('bluesky');
+  f.click('threads');
+  assert.deepEqual(f.calls.map(call => call[0]), ['download', 'open', 'open', 'open'], 'one download, three sites');
+  assert.match(f.status.textContent, /Attach same-end-clip\.mp4, already saved on this device, in Threads\./);
+});
+
+test('a picture is copied afresh for each site so that it can be pasted into each post', async t => {
+  const f = fixture(t, {kind: 'image', file: picture, fileReady: true});
+  f.click('x');
+  f.click('bluesky');
+  assert.deepEqual(f.calls.map(call => call[0]), ['picture', 'open', 'picture', 'open']);
+});
+
+test('a sound file is saved once, for the sites that take one, and never for X', t => {
+  const f = fixture(t, {kind: 'audio', file: audio, fileReady: true});
+  f.click('x');
+  assert.deepEqual(f.calls.map(call => call[0]), ['open']);
+  f.click('whatsapp');
+  assert.deepEqual(f.calls.map(call => call[0]), ['open', 'download', 'open']);
+  assert.match(f.status.textContent, /sound file is saving as same-end-audio\.m4a\. Attach it in WhatsApp\./);
+  f.click('telegram');
+  assert.deepEqual(f.calls.map(call => call[0]), ['open', 'download', 'open', 'open']);
+  assert.match(f.status.textContent, /Attach same-end-audio\.m4a, already saved on this device, in Telegram\./);
 });
