@@ -37,18 +37,22 @@ test('listed target requires a deliberate request, host approval and a separate 
  f.nodes.get('directory-review').onclick();await tick();assert.match(f.nodes.get('directory-pending').children[0].children[1].textContent,/Waiting/);assert.equal(f.joins.length,0);
  f.approve();f.nodes.get('directory-review').onclick();await tick();const box=f.nodes.get('directory-pending').children[0];assert.match(box.children[1].textContent,/approved/);assert.equal(f.joins.length,0);box.children[2].onclick();await tick();assert.equal(f.joins.length,1);const joined=new URL(f.joins[0]);assert.equal(joined.search,'');const fragment=new URLSearchParams(joined.hash.slice(1));assert.deepEqual(Object.fromEntries(fragment),{room:id,join:'requester',source:'source'});
 });
-test('unlisted, malformed and unavailable targets expose no other room',async()=>{
- for(const [search,hash] of [[`?publicRoom=${id}`,''],['?publicRoom=bad',''],[`?publicRoom=${id}&publicRoom=${other}`,''],[`?publicRoom=${id}`,'#host=secret']]){
-  const f=setup(search,[room(other)],hash);await tick();assert.equal(f.nodes.get('directory-rooms').children.length,0);assert.match(f.nodes.get('directory-status').textContent,/unavailable/);assert.equal(f.joins.length,0);
+test('malformed public routes expose no room and do not join',async()=>{
+ for(const [search,hash] of [['?publicRoom=bad',''],[`?publicRoom=${id}&publicRoom=${other}`,''],[`?publicRoom=${id}`,'#host=secret']]){
+  const f=setup(search,[room(other)],hash);await tick();assert.equal(f.nodes.get('directory-rooms').children.length,0);assert.equal(f.nodes.get('directory-status').textContent,'This room link is invalid.');assert.equal(f.joins.length,0);
  }
 });
 
-test('a directory link joins only a listed room and uses its saved title',async()=>{
+test('an unlisted target offers other rooms, while a listed direct target joins using its saved title',async()=>{
  const direct='C'.repeat(43),joined=[];
  const join=async (url,title)=>joined.push({url,title});
- const unlisted=setup(`?publicRoom=${id}`,[{...room(other),share:direct}],'',{join});
+ const unlisted=setup(`?publicRoom=${id}`,[{...room(other),share:direct},room('c'.repeat(22))],'',{join});
  await tick();
- assert.match(unlisted.nodes.get('directory-status').textContent,/unavailable/);
+ assert.equal(unlisted.nodes.get('directory-status').textContent,'This room is no longer listed. Choose another room.');
+ const cards=unlisted.nodes.get('directory-rooms').children;
+ assert.equal(cards.length,2);
+ assert.equal(cards[0].children.find(child=>child.tagName==='a').href,`https://www.sameend.com/?publicRoom=${other}`);
+ assert(cards[1].children.some(child=>child.tagName==='form'));
  assert.deepEqual(joined,[]);
 
  setup(`?publicRoom=${id}`,[{...room(id),title:'Programme discussion',share:direct}],'',{join});

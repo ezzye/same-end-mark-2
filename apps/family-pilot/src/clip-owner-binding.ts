@@ -2,7 +2,7 @@ import type {ClipCard} from './clip-contract';
 type Owner = {kind:'primary'|'source';card:ClipCard};
 /** Once an ID collides, keep it unavailable while retained in the bounded quarantine: an old
  * clip-only link cannot identify either author after one card disappears. */
-export function createClipOwnerBinding(primary:()=>readonly ClipCard[],sources:()=>readonly ClipCard[],admitted:(id:string)=>{sourceKey:string}|undefined){
+export function createClipOwnerBinding(primary:()=>readonly ClipCard[],sources:()=>readonly ClipCard[]=()=>[],admitted:(id:string)=>{sourceKey:string}|undefined=()=>undefined){
  // Keep a bounded recent quarantine; never block unrelated IDs.
  const conflicts=new Set<string>();
  const remember=(id:string)=>{conflicts.delete(id);conflicts.add(id);if(conflicts.size>256)conflicts.delete(conflicts.values().next().value!)};

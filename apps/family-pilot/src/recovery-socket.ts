@@ -154,7 +154,7 @@ export function awaitRecoveryWelcome(socket: WebSocket, signal: AbortSignal, roo
       try {
         const m = JSON.parse(raw);
         if (m?.type === 'error') {
-          if (switching && ['room-full', 'room-unavailable', 'room-ended', 'room-expired'].includes(m.code)) {
+          if (switching && ['room-full', 'room-unavailable', 'room-ended', 'room-expired', 'room-sharing-stopped', 'room-host-away'].includes(m.code)) {
             const message = typeof m.message === 'string' ? m.message : 'Could not join this room.';
             return fail(new RoomAdmissionError(m.code, message));
           }

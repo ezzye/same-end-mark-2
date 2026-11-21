@@ -6,7 +6,6 @@ import {validateEventSelectionInput,validateEventSelectionResult} from '../event
 import {validateClipCaptionInput} from '../clip-caption-contract.mjs';
 import {validateEditorContext,validateEditorInput,validateEditorResult} from '../editor-contract.mjs';
 import {dramaProgrammeReference} from '../programme-reference.mjs';
-import {publisherMayPublish} from '../publisher-contract.mjs';
 import {CHAT_ROOM_PROFILE} from '../room-profile.mjs';
 import {roomStorageKey} from '../room-storage-key.mjs';
 const hash=s=>createHash('sha256').update(s).digest('hex');
@@ -32,8 +31,8 @@ export function makeCommentaryHandler({store,requestStore=store,generate,origin,
   if(event.isBase64Encoded||typeof event.body!=='string'||Buffer.byteLength(event.body)>32000)return reply(413,{code:'COMMENTARY_SIZE'},true);
   if(!/^application\/json(?:;\s*charset=utf-8)?$/i.test(h['content-type']||''))return reply(400,{code:'COMMENTARY_INPUT'},true);
   const token=String(h.authorization||'').match(/^Bearer ([A-Za-z0-9_-]{43})$/)?.[1];if(!token)return reply(401,{code:'COMMENTARY_HOST'},true);
-  let body,transcripts,purpose,freshRefs,publisher,context;
-  try{body=JSON.parse(event.body);purpose=Object.hasOwn(body||{},'purpose')?body.purpose:'commentary';if(!(exact(body,['roomId','sourceKey','requestId','transcripts'])||exact(body,['roomId','sourceKey','requestId','transcripts','purpose'])||exact(body,['roomId','sourceKey','requestId','transcripts','freshRefs'])||exact(body,['roomId','sourceKey','requestId','transcripts','purpose','freshRefs'])||exact(body,['roomId','sourceKey','requestId','transcripts','purpose','publisher'])||exact(body,['roomId','sourceKey','requestId','transcripts','purpose','context'])||exact(body,['roomId','sourceKey','requestId','transcripts','purpose','freshRefs','context']))||!['commentary','clip-caption','event-selection','editor'].includes(purpose)||!roomKeyForId(body.roomId)||!key(body.sourceKey)||!key(body.requestId))throw 0;if(Object.hasOwn(body,'publisher')){publisher=body.publisher;if(purpose!=='clip-caption'||!exact(publisher,['generation','peerId'])||!Number.isSafeInteger(publisher.generation)||publisher.generation<1||typeof publisher.peerId!=='string'||!/^[A-Za-z0-9_-]{16}$/.test(publisher.peerId))throw 0}transcripts=purpose==='clip-caption'?validateClipCaptionInput(body.transcripts,body.roomId,body.sourceKey):purpose==='event-selection'?validateEventSelectionInput(body.transcripts,body.roomId,body.sourceKey):purpose==='editor'?validateEditorInput(body.transcripts,body.roomId,body.sourceKey):validateCommentaryInput(body.transcripts,body.roomId,body.sourceKey);if(Object.hasOwn(body,'freshRefs')){if(purpose!=='commentary'&&purpose!=='editor')throw 0;freshRefs=validateFreshRefs(body.freshRefs,transcripts.length)}if(Object.hasOwn(body,'context')){if(purpose!=='editor'&&purpose!=='clip-caption')throw 0;context=validateEditorContext(body.context);if(purpose==='clip-caption'&&(context.listing||context.story.length||context.revise||context.explained))throw 0}}catch{return reply(400,{code:'COMMENTARY_INPUT'},true)}
+  let body,transcripts,purpose,freshRefs,context;
+  try{body=JSON.parse(event.body);if(Object.hasOwn(body||{},'publisher'))return reply(403,{code:'COMMENTARY_HOST'},true);purpose=Object.hasOwn(body||{},'purpose')?body.purpose:'commentary';if(!(exact(body,['roomId','sourceKey','requestId','transcripts'])||exact(body,['roomId','sourceKey','requestId','transcripts','purpose'])||exact(body,['roomId','sourceKey','requestId','transcripts','freshRefs'])||exact(body,['roomId','sourceKey','requestId','transcripts','purpose','freshRefs'])||exact(body,['roomId','sourceKey','requestId','transcripts','purpose','context'])||exact(body,['roomId','sourceKey','requestId','transcripts','purpose','freshRefs','context']))||!['commentary','clip-caption','event-selection','editor'].includes(purpose)||!roomKeyForId(body.roomId)||!key(body.sourceKey)||!key(body.requestId))throw 0;transcripts=purpose==='clip-caption'?validateClipCaptionInput(body.transcripts,body.roomId,body.sourceKey):purpose==='event-selection'?validateEventSelectionInput(body.transcripts,body.roomId,body.sourceKey):purpose==='editor'?validateEditorInput(body.transcripts,body.roomId,body.sourceKey):validateCommentaryInput(body.transcripts,body.roomId,body.sourceKey);if(Object.hasOwn(body,'freshRefs')){if(purpose!=='commentary'&&purpose!=='editor')throw 0;freshRefs=validateFreshRefs(body.freshRefs,transcripts.length)}if(Object.hasOwn(body,'context')){if(purpose!=='editor'&&purpose!=='clip-caption')throw 0;context=validateEditorContext(body.context);if(purpose==='clip-caption'&&(context.listing||context.story.length||context.revise||context.explained))throw 0}}catch{return reply(400,{code:'COMMENTARY_INPUT'},true)}
   if(purpose==='editor'&&context?.profile==='drama'&&context.listing){
    const fresh=freshRefs?.map(ref=>transcripts[ref-1])??[];
    context.listing=dramaProgrammeReference(context.listing,fresh);
@@ -41,15 +40,9 @@ export function makeCommentaryHandler({store,requestStore=store,generate,origin,
   const report=error=>{let code='COMMENTARY_RESULT',detail='UNSPECIFIED';try{const c=error?.code,d=error?.safeDetail;if(typeof c==='string'&&['COMMENTARY_ABORTED','COMMENTARY_TIMEOUT','COMMENTARY_PROVIDER','COMMENTARY_RESPONSE','COMMENTARY_INPUT','COMMENTARY_CONFIG','COMMENTARY_POLICY'].includes(c))code=c;if(typeof d==='string'&&(/^HTTP_[1-5][0-9]{2}$/.test(d)||['UND_ERR_CONNECT_TIMEOUT','CERT_HAS_EXPIRED','ECONNRESET','ENOTFOUND','UNABLE_TO_VERIFY_LEAF_SIGNATURE','FETCH_FAILED','HTTP_INVALID','BODY_OR_JSON','RESULT_SHAPE_OR_LIMIT','RESULT_TOO_LARGE','EVIDENCE_SHAPE','EVIDENCE_QUOTE_LIMIT','DUPLICATE_REFERENCE','UNMATCHED_QUOTE','SUPPORT_TOO_WIDE'].includes(d)))detail=d}catch{}try{reportError({code,detail})}catch{}};
   try{
    const item=await store.get(roomKeyForId(body.roomId)),room=item?.data,t=now();
-   // Viewer session secret is never a room-wide viewer token. Its hash must be
-   // the coordinator's active, exact member session and owner-signed grant.
-   const authorised=(r,time)=>{
-    if(!r||r.roomId!==body.roomId||r.sourceKey!==room?.sourceKey||r.profile!==CHAT_ROOM_PROFILE||r.expiresAtMs<=time||!r.started)return false;
-    if(!publisher)return r.sourceKey===body.sourceKey&&matches(token,r.hostHash)&&Object.values(r.members||{}).some(m=>m.role==='host'&&m.ready);
-    const member=hash(token),matchesPeer=Object.values(r.members||{}).filter(m=>m.role==='viewer'&&m.ready&&m.sessionHash===member&&m.id===publisher.peerId);
-    const record=r.publisherRegistry?.records?.[member];
-    return matchesPeer.length===1&&publisherMayPublish(record,{roomId:r.roomId,ownerKey:r.sourceKey,roomExpiresAtMs:r.expiresAtMs,member,sourceKey:body.sourceKey,generation:publisher.generation,peerMember:member,now:time});
-   };
+   const authorised=(r,time)=>r?.roomId===body.roomId&&r.profile===CHAT_ROOM_PROFILE&&
+    r.expiresAtMs>time&&r.started&&r.sourceKey===body.sourceKey&&matches(token,r.hostHash)&&
+    Object.values(r.members||{}).some(m=>m.role==='host'&&m.ready);
    if(!authorised(room,t))return reply(403,{code:'COMMENTARY_HOST'},true);
    if(typeof generate!=='function')return reply(503,{code:'COMMENTARY_UNAVAILABLE'},true);
    // Claim the request before billing and include a room revision check when

@@ -37,10 +37,10 @@ test('requires advancing frames and real decoded audio while allowing silent vid
 test('abort disposes input and retains the bounded decoder slot until work settles',async()=>{
  const f=fixture(false);let release;f.wait=new Promise(resolve=>{release=resolve});const abort=new AbortController();const pending=qualifyClipDecode(objects(false),abort.signal);await new Promise(resolve=>setTimeout(resolve,0));abort.abort();await assert.rejects(pending,{name:'AbortError'});assert(f.disposals>0);await assert.rejects(run(false),/still settling/);release();await new Promise(resolve=>setTimeout(resolve,0));f.wait=undefined;await run(false);
 });
-test('both capture publishers and smaller copy check their bytes before publication',async()=>{
+test('the host capture and smaller copy check their bytes before publication',async()=>{
  const app=await readFile('src/app.ts','utf8'),worker=await readFile('src/clip-rendition-experiment-worker.ts','utf8');
  const host=app.slice(app.indexOf('async function publishClip('),app.indexOf('// Test mode only:'));
- const extra=app.slice(app.indexOf('async function publishAdditionalPost('),app.indexOf('async function publishAdditionalAudio('));
- for(const [body,publish] of [[host,'await clips.publish('],[extra,'await hub.publish(']]){const check=body.indexOf('await qualifyClipDecode(objects,signal)'),commit=body.indexOf(publish);assert(check>=0&&commit>check)}
+ const check=host.indexOf('await qualifyClipDecode(objects,signal)'),commit=host.indexOf('await clips.publish(');
+ assert(check>=0&&commit>check);
  assert(worker.includes('await qualifyClipDecode(verified.objects,abort.signal)'));
 });

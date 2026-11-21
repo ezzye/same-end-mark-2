@@ -53,7 +53,7 @@ test('validation uses capture startup rules for Unicode',()=>{
 
 test('all source note inputs accept full pasted drafts',async()=>{
  const html=await readFile('index.html','utf8');
- for(const name of ['homepage','moments','publisher']) {
+ for(const name of ['homepage','moments']) {
   const tag=html.match(new RegExp(`<input id="${name}-source-note"[^>]*>`))?.[0];
   assert(tag);
   assert.doesNotMatch(tag,/maxlength/);
@@ -65,11 +65,10 @@ test('each sharing action checks its note before starting',async()=>{
  const app=await readFile('src/app.ts','utf8');
  assert.match(app,/\$\('share-create'\)\.onclick=\(\)=>\{if\(!homepageSourceNote\.check\(\)\)return;/);
  assert.match(app,/function startRoomMoments\([^\n]+\{if\(!momentsSourceNote\.check\(\)\)return;/);
- assert.match(app,/\$\('publisher-start'\)\.onclick=\(\)=>\{if\(!publisherSourceNote\.check\(\)\)return;/);
 });
 
 test('cancelled capture preserves its draft; ending an acquired capture clears the used note',async()=>{
- for(const field of ['host','additional publisher']) {
+ for(const field of ['host']) {
   const {input,control}=fixture();
   const track={readyState:'live',addEventListener(){},removeEventListener(){},stop(){}};
   const stream={getTracks:()=>[track],getAudioTracks:()=>[],getVideoTracks:()=>[track],addEventListener(){},removeEventListener(){},clone(){return this}};

@@ -8,7 +8,7 @@ import {once} from 'node:events';
 import {WebSocket} from 'ws';
 import {createControlServer} from '../server.mjs';
 import {publisherPayload} from '../publisher-contract.mjs';
-import {publisherPostPayload, publisherCaptionPayload} from '../publisher-post-contract.mjs';
+import {publisherPostPayload} from '../publisher-post-contract.mjs';
 
 const secret = 'stable-test-secret-123456';
 const sourceKey = 'A'.repeat(43);
@@ -197,70 +197,137 @@ test('closing the last legacy socket removes the room durably before shutdown re
  } finally { await cleanup(f, state); }
 });
 
-test('signed publisher catalogue and original expiry survive restart without duplicate replay', async () => {
+test('a restored local room ignores prior guest authority and keeps its expiry and owner', async () => {
  const state = temporaryState();
- const owner = keyPair(), publisher = keyPair();
- const authorSession = 'a'.repeat(43), unrelatedSession = 'b'.repeat(43);
+ const owner = keyPair(), guest = keyPair(), session = 'a'.repeat(43);
  let f;
  try {
   f = await start(state.path);
   const [status, room] = await f.post('/api/rooms', {sourceKey: owner.publicKey, profile});
   assert.equal(status, 201);
-  const [host] = await f.join(room, room.hostToken, undefined, owner.publicKey);
-  let [author] = await f.join(room, room.viewerToken, authorSession, owner.publicKey);
-  await exchange(host, {type: 'publisher-sync'}, 'publisher-snapshot');
-  const now = Date.now();
+  await f.join(room, room.hostToken, undefined, owner.publicKey);
+  const now = Date.now(), member = digest(session);
   const grant = signed({
-   version: 'semk2-publisher/1', roomId: room.roomId, member: digest(authorSession),
-   sourceKey: publisher.publicKey, generation: 1, action: 'grant',
-   issuedAtMs: now, expiresAtMs: Math.min(now + 120000, room.expiresAtMs)
+   version: 'semk2-publisher/1', roomId: room.roomId, member,
+   sourceKey: guest.publicKey, generation: 1, action: 'grant',
+   issuedAtMs: now, expiresAtMs: now + 120000
   }, publisherPayload, owner.privateKey);
-  const granted = await exchange(host, {type: 'publisher-authority', record: grant}, 'publisher-snapshot');
-  assert.equal(granted.revision, 1);
-  assert.deepEqual(granted.records, [grant]);
-
-  const unsignedPost = {
-   version: 'semk2-source-post/1', roomId: room.roomId, member: digest(authorSession),
-   sourceKey: publisher.publicKey, generation: 1, clipId: 'A'.repeat(43),
+  const entry = {
+   member, sourceKey: guest.publicKey, generation: 1, clipId: nonce,
    cardSha256: '1'.repeat(64), expiresAtMs: now + 120000
   };
-  const post = signed(unsignedPost, publisherPostPayload, publisher.privateKey);
-  const committed = await exchange(author, {type: 'publisher-post-commit', nonce, proof: post}, 'publisher-post-committed');
-  assert.equal(committed.revision, 1);
-
-  // A reconnect creates a new authenticated socket, avoiding the per-socket commit rate limit.
-  [author] = await f.join(room, room.viewerToken, authorSession, owner.publicKey);
-  const {version: _postVersion, ...common} = unsignedPost;
-  const unsignedCaption = {...common, version: 'semk2-source-caption/1', captionSha256: '2'.repeat(64)};
-  const caption = signed(unsignedCaption, publisherCaptionPayload, publisher.privateKey);
-  const captionCommitted = await exchange(author, {type: 'publisher-caption-commit', nonce, proof: caption}, 'publisher-post-committed');
-  assert.equal(captionCommitted.revision, 2);
+  const stored = f.control.rooms.get(room.roomId);
+  stored.publisherRegistry = {revision: 1, records: {[member]: grant}};
+  stored.publisherPostIndex = {revision: 2, observedAtMs: now, entries: [{...entry, committedAtMs: now}]};
+  await f.post('/api/directory', {action: 'direct-create', roomId: room.roomId, hostToken: room.hostToken});
 
   await f.control.close();
   f = await start(state.path);
-  const [stranger, welcome] = await f.join(room, room.viewerToken, unrelatedSession, owner.publicKey);
+  const [viewer, welcome] = await f.join(room, room.viewerToken, session, owner.publicKey);
   assert.equal(welcome.expiresAtMs, room.expiresAtMs);
-  const denied = await exchange(stranger, {type: 'publisher-post-commit', nonce, proof: post}, 'publisher-post-error');
-  assert.equal(denied.nonce, nonce);
-  const snapshot = await exchange(stranger, {type: 'publisher-post-sync', nonce, maxPerSource: 32, includeCaptions: 1}, 'publisher-post-snapshot');
-  assert.equal(snapshot.revision, 2);
-  assert.equal(snapshot.roomExpiresAtMs, room.expiresAtMs);
-  assert.equal(snapshot.entries.length, 1);
-  assert.equal(snapshot.entries[0].cardSha256, unsignedPost.cardSha256);
-  assert.equal(snapshot.entries[0].expiresAtMs, unsignedPost.expiresAtMs);
-  assert.deepEqual(snapshot.captions, [{clipId: unsignedPost.clipId, captionSha256: unsignedCaption.captionSha256}]);
-  const registry = await exchange(stranger, {type: 'publisher-sync'}, 'publisher-snapshot');
-  assert.deepEqual(registry.records, [grant]);
+  assert.equal(welcome.role, 'viewer');
+  const registry = await exchange(viewer, {type: 'publisher-sync', nonce}, 'publisher-snapshot');
+  assert.equal(registry.syncNonce, nonce);
+  assert.equal(registry.revision, 2);
+  assert.deepEqual(registry.records, []);
+  assert.deepEqual(registry.active, []);
 
-  [author] = await f.join(room, room.viewerToken, authorSession, owner.publicKey);
-  const replay = await exchange(author, {type: 'publisher-post-commit', nonce, proof: post}, 'publisher-post-committed');
-  assert.equal(replay.revision, 2);
-  [author] = await f.join(room, room.viewerToken, authorSession, owner.publicKey);
-  const captionReplay = await exchange(author, {type: 'publisher-caption-commit', nonce, proof: caption}, 'publisher-post-committed');
-  assert.equal(captionReplay.revision, 2);
-  const afterReplay = await exchange(author, {type: 'publisher-post-sync', nonce, maxPerSource: 32, includeCaptions: 1}, 'publisher-post-snapshot');
-  assert.equal(afterReplay.revision, 2);
-  assert.equal(afterReplay.entries.length, 1);
-  assert.deepEqual(afterReplay.captions, snapshot.captions);
+  const proof = signed({version: 'semk2-source-post/1', roomId: room.roomId, ...entry},
+   publisherPostPayload, guest.privateKey);
+  const denied = await exchange(viewer, {type: 'publisher-post-commit', nonce, proof}, 'publisher-post-error');
+  assert.equal(denied.nonce, nonce);
+  const snapshot = await exchange(viewer, {
+   type: 'publisher-post-sync', nonce, maxPerSource: 32, includeCaptions: 1
+  }, 'publisher-post-snapshot');
+  assert.equal(snapshot.revision, 3);
+  assert.deepEqual(snapshot.entries, []);
+  assert.deepEqual(snapshot.captions, []);
+  await exchange(viewer, {type: 'ping'}, 'pong');
+
+  const [, returned] = await f.join(room, room.hostToken, undefined, owner.publicKey);
+  assert.equal(returned.role, 'host');
+  assert.equal(returned.sourceKey, owner.publicKey);
+  assert.equal(returned.peers[0].id, welcome.selfId);
  } finally { await cleanup(f, state); }
+});
+
+test('local fresh links stop on host departure and recover only when the returned host shares',async()=>{
+ const state=temporaryState();
+ const session='g'.repeat(43);
+ let f;
+ try{
+  f=await start(state.path);
+  const [,room]=await f.post('/api/rooms',{sourceKey,profile});
+  const [host]=await f.join(room,room.hostToken);
+  const [guest]=await f.join(room,room.viewerToken,session);
+  const [,direct]=await f.post('/api/directory',{action:'direct-create',roomId:room.roomId,hostToken:room.hostToken});
+  const fresh=()=>f.post('/api/directory',{
+   action:'direct-resolve',roomId:room.roomId,token:direct.token,viewerSessionKey:session,resume:false
+  });
+  const share=(ws,state,sequence)=>exchange(ws,{type:'room-sharing',state,sequence},'room-sharing');
+  assert.equal((await fresh())[0],200);
+  assert.equal((await share(host,'active',1)).state,'active');
+  assert.equal((await fresh())[0],200);
+  assert.equal((await share(host,'stopped',2)).state,'stopped');
+  assert.equal((await share(host,'active',1)).state,'stopped');
+  assert.equal((await fresh())[1].code,'room-sharing-stopped');
+  const auth={
+   type:'auth',roomId:room.roomId,token:room.viewerToken,sourceKey,profile,
+   forwarding:true,roomChatVersion:1,viewerSessionKey:session
+  };
+  const socket=()=>new WebSocket(f.base.replace('http','ws')+'/signal');
+  const deliberate=socket();
+  await once(deliberate,'open');
+  const declined=await exchange(deliberate,{...auth,resume:false},'error');
+  assert.equal(declined.code,'room-sharing-stopped');
+  await exchange(guest,{type:'ping'},'pong');
+  const resumed=socket();
+  await once(resumed,'open');
+  assert.equal((await exchange(resumed,{...auth,resume:true},'welcome')).role,'viewer');
+  assert.equal((await share(host,'active',3)).state,'active');
+  const departure=receive(resumed,'peer-left');
+  host.close();
+  await departure;
+  assert.equal((await fresh())[1].code,'room-host-away');
+
+  await f.control.close();
+  f=await start(state.path);
+  assert.equal((await fresh())[1].code,'room-host-away');
+  const [returned]=await f.join(room,room.hostToken);
+  assert.equal((await fresh())[1].code,'room-host-away');
+  assert.equal((await share(returned,'active',1)).state,'active');
+  assert.equal((await fresh())[0],200);
+ }finally{await cleanup(f,state)}
+});
+
+test('a full local invitation confirms expiry with retained viewer proof and otherwise reports unavailable',async t=>{
+ const state=temporaryState(),initial=Date.now();
+ const clock=t.mock.method(Date,'now',()=>initial);
+ let f;
+ try{
+  f=await start(state.path);
+  const [,room]=await f.post('/api/rooms',{sourceKey,profile});
+  await f.join(room,room.hostToken);
+  const [,unstarted]=await f.post('/api/rooms',{sourceKey,profile});
+  const invitation={type:'auth',roomId:room.roomId,token:room.viewerToken,sourceKey,
+   profile,forwarding:true,roomChatVersion:1,resume:false};
+  async function check(extra={}){
+   const socket=new WebSocket(f.base.replace('http','ws')+'/signal');
+   await once(socket,'open');
+   const message=await exchange(socket,{...invitation,...extra},'error');
+   socket.terminate();
+   return message.code;
+  }
+  clock.mock.mockImplementation(()=>room.expiresAtMs);
+  assert.equal(await check(),'room-expired');
+  assert.equal(await check({token:'x'.repeat(43)}),'room-unavailable');
+  assert.equal(await check({sourceKey:'x'.repeat(43)}),'room-unavailable');
+  assert.equal(await check({roomId:unstarted.roomId,token:unstarted.viewerToken}),'room-unavailable');
+  await f.control.close();
+  f=await start(state.path);
+  assert.equal(await check(),'room-unavailable');
+ }finally{
+  clock.mock.restore();
+  await cleanup(f,state);
+ }
 });

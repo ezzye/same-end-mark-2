@@ -49,6 +49,9 @@ run established chat delivery and the two catalogue requests, with captioning an
 test verified later writing using scripted responses. See the [decision](../../decisions/085-the-sharer-names-the-programme-in-chat.md)
 and [verification record](../../verification/chat-programme-n21.md) for the evidence and release status.
 
+The host-only tab and fresh-link behaviour are specified in [ADR-086](../../decisions/086-one-tab-per-room.md).
+The [Mac and Pixel verification record](../../verification/host-only-n21.md) identifies which checks were run.
+
 ## What changes from main today
 
 The original comparison used `16ab5239` (20 November, after PRs #492 to #494). The 21 November review checked main at `94066fc0`. PR #495 also improved standalone programme-photo captions using nearby commentary and match context. Preserve that behaviour through the post-model changes.

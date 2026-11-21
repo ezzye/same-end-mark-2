@@ -124,13 +124,38 @@ try{
  stage='disable';await bound(host.p.click('#direct-links-revoke'));await bound(host.p.waitForFunction(()=>document.querySelector('#direct-links-status')?.textContent.includes('disabled')));await bound(viewer.p.reload());await bound(ready(viewer.p));await bound(assertPausedViewer(viewer.p));checks.existingViewerResumesAfterDisable=true;
  const unavailable=async(url,pattern)=>{await fresh.p.goto(url);await fresh.p.waitForFunction(()=>document.querySelector('#tune-in-retry-actions')?.hidden===false,null,{timeout:Math.min(20000,remain())});assert(!(await fresh.p.locator('#viewer-panel').isVisible()));assert.match(await fresh.p.locator('#tune-in-status-text').innerText(),pattern);await assertPausedViewer(fresh.p)};
  await bound(unavailable(linkHref,/unavailable|invalid|expired|revoked/i));checks.disabledRejectsNew=true;await bound(host.p.click('#direct-links-enable'));await bound(host.p.waitForFunction(()=>document.querySelector('#direct-links-status')?.textContent.includes('enabled')));await bound(unavailable(linkHref,/unavailable|invalid|expired|revoked/i));checks.reenabledOldLinkRevoked=true;
- await bound(unavailable(full.link,/full/i));checks.syntheticFull=true;await bound(unavailable(expired.link,/unavailable|no longer available|expired|invalid/i));checks.syntheticExpired=true;
+ await bound(unavailable(full.link,/full/i));checks.syntheticFull=true;
+ const homeNotice=fresh.p.locator('#home-ended-notice');
+ await bound(fresh.p.goto(expired.link));
+ await bound(homeNotice.waitFor({state:'visible',timeout:10000}));
+ assert.equal(await bound(homeNotice.textContent()),'This room has ended.');
+ assert.equal(new URL(fresh.p.url()).hash,'');
+ await bound(assertPausedViewer(fresh.p));checks.syntheticExpired=true;
+
+ stage='stopped-share';
+ const currentCapability=(await bound(post('/api/directory',{action:'direct-create',roomId:ip.get('room'),hostToken:ip.get('join')}))).token;
+ const stoppedLink=new URL(base);
+ stoppedLink.hash=new URLSearchParams({room:ip.get('room'),share:currentCapability});
+ await bound(host.p.click('#moments-stop-global'));
+ await bound(new Promise((resolve,reject)=>{
+  const deadline=setTimeout(()=>{clearInterval(poll);reject(Error('Host stop was not confirmed'));},5000);
+  const poll=setInterval(()=>{
+   if(control.rooms.get(ip.get('room'))?.sharing?.state!=='stopped')return;
+   clearTimeout(deadline);clearInterval(poll);resolve();
+  },50);
+ }));
+ await bound(fresh.p.goto(stoppedLink.href));
+ await bound(homeNotice.waitFor({state:'visible',timeout:10000}));
+ assert.equal(await bound(homeNotice.textContent()),'The host has stopped sharing.');
+ assert.equal(new URL(fresh.p.url()).hash,'');
+ await bound(assertPausedViewer(fresh.p));
+ await bound(ready(viewer.p));checks.stoppedShareShowsHome=true;
  }
  }
  }catch(e){failure={stage,reason:clean(e),...(e?.preparation?{preparation:{requested:e.preparation.requested===true,last:e.preparation.last?Object.fromEntries(['getVisible','getEnabled','playVisible','playEnabled'].map(k=>[k,e.preparation.last[k]===true])):null}}:{})};process.exitCode=1;for(const entry of failurePages){if(entry.page.isClosed())continue;try{failureUi.push({role:entry.role,ui:await withDeadline(entry.page.evaluate(collectDirectFailureUi,targetClipId),2000,'failure UI')})}catch{failureUi.push({role:entry.role,unavailable:true})}}}
 finally{cleanupResult=await shutdown();clearTimeout(watchdog)}
 try{after=await withDeadline(hashes(),5000,'final input hash')}catch(e){errors.push('final input hashes unavailable')}
-const unchanged=!!before&&!!after&&JSON.stringify(before)===JSON.stringify(after),required=replyDraft?['selectedPost','unsentDraftPrivate','samePostAndDraftRestored','noAutoplayOnReopen','explicitSendReceivedOnceSameParent']:['unlisted','crawlerNoPrivateContent','viewerHasNoAdminAuthority','immediateViewerJoin','realPeerChatAndNoAutoplay','reloadViewer','generatedNativeVideoAfterExplicitPlay',...(selectedExport?['peerSelectedPreviewAndDownloadedBytes','selectedPackageExcludesOtherPosts',...(correctionOnly?[]:['exportLinkNewcomerSelectedPlayableWithoutAutoplay','exportLinkNewcomerExplicitDecodedSameFile'])]:['existingViewerResumesAfterDisable','disabledRejectsNew','reenabledOldLinkRevoked','syntheticFull','syntheticExpired','selectedPost','missingPostFallback'])];
+const unchanged=!!before&&!!after&&JSON.stringify(before)===JSON.stringify(after),required=replyDraft?['selectedPost','unsentDraftPrivate','samePostAndDraftRestored','noAutoplayOnReopen','explicitSendReceivedOnceSameParent']:['unlisted','crawlerNoPrivateContent','viewerHasNoAdminAuthority','immediateViewerJoin','realPeerChatAndNoAutoplay','reloadViewer','generatedNativeVideoAfterExplicitPlay',...(selectedExport?['peerSelectedPreviewAndDownloadedBytes','selectedPackageExcludesOtherPosts',...(correctionOnly?[]:['exportLinkNewcomerSelectedPlayableWithoutAutoplay','exportLinkNewcomerExplicitDecodedSameFile'])]:['existingViewerResumesAfterDisable','disabledRejectsNew','reenabledOldLinkRevoked','syntheticFull','syntheticExpired','stoppedShareShowsHome','selectedPost','missingPostFallback'])];
 const report={resourceAudited:!functionalOnly,replyEvidence,exportEvidence,passed:!failure&&required.every(k=>checks[k])&&!errors.length&&!!audit?.passed&&unchanged&&cleanupResult?.status==='closed'&&late.every(x=>x.status==='closed'),checks,failure,failureUi,errors,inputsUnchanged:unchanged,before,after,audit,cleanup:cleanupResult,lateAcquisitions:late.map(x=>x.status),startedAt:new Date(started).toISOString(),elapsedMs:Date.now()-started,scope:correction?(functionalOnly?'Functional-only owned browser lifecycle; no resource audit. Local generated fixture media and host-signed speech; viewer validates normal peer wire.':'Resource-guarded local generated fixture media and host-signed speech; viewer validates normal peer wire.'):selectedExport?'Local one Mac, three browser contexts, generated tab media; no deployed service or provider.':'Local one Mac, max three browser contexts, generated tab media, synthetic full/expired metadata actors; no deployed service or provider. Expiry is controlled local metadata.',noAutoplayObservation:'media play, AudioContext resume and scheduled audio source start APIs before Play; running contexts are observed, not asserted audible',physicalDevices:false,separateNetworks:false,deployedCoordinator:false,physicalAudibility:false,editorialAcceptance:false};
 try{await withDeadline(replaceReport(reportPath,report),5000,'final report')}catch{process.exitCode=1;console.error('Final report unavailable; initial failure marker retained if write did not complete')}
 console.log(JSON.stringify({passed:report.passed,checks,failure,errors,inputsUnchanged:unchanged,cleanup:cleanupResult?.status,normalCleanup:audit?.passed}));if(!report.passed)process.exitCode=1;

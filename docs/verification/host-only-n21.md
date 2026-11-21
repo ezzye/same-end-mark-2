@@ -1,0 +1,11 @@
+# Host-only capture, source sound and room links — 21 November 2026
+
+The host's capture, the guest's ability to serve verified host assets, and permission to export a post are separate. This release removes guest capture. The source check exercises legacy grant requests, queued commitments, stale credentials and host socket renewals through the coordinator, plus the host's reports of starting and stopping a shared tab.
+
+A staging trial used real Chrome tab capture on the Mac and regular Chrome on a physical Pixel over 5G. The phone used the homepage, joined the Mac's room and exchanged messages in both directions. The guest had viewing and chat controls. Playback advanced on the phone and the browser decoded audio. On the Mac, the source audio monitor advanced while the host was in Same End chatting. This trial measured the browser audio path. It did not include a human listening comparison.
+
+The first phone run exposed a generated motion-marker measurement that also counted the white pitch markings. After fixing that measurement, all 14 candidate checks passed. The Pixel received 26 verified objects and no integrity rejects. Its clip advanced from 10 to 31 frames and decoded audio increased from 8,473 to 18,203 bytes. On the Mac the programme monitor advanced during chat, yielded during audible clip playback and returned on Pause.
+
+A separate real Chrome capture on the Mac revealed that the ordinary Share button could stay disabled while the previous encoder finished stopping. Both the button and the picker now use the same readiness check. A repeat passed all 14 checks including fresh and refreshed room links, a missing directory listing, restarting capture with the same room link, and closing the active host tab. Each unavailable link showed a different available room without entering it automatically.
+
+Mac qualification and the public release are identified by exact-source receipts. The last public check opens a fresh link after the host stops and reads back the directory on the Pixel. A fresh, unexpired room created for text still accepts guests. The sound handoff, expiry routes and browser lifecycle checks are recorded separately from historic multiple-sharer results.

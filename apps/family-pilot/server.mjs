@@ -6,10 +6,10 @@ import {createMediaLadderService} from './infra/media-ladder-service.mjs';
 import {DAY_ROOM_HOURS, LEGACY_ROOM_LIFETIME_MS, ROOM_LIFETIME_MS} from './room-lifetime.mjs';
 import {holderInventoryValid,holderLookupValid,replaceHolderInventory,holderLookupAllowed,findHolders} from './infra/holder-directory.mjs';
 import {localRoomSnapshot} from './infra/local-room-snapshot.mjs';
-import {makeRoomDirectory,approvedViewer,admittedViewerSession,rememberViewerSession,RoomCapacityError} from './infra/room-directory.mjs';
-import {applyPublisherRecord,publisherSnapshot,PublisherStaleDecision} from './infra/publisher-registry.mjs';
+import {makeRoomDirectory,approvedViewer,admittedViewerSession,rememberViewerSession,RoomCapacityError,
+ RoomExpiredError,RoomSharingUnavailableError,viewerSharingError,isListedInvite,roomSharingMessage,reportRoomSharing} from './infra/room-directory.mjs';
+import {legacyPublisherResponse} from './infra/legacy-publisher-control.mjs';
 import {registerMemberBinding,memberBindingSnapshot} from './infra/member-bindings.mjs';
-import {commitPublisherPost,commitPublisherCaption,commitPublisherRendition,commitPublisherAudio,commitPublisherStill,readPublisherPostIndex,publisherPostSnapshotFor} from './infra/publisher-post-index.mjs';
 import {CHAT_ROOM_PROFILE} from './room-profile.mjs';
 import {deliverySettings,deliverySettingsFromJson} from './delivery-policy.mjs';
 import {audioDeliverySettings,audioDeliverySettingsFromJson} from './audio-delivery-policy.mjs';
@@ -108,8 +108,11 @@ export function createControlServer(options={}){
    for(const member of room.members.values())member.ws.close(1008,'Room expired');
    rooms.delete(id);
    changed=true;
-   if(room.started&&room.expiresAtMs<=now&&(room.directJoinHash||room.listedJoinHash)){
-    expiredRoomLinks.set(id,{started:true,expiresAtMs:room.expiresAtMs,directJoinHash:room.directJoinHash,listedJoinHash:room.listedJoinHash});
+   if(room.started&&room.expiresAtMs<=now){
+    expiredRoomLinks.set(id,{
+     started:true,expiresAtMs:room.expiresAtMs,sourceKey:room.sourceKey,profile:room.profile,
+     viewerHash:room.viewerHash,directJoinHash:room.directJoinHash,listedJoinHash:room.listedJoinHash
+    });
    }
   }
   // Retain only bounded proof of a previously valid link after sweeping its room.
@@ -121,7 +124,7 @@ export function createControlServer(options={}){
  const reply=(res,status,data)=>{res.writeHead(status,{...security,'Content-Type':'application/json'});res.end(JSON.stringify(data))};
  // Release deduplication records when the corresponding room expires or is removed.
  const aiRequests=new WeakMap();
- const aiRoomRecord=k=>{const r=rooms.get(k.slice(5));if(!r)return null;const data={roomId:r.roomId,sourceKey:r.sourceKey,profile:r.profile,hostHash:r.hostHash.toString('hex'),expiresAtMs:r.expiresAtMs,started:!r.pendingUntil,publisherRegistry:r.publisherRegistry,members:Object.fromEntries([...r.members].sort(([a],[b])=>a.localeCompare(b)).map(([id,m])=>[id,{id:m.id,role:m.role,ready:m.ws.readyState===WebSocket.OPEN,...(m.sessionHash?{sessionHash:m.sessionHash}:{})}]))};return {version:parseInt(hash(JSON.stringify(data)).toString('hex').slice(0,12),16),data}};
+ const aiRoomRecord=k=>{const r=rooms.get(k.slice(5));if(!r)return null;const data={roomId:r.roomId,sourceKey:r.sourceKey,profile:r.profile,hostHash:r.hostHash.toString('hex'),expiresAtMs:r.expiresAtMs,started:!r.pendingUntil,members:Object.fromEntries([...r.members].sort(([a],[b])=>a.localeCompare(b)).map(([id,m])=>[id,{id:m.id,role:m.role,ready:m.ws.readyState===WebSocket.OPEN,...(m.sessionHash?{sessionHash:m.sessionHash}:{})}]))};return {version:parseInt(hash(JSON.stringify(data)).toString('hex').slice(0,12),16),data}};
  const readAiRecord=key=>{
   if(key.startsWith('ROOM#'))return aiRoomRecord(key);
   const room=rooms.get(key.split('#')[1]);
@@ -156,7 +159,7 @@ export function createControlServer(options={}){
    if((req.url==='/api/directory'&&['GET','POST'].includes(req.method))||(req.url==='/api/programme-listing'&&req.method==='POST')){let body={};if(req.method==='POST'){let size=0;const chunks=[];for await(const chunk of req){size+=chunk.length;if(size>2048)return reply(res,413,{error:'Request too large'});chunks.push(chunk)}try{body=JSON.parse(Buffer.concat(chunks).toString())}catch{return reply(res,400,{error:'Invalid request'})}}const result=req.url==='/api/programme-listing'?await programmeListing(body):await directory(req.method,body);return reply(res,result.status,result.data);}
    if(req.method==='GET'&&req.url==='/health')return reply(res,200,{ok:true,mediaServer:false});
  // Older cached pages require these historical wire values to recognise the coordinator.
-   if(req.method==='GET'&&req.url==='/api/config'){const built=await renditionAssets;return reply(res,200,{testMode,screenVisionAvailable:false,deliveryPolicy,audioDeliveryPolicy,...(mediaLadder?{mediaLadder:mediaLadder.config}:{}),...(holderLookup?{holderLookup:1}:{}),...(built?{renditionWorker:built.asset}:{}),signalPath:'/signal',viewerResume:true,publisherAuthority:1,memberHistory:1,publisherPostIndex:1,publisherPostPerSource:32,publisherCaptionIndex:1,publisherRenditionIndex:1,publisherLadderIndex:2,publisherAudioIndex:1,publisherStillIndex:1,roomChatVersion:1,chatRoomProfile:CHAT_ROOM_PROFILE,roomLifetimeHours:DAY_ROOM_HOURS,maxPeers,...(options.commentaryGenerate?{commentary:{available:true,url:`http://${req.headers.host}/api/commentary`,requestPolicy:'unmetered',intervalMs:30000,maxRequests:240,...(options.commentaryEditor===true?{editor:1,richerFeed:1}:{})}}:{})});}
+   if(req.method==='GET'&&req.url==='/api/config'){const built=await renditionAssets;return reply(res,200,{testMode,screenVisionAvailable:false,deliveryPolicy,audioDeliveryPolicy,...(mediaLadder?{mediaLadder:mediaLadder.config}:{}),...(holderLookup?{holderLookup:1}:{}),...(built?{renditionWorker:built.asset}:{}),signalPath:'/signal',viewerResume:true,roomSharing:1,memberHistory:1,roomChatVersion:1,chatRoomProfile:CHAT_ROOM_PROFILE,roomLifetimeHours:DAY_ROOM_HOURS,maxPeers,...(options.commentaryGenerate?{commentary:{available:true,url:`http://${req.headers.host}/api/commentary`,requestPolicy:'unmetered',intervalMs:30000,maxRequests:240,...(options.commentaryEditor===true?{editor:1,richerFeed:1}:{})}}:{})});}
    if(req.method==='POST'&&req.url==='/api/commentary'&&options.commentaryGenerate){
     const chunks=[];let size=0;for await(const chunk of req){size+=chunk.length;if(size>20000)return reply(res,413,{code:'COMMENTARY_SIZE'});chunks.push(chunk)}
     const endpoint=makeCommentaryHandler({store:aiStore,requestStore:options.commentaryRequestStore,generate:options.commentaryGenerate,origin:`http://${req.headers.host}`,roomKeyForId:id=>typeof id==='string'&&/^[A-Za-z0-9_-]{22}$/.test(id)?'ROOM#'+id:undefined});
@@ -209,10 +212,22 @@ export function createControlServer(options={}){
     if(Date.now()-windowAt>1000){windowAt=Date.now();count=0;controlBytes=0}controlBytes+=raw.length;if(++count>100||controlBytes>128*1024)throw Error('Rate limit');
     const m=JSON.parse(raw.toString());
     if(!member){
-     if(!(exact(m,['type','roomId','token','sourceKey','forwarding','viewerSessionKey','roomChatVersion'])&&m.profile===undefined||joinV2(m,['type','roomId','token','sourceKey','forwarding','profile'],['viewerSessionKey','roomChatVersion']))||(m.roomChatVersion!==undefined&&m.roomChatVersion!==1)||(m.profile===CHAT_ROOM_PROFILE&&m.roomChatVersion!==1)||(m.viewerSessionKey!==undefined&&!safeKey(m.viewerSessionKey))||m.type!=='auth'||m.profile===PROFILE_V2&&typeof m.forwarding!=='boolean'||typeof m.roomId!=='string'||!safeKey(m.sourceKey))throw Error('Invalid join');
-     expireRooms();room=rooms.get(m.roomId);if(!room||room.expiresAtMs<=Date.now()||m.sourceKey!==room.sourceKey||m.profile!==room.profile){if(m.profile===CHAT_ROOM_PROFILE)throw new RoomUnavailableError('This room is unavailable.');throw Error('Invitation unavailable')}
+     if(!(exact(m,['type','roomId','token','sourceKey','forwarding','viewerSessionKey','roomChatVersion','resume'])&&m.profile===undefined||joinV2(m,['type','roomId','token','sourceKey','forwarding','profile'],['viewerSessionKey','roomChatVersion','resume']))||(m.resume!==undefined&&typeof m.resume!=='boolean')||(m.roomChatVersion!==undefined&&m.roomChatVersion!==1)||(m.profile===CHAT_ROOM_PROFILE&&m.roomChatVersion!==1)||(m.viewerSessionKey!==undefined&&!safeKey(m.viewerSessionKey))||m.type!=='auth'||m.profile===PROFILE_V2&&typeof m.forwarding!=='boolean'||typeof m.roomId!=='string'||!safeKey(m.sourceKey))throw Error('Invalid join');
+     expireRooms();room=rooms.get(m.roomId);
+     if(!room||room.expiresAtMs<=Date.now()||m.sourceKey!==room.sourceKey||m.profile!==room.profile){
+      const ended=expiredRoomLinks.get(m.roomId);
+      if(ended?.sourceKey===m.sourceKey&&ended.profile===m.profile&&equal(m.token,ended.viewerHash)){
+       throw new RoomExpiredError();
+      }
+      if(m.profile===CHAT_ROOM_PROFILE)throw new RoomUnavailableError('This room is unavailable.');
+      throw Error('Invitation unavailable');
+     }
      const sessionHash=m.viewerSessionKey?hash(m.viewerSessionKey).toString('hex'):undefined;
-     const role=equal(m.token,room.hostHash)?'host':(equal(m.token,room.viewerHash)||approvedViewer(room,m.token)||admittedViewerSession(room,sessionHash,m.token))?'viewer':null;
+     const role=equal(m.token,room.hostHash)?'host':(equal(m.token,room.viewerHash)||approvedViewer(room,m.token)||admittedViewerSession(room,sessionHash,m.token,m.resume))?'viewer':null;
+     if(role==='viewer'||isListedInvite(room,m.token)){
+      const sharingError=viewerSharingError(room,sessionHash,m.token,m.resume);
+      if(sharingError)throw sharingError;
+     }
      if(sessionHash&&role!=='viewer')throw Error('Join unavailable');const previous=sessionHash?[...room.members.values()].find(p=>p.role==='viewer'&&p.sessionHash===sessionHash):undefined;if(!role){if(room.profile===CHAT_ROOM_PROFILE)throw new RoomUnavailableError('This room is unavailable.');throw Error('Join unavailable')}if(role==='host'&&[...room.members.values()].some(p=>p.role==='host')){if(room.profile===CHAT_ROOM_PROFILE)throw new OwnerActiveError('Your room is open in another tab. Close that tab and try again.');throw Error('Join unavailable')}if(room.members.size-(previous?1:0)>=maxPeers)throw new RoomCapacityError();if(previous){room.members.delete(previous.id);room.membershipRevision++;for(const p of room.members.values())send(p.ws,{type:'peer-left',id:previous.id,revision:room.membershipRevision});previous.ws.close(1000,'Viewer replaced');}
      if(role==='host'){room.pendingUntil=null;room.started=true;}else rememberViewerSession(room,sessionHash,m.token);persist();release();member={id:encode(12),role,forwarding:role==='host'||m.forwarding===true,...(m.roomChatVersion===1?{roomChatVersion:1}:{}),ws,...(sessionHash?{sessionHash}:{})};
      room.members.set(member.id,member);room.membershipRevision++;clearTimeout(authDeadline);
@@ -222,6 +237,11 @@ export function createControlServer(options={}){
      return;
     }
     if(room.expiresAtMs<=Date.now()||room.members.get(member.id)!==member)throw Error('Room expired or member replaced');
+    if(room.profile===CHAT_ROOM_PROFILE&&member.role==='host'&&roomSharingMessage(m)){
+     if(reportRoomSharing(room,member.id,m))persist();
+     send(ws,{type:'room-sharing',state:room.sharing.state,sequence:room.sharing.sequence});
+     return;
+    }
     if(m.type==='media-ladder-request'){let response;try{response=mediaLadder?await mediaLadder.receive(m,{roomId:room.roomId,peerId:member.id,sourceKey:m.sourceKey}):{type:'media-ladder-result',requestId:m.requestId,error:'Smaller video unavailable'}}catch{response={type:'media-ladder-result',requestId:m.requestId,error:'Smaller video unavailable'}}if(rooms.get(room.roomId)===room&&room.members.get(member.id)===member&&room.expiresAtMs>Date.now())send(ws,response);return;}
     if(options.turnProvider&&m.type==='ice-config-request'&&exactV2(m,['type'])){
      const at=Date.now();if(member.turnRequestedAt!==undefined&&at-member.turnRequestedAt<30000)return;member.turnRequestedAt=at;
@@ -248,23 +268,10 @@ export function createControlServer(options={}){
      const snapshot=memberBindingSnapshot(room);for(const peer of room.members.values())if(peer.memberBindingSubscribed)send(peer.ws,snapshot);return;
     }
     if(m.type==='member-bindings-sync'&&exactV2(m,['type'])&&room.profile===CHAT_ROOM_PROFILE){const time=Date.now();if(member.memberBindingSyncAt!==undefined&&time-member.memberBindingSyncAt<1000)return;member.memberBindingSyncAt=time;member.memberBindingSubscribed=true;send(ws,memberBindingSnapshot(room));return;}
-    if(m.type==='publisher-sync'&&(exactV2(m,['type'])||exactV2(m,['type','nonce'])&&safeKey(m.nonce))){
-     const now=Date.now();if(member.publisherSyncAt!==undefined&&now-member.publisherSyncAt<1000)throw Error('Sync rate');member.publisherSyncAt=now;member.publisherSubscribed=true;send(ws,{...publisherSnapshot(room,now),...(m.nonce?{syncNonce:m.nonce}:{})});return;
-    }
-    if(m.type==='publisher-post-sync'&&(exactV2(m,['type','nonce'])||exactV2(m,['type','nonce','maxPerSource'])&&m.maxPerSource===32||exactV2(m,['type','nonce','maxPerSource','includeCaptions'])&&m.maxPerSource===32&&m.includeCaptions===1||exactV2(m,['type','nonce','maxPerSource','includeRenditions'])&&m.maxPerSource===32&&m.includeRenditions===1||exactV2(m,['type','nonce','maxPerSource','includeRenditions'])&&m.maxPerSource===32&&['ladder-tiny/2','ladder-small/2','ladder-medium/2'].includes(m.includeRenditions)||exactV2(m,['type','nonce','maxPerSource','includeAudio'])&&m.maxPerSource===32&&m.includeAudio===1||exactV2(m,['type','nonce','maxPerSource','includeStills'])&&m.maxPerSource===32&&['primary','extra'].includes(m.includeStills))&&safeKey(m.nonce)){
-     try{const now=Date.now();if(member.postSyncAt!==undefined&&now-member.postSyncAt<1000)throw Error('Sync rate');const snapshot=readPublisherPostIndex(room,member.id,now,m.includeCaptions===1,m.includeRenditions===1?true:m.includeRenditions,m.includeAudio===1,m.includeStills);persist();member.postSyncAt=now;member.postSubscribed=true;send(ws,{type:'publisher-post-snapshot',nonce:m.nonce,...publisherPostSnapshotFor(snapshot,m.maxPerSource)})}catch{send(ws,{type:'publisher-post-error',nonce:m.nonce})}return;
-    }
-    if((m.type==='publisher-caption-commit'||m.type==='publisher-rendition-commit'||m.type==='publisher-audio-commit'||m.type==='publisher-still-commit')&&exactV2(m,['type','nonce','proof'])&&safeKey(m.nonce)){
-     try{const now=Date.now();if(member.postCommitAt!==undefined&&now-member.postCommitAt<1000)throw Error('Commit rate');member.postCommitAt=now;const result=(m.type==='publisher-still-commit'?commitPublisherStill:m.type==='publisher-audio-commit'?commitPublisherAudio:m.type==='publisher-rendition-commit'?commitPublisherRendition:commitPublisherCaption)(room,member.id,m.proof,now);persist();send(ws,{type:'publisher-post-committed',nonce:m.nonce,revision:result.revision});if(result.inserted)for(const p of room.members.values())if(p.postSubscribed)send(p.ws,{type:'publisher-post-changed'});}catch{send(ws,{type:'publisher-post-error',nonce:m.nonce})}return;
-    }
-    if(m.type==='publisher-post-commit'&&exactV2(m,['type','nonce','proof'])&&safeKey(m.nonce)){
-     try{const now=Date.now();if(member.postCommitAt!==undefined&&now-member.postCommitAt<1000)throw Error('Commit rate');member.postCommitAt=now;const result=commitPublisherPost(room,member.id,m.proof,now);persist();send(ws,{type:'publisher-post-committed',nonce:m.nonce,revision:result.revision});if(result.inserted)for(const p of room.members.values())if(p.postSubscribed)send(p.ws,{type:'publisher-post-changed'});}catch{send(ws,{type:'publisher-post-error',nonce:m.nonce})}return;
-    }
-    if(m.type==='publisher-request'&&exactV2(m,['type','sourceKey'])){
-     const now=Date.now();if(!member.sessionHash||member.role!=='viewer'||!validSourceKeyV2(m.sourceKey)||m.sourceKey===room.sourceKey||member.publisherRequestAt!==undefined&&now-member.publisherRequestAt<1000)throw Error('Invalid publisher request');member.publisherRequestAt=now;const host=[...room.members.values()].find(p=>p.role==='host'&&p.publisherSubscribed);if(host)send(host.ws,{type:'publisher-request',member:member.sessionHash,sourceKey:m.sourceKey,peerId:member.id});return;
-    }
-    if(m.type==='publisher-authority'&&exactV2(m,['type','record'])&&member.role==='host'){
-     try{applyPublisherRecord(room,m.record,Date.now())}catch(error){if(!(error instanceof PublisherStaleDecision))throw error;send(ws,{type:'publisher-stale',snapshot:publisherSnapshot(room,Date.now())});return}persist();const snapshot=publisherSnapshot(room,Date.now());for(const peer of room.members.values())if(peer.publisherSubscribed)send(peer.ws,snapshot);return;
+    const legacyResponse=legacyPublisherResponse(m,room,member,Date.now());
+    if(legacyResponse!==undefined){
+     if(legacyResponse)send(ws,legacyResponse);
+     return;
     }
     if(m.type==='signal'){
      if(!(room.profile===PROFILE_V2?exactV2(m,['type','to','data']):exact(m,['type','to','data']))||typeof m.to!=='string'||!(room.profile===PROFILE_V2?validSignalV2(m.data):validSignal(m.data)))throw Error('Invalid signal');
@@ -278,7 +285,7 @@ export function createControlServer(options={}){
     }
     if(m.type==='ping'&&exact(m,['type'])){send(ws,{type:'pong'});return}
     throw Error('Operation denied');
-   }catch(error){send(ws,error instanceof RoomCapacityError||error instanceof RoomUnavailableError||error instanceof OwnerActiveError?{type:'error',message:error.message,code:error instanceof RoomCapacityError?'room-full':error instanceof OwnerActiveError?'owner-active':'room-unavailable'}:{type:'error',message:'Control request rejected'});ws.close(1008,'Request rejected')}
+   }catch(error){send(ws,error instanceof RoomSharingUnavailableError||error instanceof RoomExpiredError?{type:'error',message:error.message,code:error.code}:error instanceof RoomCapacityError||error instanceof RoomUnavailableError||error instanceof OwnerActiveError?{type:'error',message:error.message,code:error instanceof RoomCapacityError?'room-full':error instanceof OwnerActiveError?'owner-active':'room-unavailable'}:{type:'error',message:'Control request rejected'});ws.close(1008,'Request rejected')}
   });
   ws.on('close',()=>{release();clearTimeout(authDeadline);if(member&&room&&rooms.get(room.roomId)===room&&room.members.get(member.id)===member){room.members.delete(member.id);room.membershipRevision++;for(const p of room.members.values())send(p.ws,{type:'peer-left',id:member.id,revision:room.membershipRevision});if(room.started&&room.members.size===0&&room.profile!==CHAT_ROOM_PROFILE){rooms.delete(room.roomId);try{persist()}catch{}}}});
  });

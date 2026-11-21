@@ -663,10 +663,17 @@ export function createClipContextMoments(deps:Dependencies) {
       startContinuous(r);schedule(r);return true;
     }finally{closing--}
   }
+  function canStart(){
+    if(run||picker||closing||exporting||publishing)return false;
+    for(let i=retiredFallbacks.length-1;i>=0;i--){
+      const stats=retiredFallbacks[i].stats();
+      if(!stats.picker&&!stats.publisherPending&&!stats.publishing)retiredFallbacks.splice(i,1);
+    }
+    return retiredFallbacks.length===0;
+  }
   function start(sourceNote=''){
     sourceNote=validateSourceNote(sourceNote);
-    for(let i=retiredFallbacks.length-1;i>=0;i--){const stats=retiredFallbacks[i].stats();if(!stats.picker&&!stats.publisherPending&&!stats.publishing)retiredFallbacks.splice(i,1)}
-    if(run||picker||closing||exporting||publishing||retiredFallbacks.length)return;
+    if(!canStart())return;
     const clock=now();const r:Session={sourceNote,abort:new AbortController(),childAbort:new AbortController(),listeners:[],ring:[],cues:[],ids:new Map(),adjacentScore:createAdjacentScoreCue(),queue:[],shared:[],baselineDone:false,lastSelection:clock,transitioning:false,transitionGeneration:0,fallbackRestarts:[]};run=r;
     picker=true;let selected:Promise<MediaStream>;
     try{selected=deps.choose()}catch(error){picker=false;stop(error instanceof Error?error.message:'Could not choose a source.');return}
@@ -832,5 +839,5 @@ export function createClipContextMoments(deps:Dependencies) {
       activeBytes:(run?.ring.reduce((n,o)=>n+o.bytes.byteLength,0)||0)+(legacy?.activeBytes||0),
       publishing:publishing||!!legacy?.publishing,publisherPending:!!closing||!!legacy?.publisherPending,
       publicationReservations:budget.count()};
-  },get active(){return !!run}};
+  },canStart,get active(){return !!run}};
 }
