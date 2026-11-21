@@ -1,3 +1,4 @@
+import {directoryCoverState, type DirectoryCoverState} from './directory-cover-publisher';
 import {directRoomLink} from './public-room-link';
 
 type Host = {roomId: string; hostToken: string};
@@ -58,16 +59,20 @@ function directoryState(data: unknown, id: string) {
 }
 
 /** The settings show observed homepage availability separately from the host's invitation. */
-export function mountHostRoomAccess({document, origin, request, onTitle, closeSharePanels}: {
+export function mountHostRoomAccess({document, origin, request, onTitle, closeSharePanels, coverSupported = () => false, onCover = () => {}}: {
   document: Document;
   origin: string;
   request: DirectoryRequest;
   onTitle: (title: string) => void;
   closeSharePanels: () => void;
+  coverSupported?: () => boolean;
+  onCover?: (host?: Host, state?: DirectoryCoverState) => void;
 }) {
   const element = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T | null;
   const form = element<HTMLFormElement>('directory-listing');
   const input = (name: string) => form?.elements?.namedItem(name) as HTMLInputElement | HTMLTextAreaElement | null;
+  const cover = input('cover') as HTMLInputElement | null;
+  let coverKnown = false;
   const listed = input('listed') as HTMLInputElement | null;
   const save = element<HTMLButtonElement>('directory-save');
   const hide = element<HTMLButtonElement>('directory-unlist');
@@ -96,6 +101,9 @@ export function mountHostRoomAccess({document, origin, request, onTitle, closeSh
     show('directory-host-status', listingMessage);
     show('direct-links-status', linkMessage);
     for (const action of [save, hide, revoke, enable, refresh, listed, ...listingFields.map(input)]) if (action) action.disabled = !connection || busy;
+    if (cover) cover.disabled = !connection || busy || !coverKnown || !listed?.checked || links === 'disabled';
+    const coverSetting = element('directory-cover-setting');
+    if (coverSetting) coverSetting.hidden = !coverSupported();
     if (revoke && links === 'disabled') revoke.disabled = true;
     if (enable && links === 'enabled') enable.disabled = true;
   }
@@ -144,18 +152,32 @@ export function mountHostRoomAccess({document, origin, request, onTitle, closeSh
     } catch {}
     if (host === connection && revision === version) links = setting;
   }
+  function setCoverState(host: Host, value: unknown, updateForm: boolean) {
+    if (!coverSupported()) return;
+    const state = directoryCoverState(value);
+    coverKnown = !!state;
+    if (cover && updateForm) cover.checked = state?.enabled ?? false;
+    onCover(host, state);
+  }
+  async function readCover(host: Host, version: number, updateForm: boolean) {
+    if (!coverSupported()) return;
+    let value: unknown;
+    try { value = await hostRequest(host, {action:'cover-status'}); } catch {}
+    if (host === connection && version === revision) setCoverState(host,value,updateForm);
+  }
   async function check(updateForm = false) {
     const host = connection;
     if (!host || pending.has(host.roomId)) return;
     const version = ++revision;
     visibility = links = 'checking';
     render();
-    await Promise.all([readListing(host, version, updateForm), readLinks(host, version)]);
+    await Promise.all([readListing(host, version, updateForm), readLinks(host, version), readCover(host,version,updateForm)]);
     if (host === connection && revision === version) render();
   }
   async function write(host: Host, body: object & {action: string}, isLinkWrite: boolean, value?: Listing) {
     if (connection !== host || pending.has(host.roomId) || withdrawing.has(host.roomId)) return;
     pending.add(host.roomId);
+    onCover();
     if (value && knownPrivateRoom === host.roomId) knownPrivateRoom = '';
     const version = ++revision;
     const previousLinks = links;
@@ -181,6 +203,11 @@ export function mountHostRoomAccess({document, origin, request, onTitle, closeSh
         if (links === 'enabled') linkMessage = 'New member and post links enabled. Previously revoked links stay closed to new visitors.';
       } else {
         if (!('direct' in result) || typeof result.direct !== 'boolean') throw Error('Unconfirmed listing');
+        if (coverSupported()) {
+          if ('cover' in result) setCoverState(host, result.cover, true);
+          else await readCover(host,version,true);
+          if (connection !== host || version !== revision) return;
+        }
         if (value) setForm(value, true);
         else { knownPrivateRoom = host.roomId; selectListing(false); }
         const expected = value ? {...value, direct: result.direct} : false;
@@ -191,7 +218,7 @@ export function mountHostRoomAccess({document, origin, request, onTitle, closeSh
         if (!confirmed) listingMessage = 'Settings saved. Could not confirm homepage visibility. Check again.';
         return;
       }
-      await readListing(host, version, false, undefined, body.action !== 'direct-revoke');
+      await Promise.all([readListing(host, version, false, undefined, body.action !== 'direct-revoke'),readCover(host,version,true)]);
     } catch {
       if (connection !== host) return;
       visibility = 'unknown';
@@ -209,14 +236,14 @@ export function mountHostRoomAccess({document, origin, request, onTitle, closeSh
       else if (connection?.roomId === host.roomId) void check(true);
     }
   }
-  function saveListing(value?: Listing) {
+  function saveListing(value?: Listing, coverEnabled = coverKnown && cover ? cover.checked : undefined) {
     const host = connection;
     if (!host) return;
-    const body = value ? {action: 'listing', listed: true, openDirect: true, ...value} : {action: 'listing', listed: false};
+    const body = value ? {action: 'listing', listed: true, openDirect: true, ...value, ...(coverSupported() && coverEnabled !== undefined ? {coverEnabled:links !== 'disabled' && coverEnabled} : {})} : {action: 'listing', listed: false};
     return write(host, body, false, value);
   }
 
-  if (listed) listed.onchange = () => selectListing(listed.checked);
+  if (listed) listed.onchange = () => { selectListing(listed.checked); render(); };
   if (form) form.onsubmit = event => {
     event.preventDefault();
     if (listed?.checked) void saveListing({title: input('title')?.value.trim() ?? '', description: input('description')?.value.trim() ?? '', host: input('host')?.value.trim() ?? ''});
@@ -230,6 +257,7 @@ export function mountHostRoomAccess({document, origin, request, onTitle, closeSh
   return {
     async withdrawOnLeave(host: Host, leavingHostId: string) {
       if (knownPrivateRoom === host.roomId && !mutations.has(host.roomId)) return;
+      onCover();
       withdrawing.add(host.roomId);
       render();
       try {
@@ -246,6 +274,8 @@ export function mountHostRoomAccess({document, origin, request, onTitle, closeSh
     async connect(host: Host, listNewRoom?: boolean) {
       if (listNewRoom === false) knownPrivateRoom = host.roomId;
       else if (knownPrivateRoom !== host.roomId) knownPrivateRoom = '';
+      coverKnown = false;
+      onCover();
       connection = host;
       hostInRoom = true;
       if (listNewRoom === undefined) {
@@ -253,9 +283,11 @@ export function mountHostRoomAccess({document, origin, request, onTitle, closeSh
         await check(true);
       } else if (listNewRoom) {
         links = 'checking';
-        await saveListing(defaultListing);
+        await saveListing(defaultListing,element<HTMLInputElement>('entry-cover')?.checked === true);
       } else {
         const version = ++revision;
+        coverKnown = true;
+        if (cover) cover.checked = false;
         visibility = 'off-homepage';
         links = 'checking';
         render();
@@ -265,6 +297,8 @@ export function mountHostRoomAccess({document, origin, request, onTitle, closeSh
     },
     disconnect(reset = false) {
       connection = undefined;
+      coverKnown = false;
+      onCover();
       revision++;
       visibility = links = 'unknown';
       if (reset) {

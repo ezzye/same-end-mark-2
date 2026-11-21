@@ -14,6 +14,11 @@ test('directory metadata stays on the coordinator with a narrow preflight',()=>{
  assert.equal(allowedPublicRequest(spec,control+'/api/screen-reading','POST'),false);
  assert.equal(allowedPublicRequest(spec,control+'/api/screen-reading','GET'),false);
  assert.equal(allowedPublicRequest(spec,spec.frontendOrigin+'/api/screen-reading','POST'),false);
+ const cover=control+'/api/directory-cover?roomId='+'A'.repeat(22)+'&revision='+'B'.repeat(22);
+ assert(allowedPublicRequest(spec,cover,'GET'));
+ assert(!allowedPublicRequest(spec,cover+'&unexpected=1','GET'));
+ assert(allowedPublicRequest(spec,control+'/api/directory?includeAway=1','GET'));
+ assert(!allowedPublicRequest(spec,control+'/api/directory?includeAway=1','POST'));
  for(const method of ['GET','POST'])assert(allowedPublicRequest(spec,control+'/api/directory',method));
  assert(allowedPublicRequest(spec,control+'/api/directory','OPTIONS',{'access-control-request-method':'POST','access-control-request-headers':'content-type'}));
  assert(allowedPublicRequest(spec,control+'/api/directory','OPTIONS',{'access-control-request-method':'GET'}));

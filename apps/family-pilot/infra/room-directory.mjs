@@ -7,6 +7,8 @@ export class RoomExpiredError extends Error {
 export class RoomCapacityError extends Error { constructor(){super('This room is full. Try again when someone leaves.');this.name='RoomCapacityError';} }
 import {createHash,createHmac,randomBytes} from 'node:crypto';
 import {CHAT_ROOM_PROFILE} from '../room-profile.mjs';
+import {standaloneRoomId} from '../room-storage-key.mjs';
+import {sanitizeDirectoryCover,validCoverRevision} from './directory-cover.mjs';
 const digest=s=>createHash('sha256').update(s).digest('hex');
 const text=(s,n)=>typeof s==='string'&&s.trim().length>0&&s.length<=n&&!/[\x00-\x1f\x7f]/.test(s);
 const members=r=>r.members instanceof Map?[...r.members.values()]:Object.values(r.members);
@@ -15,6 +17,26 @@ const unexpiredStarted=(room,now)=>room?.started&&room.expiresAtMs>now;
 const hostPresent=room=>members(room).some(member=>member.role==='host'&&ready(member));
 const active=(room,now)=>unexpiredStarted(room,now)&&hostPresent(room);
 const publiclyListed=room=>room.listing?.listed===true;
+const coverEligible=room=>standaloneRoomId(room.roomId)&&publiclyListed(room)&&room.directDisabled!==true;
+
+function coverState(room){
+ const cover=room.directoryCover;
+ const enabled=coverEligible(room)&&cover?.enabled===true;
+ return {enabled,generation:cover?.generation??0,...(enabled&&cover.revision?{coverRevision:cover.revision}:{})};
+}
+
+function setCoverEnabled(room,enabled){
+ if((room.directoryCover?.enabled===true)===enabled)return;
+ // Treat this as an opaque consent generation. A local coordinator restart
+ // drops its covers and cannot re-use a previous host's in-flight generation.
+ room.directoryCover={enabled,generation:randomBytes(6).readUIntBE(0,6)+1};
+}
+
+function publicCoverRevision(room,at){
+ if(!unexpiredStarted(room,at)||unavailableSharing(room)==='stopped')return;
+ if(room.profile!==CHAT_ROOM_PROFILE&&!hostPresent(room))return;
+ return coverState(room).coverRevision;
+}
 export const isListedInvite=(room,token)=>typeof token==='string'&&token.length===43&&
  room.listing?.listed===true&&room.listing.directConsent===true&&room.directDisabled!==true&&
  room.listedJoinHash===digest(token);
@@ -75,7 +97,7 @@ export function viewerSharingError(room,sessionHash,token,resume){
 }
 
 // Directory responses expose only the listing-specific admission capability, never private links or request credentials.
-export function makeRoomDirectory({list,read,mutate,hostAuthorised,viewerAuthorised,directSecret,now=Date.now,maxPeers}){
+export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,mutate,hostAuthorised,viewerAuthorised,directSecret,now=Date.now,maxPeers}){
  if(typeof directSecret!=='string'||directSecret.length<16)throw Error('Direct room secret required');
  const listedToken=r=>createHmac('sha256',directSecret).update('same-end-listed-room-v1\0').update(r.roomId).update('\0'+(r.listingGeneration||0)).update('\0'+(r.directGeneration||0)).digest('base64url');
  const directToken=r=>createHmac('sha256',directSecret).update('same-end-direct-room-v1\0').update(r.roomId).update('\0'+(r.directGeneration||0)).digest('base64url');
@@ -101,7 +123,7 @@ export function makeRoomDirectory({list,read,mutate,hostAuthorised,viewerAuthori
   if(!direct&&!approvedListed(room,token)&&!admittedViewerSession(room,sessionHash,token,resume))return unavailable;
   return {status:200,data:{sourceKey:room.sourceKey,...(room.profile?{profile:room.profile}:{})}};
  }
- return async function directory(method,body={},includeAway=false){
+ async function directory(method,body={},includeAway=false){
   try{
    // Listings publish a separate capability only after explicit consent; hiding or disabling invalidates it.
    const listedShare=r=>{if(r.directDisabled===true||!r.started||r.listing?.directConsent!==true)return;const token=listedToken(r);return r.listedJoinHash===digest(token)?token:undefined};
@@ -116,22 +138,29 @@ export function makeRoomDirectory({list,read,mutate,hostAuthorised,viewerAuthori
      const availability=sharing??(!hostPresent(room)?'host-away':undefined);
      if(availability&&(!includeAway||room.profile!==CHAT_ROOM_PROFILE))continue;
      const share=availability?undefined:listedShare(room);
+     const coverRevision=coverState(room).coverRevision;
      rooms.push({
       roomId:room.roomId,title:room.listing.title,description:room.listing.description,host:room.listing.host,
       participants:room.participantCount??members(room).filter(ready).length,capacity:maxPeers??'Infinity',
-      expiresAtMs:room.expiresAtMs,...(share?{share}:{}),...(availability?{availability}:{})
+      expiresAtMs:room.expiresAtMs,...(share?{share}:{}),...(availability?{availability}:{}),...(coverRevision?{coverRevision}:{})
      });
     }
     return {status:200,data:{rooms}};
    }
-   if(method!=='POST'||!body||typeof body!=='object'||Array.isArray(body)||typeof body.roomId!=='string')return {status:400,data:{error:'Invalid directory request'}};
+   if(!body||typeof body!=='object'||Array.isArray(body)||typeof body.roomId!=='string'||
+    (body.action==='cover-publish'?method!=='COVER-POST':method!=='POST'))return {status:400,data:{error:'Invalid directory request'}};
    if(body.action==='direct-resolve')return await resolveDirectLink(body);
+   if(body.action==='cover-status'){
+    const room=await readCoverRoom(body.roomId);
+    if(!unexpiredStarted(room,now())||!hostAuthorised(room,body.hostToken))throw Error('Host approval required');
+    return {status:200,data:coverState(room)};
+   }
    let result;
-   await mutate(body.roomId,r=>{
+   await mutate(body.roomId,(r,writeCover)=>{
     const directAction=['direct-create','direct-revoke','direct-enable','direct-status'].includes(body.action);
     // Leaving deliberately can unlist even if the host socket already closed.
     const unlist=body.action==='listing'&&body.listed===false;
-    const mayBeAway=directAction||(unlist&&r?.profile===CHAT_ROOM_PROFILE);
+    const mayBeAway=directAction||body.action==='cover-settings'||(unlist&&r?.profile===CHAT_ROOM_PROFILE);
     if(!(mayBeAway?unexpiredStarted(r,now()):active(r,now())))throw Error('This room is no longer available');
     const host=hostAuthorised(r,body.hostToken);
     r.directoryRequests ||= [];
@@ -141,7 +170,7 @@ export function makeRoomDirectory({list,read,mutate,hostAuthorised,viewerAuthori
      if(!host&&!liveSession&&!viewerAuthorised(r,body.token)&&(!approvedViewer(r,body.token)||approvedListed(r,body.token)))throw Error('Room membership required');
      const token=directToken(r);r.directJoinHash=digest(token);result={token,generation:r.directGeneration||0};
     }else if(body.action==='direct-revoke'){
-     if(!host)throw Error('Host access required');r.directGeneration=(r.directGeneration||0)+1;r.directDisabled=true;delete r.directJoinHash;delete r.listedJoinHash;result={revoked:true,generation:r.directGeneration};
+     if(!host)throw Error('Host access required');r.directGeneration=(r.directGeneration||0)+1;r.directDisabled=true;delete r.directJoinHash;delete r.listedJoinHash;setCoverEnabled(r,false);result={revoked:true,generation:r.directGeneration};
     }else if(body.action==='direct-enable'){
      if(!host)throw Error('Host access required');r.directDisabled=false;if(r.listing?.listed&&r.listing.directConsent===true&&r.started)r.listedJoinHash=digest(listedToken(r));result={enabled:true};
     }else if(body.action==='direct-status'){
@@ -154,9 +183,27 @@ export function makeRoomDirectory({list,read,mutate,hostAuthorised,viewerAuthori
       if((owner?.id??r.lastHostId)!==body.leavingHostId)throw Error('The host session has changed');
      }
      if(typeof body.listed!=='boolean'||body.listed&&(!text(body.title,80)||!text(body.description,400)||!text(body.host,60)))throw Error('Add a title, description and host name');
+     if(body.coverEnabled!==undefined&&typeof body.coverEnabled!=='boolean')throw Error('Invalid cover setting');
      r.listingGeneration=(r.listingGeneration||0)+1;delete r.listedJoinHash;r.listing=body.listed?{listed:true,title:body.title.trim(),description:body.description.trim(),host:body.host.trim(),...(body.openDirect===true?{directConsent:true}:{})}:{listed:false};
      // Explicit consent enables listing-only admission unless shared links are off.
-     const direct=body.listed&&body.openDirect===true&&r.directDisabled!==true&&!!r.started;if(direct)r.listedJoinHash=digest(listedToken(r));result={saved:true,direct};
+     const direct=body.listed&&body.openDirect===true&&r.directDisabled!==true&&!!r.started;if(direct)r.listedJoinHash=digest(listedToken(r));
+     if(!coverEligible(r)||body.coverEnabled!==undefined)setCoverEnabled(r,coverEligible(r)&&body.coverEnabled===true);
+     result={saved:true,direct,...(body.coverEnabled!==undefined?{cover:coverState(r)}:{})};
+    }else if(body.action==='cover-settings'){
+     if(!host)throw Error('Host approval required');
+     if(typeof body.enabled!=='boolean'||body.enabled&&!coverEligible(r))throw Error('List this room with shared links on to add a cover');
+     setCoverEnabled(r,body.enabled);result=coverState(r);
+    }else if(body.action==='cover-publish'){
+     if(!host)throw Error('Host approval required');
+     const current=coverState(r);
+     if(!current.enabled||unavailableSharing(r))throw Error('This cover is no longer available');
+     if(body.generation!==current.generation||body.previousRevision!==(current.coverRevision??null))throw Error('This cover has changed');
+     if(Object.keys(body).length!==6)throw Error('Invalid cover request');
+     const jpegBase64=sanitizeDirectoryCover(body.jpegBase64);
+     if(!jpegBase64)throw Error('Invalid room cover image');
+     r.directoryCover.revision=randomBytes(16).toString('base64url');
+     writeCover(jpegBase64);
+     result=coverState(r);
     }else if(body.action==='request'){
      if(!r.listing?.listed||unavailableSharing(r))throw Error('This room is not accepting requests');
      if(!text(body.name,60)||typeof body.message!=='string'||body.message.length>300||/[\x00-\x1f\x7f]/.test(body.message))throw Error('Enter your name and a short message');
@@ -178,5 +225,14 @@ export function makeRoomDirectory({list,read,mutate,hostAuthorised,viewerAuthori
    });
    return {status:200,data:result};
   }catch(e){return {status:400,data:{error:e.message||'Room unavailable'}};}
+ }
+ directory.readCover=async (roomId,revision)=>{
+  if(!standaloneRoomId(roomId)||!validCoverRevision(revision))return;
+  if(publicCoverRevision(await readCoverRoom(roomId),now())!==revision)return;
+  const jpegBase64=await readCoverBytes(roomId,revision);
+  // A listing may have become private or received a replacement while bytes
+  // were being fetched. Check the current room record again before serving.
+  if(jpegBase64&&publicCoverRevision(await readCoverRoom(roomId),now())===revision)return jpegBase64;
  };
+ return directory;
 }

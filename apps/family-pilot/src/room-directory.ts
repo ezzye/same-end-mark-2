@@ -13,16 +13,33 @@ type ListedRoom = {
  expiresAtMs?: number;
  share?: string;
  availability?: DirectoryAvailability;
+ coverRevision?: string;
+};
+type VisibleRoom = {
+ card:HTMLElement; metadata:HTMLElement; title:HTMLElement; description:HTMLElement; visual:HTMLElement;
+ badge:HTMLElement; room:ListedRoom; updated:number; present:boolean; near:boolean;
+ coverRevision?:string; coverUrl?:string; coverRequest?:AbortController;
 };
 const REFRESH_MS = 10_000;
 const COUNT_FRESHNESS_MS = 3 * REFRESH_MS;
+function roomRank(room: ListedRoom, target?: ListedRoom) {
+ if (target?.roomId === room.roomId) return -1;
+ return room.availability==='host-away' ? 2 : room.availability==='waiting-for-share' ? 1 : 0;
+}
+function showDescription(node:HTMLElement, room:ListedRoom) {
+ node.textContent=room.description;
+ node.hidden=room.description.trim()==='Join the conversation.';
+}
+function roomBadge(room: ListedRoom) {
+ return room.availability === 'host-away' ? 'Host away' : room.availability === 'waiting-for-share' ? 'Waiting for sharing' : 'Live room';
+}
 function roomMetadata(room: ListedRoom) {
  const expiry = room.expiresAtMs ? roomTimeLeft(room.expiresAtMs) : '';
- return ['Hosted by ' + room.host, directoryAvailabilityLabel(room.availability), roomPeopleLabel(room.participants), expiry].filter(Boolean).join(' · ');
+ return ['Hosted by ' + room.host, roomPeopleLabel(room.participants), expiry].filter(Boolean).join(' · ');
 }
 
 type RequestRecord={roomId:string;id:string;token:string;title:string};
-export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()=>true,canBrowse=canEnter,browsingFromRoom=()=>false,canAutoJoin}:{request:(body?:object)=>Promise<any>;host:()=>Host|null;join:(url:string,title?:string)=>Promise<void>;ready?:()=>boolean;canEnter?:()=>boolean;canBrowse?:()=>boolean;browsingFromRoom?:()=>boolean;canAutoJoin?:(roomId:string)=>Promise<boolean>}){
+export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()=>true,canBrowse=canEnter,browsingFromRoom=()=>false,canAutoJoin,controlOrigin=location.origin}:{request:(body?:object)=>Promise<any>;host:()=>Host|null;join:(url:string,title?:string)=>Promise<void>;ready?:()=>boolean;canEnter?:()=>boolean;canBrowse?:()=>boolean;browsingFromRoom?:()=>boolean;canAutoJoin?:(roomId:string)=>Promise<boolean>;controlOrigin?:string}){
  const el=(id:string)=>document.getElementById(id)!;
  const pending=new Map<string,RequestRecord>();let refreshing=false,checking=false,openedTarget='',entryGeneration=0;
  // Consented listings use a separate admission capability; the visible link names the room only.
@@ -47,8 +64,29 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
  // A viewer already in a room has no use for a fresh homepage directory.
  // Protect a visitor's form even if they move focus before a slow poll returns.
  const browsing = () => !host() && canBrowse();
- const visibleRooms = new Map<string, {card: HTMLElement; metadata: HTMLElement; room: ListedRoom; updated: number; present: boolean}>();
+ const visibleRooms = new Map<string,VisibleRoom>();
+ const observed = new WeakMap<Element,VisibleRoom>();
+ const observer = typeof IntersectionObserver === 'function' ? new IntersectionObserver(entries=>{
+  for (const entry of entries) {
+   const visible = observed.get(entry.target);
+   if (!visible || visibleRooms.get(visible.room.roomId)!==visible) continue;
+   visible.near = entry.isIntersecting;
+   if (visible.near) updateCover(visible);
+  }
+ },{rootMargin:'180px'}) : undefined;
+ function disposeCover(visible:VisibleRoom) {
+  visible.coverRequest?.abort();
+  visible.coverRequest = undefined;
+  if (visible.coverUrl) URL.revokeObjectURL(visible.coverUrl);
+  visible.coverUrl = undefined;
+  visible.visual.querySelector('img')?.remove();
+ }
+ function stopCard(visible:VisibleRoom) {
+  observer?.unobserve(visible.visual);
+  disposeCover(visible);
+ }
  function clearRooms() {
+  for (const visible of visibleRooms.values()) stopCard(visible);
   el('directory-rooms').replaceChildren();
   visibleRooms.clear();
  }
@@ -58,6 +96,7 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
    const {metadata, room, updated} = visible;
    if (now - updated >= COUNT_FRESHNESS_MS || (room.expiresAtMs && now >= room.expiresAtMs)) {
     visible.present = false;
+    disposeCover(visible);
     metadata.textContent = roomMetadata({...room, participants: NaN});
    }
   }
@@ -67,21 +106,66 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
   for (const [id, visible] of visibleRooms) {
    const next = currentRooms.get(id);
    if (!next && !failed) {
+    const focused = document.activeElement?.closest('.directory-room-card') === visible.card;
+    stopCard(visible);
     visible.card.remove();
     visibleRooms.delete(id);
+    if (focused) el('directory-heading').focus();
     continue;
    }
    if (next && (next.availability !== visible.room.availability || next.share !== visible.room.share)) {
-    visible.card.replaceWith(renderRoom(next,target?.roomId===id));
+    const focused = document.activeElement?.closest('.directory-room-card') === visible.card;
+    stopCard(visible);
+    const replacement = renderRoom(next,target?.roomId===id);
+    visible.card.replaceWith(replacement);
+    if (focused) (replacement.querySelector<HTMLElement>('a.directory-join, input, button') || replacement.querySelector<HTMLElement>('h3'))?.focus();
     continue;
    }
    visible.present = !!next;
    visible.room = next ?? {...visible.room, participants: NaN};
    visible.updated = Date.now();
    visible.metadata.textContent = roomMetadata(visible.room);
+   visible.title.textContent = visible.room.title;
+   showDescription(visible.description,visible.room);
+   visible.badge.textContent = roomBadge(visible.room);
+   updateCover(visible);
   }
+  const list = el('directory-rooms');
   for (const room of rooms) if (!visibleRooms.has(room.roomId))
-   el('directory-rooms').append(renderRoom(room,target?.roomId===room.roomId));
+   list.append(renderRoom(room,target?.roomId===room.roomId));
+  if (!failed && !visitorIsEditing()) rooms.forEach((room,index)=>{
+   const card = visibleRooms.get(room.roomId)?.card;
+   if (card && list.children[index]!==card) list.insertBefore(card,list.children[index]??null);
+  });
+ }
+ function updateCover(visible:VisibleRoom) {
+  const room = visible.room;
+  const revision = visible.present && (!room.expiresAtMs || room.expiresAtMs>Date.now()) &&
+   typeof room.coverRevision === 'string' && /^[A-Za-z0-9_-]{22}$/.test(room.coverRevision) ? room.coverRevision : undefined;
+  if (revision !== visible.coverRevision) {
+   disposeCover(visible);
+   visible.coverRevision = revision;
+  }
+  if (!revision || !visible.near || visible.coverRequest || visible.coverUrl) return;
+  const request = new AbortController();
+  visible.coverRequest = request;
+  // A failed image retries on the next directory poll; text and links stay usable.
+  const url = new URL('/api/directory-cover',controlOrigin);
+  url.searchParams.set('roomId',room.roomId);
+  url.searchParams.set('revision',revision);
+  void fetch(url,{signal:request.signal,credentials:'omit',cache:'no-store',redirect:'error',referrerPolicy:'no-referrer'}).then(async response=>{
+   if (!response.ok || !/^image\/jpeg(?:;|$)/i.test(response.headers.get('content-type') || '')) return;
+   const blob = await response.blob();
+   if (!blob.size || blob.size>32768 || request.signal.aborted || visible.coverRequest!==request) return;
+   const objectUrl = URL.createObjectURL(blob);
+   const image = document.createElement('img');
+   image.alt = '';
+   image.decoding = 'async';
+   image.onerror = () => { if (visible.coverUrl===objectUrl) disposeCover(visible); };
+   visible.coverUrl = objectUrl;
+   image.src = objectUrl;
+   visible.visual.append(image);
+  }).catch(()=>{}).finally(()=>{ if (visible.coverRequest===request) visible.coverRequest=undefined; });
  }
  function visitorIsEditing() {
   const list = el('directory-rooms');
@@ -101,7 +185,8 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
    const route=currentRoute();
    const listed: ListedRoom[] = data.rooms;
    const target=route.kind==='target'?listed.find(room=>room.roomId===route.roomId):undefined;
-   const rooms=route.kind==='invalid'?[]:target&&!target.availability?[target]:listed;
+   const rooms=route.kind==='invalid'?[]:target&&!target.availability?[target]:
+    [...listed].sort((a,b)=>roomRank(a,target)-roomRank(b,target));
    const status=el('directory-status');
    if(route.kind==='invalid')status.textContent='This room link is invalid.';
    else if(route.kind==='target'&&!target)status.textContent=rooms.length
@@ -113,7 +198,7 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
    else status.textContent=rooms.length
      ?rooms.length+' room'+(rooms.length===1?'':'s')+' listed.'
      :'No rooms listed right now. Have a room link? Open it below.';
-   if (background && (pending.size || visitorIsEditing())) {
+   if (visibleRooms.size) {
     updateVisibleRooms(rooms,target);
     return;
    }
@@ -134,11 +219,24 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
  }
  function renderRoom(room: ListedRoom, isTarget = false) {
   const card=node('article');
-  card.className='directory-card';
+  card.className='directory-card directory-room-card';
   const metadata=node('p',roomMetadata(room));
   metadata.className='directory-room-presence';
-  visibleRooms.set(room.roomId,{card,metadata,room,updated:Date.now(),present:true});
-  card.append(node('h3',room.title),metadata,node('p',room.description));
+  const title=node('h3',room.title), description=node('p',room.description);
+  title.tabIndex=-1;
+  description.className='directory-room-description';
+  showDescription(description,room);
+  const visual=node('div');visual.className='directory-room-visual';
+  const palette = [...room.roomId].reduce((hash,ch)=>(hash*31+ch.charCodeAt(0))>>>0,0)%4;
+  visual.setAttribute('data-palette',String(palette));
+  visual.setAttribute('data-live',String(!room.availability));
+  const mark=node('span');mark.className='directory-room-mark';mark.setAttribute('aria-hidden','true');const badge=node('span',roomBadge(room));badge.className='directory-room-badge';visual.append(mark,badge);
+  const visible:VisibleRoom = {card,metadata,title,description,visual,badge,room,updated:Date.now(),present:true,near:!observer};
+  visibleRooms.set(room.roomId,visible);
+  observed.set(visual,visible);
+  observer?.observe(visual);
+  card.append(title,metadata,description,visual);
+  updateCover(visibleRooms.get(room.roomId)!);
   if (room.availability) {
    if (isTarget) openedTarget='';
    return card;

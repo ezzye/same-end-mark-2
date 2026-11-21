@@ -7,6 +7,7 @@ import {makeKinesisTurnProvider} from './turn-provider.mjs';
 import {holderInventoryValid,holderLookupValid,replaceHolderInventory,holderLookupAllowed,findHolders} from './holder-directory.mjs';
 import {makeRoomDirectory,approvedViewer,admittedViewerSession,rememberViewerSession,
  RoomExpiredError,RoomSharingUnavailableError,viewerSharingError,isListedInvite,roomSharingMessage,reportRoomSharing} from './room-directory.mjs';
+import {DIRECTORY_COVER_PATH,DIRECTORY_COVER_REQUEST_BYTES} from './directory-cover.mjs';
 import {legacyPublisherResponse} from './legacy-publisher-control.mjs';
 import {registerMemberBinding,memberBindingSnapshot} from './member-bindings.mjs';
 import {makeRoomMembershipStore} from './room-membership-store.mjs';
@@ -15,7 +16,7 @@ import {parseFrontendOrigins} from './frontend-origins.mjs';
 import {CHAT_ROOM_PROFILE} from '../room-profile.mjs';
 import {deliverySettings,deliverySettingsFromJson} from '../delivery-policy.mjs';
 import {audioDeliverySettings,audioDeliverySettingsFromJson} from '../audio-delivery-policy.mjs';
-// Isolated metadata coordinator. No media bytes are accepted or served.
+// The coordinator serves room metadata and the opted-in public directory cover.
 import {randomBytes, createHash, timingSafeEqual} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import {ASR_HTTP_ASSETS} from '../asr-assets.mjs';
@@ -38,6 +39,7 @@ const response=(statusCode,body,extra={})=>({statusCode,headers:{...headers,...e
 const normalize=h=>Object.fromEntries(Object.entries(h||{}).map(([k,v])=>[k.toLowerCase(),v]));
 const available=(room,now)=>room&&room.expiresAtMs>now&&(!room.pendingUntil||room.pendingUntil>now);
 const copy=x=>structuredClone(x);
+const coverKey=id=>`DIRECTORY-COVER#${id}`;
 const ROOM_CAS_ATTEMPTS=32;
 
 // Storage contract supports optimistic, multi-item compare-and-swap; tests inject a memory implementation.
@@ -60,11 +62,31 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
  async function readRoomRoot(id){const key=keyForRoom(id);if(!key)return null;const row=await store.get(key);return row?.data?.roomId===id?row:null;}
  const relayGate=async room=>{if(!/^ROOM#3[2-4]$/.test(keyForRoom(room.roomId)))return null;try{const gate=await store.get('DESCRIPTION-PILOT');return descriptionAllowed(gate?.data,room,now())?gate:null}catch{return null}};
  const skipWrite=Symbol('skipWrite');
- const roomWrite=(item,room)=>{
+ const roomWrite=(item,room,jpegBase64)=>{
   const {root,writes}=membership.split(item,room);
+  const previous=item?.data.directoryCover;
+  if(jpegBase64!==undefined){
+   const expected=previous?.storageVersion;
+   root.directoryCover={...root.directoryCover,storageVersion:(expected??0)+1};
+   writes.push({key:coverKey(room.roomId),expected,expiresAtMs:room.expiresAtMs,data:{revision:root.directoryCover.revision,jpegBase64}});
+  }else if(previous?.storageVersion!==undefined&&(!root.directoryCover?.revision||room.expiresAtMs<=now())){
+   if(root.directoryCover)root.directoryCover={enabled:false,generation:root.directoryCover.generation};
+   writes.push({key:coverKey(room.roomId),expected:previous.storageVersion,remove:true});
+  }
   return [{key:keyForRoom(room.roomId),expected:item?.version,data:root,expiresAtMs:room.expiresAtMs,...(standaloneRoomId(room.roomId)&&room.listing?.listed===true?{listedDirectory:true}:{})},...writes];
  };
- async function mutateRoom(id,fn){for(let attempt=0;attempt<ROOM_CAS_ATTEMPTS;attempt++){const item=await getRoom(id);if(!item||!available(item.data,now()))throw Error('Room unavailable');const room=copy(item.data);const result=fn(room);if(result===skipWrite)return {room,result:false};if(await store.transact(roomWrite(item,room)))return {room,result};}throw Error('Concurrent room update');}
+ async function mutateRoom(id,fn){
+  for(let attempt=0;attempt<ROOM_CAS_ATTEMPTS;attempt++){
+   const item=await getRoom(id);
+   if(!item||!available(item.data,now()))throw Error('Room unavailable');
+   const room=copy(item.data);
+   let jpegBase64;
+   const result=fn(room,bytes=>{jpegBase64=bytes});
+   if(result===skipWrite)return {room,result:false};
+   if(await store.transact(roomWrite(item,room,jpegBase64)))return {room,result};
+  }
+  throw Error('Concurrent room update');
+ }
  async function directoryRooms(){
   const rooms=new Map();
   const read=async keys=>Promise.all(keys.map(async key=>{
@@ -85,7 +107,12 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
   const room = (await getRoom(id))?.data;
   return available(room, now()) && equal(token, room.hostHash);
  }, programmeLookup);
- const directory=makeRoomDirectory({now,directSecret:secret,hostAuthorised:(r,t)=>equal(t,r.hostHash),viewerAuthorised:(r,t)=>equal(t,r.viewerHash),read:async id=>(await getRoom(id))?.data,mutate:mutateRoom,list:directoryRooms});
+ const directory=makeRoomDirectory({now,directSecret:secret,hostAuthorised:(r,t)=>equal(t,r.hostHash),viewerAuthorised:(r,t)=>equal(t,r.viewerHash),read:async id=>(await getRoom(id))?.data,
+  // Membership snapshots keep the host inline even when viewer records spill
+  // to pages, so a cover read does not need to hydrate the viewer list.
+  readCoverRoom:async id=>(await readRoomRoot(id))?.data,
+  readCoverBytes:async (id,revision)=>{const row=(await store.get(coverKey(id)))?.data;return row?.revision===revision?row.jpegBase64:undefined},
+  mutate:mutateRoom,list:directoryRooms});
  async function removeConnection(id,expected,quiet=false){
   const key=`CONN#${id}`,c=await store.get(key);
   if(!c||expected&&(c.version!==expected.version||c.data.memberId!==expected.memberId||c.data.roomId!==expected.roomId))return;
@@ -186,19 +213,28 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
   if((method==='POST'||method==='OPTIONS')&&!trusted)return answer(403,{error:'Origin required'});
   if(method==='OPTIONS'){
    const requested=String(h['access-control-request-headers']||'').toLowerCase().split(',').map(x=>x.trim()).filter(Boolean), requestedMethod=h['access-control-request-method'];
-   const route=(['/api/config','/api/directory'].includes(path)&&requestedMethod==='GET')||(['/api/rooms','/api/pilot-rooms','/api/socket-ticket','/api/directory','/api/programme-listing'].includes(path)&&requestedMethod==='POST');
+   const route=(['/api/config','/api/directory',DIRECTORY_COVER_PATH].includes(path)&&requestedMethod==='GET')||(['/api/rooms','/api/pilot-rooms','/api/socket-ticket','/api/directory','/api/programme-listing',DIRECTORY_COVER_PATH].includes(path)&&requestedMethod==='POST');
    const validHeaders=requestedMethod==='GET'?requested.length===0:requested.every(x=>['content-type','x-create-key'].includes(x))&&(['/api/rooms','/api/pilot-rooms'].includes(path)||!requested.includes('x-create-key'));
    if(!route||!validHeaders)return answer(403,{error:'Preflight denied'});
    return answer(204,'',{'Access-Control-Allow-Methods':requestedMethod,'Access-Control-Allow-Headers':['/api/rooms','/api/pilot-rooms'].includes(path)?'content-type, x-create-key':'content-type','Access-Control-Max-Age':'300'});
   }
-  let body={};if(method==='POST'){if(event.isBase64Encoded||typeof event.body!=='string'||Buffer.byteLength(event.body)>2048)return answer(413,{error:'Request too large'});try{body=JSON.parse(event.body)}catch{return answer(400,{error:'Invalid request'})}}
+  if(path===DIRECTORY_COVER_PATH&&method==='GET'){
+   const {roomId,revision}=event.queryStringParameters??{};
+   const cover=await directory.readCover(roomId,revision);
+   if(!cover)return answer(404,{error:'Room cover unavailable'});
+   return {...answer(200,cover,{'Content-Type':'image/jpeg'}),isBase64Encoded:true};
+  }
+  let body={};if(method==='POST'){const limit=path===DIRECTORY_COVER_PATH?DIRECTORY_COVER_REQUEST_BYTES:2048;if(event.isBase64Encoded||typeof event.body!=='string'||Buffer.byteLength(event.body)>limit)return answer(413,{error:'Request too large'});try{body=JSON.parse(event.body)}catch{return answer(400,{error:'Invalid request'})}}
+  if(path===DIRECTORY_COVER_PATH&&method==='POST'){
+   const result=await directory('COVER-POST',body);return answer(result.status,result.data);
+  }
   if(path==='/api/programme-listing'&&method==='POST'){
    const result=await programmeListing(body);return answer(result.status,result.data);
   }
   if(path==='/api/directory'&&['GET','POST'].includes(method)){const result=await directory(method,body,event.queryStringParameters?.includeAway==='1');return answer(result.status,result.data);}
   if(method==='GET'&&path==='/health')return answer(200,{ok:true,mediaServer:false});
   // Cached clients require maxPeers to parse config; admission has no such cap.
-  if(method==='GET'&&path==='/api/config')return answer(200,{testMode:false,screenVisionAvailable:false,deliveryPolicy,audioDeliveryPolicy,...(mediaLadder?{mediaLadder:mediaLadder.config}:{}),...(holderLookup?{holderLookup:1}:{}),...(renditionAssets?{renditionWorker:renditionAssets.asset}:{}),publicCreation:admission.enabled,signalUrl,socketAuth:'ticket',viewerResume:true,roomSharing:1,roomAwayListing:1,memberHistory:1,roomChatVersion:1,chatRoomProfile:CHAT_ROOM_PROFILE,roomLifetimeHours:DAY_ROOM_HOURS,maxPeers:8,membershipPages:1,...(ai?{commentary:ai}:{})});
+  if(method==='GET'&&path==='/api/config')return answer(200,{testMode:false,screenVisionAvailable:false,deliveryPolicy,audioDeliveryPolicy,...(mediaLadder?{mediaLadder:mediaLadder.config}:{}),...(holderLookup?{holderLookup:1}:{}),...(renditionAssets?{renditionWorker:renditionAssets.asset}:{}),publicCreation:admission.enabled,signalUrl,socketAuth:'ticket',viewerResume:true,roomSharing:1,roomAwayListing:1,directoryCover:1,memberHistory:1,roomChatVersion:1,chatRoomProfile:CHAT_ROOM_PROFILE,roomLifetimeHours:DAY_ROOM_HOURS,maxPeers:8,membershipPages:1,...(ai?{commentary:ai}:{})});
   if(method==='GET'&&(path==='/'||path==='/app.js')){const data=await readAsset(path);return answer(200,data,{'Content-Type':path==='/'?'text/html; charset=utf-8':'text/javascript; charset=utf-8'});}
   const rendition=path===renditionAssets?.asset.path?renditionAssets:path===previousRenditionAsset?.asset.path?previousRenditionAsset:undefined;
   if(method==='GET'&&rendition)return {...answer(200,rendition.bytes.toString('base64'),{'Content-Type':rendition.asset.mime,'Cache-Control':'public, max-age=31536000, immutable'}),isBase64Encoded:true};
