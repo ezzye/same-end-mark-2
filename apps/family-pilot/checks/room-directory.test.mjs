@@ -1,9 +1,200 @@
 import {generateKeyPairSync,sign,createHash} from 'node:crypto';import canonicalize from 'canonicalize';import {validatePublisherRecord} from '../publisher-contract.mjs';import test from 'node:test';import assert from 'node:assert/strict';import {makeAdapter} from '../infra/aws-control.mjs';
 import {membershipRefreshFrames,welcomeFrames} from '../infra/membership-frames.mjs';
+import {CHAT_ROOM_PROFILE} from '../room-profile.mjs';
 const sourceKey='A'.repeat(43),origin='https://example.lambda-url.eu-west-2.on.aws',secret='S'.repeat(43);
-function fixture(options={}){let time=options.clock??Date.now(),hook,postHook;const db=new Map(),sent=[],disconnected=[];const store={async *listedRoomKeys(){yield [...db.entries()].filter(([,row])=>row.listedDirectory).map(([key])=>key)},async get(k){return structuredClone(db.get(k)||null)},async transact(ops){if(hook)await hook(ops);if(ops.some(o=>(db.get(o.key)?.version)!==o.expected))return false;for(const o of ops)if(o.check)continue;else if(o.remove)db.delete(o.key);else db.set(o.key,{version:(o.expected??0)+1,data:structuredClone(o.data),listedDirectory:o.listedDirectory});return true}};const run=makeAdapter({store,secret,...options.adapter,signalUrl:'wss://example.execute-api.eu-west-2.amazonaws.com/pilot',post:async(id,data)=>{const value=JSON.parse(data);if(postHook)await postHook(id,value);sent.push([id,value])},disconnect:async id=>disconnected.push(id),readAsset:async()=>'<html></html>',now:()=>time});const http=async(path,body,extra={})=>run({rawPath:path,requestContext:{domainName:new URL(origin).host,http:{method:body?'POST':'GET',...(options.sourceIp?{sourceIp:options.sourceIp}:{})}},headers:{origin,...extra},...(body?{body:JSON.stringify(body)}:{})});const create=async()=>{const r=await http('/api/rooms',{sourceKey},{'x-create-key':secret});return JSON.parse(r.body)};const ticket=async(room,token)=>{const r=await http('/api/socket-ticket',{roomId:room.roomId,token,sourceKey,forwarding:true});return JSON.parse(r.body).ticket};const connect=async(id,t)=>run({requestContext:{routeKey:'$connect',connectionId:id},headers:{origin,'sec-websocket-protocol':`semk2, ${t}`}});const message=async(id,m)=>run({requestContext:{routeKey:'$default',connectionId:id},body:JSON.stringify(m)});const auth=(id,r,t)=>message(id,{type:'auth',roomId:r.roomId,token:t,sourceKey,forwarding:true});return {db,sent,disconnected,run,http,create,ticket,connect,message,auth,setHook:x=>hook=x,setPostHook:x=>postHook=x,advance:ms=>time+=ms,setTime:t=>time=t}}
+function fixture(options={}){let time=options.clock??Date.now(),hook,postHook;const db=new Map(),sent=[],disconnected=[];const store={async *listedRoomKeys(){yield [...db.entries()].filter(([,row])=>row.listedDirectory).map(([key])=>key)},async get(k){const row=structuredClone(db.get(k)||null);await options.onGet?.(k);return row},async transact(ops){if(hook)await hook(ops);if(ops.some(o=>(db.get(o.key)?.version)!==o.expected))return false;for(const o of ops)if(o.check)continue;else if(o.remove)db.delete(o.key);else db.set(o.key,{version:(o.expected??0)+1,data:structuredClone(o.data),listedDirectory:o.listedDirectory,expiresAtMs:o.expiresAtMs});return true}};const run=makeAdapter({store,secret,...options.adapter,signalUrl:'wss://example.execute-api.eu-west-2.amazonaws.com/pilot',post:async(id,data)=>{const value=JSON.parse(data);if(postHook)await postHook(id,value);sent.push([id,value])},disconnect:async id=>disconnected.push(id),readAsset:async()=>'<html></html>',now:()=>time});const http=async(path,body,extra={})=>run({rawPath:path,requestContext:{domainName:new URL(origin).host,http:{method:body?'POST':'GET',...(options.sourceIp?{sourceIp:options.sourceIp}:{})}},headers:{origin,...extra},...(body?{body:JSON.stringify(body)}:{})});const create=async()=>{const r=await http('/api/rooms',{sourceKey},{'x-create-key':secret});return JSON.parse(r.body)};const ticket=async(room,token)=>{const r=await http('/api/socket-ticket',{roomId:room.roomId,token,sourceKey,forwarding:true});return JSON.parse(r.body).ticket};const connect=async(id,t)=>run({requestContext:{routeKey:'$connect',connectionId:id},headers:{origin,'sec-websocket-protocol':`semk2, ${t}`}});const message=async(id,m)=>run({requestContext:{routeKey:'$default',connectionId:id},body:JSON.stringify(m)});const auth=(id,r,t)=>message(id,{type:'auth',roomId:r.roomId,token:t,sourceKey,forwarding:true});return {db,sent,disconnected,run,http,create,ticket,connect,message,auth,setHook:x=>hook=x,setPostHook:x=>postHook=x,advance:ms=>time+=ms,setTime:t=>time=t}}
 
 const data=r=>JSON.parse(r.body);
+// An 8 × 8 synthetic grayscale JPEG with a JFIF application segment.
+const jpegCover='/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDABIMDRANCxIQDhAUExIVGywdGxgYGzYnKSAsQDlEQz85Pj1HUGZXR0thTT0+WXlaYWltcnNyRVV9hnxvhWZwcm7/wAALCAAIAAgBAREA/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/9oACAEBAAA/ANCv/9k=';
+const sanitizedCover=Buffer.concat([Buffer.from(jpegCover,'base64').subarray(0,2),Buffer.from(jpegCover,'base64').subarray(20)]);
+const listingFields={listed:true,title:'Public programme',description:'A programme test',host:'Host',openDirect:true};
+
+async function coverFixture({profile,...options}={}){
+ const f=fixture({adapter:{additionalFrontendOrigins:['https://sameend.com']},...options});
+ const r=profile?data(await f.http('/api/rooms',{sourceKey,profile},{'x-create-key':secret})):await f.create();
+ const connectMember=async (id,token)=>{
+  const fields={roomId:r.roomId,sourceKey,forwarding:true,token,...(profile?{profile,roomChatVersion:1}:{})};
+  const {ticket}=data(await f.http('/api/socket-ticket',fields));
+  assert.equal((await f.connect(id,ticket)).statusCode,200);
+  assert.equal((await f.message(id,{type:'auth',...fields})).statusCode,200);
+ };
+ await connectMember('host',r.hostToken);
+ const coverKey=`DIRECTORY-COVER#${r.roomId}`;
+ const action=(action,fields={})=>f.http('/api/directory',{action,roomId:r.roomId,hostToken:r.hostToken,...fields});
+ const publish=({generation,coverRevision},fields={})=>f.http('/api/directory-cover',{action:'cover-publish',roomId:r.roomId,
+  hostToken:r.hostToken,generation,previousRevision:coverRevision??null,jpegBase64:jpegCover,...fields});
+ const coverRequest=(revision,headers={})=>f.run({rawPath:'/api/directory-cover',queryStringParameters:{roomId:r.roomId,revision},
+  headers,requestContext:{domainName:new URL(origin).host,http:{method:'GET'}}});
+ const rooms=async()=>data(await f.http('/api/directory')).rooms;
+ return {f,r,coverKey,action,publish,coverRequest,rooms,connectMember};
+}
+
+test('a listed room stays text-only until the host permits a bounded directory cover',async()=>{
+ const reads=[];
+ const {f,r,coverKey,action,publish,coverRequest,rooms}=await coverFixture({onGet:key=>reads.push(key)});
+ assert.equal(data(await f.http('/api/config')).directoryCover,1);
+ assert.equal((await action('cover-settings',{enabled:true})).statusCode,400,'unlisted rooms cannot opt in');
+ await action('listing',listingFields);
+ const disabled=data(await action('cover-status'));
+ assert.deepEqual(disabled,{enabled:false,generation:0});
+ assert.equal((await publish(disabled)).statusCode,400);
+ assert.equal((await rooms())[0].coverRevision,undefined);
+ assert.equal((await action('cover-status',{hostToken:r.viewerToken})).statusCode,400);
+
+ const enabled=data(await action('listing',{...listingFields,coverEnabled:true})).cover;
+ assert.equal(enabled.enabled,true);
+ assert.equal((await publish(enabled,{hostToken:r.viewerToken})).statusCode,400);
+ const oversized=Buffer.from(jpegCover,'base64');
+ oversized.writeUInt16BE(321,oversized.indexOf(Buffer.from([0xff,0xc0]))+7);
+ for(const invalid of ['https://external.example/cover.jpg',jpegCover+'=',oversized.toString('base64'),
+  Buffer.concat([sanitizedCover,Buffer.from('trailing text')]).toString('base64'),'A'.repeat(43700)]){
+  assert.equal((await publish(enabled,{jpegBase64:invalid})).statusCode,400);
+ }
+ assert.equal((await publish(enabled,{jpegBase64:'A'.repeat(50000)})).statusCode,413);
+ assert.equal((await f.http('/api/directory',{action:'request',roomId:r.roomId,message:'A'.repeat(3000)})).statusCode,413);
+ assert.equal(f.db.has(coverKey),false);
+
+ const published=data(await publish(enabled));
+ assert.match(published.coverRevision,/^[A-Za-z0-9_-]{22}$/);
+ const stored=f.db.get(coverKey);
+ assert.equal(stored.expiresAtMs,r.expiresAtMs);
+ assert.deepEqual(Buffer.from(stored.data.jpegBase64,'base64'),sanitizedCover);
+ reads.length=0;
+ const [publicRoom]=await rooms();
+ assert.equal(publicRoom.coverRevision,published.coverRevision);
+ assert.equal('directoryCover' in publicRoom,false);
+ assert.equal('jpegBase64' in publicRoom,false);
+ assert.equal(reads.includes(coverKey),false,'directory list must never read bytes');
+ const image=await coverRequest(published.coverRevision,{origin:'https://sameend.com'});
+ assert.equal(image.statusCode,200);
+ assert.equal(image.headers['Content-Type'],'image/jpeg');
+ assert.equal(image.headers['Cache-Control'],'no-store');
+ assert.equal(image.headers['Access-Control-Allow-Origin'],'https://sameend.com');
+ assert.equal(image.isBase64Encoded,true);
+ assert.deepEqual(Buffer.from(image.body,'base64'),sanitizedCover);
+ assert.equal((await coverRequest(published.coverRevision)).statusCode,200,'public fetch without an Origin');
+ assert.equal((await coverRequest(published.coverRevision,{origin:'https://evil.example'})).statusCode,403);
+ const preflight=await f.run({rawPath:'/api/directory-cover',requestContext:{domainName:new URL(origin).host,http:{method:'OPTIONS'}},
+  headers:{origin:'https://sameend.com','access-control-request-method':'POST','access-control-request-headers':'content-type'}});
+ assert.equal(preflight.statusCode,204);
+});
+
+test('directory cover replacement rejects a delayed write and expires the previous URL',async()=>{
+ const {f,coverKey,action,publish,coverRequest,rooms}=await coverFixture();
+ const enabled=data(await action('listing',{...listingFields,coverEnabled:true})).cover;
+ const initial=data(await publish(enabled));
+ let release,seen;
+ const block=new Promise(resolve=>release=resolve),arrived=new Promise(resolve=>seen=resolve);
+ let paused=false;
+ f.setHook(async writes=>{
+  if(paused||!writes.some(write=>write.key===coverKey))return;
+  paused=true;seen();await block;
+ });
+ const older=publish(initial);
+ await arrived;
+ let newer;
+ try{newer=data(await publish(initial));}finally{release();}
+ assert.equal((await older).statusCode,400);
+ assert.equal((await rooms())[0].coverRevision,newer.coverRevision);
+ assert.equal((await coverRequest(initial.coverRevision)).statusCode,404);
+ assert.equal((await coverRequest(newer.coverRevision)).statusCode,200);
+ assert.equal(f.db.get(coverKey).version,2);
+});
+
+test('unlisting and opting out revoke bytes while shared-link and expiry checks gate every fetch',async()=>{
+ let releaseRead,sawRead,readBarrier;
+ const {f,r,coverKey,action,publish,coverRequest,rooms}=await coverFixture({onGet:async key=>{
+  if(!readBarrier||key!==coverKey)return;
+  sawRead();await readBarrier;
+ }});
+ const authorised=data(await action('listing',{...listingFields,coverEnabled:true})).cover;
+ const first=data(await publish(authorised));
+ const arrived=new Promise(resolve=>sawRead=resolve);
+ readBarrier=new Promise(resolve=>releaseRead=resolve);
+ const pendingRead=coverRequest(first.coverRevision);
+ await arrived;
+ try{assert.equal((await action('cover-settings',{enabled:false})).statusCode,200);}finally{releaseRead();}
+ assert.equal((await pendingRead).statusCode,404);
+ assert.equal(f.db.has(coverKey),false);
+ assert.equal((await rooms())[0].coverRevision,undefined);
+
+ const restored=data(await action('cover-settings',{enabled:true}));
+ assert.notEqual(restored.generation,authorised.generation);
+ assert.equal((await publish(authorised)).statusCode,400);
+ const second=data(await publish(restored));
+ await action('direct-revoke');
+ assert.equal((await coverRequest(second.coverRevision)).statusCode,404);
+ assert.equal(f.db.has(coverKey),false);
+ await action('direct-enable');
+ assert.equal(data(await action('cover-status')).enabled,false);
+ assert.equal((await publish(restored)).statusCode,400);
+
+ const third=data(await publish(data(await action('cover-settings',{enabled:true}))));
+ await action('listing',{listed:false});
+ assert.deepEqual(await rooms(),[]);
+ assert.equal(f.db.has(coverKey),false);
+ assert.equal((await coverRequest(third.coverRevision)).statusCode,404);
+ await action('listing',listingFields);
+ assert.equal(data(await action('cover-status')).enabled,false);
+
+ const final=data(await publish(data(await action('cover-settings',{enabled:true}))));
+ f.setTime(r.expiresAtMs);
+ assert.equal((await coverRequest(final.coverRevision)).statusCode,404);
+ assert.deepEqual(await rooms(),[]);
+ assert.equal(f.db.get(coverKey).expiresAtMs,r.expiresAtMs,'the store TTL is the room expiry');
+});
+
+test('an in-flight first cover cannot reappear when the host unlists and relists',async()=>{
+ const {f,coverKey,action,publish,rooms}=await coverFixture();
+ const enabled=data(await action('listing',{...listingFields,coverEnabled:true})).cover;
+ let release,seen;
+ const block=new Promise(resolve=>release=resolve),arrived=new Promise(resolve=>seen=resolve);
+ f.setHook(async writes=>{if(writes.some(write=>write.key===coverKey)){seen();await block;}});
+ const old=publish(enabled);
+ await arrived;
+ let relisted;
+ try {
+  assert.equal((await action('listing',{listed:false})).statusCode,200);
+  relisted=data(await action('listing',{...listingFields,coverEnabled:true})).cover;
+ } finally {release();}
+ assert.equal((await old).statusCode,400);
+ assert.notEqual(relisted.generation,enabled.generation);
+ assert.equal(f.db.has(coverKey),false);
+ assert.equal((await rooms())[0].coverRevision,undefined);
+});
+
+test('the cover sees the inline host in a paged room and remains available when the host is away',async()=>{
+ const {f,r,coverKey,action,publish,coverRequest,rooms,connectMember}=await coverFixture({profile:CHAT_ROOM_PROFILE});
+ for(let i=0;i<35;i++){
+  if(i%15===0)f.advance(10000);
+  await connectMember(`guest-${i}`,r.viewerToken);
+ }
+ const storedRoom=f.db.get(`ROOM#${r.roomId}`).data;
+ assert.equal(storedRoom.membershipStorage.members,1);
+ assert.equal(storedRoom.members.host.role,'host');
+ assert.equal(storedRoom.members.host.ready,true);
+ const sharing=async (state,sequence)=>assert.equal((await f.message('host',{type:'room-sharing',state,sequence})).statusCode,200);
+ await sharing('active',1);
+ const enabled=data(await action('listing',{...listingFields,coverEnabled:true})).cover;
+ const {coverRevision}=data(await publish(enabled));
+ assert.equal((await coverRequest(coverRevision)).statusCode,200);
+ await sharing('stopped',2);
+ assert.equal((await coverRequest(coverRevision)).statusCode,404);
+ assert.deepEqual(await rooms(),[]);
+ await sharing('active',3);
+ assert.equal((await coverRequest(coverRevision)).statusCode,200);
+ await f.run({requestContext:{routeKey:'$disconnect',connectionId:'host'}});
+ assert.equal((await coverRequest(coverRevision)).statusCode,200);
+ const {rooms:[away]}=data(await f.run({rawPath:'/api/directory',queryStringParameters:{includeAway:'1'},
+  requestContext:{domainName:new URL(origin).host,http:{method:'GET'}}}));
+ assert.equal(away.availability,'host-away');
+ assert.equal(away.coverRevision,coverRevision);
+ assert.equal((await action('listing',{listed:false})).statusCode,200);
+ assert.equal(f.db.has(coverKey),false);
+ assert.equal((await coverRequest(coverRevision)).statusCode,404);
+});
+
 test('directory private listing and approved invitation end-to-end',async()=>{
  const f=fixture(),r=await f.create();await f.connect('host',await f.ticket(r,r.hostToken));await f.auth('host',r,r.hostToken);
  const action=(a,extra={})=>f.http('/api/directory',{action:a,roomId:r.roomId,...extra});

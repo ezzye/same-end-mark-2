@@ -14,7 +14,7 @@ It looks like X: a home list of rooms that read like posts. It behaves like Redd
 
 ## What a person can do
 
-1. **Home.** Each listed room shows a current programme line selected for public display, or its public room title when no suitable line is available. Show occupancy and time left. Start with text. Chat, member pictures, tab frames and incidental screen text stay inside the room. An unlisted room has no Home preview. Browsing Home takes no seat and starts no media.
+1. **Home.** Each listed room shows a current programme line selected for public display, or its public room title when no suitable line is available. Show occupancy and time left. Start with the title and a designed room card. A host can allow one public thumbnail selected from the programme photos already posted in their feed. The coordinator serves this small preview while the host is away. Member photos, chat and full-size programme images stay inside the room. An unlisted room has no Home preview. Browsing Home takes no seat and starts no media.
 2. **Room.** See what is being watched now. The feed holds media and complete, properly written text that makes sense on its own.
 3. **Chat.** Post text, replies and pictures, as on any social site. A visitor contributes through chat only.
 4. **Share out.** Offer the post's standalone words, any media the author permits sharing, and the link to that post in its room. Include the scheduled end time with date and time zone so it still makes sense tomorrow. If a destination cannot take all the parts, offer the media as a file and the words and link together to copy. Apply the same permission rule to a guest's picture.
@@ -98,7 +98,7 @@ This is the first product acceptance test. A dated run records each observed out
 
 Each slice is releasable on its own and leaves the code smaller or clearer than it found it.
 
-1. **Home and the phone journey.** Begin with text previews, Home and room switching, the direct-arrival notice and accurate headcounts and handling of reconnecting and ended rooms. Use acceptance test 1 as the first product gate. Any later proposal for public pictures must explain how peers serve them when the room is busy or the sharer is away.
+1. **Home and the phone journey.** Begin with text previews, Home and room switching, the direct-arrival notice and accurate headcounts and handling of reconnecting and ended rooms. Use acceptance test 1 as the first product gate. ADR-090 adds the host-controlled public programme-photo preview to this Home test.
 2. **Guard rails and voice.** Establish the formatter, copy modules and layer map as files are touched. Allow documented exceptions for existing large files so a small edit can remain small. Rewrite or remove machine wording and keep evidence accessible in details.
 3. **Context from chat.** Prove programme identification and correction for football and film before retiring selectors. Wider lookup waits for a search service decision.
 4. **One tab per room.** Remove guest tab sharing and everything that exists only for it.
@@ -136,7 +136,7 @@ Agents take the default until the owner says otherwise.
 1. **Which search service, and what it may cost.** The existing listing sources stay in use. Slice 3 compares Brave
    Search and Tavily and proposes a $5 monthly ceiling for an optional pilot. The owner’s choice and spending
    approval are pending. [Decision and prices](../../decisions/085-the-sharer-names-the-programme-in-chat.md).
-2. **Listed by default.** Before capture or publication, the sharer sees that anyone visiting Home can join a listed room and can choose unlisted instead. An unlisted room stays off Home and a person with its shared link can still join. A public preview uses only the text described above.
+2. **Listed by default.** Before capture or publication, the sharer sees that anyone visiting Home can join a listed room and can choose unlisted instead. An unlisted room stays off Home and a person with its shared link can still join. New hosts can switch off the public photo before creating the room. Existing listings require opt-in.
 3. **Pictures in chat.** Default: the sharer can remove a post and remove a member.
 
 ## Not in this goal

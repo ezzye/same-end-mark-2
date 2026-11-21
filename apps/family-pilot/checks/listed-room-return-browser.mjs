@@ -394,7 +394,8 @@ try {
   stage = 'close host tab and keep the public room listed as away';
   await host.close();
   await board.bringToFront();
-  await card(board).getByText(/The host is away.*0 people in the room/).waitFor();
+  await card(board).getByText('Host away',{exact:true}).waitFor();
+  await card(board).getByText(/0 people in the room/).waitFor();
   assert.equal(await card(board).getByRole('link',{name:'Join room'}).count(),0);
   assert.equal(await card(board).getByRole('button',{name:/request invitation/i}).count(),0);
   assert.equal(await board.locator('#owner-return').isVisible(),false);
@@ -402,7 +403,7 @@ try {
   const linkedVisitor = await pageFor(visitors);
   await linkedVisitor.goto(publicRoute);
   if (release) assert.equal(await linkedVisitor.locator('meta[name="same-end-source-commit"]').getAttribute('content'),release);
-  await card(linkedVisitor).getByText(/The host is away/).waitFor();
+  await card(linkedVisitor).getByText('Host away',{exact:true}).waitFor();
   assert.equal(await card(linkedVisitor).getByRole('link',{name:'Join room'}).count(),0);
   await linkedVisitor.close();
   report.checks.publicLinkWhileAway = true;
@@ -416,7 +417,8 @@ try {
   assert.equal(await host.evaluate(() => window.returnCheckCaptureCount),0,'Owner return opened the capture picker');
   await host.locator('#moments-start').waitFor();
   await board.bringToFront();
-  await card(board).getByText(/Waiting for screen sharing.*1 person in the room/).waitFor();
+  await card(board).getByText('Waiting for sharing',{exact:true}).waitFor();
+  await card(board).getByText(/1 person in the room/).waitFor();
   assert.equal(await card(board).getByRole('link',{name:'Join room'}).count(),0);
   report.checks.sameOwnerAndLinkWithoutCapture = true;
   report.checks.waitingForShareWithoutJoin = true;

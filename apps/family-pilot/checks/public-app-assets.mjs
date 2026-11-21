@@ -47,10 +47,17 @@ export async function publicAppAssets({base,pagesDir}={}) {
  return {base:'https://'+domain+'/',frontendOrigin:'https://'+domain,controlOrigin,aiOrigin,appPath,index,app,sourceCommit,...renditionProof,assetPaths:['/',...expectedPaths.filter(p=>p!=='/index.html')],staticMode:true};
 }
 export function allowedPublicRequest(spec,url,method,headers={}){
- const u=new URL(url);if(u.search||u.hash)return false;
+ const u=new URL(url);if(u.hash)return false;
+ if(u.origin===spec.controlOrigin&&u.pathname==='/api/directory'&&u.search==='?includeAway=1'&&method==='GET')return true;
+ const cover=u.origin===spec.controlOrigin&&u.pathname==='/api/directory-cover';
+ if(cover&&u.search){
+  const params=u.searchParams;
+  if(params.size!==2||!/^[-_A-Za-z0-9]{22}$/.test(params.get('roomId')??'')||!/^[-_A-Za-z0-9]{22}$/.test(params.get('revision')??''))return false;
+  if(method==='GET')return true;
+ }else if(u.search)return false;
  if(u.origin===spec.frontendOrigin&&method==='GET'&&spec.assetPaths.includes(u.pathname))return true;
- if(u.origin===spec.controlOrigin&&method==='OPTIONS'){const h=Object.fromEntries(Object.entries(headers).map(([k,v])=>[k.toLowerCase(),v]));const requested=String(h['access-control-request-headers']||'').toLowerCase().split(',').map(x=>x.trim()).filter(Boolean);const m=h['access-control-request-method'];if(['/api/config','/api/directory'].includes(u.pathname)&&m==='GET')return requested.length===0;if(m!=='POST'||!['/api/rooms','/api/socket-ticket','/api/directory','/api/programme-listing'].includes(u.pathname))return false;return requested.every(x=>['content-type','x-create-key'].includes(x))&&(u.pathname==='/api/rooms'||!requested.includes('x-create-key'));}
- if(u.origin===spec.controlOrigin&&((method==='GET'&&['/api/config','/api/directory'].includes(u.pathname))||(method==='POST'&&['/api/rooms','/api/socket-ticket','/api/directory','/api/programme-listing'].includes(u.pathname))))return true;
+ if(u.origin===spec.controlOrigin&&method==='OPTIONS'){const h=Object.fromEntries(Object.entries(headers).map(([k,v])=>[k.toLowerCase(),v]));const requested=String(h['access-control-request-headers']||'').toLowerCase().split(',').map(x=>x.trim()).filter(Boolean);const m=h['access-control-request-method'];if((cover||['/api/config','/api/directory'].includes(u.pathname))&&m==='GET')return requested.length===0;if(u.search||m!=='POST'||!(cover||['/api/rooms','/api/socket-ticket','/api/directory','/api/programme-listing'].includes(u.pathname)))return false;return requested.every(x=>['content-type','x-create-key'].includes(x))&&(u.pathname==='/api/rooms'||!requested.includes('x-create-key'));}
+ if(u.origin===spec.controlOrigin&&((method==='GET'&&['/api/config','/api/directory'].includes(u.pathname))||(method==='POST'&&!u.search&&(cover||['/api/rooms','/api/socket-ticket','/api/directory','/api/programme-listing'].includes(u.pathname)))))return true;
  return false;
 }
 export async function cleanAppHash(){

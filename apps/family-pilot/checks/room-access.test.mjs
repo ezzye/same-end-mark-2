@@ -20,7 +20,7 @@ const deferred = () => {
 };
 const room = (data = {}, id = roomId) => ({roomId: id, ...details, ...data});
 
-function fixture(request) {
+function fixture(request, options={}) {
   const nodes = new Map();
   const stored = (id) => {
     if (!nodes.has(id)) nodes.set(id, {textContent: '', checked: false, replaceChildren() {}});
@@ -31,7 +31,7 @@ function fixture(request) {
   const calls = [], titles = [];
   let closed = 0;
   const access = mountHostRoomAccess({
-    document, origin: 'https://sameend.example',
+    document, origin: 'https://sameend.example', ...options,
     request: body => {
       calls.push(body);
       return request(body);
@@ -173,4 +173,31 @@ test('Leave waits for a listing already being saved and withdraws using the exac
   await assert.rejects(leave,/Could not confirm/);
   await connect;
   assert.equal(f.stored('directory-save').disabled,false);
+});
+
+test('only the choice shown at new-room entry grants a public cover; returning to a legacy room grants nothing', async () => {
+  const states=[];
+  let enabled=false;
+  const f=fixture(async body=>{
+    if (!body) return {rooms:[room({share})]};
+    if (body.action==='cover-status') return {enabled,generation:3};
+    if (body.action==='direct-status') return {enabled:true};
+    if (body.action==='listing') {
+      enabled=body.coverEnabled===true;
+      return {saved:true,direct:true,cover:{enabled,generation:3}};
+    }
+  },{coverSupported:()=>true,onCover:(host,state)=>states.push({host,state})});
+  f.stored('entry-cover').checked=true;
+  await f.access.connect(host);
+  assert.equal(f.calls.some(body=>body?.action==='listing'),false);
+  assert.equal(f.stored('cover').checked,false);
+  await f.access.connect(host,true);
+  assert.equal(f.calls.find(body=>body?.action==='listing').coverEnabled,true);
+  assert.equal(f.stored('cover').checked,true);
+  assert.deepEqual(states.at(-1).host,host);
+  f.stored('cover').checked=false;
+  f.stored('directory-listing').onsubmit({preventDefault(){}});
+  await tick();
+  assert.equal(f.calls.filter(body=>body?.action==='listing').at(-1).coverEnabled,false);
+  assert.equal(states.at(-1).state.enabled,false);
 });

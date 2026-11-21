@@ -122,3 +122,5 @@ These decisions are proposed for Mark 2. “Accepted baseline” means the docum
 - [088 — Room presence and admission](088-room-presence-and-admission.md) records how Same End counts people and connects larger rooms.
 
 - [ADR-089 · Return to a listed room after closing the browser tab](089-return-to-a-listed-room.md)
+
+- [090 — A programme photo for a listed room](090-live-room-directory-covers.md) records the host’s choice and the lifetime of the public thumbnail.

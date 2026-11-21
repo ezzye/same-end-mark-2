@@ -18,10 +18,12 @@ test('public links are canonical and routes reject pollution and private authori
 class Element {
  constructor(tag='div'){this.tagName=tag;this.children=[];this.textContent='';this.disabled=false;this.value='';this.elements={namedItem:()=>({checked:false})};}
  append(...nodes){for(const node of nodes)node.parent=this;this.children.push(...nodes)}
+ insertBefore(node,before){const remaining=this.children.filter(c=>c!==node);const i=before?remaining.indexOf(before):remaining.length;remaining.splice(i,0,node);this.children=remaining;node.parent=this}
  replaceChildren(...nodes){this.children=[];this.append(...nodes)}
  replaceWith(node){const parent=this.parent;node.parent=parent;parent.children[parent.children.indexOf(this)]=node}
  remove(){if(this.parent)this.parent.children=this.parent.children.filter(node=>node!==this)}
  setAttribute(){} closest(){return null}
+ querySelector(selector){return this.children.find(child=>child.tagName===selector)||null}
  querySelectorAll(){return this.fields||[]}
 }
 function setup(search,rooms,hash='',options={}){
@@ -170,7 +172,9 @@ test('a public link preserves other rows while its host is absent or awaiting sc
  await tick();
  const list=page.nodes.get('directory-rooms');
  assert.equal(list.children.length,2);
- assert.match(list.children[0].children[1].textContent,/The host is away.*2 people/);
+ const badge=()=>list.children[0].children.find(n=>n.className==='directory-room-visual').children.find(n=>n.className==='directory-room-badge').textContent;
+ assert.equal(badge(),'Host away');
+ assert.match(list.children[0].children[1].textContent,/2 people/);
  assert(!list.children[0].children.some(child=>['a','form'].includes(child.tagName)));
  assert.deepEqual(page.joins,[]);
 
@@ -179,7 +183,7 @@ test('a public link preserves other rows while its host is absent or awaiting sc
  availability='waiting-for-share';
  page.poll();
  await tick();
- assert.match(list.children[0].children[1].textContent,/Waiting for screen sharing/);
+ assert.equal(badge(),'Waiting for sharing');
  assert.equal(list.children[1],otherCard);
  assert.equal(list.fields[0].value,'A message for another host');
  assert.deepEqual(page.joins,[]);
@@ -214,4 +218,52 @@ test('Home inside a room lists both rooms without joining the original public UR
  link.onclick({preventDefault(){}});
  await tick();
  assert.equal(new URLSearchParams(new URL(page.joins[0]).hash.slice(1)).get('room'),other);
+});
+
+
+test('directory previews are bounded, update in place, and discard stale responses',async()=>{
+ const previousFetch=globalThis.fetch, previousCreate=URL.createObjectURL, previousRevoke=URL.revokeObjectURL;
+ const reads=[],revoked=[];let serial=0;
+ globalThis.fetch=(url,options)=>new Promise(resolve=>reads.push({url:new URL(url),options,resolve}));
+ URL.createObjectURL=()=>`blob:test-${++serial}`;URL.revokeObjectURL=url=>revoked.push(url);
+ const response=(type='image/jpeg',size=8)=>({ok:true,headers:{get:()=>type},blob:async()=>new Blob([new Uint8Array(size)],{type})});
+ try {
+  let revision='A'.repeat(22);
+  const page=setup('',[],'',{list:()=>({rooms:[{...room(id),share:'C'.repeat(43),coverRevision:revision}]})});
+  await tick();const card=page.nodes.get('directory-rooms').children[0], visual=card.children.find(c=>c.className==='directory-room-visual');
+  assert.equal(reads.length,1);assert.equal(reads[0].url.searchParams.get('revision'),revision);assert.equal(reads[0].options.credentials,'omit');
+  page.poll();await tick();assert.equal(reads.length,1,'same revision is not fetched again');
+  revision='B'.repeat(22);page.poll();await tick();assert.equal(reads.length,2);assert.equal(page.nodes.get('directory-rooms').children[0],card);
+  reads[0].resolve(response());await tick();assert.equal(visual.querySelector('img'),null,'superseded response is discarded');
+  reads[1].resolve(response());await tick();assert.equal(visual.querySelector('img').src,'blob:test-1');
+  revision=undefined;page.poll();await tick();assert.equal(visual.querySelector('img'),null);assert.deepEqual(revoked,['blob:test-1']);
+  revision='D'.repeat(22);page.poll();await tick();reads[2].resolve(response('image/jpeg',32769));await tick();assert.equal(visual.querySelector('img'),null);
+ } finally {globalThis.fetch=previousFetch;URL.createObjectURL=previousCreate;URL.revokeObjectURL=previousRevoke}
+});
+
+test('a transient preview error retries on the next poll and leaves the join action in place',async()=>{
+  const original=globalThis.fetch;
+  let count=0;
+  globalThis.fetch=async()=>{if(++count===1) throw Error('offline');return new Response(new Uint8Array([1,2]),{headers:{'Content-Type':'image/jpeg'}})};
+  try {
+    const page=setup('',[{...room(id),share:'C'.repeat(43),coverRevision:'A'.repeat(22)}]);
+    await tick();
+    const card=page.nodes.get('directory-rooms').children[0];
+    assert(card.children.some(c=>c.textContent==='Join room'));
+    page.poll();await tick();
+    assert.equal(count,2);
+    assert(card.children.find(c=>c.className==='directory-room-visual').querySelector('img'));
+    page.poll();await tick();assert.equal(count,2);
+  } finally {globalThis.fetch=original;}
+});
+
+test('Home puts joinable rooms before away rooms and preserves the same cards when the order changes',async()=>{
+ let firstAway=true;
+ const page=setup('',[],'',{list:()=>({rooms:[{...room(id),availability:firstAway?'host-away':undefined},room(other)]})});
+ await tick();
+ const list=page.nodes.get('directory-rooms');
+ const otherCard=list.children[0];
+ assert.equal(otherCard.children[0].textContent,room(other).title);
+ firstAway=false;page.poll();await tick();
+ assert.equal(list.children[1],otherCard);
 });
