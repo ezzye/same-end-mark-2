@@ -415,6 +415,8 @@ test('welcome follows same-tab hash changes without interrupting pending actions
 test('welcome config rejects a non-boolean public creation setting',async()=>{
  await import(dataUrl+'#'+(++n));await tick();const valid=window.__membershipTest.validConfig,base={testMode:false,maxPeers:4,signalPath:'/signal'};
  assert.equal(valid({...base,publicCreation:true}),true);assert.equal(valid({...base,publicCreation:false}),true);for(const value of ['true',1,null,{}])assert.equal(valid({...base,publicCreation:value}),false);
+ assert.equal(valid({testMode:false,signalPath:'/signal',membershipPages:1}),true);
+ assert.equal(valid({testMode:false,signalPath:'/signal',membershipPages:2}),false);
 });
 
 
@@ -598,5 +600,65 @@ test('authority refusal closes the preserved peer without opening a replacement'
  const f=await recoveryFixture();try{
   const start=Socket.instances.length;globalThis.fetch=async()=>({ok:false,status:403,json:async()=>({error:'access revoked'})});
   await assert.rejects(f.api.recoverNow(),/access revoked/);assert.equal(Socket.instances.length,start);assert.equal(f.engines[0].closed,true);
+ }finally{await f.close()}
+});
+
+test('the room header counts admitted members while peer links connect independently', async () => {
+ const f=await setup(false,true);
+ try {
+  f.api.setConfig({testMode:false,signalPath:'/signal',membershipPages:1});
+  const roster=Array.from({length:10},(_,i)=>peer(String(i).padStart(16,'p')));
+  const newcomer=peer('x'.repeat(16)),replaced=roster[0];
+  const header=document.getElementById('room-people');
+  const connections=document.getElementById('room-peer-connections');
+  f.socket.emit({type:'peer-joined',peer:newcomer,revision:11});
+  f.socket.emit({...welcome(f,[],false),revision:10,participants:11,membershipPages:2});
+  f.socket.emit({type:'membership-page',revision:10,page:2,peers:roster.slice(5)});
+  f.socket.emit({type:'peer-left',id:replaced.id,revision:12});
+  await tick();
+  assert.equal(f.engines.length,0,'incomplete roster does not activate the room');
+  f.socket.emit({type:'membership-page',revision:10,page:1,peers:roster.slice(0,5)});
+  await f.join;
+  assert.equal(header.textContent,'11 people in the room');
+  assert.equal(connections.textContent,'0 peer connections from this device');
+  assert.ok(f.api.suppliers().includes(newcomer.id));
+  assert.ok(!f.api.suppliers().includes(replaced.id));
+  f.engines[0].options.onState(newcomer.id,'connected');
+  assert.equal(header.textContent,'11 people in the room');
+  assert.equal(connections.textContent,'1 peer connection from this device');
+  f.socket.emit({type:'peer-left',id:newcomer.id,revision:13});
+  assert.equal(header.textContent,'10 people in the room');
+  assert.equal(connections.textContent,'0 peer connections from this device');
+  // An open room stays usable across many changes in the roster.
+  for(let i=0;i<260;i++)f.socket.emit({type:'peer-left',id:String(i).padStart(16,'0'),revision:i+14});
+  await tick();
+  assert.equal(f.engines[0].closed,false);
+  assert.equal(header.textContent,'10 people in the room');
+  f.socket.readyState=3;
+  f.socket.onclose({code:1006});
+  assert.equal(header.textContent,'Room count unavailable');
+ } finally {await f.close()}
+});
+
+test('a keepalive roster repairs missed joins and leaves without disturbing newer links',async()=>{
+ const f=await setup(false,true);
+ try{
+  f.api.setConfig({testMode:false,signalPath:'/signal',membershipPages:1});
+  const selfId='aaaaaaaaaaaaaaaa',stayed=peer('bbbbbbbbbbbbbbbb'),left=peer('cccccccccccccccc');
+  const missed=peer('dddddddddddddddd'),newer=peer('eeeeeeeeeeeeeeee');
+  f.socket.emit({...welcome(f,[stayed,left],false),revision:3,participants:3});
+  await f.join;
+  f.engines[0].options.onState(stayed.id,'connected');
+  const refresh={type:'membership-refresh',selfId,revision:6,participants:3,peers:[],membershipPages:2};
+  f.socket.emit(refresh);
+  f.socket.emit({type:'membership-refresh-page',revision:6,page:2,peers:[missed]});
+  f.socket.emit({type:'peer-joined',peer:newer,revision:7});
+  f.socket.emit({type:'membership-refresh-page',revision:6,page:1,peers:[stayed]});
+  await tick();
+  assert.deepEqual(f.api.suppliers().sort(),[stayed.id,missed.id,newer.id].sort());
+  assert.equal(document.getElementById('room-people').textContent,'4 people in the room');
+  assert.equal(document.getElementById('room-peer-connections').textContent,'1 peer connection from this device');
+  f.socket.emit({type:'peer-joined',peer:left,revision:5});
+  assert.ok(!f.api.suppliers().includes(left.id));
  }finally{await f.close()}
 });

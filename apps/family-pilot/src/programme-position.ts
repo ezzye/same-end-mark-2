@@ -159,7 +159,7 @@ export function createProgrammePositions() {
         return !!stored && JSON.stringify(stored) === raw && (ctx.privateKey !== undefined || ctx.canForward?.() === true);
     }
     const sync = createPacedRoomSnapshot({
-        peers: () => ctx?.current() ? ctx.peers().slice(0, 8) : [],
+        peers: () => ctx?.current() ? ctx.peers() : [],
         frames: () => { purge(); const all = [...entries.values()]; if (!all.length)
             return []; const start = rotation % all.length; rotation = (start + 64) % all.length; return [...all.slice(start), ...all.slice(0, start)].map(e => JSON.stringify(e)); },
         valid: (_peer, raw) => validRaw(raw), send: (peer, raw) => ctx?.send(peer, raw) === true,
@@ -216,7 +216,7 @@ export function createProgrammePositions() {
                 if (!apply(e))
                     return;
                 const raw = JSON.stringify(e);
-                for (const peer of c.peers().slice(0, 8)) {
+                for (const peer of c.peers()) {
                     try {
                         if (validRaw(raw))
                             c.send(peer, raw);

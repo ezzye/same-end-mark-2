@@ -437,7 +437,7 @@ export function createLiveAudioRoom(o: Options) {
         p.localRecoveries++;
         p.localRecovery = {nextAt: at === undefined ? null : at + HELLO_RETRY_MS, generation:p.generation, round:p.round};
     };
-    const attach = (id: string) => { if (!active() || !id || id === o.selfId || id.length > 256 || peers.size >= 7 && !peers.has(id))
+    const attach = (id: string) => { if (!active() || !id || id === o.selfId || id.length > 256)
         return false; if (!peers.has(id))
         { peers.set(id, { hello: false, headRetries: new Map(), helloAttempt: 0, connected: false, generation: 0, round: 0, attempts: 0, nextRetry: 0, localRecoveries: 0, lastPathReset: -Infinity, headReplyAt: -Infinity, renditionReplies: {} }); subscriptions.add(id); } return sendHello(id, peers.get(id)!); };
     const reconnect = (id: string) => {

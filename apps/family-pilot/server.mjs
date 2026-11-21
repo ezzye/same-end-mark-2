@@ -10,6 +10,7 @@ import {makeRoomDirectory,approvedViewer,admittedViewerSession,rememberViewerSes
  RoomExpiredError,RoomSharingUnavailableError,viewerSharingError,isListedInvite,roomSharingMessage,reportRoomSharing} from './infra/room-directory.mjs';
 import {legacyPublisherResponse} from './infra/legacy-publisher-control.mjs';
 import {registerMemberBinding,memberBindingSnapshot} from './infra/member-bindings.mjs';
+import {bindingFrames,membershipRefreshFrames,peerSummary,welcomeFrames} from './infra/membership-frames.mjs';
 import {CHAT_ROOM_PROFILE} from './room-profile.mjs';
 import {deliverySettings,deliverySettingsFromJson} from './delivery-policy.mjs';
 import {audioDeliverySettings,audioDeliverySettingsFromJson} from './audio-delivery-policy.mjs';
@@ -87,7 +88,8 @@ export function createControlServer(options={}){
  const createSecret=options.createSecret??process.env.PILOT_CREATE_SECRET;
  if(!testMode && (typeof createSecret!=='string'||createSecret.length<16))throw Error('PILOT_CREATE_SECRET of at least 16 characters is required');
  const createHashValue=createSecret?hash(createSecret):null;
- const maxRooms=options.maxRooms??Infinity, maxPeers=options.maxPeers??8;
+ const maxRooms=options.maxRooms??Infinity;
+ const maxPeers=testMode?options.maxPeers:undefined; // Explicit bounded test fixtures only.
  const snapshot=localRoomSnapshot(options.stateFile??process.env.PILOT_STATE_FILE,createSecret,maxRooms);
  for(const room of snapshot?.load()??[])rooms.set(room.roomId,room);
  let storageFailed=false;const persist=()=>{if(storageFailed)throw Error('Local room storage unavailable');try{snapshot?.save(rooms)}catch(error){storageFailed=true;throw error}};
@@ -159,7 +161,8 @@ export function createControlServer(options={}){
    if((req.url==='/api/directory'&&['GET','POST'].includes(req.method))||(req.url==='/api/programme-listing'&&req.method==='POST')){let body={};if(req.method==='POST'){let size=0;const chunks=[];for await(const chunk of req){size+=chunk.length;if(size>2048)return reply(res,413,{error:'Request too large'});chunks.push(chunk)}try{body=JSON.parse(Buffer.concat(chunks).toString())}catch{return reply(res,400,{error:'Invalid request'})}}const result=req.url==='/api/programme-listing'?await programmeListing(body):await directory(req.method,body);return reply(res,result.status,result.data);}
    if(req.method==='GET'&&req.url==='/health')return reply(res,200,{ok:true,mediaServer:false});
  // Older cached pages require these historical wire values to recognise the coordinator.
-   if(req.method==='GET'&&req.url==='/api/config'){const built=await renditionAssets;return reply(res,200,{testMode,screenVisionAvailable:false,deliveryPolicy,audioDeliveryPolicy,...(mediaLadder?{mediaLadder:mediaLadder.config}:{}),...(holderLookup?{holderLookup:1}:{}),...(built?{renditionWorker:built.asset}:{}),signalPath:'/signal',viewerResume:true,roomSharing:1,memberHistory:1,roomChatVersion:1,chatRoomProfile:CHAT_ROOM_PROFILE,roomLifetimeHours:DAY_ROOM_HOURS,maxPeers,...(options.commentaryGenerate?{commentary:{available:true,url:`http://${req.headers.host}/api/commentary`,requestPolicy:'unmetered',intervalMs:30000,maxRequests:240,...(options.commentaryEditor===true?{editor:1,richerFeed:1}:{})}}:{})});}
+   // Older cached clients require maxPeers in config before connecting.
+   if(req.method==='GET'&&req.url==='/api/config'){const built=await renditionAssets;return reply(res,200,{testMode,screenVisionAvailable:false,deliveryPolicy,audioDeliveryPolicy,...(mediaLadder?{mediaLadder:mediaLadder.config}:{}),...(holderLookup?{holderLookup:1}:{}),...(built?{renditionWorker:built.asset}:{}),signalPath:'/signal',viewerResume:true,roomSharing:1,memberHistory:1,roomChatVersion:1,chatRoomProfile:CHAT_ROOM_PROFILE,roomLifetimeHours:DAY_ROOM_HOURS,maxPeers:maxPeers??8,membershipPages:1,...(options.commentaryGenerate?{commentary:{available:true,url:`http://${req.headers.host}/api/commentary`,requestPolicy:'unmetered',intervalMs:30000,maxRequests:240,...(options.commentaryEditor===true?{editor:1,richerFeed:1}:{})}}:{})});}
    if(req.method==='POST'&&req.url==='/api/commentary'&&options.commentaryGenerate){
     const chunks=[];let size=0;for await(const chunk of req){size+=chunk.length;if(size>20000)return reply(res,413,{code:'COMMENTARY_SIZE'});chunks.push(chunk)}
     const endpoint=makeCommentaryHandler({store:aiStore,requestStore:options.commentaryRequestStore,generate:options.commentaryGenerate,origin:`http://${req.headers.host}`,roomKeyForId:id=>typeof id==='string'&&/^[A-Za-z0-9_-]{22}$/.test(id)?'ROOM#'+id:undefined});
@@ -205,6 +208,7 @@ export function createControlServer(options={}){
   let member=null,room=null,count=0,controlBytes=0,windowAt=Date.now();
   const authDeadline=setTimeout(()=>ws.terminate(),10000);
   ws.on('error',()=>{});
+  ws.on('pong',()=>{if(member)member.awaitingPong=false;});
   ws.on('message',async(raw,binary)=>{
    try{
     if(storageFailed)throw Error('Local room storage unavailable');
@@ -212,7 +216,7 @@ export function createControlServer(options={}){
     if(Date.now()-windowAt>1000){windowAt=Date.now();count=0;controlBytes=0}controlBytes+=raw.length;if(++count>100||controlBytes>128*1024)throw Error('Rate limit');
     const m=JSON.parse(raw.toString());
     if(!member){
-     if(!(exact(m,['type','roomId','token','sourceKey','forwarding','viewerSessionKey','roomChatVersion','resume'])&&m.profile===undefined||joinV2(m,['type','roomId','token','sourceKey','forwarding','profile'],['viewerSessionKey','roomChatVersion','resume']))||(m.resume!==undefined&&typeof m.resume!=='boolean')||(m.roomChatVersion!==undefined&&m.roomChatVersion!==1)||(m.profile===CHAT_ROOM_PROFILE&&m.roomChatVersion!==1)||(m.viewerSessionKey!==undefined&&!safeKey(m.viewerSessionKey))||m.type!=='auth'||m.profile===PROFILE_V2&&typeof m.forwarding!=='boolean'||typeof m.roomId!=='string'||!safeKey(m.sourceKey))throw Error('Invalid join');
+     if(!(exact(m,['type','roomId','token','sourceKey','forwarding','viewerSessionKey','roomChatVersion','resume','membershipPages'])&&m.profile===undefined||joinV2(m,['type','roomId','token','sourceKey','forwarding','profile'],['viewerSessionKey','roomChatVersion','resume','membershipPages']))||(m.membershipPages!==undefined&&m.membershipPages!==1)||(m.resume!==undefined&&typeof m.resume!=='boolean')||(m.roomChatVersion!==undefined&&m.roomChatVersion!==1)||(m.profile===CHAT_ROOM_PROFILE&&m.roomChatVersion!==1)||(m.viewerSessionKey!==undefined&&!safeKey(m.viewerSessionKey))||m.type!=='auth'||m.profile===PROFILE_V2&&typeof m.forwarding!=='boolean'||typeof m.roomId!=='string'||!safeKey(m.sourceKey))throw Error('Invalid join');
      expireRooms();room=rooms.get(m.roomId);
      if(!room||room.expiresAtMs<=Date.now()||m.sourceKey!==room.sourceKey||m.profile!==room.profile){
       const ended=expiredRoomLinks.get(m.roomId);
@@ -228,12 +232,17 @@ export function createControlServer(options={}){
       const sharingError=viewerSharingError(room,sessionHash,m.token,m.resume);
       if(sharingError)throw sharingError;
      }
-     if(sessionHash&&role!=='viewer')throw Error('Join unavailable');const previous=sessionHash?[...room.members.values()].find(p=>p.role==='viewer'&&p.sessionHash===sessionHash):undefined;if(!role){if(room.profile===CHAT_ROOM_PROFILE)throw new RoomUnavailableError('This room is unavailable.');throw Error('Join unavailable')}if(role==='host'&&[...room.members.values()].some(p=>p.role==='host')){if(room.profile===CHAT_ROOM_PROFILE)throw new OwnerActiveError('Your room is open in another tab. Close that tab and try again.');throw Error('Join unavailable')}if(room.members.size-(previous?1:0)>=maxPeers)throw new RoomCapacityError();if(previous){room.members.delete(previous.id);room.membershipRevision++;for(const p of room.members.values())send(p.ws,{type:'peer-left',id:previous.id,revision:room.membershipRevision});previous.ws.close(1000,'Viewer replaced');}
-     if(role==='host'){room.pendingUntil=null;room.started=true;}else rememberViewerSession(room,sessionHash,m.token);persist();release();member={id:encode(12),role,forwarding:role==='host'||m.forwarding===true,...(m.roomChatVersion===1?{roomChatVersion:1}:{}),ws,...(sessionHash?{sessionHash}:{})};
-     room.members.set(member.id,member);room.membershipRevision++;clearTimeout(authDeadline);
-     const turn=options.turnProvider?await Promise.resolve().then(()=>options.turnProvider(`${room.roomId}:${member.id}`)).catch(()=>null):null;if(rooms.get(room.roomId)!==room||room.members.get(member.id)!==member||room.expiresAtMs<=Date.now()||ws.readyState!==WebSocket.OPEN)return;const peers=[...room.members.values()].filter(p=>p!==member).map(({id,role,forwarding,roomChatVersion})=>({id,role,forwarding,...(roomChatVersion===1?{roomChatVersion:1}:{})}));
-     const welcome={type:'welcome',roomId:room.roomId,selfId:member.id,role,sourceKey:room.sourceKey,expiresAtMs:room.expiresAtMs,peers,iceServers:[...iceServers,...(turn?.iceServers||[])],...(options.turnProvider?{iceRefresh:true,iceStaticCount:iceServers.length}:{}),...(turn?{iceExpiresAtMs:turn.expiresAtMs}:{}),head:room.head,revision:room.membershipRevision,...(room.profile?{profile:room.profile}:{})};if(Buffer.byteLength(JSON.stringify(welcome))>30*1024&&turn){welcome.iceServers=iceServers;delete welcome.iceExpiresAtMs;}send(ws,welcome);
-     for(const p of room.members.values())if(p!==member)send(p.ws,{type:'peer-joined',peer:{id:member.id,role,forwarding:member.forwarding,...(member.roomChatVersion===1?{roomChatVersion:1}:{})},revision:room.membershipRevision});
+     if(sessionHash&&role!=='viewer')throw Error('Join unavailable');const previous=sessionHash?[...room.members.values()].find(p=>p.role==='viewer'&&p.sessionHash===sessionHash):undefined;if(!role){if(room.profile===CHAT_ROOM_PROFILE)throw new RoomUnavailableError('This room is unavailable.');throw Error('Join unavailable')}if(role==='host'&&[...room.members.values()].some(p=>p.role==='host')){if(room.profile===CHAT_ROOM_PROFILE)throw new OwnerActiveError('Your room is open in another tab. Close that tab and try again.');throw Error('Join unavailable')}if(maxPeers!==undefined&&room.members.size-(previous?1:0)>=maxPeers)throw new RoomCapacityError();if(previous){room.members.delete(previous.id);room.membershipRevision++;for(const p of room.members.values())send(p.ws,{type:'peer-left',id:previous.id,revision:room.membershipRevision});previous.ws.close(1000,'Viewer replaced');}
+     if(role==='host'){room.pendingUntil=null;room.started=true;}else rememberViewerSession(room,sessionHash,m.token);persist();release();member={id:encode(12),role,forwarding:role==='host'||m.forwarding===true,...(m.roomChatVersion===1?{roomChatVersion:1}:{}),ws,membershipPages:m.membershipPages,...(sessionHash?{sessionHash}:{})};
+     room.members.set(member.id,member);
+     const revision=++room.membershipRevision;
+     clearTimeout(authDeadline);
+     const turn=options.turnProvider?await Promise.resolve().then(()=>options.turnProvider(`${room.roomId}:${member.id}`)).catch(()=>null):null;
+     if(rooms.get(room.roomId)!==room||room.members.get(member.id)!==member||room.expiresAtMs<=Date.now()||ws.readyState!==WebSocket.OPEN)return;
+     const peers=[...room.members.values()].filter(p=>p!==member&&p.ws.readyState===WebSocket.OPEN).map(peerSummary);
+     const welcome={type:'welcome',roomId:room.roomId,selfId:member.id,role,sourceKey:room.sourceKey,expiresAtMs:room.expiresAtMs,peers,iceServers:[...iceServers,...(turn?.iceServers||[])],...(options.turnProvider?{iceRefresh:true,iceStaticCount:iceServers.length}:{}),...(turn?{iceExpiresAtMs:turn.expiresAtMs}:{}),head:room.head,revision:room.membershipRevision,...(room.profile?{profile:room.profile}:{})};
+     for(const frame of welcomeFrames(welcome,{iceServers,paged:member.membershipPages===1}))send(ws,frame);
+     for(const p of room.members.values())if(p!==member)send(p.ws,{type:'peer-joined',peer:peerSummary(member),revision});
      return;
     }
     if(room.expiresAtMs<=Date.now()||room.members.get(member.id)!==member)throw Error('Room expired or member replaced');
@@ -257,17 +266,17 @@ export function createControlServer(options={}){
     if(holderLookup&&room.profile===CHAT_ROOM_PROFILE&&m.type==='holder-lookup'){
      if(holderLookupValid(m)){
       let peers=[];if(holderLookupAllowed(member,Date.now())){
-       if(options.holderDirectory){try{const found=await options.holderDirectory.lookup({roomId:room.roomId,memberId:member.id,hash:m.hash,now:Date.now()});if(Array.isArray(found))peers=found.filter(id=>{const p=room.members.get(id);return id!==member.id&&p&&p.ws.readyState===WebSocket.OPEN&&(p.role==='host'||p.forwarding)&&p.holderExpiresAt>Date.now()}).slice(0,maxPeers)}catch{}}
-       else peers=findHolders([...room.members.values()].filter(p=>p.ws.readyState===WebSocket.OPEN),member.id,m.hash,Date.now());
+       if(options.holderDirectory){try{const found=await options.holderDirectory.lookup({roomId:room.roomId,memberId:member.id,hash:m.hash,now:Date.now()});if(Array.isArray(found))peers=found.filter(id=>{const p=room.members.get(id);return id!==member.id&&p&&p.ws.readyState===WebSocket.OPEN&&(p.role==='host'||p.forwarding)&&p.holderExpiresAt>Date.now()}).slice(0,64)}catch{}}
+       else peers=findHolders([...room.members.values()].filter(p=>p.ws.readyState===WebSocket.OPEN),member.id,m.hash,Date.now()).slice(0,64);
       }
       if(rooms.get(room.roomId)===room&&room.members.get(member.id)===member&&room.expiresAtMs>Date.now()&&ws.readyState===WebSocket.OPEN&&ws.bufferedAmount<512*1024)ws.send(JSON.stringify({type:'holder-result',hash:m.hash,peers}));
      }return;
     }
     if(m.type==='member-bind'&&exactV2(m,['type','key'])&&room.profile===CHAT_ROOM_PROFILE){
      if(!registerMemberBinding(room,member,m.key,Date.now()))return;persist();member.memberBindingSubscribed=true;
-     const snapshot=memberBindingSnapshot(room);for(const peer of room.members.values())if(peer.memberBindingSubscribed)send(peer.ws,snapshot);return;
+     const snapshot=memberBindingSnapshot(room);for(const peer of room.members.values())if(peer.memberBindingSubscribed)for(const frame of bindingFrames(snapshot,peer.membershipPages===1))send(peer.ws,frame);return;
     }
-    if(m.type==='member-bindings-sync'&&exactV2(m,['type'])&&room.profile===CHAT_ROOM_PROFILE){const time=Date.now();if(member.memberBindingSyncAt!==undefined&&time-member.memberBindingSyncAt<1000)return;member.memberBindingSyncAt=time;member.memberBindingSubscribed=true;send(ws,memberBindingSnapshot(room));return;}
+    if(m.type==='member-bindings-sync'&&exactV2(m,['type'])&&room.profile===CHAT_ROOM_PROFILE){const time=Date.now();if(member.memberBindingSyncAt!==undefined&&time-member.memberBindingSyncAt<1000)return;member.memberBindingSyncAt=time;member.memberBindingSubscribed=true;for(const frame of bindingFrames(memberBindingSnapshot(room),member.membershipPages===1))send(ws,frame);return;}
     const legacyResponse=legacyPublisherResponse(m,room,member,Date.now());
     if(legacyResponse!==undefined){
      if(legacyResponse)send(ws,legacyResponse);
@@ -278,18 +287,33 @@ export function createControlServer(options={}){
      const target=room.members.get(m.to);if(target&&target!==member)send(target.ws,{type:'signal',from:member.id,data:m.data});return;
     }
     if(m.type==='head'&&member.role==='host'){if(room.profile===CHAT_ROOM_PROFILE)throw Error('Head prohibited');
-     if(!exact(m,['type','head']))throw Error('Invalid head');const head=room.profile===PROFILE_V2?validateHeadV2(m.head,room.roomId,room.sourceKey):validateHead(m.head,room.roomId);if(room.profile===PROFILE_V2){if(!shouldAcceptHeadV2(head,room.head))return;validateHeadTransitionV2(head,room.head);validateWelcomeCapacityV2(head,room.roomId,room.sourceKey,room.expiresAtMs,iceServers,maxPeers);}
+     if(!exact(m,['type','head']))throw Error('Invalid head');const head=room.profile===PROFILE_V2?validateHeadV2(m.head,room.roomId,room.sourceKey):validateHead(m.head,room.roomId);if(room.profile===PROFILE_V2){if(!shouldAcceptHeadV2(head,room.head))return;validateHeadTransitionV2(head,room.head);validateWelcomeCapacityV2(head,room.roomId,room.sourceKey,room.expiresAtMs,iceServers);}
      else if(head.sequence<=room.lastHeadSequence||room.epochId&&room.epochId!==head.epochId)throw Error('Stale live metadata');
      room.head=head;room.epochId=head.epochId;room.lastHeadSequence=head.sequence;
      for(const p of room.members.values())if(p!==member)send(p.ws,{type:'head',head});return;
     }
-    if(m.type==='ping'&&exact(m,['type'])){send(ws,{type:'pong'});return}
+    if(m.type==='ping'){
+     if(exact(m,['type'])){send(ws,{type:'pong'});return;}
+     if(member.membershipPages===1&&exactV2(m,['type','membershipSync'])&&m.membershipSync===1){
+      const peers=[...room.members.values()].filter(p=>p!==member&&p.ws.readyState===WebSocket.OPEN).map(peerSummary);
+      for(const frame of membershipRefreshFrames(member.id,room.membershipRevision,peers))send(ws,frame);
+      return;
+     }
+    }
     throw Error('Operation denied');
    }catch(error){send(ws,error instanceof RoomSharingUnavailableError||error instanceof RoomExpiredError?{type:'error',message:error.message,code:error.code}:error instanceof RoomCapacityError||error instanceof RoomUnavailableError||error instanceof OwnerActiveError?{type:'error',message:error.message,code:error instanceof RoomCapacityError?'room-full':error instanceof OwnerActiveError?'owner-active':'room-unavailable'}:{type:'error',message:'Control request rejected'});ws.close(1008,'Request rejected')}
   });
   ws.on('close',()=>{release();clearTimeout(authDeadline);if(member&&room&&rooms.get(room.roomId)===room&&room.members.get(member.id)===member){room.members.delete(member.id);room.membershipRevision++;for(const p of room.members.values())send(p.ws,{type:'peer-left',id:member.id,revision:room.membershipRevision});if(room.started&&room.members.size===0&&room.profile!==CHAT_ROOM_PROFILE){rooms.delete(room.roomId);try{persist()}catch{}}}});
  });
- const sweep=setInterval(()=>{try{expireRooms()}catch{}},10000);sweep.unref();
+ const sweep=setInterval(()=>{
+  try{expireRooms()}catch{}
+  for(const room of rooms.values())for(const member of room.members.values()){
+   if(member.ws.readyState!==WebSocket.OPEN)continue;
+   if(member.awaitingPong){member.ws.terminate();continue;}
+   member.awaitingPong=true;
+   member.ws.ping();
+  }
+ },15000);sweep.unref();
  server.on('close',()=>{clearInterval(sweep);for(const ws of wss.clients)ws.terminate();wss.close()});
  return {server,close:async()=>{const closed=[...wss.clients].map(ws=>new Promise(resolve=>{if(ws.readyState===WebSocket.CLOSED)return resolve();ws.once('close',resolve);ws.terminate()}));await Promise.all(closed);await new Promise(resolve=>server.close(resolve));if(storageFailed)throw Error('Local room storage unavailable')},rooms};
 }

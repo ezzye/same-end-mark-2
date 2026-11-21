@@ -82,7 +82,7 @@ const syncing=new Map<string,symbol>(), restoreAnnouncements=new Map<string,Set<
  const clearFragments=(id:string)=>{fragments.delete(id)};
  const renditions=new RenditionFamilyMap(),childParents=new Map<string,string>(),renditionPeers=new Set<string>(),ladderPeers=new Set<string>(),ladderHello=new Set<string>(),helloSent=new Set<string>(),helloAnswered=new Set<string>();
  const ladderAttempts=new Map<string,{at:number;count:number}>();
- const PARENT_RETRY_INTERVAL_MS=3000, PARENT_RETRY_WINDOW_MS=45000, PARENT_RETRY_LIMIT=3, PARENT_RETRY_PEER_LIMIT=8;
+ const PARENT_RETRY_INTERVAL_MS=3000, PARENT_RETRY_WINDOW_MS=45000, PARENT_RETRY_LIMIT=3;
  type ParentRetry={card:ClipCard;attempts:number;nextAt:number|null;startedAt:number};
  const parentRetries=new Map<string,Map<string,ParentRetry>>();
  const negotiationRetries=new Map<string,Map<string,{nextAt:number|null}>>(), negotiationAttempts=new Map<string,Map<string,number>>(), awaitingAck=new Set<string>();
@@ -163,7 +163,6 @@ const syncing=new Map<string,symbol>(), restoreAnnouncements=new Map<string,Set<
   if(!c?.current()||!c.peers().includes(peer)||cards.get(card.clipId)!==card||card.expiresAtMs<=Date.now()||t===undefined)return;
   let pending=parentRetries.get(peer);
   if(!pending){
-   if(parentRetries.size>=PARENT_RETRY_PEER_LIMIT)return;
    pending=new Map();parentRetries.set(peer,pending);
   }
   const prior=pending.get(card.clipId);

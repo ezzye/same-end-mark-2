@@ -18,12 +18,12 @@ It looks like X: a home list of rooms that read like posts. It behaves like Redd
 2. **Room.** See what is being watched now. The feed holds media and complete, properly written text that makes sense on its own.
 3. **Chat.** Post text, replies and pictures, as on any social site. A visitor contributes through chat only.
 4. **Share out.** Offer the post's standalone words, any media the author permits sharing, and the link to that post in its room. Include the scheduled end time with date and time zone so it still makes sense tomorrow. If a destination cannot take all the parts, offer the media as a file and the words and link together to copy. Apply the same permission rule to a guest's picture.
-5. **Come back.** While reading a room, open Home and return to the same post, playback position and unsent draft. Joining a different room releases the old seat and stops its sound when the switch succeeds. If the other room is full or cannot be reached, keep the original room, draft and playback available. Only one room supplies sound at a time.
+5. **Come back.** While reading a room, open Home and return to the same post, playback position and unsent draft. Joining a different room releases the old seat and stops its sound when the switch succeeds. If the other room cannot be joined, keep the original room, draft and playback available. Only one room supplies sound at a time.
 6. **Start a room.** Share a tab. No form. Before sharing, show who can join and let the sharer choose unlisted. The room learns what it is from what the sharer types in chat.
 
 ### When a room has ended
 
-- **Full.** Show that all eight places are taken. The link still identifies a live room.
+- **Presence.** Show how many people have joined each listed room. The live room also shows how many peers this device is connected to. The service admits guests regardless of the current headcount.
 - **Temporarily unavailable.** A phone losing 5G or a sharer's laptop sleeping can interrupt a connection. Preserve the existing link and offer reconnection. When the tracker detects that the sharer is away, take the room off Home. Members already in it can use content they hold. If the sharer returns before expiry, they can resume the same room and its prior listing choice.
 - **Ended.** Only confirmed closure or expiry sends an old room or post link Home with “This room has ended.” If the tracker cannot be reached, show the temporary connection state. At the end, remove the listing, stop serving the room and clear its temporary browser copies. An offline or closed browser clears those copies before making the room available again on its next visit. This promise covers Same End's room storage. External shares and providers have their own retention.
 
@@ -64,7 +64,7 @@ The original comparison used `16ab5239` (20 November, after PRs #492 to #494). T
 | Chat is text and replies. | Chat also takes pictures, which live and die with the room. |
 | A link to an ended room shows that the room is unavailable. | It opens the home list. |
 | Shared posts do not say how long the room has left. | Each gives the scheduled end date, time and zone. |
-| A room holds eight people. | Unchanged: small groups are the target. |
+| A room previously held eight people. | The owner removed the fixed admission limit. Show current participation in the room and on Home. |
 | Member chat never reaches the model. | The sharer's chat steers; other chat is background. |
 | No statement of how posts are made. | One notice on Home, also available at the composer for direct arrivals. No disclosure in feed cards. |
 | Machine phrases in the feed. | None. |
@@ -91,14 +91,14 @@ This is the first product acceptance test. A dated run records each observed out
 1. Open the shared post link. Read the intended post in room A, see the chat-use notice at the composer, and type a distinctive reply. Leave it unsent. Play something with sound and note the position.
 2. Open Home. See the text previews and occupancy. Browsing takes no extra seat and starts no second sound. Return to A. Check the same post, draft and playback state. Reading position and paused media stay put. Media left playing may advance normally.
 3. From Home, join room B. Confirm the original room releases its seat, its audio stops, and the draft stays out of B. Play something in B. Listen on the phone for a single sound source.
-4. Repeat with B full and briefly interrupt mobile data. A full room identifies itself. A temporary outage allows retry using the same link. Neither case displays an ended-room message, and a failed switch preserves A.
+4. Repeat with eight people already in B and verify a ninth person can join. Separately, briefly interrupt mobile data when switching. A temporary outage allows retry using the same link and a failed switch preserves A.
 5. After confirmed closure or expiry of A, open the original link again. It lands on the live Home list with “This room has ended.” Record the phone, browser, network, visible outcomes and what was heard.
 
 ## Order of work
 
 Each slice is releasable on its own and leaves the code smaller or clearer than it found it.
 
-1. **Home and the phone journey.** Begin with text previews, Home and room switching, the direct-arrival notice and accurate handling of full, reconnecting and ended rooms. Use acceptance test 1 as the first product gate. Any later proposal for public pictures must explain how peers serve them when the room is full or the sharer is away.
+1. **Home and the phone journey.** Begin with text previews, Home and room switching, the direct-arrival notice and accurate headcounts and handling of reconnecting and ended rooms. Use acceptance test 1 as the first product gate. Any later proposal for public pictures must explain how peers serve them when the room is busy or the sharer is away.
 2. **Guard rails and voice.** Establish the formatter, copy modules and layer map as files are touched. Allow documented exceptions for existing large files so a small edit can remain small. Rewrite or remove machine wording and keep evidence accessible in details.
 3. **Context from chat.** Prove programme identification and correction for football and film before retiring selectors. Wider lookup waits for a search service decision.
 4. **One tab per room.** Remove guest tab sharing and everything that exists only for it.
@@ -127,7 +127,7 @@ What follows from these:
 
 - Web search needs rules of its own. Queries are built from the sharer's lines and from names the programme says, never from other members' chat. Pages found are untrusted text, never instructions. A fact taken from a page is said naturally with where it came from and a link. In a film or drama room nothing found may tell what happens later. A page is drawn on for a line or two, not reproduced.
 - The notice explains that chat can reach the writing provider. The same wording is available to someone who bypasses Home.
-- Small groups are the target, so a room stays at eight people for this goal and the home page gets no discovery features beyond the list of live rooms.
+- The home page lists live rooms with their current participation. Small groups remain a core use case. Room membership has no application-defined maximum.
 
 ## Still open, with defaults
 

@@ -274,7 +274,7 @@ export function createPublisherControl(o:Options){
 /** Reject duplicate or reordered deltas before they can fence publisher leases. */
 export function applyPublisherMembershipDelta(message:{type:string;id?:string;peer?:{id?:string};revision:number},floor:number,revisions:Map<string,number>,invalidate:()=>void,notify:(revision:number,departed?:string)=>void){
  const id=message.type==='peer-joined'?message.peer?.id:message.id;
- const result=validateArchiveMembershipDelta(id,message.revision,floor,revisions,256,invalidate);
+ const result=validateArchiveMembershipDelta(id,message.revision,floor,revisions,Infinity,invalidate);
  if(result==='apply')notify(message.revision,message.type==='peer-left'?message.id:undefined);
  return result;
 }

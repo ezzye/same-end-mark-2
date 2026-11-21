@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {build} from 'esbuild';
 import Module from 'node:module';
 import {webcrypto} from 'node:crypto';
+import {bindingFrames} from '../infra/membership-frames.mjs';
 import {registerMemberBinding,memberBindingSnapshot} from '../infra/member-bindings.mjs';
 if(!globalThis.crypto)globalThis.crypto=webcrypto;
 const {outputFiles}=await build({entryPoints:['src/member-history.ts'],bundle:true,platform:'node',format:'cjs',write:false});
@@ -25,9 +26,23 @@ test('forged payloads, room and binding changes, expired records and obsolete se
 test('local storage bytes require fresh coordinator binding, and relay opt-out is honored',()=>{
  const alice=fixture(a),bob=fixture(b),carol=fixture(c),snap=snapshot({id:a,...alice},{id:b,...bob},{id:c,...carol});assert(alice.h.snapshot(snap));const post=entry(),raw=alice.h.create(post);bob.h.restore(raw);assert.equal(bob.delivered.length,0);assert(bob.h.snapshot(snap));bob.h.restore(raw);assert.equal(bob.delivered[0].own,false);bob.relay(false);bob.h.receive(c,JSON.stringify({type:'member-history-request/1',selected:`text:${a}:${post.id}`}));assert.equal(bob.wires.filter(([p,r])=>p===c&&JSON.parse(r).type==='member-post/1').length,0);
 });
-test('coordinator binding is immutable, limited, scoped to session and does not include private material',()=>{
+test('coordinator binding is immutable and pages retain departed authors beyond 64 registrations',()=>{
  const alice=fixture(a),room={roomId,expiresAtMs:until},member={id:a,role:'viewer'};assert(registerMemberBinding(room,member,alice.h.key,1000));assert.equal(registerMemberBinding(room,member,alice.h.key,1001),false);assert.throws(()=>registerMemberBinding(room,member,fixture(b).h.key,1001));const snap=memberBindingSnapshot(room);assert.equal(snap.records[0].peerId,a);assert.equal(snap.records[0].key,alice.h.key);assert(!JSON.stringify(snap).includes('private'));
- for(let i=0;i<63;i++)registerMemberBinding(room,{id:i.toString(16).padStart(16,'0'),role:'viewer'},alice.h.key,1001);assert.throws(()=>registerMemberBinding(room,{id:'ZZZZZZZZZZZZZZZZ',role:'viewer'},alice.h.key,1001));
+ for(let i=0;i<63;i++)registerMemberBinding(room,{id:i.toString(16).padStart(16,'0'),role:'viewer'},alice.h.key,1001);
+ const bob=fixture(b);
+ assert(registerMemberBinding(room,{id:b,role:'viewer'},bob.h.key,1001));
+ const [first,second]=bindingFrames(memberBindingSnapshot(room),true);
+ assert.equal(first.records.length,64);
+ assert.equal(second.records.length,1);
+ assert.equal(bob.h.snapshot(second),false,'no partial signing authority');
+ assert(bob.h.snapshot(first),'pages can arrive out of order');
+ assert(bob.h.isReady());
+ assert.equal(alice.h.snapshot(first),false);
+ assert(alice.h.snapshot(second));
+ alice.h.receive(b,bob.h.create(entry(b)));
+ assert.equal(alice.delivered[0].author,b);
+ bob.h.receive(a,alice.h.create(entry(a)));
+ assert.equal(bob.delivered[0].author,a);
 });
 test('selected signed item survives bounded churn and is sent before recent posts',()=>{
  const alice=fixture(a),bob=fixture(b),snap=snapshot({id:a,...alice},{id:b,...bob});assert(alice.h.snapshot(snap));assert(bob.h.snapshot(snap));const first=entry(),original=alice.h.create(first);assert(alice.h.remember(original));const ref=`text:${a}:${first.id}`;assert(alice.h.pin(ref));for(let i=0;i<45;i++){const e=entry();e.text=`message ${i}`;assert(alice.h.remember(alice.h.create(e)))}assert(alice.h.retained().length<=40);assert(alice.h.has(ref));bob.select(ref);bob.h.ready(a);alice.h.receive(b,bob.wires.pop()[1]);const offered=alice.wires.filter(([p,r])=>p===b&&JSON.parse(r).type==='member-post/1');assert.equal(offered[0][1],original);assert(offered.length<=9);

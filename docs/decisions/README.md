@@ -119,3 +119,4 @@ These decisions are proposed for Mark 2. “Accepted baseline” means the docum
 - [085 — The sharer names the programme in chat](085-the-sharer-names-the-programme-in-chat.md) records declaration and correction, guest privacy and the proposed cap for future web search.
 - [086 — One shared tab per room](086-one-tab-per-room.md) records host-only capture, local sound and room link behaviour.
 - [087 — Share one post to several sites](087-post-to-each-site-in-turn.md) records destination progress, attaching selected files and turning sound into a shareable video.
+- [088 — Room presence and admission](088-room-presence-and-admission.md) records how Same End counts people and connects larger rooms.

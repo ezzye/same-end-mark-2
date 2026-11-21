@@ -20,8 +20,14 @@ test('peer fairness, stale jobs and session close release pending promises',asyn
  const hold=arbiter.register(block,'p1','essential'),one=arbiter.register(p1,'p1','essential'),two=arbiter.register(p2,'p2','essential');
  try{const first=one.send('a',()=>true),again=one.send('b',()=>true),second=two.send('c',()=>true);block.bufferedAmount=0;await delay();await Promise.all([first,again,second]);assert.deepEqual(out,[['p1','a'],['p2','c'],['p1','b']]);block.bufferedAmount=65536;const stale=one.send('stale',()=>false);await assert.rejects(stale,/current/);const pending=one.send('pending',()=>true);arbiter.close();await assert.rejects(pending,/closed/)}finally{hold.close();arbiter.close()}
 });
-test('per-session peer and channel limits fail explicitly',()=>{
- const arbiter=createSharedSendArbiter(),out=[];try{for(let i=0;i<7;i++)arbiter.register(channel(String(i),out),'p'+i,'essential');assert.throws(()=>arbiter.register(channel('extra',out),'p7','essential'),/registration/)}finally{arbiter.close()}
+test('each peer gets independent channel registration and shares the session byte budget',()=>{
+ const arbiter=createSharedSendArbiter(),out=[];
+ try {
+  for(let i=0;i<70;i++)assert(arbiter.register(channel(String(i),out),'p'+i,'essential').trySend('hello',()=>true));
+  assert.equal(out.length,70);
+  for(let i=1;i<9;i++)arbiter.register(channel(String(i),out),'p0','essential');
+  assert.throws(()=>arbiter.register(channel('extra',out),'p0','essential'),/registration/);
+ }finally{arbiter.close()}
 });
 test('queue admission, deadline and channel retirement remain bounded',async()=>{
  const events=[],arbiter=createSharedSendArbiter(),block=channel('block',events),ch=channel('work',events);block.bufferedAmount=65536;const held=arbiter.register(block,'p','essential'),work=arbiter.register(ch,'p','optional');

@@ -12,3 +12,9 @@ test('over-capacity repair eventually includes the later frames for each receive
  for(const peer of ['p','q'])assert.deepEqual(f.sent.filter(x=>x.p===peer).map(x=>x.raw),f.frames);
  f.sync.forget('p');f.sync.start('p');assert.equal(f.sent.at(-1).raw,f.frames[0]);f.sync.clear();
 });
+
+test('later peers get the next repair turn while concurrent sends stay bounded',()=>{
+ const f=fixture(1);f.peers=Array.from({length:20},(_,i)=>'p'+i);
+ for(let i=0;i<3;i++){f.sync.tick();f.advance(45000)}
+ assert.equal(new Set(f.sent.map(x=>x.p)).size,20);f.sync.clear();
+});

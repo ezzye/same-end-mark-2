@@ -215,3 +215,40 @@ test('local day room opts in, keeps its invitation after the owner leaves, and r
   assert.equal(expired.code,'room-unavailable');
  }finally{await f.end();t.mock.timers.reset()}
 });
+
+test('local room welcomes more than eight and reports ready membership after a disconnect',async()=>{
+ const f=await fixture();
+ try{
+  const {body:room}=await create(f);
+  const host=await wsOpen(f),connected=receive(host);
+  host.send(JSON.stringify({type:'auth',roomId:room.roomId,token:room.hostToken,sourceKey,forwarding:true,membershipPages:1}));
+  const welcome=await connected;
+  assert.equal(welcome.participants,1);
+  const action=(action,rest)=>fetch(f.base+'/api/directory',{method:'POST',body:JSON.stringify({
+   action,roomId:room.roomId,...rest
+  })});
+  const listing=await action('listing',{listed:true,title:'Fixture',description:'Local ready members',
+   host:'Host',hostToken:room.hostToken});
+  assert.equal(listing.status,200);
+  const guests=[];
+  for(let i=0;i<10;i++){
+   const [socket,member]=await join(f,room,room.viewerToken);
+   assert.equal(member.participants,i+2);
+   assert.equal(member.peers.length,i+1);
+   guests.push(socket);
+  }
+  const count=async()=>((await (await fetch(f.base+'/api/directory')).json()).rooms[0]).participants;
+  assert.equal(await count(),11);
+  const left=receive(host);
+  guests.at(-1).close();
+  assert.equal((await left).type,'peer-left');
+  assert.equal(await count(),10);
+  const reconciled=receive(host);
+  host.send(JSON.stringify({type:'ping',membershipSync:1}));
+  const snapshot=await reconciled;
+  assert.equal(snapshot.type,'membership-refresh');
+  assert.equal(snapshot.participants,10);
+  assert.equal(snapshot.peers.length,9);
+  assert.equal(snapshot.selfId,welcome.selfId);
+ }finally{await f.end()}
+});

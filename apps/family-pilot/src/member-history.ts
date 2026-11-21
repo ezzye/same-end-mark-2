@@ -6,6 +6,7 @@ import {memberTextParent} from './member-text-parent';
 
 // Membership bindings arrive only over this room's authenticated coordinator
 // connection. Envelopes cannot nominate their own verification key.
+const BINDING_PAGE_SIZE=64;
 type Binding={peerId:string;role:'host'|'viewer';key:string;issuedAtMs:number};
 type Envelope={type:'member-post/1';roomId:string;author:string;id:string;name:string;text:string;role:'host'|'viewer';parent:ParentRef|null;issuedAtMs:number;expiresAtMs:number;signature:string};
 const peer=(x:unknown):x is string=>typeof x==='string'&&/^[A-Za-z0-9_-]{16}$/.test(x);
@@ -16,6 +17,7 @@ const ref=(e:Pick<Envelope,'author'|'id'>)=>`text:${e.author}:${e.id}`;
 export function createMemberHistory(o:{roomId:string;selfId:string;role:'host'|'viewer';expiresAtMs:number;current:()=>boolean;send:(peer:string,raw:string)=>boolean;peers:()=>string[];selected:()=>string|undefined;canRelay:()=>boolean;deliver:(e:FeedEntry)=>boolean;persist:(raw:string)=>void;persistPin:(ref:string)=>void;sync:()=>void;now?:()=>number}) {
  const now=o.now??Date.now,secret=crypto.getRandomValues(new Uint8Array(32)),key=b64(ed25519.getPublicKey(secret));
  let revision=-1,bound=false,closed=false,lastSync=0,restoreTimer:ReturnType<typeof setTimeout>|undefined;const bindings=new Map<string,Binding>(),records=new Map<string,string>(),pins=new Set<string>(),rates=new Map<string,{at:number;n:number}>();
+ let assembling:{revision:number;pages:Map<number,Binding[]>}|undefined;
  const live=()=>!closed&&o.current()&&now()<o.expiresAtMs;
  const valid=(v:any):v is Envelope=>{
   if(!live()||!exact(v,['type','roomId','author','id','name','text','role','parent','issuedAtMs','expiresAtMs','signature'])||v.type!=='member-post/1'||v.roomId!==o.roomId||!peer(v.author)||!uuid(v.id)||typeof v.name!=='string'||v.name.length>40||typeof v.text!=='string'||!v.text.trim()||v.text.length>1000||!['host','viewer'].includes(v.role)||!(v.parent===null||validParent(v.parent))||!Number.isSafeInteger(v.issuedAtMs)||!Number.isSafeInteger(v.expiresAtMs)||v.expiresAtMs!==o.expiresAtMs||v.issuedAtMs>now()+60000||v.issuedAtMs>=v.expiresAtMs||v.expiresAtMs<=now())return false;
@@ -40,8 +42,30 @@ export function createMemberHistory(o:{roomId:string;selfId:string;role:'host'|'
   key,
   isReady(){return live()&&bound},
   snapshot(m:any){
-   if(!live()||!exact(m,['type','roomId','expiresAtMs','revision','records'])||m.type!=='member-bindings'||m.roomId!==o.roomId||m.expiresAtMs!==o.expiresAtMs||!Number.isSafeInteger(m.revision)||m.revision<revision||!Array.isArray(m.records)||m.records.length>64||m.revision!==m.records.length)return false;
-   const next=new Map<string,Binding>();for(const b of m.records){if(!exact(b,['peerId','role','key','issuedAtMs'])||!peer(b.peerId)||!['host','viewer'].includes(b.role)||typeof b.key!=='string'||!/^[A-Za-z0-9_-]{43}$/.test(b.key)||!Number.isSafeInteger(b.issuedAtMs)||b.issuedAtMs>=o.expiresAtMs||next.has(b.peerId))return false;const old=bindings.get(b.peerId);if(old&&JSON.stringify(old)!==JSON.stringify(b))return false;next.set(b.peerId,b)}
+   if(!live()||m?.roomId!==o.roomId||m.expiresAtMs!==o.expiresAtMs||!Number.isSafeInteger(m.revision)||m.revision<Math.max(revision,assembling?.revision??-1)||!Array.isArray(m.records)||m.records.length>BINDING_PAGE_SIZE)return false;
+   const paged=m.type==='member-bindings-page';
+   if(paged){
+    const pages=Math.ceil(m.revision/BINDING_PAGE_SIZE);
+    if(!exact(m,['type','roomId','expiresAtMs','revision','records','page','pages'])||pages<2||m.pages!==pages||!Number.isSafeInteger(m.page)||m.page<1||m.page>pages||m.records.length!==Math.min(BINDING_PAGE_SIZE,m.revision-(m.page-1)*BINDING_PAGE_SIZE))return false;
+   }else if(m.type!=='member-bindings'||!exact(m,['type','roomId','expiresAtMs','revision','records'])||m.revision!==m.records.length)return false;
+   for(const b of m.records){
+    if(!exact(b,['peerId','role','key','issuedAtMs'])||!peer(b.peerId)||!['host','viewer'].includes(b.role)||typeof b.key!=='string'||!/^[A-Za-z0-9_-]{43}$/.test(b.key)||!Number.isSafeInteger(b.issuedAtMs)||b.issuedAtMs>=o.expiresAtMs)return false;
+    const old=bindings.get(b.peerId);
+    if(old&&JSON.stringify(old)!==JSON.stringify(b))return false;
+   }
+   let received:Binding[]=m.records;
+   if(paged){
+    const state=assembling&&assembling.revision===m.revision?assembling:{revision:m.revision,pages:new Map<number,Binding[]>()};
+    assembling=state;
+    const previous=state.pages.get(m.page);
+    if(previous&&JSON.stringify(previous)!==JSON.stringify(received)){assembling=undefined;return false;}
+    state.pages.set(m.page,received);
+    if(state.pages.size!==m.pages)return false;
+    received=[...state.pages.values()].flat();
+   }
+   assembling=undefined;
+   const next=new Map(received.map(b=>[b.peerId,b]));
+   if(next.size!==m.revision)return false;
    for(const id of bindings.keys())if(!next.has(id))return false;
    bindings.clear();for(const [id,b] of next)bindings.set(id,b);revision=m.revision;bound=bindings.get(o.selfId)?.key===key&&bindings.get(o.selfId)?.role===o.role;for(const p of o.peers())request(p);return true;
   },
@@ -83,6 +107,6 @@ export function createMemberHistory(o:{roomId:string;selfId:string;role:'host'|'
    if(!live()||!peer(sender))return true;const t=now(),bucket=rates.get('v:'+sender);if(bucket&&t-bucket.at<1000){if(++bucket.n>12)return true}else rates.set('v:'+sender,{at:t,n:1});while(rates.size>16)rates.delete(rates.keys().next().value!);if(!bindings.has(m.author)){if(t-lastSync>=1100){lastSync=t;o.sync()}return true}if(!valid(m))return true;const old=records.get(ref(m));if(old&&old!==raw)return true;const accepted=o.deliver({id:m.id,author:m.author,name:m.name,text:m.text,role:m.role,...(m.parent?{parent:m.parent}:{}),own:false,recipients:[],queued:[],accepted:[]});if(!accepted||!remember(raw))return true;if(sender===m.author)o.send(sender,JSON.stringify({type:'ack',id:m.id}));return true;
   },
   restore(raw:string){if(remember(raw,false)){const m=JSON.parse(raw);o.deliver({id:m.id,author:m.author,name:m.name,text:m.text,role:m.role,...(m.parent?{parent:m.parent}:{}),own:false,recipients:[],queued:[],accepted:[]})}},
-  close(){closed=true;if(restoreTimer!==undefined)clearTimeout(restoreTimer);secret.fill(0);bindings.clear();records.clear();pins.clear();rates.clear()}
+  close(){closed=true;if(restoreTimer!==undefined)clearTimeout(restoreTimer);secret.fill(0);assembling=undefined;bindings.clear();records.clear();pins.clear();rates.clear()}
  };
 }

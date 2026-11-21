@@ -1,3 +1,5 @@
+import {peerConnectionsLabel, roomPeopleLabel} from './room-presence';
+
 type RoomRole = 'host' | 'viewer';
 
 type HostCapture = {
@@ -44,6 +46,12 @@ export function createRoomShellView(document: Document) {
   return {
     name,
     status,
+    presence(participants: number | null, connected: number) {
+      const people = roomPeopleLabel(participants);
+      setText('room-people', people);
+      setText('room-peer-connections', peerConnectionsLabel(connected));
+      setText('members-state', people);
+    },
     captureNotice,
     enter(role: RoomRole, story: boolean) {
       inRoom = true;

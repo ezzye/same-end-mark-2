@@ -1,4 +1,5 @@
 import {validateArchiveMembershipDelta} from './app-audio-archive-lifecycle';
+import {createRoomMembershipReader, isRoomPeer, isRoomPeerId} from './room-membership';
 import {validateWelcomeIceConfig} from './ice-config';
 
 /** Wait for a recovery socket to open before handing it to its owner. */
@@ -63,23 +64,12 @@ export class RoomAdmissionError extends Error {
 export function isRecoveryAccessDenied(code: unknown): boolean {
   return typeof code === 'string' && accessDenialCodes.has(code);
 }
-const peerId = (value: unknown) => typeof value === 'string' && /^[A-Za-z0-9_-]{16}$/.test(value);
-const validPeer = (peer: any) => peer && peerId(peer.id) &&
-  (peer.role === 'host' || peer.role === 'viewer') && typeof peer.forwarding === 'boolean';
-
-/** Only the trusted coordinator's compatible room welcome permits replacement. */
+// Only the trusted coordinator's compatible room welcome permits replacement.
 function matchesWelcome(m: any, room: RecoveryRoom, role: RecoveryRole, priorRevision: number) {
-  if (m.roomId !== room.roomId || m.sourceKey !== room.sourceKey || m.role !== role ||
-      m.profile !== room.profile || m.head !== null || !peerId(m.selfId) ||
-      !Number.isSafeInteger(m.expiresAtMs) || m.expiresAtMs <= Date.now() ||
-      !Number.isSafeInteger(m.revision) || m.revision < 0 || priorRevision > m.revision ||
-      !Array.isArray(m.peers)) return false;
-  const ids = new Set([m.selfId]);
-  return m.peers.every((peer: any) => {
-    if (!validPeer(peer) || ids.has(peer.id)) return false;
-    ids.add(peer.id);
-    return true;
-  });
+  return m.roomId === room.roomId && m.sourceKey === room.sourceKey && m.role === role &&
+    m.profile === room.profile && m.head === null && isRoomPeerId(m.selfId) &&
+    Number.isSafeInteger(m.expiresAtMs) && m.expiresAtMs > Date.now() &&
+    Number.isSafeInteger(m.revision) && m.revision >= 0 && (m.participants !== undefined || priorRevision <= m.revision);
 }
 
 export function awaitRoomSwitchWelcome(
@@ -97,7 +87,10 @@ export function awaitRecoveryWelcome(socket: WebSocket, signal: AbortSignal, roo
     const revisions = new Map<string, number>();
     let membershipFloor = 0, priorRevision = 0;
     let expiresAtMs = 0;
-    let bytes = 0, welcomed = false, adopting = false, disposed = false, failure: Error | undefined;
+    let bytes = 0, count = 0, welcomed = false, adopting = false, disposed = false, failure: Error | undefined;
+    let roster: ReturnType<typeof createRoomMembershipReader> | undefined;
+    const hosts = new Set<string>();
+    const hostChanges = new Map<string, {host: boolean; revision: number}>();
     const encoder = new TextEncoder();
     const timer = setTimeout(() => fail('Room recovery welcome timed out'), timeoutMs);
 
@@ -111,6 +104,9 @@ export function awaitRecoveryWelcome(socket: WebSocket, signal: AbortSignal, roo
       socket.removeEventListener('message', onMessage);
       frames.length = 0;
       revisions.clear();
+      hostChanges.clear();
+      hosts.clear();
+      roster = undefined;
     }
     function fail(reason: string | Error) {
       if (disposed) return;
@@ -133,6 +129,8 @@ export function awaitRecoveryWelcome(socket: WebSocket, signal: AbortSignal, roo
         throw failure ?? new Error('The room connection closed');
       }
       if (expiresAtMs <= Date.now()) throw new RoomAdmissionError('room-expired', 'This room has ended.');
+      if (switching && !hosts.size)
+        throw new RoomAdmissionError('room-unavailable', 'The sharer is temporarily away.');
     }
     async function adopt(receive: (event: MessageEvent<string>) => Promise<void>) {
       if (adopting) throw new Error('The room connection is already in use');
@@ -149,10 +147,18 @@ export function awaitRecoveryWelcome(socket: WebSocket, signal: AbortSignal, roo
       const raw = event.data;
       if (typeof raw !== 'string' || raw.length > STARTUP_CONTROL_LIMITS.frame) return fail('Invalid room recovery frame');
       const length = encoder.encode(raw).byteLength;
-      if (frames.length >= STARTUP_CONTROL_LIMITS.count || length > STARTUP_CONTROL_LIMITS.frame ||
-          bytes + length > STARTUP_CONTROL_LIMITS.bytes) return fail('Room recovery buffer full');
+      if (length > STARTUP_CONTROL_LIMITS.frame) return fail('Room recovery buffer full');
       try {
         const m = JSON.parse(raw);
+        // Snapshots have their own admission count, page validation and deadline.
+        // Only interleaved control traffic consumes the transient adoption buffer.
+        if (m?.type !== 'membership-page') {
+          if (count >= STARTUP_CONTROL_LIMITS.count || bytes + length > STARTUP_CONTROL_LIMITS.bytes)
+            return fail('Room recovery buffer full');
+          count++;
+          bytes += length;
+        }
+        let complete: ReturnType<NonNullable<typeof roster>['result']>;
         if (m?.type === 'error') {
           if (switching && ['room-full', 'room-unavailable', 'room-ended', 'room-expired', 'room-sharing-stopped', 'room-host-away'].includes(m.code)) {
             const message = typeof m.message === 'string' ? m.message : 'Could not join this room.';
@@ -162,31 +168,51 @@ export function awaitRecoveryWelcome(socket: WebSocket, signal: AbortSignal, roo
           return fail('Room recovery request rejected');
         }
         if (m?.type === 'welcome') {
-          if (welcomed || !matchesWelcome(m, room, role, priorRevision)) return fail('Invalid room recovery welcome');
+          if (roster || !matchesWelcome(m, room, role, priorRevision)) return fail('Invalid room recovery welcome');
           validateWelcomeIceConfig(m);
-          if (switching && !m.peers.some((peer: { role: RecoveryRole }) => peer.role === 'host')) {
-            return fail(new RoomAdmissionError('room-unavailable', 'The sharer is temporarily away.'));
-          }
-          welcomed = true;
+          try {
+            roster = createRoomMembershipReader(m);
+            complete = roster.result();
+          } catch { return fail('Invalid room recovery welcome'); }
           expiresAtMs = m.expiresAtMs;
           membershipFloor = m.revision;
-          revisions.clear();
-          // A recovery handover aborts its old session's signal. A switch has a separate signal.
-          if (!switching) signal.removeEventListener('abort', onAbort);
+          for (const [id, revision] of revisions) if (revision <= membershipFloor) revisions.delete(id);
+        } else if (m?.type === 'membership-page') {
+          if (!roster || welcomed) return fail('Unexpected room membership page');
+          complete = roster.receive(m);
         } else if (m?.type === 'peer-left' || m?.type === 'peer-joined') {
-          if (m.type === 'peer-joined' && !validPeer(m.peer)) return fail('Invalid room membership update');
+          if (m.type === 'peer-joined' && !isRoomPeer(m.peer)) return fail('Invalid room membership update');
           const id = m.type === 'peer-left' ? m.id : m.peer.id;
           const disposition = validateArchiveMembershipDelta(id, m.revision, membershipFloor, revisions,
             STARTUP_CONTROL_LIMITS.count, () => fail('Invalid room membership update'));
           if (disposition !== 'apply') return;
           priorRevision = Math.max(priorRevision, m.revision);
+          if (switching) {
+            const host = m.type === 'peer-joined' && m.peer.role === 'host';
+            if (!welcomed) hostChanges.set(id, {host, revision: m.revision});
+            else if (host) hosts.add(id);
+            else hosts.delete(id);
+          }
           if (m.type === 'peer-left') departed(id, m.revision);
         } else if (!welcomed && m?.type !== 'signal') {
           return fail('Unexpected room recovery message');
         }
         frames.push(event);
-        bytes += length;
-        if (m.type === 'welcome') resolve({assertReady, adopt, dispose});
+        if (complete) {
+          for (const peer of complete) if (peer.role === 'host') hosts.add(peer.id);
+          for (const [id, {host, revision}] of hostChanges) {
+            if (revision <= membershipFloor) continue;
+            if (host) hosts.add(id);
+            else hosts.delete(id);
+          }
+          hostChanges.clear();
+          if (switching && !hosts.size)
+            return fail(new RoomAdmissionError('room-unavailable', 'The sharer is temporarily away.'));
+          welcomed = true;
+          // A recovery handover aborts its old session's signal. A switch has a separate signal.
+          if (!switching) signal.removeEventListener('abort', onAbort);
+          resolve({assertReady, adopt, dispose});
+        }
       } catch { fail('Invalid room recovery message'); }
     }
     socket.addEventListener('message', onMessage);

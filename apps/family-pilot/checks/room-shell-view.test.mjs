@@ -116,3 +116,13 @@ test('the page has one Leave control and one settings entry point for secondary 
   assert.doesNotMatch(room, /id="(?:publisher-request|publisher-panel|publisher-start|publisher-stop|unified-add-tab|manual-clip-options|manual-capture-actions|rounds-start|rounds-stop|clip-record|clip-finish|clip-cancel)"/);
   assert.doesNotMatch(html, /Find a live room|Private watch rooms|>Private room</);
 });
+
+test('room presence renders a singular membership count, zero links, and an unavailable snapshot', () => {
+  const {view,get} = fixture();
+  view.presence(1,0);
+  assert.equal(get('room-people').textContent,'1 person in the room');
+  assert.equal(get('room-peer-connections').textContent,'0 peer connections from this device');
+  view.presence(null,2);
+  assert.equal(get('room-people').textContent,'Room count unavailable');
+  assert.equal(get('room-peer-connections').textContent,'2 peer connections from this device');
+});

@@ -21,7 +21,7 @@ class Element {
  querySelectorAll(){return this.fields||[]}
 }
 function setup(search,rooms,hash='',options={}){
- const nodes=new Map();globalThis.document={hidden:false,activeElement:null,getElementById:id=>{if(!nodes.has(id))nodes.set(id,new Element());return nodes.get(id)},createElement:tag=>new Element(tag)};
+ const nodes=new Map();globalThis.document=Object.assign(new EventTarget(),{hidden:false,activeElement:null,getElementById:id=>{if(!nodes.has(id))nodes.set(id,new Element());return nodes.get(id)},createElement:tag=>new Element(tag)});
  globalThis.HTMLAnchorElement=Element;globalThis.location=new URL('https://www.sameend.com/'+search+hash);let onHash;globalThis.window={addEventListener:(name,fn)=>{if(name==='hashchange')onHash=fn}};let poll;const old=globalThis.setInterval;globalThis.setInterval=fn=>{poll=fn;return 0};
  const calls=[],joins=[];let status='pending';
  const request=async body=>{calls.push(body);if(!body)return options.list?options.list():{rooms};if(body.action==='request')return {id:'request',token:'requester'};if(body.action==='status')return {status,...(status==='approved'?{sourceKey:'source'}:{})};throw Error('unexpected action')};
@@ -108,25 +108,33 @@ test('joined viewers do not poll the homepage directory and browsing resumes aft
  assert.equal(page.nodes.get('directory-rooms').children.length, 1);
 });
 
-test('a delayed background directory response preserves an invitation request being drafted',async()=>{
+test('background occupancy updates preserve an invitation request being drafted',async()=>{
  let resolveRead, failRead;
  const list = () => new Promise((resolve,reject)=>{resolveRead=resolve;failRead=reject});
  const page = setup('', [], '', {list});
  resolveRead({rooms:[room(id)]});
  await tick();
  const listNode = page.nodes.get('directory-rooms');
- const original = listNode.children[0];
+ const card = listNode.children[0];
+ const metadata = card.children.find(child=>child.className==='directory-room-presence');
+ assert.match(metadata.textContent,/1 person in the room/);
  for (const fails of [false,true]) {
   listNode.fields = [];
   page.poll();
   listNode.fields = [{value:'Please let me in'}];
   if(fails) failRead(Error('Service unavailable'));
-  else resolveRead({rooms:[room(other)]});
+  else resolveRead({rooms:[{...room(id),participants:13},room(other)]});
   await tick();
-  assert.equal(listNode.children[0], original);
+  assert.equal(listNode.children[0],card);
+  assert.equal(listNode.fields[0].value,'Please let me in');
+  assert.match(metadata.textContent,fails?/Room count unavailable/:/13 people in the room/);
  }
  page.poll();
- assert.equal(page.calls.length, 3);
+ assert.equal(page.calls.length,4,'the next poll can refresh occupancy while the draft stays open');
+ resolveRead({rooms:[{...room(id),participants:0}]});
+ await tick();
+ assert.equal(listNode.children[0],card);
+ assert.match(metadata.textContent,/0 people in the room/);
 });
 
 test('an older directory read cannot open a room after navigation or entry into another room',async()=>{
