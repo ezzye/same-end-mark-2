@@ -8,6 +8,8 @@ test('automatic screen evidence remains connected to Editor posts and highlight 
  assert.match(app,/scoreSampleForEvent\(state\.history/);
  assert.match(app,/onScoreChange:selectScoreHighlight/);
  assert.match(app,/moments\.observeScoreChange\(/);
- assert.doesNotMatch(app,/matchRoom\.publishScore\(/);
+ const fixture=app.match(/^function publishFixtureMatch\([^\n]+\n([\s\S]*?)^}/m);
+ assert.match(fixture?.[1]??'',/if\(!config\.testMode\|\|role!=='host'\|\|roomProfile!==CHAT_ROOM_PROFILE\)throw/);
+ assert.doesNotMatch(app.replace(fixture[0],''),/matchRoom\.publishScore\(/);
  assert.doesNotMatch(html,/id="scoreboard"/);
 });

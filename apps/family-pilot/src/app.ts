@@ -1728,16 +1728,31 @@ function hydrateSavedStills(){
  if(stillHydration){stillHydrationAgain=true;return stillHydration}
  const store=clips.viewingStore(),room=joinedRoom,until=viewingRoomUntil;if(!store||!room||!until||!storagePreference.desired||!localSocialPlaybackCurrent())return Promise.resolve();
  const valid=()=>clips.viewingStore()===store&&joinedRoom===room&&viewingRoomUntil===until&&storagePreference.desired&&localSocialPlaybackCurrent();
- const run=(async()=>{try{
-  const [rows,programme]=await Promise.all([store.savedStills(),store.savedProgrammeStills(until)]);
+ const restoreClipStills=async()=>{
+  const rows=await store.savedStills();
+  for(const row of rows){
+   if(!valid())return;
+   try{
+    if(row.source||row.parent.sourceKey!==room.sourceKey||!clips.list().some(card=>JSON.stringify(card)===JSON.stringify(row.parent)))continue;
+    const id=stillId(row.card);
+    const cached=stills.objectAssociations(row.card.imageDescriptor.infoHash).some(item=>item.id===id)
+     &&stills.list().some(card=>JSON.stringify(card)===JSON.stringify(row.card));
+    if(!cached)await stills.restoreLocal(row.card,row.bytes,valid);
+   }catch{/* Missing authority or a changed parent must not block other images. */}
+  }
+ };
+ const restoreProgrammeStills=async()=>{
+  const copies=await store.savedProgrammeStills(until);
+  if(valid())await programmeStills.restoreLocal(copies,valid);
+ };
+ const run=Promise.allSettled([restoreClipStills(),restoreProgrammeStills()]).then(results=>{
   if(!valid())return;
-  await programmeStills.restoreLocal(programme,valid);
-  if(!valid())return;
-  if(failedPictureReads.delete(store))storageController.external('Saved pictures checked on this device.');
-  for(const row of rows){if(!valid())return;try{if(!row.source&&row.parent.sourceKey===room.sourceKey&&clips.list().some(c=>JSON.stringify(c)===JSON.stringify(row.parent))){const id=stillId(row.card),cached=stills.objectAssociations(row.card.imageDescriptor.infoHash).some(x=>x.id===id)&&stills.list().some(x=>JSON.stringify(x)===JSON.stringify(row.card));if(!cached)await stills.restoreLocal(row.card,row.bytes,valid)}}catch{/* Missing authority or a changed parent must not block other images. */}}if(valid())renderClips()}catch{if(valid()){
+  if(results.some(result=>result.status==='rejected')){
    failedPictureReads.add(store);
    storageController.external(savedMediaReadProblem(),true);
-  }}})();
+  }else if(failedPictureReads.delete(store))storageController.external('Saved pictures checked on this device.');
+  renderClips();
+ });
  stillHydration=run.finally(()=>{stillHydration=undefined;if(stillHydrationAgain){stillHydrationAgain=false;void hydrateSavedStills()}});return stillHydration;
 }
 function persistCurrentStills(){
