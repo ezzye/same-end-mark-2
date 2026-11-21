@@ -115,7 +115,7 @@ export async function runSocialFeedRecovery(ctx) {
   assert.equal(unavailable.peers, 0, 'the receiver must have no connected holder');
   assert.equal(unavailable.card.freshAvailabilityClaims, 0, 'stale holder claims must be cleared');
   assert(!unavailable.card.memory?.complete && !unavailable.card.disk?.indexed, 'partial candidates must not claim complete media');
-  assert(unavailable.text.includes('Waiting for a peer to offer this video.'), 'a readable post must show the truthful waiting state');
+  assert(unavailable.text.includes('No video copy is available here yet.'), 'a readable post must show the truthful waiting state');
   result.evidence.recovery = {scope: 'one publisher, real page closure, all holders temporarily disconnected, same-origin IndexedDB retained',card: {clipId: card.clipId, manifestSha256: card.manifest.sha256},outage,committedBefore: before,committedAfter: restored,missingHolder: missing,unavailable};
  result.checks.durableContextWithoutHolder = true;
  await screenshot(viewer, 'text', card.clipId);

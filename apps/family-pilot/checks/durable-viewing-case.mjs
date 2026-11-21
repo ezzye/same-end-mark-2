@@ -111,7 +111,7 @@ export async function runDurableViewingCase(ctx) {
  // Read only native evidence from the actual anchored post before any new Play.
  const presentation=page=>page.evaluate(id=>{
   const row=Array.from(document.querySelectorAll('li[data-entry-type="clip"]')).find(el=>el.dataset.clipId===id);
-  const player=row?.querySelector('#clip-player'),summary=row&&Array.from(row.querySelectorAll('summary')).find(el=>el.textContent==='Clip details and options');
+  const player=row?.querySelector('#clip-player'),summary=row&&Array.from(row.querySelectorAll('summary')).find(el=>el.textContent==='More');
   return {open:summary?.parentElement?.open===true,frame:player?.currentSrc?.startsWith('blob:')&&player.videoWidth>0?
    {paused:player.paused,time:player.currentTime,width:player.videoWidth,height:player.videoHeight}:null};
  },saved.anchor.post);

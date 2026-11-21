@@ -14,8 +14,9 @@ export function storySoFar(entries:readonly CommentaryEntry[],state:(entry:Comme
  const lines:StoryLine[]=[];
  for(const entry of entries){
   if(!isDeskVersion(entry.version)||entry.withdrawn||entry.edited||!entry.headline||(entry.kind!=='key-moment'&&entry.kind!=='correction'))continue;
+  if(readableOnly&&!publicCommentary(entry))continue;
   let standing=false;try{standing=state(entry)!=='stale'}catch{standing=false}
-  if(standing)lines.push({id:entry.id,kind:entry.kind,headline:!readableOnly||publicCommentary(entry)?entry.headline:entry.kind==='correction'?'Correction · open the held words':'Key moment · open the held words'});
+  if(standing)lines.push({id:entry.id,kind:entry.kind,headline:entry.headline});
  }
  return Number.isSafeInteger(limit)&&limit>0?lines.slice(-limit):[];
 }

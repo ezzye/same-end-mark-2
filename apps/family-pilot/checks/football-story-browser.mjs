@@ -423,10 +423,10 @@ try {
   // Replay the watched clip while preserving its original context.
   enter("replay");
   const beforePlays = await auto.evaluate(() => storyProbe.plays.length);
-  await card(host, id).getByText("Clip details and options", { exact: true }).click();
+  await card(host, id).getByText("More", { exact: true }).click();
   await card(host, id).locator("[data-action=replay]").click();
   await replay(auto, id).waitFor({ timeout: 3e4 });
-  await auto.waitForFunction(({ original: original2, n }) => document.querySelector("#clip-context-heading").textContent.includes("Replay") && (document.querySelector("#clip-context-original").textContent.includes(original2) || document.querySelector("#clip-context-caption").textContent.includes(original2)) && document.querySelector("#clip-context-time").textContent.includes("First shared") && storyProbe.plays.length > n, { original, n: beforePlays }, { timeout: 3e4 });
+  await auto.waitForFunction(({ original: original2, n }) => document.querySelector("#clip-context-heading").textContent==="Earlier highlight" && (document.querySelector("#clip-context-original").textContent.includes(original2) || document.querySelector("#clip-context-caption").textContent.includes(original2)) && document.querySelector("#clip-context-time").textContent.includes("First shared") && storyProbe.plays.length > n, { original, n: beforePlays }, { timeout: 3e4 });
   // Reuse the uniquely identified signed frame already decoded above; a
   // parent clip may now have multiple different valid picture variants.
   assert.equal(await imageRow.count(),1,'selected signed frame row must remain unique');
@@ -436,7 +436,7 @@ try {
   observations.replaySelectedPicture={samePreviouslySelectedSignedFrame:true,sourcePresent:true,decoded:true};
   assert.equal(await pictures.evaluate(() => storyProbe.urls.filter((x) => x.type === "video/mp4").length), 0);
   const replayCard = replay(pictures, id);
-  if (!(await replayCard.locator("details").first().evaluate((e) => e.open))) await replayCard.getByText("Replay details", { exact: true }).click();
+  if (!(await replayCard.locator("details").first().evaluate((e) => e.open))) await replayCard.getByText("More", { exact: true }).click();
   await replayCard.locator("[data-action=play]").click();
   await pictures.waitForSelector(`li[data-clip-id="${id}"][data-local=true]`, { timeout: 6e4 });
   checks.replayContextAndManualPictureChoice = true;

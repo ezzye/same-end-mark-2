@@ -59,13 +59,7 @@ const [afterHome, afterTotals, afterAway] = expectedAfter.split(' ');
 assert(home === afterHome && away === afterAway);
 const expectedWireCaption = `Score: ${home} ${away} ${beforeTotals.replace('–', '-')}>${afterTotals.replace('–', '-')}`;
 // Read the expected result from the fixture's scores independently of application code.
-const [h0,a0] = beforeTotals.split('–').map(Number);
-const [h1,a1] = afterTotals.split('–').map(Number);
-const team = h1 > h0 ? home : away;
-const verb = h1 === a1 ? 'drew level' : h0 === a0 ? 'moved ahead' :
-  Math.abs(h1-a1) < Math.abs(h0-a0) ? 'narrowed the gap' : 'extended their lead';
-const expectedOutcome = `${team} ${verb}`;
-const expectedViewerCaption = `${expectedOutcome} on the shared scoreboard, from ${expectedBefore} to ${expectedAfter}.`;
+const expectedViewerCaption = `The scoreboard showed ${expectedAfter}.`;
 const scope = published ? 'released Pages and coordinator' : 'loopback app and real local coordinator with testMode disabled';
 const report = {scope, scenario: speechOverlap ? 'controlled-speech-overlap' : recorded ? 'local-recorded-excerpt' : unchanged ? 'unchanged' : 'changed', startedAt: new Date().toISOString(), appSha256: expectedDigest,
   fixture: {before: expectedBefore, after: expectedAfter, changeAtMs: recorded || unchanged ? null : changeAtMs,
@@ -721,10 +715,12 @@ try {
     const row = viewer.locator(rowSelector(id));
     await row.waitFor();
     const visibleCaption = await row.innerText();
-    assert(visibleCaption.includes(expectedViewerCaption), 'Viewer must see both observed scores in order');
+    assert(visibleCaption.includes(expectedViewerCaption), 'Viewer must see the latest observed score');
+    const scoreProof = row.locator('details p').filter({hasText: 'Score reported with this clip'});
+    assert((await scoreProof.textContent()).includes(`${expectedBefore} → ${expectedAfter}`), 'Details must retain both observed scores in order');
     assert.doesNotMatch(visibleCaption, /\b(?:goal|scored)\b/i);
     report.viewerCaption = expectedViewerCaption;
-    report.checks.groundedBeforeAndAfterTotalsVisible = true;
+    report.checks.latestTotalVisibleAndBeforeAfterRetained = true;
     report.clip = {caption: card.caption, durationMs: card.durationMs, totalBytes: card.totalBytes,
       manifestSha256: card.manifest.sha256, objectCount: card.objectCount};
     report.checks.signedPeerCardMatchedViewerRow = true;

@@ -63,10 +63,11 @@ export function buildReceivedRecap(items:readonly TimelineItem[], context:RecapC
     }else if(item.type==='commentary'){
       const e=item.value;
       if(e.withdrawn||isHotTake(e)||e.kind==='explainer'&&backgroundSource(e.text)||context.commentaryState?.(e)!=='current'||!complete(e.text)||!e.evidence.length||e.evidence.some(p=>p.transcript.roomId!==e.roomId||p.transcript.sourceKey!==e.sourceKey))continue;
+      if(context.readableOnly&&!publicCommentary(e))continue;
       // Match the main feed: an edited post no longer carries its original
       // signed Editor classification, even though its text remains usable.
       const correction=isDeskVersion(e.version)&&!e.edited&&e.kind==='correction';
-      const value:RecapExcerpt={key:item.key,kind:'ai',text:!context.readableOnly||publicCommentary(e)?e.text.trim():(correction?'Correction · open the held words':'Earlier words · open the source'),sourceKey:e.sourceKey,sourceId:e.id,captureSession:null,edited:e.edited,correction};
+      const value:RecapExcerpt={key:item.key,kind:'ai',text:e.text.trim(),sourceKey:e.sourceKey,sourceId:e.id,captureSession:null,edited:e.edited,correction};
       candidatesWithEvidence.push({value,order:context.discoveryOrder?.('commentary',e.id),evidence:e.edited?undefined:e.evidence.map(p=>identity(p.transcript.roomId,p.transcript.sourceKey,p.transcript.id))});
     }else if(item.type==='match'){
       const e=item.value;

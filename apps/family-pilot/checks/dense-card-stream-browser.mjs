@@ -275,7 +275,7 @@ try {
   observations.followingBeforeFirstReplay.click={trusted:true,count:firstBaseline.clicks};observations.followingBeforeFirstReplay.privateStateVerified=observations.followingBeforeFirstReplay.before.hook;
   const previousReplayIds=await host.evaluate(()=>[...document.querySelectorAll('li[data-entry-type="replay"]')].map(x=>x.dataset.replayId));
   const hostCard=host.locator(`li[data-entry-type="clip"][data-clip-id="${first.id}"]`);
-  await hostCard.getByText('Clip details and options',{exact:true}).click();await hostCard.locator('[data-action="replay"]').click();
+  await hostCard.getByText('More',{exact:true}).click();await hostCard.locator('[data-action="replay"]').click();
   await host.waitForFunction(({old,id})=>[...document.querySelectorAll('li[data-entry-type="replay"]')].some(r=>r.dataset.parentClipId===id&&r.dataset.replayId&&!old.includes(r.dataset.replayId)),{old:previousReplayIds,id:first.id},{timeout:15000});
   const firstCue=await host.evaluate(({old,id})=>{const rows=[...document.querySelectorAll('li[data-entry-type="replay"]')].filter(r=>r.dataset.parentClipId===id&&r.dataset.replayId&&!old.includes(r.dataset.replayId));if(rows.length!==1)throw Error('first replay cue ambiguous');return {id:rows[0].dataset.replayId,parent:id}},{old:previousReplayIds,id:first.id});
   await viewer.waitForFunction(cue=>{const v=document.querySelector('#clip-player'),row=v?.closest('li[data-entry-type="replay"]');return v===window.savedVideo&&row?.dataset.parentClipId===cue.parent&&row.dataset.replayId===cue.id},firstCue,{timeout:30000});
@@ -358,7 +358,7 @@ try {
   assert(readingBaseline.paused===true&&readingBaseline.inactive===true,'player must be ended or parked and inactive before reader replay cue');
   if(!publicMode)assert(readingBaseline.following?.reading===true&&readingBaseline.following?.focusManaged===true,'local reader focus state unavailable');
   const oldReaderCues=await host.evaluate(()=>[...document.querySelectorAll('li[data-entry-type="replay"]')].map(r=>r.dataset.replayId));
-  const thirdCard=host.locator(`li[data-entry-type="clip"][data-clip-id="${thirdClipId}"]`);await thirdCard.getByText('Clip details and options',{exact:true}).click();await thirdCard.locator('[data-action="replay"]').click();
+  const thirdCard=host.locator(`li[data-entry-type="clip"][data-clip-id="${thirdClipId}"]`);await thirdCard.getByText('More',{exact:true}).click();await thirdCard.locator('[data-action="replay"]').click();
   await host.waitForFunction(({old,id})=>[...document.querySelectorAll('li[data-entry-type="replay"]')].some(r=>r.dataset.parentClipId===id&&r.dataset.replayId&&!old.includes(r.dataset.replayId)),{old:oldReaderCues,id:thirdClipId},{timeout:15000});
   const readerCue=await host.evaluate(({old,id})=>{const rows=[...document.querySelectorAll('li[data-entry-type="replay"]')].filter(r=>r.dataset.parentClipId===id&&r.dataset.replayId&&!old.includes(r.dataset.replayId));if(rows.length!==1)throw Error('reader replay cue ambiguous');return {id:rows[0].dataset.replayId,parent:id}},{old:oldReaderCues,id:thirdClipId});
   await viewer.waitForFunction(c=>[...document.querySelectorAll('li[data-entry-type="replay"]')].some(r=>r.dataset.replayId===c.id&&r.dataset.parentClipId===c.parent),readerCue,{timeout:30000});

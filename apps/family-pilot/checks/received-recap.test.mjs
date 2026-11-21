@@ -97,12 +97,12 @@ test('a transcript correction remains visible when cited by an Editor correction
  assert.deepEqual(result.candidates.map(x=>x.sourceId),['proof','editor']);
 });
 
-test('reader recap links held corrections and AI without promoting their thin words',()=>{
+test('reader recap retains the correction source and skips thin commentary',()=>{
  const correction=t('decision','Correction: it was a save, not a goal.'),thin=t('thin','A cross from the right.'),complete=t('complete','The home side wins the ball. A cross reaches the far post.');
  const e={roomId:'room',sourceKey:'source',id:'old-ai',version:'semk2-commentary/1',text:'A cross from the right.',revision:0,withdrawn:false,edited:false,evidence:[{transcript:thin,quote:thin.text}]};
  const recap=buildReceivedRecap([row('decision',correction),row('thin',thin),row('complete',complete),{type:'commentary',key:'old-ai',value:e}],{readableOnly:true,commentaryState:()=> 'current'});
- assert.deepEqual(recap.candidates.map(x=>x.sourceId),['decision','complete','old-ai']);
- assert.equal(recap.candidates[0].text,'Correction · open the signed source words');assert.equal(recap.candidates[0].correction,true);assert.equal(recap.candidates[1].text,complete.text);assert.equal(recap.candidates[2].text,'Earlier words · open the source');
+ assert.deepEqual(recap.candidates.map(x=>x.sourceId),['decision','complete']);
+ assert.equal(recap.candidates[0].text,'Correction · open the signed source words');assert.equal(recap.candidates[0].correction,true);assert.equal(recap.candidates[1].text,complete.text);
 });
 
 

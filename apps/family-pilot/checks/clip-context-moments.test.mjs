@@ -503,7 +503,7 @@ test('an overlapping spoken goal waits for pinned sound and survives only when i
 });
 
 const SCORE_PACING={...HIGHLIGHTS,lowPriorityLimit:2};
-const SCORE_OBSERVATION='The score changed on the shared screen.';
+const SCORE_OBSERVATION='The score on screen changed.';
 
 test('scoreboard clip uses the retained lead-in and the first changed frame on the capture clock',async()=>{
  const note='x'.repeat(71);
@@ -522,7 +522,7 @@ test('scoreboard clip uses the retained lead-in and the first changed frame on t
  assert.equal(clipSourceNote({caption}),note);
  assert.equal(displayClipCaption(caption),SCORE_OBSERVATION);
  assert.equal(clipPresentation({caption,issuedAtMs:Date.now()},'Sampled words.').caption,SCORE_OBSERVATION+'\n\nSampled words.');
- const captionWithoutNote='Recorded moment · about 2026-11-18T00:30:00Z · '+SCORE_OBSERVATION+' · partial context';
+ const captionWithoutNote='Recorded moment · about 2026-11-18T00:30:00Z · The score changed on the shared screen. · partial context';
  assert.equal(displayClipCaption(captionWithoutNote),SCORE_OBSERVATION);
  const partialWithNote=sourceNoteCaption(note,captionWithoutNote);
  assert.equal(clipContextNote({caption:partialWithNote}),'Partial context');
@@ -543,7 +543,7 @@ test('structured scoreboard observations preserve the full note and partial mark
  assert.equal(context.coverage,'partial');
  assert.equal(clipContextNote({caption}),'Partial context');
  assert.equal(clipSourceNote({caption}),note);
- assert.equal(displayClipCaption(caption),'ABCD drew level on the shared scoreboard, from ABCD 98–99 EFGH to ABCD 99–99 EFGH.');
+ assert.equal(displayClipCaption(caption),'The scoreboard showed ABCD 99–99 EFGH.');
  h.controller.stop();
 });
 
@@ -558,9 +558,9 @@ test('the director and caption reader require short team codes and exactly one b
  assert.equal(h.controller.stats().publicationReservations,0);
  assert(h.controller.observeScoreChange(23000,27000,37000,undefined,score));await tick();
  const [caption]=h.publications[0];
- const observed='ENG moved ahead on the shared scoreboard, from ESP 0–0 ENG to ESP 0–1 ENG.';
+ const observed='The scoreboard showed ESP 0–1 ENG.';
  assert.equal(displayClipCaption(caption),observed);
- assert.equal(clipPresentation({caption,issuedAtMs:Date.now()}).original,observed);
+ assert.equal(clipPresentation({caption,issuedAtMs:Date.now()}).original,caption);
  const invalidSignedCaption='Score: ESP ENG 0-0>0-2 · partial · Source: Not a validated note';
  assert.equal(clipSourceNote({caption:invalidSignedCaption}),undefined);
  assert.equal(clipContextNote({caption:invalidSignedCaption}),'');
@@ -687,7 +687,7 @@ test('a covering spoken or signed clip wins while a scoreboard cue replaces over
   assert.equal(h.publications.length,1,kind);
   assert.equal(h.publications[0][4].hint,kind==='excitement'?'scoreboard':kind==='spoken'?'goal':undefined);
   const [caption,,,,context]=h.publications[0];
-  assert.equal(displayClipCaption(scoreCaption?.text??caption),'ENG moved ahead on the shared scoreboard, from ESP 0–0 ENG to ESP 0–1 ENG.');
+  assert.equal(displayClipCaption(scoreCaption?.text??caption),'The scoreboard showed ESP 0–1 ENG.');
   if(kind!=='excitement'){
    assert.equal(scoreCaption.current(),true);
    readingEnabled=false;
@@ -715,7 +715,7 @@ test('a score arriving during decode qualification can still accompany the spoke
  startSigning();await tick();h.controller.wake();await tick();
  assert.equal(h.publications.length,1);
  assert.equal(h.publications[0][4].hint,'goal');
- assert.equal(displayClipCaption(scoreCaption.text),'ENG moved ahead on the shared scoreboard, from ESP 0–0 ENG to ESP 0–1 ENG.');
+ assert.equal(displayClipCaption(scoreCaption.text),'The scoreboard showed ESP 0–1 ENG.');
  h.controller.stop();
 });
 

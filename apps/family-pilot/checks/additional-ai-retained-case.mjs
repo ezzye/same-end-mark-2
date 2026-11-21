@@ -21,7 +21,7 @@ const same=(a,b)=>canonicalize(a)===canonicalize(b);
 export async function ensureClipPreparationControls(row){
  const get=row.locator('[data-action="get"]'),play=row.locator('[data-action="play"]');
  if(await get.isVisible()||await play.isVisible()&&await play.getAttribute('aria-disabled')==='false')return;
- const summary=row.getByText('Clip details and options',{exact:true});
+ const summary=row.getByText('More',{exact:true});
  if(!await summary.evaluate(node=>node.parentElement?.open===true))await summary.click();
 }
 

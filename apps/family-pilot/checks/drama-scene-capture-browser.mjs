@@ -115,7 +115,7 @@ try {
   await wait(5_800);
   stage='title-and-clip';
   await source.evaluate(()=>window.scene('card'));
-  const card=clips.filter({hasText:'A title card reads “THREE YEARS LATER”.'});
+  const card=clips.filter({hasText:'The title comes up: “THREE YEARS LATER”.'});
   try { await card.waitFor({timeout:25_000}); }
   catch(error) {
     const status=await host.locator('#moments-status').textContent();

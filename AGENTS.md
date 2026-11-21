@@ -22,6 +22,7 @@ This repository is an architecture and specification baseline. The current reque
 - For changes to the generated content stream, use a separate adversarial Editor as well as the design/usability critic. Follow [the stream Editor review contract](docs/verification/card-stream-editor.md): review actual delivered content, and record reading, watching and listening separately. Assess grammar, clarity, source fidelity, chronology, information, engagement and entertainment. Mark unavailable perceptual checks as not reviewed; technical counters do not substitute for them.
 - Follow the operator's active usage-budget instructions. Use bounded economical delegates, retain verification, record actual usage separately from value or acceptance, and never infer a hard spending cap or quota conversion.
 - Do not contact other people or resume live Mark 1 checks as part of documentation work.
+- The current product goal is [live rooms](docs/goals/2026-11-21-live-rooms/README.md). It takes precedence over earlier product goals. Follow its first phone acceptance test, chat and public preview rules, and peer-media constraints.
 - For work on the DeepSeek Editor, read and keep current [the AI Editor goal, plan and handover](docs/goals/2026-11-15-ai-editor/README.md): owner decisions, phase status, file map and log.
 
 End-user publisher and viewer experiences are browser-only by explicit owner decision. No companion/native end-user apps or external receiver devices. Native operator peers are optional infrastructure, never a client workaround.

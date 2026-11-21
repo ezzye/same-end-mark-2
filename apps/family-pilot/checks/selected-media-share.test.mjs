@@ -78,8 +78,8 @@ test('a manual caption, sharer note and scoreboard reading remain shareable', as
   const f = fixture(async () => [Uint8Array.of(1)]);
   const cases = [
     ['Recorded moment from the opening whistle.', 'Recorded moment from the opening whistle.', ''],
-    ['2026-11-17T12:00Z · possible · Source: Cup semi-final', defaultVideoCaption, 'Sharer’s note · Cup semi-final'],
-    ['Score: ESP ENG 0-0>0-1 · Source: Cup semi-final', 'ENG moved ahead on the shared scoreboard, from ESP 0–0 ENG to ESP 0–1 ENG.', 'Sharer’s note · Cup semi-final'],
+    ['2026-11-17T12:00Z · possible · Source: Cup semi-final', defaultVideoCaption, 'Cup semi-final'],
+    ['Score: ESP ENG 0-0>0-1 · Source: Cup semi-final', 'The scoreboard showed ESP 0–1 ENG.', 'Cup semi-final'],
   ];
   for (const [caption, words, note] of cases) {
     f.card.caption = caption;
@@ -240,11 +240,11 @@ test('source note travels with an authorised excerpt, stays independent of edits
  const input=f.dialog.children.find(x=>x.tag==='label'&&x.children[0]?.tag==='textarea').children[0];
  const full=f.dialog.children.find(x=>Object.hasOwn(x.dataset,'shareCaption'));
  f.ui.close();f.card.caption=signed(source);f.ui.open(f.card);
- assert.equal(input.value,defaultVideoCaption);assert.equal(box.textContent,`Sharer’s note · ${source}`);
+ assert.equal(input.value,defaultVideoCaption);assert.equal(box.textContent,`${source}`);
  f.button('Prepare selected media').click();await tick();assert.equal(full.textContent.split(source).length,2);
  input.value='My take on the penalty.';input.dispatch('input');f.ui.close();f.ui.open(f.card);
  assert.equal(input.value,'My take on the penalty.');f.button('Prepare selected media').click();await tick();
- assert.match(full.textContent,/Sharer’s note · Archive match\.[\s\S]*My take on the penalty\./);
+ assert.match(full.textContent,/Archive match\.[\s\S]*My take on the penalty\./);
  f.button('Copy caption').click();await tick();assert.equal(f.getCopied(),full.textContent);
  f.ui.close();f.card.clipId='different';f.card.caption=signed('https://example.test/?private=demo');f.ui.open(f.card);
  assert.equal(input.value,defaultVideoCaption);assert.match(box.textContent,/left out/);assert.doesNotMatch(box.textContent,/example\.test/);
@@ -258,19 +258,19 @@ test('the share draft and copied caption use the readable scoreboard observation
  f.card.caption='Score: ESP ENG 0-0>0-1 · partial · Source: Shared football tab';
  f.ui.open(f.card);
  const input=f.dialog.children.find(x=>x.tag==='label'&&x.children[0]?.tag==='textarea').children[0];
- assert.equal(input.value,'ENG moved ahead on the shared scoreboard, from ESP 0–0 ENG to ESP 0–1 ENG.');
+ assert.equal(input.value,'The scoreboard showed ESP 0–1 ENG.');
  f.button('Prepare selected media').click();await tick();
  f.button('Copy caption').click();await tick();
  const caption=f.getCopied();
- assert.match(caption,/ENG moved ahead on the shared scoreboard, from ESP 0–0 ENG to ESP 0–1 ENG\./);
- assert.match(caption,/Sharer’s note · Shared football tab/);
+ assert.match(caption,/The scoreboard showed ESP 0–1 ENG\./);
+ assert.match(caption,/Shared football tab/);
  assert.match(caption,/limited context/);
  assert.doesNotMatch(caption,/Score:|0-0>0-1/);
 });
 
 test('archive note accompanies the neutral caption and full uncertain recognition can be restored explicitly',async()=>{
  const body=new Element('body');globalThis.document={body,createElement:t=>new Element(t)};let copied;Object.defineProperty(globalThis,'navigator',{configurable:true,value:{clipboard:{writeText:async t=>copied=t}}});
- const note='Archived 2022 Qatar v Ecuador: one repeated goal; generated narration.',original='This voice is generated. An Valencia converted this penalty for Ecuador. It was the opening goal. Ecuador led Qatar one no.';
+ const note='Archived 2022 Qatar v Ecuador: one repeated goal; generated narration.',original='This voice is generated. An Valencia converted this penalty for Ecuador. It was the opening goal. Ecuador led Qatar one no. They waited a while.';
  const card={roomId:'room',sourceKey:'source',clipId:'clip',caption:`2026-11-14T09:00Z · partial · Source: ${note}`,manifest:{sha256:'hash'},expiresAtMs:Date.now()+60000},rep={kind:'video',parent:card,expiresAtMs:card.expiresAtMs,byteLength:1,label:'video',mime:'video/mp4',filename:'video.mp4'};
  const ui=createSelectedMediaShare({list:()=>[rep],current:()=>true,authorized:()=>true,request:()=>true,read:async()=>[Uint8Array.of(1)],link:async()=>directLink,caption:()=>({text:original,ai:false,recognition:true})});active.push(ui);ui.open(card);const dialog=body.children[0],button=t=>dialog.children.find(x=>x.textContent===t),input=dialog.children.find(x=>x.tag==='label'&&x.children[0]?.tag==='textarea').children[0],fit=()=>dialog.children.find(x=>x.textContent.startsWith('X:')).textContent,full=()=>dialog.children.find(x=>Object.hasOwn(x.dataset,'shareCaption')).textContent;
  assert.equal(input.value,defaultVideoCaption);const before=fit();assert.match(before,/including room link allowance/);button('Prepare selected media').click();await tick();const tw=(await import('twitter-text')).default;assert(tw.parseTweet(full()).valid);assert.match(full(),new RegExp(note));assert.match(full(),/Sharer’s video, limited context/);assert.doesNotMatch(full(),/Valencia|recognition/);assert.match(before,new RegExp(`X: ${tw.parseTweet(full()).weightedLength}/280`));button('Copy caption').click();await tick();assert.equal(copied,full());

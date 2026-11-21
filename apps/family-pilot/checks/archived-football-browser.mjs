@@ -506,7 +506,7 @@ async function run() {
   checks.separateAudio = true;
   if(editorMode)await captureEditorMedia(viewer,'#clip-audio-player','selected-audio.mp4',clipId,assets.audio.audioDescriptor.lengthBytes,false,assets.audio.audioDescriptor.sha256);
   enter("asr-ai");
-  await viewer.waitForFunction(() => archiveProbe.received.some((x) => x.type === "automatic-transcript" && /ecuador|qatar|penalt/i.test(x.text)) && document.querySelector("li[data-entry-type=commentary]") && [...document.querySelectorAll("li[data-entry-type=clip] .card-body > p")].some((x) => /Caption/.test(x.textContent)), null, { timeout: remaining() });
+  await viewer.waitForFunction(() => archiveProbe.received.some((x) => x.type === "automatic-transcript" && /ecuador|qatar|penalt/i.test(x.text)) && document.querySelector("li[data-entry-type=commentary]") && [...document.querySelectorAll("li[data-entry-type=clip] .card-body > details")].some((x) => /Caption from the clip's sound\. Sampled audio/.test(x.textContent)), null, { timeout: remaining() });
   const transcripts = await viewer.evaluate(() => archiveProbe.received.filter((x) => x.type === "automatic-transcript" && /ecuador|qatar|penalt/i.test(x.text)));
   for (const t of transcripts) validateTranscript(t, t.roomId, t.sourceKey);
   const sent = await host.evaluate(() => archiveProbe.outgoing.filter((x) => x.type === "automatic-transcript"));
@@ -517,8 +517,8 @@ async function run() {
   assert(observations.ai.some((x) => x.purpose === "commentary" && x.status >= 200 && x.status < 300 && x.evidenceValid) && observations.ai.some((x) => x.purpose === "clip-caption" && x.status >= 200 && x.status < 300 && x.evidenceValid), "live gateway commentary and clip-caption evidence required");
   observations.audioAiProvenance = await checkAiAudioPresentation(viewer);
   const aiUi = await viewer.evaluate(() => {
-    const commentary = document.querySelector("li[data-entry-type=commentary]"), clip = [...document.querySelectorAll("li[data-entry-type=clip]")].find((r) => /Caption/.test(r.querySelector(".card-body > p")?.textContent || ""));
-    return { commentary: !!commentary, commentaryCaveat: !/AI can be wrong/.test(commentary?.textContent || ""), description: !!clip, descriptionCaveat: /Caption:/.test(clip?.querySelector(".card-body > p")?.textContent || "") && /Caption from the clip's sound\. Sampled audio/.test(clip?.querySelector(".card-body > details")?.textContent || ""), original: /Sharer’s original caption:/.test(clip?.textContent || "") };
+    const commentary = document.querySelector("li[data-entry-type=commentary]"), clip = [...document.querySelectorAll("li[data-entry-type=clip]")].find((r) => /Caption from the clip's sound\. Sampled audio/.test(r.querySelector(".card-body > details")?.textContent || ""));
+    return { commentary: !!commentary, commentaryCaveat: !/AI can be wrong/.test(commentary?.textContent || ""), description: !!clip, descriptionCaveat: !/^(?:AI · from audio|Caption):/.test(clip?.querySelector(".card-body > p:not([data-source-note])")?.textContent || "") && /Caption from the clip's sound\. Sampled audio/.test(clip?.querySelector(".card-body > details")?.textContent || ""), original: /Sharer’s original caption:/.test(clip?.textContent || "") };
   });
   observations.aiUi = aiUi;
   assert(Object.values(aiUi).every(Boolean), "AI labels and original missing");
@@ -550,8 +550,14 @@ async function run() {
   await viewer.evaluate(({ cue, card }) => window.__archiveValidators.validateClipReplay(cue, card.roomId, card.sourceKey, card), { cue: peerReplay, card: peerCard });
   const orientation = await replay.textContent();
   assert(/First shared/.test(orientation) && /replay shared/.test(orientation) && /Sharer’s original caption:/.test(orientation));
-  const replayDisclosure=await replay.evaluate(row=>{const body=row.querySelector('.card-body > p'),provenance=row.querySelector('.replay-provenance'),details=row.querySelector('.card-body > details'),rect=provenance?.getBoundingClientRect(),style=provenance&&getComputedStyle(provenance);return {caption:body?.textContent||'',provenance:provenance?.textContent||'',outsideDetails:!!provenance&&!provenance.closest('details'),detailsClosed:!!details&&!details.open,visible:!!rect&&rect.width>0&&rect.height>0&&style?.display!=='none'&&style?.visibility==='visible'&&Number(style?.opacity)>0,original:details?.textContent||''}});
-  assert.equal(replayDisclosure.caption,peerCaption.text,'replay caption must match the received signed entry');assert(replayDisclosure.outsideDetails&&replayDisclosure.detailsClosed&&replayDisclosure.visible&&/Written from the clip's sound\./.test(replayDisclosure.provenance),'AI/audio provenance and uncertainty must be visible with replay details closed');assert(replayDisclosure.original.includes('Sharer’s original caption: '+peerCard.caption),'literal original caption must remain in replay details');
+  const replayDisclosure=await replay.evaluate(row=>{
+    const body=row.querySelector('.card-body > p'),provenance=row.querySelector('.replay-provenance'),details=row.querySelector('.card-body > details');
+    return {caption:body?.textContent||'',provenance:provenance?.textContent||'',detailsClosed:!!details&&!details.open,original:details?.textContent||''};
+  });
+  assert.equal(replayDisclosure.caption,peerCaption.text,'replay caption must match the received signed entry');
+  assert(replayDisclosure.detailsClosed,'replay details must start closed');
+  assert.doesNotMatch(replayDisclosure.provenance,/Caption supplied by the sharer|Written from the clip/);
+  assert(replayDisclosure.original.includes('Sharer’s original caption: '+peerCard.caption),'literal original caption must remain in replay details');
   await viewer.bringToFront();const replayImage=reportPath.replace(/\.json$/,'-replay.png');await writeFile(replayImage,await replay.screenshot(),{mode:0o600,flag:'wx'});observations.replayCardScreenshot={captured:true,fullCard:true,semanticReview:'pending human review'};
 
   await viewer.waitForTimeout(1e3);

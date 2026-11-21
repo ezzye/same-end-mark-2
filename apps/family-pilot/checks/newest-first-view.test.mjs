@@ -227,7 +227,7 @@ test('social manual captions remain visible before and after AI enrichment',()=>
  const api=createTimelineView(f.timeline,new f.Element(),f.latest,()=>state,()=>{});api.setSocialFeed(true);api.render([manual]);
  const row=f.timeline.firstElementChild,description=row.children[1].children[0];assert.equal(description.textContent,'A supporter explains this moment.');
  state.description={clipId:manual.value.clipId,roomId:manual.value.roomId,sourceKey:manual.value.sourceKey,manifestSha256:manual.value.manifest.sha256,durationMs:manual.value.durationMs,signature:'signed',text:'The commentary discusses a pass.',evidence:[{transcript:{sampleStartMs:0,sampleEndMs:1000}}]};api.render([manual]);
- assert.equal(f.timeline.firstElementChild,row);assert.match(description.textContent,/A supporter explains this moment\./);assert.doesNotMatch(description.textContent,/Caption: The commentary discusses a pass\./);const details=row.children.find(node=>node.tag==='div').children.find(node=>node.tag==='details');assert(details.children.some(node=>/Words from the clip's sound: The commentary discusses a pass\./.test(node.textContent)));
+ assert.equal(f.timeline.firstElementChild,row);assert.match(description.textContent,/A supporter explains this moment\./);assert.doesNotMatch(description.textContent,/Caption: The commentary discusses a pass\./);const details=row.children.find(node=>node.tag==='div').children.find(node=>node.tag==='details');assert.match(description.textContent,/The commentary discusses a pass\./,'one complete sentence from the clip stands beside it');
 });
 
 test('social scoreboard clips keep their visible observation, sharer note and sampled caption',()=>{
@@ -236,13 +236,13 @@ test('social scoreboard clips keep their visible observation, sharer note and sa
  const view=createTimelineView(f.timeline,new f.Element(),f.latest,()=>state,()=>{});
  view.setSocialFeed(true);view.render([scoreboard]);
  const row=f.timeline.firstElementChild,[note,description]=row.children[1].children;
- const observation='ENG moved ahead on the shared scoreboard, from ESP 0–0 ENG to ESP 0–1 ENG.';
- assert.equal(note.textContent,'Sharer’s note · Shared football tab');
+ const observation='The scoreboard showed ESP 0–1 ENG.';
+ assert.equal(note.textContent,'Shared football tab');
  assert.equal(description.textContent,observation);
  state.description={clipId:'one',manifestSha256:'hash',durationMs:scoreboard.value.durationMs,signature:'signed',text:'The commentary discusses a pass.',evidence:[{transcript:{sampleStartMs:0,sampleEndMs:1000}}]};
  view.render([scoreboard]);
  assert.equal(f.timeline.firstElementChild,row);
- assert.equal(description.textContent,observation);assert(row.children[1].children.some(n=>n.tag==='details'&&n.children.some(x=>x.textContent.includes("Words from the clip's sound: The commentary discusses a pass."))));
+ assert.equal(description.textContent,observation+'\n\nThe commentary discusses a pass.');
  assert.equal(note.hidden,false);
 });
 
@@ -346,7 +346,7 @@ test('an older AI correction is folded, retains exact source and remains a navig
  const original={key:'transcript:speech',type:'transcript',value:{members:[proof]}};
  const id='B'.repeat(43),commentary={key:'commentary:'+id,type:'commentary',value:{id,version:'semk2-commentary/2',kind:'correction',headline:'Shot saved',roomId:'room',sourceKey:proof.sourceKey,signature:'signed-ai',revision:0,text,evidence:[{transcript:proof,quote:text}],edited:false,withdrawn:false}};
  const nodes=n=>[n,...n.children.flatMap(nodes)];view.render([original,commentary]);
- const row=view.storyTarget(id);assert(row);assert.equal(row.dataset.heldCopy,'true');assert(nodes(row).some(n=>n.tag==='details'&&nodes(n).some(x=>x.textContent===text)));assert(nodes(content).some(n=>n.textContent===text));assert(view.correctionTarget(proof.sourceKey,proof.id));
+ const row=view.storyTarget(id);assert(row);assert.equal(row.dataset.heldCopy,'false','a one-sentence correction is shown, not folded away');assert(nodes(row).some(x=>x.textContent===text));assert(nodes(content).some(n=>n.textContent===text));assert(view.correctionTarget(proof.sourceKey,proof.id));
  view.setSharedPost('ai:'+id+':'+proof.sourceKey,()=>false);view.render([original,commentary]);assert(view.hasMatchedSharedPost());assert.equal(view.storyTarget(id),row);
  view.render([original]);assert.equal(view.storyTarget(id),undefined);
 });
@@ -433,7 +433,7 @@ test('source words are marked only for the exact excerpt ids and revisions a sta
  const nodes=n=>[n,...n.children.flatMap(nodes)],card=e=>f.timeline.children.find(r=>r.dataset.entryType==='transcript'&&nodes(r).some(n=>n.dataset.transcriptId===e.id)),member=e=>nodes(card(e)).find(n=>n.dataset.transcriptId===e.id);
  f.api.render(items);for(const e of [skipped,cited,after,revised])assert.equal(card(e).dataset.cited,undefined,'no Editor post, no marks');
  f.api.render([...items,post]);
- assert.equal(card(cited).dataset.cited,'true');assert.equal(member(cited).dataset.cited,'true');assert.equal(member(cited).title,'Cited by an Editor post');
+ assert.equal(card(cited).dataset.cited,'true');assert.equal(member(cited).dataset.cited,'true');assert.equal(member(cited).title,'Quoted in the room');
  assert.equal(card(skipped).dataset.cited,undefined,'earlier words the Editor skipped are not marked');assert.equal(card(after).dataset.cited,undefined);
  assert.equal(card(revised).dataset.cited,undefined,'the post cited revision 0; revision 1 of that excerpt is not what it cited');
  for(const e of [skipped,cited,after,revised]){assert.equal(card(e).hidden,false,'source words stay shown');assert.equal(card(e).style.opacity??'','','never dimmed')}
@@ -467,7 +467,7 @@ test('the Editor\'s copy is the text of the feed: read transcript folds to sourc
  // Source words at or before the last cited passage fold away; later words the Editor has not reached stay readable.
  assert.equal(tr(cited).dataset.deskRead,'true');assert.equal(prose(cited).hidden,true);assert.equal(tr(before).dataset.deskRead,undefined,'uncited words remain visible');assert.equal(prose(before).hidden,false);
  assert.equal(tr(after).dataset.deskRead,undefined);assert.equal(prose(after).hidden,false);
- assert.equal(tr(cited).hidden,false,'folded, not removed');assert(nodes(tr(cited)).some(n=>n.textContent==='Read the source words'));assert(nodes(tr(cited)).some(n=>n.dataset.transcriptId==='cited'),'the excerpt is still there to open');assert(nodes(tr(cited)).some(n=>/Transcript/.test(n.textContent)),'opened source details retain the automatic transcript warning');
+ assert.equal(tr(cited).hidden,false,'folded, not removed');assert(!nodes(tr(cited)).some(n=>!n.hidden&&/written up by the Editor/i.test(n.textContent)));assert(nodes(tr(cited)).some(n=>n.textContent==='Read the source words'));assert(nodes(tr(cited)).some(n=>n.dataset.transcriptId==='cited'),'the excerpt is still there to open');assert(nodes(tr(cited)).some(n=>/Transcript/.test(n.textContent)),'opened source details retain the automatic transcript warning');
  // The post: copy without the score sentence, score on its own line.
  const editor=f.timeline.children.find(r=>r.dataset.entryType==='commentary');assert(nodes(editor).some(n=>n.textContent===copy));assert(!nodes(editor).some(n=>n.className==='card-body'&&n.textContent.includes('Score on screen')));
  const score=nodes(editor).find(n=>n.className==='score-line');assert.equal(score.textContent,'Screen: ESP 0–0 ENG · 8:42');assert.equal(score.hidden,false);
@@ -489,12 +489,12 @@ test('the Editor\'s copy is the text of the feed: read transcript folds to sourc
  const clipScreenNotice=nodes(clipRow).find(n=>n.dataset.screenObservation==='true');assert(clipScreenNotice&&!clipScreenNotice.hidden);assert.equal(clipScreenNotice.parentElement.tag,'details');assert.equal(clipScreenNotice.textContent,screenNotice.textContent);
  f.api.render(items);assert.equal(score.textContent,'Screen: ESP 0–0 ENG · 8:42');assert.equal(score.hidden,false,'old signed data still displays after a newer sentence');
  // The same card receives its signed audio transcript after its Editor post.
- const speech=nodes(clipRow).find(n=>n.textContent==='From the shared screen');
- assert(speech.hidden);
+ const systemWords=/From the shared screen|available in details|possible moment/;
+ assert(!nodes(clipRow).some(n=>systemWords.test(n.textContent)),'a clip with nothing to say carries no caption');
  const words='The referee points to the spot and gives the penalty.';
  description={type:'clip-audio-transcript',roomId:'room',sourceKey:'source',clipId:card.value.clipId,manifestSha256:'hash',durationMs:card.value.durationMs,signature:'signed-sample',text:words,evidence:[{transcript:{text:words,sampleStartMs:0,sampleEndMs:3000}}]};
- f.api.render(items);assert.equal(speech.textContent,'Words from the clip are available in details.');assert.equal(speech.hidden,false);assert(nodes(clipRow).some(n=>n.textContent.includes(words)&&n.parentElement?.tag==='details'),'exact sampled words remain in clip details');
- description=undefined;f.api.render(items);assert.equal(speech.hidden,true,'the generic label stays hidden when the reading is removed');
+ f.api.render(items);assert(nodes(clipRow).some(n=>n.textContent.includes(words)),'the words from the clip are kept with it');assert(!nodes(clipRow).some(n=>systemWords.test(n.textContent)));
+ description=undefined;f.api.render(items);assert(!nodes(clipRow).some(n=>systemWords.test(n.textContent)));
 
  // The host's edit must never keep the AI's superseded headline beside the new words.
  f.api.render(items.map(i=>i===post?{...post,value:{...value,edited:true,text:'The sharer changed the account.'}}:i));
@@ -602,7 +602,7 @@ test('the score on a highlight survives the arrival and withdrawal of a related 
   const row=f.timeline.children.find(r=>r.dataset.entryType==='clip');
   if(firstRow)assert.equal(row,firstRow);
   firstRow=row;
-  const outcome=nodes(row).find(n=>n.textContent==='LIL drew level on the shared scoreboard, from LIL 1–2 RED to LIL 2–2 RED.');
+  const outcome=nodes(row).find(n=>n.textContent==='The scoreboard showed LIL 2–2 RED.');
   assert(outcome && !outcome.hidden);
   const copy=nodes(row).find(n=>n.className==='clip-editor-copy');
   if(items.includes(post))assert(copy && !copy.hidden && copy.dataset.editorPost==='desk');
@@ -645,19 +645,19 @@ test('an automatic video carries programme words while Get waits and after arriv
   return f.timeline.children.find(r=>r.dataset.entryType==='clip');
  };
  const initial=render();
- const summary=nodes(initial).find(n=>n.textContent==='Programme transcript (may contain recognition errors) · '+entry.text);
+ const summary=nodes(initial).find(n=>n.textContent===entry.text&&n.tag==='p');
  assert(summary && !summary.hidden);
  assert.equal(initial.dataset.postFormat,'text');
  assert(nodes(initial).some(n=>n.tag==='button'&&!n.hidden&&n.textContent==='Get video'));
  local=true;
  assert.equal(render(),initial);
- assert.equal(summary.textContent,'Programme transcript (may contain recognition errors) · '+entry.text);
+ assert.equal(summary.textContent,entry.text);
  recording='different';
  render();
- assert.equal(summary.textContent,'Audio suggests a possible moment');
+ assert.equal(summary.textContent,'');
  recording='r';
  render({...passage,value:{members:[{...entry,text:'A revised statement awaits a new signed time.',signature:'new-signature',revision:1}]}});
- assert.equal(summary.textContent,'Audio suggests a possible moment');
+ assert.equal(summary.textContent,'');
  render(passage,{...card,value:{...card.value,caption:'The goalkeeper warms up'}});
  assert.equal(summary.textContent,'The goalkeeper warms up');
  assert.equal(f.actions,0);
@@ -679,6 +679,62 @@ test('source-signed drama narrative renders the captured complete sentences; foo
  const texts=["Ten minutes is enough for them, since they're only one, and then they urge someone to go.",'One speaker tells Celia they must follow their passion, saying they want to be awesome in space while Celia has robotics.'];
  const make=(text,i,drama=true)=>{const proof={id:'s'+i,roomId:'room',sourceKey:'source',signature:'proof',revision:0,startMs:i*1000,endMs:i*1000+900,text:'A signed source excerpt.'};return {key:'commentary:p'+i,type:'commentary',value:{id:'p'+i,version:drama?'semk2-commentary/4':'semk2-commentary/2',...(drama?{profile:'drama'}:{}),kind:'update',headline:'From the scene',significance:1,updated:false,roomId:'room',sourceKey:'source',signature:'signed',revision:0,text,evidence:[{transcript:proof,quote:proof.text}],edited:false,withdrawn:false}}};
  const items=texts.map((t,i)=>make(t,i));view.render(items);for(let i=0;i<2;i++){const row=view.storyTarget('p'+i);assert.equal(row.dataset.heldCopy,'false');assert(descendants(row).some(n=>n.textContent===texts[i]));}
- view.render([make(texts[0],0,false),make('Because the voice is',1)]);assert.equal(view.storyTarget('p0').dataset.heldCopy,'true');assert.equal(view.storyTarget('p1').dataset.heldCopy,'true');
- proofState='stale';view.render(items);assert.equal(view.storyTarget('p0').dataset.heldCopy,'false');assert(descendants(view.storyTarget('p0')).some(n=>n.textContent==='Earlier account'));
+ const row=id=>f.timeline.children.find(r=>r.dataset.commentaryId===id||descendants(r).some(n=>n.dataset?.commentaryId===id));
+ view.render([make(texts[0],0,false),make('Because the voice is',1)]);assert.equal(view.storyTarget('p0'),undefined,'copy that is not fit to read is not shown to the room');assert.equal(view.storyTarget('p1'),undefined);
+ proofState='stale';view.render(items);assert.equal(view.storyTarget('p0'),undefined,'an out-of-date post is not shown to the room either');
+});
+
+test('held commentary remains available to its author without hiding readable source words or offering a dead share link',()=>{
+ const id='E'.repeat(43), sourceKey='S'.repeat(43), otherKey='T'.repeat(43);
+ const speech='The referee points to the spot. Both teams wait for the restart.';
+ const proof={id:'speech',roomId:'room',sourceKey,signature:'signed speech',revision:0,startMs:1200,endMs:2000,text:speech};
+ const held={id,roomId:'room',sourceKey,signature:'signed post',revision:0,version:'semk2-commentary/2',kind:'update',
+  headline:'At the spot',significance:1,text:'Because the referee is',edited:false,withdrawn:false,evidence:[{transcript:proof,quote:speech}]};
+ const post={key:'commentary:'+id,type:'commentary',value:held};
+ const transcript={key:'transcript:speech',type:'transcript',value:{members:[proof]}};
+ const foreign={...post,key:'commentary:other',value:{...held,id:'other',sourceKey:otherKey}};
+ let viewerSource=sourceKey, proofState='current', opens=0;
+ const f=fixture();
+ const api=createTimelineView(f.timeline,new f.Element(),f.latest,()=>({local:true,available:1,busy:false}),
+  ()=>{},undefined,entry=>!!entry&&entry.sourceKey===viewerSource,undefined,()=>proofState);
+ api.setShareEditor({allowed:()=>true,open:()=>{opens++}});
+ api.setSocialFeed(true);
+ api.render([post,transcript,foreign]);
+ const row=api.storyTarget(id);
+ assert(row);
+ assert(descendants(row).some(n=>n.textContent==='Not shown to the room'));
+ assert(descendants(row).some(n=>!n.hidden&&n.textContent==='Edit'));
+ assert.equal(api.storyTarget('other'),undefined,'another source cannot review or amend the held post');
+ assert.equal(descendants(row).find(n=>n.dataset.action==='share-editor'),undefined);
+
+ viewerSource=undefined;
+ api.setSharedPost(`ai:${id}:${sourceKey}`,()=>false);
+ api.render([post,transcript]);
+ assert.equal(api.hasMatchedSharedPost(),false);
+ assert.equal(api.storyTarget(id),undefined);
+ const sourceRow=api.recapTarget(transcript.key);
+ assert(sourceRow);
+ assert.equal(sourceRow.dataset.deskRead,undefined);
+ const prose=descendants(sourceRow).find(n=>n.className==='card-body').children[0];
+ assert.equal(prose.hidden,false);
+
+ viewerSource=sourceKey;
+ const corrected={...post,value:{...held,text:speech}};
+ api.render([corrected,transcript]);
+ const share=descendants(api.storyTarget(id)).find(n=>n.dataset.action==='share-editor');
+ assert.equal(share.hidden,false);
+ share.onclick();
+ assert.equal(opens,1);
+ proofState='stale';
+ share.onclick();
+ assert.equal(opens,1,'the offer is rechecked before it can open');
+ proofState='current';
+ viewerSource=undefined;
+ api.render([corrected,transcript]);
+ assert.equal(api.hasMatchedSharedPost(),true);
+ descendants(api.storyTarget(id)).find(n=>n.tag==='summary').focus();
+ proofState='stale';
+ api.render([corrected,transcript]);
+ assert.equal(api.hasMatchedSharedPost(),false);
+ assert.equal(f.doc.activeElement,f.latest,'focus leaves a newly hidden card');
 });
