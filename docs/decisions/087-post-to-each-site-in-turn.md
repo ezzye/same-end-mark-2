@@ -1,29 +1,25 @@
-# ADR-087 · Post to each site in turn
+# ADR-087 · Share one post to several sites
 
-21 November 2026. Applies to the three share dialogs (a clip or photo, an Editor post, a chat message). Proposed patch.
+21 November 2026. This decision applies to the social buttons on chat messages, Editor posts and selected programme media.
 
-## Why
+## Sharing journey
 
-The owner prepares one post and wants it on X, then Bluesky, then Threads, in a few presses. Sharing worked but was hit and miss: the dialog did not show which sites were done, every site started another download of the same video, and the next step was left to the person.
+Prepare the words and room link once. Choose X, Bluesky or Threads in turn. WhatsApp, Telegram and Facebook follow. Instagram is available for pictures and video, and TikTok for video. The dialog remembers which destinations the person selected and highlights the next available one. The person decides whether to post in each destination.
 
-## Decision
+A browser can suppress a popup. Progress records a site selection, and each button can be pressed again. For destinations with a text intent, Same End supplies the complete prepared words and link. Other destinations need a paste or a manual attachment. The full signed post reference stays in the link. Same End neither logs in to social accounts nor observes publication.
 
-A prepared post is one round of sites. The dialog stays open through the round and keeps the person's place.
+## Files
 
-- **Order.** X, Bluesky, Threads, then WhatsApp, Telegram, Facebook, Instagram and TikTok.
-- **One press a site.** Pressing a site opens its composer with the words and room link filled in, as before. The site is then ticked, the next site is marked and takes the focus, and a line reads "Opened: X. Next: Bluesky." The message for the site just opened ends "When it is posted, come back for Bluesky."
-- **The file is saved once.** A video, or a picture where it cannot be copied, is downloaded on the first site only. Later sites say "Attach same-end-clip.mp4, already saved on this device". A picture that can be copied is copied afresh for each site, ready to paste.
-- **Sound.** WhatsApp and Telegram take a sound file, so it is saved once for them. X, Bluesky and Threads do not accept sound files in a post; they carry the words and the room link.
-- **The round belongs to the post as prepared.** Redrawing the same post keeps the ticks. Changing the words or the media starts a new round.
+- **Video.** Same End requests one download for the round. Each destination uses that file. A manual download remains available if the browser or person cancelled the first request.
+- **Picture.** Destinations that accept a prefilled caption get a fresh clipboard picture for pasting. If the browser cannot copy it, the person can download it. A destination needing a pasted caption uses a file download instead, so the two clipboard writes do not overwrite one another.
+- **Sound.** For X, Bluesky and Threads, Same End makes a local H.264 video with a neutral cover and the selected audio. The AAC packets retain their original timing. The original audio file remains available to WhatsApp, Telegram and the device share sheet. If conversion is unavailable, the dialog explains which form can be shared.
+- **Downloads.** Suggested filenames include a short identifier from the signed representation. The original and smaller video, different highlights, and the original sound and its video copy are distinguishable. The browser chooses the final path.
+- **Phones.** Share file uses the device share sheet when it supports the prepared file and text together. The selected app controls which fields it retains.
 
-Nothing is posted for anyone. A tick means the site was opened from here, not that the post was sent: the app cannot see the other site.
+## Returning to Same End
 
-## Limits
-
-- A web page cannot put a file into another site's composer. The person still pastes the picture or attaches the saved file in each site. On a phone, "Share file" hands words and file together to one app at a time.
-- Sound cannot be posted to X, Bluesky or Threads as sound. Turning sound into a short video with a still picture would allow it and is not built.
-- Instagram and TikTok open their own upload page; the caption is copied for pasting.
+The round belongs to the prepared words, signed link and selected file identity. Renewing a grant for the same item can preserve the round. Changing the words or file starts a fresh round. Closing the dialog ends it. Returning from another site can require a fresh room link and a fresh export grant. Handoffs still require a current selection and valid authority. Renewing preparation never opens the next site automatically.
 
 ## Verification
 
-`checks/social-share.test.mjs` covers the order, the ticks and next-site marking, the round surviving a redraw and restarting on changed words, one download for three sites, a fresh picture copy per site, and sound files for the two sites that take them. The media dialog was driven in Chromium through X and Bluesky. No real post was made and no real site's composer was checked in this change.
+The social sharing and selected-post tests cover destination order, selection progress, retries, replacement media, short-lived permissions and protected drafts. The audio export tests check packet equality, codec, timing, cancellation and input limits. The Mac browser check `checks/social-round-browser.mjs` exercises signed posts, popups, file downloads and decoding with generated content. Its destinations are intercepted so no room invitation is published.

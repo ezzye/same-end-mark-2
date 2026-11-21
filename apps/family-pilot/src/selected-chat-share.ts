@@ -1,6 +1,7 @@
 import { roomLinkPreparationMessage } from "./public-room-link";
 import { safeOutboundCaption } from "./outbound-safe";
 import { attachSocialShare } from "./social-share";
+import { selectedShareReturn } from "./selected-share-return";
 import twitterText from "twitter-text";
 import type { FeedEntry } from "./room-feed";
 
@@ -51,6 +52,7 @@ export function createSelectedChatShare(options: {
     draftRoom = "";
   let linkResource: {entry: FeedEntry; room: string; availability: string | undefined; at: number; result: Promise<string>} | undefined;
   const drafts = new Map<string, string>();
+  const freshnessMs = 30000;
 
   const update = () => {
     const result = twitterText.parseTweet(input.value);
@@ -66,15 +68,16 @@ export function createSelectedChatShare(options: {
     if (previous?.isConnected && document.activeElement !== previous) previous.focus();
     generation++;
     clearTimeout(idle);
+    shareReturn.clear();
     selected = undefined;
     linkResource = undefined;
     fullCaption.textContent = "";
     fullCaption.hidden = true;
-    social.clear();
+    social.reset();
   });
   function linkFor(entry: FeedEntry, room: string, availability: string | undefined) {
     if (linkResource?.entry === entry && linkResource.room === room &&
-        linkResource.availability === availability && Date.now() - linkResource.at <= 30000)
+        linkResource.availability === availability && Date.now() - linkResource.at <= freshnessMs)
       return linkResource;
     const next = {entry, room, availability, at: Date.now(), result: options.link(room, entry)};
     linkResource = next;
@@ -104,18 +107,19 @@ export function createSelectedChatShare(options: {
     try {
       const resource = linkFor(e, id, availability);
       const link = await resource.result;
-      if (!current() || Date.now() - resource.at > 30000) return;
+      if (!current() || Date.now() - resource.at > freshnessMs) return;
       return {text: `${text}\n\nJoin our private watchalong: ${link}`, at: resource.at};
     } catch (error) {
       if (current()) status.textContent = roomLinkPreparationMessage(error);
     }
   }
-  function begin(): number {
+  function begin(focusFallback?: HTMLElement): number {
+    shareReturn.clear();
     prepared = "";
     copy.hidden = native.hidden = true;
     fullCaption.textContent = "";
     fullCaption.hidden = true;
-    social.clear();
+    social.clear(focusFallback);
     status.textContent = "";
     return ++generation;
   }
@@ -147,15 +151,34 @@ export function createSelectedChatShare(options: {
   dialog.insertBefore(prepare, native);
   const validPrepared = () => !!prepared && !!selected && options.current(selected) &&
     dialog.open && options.roomId() === preparedRoom && options.availability?.(selected) === preparedAvailability &&
-    Date.now() - preparedAt <= 30000;
-  const social = attachSocialShare({ dialog, full: fullCaption, status, valid: validPrepared, manualOpen: false });
+    Date.now() - preparedAt <= freshnessMs;
+  const shareReturn = selectedShareReturn(({entry, room, availability}: {
+    entry: FeedEntry; room: string; availability: string | undefined;
+  }) => {
+    if (!dialog.open || selected !== entry || document.activeElement === input) return;
+    if (!options.current(entry) || options.roomId() !== room || options.availability?.(entry) !== availability) {
+      begin();
+      status.textContent = "Prepare the share again.";
+      return;
+    }
+    prepareText(true);
+  });
+  const social = attachSocialShare({
+    dialog, full: fullCaption, status, valid: validPrepared, manualOpen: false,
+    onHandoff: () => {
+      if (selected) shareReturn.track({entry: selected, room: preparedRoom, availability: preparedAvailability},
+        preparedAt + freshnessMs);
+    },
+  });
   let idle: ReturnType<typeof setTimeout> | undefined;
   let sharing = false;
   copy.hidden = native.hidden = true;
-  function prepareText() {
+  function prepareText(resuming = false) {
     clearTimeout(idle);
+    const focusRound = resuming && !!document.activeElement?.closest?.(".social-share");
     void (async () => {
-      const run = begin();
+      const run = begin(focusRound ? prepare : undefined);
+      const expectedFocus = document.activeElement;
       const result = await payload(run);
       if (run !== generation) return;
       prepared = result?.text || "";
@@ -167,7 +190,7 @@ export function createSelectedChatShare(options: {
         preparedRoom = options.roomId();
         preparedAvailability = selected && options.availability?.(selected);
         preparedAt = result.at;
-        social.show();
+        social.show(focusRound && document.activeElement === expectedFocus);
         const parsed = twitterText.parseTweet(prepared);
         fit.textContent = `X: ${parsed.weightedLength}/280 weighted characters${parsed.valid ? "" : " — edit to fit"}`;
         status.textContent =
@@ -180,6 +203,7 @@ export function createSelectedChatShare(options: {
     prepareText();
   };
   input.addEventListener("input", () => {
+    shareReturn.clear();
     generation++;
     status.textContent = "";
     fullCaption.textContent = "";
@@ -190,6 +214,7 @@ export function createSelectedChatShare(options: {
     clearTimeout(idle);
     idle = setTimeout(prepareText, 700);
   });
+  input.addEventListener("compositionstart", shareReturn.clear);
   native.onclick = async () => {
     if (sharing) return;
     const entry = selected;
@@ -223,6 +248,7 @@ export function createSelectedChatShare(options: {
       if (drafts.size >= 200 && !drafts.has(entry.id))
         drafts.delete(drafts.keys().next().value!);
       generation++;
+      social.reset();
       selected = entry;
       linkResource = undefined;
       prepared = "";

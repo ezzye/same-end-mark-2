@@ -6,16 +6,38 @@ const {createExportPermissionRoom}=await import(`data:text/javascript;base64,${B
 const b64=b=>Buffer.from(b).toString('base64url');
 async function setup(sourceOffset=0, viewerOffset=0){
  const keys=await crypto.subtle.generateKey('Ed25519',true,['sign','verify']);const sourceKey=b64(await crypto.subtle.exportKey('raw',keys.publicKey));
- let time=1_000_000,wall=2_000_000,connected=true,consent=true,published=true;const messages=[];
+ let time=1_000_000,wall=2_000_000,connected=true,consent=true,published=true;const messages=[],sourceChanges=[],viewerChanges=[];
  const source=createExportPermissionRoom(),viewer=createExportPermissionRoom();
  const binding={sourceKey,postId:'clip-1',sha256:'a'.repeat(64)};
  const common={roomId:'room',sourceKey,current:()=>connected,peers:()=>connected?['peer']:[],send:(_p,raw)=>{messages.push(raw);return true},authority:(_p,k)=>connected&&k===sourceKey,resolvePublished:b=>published&&JSON.stringify(b)===JSON.stringify(binding),consent:()=>consent,now:()=>time,wallNow:()=>wall};
- source.attach({...common,now:()=>time+sourceOffset,privateKey:keys.privateKey});viewer.attach({...common,now:()=>time+viewerOffset});
- return {source,viewer,binding,messages,advance:n=>{time+=n;wall+=n},sleep:n=>wall+=n,disconnect:()=>connected=false,connect:()=>connected=true,deny:()=>consent=false,unpublish:()=>published=false};
+ source.attach({...common,now:()=>time+sourceOffset,privateKey:keys.privateKey,changed:revoked=>sourceChanges.push(revoked)});
+ viewer.attach({...common,now:()=>time+viewerOffset,changed:revoked=>viewerChanges.push(revoked)});
+ return {source,viewer,binding,messages,sourceChanges,viewerChanges,advance:n=>{time+=n;wall+=n},sleep:n=>wall+=n,disconnect:()=>connected=false,connect:()=>connected=true,deny:()=>consent=false,unpublish:()=>published=false};
 }
 const flush=()=>new Promise(r=>setTimeout(r,10));
 async function grant(s){assert.equal(s.viewer.request('peer',s.binding),true);const req=s.messages.shift();s.source.receive('peer',req);await flush();const decision=s.messages.shift();assert.ok(decision);s.viewer.receive('peer',decision);return {req,decision}}
 test('only exact published representation with consent gets a signed short lease',async()=>{const s=await setup();await grant(s);assert.equal(s.viewer.canExport(s.binding),true);assert.equal(s.viewer.canExport({...s.binding,sha256:'b'.repeat(64)}),false);assert.equal(s.viewer.canExport({...s.binding,postId:'other'}),false);s.advance(30_000);assert.equal(s.viewer.canExport(s.binding),false)});
+test('passive expiry can be renewed, while a signed revoke identifies the affected binding', async () => {
+ const s = await setup();
+ await grant(s);
+ assert.deepEqual(s.viewerChanges, [undefined, undefined]);
+ s.advance(30_000);
+ assert.equal(s.viewer.canExport(s.binding), false);
+ assert.deepEqual(s.viewerChanges, [undefined, undefined]);
+ await grant(s);
+ assert.equal(s.viewer.canExport(s.binding), true);
+ s.deny();
+ assert.equal(await s.source.revoke(s.binding), true);
+ s.viewer.receive('peer', s.messages.shift());
+ assert.deepEqual(s.sourceChanges.at(-1), s.binding);
+ assert.deepEqual(s.viewerChanges.at(-1), s.binding);
+ assert.equal(s.viewer.canExport(s.binding), false);
+ assert.equal(s.viewer.request('peer', s.binding), true);
+ s.source.receive('peer', s.messages.shift());
+ await flush();
+ assert.equal(s.messages.length, 0, 'a fresh request cannot override the source opt-out');
+ assert.equal(s.viewer.canExport(s.binding), false);
+});
 test('unpublished and denied requests are not signed; local approval remains explicit',async()=>{const s=await setup();assert.equal(s.source.canExport(s.binding),false);assert.equal(s.source.issueLocal(s.binding),true);assert.equal(s.source.canExport(s.binding),true);s.deny();assert.equal(s.source.canExport(s.binding),false);s.viewer.request('peer',s.binding);s.source.receive('peer',s.messages.shift());await flush();assert.equal(s.messages.length,0);const t=await setup();t.unpublish();assert.equal(t.source.issueLocal(t.binding),false);t.viewer.request('peer',t.binding);t.source.receive('peer',t.messages.shift());await flush();assert.equal(t.messages.length,0)});
 test('revoke all, replay, tamper, and disconnect fail closed',async()=>{const s=await setup();const {decision}=await grant(s);assert.equal(await s.source.revokeAll(),true);s.viewer.receive('peer',s.messages.shift());assert.equal(s.viewer.canExport(s.binding),false);s.viewer.receive('peer',decision);assert.equal(s.viewer.canExport(s.binding),false);s.viewer.request('peer',s.binding);s.messages.shift();const m=JSON.parse(decision);m.sha256='b'.repeat(64);s.viewer.receive('peer',JSON.stringify(m));assert.equal(s.viewer.canExport(s.binding),false);s.viewer.detach();s.viewer.receive('peer',decision);assert.equal(s.viewer.canExport(s.binding),false);const q=await setup();await grant(q);q.disconnect();assert.equal(q.viewer.canExport(q.binding),false);q.connect();assert.equal(q.viewer.canExport(q.binding),false)});
 test('authority is scoped to the source key and cross-room requests are rejected',async()=>{const s=await setup();s.viewer.request('peer',s.binding);const req=JSON.parse(s.messages.shift());req.roomId='different';s.source.receive('peer',JSON.stringify(req));await flush();assert.equal(s.messages.length,0);const other=await setup();assert.equal(s.viewer.request('peer',other.binding),false)});

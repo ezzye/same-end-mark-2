@@ -61,7 +61,7 @@ try{
  assert.match(reference,/^ai:[A-Za-z0-9_-]{43}:[A-Za-z0-9_-]{43}$/);assert.equal(new URL(link).search,'');log.checks.linkCarriesSignedPostReference=true;
  // Text destinations appear without a second menu and open only through the selected button.
  const social=await dialog.locator('.social-share button').evaluateAll(as=>as.map(a=>({id:a.dataset.social,hasHref:a.hasAttribute('href')})));
- log.social=social.map(s=>s.id);assert.deepEqual(social.map(s=>s.id),['x','whatsapp','threads','bluesky','telegram','facebook']);assert(social.every(s=>!s.hasHref));
+ log.social=social.map(s=>s.id);assert.deepEqual(social.map(s=>s.id),['x','bluesky','threads','whatsapp','telegram','facebook']);assert(social.every(s=>!s.hasHref));
  const xUrl=new URL(await host.evaluate(()=>window.__socialHandoff));assert.equal(xUrl.searchParams.get('url'),link);assert.match(xUrl.searchParams.get('text'),/^What a moment for the home side\./);
  await dialog.locator('textarea').fill('Changed after preparing.');const blocked=await host.evaluate(()=>{const d=document.querySelector('dialog.selected-share[open]'),t=d.querySelector('textarea');t.value='Changed again.';t.dispatchEvent(new Event('input',{bubbles:true}));return d.querySelectorAll('.social-share button').length===0&&d.querySelector('.social-share').hidden});
  log.checks.socialLinksCarryRoomLink=true;assert.equal(blocked,true,'controls built from text that has since changed are withdrawn at once');log.checks.staleSocialLinkRefused=true;

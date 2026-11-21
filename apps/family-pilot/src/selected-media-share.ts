@@ -1,10 +1,12 @@
 import { roomLinkPreparationMessage } from "./public-room-link";
 import { safeOutboundCaption } from "./outbound-safe";
-import { attachSocialShare, startShareDownload } from "./social-share";
+import { attachSocialShare } from "./social-share";
+import { selectedShareReturn } from "./selected-share-return";
 import { openingThatFits } from "./editor-share-caption";
 import twitterText from "twitter-text";
 import { clipContextNote, clipSourceNote, suggestedShareCaption } from "./clip-presentation";
 import type { ClipCard } from "./clip-contract";
+import type { ExportBinding } from "./export-permission-room";
 import type { ProgrammeStillCard } from "./programme-still-contract";
 import type {
   ExportKind,
@@ -176,8 +178,14 @@ export function createSelectedMediaShare<
     manualOpen: false,
     mediaKind: () => prepared?.rep.kind,
     file: () => prepared?.file,
+    fileKey: () => prepared?.file ? prepared.rep.binding?.sha256 : undefined,
     fileReady: () => !!prepared?.file,
+    durationMs: () => prepared?.rep.durationMs,
     valid: () => !!ready(),
+    onHandoff: () => {
+      const p = prepared;
+      if (p) shareReturn.track({rep: p.rep, includeFile: !!p.file}, p.at + freshnessMs);
+    },
     before: selectionLabel,
   });
   document.body.append(dialog);
@@ -200,11 +208,24 @@ export function createSelectedMediaShare<
   const drafts = new Map<string, {text:string; ai:boolean;recognition?:boolean;edited?:boolean;original:string}>();
   let draftKey = "", draftAI = false, draftRecognition = false, draftEdited = false, draftOriginal = "", sourceAuthor = "the room sharer";
 
-  const valid = (rep: Representation) =>
-    options.current(rep) &&
-    options.authorized(rep) &&
-    rep.expiresAtMs > Date.now();
+  const available = (rep: Representation) => options.current(rep) && rep.expiresAtMs > Date.now();
   const fresh = (at: number) => Date.now() - at <= freshnessMs;
+  const canPrepare = (rep: Representation) => available(rep) &&
+    !options.linksDisabled?.() && options.localConsent?.(rep) !== false;
+  const valid = (rep: Representation) => canPrepare(rep) && options.authorized(rep);
+  const shareReturn = selectedShareReturn(({rep, includeFile}: {rep: Representation; includeFile: boolean}) => {
+    if (!dialog.open || selected !== rep || document.activeElement === input) return;
+    if (!canPrepare(rep)) {
+      resetResources();
+      clear();
+      status.textContent = expiredNotice();
+      return;
+    }
+    // A lease can naturally run out while the visitor is in the other app.
+    // prepareSelection requests a new exact grant if needed. The source must
+    // still consent; an already reported revocation cancels the return below.
+    prepareSelection(includeFile, true);
+  }, ({rep}) => !valid(rep));
   const resetResources = () => {
     linkResource?.operation.abort();
     linkResource = undefined;
@@ -233,8 +254,14 @@ export function createSelectedMediaShare<
     return result;
   }
   let handoffOutcome = "";
-  const expiredNotice = () =>
-    [handoffOutcome, "Permission or preparation expired. Prepare again."].filter(Boolean).join(" ");
+  const expiredNotice = () => {
+    const message = selected && options.localConsent?.(selected) === false
+      ? "Enable outside sharing in Room controls to share this media."
+      : options.linksDisabled?.()
+        ? roomLinkPreparationMessage(Error("Shared room links are disabled by the host"))
+        : "Permission or preparation expired. Prepare again.";
+    return [handoffOutcome, message].filter(Boolean).join(" ");
+  };
   const resetHandoff = () => {
     handoffOutcome = "";
     native.disabled = false;
@@ -309,6 +336,7 @@ export function createSelectedMediaShare<
         !!next.recognition === !!currentSource.recognition &&
         !!next.shorten === !!currentSource.shorten) return false;
     currentSource = next;
+    shareReturn.clear();
     showSource();
     run++;
     abort?.abort();
@@ -380,6 +408,7 @@ export function createSelectedMediaShare<
     prepareSelection(true);
   };
   input.addEventListener("input", () => {
+    shareReturn.clear();
     clearTimeout(settle);
     settle = setTimeout(prepareWhenReady, 700);
     usingDefaultCaption = false;
@@ -390,6 +419,7 @@ export function createSelectedMediaShare<
     status.textContent = "";
     update();
   });
+  input.addEventListener("compositionstart", shareReturn.clear);
   useFull.onclick = () => {
     sourceChanged();
     draftOriginal = currentSource.text;
@@ -408,6 +438,8 @@ export function createSelectedMediaShare<
     abort?.abort();
     abort = undefined;
     clearTimeout(settle);
+    shareReturn.clear();
+    social.reset();
     resetResources();
     selected = undefined;
     currentCard = undefined;
@@ -429,14 +461,15 @@ export function createSelectedMediaShare<
     if (!dialog.open) return;
     if (withCaption && !requireCurrentSource()) return;
     const p = prepared;
+    const authorized = p && valid(p.rep);
     if (
       !p ||
       !selected ||
       p.rep !== selected ||
-      !valid(p.rep) ||
-      !fresh(p.at) ||
-      options.linksDisabled?.()
+      !authorized ||
+      !fresh(p.at)
     ) {
+      if (p && !canPrepare(p.rep)) shareReturn.clear();
       resetResources();
       clear();
       status.textContent = expiredNotice();
@@ -451,7 +484,9 @@ export function createSelectedMediaShare<
 
   const watchAuthority = () => {
     if (!prepared) return;
-    if (!valid(prepared.rep) || !fresh(prepared.at) || options.linksDisabled?.()) {
+    const authorized = valid(prepared.rep);
+    if (!authorized || !fresh(prepared.at)) {
+      if (!canPrepare(prepared.rep)) shareReturn.clear();
       resetResources();
       clear();
       status.textContent = expiredNotice();
@@ -460,10 +495,10 @@ export function createSelectedMediaShare<
     expiryTimer = setTimeout(watchAuthority, 1000);
   };
 
-  const prepareSelection = (includeFile: boolean) => {
+  const prepareSelection = (includeFile: boolean, resuming = false) => {
     if (!dialog.open || !requireCurrentSource()) return;
     const rep = selected;
-    if (!rep || !options.current(rep) || rep.expiresAtMs <= Date.now()) {
+    if (!rep || !available(rep)) {
       status.textContent = "This media is no longer available.";
       return;
     }
@@ -487,6 +522,7 @@ export function createSelectedMediaShare<
       return;
     }
     clearTimeout(settle);
+    shareReturn.clear();
     const generation = ++run;
     resetHandoff();
     abort?.abort();
@@ -495,7 +531,10 @@ export function createSelectedMediaShare<
     const preparingNotice = includeFile ? "Preparing verified media…" : "Preparing caption and room link…";
     const stillPreparing = () =>
       dialog.open && generation === run && selected === rep && input.value.trim() === text;
+    const active = document.activeElement;
+    const focusRound = resuming && (active === prepare || active === prepareCaption || !!active?.closest?.(".social-share"));
     clear();
+    const expectedFocus = document.activeElement;
     status.textContent = preparingNotice;
     void (async () => {
       try {
@@ -509,8 +548,7 @@ export function createSelectedMediaShare<
           const until = Date.now() + ("stillId" in rep.parent ? 7000 : 5000);
           while (
             stillPreparing() &&
-            options.current(rep) &&
-            rep.expiresAtMs > Date.now() &&
+            canPrepare(rep) &&
             !options.authorized(rep) &&
             Date.now() < until
           )
@@ -633,10 +671,11 @@ export function createSelectedMediaShare<
               : "Share file sends the file and caption with its room link to your device. Use Copy caption if the chosen app leaves it out.";
           const focusOnPrepare = document.activeElement === prepareCaption ||
             (file && document.activeElement === prepare);
+          const focusNext = focusRound && document.activeElement === expectedFocus;
           prepare.hidden = !!file;
           prepareCaption.hidden = true;
-          if (focusOnPrepare) (native.hidden ? copy : native).focus({preventScroll: true});
-          social.show();
+          if (focusOnPrepare && !focusNext) (native.hidden ? copy : native).focus({preventScroll: true});
+          social.show(focusNext);
           watchAuthority();
         } finally {
           if (guard !== undefined) clearTimeout(guard);
@@ -660,7 +699,7 @@ export function createSelectedMediaShare<
   download.onclick = () => {
     const p = ready(false);
     if (!p?.file) return;
-    if (!startShareDownload(p.file)) {
+    if (!social.downloadOriginal(p.file)) {
       status.textContent = "Could not start the download. Try Download media again.";
       return;
     }
@@ -707,6 +746,7 @@ export function createSelectedMediaShare<
   };
   function choose() {
     clearTimeout(settle);
+    shareReturn.clear();
     run++;
     abort?.abort();
     resetResources();
@@ -718,7 +758,7 @@ export function createSelectedMediaShare<
         ? "The displayed media is no longer available. Choose another representation."
         : "No verified or reported media copy is currently available."
       : selected.kind === "audio"
-        ? "Audio can be downloaded or shared generally; it is not qualified as an X attachment."
+        ? "Share file uses the original audio. For X, Bluesky or Threads, use the video copy."
         : selected.kind === "video"
           ? selected.asset ? "The smaller video is available on this device." : "This is the selected video excerpt."
           : "This is the selected JPEG image.";
@@ -826,12 +866,21 @@ export function createSelectedMediaShare<
       prepareWhenReady();
     },
     sourceChanged,
-    authorityChanged() {
+    authorityChanged(revoked?: ExportBinding) {
+      const binding = selected?.binding;
+      const selectedWasRevoked = !!revoked && !!binding && revoked.sourceKey === binding.sourceKey &&
+        (revoked.postId === "*" || (revoked.postId === binding.postId && revoked.sha256 === binding.sha256));
+      if (selectedWasRevoked) {
+        run++;
+        abort?.abort();
+        resetResources();
+      }
+      if (selected && (selectedWasRevoked || !canPrepare(selected))) shareReturn.clear();
       if (pendingAuthority && !valid(pendingAuthority.rep))
         pendingAuthority.operation.abort();
       if ((linkResource && !valid(linkResource.rep)) || (verifiedFile && !valid(verifiedFile.rep)))
         resetResources();
-      if (prepared && !valid(prepared.rep)) {
+      if (selectedWasRevoked || (prepared && !valid(prepared.rep))) {
         clear();
         status.textContent = expiredNotice();
       }

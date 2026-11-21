@@ -100,7 +100,7 @@ export async function runSelectedExportCase({host, viewer, invite, inputObjects,
     const event = viewer.waitForEvent('download', {timeout: 10000});
     await button('Download media').click();
     const download = await event;
-    assert.equal(download.suggestedFilename(), 'same-end-clip.mp4');
+    assert.equal(download.suggestedFilename(), `same-end-clip-${card.manifest.sha256.slice(0,12)}.mp4`);
     const stream = await download.createReadStream();
     assert(stream, 'actual download bytes required');
     const chunks = []; for await (const chunk of stream) chunks.push(chunk);
@@ -204,13 +204,13 @@ export async function runSelectedExportCase({host, viewer, invite, inputObjects,
           (await window.__observedPreviewBlobs.inspect(img.src)).sha256);
         assert.equal(previewHash, digest, 'preview must show the selected signed JPEG');
       } else {
-        assert.match(await dialog.innerText(), /not qualified as an X attachment/);
+        assert.match(await dialog.innerText(), /Share file uses the original audio/);
         assert.equal(await button('Play muted preview').isVisible(), false);
       }
       await screenshot(viewer, `export-${kind}`);
       const event=viewer.waitForEvent('download',{timeout:10000});
       await button('Download media').click();
-      const download=await event;assert.equal(download.suggestedFilename(),name);
+      const download=await event;assert.equal(download.suggestedFilename(),name.replace(/(\.[^.]+)$/, `-${digest.slice(0,12)}$1`));
       const stream=await download.createReadStream();assert(stream);
       const chunks=[];for await(const chunk of stream)chunks.push(chunk);
       const data=Buffer.concat(chunks);assert.equal(hash(data),hash(bytes));assert.equal(hash(data),digest);

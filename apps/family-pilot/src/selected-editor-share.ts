@@ -2,6 +2,7 @@ import {roomLinkPreparationMessage} from './public-room-link';
 import {safeOutboundCaption} from './outbound-safe';
 import {backgroundSource,pictureUrl,WIKIMEDIA_PICTURE_CSP} from '../background-card.mjs';
 import {attachSocialShare,startShareDownload} from './social-share';
+import {selectedShareReturn} from './selected-share-return';
 import twitterText from 'twitter-text';
 import type {CommentaryEntry} from './commentary-room';
 import {editorShareCaption,editorShareText} from './editor-share-caption';
@@ -106,7 +107,13 @@ export function createSelectedEditorShare(options: {
   close.textContent = 'Close';
   copy.hidden = native.hidden = true;
   dialog.append(title, note, status, native, label, full, fit, copy, prepare, pictureTools, close);
-  const social = attachSocialShare({dialog, full, status, valid: () => !!ready(), manualOpen: false, before: label});
+  const social = attachSocialShare({
+    dialog, full, status, valid: () => !!ready(), manualOpen: false, before: label,
+    onHandoff: () => {
+      const p = prepared;
+      if (p) shareReturn.track({entry: p.entry, room: p.room}, p.started + freshnessMs);
+    },
+  });
   document.body.append(dialog);
 
   let selected: CommentaryEntry | undefined;
@@ -119,6 +126,15 @@ export function createSelectedEditorShare(options: {
   let returnFocus: HTMLElement | null = null;
   let pictureLoad: AbortController | undefined;
   let pictureFile: File | undefined;
+  const shareReturn = selectedShareReturn(({entry, room}: {entry: CommentaryEntry; room: string}) => {
+    if (!dialog.open || selected !== entry || document.activeElement === input) return;
+    if (!options.current(entry) || options.roomId() !== room) {
+      reset();
+      status.textContent = 'Prepare the share again.';
+      return;
+    }
+    void prepareText(true);
+  });
 
   const captionWithPicture = (p: NonNullable<typeof prepared>) => editorShareText(
     draftEdited ? input.value : editorShareCaption(p.entry,p.link,true), p.entry, p.link, true,
@@ -164,14 +180,17 @@ export function createSelectedEditorShare(options: {
     void next.result.catch(() => { if (linkResource === next) linkResource = undefined; });
     return next;
   }
-  async function prepareText() {
+  async function prepareText(resuming = false) {
     clearTimeout(idle);
+    shareReturn.clear();
     const run = ++generation;
     const entry = selected;
     const room = options.roomId();
     const draft = input.value.trim();
-    const focusPrepare = document.activeElement === prepare;
+    const active = document.activeElement;
+    const focusRound = resuming && (active === prepare || !!active?.closest?.('.social-share'));
     reset();
+    const focusPrepare = document.activeElement === prepare;
     if (!dialog.open || !entry || !options.current(entry) || !draft) {
       status.textContent = 'Enter a caption for the current post.';
       return;
@@ -203,17 +222,19 @@ export function createSelectedEditorShare(options: {
       full.hidden = copy.hidden = false;
       native.hidden = typeof navigator.share !== 'function';
       native.disabled = sharing;
+      const focusNext = focusRound && document.activeElement === prepare;
       prepare.hidden = true;
-      if (focusPrepare) (native.hidden ? copy : native).focus({preventScroll:true});
+      if (focusPrepare && !focusNext && document.activeElement === prepare) (native.hidden ? copy : native).focus({preventScroll:true});
       measure(text);
       status.textContent = 'Choose a site or copy the caption with its room link.';
-      social.show();
+      social.show(focusNext);
       syncPictureTools();
     } catch (error) {
       if (stillPreparing()) status.textContent = roomLinkPreparationMessage(error);
     }
   }
   input.addEventListener('input', () => {
+    shareReturn.clear();
     generation++;
     draftEdited = true;
     reset();
@@ -222,6 +243,7 @@ export function createSelectedEditorShare(options: {
     clearTimeout(idle);
     idle = setTimeout(() => void prepareText(), 700);
   });
+  input.addEventListener('compositionstart', shareReturn.clear);
   prepare.onclick = () => {
     linkResource = undefined;
     void prepareText();
@@ -321,9 +343,11 @@ export function createSelectedEditorShare(options: {
     returnFocus = null;
     generation++;
     clearTimeout(idle);
+    shareReturn.clear();
     selected = linkResource = undefined;
     clearPicture();
     reset();
+    social.reset();
     if (previous?.isConnected && document.activeElement !== previous) previous.focus();
   }
   function closeDialog() {
@@ -338,6 +362,7 @@ export function createSelectedEditorShare(options: {
     open(entry: CommentaryEntry) {
       if (!options.current(entry)) return;
       generation++;
+      social.reset();
       selected = entry;
       clearPicture();
       linkResource = undefined;

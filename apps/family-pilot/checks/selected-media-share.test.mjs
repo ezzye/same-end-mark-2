@@ -94,7 +94,7 @@ test('a manual caption, sharer note and scoreboard reading remain shareable', as
     assert.equal(f.getCopied(), [note, words, 'Video from the sharer.'].filter(Boolean).join('\n\n') + '\nJoin our room: ' + directLink);
   }
 });
-function fixture(read,initialAllowed=true,onRequest=()=>{},onLink=()=>{},caption){const body=new Element('body');globalThis.document={body,createElement:t=>new Element(t)};let copied='',shared=0,allowed=initialAllowed;Object.defineProperty(globalThis,'navigator',{configurable:true,value:{clipboard:{writeText:async t=>{copied=t}},share:async()=>{shared++},canShare:()=>true}});const card={roomId:'AAAAAAAAAAAAAAAAAAAAAA',sourceKey:'source',clipId:'clip',durationMs:1000,caption:'My view',manifest:{sha256:'hash'},expiresAtMs:Date.now()+60000};const rep={kind:'video',id:card.clipId,parent:card,binding:{sourceKey:'source',postId:'clip',sha256:'hash'},expiresAtMs:card.expiresAtMs,byteLength:1,label:'Video excerpt',mime:'video/mp4',filename:'same-end-clip.mp4',durationMs:card.durationMs};const ui=createSelectedMediaShare({caption,list:()=>[rep],current:c=>c===rep,authorized:()=>allowed,request:selected=>{onRequest(()=>{allowed=true},selected);return true},read,link:async(...args)=>(await onLink(...args))??directLink});active.push(ui);ui.open(card);const dialog=body.children[0],button=t=>dialog.children.find(x=>x.tag==='button'&&x.textContent===t);return {ui,card,rep,dialog,button,setAllowed:v=>allowed=v,getCopied:()=>copied,getShared:()=>shared}}
+function fixture(read,initialAllowed=true,onRequest=()=>{},onLink=()=>{},caption,localConsent){const body=new Element('body');globalThis.document={body,createElement:t=>new Element(t)};let copied='',shared=0,allowed=initialAllowed;Object.defineProperty(globalThis,'navigator',{configurable:true,value:{clipboard:{writeText:async t=>{copied=t}},share:async()=>{shared++},canShare:()=>true}});const card={roomId:'AAAAAAAAAAAAAAAAAAAAAA',sourceKey:'source',clipId:'clip',durationMs:1000,caption:'My view',manifest:{sha256:'hash'},expiresAtMs:Date.now()+60000};const rep={kind:'video',id:card.clipId,parent:card,binding:{sourceKey:'source',postId:'clip',sha256:'hash'},expiresAtMs:card.expiresAtMs,byteLength:1,label:'Video excerpt',mime:'video/mp4',filename:'same-end-clip.mp4',durationMs:card.durationMs};const ui=createSelectedMediaShare({caption,localConsent,list:()=>[rep],current:c=>c===rep,authorized:()=>allowed,request:selected=>onRequest(()=>{allowed=true},selected)!==false,read,link:async(...args)=>(await onLink(...args))??directLink});active.push(ui);ui.open(card);const dialog=body.children[0],button=t=>dialog.children.find(x=>x.tag==='button'&&x.textContent===t);return {ui,card,rep,dialog,button,setAllowed:v=>allowed=v,getCopied:()=>copied,getShared:()=>shared}}
 test('shares only selected verified bytes after permission and preserves public link boundary',async()=>{const f=fixture(async()=>[Uint8Array.of(1)]);f.button('Prepare selected media').click();await tick();assert.equal(f.button('Copy caption').hidden,false);f.button('Copy caption').click();await tick();assert.match(f.getCopied(),/room=AAAAAAAAAAAAAAAAAAAAAA&share=/);assert.doesNotMatch(f.getCopied(),/source=|join=|host=/);f.button('Share file').click();await tick();assert.equal(f.getShared(),1);});
 test('revocation fences preparation and handoff; editing invalidates prepared media',async()=>{let resolve;const f=fixture(()=>new Promise(r=>resolve=r));f.button('Prepare selected media').click();f.setAllowed(false);resolve([new Uint8Array([1])]);await tick();assert.equal(f.button('Share file').hidden,true);assert.equal(f.getShared(),0);});
 test('refuses a bearer invitation in caption',async()=>{const f=fixture(async()=>{throw Error('must not read')});const label=f.dialog.children.find(x=>x.tag==='label'&&x.children[0]?.tag==='textarea');label.children[0].value='https://sameend.com/#room=secret';f.button('Prepare selected media').click();await tick();assert.equal(f.button('Share file').hidden,true);assert.match(f.dialog.children.find(x=>x.tag==='p'&&x.textContent.includes('credentials')).textContent,/credentials/)});
@@ -184,7 +184,7 @@ test('a file with a different byte length cannot obtain a link or reach the shar
  assert.ok(f.dialog.children.some(el => el.textContent.includes('Could not prepare this verified media')));
 });
 
-for(const kind of ['audio','image'])test(`${kind} selects and hands off only its own file and permission`,async()=>{const f=multiFixture(),v=f.open(kind);assert.equal(f.choices[Number(v.select.value)].kind,kind);v.button('Prepare selected media').click();await tick();assert.deepEqual(f.calls,[kind]);assert.equal(v.button('Play muted preview').hidden,true);if(kind==='audio')assert.match(v.dialog.children.find(x=>x.tag==='p'&&x.textContent.includes('not qualified')).textContent,/not qualified/);v.button('Share file').click();await tick();const data=f.getShared(),rep=f.choices.find(r=>r.kind===kind);assert.equal(data.files[0].type,rep.mime);assert.equal(data.files[0].name,rep.filename);assert.deepEqual([...new Uint8Array(await data.files[0].arrayBuffer())],[rep.byte]);assert.match(data.text,new RegExp(`^My view\\n\\n${kind==='audio'?'Audio':'Image'} from the sharer` ));assert.match(data.text,/&share=/)});
+for(const kind of ['audio','image'])test(`${kind} selects and hands off only its own file and permission`,async()=>{const f=multiFixture(),v=f.open(kind);assert.equal(f.choices[Number(v.select.value)].kind,kind);v.button('Prepare selected media').click();await tick();assert.deepEqual(f.calls,[kind]);assert.equal(v.button('Play muted preview').hidden,true);if(kind==='audio')assert.match(v.dialog.children.find(x=>x.tag==='p'&&x.textContent.includes('Share file uses the original audio')).textContent,/use the video copy/);v.button('Share file').click();await tick();const data=f.getShared(),rep=f.choices.find(r=>r.kind===kind);assert.equal(data.files[0].type,rep.mime);assert.equal(data.files[0].name,rep.filename);assert.deepEqual([...new Uint8Array(await data.files[0].arrayBuffer())],[rep.byte]);assert.match(data.text,new RegExp(`^My view\\n\\n${kind==='audio'?'Audio':'Image'} from the sharer` ));assert.match(data.text,/&share=/)});
 for(const kind of ['video','audio','image'])test(`${kind} denies and revokes only the selected representation`,async()=>{const f=multiFixture(),v=f.open(kind);f.allowed.delete(kind);v.button('Prepare selected media').click();await tick();assert.equal(f.calls.length,0);assert.equal(v.button('Share file').hidden,true);f.allowed.add(kind);v.button('Prepare selected media').click();await tick();assert.equal(v.button('Share file').hidden,false);f.allowed.delete(kind);f.ui.authorityChanged();assert.equal(v.button('Share file').hidden,true);assert.equal(v.dialog.children.find(x=>Object.hasOwn(x.dataset,'shareCaption')).hidden,true)});
 for(const kind of ['video','audio','image'])test(`${kind} expiry clears the preview and full caption before handoff`,async()=>{const f=multiFixture(),v=f.open(kind);v.button('Prepare selected media').click();await tick();f.choices.find(r=>r.kind===kind).expiresAtMs=Date.now()-1;f.ui.authorityChanged();assert.equal(v.button('Share file').hidden,true);assert.equal(v.dialog.children.find(x=>Object.hasOwn(x.dataset,'shareCaption')).hidden,true);assert.equal(f.getShared(),undefined)});
 test('changing representation cancels outstanding preparation and preserves caption draft',async()=>{const f=multiFixture(),v=f.open('audio');const input=v.dialog.children.find(x=>x.tag==='label'&&x.children[0]?.tag==='textarea').children[0];input.value='My complete caption';input.dispatch('input');v.button('Prepare selected media').click();await tick();assert.equal(v.button('Share file').hidden,false);v.select.value='2';v.select.dispatch('change');assert.equal(v.button('Share file').hidden,true);assert.equal(input.value,'My complete caption');v.button('Prepare selected media').click();await tick();assert.deepEqual(f.calls,['audio','image']);assert.match(v.dialog.children.find(x=>Object.hasOwn(x.dataset,'shareCaption')).textContent,/^My complete caption\n\nImage from the sharer\.\nJoin/)});
@@ -509,6 +509,118 @@ test('social handoff is withdrawn when authority change is reported',async()=>{
  const f=fixture(async()=>[Uint8Array.of(1)]);f.button('Prepare selected media').click();await tick();
  const row=f.dialog.children.find(x=>x.className==='social-share');assert(row.children.find(x=>x.dataset.social==='x'));
  f.setAllowed(false);f.ui.authorityChanged();assert.equal(row.hidden,true);assert.equal(row.children.length,0);
+});
+
+function socialRoundPage(t, dialog) {
+ const row = dialog.children.find(el => el.className === 'social-share');
+ const page = new EventTarget(), tab = new EventTarget(), launches = [], downloads = [];
+ const oldWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
+ globalThis.window = Object.assign(tab, {open: href => launches.push(href)});
+ t.after(() => oldWindow ? Object.defineProperty(globalThis, 'window', oldWindow) : delete globalThis.window);
+ const create = document.createElement;
+ Object.assign(document, {
+  addEventListener: page.addEventListener.bind(page), removeEventListener: page.removeEventListener.bind(page),
+  createElement(tag) {
+   const el = create(tag);
+   if (tag === 'a') el.click = () => downloads.push(el.download);
+   return el;
+  },
+ });
+ const site = id => row.children.find(el => el.dataset.social === id);
+ return {row, site, launches, downloads, returnToPage() {
+  document.hidden = false;
+  page.dispatchEvent(new Event('visibilitychange'));
+  tab.dispatchEvent(new Event('focus'));
+ }};
+}
+
+test('a social return renews an expired exact grant without losing the round or the manual download request', async t => {
+ let reads = 0, links = 0, renewed;
+ const f = fixture(async () => { reads++; return [Uint8Array.of(1)]; }, true,
+  (grant, rep) => { assert.equal(rep, f.rep); renewed = grant; }, () => { links++; });
+ const {row, site, launches, downloads, returnToPage} = socialRoundPage(t, f.dialog);
+ f.button('Prepare selected media').click();
+ await tick();
+ f.button('Download media').click();
+ site('bluesky').closest = selector => selector === '.social-share' ? row : null;
+ site('x').click();
+ assert.equal(site('x').dataset.selected, 'true');
+ assert.equal(document.activeElement, site('bluesky'));
+ assert.deepEqual(downloads, ['same-end-clip.mp4']);
+ document.hidden = true;
+ const expired = Date.now() + 31000;
+ t.mock.method(Date, 'now', () => expired);
+ // Passive expiration drops the old grant without sending a revocation event.
+ f.setAllowed(false);
+ f.ui.authorityChanged(); // A viewer update still invalidates stale controls, while permitting renewal.
+ assert.equal(row.hidden, true);
+ returnToPage();
+ assert.equal(row.hidden, true, 'stale controls disappear while the link is rechecked');
+ assert.equal(reads, 1);
+ assert.equal(links, 1);
+ assert.equal(typeof renewed, 'function');
+ renewed();
+ await new Promise(resolve => setTimeout(resolve, 120));
+ await tick();
+ assert.equal(reads, 2);
+ assert.equal(links, 2);
+ assert.equal(site('x').dataset.selected, 'true');
+ assert.equal(site('bluesky').dataset.next, 'true');
+ assert.equal(document.activeElement, site('bluesky'));
+ assert.equal(launches.length, 1, 'renewal does not open another site');
+ site('bluesky').click();
+ assert.deepEqual(downloads, ['same-end-clip.mp4']);
+ f.ui.close();
+});
+
+test('returning to an expired social round cannot request permission again after revocation', async t => {
+ let reads = 0, grants = 0, links = 0;
+ const f = fixture(async () => { reads++; return [Uint8Array.of(1)]; }, true, () => { grants++; }, () => { links++; });
+ const {row, site, launches, returnToPage} = socialRoundPage(t, f.dialog);
+ f.button('Prepare selected media').click();
+ await tick();
+ site('x').click();
+ f.setAllowed(false);
+ f.ui.authorityChanged(f.rep.binding);
+ const expired = Date.now() + 31000;
+ t.mock.method(Date, 'now', () => expired);
+ returnToPage();
+ await tick();
+ assert.equal(row.hidden, true);
+ assert.deepEqual([reads, links, grants, launches.length], [1, 1, 0, 1]);
+ f.ui.close();
+});
+
+test('a failed media renewal leaves the draft and never exposes the old handoff', async t => {
+ let reads = 0, grants = 0;
+ const f = fixture(async () => { reads++; return [Uint8Array.of(1)]; }, true, () => { grants++; return false; });
+ const {row, site, launches, returnToPage} = socialRoundPage(t, f.dialog);
+ const input = f.dialog.children.find(el => el.children[0]?.tag === 'textarea').children[0];
+ f.button('Prepare selected media').click();
+ await tick();
+ site('x').click();
+ f.setAllowed(false);
+ returnToPage();
+ assert.equal(row.hidden, true);
+ assert.deepEqual([reads, grants, launches.length], [1, 1, 1]);
+ assert.equal(input.value, 'My view');
+ assert(f.dialog.children.some(el => el.textContent.includes('Check the source author’s sharing setting and connection.')));
+ f.ui.close();
+});
+
+test('host opt-out prevents a return from renewing the media grant even before its lease is removed', async t => {
+ let consent = true, grants = 0;
+ const f = fixture(async () => [Uint8Array.of(1)], true, () => { grants++; }, undefined, undefined, () => consent);
+ const {row, site, launches, returnToPage} = socialRoundPage(t, f.dialog);
+ f.button('Prepare selected media').click();
+ await tick();
+ site('x').click();
+ consent = false;
+ returnToPage();
+ assert.equal(row.hidden, true);
+ assert.deepEqual([grants, launches.length], [0, 1]);
+ assert(f.dialog.children.some(el => el.textContent.includes('Enable outside sharing in Room controls')));
+ f.ui.close();
 });
 
 test('preparing a caption waits for the exact source grant and does not read or build media', async () => {

@@ -44,7 +44,7 @@ export async function checkPeerSelectedExport({viewer, row, base, room, capabili
   const event=viewer.waitForEvent('download',{timeout:30000});
   await bound(dialog.getByRole('button',{name:'Download media',exact:true}).click());
   const download=await bound(event);
-  assert.equal(download.suggestedFilename(),'same-end-clip.mp4');
+  assert.equal(download.suggestedFilename(),`same-end-clip-${new URLSearchParams(url.hash.slice(1)).get('post').split(':').at(-1).slice(0,12)}.mp4`);
   const selected=await bound(readFile(await download.path()));
   const sha=createHash('sha256').update(selected).digest('hex');
   assert.equal(selected.length,played.size); assert.equal(sha,played.sha);
