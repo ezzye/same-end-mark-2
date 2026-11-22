@@ -1,4 +1,5 @@
-import {pageDirectoryKey,listedPageId,directoryState,restoreDirectory,offlinePage} from './page-directory-state.mjs';
+import {makePageRequestMutation} from './page-directory-requests.mjs';
+import {pageDirectoryKey,pageInboxKey,listedPageId,directoryState,restoreDirectory,offlinePage} from './page-directory-state.mjs';
 import {PAGE_ENDPOINT,makePageCoordinator} from './page-coordinator.mjs';
 import {WIKIMEDIA_PICTURE_CSP} from '../background-card.mjs';
 import {makeProgrammeListingHandler} from './programme-listing.mjs';
@@ -107,6 +108,10 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
    const writes=roomWrite(item,room,jpegBase64);
    if(room.pageEpoch && JSON.stringify(directoryState(room))!==JSON.stringify(directoryState(item.data))){
     const key=pageDirectoryKey(id),previous=await store.get(key);
+    if(room.listingGeneration!==item.data.listingGeneration){
+     const inboxKey=pageInboxKey(id),inbox=await store.get(inboxKey);
+     writes.push({key:inboxKey,expected:inbox?.version,...(inbox?{remove:true}:{check:true})});
+    }
     writes.push({key,expected:previous?.version,durable:true,listedDirectory:room.listing?.listed===true,
      data:{roomId:id,sourceKey:room.sourceKey,...directoryState(room)}});
    }
@@ -151,6 +156,8 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
   // to pages, so a cover read does not need to hydrate the viewer list.
   readCoverRoom:async id=>(await readRoomRoot(id))?.data,
   readCoverBytes:async (id,revision)=>{const row=(await store.get(coverKey(id)))?.data;return row?.revision===revision?row.jpegBase64:undefined},
+  mutatePageRequest:makePageRequestMutation({store,now,readEpoch:getRoom,
+   commit:(epoch,updated,ops)=>store.transact(updated?[...ops,...roomWrite(epoch,updated)]:ops)}),
   mutate:mutateRoom,list:directoryRooms});
  async function removeConnection(id,expected,quiet=false){
   const key=`CONN#${id}`,c=await store.get(key);

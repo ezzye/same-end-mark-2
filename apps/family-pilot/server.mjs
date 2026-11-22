@@ -1,3 +1,4 @@
+import {makePageRequestMutation} from './infra/page-directory-requests.mjs';
 import {pageDirectoryKey,directoryState,restoreDirectory,offlinePage} from './infra/page-directory-state.mjs';
 import {PAGE_ENDPOINT,makePageCoordinator} from './infra/page-coordinator.mjs';
 import {localPageStore} from './infra/local-page-store.mjs';
@@ -159,8 +160,26 @@ export function createControlServer(options={}){
  }, options.programmeLookup);
  // Test and operator coordinators keep cover bytes for the running process.
  // The authenticated local room snapshot remains a metadata record.
+ const pageSecret=createSecret||encode(32);
+ const pageStore=localPageStore(options.stateFile??process.env.PILOT_STATE_FILE,pageSecret);
  const coverBytes=new WeakMap();
  const directory=makeRoomDirectory({maxPeers,directSecret:createSecret||encode(32),hostAuthorised:(r,t)=>equal(t,r.hostHash),viewerAuthorised:(r,t)=>equal(t,r.viewerHash),list:async()=>{expireRooms();return [...rooms.values(),...pageStore.listedPages().filter(page=>!rooms.has(page.roomId)).map(offlinePage)]},read:async id=>{expireRooms();return rooms.get(id)??expiredRoomLinks.get(id);},
+  mutatePageRequest:makePageRequestMutation({store:pageStore,readEpoch:id=>{expireRooms();const data=rooms.get(id);return data?{data,requests:data.directoryRequests}:null},
+   commit:(epoch,updated,ops)=>{
+    if(storageFailed)throw Error('Local room storage unavailable');
+    if(updated&&(rooms.get(updated.roomId)!==epoch.data||epoch.data.directoryRequests!==epoch.requests||updated.expiresAtMs<=Date.now()))return false;
+    if(!updated)return pageStore.transact(ops);
+    // Journal the decision alongside removal of the pending note. Recover it
+    // if the process exits before the separate signaling snapshot is written.
+    const key='PAGE-DECISION#'+updated.roomId, journal=pageStore.get(key);
+    const prior=new Map((epoch.requests??[]).map(q=>[q.id,q.status]));
+    const changed=updated.directoryRequests.filter(q=>prior.get(q.id)!==q.status);
+    if(!pageStore.transact([...ops,{key,expected:journal?.version,expiresAtMs:updated.expiresAtMs,
+      data:{epoch:updated.expiresAtMs,changed}}]))return false;
+    epoch.data.directoryRequests=updated.directoryRequests;persist();
+    pageStore.transact([{key,expected:pageStore.get(key).version,remove:true}]);
+    return true;
+   }}),
   readCoverBytes:(id,revision)=>{const row=coverBytes.get(rooms.get(id));return row?.revision===revision?row.jpegBase64:undefined},
   mutate:async(id,fn)=>{
    expireRooms();const room=rooms.get(id);if(!room)throw Error('Room unavailable');
@@ -172,9 +191,15 @@ export function createControlServer(options={}){
    if(!room.directoryCover?.revision)coverBytes.delete(room);
    persist();
   }});
- const pageSecret=createSecret||encode(32);
- const pageStore=localPageStore(options.stateFile??process.env.PILOT_STATE_FILE,pageSecret);
- for(const room of rooms.values())if(room.pageEpoch)restoreDirectory(room,pageStore.get(pageDirectoryKey(room.roomId))?.data);
+ for(const room of rooms.values())if(room.pageEpoch){
+  restoreDirectory(room,pageStore.get(pageDirectoryKey(room.roomId))?.data);
+  const key='PAGE-DECISION#'+room.roomId,journal=pageStore.get(key);
+  if(journal?.data.epoch!==room.expiresAtMs)continue;
+  const decisions=new Map((room.directoryRequests??[]).map(q=>[q.id,q]));
+  for(const q of journal.data.changed)if(q.listingGeneration===room.listingGeneration)decisions.set(q.id,q);
+  room.directoryRequests=[...decisions.values()];persist();
+  pageStore.transact([{key,expected:journal.version,remove:true}]);
+ }
  const requestedEpoch=({roomId,sourceKey},token)=>{
   expireRooms();
   const room=rooms.get(roomId);
@@ -367,7 +392,7 @@ export function createControlServer(options={}){
   ws.on('close',()=>{release();clearTimeout(authDeadline);if(member&&room&&rooms.get(room.roomId)===room&&room.members.get(member.id)===member){room.members.delete(member.id);room.membershipRevision++;for(const p of room.members.values())send(p.ws,{type:'peer-left',id:member.id,revision:room.membershipRevision});if(room.started&&room.members.size===0&&room.profile!==CHAT_ROOM_PROFILE){rooms.delete(room.roomId);try{persist()}catch{}}}});
  });
  const sweep=setInterval(()=>{
-  try{expireRooms()}catch{}
+  try{expireRooms();pageStore.pruneExpired()}catch{}
   for(const room of rooms.values())for(const member of room.members.values()){
    if(member.ws.readyState!==WebSocket.OPEN)continue;
    if(member.awaitingPong){member.ws.terminate();continue;}
