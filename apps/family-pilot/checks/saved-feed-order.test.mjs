@@ -63,3 +63,16 @@ test('a delayed room read cannot change another room’s order',async()=>{
  resolveRead(['programme-still:team','clip:goal']);await settle();
  assert.deepEqual(order.apply([photo,clip],()=>undefined),[clip,photo]);
 });
+
+test('fresh peers display dated history newest first regardless of discovery, local receipt times, or temporary storage',async()=>{
+ const {orderRoomHistory}=await import('data:text/javascript;base64,'+Buffer.from(code.outputFiles[0].contents).toString('base64'));
+ const first={...clip,value:{...clip.value,issuedAtMs:100}};
+ const last={...clip,key:'clip:late',value:{clipId:'late',issuedAtMs:106}};
+ const sharedChat={...text,value:{...text.value,issuedAtMs:102,arrivedAtMs:99999}};
+ const dates=new Map([[words.value.members[0],101],[report.value,104]]);
+ const stamp=e=>dates.get(e);
+ const expected=[first,words,sharedChat,photo,report,last];
+ const peerOrder=[last,photo,report,words,first,sharedChat];
+ assert.deepEqual(orderRoomHistory(peerOrder,stamp),expected);
+ assert.deepEqual(orderRoomHistory([...peerOrder].reverse(),stamp),expected);
+});

@@ -181,6 +181,7 @@ export function savedMember(entry: FeedEntry, until: number, now = Date.now()): 
     parentKey(p);
   }
   return {id:entry.id,author:entry.author,name:entry.name,text:entry.text,role:entry.role,
+    ...(receiptTime(entry.issuedAtMs,now)!==undefined&&entry.issuedAtMs!<until?{issuedAtMs:entry.issuedAtMs}:{}),
     ...(entry.parent ? {parent: entry.parent.kind === 'text' ? {kind:entry.parent.kind,id:entry.parent.id,author:entry.parent.author} : {kind:entry.parent.kind,id:entry.parent.id}} : {}),arrivedAtMs:entry.arrivedAtMs,own:false,recipients:[],queued:[],accepted:[]};
 }
 const DB = "same-end-social-feed-v1",

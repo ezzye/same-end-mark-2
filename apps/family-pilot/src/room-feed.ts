@@ -1,6 +1,6 @@
 /** Peer identity for live entries is supplied by the authenticated link. */
 export type ParentRef={kind:'text'|'match'|'clip'|'replay'|'image'|'audio'|'transcript'|'commentary';id:string;author?:string};
-export type FeedEntry={id:string; author?:string; parent?:ParentRef; name:string; text:string; role:'host'|'viewer'; own:boolean; recipients:string[]; queued:string[]; accepted:string[]; notSent?:string[]; arrivedAtMs?:number};
+export type FeedEntry={id:string; author?:string; parent?:ParentRef; name:string; text:string; role:'host'|'viewer'; own:boolean; recipients:string[]; queued:string[]; accepted:string[]; notSent?:string[]; issuedAtMs?:number; arrivedAtMs?:number};
 const bytes=(s:string)=>new TextEncoder().encode(s).length;
 export const validParent=(v:any):v is ParentRef=>!!v&&typeof v==='object'&&!Array.isArray(v)&&['text','match','clip','replay','image','audio','transcript','commentary'].includes(v.kind)&&typeof v.id==='string'&&/^[A-Za-z0-9_:-]{1,180}$/.test(v.id)&&(v.kind==='text'?Object.keys(v).length===3&&typeof v.author==='string'&&/^[A-Za-z0-9_-]{16}$/.test(v.author):Object.keys(v).length===2);
 export const parentKey=(v:ParentRef)=>JSON.stringify(v.kind==='text'?[v.kind,v.id,v.author]:[v.kind,v.id]);
@@ -33,7 +33,19 @@ export function createRoomFeed(send:(peer:string,raw:string)=>boolean,changed:()
   setSigner(create?:((entry:FeedEntry)=>string|undefined),save?:((raw:string)=>void),required=false){signer=create;committed=save;requireSignature=required},
   acceptVerified(entry:FeedEntry){
    if(!entry.author)return false;const old=entries.find(e=>e.author===entry.author&&e.id===entry.id);
-   if(old){if(restored.has(old)){entries.splice(entries.indexOf(old),1)}else return old.role===entry.role&&old.name===entry.name&&old.text===entry.text&&JSON.stringify(old.parent??null)===JSON.stringify(entry.parent??null)}
+   if(old){
+    if(restored.has(old))entries.splice(entries.indexOf(old),1);
+    else{
+     const same=old.role===entry.role&&old.name===entry.name&&old.text===entry.text&&
+      JSON.stringify(old.parent??null)===JSON.stringify(entry.parent??null);
+     if(!same)return false;
+     if(entry.issuedAtMs===undefined)return true;
+     if(old.issuedAtMs!==undefined)return old.issuedAtMs===entry.issuedAtMs;
+     // An authenticated envelope can give earlier unsigned observations their
+     // first issue time. Later copies cannot change that signed placement.
+     old.issuedAtMs=entry.issuedAtMs;notify();return true;
+    }
+   }
    const key=entry.author+':'+entry.id;if(!seen.has(key))remember(key);add({...entry,own:false,recipients:[],queued:[],accepted:[]});return true;
   },
   // Only this page's own originals, under the current authenticated identity, may be replayed.

@@ -245,12 +245,125 @@ test('newest parent and its child are advertised together before older parents i
    const immediate=f.sent.slice(beforeAck).filter(([id,m])=>id==='new'&&['clip-card','clip-rendition-card','clip-rendition-have'].includes(m.type)).map(([,m])=>m);
    assert.deepEqual(immediate.map(m=>m.type),['clip-card','clip-rendition-card','clip-rendition-have']);assert(elapsedMs<5000,'child-have is sent before the grace expires');
    assert.equal(immediate[0].clipId,newest.clipId);assert.equal(immediate[1].child.clipId,child.child.clipId);assert.deepEqual(immediate[2].clipIds,[child.child.clipId]);
+   const originalHave=f.sent.slice(beforeAck).find(([id,m])=>id==='new'&&m.type==='clip-have');
+   assert.deepEqual(originalHave?.[1].clipIds,[newest.clipId],'the held original is offered before the first pacing step too');
    assert.equal(f.sent.some(([id,m])=>id==='old'&&m.type==='clip-rendition-card'),false);
    assert.equal(f.sent.filter(([id,m])=>id==='old'&&m.type==='clip-rendition-hello').length,1);
    f.host.clear();
   });
  }finally{Date.now=realNow;f.host.clear()}
 });
+
+test('a returning viewer offers a saved H.264 rendition during catch-up with the host absent',async()=>{
+ const f=await fixture(),returning=createClipRoom(),holder=createClipRoom(),fresh=createClipRoom();
+ const signal=new AbortController().signal;
+ const context={roomId:'room',sourceKey:f.identity.publicKey,current:()=>true,canForward:()=>true,changed(){}};
+ const sent=[];
+ try{
+  const older=f.parent;
+  const parent=await f.host.publish('Latest moment',items(4000),2000,signal);
+  assert(parent.issuedAtMs>=older.issuedAtMs);
+  const envelope=await f.host.publishRendition(parent,items(200),2000,signal,()=>true,
+   {name:'tiny',width:320,height:180,frameRate:15,codec:'avc1'});
+  const child=envelope.child;
+  returning.attach({...context,engine:engine(f.hostEngine),peers:()=>['host'],send:()=>true});
+  await returning.enableStorage();
+  hello(returning,'host');returning.receive('host',JSON.stringify({type:'clip-ladder-hello/2'}));
+  returning.receive('host',JSON.stringify(parent));
+  returning.receive('host',JSON.stringify(envelope));
+  returning.receive('host',JSON.stringify({type:'clip-rendition-have',clipIds:[child.clipId]}));
+  await returning.download(child.clipId,signal);
+  returning.clear();f.host.clear();
+
+  const fetchEngine=engine();
+  fetchEngine.fetch=async (descriptor,peers)=>{
+   assert.deepEqual(peers,['holder'],'only the surviving browser is a supplier');
+   assert(await holder.authorizeObject(descriptor.infoHash));
+   const item=await holder.loadObject(descriptor.infoHash);
+   assert(item);
+   fetchEngine.cache.set(descriptor.infoHash,item.bytes);
+   return item.bytes;
+  };
+  fresh.attach({...context,engine:fetchEngine,peers:()=>['holder'],send:()=>true,canForward:()=>false});
+  let peers=[];
+  holder.attach({...context,engine:engine(),peers:()=>peers,send:(_id,raw)=>{
+   assert(holder.canSend('fresh',raw),'every replay frame passes the current peer wire gate');
+   sent.push(JSON.parse(raw));fresh.receive('holder',raw);return true;
+  }});
+  await holder.enableStorage();
+  holder.restoreMetadata(older,()=>true);
+  assert(holder.has(child.clipId));assert.equal(holder.used,0,'the returning viewer only has the saved disk copy');
+  assert.equal(holder.has(parent.clipId),false);
+  // Finish the storage-open inventory check before any guest connects.
+  assert(await holder.authorizeObject(child.manifest.infoHash));
+  await new Promise(resolve=>setImmediate(resolve));
+  peers=['fresh'];
+  await withAnnouncementTimers(async ({queue,step})=>{
+   hello(fresh,'holder');fresh.receive('holder',JSON.stringify({type:'clip-ladder-hello/2'}));
+   holder.ready('fresh');holder.receive('fresh',JSON.stringify({type:'clip-ladder-hello/2'}));
+   holder.receive('fresh',JSON.stringify({type:'clip-rendition-ack'}));
+   for(let i=0;i<20;i++)await new Promise(resolve=>setImmediate(resolve));
+   assert(queue.length>0,'no history pacing step has been taken');
+   const offers=sent.filter(frame=>frame.type==='clip-rendition-have'&&frame.clipIds.includes(child.clipId));
+   assert.equal(offers.length,1,`the disk-only offer travels with its signed family (sent ${sent.map(frame=>frame.type).join(', ')})`);
+   assert.equal(fresh.availablePlayable(parent.clipId),1);
+   assert.equal(fresh.hasPlayable(parent.clipId),false,'an offer is not a verified local copy');
+   assert.equal(fresh.available(parent.clipId),0,'there is no original to offer');
+   const chunks=await fresh.download(child.clipId,signal);
+   assert.deepEqual(chunks[1],items(200)[1].bytes);
+   assert(fresh.hasPlayable(parent.clipId));
+   while(queue.length)await step();
+   assert.equal(sent.filter(frame=>frame.type==='clip-rendition-have'&&frame.clipIds.includes(child.clipId)).length,1,
+    'no duplicate end-of-pass announcement');
+  });
+ }finally{
+  returning.clear();fresh.clear();await holder.deleteStorage('room',f.identity.publicKey);holder.clear();f.host.clear();
+ }
+});
+
+for(const outcome of ['rejected','expired']){
+ test(`${outcome} rendition announcement repairs the signed family under queue pressure`,async()=>{
+  const f=await fixture(),fresh=createClipRoom(),originalPerformance=globalThis.performance;
+  const signal=new AbortController().signal;
+  let time=0,blocked=true;
+  try{
+   const envelope=await f.host.publishRendition(f.parent,items(200),2000,signal);
+   const child=envelope.child;
+   const common={roomId:'room',sourceKey:f.identity.publicKey,current:()=>true,changed(){}};
+   const parentOffers=[];
+   fresh.attach({...common,engine:engine(f.hostEngine),peers:()=>['holder'],send:()=>true,canForward:()=>false});
+   f.host.attach({...common,engine:f.hostEngine,peers:()=>['fresh'],canForward:()=>true,send:(_id,raw)=>{
+    assert(f.host.canSend('fresh',raw));
+    const frame=JSON.parse(raw);
+    if(frame.type==='clip-card')parentOffers.push(frame.clipId);
+    if(blocked&&frame.type==='clip-rendition-card')return outcome==='expired';
+    fresh.receive('holder',raw);return true;
+   }});
+   Object.defineProperty(globalThis,'performance',{configurable:true,value:{now:()=>time}});
+   await withAnnouncementTimers(async()=>{
+    hello(fresh,'holder');
+    f.host.ready('fresh');f.host.receive('fresh',JSON.stringify({type:'clip-rendition-ack'}));
+    assert.equal(fresh.available(child.clipId),0);
+    assert.equal(parentOffers.length,1);
+    blocked=false;
+    if(outcome==='expired'){
+     f.host.queueExpired('fresh',JSON.stringify({...envelope,parentSignature:'forged'}));
+     time+=3100;f.host.tick();
+     assert.equal(parentOffers.length,1,'forged expiry cannot trigger a repair');
+     f.host.queueExpired('fresh',JSON.stringify(envelope));
+     f.host.queueExpired('fresh',JSON.stringify(envelope));
+    }
+    time+=3100;f.host.tick();
+    assert.equal(parentOffers.length,2,'the same signed family needs one bounded repair');
+    assert.equal(fresh.available(child.clipId),1);
+    assert.equal(fresh.hasPlayable(f.parent.clipId),false);
+   });
+  }finally{
+   Object.defineProperty(globalThis,'performance',{configurable:true,value:originalPerformance});
+   fresh.clear();f.host.clear();
+  }
+ });
+}
 
 test('acknowledgement immediately restarts once with the missed newest child',async()=>{
  const f=await fixture(),realNow=Date.now;f.setPeers([]);let newest,child;

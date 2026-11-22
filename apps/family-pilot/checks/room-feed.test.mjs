@@ -96,3 +96,19 @@ test('signed originals lose own and export authority when their session ends',()
 test('required signing unavailable preserves the composer contract',()=>{
  const f=createRoomFeed(()=>true,()=>{});f.setSigner(()=>undefined,()=>{},true);assert.equal(f.send('','draft',['peer'],'viewer',undefined,'abcdefghijklmnop'),false);assert.equal(f.entries.length,0);
 });
+
+
+test('the first verified issue time upgrades a live observation and cannot move afterwards',()=>{
+ const author='A'.repeat(16),id='12345678-1234-1234-1234-123456789abc';
+ const feed=createRoomFeed(()=>true,()=>{},()=>5000);
+ assert(feed.receive(author,'viewer',JSON.stringify({type:'text',id,name:'Alice',text:'An older message.'})));
+ const before=feed.entries[0];
+ assert(before);
+ assert.equal(before.issuedAtMs,undefined);
+ assert(feed.acceptVerified({...before,issuedAtMs:1800}));
+ assert.equal(feed.entries[0],before,'keep the same live row identity');
+ assert.equal(before.issuedAtMs,1800);
+ assert(feed.acceptVerified({...before,issuedAtMs:1800}));
+ assert.equal(feed.acceptVerified({...before,issuedAtMs:1200}),false);
+ assert.equal(before.issuedAtMs,1800);
+});

@@ -20,7 +20,7 @@ export type TimelineItem =
   | {key:string; type:'image'; value:ClipStillCard}
   | {key:string; type:'programme-still'; value:ProgrammeStillCard}
   | {key:string; type:'audio'; value:ClipAudioAssetCard}
-  | {key:string; type:'transcript'; value:TranscriptPassage}
+  | {key:string; type:'transcript'; value:TranscriptPassage; historical?:true}
   | {key:string; type:'commentary'; value:CommentaryEntry};
 
 /** Local discovery order only; the bounded source stores remain authoritative. */
@@ -161,9 +161,16 @@ export function createRoomTimeline(startsSavedPassage:(id:string)=>boolean=()=>f
       entries.set(key,{key,type:'replay',value});
       return true;
     },
-    addTranscript(value:TranscriptEntry) {
+    addTranscript(value:TranscriptEntry,{historical=false}={}) {
       if(transcriptKeys.has(value.id))return false;
       while(transcriptKeys.size>=200)removeTranscript(transcriptKeys.keys().next().value!);
+      if(historical){
+        const key=`transcript:${++transcriptSequence}`;
+        entries.set(key,{key,type:'transcript',value:{members:[value]},historical:true});
+        transcriptKeys.set(value.id,key);
+        remember(subjectKey('transcript',value.id));
+        return true;
+      }
       // Corrections can split a passage into new keys. Follow the last discovered
       // signed excerpt through that split rather than keeping a stale group key.
       const priorKey=lastTranscriptId?transcriptKeys.get(lastTranscriptId):undefined;
@@ -178,7 +185,8 @@ export function createRoomTimeline(startsSavedPassage:(id:string)=>boolean=()=>f
       // Start a new pending passage at a standalone editorial heading, so the
       // heading is not stranded at the previous card's member limit.
       const candidate=newEditorialLead?undefined:(incomplete?prior:last);
-      const append=!startsSavedPassage(value.id)&&candidate?.type==='transcript'&&!candidate.value.uncertainStart&&canAppendTranscript(candidate.value,value);
+      const append=!startsSavedPassage(value.id)&&candidate?.type==='transcript'&&!candidate.value.uncertainStart&&
+        !candidate.historical&&canAppendTranscript(candidate.value,value);
       const key=append?candidate!.key:`transcript:${++transcriptSequence}`;
       if(append&&candidate?.type==='transcript'){
         const previousText=candidate.value.members.map(x=>x.text).join(' ');

@@ -853,7 +853,10 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     for(const kind of ['get','skip','play'] as const){const button=row.buttons[kind],isDisabled=String(disabled[kind]),label=`${kind==='get'?(socialFeed?getVideoLabel(manualGet,manualProgress,manualFailed):'Get clip'):kind==='skip'?'Skip':socialFeed?'Play video':'Play'}: ${reference}`;if(button.getAttribute('aria-disabled')!==isDisabled)button.setAttribute('aria-disabled',isDisabled);if(button.getAttribute('aria-label')!==label)button.setAttribute('aria-label',label)}
   }
   let directorItems:readonly TimelineItem[]=[];
-  function render(items:readonly TimelineItem[],restoreOrder=false){
+  const writingClocks=new WeakMap<HTMLElement,{label:HTMLElement;time?:number;source?:string}>();
+  let positionOfWriting:((entry:TranscriptEntry|CommentaryEntry)=>number|undefined)|undefined;
+  function render(items:readonly TimelineItem[],restoreOrder=false,position?:typeof positionOfWriting){
+    if(position)positionOfWriting=position;
     // Include DOM visibility and insertion changes in the same owned layout as
     // anchor restoration: browser scroll clamping can happen before restore.
     const previous=renderPosition;renderPosition=undefined;
@@ -978,7 +981,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     for(const [key,row] of rows)if(!keys.has(key)){for(const view of replyViews.values())if(view.editor?.input.value&&row.element.contains(view.root))moveDraft(view);if(active&&row.element.contains(active))removedFocus=true;row.element.remove();rows.delete(key);programmeLabels.delete(key);mediaProof.delete(key)}
     for(const [itemIndex,item] of displayItems.entries()){
       let row=rows.get(item.key);
-      if(!row){row=item.type==='programme-still'?programmeStillRow(item.value):item.type==='audio'?audioRow(item.value):item.type==='image'?imageRow(item.value):item.type==='replay'?replayRow(item.value):item.type==='match'?matchRow(item.value):item.type==='text'?textRow(item.value):item.type==='clip'?clipRow(item.value):item.type==='transcript'?transcriptRow():commentaryRow(item.value);rows.set(item.key,row);const clock=document.createElement('span');clock.className='stream-time';clock.textContent=`${row.element.dataset.timeSource==='shared'?'Shared':'Arrived'} ${row.element.dataset.sharedAt}`;row.element.append(clock);const next=displayItems.slice(itemIndex+1).map(candidate=>rows.get(candidate.key)?.element).find(Boolean);if(next)container.insertBefore(row.element,next);else container.append(row.element);if(row.type==='programme-still')row.element.hidden=true;else added=true}
+      if(!row){row=item.type==='programme-still'?programmeStillRow(item.value):item.type==='audio'?audioRow(item.value):item.type==='image'?imageRow(item.value):item.type==='replay'?replayRow(item.value):item.type==='match'?matchRow(item.value):item.type==='text'?textRow(item.value):item.type==='clip'?clipRow(item.value):item.type==='transcript'?transcriptRow():commentaryRow(item.value);rows.set(item.key,row);const clock=document.createElement('span');clock.className='stream-time';writingClocks.set(row.element,{label:clock});clock.textContent=`${row.element.dataset.timeSource==='shared'?'Shared':'Arrived'} ${row.element.dataset.sharedAt}`;row.element.append(clock);const next=displayItems.slice(itemIndex+1).map(candidate=>rows.get(candidate.key)?.element).find(Boolean);if(next)container.insertBefore(row.element,next);else container.append(row.element);if(row.type==='programme-still')row.element.hidden=true;else added=true}
       if(item.type==='programme-still'&&row.type==='programme-still'){
         const ready=updateProgrammeStill(row,item.value);
         if(row.element.hidden&&ready){added=true;beforeKeys.delete(item.key)}
@@ -1174,12 +1177,16 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
       // Rows may already be mounted when the disk returns their saved positions.
       // Move existing nodes so a decoded image, open details or draft survives.
       const atomicMove=(container as HTMLElement & {moveBefore?:(node:Node,before:Node|null)=>void}).moveBefore;
-      for(const [index,item] of displayItems.entries()){
-        const element=rows.get(item.key)?.element,before=container.children[index];
-        if(!element||element===before)continue;
-        if(atomicMove){atomicMove.call(container,element,before??null);continue}
-        if(active&&element.contains(active)||element.querySelector?.('video[src],audio[src]'))continue;
-        container.insertBefore(element,before??null);
+      let before:Element|null=null;
+      for(let i=displayItems.length-1;i>=0;i--){
+        const element=rows.get(displayItems[i].key)?.element;
+        if(!element)continue;
+        if(element.nextElementSibling!==before){
+          if(atomicMove)atomicMove.call(container,element,before);
+          else if(!(active&&element.contains(active))&&!element.querySelector?.('video[src],audio[src]'))
+            container.insertBefore(element,before);
+        }
+        before=element;
       }
     }
     renderProgrammeStillRecovery(displayItems);
@@ -1330,7 +1337,11 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     if(row.type==='text')return row.receiptDetails as HTMLDetailsElement;
   }
   function restoreDurableAnchor(post:string,asset:string,offset:number,detailsOpen?:ViewingAnchor['detailsOpen'],keepVisible=false){
-    const item=lastItems.find(item=>{const id=durableIdentity(item);return id?.post===post&&id.asset===asset});
+    const item=lastItems.find(item=>{
+      if(item.type==='transcript')return item.value.members.some(member=>'transcript:'+member.id===post&&member.signature===asset);
+      const id=durableIdentity(item);
+      return id?.post===post&&id.asset===asset;
+    });
     const row=item&&rows.get(item.key);if(!row||row.element.hidden||!viewport||!row.element.isConnected)return;
     const details=readingDisclosure(row);
     if(detailsOpen&&details&&!details.open)details.open=true;
