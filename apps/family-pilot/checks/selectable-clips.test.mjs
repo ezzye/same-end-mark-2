@@ -18,6 +18,36 @@ test('quota rejects a clip before putting oversized payload',async()=>{const ide
 test('rejoin during paced inventory starts a fresh sync and does not duplicate it',async()=>{const f=await setup(),sent=[],context={roomId:'room',sourceKey:f.identity.publicKey,engine:f.src,privateKey:f.identity.privateKey,current:()=>true,peers:()=>['viewer'],send:(id,raw)=>{sent.push(JSON.parse(raw));return true},changed(){},canForward:()=>true};f.host.receive('viewer',JSON.stringify({type:'clip-hello'}));await new Promise(r=>setTimeout(r,100));f.host.detach();f.host.attach(context);f.host.receive('viewer',JSON.stringify({type:'clip-hello'}));assert.equal(sent.filter(x=>x.type==='clip-card').length,1);await new Promise(r=>setTimeout(r,180));f.host.receive('viewer',JSON.stringify({type:'clip-hello'}));assert.equal(sent.filter(x=>x.type==='clip-card').length,1);await new Promise(r=>setTimeout(r,100));f.host.receive('viewer',JSON.stringify({type:'clip-hello'}));assert.equal(sent.filter(x=>x.type==='clip-card').length,2)});
 test('full twelve-card inventory is paced below chat rate limit',async()=>{const f=await setup();for(let i=1;i<12;i++)await f.host.publish('clip '+i,[input('init',0,[1,2]),input('media',1,[3,4,5])],2000,new AbortController().signal);const sent=[],start=Date.now();f.host.attach({roomId:'room',sourceKey:f.identity.publicKey,engine:f.src,privateKey:f.identity.privateKey,current:()=>true,peers:()=>['viewer'],send:(id,raw)=>{sent.push({at:Date.now()-start,value:JSON.parse(raw)});return true},changed(){},canForward:()=>true});f.host.receive('viewer',JSON.stringify({type:'clip-hello'}));await new Promise(r=>setTimeout(r,3150));assert.equal(sent.filter(x=>x.value.type==='clip-card').length,12);assert.equal(sent.filter(x=>x.value.type==='clip-have').length,1);for(const time of sent.map(x=>x.at))assert(sent.filter(x=>x.at>=time&&x.at<time+1000).length<=5)});
 
+test('a negotiated newcomer can fetch the first held original while the history stays paced',async()=>{
+ const f=await setup(),sent=[],timers=[];
+ const originalTimer=globalThis.setTimeout;
+ let time=0;
+ try{
+  for(let i=1;i<12;i++)await f.host.publish('clip '+i,[input('init',0,[1,2]),input('media',1,[3,i])],2000,
+   new AbortController().signal);
+  f.host.attach({roomId:'room',sourceKey:f.identity.publicKey,engine:f.src,privateKey:f.identity.privateKey,
+   current:()=>true,peers:()=>['viewer'],send:(_id,raw)=>{sent.push({time,frame:JSON.parse(raw)});return true},
+   changed(){},canForward:()=>true});
+  f.host.ready('viewer');
+  sent.length=0;
+  globalThis.setTimeout=(fn,ms)=>{timers.push({fn,ms});return timers.length};
+  f.host.receive('viewer',JSON.stringify({type:'clip-rendition-ack'}));
+  assert.deepEqual(sent.map(({frame})=>frame.type),['clip-card','clip-have']);
+  assert.deepEqual(sent[1].frame.clipIds,[sent[0].frame.clipId]);
+  while(timers.length){
+   const {fn,ms}=timers.shift();
+   time+=ms;fn();await Promise.resolve();
+  }
+  await Promise.resolve();
+  const offers=sent.filter(({frame})=>frame.type==='clip-have').map(({frame})=>frame.clipIds);
+  assert.deepEqual(offers.map(ids=>ids.length),[1,11]);
+  const lastCard=sent.filter(({frame})=>frame.type==='clip-card').at(-1);
+  assert.equal(sent.at(-1).time,lastCard.time,'the final offer accompanies the final description');
+  assert.deepEqual(offers.flat().sort(),f.host.list().map(card=>card.clipId).sort());
+  assert(sent.every(({time:start})=>sent.filter(({time})=>time>=start&&time<start+1000).length<=5));
+ }finally{globalThis.setTimeout=originalTimer;f.host.clear();f.guest.clear()}
+});
+
 test('a card is not reported available until a connected peer reports a copy',async()=>{const f=await setup();let changes=0;f.guest.attach({roomId:'room',sourceKey:f.identity.publicKey,engine:f.viewer,current:()=>true,peers:()=>['host'],send:()=>true,changed:()=>changes++,canForward:()=>true});f.guest.receive('host',JSON.stringify(f.card));assert.equal(f.guest.available(f.card.clipId),0);const before=changes;f.guest.receive('host',JSON.stringify({type:'clip-have',clipIds:[f.card.clipId]}));assert.equal(f.guest.available(f.card.clipId),1);assert(changes>before);f.guest.forgetPeer('host');assert.equal(f.guest.available(f.card.clipId),0)});
 
 test('observer exceptions cannot roll back an accepted verified clip',async()=>{const identity=await createSourceIdentity(),src=engine(),room=createClipRoom(()=>{throw Error('observer')});room.attach({roomId:'room',sourceKey:identity.publicKey,engine:src,privateKey:identity.privateKey,current:()=>true,peers:()=>[],send:()=>true,changed(){throw Error('observer')},canForward:()=>true});const card=await room.publish('safe',[input('init',0,[1]),input('media',1,[2])],2000,new AbortController().signal);assert.equal(room.has(card.clipId),true);assert.equal(room.list().length,1)});

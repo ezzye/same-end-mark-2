@@ -1,4 +1,7 @@
-import {createSavedFeedOrder} from './room-feed-order';
+import {createHistoricalPassages} from './historical-passages';
+import {createWritingPositions} from './writing-position';
+import {createRoomWritingHistory,type WritingHistoryEntry} from './room-writing-history';
+import {createSavedFeedOrder, orderRoomHistory} from './room-feed-order';
 import {observePostSound} from './host-post-sound';
 import {createHostSharingState} from './host-sharing-state';
 import {createVisualReadingPolicy} from './visual-reading-policy';
@@ -338,6 +341,7 @@ type SharePost=ClipCard|ProgrammeStillCard;
 type ShareMedia=ExportRepresentation|ProgrammePhotoRepresentation;
 let selectedMediaShare:ReturnType<typeof createSelectedMediaShare<SharePost,ShareMedia>>|undefined;
 const timeline=createRoomTimeline(id=>savedFeedOrder.startsSavedPassage(id));
+const historicalPassages=createHistoricalPassages();
 const savedFeedOrder=createSavedFeedOrder(renderTimeline,()=>storageController.external('Could not save or read the order of posts on this device.',true));
 const directorScroll=createDirectorScroll($('room-timeline'));
 let sharedPostInteractionVersion=0;
@@ -1424,7 +1428,8 @@ function testMediaRecoverySnapshot(){
   pcCreated:count('pcCreated'),activePC:count('activePC'),offers:count('offers'),bytesSent:count('bytesSent'),bytesReceived:count('bytesReceived'),objectsVerified:count('objectsVerified')
  }};
 }
-const roomMessages=createRoomMessageBudget((id,raw)=>activeEngine()?.sendChat(id,raw)??false,()=>performance.now(),{onDiscardedText:(peer,id)=>feed.markNotSent(peer,id),onExpired:(peer,raw)=>{recordMediaQueueExpiry(raw);liveAudioRoom?.queueExpired(peer,raw);clips.queueExpired(peer,raw);},onFailure:(reason)=>{transferQueueFailure=reason;if(reason==='invalidated')return;const now=performance.now();if(!Number.isFinite(now)||now-lastRoomQueueWarning>=3000){if(Number.isFinite(now))lastRoomQueueWarning=now;message('Some queued room updates were superseded or could not be sent. Check the connection and try again.',true)}},valid:(id,raw)=>{if(!chatReady.has(id)||!peers.has(id)||ws?.readyState!==WebSocket.OPEN)return false;try{const m=JSON.parse(raw);if(typeof m.type==='string'&&(m.type==='member-post/1'||m.type.startsWith('member-history-')))return memberHistory?.canSend(raw)??false;if(m.type==='clip-audio-transcript'||m.type==='clip-audio-passages/1')return clipCaptions.canSend(id,raw);if(typeof m.type==='string'&&m.type.startsWith('live-audio-'))return liveAudioRoom?.canSend(id,raw)??false;if(m.type==='ai-commentary'||m.type==='commentary-snapshot/1'||m.type==='commentary-proof/1'||m.type==='commentary-part/1')return commentary.canSend(raw);if(m.type==='programme-position')return programmePositions.canSend(raw);if(typeof m.type==='string'&&(m.type.startsWith('clip-audio-asset-')||m.type.startsWith('clip-audio-fragment-')))return audioAssets.canSend(id,raw);if(typeof m.type==='string'&&m.type.startsWith('clip-replay'))return replays.canSend(id,raw);if(typeof m.type==='string'&&m.type.startsWith('programme-still-'))return programmeStills.canSend(id,raw);if(typeof m.type==='string'&&m.type.startsWith('clip-still-'))return stills.canSend(id,raw);if(m.type==='ai-clip-caption'||typeof m.type==='string'&&m.type.startsWith('clip-caption-'))return clipCaptions.canSend?.(id,raw)??false;if(['clip-card','clip-have','clip-fragments','clip-withdraw','clip-hello','clip-rendition-hello','clip-rendition-ack','clip-rendition-card','clip-rendition-have','clip-rendition-withdraw'].includes(m.type))return clips.canSend?.(id,raw)??false;return m.type!=='match-update'||matchRoom.isCurrent(m.id,m.signature)}catch{return false}}});
+const roomMessages=createRoomMessageBudget((id,raw)=>activeEngine()?.sendChat(id,raw)??false,()=>performance.now(),{onDiscardedText:(peer,id)=>feed.markNotSent(peer,id),onExpired:(peer,raw)=>{recordMediaQueueExpiry(raw);liveAudioRoom?.queueExpired(peer,raw);clips.queueExpired(peer,raw);},onFailure:(reason)=>{transferQueueFailure=reason;if(reason==='invalidated')return;const now=performance.now();if(!Number.isFinite(now)||now-lastRoomQueueWarning>=3000){if(Number.isFinite(now))lastRoomQueueWarning=now;message('Some queued room updates were superseded or could not be sent. Check the connection and try again.',true)}},valid:(id,raw)=>{if(!chatReady.has(id)||!peers.has(id)||ws?.readyState!==WebSocket.OPEN)return false;try{const m=JSON.parse(raw);if(m.type==='room-writing-history/1')return writingHistory?.canSend(id,m)??false;if(typeof m.type==='string'&&(m.type==='member-post/1'||m.type.startsWith('member-history-')))return memberHistory?.canSend(raw)??false;if(m.type==='clip-audio-transcript'||m.type==='clip-audio-passages/1')return clipCaptions.canSend(id,raw);if(typeof m.type==='string'&&m.type.startsWith('live-audio-'))return liveAudioRoom?.canSend(id,raw)??false;if(m.type==='ai-commentary'||m.type==='commentary-snapshot/1'||m.type==='commentary-proof/1'||m.type==='commentary-part/1')return commentary.canSend(raw);if(m.type==='programme-position')return programmePositions.canSend(raw);if(typeof m.type==='string'&&(m.type.startsWith('clip-audio-asset-')||m.type.startsWith('clip-audio-fragment-')))return audioAssets.canSend(id,raw);if(typeof m.type==='string'&&m.type.startsWith('clip-replay'))return replays.canSend(id,raw);if(typeof m.type==='string'&&m.type.startsWith('programme-still-'))return programmeStills.canSend(id,raw);if(typeof m.type==='string'&&m.type.startsWith('clip-still-'))return stills.canSend(id,raw);if(m.type==='ai-clip-caption'||typeof m.type==='string'&&m.type.startsWith('clip-caption-'))return clipCaptions.canSend?.(id,raw)??false;if(['clip-card','clip-have','clip-fragments','clip-withdraw','clip-hello','clip-rendition-hello','clip-rendition-ack','clip-rendition-card','clip-rendition-have','clip-rendition-withdraw'].includes(m.type))return clips.canSend?.(id,raw)??false;return m.type!=='match-update'||matchRoom.isCurrent(m.id,m.signature)}catch{return false}}});
+let writingHistory:ReturnType<typeof createRoomWritingHistory>|undefined;
 let memberHistory:ReturnType<typeof createMemberHistory>|undefined,memberHistorySelected:string|undefined,memberStorageEpoch=0;
 let memberHydrateFailed=false;const liveMemberEntries=new WeakSet<object>();
 const memberWrites=createMemberPostWrites(()=>storageController.external('Could not save some member posts on this device. They remain in this page.',true));
@@ -1466,8 +1471,12 @@ function writeTimeline(){
   commentary.list(),matchRoom.list(),replays.list(),images,audioAssets,programmeStills.list());
  const disk=joinedRoom&&viewingRoomUntil&&storagePreference.desired&&localSocialPlaybackCurrent()?clips.viewingStore():undefined;
  savedFeedOrder.attach(disk?.feedOrder?disk:undefined,disk?viewingRoomUntil:0);
- const ordered=savedFeedOrder.apply(rows,id=>clips.firstReceivedAt(id),entry=>roomTextReceipts.get(entry));
- timelineView.render(ordered,savedFeedOrder.hasSavedOrder());
+ const ordered=savedFeedOrder.apply(rows,id=>clips.firstReceivedAt(id),entry=>roomTextReceipts.get(entry),false);
+ const active=document.activeElement;
+ const focusedTranscript=active&&active!==document.body&&ordered.find(row=>row.type==='transcript'&&timelineView.directorTarget(row.key)?.contains(active))?.key;
+ const assembled=historicalPassages.assemble(orderRoomHistory(ordered,writingPosition),historicalPosition,focusedTranscript||undefined);
+ savedFeedOrder.record(assembled);
+ timelineView.render(assembled,true,writingPosition);
  selectedMediaShare?.sourceChanged();
  renderStorySoFar();catchUp.sync();const savedSelection=durableViewing?.snapshot().selected;if(savedSelection&&allClips().some(c=>c.clipId===savedSelection.post&&c.manifest.sha256===savedSelection.asset&&c.expiresAtMs===savedSelection.expires))timelineView.selectDurablePost(savedSelection.post);renderClipContext();
  const video=viewer.playbackSelection,audio=audioPlayer.selection,finished=programme.state.selection;if(video)lastVideoPresentation=video;if(audio)lastAudioPresentation=audio;
@@ -1568,14 +1577,46 @@ function persistSavedAudio(parent:import('./clip-contract').ClipCard,card:import
 }
 type PostStore = NonNullable<ReturnType<typeof clips.viewingStore>>;
 const roomTextReceipts=new WeakMap<RoomTextEntry,number>();
+const historyPositions=createWritingPositions();
+function historicalPosition(entry:RoomTextEntry){return historyPositions.historical(entry)}
+function writingPosition(entry:RoomTextEntry){return historyPositions.get(entry)??roomTextReceipts.get(entry)}
+function recordHistoryPosition(entry:RoomTextEntry,time:number|null,fromHost=false){
+ if(time===null||!Number.isSafeInteger(time)||time<viewingRoomUntil-ROOM_LIFETIME_MS-60000||
+    time>Math.min(Date.now()+60000,viewingRoomUntil))return false;
+ return historyPositions.observe(entry,time,fromHost?'host':'peer');
+}
+function retainedWriting(){return [...transcripts.list(),...commentary.list(),...matchRoom.storedUpdates()]}
+function acceptHistoricalWriting(entry:WritingHistoryEntry,position:number|null,peer:string){
+ if(entry.type==='member-post/1'){memberHistory?.restoreHistorical(entry);return}
+ let restored:RoomTextEntry|undefined;
+ switch(entry.type){
+  case 'automatic-transcript':{
+   const t=transcripts.restore(entry);if(!t)return;
+   timeline.addTranscript(t,{historical:true});commentary.observe([t]);commentaryController.observeRestored([t]);restored=t;break;
+  }
+  case 'ai-commentary':{
+   const e=commentary.restore(entry);if(!e)return;timeline.addCommentary(e);restored=e;break;
+  }
+  case 'match-update':{
+   const m=matchRoom.restore(entry);if(!m)return;timeline.addMatch(m);restored=m;break;
+  }
+  default:return;
+ }
+ recordHistoryPosition(restored,position,peers.get(peer)?.role==='host');
+ persistRoomText(restored);
+ renderEditorEvidence();
+}
 let hydratedTextRoom:typeof joinedRoom, failedTextRoom:typeof joinedRoom;
 
 function persistRoomText(entry:RoomTextEntry,fallback?:RoomTextCopy['fallback']){
  const receivedAt=Date.now();
  roomTextReceipts.set(entry,receivedAt);
+ historyPositions.observe(entry,receivedAt,role==='host'?'host':'device');
+ const hint=writingHistory?.hint(entry.signature);
+ if(hint)recordHistoryPosition(entry,hint.time,hint.host);
  const store=clips.viewingStore(),room=joinedRoom,until=viewingRoomUntil;
  if(!store||!room||!storagePreference.desired||!localSocialPlaybackCurrent())return;
- void store.saveRoomText([{entry,receivedAt,fallback}],until).catch(()=>{
+ void store.saveRoomText([{entry,receivedAt,positionAt:historyPositions.get(entry),fallback}],until).catch(()=>{
   if(clips.viewingStore()===store&&joinedRoom===room&&storagePreference.desired){
    failedTextRoom=room;
    storageController.external('Some room text could not be saved on this device.',true);
@@ -1590,35 +1631,38 @@ async function restoreRoomText(store:PostStore, room:NonNullable<typeof joinedRo
   const copies=await store.savedRoomText(until);
   if(!valid())return;
   const sourceTranscripts=copies.filter((copy):copy is RoomTextCopy&{entry:TranscriptEntry}=>copy.entry.type==='automatic-transcript');
-  const restoredTranscripts=sourceTranscripts.slice(-200).flatMap(({entry,receivedAt})=>{
+  const restoredTranscripts=sourceTranscripts.slice(-200).flatMap(({entry,receivedAt,positionAt})=>{
    const restored=transcripts.restore(entry);
    if(!restored)return [];
-   if(receivedAt!==undefined)roomTextReceipts.set(restored,receivedAt);
-   timeline.addTranscript(restored);
+   if(receivedAt!==undefined){roomTextReceipts.set(restored,receivedAt);historyPositions.observe(restored,receivedAt,'device')}
+   if(positionAt!==undefined)recordHistoryPosition(restored,positionAt);
+   timeline.addTranscript(restored,{historical:positionAt!==undefined});
    return [restored];
   });
   // Restored proof can make earlier reports readable or stale. It is never a
   // fresh cue for transcription, recording, or an Editor request.
   commentary.observe(sourceTranscripts.map(copy=>copy.entry));
   commentaryController.observeRestored(restoredTranscripts);
-  for(const {entry,receivedAt,fallback} of copies){
+  for(const {entry,receivedAt,positionAt,fallback} of copies){
    if(entry.type==='ai-commentary'){
     const restored=commentary.restore(entry,fallback);
     if(restored){
-     if(receivedAt!==undefined)roomTextReceipts.set(restored,receivedAt);
+     if(receivedAt!==undefined){roomTextReceipts.set(restored,receivedAt);historyPositions.observe(restored,receivedAt,'device')}
+     if(positionAt!==undefined)recordHistoryPosition(restored,positionAt);
      timeline.addCommentary(restored);
     }
    }else if(entry.type==='match-update'){
     const restored=matchRoom.restore(entry);
     if(restored){
-     if(receivedAt!==undefined)roomTextReceipts.set(restored,receivedAt);
+     if(receivedAt!==undefined){roomTextReceipts.set(restored,receivedAt);historyPositions.observe(restored,receivedAt,'device')}
+     if(positionAt!==undefined)recordHistoryPosition(restored,positionAt);
      timeline.addMatch(restored);
     }
    }
   }
   hydratedTextRoom=room;
   if(failedTextRoom===room)failedTextRoom=undefined;
-  if(copies.length)renderEditorEvidence();
+  if(copies.length){renderEditorEvidence();for(const peer of chatReady)writingHistory?.available(peer)}
  }catch{
   if(valid())failedTextRoom=room;
  }
@@ -1632,7 +1676,7 @@ async function retainCurrentRoomText(){
  try{
   const entries=[...transcripts.list(),...commentary.list(),...matchRoom.storedUpdates()];
   await store.saveRoomText(entries.map(entry=>({
-   entry,receivedAt:roomTextReceipts.get(entry),fallback:entry.type==='ai-commentary'?commentary.storedFallback(entry.id):undefined,
+   entry,receivedAt:roomTextReceipts.get(entry),positionAt:historyPositions.get(entry),fallback:entry.type==='ai-commentary'?commentary.storedFallback(entry.id):undefined,
   })),until);
   if(joinedRoom===room&&hydratedTextRoom===room&&failedTextRoom===room)failedTextRoom=undefined;
  }catch{
@@ -3006,7 +3050,7 @@ async function connectRoom(info:RoomConnectionInfo,newRole:'host'|'viewer',forwa
    if(joined&&newRole==='host'&&generation===session&&!leaving)hostRoomAccess.disconnect();
    if(keepPeers)interruptedRoomSockets.add(activeSocket);
    else if(socialSession)activeEngine()?.close();
-   clipStartupModeForRoom='baseline';manifestDiscovery=undefined;selectedMediaShare?.authorityChanged();memberHistory?.close();memberHistory=undefined;suspendMemberHistory(feed,config.memberHistory===1&&roomProfile===CHAT_ROOM_PROFILE);automaticFollowing.update(false);disposeIce();disposeKeepalive();
+   clipStartupModeForRoom='baseline';manifestDiscovery=undefined;selectedMediaShare?.authorityChanged();writingHistory?.close();writingHistory=undefined;memberHistory?.close();memberHistory=undefined;suspendMemberHistory(feed,config.memberHistory===1&&roomProfile===CHAT_ROOM_PROFILE);automaticFollowing.update(false);disposeIce();disposeKeepalive();
    // Signalling has stopped. Existing RTC object lanes still need their shared
    // sender until the authenticated session ends or the peer actually leaves.
    if(keepPeers)outgoing.dispose();else disposeOutgoing();
@@ -3085,7 +3129,7 @@ async function connectRoom(info:RoomConnectionInfo,newRole:'host'|'viewer',forwa
      earlyDescription=createEarlyDescription({roomId,sourceKey,expiresAtMs:m.expiresAtMs,role:newRole,enabled:true,lookup:new URL(location.href).searchParams.get('earlyDescription')!=='off',current:()=>generation===session&&ws===activeSocket&&activeSocket.readyState===WebSocket.OPEN&&!signal.aborted&&!membershipBroken,send:frame=>activeSocket.send(JSON.stringify(frame)),ingest:card=>clips.ingestDescription(card),observe});
      earlyDescription.start();
     }
-    iceConfig=createRoomIceConfig(m,()=>{if(generation===session&&ws===activeSocket&&activeSocket.readyState===WebSocket.OPEN)activeSocket.send(JSON.stringify({type:'ice-config-request'}))});disposeIce=()=>{iceConfig?.close();sessionSignal.removeEventListener('abort',disposeIce)};sessionSignal.addEventListener('abort',disposeIce,{once:true});m.iceServers=iceConfig.pool;selfId=m.selfId;renderFeed();roomIceServers=m.iceServers;if(roomProfile===CHAT_ROOM_PROFILE){archiveStart=undefined}const peerOptions:PeerOptions={selfId,roomId,sharedSender,chatAllowed:id=>config.roomChatVersion===1&&peers.get(id)?.roomChatVersion===1,onChatState:(id,ready)=>{if(generation!==session||!peers.has(id))return;if(ready){chatReady.add(id);sendPlaybackReport(id);if(waitingForPeerPath.has(id))renderRoomPeerLabel();manifestDiscovery?.peerReady(id);archiveChatState(id,true);if(roomProfile===CHAT_ROOM_PROFILE){feed.ready(id,selfId);memberHistory?.ready(id)}if(roomProfile===CHAT_ROOM_PROFILE){liveAudioRoom?.ready(id);programmePositions.ready(id);audioAssets.ready(id);clips.ready(id);clipCaptions.ready(id);stills.ready(id);programmeStills.ready(id);matchRoom.ready(id);commentary.ready(id);if(newRole==='host'||peers.get(id)?.role==='host')replays.ready(id)}if(roomProfile===CHAT_ROOM_PROFILE&&ws?.readyState===WebSocket.OPEN)cancelRecoveryTimer()}else{manifestDiscovery?.forget(id);archiveChatState(id,false);chatReady.delete(id);videoReport.forget(id);commentary.forgetPeer(id);programmeStills.forgetPeer(id);feed.unready(id);roomMessages.forget(id);if(roomProfile===CHAT_ROOM_PROFILE&&newRole==='viewer'&&peers.size&&!hasUsablePeer())scheduleRecovery()}if(roomProfile===CHAT_ROOM_PROFILE)renderClips();renderFeed()},onChatMessage:(id,raw)=>{const p=peers.get(id);if(generation===session&&p&&chatReady.has(id)){if(roomProfile===CHAT_ROOM_PROFILE&&videoReport.receive(id,raw))return;if(manifestDiscovery?.receive(id,raw))return;const progressed=roomProfile===CHAT_ROOM_PROFILE&&(memberHistory?.receive(id,raw)||archiveReceive(id,raw)||!!liveAudioRoom?.receive(id,raw)||programmePositions.receive(id,raw)||audioAssets.receive(id,raw)||replays.receive(id,raw)||stills.receive(id,raw)||programmeStills.receive(id,raw)||matchRoom.receive(id,raw)||transcripts.receive(id,raw)||commentary.receive(id,raw)||clipCaptions.receive(id,raw)||clips.receive(id,raw)||exportPermissions.receive(id,raw))?false:feed.receive(id,p.role,raw);if(progressed&&roomProfile===CHAT_ROOM_PROFILE)recoveryAttempts=0}},iceServers:m.iceServers,canServe:()=>roomProfile===CHAT_ROOM_PROFILE?(newRole==='host'||selectedForwarding()):(newRole==='host'||forwarding),...(roomProfile===CHAT_ROOM_PROFILE?{cacheTtlMs:Math.min(ROOM_LIFETIME_MS,m.expiresAtMs-Date.now()),expireInit:true,cacheEviction:'lru' as const,preferUploadObject:uploadObjectPriority,canServeHash:(hash:string)=>(newRole==='host'||selectedForwarding())&&(audioAssets.canServeHash(hash)||clips.canServeHash(hash)||stills.canServeHash(hash)||programmeStills.canServeHash(hash)),authorizeObject:(hash:string)=>(newRole==='host'||selectedForwarding())&&audioAssets.canServeHash(hash)?audioAssets.authorizeObject(hash):(newRole==='host'||selectedForwarding())&&programmeStills.canServeHash(hash)?programmeStills.authorizeObject(hash):(newRole==='host'||selectedForwarding())&&stills.canServeHash(hash)?stills.authorizeObject(hash):(newRole==='host'||selectedForwarding())&&clips.canServeHash(hash)?clips.authorizeObject(hash):Promise.resolve(false),loadObject:(hash:string)=>(newRole==='host'||selectedForwarding())&&programmeStills.canServeHash(hash)?programmeStills.loadObject(hash):(newRole==='host'||selectedForwarding())&&stills.canServeHash(hash)?stills.loadObject(hash):(newRole==='host'||selectedForwarding())&&clips.canServeHash(hash)?clips.loadObject(hash):Promise.resolve(undefined)}:{}),onSignalError:()=>{if(generation===session&&ws===activeSocket)failure(Error('A peer connection could not be set up. If it stays disconnected, rejoin the room.'))},sendSignal:(to,data,current)=>{const member=peers.get(to);if(generation===session&&ws===activeSocket&&peersEnabled&&member)outgoing.enqueue(to,data,()=>peers.get(to)===member&&(!current||current()))},onState:(id,state,detail)=>{if(generation!==session||!peers.has(id))return;peerStates.set(id,state);const states=['new','connecting','connected','disconnected','failed','closed'],reasons=['closed','duplicate control','control closed','control error','chat closed','failed','offer failed','signalling failed','transfer failed','slot unavailable','unexpected ack','unexpected generation','bad frame','slot closed','object unavailable','peer timeout'];peerEvents.push((states.includes(state)?state:'other')+(detail?':'+(reasons.includes(detail)?detail:'other'):''));if(peerEvents.length>32)peerEvents.shift();display();if(state==='connected'&&hasUsablePeer()){if(!pictureTimer&&(roomProfile!==CHAT_ROOM_PROFILE||ws?.readyState===WebSocket.OPEN))cancelRecoveryTimer();markStableLater()}else if(newRole==='viewer'&&['failed','closed','disconnected'].includes(state)&&!hasUsablePeer())scheduleRecovery();if(state==='connected')void processActiveMedia().catch(error=>{if(generation===session)failure(error)})},onStats:()=>{if(generation===session)display()},maxObjectBytes:8*1024*1024,maxCacheBytes:64*1024*1024};
+    iceConfig=createRoomIceConfig(m,()=>{if(generation===session&&ws===activeSocket&&activeSocket.readyState===WebSocket.OPEN)activeSocket.send(JSON.stringify({type:'ice-config-request'}))});disposeIce=()=>{iceConfig?.close();sessionSignal.removeEventListener('abort',disposeIce)};sessionSignal.addEventListener('abort',disposeIce,{once:true});m.iceServers=iceConfig.pool;selfId=m.selfId;renderFeed();roomIceServers=m.iceServers;if(roomProfile===CHAT_ROOM_PROFILE){archiveStart=undefined}const peerOptions:PeerOptions={selfId,roomId,sharedSender,chatAllowed:id=>config.roomChatVersion===1&&peers.get(id)?.roomChatVersion===1,onChatState:(id,ready)=>{if(generation!==session||!peers.has(id))return;if(ready){chatReady.add(id);sendPlaybackReport(id);if(waitingForPeerPath.has(id))renderRoomPeerLabel();manifestDiscovery?.peerReady(id);archiveChatState(id,true);if(roomProfile===CHAT_ROOM_PROFILE){feed.ready(id,selfId);memberHistory?.ready(id);writingHistory?.ready(id)}if(roomProfile===CHAT_ROOM_PROFILE){liveAudioRoom?.ready(id);programmePositions.ready(id);audioAssets.ready(id);clips.ready(id);clipCaptions.ready(id);stills.ready(id);programmeStills.ready(id);matchRoom.ready(id);commentary.ready(id);if(newRole==='host'||peers.get(id)?.role==='host')replays.ready(id)}if(roomProfile===CHAT_ROOM_PROFILE&&ws?.readyState===WebSocket.OPEN)cancelRecoveryTimer()}else{manifestDiscovery?.forget(id);archiveChatState(id,false);chatReady.delete(id);writingHistory?.forget(id);videoReport.forget(id);commentary.forgetPeer(id);programmeStills.forgetPeer(id);feed.unready(id);roomMessages.forget(id);if(roomProfile===CHAT_ROOM_PROFILE&&newRole==='viewer'&&peers.size&&!hasUsablePeer())scheduleRecovery()}if(roomProfile===CHAT_ROOM_PROFILE)renderClips();renderFeed()},onChatMessage:(id,raw)=>{const p=peers.get(id);if(generation===session&&p&&chatReady.has(id)){if(roomProfile===CHAT_ROOM_PROFILE&&videoReport.receive(id,raw))return;if(manifestDiscovery?.receive(id,raw))return;const progressed=roomProfile===CHAT_ROOM_PROFILE&&(writingHistory?.receive(id,raw)||memberHistory?.receive(id,raw)||archiveReceive(id,raw)||!!liveAudioRoom?.receive(id,raw)||programmePositions.receive(id,raw)||audioAssets.receive(id,raw)||replays.receive(id,raw)||stills.receive(id,raw)||programmeStills.receive(id,raw)||matchRoom.receive(id,raw)||transcripts.receive(id,raw)||commentary.receive(id,raw)||clipCaptions.receive(id,raw)||clips.receive(id,raw)||exportPermissions.receive(id,raw))?false:feed.receive(id,p.role,raw);if(progressed&&roomProfile===CHAT_ROOM_PROFILE)recoveryAttempts=0}},iceServers:m.iceServers,canServe:()=>roomProfile===CHAT_ROOM_PROFILE?(newRole==='host'||selectedForwarding()):(newRole==='host'||forwarding),...(roomProfile===CHAT_ROOM_PROFILE?{cacheTtlMs:Math.min(ROOM_LIFETIME_MS,m.expiresAtMs-Date.now()),expireInit:true,cacheEviction:'lru' as const,preferUploadObject:uploadObjectPriority,canServeHash:(hash:string)=>(newRole==='host'||selectedForwarding())&&(audioAssets.canServeHash(hash)||clips.canServeHash(hash)||stills.canServeHash(hash)||programmeStills.canServeHash(hash)),authorizeObject:(hash:string)=>(newRole==='host'||selectedForwarding())&&audioAssets.canServeHash(hash)?audioAssets.authorizeObject(hash):(newRole==='host'||selectedForwarding())&&programmeStills.canServeHash(hash)?programmeStills.authorizeObject(hash):(newRole==='host'||selectedForwarding())&&stills.canServeHash(hash)?stills.authorizeObject(hash):(newRole==='host'||selectedForwarding())&&clips.canServeHash(hash)?clips.authorizeObject(hash):Promise.resolve(false),loadObject:(hash:string)=>(newRole==='host'||selectedForwarding())&&programmeStills.canServeHash(hash)?programmeStills.loadObject(hash):(newRole==='host'||selectedForwarding())&&stills.canServeHash(hash)?stills.loadObject(hash):(newRole==='host'||selectedForwarding())&&clips.canServeHash(hash)?clips.loadObject(hash):Promise.resolve(undefined)}:{}),onSignalError:()=>{if(generation===session&&ws===activeSocket)failure(Error('A peer connection could not be set up. If it stays disconnected, rejoin the room.'))},sendSignal:(to,data,current)=>{const member=peers.get(to);if(generation===session&&ws===activeSocket&&peersEnabled&&member)outgoing.enqueue(to,data,()=>peers.get(to)===member&&(!current||current()))},onState:(id,state,detail)=>{if(generation!==session||!peers.has(id))return;peerStates.set(id,state);const states=['new','connecting','connected','disconnected','failed','closed'],reasons=['closed','duplicate control','control closed','control error','chat closed','failed','offer failed','signalling failed','transfer failed','slot unavailable','unexpected ack','unexpected generation','bad frame','slot closed','object unavailable','peer timeout'];peerEvents.push((states.includes(state)?state:'other')+(detail?':'+(reasons.includes(detail)?detail:'other'):''));if(peerEvents.length>32)peerEvents.shift();display();if(state==='connected'&&hasUsablePeer()){if(!pictureTimer&&(roomProfile!==CHAT_ROOM_PROFILE||ws?.readyState===WebSocket.OPEN))cancelRecoveryTimer();markStableLater()}else if(newRole==='viewer'&&['failed','closed','disconnected'].includes(state)&&!hasUsablePeer())scheduleRecovery();if(state==='connected')void processActiveMedia().catch(error=>{if(generation===session)failure(error)})},onStats:()=>{if(generation===session)display()},maxObjectBytes:8*1024*1024,maxCacheBytes:64*1024*1024};
     if(roomProfile===CHAT_ROOM_PROFILE){const deliverySink=roomDelivery.renewEngine();peerOptions.onDelivery=observation=>{if(generation===session&&ws===activeSocket)deliverySink.consume(observation)}}
     if(roomProfile===INDEPENDENT_AUDIO_PROFILE)independentEngine=createPeerEngineV2({...peerOptions,onLaneState:(id,track,state)=>{if(generation!==session||!peers.has(id))return;const lanes=laneStates.get(id)||{};lanes[track]=state;laneStates.set(id,lanes);}});else engine=createPeerEngine({...peerOptions,measuredSupplierSelection:roomProfile===CHAT_ROOM_PROFILE,
      ...(roomProfile===CHAT_ROOM_PROFILE?{allowLinkRepair:(id:string)=>generation===session && peersEnabled && ws===activeSocket &&
@@ -3184,6 +3228,35 @@ async function connectRoom(info:RoomConnectionInfo,newRole:'host'|'viewer',forwa
     if(newRole==='host'&&earlyDescription){const relay=earlyDescription;putEarlyDescription=card=>relay.put(card);const latest=clips.list().filter(card=>card.sourceKey===sourceKey).sort((a,b)=>b.issuedAtMs-a.issuedAtMs)[0];if(latest)relay.put(latest)}
     if(newRole==='host'&&roomProfile===CHAT_ROOM_PROFILE){chatRoomExpiresAt=m.expiresAtMs;chatRoomDeadlineMono=Math.min(info.expectedDeadlineMono??Infinity,performance.now()+Math.max(0,m.expiresAtMs-Date.now()));}
     joined=true;if(newRole==='host'&&config.roomSharing===1)hostSharing.connect(info.roomId,activeSocket);if(newRole==='host')void hostRoomAccess.connect({roomId:info.roomId,hostToken:info.token},info.listNewRoom);joinedRoom=roomProfile===CHAT_ROOM_PROFILE?{roomId,sourceKey}:undefined;if(joinedRoom){socialPlaybackAuthority.begin(roomId,sourceKey,m.expiresAtMs);viewingRoomUntil=m.expiresAtMs;beginDurableViewing(m.expiresAtMs)}
+    if(joinedRoom){
+     const updatedPositions=new Map<string,RoomTextCopy>();
+     function updateWritingPosition(signature:string,time:number,peer:string){
+      const entry=retainedWriting().find(item=>item.signature===signature);
+      if(!entry||!recordHistoryPosition(entry,time,peers.get(peer)?.role==='host'))return;
+      const first=updatedPositions.size===0;
+      updatedPositions.set(signature,{entry,receivedAt:roomTextReceipts.get(entry),positionAt:writingPosition(entry)});
+      if(first)queueMicrotask(()=>{
+       const changes=[...updatedPositions.values()];updatedPositions.clear();
+       if(generation!==session||ws!==activeSocket||signal.aborted)return;
+       renderTimeline();
+       const store=clips.viewingStore();
+       if(store&&storagePreference.desired&&localSocialPlaybackCurrent())
+        void store.saveRoomText(changes,viewingRoomUntil).catch(()=>{});
+      });
+     }
+     writingHistory=createRoomWritingHistory({
+      current:peer=>generation===session&&ws===activeSocket&&activeSocket.readyState===WebSocket.OPEN&&Date.now()<m.expiresAtMs&&chatReady.has(peer),
+      host:peer=>peers.get(peer)?.role==='host',
+      canRead:()=>(newRole==='viewer'||info.restoreOwner===true)&&(config.memberHistory!==1||memberHistory?.isReady()===true),
+      canServe:()=>newRole==='host'||selectedForwarding(),
+      records:()=>[
+       ...retainedWriting().map(entry=>({entry,position:writingPosition(entry)})),
+       ...(memberHistory?.writingRecords().map(entry=>({entry,position:entry.issuedAtMs}))??[]),
+      ],send:roomMessages.send,
+      position:updateWritingPosition,accept:acceptHistoricalWriting
+     });
+     for(const peer of chatReady)writingHistory.ready(peer);
+    }
     if(info.restoreOwner&&joinedRoom){
      await restoreReturningOwnerText(joinedRoom,m.expiresAtMs);
      if(generation!==session||signal.aborted)return;
@@ -3232,7 +3305,25 @@ async function connectRoom(info:RoomConnectionInfo,newRole:'host'|'viewer',forwa
    }
    if(m.type==='ice-config'){if(!iceConfig?.receive(m))throw Error('Invalid room ICE configuration');return;}
    if(earlyDescription?.receive(m))return;
-   if((m.type==='member-bindings'||m.type==='member-bindings-page')&&memberHistory){const h=memberHistory;if(h.snapshot(m)){renderFeed();const store=clips.viewingStore(),until=viewingRoomUntil,epoch=memberStorageEpoch;if(store&&until&&storagePreference.desired){const current=()=>memberHistory===h&&clips.viewingStore()===store&&viewingRoomUntil===until&&memberStorageEpoch===epoch&&storagePreference.desired&&localSocialPlaybackCurrent()&&generation===session&&ws===activeSocket&&activeSocket.readyState===WebSocket.OPEN;void restoreSignedMemberSnapshot({current,readPosts:()=>store.signedMembers(until),readPins:()=>store.signedMemberPins(until),restore:raw=>h.restore(raw),pin:ref=>{h.pin(ref,false,false)},notify:guard=>h.notifyRestored(guard)}).catch(()=>{})}}return;}
+   if((m.type==='member-bindings'||m.type==='member-bindings-page')&&memberHistory){
+    const h=memberHistory,wasReady=h.isReady();
+    if(h.snapshot(m)){
+     if(!wasReady&&h.isReady())for(const peer of chatReady)writingHistory?.ready(peer);
+     renderFeed();
+     const store=clips.viewingStore(),until=viewingRoomUntil,epoch=memberStorageEpoch;
+     if(store&&until&&storagePreference.desired){
+      const before=h.writingRecords();
+      const current=()=>memberHistory===h&&clips.viewingStore()===store&&viewingRoomUntil===until&&memberStorageEpoch===epoch&&
+       storagePreference.desired&&localSocialPlaybackCurrent()&&generation===session&&ws===activeSocket&&activeSocket.readyState===WebSocket.OPEN;
+      void restoreSignedMemberSnapshot({current,readPosts:()=>store.signedMembers(until),readPins:()=>store.signedMemberPins(until),
+       restore:raw=>h.restore(raw),pin:ref=>{h.pin(ref,false,false)},notify:guard=>{
+        h.notifyRestored(guard);
+        if(guard()&&h.isReady()&&h.writingRecords()!==before)for(const peer of chatReady)writingHistory?.available(peer);
+       }}).catch(()=>{});
+     }
+    }
+    return;
+   }
 
    if(m.type==='peer-joined'||m.type==='peer-left'){
     const joined=m.type==='peer-joined';
@@ -3432,7 +3523,7 @@ function stopPublishing():Promise<void>{
 }
 async function leave(preserveFeed=false,deleteDisk=false,keepStory=false,viewerAlreadySuspended=false,closeForSwitch=false){
  if(!preserveFeed){catchUp.clear();priorListingPosts.clear();}
- memberHistory?.close();memberHistory=undefined;suspendMemberHistory(feed,config.memberHistory===1&&roomProfile===CHAT_ROOM_PROFILE);if(!preserveFeed)memberHistorySelected=undefined;
+ writingHistory?.close();writingHistory=undefined;memberHistory?.close();memberHistory=undefined;suspendMemberHistory(feed,config.memberHistory===1&&roomProfile===CHAT_ROOM_PROFILE);if(!preserveFeed)memberHistorySelected=undefined;
  if(!preserveFeed){captureEndedKind=undefined;memberWrites.reset();memberHydrateFailed=false;idleHostConnection.stop();idleHostOwner=undefined;}
  if(!preserveFeed)socialPlaybackAuthority.clear();
  videoReport.clearPeers();
@@ -3473,7 +3564,7 @@ async function leave(preserveFeed=false,deleteDisk=false,keepStory=false,viewerA
  const timelineHadFocus=!!$('room-timeline')?.contains(document.activeElement)||!!$('clip-player')?.contains(document.activeElement);
  const sessionHadFocus=!!$('session-panel')?.contains(document.activeElement);
  const previousRoom=joinedRoom,shouldDelete=!preserveFeed&&deleteDisk&&!!previousRoom,deleteId=previousRoom?.roomId??'',deleteKey=previousRoom?.sourceKey??'';let deletion:Promise<unknown>|undefined;if(!preserveFeed){matchContextView?.reset();storageDeleting=false;storageRetry=false;$<HTMLInputElement>('clip-storage-opt-in').checked=false;storageMessage='Temporary browser copies are off. Clips use memory only.'}if(shouldDelete)deletion=clips.deleteStorage(deleteId,deleteKey).then(()=>null,error=>error)
- $<HTMLInputElement>('homepage-source-note').value='';if(!keepMoments){$<HTMLInputElement>('moments-source-note').value='';$<HTMLInputElement>('moments-source-note').disabled=false}cancelClipOperation(keepMoments);if(preserveFeed){audioAssets.detach();clips.detach();transcripts.detach();commentary.detach();clipCaptions.detach();stills.detach();programmeStills.detach();matchRoom.detach();replays.detach()}else{audioAssets.clear();clips.clear();transcripts.clear();commentary.clear();clipCaptions.clear();stills.clear();programmeStills.clear();matchRoom.clearLeave();replays.clearLeave();timeline.clear();timelineView.clear();clipOwners.clear()}renderClips();
+ $<HTMLInputElement>('homepage-source-note').value='';if(!keepMoments){$<HTMLInputElement>('moments-source-note').value='';$<HTMLInputElement>('moments-source-note').disabled=false}cancelClipOperation(keepMoments);if(preserveFeed){audioAssets.detach();clips.detach();transcripts.detach();commentary.detach();clipCaptions.detach();stills.detach();programmeStills.detach();matchRoom.detach();replays.detach()}else{audioAssets.clear();clips.clear();transcripts.clear();commentary.clear();clipCaptions.clear();stills.clear();programmeStills.clear();matchRoom.clearLeave();replays.clearLeave();timeline.clear();historicalPassages.clear();historyPositions.clear();timelineView.clear();clipOwners.clear()}renderClips();
  chatReady.clear();if(!preserveFeed){dramaScreen.stop();screenReading.enable(false);screenReadingTrack=undefined;showScreenReading();feed.clear();$<HTMLInputElement>('chat-text').value='';$<HTMLInputElement>('chat-name').value='';}
  pictureWatchdog.reset();
  leaving=true;session++;const generation=session;captureRequest++;forgetPending();

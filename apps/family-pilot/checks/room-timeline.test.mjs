@@ -1279,3 +1279,21 @@ test('saved order corrects mounted rows in place when the order arrives after th
  f.view.render([c,v,t],true);
  assert.deepEqual(f.container.children,[initial[1],initial[2],initial[0]]);
 });
+
+test('saved reading anchor resolves the same signed excerpt after a historical lead joins its passage',()=>{
+ const viewport={scrollY:0,innerHeight:80,innerWidth:400,getComputedStyle:()=>({overflowY:'auto'}),addEventListener(){},scrollBy(){}};
+ const doc={activeElement:null,body:new Node('body'),documentElement:new Node('html'),defaultView:viewport,
+   createElement:tag=>new Node(tag),getElementById:()=>null};
+ globalThis.document=doc;
+ const container=new Node('ol');
+ container.ownerDocument=doc;
+ container.closest=()=>null;
+ const view=createTimelineView(container,new Node(),new Node('button'),()=>({available:1,local:false,busy:false}),()=>{});
+ const lead=transcript('lead',0,1000,{text:'The referee points to',signature:'exact-lead'});
+ const ending=transcript('ending',1000,4000,{text:'the centre circle. Both teams prepare for the restart.',signature:'exact-ending'});
+ view.render([{type:'transcript',key:'transcript:history',value:{members:[lead,ending]}}],true);
+ assert.equal(view.restoreDurableAnchor('transcript:ending','different-revision',0),undefined);
+ assert.equal(view.restoreDurableAnchor('transcript:ending','exact-ending',0,true),true);
+ const row=rowOf(container,'transcript');
+ assert.equal(find(row,node=>node.tag==='details').open,true);
+});

@@ -4,7 +4,7 @@ import {receiptTime, earliestReceipt} from './post-receipt-time';
 import {validateTranscript, type TranscriptEntry} from './transcript-room';
 
 export type RoomTextEntry = TranscriptEntry | CommentaryEntry | MatchUpdate;
-export type RoomTextCopy = {entry: RoomTextEntry; receivedAt?: number; fallback?: CommentaryEntry};
+export type RoomTextCopy = {entry: RoomTextEntry; receivedAt?: number; positionAt?:number; fallback?: CommentaryEntry};
 export const roomTextKinds = ['automatic-transcript', 'ai-commentary', 'match-update'] as const;
 type Kind = RoomTextEntry['type'];
 
@@ -13,16 +13,17 @@ export const roomTextKey = (scope: string, kind: Kind) => prefix + scope + ':' +
 export const roomTextRange = () => IDBKeyRange.bound(prefix, '\u0000room-text;', false, true);
 
 function verifiedCopy(value: unknown, kind: Kind, room: string, source: string): RoomTextCopy {
-  const {entry, receivedAt, fallback} = value as RoomTextCopy;
+  const {entry, receivedAt, positionAt, fallback} = value as RoomTextCopy;
   if (entry?.type !== kind) throw Error('Invalid room text kind');
+  const when = {receivedAt:receiptTime(receivedAt), ...(receiptTime(positionAt)!==undefined ? {positionAt} : {})};
   switch (entry.type) {
-    case 'automatic-transcript': return {entry: validateTranscript(entry, room, source), receivedAt: receiptTime(receivedAt)};
+    case 'automatic-transcript': return {entry:validateTranscript(entry,room,source), ...when};
     case 'ai-commentary': {
-      const copy:RoomTextCopy={entry:validateCommentaryEntry(entry,room,source),receivedAt:receiptTime(receivedAt)};
+      const copy:RoomTextCopy={entry:validateCommentaryEntry(entry,room,source), ...when};
       if(fallback)try{copy.fallback=validateCommentaryFallback(fallback,entry)}catch{}
       return copy;
     }
-    case 'match-update': return {entry: validateMatchUpdate(entry, room, source), receivedAt: receiptTime(receivedAt)};
+    case 'match-update': return {entry:validateMatchUpdate(entry,room,source), ...when};
   }
 }
 
@@ -57,13 +58,14 @@ export function mergeRoomText(previous: RoomTextCopy[], incoming: RoomTextCopy[]
     if (prior) {
       const old = prior.entry;
       if (entry.signature===old.signature) {
-        copies.set(entry.id,{...prior,receivedAt:earliestReceipt(prior.receivedAt,copy.receivedAt),fallback:prior.fallback??copy.fallback});
+        copies.set(entry.id,{...prior,receivedAt:earliestReceipt(prior.receivedAt,copy.receivedAt),...(prior.positionAt!==undefined||copy.positionAt!==undefined?{positionAt:earliestReceipt(prior.positionAt,copy.positionAt)}:{}),fallback:prior.fallback??copy.fallback});
         continue;
       }
       if (entry.revision < old.revision || old.type === 'ai-commentary' && old.withdrawn) continue;
       if (entry.revision === old.revision &&
           !(old.type === 'ai-commentary' && old.version === 'semk2-commentary/2' &&
             entry.type === 'ai-commentary' && ['semk2-commentary/3','semk2-commentary/4'].includes(entry.version))) continue;
+      if(prior.positionAt!==undefined)copy.positionAt=earliestReceipt(prior.positionAt,copy.positionAt);
       copy.receivedAt = earliestReceipt(prior.receivedAt, copy.receivedAt);
     }
     copies.set(entry.id, copy);
