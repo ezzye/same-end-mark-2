@@ -1,3 +1,4 @@
+import {inviteSend} from './invite-send';
 import {roomPeopleLabel} from './room-presence';
 import {roomTimeLeft} from './room-home';
 import {parsePublicRoomRoute} from './public-room-link';
@@ -38,8 +39,15 @@ function roomMetadata(room: ListedRoom) {
  return ['Hosted by ' + room.host, roomPeopleLabel(room.participants), expiry].filter(Boolean).join(' · ');
 }
 
+const directoryCopy={
+ ask:'Ask to join',asked:'Asked to join',send:'Send to the host',letIn:'Let them in here',
+ how:'The host can let you in on this page, or send you the room link by WhatsApp, text or email.',
+ name:'Your name',note:'A note or how to reach you (optional)',
+ waiting:'Sent. Keep this page open, or look out for a message from the host with the link.',
+ letInDone:'They can join from their page now.',
+} as const;
 type RequestRecord={roomId:string;id:string;token:string;title:string};
-export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()=>true,canBrowse=canEnter,browsingFromRoom=()=>false,canAutoJoin,controlOrigin=location.origin}:{request:(body?:object)=>Promise<any>;host:()=>Host|null;join:(url:string,title?:string)=>Promise<void>;ready?:()=>boolean;canEnter?:()=>boolean;canBrowse?:()=>boolean;browsingFromRoom?:()=>boolean;canAutoJoin?:(roomId:string)=>Promise<boolean>;controlOrigin?:string}){
+export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()=>true,canBrowse=canEnter,browsingFromRoom=()=>false,canAutoJoin,invitation=()=>'',controlOrigin=location.origin}:{request:(body?:object)=>Promise<any>;host:()=>Host|null;join:(url:string,title?:string)=>Promise<void>;ready?:()=>boolean;canEnter?:()=>boolean;canBrowse?:()=>boolean;browsingFromRoom?:()=>boolean;canAutoJoin?:(roomId:string)=>Promise<boolean>;invitation?:()=>string;controlOrigin?:string}){
  const el=(id:string)=>document.getElementById(id)!;
  const pending=new Map<string,RequestRecord>();let refreshing=false,checking=false,openedTarget='',entryGeneration=0;
  // Consented listings use a separate admission capability; the visible link names the room only.
@@ -57,6 +65,7 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
   if(generation!==entryGeneration||location.href!==route||!canEnter()||!roomIsOpen(room))return;
   if(!allowed){el('directory-status').textContent='Join this room below.';status.textContent='';return}
   await join(href,room.title);status.textContent=''}catch(e){status.textContent=(e as Error).message||'This room could not be opened.'}}
+ let lastReview='';
  const sameHost=(expected:Host)=>{const active=host();return active?.roomId===expected.roomId&&active.hostToken===expected.hostToken;};
  const currentRoute=()=>browsingFromRoom()?{kind:'none' as const}:parsePublicRoomRoute(location.search||'',location.hash||'');
  const node=(tag:string,text?:string)=>{const n=document.createElement(tag);if(text)n.textContent=text;return n;};
@@ -237,28 +246,56 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
   observer?.observe(visual);
   card.append(title,metadata,description,visual);
   updateCover(visibleRooms.get(room.roomId)!);
-  if (room.availability) {
-   if (isTarget) openedTarget='';
-   return card;
-  }
-  const href=roomHref(room);
+  if (room.availability && isTarget) openedTarget='';
+  const href=room.availability?undefined:roomHref(room);
   if(href){const link=document.createElement('a'),status=node('p');link.className='directory-join';status.setAttribute('role','status');
    link.textContent='Join room';const publicUrl=new URL('/',location.origin);publicUrl.searchParams.set('publicRoom',room.roomId);link.href=publicUrl.href;link.onclick=e=>{if(e.metaKey||e.ctrlKey||e.shiftKey||e.altKey||e.button)return;e.preventDefault();void enter(room,href,status)};
    card.append(link,status);
    // A link to one listed room goes straight in, once per page.
    if(!browsingFromRoom()&&isTarget&&!host()&&openedTarget!==room.roomId){openedTarget=room.roomId;void enter(room,href,status,true)}
    return card}
-  card.append(node('p','This room requires an invitation request. The host approves each visitor.'));
-  const form=document.createElement('form');const name=document.createElement('input'),message=document.createElement('textarea');name.name='name';name.required=true;name.maxLength=60;message.name='message';message.maxLength=300;const nameLabel=node('label','Your display name');nameLabel.append(name);const messageLabel=node('label','Message to the host (optional)');messageLabel.append(message);const submit=document.createElement('button');submit.textContent=pending.has(room.roomId)?'Request sent':'Request invitation';submit.disabled=pending.has(room.roomId);const status=node('p');status.setAttribute('role','status');form.append(nameLabel,messageLabel,submit,status);form.onsubmit=async e=>{e.preventDefault();if(!roomIsOpen(room)){status.textContent='This room is unavailable.';return}submit.disabled=true;try{const result=await request({action:'request',roomId:room.roomId,name:name.value,message:message.value});pending.set(room.roomId,{roomId:room.roomId,id:result.id,token:result.token,title:room.title});status.textContent='Request sent. Keep this page open for the host’s reply.';submit.textContent='Request sent';}catch(e){status.textContent=(e as Error).message;submit.disabled=false;}};card.append(form);
+  card.append(requestToJoin(room));
   return card;
  }
+ /** A room that is not open to walk in: one button, then a short note to the host. */
+ function requestToJoin(room: ListedRoom) {
+  const box=node('div'),ask=document.createElement('button'),form=document.createElement('form');
+  const name=document.createElement('input'),message=document.createElement('textarea'),submit=document.createElement('button');
+  const status=node('p'),sent=pending.has(room.roomId);
+  box.className='directory-ask';
+  ask.type='button';ask.className='directory-join';ask.textContent=sent?directoryCopy.asked:directoryCopy.ask;ask.disabled=sent;
+  ask.onclick=()=>{form.hidden=false;ask.hidden=true;name.focus()};
+  form.hidden=true;
+  name.name='name';name.required=true;name.maxLength=60;
+  message.name='message';message.maxLength=300;
+  const nameLabel=node('label',directoryCopy.name),messageLabel=node('label',directoryCopy.note);
+  nameLabel.append(name);messageLabel.append(message);
+  submit.textContent=directoryCopy.send;
+  status.setAttribute('role','status');
+  form.append(node('p',directoryCopy.how),nameLabel,messageLabel,submit);
+  form.onsubmit=async e=>{
+   e.preventDefault();
+   if(!visibleRooms.get(room.roomId)?.present){status.textContent='This room is unavailable.';return}
+   submit.disabled=true;
+   try{
+    const result=await request({action:'request',roomId:room.roomId,name:name.value,message:message.value});
+    pending.set(room.roomId,{roomId:room.roomId,id:result.id,token:result.token,title:room.title});
+    form.hidden=true;ask.hidden=false;ask.disabled=true;ask.textContent=directoryCopy.asked;
+    status.textContent=directoryCopy.waiting;
+   }catch(e){status.textContent=(e as Error).message;submit.disabled=false}
+  };
+  box.append(ask,form,status);
+  return box;
+ }
  async function check(){if(checking||document.hidden)return;checking=true;const h=host();try{
- if(h){const data=await request({...h,action:'review'});if(!sameHost(h))return;el('directory-requests').replaceChildren();for(const q of data.requests){const card=node('article');card.className='directory-card';card.append(node('h3',q.name),node('p',q.message||'No message'),node('p',q.status));if(q.status==='pending')for(const [label,decision] of [['Approve','approved'],['Decline','declined']])card.append(button(label,async()=>{if(!sameHost(h))return;try{await request({...h,action:'review',id:q.id,decision});if(sameHost(h))el('directory-request-status').textContent=decision==='approved'?'Invitation approved. The visitor can try joining now.':'Request declined.';}catch{if(sameHost(h))el('directory-request-status').textContent='Could not update this request. Try again.';}}));el('directory-requests').append(card);}if(!data.requests.length)el('directory-requests').textContent='No invitation requests yet.';}
+ if(h){const data=await request({...h,action:'review'});if(!sameHost(h))return;const review=JSON.stringify([h.roomId,data.requests]);if(review!==lastReview){lastReview=review;el('directory-requests').replaceChildren();for(const q of data.requests){const card=node('article');card.className='directory-card';card.append(node('h3',q.name),node('p',q.message||'No message'),node('p',q.status));if(q.status==='pending')card.append(inviteSend(()=>sameHost(h)?invitation():'',text=>{el('directory-request-status').textContent=text}));
+   if(q.status==='pending')for(const [label,decision] of [[directoryCopy.letIn,'approved'],['Decline','declined']])card.append(button(label,async()=>{if(!sameHost(h))return;try{await request({...h,action:'review',id:q.id,decision});if(sameHost(h))el('directory-request-status').textContent=decision==='approved'?directoryCopy.letInDone:'Request declined.';}catch{if(sameHost(h))el('directory-request-status').textContent='Could not update this request. Try again.';}}));el('directory-requests').append(card);}if(!data.requests.length)el('directory-requests').textContent='No invitation requests yet.';}}
  el('directory-pending').replaceChildren();for(const [id,q] of pending){try{const result=await request({...q,action:'status'});const box=node('article');box.className='directory-card';box.append(node('h3',q.title),node('p',result.status==='pending'?'Waiting for the host. Keep this page open.':result.status==='approved'?'Your invitation is approved.':'The host declined this request.'));if(result.status==='approved')box.append(button('Join room',async()=>{const url=new URL(location.origin+'/');url.hash=new URLSearchParams({room:q.roomId,join:q.token,source:result.sourceKey,...(result.profile?{mode:result.profile}:{})}).toString();await join(url.href,q.title);pending.delete(id);el('directory-pending').replaceChildren();}));el('directory-pending').append(box);}catch{pending.delete(id);el('directory-status').textContent='A requested room is no longer available.';}}
  }catch{if(h&&sameHost(h))el('directory-request-status').textContent='Could not check invitation requests. Try again.';}finally{checking=false;}}
  el('directory-refresh').onclick=()=>void refresh();el('directory-review').onclick=()=>void check();
  function navigate() {
   navigationVersion++;
+  lastReview='';
   entryGeneration++;
   openedTarget = '';
   clearRooms();

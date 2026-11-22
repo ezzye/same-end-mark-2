@@ -124,3 +124,6 @@ These decisions are proposed for Mark 2. “Accepted baseline” means the docum
 - [ADR-089 · Return to a listed room after closing the browser tab](089-return-to-a-listed-room.md)
 
 - [090 — A programme photo for a listed room](090-live-room-directory-covers.md) records the host’s choice and the lifetime of the public thumbnail.
+- [ADR-091 · Short posts, and links that open](091-short-posts-and-links.md)
+- [ADR-092 · A closer feed](092-a-closer-feed.md)
+- [ADR-095 · Send to people first; video leaves privately](095-send-to-people-first.md)

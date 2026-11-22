@@ -22,7 +22,7 @@ class Element {
  replaceChildren(...nodes){this.children=[];this.append(...nodes)}
  replaceWith(node){const parent=this.parent;node.parent=parent;parent.children[parent.children.indexOf(this)]=node}
  remove(){if(this.parent)this.parent.children=this.parent.children.filter(node=>node!==this)}
- setAttribute(){} closest(){return null}
+ setAttribute(){} focus(){} closest(){return null}
  querySelector(selector){return this.children.find(child=>child.tagName===selector)||null}
  querySelectorAll(){return this.fields||[]}
 }
@@ -38,7 +38,8 @@ const room=roomId=>({roomId,title:'Listed room',description:'Description',host:'
 test('listed target requires a deliberate request, host approval and a separate join',async()=>{
  const f=setup(`?publicRoom=${id}`,[room(id),room(other)]);await tick();
  assert.equal(f.nodes.get('directory-rooms').children.length,1);assert.equal(f.calls.length,1);assert.equal(f.joins.length,0);
- const card=f.nodes.get('directory-rooms').children[0],form=card.children.at(-1);form.children[0].children[0].value='Visitor';await form.onsubmit({preventDefault(){}});
+ const card=f.nodes.get('directory-rooms').children[0],[ask,form,sent]=card.children.at(-1).children;assert.equal(ask.textContent,'Ask to join');assert.equal(form.hidden,true,'the note to the host stays folded until asked for');ask.onclick();assert.equal(form.hidden,false);form.children[1].children[0].value='Visitor';await form.onsubmit({preventDefault(){}});
+ assert.equal(ask.textContent,'Asked to join');assert.equal(ask.disabled,true);assert.match(sent.textContent,/Keep this page open, or look out for a message from the host with the link/);
  assert.equal(f.calls.at(-1).action,'request');assert.equal(f.joins.length,0);
  f.nodes.get('directory-review').onclick();await tick();assert.match(f.nodes.get('directory-pending').children[0].children[1].textContent,/Waiting/);assert.equal(f.joins.length,0);
  f.approve();f.nodes.get('directory-review').onclick();await tick();const box=f.nodes.get('directory-pending').children[0];assert.match(box.children[1].textContent,/approved/);assert.equal(f.joins.length,0);box.children[2].onclick();await tick();assert.equal(f.joins.length,1);const joined=new URL(f.joins[0]);assert.equal(joined.search,'');const fragment=new URLSearchParams(joined.hash.slice(1));assert.deepEqual(Object.fromEntries(fragment),{room:id,join:'requester',source:'source'});
@@ -58,7 +59,7 @@ test('an unlisted target offers other rooms, while a listed direct target joins 
  const cards=unlisted.nodes.get('directory-rooms').children;
  assert.equal(cards.length,2);
  assert.equal(cards[0].children.find(child=>child.tagName==='a').href,`https://www.sameend.com/?publicRoom=${other}`);
- assert(cards[1].children.some(child=>child.tagName==='form'));
+ assert.equal(cards[1].children.at(-1).children[0].textContent,'Ask to join','a room that is not open offers one button to ask');
  assert.deepEqual(joined,[]);
 
  setup(`?publicRoom=${id}`,[{...room(id),title:'Programme discussion',share:direct}],'',{join});
@@ -69,7 +70,7 @@ test('an unlisted target offers other rooms, while a listed direct target joins 
 });
 
 test('changing the fragment invalidates and restores a public target',async()=>{
- const f=setup(`?publicRoom=${id}`,[room(id)]);await tick();const stale=f.nodes.get('directory-rooms').children[0].children.at(-1);f.changeHash('#host=secret');await tick();assert.equal(f.nodes.get('directory-rooms').children.length,0);await stale.onsubmit({preventDefault(){}});assert.equal(f.calls.filter(x=>x?.action==='request').length,0);f.changeHash('');await tick();assert.equal(f.nodes.get('directory-rooms').children.length,1);assert.equal(f.joins.length,0);
+ const f=setup(`?publicRoom=${id}`,[room(id)]);await tick();const stale=f.nodes.get('directory-rooms').children[0].children.at(-1).children[1];f.changeHash('#host=secret');await tick();assert.equal(f.nodes.get('directory-rooms').children.length,0);await stale.onsubmit({preventDefault(){}});assert.equal(f.calls.filter(x=>x?.action==='request').length,0);f.changeHash('');await tick();assert.equal(f.nodes.get('directory-rooms').children.length,1);assert.equal(f.joins.length,0);
 });
 
 test('shareable room links are fragment-only and reject authority pollution',async()=>{
@@ -266,4 +267,25 @@ test('Home puts joinable rooms before away rooms and preserves the same cards wh
  assert.equal(otherCard.children[0].textContent,room(other).title);
  firstAway=false;page.poll();await tick();
  assert.equal(list.children[1],otherCard);
+});
+
+test('a host answers a request by sending the room invitation in a private app of their choice',async()=>{
+ const built=await build({entryPoints:[fileURLToPath(new URL('../src/invite-send.ts',import.meta.url))],bundle:true,format:'esm',platform:'neutral',write:false});
+ const {inviteSend}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].text).toString('base64'));
+ const opened=[],said=[],copied=[];let link='';
+ globalThis.document={createElement:tag=>Object.assign(new Element(tag),{dataset:{}})};
+ globalThis.window={open:(...args)=>opened.push(args),location:{assign:href=>opened.push(['assign',href])}};
+ Object.defineProperty(globalThis,'navigator',{configurable:true,value:{clipboard:{writeText:async text=>{copied.push(text)}}}});
+ const row=inviteSend(()=>link,text=>said.push(text)),app=id=>row.children.find(child=>child.dataset?.inviteApp===id);
+ assert.deepEqual(row.children.slice(1).map(child=>child.textContent),['WhatsApp','Messages','Google Messages','Telegram','Email']);
+ app('whatsapp').onclick();
+ assert.deepEqual(opened,[],'nothing opens before the room has an invitation');assert.match(said.at(-1),/no invitation yet/);
+ link='https://www.sameend.com/#room=r&join=j&source=s';
+ const words='Join my room on Same End: '+link;
+ app('whatsapp').onclick();assert.equal(opened.at(-1)[0],'https://wa.me/?text='+encodeURIComponent(words));
+ app('messages').onclick();assert.deepEqual(opened.at(-1),['assign','sms:?&body='+encodeURIComponent(words)]);
+ app('email').onclick();assert.deepEqual(opened.at(-1),['assign','mailto:?body='+encodeURIComponent(words)]);
+ assert.match(said.at(-1),/Choose the recipient in Email/);
+ app('google-messages').onclick();await tick();assert.deepEqual(copied,[words],'an app that cannot be given words gets them on the clipboard');
+ assert.match(said.at(-1),/Invitation copied\. Paste it into your message in Google Messages/);
 });

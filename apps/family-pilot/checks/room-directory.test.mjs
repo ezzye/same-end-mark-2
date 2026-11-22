@@ -518,3 +518,22 @@ test('large roster welcomes and corrections fit bounded frames without dropping 
  assert.deepEqual(deltas.map(delta=>delta.peer),peers.slice(1));
  assert(deltas.every(delta=>delta.type==='peer-joined'&&delta.revision===revision));
 });
+
+test('a listed room can receive a request while the host is away, then admit it on return',async()=>{
+ const {f,r,action,connectMember}=await coverFixture({profile:CHAT_ROOM_PROFILE});
+ await action('listing',{...listingFields,openDirect:false});
+ await f.run({requestContext:{routeKey:'$disconnect',connectionId:'host'}});
+ const visitor=(kind,fields)=>f.http('/api/directory',{action:kind,roomId:r.roomId,...fields});
+ const request=data(await visitor('request',{name:'Away guest',message:'Please send the link.'}));
+ assert.equal(request.status,'pending');
+ assert.equal(data(await visitor('status',{id:request.id,token:request.token})).status,'pending');
+ assert.equal(data(await f.http('/api/socket-ticket',{roomId:r.roomId,sourceKey,profile:CHAT_ROOM_PROFILE,roomChatVersion:1,forwarding:true,token:request.token})).ticket,undefined);
+ await connectMember('returned-host',r.hostToken);
+ assert.equal(data(await action('review')).requests[0].name,'Away guest');
+ await action('review',{id:request.id,decision:'approved'});
+ await connectMember('approved-guest',request.token);
+ await action('listing',{listed:false});
+ assert.equal((await visitor('request',{name:'Guest',message:''})).statusCode,400);
+ f.setTime(r.expiresAtMs);
+ assert.equal((await visitor('status',{id:request.id,token:request.token})).statusCode,400);
+});

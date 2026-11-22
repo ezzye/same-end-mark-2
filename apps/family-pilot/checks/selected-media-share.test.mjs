@@ -1,4 +1,4 @@
-const defaultVideoCaption='Watch this moment from our room.';
+const defaultImageCaption='See this moment from our room.';
 const directLink='https://www.sameend.com/#room=AAAAAAAAAAAAAAAAAAAAAA&share='+('K'.repeat(43));
 import {test,afterEach} from 'node:test';
 import assert from 'node:assert/strict';
@@ -21,7 +21,7 @@ test('bare automatic captures start with a neutral caption and honor a deliberat
     f.card.caption = `Recorded moment · about ${stamp}${suffix}`;
     f.ui.close();
     f.ui.open(f.card);
-    assert.equal(input.value, defaultVideoCaption);
+    assert.equal(input.value, defaultImageCaption);
     assert(f.button('Use full original caption').hidden);
     input.value = '';
     input.dispatch('input');
@@ -40,7 +40,7 @@ test('bare automatic captures start with a neutral caption and honor a deliberat
   await tick();
   f.button('Copy caption').click();
   await tick();
-  assert.equal(f.getCopied(), `${input.value}\n\nSharer’s video, limited context.\nJoin our room: ${directLink}`);
+  assert.equal(f.getCopied(), `${input.value}\n\nSharer’s image, limited context.\nJoin our room: ${directLink}`);
   assert.equal(reads, 1);
   assert.equal(links, 1);
 });
@@ -52,7 +52,7 @@ test('receiving and withdrawing clip words preserves a member draft and clears t
   f.card.caption = 'Recorded moment · 2026-11-17T12:00:00Z';
   f.ui.open(f.card);
   const input = f.dialog.children.find(el => el.children[0]?.tag === 'textarea').children[0];
-  assert.equal(input.value, defaultVideoCaption);
+  assert.equal(input.value, defaultImageCaption);
   input.value = 'Watch how the keeper gets across.';
   input.dispatch('input');
   f.button('Prepare caption and room link').click();
@@ -78,7 +78,7 @@ test('a manual caption, sharer note and scoreboard reading remain shareable', as
   const f = fixture(async () => [Uint8Array.of(1)]);
   const cases = [
     ['Recorded moment from the opening whistle.', 'Recorded moment from the opening whistle.', ''],
-    ['2026-11-17T12:00Z · possible · Source: Cup semi-final', defaultVideoCaption, 'Cup semi-final'],
+    ['2026-11-17T12:00Z · possible · Source: Cup semi-final', defaultImageCaption, 'Cup semi-final'],
     ['Score: ESP ENG 0-0>0-1 · Source: Cup semi-final', 'The scoreboard showed ESP 0–1 ENG.', 'Cup semi-final'],
   ];
   for (const [caption, words, note] of cases) {
@@ -91,18 +91,21 @@ test('a manual caption, sharer note and scoreboard reading remain shareable', as
     await tick();
     f.button('Copy caption').click();
     await tick();
-    assert.equal(f.getCopied(), [note, words, 'Video from the sharer.'].filter(Boolean).join('\n\n') + '\nJoin our room: ' + directLink);
+    assert.equal(f.getCopied(), [note, words, 'Image from the sharer.'].filter(Boolean).join('\n\n') + '\nJoin our room: ' + directLink);
   }
 });
-function fixture(read,initialAllowed=true,onRequest=()=>{},onLink=()=>{},caption,localConsent){const body=new Element('body');globalThis.document={body,createElement:t=>new Element(t)};let copied='',shared=0,allowed=initialAllowed;Object.defineProperty(globalThis,'navigator',{configurable:true,value:{clipboard:{writeText:async t=>{copied=t}},share:async()=>{shared++},canShare:()=>true}});const card={roomId:'AAAAAAAAAAAAAAAAAAAAAA',sourceKey:'source',clipId:'clip',durationMs:1000,caption:'My view',manifest:{sha256:'hash'},expiresAtMs:Date.now()+60000};const rep={kind:'video',id:card.clipId,parent:card,binding:{sourceKey:'source',postId:'clip',sha256:'hash'},expiresAtMs:card.expiresAtMs,byteLength:1,label:'Video excerpt',mime:'video/mp4',filename:'same-end-clip.mp4',durationMs:card.durationMs};const ui=createSelectedMediaShare({caption,localConsent,list:()=>[rep],current:c=>c===rep,authorized:()=>allowed,request:selected=>onRequest(()=>{allowed=true},selected)!==false,read,link:async(...args)=>(await onLink(...args))??directLink});active.push(ui);ui.open(card);const dialog=body.children[0],button=t=>dialog.children.find(x=>x.tag==='button'&&x.textContent===t);return {ui,card,rep,dialog,button,setAllowed:v=>allowed=v,getCopied:()=>copied,getShared:()=>shared}}
+function fixture(read,initialAllowed=true,onRequest=()=>{},onLink=()=>{},caption,localConsent,kind='image'){const body=new Element('body');globalThis.document={body,createElement:t=>new Element(t)};let copied='',shared=0,allowed=initialAllowed;Object.defineProperty(globalThis,'navigator',{configurable:true,value:{clipboard:{writeText:async t=>{copied=t}},share:async()=>{shared++},canShare:()=>true}});const card={roomId:'AAAAAAAAAAAAAAAAAAAAAA',sourceKey:'source',clipId:'clip',durationMs:1000,caption:'My view',manifest:{sha256:'hash'},expiresAtMs:Date.now()+60000};const rep=kind==='image'?{kind,id:card.clipId,parent:card,binding:{sourceKey:'source',postId:'clip',sha256:'hash'},expiresAtMs:card.expiresAtMs,byteLength:1,label:'Picture',mime:'image/png',filename:'same-end-image.png'}:{kind:'video',id:card.clipId,parent:card,binding:{sourceKey:'source',postId:'clip',sha256:'hash'},expiresAtMs:card.expiresAtMs,byteLength:1,label:'Video excerpt',mime:'video/mp4',filename:'same-end-clip.mp4',durationMs:card.durationMs};const ui=createSelectedMediaShare({caption,localConsent,list:()=>[rep],current:c=>c===rep,authorized:()=>allowed,request:selected=>onRequest(()=>{allowed=true},selected)!==false,read,link:async(...args)=>(await onLink(...args))??directLink});active.push(ui);ui.open(card);const dialog=body.children[0],button=t=>dialog.children.find(x=>x.tag==='button'&&x.textContent===t);return {ui,card,rep,dialog,button,setAllowed:v=>allowed=v,getCopied:()=>copied,getShared:()=>shared}}
+// Posting to sites in turn is for pictures, sound and words; a video is sent privately. These rounds use a picture.
+const pictureFixture = fixture;
+const videoFixture = read => fixture(read, true, undefined, undefined, undefined, undefined, 'video');
 test('shares only selected verified bytes after permission and preserves public link boundary',async()=>{const f=fixture(async()=>[Uint8Array.of(1)]);f.button('Prepare selected media').click();await tick();assert.equal(f.button('Copy caption').hidden,false);f.button('Copy caption').click();await tick();assert.match(f.getCopied(),/room=AAAAAAAAAAAAAAAAAAAAAA&share=/);assert.doesNotMatch(f.getCopied(),/source=|join=|host=/);f.button('Share file').click();await tick();assert.equal(f.getShared(),1);});
 test('revocation fences preparation and handoff; editing invalidates prepared media',async()=>{let resolve;const f=fixture(()=>new Promise(r=>resolve=r));f.button('Prepare selected media').click();f.setAllowed(false);resolve([new Uint8Array([1])]);await tick();assert.equal(f.button('Share file').hidden,true);assert.equal(f.getShared(),0);});
 test('refuses a bearer invitation in caption',async()=>{const f=fixture(async()=>{throw Error('must not read')});const label=f.dialog.children.find(x=>x.tag==='label'&&x.children[0]?.tag==='textarea');label.children[0].value='https://sameend.com/#room=secret';f.button('Prepare selected media').click();await tick();assert.equal(f.button('Share file').hidden,true);assert.match(f.dialog.children.find(x=>x.tag==='p'&&x.textContent.includes('credentials')).textContent,/credentials/)});
-test('X weighting includes CJK, emoji sequences and the public URL',async()=>{const f=fixture(async()=>[new Uint8Array([1])]);const label=f.dialog.children.find(x=>x.tag==='label'&&x.children[0]?.tag==='textarea');label.children[0].value='球⚽👨‍👩‍👧‍👦';f.button('Prepare selected media').click();await tick();const fit=f.dialog.children.find(x=>x.tag==='p'&&x.textContent.startsWith('X:'));const twitterText=(await import('twitter-text')).default;const expected=twitterText.parseTweet('球⚽👨‍👩‍👧‍👦\n\nVideo from the sharer.\nJoin our room: '+directLink).weightedLength;assert.match(fit.textContent,new RegExp(`X: ${expected}/280`));assert(expected>label.children[0].value.length)});
+test('X weighting includes CJK, emoji sequences and the public URL',async()=>{const f=fixture(async()=>[new Uint8Array([1])]);const label=f.dialog.children.find(x=>x.tag==='label'&&x.children[0]?.tag==='textarea');label.children[0].value='球⚽👨‍👩‍👧‍👦';f.button('Prepare selected media').click();await tick();const fit=f.dialog.children.find(x=>x.tag==='p'&&x.textContent.startsWith('X:'));const twitterText=(await import('twitter-text')).default;const expected=twitterText.parseTweet('球⚽👨‍👩‍👧‍👦\n\nImage from the sharer.\nJoin our room: '+directLink).weightedLength;assert.match(fit.textContent,new RegExp(`X: ${expected}/280`));assert(expected>label.children[0].value.length)});
 
 test('one preparation action waits for a scoped grant before reading',async()=>{let read=false;const f=fixture(async()=>{read=true;return [new Uint8Array([1])]},false,grant=>setTimeout(grant,20));f.button('Prepare selected media').click();await new Promise(r=>setTimeout(r,150));assert.equal(read,true);assert.equal(f.button('Copy caption').hidden,false)});
 
-test('media fallback exposes the full selected caption when clipboard is unavailable and clears on edit',async()=>{const f=fixture(async()=>[new Uint8Array([1])]);f.button('Prepare selected media').click();await tick();const caption=f.dialog.children.find(x=>Object.hasOwn(x.dataset,'shareCaption'));assert.equal(caption.hidden,false);assert.match(caption.textContent,/Video from the sharer/);assert.match(caption.textContent,/room=AAAAAAAAAAAAAAAAAAAAAA&share=/);Object.defineProperty(globalThis,'navigator',{configurable:true,value:{}});f.button('Copy caption').click();await tick();assert.match(f.dialog.children.find(x=>x.tag==='p'&&x.textContent.includes('Could not copy')).textContent,/full prepared caption/);const input=f.dialog.children.find(x=>x.tag==='label'&&x.children[0]?.tag==='textarea').children[0];input.value='Edited';input.dispatch('input');assert.equal(caption.hidden,true);assert.equal(caption.textContent,'')});
+test('media fallback exposes the full selected caption when clipboard is unavailable and clears on edit',async()=>{const f=fixture(async()=>[new Uint8Array([1])]);f.button('Prepare selected media').click();await tick();const caption=f.dialog.children.find(x=>Object.hasOwn(x.dataset,'shareCaption'));assert.equal(caption.hidden,false);assert.match(caption.textContent,/Image from the sharer/);assert.match(caption.textContent,/room=AAAAAAAAAAAAAAAAAAAAAA&share=/);Object.defineProperty(globalThis,'navigator',{configurable:true,value:{}});f.button('Copy caption').click();await tick();assert.match(f.dialog.children.find(x=>x.tag==='p'&&x.textContent.includes('Could not copy')).textContent,/full prepared caption/);const input=f.dialog.children.find(x=>x.tag==='label'&&x.children[0]?.tag==='textarea').children[0];input.value='Edited';input.dispatch('input');assert.equal(caption.hidden,true);assert.equal(caption.textContent,'')});
 test('chat clipboard rejection leaves the exact full public caption selectable and clears on close',async()=>{const bundle=await build({entryPoints:['src/selected-chat-share.ts'],bundle:true,platform:'node',format:'cjs',write:false});const chatMod=new Module(process.cwd()+'/selected-chat-test.cjs');chatMod.filename=process.cwd()+'/selected-chat-test.cjs';chatMod._compile(bundle.outputFiles[0].text,chatMod.filename);const body=new Element('body');globalThis.document={body,createElement:t=>new Element(t)};Object.defineProperty(globalThis,'navigator',{configurable:true,value:{clipboard:{writeText:async()=>{throw Error('denied')}}}});const entry={id:'my-post',own:true,text:'My words'},room='AAAAAAAAAAAAAAAAAAAAAA';const ui=chatMod.exports.createSelectedChatShare({current:e=>e===entry,link:async()=>directLink,roomId:()=>room});ui.open(entry);await tick();const dialog=body.children[0],caption=dialog.children.find(x=>Object.hasOwn(x.dataset,'shareCaption'));dialog.children.find(x=>x.textContent==='Copy caption').click();await tick();assert.equal(caption.hidden,false);assert.equal(caption.textContent,'My words\n\nJoin our private watchalong: '+directLink);assert.match(dialog.children.find(x=>x.tag==='p'&&x.textContent.includes('Could not copy')).textContent,/full prepared caption/);ui.close();assert.equal(caption.hidden,true);assert.equal(caption.textContent,'')});
 function multiFixture(sizes = {}, link = async () => directLink){
  const body=new Element('body');globalThis.document={body,createElement:t=>new Element(t)};
@@ -119,13 +122,13 @@ test('video share uses the displayed version, and asks for a new choice if that 
   binding:{...original.binding,postId:f.card.clipId,sha256:'child-hash'}};
  f.choices.push(small);
  let v=f.open('video','child-hash');
- assert.equal(f.choices[Number(v.select.value)],small);
- assert.ok(v.dialog.children.some(e=>e.textContent.includes('Anyone with the included room link can join')));
+ assert.equal(v.select.children[Number(v.select.value)+1].textContent,small.label);
+ assert.ok(v.dialog.children.some(e=>e.tag==='h2'&&e.textContent==='Send video'));
  v.button('Prepare selected media').click();await tick();v.button('Share file').click();await tick();
  const file=f.getShared().files[0];assert.equal(file.name,'smaller.mp4');
  assert.deepEqual([...new Uint8Array(await file.arrayBuffer())],[9]);
  f.ui.close();v=f.open('video',original.binding.sha256);assert.equal(f.choices[Number(v.select.value)],original);
- f.ui.close();v=f.open('video');assert.equal(f.choices[Number(v.select.value)],small);
+ f.ui.close();v=f.open('video');assert.equal(v.select.children[Number(v.select.value)+1].textContent,small.label);
  f.ui.close();f.choices.pop();v=f.open('video','child-hash');
  assert.equal(v.select.value,'');assert.equal(v.button('Prepare selected media').disabled,true);
  assert.equal(v.button('Prepare caption and room link').disabled,true);
@@ -143,7 +146,7 @@ test('the chooser shows each selected file size before preparation and confirms 
   binding: {...original.binding, sha256: 'smaller-hash'}};
  f.choices.splice(1, 0, small);
  const sizes = ['2.3 MB', '450.2 KB', '23.4 KB', '720 B'];
- const view = f.open('video', original.binding.sha256);
+ const view = f.open('audio');
  const details = view.dialog.children.find(el => Object.hasOwn(el.dataset, 'shareFileDetails'));
  const input = view.dialog.children.find(el => el.children[0]?.tag === 'textarea').children[0];
  input.value = 'My complete caption';
@@ -168,7 +171,8 @@ test('the chooser shows each selected file size before preparation and confirms 
   const {files: [file], text} = f.getShared();
   assert.equal(file.name, rep.filename);
   assert.equal(file.size, rep.byteLength);
-  assert.match(text, /^My complete caption\n\n/);
+  if (rep.kind === 'video') assert.equal(text, undefined, 'a video goes on its own');
+  else assert.match(text, /^My complete caption\n\n/);
  }
 });
 
@@ -205,9 +209,9 @@ test('own text preparation supplies the exact selected entry to the room-link ca
 test('selected AI caption and its attribution follow the exact clip and preserve edited drafts',async()=>{
  const body=new Element('body');globalThis.document={body,createElement:t=>new Element(t)};
  const card={roomId:'room',sourceKey:'source',clipId:'clip',durationMs:1000,caption:'Recorded moment',manifest:{sha256:'hash'},expiresAtMs:Date.now()+60000};
- const rep={kind:'video',id:'clip',parent:card,binding:{sourceKey:'source',postId:'clip',sha256:'hash'},expiresAtMs:card.expiresAtMs,byteLength:1,label:'Video',mime:'video/mp4',filename:'clip.mp4'};
+ const rep={kind:'image',id:'clip',parent:card,binding:{sourceKey:'source',postId:'clip',sha256:'hash'},expiresAtMs:card.expiresAtMs,byteLength:1,label:'Photo',mime:'image/png',filename:'photo.png'};
  const ui=createSelectedMediaShare({list:()=>[rep],current:r=>r===rep,authorized:()=>true,request:()=>true,read:async()=>[Uint8Array.of(1)],link:async()=>directLink,author:()=> 'Member abc12345',caption:c=>c.manifest.sha256==='hash'?{text:'A shot is saved.',ai:true}:undefined});active.push(ui);
- ui.open(card);const dialog=body.children[0],input=dialog.children.find(x=>x.tag==='label'&&x.children[0]?.tag==='textarea').children[0];assert.equal(input.value,'A shot is saved.');dialog.children.find(x=>x.textContent==='Prepare selected media').click();await tick();assert.match(dialog.children.find(x=>Object.hasOwn(x.dataset,'shareCaption')).textContent,/A shot is saved[\s\S]*Video from Member abc12345\.\n/);input.value='My edited caption';input.dispatch('input');ui.close();ui.open(card);assert.equal(input.value,'My edited caption');ui.close();ui.open({...card,manifest:{sha256:'different'}});assert.equal(input.value,'Recorded moment');
+ ui.open(card);const dialog=body.children[0],input=dialog.children.find(x=>x.tag==='label'&&x.children[0]?.tag==='textarea').children[0];assert.equal(input.value,'A shot is saved.');dialog.children.find(x=>x.textContent==='Prepare selected media').click();await tick();assert.match(dialog.children.find(x=>Object.hasOwn(x.dataset,'shareCaption')).textContent,/A shot is saved[\s\S]*Image from Member abc12345\.\n/);input.value='My edited caption';input.dispatch('input');ui.close();ui.open(card);assert.equal(input.value,'My edited caption');ui.close();ui.open({...card,manifest:{sha256:'different'}});assert.equal(input.value,'Recorded moment');
 });
 
 test('recognition share preview labels uncertainty and never claims an AI description',async()=>{
@@ -216,8 +220,8 @@ test('recognition share preview labels uncertainty and never claims an AI descri
 });
 
 test('edited recognition draft remains labelled as edited after later AI and representation changes',async()=>{
- const body=new Element('body');globalThis.document={body,createElement:t=>new Element(t)};const card={roomId:'room',sourceKey:'source',clipId:'clip',durationMs:1000,caption:'Original',manifest:{sha256:'hash'},expiresAtMs:Date.now()+60000};const base={id:'clip',parent:card,binding:{sourceKey:'source',postId:'clip',sha256:'hash'},expiresAtMs:card.expiresAtMs,byteLength:1},reps=[{...base,kind:'audio',label:'Audio',mime:'audio/mp4',filename:'audio.mp4'},{...base,kind:'video',label:'Video',mime:'video/mp4',filename:'video.mp4'}];let ai=false;
- const ui=createSelectedMediaShare({list:()=>reps,current:r=>reps.includes(r),authorized:()=>true,request:()=>true,read:async()=>[Uint8Array.of(1)],link:async()=>directLink,caption:()=>ai?{text:'Later AI.',ai:true}:{text:'The crowd is watching the game.',ai:false,recognition:true}});active.push(ui);ui.open(card,'audio');const dialog=body.children[0],input=dialog.children.find(x=>x.tag==='label'&&x.children[0]?.tag==='textarea').children[0],select=dialog.children.find(x=>x.tag==='label'&&x.children[0]?.tag==='select').children[0];input.value='My completely rewritten text.';input.dispatch('input');ai=true;select.value='1';select.dispatch('change');ui.close();ui.open(card,'video');assert.equal(input.value,'My completely rewritten text.');dialog.children.find(x=>x.textContent==='Prepare selected media').click();await tick();const output=dialog.children.find(x=>Object.hasOwn(x.dataset,'shareCaption')).textContent;assert.match(output,/My completely rewritten text\.[\s\S]*Video from the sharer\.\n/);assert.doesNotMatch(output,/\bAI caption\b| · Sampled speech recognition/);
+ const body=new Element('body');globalThis.document={body,createElement:t=>new Element(t)};const card={roomId:'room',sourceKey:'source',clipId:'clip',durationMs:1000,caption:'Original',manifest:{sha256:'hash'},expiresAtMs:Date.now()+60000};const base={id:'clip',parent:card,binding:{sourceKey:'source',postId:'clip',sha256:'hash'},expiresAtMs:card.expiresAtMs,byteLength:1},reps=[{...base,kind:'audio',label:'Audio',mime:'audio/mp4',filename:'audio.mp4'},{...base,kind:'image',label:'Photo',mime:'image/png',filename:'photo.png'}];let ai=false;
+ const ui=createSelectedMediaShare({list:()=>reps,current:r=>reps.includes(r),authorized:()=>true,request:()=>true,read:async()=>[Uint8Array.of(1)],link:async()=>directLink,caption:()=>ai?{text:'Later AI.',ai:true}:{text:'The crowd is watching the game.',ai:false,recognition:true}});active.push(ui);ui.open(card,'audio');const dialog=body.children[0],input=dialog.children.find(x=>x.tag==='label'&&x.children[0]?.tag==='textarea').children[0],select=dialog.children.find(x=>x.tag==='label'&&x.children[0]?.tag==='select').children[0];input.value='My completely rewritten text.';input.dispatch('input');ai=true;select.value='1';select.dispatch('change');ui.close();ui.open(card,'image');assert.equal(input.value,'My completely rewritten text.');dialog.children.find(x=>x.textContent==='Prepare selected media').click();await tick();const output=dialog.children.find(x=>Object.hasOwn(x.dataset,'shareCaption')).textContent;assert.match(output,/My completely rewritten text\.[\s\S]*Image from the sharer\.\n/);assert.doesNotMatch(output,/\bAI caption\b| · Sampled speech recognition/);
 });
 
 test('AI share retains accurate provenance across edits, reopen, formats, restoration and handoffs',async()=>{
@@ -225,9 +229,9 @@ test('AI share retains accurate provenance across edits, reopen, formats, restor
  const card={roomId:'room',sourceKey:'source',clipId:'clip',caption:'Original',manifest:{sha256:'hash'},expiresAtMs:Date.now()+60000},reps=['video','audio','image'].map(kind=>({kind,id:kind,parent:card,binding:{sourceKey:'source',postId:kind,sha256:kind},expiresAtMs:card.expiresAtMs,byteLength:1,label:kind,mime:kind==='image'?'image/jpeg':kind+'/mp4',filename:kind+'.mp4'}));let currentAI='A shot is saved.';
  const ui=createSelectedMediaShare({list:()=>reps,current:r=>reps.includes(r),authorized:()=>true,request:()=>false,read:async()=>[Uint8Array.of(7)],link:async()=>directLink,author:()=> 'Member abc12345',caption:()=>({text:currentAI,ai:true})});active.push(ui);
  const label='from Member abc12345\\.',edited=label;
- ui.open(card,'video');const dialog=body.children[0],button=t=>dialog.children.find(x=>x.tag==='button'&&x.textContent===t),input=dialog.children.find(x=>x.tag==='label'&&x.children[0]?.tag==='textarea').children[0],select=dialog.children.find(x=>x.tag==='label'&&x.children[0]?.tag==='select').children[0],attribution=()=>dialog.children.find(x=>x.tag==='p'&&x.textContent.includes('Member abc12345')),full=()=>dialog.children.find(x=>Object.hasOwn(x.dataset,'shareCaption')).textContent,fit=()=>dialog.children.find(x=>x.tag==='p'&&x.textContent.startsWith('X:')).textContent;
+ ui.open(card,'image');const dialog=body.children[0],button=t=>dialog.children.find(x=>x.tag==='button'&&x.textContent===t),input=dialog.children.find(x=>x.tag==='label'&&x.children[0]?.tag==='textarea').children[0],select=dialog.children.find(x=>x.tag==='label'&&x.children[0]?.tag==='select').children[0],attribution=()=>dialog.children.find(x=>x.tag==='p'&&x.textContent.includes('Member abc12345')),full=()=>dialog.children.find(x=>Object.hasOwn(x.dataset,'shareCaption')).textContent,fit=()=>dialog.children.find(x=>x.tag==='p'&&x.textContent.startsWith('X:')).textContent;
  assert.equal(input.value,'A shot is saved.');assert.match(attribution().textContent,new RegExp(label));assert.doesNotMatch(attribution().textContent,/Edited|AI|uncertain/);
- button('Prepare selected media').click();await tick();assert.match(full(),new RegExp(label));assert.equal(full().split(directLink).length,2);const twitterText=(await import('twitter-text')).default;assert.match(fit(),new RegExp(`X: ${twitterText.parseTweet(full()).weightedLength}/280`));const realTimer=globalThis.setTimeout;try{globalThis.setTimeout=(fn,ms,...args)=>realTimer(fn,ms===60000?0:ms,...args);button('Download media').click()}finally{globalThis.setTimeout=realTimer}button('Copy caption').click();button('Share file').click();await tick();assert.equal(copied,full());assert.equal(shared.text,full());assert.equal(shared.files[0].name,'video.mp4');
+ button('Prepare selected media').click();await tick();assert.match(full(),new RegExp(label));assert.equal(full().split(directLink).length,2);const twitterText=(await import('twitter-text')).default;assert.match(fit(),new RegExp(`X: ${twitterText.parseTweet(full()).weightedLength}/280`));const realTimer=globalThis.setTimeout;try{globalThis.setTimeout=(fn,ms,...args)=>realTimer(fn,ms===60000?0:ms,...args);button('Download media').click()}finally{globalThis.setTimeout=realTimer}button('Copy caption').click();button('Share file').click();await tick();assert.equal(copied,full());assert.equal(shared.text,full());assert.equal(shared.files[0].name,'image.mp4');
  input.value='My edited account.';input.dispatch('input');assert.match(attribution().textContent,new RegExp(edited));assert.equal(dialog.children.find(x=>Object.hasOwn(x.dataset,'shareCaption')).hidden,true);currentAI='Later AI result.';ui.close();ui.open(card,'audio');assert.equal(input.value,'My edited account.');assert.match(attribution().textContent,/Audio from Member abc12345\./);button('Prepare selected media').click();await tick();button('Copy caption').click();button('Share file').click();await tick();assert.equal(copied,full());assert.equal(shared.text,full());assert.equal(shared.files[0].name,'audio.mp4');assert.match(full(),new RegExp(edited));assert.equal(full().split(directLink).length,2);assert.match(fit(),new RegExp(`X: ${twitterText.parseTweet(full()).weightedLength}/280`));
  select.value='2';select.dispatch('change');assert.match(attribution().textContent,/Image from Member abc12345\./);input.value='A shot is saved.';input.dispatch('input');assert.doesNotMatch(attribution().textContent,/Edited/);assert.match(attribution().textContent,new RegExp(label));ui.close();ui.open(card,'image');assert.equal(input.value,'A shot is saved.');assert.doesNotMatch(attribution().textContent,/Edited/);button('Prepare selected media').click();await tick();assert.equal(full(),'');assert(dialog.children.some(x=>x.textContent.includes('source caption changed')));button('Use updated source caption').click();assert.equal(input.value,'Later AI result.');button('Prepare selected media').click();await tick();button('Share file').click();await tick();assert.equal(shared.text,full());assert.equal(shared.files[0].name,'image.mp4');assert.match(full(),new RegExp(label));assert.doesNotMatch(full(),/Edited AI/);
 });
@@ -240,14 +244,14 @@ test('source note travels with an authorised excerpt, stays independent of edits
  const input=f.dialog.children.find(x=>x.tag==='label'&&x.children[0]?.tag==='textarea').children[0];
  const full=f.dialog.children.find(x=>Object.hasOwn(x.dataset,'shareCaption'));
  f.ui.close();f.card.caption=signed(source);f.ui.open(f.card);
- assert.equal(input.value,defaultVideoCaption);assert.equal(box.textContent,`${source}`);
+ assert.equal(input.value,defaultImageCaption);assert.equal(box.textContent,`${source}`);
  f.button('Prepare selected media').click();await tick();assert.equal(full.textContent.split(source).length,2);
  input.value='My take on the penalty.';input.dispatch('input');f.ui.close();f.ui.open(f.card);
  assert.equal(input.value,'My take on the penalty.');f.button('Prepare selected media').click();await tick();
  assert.match(full.textContent,/Archive match\.[\s\S]*My take on the penalty\./);
  f.button('Copy caption').click();await tick();assert.equal(f.getCopied(),full.textContent);
  f.ui.close();f.card.clipId='different';f.card.caption=signed('https://example.test/?private=demo');f.ui.open(f.card);
- assert.equal(input.value,defaultVideoCaption);assert.match(box.textContent,/left out/);assert.doesNotMatch(box.textContent,/example\.test/);
+ assert.equal(input.value,defaultImageCaption);assert.match(box.textContent,/left out/);assert.doesNotMatch(box.textContent,/example\.test/);
  input.value='Another post';input.dispatch('input');f.button('Prepare selected media').click();await tick();
  assert.doesNotMatch(full.textContent,/Sharer’s note|example\.test|penalty/);
 });
@@ -271,44 +275,44 @@ test('the share draft and copied caption use the readable scoreboard observation
 test('archive note accompanies the neutral caption and full uncertain recognition can be restored explicitly',async()=>{
  const body=new Element('body');globalThis.document={body,createElement:t=>new Element(t)};let copied;Object.defineProperty(globalThis,'navigator',{configurable:true,value:{clipboard:{writeText:async t=>copied=t}}});
  const note='Archived 2022 Qatar v Ecuador: one repeated goal; generated narration.',original='This voice is generated. An Valencia converted this penalty for Ecuador. It was the opening goal. Ecuador led Qatar one no. They waited a while.';
- const card={roomId:'room',sourceKey:'source',clipId:'clip',caption:`2026-11-14T09:00Z · partial · Source: ${note}`,manifest:{sha256:'hash'},expiresAtMs:Date.now()+60000},rep={kind:'video',parent:card,expiresAtMs:card.expiresAtMs,byteLength:1,label:'video',mime:'video/mp4',filename:'video.mp4'};
+ const card={roomId:'room',sourceKey:'source',clipId:'clip',caption:`2026-11-14T09:00Z · partial · Source: ${note}`,manifest:{sha256:'hash'},expiresAtMs:Date.now()+60000},rep={kind:'image',parent:card,expiresAtMs:card.expiresAtMs,byteLength:1,label:'photo',mime:'image/png',filename:'photo.png'};
  const ui=createSelectedMediaShare({list:()=>[rep],current:()=>true,authorized:()=>true,request:()=>true,read:async()=>[Uint8Array.of(1)],link:async()=>directLink,caption:()=>({text:original,ai:false,recognition:true})});active.push(ui);ui.open(card);const dialog=body.children[0],button=t=>dialog.children.find(x=>x.textContent===t),input=dialog.children.find(x=>x.tag==='label'&&x.children[0]?.tag==='textarea').children[0],fit=()=>dialog.children.find(x=>x.textContent.startsWith('X:')).textContent,full=()=>dialog.children.find(x=>Object.hasOwn(x.dataset,'shareCaption')).textContent;
- assert.equal(input.value,defaultVideoCaption);const before=fit();assert.match(before,/including room link allowance/);button('Prepare selected media').click();await tick();const tw=(await import('twitter-text')).default;assert(tw.parseTweet(full()).valid);assert.match(full(),new RegExp(note));assert.match(full(),/Sharer’s video, limited context/);assert.doesNotMatch(full(),/Valencia|recognition/);assert.match(before,new RegExp(`X: ${tw.parseTweet(full()).weightedLength}/280`));button('Copy caption').click();await tick();assert.equal(copied,full());
+ assert.equal(input.value,defaultImageCaption);const before=fit();assert.match(before,/including room link allowance/);button('Prepare selected media').click();await tick();const tw=(await import('twitter-text')).default;assert(tw.parseTweet(full()).valid);assert.match(full(),new RegExp(note));assert.match(full(),/Sharer’s image, limited context/);assert.doesNotMatch(full(),/Valencia|recognition/);assert.match(before,new RegExp(`X: ${tw.parseTweet(full()).weightedLength}/280`));button('Copy caption').click();await tick();assert.equal(copied,full());
  button('Use full original caption').click();assert.equal(input.value,original);button('Prepare selected media').click();await tick();assert.doesNotMatch(full(),/recognition|uncertain/);assert.match(full(),/Ecuador led Qatar one no/);input.value='My own edit.';input.dispatch('input');ui.close();ui.open(card);assert.equal(input.value,'My own edit.');button('Use full original caption').click();assert.equal(input.value,original);
 });
 
 test('long or unsafe sources are not shortened into misleading suggestions',()=>{
- const f=fixture(async()=>[Uint8Array.of(1)]);f.ui.close();const body=new Element('body');globalThis.document={body,createElement:t=>new Element(t)};let source='球⚽👨‍👩‍👧‍👦。 '+('A complete sentence with context. '.repeat(20));const card={...f.card,caption:'Ordinary'},rep={kind:'video',parent:card,expiresAtMs:card.expiresAtMs,byteLength:1,label:'video',mime:'video/mp4',filename:'video.mp4'};const ui=createSelectedMediaShare({list:()=>[rep],current:()=>true,authorized:()=>true,request:()=>true,read:async()=>[Uint8Array.of(1)],link:async()=>directLink,caption:()=>({text:source,ai:false,recognition:true})});active.push(ui);ui.open(card);const dialog=body.children[0],input=dialog.children.find(x=>x.tag==='label'&&x.children[0]?.tag==='textarea').children[0];assert.equal(input.value,defaultVideoCaption);assert.match(dialog.children.find(x=>x.textContent.startsWith('Check the full original')).textContent,/full original/);ui.close();source='Safe sentence. '+('Long text. '.repeat(40))+' https://sameend.com/#room=secret';ui.open({...card,clipId:'unsafe'});assert.equal(input.value,defaultVideoCaption);
+ const f=fixture(async()=>[Uint8Array.of(1)]);f.ui.close();const body=new Element('body');globalThis.document={body,createElement:t=>new Element(t)};let source='球⚽👨‍👩‍👧‍👦。 '+('A complete sentence with context. '.repeat(20));const card={...f.card,caption:'Ordinary'},rep={kind:'image',parent:card,expiresAtMs:card.expiresAtMs,byteLength:1,label:'photo',mime:'image/png',filename:'photo.png'};const ui=createSelectedMediaShare({list:()=>[rep],current:()=>true,authorized:()=>true,request:()=>true,read:async()=>[Uint8Array.of(1)],link:async()=>directLink,caption:()=>({text:source,ai:false,recognition:true})});active.push(ui);ui.open(card);const dialog=body.children[0],input=dialog.children.find(x=>x.tag==='label'&&x.children[0]?.tag==='textarea').children[0];assert.equal(input.value,defaultImageCaption);assert.match(dialog.children.find(x=>x.textContent.startsWith('Check the full original')).textContent,/full original/);ui.close();source='Safe sentence. '+('Long text. '.repeat(40))+' https://sameend.com/#room=secret';ui.open({...card,clipId:'unsafe'});assert.equal(input.value,defaultImageCaption);
 });
 
 test('correction is never cut off and near-limit AI fitting uses the exact prepared attribution',async()=>{
  const tw=(await import('twitter-text')).default,body=new Element('body');globalThis.document={body,createElement:t=>new Element(t)};
- const card={roomId:'room',sourceKey:'source',clipId:'clip',caption:'Ordinary',manifest:{sha256:'hash'},expiresAtMs:Date.now()+60000},rep={kind:'video',parent:card,expiresAtMs:card.expiresAtMs,byteLength:1,label:'video',mime:'video/mp4',filename:'video.mp4'};let source='A goal was scored. '+('More uncertain commentary. '.repeat(20))+'Correction: there was no goal.';
+ const card={roomId:'room',sourceKey:'source',clipId:'clip',caption:'Ordinary',manifest:{sha256:'hash'},expiresAtMs:Date.now()+60000},rep={kind:'image',parent:card,expiresAtMs:card.expiresAtMs,byteLength:1,label:'photo',mime:'image/png',filename:'photo.png'};let source='A goal was scored. '+('More uncertain commentary. '.repeat(20))+'Correction: there was no goal.';
  const ui=createSelectedMediaShare({list:()=>[rep],current:()=>true,authorized:()=>true,request:()=>true,read:async()=>[Uint8Array.of(1)],link:async()=>directLink,caption:()=>({text:source,ai:true})});active.push(ui);ui.open(card);const dialog=body.children[0],input=dialog.children.find(x=>x.tag==='label'&&x.children[0]?.tag==='textarea').children[0],button=t=>dialog.children.find(x=>x.textContent===t),fit=()=>dialog.children.find(x=>x.textContent.startsWith('X:')).textContent,full=()=>dialog.children.find(x=>Object.hasOwn(x.dataset,'shareCaption')).textContent;
- assert.equal(input.value,defaultVideoCaption);button('Use full original caption').click();assert.match(input.value,/Correction: there was no goal/);input.value='My reviewed caption.';input.dispatch('input');ui.close();ui.open(card);assert.equal(input.value,'My reviewed caption.');button('Prepare selected media').click();await tick();assert.doesNotMatch(full(),/\bAI\b|Edited/);assert.match(fit(),new RegExp(`X: ${tw.parseTweet(full()).weightedLength}/280`));ui.close();
- const suffix='\n\nVideo from the sharer.\nJoin our room: '+directLink;source='x'.repeat(280-tw.parseTweet(suffix).weightedLength);ui.open({...card,clipId:'boundary'});assert.equal(input.value,source);assert.match(fit(),/X: 280\/280/);button('Prepare selected media').click();await tick();assert.equal(tw.parseTweet(full()).weightedLength,280);assert.match(fit(),/X: 280\/280/);ui.close();source+='x';ui.open({...card,clipId:'over'});assert.equal(input.value,defaultVideoCaption);assert.match(dialog.children.find(x=>x.textContent.startsWith('Check the full original')).textContent,/full original/);
+ assert.equal(input.value,defaultImageCaption);button('Use full original caption').click();assert.match(input.value,/Correction: there was no goal/);input.value='My reviewed caption.';input.dispatch('input');ui.close();ui.open(card);assert.equal(input.value,'My reviewed caption.');button('Prepare selected media').click();await tick();assert.doesNotMatch(full(),/\bAI\b|Edited/);assert.match(fit(),new RegExp(`X: ${tw.parseTweet(full()).weightedLength}/280`));ui.close();
+ const suffix='\n\nImage from the sharer.\nJoin our room: '+directLink;source='x'.repeat(280-tw.parseTweet(suffix).weightedLength);ui.open({...card,clipId:'boundary'});assert.equal(input.value,source);assert.match(fit(),/X: 280\/280/);button('Prepare selected media').click();await tick();assert.equal(tw.parseTweet(full()).weightedLength,280);assert.match(fit(),/X: 280\/280/);ui.close();source+='x';ui.open({...card,clipId:'over'});assert.equal(input.value,defaultImageCaption);assert.match(dialog.children.find(x=>x.textContent.startsWith('Check the full original')).textContent,/full original/);
 });
 
 test('short distinct recognition accompanies a signed note and the edited archive caption fits with the exact link',async()=>{
  const tw=(await import('twitter-text')).default,body=new Element('body');globalThis.document={body,createElement:t=>new Element(t)};const note='Archived 2022 Qatar v Ecuador: one repeated goal; generated narration.',edit='Enner Valencia scored Ecuador’s opening penalty against Qatar. Ecuador led 1–0.',original='The keeper dives to his left.';
- const card={roomId:'room',sourceKey:'source',clipId:'clip',caption:`2026-11-14T09:00Z · partial · Source: ${note}`,manifest:{sha256:'hash'},expiresAtMs:Date.now()+60000},rep={kind:'video',parent:card,expiresAtMs:card.expiresAtMs,byteLength:1,label:'video',mime:'video/mp4',filename:'video.mp4'};
+ const card={roomId:'room',sourceKey:'source',clipId:'clip',caption:`2026-11-14T09:00Z · partial · Source: ${note}`,manifest:{sha256:'hash'},expiresAtMs:Date.now()+60000},rep={kind:'image',parent:card,expiresAtMs:card.expiresAtMs,byteLength:1,label:'photo',mime:'image/png',filename:'photo.png'};
  const ui=createSelectedMediaShare({list:()=>[rep],current:()=>true,authorized:()=>true,request:()=>true,read:async()=>[Uint8Array.of(1)],link:async()=>directLink,caption:()=>({text:original,ai:false,recognition:true})});active.push(ui);ui.open(card);const dialog=body.children[0],input=dialog.children.find(x=>x.tag==='label'&&x.children[0]?.tag==='textarea').children[0],button=t=>dialog.children.find(x=>x.textContent===t),full=()=>dialog.children.find(x=>Object.hasOwn(x.dataset,'shareCaption')).textContent,fit=()=>dialog.children.find(x=>x.textContent.startsWith('X:')).textContent;assert.equal(input.value,original);button('Prepare selected media').click();await tick();assert.match(full(),/The keeper dives to his left/);assert.doesNotMatch(full(),/recognition|uncertain/);assert(tw.parseTweet(full()).valid);
- input.value=edit;input.dispatch('input');ui.close();ui.open(card);assert.equal(input.value,edit);button('Prepare selected media').click();await tick();assert(full().includes(note));assert(full().includes(edit));assert(full().includes('Sharer’s video, limited context.'));assert(tw.parseTweet(full()).valid);assert.match(fit(),new RegExp(`X: ${tw.parseTweet(full()).weightedLength}/280`));
+ input.value=edit;input.dispatch('input');ui.close();ui.open(card);assert.equal(input.value,edit);button('Prepare selected media').click();await tick();assert(full().includes(note));assert(full().includes(edit));assert(full().includes('Sharer’s image, limited context.'));assert(tw.parseTweet(full()).valid);assert.match(fit(),new RegExp(`X: ${tw.parseTweet(full()).weightedLength}/280`));
 });
 
 test('only a repeated source note is omitted; reversals, questions and extended captions survive',()=>{
  const body=new Element('body');globalThis.document={body,createElement:t=>new Element(t)};
  const card={roomId:'room',sourceKey:'source',clipId:'clip',caption:'2026-11-14T09:00Z · Source: Penalty',manifest:{sha256:'hash'},expiresAtMs:Date.now()+60000};
- const rep={kind:'video',parent:card,expiresAtMs:card.expiresAtMs,byteLength:1,label:'video',mime:'video/mp4',filename:'video.mp4'};
+ const rep={kind:'image',parent:card,expiresAtMs:card.expiresAtMs,byteLength:1,label:'photo',mime:'image/png',filename:'photo.png'};
  let text='Not a penalty.';const ui=createSelectedMediaShare({list:()=>[rep],current:()=>true,authorized:()=>true,request:()=>true,read:async()=>[Uint8Array.of(1)],link:async()=>directLink,caption:()=>({text,ai:false,recognition:true})});active.push(ui);
- for (const [original,suggested] of [['Not a penalty.','Not a penalty.'],['Penalty?','Penalty?'],['Penalty reversed.','Penalty reversed.'],['Penalty',defaultVideoCaption]]){
+ for (const [original,suggested] of [['Not a penalty.','Not a penalty.'],['Penalty?','Penalty?'],['Penalty reversed.','Penalty reversed.'],['Penalty',defaultImageCaption]]){
   text=original;ui.open(card);const dialog=body.children[0],input=dialog.children.find(e=>e.tag==='label'&&e.children[0]?.tag==='textarea').children[0];assert.equal(input.value,suggested);ui.close();
  }
 });
 
 for (const outcome of ['cancel', 'handoff']) {
  test(`native ${outcome} after preparation expiry still reports the result of the original gesture`, async t => {
-  const f = fixture(async () => [Uint8Array.of(1)]);
+  const f = videoFixture(async () => [Uint8Array.of(1)]);
   let resolveShare, rejectShare, calls = 0;
   navigator.share = () => {
    calls++;
@@ -323,13 +327,14 @@ for (const outcome of ['cancel', 'handoff']) {
   t.mock.method(Date, 'now', () => expired);
   f.ui.authorityChanged();
   // Exercise ready() after the preparation lifetime without waiting in real time.
-  f.button('Copy caption').click();
+  f.button('Share file').disabled = false;
+  f.button('Share file').click();
   assert(f.button('Share file').hidden);
   if (outcome === 'cancel') rejectShare(new DOMException('Cancelled', 'AbortError'));
   else resolveShare();
   await tick();
   const status = f.dialog.children.find(e => e.textContent.includes('Prepare again.'));
-  assert.match(status.textContent, outcome === 'cancel' ? /Share cancelled/ : /Handed to share app/);
+  assert.match(status.textContent, outcome === 'cancel' ? /Share cancelled/ : /Choose the app and the person\. The video goes on its own/);
   assert(f.button('Download media').hidden);
   assert.equal(f.getCopied(), '');
  });
@@ -349,18 +354,18 @@ test('a chooser result cannot update a different draft', async () => {
  assert(!f.dialog.children.some(e => e.textContent.includes('Handed to share app')));
 });
 
-test('native capability is checked for the selected file and the prepared room caption together', async () => {
- const f = fixture(async () => [Uint8Array.of(1)]);
+test('native capability for a private video is checked with the file alone', async () => {
+ const f = videoFixture(async () => [Uint8Array.of(1)]);
  let tested;
  navigator.canShare = data => { tested = data; return !data.text; };
  f.button('Prepare selected media').click();
  await tick();
  assert.equal(tested.files[0].size, 1);
- assert(tested.text.endsWith(directLink));
- assert(f.button('Share file').hidden);
+ assert.deepEqual(Object.keys(tested), ['files'], 'a video is offered to the share sheet without words or the room link');
+ assert.equal(f.button('Share file').hidden, false);
  assert.equal(f.button('Download media').hidden, false);
- assert.equal(f.button('Copy caption').hidden, false);
- assert(f.dialog.children.some(e => e.textContent.includes('download the file and copy the caption')));
+ assert.equal(f.button('Copy caption').hidden, true);
+ assert(f.dialog.children.some(e => e.textContent.includes('Video ready. It goes on its own, with no room link')));
 });
 
 
@@ -410,18 +415,18 @@ test('file fallback focuses the first available action without stealing focus fr
 
 test('source correction preserves the draft, shows current words, and uses their provenance only by choice', async()=>{
  const body=new Element('body');globalThis.document={body,createElement:t=>new Element(t)};
- const card={roomId:'room',sourceKey:'source',clipId:'clip',caption:'',manifest:{sha256:'hash'},expiresAtMs:Date.now()+60000},rep={kind:'video',parent:card,expiresAtMs:card.expiresAtMs,byteLength:1,label:'video',mime:'video/mp4',filename:'video.mp4'};
+ const card={roomId:'room',sourceKey:'source',clipId:'clip',caption:'',manifest:{sha256:'hash'},expiresAtMs:Date.now()+60000},rep={kind:'image',parent:card,expiresAtMs:card.expiresAtMs,byteLength:1,label:'photo',mime:'image/png',filename:'photo.png'};
  let source={text:'A goal was scored.',ai:true},copied='';Object.defineProperty(globalThis,'navigator',{configurable:true,value:{clipboard:{writeText:async t=>copied=t},canShare:()=>true,share:async()=>{}}});
  const ui=createSelectedMediaShare({list:()=>[rep],current:()=>true,authorized:()=>true,request:()=>true,read:async()=>[Uint8Array.of(1)],link:async()=>directLink,caption:()=>source});active.push(ui);ui.open(card);
  const d=body.children[0],button=t=>d.children.find(x=>x.tag==='button'&&x.textContent===t),input=d.children.find(x=>x.tag==='label'&&x.children[0]?.tag==='textarea').children[0];
  input.value='My account';input.dispatch('input');ui.close();source={text:'The keeper made a save.',ai:false,recognition:true};ui.open(card);
- assert.equal(input.value,'My account');assert(d.children.some(x=>x.textContent.includes('The keeper made a save.')));button('Use updated source caption').click();assert.equal(input.value,source.text);button('Prepare selected media').click();await tick();button('Copy caption').click();await tick();assert.match(copied,/Video from the sharer\.\n/);assert.doesNotMatch(copied,/AI caption|goal|uncertain/);
+ assert.equal(input.value,'My account');assert(d.children.some(x=>x.textContent.includes('The keeper made a save.')));button('Use updated source caption').click();assert.equal(input.value,source.text);button('Prepare selected media').click();await tick();button('Copy caption').click();await tick();assert.match(copied,/Image from the sharer\.\n/);assert.doesNotMatch(copied,/AI caption|goal|uncertain/);
 });
 
 test('changed or withdrawn source stops an obsolete unedited caption at handoff', async()=>{
  for(const [next,action] of [[{text:'A save.',ai:false,recognition:true},'Copy caption'],[undefined,'Share file']]){
   const body=new Element('body');globalThis.document={body,createElement:t=>new Element(t)};let copied='',shared=0;Object.defineProperty(globalThis,'navigator',{configurable:true,value:{clipboard:{writeText:async t=>copied=t},canShare:()=>true,share:async()=>shared++}});
-  const card={roomId:'room',sourceKey:'source',clipId:'clip',caption:'',manifest:{sha256:'hash'},expiresAtMs:Date.now()+60000},rep={kind:'video',parent:card,expiresAtMs:card.expiresAtMs,byteLength:1,label:'video',mime:'video/mp4',filename:'video.mp4'};let source={text:'A goal.',ai:true};
+  const card={roomId:'room',sourceKey:'source',clipId:'clip',caption:'',manifest:{sha256:'hash'},expiresAtMs:Date.now()+60000},rep={kind:'image',parent:card,expiresAtMs:card.expiresAtMs,byteLength:1,label:'photo',mime:'image/png',filename:'photo.png'};let source={text:'A goal.',ai:true};
   const ui=createSelectedMediaShare({list:()=>[rep],current:()=>true,authorized:()=>true,request:()=>true,read:async()=>[Uint8Array.of(1)],link:async()=>directLink,caption:()=>source});active.push(ui);ui.open(card);const d=body.children[0],button=t=>d.children.find(x=>x.tag==='button'&&x.textContent===t);
   button('Prepare selected media').click();await tick();source=next;button(action).click();await tick();assert.equal(copied,'');assert.equal(shared,0);assert.equal(button('Copy caption').hidden,true);assert(d.children.some(x=>x.textContent.includes(next ? 'Use the updated caption' : 'now unavailable')));ui.close();
  }
@@ -429,14 +434,14 @@ test('changed or withdrawn source stops an obsolete unedited caption at handoff'
 
 test('a correction during preparation fences the obsolete caption; unsafe updated words still require privacy review', async()=>{
  const body=new Element('body');globalThis.document={body,createElement:t=>new Element(t)};let resolveRead,source={text:'A goal.',ai:true};
- const card={roomId:'room',sourceKey:'source',clipId:'clip',caption:'',manifest:{sha256:'hash'},expiresAtMs:Date.now()+60000},rep={kind:'video',parent:card,expiresAtMs:card.expiresAtMs,byteLength:1,label:'video',mime:'video/mp4',filename:'video.mp4'};
+ const card={roomId:'room',sourceKey:'source',clipId:'clip',caption:'',manifest:{sha256:'hash'},expiresAtMs:Date.now()+60000},rep={kind:'image',parent:card,expiresAtMs:card.expiresAtMs,byteLength:1,label:'photo',mime:'image/png',filename:'photo.png'};
  const ui=createSelectedMediaShare({list:()=>[rep],current:()=>true,authorized:()=>true,request:()=>true,read:()=>new Promise(r=>resolveRead=r),link:async()=>directLink,caption:()=>source});active.push(ui);ui.open(card);const d=body.children[0],button=t=>d.children.find(x=>x.tag==='button'&&x.textContent===t);
  button('Prepare selected media').click();source={text:'A save. https://sameend.com/#room=secret',ai:false,recognition:true};resolveRead([Uint8Array.of(1)]);await tick();assert(button('Copy caption').hidden);assert(d.children.some(x=>x.textContent.includes('source caption changed')));button('Use updated source caption').click();button('Prepare selected media').click();assert(d.children.some(x=>x.textContent.includes('credentials')));assert(button('Copy caption').hidden);
 });
 
 test('source correction does not block downloading the verified media without caption handoff',async()=>{
  const body=new Element('body');let downloads=0;globalThis.document={body,createElement:t=>{const e=new Element(t);if(t==='a')e.onclick=()=>downloads++;return e}};
- const card={roomId:'room',sourceKey:'source',clipId:'clip',caption:'',manifest:{sha256:'hash'},expiresAtMs:Date.now()+60000},rep={kind:'video',parent:card,expiresAtMs:card.expiresAtMs,byteLength:1,label:'video',mime:'video/mp4',filename:'video.mp4'};let source={text:'A goal.',ai:true};
+ const card={roomId:'room',sourceKey:'source',clipId:'clip',caption:'',manifest:{sha256:'hash'},expiresAtMs:Date.now()+60000},rep={kind:'image',parent:card,expiresAtMs:card.expiresAtMs,byteLength:1,label:'photo',mime:'image/png',filename:'photo.png'};let source={text:'A goal.',ai:true};
  const ui=createSelectedMediaShare({list:()=>[rep],current:()=>true,authorized:()=>true,request:()=>true,read:async()=>[Uint8Array.of(1)],link:async()=>directLink,caption:()=>source});active.push(ui);ui.open(card);const d=body.children[0],button=t=>d.children.find(x=>x.tag==='button'&&x.textContent===t);
  button('Prepare selected media').click();await tick();source={text:'No, it was a save.',ai:false,recognition:true};const timer=globalThis.setTimeout;try{globalThis.setTimeout=(fn,ms,...args)=>timer(fn,ms===60000?0:ms,...args);button('Download media').click()}finally{globalThis.setTimeout=timer}assert.equal(downloads,1);assert(button('Copy caption').hidden);assert(d.children.some(x=>x.textContent.includes('source caption changed')));
 });
@@ -448,8 +453,8 @@ test('production caption selection exposes an accepted same-clip correction at s
  const body=new Element('body');globalThis.document={body,createElement:t=>new Element(t)};let copied='';Object.defineProperty(globalThis,'navigator',{configurable:true,value:{clipboard:{writeText:async t=>copied=t},canShare:()=>true,share:async()=>{}}});
  const card={roomId:'room',sourceKey:'source',clipId:'clip',durationMs:20000,caption:'',manifest:{sha256:'hash'},expiresAtMs:Date.now()+60000},base={type:'clip-audio-transcript',roomId:'room',sourceKey:'source',clipId:'clip',manifestSha256:'hash',durationMs:20000};
  const initial={...base,text:'The commentator says it was a goal.',sampleStartMs:0,sampleEndMs:10000,signature:'initial'},corrected={...base,text:'Correction: it was a save, not a goal.',sampleStartMs:10000,sampleEndMs:20000,signature:'correction'},ai={...base,type:'ai-clip-caption',text:initial.text,signature:'ai',evidence:[{transcript:initial,quote:initial.text}]};let recognition=initial;
- const rep={kind:'video',parent:card,expiresAtMs:card.expiresAtMs,byteLength:1,label:'video',mime:'video/mp4',filename:'video.mp4'},caption=c=>{const e=chooseClipDescription(c,ai,[recognition]);return e?{text:e.text,ai:!isRecognition(e),recognition:isRecognition(e)}:undefined};
- const ui=createSelectedMediaShare({list:()=>[rep],current:()=>true,authorized:()=>true,request:()=>true,read:async()=>[Uint8Array.of(1)],link:async()=>directLink,caption});active.push(ui);ui.open(card);const d=body.children[0],button=t=>d.children.find(x=>x.tag==='button'&&x.textContent===t);button('Prepare selected media').click();await tick();assert(preferIncomingReading({recognition},{recognition:corrected}));recognition=corrected;button('Copy caption').click();await tick();assert.equal(copied,'');assert(d.children.some(x=>x.textContent.includes(corrected.text)));button('Use updated source caption').click();button('Prepare selected media').click();await tick();button('Copy caption').click();await tick();assert.match(copied,/Correction: it was a save, not a goal\.[\s\S]*Video from the sharer\.\n/);
+ const rep={kind:'image',parent:card,expiresAtMs:card.expiresAtMs,byteLength:1,label:'photo',mime:'image/png',filename:'photo.png'},caption=c=>{const e=chooseClipDescription(c,ai,[recognition]);return e?{text:e.text,ai:!isRecognition(e),recognition:isRecognition(e)}:undefined};
+ const ui=createSelectedMediaShare({list:()=>[rep],current:()=>true,authorized:()=>true,request:()=>true,read:async()=>[Uint8Array.of(1)],link:async()=>directLink,caption});active.push(ui);ui.open(card);const d=body.children[0],button=t=>d.children.find(x=>x.tag==='button'&&x.textContent===t);button('Prepare selected media').click();await tick();assert(preferIncomingReading({recognition},{recognition:corrected}));recognition=corrected;button('Copy caption').click();await tick();assert.equal(copied,'');assert(d.children.some(x=>x.textContent.includes(corrected.text)));button('Use updated source caption').click();button('Prepare selected media').click();await tick();button('Copy caption').click();await tick();assert.match(copied,/Correction: it was a save, not a goal\.[\s\S]*Image from the sharer\.\n/);
 });
 
 
@@ -489,7 +494,7 @@ test('a neutral suggested caption is not described as a member edit when the sou
   const longSource = {text: 'A long sampled reading. '.repeat(40), ai: false, recognition: true};
   let source = longSource;
   const {dialog, ui} = fixture(async () => [Uint8Array.of(1)], true, undefined, undefined, () => source);
-  assert.equal(dialog.children.find(el => el.children[0]?.tag === 'textarea').children[0].value, defaultVideoCaption);
+  assert.equal(dialog.children.find(el => el.children[0]?.tag === 'textarea').children[0].value, defaultImageCaption);
   source = {text: 'A shorter correction.', ai: false, recognition: true};
   ui.sourceChanged();
   assert(dialog.children.some(el => el.textContent.includes('Use the updated caption')));
@@ -499,14 +504,14 @@ test('a neutral suggested caption is not described as a member edit when the sou
 });
 
 test('social handoff is withdrawn on permission loss and guarded at click time',async()=>{
- const f=fixture(async()=>[Uint8Array.of(1)]);f.button('Prepare selected media').click();await tick();
+ const f=pictureFixture(async()=>[Uint8Array.of(1)]);f.button('Prepare selected media').click();await tick();
  const row=f.dialog.children.find(x=>x.className==='social-share');assert.equal(row.hidden,false);
  const x=row.children.find(x=>x.dataset.social==='x');assert(x);
  f.setAllowed(false);x.onclick();
 assert.equal(row.hidden,true);assert.equal(row.children.length,0);
 });
 test('social handoff is withdrawn when authority change is reported',async()=>{
- const f=fixture(async()=>[Uint8Array.of(1)]);f.button('Prepare selected media').click();await tick();
+ const f=pictureFixture(async()=>[Uint8Array.of(1)]);f.button('Prepare selected media').click();await tick();
  const row=f.dialog.children.find(x=>x.className==='social-share');assert(row.children.find(x=>x.dataset.social==='x'));
  f.setAllowed(false);f.ui.authorityChanged();assert.equal(row.hidden,true);assert.equal(row.children.length,0);
 });
@@ -536,7 +541,7 @@ function socialRoundPage(t, dialog) {
 
 test('a social return renews an expired exact grant without losing the round or the manual download request', async t => {
  let reads = 0, links = 0, renewed;
- const f = fixture(async () => { reads++; return [Uint8Array.of(1)]; }, true,
+ const f = pictureFixture(async () => { reads++; return [Uint8Array.of(1)]; }, true,
   (grant, rep) => { assert.equal(rep, f.rep); renewed = grant; }, () => { links++; });
  const {row, site, launches, downloads, returnToPage} = socialRoundPage(t, f.dialog);
  f.button('Prepare selected media').click();
@@ -546,7 +551,7 @@ test('a social return renews an expired exact grant without losing the round or 
  site('x').click();
  assert.equal(site('x').dataset.selected, 'true');
  assert.equal(document.activeElement, site('bluesky'));
- assert.deepEqual(downloads, ['same-end-clip.mp4']);
+ assert.deepEqual(downloads, ['same-end-image.png']);
  document.hidden = true;
  const expired = Date.now() + 31000;
  t.mock.method(Date, 'now', () => expired);
@@ -569,13 +574,13 @@ test('a social return renews an expired exact grant without losing the round or 
  assert.equal(document.activeElement, site('bluesky'));
  assert.equal(launches.length, 1, 'renewal does not open another site');
  site('bluesky').click();
- assert.deepEqual(downloads, ['same-end-clip.mp4']);
+ assert.deepEqual(downloads, ['same-end-image.png']);
  f.ui.close();
 });
 
 test('returning to an expired social round cannot request permission again after revocation', async t => {
  let reads = 0, grants = 0, links = 0;
- const f = fixture(async () => { reads++; return [Uint8Array.of(1)]; }, true, () => { grants++; }, () => { links++; });
+ const f = pictureFixture(async () => { reads++; return [Uint8Array.of(1)]; }, true, () => { grants++; }, () => { links++; });
  const {row, site, launches, returnToPage} = socialRoundPage(t, f.dialog);
  f.button('Prepare selected media').click();
  await tick();
@@ -593,7 +598,7 @@ test('returning to an expired social round cannot request permission again after
 
 test('a failed media renewal leaves the draft and never exposes the old handoff', async t => {
  let reads = 0, grants = 0;
- const f = fixture(async () => { reads++; return [Uint8Array.of(1)]; }, true, () => { grants++; return false; });
+ const f = pictureFixture(async () => { reads++; return [Uint8Array.of(1)]; }, true, () => { grants++; return false; });
  const {row, site, launches, returnToPage} = socialRoundPage(t, f.dialog);
  const input = f.dialog.children.find(el => el.children[0]?.tag === 'textarea').children[0];
  f.button('Prepare selected media').click();
@@ -610,7 +615,7 @@ test('a failed media renewal leaves the draft and never exposes the old handoff'
 
 test('host opt-out prevents a return from renewing the media grant even before its lease is removed', async t => {
  let consent = true, grants = 0;
- const f = fixture(async () => [Uint8Array.of(1)], true, () => { grants++; }, undefined, undefined, () => consent);
+ const f = pictureFixture(async () => [Uint8Array.of(1)], true, () => { grants++; }, undefined, undefined, () => consent);
  const {row, site, launches, returnToPage} = socialRoundPage(t, f.dialog);
  f.button('Prepare selected media').click();
  await tick();
@@ -627,7 +632,7 @@ test('preparing a caption waits for the exact source grant and does not read or 
  let allow, requested, reads = 0, linkArgs, shareChecks = 0;
  const opened = [];
  globalThis.window = {open: href => opened.push(href)};
- const f = fixture(async () => {
+ const f = pictureFixture(async () => {
   reads++;
   return [Uint8Array.of(7)];
  }, false, (grant, rep) => {
@@ -666,7 +671,7 @@ test('preparing a caption waits for the exact source grant and does not read or 
  assert.equal(row.hidden, false);
  assert.match(row.children[0].textContent, /Prepare selected media/);
  assert.deepEqual(row.children.flatMap(el => el.dataset.social ?? []),
-  ['x', 'bluesky', 'threads', 'whatsapp', 'telegram', 'facebook']);
+  ['whatsapp', 'messages', 'google-messages', 'telegram', 'email', 'x', 'bluesky', 'threads', 'facebook']);
 
  copy.click();
  await tick();
@@ -687,16 +692,14 @@ test('preparing a caption waits for the exact source grant and does not read or 
  assert.equal(shareChecks, 1);
  assert.equal(file.hidden, false);
  assert.equal(f.button('Download media').hidden, false);
- assert.equal(f.button('Play muted preview').hidden, false);
  assert(row.children.some(el => el.dataset.social === 'instagram'));
- assert(row.children.some(el => el.dataset.social === 'tiktok'));
 });
 
 test('caption-only handoff refuses an ungranted representation and unsafe caption', async () => {
  let links = 0;
  const f = multiFixture({}, async () => { links++; return directLink; });
- f.allowed.delete('video');
- const view = f.open('video'), prepare = view.button('Prepare caption and room link');
+ f.allowed.delete('audio');
+ const view = f.open('audio'), prepare = view.button('Prepare caption and room link');
  prepare.click();
  assert.match(view.dialog.children.find(el => el.textContent.includes('Permission could not')).textContent, /source author/);
  assert(view.button('Copy caption').hidden);
@@ -704,7 +707,7 @@ test('caption-only handoff refuses an ungranted representation and unsafe captio
  const input = view.dialog.children.find(el => el.children[0]?.tag === 'textarea').children[0];
  input.value = 'https://sameend.com/#room=secret';
  input.dispatch('input');
- f.allowed.add('video');
+ f.allowed.add('audio');
  prepare.click();
  assert(view.dialog.children.some(el => el.textContent.includes('credentials')));
  assert.equal(links, 0);
@@ -715,7 +718,7 @@ test('caption-only handoff refuses an ungranted representation and unsafe captio
 test('format changes and Escape followed by an immediate reopen cancel earlier caption links', async () => {
  const pending = [];
  const f = multiFixture({}, (_id, signal) => new Promise(resolve => pending.push({signal, resolve})));
- const view = f.open('video');
+ const view = f.open('image');
  const prepare = view.button('Prepare caption and room link');
  const caption = view.dialog.children.find(el => Object.hasOwn(el.dataset, 'shareCaption'));
  prepare.click();
@@ -731,7 +734,7 @@ test('format changes and Escape followed by an immediate reopen cancel earlier c
  await tick();
  assert.match(caption.textContent, /post=latest$/);
 
- view.select.value = '0';
+ view.select.value = '2';
  view.select.dispatch('change');
  prepare.click();
  // Browsers may queue the close event after returning from close().
@@ -850,29 +853,37 @@ const settled=async()=>{for(let i=0;i<12;i++)await tick()};
 function quick(options={}){const body=new Element('body');globalThis.document={body,createElement:t=>new Element(t)};let shared;const calls={reads:0,requests:0,links:0};
  Object.defineProperty(globalThis,'navigator',{configurable:true,value:{clipboard:{writeText:async()=>{}},share:async data=>{shared=data},canShare:()=>true}});
  const card={roomId:'AAAAAAAAAAAAAAAAAAAAAA',sourceKey:'source',clipId:'clip',durationMs:1000,caption:'My view',manifest:{sha256:'hash'},expiresAtMs:Date.now()+60000};
- const rep={kind:'video',id:card.clipId,parent:card,binding:{sourceKey:'source',postId:'clip',sha256:'hash'},expiresAtMs:card.expiresAtMs,byteLength:1,label:'Video excerpt',mime:'video/mp4',filename:'same-end-clip.mp4',durationMs:card.durationMs};
+ const kind = options.kind ?? 'image';
+ const rep={kind,id:card.clipId,parent:card,binding:{sourceKey:'source',postId:'clip',sha256:'hash'},expiresAtMs:card.expiresAtMs,byteLength:1,label:kind,mime:kind==='image'?'image/png':kind+'/mp4',filename:kind==='video'?'same-end-clip.mp4':'share.bin',durationMs:card.durationMs};
  let allowed=options.allowed??true;
  const ui=mod.exports.createSelectedMediaShare({list:()=>[rep],current:c=>c===rep,authorized:()=>allowed,request:()=>{calls.requests++;allowed=true;return true},read:async()=>{calls.reads++;return [Uint8Array.of(1)]},link:async()=>{calls.links++;return options.link ? options.link() : directLink},caption:()=>options.caption,autoPrepare:options.autoPrepare??true,localConsent:()=>options.localConsent,linksDisabled:()=>!!options.linksDisabled});
- active.push(ui);ui.open(card,'video');const dialog=body.children[0],button=t=>dialog.children.find(x=>x.tag==='button'&&x.textContent===t),input=dialog.children.find(x=>x.tag==='label'&&x.children[0]?.tag==='textarea').children[0];
+ active.push(ui);ui.open(card,kind);const dialog=body.children[0],button=t=>dialog.children.find(x=>x.tag==='button'&&x.textContent===t),input=dialog.children.find(x=>x.tag==='label'&&x.children[0]?.tag==='textarea').children[0];
  const sites=()=>dialog.children.flatMap(x=>x.children??[]).filter(x=>x.tag==='button'&&x.dataset.social).map(x=>x.dataset.social);
  return {ui,dialog,button,input,calls,sites,getShared:()=>shared,full:()=>dialog.children.find(x=>Object.hasOwn(x.dataset,'shareCaption'))};}
-test('opening Share prepares the video, the words and the room link without another press',async()=>{
- const f=quick({caption:{text:'Penalty given. The referee points to the spot after a tangle in the area.',ai:true,shorten:true}});await settled();
- assert.deepEqual(f.calls,{reads:1,requests:0,links:1},'prepared once, on opening');assert.equal(f.button('Share file').hidden,false,'the phone path is ready: one more press hands video and words to the share sheet');
- assert.match(f.full().textContent,/^Penalty given\. The referee points to the spot[\s\S]*Join our room: https:\/\/www\.sameend\.com\/#room=/);assert(f.sites().includes('x'),'the sites are offered at once');
- f.button('Share file').click();await tick();const shared=f.getShared();assert.equal(shared.files.length,1);assert.equal(shared.files[0].name,'same-end-clip.mp4');assert.match(shared.text,/Penalty given[\s\S]*#room=/,'second press: the video, the words and the link leave together');
+test('opening Send video requests the file grant and prepares no caption or room link',async()=>{
+ const f=quick({kind:'video', allowed:false, linksDisabled:true, caption:{text:'https://sameend.com/#room=secret',ai:false}});await settled();
+ assert.deepEqual(f.calls,{reads:1,requests:1,links:0});
+ assert.equal(f.button('Share file').hidden,false);
+ assert.equal(f.button('Copy caption').hidden,true);
+ assert.equal(f.full().textContent,'');
+ assert.deepEqual(f.sites(),[]);
+ f.button('Share file').click();await tick();
+ const shared=f.getShared();
+ assert.deepEqual(Object.keys(shared),['files']);
+ assert.equal(shared.files.length,1);
+ assert.equal(shared.files[0].name,'same-end-clip.mp4');
 });
 test('an Editor post too long to post is offered as its opening in whole sentences; other long sources are still never cut',async()=>{
  const long='Penalty given. The referee points to the spot after a tangle in the area. '+'The winger had already beaten two men on the left before the foul came. '.repeat(5);
  const f=quick({caption:{text:long,ai:true,shorten:true}});await settled();
  assert(f.input.value.startsWith('Penalty given. The referee points to the spot'));assert(/\.$/.test(f.input.value)&&f.input.value.length<long.trim().length,'whole sentences, shorter than the post');
  const twitterText=(await import('twitter-text')).default;assert(twitterText.parseTweet(f.full().textContent).valid,'what is prepared fits X with the real link');assert.equal(f.calls.reads,1);
- const raw=quick({caption:{text:long,ai:false,recognition:true}});await tick();assert.equal(raw.input.value,defaultVideoCaption,'a long transcript is replaced with neutral wording to preserve the complete source');await settled();assert.deepEqual(raw.calls,{reads:1,requests:0,links:1});assert.doesNotMatch(raw.full().textContent,/Penalty given/);
+ const raw=quick({caption:{text:long,ai:false,recognition:true}});await tick();assert.equal(raw.input.value,defaultImageCaption,'a long transcript is replaced with neutral wording to preserve the complete source');await settled();assert.deepEqual(raw.calls,{reads:1,requests:0,links:1});assert.doesNotMatch(raw.full().textContent,/Penalty given/);
  const {openingThatFits}=mod.exports;assert.equal(openingThatFits('One. Two. Three.',t=>t.length<=9),'One. Two.');assert.equal(openingThatFits('A sentence far too long to fit.',t=>t.length<5),'');assert.equal(openingThatFits('First para here.\n\nSecond para.',()=>true),'First para here.');
 });
 test('automatic preparation requires local export consent or the exact signed grant',async()=>{
  const caption = {text:'A save.',ai:true};
- const member = quick({allowed:false,caption});
+ const member = quick({kind:'audio',allowed:false,caption});
  const owner = quick({allowed:false,localConsent:true,caption});
  const privateOwner = quick({allowed:false,localConsent:false,caption});
  const linksOff = quick({allowed:true,linksDisabled:true,caption});
@@ -920,10 +931,10 @@ test('a caption edit shares one pending room request and fences its earlier draf
  assert.match(f.full().textContent,/^The keeper tips it over\./);
 });
 
-test('a bare captured highlight prepares video and neutral words without an Editor or transcript', async () => {
+test('a bare captured highlight prepares a picture and neutral words without an Editor or transcript', async () => {
  const f = quick({caption:{text:'',ai:false}});
  await settled();
- assert.equal(f.input.value,defaultVideoCaption);
+ assert.equal(f.input.value,defaultImageCaption);
  assert.deepEqual(f.calls,{reads:1,requests:0,links:1});
  assert.equal(f.button('Share file').hidden,false);
  f.input.value='';

@@ -24,10 +24,11 @@ const destinations = {
   threads: ['https://www.threads.com', '/intent/post'],
   whatsapp: ['https://wa.me', '/'],
   telegram: ['https://t.me', '/share/url'],
+  whatsappVideo: ['https://web.whatsapp.com', '/'],
 };
 const caption = 'The home side clears the ball and starts a quick attack.';
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
-const report = {scope: 'One Chrome on one Mac, local signed room and intercepted social intents. Synthetic provider and clipboard sink.', version, cases: {}, errors: []};
+const report = {scope: 'Two fresh Chrome browser processes on one Mac, a loopback signed room with WebRTC media, intercepted destinations, synthetic source and clipboard/share-sheet sinks.', version, cases: {}, errors: []};
 const controlOptions = {
   testMode: true,
   iceServers: [],
@@ -49,7 +50,8 @@ const siteButton = (dialog, id) => dialog.locator(`.social-share button[data-soc
 const redacted = error => String(error?.message ?? error).split('\n')[0]
   .replace(/(?:https?|wss?):\/\/\S+/gi, '[URL]')
   .replace(/[A-Za-z0-9_-]{32,}/g, '[identifier]').slice(0, 260);
-let owned, audit, temp, control, origin, stage = 'fixture';
+const browsers = [];
+let temp, control, origin, stage = 'fixture';
 
 function makeMedia(directory) {
   const files = {video: join(directory, 'clip.mp4'), picture: join(directory, 'photo.jpg'), audio: join(directory, 'audio.m4a')};
@@ -109,7 +111,7 @@ function inspectMusicVideo(path) {
   return {videoCodec: video.codec_name, audioCodec: audio.codec_name, durationSeconds, rms, frequencyHz};
 }
 
-async function fixtureContext(viewport) {
+async function fixtureContext(owned, viewport) {
   const context = await owned.browser.newContext({viewport, acceptDownloads: true, serviceWorkers: 'block'});
   await context.route('**/*', async route => {
     const url = new URL(route.request().url());
@@ -120,7 +122,17 @@ async function fixtureContext(viewport) {
     return route.abort();
   });
   await context.addInitScript(() => {
-    const observed = window.socialRoundProbe = {pictures: [], text: []};
+    const observed = window.socialRoundProbe = {pictures: [], text: [], videoPlays: 0, shares: []};
+    document.addEventListener('play', event => {
+      if (event.target instanceof HTMLVideoElement) observed.videoPlays++;
+    }, true);
+    Object.defineProperty(navigator, 'canShare', {value: () => observed.simulateShareSheet === true});
+    Object.defineProperty(navigator, 'share', {value: async data => {
+      observed.shares.push({keys: Object.keys(data), files: await Promise.all((data.files || []).map(async file => {
+        const hash = await crypto.subtle.digest('SHA-256', await file.arrayBuffer());
+        return {name: file.name, sha256: [...new Uint8Array(hash)].map(x => x.toString(16).padStart(2, '0')).join('')};
+      }))});
+    }});
     const clipboard = navigator.clipboard;
     if (!clipboard) return;
     observed.pictureFingerprint = async blob => {
@@ -178,15 +190,15 @@ async function allowRealFocus(page) {
 }
 
 async function openSite(page, dialog, id, expected, beforeReturn) {
+  const [host, path] = destinations[id];
   const [popup] = await Promise.all([
     page.context().waitForEvent('page', {timeout: 12000}),
     siteButton(dialog, id).click({timeout: 12000}),
   ]);
   try {
-    await popup.waitForLoadState('domcontentloaded');
+    await popup.waitForURL(url => url.origin === host && url.pathname === path, {waitUntil: 'domcontentloaded'});
     assert.equal(await popup.title(), 'Isolated composer handoff');
     const url = new URL(popup.url());
-    const [host, path] = destinations[id];
     assert(url.origin === host && url.pathname === path, 'opens expected composer address');
     const split = id === 'x' || id === 'telegram';
     assert(url.searchParams.get('text') === (split ? expected.body : expected.prepared), 'destination receives the exact prepared words');
@@ -197,7 +209,7 @@ async function openSite(page, dialog, id, expected, beforeReturn) {
   }
 }
 
-async function verifyRound({page, name, entry, action, text, reference, file, format, width}) {
+async function verifyRound({page, name, entry, action, text, reference, file, format, selectFormat, width}) {
   stage = name;
   const downloads = [];
   const onDownload = download => downloads.push(download);
@@ -210,13 +222,16 @@ async function verifyRound({page, name, entry, action, text, reference, file, fo
       const media = dialog.locator('select[data-share-representation]');
       state.mediaOptions = await media.locator('option').allTextContents();
       assert(state.mediaOptions.includes(format), 'selected signed media format is offered in the room dialog');
-      await media.selectOption({label: format});
+      if (selectFormat) await media.selectOption({label: format});
+      assert.equal(await media.locator('option:checked').textContent(), format, 'normal Share starts on the right media');
     }
     stage = name + ' / prepare caption';
     const expected = await verifyCaption(dialog, text, reference);
     await siteButton(dialog, 'x').waitFor({state: 'visible'});
     assert.deepEqual(await dialog.locator('.social-share [data-social]').evaluateAll(buttons =>
-      buttons.slice(0, 3).map(button => button.dataset.social)), mainSites);
+      buttons.map(button => button.dataset.social)),
+      ['whatsapp', 'messages', 'google-messages', 'telegram', 'email', ...mainSites, 'facebook', ...(name === 'picture' ? ['instagram'] : [])]);
+    assert.deepEqual(await dialog.locator('.social-share-heading').allTextContents(), ['Send to people', 'Post publicly']);
     state.initial = await snapshot(dialog);
     state.xDisabled = await siteButton(dialog, 'x').isDisabled();
     state.preparedLength = expected.prepared.length;
@@ -233,7 +248,7 @@ async function verifyRound({page, name, entry, action, text, reference, file, fo
     for (const [i, id] of sites.entries()) {
       stage = name + ' / ' + id;
       let originalHandoffStatus;
-      const testExpiry = checkExpiredRound && name === 'video' && id === 'x';
+      const testExpiry = checkExpiredRound && name === 'sound' && id === 'x';
       if (testExpiry) {
         await allowRealFocus(page);
         await page.evaluate(() => {
@@ -244,7 +259,7 @@ async function verifyRound({page, name, entry, action, text, reference, file, fo
         });
       }
       await openSite(page, dialog, id, expected, testExpiry ? async popup => {
-        stage = 'video / waiting for the file grant to expire on X';
+        stage = 'sound / waiting for the file grant to expire on X';
         originalHandoffStatus = await dialog.getByRole('status').first().textContent();
         await allowRealFocus(popup);
         await popup.bringToFront();
@@ -260,7 +275,7 @@ async function verifyRound({page, name, entry, action, text, reference, file, fo
         result.eventsWhileAway = await page.evaluate(() => socialRoundProbe.returnEvents.length);
       } : undefined);
       if (testExpiry) {
-        stage = 'video / returning after the file grant expired';
+        stage = 'sound / returning after the file grant expired';
         await page.bringToFront();
         const realReturn = await page.waitForFunction(from => socialRoundProbe.returnEvents
           .slice(from).some(([name, trusted]) => trusted && (name === 'focus' || name === 'visible')),
@@ -280,17 +295,22 @@ async function verifyRound({page, name, entry, action, text, reference, file, fo
       }
       state.opened.push(id);
       const progress = await snapshot(dialog);
-      const next = (sites[i+1] ?? (name === 'sound' ? 'facebook' : 'whatsapp'));
-      assert.deepEqual(progress.checked, state.opened);
+      const publicSites = state.opened.filter(site => mainSites.includes(site));
+      const next = mainSites[publicSites.length] ?? 'facebook';
+      assert.deepEqual(progress.checked, publicSites);
       assert.equal(progress.next, next);
-      if (!testExpiry) assert.equal(progress.focused, next);
-      assert(progress.progress.includes(labels[id]) && progress.progress.includes(labels[next]), 'progress names the visited site and next destination');
-      const firstDownload = ((name === 'video' || name === 'sound') && i === 0) || name === 'sound' && id === 'whatsapp';
+      if (mainSites.includes(id)) {
+        if (!testExpiry) assert.equal(progress.focused, next);
+        assert(progress.progress.includes(labels[id]) && progress.progress.includes(labels[next]), 'progress names the visited site and next destination');
+      } else {
+        assert(!progress.progress.includes(labels[id]), 'a private send does not advance the public round');
+      }
+      const firstDownload = name === 'sound' && (i === 0 || id === 'whatsapp');
       if (firstDownload) {
         const download = downloads.at(-1);
         assert(download, 'browser observed download');
         const filename = download.suggestedFilename();
-        const signedSuffix = name === 'video' ? reference.split(':').at(-1).slice(0, 12) : digest(file).slice(0, 12);
+        const signedSuffix = digest(file).slice(0, 12);
         assert(filename.includes('-' + signedSuffix + '.'), 'download has suffix from the signed selected media');
         const path = await download.path();
         const saved = await readFile(path);
@@ -306,7 +326,7 @@ async function verifyRound({page, name, entry, action, text, reference, file, fo
           'guidance includes the saved file name');
         state.expectedAttachments.push({type: promotedAudio ? 'audio as MP4' : name, byteLength: saved.length, sha256: digest(saved)});
       }
-      const downloadCount = name === 'sound' ? i >= 3 ? 2 : 1 : name === 'video' ? 1 : 0;
+      const downloadCount = name === 'sound' ? i >= 3 ? 2 : 1 : 0;
       assert.equal(downloads.length, downloadCount, 'each file is saved once for the round');
       if (downloadCount && !firstDownload) {
         const status = await dialog.getByRole('status').first().textContent();
@@ -314,7 +334,7 @@ async function verifyRound({page, name, entry, action, text, reference, file, fo
       }
       if (state.expiredReturn && id === 'bluesky') {
         assert.equal(downloads.length, 1, 'Bluesky uses the existing video after the new grant');
-        state.expiredReturn.videoStillDownloadedOnce = true;
+        state.expiredReturn.audioVideoStillDownloadedOnce = true;
       }
       if (expectedPicture) {
         await page.waitForFunction(count => socialRoundProbe.pictures.length === count, previousCopies + i + 1);
@@ -351,6 +371,63 @@ async function verifyRound({page, name, entry, action, text, reference, file, fo
   }
 }
 
+async function verifyPrivateVideo(guest, clipEntry, bytes) {
+  stage = 'unplayed private video';
+  const dialog = roomDialog(guest);
+  const directLinks = request => {
+    if (new URL(request.url()).pathname !== '/api/directory') return;
+    if (request.method() === 'POST' && request.postDataJSON()?.action === 'direct-create') linkMinted++;
+  };
+  let linkMinted = 0;
+  guest.on('request', directLinks);
+  try {
+    await clipEntry.waitFor();
+    assert.equal(await clipEntry.getAttribute('data-local'), 'false', 'viewer has no local clip before pressing Send video');
+    assert.equal(await guest.evaluate(() => socialRoundProbe.videoPlays), 0, 'viewer has not played a video');
+    const send = clipEntry.locator('[data-action="send-video"]');
+    await send.waitFor();
+    await send.click();
+    await dialog.getByRole('button', {name: 'Download media', exact: true}).waitFor({timeout: 15000});
+    assert(await dialog.getByRole('heading', {name: 'Send video', exact: true}).isVisible());
+    assert.equal(await dialog.locator('[data-share-caption]').textContent(), '');
+    assert.equal(await dialog.locator('textarea').isVisible(), false);
+    assert.equal(await dialog.locator('[data-social]').count(), 0);
+    assert.deepEqual(await dialog.locator('[data-private-app]').evaluateAll(items =>
+      items.map(item => item.dataset.privateApp)), ['whatsapp', 'messages', 'google-messages']);
+    assert(await dialog.getByRole('button', {name: 'Share file', exact: true}).isHidden(), 'browser without a share sheet can download');
+    const [download] = await Promise.all([
+      guest.waitForEvent('download'), dialog.getByRole('button', {name: 'Download media', exact: true}).click(),
+    ]);
+    const saved = await readFile(await download.path());
+    assert(saved.equals(bytes), 'download contains the exact signed video supplied by the other browser');
+    assert.match(await dialog.getByRole('status').first().textContent(), /Check Downloads.*attach/);
+    const [popup] = await Promise.all([
+      guest.context().waitForEvent('page'), dialog.getByRole('button', {name: 'Open WhatsApp', exact: true}).click(),
+    ]);
+    try {
+      await popup.waitForURL('https://web.whatsapp.com/', {waitUntil: 'domcontentloaded'});
+      assert.equal(popup.url(), 'https://web.whatsapp.com/');
+    } finally {
+      await popup.close();
+    }
+    await dialog.getByRole('button', {name: 'Close', exact: true}).click();
+    await guest.evaluate(() => { socialRoundProbe.simulateShareSheet = true; });
+    await send.click();
+    await dialog.getByRole('button', {name: 'Share file', exact: true}).click();
+    await guest.waitForFunction(() => socialRoundProbe.shares.length === 1);
+    const share = await guest.evaluate(() => socialRoundProbe.shares[0]);
+    assert.deepEqual(share.keys, ['files']);
+    assert.deepEqual(share.files, [{name: 'same-end-clip.mp4', sha256: digest(bytes)}]);
+    assert.equal(await guest.evaluate(() => socialRoundProbe.videoPlays), 0, 'export does not start playback');
+    assert.equal(linkMinted, 0, 'no invitation was minted by opening, downloading or handing off video');
+    report.cases.video = {passed: true, returnedOriginalBytes: saved.length, sha256: digest(saved),
+      noPlayback: true, linkMinted, desktopDownload: true, privateAppUrlHasNoPayload: true, shareSheetStubReceivedOnlyFile: true};
+  } finally {
+    guest.off('request', directLinks);
+    await dialog.getByRole('button', {name: 'Close', exact: true}).click({timeout: 2000}).catch(() => {});
+  }
+}
+
 try {
   temp = await mkdtemp(join(tmpdir(), 'same-end-social-round-'));
   const files = makeMedia(temp);
@@ -371,20 +448,23 @@ try {
   await listen(control.server, port);
   // A reserved public-looking domain preserves X's URL weighting while all
   // application traffic resolves to our test server on loopback.
-  owned = await launchOwnedBrowser({
-    executablePath, version, label: 'social-round', autoplayPolicy: 'user-gesture-required', headless: !checkExpiredRound,
+  for (const role of ['host', 'viewer']) browsers.push(await launchOwnedBrowser({
+    executablePath, version, label: 'social-round-' + role, autoplayPolicy: 'user-gesture-required', headless: !checkExpiredRound,
     args: ['--host-resolver-rules=MAP ' + loopbackAlias + ' 127.0.0.1',
       '--unsafely-treat-insecure-origin-as-secure=' + origin, '--no-proxy-server'],
-  });
-  const host = await (await fixtureContext({width: 1280, height: 900})).newPage();
-  const guest = await (await fixtureContext({width: 390, height: 700})).newPage();
+  }));
+  const host = await (await fixtureContext(browsers[0], {width: 1280, height: 900})).newPage();
+  const guest = await (await fixtureContext(browsers[1], {width: 390, height: 700})).newPage();
   for (const page of [host, guest]) {
     page.setDefaultTimeout(10000);
     page.on('pageerror', error => report.errors.push(redacted(error)));
     await page.goto(origin);
   }
   stage = 'room';
+  assert(await host.locator('#entry-export').isChecked(), 'the fresh sharer keeps the outside sharing default');
   await host.locator('#start-chat').click();
+  assert(await host.locator('#clip-export-opt-in').isChecked(), 'room creation preserves the outside sharing default');
+  await guest.locator('#join-video-auto').evaluate(input => { input.checked = false; });
   await host.waitForFunction(() => document.querySelector('#invite-output')?.value);
   await guest.locator('#invite-input').fill(await host.locator('#invite-output').inputValue());
   await guest.locator('#join').click();
@@ -423,8 +503,9 @@ try {
   ), {objects, caption});
   assert(clip?.signature && clip.totalBytes === video.length, 'signed clip was published');
   const reference = `clip2:${clip.clipId}:${clip.sourceKey}:${clip.manifest.sha256}`;
-  const clipEntry = host.locator(`#room-timeline > li[data-entry-type="clip"][data-clip-id="${clip.clipId}"]`);
-  await verifyRound({page: host, name: 'video', entry: clipEntry, action: 'share-clip', text: caption, reference, file: video});
+  const clipPost = page => page.locator(`#room-timeline > li[data-entry-type="clip"][data-clip-id="${clip.clipId}"]`);
+  await verifyPrivateVideo(guest, clipPost(guest), video);
+  const clipEntry = clipPost(host);
   stage = 'image and audio fixtures';
   const publishAsset = (kind, data, metadata) => host.evaluate(({id, kind, data, metadata}) => sameEndPilotTest.publishFixtureAsset(
     id, kind, {...metadata, bytes: Uint8Array.from(atob(data), c => c.charCodeAt(0))}
@@ -436,20 +517,22 @@ try {
     page: host, name: 'picture', entry: clipEntry, action: 'share-clip', width: 390,
     format: 'Image at 2.0s', text: caption, reference, file: picture,
   });
+  // The host has the video, so normal Share chooses the picture. Exercise the
+  // same dialog's explicit representation chooser for the audio round.
   await verifyRound({
-    page: host, name: 'sound', entry: clipEntry, action: 'share-clip',
+    page: host, name: 'sound', entry: clipEntry, action: 'share-clip', selectFormat: true,
     format: 'Audio excerpt', text: caption, reference, file: audio,
   });
 } catch (error) {
   report.failure = {stage, reason: redacted(error)};
-  audit = error.audit;
 } finally {
-  if (owned) audit = await owned.close().catch(() => null);
+  const audited = await Promise.all(browsers.map(browser => browser.close().catch(() => null)));
+  report.cleanup = {passed: audited.length === 2 && audited.every(audit => audit?.passed),
+    errors: audited.flatMap(audit => audit?.errors?.map(redacted) ?? [])};
   if (control?.server.listening) await control.close().catch(() => report.errors.push('control server cleanup failed'));
   if (temp) await rm(temp, {recursive: true, force: true});
 }
 
-report.cleanup = {passed: !!audit?.passed, errors: audit?.errors?.map(redacted)};
 report.passed = !report.failure && !report.errors.length && report.cleanup.passed
   && ['chat', 'editor', 'video', 'picture', 'sound'].every(name => report.cases[name]?.passed);
 await writeFile(reportPath, JSON.stringify(report, null, 2) + '\n', {mode: 0o600});

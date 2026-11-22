@@ -1,3 +1,4 @@
+import {limitPost} from './post-text';
 import {createHistoricalPassages} from './historical-passages';
 import {createWritingPositions} from './writing-position';
 import {createRoomWritingHistory,type WritingHistoryEntry} from './room-writing-history';
@@ -1558,6 +1559,7 @@ function saveDurableAnchor(){
  durableViewing.update('anchor',{...anchor,...(pausedVideo?{pausedVideo}:{}),
   expires:Math.min(anchor.expires??viewingRoomUntil,viewingRoomUntil)});
 }
+const showChatRoomLeft=limitPost($<HTMLInputElement>('chat-text'),$('chat-count'));
 $<HTMLInputElement>('chat-text').addEventListener('input',event=>{durableViewing?.update('draft',(event.target as HTMLInputElement).value.slice(0,4000))});
 for(const event of ['wheel','touchstart','pointerdown','keydown'] as const)document.addEventListener(event,input=>{if(input.isTrusted){durableAnchorTouched=true;finishReadingRestore()}},{capture:true,passive:true});
 window.addEventListener('scroll',event=>{if(event.isTrusted&&timelineView.hasSharedPost()){const owned=event.target===document||event.target===window?directorScroll.ownsWindow():event.target===$('room-timeline')&&directorScroll.ownsElement();if(!owned){sharedPostInteractionVersion++;durableAnchorTouched=true;finishReadingRestore()}}if(durableAnchorTouched)saveDurableAnchor()},{passive:true,capture:true});
@@ -4225,7 +4227,7 @@ $('chat-send').onclick=()=>{
  if(!role||!feed.send($<HTMLInputElement>('chat-name').value,text,[...chatReady].filter(id=>peers.has(id)),role,undefined,selfId)){
   composerNotice('Message not sent. Check the connection and message length, then try again.');return;
  }
- input.value='';durableViewing?.update('draft','');composerNotice('');
+ input.value='';showChatRoomLeft();durableViewing?.update('draft','');composerNotice('');
  chatPrivacy.posted();
  if(role==='host')programmeListing.observe(text);
 };
@@ -4341,6 +4343,7 @@ const homeBrowser = createRoomHome({
 });
 const homeDirectory = mountRoomDirectory({
  controlOrigin:controlOrigin || location.origin, request:directoryRequest, ready:()=>!!config,
+ invitation:()=>role==='host'?lastInvitation:'',
  canAutoJoin:async id=>!await ownerRooms.load(id),
  host:()=>role==='host'&&ws?.readyState===WebSocket.OPEN?{roomId,hostToken:token}:null,
  canBrowse:()=>!role||homeBrowser.open,
@@ -4538,7 +4541,7 @@ selectedMediaShare=createSelectedMediaShare<SharePost,ShareMedia>({
  linksDisabled:()=>hostRoomAccess.linksDisabled(roomId),
 });
 timelineView.setShareClip((card,kind,imageId)=>{
- const manifest=kind==='video'||kind===undefined?viewer.selectedVideoManifest(card.clipId):undefined;
+ const manifest=kind==='video'?viewer.selectedVideoManifest(card.clipId):undefined;
  selectedMediaShare?.open(card,kind,imageId,manifest);
 });
 

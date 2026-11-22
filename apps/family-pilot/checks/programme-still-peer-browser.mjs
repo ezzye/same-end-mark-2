@@ -6,6 +6,7 @@
 // generated source. Use STILL_TRANSCRIBE=1 to run local English recognition and
 // STILL_EXPECT_QUOTE=1 to require attributed programme speech. STILL_EXPECT_WORDS
 // can require a known phrase from the supplied narration.
+// STILL_SEND_VIDEO=1 also downloads the same unplayed video on both peers.
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {createHash, randomUUID} from 'node:crypto';
@@ -23,7 +24,7 @@ const {
   STILL_REPORT_DIR, STILL_ORIGIN, STILL_FILM, EXPECTED_SOURCE,
   STILL_TRANSCRIBE = '0', STILL_NARRATION, STILL_EXPECT_QUOTE = '0', STILL_EXPECT_WORDS,
   STILL_WAIT_MS = STILL_EXPECT_QUOTE === '1' ? '240000' : '190000', STILL_BRACKET_MS = '0',
-  STILL_LINK_REJOIN = '0',
+  STILL_LINK_REJOIN = '0', STILL_SEND_VIDEO = '0',
   PILOT_BROWSER = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
 } = process.env;
 assert(STILL_REPORT_DIR, 'Set STILL_REPORT_DIR to a new evidence directory');
@@ -170,7 +171,12 @@ function observeHttp(page, host = false) {
 
 async function observeRtc(context) {
   await context.addInitScript(() => {
-    const probe = window.__programmeStillJourney = {cards: [], clipTimes: new Map(), opens: new Map(), frames: new Map(), jpegs: new Map()};
+    const probe = window.__programmeStillJourney = {cards: [], clipCards: new Map(), clipTimes: new Map(), opens: new Map(),
+      frames: new Map(), jpegs: new Map(), videoPlays: 0};
+    document.addEventListener('play', event => {
+      if (event.target instanceof HTMLVideoElement &&
+          (event.target.id === 'clip-player' || event.target.closest('dialog.selected-share'))) probe.videoPlays++;
+    }, true);
     const createObjectURL = URL.createObjectURL.bind(URL), revokeObjectURL = URL.revokeObjectURL.bind(URL);
     URL.createObjectURL = object => {
       const url = createObjectURL(object);
@@ -189,6 +195,7 @@ async function observeRtc(context) {
             if (msg.type === 'programme-still-card' && probe.cards.length < 48) probe.cards.push(msg);
             if (msg.type === 'clip-card' && probe.clipTimes.size < 64) {
               probe.clipTimes.set(msg.clipId, msg.issuedAtMs);
+              probe.clipCards.set(msg.clipId, msg);
             }
           } catch {}
         } else if (channel.label.startsWith('slot-') && data instanceof ArrayBuffer) {
@@ -322,7 +329,7 @@ async function downloadShare(page, row, photo, offer) {
   assert(link.origin === origin && link.pathname === '/' && !link.search &&
     destination.get('room') === offer.roomId && /^[A-Za-z0-9_-]{43}$/.test(destination.get('share') || '') &&
     destination.get('post') === 'still:' + offer.stillId + ':' + offer.sourceKey, 'Share link does not identify the exact still');
-  const targets = dialog.getByRole('group', {name:'Post to a social site'});
+  const targets = dialog.getByRole('group', {name:'Sharing destinations'});
   const x = targets.locator('[data-social="x"]'), whatsapp = targets.locator('[data-social="whatsapp"]');
   assert(await x.isVisible() && await whatsapp.isVisible(), 'Expected the usual social destinations');
   assert.deepEqual(await page.evaluate(() => window.__photoDestinations), [], 'Opening Share launched a destination');
@@ -345,6 +352,33 @@ async function downloadShare(page, row, photo, offer) {
   const file = await readFile(await download.path());
   assert(file.length === photo.bytes && hash(file) === photo.sha256, 'Downloaded file differs from peer JPEG');
   return {file, link, dialog, saveJpeg, shareCaption};
+}
+
+async function downloadPrivateVideo(page, row) {
+  let issuedLinks = 0;
+  const observeLink = request => {
+    if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/directory' &&
+        request.postDataJSON()?.action === 'direct-create') issuedLinks++;
+  };
+  page.on('request', observeLink);
+  try {
+    await page.bringToFront();
+    await row.locator('[data-action="send-video"]').click();
+    const dialog = page.getByRole('dialog', {name: 'Send video'});
+    const save = dialog.getByRole('button', {name: 'Download media', exact: true});
+    await save.waitFor({timeout: 20_000});
+    assert(!(await dialog.locator('textarea').isVisible()) && (await dialog.locator('[data-social]').count()) === 0);
+    assert.equal(await dialog.locator('[data-share-caption]').textContent(), '');
+    assert.equal(issuedLinks, 0, 'The video export must not create a room link');
+    const [download] = await Promise.all([page.waitForEvent('download'), save.click()]);
+    assert(!await download.failure(), 'Video download failed');
+    const file = await readFile(await download.path());
+    assert.equal(await page.evaluate(() => window.__programmeStillJourney.videoPlays), 0, 'Export started video playback');
+    await dialog.getByRole('button', {name: 'Close', exact: true}).click();
+    return {file, filename: download.suggestedFilename()};
+  } finally {
+    page.off('request', observeLink);
+  }
 }
 
 async function clipPositions(page, at) {
@@ -427,7 +461,7 @@ try {
   }
   await host.locator('#entry-score').setChecked(Boolean(STILL_FILM && bracketWait));
   await host.locator('#entry-transcript').setChecked(STILL_TRANSCRIBE === '1');
-  await host.locator('#entry-export').check();
+  assert(await host.locator('#entry-export').isChecked(), 'The fresh sharer keeps the outside sharing default');
   await host.locator('#share-create').click();
   await host.waitForFunction(() => !!document.querySelector('#invite-output')?.value, null, {timeout: 45_000});
   const programmeType = STILL_FILM ? 'film' : 'programme';
@@ -485,6 +519,20 @@ try {
     isLocalSpeechQuote: quote.test(received.caption),
   };
   report.checks.peerJpeg = true;
+
+  if (STILL_SEND_VIDEO === '1') {
+    await stage('Download an unplayed clip privately on both peers');
+    const send = viewer.locator(clipSelector + '[data-local="false"] [data-action="send-video"]:visible').first();
+    await send.waitFor({timeout: stillWait});
+    const id = await send.locator('xpath=ancestor::li[1]').getAttribute('data-clip-id');
+    const signed = await viewer.evaluate(clip => window.__programmeStillJourney.clipCards.get(clip), id);
+    assert(signed?.signature && signed.totalBytes > 0, 'The viewer received the signed clip metadata');
+    const peer = await downloadPrivateVideo(viewer, viewer.locator(clipSelector + '[data-clip-id="' + id + '"]'));
+    const source = await downloadPrivateVideo(host, host.locator(clipSelector + '[data-clip-id="' + id + '"]'));
+    assert(peer.file.equals(source.file) && signed.totalBytes === peer.file.length, 'Peer and host downloaded different bytes');
+    assert(peer.filename.includes(signed.manifest.sha256.slice(0, 12)), 'Filename should match signed manifest');
+    report.privateVideo = {bytes: peer.file.length, sha256: hash(peer.file), noPlayback: true, linkIssued: false};
+  }
 
   await stage('Save the host JPEG and verify the caption and exact private photo link');
   const hostShare = await downloadShare(host, hostPhoto, original, offer);

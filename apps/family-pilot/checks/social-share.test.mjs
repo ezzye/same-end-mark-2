@@ -24,7 +24,7 @@ class Element {
  setAttribute(){}
  addEventListener(){}
 }
-function fixture(t, {kind, file, fileReady, fileKey, durationMs, onHandoff, noClipboard = false, denyPicture = false} = {}) {
+function fixture(t, {kind, file, fileReady, fileKey, durationMs, onHandoff, noClipboard = false, denyPicture = false, shareSheet} = {}) {
  let active = false;
  let allowed = true;
  const calls = [];
@@ -46,7 +46,7 @@ function fixture(t, {kind, file, fileReady, fileKey, durationMs, onHandoff, noCl
    assert(active);
    active = false;
    calls.push(['open',href,target,features]);
- }});
+ }, location:{assign(href){assert(active);active=false;calls.push(['assign',href]);}}});
  setGlobal('ClipboardItem', class {constructor(items){this.items=items;}});
  const deferredWrite = results => value => {
   assert(active);
@@ -55,7 +55,7 @@ function fixture(t, {kind, file, fileReady, fileKey, durationMs, onHandoff, noCl
   return new Promise((resolve,reject) => results.push({value,resolve,reject}));
  };
  const clipboard = noClipboard ? undefined : {write:deferredWrite(clipboardPictures),writeText:deferredWrite(clipboardText)};
- setGlobal('navigator', {clipboard});
+ setGlobal('navigator', {clipboard, ...(shareSheet ? {share:shareSheet, canShare:data=>Array.isArray(data?.files)} : {})});
  const dialog = new Element('dialog');
  const status = new Element('p');
  const full = new Element('p');
@@ -71,7 +71,8 @@ function fixture(t, {kind, file, fileReady, fileKey, durationMs, onHandoff, noCl
   active = true;
   try { button(site).onclick(); } finally { active = false; }
  };
- return {dialog, full, status, ui, row, button, click, calls, manualDownload(){active=true;try{return ui.downloadOriginal(file);}finally{active=false;}}, setFile:(next)=>{file=next;}, clipboardPictures, clipboardText, allow:(value)=>allowed=value};
+ const press = element => {active = true; try { element.onclick(); } finally { active = false; }};
+ return {dialog, full, status, ui, row, button, click, press, calls, manualDownload(){active=true;try{return ui.downloadOriginal(file);}finally{active=false;}}, setFile:(next)=>{file=next;}, clipboardPictures, clipboardText, allow:(value)=>allowed=value};
 }
 
 test('share text preserves the final room link including its fragment',()=>{
@@ -83,7 +84,11 @@ test('share text preserves the final room link including its fragment',()=>{
 test('the site intent describes the text it can prefill and carries the exact URL when supported',()=>{
  const targets = socialTargets(prepared);
  const by = Object.fromEntries(targets.map(target=>[target.id,target]));
- for (const target of targets) assert.equal(new URL(target.href).protocol,'https:');
+ for (const target of targets) assert.match(new URL(target.href).protocol,/^(?:https|sms|mailto):$/);
+ assert.deepEqual(targets.filter(t=>t.audience==='private').map(t=>t.id),['whatsapp','messages','google-messages','telegram','email'],'people first');
+ assert.deepEqual(targets.filter(t=>t.audience==='public').map(t=>t.id),['x','bluesky','threads','facebook','instagram']);
+ assert.equal(by.messages.href,'sms:?&body='+encodeURIComponent(prepared));assert.equal(by.email.href,'mailto:?body='+encodeURIComponent(prepared));
+ assert.equal(by['google-messages'].prefill,'none','Google Messages has no way to receive words, so they are copied');
  const x = new URL(by.x.href);
  assert.equal(x.origin+x.pathname,'https://x.com/intent/tweet');
  assert.equal(x.searchParams.get('url'),link);
@@ -93,8 +98,8 @@ test('the site intent describes the text it can prefill and carries the exact UR
  assert.equal(new URL(by.facebook.href).searchParams.get('u'),link);
  assert.equal(by.facebook.prefill,'link');
  assert.equal(by.instagram.prefill,'none');
- assert.equal(by.tiktok.prefill,'none');
  assert.equal(socialTargets(prepared,'image').find(target=>target.id==='facebook').href,'https://www.facebook.com/');
+ assert.deepEqual(socialTargets(prepared,'video'),[]);
  assert.deepEqual(socialTargets('No link.'),[]);
 });
 
@@ -120,14 +125,19 @@ test('an oversized or outdated caption cannot open a site',t=>{
  assert.equal(f.row.hidden,true);
 });
 
-test('desktop video downloads the exact file before opening X in the same gesture',t=>{
- const f = fixture(t,{kind:'video',file:video,fileReady:true});
- f.click('x');
- assert.deepEqual(f.calls.map(call=>call[0]),['download','open']);
- assert.equal(f.calls[0][1],video.name);
- assert.equal(new URL(f.calls[1][1]).searchParams.get('url'),link);
- assert.deepEqual(f.calls[1].slice(2),['_blank','noopener,noreferrer']);
- assert.match(f.status.textContent,/Download requested.*Attach same-end-clip\.mp4 in X.*Review.*room link/i);
+test('video is never offered to a site: the dialog points to saving it and opens a private app with nothing filled in', t => {
+  const f = fixture(t, {kind: 'video', file: video, fileReady: true});
+  assert.deepEqual(f.row.children.flatMap(el => el.dataset.social ?? []), [], 'no site buttons for a video');
+  assert.match(f.row.children[0].textContent, /Download the video and attach it in a message/);
+  const app = name => f.row.children.find(el => el.dataset.privateApp === name);
+  f.press(app('whatsapp'));
+  assert.deepEqual(f.calls, [['open', 'https://web.whatsapp.com/', '_blank', 'noopener,noreferrer']]);
+  f.press(app('messages'));
+  assert.deepEqual(f.calls.at(-1), ['assign', 'sms:']);
+  assert.match(f.status.textContent, /If Messages doesn’t open, use another messaging app/);
+  f.allow(false);
+  f.press(app('google-messages'));
+  assert.equal(f.calls.length, 2, 'nothing opens once permission has gone');
 });
 
 test('desktop picture starts one PNG clipboard write before opening X',async t=>{
@@ -159,7 +169,6 @@ test('a browser without image clipboard starts the download in the initial gestu
 for (const {site,kind,file} of [
  {site:'facebook',kind:'image',file:picture},
  {site:'instagram',kind:'image',file:picture},
- {site:'tiktok',kind:'video',file:video},
 ]){
  test(site+' attaches downloaded media separately and does one caption clipboard write',async t=>{
   const f = fixture(t,{kind,file,fileReady:true});
@@ -215,7 +224,9 @@ test('a late clipboard result cannot overwrite a new draft or a later site click
 test('one prepared post goes to each site in turn: X, then Bluesky, then Threads', t => {
   const f = fixture(t, {});
   const order = f.row.children.flatMap(el => el.dataset.social ?? []);
-  assert.deepEqual(order.slice(0, 3), ['x', 'bluesky', 'threads']);
+  assert.deepEqual(order.slice(0, 5), ['whatsapp', 'messages', 'google-messages', 'telegram', 'email'], 'people first');
+  assert.deepEqual(order.slice(5, 8), ['x', 'bluesky', 'threads']);
+  assert.equal(f.button('whatsapp').dataset.next, undefined, 'the round in turn is for public posts');
   const progress = f.row.children.find(el => 'socialProgress' in el.dataset);
   assert.equal(f.button('x').dataset.next, 'true', 'the first site is the one to press');
   assert.equal(progress.hidden, true);
@@ -247,13 +258,28 @@ test('one prepared post goes to each site in turn: X, then Bluesky, then Threads
   assert.equal(fresh.children.find(el => el.dataset.social === 'x').dataset.next, 'true');
 });
 
-test('a video is saved once for the whole round and each later site is told to attach that file', t => {
-  const f = fixture(t, {kind: 'video', file: video, fileReady: true});
+test('a picture that cannot be copied is saved once for the whole round and each later site is told to attach it', t => {
+  const f = fixture(t, {kind: 'image', file: picture, fileReady: true, noClipboard: true});
   f.click('x');
   f.click('bluesky');
   f.click('threads');
   assert.deepEqual(f.calls.map(call => call[0]), ['download', 'open', 'open', 'open'], 'one download, three sites');
-  assert.match(f.status.textContent, /Attach same-end-clip\.mp4 from Downloads in Threads\./);
+  assert.match(f.status.textContent, /Attach same-end-image\.png from Downloads in Threads\./);
+});
+
+test('sending to people opens the app on this device and leaves the public round where it was', async t => {
+  const f = fixture(t, {});
+  f.click('x');
+  f.click('messages');
+  assert.deepEqual(f.calls.at(-1), ['assign', 'sms:?&body=' + encodeURIComponent(prepared)]);
+  assert.match(f.status.textContent, /Choose a recipient if Messages opens\./);
+  assert.equal(f.button('messages').dataset.selected, undefined);
+  assert.equal(f.button('bluesky').dataset.next, 'true', 'Bluesky is still next');
+  f.click('google-messages');
+  assert.equal(f.clipboardText.at(-1).value, prepared);
+  assert.match(f.status.textContent, /Start a message in Google Messages, then paste the words/);
+  const headings = f.row.children.filter(el => el.className === 'social-share-heading').map(el => el.textContent);
+  assert.deepEqual(headings, ['Send to people', 'Post publicly']);
 });
 
 test('a picture is copied afresh for each site so that it can be pasted into each post', async t => {
@@ -278,20 +304,20 @@ test('the original sound download is requested once across WhatsApp and Telegram
 
 test('switching files clears site selections even with identical text and link', t => {
   let key = 'original';
-  const f = fixture(t,{kind:'video', file:video, fileReady:true, fileKey:()=>key});
+  const f = fixture(t,{kind:'image', file:picture, fileReady:true, noClipboard:true, fileKey:()=>key});
   f.click('x');
   key = 'smaller';
-  f.setFile(new File([Uint8Array.of(7)], 'smaller.mp4', {type:'video/mp4'}));
+  f.setFile(new File([Uint8Array.of(7)], 'smaller.png', {type:'image/png'}));
   f.ui.show();
   assert.equal(f.button('x').dataset.selected, undefined);
   f.click('x');
-  assert.deepEqual(f.calls.filter(([action])=>action==='download').map(([,name])=>name), [video.name,'smaller.mp4']);
+  assert.deepEqual(f.calls.filter(([action])=>action==='download').map(([,name])=>name), [picture.name,'smaller.png']);
 });
 
 test('renewing the same signed file keeps selections and the existing download request', t => {
-  const f = fixture(t,{kind:'video',file:video,fileReady:true,fileKey:()=> 'signed-sha'});
+  const f = fixture(t,{kind:'image',file:picture,fileReady:true,noClipboard:true,fileKey:()=> 'signed-sha'});
   f.click('x');
-  f.setFile(new File([video], video.name, {type:video.type}));
+  f.setFile(new File([picture], picture.name, {type:picture.type}));
   f.ui.show();
   assert.equal(f.button('x').dataset.selected, 'true');
   assert.equal(f.button('bluesky').dataset.next, 'true');
@@ -328,17 +354,9 @@ test('an opaque popup result records the selection only',t=>{
 
 test('manual download and site clicks suggest one content-specific file', t => {
   const digest = 'a'.repeat(64);
-  const f = fixture(t,{kind:'video',file:video,fileReady:true,fileKey:()=>digest});
+  const f = fixture(t,{kind:'image',file:picture,fileReady:true,noClipboard:true,fileKey:()=>digest});
   assert(f.manualDownload());
   f.click('x');
-  assert.deepEqual(f.calls.filter(([op])=>op==='download'), [['download','same-end-clip-aaaaaaaaaaaa.mp4']]);
-  assert.match(f.status.textContent,/Attach same-end-clip-aaaaaaaaaaaa.mp4 from Downloads in X/);
-});
-
-test('a long X attachment warns that the destination may ask for a trim', t => {
-  const f = fixture(t, {kind:'video',file:video,fileReady:true,durationMs:()=>175_000});
-  f.click('x');
-  assert.match(f.status.textContent,/X may ask you to trim/);
-  f.click('threads');
-  assert.doesNotMatch(f.status.textContent,/trim/);
+  assert.deepEqual(f.calls.filter(([op])=>op==='download'), [['download','same-end-image-aaaaaaaaaaaa.png']]);
+  assert.match(f.status.textContent,/Attach same-end-image-aaaaaaaaaaaa.png from Downloads in X/);
 });
