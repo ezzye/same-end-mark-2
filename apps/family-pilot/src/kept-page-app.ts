@@ -4,6 +4,7 @@ import {currentPageConnection,onPageConnection,rememberOwnerPageManifest,keeperB
 import {readPageHead,publishPageHead} from './page-coordinator';
 import {createKeptPageReplica,type PageReplica} from './kept-page-replica';
 import {openKeptPageStore,createMemoryKeptPageStore,purgeKeptGuestCopy} from './kept-page-store';
+import type {PageStore} from './kept-page-store';
 import type {SavedShareHooks} from './kept-page-share';
 import {createPageView} from './kept-page-view';
 import {textPost,timelinePost,type StoryAccess,type SourcePost} from './kept-page-post';
@@ -28,9 +29,13 @@ export function mountKeptPage(o:Options){
   let alarm:ReturnType<typeof setTimeout>|undefined,writing=false;
   let sessionId='',lastCapture='';
   let lastGuestCopyRoom='';
+  let guestCopy:{store:PageStore;persist:boolean}|undefined;
   const purging=new Map<string,Promise<void>>();
+  function stopTransport(){
+    controller?.abort();controller=undefined;replica?.close();replica=undefined;
+  }
   function stop(keepMembership=false){
-    controller?.abort();controller=undefined;replica?.close();replica=undefined;writer=undefined;view?.close();view=undefined;
+    stopTransport();writer=undefined;view?.close();view=undefined;guestCopy=undefined;
     if(alarm)clearTimeout(alarm);alarm=undefined;writing=false;buffer=new Map();if(keepMembership)membership.update(null);else membership=pageMembership();journal?.close();journal=undefined;manifest=null;liveKeys=new Map();ctx=null;
   }
   function report(error:unknown){view?.say(error instanceof Error?error.message:'The saved page could not be updated.');}
@@ -57,31 +62,42 @@ export function mountKeptPage(o:Options){
     manifest=m;
     void view?.update(m).catch(report);if(changed)o.render();
   }
-  async function activate(page:PageConnection){
+  async function activate(page:PageConnection,reuse?:PageStore){
     const engine=o.engine();
     if(!engine)throw Error('The page connection is not ready.');
-    ctx=page;joinedAt=Date.now();controller=new AbortController();const signal=controller.signal;
-    const active=()=>!signal.aborted&&currentPageConnection()?.roomId===page.roomId&&o.valid();
-    sessionId=crypto.randomUUID();lastCapture='';
+    ctx=page;controller=new AbortController();const signal=controller.signal;
+    const active=()=>!signal.aborted&&currentPageConnection()===page&&o.valid();
+    if(!reuse){joinedAt=Date.now();sessionId=crypto.randomUUID();lastCapture='';}
     const persist=!!page.privateKey||!!keeperBridge()||o.storage();
-    const store=persist?await openKeptPageStore():createMemoryKeptPageStore();
+    const store=reuse??(persist?await openKeptPageStore():createMemoryKeptPageStore());
     if(!active())return;
+    if(!page.privateKey)guestCopy={store,persist};
     if(persist&&!page.privateKey&&!keeperBridge())lastGuestCopyRoom=page.roomId;
     const privateKey=page.privateKey,head=()=>readPageHead(page.roomId,{controlOrigin:o.controlOrigin,signal});
     const publish=(m:PageManifest)=>publishPageHead(m,{controlOrigin:o.controlOrigin,signal});
     const isOwner=!!privateKey;
     const storage=async()=>{const s=await store.status();if(active())view?.storage(s.usedBytes,s.budgetBytes);};
-    view=createPageView({roomId:page.roomId,postLink:o.postLink,archiveExportAllowed:o.archiveExportAllowed,archiveOwnWords:o.archiveOwnWords,archiveSharedTarget:o.archiveSharedTarget,list:o.timeline,controls:o.controls,owner:isOwner,
-      readPost:async id=>await store.readPost(page.roomId,id)??await replica?.requestPost(id)??null,
-      asset:async h=>await store.readAsset(page.roomId,h)??await replica?.requestAsset(h)??null,
-      async change(id,kind){await writer?.change({id,kind});await storage();},
-      async budget(bytes){await store.setBudget(bytes);try{await writer?.enforceBudget();}finally{await storage();}},
-      sound:o.sound,muted:o.muted,liveMedia:o.liveMedia});
+    if(!reuse){
+      const readable=()=>view===mounted&&o.valid();
+      const read=async(local:()=>Promise<Uint8Array|null>,remote:()=>Promise<Uint8Array|null>|undefined)=>{
+        const saved=await local();
+        if(!readable())return null;
+        const bytes=saved??await remote()??null;
+        return readable()?bytes:null;
+      };
+      const mounted:ReturnType<typeof createPageView>=createPageView({roomId:page.roomId,postLink:o.postLink,archiveExportAllowed:o.archiveExportAllowed,archiveOwnWords:o.archiveOwnWords,archiveSharedTarget:o.archiveSharedTarget,list:o.timeline,controls:o.controls,owner:isOwner,
+        readPost:id=>read(()=>store.readPost(page.roomId,id),()=>replica?.requestPost(id)),
+        asset:h=>read(()=>store.readAsset(page.roomId,h),()=>replica?.requestAsset(h)),
+        async change(id,kind){await writer?.change({id,kind});await storage();},
+        async budget(bytes){await store.setBudget(bytes);try{await writer?.enforceBudget();}finally{await storage();}},
+        sound:o.sound,muted:o.muted,liveMedia:o.liveMedia});
+      view=mounted;
+    }
     if(privateKey){
       if(!await store.readPage(page.roomId)&&page.manifest){
         if(!active())return;
         if(!page.manifest.entries.length)await store.commitPage(page.sourceKey,page.manifest,[]);
-        else view.say('Connect a device that holds this page to recover its posts.');
+        else view?.say('Connect a device that holds this page to recover its posts.');
       }
       const grooming=await openPruningJournal(page.roomId);if(!active()){grooming.close();return;}journal=grooming;await grooming.refresh(await store.readPage(page.roomId));
       if(!active())return;
@@ -93,10 +109,21 @@ export function mountKeptPage(o:Options){
       current:active,send:o.send,canServe:()=>active()&&(isOwner||o.forwarding()),canReceive:()=>active(),
       fullReplica:()=>persist&&(isOwner||o.forwarding()),changed:visible});
     for(const peer of o.peers())replica.ready(peer);
-    if(writer&&await store.readPage(page.roomId))await writer.sync();else await replica.refresh();
+    if(writer&&await store.readPage(page.roomId))await writer.sync();
+    else {
+      try{await replica.refresh();}
+      catch(error){if(reuse&&active())visible(null);throw error;}
+    }
     if(active()){await storage();o.render();}
   }
-  onPageConnection(page=>{stop(!!page&&ctx?.roomId===page.roomId&&ctx.sourceKey===page.sourceKey);if(page)void activate(page).catch(e=>{if(ctx===page){report(e);if(!view){o.controls.hidden=false;o.controls.textContent=(e as Error).message;}}});});
+  onPageConnection(page=>{
+    const sameRoom=!!page&&ctx?.roomId===page.roomId&&ctx.sourceKey===page.sourceKey;
+    // The new welcome has authenticated this same guest. Keep its player and copy while replacing its peer transport.
+    const reuse=sameRoom&&!page.privateKey&&!ctx?.privateKey&&ctx?.viewerToken===page.viewerToken&&
+      guestCopy?.persist===(!!keeperBridge()||o.storage())&&o.valid()?guestCopy.store:undefined;
+    if(reuse)stopTransport();else stop(sameRoom);
+    if(page)void activate(page,reuse).catch(e=>{if(ctx===page){report(e);if(!view){o.controls.hidden=false;o.controls.textContent=(e as Error).message;}}});
+  });
   function currentChat(e:FeedEntry){
     const id=textPost(e).id;
     if(!membership.newChat(id))return false;
