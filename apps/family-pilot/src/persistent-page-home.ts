@@ -14,7 +14,7 @@ export function pageHome(actions:{
   return async (available:boolean,canCreate:boolean,tryStartup:boolean)=>{
     if(!area||!select)return;
     area.hidden=!available;
-    if(!available)return;
+    if(!available){const row=el('page-return-controls');if(row)row.hidden=true;return;}
     const version=++revision, bridge=keeperBridge();
     const create=el<HTMLButtonElement>('page-create');if(create)create.disabled=!canCreate||actions.userBusy();
     const attach=el('keeper-attach-controls');if(attach)attach.hidden=!bridge;

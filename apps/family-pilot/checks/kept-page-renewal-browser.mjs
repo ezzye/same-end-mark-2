@@ -148,8 +148,10 @@ try {
   if (!(await controls.isVisible())) await host.locator('button[data-view-target=entry]').first().click();
   await controls.locator('summary').click();
   await host.locator('#page-name').fill('The generated renewal page');
-  await host.locator('#page-list-public').uncheck();
-  await host.locator('#page-create').click();
+  await controls.locator('summary').click();
+  await host.locator('#entry-public').uncheck();
+  await host.bringToFront();
+  await host.locator('#share-create').click();
   await host.waitForFunction(() => document.querySelector('#invite-output')?.value.includes('page=1'));
   const invitation = await host.locator('#invite-output').inputValue();
   const id = new URLSearchParams(new URL(invitation).hash.slice(1)).get('room');
@@ -159,9 +161,7 @@ try {
   assert.equal(hostEpochs[0]?.expiresAtMs,viewerEpochs[0]?.expiresAtMs,'host and guest started in the same transport epoch');
   const firstExpiry = hostEpochs[0].expiresAtMs;
 
-  stage = 'start actual tab capture';
-  await host.bringToFront();
-  await host.locator('#moments-start').click();
+  stage = 'confirm actual tab capture from Home';
   await host.waitForFunction(() => window.__pageRenewalCapture?.stream, null, {timeout:12000});
   const before = await captureState(host);
   assert.deepEqual(before,{calls:1,ended:0,liveKinds:['audio','video'],sameTracks:true,surface:'browser',handle});

@@ -1,3 +1,4 @@
+import { verifyKeeperInstaller } from "./verify-nsis.mjs";
 import { execFileSync } from "node:child_process";
 import { realpathSync, statSync } from "node:fs";
 import { resolve } from "node:path";
@@ -14,6 +15,7 @@ if(process.platform==="darwin"){
   execFileSync("spctl",["--assess","--type","execute",app],{stdio:"inherit"});
   for(const file of [app,installer])execFileSync("xcrun",["stapler","validate",file],{stdio:"inherit"});
 }else if(process.platform==="win32"){
+  console.log("Windows keeper installer integrity", await verifyKeeperInstaller(installer));
   const thumbprint=process.env.KEEPER_PUBLISHER_THUMBPRINT;
   if(!/^[0-9a-f]{40}$/i.test(thumbprint??""))throw Error("Provide the expected Unsigned Media Ltd publisher certificate thumbprint.");
   const check="$ErrorActionPreference='Stop'; $s=Get-AuthenticodeSignature -LiteralPath $env:KEEPER_SIGNED_FILE; if ($s.Status -ne 'Valid' -or $s.SignerCertificate.Thumbprint -ne $env:KEEPER_PUBLISHER_THUMBPRINT) {throw 'Publisher signature did not verify'}";
