@@ -9,11 +9,11 @@
     "start": "electron .",
     "test": "node --test checks/*.test.mjs",
     "smoke": "node checks/smoke.mjs",
-    "dist": "electron-builder --mac --win --publish never",
+    "dist": "electron-builder --publish never",
     "dist:mac": "electron-builder --mac --publish never",
-    "dist:win": "electron-builder --win --x64 --publish never",
+    "dist:win": "node scripts/require-windows.mjs && electron-builder --win --x64 --publish never",
     "release:mac": "electron-builder --mac --publish never -c.forceCodeSigning=true -c.mac.notarize=true -c.dmg.sign=true -c.directories.output=dist-signed/mac",
-    "release:win": "electron-builder --win --x64 --publish never -c.forceCodeSigning=true -c.directories.output=dist-signed/windows",
+    "release:win": "node scripts/require-windows.mjs && electron-builder --win --x64 --publish never -c.forceCodeSigning=true -c.directories.output=dist-signed/windows",
     "verify:release": "node scripts/verify-release.mjs"
   },
   "devDependencies": {
@@ -41,7 +41,8 @@
       }
     ],
     "publish": null,
-    "artifactName": "Same-End-Room-Keeper-${version}-${os}-${arch}.${ext}"
+    "artifactName": "Same-End-Room-Keeper-${version}-${os}-${arch}.${ext}",
+    "afterAllArtifactBuild": "./scripts/verify-nsis.mjs"
   },
   "author": "Unsigned Media Ltd",
   "repository": {

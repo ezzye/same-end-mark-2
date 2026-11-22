@@ -1,12 +1,15 @@
 # Run in a regular interactive Windows desktop session. The fixture only serves loopback HTTP.
 [CmdletBinding()]
 param(
-  [string]$Installer = (Join-Path $PSScriptRoot 'Same-End-Room-Keeper-0.1.0-win-x64.exe'),
+  [Parameter(Mandatory=$true)][string]$Installer,
+  [Parameter(Mandatory=$true)][ValidatePattern('^[a-fA-F0-9]{64}$')][string]$InstallerSha256,
+  [Parameter(Mandatory=$true)][ValidatePattern('^[a-fA-F0-9]{64}$')][string]$UninstallerSha256,
   [string]$Fixture = (Join-Path $PSScriptRoot 'smoke-page.mjs'),
   [string]$Receipt = (Join-Path $PSScriptRoot ('keeper-windows-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.json'))
 )
 $ErrorActionPreference = 'Stop'
-$expected = '0cb8680c233259099276589b15b8657fb8ea5f068b7865c4f000529615d0b9f9'
+$expected = $InstallerSha256.ToLowerInvariant()
+if ($expected -eq '0cb8680c233259099276589b15b8657fb8ea5f068b7865c4f000529615d0b9f9') { throw 'This private installer was withdrawn after an embedded uninstaller integrity failure.' }
 if ($env:OS -ne 'Windows_NT') { throw 'Run this test on Windows.' }
 if (!(Test-Path -LiteralPath $Fixture)) { $Fixture = Join-Path $PSScriptRoot '../checks/smoke-page.mjs' }
 $Installer = (Resolve-Path -LiteralPath $Installer).Path
@@ -98,6 +101,7 @@ finally {
     if ($installed -or (Test-Path -LiteralPath $install)) {
       $uninstaller=Get-ChildItem -LiteralPath $install -Filter 'Uninstall*.exe' | Select-Object -First 1
       if (!$uninstaller) { throw 'The temporary installation lacks its uninstaller.' }
+      if ((Get-FileHash -LiteralPath $uninstaller.FullName -Algorithm SHA256).Hash -ne $UninstallerSha256) { throw 'Installed uninstaller differs from the verified package member. Keep the test directory for diagnosis.' }
       Invoke-InstallTool $uninstaller.FullName ('/S /currentuser _?='+$install)
     }
     $result.loginItemChanged=((Read-LoginSetting) -ne $beforeLogin)
