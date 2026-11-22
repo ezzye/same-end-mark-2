@@ -54,7 +54,7 @@ export interface RecoveryWelcome {
   dispose(): void;
 }
 
-type RecoveryRoom = {roomId: string; sourceKey: string; profile?: string};
+type RecoveryRoom = {roomId: string; sourceKey: string; profile?: string; expectedExpiresAt?: number; expectedDeadlineMono?: number};
 type RecoveryRole = 'host' | 'viewer';
 type RecoveryRejection = 'denied' | 'unconfirmed';
 const accessDenialCodes = new Set(['unauthorized', 'access-denied', 'room-expired']);
@@ -118,7 +118,8 @@ export function awaitRecoveryWelcome(socket: WebSocket, signal: AbortSignal, roo
     function onAbort() { fail('Room recovery cancelled'); }
     function onError() { fail('Room recovery socket unavailable'); }
     function onClose(event: CloseEvent) {
-      if (switching && event.code === 1008 && event.reason === 'Room expired') {
+      if ((switching || role === 'host') && event.code === 1008 && event.reason === 'Room expired') {
+        if (!switching) rejected('denied');
         return fail(new RoomAdmissionError('room-expired', 'This room has ended.'));
       }
       if (event.code === 1008) rejected(event.reason === 'Room expired' ? 'denied' : 'unconfirmed');
@@ -128,7 +129,7 @@ export function awaitRecoveryWelcome(socket: WebSocket, signal: AbortSignal, roo
       if (!welcomed || disposed || socket.readyState !== 1) {
         throw failure ?? new Error('The room connection closed');
       }
-      if (expiresAtMs <= Date.now()) throw new RoomAdmissionError('room-expired', 'This room has ended.');
+      if (expiresAtMs <= Date.now() || (room.expectedDeadlineMono !== undefined && performance.now() >= room.expectedDeadlineMono)) throw new RoomAdmissionError('room-expired', 'This room has ended.');
       if (switching && !hosts.size)
         throw new RoomAdmissionError('room-unavailable', 'The sharer is temporarily away.');
     }
@@ -164,10 +165,19 @@ export function awaitRecoveryWelcome(socket: WebSocket, signal: AbortSignal, roo
             const message = typeof m.message === 'string' ? m.message : 'Could not join this room.';
             return fail(new RoomAdmissionError(m.code, message));
           }
-          if (m.code !== 'room-full') rejected(isRecoveryAccessDenied(m.code) ? 'denied' : 'unconfirmed');
+          if (role === 'host' && isRecoveryAccessDenied(m.code)) {
+            rejected('denied');
+            return fail(new RoomAdmissionError(m.code, m.code === 'room-expired' ? 'This room has ended.' : 'Room access ended.'));
+          }
+          if (m.code !== 'room-full' && !(role === 'host' && m.code === 'owner-active'))
+            rejected(isRecoveryAccessDenied(m.code) ? 'denied' : 'unconfirmed');
           return fail('Room recovery request rejected');
         }
         if (m?.type === 'welcome') {
+          if (role === 'host' && room.expectedExpiresAt !== undefined &&
+              (m.expiresAtMs !== room.expectedExpiresAt || m.expiresAtMs <= Date.now() ||
+               (room.expectedDeadlineMono !== undefined && performance.now() >= room.expectedDeadlineMono)))
+            return fail(new RoomAdmissionError('room-expired', 'This room has ended.'));
           if (roster || !matchesWelcome(m, room, role, priorRevision)) return fail('Invalid room recovery welcome');
           validateWelcomeIceConfig(m);
           try {

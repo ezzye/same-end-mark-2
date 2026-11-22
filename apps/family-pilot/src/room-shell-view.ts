@@ -19,10 +19,28 @@ export function createRoomShellView(document: Document) {
     if (label && label.textContent !== text) label.textContent = text;
   };
   let inRoom = false;
+  let lastRole: RoomRole | null = null;
+  let recovery: 'connecting' | 'waiting' | 'expired' | 'denied' | null = null;
 
   function status(role: RoomRole | null) {
+    lastRole = role;
+    if (recovery) {
+      const labels = {connecting:'Reconnecting…', waiting:'Disconnected · retrying', expired:'Room expired', denied:'Room access ended'};
+      setText('room-status', labels[recovery]);
+      return;
+    }
     const text = role === 'host' ? 'Hosting' : role === 'viewer' ? 'In the room' : inRoom ? 'Reconnecting…' : 'No room joined';
     setText('room-status', text);
+  }
+
+  function hostRecovery(state: typeof recovery) {
+    recovery = state;
+    const button = element<HTMLButtonElement>('host-reconnect');
+    if (button) {
+      button.hidden = state !== 'waiting' && state !== 'connecting';
+      button.disabled = state === 'connecting';
+    }
+    status(lastRole);
   }
 
   function name(title: string) {
@@ -46,6 +64,7 @@ export function createRoomShellView(document: Document) {
   return {
     name,
     status,
+    hostRecovery,
     presence(participants: number | null, connected: number) {
       const people = roomPeopleLabel(participants);
       setText('room-people', people);
@@ -77,6 +96,8 @@ export function createRoomShellView(document: Document) {
     },
     home() {
       inRoom = false;
+      lastRole = null;
+      hostRecovery(null);
       name('');
       captureNotice('');
       move('privacy-disclosure', 'home-privacy-slot');
