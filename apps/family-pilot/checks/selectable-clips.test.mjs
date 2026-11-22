@@ -41,6 +41,8 @@ test('a negotiated newcomer can fetch the first held original while the history 
   await Promise.resolve();
   const offers=sent.filter(({frame})=>frame.type==='clip-have').map(({frame})=>frame.clipIds);
   assert.deepEqual(offers.map(ids=>ids.length),[1,11]);
+  const lastCard=sent.filter(({frame})=>frame.type==='clip-card').at(-1);
+  assert.equal(sent.at(-1).time,lastCard.time,'the final offer accompanies the final description');
   assert.deepEqual(offers.flat().sort(),f.host.list().map(card=>card.clipId).sort());
   assert(sent.every(({time:start})=>sent.filter(({time})=>time>=start&&time<start+1000).length<=5));
  }finally{globalThis.setTimeout=originalTimer;f.host.clear();f.guest.clear()}

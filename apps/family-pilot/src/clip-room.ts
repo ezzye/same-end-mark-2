@@ -312,27 +312,39 @@ const syncing=new Map<string,symbol>(), restoreAnnouncements=new Map<string,Set<
   const authorizeDisk=()=>diskAuthorization??=disk.authorize('');
   let offeredOriginal=false;
   const pendingOriginals:ClipCard[]=[];
+  const flushOriginals=()=>{
+   if(!pendingOriginals.length)return;
+   const batch=pendingOriginals.splice(0);
+   const offerBatch=(diskAuthorized:boolean)=>{
+    if(!live()||!c.canForward())return;
+    const ids=batch.filter(card=>cards.get(card.clipId)===card&&card.expiresAtMs>Date.now()&&
+     (stored.has(card.clipId)||(diskAuthorized&&disk.has(card.clipId)))).map(card=>card.clipId);
+    if(ids.length)send(id,{type:'clip-have',clipIds:ids});
+   };
+   if(batch.some(card=>!stored.has(card.clipId)&&disk.has(card.clipId)))void authorizeDisk().then(offerBatch).catch(()=>{});
+   else offerBatch(false);
+  };
   try{
    purge();
-   for(const card of [...cards.values()].filter(card=>!only||only.has(card.clipId)).sort((a,b)=>b.issuedAtMs-a.issuedAtMs||a.clipId.localeCompare(b.clipId))){
+   const history=[...cards.values()].filter(card=>!only||only.has(card.clipId))
+    .sort((a,b)=>b.issuedAtMs-a.issuedAtMs||a.clipId.localeCompare(b.clipId));
+   for(const [index,card] of history.entries()){
     if(!live())return;
     // The one early original lets a modern newcomer start fetching without
     // doubling the history rate. Legacy peers and periodic renewal use batches.
     const early=expediteOriginal&&!offeredOriginal&&renditionPeers.has(id)&&c.canForward()&&hasLocal(card.clipId);
     if(announceParent(c,id,card,live,authorizeDisk,early)){
      if(early)offeredOriginal=true;
-     else pendingOriginals.push(card);
+     else if(c.canForward()&&hasLocal(card.clipId))pendingOriginals.push(card);
     }
+    // The final description and its inventory go out in the same turn so
+    // a newcomer can choose an older clip as soon as its history arrives.
+    if(pendingOriginals.length===CLIP_INVENTORY_CHUNK||index===history.length-1)flushOriginals();
     await new Promise(r=>setTimeout(r,250));
    }
    if(!live()||!c.canForward())return;
    for(const key of fragments.keys())if(!only||only.has(family(key)))announceFragments(key,id);
-   if(pendingOriginals.some(card=>!stored.has(card.clipId)&&disk.has(card.clipId)))authorizeDisk();
-   const authorized=await diskAuthorization;
-   if(!live()||!c.canForward())return;
-   const ids=pendingOriginals.filter(card=>cards.get(card.clipId)===card&&card.expiresAtMs>Date.now()&&
-    (stored.has(card.clipId)||(authorized&&disk.has(card.clipId)))).map(card=>card.clipId);
-   chunks(ids,part=>{if(live()&&c.canForward())send(id,{type:'clip-have',clipIds:part})});
+   await diskAuthorization;
   }finally{
    if(syncing.get(id)===token){
     syncing.delete(id);
