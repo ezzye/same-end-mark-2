@@ -50,7 +50,7 @@ async function fixture(t,{now,drop} = {}) {
       throw Error('No authorised supplier');
     }};
     const state = {room,peers,arrivals,forward:options.host || false,current:true};
-    const context = {...scope,engine,privateKey:options.host ? identity.privateKey : undefined,selected:options.selected,retained:options.retained,
+    const context = {...scope,engine,privateKey:options.host ? identity.privateKey : undefined,selected:options.selected,retained:options.retained,canOfferPost:options.canOfferPost,
       current:() => state.current,canForward:() => state.forward,changed() {},peers:() => [...peers],
       send(peer,raw) {
         const message = {peer,from:id,frame:JSON.parse(raw)};
@@ -124,6 +124,22 @@ test('a retained peer can supply verified bytes after the source leaves; a room 
   assert.equal(await forward.room.authorizeObject(infoHash),false);
   forward.room.attach({...forward.context,roomId:'X'.repeat(22)});
   assert.equal(forward.room.has(card.stillId),false);
+});
+
+test('a room photo removed from the page is excluded from legacy offers and transfers',async t=>{
+  const f=await fixture(t),removed=new Set();
+  const host=f.member('host',{host:true,canOfferPost:id=>!removed.has(id)}),viewer=f.member('viewer');
+  f.connect(host,viewer);
+  const card=await host.room.publish(capture(3),signal()),hash=card.imageDescriptor.infoHash;
+  assert.equal(host.room.canSend(viewer.id,JSON.stringify(card)),true);
+  assert.equal(await host.room.authorizeObject(hash),true);
+  removed.add(card.stillId);
+  assert.equal(host.room.canSend(viewer.id,JSON.stringify(card)),false);
+  assert.equal(await host.room.authorizeObject(hash),false);
+  assert.equal(await host.room.loadObject(hash),undefined);
+  const newcomer=f.member('newcomer',{selected:()=>card.stillId});
+  f.connect(host,newcomer);
+  assert.deepEqual(newcomer.arrivals,[]);
 });
 
 test('signature and scope reject tampered descriptions, other sources and malformed descriptors',async t => {

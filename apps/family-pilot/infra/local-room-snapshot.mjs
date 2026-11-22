@@ -5,7 +5,7 @@ import {randomBytes, createHmac, timingSafeEqual} from 'node:crypto';
 // One operator process owns this private metadata file. It never contains media or sockets.
 const MAX_BYTES = 16 * 1024 * 1024;
 const FIELDS = ['roomId', 'sourceKey', 'profile', 'expiresAtMs', 'pendingUntil', 'started',
- 'listing', 'listingGeneration', 'listedJoinHash', 'directoryRequests', 'directJoinHash', 'directGeneration', 'directDisabled',
+ 'pageEpoch', 'listing', 'listingGeneration', 'listedJoinHash', 'directoryRequests', 'directJoinHash', 'directGeneration', 'directDisabled',
  'admittedViewerSessions', 'lastHostId', 'sharing', 'publisherRegistry', 'publisherPostIndex', 'memberBindings'];
 const KEYS = new Set([...FIELDS, 'hostHash', 'viewerHash']);
 const hex = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
@@ -16,6 +16,7 @@ function validRoom(room) {
  if (!object(room) || Object.keys(room).some(key => !KEYS.has(key))) return false;
  if (!/^[A-Za-z0-9_-]{22}$/.test(room.roomId) || !/^[A-Za-z0-9_-]{43}$/.test(room.sourceKey)
   || !hex(room.hostHash) || !hex(room.viewerHash) || !integer(room.expiresAtMs)) return false;
+ if (room.pageEpoch !== undefined && room.pageEpoch !== true) return false;
  if (room.profile !== undefined && !['semk2-room/1', 'independent-audio-v2'].includes(room.profile)) return false;
  if (room.pendingUntil != null && !integer(room.pendingUntil)) return false;
  if (room.started !== undefined && typeof room.started !== 'boolean') return false;

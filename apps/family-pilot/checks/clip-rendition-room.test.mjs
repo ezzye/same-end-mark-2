@@ -19,6 +19,30 @@ async function fixture(maxExpiresAtMs,originalMediaBytes=10000){
 }
 const hello=(room,id)=>{room.ready(id);room.receive(id,JSON.stringify({type:'clip-rendition-hello'}));room.receive(id,JSON.stringify({type:'clip-rendition-ack'}))};
 
+test('withdrawing a page video fences its queued offers, directory and objects while preserving common bytes',async()=>{
+ const identity=await createSourceIdentity(),host=createClipRoom(),hostEngine=engine(),removed=new Set();
+ const signal=new AbortController().signal;
+ host.attach({roomId:'room',sourceKey:identity.publicKey,privateKey:identity.privateKey,engine:hostEngine,
+  current:()=>true,peers:()=>['viewer'],send:()=>true,canForward:()=>true,changed(){},canOfferPost:id=>!removed.has(id)});
+ try{
+  const first=await host.publish('First',items(2048),2000,signal),second=await host.publish('Second',items(2048),2000,signal);
+  const common=host.debugSnapshot().cards.find(row=>row.clipId===first.clipId).memory.descriptors[1].infoHash;
+  const inventory=JSON.stringify({type:'clip-have',clipIds:[first.clipId]});
+  assert.equal(host.canSend('viewer',inventory),true);
+  assert.equal(await host.authorizeObject(first.manifest.infoHash),true);
+  removed.add(first.clipId);
+  assert.equal(host.canSend('viewer',JSON.stringify(first)),false);
+  assert.equal(host.canSend('viewer',inventory),false);
+  assert.deepEqual(host.directoryEntries().map(entry=>entry.card.clipId),[second.clipId]);
+  assert.equal(host.canServeHash(first.manifest.infoHash),false);
+  assert.equal(await host.authorizeObject(first.manifest.infoHash),false);
+  assert.equal(await host.loadObject(first.manifest.infoHash),undefined);
+  assert.equal(await host.authorizeObject(common),true);
+  removed.add(second.clipId);
+  assert.equal(await host.authorizeObject(common),false);
+ }finally{host.clear();}
+});
+
 test('hidden signed child shares storage and sends only to capability peers',async()=>{
  const f=await fixture();try{
   f.host.ready('old');f.host.ready('old');assert.equal(f.sent.filter(([id,m])=>id==='old'&&m.type==='clip-rendition-hello').length,1);

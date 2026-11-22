@@ -1,0 +1,39 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {build} from 'esbuild';
+import {createRequire} from 'node:module';
+import {pageContentHash} from '../page-manifest.mjs';
+const built=await build({stdin:{contents:"export * from './src/kept-page-share';export * from './src/public-room-link';export {validSharedPost} from './src/shared-post-reference';",resolveDir:process.cwd()},
+ bundle:true,platform:'node',format:'cjs',write:false});
+const mod={exports:{}};new Function('module','exports','require',built.outputFiles[0].text)(mod,mod.exports,createRequire(import.meta.url));
+const {savedReference,savedReferenceForLive,findSavedPost,savedCaption,checkedSavedLink,savedFile,privatePageLink,validSharedPost}=mod.exports;
+const source='a'.repeat(43),viewer='b'.repeat(43),room='A'.repeat(22);
+const story={title:'',text:'A private sentence',by:'Guest',session:'Family'};
+const entry=(id,kind='text')=>({id,kind,kept:false,sessionId:null,hash:'0'.repeat(64)});
+test('the same archived post keeps its exact room-bound reference across edits and older-than-window placement',async()=>{
+ const posts=Array.from({length:190},(_,i)=>entry('conversation:'+i));
+ const ref=await savedReference(room,posts[1].id);assert(validSharedPost(ref));
+ assert.equal(await findSavedPost(room,posts,ref,()=>true),posts[1].id);
+ assert.equal(await findSavedPost('B'.repeat(22),posts,ref,()=>true),undefined);
+ assert.equal(await findSavedPost(room,posts.slice(2),ref,()=>true),undefined);
+ assert.equal(await savedReferenceForLive(room,'still:'+source+':'+source),await savedReference(room,'photo:'+source));
+ assert.equal(await savedReferenceForLive(room,'clip2:'+source+':'+source+':'+'a'.repeat(64)),await savedReference(room,'clip:'+source));
+});
+test('links contain only the expected viewer grant and exact post; private words need authorship',async()=>{
+ const ref=await savedReference(room,'text:member:1'),url=privatePageLink('https://www.sameend.com',room,source,viewer,ref);
+ assert.equal(checkedSavedLink(url,'https://www.sameend.com',room,ref),url);
+ assert.throws(()=>checkedSavedLink(url+'&hostToken=private','https://www.sameend.com',room,ref));
+ assert.throws(()=>checkedSavedLink(url,'https://another-site.example',room,ref));
+ assert.equal(savedCaption(entry('x'),story,false),'Open this post on Same End.');
+ assert.equal(savedCaption(entry('x'),story,true),story.text);
+ assert.equal(savedCaption(entry('x','clip'),{...story,text:'https://example.org/?token=secret'},true),'Open this post on Same End.');
+});
+test('a private attachment verifies each block and requires continuing permission through preparation',async()=>{
+ const first=Uint8Array.of(1,2),second=Uint8Array.of(3,4),hashes=await Promise.all([first,second].map(pageContentHash));
+ const e={...entry('signed','clip'),assets:hashes},s={...story,mime:'video/mp4'};
+ const bytes=h=>h===hashes[0]?first:second;
+ const file=await savedFile(e,s,async h=>bytes(h),()=>true);
+ assert.equal(file.type,'video/mp4');assert.deepEqual([...new Uint8Array(await file.arrayBuffer())],[1,2,3,4]);
+ await assert.rejects(savedFile(e,s,async()=>first,()=>true),/verified/);
+ let allowed=true;await assert.rejects(savedFile(e,s,async h=>{allowed=false;return bytes(h);},()=>allowed),/unavailable/);
+});

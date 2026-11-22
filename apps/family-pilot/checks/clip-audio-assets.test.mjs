@@ -14,12 +14,12 @@ function engine(remote){
     async put(input){const bytes=input.bytes.slice(),{info}=await buildObjectInfo(bytes);const descriptor={kind:input.kind,track:input.track,sequence:input.sequence,mediaStartMs:input.mediaStartMs,durationMs:input.durationMs,mime:input.mime,codecConfigId:input.codecConfigId,lengthBytes:bytes.length,infoHash:await hash('SHA-1',info),sha256:await hash('SHA-256',bytes)};cache.set(descriptor.infoHash,bytes);return descriptor},
     async fetch(d){fetches++;const bytes=cache.get(d.infoHash)||remote?.cache.get(d.infoHash);if(!bytes)throw Error('missing');cache.set(d.infoHash,bytes.slice());return bytes.slice()}};
 }
-async function setup(){
+async function setup(canOfferPost){
   globalThis.__inspectAudio=async bytes=>{if(bytes[0]===99)throw Error('invalid audio');return {durationMs:9000}};
   const identity=await createSourceIdentity(),now=Date.now(),parent=await signClipCard({type:'clip-card',version:'semk2-clip/1',roomId:'room',sourceKey:identity.publicKey,clipId:randomKey(),caption:'parent',issuedAtMs:now,expiresAtMs:now+120000,durationMs:10000,totalBytes:5,objectCount:2,manifest:{kind:'init',track:'muxed',sequence:0,mediaStartMs:0,durationMs:0,mime:'application/vnd.same-end.clip+json',codecConfigId:'clip-manifest/1',lengthBytes:100,infoHash:'a'.repeat(40),sha256:'b'.repeat(64)}},identity.privateKey);
   const hostEngine=engine(),guestEngine=engine(hostEngine),host=createClipAudioAssets(),guest=createClipAudioAssets(),wires=[];
   let parentLive=true,forward=true;
-  const common={roomId:'room',sourceKey:identity.publicKey,current:()=>true,card:id=>parentLive&&id===parent.clipId?parent:undefined,changed(){},canForward:()=>forward};
+  const common={roomId:'room',sourceKey:identity.publicKey,current:()=>true,card:id=>parentLive&&id===parent.clipId?parent:undefined,changed(){},canForward:()=>forward,canOfferPost};
   host.attach({...common,engine:hostEngine,privateKey:identity.privateKey,peers:()=>['guest'],send:(_p,raw)=>{wires.push(JSON.parse(raw));return true}});
   guest.attach({...common,engine:guestEngine,peers:()=>['host'],send:()=>true});
   return {identity,parent,hostEngine,guestEngine,host,guest,wires,set parentLive(v){parentLive=v},set forward(v){forward=v}};
@@ -62,6 +62,20 @@ test('parent removal revokes local audio and rejects stale queued claims',async(
  const f=await setup(),card=await publish(f),have=JSON.stringify({type:'clip-audio-asset-have',clipIds:[card.clipId]});
  assert(f.host.canSend('guest',have));f.parentLive=false;assert.equal(f.host.has(card.clipId),false);
  assert.equal(f.host.canSend('guest',have),false);assert.equal(f.host.canServeHash(card.audioDescriptor.infoHash),false);
+ f.host.clear();f.guest.clear();
+});
+
+test('a page can revoke audio offers and objects independently of the retained video parent',async()=>{
+ let offer=true;
+ const f=await setup(()=>offer),card=await publish(f),hash=card.audioDescriptor.infoHash;
+ const inventory=JSON.stringify({type:'clip-audio-asset-have',clipIds:[card.clipId]});
+ assert.equal(f.host.canSend('guest',inventory),true);
+ assert.equal(f.host.canServeHash(hash),true);
+ offer=false;
+ assert.equal(f.host.canSend('guest',JSON.stringify(card)),false);
+ assert.equal(f.host.canSend('guest',inventory),false);
+ assert.equal(f.host.canServeHash(hash),false);
+ assert.equal(await f.host.authorizeObject(hash),false);
  f.host.clear();f.guest.clear();
 });
 

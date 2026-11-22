@@ -1,0 +1,16 @@
+export const PAGE_MANIFEST_LIMIT_BYTES:number;
+export const PAGE_ENTRY_LIMIT:number;
+export const PAGE_REFERENCE_LIMIT:number;
+export type PageEntry={id:string;kind:string;hash:string;kept:boolean;sessionId:string|null;assets?:string[];createdAtMs?:number};
+export type PageHead={revision:number;hash:string;roomId?:string;sourceKey?:string};
+export type PageProof={roomId:string;revision:number;previousHash:string|null;hash:string;signature:string};
+export type PageManifest=PageProof & {version:'same-end-page/1'; entries:PageEntry[]};
+export function pageContentHash(value:unknown):Promise<string>;
+export function pageRoomId(sourceKey:string):Promise<string>;
+export function pageProof(manifest:PageManifest):PageProof;
+export function verifyPageProof(proof:PageProof,sourceKey:string):Promise<boolean>;
+export function signPageManifest(value:Pick<PageManifest,'roomId'|'revision'|'previousHash'|'entries'>,privateKey:CryptoKey):Promise<PageManifest>;
+export function verifyPageManifest(manifest:unknown,sourceKey:string,expectedHead?:PageHead):Promise<boolean>;
+export function signPageBytes(privateKey:CryptoKey,bytes:Uint8Array):Promise<string>;
+export function verifyPageBytes(sourceKey:string,bytes:Uint8Array,signature:string):Promise<boolean>;
+export function pageChallengeBytes(challenge:string,proof:PageProof):Uint8Array;

@@ -1,0 +1,336 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtemp,rm,readFile} from 'node:fs/promises';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
+import {build} from 'esbuild';
+import WebSocket from 'ws';
+import {createControlServer} from '../server.mjs';
+import {makeAdapter} from '../infra/aws-control.mjs';
+import {makeStateStore} from '../infra/state-store.mjs';
+import {ROOM_LIFETIME_MS} from '../room-lifetime.mjs';
+import {pageRoomId,pageProof,pageContentHash,signPageManifest,verifyPageManifest,pageChallengeBytes,signPageBytes} from '../page-manifest.mjs';
+const compiled=await build({entryPoints:['src/page-coordinator.ts'],bundle:true,format:'esm',platform:'node',write:false});
+const client=await import('data:text/javascript;base64,'+Buffer.from(compiled.outputFiles[0].contents).toString('base64'));
+const secret='Z'.repeat(43);
+const origin='https://example.lambda-url.eu-west-2.on.aws';
+async function identity() {
+  const keys=await crypto.subtle.generateKey('Ed25519',false,['sign','verify']);
+  const sourceKey=Buffer.from(await crypto.subtle.exportKey('raw',keys.publicKey)).toString('base64url');
+  const roomId=await pageRoomId(sourceKey);
+  const entries=[{id:'first-post',kind:'chat',hash:await pageContentHash({text:'Hello'}),kept:false,sessionId:null}];
+  const manifest=await signPageManifest({roomId,revision:1,previousHash:null,entries},keys.privateKey);
+  return {roomId,sourceKey,privateKey:keys.privateKey,manifest};
+}
+function cloud(adapterOptions={}) {
+  let time=Date.now();
+  const rows=new Map(),store={
+    async *listedRoomKeys(){yield [...rows].filter(([,row])=>row.listedDirectory).map(([key])=>key);},
+    async get(key){return structuredClone(rows.get(key));},
+    async transact(ops){
+      if(ops.some(op=>op.expected!==rows.get(op.key)?.version))return false;
+      for(const op of ops)if(!op.check) {
+        if(op.remove)rows.delete(op.key);
+        else rows.set(op.key,{version:(op.expected??0)+1,data:structuredClone(op.data),expiresAtMs:op.expiresAtMs,listedDirectory:op.listedDirectory});
+      }
+      return true;
+    }
+  };
+  const sent=[];
+  const adapter=makeAdapter({store,secret,post:async(id,body)=>{sent.push([id,JSON.parse(body)]);},disconnect:async()=>{},now:()=>time,signalUrl:'wss://example.test',...adapterOptions});
+  const http=async(body,path='/api/page',headers={})=>{
+    const reply=await adapter({rawPath:path,requestContext:{domainName:new URL(origin).host,http:{method:'POST'}},headers:{origin,...headers},body:JSON.stringify(body)});
+    return {status:reply.statusCode,data:JSON.parse(reply.body)};
+  };
+  const options={createKey:secret,fetch:async(path,init)=>{
+    const {status,data}=await http(JSON.parse(init.body),path,Object.fromEntries(new Headers(init.headers)));
+    return Response.json(data,{status});
+  }};
+  const listed=async()=>JSON.parse((await adapter({rawPath:'/api/directory',queryStringParameters:{includeAway:'1'},
+    requestContext:{domainName:new URL(origin).host,http:{method:'GET'}},headers:{origin}})).body).rooms;
+  const prepareJoin=async(epoch,role,id,viewerSessionKey)=>{
+    const auth={roomId:epoch.roomId,sourceKey:epoch.sourceKey,profile:epoch.profile,roomChatVersion:1,...(viewerSessionKey?{viewerSessionKey}:{}),token:role==='host'?epoch.hostToken:epoch.viewerToken,forwarding:true};
+    const ticket=await http(auth,'/api/socket-ticket');
+    assert.equal(ticket.status,200);
+    const connect=await adapter({requestContext:{routeKey:'$connect',connectionId:id},headers:{origin,'sec-websocket-protocol':'semk2, '+ticket.data.ticket}});
+    assert.equal(connect.statusCode,200);
+    const {viewerSessionKey:sessionKey,...frame}=auth;
+    return ()=>adapter({requestContext:{routeKey:'$default',connectionId:id},body:JSON.stringify({type:'auth',...frame})});
+  };
+  const join=async(...args)=>{
+    const auth=await prepareJoin(...args),welcome=await auth();
+    assert.equal(welcome.statusCode,200);
+  };
+  return {options,http,rows,listed,join,prepareJoin,sent,advance:ms=>{time+=ms;}};
+}
+async function openBody(page,challenge) {
+  const {sourceKey,roomId,privateKey,manifest}=page,proof=pageProof(manifest);
+  return {action:'open',roomId,sourceKey,proof,challenge,signature:await signPageBytes(privateKey,pageChallengeBytes(challenge,proof))};
+}
+test('manifest seals post order, content, keeps, sessions, metadata, source key and expected room head',async()=>{
+  const p=await identity(), {roomId,sourceKey,privateKey}=p;
+  assert.equal(await verifyPageManifest(p.manifest,sourceKey),true);
+  const second={...p.manifest.entries[0],id:'picture',kind:'photo',createdAtMs:403,sessionId:'night-one',assets:[await pageContentHash(new Uint8Array([3,5]))]};
+  const manifest=await signPageManifest({roomId,revision:2,previousHash:p.manifest.hash,entries:[...p.manifest.entries,second]},privateKey);
+  assert.ok(await verifyPageManifest(manifest,sourceKey,{revision:2,hash:manifest.hash}));
+  assert.equal(await verifyPageManifest(manifest,sourceKey,p.manifest),false);
+  for(const mutate of [m=>m.entries.reverse(),m=>m.entries[1].assets.pop(),m=>m.entries.pop(),m=>m.entries[0].kept=true,m=>m.entries[1].sessionId=null,m=>m.entries[1].createdAtMs++,m=>m.revision++,m=>m.entries[1].hash='a'.repeat(64)]){
+    const candidate=structuredClone(manifest);mutate(candidate);
+    assert.equal(await verifyPageManifest(candidate,sourceKey),false);
+  }
+  assert.equal(await verifyPageManifest(manifest,(await identity()).sourceKey),false);
+  await assert.rejects(signPageManifest({roomId,revision:1,previousHash:null,entries:[second,second]},privateKey));
+  assert.equal(await pageContentHash({b:2,a:1}),await pageContentHash({a:1,b:2}));
+});
+test('signed nonce is room scoped, short-lived and single use; only the owner can register',async()=>{
+  const f=cloud(),p=await identity(),q=await identity();
+  const ask=()=>f.http({action:'challenge',roomId:p.roomId},undefined,{'x-create-key':secret});
+  assert.equal((await f.http({action:'challenge',roomId:p.roomId})).status,403);
+  assert.equal(await client.readPageHead(p.roomId,f.options),null);
+  const {data:{challenge}}=await ask();
+  const body=await openBody(p,challenge), key={'x-create-key':secret};
+  assert.equal((await f.http({...body,...await openBody(q,challenge)},undefined,key)).status,403);
+  assert.equal((await f.http({...body,signature:(await openBody(q,challenge)).signature},undefined,key)).status,403);
+  assert.equal((await f.http(body)).status,403);
+  assert.equal((await f.http(body,undefined,key)).status,200);
+  assert.equal((await f.http(body,undefined,key)).status,409);
+  const next=await ask(),late=await openBody(p,next.data.challenge);
+  f.advance(60001);
+  assert.equal((await f.http(late,undefined,key)).status,403);
+  assert.deepEqual(Object.keys(f.rows.get('PAGE#'+p.roomId).data).sort(),['hash','revision','roomId','sourceKey']);
+  assert.equal(f.rows.get('PAGE#'+p.roomId).expiresAtMs,undefined);
+  assert.ok(!JSON.stringify([...f.rows]).includes('first-post'));
+});
+test('concurrent signed writers have one successor; a stale owner cannot reopen or publish; recovery can register the current signed disk head',async()=>{
+  const f=cloud(),p=await identity(),root=p.manifest;
+  const originalEpoch=await client.openPageEpoch(p.sourceKey,p.privateKey,root,f.options);
+  const forks=await Promise.all([[],[{...root.entries[0],kept:true}]].map(entries=>signPageManifest({roomId:p.roomId,revision:2,previousHash:root.hash,entries},p.privateKey)));
+  const results=await Promise.allSettled(forks.map(m=>client.publishPageHead(m,f.options)));
+  assert.deepEqual(results.map(r=>r.status).sort(),['fulfilled','rejected']);
+  const current=forks[results.findIndex(r=>r.status==='fulfilled')];
+  const head=await client.readPageHead(p.roomId,f.options);
+  assert.ok(await verifyPageManifest(current,p.sourceKey,head));
+  assert.equal(await verifyPageManifest(root,p.sourceKey,head),false);
+  assert.deepEqual(await client.publishPageHead(current,f.options),head);
+  await assert.rejects(client.publishPageHead(root,f.options),{status:409});
+  await assert.rejects(client.openPageEpoch(p.sourceKey,p.privateKey,root,f.options),{status:409});
+  const gap=await signPageManifest({roomId:p.roomId,revision:4,previousHash:head.hash,entries:[]},p.privateKey);
+  await assert.rejects(client.publishPageHead(gap,f.options),{status:409});
+  const restored=cloud();
+  await assert.rejects(client.openPageEpoch(p.sourceKey,p.privateKey,current,{...restored.options,createKey:undefined,registration:'X'.repeat(43)}),{status:403});
+  await client.openPageEpoch(p.sourceKey,p.privateKey,current,{...restored.options,createKey:undefined,registration:originalEpoch.registration});
+  assert.deepEqual(await client.readPageHead(p.roomId,restored.options),head);
+});
+test('an invited peer can renew an expired epoch; public head access discloses no join grant, and old host credentials expire',async()=>{
+  const f=cloud(),p=await identity();
+  const first=await client.openPageEpoch(p.sourceKey,p.privateKey,p.manifest,f.options);
+  await assert.rejects(client.readPageEpoch(p.roomId,'q'.repeat(43),f.options),{status:403});
+  const head=await client.readPageHead(p.roomId,f.options);
+  assert.deepEqual(Object.keys(head).sort(),['hash','revision','roomId','sourceKey']);
+  f.advance(ROOM_LIFETIME_MS+1);
+  const renewed=await client.readPageEpoch(p.roomId,first.viewerToken,f.options);
+  assert.equal('hostToken' in renewed,false);assert.equal('registration' in renewed,false);
+  assert.ok(renewed.expiresAtMs>first.expiresAtMs);
+  const ticket=token=>f.http({roomId:p.roomId,sourceKey:p.sourceKey,profile:renewed.profile,roomChatVersion:1,token,forwarding:true},'/api/socket-ticket');
+  assert.equal((await ticket(first.hostToken)).status,403);
+  assert.equal((await ticket(renewed.viewerToken)).status,200);
+  const host=await client.openPageEpoch(p.sourceKey,p.privateKey,p.manifest,{...f.options,createKey:undefined});
+  assert.equal((await ticket(host.hostToken)).status,200);
+  assert.notEqual(host.hostToken,first.hostToken);
+  assert.equal(host.viewerToken,first.viewerToken);
+  assert.deepEqual(await client.readPageHead(p.roomId,f.options),head);
+});
+test('concurrent page guests can spill into a new membership page before expired DynamoDB rows are deleted',async()=>{
+  const f=cloud(),p=await identity();
+  const original=await client.openPageEpoch(p.sourceKey,p.privateKey,p.manifest,f.options);
+  const fill=async(epoch,prefix)=>{
+    for(let burst=0;burst<3;burst++){
+      // Leave space for normal ticket admission throttling while overlapping guest joins.
+      const ids=Array.from({length:11},(_,j)=>`${prefix}-${burst*11+j}`);
+      for(let i=0;i<ids.length;i+=3)await Promise.all(ids.slice(i,i+3).map(id=>f.join(epoch,'viewer',id)));
+      f.advance(10001);
+    }
+  };
+  await fill(original,'old');
+  const overflow=`ROOM-PAGE#${p.roomId}#members#`;
+  assert.equal(Object.keys(f.rows.get(overflow+original.expiresAtMs+'#0').data).length,1);
+  f.advance(ROOM_LIFETIME_MS);
+  const [renewed,other]=await Promise.all([client.readPageEpoch(p.roomId,original.viewerToken,f.options),client.readPageEpoch(p.roomId,original.viewerToken,f.options)]);
+  assert.equal(other.expiresAtMs,renewed.expiresAtMs);
+  await fill(renewed,'new');
+  assert.equal(Object.keys(f.rows.get(overflow+original.expiresAtMs+'#0').data).length,1);
+  assert.equal(Object.keys(f.rows.get(overflow+renewed.expiresAtMs+'#0').data).length,1);
+  assert.equal(f.rows.get('ROOM#'+p.roomId).data.participantCount,33);
+});
+test('a public opt-in keeps its Home card across expired epochs; its revocable listing grant never becomes the private invitation',async()=>{
+  const f=cloud(),p=await identity();
+  const first=await client.openPageEpoch(p.sourceKey,p.privateKey,p.manifest,f.options);
+  assert.deepEqual(await f.listed(),[]);
+  await f.join(first,'host','host-one');
+  const listing=(hostToken,listed)=>f.http({action:'listing',roomId:p.roomId,hostToken,listed,
+    ...(listed?{title:'Our evenings',description:'A family page',host:'Host',openDirect:true}:{})},'/api/directory');
+  assert.equal((await listing(first.hostToken,true)).status,200);
+  const initial=(await f.listed())[0];
+  assert.equal(initial.title,'Our evenings');
+  assert.equal(initial.pageSource,p.sourceKey);
+  assert.notEqual(initial.share,first.viewerToken);
+  f.advance(ROOM_LIFETIME_MS+1);
+  const offline=(await f.listed())[0];
+  assert.equal(offline.availability,'host-away');
+  assert.equal(offline.share,undefined);
+  assert.equal(offline.expiresAtMs,undefined);
+  const viewer=await client.readPageEpoch(p.roomId,initial.share,f.options);
+  assert.equal(viewer.viewerToken,initial.share);
+  assert.equal(viewer.hostToken,undefined);
+  const viewerSessionKey='K'.repeat(43);
+  await f.join(viewer,'viewer','replica-one',viewerSessionKey);
+  const withVisitor=(await f.listed())[0];
+  assert.equal(withVisitor.share,initial.share);
+  assert.equal(withVisitor.participants,1);
+  const returned=await client.openPageEpoch(p.sourceKey,p.privateKey,p.manifest,f.options);
+  await f.join(returned,'host','host-two');
+  assert.equal((await listing(returned.hostToken,false)).status,200);
+  assert.deepEqual(await f.listed(),[]);
+  await assert.rejects(client.readPageEpoch(p.roomId,initial.share,f.options),{status:403});
+  const staleTicket=await f.http({roomId:p.roomId,sourceKey:p.sourceKey,profile:first.profile,roomChatVersion:1,
+    token:initial.share,viewerSessionKey,resume:true,forwarding:true},'/api/socket-ticket');
+  assert.equal(staleTicket.status,403,'remembered session cannot renew the withdrawn listing token');
+  const another=await identity();
+  await client.openPageEpoch(another.sourceKey,another.privateKey,another.manifest,f.options);
+  await assert.rejects(client.readPageEpoch(another.roomId,initial.share,f.options),{status:403});
+  assert.equal((await client.readPageEpoch(p.roomId,first.viewerToken,f.options)).viewerToken,first.viewerToken);
+  assert.equal((await listing(returned.hostToken,true)).status,200);
+  const replacement=(await f.listed())[0];
+  assert.notEqual(replacement.share,initial.share);
+  const revoked=await f.http({action:'direct-revoke',roomId:p.roomId,hostToken:returned.hostToken},'/api/directory');
+  assert.equal(revoked.status,200);
+  await assert.rejects(client.readPageEpoch(p.roomId,replacement.share,f.options),{status:403});
+});
+test('an approved Home request opens only the current lasting-page epoch using its own grant',async()=>{
+  const f=cloud(),p=await identity();
+  const owner=await client.openPageEpoch(p.sourceKey,p.privateKey,p.manifest,f.options);
+  await f.join(owner,'host','owner');
+  const directory=(action,body)=>f.http({roomId:p.roomId,action,...body},'/api/directory');
+  const list={hostToken:owner.hostToken,listed:true,title:'Our page',description:'Public listing',host:'Owner'};
+  assert.equal((await directory('listing',list)).status,200);
+  assert.equal((await directory('direct-revoke',{hostToken:owner.hostToken})).status,200);
+  const {data:{id,token}}=await directory('request',{name:'Friend',message:'May I join?'});
+  await assert.rejects(client.readPageEpoch(p.roomId,token,f.options),{status:403});
+  assert.equal((await directory('review',{hostToken:owner.hostToken,id,decision:'approved'})).status,200);
+  const status=await directory('status',{id,token});
+  assert.deepEqual(status.data,{status:'approved',sourceKey:p.sourceKey,profile:owner.profile,persistentPage:true});
+  const viewer=await client.readPageEpoch(p.roomId,token,f.options);
+  assert.equal(viewer.viewerToken,token);
+  assert.notEqual(viewer.viewerToken,owner.viewerToken);
+  assert.equal(viewer.hostToken,undefined);
+  assert.equal(viewer.expiresAtMs,owner.expiresAtMs);
+  await f.join(viewer,'viewer','friend');
+  assert.ok(f.sent.some(([id,frame])=>id==='friend'&&frame.type==='welcome'&&frame.role==='viewer'));
+  assert.equal((await directory('listing',{hostToken:owner.hostToken,listed:false})).status,200);
+  assert.equal((await directory('listing',list)).status,200);
+  await assert.rejects(client.readPageEpoch(p.roomId,token,f.options),{status:403});
+  const next=await directory('request',{name:'Second friend',message:'May I join?'});
+  assert.equal((await directory('review',{hostToken:owner.hostToken,id:next.data.id,decision:'approved'})).status,200);
+  f.advance(ROOM_LIFETIME_MS+1);
+  await assert.rejects(client.readPageEpoch(p.roomId,next.data.token,f.options),{status:403});
+  assert.ok((await client.readPageEpoch(p.roomId,owner.viewerToken,f.options)).expiresAtMs>owner.expiresAtMs);
+});
+test('withdrawal while a page guest is awaiting TURN issues no welcome or peer membership',{timeout:5000},async t=>{
+  const started=Promise.withResolvers(),held=Promise.withResolvers();
+  let hold=false;
+  const f=cloud({turnProvider:()=>{if(!hold)return null;started.resolve();return held.promise;}}),p=await identity();
+  t.after(()=>held.resolve(null));
+  const owner=await client.openPageEpoch(p.sourceKey,p.privateKey,p.manifest,f.options);
+  await f.join(owner,'host','owner');
+  const directory=body=>f.http({roomId:p.roomId,hostToken:owner.hostToken,action:'listing',...body},'/api/directory');
+  assert.equal((await directory({listed:true,title:'Our page',description:'Public listing',host:'Owner',openDirect:true})).status,200);
+  const token=(await f.listed())[0].share,viewer=await client.readPageEpoch(p.roomId,token,f.options);
+  const auth=await f.prepareJoin(viewer,'viewer','waiting-friend');
+  hold=true;
+  const result=auth();
+  await started.promise;
+  const guest=f.rows.get('ROOM#'+p.roomId).data.members['waiting-friend'];
+  assert.equal(guest.ready,false);
+  assert.equal((await directory({listed:false})).status,200);
+  held.resolve(null);
+  assert.equal((await result).statusCode,403);
+  assert.ok(!f.sent.some(([id,frame])=>(id==='waiting-friend'&&frame.type==='welcome')||(frame.type==='peer-joined'&&frame.peer.id===guest.id)));
+  assert.equal(f.rows.get('ROOM#'+p.roomId).data.members['waiting-friend'],undefined);
+});
+test('DynamoDB durable head command omits TTL while transport records retain TTL',async()=>{
+  let sent;class Command{constructor(input){this.input=input;}}
+  const s=makeStateStore({db:{send:async command=>{sent=command.input;}},table:'test',TransactWriteItemsCommand:Command});
+  await s.transact([{key:'PAGE#x',data:{},durable:true},{key:'ROOM#x',data:{},expiresAtMs:10000}]);
+  assert.equal('ttl' in sent.TransactItems[0].Put.Item,false);
+  assert.equal(sent.TransactItems[1].Put.Item.ttl.N,'10');
+});
+test('local HTTP owner and peer survive an actual coordinator restart from authenticated snapshots',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'same-end-page-'));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  let service;
+  const stateFile=join(dir,'control.json');
+  async function start(){
+    service=createControlServer({stateFile,testMode:true,createSecret:secret});
+    await new Promise((resolve,reject)=>service.server.once('error',reject).listen(0,'127.0.0.1',resolve));
+    const base='http://127.0.0.1:'+service.server.address().port;
+    return {fetch:(path,init)=>fetch(base+path,init)};
+  }
+  t.after(async()=>{if(service?.server.listening)await service.close();});
+  const p=await identity(),options=await start();
+  const epoch=await client.openPageEpoch(p.sourceKey,p.privateKey,p.manifest,options);
+  const revised=await signPageManifest({roomId:p.roomId,revision:2,previousHash:p.manifest.hash,entries:[]},p.privateKey);
+  const latest=await client.publishPageHead(revised,options);
+  await service.close();
+  const reopened=await start();
+  assert.deepEqual(await client.readPageHead(p.roomId,reopened),latest);
+  await assert.rejects(client.openPageEpoch(p.sourceKey,p.privateKey,p.manifest,reopened),{status:409});
+  assert.equal((await client.readPageEpoch(p.roomId,epoch.viewerToken,reopened)).expiresAtMs,epoch.expiresAtMs);
+  const ws=new WebSocket('ws://127.0.0.1:'+service.server.address().port+'/signal');
+  const welcome=await new Promise((resolve,reject)=>{
+    ws.once('error',reject);
+    ws.once('open',()=>ws.send(JSON.stringify({type:'auth',roomId:p.roomId,token:epoch.viewerToken,sourceKey:p.sourceKey,
+      profile:epoch.profile,forwarding:true,roomChatVersion:1})));
+    ws.once('message',data=>resolve(JSON.parse(data)));
+  });
+  assert.equal(welcome.type,'welcome');
+  assert.equal(welcome.role,'viewer');
+  assert.equal(welcome.peers.length,0);
+  ws.close();
+  const host=new WebSocket('ws://127.0.0.1:'+service.server.address().port+'/signal');
+  const authenticated=await new Promise((resolve,reject)=>{
+    host.once('error',reject);host.once('open',()=>host.send(JSON.stringify({type:'auth',roomId:p.roomId,
+      token:epoch.hostToken,sourceKey:p.sourceKey,profile:epoch.profile,forwarding:true,roomChatVersion:1})));
+    host.once('message',data=>resolve(JSON.parse(data)));
+  });
+  assert.equal(authenticated.role,'host');
+  const publishListing={action:'listing',roomId:p.roomId,hostToken:epoch.hostToken,listed:true,title:'Our page',description:'Public listing',host:'Owner',openDirect:true};
+  const listed=await reopened.fetch('/api/directory',{method:'POST',body:JSON.stringify(publishListing)});
+  assert.equal(listed.status,200);
+  const directory=async body=>{
+    const response=await reopened.fetch('/api/directory',{method:'POST',body:JSON.stringify({roomId:p.roomId,...body})});
+    assert.equal(response.status,200);
+    return response.json();
+  };
+  const request=await directory({action:'request',name:'Friend',message:'May I join?'});
+  await directory({action:'review',id:request.id,decision:'approved',hostToken:epoch.hostToken});
+  const status=await directory({action:'status',id:request.id,token:request.token});
+  assert.equal(status.persistentPage,true);
+  assert.equal((await client.readPageEpoch(p.roomId,request.token,reopened)).viewerToken,request.token);
+  const live=(await (await reopened.fetch('/api/directory?includeAway=1')).json()).rooms[0];
+  assert.ok(live.share);
+  await service.close();
+  const noPeers=await start();
+  const offline=(await (await noPeers.fetch('/api/directory?includeAway=1')).json()).rooms[0];
+  assert.equal(offline.availability,'host-away');assert.equal(offline.participants,0);assert.equal(offline.share,undefined);
+  // Expire this disposable test lease so only the independent directory and head snapshots survive.
+  service.rooms.get(p.roomId).expiresAtMs=Date.now()-1;
+  await noPeers.fetch('/api/directory?includeAway=1');await service.close();
+  const cold=await start();
+  const saved=(await (await cold.fetch('/api/directory?includeAway=1')).json()).rooms[0];
+  assert.equal(saved.title,'Our page');assert.equal(saved.share,undefined);
+  const admitted=await client.readPageEpoch(p.roomId,live.share,cold);
+  assert.ok(admitted.expiresAtMs>epoch.expiresAtMs);
+  assert.equal(admitted.viewerToken,live.share);
+  assert.notEqual(admitted.viewerToken,epoch.viewerToken);
+  assert.ok(!(await readFile(stateFile+'.pages','utf8')).includes('first-post'));
+});

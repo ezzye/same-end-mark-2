@@ -1,0 +1,52 @@
+{
+  "name": "same-end-room-keeper",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Keeps a Same End room open on the owner's computer.",
+  "type": "module",
+  "main": "src/main.mjs",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test checks/*.test.mjs",
+    "smoke": "node checks/smoke.mjs",
+    "dist": "electron-builder --mac --win --publish never",
+    "dist:mac": "electron-builder --mac --publish never",
+    "dist:win": "electron-builder --win --x64 --publish never",
+    "release:mac": "electron-builder --mac --publish never -c.forceCodeSigning=true -c.mac.notarize=true -c.dmg.sign=true -c.directories.output=dist-signed/mac",
+    "release:win": "electron-builder --win --x64 --publish never -c.forceCodeSigning=true -c.directories.output=dist-signed/windows",
+    "verify:release": "node scripts/verify-release.mjs"
+  },
+  "devDependencies": {
+    "electron": "45.4.1",
+    "electron-builder": "^26.0.0"
+  },
+  "build": {
+    "appId": "com.sameend.roomkeeper",
+    "productName": "Same End",
+    "files": [
+      "src/**",
+      "assets/**"
+    ],
+    "mac": {
+      "target": "dmg",
+      "category": "public.app-category.social-networking"
+    },
+    "win": {
+      "target": "nsis"
+    },
+    "extraResources": [
+      {
+        "from": "../family-pilot/page-manifest.mjs",
+        "to": "page-manifest.mjs"
+      }
+    ],
+    "publish": null,
+    "artifactName": "Same-End-Room-Keeper-${version}-${os}-${arch}.${ext}"
+  },
+  "author": "Unsigned Media Ltd",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ezzye/same-end-mark-2.git",
+    "directory": "apps/room-keeper"
+  }
+}

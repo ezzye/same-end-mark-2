@@ -1,0 +1,92 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {build} from 'esbuild';
+import {createHash} from 'node:crypto';
+import {indexedDB,IDBKeyRange} from 'fake-indexeddb';
+import * as auth from '../page-manifest.mjs';
+const bundled=await build({stdin:{contents:"export * from './src/kept-page-store';export * from './src/kept-page-replica';",resolveDir:process.cwd()},
+ bundle:true,platform:'node',format:'esm',write:false});
+const {openKeptPageStore,createMemoryKeptPageStore,createKeptPageReplica,recoverKeptPageHead,purgeKeptGuestCopy}=await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64'));
+const text=s=>new TextEncoder().encode(s);
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+async function until(read,ms=4000){const end=Date.now()+ms;while(Date.now()<end){if(await read())return;await sleep(12);}assert.fail('condition timed out');}
+async function owner(){
+  const pair=await crypto.subtle.generateKey('Ed25519',false,['sign','verify']);
+  const source=Buffer.from(await crypto.subtle.exportKey('raw',pair.publicKey)).toString('base64url'),roomId=await auth.pageRoomId(source);
+  const sign=(entries,old)=>auth.signPageManifest({entries,roomId,revision:(old?.revision??0)+1,previousHash:old?.hash??null},pair.privateKey);
+  return {source,roomId,sign};
+}
+const hash=(bytes,algo)=>createHash(algo).update(bytes).digest('hex');
+test('willing IDB replica resumes sparse bytes, hides removals before next copy, and CAS recovery confirms exact successor',async()=>{
+  globalThis.indexedDB=indexedDB;globalThis.IDBKeyRange=IDBKeyRange;
+  const {source,roomId,sign}=await owner(),store=await openKeptPageStore();
+  const a=text('retained'),b=text('removed'),ha=await auth.pageContentHash(a),hb=await auth.pageContentHash(b);
+  const e=(id,h)=>({id,kind:'text',hash:h,kept:false,sessionId:null});
+  const first=await sign([e('a',ha),e('b',hb)]), second=await sign([e('a',ha)],first);
+  await store.prepareReplica(source,first,first);
+  assert.equal(await store.readPost(roomId,'a'),null);
+  await store.putReplicaContent(roomId,first.hash,ha,a);await store.putReplicaContent(roomId,first.hash,hb,b);
+  const reopened=await openKeptPageStore();assert.deepEqual(await reopened.readPost(roomId,'b'),b);
+  await reopened.prepareReplica(source,second,second);
+  assert.deepEqual(await reopened.readPost(roomId,'a'),a);assert.equal(await reopened.readPost(roomId,'b'),null);
+  assert.equal(await reopened.hasContent(roomId,hb),false);
+  let published=0;
+  await recoverKeptPageHead(store,roomId,source,async()=>first,async p=>{published++;return p;});assert.equal(published,1);
+  await purgeKeptGuestCopy(roomId);assert.equal(await reopened.readPage(roomId),null);assert.equal((await reopened.status()).usedBytes,0);
+});
+test('two peers show newer text before video, reuse photos across heads, load selected assets, and stop serving on consent change',async t=>{
+  const {source,roomId,sign}=await owner(),a=createMemoryKeptPageStore(),b=createMemoryKeptPageStore();
+  const descriptor=(id,kind,bytes,assets)=>({id,kind,hash:hash(bytes,'sha256'),kept:false,sessionId:null,...(assets?{assets}: {})});
+  const photo=text('shared photo'),photoHash=hash(photo,'sha256'),film=new Uint8Array(700000).fill(3),filmHash=hash(film,'sha256');
+  const p=text('photo caption'),v=text('long film'),c=text('a new note'),post=descriptor('new','text',c);
+  const entries=[descriptor('film','clip',v,[filmHash]),descriptor('photo','photo',p,[photoHash])];
+  let published=await sign(entries),canShare=true,bFull=false;
+  await a.putAsset(roomId,photoHash,photo);await a.putAsset(roomId,filmHash,film);
+  await a.commitPage(source,published,[{id:'film',bytes:v},{id:'photo',bytes:p}]);
+  const jobs=new Set(), cache=new Map(), replicas={},calls={a:0,b:0};let requests=0,holdFilm=false,activeFilm=false,cancelledFilm=false;
+  const later=fn=>{const timer=setTimeout(()=>{jobs.delete(timer);fn();},0);jobs.add(timer);};
+  function engine(id){
+    const other=id==='a'?'b':'a';
+    return {async put(input){const {bytes,...rest}=input,h=hash(bytes,'sha1'),d={...rest,infoHash:h,sha256:hash(bytes,'sha256'),lengthBytes:bytes.length};
+      cache.set(id+h,{descriptor:d,bytes});return d;},
+      async fetch(d,_suppliers,signal){requests++;
+        const sending=cache.get(other+d.infoHash)?.bytes;
+        const header=new TextDecoder().decode(sending?.slice(0,250)).split('\n')[1]??'';
+        if(holdFilm&&header.includes(filmHash)){
+          activeFilm=true;await new Promise((_,reject)=>signal.addEventListener('abort',()=>{cancelledFilm=true;reject(Error('Superseded'));},{once:true}));
+        }
+        assert.equal(replicas[other].canServeHash(d.infoHash,id),true);
+        assert.equal(await replicas[other].authorizeObject(d.infoHash,id),true);
+        const reloaded=await replicas[other].loadObject(d.infoHash,id);
+        assert.equal(reloaded.descriptor.sha256,d.sha256);return reloaded.bytes;}};
+  }
+  for(const [id,other,store] of [['a','b',a],['b','a',b]])replicas[id]=createKeptPageReplica({
+    roomId,sourceKey:source,store,engine:engine(id),current:()=>true,canReceive:()=>true,canServe:()=>id==='a'&&canShare,
+    fullReplica:()=>id==='b'&&bFull,readHead:async()=>{calls[id]++;return {roomId,sourceKey:source,hash:published.hash,revision:published.revision};},
+    send(_peer,raw){later(()=>replicas[other].receive(id,raw));return true;},changed(){}});
+  t.after(()=>{for(const r of Object.values(replicas))r.close();for(const job of jobs)clearTimeout(job);});
+  replicas.a.ready('b');replicas.b.ready('a');
+  await until(()=>b.hasContent(roomId,photoHash));assert.equal(await b.hasContent(roomId,filmHash),false);
+  // Keep the old movie transfer outstanding while the writer creates another revision.
+  holdFilm=true;bFull=true;void replicas.b.refresh();await until(()=>activeFilm);
+  bFull=false;
+  const before=requests;
+  const second=await sign([...entries,post],published);
+  await a.commitPage(source,second,[{id:'new',bytes:c}]);published=second;await replicas.a.refresh();
+  await until(()=>b.hasContent(roomId,post.hash));assert.deepEqual(await b.readPost(roomId,'new'),c);
+  assert(cancelledFilm,'new confirmed text superseded the unfinished old movie');
+  holdFilm=false;assert(requests-before<=3,'the common photo and old metadata did not transfer again');
+  assert.equal(await b.hasContent(roomId,filmHash),false);
+  assert.deepEqual(await replicas.b.requestAsset(filmHash),film);
+  const openGrant=[...cache.keys()].filter(k=>k[0]==='a').map(k=>k.slice(1)).find(h=>replicas.a.canServeHash(h,'b'));
+  assert.ok(openGrant,'the holder has an active object transfer for the prior revision');
+  assert.equal(replicas.a.canServeHash(openGrant,'unrelated-peer'),false);
+  const third=await sign([entries[0],post],published);await a.commitPage(source,third);published=third;
+  await replicas.a.refresh();
+  assert.equal(replicas.a.canServeHash(openGrant,'b'),false,'queued old-revision pieces stop on the next coordinator head');
+  await until(async()=>(await b.readPage(roomId))?.hash===third.hash);
+  assert.equal(await b.readAsset(roomId,photoHash),null);
+  assert(calls.a<requests*2,'tracker queries are shared across chunk authorizations');
+  const key=[...cache.keys()].at(-1).slice(1);
+  canShare=false;assert.equal(await replicas.a.authorizeObject(key,'b'),false);
+});

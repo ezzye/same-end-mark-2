@@ -1,4 +1,4 @@
-import {ROOM_ID_PATTERN} from '../room-profile.mjs';
+import {CHAT_ROOM_PROFILE, ROOM_ID_PATTERN} from '../room-profile.mjs';
 import {validSharedPost} from './shared-post-reference';
 // A public directory identifier carries no authority. Never derive this URL
 // from the current address, which may contain private invitation fragments.
@@ -37,4 +37,11 @@ export function parseDirectRoomLink(hash:string):{roomId:string;capability:strin
  const roomId=p.get('room')||'',capability=p.get('share')||'';
  const post=p.get('post');if(!ROOM_ID_PATTERN.test(roomId)||!/^[A-Za-z0-9_-]{43}$/.test(capability)||post!==null&&!validSharedPost(post))return;
  return {roomId,capability,...(post?{post}:{})};
+}
+
+export function privatePageLink(origin:string,roomId:string,sourceKey:string,viewerToken:string,post?:string) {
+  if(!ROOM_ID_PATTERN.test(roomId)||![sourceKey,viewerToken].every(s=>/^[A-Za-z0-9_-]{43}$/.test(s))||post!==undefined&&!validSharedPost(post))throw Error('Invalid page link');
+  const link=new URL('/',origin);
+  link.hash=new URLSearchParams({page:'1',room:roomId,source:sourceKey,join:viewerToken,mode:CHAT_ROOM_PROFILE,...(post?{post}:{})}).toString();
+  return link.href;
 }

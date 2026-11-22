@@ -6,7 +6,9 @@ import {isDeepStrictEqual} from 'node:util';
 // consumers that only need to verify host authority.
 const PAGE_SIZE=32;
 const READ_BATCH=16;
-const pageKey=(id,kind,page)=>`ROOM-PAGE#${id}#${kind}#${page}`;
+// DynamoDB may hold expired rows after a persistent room starts a new epoch.
+// Namespace new overflow records so those rows cannot block a new page write.
+const pageKey=(room,kind,page)=>`ROOM-PAGE#${room.roomId}#${kind}#${room.membershipStorageEpoch===undefined?'':`${room.membershipStorageEpoch}#`}${page}`;
 const kinds=['members','bindings','requests'];
 const view=(room,kind)=>{
  if(kind==='members')return room.members;
@@ -25,7 +27,7 @@ export function makeRoomMembershipStore(store){
    for(const kind of kinds){
     for(let i=0;i<(counts[kind]??0);i+=READ_BATCH){
      const end=Math.min(counts[kind],i+READ_BATCH);
-     const rows=await Promise.all(Array.from({length:end-i},(_,offset)=>store.get(pageKey(id,kind,i+offset))));
+     const rows=await Promise.all(Array.from({length:end-i},(_,offset)=>store.get(pageKey(item.data,kind,i+offset))));
      pages[kind].push(...rows);
     }
    }
@@ -74,7 +76,7 @@ export function makeRoomMembershipStore(store){
    counts[kind]=pages.length;
    for(const [page,data] of pages.entries()){
     if(isDeepStrictEqual(data,prior[page]?.data))continue;
-    writes.push({key:pageKey(room.roomId,kind,page),expected:prior[page]?.version,data,expiresAtMs:room.expiresAtMs});
+    writes.push({key:pageKey(room,kind,page),expected:prior[page]?.version,data,expiresAtMs:room.expiresAtMs});
    }
   }
   if(Object.keys(counts).length)root.membershipStorage=counts;

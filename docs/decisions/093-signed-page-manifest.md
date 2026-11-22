@@ -1,0 +1,11 @@
+# ADR-093 · The owner signs the page's current contents
+
+22 November 2026. Local implementation. Release requires an independent adversarial review and platform qualification.
+
+A live transport head describes a brief interval of capture. A page needs a separate ordered list that stays meaningful after the source closes. Version 1 includes the room ID, a positive revision, the previous manifest's SHA-256 hash and one entry for each current post, oldest first. An entry signs its ID, kind, content hash, Keep flag, session ID or null, and optional creation time and ordered asset hashes. The first revision has a null predecessor. Duplicate IDs invalidate the whole list.
+
+Hash the canonical UTF-8 JSON of the unsigned manifest, including its protocol version. Arrays preserve order, object keys sort by UTF-16 code units, and primitive values use JSON encoding. Hash a stored byte object directly. The owner signs a separately domain-labelled tuple of room ID, revision, predecessor and resulting hash with Ed25519. The coordinator can therefore validate the commitment without seeing the list, a caption or a frame. A keeper that hashes its exact stored post bytes must use the same bytes on retrieval. The manifest verifier also checks that the public key derives the room ID. It rejects noncanonical keys, small-order keys, malformed digests, duplicate IDs, excessive list or asset counts and a complete encoded manifest larger than the peer transfer limit of 8 MiB.
+
+A peer obtains the coordinator's current commitment and compares both revision and hash. Only a verified list at that commitment can authorize current membership or the removal of a cached item. Removing or keeping a post writes a new revision. A repeat delivery of the same revision and hash is harmless. Disk data, Keep and session membership remain untrusted until verification finishes. A post's existing author and media checks still apply before rendering. The owner is responsible for updating the commitment only after the corresponding revision can be recovered locally.
+
+The trust tests in `apps/family-pilot/checks/persistent-page-coordinator.test.mjs` change order, content, assets, Keep, session, time, key and advertised head. These checks exercise the shared primitives. Application-level pruning, restart, rendering, playback and willingness to relay require their own evidence.

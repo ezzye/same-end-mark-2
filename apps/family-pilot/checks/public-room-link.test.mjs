@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {fileURLToPath} from 'node:url';
 import {build} from 'esbuild';
 import {createControlServer} from '../server.mjs';
+import {CHAT_ROOM_PROFILE} from '../room-profile.mjs';
 const built=await build({entryPoints:[fileURLToPath(new URL('../src/public-room-link.ts',import.meta.url)),fileURLToPath(new URL('../src/room-directory.ts',import.meta.url))],bundle:true,format:'esm',platform:'neutral',outdir:'out',write:false});
 const load=async name=>import('data:text/javascript;base64,'+Buffer.from(built.outputFiles.find(f=>f.path.endsWith(name+'.js')).text).toString('base64'));
 const {publicRoomLink,parsePublicRoomRoute}=await load('public-room-link');
@@ -30,7 +31,7 @@ function setup(search,rooms,hash='',options={}){
  const nodes=new Map();globalThis.document=Object.assign(new EventTarget(),{hidden:false,activeElement:null,getElementById:id=>{if(!nodes.has(id))nodes.set(id,new Element());return nodes.get(id)},createElement:tag=>new Element(tag)});
  globalThis.HTMLAnchorElement=Element;globalThis.location=new URL('https://www.sameend.com/'+search+hash);let onHash;globalThis.window={addEventListener:(name,fn)=>{if(name==='hashchange')onHash=fn}};let poll;const old=globalThis.setInterval;globalThis.setInterval=fn=>{poll=fn;return 0};
  const calls=[],joins=[];let status='pending';
- const request=async body=>{calls.push(body);if(!body)return options.list?options.list():{rooms};if(body.action==='request')return {id:'request',token:'requester'};if(body.action==='status')return {status,...(status==='approved'?{sourceKey:'source'}:{})};throw Error('unexpected action')};
+ const request=async body=>{calls.push(body);if(!body)return options.list?options.list():{rooms};if(body.action==='request')return {id:'request',token:options.requestToken??'requester'};if(body.action==='status')return {status,...(status==='approved'?options.approved??{sourceKey:'source'}:{})};throw Error('unexpected action')};
  mountRoomDirectory({request,host:()=>null,ready:options.ready||(()=>true),canEnter:options.canEnter||(()=>true),canAutoJoin:options.canAutoJoin,browsingFromRoom:options.browsingFromRoom,join:options.join|| (async url=>joins.push(url))});globalThis.setInterval=old;
  return {nodes,calls,joins,poll,changeHash:value=>{location.hash=value;onHash()},approve:()=>{status='approved'}};
 }
@@ -43,6 +44,23 @@ test('listed target requires a deliberate request, host approval and a separate 
  assert.equal(f.calls.at(-1).action,'request');assert.equal(f.joins.length,0);
  f.nodes.get('directory-review').onclick();await tick();assert.match(f.nodes.get('directory-pending').children[0].children[1].textContent,/Waiting/);assert.equal(f.joins.length,0);
  f.approve();f.nodes.get('directory-review').onclick();await tick();const box=f.nodes.get('directory-pending').children[0];assert.match(box.children[1].textContent,/approved/);assert.equal(f.joins.length,0);box.children[2].onclick();await tick();assert.equal(f.joins.length,1);const joined=new URL(f.joins[0]);assert.equal(joined.search,'');const fragment=new URLSearchParams(joined.hash.slice(1));assert.deepEqual(Object.fromEntries(fragment),{room:id,join:'requester',source:'source'});
+});
+test('the approved guest opens a lasting page using the request grant in the URL fragment',async()=>{
+ const roomId='b'.repeat(21)+'Q',sourceKey='S'.repeat(42)+'A',token='R'.repeat(42)+'A';
+ const f=setup('?publicRoom='+roomId,[{...room(roomId),pageSource:sourceKey}],'',{
+  requestToken:token,approved:{sourceKey,persistentPage:true}
+ });
+ await tick();
+ const [ask,form]=f.nodes.get('directory-rooms').children[0].children.at(-1).children;
+ ask.onclick();form.children[1].children[0].value='Visitor';await form.onsubmit({preventDefault(){}});
+ f.approve();f.nodes.get('directory-review').onclick();await tick();
+ f.nodes.get('directory-pending').children[0].children[2].onclick();await tick();
+ assert.equal(f.joins.length,1);
+ const url=new URL(f.joins[0]);
+ assert.equal(url.search,'');
+ assert.deepEqual(Object.fromEntries(new URLSearchParams(url.hash.slice(1))),{
+  page:'1',room:roomId,source:sourceKey,join:token,mode:CHAT_ROOM_PROFILE
+ });
 });
 test('malformed public routes expose no room and do not join',async()=>{
  for(const [search,hash] of [['?publicRoom=bad',''],[`?publicRoom=${id}&publicRoom=${other}`,''],[`?publicRoom=${id}`,'#host=secret']]){

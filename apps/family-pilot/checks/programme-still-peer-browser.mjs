@@ -354,7 +354,7 @@ async function downloadShare(page, row, photo, offer) {
   return {file, link, dialog, saveJpeg, shareCaption};
 }
 
-async function downloadPrivateVideo(page, row) {
+async function downloadPrivateVideo(page, row, matchingFilename) {
   let issuedLinks = 0;
   const observeLink = request => {
     if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/directory' &&
@@ -365,6 +365,15 @@ async function downloadPrivateVideo(page, row) {
     await page.bringToFront();
     await row.locator('[data-action="send-video"]').click();
     const dialog = page.getByRole('dialog', {name: 'Send video'});
+    if (matchingFilename) {
+      const chooser = dialog.locator('select[data-share-representation]');
+      const labels = await chooser.locator('option').allTextContents();
+      const variant = matchingFilename.startsWith('same-end-smaller-clip') ? 'Smaller video excerpt' :
+        labels.includes('Original video excerpt') ? 'Original video excerpt' : 'Video excerpt';
+      assert(labels.includes(variant), 'Matching signed video format is unavailable');
+      if (await chooser.locator('option:checked').textContent() !== variant)
+        await chooser.selectOption({label: variant});
+    }
     const save = dialog.getByRole('button', {name: 'Download media', exact: true});
     await save.waitFor({timeout: 20_000});
     assert(!(await dialog.locator('textarea').isVisible()) && (await dialog.locator('[data-social]').count()) === 0);
@@ -468,6 +477,8 @@ try {
   await postProgramme(host, `We’re watching the ${programmeType} ${programmeTitle}`, programmeTitle);
   await host.waitForFunction(handle => window.__programmeCapture?.getVideoTracks()[0]?.getCaptureHandle?.()?.handle === handle,
     handle, {timeout: 15_000});
+  await host.waitForFunction(() => document.querySelector('#room-visibility')?.textContent.includes('Off the homepage'),
+    null, {timeout:25_000});
   report.capture = await host.evaluate(({sourceOrigin, handle}) => {
     const track = window.__programmeCapture.getVideoTracks()[0];
     const original = track.getCaptureHandle();
@@ -528,9 +539,15 @@ try {
     const signed = await viewer.evaluate(clip => window.__programmeStillJourney.clipCards.get(clip), id);
     assert(signed?.signature && signed.totalBytes > 0, 'The viewer received the signed clip metadata');
     const peer = await downloadPrivateVideo(viewer, viewer.locator(clipSelector + '[data-clip-id="' + id + '"]'));
-    const source = await downloadPrivateVideo(host, host.locator(clipSelector + '[data-clip-id="' + id + '"]'));
-    assert(peer.file.equals(source.file) && signed.totalBytes === peer.file.length, 'Peer and host downloaded different bytes');
-    assert(peer.filename.includes(signed.manifest.sha256.slice(0, 12)), 'Filename should match signed manifest');
+    const source = await downloadPrivateVideo(host, host.locator(clipSelector + '[data-clip-id="' + id + '"]'), peer.filename);
+    report.comparedVideoFiles = {peer: {bytes:peer.file.length,filename:peer.filename,sha256:hash(peer.file)},
+      host: {bytes:source.file.length,filename:source.filename,sha256:hash(source.file)}, signedOriginalBytes:signed.totalBytes};
+    assert.equal(peer.filename, source.filename, 'Both downloads must use the same signed file');
+    assert(peer.file.equals(source.file), 'Peer and host bytes differ for the same signed file');
+    if (!peer.filename.startsWith('same-end-smaller-clip')) {
+      assert.equal(peer.file.length, signed.totalBytes);
+      assert(peer.filename.includes(signed.manifest.sha256.slice(0, 12)), 'Filename should match signed manifest');
+    }
     report.privateVideo = {bytes: peer.file.length, sha256: hash(peer.file), noPlayback: true, linkIssued: false};
   }
 

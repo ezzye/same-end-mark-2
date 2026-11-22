@@ -19,7 +19,7 @@ export type ClipDownloadOptions={deliberate?:boolean;startupFirst?:boolean;onVer
 export type ClipProgress={clipId:string;verifiedBytes:number;totalBytes:number;source:'peer'|'local';remoteVerifiedBytes?:number};
 type Stored={card:ClipCard;items:{descriptor:ObjectDescriptor;bytes:Uint8Array}[]};
 type HolderClaim={wall:number;mono:number;direct?:{link?:object};trackerLink?:object};
-type Context={selfId?:string;holderObserved?:(card:ClipCard,peer:string,via:'peer'|'tracker')=>void;roomId:string;sourceKey:string;storageOwnerKey?:string;mediaOnlyStorage?:boolean;acceptStored?:(card:ClipCard,family?:import('./clip-storage').DiskHeader['family'])=>Promise<boolean>;engine:PeerEngine;privateKey?:CryptoKey;current:()=>boolean;peers:()=>string[];send:(id:string,raw:string)=>boolean;canForward:()=>boolean;changed:()=>void;storageStatus?:(message:string)=>void;maxExpiresAtMs?:number;preferredClipIds?:()=>readonly string[];protectedClipIds?:()=>readonly string[];protectedMetadataClipIds?:()=>readonly string[];keepObject?:(hash:string)=>boolean;proofs?:(id:string)=>Pick<SocialPostRecord,'stills'|'audio'|'caption'|'recognition'|'passages'|'position'>;restoreProofs?:(record:SocialPostRecord)=>void};
+type Context={selfId?:string;holderObserved?:(card:ClipCard,peer:string,via:'peer'|'tracker')=>void;roomId:string;sourceKey:string;storageOwnerKey?:string;mediaOnlyStorage?:boolean;acceptStored?:(card:ClipCard,family?:import('./clip-storage').DiskHeader['family'])=>Promise<boolean>;engine:PeerEngine;privateKey?:CryptoKey;current:()=>boolean;peers:()=>string[];send:(id:string,raw:string)=>boolean;canForward:()=>boolean;canOfferPost?:(id:string)=>boolean;changed:()=>void;storageStatus?:(message:string)=>void;maxExpiresAtMs?:number;preferredClipIds?:()=>readonly string[];protectedClipIds?:()=>readonly string[];protectedMetadataClipIds?:()=>readonly string[];keepObject?:(hash:string)=>boolean;proofs?:(id:string)=>Pick<SocialPostRecord,'stills'|'audio'|'caption'|'recognition'|'passages'|'position'>;restoreProofs?:(record:SocialPostRecord)=>void};
 function withinRoomDeadline(card: ClipCard, c: Context) {
  return c.maxExpiresAtMs === undefined || card.expiresAtMs <= c.maxExpiresAtMs;
 }
@@ -52,6 +52,7 @@ export function createClipRoom(added?:(card:ClipCard,via?:'peer'|'tracker')=>voi
   if(earliest!==undefined)receivedAt.set(id,earliest);
  }
  const emitAdded=(card:ClipCard,via?:'peer'|'tracker',time:number|null=Date.now())=>{rememberReceipt(card.clipId,time);try{added?.(card,via)}catch{/* Rendering observers cannot undo an accepted clip. */}};
+ let offerPolicy:Context['canOfferPost'];
  let ctx:Context|undefined,version=0,busy=false;const disk=createClipDisk();let feed:Awaited<ReturnType<typeof openSocialFeedDisk>>|undefined;let pieceWrites=0,restoringPosts=false,storageEpoch=0;let postStorageFailure:'blocked'|'unavailable'|undefined;const receivedAt=new Map<string,number>();
  // Retire only the exact local post displaced when a replacement can be
  // saved. A failed write leaves both the old context and this retry intact.
@@ -76,7 +77,7 @@ const syncing=new Map<string,symbol>(), restoreAnnouncements=new Map<string,Set<
  const fragmentClaims=new Map<string,Map<string,{indices:Set<number>;at:ReturnType<typeof stamp>}>>();
  const fragmentTransfer={partialObjects:0,partialBytes:0,fallbackObjects:0,fallbackBytes:0};
  const fragmentRates=new Map<string,{at:number;count:number}>();
- const partialAllowed=(id:string,hash?:string)=>{const c=ctx,f=fragments.get(id);return !!c&&c.current()&&c.canForward()&&!!f&&f.live()&&asset(id)===f.card&&f.card.expiresAtMs>Date.now()&&[...f.indices.values()].some(d=>(!hash||d.infoHash===hash)&&c.engine.has(d.infoHash))};
+ const partialAllowed=(id:string,hash?:string)=>{const c=ctx,f=fragments.get(id);return !!c&&c.current()&&c.canForward()&&canOffer(id)&&!!f&&f.live()&&asset(id)===f.card&&f.card.expiresAtMs>Date.now()&&[...f.indices.values()].some(d=>(!hash||d.infoHash===hash)&&c.engine.has(d.infoHash))};
  const fragmentMessage=(id:string)=>{const f=fragments.get(id),c=ctx;if(!f||!c||!partialAllowed(id))return;const indices=[...f.indices].filter(([,d])=>c.engine.has(d.infoHash)).map(([i])=>i).sort((a,b)=>a-b);if(indices.length)return {type:'clip-fragments',clipId:id,manifestSha256:f.card.manifest.sha256,indices}};
  const announceFragments=(id:string,peer?:string)=>{const m=fragmentMessage(id);if(m){if(peer)send(peer,m);else broadcast(m)}};
  const clearFragments=(id:string)=>{fragments.delete(id)};
@@ -88,6 +89,7 @@ const syncing=new Map<string,symbol>(), restoreAnnouncements=new Map<string,Set<
  const negotiationRetries=new Map<string,Map<string,{nextAt:number|null}>>(), negotiationAttempts=new Map<string,Map<string,number>>(), awaitingAck=new Set<string>();
  const asset=(id:string)=>cards.get(id)??renditions.byChild(id)?.child;
  const family=(id:string)=>childParents.get(id)??id;
+ const canOffer=(id:string)=>!offerPolicy||!!ctx?.current()&&offerPolicy(family(id));
  const familyCards=(id:string)=>{const parentId=family(id),parent=cards.get(parentId);return [parent,...renditions.all(parentId).map(x=>x.child)].filter((x):x is ClipCard=>!!x)};
  const familyHasResume=(id:string)=>familyCards(id).some(card=>!!resume.find(resumeIdentity(card)));
  const clearAssetResume=(card:ClipCard)=>resume.find(resumeIdentity(card))?.clear();
@@ -149,7 +151,7 @@ const syncing=new Map<string,symbol>(), restoreAnnouncements=new Map<string,Set<
   });
  }
  const notify=()=>{holderChanged?.();try{ctx?.changed()}catch{/* An observer cannot undo an accepted clip. */}};
- const send=(id:string,value:unknown)=>{const raw=JSON.stringify(value);return encoder.encode(raw).length<=4096 && ctx?.send(id,raw)===true};
+ const send=(id:string,value:unknown)=>{const raw=JSON.stringify(value);return encoder.encode(raw).length<=4096 && (!ctx?.canOfferPost||canSend(id,raw)) && ctx?.send(id,raw)===true};
  const retryClock=()=>{try{const t=performance.now();return Number.isFinite(t)&&t>=0?t:undefined}catch{return undefined}};
  const deferNegotiation=(peer:string,type:string)=>{const c=ctx;if(!c?.current()||!c.peers().includes(peer)||!(type==='clip-rendition-hello'&&helloSent.has(peer)||type==='clip-rendition-ack'&&helloAnswered.has(peer)))return;const t=retryClock(),byType=negotiationRetries.get(peer)??new Map();byType.set(type,{nextAt:t===undefined?null:t+3000});negotiationRetries.set(peer,byType)};
  const sendNegotiation=(peer:string,type:string)=>{const c=ctx,v=version,t=retryClock(),attempts=negotiationAttempts.get(peer)??new Map<string,number>();if(t!==undefined){attempts.set(type,t);negotiationAttempts.set(peer,attempts)}if(type==='clip-rendition-hello')awaitingAck.add(peer);const sent=send(peer,{type});if(ctx===c&&version===v){if(!sent)deferNegotiation(peer,type);else if(type==='clip-rendition-ack'&&renditionPeers.has(peer)){syncing.delete(peer);void announce(peer).catch(()=>{})}}};
@@ -317,7 +319,7 @@ const syncing=new Map<string,symbol>(), restoreAnnouncements=new Map<string,Set<
    const batch=pendingOriginals.splice(0);
    const offerBatch=(diskAuthorized:boolean)=>{
     if(!live()||!c.canForward())return;
-    const ids=batch.filter(card=>cards.get(card.clipId)===card&&card.expiresAtMs>Date.now()&&
+    const ids=batch.filter(card=>canOffer(card.clipId)&&cards.get(card.clipId)===card&&card.expiresAtMs>Date.now()&&
      (stored.has(card.clipId)||(diskAuthorized&&disk.has(card.clipId)))).map(card=>card.clipId);
     if(ids.length)send(id,{type:'clip-have',clipIds:ids});
    };
@@ -326,7 +328,7 @@ const syncing=new Map<string,symbol>(), restoreAnnouncements=new Map<string,Set<
   };
   try{
    purge();
-   const history=[...cards.values()].filter(card=>!only||only.has(card.clipId))
+   const history=[...cards.values()].filter(card=>canOffer(card.clipId)&&(!only||only.has(card.clipId)))
     .sort((a,b)=>b.issuedAtMs-a.issuedAtMs||a.clipId.localeCompare(b.clipId));
    for(const [index,card] of history.entries()){
     if(!live())return;
@@ -358,7 +360,7 @@ const syncing=new Map<string,symbol>(), restoreAnnouncements=new Map<string,Set<
   const c=ctx,v=version;if(!c||!c.current()||!c.canForward())return;
   const peers=c.peers();if(!peers.length)return;
   const authorized=await disk.authorize('');if(ctx!==c||v!==version||!c.current()||!c.canForward())return;
-  const ids=[...cards.keys()].filter(id=>stored.has(id)||(authorized&&disk.has(id)));
+  const ids=[...cards.keys()].filter(id=>canOffer(id)&&(stored.has(id)||(authorized&&disk.has(id))));
   const connected=new Set(c.peers());
   for(const peer of peers){
    if(!connected.has(peer))continue;
@@ -366,7 +368,7 @@ const syncing=new Map<string,symbol>(), restoreAnnouncements=new Map<string,Set<
    chunks(ids,part=>send(peer,{type:'clip-have',clipIds:part}));
    if(!renditionPeers.has(peer))continue;
    const children=[...renditions.values()].filter(e=>e.version==='semk2-clip-rendition/1'||ladderPeers.has(peer))
-    .map(e=>e.child.clipId).filter(id=>stored.has(id)||(authorized&&disk.has(id)));
+    .map(e=>e.child.clipId).filter(id=>canOffer(id)&&(stored.has(id)||(authorized&&disk.has(id))));
    chunks(children,part=>send(peer,{type:'clip-rendition-have',clipIds:part}));
   }
  }
@@ -392,7 +394,7 @@ const syncing=new Map<string,symbol>(), restoreAnnouncements=new Map<string,Set<
  function removed(ids:string[]){const gone=ids.filter(id=>!hasLocal(id));for(const id of gone)diskOnly.delete(id);const children=gone.filter(id=>childParents.has(id)),parents=gone.filter(id=>!childParents.has(id));if(parents.length)withdraw(parents);if(children.length)chunks(children,part=>renditionBroadcast({type:'clip-rendition-withdraw',clipIds:part}));if(gone.length)notify()}
  function diskContext(c:Context,v:number){return {roomId:c.roomId,sourceKey:c.sourceKey,ownerKey:c.storageOwnerKey,preferredClipIds:()=>[...preferredIds()],acceptStored:async(card:ClipCard,family?:import('./clip-storage').DiskHeader['family'])=>
    withinRoomDeadline(card,c) && (!c.acceptStored || await c.acceptStored(card,family)),engine:c.engine,current:()=>ctx===c&&version===v&&c.current(),status:(message:string)=>{if(ctx===c&&version===v)c.storageStatus?.(message)},released:(hashes:string[])=>{if(ctx===c&&version===v)dropReleased(c,hashes)},removed:(ids:string[])=>{if(ctx===c&&version===v)removed(ids)}}}
- function attach(c:Context){cancelIdleWaiter();const identity=JSON.stringify([c.roomId,c.sourceKey]);if(resumeRoom&&resumeRoom!==identity){feed?.close();feed=undefined;displacedPosts.clear();resume.clear();cards.clear();receivedAt.clear();renditions.clear();childParents.clear();stored.clear();availability.clear();pins.clear();diskOnly.clear();evictedDiskCards.clear();used=0;busy=false}resumeRoom=identity;ctx=c;version++;fragments.clear();fragmentClaims.clear();fragmentRates.clear();renditionPeers.clear();ladderPeers.clear();ladderHello.clear();ladderAttempts.clear();helloSent.clear();helloAnswered.clear();negotiationRetries.clear();negotiationAttempts.clear();awaitingAck.clear();syncing.clear();restoreAnnouncements.clear();parentRetries.clear();lastSync.clear();lastRefresh=undefined;disk.rebind(diskContext(c,version));purge();notify()}
+ function attach(c:Context){offerPolicy=c.canOfferPost;cancelIdleWaiter();const identity=JSON.stringify([c.roomId,c.sourceKey]);if(resumeRoom&&resumeRoom!==identity){feed?.close();feed=undefined;displacedPosts.clear();resume.clear();cards.clear();receivedAt.clear();renditions.clear();childParents.clear();stored.clear();availability.clear();pins.clear();diskOnly.clear();evictedDiskCards.clear();used=0;busy=false}resumeRoom=identity;ctx=c;version++;fragments.clear();fragmentClaims.clear();fragmentRates.clear();renditionPeers.clear();ladderPeers.clear();ladderHello.clear();ladderAttempts.clear();helloSent.clear();helloAnswered.clear();negotiationRetries.clear();negotiationAttempts.clear();awaitingAck.clear();syncing.clear();restoreAnnouncements.clear();parentRetries.clear();lastSync.clear();lastRefresh=undefined;disk.rebind(diskContext(c,version));purge();notify()}
  async function restore(){const c=ctx;if(!c)return;const v=version;purge();for(const item of stored.values()){for(const part of item.items){check(c,v);const actual=await c.engine.put({...part.descriptor,bytes:part.bytes});check(c,v);if(actual.infoHash!==part.descriptor.infoHash||actual.sha256!==part.descriptor.sha256)throw Error('Clip restoration failed')}if(!item.items.every(x=>c.engine.has(x.descriptor.infoHash)))throw Error('Clip no longer available')}notify()}
  async function publish(caption:string,objects:MediaInput[],durationMs:number,signal:AbortSignal,ownerCurrent:()=>boolean=()=>true,scoreCaption?:PendingClipCaption,captionCommitted?:()=>void){
   if(scoreCaption?.current()){
@@ -488,7 +490,8 @@ const syncing=new Map<string,symbol>(), restoreAnnouncements=new Map<string,Set<
  function directoryEntries(){
   purge();const c=ctx;if(!c?.current())return [];
   const peers=c.peers();
-  return [...cards.values(),...[...renditions.values()].map(e=>e.child)].map(card=>({card,local:hasLocal(card.clipId),offered:peers.some(peer=>availability.get(peer)?.has(card.clipId))}));
+  return [...cards.values(),...[...renditions.values()].map(e=>e.child)].filter(card=>canOffer(card.clipId))
+   .map(card=>({card,local:hasLocal(card.clipId),offered:peers.some(peer=>availability.get(peer)?.has(card.clipId))}));
  }
  function receive(peer:string,raw:string){
   const c=ctx;if(!c||!c.current()||!c.peers().includes(peer)||encoder.encode(raw).length>4096)return false;
@@ -539,12 +542,12 @@ const syncing=new Map<string,symbol>(), restoreAnnouncements=new Map<string,Set<
   if(m?.type==='clip-rendition-hello')return Object.keys(m).length===1&&helloSent.has(peer);
   if(m?.type==='clip-rendition-ack')return Object.keys(m).length===1&&helloAnswered.has(peer);
   if(m?.type==='clip-ladder-hello/2')return Object.keys(m).length===1&&ladderHello.has(peer);
-  if(m?.type==='clip-rendition-card'){const e=renditions.byChild(m.child?.clipId);return renditionPeers.has(peer)&&!!e&&(e.version==='semk2-clip-rendition/1'||ladderPeers.has(peer))&&JSON.stringify(e)===raw&&(!!c.privateKey||c.canForward())}
-  if(m?.type==='clip-rendition-have'||m?.type==='clip-rendition-withdraw')return renditionPeers.has(peer)&&Object.keys(m).length===2&&Array.isArray(m.clipIds)&&m.clipIds.length>0&&m.clipIds.length<=CLIP_INVENTORY_CHUNK&&m.clipIds.every((id:unknown)=>typeof id==='string'&&(m.type==='clip-rendition-have'?c.canForward()&&childParents.has(id)&&hasLocal(id):!childParents.has(id)||!hasLocal(id)));
+  if(m?.type==='clip-rendition-card'){const e=renditions.byChild(m.child?.clipId);return renditionPeers.has(peer)&&!!e&&canOffer(e.child.clipId)&&(e.version==='semk2-clip-rendition/1'||ladderPeers.has(peer))&&JSON.stringify(e)===raw&&(!!c.privateKey||c.canForward())}
+  if(m?.type==='clip-rendition-have'||m?.type==='clip-rendition-withdraw')return renditionPeers.has(peer)&&Object.keys(m).length===2&&Array.isArray(m.clipIds)&&m.clipIds.length>0&&m.clipIds.length<=CLIP_INVENTORY_CHUNK&&m.clipIds.every((id:unknown)=>typeof id==='string'&&(m.type==='clip-rendition-have'?c.canForward()&&childParents.has(id)&&hasLocal(id)&&canOffer(id):!childParents.has(id)||!hasLocal(id)||!canOffer(id)));
 
-  if(m?.type==='clip-card'){const card=cards.get(m.clipId);return !!card&&card.expiresAtMs>Date.now()&&JSON.stringify(card)===raw}
+  if(m?.type==='clip-card'){const card=cards.get(m.clipId);return !!card&&canOffer(card.clipId)&&card.expiresAtMs>Date.now()&&JSON.stringify(card)===raw}
   if(m?.type==='clip-have'||m?.type==='clip-withdraw'){
-   return Object.keys(m).length===2&&Array.isArray(m.clipIds)&&m.clipIds.length>0&&m.clipIds.length<=CLIP_INVENTORY_CHUNK&&m.clipIds.every((id:unknown)=>typeof id==='string'&&(m.type==='clip-have'?c.canForward()&&cards.has(id)&&hasLocal(id):!cards.has(id)||!hasLocal(id)));
+   return Object.keys(m).length===2&&Array.isArray(m.clipIds)&&m.clipIds.length>0&&m.clipIds.length<=CLIP_INVENTORY_CHUNK&&m.clipIds.every((id:unknown)=>typeof id==='string'&&(m.type==='clip-have'?c.canForward()&&cards.has(id)&&hasLocal(id)&&canOffer(id):!cards.has(id)||!hasLocal(id)||!canOffer(id)));
   }
   return false;
  }
@@ -902,6 +905,26 @@ const syncing=new Map<string,symbol>(), restoreAnnouncements=new Map<string,Set<
   }
   return [candidate(parent),...renditions.all(parentId).map(e=>candidate(e.child,e.version==='semk2-clip-rendition/2'?e.profile:undefined))];
  }
+ const memoryOffersHash=(hash:string)=>[...stored].some(([id,item])=>canOffer(id)&&item.items.some(part=>part.descriptor.infoHash===hash));
+ const diskOffersHash=(hash:string)=>offerPolicy?disk.clipAssociations(hash).some(card=>canOffer(card.clipId)):disk.hasHash(hash);
+ function canServeHash(hash:string){
+  purge();
+  return [...fragments.keys()].some(id=>partialAllowed(id,hash))||memoryOffersHash(hash)||diskOffersHash(hash);
+ }
+ async function authorizeObject(hash:string){
+  const c=ctx,policy=offerPolicy;
+  if(policy&&!canServeHash(hash))return false;
+  const partial=[...fragments].filter(([,f])=>[...f.indices.values()].some(d=>d.infoHash===hash));
+  if(partial.length&&!partial.some(([id])=>partialAllowed(id,hash))&&!referenced(hash)&&!diskOffersHash(hash))return false;
+  const allowed=partial.some(([id])=>partialAllowed(id,hash))||await disk.authorize(hash)||memoryOffersHash(hash);
+  return allowed&&(!policy||ctx===c&&canServeHash(hash));
+ }
+ async function loadObject(hash:string){
+  const c=ctx,policy=offerPolicy;
+  if(policy&&!canServeHash(hash))return;
+  const loaded=await disk.load(hash);
+  if(!policy||ctx===c&&canServeHash(hash))return loaded;
+ }
  return {ingestDescription(value:unknown){const c=ctx;return !!c&&acceptCard(value,c,'tracker')},directoryEntries,confirmHolder,rendition(parentId:string){purge();return renditions.get(parentId)},renditions(parentId:string){purge();return renditions.all(parentId)},representationCandidates,fallbackChild,recoveryChild,canStageAsset,canResumeAsset(id:string){const card=asset(id);return !!card&&!!resume.find(resumeIdentity(card))},canResume(id:string){return familyHasResume(id)},discardResume(id?:string){if(!id||familyHasResume(id))resume.clear()},retainResumeFor(id:string){if(!familyHasResume(id))resume.clear()},
  representation(parentId:string,preferSmall:boolean){
   purge();
@@ -951,7 +974,7 @@ const syncing=new Map<string,symbol>(), restoreAnnouncements=new Map<string,Set<
  },
  localRepresentation(parentId:string,transferId:string){purge();const parent=cards.get(parentId);if(!parent)return;const e=renditions.byChild(transferId);const transfer=transferId===parentId?parent:e?.parentClipId===parentId?e.child:undefined;return transfer?.clipId===transferId?transfer:undefined},
  representationCurrent(parentId:string,transfer:ClipCard){purge();const parent=cards.get(parentId);if(!parent)return false;if(JSON.stringify(parent)===JSON.stringify(transfer))return true;const envelope=renditions.byChild(transfer.clipId);if(!envelope||envelope.parentClipId!==parentId||JSON.stringify(envelope.child)!==JSON.stringify(transfer))return false;try{validateClipRenditionCard(envelope,parent.roomId,parent.sourceKey,parent);return true}catch{return false}},
- firstReceivedAt(id:string){return receivedAt.get(id)},debugSnapshot,storageSummary,saveStoredCaption:disk.saveCaption,storedCaption:disk.storedCaption,viewingStore(){return feed},async durableSnapshot(id:string){const card=asset(id),store=feed;if(!card||!store)return {available:false,pending:pieceWrites,candidates:[]};const rows=await store.pieces(id,resumeIdentity(card));if(feed!==store)return {available:false,pending:pieceWrites,candidates:[]};return {available:true,pending:pieceWrites,candidates:rows.map(row=>({index:row.index,bytes:row.bytes.length,descriptor:row.descriptor,until:row.until}))}},attach,restore,persistPost,publish,publishRendition,receive,canSend,queueExpired,tick,download,readLocal,audioInput,restoreMetadata(value:unknown,authorised:()=>boolean){const c=ctx;return !!c&&authorised()&&acceptCard(value,c,undefined)},enableStorage,deleteStorage,clearStorage,closeStorage,storageEnabled:()=>disk.enabled,postStorageEnabled:()=>!!feed,postStorageFailure:()=>postStorageFailure,authorizeObject:async(hash:string)=>{const partial=[...fragments].filter(([,f])=>[...f.indices.values()].some(d=>d.infoHash===hash));if(partial.length&&!partial.some(([id])=>partialAllowed(id,hash))&&!referenced(hash)&&!disk.hasHash(hash))return false;return partial.some(([id])=>partialAllowed(id,hash))||await disk.authorize(hash)||[...stored.values()].some(item=>item.items.some(part=>part.descriptor.infoHash===hash))},loadObject:(hash:string)=>disk.load(hash),get diskBytes(){return disk.bytes},ready(id:string){send(id,{type:'clip-hello'});ladderHello.add(id);if(!ladderPeers.has(id)){const t=retryClock();if(t!==undefined&&!ladderAttempts.has(id))ladderAttempts.set(id,{at:t,count:1});send(id,{type:'clip-ladder-hello/2'})};if(!helloSent.has(id)){helloSent.add(id);sendNegotiation(id,'clip-rendition-hello')}else repeatNegotiation(id,'clip-rendition-hello')},forgetPeer(id:string){parentRetries.delete(id);fragmentClaims.delete(id);fragmentRates.delete(id);negotiationRetries.delete(id);negotiationAttempts.delete(id);awaitingAck.delete(id);lastSync.delete(id);syncing.delete(id);restoreAnnouncements.delete(id);renditionPeers.delete(id);ladderPeers.delete(id);ladderHello.delete(id);ladderAttempts.delete(id);helloSent.delete(id);helloAnswered.delete(id);if(availability.delete(id))notify()},/** Current primary metadata only; callers still validate signed card content. */
+ firstReceivedAt(id:string){return receivedAt.get(id)},debugSnapshot,storageSummary,saveStoredCaption:disk.saveCaption,storedCaption:disk.storedCaption,viewingStore(){return feed},async durableSnapshot(id:string){const card=asset(id),store=feed;if(!card||!store)return {available:false,pending:pieceWrites,candidates:[]};const rows=await store.pieces(id,resumeIdentity(card));if(feed!==store)return {available:false,pending:pieceWrites,candidates:[]};return {available:true,pending:pieceWrites,candidates:rows.map(row=>({index:row.index,bytes:row.bytes.length,descriptor:row.descriptor,until:row.until}))}},attach,restore,persistPost,publish,publishRendition,receive,canSend,queueExpired,tick,download,readLocal,audioInput,restoreMetadata(value:unknown,authorised:()=>boolean){const c=ctx;return !!c&&authorised()&&acceptCard(value,c,undefined)},enableStorage,deleteStorage,clearStorage,closeStorage,storageEnabled:()=>disk.enabled,postStorageEnabled:()=>!!feed,postStorageFailure:()=>postStorageFailure,authorizeObject,loadObject,get diskBytes(){return disk.bytes},ready(id:string){send(id,{type:'clip-hello'});ladderHello.add(id);if(!ladderPeers.has(id)){const t=retryClock();if(t!==undefined&&!ladderAttempts.has(id))ladderAttempts.set(id,{at:t,count:1});send(id,{type:'clip-ladder-hello/2'})};if(!helloSent.has(id)){helloSent.add(id);sendNegotiation(id,'clip-rendition-hello')}else repeatNegotiation(id,'clip-rendition-hello')},forgetPeer(id:string){parentRetries.delete(id);fragmentClaims.delete(id);fragmentRates.delete(id);negotiationRetries.delete(id);negotiationAttempts.delete(id);awaitingAck.delete(id);lastSync.delete(id);syncing.delete(id);restoreAnnouncements.delete(id);renditionPeers.delete(id);ladderPeers.delete(id);ladderHello.delete(id);ladderAttempts.delete(id);helloSent.delete(id);helloAnswered.delete(id);if(availability.delete(id))notify()},/** Current primary metadata only; callers still validate signed card content. */
  card(id:string){const card=cards.get(id);return card&&card.expiresAtMs>Date.now()?card:undefined},available(id:string){purge();if(!ctx||!asset(id))return 0;return ctx.peers().filter(peer=>availability.get(peer)?.has(id)).length},list(){purge();return [...cards.values()]},parentForAsset(id:string){purge();if(!asset(id))return;return childParents.get(id)??id},has(id:string){purge();return !!asset(id)&&hasLocal(id)},get used(){purge();return used},get reservedBytes(){purge();return resume.reserved},reservationFor(id:string){purge();const card=asset(id);return card?resume.find(resumeIdentity(card))?.reserved??0:0},get busy(){return roomBusy()},get suspendable(){return !roomBusy()&&!downloadOwner&&!pins.size&&!disk.pinnedIds().length&&!syncing.size},clipAssociations(hash:string):ClipCard[]{
   purge();const result:ClipCard[]=[];
   const add=(id:string)=>{const parent=cards.get(childParents.get(id)??id);if(parent&&parent.expiresAtMs>Date.now())result.push(parent)};
@@ -964,5 +987,5 @@ const syncing=new Map<string,symbol>(), restoreAnnouncements=new Map<string,Set<
   for(const [id,item] of stored)if(item.items.some(part=>part.descriptor.infoHash===hash))add(id);
   for(const [id,f] of fragments)if(partialAllowed(id,hash)&&[...f.indices.values()].some(d=>d.infoHash===hash))add(id);
   result.push(...disk.representationAssociations(hash));return result;
- },ownsObject(hash:string){return [...fragments.keys()].some(id=>partialAllowed(id,hash))||[...stored.values()].some(item=>item.items.some(part=>part.descriptor.infoHash===hash))||disk.hasHash(hash)},canServeHash(hash:string){purge();return [...fragments.keys()].some(id=>partialAllowed(id,hash))||[...stored.values()].some(item=>item.items.some(part=>part.descriptor.infoHash===hash))||disk.hasHash(hash)},clear(){cancelIdleWaiter();resume.clear();holderChanged?.();resumeRoom='';displacedPosts.clear();version++;ctx=undefined;storageEpoch++;feed?.close();feed=undefined;disk.close();receivedAt.clear();diskOnly.clear();evictedDiskCards.clear();cards.clear();renditions.clear();childParents.clear();renditionPeers.clear();ladderPeers.clear();ladderHello.clear();ladderAttempts.clear();helloSent.clear();helloAnswered.clear();negotiationRetries.clear();negotiationAttempts.clear();awaitingAck.clear();syncing.clear();restoreAnnouncements.clear();parentRetries.clear();stored.clear();availability.clear();fragments.clear();fragmentClaims.clear();fragmentRates.clear();Object.assign(fragmentTransfer,{partialObjects:0,partialBytes:0,fallbackObjects:0,fallbackBytes:0});pins.clear();lastSync.clear();lastRefresh=undefined;used=0;busy=false},detach(){cancelIdleWaiter();const previous=ctx;if(previous)version++;ctx=undefined;holderChanged?.();if(previous){const v=version,scope=resumeRoom;disk.rebind({...diskContext(previous,v),current:()=>ctx===undefined&&version===v&&resumeRoom===scope})}availability.clear();fragments.clear();fragmentClaims.clear();fragmentRates.clear();renditionPeers.clear();ladderPeers.clear();ladderHello.clear();ladderAttempts.clear();helloSent.clear();helloAnswered.clear();negotiationRetries.clear();negotiationAttempts.clear();awaitingAck.clear();syncing.clear();restoreAnnouncements.clear();parentRetries.clear();lastSync.clear();lastRefresh=undefined;busy=false}};
+ },ownsObject(hash:string){return [...fragments.keys()].some(id=>partialAllowed(id,hash))||[...stored.values()].some(item=>item.items.some(part=>part.descriptor.infoHash===hash))||disk.hasHash(hash)},canServeHash,clear(){offerPolicy=undefined;cancelIdleWaiter();resume.clear();holderChanged?.();resumeRoom='';displacedPosts.clear();version++;ctx=undefined;storageEpoch++;feed?.close();feed=undefined;disk.close();receivedAt.clear();diskOnly.clear();evictedDiskCards.clear();cards.clear();renditions.clear();childParents.clear();renditionPeers.clear();ladderPeers.clear();ladderHello.clear();ladderAttempts.clear();helloSent.clear();helloAnswered.clear();negotiationRetries.clear();negotiationAttempts.clear();awaitingAck.clear();syncing.clear();restoreAnnouncements.clear();parentRetries.clear();stored.clear();availability.clear();fragments.clear();fragmentClaims.clear();fragmentRates.clear();Object.assign(fragmentTransfer,{partialObjects:0,partialBytes:0,fallbackObjects:0,fallbackBytes:0});pins.clear();lastSync.clear();lastRefresh=undefined;used=0;busy=false},detach(){cancelIdleWaiter();const previous=ctx;if(previous)version++;ctx=undefined;holderChanged?.();if(previous){const v=version,scope=resumeRoom;disk.rebind({...diskContext(previous,v),current:()=>ctx===undefined&&version===v&&resumeRoom===scope})}availability.clear();fragments.clear();fragmentClaims.clear();fragmentRates.clear();renditionPeers.clear();ladderPeers.clear();ladderHello.clear();ladderAttempts.clear();helloSent.clear();helloAnswered.clear();negotiationRetries.clear();negotiationAttempts.clear();awaitingAck.clear();syncing.clear();restoreAnnouncements.clear();parentRetries.clear();lastSync.clear();lastRefresh=undefined;busy=false}};
 }

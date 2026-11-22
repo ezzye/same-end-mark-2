@@ -1,3 +1,5 @@
+import {pageDirectoryKey,listedPageId,directoryState,restoreDirectory,offlinePage} from './page-directory-state.mjs';
+import {PAGE_ENDPOINT,makePageCoordinator} from './page-coordinator.mjs';
 import {WIKIMEDIA_PICTURE_CSP} from '../background-card.mjs';
 import {makeProgrammeListingHandler} from './programme-listing.mjs';
 import {createMediaLadderService} from './media-ladder-service.mjs';
@@ -6,7 +8,7 @@ import {descriptionAllowed,validDescription} from './description-relay.mjs';
 import {makeKinesisTurnProvider} from './turn-provider.mjs';
 import {holderInventoryValid,holderLookupValid,replaceHolderInventory,holderLookupAllowed,findHolders} from './holder-directory.mjs';
 import {makeRoomDirectory,approvedViewer,admittedViewerSession,rememberViewerSession,
- RoomExpiredError,RoomSharingUnavailableError,viewerSharingError,isListedInvite,roomSharingMessage,reportRoomSharing} from './room-directory.mjs';
+ RoomExpiredError,RoomSharingUnavailableError,viewerSharingError,isListedInvite,roomSharingMessage,reportRoomSharing,approvedRequest} from './room-directory.mjs';
 import {DIRECTORY_COVER_PATH,DIRECTORY_COVER_REQUEST_BYTES} from './directory-cover.mjs';
 import {legacyPublisherResponse} from './legacy-publisher-control.mjs';
 import {registerMemberBinding,memberBindingSnapshot} from './member-bindings.mjs';
@@ -73,8 +75,27 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
    if(root.directoryCover)root.directoryCover={enabled:false,generation:root.directoryCover.generation};
    writes.push({key:coverKey(room.roomId),expected:previous.storageVersion,remove:true});
   }
-  return [{key:keyForRoom(room.roomId),expected:item?.version,data:root,expiresAtMs:room.expiresAtMs,...(standaloneRoomId(room.roomId)&&room.listing?.listed===true?{listedDirectory:true}:{})},...writes];
+  return [{key:keyForRoom(room.roomId),expected:item?.version,data:root,expiresAtMs:room.expiresAtMs,...(!room.pageEpoch&&standaloneRoomId(room.roomId)&&room.listing?.listed===true?{listedDirectory:true}:{})},...writes];
  };
+ const requestedEpoch=async({roomId,sourceKey},token)=>{
+  const room=(await getRoom(roomId))?.data;
+  if(room?.pageEpoch&&room.sourceKey===sourceKey&&available(room,now())&&approvedRequest(room,token))return room.expiresAtMs;
+ };
+ const pages=makePageCoordinator({store,secret,now,requestedEpoch,epoch:async({roomId,sourceKey,viewerToken,hostFor})=>{
+  const key=keyForRoom(roomId);
+  for(let attempt=0;attempt<8;attempt++){
+   const old=await store.get(key), at=now();
+   if(old && (!old.data.pageEpoch||old.data.sourceKey!==sourceKey))return null;
+   if(old && available(old.data,at))return old.data.expiresAtMs;
+   const expiresAtMs=at+ROOM_LIFETIME_MS;
+   const room={roomId,sourceKey,profile:CHAT_ROOM_PROFILE,pageEpoch:true,started:true,hostHash:hash(hostFor(expiresAtMs)),viewerHash:hash(viewerToken),
+    expiresAtMs,membershipStorageEpoch:expiresAtMs,members:{},membershipRevision:0,head:null,lastHeadSequence:-1,epochId:null};
+   const listingKey=pageDirectoryKey(roomId),listing=await store.get(listingKey);
+   restoreDirectory(room,listing?.data);
+   if(await store.transact([{key,expected:old?.version,data:room,expiresAtMs},{key:listingKey,expected:listing?.version,check:true}]))return expiresAtMs;
+  }
+  return null;
+ }});
  async function mutateRoom(id,fn){
   for(let attempt=0;attempt<ROOM_CAS_ATTEMPTS;attempt++){
    const item=await getRoom(id);
@@ -83,7 +104,13 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
    let jpegBase64;
    const result=fn(room,bytes=>{jpegBase64=bytes});
    if(result===skipWrite)return {room,result:false};
-   if(await store.transact(roomWrite(item,room,jpegBase64)))return {room,result};
+   const writes=roomWrite(item,room,jpegBase64);
+   if(room.pageEpoch && JSON.stringify(directoryState(room))!==JSON.stringify(directoryState(item.data))){
+    const key=pageDirectoryKey(id),previous=await store.get(key);
+    writes.push({key,expected:previous?.version,durable:true,listedDirectory:room.listing?.listed===true,
+     data:{roomId:id,sourceKey:room.sourceKey,...directoryState(room)}});
+   }
+   if(await store.transact(writes))return {room,result};
   }
   throw Error('Concurrent room update');
  }
@@ -91,6 +118,18 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
   const rooms=new Map();
   const read=async keys=>Promise.all(keys.map(async key=>{
    if(rooms.has(key))return;
+   const pageId=listedPageId(key);
+   if(pageId){
+    const record=(await store.get(key))?.data;
+    if(record?.roomId!==pageId||!record.listing?.listed)return;
+    const rootKey=keyForRoom(pageId),active=(await store.get(rootKey))?.data;
+    if(!available(active,now()))rooms.set(rootKey,offlinePage(record));
+    else if(active.listing?.listed){
+     const fresh=await refreshPresence(active).catch(()=>readRoomRoot(pageId).then(row=>row?.data));
+     if(fresh?.listing?.listed)rooms.set(rootKey,fresh);
+    }
+    return;
+   }
    const room=(await store.get(key))?.data;
    // The index is eventually consistent. Only the current, exact base record
    // can authorise discovery. Restricted pilot rows never enter this list.
@@ -100,7 +139,7 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
    }
   }));
   for(let offset=0;offset<32;offset+=16)await read(Array.from({length:16},(_,index)=>'ROOM#'+(offset+index)));
-  for await(const keys of store.listedRoomKeys?.()??[])await read(keys.filter(key=>typeof key==='string'&&key.startsWith('ROOM#')&&standaloneRoomId(key.slice(5))));
+  for await(const keys of store.listedRoomKeys?.()??[])await read(keys.filter(key=>listedPageId(key)||typeof key==='string'&&key.startsWith('ROOM#')&&standaloneRoomId(key.slice(5))));
   return [...rooms.values()];
  }
  const programmeListing = makeProgrammeListingHandler(async (id, token) => {
@@ -213,10 +252,10 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
   if((method==='POST'||method==='OPTIONS')&&!trusted)return answer(403,{error:'Origin required'});
   if(method==='OPTIONS'){
    const requested=String(h['access-control-request-headers']||'').toLowerCase().split(',').map(x=>x.trim()).filter(Boolean), requestedMethod=h['access-control-request-method'];
-   const route=(['/api/config','/api/directory',DIRECTORY_COVER_PATH].includes(path)&&requestedMethod==='GET')||(['/api/rooms','/api/pilot-rooms','/api/socket-ticket','/api/directory','/api/programme-listing',DIRECTORY_COVER_PATH].includes(path)&&requestedMethod==='POST');
-   const validHeaders=requestedMethod==='GET'?requested.length===0:requested.every(x=>['content-type','x-create-key'].includes(x))&&(['/api/rooms','/api/pilot-rooms'].includes(path)||!requested.includes('x-create-key'));
+   const route=(['/api/config','/api/directory',DIRECTORY_COVER_PATH].includes(path)&&requestedMethod==='GET')||([PAGE_ENDPOINT,'/api/rooms','/api/pilot-rooms','/api/socket-ticket','/api/directory','/api/programme-listing',DIRECTORY_COVER_PATH].includes(path)&&requestedMethod==='POST');
+   const validHeaders=requestedMethod==='GET'?requested.length===0:requested.every(x=>['content-type','x-create-key'].includes(x))&&([PAGE_ENDPOINT,'/api/rooms','/api/pilot-rooms'].includes(path)||!requested.includes('x-create-key'));
    if(!route||!validHeaders)return answer(403,{error:'Preflight denied'});
-   return answer(204,'',{'Access-Control-Allow-Methods':requestedMethod,'Access-Control-Allow-Headers':['/api/rooms','/api/pilot-rooms'].includes(path)?'content-type, x-create-key':'content-type','Access-Control-Max-Age':'300'});
+   return answer(204,'',{'Access-Control-Allow-Methods':requestedMethod,'Access-Control-Allow-Headers':[PAGE_ENDPOINT,'/api/rooms','/api/pilot-rooms'].includes(path)?'content-type, x-create-key':'content-type','Access-Control-Max-Age':'300'});
   }
   if(path===DIRECTORY_COVER_PATH&&method==='GET'){
    const {roomId,revision}=event.queryStringParameters??{};
@@ -225,6 +264,13 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
    return {...answer(200,cover,{'Content-Type':'image/jpeg'}),isBase64Encoded:true};
   }
   let body={};if(method==='POST'){const limit=path===DIRECTORY_COVER_PATH?DIRECTORY_COVER_REQUEST_BYTES:2048;if(event.isBase64Encoded||typeof event.body!=='string'||Buffer.byteLength(event.body)>limit)return answer(413,{error:'Request too large'});try{body=JSON.parse(event.body)}catch{return answer(400,{error:'Invalid request'})}}
+  if(path===PAGE_ENDPOINT&&method==='POST'){
+   const hasKey=Object.hasOwn(h,'x-create-key');
+   if(hasKey&&!equal(h['x-create-key'],secretHash))return answer(403,{error:'Host access key required'});
+   const canRegister=hasKey||(admission.enabled&&admission.hasTrustedAddress(event.requestContext?.http?.sourceIp));
+   const result=await pages(body,{canRegister});
+   return answer(result.status,result.data);
+  }
   if(path===DIRECTORY_COVER_PATH&&method==='POST'){
    const result=await directory('COVER-POST',body);return answer(result.status,result.data);
   }
@@ -234,7 +280,7 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
   if(path==='/api/directory'&&['GET','POST'].includes(method)){const result=await directory(method,body,event.queryStringParameters?.includeAway==='1');return answer(result.status,result.data);}
   if(method==='GET'&&path==='/health')return answer(200,{ok:true,mediaServer:false});
   // Cached clients require maxPeers to parse config; admission has no such cap.
-  if(method==='GET'&&path==='/api/config')return answer(200,{testMode:false,screenVisionAvailable:false,deliveryPolicy,audioDeliveryPolicy,...(mediaLadder?{mediaLadder:mediaLadder.config}:{}),...(holderLookup?{holderLookup:1}:{}),...(renditionAssets?{renditionWorker:renditionAssets.asset}:{}),publicCreation:admission.enabled,signalUrl,socketAuth:'ticket',viewerResume:true,roomSharing:1,roomAwayListing:1,directoryCover:1,memberHistory:1,roomChatVersion:1,chatRoomProfile:CHAT_ROOM_PROFILE,roomLifetimeHours:DAY_ROOM_HOURS,maxPeers:8,membershipPages:1,...(ai?{commentary:ai}:{})});
+  if(method==='GET'&&path==='/api/config')return answer(200,{testMode:false,screenVisionAvailable:false,deliveryPolicy,audioDeliveryPolicy,...(mediaLadder?{mediaLadder:mediaLadder.config}:{}),...(holderLookup?{holderLookup:1}:{}),...(renditionAssets?{renditionWorker:renditionAssets.asset}:{}),publicCreation:admission.enabled,signalUrl,socketAuth:'ticket',viewerResume:true,persistentPages:1,roomSharing:1,roomAwayListing:1,directoryCover:1,memberHistory:1,roomChatVersion:1,chatRoomProfile:CHAT_ROOM_PROFILE,roomLifetimeHours:DAY_ROOM_HOURS,maxPeers:8,membershipPages:1,...(ai?{commentary:ai}:{})});
   if(method==='GET'&&(path==='/'||path==='/app.js')){const data=await readAsset(path);return answer(200,data,{'Content-Type':path==='/'?'text/html; charset=utf-8':'text/javascript; charset=utf-8'});}
   const rendition=path===renditionAssets?.asset.path?renditionAssets:path===previousRenditionAsset?.asset.path?previousRenditionAsset:undefined;
   if(method==='GET'&&rendition)return {...answer(200,rendition.bytes.toString('base64'),{'Content-Type':rendition.asset.mime,'Cache-Control':'public, max-age=31536000, immutable'}),isBase64Encoded:true};
@@ -323,7 +369,7 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
     }
     const windowStart=room.ticketWindowStart||now();if(now()-windowStart>=10000){room.ticketWindowStart=now();room.ticketCount=0;}else room.ticketWindowStart=windowStart;
     if((room.ticketCount||0)>=16)return answer(429,{error:'Please retry later'});room.ticketCount=(room.ticketCount||0)+1;
-    const ticket=random(32),expiresAtMs=now()+10000;const data={roomId:room.roomId,role,sourceKey:room.sourceKey,...(room.profile?{profile:room.profile}:{}),forwarding:role==='host'||body.forwarding===true,...(body.roomChatVersion===1?{roomChatVersion:1}:{}),origin:h.origin,expiresAtMs,...(body.membershipPages===1?{membershipPages:1}:{}),...(body.resume!==undefined?{resume:body.resume}:{}),...(sessionHash?{sessionHash,previous:previous?{connectionId:previous[0],memberId:previous[1].id}:null}:{})};
+    const ticket=random(32),expiresAtMs=Math.min(now()+10000,room.expiresAtMs);const data={roomId:room.roomId,role,sourceKey:room.sourceKey,...(room.profile?{profile:room.profile}:{}),forwarding:role==='host'||body.forwarding===true,...(body.roomChatVersion===1?{roomChatVersion:1}:{}),origin:h.origin,expiresAtMs,...(body.membershipPages===1?{membershipPages:1}:{}),...(body.resume!==undefined?{resume:body.resume}:{}),...(sessionHash?{sessionHash,previous:previous?{connectionId:previous[0],memberId:previous[1].id}:null}:{})};
     if(await store.transact([...roomWrite(item,room),{key:`TICKET#${hash(ticket)}`,expected:undefined,data,expiresAtMs},...(previousConnection?[{key:`CONN#${previous[0]}`,expected:previousConnection.version,check:true}]:[])]))return answer(200,{ticket});
    }return answer(503,{error:'Please retry'});
   }
@@ -369,23 +415,31 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
     m.profile===item.data.profile&&equal(m.token,item.data.viewerHash))throw new RoomExpiredError();
    if(!item||!available(item.data,now())||conn.data.expiresAtMs<=now())throw Error('expired');const current=item.data.members[id];if(!current||current.id!==conn.data.memberId)throw Error('missing member');if(!current.ready){
    if(!(exact(m,['type','roomId','token','sourceKey','forwarding','roomChatVersion','membershipPages'])&&m.profile===undefined||joinV2(m,['type','roomId','token','sourceKey','forwarding','profile'],['roomChatVersion','membershipPages']))||(m.profile===CHAT_ROOM_PROFILE&&m.roomChatVersion!==1)||(m.membershipPages!==undefined&&m.membershipPages!==current.membershipPages)||m.roomChatVersion!==conn.data.roomChatVersion||current.roomChatVersion!==conn.data.roomChatVersion||m.type!=='auth'||m.profile===PROFILE_V2&&typeof m.forwarding!=='boolean'||m.roomId!==item.data.roomId||m.sourceKey!==conn.data.sourceKey||m.profile!==conn.data.profile)throw Error('invalid auth');
+   const pageViewer=item.data.pageEpoch===true&&current.role==='viewer';
+   const viewerAllowed=(r,member)=>equal(m.token,r.viewerHash)||approvedViewer(r,m.token)||admittedViewerSession(r,member.sessionHash,m.token,conn.data.resume);
+   const readTurn=()=>turnProvider?Promise.resolve().then(()=>turnProvider(`${item.data.roomId}:${current.id}`)).catch(()=>null):null;
+   // Resolve TURN before making a page guest visible. The latest room CAS will
+   // recheck the grant if the owner withdraws it while TURN is being prepared.
+   if(pageViewer&&!viewerAllowed(item.data,current))throw Error('invalid credentials');
+   const pageTurn=pageViewer?await readTurn():null;
    const {room}=await mutateRoom(conn.data.roomId,r=>{
     const member=r.members[id];
     if(!member||member.ready||member.id!==conn.data.memberId)throw Error('invalid member');
-    const viewer=r=>equal(m.token,r.viewerHash)||approvedViewer(r,m.token)||admittedViewerSession(r,member.sessionHash,m.token,conn.data.resume);
-    if(member.role==='viewer'&&(viewer(r)||isListedInvite(r,m.token))){
+    const canView=member.role==='viewer'&&viewerAllowed(r,member);
+    if(member.role==='viewer'&&(canView||isListedInvite(r,m.token))){
      const error=viewerSharingError(r,member.sessionHash,m.token,conn.data.resume);
      if(error)throw error;
     }
-    if(!(member.role==='host'?equal(m.token,r.hostHash):viewer(r)))throw Error('invalid credentials');
+    if(!(member.role==='host'?equal(m.token,r.hostHash):canView))throw Error('invalid credentials');
     member.ready=true;
     if(member.role==='viewer')rememberViewerSession(r,member.sessionHash,m.token);
     r.membershipRevision=(r.membershipRevision||0)+1;
     if(member.role==='host'){r.started=true;r.pendingUntil=null;if(r.profile===CHAT_ROOM_PROFILE)r.lastHostId=member.id;}
    });
-   const turn=turnProvider?await Promise.resolve().then(()=>turnProvider(`${room.roomId}:${current.id}`)).catch(()=>null):null;
-   const active=await getRoom(room.roomId),activeConn=await store.get(`CONN#${id}`);
+   const turn=pageViewer?pageTurn:await readTurn();
+   const activeConn=await store.get(`CONN#${id}`),active=await getRoom(room.roomId);
    if(!active||!available(active.data,now())||active.data.members[id]?.id!==current.id||!active.data.members[id]?.ready||activeConn?.data.memberId!==current.id)return response(403,'Denied');
+   if(pageViewer&&!viewerAllowed(active.data,active.data.members[id]))throw Error('invalid credentials');
    const peers=Object.entries(active.data.members).filter(([other,p])=>other!==id&&p.ready).map(([,p])=>peerSummary(p));
    const welcome={type:'welcome',roomId:room.roomId,selfId:current.id,role:current.role,sourceKey:room.sourceKey,expiresAtMs:room.expiresAtMs,peers,iceServers:[...iceServers,...(turn?.iceServers||[])],...(turnProvider?{iceRefresh:true,iceStaticCount:iceServers.length}:{}),...(turn?{iceExpiresAtMs:turn.expiresAtMs}:{}),head:active.data.head,revision:active.data.membershipRevision,...(room.profile?{profile:room.profile}:{}),...(await relayGate(active.data)?{descriptionRelay:1}:{})};
    for(const frame of welcomeFrames(welcome,{iceServers,paged:current.membershipPages===1}))if(!await send(id,frame))return response(200,'');

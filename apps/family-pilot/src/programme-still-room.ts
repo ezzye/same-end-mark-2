@@ -22,6 +22,7 @@ type Context = ProgrammeStillScope & {
   peers: () => readonly string[];
   send: (peer: string, raw: string) => boolean;
   canForward: () => boolean;
+  canOfferPost?: (id: string) => boolean;
   changed: () => void;
   selected?: () => string | undefined;
   retained?: (copy: ProgrammeStillCopy) => void;
@@ -125,7 +126,7 @@ export function createProgrammeStillRoom(added: (card: ProgrammeStillCard) => vo
     if (!frame?.stillId || !compatible.has(peer)) return false;
     const entry = retained(frame.stillId);
     if (frame.type === RECEIPT) return Object.keys(frame).length === 2 && !!entry?.suppliers.has(peer);
-    return !!entry?.bytes && c.canForward() && raw === entry.wire && (!unreceivedOnly || !entry.receipts.has(peer));
+    return !!entry?.bytes && c.canForward() && c.canOfferPost?.(entry.card.stillId) !== false && raw === entry.wire && (!unreceivedOnly || !entry.receipts.has(peer));
   }
   function send(peer: string,raw: string) {
     if (!canSend(peer,raw)) return false;
@@ -147,7 +148,7 @@ export function createProgrammeStillRoom(added: (card: ProgrammeStillCard) => vo
     const c = context;
     if (!active(c) || !c.canForward()) return;
     purge();
-    return [...entries.values()].find(entry => entry.bytes && entry.card.imageDescriptor.infoHash === hash);
+    return [...entries.values()].find(entry => entry.bytes && entry.card.imageDescriptor.infoHash === hash && c.canOfferPost?.(entry.card.stillId) !== false);
   }
 
   const snapshot = createPacedRoomSnapshot({
