@@ -24,7 +24,7 @@ Unchanged from live rooms: programme media travels only between peers; rooms are
 - **The coordinator keeps three facts per room:** the room id, the public key, and the newest manifest revision with its hash. That is enough to list the room on Home, to let the owner back in by signing a challenge instead of holding an unexpired token, and to stop anyone, including a stale copy on a second laptop, presenting an older page as current.
 - **Rebuilding.** On start the keeper reads its disk, checks every post against the manifest and the key, asks the coordinator for the newest revision, and serves. If the coordinator has lost the room, the owner registers it again by signing with the same key. If the disk is lost, the room is gone unless a second machine of the owner's holds a copy; that is the price of the edge and should be said plainly on the page that turns keeping on.
 
-New lasting pages derive their room ID from the public key. Ordinary live-room links keep their original admission and expiry rules.
+New lasting pages derive their room ID from the public key. Links issued for existing 24-hour rooms keep their original admission and expiry rules.
 
 ## Grooming
 
@@ -42,4 +42,4 @@ The owner’s signature fixes the posts, their order, and the hashes of their fi
 
 A generated video with sound reached a new browser from the Mac keeper after Chrome closed and the keeper restarted. The host had never played the video. The new browser also recovered the photo, and removing it on the owner’s page removed the keeper’s copy. The opt-in browser-storage, grant and membership regressions are recorded in [the authority checks](../../verification/persistent-page-authority-20261122.md). Ordinary chat, guest admission and private file sharing have their own acceptance checks.
 
-The keeper build produces a macOS arm64 DMG and a Windows x64 installer. Public desktop distribution requires the publisher's signing credentials. Installers built solely for qualification do not establish a signed consumer release. See the release evidence for the platforms and versions actually exercised.
+The keeper build produces a macOS arm64 DMG and a Windows x64 installer. Public desktop distribution requires the publisher's signing credentials. [Mac and Windows acceptance](../../verification/lasting-pages-mac-windows-20261122.md) records the packages and browser journeys exercised.
