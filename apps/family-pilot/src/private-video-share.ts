@@ -2,6 +2,8 @@
  * Video leaves a room privately. It is saved, or handed to the device's own share sheet, with no words and no room
  * link, so the person sends it to people they choose. It is never offered to a public site.
  */
+import { openShareLink } from "./share-download";
+
 const APPS = [
   { id: "whatsapp", label: "Open WhatsApp", href: "https://web.whatsapp.com/" },
   { id: "messages", label: "Open Messages", href: "sms:" },
@@ -19,11 +21,6 @@ export function privateVideoHandoff(kind: string, file: File, text: string): Sha
   return kind === "video" ? { files: [file] } : { files: [file], text };
 }
 
-function openApp(href: string): void {
-  if (href.startsWith("https:")) window.open(href, "_blank", "noopener,noreferrer");
-  else window.location.assign(href);
-}
-
 /** The guidance and the private apps shown in place of the public sites when the chosen media is a video. */
 export function privateVideoShare(current: () => boolean): HTMLElement[] {
   const guidance = document.createElement("p");
@@ -33,7 +30,7 @@ export function privateVideoShare(current: () => boolean): HTMLElement[] {
     button.type = "button";
     button.textContent = app.label;
     button.dataset.privateApp = app.id;
-    button.onclick = () => { if (current()) openApp(app.href); };
+    button.onclick = () => { if (current()) openShareLink(app.href); };
     return button;
   })];
 }

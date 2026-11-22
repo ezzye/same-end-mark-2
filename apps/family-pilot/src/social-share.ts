@@ -1,6 +1,7 @@
 import twitterText from "twitter-text";
 import { privateVideoShare } from "./private-video-share";
-import { startShareDownload } from "./share-download";
+import { sendTargets } from "./send-to-people";
+import { openShareLink, startShareDownload } from "./share-download";
 
 export { startShareDownload };
 
@@ -38,13 +39,6 @@ export function socialTargets(prepared: string, media?: MediaKind): SocialTarget
   const body = encodeURIComponent(parts.body);
   const link = encodeURIComponent(parts.link);
   const visual = media === "image" || media === "video";
-  const sendTo: Omit<SocialTarget, "audience">[] = [
-    { id: "whatsapp", label: "WhatsApp", href: `https://wa.me/?text=${all}`, prefill: "caption" },
-    { id: "messages", label: "Messages", href: `sms:?&body=${all}`, prefill: "caption" },
-    { id: "google-messages", label: "Google Messages", href: "https://messages.google.com/web/conversations/new", prefill: "none" },
-    { id: "telegram", label: "Telegram", href: `https://t.me/share/url?url=${link}&text=${body}`, prefill: "caption" },
-    { id: "email", label: "Email", href: `mailto:?body=${all}`, prefill: "caption" },
-  ];
   const postTo: Omit<SocialTarget, "audience">[] = [
     { id: "x", label: "X", href: `https://x.com/intent/tweet?text=${body}&url=${link}`, prefill: "caption" },
     { id: "bluesky", label: "Bluesky", href: `https://bsky.app/intent/compose?text=${all}`, prefill: "caption" },
@@ -55,7 +49,7 @@ export function socialTargets(prepared: string, media?: MediaKind): SocialTarget
     { id: "instagram", label: "Instagram", href: "https://www.instagram.com/", prefill: "none" },
   ];
   return [
-    ...sendTo.map(target => ({ ...target, audience: "private" as const })),
+    ...sendTargets(prepared, parts.body, parts.link).map(target => ({ ...target, audience: "private" as const })),
     ...postTo.map(target => ({ ...target, audience: "public" as const })),
   ];
 }
@@ -313,8 +307,7 @@ export function attachSocialShare(options: {
         };
         try {
           // A link such as sms: or mailto: belongs to an app on this device, not to a new tab.
-          if (/^https?:/u.test(target.href)) window.open(target.href, "_blank", "noopener,noreferrer");
-          else window.location.assign(target.href);
+          openShareLink(target.href);
         } catch {
           report(`Could not open ${label}. Try the site again.`);
           void copying?.catch(() => {});

@@ -16,3 +16,9 @@ export function startShareDownload(file: File, filename = file.name): boolean {
     return false;
   }
 }
+
+/** Opens a site in a new tab, or hands a messaging or mail address to the device. */
+export function openShareLink(href: string): void {
+  if (/^https?:/u.test(href)) window.open(href, "_blank", "noopener,noreferrer");
+  else window.location.assign(href);
+}

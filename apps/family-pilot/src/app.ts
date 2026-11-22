@@ -4341,6 +4341,7 @@ const homeBrowser = createRoomHome({
 });
 const homeDirectory = mountRoomDirectory({
  controlOrigin:controlOrigin || location.origin, request:directoryRequest, ready:()=>!!config,
+ invitation:()=>role==='host'?lastInvitation:'',
  canAutoJoin:async id=>!await ownerRooms.load(id),
  host:()=>role==='host'&&ws?.readyState===WebSocket.OPEN?{roomId,hostToken:token}:null,
  canBrowse:()=>!role||homeBrowser.open,
