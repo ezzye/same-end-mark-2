@@ -1,4 +1,8 @@
 import twitterText from "twitter-text";
+import { privateVideoShare } from "./private-video-share";
+import { startShareDownload } from "./share-download";
+
+export { startShareDownload };
 
 type MediaKind = "video" | "image" | "audio";
 export type SocialTarget = {
@@ -6,6 +10,8 @@ export type SocialTarget = {
   label: string;
   href: string;
   prefill: "caption" | "link" | "none";
+  /** "private" sends to people the person chooses; "public" posts for anyone to see. */
+  audience: "private" | "public";
 };
 
 const LINK = /https?:\/\/\S+$/u;
@@ -32,17 +38,25 @@ export function socialTargets(prepared: string, media?: MediaKind): SocialTarget
   const body = encodeURIComponent(parts.body);
   const link = encodeURIComponent(parts.link);
   const visual = media === "image" || media === "video";
-  return [
+  const sendTo: Omit<SocialTarget, "audience">[] = [
+    { id: "whatsapp", label: "WhatsApp", href: `https://wa.me/?text=${all}`, prefill: "caption" },
+    { id: "messages", label: "Messages", href: `sms:?&body=${all}`, prefill: "caption" },
+    { id: "google-messages", label: "Google Messages", href: "https://messages.google.com/web/conversations/new", prefill: "none" },
+    { id: "telegram", label: "Telegram", href: `https://t.me/share/url?url=${link}&text=${body}`, prefill: "caption" },
+    { id: "email", label: "Email", href: `mailto:?body=${all}`, prefill: "caption" },
+  ];
+  const postTo: Omit<SocialTarget, "audience">[] = [
     { id: "x", label: "X", href: `https://x.com/intent/tweet?text=${body}&url=${link}`, prefill: "caption" },
     { id: "bluesky", label: "Bluesky", href: `https://bsky.app/intent/compose?text=${all}`, prefill: "caption" },
     { id: "threads", label: "Threads", href: `https://www.threads.com/intent/post?text=${all}`, prefill: "caption" },
-    { id: "whatsapp", label: "WhatsApp", href: `https://wa.me/?text=${all}`, prefill: "caption" },
-    { id: "telegram", label: "Telegram", href: `https://t.me/share/url?url=${link}&text=${body}`, prefill: "caption" },
     visual
       ? { id: "facebook", label: "Facebook", href: "https://www.facebook.com/", prefill: "none" }
       : { id: "facebook", label: "Facebook", href: `https://www.facebook.com/sharer/sharer.php?u=${link}`, prefill: "link" },
     { id: "instagram", label: "Instagram", href: "https://www.instagram.com/", prefill: "none" },
-    { id: "tiktok", label: "TikTok", href: "https://www.tiktok.com/upload", prefill: "none" },
+  ];
+  return [
+    ...sendTo.map(target => ({ ...target, audience: "private" as const })),
+    ...postTo.map(target => ({ ...target, audience: "public" as const })),
   ];
 }
 
@@ -52,23 +66,6 @@ function socialFilename(file: File, key?: string): string {
   return file.name.replace(/(\.[^.]+)$/u, `-${key.slice(0, 12)}$1`);
 }
 
-export function startShareDownload(file: File, filename = file.name): boolean {
-  let url: string | undefined;
-  try {
-    url = URL.createObjectURL(file);
-    const downloadUrl = url;
-    const anchor = document.createElement("a");
-    anchor.href = downloadUrl;
-    anchor.download = filename;
-    anchor.click();
-    const timer = setTimeout(() => URL.revokeObjectURL(downloadUrl), 60000);
-    (timer as unknown as { unref?: () => void }).unref?.();
-    return true;
-  } catch {
-    if (url) URL.revokeObjectURL(url);
-    return false;
-  }
-}
 
 async function pngBlob(file: File): Promise<Blob> {
   if (file.type === "image/png") return file;
@@ -181,6 +178,12 @@ export function attachSocialShare(options: {
       preparedText = text;
       preparedFileKey = key;
     }
+    if (file && kind === "video" && !captionOnly) {
+      // Video is sent privately, without the room link, and is not offered to a public site.
+      row.append(...privateVideoShare(() => stillPrepared() && options.valid?.() !== false));
+      row.hidden = false;
+      return;
+    }
     let audioVideo: File | undefined;
     const preparingVideo = file && kind === "audio" ? new AbortController() : undefined;
     audioPreparation = preparingVideo;
@@ -200,7 +203,9 @@ export function attachSocialShare(options: {
     progress.setAttribute("aria-live", "polite");
     row.append(progress);
     const buttons = new Map<string, { button: HTMLButtonElement; label: string }>();
-    const nextSite = () => [...buttons].find(([id, site]) => !selectedSites.has(id) && (!site.button.disabled || site.button.dataset.preparing === "true"));
+    // The round of sites in turn is for public posts. A private app is opened whenever it is wanted.
+    const publicSites = new Set(targets.filter(target => target.audience === "public").map(target => target.id));
+    const nextSite = () => [...buttons].find(([id, site]) => publicSites.has(id) && !selectedSites.has(id) && (!site.button.disabled || site.button.dataset.preparing === "true"));
     const showProgress = (moveFocus: boolean) => {
       const next = nextSite();
       for (const [id, site] of buttons) {
@@ -218,9 +223,16 @@ export function attachSocialShare(options: {
       progress.textContent = !done.length ? "" : `Selected: ${done.join(", ")}.${next ? ` Next: ${next[1].label}.` : ""}`;
       if (moveFocus && next && !next[1].button.disabled) next[1].button.focus?.({ preventScroll: true });
     };
+    let audience: SocialTarget["audience"] | undefined;
     for (const target of targets) {
-      if ((target.id === "instagram" && (!file || (kind !== "image" && kind !== "video"))) ||
-          (target.id === "tiktok" && (!file || kind !== "video"))) continue;
+      if (target.id === "instagram" && (!file || kind !== "image")) continue;
+      if (target.audience !== audience) {
+        audience = target.audience;
+        const heading = document.createElement("p");
+        heading.className = "social-share-heading";
+        heading.textContent = audience === "private" ? "Send to people" : "Post publicly";
+        row.append(heading);
+      }
       const button = document.createElement("button");
       button.type = "button";
       button.textContent = target.label;
@@ -248,10 +260,12 @@ export function attachSocialShare(options: {
         const copyCaption = target.prefill !== "caption";
         const manualNote = target.id === "instagram" ? " Instagram caption links are plain text." : "";
         const review = target.prefill === "caption"
-          ? `Review the caption and room link in ${label}.`
+          ? target.audience === "private" ? `Choose who to send it to in ${label}.` : `Review the caption and room link in ${label}.`
           : target.prefill === "link"
             ? `Facebook receives the room link. Paste the caption above the link if the composer allows it.`
-            : `Create a post in ${label}, then paste the caption with the room link.${manualNote}`;
+            : target.audience === "private"
+              ? `Start a message in ${label}, then paste the words with the room link.`
+              : `Create a post in ${label}, then paste the caption with the room link.${manualNote}`;
         let downloaded = false;
         let copyingPicture = false;
         let copying: Promise<void> | undefined;
@@ -298,7 +312,9 @@ export function attachSocialShare(options: {
           options.status.textContent = [fileNote, durationNote, handoff, review, onward].filter(Boolean).join(" ");
         };
         try {
-          window.open(target.href, "_blank", "noopener,noreferrer");
+          // A link such as sms: or mailto: belongs to an app on this device, not to a new tab.
+          if (/^https?:/u.test(target.href)) window.open(target.href, "_blank", "noopener,noreferrer");
+          else window.location.assign(target.href);
         } catch {
           report(`Could not open ${label}. Try the site again.`);
           void copying?.catch(() => {});

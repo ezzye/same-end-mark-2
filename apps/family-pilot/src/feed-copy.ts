@@ -3,6 +3,8 @@
  * sound like a system reporting on itself. Where there is nothing natural to say, say nothing: return ''.
  */
 export const feedCopy = {
+  sendVideo: 'Send video',
+  sendVideoHint: 'Save this video or send it to people you choose. No room link goes with it.',
   more: 'More',
   delivery: 'Delivery',
   whatWasSaid: 'What was said',

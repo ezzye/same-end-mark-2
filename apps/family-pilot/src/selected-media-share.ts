@@ -1,3 +1,4 @@
+import { privateVideoCopy, privateVideoHandoff } from "./private-video-share";
 import { roomLinkPreparationMessage } from "./public-room-link";
 import { safeOutboundCaption } from "./outbound-safe";
 import { attachSocialShare } from "./social-share";
@@ -658,7 +659,7 @@ export function createSelectedMediaShare<
               native.hidden = !(
                 typeof navigator.share === "function" &&
                 typeof navigator.canShare === "function" &&
-                navigator.canShare({ files: [file], text: caption })
+                navigator.canShare(privateVideoHandoff(rep.kind, file, caption))
               );
             } catch {
               native.hidden = true;
@@ -666,7 +667,9 @@ export function createSelectedMediaShare<
           }
           status.textContent = !file
             ? "Caption and room link ready."
-            : native.hidden
+            : rep.kind === "video"
+              ? privateVideoCopy.ready
+              : native.hidden
               ? "Choose a site, or download the file and copy the caption."
               : "Share file sends the file and caption with its room link to your device. Use Copy caption if the chosen app leaves it out.";
           const focusOnPrepare = document.activeElement === prepareCaption ||
@@ -729,8 +732,8 @@ export function createSelectedMediaShare<
     handoffOutcome = "";
     let outcome: string;
     try {
-      await navigator.share({ files: [p.file], text: p.text });
-      outcome = "Handed to share app. Check the file and caption before posting.";
+      await navigator.share(privateVideoHandoff(p.rep.kind, p.file, p.text));
+      outcome = p.rep.kind === "video" ? privateVideoCopy.choose : "Handed to share app. Check the file and caption before posting.";
     } catch (error) {
       outcome = (error as Error | null)?.name === "AbortError"
         ? "Share cancelled. Your draft is kept."

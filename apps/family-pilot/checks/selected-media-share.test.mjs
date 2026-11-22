@@ -94,7 +94,9 @@ test('a manual caption, sharer note and scoreboard reading remain shareable', as
     assert.equal(f.getCopied(), [note, words, 'Video from the sharer.'].filter(Boolean).join('\n\n') + '\nJoin our room: ' + directLink);
   }
 });
-function fixture(read,initialAllowed=true,onRequest=()=>{},onLink=()=>{},caption,localConsent){const body=new Element('body');globalThis.document={body,createElement:t=>new Element(t)};let copied='',shared=0,allowed=initialAllowed;Object.defineProperty(globalThis,'navigator',{configurable:true,value:{clipboard:{writeText:async t=>{copied=t}},share:async()=>{shared++},canShare:()=>true}});const card={roomId:'AAAAAAAAAAAAAAAAAAAAAA',sourceKey:'source',clipId:'clip',durationMs:1000,caption:'My view',manifest:{sha256:'hash'},expiresAtMs:Date.now()+60000};const rep={kind:'video',id:card.clipId,parent:card,binding:{sourceKey:'source',postId:'clip',sha256:'hash'},expiresAtMs:card.expiresAtMs,byteLength:1,label:'Video excerpt',mime:'video/mp4',filename:'same-end-clip.mp4',durationMs:card.durationMs};const ui=createSelectedMediaShare({caption,localConsent,list:()=>[rep],current:c=>c===rep,authorized:()=>allowed,request:selected=>onRequest(()=>{allowed=true},selected)!==false,read,link:async(...args)=>(await onLink(...args))??directLink});active.push(ui);ui.open(card);const dialog=body.children[0],button=t=>dialog.children.find(x=>x.tag==='button'&&x.textContent===t);return {ui,card,rep,dialog,button,setAllowed:v=>allowed=v,getCopied:()=>copied,getShared:()=>shared}}
+function fixture(read,initialAllowed=true,onRequest=()=>{},onLink=()=>{},caption,localConsent,kind='video'){const body=new Element('body');globalThis.document={body,createElement:t=>new Element(t)};let copied='',shared=0,allowed=initialAllowed;Object.defineProperty(globalThis,'navigator',{configurable:true,value:{clipboard:{writeText:async t=>{copied=t}},share:async()=>{shared++},canShare:()=>true}});const card={roomId:'AAAAAAAAAAAAAAAAAAAAAA',sourceKey:'source',clipId:'clip',durationMs:1000,caption:'My view',manifest:{sha256:'hash'},expiresAtMs:Date.now()+60000};const rep=kind==='image'?{kind,id:card.clipId,parent:card,binding:{sourceKey:'source',postId:'clip',sha256:'hash'},expiresAtMs:card.expiresAtMs,byteLength:1,label:'Picture',mime:'image/png',filename:'same-end-image.png'}:{kind:'video',id:card.clipId,parent:card,binding:{sourceKey:'source',postId:'clip',sha256:'hash'},expiresAtMs:card.expiresAtMs,byteLength:1,label:'Video excerpt',mime:'video/mp4',filename:'same-end-clip.mp4',durationMs:card.durationMs};const ui=createSelectedMediaShare({caption,localConsent,list:()=>[rep],current:c=>c===rep,authorized:()=>allowed,request:selected=>onRequest(()=>{allowed=true},selected)!==false,read,link:async(...args)=>(await onLink(...args))??directLink});active.push(ui);ui.open(card);const dialog=body.children[0],button=t=>dialog.children.find(x=>x.tag==='button'&&x.textContent===t);return {ui,card,rep,dialog,button,setAllowed:v=>allowed=v,getCopied:()=>copied,getShared:()=>shared}}
+// Posting to sites in turn is for pictures, sound and words; a video is sent privately. These rounds use a picture.
+const pictureFixture=(read,initialAllowed,onRequest,onLink,caption,localConsent)=>fixture(read,initialAllowed,onRequest,onLink,caption,localConsent,'image');
 test('shares only selected verified bytes after permission and preserves public link boundary',async()=>{const f=fixture(async()=>[Uint8Array.of(1)]);f.button('Prepare selected media').click();await tick();assert.equal(f.button('Copy caption').hidden,false);f.button('Copy caption').click();await tick();assert.match(f.getCopied(),/room=AAAAAAAAAAAAAAAAAAAAAA&share=/);assert.doesNotMatch(f.getCopied(),/source=|join=|host=/);f.button('Share file').click();await tick();assert.equal(f.getShared(),1);});
 test('revocation fences preparation and handoff; editing invalidates prepared media',async()=>{let resolve;const f=fixture(()=>new Promise(r=>resolve=r));f.button('Prepare selected media').click();f.setAllowed(false);resolve([new Uint8Array([1])]);await tick();assert.equal(f.button('Share file').hidden,true);assert.equal(f.getShared(),0);});
 test('refuses a bearer invitation in caption',async()=>{const f=fixture(async()=>{throw Error('must not read')});const label=f.dialog.children.find(x=>x.tag==='label'&&x.children[0]?.tag==='textarea');label.children[0].value='https://sameend.com/#room=secret';f.button('Prepare selected media').click();await tick();assert.equal(f.button('Share file').hidden,true);assert.match(f.dialog.children.find(x=>x.tag==='p'&&x.textContent.includes('credentials')).textContent,/credentials/)});
@@ -168,7 +170,8 @@ test('the chooser shows each selected file size before preparation and confirms 
   const {files: [file], text} = f.getShared();
   assert.equal(file.name, rep.filename);
   assert.equal(file.size, rep.byteLength);
-  assert.match(text, /^My complete caption\n\n/);
+  if (rep.kind === 'video') assert.equal(text, undefined, 'a video goes on its own');
+  else assert.match(text, /^My complete caption\n\n/);
  }
 });
 
@@ -227,7 +230,7 @@ test('AI share retains accurate provenance across edits, reopen, formats, restor
  const label='from Member abc12345\\.',edited=label;
  ui.open(card,'video');const dialog=body.children[0],button=t=>dialog.children.find(x=>x.tag==='button'&&x.textContent===t),input=dialog.children.find(x=>x.tag==='label'&&x.children[0]?.tag==='textarea').children[0],select=dialog.children.find(x=>x.tag==='label'&&x.children[0]?.tag==='select').children[0],attribution=()=>dialog.children.find(x=>x.tag==='p'&&x.textContent.includes('Member abc12345')),full=()=>dialog.children.find(x=>Object.hasOwn(x.dataset,'shareCaption')).textContent,fit=()=>dialog.children.find(x=>x.tag==='p'&&x.textContent.startsWith('X:')).textContent;
  assert.equal(input.value,'A shot is saved.');assert.match(attribution().textContent,new RegExp(label));assert.doesNotMatch(attribution().textContent,/Edited|AI|uncertain/);
- button('Prepare selected media').click();await tick();assert.match(full(),new RegExp(label));assert.equal(full().split(directLink).length,2);const twitterText=(await import('twitter-text')).default;assert.match(fit(),new RegExp(`X: ${twitterText.parseTweet(full()).weightedLength}/280`));const realTimer=globalThis.setTimeout;try{globalThis.setTimeout=(fn,ms,...args)=>realTimer(fn,ms===60000?0:ms,...args);button('Download media').click()}finally{globalThis.setTimeout=realTimer}button('Copy caption').click();button('Share file').click();await tick();assert.equal(copied,full());assert.equal(shared.text,full());assert.equal(shared.files[0].name,'video.mp4');
+ button('Prepare selected media').click();await tick();assert.match(full(),new RegExp(label));assert.equal(full().split(directLink).length,2);const twitterText=(await import('twitter-text')).default;assert.match(fit(),new RegExp(`X: ${twitterText.parseTweet(full()).weightedLength}/280`));const realTimer=globalThis.setTimeout;try{globalThis.setTimeout=(fn,ms,...args)=>realTimer(fn,ms===60000?0:ms,...args);button('Download media').click()}finally{globalThis.setTimeout=realTimer}button('Copy caption').click();button('Share file').click();await tick();assert.equal(copied,full());assert.equal(shared.text,undefined,'a video goes to the share sheet on its own');assert.equal(shared.files[0].name,'video.mp4');
  input.value='My edited account.';input.dispatch('input');assert.match(attribution().textContent,new RegExp(edited));assert.equal(dialog.children.find(x=>Object.hasOwn(x.dataset,'shareCaption')).hidden,true);currentAI='Later AI result.';ui.close();ui.open(card,'audio');assert.equal(input.value,'My edited account.');assert.match(attribution().textContent,/Audio from Member abc12345\./);button('Prepare selected media').click();await tick();button('Copy caption').click();button('Share file').click();await tick();assert.equal(copied,full());assert.equal(shared.text,full());assert.equal(shared.files[0].name,'audio.mp4');assert.match(full(),new RegExp(edited));assert.equal(full().split(directLink).length,2);assert.match(fit(),new RegExp(`X: ${twitterText.parseTweet(full()).weightedLength}/280`));
  select.value='2';select.dispatch('change');assert.match(attribution().textContent,/Image from Member abc12345\./);input.value='A shot is saved.';input.dispatch('input');assert.doesNotMatch(attribution().textContent,/Edited/);assert.match(attribution().textContent,new RegExp(label));ui.close();ui.open(card,'image');assert.equal(input.value,'A shot is saved.');assert.doesNotMatch(attribution().textContent,/Edited/);button('Prepare selected media').click();await tick();assert.equal(full(),'');assert(dialog.children.some(x=>x.textContent.includes('source caption changed')));button('Use updated source caption').click();assert.equal(input.value,'Later AI result.');button('Prepare selected media').click();await tick();button('Share file').click();await tick();assert.equal(shared.text,full());assert.equal(shared.files[0].name,'image.mp4');assert.match(full(),new RegExp(label));assert.doesNotMatch(full(),/Edited AI/);
 });
@@ -329,7 +332,7 @@ for (const outcome of ['cancel', 'handoff']) {
   else resolveShare();
   await tick();
   const status = f.dialog.children.find(e => e.textContent.includes('Prepare again.'));
-  assert.match(status.textContent, outcome === 'cancel' ? /Share cancelled/ : /Handed to share app/);
+  assert.match(status.textContent, outcome === 'cancel' ? /Share cancelled/ : /Choose the app and the person\. The video goes on its own/);
   assert(f.button('Download media').hidden);
   assert.equal(f.getCopied(), '');
  });
@@ -356,11 +359,11 @@ test('native capability is checked for the selected file and the prepared room c
  f.button('Prepare selected media').click();
  await tick();
  assert.equal(tested.files[0].size, 1);
- assert(tested.text.endsWith(directLink));
- assert(f.button('Share file').hidden);
+ assert.deepEqual(Object.keys(tested), ['files'], 'a video is offered to the share sheet without words or the room link');
+ assert.equal(f.button('Share file').hidden, false);
  assert.equal(f.button('Download media').hidden, false);
  assert.equal(f.button('Copy caption').hidden, false);
- assert(f.dialog.children.some(e => e.textContent.includes('download the file and copy the caption')));
+ assert(f.dialog.children.some(e => e.textContent.includes('Video ready. It goes on its own, with no room link')));
 });
 
 
@@ -499,14 +502,14 @@ test('a neutral suggested caption is not described as a member edit when the sou
 });
 
 test('social handoff is withdrawn on permission loss and guarded at click time',async()=>{
- const f=fixture(async()=>[Uint8Array.of(1)]);f.button('Prepare selected media').click();await tick();
+ const f=pictureFixture(async()=>[Uint8Array.of(1)]);f.button('Prepare selected media').click();await tick();
  const row=f.dialog.children.find(x=>x.className==='social-share');assert.equal(row.hidden,false);
  const x=row.children.find(x=>x.dataset.social==='x');assert(x);
  f.setAllowed(false);x.onclick();
 assert.equal(row.hidden,true);assert.equal(row.children.length,0);
 });
 test('social handoff is withdrawn when authority change is reported',async()=>{
- const f=fixture(async()=>[Uint8Array.of(1)]);f.button('Prepare selected media').click();await tick();
+ const f=pictureFixture(async()=>[Uint8Array.of(1)]);f.button('Prepare selected media').click();await tick();
  const row=f.dialog.children.find(x=>x.className==='social-share');assert(row.children.find(x=>x.dataset.social==='x'));
  f.setAllowed(false);f.ui.authorityChanged();assert.equal(row.hidden,true);assert.equal(row.children.length,0);
 });
@@ -536,7 +539,7 @@ function socialRoundPage(t, dialog) {
 
 test('a social return renews an expired exact grant without losing the round or the manual download request', async t => {
  let reads = 0, links = 0, renewed;
- const f = fixture(async () => { reads++; return [Uint8Array.of(1)]; }, true,
+ const f = pictureFixture(async () => { reads++; return [Uint8Array.of(1)]; }, true,
   (grant, rep) => { assert.equal(rep, f.rep); renewed = grant; }, () => { links++; });
  const {row, site, launches, downloads, returnToPage} = socialRoundPage(t, f.dialog);
  f.button('Prepare selected media').click();
@@ -546,7 +549,7 @@ test('a social return renews an expired exact grant without losing the round or 
  site('x').click();
  assert.equal(site('x').dataset.selected, 'true');
  assert.equal(document.activeElement, site('bluesky'));
- assert.deepEqual(downloads, ['same-end-clip.mp4']);
+ assert.deepEqual(downloads, ['same-end-image.png']);
  document.hidden = true;
  const expired = Date.now() + 31000;
  t.mock.method(Date, 'now', () => expired);
@@ -569,13 +572,13 @@ test('a social return renews an expired exact grant without losing the round or 
  assert.equal(document.activeElement, site('bluesky'));
  assert.equal(launches.length, 1, 'renewal does not open another site');
  site('bluesky').click();
- assert.deepEqual(downloads, ['same-end-clip.mp4']);
+ assert.deepEqual(downloads, ['same-end-image.png']);
  f.ui.close();
 });
 
 test('returning to an expired social round cannot request permission again after revocation', async t => {
  let reads = 0, grants = 0, links = 0;
- const f = fixture(async () => { reads++; return [Uint8Array.of(1)]; }, true, () => { grants++; }, () => { links++; });
+ const f = pictureFixture(async () => { reads++; return [Uint8Array.of(1)]; }, true, () => { grants++; }, () => { links++; });
  const {row, site, launches, returnToPage} = socialRoundPage(t, f.dialog);
  f.button('Prepare selected media').click();
  await tick();
@@ -593,7 +596,7 @@ test('returning to an expired social round cannot request permission again after
 
 test('a failed media renewal leaves the draft and never exposes the old handoff', async t => {
  let reads = 0, grants = 0;
- const f = fixture(async () => { reads++; return [Uint8Array.of(1)]; }, true, () => { grants++; return false; });
+ const f = pictureFixture(async () => { reads++; return [Uint8Array.of(1)]; }, true, () => { grants++; return false; });
  const {row, site, launches, returnToPage} = socialRoundPage(t, f.dialog);
  const input = f.dialog.children.find(el => el.children[0]?.tag === 'textarea').children[0];
  f.button('Prepare selected media').click();
@@ -610,7 +613,7 @@ test('a failed media renewal leaves the draft and never exposes the old handoff'
 
 test('host opt-out prevents a return from renewing the media grant even before its lease is removed', async t => {
  let consent = true, grants = 0;
- const f = fixture(async () => [Uint8Array.of(1)], true, () => { grants++; }, undefined, undefined, () => consent);
+ const f = pictureFixture(async () => [Uint8Array.of(1)], true, () => { grants++; }, undefined, undefined, () => consent);
  const {row, site, launches, returnToPage} = socialRoundPage(t, f.dialog);
  f.button('Prepare selected media').click();
  await tick();
@@ -627,7 +630,7 @@ test('preparing a caption waits for the exact source grant and does not read or 
  let allow, requested, reads = 0, linkArgs, shareChecks = 0;
  const opened = [];
  globalThis.window = {open: href => opened.push(href)};
- const f = fixture(async () => {
+ const f = pictureFixture(async () => {
   reads++;
   return [Uint8Array.of(7)];
  }, false, (grant, rep) => {
@@ -666,7 +669,7 @@ test('preparing a caption waits for the exact source grant and does not read or 
  assert.equal(row.hidden, false);
  assert.match(row.children[0].textContent, /Prepare selected media/);
  assert.deepEqual(row.children.flatMap(el => el.dataset.social ?? []),
-  ['x', 'bluesky', 'threads', 'whatsapp', 'telegram', 'facebook']);
+  ['whatsapp', 'messages', 'google-messages', 'telegram', 'email', 'x', 'bluesky', 'threads', 'facebook']);
 
  copy.click();
  await tick();
@@ -687,9 +690,7 @@ test('preparing a caption waits for the exact source grant and does not read or 
  assert.equal(shareChecks, 1);
  assert.equal(file.hidden, false);
  assert.equal(f.button('Download media').hidden, false);
- assert.equal(f.button('Play muted preview').hidden, false);
  assert(row.children.some(el => el.dataset.social === 'instagram'));
- assert(row.children.some(el => el.dataset.social === 'tiktok'));
 });
 
 test('caption-only handoff refuses an ungranted representation and unsafe caption', async () => {
@@ -858,9 +859,9 @@ function quick(options={}){const body=new Element('body');globalThis.document={b
  return {ui,dialog,button,input,calls,sites,getShared:()=>shared,full:()=>dialog.children.find(x=>Object.hasOwn(x.dataset,'shareCaption'))};}
 test('opening Share prepares the video, the words and the room link without another press',async()=>{
  const f=quick({caption:{text:'Penalty given. The referee points to the spot after a tangle in the area.',ai:true,shorten:true}});await settled();
- assert.deepEqual(f.calls,{reads:1,requests:0,links:1},'prepared once, on opening');assert.equal(f.button('Share file').hidden,false,'the phone path is ready: one more press hands video and words to the share sheet');
- assert.match(f.full().textContent,/^Penalty given\. The referee points to the spot[\s\S]*Join our room: https:\/\/www\.sameend\.com\/#room=/);assert(f.sites().includes('x'),'the sites are offered at once');
- f.button('Share file').click();await tick();const shared=f.getShared();assert.equal(shared.files.length,1);assert.equal(shared.files[0].name,'same-end-clip.mp4');assert.match(shared.text,/Penalty given[\s\S]*#room=/,'second press: the video, the words and the link leave together');
+ assert.deepEqual(f.calls,{reads:1,requests:0,links:1},'prepared once, on opening');assert.equal(f.button('Share file').hidden,false,'the phone path is ready: one more press hands the video to the share sheet');
+ assert.match(f.full().textContent,/^Penalty given\. The referee points to the spot[\s\S]*Join our room: https:\/\/www\.sameend\.com\/#room=/);assert.deepEqual(f.sites(),[],'a video is not offered to any site');
+ f.button('Share file').click();await tick();const shared=f.getShared();assert.equal(shared.files.length,1);assert.equal(shared.files[0].name,'same-end-clip.mp4');assert.equal(shared.text,undefined,'second press: the video leaves on its own, with no words and no link');
 });
 test('an Editor post too long to post is offered as its opening in whole sentences; other long sources are still never cut',async()=>{
  const long='Penalty given. The referee points to the spot after a tangle in the area. '+'The winger had already beaten two men on the left before the foul came. '.repeat(5);
