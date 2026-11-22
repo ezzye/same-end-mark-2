@@ -1,6 +1,6 @@
 # ADR-087 · Share one post to several sites
 
-21 November 2026. This decision applies to the social buttons on chat messages, Editor posts and selected programme media.
+21 November 2026. ADR-090 changes this: video is no longer offered to any site, TikTok is removed, and private apps come first. This decision applies to the social buttons on chat messages, Editor posts and selected programme media.
 
 ## Sharing journey
 

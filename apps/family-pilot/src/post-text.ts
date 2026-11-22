@@ -57,7 +57,7 @@ export function postRoomLeft(text: string): string {
 export function limitPost(input: HTMLInputElement | HTMLTextAreaElement, counter: HTMLElement): () => void {
   input.maxLength = POST_LIMIT;
   const show = () => {
-    const words = postRoomLeft(input.value);
+    const words = postRoomLeft(input.value || "");
     counter.textContent = words;
     counter.hidden = !words;
   };
