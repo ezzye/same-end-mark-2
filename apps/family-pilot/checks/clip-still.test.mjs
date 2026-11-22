@@ -47,6 +47,27 @@ test('v2 requires peer capability, binds the parent and keeps two distinct bound
  host.forgetPeer('p');assert(!host.canSend('p',JSON.stringify(second)));host.clear();viewer.clear();
 });
 
+test('a withdrawn page photo stops serving while an independent photo shares the same bytes',async()=>{
+ const {identity,card}=await fixture(),{signature,...unsigned}=card;
+ const other=await signClipCard({...unsigned,clipId:randomKey()},identity.privateKey);
+ const parents=new Map([[card.clipId,card],[other.clipId,other]]),removed=new Set(),room=createClipStillRoom();
+ room.attach({...setup(card,engine(new Map()),identity.privateKey,[],id=>parents.get(id)),canOfferPost:id=>!removed.has(id)});
+ try{
+  const input={bytes:jpeg,width:2,height:2,atMs:100},signal=new AbortController().signal;
+  const a=await room.publish(card,input,signal),b=await room.publish(other,input,signal);
+  const hash=a.imageDescriptor.infoHash;
+  assert.equal(hash,b.imageDescriptor.infoHash);
+  assert.equal(room.canSend('p',JSON.stringify(a)),true);
+  removed.add(stillId(a));
+  assert.equal(room.canSend('p',JSON.stringify(a)),false);
+  assert.equal(room.canSend('p',JSON.stringify(b)),true);
+  assert.deepEqual((await room.loadObject(hash)).bytes,jpeg);
+  removed.add(stillId(b));
+  assert.equal(await room.authorizeObject(hash),false);
+  assert.equal(await room.loadObject(hash),undefined);
+ }finally{room.clear();}
+});
+
 test('extra picture rejects duplicate sample time and duplicate image content',async()=>{
  const {identity,card}=await fixture(),room=createClipStillRoom();room.attach(setup(card,engine(new Map()),identity.privateKey,[]));
  await room.publish(card,{bytes:jpeg,width:2,height:2,atMs:100},new AbortController().signal);

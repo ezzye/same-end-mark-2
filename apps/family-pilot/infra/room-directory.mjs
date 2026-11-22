@@ -41,7 +41,7 @@ export const isListedInvite=(room,token)=>typeof token==='string'&&token.length=
  room.listing?.listed===true&&room.listing.directConsent===true&&room.directDisabled!==true&&
  room.listedJoinHash===digest(token);
 export const approvedListed=(room,token)=>isListedInvite(room,token)&&
- hostPresent(room);
+ (room.pageEpoch===true || hostPresent(room));
 
 export class RoomSharingUnavailableError extends Error {
  constructor(){
@@ -63,10 +63,15 @@ export function reportRoomSharing(room,hostId,{state,sequence}){
  return true;
 }
 
-export const approvedViewer=(room,token)=>typeof token==='string'&&token.length===43&&(room.directJoinHash===digest(token)||approvedListed(room,token)||(room.directoryRequests||[]).some(r=>r.status==='approved'&&r.tokenHash===digest(token)));
+const currentRequest=(room,request)=>room.pageEpoch!==true||
+ (room.listing?.listed===true&&request.listingGeneration===room.listingGeneration);
+export const approvedRequest=(room,token)=>typeof token==='string'&&token.length===43&&
+ (room.directoryRequests||[]).some(request=>request.status==='approved'&&currentRequest(room,request)&&request.tokenHash===digest(token));
+export const approvedViewer=(room,token)=>approvedDirect(room,token)||approvedListed(room,token)||approvedRequest(room,token);
 export const approvedDirect=(room,token)=>typeof token==='string'&&token.length===43&&room.directJoinHash===digest(token);
 // Bind a resumed session to the direct capability that originally admitted it.
-export const admittedViewerSession=(room,sessionHash,token,resume)=>resume!==false&&typeof sessionHash==='string'&&/^[a-f0-9]{64}$/.test(sessionHash)&&typeof token==='string'&&token.length===43&&(room.admittedViewerSessions||[]).some(x=>x.sessionHash===sessionHash&&x.tokenHash===digest(token));
+// Page grants stay independently verifiable. A remembered tab must not revive a withdrawn public capability.
+export const admittedViewerSession=(room,sessionHash,token,resume)=>room.pageEpoch!==true&&resume!==false&&typeof sessionHash==='string'&&/^[a-f0-9]{64}$/.test(sessionHash)&&typeof token==='string'&&token.length===43&&(room.admittedViewerSessions||[]).some(x=>x.sessionHash===sessionHash&&x.tokenHash===digest(token));
 // Call only after room membership credentials have been accepted.
 export function rememberViewerSession(room,sessionHash,token){
  if(!sessionHash)return;
@@ -79,6 +84,7 @@ export function rememberViewerSession(room,sessionHash,token){
 export function viewerSharingError(room,sessionHash,token,resume){
  // Existing invitations to chat-only rooms remain usable by peers while the host is away.
  if(room.profile===CHAT_ROOM_PROFILE&&room.sharing&&!hostPresent(room)&&
+  !(room.pageEpoch===true&&typeof token==='string'&&(room.viewerHash?.toString('hex')===digest(token)||approvedViewer(room,token)))&&
   !admittedViewerSession(room,sessionHash,token,resume))return new RoomSharingUnavailableError();
 }
 
@@ -118,15 +124,17 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
    if(method==='GET'){
     const rooms=[];
     for(const room of await list()){
-     if(!unexpiredStarted(room,now())||!publiclyListed(room))continue;
-     const availability=!hostPresent(room)?'host-away':undefined;
+     if((!room.pageOffline&&!unexpiredStarted(room,now()))||!publiclyListed(room))continue;
+     const participants=room.participantCount??members(room).filter(ready).length;
+     const open=hostPresent(room)||(room.pageEpoch===true&&participants>0&&!!listedShare(room));
+     const availability=open?undefined:'host-away';
      if(availability&&(!includeAway||room.profile!==CHAT_ROOM_PROFILE))continue;
      const share=availability?undefined:listedShare(room);
      const coverRevision=coverState(room).coverRevision;
      rooms.push({
       roomId:room.roomId,title:room.listing.title,description:room.listing.description,host:room.listing.host,
-      participants:room.participantCount??members(room).filter(ready).length,capacity:maxPeers??'Infinity',
-      expiresAtMs:room.expiresAtMs,...(share?{share}:{}),...(availability?{availability}:{}),...(coverRevision?{coverRevision}:{})
+      participants,capacity:maxPeers??'Infinity',
+      ...(room.pageEpoch?{pageSource:room.sourceKey}:{expiresAtMs:room.expiresAtMs}),...(share?{share}:{}),...(availability?{availability}:{}),...(coverRevision?{coverRevision}:{})
      });
     }
     return {status:200,data:{rooms}};
@@ -192,20 +200,21 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
     }else if(body.action==='request'){
      if(!r.listing?.listed)throw Error('This room is not accepting requests');
      if(!text(body.name,60)||typeof body.message!=='string'||body.message.length>300||/[\x00-\x1f\x7f]/.test(body.message))throw Error('Enter your name and a short message');
-     if(r.directoryRequests.filter(request=>request.status==='pending').length>=24)throw Error('This room has too many pending requests');
+     if(r.directoryRequests.filter(request=>request.status==='pending'&&currentRequest(r,request)).length>=24)throw Error('This room has too many pending requests');
      if(maxPeers!==undefined&&members(r).length>=maxPeers)throw Error('This room is full');
      const token=randomBytes(32).toString('base64url'),id=randomBytes(12).toString('base64url');
-     r.directoryRequests.push({id,tokenHash:digest(token),name:body.name.trim(),message:body.message.trim(),status:'pending'});result={id,token,status:'pending'};
+     r.directoryRequests.push({id,tokenHash:digest(token),name:body.name.trim(),message:body.message.trim(),status:'pending',...(r.pageEpoch?{listingGeneration:r.listingGeneration}:{})});result={id,token,status:'pending'};
     }else if(body.action==='status'){
-     const request=r.directoryRequests.find(q=>q.id===body.id&&typeof body.token==='string'&&body.token.length===43&&q.tokenHash===digest(body.token));
-     if(!request)throw Error('Request unavailable');result={status:request.status,...(request.status==='approved'?{sourceKey:r.sourceKey,profile:r.profile}:{})};
+     const request=r.directoryRequests.find(q=>q.id===body.id&&currentRequest(r,q)&&typeof body.token==='string'&&body.token.length===43&&q.tokenHash===digest(body.token));
+     if(!request)throw Error('Request unavailable');result={status:request.status,...(request.status==='approved'?{sourceKey:r.sourceKey,profile:r.profile,...(r.pageEpoch?{persistentPage:true}:{})}:{})};
     }else if(body.action==='review'){
      if(!host)throw Error('Host approval required');
-     if(body.id){const request=r.directoryRequests.find(q=>q.id===body.id);if(!request||!['approved','declined'].includes(body.decision)||request.status!=='pending')throw Error('Request unavailable');request.status=body.decision;}
+     if(body.id){const request=r.directoryRequests.find(q=>q.id===body.id&&currentRequest(r,q));if(!request||!['approved','declined'].includes(body.decision)||request.status!=='pending')throw Error('Request unavailable');request.status=body.decision;}
      // Keep routine host review responses small. Older decided requests
      // retain their own status endpoint and any approved invitation.
-     const recent=new Set(r.directoryRequests.filter(q=>q.status!=='pending').slice(-24));
-     result={requests:r.directoryRequests.filter(q=>q.status==='pending'||recent.has(q)).map(({tokenHash,...q})=>q)};
+     const current=r.directoryRequests.filter(q=>currentRequest(r,q));
+     const recent=new Set(current.filter(q=>q.status!=='pending').slice(-24));
+     result={requests:current.filter(q=>q.status==='pending'||recent.has(q)).map(({tokenHash,listingGeneration,...q})=>q)};
     }else throw Error('Unknown directory action');
    });
    return {status:200,data:result};

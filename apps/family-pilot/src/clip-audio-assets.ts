@@ -13,7 +13,7 @@ export type AudioRestoreUpdate = <T>(update:()=>T)=>T;
 
 type Context={roomId:string;sourceKey:string;selfId?:string;engine:PeerEngine;privateKey?:CryptoKey;current:()=>boolean;
   peers:()=>string[];send:(peer:string,raw:string)=>boolean;canForward:()=>boolean;changed:()=>void;
-  card:(id:string)=>ClipCard|undefined;keepObject?:(hash:string)=>boolean;retained?:(parent:ClipCard,card:ClipAudioAssetCard,bytes:Uint8Array)=>void};
+  card:(id:string)=>ClipCard|undefined;canOfferPost?:(id:string)=>boolean;keepObject?:(hash:string)=>boolean;retained?:(parent:ClipCard,card:ClipAudioAssetCard,bytes:Uint8Array)=>void};
 type Clock={wall:number;mono:number};
 const stamp=():Clock=>({wall:Date.now(),mono:typeof performance==='undefined'?Date.now():performance.now()});
 const elapsed=(from:Clock,to=stamp())=>Math.max(0,to.wall-from.wall,to.mono-from.mono);
@@ -40,7 +40,9 @@ export function createClipAudioAssets(added:(card:ClipAudioAssetCard)=>void=()=>
     if(ctx!==c||version!==v||!c.current()||signal?.aborted||!ownerCurrent()||!same(currentParent(c,parent.clipId),parent))throw aborted();
   };
   const inCache=(id:string)=>{const card=cards.get(id);return !!card&&validLocal.has(id)&&!!ctx?.engine.peek?.(card.audioDescriptor.infoHash)};
-  const send=(peer:string,message:unknown)=>{const raw=JSON.stringify(message);return length(raw)<=4096&&!!ctx?.send(peer,raw)};
+  const canOffer=(id:string)=>ctx?.canOfferPost?.(id)!==false;
+  const availableToOffer=(id:string)=>canOffer(id)&&inCache(id);
+  const send=(peer:string,message:unknown)=>{const raw=JSON.stringify(message);return length(raw)<=4096&&(!ctx?.canOfferPost||canSend(peer,raw))&&!!ctx?.send(peer,raw)};
   const broadcast=(message:unknown)=>{for(const peer of ctx?.peers()||[])send(peer,message)};
   const chunks=(ids:string[],run:(chunk:string[])=>void)=>{for(let i=0;i<ids.length;i+=CLIP_INVENTORY_CHUNK)run(ids.slice(i,i+CLIP_INVENTORY_CHUNK))};
   const withdraw=(ids:string[])=>chunks(ids,chunk=>broadcast({type:'clip-audio-asset-withdraw',clipIds:chunk}));
@@ -53,7 +55,7 @@ export function createClipAudioAssets(added:(card:ClipAudioAssetCard)=>void=()=>
   }
   function fragmentLive(id:string) {
     const c=ctx, f=fragments.get(id), card=cards.get(id);
-    return !!c?.current() && c.canForward() && !!f?.active && !!card &&
+    return !!c?.current() && c.canForward() && canOffer(id) && !!f?.active && !!card &&
       card.expiresAtMs>Date.now() && fragmentCards.get(id)===f.card;
   }
   function fragmentHas(hash:string) {
@@ -130,7 +132,7 @@ export function createClipAudioAssets(added:(card:ClipAudioAssetCard)=>void=()=>
   async function announce(peer:string){
     const c=ctx,v=version;if(!c||syncing.has(peer))return;const token=Symbol();syncing.set(peer,token);
     try{
-      purge();const snapshot=[...cards.values()].sort((a,b)=>b.issuedAtMs-a.issuedAtMs||a.clipId.localeCompare(b.clipId));
+      purge();const snapshot=[...cards.values()].filter(card=>canOffer(card.clipId)).sort((a,b)=>b.issuedAtMs-a.issuedAtMs||a.clipId.localeCompare(b.clipId));
       for(const card of snapshot){
         if(ctx!==c||version!==v||syncing.get(peer)!==token||!c.current()||!c.peers().includes(peer))return;
         if(c.privateKey||c.canForward())send(peer,card);
@@ -138,12 +140,12 @@ export function createClipAudioAssets(added:(card:ClipAudioAssetCard)=>void=()=>
         await new Promise(resolve=>setTimeout(resolve,500));
       }
       if(ctx!==c||version!==v||!c.current()||!c.peers().includes(peer)||!c.canForward())return;
-      purge();chunks([...cards.keys()].filter(inCache),ids=>send(peer,{type:'clip-audio-asset-have',clipIds:ids}));
+      purge();chunks([...cards.keys()].filter(availableToOffer),ids=>send(peer,{type:'clip-audio-asset-have',clipIds:ids}));
     }finally{if(syncing.get(peer)===token)syncing.delete(peer)}
   }
   function tick(){
     const c=ctx;if(!c||!c.current())return;purge();const clock=stamp();
-    if(!lastRefresh||elapsed(lastRefresh,clock)>=CLIP_INVENTORY_REFRESH_MS){lastRefresh=clock;if(c.canForward())for(const peer of c.peers()){chunks([...cards.keys()].filter(inCache),ids=>send(peer,{type:'clip-audio-asset-have',clipIds:ids}));for(const id of fragments.keys()){const m=fragmentMessage(id);if(m)send(peer,m)}}}
+    if(!lastRefresh||elapsed(lastRefresh,clock)>=CLIP_INVENTORY_REFRESH_MS){lastRefresh=clock;if(c.canForward())for(const peer of c.peers()){chunks([...cards.keys()].filter(availableToOffer),ids=>send(peer,{type:'clip-audio-asset-have',clipIds:ids}));for(const id of fragments.keys()){const m=fragmentMessage(id);if(m)send(peer,m)}}}
     for(const peer of c.peers()){const last=lastSync.get(peer);if(!last||elapsed(last,clock)>=45000){lastSync.set(peer,clock);void announce(peer).catch(()=>{})}}
   }
   async function publish(parent:ClipCard,input:{bytes:Uint8Array;durationMs:number},signal:AbortSignal,ownerCurrent:()=>boolean=()=>true){
@@ -281,10 +283,11 @@ export function createClipAudioAssets(added:(card:ClipAudioAssetCard)=>void=()=>
     if(m.type==='clip-audio-fragment-card')return !!fragmentMessage(m.clipId)&&same(fragmentCards.get(m.clipId),m);
     if(m.type==='clip-audio-fragment-have')return same(fragmentMessage(m.clipId),m);
     if(m.type==='clip-audio-asset-hello')return Object.keys(m).length===1;
-    if(m.type==='clip-audio-asset-card')return (Boolean(c.privateKey)||c.canForward())&&!!cards.get(m.clipId)&&same(cards.get(m.clipId),m);
-    if(m.type==='clip-audio-asset-have'||m.type==='clip-audio-asset-withdraw')return Object.keys(m).sort().join(',')==='clipIds,type'&&Array.isArray(m.clipIds)&&m.clipIds.length>0&&m.clipIds.length<=CLIP_INVENTORY_CHUNK&&m.clipIds.every((id:unknown)=>typeof id==='string'&&(m.type==='clip-audio-asset-have'?c.canForward()&&inCache(id):!inCache(id)));
+    if(m.type==='clip-audio-asset-card')return (Boolean(c.privateKey)||c.canForward())&&canOffer(m.clipId)&&!!cards.get(m.clipId)&&same(cards.get(m.clipId),m);
+    if(m.type==='clip-audio-asset-have'||m.type==='clip-audio-asset-withdraw')return Object.keys(m).sort().join(',')==='clipIds,type'&&Array.isArray(m.clipIds)&&m.clipIds.length>0&&m.clipIds.length<=CLIP_INVENTORY_CHUNK&&m.clipIds.every((id:unknown)=>typeof id==='string'&&(m.type==='clip-audio-asset-have'?c.canForward()&&availableToOffer(id):!availableToOffer(id)));
     return false;
   }
+  function canServeHash(hash:string){purge();return !!ctx?.current()&&!!ctx.canForward()&&(fragmentHas(hash)||[...cards.values()].some(card=>card.audioDescriptor.infoHash===hash&&availableToOffer(card.clipId)));}
   return {
     attach(c:Context){const next=JSON.stringify([c.roomId,c.sourceKey]);if(binding&&binding!==next){const old=ctx;if(old)for(const id of fragments.keys())releaseFragments(old,id);const hashes=[...cards.values()].map(card=>card.audioDescriptor.infoHash);clearState();if(old)for(const hash of hashes)if(!old.keepObject?.(hash))old.engine.drop(hash)}else if(lastEngine&&lastEngine!==c.engine)validLocal.clear();binding=next;ctx=c;localContext=c;localVersion++;lastEngine=c.engine;version++;availability.clear();fragmentClaims.clear();syncing.clear();lastSync.clear();rates.clear();lastRefresh=undefined;purge();notify()},
     detach(){version++;ctx=undefined;availability.clear();fragmentClaims.clear();syncing.clear();lastSync.clear();rates.clear();lastRefresh=undefined},
@@ -354,7 +357,7 @@ export function createClipAudioAssets(added:(card:ClipAudioAssetCard)=>void=()=>
       for(const [id,f] of fragments){if(!fragmentLive(id))continue;if(f.manifestReady&&f.card.manifest.infoHash===hash||[...f.verified].some(i=>f.objects[i].infoHash===hash))result.push({clipId:id,kind:'fragment'})}
       return result;
     },
-    canServeHash(hash:string){purge();return !!ctx?.current()&&!!ctx.canForward()&&(fragmentHas(hash)||[...cards.values()].some(card=>card.audioDescriptor.infoHash===hash&&inCache(card.clipId)))},
-    async authorizeObject(hash:string){purge();return !!ctx?.current()&&!!ctx.canForward()&&(fragmentHas(hash)||[...cards.values()].some(card=>card.audioDescriptor.infoHash===hash&&inCache(card.clipId)))},
+    canServeHash,
+    async authorizeObject(hash:string){return canServeHash(hash);},
   };
 }

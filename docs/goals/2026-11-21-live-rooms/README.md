@@ -1,5 +1,7 @@
 # Goal: live rooms (21 November 2026)
 
+> 22 November 2026: [A page that stays](../2026-11-22-a-page-that-stays/README.md) now takes precedence. Rooms no longer expire, the owner prunes posts, and an owner may run a desktop keeper. The rest of this goal stands.
+
 For Codex and Claude. Set from the owner's vision of 21 November and clarified after review the same day. Where this conflicts with the goal of 16 November ("open, easy, useful, entertaining"), this one wins. Repository home: `docs/goals/2026-11-21-live-rooms/README.md`. This document defines the goal and its future acceptance tests. The owner authorised work on 21 November, starting with the supplied feed wording patch. Acceptance test 1 remains the phone journey.
 
 ## The product

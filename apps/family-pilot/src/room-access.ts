@@ -1,5 +1,5 @@
 import {directoryCoverState, type DirectoryCoverState} from './directory-cover-publisher';
-import {directRoomLink} from './public-room-link';
+import {privatePageLink,directRoomLink} from './public-room-link';
 
 type Host = {roomId: string; hostToken: string};
 type Listing = {title: string; description: string; host: string};
@@ -17,9 +17,9 @@ export function directoryAvailabilityLabel(availability?: DirectoryAvailability)
   return '';
 }
 
-export function directoryJoinLink(origin: string, room: {roomId: string; share?: unknown; availability?: DirectoryAvailability}) {
+export function directoryJoinLink(origin: string, room: {roomId: string; share?: unknown; availability?: DirectoryAvailability;pageSource?:string}) {
   if (room.availability || typeof room.share !== 'string') return;
-  try { return directRoomLink(origin, room.roomId, room.share); } catch { return; }
+  try { return room.pageSource ? privatePageLink(origin,room.roomId,room.pageSource,room.share) : directRoomLink(origin, room.roomId, room.share); } catch { return; }
 }
 
 const visibilityLabel: Record<Visibility, string> = {
@@ -271,7 +271,7 @@ export function mountHostRoomAccess({document, origin, request, onTitle, closeSh
       }
     },
     refreshAvailability: () => check(),
-    async connect(host: Host, listNewRoom?: boolean) {
+    async connect(host: Host, listNewRoom?: boolean, pageTitle?:string) {
       if (listNewRoom === false) knownPrivateRoom = host.roomId;
       else if (knownPrivateRoom !== host.roomId) knownPrivateRoom = '';
       coverKnown = false;
@@ -283,7 +283,7 @@ export function mountHostRoomAccess({document, origin, request, onTitle, closeSh
         await check(true);
       } else if (listNewRoom) {
         links = 'checking';
-        await saveListing(defaultListing,element<HTMLInputElement>('entry-cover')?.checked === true);
+        await saveListing(pageTitle?{...defaultListing,title:pageTitle}:defaultListing,!pageTitle&&element<HTMLInputElement>('entry-cover')?.checked === true);
       } else {
         const version = ++revision;
         coverKnown = true;

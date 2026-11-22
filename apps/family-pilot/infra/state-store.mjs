@@ -20,7 +20,7 @@ export function makeStateStore({db,table,GetItemCommand,TransactWriteItemsComman
     const condition={ConditionExpression:expression,...(op.expected===undefined?{}:{ExpressionAttributeNames:{'#v':'version'},ExpressionAttributeValues:{':v':{N:String(op.expected)}}})};
     if(op.check)return {ConditionCheck:{TableName:table,Key:{pk:{S:op.key}},...condition}};
     if(op.remove)return {Delete:{TableName:table,Key:{pk:{S:op.key}},...condition}};
-    return {Put:{TableName:table,Item:{pk:{S:op.key},version:{N:String((op.expected??0)+1)},data:{S:JSON.stringify(op.data)},ttl:{N:String(Math.ceil(op.expiresAtMs/1000))},...(op.listedDirectory?{listedDirectory:{S:'listed'}}:{})},...condition}};
+    return {Put:{TableName:table,Item:{pk:{S:op.key},version:{N:String((op.expected??0)+1)},data:{S:JSON.stringify(op.data)},...(op.durable===true?{}:{ttl:{N:String(Math.ceil(op.expiresAtMs/1000))}}),...(op.listedDirectory?{listedDirectory:{S:'listed'}}:{})},...condition}};
    })}));return true}catch(error){if(error.name==='TransactionCanceledException'||error.name==='ConditionalCheckFailedException')return false;throw error}
   }
  };

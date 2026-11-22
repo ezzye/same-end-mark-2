@@ -27,4 +27,4 @@ A room card on Home carries one button. An open room says **Join room**. A room 
 
 `checks/social-share.test.mjs`, `checks/selected-media-share.test.mjs` and `checks/public-room-link.test.mjs` cover destination order, the file-only video payload, the folded request note and the invitation messages. In the Mac check `checks/social-round-browser.mjs`, two fresh Chrome processes joined a loopback room. The host left outside sharing on at its default. The guest downloaded the exact signed video from that host without playing it or creating a room link. The ordinary Share button opened on the picture. The test intercepted destination navigations and supplied a test share sheet.
 
-The phone share sheet, installed messaging apps and Windows protocol handlers still require physical-device checks.
+On the deployed site, an owner and guest downloaded the same signed video from a generated tab. The Android share sheet on a Pixel 10 Pro XL over Wi-Fi received only that MP4. The test stopped at the chooser. Installed messaging-app delivery and Windows protocol handling remain unverified.

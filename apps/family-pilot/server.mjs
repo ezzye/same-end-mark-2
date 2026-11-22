@@ -1,3 +1,6 @@
+import {pageDirectoryKey,directoryState,restoreDirectory,offlinePage} from './infra/page-directory-state.mjs';
+import {PAGE_ENDPOINT,makePageCoordinator} from './infra/page-coordinator.mjs';
+import {localPageStore} from './infra/local-page-store.mjs';
 import {WIKIMEDIA_PICTURE_CSP} from './background-card.mjs';
 import {createAiProviderRouter,openaiGrantFromEnv} from './infra/ai-provider-router.mjs';
 import {makeStateStore} from './infra/state-store.mjs';
@@ -7,7 +10,7 @@ import {DAY_ROOM_HOURS, LEGACY_ROOM_LIFETIME_MS, ROOM_LIFETIME_MS} from './room-
 import {holderInventoryValid,holderLookupValid,replaceHolderInventory,holderLookupAllowed,findHolders} from './infra/holder-directory.mjs';
 import {localRoomSnapshot} from './infra/local-room-snapshot.mjs';
 import {makeRoomDirectory,approvedViewer,admittedViewerSession,rememberViewerSession,RoomCapacityError,
- RoomExpiredError,RoomSharingUnavailableError,viewerSharingError,isListedInvite,roomSharingMessage,reportRoomSharing} from './infra/room-directory.mjs';
+ RoomExpiredError,RoomSharingUnavailableError,viewerSharingError,isListedInvite,roomSharingMessage,reportRoomSharing,approvedRequest} from './infra/room-directory.mjs';
 import {DIRECTORY_COVER_PATH,DIRECTORY_COVER_REQUEST_BYTES} from './infra/directory-cover.mjs';
 import {legacyPublisherResponse} from './infra/legacy-publisher-control.mjs';
 import {registerMemberBinding,memberBindingSnapshot} from './infra/member-bindings.mjs';
@@ -157,14 +160,40 @@ export function createControlServer(options={}){
  // Test and operator coordinators keep cover bytes for the running process.
  // The authenticated local room snapshot remains a metadata record.
  const coverBytes=new WeakMap();
- const directory=makeRoomDirectory({maxPeers,directSecret:createSecret||encode(32),hostAuthorised:(r,t)=>equal(t,r.hostHash),viewerAuthorised:(r,t)=>equal(t,r.viewerHash),list:async()=>{expireRooms();return [...rooms.values()]},read:async id=>{expireRooms();return rooms.get(id)??expiredRoomLinks.get(id);},
+ const directory=makeRoomDirectory({maxPeers,directSecret:createSecret||encode(32),hostAuthorised:(r,t)=>equal(t,r.hostHash),viewerAuthorised:(r,t)=>equal(t,r.viewerHash),list:async()=>{expireRooms();return [...rooms.values(),...pageStore.listedPages().filter(page=>!rooms.has(page.roomId)).map(offlinePage)]},read:async id=>{expireRooms();return rooms.get(id)??expiredRoomLinks.get(id);},
   readCoverBytes:(id,revision)=>{const row=coverBytes.get(rooms.get(id));return row?.revision===revision?row.jpegBase64:undefined},
   mutate:async(id,fn)=>{
    expireRooms();const room=rooms.get(id);if(!room)throw Error('Room unavailable');
+   const before=room.pageEpoch?JSON.stringify(directoryState(room)):undefined;
    fn(room,jpegBase64=>coverBytes.set(room,{revision:room.directoryCover.revision,jpegBase64}));
+   if(room.pageEpoch && JSON.stringify(directoryState(room))!==before){
+    try{pageStore.setDirectory(id,{roomId:id,sourceKey:room.sourceKey,...directoryState(room)});}catch(error){storageFailed=true;throw error;}
+   }
    if(!room.directoryCover?.revision)coverBytes.delete(room);
    persist();
   }});
+ const pageSecret=createSecret||encode(32);
+ const pageStore=localPageStore(options.stateFile??process.env.PILOT_STATE_FILE,pageSecret);
+ for(const room of rooms.values())if(room.pageEpoch)restoreDirectory(room,pageStore.get(pageDirectoryKey(room.roomId))?.data);
+ const requestedEpoch=({roomId,sourceKey},token)=>{
+  expireRooms();
+  const room=rooms.get(roomId);
+  if(room?.pageEpoch&&room.sourceKey===sourceKey&&approvedRequest(room,token))return room.expiresAtMs;
+ };
+ const pages=makePageCoordinator({store:pageStore,secret:pageSecret,requestedEpoch,epoch:async({roomId,sourceKey,viewerToken,hostFor})=>{
+   expireRooms();
+   const old=rooms.get(roomId);
+   if(old) return old.pageEpoch===true && old.sourceKey===sourceKey ? old.expiresAtMs : null;
+   if(rooms.size>=maxRooms) return null;
+   const duration=testMode && Number.isSafeInteger(options.testPageEpochMs) && options.testPageEpochMs>=5000
+     ? Math.min(ROOM_LIFETIME_MS,options.testPageEpochMs):ROOM_LIFETIME_MS;
+   const expiresAtMs=Date.now()+duration;
+   rooms.set(roomId,{roomId,sourceKey,profile:CHAT_ROOM_PROFILE,pageEpoch:true,started:true,hostHash:hash(hostFor(expiresAtMs)),viewerHash:hash(viewerToken),
+     expiresAtMs,members:new Map(),membershipRevision:0,head:null,lastHeadSequence:-1,epochId:null});
+   restoreDirectory(rooms.get(roomId),pageStore.get(pageDirectoryKey(roomId))?.data);
+   persist();
+   return expiresAtMs;
+ }});
  const server=http.createServer(async(req,res)=>{
   try{
    if(storageFailed)return reply(res,503,{error:'Local room storage unavailable'});
@@ -178,7 +207,7 @@ export function createControlServer(options={}){
     res.writeHead(200,{...security,'Content-Type':'image/jpeg','Content-Length':bytes.length});res.end(bytes);return;
    }
    const includeAway=req.method==='GET'&&req.url==='/api/directory?includeAway=1';
-   if(includeAway||(req.url==='/api/directory'&&['GET','POST'].includes(req.method))||((req.url==='/api/programme-listing'||coverRoute)&&req.method==='POST')){
+   if((req.url===PAGE_ENDPOINT&&req.method==='POST')||includeAway||(req.url==='/api/directory'&&['GET','POST'].includes(req.method))||((req.url==='/api/programme-listing'||coverRoute)&&req.method==='POST')){
     let body={};
     if(req.method==='POST'){
      const limit=coverRoute?DIRECTORY_COVER_REQUEST_BYTES:2048;
@@ -186,13 +215,13 @@ export function createControlServer(options={}){
      for await(const chunk of req){size+=chunk.length;if(size>limit)return reply(res,413,{error:'Request too large'});chunks.push(chunk)}
      try{body=JSON.parse(Buffer.concat(chunks).toString())}catch{return reply(res,400,{error:'Invalid request'})}
     }
-    const result=req.url==='/api/programme-listing'?await programmeListing(body):await directory(coverRoute?'COVER-POST':req.method,body,includeAway);
+    const result=req.url===PAGE_ENDPOINT?await pages(body,{canRegister:(testMode&&isLoopback(req))||!!(createHashValue&&equal(req.headers['x-create-key'],createHashValue))}):req.url==='/api/programme-listing'?await programmeListing(body):await directory(coverRoute?'COVER-POST':req.method,body,includeAway);
     return reply(res,result.status,result.data);
    }
    if(req.method==='GET'&&req.url==='/health')return reply(res,200,{ok:true,mediaServer:false});
  // Older cached pages require these historical wire values to recognise the coordinator.
    // Older cached clients require maxPeers in config before connecting.
-   if(req.method==='GET'&&req.url==='/api/config'){const built=await renditionAssets;return reply(res,200,{testMode,screenVisionAvailable:false,deliveryPolicy,audioDeliveryPolicy,...(mediaLadder?{mediaLadder:mediaLadder.config}:{}),...(holderLookup?{holderLookup:1}:{}),...(built?{renditionWorker:built.asset}:{}),signalPath:'/signal',viewerResume:true,roomSharing:1,roomAwayListing:1,directoryCover:1,memberHistory:1,roomChatVersion:1,chatRoomProfile:CHAT_ROOM_PROFILE,roomLifetimeHours:DAY_ROOM_HOURS,maxPeers:maxPeers??8,membershipPages:1,...(options.commentaryGenerate?{commentary:{available:true,url:`http://${req.headers.host}/api/commentary`,requestPolicy:'unmetered',intervalMs:30000,maxRequests:240,...(options.commentaryEditor===true?{editor:1,richerFeed:1}:{})}}:{})});}
+   if(req.method==='GET'&&req.url==='/api/config'){const built=await renditionAssets;return reply(res,200,{testMode,screenVisionAvailable:false,deliveryPolicy,audioDeliveryPolicy,...(mediaLadder?{mediaLadder:mediaLadder.config}:{}),...(holderLookup?{holderLookup:1}:{}),...(built?{renditionWorker:built.asset}:{}),signalPath:'/signal',viewerResume:true,persistentPages:1,roomSharing:1,roomAwayListing:1,directoryCover:1,memberHistory:1,roomChatVersion:1,chatRoomProfile:CHAT_ROOM_PROFILE,roomLifetimeHours:DAY_ROOM_HOURS,maxPeers:maxPeers??8,membershipPages:1,...(options.commentaryGenerate?{commentary:{available:true,url:`http://${req.headers.host}/api/commentary`,requestPolicy:'unmetered',intervalMs:30000,maxRequests:240,...(options.commentaryEditor===true?{editor:1,richerFeed:1}:{})}}:{})});}
    if(req.method==='POST'&&req.url==='/api/commentary'&&options.commentaryGenerate){
     const chunks=[];let size=0;for await(const chunk of req){size+=chunk.length;if(size>20000)return reply(res,413,{code:'COMMENTARY_SIZE'});chunks.push(chunk)}
     const endpoint=makeCommentaryHandler({store:aiStore,requestStore:options.commentaryRequestStore,generate:options.commentaryGenerate,origin:`http://${req.headers.host}`,roomKeyForId:id=>typeof id==='string'&&/^[A-Za-z0-9_-]{22}$/.test(id)?'ROOM#'+id:undefined});
