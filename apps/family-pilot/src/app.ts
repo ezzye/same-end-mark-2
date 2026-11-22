@@ -3557,6 +3557,17 @@ async function startChatRoom(){
  const listOnHomepage=$<HTMLInputElement>('entry-public').checked;
  checkRoomCapabilities();
  if(config.roomChatVersion!==1||config.chatRoomProfile!==CHAT_ROOM_PROFILE)throw Error('Watch rooms are not supported by this service.');
+ if(config.persistentPages===1){
+  const named=$<HTMLInputElement>('page-name')?.value.trim();
+  const date=new Intl.DateTimeFormat(undefined,{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}).format(new Date());
+  const generation=session;
+  const id=await createPageOwner(named||('Room · '+date));
+  if(session!==generation||hostLeavePending)throw new DOMException('Room cancelled','AbortError');
+  const inviteUrl=await enterOwnerPage(id,listOnHomepage);
+  $<HTMLInputElement>('clip-pictures-auto').checked=true;setAutomaticPictures(true);
+  if($<HTMLInputElement>('stream-video-auto').checked)startStreamWatching();
+  return {inviteUrl};
+ }
  lastInvitation='';viewerSessionKey='';const expected=session+1;await leave(false,true);if(session!==expected)throw new DOMException('Room cancelled','AbortError');
  const generation=session,signal=controller.signal;
  const current=()=>{if(generation!==session||signal.aborted)throw new DOMException('Room cancelled','AbortError')};

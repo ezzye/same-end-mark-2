@@ -36,7 +36,7 @@ New lasting pages derive their room ID from the public key. Ordinary live-room l
 
 ## Implementation and acceptance
 
-Guests open the page in a browser. The owner can create several lasting pages from Home and return to each with the same browser profile. An existing 24-hour room keeps its original identity and expiry. Chrome handles tab capture and sound. The optional desktop keeper can join the page from its private link and keep serving after the capture browser closes.
+Guests open the page in a browser. Both Share a tab and Start a room create a lasting page when the coordinator supports it. The owner can return to it or choose another saved room directly on Home using the same browser profile. Previously issued 24-hour room links keep their original identity and expiry. Chrome handles tab capture and sound. The optional desktop keeper can join the page from its private link and keep serving after the capture browser closes.
 
 The owner’s signature fixes the posts, their order, and the hashes of their files. Network admission renews separately. Keep, Unkeep, Remove post and Remove session publish a new signed revision. The starting device budget is 5 GB. Peers that have enabled forwarding may send the latest verified version to admitted visitors while the owner is away. At least one reachable device must hold the selected content. A page's owner key stays in the browser profile that created it.
 

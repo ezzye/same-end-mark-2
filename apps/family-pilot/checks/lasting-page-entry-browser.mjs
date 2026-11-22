@@ -15,8 +15,9 @@ try{
   await first.locator('button[data-view-target=entry]').first().click();
   await first.locator('#lasting-pages summary').click();
   await first.fill('#page-name','Our evenings');
-  if(listed)await first.check('#page-list-public');
-  await first.click('#page-create');
+  await first.locator('#lasting-pages summary').click();
+  await first.locator('#entry-public').setChecked(listed);
+  await first.click('#start-chat');
   await first.waitForFunction(()=>document.querySelector('#invite-output')?.value.includes('page=1'));
   const invitation=await first.inputValue('#invite-output'), id=new URLSearchParams(new URL(invitation).hash.slice(1)).get('room');
   assert.ok(id);
@@ -24,7 +25,7 @@ try{
   await first.close();
   const second=await owner.newPage();await second.goto(base);
   await second.locator('button[data-view-target=entry]').first().click();
-  await second.locator('#lasting-pages summary').click();
+  await second.locator('#page-return-controls').waitFor();
   await second.waitForFunction(()=>document.querySelector('#saved-pages')?.selectedOptions[0]?.text==='Our evenings');
   await second.click('#page-return');
   await second.waitForFunction(()=>document.querySelector('#invite-output')?.value.includes('page=1'));
