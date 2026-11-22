@@ -1,3 +1,4 @@
+import {limitPost,showPostText} from './post-text';
 import {screenScoreObservationText} from './score-line';
 import type {ReplyDraft, ViewingAnchor} from './durable-viewing-state';
 import {isDeskVersion} from './desk-version';
@@ -231,11 +232,12 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     if(status.textContent===replyEditorsFull)status.textContent='';
     const form=document.createElement('form'),input=document.createElement('textarea');
     const send=document.createElement('button'),cancel=document.createElement('button');
-    input.maxLength=1000;input.rows=2;input.setAttribute('aria-label','Your reply');
+    const left=document.createElement('small');left.className='post-count';const showLeft=limitPost(input,left);
+    input.rows=2;input.setAttribute('aria-label','Your reply');
     send.type='submit';send.textContent='Send reply';
     cancel.type='button';cancel.textContent='Cancel reply';cancel.dataset.action='cancel-reply';
     const save=()=>replyOptions?.saveDraft?.(parent,binding,target.expires,input.value);
-    const clearDraft=()=>{input.value='';return save()===false?replyNotRemoved:''};
+    const clearDraft=()=>{input.value='';showLeft();return save()===false?replyNotRemoved:''};
     input.oninput=()=>{status.textContent=save()===false?replyNotSaved:''};
     cancel.onclick=()=>{
       status.textContent=clearDraft();
@@ -254,7 +256,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
         queueMicrotask(()=>render(lastItems));
       }else status.textContent='Reply not sent. Check the connection and message length, then try again.';
     };
-    form.append(input,send,cancel);
+    form.append(input,left,send,cancel);
     view.root.insertBefore(form,status);
     button.setAttribute('aria-expanded','true');
     view.editor={input,send,form};
@@ -304,7 +306,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     const signature=JSON.stringify(entries.map(e=>[e.author,e.id,e.name,e.text,e.queued,e.accepted,e.notSent]));
     if(signature!==view.signature){view.signature=signature;view.list.replaceChildren(...entries.map(e=>replyLine(e)))}
   }
-  function replyLine(e:FeedEntry){const line=document.createElement('p'),ref=textPostReference(e);if(ref)replyReferences.set(ref,line);const who=document.createElement('strong'),body=document.createElement('span'),receipt=document.createElement('small');who.textContent=(e.own?'You':e.name||'Member')+': ';body.textContent=e.text;if(e.own)receipt.textContent=` · Accepted by ${e.accepted.length} of ${e.recipients.length}${e.notSent?.length?` · ${e.notSent.length} not sent`:''}${e.accepted.length+(e.notSent?.length||0)<e.recipients.length?' · Other receipts unknown':''}`;line.append(who,body,receipt);if(e.own&&shareOwn){const share=document.createElement('button');share.type='button';share.textContent='Share';share.onclick=()=>shareOwn?.(e);line.append(share)}return line}
+  function replyLine(e:FeedEntry){const line=document.createElement('p'),ref=textPostReference(e);if(ref)replyReferences.set(ref,line);const who=document.createElement('strong'),body=document.createElement('span'),receipt=document.createElement('small');who.textContent=(e.own?'You':e.name||'Member')+': ';showPostText(body,e.text);if(e.own)receipt.textContent=` · Accepted by ${e.accepted.length} of ${e.recipients.length}${e.notSent?.length?` · ${e.notSent.length} not sent`:''}${e.accepted.length+(e.notSent?.length||0)<e.recipients.length?' · Other receipts unknown':''}`;line.append(who,body,receipt);if(e.own&&shareOwn){const share=document.createElement('button');share.type='button';share.textContent='Share';share.onclick=()=>shareOwn?.(e);line.append(share)}return line}
   function ensureOrphan(){
     if(!orphan){const root=document.createElement('section'),heading=document.createElement('h3'),list=document.createElement('div'),drafts=document.createElement('div');root.className='missing-replies';heading.textContent='Replies and drafts for unavailable posts';root.append(heading,list,drafts);container.after(root);orphan={root,list,drafts}}
     return orphan;
@@ -769,7 +771,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
   function updateText(row:TextRow,e:FeedEntry){
     setText(row.who,(e.own?'You':(e.name||'Participant'))+': ');
     const line=row.who.parentElement as HTMLElement|null,shown=e.own?'You':(e.name||'Participant');row.element.dataset.initial=supporterInitial(shown);if(line){line.dataset.initial=supporterInitial(shown);line.dataset.hue=String(supporterHue(shown));if(e.own)line.dataset.own='true';else delete line.dataset.own}
-    setText(row.body,e.text);
+    showPostText(row.body,e.text);
     const notice=textReplayNotice(e);setText(row.replayNotice,notice);row.replayNotice.hidden=!notice;
     setText(row.receipt,e.own?(e.recipients.length?`Accepted by ${e.accepted.length} of ${e.recipients.length} devices${e.notSent?.length?`; not sent to ${e.notSent.length} connection${e.notSent.length===1?'':'s'}`:''}; not read receipts.`:'Created on this device; no recipients yet.'):'');
     setText(row.receiptDetail,e.own?(notice?notice:e.recipients.length?`Queued for ${e.queued.length} of ${e.recipients.length} connections; accepted by ${e.accepted.length}; ${e.notSent?.length??0} not sent; ${e.queued.filter(peer=>!e.accepted.includes(peer)&&!e.notSent?.includes(peer)).length} not yet confirmed or unknown.`:'Waiting for a participant; this post has not been sent.'):'');row.receiptDetails.hidden=!e.own;
