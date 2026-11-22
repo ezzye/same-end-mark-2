@@ -4449,7 +4449,7 @@ async function directoryRequest(body?: object,signal=new AbortController().signa
  const path=!body&&config?.roomAwayListing===1?'/api/directory?includeAway=1':'/api/directory';
  const endpoint=body&&'action' in body&&body.action==='cover-publish'?'/api/directory-cover':path;
  const {response,data}=await roomRequest(endpoint,init,signal);
- if(!response.ok)throw Error(data.error||'Rooms unavailable');
+ if(!response.ok)throw Object.assign(Error(data.error||'Rooms unavailable'),{status:response.status});
  return data;
 }
 const hostRoomAccess=mountHostRoomAccess({document,origin:location.origin,request:directoryRequest,

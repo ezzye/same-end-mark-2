@@ -7,6 +7,8 @@ import {build} from 'esbuild';
 import WebSocket from 'ws';
 import {createControlServer} from '../server.mjs';
 import {makeAdapter} from '../infra/aws-control.mjs';
+import {makePageRequestMutation} from '../infra/page-directory-requests.mjs';
+import {localPageStore} from '../infra/local-page-store.mjs';
 import {makeStateStore} from '../infra/state-store.mjs';
 import {ROOM_LIFETIME_MS} from '../room-lifetime.mjs';
 import {pageRoomId,pageProof,pageContentHash,signPageManifest,verifyPageManifest,pageChallengeBytes,signPageBytes} from '../page-manifest.mjs';
@@ -235,6 +237,75 @@ test('an approved Home request opens only the current lasting-page epoch using i
   await assert.rejects(client.readPageEpoch(p.roomId,next.data.token,f.options),{status:403});
   assert.ok((await client.readPageEpoch(p.roomId,owner.viewerToken,f.options)).expiresAtMs>owner.expiresAtMs);
 });
+test('listed pages receive expiring requests with no owner or transport; decisions bind to the returned epoch',async()=>{
+  const f=cloud(),p=await identity(),owner=await client.openPageEpoch(p.sourceKey,p.privateKey,p.manifest,f.options);
+  await f.join(owner,'host','departing-owner');
+  const dir=(action,body={})=>f.http({roomId:p.roomId,action,...body},'/api/directory');
+  const listing={listed:true,title:'Evenings',description:'A page',host:'Owner'};
+  await dir('listing',{...listing,hostToken:owner.hostToken});
+  const rootKey='ROOM#'+p.roomId, inboxKey='PAGE-ASK#'+p.roomId;
+  f.advance(ROOM_LIFETIME_MS-2000);
+  const first=(await dir('request',{name:'Before expiry',message:'Contact note'})).data;
+  f.advance(3000);f.rows.delete(rootKey);
+  const second=(await dir('request',{name:'After expiry',message:''})).data;
+  assert.ok(first.token&&second.token);
+  assert.equal(f.rows.has(rootKey),false,'asking never starts a transport');
+  assert.equal(f.rows.get(inboxKey).data.requests.length,2);
+  assert.ok(f.rows.get(inboxKey).expiresAtMs>owner.expiresAtMs);
+  assert.ok(!JSON.stringify(f.rows.get('PAGE-DIRECTORY#'+p.roomId)).includes('Contact note'));
+  assert.deepEqual((await dir('status',{id:first.id,token:first.token})).data,{status:'pending'});
+  assert.equal((await dir('status',{id:first.id,token:second.token})).status,400);
+  assert.equal((await dir('review',{hostToken:owner.hostToken,id:first.id,decision:'approved'})).status,400);
+  await assert.rejects(client.readPageEpoch(p.roomId,first.token,f.options),{status:403});
+  const back=await client.openPageEpoch(p.sourceKey,p.privateKey,p.manifest,f.options);
+  await f.join(back,'host','returning-owner');
+  assert.equal((await dir('review',{hostToken:back.hostToken})).data.requests.length,2);
+  assert.equal((await dir('review',{hostToken:back.hostToken,id:first.id,decision:'approved'})).status,200);
+  assert.equal((await dir('status',{id:first.id,token:first.token})).data.status,'approved');
+  await f.join(await client.readPageEpoch(p.roomId,first.token,f.options),'viewer','accepted-friend');
+  assert.equal(f.rows.get(inboxKey).data.requests.length,1);
+  await dir('listing',{hostToken:back.hostToken,listed:false});
+  assert.equal(f.rows.has(inboxKey),false,'withdrawing immediately removes pending contacts');
+  assert.equal((await dir('status',{id:second.id,token:second.token})).status,400);
+  assert.equal((await dir('request',{name:'Hidden',message:''})).status,400);
+  await dir('listing',{...listing,hostToken:back.hostToken});
+  assert.equal((await dir('review',{hostToken:back.hostToken,id:second.id,decision:'approved'})).status,400);
+  await assert.rejects(client.readPageEpoch(p.roomId,first.token,f.options),{status:403});
+  assert.equal((await client.readPageEpoch(p.roomId,back.viewerToken,f.options)).viewerToken,back.viewerToken);
+});
+test('idle page requests expire with no active epoch, freeing pending capacity and blocking stale approvals',async()=>{
+  const f=cloud(),p=await identity(),owner=await client.openPageEpoch(p.sourceKey,p.privateKey,p.manifest,f.options);
+  await f.join(owner,'host','owner');
+  const dir=(action,body={})=>f.http({roomId:p.roomId,action,...body},'/api/directory');
+  await dir('listing',{hostToken:owner.hostToken,listed:true,title:'Directory',description:'Our page',host:'Owner'});
+  f.advance(ROOM_LIFETIME_MS+10);
+  const old=(await dir('request',{name:'First',message:'Expires'})).data;
+  for(let i=1;i<24;i++)assert.equal((await dir('request',{name:'Friend '+i,message:''})).status,200);
+  assert.equal((await dir('request',{name:'Waiting',message:''})).status,400);
+  f.advance(24*60*60*1000+1);
+  assert.equal((await dir('status',{id:old.id,token:old.token})).status,400);
+  assert.equal((await dir('request',{name:'New friend',message:''})).status,200);
+  const back=await client.openPageEpoch(p.sourceKey,p.privateKey,p.manifest,f.options);
+  await f.join(back,'host','owner-return');
+  assert.equal((await dir('review',{hostToken:back.hostToken,id:old.id,decision:'approved'})).status,400);
+  assert.deepEqual((await dir('review',{hostToken:back.hostToken})).data.requests.map(q=>q.name),['New friend']);
+});
+test('an epoch expiring during an approval preserves the undecided request for the returning owner',async()=>{
+  const p=await identity(),roomId=p.roomId,listing={listed:true},listingGeneration=2;
+  const record={roomId,sourceKey:p.sourceKey,listing,listingGeneration};
+  const pending={id:'waiting',listingGeneration,status:'pending',expiresAtMs:300};
+  const inbox={version:1,data:{requests:[pending]}};
+  const rows=new Map([['PAGE-DIRECTORY#'+roomId,{version:3,data:record}],['PAGE-ASK#'+roomId,inbox]]);
+  let at=100,writes=0;
+  const mutate=makePageRequestMutation({store:{get:key=>rows.get(key)},now:()=>at,
+    readEpoch:()=>({data:{...record,pageEpoch:true,expiresAtMs:150,members:{}}}),commit:()=>{writes++;return true}});
+  await assert.rejects(mutate(roomId,{action:'review',id:'waiting'},room=>{
+    if(room.pageOffline)throw Error('Host is absent');
+    room.directoryRequests[0].status='approved';at=151;
+  }),/Host is absent/);
+  assert.equal(pending.status,'pending');
+  assert.equal(writes,0);
+});
 test('withdrawal while a page guest is awaiting TURN issues no welcome or peer membership',{timeout:5000},async t=>{
   const started=Promise.withResolvers(),held=Promise.withResolvers();
   let hold=false;
@@ -319,7 +390,14 @@ test('local HTTP owner and peer survive an actual coordinator restart from authe
   const live=(await (await reopened.fetch('/api/directory?includeAway=1')).json()).rooms[0];
   assert.ok(live.share);
   await service.close();
+  // Model a process exit after writing the decision journal but before the
+  // signaling snapshot flush. The next startup must apply that decision.
+  const disk=localPageStore(stateFile,secret), journalKey='PAGE-DECISION#'+p.roomId;
+  const simulated={...service.rooms.get(p.roomId).directoryRequests[0],id:'recovered',status:'declined'};
+  assert.equal(disk.transact([{key:journalKey,data:{epoch:epoch.expiresAtMs,changed:[simulated]},expiresAtMs:epoch.expiresAtMs}]),true);
   const noPeers=await start();
+  assert.equal(service.rooms.get(p.roomId).directoryRequests.find(q=>q.id==='recovered')?.status,'declined');
+  assert.equal(localPageStore(stateFile,secret).get(journalKey),undefined);
   const offline=(await (await noPeers.fetch('/api/directory?includeAway=1')).json()).rooms[0];
   assert.equal(offline.availability,'host-away');assert.equal(offline.participants,0);assert.equal(offline.share,undefined);
   // Expire this disposable test lease so only the independent directory and head snapshots survive.

@@ -256,7 +256,7 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
    // A link to one listed room goes straight in, once per page.
    if(!browsingFromRoom()&&isTarget&&!host()&&openedTarget!==room.roomId){openedTarget=room.roomId;void enter(room,href,status,true)}
    return card}
-  if(room.pageSource&&room.availability){const note=node('p');note.textContent='No open page is available here. Return when someone is sharing it.';card.append(note);return card;}
+  if(room.pageSource&&room.availability){const note=node('p');note.textContent='The host can review your request when they return.';card.append(note);}
   card.append(requestToJoin(room));
   return card;
  }
@@ -309,7 +309,15 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
     pending.delete(id);el('directory-pending').replaceChildren();
    }));
    el('directory-pending').append(box);
-  }catch{pending.delete(id);el('directory-status').textContent='A requested room is no longer available.';}
+  }catch(error){
+   if(![400,403,404,410].includes((error as {status?:number}).status??0)){
+    el('directory-status').textContent='Could not check your request. This page will try again.';continue;
+   }
+   pending.delete(id);
+   const ask=visibleRooms.get(id)?.card.querySelector<HTMLButtonElement>('.directory-ask > button');
+   if(ask){ask.disabled=false;ask.textContent=directoryCopy.ask}
+   el('directory-status').textContent='A requested room is no longer available.';
+  }
  }
  }catch{if(h&&sameHost(h))el('directory-request-status').textContent='Could not check invitation requests. Try again.';}finally{checking=false;}}
  el('directory-refresh').onclick=()=>void refresh();el('directory-review').onclick=()=>void check();

@@ -89,7 +89,7 @@ export function viewerSharingError(room,sessionHash,token,resume){
 }
 
 // Directory responses expose only the listing-specific admission capability, never private links or request credentials.
-export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,mutate,hostAuthorised,viewerAuthorised,directSecret,now=Date.now,maxPeers}){
+export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,mutate,mutatePageRequest,hostAuthorised,viewerAuthorised,directSecret,now=Date.now,maxPeers}){
  if(typeof directSecret!=='string'||directSecret.length<16)throw Error('Direct room secret required');
  const listedToken=r=>createHmac('sha256',directSecret).update('same-end-listed-room-v1\0').update(r.roomId).update('\0'+(r.listingGeneration||0)).update('\0'+(r.directGeneration||0)).digest('base64url');
  const directToken=r=>createHmac('sha256',directSecret).update('same-end-direct-room-v1\0').update(r.roomId).update('\0'+(r.directGeneration||0)).digest('base64url');
@@ -148,14 +148,14 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
     return {status:200,data:coverState(room)};
    }
    let result;
-   await mutate(body.roomId,(r,writeCover)=>{
+   const apply=(r,writeCover)=>{
     const directAction=['direct-create','direct-revoke','direct-enable','direct-status'].includes(body.action);
     // Leaving deliberately can unlist even if the host socket already closed.
     const unlist=body.action==='listing'&&body.listed===false;
     const guestRequest=r?.profile===CHAT_ROOM_PROFILE&&(body.action==='request'||body.action==='status');
     const mayBeAway=directAction||body.action==='cover-settings'||guestRequest||(unlist&&r?.profile===CHAT_ROOM_PROFILE);
-    if(!(mayBeAway?unexpiredStarted(r,now()):active(r,now())))throw Error('This room is no longer available');
-    const host=hostAuthorised(r,body.hostToken);
+    if(!(guestRequest&&r.pageOffline)&&!(mayBeAway?unexpiredStarted(r,now()):active(r,now())))throw Error('This room is no longer available');
+    const host=!r.pageOffline&&hostAuthorised(r,body.hostToken);
     r.directoryRequests ||= [];
     if(body.action==='direct-create'){
      if(r.directDisabled===true)throw Error('Shared room links are disabled by the host');
@@ -214,9 +214,10 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
      // retain their own status endpoint and any approved invitation.
      const current=r.directoryRequests.filter(q=>currentRequest(r,q));
      const recent=new Set(current.filter(q=>q.status!=='pending').slice(-24));
-     result={requests:current.filter(q=>q.status==='pending'||recent.has(q)).map(({tokenHash,listingGeneration,...q})=>q)};
+     result={requests:current.filter(q=>q.status==='pending'||recent.has(q)).map(({tokenHash,listingGeneration,expiresAtMs,...q})=>q)};
     }else throw Error('Unknown directory action');
-   });
+   };
+   if(!await mutatePageRequest?.(body.roomId,body,apply))await mutate(body.roomId,apply);
    return {status:200,data:result};
   }catch(e){return {status:400,data:{error:e.message||'Room unavailable'}};}
  }
