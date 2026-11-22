@@ -275,10 +275,10 @@ const syncing=new Map<string,symbol>(), restoreAnnouncements=new Map<string,Set<
   const token=Symbol(), active=pins.get(id)||new Set<symbol>();active.add(token);pins.set(id,active);
   return ()=>{const current=pins.get(id);if(!current)return;current.delete(token);if(!current.size)pins.delete(id)};
  }
- function announceParent(c:Context,id:string,card:ClipCard,live:()=>boolean,authorizeDisk:()=>Promise<boolean>){
+ function announceParent(c:Context,id:string,card:ClipCard,live:()=>boolean,authorizeDisk:()=>Promise<boolean>,offerOriginal:boolean){
   const current=()=>live()&&cards.get(card.clipId)===card&&card.expiresAtMs>Date.now();
-  if(!current())return;
-  if(!send(id,card)){deferParent(id,card);return}
+  if(!current())return false;
+  if(!send(id,card)){deferParent(id,card);return false}
   const retry=parentRetries.get(id)?.get(card.clipId);if(retry)retry.nextAt=null;
   const canSendChild=(envelope:ClipRenditionCard)=>current()&&renditionPeers.has(id)&&
    (envelope.version==='semk2-clip-rendition/1'||ladderPeers.has(id))&&renditions.byChild(envelope.child.clipId)===envelope;
@@ -301,27 +301,43 @@ const syncing=new Map<string,symbol>(), restoreAnnouncements=new Map<string,Set<
    if(send(id,envelope))offer(envelope.child.clipId,envelope);
    else if(current())deferParent(id,card);
   }
-  offer(card.clipId);
+  if(offerOriginal)offer(card.clipId);
+  return true;
  }
- async function announce(id:string,only?:ReadonlySet<string>){
+ async function announce(id:string,{only,expediteOriginal=true}:{only?:ReadonlySet<string>;expediteOriginal?:boolean}={}){
   const c=ctx,v=version;if(!c||syncing.has(id))return;
   const token=Symbol();syncing.set(id,token);
   const live=()=>ctx===c&&version===v&&syncing.get(id)===token&&c.current()&&c.peers().includes(id);
   let diskAuthorization:Promise<boolean>|undefined;
   const authorizeDisk=()=>diskAuthorization??=disk.authorize('');
+  let offeredOriginal=false;
+  const pendingOriginals:ClipCard[]=[];
   try{
    purge();
    for(const card of [...cards.values()].filter(card=>!only||only.has(card.clipId)).sort((a,b)=>b.issuedAtMs-a.issuedAtMs||a.clipId.localeCompare(b.clipId))){
-    if(!live())return;announceParent(c,id,card,live,authorizeDisk);await new Promise(r=>setTimeout(r,250));
+    if(!live())return;
+    // The one early original lets a modern newcomer start fetching without
+    // doubling the history rate. Legacy peers and periodic renewal use batches.
+    const early=expediteOriginal&&!offeredOriginal&&renditionPeers.has(id)&&c.canForward()&&hasLocal(card.clipId);
+    if(announceParent(c,id,card,live,authorizeDisk,early)){
+     if(early)offeredOriginal=true;
+     else pendingOriginals.push(card);
+    }
+    await new Promise(r=>setTimeout(r,250));
    }
    if(!live()||!c.canForward())return;
    for(const key of fragments.keys())if(!only||only.has(family(key)))announceFragments(key,id);
-   await diskAuthorization;
+   if(pendingOriginals.some(card=>!stored.has(card.clipId)&&disk.has(card.clipId)))authorizeDisk();
+   const authorized=await diskAuthorization;
+   if(!live()||!c.canForward())return;
+   const ids=pendingOriginals.filter(card=>cards.get(card.clipId)===card&&card.expiresAtMs>Date.now()&&
+    (stored.has(card.clipId)||(authorized&&disk.has(card.clipId)))).map(card=>card.clipId);
+   chunks(ids,part=>{if(live()&&c.canForward())send(id,{type:'clip-have',clipIds:part})});
   }finally{
    if(syncing.get(id)===token){
     syncing.delete(id);
     const pending=restoreAnnouncements.get(id);restoreAnnouncements.delete(id);
-    if(pending?.size&&ctx===c&&version===v&&c.current()&&c.peers().includes(id))void announce(id,pending).catch(()=>{});
+    if(pending?.size&&ctx===c&&version===v&&c.current()&&c.peers().includes(id))void announce(id,{only:pending}).catch(()=>{});
    }
   }
  }
@@ -352,7 +368,7 @@ const syncing=new Map<string,symbol>(), restoreAnnouncements=new Map<string,Set<
     retry.attempts++;retry.nextAt=t+PARENT_RETRY_INTERVAL_MS;
     const live=()=>ctx===current&&version===fence&&current.current()&&current.peers().includes(peer)&&parentRetries.get(peer)===pending&&cards.get(id)===card&&card.expiresAtMs>Date.now();
     let diskAuthorization:Promise<boolean>|undefined;
-    announceParent(current,peer,card,live,()=>diskAuthorization??=disk.authorize(''));
+    announceParent(current,peer,card,live,()=>diskAuthorization??=disk.authorize(''),true);
     break; // At most one parent repair per peer per tick.
    }
    if(!pending.size){parentRetries.delete(peer)}
@@ -360,7 +376,7 @@ const syncing=new Map<string,symbol>(), restoreAnnouncements=new Map<string,Set<
  }
  function tick(){const current=ctx,fence=version,clock=stamp();const t=retryClock();
   if(current?.current()&&t!==undefined){retryParents(current,fence,t);for(const [peer,attempt] of ladderAttempts){if(!current.peers().includes(peer)||ladderPeers.has(peer)){ladderAttempts.delete(peer);continue}if(attempt.count<3&&t-attempt.at>=3000){attempt.at=t;attempt.count++;send(peer,{type:'clip-ladder-hello/2'})}}}
-  if(current?.current()&&t!==undefined)for(const [peer,byType] of negotiationRetries){if(!current.peers().includes(peer)){negotiationRetries.delete(peer);continue}for(const [type,retry] of byType){if(retry.nextAt===null){retry.nextAt=t+3000;continue}if(t<retry.nextAt)continue;const raw=JSON.stringify({type});if(!canSend(peer,raw)){byType.delete(type);continue}retry.nextAt=t+3000;const attempts=negotiationAttempts.get(peer)??new Map<string,number>();attempts.set(type,t);negotiationAttempts.set(peer,attempts);if(type==='clip-rendition-hello')awaitingAck.add(peer);if(current.send(peer,raw)&&ctx===current&&version===fence&&current.current()&&negotiationRetries.get(peer)===byType&&byType.get(type)===retry){byType.delete(type);if(type==='clip-rendition-ack'&&renditionPeers.has(peer)){syncing.delete(peer);void announce(peer).catch(()=>{})}}}if(!byType.size)negotiationRetries.delete(peer)}if(current?.current())for(const peer of current.peers()){const previous=lastSync.get(peer);if(!previous||elapsed(previous,clock)>=45000){lastSync.set(peer,clock);void announce(peer).catch(()=>{})}}const before=[...availability.values()].reduce((n,claims)=>n+claims.size,0);purge();if(before!==[...availability.values()].reduce((n,claims)=>n+claims.size,0))notify();if(!lastRefresh||elapsed(lastRefresh,clock)>=CLIP_INVENTORY_REFRESH_MS){lastRefresh=clock;void refreshInventory().catch(()=>{})}}
+  if(current?.current()&&t!==undefined)for(const [peer,byType] of negotiationRetries){if(!current.peers().includes(peer)){negotiationRetries.delete(peer);continue}for(const [type,retry] of byType){if(retry.nextAt===null){retry.nextAt=t+3000;continue}if(t<retry.nextAt)continue;const raw=JSON.stringify({type});if(!canSend(peer,raw)){byType.delete(type);continue}retry.nextAt=t+3000;const attempts=negotiationAttempts.get(peer)??new Map<string,number>();attempts.set(type,t);negotiationAttempts.set(peer,attempts);if(type==='clip-rendition-hello')awaitingAck.add(peer);if(current.send(peer,raw)&&ctx===current&&version===fence&&current.current()&&negotiationRetries.get(peer)===byType&&byType.get(type)===retry){byType.delete(type);if(type==='clip-rendition-ack'&&renditionPeers.has(peer)){syncing.delete(peer);void announce(peer).catch(()=>{})}}}if(!byType.size)negotiationRetries.delete(peer)}if(current?.current())for(const peer of current.peers()){const previous=lastSync.get(peer);if(!previous||elapsed(previous,clock)>=45000){lastSync.set(peer,clock);void announce(peer,{expediteOriginal:false}).catch(()=>{})}}const before=[...availability.values()].reduce((n,claims)=>n+claims.size,0);purge();if(before!==[...availability.values()].reduce((n,claims)=>n+claims.size,0))notify();if(!lastRefresh||elapsed(lastRefresh,clock)>=CLIP_INVENTORY_REFRESH_MS){lastRefresh=clock;void refreshInventory().catch(()=>{})}}
  function removed(ids:string[]){const gone=ids.filter(id=>!hasLocal(id));for(const id of gone)diskOnly.delete(id);const children=gone.filter(id=>childParents.has(id)),parents=gone.filter(id=>!childParents.has(id));if(parents.length)withdraw(parents);if(children.length)chunks(children,part=>renditionBroadcast({type:'clip-rendition-withdraw',clipIds:part}));if(gone.length)notify()}
  function diskContext(c:Context,v:number){return {roomId:c.roomId,sourceKey:c.sourceKey,ownerKey:c.storageOwnerKey,preferredClipIds:()=>[...preferredIds()],acceptStored:async(card:ClipCard,family?:import('./clip-storage').DiskHeader['family'])=>
    withinRoomDeadline(card,c) && (!c.acceptStored || await c.acceptStored(card,family)),engine:c.engine,current:()=>ctx===c&&version===v&&c.current(),status:(message:string)=>{if(ctx===c&&version===v)c.storageStatus?.(message)},released:(hashes:string[])=>{if(ctx===c&&version===v)dropReleased(c,hashes)},removed:(ids:string[])=>{if(ctx===c&&version===v)removed(ids)}}}
@@ -781,7 +797,7 @@ const syncing=new Map<string,symbol>(), restoreAnnouncements=new Map<string,Set<
     }
     if (!delta.size) continue;
     if (!syncing.has(id)) {
-     void announce(id, delta).catch(() => {});
+     void announce(id, {only:delta}).catch(() => {});
      continue;
     }
     const pending = restoreAnnouncements.get(id) ?? new Set<string>();
