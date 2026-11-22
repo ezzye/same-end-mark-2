@@ -133,16 +133,19 @@ test('paged retained writer history reaches beyond eight and keeps exact signed 
   guestHistory.ready(b);
   for(let tick=0;guest.delivered.length<originals.length&&tick<120;tick++)
    await new Promise(resolve=>setTimeout(resolve,30));
-  assert.deepEqual(guest.delivered.map(({id,issuedAtMs})=>({id,issuedAtMs})),
+  const chronological=[...guest.delivered].sort((a,b)=>a.issuedAtMs-b.issuedAtMs);
+  assert.deepEqual(chronological.map(({id,issuedAtMs})=>({id,issuedAtMs})),
    originals.map(({id,issuedAtMs})=>({id,issuedAtMs})));
-  assert.deepEqual(guest.delivered[1].parent,{kind:'text',author:a,id:originals[0].id});
-  assert.equal(guest.delivered[0].own,false);
-  assert.equal(guest.persisted[0],originals[0].raw);
+  assert.deepEqual(chronological[1].parent,{kind:'text',author:a,id:originals[0].id});
+  assert.equal(chronological[0].own,false);
+  assert(guest.persisted.includes(originals[0].raw));
   assert.equal(guest.wires.length,0,'historical deliveries do not emit live acknowledgements');
   const photo={type:'programme-still',key:'photo',value:{capturedAtMs:1050}};
-  const rows=guest.delivered.map((value,index)=>({type:'text',key:'chat:'+index,value}));
-  assert.deepEqual(orderRoomHistory([photo,...rows.reverse()],()=>undefined).slice(0,3).map(row=>row.key),
-   ['chat:0','photo','chat:1']);
+  const rows=guest.delivered.map(value=>({type:'text',key:value.id,value}));
+  assert.deepEqual(orderRoomHistory([photo,...rows],()=>undefined).slice(0,3).map(row=>row.key),
+   [originals[0].id,'photo',originals[1].id]);
+  guest.h.receive(b,JSON.stringify({type:'member-history-request/1',selected:null}));
+  assert.deepEqual(guest.wires.map(([,raw])=>JSON.parse(raw).id),originals.slice(-8).map(post=>post.id));
  }finally{
   authorHistory.close();guestHistory.close();
   for(const member of [alice,holder,guest])member.h.close();

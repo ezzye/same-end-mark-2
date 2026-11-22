@@ -64,6 +64,9 @@ export function createMemberHistory(o:{roomId:string;selfId:string;role:'host'|'
   }
   return verified(record.entry)&&deliver(record.entry)&&rememberVerified(record);
  }
+ function chronologicalRecords(){
+  return [...records.values()].sort((a,b)=>a.entry.issuedAtMs-b.entry.issuedAtMs);
+ }
  function trim(){
   if(records.size<=40)return;
   const keep=new Set(pins);
@@ -71,7 +74,8 @@ export function createMemberHistory(o:{roomId:string;selfId:string;role:'host'|'
    const parent=parentRef(records.get(id));
    if(parent)keep.add(parent);
   }
-  for(const id of records.keys()){
+  for(const record of chronologicalRecords()){
+   const id=ref(record.entry);
    if(!keep.has(id)){records.delete(id);writingCache=undefined;}
    if(records.size<=40)break;
   }
@@ -118,7 +122,7 @@ export function createMemberHistory(o:{roomId:string;selfId:string;role:'host'|'
   create(entry:FeedEntry){if(!live()||!bound||entry.author!==o.selfId)return undefined;const unsigned={type:'member-post/1' as const,roomId:o.roomId,author:o.selfId,id:entry.id,name:entry.name,text:entry.text,role:o.role,parent:entry.parent??null,issuedAtMs:now(),expiresAtMs:o.expiresAtMs};const raw=JSON.stringify({...unsigned,signature:b64(ed25519.sign(encode(unsigned),secret))});entry.issuedAtMs=unsigned.issuedAtMs;return raw},
   remember,
   ready(peerId:string){request(peerId)},
-  retry(peerId:string){const ids:string[]=[];if(!live()||!peer(peerId))return ids;for(const {entry,raw} of [...records.values()].slice(-8)){if(entry.author===o.selfId&&o.send(peerId,raw))ids.push(entry.id)}return ids},
+  retry(peerId:string){const ids:string[]=[];if(!live()||!peer(peerId))return ids;for(const {entry,raw} of chronologicalRecords().slice(-8)){if(entry.author===o.selfId&&o.send(peerId,raw))ids.push(entry.id)}return ids},
   canSend(raw:string){if(!live())return false;try{const m=JSON.parse(raw);if(m.type==='member-post/1')return valid(m)&&(m.author===o.selfId||o.canRelay());return ['member-history-request/1','member-history-pin/1','member-history-ready/1'].includes(m.type)}catch{return false}},
   pin(id:string,announce=false,persist=true){const record=records.get(id);if(!record)return false;pins.delete(id);pins.add(id);while(pins.size>8)pins.delete(pins.values().next().value!);trim();if(persist)o.persistPin(id);if(announce&&record.entry.author===o.selfId)for(const peerId of o.peers()){o.send(peerId,record.raw);o.send(peerId,JSON.stringify({type:'member-history-pin/1',ref:id}))}return true},
   has(id:string){return live()&&records.has(id)},
@@ -152,7 +156,7 @@ export function createMemberHistory(o:{roomId:string;selfId:string;role:'host'|'
      if(parent&&parent!==selected&&permitted(parent))thread.push(parent);
      thread.push(selected);
     }
-    const recent=[...records.values()].filter(permitted).slice(-8)
+    const recent=chronologicalRecords().filter(permitted).slice(-8)
      .filter(raw=>!thread.includes(raw)).slice(-(9-thread.length));
     for(const {raw:wire} of [...thread,...recent])o.send(sender,wire);
     return true;
