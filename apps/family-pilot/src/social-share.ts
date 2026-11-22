@@ -33,12 +33,13 @@ export function splitShareText(prepared: string): { body: string; link: string }
 }
 
 export function socialTargets(prepared: string, media?: MediaKind): SocialTarget[] {
+  if (media === "video") return [];
   const parts = splitShareText(prepared);
   if (!parts) return [];
   const all = encodeURIComponent(prepared.trim());
   const body = encodeURIComponent(parts.body);
   const link = encodeURIComponent(parts.link);
-  const visual = media === "image" || media === "video";
+  const visual = media === "image";
   const postTo: Omit<SocialTarget, "audience">[] = [
     { id: "x", label: "X", href: `https://x.com/intent/tweet?text=${body}&url=${link}`, prefill: "caption" },
     { id: "bluesky", label: "Bluesky", href: `https://bsky.app/intent/compose?text=${all}`, prefill: "caption" },
@@ -139,7 +140,7 @@ export function attachSocialShare(options: {
   row.className = "social-share";
   row.hidden = true;
   row.setAttribute("role", "group");
-  row.setAttribute("aria-label", "Post to a social site");
+  row.setAttribute("aria-label", "Sharing destinations");
 
   const current = () => options.full.hidden ? "" : (options.full.textContent || "").trim();
   const clear = (focusFallback?: HTMLElement) => {
@@ -158,12 +159,7 @@ export function attachSocialShare(options: {
     const key = fileKey(file);
     const kind = options.mediaKind?.();
     const captionOnly = options.fileReady?.() === false;
-    const targets = socialTargets(text, file ? kind : undefined);
     clear();
-    if (!targets.length) {
-      if (!quiet) options.status.textContent = "Prepare the caption and room link, then choose a site.";
-      return;
-    }
     const version = generation;
     const stillPrepared = () =>
       version === generation && current() === text && key === fileKey(options.file?.());
@@ -174,8 +170,13 @@ export function attachSocialShare(options: {
     }
     if (file && kind === "video" && !captionOnly) {
       // Video is sent privately, without the room link, and is not offered to a public site.
-      row.append(...privateVideoShare(() => stillPrepared() && options.valid?.() !== false));
+      row.append(...privateVideoShare(() => stillPrepared() && options.valid?.() !== false, options.status));
       row.hidden = false;
+      return;
+    }
+    const targets = socialTargets(text, file ? kind : undefined);
+    if (!targets.length) {
+      if (!quiet) options.status.textContent = "Prepare the caption and room link, then choose a site.";
       return;
     }
     let audioVideo: File | undefined;
@@ -253,7 +254,9 @@ export function attachSocialShare(options: {
         const media = picture ? "picture" : "video";
         const copyCaption = target.prefill !== "caption";
         const manualNote = target.id === "instagram" ? " Instagram caption links are plain text." : "";
-        const review = target.prefill === "caption"
+        const review = target.id === "messages" || target.id === "email"
+          ? `Choose a recipient if ${label} opens. If this device has no ${target.id === "email" ? "mail" : "text messaging"} app, copy the caption and paste it in the app you use.`
+          : target.prefill === "caption"
           ? target.audience === "private" ? `Choose who to send it to in ${label}.` : `Review the caption and room link in ${label}.`
           : target.prefill === "link"
             ? `Facebook receives the room link. Paste the caption above the link if the composer allows it.`
@@ -315,9 +318,9 @@ export function attachSocialShare(options: {
         }
         // With noopener a successful popup and a blocked one both return null.
         // Track the user's choice; only the destination knows if they posted.
-        selectedSites.add(target.id);
+        if (target.audience === "public") selectedSites.add(target.id);
         options.onHandoff?.();
-        showProgress(true);
+        showProgress(target.audience === "public");
         const copyFailed = copyCaption
           ? "Could not copy the caption. Select it in this dialog and copy it."
           : "Could not copy the picture. Use Download media to attach it.";

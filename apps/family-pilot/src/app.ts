@@ -4541,7 +4541,7 @@ selectedMediaShare=createSelectedMediaShare<SharePost,ShareMedia>({
  linksDisabled:()=>hostRoomAccess.linksDisabled(roomId),
 });
 timelineView.setShareClip((card,kind,imageId)=>{
- const manifest=kind==='video'||kind===undefined?viewer.selectedVideoManifest(card.clipId):undefined;
+ const manifest=kind==='video'?viewer.selectedVideoManifest(card.clipId):undefined;
  selectedMediaShare?.open(card,kind,imageId,manifest);
 });
 

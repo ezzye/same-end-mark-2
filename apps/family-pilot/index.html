@@ -645,6 +645,16 @@ body.room-story #room-rail{padding:0 12px 12px;border-radius:0 0 12px 12px}
   body :is(#welcome,#room-controls) label:has(input[type=checkbox]){display:flex;align-items:center;gap:9px;min-height:44px}
   body :is(#welcome,#room-controls) input[type=checkbox]{flex:none}
 }
+/* A closer feed. Cards sit nearer together, and where a mouse is in use the small controls shrink; touch keeps 44px. */
+#room-timeline[data-social-feed="true"] li.story-card.story-card{padding-top:9px;padding-bottom:9px}
+#room-timeline[data-social-feed="true"] .story-card details{margin:2px 0}
+#room-timeline[data-social-feed="true"] li.story-card.story-card::before{top:9px}
+#room-timeline[data-social-feed="true"] .story-card.story-card .stream-time{top:10px}
+#room-timeline[data-social-feed="true"] .story-card .card-media{margin:2px 0 4px}
+@media(hover:hover) and (pointer:fine){
+#room-timeline[data-social-feed="true"] .story-card.story-card :is(summary,button[data-action="reply"],button[data-action^="share-"],button[data-action="send-video"]){min-height:30px}
+#room-timeline[data-social-feed="true"] .story-card.story-card .video-actions button{min-height:36px}
+}
 </style>
 </head>
 <body>

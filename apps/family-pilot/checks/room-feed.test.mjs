@@ -22,7 +22,8 @@ test('send rate and storage stay bounded; empty destinations preserve draft',()=
  let successes=0;for(let i=0;i<20;i++)successes+=Number(f.send('','text',['a'],'viewer'));assert(successes<=9);f.clear();assert.equal(f.entries.length,0);
 });
 test('UTF-8 and wire size limits are enforced',()=>{
- const f=createRoomFeed(()=>true,()=>{});assert.equal(f.send('','😀'.repeat(500),['a'],'viewer'),true);assert.equal(f.send('','\u0001'.repeat(1000),['a'],'viewer'),false);
+ const f=createRoomFeed(()=>true,()=>{});assert.equal(f.send('','😀'.repeat(280),['a'],'viewer'),true);assert.equal(f.send('','😀'.repeat(281),['a'],'viewer'),false);
+ const legacy='x'.repeat(900);f.receive('peer','host',JSON.stringify({type:'text',id:crypto.randomUUID(),name:'',text:legacy}));assert.equal(f.entries.at(-1).text,legacy);assert.equal(f.send('','\u0001'.repeat(1000),['a'],'viewer'),false);
 });
 
 test('oversized input is rejected before UTF-8 allocation',()=>{const f=createRoomFeed(()=>true,()=>{}),old=globalThis.TextEncoder;globalThis.TextEncoder=class{encode(){throw Error('unexpected allocation')}};try{assert.doesNotThrow(()=>f.receive('peer','viewer','x'.repeat(4097)))}finally{globalThis.TextEncoder=old}});

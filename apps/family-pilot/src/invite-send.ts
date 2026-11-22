@@ -5,17 +5,16 @@ export const inviteSendCopy = {
   heading: "Send them the link",
   missing: "This room has no invitation yet. Open Room settings to make one.",
   pasted: (app: string) => `Invitation copied. Paste it into your message in ${app}.`,
-  opened: (app: string) => `Choose who gets it in ${app}. Same End keeps no phone number or address.`,
+  opened: (app: string) => `Choose the recipient in ${app}.`,
 } as const;
 
 /**
- * Ways for a host to answer a request to join: a private message that carries the room invitation. The host picks the
- * person in their own app, so Same End never holds a phone number or an email address.
+ * Ways for a host to answer a request to join: a private message that carries the room invitation. The host chooses the recipient in their messaging app.
  */
 export function inviteSend(invitation: () => string, say: (text: string) => void): HTMLElement {
-  const row = document.createElement("div");
+  const row = document.createElement("details");
   row.className = "social-share invite-send";
-  const heading = document.createElement("p");
+  const heading = document.createElement("summary");
   heading.className = "social-share-heading";
   heading.textContent = inviteSendCopy.heading;
   row.append(heading);
@@ -31,9 +30,15 @@ export function inviteSend(invitation: () => string, say: (text: string) => void
       const text = `${words} ${link}`;
       const target = sendTargets(text, words, link).find(candidate => candidate.id === id);
       if (!target) return;
-      if (target.prefill === "none") void navigator.clipboard?.writeText(text).catch(() => {});
+      if (target.prefill === "none") {
+        const copy = navigator.clipboard?.writeText(text);
+        openShareLink(target.href);
+        if (copy) void copy.then(() => say(inviteSendCopy.pasted(label)), () => say("Use Copy room link, then paste it into your message."));
+        else say("Use Copy room link, then paste it into your message.");
+        return;
+      }
       openShareLink(target.href);
-      say(target.prefill === "none" ? inviteSendCopy.pasted(label) : inviteSendCopy.opened(label));
+      say(inviteSendCopy.opened(label));
     };
     row.append(button);
   }

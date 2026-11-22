@@ -193,6 +193,8 @@ export function createSelectedMediaShare<
   let previewUrl = "",
     draftRoom = "";
   let expiryTimer: ReturnType<typeof setTimeout> | undefined;
+  let captionOnly = false;
+  let videoDialog = false;
   let selected: Representation | undefined,
     choices: Representation[] = [],
     run = 0,
@@ -209,10 +211,12 @@ export function createSelectedMediaShare<
   const drafts = new Map<string, {text:string; ai:boolean;recognition?:boolean;edited?:boolean;original:string}>();
   let draftKey = "", draftAI = false, draftRecognition = false, draftEdited = false, draftOriginal = "", sourceAuthor = "the room sharer";
 
+  const privateVideo = (rep = selected) => rep?.kind === "video" && !captionOnly;
+  const linksUnavailable = (rep = selected) => !privateVideo(rep) && options.linksDisabled?.();
   const available = (rep: Representation) => options.current(rep) && rep.expiresAtMs > Date.now();
   const fresh = (at: number) => Date.now() - at <= freshnessMs;
   const canPrepare = (rep: Representation) => available(rep) &&
-    !options.linksDisabled?.() && options.localConsent?.(rep) !== false;
+    !linksUnavailable(rep) && options.localConsent?.(rep) !== false;
   const valid = (rep: Representation) => canPrepare(rep) && options.authorized(rep);
   const shareReturn = selectedShareReturn(({rep, includeFile}: {rep: Representation; includeFile: boolean}) => {
     if (!dialog.open || selected !== rep || document.activeElement === input) return;
@@ -258,7 +262,7 @@ export function createSelectedMediaShare<
   const expiredNotice = () => {
     const message = selected && options.localConsent?.(selected) === false
       ? "Enable outside sharing in Room controls to share this media."
-      : options.linksDisabled?.()
+      : linksUnavailable()
         ? roomLinkPreparationMessage(Error("Shared room links are disabled by the host"))
         : "Permission or preparation expired. Prepare again.";
     return [handoffOutcome, message].filter(Boolean).join(" ");
@@ -268,9 +272,10 @@ export function createSelectedMediaShare<
     native.disabled = false;
   };
   const clear = () => {
-    const fallback = prepared && !prepared.file ? prepareCaption : prepare;
+    const fallback = captionOnly || (prepared && !prepared.file) ? prepareCaption : prepare;
     const focusOnAction = [download, copy, native, view].some(button => button === document.activeElement);
-    prepare.hidden = prepareCaption.hidden = false;
+    prepare.hidden = captionOnly;
+    prepareCaption.hidden = videoDialog || privateVideo();
     const focusFallback = dialog.open && !fallback.disabled ? fallback : undefined;
     social.clear(focusFallback);
     if (focusOnAction) focusFallback?.focus({preventScroll: true});
@@ -311,9 +316,9 @@ export function createSelectedMediaShare<
     currentSource.ai === draftAI && !!currentSource.recognition === draftRecognition;
   const showSource = () => {
     const changed = !matchesDraftSource();
-    useFull.hidden = !currentSource.text;
+    useFull.hidden = videoDialog || privateVideo() || !currentSource.text;
     useFull.textContent = changed ? "Use updated source caption" : "Use full original caption";
-    updatedSource.hidden = !changed;
+    updatedSource.hidden = videoDialog || privateVideo() || !changed;
     if (!changed) {
       updatedSource.textContent = "";
       return;
@@ -331,7 +336,7 @@ export function createSelectedMediaShare<
     return "The source caption changed. Use the updated caption or edit your words before preparing again.";
   };
   const sourceChanged = () => {
-    if (!dialog.open || !currentCard) return false;
+    if (!dialog.open || !currentCard || privateVideo()) return false;
     const next = readSource(currentCard);
     if (next.text === currentSource.text && next.ai === currentSource.ai &&
         !!next.recognition === !!currentSource.recognition &&
@@ -379,6 +384,14 @@ export function createSelectedMediaShare<
   };
   const update = () => {
     resetHandoff();
+    const video = videoDialog || privateVideo();
+    title.textContent = video ? "Send video" : "Share selected media";
+    note.textContent = video
+      ? "The source author controls who can share this video outside the room."
+      : "Choose what to share from this post. The source author controls media sharing. Anyone with the included room link can join while it is valid.";
+    label.hidden = suggestionNote.hidden = attribution.hidden = fit.hidden = video;
+    sourceNote.hidden = video || !sourceNote.textContent;
+    showSource();
     attribution.textContent = selected
       ? attributionFor(selected.kind, sourceAuthor)
       : "";
@@ -391,7 +404,7 @@ export function createSelectedMediaShare<
   const prepareWhenReady = () => {
     clearTimeout(settle);
     if (!options.autoPrepare || !dialog.open || !selected || !options.current(selected)) return;
-    if (options.linksDisabled?.()) {
+    if (linksUnavailable()) {
       status.textContent = roomLinkPreparationMessage(Error("Shared room links are disabled by the host"));
       return;
     }
@@ -400,13 +413,12 @@ export function createSelectedMediaShare<
       status.textContent = "Enable outside sharing in Room controls to share this media.";
       return;
     }
-    if (!options.authorized(selected) && !consent && !("stillId" in selected.parent)) {
+    if (!options.authorized(selected) && !consent && !privateVideo() && selected.kind !== "image" && !captionOnly) {
       status.textContent = "Prepare selected media to request the source author’s permission.";
       return;
     }
-    if (!input.value.trim() && !shareableNote) return;
-    if (!safeOutboundCaption(input.value.trim())) return;
-    prepareSelection(true);
+    if (!privateVideo() && ((!input.value.trim() && !shareableNote) || !safeOutboundCaption(input.value.trim()))) return;
+    prepareSelection(!captionOnly);
   };
   input.addEventListener("input", () => {
     shareReturn.clear();
@@ -460,7 +472,8 @@ export function createSelectedMediaShare<
   dialog.addEventListener("close", finishClose);
   const ready = (withCaption = true) => {
     if (!dialog.open) return;
-    if (withCaption && !requireCurrentSource()) return;
+    const needsCaption = withCaption && !privateVideo();
+    if (needsCaption && !requireCurrentSource()) return;
     const p = prepared;
     const authorized = p && valid(p.rep);
     if (
@@ -476,7 +489,7 @@ export function createSelectedMediaShare<
       status.textContent = expiredNotice();
       return;
     }
-    if (withCaption && !p.captionReady) {
+    if (needsCaption && !p.captionReady) {
       status.textContent = reviewNotice();
       return;
     }
@@ -497,13 +510,16 @@ export function createSelectedMediaShare<
   };
 
   const prepareSelection = (includeFile: boolean, resuming = false) => {
-    if (!dialog.open || !requireCurrentSource()) return;
+    if (!dialog.open) return;
     const rep = selected;
     if (!rep || !available(rep)) {
       status.textContent = "This media is no longer available.";
       return;
     }
-    if (options.linksDisabled?.()) {
+    const videoOnly = privateVideo(rep);
+    if ((videoOnly && !includeFile) || (captionOnly && includeFile)) return;
+    if (!videoOnly && !requireCurrentSource()) return;
+    if (linksUnavailable(rep)) {
       status.textContent = roomLinkPreparationMessage(Error("Shared room links are disabled by the host"));
       return;
     }
@@ -511,8 +527,8 @@ export function createSelectedMediaShare<
       status.textContent = "Enable outside sharing in Room controls to share this media.";
       return;
     }
-    const text = input.value.trim();
-    if (!text && !shareableNote) {
+    const text = videoOnly ? "" : input.value.trim();
+    if (!videoOnly && !text && !shareableNote) {
       status.textContent = "Add a caption about this moment before sharing.";
       input.focus();
       return;
@@ -531,7 +547,7 @@ export function createSelectedMediaShare<
     const operation = abort;
     const preparingNotice = includeFile ? "Preparing verified media…" : "Preparing caption and room link…";
     const stillPreparing = () =>
-      dialog.open && generation === run && selected === rep && input.value.trim() === text;
+      dialog.open && generation === run && selected === rep && (videoOnly || input.value.trim() === text);
     const active = document.activeElement;
     const focusRound = resuming && (active === prepare || active === prepareCaption || !!active?.closest?.(".social-share"));
     clear();
@@ -605,7 +621,7 @@ export function createSelectedMediaShare<
         checkAuthority();
         try {
           requireAuthority();
-          if (!stillPreparing() || !requireCurrentSource()) return;
+          if (!stillPreparing() || (!videoOnly && !requireCurrentSource())) return;
           let file: File | undefined;
           let at = Date.now();
           if (includeFile) {
@@ -614,34 +630,36 @@ export function createSelectedMediaShare<
               at = verifiedFile.at;
             } else {
               const parts = await bounded(options.read(rep, operation.signal));
-              if (!stillPreparing() || !requireCurrentSource()) return;
+              if (!stillPreparing() || (!videoOnly && !requireCurrentSource())) return;
               requireAuthority();
               file = new File(parts as BlobPart[], rep.filename, { type: rep.mime });
               if (file.size !== rep.byteLength) throw Error("Selected file size mismatch");
               if (options.autoPrepare) verifiedFile = {rep, file, at};
             }
           }
-          let link: string;
-          try {
-            link = await bounded(shareLink(rep, operation.signal));
-            if (linkResource?.rep === rep) at = Math.min(at, linkResource.at);
-          } catch (error) {
-            requireAuthority();
-            if (stillPreparing() && requireCurrentSource()) {
-              clear();
-              status.textContent = roomLinkPreparationMessage(error);
+          let caption = "";
+          if (!videoOnly) {
+            let link: string;
+            try {
+              link = await bounded(shareLink(rep, operation.signal));
+              if (linkResource?.rep === rep) at = Math.min(at, linkResource.at);
+            } catch (error) {
+              requireAuthority();
+              if (stillPreparing() && requireCurrentSource()) {
+                clear();
+                status.textContent = roomLinkPreparationMessage(error);
+              }
+              return;
             }
-            return;
+            if (!stillPreparing() || !requireCurrentSource()) return;
+            caption = `${captionWithSource(text)}\n${inviteLine} ${link}`;
+            const result = twitterText.parseTweet(caption);
+            fit.textContent = `X: ${result.weightedLength}/280 weighted characters${result.valid ? "" : " — edit to fit"}`;
           }
-          if (!stillPreparing() || !requireCurrentSource()) return;
           requireAuthority();
-          const caption = `${captionWithSource(text)}\n${inviteLine} ${link}`;
-          const result = twitterText.parseTweet(caption);
-          fit.textContent = `X: ${result.weightedLength}/280 weighted characters${result.valid ? "" : " — edit to fit"}`;
-          prepared = { rep, file, text: caption, captionReady: true, at };
+          prepared = { rep, file, text: caption, captionReady: !videoOnly, at };
           fullCaption.textContent = caption;
-          fullCaption.hidden = false;
-          copy.hidden = false;
+          fullCaption.hidden = copy.hidden = videoOnly;
           if (file) {
             previewUrl = URL.createObjectURL(file);
             if (rep.kind === "video") {
@@ -675,9 +693,10 @@ export function createSelectedMediaShare<
           const focusOnPrepare = document.activeElement === prepareCaption ||
             (file && document.activeElement === prepare);
           const focusNext = focusRound && document.activeElement === expectedFocus;
-          prepare.hidden = !!file;
+          prepare.hidden = !!file || captionOnly;
           prepareCaption.hidden = true;
-          if (focusOnPrepare && !focusNext) (native.hidden ? copy : native).focus({preventScroll: true});
+          if (focusOnPrepare && !focusNext)
+            (native.hidden ? (videoOnly ? download : copy) : native).focus({preventScroll: true});
           social.show(focusNext);
           watchAuthority();
         } finally {
@@ -707,9 +726,11 @@ export function createSelectedMediaShare<
       return;
     }
     sourceChanged();
-    status.textContent = p.captionReady ? "File download started." : `File download started. ${reviewNotice()}`;
+    status.textContent = privateVideo(p.rep) ? privateVideoCopy.downloaded :
+      p.captionReady ? "File download started." : `File download started. ${reviewNotice()}`;
   };
   copy.onclick = () => {
+    if (privateVideo()) return;
     const p = ready();
     if (!p) return;
     void (async () => {
@@ -737,7 +758,7 @@ export function createSelectedMediaShare<
     } catch (error) {
       outcome = (error as Error | null)?.name === "AbortError"
         ? "Share cancelled. Your draft is kept."
-        : "Could not share. Download the file, then paste the copied caption in your app.";
+        : p.rep.kind === "video" ? privateVideoCopy.failed : "Could not share. Download the file, then paste the copied caption in your app.";
     }
     // An open system chooser can outlast the file grant. Report its outcome
     // only on the same draft, without restoring expired file or link actions.
@@ -760,6 +781,8 @@ export function createSelectedMediaShare<
       ? choices.length
         ? "The displayed media is no longer available. Choose another representation."
         : "No verified or reported media copy is currently available."
+      : captionOnly
+        ? "Share the caption and room link while the picture is unavailable."
       : selected.kind === "audio"
         ? "Share file uses the original audio. For X, Bluesky or Threads, use the video copy."
         : selected.kind === "video"
@@ -769,6 +792,7 @@ export function createSelectedMediaShare<
     status.textContent = "";
   }
   selection.addEventListener("change", () => {
+    captionOnly = false;
     choose();
     if (usingDefaultCaption && selected) input.value = defaultCaption[selected.kind];
     update();
@@ -776,18 +800,19 @@ export function createSelectedMediaShare<
   });
   clear();
   return {
-    open(card: Card, preferred?: ExportKind, preferredImageId?: string, videoManifest?: string) {
+    open(card: Card, preferred?: ExportKind | "clip-share", preferredImageId?: string, videoManifest?: string) {
       if (draftRoom !== card.roomId) {
         drafts.clear();
         draftRoom = card.roomId;
       }
       const photo = "stillId" in card;
+      videoDialog = preferred === "video";
       draftKey = photo
         ? `${card.roomId}:${card.sourceKey}:photo:${card.stillId}:${card.imageDescriptor.sha256}`
         : `${card.roomId}:${card.sourceKey}:${card.clipId}:${card.manifest.sha256}`;
       if (drafts.size >= 200 && !drafts.has(draftKey))
         drafts.delete(drafts.keys().next().value!);
-      choices = options.list(card);
+      choices = options.list(card).filter(rep => !videoDialog || rep.kind === "video");
       const placeholder = document.createElement("option");
       placeholder.value = "";
       placeholder.textContent = "Choose media";
@@ -802,13 +827,21 @@ export function createSelectedMediaShare<
         }),
       );
       let chosen: number;
-      if (videoManifest) {
+      captionOnly = false;
+      if (preferred === "clip-share") {
+        chosen = choices.findIndex(rep => rep.kind === "image" && (!preferredImageId || rep.id === preferredImageId));
+        if (chosen < 0 && choices.length) {
+          captionOnly = true;
+          chosen = 0;
+        }
+      } else if (videoManifest) {
         chosen = choices.findIndex(rep => rep.kind === "video" && rep.binding.sha256 === videoManifest);
       } else {
         chosen = choices.findIndex(rep => rep.kind === "video" && !!rep.asset && (!preferred || preferred === "video"));
         if (chosen < 0) chosen = choices.findIndex(rep => rep.kind === preferred &&
           (preferred !== "image" || !preferredImageId || rep.id === preferredImageId));
       }
+      selectionLabel.hidden = videoDialog && (choices.length === 0 || (choices.length === 1 && chosen >= 0));
       selection.value =
         chosen >= 0
           ? String(chosen)
@@ -830,7 +863,8 @@ export function createSelectedMediaShare<
       // Include the complete safe caption alongside a note only when distinct and fitting.
       let suggestion = source.text.trim();
       suggestionNote.textContent = "";
-      const kind = (selection.value ? choices[Number(selection.value)]?.kind : undefined) || preferred || "video";
+      const kind = (selection.value ? choices[Number(selection.value)]?.kind : undefined) ||
+        (preferred === "clip-share" ? "video" : preferred) || "video";
       if (!saved) {
         const author = options.author?.(card) || "the room sharer";
         const suffix = attributionFor(kind, author);

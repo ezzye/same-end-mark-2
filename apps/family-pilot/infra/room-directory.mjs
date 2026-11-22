@@ -144,7 +144,8 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
     const directAction=['direct-create','direct-revoke','direct-enable','direct-status'].includes(body.action);
     // Leaving deliberately can unlist even if the host socket already closed.
     const unlist=body.action==='listing'&&body.listed===false;
-    const mayBeAway=directAction||body.action==='cover-settings'||(unlist&&r?.profile===CHAT_ROOM_PROFILE);
+    const guestRequest=r?.profile===CHAT_ROOM_PROFILE&&(body.action==='request'||body.action==='status');
+    const mayBeAway=directAction||body.action==='cover-settings'||guestRequest||(unlist&&r?.profile===CHAT_ROOM_PROFILE);
     if(!(mayBeAway?unexpiredStarted(r,now()):active(r,now())))throw Error('This room is no longer available');
     const host=hostAuthorised(r,body.hostToken);
     r.directoryRequests ||= [];

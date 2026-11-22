@@ -99,6 +99,7 @@ test('the site intent describes the text it can prefill and carries the exact UR
  assert.equal(by.facebook.prefill,'link');
  assert.equal(by.instagram.prefill,'none');
  assert.equal(socialTargets(prepared,'image').find(target=>target.id==='facebook').href,'https://www.facebook.com/');
+ assert.deepEqual(socialTargets(prepared,'video'),[]);
  assert.deepEqual(socialTargets('No link.'),[]);
 });
 
@@ -127,12 +128,13 @@ test('an oversized or outdated caption cannot open a site',t=>{
 test('video is never offered to a site: the dialog points to saving it and opens a private app with nothing filled in', t => {
   const f = fixture(t, {kind: 'video', file: video, fileReady: true});
   assert.deepEqual(f.row.children.flatMap(el => el.dataset.social ?? []), [], 'no site buttons for a video');
-  assert.match(f.row.children[0].textContent, /Save it with Download media, or use Share file\. Then open the app and choose who gets it/);
+  assert.match(f.row.children[0].textContent, /Download the video and attach it in a message/);
   const app = name => f.row.children.find(el => el.dataset.privateApp === name);
   f.press(app('whatsapp'));
   assert.deepEqual(f.calls, [['open', 'https://web.whatsapp.com/', '_blank', 'noopener,noreferrer']]);
   f.press(app('messages'));
   assert.deepEqual(f.calls.at(-1), ['assign', 'sms:']);
+  assert.match(f.status.textContent, /If Messages doesn’t open, use another messaging app/);
   f.allow(false);
   f.press(app('google-messages'));
   assert.equal(f.calls.length, 2, 'nothing opens once permission has gone');
@@ -270,8 +272,8 @@ test('sending to people opens the app on this device and leaves the public round
   f.click('x');
   f.click('messages');
   assert.deepEqual(f.calls.at(-1), ['assign', 'sms:?&body=' + encodeURIComponent(prepared)]);
-  assert.match(f.status.textContent, /Choose who to send it to in Messages\./);
-  assert.equal(f.button('messages').dataset.selected, 'true');
+  assert.match(f.status.textContent, /Choose a recipient if Messages opens\./);
+  assert.equal(f.button('messages').dataset.selected, undefined);
   assert.equal(f.button('bluesky').dataset.next, 'true', 'Bluesky is still next');
   f.click('google-messages');
   assert.equal(f.clipboardText.at(-1).value, prepared);

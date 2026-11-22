@@ -50,14 +50,17 @@ export function showPostText(element: HTMLElement, text: string): void {
 /** Characters left, counted as a person would count them. Empty until the limit is near. */
 export function postRoomLeft(text: string): string {
   const left = POST_LIMIT - [...text].length;
+  if (left < 0) return `${-left} over the limit`;
   return left > NEAR ? "" : left === 1 ? "1 character left" : `${Math.max(left, 0)} characters left`;
 }
 
 /** Holds a box to the post limit and says how much room is left once it is nearly full. Returns a refresh. */
 export function limitPost(input: HTMLInputElement | HTMLTextAreaElement, counter: HTMLElement): () => void {
-  input.maxLength = POST_LIMIT;
+  // The native field counts UTF-16 units. Count code points for the post limit.
+  input.maxLength = POST_LIMIT * 2;
   const show = () => {
     const words = postRoomLeft(input.value || "");
+    input.setCustomValidity?.([...(input.value || "")].length > POST_LIMIT ? words : "");
     counter.textContent = words;
     counter.hidden = !words;
   };

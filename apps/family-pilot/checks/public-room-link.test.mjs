@@ -285,7 +285,7 @@ test('a host answers a request by sending the room invitation in a private app o
  app('whatsapp').onclick();assert.equal(opened.at(-1)[0],'https://wa.me/?text='+encodeURIComponent(words));
  app('messages').onclick();assert.deepEqual(opened.at(-1),['assign','sms:?&body='+encodeURIComponent(words)]);
  app('email').onclick();assert.deepEqual(opened.at(-1),['assign','mailto:?body='+encodeURIComponent(words)]);
- assert.match(said.at(-1),/Choose who gets it in Email\. Same End keeps no phone number or address/);
- app('google-messages').onclick();assert.deepEqual(copied,[words],'an app that cannot be given words gets them on the clipboard');
+ assert.match(said.at(-1),/Choose the recipient in Email/);
+ app('google-messages').onclick();await tick();assert.deepEqual(copied,[words],'an app that cannot be given words gets them on the clipboard');
  assert.match(said.at(-1),/Invitation copied\. Paste it into your message in Google Messages/);
 });

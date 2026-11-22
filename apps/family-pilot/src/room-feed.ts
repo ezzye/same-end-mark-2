@@ -1,3 +1,4 @@
+import {POST_LIMIT} from './post-text';
 /** Peer identity for live entries is supplied by the authenticated link. */
 export type ParentRef={kind:'text'|'match'|'clip'|'replay'|'image'|'audio'|'transcript'|'commentary';id:string;author?:string};
 export type FeedEntry={id:string; author?:string; parent?:ParentRef; name:string; text:string; role:'host'|'viewer'; own:boolean; recipients:string[]; queued:string[]; accepted:string[]; notSent?:string[]; issuedAtMs?:number; arrivedAtMs?:number};
@@ -20,7 +21,7 @@ export function createRoomFeed(send:(peer:string,raw:string)=>boolean,changed:()
   send(name:string,text:string,peers:string[],role:'host'|'viewer',parent?:ParentRef,author?:string){
    name=name.trim();text=text.trim();const ids=[...new Set(peers)];
    const localOnly=!ids.length&&role==='host'&&!parent&&typeof author==='string'&&/^[A-Za-z0-9_-]{16}$/.test(author);
-   if((!ids.length&&!localOnly)||!text||text.length>1000||name.length>40||parent&&!validParent(parent)||!allowed('local'))return false;
+   if((!ids.length&&!localOnly)||!text||[...text].length>POST_LIMIT||name.length>40||parent&&!validParent(parent)||!allowed('local'))return false;
    const id=crypto.randomUUID(),entry:FeedEntry={id,name,text,role,author,...(parent?{parent}:{}),own:true,recipients:ids,queued:[],accepted:[]};
    const legacy=JSON.stringify(parent?{type:'reply',id,name,text,parent}:{type:'text',id,name,text}),signed=signer?.(entry),raw=signed??legacy;if(requireSignature&&!signed||bytes(raw)>4096||bytes(legacy)>4096)return false;
    // Version-1 peers understand the direct authenticated frame. A signed

@@ -1,4 +1,4 @@
-# ADR-090 · Send to people first; video leaves privately
+# ADR-095 · Send to people first; video leaves privately
 
 22 November 2026. Owner decision. This changes ADR-087 where the two differ.
 
@@ -25,6 +25,6 @@ A room card on Home carries one button. An open room says **Join room**. A room 
 
 ## Verification
 
-`checks/social-share.test.mjs`, `checks/selected-media-share.test.mjs` and `checks/public-room-link.test.mjs` cover the order of apps, the video rule, the share-sheet payload, the folded request note and the invitation messages. The dialog, the room cards and the feed buttons were rendered in headless Chromium with generated content.
+`checks/social-share.test.mjs`, `checks/selected-media-share.test.mjs` and `checks/public-room-link.test.mjs` cover destination order, the file-only video payload, the folded request note and the invitation messages. In the Mac check `checks/social-round-browser.mjs`, two fresh Chrome processes joined a loopback room. The host left outside sharing on at its default. The guest downloaded the exact signed video from that host without playing it or creating a room link. The ordinary Share button opened on the picture. The test intercepted destination navigations and supplied a test share sheet.
 
-Not checked: a real phone share sheet, the installed WhatsApp and Messages apps, `sms:` handling on Windows, and the Mac browser script `checks/social-round-browser.mjs`, which still expects video in the public round and needs the same change.
+The phone share sheet, installed messaging apps and Windows protocol handlers still require physical-device checks.

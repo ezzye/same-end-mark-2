@@ -51,7 +51,8 @@ test('a post is short, and the room left shows once it is nearly full', () => {
   assert.equal(postRoomLeft('😀'.repeat(278)), '2 characters left', 'an emoji counts once');
   const input = new Element('input'), counter = new Element('small');
   const refresh = limitPost(input, counter);
-  assert.equal(input.maxLength, 280);
+  assert.equal(input.maxLength, 560);
+  assert.equal(postRoomLeft('😀'.repeat(281)), '1 over the limit');
   assert.equal(counter.hidden, true);
   input.value = 'a'.repeat(270); input.listeners.input();
   assert.equal(counter.textContent, '10 characters left'); assert.equal(counter.hidden, false);
