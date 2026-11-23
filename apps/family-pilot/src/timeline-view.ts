@@ -351,10 +351,12 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
   // compensation remains the fallback when native anchoring is unavailable.
   const excluded=new Set<Element>();
   const clearReaderPath=()=>{for(const element of excluded)element.classList.remove('reader-anchor-excluded');excluded.clear()};
+  // Saved posts and live posts share one list and the same reading surface.
+  const readingRows=()=>Array.from(container.children);
   const refreshReaderPath=()=>{
     clearReaderPath();
     if(!preferReaderAnchor||!panel||mediaFollowing())return;
-    const candidates=[...rows.values()].map(row=>row.element);
+    const candidates=readingRows();
     const snapshot=captureTimelineScroll(container,candidates,true,'start'),chosen=snapshot?.anchor;
     if(!chosen||(!snapshot.anchorFromCentre&&!candidates.includes(chosen as HTMLLIElement))||!panel.contains(chosen))return;
     let node:Element=chosen;
@@ -387,7 +389,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     const editor=editingIntent&&!persistentEditing()&&active&&isEditing(active)&&visibleAnchor(active)?active:undefined;
     const player=protectSelectedMedia()?selectedMediaAnchor():undefined;
     const explicit=editor||player,restoreExplicit=explicit?captureExplicitLayoutAnchor(container,explicit):undefined;
-    const snapshot=explicit?undefined:captureTimelineScroll(container,[...rows.values()].map(row=>row.element),preferReaderAnchor,'start');
+    const snapshot=explicit?undefined:captureTimelineScroll(container,readingRows(),preferReaderAnchor,'start');
     return ()=>{if(container.ownerDocument?.fullscreenElement)return;const before=container.scrollTop;const position=restoreExplicit?restoreExplicit():snapshot&&snapshot.anchor!==latest?restoreTimelineScroll(snapshot,false,true):undefined;if(position!==undefined)ownedScrollY=position;if(Math.abs(container.scrollTop-before)>=1)ownedElementScrollTop=container.scrollTop};
   }
   const syncLatest=()=>{if(latestPressed)return;const restore=preserveLatestLayout(),change=()=>{layoutLatest();restore()};if(directorScroll?.layout)directorScroll.layout(change);else change()};
@@ -857,14 +859,14 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
   let directorItems:readonly TimelineItem[]=[];
   const writingClocks=new WeakMap<HTMLElement,{label:HTMLElement;time?:number;source?:string}>();
   let positionOfWriting:((entry:TranscriptEntry|CommentaryEntry)=>number|undefined)|undefined;
-  function render(items:readonly TimelineItem[],restoreOrder=false,position?:typeof positionOfWriting){
+  function render(items:readonly TimelineItem[],restoreOrder=false,position?:typeof positionOfWriting,arrangeSavedPage?:()=>void){
     if(position)positionOfWriting=position;
     // Include DOM visibility and insertion changes in the same owned layout as
     // anchor restoration: browser scroll clamping can happen before restore.
     const previous=renderPosition;renderPosition=undefined;
-    try{if(directorScroll?.write)directorScroll.write(()=>renderItems(items,restoreOrder));else renderItems(items,restoreOrder)}finally{renderPosition=previous}
+    try{if(directorScroll?.write)directorScroll.write(()=>renderItems(items,restoreOrder,arrangeSavedPage));else renderItems(items,restoreOrder,arrangeSavedPage)}finally{renderPosition=previous}
   }
-  function renderItems(items:readonly TimelineItem[],restoreOrder:boolean){
+  function renderItems(items:readonly TimelineItem[],restoreOrder:boolean,arrangeSavedPage?:()=>void){
     // All clip rows in this synchronous render use the same local time settings.
     let clipClock:Intl.DateTimeFormat|undefined;
     lastItems=items;directorItems=items;
@@ -965,7 +967,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     let maintainedReply=sharedTarget.maintained();
     if(maintainedReply&&(editingIntent||mediaFollowing()||(protectSelectedMedia()&&!!selectedMediaAnchor()))){sharedTarget.blockScroll();maintainedReply=undefined}
     const preserveReply=maintainedReply?captureSharedReplyAnchor(container,maintainedReply):undefined;
-    const snapshot=captureTimelineScroll(container,[...rows.values()].map(row=>row.element),preferReaderAnchor,'start');
+    const snapshot=captureTimelineScroll(container,readingRows(),preferReaderAnchor,'start');
     const atStart=container.scrollTop<=24;
     const top=container.getBoundingClientRect().top,keys=new Set(displayItems.map(item=>item.key));
     const anchor=[...rows].filter(([key])=>keys.has(key)).map(([,row])=>row.element).find(node=>node.isConnected&&node.getBoundingClientRect().bottom>top);
@@ -1175,31 +1177,41 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
       }else row.element.hidden=item.type==='transcript'&&
         (!!item.value.uncertainStart||completeTextEnd(item.value.members.map(member=>member.text).join(' '))===0);
     }
-    // A v2 opening may be upgraded after the capability handshake. Reposition
-    // only signed dialogue cards so their exchange reads in source order; never
-    // move players or unrelated cards. A focused editor keeps its current place.
-    let nextDialogueAnchor:Element|null=null;
-    for(const item of [...displayItems].reverse()){
-      const node=rows.get(item.key)?.element;if(!node)continue;
-      if(item.type==='commentary'&&item.value.version==='semk2-commentary/4'&&item.value.dialogue&&node.nextElementSibling!==nextDialogueAnchor&&!(active&&node.contains(active)))container.insertBefore(node,nextDialogueAnchor);
-      nextDialogueAnchor=node;
-    }
+    // Preserve the slots occupied by separately mounted saved posts. An ordinary
+    // refresh should not move a live card past its already ordered neighbours.
+    const orderedLive=displayItems.flatMap(item=>{const row=rows.get(item.key);return row?[row.element]:[]});
+    const liveNodes=new Set<Element>(orderedLive);
     if(restoreOrder){
-      // Rows may already be mounted when the disk returns their saved positions.
-      // Move existing nodes so a decoded image, open details or draft survives.
+      let index=0;
+      const order=Array.from(container.children,child=>liveNodes.has(child)?orderedLive[index++]:child);
       const atomicMove=(container as HTMLElement & {moveBefore?:(node:Node,before:Node|null)=>void}).moveBefore;
       let before:Element|null=null;
-      for(let i=displayItems.length-1;i>=0;i--){
-        const element=rows.get(displayItems[i].key)?.element;
-        if(!element)continue;
-        if(element.nextElementSibling!==before){
+      for(let i=order.length-1;i>=0;i--){
+        const element=order[i];
+        if(liveNodes.has(element)&&element.nextElementSibling!==before){
           if(atomicMove)atomicMove.call(container,element,before);
           else if(!(active&&element.contains(active))&&!element.querySelector?.('video[src],audio[src]'))
             container.insertBefore(element,before);
         }
         before=element;
       }
+    }else{
+      // A capability handshake can upgrade individual dialogue lines to a
+      // signed exchange. Only the dialogue cards may move in this pass.
+      let next:Element|null=null;
+      for(let i=displayItems.length-1;i>=0;i--){
+        const item=displayItems[i],node=rows.get(item.key)?.element;
+        if(!node)continue;
+        if(item.type==='commentary'&&item.value.version==='semk2-commentary/4'&&item.value.dialogue){
+          let sibling=node.nextElementSibling;
+          while(sibling&&!liveNodes.has(sibling))sibling=sibling.nextElementSibling;
+          if(sibling!==next&&!(active&&node.contains(active)))container.insertBefore(node,next);
+        }
+        next=node;
+      }
     }
+    // Measure the reader against the final signed page order, in this render.
+    arrangeSavedPage?.();
     renderProgrammeStillRecovery(displayItems);
     const visibleItems=displayItems.filter(item=>!rows.get(item.key)?.element.hidden);
     const parentsByTarget=new Map<string,TimelineItem>(),formKeys=new Set<string>();

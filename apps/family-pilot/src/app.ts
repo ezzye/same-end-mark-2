@@ -1498,8 +1498,7 @@ function writeTimeline(){
  const focusedTranscript=active&&active!==document.body&&ordered.find(row=>row.type==='transcript'&&timelineView.directorTarget(row.key)?.contains(active))?.key;
  const assembled=historicalPassages.assemble(orderRoomHistory(ordered,writingPosition),historicalPosition,focusedTranscript||undefined);
  savedFeedOrder.record(assembled);
- timelineView.render(keptPage?.record(assembled,feed.entries)??assembled,true,writingPosition);
- keptPage?.layout();
+ timelineView.render(keptPage?.record(assembled,feed.entries)??assembled,true,writingPosition,keptPage?.layout);
  selectedMediaShare?.sourceChanged();
  renderStorySoFar();catchUp.sync();const savedSelection=durableViewing?.snapshot().selected;if(savedSelection&&allClips().some(c=>c.clipId===savedSelection.post&&c.manifest.sha256===savedSelection.asset&&c.expiresAtMs===savedSelection.expires))timelineView.selectDurablePost(savedSelection.post);renderClipContext();
  const video=viewer.playbackSelection,audio=audioPlayer.selection,finished=programme.state.selection;if(video)lastVideoPresentation=video;if(audio)lastAudioPresentation=audio;

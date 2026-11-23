@@ -77,6 +77,118 @@ test('idle following stays at the top and explicit Latest reveals first without 
  const f=fixture();const a=message('a'),b=message('b');f.api.render([a]);f.api.render([a,b]);assert.equal(f.y,0);assert.equal(f.timeline.firstElementChild.children[1].children[1].textContent,b.value.text);f.emit('wheel');f.y=250;f.api.render([a,b,message('c')]);for(const listener of f.latest.listeners.get('click'))listener();assert.equal(f.timeline.firstElementChild.getBoundingClientRect().top,0);assert.equal(f.latest.textContent,'Back to latest');
 });
 
+function archiveRows(f,count){
+ return Array.from({length:count},(_,index)=>{
+  const row=new f.Element('li');
+  row.dataset.savedPost=`saved-${index}`;
+  return row;
+ });
+}
+
+test('a mixed live and saved feed remains at the room header when live order has not changed',()=>{
+ const f=fixture({persistentComposer:'side'});
+ const items=[message('earlier'),message('newest')];
+ f.api.render(items,true);
+ const live=[...f.timeline.children];
+ const saved=archiveRows(f,12);
+ f.timeline.append(...saved);
+ f.reader=live[1];
+ for(const navigation of ['initial','wheel']){
+  if(navigation==='wheel')f.emit('wheel');
+  f.api.render(items,true);
+  assert.equal(f.y,0,navigation);
+  assert.equal(f.calls,0,'an unchanged live order should not cause any scroll write');
+  assert.equal(f.timeline.firstElementChild,live[0]);
+  assert.deepEqual(f.timeline.children.slice(2),saved);
+  assert.deepEqual(live.map(row=>row.moves),[0,0],'do not move already ordered live nodes around saved cards');
+ }
+ f.y=1800;
+ f.emit('scroll');
+ for(const listener of f.latest.listeners.get('click'))listener();
+ assert.equal(live[0].getBoundingClientRect().top,0,'explicit Latest still reveals the first row');
+ const latestY=f.y;
+ f.api.render(items,true);
+ assert.equal(f.y,latestY,'refresh must not undo the Latest destination');
+ f.api.render([...items,message('arrived')],true);
+ assert.equal(f.y,latestY,'a new arrival stays at Latest without pulling the viewport into history');
+ assert.equal(f.timeline.firstElementChild,f.api.directorTarget('text:arrived'));
+});
+
+test('correcting live order keeps saved siblings in place and retains each live row',()=>{
+ const f=fixture({persistentComposer:'side'});
+ const items=['a','b','c'].map(message);
+ f.api.render(items,true);
+ const [c,b,a]=f.timeline.children;
+ const [firstSaved,secondSaved,savedTail]=archiveRows(f,3);
+ f.timeline.insertBefore(firstSaved,b);
+ f.timeline.insertBefore(secondSaved,a);
+ f.timeline.append(savedTail);
+ f.api.render([items[2],items[1],items[0]],true);
+ const names=new Map([[a,'a'],[b,'b'],[c,'c'],[firstSaved,'saved-1'],[secondSaved,'saved-2'],[savedTail,'saved-3']]);
+ assert.deepEqual(f.timeline.children.map(row=>names.get(row)),['a','saved-1','b','saved-2','c','saved-3']);
+ assert.deepEqual([firstSaved.moves,secondSaved.moves,savedTail.moves],[0,0,0],'saved rows remain mounted');
+ assert.equal(f.api.directorTarget('text:a'),a);
+ assert.equal(f.api.directorTarget('text:b'),b);
+ assert.equal(f.api.directorTarget('text:c'),c);
+});
+
+test('scroll compensation measures the final mixed order after the saved page arranges it',()=>{
+ const f=fixture({persistentComposer:'side'});
+ const [a,b,c]=['a','b','c'].map(message);
+ f.api.render([a,b,c],true);
+ const [newest,reading,other]=f.timeline.children;
+ f.timeline.append(...archiveRows(f,4));
+ f.y=60;
+ f.reader=reading;
+ f.emit('wheel');
+ const initialTop=reading.getBoundingClientRect().top;
+ let arranged=false;
+ f.api.render([b,a,c],true,undefined,()=>{
+  assert.equal(f.timeline.firstElementChild,newest);
+  assert.equal(reading.getBoundingClientRect().top,initialTop+180,'the live correction briefly moves the reader');
+  f.timeline.insertBefore(reading,other);
+  arranged=true;
+ });
+ assert.equal(arranged,true);
+ assert.equal(f.y,60);
+ assert.equal(f.calls,0,'the intermediate live-only geometry must never cause a scroll write');
+ assert.equal(reading.getBoundingClientRect().top,initialTop);
+});
+
+test('a genuine arrival keeps the document header after the reader scrolls back to the top',()=>{
+ const f=fixture({persistentComposer:'side'});
+ const initial=[message('earlier'),message('latest')];
+ f.api.render(initial,true);
+ const [,reading]=f.timeline.children;
+ f.timeline.append(...archiveRows(f,12));
+ f.y=1800;
+ f.emit('wheel');
+ f.y=0;
+ f.reader=reading;
+ f.emit('scroll');
+ f.api.render([...initial,message('arrived')],true);
+ assert.equal(f.y,0);
+ assert.equal(f.calls,0,'a post may arrive above the previous reader without displacing the document header');
+ assert.equal(f.timeline.firstElementChild,f.api.directorTarget('text:arrived'));
+});
+
+test('the reader can stay on a saved-only card when a live post is prepended',()=>{
+ const f=fixture({persistentComposer:'side'});
+ const initial=[message('earlier'),message('latest')];
+ f.api.render(initial,true);
+ const saved=archiveRows(f,10);
+ f.timeline.append(...saved);
+ const reading=saved[5];
+ f.y=1060;
+ f.reader=reading;
+ f.emit('wheel');
+ const top=reading.getBoundingClientRect().top;
+ f.api.render([...initial,message('arrived')],true);
+ assert.equal(reading.getBoundingClientRect().top,top);
+ assert.equal(f.timeline.firstElementChild,f.api.directorTarget('text:arrived'));
+ assert.deepEqual(f.timeline.children.slice(3),saved);
+});
+
 test('fullscreen prevents automatic layout compensation',()=>{
  const f=fixture();f.api.render([clip]);const target=f.api.mediaTarget({clipId:'one'}),wrapper=new f.Element(),video=new f.Element('video');wrapper.append(video);target.append(wrapper);video.id='clip-player';video.currentSrc='blob:existing';f.player=video;f.doc.fullscreenElement=wrapper;const calls=f.calls;f.api.render([clip,message('new')]);assert.equal(f.calls,calls);assert.equal(f.doc.fullscreenElement,wrapper);assert.equal(video.parentElement,wrapper);
 });
