@@ -6,9 +6,10 @@ import {createKeptPageReplica,type PageReplica} from './kept-page-replica';
 import {openKeptPageStore,createMemoryKeptPageStore,purgeKeptGuestCopy} from './kept-page-store';
 import type {SavedShareHooks} from './kept-page-share';
 import {createPageView} from './kept-page-view';
+import {currentEngine} from './current-engine';
 import {textPost,timelinePost,type StoryAccess,type SourcePost} from './kept-page-post';
 import {createPageWriter,type PageWriter} from './kept-page-writer';
-import type {PageManifest} from '../page-manifest.mjs';
+import type {PageEntry,PageManifest} from '../page-manifest.mjs';
 import type {TimelineItem} from './room-timeline';
 import type {FeedEntry} from './room-feed';
 import type {PeerEngine} from './contracts';
@@ -16,6 +17,7 @@ import type {PeerEngine} from './contracts';
 type Options=StoryAccess & SavedShareHooks & {
   controlOrigin:string; engine:()=>PeerEngine|undefined;peers:()=>string[];send:(id:string,raw:string)=>boolean;
   forwarding:()=>boolean;storage:()=>boolean;valid:()=>boolean;render:()=>void;preserveReading?:(change:()=>void)=>void;
+  automaticAsset?:(entry:PageEntry)=>boolean;
   target:(key:string)=>HTMLElement|undefined|null;capture:()=>{id?:string;name:string};
   timeline:HTMLElement;controls:HTMLElement;sound:(player:HTMLMediaElement|null)=>void;muted:()=>boolean;liveMedia:(id:string)=>boolean;
 };
@@ -58,15 +60,16 @@ export function mountKeptPage(o:Options){
     void view?.update(m).catch(report);if(changed)o.render();
   }
   async function activate(page:PageConnection){
-    const engine=o.engine();
-    if(!engine)throw Error('The page connection is not ready.');
+    if(!o.engine())throw Error('The page connection is not ready.');
+    const engine=currentEngine(o.engine);
     ctx=page;joinedAt=Date.now();controller=new AbortController();const signal=controller.signal;
     const active=()=>!signal.aborted&&currentPageConnection()?.roomId===page.roomId&&o.valid();
     sessionId=crypto.randomUUID();lastCapture='';
-    const persist=!!page.privateKey||!!keeperBridge()||o.storage();
+    const keeper=!!keeperBridge();
+    const persist=!!page.privateKey||keeper||o.storage();
     const store=persist?await openKeptPageStore():createMemoryKeptPageStore();
     if(!active())return;
-    if(persist&&!page.privateKey&&!keeperBridge())lastGuestCopyRoom=page.roomId;
+    if(persist&&!page.privateKey&&!keeper)lastGuestCopyRoom=page.roomId;
     const privateKey=page.privateKey,head=()=>readPageHead(page.roomId,{controlOrigin:o.controlOrigin,signal});
     const publish=(m:PageManifest)=>publishPageHead(m,{controlOrigin:o.controlOrigin,signal});
     const isOwner=!!privateKey;
@@ -80,10 +83,11 @@ export function mountKeptPage(o:Options){
     }
     const storage=async()=>{const s=await store.status();if(active())view?.storage(s.usedBytes,s.budgetBytes);};
     view=createPageView({preserveReading:o.preserveReading,roomId:page.roomId,postLink:o.postLink,archiveExportAllowed:o.archiveExportAllowed,archiveOwnWords:o.archiveOwnWords,archiveSharedTarget:o.archiveSharedTarget,list:o.timeline,controls:o.controls,owner:isOwner,currentDisplay,
-      readPost:id=>readDisplayed(async()=>await store.readPost(page.roomId,id)??await replica?.requestPost(id)??null,
+      readPost:(id,requested)=>readDisplayed(async()=>await store.readPost(page.roomId,id)??(requested?await replica?.requestPost(id):null)??null,
         (before,after)=>after.entries.some(e=>e.id===id&&e.hash===before.entries.find(old=>old.id===id)?.hash)),
-      asset:h=>readDisplayed(async()=>await store.readAsset(page.roomId,h)??await replica?.requestAsset(h)??null,
+      asset:(h,localOnly)=>readDisplayed(async()=>await store.readAsset(page.roomId,h)??(localOnly?null:await replica?.requestAsset(h))??null,
         (_before,after)=>after.entries.some(e=>e.assets?.includes(h))),
+      held:hashes=>store.heldContent(page.roomId,hashes),reachable:()=>!!replica?.reachable(),
       async change(id,kind){await writer?.change({id,kind});await storage();},
       async budget(bytes){await store.setBudget(bytes);try{await writer?.enforceBudget();}finally{await storage();}},
       sound:o.sound,muted:o.muted,liveMedia:o.liveMedia});
@@ -101,7 +105,8 @@ export function mountKeptPage(o:Options){
     if(!active())return;
     replica=createKeptPageReplica({roomId:page.roomId,sourceKey:page.sourceKey,engine,store,readHead:head,
       current:active,send:o.send,canServe:()=>active()&&(isOwner||o.forwarding()),canReceive:()=>active(),
-      fullReplica:()=>persist&&(isOwner||o.forwarding()),changed:visible});
+      automaticAsset:o.automaticAsset,fullReplica:()=>isOwner||(keeper&&o.forwarding()),
+      changed:visible,availabilityChanged:()=>view?.availability()});
     for(const peer of o.peers())replica.ready(peer);
     if(writer&&await store.readPage(page.roomId))await writer.sync();else await replica.refresh();
     if(active()){await storage();o.render();}

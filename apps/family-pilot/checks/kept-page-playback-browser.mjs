@@ -60,6 +60,8 @@ const parts = await Promise.all(ids.map(async id => {
 const entries = parts.map(({id, hash}, index) => ({
   id, kind: 'clip', hash: String(index + 1).repeat(64), assets: [hash], kept: false, sessionId: null,
 }));
+const held = new Set(parts.map(part => part.hash));
+let reachable = true;
 const manifest = {roomId, hash: 'a'.repeat(64), entries};
 for (const id of ids) {
   const row = document.createElement('li');
@@ -75,6 +77,7 @@ const view = createPageView({
   readPost: async id => new TextEncoder().encode(JSON.stringify({
     title: 'Earlier clip ' + id, text: '', session: '', by: 'Host', mime: 'video/mp4',
   })),
+  held: async hashes => new Set(hashes.filter(hash => held.has(hash))), reachable: () => reachable,
   asset: hash => {
     const part = parts.find(item => item.hash === hash);
     if (!part) throw Error('Unexpected archive asset');
@@ -94,6 +97,12 @@ window.fixture = {
   requests, clicks, events, sound, video,
   media: id => video(id) ? snapshot(video(id)) : null,
   live(id) { available.add(id); view.live(new Map(liveRows)); },
+  availability(id, local, offered) {
+    const {hash} = parts.find(part => part.id === id);
+    if (local) held.add(hash); else held.delete(hash);
+    reachable = offered;
+    view.availability();
+  },
   settle(id, success = true) {
     const settle = gates.get(id)?.shift();
     if (!settle) throw Error('Archive read is not pending');
@@ -195,6 +204,20 @@ try {
   const executablePath = process.env.PILOT_BROWSER;
   browser = await chromium.launch({...executablePath ? {executablePath} : {channel: 'chrome'},
     headless: true, args: ['--autoplay-policy=document-user-activation-required']});
+
+  await scenario('local inventory and peer offers', async ({saved, withoutGesture, until}) => {
+    const control = id => saved(id).locator('button[data-saved-play]');
+    const state = id => `document.querySelector('[data-saved-post="${id}"] button[data-saved-play]')?.dataset.savedPlay`;
+    await until(state('first') + " === 'ready'");
+    await withoutGesture("fixture.availability('first', false, true)");
+    await until(state('first') + " === 'checking'");
+    assert.equal(await control('first').innerText(), 'Get video');
+    await withoutGesture("fixture.availability('first', false, false)");
+    await until(state('first') + " === 'waiting'");
+    assert.equal(await control('second').innerText(), 'Play video');
+    assert.deepEqual(await withoutGesture('fixture.requests'), []);
+    return {localBytesAndPeerOfferIndependent: true};
+  });
 
   await scenario('one early tap', async ({saved, live, tap, flip, settle, withoutGesture, until}) => {
     await tap('first');

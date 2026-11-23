@@ -21,7 +21,7 @@ window.fixture=async owner=>{
   postLink:async(r,f)=>{window.linkCalls++;return privatePageLink(location.origin,r,'k'.repeat(43),'j'.repeat(43),f);},
   archiveSharedTarget:()=>({reference:ref,canScroll:()=>true}),archiveExportAllowed:()=>owner,archiveOwnWords:()=>false,
   readPost:async id=>id==='post-0'?body:new TextEncoder().encode(JSON.stringify({title:'',text:'private chat words',session:'Sunday',by:'Guest'})),
-  asset:async()=>bytes,change:async()=>{},budget:async()=>{},sound(){},muted:()=>true,liveMedia:()=>false});
+  asset:async()=>bytes,held:async()=>new Set(),reachable:()=>true,change:async()=>{},budget:async()=>{},sound(){},muted:()=>true,liveMedia:()=>false});
  await view.update(p);
  window.removeSelected=()=>view.update({...p,hash:'2'.repeat(64),entries:entries.slice(1)});
  return {ref,asset};

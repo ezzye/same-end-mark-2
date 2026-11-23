@@ -1,11 +1,13 @@
-import {pageContentHash,verifyPageManifest,type PageHead,type PageManifest} from '../page-manifest.mjs';
-import type {ObjectDescriptor,PeerEngine} from './contracts';
+import {pageContentHash,verifyPageManifest,type PageEntry,type PageHead,type PageManifest} from '../page-manifest.mjs';
+import type {ObjectDescriptor} from './contracts';
+import type {ObjectEngine} from './current-engine';
 import type {PageStore} from './kept-page-store';
 import {CHUNK,LIMIT,MANIFEST_LIMIT,chunkScope,seal,unseal,validDescriptor,validTarget,type Target} from './kept-page-replica-wire';
 
-type Options={roomId:string;sourceKey:string;engine:PeerEngine;store:PageStore;readHead:()=>Promise<PageHead|null>;
-  fullReplica?:()=>boolean;holdMs?:number;canServe:()=>boolean;canReceive:()=>boolean;current:()=>boolean;send:(peer:string,raw:string)=>boolean;changed:(page:PageManifest|null)=>void};
+type Options={roomId:string;sourceKey:string;engine:ObjectEngine;store:PageStore;readHead:()=>Promise<PageHead|null>;
+  automaticAsset?:(entry:PageEntry)=>boolean;availabilityChanged?:()=>void;fullReplica?:()=>boolean;holdMs?:number;canServe:()=>boolean;canReceive:()=>boolean;current:()=>boolean;send:(peer:string,raw:string)=>boolean;changed:(page:PageManifest|null)=>void};
 type Chunk={d:ObjectDescriptor;size:number};
+type BackgroundCopy={allowed:()=>boolean;free:number;sizeKey:string};
 type Grant={peer:string;head:string;target:Target;index:number;descriptor:ObjectDescriptor;until:number};
 const type='kept-page/1',epochHash=(v:unknown):v is string=>typeof v==='string'&&/^[0-9a-f]{64}$/.test(v);
 const enc=new TextEncoder(),dec=new TextDecoder('utf-8',{fatal:true});
@@ -15,15 +17,28 @@ export function createKeptPageReplica(o:Options) {
   const grants=new Map<string,Grant>(),offers=new Map<string,string>(),rates=new Map<string,{start:number;n:number}>();
   const replies=new Map<number,{peer:string;head:string;ok:(c:Chunk)=>void;no:(e:Error)=>void}>();
   let active=true,sequence=0,downloading=false,nextRetry=0,visible:string|undefined,headFlight:Promise<PageHead|null>|undefined;
-  const transfers=new Map<string,AbortController>();
+  const transfers=new Map<string,{head:string;controller:AbortController}>();
+  // A size from one supplier is a hint for that supplier and revision only.
+  const oversized=new Map<string,number>();
+  const backgroundRate=new Map<string,{start:number;count:number}>();
+  const stillReceiving=(page:PageHead)=>isCurrentHead(page)&&o.canReceive();
+  // The channel also carries foreground requests, replies and presence messages.
+  // Leave headroom under its 64-message receive window when copying a long page on a LAN.
+  async function backgroundSlot(peer:string){
+    const now=Date.now(),rate=backgroundRate.get(peer);
+    if(!rate||now-rate.start>=1000)backgroundRate.set(peer,{start:now,count:1});
+    else if(++rate.count>30){
+      await new Promise(resolve=>setTimeout(resolve,1001-(now-rate.start)));
+      backgroundRate.set(peer,{start:Date.now(),count:1});
+    }
+  }
   function replaceTransfers(keep?:string){
-    for(const [hash,controller] of transfers)if(hash!==keep){controller.abort();transfers.delete(hash);}
+    for(const [peer,transfer] of transfers)if(transfer.head!==keep){transfer.controller.abort();transfers.delete(peer);}
     for(const [id,r] of replies)if(r.head!==keep){replies.delete(id);r.no(Error('Page revision changed'));}
   }
   const live=()=>active&&o.current();
   const send=(peer:string,details:Record<string,unknown>)=>live()&&peers.has(peer)&&o.send(peer,JSON.stringify({type,...details}));
   let cachedHead:PageHead|null=null,headUntil=0,visiblePage:PageManifest|null=null,lastNotification=0;
-  const interests=new Set<string>();
   let notification:ReturnType<typeof setTimeout>|undefined;
   let latestHead:PageHead|null=null;
   let holding:ReturnType<typeof setTimeout>|undefined,holdUntil=0,holdUntilWall=0;
@@ -47,8 +62,10 @@ export function createKeptPageReplica(o:Options) {
       const sameHash=next.hash===latestHead.hash;
       if(next.revision<latestHead.revision||sameRevision!==sameHash)next=null;
     }
-    if(cachedHead?.hash!==next?.hash)grants.clear();
+    const moved=cachedHead?.hash!==next?.hash;
+    if(moved){grants.clear();oversized.clear();}
     cachedHead=next;
+    if(moved)o.availabilityChanged?.();
     if(next)latestHead=next;
     replaceTransfers(next?.hash);
     if(!next)show(null);
@@ -66,7 +83,7 @@ export function createKeptPageReplica(o:Options) {
     if(!headFlight)headFlight=o.readHead().then(h=>{
       headUntil=Date.now()+2000;return observeHead(h);
     },error=>{
-      headUntil=0;cachedHead=null;grants.clear();
+      headUntil=0;cachedHead=null;grants.clear();if(live())o.availabilityChanged?.();
       const status=error?.status;
       if(error instanceof SyntaxError || status>=400&&status<500&&status!==408&&status!==429)observeHead(null);
       throw error;
@@ -130,18 +147,27 @@ export function createKeptPageReplica(o:Options) {
       if(!send(peer,{op:'get',id,head:h,t,i})){clearTimeout(timer);replies.delete(id);no(Error('Page peer unavailable'));}
     });
   }
-  async function pull(peer:string,h:string,t:Target){
+  async function pull(peer:string,h:string,t:Target,automatic?:BackgroundCopy){
     let out:Uint8Array|undefined;
     for(let i=0;;i++){
+      if(automatic){
+        await backgroundSlot(peer);
+        if(!automatic.allowed())throw Error('Background transfer stopped');
+      }
       const {d,size}=await ask(peer,h,t,i);
       if(cachedHead?.hash!==h)throw Error('Page revision changed');
       if(!validDescriptor(d,i)||!Number.isSafeInteger(size)||size<1||size>(t.kind==='manifest'?MANIFEST_LIMIT:LIMIT)||
         (out&&out.length!==size))throw Error('Invalid kept-object description');
       const scope=chunkScope(o.roomId,h,t,i), expected=Math.min(CHUNK,size-i*CHUNK);
       if(d.lengthBytes!==expected+seal(new Uint8Array(),scope).length)throw Error('Invalid chunk length');
-      let transfer=transfers.get(h);
-      if(!transfer){transfer=new AbortController();transfers.set(h,transfer);}
-      const received=await o.engine.fetch(d,[peer],transfer.signal);
+      if(automatic&&size>automatic.free){
+        oversized.set(automatic.sizeKey,size);
+        throw Error('Replica budget is full');
+      }
+      let transfer=transfers.get(peer);
+      if(!transfer){transfer={head:h,controller:new AbortController()};transfers.set(peer,transfer);}
+      const received=await o.engine.fetch(d,[peer],transfer.controller.signal);
+      transfer.controller.signal.throwIfAborted();
       if(!live()||!o.canReceive()||!peers.has(peer)||offers.get(peer)!==h||cachedHead?.hash!==h)throw Error('Page transfer stopped');
       const bytes=unseal(received,scope);
       if(bytes.length!==expected)throw Error('Incomplete kept object');
@@ -158,16 +184,38 @@ export function createKeptPageReplica(o:Options) {
     if(!progress||notification)return;
     notification=setTimeout(()=>{notification=undefined;if(isCurrentHead(visiblePage)){lastNotification=Date.now();o.changed(visiblePage);}},Math.max(0,150-(Date.now()-lastNotification)));
   }
-  async function copyOne(peer:string,page:PageManifest,t:Target,hash:string){
-    if(await o.store.hasContent(o.roomId,hash))return;
-    const bytes=await pull(peer,page.hash,t);
-    if(!live()||!o.canReceive())throw Error('Transfer stopped');
-    const confirmed=await head();
-    if(!confirmed||!isCurrentHead(page)||!o.canReceive())throw Error('The room has changed');
-    await o.store.putReplicaContent(o.roomId,page.hash,hash,bytes);
-    if(t.kind==='post'||interests.has(hash)||(visiblePage?.entries.some(e=>['photo','image'].includes(e.kind)&&e.assets?.includes(hash))))show(page,true);
+  async function transferContent(peer:string,page:PageManifest,target:Target,hash:string,automatic?:BackgroundCopy){
+    const bytes=await pull(peer,page.hash,target,automatic);
+    await head();
+    if(!stillReceiving(page)||automatic&&!automatic.allowed())throw Error('The room has changed');
+    try{
+      await o.store.putReplicaContent(o.roomId,page.hash,hash,bytes,!!automatic);
+      if(target.kind==='asset'&&stillReceiving(page))o.availabilityChanged?.();
+    }catch(error){
+      // A deliberate Play can use verified bytes even when a durable archive is full.
+      if(automatic||!stillReceiving(page)||!/budget is full/i.test(String(error))||await pageContentHash(bytes)!==hash)throw error;
+    }
+    if(!stillReceiving(page))throw Error('The room has changed');
+    show(page,true);
+    return bytes;
   }
-  async function copy(peer:string,h:string){
+  const receiving=new Map<string,{work:Promise<Uint8Array>;background:boolean}>();
+  function receiveContent(peer:string,page:PageManifest,target:Target,hash:string,automatic?:BackgroundCopy):Promise<Uint8Array>{
+    const key=JSON.stringify([peer,page.hash,hash]);
+    const existing=receiving.get(key);
+    if(existing){
+      if(automatic||!existing.background)return existing.work;
+      // Join a transfer already in progress. If it only failed because it was automatic, retry with the user's priority.
+      return existing.work.catch(()=>{
+        if(!stillReceiving(page)||offers.get(peer)!==page.hash)throw Error('Page transfer stopped');
+        return receiveContent(peer,page,target,hash);
+      });
+    }
+    const pending=transferContent(peer,page,target,hash,automatic).finally(()=>receiving.delete(key));
+    receiving.set(key,{work:pending,background:!!automatic});
+    return pending;
+  }
+  async function loadManifest(peer:string,h:string){
     const publicHead=await head(cachedHead?.hash!==h);
     if(!publicHead||publicHead.hash!==h||!live()||!o.canReceive())return;
     let page=await o.store.readPage(o.roomId);
@@ -180,32 +228,58 @@ export function createKeptPageReplica(o:Options) {
       if(!confirmed||!await verifyPageManifest(page,o.sourceKey,confirmed)||!isCurrentHead(page)||!o.canReceive())throw Error('Page moved');
       await o.store.prepareReplica(o.sourceKey,page,confirmed);
     }
-    if(!isCurrentHead(page)||!o.canReceive())return;
+    if(!stillReceiving(page))return;
     show(page);
-    const newest=[...page.entries].reverse(),full=()=>Boolean(o.fullReplica?.());
-    const recent=full()?newest:newest.slice(0,160);
-    const preferNewHead=()=>!live()||!o.canReceive()||offers.get(peer)!==h;
-    for(const entry of recent){
-      if(preferNewHead())return;
-      await copyOne(peer,page,{kind:'post',key:entry.id},entry.hash);
+    return page;
+  }
+  function suppliers(hash:string){
+    return [...offers].filter(([peer,h])=>peers.has(peer)&&h===hash).map(([peer])=>peer);
+  }
+  async function copyMissing(page:PageManifest){
+    const entries=[...page.entries].reverse();
+    const held=await o.store.heldContent(o.roomId);
+    let free=(await o.store.status()).freeBytes;
+    const slow=new Set<string>();
+    async function copy(target:Target,hash:string,allowed:()=>boolean){
+      if(held.has(hash)||!allowed())return;
+      const available=suppliers(page.hash);
+      for(const peer of available){
+        const sizeKey=JSON.stringify([peer,hash]);
+        if(!allowed()||slow.has(peer)||(oversized.get(sizeKey)??0)>free)continue;
+        try{
+          const bytes=await receiveContent(peer,page,target,hash,{allowed,free,sizeKey});
+          held.add(hash);free=Math.max(0,free-bytes.length);
+          return;
+        }catch(error){
+          if(String(error).includes('timed out'))slow.add(peer);
+          // A peer may hold only part of the page. Try the next one, then carry on with other files.
+        }
+      }
     }
-    const photos=recent.filter(e=>e.kind==='photo'||e.kind==='image');
-    const media=full()?[...photos,...newest.filter(e=>e.kind!=='photo'&&e.kind!=='image')]:photos.slice(0,8);
-    for(const e of media)for(const hash of e.assets??[]){
-      if(preferNewHead())return;
-      await copyOne(peer,page,{kind:'asset',key:hash},hash);
+    const current=()=>stillReceiving(page);
+    for(const entry of entries){
+      if(!current()||!free)return;
+      await copy({kind:'post',key:entry.id},entry.hash,current);
+    }
+    const picture=(entry:PageEntry)=>entry.kind==='photo'||entry.kind==='image';
+    const media=[...entries.filter(picture),...entries.filter(e=>e.kind==='audio'),...entries.filter(e=>!picture(e)&&e.kind!=='audio')];
+    for(const entry of media){
+      const allowed=()=>current()&&(o.fullReplica?.()||o.automaticAsset?.(entry)!==false);
+      for(const hash of entry.assets??[]){
+        if(!current()||!free)return;
+        await copy({kind:'asset',key:hash},hash,allowed);
+      }
     }
   }
   async function onDemand(target:Target,hash:string){
-    const h=await head(),p=await o.store.readPage(o.roomId);
-    if(!live()||!o.canReceive()||!p||!h||!await verifyPageManifest(p,o.sourceKey,h))return null;
-    if(target.kind==='asset'?!p.entries.some(e=>e.assets?.includes(hash)):!p.entries.some(e=>e.id===target.key&&e.hash===hash))return null;
-    interests.add(hash);
-    try{
-      for(const [peer,offer] of offers)if(offer===p.hash)try{await copyOne(peer,p,target,hash);break;}catch{/* Try a second holder. */}
-      const bytes=await (target.kind==='asset'?o.store.readAsset(o.roomId,hash):o.store.readPost(o.roomId,target.key));
-      return isCurrentHead(p)&&o.canReceive()?bytes:null;
-    }finally{interests.delete(hash);}
+    const h=await head(),page=await o.store.readPage(o.roomId);
+    if(!h||!page||!await verifyPageManifest(page,o.sourceKey,h)||!stillReceiving(page))return null;
+    if(target.kind==='asset'?!page.entries.some(e=>e.assets?.includes(hash)):!page.entries.some(e=>e.id===target.key&&e.hash===hash))return null;
+    const local=await (target.kind==='asset'?o.store.readAsset(o.roomId,hash):o.store.readPost(o.roomId,target.key));
+    if(!stillReceiving(page))return null;
+    if(local)return local;
+    for(const peer of suppliers(page.hash))try{return await receiveContent(peer,page,target,hash);}catch{/* Try another current peer. */}
+    return null;
   }
   let retryTimer:ReturnType<typeof setTimeout>|undefined,retryRequested=false;
   async function sync(){
@@ -218,7 +292,10 @@ export function createKeptPageReplica(o:Options) {
     downloading=true;
     try{
       for(const [peer,h] of offers){
-        try{await copy(peer,h);if(visible===h && offers.get(peer)===h)break;}catch{/* Next peer can complete the verified sparse copy. */}
+        try{
+          const page=await loadManifest(peer,h);
+          if(page){await copyMissing(page);break;}
+        }catch{/* Another peer may have the manifest. */}
       }
     }finally{
       downloading=false;nextRetry=Date.now()+500;
@@ -237,7 +314,9 @@ export function createKeptPageReplica(o:Options) {
   }
   function ready(peer:string){peers.add(peer);send(peer,{op:'hello'});}
   function forget(peer:string){
-    peers.delete(peer);willing.delete(peer);offers.delete(peer);rates.delete(peer);
+    peers.delete(peer);willing.delete(peer);const wasOffering=offers.delete(peer);rates.delete(peer);backgroundRate.delete(peer);
+    transfers.get(peer)?.controller.abort();transfers.delete(peer);
+    if(live()&&wasOffering)o.availabilityChanged?.();
     for(const [id,r] of replies)if(r.peer===peer){replies.delete(id);r.no(Error('Page peer left'));}
     revokeExpired();
   }
@@ -248,7 +327,7 @@ export function createKeptPageReplica(o:Options) {
     const now=Date.now(),rate=rates.get(peer);
     if(!rate||now-rate.start>=1000)rates.set(peer,{start:now,n:1});else if(++rate.n>64)return true;
     if(m.op==='hello'){const first=!willing.has(peer);willing.add(peer);if(first)send(peer,{op:'hello'});void offer(peer).catch(()=>{});}
-    if(m.op==='offer'&&willing.has(peer)&&epochHash(m.head)){const old=offers.get(peer);offers.set(peer,m.head);if(old!==m.head||!visiblePage){
+    if(m.op==='offer'&&willing.has(peer)&&epochHash(m.head)){const old=offers.get(peer);offers.set(peer,m.head);if(old!==m.head)o.availabilityChanged?.();if(old!==m.head||!visiblePage){
       if(downloading&&m.head!==cachedHead?.hash)checkAnnounced();
       else void sync();
     }}
@@ -274,6 +353,8 @@ export function createKeptPageReplica(o:Options) {
   doc?.defaultView?.addEventListener('pageshow',expireHold);
   return {ready,forget,receive,refresh,isCurrentHead,
     requestAsset:(hash:string)=>onDemand({kind:'asset',key:hash},hash),
+    /** A peer offers the current page. A particular file may be held by a different peer. */
+    reachable:()=>isCurrentHead(visiblePage)&&[...offers].some(([peer,offer])=>peers.has(peer)&&offer===visiblePage!.hash),
     async requestPost(id:string){const e=visiblePage?.entries.find(e=>e.id===id);return e?onDemand({kind:'post',key:id},e.hash):null;},
     canServeHash:(h:string,p?:string)=>!!grant(h,p),
     async authorizeObject(h:string,p?:string){const g=grant(h,p);return !!(g&&await servingPage(g.head)&&grant(h,p));},

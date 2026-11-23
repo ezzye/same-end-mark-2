@@ -669,6 +669,10 @@ body.room-story #room-rail{padding:0 12px 12px;border-radius:0 0 12px 12px}
 .kept-story h3,.kept-text {margin:.25rem 0}
 .kept-media :is(img,video){display:block;width:min(100%,640px);height:auto;max-height:60vh;object-fit:contain;border-radius:8px}
 .kept-media audio {max-width:100%}
+.kept-media button.kept-ready {background:var(--floodlight);color:var(--pitch);border-color:var(--floodlight);font-weight:700}
+.kept-media button[data-saved-play="waiting"] {border-style:dashed}
+.kept-media-status:not(:empty) {display:inline-block;margin-inline-start:.5rem;color:var(--soft)}
+.kept-waiting {display:inline-block;padding:.5rem .75rem;border:1px dashed var(--touchline);border-radius:8px;font-size:.86rem;color:var(--soft)}
 @media (pointer:coarse){.kept-actions summary,#kept-page-controls summary{min-height:44px}}
 </style></head>
 <body>
