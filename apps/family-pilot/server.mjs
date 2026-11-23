@@ -1,6 +1,6 @@
 import {makePageRequestMutation} from './infra/page-directory-requests.mjs';
 import {pageDirectoryKey,directoryState,restoreDirectory,offlinePage} from './infra/page-directory-state.mjs';
-import {PAGE_ENDPOINT,makePageCoordinator} from './infra/page-coordinator.mjs';
+import {PAGE_ENDPOINT,makePageCoordinator,pageKey} from './infra/page-coordinator.mjs';
 import {localPageStore} from './infra/local-page-store.mjs';
 import {WIKIMEDIA_PICTURE_CSP} from './background-card.mjs';
 import {createAiProviderRouter,openaiGrantFromEnv} from './infra/ai-provider-router.mjs';
@@ -192,6 +192,7 @@ export function createControlServer(options={}){
    persist();
   }});
  for(const room of rooms.values())if(room.pageEpoch){
+  if(pageStore.get(pageKey(room.roomId))?.data?.deleted){rooms.delete(room.roomId);continue;}
   restoreDirectory(room,pageStore.get(pageDirectoryKey(room.roomId))?.data);
   const key='PAGE-DECISION#'+room.roomId,journal=pageStore.get(key);
   if(journal?.data.epoch!==room.expiresAtMs)continue;
@@ -205,8 +206,22 @@ export function createControlServer(options={}){
   const room=rooms.get(roomId);
   if(room?.pageEpoch&&room.sourceKey===sourceKey&&approvedRequest(room,token))return room.expiresAtMs;
  };
- const pages=makePageCoordinator({store:pageStore,secret:pageSecret,requestedEpoch,epoch:async({roomId,sourceKey,viewerToken,hostFor})=>{
+ const pages=makePageCoordinator({store:pageStore,secret:pageSecret,requestedEpoch,deletion:(roomId,sourceKey)=>{
+  const room=rooms.get(roomId);
+  if(room&&(!room.pageEpoch||room.sourceKey!==sourceKey))return;
+  const key='PAGE-DECISION#'+roomId,journal=pageStore.get(key);
+  return {writes:journal?[{key,expected:journal.version,remove:true}]:[],close(){
+   if(room){
+    rooms.delete(roomId);
+    for(const {ws} of room.members.values()){send(ws,{type:'page-deleted',roomId});ws.close(1000,'Page deleted');}
+    room.members.clear();
+   }
+   expiredRoomLinks.delete(roomId);
+   persist();
+  }};
+ },epoch:async({roomId,sourceKey,viewerToken,hostFor})=>{
    expireRooms();
+   if(pageStore.get(pageKey(roomId))?.data?.sourceKey!==sourceKey)return null;
    const old=rooms.get(roomId);
    if(old) return old.pageEpoch===true && old.sourceKey===sourceKey ? old.expiresAtMs : null;
    if(rooms.size>=maxRooms) return null;

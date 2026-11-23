@@ -65,7 +65,7 @@ export function createExportPermissionRoom() {
         peer: string;
         decision: Decision;
         requestedAt: number;
-    }>(), local = new Map<string, number>();
+    }>(), local = new Map<string, {expiresAt:number; own:boolean}>();
     // Either clock can expire a lease. The wall clock covers OS sleep where
     // performance.now() may pause; a rollback of either clock fails closed.
     let lastClock = -1, lastMonotonic = -1, lastWall = -1;
@@ -96,7 +96,7 @@ export function createExportPermissionRoom() {
         if (t < p.at || t - p.at >= LEASE || !peerActive(c, p.peer))
             pending.delete(k); for (const [k, g] of grants)
         if (t < g.requestedAt || t - g.requestedAt >= LEASE || !peerActive(c, g.peer) || !c.authority(g.peer, g.decision.sourceKey))
-            grants.delete(k); for (const [k, end] of local)
+            grants.delete(k); for (const [k, {expiresAt:end}] of local)
         if (t >= end || t < end - LEASE)
             local.delete(k); }
     function send(c: ExportPermissionContext, p: string, m: unknown) {
@@ -161,9 +161,10 @@ export function createExportPermissionRoom() {
             return false; const t = now(c); if (!validTime(t))
             return false; const nonce = randomKey(); pending.set(k, { peer, nonce, at: t }); grants.delete(k); const sent = send(c, peer, { type: 'export-permission-request', version: 1, roomId: c.roomId, ...pick(b), nonce, issuedAt: t }); if (!sent)
             pending.delete(k); notify(c); return sent; },
-        issueLocal(b: ExportBinding) { const c = ctx; if (!c?.current() || !c.privateKey || !validBinding(b) || isAll(b) || c.sourceKey !== b.sourceKey || !c.resolvePublished(b) || !c.consent(b))
+        /** `own` is the owner sending their own file themselves, which needs no standing consent for outside sharing. */
+        issueLocal(b: ExportBinding, own = false) { const c = ctx; if (!c?.current() || !c.privateKey || !validBinding(b) || isAll(b) || c.sourceKey !== b.sourceKey || !c.resolvePublished(b) || !(own || c.consent(b)))
             return false; prune(c); const k = key(b), t = now(c); if (!validTime(t) || (!local.has(k) && local.size >= LIMIT))
-            return false; local.set(k, t + LEASE); notify(c); return true; },
+            return false; local.set(k, {expiresAt:t+LEASE,own}); notify(c); return true; },
         canExport(b: ExportBinding) { const c = ctx; if (!c)
             return false; if (!c.current()) {
             pending.clear();
@@ -171,7 +172,7 @@ export function createExportPermissionRoom() {
             local.clear();
             return false;
         } if (!validBinding(b) || isAll(b))
-            return false; prune(c); const k = key(b); if (local.has(k) && c.privateKey && c.sourceKey === b.sourceKey && c.resolvePublished(b) && c.consent(b))
+            return false; prune(c); const k = key(b), localLease=local.get(k); if (localLease && c.privateKey && c.sourceKey === b.sourceKey && c.resolvePublished(b) && (localLease.own || c.consent(b)))
             return true; const g = grants.get(k); return !!g && c.authority(g.peer, b.sourceKey); },
         revoke, revokeAll() { const c = ctx; return c ? revoke(allBinding(c.sourceKey)) : Promise.resolve(false); },
         receive(peer: string, raw: string) { if (typeof raw !== 'string' || raw.length > 4096)

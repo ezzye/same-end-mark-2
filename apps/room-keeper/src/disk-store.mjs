@@ -20,6 +20,7 @@ export function openStore(directory) {
       CREATE TABLE IF NOT EXISTS pages(room TEXT PRIMARY KEY, source TEXT NOT NULL, manifest TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS objects(room TEXT NOT NULL, hash TEXT NOT NULL, committed INTEGER NOT NULL,
         bytes BLOB NOT NULL, PRIMARY KEY(room,hash)) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS deleted_rooms(room TEXT PRIMARY KEY) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS settings(id INTEGER PRIMARY KEY CHECK(id=1), budget INTEGER NOT NULL);`);
     if (!db.prepare("PRAGMA table_info(pages)").all().some(c => c.name === "partial")) {
       db.exec("ALTER TABLE pages ADD COLUMN partial INTEGER NOT NULL DEFAULT 0");
@@ -28,6 +29,8 @@ export function openStore(directory) {
     db.exec("DELETE FROM objects WHERE committed=0");
   } catch (error) { db.close(); throw error; }
   const sql = statement => db.prepare(statement);
+  const deleted = room => Boolean(sql("SELECT 1 FROM deleted_rooms WHERE room=?").get(room));
+  const writable = room => { if (deleted(room)) throw Error("This room has been deleted."); };
   const budget = () => sql("SELECT budget FROM settings").get().budget;
   const usage = () => sql("SELECT coalesce(sum(length(bytes)),0) AS size FROM objects").get().size;
   const diskFree = () => {
@@ -35,8 +38,19 @@ export function openStore(directory) {
     return Math.min(Number.MAX_SAFE_INTEGER, fs.bavail * fs.bsize);
   };
   return {
-    close: () => db.close(), budget, usage, diskFree,
+    close: () => db.close(), budget, usage, diskFree, deleted,
     discardStaged: room => sql("DELETE FROM objects WHERE room=? AND committed=0").run(room),
+    /** Removes a page and every byte held for it. */
+    purge(room) {
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        sql("DELETE FROM objects WHERE room=?").run(room);
+        sql("DELETE FROM pages WHERE room=?").run(room);
+        sql("INSERT OR IGNORE INTO deleted_rooms VALUES(?)").run(room);
+        db.exec("COMMIT");
+      }
+      catch (error) { db.exec("ROLLBACK"); throw error; }
+    },
     setBudget: value => sql("UPDATE settings SET budget=?").run(value),
     pages: () => sql("SELECT room,source,manifest,partial FROM pages").all(),
     sizes: room => new Map(sql("SELECT hash,length(bytes) AS size FROM objects WHERE room=?").all(room).map(r => [r.hash,r.size])),
@@ -46,12 +60,14 @@ export function openStore(directory) {
       if (diskFree() < bytes * 2 + 16 * 1024 * 1024) throw Error("There is insufficient free disk space.");
     },
     receive(room,hash,bytes) {
+      writable(room);
       if (usage()+bytes.length>budget()) throw Error("The keeper budget is full.");
       this.reserve(bytes.length);
       sql("INSERT INTO objects VALUES(?,?,1,?) ON CONFLICT(room,hash) DO UPDATE SET committed=1").run(room,hash,bytes);
     },
     has(room,hash) { return !!sql("SELECT 1 AS present FROM objects WHERE room=? AND hash=?").get(room,hash); },
     stage(room, hash, bytes) {
+      writable(room);
       if (usage() + bytes.byteLength > budget() + MAX_ASSET) throw Error("The keeper's staging space is full.");
       this.reserve(bytes.byteLength);
       sql("INSERT OR IGNORE INTO objects VALUES(?,?,0,?)").run(room,hash,bytes);
@@ -59,6 +75,7 @@ export function openStore(directory) {
     publish(room, source, manifest, posts, refs, partial=false) {
       db.exec("BEGIN IMMEDIATE");
       try {
+        writable(room);
         const put = sql("INSERT INTO objects VALUES(?,?,1,?) ON CONFLICT(room,hash) DO UPDATE SET committed=1,bytes=excluded.bytes");
         for (const [hash,bytes] of posts) put.run(room,hash,bytes);
         const keep = sql("UPDATE objects SET committed=1 WHERE room=? AND hash=?");

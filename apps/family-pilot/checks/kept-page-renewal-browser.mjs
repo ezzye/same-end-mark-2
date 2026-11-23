@@ -152,9 +152,9 @@ try {
   await host.locator('#entry-public').uncheck();
   await host.bringToFront();
   await host.locator('#share-create').click();
-  await host.waitForFunction(() => document.querySelector('#invite-output')?.value.includes('page=1'));
+  await host.waitForFunction(() => document.querySelector('#invite-output')?.value.includes('#go='));
   const invitation = await host.locator('#invite-output').inputValue();
-  const id = new URLSearchParams(new URL(invitation).hash.slice(1)).get('room');
+  const id = new URL(invitation).hash.slice(4).split('.')[0];
   assert.ok(id);
   await guest.goto(invitation);
   await Promise.all([ready(host),ready(guest)]);

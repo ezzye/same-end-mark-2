@@ -2,9 +2,10 @@ import {verifyObjectBytes} from './object-integrity';
 import {programmePhotoBinding} from './programme-still-export';
 import type {ProgrammeStillCard} from './programme-still-contract';
 import type {ProgrammePicture} from './programme-still-viewer';
-import {parseDirectRoomLink} from './public-room-link';
+import {parseDirectRoomLink,parseShortPageLink} from './public-room-link';
+import {checkedSavedLink,savedReferenceForLive} from './kept-page-share';
 import type {ExportRepresentation} from './selected-representations';
-import {matchesProgrammeStill} from './shared-post-reference';
+import {matchesProgrammeStill,programmeStillShareReference} from './shared-post-reference';
 
 export type ProgrammePhotoRepresentation = ExportRepresentation<ProgrammeStillCard> & {
   kind: 'image';
@@ -47,6 +48,11 @@ export function createProgrammePhotoSelection(options: {
 
   async function link(card: ProgrammeStillCard, signal: AbortSignal) {
     const url = new URL(await options.link(card, signal));
+    if (parseShortPageLink(url.hash)) {
+      const ref=await savedReferenceForLive(card.roomId,programmeStillShareReference(card));
+      signal.throwIfAborted();
+      return checkedSavedLink(url.href,location.origin,card.roomId,ref);
+    }
     const route = parseDirectRoomLink(url.hash);
     if (url.origin !== location.origin || url.pathname !== '/' || url.search || url.username || url.password ||
         route?.roomId !== card.roomId || !route.post || !matchesProgrammeStill(route.post, card)) throw Error('Wrong room link');

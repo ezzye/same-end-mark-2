@@ -11,6 +11,7 @@ let hostRestore,hostLeavePending=false,storyOwner;
 let idleHostOwner={roomId:'room',sourceKey:'source',privateKey:{id:'private'},token:'token',invitation:'invite',expiresAt:Date.now()+100000,deadlineMono:performance.now()+100000};
 const CHAT_ROOM_PROFILE='chat',calls=[],element={value:''},moments={active:false};
 const $=()=>element;
+const shortenPageLink=link=>link;
 let release;
 const leave=async(...args)=>{calls.push(['leave',...args]);session++;if(release)await new Promise(resolve=>release(resolve))};
 const connectRoom=async(...args)=>{calls.push(['connect',...args])};

@@ -45,3 +45,29 @@ export function privatePageLink(origin:string,roomId:string,sourceKey:string,vie
   link.hash=new URLSearchParams({page:'1',room:roomId,source:sourceKey,join:viewerToken,mode:CHAT_ROOM_PROFILE,...(post?{post}:{})}).toString();
   return link.href;
 }
+
+const SHORT_PAGE=/^#go=([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]{43})(?:\.([a-f0-9]{16}))?$/;
+/**
+ * A page link short enough to send in a message: the room, the viewer's token and, for one post, the start of its
+ * reference. The page's public key is left out. It is looked up when the link is opened and must hash to the room id.
+ */
+export function shortPageLink(origin:string,roomId:string,viewerToken:string,post?:string) {
+  if(!ROOM_ID_PATTERN.test(roomId)||!/^[A-Za-z0-9_-]{43}$/.test(viewerToken)||post!==undefined&&!/^saved:[a-f0-9]{64}$/.test(post))throw Error('Invalid page link');
+  return new URL('/',origin).href+'#go='+roomId+'.'+viewerToken+(post?'.'+post.slice(6,22):'');
+}
+export function parseShortPageLink(hash:string):{roomId:string;viewerToken:string;post?:string}|undefined {
+  const m=SHORT_PAGE.exec(hash);
+  if(!m||!ROOM_ID_PATTERN.test(m[1]))return;
+  return {roomId:m[1],viewerToken:m[2],...(m[3]?{post:'saved:'+m[3]}:{})};
+}
+/** The short form of a full page invitation, for sending. Any other link is returned as it came. */
+export function shortenPageLink(href:string) {
+  try{
+    const url=new URL(href),p=new URLSearchParams(url.hash.slice(1)),post=p.get('post')??undefined;
+    const expected=['page','room','source','join','mode',...(post===undefined?[]:['post'])];
+    if(!['https:','http:'].includes(url.protocol)||url.pathname!=='/'||url.search||url.username||url.password||
+      [...p].length!==expected.length||expected.some(k=>p.getAll(k).length!==1)||
+      p.get('page')!=='1'||p.get('mode')!==CHAT_ROOM_PROFILE||!/^[A-Za-z0-9_-]{43}$/.test(p.get('source')??''))return href;
+    return shortPageLink(url.origin,p.get('room')??'',p.get('join')??'',post);
+  }catch{return href;}
+}

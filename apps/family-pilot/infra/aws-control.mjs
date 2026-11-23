@@ -1,6 +1,6 @@
 import {makePageRequestMutation} from './page-directory-requests.mjs';
 import {pageDirectoryKey,pageInboxKey,listedPageId,directoryState,restoreDirectory,offlinePage} from './page-directory-state.mjs';
-import {PAGE_ENDPOINT,makePageCoordinator} from './page-coordinator.mjs';
+import {PAGE_ENDPOINT,makePageCoordinator,pageKey} from './page-coordinator.mjs';
 import {WIKIMEDIA_PICTURE_CSP} from '../background-card.mjs';
 import {makeProgrammeListingHandler} from './programme-listing.mjs';
 import {createMediaLadderService} from './media-ladder-service.mjs';
@@ -82,7 +82,20 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
   const room=(await getRoom(roomId))?.data;
   if(room?.pageEpoch&&room.sourceKey===sourceKey&&available(room,now())&&approvedRequest(room,token))return room.expiresAtMs;
  };
- const pages=makePageCoordinator({store,secret,now,requestedEpoch,epoch:async({roomId,sourceKey,viewerToken,hostFor})=>{
+ const pages=makePageCoordinator({store,secret,now,requestedEpoch,deletion:async(roomId,sourceKey)=>{
+  const key=keyForRoom(roomId), item=await getRoom(roomId), room=item?.data;
+  if(room && (!room.pageEpoch||room.sourceKey!==sourceKey))return;
+  const writes=[{key,expected:item?.version,...(item?{remove:true}:{check:true})}];
+  const cover=await store.get(coverKey(roomId));
+  if(cover)writes.push({key:coverKey(roomId),expected:cover.version,remove:true});
+  return {writes,async close(){
+   const ids=Object.keys(room?.members??{});
+   await fanout(ids,async id=>{
+    await boundedPost(id,{type:'page-deleted',roomId});
+    await boundedConnectionCall(options=>disconnect(id,options));
+   },Date.now()+3000);
+  }};
+ },epoch:async({roomId,sourceKey,viewerToken,hostFor})=>{
   const key=keyForRoom(roomId);
   for(let attempt=0;attempt<8;attempt++){
    const old=await store.get(key), at=now();
@@ -91,9 +104,12 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
    const expiresAtMs=at+ROOM_LIFETIME_MS;
    const room={roomId,sourceKey,profile:CHAT_ROOM_PROFILE,pageEpoch:true,started:true,hostHash:hash(hostFor(expiresAtMs)),viewerHash:hash(viewerToken),
     expiresAtMs,membershipStorageEpoch:expiresAtMs,members:{},membershipRevision:0,head:null,lastHeadSequence:-1,epochId:null};
-   const listingKey=pageDirectoryKey(roomId),listing=await store.get(listingKey);
+   const listingKey=pageDirectoryKey(roomId),headKey=pageKey(roomId);
+   const [listing,head]=await Promise.all([store.get(listingKey),store.get(headKey)]);
+   if(head?.data?.sourceKey!==sourceKey)return null;
    restoreDirectory(room,listing?.data);
-   if(await store.transact([{key,expected:old?.version,data:room,expiresAtMs},{key:listingKey,expected:listing?.version,check:true}]))return expiresAtMs;
+   if(await store.transact([{key,expected:old?.version,data:room,expiresAtMs},{key:listingKey,expected:listing?.version,check:true},
+    {key:headKey,expected:head.version,check:true}]))return expiresAtMs;
   }
   return null;
  }});
@@ -554,7 +570,7 @@ async function production(){
   readPreviousRenditionAsset(root).catch(()=>undefined),
  ]);
  let mediaLadder;if(process.env.MEDIA_LADDER_ENABLED==='true'){try{const {createAwsMediaLadderCloud}=await import('./media-ladder-aws.mjs');const region=process.env.MEDIA_LADDER_REGION||process.env.AWS_REGION,bucket=process.env.MEDIA_LADDER_BUCKET;if(!process.env.MEDIA_LADDER_STATE_TABLE)throw Error('Missing processing state table');mediaLadder={enabled:true,store:makeStateStore({db:new DynamoDBClient({region}),table:process.env.MEDIA_LADDER_STATE_TABLE,GetItemCommand,TransactWriteItemsCommand,QueryCommand}),storageOrigin:`https://${bucket}.s3.${region}.amazonaws.com`,cloud:await createAwsMediaLadderCloud({region,bucket,queueUrl:process.env.MEDIA_LADDER_QUEUE_URL,resultTable:process.env.MEDIA_LADDER_RESULT_TABLE})};}catch{console.warn('Optional media preparation configuration unavailable')}}
- return makeAdapter({store,renditionAssets,previousRenditionAsset,mediaLadder,turnProvider,holderLookup:process.env.PILOT_HOLDER_LOOKUP==='1',publicCreation:process.env.PUBLIC_CREATION_ENABLED==='true',publicIdentitySecret:process.env.PUBLIC_IDENTITY_SECRET,additionalFrontendOrigins:process.env.ADDITIONAL_FRONTEND_ORIGINS||'[]',commentary:process.env.PILOT_COMMENTARY_URL?{url:process.env.PILOT_COMMENTARY_URL,available:process.env.PILOT_COMMENTARY_ENABLED==='true'}:undefined,secret:process.env.PILOT_CREATE_SECRET,signalUrl:process.env.SIGNAL_URL,iceServers:JSON.parse(process.env.PILOT_ICE_SERVERS||'[]'),post:(id,data,options)=>api.send(new PostToConnectionCommand({ConnectionId:id,Data:Buffer.from(data)}),options),probeConnection:(id,options)=>api.send(new GetConnectionCommand({ConnectionId:id}),options),disconnect:id=>api.send(new DeleteConnectionCommand({ConnectionId:id})),readAsset:path=>readFile(new URL(path==='/'?'./index.html':'./app.js',import.meta.url),'utf8'),readTranscriptionAsset:path=>readFile(new URL('.'+path,import.meta.url)),readFontAsset:path=>readFile(new URL('.'+path,import.meta.url))});
+ return makeAdapter({store,renditionAssets,previousRenditionAsset,mediaLadder,turnProvider,holderLookup:process.env.PILOT_HOLDER_LOOKUP==='1',publicCreation:process.env.PUBLIC_CREATION_ENABLED==='true',publicIdentitySecret:process.env.PUBLIC_IDENTITY_SECRET,additionalFrontendOrigins:process.env.ADDITIONAL_FRONTEND_ORIGINS||'[]',commentary:process.env.PILOT_COMMENTARY_URL?{url:process.env.PILOT_COMMENTARY_URL,available:process.env.PILOT_COMMENTARY_ENABLED==='true'}:undefined,secret:process.env.PILOT_CREATE_SECRET,signalUrl:process.env.SIGNAL_URL,iceServers:JSON.parse(process.env.PILOT_ICE_SERVERS||'[]'),post:(id,data,options)=>api.send(new PostToConnectionCommand({ConnectionId:id,Data:Buffer.from(data)}),options),probeConnection:(id,options)=>api.send(new GetConnectionCommand({ConnectionId:id}),options),disconnect:(id,options)=>api.send(new DeleteConnectionCommand({ConnectionId:id}),options),readAsset:path=>readFile(new URL(path==='/'?'./index.html':'./app.js',import.meta.url),'utf8'),readTranscriptionAsset:path=>readFile(new URL('.'+path,import.meta.url)),readFontAsset:path=>readFile(new URL('.'+path,import.meta.url))});
 }
 export async function handler(event){cached??=production();return (await cached)(event);}
 

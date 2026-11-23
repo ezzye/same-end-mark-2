@@ -38,7 +38,7 @@ $profile = Join-Path $root 'profile'
 New-Item -ItemType Directory -Path $profile -Force | Out-Null
 $server = $null; $process = $null; $failure = $null; $installed = $false
 $oldUrl = [Environment]::GetEnvironmentVariable('SAME_END_URL','Process')
-$result = [ordered]@{ passed=$false; os=[Environment]::OSVersion.VersionString; installedPackageSha256=$expected; installed=$false; first=$null; second=$null; loginItemChanged=$null; cleanup=$false }
+$result = [ordered]@{ passed=$false; os=[Environment]::OSVersion.VersionString; installedPackageSha256=$expected; installed=$false; first=$null; second=$null; third=$null; loginItemChanged=$null; cleanup=$false }
 function Invoke-InstallTool([string]$path,[string]$arguments) {
   $p=Start-Process -FilePath $path -ArgumentList $arguments -PassThru
   if (!$p.WaitForExit(90000)) { throw 'Installer did not finish before timeout.' }
@@ -73,7 +73,9 @@ try {
   }
   $server=[Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0); $server.Start()
   $env:SAME_END_URL='http://127.0.0.1:'+$server.LocalEndpoint.Port+'/'
-  foreach ($round in @('first','second')) {
+  $visit = 0
+  foreach ($round in @('first','second','third')) {
+    $visit++
     $output=Join-Path $root ($round+'.json')
     $arguments='"--smoke='+$output+'" "--user-data-dir='+$profile+'"'
     $process=Start-Process -FilePath $file -ArgumentList $arguments -PassThru
@@ -86,10 +88,12 @@ try {
     $read=Get-Content -LiteralPath $output -Raw | ConvertFrom-Json
     if (!$read.loaded -or $read.title -ne 'Keeper smoke' -or $read.node -ne 'undefined' -or $read.rtc -ne 'function' -or
         !$read.proof.pageVerified -or !$read.proof.contentVerified -or !$read.proof.assetVerified -or
-        $read.proof.reopened -ne ($round -eq 'second') -or $read.visits -ne $(if($round -eq 'first'){1}else{2})) {
+        $read.visits -ne $visit -or
+        ($round -ne 'third' -and $read.proof.reopened -ne ($round -eq 'second')) -or
+        ($round -eq 'third' -and !$read.proof.purgePersisted)) {
       throw ('Failed to verify the signed page, post and asset in the '+$round+' process.')
     }
-    $result[$round]=[ordered]@{reopened=$read.proof.reopened;pageVerified=$true;postVerified=$true;assetVerified=$true;visits=$read.visits}
+    $result[$round]=[ordered]@{reopened=$read.proof.reopened;pageVerified=$true;postVerified=$true;assetVerified=$true;visits=$read.visits;purgePersisted=$read.proof.purgePersisted}
   }
 } catch { $failure=$_.Exception.Message }
 finally {
@@ -109,7 +113,7 @@ finally {
     Remove-Item -LiteralPath $root -Recurse -Force
     $result.cleanup=!(Test-Path -LiteralPath $root)
   } catch { $failure=(@($failure,$_.Exception.Message) | Where-Object { $_ }) -join ' ' }
-  $result.passed=(!$failure -and $result.cleanup -and $null -ne $result.second)
+  $result.passed=(!$failure -and $result.cleanup -and $null -ne $result.third)
   $result.endedAt=[DateTime]::UtcNow.ToString('o')
   if ($failure) { $result.failure=[string]$failure }
   [IO.File]::WriteAllText($Receipt,($result | ConvertTo-Json -Depth 5))

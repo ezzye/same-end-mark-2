@@ -10,7 +10,7 @@ export function smokeOutput(args) {
   const profile = args.find(x => x.startsWith("--user-data-dir="))?.slice(16);
   const folder = realpathSync(dirname(file));
   if (dirname(folder) !== realpathSync(tmpdir()) || !/^keeper-smoke-[a-zA-Z0-9]+$/.test(basename(folder)) ||
-      !["first.json","second.json"].includes(basename(file)) ||
+      !["first.json","second.json","third.json"].includes(basename(file)) ||
       !profile || realpathSync(profile) !== join(folder,"profile")) throw Error("Invalid smoke profile.");
   return file;
 }

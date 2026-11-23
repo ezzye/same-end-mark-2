@@ -3,13 +3,15 @@
 // homepage's join form. This module only decides whether and when to join; the
 // join itself is the existing joinInvitation() path.
 
+import {parseShortPageLink} from './public-room-link';
+
 const TOKEN = /^[A-Za-z0-9_-]{43}$/;
 
-/** True when the hash is a complete viewer invitation (room, join and source). */
+/** True when the hash is a complete viewer invitation (room, join and source), or a short page link. */
 export function isCompleteInvitation(hash: string): boolean {
   const p = new URLSearchParams(hash.startsWith('#') ? hash.slice(1) : hash);
   const room = p.get('room'), join = p.get('join'), source = p.get('source');
-  return !!room && !p.has('host') && !!join && !!source && TOKEN.test(join) && TOKEN.test(source);
+  return !!parseShortPageLink(hash) || !!room && !p.has('host') && !!join && !!source && TOKEN.test(join) && TOKEN.test(source);
 }
 
 /**

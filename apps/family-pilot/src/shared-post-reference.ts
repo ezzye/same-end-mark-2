@@ -4,9 +4,11 @@ import type {ProgrammeStillCard} from './programme-still-contract';
 const CLIP=/^[A-Za-z0-9_-]{43}$/;
 const PEER=/^[A-Za-z0-9_-]{16}$/;
 const UUID=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
+/** A saved post is named by its 64-character reference, or by the first 16 in a short link. */
+export const SAVED_POST=/^saved:[a-f0-9]{16}(?:[a-f0-9]{48})?$/;
 export function validSharedPost(ref:unknown):ref is string {
  if(typeof ref!=='string')return false;const parts=ref.split(':');
- return /^saved:[a-f0-9]{64}$/.test(ref)||parts.length===4&&parts[0]==='clip2'&&CLIP.test(parts[1])&&CLIP.test(parts[2])&&/^[a-f0-9]{64}$/.test(parts[3])||parts.length===2&&parts[0]==='clip'&&CLIP.test(parts[1])||parts.length===3&&parts[0]==='text'&&PEER.test(parts[1])&&UUID.test(parts[2])||parts.length===3&&(parts[0]==='ai'||parts[0]==='still')&&CLIP.test(parts[1])&&CLIP.test(parts[2]);
+ return SAVED_POST.test(ref)||parts.length===4&&parts[0]==='clip2'&&CLIP.test(parts[1])&&CLIP.test(parts[2])&&/^[a-f0-9]{64}$/.test(parts[3])||parts.length===2&&parts[0]==='clip'&&CLIP.test(parts[1])||parts.length===3&&parts[0]==='text'&&PEER.test(parts[1])&&UUID.test(parts[2])||parts.length===3&&(parts[0]==='ai'||parts[0]==='still')&&CLIP.test(parts[1])&&CLIP.test(parts[2]);
 }
 /** Public descriptor fields only; this reference contains no signing authority. */
 export function clipShareReference(card:ClipCard):string {const ref=`clip2:${card.clipId}:${card.sourceKey}:${card.manifest.sha256}`;if(!validSharedPost(ref))throw Error('Invalid clip reference');return ref}

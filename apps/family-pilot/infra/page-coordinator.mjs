@@ -1,7 +1,7 @@
 import {createHmac, randomBytes, timingSafeEqual} from 'node:crypto';
-import {pageRoomId,pageChallengeBytes,verifyPageProof,verifyPageBytes} from '../page-manifest.mjs';
+import {pageRoomId,pageChallengeBytes,pageDeleteBytes,verifyPageProof,verifyPageBytes} from '../page-manifest.mjs';
 import {approvedDirect,isListedInvite} from './room-directory.mjs';
-import {pageDirectoryKey} from './page-directory-state.mjs';
+import {pageDirectoryKey,pageInboxKey} from './page-directory-state.mjs';
 import {CHAT_ROOM_PROFILE} from '../room-profile.mjs';
 
 export const PAGE_ENDPOINT='/api/page';
@@ -13,12 +13,13 @@ const result=(status,data)=>({status,data});
 const bad=()=>result(400,{error:'Invalid page request'});
 const forbidden=()=>result(403,{error:'Page credentials required'});
 const conflict=()=>result(409,{error:'The page has changed. Reload its current revision.'});
-const prefix='PAGE#';
+const deleted=()=>result(410,{error:'This room has been deleted.',code:'page-deleted'});
+export const pageKey=id=>'PAGE#'+id;
 const challengeTtl=60_000;
 
 // The durable item contains no post list or content. The same room's signaling
 // item, used challenges and membership retain their own short-lived TTLs.
-export function makePageCoordinator({store,secret,epoch,requestedEpoch,now=Date.now}) {
+export function makePageCoordinator({store,secret,epoch,requestedEpoch,deletion,now=Date.now}) {
   const mac=(...parts)=>createHmac('sha256',secret).update(JSON.stringify(parts)).digest('base64url');
   function validChallenge(roomId,challenge) {
     if (typeof challenge!=='string' || challenge.length>180) return false;
@@ -38,10 +39,12 @@ export function makePageCoordinator({store,secret,epoch,requestedEpoch,now=Date.
   return async (body,{canRegister=false}={})=>{
     const {roomId,action}=body??{};
     if (typeof roomId!=='string' || !/^[A-Za-z0-9_-]{21}[AQgw]$/.test(roomId)) return bad();
-    const key=prefix+roomId;
+    const key=pageKey(roomId);
     const restored=typeof body.registration==='string' && same(body.registration,mac('page-registration/1',roomId));
     const registrationFields=Object.hasOwn(body,'registration')?['registration']:[];
     const stored=await store.get(key), record=stored?.data;
+    // Keep only the room ID and deletion state so an old registration receipt cannot recreate the room.
+    if (record?.deleted===true) return deleted();
     if (action==='head' && shape(body,'action','roomId')) return record?result(200,record):result(404,{error:'Page unavailable'});
     if (action==='viewer' && shape(body,'action','roomId','viewerToken')) {
       if (!record || typeof body.viewerToken!=='string' || !/^[A-Za-z0-9_-]{43}$/.test(body.viewerToken)) return forbidden();
@@ -59,6 +62,25 @@ export function makePageCoordinator({store,secret,epoch,requestedEpoch,now=Date.
       if (!record && !canRegister && !restored) return forbidden();
       const expiry=String(now()+challengeTtl), nonce=randomBytes(24).toString('base64url');
       return result(200,{challenge:[expiry,nonce,mac('page-challenge/1',roomId,expiry,nonce)].join('.')});
+    }
+    if (action==='delete' && shape(body,'action','roomId','sourceKey','challenge','signature',...registrationFields)) {
+      const {sourceKey,challenge,signature}=body;
+      if ((!record && !restored) || (record && sourceKey!==record.sourceKey) ||
+          !validChallenge(roomId,challenge) || await pageRoomId(sourceKey).catch(()=>null)!==roomId ||
+          !await verifyPageBytes(sourceKey,pageDeleteBytes(challenge,roomId),signature)) return forbidden();
+      const [linked,transport]=await Promise.all([
+        Promise.all([pageDirectoryKey(roomId),pageInboxKey(roomId)].map(async key=>({key,row:await store.get(key)}))),
+        deletion?.(roomId,sourceKey)
+      ]);
+      const ok=await store.transact([
+        {key,expected:stored?.version,data:{deleted:true},durable:true},
+        ...linked.map(({key,row})=>({key,expected:row?.version,...(row?{remove:true}:{check:true})})),
+        ...(transport?.writes??[]),
+        {key:'PAGE-CLAIM#'+mac('page-spent/1',challenge),data:{spent:true},expiresAtMs:Number(challenge.split('.')[0])}
+      ]);
+      if (!ok) return (await store.get(key))?.data?.deleted===true?deleted():conflict();
+      await transport?.close?.();
+      return result(200,{deleted:true});
     }
     const open=action==='open';
     if (!(open?shape(body,'action','roomId','sourceKey','proof','challenge','signature',...registrationFields):

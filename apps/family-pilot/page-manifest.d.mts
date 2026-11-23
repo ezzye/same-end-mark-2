@@ -14,3 +14,4 @@ export function verifyPageManifest(manifest:unknown,sourceKey:string,expectedHea
 export function signPageBytes(privateKey:CryptoKey,bytes:Uint8Array):Promise<string>;
 export function verifyPageBytes(sourceKey:string,bytes:Uint8Array,signature:string):Promise<boolean>;
 export function pageChallengeBytes(challenge:string,proof:PageProof):Uint8Array;
+export function pageDeleteBytes(challenge: string, roomId: string): Uint8Array;
