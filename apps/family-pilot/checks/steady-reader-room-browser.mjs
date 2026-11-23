@@ -213,7 +213,7 @@ try {
     assert(control && appPath);
     const response = await fetch(new URL(appPath, base), {redirect: 'error', signal: AbortSignal.timeout(15000)});
     assert(response.ok, 'Unable to fetch production app');
-    result.appSha256 = hash(await response.arrayBuffer());
+    result.appSha256 = hash(Buffer.from(await response.arrayBuffer()));
     assert.equal(result.appSha256, expectedHash);
     assert.equal(appPath, `/app-${expectedHash.slice(0, 16)}.js`);
   } else {
