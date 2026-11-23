@@ -11,6 +11,7 @@ import {build} from 'esbuild';
 import {createControlServer} from '../server.mjs';
 import {FONT_ASSETS} from '../font-assets.mjs';
 import {launchResourceBrowser} from './owned-resource-browser.mjs';
+import {checkPhoneReceipt} from './room-composer-receipt-case.mjs';
 import {checkSocialVideoIntent, socialVideoCompanions, socialVideoViewports} from './social-video-intent-case.mjs';
 
 export const fixtureSource=String.raw`
@@ -131,7 +132,7 @@ async function main(){
  assert(executablePath?.startsWith('/')&&/^\d+\.\d+\.\d+\.\d+$/.test(version||'')&&reportPath?.startsWith('/'),'absolute browser/report and exact version required');
  try{await access(reportPath);throw Error('PILOT_REPORT must be fresh')}catch(e){if(e.code!=='ENOENT')throw e}
  await mkdir(dirname(reportPath),{recursive:true,mode:0o700});
- const fingerprintFiles=[...(await readdir('src',{recursive:true})).filter(n=>n.endsWith('.ts')).map(n=>'src/'+n),'index.html','dist/app.js','server.mjs','package-lock.json','checks/room-composer-browser.mjs','checks/social-video-intent-case.mjs','checks/owned-resource-browser.mjs',...OWNED_RESOURCE_INPUTS,'checks/owned-browser-safety.mjs','checks/owned-process-native-state.mjs','checks/owned-process-native.c','checks/owned-runtime-census.mjs','checks/owned-process-memory.mjs','checks/owned-process-memory.c','checks/owned-memory-admission.mjs','checks/audio-now-memory-diagnostics.mjs'];
+ const fingerprintFiles=[...(await readdir('src',{recursive:true})).filter(n=>n.endsWith('.ts')).map(n=>'src/'+n),'index.html','dist/app.js','server.mjs','package-lock.json','checks/room-composer-browser.mjs','checks/room-composer-receipt-case.mjs','checks/social-video-intent-case.mjs','checks/owned-resource-browser.mjs',...OWNED_RESOURCE_INPUTS,'checks/owned-browser-safety.mjs','checks/owned-process-native-state.mjs','checks/owned-process-native.c','checks/owned-runtime-census.mjs','checks/owned-process-memory.mjs','checks/owned-process-memory.c','checks/owned-memory-admission.mjs','checks/audio-now-memory-diagnostics.mjs'];
  const digest=b=>createHash('sha256').update(b).digest('hex');
  const hashes=async()=>Object.fromEntries(await Promise.all([...fingerprintFiles.map(p=>[p,p]),['runtime:node',process.execPath],['runtime:chrome',executablePath]].map(async([key,p])=>[key,digest(await readFile(p))])));
  const before=await hashes(),cases=[],errors=[],contexts=[];let owner,audit,fixtureServer,control,after,currentPage,appStage='not-started',appPages=[];
@@ -270,11 +271,29 @@ async function main(){
    });
    await page.evaluate(()=>window.fixture.dispose());currentPage=undefined;await owner.checkpoint('viewport-'+viewport.width+'-complete');
   }
+  const enterPeerRoom=async ([host,guest],{privateFixture=false}={})=>{
+   appStage=privateFixture?'create-private-receipt-room':'create-room';
+   if(privateFixture){
+    if(!await host.locator('#start-chat').isVisible())await host.getByRole('button',{name:'Start a room',exact:true}).first().click();
+    await host.locator('#entry-public').uncheck();
+   }
+   await host.click('#start-chat');
+   await host.waitForFunction(()=>!!document.querySelector('#invite-output').value);
+   appStage=privateFixture?'join-private-receipt-room':'join-room';
+   await guest.fill('#invite-input',await host.locator('#invite-output').inputValue());
+   await guest.click('#join');
+   appStage=privateFixture?'receipt-room-peer-connections':'peer-connections';
+   for(const page of [host,guest])await page.waitForFunction(()=>document.querySelector('#chat-status').textContent.startsWith('1 chat connection')&&!document.querySelector('#chat-send').disabled,null,{timeout:30000});
+  };
+  const leavePeerRoom=async pages=>{
+   for(const page of [...pages].reverse())await page.evaluate(()=>document.querySelector('#leave').click());
+   for(const page of pages)await page.waitForFunction(()=>['entry','board'].includes(document.body.dataset.view)&&!document.querySelector('#leave').disabled);
+  };
   for(const targetIndex of declaredScope==='components'||videoIntentOnly?[]:[0,1])await run('full-app-peer-'+(targetIndex===0?'desktop':'phone'),async()=>{
    if(!appPages.length){
    control=createControlServer({testMode:true,maxPeers:2});await bounded(new Promise((r,j)=>{control.server.once('error',j);control.server.listen(0,'127.0.0.1',r)}),'coordinator listener');const base='http://127.0.0.1:'+control.server.address().port+'/',pages=[];appPages=pages;appStage='open-app';
    for(const viewport of [{width:1280,height:900},{width:390,height:844}]){const context=await owner.browser.newContext({viewport});contexts.push(context);await context.addInitScript(()=>{const probe=window.__newestPeer={pcs:[],channels:[],received:0,coordinatorContent:0,localCandidates:[],iceErrors:[]},Native=RTCPeerConnection,send=WebSocket.prototype.send;const attach=channel=>{probe.channels.push(channel);channel.addEventListener('message',e=>{probe.watchChat?.(e);if(typeof e.data==='string'&&e.data.includes('newest-peer-fixture-'))probe.received++})};window.RTCPeerConnection=new Proxy(Native,{construct(t,a,n){const pc=Reflect.construct(t,a,n),create=pc.createDataChannel.bind(pc);probe.pcs.push(pc);pc.addEventListener('icecandidate',e=>{if(e.candidate&&probe.localCandidates.length<64)probe.localCandidates.push({type:e.candidate.type||'unknown',protocol:e.candidate.protocol||'unknown',addressKind:e.candidate.address?.endsWith('.local')?'mdns':e.candidate.address==='::1'||e.candidate.address?.startsWith('127.')?'loopback':/^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.)/.test(e.candidate.address||'')?'private':'other'})});pc.addEventListener('icecandidateerror',e=>{if(probe.iceErrors.length<32)probe.iceErrors.push(e.errorCode)});pc.createDataChannel=(...a)=>{const ch=create(...a);attach(ch);return ch};pc.addEventListener('datachannel',e=>attach(e.channel));return pc}});WebSocket.prototype.send=function(data){if(typeof data==='string'&&data.includes('newest-peer-fixture-'))probe.coordinatorContent++;return Reflect.apply(send,this,[data])}});const page=await context.newPage();pages.push(page);currentPage=page;page.setDefaultTimeout(10000);page.on('pageerror',()=>errors.push('app page error'));await page.route('**/*',route=>{const u=new URL(route.request().url());if(['http:','https:'].includes(u.protocol)&&u.origin!==new URL(base).origin){errors.push('unexpected external app request');return route.abort()}return route.continue()});await page.goto(base);await page.evaluate(()=>document.fonts.ready);await page.waitForFunction(()=>!document.querySelector('#start-chat').disabled)}
-   const [host,viewer]=pages;appStage='create-room';await host.click('#start-chat');await host.waitForFunction(()=>!!document.querySelector('#invite-output').value);appStage='join-room';await viewer.fill('#invite-input',await host.locator('#invite-output').inputValue());await viewer.click('#join');appStage='peer-connections';for(const page of pages)await page.waitForFunction(()=>document.querySelector('#chat-status').textContent.startsWith('1 chat connection')&&!document.querySelector('#chat-send').disabled,null,{timeout:30000});
+   await enterPeerRoom(appPages);
 
     for(const page of appPages)await page.evaluate(()=>{
      const $=id=>document.getElementById(id),input=$('chat-text'),name=$('chat-name'),composer=$('room-composer');
@@ -298,106 +317,6 @@ async function main(){
     mask: [viewer.locator('#invite-input'), viewer.locator('#invite-output')],
     maskColor: '#202020',
    });
-   async function checkPhoneReceipt() {
-    // Seed from the desktop so the phone has no prior posts awaiting receipts.
-    const [desktop,phone]=appPages;
-    const seed='newest-peer-fixture-receipt-seed-';
-    const words=index=>seed+index+' '+Array(4).fill('Synthetic text for the older reading anchor.').join(' ');
-    for(let index=0;index<10;index++){
-     await desktop.locator('#chat-text').fill(words(index));
-     await desktop.locator('#chat-send').click();
-     await phone.getByText(words(index),{exact:true}).first().waitFor();
-     await phone.waitForTimeout(120);
-    }
-    const retry=phone.locator('#chat-retry-posts'),input=phone.locator('#chat-text');
-    const passage=phone.locator('#room-timeline > li .card-body').filter({hasText:words(4)});
-    const reading=()=>passage.evaluate(node=>({rect:node.getBoundingClientRect().toJSON(),same:window.__composerReceiptAnchor===node,
-     remaining:document.documentElement.scrollHeight-innerHeight-scrollY,retryHeight:document.getElementById('chat-retry-posts').getBoundingClientRect().height}));
-    const snapshot=()=>phone.evaluate(()=>{
-     const state=window.__composerSnapshot();delete state.readerNode;return state;
-    });
-
-    appStage='phone-hold-post-receipt';
-    await retry.waitFor({state:'hidden'});
-    const pendingPost='newest-peer-fixture-phone-receipt';
-    await desktop.evaluate(words=>{
-     const probe=window.__newestPeer,prototype=RTCDataChannel.prototype,nativeSend=prototype.send;
-     if(!probe.channels.some(channel=>channel.label.endsWith('room-chat-1')&&channel.readyState==='open')){
-      throw Error('The host must have an open peer chat channel');
-     }
-     const held=new Map();
-     let postId;
-     const read=data=>{if(typeof data==='string')try{return JSON.parse(data)}catch{/* Other chat-channel data is not a receipt. */}};
-     // A secondary transport can be open even while the app reports one peer.
-     // The common receive observer also sees any chat channel opened after this point.
-     probe.watchChat=event=>{
-      if(!event.currentTarget.label.endsWith('room-chat-1'))return;
-      const post=read(event.data);
-      if((post?.type==='member-post/1'||post?.type==='text')&&post.text===words)postId??=post.id;
-     };
-     prototype.send=function(data){
-      if(postId&&this.label.endsWith('room-chat-1')){
-       const receipt=read(data);
-       if(receipt?.type==='ack'&&receipt.id===postId){held.set(this,data);return;}
-      }
-      return nativeSend.call(this,data);
-     };
-     const restore=()=>{
-      prototype.send=nativeSend;
-      delete probe.watchChat;
-      delete window.__composerHeldReceipt;
-     };
-     window.__composerHeldReceipt={
-      get pending(){return held.size>0},
-      restore,
-      release(){
-       restore();
-       const originals=[...held].filter(([channel])=>channel.readyState==='open');
-       if(!originals.length)throw Error('No held native receipt is on an open channel');
-       for(const [channel,receipt] of originals)nativeSend.call(channel,receipt);
-       return originals.length;
-      }
-     };
-    },pendingPost);
-
-    // Begin below Retry and far enough from the document end to avoid a clamp.
-    await input.fill(pendingPost);
-    await passage.evaluate(node=>{
-     node.scrollIntoView({block:'center',behavior:'instant'});
-     window.__composerReceiptAnchor=node;
-    });
-    await phone.mouse.move(260,400);
-    await phone.mouse.wheel(0,12);
-    await settleScroll(phone);
-    const beforePending=await reading();
-    assert(beforePending.retryHeight===0&&beforePending.remaining>120&&visible(beforePending.rect,(await snapshot()).bounds),
-     'begin reading below the Retry control with space to scroll');
-    await phone.locator('#chat-send').click();
-    await desktop.getByText(pendingPost,{exact:true}).first().waitFor();
-    await desktop.waitForFunction(()=>window.__composerHeldReceipt.pending);
-    await retry.waitFor({state:'visible'});
-    await settleScroll(phone);
-    const shown=await reading(),shownBounds=(await snapshot()).bounds;
-
-    appStage='phone-acknowledge-post-while-reading';
-    await input.click();
-    await input.fill('Unsent draft during peer acknowledgement');
-    await input.evaluate(field=>field.setSelectionRange(6,18));
-    await settleScroll(phone);
-    const pending=await reading(),draft=await snapshot();
-    assert(pending.retryHeight>0&&pending.remaining>120&&visible(pending.rect,draft.bounds),'read below the pending Retry control with space to scroll');
-    const heldChannels=await desktop.evaluate(()=>window.__composerHeldReceipt.release());
-    await retry.waitFor({state:'hidden'});
-    await settleScroll(phone);
-    const acknowledged=await reading(),current=await snapshot();
-    draftPreserved(current,draft);
-    const appearedPx=shown.rect.top-beforePending.rect.top,disappearedPx=acknowledged.rect.top-pending.rect.top;
-    assert(shown.same&&shown.retryHeight>0&&visible(shown.rect,shownBounds));
-    assert(acknowledged.same&&acknowledged.retryHeight===0&&visible(acknowledged.rect,current.bounds));
-    assert(Math.abs(appearedPx)<=2&&Math.abs(disappearedPx)<=2,
-     'Retry must preserve the older passage while appearing ('+appearedPx+'px) and collapsing ('+disappearedPx+'px)');
-    return {beforePending,shown,pending,acknowledged,appearedPx,disappearedPx,heldChannels,draftPreserved:true};
-   }
    let emptyRoom,receiptTransition;const settingsViews=[];
    if(targetIndex===0){
     appStage='empty-desktop-host-rail-end';assert.equal(await viewer.locator('#room-timeline > li').count(),0,'empty-room check must precede synthetic messages');
@@ -425,11 +344,6 @@ async function main(){
     if (rail.height > railEnd.viewport.height) stuck(railEnd);
     await safeShot('empty-host-rail-end');
     emptyRoom = {initial, railEnd, rail, atControl, leave};
-    currentPage=appPages[1];
-    appStage='seed-phone-receipt-reader';
-    try{receiptTransition=await checkPhoneReceipt()}
-    finally{if(!viewer.isClosed())await viewer.evaluate(()=>window.__composerHeldReceipt?.restore())}
-    currentPage=viewer;
    }
    if(targetIndex===0){
     // Room settings share the composer's containing area. They must remain
@@ -449,7 +363,7 @@ async function main(){
    for(let i=0;i<7;i++){appStage=label+'-message-'+i;const words=marker+i+' '+Array(3).fill('Synthetic local peer content.').join(' ');await host.fill('#chat-text',words);await host.click('#chat-send');await viewer.waitForFunction(words=>document.querySelector('#room-timeline > li .card-body')?.textContent.includes(words),words)}
    await viewer.locator('#chat-name').fill('Synthetic '+label);await viewer.locator('#chat-text').click();await viewer.locator('#chat-text').fill('Unsent synthetic composer draft');await viewer.locator('#chat-text').evaluate(e=>e.setSelectionRange(3,9));
    await viewer.locator('#room-timeline > li').last().evaluate(e=>e.scrollIntoView({block:'center',behavior:'instant'}));await viewer.mouse.move(260,400);await viewer.mouse.wheel(0,12);await settleScroll(viewer);const before=await appSnap();stuck(before);assert.equal(before.focus,'chat-text');assert(visible(before.reader,before.bounds),'actual peer older passage must be visible before prepend');
-   await viewer.evaluate(()=>{window.__composerReader=document.querySelector('#room-timeline > li:last-child .card-body')});await host.fill('#chat-text',marker+'final');await host.click('#chat-send');await viewer.waitForFunction(marker=>document.querySelector('#room-timeline > li .card-body')?.textContent.includes(marker+'final'),marker);await settleScroll(viewer);const after=await appSnap();draftPreserved(after,before);assert(visible(after.reader,after.bounds));assert(Math.abs(after.reader.top-before.reader.top)<=2,'actual peer prepend must preserve older reading position');assert(await viewer.evaluate(()=>window.__composerReader===document.querySelector('#room-timeline > li:last-child .card-body')),'actual peer passage node must remain identical');assert(after.firstText.includes(marker+'final'));await safeShot('editor');
+   await viewer.evaluate(()=>{window.__composerReader=document.querySelector('#room-timeline > li:last-child .card-body')});await host.fill('#chat-text',marker+'final');await host.click('#chat-send');await viewer.waitForFunction(marker=>document.querySelector('#room-timeline > li .card-body')?.textContent.includes(marker+'final'),marker);await settleScroll(viewer);const after=await appSnap();draftPreserved(after,before);assert(visible(after.reader,after.bounds));assert(Math.abs(after.reader.top-before.reader.top)<=2,'actual peer prepend must preserve older reading position (delta '+(after.reader.top-before.reader.top)+'px)');assert(await viewer.evaluate(()=>window.__composerReader===document.querySelector('#room-timeline > li:last-child .card-body')),'actual peer passage node must remain identical');assert(after.firstText.includes(marker+'final'));await safeShot('editor');
    await viewer.locator('#timeline-latest').click();await settleScroll(viewer);const latest=await appSnap();controlsVisible(latest);assert(latest.first.top>=latest.bounds.top-2&&latest.first.top<latest.bounds.bottom,'actual peer Latest must reveal first row below sticky composer');assert.equal(latest.latest.count,0);assert.equal(latest.input.value,before.input.value);assert.equal(latest.composer.name,before.composer.name);await safeShot('stream');
    await viewer.locator('#chat-text').click();await viewer.locator('#chat-text').evaluate(e=>e.setSelectionRange(3,9));const preResize=await appSnap(),original=preResize.viewport;await viewer.setViewportSize({width:targetIndex===0?390:1280,height:844});await settleScroll(viewer);const resized=await appSnap();draftPreserved(resized,preResize);await safeShot('resized');await viewer.setViewportSize(original);await settleScroll(viewer);const restored=await appSnap();draftPreserved(restored,preResize);
    const reply=marker+'reply';
@@ -459,7 +373,18 @@ async function main(){
    assert.equal(await viewer.locator('#chat-text').inputValue(),'','successful send must clear the message field');
    assert.equal(await viewer.locator('#chat-name').inputValue(),before.composer.name,'send must retain display name');
    const transport=await viewer.evaluate(()=>{const p=window.__newestPeer;return {connectedPeers:p.pcs.filter(pc=>pc.connectionState==='connected').length,openDataChannels:p.channels.filter(ch=>ch.readyState==='open').length,receivedMarkers:p.received,coordinatorContent:p.coordinatorContent}});assert(transport.connectedPeers>0&&transport.openDataChannels>0&&transport.receivedMarkers>=8);assert.equal(transport.coordinatorContent,0);const network=await peerNetworkStats(viewer);await writeFile(join(artifacts,'full-app-peer-stream-'+label+'.txt'),sanitise(await viewer.locator('#room-feed').innerText())+'\n',{mode:0o600});
-   if(targetIndex===1)for(const page of appPages)await page.evaluate(()=>document.querySelector('#leave').click());return {emptyRoom,settingsViews,before,after,latest,resized,restored,receiptTransition,transport,network,scope:'Real app, one local coordinator, two exact-version Chrome contexts, synthetic RTC data-channel chat. No P2P media, capture, separate network or physical phone claim'};
+   if(targetIndex===1){
+    await leavePeerRoom(appPages);
+    await enterPeerRoom(appPages,{privateFixture:true});
+    appStage='seed-phone-receipt-reader';
+    try{
+     receiptTransition=await checkPhoneReceipt(appPages,{settleScroll,visible,draftPreserved,stage:value=>{appStage=value}});
+    }finally{
+     if(!appPages[0].isClosed())await appPages[0].evaluate(()=>window.__composerHeldReceipt?.restore());
+    }
+    await leavePeerRoom(appPages);
+   }
+   return {emptyRoom,settingsViews,before,after,latest,resized,restored,receiptTransition,transport,network,scope:'Real app, one local coordinator, two exact-version Chrome contexts, synthetic RTC data-channel chat. No P2P media, capture, separate network or physical phone claim'};
   });
  }catch(e){if(!errors.length)errors.push('setup: '+sanitise(e.message))}
  finally{
