@@ -95,7 +95,9 @@ test('two peers show newer text before video, reuse photos across heads, load se
 async function readerAndOwner(t,options={}){
   const {source,roomId,sign}=await owner(),a=createMemoryKeptPageStore(),b=createMemoryKeptPageStore();
   const note=(id,words)=>({entry:{id,kind:'text',hash:hash(text(words),'sha256'),kept:false,sessionId:null},bytes:text(words)});
-  const cache=new Map(),replicas={},jobs=new Set(),shown=[];let published,reachable=true;
+  const cache=new Map(),replicas={},jobs=new Set(),shown=[];
+  const headFor=page=>({roomId,sourceKey:source,hash:page.hash,revision:page.revision});
+  let published,readerHead=()=>headFor(published),reachable=true;
   const later=fn=>{const timer=setTimeout(()=>{jobs.delete(timer);fn();},0);jobs.add(timer);};
   const engine=id=>({
     async put(input){const {bytes,...rest}=input,h=hash(bytes,'sha1'),d={...rest,infoHash:h,sha256:hash(bytes,'sha256'),lengthBytes:bytes.length};cache.set(id+h,{descriptor:d,bytes});return d;},
@@ -109,13 +111,18 @@ async function readerAndOwner(t,options={}){
   const first=await publish(options.first.map(([id,words])=>note(id,words)));
   for(const [id,other,store] of [['a','b',a],['b','a',b]])replicas[id]=createKeptPageReplica({
     roomId,sourceKey:source,store,engine:engine(id),current:()=>true,canReceive:()=>true,canServe:()=>id==='a',holdMs:options.holdMs,
-    readHead:async()=>({roomId,sourceKey:source,hash:published.hash,revision:published.revision}),
+    readHead:async()=>id==='b'?readerHead():headFor(published),
     send(_peer,raw){if(reachable)later(()=>replicas[other].receive(id,raw));return true;},
     changed(page){if(id==='b'){const last=shown.at(-1),now=page?page.revision:null;if(last!==now&&(shown.length||now!==null))shown.push(now);}}});
   t.after(()=>{for(const r of Object.values(replicas))r.close();for(const job of jobs)clearTimeout(job);});
   replicas.a.ready('b');replicas.b.ready('a');
   await until(()=>shown.at(-1)===first.revision);
-  return {note,publish,first,shown,reader:replicas.b,store:b,roomId,cut(){reachable=false;},setHead(page){published=page;}};
+  return {
+    note,publish,headFor,first,shown,reader:replicas.b,store:b,roomId,
+    cut(){reachable=false;},restore(){reachable=true;},
+    setHead(head){readerHead=()=>head;},
+    failHead(error){readerHead=()=>{throw error;};},
+  };
 }
 test('a reader keeps the page on screen while the owner adds posts',async t=>{
   const f=await readerAndOwner(t,{first:[['a','first words'],['b','second words']]});
@@ -136,10 +143,136 @@ test('a removed post leaves the reader when the next signed list arrives, with n
 test('a superseded page is hidden once its replacement cannot be fetched in time',async t=>{
   const f=await readerAndOwner(t,{first:[['a','old words']],holdMs:60});
   f.cut();
-  const second=await f.publish([f.note('a','old words'),f.note('b','new words')],f.first);
-  f.setHead(second);
+  await f.publish([f.note('a','old words'),f.note('b','new words')],f.first);
   void f.reader.refresh().catch(()=>{});
   await sleep(20);assert.deepEqual(f.shown,[1],'still on screen inside the wait');
   await until(()=>f.shown.at(-1)===null,1000);
   assert.deepEqual(f.shown,[1,null]);
+});
+
+test('successive coordinator heads and failed checks share the first display deadline',async t=>{
+  const f=await readerAndOwner(t,{first:[['a','old words']],holdMs:700});
+  f.cut();
+  const notes=[f.note('a','old words')];
+  const second=await f.publish(notes,f.first);
+  const third=await f.publish(notes,second);
+  const fourth=await f.publish(notes,third);
+  f.setHead(f.headFor(second));
+  await f.reader.refresh();
+  assert.deepEqual(f.shown,[1]);
+  await sleep(400);
+  for(const page of [third,fourth]){
+    f.setHead(f.headFor(page));
+    await f.reader.refresh();
+  }
+  f.failHead(Object.assign(Error('Coordinator unavailable'),{status:503}));
+  await Promise.allSettled([f.reader.refresh()]);
+  await until(()=>f.shown.at(-1)===null,500);
+  assert.deepEqual(f.shown,[1,null]);
+});
+
+test('a retained page displays without authorizing old post reads',async t=>{
+  const f=await readerAndOwner(t,{first:[['a','removed words']]});
+  await until(()=>f.store.readPost(f.roomId,'a'));
+  assert.equal(f.reader.isCurrentHead(f.first),true);
+  assert.deepEqual(await f.reader.requestPost('a'),text('removed words'));
+  f.cut();
+  const second=await f.publish([f.note('b','replacement')],f.first);
+  await f.reader.refresh();
+  assert.deepEqual(f.shown,[1]);
+  assert.equal(f.reader.isCurrentHead(f.first),false);
+  assert.equal(await f.reader.requestPost('a'),null);
+  f.restore();
+  await f.reader.refresh();
+  await until(()=>f.shown.at(-1)===2);
+  assert.equal(f.reader.isCurrentHead(f.first),false);
+  assert.equal(f.reader.isCurrentHead(second),true);
+  assert.equal(await f.reader.requestPost('a'),null);
+  await until(()=>f.store.readPost(f.roomId,'b'));
+  assert.deepEqual(await f.reader.requestPost('b'),text('replacement'));
+  f.cut();
+  f.setHead(f.headFor(f.first));
+  await Promise.allSettled([f.reader.refresh()]);
+  assert.deepEqual(f.shown,[1,2,null]);
+  assert.equal(f.reader.isCurrentHead(second),false);
+});
+
+test('network and 5xx failures leave a previously verified page visible',async t=>{
+  const f=await readerAndOwner(t,{first:[['a','old words']]});
+  f.cut();
+  for(const error of [new TypeError('Fetch failed'),Object.assign(Error('Upstream unavailable'),{status:503})]){
+    f.failHead(error);
+    await Promise.allSettled([f.reader.refresh()]);
+    assert.deepEqual(f.shown,[1]);
+  }
+});
+
+test('denied, missing and invalid coordinator heads hide the displayed page',async t=>{
+  for(const [label,observe] of [
+    ['denied',f=>f.failHead(Object.assign(Error('Access denied'),{status:403}))],
+    ['missing',f=>f.setHead(null)],
+    ['malformed hash',f=>f.setHead({...f.headFor(f.first),revision:2,hash:'invalid'})],
+    ['wrong room',f=>f.setHead({...f.headFor(f.first),hash:'2'.repeat(64),roomId:'B'.repeat(21)+'A',revision:2})],
+    ['wrong source',f=>f.setHead({...f.headFor(f.first),hash:'2'.repeat(64),sourceKey:'B'.repeat(42)+'A',revision:2})],
+    ['conflicting revision at the same hash',f=>f.setHead({...f.headFor(f.first),revision:2})],
+    ['conflicting hash at the same revision',f=>f.setHead({...f.headFor(f.first),hash:'1'.repeat(64)})],
+  ])await t.test(label,async t=>{
+    const f=await readerAndOwner(t,{first:[['a','old words']]});
+    f.cut();
+    observe(f);
+    await Promise.allSettled([f.reader.refresh()]);
+    assert.deepEqual(f.shown,[1,null]);
+    assert.equal(f.reader.isCurrentHead(f.first),false);
+    assert.equal(await f.reader.requestPost('a'),null);
+  });
+});
+
+test('a refresh waiting on old local storage cannot resurrect a missing page',async t=>{
+  const f=await readerAndOwner(t,{first:[['a','old words']]});
+  await until(()=>f.store.readPost(f.roomId,'a'));
+  f.cut();
+  const entered=Promise.withResolvers(),release=Promise.withResolvers();
+  const readPage=f.store.readPage;
+  let paused=false;
+  f.store.readPage=async room=>{
+    const page=await readPage(room);
+    if(!paused){
+      paused=true;
+      entered.resolve();
+      await release.promise;
+    }
+    return page;
+  };
+  const older=f.reader.refresh().catch(()=>{});
+  t.after(()=>release.resolve());
+  await entered.promise;
+  f.setHead(null);
+  await Promise.allSettled([f.reader.refresh()]);
+  assert.deepEqual(f.shown,[1,null]);
+  release.resolve();
+  await older;
+  assert.deepEqual(f.shown,[1,null]);
+  assert.equal(f.reader.isCurrentHead(f.first),false);
+});
+
+test('an in-flight local post read loses authority when the coordinator accepts a replacement',async t=>{
+  const f=await readerAndOwner(t,{first:[['a','removed words']]});
+  await until(()=>f.store.readPost(f.roomId,'a'));
+  f.cut();
+  const entered=Promise.withResolvers(),release=Promise.withResolvers();
+  const readPost=f.store.readPost;
+  f.store.readPost=async (room,id)=>{
+    const bytes=await readPost(room,id);
+    entered.resolve();
+    await release.promise;
+    return bytes;
+  };
+  const pending=f.reader.requestPost('a');
+  t.after(()=>release.resolve());
+  await entered.promise;
+  await f.publish([f.note('b','replacement')],f.first);
+  await f.reader.refresh();
+  assert.deepEqual(f.shown,[1]);
+  release.resolve();
+  assert.equal(await pending,null);
 });

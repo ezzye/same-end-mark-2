@@ -10,19 +10,19 @@ PR #515 fixed a different fault (a selected clip's card disappearing during play
 
 ## Decision
 
-When the coordinator's head is a **later revision** than the page on screen, the reader keeps that page while it fetches the new signed list. The new list replaces it in one step, and cards whose content is unchanged stay in place.
+Keep the last verified page visible when the coordinator confirms a later revision for the same room and owner. Replace it in one step when the signed list arrives. Keep unchanged cards, their playback state and the reader’s scroll anchor.
 
-- A removal takes effect when the new list arrives, not before. In the tests that is within the same exchange with the peer.
-- If the new list has not arrived after four seconds, the page is hidden, as before. A removed post cannot stay on a reader's screen for longer than that because of this change.
-- A head that is missing, older or a different page at the same revision still hides the page at once.
-- A check that fails (the coordinator could not be reached) leaves the last confirmed page on screen. Nothing has said it was replaced.
-
-Nothing about what a reader may serve or fetch changes: serving and on-demand reads still require the exact current head.
+- The first superseding head starts a four-second display grace period. Additional heads do not restart it. A removal takes effect when the reader verifies the replacement, or the reader hides the old page when the grace period ends. A sleeping browser checks the deadline on return.
+- A network error or temporary coordinator failure leaves an already verified page readable. If a later head was already observed, its deadline still applies. A missing, denied, malformed, conflicting or older head clears the display.
+- The previous list no longer grants permission to read further saved bytes, forward media or share an archived post once its replacement is observed. Already displayed content can remain on screen for the grace period. A late response cannot reinstate a superseded page. The independent room-connection and invitation checks still apply.
+- Move a session heading to its newest visible card using the label already known for that session. A live row can arrive before its saved text. Temporarily removing the heading in that gap moved the reader by 34 CSS pixels.
 
 ## Verification
 
-`checks/kept-page-replica.test.mjs` has three new behaviour tests. On the released code the first two fail with the reader seeing `1, none, 2, none, 3…`; with the fix it sees `1, 2, 3, 4`. The third checks the four-second rule with a short wait.
+The two-browser regression in `checks/steady-reader-room-browser.mjs` opens a private page in Chrome, scrolls the reader, and has the owner post and remove messages. It samples visible frames, the reader’s on-screen position and the identity of unchanged cards. It also checks newest-first order, a coordinator poll and the room’s absence from the directory.
 
-In headless Chromium, the saved-page view with 30 cards and four new revisions: with an empty page between revisions the cards on screen fall to 0 and every card is rebuilt; without it they never fall below 30 and the same nodes stay.
+On `4c014e9d` all 16 unchanged cards were replaced when the owner posted. The reader’s scroll position went from 1,700 to 354 CSS pixels. Removing a post produced ten sampled frames with an empty feed.
 
-Not checked: a real room with two browsers, and the Mac browser scripts.
+On the final candidate, 838 sampled frames covered two arrivals, the 20-second coordinator poll and a removal. All unchanged cards retained their nodes. There were zero empty frames and the reading anchor moved at most 0.91 CSS pixels on the 390 × 844 reader viewport.
+
+The replica and coordinator tests cover successful revision changes, a missing replacement, repeated updates during the four-second wait, temporary failures, denied and conflicting heads, and old local reads completing after authority changes.
