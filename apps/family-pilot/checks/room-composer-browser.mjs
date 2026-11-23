@@ -273,7 +273,7 @@ async function main(){
   for(const targetIndex of declaredScope==='components'||videoIntentOnly?[]:[0,1])await run('full-app-peer-'+(targetIndex===0?'desktop':'phone'),async()=>{
    if(!appPages.length){
    control=createControlServer({testMode:true,maxPeers:2});await bounded(new Promise((r,j)=>{control.server.once('error',j);control.server.listen(0,'127.0.0.1',r)}),'coordinator listener');const base='http://127.0.0.1:'+control.server.address().port+'/',pages=[];appPages=pages;appStage='open-app';
-   for(const viewport of [{width:1280,height:900},{width:390,height:844}]){const context=await owner.browser.newContext({viewport});contexts.push(context);await context.addInitScript(()=>{const probe=window.__newestPeer={pcs:[],channels:[],received:0,coordinatorContent:0,localCandidates:[],iceErrors:[]},Native=RTCPeerConnection,send=WebSocket.prototype.send;const attach=channel=>{probe.channels.push(channel);channel.addEventListener('message',e=>{if(typeof e.data==='string'&&e.data.includes('newest-peer-fixture-'))probe.received++})};window.RTCPeerConnection=new Proxy(Native,{construct(t,a,n){const pc=Reflect.construct(t,a,n),create=pc.createDataChannel.bind(pc);probe.pcs.push(pc);pc.addEventListener('icecandidate',e=>{if(e.candidate&&probe.localCandidates.length<64)probe.localCandidates.push({type:e.candidate.type||'unknown',protocol:e.candidate.protocol||'unknown',addressKind:e.candidate.address?.endsWith('.local')?'mdns':e.candidate.address==='::1'||e.candidate.address?.startsWith('127.')?'loopback':/^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.)/.test(e.candidate.address||'')?'private':'other'})});pc.addEventListener('icecandidateerror',e=>{if(probe.iceErrors.length<32)probe.iceErrors.push(e.errorCode)});pc.createDataChannel=(...a)=>{const ch=create(...a);attach(ch);return ch};pc.addEventListener('datachannel',e=>attach(e.channel));return pc}});WebSocket.prototype.send=function(data){if(typeof data==='string'&&data.includes('newest-peer-fixture-'))probe.coordinatorContent++;return Reflect.apply(send,this,[data])}});const page=await context.newPage();pages.push(page);currentPage=page;page.setDefaultTimeout(10000);page.on('pageerror',()=>errors.push('app page error'));await page.route('**/*',route=>{const u=new URL(route.request().url());if(['http:','https:'].includes(u.protocol)&&u.origin!==new URL(base).origin){errors.push('unexpected external app request');return route.abort()}return route.continue()});await page.goto(base);await page.evaluate(()=>document.fonts.ready);await page.waitForFunction(()=>!document.querySelector('#start-chat').disabled)}
+   for(const viewport of [{width:1280,height:900},{width:390,height:844}]){const context=await owner.browser.newContext({viewport});contexts.push(context);await context.addInitScript(()=>{const probe=window.__newestPeer={pcs:[],channels:[],received:0,coordinatorContent:0,localCandidates:[],iceErrors:[]},Native=RTCPeerConnection,send=WebSocket.prototype.send;const attach=channel=>{probe.channels.push(channel);channel.addEventListener('message',e=>{probe.watchChat?.(e);if(typeof e.data==='string'&&e.data.includes('newest-peer-fixture-'))probe.received++})};window.RTCPeerConnection=new Proxy(Native,{construct(t,a,n){const pc=Reflect.construct(t,a,n),create=pc.createDataChannel.bind(pc);probe.pcs.push(pc);pc.addEventListener('icecandidate',e=>{if(e.candidate&&probe.localCandidates.length<64)probe.localCandidates.push({type:e.candidate.type||'unknown',protocol:e.candidate.protocol||'unknown',addressKind:e.candidate.address?.endsWith('.local')?'mdns':e.candidate.address==='::1'||e.candidate.address?.startsWith('127.')?'loopback':/^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.)/.test(e.candidate.address||'')?'private':'other'})});pc.addEventListener('icecandidateerror',e=>{if(probe.iceErrors.length<32)probe.iceErrors.push(e.errorCode)});pc.createDataChannel=(...a)=>{const ch=create(...a);attach(ch);return ch};pc.addEventListener('datachannel',e=>attach(e.channel));return pc}});WebSocket.prototype.send=function(data){if(typeof data==='string'&&data.includes('newest-peer-fixture-'))probe.coordinatorContent++;return Reflect.apply(send,this,[data])}});const page=await context.newPage();pages.push(page);currentPage=page;page.setDefaultTimeout(10000);page.on('pageerror',()=>errors.push('app page error'));await page.route('**/*',route=>{const u=new URL(route.request().url());if(['http:','https:'].includes(u.protocol)&&u.origin!==new URL(base).origin){errors.push('unexpected external app request');return route.abort()}return route.continue()});await page.goto(base);await page.evaluate(()=>document.fonts.ready);await page.waitForFunction(()=>!document.querySelector('#start-chat').disabled)}
    const [host,viewer]=pages;appStage='create-room';await host.click('#start-chat');await host.waitForFunction(()=>!!document.querySelector('#invite-output').value);appStage='join-room';await viewer.fill('#invite-input',await host.locator('#invite-output').inputValue());await viewer.click('#join');appStage='peer-connections';for(const page of pages)await page.waitForFunction(()=>document.querySelector('#chat-status').textContent.startsWith('1 chat connection')&&!document.querySelector('#chat-send').disabled,null,{timeout:30000});
 
     for(const page of appPages)await page.evaluate(()=>{
@@ -321,28 +321,41 @@ async function main(){
     await retry.waitFor({state:'hidden'});
     const pendingPost='newest-peer-fixture-phone-receipt';
     await desktop.evaluate(words=>{
-     const channel=window.__newestPeer.channels.find(channel=>channel.label.endsWith('room-chat-1')&&channel.readyState==='open');
-     if(!channel)throw Error('The host must have an open peer chat channel');
-     const send=channel.send;
-     let postId,held;
+     const probe=window.__newestPeer,prototype=RTCDataChannel.prototype,nativeSend=prototype.send;
+     if(!probe.channels.some(channel=>channel.label.endsWith('room-chat-1')&&channel.readyState==='open')){
+      throw Error('The host must have an open peer chat channel');
+     }
+     const held=new Map();
+     let postId;
      const read=data=>{if(typeof data==='string')try{return JSON.parse(data)}catch{/* Other chat-channel data is not a receipt. */}};
-     const watch=event=>{
+     // A secondary transport can be open even while the app reports one peer.
+     // The common receive observer also sees any chat channel opened after this point.
+     probe.watchChat=event=>{
+      if(!event.currentTarget.label.endsWith('room-chat-1'))return;
       const post=read(event.data);
-      if((post?.type==='member-post/1'||post?.type==='text')&&post.text===words)postId=post.id;
+      if((post?.type==='member-post/1'||post?.type==='text')&&post.text===words)postId??=post.id;
      };
-     channel.addEventListener('message',watch,true);
-     channel.send=function(data){
-      const receipt=read(data);
-      if(this===channel&&postId&&receipt?.type==='ack'&&receipt.id===postId){held??=data;return;}
-      return send.call(this,data);
+     prototype.send=function(data){
+      if(postId&&this.label.endsWith('room-chat-1')){
+       const receipt=read(data);
+       if(receipt?.type==='ack'&&receipt.id===postId){held.set(this,data);return;}
+      }
+      return nativeSend.call(this,data);
+     };
+     const restore=()=>{
+      prototype.send=nativeSend;
+      delete probe.watchChat;
+      delete window.__composerHeldReceipt;
      };
      window.__composerHeldReceipt={
-      get pending(){return !!held},
+      get pending(){return held.size>0},
+      restore,
       release(){
-       channel.removeEventListener('message',watch,true);
-       delete channel.send;
-       if(held)send.call(channel,held);
-       held=undefined;
+       restore();
+       const originals=[...held].filter(([channel])=>channel.readyState==='open');
+       if(!originals.length)throw Error('No held native receipt is on an open channel');
+       for(const [channel,receipt] of originals)nativeSend.call(channel,receipt);
+       return originals.length;
       }
      };
     },pendingPost);
@@ -373,7 +386,7 @@ async function main(){
     await settleScroll(phone);
     const pending=await reading(),draft=await snapshot();
     assert(pending.retryHeight>0&&pending.remaining>120&&visible(pending.rect,draft.bounds),'read below the pending Retry control with space to scroll');
-    await desktop.evaluate(()=>window.__composerHeldReceipt.release());
+    const heldChannels=await desktop.evaluate(()=>window.__composerHeldReceipt.release());
     await retry.waitFor({state:'hidden'});
     await settleScroll(phone);
     const acknowledged=await reading(),current=await snapshot();
@@ -383,7 +396,7 @@ async function main(){
     assert(acknowledged.same&&acknowledged.retryHeight===0&&visible(acknowledged.rect,current.bounds));
     assert(Math.abs(appearedPx)<=2&&Math.abs(disappearedPx)<=2,
      'Retry must preserve the older passage while appearing ('+appearedPx+'px) and collapsing ('+disappearedPx+'px)');
-    return {beforePending,shown,pending,acknowledged,appearedPx,disappearedPx,draftPreserved:true};
+    return {beforePending,shown,pending,acknowledged,appearedPx,disappearedPx,heldChannels,draftPreserved:true};
    }
    let emptyRoom,receiptTransition;const settingsViews=[];
    if(targetIndex===0){
@@ -414,7 +427,8 @@ async function main(){
     emptyRoom = {initial, railEnd, rail, atControl, leave};
     currentPage=appPages[1];
     appStage='seed-phone-receipt-reader';
-    receiptTransition=await checkPhoneReceipt();
+    try{receiptTransition=await checkPhoneReceipt()}
+    finally{if(!viewer.isClosed())await viewer.evaluate(()=>window.__composerHeldReceipt?.restore())}
     currentPage=viewer;
    }
    if(targetIndex===0){
