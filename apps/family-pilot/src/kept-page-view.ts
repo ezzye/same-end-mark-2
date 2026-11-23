@@ -5,7 +5,7 @@ import {showPostText} from './post-text';
 
 type Action='keep'|'unkeep'|'remove'|'session';
 type Options=SavedShareHooks & {roomId:string;
- list:HTMLElement; controls:HTMLElement; owner:boolean;currentDisplay?:()=>boolean;
+ list:HTMLElement; controls:HTMLElement; owner:boolean; preserveReading?:(change:()=>void)=>void;currentDisplay?:()=>boolean;
  readPost:(id:string)=>Promise<Uint8Array|null>;asset:(hash:string)=>Promise<Uint8Array|null>;
  change:(id:string,action:Action)=>Promise<void>;budget:(value:number)=>Promise<void>;
  sound:(player:HTMLMediaElement|null)=>void;muted:()=>boolean;liveMedia:(id:string)=>boolean;
@@ -15,6 +15,7 @@ function button(words:string,run:()=>void){const b=el('button',words);b.type='bu
 type Card={el:HTMLLIElement;media:HTMLElement;entry:PageEntry;story:PageStory;url?:string;loading?:boolean;dispose:()=>void};
 type PlaybackRequest={card:Card;player?:HTMLMediaElement};
 export function createPageView(o:Options) {
+ const preserveReading=o.preserveReading??(change=>change());
  let version=0,closed=false,page:PageManifest|null=null,windowSize=64,playing:HTMLMediaElement|null=null;
  // The viewer's choice owns the row, including the wait for its verified bytes.
  let selection:PlaybackRequest|undefined;
@@ -240,11 +241,13 @@ export function createPageView(o:Options) {
  async function update(next:PageManifest|null){
    const generation=++version;page=next;sharedEntry(next);if(!next)mark();
    const entries=windowEntries(next),wanted=new Map(entries.map(e=>[e.id,e]));
-   for(const [id,card] of cards)if(wanted.get(id)?.hash!==card.entry.hash||(wanted.get(id)?.assets??[]).join(',')!==(card.entry.assets??[]).join(',')){card.dispose();cards.delete(id);}
-   for(const [id,link] of clipLinks)if(!wanted.has(id)){link.remove();clipLinks.delete(id);}
-   for(const [id,menu] of tools)if(!wanted.has(id)){menu.remove();tools.delete(id);}
-   const hashes=new Set(entries.map(e=>e.hash));for(const hash of cached.keys())if(!hashes.has(hash))cached.delete(hash);
-   more.hidden=!next||next.entries.length<=windowSize;
+   preserveReading(()=>{
+    for(const [id,card] of cards)if(wanted.get(id)?.hash!==card.entry.hash||(wanted.get(id)?.assets??[]).join(',')!==(card.entry.assets??[]).join(',')){card.dispose();cards.delete(id);}
+    for(const [id,link] of clipLinks)if(!wanted.has(id)){link.remove();clipLinks.delete(id);}
+    for(const [id,menu] of tools)if(!wanted.has(id)){menu.remove();tools.delete(id);}
+    const hashes=new Set(entries.map(e=>e.hash));for(const hash of cached.keys())if(!hashes.has(hash))cached.delete(hash);
+    more.hidden=!next||next.entries.length<=windowSize;
+   });
    for(const e of [...entries].reverse()){
      let story=cached.get(e.hash);
      if(!story){try{const bytes=await o.readPost(e.id);if(closed||generation!==version)return;if(!bytes)continue;story=decodeStory(bytes);cached.set(e.hash,story);}catch{continue}}
@@ -254,9 +257,9 @@ export function createPageView(o:Options) {
        const box=card.el.getBoundingClientRect();if(box.bottom>=-160&&box.top<=innerHeight+160)void loadPicture(card);
      }
      // Publish readable content as it arrives, independently of older clips.
-     if(!live.has(e.id)&&!cards.get(e.id)!.el.isConnected)arrange();
+     if(!live.has(e.id)&&!cards.get(e.id)!.el.isConnected)preserveReading(arrange);
    }
-   if(generation===version)arrange();
+   if(generation===version)preserveReading(arrange);
  }
  return {update,say,storage,pause,syncSound,live(nodes:Map<string,HTMLElement>){live=nodes;arrange();},
    close(){closed=true;version++;searchEpoch++;sharing.close();mark();observer?.disconnect();pause();for(const c of cards.values())c.dispose();for(const menu of tools.values())menu.remove();for(const link of clipLinks.values())link.remove();for(const e of live.values()){e.removeAttribute('data-kept-replaced');e.querySelector(':scope > .kept-session')?.remove();}more.remove();o.controls.replaceChildren();o.controls.hidden=true;}};

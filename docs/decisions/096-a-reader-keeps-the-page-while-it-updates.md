@@ -41,3 +41,9 @@ Reconcile live cards within the existing live slots. Keep the saved cards mounte
 In a deterministic regression, refreshing two unchanged live cards above twelve saved cards moved the old implementation 2,160 CSS pixels. In two Chrome sessions on the Mac, a late visitor opened a regular link to a private room with a mixture of chats, photos, a clip, sound and transcript. The guest's window moved 1,358 pixels when a post arrived, and 1,264 pixels across the scheduled checks after scrolling back to the header. The first scroll in each case came from the timeline's own position-restoration code. The browser check uses generated media and a disposable room.
 
 With the fix, the guest remained at document position zero throughout the arrival, two normal coordinator checks and a later reconnect. The older saved transcript moved 0.05 pixels on screen when another post arrived. The browser sampled 3,039 frames in those four phases. The checks ran on a 1,280 × 1,000 Mac Chrome viewport.
+
+### Following the paragraph when its session label moves
+
+During merged-commit qualification the phone-sized reader moved 33 pixels while a genuine delivery receipt was pending. Holding the next saved-page check on the reader made the same movement repeatable. Releasing the saved-page update before the acknowledgement moved the session label from the older chat being read to a newer post. The original row stayed within 0.05 pixels of its starting position, but the paragraph inside the row rose 33.28 pixels. The Retry button remained visible throughout that transition.
+
+For a reader looking at a paragraph, use that paragraph to measure displacement and keep its containing card as the bookmark identity. Apply the same reading-position protection when saved post data is delivered asynchronously and changes a heading. If the paragraph disappears, fall back to its visible card. A hidden or removed card no longer supplies a usable position.

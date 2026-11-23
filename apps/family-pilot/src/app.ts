@@ -4685,6 +4685,7 @@ timelineView.setShareClip((card,kind,imageId)=>{
 $<HTMLInputElement>('clip-export-opt-in').onchange=()=>{if($<HTMLInputElement>('clip-export-opt-in').checked)return;const generation=session;void(async()=>{for(let n=0;n<4&&generation===session&&!$<HTMLInputElement>('clip-export-opt-in').checked;n++){if(await exportPermissions.revokeAll())return;await new Promise(resolve=>setTimeout(resolve,500))}})()};
 
 keptPage=mountKeptPage({
+ preserveReading:timelineView.layoutMedia,
  controlOrigin,engine:()=>engine,peers:()=>[...chatReady],send:(peer,raw)=>roomMessages.send(peer,raw),
  postLink:(room,ref,signal)=>makeDirectRoomLink(room,signal,ref),
  archiveExportAllowed:()=>role==='host'&&!!currentPageConnection()?.privateKey&&$<HTMLInputElement>('clip-export-opt-in').checked,

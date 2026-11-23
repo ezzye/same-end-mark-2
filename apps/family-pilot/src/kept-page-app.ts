@@ -15,7 +15,7 @@ import type {PeerEngine} from './contracts';
 
 type Options=StoryAccess & SavedShareHooks & {
   controlOrigin:string; engine:()=>PeerEngine|undefined;peers:()=>string[];send:(id:string,raw:string)=>boolean;
-  forwarding:()=>boolean;storage:()=>boolean;valid:()=>boolean;render:()=>void;
+  forwarding:()=>boolean;storage:()=>boolean;valid:()=>boolean;render:()=>void;preserveReading?:(change:()=>void)=>void;
   target:(key:string)=>HTMLElement|undefined|null;capture:()=>{id?:string;name:string};
   timeline:HTMLElement;controls:HTMLElement;sound:(player:HTMLMediaElement|null)=>void;muted:()=>boolean;liveMedia:(id:string)=>boolean;
 };
@@ -79,7 +79,7 @@ export function mountKeptPage(o:Options){
       return before.hash===manifest.hash||stillIncluded(before,manifest)?bytes:null;
     }
     const storage=async()=>{const s=await store.status();if(active())view?.storage(s.usedBytes,s.budgetBytes);};
-    view=createPageView({roomId:page.roomId,postLink:o.postLink,archiveExportAllowed:o.archiveExportAllowed,archiveOwnWords:o.archiveOwnWords,archiveSharedTarget:o.archiveSharedTarget,list:o.timeline,controls:o.controls,owner:isOwner,currentDisplay,
+    view=createPageView({preserveReading:o.preserveReading,roomId:page.roomId,postLink:o.postLink,archiveExportAllowed:o.archiveExportAllowed,archiveOwnWords:o.archiveOwnWords,archiveSharedTarget:o.archiveSharedTarget,list:o.timeline,controls:o.controls,owner:isOwner,currentDisplay,
       readPost:id=>readDisplayed(async()=>await store.readPost(page.roomId,id)??await replica?.requestPost(id)??null,
         (before,after)=>after.entries.some(e=>e.id===id&&e.hash===before.entries.find(old=>old.id===id)?.hash)),
       asset:h=>readDisplayed(async()=>await store.readAsset(page.roomId,h)??await replica?.requestAsset(h)??null,
