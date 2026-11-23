@@ -6,6 +6,7 @@ import {createKeptPageReplica,type PageReplica} from './kept-page-replica';
 import {openKeptPageStore,createMemoryKeptPageStore,purgeKeptGuestCopy} from './kept-page-store';
 import type {SavedShareHooks} from './kept-page-share';
 import {createPageView} from './kept-page-view';
+import {currentEngine} from './current-engine';
 import {textPost,timelinePost,type StoryAccess,type SourcePost} from './kept-page-post';
 import {createPageWriter,type PageWriter} from './kept-page-writer';
 import type {PageManifest} from '../page-manifest.mjs';
@@ -58,8 +59,8 @@ export function mountKeptPage(o:Options){
     void view?.update(m).catch(report);if(changed)o.render();
   }
   async function activate(page:PageConnection){
-    const engine=o.engine();
-    if(!engine)throw Error('The page connection is not ready.');
+    if(!o.engine())throw Error('The page connection is not ready.');
+    const engine=currentEngine(o.engine);
     ctx=page;joinedAt=Date.now();controller=new AbortController();const signal=controller.signal;
     const active=()=>!signal.aborted&&currentPageConnection()?.roomId===page.roomId&&o.valid();
     sessionId=crypto.randomUUID();lastCapture='';
@@ -84,6 +85,7 @@ export function mountKeptPage(o:Options){
         (before,after)=>after.entries.some(e=>e.id===id&&e.hash===before.entries.find(old=>old.id===id)?.hash)),
       asset:h=>readDisplayed(async()=>await store.readAsset(page.roomId,h)??await replica?.requestAsset(h)??null,
         (_before,after)=>after.entries.some(e=>e.assets?.includes(h))),
+      held:()=>store.heldContent(page.roomId),reachable:()=>!!replica?.reachable(),
       async change(id,kind){await writer?.change({id,kind});await storage();},
       async budget(bytes){await store.setBudget(bytes);try{await writer?.enforceBudget();}finally{await storage();}},
       sound:o.sound,muted:o.muted,liveMedia:o.liveMedia});

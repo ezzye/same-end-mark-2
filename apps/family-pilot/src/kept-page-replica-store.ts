@@ -9,6 +9,8 @@ export interface KeptPageStore {
   readAsset(roomId:string,hash:string):Promise<Uint8Array|null>; putAsset(roomId:string,hash:string,bytes:Uint8Array):Promise<unknown>;
   prepareReplica(source:string,page:PageManifest,head:PageHead):Promise<unknown>;
   hasContent(roomId:string,hash:string):Promise<boolean>;
+  /** The hashes of the current page's posts and files that this device holds. */
+  heldContent(roomId:string):Promise<Set<string>>;
   putReplicaContent(roomId:string,headHash:string,hash:string,bytes:Uint8Array):Promise<unknown>;
   discardStaged(roomId:string):Promise<unknown>;
   commitPage(source:string,page:PageManifest,posts?:PostBytes[],expected?:PageHead):Promise<unknown>;
@@ -105,6 +107,11 @@ function browserArchive(back:ArchiveBackend,transient=false):KeptPageStore {
         for(const hash of Object.keys(sizes))if(!wanted.has(hash)){io.drop(hash);delete sizes[hash];}
         io.save({source,page,sizes});
       });
+    },
+    async heldContent(room){
+      const r=await back.room(room),held=new Set<string>();
+      for(const e of r?.page?.entries??[])for(const hash of [e.hash,...(e.assets??[])])if(r!.sizes[hash])held.add(hash);
+      return held;
     },
     async hasContent(room,hash){
       const r=await back.room(room);

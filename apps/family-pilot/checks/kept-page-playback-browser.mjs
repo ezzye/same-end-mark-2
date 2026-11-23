@@ -75,6 +75,7 @@ const view = createPageView({
   readPost: async id => new TextEncoder().encode(JSON.stringify({
     title: 'Earlier clip ' + id, text: '', session: '', by: 'Host', mime: 'video/mp4',
   })),
+  held: async () => ({has: () => true}), reachable: () => true,
   asset: hash => {
     const part = parts.find(item => item.hash === hash);
     if (!part) throw Error('Unexpected archive asset');

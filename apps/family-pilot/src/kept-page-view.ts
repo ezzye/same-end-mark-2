@@ -7,6 +7,8 @@ type Action='keep'|'unkeep'|'remove'|'session';
 type Options=SavedShareHooks & {roomId:string;
  list:HTMLElement; controls:HTMLElement; owner:boolean; preserveReading?:(change:()=>void)=>void;currentDisplay?:()=>boolean;
  readPost:(id:string)=>Promise<Uint8Array|null>;asset:(hash:string)=>Promise<Uint8Array|null>;
+ /** The files this device holds, and whether a connected peer can supply the rest. */
+ held:()=>Promise<Set<string>>;reachable:()=>boolean;
  change:(id:string,action:Action)=>Promise<void>;budget:(value:number)=>Promise<void>;
  sound:(player:HTMLMediaElement|null)=>void;muted:()=>boolean;liveMedia:(id:string)=>boolean;
 };
@@ -120,7 +122,20 @@ export function createPageView(o:Options) {
    finally{card.loading=false;}
  }
  function showPlay(card:Card){
-   card.media.replaceChildren(button(card.story.mime==='video/mp4'?'Play video':'Listen',()=>void playSaved(card)));
+   const play=button('',()=>void playSaved(card));play.dataset.savedPlay='';
+   card.media.replaceChildren(play);
+   readiness(card,card.url?undefined:new Set());
+   void o.held().then(held=>readiness(card,held)).catch(()=>{});
+ }
+ /** A filled button plays at once. An outlined one has to fetch the file first, and says whether it can. */
+ function readiness(card:Card,held?:Set<string>){
+   const play=card.media.querySelector<HTMLButtonElement>(':scope > button[data-saved-play]');
+   if(!play)return;
+   const video=card.story.mime==='video/mp4',ready=!held||(card.entry.assets??[]).every(hash=>held.has(hash));
+   play.className=ready?'kept-ready':'secondary';
+   play.dataset.savedPlay=ready?'ready':o.reachable()?'fetch':'waiting';
+   play.textContent=ready?(video?'Play video':'Listen'):video?'Get video':'Get audio';
+   play.title=ready?'':o.reachable()?'Not on this device yet. Press to fetch it.':'Not on this device yet. It arrives when someone with a copy is here.';
  }
  async function playSaved(card:Card){
    releasePlayback();
@@ -183,7 +198,10 @@ export function createPageView(o:Options) {
    }));
    const card:Card={el:row,media:slot,entry:e,story:s,dispose:()=>{observer?.unobserve(row);if(selection?.card===card)releasePlayback();if(card.url)URL.revokeObjectURL(card.url);row.remove();}};
    if(e.assets?.length&&s.mime){
-     if(s.mime==='image/jpeg'){if(observer)observer.observe(row);else queueMicrotask(()=>void loadPicture(card));}
+     if(s.mime==='image/jpeg'){
+       const waiting=el('span','Picture on its way');waiting.className='kept-waiting';slot.append(waiting);
+       if(observer)observer.observe(row);else queueMicrotask(()=>void loadPicture(card));
+     }
      else showPlay(card);
    }
    return card;
@@ -259,7 +277,10 @@ export function createPageView(o:Options) {
      // Publish readable content as it arrives, independently of older clips.
      if(!live.has(e.id)&&!cards.get(e.id)!.el.isConnected)preserveReading(arrange);
    }
-   if(generation===version)preserveReading(arrange);
+   if(generation!==version)return;
+   preserveReading(arrange);
+   const held=await o.held().catch(()=>undefined);
+   if(held&&generation===version)for(const card of cards.values())readiness(card,held);
  }
  return {update,say,storage,pause,syncSound,live(nodes:Map<string,HTMLElement>){live=nodes;arrange();},
    close(){closed=true;version++;searchEpoch++;sharing.close();mark();observer?.disconnect();pause();for(const c of cards.values())c.dispose();for(const menu of tools.values())menu.remove();for(const link of clipLinks.values())link.remove();for(const e of live.values()){e.removeAttribute('data-kept-replaced');e.querySelector(':scope > .kept-session')?.remove();}more.remove();o.controls.replaceChildren();o.controls.hidden=true;}};
