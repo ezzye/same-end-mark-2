@@ -11,7 +11,8 @@ A post link from a lasting page was about 260 characters: `#page=1&room=…&sour
 - The page's public key is left out. Opening the link asks the coordinator for it with the room and token, as joining already does, and the key must hash to the room id (`openInvitedPage` already enforces this), so a wrong key cannot be slipped in.
 - The viewer token stays in the fragment, which browsers do not send to servers or in referrers. Nothing new is stored anywhere.
 - A post is found by the first 16 characters of its reference. That only names a post; it grants nothing.
-- The long form still opens. The owner's invitation (Copy invitation, Share room) is still the long form; shortening it also needs the saved owner record's check changed.
+- The long form still opens.
+- The room invitation is sent in the same short form, without the post part (about 94 characters): Copy invitation, Share room, the invitation box in Room settings, a member's Copy room link, and the link a host sends in answer to a request. The app keeps the full invitation internally and in the saved owner record, and shortens it only where it leaves (`shortenPageLink`). Rooms made before lasting pages keep their long link.
 
 WhatsApp, Messages and SMS show a link as text. They have no way to put a link behind words, so a link cannot be hidden there; it can only be short. The preview card above it is drawn by the app from that same link.
 

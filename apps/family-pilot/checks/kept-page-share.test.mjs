@@ -6,7 +6,7 @@ import {pageContentHash} from '../page-manifest.mjs';
 const built=await build({stdin:{contents:"export * from './src/kept-page-share';export * from './src/public-room-link';export {validSharedPost} from './src/shared-post-reference';",resolveDir:process.cwd()},
  bundle:true,platform:'node',format:'cjs',write:false});
 const mod={exports:{}};new Function('module','exports','require',built.outputFiles[0].text)(mod,mod.exports,createRequire(import.meta.url));
-const {savedReference,savedReferenceForLive,findSavedPost,savedCaption,checkedSavedLink,savedFile,privatePageLink,shortPageLink,parseShortPageLink,expandPageLink,validSharedPost}=mod.exports;
+const {savedReference,savedReferenceForLive,findSavedPost,savedCaption,checkedSavedLink,savedFile,privatePageLink,shortPageLink,shortenPageLink,parseShortPageLink,expandPageLink,validSharedPost}=mod.exports;
 const source='a'.repeat(43),viewer='b'.repeat(43),room='A'.repeat(22);
 const story={title:'',text:'A private sentence',by:'Guest',session:'Family'};
 const entry=(id,kind='text')=>({id,kind,kept:false,sessionId:null,hash:'0'.repeat(64)});
@@ -58,4 +58,16 @@ test('a private attachment verifies each block and requires continuing permissio
  assert.equal(file.type,'video/mp4');assert.deepEqual([...new Uint8Array(await file.arrayBuffer())],[1,2,3,4]);
  await assert.rejects(savedFile(e,s,async()=>first,()=>true),/verified/);
  let allowed=true;await assert.rejects(savedFile(e,s,async h=>{allowed=false;return bytes(h);},()=>allowed),/unavailable/);
+});
+
+test('a room invitation is sent in its short form; other links are left alone',async()=>{
+ const origin='https://www.sameend.com',long=privatePageLink(origin,room,source,viewer),short=shortenPageLink(long);
+ assert.equal(short,origin+'/#go='+room+'.'+viewer);
+ assert(short.length<95&&long.length>170,short.length+' and '+long.length);
+ assert.equal(short.includes(source),false);
+ assert.equal(await expandPageLink(short,async()=>source),long,'it opens as the same invitation');
+ const ref=await savedReference(room,'clip:'+source);
+ assert.equal(shortenPageLink(privatePageLink(origin,room,source,viewer,ref)),shortPageLink(origin,room,viewer,ref));
+ const legacy=origin+'/#room='+room+'&join='+viewer+'&source='+source;
+ for(const other of [legacy,short,origin+'/?publicRoom='+room,long+'&host=secret','not a link',''])assert.equal(shortenPageLink(other),other);
 });

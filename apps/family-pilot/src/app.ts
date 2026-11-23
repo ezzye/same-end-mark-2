@@ -85,7 +85,7 @@ import {createRoomMembershipReader, isRoomPeer} from './room-membership';
 import {mountRoomDirectory} from './room-directory';
 import {createDirectoryCoverPublisher} from './directory-cover-publisher';
 import {mountHostRoomAccess} from './room-access';
-import {parsePublicRoomRoute,parseDirectRoomLink,directRoomLink,shortPageLink,parseShortPageLink,expandPageLink} from './public-room-link';
+import {parsePublicRoomRoute,parseDirectRoomLink,directRoomLink,shortPageLink,shortenPageLink,parseShortPageLink,expandPageLink} from './public-room-link';
 import {readPageEpoch} from './page-coordinator';
 import {ownShareReference,clipShareReference,editorPostReference} from './shared-post-reference';
 import {directViewerSession,prepareDirectViewerSession,clearDirectViewerSession} from './direct-viewer-session';
@@ -3499,7 +3499,7 @@ async function beginPublishing(stream:MediaStream,ownedStream:MediaStream=stream
  const started=await startPublisher(stream,{signal:lifetime.signal,onObject:source?source.onMuxedObject:object=>publishObject(object,generation,lifetime.signal),...(source?{experimentalAudio:source.audio,onMuxedTimingObject:source.onMuxedTimingObject,onMuxedTerminalAudioOnly:source.onMuxedTerminalAudioOnly,onMuxedTimingError:source.onMuxedTimingError}:{}),onState:(state,detail)=>{if(generation!==session)return;publisherState=state;$('publisher-state').textContent=detail||state;if(state==='error'){reportProductionError(Error(detail||'The source stopped producing video'));void stopPublishing().catch(reportProductionError)}else if(state==='capture-ended'){message(detail||'Screen sharing ended.');if(publisher)void stopPublishing().catch(error=>{if(generation===session)failure(error)})}display()},...picture,fragmentSeconds:2});
  try{current()}catch(error){await started.stop().catch(()=>{});throw error}publisher=started;
  if(source){await lifetime.wait(limit(source.ready,'Sound priority startup'),'Sound priority startup');current()}
- const invite=new URL(location.origin+'/');invite.hash=new URLSearchParams({room:created.roomId,join:created.viewerToken,source:sourceKey,...(profile?{mode:profile}:{})}).toString();lastInvitation=invite.href;$<HTMLInputElement>('invite-output').value=lastInvitation;updateUnifiedInvite();
+ const invite=new URL(location.origin+'/');invite.hash=new URLSearchParams({room:created.roomId,join:created.viewerToken,source:sourceKey,...(profile?{mode:profile}:{})}).toString();lastInvitation=invite.href;$<HTMLInputElement>('invite-output').value=shortenPageLink(lastInvitation);updateUnifiedInvite();
  publishTimer=setInterval(()=>{if(generation===session)void(source?source.heartbeat():publishHead(false,generation,lifetime.signal)).catch(error=>{if(generation===session&&!lifetime.signal.aborted)failure(error)})},10000);
  return {inviteUrl:lastInvitation};
  }catch(error){lifetime.dispose();if(captureLifetime===lifetime)captureLifetime=undefined;releaseCapture();if(generation===session)await leave();throw productionError??error}
@@ -3537,7 +3537,7 @@ function startLastingPageRenewal(page:PageConnection){
    await retryStoryRecording();
   }
   lastInvitation=invitation;
-  if(owner){$<HTMLInputElement>('invite-output').value=invitation;updateUnifiedInvite()}
+  if(owner){$<HTMLInputElement>('invite-output').value=shortenPageLink(invitation);updateUnifiedInvite()}
   roomShell.hostRecovery(null);streamStatus('Connected to the page.');
  };
  void retryPageRenewal(renew,current,renewal.signal,()=>streamStatus('Waiting for the page connection. Retrying automatically…'))
@@ -3558,7 +3558,7 @@ async function enterOwnerPage(id:string,listNewRoom?:boolean){
     expectedExpiresAt:epoch.expiresAtMs,restoreOwner:true,page:connection,listNewRoom,pageTitle:name},'host',true,signal);
   if(signal.aborted||session!==expected)throw new DOMException('Page entry cancelled','AbortError');
   lastInvitation=privatePageLink(location.origin,id,sourceKey,epoch.viewerToken);
-  $<HTMLInputElement>('invite-output').value=lastInvitation;updateUnifiedInvite();hideOwnerReturn();
+  $<HTMLInputElement>('invite-output').value=shortenPageLink(lastInvitation);updateUnifiedInvite();hideOwnerReturn();
   if(keeperBridge())await rememberKeeperAttachment({role:'owner',roomId:id});
   streamStatus('Your page is open. Share its private invitation to bring someone in.');
   return lastInvitation;
@@ -3593,7 +3593,7 @@ async function startChatRoom(){
   const saved=await ownerRooms.save({roomId:created.roomId,sourceKey,privateKey:identity.privateKey,token:created.hostToken,invitation:invite.href,expiresAt:created.expiresAtMs});current();
   if(saved)ownerRoomChanges?.postMessage('updated');
   else message('This browser could not save your way back. Keep this tab open to stay as the room owner.');
-  lastInvitation=invite.href;$<HTMLInputElement>('invite-output').value=lastInvitation;updateUnifiedInvite();hideOwnerReturn();
+  lastInvitation=invite.href;$<HTMLInputElement>('invite-output').value=shortenPageLink(lastInvitation);updateUnifiedInvite();hideOwnerReturn();
   $<HTMLInputElement>('clip-pictures-auto').checked=true;setAutomaticPictures(true);
   if($<HTMLInputElement>('stream-video-auto').checked)startStreamWatching();
   streamStatus('Your room is open. Share the room link to invite friends.');
@@ -3969,7 +3969,7 @@ async function renewStoryConnection(){
  const expected=session+1;
  await restoreHostConnection(owner,true);
  if(storyOwner!==owner||!moments.active||session!==expected)return;
- lastInvitation=owner.invitation;$<HTMLInputElement>('invite-output').value=owner.invitation;
+ lastInvitation=owner.invitation;$<HTMLInputElement>('invite-output').value=shortenPageLink(owner.invitation);
  await retryStoryRecording();
 }
 // Returning from the homepage starts a fresh host session with its saved identity.
@@ -4025,14 +4025,14 @@ async function returnToOwnerRoom(){
   await offerOwnerReturn();throw error;
  }
  if(role==='host'&&session===actionSession&&roomId===record.roomId){
-  lastInvitation=record.invitation;$<HTMLInputElement>('invite-output').value=record.invitation;
+  lastInvitation=record.invitation;$<HTMLInputElement>('invite-output').value=shortenPageLink(record.invitation);
   hideOwnerReturn();updateUnifiedInvite();message('You are back in your room.');
  }
 }
 
 function finishIdleHostRecovery(owner:StoryOwner){
  chatRoomExpiresAt=owner.expiresAt;chatRoomDeadlineMono=owner.deadlineMono;
- lastInvitation=owner.invitation;$<HTMLInputElement>('invite-output').value=owner.invitation;
+ lastInvitation=owner.invitation;$<HTMLInputElement>('invite-output').value=shortenPageLink(owner.invitation);
  idleHostOwner=undefined;
  roomShell.hostRecovery(null);
 }
@@ -4354,7 +4354,7 @@ $('join').onclick=()=>{
  setTuneIn('off');
  void ui(()=>joinInvitation(href,selectedForwarding()));
 };
-$('copy').onclick=()=>void ui(async()=>{await navigator.clipboard.writeText(lastInvitation);message('Invitation copied. Send it privately to your family.')});
+$('copy').onclick=()=>void ui(async()=>{await navigator.clipboard.writeText(shortenPageLink(lastInvitation));message('Invitation copied. Send it privately to your family.')});
 $('stop').onclick=()=>{cancelRecovery();void ui(stopPublishing)};
 $('chat-retry-posts').onclick=()=>{if(role&&roomProfile===CHAT_ROOM_PROFILE){const ready=[...chatReady].filter(id=>peers.has(id));feed.retry(selfId,ready);for(const peer of ready)for(const id of memberHistory?.retry(peer)??[])feed.markQueued(peer,id)}};
 $('chat-send').onclick=()=>{
@@ -4478,7 +4478,7 @@ const homeBrowser = createRoomHome({
 });
 const homeDirectory = mountRoomDirectory({
  controlOrigin:controlOrigin || location.origin, request:directoryRequest, ready:()=>!!config,
- invitation:()=>role==='host'?lastInvitation:'',
+ invitation:()=>role==='host'?shortenPageLink(lastInvitation):'',
  canAutoJoin:async id=>!await ownerRooms.load(id),
  host:()=>role==='host'&&ws?.readyState===WebSocket.OPEN?{roomId,hostToken:token}:null,
  canBrowse:()=>!role||homeBrowser.open,
@@ -4567,7 +4567,7 @@ async function makeDirectRoomLink(id:string,signal:AbortSignal=new AbortControll
   const key=sourceKey,reference=post?await savedReferenceForLive(id,post):undefined;
   signal.throwIfAborted();
   if(currentPageConnection()?.roomId!==id||sourceKey!==key)throw Error('The selected page changed.');
-  return reference?shortPageLink(location.origin,id,data.token,reference):privatePageLink(location.origin,id,key,data.token);
+  return shortPageLink(location.origin,id,data.token,reference);
  }
  return directRoomLink(location.origin,id,data.token,post);
 }
@@ -4577,7 +4577,7 @@ function updateUnifiedInvite(){
  section.hidden=!available;
 }
 async function unifiedInviteLink(){
- if(role==='host')return lastInvitation;
+ if(role==='host')return shortenPageLink(lastInvitation);
  if(role!=='viewer')return '';
  // The coordinator checks current membership and the host's link setting.
  // Never mint a viewer link merely because a room was opened.
@@ -4596,7 +4596,7 @@ function inviteCopyFailed(){unifiedInviteStatus(selectHostInvite()?'Copy unavail
 async function sendRoomInvitation(useShareSheet: boolean) {
  try {
   // Use the host's existing guest invitation synchronously to preserve native sharing activation.
-  const link = role === 'host' ? lastInvitation : await unifiedInviteLink();
+  const link = role === 'host' ? shortenPageLink(lastInvitation) : await unifiedInviteLink();
   if (!link) return;
   if (useShareSheet && typeof navigator.share === 'function') {
    try {

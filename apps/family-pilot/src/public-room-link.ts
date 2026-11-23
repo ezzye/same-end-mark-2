@@ -66,3 +66,11 @@ export async function expandPageLink(href:string,source:(roomId:string,viewerTok
   if(!short)return href;
   return privatePageLink(url.origin,short.roomId,await source(short.roomId,short.viewerToken),short.viewerToken,short.post);
 }
+/** The short form of a full page invitation, for sending. Any other link is returned as it came. */
+export function shortenPageLink(href:string) {
+  try{
+    const url=new URL(href),p=new URLSearchParams(url.hash.slice(1)),post=p.get('post')??undefined;
+    if(p.get('page')!=='1'||p.has('host')||post!==undefined&&!/^saved:[a-f0-9]{64}$/.test(post))return href;
+    return shortPageLink(url.origin,p.get('room')??'',p.get('join')??'',post);
+  }catch{return href;}
+}

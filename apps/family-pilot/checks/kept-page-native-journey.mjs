@@ -52,7 +52,7 @@ try{
   ownerPage=await ownerContext.newPage();ownerPage.setDefaultTimeout(9000);
   await ownerPage.goto(base);stage='owner create';
   await ownerPage.locator('#lasting-pages > summary').click();await ownerPage.fill('#page-name','A private family page');await ownerPage.click('#page-create');
-  await wait(()=>ownerPage.inputValue('#invite-output').then(x=>x.includes('page=1')),'private page invitation absent');
+  await wait(()=>ownerPage.inputValue('#invite-output').then(x=>x.includes('#go=')),'private page invitation absent');
   invite=await ownerPage.inputValue('#invite-output');room=new URLSearchParams(new URL(invite).hash.slice(1)).get('room');
   stage='owner posts';
   await ownerPage.fill('#chat-name','Room owner');await ownerPage.fill('#chat-text',fixture);await ownerPage.click('#chat-send');
