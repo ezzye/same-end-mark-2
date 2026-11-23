@@ -155,6 +155,73 @@ test('scroll compensation measures the final mixed order after the saved page ar
  assert.equal(reading.getBoundingClientRect().top,initialTop);
 });
 
+function readingWithSessionHeading(){
+ const f=fixture({persistentComposer:'top'});
+ const items=Array.from({length:8},(_,index)=>message(String(index)));
+ f.api.render(items,true);
+ const row=f.api.directorTarget('text:3');
+ const body=descendants(row).find(node=>node.className==='card-body');
+ const heading=new f.Element('p');
+ heading.className='kept-session';
+ row.insertBefore(heading,row.firstElementChild);
+ const previousClosest=body.closest.bind(body);
+ body.closest=selector=>selector.includes('.card-body')?body:previousClosest(selector);
+ body.getBoundingClientRect=()=>{
+  const top=row.getBoundingClientRect().top+9+(heading.isConnected?33.328125:0);
+  return {top,bottom:top+80,height:80,left:0,right:390,width:390};
+ };
+ f.y=550;
+ f.reader=body;
+ f.emit('wheel');
+ f.doc.activeElement=f.input;
+ f.input.value='Unsent draft';
+ f.emit('focusin',{target:f.input});
+ f.emit('input',{target:f.input});
+ return {f,items,row,body,heading};
+}
+
+test('removing an in-card session heading preserves the reading text and the durable row offset',()=>{
+ const {f,items,row,body,heading}=readingWithSessionHeading();
+ const bodyTop=body.getBoundingClientRect().top;
+ const before=f.api.durableAnchor();
+ assert.deepEqual(before,{post:'text:3',asset:'3',offset:row.getBoundingClientRect().top});
+ f.api.render(items,true,undefined,()=>heading.remove());
+ assert.equal(f.api.directorTarget('text:3'),row);
+ assert.equal(body.getBoundingClientRect().top,bodyTop);
+ assert.equal(f.doc.activeElement,f.input);
+ assert.equal(f.input.value,'Unsent draft');
+ assert.deepEqual(f.api.durableAnchor(),{...before,offset:row.getBoundingClientRect().top});
+});
+
+test('reading falls back to the same card if its text element disappears during layout',()=>{
+ const {f,items,row,body,heading}=readingWithSessionHeading();
+ const rowTop=row.getBoundingClientRect().top;
+ f.api.render(items,true,undefined,()=>{
+  heading.remove();
+  body.remove();
+  f.reflow=60;
+ });
+ assert.equal(body.isConnected,false);
+ assert.equal(f.api.directorTarget('text:3'),row);
+ assert.equal(row.getBoundingClientRect().top,rowTop);
+ assert.equal(f.y,610);
+});
+
+test('hiding the whole card leaves scroll alone even while its text element stays connected',()=>{
+ const {f,items,row,body}=readingWithSessionHeading();
+ const hidden={top:0,bottom:0,height:0,left:0,right:0,width:0};
+ for(const element of [row,body]){
+  const measure=element.getBoundingClientRect.bind(element);
+  element.getBoundingClientRect=()=>row.hidden?hidden:measure();
+ }
+ const position=f.y,calls=f.calls;
+ f.api.render(items,true,undefined,()=>{row.hidden=true});
+ assert.equal(row.hidden,true);
+ assert.equal(body.isConnected,true);
+ assert.equal(f.y,position);
+ assert.equal(f.calls,calls);
+});
+
 test('a genuine arrival keeps the document header after the reader scrolls back to the top',()=>{
  const f=fixture({persistentComposer:'side'});
  const initial=[message('earlier'),message('latest')];

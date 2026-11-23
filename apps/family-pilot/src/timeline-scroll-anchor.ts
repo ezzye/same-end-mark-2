@@ -2,7 +2,7 @@ import {readableViewport,correctReadableScroll} from './readable-viewport';
 import {isPersistentComposerControl} from './room-composer-layout';
 /** Capture a reader's visible position on the real scrolling surface. */
 type TimelineEdge='start'|'end';
-type Snapshot={surface:'document'|'element';container:HTMLElement;viewport:Window;position:number;anchor?:Element;anchorTop?:number;edge:TimelineEdge;atStart:boolean;atDocumentHeader:boolean;atBottom:boolean;focused:boolean;mediaFollowing:boolean;anchorFromCentre:boolean};
+type Snapshot={surface:'document'|'element';container:HTMLElement;viewport:Window;position:number;anchor?:Element;anchorTop?:number;passage?:{node:Element;top:number};edge:TimelineEdge;atStart:boolean;atDocumentHeader:boolean;atBottom:boolean;focused:boolean;mediaFollowing:boolean;anchorFromCentre:boolean};
 const rectVisible=(rect:DOMRect,top:number,bottom:number)=>rect.bottom>top&&rect.top<bottom&&rect.height>0;
 export function captureTimelineScroll(container:HTMLElement,candidates:readonly Element[],preferReaderAnchor=false,edge:TimelineEdge='end',disappearing?:Element):Snapshot|undefined {
  const doc=container.ownerDocument,viewport=doc?.defaultView;if(!viewport)return;
@@ -23,6 +23,7 @@ export function captureTimelineScroll(container:HTMLElement,candidates:readonly 
  const distance=(r:DOMRect)=>r.top>centre?r.top-centre:r.bottom<centre?centre-r.bottom:0;
  let chosen:{node:Element;rect:DOMRect}|undefined=visible.sort((a,b)=>distance(a.rect)-distance(b.rect))[0];
  let anchorFromCentre=false;
+ let passage:Snapshot['passage'];
  if(preferReaderAnchor&&typeof doc.elementFromPoint==='function'){
   // The timeline can occupy one column beside the persistent composer. Test
   // the visible column itself rather than the centre of the whole window.
@@ -45,6 +46,15 @@ export function captureTimelineScroll(container:HTMLElement,candidates:readonly 
     (active===latest||!!active&&latest.contains(active))&&viewport.getComputedStyle(latest).position==='fixed';
    if(centreReader||!keepNearbyReader)chosen=centreReader;
    anchorFromCentre=!!centreReader;
+   // A session heading can move within the card. The paragraph under the
+   // reader stays the visual reference while the card remains its identity.
+   // The centre can land on a card's Reply button just below the passage.
+   const body=centreReader&&row&&(hit?.closest?.('.card-body, .kept-text')??
+     row.querySelector?.('.card-body, .kept-text'));
+   if(body&&row?.contains(body)){
+    const box=body.getBoundingClientRect();
+    if(rectVisible(box,top,bottom))passage={node:body,top:box.top};
+   }
   }
  }
  // A pinned editor keeps its own screen position through the browser's sticky
@@ -53,7 +63,7 @@ export function captureTimelineScroll(container:HTMLElement,candidates:readonly 
  const anchor=useFocus?active!:chosen?.node,anchorTop=useFocus?activeRect!.top:chosen?.rect.top;
  const atStart=surface==='element'?container.scrollTop<=24:bounds.top>=top-24;
  const atBottom=surface==='element'?container.scrollHeight-container.scrollTop-container.clientHeight<=24:bounds.bottom<=height+24;
- return {surface,container,viewport,position,anchor,anchorTop,edge,atStart,atDocumentHeader:surface==='document'&&position<=1&&bounds.top>top+24,atBottom,focused,anchorFromCentre:!useFocus&&anchorFromCentre,mediaFollowing:!!container.closest('#session-panel')?.classList.contains('media-following')};
+ return {surface,container,viewport,position,anchor,anchorTop,passage:useFocus?undefined:passage,edge,atStart,atDocumentHeader:surface==='document'&&position<=1&&bounds.top>top+24,atBottom,focused,anchorFromCentre:!useFocus&&anchorFromCentre,mediaFollowing:!!container.closest('#session-panel')?.classList.contains('media-following')};
 }
 
 /** Apply only synchronous layout compensation; leave new scroll input alone. */
@@ -75,7 +85,16 @@ export function restoreTimelineScroll(snapshot:Snapshot,added:boolean,readerInte
  if(snapshot.edge==='end'&&snapshot.atBottom&&added&&!readerIntent&&!snapshot.focused){
   if(surface==='element'){container.scrollTop=container.scrollHeight;return}
   delta=Math.max(0,container.getBoundingClientRect().bottom-viewport.innerHeight);
- }else if(anchor?.isConnected&&anchorTop!==undefined){delta=anchor.getBoundingClientRect().top-anchorTop}
+ }else if(anchor?.isConnected&&anchorTop!==undefined){
+  const passage=snapshot.passage;
+  const box=passage?.node.isConnected&&anchor.contains(passage.node)?passage.node.getBoundingClientRect():undefined;
+  if(passage&&box&&box.height>0)delta=box.top-passage.top;
+  else {
+   const row=anchor.getBoundingClientRect();
+   if(row.height<=0)return;
+   delta=row.top-anchorTop;
+  }
+ }
  if(!Number.isFinite(delta)||Math.abs(delta)<1)return;
  if(surface==='element'){container.scrollTop+=delta;return}
  // Safari can apply scrollBy from the layout viewport after the keyboard has
