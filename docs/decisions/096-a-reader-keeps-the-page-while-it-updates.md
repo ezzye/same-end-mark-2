@@ -29,3 +29,13 @@ In the two-browser run with retry-control handling, 837 sampled frames covered t
 A second real-peer regression holds and then releases a genuine message acknowledgement. On the original build the older passage moved down 91.66 pixels when the retry control appeared and up 58.28 pixels when the acknowledgement arrived. With the fix the movements were 0.33 and 0.28 pixels. The passage, unsent draft, focus and selection survived.
 
 The replica and coordinator tests cover successful revision changes, a missing replacement, repeated updates during the four-second wait, temporary failures, denied and conflicting heads, and old local reads completing after authority changes.
+
+## Mixed live and saved cards
+
+A later report described a different fault. A guest opened an ordinary room link and scrolled to the room header. A subsequent update moved the guest deep into the saved posts, even after the guest scrolled back up.
+
+Both renderers use the same ordered list. The live renderer temporarily moved its cards below the saved cards, measured the displacement of the reading anchor, and scrolled the window to compensate. The saved-page renderer then put the cards back into signed order. The window stayed at the position calculated from the temporary order.
+
+Reconcile live cards within the existing live slots. Keep the saved cards mounted and apply the signed ordering before measuring the reader's final position. Include saved cards when choosing what the reader is looking at. At document scroll position zero with the room header visible, new cards can arrive below it. Within the feed, keep the chosen passage, editor or active player in place.
+
+In a deterministic regression, refreshing two unchanged live cards above twelve saved cards moved the old implementation 2,160 CSS pixels. In two Chrome sessions on the Mac, a late visitor opened a regular link to a private room with a mixture of chats, photos, a clip, sound and transcript. The guest's window moved 1,358 pixels when a post arrived, and 1,264 pixels across the scheduled checks after scrolling back to the header. The first scroll in each case came from the timeline's own position-restoration code. The browser check uses generated media and a disposable room.

@@ -2,7 +2,7 @@ import {readableViewport,correctReadableScroll} from './readable-viewport';
 import {isPersistentComposerControl} from './room-composer-layout';
 /** Capture a reader's visible position on the real scrolling surface. */
 type TimelineEdge='start'|'end';
-type Snapshot={surface:'document'|'element';container:HTMLElement;viewport:Window;position:number;anchor?:Element;anchorTop?:number;edge:TimelineEdge;atStart:boolean;atBottom:boolean;focused:boolean;mediaFollowing:boolean;anchorFromCentre:boolean};
+type Snapshot={surface:'document'|'element';container:HTMLElement;viewport:Window;position:number;anchor?:Element;anchorTop?:number;edge:TimelineEdge;atStart:boolean;atDocumentHeader:boolean;atBottom:boolean;focused:boolean;mediaFollowing:boolean;anchorFromCentre:boolean};
 const rectVisible=(rect:DOMRect,top:number,bottom:number)=>rect.bottom>top&&rect.top<bottom&&rect.height>0;
 export function captureTimelineScroll(container:HTMLElement,candidates:readonly Element[],preferReaderAnchor=false,edge:TimelineEdge='end',disappearing?:Element):Snapshot|undefined {
  const doc=container.ownerDocument,viewport=doc?.defaultView;if(!viewport)return;
@@ -53,7 +53,7 @@ export function captureTimelineScroll(container:HTMLElement,candidates:readonly 
  const anchor=useFocus?active!:chosen?.node,anchorTop=useFocus?activeRect!.top:chosen?.rect.top;
  const atStart=surface==='element'?container.scrollTop<=24:bounds.top>=top-24;
  const atBottom=surface==='element'?container.scrollHeight-container.scrollTop-container.clientHeight<=24:bounds.bottom<=height+24;
- return {surface,container,viewport,position,anchor,anchorTop,edge,atStart,atBottom,focused,anchorFromCentre:!useFocus&&anchorFromCentre,mediaFollowing:!!container.closest('#session-panel')?.classList.contains('media-following')};
+ return {surface,container,viewport,position,anchor,anchorTop,edge,atStart,atDocumentHeader:surface==='document'&&position<=1&&bounds.top>top+24,atBottom,focused,anchorFromCentre:!useFocus&&anchorFromCentre,mediaFollowing:!!container.closest('#session-panel')?.classList.contains('media-following')};
 }
 
 /** Apply only synchronous layout compensation; leave new scroll input alone. */
@@ -62,6 +62,9 @@ export function restoreTimelineScroll(snapshot:Snapshot,added:boolean,readerInte
  if(snapshot.mediaFollowing||container.closest('#session-panel')?.classList.contains('media-following'))return;
  const current=surface==='element'?container.scrollTop:viewport.scrollY;
  if(Math.abs(current-position)>1)return;
+ // At the top of the room the header is the reading position, even after a
+ // manual scroll. A newly arrived card can push the first post down naturally.
+ if(snapshot.edge==='start'&&snapshot.atDocumentHeader&&!snapshot.focused)return;
  let delta=0;
  if(snapshot.edge==='start'&&snapshot.atStart&&added&&!readerIntent&&!snapshot.focused){
   // A document already showing the timeline's start must not jump past the
