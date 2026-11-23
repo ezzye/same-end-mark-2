@@ -1,3 +1,5 @@
+import {parseShortPageLink} from './public-room-link';
+import {SAVED_POST} from './shared-post-reference';
 import {pageContentHash,type PageEntry} from '../page-manifest.mjs';
 import type {PageStory} from './kept-page-post';
 import {validSharedPost} from './shared-post-reference';
@@ -9,6 +11,8 @@ import {startShareDownload} from './share-download';
 export type SavedShareHooks={
   postLink:(roomId:string,ref:string,signal:AbortSignal)=>Promise<string>;
   archiveExportAllowed:(entry:PageEntry)=>boolean;
+  /** The owner sends their own video privately without the outside-sharing switch: pressing Send video is the choice. */
+  archiveSendAllowed:(entry:PageEntry)=>boolean;
   archiveOwnWords:(entry:PageEntry)=>boolean;
   archiveSharedTarget:()=>{reference?:string;canScroll:()=>boolean};
 };
@@ -22,11 +26,11 @@ export async function savedReferenceForLive(room:string,ref:string){
   return savedReference(room,prefix?prefix+':'+id:ref);
 }
 export async function findSavedPost(room:string,entries:readonly PageEntry[],ref:string,current:()=>boolean){
-  if(!/^saved:[\da-f]{64}$/.test(ref))return;
+  if(!SAVED_POST.test(ref))return;
   for(let end=entries.length;end>0&&current();end-=64){
     const batch=entries.slice(Math.max(0,end-64),end);
     const refs=await Promise.all(batch.map(e=>savedReference(room,e.id)));
-    const index=refs.indexOf(ref);
+    const index=refs.findIndex(full=>full.startsWith(ref));
     if(current()&&index>=0)return batch[index].id;
   }
 }
@@ -38,10 +42,9 @@ export function savedCaption(entry:PageEntry,story:PageStory,ownWords:boolean){
 }
 /** Accept only the link made by the room's ordinary sharing service, with the intended room and exact post. */
 export function checkedSavedLink(raw:string,origin:string,room:string,ref:string){
-  const url=new URL(raw),p=new URLSearchParams(url.hash.slice(1)),allowed=['page','room','source','join','mode','post'];
+  const url=new URL(raw),short=parseShortPageLink(url.hash);
   if(url.origin!==origin||url.pathname!=='/'||url.search||url.username||url.password||!['https:','http:'].includes(url.protocol)||
-    [...p].length!==allowed.length||allowed.some(k=>p.getAll(k).length!==1)||p.get('page')!=='1'||p.get('room')!==room||
-    p.get('mode')!=='semk2-room/1'||!['source','join'].every(k=>/^[A-Za-z0-9_-]{43}$/.test(p.get(k)??''))||p.get('post')!==ref)
+    short?.roomId!==room||!short.post||!ref.startsWith(short.post))
     throw Error('The share link does not match this saved post.');
   return url.href;
 }
@@ -65,14 +68,14 @@ export function savedPostShare(c:Context){
   let stop:(()=>void)|undefined;
   function open(entry:PageEntry,story:PageStory,fileOnly=false){
     stop?.();
-    if(!c.current(entry)||fileOnly&&(!c.archiveExportAllowed(entry)||story.mime!=='video/mp4'))return;
+    if(!c.current(entry)||fileOnly&&(!c.archiveSendAllowed(entry)||story.mime!=='video/mp4'))return;
     const abort=new AbortController(),dialog=el('dialog');dialog.className='selected-share';
     const title=el('h2',fileOnly?'Send video privately':'Share saved post');dialog.setAttribute('aria-label',title.textContent!);
     const full=el('p'),status=el('p','Preparing…'),controls=el('div'),close=el('button','Close');close.type='button';status.setAttribute('role','status');
     dialog.append(title,full,status,controls,close);document.body.append(dialog);
     let file:File|undefined;
     const current=()=>!abort.signal.aborted&&c.current(entry);
-    const permission=()=>current()&&c.archiveExportAllowed(entry);
+    const permission=()=>current()&&(fileOnly?c.archiveSendAllowed(entry):c.archiveExportAllowed(entry));
     const canUse=()=>current()&&(!file||permission());
     const kind=()=>fileOnly?'video':story.mime==='image/jpeg'?'image':story.mime==='audio/mp4'?'audio':undefined;
     const social=attachSocialShare({dialog,full,status,manualOpen:false,file:()=>file,fileKey:()=>entry.hash,mediaKind:kind,valid:canUse,before:close});

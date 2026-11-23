@@ -98,3 +98,13 @@ test('wall clock expires grants after OS sleep even if monotonic clock pauses',a
  t.sleep(300_000);
  assert.equal(t.source.canExport(t.binding),false);
 });
+test('an owner sending their own file needs no standing consent; a viewer asking still does',async()=>{
+ const s=await setup();s.deny();
+ assert.equal(s.source.issueLocal(s.binding),false,'outside sharing is off');
+ assert.equal(s.source.issueLocal(s.binding,true),true,'the owner pressed Send video themselves');
+ assert.equal(s.source.canExport(s.binding),true);
+ s.viewer.request('peer',s.binding);s.source.receive('peer',s.messages.shift());await flush();
+ assert.equal(s.messages.length,0,'no grant was signed for the viewer');
+ const t=await setup();t.unpublish();
+ assert.equal(t.source.issueLocal(t.binding,true),false,'a post that is not on the page still cannot leave');
+});

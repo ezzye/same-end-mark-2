@@ -2,6 +2,7 @@ import type {PageEntry,PageManifest} from '../page-manifest.mjs';
 import {decodeStory,type PageStory} from './kept-page-post';
 import {findSavedPost,savedPostShare,type SavedShareHooks} from './kept-page-share';
 import {showPostText} from './post-text';
+import {SAVED_POST} from './shared-post-reference';
 
 type Action='keep'|'unkeep'|'remove'|'session';
 type Options=SavedShareHooks & {roomId:string;
@@ -40,7 +41,7 @@ export function createPageView(o:Options) {
    if(searchKey===key)return;
    searchKey=key;const epoch=++searchEpoch;
    if(ref!==selectedRef){selectedRef=ref;selectedId=undefined;scrolled=false;}
-   if(!m||!/^saved:[a-f0-9]{64}$/.test(ref))return;
+   if(!m||!SAVED_POST.test(ref))return;
    if(selectedId&&m.entries.some(e=>e.id===selectedId))return;
    selectedId=undefined;
    void findSavedPost(o.roomId,m.entries,ref,()=>!closed&&epoch===searchEpoch).then(id=>{
@@ -237,10 +238,7 @@ export function createPageView(o:Options) {
    const slot=el('div');slot.className='kept-media';row.append(slot);
    const share=button(s.mime==='video/mp4'?'Share post link':'Share post',()=>sharing.open(e,s));
    row.append(share);
-   if(s.mime==='video/mp4'&&e.assets?.length&&(o.owner||o.archiveExportAllowed(e)))row.append(button('Send video',()=>{
-     if(o.archiveExportAllowed(e))sharing.open(e,s,true);
-     else say('Enable outside sharing in Room controls to send this video.');
-   }));
+   if(s.mime==='video/mp4'&&e.assets?.length&&o.archiveSendAllowed(e))row.append(button('Send video',()=>sharing.open(e,s,true)));
    const card:Card={el:row,media:slot,entry:e,story:s,dispose:()=>{observer?.unobserve(row);if(selection?.card===card)releasePlayback();if(card.url)URL.revokeObjectURL(card.url);row.remove();}};
    if(e.assets?.length&&s.mime){
      if(s.mime==='image/jpeg'){

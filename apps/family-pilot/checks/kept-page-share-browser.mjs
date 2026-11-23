@@ -6,7 +6,7 @@ import {chromium} from 'playwright';
 const source=`
 import {createPageView} from './src/kept-page-view';
 import {savedReference} from './src/kept-page-share';
-import {privatePageLink} from './src/public-room-link';
+import {shortPageLink} from './src/public-room-link';
 import {pageContentHash} from './page-manifest.mjs';
 window.fixture=async owner=>{
  const room='A'.repeat(22),bytes=Uint8Array.of(7,2,8,1,8,2,8),asset=await pageContentHash(bytes);
@@ -18,8 +18,8 @@ window.fixture=async owner=>{
  Object.defineProperty(navigator,'share',{value:async d=>{window.payload.push({keys:Object.keys(d),fileHash:d.files?await pageContentHash(new Uint8Array(await d.files[0].arrayBuffer())):null,text:d.text,url:d.url});}});
  Object.defineProperty(navigator,'canShare',{value:()=>true});
  const view=createPageView({roomId:room,list:document.querySelector('ol'),controls:document.querySelector('aside'),owner,
-  postLink:async(r,f)=>{window.linkCalls++;return privatePageLink(location.origin,r,'k'.repeat(43),'j'.repeat(43),f);},
-  archiveSharedTarget:()=>({reference:ref,canScroll:()=>true}),archiveExportAllowed:()=>owner,archiveOwnWords:()=>false,
+  postLink:async(r,f)=>{window.linkCalls++;return shortPageLink(location.origin,r,'j'.repeat(43),f);},
+  archiveSharedTarget:()=>({reference:ref,canScroll:()=>true}),archiveExportAllowed:()=>owner, archiveSendAllowed: ()=>owner,archiveOwnWords:()=>false,
   readPost:async id=>id==='post-0'?body:new TextEncoder().encode(JSON.stringify({title:'',text:'private chat words',session:'Sunday',by:'Guest'})),
   asset:async()=>bytes,held:async()=>new Set(),reachable:()=>true,change:async()=>{},budget:async()=>{},sound(){},muted:()=>true,liveMedia:()=>false});
  await view.update(p);

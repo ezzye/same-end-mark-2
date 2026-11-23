@@ -128,12 +128,12 @@ try{
   await shareCard.getByRole('button',{name:'Share post link',exact:true}).click();
   const dialog=friendPage.getByRole('dialog',{name:'Share saved post'});
   await dialog.getByRole('button',{name:'Copy post link',exact:true}).waitFor();
-  const exact=await dialog.locator('p').evaluateAll(ps=>ps.map(p=>p.textContent).join('\n').match(/https?:\/\/[^\s]+#page=1[^\s]+/)?.[0]);
+  const exact=await dialog.locator('p').evaluateAll(ps=>ps.map(p=>p.textContent).join('\n').match(/https?:\/\/[^\s]+#go=[^\s]+/)?.[0]);
   if(!exact)throw Error('No exact persistent-page link was available');
-  const exactHash=new URLSearchParams(new URL(exact).hash.slice(1));assert.match(exactHash.get('post'),/^saved:[a-f0-9]{64}$/);
-  assert.equal(exactHash.has('hostToken'),false);await dialog.getByRole('button',{name:'Close',exact:true}).click();
+  const exactPost='saved:'+new URL(exact).hash.split('.').at(-1);assert.match(exactPost,/^saved:[a-f0-9]{16}$/);
+  assert.equal(exact.includes('hostToken'),false);await dialog.getByRole('button',{name:'Close',exact:true}).click();
   const targetContext=await chrome.newContext(),target=await targetContext.newPage();
-  await target.goto(exact);await wait(()=>target.locator('[aria-current="true"][data-shared-post="'+exactHash.get('post')+'"]').count(),'Shared post did not open the targeted archive row',30000);
+  await target.goto(exact);await wait(()=>target.locator('[aria-current="true"][data-shared-post="'+exactPost+'"]').count(),'Shared post did not open the targeted archive row',30000);
   await targetContext.close();
   stage='returning owner prunes photo';
   ownerContext=await sourceProfile();ownerPage=await ownerContext.newPage();ownerPage.setDefaultTimeout(10000);await ownerPage.goto(base);

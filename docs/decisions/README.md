@@ -131,3 +131,4 @@ These decisions are proposed for Mark 2. “Accepted baseline” means the docum
 - [ADR-094 · A persistent page owns short-lived transport epochs](094-page-identity-and-transport.md)
 - [ADR-096 · A reader keeps the page while it updates](096-a-reader-keeps-the-page-while-it-updates.md)
 - [ADR-097 · Everything on the page reaches a reader](097-everything-on-the-page-reaches-a-reader.md)
+- [ADR-098 · Short post links, and the owner’s Send video](098-short-post-links-and-the-owners-send-video.md)

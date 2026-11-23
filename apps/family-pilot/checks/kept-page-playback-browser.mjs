@@ -72,7 +72,7 @@ for (const id of ids) {
 }
 const view = createPageView({
   roomId, list, controls, owner: false,
-  postLink: async () => '', archiveExportAllowed: () => false, archiveOwnWords: () => false,
+  postLink: async () => '', archiveExportAllowed: () => false, archiveSendAllowed: () => false, archiveOwnWords: () => false,
   archiveSharedTarget: () => ({canScroll: () => false}),
   readPost: async id => new TextEncoder().encode(JSON.stringify({
     title: 'Earlier clip ' + id, text: '', session: '', by: 'Host', mime: 'video/mp4',

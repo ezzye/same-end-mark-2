@@ -85,7 +85,8 @@ import {createRoomMembershipReader, isRoomPeer} from './room-membership';
 import {mountRoomDirectory} from './room-directory';
 import {createDirectoryCoverPublisher} from './directory-cover-publisher';
 import {mountHostRoomAccess} from './room-access';
-import {parsePublicRoomRoute,parseDirectRoomLink,directRoomLink} from './public-room-link';
+import {parsePublicRoomRoute,parseDirectRoomLink,directRoomLink,shortPageLink,parseShortPageLink,expandPageLink} from './public-room-link';
+import {readPageEpoch} from './page-coordinator';
 import {ownShareReference,clipShareReference,editorPostReference} from './shared-post-reference';
 import {directViewerSession,prepareDirectViewerSession,clearDirectViewerSession} from './direct-viewer-session';
 import {createTranscriptEventSelection} from './transcript-event-selection';
@@ -3716,6 +3717,7 @@ async function leave(preserveFeed=false,deleteDisk=false,keepStory=false,viewerA
 }
 async function joinInvitation(invitation: string, forwarding = true, options: { recovery?: boolean; epoch?: number; rejoin?: boolean } = {}) {
  const resuming=!!options.recovery||(options.rejoin===true&&role==='viewer'&&invitation===lastInvitation&&!!viewerSessionKey);
+ invitation=await expandPageLink(invitation,async(room,viewer)=>(await readPageEpoch(room,viewer,{controlOrigin,signal:controller.signal})).sourceKey);
  const url = new URL(invitation);
  if (url.origin !== location.origin) throw Error('Open this invitation in its original website.');
  const params = new URLSearchParams(url.hash.slice(1)), direct = parseDirectRoomLink(url.hash);
@@ -4214,7 +4216,7 @@ const refreshPageHome=pageHome({
  open:id=>{cancelRecovery();void ui(()=>enterOwnerPage(id),true);},
  attach:invitation=>{cancelRecovery();void ui(async()=>{
   const url=new URL(invitation);
-  if(url.origin!==location.origin||!isCompleteInvitation(url.hash)||new URLSearchParams(url.hash.slice(1)).get('page')!=='1')throw Error('Paste the private invitation from a lasting page.');
+  if(url.origin!==location.origin||!isCompleteInvitation(url.hash)||!parseShortPageLink(url.hash)&&new URLSearchParams(url.hash.slice(1)).get('page')!=='1')throw Error('Paste the private invitation from a lasting page.');
   await joinInvitation(url.href,true);
   if(!currentPageConnection()||role!=='viewer')throw Error('Could not attach the keeper to this page.');
   await rememberKeeperAttachment({role:'viewer',invitation:url.href});
@@ -4565,7 +4567,7 @@ async function makeDirectRoomLink(id:string,signal:AbortSignal=new AbortControll
   const key=sourceKey,reference=post?await savedReferenceForLive(id,post):undefined;
   signal.throwIfAborted();
   if(currentPageConnection()?.roomId!==id||sourceKey!==key)throw Error('The selected page changed.');
-  return privatePageLink(location.origin,id,key,data.token,reference);
+  return reference?shortPageLink(location.origin,id,data.token,reference):privatePageLink(location.origin,id,key,data.token);
  }
  return directRoomLink(location.origin,id,data.token,post);
 }
@@ -4669,14 +4671,15 @@ selectedMediaShare=createSelectedMediaShare<SharePost,ShareMedia>({
  list:card=>'stillId' in card?programmePhotoSelection.list(card):selectedRepresentations.list(card),
  current:rep=>'picture' in rep?programmePhotoSelection.current(rep):selectedRepresentations.current(rep),
  authorized:rep=>exportPermissions.canExport(rep.binding),
- request:rep=>{if(role==='host')return exportPermissions.issueLocal(rep.binding);const source=[...chatReady].find(id=>peers.get(id)?.role==='host');return !!source&&exportPermissions.request(source,rep.binding)},
+ request:rep=>{if(role==='host')return exportPermissions.issueLocal(rep.binding,rep.kind==='video');const source=[...chatReady].find(id=>peers.get(id)?.role==='host');return !!source&&exportPermissions.request(source,rep.binding)},
  read:(rep,signal)=>'picture' in rep?programmePhotoSelection.read(rep,signal):selectedRepresentations.read(rep,signal),
  author:()=>'the room sharer',
  // Offer the Editor's headline and opening when they are still backed by current evidence (ADR-078).
  caption:card=>{if('stillId' in card)return;const post=timelineView.editorPostForClip(card.clipId);if(post&&!post.withdrawn&&post.text.trim()&&commentary.proofState(post)!=='stale')return {text:editorShareCaption(post),ai:true,shorten:post.kind!=='correction'};const e=captionFor(card);return e?{text:e.text,ai:!isRecognition(e),recognition:isRecognition(e)}:undefined},
  link:(id,signal,parent)=>'stillId' in parent?programmePhotoSelection.link(parent,signal):makeDirectRoomLink(id,signal,clipShareReference(parent)),
  autoPrepare:true,
- localConsent:()=>role==='host'?$<HTMLInputElement>('clip-export-opt-in').checked:undefined,
+ // A video only ever leaves as a file the host sends themselves (ADR-090), so pressing Send video is the consent.
+ localConsent:rep=>role==='host'?rep.kind==='video'||$<HTMLInputElement>('clip-export-opt-in').checked:undefined,
  linksDisabled:()=>hostRoomAccess.linksDisabled(roomId),
 });
 timelineView.setShareClip((card,kind,imageId)=>{
@@ -4691,6 +4694,7 @@ keptPage=mountKeptPage({
  controlOrigin,engine:()=>engine,peers:()=>[...chatReady],send:(peer,raw)=>roomMessages.send(peer,raw),
  postLink:(room,ref,signal)=>makeDirectRoomLink(room,signal,ref),
  archiveExportAllowed:()=>role==='host'&&!!currentPageConnection()?.privateKey&&$<HTMLInputElement>('clip-export-opt-in').checked,
+ archiveSendAllowed:()=>role==='host'&&!!currentPageConnection()?.privateKey,
  archiveOwnWords:e=>feed.entries.some(row=>row.own&&e.id==='text:'+(row.author||'room')+':'+row.id),
  archiveSharedTarget:()=>archiveSharedTarget,
  forwarding:selectedForwarding,storage:()=>storagePreference.desired,valid:()=>localSocialPlaybackCurrent(),

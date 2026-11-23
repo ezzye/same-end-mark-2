@@ -1,6 +1,7 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {readFile} from 'node:fs/promises';import {build} from 'esbuild';
 const src=await readFile('src/app.ts','utf8'),start=src.indexOf('async function joinInvitation('),end=src.indexOf('\nasync function renewStoryConnection',start);assert(start>=0&&end>start);
-const scaffold=`import {parseDirectRoomLink} from './src/public-room-link';
+const scaffold=`import {parseDirectRoomLink,expandPageLink} from './src/public-room-link';
+const readPageEpoch=async()=>{throw Error('no page here')},controlOrigin='';
 let archiveSharedTarget={canScroll:()=>false};
 let sharedPostInteractionVersion=0,memberHistorySelected;const document={activeElement:null},timelineView={setSharedPost:(ref,canScroll)=>{f.ref=ref;f.canScroll=canScroll}};
 const f=new Proxy({}, {get:(_t,k)=>globalThis.__directFixture[k],set:(_t,k,v)=>(globalThis.__directFixture[k]=v,true)}),location={origin:'https://example.test'},controller={signal:new AbortController().signal};let session=0,role=null,roomId='',sourceKey='',lastInvitation='',viewerSessionKey='',recoveryEpoch=0,recoveryIntent=false,wantsPlay=false,joinedRoom=undefined,retainedOwner=undefined,retainedAudio=undefined,pictureEpisodes=0,pictureLimitNotified=false,roomProfile='',leaving=false;

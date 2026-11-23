@@ -6,7 +6,7 @@ import {pageContentHash} from '../page-manifest.mjs';
 const built=await build({stdin:{contents:"export * from './src/kept-page-share';export * from './src/public-room-link';export {validSharedPost} from './src/shared-post-reference';",resolveDir:process.cwd()},
  bundle:true,platform:'node',format:'cjs',write:false});
 const mod={exports:{}};new Function('module','exports','require',built.outputFiles[0].text)(mod,mod.exports,createRequire(import.meta.url));
-const {savedReference,savedReferenceForLive,findSavedPost,savedCaption,checkedSavedLink,savedFile,privatePageLink,validSharedPost}=mod.exports;
+const {savedReference,savedReferenceForLive,findSavedPost,savedCaption,checkedSavedLink,savedFile,privatePageLink,shortPageLink,parseShortPageLink,expandPageLink,validSharedPost}=mod.exports;
 const source='a'.repeat(43),viewer='b'.repeat(43),room='A'.repeat(22);
 const story={title:'',text:'A private sentence',by:'Guest',session:'Family'};
 const entry=(id,kind='text')=>({id,kind,kept:false,sessionId:null,hash:'0'.repeat(64)});
@@ -19,11 +19,33 @@ test('the same archived post keeps its exact room-bound reference across edits a
  assert.equal(await savedReferenceForLive(room,'still:'+source+':'+source),await savedReference(room,'photo:'+source));
  assert.equal(await savedReferenceForLive(room,'clip2:'+source+':'+source+':'+'a'.repeat(64)),await savedReference(room,'clip:'+source));
 });
+test('a post link is short, carries no public key, and opens as the full invitation once the key is looked up',async()=>{
+ const ref=await savedReference(room,'clip:'+source),short=shortPageLink('https://www.sameend.com',room,viewer,ref);
+ assert.equal(short,'https://www.sameend.com/#go='+room+'.'+viewer+'.'+ref.slice(6,22));
+ assert(short.length<115,'about a line and a half in a message, down from about 260 characters');
+ assert.equal(short.includes(source),false);
+ assert.deepEqual(parseShortPageLink(new URL(short).hash),{roomId:room,viewerToken:viewer,post:ref.slice(0,22)});
+ assert.equal(parseShortPageLink('#go='+room+'.'+viewer+'.xyz'),undefined);
+ assert.equal(parseShortPageLink('#go=bad.'+viewer),undefined);
+ const asked=[],full=await expandPageLink(short,async(...args)=>{asked.push(args);return source;});
+ assert.deepEqual(asked,[[room,viewer]]);
+ assert.equal(full,privatePageLink('https://www.sameend.com',room,source,viewer,ref.slice(0,22)));
+ const long=privatePageLink('https://www.sameend.com',room,source,viewer);
+ assert.equal(await expandPageLink(long,async()=>{throw Error('not asked')}),long,'other links pass through untouched');
+ await assert.rejects(expandPageLink(short,async()=>'not a key'),/Invalid page link/);
+ const posts=[entry('clip:other','clip'),entry('clip:'+source,'clip')];
+ assert.equal(await findSavedPost(room,posts,ref.slice(0,22),()=>true),'clip:'+source,'the short reference finds the same post');
+ assert(validSharedPost(ref.slice(0,22)));assert.equal(validSharedPost(ref.slice(0,30)),false);
+});
 test('links contain only the expected viewer grant and exact post; private words need authorship',async()=>{
- const ref=await savedReference(room,'text:member:1'),url=privatePageLink('https://www.sameend.com',room,source,viewer,ref);
+ const await0=await savedReference(room,'text:member:2');
+ const ref=await savedReference(room,'text:member:1'),url=shortPageLink('https://www.sameend.com',room,viewer,ref);
  assert.equal(checkedSavedLink(url,'https://www.sameend.com',room,ref),url);
  assert.throws(()=>checkedSavedLink(url+'&hostToken=private','https://www.sameend.com',room,ref));
  assert.throws(()=>checkedSavedLink(url,'https://another-site.example',room,ref));
+ assert.throws(()=>checkedSavedLink(url,'https://www.sameend.com','B'.repeat(22),ref),'another room');
+ assert.throws(()=>checkedSavedLink(url,'https://www.sameend.com',room,await0),'another post');
+ assert.throws(()=>checkedSavedLink(privatePageLink('https://www.sameend.com',room,source,viewer,ref),'https://www.sameend.com',room,ref),'only the short form is sent');
  assert.equal(savedCaption(entry('x'),story,false),'Open this post on Same End.');
  assert.equal(savedCaption(entry('x'),story,true),story.text);
  assert.equal(savedCaption(entry('x','clip'),{...story,text:'https://example.org/?token=secret'},true),'Open this post on Same End.');
