@@ -2,7 +2,7 @@ import {validSharedPost} from './shared-post-reference';
 import {savedReferenceForLive} from './kept-page-share';
 import {mountKeptPage} from './kept-page-app';
 import {retryPageRenewal} from './kept-page-renewal';
-import {createPageOwner,openOwnerPage,openInvitedPage,privatePageLink,keeperBridge,rememberKeeperAttachment,currentPageConnection,setPageConnection,type PageConnection} from './persistent-page-entry';
+import {createPageOwner,deleteOwnerPage,openOwnerPage,openInvitedPage,privatePageLink,keeperBridge,rememberKeeperAttachment,currentPageConnection,setPageConnection,type PageConnection} from './persistent-page-entry';
 import {pageHome} from './persistent-page-home';
 import {limitPost} from './post-text';
 import {createHistoricalPassages} from './historical-passages';
@@ -87,6 +87,7 @@ import {createDirectoryCoverPublisher} from './directory-cover-publisher';
 import {mountHostRoomAccess} from './room-access';
 import {parsePublicRoomRoute,parseDirectRoomLink,directRoomLink,shortPageLink,shortenPageLink,parseShortPageLink,expandPageLink} from './public-room-link';
 import {readPageEpoch} from './page-coordinator';
+import {keeperRelease,showKeeperRelease} from './keeper-release';
 import {ownShareReference,clipShareReference,editorPostReference} from './shared-post-reference';
 import {directViewerSession,prepareDirectViewerSession,clearDirectViewerSession} from './direct-viewer-session';
 import {createTranscriptEventSelection} from './transcript-event-selection';
@@ -4222,9 +4223,20 @@ const refreshPageHome=pageHome({
   await rememberKeeperAttachment({role:'viewer',invitation:url.href});
   message('This keeper will reopen the page at startup.');
  },true);},
+ remove:(id,name)=>{
+  if(role||uiBusy||leaving){message('Leave the room before deleting it.');return}
+  if(!confirm(`Delete “${name}”? Its posts are removed from this computer, its links stop working and it leaves Home. This cannot be undone.`))return;
+  cancelRecovery();
+  void ui(async()=>{
+   const kept=await deleteOwnerPage(id,{controlOrigin});
+   message(kept?`“${name}” is deleted. ${kept}`:`“${name}” is deleted.`);
+   updateWelcomeControls();
+  },true);
+ },
  userBusy:()=>uiBusy||!!role||leaving,notice:text=>message(text)
 });
 function updateWelcomeControls(){
+ showKeeperRelease(document.getElementById('keeper-download'),keeperRelease,!!keeperBridge());
  const canHost=!!config&&(config.testMode||config.publicCreation===true||(parsePublicRoomRoute(location.search||'',location.hash).kind==='none'&&!!new URLSearchParams(location.hash.slice(1)).get('host')));
  void refreshPageHome(config?.persistentPages===1,canHost,!role&&!location.search&&!isCompleteInvitation(location.hash)&&!parseDirectRoomLink(location.hash));
  $('host-start-controls').classList.remove('hidden');

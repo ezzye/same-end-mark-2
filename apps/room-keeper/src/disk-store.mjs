@@ -37,6 +37,12 @@ export function openStore(directory) {
   return {
     close: () => db.close(), budget, usage, diskFree,
     discardStaged: room => sql("DELETE FROM objects WHERE room=? AND committed=0").run(room),
+    /** Removes a page and every byte held for it. */
+    purge(room) {
+      db.exec("BEGIN IMMEDIATE");
+      try { sql("DELETE FROM objects WHERE room=?").run(room); sql("DELETE FROM pages WHERE room=?").run(room); db.exec("COMMIT"); }
+      catch (error) { db.exec("ROLLBACK"); throw error; }
+    },
     setBudget: value => sql("UPDATE settings SET budget=?").run(value),
     pages: () => sql("SELECT room,source,manifest,partial FROM pages").all(),
     sizes: room => new Map(sql("SELECT hash,length(bytes) AS size FROM objects WHERE room=?").all(room).map(r => [r.hash,r.size])),

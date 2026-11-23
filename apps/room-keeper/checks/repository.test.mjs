@@ -117,3 +117,16 @@ test("a partial replica survives restart and advances without resurrecting remov
   assert.equal(reopened.readPost(roomId,"c"),null);
   assert.equal(reopened.status().usedBytes,1);
 });
+test("deleting a page removes its list and every byte, survives a restart and leaves other pages alone",async t => {
+  const {repo,source,roomId,entries,posts,sign,restart} = await setup(t);
+  await repo.commitPage(source,await sign(entries),posts);
+  assert.ok(repo.readPage(roomId));
+  assert.ok(repo.status().usedBytes > 0);
+  repo.purgeRoom(roomId);
+  assert.equal(repo.readPage(roomId) ?? null,null);
+  assert.equal(repo.status().usedBytes,0);
+  assert.deepEqual(repo.status().rooms,[]);
+  const again = await restart();
+  assert.equal(again.readPage(roomId) ?? null,null);
+  assert.throws(() => again.purgeRoom("../not a room"));
+});

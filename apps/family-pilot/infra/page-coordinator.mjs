@@ -1,7 +1,7 @@
 import {createHmac, randomBytes, timingSafeEqual} from 'node:crypto';
-import {pageRoomId,pageChallengeBytes,verifyPageProof,verifyPageBytes} from '../page-manifest.mjs';
+import {pageRoomId,pageChallengeBytes,pageDeleteBytes,verifyPageProof,verifyPageBytes} from '../page-manifest.mjs';
 import {approvedDirect,isListedInvite} from './room-directory.mjs';
-import {pageDirectoryKey} from './page-directory-state.mjs';
+import {pageDirectoryKey,pageInboxKey} from './page-directory-state.mjs';
 import {CHAT_ROOM_PROFILE} from '../room-profile.mjs';
 
 export const PAGE_ENDPOINT='/api/page';
@@ -59,6 +59,19 @@ export function makePageCoordinator({store,secret,epoch,requestedEpoch,now=Date.
       if (!record && !canRegister && !restored) return forbidden();
       const expiry=String(now()+challengeTtl), nonce=randomBytes(24).toString('base64url');
       return result(200,{challenge:[expiry,nonce,mac('page-challenge/1',roomId,expiry,nonce)].join('.')});
+    }
+    if (action==='delete' && shape(body,'action','roomId','challenge','signature')) {
+      // Only the page's key can delete it. The listing and waiting requests go in the same step, so the page leaves
+      // Home and its invitations stop working at once. The owner removes the key and posts on their own device.
+      if (!record || !validChallenge(roomId,body.challenge) ||
+          !await verifyPageBytes(record.sourceKey,pageDeleteBytes(body.challenge,roomId),body.signature)) return forbidden();
+      const linked=await Promise.all([pageDirectoryKey(roomId),pageInboxKey(roomId)].map(async k=>({key:k,row:await store.get(k)})));
+      const ok=await store.transact([
+        {key,expected:stored.version,remove:true},
+        ...linked.filter(l=>l.row).map(l=>({key:l.key,expected:l.row.version,remove:true})),
+        {key:'PAGE-CLAIM#'+mac('page-spent/1',body.challenge),data:{spent:true},expiresAtMs:Number(body.challenge.split('.')[0])}
+      ]);
+      return ok?result(200,{deleted:true}):conflict();
     }
     const open=action==='open';
     if (!(open?shape(body,'action','roomId','sourceKey','proof','challenge','signature',...registrationFields):

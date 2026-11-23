@@ -65,6 +65,10 @@ function proofBytes({roomId,revision,previousHash,hash}) {
 export function pageChallengeBytes(challenge, proof) {
   return encoder.encode(canonical(['same-end-page-owner/1',challenge,proof.roomId,proof.revision,proof.hash]));
 }
+/** What an owner signs to delete a page. Distinct from the bytes signed to open it. */
+export function pageDeleteBytes(challenge, roomId) {
+  return encoder.encode(canonical(['same-end-page-delete/1',challenge,roomId]));
+}
 export async function signPageBytes(privateKey,bytes) {
   return b64(await crypto.subtle.sign('Ed25519',privateKey,bytes));
 }

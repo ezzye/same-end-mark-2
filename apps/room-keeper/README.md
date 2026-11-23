@@ -24,6 +24,22 @@ Run `npm ci`, `npm test` and `npm run dist:win` on Windows x64 for a private ins
 
 Before distributing, verify the expected publisher and exercise install, restart and uninstall in a disposable Windows account. The private 0.1.0 installer built on macOS on 22 November was withdrawn after Windows detected a damaged embedded uninstaller. The app itself passed restart verification. Pass the candidate path, independently checked installer SHA256 and gate-reported uninstaller SHA256 to `scripts/test-windows-install.ps1 -Installer <exe> -InstallerSha256 <hash> -UninstallerSha256 <hash>`. Keep application smoke, uninstall and signing receipts with the exact candidate tested.
 
+## Deleting a page (0.1.1)
+
+When the owner deletes a page on Home, the web app asks the keeper to remove that page's signed list and every byte held for it (`purgeRoom`). A keeper older than 0.1.1 has no such call: the page is still deleted at the coordinator and the owner key is removed, and Home says the app needs updating to clear its disk.
+
+## Publishing a release
+
+Nothing is offered on Home until a release is filled in at `apps/family-pilot/src/keeper-release.ts`. In order:
+
+1. Build on each system: `npm run release:mac` on an Apple silicon Mac, `npm run release:win` on Windows x64. An installer built on the wrong system is not to be shipped (the 22 November Windows installer built on macOS had a damaged uninstaller).
+2. Sign and verify: notarise and staple the DMG; `npm run verify:release -- <app> <installer>` on both.
+3. Install each on a clean account. Open a page, restart the computer, check the page returns. On Windows also uninstall.
+4. Put the two installers somewhere anyone can download over https. The source repository is private, so its Releases page will not do: use a public releases repository or the site's own storage.
+5. Record `shasum -a 256` of each file.
+6. Set `keeperRelease` in `keeper-release.ts` to the version, the two addresses, the two checksums, and `signed: true` only if both are signed. Release the site in the usual way.
+7. Tag `keeper-vX.Y.Z`. "Check for updates…" reads tags from the private repository, so it only works for someone signed in to it; point it at the public place when there is one.
+
 ## Distribution and update checks
 
 “Check for updates…” in the tray shows the installed version and checks recent releases in the official Same End GitHub repository for stable `keeper-vMAJOR.MINOR.PATCH` tags. It opens a release in the browser only when selected. A private repository requires appropriate access in that browser. The keeper installs nothing from the network.

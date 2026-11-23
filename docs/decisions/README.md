@@ -132,3 +132,4 @@ These decisions are proposed for Mark 2. “Accepted baseline” means the docum
 - [ADR-096 · A reader keeps the page while it updates](096-a-reader-keeps-the-page-while-it-updates.md)
 - [ADR-097 · Everything on the page reaches a reader](097-everything-on-the-page-reaches-a-reader.md)
 - [ADR-098 · Short post links, and the owner’s Send video](098-short-post-links-and-the-owners-send-video.md)
+- [ADR-099 · Deleting a page, and offering the desktop app](099-deleting-a-page-and-offering-the-app.md)

@@ -1,7 +1,7 @@
 import {keeperBridge,keeperAttachment,listOwnerPages,clearKeeperAttachment} from './persistent-page-entry';
 
 export function pageHome(actions:{
-  create:(name:string)=>void;open:(id:string)=>void;attach:(invitation:string)=>void;userBusy:()=>boolean;notice:(text:string)=>void;
+  create:(name:string)=>void;open:(id:string)=>void;attach:(invitation:string)=>void;remove:(id:string,name:string)=>void;userBusy:()=>boolean;notice:(text:string)=>void;
 }) {
   const el=<T extends HTMLElement>(id:string)=>document.getElementById(id) as T|null;
   const area=el('lasting-pages'),select=el<HTMLSelectElement>('saved-pages');
@@ -9,6 +9,7 @@ export function pageHome(actions:{
   const button=(id:string,fn:()=>void)=>el(id)?.addEventListener?.('click',fn);
   button('page-create',()=>actions.create(el<HTMLInputElement>('page-name')?.value??''));
   button('page-return',()=>{if(select?.value)actions.open(select.value);});
+  button('page-delete',()=>{const chosen=select?.selectedOptions?.[0];if(chosen?.value)actions.remove(chosen.value,chosen.textContent||'this room');});
   button('keeper-attach',()=>actions.attach(el<HTMLInputElement>('keeper-invitation')?.value.trim()??''));
   button('keeper-detach',()=>{void clearKeeperAttachment().then(()=>{const b=el('keeper-detach');if(b)b.hidden=true;actions.notice('The keeper will open Home next time.');}).catch(()=>actions.notice('Could not change the keeper startup setting.'));});
   return async (available:boolean,canCreate:boolean,tryStartup:boolean)=>{

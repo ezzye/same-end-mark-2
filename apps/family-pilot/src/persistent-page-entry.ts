@@ -1,7 +1,7 @@
 import {openKeptPageStore,recoverKeptPageHead} from './kept-page-store';
 import {createSourceIdentity} from './authority';
 import {pageRoomId,signPageManifest,verifyPageManifest,type PageManifest} from '../page-manifest.mjs';
-import {readPageHead,openPageEpoch,publishPageHead,readPageEpoch,type PageOptions} from './page-coordinator';
+import {readPageHead,openPageEpoch,publishPageHead,readPageEpoch,deletePage,type PageOptions} from './page-coordinator';
 
 export type PageConnection={roomId:string;sourceKey:string;privateKey?:CryptoKey;viewerToken:string;hostToken?:string;manifest?:PageManifest};
 type SavedOwner={roomId:string;sourceKey:string;privateKey:CryptoKey;manifest:PageManifest;name:string;registration?:string};
@@ -58,6 +58,22 @@ export async function rememberOwnerPageManifest(roomId:string,manifest:PageManif
       if(latest && manifest.revision>latest.manifest.revision)store.put({...latest,manifest});
     };
   });
+}
+/**
+ * Deletes a page this browser owns. The coordinator forgets it first, so its links stop working and it leaves Home;
+ * then the posts and the owner key are removed from this device. There is no undo.
+ */
+export async function deleteOwnerPage(roomId:string,options:PageOptions={}) {
+  const owner=await readOwner(roomId);
+  if(!owner)throw Error('This browser does not hold the owner key for that page.');
+  try{await deletePage(roomId,owner.privateKey,options);}
+  catch(error){if((error as {status?:number}).status!==403||await readPageHead(roomId,options))throw error;}
+  const attached=await keeperAttachment().catch(()=>undefined);
+  if(attached?.role==='owner'&&attached.roomId===roomId)await clearKeeperAttachment();
+  let kept='';
+  try{await (await openKeptPageStore()).purgeRoom(roomId);}catch(error){kept=(error as Error).message;}
+  await transaction<void>('owners','readwrite',store=>{store.delete(roomId);});
+  return kept;
 }
 export {privatePageLink} from './public-room-link';
 export async function openOwnerPage(roomId:string,options:PageOptions={}) {

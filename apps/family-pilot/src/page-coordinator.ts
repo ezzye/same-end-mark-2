@@ -1,4 +1,4 @@
-import {pageProof,pageChallengeBytes,signPageBytes,verifyPageManifest,type PageManifest,type PageHead} from '../page-manifest.mjs';
+import {pageProof,pageChallengeBytes,pageDeleteBytes,signPageBytes,verifyPageManifest,type PageManifest,type PageHead} from '../page-manifest.mjs';
 import {CHAT_ROOM_PROFILE} from '../room-profile.mjs';
 import {readControlOrigin,roomRequestUrl} from './control-origin';
 export type PageOptions={controlOrigin?:string; createKey?:string; registration?:string; signal?:AbortSignal; fetch?:typeof fetch};
@@ -26,4 +26,11 @@ export async function openPageEpoch(sourceKey:string,privateKey:CryptoKey,manife
   const {challenge}=await request<{challenge:string}>({action:'challenge',roomId,...registered},options);
   const signature=await signPageBytes(privateKey,pageChallengeBytes(challenge,proof));
   return request<OwnerEpoch>({action:'open',roomId,sourceKey,proof,challenge,signature,...registered},options);
+}
+/** Asks the coordinator to forget a page. Only the page's own key can sign the request. */
+export async function deletePage(roomId:string,privateKey:CryptoKey,options?:PageOptions):Promise<void> {
+  const {challenge}=await request<{challenge:string}>({action:'challenge',roomId},options);
+  const signature=await signPageBytes(privateKey,pageDeleteBytes(challenge,roomId));
+  const answer=await request<{deleted?:boolean}>({action:'delete',roomId,challenge,signature},options);
+  if(answer.deleted!==true)throw Error('The page was not deleted.');
 }

@@ -30,7 +30,7 @@ export function attachBridge(app, ipc, getWindow, home) {
   };
   worker.on("error", error => { console.error("Room storage failed:", error.message); stop(); });
   worker.on("exit",stop);
-  for (const method of ["status","setBudget","readPage","readPost","readAsset","putAsset","discardStaged","prepareReplica","hasContent","heldContent","putReplicaContent","planPage","commitPage"]) {
+  for (const method of ["status","setBudget","readPage","readPost","readAsset","putAsset","discardStaged","purgeRoom","prepareReplica","hasContent","heldContent","putReplicaContent","planPage","commitPage"]) {
     ipc.handle("keeper:"+method, (event,...args) => {
       if (!ownerFrame(event,getWindow(),home)) throw Error("Only the keeper window can open room storage.");
       if (failed || pending.size >= 16) throw Error("Room storage is unavailable or busy.");

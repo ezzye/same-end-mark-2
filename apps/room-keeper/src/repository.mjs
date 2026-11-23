@@ -111,6 +111,8 @@ export async function openRepository(directory, authority) {
       if (!store.has(room,hash)) store.receive(room,hash,bytes);
     },
     discardStaged(room) { get(room); store.discardStaged(room); },
+    /** The owner deleted this page. A damaged copy can be removed too. */
+    purgeRoom(room) { checkedRoom(room); store.purge(room); pages.delete(room); damaged.delete(room); },
     putAsset(room,hash,bytes) {
       get(room);
       if (typeof hash !== "string" || !hashSyntax.test(hash)) throw Error("Invalid asset hash.");

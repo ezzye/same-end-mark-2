@@ -13,6 +13,8 @@ export interface KeptPageStore {
   heldContent(roomId:string,hashes?:readonly string[]):Promise<Set<string>>;
   putReplicaContent(roomId:string,headHash:string,hash:string,bytes:Uint8Array,preserveExisting?:boolean):Promise<unknown>;
   discardStaged(roomId:string):Promise<unknown>;
+  /** Removes a page and everything held for it from this device. */
+  purgeRoom(roomId:string):Promise<unknown>;
   commitPage(source:string,page:PageManifest,posts?:PostBytes[],expected?:PageHead):Promise<unknown>;
   planPage(source:string,page:PageManifest,posts?:PostBytes[]):Promise<{removeIds:string[];fits:boolean}>;
 }
@@ -140,6 +142,7 @@ function browserArchive(back:ArchiveBackend,transient=false):KeptPageStore {
         io.put(h,bytes);io.save({...r,sizes:{...sizes,[h]:bytes.length}});
       });
     },
+    purgeRoom:room=>{if(!roomValid(room))throw Error('Invalid room');return back.purge(room);},
     async discardStaged(room) {
       return back.change(room,(r,_s,io)=>{
         const keep=new Set(r.page?.entries.flatMap(refs)),sizes={...r.sizes};
@@ -150,10 +153,12 @@ function browserArchive(back:ArchiveBackend,transient=false):KeptPageStore {
     planPage:(s,p,b=[])=>candidate(s,p,b,false),commitPage:(s,p,b=[],head)=>candidate(s,p,b,true,head)};
 }
 export async function openKeptPageStore():Promise<KeptPageStore>{
-  type NativeStore=Omit<KeptPageStore,'heldContent'>&{heldContent?:(room:string,hashes?:readonly string[])=>Promise<string[]>};
+  type NativeStore=Omit<KeptPageStore,'heldContent'|'purgeRoom'>&{purgeRoom?:(room:string)=>Promise<unknown>;heldContent?:(room:string,hashes?:readonly string[])=>Promise<string[]>};
   const native=(globalThis as typeof globalThis & {sameEndKeeper?:NativeStore}).sameEndKeeper;
   if(!native)return browserArchive(await openKeptPageBackend());
-  return {...native,async heldContent(room,hashes){
+  return {...native,
+    purgeRoom:room=>native.purgeRoom?native.purgeRoom(room):Promise.reject(Error('Update the Same End app to clear this page from its disk.')),
+    async heldContent(room,hashes){
     if(native.heldContent)return new Set(await native.heldContent(room,hashes));
     // Older installed keepers expose only a single-hash index lookup.
     const requested=new Set(hashes??(await native.readPage(room))?.entries.flatMap(refs));
