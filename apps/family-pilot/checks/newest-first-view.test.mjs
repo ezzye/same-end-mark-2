@@ -97,7 +97,7 @@ test('a delivery hold preserves the visible earlier-audio controls while its med
  const f=fixture(),sound={key:'audio:one',type:'audio',value:{clipId:'one',durationMs:10000,issuedAtMs:1000,audioDescriptor:{lengthBytes:1000}}};
  const api=createTimelineView(f.timeline,new f.Element(),f.latest,()=>({local:true,available:1,busy:false}),()=>{},undefined,()=>false,undefined,undefined,undefined,undefined,undefined,{audioState:()=>({local:true,available:1,busy:false}),playAudio(){}});
  api.render([clip,sound]);const wrapper=new f.Element(),audio=new f.Element('audio');wrapper.id='audio-playback';audio.id='clip-audio-player';audio.hidden=true;audio.currentSrc='blob:sound';audio.paused=false;wrapper.append(audio);api.audioMediaTarget('one').append(wrapper);f.player=wrapper;f.panel.classList.add('media-following');const top=wrapper.getBoundingClientRect().top;let hidden=true;const note={get hidden(){return hidden},set hidden(v){hidden=v;f.reflow=v?0:60}};
- api.setDeliveryHold(note,true);assert.equal(wrapper.getBoundingClientRect().top,top);api.setDeliveryHold(note,false);assert.equal(wrapper.getBoundingClientRect().top,top);assert.equal(audio.hidden,true);assert.equal(audio.currentSrc,'blob:sound');
+ api.setFeedNoticeVisible(note,true);assert.equal(wrapper.getBoundingClientRect().top,top);api.setFeedNoticeVisible(note,false);assert.equal(wrapper.getBoundingClientRect().top,top);assert.equal(audio.hidden,true);assert.equal(audio.currentSrc,'blob:sound');
 });
 
 test('owned layout revealing an unseen arrival prunes the counter without inventing reader intent',()=>{
@@ -132,7 +132,7 @@ test('typing in the pinned composer preserves visible playing or paused media wi
   assert.equal(f.api.mediaTarget({clipId:'one'}),target);assert.equal(video.parentElement,playback);assert.equal(playback.parentElement,target);assert.equal(video.moves,moves);assert.equal(row.moves,rowMoves);
   assert.deepEqual([video.currentSrc,video.currentTime,video.paused,video.muted],['blob:existing',4,paused,true]);assert.equal(f.doc.activeElement,f.input);assert.deepEqual([f.input.value,f.input.selectionStart,f.input.selectionEnd],['Keep this draft',3,6]);
   let hidden=true;const note={get hidden(){return hidden},set hidden(value){hidden=value;f.reflow=value?0:60}};
-  f.api.setDeliveryHold(note,true);assert.equal(video.getBoundingClientRect().top,top);f.api.setDeliveryHold(note,false);assert.equal(video.getBoundingClientRect().top,top);
+  f.api.setFeedNoticeVisible(note,true);assert.equal(video.getBoundingClientRect().top,top);f.api.setFeedNoticeVisible(note,false);assert.equal(video.getBoundingClientRect().top,top);
  }
 });
 
@@ -158,7 +158,7 @@ test('deliberate reading keeps priority over a visible paused video while typing
   f.api.layoutMedia(()=>{mediaOffset=60});assert.equal(reading.getBoundingClientRect().top,top,'an independent media layout change must not move the reader');
   f.api.render([...initial,message('new')]);assert.equal(reading.getBoundingClientRect().top,top,'prepend preserves the reader rather than preferring the paused video');
   let hidden=true;const note={get hidden(){return hidden},set hidden(value){hidden=value;mediaOffset=value?60:100}};
-  f.api.setDeliveryHold(note,true);assert.equal(reading.getBoundingClientRect().top,top,'delivery layout keeps the reader priority');f.api.setDeliveryHold(note,false);assert.equal(reading.getBoundingClientRect().top,top);
+  f.api.setFeedNoticeVisible(note,true);assert.equal(reading.getBoundingClientRect().top,top,'delivery layout keeps the reader priority');f.api.setFeedNoticeVisible(note,false);assert.equal(reading.getBoundingClientRect().top,top);
   assert.equal(video.parentElement,playback);assert.equal(playback.parentElement,target);assert.deepEqual([video.currentSrc,video.currentTime,video.paused],['blob:paused',8,true]);assert.equal(f.doc.activeElement,f.input);assert.deepEqual([f.input.value,f.input.selectionStart,f.input.selectionEnd],['Reading and writing',5,8]);
  }
 });
@@ -178,7 +178,7 @@ test('collapsing a delivery note near document end avoids native clamping withou
   f.y=600;f.doc.activeElement=f.input;f.input.value='Keep the audio draft';f.input.selectionStart=3;f.input.selectionEnd=7;f.emit('focusin',{target:f.input});f.emit('input',{target:f.input});
   const before=wrapper.getBoundingClientRect().top,calls=f.calls;let hidden=false;
   const note={closest:()=>host,get hidden(){return hidden},set hidden(value){hidden=value;noteHeight=value?0:49;host.getBoundingClientRect();if(userScroll)f.y=500}};
-  api.setDeliveryHold(note,false);readLayout();
+  api.setFeedNoticeVisible(note,false);readLayout();
   assert.equal(note.hidden,true);assert.deepEqual([minHeight,minPriority],['900px','important'],'the exact previous inline style is restored');assert.equal(height(),1000,'no height reservation remains');
   if(userScroll){assert.equal(f.y,500);assert.equal(f.calls,calls,'real intervening scrolling is still rejected by the anchor guard')}
   else{assert.equal(clamps,0,'temporary height prevents the premature max-scroll clamp');assert.equal(f.y,551);assert.equal(wrapper.getBoundingClientRect().top,before)}

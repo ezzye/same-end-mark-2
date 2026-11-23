@@ -4,7 +4,7 @@ import {isPersistentComposerControl} from './room-composer-layout';
 type TimelineEdge='start'|'end';
 type Snapshot={surface:'document'|'element';container:HTMLElement;viewport:Window;position:number;anchor?:Element;anchorTop?:number;edge:TimelineEdge;atStart:boolean;atBottom:boolean;focused:boolean;mediaFollowing:boolean;anchorFromCentre:boolean};
 const rectVisible=(rect:DOMRect,top:number,bottom:number)=>rect.bottom>top&&rect.top<bottom&&rect.height>0;
-export function captureTimelineScroll(container:HTMLElement,candidates:readonly Element[],preferReaderAnchor=false,edge:TimelineEdge='end'):Snapshot|undefined {
+export function captureTimelineScroll(container:HTMLElement,candidates:readonly Element[],preferReaderAnchor=false,edge:TimelineEdge='end',disappearing?:Element):Snapshot|undefined {
  const doc=container.ownerDocument,viewport=doc?.defaultView;if(!viewport)return;
  const overflow=viewport.getComputedStyle(container).overflowY;
  const surface=container.scrollHeight>container.clientHeight&&['auto','scroll','overlay'].includes(overflow)?'element':'document';
@@ -14,7 +14,8 @@ export function captureTimelineScroll(container:HTMLElement,candidates:readonly 
  const {top,bottom,left,right}=readableViewport(container);
  const score=doc.getElementById?.('scoreboard');
  const focusBounds=score?.contains(active)?{top:0,bottom:height}:container.contains?.(active)?{top,bottom}:readableViewport(container,false,active||undefined);
- const focused=!!activeRect&&rectVisible(activeRect,focusBounds.top,focusBounds.bottom);
+ const willDisappear=(node:Element|null)=>!!node&&!!disappearing&&(node===disappearing||disappearing.contains?.(node));
+ const focused=!willDisappear(active)&&!!activeRect&&rectVisible(activeRect,focusBounds.top,focusBounds.bottom);
  const visible=candidates.filter(node=>node.isConnected).map(node=>({node,rect:node.getBoundingClientRect()})).filter(x=>x.rect.height>0&&x.rect.bottom>top&&x.rect.top<bottom);
  // Use the card at the centre of the visible reading area, not the top of
  // a tall preceding card whose bottom can grow while its top stays still.
@@ -31,7 +32,7 @@ export function captureTimelineScroll(container:HTMLElement,candidates:readonly 
   const panel=container.closest('#session-panel'),hit=doc.elementFromPoint(centreX,centre);
   const latest=doc.getElementById?.('timeline-latest');
   const hitFloatingControl=latest?.dataset?.floating==='true'&&(hit===latest||!!hit&&latest.contains(hit));
-  if(!hitFloatingControl){
+  if(!hitFloatingControl&&!willDisappear(hit)){
    const inPanel=!!hit&&!!panel?.contains(hit);
    const row=inPanel?visible.find(item=>item.node===hit||item.node.contains(hit!))?.node:undefined;
    const structural=hit?.matches?.('#session-panel,#room-main,#room-feed,#room-stream,#room-rail,#room-timeline');
