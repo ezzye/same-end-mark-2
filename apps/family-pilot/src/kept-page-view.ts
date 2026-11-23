@@ -6,9 +6,9 @@ import {showPostText} from './post-text';
 type Action='keep'|'unkeep'|'remove'|'session';
 type Options=SavedShareHooks & {roomId:string;
  list:HTMLElement; controls:HTMLElement; owner:boolean; preserveReading?:(change:()=>void)=>void;currentDisplay?:()=>boolean;
- readPost:(id:string)=>Promise<Uint8Array|null>;asset:(hash:string)=>Promise<Uint8Array|null>;
- /** The files this device holds, and whether a connected peer can supply the rest. */
- held:()=>Promise<Set<string>>;reachable:()=>boolean;
+ readPost:(id:string,requested:boolean)=>Promise<Uint8Array|null>;asset:(hash:string,localOnly?:boolean)=>Promise<Uint8Array|null>;
+ /** A current-page offer does not identify the files a peer holds. */
+ held:(hashes:readonly string[])=>Promise<Set<string>>;reachable:()=>boolean;
  change:(id:string,action:Action)=>Promise<void>;budget:(value:number)=>Promise<void>;
  sound:(player:HTMLMediaElement|null)=>void;muted:()=>boolean;liveMedia:(id:string)=>boolean;
 };
@@ -24,6 +24,7 @@ export function createPageView(o:Options) {
  const clipLinks=new Map<string,HTMLButtonElement>();
  const cards=new Map<string,Card>(), cached=new Map<string,PageStory>(), tools=new Map<string,HTMLDetailsElement>();
  let live=new Map<string,HTMLElement>();
+ let held=new Set<string>(),inventoryScope='',readingInventory=false,inventoryDirty=false;
  let selectedId:string|undefined,selectedRef='',scrolled=false,searchEpoch=0,searchKey='';
  let marked:HTMLElement|undefined;
  const sharing=savedPostShare({...o,read:o.asset,current:entry=>!closed&&o.currentDisplay?.()!==false&&!!page?.entries.some(e=>e.id===entry.id&&e.hash===entry.hash&&
@@ -70,6 +71,7 @@ export function createPageView(o:Options) {
    selection=undefined;
    player?.pause();
    if(player && playing===player){playing=null;o.sound(null);}
+   if(card.url){URL.revokeObjectURL(card.url);card.url=undefined;}
    showPlay(card);
    if(!windowEntries(page).some(entry=>entry.id===card.entry.id)){
      card.el.hidden=true;
@@ -94,13 +96,17 @@ export function createPageView(o:Options) {
  const observer=typeof IntersectionObserver==='function'?new IntersectionObserver(items=>{
    for(const item of items)if(item.isIntersecting){const card=cards.get((item.target as HTMLElement).dataset.savedPost!);if(card)void loadPicture(card);}
  },{rootMargin:'160px'}):undefined;
- async function mediaUrl(card:Card,current:()=>boolean){
+ const displayCurrent=()=>!closed&&o.currentDisplay?.()!==false;
+ const updating='The page is updating. Try again shortly.';
+ async function mediaUrl(card:Card,current:()=>boolean,localOnly=false){
+   if(!displayCurrent())throw Error(updating);
    if(card.url)return card.url;
    const parts:ArrayBuffer[]=[];
    let total=0;
    for(const hash of card.entry.assets??[]){
-     const bytes=await o.asset(hash);
+     const bytes=await o.asset(hash,localOnly);
      if(!current())return;
+     if(!displayCurrent())throw Error(updating);
      if(!bytes)throw Error('This file is waiting for a peer. Try again when someone with a copy is here.');
      total+=bytes.byteLength;
      if(total>32*1024*1024)throw Error('Saved media is too large to play here.');
@@ -109,35 +115,73 @@ export function createPageView(o:Options) {
    card.url=URL.createObjectURL(new Blob(parts,{type:card.story.mime}));
    return card.url;
  }
- async function loadPicture(card:Card){
+ async function loadPicture(card:Card,localOnly=true){
    if(card.loading||card.url||!card.entry.assets?.length||card.story.mime!=='image/jpeg')return;
+   if(localOnly&&!allHeld(card))return;
    card.loading=true;
    const current=()=>!closed&&cards.get(card.entry.id)===card;
    try{
-     const url=await mediaUrl(card,current);
+     const url=await mediaUrl(card,current,localOnly);
      if(!url||!current())return;
      const img=el('img');img.alt=card.story.text||'Photo from the programme';img.src=url;
      card.media.replaceChildren(img);
-   }catch{/* A new intersection or page update can retry the picture. */}
+   }catch(error){if(!localOnly&&current())say((error as Error).message);}
    finally{card.loading=false;}
  }
  function showPlay(card:Card){
-   const play=button('',()=>void playSaved(card));play.dataset.savedPlay='';
-   card.media.replaceChildren(play);
-   readiness(card,card.url?undefined:new Set());
-   void o.held().then(held=>readiness(card,held)).catch(()=>{});
+   const play=button('',()=>void playSaved(card)),detail=el('small');
+   play.dataset.savedPlay='';detail.className='kept-media-status';
+   card.media.replaceChildren(play,detail);
+   readiness(card);
  }
- /** A filled button plays at once. An outlined one has to fetch the file first, and says whether it can. */
- function readiness(card:Card,held?:Set<string>){
+ const allHeld=(card:Card)=>!!card.entry.assets?.length&&card.entry.assets.every(hash=>held.has(hash));
+ function readiness(card:Card){
    const play=card.media.querySelector<HTMLButtonElement>(':scope > button[data-saved-play]');
    if(!play)return;
-   const video=card.story.mime==='video/mp4',ready=!held||(card.entry.assets??[]).every(hash=>held.has(hash));
-   play.className=ready?'kept-ready':'secondary';
-   play.dataset.savedPlay=ready?'ready':o.reachable()?'fetch':'waiting';
-   play.textContent=ready?(video?'Play video':'Listen'):video?'Get video':'Get audio';
-   play.title=ready?'':o.reachable()?'Not on this device yet. Press to fetch it.':'Not on this device yet. It arrives when someone with a copy is here.';
+   const video=card.story.mime==='video/mp4',current=displayCurrent();
+   const ready=current&&allHeld(card),reachable=current&&o.reachable();
+   const words=ready?'':!current?'Page updating':reachable?'Copy not confirmed. Press to check.':'Waiting for someone with a copy';
+   const detail=card.media.querySelector<HTMLElement>(':scope > .kept-media-status');
+   const state=ready?'ready':reachable?'checking':'waiting';
+   if(play.dataset.savedPlay!==state){
+     play.className=ready?'kept-ready':'secondary';
+     play.dataset.savedPlay=state;
+   }
+   const label=ready?(video?'Play video':'Listen'):video?'Get video':'Get audio';
+   if(play.textContent!==label)play.textContent=label;
+   if(detail&&detail.textContent!==words)detail.textContent=words;
+ }
+ function paintAvailability(retryPictures=false){
+   preserveReading(()=>{
+     for(const card of cards.values()){
+       readiness(card);
+       if(retryPictures&&allHeld(card)&&card.story.mime==='image/jpeg'&&card.el.isConnected&&!card.el.hidden&&!card.url){
+         const box=card.el.getBoundingClientRect();
+         if(box.bottom>=-160&&box.top<=innerHeight+160)void loadPicture(card);
+       }
+     }
+   });
+ }
+ function availability(){
+   if(closed)return;
+   paintAvailability();
+   inventoryDirty=true;
+   if(readingInventory)return;
+   readingInventory=true;
+   void (async()=>{
+     try{
+       while(inventoryDirty&&!closed){
+         inventoryDirty=false;
+         const scope=inventoryScope;
+         const hashes=[...new Set(windowEntries(page).flatMap(entry=>entry.assets??[]))];
+         const next=hashes.length?await o.held(hashes).catch(()=>new Set<string>()):new Set<string>();
+         if(!closed&&scope===inventoryScope){held=next;paintAvailability(true);}
+       }
+     }finally{readingInventory=false;}
+   })();
  }
  async function playSaved(card:Card){
+   if(!displayCurrent()){say(updating);return;}
    releasePlayback();
    const request:PlaybackRequest={card};
    selection=request;
@@ -150,12 +194,13 @@ export function createPageView(o:Options) {
    try{
      const url=await mediaUrl(card,current);
      if(!url||!current())return;
+     if(!displayCurrent())throw Error(updating);
      const player=isVideo?el('video'):el('audio');
      request.player=player;
      player.controls=true;player.setAttribute('playsinline','');player.setAttribute('controlsList','nodownload');
      player.preload='metadata';player.muted=o.muted();
      player.addEventListener('play',()=>{
-       if(!current()){player.pause();return;}
+       if(!current()||!displayCurrent()){player.pause();return;}
        if(player.paused)return;
        playing=player;o.sound(player);player.muted=o.muted();
      });
@@ -199,7 +244,8 @@ export function createPageView(o:Options) {
    const card:Card={el:row,media:slot,entry:e,story:s,dispose:()=>{observer?.unobserve(row);if(selection?.card===card)releasePlayback();if(card.url)URL.revokeObjectURL(card.url);row.remove();}};
    if(e.assets?.length&&s.mime){
      if(s.mime==='image/jpeg'){
-       const waiting=el('span','Picture on its way');waiting.className='kept-waiting';slot.append(waiting);
+       const waiting=el('span','Waiting for a picture copy');waiting.className='kept-waiting';
+       slot.append(waiting,button('Load picture',()=>void loadPicture(card,false)));
        if(observer)observer.observe(row);else queueMicrotask(()=>void loadPicture(card));
      }
      else showPlay(card);
@@ -259,6 +305,8 @@ export function createPageView(o:Options) {
  async function update(next:PageManifest|null){
    const generation=++version;page=next;sharedEntry(next);if(!next)mark();
    const entries=windowEntries(next),wanted=new Map(entries.map(e=>[e.id,e]));
+   const scope=(next?.hash??'')+' '+entries.map(e=>e.id).join(' ');
+   if(scope!==inventoryScope){inventoryScope=scope;availability();}
    preserveReading(()=>{
     for(const [id,card] of cards)if(wanted.get(id)?.hash!==card.entry.hash||(wanted.get(id)?.assets??[]).join(',')!==(card.entry.assets??[]).join(',')){card.dispose();cards.delete(id);}
     for(const [id,link] of clipLinks)if(!wanted.has(id)){link.remove();clipLinks.delete(id);}
@@ -268,7 +316,7 @@ export function createPageView(o:Options) {
    });
    for(const e of [...entries].reverse()){
      let story=cached.get(e.hash);
-     if(!story){try{const bytes=await o.readPost(e.id);if(closed||generation!==version)return;if(!bytes)continue;story=decodeStory(bytes);cached.set(e.hash,story);}catch{continue}}
+     if(!story){try{const bytes=await o.readPost(e.id,e.id===selectedId);if(closed||generation!==version)return;if(!bytes)continue;story=decodeStory(bytes);cached.set(e.hash,story);}catch{continue}}
      if(!cards.has(e.id))cards.set(e.id,make(e,story));
      const card=cards.get(e.id)!;
      if(story.mime==='image/jpeg'&&card.el.isConnected&&!card.el.hidden&&!card.url){
@@ -277,11 +325,8 @@ export function createPageView(o:Options) {
      // Publish readable content as it arrives, independently of older clips.
      if(!live.has(e.id)&&!cards.get(e.id)!.el.isConnected)preserveReading(arrange);
    }
-   if(generation!==version)return;
-   preserveReading(arrange);
-   const held=await o.held().catch(()=>undefined);
-   if(held&&generation===version)for(const card of cards.values())readiness(card,held);
+   if(generation===version)preserveReading(arrange);
  }
- return {update,say,storage,pause,syncSound,live(nodes:Map<string,HTMLElement>){live=nodes;arrange();},
+ return {update,availability,say,storage,pause,syncSound,live(nodes:Map<string,HTMLElement>){live=nodes;arrange();},
    close(){closed=true;version++;searchEpoch++;sharing.close();mark();observer?.disconnect();pause();for(const c of cards.values())c.dispose();for(const menu of tools.values())menu.remove();for(const link of clipLinks.values())link.remove();for(const e of live.values()){e.removeAttribute('data-kept-replaced');e.querySelector(':scope > .kept-session')?.remove();}more.remove();o.controls.replaceChildren();o.controls.hidden=true;}};
 }

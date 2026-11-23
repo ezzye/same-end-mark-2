@@ -5,6 +5,7 @@ if (process.isMainFrame) {
     status: invoke("status"), setBudget: invoke("setBudget"),
     readPage: invoke("readPage"), readPost: invoke("readPost"), readAsset: invoke("readAsset"),
     prepareReplica: invoke("prepareReplica"), hasContent: invoke("hasContent"), putReplicaContent: invoke("putReplicaContent"),
+    heldContent: invoke("heldContent"),
     putAsset: invoke("putAsset"), discardStaged: invoke("discardStaged"), planPage: invoke("planPage"), commitPage: invoke("commitPage"),
   }));
 }

@@ -43,9 +43,11 @@ test("signed page, separately stored shared media, pin, session removal and veri
   assert.equal(repo.status().budgetBytes,5_000_000_000);
   repo.putAsset(roomId,hash,media);
   assert.equal(repo.readAsset(roomId,hash),null);
+  assert.deepEqual(repo.heldContent(roomId,[hash]),[]);
   const first = await sign(entries);
   await repo.commitPage(source,first,posts);
   assert.deepEqual(repo.readAsset(roomId,hash),media);
+  assert.deepEqual(repo.heldContent(roomId,[hash,hash,entries[0].hash,"missing"]),[hash,entries[0].hash]);
   assert.equal(repo.status().usedBytes,media.length+3);
   repo.setBudget(media.length+2);
   assert.deepEqual((await repo.planPage(source,first)).removeIds,["b"]);
@@ -59,6 +61,7 @@ test("signed page, separately stored shared media, pin, session removal and veri
   assert.equal(reopened.readPage(roomId).hash,third.hash);
   assert.deepEqual(reopened.readPost(roomId,"a"),posts[0].bytes);
   assert.equal(reopened.readAsset(roomId,hash),null);
+  assert.deepEqual(reopened.heldContent(roomId),[entries[0].hash]);
   assert.equal(reopened.status().usedBytes,1);
   assert.equal(reopened.status().budgetBytes,media.length+2);
 });

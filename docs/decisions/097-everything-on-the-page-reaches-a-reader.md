@@ -10,14 +10,14 @@
 
 ## Decision
 
-- The page asks the room for its current engine on every transfer (`src/current-engine.ts`). Nothing that outlives a connection may keep an engine.
-- A reader fetches the whole page in the background: posts, then pictures, then sound, then video, newest first. A reader who is not keeping a full copy stops fetching sound and video when its store has less than two file parts free, so held pictures are not pushed out. Pressing a card still fetches that file at once.
-- A sound or video card shows its state. Filled button, "Play video" or "Listen": the file is on this device. Outlined, "Get video" or "Get audio": it is not here yet and a connected peer can supply it. Dashed outline: nobody with a copy is here. A picture that has not arrived shows "Picture on its way".
+Resolve the active peer engine on each transfer. On a reconnect, forget the old peer sessions and request fresh offers. Continue to verify the coordinator revision, the signed list and file hashes. A removed post loses transfer authority as soon as the new head is known.
 
-A reader in a tab without storage has a 64 MB store, so a long page will not all fit; the newest fit first and the rest stay "Get".
+Readers copy post text first, then pictures, audio and video, newest first within each class. A reader considers every entry in the signed list. One missing object cannot block another. A second willing peer can supply the parts the first lacks. Requests are paced and a background write cannot evict an existing file. A size estimate from one peer applies only to that peer. If an object will not fit, continue with smaller objects. The reader's automatic media preferences apply. A deliberate Get can use verified bytes for playback when a durable store is full.
+
+A filled **Play video** or **Listen** control means this device holds all the file parts or has already assembled the file. An outlined **Get** can ask a connected peer offering the current page. A dashed **Get** waits for a peer. Partial replicas can offer a page, so a page offer alone cannot establish that the peer holds every part. Pictures also show a waiting state. Receiving media never starts playback without a reader action.
+
+A reader with temporary storage off uses a bounded memory store. Longer pages can exceed its capacity. Opening a file across the network requires a reachable copy. Existing signed pages and previously installed keeper bridges remain compatible.
 
 ## Verification
 
-`checks/kept-page-replica.test.mjs`, three new tests: every file reaches a reader without being asked for; a reader short of room keeps its pictures and leaves video; and after the owner's engine is replaced the released wiring supplies nothing while the new wiring supplies the file. The three button states were rendered in headless Chromium.
-
-Not checked: two real browsers over WebRTC; a real reconnection; the Mac browser scripts. `kept-page-native-journey.mjs` looks for a "Play video" button and may need "Get video" where the reader does not hold the file yet. Whether this was the only cause on the owner's two MacBooks is not proven: there are no logs from them.
+Regression tests in `checks/kept-page-replica.test.mjs` cover engine replacement, a page longer than 160 posts, missing files, complementary sparse suppliers, media preferences, limited storage and demand playback. The view and storage checks exercise readiness transitions and native-bridge compatibility. The two-MacBook incident had no client logs, so its specific network history remains unknown.

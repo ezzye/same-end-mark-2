@@ -98,7 +98,7 @@ try{
   assert.equal(await digest(photo),ids.photoHash);
   const videoCard=friendPage.locator(clipSelector).first();
   await videoCard.scrollIntoViewIfNeeded();
-  const archivePlay=videoCard.getByRole('button',{name:'Play video',exact:true});
+  const archivePlay=videoCard.locator('button[data-saved-play="ready"],button[data-saved-play="checking"]');
   const livePlay=videoCard.locator('[data-action="play"]');
   const more=videoCard.locator('details > summary').first();
   const get=videoCard.locator('[data-action="get"]');

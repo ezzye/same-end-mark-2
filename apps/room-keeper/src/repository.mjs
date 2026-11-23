@@ -98,6 +98,12 @@ export async function openRepository(directory, authority) {
       pages.set(room,page);
     },
     hasContent(room,hash) { return !!get(room)?.refs.has(hash) && store.has(room,hash); },
+    heldContent(room,hashes) {
+      const page = get(room);
+      if (!page) return [];
+      const stored = store.sizes(room);
+      return [...new Set(hashes ?? page.refs)].filter(hash => page.refs.has(hash) && stored.has(hash));
+    },
     putReplicaContent(room,headHash,hash,bytes) {
       const page=get(room);
       if (page?.manifest.hash!==headHash || !page.refs.has(hash)) throw Error("Page membership changed.");

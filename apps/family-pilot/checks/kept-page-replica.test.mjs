@@ -62,8 +62,8 @@ test('two peers show newer text before video, reuse photos across heads, load se
   }
   for(const [id,other,store] of [['a','b',a],['b','a',b]])replicas[id]=createKeptPageReplica({
     roomId,sourceKey:source,store,engine:engine(id),current:()=>true,canReceive:()=>true,canServe:()=>id==='a'&&canShare,
-    fullReplica:()=>id==='b'&&bFull,readHead:async()=>{calls[id]++;return {roomId,sourceKey:source,hash:published.hash,revision:published.revision};},
-    send(_peer,raw){later(()=>replicas[other].receive(id,raw));return true;},changed(){}});
+    fullReplica:()=>id==='b'&&bFull,automaticAsset:entry=>entry.kind!=='clip',readHead:async()=>{calls[id]++;return {roomId,sourceKey:source,hash:published.hash,revision:published.revision};},
+    send(peer,raw){later(()=>replicas[peer].receive(id,raw));return true;},changed(){}});
   t.after(()=>{for(const r of Object.values(replicas))r.close();for(const job of jobs)clearTimeout(job);});
   replicas.a.ready('b');replicas.b.ready('a');
   await until(()=>b.hasContent(roomId,photoHash));assert.equal(await b.hasContent(roomId,filmHash),false);
@@ -278,7 +278,7 @@ test('an in-flight local post read loses authority when the coordinator accepts 
 });
 
 // A page with a picture, a sound file and a video, held by its owner and opened by a reader on another computer.
-async function mediaPage(t,{wire=(read=>read()),budget}={}){
+async function mediaPage(t,{wire=(read=>read()),budget,missing=()=>false,backup=false,automaticAsset}={}){
   const {source,roomId,sign}=await owner(),a=createMemoryKeptPageStore(),b=createMemoryKeptPageStore();
   if(budget)await b.setBudget(budget);
   const file=(fill,size)=>{const bytes=new Uint8Array(size).fill(fill);return {bytes,hash:hash(bytes,'sha256')};};
@@ -291,21 +291,29 @@ async function mediaPage(t,{wire=(read=>read()),budget}={}){
     for(const part of parts)await a.putAsset(roomId,part.hash,part.bytes);
   }
   const page=await sign(entries);await a.commitPage(source,page,posts);
+  const relay=createMemoryKeptPageStore();
+  if(backup){
+    await relay.prepareReplica(source,page,page);
+    for(const part of Object.values(files).flat())if(missing(part.hash,files))await relay.putReplicaContent(roomId,page.hash,part.hash,part.bytes);
+  }
+  const ownerRead=a.readAsset;
+  a.readAsset=(room,hash)=>missing(hash,files)?Promise.resolve(null):ownerRead(room,hash);
   const cache=new Map(),replicas={},jobs=new Set(),engines={};
   const later=fn=>{const timer=setTimeout(()=>{jobs.delete(timer);fn();},0);jobs.add(timer);};
   const engine=id=>{const state={closed:false};return Object.assign(state,{
     async put(input){if(state.closed)throw Error('engine closed');const {bytes,...rest}=input,h=hash(bytes,'sha1'),d={...rest,infoHash:h,sha256:hash(bytes,'sha256'),lengthBytes:bytes.length};cache.set(id+h,d);return d;},
-    async fetch(d){if(state.closed)throw Error('engine closed');const other=id==='a'?'b':'a';
+    async fetch(d,[other]){if(state.closed)throw Error('engine closed');
       if(engines[other].closed||!replicas[other].canServeHash(d.infoHash,id)||!await replicas[other].authorizeObject(d.infoHash,id))throw Error('No supplier');
       return (await replicas[other].loadObject(d.infoHash,id)).bytes;}});};
-  for(const [id,other,store] of [['a','b',a],['b','a',b]]){
+  for(const [id,store] of [['a',a],['b',b],...(backup?[['c',relay]]:[])]){
     engines[id]=engine(id);
-    replicas[id]=createKeptPageReplica({roomId,sourceKey:source,store,engine:wire(()=>engines[id]),current:()=>true,canReceive:()=>true,canServe:()=>id==='a',
+    replicas[id]=createKeptPageReplica({roomId,sourceKey:source,store,engine:wire(()=>engines[id]),current:()=>true,canReceive:()=>id==='b',canServe:()=>id!=='b',automaticAsset,
       readHead:async()=>({roomId,sourceKey:source,hash:page.hash,revision:page.revision}),
-      send(_peer,raw){later(()=>replicas[other].receive(id,raw));return true;},changed(){}});
+      send(peer,raw){later(()=>replicas[peer].receive(id,raw));return true;},changed(){}});
   }
   t.after(()=>{for(const r of Object.values(replicas))r.close();for(const job of jobs)clearTimeout(job);});
   replicas.a.ready('b');replicas.b.ready('a');
+  if(backup){replicas.c.ready('b');replicas.b.ready('c');}
   const every=Object.values(files).flat().map(f=>f.hash);
   return {files,every,reader:replicas.b,store:b,roomId,reconnectOwner(){engines.a.closed=true;engines.a=engine('a');}};
 }
@@ -333,4 +341,39 @@ test('files still reach a reader after the owner’s room has reconnected with a
   await until(async()=>(await fixed.store.heldContent(fixed.roomId)).has(fixed.files.photo[0].hash));
   fixed.reconnectOwner();
   assert.deepEqual(await fixed.reader.requestAsset(part(fixed).hash),part(fixed).bytes);
+});
+
+test('a late reader automatically receives entries older than the first 160',async t=>{
+  const first=Array.from({length:165},(_,n)=>['line-'+n,'Words from post '+n]);
+  const f=await readerAndOwner(t,{first});
+  await until(()=>f.store.hasContent(f.roomId,f.first.entries[0].hash),15_000);
+  assert.equal((await f.store.heldContent(f.roomId)).size,165);
+});
+
+test('one absent photo does not strand later audio and video',async t=>{
+  const f=await mediaPage(t,{missing:(hash,files)=>hash===files.photo[0].hash});
+  await until(()=>f.store.hasContent(f.roomId,f.files.clip.at(-1).hash));
+  assert.equal(await f.store.hasContent(f.roomId,f.files.photo[0].hash),false);
+  assert.deepEqual(await f.store.readAsset(f.roomId,f.files.audio[0].hash),f.files.audio[0].bytes);
+});
+
+test('two sparse suppliers together complete a reader without manual Get',async t=>{
+  const f=await mediaPage(t,{missing:(hash,files)=>hash===files.audio[0].hash,backup:true});
+  await until(async()=>{const held=await f.store.heldContent(f.roomId);return f.every.every(h=>held.has(h));});
+});
+
+test('an oversized audio part is skipped while a smaller one that fits still arrives',async t=>{
+  const f=await mediaPage(t,{budget:160_000});
+  await until(()=>f.store.hasContent(f.roomId,f.files.audio[1].hash));
+  assert.equal(await f.store.hasContent(f.roomId,f.files.photo[0].hash),true);
+  assert.equal(await f.store.hasContent(f.roomId,f.files.audio[0].hash),false);
+  assert.deepEqual(await f.reader.requestAsset(f.files.clip[0].hash),f.files.clip[0].bytes);
+});
+
+test('turning off automatic video keeps it on demand while other media arrives',async t=>{
+  const f=await mediaPage(t,{automaticAsset:e=>e.kind!=='clip'});
+  await until(()=>f.store.hasContent(f.roomId,f.files.audio[1].hash));
+  await f.reader.refresh();
+  assert.equal(await f.store.hasContent(f.roomId,f.files.clip[0].hash),false);
+  assert.deepEqual(await f.reader.requestAsset(f.files.clip[0].hash),f.files.clip[0].bytes);
 });

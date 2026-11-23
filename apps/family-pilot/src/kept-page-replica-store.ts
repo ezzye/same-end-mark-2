@@ -10,8 +10,8 @@ export interface KeptPageStore {
   prepareReplica(source:string,page:PageManifest,head:PageHead):Promise<unknown>;
   hasContent(roomId:string,hash:string):Promise<boolean>;
   /** The hashes of the current page's posts and files that this device holds. */
-  heldContent(roomId:string):Promise<Set<string>>;
-  putReplicaContent(roomId:string,headHash:string,hash:string,bytes:Uint8Array):Promise<unknown>;
+  heldContent(roomId:string,hashes?:readonly string[]):Promise<Set<string>>;
+  putReplicaContent(roomId:string,headHash:string,hash:string,bytes:Uint8Array,preserveExisting?:boolean):Promise<unknown>;
   discardStaged(roomId:string):Promise<unknown>;
   commitPage(source:string,page:PageManifest,posts?:PostBytes[],expected?:PageHead):Promise<unknown>;
   planPage(source:string,page:PageManifest,posts?:PostBytes[]):Promise<{removeIds:string[];fits:boolean}>;
@@ -108,23 +108,27 @@ function browserArchive(back:ArchiveBackend,transient=false):KeptPageStore {
         io.save({source,page,sizes});
       });
     },
-    async heldContent(room){
-      const r=await back.room(room),held=new Set<string>();
-      for(const e of r?.page?.entries??[])for(const hash of [e.hash,...(e.assets??[])])if(r!.sizes[hash])held.add(hash);
+    async heldContent(room,hashes){
+      const record=await back.room(room),held=new Set<string>();
+      if(!record?.page)return held;
+      const requested=hashes&&new Set(hashes);
+      for(const entry of record.page.entries)for(const hash of refs(entry)){
+        if(record.sizes[hash]&&(!requested||requested.has(hash)))held.add(hash);
+      }
       return held;
     },
     async hasContent(room,hash){
       const r=await back.room(room);
       return !!r?.sizes[hash] && !!r.page?.entries.some(e=>e.hash===hash||e.assets?.includes(hash));
     },
-    async putReplicaContent(room,headHash,h,bytes){
+    async putReplicaContent(room,headHash,h,bytes,preserveExisting=false){
       await check(bytes,h,assetLimit);
       return back.change(room,(r,s,io)=>{
         if(!r.page||r.page.hash!==headHash||!r.page.entries.some(e=>e.hash===h||e.assets?.includes(h)))throw Error('Page membership changed');
         if(r.sizes[h])return;
         const sizes={...r.sizes}, victims:string[]=[];
         let need=s.used+bytes.length-s.budget;
-        if(need>0&&transient){
+        if(need>0&&transient&&!preserveExisting){
           const metadata=new Set(r.page.entries.map(e=>e.hash));
           const keys=Object.keys(sizes);
           for(const victim of [...keys.filter(k=>!metadata.has(k)),...keys.filter(k=>metadata.has(k))]){
@@ -146,7 +150,16 @@ function browserArchive(back:ArchiveBackend,transient=false):KeptPageStore {
     planPage:(s,p,b=[])=>candidate(s,p,b,false),commitPage:(s,p,b=[],head)=>candidate(s,p,b,true,head)};
 }
 export async function openKeptPageStore():Promise<KeptPageStore>{
-  const native=(globalThis as typeof globalThis & {sameEndKeeper?:KeptPageStore}).sameEndKeeper;
-  return native??browserArchive(await openKeptPageBackend());
+  type NativeStore=Omit<KeptPageStore,'heldContent'>&{heldContent?:(room:string,hashes?:readonly string[])=>Promise<string[]>};
+  const native=(globalThis as typeof globalThis & {sameEndKeeper?:NativeStore}).sameEndKeeper;
+  if(!native)return browserArchive(await openKeptPageBackend());
+  return {...native,async heldContent(room,hashes){
+    if(native.heldContent)return new Set(await native.heldContent(room,hashes));
+    // Older installed keepers expose only a single-hash index lookup.
+    const requested=new Set(hashes??(await native.readPage(room))?.entries.flatMap(refs));
+    const held=new Set<string>();
+    for(const hash of requested)if(await native.hasContent(room,hash))held.add(hash);
+    return held;
+  }};
 }
 export function createMemoryKeptPageStore():KeptPageStore{return browserArchive(memoryKeptPageBackend(),true);}
