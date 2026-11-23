@@ -12,9 +12,12 @@ type Options=SavedShareHooks & {roomId:string;
 };
 const el=<T extends keyof HTMLElementTagNameMap>(tag:T,words='')=>{const e=document.createElement(tag);e.textContent=words;return e;};
 function button(words:string,run:()=>void){const b=el('button',words);b.type='button';b.className='secondary';b.onclick=run;return b;}
-type Card={el:HTMLLIElement;entry:PageEntry;story:PageStory;url?:string;loading?:boolean;dispose:()=>void};
+type Card={el:HTMLLIElement;media:HTMLElement;entry:PageEntry;story:PageStory;url?:string;loading?:boolean;dispose:()=>void};
+type PlaybackRequest={card:Card;player?:HTMLMediaElement};
 export function createPageView(o:Options) {
  let version=0,closed=false,page:PageManifest|null=null,windowSize=64,playing:HTMLMediaElement|null=null;
+ // The viewer's choice owns the row, including the wait for its verified bytes.
+ let selection:PlaybackRequest|undefined;
  const clipLinks=new Map<string,HTMLButtonElement>();
  const cards=new Map<string,Card>(), cached=new Map<string,PageStory>(), tools=new Map<string,HTMLDetailsElement>();
  let live=new Map<string,HTMLElement>();
@@ -24,8 +27,8 @@ export function createPageView(o:Options) {
    (e.assets??[]).join(',')===(entry.assets??[]).join(','))});
  function windowEntries(m:PageManifest|null){
    const visible=m?.entries.slice(-windowSize)??[];
-   if(selectedId&&!visible.some(e=>e.id===selectedId)){const selected=m?.entries.find(e=>e.id===selectedId);if(selected)visible.unshift(selected);}
-   return visible;
+   const pinned=[selectedId,selection?.card.entry.id].filter(id=>id&&!visible.some(e=>e.id===id));
+   return pinned.length&&m ? m.entries.filter(e=>pinned.includes(e.id)).concat(visible) : visible;
  }
  function sharedEntry(m:PageManifest|null){
    const ref=o.archiveSharedTarget().reference??'';
@@ -58,7 +61,19 @@ export function createPageView(o:Options) {
  function say(words:string){if(!closed)status.textContent=words;}
  function execute(action:()=>Promise<void>){void action().catch(error=>say(error.message||'The page could not be updated.'));}
  function storage(bytes:number,capacity:number){usage.textContent=`${(bytes/1e6).toFixed(1)} MB used of ${+(capacity/1e9).toFixed(3)} GB on this device.`;if(document.activeElement!==input)input.value=String(capacity/1e9);}
- function pause(){if(playing){playing.pause();playing=null;o.sound(null);}}
+ function releasePlayback(){
+   if(!selection)return;
+   const {card,player}=selection;
+   selection=undefined;
+   player?.pause();
+   if(player && playing===player){playing=null;o.sound(null);}
+   showPlay(card);
+   if(!windowEntries(page).some(entry=>entry.id===card.entry.id)){
+     card.el.hidden=true;
+     live.get(card.entry.id)?.removeAttribute('data-kept-replaced');
+   }
+ }
+ function pause(){if(selection){releasePlayback();arrange();}}
  function syncSound(){if(playing)playing.muted=o.muted();}
  function actions(e:PageEntry){
    let menu=tools.get(e.id);
@@ -74,34 +89,81 @@ export function createPageView(o:Options) {
    return menu;
  }
  const observer=typeof IntersectionObserver==='function'?new IntersectionObserver(items=>{
-   for(const item of items)if(item.isIntersecting){const card=cards.get((item.target as HTMLElement).dataset.savedPost!);if(card)void loadMedia(card,true);}
+   for(const item of items)if(item.isIntersecting){const card=cards.get((item.target as HTMLElement).dataset.savedPost!);if(card)void loadPicture(card);}
  },{rootMargin:'160px'}):undefined;
- async function loadMedia(card:Card,picture=false){
-   const {entry:e,story,el:row}=card;
-   if(card.loading||card.url||!e.assets?.length||!story.mime||picture&&story.mime!=='image/jpeg')return;
+ async function mediaUrl(card:Card,current:()=>boolean){
+   if(card.url)return card.url;
+   const parts:ArrayBuffer[]=[];
+   let total=0;
+   for(const hash of card.entry.assets??[]){
+     const bytes=await o.asset(hash);
+     if(!current())return;
+     if(!bytes)throw Error('This file is waiting for a peer. Try again when someone with a copy is here.');
+     total+=bytes.byteLength;
+     if(total>32*1024*1024)throw Error('Saved media is too large to play here.');
+     parts.push(new Uint8Array(bytes).buffer);
+   }
+   card.url=URL.createObjectURL(new Blob(parts,{type:card.story.mime}));
+   return card.url;
+ }
+ async function loadPicture(card:Card){
+   if(card.loading||card.url||!card.entry.assets?.length||card.story.mime!=='image/jpeg')return;
    card.loading=true;
-   try {
-     const parts:ArrayBuffer[]=[];
-     let total=0;
-     for(const hash of e.assets){
-       const bytes=await o.asset(hash);
-       if(closed||cards.get(e.id)!==card)return;
-       if(!bytes)throw Error('This file is waiting for a peer. Try again when someone with a copy is here.');
-       total+=bytes.byteLength;
-       if(total>32*1024*1024)throw Error('Saved media is too large to play here.');
-       parts.push(new Uint8Array(bytes).buffer);
+   const current=()=>!closed&&cards.get(card.entry.id)===card;
+   try{
+     const url=await mediaUrl(card,current);
+     if(!url||!current())return;
+     const img=el('img');img.alt=card.story.text||'Photo from the programme';img.src=url;
+     card.media.replaceChildren(img);
+   }catch{/* A new intersection or page update can retry the picture. */}
+   finally{card.loading=false;}
+ }
+ function showPlay(card:Card){
+   card.media.replaceChildren(button(card.story.mime==='video/mp4'?'Play video':'Listen',()=>void playSaved(card)));
+ }
+ async function playSaved(card:Card){
+   releasePlayback();
+   const request:PlaybackRequest={card};
+   selection=request;
+   const current=()=>selection===request&&!closed&&cards.get(card.entry.id)===card;
+   const isVideo=card.story.mime==='video/mp4';
+   const progress=el('span',isVideo?'Preparing video…':'Preparing audio…');
+   progress.setAttribute('role','status');
+   card.media.replaceChildren(progress,button('Cancel',pause));
+   arrange();
+   try{
+     const url=await mediaUrl(card,current);
+     if(!url||!current())return;
+     const player=isVideo?el('video'):el('audio');
+     request.player=player;
+     player.controls=true;player.setAttribute('playsinline','');player.setAttribute('controlsList','nodownload');
+     player.preload='metadata';player.muted=o.muted();
+     player.addEventListener('play',()=>{
+       if(!current()){player.pause();return;}
+       if(player.paused)return;
+       playing=player;o.sound(player);player.muted=o.muted();
+     });
+     player.addEventListener('pause',()=>{
+       if(playing===player){playing=null;o.sound(null);}
+     });
+     player.addEventListener('ended',()=>{if(current())pause();});
+     player.addEventListener('error',()=>{
+       if(!current())return;
+       pause();say('This saved file could not be played.');
+     });
+     player.src=url;card.media.replaceChildren(player);
+     try{await player.play();}
+     catch(error){
+       if(!current())return;
+       if(error instanceof DOMException&&error.name==='AbortError'&&player.paused)return;
+       if(error instanceof DOMException&&error.name==='NotAllowedError'){
+         say('Press play on the saved clip.');return;
+       }
+       throw error;
      }
-     const url=URL.createObjectURL(new Blob(parts,{type:story.mime}));card.url=url;
-     const slot=row.querySelector<HTMLElement>('.kept-media')!;
-     if(story.mime==='image/jpeg'){const img=el('img');img.alt=story.text||'Photo from the programme';img.src=url;slot.replaceChildren(img);}
-     else{
-       const player=story.mime==='video/mp4'?el('video'):el('audio');
-       player.controls=true;player.setAttribute('playsinline','');player.setAttribute('controlsList','nodownload');player.preload='metadata';player.muted=true;player.src=url;
-       player.addEventListener('play',()=>{if(playing&&playing!==player)playing.pause();playing=player;o.sound(player);player.muted=o.muted();});
-       player.addEventListener('pause',()=>{if(playing===player){playing=null;o.sound(null);}});
-       slot.replaceChildren(player);try{await player.play();}catch{say('Press play on the saved clip.');}
-     }
-   }catch(error){if(!picture)say((error as Error).message);}finally{card.loading=false;}
+   }catch(error){
+     if(current()){pause();say((error as Error).message);}
+   }
  }
  function make(e:PageEntry,s:PageStory){
    const row=el('li');row.className='story-card kept-story';row.dataset.savedPost=e.id;
@@ -118,10 +180,10 @@ export function createPageView(o:Options) {
      if(o.archiveExportAllowed(e))sharing.open(e,s,true);
      else say('Enable outside sharing in Room controls to send this video.');
    }));
-   const card:Card={el:row,entry:e,story:s,dispose:()=>{observer?.unobserve(row);if(playing&&row.contains(playing))pause();if(card.url)URL.revokeObjectURL(card.url);row.remove();}};
+   const card:Card={el:row,media:slot,entry:e,story:s,dispose:()=>{observer?.unobserve(row);if(selection?.card===card)releasePlayback();if(card.url)URL.revokeObjectURL(card.url);row.remove();}};
    if(e.assets?.length&&s.mime){
-     if(s.mime==='image/jpeg'){if(observer)observer.observe(row);else queueMicrotask(()=>void loadMedia(card,true));}
-     else slot.append(button(s.mime==='video/mp4'?'Play video':'Listen',()=>void loadMedia(card)));
+     if(s.mime==='image/jpeg'){if(observer)observer.observe(row);else queueMicrotask(()=>void loadPicture(card));}
+     else showPlay(card);
    }
    return card;
  }
@@ -134,7 +196,7 @@ export function createPageView(o:Options) {
    for(let i=0;i<entries.length;i++){
      const e=entries[i],normal=live.get(e.id);
      const saved=cards.get(e.id);
-     const preferFile=!!saved?.story.mime&&!o.liveMedia(e.id);
+     const preferFile=!!saved?.story.mime&&(selection?.card===saved||!o.liveMedia(e.id));
      if(normal)normal.toggleAttribute('data-kept-replaced',preferFile);
      const display=normal&&!normal.hidden&&!preferFile?normal:saved?.el;
      if(saved&&display!==saved.el)saved.el.hidden=true;
@@ -177,7 +239,7 @@ export function createPageView(o:Options) {
      if(!cards.has(e.id))cards.set(e.id,make(e,story));
      const card=cards.get(e.id)!;
      if(story.mime==='image/jpeg'&&card.el.isConnected&&!card.el.hidden&&!card.url){
-       const box=card.el.getBoundingClientRect();if(box.bottom>=-160&&box.top<=innerHeight+160)void loadMedia(card,true);
+       const box=card.el.getBoundingClientRect();if(box.bottom>=-160&&box.top<=innerHeight+160)void loadPicture(card);
      }
      // Publish readable content as it arrives, independently of older clips.
      if(!live.has(e.id)&&!cards.get(e.id)!.el.isConnected)arrange();
