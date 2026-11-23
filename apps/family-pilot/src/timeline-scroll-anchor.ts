@@ -48,10 +48,12 @@ export function captureTimelineScroll(container:HTMLElement,candidates:readonly 
    anchorFromCentre=!!centreReader;
    // A session heading can move within the card. The paragraph under the
    // reader stays the visual reference while the card remains its identity.
-   const body=centreReader&&row&&hit?.closest?.('.card-body, .kept-text');
+   // The centre can land on a card's Reply button just below the passage.
+   const body=centreReader&&row&&(hit?.closest?.('.card-body, .kept-text')??
+     row.querySelector?.('.card-body, .kept-text'));
    if(body&&row?.contains(body)){
     const box=body.getBoundingClientRect();
-    if(box.height>0&&box.top<=centre&&box.bottom>=centre)passage={node:body,top:box.top};
+    if(rectVisible(box,top,bottom))passage={node:body,top:box.top};
    }
   }
  }
