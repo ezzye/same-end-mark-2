@@ -1,13 +1,13 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="720" viewBox="0 0 1200 720" role="img">
-<title>Peer programme media, publisher cloud preparation and Wikimedia thumbnails</title>
+<title>Lasting signed pages on devices, renewable transport and separate public thumbnails</title>
 <rect width="1200" height="720" rx="24" fill="#0b251d"/>
 <style>text{font-family:Arial,sans-serif;fill:#f3f3e7}.h{font-size:26px;font-weight:700}.p{font-size:20px}.s{font-size:18px}.muted{fill:#afc9ba}.mint{fill:#8de6b0}</style>
 <defs><marker id="a" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto-start-reverse"><path d="M0 0L7 3L0 6" fill="none" stroke="#91e8b3" stroke-width="1.5"/></marker></defs>
-<text x="48" y="53" class="h">Full programme media comes from peers. Public covers need separate consent.</text>
+<text x="48" y="53" class="h">Lasting pages live on devices. The coordinator keeps signed commitments.</text>
 <rect x="330" y="86" width="590" height="110" rx="15" fill="#34423e"/>
 <text x="355" y="124" class="h">AWS room coordinator</text>
-<text x="355" y="156" class="p muted">Membership, grants, signed commitments, discovery</text>
-<text x="355" y="183" class="s muted">Metadata + one opted-in public thumbnail per listed room</text>
+<text x="355" y="156" class="p muted">Durable room key + current revision/hash; discovery</text>
+<text x="355" y="183" class="s muted">Renewable transport; one opted-in public cover</text>
 <rect x="48" y="86" width="240" height="110" rx="15" fill="#34423e"/>
 <text x="70" y="124" class="h">Home visitors</text>
 <text x="70" y="156" class="s muted">Public room card</text>
@@ -16,7 +16,8 @@
 <path d="M380 197L220 255M870 197L995 255" stroke="#aec6ba" stroke-width="2" stroke-dasharray="8 8"/>
 <text x="48" y="235" class="s muted">HTTPS / WSS metadata</text>
 <rect x="48" y="260" width="340" height="122" rx="15" fill="#1c553c"/>
-<text x="72" y="302" class="h">Room host</text><text x="72" y="344" class="p">Capture · verify · sign · prepare</text>
+<text x="72" y="302" class="h">Owner's devices</text><text x="72" y="344" class="p">Chrome captures · owner signs</text>
+<text x="72" y="370" class="s muted">Local signed page + media</text>
 <rect x="824" y="260" width="328" height="122" rx="15" fill="#1c553c"/>
 <text x="848" y="302" class="h">Room participants</text><text x="848" y="344" class="p">Verify · choose Play · relay</text>
 <path d="M408 321H807" stroke="#91e8b3" stroke-width="4" marker-start="url(#a)" marker-end="url(#a)"/>
@@ -33,7 +34,7 @@
 <text x="694" y="497" class="h">Wikimedia thumbnails</text>
 <text x="694" y="531" class="p">Viewer IP visible to Wikimedia</text>
 <text x="694" y="562" class="s muted">No referrer or credentials in image request</text>
-<text x="48" y="631" class="p">The publisher verifies and signs a prepared copy before offering it to the room.</text>
+<text x="48" y="631" class="p">Optional owner-only Room Keeper holds a verified disk replica; guests need only a browser.</text>
 <text x="48" y="667" class="s muted">OpenAI / DeepSeek receive permitted text and context; no programme media or guest chat.</text>
 <text x="48" y="696" class="s muted">Static app and recognition assets use HTTPS. TURN relays encrypted peer traffic.</text>
 </svg>
