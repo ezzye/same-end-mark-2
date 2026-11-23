@@ -129,3 +129,4 @@ These decisions are proposed for Mark 2. “Accepted baseline” means the docum
 - [ADR-092 · A closer feed](092-a-closer-feed.md)
 - [ADR-093 · The owner signs the page's current contents](093-signed-page-manifest.md)
 - [ADR-094 · A persistent page owns short-lived transport epochs](094-page-identity-and-transport.md)
+- [ADR-096 · A reader keeps the page while it updates](096-a-reader-keeps-the-page-while-it-updates.md)

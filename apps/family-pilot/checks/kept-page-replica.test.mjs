@@ -90,3 +90,56 @@ test('two peers show newer text before video, reuse photos across heads, load se
   const key=[...cache.keys()].at(-1).slice(1);
   canShare=false;assert.equal(await replicas.a.authorizeObject(key,'b'),false);
 });
+
+// A reader's page while the owner keeps writing: recorded live on 23 November as a feed that emptied on every new post.
+async function readerAndOwner(t,options={}){
+  const {source,roomId,sign}=await owner(),a=createMemoryKeptPageStore(),b=createMemoryKeptPageStore();
+  const note=(id,words)=>({entry:{id,kind:'text',hash:hash(text(words),'sha256'),kept:false,sessionId:null},bytes:text(words)});
+  const cache=new Map(),replicas={},jobs=new Set(),shown=[];let published,reachable=true;
+  const later=fn=>{const timer=setTimeout(()=>{jobs.delete(timer);fn();},0);jobs.add(timer);};
+  const engine=id=>({
+    async put(input){const {bytes,...rest}=input,h=hash(bytes,'sha1'),d={...rest,infoHash:h,sha256:hash(bytes,'sha256'),lengthBytes:bytes.length};cache.set(id+h,{descriptor:d,bytes});return d;},
+    async fetch(d){if(!reachable)throw Error('No peer');return (await replicas[id==='a'?'b':'a'].loadObject(d.infoHash,id)).bytes;}});
+  async function publish(notes,old){
+    const next=await sign(notes.map(n=>n.entry),old);
+    await a.commitPage(source,next,notes.map(n=>({id:n.entry.id,bytes:n.bytes})));published=next;
+    if(replicas.a)await replicas.a.refresh();
+    return next;
+  }
+  const first=await publish(options.first.map(([id,words])=>note(id,words)));
+  for(const [id,other,store] of [['a','b',a],['b','a',b]])replicas[id]=createKeptPageReplica({
+    roomId,sourceKey:source,store,engine:engine(id),current:()=>true,canReceive:()=>true,canServe:()=>id==='a',holdMs:options.holdMs,
+    readHead:async()=>({roomId,sourceKey:source,hash:published.hash,revision:published.revision}),
+    send(_peer,raw){if(reachable)later(()=>replicas[other].receive(id,raw));return true;},
+    changed(page){if(id==='b'){const last=shown.at(-1),now=page?page.revision:null;if(last!==now&&(shown.length||now!==null))shown.push(now);}}});
+  t.after(()=>{for(const r of Object.values(replicas))r.close();for(const job of jobs)clearTimeout(job);});
+  replicas.a.ready('b');replicas.b.ready('a');
+  await until(()=>shown.at(-1)===first.revision);
+  return {note,publish,first,shown,reader:replicas.b,store:b,roomId,cut(){reachable=false;},setHead(page){published=page;}};
+}
+test('a reader keeps the page on screen while the owner adds posts',async t=>{
+  const f=await readerAndOwner(t,{first:[['a','first words'],['b','second words']]});
+  let page=f.first;const notes=[f.note('a','first words'),f.note('b','second words')];
+  for(const id of ['c','d','e']){
+    notes.push(f.note(id,'words '+id));page=await f.publish(notes,page);
+    await until(()=>f.shown.at(-1)===page.revision);
+  }
+  assert.deepEqual(f.shown,[1,2,3,4],'each revision replaced the last with nothing shown as empty in between');
+});
+test('a removed post leaves the reader when the next signed list arrives, with no empty page first',async t=>{
+  const f=await readerAndOwner(t,{first:[['a','kept words'],['b','removed words']]});
+  const second=await f.publish([f.note('a','kept words')],f.first);
+  await until(()=>f.shown.at(-1)===second.revision);
+  assert.deepEqual(f.shown,[1,2]);
+  assert.equal(await f.store.readPost(f.roomId,'b'),null,'the removed words are gone from the reader');
+});
+test('a superseded page is hidden once its replacement cannot be fetched in time',async t=>{
+  const f=await readerAndOwner(t,{first:[['a','old words']],holdMs:60});
+  f.cut();
+  const second=await f.publish([f.note('a','old words'),f.note('b','new words')],f.first);
+  f.setHead(second);
+  void f.reader.refresh().catch(()=>{});
+  await sleep(20);assert.deepEqual(f.shown,[1],'still on screen inside the wait');
+  await until(()=>f.shown.at(-1)===null,1000);
+  assert.deepEqual(f.shown,[1,null]);
+});

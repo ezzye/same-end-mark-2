@@ -4,7 +4,7 @@ import type {PageStore} from './kept-page-store';
 import {CHUNK,LIMIT,MANIFEST_LIMIT,chunkScope,seal,unseal,validDescriptor,validTarget,type Target} from './kept-page-replica-wire';
 
 type Options={roomId:string;sourceKey:string;engine:PeerEngine;store:PageStore;readHead:()=>Promise<PageHead|null>;
-  fullReplica?:()=>boolean;canServe:()=>boolean;canReceive:()=>boolean;current:()=>boolean;send:(peer:string,raw:string)=>boolean;changed:(page:PageManifest|null)=>void};
+  fullReplica?:()=>boolean;/** How long a superseded page stays on screen while its replacement is fetched. */holdMs?:number;canServe:()=>boolean;canReceive:()=>boolean;current:()=>boolean;send:(peer:string,raw:string)=>boolean;changed:(page:PageManifest|null)=>void};
 type Chunk={d:ObjectDescriptor;size:number};
 type Grant={peer:string;head:string;target:Target;index:number;descriptor:ObjectDescriptor;until:number};
 const type='kept-page/1',epochHash=(v:unknown):v is string=>typeof v==='string'&&/^[0-9a-f]{64}$/.test(v);
@@ -106,8 +106,20 @@ export function createKeptPageReplica(o:Options) {
       if((i+1)*CHUNK>=size)return out;
     }
   }
+  let holding:ReturnType<typeof setTimeout>|undefined;
+  /**
+   * The coordinator names a head this device does not hold yet. When that head is a later revision of the page on
+   * screen, the page stays while the new signed list is fetched, so adding a post never empties the reader's feed.
+   * A removal still takes effect when that list arrives, and the page is hidden if it does not arrive in time.
+   */
+  function superseded(next:PageHead|null){
+    if(!next||!visiblePage||next.revision<=visiblePage.revision){show(null);return;}
+    const waitingFor=next.hash;
+    holding??=setTimeout(()=>{holding=undefined;if(visible!==waitingFor&&cachedHead?.hash!==visible)show(null);},o.holdMs??4000);
+  }
   function show(page:PageManifest|null,progress=false){
     if(!live())return;
+    if(visible!==(page?.hash??'')){clearTimeout(holding);holding=undefined;}
     const h=page?.hash??'';
     visiblePage=page;
     if(visible!==h){visible=h;lastNotification=Date.now();o.changed(page);return;}
@@ -128,7 +140,7 @@ export function createKeptPageReplica(o:Options) {
     if(!publicHead||publicHead.hash!==h||!live()||!o.canReceive())return;
     let page=await o.store.readPage(o.roomId);
     if(!page||!await verifyPageManifest(page,o.sourceKey,publicHead)){
-      show(null);
+      superseded(publicHead);
       const wire=await pull(peer,h,{kind:'manifest',key:''});
       page=JSON.parse(dec.decode(wire)) as PageManifest;
       if(page.roomId!==o.roomId||!await verifyPageManifest(page,o.sourceKey,publicHead))throw Error('Untrusted page');
@@ -218,10 +230,11 @@ export function createKeptPageReplica(o:Options) {
     const h=await head(true),p=await o.store.readPage(o.roomId);
     if(!live())return;
     if(p&&h&&await verifyPageManifest(p,o.sourceKey,h)){show(p);if(o.canServe())for(const id of willing)send(id,{op:'offer',head:p.hash});}
-    else{show(null);for(const id of peers)send(id,{op:'hello'});}
+    else{superseded(h);for(const id of peers)send(id,{op:'hello'});}
     await sync();
   }
-  const timer=setInterval(()=>{void refresh().catch(()=>show(null));},20_000);
+  // A failed check leaves the last confirmed page on screen: nothing has said it was replaced.
+  const timer=setInterval(()=>{void refresh().catch(()=>{});},20_000);
   return {ready,forget,receive,refresh,
     requestAsset:(hash:string)=>onDemand({kind:'asset',key:hash},hash),
     async requestPost(id:string){const e=visiblePage?.entries.find(e=>e.id===id);return e?onDemand({kind:'post',key:id},e.hash):null;},
@@ -234,5 +247,5 @@ export function createKeptPageReplica(o:Options) {
       if(!grant(h,p)||await pageContentHash(bytes)!==g.descriptor.sha256)return;
       return {descriptor:g.descriptor,bytes};
     },
-    close(){active=false;clearTimeout(notification);clearTimeout(retryTimer);clearTimeout(announcedTimer);clearInterval(timer);replaceTransfers();for(const peer of peers)forget(peer);grants.clear();}};
+    close(){active=false;clearTimeout(holding);clearTimeout(notification);clearTimeout(retryTimer);clearTimeout(announcedTimer);clearInterval(timer);replaceTransfers();for(const peer of peers)forget(peer);grants.clear();}};
 }
