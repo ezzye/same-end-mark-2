@@ -9,10 +9,12 @@ async function request<T>(body:Record<string,unknown>,options:PageOptions={},mis
   const endpoint=roomRequestUrl('/api/page',readControlOrigin(options.controlOrigin??''));
   const response=await (options.fetch??fetch)(endpoint,{method:'POST',cache:'no-store',credentials:'omit',referrerPolicy:'no-referrer',
     signal:options.signal,headers:{'Content-Type':'application/json',...(options.createKey?{'X-Create-Key':options.createKey}:{})},body:JSON.stringify(body)});
-  const data=await response.json();
   if (missing && response.status===404) return null as T;
-  if (!response.ok) throw Object.assign(Error(data.error||'Page coordinator unavailable'),{status:response.status});
-  return data as T;
+  if (!response.ok) {
+    const data=await response.json().catch(()=>null);
+    throw Object.assign(Error(data?.error||'Page coordinator unavailable'),{status:response.status});
+  }
+  return await response.json() as T;
 }
 export const readPageHead=(roomId:string,options?:PageOptions)=>request<PublicHead|null>({action:'head',roomId},options,true);
 export const readPageEpoch=(roomId:string,viewerToken:string,options?:PageOptions)=>request<ViewerEpoch>({action:'viewer',roomId,viewerToken},options);

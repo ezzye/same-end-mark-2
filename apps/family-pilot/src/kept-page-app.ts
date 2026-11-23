@@ -70,10 +70,20 @@ export function mountKeptPage(o:Options){
     const privateKey=page.privateKey,head=()=>readPageHead(page.roomId,{controlOrigin:o.controlOrigin,signal});
     const publish=(m:PageManifest)=>publishPageHead(m,{controlOrigin:o.controlOrigin,signal});
     const isOwner=!!privateKey;
+    const currentDisplay=()=>active()&&(isOwner||replica?.isCurrentHead(manifest)===true);
+    async function readDisplayed(read:()=>Promise<Uint8Array|null>,stillIncluded:(before:PageManifest,after:PageManifest)=>boolean){
+      if(!currentDisplay())return null;
+      const before=manifest;
+      const bytes=await read();
+      if(!currentDisplay()||!before||!manifest)return null;
+      return before.hash===manifest.hash||stillIncluded(before,manifest)?bytes:null;
+    }
     const storage=async()=>{const s=await store.status();if(active())view?.storage(s.usedBytes,s.budgetBytes);};
-    view=createPageView({roomId:page.roomId,postLink:o.postLink,archiveExportAllowed:o.archiveExportAllowed,archiveOwnWords:o.archiveOwnWords,archiveSharedTarget:o.archiveSharedTarget,list:o.timeline,controls:o.controls,owner:isOwner,
-      readPost:async id=>await store.readPost(page.roomId,id)??await replica?.requestPost(id)??null,
-      asset:async h=>await store.readAsset(page.roomId,h)??await replica?.requestAsset(h)??null,
+    view=createPageView({roomId:page.roomId,postLink:o.postLink,archiveExportAllowed:o.archiveExportAllowed,archiveOwnWords:o.archiveOwnWords,archiveSharedTarget:o.archiveSharedTarget,list:o.timeline,controls:o.controls,owner:isOwner,currentDisplay,
+      readPost:id=>readDisplayed(async()=>await store.readPost(page.roomId,id)??await replica?.requestPost(id)??null,
+        (before,after)=>after.entries.some(e=>e.id===id&&e.hash===before.entries.find(old=>old.id===id)?.hash)),
+      asset:h=>readDisplayed(async()=>await store.readAsset(page.roomId,h)??await replica?.requestAsset(h)??null,
+        (_before,after)=>after.entries.some(e=>e.assets?.includes(h))),
       async change(id,kind){await writer?.change({id,kind});await storage();},
       async budget(bytes){await store.setBudget(bytes);try{await writer?.enforceBudget();}finally{await storage();}},
       sound:o.sound,muted:o.muted,liveMedia:o.liveMedia});
@@ -137,7 +147,7 @@ export function mountKeptPage(o:Options){
   }
   return {get replica(){return replica;},purgeGuest,record,layout:refreshLiveNodes,stop,
     allowsLegacyMedia:(roomId:string,id:string)=>ctx?.roomId===roomId&&o.valid()&&
-      (ctx.privateKey?!!journal&&!journal.has(id):membership.includes(id)),
+      (ctx.privateKey?!!journal&&!journal.has(id):replica?.isCurrentHead(manifest)===true&&membership.includes(id)),
     visibleReply:(e:FeedEntry)=>!ctx||!e.parent||(ctx.privateKey?!journal?.has(textPost(e).id):membership.includes(textPost(e).id)||currentChat(e)),
     pause:()=>view?.pause(),syncSound:()=>view?.syncSound(),refresh:()=>replica?.refresh().catch(report),
     preferenceChanged(){const p=currentPageConnection();if(!p||p.privateKey||keeperBridge())return;if(!o.storage()){void purgeGuest(p.roomId).catch(report);return;}stop();void activate(p).catch(report);}};

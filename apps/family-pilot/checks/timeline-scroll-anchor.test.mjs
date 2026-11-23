@@ -14,6 +14,19 @@ test('a floating Latest hit at the centre never becomes the reader content ancho
  f.viewport.innerWidth=390;f.viewport.getComputedStyle=e=>e===pill?{position:'fixed'}:{overflowY:'visible'};doc.getElementById=id=>id==='timeline-latest'?pill:null;doc.elementFromPoint=()=>pill;f.container.closest=()=>({classList:{contains:()=>false},contains:()=>true});f.container.contains=()=>false;
  const before=f.marker.getBoundingClientRect().top,snapshot=captureTimelineScroll(f.container,[f.above,f.marker],true);assert.equal(snapshot.anchor,f.marker);assert.equal(snapshot.anchorFromCentre,false);f.growth=100;restoreTimelineScroll(snapshot,false,true);assert.equal(f.marker.getBoundingClientRect().top,before);
 });
+test('a retry control about to disappear leaves the visible passage as the anchor',()=>{
+ for(const preferReader of [false,true]){
+  const f=fixture({focus:true}),doc=f.container.ownerDocument;
+  const retry={contains:node=>node===f.input};
+  doc.elementFromPoint=()=>f.input;
+  const snapshot=captureTimelineScroll(f.container,[f.marker],preferReader,'start',retry);
+  assert.equal(snapshot.anchor,f.marker);
+  const before=f.marker.getBoundingClientRect().top;
+  f.growth=-58;
+  restoreTimelineScroll(snapshot,false,true);
+  assert.equal(f.marker.getBoundingClientRect().top,before);
+ }
+});
 test('focused composer stays put during growth and correction',()=>{const f=fixture({focus:true}),s=captureTimelineScroll(f.container,[f.above,f.marker]),before=f.input.getBoundingClientRect().top;f.growth=80;restoreTimelineScroll(s,true,false);assert.equal(f.input.getBoundingClientRect().top,before)});
 test('media following and intervening scroll input are never counteracted',()=>{const f=fixture({following:true}),s=captureTimelineScroll(f.container,[f.above,f.marker]);f.growth=80;restoreTimelineScroll(s,true,true);assert.equal(f.calls,0);const g=fixture(),v=captureTimelineScroll(g.container,[g.above,g.marker]);g.growth=80;g.y+=30;restoreTimelineScroll(v,true,true);assert.equal(g.calls,0)});
 test('actual inner scrolling surface compensates without moving the window',()=>{const f=fixture({surface:'element'}),s=captureTimelineScroll(f.container,[f.above,f.marker]);f.growth=80;restoreTimelineScroll(s,false,true);assert.equal(f.container.scrollTop,180);assert.equal(f.calls,0)});

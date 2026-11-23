@@ -1112,7 +1112,7 @@ function renderStreamControls(){
 }
 function writeStreamControls(){
  syncFiniteClipControls();
- const hold=role==='viewer'&&roomProfile===CHAT_ROOM_PROFILE&&ws?.readyState===WebSocket.OPEN&&viewer.enabled&&viewer.mode==='highlights'&&!viewer.suspended&&!viewer.held&&!viewer.userPaused&&!viewer.canResume&&!viewer.hasManualIntent&&!viewer.ownership&&viewer.automaticWait?.reason==='delivery-budget';timelineView.setDeliveryHold($('delivery-hold-note'),!!hold);
+ const hold=role==='viewer'&&roomProfile===CHAT_ROOM_PROFILE&&ws?.readyState===WebSocket.OPEN&&viewer.enabled&&viewer.mode==='highlights'&&!viewer.suspended&&!viewer.held&&!viewer.userPaused&&!viewer.canResume&&!viewer.hasManualIntent&&!viewer.ownership&&viewer.automaticWait?.reason==='delivery-budget';timelineView.setFeedNoticeVisible($('delivery-hold-note'),!!hold);
  const start=$<HTMLButtonElement>('watch-start'),pause=$<HTMLButtonElement>('watch-stop'),p=programme.state;
  const needsPlay=p.intent==='paused'||!!p.blocked;
  start.hidden = p.intent !== 'paused' && !p.blocked && (viewer.enabled || !!p.owner || !!p.pending);
@@ -2855,7 +2855,9 @@ function renderFeed(){
  const canPost=!!role&&!preparing&&(ready.length>0||role==='host'&&roomProfile===CHAT_ROOM_PROFILE&&!!selfId);
  $<HTMLButtonElement>('chat-send').disabled=!canPost;
  composerNotice(!role||canPost?'':preparing?'Getting ready to post. Your draft will stay here.':'Waiting to connect before you can post.');
- const retry=$<HTMLButtonElement>('chat-retry-posts');retry.hidden=!role||roomProfile!==CHAT_ROOM_PROFILE||!(feed.canRetry(selfId,ready)||!!memberHistory&&feed.entries.some(e=>e.own&&feed.isSigned(e)&&ready.some(p=>!e.accepted.includes(p))));
+ const showRetry=!!role&&roomProfile===CHAT_ROOM_PROFILE&&(feed.canRetry(selfId,ready)||
+   !!memberHistory&&feed.entries.some(e=>e.own&&feed.isSigned(e)&&ready.some(p=>!e.accepted.includes(p))));
+ timelineView.setFeedNoticeVisible($('chat-retry-posts'),showRetry);
  const unsupported=[...peers.values()].filter(p=>p.roomChatVersion!==1).length,waiting=[...peers.values()].filter(p=>p.roomChatVersion===1&&!chatReady.has(p.id)).length;
  $('chat-status').textContent=config.memberHistory===1&&roomProfile===CHAT_ROOM_PROFILE&&(!memberHistory||!memberHistory.isReady())?'Preparing secure member posts. Your draft will be kept.':ready.length?`${ready.length} chat connection${ready.length===1?'':'s'} ready.${waiting?` ${waiting} connecting or unavailable.`:''}${unsupported?` ${unsupported} do not support chat.`:''}`:unsupported?'No chat connection ready; some participants do not support chat.':role==='host'&&roomProfile===CHAT_ROOM_PROFILE?'Post now; it can reach people when they join.':'Waiting for a chat connection.';
 }

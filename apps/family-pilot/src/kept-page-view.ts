@@ -5,7 +5,7 @@ import {showPostText} from './post-text';
 
 type Action='keep'|'unkeep'|'remove'|'session';
 type Options=SavedShareHooks & {roomId:string;
- list:HTMLElement; controls:HTMLElement; owner:boolean;
+ list:HTMLElement; controls:HTMLElement; owner:boolean;currentDisplay?:()=>boolean;
  readPost:(id:string)=>Promise<Uint8Array|null>;asset:(hash:string)=>Promise<Uint8Array|null>;
  change:(id:string,action:Action)=>Promise<void>;budget:(value:number)=>Promise<void>;
  sound:(player:HTMLMediaElement|null)=>void;muted:()=>boolean;liveMedia:(id:string)=>boolean;
@@ -23,7 +23,7 @@ export function createPageView(o:Options) {
  let live=new Map<string,HTMLElement>();
  let selectedId:string|undefined,selectedRef='',scrolled=false,searchEpoch=0,searchKey='';
  let marked:HTMLElement|undefined;
- const sharing=savedPostShare({...o,read:o.asset,current:entry=>!closed&&!!page?.entries.some(e=>e.id===entry.id&&e.hash===entry.hash&&
+ const sharing=savedPostShare({...o,read:o.asset,current:entry=>!closed&&o.currentDisplay?.()!==false&&!!page?.entries.some(e=>e.id===entry.id&&e.hash===entry.hash&&
    (e.assets??[]).join(',')===(entry.assets??[]).join(','))});
  function windowEntries(m:PageManifest|null){
    const visible=m?.entries.slice(-windowSize)??[];
@@ -189,7 +189,9 @@ export function createPageView(o:Options) {
  }
  function arrange(){
    if(!page||closed)return;
-   let anchor:HTMLElement|null=null,session='';
+   let anchor:HTMLElement|null=null;
+   let previousSession:string|null=null,sessionLabel='';
+   const visibleRows:HTMLElement[]=[],headings=new Map<HTMLElement,string>();
    // Insert backwards so existing nodes keep their player, focus and draft.
    const entries=windowEntries(page);
    let target:HTMLElement|undefined;
@@ -215,13 +217,23 @@ export function createPageView(o:Options) {
        });link.dataset.action='share-saved-post-link';clipLinks.set(e.id,link);}
        if(link.parentElement!==normal)normal.append(link);
      }else clipLinks.get(e.id)?.remove();
+     if(e.sessionId===null||e.sessionId!==previousSession)sessionLabel='';
+     else if(anchor)headings.delete(anchor);
+     sessionLabel=cached.get(e.hash)?.session||sessionLabel;
+     if(sessionLabel)headings.set(display,sessionLabel);
+     visibleRows.push(display);previousSession=e.sessionId;
      anchor=display;
      if(e.id===selectedId)target=display;
      if(o.owner){const menu=actions(e);if(menu.parentElement!==display)display.append(menu);}
-     session=e.sessionId||'';
-     const newer=entries[i+1],tag=display.querySelector<HTMLElement>(':scope > .kept-session');
-     const label=(!newer||newer.sessionId!==session)?cached.get(e.hash)?.session:'';
-     if(label){const p=tag??el('p');p.className='kept-session';p.textContent=label;if(!tag)display.prepend(p);}else tag?.remove();
+   }
+   // Move a session heading to the newest visible card in one layout, even when
+   // its live chat row arrives before the saved copy containing the session name.
+   for(const row of visibleRows){
+     const label=headings.get(row),tag=row.querySelector<HTMLElement>(':scope > .kept-session');
+     if(!label){tag?.remove();continue;}
+     const heading=tag??el('p');heading.className='kept-session';
+     if(heading.textContent!==label)heading.textContent=label;
+     if(!tag)row.prepend(heading);
    }
    mark(target);
  }

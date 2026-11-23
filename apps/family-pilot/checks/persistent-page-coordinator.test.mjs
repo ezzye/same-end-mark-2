@@ -69,6 +69,15 @@ async function openBody(page,challenge) {
   const {sourceKey,roomId,privateKey,manifest}=page,proof=pageProof(manifest);
   return {action:'open',roomId,sourceKey,proof,challenge,signature:await signPageBytes(privateKey,pageChallengeBytes(challenge,proof))};
 }
+test('page head preserves HTTP status when the response body is not JSON',async()=>{
+  const {roomId}=await identity();
+  for(const status of [401,403,410,503]){
+    const fetch=async()=>new Response('Gateway response',{status});
+    await assert.rejects(client.readPageHead(roomId,{fetch}),{status});
+  }
+  const fetch=async()=>new Response('Not found',{status:404});
+  assert.equal(await client.readPageHead(roomId,{fetch}),null);
+});
 test('manifest seals post order, content, keeps, sessions, metadata, source key and expected room head',async()=>{
   const p=await identity(), {roomId,sourceKey,privateKey}=p;
   assert.equal(await verifyPageManifest(p.manifest,sourceKey),true);

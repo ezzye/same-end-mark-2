@@ -91,6 +91,7 @@ export function savedPostShare(c:Context){
         status.textContent=privateVideoCopy.ready;fileControls();social.show();return;
       }
       const ref=await savedReference(c.roomId,entry.id);
+      if(!current())return;
       const link=checkedSavedLink(await c.postLink(c.roomId,ref,abort.signal),location.origin,c.roomId,ref);
       if(!current())return;
       const words=savedCaption(entry,story,c.archiveOwnWords(entry));full.textContent=words+'\n\n'+link;

@@ -1,0 +1,31 @@
+# ADR-096 · A reader keeps the page while it updates
+
+23 November 2026. Fixes the live fault recorded that morning on `4c014e9d`: a reader's feed emptied, refilled from the top and lost its scroll position every few seconds while the owner was sharing.
+
+## Cause
+
+A reader shows only a page that matches the coordinator's head. Each new post makes the owner publish a new head. The reader then held a page one revision behind, and `kept-page-replica.ts` answered that by showing no page at all until the new signed list had been fetched. The empty page emptied the room timeline (every row is filtered by page membership) and disposed every saved card, so the whole feed was rebuilt on each post. The same happened on the 20-second check whenever the head had moved, and on any failed check.
+
+PR #515 fixed a different fault (a selected clip's card disappearing during playback). It did not touch this path.
+
+## Decision
+
+Keep the last verified page visible when the coordinator confirms a later revision for the same room and owner. Replace it in one step when the signed list arrives. Keep unchanged cards, their playback state and the reader’s scroll anchor.
+
+- The first superseding head starts a four-second display grace period. Additional heads do not restart it. A removal takes effect when the reader verifies the replacement, or the reader hides the old page when the grace period ends. A sleeping browser checks the deadline on return.
+- A network error or temporary coordinator failure leaves an already verified page readable. If a later head was already observed, its deadline still applies. A missing, denied, malformed, conflicting or older head clears the display.
+- The previous list no longer grants permission to read further saved bytes, forward media or share an archived post once its replacement is observed. Already displayed content can remain on screen for the grace period. A late response cannot reinstate a superseded page. The independent room-connection and invitation checks still apply.
+- Preserve the reading position when a delivery acknowledgement shows or hides the Retry button above the feed. On a phone-sized screen the button and its margins occupy 58 CSS pixels. Reuse the feed’s layout protection for both the retry control and the delivery notice.
+- Move a session heading to its newest visible card using the label already known for that session. A live row can arrive before its saved text. Temporarily removing the heading in that gap moved the reader by 34 CSS pixels.
+
+## Verification
+
+The two-browser regression in `checks/steady-reader-room-browser.mjs` opens a private page in Chrome, scrolls the reader, and has the owner post and remove messages. It samples visible frames, the reader’s on-screen position and the identity of unchanged cards. It also checks newest-first order, a coordinator poll and the room’s absence from the directory.
+
+On `4c014e9d` all 16 unchanged cards were replaced when the owner posted. The reader’s scroll position went from 1,700 to 354 CSS pixels. Removing a post produced ten sampled frames with an empty feed.
+
+In the two-browser run with retry-control handling, 837 sampled frames covered two arrivals, the 20-second coordinator poll and a removal. All unchanged cards retained their nodes. There were zero empty frames and the reading anchor moved at most 0.91 CSS pixels on the 390 × 844 reader viewport.
+
+A second real-peer regression holds and then releases a genuine message acknowledgement. On the original build the older passage moved down 91.66 pixels when the retry control appeared and up 58.28 pixels when the acknowledgement arrived. With the fix the movements were 0.33 and 0.28 pixels. The passage, unsent draft, focus and selection survived.
+
+The replica and coordinator tests cover successful revision changes, a missing replacement, repeated updates during the four-second wait, temporary failures, denied and conflicting heads, and old local reads completing after authority changes.
