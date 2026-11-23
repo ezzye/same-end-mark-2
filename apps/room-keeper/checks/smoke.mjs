@@ -1,4 +1,4 @@
-// Starts the keeper twice against a local page and checks that what the page stored survives the restart.
+// Opens a signed page after restart, deletes it, then checks that deletion survived without affecting the sibling room.
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
@@ -39,22 +39,28 @@ async function run(name) {
 }
 
 try {
-const first = await run("first"), second = await run("second");
+const first = await run("first"), second = await run("second"), third = await run("third");
 
 assert.equal(first.loaded, true,first.reason);
 assert.equal(second.loaded, true,second.reason);
+assert.equal(third.loaded, true,third.reason);
 assert.equal(first.title, "Keeper smoke");
 assert.equal(first.node, "undefined", "the page gets no Node access");
 assert.equal(first.rtc, "function", "peer connections are available");
 assert.equal(first.capture, "function", "screen capture is available");
 assert.equal(first.visits, 1);
 assert.equal(second.visits, 2, "what the page stored survived closing and starting again");
+assert.equal(third.visits, 3);
 assert.equal(first.proof?.reopened,false);
 assert.equal(second.proof?.reopened,true);
-for (const sample of [first,second]) {
+assert.equal(third.proof?.purgePersisted,true);
+for (const sample of [first,second,third]) {
   assert.equal(sample.proof?.pageVerified,true);
   assert.equal(sample.proof?.assetVerified,true);
   assert.equal(sample.proof?.contentVerified,true);
 }
-console.log("keeper smoke passed", process.platform, process.arch, JSON.stringify(second.proof));
+console.log("keeper smoke passed", process.platform, process.arch, JSON.stringify({
+  visitCount:third.visits,reopened:second.proof.reopened,purgePersisted:third.proof.purgePersisted,
+  siblingVerified:third.proof.pageVerified && third.proof.contentVerified && third.proof.assetVerified,
+}));
 } finally { server.close(); await rm(folder,{recursive:true,force:true}); }

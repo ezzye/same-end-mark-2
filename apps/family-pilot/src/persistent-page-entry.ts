@@ -2,9 +2,12 @@ import {openKeptPageStore,recoverKeptPageHead} from './kept-page-store';
 import {createSourceIdentity} from './authority';
 import {pageRoomId,signPageManifest,verifyPageManifest,type PageManifest} from '../page-manifest.mjs';
 import {readPageHead,openPageEpoch,publishPageHead,readPageEpoch,deletePage,type PageOptions} from './page-coordinator';
+import {parseShortPageLink} from './public-room-link';
 
 export type PageConnection={roomId:string;sourceKey:string;privateKey?:CryptoKey;viewerToken:string;hostToken?:string;manifest?:PageManifest};
 type SavedOwner={roomId:string;sourceKey:string;privateKey:CryptoKey;manifest:PageManifest;name:string;registration?:string};
+type PendingDeletion=Pick<SavedOwner,'roomId'|'sourceKey'|'name'>&{cleanupPending:true};
+type OwnerRecord=SavedOwner|PendingDeletion;
 type Attachment={role:'owner';roomId:string}|{role:'viewer';invitation:string};
 type Keeper={readPage(roomId:string):Promise<PageManifest|null>};
 export function keeperBridge():Keeper|undefined {return (globalThis as typeof globalThis & {sameEndKeeper?:Keeper}).sameEndKeeper;}
@@ -21,7 +24,7 @@ export function setPageConnection(page:PageConnection|null) {
   current=page;
   for(const subscriber of subscribers) subscriber(page);
 }
-async function transaction<T>(storeName:'owners'|'settings',mode:IDBTransactionMode,act:(store:IDBObjectStore,done:(value:T)=>void)=>void):Promise<T> {
+async function transaction<T>(storeName:'owners'|'settings',mode:IDBTransactionMode,act:(store:IDBObjectStore,done:(value:T)=>void,tx:IDBTransaction)=>void,both=false):Promise<T> {
   const db=await new Promise<IDBDatabase>((resolve,reject)=>{
     const open=indexedDB.open('same-end-lasting-pages',1);
     open.onupgradeneeded=()=>{open.result.createObjectStore('owners',{keyPath:'roomId'});open.result.createObjectStore('settings');};
@@ -29,18 +32,19 @@ async function transaction<T>(storeName:'owners'|'settings',mode:IDBTransactionM
     open.onerror=()=>reject(open.error);
   });
   try{return await new Promise<T>((resolve,reject)=>{
-    const tx=db.transaction(storeName,mode);let value:T;
+    const tx=db.transaction(both?['owners','settings']:storeName,mode);let value:T;
     tx.oncomplete=()=>resolve(value);
     tx.onabort=tx.onerror=()=>reject(tx.error??Error('Page storage unavailable'));
-    act(tx.objectStore(storeName),result=>{value=result;});
+    act(tx.objectStore(storeName),result=>{value=result;},tx);
   });}finally{db.close();}
 }
-export const listOwnerPages=()=>transaction<Pick<SavedOwner,'roomId'|'name'>[]>('owners','readonly',(store,done)=>{
-  const all=store.getAll();all.onsuccess=()=>done((all.result as SavedOwner[]).map(({roomId,name})=>({roomId,name})));
+export const listOwnerPages=()=>transaction<{roomId:string;name:string;cleanupPending?:true}[]>('owners','readonly',(store,done)=>{
+  const all=store.getAll();all.onsuccess=()=>done((all.result as OwnerRecord[]).map(owner=>({roomId:owner.roomId,name:owner.name,...('cleanupPending' in owner?{cleanupPending:true as const}:{})})));
 });
-function readOwner(roomId:string) {
-  return transaction<SavedOwner|undefined>('owners','readonly',(store,done)=>{const get=store.get(roomId);get.onsuccess=()=>done(get.result);});
+function readOwnerRecord(roomId:string) {
+  return transaction<OwnerRecord|undefined>('owners','readonly',(store,done)=>{const get=store.get(roomId);get.onsuccess=()=>done(get.result);});
 }
+async function readOwner(roomId:string) {const record=await readOwnerRecord(roomId);return record&&'privateKey' in record?record:undefined;}
 export async function createPageOwner(name:string) {
   const {publicKey:sourceKey,privateKey}=await createSourceIdentity(false),roomId=await pageRoomId(sourceKey);
   const manifest=await signPageManifest({roomId,revision:1,previousHash:null,entries:[]},privateKey);
@@ -54,26 +58,39 @@ export async function rememberOwnerPageManifest(roomId:string,manifest:PageManif
   if(manifest.roomId!==roomId || !await verifyPageManifest(manifest,owner.sourceKey)) throw Error('Invalid signed page update.');
   await transaction<void>('owners','readwrite',store=>{
     const get=store.get(roomId);get.onsuccess=()=>{
-      const latest=get.result as SavedOwner|undefined;
-      if(latest && manifest.revision>latest.manifest.revision)store.put({...latest,manifest});
+      const latest=get.result as OwnerRecord|undefined;
+      if(latest && 'privateKey' in latest && manifest.revision>latest.manifest.revision)store.put({...latest,manifest});
     };
   });
 }
-/**
- * Deletes a page this browser owns. The coordinator forgets it first, so its links stop working and it leaves Home;
- * then the posts and the owner key are removed from this device. There is no undo.
- */
-export async function deleteOwnerPage(roomId:string,options:PageOptions={}) {
-  const owner=await readOwner(roomId);
+function attachmentRoom(attachment:Attachment|undefined) {
+  if(!attachment)return;
+  if(attachment.role==='owner')return attachment.roomId;
+  try{
+    const {hash}=new URL(attachment.invitation);
+    return parseShortPageLink(hash)?.roomId??new URLSearchParams(hash.slice(1)).get('room');
+  }catch{return;}
+}
+
+/** Keep an installation-local reminder until all local stores confirm cleanup. */
+export async function deleteOwnerPage(roomId:string,options:PageOptions={},cleanup?:(roomId:string,sourceKey:string)=>Promise<unknown>) {
+  if(current?.roomId===roomId)throw Error('Leave the room before deleting it.');
+  const owner=await readOwnerRecord(roomId);
   if(!owner)throw Error('This browser does not hold the owner key for that page.');
-  try{await deletePage(roomId,owner.privateKey,options);}
-  catch(error){if((error as {status?:number}).status!==403||await readPageHead(roomId,options))throw error;}
-  const attached=await keeperAttachment().catch(()=>undefined);
-  if(attached?.role==='owner'&&attached.roomId===roomId)await clearKeeperAttachment();
-  let kept='';
-  try{await (await openKeptPageStore()).purgeRoom(roomId);}catch(error){kept=(error as Error).message;}
+  if('privateKey' in owner){
+    await deletePage(roomId,owner.sourceKey,owner.privateKey,{...options,registration:owner.registration});
+    const pending:PendingDeletion={roomId,sourceKey:owner.sourceKey,name:owner.name,cleanupPending:true};
+    await transaction<void>('owners','readwrite',(store,_done,tx)=>{
+      const saved=store.get(roomId);
+      saved.onsuccess=()=>{if(saved.result)store.put(pending);};
+      const settings=tx.objectStore('settings'),attachment=settings.get('startup');
+      attachment.onsuccess=()=>{if(attachmentRoom(attachment.result)===roomId)settings.delete('startup');};
+    },true);
+  }
+  const outcomes=await Promise.allSettled([(async()=>{await (await openKeptPageStore()).purgeRoom(roomId);})(),cleanup?.(roomId,owner.sourceKey)]);
+  const failed=outcomes.find(result=>result.status==='rejected');
+  if(failed)throw Error('The room is deleted online. '+(failed.reason instanceof Error&&failed.reason.message.startsWith('Update the Same End app')?failed.reason.message+' Then choose Finish deleting.':'Choose Finish deleting to retry clearing its local copies.'));
   await transaction<void>('owners','readwrite',store=>{store.delete(roomId);});
-  return kept;
 }
 export {privatePageLink} from './public-room-link';
 export async function openOwnerPage(roomId:string,options:PageOptions={}) {
@@ -87,16 +104,17 @@ export async function openOwnerPage(roomId:string,options:PageOptions={}) {
   else if(head && !await verifyPageManifest(manifest,owner.sourceKey,head))throw Error('Another copy has a different page revision. Reopen the device with the current page.');
   const epoch=await openPageEpoch(owner.sourceKey,owner.privateKey,manifest,{...options,registration:owner.registration});
   if(epoch.registration!==owner.registration)await transaction<void>('owners','readwrite',store=>{
-    const get=store.get(roomId);get.onsuccess=()=>{if(get.result)store.put({...get.result,registration:epoch.registration});};
+    const get=store.get(roomId);get.onsuccess=()=>{if(get.result&&'privateKey' in get.result)store.put({...get.result,registration:epoch.registration});};
   });
   const connection:PageConnection={roomId,sourceKey:owner.sourceKey,privateKey:owner.privateKey,viewerToken:epoch.viewerToken,hostToken:epoch.hostToken,manifest};
   return {connection,epoch,name:owner.name};
 }
-export async function openInvitedPage(roomId:string,sourceKey:string,viewerToken:string,options:PageOptions) {
-  if(await pageRoomId(sourceKey)!==roomId)throw Error('The invitation does not match this page.');
+export async function openInvitedPage(roomId:string,sourceKey:string|null,viewerToken:string,options:PageOptions) {
+  if(sourceKey!==null&&await pageRoomId(sourceKey)!==roomId)throw Error('The invitation does not match this page.');
   const epoch=await readPageEpoch(roomId,viewerToken,options);
-  if(epoch.roomId!==roomId||epoch.sourceKey!==sourceKey||epoch.viewerToken!==viewerToken)throw Error('The invitation does not match this page.');
-  return {connection:{roomId,sourceKey,viewerToken} as PageConnection,epoch};
+  if(epoch.roomId!==roomId||epoch.viewerToken!==viewerToken||
+    (sourceKey===null?await pageRoomId(epoch.sourceKey)!==roomId:epoch.sourceKey!==sourceKey))throw Error('The invitation does not match this page.');
+  return {connection:{roomId,sourceKey:epoch.sourceKey,viewerToken} as PageConnection,epoch};
 }
 export const rememberKeeperAttachment=(attachment:Attachment)=>transaction<void>('settings','readwrite',store=>{store.put(attachment,'startup');});
 export const keeperAttachment=()=>transaction<Attachment|undefined>('settings','readonly',(store,done)=>{const get=store.get('startup');get.onsuccess=()=>done(get.result);});

@@ -29,4 +29,4 @@ Send video was shown to the owner but refused until "outside sharing" was switch
 
 `checks/kept-page-share.test.mjs` (short link shape and length, no key in it, expansion, pass-through of other links, short reference finds the post, dialog accepts only the short form), `checks/export-permission-room.test.mjs` (own press without consent; viewer still refused; unpublished still refused), `checks/direct-room-app.test.mjs` (the real join function with the expansion step).
 
-Not checked: opening a short link in a real browser against the coordinator; the Mac browser scripts, two of which were edited for the short form without being run (`kept-page-share-browser.mjs`, `kept-page-native-journey.mjs`); `app-welcome-membership.test.mjs`, which does not run in the build VM.
+The Mac browser checks include `kept-page-share-browser.mjs` for the words and link handed to a composer and `kept-page-native-journey.mjs` for fresh readers, earlier link formats and private video handoff.

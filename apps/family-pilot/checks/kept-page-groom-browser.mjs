@@ -17,7 +17,7 @@ try{
  const host=await context(),hostPage=await host.newPage();hostPage.setDefaultTimeout(timeout);
  await hostPage.goto(base);await hostPage.locator('button[data-view-target=entry]').first().click();
  await hostPage.locator('#lasting-pages summary').click();await hostPage.fill('#page-name','Weekend highlights');await hostPage.click('#page-create');
- await hostPage.waitForFunction(()=>document.querySelector('#invite-output')?.value.includes('page=1'));
+ await hostPage.waitForFunction(()=>document.querySelector('#invite-output')?.value.includes('#go='));
  const link=await hostPage.inputValue('#invite-output');
  const post=async(text)=>{await hostPage.fill('#chat-text',text);await hostPage.click('#chat-send');};
  const first='Keep this opening exchange.',second='Remove this earlier conversation.';
@@ -38,7 +38,7 @@ try{
  await hostPage.close();const returned=await host.newPage();returned.setDefaultTimeout(timeout);
  await returned.goto(base);await returned.locator('button[data-view-target=entry]').first().click();
  await returned.locator('#lasting-pages summary').click();await returned.click('#page-return');
- await returned.waitForFunction(()=>document.querySelector('#invite-output')?.value.includes('page=1'));assert.equal(await returned.inputValue('#invite-output'),link);
+ await returned.waitForFunction(()=>document.querySelector('#invite-output')?.value.includes('#go='));assert.equal(await returned.inputValue('#invite-output'),link);
  await row(returned,first).waitFor();await row(returned,first).getByText('Manage post',{exact:true}).click();
  await row(returned,first).getByRole('button',{name:'Unkeep post',exact:true}).waitFor();
  assert.equal(await row(returned,second).count(),0);

@@ -224,9 +224,9 @@ try {
     if (await option.isVisible() && await option.isChecked()) await option.uncheck();
   }
   await host.locator('#start-chat').click();
-  await wait(host, () => document.querySelector('#invite-output')?.value.includes('page=1'));
+  await wait(host, () => document.querySelector('#invite-output')?.value.includes('#go='));
   const invite = await host.locator('#invite-output').inputValue();
-  room = new URLSearchParams(new URL(invite).hash.slice(1)).get('room');
+  room = new URL(invite).hash.slice(4).split('.')[0];
   assert(room && await thereIsNoListing());
 
   stage = 'seed signed archive for a late visitor';

@@ -1,5 +1,5 @@
 import type {PageManifest} from '../page-manifest.mjs';
-export type ArchiveRoom={page:PageManifest|null;source:string;sizes:Record<string,number>};
+export type ArchiveRoom={page:PageManifest|null;source:string;sizes:Record<string,number>;deleted?:true};
 type Settings={budget:number;used:number};
 type Edit={put(h:string,b:Uint8Array):void;drop(h:string):void;save(r:ArchiveRoom):void};
 type Change<T>=(room:ArchiveRoom,settings:Settings,io:Edit)=>T;
@@ -42,7 +42,7 @@ async function connect():Promise<ArchiveBackend>{
       const room=rooms.get(id),config=settings.get(1);
       config.onsuccess=()=>{
         const s:Settings=config.result??initial();
-        bytes.delete(IDBKeyRange.bound([id],[id,[]]));rooms.delete(id);
+        bytes.delete(IDBKeyRange.bound([id],[id,[]]));rooms.put({...empty(),deleted:true},id);
         settings.put({...s,used:s.used-size(room.result??empty())},1);
       };
       await done;
@@ -56,6 +56,7 @@ async function connect():Promise<ArchiveBackend>{
       settingsRequest.onsuccess=()=>{
         try{
           const room:ArchiveRoom=roomRequest.result??empty(),s:Settings=settingsRequest.result??initial();
+          if(room.deleted)throw Error('This room has been deleted.');
           result=fn(room,s,{put:(h,b)=>{bytes.put(b,[id,h]);},drop:h=>{bytes.delete([id,h]);},
             save:r=>{rooms.put(r,id);settings.put({...s,used:s.used+size(r)-size(room)},1);}});
         }catch(e){error=e;tx.abort();}
@@ -69,9 +70,10 @@ export function memoryKeptPageBackend():ArchiveBackend {
   let settings={used:0,budget:64*1024*1024};
   return {async room(id){return structuredClone(rooms.get(id));},async bytes(id,h){return objects.get(id+h)?.slice();},
     async list(){return {...settings,rooms:[...rooms.values()].map(r=>structuredClone(r))};},async budget(n){settings.budget=n;},
-    async purge(id){const r=rooms.get(id);if(r){for(const h of Object.keys(r.sizes))objects.delete(id+h);settings.used-=size(r);rooms.delete(id);}},
+    async purge(id){const r=rooms.get(id);if(r){for(const h of Object.keys(r.sizes))objects.delete(id+h);settings.used-=size(r);}rooms.set(id,{...empty(),deleted:true});},
     async change(id,fn){
       const old=rooms.get(id)??empty();
+      if(old.deleted)throw Error('This room has been deleted.');
       return fn(old,settings,{put:(h,b)=>{objects.set(id+h,b.slice());},drop:h=>{objects.delete(id+h);},
         save:r=>{settings={...settings,used:settings.used+size(r)-size(old)};rooms.set(id,structuredClone(r));}});
     }};

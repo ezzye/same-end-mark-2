@@ -1,12 +1,13 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {readFile} from 'node:fs/promises';import {build} from 'esbuild';
 const src=await readFile('src/app.ts','utf8'),start=src.indexOf('async function joinInvitation('),end=src.indexOf('\nasync function renewStoryConnection',start);assert(start>=0&&end>start);
-const scaffold=`import {parseDirectRoomLink,expandPageLink} from './src/public-room-link';
-const readPageEpoch=async()=>{throw Error('no page here')},controlOrigin='';
+const scaffold=`import {parseDirectRoomLink,parseShortPageLink,privatePageLink} from './src/public-room-link';
+import {validSharedPost} from './src/shared-post-reference';
+const openInvitedPage=async(...args)=>f.pageLookup(...args),controlOrigin='';
 let archiveSharedTarget={canScroll:()=>false};
 let sharedPostInteractionVersion=0,memberHistorySelected;const document={activeElement:null},timelineView={setSharedPost:(ref,canScroll)=>{f.ref=ref;f.canScroll=canScroll}};
 const f=new Proxy({}, {get:(_t,k)=>globalThis.__directFixture[k],set:(_t,k,v)=>(globalThis.__directFixture[k]=v,true)}),location={origin:'https://example.test'},controller={signal:new AbortController().signal};let session=0,role=null,roomId='',sourceKey='',lastInvitation='',viewerSessionKey='',recoveryEpoch=0,recoveryIntent=false,wantsPlay=false,joinedRoom=undefined,retainedOwner=undefined,retainedAudio=undefined,pictureEpisodes=0,pictureLimitNotified=false,roomProfile='',leaving=false;
 class RoomTicketError extends Error { constructor(status,message,code){super(message);this.status=status;this.code=code} }
-const INDEPENDENT_AUDIO_PROFILE='independent-audio-v2',CHAT_ROOM_PROFILE='chat-room-v1',config={roomChatVersion:1,chatRoomProfile:CHAT_ROOM_PROFILE,viewerResume:false,testMode:false};
+const INDEPENDENT_AUDIO_PROFILE='independent-audio-v2',CHAT_ROOM_PROFILE='chat-room-v1',config={roomChatVersion:1,chatRoomProfile:CHAT_ROOM_PROFILE,viewerResume:false,testMode:false,persistentPages:1};
 const roomRequest=async(_p,init)=>{f.requests.push(JSON.parse(init.body));return f.resolve()},checkRoomCapabilities=()=>{},checkViewerCapabilities=()=>{},cancelRecovery=()=>{},pictureWatchdog={reset(){}},randomKey=()=>'',leave=async()=>{session++},connectRoom=async(info,role)=>{f.connected={info,role,selectedAtConnect:memberHistorySelected}},setTuneIn=()=>{},programme={pause:()=>f.pause++,backToLive:()=>f.play++},programmePictures={setTarget:ref=>{f.photoTarget=ref}},setAutomaticPictures=value=>{f.autoPictures=value},startStreamWatching=()=>f.prepare++,enableAudioMeasurement=()=>{},$=(id)=>({checked:id==='join-video-auto'?f.videoAuto!==false:true});
 ${src.slice(start,end)}
 export {joinInvitation};`;
@@ -31,4 +32,20 @@ test('a private photo link targets the photo with video preparation off',async()
  assert.equal(f.autoPictures,true);
  assert.equal(f.play,0);
  assert.equal(f.prepare,0);
+});
+test('short post entry checks the original origin first and carries the exact saved-post prefix',async()=>{
+ const room='R'.repeat(22),token='J'.repeat(43),key='A'.repeat(43),prefix='1234567890abcdef';
+ const f=globalThis.__directFixture={requests:[],pause:0,play:0,prepare:0,pageLookup:async(id,source,viewer)=>{
+  f.requests.push([id,source,viewer]);return {connection:{roomId:id,sourceKey:key},epoch:{expiresAtMs:123}};
+ }};
+ const hash='#go='+room+'.'+token+'.'+prefix;
+ await assert.rejects(joinInvitation('https://other.example/'+hash),/original website/);
+ await assert.rejects(joinInvitation('https://example.test/?source=other'+hash),/unavailable/);
+ assert.equal(f.requests.length,0);
+ await joinInvitation('https://example.test/'+hash);
+ assert.deepEqual(f.requests,[[room,null,token]]);
+ assert.equal(f.connected.info.expectedExpiresAt,123);
+ assert.equal(f.connected.selectedAtConnect,'saved:'+prefix);
+ assert.equal(f.pause,1);
+ assert.equal(f.play,0);
 });

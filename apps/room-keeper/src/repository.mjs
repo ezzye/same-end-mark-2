@@ -38,6 +38,7 @@ export async function openRepository(directory, authority) {
   }
   function get(room) {
     checkedRoom(room);
+    if (store.deleted(room)) return;
     if (damaged.has(room)) throw Error("The local page failed its integrity check.");
     return pages.get(room);
   }

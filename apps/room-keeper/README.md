@@ -14,7 +14,7 @@ The native bridge is restricted to the main frame in the keeper's own window. It
 
 The default budget is 5,000,000,000 bytes of post and asset payload across rooms. The page can set it and request a retention plan. The plan uses the signed oldest-first order, removes unkept media before words, and retains shared objects while a surviving entry references them. Pruning and session removal take effect when the owner signs and commits the revised list. The renderer also checks the public coordinator head before serving over peers. Keep the Electron profile and database together when backing up a page.
 
-Use Node 24 or newer and run `npm ci`, `npx install-electron`, `npm test`, then `npm run smoke`. The smoke harness starts two real Electron processes with an ephemeral profile and a loopback fixture, and checks a signed revision, post and image survive the restart. Login settings are not touched. To repeat against a local package, set `KEEPER_TEST_BINARY` to the path of its executable before running `npm run smoke`. Native runs require an interactive desktop. Source capture stays in Chrome.
+Use Node 24 or newer and run `npm ci`, `npx install-electron`, `npm test`, then `npm run smoke`. The smoke harness uses three Electron launches with an ephemeral profile and a loopback fixture. It verifies the signed revision, post and asset after restart, purges the page over the native bridge, then checks the deletion persisted and a sibling page still opens. Login settings are not touched. To repeat against an installer, set `KEEPER_TEST_BINARY` to the installed copy's executable before running `npm run smoke`. Native runs require an interactive desktop. Source capture stays in Chrome.
 
 On 22 November 2026 the source Mac arm64 Electron 45.4.1 application and its packaged app both passed the restart smoke check. Mac arm64 DMG and Windows x64 NSIS test packages built locally with publication disabled. The full Mac journey also closed the owner Chrome process, restarted the keeper from its mounted DMG, played a previously unplayed H.264/AAC clip in a fresh visitor, checked video and JPEG content hashes, and verified a returned owner’s photo removal on both devices. The first Windows native smoke verified two processes and matching page data. Its uninstaller failed the integrity check described below. The test packages have no distribution certificates or notarization. No package was published.
 
@@ -30,19 +30,16 @@ When the owner deletes a page on Home, the web app asks the keeper to remove tha
 
 ## Publishing a release
 
-Nothing is offered on Home until a release is filled in at `apps/family-pilot/src/keeper-release.ts`. In order:
+Home offers each platform once the exact installer has passed its native checks and is available publicly:
 
-1. Build on each system: `npm run release:mac` on an Apple silicon Mac, `npm run release:win` on Windows x64. An installer built on the wrong system is not to be shipped (the 22 November Windows installer built on macOS had a damaged uninstaller).
-2. Sign and verify: notarise and staple the DMG; `npm run verify:release -- <app> <installer>` on both.
-3. Install each on a clean account. Open a page, restart the computer, check the page returns. On Windows also uninstall.
-4. Put the two installers somewhere anyone can download over https. The source repository is private, so its Releases page will not do: use a public releases repository or the site's own storage.
-5. Record `shasum -a 256` of each file.
-6. Set `keeperRelease` in `keeper-release.ts` to the version, the two addresses, the two checksums, and `signed: true` only if both are signed. Release the site in the usual way.
-7. Tag `keeper-vX.Y.Z`. "Check for updates…" reads tags from the private repository, so it only works for someone signed in to it; point it at the public place when there is one.
+1. Build on Apple silicon and Windows x64 respectively. Use `npm run release:mac` and `npm run release:win` for signed releases. For an authorised release without distribution credentials, use `npm run dist:mac -- --arm64 -c.mac.identity=- -c.mac.notarize=false` and `npm run dist:win`. On Apple silicon verify the application's ad hoc signature using `codesign --verify --deep --strict`.
+2. Install on a disposable account or in an isolated directory and profile, repeat the restart and deletion smoke check, and remove the test installation. On Windows use the verified NSIS installer and run the uninstall check above. Record the signing status, SHA-256 and file size for each tested installer.
+3. Upload the exact tested installers and their checksums to the [public Same End Releases](https://github.com/ezzye/same-end/releases) under `keeper-vX.Y.Z`, targeting an existing public Same End site commit. Use the artifact names emitted by the builders. Leave private source out of the distribution repository.
+4. Verify each installer can be downloaded anonymously and matches its SHA-256. Set `keeperRelease` in `apps/family-pilot/src/keeper-release.ts` to the version and each available platform's URL, SHA-256 and signing status. Release the site in the usual way.
 
 ## Distribution and update checks
 
-“Check for updates…” in the tray shows the installed version and checks recent releases in the official Same End GitHub repository for stable `keeper-vMAJOR.MINOR.PATCH` tags. It opens a release in the browser only when selected. A private repository requires appropriate access in that browser. The keeper installs nothing from the network.
+“Check for updates…” in the tray shows the installed version and checks the [public Same End releases](https://github.com/ezzye/same-end/releases) for a newer stable `keeper-vMAJOR.MINOR.PATCH` tag with an uploaded installer for that computer. It opens the release in the browser when selected. Downloads and installation remain manual.
 
 On the matching release machine, `npm run release:mac` and `npm run release:win` require working code-signing credentials and write under `dist-signed`. The Mac target requests provider notarization. Submit and staple the finished DMG through the authorised Apple release process. Run `npm run verify:release -- <app> <installer>` with the expected Apple team ID or Windows certificate thumbprint. The macOS check verifies the app, Gatekeeper assessment and stapled tickets. The Windows check verifies both Authenticode signatures and requires the exact publisher. Check installer and restart behaviour on each operating system before creating an official version tag. All package scripts disable publication.
 

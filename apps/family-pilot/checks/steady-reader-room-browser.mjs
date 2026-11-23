@@ -258,9 +258,9 @@ try {
     if (await option.isVisible() && await option.isChecked()) await option.uncheck();
   }
   await host.locator('#start-chat').click();
-  await wait(host, () => document.querySelector('#invite-output')?.value.includes('page=1'));
+  await wait(host, () => document.querySelector('#invite-output')?.value.includes('#go='));
   const invite = await host.locator('#invite-output').inputValue();
-  assert.equal(new URLSearchParams(new URL(invite).hash.slice(1)).get('room'), room);
+  assert.equal(new URL(invite).hash.slice('#go='.length).split('.')[0],room);
   assert(await inspectDirectory(), 'Test room unexpectedly listed on arrival');
 
   for (const index of seed) {

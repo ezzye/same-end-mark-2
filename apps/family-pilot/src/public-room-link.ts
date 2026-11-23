@@ -60,17 +60,14 @@ export function parseShortPageLink(hash:string):{roomId:string;viewerToken:strin
   if(!m||!ROOM_ID_PATTERN.test(m[1]))return;
   return {roomId:m[1],viewerToken:m[2],...(m[3]?{post:'saved:'+m[3]}:{})};
 }
-/** Turns a short page link into the full invitation. Any other link is returned as it came. */
-export async function expandPageLink(href:string,source:(roomId:string,viewerToken:string)=>Promise<string>) {
-  const url=new URL(href),short=parseShortPageLink(url.hash);
-  if(!short)return href;
-  return privatePageLink(url.origin,short.roomId,await source(short.roomId,short.viewerToken),short.viewerToken,short.post);
-}
 /** The short form of a full page invitation, for sending. Any other link is returned as it came. */
 export function shortenPageLink(href:string) {
   try{
     const url=new URL(href),p=new URLSearchParams(url.hash.slice(1)),post=p.get('post')??undefined;
-    if(p.get('page')!=='1'||p.has('host')||post!==undefined&&!/^saved:[a-f0-9]{64}$/.test(post))return href;
+    const expected=['page','room','source','join','mode',...(post===undefined?[]:['post'])];
+    if(!['https:','http:'].includes(url.protocol)||url.pathname!=='/'||url.search||url.username||url.password||
+      [...p].length!==expected.length||expected.some(k=>p.getAll(k).length!==1)||
+      p.get('page')!=='1'||p.get('mode')!==CHAT_ROOM_PROFILE||!/^[A-Za-z0-9_-]{43}$/.test(p.get('source')??''))return href;
     return shortPageLink(url.origin,p.get('room')??'',p.get('join')??'',post);
   }catch{return href;}
 }

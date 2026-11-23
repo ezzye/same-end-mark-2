@@ -18,8 +18,8 @@ try{
   await first.locator('#lasting-pages summary').click();
   await first.locator('#entry-public').setChecked(listed);
   await first.click('#start-chat');
-  await first.waitForFunction(()=>document.querySelector('#invite-output')?.value.includes('page=1'));
-  const invitation=await first.inputValue('#invite-output'), id=new URLSearchParams(new URL(invitation).hash.slice(1)).get('room');
+  await first.waitForFunction(()=>document.querySelector('#invite-output')?.value.includes('#go='));
+  const invitation=await first.inputValue('#invite-output'), id=new URL(invitation).hash.slice(4).split('.')[0];
   assert.ok(id);
   if(listed)await first.waitForFunction(async roomId=>(await (await fetch('/api/directory?includeAway=1')).json()).rooms.some(r=>r.roomId===roomId&&r.share&&r.title==='Our evenings'),id);
   await first.close();
@@ -28,7 +28,7 @@ try{
   await second.locator('#page-return-controls').waitFor();
   await second.waitForFunction(()=>document.querySelector('#saved-pages')?.selectedOptions[0]?.text==='Our evenings');
   await second.click('#page-return');
-  await second.waitForFunction(()=>document.querySelector('#invite-output')?.value.includes('page=1'));
+  await second.waitForFunction(()=>document.querySelector('#invite-output')?.value.includes('#go='));
   assert.equal(await second.inputValue('#invite-output'),invitation);
   const holder=await newContext(),peer=await holder.newPage();
   await peer.goto(invitation);
@@ -39,7 +39,7 @@ try{
   if(listed){
     const directory=await (await fetch(base+'/api/directory?includeAway=1')).json();
     const card=directory.rooms.find(room=>room.roomId===id);
-    assert.ok(card?.share);assert.notEqual(card.share,new URLSearchParams(new URL(invitation).hash.slice(1)).get('join'));
+    assert.ok(card?.share);assert.notEqual(card.share,new URL(invitation).hash.slice(4).split('.')[1]);
     await guest.goto(base+'/?publicRoom='+encodeURIComponent(id));
   }else await guest.goto(invitation);
   await guest.waitForFunction(()=>document.querySelector('#chat-status')?.textContent?.includes('1 chat connection ready'));

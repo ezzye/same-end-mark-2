@@ -1,8 +1,7 @@
 import {parseShortPageLink} from './public-room-link';
-import {SAVED_POST} from './shared-post-reference';
+import {SAVED_POST,validSharedPost} from './shared-post-reference';
 import {pageContentHash,type PageEntry} from '../page-manifest.mjs';
 import type {PageStory} from './kept-page-post';
-import {validSharedPost} from './shared-post-reference';
 import {safeOutboundCaption} from './outbound-safe';
 import {privateVideoCopy,privateVideoHandoff} from './private-video-share';
 import {attachSocialShare} from './social-share';
@@ -27,12 +26,18 @@ export async function savedReferenceForLive(room:string,ref:string){
 }
 export async function findSavedPost(room:string,entries:readonly PageEntry[],ref:string,current:()=>boolean){
   if(!SAVED_POST.test(ref))return;
+  let match:string|undefined;
   for(let end=entries.length;end>0&&current();end-=64){
     const batch=entries.slice(Math.max(0,end-64),end);
     const refs=await Promise.all(batch.map(e=>savedReference(room,e.id)));
-    const index=refs.findIndex(full=>full.startsWith(ref));
-    if(current()&&index>=0)return batch[index].id;
+    for(const [index,full] of refs.entries()){
+      if(!full.startsWith(ref))continue;
+      if(full===ref)return current()?batch[index].id:undefined;
+      if(match!==undefined)return;
+      match=batch[index].id;
+    }
   }
+  return current()?match:undefined;
 }
 export function savedCaption(entry:PageEntry,story:PageStory,ownWords:boolean){
   if(['text','chat','reply'].includes(entry.kind)&&!ownWords)return 'Open this post on Same End.';

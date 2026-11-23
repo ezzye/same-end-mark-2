@@ -2,11 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {build} from 'esbuild';
 import {createRequire} from 'node:module';
-import {pageContentHash} from '../page-manifest.mjs';
-const built=await build({stdin:{contents:"export * from './src/kept-page-share';export * from './src/public-room-link';export {validSharedPost} from './src/shared-post-reference';",resolveDir:process.cwd()},
+import {pageContentHash,pageRoomId} from '../page-manifest.mjs';
+const built=await build({stdin:{contents:"export * from './src/kept-page-share';export * from './src/public-room-link';export {openInvitedPage} from './src/persistent-page-entry';export {validSharedPost} from './src/shared-post-reference';",resolveDir:process.cwd()},
  bundle:true,platform:'node',format:'cjs',write:false});
 const mod={exports:{}};new Function('module','exports','require',built.outputFiles[0].text)(mod,mod.exports,createRequire(import.meta.url));
-const {savedReference,savedReferenceForLive,findSavedPost,savedCaption,checkedSavedLink,savedFile,privatePageLink,shortPageLink,shortenPageLink,parseShortPageLink,expandPageLink,validSharedPost}=mod.exports;
+const {savedReference,savedReferenceForLive,findSavedPost,savedCaption,checkedSavedLink,savedFile,privatePageLink,shortPageLink,shortenPageLink,parseShortPageLink,openInvitedPage,validSharedPost}=mod.exports;
 const source='a'.repeat(43),viewer='b'.repeat(43),room='A'.repeat(22);
 const story={title:'',text:'A private sentence',by:'Guest',session:'Family'};
 const entry=(id,kind='text')=>({id,kind,kept:false,sessionId:null,hash:'0'.repeat(64)});
@@ -27,15 +27,26 @@ test('a post link is short, carries no public key, and opens as the full invitat
  assert.deepEqual(parseShortPageLink(new URL(short).hash),{roomId:room,viewerToken:viewer,post:ref.slice(0,22)});
  assert.equal(parseShortPageLink('#go='+room+'.'+viewer+'.xyz'),undefined);
  assert.equal(parseShortPageLink('#go=bad.'+viewer),undefined);
- const asked=[],full=await expandPageLink(short,async(...args)=>{asked.push(args);return source;});
- assert.deepEqual(asked,[[room,viewer]]);
- assert.equal(full,privatePageLink('https://www.sameend.com',room,source,viewer,ref.slice(0,22)));
- const long=privatePageLink('https://www.sameend.com',room,source,viewer);
- assert.equal(await expandPageLink(long,async()=>{throw Error('not asked')}),long,'other links pass through untouched');
- await assert.rejects(expandPageLink(short,async()=>'not a key'),/Invalid page link/);
  const posts=[entry('clip:other','clip'),entry('clip:'+source,'clip')];
  assert.equal(await findSavedPost(room,posts,ref.slice(0,22),()=>true),'clip:'+source,'the short reference finds the same post');
  assert(validSharedPost(ref.slice(0,22)));assert.equal(validSharedPost(ref.slice(0,30)),false);
+});
+test('short and long page invitations take one coordinator lookup and verify its page key',async()=>{
+ const key=Buffer.alloc(32).toString('base64url'), other=Buffer.alloc(32,1).toString('base64url');
+ const id=await pageRoomId(key), asked=[];
+ let reply={roomId:id,sourceKey:key,viewerToken:viewer};
+ const options={controlOrigin:'https://coordinator.example',fetch:async(url,init)=>{
+  asked.push({url:new URL(url).href,body:JSON.parse(init.body),policy:init.referrerPolicy});
+  return Response.json(reply);
+ }};
+ for(const provided of [null,key]){
+  asked.length=0;
+  assert.deepEqual((await openInvitedPage(id,provided,viewer,options)).connection,reply);
+  assert.deepEqual(asked,[{url:'https://coordinator.example/api/page',body:{action:'viewer',roomId:id,viewerToken:viewer},policy:'no-referrer'}]);
+ }
+ reply={...reply,sourceKey:other};
+ await assert.rejects(openInvitedPage(id,null,viewer,options),/does not match this page/);
+ await assert.rejects(openInvitedPage(id,key,viewer,options),/does not match this page/);
 });
 test('links contain only the expected viewer grant and exact post; private words need authorship',async()=>{
  const await0=await savedReference(room,'text:member:2');
@@ -65,9 +76,9 @@ test('a room invitation is sent in its short form; other links are left alone',a
  assert.equal(short,origin+'/#go='+room+'.'+viewer);
  assert(short.length<95&&long.length>170,short.length+' and '+long.length);
  assert.equal(short.includes(source),false);
- assert.equal(await expandPageLink(short,async()=>source),long,'it opens as the same invitation');
+ assert.deepEqual(parseShortPageLink(new URL(short).hash),{roomId:room,viewerToken:viewer});
  const ref=await savedReference(room,'clip:'+source);
  assert.equal(shortenPageLink(privatePageLink(origin,room,source,viewer,ref)),shortPageLink(origin,room,viewer,ref));
  const legacy=origin+'/#room='+room+'&join='+viewer+'&source='+source;
- for(const other of [legacy,short,origin+'/?publicRoom='+room,long+'&host=secret','not a link',''])assert.equal(shortenPageLink(other),other);
+ for(const other of [legacy,short,origin+'/?publicRoom='+room,long+'&host=secret',long+'&room=other',long.replace('/#','/?publicRoom=other#'),'not a link',''])assert.equal(shortenPageLink(other),other);
 });

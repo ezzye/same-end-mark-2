@@ -32,5 +32,9 @@ export async function openPruningJournal(room:string) {
       };
     });
   }
-  return {prepare,refresh,has:(id:string)=>blocked.has(id),close:()=>db.close()};
+  const clear=()=>transaction<void>('readwrite',tx=>{
+    tx.objectStore('pending').delete(room);
+    tx.objectStore('removed').delete(IDBKeyRange.bound([room],[room,[]]));
+  });
+  return {prepare,refresh,clear,has:(id:string)=>blocked.has(id),close:()=>db.close()};
 }

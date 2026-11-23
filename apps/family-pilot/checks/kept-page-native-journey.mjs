@@ -10,10 +10,13 @@ import {execFileSync} from 'node:child_process';
 import {installObservedPreviewBlobs} from './observed-preview-blobs.mjs';
 import {generatedFixture} from './clip-piece-browser-helpers.mjs';
 import {createRequire} from 'node:module';
+import {pageContentHash} from '../page-manifest.mjs';
 const keeperDir=resolve('../room-keeper'), installedBinary=process.env.KEEPER_TEST_BINARY, electronBinary=installedBinary||createRequire(join(keeperDir,'package.json'))('electron');
 // The portable Windows harness can run through the installed Electron's Node runtime.
 delete process.env.ELECTRON_RUN_AS_NODE;
 const control=createControlServer({testMode:true,iceServers:[],maxPeers:8}),profile=await mkdtemp(join(tmpdir(),'keeper-journey-'));
+const requestLocations=[];
+control.server.prependListener('request',req=>requestLocations.push([req.url,req.headers.referer??'']));
 let chrome,ownerContext,native,mounted=false,ownerPage,keeperPage,friendPage,stage='start';
 const fixture='Family keeps this on the page';
 const flags=['--allow-loopback-in-peer-connection','--disable-features=WebRtcHideLocalIpsWithMdns'];
@@ -48,12 +51,23 @@ try{
   }
   const film=process.env.KEEPER_TEST_MEDIA_JSON?JSON.parse(await readFile(process.env.KEEPER_TEST_MEDIA_JSON,'utf8')):await generatedFixture(profile);
   ownerContext=await sourceProfile();
-  await ownerContext.addInitScript(()=>{window.hostVideoPlayEvents=0;document.addEventListener('play',event=>{if(event.target instanceof HTMLVideoElement)window.hostVideoPlayEvents++;},true);});
+  await ownerContext.addInitScript(()=>{
+    window.hostVideoPlayEvents=0;
+    window.videoHandoffs=[];
+    document.addEventListener('play',event=>{if(event.target instanceof HTMLVideoElement)window.hostVideoPlayEvents++;},true);
+    Object.defineProperty(navigator,'canShare',{value:()=>true});
+    Object.defineProperty(navigator,'share',{value:async data=>{
+      const file=data.files?.[0];
+      const hash=file&&Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',await file.arrayBuffer())),b=>b.toString(16).padStart(2,'0')).join('');
+      window.videoHandoffs.push({keys:Object.keys(data),hash});
+    }});
+  });
   ownerPage=await ownerContext.newPage();ownerPage.setDefaultTimeout(9000);
   await ownerPage.goto(base);stage='owner create';
   await ownerPage.locator('#lasting-pages > summary').click();await ownerPage.fill('#page-name','A private family page');await ownerPage.click('#page-create');
   await wait(()=>ownerPage.inputValue('#invite-output').then(x=>x.includes('#go=')),'private page invitation absent');
-  invite=await ownerPage.inputValue('#invite-output');room=new URLSearchParams(new URL(invite).hash.slice(1)).get('room');
+  invite=await ownerPage.inputValue('#invite-output');room=new URL(invite).hash.slice('#go='.length).split('.')[0];
+  assert.match(room,/^[A-Za-z0-9_-]{22}$/);
   stage='owner posts';
   await ownerPage.fill('#chat-name','Room owner');await ownerPage.fill('#chat-text',fixture);await ownerPage.click('#chat-send');
   await wait(async()=>{const r=await fetch(base+'api/page',{method:'POST',body:JSON.stringify({action:'head',roomId:room}),headers:{'content-type':'application/json'}});return (await r.json()).revision>=2;},'Owner post missing from coordinator');
@@ -71,6 +85,19 @@ try{
     const photo=await sameEndPilotTest.publishFixtureProgrammeStill({bytes,width:320,height:180,capturedAtMs:Date.now(),caption:'A green square in the programme.'});
     return {clip:'clip:'+clip.clipId,photo:'photo:'+photo.stillId,photoHash:Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('')};
   },film.objects);
+  stage='owner sends the unplayed live video privately with outside sharing off';
+  await ownerPage.locator('#clip-export-opt-in').evaluate(input=>{
+    input.checked=false;
+    input.dispatchEvent(new Event('change',{bubbles:true}));
+  });
+  const liveClip=ownerPage.locator('[data-entry-type="clip"][data-clip-id="'+ids.clip.slice(5)+'"]');
+  await liveClip.locator('[data-action="send-video"]').click();
+  const videoDialog=ownerPage.getByRole('dialog',{name:'Send video'});
+  assert.equal(await videoDialog.locator('[data-social]').count(),0);
+  await videoDialog.getByRole('button',{name:'Share file',exact:true}).click();
+  await wait(()=>ownerPage.evaluate(()=>window.videoHandoffs.length===1),'Video handoff was not captured');
+  assert.deepEqual(await ownerPage.evaluate(()=>window.videoHandoffs),[{keys:['files'],hash:film.sha256}]);
+  await videoDialog.getByRole('button',{name:'Close',exact:true}).click();
   stage='keeper receives full verified assets';
   await wait(()=>keeperPage.evaluate(async ({room,ids})=>{
     const p=await sameEndKeeper.readPage(room);
@@ -132,9 +159,21 @@ try{
   if(!exact)throw Error('No exact persistent-page link was available');
   const exactPost='saved:'+new URL(exact).hash.split('.').at(-1);assert.match(exactPost,/^saved:[a-f0-9]{16}$/);
   assert.equal(exact.includes('hostToken'),false);await dialog.getByRole('button',{name:'Close',exact:true}).click();
-  const targetContext=await chrome.newContext(),target=await targetContext.newPage();
-  await target.goto(exact);await wait(()=>target.locator('[aria-current="true"][data-shared-post="'+exactPost+'"]').count(),'Shared post did not open the targeted archive row',30000);
-  await targetContext.close();
+  const longRef='saved:'+await pageContentHash(['same-end-saved-post/1',room,ids.clip]);
+  assert.equal(exactPost,longRef.slice(0,22));
+  const {sourceKey}=await (await fetch(base+'api/page',{method:'POST',body:JSON.stringify({action:'head',roomId:room}),headers:{'content-type':'application/json'}})).json();
+  const shortToken=new URL(exact).hash.slice('#go='.length).split('.')[1];
+  assert.match(sourceKey,/^[A-Za-z0-9_-]{43}$/);
+  const legacy=new URL(base);
+  legacy.hash=new URLSearchParams({page:'1',room,source:sourceKey,join:shortToken,mode:'semk2-room/1',post:longRef}).toString();
+  for(const [href,ref] of [[exact,exactPost],[legacy.href,longRef]]){
+    const targetContext=await chrome.newContext(),target=await targetContext.newPage();
+    await target.goto(href);
+    await wait(()=>target.locator('[data-saved-post="'+ids.clip+'"][aria-current="true"][data-shared-post="'+ref+'"]').count(),'Shared post did not open the targeted archive row',30000);
+    await targetContext.close();
+  }
+  assert(requestLocations.flat().every(location=>!location.includes('#')&&!location.includes(shortToken)&&!location.includes(sourceKey)),
+    'Invitation credentials appeared in an HTTP request URL or referrer');
   stage='returning owner prunes photo';
   ownerContext=await sourceProfile();ownerPage=await ownerContext.newPage();ownerPage.setDefaultTimeout(10000);await ownerPage.goto(base);
   await ownerPage.locator('#lasting-pages > summary').click();await ownerPage.click('#page-return');
@@ -149,7 +188,7 @@ try{
     packageSha256:mounted?await fileHash(process.env.KEEPER_TEST_DMG):process.env.KEEPER_TEST_INSTALLER?await fileHash(process.env.KEEPER_TEST_INSTALLER):null,
     installedExecutableSha256:installedBinary?await fileHash(installedBinary):null,
     ownerProcessClosed:true,actualElectronRestarts:1,mountedMacDMG:mounted,restoredFromDisk:true,freshVisitor:true,
-    hostVideoPlayEvents:0,decodedPhotoHash:true,decodedVideoHash:true,media,ownerReturned:true,prunedPhotoRemovedOnKeeperAndVisitor:true,exactPostLinkFromOfflineRoom:true,loginItemChanged:false};
+    hostVideoPlayEvents:0,ownerPrivateVideoFilesOnlyWithConsentOff:true,decodedPhotoHash:true,decodedVideoHash:true,media,ownerReturned:true,prunedPhotoRemovedOnKeeperAndVisitor:true,shortExactPostLinkFromOfflineRoom:true,legacyExactPostLinkFromOfflineRoom:true,noInvitationCredentialsInRequestLocations:true,loginItemChanged:false};
   if(process.env.KEEPER_TEST_RECEIPT)await writeFile(process.env.KEEPER_TEST_RECEIPT,JSON.stringify(receipt,null,2)+'\n',{flag:'wx',mode:0o600});
   console.log(JSON.stringify(receipt));
 }catch(e){

@@ -9,12 +9,13 @@ const bundle=await build({stdin:{contents:`
   export {createSelectedMediaShare} from './src/selected-media-share';
   export {createProgrammePhotoSelection} from './src/selected-programme-still-share';
   export {buildObjectInfo} from './src/object-integrity';
-  export {directRoomLink,parseDirectRoomLink} from './src/public-room-link';
+  export {directRoomLink,parseDirectRoomLink,shortPageLink} from './src/public-room-link';
+  export {savedReference} from './src/kept-page-share';
   export {programmeStillShareReference} from './src/shared-post-reference';`,
   resolveDir:process.cwd()},bundle:true,format:'cjs',platform:'node',write:false});
 const moduleName=process.cwd()+'/programme-photo-share-test.cjs';
 const compiled=new Module(moduleName);compiled._compile(bundle.outputFiles[0].text,moduleName);
-const {createProgrammePhotoSelection,createSelectedMediaShare,buildObjectInfo,directRoomLink,parseDirectRoomLink,programmeStillShareReference}=compiled.exports;
+const {createProgrammePhotoSelection,createSelectedMediaShare,buildObjectInfo,directRoomLink,parseDirectRoomLink,shortPageLink,savedReference,programmeStillShareReference}=compiled.exports;
 const origin='https://room.example.test', roomId='R'.repeat(22), capability='C'.repeat(43);
 const digest=(algorithm,bytes)=>createHash(algorithm).update(bytes).digest('hex');
 
@@ -99,6 +100,16 @@ async function fixture(t, {combined=true, request, link, wrongBytes=false}={}){
     changeEpoch(){epoch='room-2';controls.authorityChanged()},
     leave(){present=false;controls.authorityChanged()}};
 }
+
+test('a programme photo on a lasting page accepts only its own short post link',async t=>{
+  let href;
+  const f=await fixture(t,{link:async()=>href});
+  const signal=new AbortController().signal;
+  href=shortPageLink(origin,roomId,capability,await savedReference(roomId,'photo:'+f.card.stillId));
+  assert.equal(await f.photo.link(f.card,signal),href);
+  href=shortPageLink(origin,roomId,capability,await savedReference(roomId,'photo:another'));
+  await assert.rejects(f.photo.link(f.card,signal),/does not match this saved post/);
+});
 
 test('photo Share opens the social composer with editable words, exact verified JPEG and its fixed signed post link',async t=>{
   let grant;

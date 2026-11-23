@@ -14,6 +14,7 @@ npm run build >/dev/null
 ./node_modules/.bin/esbuild infra/ai-commentary.mjs --bundle --platform=node --format=esm --target=node22 --external:@aws-sdk/* --banner:js="import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url);" --metafile="$work/commentary-meta.json" --outfile="$work/ai-commentary.mjs" >/dev/null
 cp index.html "$work/index.html"
 cp dist/app.js "$work/app.js"
+cp assets/favicon.ico "$work/favicon.ico"
 # Every model part stays below the bounded Function URL response size. The
 # application serves public model/code assets; room audio never enters this ZIP.
 node --input-type=module - "$work" <<'JS'
