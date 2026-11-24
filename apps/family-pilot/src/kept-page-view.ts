@@ -1,6 +1,7 @@
 import type {PageEntry,PageManifest} from '../page-manifest.mjs';
 import {decodeStory,type PageStory} from './kept-page-post';
-import {findSavedPost,savedPostShare,type SavedShareHooks} from './kept-page-share';
+import {findSavedPost} from './kept-page-share';
+import {savedPostShare,type SavedShareHooks} from './saved-post-dialog';
 import {showPostText} from './post-text';
 import {SAVED_POST} from './shared-post-reference';
 
@@ -238,7 +239,7 @@ export function createPageView(o:Options) {
    const slot=el('div');slot.className='kept-media';row.append(slot);
    const share=button(s.mime==='video/mp4'?'Share post link':'Share post',()=>sharing.open(e,s));
    row.append(share);
-   if(s.mime==='video/mp4'&&e.assets?.length&&o.archiveSendAllowed(e))row.append(button('Send video',()=>sharing.open(e,s,true)));
+   if(s.mime==='video/mp4'&&e.assets?.length)row.append(button('Send video',()=>sharing.open(e,s,true)));
    const card:Card={el:row,media:slot,entry:e,story:s,dispose:()=>{observer?.unobserve(row);if(selection?.card===card)releasePlayback();if(card.url)URL.revokeObjectURL(card.url);row.remove();}};
    if(e.assets?.length&&s.mime){
      if(s.mime==='image/jpeg'){

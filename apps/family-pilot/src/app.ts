@@ -4763,8 +4763,6 @@ keptPage=mountKeptPage({
  preserveReading:timelineView.layoutMedia,
  controlOrigin,engine:()=>engine,peers:()=>[...chatReady],send:(peer,raw)=>roomMessages.send(peer,raw),
  postLink:(room,ref,signal)=>makeDirectRoomLink(room,signal,ref),
- archiveExportAllowed:()=>role==='host'&&!!currentPageConnection()?.privateKey&&$<HTMLInputElement>('clip-export-opt-in').checked,
- archiveSendAllowed:()=>role==='host'&&!!currentPageConnection()?.privateKey,
  archiveOwnWords:e=>feed.entries.some(row=>row.own&&e.id==='text:'+(row.author||'room')+':'+row.id),
  archiveSharedTarget:()=>archiveSharedTarget,
  forwarding:selectedForwarding,storage:()=>storagePreference.desired,valid:()=>localSocialPlaybackCurrent(),
