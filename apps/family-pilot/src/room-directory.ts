@@ -1,4 +1,4 @@
-import {inviteSend} from './invite-send';
+import {joinRequestCards,joinRequestCopy,waitingRequests,type JoinDecision} from './join-requests';
 import {roomPeopleLabel} from './room-presence';
 import {roomTimeLeft} from './room-home';
 import {parsePublicRoomRoute,privatePageLink} from './public-room-link';
@@ -42,14 +42,13 @@ function roomMetadata(room: ListedRoom) {
 }
 
 const directoryCopy={
- ask:'Ask to join',asked:'Asked to join',send:'Send to the host',letIn:'Let them in here',
+ ask:'Ask to join',asked:'Asked to join',send:'Send to the host',
  how:'The host can let you in on this page, or send you the room link by WhatsApp, text or email.',
  name:'Your name',note:'A note or how to reach you (optional)',
  waiting:'Sent. Keep this page open, or look out for a message from the host with the link.',
- letInDone:'They can join from their page now.',
 } as const;
 type RequestRecord={roomId:string;id:string;token:string;title:string};
-export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()=>true,canBrowse=canEnter,browsingFromRoom=()=>false,canAutoJoin,invitation=()=>'',controlOrigin=location.origin}:{request:(body?:object)=>Promise<any>;host:()=>Host|null;join:(url:string,title?:string)=>Promise<void>;ready?:()=>boolean;canEnter?:()=>boolean;canBrowse?:()=>boolean;browsingFromRoom?:()=>boolean;canAutoJoin?:(roomId:string)=>Promise<boolean>;invitation?:()=>string;controlOrigin?:string}){
+export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()=>true,canBrowse=canEnter,browsingFromRoom=()=>false,canAutoJoin,invitation=()=>'',requestsChanged=()=>{},controlOrigin=location.origin}:{/** Told how many people are waiting for the owner's answer, whenever that changes. */requestsChanged?:(waiting:number)=>void;request:(body?:object)=>Promise<any>;host:()=>Host|null;join:(url:string,title?:string)=>Promise<void>;ready?:()=>boolean;canEnter?:()=>boolean;canBrowse?:()=>boolean;browsingFromRoom?:()=>boolean;canAutoJoin?:(roomId:string)=>Promise<boolean>;invitation?:()=>string;controlOrigin?:string}){
  const el=(id:string)=>document.getElementById(id)!;
  const pending=new Map<string,RequestRecord>();let refreshing=false,checking=false,openedTarget='',entryGeneration=0;
  // Consented listings use a separate admission capability; the visible link names the room only.
@@ -291,8 +290,24 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
   return box;
  }
  async function check(){if(checking||document.hidden)return;checking=true;const h=host();try{
- if(h){const data=await request({...h,action:'review'});if(!sameHost(h))return;const review=JSON.stringify([h.roomId,data.requests]);if(review!==lastReview){lastReview=review;el('directory-requests').replaceChildren();for(const q of data.requests){const card=node('article');card.className='directory-card';card.append(node('h3',q.name),node('p',q.message||'No message'),node('p',q.status));if(q.status==='pending')card.append(inviteSend(()=>sameHost(h)?invitation():'',text=>{el('directory-request-status').textContent=text}));
-   if(q.status==='pending')for(const [label,decision] of [[directoryCopy.letIn,'approved'],['Decline','declined']])card.append(button(label,async()=>{if(!sameHost(h))return;try{await request({...h,action:'review',id:q.id,decision});if(sameHost(h))el('directory-request-status').textContent=decision==='approved'?directoryCopy.letInDone:'Request declined.';}catch{if(sameHost(h))el('directory-request-status').textContent='Could not update this request. Try again.';}}));el('directory-requests').append(card);}if(!data.requests.length)el('directory-requests').textContent='No invitation requests yet.';}}
+ if(h){
+  const data=await request({...h,action:'review'});
+  if(!sameHost(h))return;
+  const review=JSON.stringify([h.roomId,data.requests]);
+  if(review!==lastReview){
+   lastReview=review;
+   const say=(words:string)=>{if(sameHost(h))el('directory-request-status').textContent=words};
+   const decide=async(id:string,decision:JoinDecision)=>{
+    if(!sameHost(h))return;
+    await request({...h,action:'review',id,decision});
+    // Show the answer at once: the next check redraws the list and the count.
+    lastReview='';queueMicrotask(()=>void check());
+   };
+   el('directory-requests').replaceChildren(...joinRequestCards(data.requests,{decide,say,invitation:()=>sameHost(h)?invitation():''}));
+   if(!data.requests.length)el('directory-requests').textContent=joinRequestCopy.none;
+   requestsChanged(waitingRequests(data.requests));
+  }
+ }else if(lastReview){lastReview='';requestsChanged(0);}
  el('directory-pending').replaceChildren();
  for(const [id,q] of pending){
   try{
@@ -343,7 +358,7 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
  setInterval(() => {
   if (document.hidden) return;
   expireCounts();
-  if (host() || pending.size) void check();
+  if (host() || pending.size || lastReview) void check();
   void refresh(true);
  }, REFRESH_MS);
  return {navigate};
