@@ -1,3 +1,4 @@
+import {requestReceipts,type RequestReceipt} from './room-request-receipts';
 import {joinRequestCards,joinRequestCopy,waitingRequests,type JoinDecision,type JoinRequest} from './join-requests';
 import {roomPeopleLabel} from './room-presence';
 import {roomTimeLeft} from './room-home';
@@ -45,12 +46,25 @@ const directoryCopy={
  ask:'Ask to join',asked:'Asked to join',send:'Send to the host',
  how:'The host can let you in on this page, or send you the room link by WhatsApp, text or email.',
  name:'Your name',note:'A note or how to reach you (optional)',
- waiting:'Sent. Keep this page open, or look out for a message from the host with the link.',
+ waiting:'Sent. Check your join requests here.',
+ keepOpen:'Sent. This browser could not save the request. Keep this tab open.',
 } as const;
-type RequestRecord={roomId:string;id:string;token:string;title:string};
-export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()=>true,canBrowse=canEnter,browsingFromRoom=()=>false,canAutoJoin,invitation=()=>'',requestsChanged=()=>{},controlOrigin=location.origin}:{/** Told how many people are waiting for the owner's answer, whenever that changes. */requestsChanged?:(waiting:number)=>void;request:(body?:object)=>Promise<any>;host:()=>Host|null;join:(url:string,title?:string)=>Promise<void>;ready?:()=>boolean;canEnter?:()=>boolean;canBrowse?:()=>boolean;browsingFromRoom?:()=>boolean;canAutoJoin?:(roomId:string)=>Promise<boolean>;invitation?:()=>string;controlOrigin?:string}){
+type RequestStatus =
+ | {status:'checking'|'pending'|'declined'|'retry'}
+ | {status:'approved';sourceKey:string;profile?:string;persistentPage?:boolean};
+const requestStatusCopy = {
+ checking:'Checking your request…',
+ pending:'Waiting for the host.',
+ retry:'Could not check your request. This page will try again.',
+ approved:'Your invitation is approved.',
+ declined:'The host declined this request.',
+} as const;
+export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()=>true,canBrowse=canEnter,browsingFromRoom=()=>false,canAutoJoin,invitation=()=>'',requestsChanged=()=>{},controlOrigin=location.origin}:{/** Told how many people are waiting for the owner's answer, whenever that changes. */requestsChanged?:(waiting:number)=>void;request:(body?:object)=>Promise<any>;host:()=>Host|null;join:(url:string,title?:string)=>Promise<boolean>;ready?:()=>boolean;canEnter?:()=>boolean;canBrowse?:()=>boolean;browsingFromRoom?:()=>boolean;canAutoJoin?:(roomId:string)=>Promise<boolean>;invitation?:()=>string;controlOrigin?:string}){
  const el=(id:string)=>document.getElementById(id)!;
- const pending=new Map<string,RequestRecord>();let refreshing=false,checking=false,openedTarget='',entryGeneration=0;
+ const receipts=requestReceipts();
+ const pending=new Map(receipts.load().map(receipt=>[receipt.roomId,receipt]));
+ const requestStatuses=new Map<string,RequestStatus>();
+ let renderedPending='',refreshing=false,checking=false,openedTarget='',entryGeneration=0;
  // Consented listings use a separate admission capability; the visible link names the room only.
  // Legacy listings and rooms with shared links disabled keep the request form.
  const roomHref=(room:{roomId:string;share?:unknown})=>directoryJoinLink(location.origin,room);
@@ -307,7 +321,7 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
   const status=node('p'),sent=pending.has(room.roomId);
   box.className='directory-ask';
   ask.type='button';ask.className='directory-join';ask.textContent=sent?directoryCopy.asked:directoryCopy.ask;ask.disabled=sent;
-  ask.onclick=()=>{form.hidden=false;ask.hidden=true;name.focus()};
+  ask.onclick=()=>{status.textContent='';form.hidden=false;ask.hidden=true;name.focus()};
   form.hidden=true;
   name.name='name';name.required=true;name.maxLength=60;
   message.name='message';message.maxLength=300;
@@ -319,16 +333,74 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
   form.onsubmit=async e=>{
    e.preventDefault();
    if(!visibleRooms.get(room.roomId)?.present){status.textContent='This room is unavailable.';return}
+   const saved=receipts.read(room.roomId);
+   if(pending.has(room.roomId)||saved){
+    if(!pending.has(room.roomId)&&saved)pending.set(room.roomId,saved);
+    form.hidden=true;ask.hidden=false;ask.disabled=true;ask.textContent=directoryCopy.asked;
+    renderPending();void check();return;
+   }
    submit.disabled=true;
    try{
     const result=await request({action:'request',roomId:room.roomId,name:name.value,message:message.value});
-    pending.set(room.roomId,{roomId:room.roomId,id:result.id,token:result.token,title:room.title});
+    const receipt=receipts.from({roomId:room.roomId,id:result.id,token:result.token,title:room.title});
+    pending.set(room.roomId,receipt);
+    requestStatuses.set(room.roomId,{status:'pending'});
+    const saved=receipts.remember(receipt);
+    renderPending();
+    name.value='';message.value='';submit.disabled=false;
     form.hidden=true;ask.hidden=false;ask.disabled=true;ask.textContent=directoryCopy.asked;
-    status.textContent=directoryCopy.waiting;
+    status.textContent=saved?directoryCopy.waiting:directoryCopy.keepOpen;
    }catch(e){status.textContent=(e as Error).message;submit.disabled=false}
   };
   box.append(ask,form,status);
   return box;
+ }
+ function updateAsk(roomId:string) {
+  const ask=visibleRooms.get(roomId)?.card.querySelector<HTMLButtonElement>('.directory-ask > button');
+  if(ask){
+   ask.disabled=pending.has(roomId);
+   ask.textContent=ask.disabled?directoryCopy.asked:directoryCopy.ask;
+  }
+ }
+ function removePending(receipt:RequestReceipt){
+  if(pending.get(receipt.roomId)!==receipt)return;
+  receipts.remove(receipt);
+  pending.delete(receipt.roomId);
+  requestStatuses.delete(receipt.roomId);
+  updateAsk(receipt.roomId);
+  renderPending();
+ }
+ function renderPending(){
+  const rows=[...pending.values()].map(receipt=>({receipt,result:requestStatuses.get(receipt.roomId)??{status:'checking'} as RequestStatus}));
+  const view=JSON.stringify(rows.map(({receipt,result})=>[receipt.roomId,receipt.id,receipt.title,result]));
+  if(view===renderedPending)return;
+  renderedPending=view;
+  el('directory-request-section').hidden=!rows.length;
+  const cards=rows.map(({receipt:q,result})=>{
+   const card=node('article'),feedback=node('p');
+   card.className='directory-card';
+   feedback.setAttribute('role','status');
+   card.append(node('h3',q.title),node('p',requestStatusCopy[result.status]));
+   if(result.status==='approved')card.append(button('Join room',async()=>{
+    if(pending.get(q.roomId)!==q||!canEnter()||!browsing())return;
+    let url:string;
+    if(result.persistentPage===true)url=privatePageLink(location.origin,q.roomId,result.sourceKey,q.token);
+    else{
+     const invitation=new URL('/',location.origin);
+     invitation.hash=new URLSearchParams({room:q.roomId,join:q.token,source:result.sourceKey,...(result.profile?{mode:result.profile}:{})}).toString();
+     url=invitation.href;
+    }
+    if(!await join(url,q.title)){
+     feedback.textContent='Could not join this room. Try again.';
+     return;
+    }
+    removePending(q);
+   }));
+   if(result.status==='declined')card.append(button('Dismiss',async()=>removePending(q)));
+   card.append(feedback);
+   return card;
+  });
+  el('directory-pending').replaceChildren(...cards);
  }
  async function check(){syncReviewHost();if(checking||document.hidden)return;checking=true;const h=host(),revision=reviewRevision;try{
  if(h){
@@ -336,34 +408,27 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
   if(!sameHost(h))return;
   if(revision===reviewRevision)renderRequests(h,data.requests);
  }
- el('directory-pending').replaceChildren();
- for(const [id,q] of pending){
-  try{
-   const result=await request({...q,action:'status'}), box=node('article');
-   box.className='directory-card';
-   box.append(node('h3',q.title),node('p',result.status==='pending'?'Waiting for the host. Keep this page open.':result.status==='approved'?'Your invitation is approved.':'The host declined this request.'));
-   if(result.status==='approved')box.append(button('Join room',async()=>{
-    if(result.persistentPage===true)await join(privatePageLink(location.origin,q.roomId,result.sourceKey,q.token),q.title);
-    else{
-     const url=new URL(location.origin+'/');
-     url.hash=new URLSearchParams({room:q.roomId,join:q.token,source:result.sourceKey,...(result.profile?{mode:result.profile}:{})}).toString();
-     await join(url.href,q.title);
-    }
-    pending.delete(id);el('directory-pending').replaceChildren();
-   }));
-   el('directory-pending').append(box);
-  }catch(error){
-   if(![400,403,404,410].includes((error as {status?:number}).status??0)){
-    el('directory-status').textContent='Could not check your request. This page will try again.';continue;
+ if(browsing()&&ready()){
+  for(const [id,q] of pending){
+   try{
+    const result=await request({action:'status',roomId:id,id:q.id,token:q.token});
+    if(pending.get(id)!==q)continue;
+    if(result?.status==='approved'&&typeof result.sourceKey==='string')
+     requestStatuses.set(id,{status:'approved',sourceKey:result.sourceKey,profile:result.profile,persistentPage:result.persistentPage});
+    else if(result?.status==='pending'||result?.status==='declined')requestStatuses.set(id,{status:result.status});
+    else requestStatuses.set(id,{status:'retry'});
+   }catch(error){
+    if(pending.get(id)!==q)continue;
+    if([400,403,404,410].includes((error as {status?:number}).status??0)){
+     removePending(q);
+     el('directory-status').textContent='A requested room is no longer available.';
+    }else requestStatuses.set(id,{status:'retry'});
    }
-   pending.delete(id);
-   const ask=visibleRooms.get(id)?.card.querySelector<HTMLButtonElement>('.directory-ask > button');
-   if(ask){ask.disabled=false;ask.textContent=directoryCopy.ask}
-   el('directory-status').textContent='A requested room is no longer available.';
   }
+  renderPending();
  }
  }catch(error){if(h&&sameHost(h)&&revision===reviewRevision){if([400,403,404,410].includes((error as {status?:number}).status??0))clearReview();el('directory-request-status').textContent='Could not check people asking to join. Try again.';}}finally{checking=false;}}
- el('directory-refresh').onclick=()=>void refresh();el('directory-review').onclick=()=>void check();
+ el('directory-refresh').onclick=()=>{void refresh();if(pending.size)void check();};el('directory-review').onclick=()=>void check();
  function navigate() {
   navigationVersion++;
   reviewRevision++;
@@ -374,16 +439,31 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
   if (browsing()) {
    el('directory-status').textContent = 'Loading rooms…';
    void refresh();
+   if(pending.size)void check();
   }
  }
  window.addEventListener('hashchange', navigate);
  window.addEventListener('popstate', navigate);
+ window.addEventListener('storage', (event:StorageEvent)=>{
+  const id=receipts.changed(event);
+  if(!id)return;
+  const updated=receipts.read(id),current=pending.get(id);
+  if(updated?.id===current?.id&&updated?.token===current?.token)return;
+  if(updated)pending.set(id,updated);
+  else pending.delete(id);
+  requestStatuses.delete(id);
+  updateAsk(id);
+  renderPending();
+  if(updated)void check();
+ });
  document.addEventListener('visibilitychange', () => {
   if (document.hidden) return;
   expireCounts();
   void check();
   void refresh(true);
  });
+ renderPending();
+ if(pending.size)void check();
  void refresh();
  setInterval(() => {
   if (document.hidden) return;

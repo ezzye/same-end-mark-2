@@ -134,3 +134,5 @@ These decisions are proposed for Mark 2. “Accepted baseline” means the docum
 - [ADR-098 · Short post links, and the owner’s Send video](098-short-post-links-and-the-owners-send-video.md)
 - [ADR-099 · Deleting a page, and offering the desktop app](099-deleting-a-page-and-offering-the-app.md)
 - [ADR-100 · The owner sees who is asking to join](100-the-owner-sees-who-is-asking.md)
+
+- [ADR-101 · Remember join requests in the requester’s browser](101-remember-room-join-requests.md)

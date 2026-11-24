@@ -17,33 +17,71 @@ test('public links are canonical and routes reject pollution and private authori
  assert.throws(()=>publicRoomLink(`${id}&source=secret`));
 });
 class Element {
- constructor(tag='div'){this.tagName=tag;this.children=[];this.textContent='';this.disabled=false;this.value='';this.elements={namedItem:()=>({checked:false})};}
+ constructor(tag='div'){this.tagName=tag;this.children=[];this.textContent='';this.disabled=false;this.value='';this.attributes={};this.elements={namedItem:()=>({checked:false})};}
  append(...nodes){for(const node of nodes)node.parent=this;this.children.push(...nodes)}
  insertBefore(node,before){const remaining=this.children.filter(c=>c!==node);const i=before?remaining.indexOf(before):remaining.length;remaining.splice(i,0,node);this.children=remaining;node.parent=this}
  replaceChildren(...nodes){this.children=[];this.append(...nodes)}
  replaceWith(node){const parent=this.parent;node.parent=parent;parent.children[parent.children.indexOf(this)]=node}
  remove(){if(this.parent)this.parent.children=this.parent.children.filter(node=>node!==this)}
- setAttribute(){} focus(){} closest(){return null}
- querySelector(selector){return this.children.find(child=>child.tagName===selector)||null}
+ setAttribute(name,value){this.attributes[name]=value;} focus(){} closest(){return null}
+ querySelector(selector){
+  if(selector==='.directory-ask > button')return this.children.find(child=>child.className==='directory-ask')?.querySelector('button')??null;
+  return this.children.find(child=>child.tagName===selector)||null;
+ }
  querySelectorAll(){return this.fields||[]}
 }
+class MemoryStorage {
+ entries=new Map();
+ get length(){return this.entries.size;}
+ key(index){return [...this.entries.keys()][index]??null;}
+ getItem(key){return this.entries.get(key)??null;}
+ setItem(key,value){this.entries.set(key,String(value));}
+ removeItem(key){this.entries.delete(key);}
+}
+const requestId='R'.repeat(16),requestToken='Q'.repeat(42)+'A';
 function setup(search,rooms,hash='',options={}){
  const nodes=new Map();globalThis.document=Object.assign(new EventTarget(),{hidden:false,activeElement:null,getElementById:id=>{if(!nodes.has(id))nodes.set(id,new Element());return nodes.get(id)},createElement:tag=>new Element(tag)});
- globalThis.HTMLAnchorElement=Element;globalThis.location=new URL('https://www.sameend.com/'+search+hash);let onHash;globalThis.window={addEventListener:(name,fn)=>{if(name==='hashchange')onHash=fn}};let poll;const old=globalThis.setInterval;globalThis.setInterval=fn=>{poll=fn;return 0};
+ globalThis.HTMLAnchorElement=Element;globalThis.location=new URL('https://www.sameend.com/'+search+hash);
+ const events=new EventTarget();globalThis.window=events;
+ let poll;const old=globalThis.setInterval;globalThis.setInterval=fn=>{poll=fn;return 0};
  const calls=[],joins=[];let status='pending';
- const request=async body=>{calls.push(body);if(!body)return options.list?options.list():{rooms};if(body.action==='request')return {id:'request',token:options.requestToken??'requester'};if(body.action==='status')return {status,...(status==='approved'?options.approved??{sourceKey:'source'}:{})};throw Error('unexpected action')};
- mountRoomDirectory({request,host:()=>null,ready:options.ready||(()=>true),canEnter:options.canEnter||(()=>true),canAutoJoin:options.canAutoJoin,browsingFromRoom:options.browsingFromRoom,join:options.join|| (async url=>joins.push(url))});globalThis.setInterval=old;
- return {nodes,calls,joins,poll,changeHash:value=>{location.hash=value;onHash()},approve:()=>{status='approved'}};
+ const request=async body=>{calls.push(body);if(!body)return options.list?options.list():{rooms};
+  if(body.action==='request')return {id:requestId,token:options.requestToken??requestToken};
+  if(body.action==='status')return options.status?options.status(body):{status,...(status==='approved'?options.approved??{sourceKey:'source'}:{})};
+  throw Error('unexpected action');
+ };
+ const originalStorage=Object.getOwnPropertyDescriptor(globalThis,'localStorage');
+ Object.defineProperty(globalThis,'localStorage',{value:options.storage??new MemoryStorage(),configurable:true});
+ try {
+  mountRoomDirectory({request,host:()=>null,ready:options.ready||(()=>true),canEnter:options.canEnter||(()=>true),canAutoJoin:options.canAutoJoin,browsingFromRoom:options.browsingFromRoom,join:options.join|| (async url=>{joins.push(url);return true;})});
+ } finally {
+  globalThis.setInterval=old;
+  if(originalStorage)Object.defineProperty(globalThis,'localStorage',originalStorage);
+  else delete globalThis.localStorage;
+ }
+ return {nodes,calls,joins,poll,changeHash:value=>{location.hash=value;events.dispatchEvent(new Event('hashchange'));},
+  storageChange:key=>events.dispatchEvent(Object.assign(new Event('storage'),{key,storageArea:options.storage})),
+  approve:()=>{status='approved';}};
 }
 const room=roomId=>({roomId,title:'Listed room',description:'Description',host:'Host',participants:1,capacity:4});
+const requestCards=page=>page.nodes.get('directory-pending').children;
+const requestState=page=>requestCards(page)[0]?.children[1].textContent;
+const askControls=page=>page.nodes.get('directory-rooms').children[0].children.at(-1).children;
+async function askToJoin(page){
+ const [ask,form]=askControls(page);
+ ask.onclick();
+ form.children[1].children[0].value='Visitor';
+ form.children[2].children[0].value='Private note';
+ await form.onsubmit({preventDefault(){}});
+}
 test('listed target requires a deliberate request, host approval and a separate join',async()=>{
  const f=setup(`?publicRoom=${id}`,[room(id),room(other)]);await tick();
  assert.equal(f.nodes.get('directory-rooms').children.length,1);assert.equal(f.calls.length,1);assert.equal(f.joins.length,0);
  const card=f.nodes.get('directory-rooms').children[0],[ask,form,sent]=card.children.at(-1).children;assert.equal(ask.textContent,'Ask to join');assert.equal(form.hidden,true,'the note to the host stays folded until asked for');ask.onclick();assert.equal(form.hidden,false);form.children[1].children[0].value='Visitor';await form.onsubmit({preventDefault(){}});
- assert.equal(ask.textContent,'Asked to join');assert.equal(ask.disabled,true);assert.match(sent.textContent,/Keep this page open, or look out for a message from the host with the link/);
- assert.equal(f.calls.at(-1).action,'request');assert.equal(f.joins.length,0);
+ assert.equal(ask.textContent,'Asked to join');assert.equal(ask.disabled,true);assert.equal(sent.textContent,'Sent. Check your join requests here.');
+ assert.equal(f.calls.filter(call=>call?.action==='request').length,1);assert.equal(f.joins.length,0);
  f.nodes.get('directory-review').onclick();await tick();assert.match(f.nodes.get('directory-pending').children[0].children[1].textContent,/Waiting/);assert.equal(f.joins.length,0);
- f.approve();f.nodes.get('directory-review').onclick();await tick();const box=f.nodes.get('directory-pending').children[0];assert.match(box.children[1].textContent,/approved/);assert.equal(f.joins.length,0);box.children[2].onclick();await tick();assert.equal(f.joins.length,1);const joined=new URL(f.joins[0]);assert.equal(joined.search,'');const fragment=new URLSearchParams(joined.hash.slice(1));assert.deepEqual(Object.fromEntries(fragment),{room:id,join:'requester',source:'source'});
+ f.approve();f.nodes.get('directory-review').onclick();await tick();const box=f.nodes.get('directory-pending').children[0];assert.match(box.children[1].textContent,/approved/);assert.equal(f.joins.length,0);box.children[2].onclick();await tick();assert.equal(f.joins.length,1);const joined=new URL(f.joins[0]);assert.equal(joined.search,'');const fragment=new URLSearchParams(joined.hash.slice(1));assert.deepEqual(Object.fromEntries(fragment),{room:id,join:requestToken,source:'source'});
 });
 test('the approved guest opens a lasting page using the request grant in the URL fragment',async()=>{
  const roomId='b'.repeat(21)+'Q',sourceKey='S'.repeat(42)+'A',token='R'.repeat(42)+'A';
@@ -62,6 +100,112 @@ test('the approved guest opens a lasting page using the request grant in the URL
   page:'1',room:roomId,source:sourceKey,join:token,mode:CHAT_ROOM_PROFILE
  });
 });
+
+test('Home reload restores pending and decided requests without retaining the name or note',async()=>{
+ for(const [decision,words] of [
+  ['approved','Your invitation is approved.'],['declined','The host declined this request.'],
+ ]) {
+  const storage=new MemoryStorage();
+  const page=setup('',[room(id)],'',{storage});
+  await tick();await askToJoin(page);
+  assert.equal(storage.length,1);
+  const saved=storage.getItem(storage.key(0));
+  assert.doesNotMatch(saved,/Visitor|Private note/);
+
+  let status='pending';
+  const options={storage,status:()=>({status,sourceKey:'source'})};
+  const waiting=setup('',[room(id)],'',options);
+  await tick();
+  assert.equal(requestState(waiting),'Waiting for the host.');
+  assert.equal(askControls(waiting)[0].disabled,true);
+  assert.deepEqual(waiting.calls.filter(Boolean),[{action:'status',roomId:id,id:requestId,token:requestToken}]);
+
+  status=decision;
+  const decided=setup('',[],'',options);
+  await tick();
+  assert.equal(requestState(decided),words,'the request is visible without a directory listing');
+  assert.equal(decided.joins.length,0,'approval alone does not enter the room');
+  const action=requestCards(decided)[0].children[2];
+  assert.equal(action.textContent,decision==='approved'?'Join room':'Dismiss');
+  const rendered=JSON.stringify(requestCards(decided),(key,value)=>key==='parent'?undefined:value);
+  assert.equal(rendered.includes(requestToken),false,'the receipt token is absent from the rendered request card');
+ }
+});
+
+test('approval survives a failed join and is consumed only after successful entry',async()=>{
+ const storage=new MemoryStorage();
+ const waiting=setup('',[room(id)],'',{storage});
+ await tick();await askToJoin(waiting);
+ const options={storage,status:()=>({status:'approved',sourceKey:'source'})};
+ const failing=setup('',[room(id)],'',{...options,join:async()=>false});
+ await tick();
+ requestCards(failing)[0].children[2].onclick();await tick();
+ assert.equal(requestState(failing),'Your invitation is approved.');
+ assert.equal(requestCards(failing)[0].children[2].disabled,false);
+ assert.equal(storage.length,1);
+
+ const joining=setup('',[room(id)],'',options);
+ await tick();
+ requestCards(joining)[0].children[2].onclick();await tick();
+ assert.equal(joining.joins.length,1);
+ assert.equal(requestCards(joining).length,0);
+ assert.equal(storage.length,0);
+ const returned=setup('',[room(id)],'',options);
+ await tick();
+ assert.equal(requestCards(returned).length,0);
+ assert.equal(askControls(returned)[0].disabled,false);
+});
+
+test('a temporary polling error preserves the request and confirmed expiry removes it',async()=>{
+ const storage=new MemoryStorage();
+ let status=()=>{throw Error('offline');};
+ const page=setup('',[room(id)],'',{storage,status:()=>status()});
+ await tick();await askToJoin(page);
+ page.poll();await tick();
+ assert.equal(requestCards(page).length,1);
+ assert.equal(storage.length,1);
+ status=()=>({status:'pending'});page.poll();await tick();
+ assert.equal(requestState(page),'Waiting for the host.');
+ status=()=>{throw Object.assign(Error('Gone'),{status:410});};page.poll();await tick();
+ assert.equal(requestCards(page).length,0);
+ assert.equal(storage.length,0);
+ const [ask,form]=askControls(page);
+ assert.equal(ask.disabled,false);
+ ask.onclick();
+ assert.equal(form.children.at(-1).disabled,false,'the room accepts a new request in the same page');
+});
+
+test('a held status response cannot apply an old decision to a replacement request',async()=>{
+ const storage=new MemoryStorage();
+ const initial=setup('',[room(id)],'',{storage});
+ await tick();await askToJoin(initial);
+ const key=storage.key(0),previous=JSON.parse(storage.getItem(key));
+ const replacement={...previous,id:'S'.repeat(16),token:'V'.repeat(42)+'A'};
+ const held=Promise.withResolvers();
+ const page=setup('',[room(id)],'',{storage,status:({id})=>id===previous.id?held.promise:{status:'pending'}});
+ await tick();
+ assert.equal(page.calls.filter(call=>call?.action==='status').length,1);
+ storage.setItem(key,JSON.stringify(replacement));
+ page.storageChange(key);
+ held.resolve({status:'approved',sourceKey:'source'});
+ await tick();
+ assert.doesNotMatch(requestState(page),/approved/);
+ page.poll();await tick();
+ assert.equal(requestState(page),'Waiting for the host.');
+ assert.deepEqual(JSON.parse(storage.getItem(key)),replacement);
+ assert.equal(page.joins.length,0);
+});
+
+test('storage write failure keeps the active request and explains the limitation',async()=>{
+ const storage=new MemoryStorage();
+ storage.setItem=()=>{throw Error('blocked');};
+ const page=setup('',[room(id)],'',{storage});
+ await tick();await askToJoin(page);
+ assert.match(askControls(page)[2].textContent,/could not save the request. Keep this tab open/);
+ assert.equal(requestState(page),'Waiting for the host.');
+ assert.equal(storage.length,0);
+});
+
 test('malformed public routes expose no room and do not join',async()=>{
  for(const [search,hash] of [['?publicRoom=bad',''],[`?publicRoom=${id}&publicRoom=${other}`,''],[`?publicRoom=${id}`,'#host=secret']]){
   const f=setup(search,[room(other)],hash);await tick();assert.equal(f.nodes.get('directory-rooms').children.length,0);assert.equal(f.nodes.get('directory-status').textContent,'This room link is invalid.');assert.equal(f.joins.length,0);
