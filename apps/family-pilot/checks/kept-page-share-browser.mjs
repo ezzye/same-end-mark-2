@@ -48,14 +48,25 @@ window.fixture=async ({owner, fileShare})=>{
   }});
   Object.defineProperty(navigator,'canShare',{value:d=>!d.files||fileShare});
   Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{observed.clipboard=text;}}});
+  let livePhoto=false;
   const view=createPageView({roomId:room,list:document.querySelector('ol'),controls:document.querySelector('aside'),owner,
     postLink:async(r,f)=>{observed.links++;return shortPageLink(location.origin,r,'j'.repeat(43),f);},
     archiveSharedTarget:()=>({reference:owner?ref.slice(0,22):ref,canScroll:()=>true}),archiveOwnWords:()=>false,
     archiveExportAllowed:()=>false,archiveSendAllowed:()=>owner,
     readPost:async id=>new TextEncoder().encode(JSON.stringify(data[id]??{title:'',text:'private chat words',session:'Sunday',by:'Guest'})),
     asset:async hash=>{if(hash===videoHash)observed.videoReads++;return assets.get(hash)??null;},
-    held:async()=>new Set(),reachable:()=>true,change:async()=>{},budget:async()=>{},sound(){},muted:()=>true,liveMedia:()=>false});
+    held:async()=>new Set(),reachable:()=>true,change:async()=>{},budget:async()=>{},sound(){},muted:()=>true,liveMedia:id=>livePhoto&&id==='photo'});
   await view.update(manifest);
+  window.useLivePicture=()=>{
+    if(!view.pictureShare.canOpen('photo')||view.pictureShare.canOpen('video'))throw Error('Only a saved picture has a picture action');
+    livePhoto=true;
+    const row=document.createElement('li');
+    row.dataset.livePhoto='';
+    const share=document.createElement('button');share.textContent='Share';
+    share.onclick=()=>view.pictureShare.open('photo');
+    row.append(share);
+    view.live(new Map([['photo',row]]));
+  };
   window.removeSelected=()=>view.update({...manifest,hash:'8'.repeat(64),entries:entries.filter(entry=>entry.id!=='video')});
   return {ref,videoHash,photoHash:await pageContentHash(jpeg),photoRef:await savedReference(room,'photo'),
     chatRef:await savedReference(room,'post-72'),missingRef:await savedReference(room,'missing')};
@@ -176,12 +187,19 @@ try {
         assert.equal(await page.evaluate(() => fixtureData.clipboard), picture.text);
         await close(photoDialog);
         outcomes.readerPictureBytesCaptionExactLinkAndActivation = true;
+        await page.evaluate(()=>useLivePicture());
+        assert(await saved(page,'photo').isHidden());
+        await button(page.locator('[data-live-photo]'),'Share').click();
+        const fromLive=await handoff(page,button(photoDialog,'Share picture'),4);
+        assert.deepEqual(fromLive,picture);
+        await close(photoDialog);
+        outcomes.liveRowSharesItsSignedPicture=true;
 
         await button(saved(page, 'missing'), 'Share post').click();
         const missing = dialogFor(page, 'Share post');
         await missing.getByText(/picture is not on this device yet/).waitFor();
         assert.equal(await button(missing, 'Share picture').count(), 0);
-        const fallback = await handoff(page, button(missing, 'Share'), 4);
+        const fallback = await handoff(page, button(missing, 'Share'), 5);
         assert.deepEqual(fallback.keys, ['text','url']);
         exactLink(fallback.url, fixture.missingRef);
         await close(missing);
@@ -189,7 +207,7 @@ try {
 
         await button(saved(page, 'post-72'), 'Share post').click();
         const chat = dialogFor(page, 'Share post');
-        const shared = await handoff(page, button(chat, 'Share'), 5);
+        const shared = await handoff(page, button(chat, 'Share'), 6);
         assert.equal(shared.text, 'Open this post on Same End.');
         assert.equal(shared.fileHash, null);
         exactLink(shared.url, fixture.chatRef);

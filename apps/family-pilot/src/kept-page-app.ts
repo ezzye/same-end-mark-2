@@ -187,7 +187,7 @@ export function mountKeptPage(o:Options){
     if(writer)return await post('post:'+id,name,words,media)?'owner' as const:false;
     return await contributions?.offer(name.trim()||'Guest',words.trim(),media)?'asked' as const:false;
   }
-  return {get replica(){return peers;},offers,purgeGuest,record,share,
+  return {get replica(){return peers;},get pictureShare(){return view?.pictureShare;},offers,purgeGuest,record,share,
     canSendContribution:(peer:string,frame:Parameters<NonNullable<typeof contributions>['canSend']>[1])=>contributions?.canSend(peer,frame)??false,
     attachmentScope:()=>contributions&&ctx&&o.valid()?ctx:undefined,
     accepts:()=>!!ctx&&!!contributions&&o.valid()&&(!!writer||!!o.ownerPeer()),

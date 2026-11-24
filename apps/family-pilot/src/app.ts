@@ -4717,7 +4717,10 @@ const programmePhotoSelection=createProgrammePhotoSelection({
  link:(card,signal)=>makeDirectRoomLink(card.roomId,signal,programmeStillShareReference(card)),
 });
 timelineView.setProgrammeStills({picture:programmePictures.get,request:programmePictures.request,
- share:{allowed:programmePhotoSelection.allowed,open:card=>selectedMediaShare?.open(card,'image',card.stillId)},
+ share:{allowed:card=>!!keptPage?.pictureShare?.canOpen('photo:'+card.stillId)||programmePhotoSelection.allowed(card),
+   open:card=>{
+     if(!keptPage?.pictureShare?.open('photo:'+card.stillId))selectedMediaShare?.open(card,'image',card.stillId);
+   }},
  state:programmePictures.state,rejectPicture:programmePictures.rejectPicture});
 timelineView.setShareOwn(entry=>selectedChatShare.open(entry));
 // The sharer may share one of the Editor's standing posts. The link names the signed post, so a newcomer is taken to it.
@@ -4764,6 +4767,7 @@ selectedMediaShare=createSelectedMediaShare<SharePost,ShareMedia>({
  linksDisabled:()=>hostRoomAccess.linksDisabled(roomId),
 });
 timelineView.setShareClip((card,kind,imageId)=>{
+ if(kind==='image'&&imageId&&keptPage?.pictureShare?.open('image:'+imageId))return;
  const manifest=kind==='video'?viewer.selectedVideoManifest(card.clipId):undefined;
  selectedMediaShare?.open(card,kind,imageId,manifest);
 });

@@ -19,6 +19,8 @@ Posting media is a main use. Anyone on a page may share what the page has shown 
 
 The outside-sharing switch no longer applies to lasting pages. It still governs live posts, where a viewer asks the host for permission.
 
+When a current signed page includes a saved picture, its visible live row also opens the saved-picture dialog. This keeps the existing picture in view and makes the exact saved post shareable from the same Share button.
+
 ## Code
 
 `src/saved-post-dialog.ts` is the dialog. `src/kept-page-share.ts` is now only the pure parts: references, caption, link check, file assembly. The `archiveExportAllowed` and `archiveSendAllowed` hooks are removed.
