@@ -894,3 +894,19 @@ test('only a positive position from a watched signed file is offered as a sessio
   assert.deepEqual(h.calls,['small','small','c0']);
  }finally{h.close()}
 });
+
+test('a video put off in a prepare-on-press room never goes on saying it is being prepared',async()=>{
+ const policy={decide:()=>({allowed:true,reservationId:1}),begin:()=>true,settle:()=>true,cancel:()=>true};
+ const large=setup(1,policy,{prepareOnly:true,clickOnly:true,localPlaybackCurrent:()=>true}),t=fakeTimers(large);
+ try{
+  large.cards[0].totalBytes=3*1024*1024;large.viewer.start('highlights');await tick();await tick();
+  assert.equal(large.statuses.at(-1),'This video is large. Press Get video to fetch it.');
+  assert.notEqual(large.statuses.at(-1),'Preparing the video in view…');
+ }finally{large.close();t.restore()}
+ const busy={decide:()=>({allowed:false,reason:'capacity',retryAtMs:NaN}),begin:()=>true,settle:()=>true,cancel:()=>true};
+ const waiting=setup(1,busy,{prepareOnly:true,clickOnly:true,localPlaybackCurrent:()=>true}),u=fakeTimers(waiting);
+ try{
+  waiting.viewer.start('highlights');await tick();await tick();
+  assert.equal(waiting.statuses.at(-1),'Waiting for room on the connection. The video will be fetched shortly.');
+ }finally{waiting.close();u.restore()}
+});
