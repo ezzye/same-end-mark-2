@@ -30,24 +30,42 @@ When the owner deletes a page on Home, the web app asks the keeper to remove tha
 
 ## Publishing a release
 
-Home offers each platform once the exact installer has passed its native checks and is available publicly:
+Home offers each platform after a native run and an anonymous download check of the exact installer.
 
-1. Build on Apple silicon and Windows x64 respectively. Use `npm run release:mac` and `npm run release:win` for signed releases. For an authorised release without distribution credentials, use `npm run dist:mac -- --arm64 -c.mac.identity=- -c.mac.notarize=false` and `npm run dist:win`. On Apple silicon verify the application's ad hoc signature using `codesign --verify --deep --strict`.
-2. Install on a disposable account or in an isolated directory and profile, repeat the restart and deletion smoke check, and remove the test installation. On Windows use the verified NSIS installer and run the uninstall check above. Record the signing status, SHA-256 and file size for each tested installer.
-3. Upload the exact tested installers to the Same End download bucket on S3, which is served at `https://downloads.sameend.com/keeper/`. Use the artifact names emitted by the builders, and upload each installer before `latest.json`:
+1. Build on Apple silicon or Windows x64. Use `npm run release:mac` or `npm run release:win` for signed releases. For an authorised release without distribution credentials, use `npm run dist:mac -- --arm64 -c.mac.identity=- -c.mac.notarize=false` or `npm run dist:win`. On Apple silicon verify the application's ad hoc signature using `codesign --verify --deep --strict`.
+2. Launch the installed app in a disposable account or an isolated directory and profile. Repeat the restart and deletion smoke check. On Windows confirm the NSIS install and uninstall with the script above. Remove the test installation and record the OS, exact installer name, signing status, SHA-256 and file size. Hold back any platform that has not passed these checks with the exact candidate.
+3. Upload the exact tested file to the dedicated software-only S3 bucket in `eu-west-2`. Set `KEEPER_FILE` to the installer path and `KEEPER_CONTENT_TYPE` to `application/x-apple-diskimage` for Mac or `application/vnd.microsoft.portable-executable` for Windows. Use the builder's exact filename and a create-only write. A retry that finds an existing object must verify its bytes and metadata before using it. A different file needs a new version.
 
+   ```sh
+   aws s3api put-object --region eu-west-2 --bucket same-end-keeper-dist-20261124 \
+     --key "keeper/$(basename "$KEEPER_FILE")" --body "$KEEPER_FILE" \
+     --if-none-match '*' --server-side-encryption AES256 \
+     --checksum-algorithm SHA256 --checksum-sha256 "$(openssl dgst -sha256 -binary "$KEEPER_FILE" | openssl base64 -A)" \
+     --content-type "$KEEPER_CONTENT_TYPE" --content-disposition attachment \
+     --cache-control 'public,max-age=31536000,immutable'
    ```
-   aws s3 cp dist/Same-End-Room-Keeper-X.Y.Z-mac-arm64.dmg s3://$KEEPER_BUCKET/keeper/ --content-type application/x-apple-diskimage --cache-control "public,max-age=31536000,immutable"
-   aws s3 cp dist/Same-End-Room-Keeper-X.Y.Z-win-x64.exe s3://$KEEPER_BUCKET/keeper/ --content-type application/vnd.microsoft.portable-executable --cache-control "public,max-age=31536000,immutable"
-   aws s3 cp latest.json s3://$KEEPER_BUCKET/keeper/latest.json --content-type application/json --cache-control "no-cache"
-   ```
 
-   `latest.json` names the version and only the platforms uploaded for it: `{"version":"X.Y.Z","installers":{"darwin-arm64":{"file":"Same-End-Room-Keeper-X.Y.Z-mac-arm64.dmg","sha256":"…"},"win32-x64":{"file":"Same-End-Room-Keeper-X.Y.Z-win-x64.exe","sha256":"…"}}}`. The bucket holds installers and this note only: keep it private behind the distribution that serves it, read-only to the public, with versioning on. Bucket name and credentials stay in the release machine's environment.
-4. Verify each installer can be downloaded anonymously from `https://downloads.sameend.com/keeper/` and matches its SHA-256. Set `keeperRelease` in `apps/family-pilot/src/keeper-release.ts` to the version and each available platform's URL, SHA-256 and signing status. Release the site in the usual way.
+   Enable versioning and bucket-owner-enforced ownership and keep public ACLs blocked. The bucket policy grants anonymous HTTPS `s3:GetObject` only for released installer keys and `keeper/latest.json`. Only the release operator can write. Keep programme media, private source and deploy packages out of this bucket.
+4. Download each new installer anonymously over HTTPS from `https://same-end-keeper-dist-20261124.s3.eu-west-2.amazonaws.com/keeper/`. Verify status 200 without redirects, content type, byte size and SHA-256 against the native receipt. Update the platform entry in `keeperRelease` in `apps/family-pilot/src/keeper-release.ts` with its version, exact URL, SHA-256 and signing status. Release the site in the usual way and verify each download shown on public Home.
+5. Publish `keeper/latest.json` last with content type `application/json` and `Cache-Control: no-store`. Use a create-only write for the first note and a conditional write against its current ETag thereafter. Each available platform has its own version, filename and lower-case SHA-256. Preserve prior entries for other qualified platforms and omit a platform that has no qualified build. Verify the anonymous note readback against Home and check the installed tray's result.
+
+   ```json
+   {
+     "installers": {
+       "darwin-arm64": {
+         "version": "0.1.2",
+         "file": "Same-End-Room-Keeper-0.1.2-mac-arm64.dmg",
+         "sha256": "<64 lower-case hexadecimal characters from the tested DMG>"
+       }
+     }
+   }
+   ```
 
 ## Distribution and update checks
 
-“Check for updates…” in the tray shows the installed version and reads `https://downloads.sameend.com/keeper/latest.json` for a newer version with an installer for that computer. It offers to open Same End, where Home shows the download, its checksum and how it is signed. Downloads and installation remain manual.
+Starting with 0.1.2, **Check for updates…** in the tray shows the installed version and reads the S3 `latest.json` for that computer's platform. It distinguishes a newer release, no newer release for this computer and a failed check. It opens Same End, where Home shows the download, its checksum and signing status. Download and installation are manual.
+
+The 0.1.1 tray still reads the former GitHub release list. To move to the S3 release, open [Same End Home](https://www.sameend.com/) in a browser and look under **Your lasting pages → Same End for your computer**. Use the installer shown there after the new version is listed.
 
 On the matching release machine, `npm run release:mac` and `npm run release:win` require working code-signing credentials and write under `dist-signed`. The Mac target requests provider notarization. Submit and staple the finished DMG through the authorised Apple release process. Run `npm run verify:release -- <app> <installer>` with the expected Apple team ID or Windows certificate thumbprint. The macOS check verifies the app, Gatekeeper assessment and stapled tickets. The Windows check verifies both Authenticode signatures and requires the exact publisher. Check installer and restart behaviour on each operating system before creating an official version tag. All package scripts disable publication.
 
