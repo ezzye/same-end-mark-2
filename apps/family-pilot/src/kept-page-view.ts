@@ -100,6 +100,28 @@ export function createPageView(o:Options) {
  },{rootMargin:'160px'}):undefined;
  const displayCurrent=()=>!closed&&o.currentDisplay?.()!==false;
  const updating='The page is updating. Try again shortly.';
+ function pictureEntry(id:string){
+   if(!displayCurrent())return;
+   return page?.entries.find(entry=>entry.id===id&&(entry.kind==='photo'||entry.kind==='image')&&entry.assets?.length);
+ }
+ const pictureShare={
+   canOpen:(id:string)=>!!pictureEntry(id),
+   open(id:string){
+     const entry=pictureEntry(id);
+     if(!entry)return false;
+     void (async()=>{
+       try{
+         const words=cached.get(entry.hash);
+         const bytes=words?null:await o.readPost(id,true);
+         if(pictureEntry(id)?.hash!==entry.hash)return;
+         const story=words??(bytes?decodeStory(bytes):undefined);
+         if(story?.mime==='image/jpeg'){sharing.open(entry,story);return;}
+       }catch{/* Keep the current page and invite a retry. */}
+       if(pictureEntry(id)?.hash===entry.hash)say('The saved picture is still preparing. Try Share again shortly.');
+     })();
+     return true;
+   },
+ };
  async function mediaUrl(card:Card,current:()=>boolean,localOnly=false){
    if(!displayCurrent())throw Error(updating);
    if(card.url)return card.url;
@@ -326,6 +348,6 @@ export function createPageView(o:Options) {
    }
    if(generation===version)preserveReading(arrange);
  }
- return {update,availability,say,storage,pause,syncSound,live(nodes:Map<string,HTMLElement>){live=nodes;arrange();},
+ return {update,availability,say,storage,pause,syncSound,pictureShare,live(nodes:Map<string,HTMLElement>){live=nodes;arrange();},
    close(){closed=true;version++;searchEpoch++;sharing.close();mark();observer?.disconnect();pause();for(const c of cards.values())c.dispose();for(const menu of tools.values())menu.remove();for(const link of clipLinks.values())link.remove();for(const e of live.values()){e.removeAttribute('data-kept-replaced');e.querySelector(':scope > .kept-session')?.remove();}more.remove();o.controls.replaceChildren();o.controls.hidden=true;}};
 }

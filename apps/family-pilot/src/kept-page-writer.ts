@@ -43,11 +43,11 @@ export function createPageWriter(c:Context) {
   const revisions=new Map<string,string>();
   const now=c.now??Date.now;
   const current=()=>c.signal.throwIfAborted();
-  async function run(work:()=>Promise<void>) {
+  async function run<T>(work:()=>Promise<T>) {
     const operation=chain.then(async()=>{
       current();
-      if(globalThis.navigator?.locks)await navigator.locks.request('same-end:page:'+c.roomId,{signal:c.signal},async()=>{current();await work()});
-      else await work();
+      if(globalThis.navigator?.locks)return navigator.locks.request('same-end:page:'+c.roomId,{signal:c.signal},async()=>{current();return work()});
+      return work();
     });
     chain=operation.catch(()=>{});
     return operation;
@@ -103,13 +103,16 @@ export function createPageWriter(c:Context) {
     await c.store.commitPage(c.sourceKey,next,posts);
     if(removed.length)await c.groom.refresh(next);
     await confirm(next);
+    return next;
   }
   return {
     sync:()=>run(async()=>{await present()}),
-    append:(items:Observation[])=>run(async()=>{
+    append:(items:Observation[],attachmentId?:string)=>run(async()=>{
       const candidates=items.filter(({post})=>!c.groom.has(post.id)&&revisions.get(post.id)!==post.revision);
-      if(!candidates.length)return;
+      if(!candidates.length&&!attachmentId)return;
       const old=await present(),entries=new Map(old.entries.map(e=>[e.id,e]));
+      // An attachment retried after an ambiguous reply gets the same receipt.
+      if(attachmentId&&entries.get(attachmentId)?.assets?.length)return true;
       const payloads:{id:string;bytes:Uint8Array}[]=[],seen:SourcePost[]=[],removed:string[]=[];
       let dirty=false;
       for(const {post,sessionId,sessionName} of candidates){
@@ -123,7 +126,11 @@ export function createPageWriter(c:Context) {
         }
         let assets=previous?.assets;
         if(post.media&&!assets?.length){
-          try{assets=await stageMedia(post)}catch(error){current();c.mediaFailed('A media file could not be saved yet. Its original remains in the live feed.');continue}
+          try{assets=await stageMedia(post)}catch(error){
+            current();
+            if(attachmentId===post.id)continue;
+            c.mediaFailed('A media file could not be saved yet. Its original remains in the live feed.');continue;
+          }
         }
         const previousBytes=previous?await c.store.readPost(c.roomId,post.id):null;
         const previousSession=previousBytes?JSON.parse(new TextDecoder().decode(previousBytes)).session:undefined;
@@ -134,8 +141,12 @@ export function createPageWriter(c:Context) {
           sessionId:previous?.sessionId??sessionId,createdAtMs:previous?.createdAtMs??post.at??now(),...(assets?.length?{assets}:{})});
         payloads.push({id:post.id,bytes});dirty=true;
       }
-      try{if(dirty)await commit(old,[...entries.values()].sort((a,b)=>(a.createdAtMs??0)-(b.createdAtMs??0)||a.id.localeCompare(b.id)),payloads,removed);}finally{await c.store.discardStaged(c.roomId);}
+      let confirmed=old;
+      try{
+        if(dirty)confirmed=await commit(old,[...entries.values()].sort((a,b)=>(a.createdAtMs??0)-(b.createdAtMs??0)||a.id.localeCompare(b.id)),payloads,removed);
+      }finally{await c.store.discardStaged(c.roomId);}
       for(const p of seen)revisions.set(p.id,p.revision);
+      if(attachmentId)return confirmed.entries.some(entry=>entry.id===attachmentId&&!!entry.assets?.length);
     }),
     change:(change:Mutation)=>run(async()=>{
       const old=await present(),selected=old.entries.find(e=>e.id===change.id);
