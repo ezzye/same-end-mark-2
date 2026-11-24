@@ -1,37 +1,36 @@
-type Installer = { url: string; sha256: string };
+type Installer = { version: string; url: string; sha256: string };
+const s3Downloads = "https://same-end-keeper-dist-20261124.s3.eu-west-2.amazonaws.com/keeper/";
+const legacyMacDownload = "https://github.com/ezzye/same-end/releases/download/keeper-v0.1.1/Same-End-Room-Keeper-0.1.1-mac-arm64.dmg";
 
 /** List each platform after its exact installer has been tested and is publicly downloadable. */
 export type KeeperRelease = {
-  version: string;
   mac?: Installer & { signing: "developer-id-notarised" | "ad-hoc" };
   windows?: Installer & { signing: "authenticode" | "unsigned" };
 };
 
 export const keeperRelease: KeeperRelease | null = {
-  version: "0.1.1",
   mac: {
-    url: "https://github.com/ezzye/same-end/releases/download/keeper-v0.1.1/Same-End-Room-Keeper-0.1.1-mac-arm64.dmg",
-    sha256: "f169ab189079c936248c2b0cb65402f8e1fa717f5071600216695118c5f7f2aa",
+    version: "0.1.2",
+    url: s3Downloads + "Same-End-Room-Keeper-0.1.2-mac-arm64.dmg",
+    sha256: "9632d9fdfa85a469ca877a90e0a8e0d67080910e7ad79b3c6efd3f787afde785",
     signing: "ad-hoc",
   },
 };
 
 const HASH = /^[a-f0-9]{64}$/;
-const download = (file: Installer | undefined, ending: string) => {
-  if (!file || typeof file.sha256 !== "string" || !HASH.test(file.sha256)) return false;
-  try {
-    const url = new URL(file.url);
-    return url.protocol === "https:" && !url.username && !url.password && url.pathname.endsWith(ending);
-  } catch {
-    return false;
-  }
+const VERSION = /^(0|[1-9]\d{0,6})\.(0|[1-9]\d{0,6})\.(0|[1-9]\d{0,6})$/;
+const download = (file: Installer, suffix: "mac-arm64.dmg" | "win-x64.exe") => {
+  if (!file || typeof file.sha256 !== "string" || !HASH.test(file.sha256) ||
+      typeof file.version !== "string" || !VERSION.test(file.version)) return false;
+  return file.url === `${s3Downloads}Same-End-Room-Keeper-${file.version}-${suffix}` ||
+    (suffix === "mac-arm64.dmg" && file.version === "0.1.1" && file.url === legacyMacDownload);
 };
 
 export function validKeeperRelease(release: unknown): release is KeeperRelease {
   const r = release as KeeperRelease | null;
-  if (!r || typeof r.version !== "string" || !/^\d+\.\d+\.\d+$/.test(r.version) || (!r.mac && !r.windows)) return false;
-  return (r.mac === undefined || (download(r.mac, ".dmg") && ["developer-id-notarised", "ad-hoc"].includes(r.mac.signing))) &&
-    (r.windows === undefined || (download(r.windows, ".exe") && ["authenticode", "unsigned"].includes(r.windows.signing)));
+  if (!r || (!r.mac && !r.windows)) return false;
+  return (r.mac === undefined || (download(r.mac, "mac-arm64.dmg") && ["developer-id-notarised", "ad-hoc"].includes(r.mac.signing))) &&
+    (r.windows === undefined || (download(r.windows, "win-x64.exe") && ["authenticode", "unsigned"].includes(r.windows.signing)));
 }
 
 const el = <T extends keyof HTMLElementTagNameMap>(tag: T, words = "") => {
@@ -57,13 +56,13 @@ export function showKeeperRelease(area: HTMLElement | null, release: unknown, in
   if (area.hidden) return;
   const r = release as KeeperRelease;
   const downloads: HTMLElement[] = [];
-  if (r.mac) downloads.push(steps("Mac (Apple silicon)", r.mac, `Download for Mac, version ${r.version}`, [
+  if (r.mac) downloads.push(steps("Mac (Apple silicon)", r.mac, `Download for Mac, version ${r.mac.version}`, [
     "Open the downloaded disk image, drag Same End into Applications, then open Same End.",
     ...(r.mac.signing === "ad-hoc" ? [
       "This build uses an ad hoc signature and has no Apple notarisation. Check the SHA-256 below before opening it. If macOS blocks the first launch, System Settings → Privacy & Security may offer Open Anyway for Same End.",
     ] : []),
   ]));
-  if (r.windows) downloads.push(steps("Windows (x64)", r.windows, `Download for Windows, version ${r.version}`, [
+  if (r.windows) downloads.push(steps("Windows (x64)", r.windows, `Download for Windows, version ${r.windows.version}`, [
     ...(r.windows.signing === "unsigned" ? [
       "This installer is unsigned. Check the SHA-256 below before running it. If Windows SmartScreen displays a warning, More info shows which file Windows is blocking.",
     ] : []),

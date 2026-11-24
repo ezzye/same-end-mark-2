@@ -22,7 +22,7 @@ Home shows "Same End for your computer" inside Your lasting pages: what it does,
 
 Each platform appears when its tested installer has a version, a public HTTPS URL, a SHA-256 digest and a signing status in `src/keeper-release.ts`. Platforms can ship independently. See `apps/room-keeper/README.md` for the release procedure.
 
-The owner authorised distribution of tested unsigned installers. Public keeper releases use the existing `ezzye/same-end` download repository. The application source stays in the private Mark 2 repository.
+The owner authorised distribution of tested unsigned installers. The first public Mac build used the existing `ezzye/same-end` download repository. [ADR-105](105-desktop-installers-on-s3.md) moves installer distribution to S3 following qualification. The application source stays in the private Mark 2 repository.
 
 ## Verification
 

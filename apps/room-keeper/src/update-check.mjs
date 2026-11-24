@@ -1,37 +1,56 @@
-// Release assets live in the public distribution repository.
-export const releases = "https://github.com/ezzye/same-end/releases";
-const api = "https://api.github.com/repos/ezzye/same-end/releases?per_page=100";
+export const downloads = "https://same-end-keeper-dist-20261124.s3.eu-west-2.amazonaws.com/keeper/";
+export const site = "https://www.sameend.com/";
 const installerSuffix = { "darwin-arm64": "mac-arm64.dmg", "win32-x64": "win-x64.exe" };
+const stableVersion = /^(0|[1-9]\d{0,6})\.(0|[1-9]\d{0,6})\.(0|[1-9]\d{0,6})$/;
+const checksum = /^[a-f0-9]{64}$/;
+const maxManifestBytes = 64 * 1024;
+
 const version = value => {
-  const m=typeof value==="string" && /^(0|[1-9]\d{0,6})\.(0|[1-9]\d{0,6})\.(0|[1-9]\d{0,6})$/.exec(value);
-  return m ? m.slice(1).map(Number) : null;
+  const match = typeof value === "string" && stableVersion.exec(value);
+  return match ? match.slice(1).map(Number) : null;
 };
-const compare=(a,b)=>a[0]-b[0] || a[1]-b[1] || a[2]-b[2];
-export function newestKeeper(items,installed,platform=process.platform,arch=process.arch) {
-  const current=version(installed);
-  if(!current || !Array.isArray(items))throw Error("Invalid release information.");
-  const suffix=installerSuffix[`${platform}-${arch}`];
-  if(!suffix)return null;
-  let best=current,tag=null;
-  for(const item of items){
-    if(item?.draft!==false || item?.prerelease!==false || typeof item.tag_name!=="string" || !item.tag_name.startsWith("keeper-v"))continue;
-    const releaseVersion=item.tag_name.slice(8);
-    const v=version(releaseVersion);
-    if(!v || compare(v,best)<=0)continue;
-    const name=`Same-End-Room-Keeper-${releaseVersion}-${suffix}`;
-    if(Array.isArray(item.assets) && item.assets.some(asset=>asset?.state==="uploaded" && asset.name===name)) {
-      best=v;
-      tag=item.tag_name;
-    }
+const compare = (a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
+
+export function newestKeeper(latest, installed, platform = process.platform, arch = process.arch) {
+  const current = version(installed);
+  const installers = latest?.installers;
+  if (!current || !installers || typeof installers !== "object" || Array.isArray(installers)) {
+    throw Error("Invalid release information.");
   }
-  return tag ? {version:best.join("."),url:releases+"/tag/"+tag} : null;
+
+  const key = `${platform}-${arch}`;
+  if (!Object.hasOwn(installerSuffix, key) || !Object.hasOwn(installers, key)) return null;
+  const installer = installers[key];
+  const offered = version(installer?.version);
+  if (!offered || installer.file !== `Same-End-Room-Keeper-${installer.version}-${installerSuffix[key]}` ||
+      typeof installer.sha256 !== "string" || !checksum.test(installer.sha256)) {
+    throw Error("Invalid installer information for this computer.");
+  }
+
+  if (compare(offered, current) <= 0) return null;
+  return { version: installer.version, url: downloads + installer.file, sha256: installer.sha256 };
 }
-export async function checkForUpdate(installed,fetcher=fetch){
-  const res=await fetcher(api,{headers:{Accept:"application/vnd.github+json"},credentials:"omit",redirect:"error",cache:"no-store",signal:AbortSignal.timeout(7000)});
-  if(!res.ok)throw Error("The release list is unavailable.");
-  const reader=res.body.getReader(),chunks=[];let total=0;
-  try{
-    for(;;){const {done,value}=await reader.read();if(done)break;total+=value.length;if(total>2*1024*1024)throw Error("Release list too large.");chunks.push(value);}
-  }finally{await reader.cancel().catch(()=>{});}
-  return newestKeeper(JSON.parse(Buffer.concat(chunks).toString("utf8")),installed);
+
+export async function checkForUpdate(installed, fetcher = fetch) {
+  const response = await fetcher(downloads + "latest.json", {
+    credentials: "omit", redirect: "error", cache: "no-store", signal: AbortSignal.timeout(7000),
+  });
+  if (!response.ok || response.redirected || !response.body) throw Error("The release note is unavailable.");
+
+  const reader = response.body.getReader();
+  const chunks = [];
+  let bytes = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      bytes += value.length;
+      if (bytes > maxManifestBytes) throw Error("Release note is too large.");
+      chunks.push(value);
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+  const note = new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks));
+  return newestKeeper(JSON.parse(note), installed);
 }
