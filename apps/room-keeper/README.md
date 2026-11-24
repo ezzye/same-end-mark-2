@@ -34,12 +34,20 @@ Home offers each platform once the exact installer has passed its native checks 
 
 1. Build on Apple silicon and Windows x64 respectively. Use `npm run release:mac` and `npm run release:win` for signed releases. For an authorised release without distribution credentials, use `npm run dist:mac -- --arm64 -c.mac.identity=- -c.mac.notarize=false` and `npm run dist:win`. On Apple silicon verify the application's ad hoc signature using `codesign --verify --deep --strict`.
 2. Install on a disposable account or in an isolated directory and profile, repeat the restart and deletion smoke check, and remove the test installation. On Windows use the verified NSIS installer and run the uninstall check above. Record the signing status, SHA-256 and file size for each tested installer.
-3. Upload the exact tested installers and their checksums to the [public Same End Releases](https://github.com/ezzye/same-end/releases) under `keeper-vX.Y.Z`, targeting an existing public Same End site commit. Use the artifact names emitted by the builders. Leave private source out of the distribution repository.
-4. Verify each installer can be downloaded anonymously and matches its SHA-256. Set `keeperRelease` in `apps/family-pilot/src/keeper-release.ts` to the version and each available platform's URL, SHA-256 and signing status. Release the site in the usual way.
+3. Upload the exact tested installers to the Same End download bucket on S3, which is served at `https://downloads.sameend.com/keeper/`. Use the artifact names emitted by the builders, and upload each installer before `latest.json`:
+
+   ```
+   aws s3 cp dist/Same-End-Room-Keeper-X.Y.Z-mac-arm64.dmg s3://$KEEPER_BUCKET/keeper/ --content-type application/x-apple-diskimage --cache-control "public,max-age=31536000,immutable"
+   aws s3 cp dist/Same-End-Room-Keeper-X.Y.Z-win-x64.exe s3://$KEEPER_BUCKET/keeper/ --content-type application/vnd.microsoft.portable-executable --cache-control "public,max-age=31536000,immutable"
+   aws s3 cp latest.json s3://$KEEPER_BUCKET/keeper/latest.json --content-type application/json --cache-control "no-cache"
+   ```
+
+   `latest.json` names the version and only the platforms uploaded for it: `{"version":"X.Y.Z","installers":{"darwin-arm64":{"file":"Same-End-Room-Keeper-X.Y.Z-mac-arm64.dmg","sha256":"…"},"win32-x64":{"file":"Same-End-Room-Keeper-X.Y.Z-win-x64.exe","sha256":"…"}}}`. The bucket holds installers and this note only: keep it private behind the distribution that serves it, read-only to the public, with versioning on. Bucket name and credentials stay in the release machine's environment.
+4. Verify each installer can be downloaded anonymously from `https://downloads.sameend.com/keeper/` and matches its SHA-256. Set `keeperRelease` in `apps/family-pilot/src/keeper-release.ts` to the version and each available platform's URL, SHA-256 and signing status. Release the site in the usual way.
 
 ## Distribution and update checks
 
-“Check for updates…” in the tray shows the installed version and checks the [public Same End releases](https://github.com/ezzye/same-end/releases) for a newer stable `keeper-vMAJOR.MINOR.PATCH` tag with an uploaded installer for that computer. It opens the release in the browser when selected. Downloads and installation remain manual.
+“Check for updates…” in the tray shows the installed version and reads `https://downloads.sameend.com/keeper/latest.json` for a newer version with an installer for that computer. It offers to open Same End, where Home shows the download, its checksum and how it is signed. Downloads and installation remain manual.
 
 On the matching release machine, `npm run release:mac` and `npm run release:win` require working code-signing credentials and write under `dist-signed`. The Mac target requests provider notarization. Submit and staple the finished DMG through the authorised Apple release process. Run `npm run verify:release -- <app> <installer>` with the expected Apple team ID or Windows certificate thumbprint. The macOS check verifies the app, Gatekeeper assessment and stapled tickets. The Windows check verifies both Authenticode signatures and requires the exact publisher. Check installer and restart behaviour on each operating system before creating an official version tag. All package scripts disable publication.
 
