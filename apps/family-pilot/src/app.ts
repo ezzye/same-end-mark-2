@@ -3639,6 +3639,7 @@ function stopPublishing():Promise<void>{
  return stoppingPublisher;
 }
 async function leave(preserveFeed=false,deleteDisk=false,keepStory=false,viewerAlreadySuspended=false,closeForSwitch=false){
+ homeDirectory.clearHostReview();
  if(!preserveFeed){pageRenewal?.abort();pageRenewal=undefined;setPageConnection(null);}
  if(!preserveFeed){archiveSharedTarget={canScroll:()=>false};catchUp.clear();priorListingPosts.clear();}
  writingHistory?.close();writingHistory=undefined;memberHistory?.close();memberHistory=undefined;suspendMemberHistory(feed,config.memberHistory===1&&roomProfile===CHAT_ROOM_PROFILE);if(!preserveFeed)memberHistorySelected=undefined;
@@ -4535,7 +4536,7 @@ const homeDirectory = mountRoomDirectory({
  invitation:()=>role==='host'?shortenPageLink(lastInvitation):'',
  requestsChanged:showJoinRequests,
  canAutoJoin:async id=>!await ownerRooms.load(id),
- host:()=>role==='host'&&ws?.readyState===WebSocket.OPEN?{roomId,hostToken:token}:null,
+ host:()=>role==='host'&&!leaving&&ws?.readyState===WebSocket.OPEN?{roomId,hostToken:token}:null,
  canBrowse:()=>!role||homeBrowser.open,
  canEnter:()=>!uiBusy&&(!role||role==='viewer'&&homeBrowser.open), browsingFromRoom:()=>homeBrowser.open,
  join:async(invite,title)=>{

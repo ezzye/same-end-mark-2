@@ -9,7 +9,7 @@
 - The list and the count redraw as soon as an answer is accepted, without waiting for the ten-second check.
 - The cards carry their own colours, so they read the same inside Room settings in any theme.
 
-Nothing changes for the person asking, and nothing changes at the gateway. The count comes from the review the owner's page already made every ten seconds while its tab is visible.
+The count comes from the existing review endpoint, polled every ten seconds while the tab is visible. Accepted answers render the coordinator response immediately. Decisions are sent in order, and both buttons stay disabled while an answer is queued or sending. Older polls and responses from a previous room session cannot replace an accepted answer or repopulate the cards after leaving.
 
 ## Code
 
@@ -19,4 +19,4 @@ Nothing changes for the person asking, and nothing changes at the gateway. The c
 
 `checks/join-requests.test.mjs`: the cards and which can be answered; Let them in and Decline send the answer, say what happened, and recover from a failure; through the real directory module, the owner is told the count, the answer goes to the coordinator with the host's credentials, the count follows, and leaving clears it. The notice and cards were rendered in headless Chromium.
 
-Not checked: two real browsers, one asking and one answering; the notice inside the full room page.
+The real-browser check is `checks/join-requests-browser.mjs`. It drives two independent Chrome processes through Home, requests, approval, deliberate entry, two-way chat and decline. It also checks the notice and cards at phone width in light and dark themes. Its local mode checks retry after a failed answer. Published mode requires the exact source commit and cleans up only the synthetic page created by that run.

@@ -21,7 +21,7 @@ export const waitingRequests=(requests:readonly JoinRequest[])=>requests.filter(
  * send them the room link privately. `decide` reaches the coordinator; `say` reports the outcome beside the list.
  */
 export function joinRequestCards(requests:readonly JoinRequest[],o:{
-  decide:(id:string,decision:JoinDecision)=>Promise<void>;invitation:()=>string;say:(words:string)=>void;
+  decide:(id:string,decision:JoinDecision)=>Promise<void>;invitation:()=>string;say:(words:string)=>void;busy?:(id:string)=>boolean;
 }):HTMLElement[] {
   const el=(tag:string,words='')=>{const node=document.createElement(tag);node.textContent=words;return node;};
   return requests.map(request=>{
@@ -31,15 +31,20 @@ export function joinRequestCards(requests:readonly JoinRequest[],o:{
     state.className='join-request-state';
     card.append(el('h3',request.name),el('p',request.message||joinRequestCopy.noNote),state);
     if(request.status!=='pending')return card;
+    let answering=o.busy?.(request.id)??false,answered=false;
+    const actions:HTMLButtonElement[]=[];
     const answer=(label:string,decision:JoinDecision,done:string)=>{
       const button=el('button',label) as HTMLButtonElement;
-      button.type='button';button.dataset.joinDecision=decision;
+      button.type='button';button.dataset.joinDecision=decision;button.disabled=answering;
       button.onclick=async()=>{
-        button.disabled=true;
-        try{await o.decide(request.id,decision);o.say(done);}
+        if(answering||answered)return;
+        answering=true;
+        for(const action of actions)action.disabled=true;
+        try{await o.decide(request.id,decision);answered=true;o.say(done);}
         catch{o.say(joinRequestCopy.failed);}
-        finally{button.disabled=false;}
+        finally{answering=false;if(!answered)for(const action of actions)action.disabled=false;}
       };
+      actions.push(button);
       return button;
     };
     card.append(answer(joinRequestCopy.letIn,'approved',joinRequestCopy.letInDone),answer(joinRequestCopy.decline,'declined',joinRequestCopy.declined),

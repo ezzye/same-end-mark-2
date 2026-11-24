@@ -8,6 +8,11 @@ const load=name=>import('data:text/javascript;base64,'+Buffer.from(built.outputF
 const {joinRequestCards,joinRequestCopy,waitingRequests}=await load('join-requests');
 const {mountRoomDirectory}=await load('room-directory');
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
+function deferred(){
+  let resolve,reject;
+  const promise=new Promise((done,fail)=>{resolve=done;reject=fail;});
+  return {promise,resolve,reject};
+}
 
 class Element{
   constructor(tag='div'){this.tagName=tag;this.children=[];this.dataset={};this._text='';this.disabled=false;this.hidden=false;}
@@ -33,49 +38,209 @@ test('each person asking has a card; only a waiting one can be answered',()=>{
   assert.equal(waitingRequests(requests),1);
   assert.equal(joinRequestCopy.asking(1),'1 person is asking to join');assert.equal(joinRequestCopy.asking(3),'3 people are asking to join');
 });
-test('Let them in and Decline send the owner’s answer, say what happened, and survive a failure',async()=>{
+test('a decision prevents a second answer until it succeeds or the owner can retry',async()=>{
   globalThis.document={createElement:tag=>new Element(tag)};
-  const sent=[],said=[];let fail=false;
-  const [card]=joinRequestCards(requests,{decide:async(id,decision)=>{if(fail)throw Error('offline');sent.push([id,decision]);},invitation:()=>'',say:words=>said.push(words)});
+  const sent=[],said=[],response=deferred();
+  const [card]=joinRequestCards(requests,{decide:async(id,decision)=>{
+    sent.push([id,decision]);
+    if(sent.length===1){await response.promise;throw Error('offline');}
+  },invitation:()=>'',say:words=>said.push(words)});
   const letIn=card.button('approved'),decline=card.button('declined');
-  const pressed=letIn.onclick();assert.equal(letIn.disabled,true,'no second press while it is sent');await pressed;
-  assert.deepEqual(sent,[['r1','approved']]);assert.equal(said.at(-1),'They can join from their page now.');assert.equal(letIn.disabled,false);
-  await decline.onclick();assert.deepEqual(sent.at(-1),['r1','declined']);assert.equal(said.at(-1),'Request declined.');
-  fail=true;await decline.onclick();
-  assert.equal(sent.length,2);assert.equal(said.at(-1),'Could not update this request. Try again.');assert.equal(decline.disabled,false);
+  const pressed=letIn.onclick();
+  assert.equal(letIn.disabled,true);
+  assert.equal(decline.disabled,true);
+  const otherPress=decline.onclick();
+  assert.deepEqual(sent,[['r1','approved']]);
+  response.resolve();
+  await Promise.all([pressed,otherPress]);
+  assert.equal(said.at(-1),'Could not update this request. Try again.');
+  assert.equal(letIn.disabled,false);
+  assert.equal(decline.disabled,false);
+  await letIn.onclick();
+  assert.deepEqual(sent,[['r1','approved'],['r1','approved']]);
+  assert.equal(said.at(-1),'They can join from their page now.');
+  assert.equal(letIn.disabled,true);
+  assert.equal(decline.disabled,true);
 });
 
 function ownerPage(){
-  const nodes=new Map(),calls=[],counts=[];let list=[{id:'r1',name:'Sam',message:'Next door',status:'pending'}],active={roomId:'A'.repeat(22),hostToken:'h'.repeat(43)},poll;
+  const nodes=new Map(),calls=[],counts=[];
+  let list=[{id:'r1',name:'Sam',message:'Next door',status:'pending'}];
+  let active={roomId:'A'.repeat(22),hostToken:'h'.repeat(43)},poll,heldReview,heldDecision,heldDecisionResponse;
   globalThis.document=Object.assign(new EventTarget(),{hidden:false,activeElement:null,createElement:tag=>new Element(tag),
     getElementById:id=>{if(!nodes.has(id))nodes.set(id,new Element());return nodes.get(id);}});
   globalThis.HTMLAnchorElement=Element;globalThis.location=new URL('https://www.sameend.com/');globalThis.window={addEventListener(){}};
   const timer=globalThis.setInterval;globalThis.setInterval=fn=>{poll=fn;return 0;};
-  mountRoomDirectory({host:()=>active,join:async()=>{},canBrowse:()=>false,invitation:()=>'https://www.sameend.com/#go=x',requestsChanged:n=>counts.push(n),
-    request:async body=>{calls.push(body);if(!body)return {rooms:[]};
-      if(body.action==='review'){if(body.id)list=list.map(q=>q.id===body.id?{...q,status:body.decision}:q);return {requests:list};}
-      throw Error('unexpected');}});
-  globalThis.setInterval=timer;
-  return {nodes,calls,counts,active,check:async()=>{poll();await tick();await tick();},ask(q){list=[...list,q];},leave(){active=null;}};
+  let directory;
+  try{
+    directory=mountRoomDirectory({host:()=>active,join:async()=>{},canBrowse:()=>false,invitation:()=>'https://www.sameend.com/#go=x',requestsChanged:n=>counts.push(n),
+      request:async body=>{
+        calls.push(body);
+        if(!body)return {rooms:[]};
+        if(body.action!=='review')throw Error('unexpected');
+        if(body.id){
+          if(heldDecision){
+            const hold=heldDecision;
+            heldDecision=undefined;
+            await hold.promise;
+          }
+          if(!list.some(q=>q.id===body.id&&q.status==='pending'))throw Error('Request unavailable');
+          list=list.map(q=>q.id===body.id?{...q,status:body.decision}:q);
+        }
+        const result={requests:list};
+        if(body.id&&heldDecisionResponse){
+          const hold=heldDecisionResponse;
+          heldDecisionResponse=undefined;
+          await hold.promise;
+        }else if(!body.id&&heldReview){
+          const hold=heldReview;
+          heldReview=undefined;
+          await hold.promise;
+        }
+        return result;
+      }});
+  }finally{globalThis.setInterval=timer;}
+  return {
+    calls,counts,get active(){return active;},
+    cards:()=>nodes.get('directory-requests')?.children??[],
+    feedback:()=>nodes.get('directory-request-status').textContent,
+    check:async()=>{poll();await tick();},
+    holdReview(){heldReview=deferred();return heldReview;},
+    holdDecision(){heldDecision=deferred();return heldDecision;},
+    holdDecisionResponse(){heldDecisionResponse=deferred();return heldDecisionResponse;},
+    ask(q){list=[...list,q];},leave(){active=null;},
+    switchRoom(requests,host={roomId:'B'.repeat(22),hostToken:'b'.repeat(43)}){active=host;list=requests;},
+    navigate:directory.navigate,clearHostReview:directory.clearHostReview,
+  };
 }
 test('the owner is told on the room that someone is waiting, answers in Room settings, and the count follows',async()=>{
   const f=ownerPage();await f.check();
   assert.deepEqual(f.counts,[1]);
-  const cards=()=>f.nodes.get('directory-requests').children;
+  const {cards}=f;
   assert.equal(cards().length,1);assert.match(cards()[0].textContent,/Sam.*Next door/);
   f.ask({id:'r2',name:'Dee',status:'pending'});await f.check();
   assert.deepEqual(f.counts,[1,2]);
   await cards()[0].button('approved').onclick();await tick();await tick();
   assert.deepEqual(f.calls.find(c=>c?.id),{roomId:f.active.roomId,hostToken:f.active.hostToken,action:'review',id:'r1',decision:'approved'});
-  assert.equal(f.nodes.get('directory-request-status').textContent,'They can join from their page now.');
+  assert.equal(f.feedback(),'They can join from their page now.');
   assert.deepEqual(f.counts,[1,2,1],'the count drops as soon as the answer is accepted, without waiting for the next check');
   assert.equal(cards()[0].dataset.joinRequest,'approved');
   await cards()[1].button('declined').onclick();await tick();await tick();
   assert.deepEqual(f.counts,[1,2,1,0]);
-  assert.equal(f.nodes.get('directory-request-status').textContent,'Request declined.');
+  assert.equal(f.feedback(),'Request declined.');
 });
 test('leaving the room clears the notice',async()=>{
   const f=ownerPage();await f.check();assert.deepEqual(f.counts,[1]);
   f.leave();await f.check();
   assert.deepEqual(f.counts,[1,0]);
+  assert.equal(f.cards().length,0);
+});
+
+test('an answer updates room counts and cards while a stale review is in flight',async()=>{
+  const f=ownerPage();
+  await f.check();
+  const review=f.holdReview();
+  await f.check();
+  await f.cards()[0].button('approved').onclick();
+  assert.deepEqual(f.counts,[1,0]);
+  assert.equal(f.cards()[0].dataset.joinRequest,'approved');
+  assert.equal(f.feedback(),'They can join from their page now.');
+  review.resolve();
+  await tick();
+  assert.deepEqual(f.counts,[1,0]);
+  assert.equal(f.cards()[0].dataset.joinRequest,'approved');
+});
+
+test('a late review failure cannot clear an accepted answer',async()=>{
+  const f=ownerPage();
+  await f.check();
+  const review=f.holdReview();
+  await f.check();
+  await f.cards()[0].button('approved').onclick();
+  review.reject(Object.assign(Error('Review unavailable'),{status:400}));
+  await tick();
+  assert.deepEqual(f.counts,[1,0]);
+  assert.equal(f.cards()[0].dataset.joinRequest,'approved');
+  assert.equal(f.feedback(),'They can join from their page now.');
+});
+
+test('a new arrival keeps an in-flight decision disabled and allows retry if it fails',async()=>{
+  const f=ownerPage();
+  await f.check();
+  const decision=f.holdDecision();
+  const answering=f.cards()[0].button('approved').onclick();
+  await tick();
+  f.ask({id:'r2',name:'Dee',status:'pending'});
+  await f.check();
+  assert.equal(f.cards().length,2);
+  const sam=f.cards()[0],dee=f.cards()[1];
+  assert.equal(sam.button('approved').disabled,true);
+  assert.equal(sam.button('declined').disabled,true);
+  assert.equal(dee.button('approved').disabled,false);
+  decision.reject(Error('offline'));
+  await answering;
+  assert.equal(f.feedback(),'Could not update this request. Try again.');
+  assert.equal(f.cards()[0].button('approved').disabled,false);
+  assert.equal(f.cards()[0].button('declined').disabled,false);
+  await f.cards()[0].button('approved').onclick();
+  assert.equal(f.cards()[0].dataset.joinRequest,'approved');
+  assert.equal(f.counts.at(-1),1);
+});
+
+test('leaving through navigation clears the previous room before a late review can return',async()=>{
+  const f=ownerPage();
+  await f.check();
+  await f.cards()[0].button('declined').onclick();
+  f.ask({id:'r2',name:'Lee',message:'For the first room only',status:'pending'});
+  await f.check();
+  assert.equal(f.feedback(),'Request declined.');
+  const review=f.holdReview();
+  await f.check();
+  f.leave();
+  f.navigate();
+  assert.equal(f.counts.at(-1),0);
+  assert.equal(f.cards().length,0);
+  assert.equal(f.feedback(),'');
+  f.switchRoom([{id:'r3',name:'Dee',status:'pending'}]);
+  review.resolve();
+  await tick();
+  await f.check();
+  assert.equal(f.cards().length,1);
+  assert.match(f.cards()[0].textContent,/^Dee/);
+  assert.equal(f.counts.at(-1),1);
+});
+
+test('reentering a room with the same credentials ignores a pre-navigation review',async()=>{
+  const f=ownerPage();
+  const host=f.active,review=f.holdReview();
+  await f.check();
+  f.leave();
+  f.navigate();
+  f.switchRoom([{id:'r2',name:'Dee',status:'pending'}],host);
+  review.resolve();
+  await tick();
+  assert.equal(f.cards().length,0);
+  await f.check();
+  assert.equal(f.cards().length,1);
+  assert.match(f.cards()[0].textContent,/^Dee/);
+});
+
+test('a decision response from before leave cannot replace the reopened room request list',async()=>{
+  const f=ownerPage();
+  await f.check();
+  const host=f.active,response=f.holdDecisionResponse();
+  const answering=f.cards()[0].button('approved').onclick();
+  await tick();
+  assert.equal(f.calls.filter(call=>call?.id==='r1').length,1);
+  f.clearHostReview();
+  f.leave();
+  assert.equal(f.cards().length,0);
+  f.switchRoom([{id:'r2',name:'Dee',status:'pending'}],host);
+  await f.check();
+  response.resolve();
+  await answering;
+  assert.deepEqual(f.counts,[1,0,1]);
+  assert.equal(f.cards().length,1);
+  assert.match(f.cards()[0].textContent,/^Dee/);
+  assert.equal(f.feedback(),'');
 });
