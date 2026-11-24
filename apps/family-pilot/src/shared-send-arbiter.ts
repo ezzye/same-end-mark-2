@@ -17,6 +17,7 @@ type Entry = {
   queue: Job[];
   closed: boolean;
   lastNative: number;
+  onDrain: () => void;
 };
 export interface SharedSendHandle {
   send(payload: Payload, current: () => boolean, preferred?: boolean): Promise<void>;
@@ -155,11 +156,16 @@ export function createSharedSendArbiter(): SharedSendArbiter {
           [...entries].some(entry => entry.channel === channel)) {
         throw Error('sender registration unavailable');
       }
-      const entry: Entry = {channel, peer, kind, queue: [], closed: false, lastNative: 0};
+      const onDrain = () => { if (count) pump(); };
+      const entry: Entry = {channel, peer, kind, queue: [], closed: false, lastNative: 0, onDrain};
       entries.add(entry);
+      // Any channel can free room in the shared budget. Keep the timer for
+      // partial drains below the threshold and for queue deadlines.
+      channel.addEventListener?.('bufferedamountlow', onDrain);
       const close = () => {
         if (entry.closed) return;
         entry.closed = true;
+        channel.removeEventListener?.('bufferedamountlow', onDrain);
         for (const job of [...entry.queue]) rejectJob(entry, job, 'sender channel closed');
         try {
           const observed = entry.channel.bufferedAmount;
@@ -212,6 +218,7 @@ export function createSharedSendArbiter(): SharedSendArbiter {
       if (timer !== undefined) { clearTimeout(timer); timer = undefined; }
       for (const entry of entries) {
         entry.closed = true;
+        entry.channel.removeEventListener?.('bufferedamountlow', entry.onDrain);
         for (const job of [...entry.queue]) rejectJob(entry, job, 'sender session closed');
       }
       entries.clear();

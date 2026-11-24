@@ -5,6 +5,50 @@ const result=await build({entryPoints:['src/shared-send-arbiter.ts'],bundle:true
 const {createSharedSendArbiter}=await import(`data:text/javascript;base64,${Buffer.from(result.outputFiles[0].contents).toString('base64')}`);
 const delay=()=>new Promise(r=>setTimeout(r,35));
 function channel(label,events){return {readyState:'open',bufferedAmount:0,send(value){events.push([label,typeof value==='string'?value:value[0]])}}}
+test('a native drain wakes both send classes immediately and preserves priority',async()=>{
+ const out=[],arbiter=createSharedSendArbiter();
+ const blocker=Object.assign(new EventTarget(),channel('blocker',out),{bufferedAmount:65536});
+ const other=Object.assign(new EventTarget(),channel('other',out),{bufferedAmount:2048});
+ const hold=arbiter.register(blocker,'other','essential');
+ arbiter.register(other,'other','optional');
+ const optional=arbiter.register(channel('video',out),'video','optional');
+ const essential=arbiter.register(channel('audio',out),'audio','essential');
+ try{
+  const waiting=optional.send(new Uint8Array(1024),()=>true);
+  const audio=essential.send('frame',()=>true);
+  blocker.bufferedAmount=0;
+  blocker.dispatchEvent(new Event('bufferedamountlow'));
+  assert.deepEqual(out,[['audio','frame']],'audio can resume while the optional budget is still full');
+  other.bufferedAmount=0;
+  other.dispatchEvent(new Event('bufferedamountlow'));
+  assert.deepEqual(out,[['audio','frame'],['video',0]],'video resumes in the event without a timer tick');
+  await Promise.all([audio,waiting]);
+ }finally{hold.close();arbiter.close()}
+});
+test('native drain checks permissions again and releases both registrations on close',async()=>{
+ const out=[],arbiter=createSharedSendArbiter();
+ const subscribed=new Set();
+ class ObservedChannel extends EventTarget {
+  addEventListener(type,fn){subscribed.add(fn);super.addEventListener(type,fn)}
+  removeEventListener(type,fn){subscribed.delete(fn);super.removeEventListener(type,fn)}
+ }
+ const blocker=Object.assign(new ObservedChannel(),channel('blocker',out),{bufferedAmount:2048});
+ const clip=Object.assign(new ObservedChannel(),channel('clip',out));
+ const hold=arbiter.register(blocker,'other','essential'),work=arbiter.register(clip,'peer','optional');
+ let permitted=true;
+ try{
+  const waiting=work.send(new Uint8Array(1024),()=>permitted);
+  permitted=false;
+  blocker.bufferedAmount=0;
+  blocker.dispatchEvent(new Event('bufferedamountlow'));
+  await assert.rejects(waiting,/current/);
+  assert.deepEqual(out,[]);
+  assert.equal(subscribed.size,2);
+  hold.close();
+  assert.equal(subscribed.size,1);
+ }finally{arbiter.close()}
+ assert.equal(subscribed.size,0);
+});
 test('essential precedes waiting optional while each channel preserves data then FIN',async()=>{
  const out=[],arbiter=createSharedSendArbiter(),base=channel('base',out),audio=channel('audio',out),block=channel('block',out);block.bufferedAmount=65536;
  const b=arbiter.register(base,'peer','optional'),a=arbiter.register(audio,'peer','essential'),held=arbiter.register(block,'peer','essential');
