@@ -10,9 +10,9 @@ export type KeeperRelease = {
 
 export const keeperRelease: KeeperRelease | null = {
   mac: {
-    version: "0.1.1",
-    url: legacyMacDownload,
-    sha256: "f169ab189079c936248c2b0cb65402f8e1fa717f5071600216695118c5f7f2aa",
+    version: "0.1.2",
+    url: s3Downloads + "Same-End-Room-Keeper-0.1.2-mac-arm64.dmg",
+    sha256: "9632d9fdfa85a469ca877a90e0a8e0d67080910e7ad79b3c6efd3f787afde785",
     signing: "ad-hoc",
   },
 };
