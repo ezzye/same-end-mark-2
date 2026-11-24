@@ -1,3 +1,4 @@
+import {joinRequestCopy} from './join-requests';
 import {validSharedPost} from './shared-post-reference';
 import {savedReferenceForLive} from './kept-page-share';
 import {mountKeptPage} from './kept-page-app';
@@ -3638,6 +3639,7 @@ function stopPublishing():Promise<void>{
  return stoppingPublisher;
 }
 async function leave(preserveFeed=false,deleteDisk=false,keepStory=false,viewerAlreadySuspended=false,closeForSwitch=false){
+ homeDirectory.clearHostReview();
  if(!preserveFeed){pageRenewal?.abort();pageRenewal=undefined;setPageConnection(null);}
  if(!preserveFeed){archiveSharedTarget={canScroll:()=>false};catchUp.clear();priorListingPosts.clear();}
  writingHistory?.close();writingHistory=undefined;memberHistory?.close();memberHistory=undefined;suspendMemberHistory(feed,config.memberHistory===1&&roomProfile===CHAT_ROOM_PROFILE);if(!preserveFeed)memberHistorySelected=undefined;
@@ -4518,11 +4520,23 @@ const homeBrowser = createRoomHome({
  onReturn(){ refreshAutomaticAnchoring(); },
  cancelEntry:()=>cancelPendingRoomEntry(), committing:pendingRoomEntryCommitting,
 });
+/** The owner sees on the room itself that someone is waiting; pressing it opens the requests in Room settings. */
+function showJoinRequests(waiting:number){
+ const notice=$<HTMLButtonElement>('room-join-requests');
+ notice.hidden=!waiting||role!=='host';
+ notice.textContent=joinRequestCopy.asking(waiting);
+}
+$('room-join-requests').onclick=()=>{
+ const heading=$('join-requests-heading');
+ for(let box=heading.closest('details');box;box=box.parentElement?.closest('details')??null)box.open=true;
+ heading.scrollIntoView({block:'start'});heading.focus({preventScroll:true});
+};
 const homeDirectory = mountRoomDirectory({
  controlOrigin:controlOrigin || location.origin, request:directoryRequest, ready:()=>!!config,
  invitation:()=>role==='host'?shortenPageLink(lastInvitation):'',
+ requestsChanged:showJoinRequests,
  canAutoJoin:async id=>!await ownerRooms.load(id),
- host:()=>role==='host'&&ws?.readyState===WebSocket.OPEN?{roomId,hostToken:token}:null,
+ host:()=>role==='host'&&!leaving&&ws?.readyState===WebSocket.OPEN?{roomId,hostToken:token}:null,
  canBrowse:()=>!role||homeBrowser.open,
  canEnter:()=>!uiBusy&&(!role||role==='viewer'&&homeBrowser.open), browsingFromRoom:()=>homeBrowser.open,
  join:async(invite,title)=>{

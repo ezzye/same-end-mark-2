@@ -1,0 +1,338 @@
+// Run after npm run build. This uses two separate Chrome processes and synthetic text only.
+// EXPECTED_SOURCE_COMMIT=<sha> node checks/join-requests-browser.mjs --published
+import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
+import {isAbsolute,join} from 'node:path';
+import {chromium} from 'playwright';
+import {createControlServer} from '../server.mjs';
+import {openRoomSettings} from './room-settings-browser-controls.mjs';
+
+const published = process.argv.includes('--published');
+const expectedCommit = process.env.EXPECTED_SOURCE_COMMIT;
+const screenshots = process.env.JOIN_REQUEST_SCREENSHOTS;
+assert.ok(!screenshots || isAbsolute(screenshots),'Screenshot directory must be an absolute path');
+const service = published ? null : createControlServer({testMode:true,iceServers:[]});
+const report = {published,passed:false,checked:[],mobile:{}};
+const title = 'Release check '+randomUUID().slice(0,12);
+const launch = {headless:true,...(process.env.PILOT_BROWSER
+  ? {executablePath:process.env.PILOT_BROWSER} : {channel:'chrome'})};
+const text = (locator,words) => locator.getByText(words,{exact:true});
+const eventually = {timeout:25_000};
+const immediate = {timeout:6_000};
+let stage;
+function begin(label) {
+  stage = label;
+  process.stderr.write(label+'\n');
+}
+let hostBrowser, guestBrowser, owner, host, makePage, roomId;
+
+function pendingCard(page) {
+  return page.locator('#directory-pending .directory-card').filter({has:page.getByRole('heading',{name:title,exact:true})});
+}
+
+async function ask(page,name,note='') {
+  const card = page.locator('#directory-rooms .directory-room-card')
+    .filter({has:page.getByRole('heading',{name:title,exact:true})});
+  await card.waitFor(eventually);
+  assert.equal(await card.locator('a.directory-join').count(),0,'A request room offers no direct directory link');
+  await card.getByRole('button',{name:'Ask to join',exact:true}).click();
+  await card.getByLabel('Your name').fill(name);
+  if(note) await card.getByLabel('A note or how to reach you (optional)').fill(note);
+  await card.getByRole('button',{name:'Send to the host',exact:true}).click();
+  await card.getByRole('button',{name:'Asked to join',exact:true}).waitFor(eventually);
+  assert.ok(await card.getByRole('button',{name:'Asked to join',exact:true}).isDisabled());
+  await text(pendingCard(page),'Waiting for the host. Keep this page open.').waitFor(eventually);
+}
+
+function requestCard(page,name) {
+  return page.locator('#directory-requests article.join-request')
+    .filter({has:page.getByRole('heading',{name,exact:true})});
+}
+
+async function chat(from,to,message) {
+  await from.locator('#chat-text').fill(message);
+  await from.locator('#chat-send').click();
+  await text(to.locator('#room-timeline'),message).first().waitFor(eventually);
+}
+
+async function mobileReadability(page,theme,includeCard=false) {
+  await page.waitForFunction(value=>document.body.dataset.theme===value,theme);
+  if (!includeCard) await page.evaluate(()=>window.scrollTo(0,0));
+  const measure = await page.evaluate(cardMeasurements=>{
+    const notice = document.getElementById('room-join-requests');
+    const title = document.getElementById('unified-room-name').getBoundingClientRect();
+    const box = notice.getBoundingClientRect();
+    const luminance = value=>{
+      const rgb = value.match(/[\d.]+/g).slice(0,3).map(c=>Number(c)/255)
+        .map(c=>c<=0.04045 ? c/12.92 : ((c+0.055)/1.055)**2.4);
+      return 0.2126*rgb[0]+0.7152*rgb[1]+0.0722*rgb[2];
+    };
+    const contrast = (foreground,background)=>{
+      const [light,dark] = [luminance(foreground),luminance(background)].sort((a,b)=>b-a);
+      return Number(((light+0.05)/(dark+0.05)).toFixed(2));
+    };
+    if(cardMeasurements){
+      const card = document.querySelector('#directory-requests .join-request[data-join-request="pending"]');
+      const background = getComputedStyle(card).backgroundColor;
+      const children = [...card.querySelectorAll(':scope > h3, :scope > p, :scope > button, summary')];
+      const ratios = children.map(element=>{
+        const style = getComputedStyle(element);
+        return contrast(style.color,style.backgroundColor==='rgba(0, 0, 0, 0)' ? background : style.backgroundColor);
+      });
+      return {minimumCardContrast:Math.min(...ratios),cardWidth:Math.round(card.getBoundingClientRect().width)};
+    }
+    const style = getComputedStyle(notice);
+    return {
+      belowTitle:box.top>=title.bottom,
+      withinViewport:box.left>=0 && box.right<=innerWidth && box.bottom<=innerHeight,
+      buttonWidth:Math.round(box.width),
+      buttonHeight:Math.round(box.height),
+      contrast:contrast(style.color,style.backgroundColor),
+    };
+  },includeCard);
+  Object.assign(report.mobile[theme] ??= {},measure);
+  if (includeCard) {
+    assert.ok(measure.cardWidth>0 && measure.cardWidth<=390 && measure.minimumCardContrast>=4.5,
+      'All visible pending-card text meets 4.5:1 contrast');
+  } else {
+    assert.ok(measure.belowTitle && measure.withinViewport && measure.buttonWidth>0 && measure.buttonHeight>=44);
+    assert.ok(measure.contrast>=4.5,'The request notice meets 4.5:1 contrast');
+  }
+  if (screenshots) {
+    // Capture only the fixture's header or pending cards. No invitation or other room can enter these crops.
+    const subject = page.locator(includeCard ? '#directory-requests' : '.se-room-head');
+    const name = 'join-requests-'+(includeCard?'cards':'notice')+'-'+theme+'.png';
+    await subject.screenshot({path:join(screenshots,name),timeout:8_000});
+  }
+}
+
+function safeFailure(error) {
+  const message = String(error?.message || error);
+  if(message.includes('Timeout')) return message.split('\n')[0].slice(0,150);
+  // Playwright call logs and mismatch values can carry fixture credentials.
+  return /^[^\r\n]+$/.test(message) && !/[a-zA-Z0-9_-]{22,}/.test(message)
+    ? message.slice(0,150) : error?.name || 'Error';
+}
+
+async function finishClose(label,close) {
+  const timeout = Promise.withResolvers();
+  const timer = setTimeout(()=>timeout.reject(new Error(label+' did not close')),10_000);
+  try {
+    await Promise.race([close(),timeout.promise]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function cleanUp() {
+  if (!roomId) return;
+  // Closing the active owner tab releases its session. Delete using its same fresh owner profile.
+  await host.close();
+  const page = await makePage(owner);
+  await page.locator('header [data-view-target="entry"]').click();
+  await page.locator('#saved-pages').waitFor(eventually);
+  const option = page.locator('#saved-pages option');
+  assert.equal(await option.count(),1,'Fresh profile should own exactly one fixture room');
+  const match = await option.evaluate((element,expected)=>element.value===expected.roomId && element.textContent===expected.title,{roomId,title});
+  assert.ok(match,'The saved page must be the exact created fixture');
+  await page.selectOption('#saved-pages',roomId);
+  await Promise.all([
+    page.waitForEvent('dialog').then(async dialog=>{
+      const matches = dialog.type()==='confirm' && dialog.message().includes(title);
+      await (matches ? dialog.accept() : dialog.dismiss());
+      assert.ok(matches,'Deletion dialog must name the exact fixture');
+    }),
+    page.locator('#page-delete').click(),
+  ]);
+  await option.waitFor({state:'detached',...eventually});
+  const observer = await makePage(await guestBrowser.newContext({serviceWorkers:'block'}));
+  await observer.waitForFunction(()=>{
+    return !document.querySelector('#directory-status')?.textContent.includes('Loading rooms') &&
+      /listed|right now/.test(document.querySelector('#directory-status')?.textContent||'');
+  });
+  assert.equal(await observer.locator('#directory-rooms').getByRole('heading',{name:title,exact:true}).count(),0);
+  report.checked.push('Deleted the exact synthetic page and verified its listing disappeared.');
+}
+
+try {
+  begin('start coordinator');
+  if (service) await new Promise((resolve,reject)=>service.server.once('error',reject).listen(0,'127.0.0.1',resolve));
+  const origin = service ? 'http://127.0.0.1:'+service.server.address().port : 'https://www.sameend.com';
+  const allowed = new Set([origin]);
+  if (published) {
+    assert.match(expectedCommit||'',/^[a-f0-9]{40}$/,'Set EXPECTED_SOURCE_COMMIT to the verified release SHA');
+    const response = await fetch(origin+'/manifest.json',{cache:'no-store',signal:AbortSignal.timeout(15_000)});
+    assert.ok(response.ok,'The public release manifest loaded');
+    const manifest = await response.json();
+    assert.equal(manifest.sourceCommit,expectedCommit,'Public client must be the qualified release');
+    const controlOrigin = new URL(manifest.controlOrigin);
+    assert.equal(controlOrigin.protocol,'https:');
+    allowed.add(controlOrigin.origin);
+    report.sourceCommit = expectedCommit;
+  }
+  begin('launch separate Chrome processes');
+  hostBrowser = await chromium.launch({...launch,timeout:20_000});
+  guestBrowser = await chromium.launch({...launch,timeout:20_000});
+  report.chrome = hostBrowser.version();
+  makePage = async context=>{
+    const page = await context.newPage();
+    page.setDefaultTimeout(15_000);
+    await page.route(/^https?:/,route=>allowed.has(new URL(route.request().url()).origin)?route.continue():route.abort());
+    await page.goto(origin);
+    if (published) assert.equal(await page.locator('meta[name="same-end-source-commit"]').getAttribute('content'),expectedCommit);
+    return page;
+  };
+  owner = await hostBrowser.newContext({serviceWorkers:'block'});
+  const newGuest = async()=>makePage(await guestBrowser.newContext({serviceWorkers:'block'}));
+
+  begin('owner creates a hidden room and lists it with member links off');
+  host = await makePage(owner);
+  await host.locator('header [data-view-target="entry"]').click();
+  await host.locator('#lasting-pages summary').click();
+  await host.locator('#page-name').fill(title);
+  await host.locator('#page-list-public').uncheck();
+  await host.locator('#page-create').click();
+  await host.waitForFunction(()=>document.querySelector('#invite-output')?.value.includes('#go='));
+  const invitation = new URL(await host.locator('#invite-output').inputValue());
+  const compact = /^#go=([\w-]{22})\.[\w-]{43}$/.exec(invitation.hash);
+  assert.ok(invitation.origin===origin && compact,'Fixture creation returned its private invitation');
+  roomId = compact[1];
+  const notice = host.locator('#room-join-requests');
+  assert.ok(await notice.isHidden(),'An empty request list has no notice');
+  await openRoomSettings(host,'#directory-host');
+  await host.locator('#direct-links-revoke').click();
+  await host.getByText('Member and post links disabled. Existing participants can stay or reconnect.',{exact:true}).waitFor();
+  const listing = host.locator('#directory-listing');
+  await listing.getByLabel('Show this room on the homepage').check();
+  await listing.getByLabel('Room title').fill(title);
+  await listing.getByLabel('About this room').fill('Temporary browser test fixture.');
+  await listing.getByLabel('Host display name').fill('Test owner');
+  await listing.getByRole('button',{name:'Save listing',exact:true}).click();
+  await host.getByText('Listed on the homepage. Visitors must request an invitation.',{exact:true}).waitFor(eventually);
+  await host.locator('#room-controls > summary').click();
+
+  begin('first guest asks from the homepage and owner sees a notice without refreshing');
+  const admitted = await newGuest();
+  const firstNote = 'Here for the synthetic conversation.';
+  await ask(admitted,'Test guest One',firstNote);
+  await host.getByRole('button',{name:'1 person is asking to join',exact:true}).waitFor(eventually);
+  assert.ok(await host.locator('#room-controls').getAttribute('open')===null);
+  assert.ok(await admitted.locator('#session-panel').isHidden());
+  report.checked.push('Homepage visitor requested admission and the owner saw a singular notice with Room settings closed.');
+
+  begin('second request and the notice in both mobile themes');
+  const refused = await newGuest();
+  await ask(refused,'Test guest Two');
+  const noticePlural = host.getByRole('button',{name:'2 people are asking to join',exact:true});
+  await noticePlural.waitFor(eventually);
+  await host.setViewportSize({width:390,height:844});
+  await mobileReadability(host,'dark');
+  await host.locator('[data-theme-toggle]').click();
+  await mobileReadability(host,'light');
+  report.checked.push('The plural notice was below the room name and within a 390px mobile viewport in both themes.');
+
+  begin('notice opens focused Room settings and identifies both requests');
+  await noticePlural.click();
+  const heading = host.getByRole('heading',{name:'People asking to join',exact:true});
+  await heading.waitFor();
+  assert.ok(await heading.evaluate(element=>document.activeElement===element));
+  const firstCard = requestCard(host,'Test guest One'), secondCard = requestCard(host,'Test guest Two');
+  await text(firstCard,firstNote).waitFor();
+  await text(firstCard,'Waiting for you').waitFor();
+  await text(secondCard,'No note').waitFor();
+  await text(secondCard,'Waiting for you').waitFor();
+  const sharing = firstCard.locator('summary').filter({hasText:/^Send them the link$/});
+  await sharing.click();
+  assert.ok(await firstCard.locator('details button').first().isVisible());
+  await sharing.click();
+  await mobileReadability(host,'light',true);
+  await host.locator('[data-theme-toggle]').click();
+  await mobileReadability(host,'dark',true);
+  report.checked.push('The notice opened and focused People asking to join. Each card showed the right name, note, state and actions.');
+
+  begin('owner retries a failed approval');
+  const admit = firstCard.getByRole('button',{name:'Let them in here',exact:true});
+  if (!published) {
+    let blocked = 0;
+    const directory = '**/api/directory';
+    const failFirst = route=>{
+      const body = route.request().method()==='POST' ? route.request().postDataJSON() : null;
+      if (!blocked && body?.roomId===roomId && body.action==='review' && body.decision==='approved' && body.id) {
+        blocked++;
+        return route.abort('connectionreset');
+      }
+      return route.fallback();
+    };
+    await host.route(directory,failFirst);
+    try {
+      await admit.click();
+      await host.getByText('Could not update this request. Try again.',{exact:true}).waitFor(immediate);
+      assert.equal(blocked,1);
+      await text(firstCard,firstNote).waitFor();
+      await text(firstCard,'Waiting for you').waitFor();
+      assert.ok(await admit.isEnabled());
+      assert.ok(await noticePlural.isVisible());
+    } finally {
+      await host.unroute(directory,failFirst);
+    }
+    report.checked.push('An interrupted answer preserved the waiting card, note, count and retry button.');
+  }
+
+  begin('approval changes the count and visitor chooses to join');
+  await admit.click();
+  await text(firstCard,'Let in').waitFor(immediate);
+  await host.getByRole('button',{name:'1 person is asking to join',exact:true}).waitFor(immediate);
+  const invite = pendingCard(admitted);
+  await text(invite,'Your invitation is approved.').waitFor(eventually);
+  assert.ok(await admitted.locator('#session-panel').isHidden(),'Approval alone does not enter the room');
+  await invite.getByRole('button',{name:'Join room',exact:true}).click();
+  for(const page of [admitted,host]) {
+    await page.waitForFunction(()=>/1 chat connection ready/.test(document.getElementById('chat-status')?.textContent||''),null,eventually);
+  }
+  assert.ok(await admitted.locator('#room-join-requests').isHidden(),'Only the owner gets the request notice');
+  await chat(admitted,host,'Hello from the approved browser.');
+  await chat(host,admitted,'Hello from the owner browser.');
+  report.checked.push('Approval updated the owner count, enabled deliberate entry and led to two-way browser chat.');
+
+  begin('decline reaches the other guest and clears the owner notice');
+  await secondCard.getByRole('button',{name:'Decline',exact:true}).click();
+  await text(secondCard,'Declined').waitFor(immediate);
+  await notice.waitFor({state:'hidden',...immediate});
+  const decline = pendingCard(refused);
+  await text(decline,'The host declined this request.').waitFor(eventually);
+  assert.equal(await decline.getByRole('button',{name:'Join room',exact:true}).count(),0);
+  assert.ok(await refused.locator('#session-panel').isHidden());
+  report.checked.push('A second visitor saw the decline without an entry button. The owner notice disappeared at zero.');
+
+  begin('leaving clears a nonzero request notice and list');
+  const outstanding = await newGuest();
+  await ask(outstanding,'Test guest Three');
+  await host.getByRole('button',{name:'1 person is asking to join',exact:true}).waitFor(eventually);
+  await host.locator('#leave').click();
+  await host.locator('#session-panel').waitFor({state:'hidden',...eventually});
+  assert.ok(await notice.evaluate(element=>element.hidden),'Leaving clears the notice itself');
+  assert.equal(await host.locator('#directory-requests article').count(),0);
+  report.checked.push('Leaving with an outstanding request cleared the notice and cards.');
+  report.passed = true;
+} catch (error) {
+  report.failure = {stage,message:safeFailure(error)};
+} finally {
+  begin('delete the synthetic fixture');
+  try {
+    await cleanUp();
+  } catch (error) {
+    report.cleanupFailure = safeFailure(error);
+    report.passed = false;
+  }
+  begin('close the test browser processes and coordinator');
+  try {
+    await finishClose('Chrome',()=>Promise.all([hostBrowser?.close(),guestBrowser?.close()]));
+    service?.server.closeAllConnections();
+    await finishClose('Coordinator',()=>service?.close());
+  } catch (error) {
+    report.teardownFailure = safeFailure(error);
+    report.passed = false;
+  }
+  await new Promise(resolve=>process.stdout.write(JSON.stringify(report)+'\n',resolve));
+  process.exit(report.passed ? 0 : 1);
+}
