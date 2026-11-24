@@ -7,6 +7,8 @@ import {openKeptPageStore,createMemoryKeptPageStore,purgeKeptGuestCopy} from './
 import type {SavedShareHooks} from './saved-post-dialog';
 import {createPageView} from './kept-page-view';
 import {currentEngine} from './current-engine';
+import type {PostMedia} from './post-media';
+import {createPageContributions,type PageAsk} from './page-contribution';
 import {textPost,timelinePost,type StoryAccess,type SourcePost} from './kept-page-post';
 import {createPageWriter,type PageWriter} from './kept-page-writer';
 import type {PageEntry,PageManifest} from '../page-manifest.mjs';
@@ -19,9 +21,12 @@ type Options=StoryAccess & SavedShareHooks & {
   forwarding:()=>boolean;storage:()=>boolean;valid:()=>boolean;render:()=>void;preserveReading?:(change:()=>void)=>void;
   automaticAsset?:(entry:PageEntry)=>boolean;
   target:(key:string)=>HTMLElement|undefined|null;capture:()=>{id?:string;name:string};
+  /** Files other people offer for the owner's page, and the answer to this person's own offer. */
+  asked:(waiting:readonly PageAsk[])=>void;answered:(added:boolean)=>void;
   timeline:HTMLElement;controls:HTMLElement;sound:(player:HTMLMediaElement|null)=>void;muted:()=>boolean;liveMedia:(id:string)=>boolean;
 };
 export function mountKeptPage(o:Options){
+  let contributions:ReturnType<typeof createPageContributions>|undefined;
   let replica:PageReplica|undefined,writer:PageWriter|undefined,view:ReturnType<typeof createPageView>|undefined;
   let controller:AbortController|undefined,ctx:PageConnection|null=null,manifest:PageManifest|null=null;
   let membership=pageMembership(),joinedAt=0,liveKeys=new Map<string,string>();
@@ -32,7 +37,7 @@ export function mountKeptPage(o:Options){
   let lastGuestCopyRoom='';
   const purging=new Map<string,Promise<void>>();
   function stop(keepMembership=false){
-    controller?.abort();controller=undefined;replica?.close();replica=undefined;writer=undefined;view?.close();view=undefined;
+    controller?.abort();controller=undefined;contributions?.stop();contributions=undefined;o.asked([]);replica?.close();replica=undefined;writer=undefined;view?.close();view=undefined;
     if(alarm)clearTimeout(alarm);alarm=undefined;writing=false;buffer=new Map();if(keepMembership)membership.update(null);else membership=pageMembership();journal?.close();journal=undefined;manifest=null;liveKeys=new Map();ctx=null;
   }
   function report(error:unknown){view?.say(error instanceof Error?error.message:'The saved page could not be updated.');}
@@ -107,6 +112,7 @@ export function mountKeptPage(o:Options){
       current:active,send:o.send,canServe:()=>active()&&(isOwner||o.forwarding()),canReceive:()=>active(),
       automaticAsset:o.automaticAsset,fullReplica:()=>isOwner||(keeper&&o.forwarding()),
       changed:visible,availabilityChanged:()=>view?.availability()});
+    contributions=createPageContributions({roomId:page.roomId,engine,live:active,owner:()=>isOwner&&!!writer,send:o.send,asked:o.asked,answered:o.answered,add:post});
     for(const peer of o.peers())replica.ready(peer);
     if(writer&&await store.readPage(page.roomId))await writer.sync();else await replica.refresh();
     if(active()){await storage();o.render();}
@@ -150,7 +156,36 @@ export function mountKeptPage(o:Options){
     await purgeKeptGuestCopy(roomId);if(lastGuestCopyRoom===roomId)lastGuestCopyRoom='';
     if(current&&currentPageConnection()===current&&!ctx)await activate(current);
   }
-  return {get replica(){return replica;},purgeGuest,record,layout:refreshLiveNodes,stop,
+  /**
+   * The owner's own post with a picture, sound or video. It joins the signed page like any other post, so readers
+   * receive it peer to peer. False when this device does not own the page.
+   */
+  function post(name:string,words:string,media:PostMedia){
+    if(!writer||!ctx)return false;
+    const id='post:'+crypto.randomUUID(),bytes=media.bytes;
+    const by=name.trim().slice(0,40)||'Host',text=words.trim().slice(0,280);
+    buffer.set(id,{post:{id,kind:media.kind,revision:id,at:Date.now(),story:{by,title:'',text},media:{mime:media.mime,read:async()=>[bytes]}},
+      sessionId,sessionName:o.capture().name.trim().slice(0,100)||'Room conversation'});
+    schedule();return true;
+  }
+  /** A part of a file this person chose to offer. It is served whether or not they pass other people's files on. */
+  const offers=(hash:string,peer?:string)=>!!contributions?.canServeHash(hash,peer);
+  /** One door for room peers: the page copy and offered files share the connection. */
+  const peers={
+    ready:(id:string)=>replica?.ready(id),
+    forget:(id:string)=>{replica?.forget(id);contributions?.forget(id);},
+    receive:(id:string,raw:string)=>!!replica?.receive(id,raw)||!!contributions?.receive(id,raw),
+    canServeHash:(hash:string,peer?:string)=>!!replica?.canServeHash(hash,peer)||offers(hash,peer),
+    authorizeObject:async(hash:string,peer?:string)=>offers(hash,peer)||!!await replica?.authorizeObject(hash,peer),
+    loadObject:async(hash:string,peer?:string)=>contributions?.loadObject(hash,peer)??await replica?.loadObject(hash,peer),
+  };
+  /** Post a file with words: straight onto the owner's page, or offered to the owner by anyone else. */
+  function share(name:string,words:string,media:PostMedia){
+    if(writer)return post(name,words,media)?'owner' as const:false;
+    return contributions?.offer(o.peers(),name.trim()||'Guest',words.trim(),media)?'asked' as const:false;
+  }
+  return {get replica(){return peers;},offers,purgeGuest,record,share,accepts:()=>!!ctx&&!!contributions,
+    decide:(key:string,add:boolean)=>contributions?.decide(key,add)??Promise.resolve(false),layout:refreshLiveNodes,stop,
     allowsLegacyMedia:(roomId:string,id:string)=>ctx?.roomId===roomId&&o.valid()&&
       (ctx.privateKey?!!journal&&!journal.has(id):replica?.isCurrentHead(manifest)===true&&membership.includes(id)),
     visibleReply:(e:FeedEntry)=>!ctx||!e.parent||(ctx.privateKey?!journal?.has(textPost(e).id):membership.includes(textPost(e).id)||currentChat(e)),
