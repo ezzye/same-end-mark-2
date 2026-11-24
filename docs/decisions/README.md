@@ -140,3 +140,4 @@ These decisions are proposed for Mark 2. “Accepted baseline” means the docum
 - [ADR-103 · Share a picture, sound or video from a page in one press](103-share-media-from-a-page-in-one-press.md)
 - [ADR-104 · Posts with a picture, sound or video from anyone on a lasting page](104-posts-with-a-file-from-anyone-on-a-page.md)
 - [ADR-105 · Desktop installers are hosted on S3](105-desktop-installers-on-s3.md)
+- [ADR-106 · Wake the peer sender when native buffers drain](106-prompt-peer-send-wakeups.md)
