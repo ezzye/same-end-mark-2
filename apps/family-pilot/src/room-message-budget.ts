@@ -1,5 +1,14 @@
 type TimerHandle=ReturnType<typeof setTimeout>;
-export interface RoomMessageTimers { setTimeout?:(fn:()=>void,ms:number)=>TimerHandle; clearTimeout?:(handle:TimerHandle)=>void; valid?:(peer:string,raw:string)=>boolean; onFailure?:(reason:'queue-full'|'expired'|'clock'|'invalidated')=>void; onDiscardedText?:(peer:string,id:string)=>void; onExpired?:(peer:string,raw:string)=>void }
+export interface RoomMessageTimers {
+  setTimeout?:(fn:()=>void,ms:number)=>TimerHandle;
+  clearTimeout?:(handle:TimerHandle)=>void;
+  valid?:(peer:string,raw:string)=>boolean;
+  onFailure?:(reason:'queue-full'|'expired'|'clock'|'invalidated')=>void;
+  // Whether the local connection accepted this write, independent of delivery.
+  onAttempt?:(peer:string,accepted:boolean)=>void;
+  onDiscardedText?:(peer:string,id:string)=>void;
+  onExpired?:(peer:string,raw:string)=>void;
+}
 type Frame={raw:string;bytes:number;queuedAt:number;transcript:boolean;correction:boolean};
 type Peer={attempts:number[];transcripts:number[];frames:Frame[];bytes:number;nextAt:number};
 const ROOM_QUEUE_FRAMES=512,ROOM_QUEUE_BYTES=1024*1024;
@@ -42,6 +51,7 @@ export function createRoomMessageBudget(engineSend:(id:string,raw:string)=>boole
       if(time<peer.nextAt){delay=Math.min(delay,peer.nextAt-time);continue}
       if(peer.attempts.length>=MAX_ATTEMPTS){delay=Math.min(delay,peer.attempts[0]+WINDOW-time);continue}
       peer.attempts.push(time);peer.nextAt=time+PACE_MS;let accepted=false;try{accepted=engineSend(id,frame.raw)===true}catch{}
+      try{timers.onAttempt?.(id,accepted)}catch{/* Observers cannot change queue cleanup. */}
       if(accepted){if(frame.transcript)peer.transcripts.push(time);peer.frames.splice(index,1);releaseFrame(peer,frame);progressed=true}else{blocked.add(id);delay=Math.min(delay,RETRY)}
     }}
     for(const peer of peers.values())if(peer.frames.length)delay=Math.min(delay,peer.frames[0].queuedAt+DEADLINE-time);
