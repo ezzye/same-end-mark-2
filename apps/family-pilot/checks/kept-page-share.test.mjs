@@ -60,6 +60,8 @@ test('links contain only the expected viewer grant and exact post; private words
  assert.equal(savedCaption(entry('x'),story,false),'Open this post on Same End.');
  assert.equal(savedCaption(entry('x'),story,true),story.text);
  assert.equal(savedCaption(entry('x','clip'),{...story,text:'https://example.org/?token=secret'},true),'Open this post on Same End.');
+ assert.equal(savedCaption(entry('x','clip'),{...story,text:'https://alice:secret@example.org/review'},true),'Open this post on Same End.');
+ assert.equal(savedCaption(entry('x','clip'),{...story,text:'Read https://example.org/review for details.'},true),'Read https://example.org/review for details.');
 });
 test('a private attachment verifies each block and requires continuing permission through preparation',async()=>{
  const first=Uint8Array.of(1,2),second=Uint8Array.of(3,4),hashes=await Promise.all([first,second].map(pageContentHash));

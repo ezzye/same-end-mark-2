@@ -1,8 +1,7 @@
 import type {PageEntry} from '../page-manifest.mjs';
 import type {PageStory} from './kept-page-post';
 import {checkedSavedLink,savedCaption,savedFile,savedReference} from './kept-page-share';
-import {privateVideoHandoff} from './private-video-share';
-import {startShareDownload} from './share-download';
+import {privateVideoCopy,privateVideoHandoff} from './private-video-share';
 import {attachSocialShare} from './social-share';
 
 type Media='image'|'audio'|'video';
@@ -12,21 +11,17 @@ export type SavedShareHooks={
   archiveSharedTarget:()=>{reference?:string;canScroll:()=>boolean};
 };
 type Context=SavedShareHooks & {roomId:string;read:(hash:string)=>Promise<Uint8Array|null>;current:(entry:PageEntry)=>boolean;
-  /** The row of sites for a laptop, and the sound-to-video step. Both have working defaults; a test supplies its own. */
-  sites?:typeof attachSocialShare;soundVideo?:(sound:File,signal:AbortSignal)=>Promise<File>;
+  sites?:typeof attachSocialShare;
 };
-const makeSoundVideo=async(sound:File,signal:AbortSignal)=>(await import('./audio-share-video')).createAudioShareVideo(sound,signal);
 
 export const savedShareCopy={
   title:'Share post',titleVideo:'Send video',
   noun:{image:'picture',audio:'sound',video:'video'},
   getting:(media:Media)=>`Getting the ${savedShareCopy.noun[media]}…`,
-  converting:'Making a video of the sound, so more apps accept it…',
   share:{image:'Share picture',audio:'Share sound',video:'Send video'},
-  shareSoundFile:'Share sound file',
   shareLink:'Share',
   download:(media:Media)=>`Download ${savedShareCopy.noun[media]}`,
-  copy:'Copy words and link',copied:'Copied.',copyFailed:'Select the words above and copy them.',
+  copy:'Copy words and link',copyWords:'Copy words',copied:'Copied.',copyFailed:'Select the words above and copy them.',
   readyShare:(media:Media)=>media==='video'
     ?'Ready. Send video hands it to the app and person you choose. It goes on its own, with no link.'
     :`Ready. Share ${savedShareCopy.noun[media]} opens your apps with the ${savedShareCopy.noun[media]} and the words attached.`,
@@ -34,7 +29,9 @@ export const savedShareCopy={
   readyWords:'Anyone with this link can open the shared page.',
   noLink:'The room link is not available, so this goes without one.',
   noFile:(media:Media,why:string)=>`The ${savedShareCopy.noun[media]} is not on this device yet. ${why}`,
-  handed:'Choose the app. If it leaves the words out, use Copy words and link and paste them.',
+  handed:(copy:string)=>`Choose the app. If it leaves the words out, use ${copy} and paste them.`,
+  handedLink:'The post link was handed to the app you chose.',
+  linkShareFailed:'Use Copy words and link, then paste them in the app you choose.',
   shareFailed:(media:Media)=>`This device could not share the ${savedShareCopy.noun[media]}. Download it and attach it in your app.`,
   downloadFailed:'The file could not be downloaded.',
   gone:'This post is no longer on the page.',
@@ -49,7 +46,7 @@ const el=<T extends keyof HTMLElementTagNameMap>(tag:T,words='')=>{const node=do
  *
  * It prepares everything before offering anything, so each button works on the press: the words and link, and the
  * post's picture or sound. On a phone the first button opens the device's share sheet with the file attached. On a
- * laptop the file downloads and the sites open with the words. A video is only ever sent on its own (ADR-090):
+ * laptop the file downloads and the sites open with the words. A video is only ever sent on its own (ADR-095):
  * Share on a video post carries words and link, and Send video carries the file alone.
  */
 export function savedPostShare(c:Context){
@@ -81,9 +78,9 @@ export function savedPostShare(c:Context){
       button.onclick=()=>{if(current())run();else status.textContent=savedShareCopy.gone;};
       actions.append(button);
     }
-    function handOver(payload:ShareData,kind:Media){
-      void navigator.share(payload).then(()=>{status.textContent=savedShareCopy.handed;},
-        error=>{if(error.name!=='AbortError')status.textContent=savedShareCopy.shareFailed(kind);});
+    function handOver(payload:ShareData,success:string,failure:string){
+      void navigator.share(payload).then(()=>{if(current())status.textContent=success;},
+        error=>{if(current()&&error.name!=='AbortError')status.textContent=failure;});
     }
     async function wordsAndLink(){
       const text=savedCaption(entry,story,c.archiveOwnWords(entry));
@@ -93,44 +90,50 @@ export function savedPostShare(c:Context){
         return {text,link};
       }catch{return {text};}
     }
-    /** Sound goes to the share sheet as a short video where the device can make one: far more apps take video. */
-    async function forSharing(sound:File){
-      status.textContent=savedShareCopy.converting;
-      try{return await (c.soundVideo??makeSoundVideo)(sound,abort.signal);}
-      catch{return undefined;}
-    }
     async function prepare(){
       const said=videoOnly?undefined:await wordsAndLink();
       if(!current())return;
       const full=said?[said.text,said.link].filter(Boolean).join('\n\n'):'';
       words.textContent=full;
-      let problem='',soundVideo:File|undefined;
+      const copy=said?.link?savedShareCopy.copy:savedShareCopy.copyWords;
+      let problem='';
       if(media){
         try{file=await savedFile(entry,story,c.read,current);}catch(error){problem=(error as Error).message;}
-        if(file&&media==='audio')soundVideo=await forSharing(file);
         if(!current())return;
       }
-      const canShare=(payload:ShareData)=>{try{return navigator.canShare?.(payload)===true;}catch{return false;}};
+      const canShare=(payload:ShareData)=>{
+        try{return typeof navigator.share==='function'&&navigator.canShare?.(payload)===true;}
+        catch{return false;}
+      };
       let sheet=false;
       if(file&&media){
-        const first=privateVideoHandoff(media,soundVideo??file,full);
-        if(canShare(first)){sheet=true;action(savedShareCopy.share[media],()=>handOver(first,media),true);}
-        const plain=privateVideoHandoff(media,file,full);
-        if(soundVideo&&canShare(plain))action(savedShareCopy.shareSoundFile,()=>handOver(plain,media));
+        const payload=privateVideoHandoff(media,file,full);
+        sheet=canShare(payload);
+        if(sheet){
+          const success=videoOnly?privateVideoCopy.choose:savedShareCopy.handed(copy);
+          const failure=videoOnly?privateVideoCopy.failed:savedShareCopy.shareFailed(media);
+          action(savedShareCopy.share[media],()=>handOver(payload,success,failure),true);
+        }
         const kept=file;
-        action(savedShareCopy.download(media),()=>{if(!startShareDownload(kept))status.textContent=savedShareCopy.downloadFailed;},!sheet);
+        action(savedShareCopy.download(media),()=>{
+          if(!sites.downloadOriginal(kept))status.textContent=savedShareCopy.downloadFailed;
+          else if(videoOnly)status.textContent=privateVideoCopy.downloaded;
+        },!sheet);
       }else if(said?.link&&typeof navigator.share==='function'){
         const link={text:said.text,url:said.link};
-        action(savedShareCopy.shareLink,()=>handOver(link,'image'),true);
+        action(savedShareCopy.shareLink,()=>handOver(link,savedShareCopy.handedLink,savedShareCopy.linkShareFailed),true);
       }
-      if(full)action(savedShareCopy.copy,()=>{
-        void navigator.clipboard.writeText(full).then(()=>{status.textContent=savedShareCopy.copied;},()=>{status.textContent=savedShareCopy.copyFailed;});
+      if(full)action(copy,()=>{
+        const copying=navigator.clipboard?.writeText(full);
+        if(!copying){status.textContent=savedShareCopy.copyFailed;return;}
+        void copying.then(()=>{if(current())status.textContent=savedShareCopy.copied;},
+          ()=>{if(current())status.textContent=savedShareCopy.copyFailed;});
       });
       status.textContent=[
-        media&&!file?savedShareCopy.noFile(media,problem):media?(sheet?savedShareCopy.readyShare(media):savedShareCopy.readyDownload(media)):savedShareCopy.readyWords,
+        media&&!file?savedShareCopy.noFile(media,problem):media?(sheet?savedShareCopy.readyShare(media):savedShareCopy.readyDownload(media)):said?.link?savedShareCopy.readyWords:'',
         said&&!said.link?savedShareCopy.noLink:'',
       ].filter(Boolean).join(' ');
-      if(said?.link)sites.show();
+      if(videoOnly?file:said?.link)sites.show();
     }
     void prepare().catch(error=>{if(current())status.textContent=error.message||'Could not prepare this post.';});
   }

@@ -32,6 +32,12 @@ export function savedCaption(entry:PageEntry,story:PageStory,ownWords:boolean){
   if(['text','chat','reply'].includes(entry.kind)&&!ownWords)return 'Open this post on Same End.';
   const text=[story.title,story.text].filter(Boolean).join('\n\n').trim();
   if(!text||!safeOutboundCaption(text))return 'Open this post on Same End.';
+  for(const [link] of text.matchAll(/https?:\/\/[^\s<>]+/gi)){
+    try{
+      const url=new URL(link);
+      if(url.username||url.password)return 'Open this post on Same End.';
+    }catch{/* Leave ordinary text unchanged when it is not a URL. */}
+  }
   return Array.from(text).slice(0,1400).join('');
 }
 /** Accept only the link made by the room's ordinary sharing service, with the intended room and exact post. */

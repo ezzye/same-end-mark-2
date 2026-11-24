@@ -12,9 +12,9 @@ Posting media is a main use. Anyone on a page may share what the page has shown 
 
 - **One dialog, prepared before it offers anything.** It fetches the words, the link and the post's picture or sound, then shows its buttons, so each works on the press.
 - **Phone.** The first, largest button is **Share picture** or **Share sound**. It opens the device's share sheet with the file, the words and the link together. Then Download and Copy words and link.
-- **Sound** goes to the share sheet as a short video with a plain cover where the device can make one, because far more apps accept video. **Share sound file** sends the original.
+- **Sound** hands the original audio file to the share sheet where the browser supports it. The dialog offers a download where file sharing is unavailable.
 - **Laptop.** Where the browser has no share sheet for files, the first button is **Download picture**, followed by the sites from ADR-087 and ADR-090.
-- **Video** keeps ADR-090: it is only sent on its own. **Send video**, now for readers as well as the owner, hands the share sheet the file with no words and no link. **Share** on a video post carries words and link and does not fetch the video.
+- **Video** follows the private-file rule in ADR-095. **Send video**, now for readers as well as the owner, hands the share sheet the file alone and offers private messaging shortcuts for attaching a download. **Share** on a video post prepares its words and link.
 - If room links are turned off, the file still goes with its words and the dialog says there is no link. If the file has not reached the device, the dialog says so and the words can still be shared.
 
 The outside-sharing switch no longer applies to lasting pages. It still governs live posts, where a viewer asks the host for permission.
@@ -25,6 +25,6 @@ The outside-sharing switch no longer applies to lasting pages. It still governs 
 
 ## Verification
 
-`checks/saved-post-dialog.test.mjs`: a reader's one-press picture share with file, words and link; the laptop path; sound as video and as file; the video rule; links off; file not yet here; words only. The dialog was rendered at phone and laptop widths in headless Chromium.
+`checks/saved-post-dialog.test.mjs`: a reader's one-press picture share with file, words and link; the laptop path; original sound; video-only payload and private destinations; links off; file not yet here; words only.
 
-Not checked: a real Android share sheet, and which apps keep the words when a file is attached (the apps decide; Copy words and link is the fallback). The live-post dialog (`selected-media-share.ts`) is unchanged.
+Recipient apps can choose whether to keep the words when a file is attached. Copy words and link is available as a fallback. Live-post sharing uses `selected-media-share.ts` and its live permission flow.

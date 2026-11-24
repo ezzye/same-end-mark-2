@@ -62,11 +62,14 @@ export function createClipViewer(ctx:Context){
   for(const retryAt of preparationRetry.values())if(retryAt>time)earliest=Math.min(earliest,retryAt);
   if(Number.isFinite(earliest))preparationRetryTimer=setTimeout(()=>{preparationRetryTimer=undefined;observe();schedulePreparationRetry()},Math.max(1,earliest-time));
  }
- // A put-off video must not go on saying it is being prepared: say what is true, and what the person can do.
- const deferralWords=(reason:string)=>reason==='video-size-limit'?'This video is large. Press Get video to fetch it.'
-  :reason==='transfer-timeout'?'The video did not arrive in time. Trying again shortly.'
-  :reason==='peer-transfer-failed'?'Highlight unavailable for now; preparing other posts.'
-  :'Waiting for room on the connection. The video will be fetched shortly.';
+ const deferralWords=(reason:string)=>{
+  switch(reason){
+   case 'video-size-limit':return 'This video is large. Press Get video to fetch it.';
+   case 'transfer-timeout':return 'The video did not arrive in time. You can try again from its post.';
+   case 'peer-transfer-failed':return 'Highlight unavailable for now. You can try again from its post.';
+   default:return 'Automatic video is waiting for delivery capacity.';
+  }
+ };
  function deferPreparation(id:string,delay:number,reason:string){say(deferralWords(reason));lastPreparationDeferralReason=reason;preparationRetry.set(id,now()+delay);while(preparationRetry.size>128)preparationRetry.delete(preparationRetry.keys().next().value!);pending=undefined;schedulePreparationRetry();notify();}
  let automaticWait:{clipId:string;reason:string;retryAtMs:number}|undefined;
  const issued=(c:ClipCard)=>Number.isSafeInteger(c.issuedAtMs)?c.issuedAtMs:0;
@@ -542,7 +545,7 @@ export function createClipViewer(ctx:Context){
    const fallback=queueOriginal();
    clearFailedProgressive();
    if(fallback)say('Trying the original video…');
-   else if(ctx.prepareOnly&&stillValid()&&request.action==='auto'){deferPreparation(c.clipId,5000,'peer-transfer-failed');say('Highlight unavailable for now; preparing other posts.')}
+   else if(ctx.prepareOnly&&stillValid()&&request.action==='auto')deferPreparation(c.clipId,5000,'peer-transfer-failed');
    else if(stillValid()){
     if(request.action==='auto'&&request.resumable&&asset.clipId===c.clipId&&!request.fallbackTried&&!request.originalFallback)request.fallbackEligible=true;
     if(policy&&wasLocal&&request.action==='auto'&&!request.originalFallback&&!ctx.has(asset.clipId)){

@@ -907,6 +907,21 @@ test('a video put off in a prepare-on-press room never goes on saying it is bein
  const waiting=setup(1,busy,{prepareOnly:true,clickOnly:true,localPlaybackCurrent:()=>true}),u=fakeTimers(waiting);
  try{
   waiting.viewer.start('highlights');await tick();await tick();
-  assert.equal(waiting.statuses.at(-1),'Waiting for room on the connection. The video will be fetched shortly.');
+  assert.equal(waiting.statuses.at(-1),'Automatic video is waiting for delivery capacity.');
  }finally{waiting.close();u.restore()}
+ const probe={...policy,decide:()=>({allowed:true,reservationId:1,probeTimeoutMs:20000})};
+ const stalled=setup(1,probe,{prepareOnly:true,clickOnly:true,localPlaybackCurrent:()=>true}),timers=fakeTimers(stalled);
+ try{
+  let signal;
+  const attempt=deferred();
+  stalled.download=(_id,s)=>{signal=s;return attempt.promise;};
+  stalled.viewer.start('highlights');await tick();
+  timers.advance(20000);
+  assert(signal.aborted);
+  attempt.reject(Error('Transfer stopped'));
+  await tick();await tick();
+  assert.equal(stalled.statuses.at(-1),'The video did not arrive in time. You can try again from its post.');
+  assert.equal(stalled.viewer.debugSnapshot().lastPreparationDeferralReason,'transfer-timeout');
+  assert.equal(stalled.created.length,0);
+ }finally{stalled.close();timers.restore()}
 });
