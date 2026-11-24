@@ -41,7 +41,7 @@ async function ask(page,name,note='') {
   await card.getByRole('button',{name:'Send to the host',exact:true}).click();
   await card.getByRole('button',{name:'Asked to join',exact:true}).waitFor(eventually);
   assert.ok(await card.getByRole('button',{name:'Asked to join',exact:true}).isDisabled());
-  await text(pendingCard(page),'Waiting for the host. Keep this page open.').waitFor(eventually);
+  await text(pendingCard(page),'Waiting for the host.').waitFor(eventually);
 }
 
 function requestCard(page,name) {
@@ -212,17 +212,23 @@ try {
   await host.locator('#room-controls > summary').click();
 
   begin('first guest asks from the homepage and owner sees a notice without refreshing');
-  const admitted = await newGuest();
+  const admittedContext = await guestBrowser.newContext({serviceWorkers:'block'});
+  let admitted = await makePage(admittedContext);
   const firstNote = 'Here for the synthetic conversation.';
   await ask(admitted,'Test guest One',firstNote);
+  await admitted.reload();
+  await text(pendingCard(admitted),'Waiting for the host.').waitFor(eventually);
   await host.getByRole('button',{name:'1 person is asking to join',exact:true}).waitFor(eventually);
   assert.ok(await host.locator('#room-controls').getAttribute('open')===null);
   assert.ok(await admitted.locator('#session-panel').isHidden());
+  await admitted.close();
   report.checked.push('Homepage visitor requested admission and the owner saw a singular notice with Room settings closed.');
 
   begin('second request and the notice in both mobile themes');
-  const refused = await newGuest();
+  const refusedContext = await guestBrowser.newContext({serviceWorkers:'block'});
+  let refused = await makePage(refusedContext);
   await ask(refused,'Test guest Two');
+  await refused.close();
   const noticePlural = host.getByRole('button',{name:'2 people are asking to join',exact:true});
   await noticePlural.waitFor(eventually);
   await host.setViewportSize({width:390,height:844});
@@ -282,6 +288,7 @@ try {
   await admit.click();
   await text(firstCard,'Let in').waitFor(immediate);
   await host.getByRole('button',{name:'1 person is asking to join',exact:true}).waitFor(immediate);
+  admitted = await makePage(admittedContext);
   const invite = pendingCard(admitted);
   await text(invite,'Your invitation is approved.').waitFor(eventually);
   assert.ok(await admitted.locator('#session-panel').isHidden(),'Approval alone does not enter the room');
@@ -292,17 +299,18 @@ try {
   assert.ok(await admitted.locator('#room-join-requests').isHidden(),'Only the owner gets the request notice');
   await chat(admitted,host,'Hello from the approved browser.');
   await chat(host,admitted,'Hello from the owner browser.');
-  report.checked.push('Approval updated the owner count, enabled deliberate entry and led to two-way browser chat.');
+  report.checked.push('Approval survived reload and tab closure, enabled deliberate entry and led to two-way browser chat.');
 
   begin('decline reaches the other guest and clears the owner notice');
   await secondCard.getByRole('button',{name:'Decline',exact:true}).click();
   await text(secondCard,'Declined').waitFor(immediate);
   await notice.waitFor({state:'hidden',...immediate});
+  refused = await makePage(refusedContext);
   const decline = pendingCard(refused);
   await text(decline,'The host declined this request.').waitFor(eventually);
   assert.equal(await decline.getByRole('button',{name:'Join room',exact:true}).count(),0);
   assert.ok(await refused.locator('#session-panel').isHidden());
-  report.checked.push('A second visitor saw the decline without an entry button. The owner notice disappeared at zero.');
+  report.checked.push('A second visitor reopened Home and saw the decline without an entry button. The owner notice disappeared at zero.');
 
   begin('leaving clears a nonzero request notice and list');
   const outstanding = await newGuest();
@@ -326,7 +334,7 @@ try {
   }
   begin('close the test browser processes and coordinator');
   try {
-    await finishClose('Chrome',()=>Promise.all([hostBrowser?.close(),guestBrowser?.close()]));
+    await finishClose('Chrome',()=>Promise.all([hostBrowser?.close(),guestBrowser?.close()]),30_000);
     service?.server.closeAllConnections();
     await finishClose('Coordinator',()=>service?.close());
   } catch (error) {

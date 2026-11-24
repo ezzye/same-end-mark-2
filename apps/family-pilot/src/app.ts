@@ -4543,8 +4543,9 @@ const homeDirectory = mountRoomDirectory({
   const browsing=homeBrowser.open;
   const target=new URL(invite);
   const id=parseShortPageLink(target.hash)?.roomId??new URLSearchParams(target.hash.slice(1)).get('room');
-  if (browsing && id===roomId) { homeBrowser.resume(); return; }
+  if (browsing && id===roomId) { homeBrowser.resume(); return true; }
   if (browsing) $('home-browse-status').textContent='Joining '+(title||'room')+'…';
+  let joined=false;
   await ui(async()=>{
    try { await joinInvitation(invite,selectedForwarding()); }
    catch(error) {
@@ -4570,7 +4571,7 @@ const homeDirectory = mountRoomDirectory({
      'Could not join this room. Try again or return to your room.';
     return;
    }
-   if (!role) return;
+   if (!role || roomId!==id) return;
    setUnifiedRoomName(title||'');
    if (browsing) {
     homeBrowser.finish();
@@ -4578,7 +4579,9 @@ const homeDirectory = mountRoomDirectory({
     window.scrollTo(0,0);
     $('unified-room-name').focus({preventScroll:true});
    }
+   joined=true;
   });
+  return joined;
  }
 });
 // The transfer panel samples only local read-only counters while it is open.
