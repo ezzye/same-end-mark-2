@@ -3,12 +3,15 @@ import {decodeStory,type PageStory} from './kept-page-post';
 import {findSavedPost} from './kept-page-share';
 import {savedPostShare,type SavedShareHooks} from './saved-post-dialog';
 import {showPostText} from './post-text';
+import {LIMIT} from './kept-page-replica-wire';
 import {SAVED_POST} from './shared-post-reference';
 
 type Action='keep'|'unkeep'|'remove'|'session';
 type Options=SavedShareHooks & {roomId:string;
  list:HTMLElement; controls:HTMLElement; owner:boolean; preserveReading?:(change:()=>void)=>void;currentDisplay?:()=>boolean;
  readPost:(id:string,requested:boolean)=>Promise<Uint8Array|null>;asset:(hash:string,localOnly?:boolean)=>Promise<Uint8Array|null>;
+ /** All the parts of one file, in order, or null when some part cannot be had. */
+ assets?:(entry:PageEntry,signal:AbortSignal)=>Promise<Uint8Array[]|null>;
  /** A current-page offer does not identify the files a peer holds. */
  held:(hashes:readonly string[])=>Promise<Set<string>>;reachable:()=>boolean;
  change:(id:string,action:Action)=>Promise<void>;budget:(value:number)=>Promise<void>;
@@ -17,7 +20,7 @@ type Options=SavedShareHooks & {roomId:string;
 const el=<T extends keyof HTMLElementTagNameMap>(tag:T,words='')=>{const e=document.createElement(tag);e.textContent=words;return e;};
 function button(words:string,run:()=>void){const b=el('button',words);b.type='button';b.className='secondary';b.onclick=run;return b;}
 type Card={el:HTMLLIElement;media:HTMLElement;entry:PageEntry;story:PageStory;url?:string;loading?:boolean;dispose:()=>void};
-type PlaybackRequest={card:Card;player?:HTMLMediaElement};
+type PlaybackRequest={card:Card;abort:AbortController;player?:HTMLMediaElement};
 export function createPageView(o:Options) {
  const preserveReading=o.preserveReading??(change=>change());
  let version=0,closed=false,page:PageManifest|null=null,windowSize=64,playing:HTMLMediaElement|null=null;
@@ -69,8 +72,9 @@ export function createPageView(o:Options) {
  function storage(bytes:number,capacity:number){usage.textContent=`${(bytes/1e6).toFixed(1)} MB used of ${+(capacity/1e9).toFixed(3)} GB on this device.`;if(document.activeElement!==input)input.value=String(capacity/1e9);}
  function releasePlayback(){
    if(!selection)return;
-   const {card,player}=selection;
+   const {card,player,abort}=selection;
    selection=undefined;
+   abort.abort();
    player?.pause();
    if(player && playing===player){playing=null;o.sound(null);}
    if(card.url){URL.revokeObjectURL(card.url);card.url=undefined;}
@@ -122,20 +126,29 @@ export function createPageView(o:Options) {
      return true;
    },
  };
- async function mediaUrl(card:Card,current:()=>boolean,localOnly=false){
+ async function mediaUrl(card:Card,current:()=>boolean,localOnly=false,signal?:AbortSignal){
    if(!displayCurrent())throw Error(updating);
    if(card.url)return card.url;
+   const missing='This file is waiting for a peer. Try again when someone with a copy is here.';
    const parts:ArrayBuffer[]=[];
-   let total=0;
-   for(const hash of card.entry.assets??[]){
-     const bytes=await o.asset(hash,localOnly);
-     if(!current())return;
-     if(!displayCurrent())throw Error(updating);
-     if(!bytes)throw Error('This file is waiting for a peer. Try again when someone with a copy is here.');
-     total+=bytes.byteLength;
-     if(total>32*1024*1024)throw Error('Saved media is too large to play here.');
+   let size=0;
+   function append(bytes:Uint8Array){
+     size+=bytes.byteLength;
+     if(size>LIMIT)throw Error('Saved media is too large to play here.');
      parts.push(new Uint8Array(bytes).buffer);
    }
+   if(signal&&o.assets){
+     const received=await o.assets(card.entry,signal);
+     if(!current())return;
+     if(!received)throw Error(missing);
+     for(const bytes of received)append(bytes);
+   }else for(const hash of card.entry.assets??[]){
+     const bytes=await o.asset(hash,localOnly);
+     if(!current())return;
+     if(!bytes)throw Error(missing);
+     append(bytes);
+   }
+   if(!displayCurrent())throw Error(updating);
    card.url=URL.createObjectURL(new Blob(parts,{type:card.story.mime}));
    return card.url;
  }
@@ -207,7 +220,7 @@ export function createPageView(o:Options) {
  async function playSaved(card:Card){
    if(!displayCurrent()){say(updating);return;}
    releasePlayback();
-   const request:PlaybackRequest={card};
+   const request:PlaybackRequest={card,abort:new AbortController()};
    selection=request;
    const current=()=>selection===request&&!closed&&cards.get(card.entry.id)===card;
    const isVideo=card.story.mime==='video/mp4';
@@ -216,7 +229,7 @@ export function createPageView(o:Options) {
    card.media.replaceChildren(progress,button('Cancel',pause));
    arrange();
    try{
-     const url=await mediaUrl(card,current);
+     const url=await mediaUrl(card,current,false,request.abort.signal);
      if(!url||!current())return;
      if(!displayCurrent())throw Error(updating);
      const player=isVideo?el('video'):el('audio');

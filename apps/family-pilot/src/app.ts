@@ -236,9 +236,19 @@ const roomShell=createRoomShellView(document);
 // Room participants automatically help forward verified media, including on mobile data.
 const storageOptIn=$<HTMLInputElement>('clip-storage-opt-in');if(storageOptIn)storageOptIn.checked=false;
 const forwardingControl=$<HTMLInputElement>('forwarding');
-if(forwardingControl)forwardingControl.defaultChecked=true;
+const forwardingPreference='same-end-forwarding';
+if(forwardingControl){
+ forwardingControl.defaultChecked=true;
+ try{
+  const saved=localStorage.getItem(forwardingPreference);
+  if(saved==='off'||saved==='on')forwardingControl.checked=saved==='on';
+ }catch{/* Keep the current choice when storage is unavailable. */}
+}
 const selectedForwarding=()=>forwardingControl?.checked ?? true;
-forwardingControl?.addEventListener('change',()=>archiveSession?.forwardingChanged());
+forwardingControl?.addEventListener('change',()=>{
+ try{localStorage.setItem(forwardingPreference,forwardingControl.checked?'on':'off');}catch{/* This tab still respects the choice. */}
+ archiveSession?.forwardingChanged();
+});
 let player=$<HTMLVideoElement>('player');const preview=$<HTMLVideoElement>('preview');
 const wait=(ms:number)=>new Promise<void>(r=>setTimeout(r,ms));
 const limit=<T>(p:Promise<T>,label:string,ms=15000)=>new Promise<T>((resolve,reject)=>{const timer=setTimeout(()=>reject(Error(label+' timed out')),ms);p.then(v=>{clearTimeout(timer);resolve(v)},e=>{clearTimeout(timer);reject(e)})});
