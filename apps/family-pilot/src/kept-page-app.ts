@@ -4,7 +4,7 @@ import {currentPageConnection,onPageConnection,rememberOwnerPageManifest,keeperB
 import {readPageHead,publishPageHead} from './page-coordinator';
 import {createKeptPageReplica,type PageReplica} from './kept-page-replica';
 import {openKeptPageStore,createMemoryKeptPageStore,purgeKeptGuestCopy} from './kept-page-store';
-import type {SavedShareHooks} from './kept-page-share';
+import type {SavedShareHooks} from './saved-post-dialog';
 import {createPageView} from './kept-page-view';
 import {currentEngine} from './current-engine';
 import {textPost,timelinePost,type StoryAccess,type SourcePost} from './kept-page-post';
@@ -82,7 +82,7 @@ export function mountKeptPage(o:Options){
       return before.hash===manifest.hash||stillIncluded(before,manifest)?bytes:null;
     }
     const storage=async()=>{const s=await store.status();if(active())view?.storage(s.usedBytes,s.budgetBytes);};
-    view=createPageView({preserveReading:o.preserveReading,roomId:page.roomId,postLink:o.postLink,archiveExportAllowed:o.archiveExportAllowed,archiveSendAllowed:o.archiveSendAllowed,archiveOwnWords:o.archiveOwnWords,archiveSharedTarget:o.archiveSharedTarget,list:o.timeline,controls:o.controls,owner:isOwner,currentDisplay,
+    view=createPageView({preserveReading:o.preserveReading,roomId:page.roomId,postLink:o.postLink,archiveOwnWords:o.archiveOwnWords,archiveSharedTarget:o.archiveSharedTarget,list:o.timeline,controls:o.controls,owner:isOwner,currentDisplay,
       readPost:(id,requested)=>readDisplayed(async()=>await store.readPost(page.roomId,id)??(requested?await replica?.requestPost(id):null)??null,
         (before,after)=>after.entries.some(e=>e.id===id&&e.hash===before.entries.find(old=>old.id===id)?.hash)),
       asset:(h,localOnly)=>readDisplayed(async()=>await store.readAsset(page.roomId,h)??(localOnly?null:await replica?.requestAsset(h))??null,

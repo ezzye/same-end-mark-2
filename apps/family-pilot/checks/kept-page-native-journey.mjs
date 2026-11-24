@@ -153,8 +153,8 @@ try{
   stage='fresh visitor opens a post link issued while the owner is away';
   const shareCard=friendPage.locator(clipSelector).first();
   await shareCard.getByRole('button',{name:'Share post link',exact:true}).click();
-  const dialog=friendPage.getByRole('dialog',{name:'Share saved post'});
-  await dialog.getByRole('button',{name:'Copy post link',exact:true}).waitFor();
+  const dialog=friendPage.getByRole('dialog',{name:'Share post'});
+  await dialog.getByRole('button',{name:'Copy words and link',exact:true}).waitFor();
   const exact=await dialog.locator('p').evaluateAll(ps=>ps.map(p=>p.textContent).join('\n').match(/https?:\/\/[^\s]+#go=[^\s]+/)?.[0]);
   if(!exact)throw Error('No exact persistent-page link was available');
   const exactPost='saved:'+new URL(exact).hash.split('.').at(-1);assert.match(exactPost,/^saved:[a-f0-9]{16}$/);

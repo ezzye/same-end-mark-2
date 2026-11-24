@@ -137,3 +137,4 @@ These decisions are proposed for Mark 2. “Accepted baseline” means the docum
 
 - [ADR-101 · Remember join requests in the requester’s browser](101-remember-room-join-requests.md)
 - [ADR-102 · Report sustained room send delays](102-trouble-reaching-someone.md)
+- [ADR-103 · Share a picture, sound or video from a page in one press](103-share-media-from-a-page-in-one-press.md)
