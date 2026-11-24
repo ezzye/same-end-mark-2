@@ -54,9 +54,12 @@ class Checkbox extends Element {
   get defaultChecked(){return this._defaultChecked} set defaultChecked(value){this._defaultChecked=value;if(!this.dirty)this._checked=value}
 }
 let serial=0;
-async function fixture({hints={},missing=false,missingDashboardOutput=false,beforeLoad,hold=false}={}){
+async function fixture({hints={},missing=false,missingDashboardOutput=false,beforeLoad,hold=false,settings=new Map()}={}){
   const elements=new Map(), checkbox=new Checkbox(),calls=[];
   if(beforeLoad)beforeLoad(checkbox);
+  Object.defineProperty(globalThis,'localStorage',{configurable:true,value:{
+    getItem:key=>settings.get(key)??null,setItem:(key,value)=>settings.set(key,value),removeItem:key=>settings.delete(key),
+  }});
   globalThis.document=Object.assign(new EventTarget(),{body:new Element(),querySelector:()=>null,createElement(){return new Element()},getElementById(id){if(id==='transfer-dashboard-values'&&missingDashboardOutput)return null;if(id==='forwarding')return missing?null:checkbox;if(!elements.has(id))elements.set(id,new Element());return elements.get(id)}});
   globalThis.window=new EventTarget();window.top=window;window.self=window;globalThis.location=new URL('http://localhost/');
   Object.defineProperty(globalThis,'navigator',{configurable:true,value:hints});
@@ -80,6 +83,17 @@ test('explicit opt-in and opt-out win before Join and survive Rejoin',async()=>{
     assert.equal(f.checkbox.checked,choice);f.get('join').onclick();await tick();f.get('rejoin').onclick();await tick();
     assert.deepEqual(f.calls,[choice,choice]);
   }
+});
+test('an explicit forwarding choice persists when the browser reloads',async()=>{
+  const settings=new Map(),first=await fixture({settings});
+  assert.equal(first.checkbox.checked,true);
+  first.checkbox.checked=false;first.checkbox.dispatchEvent(new Event('change'));
+  const second=await fixture({settings});
+  assert.equal(second.checkbox.checked,false);
+  second.get('join').onclick();await tick();assert.deepEqual(second.calls,[false]);
+  second.checkbox.checked=true;second.checkbox.dispatchEvent(new Event('change'));
+  const third=await fixture({settings});
+  assert.equal(third.checkbox.checked,true);
 });
 test('pre-load toggle back to original is still an explicit choice',async()=>{
   const f=await fixture({hints:phone,beforeLoad:checkbox=>{checkbox.checked=false;checkbox.checked=true}});

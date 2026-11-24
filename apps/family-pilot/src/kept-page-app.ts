@@ -81,7 +81,7 @@ export function mountKeptPage(o:Options){
     const publish=(m:PageManifest)=>publishPageHead(m,{controlOrigin:o.controlOrigin,signal});
     const isOwner=!!privateKey;
     const currentDisplay=()=>active()&&(isOwner||replica?.isCurrentHead(manifest)===true);
-    async function readDisplayed(read:()=>Promise<Uint8Array|null>,stillIncluded:(before:PageManifest,after:PageManifest)=>boolean){
+    async function readDisplayed<T>(read:()=>Promise<T|null>,stillIncluded:(before:PageManifest,after:PageManifest)=>boolean){
       if(!currentDisplay())return null;
       const before=manifest;
       const bytes=await read();
@@ -94,6 +94,10 @@ export function mountKeptPage(o:Options){
         (before,after)=>after.entries.some(e=>e.id===id&&e.hash===before.entries.find(old=>old.id===id)?.hash)),
       asset:(h,localOnly)=>readDisplayed(async()=>await store.readAsset(page.roomId,h)??(localOnly?null:await replica?.requestAsset(h))??null,
         (_before,after)=>after.entries.some(e=>e.assets?.includes(h))),
+      assets:isOwner?undefined:(entry,signal)=>readDisplayed(
+        async()=>await replica?.requestAssets(entry.assets??[],signal)??null,
+        (_before,after)=>after.entries.some(e=>e.id===entry.id&&e.hash===entry.hash&&
+          (e.assets??[]).join(',')===(entry.assets??[]).join(','))),
       held:hashes=>store.heldContent(page.roomId,hashes),reachable:()=>!!replica?.reachable(),
       async change(id,kind){await writer?.change({id,kind});await storage();},
       async budget(bytes){await store.setBudget(bytes);try{await writer?.enforceBudget();}finally{await storage();}},
