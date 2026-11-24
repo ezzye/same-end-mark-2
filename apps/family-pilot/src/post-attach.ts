@@ -1,4 +1,4 @@
-import type {PageAsk} from './page-contribution';
+import type {PageAnswer,PageAsk} from './page-contribution';
 import {postMediaCopy,postMediaKind,preparePostMedia,POST_MEDIA_LIMIT,type PostMedia} from './post-media';
 
 const NOUN={photo:'a picture',audio:'a sound clip',clip:'a video'} as const;
@@ -6,45 +6,61 @@ const size=(bytes:number)=>bytes<1024*1024?`${Math.max(1,Math.round(bytes/1024))
 
 type Elements={add:HTMLButtonElement;file:HTMLInputElement;status:HTMLElement;asks:HTMLElement};
 type Hooks={
-  /** Posts the file with its words. 'owner' when it went straight onto the page, 'asked' when it went to the owner. */
-  post:(words:string,media:PostMedia)=>'owner'|'asked'|false;
+  scope:()=>object|undefined;
+  post:(scope:object,id:string,words:string,media:PostMedia)=>Promise<'owner'|'asked'|false>;
   decide:(key:string,add:boolean)=>Promise<boolean>;
 };
 
-/** The composer's file control: choose a picture, sound or video, post it, and (for the owner) answer other people's. */
 export function composerAttachment(el:Elements,hooks:Hooks){
-  let chosen:File|undefined,busy=false;
+  let chosen:{file:File;scope:object;id:string}|undefined,pickerScope:object|undefined,busy=false,allowed=false;
+  let room=hooks.scope();
   const say=(words:string)=>{el.status.textContent=words;el.status.hidden=!words;};
   function clear(){chosen=undefined;el.file.value='';el.add.textContent=postMediaCopy.add;}
   el.add.textContent=postMediaCopy.add;
-  el.add.onclick=()=>{if(chosen){clear();say('');}else el.file.click();};
-  el.file.onchange=()=>{
-    const file=el.file.files?.[0];if(!file)return;
-    if(!postMediaKind(file.type)){clear();say(postMediaCopy.wrongKind);return;}
-    if(file.size>POST_MEDIA_LIMIT&&!file.type.startsWith('image/')){clear();say(postMediaCopy.tooLarge);return;}
-    chosen=file;el.add.textContent=postMediaCopy.remove;say(postMediaCopy.chosen(file.name));
+  el.add.onclick=()=>{
+    if(busy||!allowed)return;
+    if(chosen){clear();say('');return;}
+    pickerScope=hooks.scope();if(pickerScope)el.file.click();
   };
-  /** True when a file was attached, so the caller must not also send the words as an ordinary message. */
+  el.file.onchange=()=>{
+    const file=el.file.files?.[0],scope=pickerScope;pickerScope=undefined;
+    if(!file||!scope||scope!==hooks.scope()||!allowed){el.file.value='';return;}
+    if(!postMediaKind(file.type)){clear();say(postMediaCopy.wrongKind);return;}
+    if(file.size>POST_MEDIA_LIMIT){clear();say(postMediaCopy.tooLarge);return;}
+    chosen={file,scope,id:crypto.randomUUID()};el.add.textContent=postMediaCopy.remove;say(postMediaCopy.chosen(file.name));
+  };
+  /** True when a file was attached, so the caller must not send its words separately. */
   function send(words:string,done:()=>void){
-    const file=chosen;if(!file)return false;
-    if(busy)return true;
-    busy=true;say(postMediaCopy.preparing);
-    void preparePostMedia(file).then(media=>{
-      const sent=hooks.post(words,media);
-      if(!sent){say(postMediaCopy.notSent);return;}
-      clear();done();say(sent==='owner'?postMediaCopy.posted:postMediaCopy.asked);
-    },e=>say((e as Error).message)).finally(()=>{busy=false;});
+    const item=chosen;if(!item)return false;
+    if(busy||!allowed||item.scope!==hooks.scope())return true;
+    busy=true;el.add.disabled=true;say(postMediaCopy.preparing);
+    const current=()=>item===chosen&&item.scope===hooks.scope();
+    void (async()=>{
+      try{
+        const media=await preparePostMedia(item.file);
+        if(!current()||!allowed)return;
+        const sent=await hooks.post(item.scope,item.id,words,media);
+        if(!current())return;
+        if(!sent){say(postMediaCopy.notSent);return;}
+        clear();done();say(sent==='owner'?postMediaCopy.posted:postMediaCopy.asked);
+      }catch(error){if(current())say(error instanceof Error?error.message:postMediaCopy.notSent);}
+      finally{busy=false;el.add.disabled=false;}
+    })();
     return true;
   }
   function asks(waiting:readonly PageAsk[]){
+    const scope=hooks.scope();
     el.asks.replaceChildren(...waiting.map(a=>{
       const row=document.createElement('p'),words=document.createElement('span');
-      words.textContent=`${a.by} would like to add ${NOUN[a.kind]} (${size(a.size)})${a.text?`: “${a.text}”`:'.'}`;
+      words.textContent=a.fetching?`Adding ${NOUN[a.kind]} from ${a.by}…`:`${a.by} would like to add ${NOUN[a.kind]} (${size(a.size)})${a.text?`: “${a.text}”`:'.'}`;
+      if(a.fetching){row.append(words);return row;}
       const button=(label:string,add:boolean)=>{
         const b=document.createElement('button');b.type='button';b.textContent=label;if(!add)b.className='secondary';
+        if(add)b.disabled=waiting.some(ask=>ask.fetching);
         b.onclick=()=>{
-          row.querySelectorAll('button').forEach(x=>{x.disabled=true;});if(add)words.textContent=`Fetching ${NOUN[a.kind]} from ${a.by}…`;
-          void hooks.decide(a.key,add).then(added=>{if(add)say(added?postMediaCopy.added(a.by):postMediaCopy.notFetched(a.by));},e=>say((e as Error).message));
+          void hooks.decide(a.key,add).then(added=>{
+            if(add&&scope===hooks.scope())say(added?postMediaCopy.added(a.by):postMediaCopy.notFetched(a.by));
+          },error=>{if(scope===hooks.scope())say(error instanceof Error?error.message:postMediaCopy.notFetched(a.by));});
         };
         return b;
       };
@@ -52,6 +68,10 @@ export function composerAttachment(el:Elements,hooks:Hooks){
     }));
     el.asks.hidden=!waiting.length;
   }
-  return {send,asks,answered:(added:boolean)=>say(added?postMediaCopy.accepted:postMediaCopy.declined),
-    show(allowed:boolean){el.add.hidden=!allowed;if(!allowed&&chosen){clear();say('');}}};
+  return {send,asks,answered:(answer:PageAnswer)=>say(answer==='added'?postMediaCopy.accepted:postMediaCopy[answer]),
+    show(next:boolean){
+      allowed=next;el.add.hidden=!allowed;
+      const scope=hooks.scope();
+      if(room!==scope){room=scope;pickerScope=undefined;clear();say('');}
+    }};
 }

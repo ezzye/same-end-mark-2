@@ -64,3 +64,29 @@ test('an at-capacity text index retires the oldest unkept item before it is sign
  assert.deepEqual([...trimPageIndex(entries)],['text-1']);
  assert.throws(()=>trimPageIndex(entries.map((e,i)=>({...e,kept:i<PAGE_ENTRY_LIMIT}))),/Unkeep/);
 });
+
+test('an attachment receipt waits for coordinator confirmation and can recover the same post',async()=>{
+ const f=await fixture(),w=await f.reopen(),id='post:receipt';
+ const attachment=f.observe(id,'Attached',2);attachment.post.kind='photo';
+ const bytes=new Uint8Array(30).fill(5);let read=0;
+ attachment.post.media={mime:'image/jpeg',read:async()=>{read++;return [bytes];}};
+ f.publish=async()=>{throw Error('offline')};
+ await assert.rejects(w.append([attachment],id),/offline/);
+ assert.equal(f.head.entries.length,0);
+ f.publish=async m=>f.accept(m);
+ assert.equal(await w.append([attachment],id),true);
+ assert.equal(read,1);
+ assert.deepEqual(f.head.entries.map(e=>e.id),[id]);
+ assert.deepEqual(await f.store.readAsset(f.roomId,f.head.entries[0].assets[0]),bytes);
+ const rev=f.head.revision;
+ assert.equal(await w.append([attachment],id),true);
+ assert.equal(f.head.revision,rev);
+});
+
+test('a failed attachment stage cannot produce a publication receipt',async()=>{
+ const f=await fixture(),w=await f.reopen(),id='post:bad';
+ const attachment=f.observe(id,'Maybe attached',2);attachment.post.kind='photo';
+ attachment.post.media={mime:'image/jpeg',read:async()=>{throw Error('unreadable');}};
+ assert.equal(await w.append([attachment],id),false);
+ assert.deepEqual(f.head.entries,[]);
+});
