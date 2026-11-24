@@ -136,3 +136,4 @@ These decisions are proposed for Mark 2. “Accepted baseline” means the docum
 - [ADR-100 · The owner sees who is asking to join](100-the-owner-sees-who-is-asking.md)
 
 - [ADR-101 · Remember join requests in the requester’s browser](101-remember-room-join-requests.md)
+- [ADR-102 · Trouble reaching someone, shown only when it is true](102-trouble-reaching-someone.md)
