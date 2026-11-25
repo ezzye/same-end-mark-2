@@ -2864,9 +2864,12 @@ for(const [entryId,actualId] of [['entry-transcript','transcript-opt-in'],['entr
 }
 const entryListing = document.getElementById('entry-public') as HTMLInputElement|null;
 function showEntryCoverChoice() {
- const setting = document.getElementById('entry-cover-setting');
+ const setting = document.getElementById('entry-cover-setting'),join=document.getElementById('entry-join');
  if (setting) setting.hidden = config?.directoryCover!==1 || !entryListing?.checked;
+ if (join) join.hidden = !entryListing?.checked;
 }
+/** The start-screen choice for a room shown on Home: true when visitors must ask the owner first. Read when a new room is listed. */
+const entryAskToJoin=()=>document.querySelector<HTMLInputElement>('input[name="entry-join"]:checked')?.value==='ask';
 entryListing?.addEventListener('change',showEntryCoverChoice);
 const entryDeviceHint=document.getElementById('entry-device-hint');if(entryDeviceHint)entryDeviceHint.hidden=typeof navigator.mediaDevices?.getDisplayMedia==='function';
 
@@ -3295,7 +3298,7 @@ async function connectRoom(info:RoomConnectionInfo,newRole:'host'|'viewer',forwa
     earlyDescription?.ready();
     if(newRole==='host'&&earlyDescription){const relay=earlyDescription;putEarlyDescription=card=>relay.put(card);const latest=clips.list().filter(card=>card.sourceKey===sourceKey).sort((a,b)=>b.issuedAtMs-a.issuedAtMs)[0];if(latest)relay.put(latest)}
     if(newRole==='host'&&roomProfile===CHAT_ROOM_PROFILE){chatRoomExpiresAt=m.expiresAtMs;chatRoomDeadlineMono=Math.min(info.expectedDeadlineMono??Infinity,performance.now()+Math.max(0,m.expiresAtMs-Date.now()));}
-    joined=true;if(newRole==='host'&&config.roomSharing===1)hostSharing.connect(info.roomId,activeSocket);if(newRole==='host')void hostRoomAccess.connect({roomId:info.roomId,hostToken:info.token},info.listNewRoom,info.pageTitle);joinedRoom=roomProfile===CHAT_ROOM_PROFILE?{roomId,sourceKey}:undefined;if(joinedRoom){socialPlaybackAuthority.begin(roomId,sourceKey,m.expiresAtMs);viewingRoomUntil=m.expiresAtMs;beginDurableViewing(m.expiresAtMs,info.renewingPage===true)}
+    joined=true;if(newRole==='host'&&config.roomSharing===1)hostSharing.connect(info.roomId,activeSocket);if(newRole==='host')void hostRoomAccess.connect({roomId:info.roomId,hostToken:info.token},info.listNewRoom,info.pageTitle,info.listNewRoom===true&&entryAskToJoin());joinedRoom=roomProfile===CHAT_ROOM_PROFILE?{roomId,sourceKey}:undefined;if(joinedRoom){socialPlaybackAuthority.begin(roomId,sourceKey,m.expiresAtMs);viewingRoomUntil=m.expiresAtMs;beginDurableViewing(m.expiresAtMs,info.renewingPage===true)}
     if(joinedRoom){
      const updatedPositions=new Map<string,RoomTextCopy>();
      function updateWritingPosition(signature:string,time:number,peer:string){

@@ -116,7 +116,7 @@ test('revoking switches a confirmed direct listing to approval and re-enabling c
   await tick();
   assert.equal(f.access.linkWriting(roomId), false);
   assert.equal(f.state(), 'Listed · invitation requests');
-  assert.match(f.stored('directory-host-status').textContent, /Visitors must request an invitation/);
+  assert.match(f.stored('directory-host-status').textContent, /Visitors ask to join/);
   f.stored('direct-links-enable').onclick();
   await tick();
   assert.equal(f.state(), 'Listed on the homepage');
@@ -200,4 +200,15 @@ test('only the choice shown at new-room entry grants a public cover; returning t
   await tick();
   assert.equal(f.calls.filter(body=>body?.action==='listing').at(-1).coverEnabled,false);
   assert.equal(states.at(-1).state.enabled,false);
+});
+
+test('a new room started with people asking first is listed without open entry', async () => {
+  const f = fixture(async body => !body ? {rooms: [room()]} :
+    body.action === 'direct-status' ? {enabled: true} : {saved: true, direct: false});
+  await f.access.connect(host, true, undefined, true);
+  assert.equal(f.calls[0].action, 'listing');
+  assert.equal(f.calls[0].listed, true);
+  assert.equal(f.calls[0].openDirect, false);
+  assert.equal(f.state(), 'Listed · invitation requests');
+  assert.match(f.stored('directory-host-status').textContent, /Visitors ask to join/);
 });

@@ -35,7 +35,7 @@ const visibilityMessage: Record<Visibility, string> = {
   checking: 'Checking the homepage…',
   'off-homepage': 'This room is hidden from the homepage.',
   join: 'Listed on the homepage. Anyone can join while you’re here.',
-  request: 'Listed on the homepage. Visitors must request an invitation.',
+  request: 'Listed on the homepage. Visitors ask to join and you answer under “People asking to join”.',
   'host-away': 'Listed on the homepage. Visitors can join after you return.',
   'waiting-for-share': 'Listed on the homepage. Visitors can join after you share a tab.',
   unknown: 'Could not confirm homepage visibility. Check again.',
@@ -74,6 +74,9 @@ export function mountHostRoomAccess({document, origin, request, onTitle, closeSh
   const cover = input('cover') as HTMLInputElement | null;
   let coverKnown = false;
   const listed = input('listed') as HTMLInputElement | null;
+  const joinChoice = (value: 'open' | 'ask') => form?.querySelector?.<HTMLInputElement>(`input[name="join"][value="${value}"]`) ?? null;
+  const askFirst = () => joinChoice('ask')?.checked === true;
+  const showJoinChoice = (ask: boolean) => { const open = joinChoice('open'), asking = joinChoice('ask'); if (open) open.checked = !ask; if (asking) asking.checked = ask; };
   const save = element<HTMLButtonElement>('directory-save');
   const hide = element<HTMLButtonElement>('directory-unlist');
   const revoke = element<HTMLButtonElement>('direct-links-revoke');
@@ -101,6 +104,9 @@ export function mountHostRoomAccess({document, origin, request, onTitle, closeSh
     show('directory-host-status', listingMessage);
     show('direct-links-status', linkMessage);
     for (const action of [save, hide, revoke, enable, refresh, listed, ...listingFields.map(input)]) if (action) action.disabled = !connection || busy;
+    for (const choice of [joinChoice('open'), joinChoice('ask')]) if (choice) choice.disabled = !connection || busy || !listed?.checked;
+    const joinSetting = element('directory-join-setting');
+    if (joinSetting) joinSetting.hidden = !listed?.checked;
     if (cover) cover.disabled = !connection || busy || !coverKnown || !listed?.checked || links === 'disabled';
     const coverSetting = element('directory-cover-setting');
     if (coverSetting) coverSetting.hidden = !coverSupported();
@@ -134,6 +140,8 @@ export function mountHostRoomAccess({document, origin, request, onTitle, closeSh
             row.host !== expected.host || (!row.availability && direct !== expected.direct)))
         throw Error('Homepage change not confirmed');
       visibility = !row ? 'off-homepage' : row.availability ?? (direct ? 'join' : 'request');
+      // While the owner is away or not sharing, the card cannot tell the two apart, so the choice is left as it is.
+      if (row && !row.availability && links !== 'disabled') showJoinChoice(!direct);
       if (row) onTitle(row.title);
       if (updateForm && row) setForm(row, true);
       else if (updateForm) selectListing(false);
@@ -236,10 +244,11 @@ export function mountHostRoomAccess({document, origin, request, onTitle, closeSh
       else if (connection?.roomId === host.roomId) void check(true);
     }
   }
-  function saveListing(value?: Listing, coverEnabled = coverKnown && cover ? cover.checked : undefined) {
+  /** ask: homepage visitors request to join and the owner answers; otherwise the card lets anyone in. */
+  function saveListing(value?: Listing, coverEnabled = coverKnown && cover ? cover.checked : undefined, ask = askFirst()) {
     const host = connection;
     if (!host) return;
-    const body = value ? {action: 'listing', listed: true, openDirect: true, ...value, ...(coverSupported() && coverEnabled !== undefined ? {coverEnabled:links !== 'disabled' && coverEnabled} : {})} : {action: 'listing', listed: false};
+    const body = value ? {action: 'listing', listed: true, openDirect: !ask, ...value, ...(coverSupported() && coverEnabled !== undefined ? {coverEnabled:links !== 'disabled' && coverEnabled} : {})} : {action: 'listing', listed: false};
     return write(host, body, false, value);
   }
 
@@ -271,7 +280,7 @@ export function mountHostRoomAccess({document, origin, request, onTitle, closeSh
       }
     },
     refreshAvailability: () => check(),
-    async connect(host: Host, listNewRoom?: boolean, pageTitle?:string) {
+    async connect(host: Host, listNewRoom?: boolean, pageTitle?:string, askToJoin = false) {
       if (listNewRoom === false) knownPrivateRoom = host.roomId;
       else if (knownPrivateRoom !== host.roomId) knownPrivateRoom = '';
       coverKnown = false;
@@ -283,7 +292,8 @@ export function mountHostRoomAccess({document, origin, request, onTitle, closeSh
         await check(true);
       } else if (listNewRoom) {
         links = 'checking';
-        await saveListing(pageTitle?{...defaultListing,title:pageTitle}:defaultListing,!pageTitle&&element<HTMLInputElement>('entry-cover')?.checked === true);
+        showJoinChoice(askToJoin);
+        await saveListing(pageTitle?{...defaultListing,title:pageTitle}:defaultListing,!pageTitle&&element<HTMLInputElement>('entry-cover')?.checked === true,askToJoin);
       } else {
         const version = ++revision;
         coverKnown = true;
