@@ -53,7 +53,7 @@ export function mountKeptPage(o:Options){
     else{
       clearTimeout(expiry);expiry=undefined;clearTimeout(heldCheck);heldCheck=undefined;
       heldRows.clear();lastShown.clear();view?.close();view=undefined;
-      display=createFeedDisplay();shownFor='';lastRenderedHead=undefined;liveKeys=new Map();
+      display=createFeedDisplay();shownFor='';liveKeys=new Map();
     }
     if(hadComposer)o.composerChanged();
   }
@@ -92,7 +92,8 @@ export function mountKeptPage(o:Options){
   globalThis.document?.defaultView?.addEventListener('offline',()=>{if(ctx&&!ctx.privateKey)learn({kind:'waiting'});});
   globalThis.document?.defaultView?.addEventListener('online',()=>{void replica?.refresh().catch(report);});
   function learn(news:PageNews){
-    if(display.accept(news)==='rejected')return;
+    const change=display.accept(news);
+    if(change==='rejected')return;
     clearTimeout(expiry);expiry=undefined;
     if(news.kind==='waiting'){
       view?.authorityChanged();o.archiveAuthorityChanged?.();
@@ -104,11 +105,8 @@ export function mountKeptPage(o:Options){
     if(!manifest)heldRows.clear();
     const updated=view?.update(manifest);
     void updated?.then(()=>{if(heldRows.size())refreshLiveNodes();}).catch(report);
-    if(news.kind==='gone'||manifest?.hash!==lastRenderedHead){
-      lastRenderedHead=manifest?.hash;o.archiveAuthorityChanged?.();o.render();
-    }
+    if(news.kind==='gone'||change==='changed'){o.archiveAuthorityChanged?.();o.render();}
   }
-  let lastRenderedHead:string|undefined;
   const visible=(m:PageManifest)=>learn({kind:'list',page:m});
   async function activate(page:PageConnection){
     if(!o.engine())throw Error('The page connection is not ready.');
@@ -130,10 +128,10 @@ export function mountKeptPage(o:Options){
     const isOwner=!!privateKey;
     let boundReplica:PageReplica|undefined;
     const currentDisplay=()=>active()&&(isOwner||!display.waiting()&&globalThis.navigator?.onLine!==false&&boundReplica?.isCurrentHead(manifest)===true);
-    async function readDisplayed<T>(read:(before:PageManifest)=>Promise<T|null>,stillIncluded:(after:PageManifest)=>boolean){
+    async function readDisplayed<T>(read:()=>Promise<T|null>,stillIncluded:(after:PageManifest)=>boolean){
       const before=manifest;
       if(!currentDisplay()||!before||!stillIncluded(before))return null;
-      const bytes=await read(before);
+      const bytes=await read();
       return currentDisplay()&&manifest&&stillIncluded(manifest)?bytes:null;
     }
     const storage=async()=>{const s=await store.status();if(active())view?.storage(s.usedBytes,s.budgetBytes);};

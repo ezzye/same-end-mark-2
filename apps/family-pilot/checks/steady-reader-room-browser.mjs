@@ -356,6 +356,32 @@ try {
   result.flashReproduced = arrivals.emptyFeedFrames > 0 || arrivals.emptyViewportFrames > 0 ||
     arrivals.missingAnchorFrames > 0 || arrivals.detachedUnchanged.length > 0;
   assert(expected === 'steady' ? result.steady : result.flashReproduced, 'Observed feed behavior did not match the expected revision');
+  if (!live && process.env.STEADY_READER_OFFLINE === '1') {
+    const offlineRemoval = 15;
+    stage = 'retain read-only text while the guest is offline';
+    await viewer.context().setOffline(true);
+    await wait(viewer, () => !navigator.onLine);
+    const staleAt = performance.now();
+    await row(viewer, offlineRemoval).waitFor();
+    await row(viewer, offlineRemoval).getByRole('button', {name:'Share post',exact:true}).click();
+    assert.equal(await viewer.locator('dialog[open]').count(), 0, 'An offline retained post can be shared');
+    stage = 'remove the post while the reader is offline';
+    await row(host, offlineRemoval).getByText('Manage post', {exact: true}).click();
+    host.once('dialog', dialog => dialog.accept());
+    const publish = host.waitForResponse(response => response.url() === new URL('/api/page', control).href &&
+      response.ok() && response.request().method() === 'POST' && response.request().postDataJSON().action === 'publish');
+    await row(host, offlineRemoval).getByRole('button', {name:'Remove post',exact:true}).click();
+    await (await publish).finished();
+    assert(await row(viewer, offlineRemoval).isVisible(), 'The reader lost the retained post before the deadline');
+    stage = 'expire the retained feed with the network still offline';
+    await row(viewer, offlineRemoval).waitFor({state:'hidden',timeout:122000});
+    result.offline = {shared:false,clearedAfterMs:Math.round(performance.now()-staleAt)};
+    stage = 'restore the guest to the verified list';
+    await viewer.context().setOffline(false);
+    await row(viewer, seed[0]).waitFor({timeout:45000});
+    assert.equal(await row(viewer, offlineRemoval).count(), 0, 'A removed post returned on reconnect');
+    result.offline.recovered = true;
+  }
   result.passed = true;
 } catch (error) {
   result.errors.push(stage + ': ' + sanitise(error));

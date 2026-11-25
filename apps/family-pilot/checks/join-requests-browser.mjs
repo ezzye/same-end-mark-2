@@ -187,7 +187,6 @@ try {
 
   begin('owner starts a lasting page with people asking first');
   host = await makePage(owner);
-  const desktopViewport = host.viewportSize();
   await host.setViewportSize({width:390,height:844});
   await host.locator('header [data-view-target="entry"]').click();
   await host.locator('#lasting-pages summary').click();
@@ -204,7 +203,6 @@ try {
   assert.ok(labelFits,'People ask me first has a 44px touch target at phone width');
   await host.locator('#page-create').click();
   await host.waitForFunction(()=>document.querySelector('#invite-output')?.value.includes('#go='));
-  if (desktopViewport) await host.setViewportSize(desktopViewport);
   const invitation = new URL(await host.locator('#invite-output').inputValue());
   const compact = /^#go=([\w-]{22})\.[\w-]{43}$/.exec(invitation.hash);
   assert.ok(invitation.origin===origin && compact,'Fixture creation returned its private invitation');

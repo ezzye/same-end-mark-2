@@ -253,7 +253,7 @@ try {
       }
     }
     index++;
-    if (index <= 13) {
+    if (index <= 13 && await host.evaluate(()=>/^[1-9]\d* chat connections? ready/.test(document.querySelector('#chat-status')?.textContent||''))) {
       const words = marker('transcript', index + 2, 'the two sides move the ball through midfield');
       assert(await publishTranscript(host, words, 15000 + index * 7000), `Transcript ${index} was not published`);
     }

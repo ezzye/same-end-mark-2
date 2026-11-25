@@ -4779,7 +4779,8 @@ selectedMediaShare=createSelectedMediaShare<SharePost,ShareMedia>({
  list:card=>'stillId' in card?programmePhotoSelection.list(card):selectedRepresentations.list(card),
  current:rep=>'picture' in rep
    ?currentKeptMedia('photo:'+rep.parent.stillId)&&programmePhotoSelection.current(rep)
-   :currentKeptMedia('clip:'+rep.parent.clipId)&&selectedRepresentations.current(rep),
+   :currentKeptMedia('clip:'+rep.parent.clipId)&&
+    (rep.kind==='video'||currentKeptMedia(rep.kind+':'+rep.id))&&selectedRepresentations.current(rep),
  authorized:rep=>exportPermissions.canExport(rep.binding),
  request:rep=>{if(role==='host')return exportPermissions.issueLocal(rep.binding,rep.kind==='video');const source=[...chatReady].find(id=>peers.get(id)?.role==='host');return !!source&&exportPermissions.request(source,rep.binding)},
  read:(rep,signal)=>'picture' in rep?programmePhotoSelection.read(rep,signal):selectedRepresentations.read(rep,signal),

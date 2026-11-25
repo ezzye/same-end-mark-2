@@ -131,10 +131,31 @@ function updateSourceQuotes(container:HTMLElement, evidence:CommentaryEntry['evi
   }
   while(container.children.length>evidence.length)container.children[container.children.length-1].remove();
 }
-function renderVideoPoster(image:HTMLImageElement,poster:{url:string;width:number;height:number}|undefined,description:string){
- if(!poster?.url){image.removeAttribute('src');image.hidden=true;image.alt='';return}
- if(image.getAttribute('src')!==poster.url)image.setAttribute('src',poster.url);
- image.hidden=false;image.width=poster.width||640;image.height=poster.height||360;image.alt=description;
+const pendingPosters=new WeakMap<HTMLImageElement,{url:string}>();
+function renderVideoPoster(image:HTMLImageElement,poster:{url:string;width:number;height:number;id?:string}|undefined,description:string){
+ if(!poster?.url){
+  pendingPosters.delete(image);image.removeAttribute('src');image.hidden=true;image.alt='';
+  delete image.dataset.posterId;return;
+ }
+ const apply=()=>{
+  if(image.getAttribute('src')!==poster.url)image.setAttribute('src',poster.url);
+  image.hidden=false;image.width=poster.width||640;image.height=poster.height||360;image.alt=description;
+  image.dataset.posterId=poster.id||'';
+ };
+ if(image.getAttribute('src')===poster.url||!image.complete||image.naturalWidth===0||!image.decode){
+  pendingPosters.delete(image);apply();return;
+ }
+ if(pendingPosters.get(image)?.url===poster.url)return;
+ // A later still can arrive while the clip is already showing a decoded
+ // poster. Keep that picture visible until its replacement is decoded.
+ const pending={url:poster.url};
+ pendingPosters.set(image,pending);
+ const next=image.ownerDocument.createElement('img');
+ next.src=poster.url;
+ void next.decode().then(()=>{
+  if(pendingPosters.get(image)!==pending||!image.isConnected)return;
+  pendingPosters.delete(image);apply();
+ }).catch(()=>{});
 }
 
 /** Card times for the stream's time spine (ADR-035). A sharing time, or for unsigned
@@ -454,7 +475,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
   function textRow(entry:FeedEntry):TextRow {
     const element=document.createElement('li'), paragraph=document.createElement('p');
     const title=document.createElement('strong');title.textContent='Message';header(element,'Chat',title);paragraph.className='card-body';element.dataset.entryType='text';stampArrived(element,entry.arrivedAtMs);
-    const replayNotice=document.createElement('p');replayNotice.className='small';const who=document.createElement('strong'),body=document.createElement('span'),receipt=document.createElement('small'),details=document.createElement('details'),summary=document.createElement('summary'),receiptDetail=document.createElement('p');summary.textContent=feedCopy.delivery;details.append(summary,receiptDetail);
+    const replayNotice=document.createElement('p');replayNotice.className='small';replayNotice.setAttribute('role','status');const who=document.createElement('strong'),body=document.createElement('span'),receipt=document.createElement('small'),details=document.createElement('details'),summary=document.createElement('summary'),receiptDetail=document.createElement('p');summary.textContent=feedCopy.delivery;details.append(summary,receiptDetail);
     paragraph.append(who,body);details.append(receipt);element.append(paragraph,replayNotice,details);
     return {type:'text',element,who,body,receipt,receiptDetail,receiptDetails:details,replayNotice};
   }
@@ -795,7 +816,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     // Peer retrieval is admitted separately. A verified local poster must
     // decode even while its figure is hidden; lazy decoding would deadlock.
     row.picture.loading=socialFeed?'eager':'lazy';
-    row.pictureButton.hidden=!picture;row.pictureButton.setAttribute('aria-disabled',String(!picture?.available||picture.busy||!!picture.url));row.pictureButton.setAttribute('aria-label',`Show picture: ${reference}`);const poster=clipState.poster||(picture?.url?{url:picture.url,width:picture.width||0,height:picture.height||0,id:undefined}:undefined);row.element.dataset.shareImageId=poster?.id||'';renderVideoPoster(row.picture,poster,`Picture from clip: ${reference}`);
+    row.pictureButton.hidden=!picture;row.pictureButton.setAttribute('aria-disabled',String(!picture?.available||picture.busy||!!picture.url));row.pictureButton.setAttribute('aria-label',`Show picture: ${reference}`);const poster=clipState.poster||(picture?.url?{url:picture.url,width:picture.width||0,height:picture.height||0,id:undefined}:undefined);renderVideoPoster(row.picture,poster,`Picture from clip: ${reference}`);row.element.dataset.shareImageId=row.picture.dataset.posterId||'';
     const fallback=displayClipCaption(card.caption),context=clipContextNote(card);
     const note=clipSourceNote(card);
     row.sourceNote.hidden=!note;setText(row.sourceNote,note??'');
@@ -826,7 +847,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
         body.insertBefore(row.details,row.media);
         for(const control of [row.videoActions,row.audioButton,row.pictureButton])body.insertBefore(control,row.media);
       }
-      const activeAudio=!!sound?.selected,visual=!!poster?.url&&row.picture.complete&&row.picture.naturalWidth>0;
+      const activeAudio=!!sound?.selected,visual=!!row.picture.getAttribute('src')&&row.picture.complete&&row.picture.naturalWidth>0;
       const kind=activeAudio?'audio':local?'video':sound?.local?'audio':visual?'image':'text';
       setText(row.time,!local&&available===0?feedCopy.videoNotHereYet:'');
       row.figure.hidden=!visual;
@@ -1030,7 +1051,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
           row.description.hidden=!!post&&needsProgrammeWords(item.value.caption)&&row.description.textContent===displayClipCaption(item.value.caption)}}let button=shareClip?row.element.querySelector<HTMLButtonElement>('[data-action=share-clip]'):null;if(shareClip){if(!button){button=document.createElement('button');button.type='button';button.dataset.action='share-clip';button.textContent='Share';row.element.append(button)}const card=item.value;// Share carries words and the room link, so for a video post it starts from the picture. The video itself has its
           // own button and leaves privately, on its own; it is fetched first when this device has not played it.
           button.onclick=()=>{
-            const kind=row.element.dataset.postFormat,picture=row.element.dataset.shareImageId;
+            const kind=row.element.dataset.postFormat,picture=row.picture.dataset.posterId;
             if(kind==='audio')shareClip?.(card,'audio');
             else shareClip?.(card,'clip-share',picture||undefined);
           };
