@@ -274,6 +274,7 @@ export function mountKeptPage(o:Options){
     attachmentScope:()=>contributions&&ctx&&o.valid()?ctx:undefined,
     accepts:()=>!!ctx&&!!contributions&&o.valid()&&(!!writer||!!o.ownerPeer()),
     decide:(key:string,add:boolean)=>contributions?.decide(key,add)??Promise.resolve(false),layout:refreshLiveNodes,stop,keepOnScreen,
+    videoState:(id:string)=>view?.videoState(id),playVideo:(id:string)=>view?.playVideo(id)??false,
     legacyCurrent:(id:string)=>display.newChat(id)||!!ctx?.privateKey&&!!journal&&!journal.has(id)||
       link?.currentDisplay()===true&&display.includes(id),
     allowsLegacyMedia:(roomId:string,id:string)=>ctx?.roomId===roomId&&o.valid()&&

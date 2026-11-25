@@ -335,6 +335,10 @@ export function createPageView(o:Options) {
    if(old.el.isConnected)old.el.replaceWith(next.el);
    cards.set(e.id,next);old.dispose();
  }
+ function savedVideo(id:string){
+   const card=cards.get(id);
+   return card?.story.mime==='video/mp4'&&card.entry.assets?.length&&currentEntry(card.entry)?card:undefined;
+ }
  function arrange(){
    if(!page||closed)return;
    let anchor:HTMLElement|null=null;
@@ -346,7 +350,8 @@ export function createPageView(o:Options) {
    for(let i=0;i<entries.length;i++){
      const e=entries[i],normal=live.get(e.id);
      const saved=cards.get(e.id);
-     const preferFile=!!saved?.story.mime&&(selection?.card===saved||!o.liveMedia(e.id));
+     const visiblePoster=normal&&!normal.hidden&&normal.querySelector('figure:not([hidden]) img[data-video-poster][src]');
+     const preferFile=!!saved?.story.mime&&(selection?.card===saved||!o.liveMedia(e.id)&&!visiblePoster);
      if(normal)normal.toggleAttribute('data-kept-replaced',preferFile);
      const display=normal&&!normal.hidden&&!preferFile?normal:saved?.el;
      if(saved&&display!==saved.el)saved.el.hidden=true;
@@ -434,6 +439,8 @@ export function createPageView(o:Options) {
    if(generation===version)preserveReading(arrange);
  }
  return {update,availability,authorityChanged,say,storage,pause,syncSound,pictureShare,
+   videoState(id:string){const card=savedVideo(id);return card?{local:allHeld(card),available:o.reachable()}:undefined;},
+   playVideo(id:string){const card=savedVideo(id);if(!card||!allHeld(card)&&!o.reachable())return false;void playSaved(card);return true;},
    words(id:string){const card=cards.get(id);return card?[card.story.title,card.story.text].filter(Boolean).join(' '):undefined;},
    live(nodes:Map<string,HTMLElement>){live=nodes;liveAuthority();arrange();},
    close(){clearTimeout(replacementTimer);for(const row of inactiveLive)if(!('heldRow' in row.dataset))row.inert=false;inactiveLive.clear();closed=true;version++;searchEpoch++;sharing.close();mark();observer?.disconnect();pause();for(const c of cards.values())c.dispose();for(const menu of tools.values())menu.remove();for(const link of clipLinks.values())link.remove();for(const e of live.values()){e.removeAttribute('data-kept-replaced');e.querySelector(':scope > .kept-session')?.remove();}more.remove();o.controls.replaceChildren();o.controls.hidden=true;}};

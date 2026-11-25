@@ -384,10 +384,11 @@ const canCorrectCommentary=(entry:CommentaryEntry)=>role==='host'&&entry.sourceK
 const timelineView=createTimelineView($<HTMLOListElement>('room-timeline'),$('timeline-announcement'),$<HTMLButtonElement>('timeline-latest'),
  id=>{
   const parentId=stillParentId(id), owner=clipOwner(parentId);
+  const saved=id===parentId?keptPage?.videoState?.('clip:'+id):undefined;
   return {card:owner?.card,
    receivedAtMs:owner?clips.firstReceivedAt(parentId):undefined,
    momentPicture:momentPictureState(id),poster:clipPoster(id),replayAllowed:matchCurrent()&&!replayPending,
-   available:availablePlayableClip(id),local:hasPlayableClip(id),manualGet:viewer.manualGetState(id),manualProgress:viewer.manualGetProgress(id),manualFailed:viewer.manualGetFailed(id),
+   available:availablePlayableClip(id)||Number(!!saved?.available),local:hasPlayableClip(id)||!!saved?.local,manualGet:viewer.manualGetState(id),manualProgress:viewer.manualGetProgress(id),manualFailed:viewer.manualGetFailed(id),
    progressiveReady:viewer.progressiveReady(id),busy:clips.busy||viewer.busy,
    description:captionFor(owner?.card),
    picture:allImages().some(c=>stillId(c)===id)?{...pictures.get(id),available:imageHas(id)||imageAvailable(id)>0,busy:pictures.busy}:undefined};
@@ -1095,6 +1096,7 @@ function playTimelineAudio(id:string){
 function requestTimelineClip(id:string,action:'get'|'play'|'skip',presentation?:Parameters<typeof viewer.request>[2]){
  if(action!=='skip'&&!currentKeptMedia(presentation?'replay:'+presentation.id:'clip:'+id))return;
  if(action==='play'){try{requireSocialPlaybackAuthority()}catch{return}}
+ if(action!=='skip'&&!presentation&&!hasPlayableClip(id)&&keptPage?.playVideo?.('clip:'+id))return;
  if(action==='skip')videoReport.cancel(id);
  if(action==='play'){videoReport.start(id);rememberSelectedPost(id);audioPlayer.stop();explicitProgrammePause=false}
  viewer.request(id,action,presentation);
