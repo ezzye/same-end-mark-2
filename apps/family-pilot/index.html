@@ -535,7 +535,11 @@ body.room-story:not(.room-host) #room-home {display:inline-flex;align-items:cent
 .composer-privacy summary {cursor:pointer;font-size:.85rem}
 @media(max-width:919px){body.room-story:not(.room-host) #room-feed .composer .composer-name{grid-column:1}#room-home{order:3}.composer-privacy{order:4}}
 @media(max-width:600px){#room-home-dialog{width:100%;max-width:100%;height:100%;max-height:100%;border:0;border-radius:0;margin:0}}
-.se-entry-join{flex-basis:100%;display:flex;flex-wrap:wrap;align-items:center;gap:.4rem 1.2rem;margin:0 0 0 1.7rem;padding:0;border:0;font-size:.92rem;line-height:1.4}.se-entry-join[hidden]{display:none!important}.se-entry-join legend{float:left;padding:0;margin-right:.2rem;opacity:.8}.se-entry-join label{display:inline-flex;align-items:center;gap:.45rem;min-height:44px}
+.se-entry-join{flex-basis:100%;display:flex;flex-wrap:wrap;align-items:center;gap:0 1.2rem;margin:0 0 0 1.7rem;padding:0;border:0;min-inline-size:0;font-size:.92rem;line-height:1.4}
+.se-entry-join[hidden]{display:none!important}
+.se-entry-join legend{padding:0;font-weight:600}
+.se-entry-join label{display:inline-flex;align-items:center;gap:.45rem;min-height:44px}
+@media(max-width:600px){.se-entry-join{flex-direction:column;align-items:flex-start}}
 .se-entry-cover{display:flex;align-items:center;gap:.6rem;font-size:.92rem;line-height:1.4;flex-basis:100%}.se-entry-cover[hidden]{display:none!important}.se-entry-cover input{flex-shrink:0}
 </style>
 <style id="unified-design">
@@ -696,7 +700,11 @@ body.room-story #room-rail{padding:0 12px 12px;border-radius:0 0 12px 12px}
     <p>Keep posts from the tabs you share. Your owner key stays in this browser profile. If you lose this profile or its disk, you can lose your page. Friends who choose to keep a copy can show it to invited visitors while you are away.</p>
 
     <label>Page name <input id="page-name" type="text" maxlength="80" placeholder="My page"></label>
-    <label><input id="page-list-public" type="checkbox"> List this page on Home so anyone can join</label>
+    <label><input id="page-list-public" type="checkbox"> Show this page on Home</label>
+    <fieldset id="page-join" class="se-entry-join" hidden><legend>From Home</legend>
+     <label><input type="radio" name="page-join" value="open" checked> Anyone can join</label>
+     <label><input type="radio" name="page-join" value="ask"> People ask me first</label>
+    </fieldset>
     <button id="page-create" type="button" disabled>Create a lasting page</button>
     <div id="keeper-attach-controls" hidden><label>Private page invitation <input id="keeper-invitation" type="url" autocomplete="off"></label>
       <button id="keeper-attach" type="button">Keep this page on this computer</button>
@@ -814,7 +822,7 @@ body.room-story #room-rail{padding:0 12px 12px;border-radius:0 0 12px 12px}
   </form>
   <p class="small">Hiding the listing removes its homepage link. Invitations and links shared by members can still work.</p>
   <h3>Member and post links</h3>
-  <p id="direct-links-help" class="small">These are the links members copy from the room and its posts. Turning them off also makes homepage visitors ask first. Your room invitation below still works.</p>
+  <p id="direct-links-help" class="small">These are the links members copy from the room and its posts. Turning them off makes homepage visitors ask first even if you selected “Anyone can join”. Your room invitation below still works.</p>
   <p id="direct-links-status" role="status"></p>
   <button type="button" id="direct-links-revoke" class="secondary" aria-describedby="direct-links-help">Turn off member and post links</button>
   <button type="button" id="direct-links-enable" class="secondary" aria-describedby="direct-links-help">Enable new member and post links</button>

@@ -26,7 +26,13 @@ function fixture(request, options={}) {
     if (!nodes.has(id)) nodes.set(id, {textContent: '', checked: false, replaceChildren() {}});
     return nodes.get(id);
   };
-  stored('directory-listing').elements = {namedItem: name => stored(name)};
+  const form = stored('directory-listing');
+  form.elements = {namedItem: name => stored(name)};
+  form.querySelector = selector => {
+    if (selector === 'input[name="join"][value="open"]') return stored('open-choice');
+    if (selector === 'input[name="join"][value="ask"]') return stored('ask-choice');
+  };
+  stored('open-choice').checked = true;
   const document = {getElementById: stored};
   const calls = [], titles = [];
   let closed = 0;
@@ -209,6 +215,50 @@ test('a new room started with people asking first is listed without open entry',
   assert.equal(f.calls[0].action, 'listing');
   assert.equal(f.calls[0].listed, true);
   assert.equal(f.calls[0].openDirect, false);
+  assert.equal(f.stored('ask-choice').checked, true);
   assert.equal(f.state(), 'Listed · invitation requests');
   assert.match(f.stored('directory-host-status').textContent, /Visitors ask to join/);
+});
+
+test('refreshing actual visibility leaves a draft join policy alone until Save listing', async () => {
+  let openDirect = true;
+  const f = fixture(async body => {
+    if (!body) return {rooms: [room(openDirect ? {share} : {})]};
+    if (body.action === 'direct-status') return {enabled: true, openDirect};
+    if (body.action === 'listing') {
+      openDirect = body.openDirect;
+      return {saved: true, direct: openDirect};
+    }
+  });
+  await f.access.connect(host);
+  assert.equal(f.stored('open-choice').checked, true);
+  f.stored('open-choice').checked = false;
+  f.stored('ask-choice').checked = true;
+  await f.access.refreshAvailability();
+  assert.equal(f.stored('ask-choice').checked, true);
+  assert.equal(f.state(), 'Listed on the homepage');
+  f.stored('directory-listing').onsubmit({preventDefault() {}});
+  await tick();
+  assert.equal(openDirect, false);
+  assert.equal(f.state(), 'Listed · invitation requests');
+  assert.equal(f.calls.some(body => body?.action === 'direct-revoke'), false);
+});
+
+test('a returning owner sees the stored Home choice while shared links are disabled', async () => {
+  for (const openDirect of [true, false]) {
+    const f = fixture(async body => body ? {enabled: false, openDirect} :
+      {rooms: [room({availability: 'host-away'})]});
+    await f.access.connect(host);
+    assert.equal(f.stored('open-choice').checked, openDirect);
+    assert.equal(f.stored('ask-choice').checked, !openDirect);
+    assert.equal(f.state(), 'Listed · host away');
+  }
+});
+
+test('an old coordinator cannot silently turn an inconclusive listing into open access', async () => {
+  const f = fixture(async body => body ? {enabled: false} : {rooms: [room()]});
+  await f.access.connect(host);
+  assert.equal(f.stored('open-choice').required, true);
+  assert.equal(f.stored('open-choice').checked, false);
+  assert.equal(f.stored('ask-choice').checked, false);
 });
