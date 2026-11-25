@@ -112,7 +112,9 @@ export function mountKeptPage(o:Options){
   async function activate(page:PageConnection){
     if(!o.engine())throw Error('The page connection is not ready.');
     const engine=currentEngine(o.engine);
-    ctx=page;joinedAt=Date.now();controller=new AbortController();const signal=controller.signal;
+    ctx=page;
+    if(screenFor(page)!==shownFor)joinedAt=Date.now();
+    controller=new AbortController();const signal=controller.signal;
     const active=()=>!signal.aborted&&currentPageConnection()===page&&o.valid();
     sessionId=crypto.randomUUID();lastCapture='';
     const keeper=!!keeperBridge();
@@ -195,9 +197,9 @@ export function mountKeptPage(o:Options){
   function currentChat(e:FeedEntry){
     const id=textPost(e).id;
     if(!display.newChat(id))return false;
-    // Signed history keeps its original issue time across peer replays. A new
-    // conversation does not depend on an owner being online to curate it.
-    return e.own||(e.issuedAtMs??e.arrivedAtMs??0)>=joinedAt;
+    // A peer can replay an old chat at any time. Only signed issue times
+    // distinguish it from a new conversation that can appear before the next list.
+    return e.own||(e.issuedAtMs!==undefined&&e.issuedAtMs>=joinedAt);
   }
   function record(rows:readonly TimelineItem[],replies:readonly FeedEntry[]){
     // While a reader's page reconnects, the rows stay chosen by the list still on screen.
