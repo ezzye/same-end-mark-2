@@ -33,7 +33,7 @@ export async function runPublicRoomLandingCase({host,viewer,invite,base,publicRo
  await host.locator('#direct-links-revoke').click();
  await wait(host,()=>document.querySelector('#direct-links-status')?.textContent.includes('disabled'),undefined,20000);
  const form=host.locator('#directory-listing');await form.locator('[name="title"]').fill('Synthetic public room');await form.locator('[name="description"]').fill('Generated local test listing');await form.locator('[name="host"]').fill('Synthetic host');await form.locator('[name="listed"]').check();await form.locator('button[type="submit"], button:not([type])').first().click();
- await wait(host,()=>document.querySelector('#directory-host-status')?.textContent.includes('Visitors must request an invitation'),undefined,20000);
+ await wait(host,()=>document.querySelector('#directory-host-status')?.textContent.includes('Visitors ask to join'),undefined,20000);
  // The public route is a stable room-name URL with no admission capability.
  await viewer.goto(local,{waitUntil:'load'});await wait(viewer,()=>document.querySelector('#directory-rooms form')!=null,undefined,20000);
  assert.equal(events.directoryRequests,0);await notJoined('listed before request');

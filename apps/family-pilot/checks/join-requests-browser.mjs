@@ -185,14 +185,26 @@ try {
   owner = await hostBrowser.newContext({serviceWorkers:'block'});
   const newGuest = async()=>makePage(await guestBrowser.newContext({serviceWorkers:'block'}));
 
-  begin('owner creates a hidden room and lists it with member links off');
+  begin('owner starts a lasting page with people asking first');
   host = await makePage(owner);
+  const desktopViewport = host.viewportSize();
+  await host.setViewportSize({width:390,height:844});
   await host.locator('header [data-view-target="entry"]').click();
   await host.locator('#lasting-pages summary').click();
   await host.locator('#page-name').fill(title);
-  await host.locator('#page-list-public').uncheck();
+  const homeChoice = host.locator('#page-join');
+  await homeChoice.waitFor({state:'hidden'});
+  await host.locator('#page-list-public').check();
+  const askFirst = homeChoice.getByRole('radio',{name:'People ask me first',exact:true});
+  await askFirst.check();
+  const labelFits = await askFirst.evaluate(radio=>{
+    const box = radio.closest('label').getBoundingClientRect();
+    return box.height>=44 && box.left>=0 && box.right<=innerWidth;
+  });
+  assert.ok(labelFits,'People ask me first has a 44px touch target at phone width');
   await host.locator('#page-create').click();
   await host.waitForFunction(()=>document.querySelector('#invite-output')?.value.includes('#go='));
+  if (desktopViewport) await host.setViewportSize(desktopViewport);
   const invitation = new URL(await host.locator('#invite-output').inputValue());
   const compact = /^#go=([\w-]{22})\.[\w-]{43}$/.exec(invitation.hash);
   assert.ok(invitation.origin===origin && compact,'Fixture creation returned its private invitation');
@@ -200,16 +212,18 @@ try {
   const notice = host.locator('#room-join-requests');
   assert.ok(await notice.isHidden(),'An empty request list has no notice');
   await openRoomSettings(host,'#directory-host');
-  await host.locator('#direct-links-revoke').click();
-  await host.getByText('Member and post links disabled. Existing participants can stay or reconnect.',{exact:true}).waitFor();
-  const listing = host.locator('#directory-listing');
-  await listing.getByLabel('Show this room on the homepage').check();
-  await listing.getByLabel('Room title').fill(title);
-  await listing.getByLabel('About this room').fill('Temporary browser test fixture.');
-  await listing.getByLabel('Host display name').fill('Test owner');
-  await listing.getByRole('button',{name:'Save listing',exact:true}).click();
-  await host.getByText('Listed on the homepage. Visitors must request an invitation.',{exact:true}).waitFor(eventually);
+  await host.getByText('Member and post links enabled.',{exact:true}).waitFor(eventually);
+  await host.getByText('Listed on the homepage. Visitors ask to join and you answer under “People asking to join”.',{exact:true}).waitFor(eventually);
+  assert.ok(await host.locator('#directory-join-setting').getByRole('radio',{name:'People ask me first',exact:true}).isChecked());
   await host.locator('#room-controls > summary').click();
+
+  const invited = await newGuest();
+  await invited.goto(invitation.href);
+  await invited.locator('#chat-send').waitFor(eventually);
+  await invited.waitForFunction(()=>/\d+ chat connection/.test(document.querySelector('#chat-status')?.textContent||''));
+  assert.ok(await notice.isHidden(),'The private invitation does not file a request');
+  await invited.context().close();
+  report.checked.push('The lasting-page form fit at phone width, listed the page as ask-first and left the private invitation and member links enabled.');
 
   begin('first guest asks from the homepage and owner sees a notice without refreshing');
   const admittedContext = await guestBrowser.newContext({serviceWorkers:'block'});
