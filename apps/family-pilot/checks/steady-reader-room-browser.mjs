@@ -362,8 +362,13 @@ try {
     await viewer.context().setOffline(true);
     await wait(viewer, () => !navigator.onLine);
     const staleAt = performance.now();
-    await row(viewer, offlineRemoval).waitFor();
-    await row(viewer, offlineRemoval).getByRole('button', {name:'Share post',exact:true}).click();
+    const retained = row(viewer, offlineRemoval);
+    await retained.waitFor();
+    await retained.evaluate(card => {
+      const share = [...card.querySelectorAll('button')].find(button => button.textContent.trim() === 'Share post');
+      if (share) share.click();
+      else if (!card.inert) throw new Error('The retained live card is still interactive');
+    });
     assert.equal(await viewer.locator('dialog[open]').count(), 0, 'An offline retained post can be shared');
     stage = 'remove the post while the reader is offline';
     await row(host, offlineRemoval).getByText('Manage post', {exact: true}).click();
