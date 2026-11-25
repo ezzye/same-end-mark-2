@@ -80,6 +80,18 @@ test('a listed room stays text-only until the host permits a bounded directory c
  assert.equal(preflight.statusCode,204);
 });
 
+test('an ask-first listing retains a separately enabled public cover',async()=>{
+ const {action,publish,coverRequest,rooms}=await coverFixture();
+ const listed=data(await action('listing',{...listingFields,openDirect:false,coverEnabled:true}));
+ assert.equal(listed.direct,false);
+ assert.equal(listed.cover.enabled,true);
+ const photo=data(await publish(listed.cover));
+ const [card]=await rooms();
+ assert.equal(card.share,undefined);
+ assert.equal(card.coverRevision,photo.coverRevision);
+ assert.equal((await coverRequest(card.coverRevision)).statusCode,200);
+});
+
 test('directory cover replacement rejects a delayed write and expires the previous URL',async()=>{
  const {f,coverKey,action,publish,coverRequest,rooms}=await coverFixture();
  const enabled=data(await action('listing',{...listingFields,coverEnabled:true})).cover;

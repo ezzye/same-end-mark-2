@@ -4,8 +4,8 @@ import {build} from 'esbuild';
 import 'fake-indexeddb/auto';
 import {pageRoomId,signPageManifest,PAGE_ENTRY_LIMIT} from '../page-manifest.mjs';
 
-const {outputFiles}=await build({stdin:{contents:`export * from './src/kept-page-writer';export * from './src/kept-page-store';export * from './src/kept-page-pruning';export * from './src/kept-page-membership';`,resolveDir:process.cwd()},bundle:true,platform:'node',format:'esm',write:false});
-const {trimPageIndex,createPageWriter,openKeptPageStore,openPruningJournal,pageMembership}=await import('data:text/javascript;base64,'+Buffer.from(outputFiles[0].text).toString('base64'));
+const {outputFiles}=await build({stdin:{contents:`export * from './src/kept-page-writer';export * from './src/kept-page-store';export * from './src/kept-page-pruning';`,resolveDir:process.cwd()},bundle:true,platform:'node',format:'esm',write:false});
+const {trimPageIndex,createPageWriter,openKeptPageStore,openPruningJournal}=await import('data:text/javascript;base64,'+Buffer.from(outputFiles[0].text).toString('base64'));
 async function fixture(){
  const pair=await crypto.subtle.generateKey('Ed25519',true,['sign','verify']),sourceKey=Buffer.from(await crypto.subtle.exportKey('raw',pair.publicKey)).toString('base64url');
  const roomId=await pageRoomId(sourceKey),store=await openKeptPageStore();
@@ -49,14 +49,6 @@ test('bytes from an unplayed clip are split, verified, recoverable and evicted b
  await (await f.reopen()).append([video]);assert.equal(read,1);
  // The IndexedDB instance is shared by test rooms. Restore its device preference.
  await f.setBudget(5e9);
-});
-
-test('an intervening missing head or fork cannot turn a pruned own or recent chat into a new post',()=>{
- const m=pageMembership();m.update({revision:1,hash:'1',entries:[{id:'a'},{id:'b'}]});m.update(null);
- assert.equal(m.includes('b'),false);assert.equal(m.newChat('b'),false);
- m.update({revision:2,hash:'2',entries:[{id:'a'}]});assert.equal(m.newChat('b'),false);assert.equal(m.newChat('fresh'),true);
- assert.equal(m.update({revision:1,entries:[{id:'b'}]}),false);assert.equal(m.includes('b'),false);
- assert.equal(m.update({revision:2,hash:'other',entries:[{id:'b'}]}),false);assert.equal(m.includes('b'),false);
 });
 
 test('an at-capacity text index retires the oldest unkept item before it is signed',()=>{

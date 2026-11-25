@@ -6,7 +6,7 @@ import {fetchParts} from './part-swarm';
 import {CHUNK,LIMIT,MANIFEST_LIMIT,chunkScope,seal,unseal,validDescriptor,validTarget,type Target} from './kept-page-replica-wire';
 
 type Options={roomId:string;sourceKey:string;engine:ObjectEngine;store:PageStore;readHead:()=>Promise<PageHead|null>;
-  automaticAsset?:(entry:PageEntry)=>boolean;availabilityChanged?:()=>void;fullReplica?:()=>boolean;holdMs?:number;canServe:()=>boolean;canReceive:()=>boolean;current:()=>boolean;send:(peer:string,raw:string)=>boolean;changed:(page:PageManifest|null)=>void};
+  automaticAsset?:(entry:PageEntry)=>boolean;availabilityChanged?:()=>void;fullReplica?:()=>boolean;holdMs?:number;canServe:()=>boolean;canReceive:()=>boolean;unavailable?:(kind:'waiting'|'gone')=>void;current:()=>boolean;send:(peer:string,raw:string)=>boolean;changed:(page:PageManifest|null)=>void};
 type Chunk={d:ObjectDescriptor;size:number};
 type BackgroundCopy={allowed:()=>boolean;free:number;sizeKey:string};
 type PartAttempt={signal:AbortSignal;admit:(bytes:number)=>void};
@@ -48,7 +48,11 @@ export function createKeptPageReplica(o:Options) {
   const send=(peer:string,details:Record<string,unknown>)=>live()&&peers.has(peer)&&o.send(peer,JSON.stringify({type,...details}));
   let cachedHead:PageHead|null=null,headUntil=0,visiblePage:PageManifest|null=null,lastNotification=0;
   let notification:ReturnType<typeof setTimeout>|undefined;
-  let latestHead:PageHead|null=null;
+  let latestHead:PageHead|null=null,unavailable:'waiting'|'gone'|undefined;
+  function announce(kind:'waiting'|'gone'){
+    if(!live()||kind===unavailable)return;
+    unavailable=kind;o.unavailable?.(kind);
+  }
   let holding:ReturnType<typeof setTimeout>|undefined,holdUntil=0,holdUntilWall=0;
   function clearHold(){
     clearTimeout(holding);holding=undefined;holdUntil=0;holdUntilWall=0;
@@ -76,9 +80,10 @@ export function createKeptPageReplica(o:Options) {
     if(moved)o.availabilityChanged?.();
     if(next)latestHead=next;
     replaceTransfers(next?.hash);
-    if(!next)show(null);
+    if(!next){announce('gone');show(null);}
     else if(isCurrentHead(visiblePage))clearHold();
     else if(visiblePage&&!holding){
+      announce('waiting');
       const delay=o.holdMs??4000;
       holdUntil=performance.now()+delay;holdUntilWall=Date.now()+delay;
       holding=setTimeout(()=>show(null),delay);
@@ -94,6 +99,7 @@ export function createKeptPageReplica(o:Options) {
       headUntil=0;cachedHead=null;grants.clear();if(live())o.availabilityChanged?.();
       const status=error?.status;
       if(error instanceof SyntaxError || status>=400&&status<500&&status!==408&&status!==429)observeHead(null);
+      else announce('waiting');
       throw error;
     }).finally(()=>{headFlight=undefined;});
     return headFlight;
@@ -199,7 +205,9 @@ export function createKeptPageReplica(o:Options) {
     clearHold();
     const h=page?.hash??'';
     visiblePage=page;
-    if(visible!==h){visible=h;lastNotification=Date.now();o.changed(page);return;}
+    const recovered=page&&unavailable;
+    if(page)unavailable=undefined;
+    if(visible!==h||recovered){visible=h;lastNotification=Date.now();o.changed(page);return;}
     if(!progress||notification)return;
     notification=setTimeout(()=>{notification=undefined;if(isCurrentHead(visiblePage)){lastNotification=Date.now();o.changed(visiblePage);}},Math.max(0,150-(Date.now()-lastNotification)));
   }
@@ -446,7 +454,7 @@ export function createKeptPageReplica(o:Options) {
     const h=await head(true),p=await o.store.readPage(o.roomId);
     if(!live())return;
     if(p&&h&&await verifyPageManifest(p,o.sourceKey,h)&&isCurrentHead(p)){
-      show(p);
+      show(p,true);
       const op=o.canServe()?'offer':'withdraw';
       for(const id of willing)send(id,{op,head:p.hash});
     }

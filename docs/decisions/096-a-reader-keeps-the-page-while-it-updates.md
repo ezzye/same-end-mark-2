@@ -49,3 +49,7 @@ During merged-commit qualification the phone-sized reader moved 33 pixels while 
 For a reader looking at a paragraph, use that paragraph to measure displacement and keep its containing card as the bookmark identity. Apply the same reading-position protection when saved post data is delivered asynchronously and changes a heading. If the paragraph disappears, fall back to its visible card. A hidden or removed card no longer supplies a usable position.
 
 The phone test now releases the page update and the acknowledgement separately. With the paragraph held in view, moving the 33.33-pixel heading shifted the paragraph by just 0.28 pixels. The later acknowledgement hid Retry with zero paragraph movement. The unsent draft, focus and selection survived both.
+
+## Amended by ADR-107
+
+25 November 2026. The four-second grace period still ends permission to read, forward and share. It no longer empties the screen: the last verified list stays visible until its replacement arrives, the page is gone, or two minutes pass. See [ADR-107](107-the-screen-changes-only-on-news.md).

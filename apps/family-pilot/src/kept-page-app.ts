@@ -1,4 +1,4 @@
-import {pageMembership} from './kept-page-membership';
+import {createFeedDisplay,createHeldRows,savedCovers,type PageNews} from './feed-display';
 import {openPruningJournal} from './kept-page-pruning';
 import {currentPageConnection,onPageConnection,rememberOwnerPageManifest,keeperBridge,type PageConnection} from './persistent-page-entry';
 import {readPageHead,publishPageHead} from './page-coordinator';
@@ -11,7 +11,7 @@ import type {PostMedia} from './post-media';
 import {createPageContributions,type PageAnswer,type PageAsk} from './page-contribution';
 import {textPost,timelinePost,type StoryAccess,type SourcePost} from './kept-page-post';
 import {createPageWriter,type PageWriter} from './kept-page-writer';
-import type {PageEntry,PageManifest} from '../page-manifest.mjs';
+import {pageContentHash,type PageEntry,type PageManifest} from '../page-manifest.mjs';
 import type {TimelineItem} from './room-timeline';
 import type {FeedEntry} from './room-feed';
 import type {PeerEngine} from './contracts';
@@ -22,24 +22,39 @@ type Options=StoryAccess & SavedShareHooks & {
   automaticAsset?:(entry:PageEntry)=>boolean;
   target:(key:string)=>HTMLElement|undefined|null;capture:()=>{id?:string;name:string};
   /** Files other people offer for the owner's page, and the answer to this person's own offer. */
-  composerChanged:()=>void;asked:(waiting:readonly PageAsk[])=>void;answered:(answer:PageAnswer)=>void;
+  composerChanged:()=>void;archiveAuthorityChanged?:()=>void;asked:(waiting:readonly PageAsk[])=>void;answered:(answer:PageAnswer)=>void;
   timeline:HTMLElement;controls:HTMLElement;sound:(player:HTMLMediaElement|null)=>void;muted:()=>boolean;liveMedia:(id:string)=>boolean;
 };
+type ViewOptions=Parameters<typeof createPageView>[0];
+type PageLink=Pick<ViewOptions,'readPost'|'asset'|'assets'|'held'|'reachable'|'change'|'budget'>&{currentDisplay:()=>boolean};
+const screenFor=(p:PageConnection)=>[p.roomId,p.sourceKey,!!p.privateKey].join(' ');
+const matches=(a:PageEntry,b:PageEntry)=>a.id===b.id&&a.hash===b.hash&&(a.assets??[]).join(',')===(b.assets??[]).join(',');
 export function mountKeptPage(o:Options){
   let contributions:ReturnType<typeof createPageContributions>|undefined;
   let replica:PageReplica|undefined,writer:PageWriter|undefined,view:ReturnType<typeof createPageView>|undefined;
   let controller:AbortController|undefined,ctx:PageConnection|null=null,manifest:PageManifest|null=null;
-  let membership=pageMembership(),joinedAt=0,liveKeys=new Map<string,string>();
+  let display=createFeedDisplay(),shownFor='',ownerScreen=false,expiry:ReturnType<typeof setTimeout>|undefined;
+  let joinedAt=0,liveKeys=new Map<string,string>(),link:PageLink|undefined;
+  const heldRows=createHeldRows(),lastShown=new Map<string,{id:string;words:string}>();
+  let heldCheck:ReturnType<typeof setTimeout>|undefined;
   let journal:Awaited<ReturnType<typeof openPruningJournal>>|undefined;
   let buffer=new Map<string,{post:SourcePost;sessionId:string;sessionName:string}>();
   let alarm:ReturnType<typeof setTimeout>|undefined,writing=false;
   let sessionId='',lastCapture='';
   let lastGuestCopyRoom='';
   const purging=new Map<string,Promise<void>>();
-  function stop(keepMembership=false){
+  function stop(keepScreen=false){
     const hadComposer=!!contributions;
-    controller?.abort();controller=undefined;contributions?.stop();contributions=undefined;o.asked([]);replica?.close();replica=undefined;writer=undefined;view?.close();view=undefined;
-    if(alarm)clearTimeout(alarm);alarm=undefined;writing=false;buffer=new Map();if(keepMembership)membership.update(null);else membership=pageMembership();journal?.close();journal=undefined;manifest=null;liveKeys=new Map();ctx=null;
+    controller?.abort();controller=undefined;contributions?.stop();contributions=undefined;o.asked([]);
+    replica?.close();replica=undefined;writer=undefined;link=undefined;
+    if(alarm)clearTimeout(alarm);alarm=undefined;writing=false;buffer=new Map();
+    journal?.close();journal=undefined;manifest=null;ctx=null;
+    if(keepScreen&&view)learn({kind:'waiting'});
+    else{
+      clearTimeout(expiry);expiry=undefined;clearTimeout(heldCheck);heldCheck=undefined;
+      heldRows.clear();lastShown.clear();view?.close();view=undefined;
+      display=createFeedDisplay();shownFor='';liveKeys=new Map();
+    }
     if(hadComposer)o.composerChanged();
   }
   function report(error:unknown){view?.say(error instanceof Error?error.message:'The saved page could not be updated.');}
@@ -54,22 +69,53 @@ export function mountKeptPage(o:Options){
       finally{if(active===controller){writing=false;schedule(buffer.size?1500:180);}}
     },delay);
   }
+  const mayKeepLive=(id:string)=>display.mayKeepLive(id)&&(!ownerScreen||!journal?.has(id));
+  const refreshHeldLayout=()=>o.preserveReading?o.preserveReading(refreshLiveNodes):refreshLiveNodes();
   function refreshLiveNodes(){
     if(!view)return;
+    const page=view;
     const nodes=new Map<string,HTMLElement>();
     for(const [id,key] of liveKeys){const node=o.target(key);if(node&&node.parentElement===o.timeline)nodes.set(id,node);}
+    // The timeline can stop drawing a row that is still live, so a held row is judged by what is drawn.
+    const held=heldRows.settle((id,words)=>!nodes.has(id)&&mayKeepLive(id)&&!savedCovers(page.words(id),words));
+    for(const [id,element] of held)nodes.set(id,element);
     view.live(nodes);
+    clearTimeout(heldCheck);const next=heldRows.nextCheckMs();
+    heldCheck=next===undefined?undefined:setTimeout(()=>{heldCheck=undefined;refreshHeldLayout();},next+50);
   }
-  function visible(m:PageManifest|null){
-    const changed=manifest?.hash!==m?.hash;
-    if(!membership.update(m))return;
-    manifest=m;
-    void view?.update(m).catch(report);if(changed)o.render();
+  function expireDisplay(){
+    if(!display.expire())return;
+    manifest=null;heldRows.clear();o.archiveAuthorityChanged?.();void view?.update(null).catch(report);o.render();
   }
+  // A background tab can miss its wall-clock timer. Check before it becomes readable again.
+  globalThis.document?.addEventListener('visibilitychange',expireDisplay);
+  globalThis.document?.defaultView?.addEventListener('pageshow',expireDisplay);
+  globalThis.document?.defaultView?.addEventListener('offline',()=>{if(ctx&&!ctx.privateKey)learn({kind:'waiting'});});
+  globalThis.document?.defaultView?.addEventListener('online',()=>{void replica?.refresh().catch(report);});
+  function learn(news:PageNews){
+    const change=display.accept(news);
+    if(change==='rejected')return;
+    clearTimeout(expiry);expiry=undefined;
+    if(news.kind==='waiting'){
+      view?.authorityChanged();o.archiveAuthorityChanged?.();
+      const left=display.waitLeftMs();
+      if(left!==undefined)expiry=setTimeout(expireDisplay,left);
+      return;
+    }
+    manifest=display.page();
+    if(!manifest)heldRows.clear();
+    const updated=view?.update(manifest);
+    if(heldRows.size())refreshHeldLayout();
+    void updated?.then(()=>{if(heldRows.size())refreshHeldLayout();}).catch(report);
+    if(news.kind==='gone'||change==='changed'){o.archiveAuthorityChanged?.();o.render();}
+  }
+  const visible=(m:PageManifest)=>learn({kind:'list',page:m});
   async function activate(page:PageConnection){
     if(!o.engine())throw Error('The page connection is not ready.');
     const engine=currentEngine(o.engine);
-    ctx=page;joinedAt=Date.now();controller=new AbortController();const signal=controller.signal;
+    ctx=page;
+    if(screenFor(page)!==shownFor)joinedAt=Date.now();
+    controller=new AbortController();const signal=controller.signal;
     const active=()=>!signal.aborted&&currentPageConnection()===page&&o.valid();
     sessionId=crypto.randomUUID();lastCapture='';
     const keeper=!!keeperBridge();
@@ -77,30 +123,51 @@ export function mountKeptPage(o:Options){
     const store=persist?await openKeptPageStore():createMemoryKeptPageStore();
     if(!active())return;
     if(persist&&!page.privateKey&&!keeper)lastGuestCopyRoom=page.roomId;
-    const privateKey=page.privateKey,head=()=>readPageHead(page.roomId,{controlOrigin:o.controlOrigin,signal});
+    const privateKey=page.privateKey;
+    const head=async()=>{
+      const next=await readPageHead(page.roomId,{controlOrigin:o.controlOrigin,signal});
+      return next&&active()&&display.accepts(next)?next:null;
+    };
     const publish=(m:PageManifest)=>publishPageHead(m,{controlOrigin:o.controlOrigin,signal});
     const isOwner=!!privateKey;
-    const currentDisplay=()=>active()&&(isOwner||replica?.isCurrentHead(manifest)===true);
-    async function readDisplayed<T>(read:()=>Promise<T|null>,stillIncluded:(before:PageManifest,after:PageManifest)=>boolean){
-      if(!currentDisplay())return null;
+    let boundReplica:PageReplica|undefined;
+    const currentDisplay=()=>active()&&(isOwner||!display.waiting()&&globalThis.navigator?.onLine!==false&&boundReplica?.isCurrentHead(manifest)===true);
+    async function readDisplayed<T>(read:()=>Promise<T|null>,stillIncluded:(after:PageManifest)=>boolean){
       const before=manifest;
+      if(!currentDisplay()||!before||!stillIncluded(before))return null;
       const bytes=await read();
-      if(!currentDisplay()||!before||!manifest)return null;
-      return before.hash===manifest.hash||stillIncluded(before,manifest)?bytes:null;
+      return currentDisplay()&&manifest&&stillIncluded(manifest)?bytes:null;
     }
     const storage=async()=>{const s=await store.status();if(active())view?.storage(s.usedBytes,s.budgetBytes);};
-    view=createPageView({preserveReading:o.preserveReading,roomId:page.roomId,postLink:o.postLink,archiveOwnWords:o.archiveOwnWords,archiveSharedTarget:o.archiveSharedTarget,list:o.timeline,controls:o.controls,owner:isOwner,currentDisplay,
-      readPost:(id,requested)=>readDisplayed(async()=>await store.readPost(page.roomId,id)??(requested?await replica?.requestPost(id):null)??null,
-        (before,after)=>after.entries.some(e=>e.id===id&&e.hash===before.entries.find(old=>old.id===id)?.hash)),
-      asset:(h,localOnly)=>readDisplayed(async()=>await store.readAsset(page.roomId,h)??(localOnly?null:await replica?.requestAsset(h))??null,
-        (_before,after)=>after.entries.some(e=>e.assets?.includes(h))),
+    link={currentDisplay,
+      readPost:(id,requested)=>{
+        const wanted=manifest?.entries.find(e=>e.id===id);
+        if(!wanted)return Promise.resolve(null);
+        return readDisplayed(async()=>{
+          const local=await store.readPost(page.roomId,id);
+          const bytes=local??(requested&&currentDisplay()?await boundReplica?.requestPost(id):null);
+          return bytes&&await pageContentHash(bytes)===wanted.hash?bytes:null;
+        },after=>after.entries.some(e=>matches(e,wanted)));
+      },
+      asset:(h,localOnly)=>readDisplayed(async()=>{
+        const local=await store.readAsset(page.roomId,h);
+        return local??(localOnly||!currentDisplay()?null:await boundReplica?.requestAsset(h))??null;
+      },after=>after.entries.some(e=>e.assets?.includes(h))),
       assets:isOwner?undefined:(entry,signal)=>readDisplayed(
-        async()=>await replica?.requestAssets(entry.assets??[],signal)??null,
-        (_before,after)=>after.entries.some(e=>e.id===entry.id&&e.hash===entry.hash&&
-          (e.assets??[]).join(',')===(entry.assets??[]).join(','))),
-      held:hashes=>store.heldContent(page.roomId,hashes),reachable:()=>!!replica?.reachable(),
+        async()=>await boundReplica?.requestAssets(entry.assets??[],signal)??null,
+        after=>after.entries.some(e=>matches(e,entry))),
+      held:async hashes=>{const contents=await store.heldContent(page.roomId,hashes);return active()?contents:new Set<string>();},
+      reachable:()=>!!boundReplica?.reachable(),
       async change(id,kind){await writer?.change({id,kind});await storage();},
-      async budget(bytes){await store.setBudget(bytes);try{await writer?.enforceBudget();}finally{await storage();}},
+      async budget(bytes){await store.setBudget(bytes);try{await writer?.enforceBudget();}finally{await storage();}}};
+    shownFor=screenFor(page);ownerScreen=isOwner;
+    view??=createPageView({preserveReading:o.preserveReading,roomId:page.roomId,postLink:o.postLink,archiveOwnWords:o.archiveOwnWords,archiveSharedTarget:o.archiveSharedTarget,list:o.timeline,controls:o.controls,owner:isOwner,
+      currentDisplay:()=>!!link?.currentDisplay(),
+      readPost:async(id,requested)=>await link?.readPost(id,requested)??null,
+      asset:async(h,localOnly)=>await link?.asset(h,localOnly)??null,
+      assets:isOwner?undefined:async(entry,signal)=>await link?.assets?.(entry,signal)??null,
+      held:async hashes=>await link?.held(hashes)??new Set<string>(),reachable:()=>!!link?.reachable(),
+      change:async(id,kind)=>{await link?.change(id,kind);},budget:async bytes=>{await link?.budget(bytes);},
       sound:o.sound,muted:o.muted,liveMedia:o.liveMedia});
     if(privateKey){
       if(!await store.readPage(page.roomId)&&page.manifest){
@@ -114,39 +181,43 @@ export function mountKeptPage(o:Options){
         remember:m=>rememberOwnerPageManifest(page.roomId,m),groom:grooming,mediaFailed:words=>view?.say(words),published:m=>{if(!active()||manifest?.hash===m.hash)return;visible(m);void replica?.refresh().catch(report);void storage().catch(report);}});
     }
     if(!active())return;
-    replica=createKeptPageReplica({roomId:page.roomId,sourceKey:page.sourceKey,engine,store,readHead:head,
+    boundReplica=replica=createKeptPageReplica({roomId:page.roomId,sourceKey:page.sourceKey,engine,store,readHead:head,
       current:active,send:o.send,canServe:()=>active()&&(isOwner||o.forwarding()),canReceive:()=>active(),
       automaticAsset:o.automaticAsset,fullReplica:()=>isOwner||(keeper&&o.forwarding()),
-      changed:visible,availabilityChanged:()=>view?.availability()});
+      changed:m=>{if(m&&active())visible(m);},
+      unavailable:kind=>{if(active()&&!isOwner)learn({kind});},
+      availabilityChanged:()=>{if(active())view?.availability();}});
     contributions=createPageContributions({roomId:page.roomId,engine,live:active,owner:()=>isOwner&&!!writer,ownerPeer:o.ownerPeer,send:o.send,asked:o.asked,answered:o.answered,add:post});
     o.composerChanged();
     for(const peer of o.peers())replica.ready(peer);
     if(writer&&await store.readPage(page.roomId))await writer.sync();else await replica.refresh();
     if(active()){await storage();o.render();}
   }
-  onPageConnection(page=>{stop(!!page&&ctx?.roomId===page.roomId&&ctx.sourceKey===page.sourceKey);if(page)void activate(page).catch(e=>{if(ctx===page){report(e);if(!view){o.controls.hidden=false;o.controls.textContent=(e as Error).message;}}});});
+  onPageConnection(page=>{stop(!!page&&screenFor(page)===shownFor);if(page)void activate(page).catch(e=>{if(ctx===page){report(e);if(!view){o.controls.hidden=false;o.controls.textContent=(e as Error).message;}}});});
+  const readerWaiting=()=>!ctx&&!!view&&!ownerScreen;
   function currentChat(e:FeedEntry){
     const id=textPost(e).id;
-    if(!membership.newChat(id))return false;
-    // Signed history keeps its original issue time across peer replays. A new
-    // conversation does not depend on an owner being online to curate it.
-    return e.own||(e.issuedAtMs??e.arrivedAtMs??0)>=joinedAt;
+    if(!display.newChat(id))return false;
+    // A peer can replay an old chat at any time. Only signed issue times
+    // distinguish it from a new conversation that can appear before the next list.
+    return e.own||(e.issuedAtMs!==undefined&&e.issuedAtMs>=joinedAt);
   }
   function record(rows:readonly TimelineItem[],replies:readonly FeedEntry[]){
-    if(!ctx)return rows;
+    // While a reader's page reconnects, the rows stay chosen by the list still on screen.
+    if(!ctx&&!readerWaiting())return rows;
     const capture=o.capture();
     if(capture.id&&capture.id!==lastCapture){sessionId=crypto.randomUUID();lastCapture=capture.id;}
     const sessionName=capture.name.trim().slice(0,100)||'Room conversation';
     const observe=(post:SourcePost)=>{
       if(writer&&!journal?.has(post.id))buffer.set(post.id,{post,sessionId,sessionName});
-      return writer?!journal?.has(post.id):membership.includes(post.id);
+      return writer?!journal?.has(post.id):display.includes(post.id);
     };
     for(const e of replies)if(e.parent&&e.author)observe(textPost(e));
     liveKeys.clear();
     const selected=rows.filter(row=>{
       const post=timelinePost(row,o);if(!post)return true;
       if(!observe(post)&&!(row.type==='text'&&currentChat(row.value)))return false;
-      if(!post.withdrawn)liveKeys.set(post.id,row.key);return true;
+      if(!post.withdrawn){liveKeys.set(post.id,row.key);remember(row.key,post);}return true;
     });
     schedule();return selected;
   }
@@ -191,14 +262,28 @@ export function mountKeptPage(o:Options){
     if(writer)return await post('post:'+id,name,words,media)?'owner' as const:false;
     return await contributions?.offer(name.trim()||'Guest',words.trim(),media)?'asked' as const:false;
   }
+  function remember(key:string,post:SourcePost){
+    if(post.kind!=='transcript'&&post.kind!=='text'&&post.kind!=='commentary')return;
+    lastShown.delete(key);lastShown.set(key,{id:post.id,words:[post.story.title,post.story.text].filter(Boolean).join(' ')});
+    if(lastShown.size>600)for(const old of lastShown.keys()){lastShown.delete(old);if(lastShown.size<=400)break;}
+  }
+  function keepOnScreen(key:string,element:HTMLElement){
+    const shown=lastShown.get(key);lastShown.delete(key);
+    if(!view||!shown?.words||element.hidden||element.hasAttribute('data-kept-replaced')||
+      !mayKeepLive(shown.id)||savedCovers(view.words(shown.id),shown.words))return false;
+    heldRows.hold(shown.id,element,shown.words);return true;
+  }
   return {get replica(){return peers;},get pictureShare(){return view?.pictureShare;},offers,purgeGuest,record,share,
     canSendContribution:(peer:string,frame:Parameters<NonNullable<typeof contributions>['canSend']>[1])=>contributions?.canSend(peer,frame)??false,
     attachmentScope:()=>contributions&&ctx&&o.valid()?ctx:undefined,
     accepts:()=>!!ctx&&!!contributions&&o.valid()&&(!!writer||!!o.ownerPeer()),
-    decide:(key:string,add:boolean)=>contributions?.decide(key,add)??Promise.resolve(false),layout:refreshLiveNodes,stop,
+    decide:(key:string,add:boolean)=>contributions?.decide(key,add)??Promise.resolve(false),layout:refreshLiveNodes,stop,keepOnScreen,
+    videoState:(id:string)=>view?.videoState(id),playVideo:(id:string)=>view?.playVideo(id)??false,
+    legacyCurrent:(id:string)=>display.newChat(id)||!!ctx?.privateKey&&!!journal&&!journal.has(id)||
+      link?.currentDisplay()===true&&display.includes(id),
     allowsLegacyMedia:(roomId:string,id:string)=>ctx?.roomId===roomId&&o.valid()&&
-      (ctx.privateKey?!!journal&&!journal.has(id):replica?.isCurrentHead(manifest)===true&&membership.includes(id)),
-    visibleReply:(e:FeedEntry)=>!ctx||!e.parent||(ctx.privateKey?!journal?.has(textPost(e).id):membership.includes(textPost(e).id)||currentChat(e)),
+      (ctx.privateKey?!!journal&&!journal.has(id):link?.currentDisplay()===true&&display.includes(id)),
+    visibleReply:(e:FeedEntry)=>(!ctx&&!readerWaiting())||!e.parent||(ctx?.privateKey?!journal?.has(textPost(e).id):display.includes(textPost(e).id)||currentChat(e)),
     pause:()=>view?.pause(),syncSound:()=>view?.syncSound(),refresh:()=>replica?.refresh().catch(report),
     preferenceChanged(){const p=currentPageConnection();if(!p||p.privateKey||keeperBridge())return;if(!o.storage()){void purgeGuest(p.roomId).catch(report);return;}stop();void activate(p).catch(report);}};
 }

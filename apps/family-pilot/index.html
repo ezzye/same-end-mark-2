@@ -535,6 +535,11 @@ body.room-story:not(.room-host) #room-home {display:inline-flex;align-items:cent
 .composer-privacy summary {cursor:pointer;font-size:.85rem}
 @media(max-width:919px){body.room-story:not(.room-host) #room-feed .composer .composer-name{grid-column:1}#room-home{order:3}.composer-privacy{order:4}}
 @media(max-width:600px){#room-home-dialog{width:100%;max-width:100%;height:100%;max-height:100%;border:0;border-radius:0;margin:0}}
+.se-entry-join{flex-basis:100%;display:flex;flex-wrap:wrap;align-items:center;gap:0 1.2rem;margin:0 0 0 1.7rem;padding:0;border:0;min-inline-size:0;font-size:.92rem;line-height:1.4}
+.se-entry-join[hidden]{display:none!important}
+.se-entry-join legend{padding:0;font-weight:600}
+.se-entry-join label{display:inline-flex;align-items:center;gap:.45rem;min-height:44px}
+@media(max-width:600px){.se-entry-join{flex-direction:column;align-items:flex-start}}
 .se-entry-cover{display:flex;align-items:center;gap:.6rem;font-size:.92rem;line-height:1.4;flex-basis:100%}.se-entry-cover[hidden]{display:none!important}.se-entry-cover input{flex-shrink:0}
 </style>
 <style id="unified-design">
@@ -695,7 +700,11 @@ body.room-story #room-rail{padding:0 12px 12px;border-radius:0 0 12px 12px}
     <p>Keep posts from the tabs you share. Your owner key stays in this browser profile. If you lose this profile or its disk, you can lose your page. Friends who choose to keep a copy can show it to invited visitors while you are away.</p>
 
     <label>Page name <input id="page-name" type="text" maxlength="80" placeholder="My page"></label>
-    <label><input id="page-list-public" type="checkbox"> List this page on Home so anyone can join</label>
+    <label><input id="page-list-public" type="checkbox"> Show this page on Home</label>
+    <fieldset id="page-join" class="se-entry-join" hidden><legend>From Home</legend>
+     <label><input type="radio" name="page-join" value="open" checked> Anyone can join</label>
+     <label><input type="radio" name="page-join" value="ask"> People ask me first</label>
+    </fieldset>
     <button id="page-create" type="button" disabled>Create a lasting page</button>
     <div id="keeper-attach-controls" hidden><label>Private page invitation <input id="keeper-invitation" type="url" autocomplete="off"></label>
       <button id="keeper-attach" type="button">Keep this page on this computer</button>
@@ -710,7 +719,11 @@ body.room-story #room-rail{padding:0 12px 12px;border-radius:0 0 12px 12px}
   <div class="se-start-row"><div id="host-start-controls" class="hero-actions hidden">
   <button id="start-chat" disabled>Start a room</button>
   <button id="share-create" disabled>Start with a tab</button>
-  <label class="se-entry-cover"><input id="entry-public" type="checkbox" checked> List this room on Home so anyone can join</label>
+  <label class="se-entry-cover"><input id="entry-public" type="checkbox" checked> Show this room on Home</label>
+  <fieldset id="entry-join" class="se-entry-join"><legend>From Home</legend>
+   <label><input type="radio" name="entry-join" value="open" checked> Anyone can join</label>
+   <label><input type="radio" name="entry-join" value="ask"> People ask me first</label>
+  </fieldset>
   <label class="se-entry-cover" id="entry-cover-setting" hidden><input id="entry-cover" type="checkbox" checked> Show a recent feed photo on my listed room’s public card</label>
   <p id="entry-device-hint" class="se-entry-note" hidden>You can host and chat on this device. To share a tab, use desktop Chrome or Edge.</p>
   <details class="se-setup"><summary>Hosting settings</summary><p>With shared sound, your device transcribes English. OpenAI or DeepSeek can use transcript text and editorial context to write updates and describe clips. Picture analysis runs on your device. Paid image reading is off. The 15p room-day budget applies to interpreting screen captures.</p><label><input id="entry-transcript" type="checkbox" checked> Share a local English transcript with the room</label><label><input id="entry-commentary" type="checkbox" checked> Use OpenAI or DeepSeek for commentary</label><label><input id="entry-captions" type="checkbox" checked> Use OpenAI or DeepSeek for clip descriptions</label><label><input id="entry-score" type="checkbox" checked> <span id="entry-score-label">Read the scoreboard or round number on this device</span></label><label><input id="entry-export" type="checkbox" checked> Allow room members to share selected media from my tab outside the room</label><label><input id="entry-cloud" type="checkbox" checked> Prepare smaller clips using paid cloud processing when available</label><p class="small">People with an invitation can join even when the room is off the homepage.</p><label>Source note (optional)<input id="homepage-source-note" type="text" autocomplete="off" aria-describedby="homepage-source-note-help" placeholder="What are you sharing?"><span id="homepage-source-note-help" class="small" role="status"></span></label></details>
@@ -799,13 +812,17 @@ body.room-story #room-rail{padding:0 12px 12px;border-radius:0 0 12px 12px}
     <label>About this room<textarea name="description" maxlength="400" required></textarea></label>
     <label>Host display name<input name="host" maxlength="60" required></label>
     <label><input name="listed" type="checkbox"> Show this room on the homepage</label>
+    <fieldset id="directory-join-setting" class="se-entry-join"><legend>From the homepage</legend>
+     <label><input type="radio" name="join" value="open" checked> Anyone can join</label>
+     <label><input type="radio" name="join" value="ask"> People ask me first</label>
+    </fieldset>
     <label id="directory-cover-setting" hidden><input name="cover" type="checkbox"> Show the latest feed photo on my public room card, including while I’m away</label>
     <button type="submit" id="directory-save">Save listing</button>
     <button type="button" id="directory-unlist" class="secondary">Hide from homepage</button>
   </form>
   <p class="small">Hiding the listing removes its homepage link. Invitations and links shared by members can still work.</p>
   <h3>Member and post links</h3>
-  <p id="direct-links-help" class="small">Turning these links off makes homepage visitors request an invitation. Your room invitation below still works.</p>
+  <p id="direct-links-help" class="small">These are the links members copy from the room and its posts. Turning them off makes homepage visitors ask first even if you selected “Anyone can join”. Your room invitation below still works.</p>
   <p id="direct-links-status" role="status"></p>
   <button type="button" id="direct-links-revoke" class="secondary" aria-describedby="direct-links-help">Turn off member and post links</button>
   <button type="button" id="direct-links-enable" class="secondary" aria-describedby="direct-links-help">Enable new member and post links</button>

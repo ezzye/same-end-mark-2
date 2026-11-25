@@ -4,6 +4,7 @@ import {findSavedPost} from './kept-page-share';
 import {savedPostShare,type SavedShareHooks} from './saved-post-dialog';
 import {showPostText} from './post-text';
 import {LIMIT} from './kept-page-replica-wire';
+import {STALE_LIMIT_MS} from './feed-display';
 import {SAVED_POST} from './shared-post-reference';
 
 type Action='keep'|'unkeep'|'remove'|'session';
@@ -19,21 +20,25 @@ type Options=SavedShareHooks & {roomId:string;
 };
 const el=<T extends keyof HTMLElementTagNameMap>(tag:T,words='')=>{const e=document.createElement(tag);e.textContent=words;return e;};
 function button(words:string,run:()=>void){const b=el('button',words);b.type='button';b.className='secondary';b.onclick=run;return b;}
-type Card={el:HTMLLIElement;media:HTMLElement;entry:PageEntry;story:PageStory;url?:string;loading?:boolean;dispose:()=>void};
-type PlaybackRequest={card:Card;abort:AbortController;player?:HTMLMediaElement};
+type Card={el:HTMLLIElement;media:HTMLElement;entry:PageEntry;story:PageStory;url?:string;loading?:boolean;waitingSince?:number;dispose:()=>void};
+type PlaybackRequest={card:Card;abort:AbortController;player?:HTMLMediaElement;resumeWhenVerified?:boolean};
 export function createPageView(o:Options) {
  const preserveReading=o.preserveReading??(change=>change());
  let version=0,closed=false,page:PageManifest|null=null,windowSize=64,playing:HTMLMediaElement|null=null;
  // The viewer's choice owns the row, including the wait for its verified bytes.
  let selection:PlaybackRequest|undefined;
  const clipLinks=new Map<string,HTMLButtonElement>();
+ let replacementTimer:ReturnType<typeof setTimeout>|undefined;
  const cards=new Map<string,Card>(), cached=new Map<string,PageStory>(), tools=new Map<string,HTMLDetailsElement>();
- let live=new Map<string,HTMLElement>();
+ let live=new Map<string,HTMLElement>(),inactiveLive=new Set<HTMLElement>();
  let held=new Set<string>(),inventoryScope='',readingInventory=false,inventoryDirty=false;
  let selectedId:string|undefined,selectedRef='',scrolled=false,searchEpoch=0,searchKey='';
  let marked:HTMLElement|undefined;
- const sharing=savedPostShare({...o,read:o.asset,current:entry=>!closed&&o.currentDisplay?.()!==false&&!!page?.entries.some(e=>e.id===entry.id&&e.hash===entry.hash&&
-   (e.assets??[]).join(',')===(entry.assets??[]).join(','))});
+ const files=(e:PageEntry)=>(e.assets??[]).join(',');
+ const displayCurrent=()=>!closed&&o.currentDisplay?.()!==false;
+ const currentEntry=(entry:PageEntry)=>displayCurrent()&&!!page?.entries.some(e=>
+   e.id===entry.id&&e.hash===entry.hash&&files(e)===files(entry));
+ const sharing=savedPostShare({...o,read:o.asset,current:currentEntry});
  function windowEntries(m:PageManifest|null){
    const visible=m?.entries.slice(-windowSize)??[];
    const pinned=[selectedId,selection?.card.entry.id].filter(id=>id&&!visible.some(e=>e.id===id));
@@ -79,6 +84,9 @@ export function createPageView(o:Options) {
    if(player && playing===player){playing=null;o.sound(null);}
    if(card.url){URL.revokeObjectURL(card.url);card.url=undefined;}
    showPlay(card);
+   if(!closed&&page?.entries.some(entry=>entry.id===card.entry.id&&changed(card,entry))){
+     queueMicrotask(()=>{if(!closed&&cards.get(card.entry.id)===card)void update(page);});
+   }
    if(!windowEntries(page).some(entry=>entry.id===card.entry.id)){
      card.el.hidden=true;
      live.get(card.entry.id)?.removeAttribute('data-kept-replaced');
@@ -102,7 +110,6 @@ export function createPageView(o:Options) {
  const observer=typeof IntersectionObserver==='function'?new IntersectionObserver(items=>{
    for(const item of items)if(item.isIntersecting){const card=cards.get((item.target as HTMLElement).dataset.savedPost!);if(card)void loadPicture(card);}
  },{rootMargin:'160px'}):undefined;
- const displayCurrent=()=>!closed&&o.currentDisplay?.()!==false;
  const updating='The page is updating. Try again shortly.';
  function pictureEntry(id:string){
    if(!displayCurrent())return;
@@ -117,7 +124,7 @@ export function createPageView(o:Options) {
        try{
          const words=cached.get(entry.hash);
          const bytes=words?null:await o.readPost(id,true);
-         if(pictureEntry(id)?.hash!==entry.hash)return;
+         if(!currentEntry(entry))return;
          const story=words??(bytes?decodeStory(bytes):undefined);
          if(story?.mime==='image/jpeg'){sharing.open(entry,story);return;}
        }catch{/* Keep the current page and invite a retry. */}
@@ -127,7 +134,7 @@ export function createPageView(o:Options) {
    },
  };
  async function mediaUrl(card:Card,current:()=>boolean,localOnly=false,signal?:AbortSignal){
-   if(!displayCurrent())throw Error(updating);
+   if(!currentEntry(card.entry))throw Error(updating);
    if(card.url)return card.url;
    const missing='This file is waiting for a peer. Try again when someone with a copy is here.';
    const parts:ArrayBuffer[]=[];
@@ -148,7 +155,7 @@ export function createPageView(o:Options) {
      if(!bytes)throw Error(missing);
      append(bytes);
    }
-   if(!displayCurrent())throw Error(updating);
+   if(!currentEntry(card.entry))throw Error(updating);
    card.url=URL.createObjectURL(new Blob(parts,{type:card.story.mime}));
    return card.url;
  }
@@ -175,7 +182,7 @@ export function createPageView(o:Options) {
  function readiness(card:Card){
    const play=card.media.querySelector<HTMLButtonElement>(':scope > button[data-saved-play]');
    if(!play)return;
-   const video=card.story.mime==='video/mp4',current=displayCurrent();
+   const video=card.story.mime==='video/mp4',current=currentEntry(card.entry);
    const ready=current&&allHeld(card),reachable=current&&o.reachable();
    const words=ready?'':!current?'Page updating':reachable?'Copy not confirmed. Press to check.':'Waiting for someone with a copy';
    const detail=card.media.querySelector<HTMLElement>(':scope > .kept-media-status');
@@ -199,9 +206,37 @@ export function createPageView(o:Options) {
      }
    });
  }
+ function authorityChanged(){
+   if(closed)return;
+   if(!displayCurrent()){
+     if(selection?.player){
+       const player=selection.player;
+       selection.resumeWhenVerified ||= !player.paused;
+       player.inert=true;
+       player.pause();
+       if(playing===player){playing=null;o.sound(null);}
+     }else releasePlayback();
+     sharing.close();
+   }else if(selection){
+     const {card:{entry:old},player,resumeWhenVerified}=selection;
+     if(!page?.entries.some(entry=>entry.id===old.id&&files(entry)===files(old)))releasePlayback();
+     else if(player?.inert){
+       player.inert=false;selection.resumeWhenVerified=false;
+       if(resumeWhenVerified)void player.play().catch(()=>{});
+     }
+   }
+   liveAuthority();
+   paintAvailability();
+ }
+ function liveAuthority(){
+   const inactive=new Set(displayCurrent()?[]:live.values());
+   for(const row of inactiveLive)if(!inactive.has(row)&&!('heldRow' in row.dataset))row.inert=false;
+   for(const row of inactive)row.inert=true;
+   inactiveLive=inactive;
+ }
  function availability(){
    if(closed)return;
-   paintAvailability();
+   authorityChanged();
    inventoryDirty=true;
    if(readingInventory)return;
    readingInventory=true;
@@ -218,7 +253,7 @@ export function createPageView(o:Options) {
    })();
  }
  async function playSaved(card:Card){
-   if(!displayCurrent()){say(updating);return;}
+   if(!currentEntry(card.entry)){say(updating);return;}
    releasePlayback();
    const request:PlaybackRequest={card,abort:new AbortController()};
    selection=request;
@@ -231,13 +266,13 @@ export function createPageView(o:Options) {
    try{
      const url=await mediaUrl(card,current,false,request.abort.signal);
      if(!url||!current())return;
-     if(!displayCurrent())throw Error(updating);
+     if(!currentEntry(card.entry))throw Error(updating);
      const player=isVideo?el('video'):el('audio');
      request.player=player;
      player.controls=true;player.setAttribute('playsinline','');player.setAttribute('controlsList','nodownload');
      player.preload='metadata';player.muted=o.muted();
      player.addEventListener('play',()=>{
-       if(!current()||!displayCurrent()){player.pause();return;}
+       if(!current()||!displayCurrent()||!page?.entries.some(entry=>entry.id===card.entry.id&&files(entry)===files(card.entry))){player.pause();return;}
        if(player.paused)return;
        playing=player;o.sound(player);player.muted=o.muted();
      });
@@ -286,6 +321,24 @@ export function createPageView(o:Options) {
    }
    return card;
  }
+ const changed=(card:Card,e:PageEntry)=>card.entry.hash!==e.hash||files(card.entry)!==files(e);
+ // Swap a changed post for its new version in one step, so the reader never sees a gap.
+ function replace(old:Card,e:PageEntry,s:PageStory){
+   const sameFile=files(old.entry)===files(e)&&old.story.mime===s.mime;
+   if(sameFile&&selection?.card===old)return;
+   const next=make(e,s);
+   if(sameFile&&old.url&&s.mime==='image/jpeg'){
+     next.url=old.url;old.url=undefined;
+     const img=el('img');img.alt=s.text||'Photo from the programme';img.src=next.url;next.media.replaceChildren(img);
+   }
+   next.el.hidden=old.el.hidden;
+   if(old.el.isConnected)old.el.replaceWith(next.el);
+   cards.set(e.id,next);old.dispose();
+ }
+ function savedVideo(id:string){
+   const card=cards.get(id);
+   return card?.story.mime==='video/mp4'&&card.entry.assets?.length&&currentEntry(card.entry)?card:undefined;
+ }
  function arrange(){
    if(!page||closed)return;
    let anchor:HTMLElement|null=null;
@@ -297,7 +350,8 @@ export function createPageView(o:Options) {
    for(let i=0;i<entries.length;i++){
      const e=entries[i],normal=live.get(e.id);
      const saved=cards.get(e.id);
-     const preferFile=!!saved?.story.mime&&(selection?.card===saved||!o.liveMedia(e.id));
+     const visiblePoster=normal&&!normal.hidden&&normal.querySelector('figure:not([hidden]) img[data-video-poster][src]');
+     const preferFile=!!saved?.story.mime&&(selection?.card===saved||!o.liveMedia(e.id)&&!visiblePoster);
      if(normal)normal.toggleAttribute('data-kept-replaced',preferFile);
      const display=normal&&!normal.hidden&&!preferFile?normal:saved?.el;
      if(saved&&display!==saved.el)saved.el.hidden=true;
@@ -336,22 +390,45 @@ export function createPageView(o:Options) {
    }
    mark(target);
  }
+ function checkReplacements(){
+   clearTimeout(replacementTimer);replacementTimer=undefined;
+   const now=Date.now();
+   let next=Infinity;
+   preserveReading(()=>{
+     for(const [id,card] of cards){
+       if(card.waitingSince===undefined)continue;
+       const left=card.waitingSince+STALE_LIMIT_MS-now;
+       if(left>0){next=Math.min(next,left);continue;}
+       card.dispose();cards.delete(id);
+     }
+   });
+   if(next<Infinity)replacementTimer=setTimeout(checkReplacements,next);
+ }
  async function update(next:PageManifest|null){
    const generation=++version;page=next;sharedEntry(next);if(!next)mark();
    const entries=windowEntries(next),wanted=new Map(entries.map(e=>[e.id,e]));
    const scope=(next?.hash??'')+' '+entries.map(e=>e.id).join(' ');
-   if(scope!==inventoryScope){inventoryScope=scope;availability();}
+   if(scope!==inventoryScope){inventoryScope=scope;availability();}else authorityChanged();
    preserveReading(()=>{
-    for(const [id,card] of cards)if(wanted.get(id)?.hash!==card.entry.hash||(wanted.get(id)?.assets??[]).join(',')!==(card.entry.assets??[]).join(',')){card.dispose();cards.delete(id);}
+    // A post that changed stays on screen until its new words are in hand (see replace).
+    for(const [id,card] of cards){
+      const entry=wanted.get(id);
+      if(!entry){card.dispose();cards.delete(id);}
+      else if(changed(card,entry))card.waitingSince??=Date.now();
+      else card.waitingSince=undefined;
+    }
     for(const [id,link] of clipLinks)if(!wanted.has(id)){link.remove();clipLinks.delete(id);}
     for(const [id,menu] of tools)if(!wanted.has(id)){menu.remove();tools.delete(id);}
     const hashes=new Set(entries.map(e=>e.hash));for(const hash of cached.keys())if(!hashes.has(hash))cached.delete(hash);
     more.hidden=!next||next.entries.length<=windowSize;
    });
+   checkReplacements();
    for(const e of [...entries].reverse()){
      let story=cached.get(e.hash);
      if(!story){try{const bytes=await o.readPost(e.id,e.id===selectedId);if(closed||generation!==version)return;if(!bytes)continue;story=decodeStory(bytes);cached.set(e.hash,story);}catch{continue}}
-     if(!cards.has(e.id))cards.set(e.id,make(e,story));
+     const shown=cards.get(e.id);
+     if(!shown)cards.set(e.id,make(e,story));
+     else if(changed(shown,e)){const next=story;preserveReading(()=>replace(shown,e,next));}
      const card=cards.get(e.id)!;
      if(story.mime==='image/jpeg'&&card.el.isConnected&&!card.el.hidden&&!card.url){
        const box=card.el.getBoundingClientRect();if(box.bottom>=-160&&box.top<=innerHeight+160)void loadPicture(card);
@@ -361,6 +438,10 @@ export function createPageView(o:Options) {
    }
    if(generation===version)preserveReading(arrange);
  }
- return {update,availability,say,storage,pause,syncSound,pictureShare,live(nodes:Map<string,HTMLElement>){live=nodes;arrange();},
-   close(){closed=true;version++;searchEpoch++;sharing.close();mark();observer?.disconnect();pause();for(const c of cards.values())c.dispose();for(const menu of tools.values())menu.remove();for(const link of clipLinks.values())link.remove();for(const e of live.values()){e.removeAttribute('data-kept-replaced');e.querySelector(':scope > .kept-session')?.remove();}more.remove();o.controls.replaceChildren();o.controls.hidden=true;}};
+ return {update,availability,authorityChanged,say,storage,pause,syncSound,pictureShare,
+   videoState(id:string){const card=savedVideo(id);return card?{local:allHeld(card),available:o.reachable()}:undefined;},
+   playVideo(id:string){const card=savedVideo(id);if(!card||!allHeld(card)&&!o.reachable())return false;void playSaved(card);return true;},
+   words(id:string){const card=cards.get(id);return card?[card.story.title,card.story.text].filter(Boolean).join(' '):undefined;},
+   live(nodes:Map<string,HTMLElement>){live=nodes;liveAuthority();arrange();},
+   close(){clearTimeout(replacementTimer);for(const row of inactiveLive)if(!('heldRow' in row.dataset))row.inert=false;inactiveLive.clear();closed=true;version++;searchEpoch++;sharing.close();mark();observer?.disconnect();pause();for(const c of cards.values())c.dispose();for(const menu of tools.values())menu.remove();for(const link of clipLinks.values())link.remove();for(const e of live.values()){e.removeAttribute('data-kept-replaced');e.querySelector(':scope > .kept-session')?.remove();}more.remove();o.controls.replaceChildren();o.controls.hidden=true;}};
 }

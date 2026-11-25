@@ -35,8 +35,11 @@ export function captureTimelineScroll(container:HTMLElement,candidates:readonly 
   const hitFloatingControl=latest?.dataset?.floating==='true'&&(hit===latest||!!hit&&latest.contains(hit));
   if(!hitFloatingControl&&!willDisappear(hit)){
    const inPanel=!!hit&&!!panel?.contains(hit);
-   const row=inPanel?visible.find(item=>item.node===hit||item.node.contains(hit!))?.node:undefined;
    const structural=hit?.matches?.('#session-panel,#room-main,#room-feed,#room-stream,#room-rail,#room-timeline');
+   // A retained row is still readable, even while inert makes hit testing skip it.
+   const retained=(!hit||structural)?visible.find(({node,rect})=>
+    node.hasAttribute?.('inert')&&rect.top<=centre&&rect.bottom>=centre&&rect.left<=centreX&&rect.right>=centreX):undefined;
+   const row=(inPanel?visible.find(item=>item.node===hit||item.node.contains(hit!))?.node:undefined)??retained?.node;
    const external=surface==='document'&&inPanel&&hit&&!container.contains(hit)&&!structural&&!isPersistentComposerControl(container,hit)?hit:undefined;
    const node=row||external,rect=node?.getBoundingClientRect();
    const centreReader=node?.isConnected&&rect&&rect.height>0&&rect.top<=centre&&rect.bottom>=centre?{node,rect}:undefined;

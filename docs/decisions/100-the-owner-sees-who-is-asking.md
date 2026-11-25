@@ -11,6 +11,8 @@
 
 The count comes from the existing review endpoint, polled every ten seconds while the tab is visible. Accepted answers render the coordinator response immediately. Decisions are sent in order, and both buttons stay disabled while an answer is queued or sending. Older polls and responses from a previous room session cannot replace an accepted answer or repopulate the cards after leaving.
 
+The room and lasting-page setup forms let the host choose **Anyone can join** or **People ask me first** when showing a room on Home. The same setting is editable in **Room access**. This controls admission from the directory. Member and post links keep their own settings. While the current coordinator cannot reveal the saved choice for an away room, the form requires an explicit choice before it writes.
+
 ## Code
 
 `src/join-requests.ts` holds the cards, their words and the count. `room-directory.ts` fetches and reports through a `requestsChanged` option; `app.ts` shows the notice.

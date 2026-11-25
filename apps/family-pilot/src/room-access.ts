@@ -35,7 +35,7 @@ const visibilityMessage: Record<Visibility, string> = {
   checking: 'Checking the homepage…',
   'off-homepage': 'This room is hidden from the homepage.',
   join: 'Listed on the homepage. Anyone can join while you’re here.',
-  request: 'Listed on the homepage. Visitors must request an invitation.',
+  request: 'Listed on the homepage. Visitors ask to join and you answer under “People asking to join”.',
   'host-away': 'Listed on the homepage. Visitors can join after you return.',
   'waiting-for-share': 'Listed on the homepage. Visitors can join after you share a tab.',
   unknown: 'Could not confirm homepage visibility. Check again.',
@@ -74,6 +74,13 @@ export function mountHostRoomAccess({document, origin, request, onTitle, closeSh
   const cover = input('cover') as HTMLInputElement | null;
   let coverKnown = false;
   const listed = input('listed') as HTMLInputElement | null;
+  const openChoice = form?.querySelector?.<HTMLInputElement>('input[name="join"][value="open"]');
+  const askChoice = form?.querySelector?.<HTMLInputElement>('input[name="join"][value="ask"]');
+  const joinSetting = element('directory-join-setting');
+  function showJoinChoice(ask?: boolean) {
+    if (openChoice) openChoice.checked = ask === false;
+    if (askChoice) askChoice.checked = ask === true;
+  }
   const save = element<HTMLButtonElement>('directory-save');
   const hide = element<HTMLButtonElement>('directory-unlist');
   const revoke = element<HTMLButtonElement>('direct-links-revoke');
@@ -81,7 +88,7 @@ export function mountHostRoomAccess({document, origin, request, onTitle, closeSh
   const refresh = element<HTMLButtonElement>('room-access-refresh');
   let connection: Host | undefined;
   let knownPrivateRoom = '';
-  let hostInRoom = false;
+  let hostInRoom = false, loadingForm = false;
   let visibility: Visibility = 'checking', links: LinkSetting = 'checking';
   let revision = 0, linkEpoch = 0;
   const pending = new Set<string>();
@@ -100,7 +107,9 @@ export function mountHostRoomAccess({document, origin, request, onTitle, closeSh
     show('room-visibility', visibilityLabel[visibility]);
     show('directory-host-status', listingMessage);
     show('direct-links-status', linkMessage);
-    for (const action of [save, hide, revoke, enable, refresh, listed, ...listingFields.map(input)]) if (action) action.disabled = !connection || busy;
+    for (const action of [save, hide, revoke, enable, refresh, listed, ...listingFields.map(input)]) if (action) action.disabled = !connection || busy || loadingForm;
+    for (const choice of [openChoice, askChoice]) if (choice) choice.disabled = !connection || busy || loadingForm || !listed?.checked;
+    if (joinSetting) joinSetting.hidden = !listed?.checked;
     if (cover) cover.disabled = !connection || busy || !coverKnown || !listed?.checked || links === 'disabled';
     const coverSetting = element('directory-cover-setting');
     if (coverSetting) coverSetting.hidden = !coverSupported();
@@ -109,6 +118,7 @@ export function mountHostRoomAccess({document, origin, request, onTitle, closeSh
   }
   function selectListing(selected: boolean) {
     if (listed) listed.checked = selected;
+    if (openChoice) openChoice.required = selected;
     for (const name of listingFields) {
       const field = input(name);
       if (field) field.required = selected;
@@ -145,12 +155,16 @@ export function mountHostRoomAccess({document, origin, request, onTitle, closeSh
   }
   async function readLinks(host: Host, version: number) {
     let setting: LinkSetting = 'unknown';
+    let ask: boolean | undefined;
     try {
       const data = await hostRequest(host, {action: 'direct-status'});
-      if (data && typeof data === 'object' && 'enabled' in data && typeof data.enabled === 'boolean')
+      if (data && typeof data === 'object' && 'enabled' in data && typeof data.enabled === 'boolean') {
         setting = data.enabled ? 'enabled' : 'disabled';
+        if ('openDirect' in data && typeof data.openDirect === 'boolean') ask = !data.openDirect;
+      }
     } catch {}
     if (host === connection && revision === version) links = setting;
+    return ask;
   }
   function setCoverState(host: Host, value: unknown, updateForm: boolean) {
     if (!coverSupported()) return;
@@ -165,14 +179,25 @@ export function mountHostRoomAccess({document, origin, request, onTitle, closeSh
     try { value = await hostRequest(host, {action:'cover-status'}); } catch {}
     if (host === connection && version === revision) setCoverState(host,value,updateForm);
   }
+  function applySavedJoinChoice(configuredAsk?: boolean) {
+    const verifiedAsk = visibility === 'join' ? false : visibility === 'request' && links === 'enabled' ? true : undefined;
+    showJoinChoice(visibility === 'off-homepage' ? false : configuredAsk ?? verifiedAsk);
+  }
   async function check(updateForm = false) {
     const host = connection;
     if (!host || pending.has(host.roomId)) return;
+    loadingForm = loadingForm || updateForm;
+    const load = loadingForm;
     const version = ++revision;
     visibility = links = 'checking';
     render();
-    await Promise.all([readListing(host, version, updateForm), readLinks(host, version), readCover(host,version,updateForm)]);
-    if (host === connection && revision === version) render();
+    const [, configuredAsk] = await Promise.all([
+      readListing(host, version, load), readLinks(host, version), readCover(host, version, load)
+    ]);
+    if (host !== connection || revision !== version) return;
+    if (load || (!openChoice?.checked && !askChoice?.checked)) applySavedJoinChoice(configuredAsk);
+    loadingForm = false;
+    render();
   }
   async function write(host: Host, body: object & {action: string}, isLinkWrite: boolean, value?: Listing) {
     if (connection !== host || pending.has(host.roomId) || withdrawing.has(host.roomId)) return;
@@ -236,10 +261,11 @@ export function mountHostRoomAccess({document, origin, request, onTitle, closeSh
       else if (connection?.roomId === host.roomId) void check(true);
     }
   }
-  function saveListing(value?: Listing, coverEnabled = coverKnown && cover ? cover.checked : undefined) {
+  /** ask: homepage visitors request to join and the owner answers; otherwise the card lets anyone in. */
+  function saveListing(value?: Listing, coverEnabled = coverKnown && cover ? cover.checked : undefined, ask = askChoice?.checked === true) {
     const host = connection;
     if (!host) return;
-    const body = value ? {action: 'listing', listed: true, openDirect: true, ...value, ...(coverSupported() && coverEnabled !== undefined ? {coverEnabled:links !== 'disabled' && coverEnabled} : {})} : {action: 'listing', listed: false};
+    const body = value ? {action: 'listing', listed: true, openDirect: !ask, ...value, ...(coverSupported() && coverEnabled !== undefined ? {coverEnabled:links !== 'disabled' && coverEnabled} : {})} : {action: 'listing', listed: false};
     return write(host, body, false, value);
   }
 
@@ -271,10 +297,11 @@ export function mountHostRoomAccess({document, origin, request, onTitle, closeSh
       }
     },
     refreshAvailability: () => check(),
-    async connect(host: Host, listNewRoom?: boolean, pageTitle?:string) {
+    async connect(host: Host, listNewRoom?: boolean, pageTitle?:string, askToJoin = false) {
       if (listNewRoom === false) knownPrivateRoom = host.roomId;
       else if (knownPrivateRoom !== host.roomId) knownPrivateRoom = '';
       coverKnown = false;
+      loadingForm = false;
       onCover();
       connection = host;
       hostInRoom = true;
@@ -283,10 +310,13 @@ export function mountHostRoomAccess({document, origin, request, onTitle, closeSh
         await check(true);
       } else if (listNewRoom) {
         links = 'checking';
-        await saveListing(pageTitle?{...defaultListing,title:pageTitle}:defaultListing,!pageTitle&&element<HTMLInputElement>('entry-cover')?.checked === true);
+        showJoinChoice(askToJoin);
+        await saveListing(pageTitle?{...defaultListing,title:pageTitle}:defaultListing,!pageTitle&&element<HTMLInputElement>('entry-cover')?.checked === true,askToJoin);
       } else {
         const version = ++revision;
         coverKnown = true;
+        selectListing(false);
+        showJoinChoice(false);
         if (cover) cover.checked = false;
         visibility = 'off-homepage';
         links = 'checking';
@@ -297,6 +327,7 @@ export function mountHostRoomAccess({document, origin, request, onTitle, closeSh
     },
     disconnect(reset = false) {
       connection = undefined;
+      loadingForm = false;
       coverKnown = false;
       onCover();
       revision++;

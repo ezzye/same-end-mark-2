@@ -112,6 +112,7 @@ async function readerAndOwner(t,options={}){
   for(const [id,other,store] of [['a','b',a],['b','a',b]])replicas[id]=createKeptPageReplica({
     roomId,sourceKey:source,store,engine:engine(id),current:()=>true,canReceive:()=>true,canServe:()=>id==='a',holdMs:options.holdMs,
     readHead:async()=>id==='b'?readerHead():headFor(published),
+    unavailable:kind=>{if(id==='b')options.onUnavailable?.(kind);},
     send(_peer,raw){if(reachable)later(()=>replicas[other].receive(id,raw));return true;},
     changed(page){if(id==='b'){const last=shown.at(-1),now=page?page.revision:null;if(last!==now&&(shown.length||now!==null))shown.push(now);}}});
   t.after(()=>{for(const r of Object.values(replicas))r.close();for(const job of jobs)clearTimeout(job);});
@@ -124,6 +125,23 @@ async function readerAndOwner(t,options={}){
     failHead(error){readerHead=()=>{throw error;};},
   };
 }
+test('authority loss reports waiting before the old display deadline and definitive loss reports gone',async t=>{
+  const events=[];
+  const f=await readerAndOwner(t,{first:[['a','last good text']],holdMs:800,onUnavailable:kind=>events.push(kind)});
+  f.failHead(Error('control temporarily unreachable'));
+  await assert.rejects(f.reader.refresh(),/unreachable/);
+  assert.deepEqual(events,['waiting']);
+  assert.deepEqual(f.shown,[1],'the separate authority event does not clear the legacy display');
+  assert.equal(f.reader.isCurrentHead(f.first),false);
+  f.setHead(f.headFor(f.first));
+  await f.reader.refresh();
+  assert.equal(f.reader.isCurrentHead(f.first),true);
+  f.setHead(null);
+  await f.reader.refresh();
+  assert.deepEqual(events,['waiting','gone']);
+  assert.equal(f.shown.at(-1),null);
+});
+
 test('a reader keeps the page on screen while the owner adds posts',async t=>{
   const f=await readerAndOwner(t,{first:[['a','first words'],['b','second words']]});
   let page=f.first;const notes=[f.note('a','first words'),f.note('b','second words')];
