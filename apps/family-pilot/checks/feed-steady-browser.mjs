@@ -90,9 +90,11 @@ async function open(name, url) {
     const session = await context.newCDPSession(page);
     await session.send('Emulation.setCPUThrottlingRate', {rate: cpu});
   }
-  const app = page.waitForResponse(response => response.url() === new URL('app.js', base).href);
-  await page.goto(url);
-  assert.equal(hash(await (await app).body()), report.appSha256, `${name}: wrong application build`);
+  const [app] = await Promise.all([
+    page.waitForResponse(response => response.url() === new URL('app.js', base).href),
+    page.goto(url),
+  ]);
+  assert.equal(hash(await app.body()), report.appSha256, `${name}: wrong application build`);
   return page;
 }
 const ready = page => page.waitForFunction(() => {
