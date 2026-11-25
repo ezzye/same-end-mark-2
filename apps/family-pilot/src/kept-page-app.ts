@@ -105,6 +105,7 @@ export function mountKeptPage(o:Options){
     manifest=display.page();
     if(!manifest)heldRows.clear();
     const updated=view?.update(manifest);
+    if(heldRows.size())refreshHeldLayout();
     void updated?.then(()=>{if(heldRows.size())refreshHeldLayout();}).catch(report);
     if(news.kind==='gone'||change==='changed'){o.archiveAuthorityChanged?.();o.render();}
   }

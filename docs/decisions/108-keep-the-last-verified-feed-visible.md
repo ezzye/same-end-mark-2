@@ -6,4 +6,6 @@ Use one display record for verified lists, an unavailable list and a confirmed l
 
 The retained view is for reading. A replacement, failed authority check or disconnected browser revokes media actions and transfers. A current post is checked against its signed entry and content hash before a returned read is used. If the same file is verified again, its paused player can resume the viewer’s existing choice at the same position. The last verified revision remains a lower bound across reconnects. Parts continue to use the peer transfer path in ADR-107.
 
+A reader’s lasting page displays historical chat through its verified list. New signed chat can appear ahead of that list, using its original issue time and the reader’s initial join time. A legacy frame carries no trustworthy creation time and can be either a replay or a new post. It appears when listed by the owner. Signed issue times still depend on the devices’ clocks.
+
 The browser matrix uses unique generated words and a synthetic picture and clip in a lasting page. It tests a real peer reconnection and a signed removal separately from simulated bandwidth and CPU constraints. See the device matrix for coverage beyond that run.
