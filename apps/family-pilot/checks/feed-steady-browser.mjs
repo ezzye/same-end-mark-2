@@ -229,7 +229,9 @@ try {
   await Promise.all(readers.map(async name => {
     const page = pages.get(name);
     await ready(page);
-    for (const words of [seed, transcript, editor, picture]) await row(page, words).waitFor();
+    for (const [kind, words] of [['chat',seed],['transcript',transcript],['Editor',editor],['photo',picture]]) {
+      await row(page, words).waitFor().catch(error=>{throw Error(name+': '+kind+' content did not arrive: '+safe(error));});
+    }
     await page.waitForFunction(id => [...document.querySelectorAll('#room-timeline > li')]
       .some(row => !row.hidden && !row.hasAttribute('data-kept-replaced') &&
         (row.dataset.clipId === id || row.dataset.savedPost === 'clip:' + id) && row.getClientRects().length), clipId);
