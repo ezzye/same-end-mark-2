@@ -286,6 +286,21 @@ export function createPageView(o:Options) {
    }
    return card;
  }
+ const files=(e:PageEntry)=>(e.assets??[]).join(',');
+ const changed=(card:Card,e:PageEntry)=>card.entry.hash!==e.hash||files(card.entry)!==files(e);
+ // Swap a changed post for its new version in one step, so the reader never sees a gap.
+ function replace(old:Card,e:PageEntry,s:PageStory){
+   const sameFile=files(old.entry)===files(e)&&old.story.mime===s.mime;
+   if(sameFile&&selection?.card===old)return;
+   const next=make(e,s);
+   if(sameFile&&old.url&&s.mime==='image/jpeg'){
+     next.url=old.url;old.url=undefined;
+     const img=el('img');img.alt=s.text||'Photo from the programme';img.src=next.url;next.media.replaceChildren(img);
+   }
+   next.el.hidden=old.el.hidden;
+   if(old.el.isConnected)old.el.replaceWith(next.el);
+   cards.set(e.id,next);old.dispose();
+ }
  function arrange(){
    if(!page||closed)return;
    let anchor:HTMLElement|null=null;
@@ -342,7 +357,8 @@ export function createPageView(o:Options) {
    const scope=(next?.hash??'')+' '+entries.map(e=>e.id).join(' ');
    if(scope!==inventoryScope){inventoryScope=scope;availability();}
    preserveReading(()=>{
-    for(const [id,card] of cards)if(wanted.get(id)?.hash!==card.entry.hash||(wanted.get(id)?.assets??[]).join(',')!==(card.entry.assets??[]).join(',')){card.dispose();cards.delete(id);}
+    // A post that changed stays on screen until its new words are in hand (see replace).
+    for(const [id,card] of cards)if(!wanted.has(id)){card.dispose();cards.delete(id);}
     for(const [id,link] of clipLinks)if(!wanted.has(id)){link.remove();clipLinks.delete(id);}
     for(const [id,menu] of tools)if(!wanted.has(id)){menu.remove();tools.delete(id);}
     const hashes=new Set(entries.map(e=>e.hash));for(const hash of cached.keys())if(!hashes.has(hash))cached.delete(hash);
@@ -351,7 +367,9 @@ export function createPageView(o:Options) {
    for(const e of [...entries].reverse()){
      let story=cached.get(e.hash);
      if(!story){try{const bytes=await o.readPost(e.id,e.id===selectedId);if(closed||generation!==version)return;if(!bytes)continue;story=decodeStory(bytes);cached.set(e.hash,story);}catch{continue}}
-     if(!cards.has(e.id))cards.set(e.id,make(e,story));
+     const shown=cards.get(e.id);
+     if(!shown)cards.set(e.id,make(e,story));
+     else if(changed(shown,e)){const next=story;preserveReading(()=>replace(shown,e,next));}
      const card=cards.get(e.id)!;
      if(story.mime==='image/jpeg'&&card.el.isConnected&&!card.el.hidden&&!card.url){
        const box=card.el.getBoundingClientRect();if(box.bottom>=-160&&box.top<=innerHeight+160)void loadPicture(card);

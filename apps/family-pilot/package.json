@@ -15,6 +15,7 @@
     "test:media": "node checks/media-continuous.mjs",
     "test:capture": "node checks/capture-browser.mjs",
     "test:app": "node checks/app-browser.mjs",
+    "test:steady": "node checks/feed-steady-browser.mjs",
     "verify": "npm run check && npm test && npm run test:peers",
     "test:startup": "node checks/startup-browser.mjs",
     "test:independent:unit": "node checks/independent-unit-suite.mjs",

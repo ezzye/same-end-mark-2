@@ -1,0 +1,37 @@
+// Runs inside each test page before the app. It watches the room feed the way a
+// reader does: a sentence that was on screen, went away and came back is a flash.
+(()=>{
+  const start=performance.now(),seen=new Map(),heights=[];let lastHeight=0,frames=0,longFrames=0,lastFrame=start;
+  const visible=e=>{for(let x=e;x&&x.id!=='room-timeline';x=x.parentElement)if(x.hidden||x.hasAttribute('data-kept-replaced'))return false;const r=e.getBoundingClientRect();return r.height>1&&r.width>1};
+  // Only the words of a post count: buttons, status lines and clocks change by design.
+  const WORDS='.card-body,.kept-text,.card-headline,.transcript-text,[data-entry-type="text"] p,[data-entry-type="transcript"] p,[data-entry-type="commentary"] p,figcaption,img,video';
+  const keyOf=e=>e.tagName==='IMG'||e.tagName==='VIDEO'?(e.currentSrc||e.getAttribute('src')?e.tagName+':'+(e.closest('li')?.dataset.savedPost||e.alt||'').slice(0,60):''):(e.textContent||'').trim().replace(/\s+/g,' ').slice(0,80);
+  function sample(){
+    const list=document.getElementById('room-timeline');if(!list)return;
+    const now=Math.round(performance.now()-start),present=new Set();
+    for(const e of list.querySelectorAll(WORDS)){if(e.closest('button,summary,details:not([open]),[role="status"],.stream-time,small'))continue;const k=keyOf(e);if(k.length<24||!visible(e))continue;present.add(k)}
+    for(const k of present){let s=seen.get(k);if(!s){s={on:false,log:[]};seen.set(k,s)}if(!s.on){s.on=true;s.log.push([now,1])}}
+    for(const [k,s] of seen)if(s.on&&!present.has(k)){s.on=false;s.log.push([now,0])}
+    const h=Math.round(list.getBoundingClientRect().height);if(h!==lastHeight){if(heights.length<5000)heights.push([now,h]);lastHeight=h}
+  }
+  const loop=t=>{frames++;if(t-lastFrame>120)longFrames++;lastFrame=t;sample();requestAnimationFrame(loop)};
+  const boot=()=>{new MutationObserver(sample).observe(document.documentElement,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['hidden','class','style','data-kept-replaced','src','open']});requestAnimationFrame(loop)};
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',boot);else boot();
+  // Stand-in for a slow link: this page's peer messages leave at a fixed rate after a delay.
+  const link=window.__feedLink;
+  if(link&&(link.kbps||link.latencyMs)){
+    const send=RTCDataChannel.prototype.send,queues=new WeakMap();
+    RTCDataChannel.prototype.send=function(data){
+      const size=typeof data==='string'?data.length:data.byteLength??data.size??0;let q=queues.get(this);if(!q){q={free:0};queues.set(this,q)}
+      const now=performance.now(),begin=Math.max(now+(link.latencyMs||0),q.free);q.free=begin+(link.kbps?size*8/link.kbps:0);
+      setTimeout(()=>{try{if(this.readyState==='open')Reflect.apply(send,this,[data])}catch{}},begin-now);
+    };
+  }
+  window.__feedSteady=()=>{
+    const flashes=[];
+    for(const [k,s] of seen)for(let i=1;i<s.log.length-1;i++)if(s.log[i][1]===0&&s.log[i+1][1]===1)flashes.push({words:k,goneAtMs:s.log[i][0],goneForMs:s.log[i+1][0]-s.log[i][0]});
+    let shrinks=0;for(let i=1;i<heights.length;i++)if(heights[i][1]<heights[i-1][1]-40)shrinks++;
+    return {sentences:seen.size,flashes,feedHeightChanges:heights.length,feedShrinks:shrinks,frames,longFrames,
+      posts:document.querySelectorAll('#room-timeline > li:not([hidden]):not([data-kept-replaced])').length};
+  };
+})();
