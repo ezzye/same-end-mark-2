@@ -4,13 +4,14 @@ Same End is a peer network, so a change has to be judged on several devices at o
 
 ## Tier 1: simulated devices (built, `npm run test:steady`)
 
-`apps/family-pilot/checks/feed-steady-browser.mjs` starts the test-mode coordinator, opens one sharer and five readers as separate browser contexts in one Chrome, and has the sharer make transcript lines, chat and Editor requests for `FEED_SECONDS` (default 100). `checks/feed-steady-probe.js` runs in every page and records each passage of words, picture and video in the room feed. **A passage that was on screen, went away and came back is a flash, and any flash fails the check.** It also counts feed shrinks and slow frames for information.
+`apps/family-pilot/checks/feed-steady-browser.mjs` starts the test-mode coordinator, opens one sharer and six readers as separate browser contexts in one Chrome, and has the sharer make transcript lines, chat and Editor requests for `FEED_SECONDS` (default 100). `checks/feed-steady-probe.js` runs in every page and follows every sentence, picture and video in the room feed, wherever it sits. **A sentence that was on screen, left the feed and came back is a flash, and any flash fails the check.** Half-way through, every other reader has its coordinator connection cut, as a phone changing network would. The record also counts feed shrinks, slow frames and held rows (ADR-107), and keeps a short trace of rows entering and leaving to explain a failure.
 
 | Name | Screen | Processor | Link (sending) |
 | --- | --- | --- | --- |
 | `iphone-size` | 390×844, touch | 2× slower | 4 Mbps, 40 ms |
 | `android-mid` | 412×915, touch | 4× slower | 1.5 Mbps, 80 ms |
 | `android-slow-3g` | 360×740, touch | 6× slower | 400 kbps, 300 ms |
+| `android-edge` | 360×740, touch | 6× slower | 150 kbps, 500 ms |
 | `macbook` | 1440×900 | full speed | 20 Mbps, 10 ms |
 | `windows-laptop` | 1366×768 | 3× slower | 8 Mbps, 30 ms |
 

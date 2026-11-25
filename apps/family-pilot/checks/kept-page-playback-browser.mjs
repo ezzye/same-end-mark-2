@@ -26,6 +26,7 @@ const available = new Set();
 const liveRows = new Map();
 const gates = new Map();
 const requests = [];
+const playbackSignals = [];
 const events = [];
 const sound = [];
 const clicks = [];
@@ -62,6 +63,7 @@ const entries = parts.map(({id, hash}, index) => ({
 }));
 const held = new Set(parts.map(part => part.hash));
 let reachable = true;
+let authorised = true;
 const manifest = {roomId, hash: 'a'.repeat(64), entries};
 for (const id of ids) {
   const row = document.createElement('li');
@@ -70,21 +72,27 @@ for (const id of ids) {
   list.append(row);
   liveRows.set(id, row);
 }
+const readAsset = hash => {
+  const part = parts.find(item => item.hash === hash);
+  if (!part) throw Error('Unexpected archive asset');
+  requests.push(part.id);
+  let queue = gates.get(part.id);
+  if (!queue) gates.set(part.id, queue = []);
+  return new Promise(resolve => queue.push(success => resolve(success ? part.bytes : null)));
+};
 const view = createPageView({
-  roomId, list, controls, owner: false,
+  roomId, list, controls, owner: false, currentDisplay: () => authorised,
   postLink: async () => '', archiveOwnWords: () => false,
   archiveSharedTarget: () => ({canScroll: () => false}),
   readPost: async id => new TextEncoder().encode(JSON.stringify({
     title: 'Earlier clip ' + id, text: '', session: '', by: 'Host', mime: 'video/mp4',
   })),
   held: async hashes => new Set(hashes.filter(hash => held.has(hash))), reachable: () => reachable,
-  asset: hash => {
-    const part = parts.find(item => item.hash === hash);
-    if (!part) throw Error('Unexpected archive asset');
-    requests.push(part.id);
-    let queue = gates.get(part.id);
-    if (!queue) gates.set(part.id, queue = []);
-    return new Promise(resolve => queue.push(success => resolve(success ? part.bytes : null)));
+  asset: readAsset,
+  async assets(entry, signal) {
+    playbackSignals.push(signal);
+    const bytes = await readAsset(entry.assets[0]);
+    return bytes ? [bytes] : null;
   },
   change: async () => {}, budget: async () => {},
   sound: player => sound.push(player ? idOf(player) : null),
@@ -94,7 +102,14 @@ const view = createPageView({
 view.live(liveRows);
 await view.update(manifest);
 window.fixture = {
-  requests, clicks, events, sound, video,
+  requests, clicks, events, sound, video, playbackSignals,
+  authorise(value) { authorised = value;view.authorityChanged(); },
+  async gone() {
+    for (const row of liveRows.values()) row.remove();
+    liveRows.clear();
+    view.live(new Map());
+    await view.update(null);
+  },
   media: id => video(id) ? snapshot(video(id)) : null,
   live(id) { available.add(id); view.live(new Map(liveRows)); },
   availability(id, local, offered) {
@@ -308,6 +323,50 @@ try {
     await liveVisible(saved, live, 'first');
     assert.deepEqual(await withoutGesture('fixture.sound'), ['first', null, 'first', null]);
     return {sameVisiblePlayer: true, resumedToEnd: true};
+  });
+
+  await scenario('retained cards lose playback and sharing authority', async ({saved, tap, settle, withoutGesture, until}) => {
+    await tap('first');
+    await withoutGesture('fixture.authorise(false)');
+    assert.equal(await withoutGesture('fixture.playbackSignals.at(-1).aborted'), true);
+    assert.equal(await saved('first').isVisible(), true);
+    await settle('first');
+    await withoutGesture(flushMediaTasks);
+    assert.deepEqual(await withoutGesture('fixture.events'), []);
+    assert.deepEqual(await withoutGesture('fixture.requests'), ['first']);
+
+    await withoutGesture('fixture.authorise(true)');
+    await tap('first');
+    await settle('first');
+    await until(nativeStart('first'));
+    await withoutGesture("fixture.revokedPlayer = fixture.video('first')");
+    await saved('second').getByRole('button', {name: 'Send video', exact: true}).tap();
+    await until("document.querySelector('dialog[open]') && fixture.requests.at(-1) === 'second'");
+    await withoutGesture('fixture.authorise(false)');
+    assert.equal(await withoutGesture('fixture.revokedPlayer.paused && fixture.revokedPlayer.inert && fixture.revokedPlayer.isConnected'), true);
+    assert.equal(await withoutGesture("!document.querySelector('dialog[open]')"), true);
+    assert.equal(await saved('first').isVisible(), true);
+    assert.equal(await saved('second').isVisible(), true);
+    await settle('second');
+
+    // Replay stale actions through the existing DOM to verify their handlers also
+    // refuse them. Then settle the revoked share read before clearing the page.
+    await withoutGesture(`(() => {
+      const row = document.querySelector('[data-saved-post="second"]');
+      row.querySelector('[data-saved-play]').click();
+      [...row.querySelectorAll('button')].find(button => button.textContent === 'Send video').click();
+    })()`);
+    await withoutGesture(flushMediaTasks);
+    assert.deepEqual(await withoutGesture('fixture.requests'), ['first', 'first', 'second']);
+    assert.deepEqual(await withoutGesture('fixture.sound'), ['first', null]);
+    assert.equal(await withoutGesture("!document.querySelector('dialog[open]')"), true);
+    await withoutGesture('fixture.authorise(true)');
+    await until('fixture.revokedPlayer.isConnected && !fixture.revokedPlayer.paused && !fixture.revokedPlayer.inert');
+    assert.equal(await withoutGesture('fixture.requests.length'), 3);
+    await withoutGesture('fixture.gone()');
+    assert.equal(await saved('first').count(), 0);
+    assert.equal(await saved('second').count(), 0);
+    return {pendingPlaybackAborted: true, activePlaybackStopped: true, shareClosed: true, retainedUntilGone: true};
   });
 
   for (const operation of ['failure', 'pause', 'remove', 'close']) {

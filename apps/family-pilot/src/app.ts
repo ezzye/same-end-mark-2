@@ -1078,7 +1078,9 @@ function programmeEnd(kind:ClipKind,id:string,reason:'ended'|'error'){const toke
 function programmePause(kind:ClipKind){if(kind==='video'){if(programme.state.intent==='paused')return true;if(audioPlayer.selection&&!audioPlayer.ownsPlayback)audioPlayer.stop();programme.pauseVisual();return false}if(programme.state.owner===kind){explicitProgrammePause=true;programme.pause();return false}return true}
 function programmeResume(){programme.resume()}
 function rememberSelectedPost(id:string){const card=allClips().find(c=>c.clipId===id);if(!card?.manifest?.sha256)return;durableViewing?.update('selected',{post:id,asset:card.manifest.sha256,expires:card.expiresAtMs});timelineView.selectDurablePost(id)}
+const currentKeptMedia=(id:string)=>keptPage?.legacyCurrent(id)??true;
 function playTimelineAudio(id:string){
+ if(!currentKeptMedia('audio:'+id))return;
  viewer.cancelPendingBookmarkPlay();
  try{requireSocialPlaybackAuthority()}catch{return}
  videoReport.cancel();rememberSelectedPost(id);audioPlayer.stop();
@@ -1091,6 +1093,7 @@ function playTimelineAudio(id:string){
  audioStage.follow();audioPlayer.select(id);audioStage.reveal();
 }
 function requestTimelineClip(id:string,action:'get'|'play'|'skip',presentation?:Parameters<typeof viewer.request>[2]){
+ if(action!=='skip'&&!currentKeptMedia(presentation?'replay:'+presentation.id:'clip:'+id))return;
  if(action==='play'){try{requireSocialPlaybackAuthority()}catch{return}}
  if(action==='skip')videoReport.cancel(id);
  if(action==='play'){videoReport.start(id);rememberSelectedPost(id);audioPlayer.stop();explicitProgrammePause=false}
@@ -4763,7 +4766,9 @@ const selectedRepresentations=createSelectedRepresentations({
 });
 selectedMediaShare=createSelectedMediaShare<SharePost,ShareMedia>({
  list:card=>'stillId' in card?programmePhotoSelection.list(card):selectedRepresentations.list(card),
- current:rep=>'picture' in rep?programmePhotoSelection.current(rep):selectedRepresentations.current(rep),
+ current:rep=>'picture' in rep
+   ?currentKeptMedia('photo:'+rep.parent.stillId)&&programmePhotoSelection.current(rep)
+   :currentKeptMedia('clip:'+rep.parent.clipId)&&selectedRepresentations.current(rep),
  authorized:rep=>exportPermissions.canExport(rep.binding),
  request:rep=>{if(role==='host')return exportPermissions.issueLocal(rep.binding,rep.kind==='video');const source=[...chatReady].find(id=>peers.get(id)?.role==='host');return !!source&&exportPermissions.request(source,rep.binding)},
  read:(rep,signal)=>'picture' in rep?programmePhotoSelection.read(rep,signal):selectedRepresentations.read(rep,signal),
@@ -4777,6 +4782,8 @@ selectedMediaShare=createSelectedMediaShare<SharePost,ShareMedia>({
  linksDisabled:()=>hostRoomAccess.linksDisabled(roomId),
 });
 timelineView.setShareClip((card,kind,imageId)=>{
+ if(!currentKeptMedia('clip:'+card.clipId)||kind==='audio'&&!currentKeptMedia('audio:'+card.clipId)||
+   kind==='image'&&imageId&&!currentKeptMedia('image:'+imageId))return;
  if(kind==='image'&&imageId&&keptPage?.pictureShare?.open('image:'+imageId))return;
  const manifest=kind==='video'?viewer.selectedVideoManifest(card.clipId):undefined;
  selectedMediaShare?.open(card,kind,imageId,manifest);
@@ -4815,11 +4822,21 @@ keptPage=mountKeptPage({
    if(player&&savedPlaying!==player)programme.pause();
    savedPlaying=player;sharedTabSound.refresh();syncProgrammeOutputMute();
  },muted:()=>!streamSoundEnabled||sharedTabSound.quietRoom,
+ archiveAuthorityChanged:()=>{
+   const video=viewer.selection;
+   if(video&&!currentKeptMedia(video.replayId?'replay:'+video.replayId:'clip:'+video.clipId)){
+     viewer.request(video.clipId,'skip');programme.pauseVisual();
+   }
+   const audio=audioPlayer.selection;
+   if(audio&&!currentKeptMedia('audio:'+audio.clipId))audioPlayer.stop();
+   selectedMediaShare?.authorityChanged();
+ },
  composerChanged:renderFeed,asked:waiting=>postAttachment.asks(waiting),answered:answer=>postAttachment.answered(answer),
  liveMedia:id=>{const i=id.indexOf(':'),kind=id.slice(0,i),asset=id.slice(i+1);
    return kind==='clip'?hasPlayableClip(asset):kind==='audio'?audioHas(asset):kind==='image'?imageHas(asset):kind==='photo'?programmeStills.has(asset):true;},
 
 });
+timelineView.setKeepOnScreen((key,element)=>keptPage?.keepOnScreen(key,element)??false);
 for(const player of [clipVideo,clipAudio,liveAudio,alternateLiveAudio])player.addEventListener('play',()=>{
  // A rejected or background play during a peer read does not cancel the viewer's queued tap.
  if(!player.paused&&savedPlaying)keptPage?.pause();
