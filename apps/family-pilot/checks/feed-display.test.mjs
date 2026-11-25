@@ -50,6 +50,17 @@ test('a pruned post is not mistaken for a new chat after a gap',()=>{
  d.accept(list(2,'2','a'));assert.equal(d.newChat('b'),false);assert.equal(d.newChat('fresh'),true);
 });
 
+test('a never-listed live row stops being retained when the next verified list omits it',()=>{
+ const d=createFeedDisplay();
+ d.accept(list(1,'1','a'));
+ assert(!d.mayKeepLive('live-only'));
+ d.accept({kind:'waiting'});
+ assert(d.mayKeepLive('live-only'));
+ d.accept(list(2,'2','a'));
+ assert(!d.mayKeepLive('live-only'));
+ assert(d.mayKeepLive('a'));
+});
+
 const {createHeldRows,savedCovers}=await import('data:text/javascript;base64,'+Buffer.from(outputFiles[0].text).toString('base64'));
 const row=()=>{const e={dataset:{},inert:false,removed:false,remove(){this.removed=true}};return e};
 
@@ -76,6 +87,7 @@ test('a held row is let go when the limit passes, and holding again replaces the
 test('a new live row can bridge its first saved reading, but a removed row cannot return',()=>{
  const display=createFeedDisplay();
  display.accept(list(1,'first','old'));
+ display.accept({kind:'waiting'});
  assert.equal(display.mayKeepLive('just posted'),true);
  display.accept(list(2,'second','just posted'));
  assert.equal(display.mayKeepLive('old'),false);

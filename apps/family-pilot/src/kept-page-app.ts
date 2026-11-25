@@ -70,6 +70,7 @@ export function mountKeptPage(o:Options){
     },delay);
   }
   const mayKeepLive=(id:string)=>display.mayKeepLive(id)&&(!ownerScreen||!journal?.has(id));
+  const refreshHeldLayout=()=>o.preserveReading?o.preserveReading(refreshLiveNodes):refreshLiveNodes();
   function refreshLiveNodes(){
     if(!view)return;
     const page=view;
@@ -80,7 +81,7 @@ export function mountKeptPage(o:Options){
     for(const [id,element] of held)nodes.set(id,element);
     view.live(nodes);
     clearTimeout(heldCheck);const next=heldRows.nextCheckMs();
-    heldCheck=next===undefined?undefined:setTimeout(()=>{heldCheck=undefined;refreshLiveNodes();},next+50);
+    heldCheck=next===undefined?undefined:setTimeout(()=>{heldCheck=undefined;refreshHeldLayout();},next+50);
   }
   function expireDisplay(){
     if(!display.expire())return;
@@ -104,7 +105,7 @@ export function mountKeptPage(o:Options){
     manifest=display.page();
     if(!manifest)heldRows.clear();
     const updated=view?.update(manifest);
-    void updated?.then(()=>{if(heldRows.size())refreshLiveNodes();}).catch(report);
+    void updated?.then(()=>{if(heldRows.size())refreshHeldLayout();}).catch(report);
     if(news.kind==='gone'||change==='changed'){o.archiveAuthorityChanged?.();o.render();}
   }
   const visible=(m:PageManifest)=>learn({kind:'list',page:m});

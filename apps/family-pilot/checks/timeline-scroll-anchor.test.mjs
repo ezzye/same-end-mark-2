@@ -62,6 +62,27 @@ test('centre hit in a card chooses its keyed row, not a different visible row',(
 test('gaps and overlays do not adopt an incidental off-centre card',()=>{
  for(const hit of [null,{matches:()=>true},{matches:()=>false}]){const f=fixture(),doc=f.container.ownerDocument,panel={classList:{contains:()=>false},contains:e=>e!==hit||e?.matches?.()===true};f.container.closest=()=>panel;f.container.contains=()=>false;f.viewport.innerWidth=390;doc.elementFromPoint=()=>hit;f.above.contains=f.marker.contains=()=>false;const snap=captureTimelineScroll(f.container,[f.above,f.marker],true);assert.equal(snap.anchor,undefined);assert.equal(snap.anchorFromCentre,false)}
 });
+test('a visible retained card keeps the reading position while hit testing skips its inert controls',()=>{
+ const f=fixture(),doc=f.container.ownerDocument,rect=f.marker.getBoundingClientRect;
+ f.viewport.innerWidth=390;
+ f.container.closest=()=>({classList:{contains:()=>false},contains:()=>true});
+ f.container.matches=selector=>selector.includes('#room-timeline');
+ f.container.contains=node=>node===f.container||node===f.marker;
+ f.marker.getBoundingClientRect=()=>{
+  const box=rect();
+  return {...box,top:box.top-90,bottom:box.bottom-90,left:20,right:370};
+ };
+ f.marker.hasAttribute=name=>name==='inert';
+ f.marker.contains=f.above.contains=()=>false;
+ doc.elementFromPoint=()=>f.container;
+ const before=f.marker.getBoundingClientRect().top;
+ const snapshot=captureTimelineScroll(f.container,[f.above,f.marker],true,'start');
+ assert.equal(snapshot.anchor,f.marker);
+ assert.equal(snapshot.anchorFromCentre,true);
+ f.growth=150;
+ restoreTimelineScroll(snapshot,true,true);
+ assert.equal(f.marker.getBoundingClientRect().top,before);
+});
 test('nested surface does not adopt a connected external element or move to preserve it',()=>{
  const f=fixture({surface:'element'}),doc=f.container.ownerDocument,panel={classList:{contains:()=>false},contains:()=>true};f.container.closest=()=>panel;f.container.contains=()=>false;f.viewport.innerWidth=390;let point;const external={isConnected:true,matches:()=>false,getBoundingClientRect:()=>({top:150,bottom:250,height:100})};doc.elementFromPoint=(x,y)=>(point=[x,y],external);f.marker.contains=f.above.contains=()=>false;const snap=captureTimelineScroll(f.container,[f.marker],true);assert.deepEqual(point,[195,200]);assert.equal(snap.anchor,undefined);assert.equal(snap.anchorFromCentre,false);f.growth=100;restoreTimelineScroll(snap,false,true);assert.equal(f.container.scrollTop,100);assert.equal(f.calls,0);
 });

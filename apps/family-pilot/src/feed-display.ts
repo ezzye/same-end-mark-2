@@ -43,7 +43,9 @@ export function createFeedDisplay(o:{staleLimitMs?:number;now?:()=>number}={}){
   expire(){if(!shown||waitingSince===undefined||now()-waitingSince<limit)return false;show(null);return true;},
   page:()=>shown,accepts,
   includes:(id:string)=>ids.has(id),
-  mayKeepLive:(id:string)=>!gone&&(ids.has(id)||!seen.has(id)),
+  // Recent live-only chat can remain visible while the next list is unknown.
+  // Once a list is verified, absence from that list must not create a held row.
+  mayKeepLive:(id:string)=>!gone&&(ids.has(id)||waitingSince!==undefined&&!seen.has(id)),
   /** A chat this page has never listed, so a pruned post is not mistaken for a new one. */
   newChat:(id:string)=>!seen.has(id),
   waiting:()=>waitingSince!==undefined,
