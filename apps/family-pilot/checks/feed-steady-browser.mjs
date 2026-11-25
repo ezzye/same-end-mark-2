@@ -53,7 +53,7 @@ const safe = error => String(error?.message ?? error).split(/[\r\n]/, 1)[0]
   .replace(/(?:https?|wss?):\/\/[^\s)]+/g, '[URL]').replace(/[A-Za-z0-9_-]{22,}/g, '[id]').slice(0, 240);
 const marker = (kind, index, words) => `Steady ${run} ${kind} ${index}, ${words}.`;
 const renderedRows = '#room-timeline > li:not([data-kept-replaced])';
-const row = (page, words) => page.locator(renderedRows + ':visible').filter({has: page.getByText(words, {exact: true})}).first();
+const row = (page, words) => page.locator(renderedRows + ':visible').filter({hasText: words}).first();
 
 async function open(name, url) {
   const {cpu, kbps, latencyMs, ...shape} = DEVICES[name];
@@ -200,6 +200,7 @@ try {
   const witness = await open(readers[0], invite);
   await Promise.all([ready(host), ready(witness)]);
   assert(await publishTranscript(host, transcript, 0), 'The signed transcript is missing');
+  await row(host, transcript).locator('.kept-actions').waitFor();
   const other = marker('transcript', 1, 'blue shirts are taking their positions in the field');
   assert(await publishTranscript(host, other, 7500), 'The signed Editor evidence is missing');
   // The Editor cites one source, leaving a separate earlier transcript for late readers.
