@@ -2,6 +2,7 @@
 const MAX_BYTES = 512 * 1024;
 const TIMEOUT_MS = 3000;
 const MAX_RESULTS = 12;
+const MAX_PEOPLE = 60, MAX_ROLES = 48;
 const SOURCES = ['Wikipedia', 'TVmaze', 'ESPN Premier League', 'ESPN Nations League'];
 const EXTRA_LEAGUES = [
   { match: /women.?s?\s*(?:euro|european)/i, code: 'uefa.weuro', name: 'UEFA Women’s EURO' },
@@ -84,8 +85,8 @@ function castOf(cast) {
   for (const item of cast) {
     const person = cleanText(item?.person?.name, 80), role = cleanText(item?.character?.name, 90);
     if (!person) continue;
-    if (people.size < 40) people.add(person);
-    if (role && roles.length < 24 && !roles.some(entry => entry.person === person && entry.role === role)) roles.push({person, role});
+    if (people.size < MAX_PEOPLE) people.add(person);
+    if (role && people.has(person) && roles.length < MAX_ROLES && !roles.some(entry => entry.person === person && entry.role === role)) roles.push({person, role});
   }
   return {people:[...people], ...(roles.length ? {roles} : {})};
 }
@@ -267,7 +268,18 @@ async function lookupEpisodeUrl(query, fetchImpl) {
   } catch { return {status:'unavailable',results:[],sources:[{name:'TVmaze',status:'unavailable'}]}; }
 }
 
-export async function lookupProgrammeListing({ query, fetchImpl = globalThis.fetch, now = Date.now() } = {}) {
+export async function lookupProgrammeListing({ query, fetchImpl = globalThis.fetch, now = Date.now(), namesSearch } = {}) {
+  // Optional web-searched name spellings (ADR-110) run alongside the public lookups
+  // and are attached to programme results only; a failure or timeout adds nothing.
+  const searched = typeof namesSearch === 'function' ? Promise.resolve().then(() => namesSearch(query)).catch(() => []) : null;
+  const result = await lookupListing({ query, fetchImpl, now });
+  if (!searched) return result;
+  const names = await searched;
+  if (!Array.isArray(names) || !names.length) return result;
+  return { ...result, results: result.results.map(item => item.kind === 'programme' ? { ...item, names } : item) };
+}
+
+async function lookupListing({ query, fetchImpl, now }) {
   const episodePage = await lookupEpisodeUrl(query, fetchImpl);
   if (episodePage) return episodePage;
   const publicPage = await lookupPublicPage(query, fetchImpl);
@@ -337,13 +349,17 @@ export async function lookupProgrammeListing({ query, fetchImpl = globalThis.fet
           programme.title = `${programme.title} S${episodeCode[1].padStart(2, '0')}E${episodeCode[2].padStart(2, '0')}`;
           programme.url = `https://www.tvmaze.com/episodes/${episode.id}`;
           castUrl = new URL(`https://api.tvmaze.com/episodes/${episode.id}/guestcast`);
+          programme.seriesCastUrl = new URL(`https://api.tvmaze.com/shows/${id}/cast`);
           programme.peopleContext = 'episode guest cast';
           episodeMatch = programme;
           if (typeof episode.airdate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(episode.airdate)) programme.date = episode.airdate;
         } else programme.peopleContext = 'series cast';
-        const cast = await readJson(castUrl, fetchImpl);
+        // An episode's guest list leaves out the regulars, who are the names most
+        // often heard, so the series cast comes first when both are available.
+        const seriesCastUrl = programme.seriesCastUrl; delete programme.seriesCastUrl;
+        const [cast, regulars] = await Promise.all([readJson(castUrl, fetchImpl), seriesCastUrl ? readJson(seriesCastUrl, fetchImpl).catch(() => []) : []]);
         if (!Array.isArray(cast)) throw new Error('cast unavailable');
-        Object.assign(programme,castOf(cast));
+        Object.assign(programme,castOf([...(Array.isArray(regulars) ? regulars : []), ...cast]));
       } catch { sources.find(source => source.name === 'TVmaze').status = 'partial'; }
     }
     })(),

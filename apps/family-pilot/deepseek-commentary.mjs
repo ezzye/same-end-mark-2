@@ -808,7 +808,8 @@ export function createProviderCommentary(provider, { apiKey, fetchImpl = fetch, 
         }
       }
       result={...result,model};
-      const unsupportedName = profile === 'drama' ? hasUncitedDramaCharacter : hasUncitedListedPerson;
+      // Programme names (ADR-110) and drama characters need a cited sound-alike; a squad keeps the surname rules.
+      const unsupportedName = profile === 'drama' || editorContext?.listing?.peopleContext === 'programme names' ? hasUncitedDramaCharacter : hasUncitedListedPerson;
       if (purpose === 'editor' && result.text && editorContext?.listing
           && unsupportedName(result.headline + ' ' + result.text, result.evidence, editorContext.listing.people)) {
         throw fail('COMMENTARY_POLICY', 'UNCITED_LISTED_PERSON');

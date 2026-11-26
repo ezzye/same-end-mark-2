@@ -1,6 +1,6 @@
 import {interpretSharerProgrammeChat, type SharerProgrammeDeclaration} from './sharer-programme-chat';
 import {listingDate} from '../programme-listing-lookup.mjs';
-import {dramaCharacterReference,validateProgrammeReference} from '../programme-reference.mjs';
+import {programmeNamesReference,validateProgrammeReference} from '../programme-reference.mjs';
 
 import {programmeSpeechHints} from './programme-speech-hints';
 
@@ -9,7 +9,7 @@ export type ProgrammeReference = {
   competition?:string; date?:string; peopleContext?:string; episode?:string; dateScope?:string;
 };
 type CastRole = {person:string; role:string};
-type Candidate = ProgrammeReference & {source:string; url?:string; roles?:CastRole[]};
+type Candidate = ProgrammeReference & {source:string; url?:string; roles?:CastRole[]; names?:string[]};
 type RefreshRecord = {attempts:number;last:number};
 const MINUTE=60_000;
 export function nextSquadRefreshAt(kickoff:number,now:number,record:RefreshRecord):number|null {
@@ -37,11 +37,13 @@ function candidate(value:unknown):Candidate|null {
   const reference:ProgrammeReference={title,kind:v.kind,teams:Array.isArray(v.teams)?v.teams:[],people:Array.isArray(v.people)?v.people:[],
     ...(competition?{competition}:{}),...(date?{date}:{}),...(peopleContext?{peopleContext}:{}),...(episode?{episode}:{}),...(dateScope?{dateScope}:{})};
   try {validateProgrammeReference(reference)} catch {return null}
-  const roles = Array.isArray(v.roles) ? v.roles.slice(0,24).flatMap(row=>{
+  const roles = Array.isArray(v.roles) ? v.roles.slice(0,48).flatMap(row=>{
     const person=clean(row?.person,80), role=clean(row?.role,90);
     return person&&role&&reference.people.includes(person)&&!/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(role) ? [{person,role}] : [];
   }) : [];
-  return {...reference,source,...(url?{url}:{}),...(roles.length?{roles}:{})};
+  // Web-searched spellings (ADR-110): plain names only, kept with the host.
+  const names = Array.isArray(v.names) ? [...new Set(v.names.slice(0,48).filter((name):name is string=>typeof name==='string'&&name.length>=2&&name.length<=80&&/^[\p{L}\p{M}\p{N} .’'&\p{Pd}]+$/u.test(name)))] : [];
+  return {...reference,source,...(url?{url}:{}),...(roles.length?{roles}:{}),...(names.length?{names}:{})};
 }
 
 
@@ -195,12 +197,22 @@ export function createProgrammeListingController(options:Options) {
     sync();if(!selected)return null;
     const {reference}=selected.context;
     if(!selected.listing)return reference;
-    const {roles,url,source,...online}=selected.listing;
+    const {roles,names,url,source,...online}=selected.listing;
     return {...online,...reference,people:online.people};
   }
-  function dramaReference(excerpts:readonly {text:string;concern?:string}[]):ProgrammeReference|null {
+  /** Every credited character and searched name as a flat list, so a misheard name can be
+   * repaired; the gateway still requires a cited sound-alike for each name used (ADR-110). */
+  function dramaReference(_excerpts?:readonly {text:string;concern?:string}[]):ProgrammeReference|null {
     const reference=active();
-    return reference?{...dramaCharacterReference(reference,selected?.listing?.roles??[],excerpts),kind:'programme'}:null;
+    return reference?{...programmeNamesReference(reference,selected?.listing?.roles??[],selected?.listing?.names??[]),kind:'programme'}:null;
   }
-  return {observe,active,forget,dramaReference,enriched(){sync();return !!selected?.listing},profile(){sync();return selected?.context.profile??'general'},speechHints(){sync();return names}};
+  /** What the Editor receives: a fixture keeps its squad; any other programme gets its
+   * character and searched names, never the actors' names (ADR-110). */
+  function editorReference():ProgrammeReference|null {
+    sync();
+    const profile=selected?.context.profile;
+    if(!selected||selected.context.reference.kind!=='programme'||(profile!=='drama'&&profile!=='general'))return active();
+    return dramaReference();
+  }
+  return {observe,active,forget,dramaReference,editorReference,enriched(){sync();return !!selected?.listing},profile(){sync();return selected?.context.profile??'general'},speechHints(){sync();return names}};
 }
