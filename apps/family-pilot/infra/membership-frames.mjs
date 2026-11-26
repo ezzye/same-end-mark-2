@@ -39,8 +39,8 @@ function pagedRoster(snapshot,type){
  }))];
 }
 
-export function membershipRefreshFrames(selfId,revision,peers){
- const snapshot={type:'membership-refresh',selfId,revision,participants:peers.length+1,peers};
+export function membershipRefreshFrames(selfId,revision,peers,titleMetadata={}){
+ const snapshot={type:'membership-refresh',selfId,revision,participants:peers.length+1,peers,...titleMetadata};
  return fits(snapshot)?[snapshot]:pagedRoster(snapshot,'membership-refresh-page');
 }
 

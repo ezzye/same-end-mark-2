@@ -63,7 +63,7 @@ test('all source note inputs accept full pasted drafts',async()=>{
 
 test('each sharing action checks its note before starting',async()=>{
  const app=await readFile('src/app.ts','utf8');
- assert.match(app,/\$\('share-create'\)\.onclick=\(\)=>\{if\(!homepageSourceNote\.check\(\)\)return;/);
+ assert.match(app,/\$\('share-create'\)\.onclick=\(\)=>\{const name=requireRoomName\('entry-room-name'\);if\(!name\|\|!homepageSourceNote\.check\(\)\)return;/);
  assert.match(app,/function startRoomMoments\([^\n]+\{if\(!momentsSourceNote\.check\(\)\)return;/);
 });
 

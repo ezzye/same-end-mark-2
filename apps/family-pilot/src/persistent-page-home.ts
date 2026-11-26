@@ -1,7 +1,7 @@
 import {keeperBridge,keeperAttachment,listOwnerPages,clearKeeperAttachment} from './persistent-page-entry';
 
 export function pageHome(actions:{
-  create:(name:string)=>void;open:(id:string)=>void;attach:(invitation:string)=>void;remove:(id:string,name:string,retry:boolean)=>void;userBusy:()=>boolean;notice:(text:string)=>void;
+  create:()=>void;open:(id:string)=>void;attach:(invitation:string)=>void;remove:(id:string,name:string,retry:boolean)=>void;userBusy:()=>boolean;notice:(text:string)=>void;
 }) {
   const el=<T extends HTMLElement>(id:string)=>document.getElementById(id) as T|null;
   const area=el('lasting-pages'),select=el<HTMLSelectElement>('saved-pages');
@@ -16,7 +16,7 @@ export function pageHome(actions:{
   };
   select?.addEventListener?.('change',controls);
   const button=(id:string,fn:()=>void)=>el(id)?.addEventListener?.('click',fn);
-  button('page-create',()=>actions.create(el<HTMLInputElement>('page-name')?.value??''));
+  button('page-create',actions.create);
   button('page-return',()=>{const owner=chosen();if(owner&&!owner.cleanupPending)actions.open(owner.roomId);});
   button('page-delete',()=>{const owner=chosen();if(owner)actions.remove(owner.roomId,owner.name,owner.cleanupPending===true);});
   button('keeper-attach',()=>actions.attach(el<HTMLInputElement>('keeper-invitation')?.value.trim()??''));

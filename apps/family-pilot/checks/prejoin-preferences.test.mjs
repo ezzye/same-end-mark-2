@@ -254,7 +254,7 @@ async function settleCapture(){for(let i=0;i<20;i++)await tick()}
 test('homepage sharing starts finite capture without playing or attaching background sound',async()=>{
  const f=await fixture(),calls=watchMediaPlays(f);f.api.setConfig(roomConfig);f.stream.getAudioTracks=()=>[f.track];
  try{
-  f.elements('share-create').onclick({isTrusted:true});f.gate.resolve(f.stream);await settleCapture();
+  f.elements('entry-room-name').value='Spain v England';f.elements('share-create').onclick({isTrusted:true});f.gate.resolve(f.stream);await settleCapture();
   assert(f.options,'finite source publisher starts after room creation');assert.deepEqual(calls,[]);
   assert.equal(f.api.retained(),undefined);assert.equal(f.api.programme().owner,null);
  }finally{await f.api.leave().catch(()=>{})}
@@ -315,5 +315,5 @@ test('homepage starts selected capture while default clip storage is opening',as
  const room=createClipRoom(),f=await fixture({realRoom:room}),oldMediaSource=globalThis.MediaSource;let recording='';globalThis.MediaSource={isTypeSupported:()=>true};
  globalThis.__clip.hostRoom={beginCapture:id=>{recording=id},sourceCaptureId:()=>recording,currentHead:()=>undefined,currentRenditionHead:()=>undefined,isActive:()=>true,close(){},finish:async()=>{}};
  f.api.setConfig({testMode:false,maxPeers:4,signalPath:'/signal',roomChatVersion:1,chatRoomProfile:'semk2-room/1'});f.stream.getAudioTracks=()=>[f.track];
- try{f.elements('share-create').onclick({isTrusted:true});f.gate.resolve(f.stream);for(let i=0;i<15&&!diskStarted;i++)await tick();assert.equal(diskStarted,true);assert.equal(room.busy,true,'real clip room owns pending storage');for(let i=0;i<5;i++)await tick();assert(f.options,'finite source publisher starts before storage resolves');assert.equal(f.track.readyState,'live');assert.equal(room.busy,true,'recording does not bypass storage ownership');diskGate.resolve();for(let i=0;i<5;i++)await tick();assert.equal(room.busy,false)}finally{diskGate.resolve();await f.api.leave().catch(()=>{});globalThis.MediaSource=oldMediaSource}
+ try{f.elements('entry-room-name').value='Spain v England';f.elements('share-create').onclick({isTrusted:true});f.gate.resolve(f.stream);for(let i=0;i<15&&!diskStarted;i++)await tick();assert.equal(diskStarted,true);assert.equal(room.busy,true,'real clip room owns pending storage');for(let i=0;i<5;i++)await tick();assert(f.options,'finite source publisher starts before storage resolves');assert.equal(f.track.readyState,'live');assert.equal(room.busy,true,'recording does not bypass storage ownership');diskGate.resolve();for(let i=0;i<5;i++)await tick();assert.equal(room.busy,false)}finally{diskGate.resolve();await f.api.leave().catch(()=>{});globalThis.MediaSource=oldMediaSource}
 });

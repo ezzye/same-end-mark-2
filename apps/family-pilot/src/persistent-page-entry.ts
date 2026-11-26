@@ -52,6 +52,18 @@ export async function createPageOwner(name:string) {
   await transaction<void>('owners','readwrite',store=>{store.add(owner);});
   return roomId;
 }
+/** A room's owner renames it. Only this browser profile's list of rooms holds the name. */
+export async function renameOwnerPage(roomId:string,name:string) {
+  const next=name.trim().slice(0,80);
+  if(!next)return;
+  await transaction<void>('owners','readwrite',store=>{
+    const get=store.get(roomId);get.onsuccess=()=>{
+      const latest=get.result as OwnerRecord|undefined;
+      if(!latest||!('privateKey' in latest)){store.transaction.abort();return;}
+      if(latest.name!==next)store.put({...latest,name:next});
+    };
+  });
+}
 export async function rememberOwnerPageManifest(roomId:string,manifest:PageManifest) {
   const owner=await readOwner(roomId);
   if(!owner) return;

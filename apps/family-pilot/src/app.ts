@@ -6,7 +6,7 @@ import {mountKeptPage} from './kept-page-app';
 import {composerAttachment} from './post-attach';
 import {retryPageRenewal} from './kept-page-renewal';
 import {openPruningJournal} from './kept-page-pruning';
-import {createPageOwner,deleteOwnerPage,openOwnerPage,openInvitedPage,privatePageLink,keeperBridge,rememberKeeperAttachment,currentPageConnection,setPageConnection,type PageConnection} from './persistent-page-entry';
+import {renameOwnerPage,createPageOwner,deleteOwnerPage,openOwnerPage,openInvitedPage,privatePageLink,keeperBridge,rememberKeeperAttachment,currentPageConnection,setPageConnection,type PageConnection} from './persistent-page-entry';
 import {pageHome} from './persistent-page-home';
 import {limitPost} from './post-text';
 import {createHistoricalPassages} from './historical-passages';
@@ -185,6 +185,7 @@ import {buildReceivedRecap} from './received-recap';
 import {createCatchUpView} from './catch-up-view';
 import {createTimelineView} from './timeline-view';
 import {chooseTemplate} from './grid-page';
+import {checkRoomName,isPlaceholderName,readRoomTitle} from './room-name';
 import {createGridView} from './grid-view';
 import {createClipRoom} from './clip-room';
 import {createEarlyDescription} from './early-description';
@@ -1320,6 +1321,54 @@ function coverFromCurrentFeed() {
   bytes && card.roomId===roomId && card.sourceKey===sourceKey && card.expiresAtMs>Date.now()
  ).sort((a,b)=>b.card.capturedAtMs-a.card.capturedAtMs)[0];
  if (latest?.bytes) directoryCoverPublisher.offer({roomId,capturedAtMs:latest.card.capturedAtMs,bytes:latest.bytes});
+}
+function showOwnRoomName(name:string,page?:PageConnection) {
+ const form=$<HTMLFormElement>('room-rename');
+ if(!form)return;
+ form.hidden=!page?.privateKey||!isPlaceholderName(name);
+ form.onsubmit=null;
+ if(form.hidden||!page)return;
+ const input=$<HTMLInputElement>('room-rename-input'),status=$('room-rename-status');
+ input.value='';status.textContent='';
+ const button=form.querySelector?.('button');
+ if(button)button.disabled=false;
+ const generation=session;
+ const current=()=>generation===session&&role==='host'&&roomId===page.roomId&&currentPageConnection()===page;
+ let saving=false;
+ form.onsubmit=event=>{
+  event.preventDefault();
+  if(saving||!current())return;
+  const checked=checkRoomName(input.value);
+  if('problem' in checked){status.textContent=checked.problem;input.focus();return;}
+  saving=true;
+  if(button)button.disabled=true;
+  status.textContent='Saving name…';
+  void (async()=>{
+   await hostRoomAccess.rename(page.roomId,checked.name);
+   if(!current())return;
+   await renameOwnerPage(page.roomId,checked.name);
+   if(!current())return;
+   setUnifiedRoomName(checked.name);
+   form.hidden=true;
+   status.textContent='';
+   void refreshPageHome(config?.persistentPages===1,true,false);
+  })().catch(()=>{
+   if(current())status.textContent='The name could not be confirmed. Try saving it again.';
+  }).finally(()=>{
+   saving=false;
+   if(current()&&button)button.disabled=false;
+  });
+ };
+}
+function renameOwnRoom(title:string){
+ const page=currentPageConnection();
+ if(role!=='host'||!page?.privateKey||page.roomId!==roomId||isPlaceholderName(title))return;
+ void renameOwnerPage(page.roomId,title).then(()=>{
+  if(currentPageConnection()!==page||role!=='host'||roomId!==page.roomId)return;
+  const form=$<HTMLFormElement>('room-rename');
+  if(form&&!form.querySelector?.('button')?.disabled)form.hidden=true;
+  void refreshPageHome(config?.persistentPages===1,true,false);
+ }).catch(()=>{});
 }
 async function publishProgrammePhoto(...args:Parameters<typeof programmeStills.publish>) {
  const card=await programmeStills.publish(...args);
@@ -2868,17 +2917,22 @@ function showListingChoices() {
  const entryCover = document.getElementById('entry-cover-setting');
  const entryJoin = document.getElementById('entry-join');
  const pageJoin = document.getElementById('page-join');
+ const pageCover = document.getElementById('page-cover-setting');
  if (entryCover) entryCover.hidden = config?.directoryCover!==1 || !entryListing?.checked;
  if (entryJoin) entryJoin.hidden = !entryListing?.checked;
+ if (pageCover) pageCover.hidden = config?.directoryCover!==1 || !pageListing?.checked;
  if (pageJoin) pageJoin.hidden = !pageListing?.checked;
 }
 entryListing?.addEventListener('change',showListingChoices);
 pageListing?.addEventListener('change',showListingChoices);
 
-type NewListing = {listed:boolean; askFirst:boolean};
+type NewListing = {listed:boolean; askFirst:boolean; cover:boolean};
 function newListing(section:'entry'|'page'): NewListing {
  const listed = (section==='entry' ? entryListing : pageListing)?.checked === true;
- return {listed, askFirst:listed && document.querySelector<HTMLInputElement>(`input[name="${section}-join"]:checked`)?.value==='ask'};
+ const coverSetting = document.getElementById(`${section}-cover-setting`);
+ const cover = document.getElementById(`${section}-cover`) as HTMLInputElement|null;
+ return {listed, askFirst:listed && document.querySelector<HTMLInputElement>(`input[name="${section}-join"]:checked`)?.value==='ask',
+  cover:listed && config?.directoryCover===1 && coverSetting?.hidden===false && cover?.checked===true};
 }
 const entryDeviceHint=document.getElementById('entry-device-hint');if(entryDeviceHint)entryDeviceHint.hidden=typeof navigator.mediaDevices?.getDisplayMedia==='function';
 
@@ -2950,6 +3004,7 @@ function sampleDeliveryHealth(){
 const unifiedEntry=createUnifiedEntry();
 const chatPrivacy=bindChatPrivacyNotice($<HTMLDetailsElement>('home-chat-privacy'),$<HTMLDetailsElement>('composer-chat-privacy'));
 const setUnifiedRoomName=roomShell.name;
+let authenticatedRoomTitle=false;
 function message(text:string,error=false){const e=$('message');e.textContent=text;e.classList.toggle('hidden',!text);e.classList.toggle('error',error)}
 function failure(error:unknown){lastError=error instanceof Error?error.message:'The operation failed';message(lastError,true)}
 function send(value:unknown){if(ws?.readyState!==WebSocket.OPEN)throw Error('The room coordinator is unavailable');ws.send(JSON.stringify(value))}
@@ -3081,6 +3136,15 @@ async function connectRoom(info:RoomConnectionInfo,newRole:'host'|'viewer',forwa
  // the existing 15-second join deadline bounds how long it can remain owned.
  const {count:MAX_STAGED_MESSAGES,bytes:MAX_STAGED_BYTES,frame:MAX_CONTROL_BYTES}=STARTUP_CONTROL_LIMITS;
  let rosterRefresh:{revision:number;reader:ReturnType<typeof createRoomMembershipReader>}|undefined;
+ let titleRevision=-1;
+ function applyRoomTitle(value:unknown){
+  const title=readRoomTitle(value);
+  if(!title||title.revision<=titleRevision)return undefined;
+  titleRevision=title.revision;
+  authenticatedRoomTitle=true;
+  setUnifiedRoomName(title.name);
+  return title.name;
+ }
  let pagedWelcome:{message:any;reader:ReturnType<typeof createRoomMembershipReader>}|undefined;
  const staged:{message:any;size:number}[]=[],headQueue:{head:LiveHead;size:number}[]=[];
  let stagedBytes=0,headBytes=0;
@@ -3307,7 +3371,7 @@ async function connectRoom(info:RoomConnectionInfo,newRole:'host'|'viewer',forwa
     earlyDescription?.ready();
     if(newRole==='host'&&earlyDescription){const relay=earlyDescription;putEarlyDescription=card=>relay.put(card);const latest=clips.list().filter(card=>card.sourceKey===sourceKey).sort((a,b)=>b.issuedAtMs-a.issuedAtMs)[0];if(latest)relay.put(latest)}
     if(newRole==='host'&&roomProfile===CHAT_ROOM_PROFILE){chatRoomExpiresAt=m.expiresAtMs;chatRoomDeadlineMono=Math.min(info.expectedDeadlineMono??Infinity,performance.now()+Math.max(0,m.expiresAtMs-Date.now()));}
-    joined=true;if(newRole==='host'&&config.roomSharing===1)hostSharing.connect(info.roomId,activeSocket);if(newRole==='host')void hostRoomAccess.connect({roomId:info.roomId,hostToken:info.token},info.newListing?.listed,info.pageTitle,info.newListing?.askFirst);joinedRoom=roomProfile===CHAT_ROOM_PROFILE?{roomId,sourceKey}:undefined;if(joinedRoom){socialPlaybackAuthority.begin(roomId,sourceKey,m.expiresAtMs);viewingRoomUntil=m.expiresAtMs;beginDurableViewing(m.expiresAtMs,info.renewingPage===true)}
+    joined=true;if(newRole==='host'&&config.roomSharing===1)hostSharing.connect(info.roomId,activeSocket);if(newRole==='host')void hostRoomAccess.connect({roomId:info.roomId,hostToken:info.token},info.newListing?.listed,info.pageTitle,info.newListing?.askFirst,info.newListing?.cover);joinedRoom=roomProfile===CHAT_ROOM_PROFILE?{roomId,sourceKey}:undefined;if(joinedRoom){socialPlaybackAuthority.begin(roomId,sourceKey,m.expiresAtMs);viewingRoomUntil=m.expiresAtMs;beginDurableViewing(m.expiresAtMs,info.renewingPage===true)}
     if(joinedRoom){
      const updatedPositions=new Map<string,RoomTextCopy>();
      function updateWritingPosition(signature:string,time:number,peer:string){
@@ -3349,6 +3413,14 @@ async function connectRoom(info:RoomConnectionInfo,newRole:'host'|'viewer',forwa
      bindingTimer=setTimeout(retryBinding,1200);sessionSignal.addEventListener('abort',()=>{if(bindingTimer!==undefined)clearTimeout(bindingTimer)},{once:true});
     }
     if(info.page)setPageConnection(info.page);
+    const savedTitle=applyRoomTitle(m.roomTitle);
+    const fallbackTitle=info.pageTitle&&!isPlaceholderName(info.pageTitle)?info.pageTitle:'';
+    if(!savedTitle&&fallbackTitle)setUnifiedRoomName(fallbackTitle);
+    if(newRole==='host'&&info.page?.privateKey){
+     showOwnRoomName(savedTitle??info.pageTitle??'',info.page);
+     if(savedTitle)renameOwnRoom(savedTitle);
+     else if(fallbackTitle&&!info.newListing)void hostRoomAccess.seedTitle(info.roomId,fallbackTitle);
+    }else if(!info.renewingPage)showOwnRoomName('');
     showSession();if(joinedRoom)activateRoomStorage(()=>generation===session&&ws===activeSocket&&!signal.aborted&&activeSocket.readyState===WebSocket.OPEN);if(roomProfile===CHAT_ROOM_PROFILE){disposeKeepalive=startChatKeepalive({current:()=>generation===session&&ws===activeSocket&&!signal.aborted&&activeSocket.readyState===WebSocket.OPEN,send:()=>activeSocket.send(JSON.stringify(config.membershipPages===1?{type:'ping',membershipSync:1}:{type:'ping'})),onError:error=>{if(generation===session&&ws===activeSocket){failure(error);activeSocket.close()}}});sessionSignal.addEventListener('abort',disposeKeepalive,{once:true});}if(!prepared)resolve();return;
    }
    if(m.type==='membership-refresh'||m.type==='membership-refresh-page'){
@@ -3360,6 +3432,7 @@ async function connectRoom(info:RoomConnectionInfo,newRole:'host'|'viewer',forwa
     if(m.type==='membership-refresh'){
      if(m.selfId!==selfId||m.participants===undefined)throw Error('Invalid room membership refresh.');
      const reader=createRoomMembershipReader(m);
+     if(newRole==='viewer')applyRoomTitle(m.roomTitle);
      rosterRefresh={revision,reader};
      roster=reader.result();
     }else{
@@ -3608,14 +3681,26 @@ async function enterOwnerPage(id:string,listing?:NewListing){
   return lastInvitation;
  }catch(error){if(session===expected)await leave();throw error;}
 }
-async function startChatRoom(listing=newListing('entry')){
+// Older test-mode fixtures omit the input. Production creation requires the name from the chosen surface.
+function requireRoomName(field:'entry-room-name'|'page-name'){
+ const input=$<HTMLInputElement>(field);
+ const error=$(field==='page-name'?'page-create-error':'home-create-error');
+ const checked=checkRoomName(input?.value.trim()||(config?.testMode?'Test room':''));
+ if('problem' in checked){
+  error.textContent=checked.problem;error.classList.remove('hidden');
+  input?.setAttribute('aria-invalid','true');input?.focus();
+  return;
+ }
+ error.textContent='';error.classList.add('hidden');
+ input?.removeAttribute?.('aria-invalid');
+ return checked.name;
+}
+async function startChatRoom(name:string,listing:NewListing){
  checkRoomCapabilities();
  if(config.roomChatVersion!==1||config.chatRoomProfile!==CHAT_ROOM_PROFILE)throw Error('Watch rooms are not supported by this service.');
  if(config.persistentPages===1){
-  const named=$<HTMLInputElement>('page-name')?.value.trim();
-  const date=new Intl.DateTimeFormat(undefined,{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}).format(new Date());
   const generation=session;
-  const id=await createPageOwner(named||('Room · '+date));
+  const id=await createPageOwner(name);
   if(session!==generation||hostLeavePending)throw new DOMException('Room cancelled','AbortError');
   const inviteUrl=await enterOwnerPage(id,listing);
   $<HTMLInputElement>('clip-pictures-auto').checked=true;setAutomaticPictures(true);
@@ -3631,7 +3716,7 @@ async function startChatRoom(listing=newListing('entry')){
   const {response,data:created}=await roomRequest('/api/rooms',{method:'POST',headers:{'Content-Type':'application/json',...(hostAccess?{'X-Create-Key':hostAccess}:{})},body:JSON.stringify({sourceKey,profile:CHAT_ROOM_PROFILE,...(config.roomLifetimeHours===DAY_ROOM_HOURS?{roomLifetimeHours:DAY_ROOM_HOURS}:{})})},signal);current();
   if(!response.ok)throw roomCreationError(response.status,created);
   if(created.profile!==CHAT_ROOM_PROFILE||created.sourceKey!==sourceKey)throw Error('The room response did not match the request.');
-  await connectRoom({roomId:created.roomId,token:created.hostToken,sourceKey,profile:CHAT_ROOM_PROFILE,newListing:listing,expectedExpiresAt:created.expiresAtMs},'host',true,signal);current();
+  await connectRoom({roomId:created.roomId,token:created.hostToken,sourceKey,profile:CHAT_ROOM_PROFILE,newListing:listing,pageTitle:name,expectedExpiresAt:created.expiresAtMs},'host',true,signal);current();
   const invite=new URL(location.origin+'/');invite.hash=new URLSearchParams({room:created.roomId,join:created.viewerToken,source:sourceKey,mode:CHAT_ROOM_PROFILE}).toString();
   const saved=await ownerRooms.save({roomId:created.roomId,sourceKey,privateKey:identity.privateKey,token:created.hostToken,invitation:invite.href,expiresAt:created.expiresAtMs});current();
   if(saved)ownerRoomChanges?.postMessage('updated');
@@ -3674,7 +3759,7 @@ function stopPublishing():Promise<void>{
 async function leave(preserveFeed=false,deleteDisk=false,keepStory=false,viewerAlreadySuspended=false,closeForSwitch=false){
  reachNotice.reset();
  homeDirectory.clearHostReview();
- if(!preserveFeed){pageRenewal?.abort();pageRenewal=undefined;setPageConnection(null);}
+ if(!preserveFeed){pageRenewal?.abort();pageRenewal=undefined;setPageConnection(null);authenticatedRoomTitle=false;showOwnRoomName('');}
  if(!preserveFeed){archiveSharedTarget={canScroll:()=>false};catchUp.clear();priorListingPosts.clear();}
  writingHistory?.close();writingHistory=undefined;memberHistory?.close();memberHistory=undefined;suspendMemberHistory(feed,config.memberHistory===1&&roomProfile===CHAT_ROOM_PROFILE);if(!preserveFeed)memberHistorySelected=undefined;
  if(!preserveFeed){captureEndedKind=undefined;memberWrites.reset();memberHydrateFailed=false;idleHostConnection.stop();idleHostOwner=undefined;}
@@ -4281,7 +4366,7 @@ async function clearOwnedRoomCopies(id:string,key:string){
  if(results.some(result=>result.status==='rejected'))throw Error('Could not clear the room’s local copies.');
 }
 const refreshPageHome=pageHome({
- create:name=>{cancelRecovery();const listing=newListing('page');void ui(async()=>enterOwnerPage(await createPageOwner(name),listing),true);},
+ create:()=>{const name=requireRoomName('page-name');if(!name)return;cancelRecovery();const listing=newListing('page');void ui(async()=>enterOwnerPage(await createPageOwner(name),listing),true);},
  open:id=>{cancelRecovery();void ui(()=>enterOwnerPage(id),true);},
  attach:invitation=>{cancelRecovery();void ui(async()=>{
   const url=new URL(invitation);
@@ -4424,8 +4509,8 @@ async function ui(action:()=>Promise<unknown>,homeCreate=false){if(uiBusy)return
   }else failure(error);
  }}finally{directorScroll.write(()=>{uiBusy=false;if(setting)setting.disabled=role==='host';$('cancel-action').classList.add('hidden');updateWelcomeControls();inviteEntryView.restoreFocus()});if(welcomeLocationPending)syncWelcomeLocation()}}
 $('start').onclick=()=>{cancelRecovery();void ui(async()=>{if(typeof navigator.mediaDevices?.getDisplayMedia!=='function')throw Error('Screen sharing is unavailable here. Use a computer with an up-to-date regular browser to start the cast.');const picture=picturePreset($<HTMLSelectElement>('picture-preset')?.value);const soundPriority=$<HTMLInputElement>('independent-audio')?.checked===true;const request=++captureRequest;const generation=session;const returned=await navigator.mediaDevices.getDisplayMedia(displayCaptureOptions(30));const stream=selectCaptureTracks(returned),releaseCapture=ownCaptureTracks(returned);const profile=(soundPriority&&stream.getAudioTracks().length>0)?INDEPENDENT_AUDIO_PROFILE:undefined;if(request!==captureRequest||generation!==session){releaseCapture();return}try{await leave(false,true);await beginPublishing(stream,returned,releaseCapture,profile,picture)}catch(error){releaseCapture();throw error}})};
-$('share-create').onclick=()=>{if(!homepageSourceNote.check())return;cancelRecovery();void ui(async()=>{if(typeof navigator.mediaDevices?.getDisplayMedia!=='function')throw Error('To share a tab, use Chrome or Edge on a computer. You can still start a room and chat on this device.');const request=++captureRequest,generation=session,sourceNote=$<HTMLInputElement>('homepage-source-note').value,listing=newListing('entry');await shareTabAndCreateRoom({choose:chooseTimedMomentsCapture,current:()=>request===captureRequest&&generation===session,create:()=>startChatRoom(listing),attach:stream=>{homepageCapture=stream;try{$<HTMLInputElement>('moments-source-note').value=sourceNote;startRoomMoments(sourceNote);if(homepageCapture)throw Error('The room is ready. Choose Share screen and sound in your room to start sharing.');}finally{homepageCapture=undefined;}}});},true);};
-$('start-chat').onclick=()=>{cancelRecovery();void ui(startChatRoom,true)};
+$('share-create').onclick=()=>{const name=requireRoomName('entry-room-name');if(!name||!homepageSourceNote.check())return;cancelRecovery();void ui(async()=>{if(typeof navigator.mediaDevices?.getDisplayMedia!=='function')throw Error('To share a tab, use Chrome or Edge on a computer. You can still start a room and chat on this device.');const request=++captureRequest,generation=session,sourceNote=$<HTMLInputElement>('homepage-source-note').value,listing=newListing('entry');await shareTabAndCreateRoom({choose:chooseTimedMomentsCapture,current:()=>request===captureRequest&&generation===session,create:()=>startChatRoom(name,listing),attach:stream=>{homepageCapture=stream;try{$<HTMLInputElement>('moments-source-note').value=sourceNote;startRoomMoments(sourceNote);if(homepageCapture)throw Error('The room is ready. Choose Share screen and sound in your room to start sharing.');}finally{homepageCapture=undefined;}}});},true);};
+$('start-chat').onclick=()=>{const name=requireRoomName('entry-room-name');if(!name)return;cancelRecovery();const listing=newListing('entry');void ui(()=>startChatRoom(name,listing),true)};
 $('join').onclick=()=>{
  cancelRecovery();
  const href=$<HTMLInputElement>('invite-input').value;
@@ -4557,7 +4642,7 @@ async function directoryRequest(body?: object,signal=new AbortController().signa
  return data;
 }
 const hostRoomAccess=mountHostRoomAccess({document,origin:location.origin,request:directoryRequest,
- coverSupported:()=>config?.directoryCover===1, onCover:(host,state)=>{directoryCoverPublisher.configure(host,state);if(state?.enabled)coverFromCurrentFeed();},onTitle:setUnifiedRoomName,closeSharePanels:()=>{
+ coverSupported:()=>config?.directoryCover===1, onCover:(host,state)=>{directoryCoverPublisher.configure(host,state);if(state?.enabled)coverFromCurrentFeed();},onTitle:title=>{if(!isPlaceholderName(title)){setUnifiedRoomName(title);renameOwnRoom(title)}},closeSharePanels:()=>{
  selectedChatShare.close();selectedEditorShare.close();selectedMediaShare?.close();
 }});
 const homeBrowser = createRoomHome({
@@ -4619,7 +4704,7 @@ const homeDirectory = mountRoomDirectory({
     return;
    }
    if (!role || roomId!==id) return;
-   setUnifiedRoomName(title||'');
+   if(!authenticatedRoomTitle)setUnifiedRoomName(title&&!isPlaceholderName(title)?title:'');
    if (browsing) {
     homeBrowser.finish();
     history.replaceState(null,'',target.href);

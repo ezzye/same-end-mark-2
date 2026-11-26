@@ -8,7 +8,7 @@ import {DAY_ROOM_HOURS, LEGACY_ROOM_LIFETIME_MS, ROOM_LIFETIME_MS} from '../room
 import {descriptionAllowed,validDescription} from './description-relay.mjs';
 import {makeKinesisTurnProvider} from './turn-provider.mjs';
 import {holderInventoryValid,holderLookupValid,replaceHolderInventory,holderLookupAllowed,findHolders} from './holder-directory.mjs';
-import {makeRoomDirectory,approvedViewer,admittedViewerSession,rememberViewerSession,
+import {makeRoomDirectory,roomTitleMetadata,approvedViewer,admittedViewerSession,rememberViewerSession,
  RoomExpiredError,RoomSharingUnavailableError,viewerSharingError,isListedInvite,roomSharingMessage,reportRoomSharing,approvedRequest} from './room-directory.mjs';
 import {DIRECTORY_COVER_PATH,DIRECTORY_COVER_REQUEST_BYTES} from './directory-cover.mjs';
 import {legacyPublisherResponse} from './legacy-publisher-control.mjs';
@@ -464,7 +464,7 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
    if(!active||!available(active.data,now())||active.data.members[id]?.id!==current.id||!active.data.members[id]?.ready||activeConn?.data.memberId!==current.id)return response(403,'Denied');
    if(pageViewer&&!viewerAllowed(active.data,active.data.members[id]))throw Error('invalid credentials');
    const peers=Object.entries(active.data.members).filter(([other,p])=>other!==id&&p.ready).map(([,p])=>peerSummary(p));
-   const welcome={type:'welcome',roomId:room.roomId,selfId:current.id,role:current.role,sourceKey:room.sourceKey,expiresAtMs:room.expiresAtMs,peers,iceServers:[...iceServers,...(turn?.iceServers||[])],...(turnProvider?{iceRefresh:true,iceStaticCount:iceServers.length}:{}),...(turn?{iceExpiresAtMs:turn.expiresAtMs}:{}),head:active.data.head,revision:active.data.membershipRevision,...(room.profile?{profile:room.profile}:{}),...(await relayGate(active.data)?{descriptionRelay:1}:{})};
+   const welcome={type:'welcome',roomId:room.roomId,selfId:current.id,role:current.role,sourceKey:room.sourceKey,expiresAtMs:room.expiresAtMs,peers,iceServers:[...iceServers,...(turn?.iceServers||[])],...(turnProvider?{iceRefresh:true,iceStaticCount:iceServers.length}:{}),...(turn?{iceExpiresAtMs:turn.expiresAtMs}:{}),head:active.data.head,revision:active.data.membershipRevision,...(room.profile?{profile:room.profile}:{}),...roomTitleMetadata(active.data),...(await relayGate(active.data)?{descriptionRelay:1}:{})};
    for(const frame of welcomeFrames(welcome,{iceServers,paged:current.membershipPages===1}))if(!await send(id,frame))return response(200,'');
    await broadcast(room,{type:'peer-joined',peer:peerSummary(current),revision:room.membershipRevision},id);
    return response(200,'');
@@ -543,7 +543,7 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
     if(active===undefined)return response(503,'Please retry');
     if(!available(active?.data,now())||active.data.members[id]?.id!==current.id||!active.data.members[id]?.ready)return response(403,'Denied');
     const peers=Object.entries(active.data.members).filter(([other,p])=>other!==id&&p.ready).map(([,p])=>peerSummary(p));
-    for(const frame of membershipRefreshFrames(current.id,active.data.membershipRevision,peers)){
+    for(const frame of membershipRefreshFrames(current.id,active.data.membershipRevision,peers,roomTitleMetadata(active.data))){
      const status=await boundedPost(id,frame);
      if(status==='gone'){
       await removeConnection(id,{version:conn.version,memberId:current.id,roomId:item.data.roomId}).catch(()=>{});

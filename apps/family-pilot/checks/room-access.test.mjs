@@ -197,7 +197,7 @@ test('only the choice shown at new-room entry grants a public cover; returning t
   await f.access.connect(host);
   assert.equal(f.calls.some(body=>body?.action==='listing'),false);
   assert.equal(f.stored('cover').checked,false);
-  await f.access.connect(host,true);
+  await f.access.connect(host,true,undefined,false,true);
   assert.equal(f.calls.find(body=>body?.action==='listing').coverEnabled,true);
   assert.equal(f.stored('cover').checked,true);
   assert.deepEqual(states.at(-1).host,host);
@@ -261,4 +261,39 @@ test('an old coordinator cannot silently turn an inconclusive listing into open 
   assert.equal(f.stored('open-choice').required, true);
   assert.equal(f.stored('open-choice').checked, false);
   assert.equal(f.stored('ask-choice').checked, false);
+});
+
+
+test('a named listing uses its own explicit cover choice for each creation surface', async()=>{
+ for(const consent of [true,false]){
+  const f=fixture(async body=>!body?{rooms:[room({title:'Evening film',share})]}:
+    body.action==='direct-status'?{enabled:true}:{saved:true,direct:true,cover:{enabled:consent,generation:1}}, {coverSupported:()=>true});
+  f.stored('entry-cover').checked=!consent;
+  await f.access.connect(host,true,'Evening film',false,consent);
+  assert.equal(f.calls.find(body=>body?.action==='listing').coverEnabled,consent);
+ }
+});
+
+test('an old name can retry without publishing the draft listing or changing its access and cover choices', async()=>{
+ let succeed=false;
+ const f=fixture(async body=>{
+  if(!body)return {rooms:[]};
+  if(body.action==='direct-status')return {enabled:true};
+  if(succeed)return {saved:true,title:body.title};
+  throw Error('transport unavailable');
+ });
+ await f.access.connect(host);
+ f.stored('listed').checked=true;
+ f.stored('ask-choice').checked=true;
+ f.stored('cover').checked=true;
+ const title='Wednesday together';
+ f.stored('title').value='Draft listing';
+ await assert.rejects(f.access.rename(roomId,title));
+ assert.equal(f.stored('title').value,'Draft listing');
+ succeed=true;
+ await f.access.rename(roomId,title);
+ assert.equal(f.stored('title').value,title);
+ assert.deepEqual(f.calls.filter(body=>body?.action==='room-title'),Array.from({length:2},()=>({...host,action:'room-title',title})));
+ assert.equal(f.calls.some(body=>body?.action==='listing'),false);
+ assert.equal(f.stored('cover').checked,true);
 });

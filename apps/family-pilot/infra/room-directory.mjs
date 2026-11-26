@@ -32,6 +32,17 @@ function setCoverEnabled(room,enabled){
  room.directoryCover={enabled,generation:randomBytes(6).readUIntBE(0,6)+1};
 }
 
+/** Expose the saved title to authenticated room members only. */
+export function roomTitleMetadata(room){
+ if(room.profile!==CHAT_ROOM_PROFILE)return {};
+ const title=room.roomTitle??(room.listing?.listed===true?{name:room.listing.title,revision:0}:undefined);
+ return title?{roomTitle:title}:{};
+}
+
+function setRoomTitle(room,name){
+ if(room.roomTitle?.name!==name)room.roomTitle={name,revision:(room.roomTitle?.revision??0)+1};
+}
+
 function publicCoverRevision(room,at){
  if(!unexpiredStarted(room,at))return;
  if(room.profile!==CHAT_ROOM_PROFILE&&!hostPresent(room))return;
@@ -167,7 +178,16 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
     }else if(body.action==='direct-enable'){
      if(!host)throw Error('Host access required');r.directDisabled=false;if(r.listing?.listed&&r.listing.directConsent===true&&r.started)r.listedJoinHash=digest(listedToken(r));result={enabled:true};
     }else if(body.action==='direct-status'){
-     if(!host)throw Error('Host access required');result={enabled:r.directDisabled!==true};
+     if(!host)throw Error('Host access required');result={enabled:r.directDisabled!==true,...(r.listing?.listed===true?{openDirect:r.listing.directConsent===true}:{})};
+    }else if(body.action==='room-title'){
+     if(!host)throw Error('Host approval required');
+     if(!text(body.title,80)||body.onlyIfMissing!==undefined&&body.onlyIfMissing!==true||
+        Object.keys(body).some(key=>!['action','roomId','hostToken','title','onlyIfMissing'].includes(key)))throw Error('Enter a room name');
+     const name=r.roomTitle?.name??(r.listing?.listed===true?r.listing.title:undefined);
+     const title=body.onlyIfMissing&&name?name:body.title.trim();
+     setRoomTitle(r,title);
+     if(r.listing?.listed===true&&r.listing.title!==title)r.listing={...r.listing,title};
+     result={saved:true,title};
     }else if(body.action==='listing'){
      if(!host)throw Error('Host approval required');
      if(body.leavingHostId!==undefined){
@@ -177,7 +197,21 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
      }
      if(typeof body.listed!=='boolean'||body.listed&&(!text(body.title,80)||!text(body.description,400)||!text(body.host,60)))throw Error('Add a title, description and host name');
      if(body.coverEnabled!==undefined&&typeof body.coverEnabled!=='boolean')throw Error('Invalid cover setting');
-     r.listingGeneration=(r.listingGeneration||0)+1;delete r.listedJoinHash;r.listing=body.listed?{listed:true,title:body.title.trim(),description:body.description.trim(),host:body.host.trim(),...(body.openDirect===true?{directConsent:true}:{})}:{listed:false};
+     const listing=body.listed?{listed:true,title:body.title.trim(),description:body.description.trim(),host:body.host.trim(),...(body.openDirect===true?{directConsent:true}:{})}:{listed:false};
+     if(listing.listed){
+      setRoomTitle(r,listing.title);
+      // A title edited in Room settings must preserve admission and cover state too.
+      const previous=r.listing;
+      const sameSettings=previous?.listed&&previous.description===listing.description&&
+       previous.host===listing.host&&previous.directConsent===listing.directConsent&&
+       (body.coverEnabled===undefined||body.coverEnabled===coverState(r).enabled);
+      if(sameSettings){
+       r.listing=listing;
+       result={saved:true,direct:!!r.listedJoinHash,...(body.coverEnabled!==undefined?{cover:coverState(r)}:{})};
+       return;
+      }
+     }
+     r.listingGeneration=(r.listingGeneration||0)+1;delete r.listedJoinHash;r.listing=listing;
      // Explicit consent enables listing-only admission unless shared links are off.
      const direct=body.listed&&body.openDirect===true&&r.directDisabled!==true&&!!r.started;if(direct)r.listedJoinHash=digest(listedToken(r));
      if(!coverEligible(r)||body.coverEnabled!==undefined)setCoverEnabled(r,coverEligible(r)&&body.coverEnabled===true);
