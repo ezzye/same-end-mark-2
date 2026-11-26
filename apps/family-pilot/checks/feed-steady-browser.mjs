@@ -344,16 +344,21 @@ try {
   if(grid){
     for(let i=0;i<31;i++){
       await post(host,marker('chat','page'+i,'the room fills its final page'));
-      await sleep(140);
+      await sleep(220);
     }
     await post(host,last);
+    await showPost(host,row(host,last).locator('.kept-actions'));
   }
   if(grid)await Promise.all(chosen.map(async name=>{
-    const page=pages.get(name),before=await page.locator('#room-timeline').getAttribute('data-grid-page');
-    await showPost(page,row(page,last));
+    const page=pages.get(name),before=report.devices[name].gridPage;
+    const open=async(words,kind)=>showPost(page,row(page,words)).catch(async error=>{
+      (report.failedPages??={})[name]=await diagnosePage(page).catch(()=>null);
+      throw Error(name+': '+kind+' '+safe(error));
+    });
+    await open(last,'the final chat');
     assert.notEqual(await page.locator('#room-timeline').getAttribute('data-grid-page'),before,
       name+': final post should open after deliberately turning the page');
-    await showPost(page,row(page,picture));
+    await open(picture,'the earlier photo');
   }));
   const photoRow = row(host, picture);
   await photoRow.getByText('Manage post', {exact: true}).click();
