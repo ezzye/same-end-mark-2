@@ -11,22 +11,26 @@ type Options={
 /** The book keeps positions. The existing feed renderers still own the cards and their authority. */
 export function createGridView(o:Options){
  const {list}=o,now=o.now??Date.now,grace=o.graceMs??5000,stale=o.staleMs??120_000;
- const doc=list.ownerDocument,win=doc.defaultView!;
+ const doc=list.ownerDocument;
  let on=false,book=createGridBook(o.template),shown=0,started=false,timer:ReturnType<typeof setTimeout>|undefined;
  let rowPlaces=new WeakMap<HTMLElement,Place>(),goneRows=new WeakSet<HTMLElement>();
  const byId=new Map<string,Place>(),pages=new Map<number,Set<Place>>(),attached=new Set<HTMLElement>();
  let titles=new Map<number,string>(),originalLabel:string|null=null,changed:(()=>void)|undefined;
  const make=<T extends keyof HTMLElementTagNameMap>(tag:T,cls:string)=>{const e=doc.createElement(tag);e.className=cls;return e;};
- const head=make('nav','grid-nav'),foot=make('nav','grid-nav');
- const earlier=make('button','secondary'),where=make('span','grid-where'),later=make('button','secondary');
- const playing=make('button','secondary');
- earlier.type=later.type=playing.type='button';earlier.textContent='Earlier page';where.setAttribute('role','status');where.tabIndex=-1;
- playing.textContent='Go to playing post';playing.hidden=true;
- head.setAttribute('aria-label','Pages of this feed');foot.setAttribute('aria-label','Newer pages');
- head.append(earlier,where,playing);foot.append(later);
- earlier.onclick=()=>turn(neighbour(-1),true);
- later.onclick=()=>turn(neighbour(1),true);
- playing.onclick=()=>turn(playingPage(),true);
+ let navigation:ReturnType<typeof createNavigation>|undefined;
+ function createNavigation(){
+  const head=make('nav','grid-nav'),foot=make('nav','grid-nav');
+  const earlier=make('button','secondary'),where=make('span','grid-where'),later=make('button','secondary');
+  const playing=make('button','secondary');
+  earlier.type=later.type=playing.type='button';earlier.textContent='Earlier page';where.setAttribute('role','status');where.tabIndex=-1;
+  playing.textContent='Go to playing post';playing.hidden=true;
+  head.setAttribute('aria-label','Pages of this feed');foot.setAttribute('aria-label','Newer pages');
+  head.append(earlier,where,playing);foot.append(later);
+  earlier.onclick=()=>turn(neighbour(-1),true);
+  later.onclick=()=>turn(neighbour(1),true);
+  playing.onclick=()=>turn(playingPage(),true);
+  return {head,foot,earlier,where,later,playing};
+ }
  const available=()=>[...pages.keys()].sort((a,b)=>a-b);
  function neighbour(direction:-1|1){
   const indices=available(),index=indices.indexOf(shown);
@@ -212,6 +216,8 @@ export function createGridView(o:Options){
   const indices=available();shown=indices.find(p=>p>shown)??indices.at(-1)!;
  }
  function paint(){
+  if(!navigation)return;
+  const {earlier,where,foot,later,playing}=navigation;
   const indices=available(),index=indices.indexOf(shown),next=indices[index+1];
   const numbered=indices.length>1?'Page '+(index+1)+' of '+indices.length:'';
   const label=[numbered,titles.get(shown)].filter(Boolean).join(' · ');
@@ -237,7 +243,10 @@ export function createGridView(o:Options){
   shown=next;
   changed?.();
   sync();
-  if(focus){where.focus({preventScroll:true});(o.move??(e=>e.scrollIntoView({block:'start'})))(head);}
+  if(focus&&navigation){
+   navigation.where.focus({preventScroll:true});
+   (o.move??(e=>e.scrollIntoView({block:'start'})))(navigation.head);
+  }
  }
  function reveal(p:Place|undefined){
   if(!on||!p)return;
@@ -253,6 +262,7 @@ export function createGridView(o:Options){
  };
  const relax=()=>{for(const p of pages.get(shown)??[]){p.height=0;p.rows.forEach(e=>e.style.minHeight='');}sync();};
  function reset(){
+  if(!on)return;
   clearTimeout(timer);timer=undefined;
   for(const row of Array.from(list.children) as HTMLElement[])clearStyle(row);
   for(const group of pages.values())for(const p of group)p.hold?.remove();
@@ -268,31 +278,36 @@ export function createGridView(o:Options){
   titles(next:Map<number,string>){for(const [index,text] of next)titles.set(index,text);},
   reveal(id:string){reveal(byId.get(id));},
   revealElement(row:HTMLElement){
+   if(!on)return;
    const card=row.closest<HTMLElement>('#room-timeline > li');
    if(card)reveal(rowPlaces.get(card));
   },
   latest(){
-   if(!on)return;
+   if(!navigation)return;
    const last=available().at(-1);
    if(last!==shown)turn(last,true);
-   else (o.move??(e=>e.scrollIntoView({block:'end'})))(head);
+   else (o.move??(e=>e.scrollIntoView({block:'end'})))(navigation.head);
   },
   where(id:string){const p=byId.get(id);return p?{page:p.slot.page,order:p.slot.n}:undefined;},
   shownIds:()=>[...(pages.get(shown)??[])].flatMap(p=>p.id?[p.id]:[]),
   state:()=>({on,template:o.template.name,pages:Math.max(1,pages.size),shown,places:book.size(),held:list.querySelectorAll('.grid-hold').length}),
   enable(){
-   if(on)return;on=true;list.dataset.grid=o.template.name;doc.body.classList.add('grid-feed');
+   if(on)return;
+   navigation=createNavigation();
+   on=true;list.dataset.grid=o.template.name;doc.body.classList.add('grid-feed');
    originalLabel=list.getAttribute('aria-label');list.setAttribute('aria-label','Room feed in pages');
-   list.before(head);list.after(foot);list.addEventListener('click',loosen,true);win.addEventListener('resize',relax);
+   list.before(navigation.head);list.after(navigation.foot);
+   list.addEventListener('click',loosen,true);doc.defaultView?.addEventListener('resize',relax);
    for(const event of ['play','pause','ended'])list.addEventListener(event,paint,true);
   },
   disable(){
-   if(!on)return;
+   if(!navigation)return;
    orderRows(Array.from(list.children).filter(e=>rowPlaces.has(e as HTMLElement)) as HTMLElement[],true);
-   on=false;reset();doc.body.classList.remove('grid-feed');head.remove();foot.remove();
+   reset();on=false;doc.body.classList.remove('grid-feed');
+   navigation.head.remove();navigation.foot.remove();navigation=undefined;
    delete list.dataset.grid;delete list.dataset.gridPage;
    if(originalLabel===null)list.removeAttribute('aria-label');else list.setAttribute('aria-label',originalLabel);
-   list.removeEventListener('click',loosen,true);win.removeEventListener('resize',relax);
+   list.removeEventListener('click',loosen,true);doc.defaultView?.removeEventListener('resize',relax);
    for(const event of ['play','pause','ended'])list.removeEventListener(event,paint,true);
   },
  };
