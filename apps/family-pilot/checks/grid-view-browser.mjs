@@ -14,7 +14,7 @@ const requested=process.env.PILOT_GRID_ENGINES;
 const engines=requested?.split(',').map(name=>name.trim())??['chromium',...Object.keys(optionalEngines)];
 assert(engines.every(name=>name==='chromium'||Object.hasOwn(optionalEngines,name))&&new Set(engines).size===engines.length,
  'Set PILOT_GRID_ENGINES to a comma-separated selection of chromium,webkit,firefox');
-const {outputFiles}=await build({stdin:{contents:"export {createGridView} from './src/grid-view';export {TEMPLATES} from './src/grid-page';",resolveDir:'.',loader:'ts'},bundle:true,format:'iife',globalName:'steady',target:['chrome120','safari17','firefox120'],write:false});
+const {outputFiles}=await build({stdin:{contents:"export {createGridView} from './src/grid-view';export {TEMPLATES} from './src/grid-page';export {createTimelineView} from './src/timeline-view';",resolveDir:'.',loader:'ts'},bundle:true,format:'iife',globalName:'steady',target:['chrome120','safari17','firefox120'],write:false});
 const html=await readFile(new URL('../index.html',import.meta.url),'utf8');
 const css=[...html.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/g)].map(([,rules])=>rules).join('\n');
 assert(css,'Expected the room stylesheet in index.html');
@@ -396,6 +396,45 @@ scene('a late poster fits the reserved frame and a mounted player replaces it',a
  assert.equal(frame.waitingHeight,frame.posterHeight);
  assert.equal(frame.before,'grid');
  assert.equal(frame.after,'none');
+});
+
+scene('a Lean clip offers an explicit picture load with no video or automatic pictures',async page=>{
+ const id='extra:lean-clip:1200:fixture-hash';
+ await page.evaluate(id=>{
+  const clip={clipId:'lean-clip',caption:'The game continues.',issuedAtMs:1000,durationMs:2000,totalBytes:1024};
+  const state={available:0,local:false,busy:false,momentPicture:{local:false,reported:true,requestId:id}};
+  window.pictureRequests=[];
+  const view=steady.createTimelineView(list,document.createElement('p'),grid.focusTarget,()=>state,()=>{},undefined,undefined,undefined,undefined,undefined,request=>{
+   pictureRequests.push(request);
+   state.momentPicture.loading=true;
+   view.render(items);
+  });
+  view.setPlaceRows(grid);
+  view.setSocialFeed(true);
+  const items=[{type:'clip',key:'clip:lean-clip',value:clip}];
+  view.render(items);
+  window.deliverPicture=()=>{
+   const canvas=document.createElement('canvas');
+   canvas.width=32;canvas.height=18;
+   state.poster={url:canvas.toDataURL('image/png'),width:32,height:18,id};
+   state.momentPicture.loading=false;
+   view.render(items);
+  };
+ },id);
+ assert.equal(await page.evaluate(()=>grid.autoPictures()),false);
+ assert.deepEqual(await page.evaluate(()=>pictureRequests),[]);
+ const load=page.getByRole('button',{name:/^Load picture:/});
+ await load.focus();
+ await page.keyboard.press('Enter');
+ assert.deepEqual(await page.evaluate(()=>pictureRequests),[id]);
+ const waiting=page.getByRole('button',{name:/^Loading picture/});
+ assert(await waiting.isDisabled());
+ await page.evaluate(()=>deliverPicture());
+ const open=page.getByRole('button',{name:/^Open image:/});
+ await open.waitFor({state:'visible'});
+ assert(await open.evaluate(button=>document.activeElement===button));
+ await page.keyboard.press('Enter');
+ assert.equal(await page.getByRole('button',{name:/^Close image:/}).getAttribute('aria-expanded'),'true');
 });
 
 scene('reset clears the previous room’s page and permits the same post id in a new context',async page=>{

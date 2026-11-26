@@ -596,6 +596,40 @@ test('social feed keeps one moment row while ready representations change withou
  audio.selected=false;view.render(items());assert.equal(row.dataset.postFormat,'video');assert.equal(get.hidden,true);assert.equal(container.children.length,1);assert.deepEqual(calls,[['p','audio'],['p','get'],['p','play']]);
 });
 
+test('a signed clip still can be loaded without a ready video or automatic pictures',()=>{
+ const f=viewFixture(),card={...clip('still-only'),caption:'A signed caption',issuedAtMs:1000};
+ const state={card,available:0,local:false,busy:false};
+ const requests=[];
+ const view=createTimelineView(f.container,f.announcement,f.latest,()=>state,()=>{},undefined,
+  undefined,undefined,undefined,undefined,id=>requests.push(id));
+ const items=[{type:'clip',key:'clip:still-only',value:card}];
+ view.setSocialFeed(true);view.render(items);
+ const row=rowOf(f.container,'clip','still-only'),picture=action(row,'picture');
+ assert.equal(picture.hidden,true);
+ const id='extra:still-only:1500:signed-object-hash';
+ state.momentPicture={local:false,reported:true,requestId:id,loading:false};
+ view.render(items);
+ assert.equal(row.hidden,false);
+ assert.equal(picture.hidden,false);
+ assert.equal(picture.textContent,'Load picture');
+ assert.deepEqual(requests,[]);
+ picture.focus();picture.click();assert.deepEqual(requests,[id]);
+ state.momentPicture.loading=true;view.render(items);
+ assert.equal(picture.textContent,'Loading picture…');
+ assert.equal(picture.getAttribute('aria-disabled'),'true');
+ picture.click();assert.deepEqual(requests,[id]);
+ assert.equal(document.activeElement,picture);
+ state.momentPicture.loading=false;
+ state.poster={id,url:'blob:verified-still',width:640,height:360};
+ const image=find(row,n=>n.tag==='img');image.complete=true;image.naturalWidth=640;
+ view.render(items);
+ assert.equal(picture.textContent,'Open image');
+ picture.click();
+ assert.equal(picture.getAttribute('aria-expanded'),'true');
+ assert.deepEqual(requests,[id]);
+ assert.equal(document.activeElement,picture);
+});
+
 test('a ready audio choice survives video arriving before the listener presses Play',()=>{
  globalThis.document={activeElement:null,createElement:tag=>new Node(tag)};
  const parent={...clip('upgrade'),manifest:{sha256:'a'},issuedAtMs:1000,expiresAtMs:Date.now()+60000};

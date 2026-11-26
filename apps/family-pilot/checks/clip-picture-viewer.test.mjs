@@ -28,6 +28,27 @@ test('card replacement during decode cannot create a URL',async()=>{const {h,vie
 test('expiry refresh revokes and emits one display update',async()=>{const {h,viewer}=setup(1);try{await viewer.open('c0');await tick();const before=h.changes;h.cards[0].expiresAtMs=0;viewer.refresh();assert.equal(viewer.get('c0'),undefined);assert.equal(h.revoked.length,1);assert.equal(h.changes,before+1);viewer.refresh();assert.equal(h.changes,before+1)}finally{h.restore()}});
 
 test('a successful manual retry clears the earlier picture failure status',async()=>{const {h,viewer}=setup(1);try{globalThis.createImageBitmap=async()=>{throw Error('decode failed')};await viewer.open('c0');assert(h.status.at(-1).includes('unavailable'));globalThis.createImageBitmap=async()=>({width:32,height:18,close(){h.closed++}});await viewer.open('c0');assert(viewer.get('c0'));assert.equal(h.status.at(-1),'')}finally{h.restore()}});
+test('demand loading waits for the selected picture and gives that request its own busy state',async()=>{
+ const {h,viewer}=setup(2);
+ try{
+  const transfer=deferred();
+  h.download=id=>{h.downloads.push(id);return transfer.promise};
+  viewer.enableAuto(false);
+  viewer.refresh();
+  await tick();
+  assert.deepEqual(h.downloads,[]);
+  const open=viewer.open('c0');
+  assert.equal(viewer.busyFor('c0'),true);
+  await tick();
+  assert.equal(viewer.busyFor('c0'),true);
+  assert.equal(viewer.busyFor('c1'),false);
+  transfer.resolve(bytes);
+  await open;
+  assert.deepEqual(h.downloads,['c0']);
+  assert.equal(viewer.busyFor('c0'),false);
+  assert(viewer.get('c0'));
+ }finally{h.restore()}
+});
 test('repeated replay does not clear failure suppression; changed availability allows retry',async()=>{const {h,viewer}=setup(2);try{h.download=async id=>{h.downloads.push(id);if(id==='c0')throw Error('bad');return bytes};viewer.enableAuto(true);await tick();viewer.showReplay('c0');for(let i=0;i<5;i++)await tick();for(let i=0;i<20;i++)viewer.showReplay('c0');for(let i=0;i<5;i++)await tick();assert.equal(h.downloads.filter(x=>x==='c0').length,1);h.peers=2;viewer.refresh();for(let i=0;i<5;i++)await tick();assert.equal(h.downloads.filter(x=>x==='c0').length,2)}finally{h.restore()}});
 
 test('automatic picture admission denial stays retryable and started work settles on abort',async()=>{

@@ -78,7 +78,7 @@ export function getVideoLabel(state:'queued'|'preparing'|undefined,progress?:num
  if(state==='preparing')return typeof progress==='number'&&progress>0&&progress<1?`Preparing video… ${Math.max(1,Math.min(99,Math.round(progress*100)))}%`:'Preparing video…';
  return failed?'Video did not arrive · Try again':'Get video';
 }
-export type ClipState={receivedAtMs?:number;authorLabel?:string;available:number;local:boolean;busy:boolean;manualGet?:'queued'|'preparing';/** Verified share of a chosen video so far, 0 to 1. */manualProgress?:number;/** The last deliberate attempt gave up. */manualFailed?:boolean;progressiveReady?:boolean;card?:ClipCard;replayAllowed?:boolean;description?:ClipDescription;picture?:{url?:string;width?:number;height?:number;available:boolean;busy:boolean};poster?:{url:string;width:number;height:number;id?:string};momentPicture?:{local:boolean;reported:boolean}};
+export type ClipState={receivedAtMs?:number;authorLabel?:string;available:number;local:boolean;busy:boolean;manualGet?:'queued'|'preparing';/** Verified share of a chosen video so far, 0 to 1. */manualProgress?:number;/** The last deliberate attempt gave up. */manualFailed?:boolean;progressiveReady?:boolean;card?:ClipCard;replayAllowed?:boolean;description?:ClipDescription;picture?:{url?:string;width?:number;height?:number;available:boolean;busy:boolean};poster?:{url:string;width:number;height:number;id?:string};momentPicture?:{local:boolean;reported:boolean;requestId?:string;loading?:boolean}};
 export type AudioState={parent?:ClipCard;description?:ClipDescription;available:number;local:boolean;busy:boolean;selected?:boolean};
 export type TimelineAudioOptions={audioState:(id:string)=>AudioState;playAudio:(id:string)=>void};
 export type ProgrammeTimeProvider=(kind:'clip'|'transcript',id:string,position:()=>ProgrammePosition|undefined)=>string|undefined;
@@ -457,10 +457,26 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     get.hidden=!showingGet;
     play.hidden=!ready;
   }
+  function clipPictureRequest(id:string,clip:ClipState){
+    return clip.momentPicture?.requestId??(clip.picture?.available?id:undefined);
+  }
   function clipRow(card:ClipCard):ClipRow {
     const element=document.createElement('li'),label=document.createElement('strong'),description=document.createElement('p'),details=document.createElement('details'),summary=document.createElement('summary'),provenance=document.createElement('p'),body=document.createElement('div'),media=document.createElement('div');
     const detailTime=document.createElement('p'),time=document.createElement('small'),original=document.createElement('p'),sample=document.createElement('p'),eventEvidence=document.createElement('p');time.className='card-time';description.className='small';element.dataset.entryType='clip';element.dataset.clipId=card.clipId;stamp(element,card.issuedAtMs);header(element,'Video',label);element.children[0].append(time);const chipRow=document.createElement('div'),chips={} as ClipRow['chips'];chipRow.className='arrival-chips';chipRow.setAttribute('aria-label','Arrivals for this clip');for(const kind of ['words','picture','sound','video'] as const){const chip=document.createElement('span');chip.className='arrival-chip';chip.dataset.arrival=kind;chipRow.append(chip);chips[kind]=chip}element.children[0].append(chipRow);body.className='card-body';media.className='card-media';summary.textContent=feedCopy.more;const fragments=document.createElement('section');fragments.dataset.transcriptFragments='';details.append(summary,provenance,original,sample,eventEvidence,fragments);detailTime.hidden=true;details.append(detailTime);
-    const picture=document.createElement('img'),pictureButton=document.createElement('button'),figure=document.createElement('figure'),caption=document.createElement('figcaption');figure.className='video-placeholder';figure.dataset.videoPlaceholder='';figure.hidden=false;picture.dataset.videoPoster='';picture.hidden=false;picture.loading='lazy';picture.decoding='async';picture.className='clip-picture';for(const event of ['load','error'])picture.addEventListener(event,()=>{if(socialFeed&&rows.get(`clip:${card.clipId}`)?.element===element)queueMicrotask(()=>render(lastItems))});pictureButton.type='button';pictureButton.dataset.action='picture';pictureButton.textContent='Show picture';pictureButton.addEventListener('click',()=>{if(pictureButton.getAttribute('aria-disabled')==='true')return;if(socialFeed&&picture.getAttribute('src')){const open=figure.classList.toggle('picture-expanded');pictureButton.setAttribute('aria-expanded',String(open));pictureButton.textContent=open?'Close image':'Open image';return}pictureAction?.(card.clipId)});caption.textContent='Picture from the recorded clip';figure.append(picture,caption);
+    const picture=document.createElement('img'),pictureButton=document.createElement('button'),figure=document.createElement('figure'),caption=document.createElement('figcaption');figure.className='video-placeholder';figure.dataset.videoPlaceholder='';figure.hidden=false;picture.dataset.videoPoster='';picture.hidden=false;picture.loading='lazy';picture.decoding='async';picture.className='clip-picture';for(const event of ['load','error'])picture.addEventListener(event,()=>{if(socialFeed&&rows.get(`clip:${card.clipId}`)?.element===element)queueMicrotask(()=>render(lastItems))});pictureButton.type='button';pictureButton.dataset.action='picture';pictureButton.textContent='Show picture';
+    pictureButton.addEventListener('click',()=>{
+      if(pictureButton.hidden||pictureButton.getAttribute('aria-disabled')==='true')return;
+      if(!socialFeed){pictureAction?.(card.clipId);return;}
+      if(!figure.hidden&&picture.getAttribute('src')){
+        const open=figure.classList.toggle('picture-expanded'),label=open?'Close image':'Open image';
+        pictureButton.setAttribute('aria-expanded',String(open));pictureButton.textContent=label;
+        pictureButton.setAttribute('aria-label',`${label}: ${picture.alt}`);
+        return;
+      }
+      const id=clipPictureRequest(card.clipId,state(card.clipId));
+      if(id)pictureAction?.(id);
+    });
+    caption.textContent='Picture from the recorded clip';figure.append(picture,caption);
     const buttons={} as Record<ClipAction,HTMLButtonElement>;
     for(const kind of ['get','skip','play'] as const){const button=document.createElement('button');button.type='button';button.dataset.action=kind;button.textContent=kind==='get'?'Get clip':kind==='skip'?'Skip':'Play video';button.addEventListener('click',()=>{if(button.getAttribute('aria-disabled')!=='true')action(card.clipId,kind)});buttons[kind]=button;}
     const audioButton=document.createElement('button');audioButton.type='button';audioButton.dataset.action='listen';audioButton.textContent='Play audio';audioButton.addEventListener('click',()=>{if(audioButton.getAttribute('aria-disabled')!=='true')audioOptions?.playAudio(card.clipId)});
@@ -800,7 +816,8 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
       setText(row.time,!local&&available===0?feedCopy.videoNotHereYet:'');
       row.figure.hidden=!visual;
       // Once a playback control appears, a later poster occupies its reserved frame.
-      if(visual||local||available||manualGet||manualFailed||sound?.local)row.media.setAttribute('data-poster-reserved','');
+      const pictureId=clipPictureRequest(card.clipId,clipState),loadingPicture=momentPicture?.loading??picture?.busy;
+      if(visual||pictureId||local||available||manualGet||manualFailed||sound?.local)row.media.setAttribute('data-poster-reserved','');
       if(title===card.caption)setText(row.label,kind==='video'?'Shared video':kind==='audio'?'Shared audio':kind==='image'?'Shared image':'Shared post');
       row.element.dataset.postFormat=kind;row.element.dataset.readiness=kind==='video'||kind==='audio'?'verified-copy; playback readiness checked on play':kind==='image'?'image loaded':'text';
       const badge=row.element.querySelector?.('.card-kind');if(badge)setText(badge as HTMLElement,clipState.authorLabel||'Room sharer');
@@ -808,9 +825,14 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
       // offering the viewer an explicit choice to switch to the ready video.
       updateVideoActions(row.videoActions,row.buttons.get,row.buttons.play,local,!!(available||manualGet||manualFailed),getVideoLabel(manualGet,manualProgress,manualFailed));
       row.audioButton.hidden=!sound?.local||activeAudio;
-      row.pictureButton.hidden=kind!=='image';
+      row.pictureButton.hidden=!visual&&!pictureId;
       row.audioButton.setAttribute('aria-disabled',String(!!sound?.busy||!sound?.local&&!sound?.available));
-      row.pictureButton.textContent=row.figure.classList?.contains('picture-expanded')?'Close image':'Open image';row.pictureButton.setAttribute('aria-disabled',String(!visual));
+      const expanded=row.figure.classList.contains('picture-expanded');
+      const pictureLabel=visual?(expanded?'Close image':'Open image'):loadingPicture?'Loading picture…':'Load picture';
+      setText(row.pictureButton,pictureLabel);
+      row.pictureButton.setAttribute('aria-label',`${pictureLabel}: ${reference}`);
+      row.pictureButton.setAttribute('aria-disabled',String(!visual&&(!pictureId||!!loadingPicture)));
+      if(visual)row.pictureButton.setAttribute('aria-expanded',String(expanded));else row.pictureButton.removeAttribute('aria-expanded');
       row.buttons.skip.hidden=true;
       if(!description){
         // The signed interval covers the parent clip. Do not imply a still or shorter audio selection contains these words.
@@ -1137,7 +1159,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
         // A signed announcement can arrive before its words, media or first reachable holder.
         const hasCopy = row.element.dataset.postFormat!=='text' || !!clipCopy.get(item.value.clipId) ||
           !!row.description.textContent?.trim() || !!row.sourceNote.textContent?.trim();
-        const hasAction = !row.buttons.get.hidden || !row.buttons.play.hidden;
+        const hasAction = !row.buttons.get.hidden || !row.buttons.play.hidden || !row.pictureButton.hidden;
         const show = hasCopy || hasAction || !!(active && row.element.contains(active));
         if(row.element.hidden && show){added=true;beforeKeys.delete(item.key)}
         row.element.hidden=!show;

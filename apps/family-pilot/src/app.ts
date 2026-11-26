@@ -364,8 +364,10 @@ const hasPlayableClip=(id:string)=>!!clipOwner(id)&&clips.hasPlayable(id);
 const availablePlayableClip=(id:string)=>clipOwner(id)?clips.availablePlayable(id):0;
 function momentPictureState(id:string){
  const card=allClips().find(c=>c.clipId===id);if(!card)return {local:false,reported:false};
- const images=allImages().filter(c=>c.clipId===id&&c.manifestSha256===card.manifest.sha256);
- return {local:images.some(c=>imageHas(stillId(c))),reported:images.some(c=>imageAvailable(stillId(c))>0)};
+ const ids=allImages().filter(c=>c.clipId===id&&c.manifestSha256===card.manifest.sha256).map(stillId);
+ const local=ids.find(imageHas),reported=ids.find(id=>imageAvailable(id)>0);
+ const requestId=local??reported;
+ return {local:!!local,reported:!!reported,requestId,loading:!!requestId&&pictures.busyFor(requestId)};
 }
 function clipPoster(id:string){
  const card=allClips().find(c=>c.clipId===id);if(!card)return;
