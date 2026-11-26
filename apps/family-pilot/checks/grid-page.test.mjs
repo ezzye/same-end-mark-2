@@ -42,11 +42,12 @@ test('a page closes when the next post would overfill it, and heavy posts fill i
  assert.equal(mixed.next('picture').page,1,'a picture that does not fit opens the next page');
 });
 
-test('a further row in a place counts against the page without splitting the place',()=>{
- const book=createGridBook(TEMPLATES.lean);
- book.next('words');for(let i=0;i<10;i++)book.extend('words');
- assert.equal(book.pages(),1);
- assert.equal(book.next('words').page,0);assert.equal(book.next('words').page,1);
+test('page costs stay predictable across all three templates',()=>{
+ for(const template of Object.values(TEMPLATES)){
+  const book=createGridBook(template);
+  for(let i=0;i<template.capacity;i++)assert.equal(book.next('chat').page,0);
+  assert.equal(book.next('video').page,1);
+ }
 });
 
 test('one post larger than a page still gets a page',()=>{

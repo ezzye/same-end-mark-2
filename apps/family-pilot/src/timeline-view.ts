@@ -417,10 +417,10 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
   function layoutLatest(){
     const slot=latest.parentElement;const empty=!!mediaUsability&&![...rows.values()].some(row=>!row.element.hidden);latest.hidden=empty;if(slot?.id==='timeline-latest-slot')slot.hidden=empty;
     pruneSeenAbove();
-    const label=newAbove.size?`${newAbove.size} new · Back to latest`:'Back to latest';
+    const label=placeRows?.enabled()?'Latest page':newAbove.size?`${newAbove.size} new · Back to latest`:'Back to latest';
     setText(latest,label);
     if(slot?.id==='timeline-latest-slot'&&slot.dataset.reserveLabel!==label)slot.dataset.reserveLabel=label;
-    const name=newAbove.size?`${newAbove.size} new ${newAbove.size===1?'item':'items'} above. Back to latest`:'Back to latest';
+    const name=placeRows?.enabled()?'Latest page':newAbove.size?`${newAbove.size} new ${newAbove.size===1?'item':'items'} above. Back to latest`:'Back to latest';
     if(latest.getAttribute('aria-label')!==name)latest.setAttribute('aria-label',name);
     latest.title=name;latest.dataset.count=newAbove.size?String(newAbove.size):'';
     const reset=()=>{delete latest.dataset.floating;delete latest.dataset.compact;for(const property of ['--latest-bottom','--latest-left','--latest-transform'])latest.style?.removeProperty?.(property)};
@@ -880,7 +880,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
   let directorItems:readonly TimelineItem[]=[];
   const writingClocks=new WeakMap<HTMLElement,{label:HTMLElement;time?:number;source?:string}>();
   let positionOfWriting:((entry:TranscriptEntry|CommentaryEntry)=>number|undefined)|undefined;
-  let placeRows:(()=>void)|undefined;
+  let placeRows:{enabled:()=>boolean;sync:(ordered:readonly HTMLElement[])=>void;revealElement:(target:HTMLElement)=>void;latest:()=>void}|undefined;
   function render(items:readonly TimelineItem[],restoreOrder=false,position?:typeof positionOfWriting,arrangeSavedPage?:()=>void){
     if(position)positionOfWriting=position;
     // Include DOM visibility and insertion changes in the same owned layout as
@@ -1203,7 +1203,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     // refresh should not move a live card past its already ordered neighbours.
     const orderedLive=displayItems.flatMap(item=>{const row=rows.get(item.key);return row?[row.element]:[]});
     const liveNodes=new Set<Element>(orderedLive);
-    if(restoreOrder){
+    if(restoreOrder&&!placeRows?.enabled()){
       let index=0;
       const order=Array.from(container.children,child=>liveNodes.has(child)?orderedLive[index++]:child);
       const atomicMove=(container as HTMLElement & {moveBefore?:(node:Node,before:Node|null)=>void}).moveBefore;
@@ -1217,7 +1217,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
         }
         before=element;
       }
-    }else{
+    }else if(!placeRows?.enabled()){
       // A capability handshake can upgrade individual dialogue lines to a
       // signed exchange. Only the dialogue cards may move in this pass.
       let next:Element|null=null;
@@ -1234,7 +1234,6 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     }
     // Measure the reader against the final signed page order, in this render.
     arrangeSavedPage?.();
-    placeRows?.();
     renderProgrammeStillRecovery(displayItems);
     const visibleItems=displayItems.filter(item=>!rows.get(item.key)?.element.hidden);
     const parentsByTarget=new Map<string,TimelineItem>(),formKeys=new Set<string>();
@@ -1256,6 +1255,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
       else if(activeFragment&&document.activeElement===activeFragment){try{latest.focus({preventScroll:true})}catch{latest.focus()}}
     }
     for(const [key,row] of rows){const role=roles.get(key);if(row.type==='text'){if(continued.has(key))row.element.dataset.chatContinuation='true';else delete row.element.dataset.chatContinuation}if(row.type==='audio'){const id=row.element.dataset.parentClipId||'',audio=audioOptions?.audioState(id),video=state(id);row.description.hidden=role==='part'&&!!audio?.parent?.signature&&audio.parent.signature===video.card?.signature&&!!audio.description?.signature&&audio.description.signature===video.description?.signature&&JSON.stringify(audio.description)===JSON.stringify(video.description);row.provenance.hidden=row.description.hidden}if(role){if(row.element.dataset.moment!==role)row.element.dataset.moment=role}else if(row.element.dataset.moment!==undefined)delete row.element.dataset.moment}
+    if(placeRows?.enabled())placeRows.sync(orderedLive);
     for(const key of newAbove)if(!keys.has(key)||rows.get(key)?.element.hidden||roles.get(key)==='part')newAbove.delete(key);
     const wasInitialised=initialised;
     if(items.length)initialised=true;
@@ -1270,7 +1270,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     if(directorScroll?.write)directorScroll.write(restore);else restore();
     // Count after compensation, when new arrivals have their real position
     // relative to the reader, editor or selected player.
-    if(wasInitialised&&(holding||snapshot&&!snapshot.atStart)&&viewport){const top=readableViewport(container,true,latest).top;for(const item of displayed){const row=rows.get(item.key);if(!beforeKeys.has(item.key)&&roles.get(item.key)!=='part'&&row&&row.element.getBoundingClientRect().bottom<=top)newAbove.add(item.key)}}
+    if(!placeRows?.enabled()&&wasInitialised&&(holding||snapshot&&!snapshot.atStart)&&viewport){const top=readableViewport(container,true,latest).top;for(const item of displayed){const row=rows.get(item.key);if(!beforeKeys.has(item.key)&&roles.get(item.key)!=='part'&&row&&row.element.getBoundingClientRect().bottom<=top)newAbove.add(item.key)}}
     syncLatest();
     const ref=sharedTarget.current();let target:HTMLElement|undefined;
     if(ref?.startsWith('clip:')||ref?.startsWith('clip2:')){
@@ -1285,6 +1285,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
       const item=displayed.find(v=>v.type==='text'&&textPostReference(v.value)===ref);const row=item&&rows.get(item.key);target=row?.element||replyReferences.get(ref);if(target&&!target.isConnected)target=undefined;
     }
     if(target)for(const row of rows.values())if(row.element!==target)row.element.removeAttribute('aria-current');
+    if(target&&!sharedTarget.matched()&&sharedTarget.canMove())placeRows?.revealElement(target);
     const revealed=sharedTarget.update(target);
     if(revealed&&viewport){ownedScrollY=viewport.scrollY;ownedElementScrollTop=container.scrollTop;directorScroll?.mark()}
     if(preserveReply&&sharedTarget.maintained()&&!editingIntent&&!mediaFollowing()&&!(protectSelectedMedia()&&selectedMediaAnchor())){const beforeElement=container.scrollTop,position=preserveReply(target);if(position!==undefined)ownedScrollY=position;if(Math.abs(container.scrollTop-beforeElement)>=1)ownedElementScrollTop=container.scrollTop;directorScroll?.mark()}
@@ -1329,7 +1330,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     if(directorScroll?.write)directorScroll.write(change);else change();
     if(preferReaderAnchor)refreshReaderPath();
   }
-  latest.addEventListener('click',()=>{releaseLatestPress(false);newAbove.clear();readerIntent=false;syncLatest();editingIntent=false;preferReader(false);const result=scrollTimelineLatest(container,'start');if(result?.surface==='document')ownedScrollY=result.position;else if(result?.surface==='element')ownedElementScrollTop=result.position;else container.scrollTop=0;directorScroll?.mark()});
+  latest.addEventListener('click',()=>{releaseLatestPress(false);newAbove.clear();readerIntent=false;syncLatest();editingIntent=false;preferReader(false);if(placeRows?.enabled()){placeRows.latest();return;}const result=scrollTimelineLatest(container,'start');if(result?.surface==='document')ownedScrollY=result.position;else if(result?.surface==='element')ownedElementScrollTop=result.position;else container.scrollTop=0;directorScroll?.mark()});
   function directorCandidates():DirectorCandidate[]{
     return [...directorItems].reverse().flatMap(item=>{
       const row=rows.get(item.key);if(!row||!row.element.isConnected)return [];
@@ -1389,6 +1390,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
       return id?.post===post&&id.asset===asset;
     });
     const row=item&&rows.get(item.key);if(!row||row.element.hidden||!viewport||!row.element.isConnected)return;
+    placeRows?.revealElement(row.element);
     const details=readingDisclosure(row);
     if(detailsOpen&&details&&!details.open)details.open=true;
     const rect=row.element.getBoundingClientRect();if(!rect.height)return false;
@@ -1437,7 +1439,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     programmeStillRecovery??=createProgrammeStillRecovery();
     render(lastItems);
   }
-  return {render,/** Called in every render once the rows are in their final order. */setPlaceRows(place:()=>void){placeRows=place},setProgrammeStills,/** Asked before a row whose live source has gone is taken off. True means the caller now owns the element and it stays where it is. */setKeepOnScreen(keep:typeof keepOnScreen){keepOnScreen=keep},/** The Editor post that tells this clip's moment, as last shown in the feed. */editorPostForClip(clipId:string){return latestClipCopy.get(clipId)},recapPosts,recapTarget,storyTarget,correctionTarget,layoutMedia,restoreReplyDrafts,markUnsavedReplyDrafts,waitingForSharedPost(){return !!sharedTarget.current()&&!sharedTarget.matched()&&!sharedFallbackReady},setSharedPostFallback(element:HTMLElement,changed?:()=>void){sharedFallback=element;sharedFallbackChanged=changed;updateSharedFallback()},setSharedPost(ref:string|undefined,canScroll:()=>boolean){if(sharedFallbackTimer)clearTimeout(sharedFallbackTimer);sharedFallbackTimer=undefined;sharedFallbackReady=false;sharedTarget.set(ref,canScroll);if(sharedTarget.current())sharedFallbackTimer=setTimeout(()=>{sharedFallbackTimer=undefined;sharedFallbackReady=true;updateSharedFallback();sharedFallbackChanged?.()},3000);if(ref)for(const row of rows.values())row.element.removeAttribute('aria-current');render(lastItems)},hasSharedPost(){return !!sharedTarget.current()},hasMatchedSharedPost(){return sharedTarget.matched()},canMoveSharedPost(){return sharedTarget.canMove()},blockSharedPostScroll(){sharedTarget.blockScroll()},durableAnchor,restoreDurableAnchor,selectDurablePost,setSocialFeed(value:boolean){socialFeed=value;container.dataset.socialFeed=String(value);render(lastItems)},setMediaUsability(provider?:(kind:'video'|'audio',clipId:string)=>boolean){mediaUsability=provider;render(lastItems)},setEventEvidence(provider?:(id:string)=>string|undefined){eventEvidence=provider??(()=>undefined)},setFragmentPosition(provider?:(kind:'clip'|'transcript',id:string)=>ProgrammePosition|undefined){fragmentPositionProvider=provider??(()=>undefined);fragmentPositionSnapshot=undefined},setFragmentPositionSnapshot(provider?:()=>((kind:'clip'|'transcript',id:string)=>ProgrammePosition|undefined)){fragmentPositionSnapshot=provider},videoTargets(){return directorItems.flatMap<{key:string;id:string;element:HTMLElement;presentation?:ClipReplay}>(item=>{const row=rows.get(item.key);if(row?.element.hidden)return [];if(item.type==='clip'&&row?.type==='clip')return [{key:item.key,id:item.value.clipId,element:row.media,presentation:undefined}];if(item.type==='replay'&&row?.type==='replay')return [{key:item.key,id:item.value.clipId,element:row.media,presentation:item.value}];return []})},setProgrammeTime(provider?:ProgrammeTimeProvider){programmeTime=provider??(()=>undefined)},setFeedNoticeVisible,refreshLatest:syncLatest,directorCandidates,directorTarget(key:string){return rows.get(key)?.element},audioMediaTarget(id:string){const row=rows.get(socialFeed?`clip:${id}`:`audio:${id}`);return socialFeed?row?.type==='clip'&&row.element.dataset.clipId===id?row.media:undefined:row?.type==='audio'&&row.element.dataset.parentClipId===id?row.media:undefined},mediaTarget(selection:{clipId:string;replayId?:string}){const row=rows.get(selection.replayId?`replay:${selection.replayId}`:`clip:${selection.clipId}`);return row&&(row.type==='clip'||row.type==='replay')&&((row.type==='clip'&&row.element.dataset.clipId===selection.clipId)||(row.type==='replay'&&row.element.dataset.parentClipId===selection.clipId))?row.media:undefined},announce(kind:'text'|'clip'|'transcript'|'replay'|'audio'){if(mediaUsability&&kind!=='text')return;const version=announcementVersion;queueMicrotask(()=>{if(version===announcementVersion){setText(announce,'');setText(announce,kind==='replay'?'An earlier highlight is available again.':kind==='text'?'New message.':kind==='clip'?'New clip.':kind==='audio'?'New clip audio.':'New automatic transcript.')}})},setShareClip(callback:(card:ClipCard,kind?:'video'|'audio'|'image'|'clip-share',imageId?:string)=>void){shareClip=callback},setShareOwn(callback:(entry:FeedEntry)=>void){shareOwn=callback},setShareEditor(options:{allowed:(entry:CommentaryEntry)=>boolean;open:(entry:CommentaryEntry)=>void}){shareEditor=options},setTextReplayNotice(callback:(entry:FeedEntry)=>string){textReplayNotice=callback},setReplies(options:ReplyOptions){replyOptions=options},clear(){if(sharedFallbackTimer)clearTimeout(sharedFallbackTimer);sharedFallbackTimer=undefined;sharedFallbackReady=false;sharedTarget.clear();updateSharedFallback();replyReferences.clear();for(const view of replyViews.values())view.root.remove();replyViews.clear();visibleReplyTargets.clear();orphan?.root.remove();orphan=undefined;releaseLatestPress(false);directorItems=[];newAbove.clear();initialised=false;announcementVersion++;readerIntent=false;syncLatest();editingIntent=false;preferReader(false);ownedScrollY=undefined;ownedElementScrollTop=undefined;for(const row of rows.values())row.element.remove();lastItems=[];rows.clear();renderProgrammeStillRecovery([]);correctionSourceRows.clear();programmeLabels.clear();mediaProof.clear();setText(announce,'');}};
+  return {render,/** Called in every render once the rows are in their final order. */setPlaceRows(place:NonNullable<typeof placeRows>){placeRows=place},setProgrammeStills,/** Asked before a row whose live source has gone is taken off. True means the caller now owns the element and it stays where it is. */setKeepOnScreen(keep:typeof keepOnScreen){keepOnScreen=keep},/** The Editor post that tells this clip's moment, as last shown in the feed. */editorPostForClip(clipId:string){return latestClipCopy.get(clipId)},recapPosts,recapTarget,storyTarget,correctionTarget,layoutMedia,restoreReplyDrafts,markUnsavedReplyDrafts,waitingForSharedPost(){return !!sharedTarget.current()&&!sharedTarget.matched()&&!sharedFallbackReady},setSharedPostFallback(element:HTMLElement,changed?:()=>void){sharedFallback=element;sharedFallbackChanged=changed;updateSharedFallback()},setSharedPost(ref:string|undefined,canScroll:()=>boolean){if(sharedFallbackTimer)clearTimeout(sharedFallbackTimer);sharedFallbackTimer=undefined;sharedFallbackReady=false;sharedTarget.set(ref,canScroll);if(sharedTarget.current())sharedFallbackTimer=setTimeout(()=>{sharedFallbackTimer=undefined;sharedFallbackReady=true;updateSharedFallback();sharedFallbackChanged?.()},3000);if(ref)for(const row of rows.values())row.element.removeAttribute('aria-current');render(lastItems)},hasSharedPost(){return !!sharedTarget.current()},hasMatchedSharedPost(){return sharedTarget.matched()},canMoveSharedPost(){return sharedTarget.canMove()},blockSharedPostScroll(){sharedTarget.blockScroll()},durableAnchor,restoreDurableAnchor,selectDurablePost,setSocialFeed(value:boolean){socialFeed=value;container.dataset.socialFeed=String(value);render(lastItems)},setMediaUsability(provider?:(kind:'video'|'audio',clipId:string)=>boolean){mediaUsability=provider;render(lastItems)},setEventEvidence(provider?:(id:string)=>string|undefined){eventEvidence=provider??(()=>undefined)},setFragmentPosition(provider?:(kind:'clip'|'transcript',id:string)=>ProgrammePosition|undefined){fragmentPositionProvider=provider??(()=>undefined);fragmentPositionSnapshot=undefined},setFragmentPositionSnapshot(provider?:()=>((kind:'clip'|'transcript',id:string)=>ProgrammePosition|undefined)){fragmentPositionSnapshot=provider},videoTargets(){return directorItems.flatMap<{key:string;id:string;element:HTMLElement;presentation?:ClipReplay}>(item=>{const row=rows.get(item.key);if(row?.element.hidden)return [];if(item.type==='clip'&&row?.type==='clip')return [{key:item.key,id:item.value.clipId,element:row.media,presentation:undefined}];if(item.type==='replay'&&row?.type==='replay')return [{key:item.key,id:item.value.clipId,element:row.media,presentation:item.value}];return []})},setProgrammeTime(provider?:ProgrammeTimeProvider){programmeTime=provider??(()=>undefined)},setFeedNoticeVisible,refreshLatest:syncLatest,directorCandidates,directorTarget(key:string){return rows.get(key)?.element},audioMediaTarget(id:string){const row=rows.get(socialFeed?`clip:${id}`:`audio:${id}`);return socialFeed?row?.type==='clip'&&row.element.dataset.clipId===id?row.media:undefined:row?.type==='audio'&&row.element.dataset.parentClipId===id?row.media:undefined},mediaTarget(selection:{clipId:string;replayId?:string}){const row=rows.get(selection.replayId?`replay:${selection.replayId}`:`clip:${selection.clipId}`);return row&&(row.type==='clip'||row.type==='replay')&&((row.type==='clip'&&row.element.dataset.clipId===selection.clipId)||(row.type==='replay'&&row.element.dataset.parentClipId===selection.clipId))?row.media:undefined},announce(kind:'text'|'clip'|'transcript'|'replay'|'audio'){if(mediaUsability&&kind!=='text')return;const version=announcementVersion;queueMicrotask(()=>{if(version===announcementVersion){setText(announce,'');setText(announce,kind==='replay'?'An earlier highlight is available again.':kind==='text'?'New message.':kind==='clip'?'New clip.':kind==='audio'?'New clip audio.':'New automatic transcript.')}})},setShareClip(callback:(card:ClipCard,kind?:'video'|'audio'|'image'|'clip-share',imageId?:string)=>void){shareClip=callback},setShareOwn(callback:(entry:FeedEntry)=>void){shareOwn=callback},setShareEditor(options:{allowed:(entry:CommentaryEntry)=>boolean;open:(entry:CommentaryEntry)=>void}){shareEditor=options},setTextReplayNotice(callback:(entry:FeedEntry)=>string){textReplayNotice=callback},setReplies(options:ReplyOptions){replyOptions=options},clear(){if(sharedFallbackTimer)clearTimeout(sharedFallbackTimer);sharedFallbackTimer=undefined;sharedFallbackReady=false;sharedTarget.clear();updateSharedFallback();replyReferences.clear();for(const view of replyViews.values())view.root.remove();replyViews.clear();visibleReplyTargets.clear();orphan?.root.remove();orphan=undefined;releaseLatestPress(false);directorItems=[];newAbove.clear();initialised=false;announcementVersion++;readerIntent=false;syncLatest();editingIntent=false;preferReader(false);ownedScrollY=undefined;ownedElementScrollTop=undefined;for(const row of rows.values())row.element.remove();lastItems=[];rows.clear();renderProgrammeStillRecovery([]);correctionSourceRows.clear();programmeLabels.clear();mediaProof.clear();setText(announce,'');}};
 }
 
 // Supporter badge for chat lines (ADR-042): presentational only. The initial

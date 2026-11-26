@@ -379,6 +379,7 @@ const timeline=createRoomTimeline(id=>savedFeedOrder.startsSavedPassage(id));
 const historicalPassages=createHistoricalPassages();
 const savedFeedOrder=createSavedFeedOrder(renderTimeline,()=>storageController.external('Could not save or read the order of posts on this device.',true));
 const directorScroll=createDirectorScroll($('room-timeline'));
+let feedGrid:ReturnType<typeof createGridView>|undefined;
 let sharedPostInteractionVersion=0;
 let archiveSharedTarget:{reference?:string;canScroll:()=>boolean}={canScroll:()=>false};
 for(const type of ['pointerdown','keydown','wheel','touchstart'])document.addEventListener(type,event=>{if(event.isTrusted)sharedPostInteractionVersion++},{capture:true,passive:true});
@@ -417,6 +418,7 @@ const catchUp=createCatchUpView({
   }),
   target:entry=>{
     const target=timelineView.recapTarget(entry.key)??(entry.correction?timelineView.correctionTarget(entry.sourceKey,entry.sourceId):undefined);
+    if(target)feedGrid?.revealElement(target);
     for(let parent=target?.parentElement;parent;parent=parent.parentElement)if(parent instanceof HTMLDetailsElement)parent.open=true;
     if(target?.dataset.heldCopy==='true'){const details=target.querySelector('details');if(details)details.open=true}
     return target;
@@ -1335,8 +1337,9 @@ const programmeStillCapture=createProgrammeStillCapture({
  },
 });
 function setAutomaticPictures(enabled:boolean){
- pictures.enableAuto(enabled);
- programmePictures.enableAuto(enabled);
+ const automatic=enabled&&feedGrid?.autoPictures()!==false;
+ pictures.enableAuto(automatic);
+ programmePictures.enableAuto(automatic);
 }
 const stills=createClipStillRoom(card=>{clips.persistPost(card.clipId);renderClips()});
 const audioAssets=createClipAudioAssets(card=>{clips.persistPost(card.clipId);if(timeline.addAudio(card))timelineView.announce('audio')});
@@ -1442,6 +1445,7 @@ function renderStorySoFar(){
   button.onclick=()=>{
    const target=timelineView.storyTarget(line.id);
    if(!target)return;
+   feedGrid?.revealElement(target);
    if(target.dataset.heldCopy==='true'){const details=target.querySelector('details');if(details)details.open=true}
    target.tabIndex=-1;
    target.scrollIntoView({block:'center'});
@@ -2725,7 +2729,7 @@ $('clip-pictures-auto').onchange=()=>{setAutomaticPictures($<HTMLInputElement>('
 $('watch-start').onclick=event=>{try{requireSocialPlaybackAuthority()}catch{return}clearRetainedClipCue();const state=programme.state,wasExplicitPause=explicitProgrammePause;explicitProgrammePause=false;if(state.intent==='paused'&&wasExplicitPause){if(event?.isTrusted){automaticFollowing.update(false);automaticFollowing.rearm()}if(state.selection?.finished&&!audioPlayer.ownsPlayback&&!viewer.selection){viewer.releaseManualHold();programme.backToLive();startStreamWatching()}else programme.resume();refreshAutomaticAnchoring();return}if(!audioPlayer.ownsPlayback&&!viewer.selection&&state.selection?.finished){viewer.releaseManualHold();programme.backToLive()}else if(state.intent==='paused'||state.blocked)programme.resume();if(audioPlayer.ownsPlayback){director.rearm();audioPlayer.resume()}else startStreamWatching()};
 $('audio-resume').onclick=()=>{director.rearm();audioStage.follow();audioPlayer.resume();audioStage.reveal()};
 $('audio-stop').onclick=()=>{keptPage?.pause();explicitProgrammePause=true;programme.pause();if(programmeAudioToken)programme.skipClip(programmeAudioToken);audioPlayer.stop('Audio stopped.')};
-$('stream-audio-jump').onclick=()=>{director.rearm();audioStage.reveal()};
+$('stream-audio-jump').onclick=()=>{feedGrid?.revealElement(clipAudio);director.rearm();audioStage.reveal()};
 $('clip-audio-opt-in').onchange=()=>audioController.enable($<HTMLInputElement>('clip-audio-opt-in').checked);
 function resetScoreSelection() {
  ++scoreCueRevision;
@@ -2836,8 +2840,9 @@ $('stream-sound-choice-jump').onclick=()=>{
  button.focus({preventScroll:true});
 };
 for(const id of ['video-back-live','audio-back-live'])$(id).onclick=backToProgrammeLive;
-$('stream-playing-jump').onclick=()=>{director.rearm();clipStage.reveal()};
+$('stream-playing-jump').onclick=()=>{feedGrid?.revealElement(clipVideo);director.rearm();clipStage.reveal()};
 function followLatestStream(){
+ if(feedGrid?.enabled())return;
  // Latest restores following, without granting permission to unpause or replace
  // a manual selection. Adopt cancels the focus timer without clearing a player.
  readingVideoFocus=false;
@@ -3723,6 +3728,7 @@ async function leave(preserveFeed=false,deleteDisk=false,keepStory=false,viewerA
  const previousRoom=joinedRoom,shouldDelete=!preserveFeed&&deleteDisk&&!!previousRoom,deleteId=previousRoom?.roomId??'',deleteKey=previousRoom?.sourceKey??'';let deletion:Promise<unknown>|undefined;if(!preserveFeed){matchContextView?.reset();storageDeleting=false;storageRetry=false;$<HTMLInputElement>('clip-storage-opt-in').checked=false;storageMessage='Temporary browser copies are off. Clips use memory only.'}if(shouldDelete)deletion=clips.deleteStorage(deleteId,deleteKey).then(()=>null,error=>error)
  $<HTMLInputElement>('homepage-source-note').value='';if(!keepMoments){$<HTMLInputElement>('moments-source-note').value='';$<HTMLInputElement>('moments-source-note').disabled=false}cancelClipOperation(keepMoments);if(preserveFeed){audioAssets.detach();clips.detach();transcripts.detach();commentary.detach();clipCaptions.detach();stills.detach();programmeStills.detach();matchRoom.detach();replays.detach()}else{audioAssets.clear();clips.clear();transcripts.clear();commentary.clear();clipCaptions.clear();stills.clear();programmeStills.clear();matchRoom.clearLeave();replays.clearLeave();timeline.clear();historicalPassages.clear();historyPositions.clear();timelineView.clear();clipOwners.clear()}renderClips();
  if(preserveFeed)for(const id of chatReady)keptPage?.replica?.forget(id);
+ else feedGrid?.reset();
  chatReady.clear();if(!preserveFeed){dramaScreen.stop();screenReading.enable(false);screenReadingTrack=undefined;showScreenReading();feed.clear();$<HTMLInputElement>('chat-text').value='';$<HTMLInputElement>('chat-name').value='';}
  pictureWatchdog.reset();
  leaving=true;session++;const generation=session;captureRequest++;forgetPending();
@@ -4809,21 +4815,27 @@ $<HTMLInputElement>('clip-export-opt-in').onchange=()=>{if($<HTMLInputElement>('
 
 // Steady pages (ADR-109): a reader's choice, kept on the device. The page template is fixed for the visit.
 const STEADY_PAGES='same-end-steady-pages';
-const feedGrid=createGridView({list:$('room-timeline'),move:target=>directorScroll.move(target,'start'),template:(()=>{
+const steadyGrid=feedGrid=createGridView({list:$('room-timeline'),move:target=>directorScroll.move(target,'start'),template:(()=>{
  const n=navigator as Navigator&{deviceMemory?:number;connection?:{downlink?:number;effectiveType?:string;saveData?:boolean}};
  return chooseTemplate({memoryGb:n.deviceMemory,cores:n.hardwareConcurrency,downlinkMbps:n.connection?.downlink,effectiveType:n.connection?.effectiveType,saveData:n.connection?.saveData});
 })()});
-timelineView.setPlaceRows(feedGrid.sync);
+timelineView.setPlaceRows(steadyGrid);
 {
  const choice=$<HTMLInputElement>('steady-pages');
- const stored=()=>{try{return localStorage.getItem(STEADY_PAGES)==='on'}catch{return false}};
- const apply=(value:boolean)=>{choice.checked=value;if(value)feedGrid.enable();else feedGrid.disable();renderTimeline()};
- choice.onchange=()=>{try{localStorage.setItem(STEADY_PAGES,choice.checked?'on':'off')}catch{}apply(choice.checked)};
- choice.checked=stored();if(choice.checked)feedGrid.enable();
- $('timeline-latest').addEventListener('click',()=>feedGrid.latest());
+ if(choice){
+   try{choice.checked=localStorage.getItem(STEADY_PAGES)==='on'}catch{/* Use the default. */}
+   if(choice.checked)steadyGrid.enable();
+   choice.onchange=()=>{
+     try{localStorage.setItem(STEADY_PAGES,choice.checked?'on':'off')}catch{/* Applying to this room still works. */}
+     if(choice.checked)steadyGrid.enable();else steadyGrid.disable();
+     setAutomaticPictures($<HTMLInputElement>('clip-pictures-auto').checked);
+     keptPage?.gridChanged();
+     renderTimeline();
+   };
+ }
 }
 keptPage=mountKeptPage({
- grid:feedGrid,preserveReading:timelineView.layoutMedia,
+ grid:steadyGrid,preserveReading:timelineView.layoutMedia,
  controlOrigin,engine:()=>engine,peers:()=>[...chatReady],send:(peer,raw)=>roomMessages.send(peer,raw),
  // Only the authenticated owner token for this page epoch can receive the host role.
  ownerPeer:()=>role==='viewer'&&currentPageConnection()?.roomId===roomId&&currentPageConnection()?.sourceKey===sourceKey&&localSocialPlaybackCurrent()
@@ -4834,7 +4846,7 @@ keptPage=mountKeptPage({
  forwarding:selectedForwarding,storage:()=>storagePreference.desired,valid:()=>localSocialPlaybackCurrent(),
  automaticAsset:entry=>{
    if(entry.kind==='clip')return streamVideoAuto.checked&&(!keyMomentsOnly()||currentKeyMomentClips().has(entry.id.slice('clip:'.length)));
-   if(entry.kind==='photo'||entry.kind==='image')return $<HTMLInputElement>('clip-pictures-auto').checked;
+   if(entry.kind==='photo'||entry.kind==='image')return steadyGrid.autoPictures()&&$<HTMLInputElement>('clip-pictures-auto').checked;
    return true;
  },
  render:renderTimeline,target:key=>timelineView.directorTarget(key),timeline:$('room-timeline'),controls:$('kept-page-controls'),

@@ -631,6 +631,8 @@ body.room-story #room-rail,body.room-story #host-panel,body.room-story #viewer-p
 @media(min-width:920px){body.room-story #room-feed .composer{position:sticky;top:calc(var(--composer-sticky-top,0px) + 12px);z-index:2}}
 /* Keep the optional name below the sticky message box on phones (ADR-071). Both rows stay in flow so a tap on the feed keeps its target when editing ends. */
 @media(max-width:919px){body.room-story #room-feed .composer{position:sticky;top:calc(var(--composer-sticky-top,0px) + env(safe-area-inset-top,0px));z-index:7;background:var(--pitch);padding:8px 0}body.room-story #room-feed .composer .se-compose-title{display:none}body.room-story #room-feed .composer .composer-name{order:3;grid-column:1/-1}}
+/* Let the composer scroll away while a reader is using Steady pages on a phone. */
+@media(max-width:919px){body.room-story.grid-feed #room-feed .composer{position:static}body.room-story.grid-feed .grid-nav{flex-wrap:wrap;gap:4px 8px}body.room-story.grid-feed .grid-nav button{max-width:100%}.steady-pages{min-height:44px}}
 @media(max-width:720px){.se-room-actions button{font-size:14px;min-height:42px;padding:0 12px}.se-setup{margin-top:4px}.se-start-row:has(.se-setup[open]){flex-direction:column}}
 
 #room-stream:has(#room-timeline:empty) :is(#timeline-latest-slot,#room-catch-up){display:none}

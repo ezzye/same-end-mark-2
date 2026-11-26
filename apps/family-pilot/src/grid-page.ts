@@ -51,8 +51,6 @@ export function createGridBook(template:PageTemplate){
    used+=cost;
    return {n:n++,page,kind};
   },
-  /** Counts a further row in a place already given, without opening a page for it. */
-  extend(kind:SlotKind){used+=template.weight[kind];},
   pages:()=>page+1,
   size:()=>n,
  };
@@ -60,6 +58,6 @@ export function createGridBook(template:PageTemplate){
 
 /** The kind of place a post takes, from what its row or its signed entry says it is. */
 export function slotKind(type:string|undefined,format?:string):SlotKind{
- const media=(v?:string)=>v==='video'||v==='clip'||v==='replay'?'video':v==='image'||v==='photo'||v==='programme-still'?'picture':v==='audio'?'sound':undefined;
+ const media=(v?:string)=>v==='video'||v==='clip'||v==='replay'?'video':v==='image'||v==='photo'||v==='picture'||v==='programme-still'?'picture':v==='audio'||v==='sound'?'sound':undefined;
  return media(format)??media(type)??(type==='text'?'chat':'words');
 }

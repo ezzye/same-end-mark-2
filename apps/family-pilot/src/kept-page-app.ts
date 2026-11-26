@@ -286,5 +286,6 @@ export function mountKeptPage(o:Options){
       (ctx.privateKey?!!journal&&!journal.has(id):link?.currentDisplay()===true&&display.includes(id)),
     visibleReply:(e:FeedEntry)=>(!ctx&&!readerWaiting())||!e.parent||(ctx?.privateKey?!journal?.has(textPost(e).id):display.includes(textPost(e).id)||currentChat(e)),
     pause:()=>view?.pause(),syncSound:()=>view?.syncSound(),refresh:()=>replica?.refresh().catch(report),
+    gridChanged:()=>void view?.update(display.page()).catch(report),
     preferenceChanged(){const p=currentPageConnection();if(!p||p.privateKey||keeperBridge())return;if(!o.storage()){void purgeGuest(p.roomId).catch(report);return;}stop();void activate(p).catch(report);}};
 }
