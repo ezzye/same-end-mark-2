@@ -53,7 +53,41 @@ const safe = error => String(error?.message ?? error).split(/[\r\n]/, 1)[0]
   .replace(/(?:https?|wss?):\/\/[^\s)]+/g, '[URL]').replace(/[A-Za-z0-9_-]{22,}/g, '[id]').slice(0, 240);
 const marker = (kind, index, words) => `Steady ${run} ${kind} ${index}, ${words}.`;
 const renderedRows = '#room-timeline > li:not([data-kept-replaced])';
+const grid = process.env.FEED_GRID === '1';
 const row = (page, words) => page.locator(renderedRows + ':visible').filter({hasText: words}).first();
+const earlier = page => page.getByRole('button',{name:'Earlier page',exact:true});
+const later = page => page.getByRole('button',{name:/^Next page/});
+async function showPost(page,target){
+  if(!grid){await target.waitFor();return;}
+  if(await target.isVisible())return;
+  // Wait for the initial signed snapshot to choose its opening page. Chat
+  // transport can be ready before the guest has a visible page or pager.
+  await page.locator(renderedRows+':not(.grid-hold):visible').first().waitFor();
+  const deadline=Date.now()+timeout;
+  while(Date.now()<deadline){
+    for(let i=0;i<25&&await earlier(page).isVisible();i++)await earlier(page).click();
+    for(let i=0;i<25;i++){
+      if(await target.waitFor({timeout:3500}).then(()=>true,()=>false))return;
+      if(!await later(page).isVisible())break;
+      await later(page).click();
+    }
+    if(!await earlier(page).isVisible()&&!await later(page).isVisible()&&
+      await target.waitFor({timeout:3500}).then(()=>true,()=>false))return;
+  }
+  throw Error('The post never became visible on its page');
+}
+async function diagnosePage(page){
+  return page.evaluate(()=>({
+    page:document.querySelector('#room-timeline')?.dataset.gridPage,
+    navigation:[...document.querySelectorAll('.grid-nav button')].map(button=>[button.textContent,button.checkVisibility()]),
+    rows:[...document.querySelectorAll('#room-timeline > li')].map(row=>({
+      kind:row.dataset.entryType||row.dataset.savedPost?.split(':')[0]||row.dataset.gridKind,
+      page:row.dataset.gridPage,hidden:row.hidden,replaced:row.hasAttribute('data-kept-replaced'),
+      away:row.hasAttribute('data-grid-away'),visible:row.checkVisibility(),
+      words:row.textContent?.match(/Steady [a-f0-9]+ (?:chat|photo|clip|editor|transcript) [^,]+/)?.[0],
+    })),
+  }));
+}
 
 async function open(name, url) {
   const {cpu, kbps, latencyMs, ...shape} = DEVICES[name];
@@ -71,7 +105,12 @@ async function open(name, url) {
     report.errors.push(`${name}: unexpected WebSocket destination`);
     return socket.close();
   });
-  await context.addInitScript({content: `window.__feedLink=${JSON.stringify({kbps, latencyMs})};\n${probe}`});
+  await context.addInitScript({content: `window.__feedGrid=${grid};window.__feedLink=${JSON.stringify({kbps, latencyMs})};\n${probe}`});
+  await context.addInitScript(({bandwidth,cpu})=>{
+    Object.defineProperty(navigator,'connection',{value:{downlink:bandwidth/1000,effectiveType:bandwidth<1500?'3g':'4g'}});
+    Object.defineProperty(navigator,'hardwareConcurrency',{value:cpu>=6?2:8});
+    Object.defineProperty(navigator,'deviceMemory',{value:cpu>=6?2:8});
+  },{bandwidth:kbps??20000,cpu:cpu??1});
   const page = await context.newPage();
   pages.set(name, page);
   page.setDefaultTimeout(timeout);
@@ -202,7 +241,7 @@ try {
   const witness = await open(readers[0], invite);
   await Promise.all([ready(host), ready(witness)]);
   assert(await publishTranscript(host, transcript, 0), 'The signed transcript is missing');
-  await row(host, transcript).locator('.kept-actions').waitFor();
+  await showPost(host,row(host, transcript).locator('.kept-actions'));
   const other = marker('transcript', 1, 'blue shirts are taking their positions in the field');
   assert(await publishTranscript(host, other, 7500), 'The signed Editor evidence is missing');
   // The Editor cites one source, leaving a separate earlier transcript for late readers.
@@ -217,9 +256,9 @@ try {
     return true;
   }, {editor, text: marker('transcript', 2, 'the referee checks the ball just before the opening'), run});
   assert(editorialPosted, 'The Editor fixture has no signed source');
-  await row(host, editor).locator('.kept-actions').waitFor();
+  await showPost(host,row(host, editor).locator('.kept-actions'));
   assert(await publishPhoto(host, picture, '#365844'), 'The signed room photo is missing');
-  await row(host, picture).locator('.kept-actions').waitFor();
+  await showPost(host,row(host, picture).locator('.kept-actions'));
   const clipId = await host.evaluate(async ({parts, clip}) => (await window.sameEndPilotTest.publishFixtureClip(
     parts.map(part => ({...part, bytes: Uint8Array.from(part.bytes)})), 4000, clip))?.clipId,
   {parts: generatedMovie(), clip});
@@ -233,15 +272,21 @@ try {
     const page = pages.get(name);
     await ready(page);
     for (const [kind, words] of [['chat',seed],['transcript',transcript],['Editor',editor],['photo',picture]]) {
-      await row(page, words).waitFor().catch(error=>{throw Error(name+': '+kind+' content did not arrive: '+safe(error));});
+      await showPost(page,row(page, words)).catch(async error=>{
+        (report.failedPages??={})[name]=await diagnosePage(page).catch(()=>null);
+        throw Error(name+': '+kind+' content did not arrive: '+safe(error));
+      });
     }
     await page.waitForFunction(id => [...document.querySelectorAll('#room-timeline > li')]
       .some(row => !row.hidden && !row.hasAttribute('data-kept-replaced') &&
         (row.dataset.clipId === id || row.dataset.savedPost === 'clip:' + id) && row.getClientRects().length), clipId);
+    const photoLoad=row(page,picture).getByRole('button',{name:/^Load (picture|photo)$/});
+    if(grid&&await photoLoad.isVisible())await photoLoad.click();
     await decodedPicture(page, picture);
   }));
 
   stage = 'publish new posts during coordinator interruption and recovery';
+  await Promise.all([...pages.values()].map(page=>page.evaluate(()=>window.__startSteadyWatch())));
   const start = performance.now();
   const end = start + seconds * 1000;
   const cutAt = start + seconds * 500;
@@ -279,10 +324,10 @@ try {
   stage = 'verify the latest signed post arrives and the original posts remain';
   const final = marker('chat', 'final', 'the closing update reaches every returning browser');
   await post(host, final);
-  await row(host, final).locator('.kept-actions').waitFor();
+  if(!grid)await row(host, final).locator('.kept-actions').waitFor();
   await Promise.all(chosen.map(async name => {
     const page = pages.get(name);
-    for (const words of [seed, editor, picture, final]) await row(page, words).waitFor();
+    if(!grid)for (const words of [seed, editor, picture, final]) await row(page, words).waitFor();
     assert(connections.get(name).heads > 0, `${name}: no confirmed page checks were observed`);
   }));
   await sleep(settleMs);
@@ -290,9 +335,31 @@ try {
   for (const [name, watched] of Object.entries(report.devices)) {
     assert(watched.frames > 10 && watched.sentences >= 5, `${name}: the probe did not observe enough feed data`);
     assert.equal(watched.flashes.length, 0, `${name}: visible feed content disappeared and returned`);
+    // On steady pages a post keeps its position. The allowance covers words still being added to a post above.
+    if (grid) assert(watched.grid && watched.moves <= 40, `${name}: posts moved ${watched.moves} times on steady pages`);
   }
 
   stage = 'remove a signed post while readers are online';
+  const last=grid?marker('chat','rollover','a reader can turn to the final signed update'):final;
+  if(grid){
+    for(let i=0;i<31;i++){
+      await post(host,marker('chat','page'+i,'the room fills its final page'));
+      await sleep(220);
+    }
+    await post(host,last);
+    await showPost(host,row(host,last).locator('.kept-actions'));
+  }
+  if(grid)await Promise.all(chosen.map(async name=>{
+    const page=pages.get(name),before=report.devices[name].gridPage;
+    const open=async(words,kind)=>showPost(page,row(page,words)).catch(async error=>{
+      (report.failedPages??={})[name]=await diagnosePage(page).catch(()=>null);
+      throw Error(name+': '+kind+' '+safe(error));
+    });
+    await open(last,'the final chat');
+    assert.notEqual(await page.locator('#room-timeline').getAttribute('data-grid-page'),before,
+      name+': final post should open after deliberately turning the page');
+    await open(picture,'the earlier photo');
+  }));
   const photoRow = row(host, picture);
   await photoRow.getByText('Manage post', {exact: true}).click();
   host.once('dialog', dialog => {void dialog.accept();});
@@ -326,7 +393,7 @@ report.passed = !failure && !report.errors.length;
 report.failure = failure ?? report.errors[0] ?? null;
 await writeFile(reportPath, JSON.stringify(report, null, 2) + '\n', {flag: 'wx', mode: 0o600});
 for (const [name, device] of Object.entries(report.devices)) {
-  console.log(`${name}: ${device.posts} posts, ${device.sentences} passages watched, ${device.flashes.length} flashes, ${device.heldRowsSeen} held rows`);
+  console.log(`${name}: ${device.posts} posts, ${device.sentences} passages watched, ${device.flashes.length} flashes, ${device.moves} moves, ${device.swaps} swaps, layout shift ${device.layoutShift} (${device.feedShift} from posts), ${device.heldRowsSeen} held rows`);
 }
 console.log(report.passed ? 'PASS: signed posts survived coordinator cuts and online removal propagated' : `FAIL: ${report.failure}`);
 process.exitCode = report.passed ? 0 : 1;

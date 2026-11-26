@@ -6,10 +6,11 @@ import {showPostText} from './post-text';
 import {LIMIT} from './kept-page-replica-wire';
 import {STALE_LIMIT_MS} from './feed-display';
 import {SAVED_POST} from './shared-post-reference';
+import type {GridView} from './grid-view';
 
 type Action='keep'|'unkeep'|'remove'|'session';
 type Options=SavedShareHooks & {roomId:string;
- list:HTMLElement; controls:HTMLElement; owner:boolean; preserveReading?:(change:()=>void)=>void;currentDisplay?:()=>boolean;
+ list:HTMLElement; controls:HTMLElement; owner:boolean; grid?:GridView; preserveReading?:(change:()=>void)=>void;currentDisplay?:()=>boolean;
  readPost:(id:string,requested:boolean)=>Promise<Uint8Array|null>;asset:(hash:string,localOnly?:boolean)=>Promise<Uint8Array|null>;
  /** All the parts of one file, in order, or null when some part cannot be had. */
  assets?:(entry:PageEntry,signal:AbortSignal)=>Promise<Uint8Array[]|null>;
@@ -25,6 +26,7 @@ type PlaybackRequest={card:Card;abort:AbortController;player?:HTMLMediaElement;r
 export function createPageView(o:Options) {
  const preserveReading=o.preserveReading??(change=>change());
  let version=0,closed=false,page:PageManifest|null=null,windowSize=64,playing:HTMLMediaElement|null=null;
+ let entriesById=new Map<string,PageEntry>();
  // The viewer's choice owns the row, including the wait for its verified bytes.
  let selection:PlaybackRequest|undefined;
  const clipLinks=new Map<string,HTMLButtonElement>();
@@ -40,7 +42,9 @@ export function createPageView(o:Options) {
    e.id===entry.id&&e.hash===entry.hash&&files(e)===files(entry));
  const sharing=savedPostShare({...o,read:o.asset,current:currentEntry});
  function windowEntries(m:PageManifest|null){
-   const visible=m?.entries.slice(-windowSize)??[];
+   if(!m)return [];
+   const grid=o.grid;
+   const visible=grid?.enabled()?grid.shownIds().flatMap(id=>{const e=entriesById.get(id);return e?[e]:[]}):m.entries.slice(-windowSize);
    const pinned=[selectedId,selection?.card.entry.id].filter(id=>id&&!visible.some(e=>e.id===id));
    return pinned.length&&m ? m.entries.filter(e=>pinned.includes(e.id)).concat(visible) : visible;
  }
@@ -63,10 +67,18 @@ export function createPageView(o:Options) {
    if(marked!==element){if(marked){delete marked.dataset.sharedPost;marked.removeAttribute('aria-current');}marked=element;}
    if(!element)return;
    element.dataset.sharedPost=selectedRef;element.setAttribute('aria-current','true');
-   if(!scrolled){scrolled=true;if(o.archiveSharedTarget().canScroll())element.scrollIntoView({block:'center'});}
+   if(!scrolled){
+     scrolled=true;
+     if(o.archiveSharedTarget().canScroll()){
+       if(selectedId)o.grid?.reveal(selectedId);
+       element.scrollIntoView({block:'center'});
+     }
+   }
  }
  const status=el('p');status.setAttribute('role','status');status.className='small';
- const more=button('Earlier posts',()=>{windowSize+=64;void update(page)});more.hidden=true;
+ const drawEarlier=()=>{windowSize+=64;void update(page)};
+ const more=button('Earlier posts',drawEarlier);more.hidden=true;
+ o.grid?.onPageChange(()=>void update(page));
  o.list.after(more);
  const settings=el('details'),summary=el('summary','Page storage'), usage=el('p');
  const label=el('label','Disk budget in GB '),input=el('input');input.type='number';input.min='0.001';input.max='1000';input.step='any';input.value='5';label.append(input);
@@ -108,7 +120,10 @@ export function createPageView(o:Options) {
    return menu;
  }
  const observer=typeof IntersectionObserver==='function'?new IntersectionObserver(items=>{
-   for(const item of items)if(item.isIntersecting){const card=cards.get((item.target as HTMLElement).dataset.savedPost!);if(card)void loadPicture(card);}
+   if(o.grid?.autoPictures()===false)return;
+    for(const item of items)if(item.isIntersecting&&item.intersectionRect.width>0){
+      const card=cards.get((item.target as HTMLElement).dataset.savedPost!);if(card)void loadPicture(card);
+    }
  },{rootMargin:'160px'}):undefined;
  const updating='The page is updating. Try again shortly.';
  function pictureEntry(id:string){
@@ -201,7 +216,7 @@ export function createPageView(o:Options) {
        readiness(card);
        if(retryPictures&&allHeld(card)&&card.story.mime==='image/jpeg'&&card.el.isConnected&&!card.el.hidden&&!card.url){
          const box=card.el.getBoundingClientRect();
-         if(box.bottom>=-160&&box.top<=innerHeight+160)void loadPicture(card);
+         if(o.grid?.autoPictures()!==false&&box.height>0&&box.bottom>=-160&&box.top<=innerHeight+160)void loadPicture(card);
        }
      }
    });
@@ -341,8 +356,9 @@ export function createPageView(o:Options) {
  }
  function arrange(){
    if(!page||closed)return;
+   const steady=!!o.grid?.enabled();
    let anchor:HTMLElement|null=null;
-   let previousSession:string|null=null,sessionLabel='';
+   let previousSession:string|null=null,sessionLabel='';const pageTitles=new Map<number,string>();
    const visibleRows:HTMLElement[]=[],headings=new Map<HTMLElement,string>();
    // Insert backwards so existing nodes keep their player, focus and draft.
    const entries=windowEntries(page);
@@ -350,6 +366,7 @@ export function createPageView(o:Options) {
    for(let i=0;i<entries.length;i++){
      const e=entries[i],normal=live.get(e.id);
      const saved=cards.get(e.id);
+     o.grid?.claim(e.id,saved?.story.mime?.split('/')[0]??e.kind,[normal,saved?.el].filter(x=>!!x));
      const visiblePoster=normal&&!normal.hidden&&normal.querySelector('figure:not([hidden]) img[data-video-poster][src]');
      const preferFile=!!saved?.story.mime&&(selection?.card===saved||!o.liveMedia(e.id)&&!visiblePoster);
      if(normal)normal.toggleAttribute('data-kept-replaced',preferFile);
@@ -357,7 +374,9 @@ export function createPageView(o:Options) {
      if(saved&&display!==saved.el)saved.el.hidden=true;
      if(!display)continue;
      if(saved&&display===saved.el)saved.el.hidden=false;
-     if(display.parentElement!==o.list||display.nextElementSibling!==anchor){
+     if(steady){
+       if(display.parentElement!==o.list)o.list.append(display);
+     }else if(display.parentElement!==o.list||display.nextElementSibling!==anchor){
        const container=o.list as HTMLElement&{moveBefore?:(node:Node,before:Node|null)=>void};
        if(container.moveBefore&&display.parentElement===container)container.moveBefore(display,anchor);
        else if(!display.contains(document.activeElement)&&!(playing&&display.contains(playing))&&!display.querySelector('video[src],audio[src]'))container.insertBefore(display,anchor);
@@ -373,7 +392,9 @@ export function createPageView(o:Options) {
      if(e.sessionId===null||e.sessionId!==previousSession)sessionLabel='';
      else if(anchor)headings.delete(anchor);
      sessionLabel=cached.get(e.hash)?.session||sessionLabel;
-     if(sessionLabel)headings.set(display,sessionLabel);
+     // On steady pages the session is named in the page heading, where its arrival moves nothing.
+     if(sessionLabel&&steady){const at=o.grid!.where(e.id);if(at)pageTitles.set(at.page,sessionLabel);}
+     else if(sessionLabel)headings.set(display,sessionLabel);
      visibleRows.push(display);previousSession=e.sessionId;
      anchor=display;
      if(e.id===selectedId)target=display;
@@ -388,6 +409,8 @@ export function createPageView(o:Options) {
      if(heading.textContent!==label)heading.textContent=label;
      if(!tag)row.prepend(heading);
    }
+   o.grid?.titles(pageTitles);
+   o.grid?.sync([]);
    mark(target);
  }
  function checkReplacements(){
@@ -405,7 +428,10 @@ export function createPageView(o:Options) {
    if(next<Infinity)replacementTimer=setTimeout(checkReplacements,next);
  }
  async function update(next:PageManifest|null){
-   const generation=++version;page=next;sharedEntry(next);if(!next)mark();
+   const generation=++version;
+   if(page?.hash!==next?.hash)entriesById=new Map(next?.entries.map(e=>[e.id,e]));
+   page=next;sharedEntry(next);if(!next)mark();
+   preserveReading(()=>o.grid?.setEntries(next?.entries??[],live));
    const entries=windowEntries(next),wanted=new Map(entries.map(e=>[e.id,e]));
    const scope=(next?.hash??'')+' '+entries.map(e=>e.id).join(' ');
    if(scope!==inventoryScope){inventoryScope=scope;availability();}else authorityChanged();
@@ -420,7 +446,8 @@ export function createPageView(o:Options) {
     for(const [id,link] of clipLinks)if(!wanted.has(id)){link.remove();clipLinks.delete(id);}
     for(const [id,menu] of tools)if(!wanted.has(id)){menu.remove();tools.delete(id);}
     const hashes=new Set(entries.map(e=>e.hash));for(const hash of cached.keys())if(!hashes.has(hash))cached.delete(hash);
-    more.hidden=!next||next.entries.length<=windowSize;
+    more.hidden=!next||next.entries.length<=windowSize||!!o.grid?.enabled();
+    o.grid?.sync([]);
    });
    checkReplacements();
    for(const e of [...entries].reverse()){
@@ -431,10 +458,11 @@ export function createPageView(o:Options) {
      else if(changed(shown,e)){const next=story;preserveReading(()=>replace(shown,e,next));}
      const card=cards.get(e.id)!;
      if(story.mime==='image/jpeg'&&card.el.isConnected&&!card.el.hidden&&!card.url){
-       const box=card.el.getBoundingClientRect();if(box.bottom>=-160&&box.top<=innerHeight+160)void loadPicture(card);
+       const box=card.el.getBoundingClientRect();if(o.grid?.autoPictures()!==false&&box.height>0&&box.bottom>=-160&&box.top<=innerHeight+160)void loadPicture(card);
      }
      // Publish readable content as it arrives, independently of older clips.
-     if(!live.has(e.id)&&!cards.get(e.id)!.el.isConnected)preserveReading(arrange);
+     const native=live.get(e.id);
+     if(!card.el.isConnected&&(!native||o.grid?.enabled()&&(native.hidden||native.hasAttribute('data-kept-replaced'))))preserveReading(arrange);
    }
    if(generation===version)preserveReading(arrange);
  }
@@ -442,6 +470,10 @@ export function createPageView(o:Options) {
    videoState(id:string){const card=savedVideo(id);return card?{local:allHeld(card),available:o.reachable()}:undefined;},
    playVideo(id:string){const card=savedVideo(id);if(!card||!allHeld(card)&&!o.reachable())return false;void playSaved(card);return true;},
    words(id:string){const card=cards.get(id);return card?[card.story.title,card.story.text].filter(Boolean).join(' '):undefined;},
-   live(nodes:Map<string,HTMLElement>){live=nodes;liveAuthority();arrange();},
-   close(){clearTimeout(replacementTimer);for(const row of inactiveLive)if(!('heldRow' in row.dataset))row.inert=false;inactiveLive.clear();closed=true;version++;searchEpoch++;sharing.close();mark();observer?.disconnect();pause();for(const c of cards.values())c.dispose();for(const menu of tools.values())menu.remove();for(const link of clipLinks.values())link.remove();for(const e of live.values()){e.removeAttribute('data-kept-replaced');e.querySelector(':scope > .kept-session')?.remove();}more.remove();o.controls.replaceChildren();o.controls.hidden=true;}};
+   live(nodes:Map<string,HTMLElement>){
+     live=nodes;liveAuthority();
+     for(const [id,node] of live){const entry=entriesById.get(id);if(entry)o.grid?.claim(id,entry.kind,[node]);}
+     arrange();
+   },
+   close(){o.grid?.onPageChange();clearTimeout(replacementTimer);for(const row of inactiveLive)if(!('heldRow' in row.dataset))row.inert=false;inactiveLive.clear();closed=true;version++;searchEpoch++;sharing.close();mark();observer?.disconnect();pause();for(const c of cards.values())c.dispose();for(const menu of tools.values())menu.remove();for(const link of clipLinks.values())link.remove();for(const e of live.values()){e.removeAttribute('data-kept-replaced');e.querySelector(':scope > .kept-session')?.remove();}more.remove();o.controls.replaceChildren();o.controls.hidden=true;}};
 }
