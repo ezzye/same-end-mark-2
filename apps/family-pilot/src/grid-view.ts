@@ -3,6 +3,7 @@ import {createGridBook,slotKind,type PageTemplate,type Slot} from './grid-page';
 const FILL_WAIT_MS=3000;
 type Entry={id:string;kind:string};
 type Place={slot:Slot;id?:string;rows:Set<HTMLElement>;height:number;appeared:boolean;emptySince?:number;hold?:HTMLElement};
+type PagerItem={li:HTMLElement;control?:{button:HTMLButtonElement;label:HTMLElement;badge:HTMLElement}};
 type Options={
  list:HTMLElement;template:PageTemplate;now?:()=>number;graceMs?:number;staleMs?:number;
  move?:(target:HTMLElement)=>void;
@@ -15,7 +16,7 @@ export function createGridView(o:Options){
  let book=createGridBook(o.template),shown=0,started=false,timer:ReturnType<typeof setTimeout>|undefined;
  let rowPlaces=new WeakMap<HTMLElement,Place>(),goneRows=new WeakSet<HTMLElement>();
  const byId=new Map<string,Place>(),pages=new Map<number,Set<Place>>(),attached=new Set<HTMLElement>();
- let titles=new Map<number,string>(),changed:(()=>void)|undefined;const opened=new Set<number>();
+ let titles=new Map<number,string>(),changed:(()=>void)|undefined,seenThrough=-1;
  const make=<T extends keyof HTMLElementTagNameMap>(tag:T,cls:string)=>{const e=doc.createElement(tag);e.className=cls;return e;};
  /** The page list, shown above and below the page: numbers in order, the latest last. */
  function createPager(label:string){
@@ -24,7 +25,7 @@ export function createGridView(o:Options){
   back.textContent='‹';forward.textContent='›';back.setAttribute('aria-label','Previous page');forward.setAttribute('aria-label','Next page');
   back.onclick=()=>turn(neighbour(-1),true);forward.onclick=()=>turn(neighbour(1),true);
   nav.append(back,numbers,forward);
-  return {nav,back,forward,numbers};
+  return {nav,back,forward,numbers,items:new Map<string,PagerItem>()};
  }
  const where=make('p','grid-where'),playing=make('button','grid-playing');
  where.setAttribute('role','status');where.tabIndex=-1;
@@ -109,7 +110,7 @@ export function createGridView(o:Options){
    const last=indices.at(-1)??0;
    const used=pages.get(last)?.size??0;
    shown=indices.length>1&&used*4<o.template.posts?indices.at(-2)!:last;
-   opened.add(shown);
+   for(const p of pages.get(shown)??[])seenThrough=Math.max(seenThrough,p.slot.n);
    started=true;
   }
   normalisePage();
@@ -145,13 +146,15 @@ export function createGridView(o:Options){
   const groups:HTMLElement[][]=[];
   for(const row of source){
    if(!real(row)||goneRows.has(row)||row.hasAttribute('data-grid-hold'))continue;
-   const part=row.dataset.moment==='part'||row.dataset.chatContinuation==='true';
+   const part=row.dataset.moment==='part';
    if(part&&groups.length)groups.at(-1)!.push(row);else groups.push([row]);
   }
   const chronological=groups.reverse().flat();
   for(let index=0;index<chronological.length;index++){
    const row=chronological[index];if(rowPlaces.has(row))continue;
-   const kind=row.dataset.postFormat||row.dataset.entryType||'words';
+   // A clip can present as words, a picture or sound before its video arrives.
+   // The signed post kind determines its capacity for the life of the page.
+   const kind=row.dataset.entryType||row.dataset.postFormat||'words';
    let left=-1,right=Infinity;
    for(let i=index-1;i>=0;i--){const p=rowPlaces.get(chronological[i]);if(p){left=p.slot.n;break;}}
    for(let i=index+1;i<chronological.length;i++){const p=rowPlaces.get(chronological[i]);if(p){right=p.slot.n;break;}}
@@ -221,32 +224,62 @@ export function createGridView(o:Options){
   if(navigation.where.textContent!==label)navigation.where.textContent=label;
   navigation.playing.hidden=playingPage()===undefined;
   list.dataset.gridPage=String(shown);
-  // Posts beyond the furthest page the reader has seen: what has arrived since they were at the end.
-  const furthest=Math.max(shown,...opened);
-  const fresh=indices.filter(p=>p>furthest).reduce((sum,p)=>sum+(pages.get(p)?.size??0),0);
+  // The latest page can keep filling after a reader goes back to an earlier page.
+  const atEnd=index>=0&&index===indices.length-1;
+  if(atEnd)seenThrough=book.size()-1;
+  let fresh=0;
+  if(!atEnd)for(const page of pages.values())for(const place of page)if(place.slot.n>seenThrough)fresh++;
   const key=indices.join(',')+'|'+shown+'|'+fresh;
   if(key===painted)return;
   painted=key;
   for(const pager of navigation.pagers){
+   const active=doc.activeElement as HTMLElement|null;
+   const hadFocus=!!active&&pager.nav.contains(active);
    // The heading's list keeps its space while there is one page; the list under the page is simply absent.
    if(pager!==navigation.pagers[0])pager.nav.hidden=indices.length<2;
    else if(indices.length<2)pager.nav.setAttribute('data-single','');else pager.nav.removeAttribute('data-single');
    pager.back.disabled=index<=0;pager.forward.disabled=index>=indices.length-1;
-   const items:HTMLElement[]=[];
+   const nextItems=new Map<string,PagerItem>();
    for(const n of pageNumbers(indices.length,index)){
-    const li=make('li','');
-    if(n<0){li.className='grid-gap';li.textContent='…';li.setAttribute('aria-hidden','true');items.push(li);continue;}
-    const b=make('button','grid-number'),page=indices[n],last=n===indices.length-1;
-    b.type='button';b.textContent=String(n+1);b.onclick=()=>turn(page,true);
-    if(page===shown)b.setAttribute('aria-current','page');
-    if(last){
-     b.classList.add('grid-latest');
-     b.setAttribute('aria-label',`Page ${n+1}, latest`+(fresh&&page!==shown?`, ${fresh} new ${fresh===1?'post':'posts'}`:''));
-     if(fresh&&page!==shown){const badge=make('span','grid-fresh');badge.textContent=String(fresh);badge.setAttribute('aria-hidden','true');b.append(badge);}
-    }else b.setAttribute('aria-label',`Page ${n+1}`);
-    li.append(b);items.push(li);
+    const page=indices[n],key=n<0?`gap-${nextItems.size}`:String(page);
+    let item=pager.items.get(key);
+    if(!item){
+     const li=make('li',n<0?'grid-gap':'');
+     item={li};
+     if(n<0){li.textContent='…';li.setAttribute('aria-hidden','true');}
+     else{
+      const button=make('button','grid-number'),label=make('span',''),badge=make('span','grid-fresh');
+      button.type='button';button.onclick=()=>turn(page,true);
+      badge.setAttribute('aria-hidden','true');
+      button.append(label,badge);li.append(button);
+      item.control={button,label,badge};
+     }
+    }
+    nextItems.set(key,item);
+    if(item.control){
+     const {button,label,badge}=item.control;
+     const last=n===indices.length-1,unread=last&&fresh>0;
+     const number=String(n+1);
+     if(label.textContent!==number)label.textContent=number;
+     button.dataset.pageNumber=number;
+     button.className=last?'grid-number grid-latest':'grid-number';
+     if(page===shown)button.setAttribute('aria-current','page');else button.removeAttribute('aria-current');
+     button.setAttribute('aria-label',`Page ${number}`+(last?', latest':'')+(unread?`, ${fresh} new ${fresh===1?'post':'posts'}`:''));
+     badge.hidden=!unread;
+     const count=unread?String(fresh):'';
+     if(badge.textContent!==count)badge.textContent=count;
+    }
    }
-   pager.numbers.replaceChildren(...items);
+   for(const [key,item] of pager.items)if(!nextItems.has(key))item.li.remove();
+   [...nextItems.values()].forEach(({li},i)=>{
+    const before=pager.numbers.children[i]??null;
+    if(li!==before)pager.numbers.insertBefore(li,before);
+   });
+   pager.items=nextItems;
+   if(hadFocus&&doc.activeElement!==active){
+    if(active?.isConnected&&pager.nav.contains(active)&&!(active as HTMLButtonElement).disabled&&indices.length>1)active.focus({preventScroll:true});
+    else navigation.where.focus({preventScroll:true});
+   }
   }
  }
  /** Which page numbers to show: all of up to five, otherwise the first, the last, and those beside the current one. -1 is a gap. */
@@ -272,7 +305,6 @@ export function createGridView(o:Options){
   shown=next;
   changed?.();
   sync();
-  opened.add(shown);
   if(focus){
    navigation.where.focus({preventScroll:true});
    (o.move??(e=>e.scrollIntoView({block:'start'})))(navigation.head);
@@ -302,7 +334,7 @@ export function createGridView(o:Options){
   for(const row of Array.from(list.children) as HTMLElement[])clearStyle(row);
   for(const group of pages.values())for(const p of group)p.hold?.remove();
   observer?.disconnect();attached.clear();pages.clear();byId.clear();titles.clear();
-  rowPlaces=new WeakMap();goneRows=new WeakSet();book=createGridBook(o.template);shown=0;started=false;opened.clear();painted='';
+  rowPlaces=new WeakMap();goneRows=new WeakSet();book=createGridBook(o.template);shown=0;started=false;seenThrough=-1;painted='';
   paint();
  }
  mount();paint();

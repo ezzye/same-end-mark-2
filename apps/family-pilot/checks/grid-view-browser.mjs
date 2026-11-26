@@ -322,6 +322,75 @@ scene('the list keeps its space before there is a second page, so the first page
  assert.equal(r.pages,2);same(r.before,r.after,'when the second page appeared');
 });
 
+scene('caption-first clips use their video slots before any video arrives',async page=>{
+ const result=await page.evaluate(()=>{
+  const clips=Array.from({length:10},(_,i)=>row('clip-'+i,{type:'clip'}));
+  for(const clip of clips)clip.dataset.postFormat='text';
+  grid.sync();
+  const slots=()=>clips.map(clip=>[clip.dataset.gridPage,clip.dataset.gridKind]);
+  const before=slots();
+  for(const clip of clips)clip.dataset.postFormat='video';
+  grid.sync();
+  return {before,after:slots(),visible:domOrder()};
+ });
+ const expected=Array.from({length:10},(_,i)=>[i<8?'0':'1','video']);
+ assert.deepEqual(result.before,expected);
+ assert.deepEqual(result.after,expected);
+ assert.deepEqual(result.visible,Array.from({length:8},(_,i)=>'clip-'+i));
+});
+
+scene('same-minute chat keeps the same reading order in a batch and one post at a time',async page=>{
+ const result=await page.evaluate(()=>{
+  const messages=['first','second','third'];
+  const message=(name,i)=>{
+   const chat=row(name,{type:'text'});
+   if(i>0)chat.dataset.chatContinuation='true';
+  };
+  messages.forEach((name,i)=>{message(name,i);grid.sync()});
+  const incremental=domOrder();
+  grid.reset();
+  list.replaceChildren();
+  messages.forEach(message);
+  const rendered=[...list.children];
+  // Before the first grid pass, the newest row is the first in the DOM.
+  rendered.forEach((chat,i)=>{if(i>0)chat.dataset.chatContinuation='true';else delete chat.dataset.chatContinuation});
+  grid.sync(rendered);
+  return {incremental,batch:domOrder()};
+ });
+ assert.deepEqual(result,{incremental:['first','second','third'],batch:['first','second','third']});
+});
+
+scene('more posts on the latest page update its badge without replacing the focused button',async page=>{
+ await page.evaluate(()=>{window.latestRows=signedSnapshot(17)});
+ const pager=page.locator('.grid-head .grid-pager');
+ await pager.getByRole('button',{name:'Page 1',exact:true}).click();
+ const latest=pager.getByRole('button',{name:'Page 2, latest',exact:true});
+ await latest.focus();
+ await page.evaluate(()=>{
+  window.focusedPageButton=document.activeElement;
+  signedSnapshot(19,latestRows);
+ });
+ assert.equal(await page.evaluate(()=>focusedPageButton.isConnected&&document.activeElement===focusedPageButton),true);
+ assert.equal(await pager.getByRole('button',{name:'Page 2, latest, 2 new posts',exact:true}).count(),1);
+ await page.keyboard.press('Enter');
+ assert.equal(await page.evaluate(()=>grid.state().shown),1);
+ assert.equal(await pager.getByRole('button',{name:'Page 2, latest',exact:true}).count(),1);
+});
+
+scene('a mounted player replaces the poster in a clip card',async page=>{
+ const displays=await page.evaluate(()=>{
+  list.dataset.socialFeed='true';
+  const clip=row('clip-with-poster',{type:'clip'});
+  const media=document.createElement('div'),poster=document.createElement('figure');
+  media.className='card-media';poster.className='video-placeholder';media.append(poster);clip.append(media);
+  grid.sync();
+  const before=getComputedStyle(poster).display;
+  media.classList.add('card-media-active');
+  return {before,after:getComputedStyle(poster).display};
+ });
+ assert.deepEqual(displays,{before:'grid',after:'none'});
+});
+
 scene('reset clears the previous room’s page and permits the same post id in a new context',async page=>{
  const result=await page.evaluate(()=>{
   for(let i=0;i<12;i++)row('old-'+i);

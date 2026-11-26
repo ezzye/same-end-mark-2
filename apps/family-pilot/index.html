@@ -294,7 +294,7 @@ body.room-story #room-timeline[data-grid]>li[data-grid-kind="chat"]::before{top:
 body.room-story #room-timeline[data-grid]>li[data-grid-kind="chat"] .stream-time{top:7px}
 body.room-story #room-timeline[data-grid]>li[data-moment="part"]{margin-top:-6px}
 /* Pictures and video sit in the same frame whether loaded or not, so arriving media never changes the page. */
-body.room-story #room-timeline[data-grid] :is(.kept-media:is(:has(>img),:has(>.kept-waiting)),.video-placeholder){width:100%;aspect-ratio:16/9;display:grid;grid-template-columns:minmax(0,1fr);place-items:center;align-content:center;gap:8px;overflow:hidden;border-radius:10px;background:color-mix(in srgb,var(--pitch) 70%,#000);max-height:min(56vw,360px)}
+body.room-story #room-timeline[data-grid] :is(.kept-media:is(:has(>img),:has(>.kept-waiting)),.card-media:not(.card-media-active)>.video-placeholder){width:100%;aspect-ratio:16/9;display:grid;grid-template-columns:minmax(0,1fr);place-items:center;align-content:center;gap:8px;overflow:hidden;border-radius:10px;background:color-mix(in srgb,var(--pitch) 70%,#000);max-height:min(56vw,360px)}
 body.room-story #room-timeline[data-grid] :is(.kept-media>img,.video-placeholder img:not([hidden])){display:block;width:100%;height:100%;max-height:none;object-fit:contain}
 #room-timeline[data-grid] .kept-waiting{color:var(--muted);font-size:13px;border:0}
 #room-timeline[data-grid]>li>.kept-actions{position:absolute;right:10px;bottom:8px;margin:0;z-index:2}
@@ -305,14 +305,13 @@ body.room-story #room-timeline[data-grid] [data-entry-type="clip"] .card-body{di
 body.room-story #room-timeline[data-grid] [data-entry-type="clip"] .card-body>*{margin:0}
 body.room-story #room-timeline[data-grid] [data-entry-type="clip"] .card-body>p.small{order:1;flex-basis:100%}
 body.room-story #room-timeline[data-grid] [data-entry-type="clip"] .card-body>.card-media{order:2;flex-basis:100%;margin:2px 0}
-/* Get and Play share one slot, sized for the longer label, so switching between them moves nothing. */
-body.room-story #room-timeline[data-grid] [data-entry-type="clip"] .card-body>.video-actions{order:3;display:grid;grid-template-columns:auto;inline-size:auto}
-body.room-story #room-timeline[data-grid] .video-actions>button{grid-area:1/1;inline-size:auto;white-space:nowrap}
+/* Get and Play stay in their separate touch targets when a video becomes ready. */
+body.room-story #room-timeline[data-grid] [data-entry-type="clip"] .card-body>.video-actions{order:3}
 body.room-story #room-timeline[data-grid] [data-entry-type="clip"] .card-body>button{order:4}
 body.room-story #room-timeline[data-grid] [data-entry-type="clip"] .card-body>details{order:5;flex-basis:100%}
-body.room-story #room-timeline[data-grid] .video-actions button:not([hidden]),body.room-story #room-timeline[data-grid] [data-entry-type="clip"] .card-body>button,body.room-story #room-timeline[data-grid] .kept-media>button{min-height:40px;margin:0;padding:0 18px;border-radius:999px;font-weight:700}
+body.room-story #room-timeline[data-grid] .video-actions button:not([hidden]),body.room-story #room-timeline[data-grid] [data-entry-type="clip"] .card-body>button,body.room-story #room-timeline[data-grid] .kept-media>button{min-height:44px;margin:0;padding:0 12px;border-radius:999px;font-weight:700}
 body.room-story #room-timeline[data-grid] .video-actions button:not([hidden]){background:var(--u-btn,var(--signal));border:1px solid var(--u-btn,var(--signal));color:#19161a}
-body.room-story #room-timeline[data-grid] .video-actions button:not([hidden])::before{content:'▶  '}
+body.room-story #room-timeline[data-grid] .video-actions button[data-action="play"]:not([hidden])::before{content:'▶  ';content:'▶  ' / ''}
 body.room-story #room-timeline[data-grid] :is([data-entry-type="clip"] .card-body>button,.kept-media>button){background:transparent;border:1px solid var(--touchline);color:var(--floodlight)}
 /* Post actions are quiet until wanted. */
 body.room-story #room-timeline[data-grid]>li.story-card.story-card>button,body.room-story #room-timeline[data-grid]>li.story-card.story-card>.inline-replies>button{min-height:30px;margin:8px 6px 0 0;padding:0 12px;border-radius:999px;border:1px solid var(--touchline);background:transparent;color:var(--muted);font-size:13px;font-weight:600}
@@ -320,8 +319,8 @@ body.room-story #room-timeline[data-grid]>li>button:hover,body.room-story #room-
 body.room-story #room-timeline[data-grid]>li>.inline-replies{display:inline-block;margin:0}
 body.room-story #room-timeline[data-grid]>li[data-grid-kind="chat"]>button,body.room-story #room-timeline[data-grid]>li[data-grid-kind="chat"]>.inline-replies>button{border-color:transparent;margin-top:2px;padding:0 8px}
 /* Page heading and the page list. The heading keeps its height from the start, so a second page appearing moves nothing. */
-.grid-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px 14px;min-height:44px;margin:4px 0 12px}
-.grid-where{margin:0;flex:1 1 12em;min-width:0;min-height:1.2em;font:700 15px/1.2 var(--cond);letter-spacing:.06em;text-transform:uppercase;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.grid-head{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,auto);align-items:center;gap:6px 14px;min-height:44px;margin:4px 0 12px}
+.grid-where{margin:0;min-width:0;min-height:1.2em;font:700 15px/1.2 var(--cond);letter-spacing:.06em;text-transform:uppercase;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .grid-where:focus{outline:none}.grid-where:focus-visible{outline:2px solid var(--signal);outline-offset:3px}
 .grid-pager{display:flex;align-items:center;gap:4px}
 .grid-head .grid-pager[data-single]{visibility:hidden}
@@ -343,7 +342,7 @@ body.room-story #room-timeline[data-grid]>li[data-grid-kind="chat"]>button,body.
 /* Lines above the feed keep their space, and a notice floats, so neither pushes the page down. */
 body.room-story #room-presence>span{display:block;min-height:1.55em}
 body.room-story #message.notice{position:fixed;left:12px;right:12px;bottom:12px;z-index:30;margin:0 auto;max-width:640px;box-shadow:0 6px 24px rgba(0,0,0,.4)}
-@media(max-width:519px){.grid-head{margin-bottom:10px}.grid-where{flex-basis:100%}.grid-head .grid-pager{width:100%;justify-content:space-between}body.room-story #room-timeline[data-grid]>li.story-card.story-card{padding:10px 12px 10px 50px}body.room-story #room-timeline[data-grid]>li.story-card.story-card::before{left:10px}}
+@media(max-width:519px){.grid-head{grid-template-columns:minmax(0,1fr);margin-bottom:10px}.grid-head .grid-pager{width:100%;justify-content:space-between}.grid-pager,.grid-numbers{gap:3px}.grid-gap{width:12px}.grid-pager :is(.grid-number,.grid-step){min-width:34px;padding-inline:5px}body.room-story #room-timeline[data-grid]>li.story-card.story-card{padding:10px 12px 10px 50px}body.room-story #room-timeline[data-grid]>li.story-card.story-card::before{left:10px}}
 @media(max-width:699px){#room-feed .composer{display:flex;flex-wrap:wrap;padding:8px}#room-feed .composer label{font-size:0;gap:0}#room-feed .composer label input{font-size:16px}#room-feed .composer .composer-name{flex:1 0 100%}#room-feed .composer .composer-text{flex:1 1 140px}#room-feed .composer #chat-send{flex:0 1 auto;max-width:100%}}
 @media(min-width:700px) and (max-width:1099px){#room-feed .composer{grid-template-columns:180px minmax(0,1fr) auto}#room-feed .composer .composer-name{grid-column:auto}}
 @media(max-width:650px){body,body.room-story{padding:8px 12px 20px}#room-timeline{--spine:58px}#room-timeline li.story-card::before{font-size:16px}.sb-team{font-size:19px}.sb-goals{font-size:40px}header h1{font-size:30px}}
