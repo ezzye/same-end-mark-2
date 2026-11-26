@@ -20,7 +20,7 @@ cd apps/family-pilot && npm run build
 PILOT_BROWSER="/path/to/Google Chrome for Testing" npm run test:steady
 ```
 
-The feed is always in pages (ADR-110), so `test:steady` is the page check. It fails above 40 measured passage shifts per profile during the watch, then fills one more page than the largest template in `feed-pages.json` holds and turns pages deliberately to check late arrivals and signed removal. The page-view check runs separately in the installed browser engines.
+The feed is always in pages (ADR-110). The signed peer-room check, `test:steady`, requires zero flashes and at most 40 measured passage shifts per profile. It then fills one more page than the largest template in `feed-pages.json` holds and turns pages deliberately to check late arrivals and signed removal. The separate `test:pages` gate runs nine capacity and configuration tests plus 23 layout scenarios in each selected browser engine, including focus, numbered navigation, clip position and on-demand picture loading.
 
 ```
 PILOT_BROWSER="/path/to/Google Chrome for Testing" PILOT_VERSION="<exact version>" \
@@ -40,6 +40,24 @@ What it does not prove. Every "device" is Chrome on one computer: no Safari, no 
 
 Record real-device results separately from simulated ones, as the product constraints require.
 
-## Browser checks written for the newest-first feed (ADR-110)
+## Numbered feed browser coverage
 
-These look for the removed **Back to latest** button, the **Steady pages** checkbox or newest-first order, and must be updated to the page list or retired: `automatic-stream`, `card-stream`, `clip-leanback`, `dense-card-stream`, `football-story`, `grouped-transcripts`, `invite-entry`, `late-viewer`, `media-anchoring` (and `media-anchoring-fixture.ts`), `mobile-poster-position`, `narrative-reader`, `r119-fragment`, `room-composer`, `room-timeline`, `shared-link`, `social-feed` (all `checks/*-browser.mjs`). `newest-first-browser.mjs` and `newest-first-view.test.mjs` were removed with the behaviour they tested.
+The Mac composer gate checks 18 component cases and two real-peer cases. It includes draft and selection preservation, keyboard focus, deliberate Get and Play, and safety when a clip becomes ready during a tap. Use the exact-candidate receipt for run results. The page, steady-feed and composer runs only qualify their own scenarios.
+
+The eleven longer peer drivers below were migrated and remain unrun in the standard ADR-110 qualification. Their individual run receipts are separate from the component, steady-feed and composer results.
+
+| Driver | Behaviour still checked |
+| --- | --- |
+| `automatic-stream` | Generated peer capture, signed media and content, decoded pixels and sound, capacity recovery, reader protection and mute. The current-playing control reveals an already selected clip. |
+| `card-stream`, `dense-card-stream` | Real capture, periodic clip arrivals, replay, reader position and focus, live sound alongside muted video, and cleanup. Use Play on the chosen post. |
+| `clip-leanback` | Verified asset bytes, real audio permission and resume, picture-only requests, pause, reconnect, cancelled transfers and narrow playback. |
+| `football-story` | Capture timing, signed goal evidence and still binding, decoded pitch and ball, replay, editorial receipt and source proof. Uses deliberate Play after the chat interaction. |
+| `grouped-transcripts` and its fixture | Signed transcript ordering, passage boundaries, correction and identity, reader and composer position, and continued playback during later updates. |
+| `invite-entry`, `late-viewer` | Admission, retries, reader caret and native live sound. Verify preparation before Play, incoming media identity and decoded playback after selection. Scrolling the old post does not select it. |
+| `media-anchoring` and its fixture, `mobile-poster-position` | Playback and card continuity, a late poster retaining Play targets, and viewport anchoring. Historical comparator branches are diagnostic. |
+| `narrative-reader`, `r119-fragment` | Readable passage and fragment placement, correction controls and focus in the paged component. |
+| `room-timeline` | Mixed arrival order, peer message identity, stable receipt and availability updates, newest page access, rejoin, expiry and leave. |
+| `shared-link` | Reviewed, frozen-input scarcity and recovery driver. Checks verified preparation under rate changes before explicit Play, cached replay, single sound ownership and evidence-accounted recovery. The review receipt includes the numbered-post helper. |
+| `social-feed` | Combined representations, signed objects and native playback, draft and retained data, and a deliberate page turn with no new playback. |
+
+The historical `newest-first-browser.mjs` and `newest-first-view.test.mjs` were removed. The Steady pages checkbox, floating Back to latest geometry, return-to-following clicks, and automatic playback on a scroll or page turn no longer have acceptance assertions. The optional `automatic-stream` assertion for an automatically played next clip after a director interlude was retired. Its reader and mute assertions still exercise an explicitly selected clip.

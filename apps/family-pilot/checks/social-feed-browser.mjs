@@ -17,6 +17,7 @@ import {readApplicationNotices} from '../dependency-notices.mjs';
 // PILOT_FFMPEG=/absolute/ffmpeg PILOT_FFPROBE=/absolute/ffprobe node checks/social-feed-browser.mjs
 // This is one local publisher and one viewer, never release qualification.
 import assert from 'node:assert/strict';
+import {openFeedPost} from './feed-page-browser-helpers.mjs';
 import {runSocialFeedRecovery, installRecoveryOutage} from './social-feed-recovery-case.mjs';
 import {makeFixtureCoordinatorSource} from './social-feed-coordinator-fixture.mjs';
 import {runFeedRepliesCase} from './feed-replies-case.mjs';
@@ -36,7 +37,7 @@ import {launchResourceBrowser} from './owned-resource-browser.mjs';
 import {OWNED_RESOURCE_INPUTS} from './owned-resource-inputs.mjs';
 import {readBrowserRenditionCode,allowedRenditionCodeRequest} from './rendition-browser-assets.mjs';
 import {PAGE_ASSETS} from '../photo-assets.mjs';
-import {audioPeerDelivery,installSocialFeedObserver,observation,passiveCheckpoint,requirePost,playPost,openImage,decodedAudioEvidence,assertPlayAttribution,assertNoPlaySinceNavigation} from './social-feed-journey-observer.mjs';
+import {audioPeerDelivery,installSocialFeedObserver,observation,passiveCheckpoint,requirePost,playPost as observePlayPost,openImage,decodedAudioEvidence,assertPlayAttribution,assertNoPlaySinceNavigation} from './social-feed-journey-observer.mjs';
 
 const archiveFootball=process.env.PILOT_ARCHIVE_FOOTBALL === '1';
 const recognitionNative = process.env.PILOT_RECOGNITION_NATIVE === '1'||archiveFootball;
@@ -132,10 +133,15 @@ async function asset(host,viewer,card,kind,bytes,durationMs=30000,isExtra=false)
  await wait(viewer,({id,kind,isExtra})=>window.__socialWire?.cards.some(c=>c.clipId===id&&c.type===(kind==='audio'?'clip-audio-asset-card':isExtra?'clip-still-v2-card':'clip-still-card')),{id:card.clipId,kind,isExtra},45000);
  return value;
 }
+const clipRow=(page,id)=>page.locator(`li[data-entry-type="clip"][data-clip-id="${id}"]`);
+async function playPost(page,id,kind){
+ await openFeedPost(page,clipRow(page,id));
+ return observePlayPost(page,id,kind);
+}
 async function prepareVideo(page,id){
  const rows=page.locator('li[data-entry-type="clip"]');let row;
  for(let i=0;i<await rows.count();i++)if(await rows.nth(i).getAttribute('data-clip-id')===id)row=rows.nth(i);
- assert(row,'parent missing for video preparation');await row.locator('details > summary').click();
+ assert(row,'parent missing for video preparation');await openFeedPost(page,row);
  const get=row.locator('[data-action="get"]');await get.waitFor({state:'visible'});await wait(page,id=>{const r=[...document.querySelectorAll('li[data-entry-type="clip"]')].find(x=>x.dataset.clipId===id);return r?.querySelector('[data-action="get"]')?.getAttribute('aria-disabled')==='false'},id,30000);
  await get.click();
 }
@@ -418,15 +424,34 @@ window.__socialDiskProof=async parent=>{
  await playPost(viewer,switchCard.clipId,'audio');
  stage='reader-draft-and-video-arrival';
  await viewer.fill('#chat-text','Draft kept while another post arrives');
- await viewer.locator('li[data-entry-type="clip"]').last().scrollIntoViewIfNeeded();await viewer.mouse.wheel(0,-250);await viewer.waitForTimeout(250);
+ await openFeedPost(viewer,clipRow(viewer,textCard.clipId));
+ await clipRow(viewer,textCard.clipId).scrollIntoViewIfNeeded();await viewer.mouse.wheel(0,-250);await viewer.waitForTimeout(250);
  const anchorBefore=await viewer.evaluate(id=>{const e=[...document.querySelectorAll('li[data-entry-type="clip"]')].find(x=>x.dataset.clipId===id);return e?.getBoundingClientRect().top},textCard.clipId);
  let videoCard;const arrival=await passiveCheckpoint(viewer,'video parent arrival while reading',async()=>{videoCard=await actualPost(host,viewer,inputObjects,captions.video);await requirePost(viewer,videoCard.clipId,'text',captions.video)},800);
  assert.equal(arrival.after.draft,'Draft kept while another post arrives');await passiveCheckpoint(viewer,'draft screenshot',()=>screenshot(viewer,'draft'),200);
  const anchorAfter=await viewer.evaluate(id=>{const e=[...document.querySelectorAll('li[data-entry-type="clip"]')].find(x=>x.dataset.clipId===id);return e?.getBoundingClientRect().top},textCard.clipId);
  result.evidence.readingAnchor={before:anchorBefore,after:anchorAfter,delta:anchorAfter-anchorBefore};
  assert(Number.isFinite(anchorBefore)&&Number.isFinite(anchorAfter)&&Math.abs(anchorAfter-anchorBefore)<=24,'new post must preserve reading anchor');
- assert(await viewer.locator('#timeline-latest').isVisible(),'new posts control must be visible while reading earlier items');
- const latest=await passiveCheckpoint(viewer,'back to latest',async()=>{await viewer.click('#timeline-latest')},700);assert.equal(latest.after.draft,'Draft kept while another post arrives','draft must survive back to latest');assert(latest.after.scrollY<latest.before.scrollY,'back to latest must move toward newer posts');mark('draftAnchorAndNewPostsControl');
+ // Fill the current page with ordinary peer chat and prove that the last
+ // page number reveals the new post without granting playback permission.
+ const draft='Draft kept while another post arrives';
+ const newest=viewer.locator('.grid-head .grid-latest');
+ const startNumber=Number(await newest.getAttribute('data-page-number'));
+ let filler;
+ for(let i=0;i<36&&Number(await newest.getAttribute('data-page-number'))===startNumber;i++){
+  const text='Numbered page fixture message '+i;
+  await host.fill('#chat-text',text);await host.click('#chat-send');
+  filler=viewer.locator('li[data-entry-type="text"]').filter({hasText:text});
+  await filler.waitFor({state:'attached'});
+  await host.waitForTimeout(180);
+ }
+ assert(Number(await newest.getAttribute('data-page-number'))>startNumber,'peer text should create another numbered page');
+ const turn=await passiveCheckpoint(viewer,'open the newest numbered page',()=>newest.click(),700);
+ assert.equal(turn.after.draft,draft,'draft must survive a page turn');
+ assert.equal(await newest.getAttribute('aria-current'),'page');
+ assert(await filler.isVisible(),'the last page must show its new message');
+ mark('draftAnchorAndNewPostsControl');
+ await openFeedPost(viewer,clipRow(viewer,videoCard.clipId));
  const savedImage=arrival.after.posts.find(x=>x.id===imageCard.clipId);assert(savedImage?.imageLoaded&&savedImage.expanded,'loaded open image retained across arrival');mark('loadedImageRetained');
  await passiveCheckpoint(viewer,'prepare video',async()=>{await prepareVideo(viewer,videoCard.clipId);await requirePost(viewer,videoCard.clipId,'video',captions.video,60000)},800);mark('videoWithTextAndNoPreparationPlay');
  // Get is a preparation gesture, not permission to play. Only this post's Play grants intent.
