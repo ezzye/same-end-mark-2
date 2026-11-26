@@ -901,6 +901,7 @@ test('late decoded poster leaves existing same-card actions before the image and
   audio.focus();
   const beforeChildren = [...body.children];
   assert(figure.hidden);
+  assert.equal(media.getAttribute('data-poster-reserved'),'');
 
   state.poster = { url: 'blob:verified', width: 640, height: 360 };
   image.complete = true;
@@ -915,8 +916,10 @@ test('late decoded poster leaves existing same-card actions before the image and
   assert.equal(image.getAttribute('src'), 'blob:verified');
   assert.equal(figure.hidden, false);
   assert.deepEqual(body.children, beforeChildren);
-  assert(body.children.indexOf(play) < body.children.indexOf(media));
-  assert(body.children.indexOf(audio) < body.children.indexOf(media));
+  const i=control=>body.children.indexOf(control);
+  assert(i(media)<i(play.parentElement));
+  assert(i(play.parentElement)<i(audio));
+  assert(i(audio)<i(body.children.find(child=>child.tag==='details')));
   audio.click();
   assert.deepEqual(calls, [[card.clipId, 'audio']]);
 });

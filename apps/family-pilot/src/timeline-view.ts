@@ -469,7 +469,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     const replay=document.createElement('button');replay.type='button';replay.dataset.action='replay';replay.textContent='Show again to the room';replay.addEventListener('click',()=>{if(!replay.hidden&&replay.getAttribute('aria-disabled')!=='true')replayAction?.(card.clipId)});details.append(replay);
     const sourceNote=document.createElement('p');sourceNote.className='small';sourceNote.dataset.sourceNote='';sourceNote.hidden=true;
     if(clipSourceNote(card))body.append(sourceNote);
-    if(socialFeed)body.append(description,details,audioButton,media);else body.append(description,media,details,audioButton);element.append(body);
+    body.append(description,media,details,audioButton);element.append(body);
     return {type:'clip',videoActions,sourceNote,details,chipRow,detailTime,audioButton,element,eventEvidence,fragments,media,time,original,sample,chips,label,description,provenance,picture,pictureButton,figure,buttons,replay};
   }
   function replayRow(cue:ClipReplay):ReplayRow{
@@ -792,14 +792,15 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     setText(row.provenance,`${(card.durationMs/1000).toFixed(1)} seconds · ${(card.totalBytes/1048576).toFixed(1)} MiB · ${local?'Copy on this device':available?`${available} ${available===1?'person reports':'people report'} a copy`:'Copy availability unknown'}`);
     if(socialFeed){
       const body=row.media.parentElement;if(body&&row.videoActions.parentElement!==body){
-        // A late poster grows below the existing actions, keeping their touch targets stable.
-        body.insertBefore(row.details,row.media);
-        for(const control of [row.videoActions,row.audioButton,row.pictureButton])body.insertBefore(control,row.media);
+        // Keep the reading and tab order aligned with the visible card.
+        for(const control of [row.videoActions,row.audioButton,row.pictureButton])body.insertBefore(control,row.details);
       }
       const activeAudio=!!sound?.selected,visual=!!row.picture.getAttribute('src')&&row.picture.complete&&row.picture.naturalWidth>0;
       const kind=activeAudio?'audio':local?'video':sound?.local?'audio':visual?'image':'text';
       setText(row.time,!local&&available===0?feedCopy.videoNotHereYet:'');
       row.figure.hidden=!visual;
+      // Once a playback control appears, a later poster occupies its reserved frame.
+      if(visual||local||available||manualGet||manualFailed||sound?.local)row.media.setAttribute('data-poster-reserved','');
       if(title===card.caption)setText(row.label,kind==='video'?'Shared video':kind==='audio'?'Shared audio':kind==='image'?'Shared image':'Shared post');
       row.element.dataset.postFormat=kind;row.element.dataset.readiness=kind==='video'||kind==='audio'?'verified-copy; playback readiness checked on play':kind==='image'?'image loaded':'text';
       const badge=row.element.querySelector?.('.card-kind');if(badge)setText(badge as HTMLElement,clipState.authorLabel||'Room sharer');

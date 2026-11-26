@@ -377,18 +377,25 @@ scene('more posts on the latest page update its badge without replacing the focu
  assert.equal(await pager.getByRole('button',{name:'Page 2, latest',exact:true}).count(),1);
 });
 
-scene('a mounted player replaces the poster in a clip card',async page=>{
- const displays=await page.evaluate(()=>{
+scene('a late poster fits the reserved frame and a mounted player replaces it',async page=>{
+ const frame=await page.evaluate(()=>{
   list.dataset.socialFeed='true';
   const clip=row('clip-with-poster',{type:'clip'});
   const media=document.createElement('div'),poster=document.createElement('figure');
-  media.className='card-media';poster.className='video-placeholder';media.append(poster);clip.append(media);
+  media.className='card-media';media.setAttribute('data-poster-reserved','');
+  poster.className='video-placeholder';poster.hidden=true;media.append(poster);clip.append(media);
   grid.sync();
+  const waitingHeight=media.getBoundingClientRect().height;
+  poster.hidden=false;
+  const posterHeight=media.getBoundingClientRect().height;
   const before=getComputedStyle(poster).display;
   media.classList.add('card-media-active');
-  return {before,after:getComputedStyle(poster).display};
+  return {waitingHeight,posterHeight,before,after:getComputedStyle(poster).display};
  });
- assert.deepEqual(displays,{before:'grid',after:'none'});
+ assert(frame.waitingHeight>0);
+ assert.equal(frame.waitingHeight,frame.posterHeight);
+ assert.equal(frame.before,'grid');
+ assert.equal(frame.after,'none');
 });
 
 scene('reset clears the previous room’s page and permits the same post id in a new context',async page=>{
