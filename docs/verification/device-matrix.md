@@ -20,14 +20,15 @@ cd apps/family-pilot && npm run build
 PILOT_BROWSER="/path/to/Google Chrome for Testing" npm run test:steady
 ```
 
-Steady pages (ADR-109) has the same room with the reader's choice turned on, and fails if a watched passage changes position more than 40 times on any device; the released feed moves each one several hundred times. `npm run test:pages` checks the page view on its own.
+Steady pages (ADR-109) runs the same peer room with the reader's choice turned on. It fails above 40 measured passage shifts per profile during the watch, and then turns pages deliberately to check late arrivals and signed removal. The page-view check runs separately in the installed browser engines.
 
 ```
 PILOT_BROWSER="/path/to/Google Chrome for Testing" npm run test:steady:pages
-PILOT_BROWSER="/path/to/Google Chrome for Testing" npm run test:pages
+PILOT_BROWSER="/path/to/Google Chrome for Testing" PILOT_VERSION="<exact version>" \
+  PILOT_REPORT="/absolute/path/new-report.json" PILOT_GRID_ENGINES=chromium,webkit,firefox npm run test:pages
 ```
 
-If the Mac’s process census reaches its diagnostic limit, run the same profiles as two consecutive groups. Use `FEED_DEVICES=sharer,iphone-size,android-slow-3g,macbook` and `FEED_DEVICES=sharer,android-mid,android-edge,windows-laptop`. Other options include `FEED_SECONDS=300` for a longer room, `PILOT_REPORT=/abs/new-file.json` for the full record, or `FEED_HEADLESS=0` to see the browser.
+If the Mac’s process census reaches its diagnostic limit, run smaller groups in sequence. For the ADR-109 comparison, the Mac ran `iphone-size,macbook` and `android-edge,windows-laptop` with the sharer, then each other profile separately. The 400 kbps case used 50 seconds and the same message cadence in both modes after the resource guard stopped the longer trial. Other options include `FEED_SECONDS=300` for a longer room, `PILOT_REPORT=/abs/new-file.json` for the full record, or `FEED_HEADLESS=0` to see the browser.
 
 What it does not prove. Every "device" is Chrome on one computer: no Safari, no Firefox, no real phone radio, no separate networks, no TURN. Processor speed is Chrome's own throttle. The link is shaped inside the page, on messages a device sends to peers; receiving is not shaped and packets are not dropped. The generated media and words carry the same signed transport and identity checks as ordinary posts. This is not a live-capture trial.
 
@@ -36,6 +37,6 @@ What it does not prove. Every "device" is Chrome on one computer: no Safari, no 
 1. **Android phone on 5G.** On the Mac, a separate operator check uses Chrome debugging over USB to install the same observation probe in one disposable Pixel tab. It uses the published HTTPS site, validated cellular routing with Wi-Fi off, and the existing encrypted peer path. The private test lasting page is removed afterwards.
 2. **iPhone, iPad and other laptops on the same network.** They need an `https` address. Serve the test coordinator through a tunnel that gives one, have the coordinator add the probe to the page it serves in test mode, and have each device post its probe record back when the run ends. Peer links still go directly between devices.
 3. **Different speeds on real links.** On the Mac, Network Link Conditioner or `dnctl`/`pfctl` shapes the Mac's own traffic, drops included. On Android, the developer options rate limit does the same.
-4. **Other engines in Tier 1.** With Playwright's WebKit and Firefox installed on the Mac, add reader contexts in those engines. Not tried.
+4. **Other engines.** Playwright WebKit and Firefox run the isolated Steady pages layout checks. Real peer-room coverage in those engines remains open.
 
 Record real-device results separately from simulated ones, as the product constraints require.

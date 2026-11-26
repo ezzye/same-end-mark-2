@@ -16,4 +16,4 @@ A layout that always reserves a particular position for video would leave holes 
 
 ## Qualification
 
-The initial Linux prototype reported 400 to 1,543 movements per passage in the existing feed and 0 to 11 with Steady pages. Those observations are historical prototype evidence. The Mac release has its own component, real-peer, exact-build and production checks. Browser network hints are estimates, and a wide or tall post can still expand when its content changes.
+In matched Mac Chrome peer rooms, the six reader profiles recorded 445 to 761 passage shifts with the ordinary feed and 0 to 6 with Steady pages. Both modes had zero disappear-and-return flashes. Each profile passed media delivery, coordinator interruption and verified removal. Trials ran for 100 seconds, with a matched 50-second pair for 400 kbps. The component check covers Chrome, Playwright WebKit and Firefox. Browser network hints are estimates, and a tall post can still expand when its content changes.
