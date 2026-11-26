@@ -447,6 +447,7 @@ export function createPageView(o:Options) {
      }
      const story=reportingKeptStory(e.kind,original);
      if(!story){
+       const visiblePage=o.grid.state().shown;
        preserveReading(()=>{
          suppressedStories.set(e.id,e.hash);
          entriesById.delete(e.id);
@@ -455,6 +456,7 @@ export function createPageView(o:Options) {
          o.grid.release(e.id);
          o.grid.sync([]);
        });
+       if(o.grid.state().shown!==visiblePage&&generation===version){void update(next);return;}
        continue;
      }
      const shown=cards.get(e.id);
