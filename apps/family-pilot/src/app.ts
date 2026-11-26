@@ -3369,7 +3369,7 @@ async function connectRoom(info:RoomConnectionInfo,newRole:'host'|'viewer',forwa
       reportRequests.attach({url:config.commentary?.url||'/api/commentary',token:info.token,scope:roomId+':'+sourceKey,current:live});
       reportDesk.attach({roomId,sourceKey,current:live,active:()=>(transcriptEnabled()&&transcriptActive&&!!transcriptSource)||(!!config?.testMode&&fixtureEditor),transcripts:()=>transcripts.list(),
        request:(body,signal,current)=>reportRequests.request(body,signal,'report',current),
-       hold:(post,snapshot,current)=>commentary.hold(post,snapshot,current),fill:(id,post,snapshot,current)=>commentary.revise(id,post,snapshot,current),abandon:id=>commentary.remove(id),
+       hold:(post,snapshot,current)=>commentary.hold(post,snapshot,current),fill:(id,post,snapshot,current)=>commentary.fillReport(id,post,snapshot,current),abandon:id=>commentary.remove(id),
        orphans:()=>commentary.list().filter(isReportPlaceholder).map(entry=>entry.id),
        background:()=>{const listing=programmeListing.active();return {title:listing?.title||(isPlaceholderName(reportRoomName)?undefined:reportRoomName),profile:programmeListing.profile(),names:listing?[...listing.teams,...listing.people]:[],
         story:commentary.list().filter(entry=>!entry.withdrawn&&!isReportPlaceholder(entry)&&entry.kind!=='explainer'&&commentaryPublishable(entry,commentary.proofState(entry),true)).slice(-6).map(entry=>({headline:entry.headline??'',text:entry.text}))}},

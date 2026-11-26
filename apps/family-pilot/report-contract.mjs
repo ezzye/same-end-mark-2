@@ -1,11 +1,11 @@
-import {validateTranscriptWindow,validateCommentaryResult,PASSAGE_LIMITS} from './commentary-contract.mjs';
+import {validateTranscriptWindow,validateCommentaryResult,REPORT_TEXT_LIMITS} from './commentary-contract.mjs';
 const bytes=s=>new TextEncoder().encode(s).length;
 const control=/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
 const line=(v,max)=>typeof v==='string'&&v.trim()===v&&v.length<=max&&!control.test(v);
 const exact=(v,required,optional=[])=>!!v&&typeof v==='object'&&!Array.isArray(v)&&required.every(k=>Object.hasOwn(v,k))&&Object.keys(v).every(k=>required.includes(k)||optional.includes(k));
 
-/** A report covers several minutes: up to twenty-four signed excerpts spanning five minutes (ADR-114). */
-export const REPORT_LIMITS=Object.freeze({excerpts:24,windowMs:300000,textBytes:14000,bodyBytes:30000,minChars:400,chars:PASSAGE_LIMITS.chars,bytes:PASSAGE_LIMITS.bytes,headlineChars:60,headlineBytes:120,contextBytes:5000,titleChars:120,names:40,nameChars:60,story:6,storyChars:240,answers:6,answerChars:160,questionChars:140,asked:6,revise:3,reviseChars:160});
+/** A report covers several minutes: up to thirty-six signed excerpts spanning seven minutes (ADR-114, ADR-115). */
+export const REPORT_LIMITS=Object.freeze({excerpts:36,windowMs:420000,textBytes:20000,bodyBytes:46000,targetMin:1200,targetMax:3600,minChars:400,chars:REPORT_TEXT_LIMITS.chars,bytes:REPORT_TEXT_LIMITS.bytes,headlineChars:60,headlineBytes:120,contextBytes:5000,titleChars:120,names:40,nameChars:60,story:6,storyChars:240,answers:6,answerChars:160,questionChars:140,asked:6,revise:3,reviseChars:160});
 export const REPORT_PROFILES=Object.freeze(['football','boxing','drama','general']);
 
 /** What holds a report's place in the feed while it is written. It is an ordinary signed post, so older readers
@@ -64,7 +64,7 @@ export function validateReportContext(value){
 export function validateReportResult(value,transcripts){
  if(!exact(value,['headline','text','evidence','model'],['question']))throw Error('Invalid report result');
  const v=value;
- validateCommentaryResult({text:v.text,evidence:v.evidence,model:v.model},transcripts,'passage');
+ validateCommentaryResult({text:v.text,evidence:v.evidence,model:v.model},transcripts,'report');
  if(v.text===''){if(v.headline!=='')throw Error('Invalid report result')}
  else if(!line(v.headline,REPORT_LIMITS.headlineChars)||!v.headline||bytes(v.headline)>REPORT_LIMITS.headlineBytes)throw Error('Invalid report headline');
  if(Object.hasOwn(v,'question')&&v.question!==''&&cleanQuestion(v.question)!==v.question)throw Error('Invalid report question');

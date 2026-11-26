@@ -103,6 +103,9 @@ type ProgrammeStillOptions={
   share:{allowed:(card:ProgrammeStillCard)=>boolean;open:(card:ProgrammeStillCard)=>void};
 };
 const setText=(node:HTMLElement,text:string)=>{if(node.textContent!==text)node.textContent=text};
+/** A report longer than this is shown folded until the reader opens it. */
+const LONG_REPORT_CHARS=1700;
+const reportToggles=new WeakMap<HTMLElement,HTMLButtonElement>();
 const EDITOR_KIND_LABEL={'key-moment':'Key moment','update':'Live update','atmosphere':'Atmosphere','explainer':'Explainer','correction':'Correction','scene':'Setting the scene','quote':'In their words','recap':'Report'} as const;
 function heldClipWords(description:ClipDescription|undefined){
  if(!description)return '';
@@ -1066,6 +1069,11 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
         setText(row.label,[editor?'Room':sourceLabel,...status].join(' · '));
         setText(row.sourceOffsets,editor?sourceLabel:'');row.sourceOffsets.hidden=!editor;
         {const parts=splitScoreLine(e.text),shown=!e.withdrawn&&!earlier&&!held&&editor&&!!parts.score&&!parts.prose;setText(row.body,e.withdrawn?'Commentary removed':editor&&!parts.prose?parts.body:e.text);let score=scoreLines.get(row.element);if(shown&&!score){score=document.createElement('p');score.className='score-line';scoreLines.set(row.element,score);row.body.parentElement?.insertBefore(score,row.body)}if(score){score.hidden=!shown;setText(score,shown?`Screen: ${parts.score}${parts.clock?` · ${parts.clock}`:''}${parts.sampleTime?` · ${parts.sampleTime}`:''}`:'')}}
+        // A long report opens folded to a steady height, so the feed stays scannable and the card barely grows when it is written (ADR-115).
+        {const long=!waiting&&!held&&!earlier&&!e.withdrawn&&e.kind==='recap'&&e.text.length>LONG_REPORT_CHARS;let more=reportToggles.get(row.element);
+          if(long&&!more){const button=document.createElement('button');button.type='button';button.dataset.action='report-more';button.onclick=()=>{const open=row.element.dataset.longReport!=='open';row.element.dataset.longReport=open?'open':'folded';button.textContent=open?'Show less':'Read the full report';button.setAttribute('aria-expanded',String(open))};reportToggles.set(row.element,button);more=button;row.body.after(button)}
+          if(more){more.hidden=!long;if(long&&more.previousElementSibling!==row.body)row.body.after(more)}
+          if(long){if(!row.element.dataset.longReport){row.element.dataset.longReport='folded';more!.textContent='Read the full report';more!.setAttribute('aria-expanded','false')}}else delete row.element.dataset.longReport}
         updateScreenObservation(row.details,editor&&!e.withdrawn&&!e.edited?e.text:'');
         // Live-desk Editor posts carry a signed kind, headline and significance; their signing provenance remains in the record.
         const desk=editor&&!e.edited&&!e.withdrawn&&!!e.kind,kind=desk?e.kind!:undefined;setText(row.badge,held?feedCopy.notShown:earlier?feedCopy.outOfDate:kind?EDITOR_KIND_LABEL[kind]:'Live text');setText(row.headline,desk?e.headline||'':'');row.headline.hidden=held||!desk||!e.headline;if(kind){row.element.dataset.editorKind=kind;row.element.dataset.significance=String(e.significance)}else{delete row.element.dataset.editorKind;delete row.element.dataset.significance}

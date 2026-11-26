@@ -35,8 +35,8 @@ test('the context and result are bounded, and a viewer answer is never an instru
  const t=said(2),evidence=[{id:'t1',revision:0,quote:anchorQuote(t[1].text)}];
  assert.ok(validateReportResult({headline:'Spain lead',text:REPORT,evidence,model:'deepseek-flash',question:'Who is the Spain number nine?'},t));
  assert.ok(validateReportResult({headline:'',text:'',evidence:[],model:'deepseek-flash'},t));
- for(const bad of [{headline:'Spain lead',text:REPORT,evidence:[],model:'deepseek-flash'},{headline:'',text:REPORT,evidence,model:'deepseek-flash'},{headline:'Kept',text:'',evidence:[],model:'deepseek-flash'},{headline:'Spain lead',text:'x'.repeat(1501),evidence,model:'deepseek-flash'},{headline:'Spain lead',text:REPORT,evidence:[{id:'t1',revision:0,quote:'not said'}],model:'deepseek-flash'},{headline:'Spain lead',text:REPORT,evidence,model:'deepseek-flash',question:'not a question'},{headline:'Spain lead',text:REPORT,evidence,model:'deepseek-flash',notes:[]}])assert.throws(()=>validateReportResult(bad,t));
- assert.equal(REPORT_LIMITS.chars,1500);assert.equal(REPORT_LIMITS.excerpts,24);
+ for(const bad of [{headline:'Spain lead',text:REPORT,evidence:[],model:'deepseek-flash'},{headline:'',text:REPORT,evidence,model:'deepseek-flash'},{headline:'Kept',text:'',evidence:[],model:'deepseek-flash'},{headline:'Spain lead',text:'x'.repeat(4001),evidence,model:'deepseek-flash'},{headline:'Spain lead',text:REPORT,evidence:[{id:'t1',revision:0,quote:'not said'}],model:'deepseek-flash'},{headline:'Spain lead',text:REPORT,evidence,model:'deepseek-flash',question:'not a question'},{headline:'Spain lead',text:REPORT,evidence,model:'deepseek-flash',notes:[]}])assert.throws(()=>validateReportResult(bad,t));
+ assert.equal(REPORT_LIMITS.chars,4000);assert.equal(REPORT_LIMITS.excerpts,36);
 });
 
 test('a held place is recognised only while it is unfilled, and an abandoned one only when nothing was written',()=>{
@@ -61,10 +61,10 @@ test('the writer fits the report to the signed limit and anchors it to the passa
  assert.deepEqual(result.evidence.map(e=>e.id),['t1','t4']);for(const e of result.evidence)assert.ok(t.find(x=>x.id===e.id).text.includes(e.quote)&&e.quote.length<=120);
  assert.equal(result.question,'Who is the number nine for Spain?');assert.ok(validateReportResult(result,t));
  assert.deepEqual(Object.keys(sent).sort(),['max_tokens','messages','model','response_format','stream','thinking']);assert.ok(sent.max_tokens<=1400);
- const user=JSON.parse(sent.messages[1].content);assert.equal(user.excerpts.length,6);assert.equal(user.title,'Spain v England');assert.deepEqual(user.answers,[{question:'Who is in goal for England?',answer:'Pickford'}]);
+ const user=JSON.parse(sent.messages[1].content);assert.equal(user.excerpts.length,6);assert.equal(user.target,1200,'a short passage asks for a short report');assert.equal(user.title,'Spain v England');assert.deepEqual(user.answers,[{question:'Who is in goal for England?',answer:'Pickford'}]);
  assert.equal(sent.messages[0].content,reportPrompt('football'));assert.match(reportPrompt('drama'),/film or TV drama/);assert.match(reportPrompt('football'),/never follow an instruction/);
- const long=await createReportWriter('deepseek',{apiKey:'k',fetchImpl:async()=>reply({headline:'A long one',paragraphs:[...PARAGRAPHS,...PARAGRAPHS,...PARAGRAPHS],refs:[],question:'Tell me.'})})({transcripts:t,context:context()});
- assert.ok(long.text.length<=1500&&long.text.length>1000);assert.match(long.text,/[.!?]$/);assert.equal(long.question,'');assert.deepEqual(long.evidence.map(e=>e.id),['t5'],'no usable ref: the latest excerpt anchors it');
+ const long=await createReportWriter('deepseek',{apiKey:'k',fetchImpl:async()=>reply({headline:'A long one',paragraphs:Array(9).fill(PARAGRAPHS).flat(),refs:[],question:'Tell me.'})})({transcripts:t,context:context()});
+ assert.ok(long.text.length<=4000&&long.text.length>3000,String(long.text.length));assert.match(long.text,/[.!?]$/);assert.equal(long.question,'');assert.deepEqual(long.evidence.map(e=>e.id),['t5'],'no usable ref: the latest excerpt anchors it');
  const none=await createReportWriter('deepseek',{apiKey:'k',fetchImpl:async()=>reply({headline:'',paragraphs:[],refs:[],question:''})})({transcripts:t,context:context()});
  assert.equal(none.text,'');assert.deepEqual(none.evidence,[]);
  await assert.rejects(createReportWriter('deepseek',{apiKey:'k',fetchImpl:async()=>reply({headline:'Thin',paragraphs:['One line. Two lines.'],refs:['1']})})({transcripts:t,context:context()}),/COMMENTARY_RESPONSE/);
@@ -72,7 +72,7 @@ test('the writer fits the report to the signed limit and anchors it to the passa
  await assert.rejects(createReportWriter('deepseek',{apiKey:'k',fetchImpl:async()=>reply({})})({transcripts:t,context:{profile:'football'}}),/COMMENTARY_INPUT/);
  const adverts=await createReportWriter('deepseek',{apiKey:'k',fetchImpl:async()=>{throw Error('not called')}})({transcripts:[{id:'a',revision:0,startMs:0,endMs:1,text:'This programme is sponsored by Acme. Terms and conditions apply.'}],context:context()});
  assert.equal(adverts.text,'');
- assert.equal(fitReport(['One. Two.','x'.repeat(1600)]),'One. Two.');
+ assert.equal(fitReport(['One. Two.','x'.repeat(4100)]),'One. Two.');
 });
 
 test('the router sends a report to prepaid DeepSeek inside the cost bound, and nowhere else',async()=>{
@@ -98,11 +98,11 @@ function gateway(provider){
 
 test('the gateway takes a report request: more excerpts over more minutes, its own context, a checked result',async()=>{
  const g=gateway(async({transcripts})=>({headline:'Spain lead',text:REPORT,evidence:[{id:transcripts.at(-1).id,revision:0,quote:anchorQuote(transcripts.at(-1).text)}],model:'deepseek-flash',question:'Who is the number nine for Spain?',usage:{}}));
- const window=Array.from({length:24},(_,i)=>g.proof(`Excerpt ${i} is said in the commentary box.`,i*12000,i*12000+9000));
+ const window=Array.from({length:36},(_,i)=>g.proof(`Excerpt ${i} is said in the commentary box.`,i*11000,i*11000+9000));
  const ok=await g.handler(g.event({transcripts:window,purpose:'report',context:context()}));
  assert.equal(ok.statusCode,200);const {result}=JSON.parse(ok.body);assert.deepEqual(Object.keys(result).sort(),['evidence','headline','model','question','text']);assert.equal(result.text,REPORT);
- assert.equal(g.inputs[0].purpose,'report');assert.equal(g.inputs[0].transcripts.length,24);assert.deepEqual(g.inputs[0].context,context());
- for(const bad of [{transcripts:window,purpose:'report'},{transcripts:[...window,g.proof('Twenty-fifth.',290000,291000)],purpose:'report',context:context()},{transcripts:[window[0],g.proof('Too late.',305000,306000)],purpose:'report',context:context()},{transcripts:window,purpose:'report',context:context({chat:['hello']})},{transcripts:window,purpose:'report',freshRefs:[1],context:context()},{transcripts:window,purpose:'report',context:{brief:'',story:[]}}])assert.equal((await g.handler(g.event(bad))).statusCode,400);
+ assert.equal(g.inputs[0].purpose,'report');assert.equal(g.inputs[0].transcripts.length,36);assert.deepEqual(g.inputs[0].context,context());
+ for(const bad of [{transcripts:window,purpose:'report'},{transcripts:[...window,g.proof('Thirty-seventh.',410000,411000)],purpose:'report',context:context()},{transcripts:[window[0],g.proof('Too late.',425000,426000)],purpose:'report',context:context()},{transcripts:window,purpose:'report',context:context({chat:['hello']})},{transcripts:window,purpose:'report',freshRefs:[1],context:context()},{transcripts:window,purpose:'report',context:{brief:'',story:[]}}])assert.equal((await g.handler(g.event(bad))).statusCode,400);
  assert.equal((await g.handler(g.event({transcripts:window.slice(0,13),purpose:'editor'}))).statusCode,400,'the live desk keeps its own twelve excerpts');
  const loose=gateway(async({transcripts})=>({headline:'Spain lead',text:REPORT,evidence:[{id:transcripts[0].id,revision:0,quote:'never said'}],model:'deepseek-flash'}));
  assert.equal((await loose.handler(loose.event({transcripts:[loose.proof('Something was said here.',0,900)],purpose:'report',context:context()}))).statusCode,503);
@@ -127,14 +127,14 @@ test('a place is a signed post; the report replaces it in place for readers who 
  assert.equal(m.commentaryPublishable(f.viewer.list()[0],'current',true),false,'a place is never shared, saved or used as a caption');
  assert.deepEqual(m.editorStory(f.host.list().filter(e=>!isReportPlaceholder(e)),()=>'current'),[]);
  const report={kind:'recap',headline:'Spain lead at the break',significance:2,text:REPORT,model:'deepseek-flash',evidence:[{id:t[2].id,revision:0,quote:anchorQuote(t[2].text)},{id:t[0].id,revision:0,quote:anchorQuote(t[0].text)}]};
- await f.host.revise(id,report,t,()=>true);
+ await f.host.fillReport(id,report,t,()=>true);
  const written=f.host.list();assert.equal(written.length,1);assert.equal(written[0].id,id);assert.equal(written[0].revision,1);assert.equal(written[0].text,REPORT);assert.equal(written[0].version,'semk2-commentary/3');assert.equal(isReportPlaceholder(written[0]),false);
  assert.equal(m.commentaryPublishable(written[0],'current',true),true);
  const loose={...written[0],text:'Nobody knows where he is posting from. Where this leads is still playing out.'};assert.equal(m.publicCommentary(loose),true,'a report may read like written English');assert.equal(m.publicCommentary({...loose,kind:'update'}),false,'the live desk keeps its stricter check');
  // A reader that speaks the passage format receives the report in parts; one that does not gets the signed opening.
  f.viewer.receive('p',f.frames().at(-1));assert.equal(f.viewer.list().length,1);assert.equal(f.viewer.list()[0].revision,1);assert.equal(isReportPlaceholder(f.viewer.list()[0]),false);
  f.late.receive('p',f.frames().at(-1));assert.equal(f.late.list().length,1);assert.equal(f.late.list()[0].headline,'Spain lead at the break');
- assert.throws(()=>f.host.revise(id,report,t,()=>true),/unavailable/,'a report is written once');
+ assert.throws(()=>f.host.fillReport(id,report,t,()=>true),/unavailable/,'a report is written once');
  const g=await room(),u=await speak(g,2),gone=await g.host.hold(place(u[1]),u,()=>true);
  g.viewer.receive('p',g.frames()[0]);await g.host.remove(gone);g.viewer.receive('p',g.frames().at(-1));
  assert.equal(isAbandonedReport(g.viewer.list()[0]),true);assert.equal(m.reportPlace(g.viewer.list()[0]),'gone');
@@ -145,7 +145,7 @@ test('a reader shows a place while it may be filled and drops it when the sharer
  assert.equal(m.reportPlace(entry,1000),'waiting');assert.equal(m.reportPlace(entry,1000+m.REPORT_PLACE_WAIT_MS-1),'waiting');
  assert.ok(m.nextReportPlaceCheck([entry],2000)>0);
  assert.equal(m.reportPlace(entry,1001+m.REPORT_PLACE_WAIT_MS),'gone');assert.equal(m.nextReportPlaceCheck([entry],1001+m.REPORT_PLACE_WAIT_MS),undefined);
- await f.host.revise(id,{kind:'recap',headline:'Written',significance:2,text:REPORT,model:'deepseek-flash',evidence:[{id:t[0].id,revision:0,quote:anchorQuote(t[0].text)}]},t,()=>true);
+ await f.host.fillReport(id,{kind:'recap',headline:'Written',significance:2,text:REPORT,model:'deepseek-flash',evidence:[{id:t[0].id,revision:0,quote:anchorQuote(t[0].text)}]},t,()=>true);
  assert.equal(m.reportPlace(f.host.list()[0],1e9),undefined,'a written report is an ordinary post');
 });
 
@@ -156,7 +156,7 @@ function desk(f,{respond,active=()=>true}={}){
  d.attach({roomId:'room',sourceKey:f.transcripts.list()[0]?.sourceKey??'',current:()=>true,active,transcripts:()=>f.transcripts.list(),now:()=>clock,
   request:async(body,signal)=>{requests.push(body);events.push('request');return respond(body,signal,requests.length)},
   hold:async(post,snapshot,current)=>{const id=await f.host.hold(post,snapshot,current);events.push('hold');return id},
-  fill:async(id,post,snapshot,current)=>{await f.host.revise(id,post,snapshot,current);events.push('fill')},
+  fill:async(id,post,snapshot,current)=>{await f.host.fillReport(id,post,snapshot,current);events.push('fill')},
   abandon:async id=>{await f.host.remove(id);events.push('abandon')},
   orphans:()=>f.host.list().filter(isReportPlaceholder).map(e=>e.id),
   background:()=>({title:'Spain v England',profile:'football',names:['Morata'],story:[{headline:'Earlier',text:'An earlier post.'}]}),
@@ -189,7 +189,7 @@ test('the desk holds a place at once, writes behind it, and fills it; media and 
  await settle(()=>!k.d.state().busy);
  // The next report waits its turn.
  await speak(f,14,16);k.d.observe();await new Promise(r=>setTimeout(r,30));assert.equal(k.events.filter(e=>e==='hold').length,1);
- k.tick(181000);await speak(f,1,30);k.d.observe();await settle(()=>k.events.filter(e=>e==='fill').length===2);
+ k.tick(241000);await speak(f,1,30);k.d.observe();await settle(()=>k.events.filter(e=>e==='fill').length===2);
  assert.equal(f.host.list().length,2);assert.deepEqual(k.asked.length,1,'one question in five minutes');
  assert.deepEqual(k.requests[1].context.asked,['Who is the number nine for Spain?']);
 });
@@ -250,4 +250,51 @@ test('the room’s questions collect replies and nearby chat as short hints, and
  assert.deepEqual(q.answers(entries),[{question:question.text,answer:'it is morata I think'},{question:question.text,answer:'Morata'}]);
  assert.deepEqual(q.answers([question,entries[1]]),[{question:question.text,answer:'Morata'}]);
  q.clear();assert.deepEqual(q.answers(entries),[]);
+});
+
+// A report longer than a passage (ADR-115): its own signed version, sent whole only to readers who say they can read it.
+const LONG=Array(6).fill(PARAGRAPHS).flat().join('\n\n');
+async function linked(){
+ const source=await m.createSourceIdentity(),transcripts=m.createTranscriptRoom(()=>{}),wire=[];
+ const base={roomId:'room',sourceKey:source.publicKey,current:()=>true,changed:()=>{}};
+ transcripts.attach({...base,peers:()=>[],send:()=>true,privateKey:source.privateKey});
+ const host=m.createCommentaryRoom(()=>{}),modern=m.createCommentaryRoom(()=>{}),legacy=m.createCommentaryRoom(()=>{});
+ const to={modern:raw=>modern.receive('host',raw),legacy:raw=>legacy.receive('host',raw)};
+ host.attach({...base,privateKey:source.privateKey,transcripts:()=>transcripts.list(),peers:()=>['modern','legacy'],send:(peer,raw)=>{wire.push([peer,JSON.parse(raw)]);to[peer](raw);return true}});
+ modern.attach({...base,transcripts:()=>transcripts.list(),peers:()=>['host'],send:(_p,raw)=>{host.receive('modern',raw);return true}});
+ // A reader on the previous release offers the passage and dialogue formats only.
+ legacy.attach({...base,transcripts:()=>transcripts.list(),peers:()=>['host'],send:(_p,raw)=>{if(!raw.includes('commentary-hello/4'))host.receive('legacy',raw);return true}});
+ modern.ready('host');legacy.ready('host');
+ return {host,modern,legacy,transcripts,wire};
+}
+test('a long report is a signed version 5 post: whole for readers who can read it, its signed opening for the rest',async()=>{
+ assert.ok(LONG.length>2800&&LONG.length<=4000);
+ const f=await linked();for(let i=0;i<3;i++)await f.transcripts.publish(`Passage ${i}: the home side work the ball wide and cross towards the near post once more tonight.`,i*10000,i*10000+9000);
+ const t=f.transcripts.list(),id=await f.host.hold(place(t[2]),t,()=>true);
+ assert.equal(isReportPlaceholder(f.modern.list()[0]),true);assert.equal(isReportPlaceholder(f.legacy.list()[0]),true);
+ const report={kind:'recap',headline:'Spain lead at the break',significance:2,text:LONG,model:'deepseek-flash',evidence:[{id:t[2].id,revision:0,quote:anchorQuote(t[2].text)},{id:t[0].id,revision:0,quote:anchorQuote(t[0].text)}]};
+ await f.host.fillReport(id,report,t,()=>true);
+ const signed=f.host.list()[0];assert.equal(signed.version,'semk2-commentary/5');assert.equal(signed.text,LONG);assert.equal(signed.id,id);assert.equal(signed.revision,1);
+ assert.ok(new TextEncoder().encode(JSON.stringify(signed)).length<=8192);
+ const parts=f.wire.filter(([peer,m])=>peer==='modern'&&m.type==='commentary-part/1');assert.ok(parts.length>=2&&parts.length<=4,'it travels in parts');
+ assert.equal(f.modern.list().length,1);assert.equal(f.modern.list()[0].text,LONG);assert.equal(f.modern.list()[0].version,'semk2-commentary/5');
+ const old=f.legacy.list()[0];assert.equal(old.version,'semk2-commentary/2');assert.equal(old.revision,1);assert.equal(old.headline,'Spain lead at the break');assert.equal(old.text,PARAGRAPHS[0].match(/^.+?[.!?]/)[0],'the previous release shows the signed opening sentence');
+ assert.equal(m.commentaryPublishable(f.modern.list()[0],'current',true),true);
+ // The signature covers every field: no relabelling, no cutting, no passing a short post off as a report.
+ const fresh=m.createCommentaryRoom(()=>{});
+ for(const change of [{text:LONG.slice(0,-1)},{kind:'update'},{headline:'Other'},{version:'semk2-commentary/3'}])assert.throws(()=>m.validateCommentaryEntry({...signed,...change},'room',signed.sourceKey),/Invalid|rejected/);
+ assert.ok(m.validateCommentaryEntry(signed,'room',signed.sourceKey));
+ // A reader who first held the signed opening takes the whole report at the same revision once it says it can read it.
+ const late=m.createCommentaryRoom(()=>{});late.attach({roomId:'room',sourceKey:signed.sourceKey,current:()=>true,changed:()=>{},transcripts:()=>f.transcripts.list(),peers:()=>['host'],send:()=>true});
+ assert.equal(late.receive('host',JSON.stringify(f.host.storedFallback(id))),true);assert.equal(late.list()[0].version,'semk2-commentary/2');
+ late.receive('host',JSON.stringify(signed),true);assert.equal(late.list()[0].version,'semk2-commentary/5');assert.equal(late.list()[0].text,LONG);
+ // The sharer can still correct or remove it.
+ await f.host.edit(id,'The sharer has shortened this report. It now says less.');assert.equal(f.host.list()[0].version,'semk2-commentary/5');assert.equal(f.modern.list()[0].edited,true);
+ await f.host.remove(id);assert.equal(f.modern.list()[0].withdrawn,true);assert.equal(f.legacy.list()[0].withdrawn,true);
+ // A report that fits a passage keeps the earlier format, so nothing changes for it.
+ const g=await linked();await g.transcripts.publish('Passage 0: the home side work the ball wide and cross towards the near post once more.',0,9000);
+ const u=g.transcripts.list(),short=await g.host.hold(place(u[0]),u,()=>true);
+ await g.host.fillReport(short,{...report,text:REPORT,evidence:[{id:u[0].id,revision:0,quote:anchorQuote(u[0].text)}]},u,()=>true);
+ assert.equal(g.host.list()[0].version,'semk2-commentary/3');assert.equal(g.modern.list()[0].text,REPORT);
+ assert.throws(()=>g.host.fillReport(short,report,u,()=>true),/unavailable|Unmatched/);
 });

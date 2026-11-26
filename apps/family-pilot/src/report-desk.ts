@@ -10,11 +10,11 @@ import type {TranscriptEntry} from './transcript-room';
 /** When the room files a report, and how long it may take. Times are in milliseconds. */
 export const REPORT_PACING=Object.freeze({
  /** Spoken words a report needs before it is worth writing. */
- minWords:160,
+ minWords:220,
  /** The first report follows the start of speech by at least this long. */
  firstAfterMs:90_000,
  /** Later reports are at least this far apart. */
- everyMs:180_000,
+ everyMs:240_000,
  /** One attempt may take this long; a report gets two attempts. */
  attemptMs:22_000,
  /** A held place is given up after this long, whatever happened. */
@@ -163,7 +163,9 @@ export function createReportDesk(){
     if(faults.length){notes=faults;continue}
     // The place was held with one citation; the report keeps it and may add one more from another excerpt.
     const extra=report.evidence.find(e=>e.id!==prior.id);
-    const post:EditorPost={kind:'recap',headline:report.headline,significance:2,text:report.text,evidence:extra?[prior,extra]:[prior],model:report.model};
+    // A long report with two full excerpts attached can outgrow the 8 KiB a post may occupy; the second citation gives way.
+    const size=(list:Evidence[])=>new TextEncoder().encode(report.text+report.headline+JSON.stringify(list.map(e=>[snapshot.find(t=>t.id===e.id),e.quote]))).length+700;
+    const post:EditorPost={kind:'recap',headline:report.headline,significance:2,text:report.text,evidence:extra&&size([prior,extra])<=8192?[prior,extra]:[prior],model:report.model};
     if(!unchanged())break;
     await c.fill(place,post,snapshot,valid);
     filled=valid();

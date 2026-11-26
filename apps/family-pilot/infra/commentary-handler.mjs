@@ -29,7 +29,7 @@ export function makeCommentaryHandler({store,requestStore=store,generate,origin,
    return reply(204,null,true,{'Access-Control-Allow-Methods':'POST','Access-Control-Allow-Headers':'authorization, content-type','Access-Control-Max-Age':'300'});
   }
   if(method!=='POST'||!['/','/api/commentary'].includes(event.rawPath))return reply(404,{code:'COMMENTARY_NOT_FOUND'},true);
-  if(event.isBase64Encoded||typeof event.body!=='string'||Buffer.byteLength(event.body)>32000)return reply(413,{code:'COMMENTARY_SIZE'},true);
+  if(event.isBase64Encoded||typeof event.body!=='string'||Buffer.byteLength(event.body)>48000)return reply(413,{code:'COMMENTARY_SIZE'},true);
   if(!/^application\/json(?:;\s*charset=utf-8)?$/i.test(h['content-type']||''))return reply(400,{code:'COMMENTARY_INPUT'},true);
   const token=String(h.authorization||'').match(/^Bearer ([A-Za-z0-9_-]{43})$/)?.[1];if(!token)return reply(401,{code:'COMMENTARY_HOST'},true);
   let body,transcripts,purpose,freshRefs,context;

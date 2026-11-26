@@ -8,7 +8,7 @@ export type CommentaryRequest={roomId:string;sourceKey:string;requestId:string;t
 export type ClipCaptionRequest={roomId:string;sourceKey:string;requestId:string;purpose:'clip-caption';transcripts:ClipAudioProof[]};
 export type AIRequest=CommentaryRequest|ClipCaptionRequest;
 export const validateCommentaryInput=(value:unknown,roomId:string,sourceKey:string):TranscriptEntry[]=>input(value,roomId,sourceKey) as TranscriptEntry[];
-export const validateCommentaryResult=(value:unknown,transcripts:(TranscriptEntry|ClipAudioProof)[],purpose:'commentary'|'clip-caption'|'passage'='commentary'):CommentaryResult=>result(value,transcripts,purpose) as CommentaryResult;
+export const validateCommentaryResult=(value:unknown,transcripts:(TranscriptEntry|ClipAudioProof)[],purpose:'commentary'|'clip-caption'|'passage'|'report'='commentary'):CommentaryResult=>result(value,transcripts,purpose) as CommentaryResult;
 import {validateEditorContext as editorContext,validateEditorResult as editorResult,validateEditorFields as editorFields,validateEditorInput as editorInput,EDITOR_LIMITS as editorLimits} from '../editor-contract.mjs';
 import type {NotebookNote,NotebookContext} from './editor-notebook';
 /** Live-desk Editor posts: the same grounded text and quotes, plus an editorial label, headline and significance. */

@@ -14,7 +14,8 @@ const paragraphs=[
  'It had been building for a while. Announcements kept changing the platform, and the crowd by the ticket machine moved back and forth each time. One family gave up and sat down on their cases.',
  'The carriage is quiet now and the lights of the town are sliding past. The next stop is twenty minutes away, and the trolley has just started at the far end.',
 ];
-const report=paragraphs.join('\n\n'),heading='The train gets away at last',question='What is the name of the conductor?';
+// Five times over makes a long report (about 2,600 characters), which is sent in the version 5 format and shown folded.
+const report=Array(5).fill(paragraphs).flat().join('\n\n'),heading='The train gets away at last',question='What is the name of the conductor?';
 const gates=[],requests=[];let failNext=false;
 const control=createControlServer({
  testMode:true,maxPeers:4,iceServers:[],commentaryEditor:true,
@@ -49,7 +50,7 @@ try{
  stage='a place is held as soon as there is enough to report';
  let clock=0;
  // The test seam signs at most sixteen excerpts, so each one is a long announcement: five of them make a report's worth.
- const say=async n=>{for(let i=0;i<n;i++){const start=clock;clock+=9000;await host.evaluate(args=>sameEndPilotTest.publishFixtureTranscript(...args),[`Station announcement ${start/9000}: the evening service is delayed again and passengers should wait by the ticket machine for news. The platform has changed twice already, and staff are walking the concourse to help anyone with heavy cases or small children.`,start,start+8000])}};
+ const say=async n=>{for(let i=0;i<n;i++){const start=clock;clock+=9000;await host.evaluate(args=>sameEndPilotTest.publishFixtureTranscript(...args),[`Station announcement ${start/9000}: the evening service is delayed again and passengers should wait by the ticket machine for news. The platform has changed twice already, and staff are walking the concourse to help anyone with heavy cases or small children. Hot drinks are on sale by the main doors until the last train has gone.`,start,start+8000])}};
  await say(5);
  const pending=page=>page.locator('#room-timeline > li[data-entry-type="commentary"][data-report-pending="true"]');
  for(const page of [host,guest]){await pending(page).waitFor({state:'visible'});await pending(page).getByText('Report coming',{exact:true}).waitFor({state:'visible'})}
@@ -82,7 +83,8 @@ try{
  gates.shift()();
  for(const page of [host,guest]){
   const row=page.locator('#room-timeline > li[data-entry-type="commentary"]').filter({hasText:heading});
-  await row.getByText(paragraphs[1],{exact:false}).waitFor({state:'visible'});
+  await row.getByText(paragraphs[0],{exact:false}).first().waitFor({state:'visible'});
+  assert.equal(await row.getAttribute('data-long-report'),'folded');
   assert.equal(await pending(page).count(),0);
   assert.doesNotMatch(await row.textContent(),/Updated|More to follow|Report coming/);
  }
@@ -91,6 +93,13 @@ try{
  const filled=await top();result.measured={placeHeightPx:held.height,reportHeightPx:filled.height,cardMovedPx:filled.top-held.top};
  assert.equal(filled.top,held.top,'the card did not move when it was filled');
  if(shots){await guest.screenshot({path:shots+'/phone-2-report-written.png'});await host.locator('#room-timeline > li[data-entry-type="commentary"]').filter({hasText:heading}).scrollIntoViewIfNeeded();await host.screenshot({path:shots+'/laptop-2-report-written.png'})}
+ // The reader opens the whole report and folds it again.
+ {const row=guest.locator('#room-timeline > li[data-probe="place"]'),more=row.locator('button[data-action="report-more"]');
+  assert.equal(await more.textContent(),'Read the full report');await more.click();assert.equal(await row.getAttribute('data-long-report'),'open');
+  const open=await top();assert(open.height>filled.height+300,'the whole report is longer than the folded card');result.measured.openReportHeightPx=open.height;
+  assert.equal((await row.locator('p.card-body').innerText()).replace(/\s+/g,' ').trim(),report.replace(/\s+/g,' '));
+  if(shots)await guest.screenshot({path:shots+'/phone-2b-report-open.png',fullPage:false});
+  await more.click();assert.equal(await row.getAttribute('data-long-report'),'folded');}
  result.checks.reportFillsThePlace=true;
 
  stage='the room asks, a reader answers, the next report hears it';

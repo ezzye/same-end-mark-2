@@ -44,7 +44,7 @@ A report gets two attempts of 22 seconds. The second carries notes on what was w
 
 ## Limits and next steps
 
-- A report is at most 1,500 characters. Article length needs a signed format with more room, and a fallback for older peers.
+- A report was at most 1,500 characters here. [ADR-115](115-long-reports.md) adds the longer signed format.
 - If the sharer's page dies in the seconds between holding a place and filling it, the lasting page keeps a "Report coming" post until the owner starts the writing again or prunes it.
 - Clip and photo captions are unchanged. The same hold-then-fill pattern would give each media card a fuller paragraph.
 - Viewers' answers reach the report writer only. Feeding them to the live desk's names needs its context format extended.
