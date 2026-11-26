@@ -8,6 +8,8 @@ import {launchResourceBrowser} from './owned-resource-browser.mjs';
 
 const fixture=String.raw`
 import {createTimelineView} from './src/timeline-view';
+import {createGridView} from './src/grid-view';
+import {TEMPLATES} from './src/grid-page';
 const $=(id:string)=>document.getElementById(id)!;
 const list=$('room-timeline') as HTMLOListElement;
 const card=(id:string)=>({clipId:id,roomId:'room',sourceKey:'source',signature:'sig-'+id,caption:'Synthetic moment',issuedAtMs:1000,durationMs:5000,totalBytes:100,manifest:{sha256:'hash-'+id}});
@@ -15,8 +17,9 @@ const a=card('a'),b=card('b');
 let entry={id:'fragment',roomId:'room',sourceKey:'source',signature:'sig-fragment',revision:0,text:'Correction: the ball went toward the',startMs:1200,endMs:2000};
 let ambiguous=false,items:any[]=[];
 const position=(kind:string,id:string)=>({roomId:'room',sourceKey:'source',subject:{kind,id,signature:kind==='clip'?'sig-'+id:entry.signature},recordingId:'recording',startMs:kind==='clip'?0:1200,endMs:kind==='clip'?5000:2000,uncertaintyMs:0});
-const view=createTimelineView(list,$('timeline-announcement'),$('timeline-latest') as HTMLButtonElement,()=>({available:0,local:false,busy:false}),()=>{},undefined,()=>true,()=>{},undefined,undefined,undefined,undefined,undefined);
-view.setSocialFeed(true);view.setFragmentPosition(position as any);
+const grid=createGridView({list,template:TEMPLATES.standard});
+const view=createTimelineView(list,$('timeline-announcement'),grid.focusTarget,()=>({available:0,local:false,busy:false}),()=>{},undefined,()=>true,()=>{},undefined,undefined,undefined,undefined,undefined);
+view.setPlaceRows(grid);view.setSocialFeed(true);view.setFragmentPosition(position as any);
 function render(){items=[{key:'clip:a',type:'clip',value:a},...(ambiguous?[{key:'clip:b',type:'clip',value:b}]:[]),{key:'transcript:fragment',type:'transcript',value:{members:[entry]}}];view.render(items)}
 Object.assign(window,{r119:{render,ambiguous(value:boolean){ambiguous=value;render()},revise(){entry={...entry,signature:'sig-revised',revision:1,text:'Correction: revised words remain incomplete'};render()}}});render();
 `;
@@ -33,7 +36,7 @@ try{
  for(const width of [390,1280]){
   const context=await owner.browser.newContext({viewport:{width,height:844}}),page=await context.newPage();
   page.on('pageerror',e=>errors.push('page error: '+e.message));
-  await page.setContent(`<style>${css}</style><main id="session-panel"><div id="room-composer"><label for="chat-text">Message</label><input id="chat-text"></div><div id="room-feed"><ol id="room-timeline"></ol><details id="transcript-pending"><summary>Transcript fragments awaiting context</summary><div id="transcript-pending-content"></div></details><button id="timeline-latest">Back to latest</button><p id="timeline-announcement" role="status"></p></div></main>`);
+  await page.setContent(`<style>${css}</style><main id="session-panel" class="room-story"><div id="room-composer"><label for="chat-text">Message</label><input id="chat-text"></div><div id="room-feed"><ol id="room-timeline"></ol><details id="transcript-pending"><summary>Transcript fragments awaiting context</summary><div id="transcript-pending-content"></div></details><p id="timeline-announcement" role="status"></p></div></main>`);
   await page.addScriptTag({content:script});
   const card=page.locator('[data-entry-type=clip][data-clip-id=a]'),attached=card.locator('[data-transcript-fragments]'),pending=page.locator('#transcript-pending');
   await card.locator('details').first().evaluate(e=>e.open=true);

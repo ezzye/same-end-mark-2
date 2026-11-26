@@ -1,3 +1,5 @@
+import {createGridView} from '../src/grid-view';
+import {TEMPLATES} from '../src/grid-page';
 import {createTimelineView} from '../src/timeline-view';
 import {createClipCardStage} from '../src/clip-card-stage';
 import {createMediaAnchoring} from '../src/media-anchoring';
@@ -10,8 +12,10 @@ const mediaEvents:any[]=[];for(const type of ['play','playing','pause','ended'])
 const cards:any={old:{clipId:'old',caption:'Old original',durationMs:3000,totalBytes:1000,issuedAtMs:Date.now()},next:{clipId:'next',caption:'New original',durationMs:3000,totalBytes:1000,issuedAtMs:Date.now()}};
 const items:any[]=[{key:'clip:old',type:'clip',value:cards.old},{key:'replay:r1',type:'replay',value:{id:'r1',clipId:'old',issuedAtMs:Date.now()}}];
 const director=createDirectorScroll(list);
-const view=createTimelineView(list,$('#announce'),$('#timeline-latest') as HTMLButtonElement,id=>({available:1,local:true,busy:false,card:cards[id]}),()=>{},
+const grid=createGridView({list,template:TEMPLATES.standard,move:target=>director.move(target,'start')});
+const view=createTimelineView(list,$('#announce'),grid.focusTarget,id=>({available:1,local:true,busy:false,card:cards[id]}),()=>{},
  undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,director);
+view.setPlaceRows(grid);
 view.render(items);
 // Exercise both a reader within a keyed card and the original external reader.
 const reader=document.createElement('div');reader.id='reader';reader.tabIndex=0;

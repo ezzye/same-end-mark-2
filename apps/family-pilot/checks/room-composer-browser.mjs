@@ -185,7 +185,7 @@ async function main(){
    assert.equal(s.composer.position,'static','the phone composer must scroll with the page');
   }else{
    assert.equal(s.composer.position,'sticky','desktop composer must stay beside the feed');
-   assert(Math.abs(s.composer.rect.top-parseFloat(s.composer.stickyTop))<=2,
+   if(s.scrollY>10)assert(Math.abs(s.composer.rect.top-parseFloat(s.composer.stickyTop))<=2,
      'the scrolled desktop composer must remain at its computed top offset');
   }
  };
@@ -351,7 +351,7 @@ async function main(){
       if(scoreRect&&scoreRect.height>0&&getComputedStyle(score).position==='sticky'&&scoreRect.top<=top+1&&scoreRect.bottom>top)top=scoreRect.bottom;
       const overlapX=rect&&stream&&rect.right>stream.left&&rect.left<stream.right;
       if(overlapX&&['sticky','fixed'].includes(getComputedStyle(composer).position)&&rect.top<=parseFloat(getComputedStyle(composer).top)+1&&rect.bottom>top)top=rect.bottom;
-      return {viewport:{width:innerWidth,height:innerHeight},bounds:{top,bottom},horizontalOverflow:document.documentElement.scrollWidth>innerWidth,composer:{rect,position:getComputedStyle(composer).position,stickyTop:getComputedStyle(composer).top,fieldRects:[name,input,$('chat-send')].map(box),name:name.value,sameFields:fields.input===$('chat-text')&&fields.name===$('chat-name')&&fields.composer===$('room-composer'),stream,feed:{rect:box($('room-feed')),display:getComputedStyle($('room-feed')).display,scrollWidth:$('room-feed').scrollWidth,clientWidth:$('room-feed').clientWidth}},focus:document.activeElement?.id,input:{value:input.value,selection:[input.selectionStart,input.selectionEnd],rect:box(input)},pages:{current:list.dataset.gridPage},first:box(visibleRows[0]),firstText:visibleRows[0]?.querySelector('.card-body')?.textContent,reader:box(reading),readerNode:reading};
+      return {scrollY,viewport:{width:innerWidth,height:innerHeight},bounds:{top,bottom},horizontalOverflow:document.documentElement.scrollWidth>innerWidth,composer:{rect,position:getComputedStyle(composer).position,stickyTop:getComputedStyle(composer).top,fieldRects:[name,input,$('chat-send')].map(box),name:name.value,sameFields:fields.input===$('chat-text')&&fields.name===$('chat-name')&&fields.composer===$('room-composer'),stream,feed:{rect:box($('room-feed')),display:getComputedStyle($('room-feed')).display,scrollWidth:$('room-feed').scrollWidth,clientWidth:$('room-feed').clientWidth}},focus:document.activeElement?.id,input:{value:input.value,selection:[input.selectionStart,input.selectionEnd],rect:box(input)},pages:{current:list.dataset.gridPage},first:box(visibleRows[0]),firstText:visibleRows[0]?.querySelector('.card-body')?.textContent,reader:box(reading),readerNode:reading};
      };
     });
    }
