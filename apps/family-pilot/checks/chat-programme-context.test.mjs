@@ -90,3 +90,19 @@ test('a day named in chat matches the British fixture date and excludes the othe
  pending[0].reply([{...fixture,date:'2024-10-13T23:15:00Z'},{...fixture,date:'2024-10-13T18:00:00Z'}]);await tick();
  assert.deepEqual(c.active().people,['Ada West']);
 });
+
+
+test('programme names never follow a conflicting or unspecified episode',async()=>{
+ const episode={title:'The Key S01E02',kind:'programme',teams:[],people:['Alex Singer'],roles:[{person:'Alex Singer',role:'Leila'}],
+   url:'https://www.tvmaze.com/episodes/12',peopleContext:'episode guest cast',source:'TVmaze'};
+ for(const [query,rows] of [
+   ['We’re watching the drama The Key S01E02',[{...episode,episode:'S01E03'}]],
+   ['We’re watching the drama The Key',[episode,{...episode,title:'The Key'}]],
+   ['We’re watching the drama The Key S01E02',[{...episode,title:'The Key: Aftershow S01E02'}]],
+ ]){
+   const {controller,pending}=harness();
+   controller.observe(query);pending[0].reply(rows);await tick();
+   assert.equal(controller.enriched(),false,query);
+   assert.deepEqual(controller.editorReference().people,[],query);
+ }
+});

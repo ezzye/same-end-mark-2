@@ -9,7 +9,7 @@ export type ProgrammeReference = {
   competition?:string; date?:string; peopleContext?:string; episode?:string; dateScope?:string;
 };
 type CastRole = {person:string; role:string};
-type Candidate = ProgrammeReference & {source:string; url?:string; roles?:CastRole[]; names?:string[]};
+type Candidate = ProgrammeReference & {source:string; url?:string; roles?:CastRole[]};
 type RefreshRecord = {attempts:number;last:number};
 const MINUTE=60_000;
 export function nextSquadRefreshAt(kickoff:number,now:number,record:RefreshRecord):number|null {
@@ -41,9 +41,7 @@ function candidate(value:unknown):Candidate|null {
     const person=clean(row?.person,80), role=clean(row?.role,90);
     return person&&role&&reference.people.includes(person)&&!/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(role) ? [{person,role}] : [];
   }) : [];
-  // Web-searched spellings (ADR-110): plain names only, kept with the host.
-  const names = Array.isArray(v.names) ? [...new Set(v.names.slice(0,48).filter((name):name is string=>typeof name==='string'&&name.length>=2&&name.length<=80&&/^[\p{L}\p{M}\p{N} .’'&\p{Pd}]+$/u.test(name)))] : [];
-  return {...reference,source,...(url?{url}:{}),...(roles.length?{roles}:{}),...(names.length?{names}:{})};
+  return {...reference,source,...(url?{url}:{}),...(roles.length?{roles}:{})};
 }
 
 
@@ -58,6 +56,17 @@ type Options = {
 type Selection = {context:SharerProgrammeDeclaration; listing:Candidate|null; refresh:RefreshRecord};
 const storageSlot='same-end-owner-watching-v1';
 const normal=(text:string)=>text.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
+
+const episodeNumber = (value:string) => {
+  const code=/^S(\d{1,2})\s*E(\d{1,3})$/iu.exec(value);
+  return code ? `S${Number(code[1])}E${Number(code[2])}` : undefined;
+};
+function programmeIdentity(item:ProgrammeReference) {
+  const suffix=/\s+(S\d{1,2}\s*E\d{1,3})$/iu.exec(item.title);
+  const title=suffix?item.title.slice(0,suffix.index):item.title;
+  const labelled=suffix&&episodeNumber(suffix[1]), declared=item.episode&&episodeNumber(item.episode);
+  return {title,episode:declared||labelled||undefined,conflict:!!declared&&!!labelled&&declared!==labelled};
+}
 
 function identifiedListing(raw:unknown, context:SharerProgrammeDeclaration):Candidate|null {
   const ref=context.reference, rows=(raw as {results?:unknown})?.results;
@@ -74,12 +83,14 @@ function identifiedListing(raw:unknown, context:SharerProgrammeDeclaration):Cand
       }
       if(ref.competition&&!(' '+normal(item.competition??'')+' ').includes(' '+normal(ref.competition)+' '))return false;
     }else {
-      const filmTag=context.profile==='drama'&&/\s*\((?:(\d{4}) )?film\)$/i.exec(item.title);
-      const title=normal(filmTag?item.title.slice(0,filmTag.index):item.title);
-      const combinedEpisode=ref.episode&&title===normal(ref.title+' '+ref.episode);
-      if(title!==normal(ref.title)&&!combinedEpisode)return false;
-      if(ref.episode&&!combinedEpisode&&normal(item.episode??'')!==normal(ref.episode))return false;
-      if(ref.date&&!(item.date??item.dateScope??(filmTag&&filmTag[1])??'').toString().startsWith(ref.date))return false;
+      const want=programmeIdentity(ref), found=programmeIdentity(item);
+      const filmTag=(context.profile==='drama'||item.peopleContext==='film cast')&&/\s*\((?:(\d{4}) )?film\)$/i.exec(found.title);
+      const title=filmTag?found.title.slice(0,filmTag.index):found.title;
+      if(want.conflict||found.conflict||normal(title)!==normal(want.title)||want.episode!==found.episode)return false;
+      // A series-wide query cannot acquire an unidentified episode's guest cast.
+      if(item.peopleContext==='episode guest cast'&&!found.episode)return false;
+      if(ref.episode&&!want.episode&&normal(ref.episode)!==normal(item.episode??''))return false;
+      if(ref.date&&!(item.dateScope??(filmTag&&filmTag[1])??item.date??'').toString().startsWith(ref.date))return false;
     }
     return true;
   });
@@ -197,22 +208,19 @@ export function createProgrammeListingController(options:Options) {
     sync();if(!selected)return null;
     const {reference}=selected.context;
     if(!selected.listing)return reference;
-    const {roles,names,url,source,...online}=selected.listing;
+    const {roles,url,source,...online}=selected.listing;
     return {...online,...reference,people:online.people};
   }
-  /** Every credited character and searched name as a flat list, so a misheard name can be
-   * repaired; the gateway still requires a cited sound-alike for each name used (ADR-110). */
   function dramaReference(_excerpts?:readonly {text:string;concern?:string}[]):ProgrammeReference|null {
     const reference=active();
-    return reference?{...programmeNamesReference(reference,selected?.listing?.roles??[],selected?.listing?.names??[]),kind:'programme'}:null;
+    const listing=selected?.listing;
+    if(!reference)return null;
+    const credits=listing&&['film cast','series cast','episode guest cast'].includes(listing.peopleContext??'')?listing.roles??[]:[];
+    return {...programmeNamesReference(reference,credits),kind:'programme'};
   }
-  /** What the Editor receives: a fixture keeps its squad; any other programme gets its
-   * character and searched names, never the actors' names (ADR-110). */
+  /** Only characters from the selected title or episode enter programme context. */
   function editorReference():ProgrammeReference|null {
-    sync();
-    const profile=selected?.context.profile;
-    if(!selected||selected.context.reference.kind!=='programme'||(profile!=='drama'&&profile!=='general'))return active();
-    return dramaReference();
+    return active()?.kind==='programme'?dramaReference():active();
   }
   return {observe,active,forget,dramaReference,editorReference,enriched(){sync();return !!selected?.listing},profile(){sync();return selected?.context.profile??'general'},speechHints(){sync();return names}};
 }

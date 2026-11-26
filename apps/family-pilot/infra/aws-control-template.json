@@ -403,9 +403,6 @@
             },
             "MEDIA_LADDER_STATE_TABLE": {
               "Ref": "MediaLadderStateTable"
-            },
-            "PROGRAMME_NAMES_DEEPSEEK_KEY": {
-              "Ref": "DeepseekKey"
             }
           }
         }

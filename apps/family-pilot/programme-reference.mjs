@@ -47,13 +47,17 @@ function supportedNames(names, source) {
 
 /** Project only independently heard character spellings. Input without
  * excerpts is the host context shape; the gateway must supply verified speech.
- * A programme-names list (ADR-110) is the exception: it is a flat list of public
- * spellings with no links between aliases, sent whole so that the Editor can
- * repair a misheard name. The output check still requires a cited sound-alike. */
+ * Programme names supply spellings only. Their use in copy still requires a
+ * whole-name match to the cited speech. */
 export function dramaProgrammeReference(reference, excerpts) {
   const {title,date,dateScope,peopleContext} = reference;
   if (peopleContext === PROGRAMME_NAMES) {
-    const people = reference.people.filter(name => usableRole(roleParts(name))).slice(0,MAX_PROGRAMME_NAMES);
+    const spellings=new Map();
+    for(const name of reference.people){
+      const parts=roleParts(name);
+      if(usableRole(parts)&&!spellings.has(nameKey(parts)))spellings.set(nameKey(parts),name);
+    }
+    const people=[...spellings.values()].slice(0,MAX_PROGRAMME_NAMES);
     return {kind:'programme',title,teams:[],people,...(people.length ? {peopleContext:PROGRAMME_NAMES} : {}),...(date ? {date} : {}),...(dateScope ? {dateScope} : {})};
   }
   const names = peopleContext === SCENE_NAMES ? reference.people.filter(name => usableRole(roleParts(name))) : [];
@@ -63,7 +67,7 @@ export function dramaProgrammeReference(reference, excerpts) {
 }
 
 // Credited roles often carry a job title and a quoted nickname:
-// 'GBI Special Agent Wilbur "Will" Trent' gives "Wilbur Trent" and "Will Trent".
+// 'GBI Special Agent Wilbur "Will" Trent' yields the two separate credits "Wilbur Trent" and "Will".
 const roleTitle = /^(?:(?:GBI|APD|FBI|CIA|NYPD|LAPD|Deputy|Assistant|District|Special|Senior|Chief|Head|Agent|Detective|Director|Attorney|Inspector|Sergeant|Sgt\.?|Lieutenant|Lt\.?|Captain|Capt\.?|Officer|Constable|DCI|DI|DS|Dr\.?|Doctor|Professor|Prof\.?|Mr\.?|Mrs\.?|Ms\.?|Miss|Sir|Dame|Lord|Lady|Judge|Nurse|Father|Sister)\s+)+/u;
 function roleSpellings(role) {
   const nick = /^(.*?)\s*[“"]([^”"]+)[”"]\s*(.*)$/u.exec(role.trim());
@@ -75,19 +79,18 @@ function roleSpellings(role) {
 }
 const creditOnly = /#|\d|\b(?:girl|boy|man|woman|officer|student|producer|guard|nurse|doctor|driver|soldier|reporter|waiter|waitress|bartender|agent|cop|technician|paramedic|neighbou?r|clerk|assistant|manager|host|announcer|narrator|guest|customer|patient|victim|suspect|witness|teacher|kid|child|baby|security|crowd|voice)s?$/iu;
 
-/** Public spellings for the Editor: every credited role and alias as its own
- * entry, never linked, then verified web names. Order keeps credits first. */
-export function programmeNamesReference(reference, credits, extraNames = []) {
+/** Public credited character spellings, with actors and roles kept locally. */
+export function programmeNamesReference(reference, credits) {
+  const actors=new Set(credits.map(credit=>nameKey(words(credit.person))));
   const seen = new Set(), people = [];
   const add = name => {
     const clean = typeof name === 'string' ? name.normalize('NFC').replace(/\s+/gu,' ').trim() : '';
     if (creditOnly.test(clean)) return;
     const parts = roleParts(clean);
-    if (!usableRole(parts) || seen.has(nameKey(parts)) || people.length >= MAX_PROGRAMME_NAMES) return;
+    if (!usableRole(parts) || actors.has(nameKey(parts)) || seen.has(nameKey(parts)) || people.length >= MAX_PROGRAMME_NAMES) return;
     seen.add(nameKey(parts)); people.push(clean);
   };
   for (const {role} of credits) for (const name of role.split(/\s*\/\s*/u).slice(0,3)) for (const spelling of roleSpellings(name)) add(spelling);
-  for (const name of extraNames) add(name);
   const {title,date,dateScope} = reference;
   return {kind:'programme',title,teams:[],people,...(people.length ? {peopleContext:PROGRAMME_NAMES} : {}),...(date ? {date} : {}),...(dateScope ? {dateScope} : {})};
 }
@@ -105,17 +108,88 @@ export function dramaCharacterReference(reference, credits, excerpts) {
   return dramaProgrammeReference({...reference,people,peopleContext:SCENE_NAMES},excerpts);
 }
 
-/** An online character spelling in public copy must appear in a cited line,
- * exactly or as a sound-alike of the whole name (speech recognition mishears
- * names). Matching ignores case and accents and never expands initials or
- * surnames, so an alias that sounds different can never be revealed. */
-export function hasUncitedDramaCharacter(copy,evidence,people) {
-  const output = words(copy);
-  const cited = evidence.map(item=>words(item.quote));
-  return people.some(name=>{
-    const parts=roleParts(name);
-    return parts.length>0&&phraseIn(output,parts)&&!cited.some(line=>phraseIn(line,parts)||soundsIn(line,parts));
+const token = /[\p{L}\p{N}][\p{L}\p{M}\p{N}]*/gu;
+const tokenise = text => [...text.matchAll(token)].map(match=>({
+  text:match[0], key:words(match[0])[0], start:match.index, end:match.index+match[0].length,
+}));
+const castRole = /\b(?:actors?|actress(?:es)?|cast members?|played by|portrayed by|stars? as|cast as|who plays)\b/iu;
+const role = /^(?:agent|detective|director|captain|doctor|dr|nurse|officer|inspector|sergeant|lieutenant|professor|judge|lawyer|teacher|presenter|manager)$/iu;
+const subjectVerb = /^(?:am|is|was|are|were|has|have|had|did|does|says?|said|leaves?|left|brags?|boasts?|shouts?|presents?|reveals?|admits?|opens?|owns?|kills?|killed|waits?|asks?|promises?|refuses?|admired?|heard|hears?|runs?|sat|sits?|drives?|called?|told|tells?|works?|shows?|walks?|takes?|stops?|wins?|visits?)$/iu;
+const neutralMention = /^(?:(?:is|was|gets?) (?:briefly )?(?:mentioned|named|discussed)|comes? up)\b/iu;
+const targetRole = /^(?:a|an|the|as|is|was|works|called|appointed|became)$/iu;
+const namedRoleAfter=words=>words.slice(0,4).find((word,i)=>role.test(word.key)&&
+  words.slice(0,i).every(part=>targetRole.test(part.key)))?.key;
+const startOfClause=(text,at)=>!text.slice(0,at).trim()||/[.!?;]\s*$/u.test(text.slice(0,at));
+function adjacentNameParts(text,tokens,start,length) {
+  for(let index=start;index<start+length-1;index++){
+    const pair=text.slice(tokens[index].end,tokens[index+1].start);
+    if(!/^[\s'’-]*$/u.test(pair)&&!(tokens[index].key.length===1&&/^\.\s+$/u.test(pair)))return false;
+  }
+  return true;
+}
+const nameMatches = (text,tokens,start,parts) => parts.every((part,i)=>tokens[start+i]?.key===part)&&adjacentNameParts(text,tokens,start,parts.length);
+
+function citedNameSpans(text, roster) {
+  const line=tokenise(text);
+  const spans=line.flatMap((_,start)=>{
+    const exact=roster.filter(parts=>nameMatches(text,line,start,parts));
+    if(exact.length)return exact.filter(parts=>parts.length===exact[0].length)
+      .map(parts=>({parts,start,length:parts.length}));
+    const phonetic=roster.flatMap(parts=>{
+      const length=soundSpan(line,start,parts);
+      return length&&adjacentNameParts(text,line,start,length)?[{parts,start,length}]:[];
+    });
+    const longest=Math.max(0,...phonetic.map(match=>match.length));
+    const whole=phonetic.filter(match=>match.length===longest);
+    return whole.length===1?whole:[];
   });
+  return {text,line,spans};
+}
+
+function groundedNamedClaim(output, index, length, citation, at, count) {
+  const {text,line}=citation, before=output.line[index-1]?.key, after=output.line.slice(index+length);
+  const nameEnd=line[at+count-1].end;
+  const preceding=line[at-1];
+  const nextWords=line.slice(at+count,at+count+4).filter(next=>!/[.!?;]/u.test(text.slice(nameEnd,next.start)));
+  const citedTitle=preceding&&role.test(preceding.key)&&/^[\s.]*$/u.test(text.slice(preceding.end,line[at].start))?preceding.key:undefined;
+  const statedRole=namedRoleAfter(after);
+  if((role.test(before??'')&&citedTitle!==before)||
+    (statedRole&&statedRole!==citedTitle&&statedRole!==namedRoleAfter(nextWords)))return false;
+  const predicate=after[0];
+  const outputSubject=startOfClause(output.text,output.line[index].start)||
+    (role.test(before??'')&&startOfClause(output.text,output.line[index-1].start));
+  if(!predicate||!subjectVerb.test(predicate.key)||!outputSubject||
+    neutralMention.test(after.map(word=>word.key).join(' ')))return true;
+  const following=line[at+count];
+  const titledSubject=!!citedTitle&&startOfClause(text,preceding.start);
+  // A vocative, a named object, or a description in another sentence does not
+  // establish that the person was the one who performed the action.
+  if(!following||text.slice(nameEnd,following.start).trim()||
+    (!titledSubject&&!startOfClause(text,line[at].start)&&!/^(?:and|but)$/iu.test(preceding?.key??'')))return false;
+  const normalVerb=value=>value.replace(/(?:ies)$/u,'y').replace(/(?:s)$/u,'');
+  return normalVerb(predicate.key)===normalVerb(following.key);
+}
+
+/** Check every use of a cited programme spelling, including incomplete names.
+ * A phonetic match only repairs a spelling and supplies no new fact. */
+export function hasUncitedDramaCharacter(copy,evidence,people) {
+  const roster=people.map(roleParts).filter(parts=>parts.length).sort((a,b)=>b.length-a.length);
+  const quotes=evidence.map(item=>citedNameSpans(item.quote,roster));
+  const output={text:copy,line:tokenise(copy)};
+  const castClaims=copy.split(/[.!?;]+/u).filter(line=>castRole.test(line));
+  if(castClaims.some(line=>!evidence.some(item=>phraseIn(words(item.quote),words(line)))))return true;
+  for(let index=0;index<output.line.length;index++){
+    const full=roster.find(parts=>nameMatches(copy,output.line,index,parts));
+    if(full){
+      if(!quotes.some(citation=>citation.spans.some(span=>span.parts===full&&
+        groundedNamedClaim(output,index,full.length,citation,span.start,span.length))))return true;
+      index+=full.length-1;
+      continue;
+    }
+    const {key,text}=output.line[index];
+    if(key.length>=3&&!ordinaryWords.has(key)&&/^\p{Lu}/u.test(text)&&roster.some(parts=>parts.length>1&&parts.includes(key)))return true;
+  }
+  return false;
 }
 
 // A rough English sound key: enough to match "Raphael"/"Rafael", "Slow Breezy"/
@@ -138,16 +212,12 @@ function distance(a,b) {
 function soundAlike(a, b) {
   return a.length >= 2 && a[0] === b[0] && (a === b || (Math.min(a.length,b.length) >= 3 && distance(a,b) <= 1));
 }
-/** Each part of the name sounds like its own heard word, in order; a name heard
- * as one fused word ("Hbeltline") also counts. A partial name never matches. */
-function soundsIn(line, parts) {
-  const keys = parts.map(soundKey), heard = line.map(soundKey);
-  const fused = soundKey(parts.join(''));
-  for (let start = 0; start < heard.length; start++) {
-    if (parts.length > 1 && fused.length >= 4 && soundAlike(heard[start], fused)) return true;
-    if (start + keys.length <= heard.length && keys.every((key, i) => soundAlike(heard[start + i], key))) return true;
-  }
-  return false;
+/** Each name part must occupy its own adjacent word. A fused source token
+ * can match the exact combined sound key. */
+function soundSpan(line,start,parts) {
+  const keys=parts.map(soundKey), fused=soundKey(parts.join(''));
+  if(parts.length>1&&fused.length>=4&&soundKey(line[start].key)===fused)return 1;
+  return keys.every((key,i)=>line[start+i]&&soundAlike(soundKey(line[start+i].key),key))?keys.length:0;
 }
 
 // A listed name can disambiguate a spelling. A roster cannot supply the
