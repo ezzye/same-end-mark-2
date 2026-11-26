@@ -99,6 +99,7 @@ export async function checkPhoneReceipt([desktop,phone], {settleScroll,visible,d
     const beforePending=await reading();
     assert(beforePending.retryHeight===0&&beforePending.remaining>120&&visible(beforePending.rect,(await snapshot()).bounds),
      'begin reading below the Retry control with space to scroll');
+    await phone.locator('#chat-send').evaluate(button=>button.focus({preventScroll:true}));
     await phone.keyboard.press('Enter');
     await desktop.getByText(pendingPost,{exact:true}).first().waitFor();
     await desktop.waitForFunction(()=>window.__composerHeldReceipt.pending);
