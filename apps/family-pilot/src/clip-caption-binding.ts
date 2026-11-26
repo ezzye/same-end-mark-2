@@ -2,12 +2,17 @@ import {clipReadingExcerpt,completeRecognition,qualifiedClipSample,supportsClipC
 import type {ClipCard} from './clip-contract';
 import type {ClipCaptionEntry,ClipAudioPassages} from './clip-caption-room';
 import type {ClipAudioProof} from './clip-caption-contract';
+import {readsAsSourceWords} from './editor-own-words';
 export type ClipDescription=ClipCaptionEntry | (Omit<ClipCaptionEntry,'type'|'version'|'model'> & {type:'clip-audio-transcript';version:'semk2-clip-audio/1';kind:'speech-recognition'});
 export function recognitionDescription(p:ClipAudioProof):ClipDescription{
  const text=clipReadingExcerpt(p.text);
  return {...p,text,kind:'speech-recognition',evidence:[{transcript:p,quote:p.text}]};
 }
 export const isRecognition=(e:ClipDescription):boolean=>e.type==='clip-audio-transcript';
+
+export function reportingClipDescription(description:ClipDescription|undefined):ClipDescription|undefined {
+ return description&&!isRecognition(description)&&!readsAsSourceWords(description.text,description.evidence.flatMap(proof=>[proof.transcript.text,proof.quote]))?description:undefined;
+}
 
 type Binding={roomId:string;sourceKey:string;clipId:string;manifestSha256:string;durationMs:number};
 export const captionBindingKey=(value:Binding)=>JSON.stringify([value.roomId,value.sourceKey,value.clipId,value.manifestSha256,value.durationMs]);

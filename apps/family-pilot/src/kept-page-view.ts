@@ -1,5 +1,5 @@
 import type {PageEntry,PageManifest} from '../page-manifest.mjs';
-import {decodeStory,type PageStory} from './kept-page-post';
+import {decodeStory,reportingKeptStory,type PageStory} from './kept-page-post';
 import {findSavedPost} from './kept-page-share';
 import {savedPostShare,type SavedShareHooks} from './saved-post-dialog';
 import {showPostText} from './post-text';
@@ -43,9 +43,10 @@ export function createPageView(o:Options) {
  const sharing=savedPostShare({...o,read:o.asset,current:currentEntry});
  function windowEntries(m:PageManifest|null){
    if(!m)return [];
+   const entries=m.entries.filter(entry=>entry.kind!=='transcript');
    const visible=o.grid.shownIds().flatMap(id=>{const e=entriesById.get(id);return e?[e]:[]});
    const pinned=[selectedId,selection?.card.entry.id].filter(id=>id&&!visible.some(e=>e.id===id));
-   return pinned.length&&m ? m.entries.filter(e=>pinned.includes(e.id)).concat(visible) : visible;
+   return pinned.length?entries.filter(e=>pinned.includes(e.id)).concat(visible):visible;
  }
  function sharedEntry(m:PageManifest|null){
    const ref=o.archiveSharedTarget().reference??'';
@@ -56,7 +57,7 @@ export function createPageView(o:Options) {
    if(!m||!SAVED_POST.test(ref))return;
    if(selectedId&&m.entries.some(e=>e.id===selectedId))return;
    selectedId=undefined;
-   void findSavedPost(o.roomId,m.entries,ref,()=>!closed&&epoch===searchEpoch).then(id=>{
+   void findSavedPost(o.roomId,m.entries.filter(entry=>entry.kind!=='transcript'),ref,()=>!closed&&epoch===searchEpoch).then(id=>{
      if(closed||epoch!==searchEpoch)return;
      if(id){selectedId=id;void update(page);}
      else say('This shared post is no longer on the page.');
@@ -136,7 +137,8 @@ export function createPageView(o:Options) {
          const words=cached.get(entry.hash);
          const bytes=words?null:await o.readPost(id,true);
          if(!currentEntry(entry))return;
-         const story=words??(bytes?decodeStory(bytes):undefined);
+         const original=words??(bytes?decodeStory(bytes):undefined);
+         const story=original&&reportingKeptStory(entry.kind,original);
          if(story?.mime==='image/jpeg'){sharing.open(entry,story);return;}
        }catch{/* Keep the current page and invite a retry. */}
        if(pictureEntry(id)?.hash===entry.hash)say('The saved picture is still preparing. Try Share again shortly.');
@@ -404,9 +406,9 @@ export function createPageView(o:Options) {
  }
  async function update(next:PageManifest|null){
    const generation=++version;
-   if(page?.hash!==next?.hash)entriesById=new Map(next?.entries.map(e=>[e.id,e]));
+   if(page?.hash!==next?.hash)entriesById=new Map(next?.entries.filter(e=>e.kind!=='transcript').map(e=>[e.id,e]));
    page=next;sharedEntry(next);if(!next)mark();
-   preserveReading(()=>o.grid.setEntries(next?.entries??[],live));
+   preserveReading(()=>o.grid.setEntries([...entriesById.values()],live));
    const entries=windowEntries(next),wanted=new Map(entries.map(e=>[e.id,e]));
    const scope=(next?.hash??'')+' '+entries.map(e=>e.id).join(' ');
    if(scope!==inventoryScope){inventoryScope=scope;availability();}else authorityChanged();
@@ -425,8 +427,17 @@ export function createPageView(o:Options) {
    });
    checkReplacements();
    for(const e of [...entries].reverse()){
-     let story=cached.get(e.hash);
-     if(!story){try{const bytes=await o.readPost(e.id,e.id===selectedId);if(closed||generation!==version)return;if(!bytes)continue;story=decodeStory(bytes);cached.set(e.hash,story);}catch{continue}}
+     let original=cached.get(e.hash);
+     if(!original){
+       try{
+         const bytes=await o.readPost(e.id,e.id===selectedId);
+         if(closed||generation!==version)return;
+         if(!bytes)continue;
+         original=decodeStory(bytes);cached.set(e.hash,original);
+       }catch{continue}
+     }
+     const story=reportingKeptStory(e.kind,original);
+     if(!story){cards.get(e.id)?.dispose();cards.delete(e.id);continue;}
      const shown=cards.get(e.id);
      if(!shown)cards.set(e.id,make(e,story));
      else if(changed(shown,e)){const next=story;preserveReading(()=>replace(shown,e,next));}

@@ -1,44 +1,48 @@
-/**
- * Room posts are the Editor's own account of what happened, never the recognised speech itself (ADR-111).
- * The check runs in code after the model replies. It cannot tell whether a post is true, only whether it
- * copies the speakers' words, and the fault is a short note the model can act on once.
- */
+import {correctionSentence,strongCorrectionCue} from '../editor-correction.mjs';
+import {splitScoreLine} from './score-line';
 
-type Post = {kind:string; headline:string; text:string; evidence:readonly {id:string; revision:number; quote:string}[]};
+type Evidence = {id:string; revision:number; quote:string};
+type Post = {kind?:string; headline?:string; text:string; evidence:readonly Evidence[]};
 type Source = {id:string; revision:number; text:string};
 
-/** A copied run this long is the transcript, not reporting. */
-const COPIED_RUN = 12;
 /** Sub-editing notes travel in the Editor context, which takes at most 160 characters a note. */
-export const OWN_WORDS_NOTE = 'Do not copy the speakers\u2019 words or use the quote kind; tell the room what happened in your own words, or return no post.';
+export const OWN_WORDS_NOTE = 'Do not copy the speakers’ words or use the quote kind; tell the room what happened in your own words, or return no post.';
 
 function words(text:string):string[] {
-  return text.toLowerCase().match(/[\p{L}\p{N}']+/gu) ?? [];
+  return text.toLowerCase().replace(/’/gu,"'").match(/[\p{L}\p{N}']+/gu) ?? [];
 }
 
-/** The longest run of consecutive words the two texts share. */
-function longestRun(a:readonly string[], b:readonly string[]):number {
-  let best = 0, prev = new Array<number>(b.length + 1).fill(0);
-  for (let i = 1; i <= a.length; i++) {
-    const row = new Array<number>(b.length + 1).fill(0);
-    for (let j = 1; j <= b.length; j++) if (a[i - 1] === b[j - 1]) { row[j] = prev[j - 1] + 1; if (row[j] > best) best = row[j]; }
-    prev = row;
+/** Count words covered by copied runs, including runs from different excerpts. */
+export function readsAsSourceWords(text:string, sources:readonly string[]):boolean {
+  const own=words(text);
+  if(own.length<4){
+    return own.length>=2&&sources.some(source=>words(source).join(' ')===own.join(' '));
   }
-  return best;
+  const copied=new Set<number>();
+  for(const source of sources){
+    const spoken=words(source);
+    for(let i=0;i<own.length-3;i++){
+      for(let j=0;j<spoken.length-3;j++){
+        if(own[i]!==spoken[j]||i>0&&j>0&&own[i-1]===spoken[j-1])continue;
+        let count=1;
+        while(i+count<own.length&&own[i+count]===spoken[j+count])count++;
+        if(count>=12)return true;
+        if(count>=4)for(let k=i;k<i+count;k++)copied.add(k);
+      }
+    }
+  }
+  return copied.size>=Math.ceil(own.length*0.7);
 }
 
-/** True when the post passes on recognised speech instead of reporting it, including the provider's own source-word fallbacks.
- * Corrections and the app's own explainers are exempt. */
+/** The sole verbatim exception is the bounded correction already allowed by the gateway. */
 export function isVerbatimPost(post:Post, sources:readonly Source[]):boolean {
-  if (!post.text.trim() || post.kind === 'correction' || post.kind === 'explainer') return false;
-  if (post.kind === 'quote' || post.text === 'FULL_DIALOGUE') return true;
-  const own = words(post.text);
-  if (!own.length) return false;
-  for (const proof of post.evidence) {
-    const source = sources.find(s => s.id === proof.id && s.revision === proof.revision);
-    if (!source) continue;
-    const run = longestRun(own, words(source.text));
-    if (run >= COPIED_RUN || (own.length >= 6 && run >= own.length * 0.7)) return true;
-  }
-  return false;
+  if(!post.text.trim())return false;
+  if(post.kind==='quote'||post.text.trim()==='FULL_DIALOGUE')return true;
+  const speech=sources.map(source=>source.text);
+  if(post.headline&&readsAsSourceWords(post.headline,speech))return true;
+  const body=splitScoreLine(post.text).body.trim();
+  if(post.kind==='correction'&&/^Correction$/iu.test(post.headline??'')&&strongCorrectionCue.test(body)&&post.evidence.some(proof=>sources.some(source=>
+    source.id===proof.id&&source.revision===proof.revision&&
+    (proof.quote.includes(body)||source.text.trim()===body)&&correctionSentence(source.text,body))))return false;
+  return readsAsSourceWords(body,speech);
 }

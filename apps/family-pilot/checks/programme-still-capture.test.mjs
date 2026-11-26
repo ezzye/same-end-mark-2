@@ -262,14 +262,14 @@ test('a programme cue brings forward a suitable frame while repeat cues respect 
   assert.equal(f.grabs(),2);
 });
 
-test('a later recognition gap preserves a complete timed quotation from the earlier picture',async t=>{
-  const f=fixture(t);
+test('a later recognition gap preserves a grounded description of the earlier football play',async t=>{
+  const f=fixture(t,{context:()=>({title:'Spain v England',football:true})});
   await f.until(openingMs+5_000);
-  const text='The circle moves across the board. The squares behind it change colour as it passes.';
+  const text='The goalkeeper tips the ball over the bar.';
   f.capture.observeSpeech({text,startMs:openingMs-200,endMs:openingMs+2_000});
   f.capture.discardSpeech(openingMs+4_000,openingMs+8_000);
   await f.until(openingMs+adHoldMs+3_000);
-  assert.equal(f.sent[0].caption,'In the programme, someone said, “The circle moves across the board.”');
+  assert.equal(f.sent[0].caption,'Spain v England. The commentator described the goalkeeper tipping the ball over the bar.');
 });
 
 test('a rejected recognition window cannot supply the caption of an overlapping photo',async t=>{
@@ -293,7 +293,7 @@ test('a same-interval recognition correction replaces the previous words even wh
 
 test('losing speech permission during signing retries the same photo without speech',async t=>{
   let f,checks=0;
-  f=fixture(t,{context:()=>({title:'The night train'}),
+  f=fixture(t,{context:()=>({title:'Spain v England',football:true}),
     publishHook(_input,current){
       if(++checks!==1)return;
       f.capture.clearSpeech();
@@ -302,10 +302,10 @@ test('losing speech permission during signing retries the same photo without spe
     },
   });
   await f.until(openingMs+5_000);
-  f.capture.observeSpeech({text:'Watch the circle move across the board.',startMs:openingMs,endMs:openingMs+2_000});
+  f.capture.observeSpeech({text:'The goalkeeper tips the ball over the bar.',startMs:openingMs,endMs:openingMs+2_000});
   await f.until(openingMs+adHoldMs+3_000);
   assert.equal(checks,2);
-  assert.equal(f.sent[0].caption,'A photo from The night train.');
+  assert.equal(f.sent[0].caption,'A photo from Spain v England.');
 });
 
 test('a distinct nearby call correction during signing retries with the updated evidence',async t=>{

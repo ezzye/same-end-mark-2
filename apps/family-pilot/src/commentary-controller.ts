@@ -195,7 +195,8 @@ export function createCommentaryController(){
     // Supplements follow a published report. Recheck the room switches at signature time as well.
     if(posted&&!protectedResult.guarded&&askedTake&&r.take&&wantsTake(desk)&&!isHotTake(post)
        &&!isSharerEditorAdvertising(r.take.text)&&!r.take.evidence.some(unsafeEvidence)
-       &&['key-moment','update','atmosphere','scene'].includes(post.kind)&&valid()){
+       &&['key-moment','update','atmosphere','scene'].includes(post.kind)&&valid()
+       &&(!desk.ownWords||!isVerbatimPost({kind:'atmosphere',headline:HOT_TAKE_HEADLINE,text:r.take.text,evidence:r.take.evidence},snapshot))){
      const allowed=()=>valid()&&wantsTake(desk);
      try{
       await c.publish({kind:'atmosphere',headline:HOT_TAKE_HEADLINE,significance:1,text:r.take.text,evidence:r.take.evidence,model:r.model},snapshot,allowed);

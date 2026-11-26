@@ -5,8 +5,8 @@ import {build} from 'esbuild';
 import {editorPrompt} from '../editor-prompts.mjs';
 
 const load=async entry=>{const out=await build({stdin:{contents:entry,resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',write:false});return import('data:text/javascript;base64,'+Buffer.from(out.outputFiles[0].text).toString('base64'))};
-const {isVerbatimPost,OWN_WORDS_NOTE,timelinePost,RICHER_PACING,HIGHLIGHT_PACING,RICHER_STILL_PACING,PROGRAMME_STILL_PACING,PROGRAMME_STILL_LIMIT}=await load(
- "export * from './src/editor-own-words';export {timelinePost} from './src/kept-page-post';export {RICHER_PACING,HIGHLIGHT_PACING} from './src/clip-policy';export {RICHER_STILL_PACING,PROGRAMME_STILL_PACING} from './src/programme-still-capture';export {PROGRAMME_STILL_LIMIT} from './src/programme-still-contract';");
+const {reportingCommentary,reportingClipDescription,isVerbatimPost,OWN_WORDS_NOTE,timelinePost,reportingKeptStory,RICHER_PACING,HIGHLIGHT_PACING,RICHER_STILL_PACING,PROGRAMME_STILL_PACING,PROGRAMME_STILL_LIMIT}=await load(
+ "export * from './src/editor-own-words';export {reportingCommentary} from './src/public-narrative';export {reportingClipDescription} from './src/clip-caption-binding';export {timelinePost,reportingKeptStory} from './src/kept-page-post';export {RICHER_PACING,HIGHLIGHT_PACING} from './src/clip-policy';export {RICHER_STILL_PACING,PROGRAMME_STILL_PACING} from './src/programme-still-capture';export {PROGRAMME_STILL_LIMIT} from './src/programme-still-contract';");
 
 const source={id:'a',revision:0,text:'I came here for the letters, and I am not leaving this house without them tonight.'};
 const cite=[{id:'a',revision:0,quote:'I came here for the letters'}];
@@ -18,10 +18,32 @@ test('a post that passes on the speakers’ words is recognised, and reporting i
  assert.ok(isVerbatimPost(post({text:source.text}),[source]),'the excerpt copied as an update');
  assert.ok(isVerbatimPost(post({text:'Someone says: I came here for the letters, and I am not leaving this house without them.'}),[source]),'a long copied run');
  assert.ok(!isVerbatimPost(post({text:'A visitor has come for the letters and refuses to leave without them. The standoff is set for the night.'}),[source]));
- assert.ok(!isVerbatimPost(post({kind:'correction',text:source.text}),[source]),'a ruling is still copied exactly');
- assert.ok(!isVerbatimPost(post({kind:'explainer',text:source.text}),[source]));
+ const ruling={id:'a',revision:0,text:'Correction: it was a save, not a goal.'};
+ assert.equal(isVerbatimPost(post({kind:'correction',headline:'Correction',text:ruling.text,evidence:[{id:'a',revision:0,quote:ruling.text}]}),[ruling]),false,'a signed ruling is still quoted exactly');
+ assert.ok(isVerbatimPost(post({kind:'correction',text:source.text}),[source]),'a correction label cannot bypass the check');
+ assert.ok(isVerbatimPost(post({kind:'explainer',text:source.text}),[source]));
  assert.ok(!isVerbatimPost(post({text:''}),[source]));
  assert.ok(OWN_WORDS_NOTE.length<=160,'the note fits the Editor context limit');
+});
+
+test('reporting gate checks headlines, uncited speech, short excerpts and stitched copying',()=>{
+ const a={id:'a',revision:0,text:'They waited through the night. They went out to find the red truck.'};
+ const b={id:'b',revision:0,text:'She drove west along the narrow river road.'};
+ assert.ok(isVerbatimPost(post({headline:'They waited through the night',text:'The search begins before daylight.'}),[a,b]));
+ assert.ok(isVerbatimPost(post({text:'They waited through the night.'}),[a,b]));
+ assert.ok(isVerbatimPost(post({text:b.text}),[a,b]));
+ assert.ok(isVerbatimPost(post({text:'They waited through the night. Then, she drove west along the narrow river road.'}),[a,b]));
+ assert.equal(isVerbatimPost(post({text:'The hunt for the missing lorry resumes at daybreak. A driver follows the river.'}),[a,b]),false);
+});
+
+test('signed legacy dialogue and extractive editor or clip descriptions remain compatible with private proof review',()=>{
+ const evidence=[{transcript:source,quote:source.text}];
+ assert.equal(reportingCommentary({kind:'quote',headline:'From the scene',text:source.text,evidence}),false);
+ assert.equal(reportingCommentary({kind:'update',headline:'A visitor',text:source.text,evidence}),false);
+ const caption={type:'clip-caption',text:'A visitor wants the letters and is determined to stay.',evidence};
+ assert.equal(reportingClipDescription({...caption,type:'clip-audio-transcript'}),undefined);
+ assert.equal(reportingClipDescription({...caption,text:source.text}),undefined);
+ assert.equal(reportingClipDescription(caption),caption);
 });
 
 test('the Editor is told to write full posts in its own words and never to quote',()=>{
@@ -39,6 +61,17 @@ test('lasting pages keep no transcript posts unless asked',()=>{
  const access={clipText:()=>'',isPublished:()=>true,read:async()=>[]};
  assert.equal(timelinePost(row,access),null);
  assert.equal(timelinePost(row,{...access,transcripts:true}).story.by,'Transcript');
+});
+
+test('saved stories keep signed content while hiding known legacy transcript and quote posts',()=>{
+ const story={by:'Transcript',title:'',text:'Old recognised speech.',session:'archive'};
+ assert.equal(reportingKeptStory('transcript',story),null);
+ assert.equal(reportingKeptStory('commentary',{...story,by:'Room editor',title:'From the scene'}),null);
+ const comment={...story,by:'Room editor',title:'A missed appointment',text:'The visitor reaches the house too late.'};
+ assert.equal(reportingKeptStory('commentary',comment),comment);
+ const photo={...story,title:'',by:'Room photo',text:'The night train. In the programme, someone said, “The lights went out.”'};
+ assert.equal(reportingKeptStory('photo',photo).text,'The night train.');
+ assert.match(photo.text,/lights went out/,'the signed source story stays intact');
 });
 
 test('the room gets more video and pictures, within the existing retention bounds',()=>{
