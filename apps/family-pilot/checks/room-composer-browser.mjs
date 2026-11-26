@@ -318,10 +318,8 @@ async function main(){
   }
   const enterPeerRoom=async ([host,guest],{privateFixture=false}={})=>{
    appStage=privateFixture?'create-private-receipt-room':'create-room';
-   if(privateFixture){
-    if(!await host.locator('#start-chat').isVisible())await host.getByRole('button',{name:'Start a room',exact:true}).first().click();
-    await host.locator('#entry-public').uncheck();
-   }
+   if(!await host.locator('#start-chat').isVisible())await host.locator('header [data-view-target="entry"]').click();
+   if(privateFixture)await host.locator('#entry-public').uncheck();
    await host.click('#start-chat');
    await host.waitForFunction(()=>!!document.querySelector('#invite-output').value);
    appStage=privateFixture?'join-private-receipt-room':'join-room';
