@@ -1,4 +1,4 @@
-// Steady pages (ADR-109): exercise renderer-style updates in an isolated feed.
+// The feed in pages (ADR-109, ADR-110): exercise renderer-style updates in an isolated feed.
 // Run from apps/family-pilot with PILOT_BROWSER, PILOT_VERSION and a fresh absolute
 // PILOT_REPORT. Installed WebKit and Firefox run after Chrome's cleanup passes.
 // PILOT_GRID_ENGINES=chromium,webkit,firefox requires every selected engine.
@@ -17,25 +17,26 @@ assert(engines.every(name=>name==='chromium'||Object.hasOwn(optionalEngines,name
 const {outputFiles}=await build({stdin:{contents:"export {createGridView} from './src/grid-view';export {TEMPLATES} from './src/grid-page';",resolveDir:'.',loader:'ts'},bundle:true,format:'iife',globalName:'steady',target:['chrome120','safari17','firefox120'],write:false});
 const html=await readFile(new URL('../index.html',import.meta.url),'utf8');
 const css=[...html.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/g)].map(([,rules])=>rules).join('\n');
-const steadyChoice=html.match(/<label class="steady-pages">[\s\S]*?<\/label>/)?.[0];
-assert(css&&steadyChoice,'Expected the room stylesheet and the Steady pages choice in index.html');
+assert(css,'Expected the room stylesheet in index.html');
 const fixture=`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
 <style>${css}
  [hidden]{display:none!important}#room-timeline{margin:0}
+ /* Positions here are measured without the space between cards. */
+ body.room-story #room-timeline[data-grid]{gap:0}
  #room-timeline>li{position:relative;padding:0 0 22px}
 </style>
 <body class="room-story"><div id="room-feed">
  <div class="composer"><label>Message <input id="chat-text" type="text"></label></div>
  <div id="room-stream">
-  <div class="se-feed-head"><h2>Room feed</h2>${steadyChoice}</div>
-  <ol id="room-timeline" tabindex="0" aria-label="Room timeline, newest moments first"></ol>
+  <div class="se-feed-head"><h2>Room feed</h2></div>
+  <ol id="room-timeline" tabindex="0" aria-label="Room feed"></ol>
  </div>
 </div><script>${outputFiles[0].text}</script>`;
 
 const scenes=[];
 let failed=0;
-function scene(name,run,{enable=true}={}){scenes.push({name,run,enable});}
-async function runScene(engine,page,{name,run,enable}){
+function scene(name,run){scenes.push({name,run});}
+async function runScene(engine,page,{name,run}){
  const pageErrors=[];
  const capture=error=>pageErrors.push(error.message);
  try{
@@ -47,12 +48,9 @@ async function runScene(engine,page,{name,run,enable}){
    const list=document.getElementById('room-timeline');
    window.list=list;
    window.clock=1000;
-   window.grid=steady.createGridView({list,template:steady.TEMPLATES.lean,now:()=>window.clock});
-   // This fixture exercises the view and its CSS, with a minimal toggle binding.
-   // The app's preference persistence and room admission are outside this fixture.
-   const choice=document.getElementById('steady-pages');
-   choice.addEventListener('change',()=>choice.checked?grid.enable():grid.disable());
-   window.enableGrid=()=>{choice.checked=true;grid.enable();};
+   // A fixed template, so these scenes do not change when feed-pages.json is edited.
+   const template={...steady.TEMPLATES.lean,posts:12,limits:{video:8,picture:6,sound:6},pictures:'press'};
+   window.grid=steady.createGridView({list,template,now:()=>window.clock});
    // A row as a renderer makes it: newest first in the list.
    window.row=(name,o={})=>{
     const li=document.createElement('li');
@@ -84,7 +82,6 @@ async function runScene(engine,page,{name,run,enable}){
     return native;
    };
   });
-  if(enable)await page.evaluate(()=>enableGrid());
   await run(page);
   assert.deepEqual(pageErrors,[],'uncaught browser page errors');
   console.log(`ok   [${engine}] ${name}`);
@@ -167,11 +164,11 @@ scene('a listed post keeps its space for two minutes, and a removal closes it at
 scene('a full page stays put until the reader turns the page',async page=>{
  const r=await page.evaluate(()=>{for(let i=0;i<12;i++)row('p'+i,{action:true});grid.sync();const before=tops();
   for(let i=12;i<15;i++){row('p'+i,{action:true});grid.sync()}
-  return {before,after:tops(),state:grid.state(),next:[...document.querySelectorAll('.grid-nav button')].filter(b=>b.getClientRects().length).map(b=>b.textContent),where:document.querySelector('.grid-where').textContent}});
+  return {before,after:tops(),state:grid.state(),numbers:[...document.querySelectorAll('.grid-head .grid-number')].map(b=>b.getAttribute('aria-label')),where:document.querySelector('.grid-where').textContent}});
  same(r.before,r.after,'after the page filled');assert.equal(Object.keys(r.after).length,12);
- assert.equal(r.state.pages,2);assert.equal(r.state.shown,0);assert.deepEqual(r.next,['Next page · 3 new posts']);assert.equal(r.where,'Page 1 of 2');
+ assert.equal(r.state.pages,2);assert.equal(r.state.shown,0);assert.deepEqual(r.numbers,['Page 1','Page 2, latest, 3 new posts']);assert.equal(r.where,'Page 1 of 2');
  assert.equal(await page.getByRole('textbox',{name:'Control for p12'}).count(),0);
- const next=page.getByRole('button',{name:/^Next page/});
+ const next=page.locator('.grid-head').getByRole('button',{name:'Next page',exact:true});
  await next.focus();
  await page.keyboard.press('Enter');
  const second=await page.evaluate(()=>({order:seenOrder(),dom:domOrder(),state:grid.state(),where:document.querySelector('.grid-where').textContent}));
@@ -189,7 +186,7 @@ scene('a full page stays put until the reader turns the page',async page=>{
   const ids=[...document.querySelectorAll('[id]')].map(e=>e.id);
   return {unique:new Set(ids).size===ids.length,root:list===document.getElementById('room-timeline')};
  }),{unique:true,root:true});
- await page.getByRole('button',{name:'Earlier page'}).click();
+ await page.locator('.grid-head').getByRole('button',{name:'Page 1',exact:true}).click();
  same(r.before,await page.evaluate(()=>tops()),'after coming back to the first page');
 });
 
@@ -214,7 +211,7 @@ scene('a sparse initial signed page stays the welcome after later signed arrival
  assert.equal(result.page,0);
  assert.deepEqual(result.dom,Array.from({length:12},(_,i)=>'signed-'+i));
  same(result.before.top,result.top,'after the signed snapshot expanded');
- assert.equal(await page.getByRole('button',{name:'Next page · 5 new posts'}).count(),1);
+ assert.equal(await page.locator('.grid-head').getByRole('button',{name:'Page 2, latest, 5 new posts'}).count(),1);
 });
 
 scene('a page fills from the top: later posts wait briefly for one that has not arrived',async page=>{
@@ -224,9 +221,9 @@ scene('a page fills from the top: later posts wait briefly for one that has not 
   clock+=3500;grid.sync();const shownAnyway=tops(),reserve=document.querySelector('.grid-hold[data-grid-waiting]');
   const block=reserve?.offsetHeight,reserveHidden=reserve?.getAttribute('aria-hidden');
   const b=row('b',{saved:'two',height:240});grid.claim('two','photo',[b]);grid.sync();
-  return {waiting,first,shownAnyway,block,reserveHidden,filled:tops(),order:seenOrder(),dom:domOrder(),autoPictures:grid.autoPictures()}});
+  return {waiting,first,shownAnyway,block,reserveHidden,reserve:grid.template().reserve.picture,filled:tops(),order:seenOrder(),dom:domOrder(),autoPictures:grid.autoPictures()}});
  assert.deepEqual(r.waiting,[]);assert.deepEqual(r.first,['a']);
- assert('c' in r.shownAnyway,'a post must not wait for ever behind a missing one');assert.equal(r.block,240);
+ assert('c' in r.shownAnyway,'a post must not wait for ever behind a missing one');assert.equal(r.block,r.reserve);
  assert.equal(r.reserveHidden,'true');
  assert.equal(r.autoPictures,false);
  assert.equal(r.filled.c,r.shownAnyway.c,'the late picture moved the post under it');assert.deepEqual(r.order,['a','b','c']);
@@ -295,32 +292,35 @@ scene('an existing media element and its focused control stay attached when a po
  assert.deepEqual(state,{connected:true,focus:true,value:'preserved',selection:[2,5],removed:false,order:['media','new-post']});
 });
 
-scene('only the phone composer scrolls away when the reader opts in',async page=>{
+scene('on a phone the composer scrolls away with the page; on a wide screen it stays beside the feed',async page=>{
  const position=()=>page.locator('.composer').evaluate(el=>getComputedStyle(el).position);
- assert.equal(await position(),'sticky');
- await page.getByRole('checkbox',{name:'Steady pages'}).check();
- assert.equal(await page.getByRole('checkbox',{name:'Steady pages'}).isChecked(),true);
  assert.equal(await position(),'static');
- await page.locator('#chat-text').fill('A draft');
- const after=await page.evaluate(async()=>{
-  document.activeElement.blur();
-  for(let i=0;i<12;i++)row('message-'+i,{height:120});
-  grid.sync();
-  await new Promise(resolve=>requestAnimationFrame(resolve));
-  scrollTo({top:320,behavior:'instant'});
-  await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
-  return {bottom:document.querySelector('.composer').getBoundingClientRect().bottom,scrollY};
- });
- assert(after.bottom<0,'the enabled composer covers the scrolled feed '+JSON.stringify(after));
- assert.equal(await page.locator('#chat-text').inputValue(),'A draft');
-
  await page.setViewportSize({width:1024,height:900});
  assert.equal(await position(),'sticky');
  await page.setViewportSize({width:390,height:844});
- await page.getByRole('checkbox',{name:'Steady pages'}).uncheck();
- assert.equal(await position(),'sticky');
- assert.equal(await page.locator('#chat-text').inputValue(),'A draft');
-},{enable:false});
+});
+
+scene('page numbers run in order with the latest last, and a long book shows the ends and the neighbours',async page=>{
+ const labels=()=>page.evaluate(()=>[...document.querySelector('.grid-head .grid-numbers').children].map(li=>(li.querySelector('[aria-current]')?'*':'')+(li.querySelector('button')?.firstChild?.textContent??li.textContent).trim()));
+ await page.evaluate(()=>signedSnapshot(9*12));
+ const start=await page.evaluate(()=>grid.state().shown);
+ assert.equal(start,8,'a reader arriving at a full book opens on the latest page');
+ assert.deepEqual(await labels(),['1','…','6','7','8','*9']);
+ await page.locator('.grid-head').getByRole('button',{name:'Page 1',exact:true}).click();
+ assert.deepEqual(await labels(),['*1','2','3','4','…','9']);
+ await page.locator('.grid-head').getByRole('button',{name:'Page 3',exact:true}).click();
+ assert.deepEqual(await labels(),['1','2','*3','4','…','9']);
+ assert.equal(await page.locator('.grid-head').getByRole('button',{name:'Previous page'}).isEnabled(),true);
+ const last=page.locator('.grid-head .grid-number').last();
+ assert.equal(await last.getAttribute('aria-label'),'Page 9, latest');
+ await last.click();
+ assert.equal(await page.locator('.grid-head').getByRole('button',{name:'Next page'}).isDisabled(),true);
+});
+
+scene('the list keeps its space before there is a second page, so the first page never moves down',async page=>{
+ const r=await page.evaluate(()=>{for(let i=0;i<12;i++)row('f'+i);grid.sync();const before=tops();row('f12');grid.sync();return {before,after:tops(),pages:grid.state().pages};});
+ assert.equal(r.pages,2);same(r.before,r.after,'when the second page appeared');
+});
 
 scene('reset clears the previous room’s page and permits the same post id in a new context',async page=>{
  const result=await page.evaluate(()=>{
@@ -352,12 +352,6 @@ scene('the parts of a moment stay under its head',async page=>{
  const {order,dom}=await page.evaluate(()=>{row('old');grid.sync();row('part2',{part:true});row('part1',{part:true});row('head');grid.sync();row('new');grid.sync();return {order:seenOrder(),dom:domOrder()}});
  assert.deepEqual(order,['old','head','part1','part2','new']);
  assert.deepEqual(dom,order);
-});
-
-scene('turning steady pages off leaves the list as the renderers made it',async page=>{
- const r=await page.evaluate(()=>{for(let i=0;i<14;i++)row('p'+i,{saved:'id'+i});grid.claim('id3','text',[document.getElementById('p3')]);grid.sync();document.getElementById('p5').hidden=true;grid.sync();grid.disable();
-  return {styled:[...list.children].filter(e=>e.style.order||e.style.minHeight||e.hasAttribute('data-grid-away')||e.dataset.gridPage).length,extra:document.querySelectorAll('.grid-hold,.grid-nav').length,attr:list.dataset.grid??null,order:seenOrder()[0]}});
- assert.deepEqual(r,{styled:0,extra:0,attr:null,order:'p13'});
 });
 
 for(const engine of engines){
@@ -396,5 +390,5 @@ for(const engine of engines){
   console.log(`[${engine}] Playwright browser closed`);
  }
 }
-console.log(failed?`FAIL: ${failed} scene(s)`:'PASS: steady pages hold every position on the engines tested');
+console.log(failed?`FAIL: ${failed} scene(s)`:'PASS: feed pages hold every position on the engines tested');
 process.exitCode=failed?1:0;

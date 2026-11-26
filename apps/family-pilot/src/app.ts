@@ -379,12 +379,16 @@ const timeline=createRoomTimeline(id=>savedFeedOrder.startsSavedPassage(id));
 const historicalPassages=createHistoricalPassages();
 const savedFeedOrder=createSavedFeedOrder(renderTimeline,()=>storageController.external('Could not save or read the order of posts on this device.',true));
 const directorScroll=createDirectorScroll($('room-timeline'));
-let feedGrid:ReturnType<typeof createGridView>|undefined;
+// The feed is a book of pages (ADR-109, ADR-110). What a page holds is set in feed-pages.json; the template is fixed for the visit.
+const feedGrid=createGridView({list:$('room-timeline'),move:target=>directorScroll.move(target,'start'),template:(()=>{
+ const n=navigator as Navigator&{deviceMemory?:number;connection?:{downlink?:number;effectiveType?:string;saveData?:boolean}};
+ return chooseTemplate({memoryGb:n.deviceMemory,cores:n.hardwareConcurrency,downlinkMbps:n.connection?.downlink,effectiveType:n.connection?.effectiveType,saveData:n.connection?.saveData});
+})()});
 let sharedPostInteractionVersion=0;
 let archiveSharedTarget:{reference?:string;canScroll:()=>boolean}={canScroll:()=>false};
 for(const type of ['pointerdown','keydown','wheel','touchstart'])document.addEventListener(type,event=>{if(event.isTrusted)sharedPostInteractionVersion++},{capture:true,passive:true});
 const canCorrectCommentary=(entry:CommentaryEntry)=>role==='host'&&entry.sourceKey===sourceKey;
-const timelineView=createTimelineView($<HTMLOListElement>('room-timeline'),$('timeline-announcement'),$<HTMLButtonElement>('timeline-latest'),
+const timelineView=createTimelineView($<HTMLOListElement>('room-timeline'),$('timeline-announcement'),feedGrid.focusTarget,
  id=>{
   const parentId=stillParentId(id), owner=clipOwner(parentId);
   const saved=id===parentId?keptPage?.videoState?.('clip:'+id):undefined;
@@ -406,6 +410,7 @@ const timelineView=createTimelineView($<HTMLOListElement>('room-timeline'),$('ti
    void (kind==='edit'?commentary.edit(id,text||''):commentary.remove(id)).catch(()=>commentaryStatus('Error'));
   }catch{commentaryStatus('Error')}
  },entry=>commentary.proofState(entry),(id,kind,text)=>{const entry=matchRoom.list().find(e=>e.id===id);if(entry?.editorial)void shareMatch(()=>matchRoom.publishEditorial({id,title:entry.editorial!.title,text:text||'',remove:kind==='remove'},matchCurrent))},id=>void pictures.open(id),id=>void shareReplay(id),{audioState:id=>({parent:allClips().find(c=>c.clipId===id),description:captionFor(allClips().find(c=>c.clipId===id)),available:audioAvailable(id),local:audioHas(id),busy:(audioPlayer.busy&&audioPlayer.selection?.clipId===id)||socialAudioPreparation.isPreparing(id),selected:audioPlayer.selection?.clipId===id}),playAudio:playTimelineAudio},directorScroll);
+timelineView.setPlaceRows(feedGrid);
 timelineView.setSharedPostFallback($('shared-post-fallback'),tryDurableAnchor);
 const catchUp=createCatchUpView({
   opener:$<HTMLButtonElement>('room-catch-up'),dialog:$<HTMLDialogElement>('catch-up-dialog'),
@@ -418,7 +423,7 @@ const catchUp=createCatchUpView({
   }),
   target:entry=>{
     const target=timelineView.recapTarget(entry.key)??(entry.correction?timelineView.correctionTarget(entry.sourceKey,entry.sourceId):undefined);
-    if(target)feedGrid?.revealElement(target);
+    if(target)feedGrid.revealElement(target);
     for(let parent=target?.parentElement;parent;parent=parent.parentElement)if(parent instanceof HTMLDetailsElement)parent.open=true;
     if(target?.dataset.heldCopy==='true'){const details=target.querySelector('details');if(details)details.open=true}
     return target;
@@ -1115,11 +1120,11 @@ const clipStage=createClipCardStage({
  jump:$<HTMLButtonElement>('stream-playing-jump'),target:selection=>timelineView.mediaTarget(selection),
  ready:()=>!!clipVideo.getAttribute('src')&&!clipVideo.classList.contains('hidden'),
  ownsDirectorScroll:()=>directorScroll.ownsWindow(),moveOwned:target=>directorScroll.move(target,'nearest'),
- onFollowingMediaChange:active=>{videoFollowing(active);timelineView.refreshLatest()},
+ onFollowingMediaChange:active=>{videoFollowing(active)},
 });
 
 clipAudio.muted=true;clipAudio.controls=false;
-const audioStage=createClipCardStage({playback:$('audio-playback'),media:clipAudio,parking:$('audio-player-parking'),timeline:$('room-timeline'),jump:$<HTMLButtonElement>('stream-audio-jump'),target:selection=>timelineView.audioMediaTarget(selection.clipId),ready:()=>!!clipAudio.getAttribute('src'),ownsDirectorScroll:()=>directorScroll.ownsWindow(),moveOwned:target=>directorScroll.move(target,'nearest'),onFollowingMediaChange:active=>{audioFollowing(active);timelineView.refreshLatest()}});
+const audioStage=createClipCardStage({playback:$('audio-playback'),media:clipAudio,parking:$('audio-player-parking'),timeline:$('room-timeline'),jump:$<HTMLButtonElement>('stream-audio-jump'),target:selection=>timelineView.audioMediaTarget(selection.clipId),ready:()=>!!clipAudio.getAttribute('src'),ownsDirectorScroll:()=>directorScroll.ownsWindow(),moveOwned:target=>directorScroll.move(target,'nearest'),onFollowingMediaChange:active=>{audioFollowing(active)}});
 function clearRetainedClipCue(){const cue=$('clip-reconnect-cue');if(cue){cue.hidden=true;cue.textContent='';refreshMountedWatchStatus()}}
 function showRetainedClipCue(){
  const cue=$('clip-reconnect-cue');if(!cue||!localSocialPlaybackCurrent()||!viewer.playbackSelection||!clipVideo.paused)return;
@@ -1337,7 +1342,7 @@ const programmeStillCapture=createProgrammeStillCapture({
  },
 });
 function setAutomaticPictures(enabled:boolean){
- const automatic=enabled&&feedGrid?.autoPictures()!==false;
+ const automatic=enabled&&feedGrid.autoPictures();
  pictures.enableAuto(automatic);
  programmePictures.enableAuto(automatic);
 }
@@ -1445,7 +1450,7 @@ function renderStorySoFar(){
   button.onclick=()=>{
    const target=timelineView.storyTarget(line.id);
    if(!target)return;
-   feedGrid?.revealElement(target);
+   feedGrid.revealElement(target);
    if(target.dataset.heldCopy==='true'){const details=target.querySelector('details');if(details)details.open=true}
    target.tabIndex=-1;
    target.scrollIntoView({block:'center'});
@@ -1548,7 +1553,7 @@ function writeTimeline(){
  }
  tryDurableAnchor();
  if(audioTarget)audioTarget.classList.toggle('card-media-active',!!audio);
- renderStreamControls();timelineView.refreshLatest();director.revalidate();if(readingVideoFocus)updateVideoFocus();
+ renderStreamControls();director.revalidate();if(readingVideoFocus)updateVideoFocus();
  renderUsableProgrammeOrientation();
 }
 
@@ -2200,7 +2205,7 @@ function renderEditorEvidence(){
  renderTimeline();
  refreshVideoEligibility();
 }
-const viewer=createClipViewer({canRecoverPlayback:()=>programme.state.intent!=='paused'&&!programme.visualPaused&&!programme.state.visual.blocked&&programme.state.blocked!=='video',automatic:automaticVideo,priority:keyMomentVideo,waitForPosition:()=>durableViewing?.waitForHydration()??durableOpening,waitForBookmark:()=>mediaPreference()==='auto'&&storagePreference.desired?(durableViewing?.waitForHydration()??durableOpening):undefined,progressive:()=>clipStartupModeForRoom==='progressive',onRetainedPausedReconnect:showRetainedClipCue,downloadVerifiedLocal:downloadVerifiedLocalVideo,viewingPosition:(...args)=>viewingPosition('video',...args),prepareOnly:true,clickOnly:true,localPlaybackCurrent:localSocialPlaybackCurrent,canContinueLocal:()=>(programme.state.owner==='video'||programme.state.visual.playing)&&!clipVideo.paused,fallbackChild:fallbackClipRepresentation,recoveryChild:recoveryClipRepresentation,playbackFailed:(id,reason)=>videoReport.failed(id,reason),canStageAsset:id=>!clipAssetOwner(id)?false:clips.canStageAsset(id),canResumeAsset:id=>!clipAssetOwner(id)?false:clips.canResumeAsset(id),availableMoment:availablePlayableClip,representation:chooseClipRepresentation,bookmarkedLocal:bookmarkedLocalVideo,localRepresentationByHash:savedClipRepresentation,representationCurrent:(id,asset)=>!clipOwner(id)?false:clips.representationCurrent(id,asset),canResume:id=>!clipOwner(id)?false:clips.canResume(id),discardResume:id=>{clips.discardResume(id);},retainResumeFor:id=>{clips.retainResumeFor(id);},delivery:()=>roomDelivery.current,cards:allClips,has:id=>!clipAssetOwner(id)?false:clips.has(id),available:id=>!clipAssetOwner(id)?0:clips.available(id),download:(id,signal,onProgress,localOnly,options)=>!clipAssetOwner(id)?Promise.reject(Error('Clip unavailable')):clips.download(id,signal,onProgress,localOnly,options),current:()=>!!role&&roomProfile===CHAT_ROOM_PROFILE&&ws?.readyState===WebSocket.OPEN,busy:()=>clips.busy,beforeAutomaticPlay:()=>mayStartAutomaticVideo(),layoutAutomaticEnd:change=>directorScroll.layout(change),onAutomaticEnd:()=>{},onReplayAccepted:()=>director.cancel(),onPlaybackStart:()=>{clearRetainedClipCue();director.cancel()},programmeSelect:(id,action)=>{if(action==='play')programmeSelected('video',id,'manual');else if(programmeVideoToken&&programme.state.selection?.kind==='video'&&programme.state.selection.id===id)programme.skipClip(programmeVideoToken)},programmeReady:(id,origin,proof)=>programmeReady('video',id,origin,proof),programmeClear:token=>programme.clearVisual(token),programmeEnd:(id,why)=>programmeEnd('video',id,why),programmePause:()=>programmePause('video'),programmeResume:()=>programme.resumeVisual(),beforeClear:()=>{clearRetainedClipCue();if($('clip-player')?.contains(document.activeElement)||$('clip-playback')?.contains(document.activeElement)){try{$('timeline-latest').focus({preventScroll:true})}catch{$('timeline-latest').focus()}}timelineView.layoutMedia(()=>clipStage.park());},video:clipVideo,status:streamStatus,transfer:text=>{const el=$('watch-transfer');if(el)el.textContent=text;showVideoBytes()},changed:()=>{queueMicrotask(()=>{const resume=$<HTMLButtonElement>('watch-resume');if(resume){const p=programme.state,can=p.intent!=='paused'&&(viewer.canResume||(p.selection?.kind==='video'&&!p.selection.finished&&p.visual.blocked));resume.disabled=!can;resume.hidden=!can}renderClips()})}});
+const viewer=createClipViewer({canRecoverPlayback:()=>programme.state.intent!=='paused'&&!programme.visualPaused&&!programme.state.visual.blocked&&programme.state.blocked!=='video',automatic:automaticVideo,priority:keyMomentVideo,waitForPosition:()=>durableViewing?.waitForHydration()??durableOpening,waitForBookmark:()=>mediaPreference()==='auto'&&storagePreference.desired?(durableViewing?.waitForHydration()??durableOpening):undefined,progressive:()=>clipStartupModeForRoom==='progressive',onRetainedPausedReconnect:showRetainedClipCue,downloadVerifiedLocal:downloadVerifiedLocalVideo,viewingPosition:(...args)=>viewingPosition('video',...args),prepareOnly:true,clickOnly:true,localPlaybackCurrent:localSocialPlaybackCurrent,canContinueLocal:()=>(programme.state.owner==='video'||programme.state.visual.playing)&&!clipVideo.paused,fallbackChild:fallbackClipRepresentation,recoveryChild:recoveryClipRepresentation,playbackFailed:(id,reason)=>videoReport.failed(id,reason),canStageAsset:id=>!clipAssetOwner(id)?false:clips.canStageAsset(id),canResumeAsset:id=>!clipAssetOwner(id)?false:clips.canResumeAsset(id),availableMoment:availablePlayableClip,representation:chooseClipRepresentation,bookmarkedLocal:bookmarkedLocalVideo,localRepresentationByHash:savedClipRepresentation,representationCurrent:(id,asset)=>!clipOwner(id)?false:clips.representationCurrent(id,asset),canResume:id=>!clipOwner(id)?false:clips.canResume(id),discardResume:id=>{clips.discardResume(id);},retainResumeFor:id=>{clips.retainResumeFor(id);},delivery:()=>roomDelivery.current,cards:allClips,has:id=>!clipAssetOwner(id)?false:clips.has(id),available:id=>!clipAssetOwner(id)?0:clips.available(id),download:(id,signal,onProgress,localOnly,options)=>!clipAssetOwner(id)?Promise.reject(Error('Clip unavailable')):clips.download(id,signal,onProgress,localOnly,options),current:()=>!!role&&roomProfile===CHAT_ROOM_PROFILE&&ws?.readyState===WebSocket.OPEN,busy:()=>clips.busy,beforeAutomaticPlay:()=>mayStartAutomaticVideo(),layoutAutomaticEnd:change=>directorScroll.layout(change),onAutomaticEnd:()=>{},onReplayAccepted:()=>director.cancel(),onPlaybackStart:()=>{clearRetainedClipCue();director.cancel()},programmeSelect:(id,action)=>{if(action==='play')programmeSelected('video',id,'manual');else if(programmeVideoToken&&programme.state.selection?.kind==='video'&&programme.state.selection.id===id)programme.skipClip(programmeVideoToken)},programmeReady:(id,origin,proof)=>programmeReady('video',id,origin,proof),programmeClear:token=>programme.clearVisual(token),programmeEnd:(id,why)=>programmeEnd('video',id,why),programmePause:()=>programmePause('video'),programmeResume:()=>programme.resumeVisual(),beforeClear:()=>{clearRetainedClipCue();if($('clip-player')?.contains(document.activeElement)||$('clip-playback')?.contains(document.activeElement)){try{feedGrid.focusTarget.focus({preventScroll:true})}catch{feedGrid.focusTarget.focus()}}timelineView.layoutMedia(()=>clipStage.park());},video:clipVideo,status:streamStatus,transfer:text=>{const el=$('watch-transfer');if(el)el.textContent=text;showVideoBytes()},changed:()=>{queueMicrotask(()=>{const resume=$<HTMLButtonElement>('watch-resume');if(resume){const p=programme.state,can=p.intent!=='paused'&&(viewer.canResume||(p.selection?.kind==='video'&&!p.selection.finished&&p.visual.blocked));resume.disabled=!can;resume.hidden=!can}renderClips()})}});
 function downloadVerifiedLocalAudio(id:string,signal:AbortSignal){
  const room=joinedRoom,owner=clipOwner(id);const authorised=()=>!!owner&&clipOwner(id)?.card===owner.card&&!!room&&joinedRoom===room&&localSocialPlaybackCurrent()&&!signal.aborted;
  if(!authorised())throw Error('Room access is unavailable');
@@ -2212,7 +2217,7 @@ const audioPlayer=createClipAudioPlayer({waitForPosition:()=>durableViewing?.wai
  programmeSelect:(id,origin)=>origin==='manual'&&programme.state.selection?.kind==='audio'&&programme.state.selection.id===id&&programme.state.selection.token===programmeAudioToken&&!audioPlayer.userPaused,programmeReady:(id,origin)=>programmeReady('audio',id,origin),programmeEnd:(id,why)=>programmeEnd('audio',id,why),programmePause:()=>programmePause('audio'),programmeResume,
  onUserPause:()=>{director.veto()},
  onUserPlay:()=>{},
- beforeClear:()=>{if($('audio-playback')?.contains(document.activeElement)){try{$('timeline-latest').focus({preventScroll:true})}catch{$('timeline-latest').focus()}}audioStage.park()},
+ beforeClear:()=>{if($('audio-playback')?.contains(document.activeElement)){try{feedGrid.focusTarget.focus({preventScroll:true})}catch{feedGrid.focusTarget.focus()}}audioStage.park()},
  status:text=>{const el=$('audio-status');if(el)el.textContent=text;streamStatus(text)},changed:()=>queueMicrotask(()=>renderClips())});
 // Announcements still drive background retrieval, but only the native-ready
 // receiver content is presented as a media card. Hidden rows remain staging
@@ -2350,7 +2355,7 @@ videoControls=createProgrammeMediaControls({range:$<HTMLInputElement>('video-see
 audioControls=createProgrammeMediaControls({range:$<HTMLInputElement>('audio-seek'),time:$('audio-seek-time'),fullscreen:$<HTMLButtonElement>('audio-fullscreen'),fullscreenTarget:$('audio-playback'),document,promoteManual:adoptClipSeek});
 for(const type of ['wheel','touchmove','pointerdown'] as const)window.addEventListener(type,event=>{if(type==='pointerdown'&&(event.target as Element|null)?.closest?.('#stream-sound'))return;directorScroll.cancel();vetoFollowing('input-'+type)},{capture:true,passive:true});
 window.addEventListener('keydown',event=>{if(['ArrowUp','ArrowDown','PageUp','PageDown','Home','End'].includes(event.key)){directorScroll.cancel();vetoFollowing('input-key')}},true);
-document.addEventListener?.('focusin',event=>{if((event.target as Element|null)?.closest?.('#timeline-latest,#stream-playing-jump,#stream-audio-jump,#audio-resume,#watch-resume,#watch-start,#stream-sound'))return;directorScroll.cancel();vetoFollowing('input-focus')},true);
+document.addEventListener?.('focusin',event=>{if((event.target as Element|null)?.closest?.('.grid-pager,#stream-playing-jump,#stream-audio-jump,#audio-resume,#watch-resume,#watch-start,#stream-sound'))return;directorScroll.cancel();vetoFollowing('input-focus')},true);
 window.addEventListener('scroll',()=>{if(!directorScroll.ownsWindow())vetoFollowing('window-scroll-veto')},{passive:true});
 $('room-timeline').addEventListener('scroll',()=>{if(!directorScroll.ownsElement())vetoFollowing('timeline-scroll-veto')},{passive:true});
 document.addEventListener?.('visibilitychange',()=>{if(document.hidden)vetoFollowing('hidden-veto')});
@@ -2729,7 +2734,7 @@ $('clip-pictures-auto').onchange=()=>{setAutomaticPictures($<HTMLInputElement>('
 $('watch-start').onclick=event=>{try{requireSocialPlaybackAuthority()}catch{return}clearRetainedClipCue();const state=programme.state,wasExplicitPause=explicitProgrammePause;explicitProgrammePause=false;if(state.intent==='paused'&&wasExplicitPause){if(event?.isTrusted){automaticFollowing.update(false);automaticFollowing.rearm()}if(state.selection?.finished&&!audioPlayer.ownsPlayback&&!viewer.selection){viewer.releaseManualHold();programme.backToLive();startStreamWatching()}else programme.resume();refreshAutomaticAnchoring();return}if(!audioPlayer.ownsPlayback&&!viewer.selection&&state.selection?.finished){viewer.releaseManualHold();programme.backToLive()}else if(state.intent==='paused'||state.blocked)programme.resume();if(audioPlayer.ownsPlayback){director.rearm();audioPlayer.resume()}else startStreamWatching()};
 $('audio-resume').onclick=()=>{director.rearm();audioStage.follow();audioPlayer.resume();audioStage.reveal()};
 $('audio-stop').onclick=()=>{keptPage?.pause();explicitProgrammePause=true;programme.pause();if(programmeAudioToken)programme.skipClip(programmeAudioToken);audioPlayer.stop('Audio stopped.')};
-$('stream-audio-jump').onclick=()=>{feedGrid?.revealElement(clipAudio);director.rearm();audioStage.reveal()};
+$('stream-audio-jump').onclick=()=>{feedGrid.revealElement(clipAudio);director.rearm();audioStage.reveal()};
 $('clip-audio-opt-in').onchange=()=>audioController.enable($<HTMLInputElement>('clip-audio-opt-in').checked);
 function resetScoreSelection() {
  ++scoreCueRevision;
@@ -2840,23 +2845,7 @@ $('stream-sound-choice-jump').onclick=()=>{
  button.focus({preventScroll:true});
 };
 for(const id of ['video-back-live','audio-back-live'])$(id).onclick=backToProgrammeLive;
-$('stream-playing-jump').onclick=()=>{feedGrid?.revealElement(clipVideo);director.rearm();clipStage.reveal()};
-function followLatestStream(){
- if(feedGrid?.enabled())return;
- // Latest restores following, without granting permission to unpause or replace
- // a manual selection. Adopt cancels the focus timer without clearing a player.
- readingVideoFocus=false;
- automaticFollowing.update(false);automaticFollowing.rearm();
- videoFocus.adopt(undefined);
- viewer.followLatest();refreshAutomaticAnchoring();
- director.rearm();
- followingDiagnostic(()=>{if(config?.testMode)lastDirectorReason='follow-latest'});
- directorScroll.layout(()=>{clipStage.follow();audioStage.follow()});
- const first=$('room-timeline').firstElementChild;
- if(first instanceof HTMLElement)directorScroll.move(first,'start');
- traceFollowing('follow-latest');
-}
-$('timeline-latest').addEventListener('click',followLatestStream);
+$('stream-playing-jump').onclick=()=>{feedGrid.revealElement(clipVideo);director.rearm();clipStage.reveal()};
 $('watch-stop').onclick=()=>{keptPage?.pause();viewer.cancelPendingBookmarkPlay();automaticFollowing.veto();explicitProgrammePause=true;director.veto();if(audioPlayer.selection&&!audioPlayer.ownsPlayback)audioPlayer.stop();programme.pause();if(audioPlayer.hasReleasedAutomatic)audioPlayer.stop();if(!$('clip-reconnect-cue').hidden)showRetainedClipCue();updateVideoFocus()};
 const videoPauseCurrent=$<HTMLButtonElement>('watch-pause-current');if(videoPauseCurrent)videoPauseCurrent.onclick=()=>{viewer.cancelPendingBookmarkPlay();director.veto();videoPlayingEvidence=undefined;if(audioPlayer.selection&&!audioPlayer.ownsPlayback)audioPlayer.stop();programme.pauseVisual();streamStatus('Clip paused. Press Play this clip to continue.')};
 const audioPauseCurrent=$<HTMLButtonElement>('audio-pause-current');if(audioPauseCurrent)audioPauseCurrent.onclick=()=>{viewer.cancelPendingBookmarkPlay();explicitProgrammePause=true;director.veto();programme.pause();if(audioPlayer.hasReleasedAutomatic)audioPlayer.stop();else audioPlayer.pause()};
@@ -3728,7 +3717,7 @@ async function leave(preserveFeed=false,deleteDisk=false,keepStory=false,viewerA
  const previousRoom=joinedRoom,shouldDelete=!preserveFeed&&deleteDisk&&!!previousRoom,deleteId=previousRoom?.roomId??'',deleteKey=previousRoom?.sourceKey??'';let deletion:Promise<unknown>|undefined;if(!preserveFeed){matchContextView?.reset();storageDeleting=false;storageRetry=false;$<HTMLInputElement>('clip-storage-opt-in').checked=false;storageMessage='Temporary browser copies are off. Clips use memory only.'}if(shouldDelete)deletion=clips.deleteStorage(deleteId,deleteKey).then(()=>null,error=>error)
  $<HTMLInputElement>('homepage-source-note').value='';if(!keepMoments){$<HTMLInputElement>('moments-source-note').value='';$<HTMLInputElement>('moments-source-note').disabled=false}cancelClipOperation(keepMoments);if(preserveFeed){audioAssets.detach();clips.detach();transcripts.detach();commentary.detach();clipCaptions.detach();stills.detach();programmeStills.detach();matchRoom.detach();replays.detach()}else{audioAssets.clear();clips.clear();transcripts.clear();commentary.clear();clipCaptions.clear();stills.clear();programmeStills.clear();matchRoom.clearLeave();replays.clearLeave();timeline.clear();historicalPassages.clear();historyPositions.clear();timelineView.clear();clipOwners.clear()}renderClips();
  if(preserveFeed)for(const id of chatReady)keptPage?.replica?.forget(id);
- else feedGrid?.reset();
+ else feedGrid.reset();
  chatReady.clear();if(!preserveFeed){dramaScreen.stop();screenReading.enable(false);screenReadingTrack=undefined;showScreenReading();feed.clear();$<HTMLInputElement>('chat-text').value='';$<HTMLInputElement>('chat-name').value='';}
  pictureWatchdog.reset();
  leaving=true;session++;const generation=session;captureRequest++;forgetPending();
@@ -4813,29 +4802,8 @@ timelineView.setShareClip((card,kind,imageId)=>{
 
 $<HTMLInputElement>('clip-export-opt-in').onchange=()=>{if($<HTMLInputElement>('clip-export-opt-in').checked)return;const generation=session;void(async()=>{for(let n=0;n<4&&generation===session&&!$<HTMLInputElement>('clip-export-opt-in').checked;n++){if(await exportPermissions.revokeAll())return;await new Promise(resolve=>setTimeout(resolve,500))}})()};
 
-// Steady pages (ADR-109): a reader's choice, kept on the device. The page template is fixed for the visit.
-const STEADY_PAGES='same-end-steady-pages';
-const steadyGrid=feedGrid=createGridView({list:$('room-timeline'),move:target=>directorScroll.move(target,'start'),template:(()=>{
- const n=navigator as Navigator&{deviceMemory?:number;connection?:{downlink?:number;effectiveType?:string;saveData?:boolean}};
- return chooseTemplate({memoryGb:n.deviceMemory,cores:n.hardwareConcurrency,downlinkMbps:n.connection?.downlink,effectiveType:n.connection?.effectiveType,saveData:n.connection?.saveData});
-})()});
-timelineView.setPlaceRows(steadyGrid);
-{
- const choice=$<HTMLInputElement>('steady-pages');
- if(choice){
-   try{choice.checked=localStorage.getItem(STEADY_PAGES)==='on'}catch{/* Use the default. */}
-   if(choice.checked)steadyGrid.enable();
-   choice.onchange=()=>{
-     try{localStorage.setItem(STEADY_PAGES,choice.checked?'on':'off')}catch{/* Applying to this room still works. */}
-     if(choice.checked)steadyGrid.enable();else steadyGrid.disable();
-     setAutomaticPictures($<HTMLInputElement>('clip-pictures-auto').checked);
-     keptPage?.gridChanged();
-     renderTimeline();
-   };
- }
-}
 keptPage=mountKeptPage({
- grid:steadyGrid,preserveReading:timelineView.layoutMedia,
+ grid:feedGrid,preserveReading:timelineView.layoutMedia,
  controlOrigin,engine:()=>engine,peers:()=>[...chatReady],send:(peer,raw)=>roomMessages.send(peer,raw),
  // Only the authenticated owner token for this page epoch can receive the host role.
  ownerPeer:()=>role==='viewer'&&currentPageConnection()?.roomId===roomId&&currentPageConnection()?.sourceKey===sourceKey&&localSocialPlaybackCurrent()
@@ -4846,7 +4814,7 @@ keptPage=mountKeptPage({
  forwarding:selectedForwarding,storage:()=>storagePreference.desired,valid:()=>localSocialPlaybackCurrent(),
  automaticAsset:entry=>{
    if(entry.kind==='clip')return streamVideoAuto.checked&&(!keyMomentsOnly()||currentKeyMomentClips().has(entry.id.slice('clip:'.length)));
-   if(entry.kind==='photo'||entry.kind==='image')return steadyGrid.autoPictures()&&$<HTMLInputElement>('clip-pictures-auto').checked;
+   if(entry.kind==='photo'||entry.kind==='image')return feedGrid.autoPictures()&&$<HTMLInputElement>('clip-pictures-auto').checked;
    return true;
  },
  render:renderTimeline,target:key=>timelineView.directorTarget(key),timeline:$('room-timeline'),controls:$('kept-page-controls'),

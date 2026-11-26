@@ -29,7 +29,6 @@ export function readableViewport(container:HTMLElement, intersect=true, exempt?:
   const rect=score.getBoundingClientRect();
   if(rect.height>0&&rect.top<=visualTop+1&&rect.bottom>visualTop)top=Math.max(top,Math.min(bottom,rect.bottom));
  }
- const latest=doc?.getElementById?.('timeline-latest');
  const occlusions:Rectangle[]=[];
  const streamControls=doc?.getElementById?.('stream-primary-controls');
  if(streamControls&&streamControls!==exempt&&!(exempt&&streamControls.contains?.(exempt))){
@@ -47,13 +46,6 @@ export function readableViewport(container:HTMLElement, intersect=true, exempt?:
     if(rect.left<=columnLeft+1&&rect.right>=columnRight-1)top=Math.max(top,Math.min(bottom,rect.bottom));
     else{const clipped=intersection(rect,{top,bottom,left:columnLeft,right:columnRight});if(area(clipped)>0)occlusions.push(clipped)}
    }
-  }
- }
- if(latest&&latest!==exempt&&latest.dataset?.floating==='true'){
-  const style=view?.getComputedStyle?.(latest),rect=latest.getBoundingClientRect();
-  if(style?.position==='fixed'&&style.display!=='none'&&style.visibility!=='hidden'&&style.opacity!=='0'&&validRectangle(rect)){
-   const clipped=intersection(rect,{top,bottom,left,right});
-   if(area(clipped)>0)occlusions.push(clipped);
   }
  }
  top=Math.max(0,Math.min(top,bottom));bottom=Math.max(top,bottom);

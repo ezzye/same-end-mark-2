@@ -124,7 +124,7 @@ test('unjoined storage cannot open; authenticated attach enables it asynchronous
 test('unavailable storage exposes a nondestructive retry in the room',async()=>{const f=await fixture();let opens=0,deletes=0;f.room.enableStorage=async()=>{opens++;f.room._storage=true};f.room.deleteStorage=async()=>{deletes++};f.api.authenticate();f.api.attachStorage();await tick();assert.equal(opens,1);f.room._storage=false;f.api.storageExternal('Temporary browser copies unavailable.');const button=f.elements('clip-storage-retry');assert.equal(button.hidden,false);assert.equal(button.disabled,false);button.onclick();await tick();assert.equal(opens,2);assert.equal(deletes,0);assert.equal(button.hidden,true)});
 test('failed delete reports failure instead of claiming success',async()=>{const f=await fixture();f.api.authenticate();f.api.attachStorage();await tick();f.room.deleteStorage=async()=>{throw Error('blocked')};f.elements('clip-storage-delete').onclick();await tick();assert.match(f.elements('clip-storage-status').textContent,/Could not delete/)});
 
-test('hiding a focused clip player moves focus to Latest without moving unrelated focus',async()=>{const f=await fixture(),video=f.elements('clip-player'),latest=f.elements('timeline-latest'),other=f.elements('chat-text');f.api.connect();f.api.authenticatePlayback();const card={clipId:'id',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1,manifest:{lengthBytes:1,sha256:'a'.repeat(64)}};f.room.list=()=>[card];f.room.download=async()=>[Uint8Array.of(1)];latest.focus=()=>{document.activeElement=latest};f.api.request('id','play');await tick();document.activeElement=video;f.api.clearClipPlayer();assert.equal(document.activeElement,latest);f.api.request('id','play');await tick();document.activeElement=other;f.api.clearClipPlayer();assert.equal(document.activeElement,other)});
+test('hiding a focused clip player moves focus to the page status without moving unrelated focus',async()=>{const focus=Element.prototype.focus;Element.prototype.focus=function(){document.activeElement=this};try{const f=await fixture(),video=f.elements('clip-player'),other=f.elements('chat-text');f.api.connect();f.api.authenticatePlayback();const card={clipId:'id',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1,manifest:{lengthBytes:1,sha256:'a'.repeat(64)}};f.room.list=()=>[card];f.room.download=async()=>[Uint8Array.of(1)];f.api.request('id','play');await tick();document.activeElement=video;f.api.clearClipPlayer();assert.equal(document.activeElement.className,'grid-where');f.api.request('id','play');await tick();document.activeElement=other;f.api.clearClipPlayer();assert.equal(document.activeElement,other)}finally{Element.prototype.focus=focus}});
 test('Leave from focused clip player moves focus to the directory heading',async()=>{const f=await fixture(),video=f.elements('clip-player'),latest=f.elements('timeline-latest'),heading=f.elements('directory-heading');latest.focus=()=>{document.activeElement=latest};heading.focus=()=>{document.activeElement=heading};document.activeElement=video;await f.api.leave();assert.equal(document.activeElement,heading)});
 
 test('explicit Leave moves focus from its hidden panel to the directory heading',async()=>{const f=await fixture(),leave=f.elements('leave'),panel=f.elements('session-panel'),heading=f.elements('directory-heading');panel.contains=node=>node===leave;heading.focus=()=>{document.activeElement=heading};document.activeElement=leave;await f.api.leave(false,true);assert.equal(document.activeElement,heading)});
@@ -383,12 +383,12 @@ for(const control of ['watch-start','audio-resume','stream-audio-jump'])test(`${
  assert.equal(f.api.director.waiting,false,'ending audio does not launch a new post');f.api.director.reset();
 });
 test('actual app director refuses local coverage when neither side can fit its target',async()=>{
- const f=await fixture({defaults:true});f.api.connect();f.api.authenticatePlayback();const target=new Element(),latest=f.elements('timeline-latest');
- target.getBoundingClientRect=()=>({top:100,bottom:700,left:70,right:378,width:308,height:600});latest.dataset.floating='true';latest.getBoundingClientRect=()=>({top:384,bottom:428,left:162,right:378,width:216,height:44});
- window.innerWidth=390;window.innerHeight=844;window.getComputedStyle=e=>e===latest?{position:'fixed'}:{overflowY:'visible'};document.defaultView=window;f.elements('room-timeline').ownerDocument=document;f.elements('room-timeline').closest=()=>null;f.elements('room-timeline').closest=()=>null;
+ const f=await fixture({defaults:true});f.api.connect();f.api.authenticatePlayback();const target=new Element(),latest=f.elements('stream-primary-controls');let fixed=true;
+ target.getBoundingClientRect=()=>({top:100,bottom:700,left:70,right:378,width:308,height:600});latest.getBoundingClientRect=()=>({top:384,bottom:428,left:162,right:378,width:216,height:44});
+ window.innerWidth=390;window.innerHeight=844;window.getComputedStyle=e=>e===latest?{position:fixed?'fixed':'static'}:{overflowY:'visible'};document.defaultView=window;f.elements('room-timeline').ownerDocument=document;f.elements('room-timeline').closest=()=>null;f.elements('room-timeline').closest=()=>null;
  f.api.timelineView.directorCandidates=()=>[{key:'chat',kind:'chat',words:3,readable:true,version:'1'}];f.api.timelineView.directorTarget=()=>target;
  f.api.director.start();assert.equal(f.api.director.waiting,false);
- latest.dataset.floating=undefined;f.api.director.start();assert.equal(f.api.director.waiting,true);f.api.director.reset();
+ fixed=false;f.api.director.start();assert.equal(f.api.director.waiting,true);f.api.director.reset();
 });
 test('ordinary audio play, sound toggle and source change do not clear reader veto',async()=>{
  const f=await fixture({defaults:true});f.api.connect();f.api.authenticatePlayback();
@@ -527,49 +527,7 @@ test('test-only follow diagnostics record the actual unowned movement without ro
 
 test('follow diagnostics are absent without test mode',async()=>{await fixture();assert.equal(window.sameEndPilotTest,undefined)});
 
-test('Latest leaves reading and focus mode, then new reader movement can take control again',async()=>{
- const previous=globalThis.HTMLElement;globalThis.HTMLElement=Element;
- try{
-  const f=await fixture({testMode:true});f.api.connect();f.api.authenticatePlayback();f.elements('watch-start').onclick();
-  f.api.observeVideoScroll(100,0);
-  assert.equal(window.sameEndPilotTest.sharedLinkState().following.reading,true);
-  f.elements('timeline-latest').dispatchEvent(new Event('click'));
-  const followed=window.sameEndPilotTest.sharedLinkState().following;
-  assert.equal(followed.reading,false);assert.equal(followed.focusManaged,false);assert.equal(followed.directorArmed,true);
-  assert(followed.transitions.some(entry=>entry.reason==='follow-latest'&&!entry.reading&&!entry.focusManaged));
-  f.api.observeVideoScroll(160,0);
-  const readAgain=window.sameEndPilotTest.sharedLinkState().following;
-  assert.equal(readAgain.reading,true);assert.equal(readAgain.directorArmed,false);
- }finally{if(previous===undefined)delete globalThis.HTMLElement;else globalThis.HTMLElement=previous}
-});
-
-test('Latest navigation preserves stream pause and the automatic viewing preference',async()=>{
- const previous=globalThis.HTMLElement;globalThis.HTMLElement=Element;
- try{
-  const f=await fixture({testMode:true});f.api.connect();f.api.authenticatePlayback();f.elements('watch-start').onclick();
-  f.api.observeVideoScroll(100,0);f.elements('watch-stop').onclick();
-  const paused=f.api.programme();assert.equal(paused.intent,'paused');assert.equal(f.api.viewer.enabled,true,'stream pause preserves automatic viewing preference');
-  let plays=0;f.elements('clip-player').play=()=>{plays++;return Promise.resolve()};
-  f.elements('timeline-latest').dispatchEvent(new Event('click'));await tick();
-  assert.equal(window.sameEndPilotTest.sharedLinkState().following.reading,false);
-  assert.equal(f.api.programme().intent,'paused');assert.equal(f.api.viewer.enabled,true);assert.equal(plays,0);
- }finally{if(previous===undefined)delete globalThis.HTMLElement;else globalThis.HTMLElement=previous}
-});
-
-test('Latest navigation retains the source and ownership of a manually chosen video',async()=>{
- const previous=globalThis.HTMLElement;globalThis.HTMLElement=Element;
- try{
-  const f=await fixture({testMode:true});f.api.connect();f.api.authenticatePlayback();f.elements('watch-start').onclick();
-  const card={clipId:'manual',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1,manifest:{lengthBytes:1,sha256:'b'.repeat(64)}};f.room.list=()=>[card];f.room.has=()=>true;f.room.download=async()=>[Uint8Array.of(1)];
-  f.api.request('manual','play');await tick();f.api.observeVideoScroll(100,0);
-  const video=f.elements('clip-player'),source=video.src,selection=f.api.programme().selection;assert(source);assert.equal(f.api.viewer.ownership.origin,'manual');
-  let plays=0;video.play=()=>{plays++;return Promise.resolve()};
-  f.elements('timeline-latest').dispatchEvent(new Event('click'));await tick();
-  assert.equal(f.api.viewer.ownership.origin,'manual');assert.equal(video.src,source);assert.equal(f.api.programme().selection.token,selection.token);assert.equal(plays,0);
- }finally{if(previous===undefined)delete globalThis.HTMLElement;else globalThis.HTMLElement=previous}
-});
-
-test('toolbar scroll, global pause, Latest and hidden document retain the explicitly played video and position',async()=>{
+test('toolbar scroll, global pause and hidden document retain the explicitly played video and position',async()=>{
  const previous=globalThis.HTMLElement;globalThis.HTMLElement=Element;
  try{
   const f=await fixture({testMode:true});f.api.connect();f.api.authenticatePlayback();const card={clipId:'automatic',caption:'Shared clip',durationMs:30000,expiresAtMs:Date.now()+60000,totalBytes:1,manifest:{lengthBytes:1,sha256:'a'.repeat(64)}};
@@ -578,7 +536,7 @@ test('toolbar scroll, global pause, Latest and hidden document retain the explic
   const target=f.api.timelineView.videoTargets().find(x=>x.id==='automatic');assert(target);target.element.getBoundingClientRect=()=>({top:-500,bottom:-200,left:0,right:100,width:100,height:300});
   f.api.observeVideoScroll(200,0);await tick();assert.equal(video.src,source);assert.equal(video.currentTime,7);assert.equal(f.api.viewer.ownership?.clipId,'automatic');
   f.elements('watch-stop').onclick();assert.equal(f.api.programme().intent,'paused');
-  document.hidden=true;document.dispatchEvent(new Event('visibilitychange'));f.elements('timeline-latest').dispatchEvent(new Event('click'));await tick();
+  document.hidden=true;document.dispatchEvent(new Event('visibilitychange'));await tick();
   assert.equal(f.api.programme().intent,'paused');assert.equal(video.src,source);assert.equal(video.currentTime,7);assert.equal(f.api.viewer.ownership?.clipId,'automatic');
   document.hidden=false;document.dispatchEvent(new Event('visibilitychange'));f.elements('watch-start').onclick();await tick();assert.notEqual(f.api.programme().intent,'paused');assert.equal(video.src,source);assert.equal(video.currentTime,7);
  }finally{if(previous===undefined)delete globalThis.HTMLElement;else globalThis.HTMLElement=previous}

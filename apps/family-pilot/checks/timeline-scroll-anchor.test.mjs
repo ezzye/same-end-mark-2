@@ -1,5 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {build} from 'esbuild';
-const b=await build({entryPoints:['src/timeline-scroll-anchor.ts'],bundle:true,format:'esm',platform:'node',write:false});const {captureTimelineScroll,restoreTimelineScroll,scrollTimelineLatest,captureExplicitLayoutAnchor,captureSharedReplyAnchor}=await import('data:text/javascript;base64,'+Buffer.from(b.outputFiles[0].text).toString('base64'));
+const b=await build({entryPoints:['src/timeline-scroll-anchor.ts'],bundle:true,format:'esm',platform:'node',write:false});const {captureTimelineScroll,restoreTimelineScroll,captureExplicitLayoutAnchor,captureSharedReplyAnchor}=await import('data:text/javascript;base64,'+Buffer.from(b.outputFiles[0].text).toString('base64'));
 function fixture({surface='document',following=false,focus=false,atBottom=false,smooth=false}={}){
  let y=100,growth=0,scrollCalls=0;const scrollRequests=[];const panel={classList:{contains:()=>following}},viewport={innerHeight:600,scrollX:0,get scrollY(){return y},scrollTo(options){scrollCalls++;scrollRequests.push(options);if(!smooth||options?.behavior==='instant')y=options.top},scrollBy(options,delta){scrollCalls++;scrollRequests.push(options);if(!smooth||options?.behavior==='instant')y+=typeof options==='object'?options.top:delta},getComputedStyle:()=>({overflowY:surface==='document'?'visible':'auto',scrollBehavior:smooth?'smooth':'auto'})};
  const doc={defaultView:viewport,body:{},documentElement:{},activeElement:null};
@@ -9,11 +9,6 @@ function fixture({surface='document',following=false,focus=false,atBottom=false,
  return {container,viewport,above,marker,input,set growth(n){growth=n},set y(n){y=n},get y(){return y},get calls(){return scrollCalls},scrollRequests,set following(v){following=v}};
 }
 test('document scroll preserves a visible card when earlier passage grows or is corrected',()=>{for(const added of [true,false]){const f=fixture(),s=captureTimelineScroll(f.container,[f.above,f.marker]),before=f.marker.getBoundingClientRect().top;f.growth=120;restoreTimelineScroll(s,added,true);assert.equal(f.marker.getBoundingClientRect().top,before);assert.equal(f.y,220);}});
-test('a floating Latest hit at the centre never becomes the reader content anchor',()=>{
- const f=fixture(),doc=f.container.ownerDocument,pill={isConnected:true,dataset:{floating:'true'},matches:()=>false,getBoundingClientRect:()=>({top:280,bottom:324,height:44,left:162,right:378})};
- f.viewport.innerWidth=390;f.viewport.getComputedStyle=e=>e===pill?{position:'fixed'}:{overflowY:'visible'};doc.getElementById=id=>id==='timeline-latest'?pill:null;doc.elementFromPoint=()=>pill;f.container.closest=()=>({classList:{contains:()=>false},contains:()=>true});f.container.contains=()=>false;
- const before=f.marker.getBoundingClientRect().top,snapshot=captureTimelineScroll(f.container,[f.above,f.marker],true);assert.equal(snapshot.anchor,f.marker);assert.equal(snapshot.anchorFromCentre,false);f.growth=100;restoreTimelineScroll(snapshot,false,true);assert.equal(f.marker.getBoundingClientRect().top,before);
-});
 test('a retry control about to disappear leaves the visible passage as the anchor',()=>{
  for(const preferReader of [false,true]){
   const f=fixture({focus:true}),doc=f.container.ownerDocument;
@@ -32,10 +27,6 @@ test('media following and intervening scroll input are never counteracted',()=>{
 test('actual inner scrolling surface compensates without moving the window',()=>{const f=fixture({surface:'element'}),s=captureTimelineScroll(f.container,[f.above,f.marker]);f.growth=80;restoreTimelineScroll(s,false,true);assert.equal(f.container.scrollTop,180);assert.equal(f.calls,0)});
 test('document bottom follows new content, while a reader remains anchored',()=>{const f=fixture({atBottom:true}),s=captureTimelineScroll(f.container,[f.above,f.marker]);f.growth=100;restoreTimelineScroll(s,true,false);assert.equal(f.y,190);const g=fixture({atBottom:true}),v=captureTimelineScroll(g.container,[g.above,g.marker]),before=g.marker.getBoundingClientRect().top;g.growth=100;restoreTimelineScroll(v,true,true);assert.equal(g.marker.getBoundingClientRect().top,before)});
 
-test('Latest moves the document or nested timeline using its actual surface',()=>{
- const doc=fixture();doc.container.lastElementChild={scrollIntoView(){doc.y=640}};const a=scrollTimelineLatest(doc.container);assert.equal(doc.y,640);assert.deepEqual(a,{surface:'document',position:640});
- const inner=fixture({surface:'element'});const b=scrollTimelineLatest(inner.container);assert.equal(inner.container.scrollTop,inner.container.scrollHeight);assert.deepEqual(b,{surface:'element',position:inner.container.scrollTop});assert.equal(inner.calls,0);
-});
 test('reader intent wins over a still-focused composer; renewed typing restores composer anchoring',()=>{
  for(const surface of ['document','element']){
   const f=fixture({surface,focus:true});let extra=0;
@@ -148,19 +139,6 @@ test('start following still respects an intervening scroll and active media foll
  }
 });
 
-test('start Latest targets the first row and corrects its position below a sticky scoreboard',()=>{
- const f=fixture(),score={contains:()=>false,getBoundingClientRect:()=>({top:0,bottom:60,height:60})};let requested;
- f.container.ownerDocument.getElementById=id=>id==='scoreboard'?score:null;
- f.viewport.getComputedStyle=node=>node===score?{position:'sticky'}:{overflowY:'visible'};
- f.container.firstElementChild={scrollIntoView(options){requested=options;f.y=200},getBoundingClientRect:()=>({top:200-f.y,bottom:280-f.y,height:80})};
- f.container.lastElementChild={scrollIntoView(){assert.fail('oldest row must not be selected')}};
- assert.deepEqual(scrollTimelineLatest(f.container,'start'),{surface:'document',position:140});
- assert.deepEqual(requested,{block:'start',behavior:'instant'});assert.equal(f.container.firstElementChild.getBoundingClientRect().top,60);
- const inner=fixture({surface:'element'});
- inner.container.firstElementChild={getBoundingClientRect:()=>({top:-inner.container.scrollTop,bottom:80-inner.container.scrollTop,height:80}),scrollIntoView(){assert.fail('nested Latest must not scroll the outer document')}};
- assert.deepEqual(scrollTimelineLatest(inner.container,'start'),{surface:'element',position:0});assert.equal(inner.calls,0);assert.equal(inner.y,100);
-});
-
 test('an explicit playing row inside a nested timeline preserves its screen position on that surface',()=>{
  const f=fixture({surface:'element'});f.container.contains=node=>node===f.marker;
  const before=f.marker.getBoundingClientRect().top,restore=captureExplicitLayoutAnchor(f.container,f.marker);f.growth=120;restore();
@@ -195,17 +173,6 @@ test('document compensation and explicit anchors finish synchronously under smoo
  }
 });
 
-test('Latest settles before measuring scoreboard correction even when navigation defaults to smooth',()=>{
- const f=fixture({smooth:true}),score={contains:()=>false,getBoundingClientRect:()=>({top:0,bottom:60,height:60})};let requested;
- f.container.ownerDocument.getElementById=id=>id==='scoreboard'?score:null;
- f.viewport.getComputedStyle=node=>node===score?{position:'sticky'}:{overflowY:'visible',scrollBehavior:'smooth'};
- f.container.firstElementChild={scrollIntoView(options){requested=options;if(options.behavior==='instant')f.y=200},getBoundingClientRect:()=>({top:200-f.y,bottom:280-f.y,height:80})};
- assert.deepEqual(scrollTimelineLatest(f.container,'start'),{surface:'document',position:140});
- assert.deepEqual(requested,{block:'start',behavior:'instant'});
- assert.deepEqual(f.scrollRequests,[{left:0,top:-60,behavior:'instant'}]);
- assert.equal(f.container.firstElementChild.getBoundingClientRect().top,60);
-});
-
 test('reader hit testing uses the visible timeline column rather than the window centre',()=>{
  const f=fixture(),doc=f.container.ownerDocument;f.viewport.innerWidth=1200;let point;
  f.container.getBoundingClientRect=()=>({left:400,right:1000,top:0,bottom:1000,height:1000});
@@ -214,25 +181,6 @@ test('reader hit testing uses the visible timeline column rather than the window
  f.marker.contains=f.above.contains=()=>false;doc.elementFromPoint=(x,y)=>{point=[x,y];return x===700?f.marker:null};
  const snapshot=captureTimelineScroll(f.container,[f.above,f.marker],true,'start');
  assert.deepEqual(point,[700,300]);assert.equal(snapshot.anchor,f.marker);assert.equal(snapshot.anchorFromCentre,true);
-});
-
-test('wheel reader intent preserves the nearby visible row when focused floating Latest sits over a centre gap',()=>{
- // The timeline calls capture with preferReaderAnchor=true after a wheel. This
- // unit fixture models that resulting state; it does not dispatch a trusted DOM event.
- const f=fixture(),doc=f.container.ownerDocument;
- const latest={isConnected:true,dataset:{floating:'true'},matches:()=>false,contains:()=>false,getBoundingClientRect:()=>({top:520,bottom:564,height:44,left:90,right:300})};
- const panel={classList:{contains:()=>false},contains:node=>node===f.container||node===f.marker||node===f.above};
- f.viewport.innerWidth=390;f.viewport.getComputedStyle=node=>node===latest?{position:'fixed'}:{overflowY:'visible'};
- f.container.closest=()=>panel;f.container.contains=node=>node===f.marker||node===f.above;f.container.matches=selector=>selector.includes('#room-timeline');
- f.marker.contains=f.above.contains=()=>false;doc.activeElement=latest;doc.getElementById=id=>id==='timeline-latest'?latest:null;
- let centreHit;doc.elementFromPoint=(x,y)=>(centreHit={x,y},f.container);
- const before=f.marker.getBoundingClientRect().top;
- // The structural timeline occupies the empty centre; the row is visible below it.
- const snapshot=captureTimelineScroll(f.container,[f.above,f.marker],true,'start');
- assert.deepEqual(centreHit,{x:195,y:300});assert(before>centreHit.y&&before<600);
- assert.equal(snapshot.anchor,f.marker,'a stale focused floating control must not replace the visible reader after wheel intent');
- f.growth=414;restoreTimelineScroll(snapshot,true,true);
- assert.equal(f.marker.getBoundingClientRect().top,before,'new replay above the reader must preserve its position');
 });
 
 test('selected reply replacement keeps its exact position on either scroll surface and yields to movement',()=>{

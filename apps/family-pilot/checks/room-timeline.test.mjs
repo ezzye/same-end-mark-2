@@ -56,7 +56,7 @@ test('an independently signed programme photo needs a native image and targets o
  f.view.clear();
 });
 test('keyed updates keep focus and buttons while guarding disabled actions',()=>{const f=viewFixture(),m=createRoomTimeline(),a=text('a'),c=clip('c');m.addText(a);m.addClip(c);f.view.render(m.reconcile([a],[c]));const row=rowOf(f.container,'clip','c'),get=action(row,'get');get.focus();f.status.available=0;f.view.render(m.reconcile([a],[c]));assert.equal(rowOf(f.container,'clip','c'),row);assert.equal(document.activeElement,get);assert.equal(get.getAttribute('aria-disabled'),'true');get.click();assert.deepEqual(f.calls,[]);f.status.available=1;f.view.render(m.reconcile([a],[c]));get.click();assert.deepEqual(f.calls,[['c','get']])});
-test('expiration preserves a surviving reader anchor and moves removed focus to latest',()=>{const f=viewFixture(),m=createRoomTimeline(),texts=Array.from({length:7},(_,i)=>text(String(i))),c=clip('c');m.addText(texts[0]);m.addText(texts[1]);m.addClip(c);for(const e of texts.slice(2))m.addText(e);f.view.render(m.reconcile(texts,[c]));const removed=rowOf(f.container,'clip','c'),survivor=f.container.children[f.container.children.indexOf(removed)+1];f.container.scrollTop=f.container.children.indexOf(removed)*40;const before=survivor.getBoundingClientRect().top;action(removed,'get').focus();f.view.render(m.reconcile(texts,[]));assert.equal(survivor.getBoundingClientRect().top,before);assert.equal(document.activeElement,f.latest);assert.match(f.announcement.textContent,/no longer available/);f.latest.click();assert.equal(f.container.scrollTop,0)});
+test('expiration preserves a surviving reader anchor and moves removed focus to the page status',()=>{const f=viewFixture(),m=createRoomTimeline(),texts=Array.from({length:7},(_,i)=>text(String(i))),c=clip('c');m.addText(texts[0]);m.addText(texts[1]);m.addClip(c);for(const e of texts.slice(2))m.addText(e);f.view.render(m.reconcile(texts,[c]));const removed=rowOf(f.container,'clip','c'),survivor=f.container.children[f.container.children.indexOf(removed)+1];f.container.scrollTop=f.container.children.indexOf(removed)*40;const before=survivor.getBoundingClientRect().top;action(removed,'get').focus();f.view.render(m.reconcile(texts,[]));assert.equal(survivor.getBoundingClientRect().top,before);assert.equal(document.activeElement,f.latest,'focus moves to the page status');assert.match(f.announcement.textContent,/no longer available/)});
 test('consecutive new-entry notifications change the live region without receipt updates',async()=>{const f=viewFixture(),changes=[];let value='';Object.defineProperty(f.announcement,'textContent',{get:()=>value,set:v=>{value=v;changes.push(v)}});f.view.announce('text');await Promise.resolve();f.view.announce('text');await Promise.resolve();assert.equal(changes.filter(x=>x==='New message.').length,2);const count=changes.length;f.view.render([]);assert.equal(changes.length,count);f.view.announce('clip');f.view.clear();await Promise.resolve();assert.equal(value,'')});
 
 test('chat observer failures cannot undo an accepted entry',()=>{const feed=createRoomFeed(()=>true,()=>{throw Error('observer')},()=>1000,()=>{throw Error('observer')}),id='12345678-1234-1234-1234-123456789abc';assert.doesNotThrow(()=>feed.receive('p','viewer',JSON.stringify({type:'text',id,name:'',text:'hello'})));assert.equal(feed.entries.length,1)});
@@ -384,16 +384,6 @@ test('chat continuation follows displayed newest-first rows while preserving arr
  f.view.render([items[1]]);assert.equal(newest.dataset.chatContinuation,undefined);assert.equal(newest.children.at(-1),clock);assert.equal(document.activeElement,f.latest);
 });
 
-test('new above counts only offscreen top-level rows, retains separated moments and preserves focus',()=>{
- let following=false;const f=viewFixture(),handlers={},panel={classList:{contains:name=>name==='media-following'&&following,add(){},remove(){},toggle(){}},contains:()=>false},viewport={innerWidth:375,innerHeight:80,scrollY:0,getComputedStyle:e=>e===f.latest?{position:e.dataset.floating==='true'?'fixed':'static',display:'block',visibility:'visible'}:{overflowY:'auto',display:'block',visibility:'visible'},addEventListener:(name,fn)=>{handlers[name]=fn},scrollBy(){}};document.defaultView=viewport;document.body={};document.documentElement={};document.getElementById=id=>id==='timeline-latest'?f.latest:null;document.querySelector=()=>null;f.container.ownerDocument=document;f.container.closest=()=>panel;f.container.getBoundingClientRect=()=>({top:0,bottom:80,height:80});let inset=12,layoutWrites=0;f.latest.getBoundingClientRect=()=>({top:viewport.innerHeight-inset-20,bottom:viewport.innerHeight-inset,left:100,right:275,width:175,height:20});f.latest.style={setProperty(name,value){layoutWrites++;if(name==='--latest-bottom')inset=parseFloat(value)},removeProperty(){inset=12}};
- const oldResizeObserver=globalThis.ResizeObserver,oldMutationObserver=globalThis.MutationObserver,resizeCallbacks=[],mutationCallbacks=[];globalThis.MutationObserver=class{constructor(fn){mutationCallbacks.push(fn)}observe(){}};globalThis.ResizeObserver=class{constructor(fn){resizeCallbacks.push(fn)}observe(){}unobserve(){}};const oldRect=Node.prototype.getBoundingClientRect;Node.prototype.getBoundingClientRect=function(){if(this.parent?.tag==='ol'){const top=this.parent.children.indexOf(this)*40-this.parent.scrollTop;return {top,bottom:top+40,height:40,left:0,right:375,width:375}}return oldRect.call(this)};
- try{f.view=createTimelineView(f.container,f.announcement,f.latest,()=>f.status,()=>{});const msg=i=>({key:'text:'+i,type:'text',value:text(String(i))}),initial=Array.from({length:5},(_,i)=>msg(i));Object.defineProperty(f.container,'scrollHeight',{configurable:true,get:()=>f.container.children.length?f.container.children.length*40:500});f.view.render([]);handlers.wheel({target:f.container});f.view.render(initial);assert.equal(f.latest.textContent,'Back to latest','first populated hydration is not new');handlers.wheel({target:f.container});const one=msg(5);f.view.render([...initial,one]);assert.equal(f.latest.textContent,'1 new · Back to latest');assert.equal(f.latest.dataset.floating,'true');const beforeOwnMutation=layoutWrites;for(let i=0;i<100;i++)mutationCallbacks.at(-1)([{target:f.latest}]);assert.equal(layoutWrites,beforeOwnMutation,'own button text mutations must not trigger observer feedback');mutationCallbacks.at(-1)([{target:f.container}]);assert(layoutWrites>beforeOwnMutation,'external feed changes still refresh placement');const focusedControl={matches:()=>false,getBoundingClientRect:()=>({top:45,bottom:70,left:100,right:275,width:175,height:25})};document.activeElement=focusedControl;handlers.focusin({target:focusedControl});assert(f.latest.getBoundingClientRect().bottom<=45,'pill avoids keyboard-focused control');viewport.innerHeight=100;handlers.resize();const afterResize=f.latest.getBoundingClientRect();assert(afterResize.bottom<=45||afterResize.top>=70,'resizing repositions around focused control');const blocker={matches:()=>false,getBoundingClientRect:()=>({top:0,bottom:viewport.innerHeight,left:0,right:viewport.innerWidth,width:viewport.innerWidth,height:viewport.innerHeight})};document.activeElement=blocker;handlers.focusin({target:blocker});assert.equal(f.latest.dataset.floating,undefined,'no safe space must not cover the focused control');assert.equal(f.latest.textContent,'1 new · Back to latest','count survives in-flow fallback');document.activeElement=null;handlers.focusin({target:null});viewport.innerHeight=80;handlers.resize();const oneRow=f.view.directorTarget(one.key),firstTime=oneRow.children.at(-1);one.value.accepted.push('p');f.view.render([...initial,one]);assert.equal(f.latest.textContent,'1 new · Back to latest');assert.equal(oneRow.children.at(-1),firstTime);
-  const card={...clip('c'),issuedAtMs:1000,manifest:{sha256:'a'}},video={key:'clip:c',type:'clip',value:card},sound={key:'audio:c',type:'audio',value:audioAsset('c')};f.view.render([...initial,one,video,sound]);assert.equal(f.latest.textContent,'2 new · Back to latest','grouped sound must not add a count');
-  const boundary=msg(6),picture={key:'image:c',type:'image',value:{clipId:'c',version:'semk2-clip-still/1',atMs:0,issuedAtMs:1000,width:1,height:1}};f.view.render([...initial,one,video,sound,boundary,picture]);assert.equal(f.latest.textContent,'4 new · Back to latest','separate picture is a top-level row');f.view.render([...initial,one,video,sound,picture,boundary]);assert.equal(f.latest.textContent,'4 new · Back to latest','existing rows never move to create a retroactive moment');assert.equal(f.view.directorTarget(picture.key).dataset.moment,undefined);
-  f.latest.focus();const focused=f.latest;f.view.render([...initial,one,video,sound,picture]);assert.equal(f.latest,focused);assert.equal(document.activeElement,focused);assert.equal(f.latest.textContent,'3 new · Back to latest','expired row pruned');f.container.scrollTop=120;f.container._listeners.scroll();assert.equal(f.latest.textContent,'2 new · Back to latest','seeing a counted row prunes it');following=true;f.view.refreshLatest();assert.equal(f.latest.textContent,'2 new · Back to latest','media following does not erase unseen new rows');assert.equal(document.activeElement,focused);const playing={getBoundingClientRect:()=>({top:40,bottom:75,left:100,right:275,width:175,height:35})};document.getElementById=id=>id==='timeline-latest'?f.latest:id==='clip-player'?playing:null;resizeCallbacks.at(-1)();assert(f.latest.getBoundingClientRect().bottom<=40,'focused pill repositions after media resize');following=false;f.latest.click();assert.equal(f.latest.textContent,'Back to latest');assert.equal(f.latest.dataset.floating,'true','focused button remains visible');document.activeElement=null;handlers.focusin({target:null});assert.equal(f.latest.dataset.floating,undefined);assert.equal(f.container.scrollTop,0);f.view.clear();assert.equal(f.latest.textContent,'Back to latest');
- }finally{Node.prototype.getBoundingClientRect=oldRect;globalThis.ResizeObserver=oldResizeObserver;globalThis.MutationObserver=oldMutationObserver}
-});
-
 test('each video keeps the same poster slot as the single player moves between cards',()=>{
  const f=viewFixture(),m=createRoomTimeline(),a=clip('a'),b=clip('b');f.status.poster={url:'blob:verified-poster',width:640,height:360};m.addClip(a);m.addClip(b);const items=m.reconcile([],[a,b]);f.view.render(items);const first=f.view.mediaTarget({clipId:'a'}),second=f.view.mediaTarget({clipId:'b'}),image=find(first,n=>n.tag==='img');assert(first&&second);assert.equal(find(first,n=>n.tag==='figure').dataset.videoPlaceholder,'');assert.equal(image.dataset.videoPoster,'');assert.equal(image.getAttribute('src'),'blob:verified-poster');assert.equal(image.hidden,false);assert.equal(find(first,n=>n.tag==='figure').hidden,false);const player=new Node('div');first.append(player);f.view.render(items);assert.equal(f.view.mediaTarget({clipId:'a'}),first);assert.equal(image.getAttribute('src'),'blob:verified-poster');second.append(player);f.view.render(items);assert.equal(f.view.mediaTarget({clipId:'b'}),second);assert.equal(image.getAttribute('src'),'blob:verified-poster');assert.equal(player.parent,second);assert(find(first,n=>n.tag==='figure'));assert(find(second,n=>n.tag==='figure'));
 });
@@ -453,113 +443,6 @@ function latestActivationFixture({obstacle}={}) {
  return {...f,handlers,initial,one,message,setObstacle(value){obstacle=value},metrics:()=>({writes,textWrites,text:f.latest.textContent,name:f.latest.getAttribute('aria-label'),count:f.latest.dataset.count,floating:f.latest.dataset.floating,compact:f.latest.dataset.compact}),restore(){Node.prototype.getBoundingClientRect=oldRect}};
 }
 
-test('Latest pointer press holds position and label through focus, render and layout until actual click',()=>{
- const f=latestActivationFixture();
- try{
-  assert.equal(f.latest.dataset.floating,'true');
-  const before=f.metrics(),target=f.latest;
-  f.handlers.pointerdown({button:0,target});
-  target.focus();f.handlers.focusin({target});
-  f.view.render([...f.initial,f.one,f.message(6)]);f.handlers.resize();f.view.refreshLatest();
-  assert.equal(f.latest,target);
-  assert.deepEqual(f.metrics(),before,'pressed target must not move or rewrite');
-  f.handlers.pointerup({target});target.click();
-  assert.equal(f.latest.textContent,'Back to latest');
-  assert.equal(document.activeElement,target);
-  assert(f.metrics().writes>before.writes,'click releases hold and refreshes placement');
- }finally{f.restore()}
-});
-
-test('Latest pointer cancellation releases placement and updates pending count',()=>{
- const f=latestActivationFixture();
- try{
-  const before=f.metrics();f.handlers.pointerdown({button:0,target:f.latest});
-  f.view.render([...f.initial,f.one,f.message(6)]);
-  assert.deepEqual(f.metrics(),before);
-  f.handlers.pointercancel({target:f.latest});
-  assert.equal(f.latest.textContent,'2 new · Back to latest');
-  assert(f.metrics().writes>before.writes);
- }finally{f.restore()}
-});
-
-test('Latest keyboard activation holds through reflow and cancelled key release times out safely',()=>{
- const f=latestActivationFixture(),realSetTimeout=globalThis.setTimeout,realClearTimeout=globalThis.clearTimeout;
- const timers=[];
- globalThis.setTimeout=(fn,ms,...args)=>{if(ms!==500)return realSetTimeout(fn,ms,...args);const timer={fn,cleared:false};timers.push(timer);return timer};
- globalThis.clearTimeout=timer=>{if(timer&&typeof timer==='object'&&'cleared' in timer)timer.cleared=true;else realClearTimeout(timer)};
- try{
-  f.latest.focus();const before=f.metrics();f.handlers.keydown({key:'Enter',target:f.latest});
-  f.view.render([...f.initial,f.one,f.message(6)]);f.handlers.resize();
-  assert.deepEqual(f.metrics(),before);
-  f.handlers.keyup({key:'Enter',target:f.latest});assert.equal(timers.length,1);
-  timers[0].fn();assert.equal(f.latest.textContent,'2 new · Back to latest');
-  const next=f.metrics();f.handlers.keydown({key:' ',target:f.latest});
-  f.view.render([...f.initial,f.one,f.message(6),f.message(7)]);assert.deepEqual(f.metrics(),next);
-  f.handlers.keyup({key:' ',target:f.latest});f.latest.click();
-  assert.equal(timers[1].cleared,true);assert.equal(f.latest.textContent,'Back to latest');
- }finally{globalThis.setTimeout=realSetTimeout;globalThis.clearTimeout=realClearTimeout;f.restore()}
-});
-
-test('clear cancels a pending Latest release timer and leaves no held placement',()=>{
- const f=latestActivationFixture(),realSetTimeout=globalThis.setTimeout,realClearTimeout=globalThis.clearTimeout;
- const timers=[];
- globalThis.setTimeout=(fn,ms,...args)=>{if(ms!==500)return realSetTimeout(fn,ms,...args);const timer={fn,cleared:false};timers.push(timer);return timer};
- globalThis.clearTimeout=timer=>{if(timer&&typeof timer==='object'&&'cleared' in timer)timer.cleared=true;else realClearTimeout(timer)};
- try{
-  f.handlers.pointerdown({button:0,target:f.latest});f.handlers.pointerup({target:f.latest});
-  assert.equal(timers.length,1);f.view.clear();assert.equal(timers[0].cleared,true);
-  assert.equal(f.latest.textContent,'Back to latest');
-  const after=f.metrics();f.view.refreshLatest();assert(f.metrics().writes>after.writes,'clear must not leave a hold behind');
- }finally{globalThis.setTimeout=realSetTimeout;globalThis.clearTimeout=realClearTimeout;f.restore()}
-});
-
-test('Latest uses one accessible compact target only when the full label has no safe slot',()=>{
- const f=latestActivationFixture({obstacle:{left:60,right:375,top:0,bottom:80,width:315,height:80}});
- try{
-  f.container.scrollTop=120;f.handlers.wheel({target:f.container});
-  const target=f.latest,rect=target.getBoundingClientRect();
-  assert.equal(target.dataset.compact,'true');
-  assert.equal(rect.width,44);assert.equal(rect.height,44);
-  assert(rect.right<=60,'compact solver must avoid the protected content');
-  assert.equal(target.getAttribute('aria-label'),'1 new item above. Back to latest');
-  assert.equal(target.title,target.getAttribute('aria-label'));assert.equal(target.dataset.count,'1');
-  const before=f.metrics();f.handlers.pointerdown({button:0,target});target.focus();f.handlers.focusin({target});
-  f.view.render([...f.initial,f.one,f.message(6)]);f.handlers.resize();
-  assert.deepEqual(f.metrics(),before,'pressed compact target keeps its count, name and placement');
-  f.handlers.pointercancel({target});assert.equal(target.dataset.count,'2');assert(f.view.directorTarget(f.one.key).getBoundingClientRect().bottom<=0);assert(f.view.directorTarget(f.message(6).key).getBoundingClientRect().bottom<=0);
-  assert.equal(target.getAttribute('aria-label'),'2 new items above. Back to latest');
-  f.setObstacle(undefined);f.view.refreshLatest();
-  assert.equal(f.latest,target);assert.equal(document.activeElement,target);
-  assert.equal(target.dataset.compact,undefined,'full caption returns when there is space');
-  assert.match(target.textContent,/2 new/);
- }finally{f.restore()}
-});
-
-test('pending Latest stays available during persistent composer typing but not an ordinary editor',()=>{
- const f=latestActivationFixture();
- try{
-  const composer=new Node('div'),editor=new Node('input');composer.parent=new Node('div');composer.append(editor);
-  composer.getBoundingClientRect=()=>({left:0,right:50,top:0,bottom:10,width:50,height:10});editor.getBoundingClientRect=()=>({left:0,right:50,top:0,bottom:10,width:50,height:10});editor.matches=selector=>selector.includes('input');
-  const panel=f.container.closest(),originalContains=panel.contains;panel.contains=node=>node===composer||originalContains(node);
-  const originalGet=document.getElementById;document.getElementById=id=>id==='room-composer'?composer:originalGet(id);document.querySelector=selector=>selector==='#room-feed .composer'?composer:null;
-  const style=document.defaultView.getComputedStyle;document.defaultView.getComputedStyle=element=>element===composer?{position:'sticky',display:'block',visibility:'visible',opacity:'1'}:style(element);
-  document.activeElement=editor;f.handlers.focusin({target:editor});f.handlers.input({target:editor});
-  assert.equal(f.latest.dataset.count,'1');assert.equal(f.latest.dataset.floating,'true');assert.match(f.latest.getAttribute('aria-label'),/1 new item above/);assert.equal(document.activeElement,editor);
-  document.getElementById=originalGet;document.querySelector=()=>null;f.handlers.focusin({target:editor});f.handlers.input({target:editor});
-  assert.equal(f.latest.dataset.floating,undefined,'ordinary inline editing remains protected');assert.equal(f.latest.dataset.count,'1');assert.equal(document.activeElement,editor);
- }finally{f.restore()}
-});
-
-test('Latest retains ordinary flow when neither full nor compact control fits safely',()=>{
- const f=latestActivationFixture({obstacle:{left:0,right:375,top:0,bottom:80,width:375,height:80}});
- try{
-  assert.equal(f.latest.dataset.floating,undefined);
-  assert.equal(f.latest.dataset.compact,undefined);
-  assert.equal(f.latest.getAttribute('aria-label'),'1 new item above. Back to latest');
-  assert.equal(f.latest.textContent,'1 new · Back to latest');
- }finally{f.restore()}
-});
-
 test('local event evidence appears as text and updates when transcript changes',()=>{const f=viewFixture(),m=createRoomTimeline(),c=clip('e');let evidence='Selected from transcript: crowd goes wild. Timing is estimated.';f.view.setEventEvidence(()=>evidence);m.addClip(c);f.view.render(m.reconcile([],[c]));const frame=f.view.videoTargets().find(x=>x.id===c.clipId).element,figure=frame.children[0],poster=figure.children[0];assert.equal(figure.dataset.videoPlaceholder,'');assert.equal(poster.dataset.videoPoster,'');const find=node=>node.textContent===evidence?node:node.children.flatMap(find);assert(find(f.container).length>0);evidence='The transcript has since changed or is unavailable.';f.view.render(m.reconcile([],[c]));assert(find(f.container).length>0);assert.equal(f.view.videoTargets().find(x=>x.id===c.clipId).element,frame);assert.equal(figure.children[0],poster)});
 
 test('parking media claims its own reflow after cancellation but not preceding reader movement',()=>{
@@ -597,11 +480,6 @@ test('first frame cannot bypass readiness; previously approved paused media surv
 });
 test('four consecutive same-source excerpts retain full words, stable correction and reset boundaries',()=>{
  const model=createRoomTimeline(),entries=Array.from({length:4},(_,i)=>transcript('g'+i,i*1000,(i+1)*1000));for(const entry of entries)model.addTranscript(entry);let rows=model.reconcile([],[],entries);assert.equal(rows.length,1);assert.deepEqual(rows[0].value.members.map(x=>x.text),entries.map(x=>x.text));const originalKey=rows[0].key,corrected={...entries[1],revision:1,text:'A longer corrected phrase kept in full',signature:'corrected'};rows=model.reconcile([],[],[entries[0],corrected,...entries.slice(2)]);assert.equal(rows[0].key,originalKey);assert.equal(rows[0].value.members[1].text,corrected.text);const fifth=transcript('g4',4000,5000);model.addTranscript(fifth);rows=model.reconcile([],[],[entries[0],corrected,...entries.slice(2),fifth]);assert.equal(rows.length,2);assert.equal(rows[1].value.members.length,1);const reset=transcript('reset',0,500);model.addTranscript(reset);rows=model.reconcile([],[],[entries[0],corrected,...entries.slice(2),fifth,reset]);assert.equal(rows.length,3);assert.deepEqual(rows.map(x=>x.value.members.length),[4,1,1]);
-});
-
-test('Latest stays hidden until a real rendered feed item exists',()=>{
- const f=viewFixture(),model=createRoomTimeline(),card={...clip('unready'),manifest:{sha256:'a'}};f.view.setMediaUsability(()=>false);model.addClip(card);f.view.render(model.reconcile([],[card]));assert.equal(f.latest.hidden,true);
- const message={id:'real',text:'A complete message',arrivedAtMs:Date.now()};f.view.render([{key:'text:real',type:'text',value:message}]);assert.equal(f.latest.hidden,false);f.view.render([]);assert.equal(f.latest.hidden,true);
 });
 
 test('feed visibility reflow is owned but a pending reader scroll is never adopted',()=>{
@@ -1266,18 +1144,6 @@ test('restoring saved passage boundaries after transcript data keeps separately 
  boundaries.add('second');
  const restored=model.reconcile([],[],entries);
  assert.deepEqual(restored.map(row=>row.value.members.map(entry=>entry.id)),[['first'],['second','third']]);
-});
-
-test('saved order corrects mounted rows in place when the order arrives after the cards',()=>{
- const f=viewFixture(),model=createRoomTimeline();
- const chat=text('home'),card=clip('saved'),word=transcript('saved-word',0,1000);
- model.addText(chat);model.addClip(card);model.addTranscript(word);
- const [c,v,t]=model.reconcile([chat],[card],[word]);
- f.view.render([v,t,c]);
- const initial=[...f.container.children];
- assert.deepEqual(initial.map(el=>el.dataset.entryType),['text','transcript','clip']);
- f.view.render([c,v,t],true);
- assert.deepEqual(f.container.children,[initial[1],initial[2],initial[0]]);
 });
 
 test('saved reading anchor resolves the same signed excerpt after a historical lead joins its passage',()=>{

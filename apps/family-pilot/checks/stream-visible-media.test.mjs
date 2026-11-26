@@ -8,11 +8,11 @@ function fixture() {
   const button = {dataset: {floating: 'true'}, getBoundingClientRect: () => ({top: 384, bottom: 428, left: 162, right: 378, height: 44})};
   let y=0;
   const view = {innerWidth: 390, innerHeight: 844, getComputedStyle: e => e === button ? {position: 'fixed'} : {overflowY: 'visible'},scrollBy(options,delta){y+=typeof options==='object'?(options.top??0):(delta??0);}};
-  const container = {ownerDocument: {defaultView: view, getElementById: id => id === 'timeline-latest' ? button : null}, scrollHeight: 1600, clientHeight: 1600, getBoundingClientRect: () => ({top: -848, bottom: 900, left: 38, right: 390})};
+  const container = {ownerDocument: {defaultView: view, getElementById: id => id === 'stream-primary-controls' ? button : null}, scrollHeight: 1600, clientHeight: 1600, getBoundingClientRect: () => ({top: -848, bottom: 900, left: 38, right: 390})};
   return {container,button,view,get y(){return y}};
 }
 
-test('a floating Latest in a gap cannot end a visible video below it', () => {
+test('a floating control in a gap cannot end a visible video below it', () => {
   const {container} = fixture(), actions = [], focus = createStreamVideoFocus({apply: id => actions.push(id)});
   focus.adopt('playing');
   focus.update([{id: 'playing', top: 629, bottom: 802}], readableViewport(container));
@@ -53,7 +53,7 @@ test('a director cannot claim a covered target when neither side fits',()=>{
 
 test('nested surfaces and a sticky score still clip the real edges',()=>{
  const f=fixture(),score={getBoundingClientRect:()=>({top:0,bottom:80,height:80})};f.container.scrollHeight=1600;f.container.clientHeight=400;f.container.getBoundingClientRect=()=>({top:40,bottom:440,left:38,right:390});
- f.container.ownerDocument.getElementById=id=>id==='scoreboard'?score:id==='timeline-latest'?f.button:null;f.view.getComputedStyle=e=>e===score?{position:'sticky'}:e===f.button?{position:'fixed'}:{overflowY:'auto'};
+ f.container.ownerDocument.getElementById=id=>id==='scoreboard'?score:id==='stream-primary-controls'?f.button:null;f.view.getComputedStyle=e=>e===score?{position:'sticky'}:e===f.button?{position:'fixed'}:{overflowY:'auto'};
  const bounds=readableViewport(f.container);assert.deepEqual([bounds.top,bounds.bottom,bounds.left,bounds.right],[80,440,38,390]);assert.equal(visibleMediaFraction({top:50,bottom:150,left:70,right:170},bounds),.7);assert.equal(visibleMediaFraction({top:450,bottom:550,left:70,right:170},bounds),0);
 });
 

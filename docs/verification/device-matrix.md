@@ -20,10 +20,9 @@ cd apps/family-pilot && npm run build
 PILOT_BROWSER="/path/to/Google Chrome for Testing" npm run test:steady
 ```
 
-Steady pages (ADR-109) runs the same peer room with the reader's choice turned on. It fails above 40 measured passage shifts per profile during the watch, and then turns pages deliberately to check late arrivals and signed removal. The page-view check runs separately in the installed browser engines.
+The feed is always in pages (ADR-110), so `test:steady` is the page check. It fails above 40 measured passage shifts per profile during the watch, then fills one more page than the largest template in `feed-pages.json` holds and turns pages deliberately to check late arrivals and signed removal. The page-view check runs separately in the installed browser engines.
 
 ```
-PILOT_BROWSER="/path/to/Google Chrome for Testing" npm run test:steady:pages
 PILOT_BROWSER="/path/to/Google Chrome for Testing" PILOT_VERSION="<exact version>" \
   PILOT_REPORT="/absolute/path/new-report.json" PILOT_GRID_ENGINES=chromium,webkit,firefox npm run test:pages
 ```
@@ -37,6 +36,10 @@ What it does not prove. Every "device" is Chrome on one computer: no Safari, no 
 1. **Android phone on 5G.** On the Mac, a separate operator check uses Chrome debugging over USB to install the same observation probe in one disposable Pixel tab. It uses the published HTTPS site, validated cellular routing with Wi-Fi off, and the existing encrypted peer path. The private test lasting page is removed afterwards.
 2. **iPhone, iPad and other laptops on the same network.** They need an `https` address. Serve the test coordinator through a tunnel that gives one, have the coordinator add the probe to the page it serves in test mode, and have each device post its probe record back when the run ends. Peer links still go directly between devices.
 3. **Different speeds on real links.** On the Mac, Network Link Conditioner or `dnctl`/`pfctl` shapes the Mac's own traffic, drops included. On Android, the developer options rate limit does the same.
-4. **Other engines.** Playwright WebKit and Firefox run the isolated Steady pages layout checks. Real peer-room coverage in those engines remains open.
+4. **Other engines.** Playwright WebKit and Firefox run the isolated page layout checks. Real peer-room coverage in those engines remains open.
 
 Record real-device results separately from simulated ones, as the product constraints require.
+
+## Browser checks written for the newest-first feed (ADR-110)
+
+These look for the removed **Back to latest** button, the **Steady pages** checkbox or newest-first order, and must be updated to the page list or retired: `automatic-stream`, `card-stream`, `clip-leanback`, `dense-card-stream`, `football-story`, `grouped-transcripts`, `invite-entry`, `late-viewer`, `media-anchoring` (and `media-anchoring-fixture.ts`), `mobile-poster-position`, `narrative-reader`, `r119-fragment`, `room-composer`, `room-timeline`, `shared-link`, `social-feed` (all `checks/*-browser.mjs`). `newest-first-browser.mjs` and `newest-first-view.test.mjs` were removed with the behaviour they tested.

@@ -1,6 +1,7 @@
 // Open a private lasting page in an owned Mac Chrome and exercise its signed
 // feed with generated posts and small media. Browser contexts simulate devices.
 import assert from 'node:assert/strict';
+import feedPages from '../feed-pages.json' with {type:'json'};
 import {execFileSync} from 'node:child_process';
 import {createHash, randomUUID} from 'node:crypto';
 import {readFile, writeFile} from 'node:fs/promises';
@@ -53,10 +54,13 @@ const safe = error => String(error?.message ?? error).split(/[\r\n]/, 1)[0]
   .replace(/(?:https?|wss?):\/\/[^\s)]+/g, '[URL]').replace(/[A-Za-z0-9_-]{22,}/g, '[id]').slice(0, 240);
 const marker = (kind, index, words) => `Steady ${run} ${kind} ${index}, ${words}.`;
 const renderedRows = '#room-timeline > li:not([data-kept-replaced])';
-const grid = process.env.FEED_GRID === '1';
+// The feed is always in pages (ADR-110).
+const grid = true;
 const row = (page, words) => page.locator(renderedRows + ':visible').filter({hasText: words}).first();
-const earlier = page => page.getByRole('button',{name:'Earlier page',exact:true});
-const later = page => page.getByRole('button',{name:/^Next page/});
+// The page list appears above and below the page; the first is enough. Its arrows are disabled at either end.
+const earlier = page => page.locator('.grid-pager').first().getByRole('button',{name:'Previous page',exact:true});
+const later = page => page.locator('.grid-pager').first().getByRole('button',{name:'Next page',exact:true});
+const can = async button => await button.isVisible() && await button.isEnabled();
 async function showPost(page,target){
   if(!grid){await target.waitFor();return;}
   if(await target.isVisible())return;
@@ -65,13 +69,13 @@ async function showPost(page,target){
   await page.locator(renderedRows+':not(.grid-hold):visible').first().waitFor();
   const deadline=Date.now()+timeout;
   while(Date.now()<deadline){
-    for(let i=0;i<25&&await earlier(page).isVisible();i++)await earlier(page).click();
+    for(let i=0;i<25&&await can(earlier(page));i++)await earlier(page).click();
     for(let i=0;i<25;i++){
       if(await target.waitFor({timeout:3500}).then(()=>true,()=>false))return;
-      if(!await later(page).isVisible())break;
+      if(!await can(later(page)))break;
       await later(page).click();
     }
-    if(!await earlier(page).isVisible()&&!await later(page).isVisible()&&
+    if(!await can(earlier(page))&&!await can(later(page))&&
       await target.waitFor({timeout:3500}).then(()=>true,()=>false))return;
   }
   throw Error('The post never became visible on its page');
@@ -79,7 +83,7 @@ async function showPost(page,target){
 async function diagnosePage(page){
   return page.evaluate(()=>({
     page:document.querySelector('#room-timeline')?.dataset.gridPage,
-    navigation:[...document.querySelectorAll('.grid-nav button')].map(button=>[button.textContent,button.checkVisibility()]),
+    navigation:[...document.querySelectorAll('.grid-pager button')].map(button=>[button.textContent,button.checkVisibility()]),
     rows:[...document.querySelectorAll('#room-timeline > li')].map(row=>({
       kind:row.dataset.entryType||row.dataset.savedPost?.split(':')[0]||row.dataset.gridKind,
       page:row.dataset.gridPage,hidden:row.hidden,replaced:row.hasAttribute('data-kept-replaced'),
@@ -105,7 +109,7 @@ async function open(name, url) {
     report.errors.push(`${name}: unexpected WebSocket destination`);
     return socket.close();
   });
-  await context.addInitScript({content: `window.__feedGrid=${grid};window.__feedLink=${JSON.stringify({kbps, latencyMs})};\n${probe}`});
+  await context.addInitScript({content: `window.__feedLink=${JSON.stringify({kbps, latencyMs})};\n${probe}`});
   await context.addInitScript(({bandwidth,cpu})=>{
     Object.defineProperty(navigator,'connection',{value:{downlink:bandwidth/1000,effectiveType:bandwidth<1500?'3g':'4g'}});
     Object.defineProperty(navigator,'hardwareConcurrency',{value:cpu>=6?2:8});
@@ -342,7 +346,9 @@ try {
   stage = 'remove a signed post while readers are online';
   const last=grid?marker('chat','rollover','a reader can turn to the final signed update'):final;
   if(grid){
-    for(let i=0;i<31;i++){
+    // One more chat than the largest page in feed-pages.json holds, so every reader's page rolls over.
+    const fill=Math.max(...Object.values(feedPages.templates).map(t=>t.posts))+1;
+    for(let i=0;i<fill;i++){
       await post(host,marker('chat','page'+i,'the room fills its final page'));
       await sleep(220);
     }
