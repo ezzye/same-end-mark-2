@@ -1,7 +1,7 @@
 // Show the explanation at the first visible entry point. A returning visitor
 // can open it again on Home. Store only that it has been shown in this tab.
 export function bindChatPrivacyNotice(home:HTMLDetailsElement, composer:HTMLDetailsElement){
- const key='same-end-chat-notice-v2';
+ const key='same-end-chat-notice-v3';
  let seen=false;
  try{seen=sessionStorage.getItem(key)==='1'}catch{}
  home.open=!seen;

@@ -18,6 +18,8 @@ export type StoryAccess = {
   /** Keep recognised speech as 'Transcript' posts. Off in the app since ADR-111. */
   transcripts?:boolean;
   isPublished:(row:Extract<TimelineItem,{type:'commentary'}>)=>boolean;
+  /** A live post that holds a place for writing still to come. It is shown to readers now and saved only once written (ADR-114). */
+  isWaiting?:(row:TimelineItem)=>boolean;
   read:(row:TimelineItem,signal:AbortSignal)=>Promise<Uint8Array[]>;
 };
 export function textPost(e:FeedEntry):SourcePost {

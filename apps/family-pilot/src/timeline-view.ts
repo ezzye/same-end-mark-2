@@ -15,6 +15,7 @@ import {boundClipCaption,isRecognition,reportingClipDescription,type ClipDescrip
 import type {CommentaryEntry} from './commentary-room';
 import type {TranscriptEntry} from './transcript-room';
 import {completeTextEnd,correctionLead,standaloneDecisionCorrection,type TranscriptPassage} from './transcript-passage';
+import {reportPlace} from './report-place';
 import {commentaryPublishable,readableNarrative,readableProgrammeExcerpt,publicCommentary,reportingCommentary} from './public-narrative';
 import {feedCopy} from './feed-copy';
 import {fragmentClip} from './transcript-fragment-placement';
@@ -102,7 +103,7 @@ type ProgrammeStillOptions={
   share:{allowed:(card:ProgrammeStillCard)=>boolean;open:(card:ProgrammeStillCard)=>void};
 };
 const setText=(node:HTMLElement,text:string)=>{if(node.textContent!==text)node.textContent=text};
-const EDITOR_KIND_LABEL={'key-moment':'Key moment','update':'Live update','atmosphere':'Atmosphere','explainer':'Explainer','correction':'Correction','scene':'Setting the scene','quote':'In their words','recap':'Recap'} as const;
+const EDITOR_KIND_LABEL={'key-moment':'Key moment','update':'Live update','atmosphere':'Atmosphere','explainer':'Explainer','correction':'Correction','scene':'Setting the scene','quote':'In their words','recap':'Report'} as const;
 function heldClipWords(description:ClipDescription|undefined){
  if(!description)return '';
  const samples=[...new Set(description.evidence.flatMap(({transcript:p})=>p&&typeof p.text==='string'&&p.text.trim()?[`Transcript · ${(p.sampleStartMs/1000).toFixed(1)}–${(p.sampleEndMs/1000).toFixed(1)}s: ${p.text}`]:[]))];
@@ -749,8 +750,9 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     body.className='card-body';caveat.textContent='';caveat.hidden=true;caveat.className='small';element.dataset.entryType='commentary';stamp(element);summary.textContent=feedCopy.whatWasSaid;const provider=document.createElement('p');provider.hidden=true;const sourceOffsets=document.createElement('p');details.append(summary,provider,sourceOffsets,caveat,quotes);edit.type=remove.type='button';edit.textContent='Edit';remove.textContent='Remove';edit.addEventListener('click',()=>{const text=window.prompt('Edit this post',body.textContent||'');if(text!==null)commentaryAction?.(e.id,'edit',text)});remove.addEventListener('click',()=>commentaryAction?.(e.id,'remove'));element.append(headline,body,clip,details,edit,remove);return {type:'commentary',element,details,label,badge,headline,sourceOffsets,clip,body,quotes,caveat,edit,remove};
   }
   // A post that is out of date or not fit to read is not a post: only someone who can put it right sees it.
-  const unshown=(e:CommentaryEntry)=>
-    socialFeed&&!canCorrect(e)&&!e.withdrawn&&!commentaryPublishable(e,commentaryState(e));
+  // A held place for a report shows while its writing may still come, and never once it will not (ADR-114).
+  const unshown=(e:CommentaryEntry)=>{const place=reportPlace(e);return place==='gone'||
+    place!=='waiting'&&socialFeed&&!canCorrect(e)&&!e.withdrawn&&!commentaryPublishable(e,commentaryState(e))};
   function placeCommentaryCopy(row:CommentaryRow,earlier:boolean,held=false){
     const folded=earlier||held;
     const parent=folded?row.details:row.element;
@@ -1056,9 +1058,10 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
         const displayedEvidence=[...e.evidence].sort((a,b)=>a.transcript.startMs-b.transcript.startMs);
         const offsets=displayedEvidence.map(p=>`${(p.transcript.startMs/1000).toFixed(1)}–${(p.transcript.endMs/1000).toFixed(1)}s`).join(', ');
         const editor=isDeskVersion(e.version);
-        const earlier=socialFeed&&stale&&!e.withdrawn,held=socialFeed&&!earlier&&!publicCommentary(e);
+        const waiting=reportPlace(e)==='waiting';if(waiting)row.element.dataset.reportPending='true';else delete row.element.dataset.reportPending;
+        const earlier=socialFeed&&stale&&!e.withdrawn,held=socialFeed&&!earlier&&!waiting&&!publicCommentary(e);
         placeCommentaryCopy(row,earlier,held);row.element.dataset.heldCopy=String(held);
-        const status=[e.updated?'Updated':'',e.edited?'Edited by sharer':'',e.withdrawn?'Removed':stale?'Stale: transcript corrected':''].filter(Boolean);
+        const status=[e.updated&&e.kind!=='recap'?'Updated':'',e.edited?'Edited by sharer':'',e.withdrawn?'Removed':stale?'Stale: transcript corrected':''].filter(Boolean);
         const sourceLabel=`Source offsets ${offsets} (may restart)`;
         setText(row.label,[editor?'Room':sourceLabel,...status].join(' · '));
         setText(row.sourceOffsets,editor?sourceLabel:'');row.sourceOffsets.hidden=!editor;
@@ -1120,7 +1123,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
         else{delete row.clip.dataset.clipId;row.clip.hidden=true}
         updateSourceQuotes(row.quotes,transcriptPosts||canCorrect(e)?displayedEvidence:[],kind==='correction'&&!stale&&displayedEvidence.length===1?splitScoreLine(e.text).body:undefined);
         row.remove.hidden=!canCorrect(e)||e.withdrawn;
-        row.edit.hidden=row.remove.hidden||stale;
+        row.edit.hidden=row.remove.hidden||stale||waiting;
       }
       else if(item.type==='transcript'&&row.type==='transcript'){const result=updateTranscript(row,item.value,active);removedFocus=result.removedFocus||removedFocus;if(result.added&&items.at(-1)?.key===item.key)added=true;
         let hasCitation = false;
@@ -1161,7 +1164,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
           const url=state(stillId(item.value)).picture?.url;
           usable=!!url&&row.picture.getAttribute('src')===url&&row.picture.complete&&row.picture.naturalWidth>0;
         }else if(item.type==='transcript')usable=!item.value.uncertainStart&&completeTextEnd(item.value.members.map(member=>member.text).join(' '))>0;
-        else if(item.type==='commentary')usable=!item.value.withdrawn&&!!item.value.text.trim();
+        else if(item.type==='commentary')usable=!item.value.withdrawn&&!!item.value.text.trim()&&reportPlace(item.value)!=='gone';
         else if(item.type==='text')usable=!!item.value.text.trim();
         if(!usable&&(item.type==='transcript'||item.type==='commentary'||item.type==='text')&&active&&row.element.contains(active)&&isEditing(active))usable=true;
         const wasHidden=row.element.hidden;row.element.hidden=!usable;
