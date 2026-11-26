@@ -781,7 +781,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     // Peer retrieval is admitted separately. A verified local poster must
     // decode even while its figure is hidden; lazy decoding would deadlock.
     row.picture.loading=socialFeed?'eager':'lazy';
-    row.pictureButton.hidden=!picture;row.pictureButton.setAttribute('aria-disabled',String(!picture?.available||picture.busy||!!picture.url));row.pictureButton.setAttribute('aria-label',`Show picture: ${reference}`);const poster=clipState.poster||(picture?.url?{url:picture.url,width:picture.width||0,height:picture.height||0,id:undefined}:undefined);renderVideoPoster(row.picture,poster,`Picture from clip: ${reference}`);row.element.dataset.shareImageId=row.picture.dataset.posterId||'';
+    const poster=clipState.poster||(picture?.url?{url:picture.url,width:picture.width||0,height:picture.height||0,id:undefined}:undefined);renderVideoPoster(row.picture,poster,`Picture from clip: ${reference}`);row.element.dataset.shareImageId=row.picture.dataset.posterId||'';
     const fallback=displayClipCaption(card.caption),context=clipContextNote(card);
     const note=clipSourceNote(card);
     row.sourceNote.hidden=!note;setText(row.sourceNote,note??'');
@@ -842,6 +842,9 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
       }
     }else{
       if(row.videoActions.parentElement!==row.details)row.details.append(row.videoActions);
+      row.pictureButton.hidden=!picture;
+      row.pictureButton.setAttribute('aria-disabled',String(!picture?.available||picture.busy||!!picture.url));
+      row.pictureButton.setAttribute('aria-label',`Show picture: ${reference}`);
       updateVideoActions(row.videoActions,row.buttons.get,row.buttons.play,local,!local,'Get clip');
       row.audioButton.hidden=true;
       row.buttons.skip.hidden=false;
