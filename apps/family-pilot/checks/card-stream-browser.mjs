@@ -6,6 +6,7 @@ import {PAGE_ASSETS} from '../photo-assets.mjs';
 // a fresh absolute PILOT_REPORT are required. Public mode also requires private paths in
 // PILOT_DEPLOYMENT_FILE and PILOT_SECRET_FILE; never print those inputs or invitations.
 import assert from 'node:assert/strict';
+import {openFeedPost,playReadyVideo} from './feed-page-browser-helpers.mjs';
 import {build} from 'esbuild';
 import {createHash} from 'node:crypto';
 import {readFile, writeFile, readdir} from 'node:fs/promises';
@@ -23,7 +24,7 @@ const walk=async dir=>(await readdir(dir,{recursive:true,withFileTypes:true}))
   .filter(x=>x.isFile()).map(x=>(x.parentPath||x.path)+'/'+x.name);
 const files=[...renditionCode.inputPaths,...new Set([...await walk('src'),...await walk('dist'),
   ...(await readdir('.')).filter(n=>n.endsWith('.mjs')||n.endsWith('.mts')),
-  'infra/aws-control.mjs','index.html','package-lock.json','checks/card-stream-browser.mjs','checks/card-stream-restart-observer.mjs',
+  'infra/aws-control.mjs','index.html','package-lock.json','checks/card-stream-browser.mjs', 'checks/feed-page-browser-helpers.mjs','checks/card-stream-restart-observer.mjs',
   'checks/owned-resource-browser.mjs','checks/owned-runtime-census.mjs','checks/owned-process-memory.mjs','checks/owned-process-memory.c','checks/owned-memory-admission.mjs','checks/audio-now-memory-diagnostics.mjs',...OWNED_RESOURCE_INPUTS,'checks/owned-browser-safety.mjs','checks/owned-process-native.c',
   'checks/owned-process-native-state.mjs',executablePath,process.execPath])];
 const hashes=async()=>Object.fromEntries(await Promise.all(files.map(async f=>[f,hash(await readFile(f))])));
@@ -196,6 +197,10 @@ try {
   const started=await host.evaluate(()=>streamProbe.captures[0].readyAt);
   await viewer.waitForFunction(()=>document.querySelector('li[data-entry-type="clip"]'),null,{timeout:Math.max(1,started+55000-Date.now())});
   const received=Date.now()-started;assert(received<=55000,'first card arrived later than 55 seconds');
+  const firstCard=viewer.locator('li[data-entry-type="clip"]').first();
+  await firstCard.locator('button[data-action=play]:not([hidden])').waitFor({state:'attached',timeout:30000});
+  assert(await viewer.evaluate(()=>document.querySelector('#clip-player').paused),'preparation started video before Play');
+  await playReadyVideo(viewer,firstCard);
   await viewer.waitForFunction(()=>{
     const v=document.querySelector('#clip-player'),row=v?.closest('li[data-entry-type="clip"]');
     const r=v?.getBoundingClientRect();return !!row&&!!r&&r.width>0&&r.height>0&&r.top>=0&&r.bottom<=innerHeight&&v.muted&&!v.paused&&v.currentTime>.5&&v.getVideoPlaybackQuality().totalVideoFrames>=5;
@@ -204,9 +209,8 @@ try {
   const first=await viewer.evaluate(()=>{const v=document.querySelector('#clip-player');return {id:v.closest('li').dataset.clipId,frames:v.getVideoPlaybackQuality().totalVideoFrames,time:v.currentTime,src:v.src,duration:v.duration}});
   assert(Number.isFinite(first.duration)&&first.duration>=29.5&&first.duration<=36.1,'first decoded clip duration is not approximately 30 seconds');observations.firstDecodedDurationSeconds=first.duration;
   await viewer.waitForFunction(v=>{const x=document.querySelector('#clip-player');return x.currentTime>v.time+.2&&x.getVideoPlaybackQuality().totalVideoFrames>=v.frames+5},first,{timeout:5000});
-  // Host settings were deliberately read above; explicitly resume host following.
-  // The viewer's first-video assertion above remains entirely automatic.
-  await host.click('#timeline-latest');observations.hostChoseLatestAfterSettings=true;
+  await playReadyVideo(host,host.locator(`li[data-entry-type="clip"][data-clip-id="${first.id}"]`));
+  observations.hostSelectedPreview=true;
   await host.waitForFunction(()=>{const v=document.querySelector('#clip-player');return !!v?.closest('li[data-entry-type="clip"]')&&v.muted&&!v.paused&&v.currentTime>.2},null,{timeout:10000});
   observations.hostPreviewAdvanced=true;
   checks.firstVideoVisibleMutedAndAdvancing=true;
@@ -272,7 +276,7 @@ try {
   checks.incomingTextPreservesReader=true;
 
   stage='image-and-content';
-  await viewer.waitForFunction(()=>{const i=document.querySelector('li[data-entry-type="image"] img');return i?.complete&&i.naturalWidth>0},null,{timeout:30000});
+  await viewer.waitForFunction(()=>{const i=document.querySelector('li[data-entry-type="image"] img[src], li[data-entry-type="clip"] img[data-video-poster][src]');return i?.complete&&i.naturalWidth>0},null,{timeout:30000});
   await host.fill('#chat-text','card-stream-fixture-chat');await host.click('#chat-send');
   await viewer.locator('li[data-entry-type="text"]').filter({hasText:'card-stream-fixture-chat'}).waitFor({timeout:20000});
   await host.getByLabel('Title',{exact:true}).fill('card-stream-fixture-note');await host.getByLabel('Note',{exact:true}).fill('Fixture editorial text');
@@ -284,17 +288,11 @@ try {
   // A replay cue for the currently playing clip is intentionally ignored; wait
   // for natural completion before the host shares the same clip again.
   await viewer.waitForFunction(()=>document.querySelector('#clip-player')?.classList.contains('hidden')&&/highlight finished/i.test(document.querySelector('#watch-status')?.textContent||''),null,{timeout:Math.ceil(first.duration*1000)+10000});
-  // Reader preservation was checked above; explicitly return to following
-  // before the host sends a new replay cue.
-  const following=()=>viewer.evaluate(()=>{const f=window.sameEndPilotTest?.sharedLinkState?.()?.following;return f?{reading:f.reading,focusManaged:f.focusManaged,directorArmed:f.directorArmed}:null});
-  observations.replayReturnToWatching={before:await following()};
-  await viewer.evaluate(()=>{window.replayLatestTrusted=false;document.querySelector('#timeline-latest').addEventListener('click',e=>{window.replayLatestTrusted=e.isTrusted},{once:true})});
-  await viewer.locator('#timeline-latest').click();
-  await viewer.waitForFunction(()=>{const f=window.sameEndPilotTest?.sharedLinkState?.()?.following;return f?.reading===false&&f?.focusManaged===false&&f?.directorArmed===true},null,{timeout:10000,polling:100});
-  observations.replayReturnToWatching.after=await following();observations.replayReturnToWatching.trusted=await viewer.evaluate(()=>window.replayLatestTrusted);
-  assert(observations.replayReturnToWatching.trusted,'return to watching must be a trusted click');
   const hostCard=host.locator(`li[data-entry-type="clip"][data-clip-id="${first.id}"]`);
+  await openFeedPost(host,hostCard);
   await hostCard.getByText('More',{exact:true}).click();await hostCard.locator('[data-action="replay"]').click();
+  const replay=viewer.locator(`li[data-entry-type="replay"][data-parent-clip-id="${first.id}"]`).last();
+  await playReadyVideo(viewer,replay);
   await viewer.waitForFunction(id=>{const v=document.querySelector('#clip-player');return v===window.savedVideo&&v.closest('li[data-entry-type="replay"]')?.dataset.parentClipId===id},first.id,{timeout:30000});
   await viewer.waitForFunction(()=>{const v=document.querySelector('#clip-player');return !v.paused&&!v.ended&&v.currentTime>.5&&v.getVideoPlaybackQuality().totalVideoFrames>=5},null,{timeout:15000});
   const replayProgress=await viewer.evaluate(()=>{const v=document.querySelector('#clip-player');return {time:v.currentTime,frames:v.getVideoPlaybackQuality().totalVideoFrames,duration:v.duration}});
@@ -322,14 +320,6 @@ try {
   // rather than forcing its policy through a mocked play() result.
   await viewer.click('#watch-resume');
   await viewer.waitForFunction(()=>document.querySelector('#clip-player')?.classList.contains('hidden')&&/highlight finished/i.test(document.querySelector('#watch-status')?.textContent||''),null,{timeout:Math.ceil(replayProgress.duration*1000)+10000});
-  // Sound and replay controls may have moved the reader off following. Return
-  // explicitly before the next capture; this does not start or select media.
-  observations.laterReturnToWatching={before:await following()};
-  await viewer.evaluate(()=>{window.laterLatestTrusted=false;document.querySelector('#timeline-latest').addEventListener('click',e=>{window.laterLatestTrusted=e.isTrusted},{once:true})});
-  await viewer.locator('#timeline-latest').click();
-  await viewer.waitForFunction(()=>{const f=window.sameEndPilotTest?.sharedLinkState?.()?.following;return f?.reading===false&&f?.focusManaged===false&&f?.directorArmed===true},null,{timeout:10000,polling:100});
-  observations.laterReturnToWatching.after=await following();observations.laterReturnToWatching.trusted=await viewer.evaluate(()=>window.laterLatestTrusted);
-  assert(observations.laterReturnToWatching.trusted,'return to watching before recapture must be a trusted click');
   await host.click('#moments-stop-global');
   // Every capture and every clone observed so far must have ended before
   // changing the generated source, or old work could contain the new tone.
@@ -358,11 +348,25 @@ try {
   await host.bringToFront();await host.click('#moments-start');
   await host.waitForFunction(()=>streamProbe.captures[1]?.stream.getVideoTracks().some(t=>t.readyState==='live'),null,{timeout:20000});
   const restarted=await host.evaluate(()=>streamProbe.captures[1].readyAt),deadline=Math.min(restarted+135000,recoveryOverallDeadline);
-  observations.budgetedRecovery={scope:'Bounded automatic video after recapture; any policy wait is recorded when observed; the stronger 55-second observation is reported separately and the qualified18 failure remains a separate receipt.',strictPostRecapture55:{passed:false,observedAtMs:null},requestedWindowMs:135000,allowedWindowMs:Math.max(0,deadline-restarted),sampleOverflow:0};
-  assert(deadline>restarted,'overall runner bound left no observation time');let matched;
+  observations.budgetedRecovery={scope:'Bounded background preparation and one trusted Play after recapture; any policy wait is recorded when observed; the stronger 55-second observation is reported separately and the qualified18 failure remains a separate receipt.',strictPostRecapture55:{passed:false,observedAtMs:null},requestedWindowMs:135000,allowedWindowMs:Math.max(0,deadline-restarted),sampleOverflow:0};
+  assert(deadline>restarted,'overall runner bound left no observation time');let matched,selectedAfterRestart=false;
   observations.laterSamples=[];
   while(Date.now()<deadline){
     const remaining=deadline-Date.now();if(remaining<900)break;
+    if(!selectedAfterRestart){
+      const id=await viewer.evaluate(({ids,started})=>streamProbe.signedCards.find(card=>
+        !ids.includes(card.id)&&card.receivedAtMs>=started&&card.issuedAtMs>=started&&
+        [...document.querySelectorAll('li[data-entry-type="clip"][data-local="true"]')].some(row=>row.dataset.clipId===card.id))?.id,{ids:preRestartIds,started:restarted});
+      if(id){
+        const before=await viewer.evaluate(()=>({count:streamProbe.trustedInputCount,overflow:streamProbe.trustedInputOverflow}));
+        const original=await viewer.evaluate(()=>window.__restartInputBaseline);
+        assert.deepEqual(before,original,'viewer acted before the new clip was ready');
+        await playReadyVideo(viewer,viewer.locator(`li[data-entry-type="clip"][data-clip-id="${id}"]`),remaining);
+        observations.recaptureTrustedPlay=true;
+        await viewer.evaluate(()=>{window.__restartInputBaseline={count:streamProbe.trustedInputCount,overflow:streamProbe.trustedInputOverflow};});
+        selectedAfterRestart=true;
+      }
+    }
     const sample=await bounded(viewer.evaluate(async({ids,started})=>{
       const v=document.querySelector('#clip-player'),live=document.querySelector('#programme-live-audio');
       const identity=()=>({id:v?.closest('li[data-entry-type="clip"]')?.dataset.clipId||null,src:v?.currentSrc||null,samePlayer:v===window.savedVideo,paused:v?.paused,muted:v?.muted,time:v?.currentTime,frames:v?.getVideoPlaybackQuality().totalVideoFrames});
@@ -376,7 +380,7 @@ try {
     },{ids:preRestartIds,started:restarted}),Math.max(1,Math.min(remaining,3000)));
     const atMs=Date.now()-restarted,original=observations.budgetedRecovery.strictPostRecapture55;
     if(atMs>=55000&&original.observedAtMs===null)original.observedAtMs=atMs;
-    const e=sample.eligibility;observations.viewerInputAfterRecapture=sample.input;assert(sample.input.count===0&&sample.input.overflow===0,'trusted viewer input after recapture or input counter overflow');assert(e.signedDropped===0&&e.signedErrors===0&&e.sourceTraceOverflow===0,'signed-card or source trace incomplete');
+    const e=sample.eligibility;observations.viewerInputAfterRecapture=sample.input;assert(sample.input.count===0&&sample.input.overflow===0,'unexpected viewer input outside the deliberate Play action or input counter overflow');assert(e.signedDropped===0&&e.signedErrors===0&&e.sourceTraceOverflow===0,'signed-card or source trace incomplete');
     const qualifies=isRestartObservation(sample,preRestartIds)&&e.verifiedReceived&&e.receivedAfterRestart&&e.createdAfterRestart&&e.notInBaseline&&e.sourceFresh;
     if(observations.laterSamples.length<150)observations.laterSamples.push({atMs,waiting:sample.waiting,eligibility:e,newClip:!!sample.after.id&&!preRestartIds.includes(sample.after.id),samePlayer:sample.after.samePlayer,sourcePresent:!!sample.after.src,sameVideoSource:!!sample.before.src&&sample.before.src===sample.after.src,videoPaused:sample.after.paused,videoMuted:sample.after.muted,videoAdvance:sample.after.time-sample.before.time,frameAdvance:sample.after.frames-sample.before.frames,liveSourcePresent:!!sample.liveAfter.src,sameLiveSource:!!sample.liveBefore.src&&sample.liveBefore.src===sample.liveAfter.src,livePaused:sample.liveAfter.paused,liveMuted:sample.liveAfter.muted,liveAdvance:sample.liveAfter.time-sample.liveBefore.time,rms:sample.rms,hz440:sample.hz440,hz660:sample.hz660});else observations.budgetedRecovery.sampleOverflow++;
     if(qualifies){matched=sample;observations.sourceIdentity.fresh=e.sourceFresh;observations.budgetedRecovery.recoveredAtMs=atMs;if(atMs<=55000){original.passed=true;original.observedAtMs=atMs}break}
@@ -411,7 +415,7 @@ const after=await hashes(),unchanged=JSON.stringify(before)===JSON.stringify(aft
 const required=['singleStreamAndConsent','firstVideoVisibleMutedAndAdvancing','trustedSoundAndDecodedTone','imageChatEditorialCards','incomingTextPreservesReader','samePlayerMountedInReplay','later-video-within-bounded-window','captureCleanupAndPrivacy'];
 const report={scenario:'same-end-card-bounded-video/1',passed:!failure&&required.every(x=>checks[x]===true)&&errors.length===0&&audit?.passed&&unchanged,
   publicMode,ciPeerNetworkFlags:process.env.PILOT_LOCAL_LOOPBACK==='1'?['--allow-loopback-in-peer-connection','--disable-features=WebRtcHideLocalIpsWithMdns']:[],localLoopbackCandidatesEnabled:process.env.PILOT_LOCAL_LOOPBACK==='1',checks,observations,failure,failureStates,errors,inputsUnchanged:unchanged,before,after,audit,
-  scope:'Bounded automatic video after recapture, with a new signed clip and live generated 660 Hz audio; a stricter 55-second observation is reported separately and does not erase qualified18. Explicit transcript and AI opt-out; one owned browser on one Mac; following resumed after reader and playback-control interactions. No 55-second latency, continuous sound, sustained cadence, separate-network, physical-device or physical-listening claim.',
+  scope:'Bounded background preparation and one trusted Play after recapture, with a new signed clip and live generated 660 Hz audio; a stricter 55-second observation is reported separately and does not erase qualified18. Explicit transcript and AI opt-out; one owned browser on one Mac; later clip selected explicitly after background preparations. No 55-second latency, continuous sound, sustained cadence, separate-network, physical-device or physical-listening claim.',
   physicalDevices:false,separateNetworks:false,physicalAudibility:false};
 await writeFile(reportPath,JSON.stringify(report,null,2)+'\n',{mode:0o600,flag:'wx'});
 console.log(JSON.stringify({passed:report.passed,checks,failure,errors,inputsUnchanged:unchanged,normalCleanup:audit?.passed}));

@@ -5,6 +5,7 @@ import {randomUUID} from 'node:crypto';
 // PILOT_BROWSER: absolute Chrome for Testing path; PILOT_VERSION: exact version;
 // PILOT_REPORT: fresh absolute private JSON path. This is not family/device acceptance.
 import assert from 'node:assert/strict';
+import {playReadyVideo} from './feed-page-browser-helpers.mjs';
 import {randomBytes} from 'node:crypto';
 import {writeFile} from 'node:fs/promises';
 import {build} from 'esbuild';
@@ -118,7 +119,7 @@ try{
   const ctx=await fence.acquire(()=>owned.browser.newContext({viewport:viewerMode?{width:390,height:844}:{width:1200,height:900}}),context=>context.close());contexts.push(ctx);
   if(observeFirstClip)await ctx.addInitScript(()=>{
    const p=window.firstClipProbe={cardAt:null,firstId:null,ready:null,firstPlayingAt:null,playingEvents:0,earlyFrames:0,hiddenAtCard:null,hiddenAtReady:null,focusAtReady:null,trustedActions:[],actionOverflow:0};
-   for(const type of ['pointerdown','click','keydown','wheel'])document.addEventListener(type,e=>{if(!e.isTrusted)return;const entry={type,target:e.target?.closest?.('#stream-sound')?'stream-sound':'other'};if(p.trustedActions.length<40)p.trustedActions.push(entry);else p.actionOverflow++},{capture:true,passive:true});
+   for(const type of ['pointerdown','click','keydown','wheel'])document.addEventListener(type,e=>{if(!e.isTrusted)return;const entry={type,target:e.target?.closest?.('#stream-sound')?'stream-sound':e.target?.closest?.('button[data-action=play]')?'play-video':'other'};if(p.trustedActions.length<40)p.trustedActions.push(entry);else p.actionOverflow++},{capture:true,passive:true});
    document.addEventListener('DOMContentLoaded',()=>{
     const scan=()=>{const row=document.querySelector('#room-timeline > li[data-entry-type="clip"]');if(row&&p.cardAt===null){p.cardAt=performance.now();p.firstId=row.dataset.clipId||null;p.hiddenAtCard=document.hidden}
      const v=document.querySelector('#clip-player'),owner=v?.closest('li[data-entry-type="clip"]'),rect=v?.getBoundingClientRect();if(v&&!v.paused&&v.currentTime>0){p.earlyFrames=Math.max(p.earlyFrames,v.getVideoPlaybackQuality().totalVideoFrames)}
@@ -289,20 +290,30 @@ try{
   await waitMs(2100);const after=await reader.evaluate(readerState);observations.firstVideoReaderDiagnostic.after=after;
   assert(after.at-foregroundBefore.at>=2000,'foreground observation was shorter than two seconds');
   assert(after.visibility==='visible'&&!after.hidden&&after.hasFocus&&after.focused&&after.selectionStart===foregroundBefore.selectionStart&&after.selectionEnd===foregroundBefore.selectionEnd&&Math.abs(after.top-foregroundBefore.top)<8,'foreground reader caret or anchor changed');
-  assert.equal(after.playingEvents,0,'reader-intent viewer autoplayed before Go to latest');assert(after.videoPaused);
+  assert.equal(after.playingEvents,0,'reader-intent viewer played before a Play action');assert(after.videoPaused);
   // Now foreground the untouched primary; a tab switch is not an app gesture.
-  await viewer.bringToFront();await wait(viewer,()=>document.visibilityState==='visible'&&document.hasFocus(),null,5000);await wait(viewer,()=>firstClipProbe.cardAt!==null,null,65000);await wait(viewer,()=>!!firstClipProbe.ready,null,15000);
+  await viewer.bringToFront();await wait(viewer,()=>document.visibilityState==='visible'&&document.hasFocus(),null,5000);await wait(viewer,()=>firstClipProbe.cardAt!==null,null,65000);
+  const primaryId=await viewer.evaluate(()=>firstClipProbe.firstId);
+  const primaryCard=viewer.locator(`li[data-entry-type="clip"][data-clip-id="${primaryId}"]`);
+  await primaryCard.locator('button[data-action=play]:not([hidden])').waitFor({state:'attached',timeout:45000});
+  const beforePlay=await viewer.evaluate(()=>({playing:firstClipProbe.playingEvents,paused:document.querySelector('#clip-player').paused}));
+  assert.deepEqual(beforePlay,{playing:0,paused:true},'preparation started the untouched viewer');
+  const requestedAt=await viewer.evaluate(()=>performance.now());
+  await playReadyVideo(viewer,primaryCard);
+  await wait(viewer,()=>!!firstClipProbe.ready,null,15000);
   const first=await viewer.evaluate(()=>{const p=firstClipProbe;return {cardAt:p.cardAt,ready:p.ready,hiddenAtCard:p.hiddenAtCard,hiddenAtReady:p.hiddenAtReady,focusAtReady:p.focusAtReady,playingEvents:p.playingEvents,trustedActions:p.trustedActions,actionOverflow:p.actionOverflow}});observations.firstVideoReaderDiagnostic.primary=first;
-  assert(first.actionOverflow===0&&first.trustedActions.some(e=>e.type==='click'&&e.target==='stream-sound')&&first.trustedActions.every(e=>e.target==='stream-sound'),'primary viewer had input beyond Enable sound');
-  assert(first.ready.at-first.cardAt<=15000,'first muted full-frame video did not start within 15 seconds of its card');assert(!first.hiddenAtReady&&first.focusAtReady===true,'primary video was not visible and focused when it qualified');
+  assert(first.actionOverflow===0&&first.trustedActions.some(e=>e.type==='click'&&e.target==='stream-sound')&&first.trustedActions.filter(e=>e.type==='click'&&e.target==='play-video').length===1,'primary must use one trusted Play after Enable sound');
+  assert(first.ready.at-requestedAt<=15000,'first muted full-frame video did not start within 15 seconds of its card');assert(!first.hiddenAtReady&&first.focusAtReady===true,'primary video was not visible and focused when it qualified');
   const frame=await viewer.evaluate(()=>{const v=document.querySelector('#clip-player');return {time:v.currentTime,frames:v.getVideoPlaybackQuality().totalVideoFrames,src:v.currentSrc}});observations.firstVideoReaderDiagnostic.primaryFrame={time:frame.time,frames:frame.frames,sourcePresent:!!frame.src};
   await wait(viewer,x=>{const v=document.querySelector('#clip-player');return v.currentSrc===x.src&&v.muted&&!v.paused&&v.currentTime>x.time+.2&&v.getVideoPlaybackQuality().totalVideoFrames>=x.frames+5},frame,5000);
   await reader.bringToFront();await wait(reader,()=>document.visibilityState==='visible'&&document.hasFocus(),null,5000);
   const returnToReader=await reader.evaluate(readerState);observations.firstVideoReaderDiagnostic.returnToReader=returnToReader;
-  assert(returnToReader.visibility==='visible'&&!returnToReader.hidden&&returnToReader.hasFocus&&returnToReader.focused&&returnToReader.selectionStart===after.selectionStart&&returnToReader.selectionEnd===after.selectionEnd&&Math.abs(returnToReader.top-after.top)<8&&returnToReader.playingEvents===0&&returnToReader.videoPaused,'reader changed before Go to latest');
-  await reader.locator('#timeline-latest').click();await wait(reader,()=>{const v=document.querySelector('#clip-player'),row=v?.closest('li[data-entry-type="clip"]');return row?.dataset.clipId===firstClipProbe.firstId&&v.muted&&!v.paused&&v.currentTime>.5&&v.getVideoPlaybackQuality().totalVideoFrames>=5},null,45000);
-  const afterLatest=await reader.evaluate(()=>{const p=firstClipProbe,v=document.querySelector('#clip-player');return {playingEvents:p.playingEvents,muted:v.muted,time:v.currentTime,frames:v.getVideoPlaybackQuality().totalVideoFrames,hidden:document.hidden}});observations.firstVideoReaderDiagnostic.afterLatest=afterLatest;assert(afterLatest.playingEvents>0&&afterLatest.muted&&afterLatest.frames>=5);
-  observations.firstVideoTwoPhones={primary:{...first,autoJoin:true,onlySoundGesture:true},reader:{before,foregroundBefore,after,returnToReader,afterLatest,pastedJoin:true,intent:'typing-last; wheel-first is not a wheel-last centre-reading test'},visibilityNote:'Foreground was switched between isolated tabs; this does not establish simultaneous visibility on physical phones.'};
+  assert(returnToReader.visibility==='visible'&&!returnToReader.hidden&&returnToReader.hasFocus&&returnToReader.focused&&returnToReader.selectionStart===after.selectionStart&&returnToReader.selectionEnd===after.selectionEnd&&Math.abs(returnToReader.top-after.top)<8&&returnToReader.playingEvents===0&&returnToReader.videoPaused,'reader changed before choosing Play video');
+  const readerId=await reader.evaluate(()=>firstClipProbe.firstId);
+  await playReadyVideo(reader,reader.locator(`li[data-entry-type="clip"][data-clip-id="${readerId}"]`),45000);
+  await wait(reader,()=>{const v=document.querySelector('#clip-player'),row=v?.closest('li[data-entry-type="clip"]');return row?.dataset.clipId===firstClipProbe.firstId&&v.muted&&!v.paused&&v.currentTime>.5&&v.getVideoPlaybackQuality().totalVideoFrames>=5},null,45000);
+  const afterPlay=await reader.evaluate(()=>{const p=firstClipProbe,v=document.querySelector('#clip-player');return {playingEvents:p.playingEvents,muted:v.muted,time:v.currentTime,frames:v.getVideoPlaybackQuality().totalVideoFrames,hidden:document.hidden}});observations.firstVideoReaderDiagnostic.afterPlay=afterPlay;assert(afterPlay.playingEvents>0&&afterPlay.muted&&afterPlay.frames>=5);
+  observations.firstVideoTwoPhones={primary:{...first,autoJoin:true,trustedPlay:true,noPlaybackBeforePlay:true},reader:{before,foregroundBefore,after,returnToReader,afterPlay,pastedJoin:true,intent:'typing-last; wheel-first is not a wheel-last centre-reading test'},visibilityNote:'Foreground was switched between isolated tabs; this does not establish simultaneous visibility on physical phones.'};
   await closeCase(reader);await closeCase(viewer);viewer=undefined;
  });
  await check('pasted-retry-preserves-sound-and-options',async()=>{
