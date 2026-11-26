@@ -27,6 +27,7 @@ export function createPageView(o:Options) {
  const preserveReading=o.preserveReading??(change=>change());
  let version=0,closed=false,page:PageManifest|null=null,playing:HTMLMediaElement|null=null;
  let entriesById=new Map<string,PageEntry>();
+ const suppressedStories=new Map<string,string>();
  // The viewer's choice owns the row, including the wait for its verified bytes.
  let selection:PlaybackRequest|undefined;
  const clipLinks=new Map<string,HTMLButtonElement>();
@@ -43,10 +44,12 @@ export function createPageView(o:Options) {
  const sharing=savedPostShare({...o,read:o.asset,current:currentEntry});
  function windowEntries(m:PageManifest|null){
    if(!m)return [];
-   const entries=m.entries.filter(entry=>entry.kind!=='transcript');
-   const visible=o.grid.shownIds().flatMap(id=>{const e=entriesById.get(id);return e?[e]:[]});
-   const pinned=[selectedId,selection?.card.entry.id].filter(id=>id&&!visible.some(e=>e.id===id));
-   return pinned.length?entries.filter(e=>pinned.includes(e.id)).concat(visible):visible;
+   const visible=o.grid.shownIds().flatMap(id=>{const entry=entriesById.get(id);return entry?[entry]:[]});
+   const pinned=[selectedId,selection?.card.entry.id].flatMap(id=>{
+     const entry=id&&entriesById.get(id);
+     return entry&&!visible.some(item=>item.id===id)?[entry]:[];
+   });
+   return pinned.concat(visible);
  }
  function sharedEntry(m:PageManifest|null){
    const ref=o.archiveSharedTarget().reference??'';
@@ -406,7 +409,13 @@ export function createPageView(o:Options) {
  }
  async function update(next:PageManifest|null){
    const generation=++version;
-   if(page?.hash!==next?.hash)entriesById=new Map(next?.entries.filter(e=>e.kind!=='transcript').map(e=>[e.id,e]));
+   if(page?.hash!==next?.hash){
+     const entries=next?.entries??[];
+     const hashes=new Map(entries.map(entry=>[entry.id,entry.hash]));
+     for(const [id,hash] of suppressedStories)if(hashes.get(id)!==hash)suppressedStories.delete(id);
+     entriesById=new Map(entries.filter(entry=>entry.kind!=='transcript'&&!suppressedStories.has(entry.id))
+       .map(entry=>[entry.id,entry]));
+   }
    page=next;sharedEntry(next);if(!next)mark();
    preserveReading(()=>o.grid.setEntries([...entriesById.values()],live));
    const entries=windowEntries(next),wanted=new Map(entries.map(e=>[e.id,e]));
@@ -437,7 +446,17 @@ export function createPageView(o:Options) {
        }catch{continue}
      }
      const story=reportingKeptStory(e.kind,original);
-     if(!story){cards.get(e.id)?.dispose();cards.delete(e.id);continue;}
+     if(!story){
+       preserveReading(()=>{
+         suppressedStories.set(e.id,e.hash);
+         entriesById.delete(e.id);
+         cards.get(e.id)?.dispose();
+         cards.delete(e.id);
+         o.grid.release(e.id);
+         o.grid.sync([]);
+       });
+       continue;
+     }
      const shown=cards.get(e.id);
      if(!shown)cards.set(e.id,make(e,story));
      else if(changed(shown,e)){const next=story;preserveReading(()=>replace(shown,e,next));}
