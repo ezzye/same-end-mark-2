@@ -10,7 +10,7 @@ import {createMediaLadderService} from './infra/media-ladder-service.mjs';
 import {DAY_ROOM_HOURS, LEGACY_ROOM_LIFETIME_MS, ROOM_LIFETIME_MS} from './room-lifetime.mjs';
 import {holderInventoryValid,holderLookupValid,replaceHolderInventory,holderLookupAllowed,findHolders} from './infra/holder-directory.mjs';
 import {localRoomSnapshot} from './infra/local-room-snapshot.mjs';
-import {makeRoomDirectory,approvedViewer,admittedViewerSession,rememberViewerSession,RoomCapacityError,
+import {makeRoomDirectory,roomTitleMetadata,approvedViewer,admittedViewerSession,rememberViewerSession,RoomCapacityError,
  RoomExpiredError,RoomSharingUnavailableError,viewerSharingError,isListedInvite,roomSharingMessage,reportRoomSharing,approvedRequest} from './infra/room-directory.mjs';
 import {DIRECTORY_COVER_PATH,DIRECTORY_COVER_REQUEST_BYTES} from './infra/directory-cover.mjs';
 import {legacyPublisherResponse} from './infra/legacy-publisher-control.mjs';
@@ -341,7 +341,7 @@ export function createControlServer(options={}){
      const turn=options.turnProvider?await Promise.resolve().then(()=>options.turnProvider(`${room.roomId}:${member.id}`)).catch(()=>null):null;
      if(rooms.get(room.roomId)!==room||room.members.get(member.id)!==member||room.expiresAtMs<=Date.now()||ws.readyState!==WebSocket.OPEN)return;
      const peers=[...room.members.values()].filter(p=>p!==member&&p.ws.readyState===WebSocket.OPEN).map(peerSummary);
-     const welcome={type:'welcome',roomId:room.roomId,selfId:member.id,role,sourceKey:room.sourceKey,expiresAtMs:room.expiresAtMs,peers,iceServers:[...iceServers,...(turn?.iceServers||[])],...(options.turnProvider?{iceRefresh:true,iceStaticCount:iceServers.length}:{}),...(turn?{iceExpiresAtMs:turn.expiresAtMs}:{}),head:room.head,revision:room.membershipRevision,...(room.profile?{profile:room.profile}:{})};
+     const welcome={type:'welcome',roomId:room.roomId,selfId:member.id,role,sourceKey:room.sourceKey,expiresAtMs:room.expiresAtMs,peers,iceServers:[...iceServers,...(turn?.iceServers||[])],...(options.turnProvider?{iceRefresh:true,iceStaticCount:iceServers.length}:{}),...(turn?{iceExpiresAtMs:turn.expiresAtMs}:{}),head:room.head,revision:room.membershipRevision,...(room.profile?{profile:room.profile}:{}),...roomTitleMetadata(room)};
      for(const frame of welcomeFrames(welcome,{iceServers,paged:member.membershipPages===1}))send(ws,frame);
      for(const p of room.members.values())if(p!==member)send(p.ws,{type:'peer-joined',peer:peerSummary(member),revision});
      return;
@@ -397,7 +397,7 @@ export function createControlServer(options={}){
      if(exact(m,['type'])){send(ws,{type:'pong'});return;}
      if(member.membershipPages===1&&exactV2(m,['type','membershipSync'])&&m.membershipSync===1){
       const peers=[...room.members.values()].filter(p=>p!==member&&p.ws.readyState===WebSocket.OPEN).map(peerSummary);
-      for(const frame of membershipRefreshFrames(member.id,room.membershipRevision,peers))send(ws,frame);
+      for(const frame of membershipRefreshFrames(member.id,room.membershipRevision,peers,roomTitleMetadata(room)))send(ws,frame);
       return;
      }
     }

@@ -1,5 +1,6 @@
 import {directoryCoverState, type DirectoryCoverState} from './directory-cover-publisher';
 import {privatePageLink,directRoomLink} from './public-room-link';
+import {checkRoomName,isPlaceholderName} from './room-name';
 
 type Host = {roomId: string; hostToken: string};
 type Listing = {title: string; description: string; host: string};
@@ -87,7 +88,7 @@ export function mountHostRoomAccess({document, origin, request, onTitle, closeSh
   const enable = element<HTMLButtonElement>('direct-links-enable');
   const refresh = element<HTMLButtonElement>('room-access-refresh');
   let connection: Host | undefined;
-  let knownPrivateRoom = '';
+  let knownPrivateRoom = '', publishedTitle = '';
   let hostInRoom = false, loadingForm = false;
   let visibility: Visibility = 'checking', links: LinkSetting = 'checking';
   let revision = 0, linkEpoch = 0;
@@ -144,6 +145,7 @@ export function mountHostRoomAccess({document, origin, request, onTitle, closeSh
             row.host !== expected.host || (!row.availability && direct !== expected.direct)))
         throw Error('Homepage change not confirmed');
       visibility = !row ? 'off-homepage' : row.availability ?? (direct ? 'join' : 'request');
+      publishedTitle=row?.title??'';
       if (row) onTitle(row.title);
       if (updateForm && row) setForm(row, true);
       else if (updateForm) selectListing(false);
@@ -233,6 +235,7 @@ export function mountHostRoomAccess({document, origin, request, onTitle, closeSh
           else await readCover(host,version,true);
           if (connection !== host || version !== revision) return;
         }
+        publishedTitle=value?.title??'';
         if (value) setForm(value, true);
         else { knownPrivateRoom = host.roomId; selectListing(false); }
         const expected = value ? {...value, direct: result.direct} : false;
@@ -272,13 +275,27 @@ export function mountHostRoomAccess({document, origin, request, onTitle, closeSh
   if (listed) listed.onchange = () => { selectListing(listed.checked); render(); };
   if (form) form.onsubmit = event => {
     event.preventDefault();
-    if (listed?.checked) void saveListing({title: input('title')?.value.trim() ?? '', description: input('description')?.value.trim() ?? '', host: input('host')?.value.trim() ?? ''});
-    else void saveListing();
+    if (!listed?.checked) { void saveListing(); return; }
+    const field=input('title');
+    const currentTitle=field?.value.trim()??'';
+    const checked=currentTitle&&currentTitle===publishedTitle?{name:currentTitle}:checkRoomName(currentTitle);
+    if ('problem' in checked) {
+      show('directory-host-status',checked.problem);
+      field?.focus?.();
+      return;
+    }
+    void saveListing({title: checked.name, description: input('description')?.value.trim() ?? '', host: input('host')?.value.trim() ?? ''});
   };
   if (hide) hide.onclick = () => { void saveListing(); };
   if (revoke) revoke.onclick = () => { if (connection) void write(connection, {action: 'direct-revoke'}, true); };
   if (enable) enable.onclick = () => { if (connection) void write(connection, {action: 'direct-enable'}, true); };
   if (refresh) refresh.onclick = () => { void check(); };
+
+  function seedTitle(id: string, title: string) {
+    if (connection?.roomId!==id || isPlaceholderName(title)) return;
+    // A previous coordinator may reject the optional title. The room link still works.
+    return hostRequest(connection,{action:'room-title',title,onlyIfMissing:true}).catch(()=>{});
+  }
 
   return {
     async withdrawOnLeave(host: Host, leavingHostId: string) {
@@ -296,12 +313,31 @@ export function mountHostRoomAccess({document, origin, request, onTitle, closeSh
         render();
       }
     },
+    async rename(id: string, title: string) {
+      const host=connection;
+      if (!host || host.roomId!==id || loadingForm || pending.has(id) || withdrawing.has(id))
+        throw Error('Room settings are updating');
+      pending.add(id);
+      render();
+      try {
+        const result=await hostRequest(host,{action:'room-title',title}) as {saved?:boolean;title?:string};
+        if (host!==connection || result?.saved!==true || result.title!==title) throw Error('Name not confirmed');
+        if(publishedTitle)publishedTitle=title;
+        const field=input('title');
+        if(field)field.value=title;
+      } finally {
+        pending.delete(id);
+        render();
+      }
+    },
+    seedTitle,
     refreshAvailability: () => check(),
-    async connect(host: Host, listNewRoom?: boolean, pageTitle?:string, askToJoin = false) {
+    async connect(host: Host, listNewRoom?: boolean, pageTitle?:string, askToJoin = false, coverEnabled = false) {
       if (listNewRoom === false) knownPrivateRoom = host.roomId;
       else if (knownPrivateRoom !== host.roomId) knownPrivateRoom = '';
       coverKnown = false;
       loadingForm = false;
+      publishedTitle = '';
       onCover();
       connection = host;
       hostInRoom = true;
@@ -311,7 +347,8 @@ export function mountHostRoomAccess({document, origin, request, onTitle, closeSh
       } else if (listNewRoom) {
         links = 'checking';
         showJoinChoice(askToJoin);
-        await saveListing(pageTitle?{...defaultListing,title:pageTitle}:defaultListing,!pageTitle&&element<HTMLInputElement>('entry-cover')?.checked === true,askToJoin);
+        // Every new listed room may show a picture, lasting pages included (ADR-111).
+        await saveListing(pageTitle?{...defaultListing,title:pageTitle}:defaultListing,coverEnabled,askToJoin);
       } else {
         const version = ++revision;
         coverKnown = true;
@@ -321,7 +358,7 @@ export function mountHostRoomAccess({document, origin, request, onTitle, closeSh
         visibility = 'off-homepage';
         links = 'checking';
         render();
-        await readLinks(host, version);
+        await Promise.all([readLinks(host, version),pageTitle ? seedTitle(host.roomId,pageTitle) : undefined]);
         if (connection === host && revision === version) render();
       }
     },

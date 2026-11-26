@@ -145,3 +145,4 @@ These decisions are proposed for Mark 2. “Accepted baseline” means the docum
 - [ADR-108 · Keep the last verified feed visible during updates](108-keep-the-last-verified-feed-visible.md)
 - [ADR-109 · Steady pages: every post has a fixed place](109-steady-pages.md)
 - [ADR-110 · The feed is pages, set in one config file](110-the-feed-is-pages.md)
+- [ADR-111 · A room is named when it is made, and shows what it is for](111-rooms-are-named.md)

@@ -51,7 +51,7 @@ function cloud(adapterOptions={}) {
   const listed=async()=>JSON.parse((await adapter({rawPath:'/api/directory',queryStringParameters:{includeAway:'1'},
     requestContext:{domainName:new URL(origin).host,http:{method:'GET'}},headers:{origin}})).body).rooms;
   const prepareJoin=async(epoch,role,id,viewerSessionKey)=>{
-    const auth={roomId:epoch.roomId,sourceKey:epoch.sourceKey,profile:epoch.profile,roomChatVersion:1,...(viewerSessionKey?{viewerSessionKey}:{}),token:role==='host'?epoch.hostToken:epoch.viewerToken,forwarding:true};
+    const auth={roomId:epoch.roomId,sourceKey:epoch.sourceKey,profile:epoch.profile,roomChatVersion:1,membershipPages:1,...(viewerSessionKey?{viewerSessionKey}:{}),token:role==='host'?epoch.hostToken:epoch.viewerToken,forwarding:true};
     const ticket=await http(auth,'/api/socket-ticket');
     assert.equal(ticket.status,200);
     const connect=await adapter({requestContext:{routeKey:'$connect',connectionId:id},headers:{origin,'sec-websocket-protocol':'semk2, '+ticket.data.ticket}});
@@ -63,7 +63,8 @@ function cloud(adapterOptions={}) {
     const auth=await prepareJoin(...args),welcome=await auth();
     assert.equal(welcome.statusCode,200);
   };
-  return {options,http,rows,listed,join,prepareJoin,sent,advance:ms=>{time+=ms;}};
+  return {options,http,rows,listed,join,prepareJoin,sent,
+    ping:id=>adapter({requestContext:{routeKey:'$default',connectionId:id},body:JSON.stringify({type:'ping',membershipSync:1})}),advance:ms=>{time+=ms;}};
 }
 async function openBody(page,challenge) {
   const {sourceKey,roomId,privateKey,manifest}=page,proof=pageProof(manifest);
@@ -487,4 +488,55 @@ test('a registered owner deletes a missing head without leaving its prior room e
   await client.deletePage(p.roomId,p.sourceKey,p.privateKey,options);
   assert.equal(f.rows.has('ROOM#'+p.roomId),false);
   await assert.rejects(client.openPageEpoch(p.sourceKey,p.privateKey,p.manifest,options),{status:410});
+});
+
+
+test('an owner can name a private page, and the same invitation shows its changed name across epochs',async()=>{
+ const f=cloud(),p=await identity(),owner=await client.openPageEpoch(p.sourceKey,p.privateKey,p.manifest,f.options);
+ await f.join(owner,'host','owner');
+ const rename=(title,hostToken=owner.hostToken,extra={})=>f.http({action:'room-title',roomId:p.roomId,hostToken,title,...extra},'/api/directory');
+ assert.equal((await rename('Should stay private',owner.viewerToken)).status,400);
+ assert.equal((await rename('Quiet film night',owner.hostToken,{listed:true})).status,400);
+ assert.deepEqual((await rename('Quiet film night')).data,{saved:true,title:'Quiet film night'});
+ assert.deepEqual(await f.listed(),[]);
+ const viewer=await client.readPageEpoch(p.roomId,owner.viewerToken,f.options);
+ await f.join(viewer,'viewer','friend');
+ const observed=(id,type)=>f.sent.filter(([to,frame])=>to===id&&frame.type===type).at(-1)?.[1].roomTitle;
+ assert.deepEqual(observed('friend','welcome'),{name:'Quiet film night',revision:1});
+ await rename('Thursday film night');
+ await rename('Quiet film night',owner.hostToken,{onlyIfMissing:true});
+ assert.equal((await f.ping('friend')).statusCode,200);
+ assert.deepEqual(observed('friend','membership-refresh'),{name:'Thursday film night',revision:2});
+ f.advance(ROOM_LIFETIME_MS+1);
+ const next=await client.readPageEpoch(p.roomId,owner.viewerToken,f.options);
+ await f.join(next,'viewer','later friend');
+ assert.deepEqual(observed('later friend','welcome'),{name:'Thursday film night',revision:2});
+ assert.deepEqual(await f.listed(),[]);
+});
+
+test('a lasting room name change preserves public entry and pending and approved requests',async()=>{
+ const f=cloud(),p=await identity(),owner=await client.openPageEpoch(p.sourceKey,p.privateKey,p.manifest,f.options);
+ await f.join(owner,'host','owner');
+ const directory=(action,body)=>f.http({action,roomId:p.roomId,...body},'/api/directory');
+ const controls={hostToken:owner.hostToken,listed:true,title:'Room · Nov 26, 14:37',description:'Same description',host:'Owner',openDirect:true,coverEnabled:true};
+ await directory('listing',controls);
+ const [prior]=await f.listed();
+ const pending=(await directory('request',{name:'Waiting friend',message:''})).data;
+ const accepted=(await directory('request',{name:'Known friend',message:''})).data;
+ await directory('review',{hostToken:owner.hostToken,id:accepted.id,decision:'approved'});
+ const key='PAGE-DIRECTORY#'+p.roomId;
+ const generation=f.rows.get(key).data.listingGeneration;
+ const cover=(await directory('cover-status',{hostToken:owner.hostToken})).data;
+ for(const [action,title] of [['room-title','Wednesday football'],['listing','Thursday football'],['listing','Thursday football']]){
+  const change=await directory(action,action==='room-title'?{title,hostToken:owner.hostToken}:{...controls,title});
+  assert.equal(change.status,200);
+  const [current]=await f.listed();
+  assert.equal(current.title,title);
+  assert.equal(current.share,prior.share);
+  assert.equal(f.rows.get(key).data.listingGeneration,generation);
+  assert.deepEqual((await directory('cover-status',{hostToken:owner.hostToken})).data,cover);
+  assert.equal((await directory('status',pending)).data.status,'pending');
+  assert.equal((await client.readPageEpoch(p.roomId,accepted.token,f.options)).viewerToken,accepted.token);
+  assert.equal((await client.readPageEpoch(p.roomId,prior.share,f.options)).viewerToken,prior.share);
+ }
 });

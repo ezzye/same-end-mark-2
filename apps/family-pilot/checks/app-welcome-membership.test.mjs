@@ -25,7 +25,7 @@ const stubs={
  './capture-lifetime':`export const abortReason=s=>s.reason;export class CaptureEndedError extends Error{};export function createCaptureLifetime(){};export function selectCaptureTracks(){};export function ownCaptureTracks(){}`,
  './authority':`export const unb64=text=>Uint8Array.from(atob(text.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0));export const b64=bytes=>btoa(String.fromCharCode(...bytes)).replace(/=/g,'').replace(/\\+/g,'-').replace(/\\//g,'_');export const verifySourceSignature=()=>false;export const validateDescriptor=()=>{};export function createSourceIdentity(){return globalThis.__membershipSigningIdentity};export function randomKey(){return 'K'.repeat(43)};export function signHead(){};export const verifyHead=(...a)=>globalThis.__fixture.verifyHead(...a);`,
 };
-const built=await build({stdin:{contents:app+`\nwindow.__membershipTest={connectRoom,joinInvitation,cancelPendingRoomEntry,openInvitation,leave,ui,getRole:()=>role,setClipRestore:fn=>{clips.restore=fn},setClipDelete:fn=>{clips.deleteStorage=fn},suppliers,snapshot,processMedia,feed,validConfig,setConfig:v=>config=v,setIdentity:(id,key,invite)=>{roomId=id;sourceKey=key;lastInvitation=invite},prepareRecovery:()=>{config.viewerResume=true;viewerSessionKey='K'.repeat(43);lastInvitation='http://localhost/#room=rrrrrrrrrrrrrrrrrrrrrr&join='+('J'.repeat(43))+'&source='+('A'.repeat(43));},scheduleRecovery,cancelRecovery,recoverNow:()=>joinInvitation(lastInvitation,true,{recovery:true,epoch:recoveryEpoch}),getIntent:()=>wantsPlay,testDeliveryHold:(overrides,testRole)=>{if(testRole!==undefined)role=testRole;window.__holdDescriptors??={};for(const [k,v] of Object.entries(overrides)){window.__holdDescriptors[k]??=Object.getOwnPropertyDescriptor(viewer,k);Object.defineProperty(viewer,k,{value:v,configurable:true})}renderStreamControls()},restoreDeliveryViewer:()=>{for(const [k,v] of Object.entries(window.__holdDescriptors||{}))Object.defineProperty(viewer,k,v)}};`,resolveDir:process.cwd()+'/src',sourcefile:'app.ts',loader:'ts'},bundle:true,platform:'node',format:'esm',write:false,alias:{punycode:'punycode/'},plugins:[{name:'app-boundaries',setup(b){b.onResolve({filter:/^\.\//},a=>stubs[a.path]?{path:a.path,namespace:'stub'}:undefined);b.onLoad({filter:/.*/,namespace:'stub'},a=>({contents:stubs[a.path],loader:'js'}));}}]});
+const built=await build({stdin:{contents:app+`\nwindow.__membershipTest={connectRoom,joinInvitation,cancelPendingRoomEntry,openInvitation,leave,ui,requireRoomName,newListing,getRole:()=>role,setClipRestore:fn=>{clips.restore=fn},setClipDelete:fn=>{clips.deleteStorage=fn},suppliers,snapshot,processMedia,feed,validConfig,setConfig:v=>config=v,setIdentity:(id,key,invite)=>{roomId=id;sourceKey=key;lastInvitation=invite},prepareRecovery:()=>{config.viewerResume=true;viewerSessionKey='K'.repeat(43);lastInvitation='http://localhost/#room=rrrrrrrrrrrrrrrrrrrrrr&join='+('J'.repeat(43))+'&source='+('A'.repeat(43));},scheduleRecovery,cancelRecovery,recoverNow:()=>joinInvitation(lastInvitation,true,{recovery:true,epoch:recoveryEpoch}),getIntent:()=>wantsPlay,testDeliveryHold:(overrides,testRole)=>{if(testRole!==undefined)role=testRole;window.__holdDescriptors??={};for(const [k,v] of Object.entries(overrides)){window.__holdDescriptors[k]??=Object.getOwnPropertyDescriptor(viewer,k);Object.defineProperty(viewer,k,{value:v,configurable:true})}renderStreamControls()},restoreDeliveryViewer:()=>{for(const [k,v] of Object.entries(window.__holdDescriptors||{}))Object.defineProperty(viewer,k,v)}};`,resolveDir:process.cwd()+'/src',sourcefile:'app.ts',loader:'ts'},bundle:true,platform:'node',format:'esm',write:false,alias:{punycode:'punycode/'},plugins:[{name:'app-boundaries',setup(b){b.onResolve({filter:/^\.\//},a=>stubs[a.path]?{path:a.path,namespace:'stub'}:undefined);b.onLoad({filter:/.*/,namespace:'stub'},a=>({contents:stubs[a.path],loader:'js'}));}}]});
 const dataUrl='data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'),tick=()=>new Promise(r=>setTimeout(r,0)),defer=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b});return {promise,resolve,reject}};
 class Element extends EventTarget{after(...nodes){const parent=this.parent;if(!parent)return;let index=parent.children.indexOf(this)+1;for(const node of nodes){if(node.parent){const old=node.parent.children.indexOf(node);if(old>=0){node.parent.children.splice(old,1);if(node.parent===parent&&old<index)index--}}node.parent=parent;parent.children.splice(index++,0,node)}}get parentElement(){return this.parent??null}constructor(){super();this.style=fakeStyle();this.classList=fakeClassList();this.textContent='';this.children=[];this.value='';this.paused=true;this.src='';this.currentSrc='';this.srcObject=null;this.buffered={length:0};this.dataset={};this.attrs={};this.scrollTop=0;this.scrollHeight=0;this.clientHeight=100;}replaceChildren(){this.children=[]}append(...nodes){for(const n of nodes){n.parent=this;this.children.push(n)}}insertBefore(node,reference){node.remove();const index=this.children.indexOf(reference);if(index<0)return this.append(node);node.parent=this;this.children.splice(index,0,node)}remove(){if(this.parent)this.parent.children=this.parent.children.filter(x=>x!==this);this.parent=null}contains(node){return node===this||this.children.some(x=>x.contains(node))}querySelector(selector){if(selector!=='source')return null;for(const child of this.children){if(child.tagName?.toLowerCase()==='source')return child;const nested=child.querySelector?.(selector);if(nested)return nested}return null}get isConnected(){return !!this.parent}getBoundingClientRect(){return {top:0,bottom:100}}hasAttribute(k){return !!this.attrs&&k in this.attrs}toggleAttribute(k,force){this.attrs||={};const on=force??!(k in this.attrs);if(on)this.attrs[k]='';else delete this.attrs[k];return on}setAttribute(k,v){this.attrs[k]=v}getAttribute(k){return k==='src'?(this.attrs[k]??(this.src||null)):(this.attrs[k]??null)}focus(){}cloneNode(){return new Element()}replaceWith(){}removeAttribute(){this.src=''}pause(){this.paused=true}load(){}}
 class Socket extends EventTarget {static OPEN=1;static instances=[];static connecting=false;constructor(url,protocols){super();this.protocols=protocols;this.readyState=Socket.connecting?0:1;this.sent=[];this.welcomed=false;this.revision=0;Socket.instances.push(this)}send(value){this.sent.push(JSON.parse(value))}close(){this.readyState=3}emit(value,raw=false){value={...value};if(!raw&&value.type==='welcome'){if(value.revision===undefined)value.revision=0;if(value.expiresAtMs===undefined)value.expiresAtMs=Date.now()+60000;this.revision=value.revision;this.welcomed=true}else if(!raw&&(value.type==='peer-joined'||value.type==='peer-left')){if(value.revision===undefined)value.revision=this.welcomed?++this.revision:0;else if(this.welcomed&&Number.isSafeInteger(value.revision))this.revision=Math.max(this.revision,value.revision)}const event=new MessageEvent('message',{data:JSON.stringify(value)});this.dispatchEvent(event);this.onmessage?.(event)}}
@@ -440,12 +440,27 @@ test('public selectors suppress private automatic entry while private invitation
 });
 
 
+test('a room is not made without a name, and its owner is told why (ADR-111)',async()=>{
+ const originalLocation=globalThis.location,originalFetch=globalThis.fetch;
+ try{
+  elements.clear();globalThis.window=new EventTarget();window.top=window;window.self=window;globalThis.location=new URL('http://localhost/#host=credential');const creates=[];
+  globalThis.fetch=async (url,init)=>{const path=new URL(url,location.origin).pathname;if(path==='/api/config')return {ok:true,json:async()=>({testMode:false,publicCreation:true,maxPeers:4,signalPath:'/signal',roomChatVersion:1,chatRoomProfile:'semk2-room/1'})};if(path==='/api/directory')return {ok:true,json:async()=>({rooms:[]})};if(path==='/api/rooms')creates.push(init);return {ok:false,json:async()=>({error:'unavailable'})}};
+  await import(dataUrl+'#'+(++n));await tick();
+  elements.get('start-chat').onclick();await tick();await tick();
+  assert.equal(creates.length,0,'no room without a name');
+  assert.match(document.getElementById('home-create-error').textContent,/Give your room a name/);
+  document.getElementById('entry-room-name').value='Room · Nov 26, 14:37';elements.get('start-chat').onclick();await tick();await tick();
+  assert.equal(creates.length,0,'not with a made-up date name either');
+  document.getElementById('entry-room-name').value='Friday film night';elements.get('start-chat').onclick();await tick();await tick();
+  assert.equal(creates.length,1);
+ }finally{globalThis.location=originalLocation;globalThis.fetch=originalFetch}
+});
 test('public creation never sends a host fragment from a mixed public route',async()=>{
  const originalLocation=globalThis.location,originalFetch=globalThis.fetch;
  try{for(const search of ['?publicRoom='+('r'.repeat(22)),'?publicRoom=invalid','']){
   elements.clear();globalThis.window=new EventTarget();window.top=window;window.self=window;globalThis.location=new URL(`http://localhost/${search}#host=credential`);const creates=[];
   globalThis.fetch=async (url,init)=>{const path=new URL(url,location.origin).pathname;if(path==='/api/config')return {ok:true,json:async()=>({testMode:false,publicCreation:true,maxPeers:4,signalPath:'/signal',roomChatVersion:1,chatRoomProfile:'semk2-room/1'})};if(path==='/api/directory')return {ok:true,json:async()=>({rooms:[]})};if(path==='/api/rooms')creates.push(init);return {ok:false,json:async()=>({error:'unavailable'})}};
-  await import(dataUrl+'#'+(++n));await tick();elements.get('start-chat').onclick();await tick();await tick();assert.equal(creates.length,1);assert.equal(creates[0].headers['X-Create-Key'],search?undefined:'credential',search||'private route');
+  await import(dataUrl+'#'+(++n));await tick();document.getElementById('entry-room-name').value='Spain v England';elements.get('start-chat').onclick();await tick();await tick();assert.equal(creates.length,1);assert.equal(creates[0].headers['X-Create-Key'],search?undefined:'credential',search||'private route');
  }}finally{globalThis.location=originalLocation;globalThis.fetch=originalFetch}
 });
 
@@ -661,4 +676,50 @@ test('a keepalive roster repairs missed joins and leaves without disturbing newe
   f.socket.emit({type:'peer-joined',peer:left,revision:5});
   assert.ok(!f.api.suppliers().includes(left.id));
  }finally{await f.close()}
+});
+
+
+test('the authenticated room name updates on membership refresh and ignores an older name',async()=>{
+ const f=await setup('chat');
+ try{
+  f.api.setConfig({testMode:false,maxPeers:4,signalPath:'/signal',membershipPages:1,roomChatVersion:1,chatRoomProfile:'semk2-room/1'});
+  const initial={...welcome(f,[],false),head:null,roomTitle:{name:'Friday film night',revision:1}};
+  f.socket.emit(initial);
+  await f.join;
+  const name=document.getElementById('unified-room-name');
+  assert.equal(name.textContent,'Friday film night');
+  const refresh={type:'membership-refresh',selfId:initial.selfId,revision:0,participants:1,peers:[]};
+  f.socket.emit({...refresh,roomTitle:{name:'Saturday film night',revision:2}});
+  await tick();
+  assert.equal(name.textContent,'Saturday film night');
+  f.socket.emit({...refresh,roomTitle:initial.roomTitle});
+  await tick();
+  assert.equal(name.textContent,'Saturday film night');
+ }finally{await f.close();}
+});
+
+
+test('creation uses the name and visible photo setting from its own surface',async()=>{
+ const f=await setup('chat');
+ try{
+  f.api.setConfig({testMode:false,directoryCover:1,roomChatVersion:1,chatRoomProfile:'semk2-room/1'});
+  const input=id=>document.getElementById(id);
+  input('entry-room-name').value='Home room';
+  input('page-name').value='My lasting page';
+  input('entry-public').checked=true;
+  input('page-list-public').checked=true;
+  input('entry-cover-setting').hidden=false;
+  input('page-cover-setting').hidden=false;
+  input('entry-cover').checked=true;
+  input('page-cover').checked=false;
+  assert.equal(f.api.requireRoomName('entry-room-name'),'Home room');
+  assert.equal(f.api.requireRoomName('page-name'),'My lasting page');
+  assert.equal(f.api.newListing('entry').cover,true);
+  assert.equal(f.api.newListing('page').cover,false);
+  input('page-cover').checked=true;
+  input('page-cover-setting').hidden=true;
+  assert.equal(f.api.newListing('page').cover,false);
+  input('page-name').value='';
+  assert.equal(f.api.requireRoomName('page-name'),undefined,'the other name cannot fill the omitted name');
+ }finally{await f.api.leave();await assert.rejects(f.join);await f.close();}
 });

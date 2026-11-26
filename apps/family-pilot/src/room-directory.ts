@@ -3,6 +3,7 @@ import {joinRequestCards,joinRequestCopy,waitingRequests,type JoinDecision,type 
 import {roomPeopleLabel} from './room-presence';
 import {roomTimeLeft} from './room-home';
 import {parsePublicRoomRoute,privatePageLink} from './public-room-link';
+import {isPlaceholderName,roomEmblem} from './room-name';
 import {directoryJoinLink, directoryAvailabilityLabel, type DirectoryAvailability} from './room-access';
 
 type Host={roomId:string;hostToken:string};
@@ -191,6 +192,7 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
    visible.updated = Date.now();
    visible.metadata.textContent = roomMetadata(visible.room);
    visible.title.textContent = visible.room.title;
+   showEmblem(visible.visual,visible.room.title);
    showDescription(visible.description,visible.room);
    visible.badge.textContent = roomBadge(visible.room);
    updateCover(visible);
@@ -282,6 +284,16 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
    if (version !== navigationVersion) void refresh();
   }
  }
+ /** Until a listed room has a photo, its card shows what the room is for (ADR-111). */
+ const emblems=new WeakMap<HTMLElement,HTMLElement>();
+ function showEmblem(visual:HTMLElement,title:string){
+  let emblem=emblems.get(visual);
+  if(isPlaceholderName(title)){emblem?.remove();emblems.delete(visual);visual.removeAttribute?.('data-emblem');return;}
+  const {symbol,kind}=roomEmblem(title);
+  if(!emblem){emblem=node('span');emblem.className='directory-room-emblem';emblem.setAttribute('aria-hidden','true');visual.append(emblem);emblems.set(visual,emblem);}
+  if(emblem.textContent!==symbol)emblem.textContent=symbol;
+  visual.setAttribute('data-emblem',kind);
+ }
  function renderRoom(room: ListedRoom, isTarget = false) {
   const card=node('article');
   card.className='directory-card directory-room-card';
@@ -295,7 +307,7 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
   const palette = [...room.roomId].reduce((hash,ch)=>(hash*31+ch.charCodeAt(0))>>>0,0)%4;
   visual.setAttribute('data-palette',String(palette));
   visual.setAttribute('data-live',String(!room.availability));
-  const mark=node('span');mark.className='directory-room-mark';mark.setAttribute('aria-hidden','true');const badge=node('span',roomBadge(room));badge.className='directory-room-badge';visual.append(mark,badge);
+  const mark=node('span');mark.className='directory-room-mark';mark.setAttribute('aria-hidden','true');const badge=node('span',roomBadge(room));badge.className='directory-room-badge';visual.append(mark,badge);showEmblem(visual,room.title);
   const visible:VisibleRoom = {card,metadata,title,description,visual,badge,room,updated:Date.now(),present:true,near:!observer};
   visibleRooms.set(room.roomId,visible);
   observed.set(visual,visible);
