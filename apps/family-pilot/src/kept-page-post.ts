@@ -14,6 +14,8 @@ export type SourcePost = {
 };
 export type StoryAccess = {
   clipText:(id:string)=>string;
+  /** Keep recognised speech as 'Transcript' posts. Off in the app since ADR-111. */
+  transcripts?:boolean;
   isPublished:(row:Extract<TimelineItem,{type:'commentary'}>)=>boolean;
   read:(row:TimelineItem,signal:AbortSignal)=>Promise<Uint8Array[]>;
 };
@@ -33,6 +35,8 @@ export function timelinePost(row:TimelineItem,access:StoryAccess):SourcePost|nul
         withdrawn:p.withdrawn||!access.isPublished(row),story:{by:'Room editor',title:p.headline||'',text:p.text}};
     }
     case 'transcript': {
+      // Recognised speech is not a post on the lasting page unless the caller asks for it (ADR-111).
+      if(!access.transcripts)return null;
       const members=row.value.members.filter(m=>m.text.trim()&&m.text!=='[BLANK_AUDIO]');
       if(!members.length)return null;
       return {id:'transcript:'+members[0].id,kind:'transcript',revision:members.map(m=>m.signature).join('.'),

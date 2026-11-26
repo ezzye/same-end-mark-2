@@ -9,12 +9,21 @@ import {
   type ProgrammeStillFrame,type ProgrammeStillImage,
 } from './programme-still-frame';
 
-export const PROGRAMME_STILL_PACING={
+export type ProgrammeStillPacing={openingMs:number; intervalMs:number; afterClipMs:number; adHoldMs:number};
+/** The original cadence: a picture a minute. Kept as the default for callers that pass no pacing. */
+export const PROGRAMME_STILL_PACING:ProgrammeStillPacing=Object.freeze({
   openingMs:22_000,
   intervalMs:60_000,
   afterClipMs:38_000,
   adHoldMs:28_000,
-} as const;
+});
+/** The room's cadence since ADR-111: a picture every 30 seconds, about 64 KB a minute at the 32 KB target. */
+export const RICHER_STILL_PACING:ProgrammeStillPacing=Object.freeze({
+  openingMs:15_000,
+  intervalMs:30_000,
+  afterClipMs:20_000,
+  adHoldMs:28_000,
+});
 const SAMPLE_SPACING_MS=1_300;
 const SAMPLE_MAX_AGE_MS=5_000;
 const PUBLISH_MAX_AGE_MS=42_000;
@@ -38,6 +47,7 @@ type Dependencies={
   wallNow?:()=>number;
   setTimer?:(task:()=>void,delayMs:number)=>Timer;
   clearTimer?:(timer:Timer)=>void;
+  pacing?:ProgrammeStillPacing;
 };
 type Run={
   track:MediaStreamTrack;
@@ -59,6 +69,7 @@ type Run={
 /** One small candidate per beat. Delay publication so timely local advertising
  * evidence can veto the picture, including evidence received after capture. */
 export function createProgrammeStillCapture(deps:Dependencies){
+  const pacing=deps.pacing??PROGRAMME_STILL_PACING;
   const now=deps.now??(()=>performance.now());
   const wallNow=deps.wallNow??Date.now;
   const set=deps.setTimer??setTimeout;
@@ -140,15 +151,15 @@ export function createProgrammeStillCapture(deps:Dependencies){
     const image=await chosen.frame.encode(current);
     if(image&&current()&&now()-chosen.mono<=SAMPLE_MAX_AGE_MS&&wallNow()-chosen.wall<=SAMPLE_MAX_AGE_MS){
       r.pending={...image,mono:chosen.mono,wall:chosen.wall,context:chosen.context,shown:[first.frame.rgb,second.frame.rgb],revision};
-      schedule(r,chosen.mono+PROGRAMME_STILL_PACING.adHoldMs);
+      schedule(r,chosen.mono+pacing.adHoldMs);
     }
   }
   async function tick(r:Run){
     if(!active(r))return;
     const candidate=r.pending;
     const at=now();
-    if(candidate&&at<candidate.mono+PROGRAMME_STILL_PACING.adHoldMs){
-      schedule(r,candidate.mono+PROGRAMME_STILL_PACING.adHoldMs);return;
+    if(candidate&&at<candidate.mono+pacing.adHoldMs){
+      schedule(r,candidate.mono+pacing.adHoldMs);return;
     }
     if(!candidate&&at<r.nextAt){schedule(r,r.nextAt);return}
     if(working||!permitted(r)){
@@ -168,7 +179,7 @@ export function createProgrammeStillCapture(deps:Dependencies){
         };
         if(!current())return;
         const {bytes,width,height,wall,mono,context,shown}=candidate;
-        r.nextAt=Math.max(r.nextAt,at+PROGRAMME_STILL_PACING.intervalMs-PROGRAMME_STILL_PACING.adHoldMs);
+        r.nextAt=Math.max(r.nextAt,at+pacing.intervalMs-pacing.adHoldMs);
         const captionAt=()=>{
           const latest=frameContext(r,mono);
           const sameContext=latest&&latest.title===context?.title&&latest.fixtureNote===context?.fixtureNote&&latest.football===context?.football;
@@ -197,12 +208,12 @@ export function createProgrammeStillCapture(deps:Dependencies){
           await publish();
         }
         if(active(r)){
-          r.earliestCueAt=Math.max(r.earliestCueAt,mono+PROGRAMME_STILL_PACING.intervalMs);
+          r.earliestCueAt=Math.max(r.earliestCueAt,mono+pacing.intervalMs);
           r.recent.push(...shown);
           r.recent=r.recent.slice(-RECENT_COUNT);
         }
       }else{
-        r.nextAt=at+PROGRAMME_STILL_PACING.intervalMs;
+        r.nextAt=at+pacing.intervalMs;
         r.earliestCueAt=Math.max(r.earliestCueAt,at+RETRY_MS);
         await collect(r,r.revision);
       }
@@ -222,7 +233,7 @@ export function createProgrammeStillCapture(deps:Dependencies){
       try{if(track.getSettings().displaySurface==='browser')sample=openProgrammeStillSampler(track)}catch{return}
       if(!sample)return;
       const r:Run={
-        track,source,sample,abort:new AbortController(),nextAt:now()+PROGRAMME_STILL_PACING.openingMs,
+        track,source,sample,abort:new AbortController(),nextAt:now()+pacing.openingMs,
         earliestCueAt:now()+5_000,revision:0,speechFromMs:0,speech:[],adSpeech:[],recent:[],
         removeListeners(){
           track.removeEventListener('ended',end);
@@ -250,7 +261,7 @@ export function createProgrammeStillCapture(deps:Dependencies){
     noteClip(){
       const r=run;
       if(!r)return;
-      r.earliestCueAt=Math.max(r.earliestCueAt,now()+PROGRAMME_STILL_PACING.afterClipMs);
+      r.earliestCueAt=Math.max(r.earliestCueAt,now()+pacing.afterClipMs);
       r.nextAt=Math.max(r.nextAt,r.earliestCueAt);
       invalidate(r);
     },

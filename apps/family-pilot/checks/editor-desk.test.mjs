@@ -769,3 +769,32 @@ test('the sharer\'s chosen programme is offered for a card first, then its cast,
  const none=await desk(body=>result(body),'football',{background:()=>true});
  try{await none.say(['And that is Ada Marlow again down the left.',2000,6000]);await none.until(()=>none.bodies.length>=1);assert.equal(Object.hasOwn(none.bodies[0].context,'suggest'),false);}finally{none.close()}
 });
+
+test('own words: the room never gets the speakers’ recognised words (ADR-111)',async()=>{
+ const said='The goalkeeper has been outstanding tonight. The defence holds firm against everything thrown at it.';
+ const report='The home goalkeeper is the story of the evening so far. The commentators say he has been outstanding tonight.\n\nThe defence in front of him is holding firm as well. Everything thrown at it has been dealt with so far.';
+ // A quote is sent back once, and a second quote is not published.
+ const stubborn=await desk(body=>result(body,{kind:'quote',headline:'On the keeper',significance:2}),'football',{liveText:true,ownWords:true});
+ try{
+  await stubborn.say([said,2000,6000]);await stubborn.until(()=>stubborn.bodies.length===2);
+  assert.match(stubborn.bodies[1].context.revise[0],/Do not copy the speakers/);
+  await new Promise(r=>setTimeout(r,80));assert.equal(stubborn.f.host.list().length,0,'a verbatim post is never published');
+ }finally{stubborn.close()}
+ // Copying the excerpt as an update is caught the same way, and the rewritten report is published.
+ const copied=await desk((body,n)=>result(body,{significance:2,headline:'Keeper in form',...(n===2?{text:report}:{})}),'football',{liveText:true,ownWords:true});
+ try{
+  await copied.say([said,2000,6000]);await copied.until(()=>copied.f.host.list().length===1);
+  assert.equal(copied.bodies.length,2);assert.equal(copied.f.host.list()[0].text,report);
+ }finally{copied.close()}
+ // Without the option the earlier behaviour is unchanged.
+ const old=await desk(body=>result(body,{kind:'quote',headline:'On the keeper',significance:2}),'football',{liveText:true});
+ try{await old.say([said,2000,6000]);await old.until(()=>old.f.host.list().length===1);assert.equal(old.bodies.length,1)}finally{old.close()}
+});
+
+test('own words: a drama host no longer asks for verbatim dialogue posts (ADR-111)',async()=>{
+ const scene='I came here for the letters, and I am not leaving without them tonight.';
+ const own=await desk(body=>({kind:'update',headline:'',significance:1,text:'',model:'deepseek-flash',evidence:[]}),'drama',{ownWords:true});
+ try{await own.say([scene,2000,6000]);await own.until(()=>own.bodies.length>=1);assert.equal(own.bodies[0].context.dialogue,undefined)}finally{own.close()}
+ const old=await desk(body=>({kind:'update',headline:'',significance:1,text:'',model:'deepseek-flash',evidence:[]}),'drama');
+ try{await old.say([scene,2000,6000]);await old.until(()=>old.bodies.length>=1);assert.equal(old.bodies[0].context.dialogue,2)}finally{old.close()}
+});
