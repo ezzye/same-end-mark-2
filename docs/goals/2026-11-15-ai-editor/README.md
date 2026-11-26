@@ -58,6 +58,7 @@ The host may opt to search a published programme listing and select one fixture 
 | 7 | Bandwidth and significance-driven delivery | Viewer Save data released in PR #311 and measured on the public site. Fewer routine clips at the source and human experience comparisons remain open. |
 | — | Two-page browser run (Chromium, real provider) | Chrome and WebKit passed the earlier desktop checks. Firefox recovery now has a [dedicated outage test](../../verification/editor-reconnect-20261115.md). |
 | — | Real capture, local speech recognition and delivery to a physical Android phone | The [first production run](../../verification/editor-desk-mac-release-20261115.md) delivered a signed post. The independent reader flagged a team attribution, addressed by PR #305. |
+| Reporting and names | Viewer feed shows grounded reports and media. The sharer keeps source review and exact programme context helps repair misheard names. | [ADR-112](../../decisions/112-programme-names-for-misheard-names.md) and [ADR-113](../../decisions/113-reporting-not-transcripts-in-the-room.md). The scripted two-browser trial delivered the report, clip and decoded photo and checked the rejected quote, host controls and Catch up. |
 
 ## How the AI path works today
 
@@ -271,3 +272,7 @@ The host can start a film room at the homepage. The drama Editor writes from fre
 ### 20 November 2026 — Background cards and opinions
 
 The [background-card decision and evidence](../../decisions/081-worth-knowing.md) covers Wikipedia lookups grounded in current speech or a selected listing, source credits when sharing, and optional opinions checked against the programme report. The room keeps the main report when the external lookup or opinion check fails.
+
+### 26 November 2026 — Programme names and reporting
+
+Programme lookup checks the selected title and episode before passing verified names to the Editor. Name repair uses the heard words, rejects ambiguous matches and guards actor and character attribution. The shared feed, catch-up and export suppress automatic transcript copy. Signed evidence still supports peer verification, and the sharer can inspect and correct it. The separate model comparisons informed this review. Real programme quality and physical-device playback are measured separately from the scripted candidate.
