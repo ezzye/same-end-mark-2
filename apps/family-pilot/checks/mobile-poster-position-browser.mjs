@@ -80,7 +80,7 @@ try {
     <style>${css}</style>
     <main id="room-feed"><div id="room-stream">
       <ol id="room-timeline"></ol>
-      
+
       <p id="timeline-announcement"></p>
     </div></main>
   `);
