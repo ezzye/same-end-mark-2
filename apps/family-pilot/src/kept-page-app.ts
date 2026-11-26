@@ -6,6 +6,7 @@ import {createKeptPageReplica,type PageReplica} from './kept-page-replica';
 import {openKeptPageStore,createMemoryKeptPageStore,purgeKeptGuestCopy} from './kept-page-store';
 import type {SavedShareHooks} from './saved-post-dialog';
 import {createPageView} from './kept-page-view';
+import type {GridView} from './grid-view';
 import {currentEngine} from './current-engine';
 import type {PostMedia} from './post-media';
 import {createPageContributions,type PageAnswer,type PageAsk} from './page-contribution';
@@ -23,7 +24,7 @@ type Options=StoryAccess & SavedShareHooks & {
   target:(key:string)=>HTMLElement|undefined|null;capture:()=>{id?:string;name:string};
   /** Files other people offer for the owner's page, and the answer to this person's own offer. */
   composerChanged:()=>void;archiveAuthorityChanged?:()=>void;asked:(waiting:readonly PageAsk[])=>void;answered:(answer:PageAnswer)=>void;
-  timeline:HTMLElement;controls:HTMLElement;sound:(player:HTMLMediaElement|null)=>void;muted:()=>boolean;liveMedia:(id:string)=>boolean;
+  timeline:HTMLElement;grid?:GridView;controls:HTMLElement;sound:(player:HTMLMediaElement|null)=>void;muted:()=>boolean;liveMedia:(id:string)=>boolean;
 };
 type ViewOptions=Parameters<typeof createPageView>[0];
 type PageLink=Pick<ViewOptions,'readPost'|'asset'|'assets'|'held'|'reachable'|'change'|'budget'>&{currentDisplay:()=>boolean};
@@ -161,7 +162,7 @@ export function mountKeptPage(o:Options){
       async change(id,kind){await writer?.change({id,kind});await storage();},
       async budget(bytes){await store.setBudget(bytes);try{await writer?.enforceBudget();}finally{await storage();}}};
     shownFor=screenFor(page);ownerScreen=isOwner;
-    view??=createPageView({preserveReading:o.preserveReading,roomId:page.roomId,postLink:o.postLink,archiveOwnWords:o.archiveOwnWords,archiveSharedTarget:o.archiveSharedTarget,list:o.timeline,controls:o.controls,owner:isOwner,
+    view??=createPageView({preserveReading:o.preserveReading,roomId:page.roomId,postLink:o.postLink,archiveOwnWords:o.archiveOwnWords,archiveSharedTarget:o.archiveSharedTarget,list:o.timeline,grid:o.grid,controls:o.controls,owner:isOwner,
       currentDisplay:()=>!!link?.currentDisplay(),
       readPost:async(id,requested)=>await link?.readPost(id,requested)??null,
       asset:async(h,localOnly)=>await link?.asset(h,localOnly)??null,

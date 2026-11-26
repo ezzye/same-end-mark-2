@@ -1,7 +1,10 @@
 // Runs inside each test page before the app. It watches the room feed the way a
 // reader does: a sentence that was on screen, went away and came back is a flash.
 (()=>{
-  const start=performance.now(),seen=new Map(),heights=[],mediaGaps=[];let lastHeight=0,frames=0,longFrames=0,lastFrame=start;
+  if(window.__feedGrid)try{localStorage.setItem('same-end-steady-pages','on')}catch{}
+  const start=performance.now(),seen=new Map(),heights=[],mediaGaps=[];const place=new Map(),moved=[],shiftLog=[];let moves=0,swaps=0,shift=0,shifts=0,feedShift=0;
+  try{new PerformanceObserver(l=>{for(const e of l.getEntries())if(!e.hadRecentInput){shift+=e.value;shifts++;if((e.sources||[]).some(x=>{const n=x.node&&(x.node.nodeType===1?x.node:x.node.parentElement);return n&&n.closest&&n.closest('#room-timeline > li:not(.grid-hold)')}))feedShift+=e.value;if(shiftLog.length<40)shiftLog.push([Math.round(e.startTime),Math.round(e.value*1000)/1000,(e.sources||[]).slice(0,3).map(x=>{const n=x.node&&x.node.nodeType===1?x.node:x.node&&x.node.parentElement;return n?(n.id?'#'+n.id:n.tagName.toLowerCase()+'.'+String(n.className).slice(0,24))+' '+Math.round(x.previousRect.top)+'>'+Math.round(x.currentRect.top):'?'}).join(', ')])}}).observe({type:'layout-shift',buffered:true})}catch{}
+  let lastHeight=0,frames=0,longFrames=0,lastFrame=start;
   const visible=e=>{for(let x=e;x&&x.id!=='room-timeline';x=x.parentElement)if(x.hidden||x.hasAttribute('data-kept-replaced'))return false;const r=e.getBoundingClientRect();return r.height>1&&r.width>1};
   // Only the words of a post count: buttons, status lines and clocks change by design.
   // Words are followed sentence by sentence wherever they sit, so a passage that is
@@ -14,7 +17,7 @@
     const present=new Set();
     for(const row of list.children){
       if(!visible(row))continue;
-      for(const e of row.querySelectorAll(WORDS)){if(e.closest(CHROME)||e.querySelector(WORDS)||!visible(e))continue;for(const k of sentences(e.textContent||''))present.add(k)}
+      for(const e of row.querySelectorAll(WORDS)){if(e.closest(CHROME)||e.querySelector(WORDS)||!visible(e))continue;const top=Math.round(e.getBoundingClientRect().top-list.getBoundingClientRect().top),page=list.dataset.gridPage||'';for(const k of sentences(e.textContent||'')){if(present.has(k))continue;present.add(k);const was=place.get(k);if(was&&was.page===page){if(Math.abs(was.top-top)>4){moves++;if(moved.length<60)moved.push([Math.round(performance.now()-start),k.slice(0,34),was.top,top])}if(was.row!==row)swaps++}place.set(k,{top,row,page})}}
       for(const e of row.querySelectorAll('img,video')){if((e.currentSrc||e.getAttribute('src'))&&visible(e))present.add(mediaKey(row,e))}
     }
     return present;
@@ -59,7 +62,7 @@
     const flashes=[];
     for(const [k,s] of seen)for(let i=1;i<s.log.length-1;i++)if(s.log[i][1]===0&&s.log[i+1][1]===1)flashes.push({words:k,goneAtMs:s.log[i][0],goneForMs:s.log[i+1][0]-s.log[i][0]});
     let shrinks=0;for(let i=1;i<heights.length;i++)if(heights[i][1]<heights[i-1][1]-40)shrinks++;
-    return {sentences:seen.size,flashes,mediaGaps,heldRowsSeen:heldSeen,heldRowsLeft:document.querySelectorAll('#room-timeline > [data-held-row]').length,trace:trace.slice(-220),feedHeightChanges:heights.length,feedShrinks:shrinks,frames,longFrames,
+    return {sentences:seen.size,flashes,moved,shiftLog,grid:document.getElementById('room-timeline')?.dataset.grid||null,gridPage:document.getElementById('room-timeline')?.dataset.gridPage||null,holds:document.querySelectorAll('#room-timeline>.grid-hold').length,moves,swaps,layoutShift:Math.round(shift*1000)/1000,feedShift:Math.round(feedShift*1000)/1000,layoutShifts:shifts,mediaGaps,heldRowsSeen:heldSeen,heldRowsLeft:document.querySelectorAll('#room-timeline > [data-held-row]').length,trace:trace.slice(-220),feedHeightChanges:heights.length,feedShrinks:shrinks,frames,longFrames,
       posts:document.querySelectorAll('#room-timeline > li:not([hidden]):not([data-kept-replaced])').length};
   };
 })();

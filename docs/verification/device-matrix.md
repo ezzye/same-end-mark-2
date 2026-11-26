@@ -20,6 +20,13 @@ cd apps/family-pilot && npm run build
 PILOT_BROWSER="/path/to/Google Chrome for Testing" npm run test:steady
 ```
 
+Steady pages (ADR-109) has the same room with the reader's choice turned on, and fails if a watched passage changes position more than 40 times on any device; the released feed moves each one several hundred times. `npm run test:pages` checks the page view on its own.
+
+```
+PILOT_BROWSER="/path/to/Google Chrome for Testing" npm run test:steady:pages
+PILOT_BROWSER="/path/to/Google Chrome for Testing" npm run test:pages
+```
+
 If the Mac’s process census reaches its diagnostic limit, run the same profiles as two consecutive groups. Use `FEED_DEVICES=sharer,iphone-size,android-slow-3g,macbook` and `FEED_DEVICES=sharer,android-mid,android-edge,windows-laptop`. Other options include `FEED_SECONDS=300` for a longer room, `PILOT_REPORT=/abs/new-file.json` for the full record, or `FEED_HEADLESS=0` to see the browser.
 
 What it does not prove. Every "device" is Chrome on one computer: no Safari, no Firefox, no real phone radio, no separate networks, no TURN. Processor speed is Chrome's own throttle. The link is shaped inside the page, on messages a device sends to peers; receiving is not shaped and packets are not dropped. The generated media and words carry the same signed transport and identity checks as ordinary posts. This is not a live-capture trial.

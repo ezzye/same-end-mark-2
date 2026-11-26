@@ -6,10 +6,11 @@ import {showPostText} from './post-text';
 import {LIMIT} from './kept-page-replica-wire';
 import {STALE_LIMIT_MS} from './feed-display';
 import {SAVED_POST} from './shared-post-reference';
+import type {GridView} from './grid-view';
 
 type Action='keep'|'unkeep'|'remove'|'session';
 type Options=SavedShareHooks & {roomId:string;
- list:HTMLElement; controls:HTMLElement; owner:boolean; preserveReading?:(change:()=>void)=>void;currentDisplay?:()=>boolean;
+ list:HTMLElement; controls:HTMLElement; owner:boolean; grid?:GridView; preserveReading?:(change:()=>void)=>void;currentDisplay?:()=>boolean;
  readPost:(id:string,requested:boolean)=>Promise<Uint8Array|null>;asset:(hash:string,localOnly?:boolean)=>Promise<Uint8Array|null>;
  /** All the parts of one file, in order, or null when some part cannot be had. */
  assets?:(entry:PageEntry,signal:AbortSignal)=>Promise<Uint8Array[]|null>;
@@ -24,7 +25,7 @@ type Card={el:HTMLLIElement;media:HTMLElement;entry:PageEntry;story:PageStory;ur
 type PlaybackRequest={card:Card;abort:AbortController;player?:HTMLMediaElement;resumeWhenVerified?:boolean};
 export function createPageView(o:Options) {
  const preserveReading=o.preserveReading??(change=>change());
- let version=0,closed=false,page:PageManifest|null=null,windowSize=64,playing:HTMLMediaElement|null=null;
+ let version=0,closed=false,page:PageManifest|null=null,windowSize=64,floorId:string|undefined,playing:HTMLMediaElement|null=null;
  // The viewer's choice owns the row, including the wait for its verified bytes.
  let selection:PlaybackRequest|undefined;
  const clipLinks=new Map<string,HTMLButtonElement>();
@@ -40,7 +41,13 @@ export function createPageView(o:Options) {
    e.id===entry.id&&e.hash===entry.hash&&files(e)===files(entry));
  const sharing=savedPostShare({...o,read:o.asset,current:currentEntry});
  function windowEntries(m:PageManifest|null){
-   const visible=m?.entries.slice(-windowSize)??[];
+   let visible=m?.entries.slice(-windowSize)??[];
+   if(o.grid?.enabled()&&m){
+     // On steady pages a post keeps its page for the whole visit, so the window only grows.
+     const from=floorId===undefined?-1:m.entries.findIndex(e=>e.id===floorId);
+     if(from>=0)visible=m.entries.slice(from);
+     floorId=visible[0]?.id;
+   }else floorId=undefined;
    const pinned=[selectedId,selection?.card.entry.id].filter(id=>id&&!visible.some(e=>e.id===id));
    return pinned.length&&m ? m.entries.filter(e=>pinned.includes(e.id)).concat(visible) : visible;
  }
@@ -66,7 +73,9 @@ export function createPageView(o:Options) {
    if(!scrolled){scrolled=true;if(o.archiveSharedTarget().canScroll())element.scrollIntoView({block:'center'});}
  }
  const status=el('p');status.setAttribute('role','status');status.className='small';
- const more=button('Earlier posts',()=>{windowSize+=64;void update(page)});more.hidden=true;
+ const drawEarlier=()=>{windowSize=(page?windowEntries(page).length:windowSize)+64;floorId=undefined;o.grid?.reset();void update(page)};
+ const more=button('Earlier posts',drawEarlier);more.hidden=true;
+ o.grid?.setEarlier(()=>!!page&&windowEntries(page).length<page.entries.length,drawEarlier);
  o.list.after(more);
  const settings=el('details'),summary=el('summary','Page storage'), usage=el('p');
  const label=el('label','Disk budget in GB '),input=el('input');input.type='number';input.min='0.001';input.max='1000';input.step='any';input.value='5';label.append(input);
@@ -108,6 +117,7 @@ export function createPageView(o:Options) {
    return menu;
  }
  const observer=typeof IntersectionObserver==='function'?new IntersectionObserver(items=>{
+   if(o.grid?.autoPictures()===false)return;
    for(const item of items)if(item.isIntersecting){const card=cards.get((item.target as HTMLElement).dataset.savedPost!);if(card)void loadPicture(card);}
  },{rootMargin:'160px'}):undefined;
  const updating='The page is updating. Try again shortly.';
@@ -201,7 +211,7 @@ export function createPageView(o:Options) {
        readiness(card);
        if(retryPictures&&allHeld(card)&&card.story.mime==='image/jpeg'&&card.el.isConnected&&!card.el.hidden&&!card.url){
          const box=card.el.getBoundingClientRect();
-         if(box.bottom>=-160&&box.top<=innerHeight+160)void loadPicture(card);
+         if(o.grid?.autoPictures()!==false&&box.bottom>=-160&&box.top<=innerHeight+160)void loadPicture(card);
        }
      }
    });
@@ -342,7 +352,7 @@ export function createPageView(o:Options) {
  function arrange(){
    if(!page||closed)return;
    let anchor:HTMLElement|null=null;
-   let previousSession:string|null=null,sessionLabel='';
+   let previousSession:string|null=null,sessionLabel='';const pageTitles=new Map<number,string>();
    const visibleRows:HTMLElement[]=[],headings=new Map<HTMLElement,string>();
    // Insert backwards so existing nodes keep their player, focus and draft.
    const entries=windowEntries(page);
@@ -350,6 +360,7 @@ export function createPageView(o:Options) {
    for(let i=0;i<entries.length;i++){
      const e=entries[i],normal=live.get(e.id);
      const saved=cards.get(e.id);
+     o.grid?.claim(e.id,saved?.story.mime?.split('/')[0]??e.kind,[normal,saved?.el].filter(x=>!!x));
      const visiblePoster=normal&&!normal.hidden&&normal.querySelector('figure:not([hidden]) img[data-video-poster][src]');
      const preferFile=!!saved?.story.mime&&(selection?.card===saved||!o.liveMedia(e.id)&&!visiblePoster);
      if(normal)normal.toggleAttribute('data-kept-replaced',preferFile);
@@ -370,10 +381,13 @@ export function createPageView(o:Options) {
        });link.dataset.action='share-saved-post-link';clipLinks.set(e.id,link);}
        if(link.parentElement!==normal)normal.append(link);
      }else clipLinks.get(e.id)?.remove();
+     const steady=!!o.grid?.enabled();
      if(e.sessionId===null||e.sessionId!==previousSession)sessionLabel='';
      else if(anchor)headings.delete(anchor);
      sessionLabel=cached.get(e.hash)?.session||sessionLabel;
-     if(sessionLabel)headings.set(display,sessionLabel);
+     // On steady pages the session is named in the page heading, where its arrival moves nothing.
+     if(sessionLabel&&steady){const at=o.grid!.where(e.id);if(at)pageTitles.set(at.page,sessionLabel);}
+     else if(sessionLabel)headings.set(display,sessionLabel);
      visibleRows.push(display);previousSession=e.sessionId;
      anchor=display;
      if(e.id===selectedId)target=display;
@@ -388,6 +402,9 @@ export function createPageView(o:Options) {
      if(heading.textContent!==label)heading.textContent=label;
      if(!tag)row.prepend(heading);
    }
+   o.grid?.titles(pageTitles);
+   o.grid?.sync();
+   if(target&&selectedId&&!scrolled)o.grid?.reveal(selectedId);
    mark(target);
  }
  function checkReplacements(){
@@ -413,14 +430,14 @@ export function createPageView(o:Options) {
     // A post that changed stays on screen until its new words are in hand (see replace).
     for(const [id,card] of cards){
       const entry=wanted.get(id);
-      if(!entry){card.dispose();cards.delete(id);}
+      if(!entry){card.dispose();cards.delete(id);if(!next?.entries.some(e=>e.id===id))o.grid?.release(id);}
       else if(changed(card,entry))card.waitingSince??=Date.now();
       else card.waitingSince=undefined;
     }
     for(const [id,link] of clipLinks)if(!wanted.has(id)){link.remove();clipLinks.delete(id);}
     for(const [id,menu] of tools)if(!wanted.has(id)){menu.remove();tools.delete(id);}
     const hashes=new Set(entries.map(e=>e.hash));for(const hash of cached.keys())if(!hashes.has(hash))cached.delete(hash);
-    more.hidden=!next||next.entries.length<=windowSize;
+    more.hidden=!next||next.entries.length<=windowSize||!!o.grid?.enabled();
    });
    checkReplacements();
    for(const e of [...entries].reverse()){
@@ -431,7 +448,7 @@ export function createPageView(o:Options) {
      else if(changed(shown,e)){const next=story;preserveReading(()=>replace(shown,e,next));}
      const card=cards.get(e.id)!;
      if(story.mime==='image/jpeg'&&card.el.isConnected&&!card.el.hidden&&!card.url){
-       const box=card.el.getBoundingClientRect();if(box.bottom>=-160&&box.top<=innerHeight+160)void loadPicture(card);
+       const box=card.el.getBoundingClientRect();if(o.grid?.autoPictures()!==false&&box.bottom>=-160&&box.top<=innerHeight+160)void loadPicture(card);
      }
      // Publish readable content as it arrives, independently of older clips.
      if(!live.has(e.id)&&!cards.get(e.id)!.el.isConnected)preserveReading(arrange);
@@ -443,5 +460,5 @@ export function createPageView(o:Options) {
    playVideo(id:string){const card=savedVideo(id);if(!card||!allHeld(card)&&!o.reachable())return false;void playSaved(card);return true;},
    words(id:string){const card=cards.get(id);return card?[card.story.title,card.story.text].filter(Boolean).join(' '):undefined;},
    live(nodes:Map<string,HTMLElement>){live=nodes;liveAuthority();arrange();},
-   close(){clearTimeout(replacementTimer);for(const row of inactiveLive)if(!('heldRow' in row.dataset))row.inert=false;inactiveLive.clear();closed=true;version++;searchEpoch++;sharing.close();mark();observer?.disconnect();pause();for(const c of cards.values())c.dispose();for(const menu of tools.values())menu.remove();for(const link of clipLinks.values())link.remove();for(const e of live.values()){e.removeAttribute('data-kept-replaced');e.querySelector(':scope > .kept-session')?.remove();}more.remove();o.controls.replaceChildren();o.controls.hidden=true;}};
+   close(){o.grid?.setEarlier();clearTimeout(replacementTimer);for(const row of inactiveLive)if(!('heldRow' in row.dataset))row.inert=false;inactiveLive.clear();closed=true;version++;searchEpoch++;sharing.close();mark();observer?.disconnect();pause();for(const c of cards.values())c.dispose();for(const menu of tools.values())menu.remove();for(const link of clipLinks.values())link.remove();for(const e of live.values()){e.removeAttribute('data-kept-replaced');e.querySelector(':scope > .kept-session')?.remove();}more.remove();o.controls.replaceChildren();o.controls.hidden=true;}};
 }

@@ -53,7 +53,9 @@ const safe = error => String(error?.message ?? error).split(/[\r\n]/, 1)[0]
   .replace(/(?:https?|wss?):\/\/[^\s)]+/g, '[URL]').replace(/[A-Za-z0-9_-]{22,}/g, '[id]').slice(0, 240);
 const marker = (kind, index, words) => `Steady ${run} ${kind} ${index}, ${words}.`;
 const renderedRows = '#room-timeline > li:not([data-kept-replaced])';
-const row = (page, words) => page.locator(renderedRows + ':visible').filter({hasText: words}).first();
+// FEED_GRID=1 runs every page with steady pages on (ADR-109). A post can then be on a page that is not showing.
+const grid = process.env.FEED_GRID === '1', there = grid ? {state: 'attached'} : undefined;
+const row = (page, words) => page.locator(renderedRows + (grid ? '' : ':visible')).filter({hasText: words}).first();
 
 async function open(name, url) {
   const {cpu, kbps, latencyMs, ...shape} = DEVICES[name];
@@ -71,7 +73,7 @@ async function open(name, url) {
     report.errors.push(`${name}: unexpected WebSocket destination`);
     return socket.close();
   });
-  await context.addInitScript({content: `window.__feedLink=${JSON.stringify({kbps, latencyMs})};\n${probe}`});
+  await context.addInitScript({content: `window.__feedGrid=${grid};window.__feedLink=${JSON.stringify({kbps, latencyMs})};\n${probe}`});
   const page = await context.newPage();
   pages.set(name, page);
   page.setDefaultTimeout(timeout);
@@ -196,13 +198,13 @@ try {
   const editor = marker('editor', 0, 'the studio opens its programme with the crowd waiting for play') +
     ' The referee checks the ball before the teams begin.';
   await post(host, seed);
-  await row(host, seed).locator('.kept-actions').waitFor();
+  await row(host, seed).locator('.kept-actions').waitFor(there);
 
   stage = 'write and verify the signed media and Editor fixtures';
   const witness = await open(readers[0], invite);
   await Promise.all([ready(host), ready(witness)]);
   assert(await publishTranscript(host, transcript, 0), 'The signed transcript is missing');
-  await row(host, transcript).locator('.kept-actions').waitFor();
+  await row(host, transcript).locator('.kept-actions').waitFor(there);
   const other = marker('transcript', 1, 'blue shirts are taking their positions in the field');
   assert(await publishTranscript(host, other, 7500), 'The signed Editor evidence is missing');
   // The Editor cites one source, leaving a separate earlier transcript for late readers.
@@ -217,9 +219,9 @@ try {
     return true;
   }, {editor, text: marker('transcript', 2, 'the referee checks the ball just before the opening'), run});
   assert(editorialPosted, 'The Editor fixture has no signed source');
-  await row(host, editor).locator('.kept-actions').waitFor();
+  await row(host, editor).locator('.kept-actions').waitFor(there);
   assert(await publishPhoto(host, picture, '#365844'), 'The signed room photo is missing');
-  await row(host, picture).locator('.kept-actions').waitFor();
+  await row(host, picture).locator('.kept-actions').waitFor(there);
   const clipId = await host.evaluate(async ({parts, clip}) => (await window.sameEndPilotTest.publishFixtureClip(
     parts.map(part => ({...part, bytes: Uint8Array.from(part.bytes)})), 4000, clip))?.clipId,
   {parts: generatedMovie(), clip});
@@ -233,7 +235,7 @@ try {
     const page = pages.get(name);
     await ready(page);
     for (const [kind, words] of [['chat',seed],['transcript',transcript],['Editor',editor],['photo',picture]]) {
-      await row(page, words).waitFor().catch(error=>{throw Error(name+': '+kind+' content did not arrive: '+safe(error));});
+      await row(page, words).waitFor(there).catch(error=>{throw Error(name+': '+kind+' content did not arrive: '+safe(error));});
     }
     await page.waitForFunction(id => [...document.querySelectorAll('#room-timeline > li')]
       .some(row => !row.hidden && !row.hasAttribute('data-kept-replaced') &&
@@ -279,10 +281,10 @@ try {
   stage = 'verify the latest signed post arrives and the original posts remain';
   const final = marker('chat', 'final', 'the closing update reaches every returning browser');
   await post(host, final);
-  await row(host, final).locator('.kept-actions').waitFor();
+  await row(host, final).locator('.kept-actions').waitFor(there);
   await Promise.all(chosen.map(async name => {
     const page = pages.get(name);
-    for (const words of [seed, editor, picture, final]) await row(page, words).waitFor();
+    for (const words of [seed, editor, picture, final]) await row(page, words).waitFor(there);
     assert(connections.get(name).heads > 0, `${name}: no confirmed page checks were observed`);
   }));
   await sleep(settleMs);
@@ -290,6 +292,8 @@ try {
   for (const [name, watched] of Object.entries(report.devices)) {
     assert(watched.frames > 10 && watched.sentences >= 5, `${name}: the probe did not observe enough feed data`);
     assert.equal(watched.flashes.length, 0, `${name}: visible feed content disappeared and returned`);
+    // On steady pages a post keeps its position. The allowance covers words still being added to a post above.
+    if (grid) assert(watched.grid && watched.moves <= 40, `${name}: posts moved ${watched.moves} times on steady pages`);
   }
 
   stage = 'remove a signed post while readers are online';
@@ -326,7 +330,7 @@ report.passed = !failure && !report.errors.length;
 report.failure = failure ?? report.errors[0] ?? null;
 await writeFile(reportPath, JSON.stringify(report, null, 2) + '\n', {flag: 'wx', mode: 0o600});
 for (const [name, device] of Object.entries(report.devices)) {
-  console.log(`${name}: ${device.posts} posts, ${device.sentences} passages watched, ${device.flashes.length} flashes, ${device.heldRowsSeen} held rows`);
+  console.log(`${name}: ${device.posts} posts, ${device.sentences} passages watched, ${device.flashes.length} flashes, ${device.moves} moves, ${device.swaps} swaps, layout shift ${device.layoutShift} (${device.feedShift} from posts), ${device.heldRowsSeen} held rows`);
 }
 console.log(report.passed ? 'PASS: signed posts survived coordinator cuts and online removal propagated' : `FAIL: ${report.failure}`);
 process.exitCode = report.passed ? 0 : 1;

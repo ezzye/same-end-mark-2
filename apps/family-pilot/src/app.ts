@@ -184,6 +184,8 @@ import {createRoomTimeline} from './room-timeline';
 import {buildReceivedRecap} from './received-recap';
 import {createCatchUpView} from './catch-up-view';
 import {createTimelineView} from './timeline-view';
+import {chooseTemplate} from './grid-page';
+import {createGridView} from './grid-view';
 import {createClipRoom} from './clip-room';
 import {createEarlyDescription} from './early-description';
 import {startChatKeepalive} from './chat-keepalive';
@@ -4805,8 +4807,23 @@ timelineView.setShareClip((card,kind,imageId)=>{
 
 $<HTMLInputElement>('clip-export-opt-in').onchange=()=>{if($<HTMLInputElement>('clip-export-opt-in').checked)return;const generation=session;void(async()=>{for(let n=0;n<4&&generation===session&&!$<HTMLInputElement>('clip-export-opt-in').checked;n++){if(await exportPermissions.revokeAll())return;await new Promise(resolve=>setTimeout(resolve,500))}})()};
 
+// Steady pages (ADR-109): a reader's choice, kept on the device. The page template is fixed for the visit.
+const STEADY_PAGES='same-end-steady-pages';
+const feedGrid=createGridView({list:$('room-timeline'),move:target=>directorScroll.move(target,'start'),template:(()=>{
+ const n=navigator as Navigator&{deviceMemory?:number;connection?:{downlink?:number;effectiveType?:string;saveData?:boolean}};
+ return chooseTemplate({memoryGb:n.deviceMemory,cores:n.hardwareConcurrency,downlinkMbps:n.connection?.downlink,effectiveType:n.connection?.effectiveType,saveData:n.connection?.saveData});
+})()});
+timelineView.setPlaceRows(feedGrid.sync);
+{
+ const choice=$<HTMLInputElement>('steady-pages');
+ const stored=()=>{try{return localStorage.getItem(STEADY_PAGES)==='on'}catch{return false}};
+ const apply=(value:boolean)=>{choice.checked=value;if(value)feedGrid.enable();else feedGrid.disable();renderTimeline()};
+ choice.onchange=()=>{try{localStorage.setItem(STEADY_PAGES,choice.checked?'on':'off')}catch{}apply(choice.checked)};
+ choice.checked=stored();if(choice.checked)feedGrid.enable();
+ $('timeline-latest').addEventListener('click',()=>feedGrid.latest());
+}
 keptPage=mountKeptPage({
- preserveReading:timelineView.layoutMedia,
+ grid:feedGrid,preserveReading:timelineView.layoutMedia,
  controlOrigin,engine:()=>engine,peers:()=>[...chatReady],send:(peer,raw)=>roomMessages.send(peer,raw),
  // Only the authenticated owner token for this page epoch can receive the host role.
  ownerPeer:()=>role==='viewer'&&currentPageConnection()?.roomId===roomId&&currentPageConnection()?.sourceKey===sourceKey&&localSocialPlaybackCurrent()
