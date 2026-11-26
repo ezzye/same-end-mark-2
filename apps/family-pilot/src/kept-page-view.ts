@@ -10,7 +10,7 @@ import type {GridView} from './grid-view';
 
 type Action='keep'|'unkeep'|'remove'|'session';
 type Options=SavedShareHooks & {roomId:string;
- list:HTMLElement; controls:HTMLElement; owner:boolean; grid?:GridView; preserveReading?:(change:()=>void)=>void;currentDisplay?:()=>boolean;
+ list:HTMLElement; controls:HTMLElement; owner:boolean; grid:GridView; preserveReading?:(change:()=>void)=>void;currentDisplay?:()=>boolean;
  readPost:(id:string,requested:boolean)=>Promise<Uint8Array|null>;asset:(hash:string,localOnly?:boolean)=>Promise<Uint8Array|null>;
  /** All the parts of one file, in order, or null when some part cannot be had. */
  assets?:(entry:PageEntry,signal:AbortSignal)=>Promise<Uint8Array[]|null>;
@@ -25,7 +25,7 @@ type Card={el:HTMLLIElement;media:HTMLElement;entry:PageEntry;story:PageStory;ur
 type PlaybackRequest={card:Card;abort:AbortController;player?:HTMLMediaElement;resumeWhenVerified?:boolean};
 export function createPageView(o:Options) {
  const preserveReading=o.preserveReading??(change=>change());
- let version=0,closed=false,page:PageManifest|null=null,windowSize=64,playing:HTMLMediaElement|null=null;
+ let version=0,closed=false,page:PageManifest|null=null,playing:HTMLMediaElement|null=null;
  let entriesById=new Map<string,PageEntry>();
  // The viewer's choice owns the row, including the wait for its verified bytes.
  let selection:PlaybackRequest|undefined;
@@ -43,8 +43,7 @@ export function createPageView(o:Options) {
  const sharing=savedPostShare({...o,read:o.asset,current:currentEntry});
  function windowEntries(m:PageManifest|null){
    if(!m)return [];
-   const grid=o.grid;
-   const visible=grid?.enabled()?grid.shownIds().flatMap(id=>{const e=entriesById.get(id);return e?[e]:[]}):m.entries.slice(-windowSize);
+   const visible=o.grid.shownIds().flatMap(id=>{const e=entriesById.get(id);return e?[e]:[]});
    const pinned=[selectedId,selection?.card.entry.id].filter(id=>id&&!visible.some(e=>e.id===id));
    return pinned.length&&m ? m.entries.filter(e=>pinned.includes(e.id)).concat(visible) : visible;
  }
@@ -70,16 +69,13 @@ export function createPageView(o:Options) {
    if(!scrolled){
      scrolled=true;
      if(o.archiveSharedTarget().canScroll()){
-       if(selectedId)o.grid?.reveal(selectedId);
+       if(selectedId)o.grid.reveal(selectedId);
        element.scrollIntoView({block:'center'});
      }
    }
  }
  const status=el('p');status.setAttribute('role','status');status.className='small';
- const drawEarlier=()=>{windowSize+=64;void update(page)};
- const more=button('Earlier posts',drawEarlier);more.hidden=true;
- o.grid?.onPageChange(()=>void update(page));
- o.list.after(more);
+ o.grid.onPageChange(()=>void update(page));
  const settings=el('details'),summary=el('summary','Page storage'), usage=el('p');
  const label=el('label','Disk budget in GB '),input=el('input');input.type='number';input.min='0.001';input.max='1000';input.step='any';input.value='5';label.append(input);
  const save=button('Save disk budget',()=>{const value=input.valueAsNumber;if(!input.reportValidity()||!Number.isFinite(value))return;execute(()=>o.budget(Math.round(value*1e9)));});
@@ -120,7 +116,7 @@ export function createPageView(o:Options) {
    return menu;
  }
  const observer=typeof IntersectionObserver==='function'?new IntersectionObserver(items=>{
-   if(o.grid?.autoPictures()===false)return;
+   if(!o.grid.autoPictures())return;
     for(const item of items)if(item.isIntersecting&&item.intersectionRect.width>0){
       const card=cards.get((item.target as HTMLElement).dataset.savedPost!);if(card)void loadPicture(card);
     }
@@ -216,7 +212,7 @@ export function createPageView(o:Options) {
        readiness(card);
        if(retryPictures&&allHeld(card)&&card.story.mime==='image/jpeg'&&card.el.isConnected&&!card.el.hidden&&!card.url){
          const box=card.el.getBoundingClientRect();
-         if(o.grid?.autoPictures()!==false&&box.height>0&&box.bottom>=-160&&box.top<=innerHeight+160)void loadPicture(card);
+         if(o.grid.autoPictures()&&box.height>0&&box.bottom>=-160&&box.top<=innerHeight+160)void loadPicture(card);
        }
      }
    });
@@ -356,17 +352,13 @@ export function createPageView(o:Options) {
  }
  function arrange(){
    if(!page||closed)return;
-   const steady=!!o.grid?.enabled();
-   let anchor:HTMLElement|null=null;
    let previousSession:string|null=null,sessionLabel='';const pageTitles=new Map<number,string>();
-   const visibleRows:HTMLElement[]=[],headings=new Map<HTMLElement,string>();
-   // Insert backwards so existing nodes keep their player, focus and draft.
    const entries=windowEntries(page);
    let target:HTMLElement|undefined;
    for(let i=0;i<entries.length;i++){
      const e=entries[i],normal=live.get(e.id);
      const saved=cards.get(e.id);
-     o.grid?.claim(e.id,saved?.story.mime?.split('/')[0]??e.kind,[normal,saved?.el].filter(x=>!!x));
+     o.grid.claim(e.id,saved?.story.mime?.split('/')[0]??e.kind,[normal,saved?.el].filter(x=>!!x));
      const visiblePoster=normal&&!normal.hidden&&normal.querySelector('figure:not([hidden]) img[data-video-poster][src]');
      const preferFile=!!saved?.story.mime&&(selection?.card===saved||!o.liveMedia(e.id)&&!visiblePoster);
      if(normal)normal.toggleAttribute('data-kept-replaced',preferFile);
@@ -374,13 +366,8 @@ export function createPageView(o:Options) {
      if(saved&&display!==saved.el)saved.el.hidden=true;
      if(!display)continue;
      if(saved&&display===saved.el)saved.el.hidden=false;
-     if(steady){
-       if(display.parentElement!==o.list)o.list.append(display);
-     }else if(display.parentElement!==o.list||display.nextElementSibling!==anchor){
-       const container=o.list as HTMLElement&{moveBefore?:(node:Node,before:Node|null)=>void};
-       if(container.moveBefore&&display.parentElement===container)container.moveBefore(display,anchor);
-       else if(!display.contains(document.activeElement)&&!(playing&&display.contains(playing))&&!display.querySelector('video[src],audio[src]'))container.insertBefore(display,anchor);
-     }
+     // The grid puts every row in its place.
+     if(display.parentElement!==o.list)o.list.append(display);
      if(e.kind==='clip'&&saved&&normal&&display===normal){
        let link=clipLinks.get(e.id);
        if(!link){link=button('Share post link',()=>{
@@ -390,27 +377,15 @@ export function createPageView(o:Options) {
        if(link.parentElement!==normal)normal.append(link);
      }else clipLinks.get(e.id)?.remove();
      if(e.sessionId===null||e.sessionId!==previousSession)sessionLabel='';
-     else if(anchor)headings.delete(anchor);
      sessionLabel=cached.get(e.hash)?.session||sessionLabel;
-     // On steady pages the session is named in the page heading, where its arrival moves nothing.
-     if(sessionLabel&&steady){const at=o.grid!.where(e.id);if(at)pageTitles.set(at.page,sessionLabel);}
-     else if(sessionLabel)headings.set(display,sessionLabel);
-     visibleRows.push(display);previousSession=e.sessionId;
-     anchor=display;
+     // The session is named in the page heading, where its arrival moves nothing.
+     if(sessionLabel){const at=o.grid.where(e.id);if(at)pageTitles.set(at.page,sessionLabel);}
+     previousSession=e.sessionId;
      if(e.id===selectedId)target=display;
      if(o.owner){const menu=actions(e);if(menu.parentElement!==display)display.append(menu);}
    }
-   // Move a session heading to the newest visible card in one layout, even when
-   // its live chat row arrives before the saved copy containing the session name.
-   for(const row of visibleRows){
-     const label=headings.get(row),tag=row.querySelector<HTMLElement>(':scope > .kept-session');
-     if(!label){tag?.remove();continue;}
-     const heading=tag??el('p');heading.className='kept-session';
-     if(heading.textContent!==label)heading.textContent=label;
-     if(!tag)row.prepend(heading);
-   }
-   o.grid?.titles(pageTitles);
-   o.grid?.sync([]);
+   o.grid.titles(pageTitles);
+   o.grid.sync([]);
    mark(target);
  }
  function checkReplacements(){
@@ -431,7 +406,7 @@ export function createPageView(o:Options) {
    const generation=++version;
    if(page?.hash!==next?.hash)entriesById=new Map(next?.entries.map(e=>[e.id,e]));
    page=next;sharedEntry(next);if(!next)mark();
-   preserveReading(()=>o.grid?.setEntries(next?.entries??[],live));
+   preserveReading(()=>o.grid.setEntries(next?.entries??[],live));
    const entries=windowEntries(next),wanted=new Map(entries.map(e=>[e.id,e]));
    const scope=(next?.hash??'')+' '+entries.map(e=>e.id).join(' ');
    if(scope!==inventoryScope){inventoryScope=scope;availability();}else authorityChanged();
@@ -446,8 +421,7 @@ export function createPageView(o:Options) {
     for(const [id,link] of clipLinks)if(!wanted.has(id)){link.remove();clipLinks.delete(id);}
     for(const [id,menu] of tools)if(!wanted.has(id)){menu.remove();tools.delete(id);}
     const hashes=new Set(entries.map(e=>e.hash));for(const hash of cached.keys())if(!hashes.has(hash))cached.delete(hash);
-    more.hidden=!next||next.entries.length<=windowSize||!!o.grid?.enabled();
-    o.grid?.sync([]);
+    o.grid.sync([]);
    });
    checkReplacements();
    for(const e of [...entries].reverse()){
@@ -458,11 +432,11 @@ export function createPageView(o:Options) {
      else if(changed(shown,e)){const next=story;preserveReading(()=>replace(shown,e,next));}
      const card=cards.get(e.id)!;
      if(story.mime==='image/jpeg'&&card.el.isConnected&&!card.el.hidden&&!card.url){
-       const box=card.el.getBoundingClientRect();if(o.grid?.autoPictures()!==false&&box.height>0&&box.bottom>=-160&&box.top<=innerHeight+160)void loadPicture(card);
+       const box=card.el.getBoundingClientRect();if(o.grid.autoPictures()&&box.height>0&&box.bottom>=-160&&box.top<=innerHeight+160)void loadPicture(card);
      }
      // Publish readable content as it arrives, independently of older clips.
      const native=live.get(e.id);
-     if(!card.el.isConnected&&(!native||o.grid?.enabled()&&(native.hidden||native.hasAttribute('data-kept-replaced'))))preserveReading(arrange);
+     if(!card.el.isConnected&&(!native||(native.hidden||native.hasAttribute('data-kept-replaced'))))preserveReading(arrange);
    }
    if(generation===version)preserveReading(arrange);
  }
@@ -472,8 +446,8 @@ export function createPageView(o:Options) {
    words(id:string){const card=cards.get(id);return card?[card.story.title,card.story.text].filter(Boolean).join(' '):undefined;},
    live(nodes:Map<string,HTMLElement>){
      live=nodes;liveAuthority();
-     for(const [id,node] of live){const entry=entriesById.get(id);if(entry)o.grid?.claim(id,entry.kind,[node]);}
+     for(const [id,node] of live){const entry=entriesById.get(id);if(entry)o.grid.claim(id,entry.kind,[node]);}
      arrange();
    },
-   close(){o.grid?.onPageChange();clearTimeout(replacementTimer);for(const row of inactiveLive)if(!('heldRow' in row.dataset))row.inert=false;inactiveLive.clear();closed=true;version++;searchEpoch++;sharing.close();mark();observer?.disconnect();pause();for(const c of cards.values())c.dispose();for(const menu of tools.values())menu.remove();for(const link of clipLinks.values())link.remove();for(const e of live.values()){e.removeAttribute('data-kept-replaced');e.querySelector(':scope > .kept-session')?.remove();}more.remove();o.controls.replaceChildren();o.controls.hidden=true;}};
+   close(){o.grid.onPageChange();clearTimeout(replacementTimer);for(const row of inactiveLive)if(!('heldRow' in row.dataset))row.inert=false;inactiveLive.clear();closed=true;version++;searchEpoch++;sharing.close();mark();observer?.disconnect();pause();for(const c of cards.values())c.dispose();for(const menu of tools.values())menu.remove();for(const link of clipLinks.values())link.remove();for(const e of live.values()){e.removeAttribute('data-kept-replaced');e.querySelector(':scope > .kept-session')?.remove();}o.controls.replaceChildren();o.controls.hidden=true;}};
 }

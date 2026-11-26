@@ -56,7 +56,7 @@ export async function checkSocialVideoIntent({page, touch, companion, settleScro
   await setup(page, get, companion, retry, settleScroll);
   const listen = row.getByRole('button', {name: 'Play audio', exact: true});
   if (companion === 'audio') await listen.waitFor();
-  if (companion === 'picture') await row.getByRole('button', {name: /^Show picture:/}).waitFor();
+  if (companion === 'picture') await row.getByRole('button', {name: /^Open image:/}).waitFor();
   await row.getByRole('button', {name: 'Share', exact: true}).waitFor();
   await row.getByRole('button', {name: 'Reply', exact: true}).waitFor();
   const status = page.locator('#stream-status');

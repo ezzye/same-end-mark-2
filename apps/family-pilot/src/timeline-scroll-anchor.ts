@@ -31,9 +31,7 @@ export function captureTimelineScroll(container:HTMLElement,candidates:readonly 
   const columnRight=Math.min(right,Number.isFinite(bounds.right)?bounds.right:viewport.innerWidth);
   const centreX=columnRight>columnLeft?(columnLeft+columnRight)/2:viewport.innerWidth/2;
   const panel=container.closest('#session-panel'),hit=doc.elementFromPoint(centreX,centre);
-  const latest=doc.getElementById?.('timeline-latest');
-  const hitFloatingControl=latest?.dataset?.floating==='true'&&(hit===latest||!!hit&&latest.contains(hit));
-  if(!hitFloatingControl&&!willDisappear(hit)){
+  if(!willDisappear(hit)){
    const inPanel=!!hit&&!!panel?.contains(hit);
    const structural=hit?.matches?.('#session-panel,#room-main,#room-feed,#room-stream,#room-rail,#room-timeline');
    // A retained row is still readable, even while inert makes hit testing skip it.
@@ -43,11 +41,7 @@ export function captureTimelineScroll(container:HTMLElement,candidates:readonly 
    const external=surface==='document'&&inPanel&&hit&&!container.contains(hit)&&!structural&&!isPersistentComposerControl(container,hit)?hit:undefined;
    const node=row||external,rect=node?.getBoundingClientRect();
    const centreReader=node?.isConnected&&rect&&rect.height>0&&rect.top<=centre&&rect.bottom>=centre?{node,rect}:undefined;
-   // A wheel can leave the floating Latest button focused. In a gap between
-   // cards, preserve nearby reading content rather than that fixed control.
-   const keepNearbyReader=inPanel&&structural&&!!chosen&&latest?.dataset?.floating==='true'&&
-    (active===latest||!!active&&latest.contains(active))&&viewport.getComputedStyle(latest).position==='fixed';
-   if(centreReader||!keepNearbyReader)chosen=centreReader;
+   chosen=centreReader;
    anchorFromCentre=!!centreReader;
    // A session heading can move within the card. The paragraph under the
    // reader stays the visual reference while the card remains its identity.
@@ -104,18 +98,6 @@ export function restoreTimelineScroll(snapshot:Snapshot,added:boolean,readerInte
  // panned the visual viewport. Use the captured page position as the absolute
  // baseline so that collapsing that offset does not move the reader backwards.
  viewport.scrollTo({left:viewport.scrollX,top:position+delta,behavior:'instant'});return viewport.scrollY;
-}
-
-/** Explicit Latest uses the actual scroll surface; it is a user-requested move. */
-export function scrollTimelineLatest(container:HTMLElement,edge:TimelineEdge='end'):{surface:'document'|'element';position:number}|undefined {
- const viewport=container.ownerDocument?.defaultView;if(!viewport)return;
- const overflow=viewport.getComputedStyle(container).overflowY;
- const target=edge==='start'?container.firstElementChild:container.lastElementChild;
- if(container.scrollHeight>container.clientHeight&&['auto','scroll','overlay'].includes(overflow)){
-  container.scrollTop=edge==='start'?0:container.scrollHeight;if(target)correctReadableScroll(container,target as HTMLElement);return {surface:'element',position:container.scrollTop};
- }
- if(!target)return;
- target.scrollIntoView({block:edge,behavior:'instant'});correctReadableScroll(container,target as HTMLElement);return {surface:'document',position:viewport.scrollY};
 }
 
 /** Preserve a specifically selected visible player or editor across a synchronous

@@ -29,5 +29,5 @@ test('later epoch reads and proof preserve the received restored baseline',()=>{
  assert.match(source,/observations\.restore\.restoredEpoch=\{viewer:restoredViewerEpoch,source:restoredSourceEpoch\}/);
  assert.match(source,/observations\.restore\.laterEpoch=\{viewer:viewerEpoch,source:sourceEpoch,expected:acceptedRestoredEpoch\}/);
  assert.match(source,/requireRestoredEpoch\(viewerEpoch,sourceEpoch,acceptedRestoredEpoch\)/);
- assert.match(source,/automaticRecovery:true,epoch:acceptedRestoredEpoch/);
+ assert.match(source,/automaticPreparation:true,trustedPlay:true,epoch:acceptedRestoredEpoch/);
 });

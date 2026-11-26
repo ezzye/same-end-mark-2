@@ -1,4 +1,5 @@
 import {readBrowserRenditionCode,allowedRenditionCodeRequest} from './rendition-browser-assets.mjs';
+import {getAndPlayVideo,openFeedPost,playReadyVideo} from './feed-page-browser-helpers.mjs';
 import {OWNED_RESOURCE_INPUTS} from './owned-resource-inputs.mjs';
 import {PAGE_ASSETS} from '../photo-assets.mjs';
 // Final integration acceptance: generated fictional match only; no programme media.
@@ -18,7 +19,7 @@ const executablePath = process.env.PILOT_BROWSER, version = process.env.PILOT_VE
 assert(executablePath?.startsWith("/") && version && reportPath?.startsWith("/"));
 const digest = (x) => createHash("sha256").update(x).digest("hex");
 const walk = async (dir) => (await readdir(dir, { recursive: true, withFileTypes: true })).filter((x) => x.isFile()).map((x) => (x.parentPath || x.path) + "/" + x.name);
-const files = [...renditionCode.inputPaths,.../* @__PURE__ */ new Set([...await walk("src"), ...await walk("dist"), ...(await readdir(".")).filter((n) => n.endsWith(".mjs") || n.endsWith(".mts")), "infra/aws-control.mjs", "infra/commentary-handler.mjs", "infra/state-store.mjs", "index.html", "package-lock.json", "checks/football-story-browser.mjs", "checks/fixture-wave.mjs", "checks/fixture-wave.test.mjs", "checks/fixture-wave-extended.mjs", "checks/fixture-wave-extended.test.mjs", "checks/fixtures/fictional-football-72s.wav", "checks/fixtures/fictional-football-extended-200s.wav", "../../transcription/vendor/same-end-asr.js", "../../transcription/vendor/same-end-asr.wasm", "checks/owned-resource-browser.mjs", "checks/owned-runtime-census.mjs", "checks/owned-process-memory.mjs", "checks/owned-process-memory.c", "checks/owned-memory-admission.mjs", "checks/audio-now-memory-diagnostics.mjs", ...OWNED_RESOURCE_INPUTS, "checks/owned-browser-safety.mjs", "checks/owned-process-native.c", "checks/owned-process-native-state.mjs", executablePath, process.execPath])];
+const files = [...renditionCode.inputPaths,.../* @__PURE__ */ new Set([...await walk("src"), ...await walk("dist"), ...(await readdir(".")).filter((n) => n.endsWith(".mjs") || n.endsWith(".mts")), "infra/aws-control.mjs", "infra/commentary-handler.mjs", "infra/state-store.mjs", "index.html", "package-lock.json", "checks/football-story-browser.mjs", "checks/feed-page-browser-helpers.mjs", "checks/fixture-wave.mjs", "checks/fixture-wave.test.mjs", "checks/fixture-wave-extended.mjs", "checks/fixture-wave-extended.test.mjs", "checks/fixtures/fictional-football-72s.wav", "checks/fixtures/fictional-football-extended-200s.wav", "../../transcription/vendor/same-end-asr.js", "../../transcription/vendor/same-end-asr.wasm", "checks/owned-resource-browser.mjs", "checks/owned-runtime-census.mjs", "checks/owned-process-memory.mjs", "checks/owned-process-memory.c", "checks/owned-memory-admission.mjs", "checks/audio-now-memory-diagnostics.mjs", ...OWNED_RESOURCE_INPUTS, "checks/owned-browser-safety.mjs", "checks/owned-process-native.c", "checks/owned-process-native-state.mjs", executablePath, process.execPath])];
 const hashes = async () => Object.fromEntries(await Promise.all(files.map(async (n) => [n, digest(await readFile(n))]))), before = await hashes();
 let providerCalls = 0, aiPosts = 0, aiUrl;
 const requests = [], requestTimes = [];
@@ -297,11 +298,8 @@ try {
   }
   for (const p of [host, auto, pictures]) for (const text of ["story-private-marker: What a save.", "story-private-marker: The match is close."]) await p.locator('li[data-entry-type="text"]').filter({ hasText: text }).waitFor({ timeout: 3e4 });
   for (const p of [auto, pictures]) await p.locator('li[data-entry-type="match"]').filter({ hasText: "story-private-marker: Green United press forward." }).waitFor({ timeout: 3e4 });
-  // This fixture typed chat, so explicitly return to watching before assessing automatic goal playback.
-  enter("return-to-watching-after-chat");
-  await auto.evaluate(()=>{const trace=window.returnToWatchingTrace={armed:false,latestTrusted:false,latestAt:null,afterTrustedActions:0};for(const kind of ['click','pointerdown','keydown','wheel'])document.addEventListener(kind,e=>{if(!e.isTrusted)return;if(trace.armed)trace.afterTrustedActions++;if(kind==='click'&&e.target?.closest?.('#timeline-latest')&&!trace.armed){trace.armed=true;trace.latestTrusted=true;trace.latestAt=performance.now()}},{capture:true,passive:true})});
-  const latest=auto.locator('#timeline-latest');assert(await latest.isVisible()&&await latest.isEnabled(),'Go to latest must be visible and enabled');await auto.bringToFront();await latest.click();
-  const returnIntent=await auto.evaluate(()=>({...window.returnToWatchingTrace}));assert(returnIntent.armed&&returnIntent.latestTrusted&&Number.isFinite(returnIntent.latestAt)&&returnIntent.afterTrustedActions===0,'trusted return to watching missing');observations.returnToWatchingAfterChat={intent:'trusted-go-latest',latestTrusted:true,scope:'automatic goal playback after explicit return to watching'};
+  await auto.bringToFront();
+  // Chat intent is preserved while the signed clip is prepared.
   // Require both an overlapping capture window and clip-bound audio evidence.
   enter("goal");
   await auto.waitForFunction(() => [...document.querySelectorAll('li[data-entry-type="clip"]')].some((e) => /audio hint: (?:goal|score)/i.test(e.textContent)), null, { timeout: 11e4 });
@@ -315,30 +313,40 @@ try {
   observations.goalCaptureWindow = { startMs: Math.round(startMs), endMs: Math.round(endMs), durationMs: signedCard.durationMs, expectedGoalMs: [24e3, 36e3], alignmentAllowanceMs: 2e3 };
   assert(startMs <= 38e3 && endMs >= 22e3, "hint-selected clip does not overlap the known fictional goal scene");
   checks.captureOverlapsKnownScene = true;
-  await card(auto, id).waitFor({ timeout: 3e4 });
-  await auto.waitForSelector(`li[data-clip-id="${id}"][data-local=true]`, { timeout: 6e4 });
-  await auto.waitForFunction(() => document.querySelector("#clip-player").currentTime > 0.5, { timeout: 3e4 });
-  const afterGoalIntent=await auto.evaluate(()=>({...window.returnToWatchingTrace}));assert(afterGoalIntent.latestTrusted&&afterGoalIntent.afterTrustedActions===0,"viewer acted between Go to latest and automatic goal playback");observations.returnToWatchingAfterChat.noFurtherViewerActions=true;
-  // Prove the selected automatic video while it is current, before waiting for the independently budgeted picture.
+  const selected=card(auto,id);
+  await selected.locator('button[data-action=play]:not([hidden])').waitFor({state:'attached',timeout:60000});
+  assert(await auto.evaluate(()=>document.querySelector('#clip-player').paused),'prepared video started without Play');
+  await playReadyVideo(auto,selected);
+  observations.goalSelection={trustedPlay:true};
+  await auto.waitForFunction(expected=>{const v=document.querySelector('#clip-player');return v.closest('li[data-clip-id]')?.dataset.clipId===expected&&!v.paused&&v.currentTime>.5},id,{timeout:30000});
+  // Prove the selected video while it is current, before waiting for the separately budgeted picture.
   const sampleGoalVideo=()=>auto.evaluate(expected=>{const v=document.querySelector('#clip-player'),row=v?.closest('li[data-clip-id]'),r=v?.getBoundingClientRect();if(!v||!r)return null;const c=document.createElement('canvas');c.width=160;c.height=90;const x=c.getContext('2d');x.drawImage(v,0,0,160,90);const data=x.getImageData(0,0,160,90).data;let green=0,checksum=0;for(let i=0;i<data.length;i+=4){if(data[i]<100&&data[i+1]>data[i]+10&&data[i+1]>data[i+2]+4)green++;checksum=(checksum+((i/4+1)*(data[i]+3*data[i+1]+7*data[i+2])))%2147483647}return {sameCard:row?.dataset.clipId===expected,connected:v.isConnected,muted:v.muted,paused:v.paused,time:v.currentTime,frames:v.getVideoPlaybackQuality().totalVideoFrames,visible:r.width>0&&r.height>0&&r.bottom>0&&r.top<innerHeight,green,checksum}},id);
   const videoBefore=await sampleGoalVideo();await auto.waitForTimeout(700);const videoAfter=await sampleGoalVideo();
   observations.goalVideoBeforePictureWait={before:videoBefore,after:videoAfter,scope:'selected signed video current and moving before independently budgeted image delivery'};
   assert(videoBefore&&videoAfter&&videoBefore.sameCard&&videoAfter.sameCard&&videoBefore.connected&&videoAfter.connected&&videoBefore.visible&&videoAfter.visible&&videoBefore.muted&&videoAfter.muted&&!videoBefore.paused&&!videoAfter.paused&&videoAfter.time>videoBefore.time&&videoAfter.frames>videoBefore.frames&&videoBefore.green>=1000&&videoAfter.green>=1000&&videoAfter.checksum!==videoBefore.checksum,'selected current video must advance with changing decoded pitch pixels');
-  // Pick a signed frame by its parent binding and offset, then require the DOM
-  // row's version and rendered offset to identify that same frame uniquely.
-  await pictures.waitForFunction(({clipId,hash})=>storyProbe.received.some(m=>['clip-still-card','clip-still-v2-card'].includes(m.type)&&m.clipId===clipId&&m.manifestSha256===hash&&Number.isSafeInteger(m.atMs)),{clipId:id,hash:signedCard.manifest.sha256},{timeout:30000});
-  const still = await pictures.evaluate(({clipId,hash,goalAt})=>storyProbe.received.filter(m=>['clip-still-card','clip-still-v2-card'].includes(m.type)&&m.clipId===clipId&&m.manifestSha256===hash&&Number.isSafeInteger(m.atMs)).sort((a,b)=>Math.abs(a.atMs-goalAt)-Math.abs(b.atMs-goalAt)||a.atMs-b.atMs)[0],{clipId:id,hash:signedCard.manifest.sha256,goalAt:30000-startMs});
-  assert(still&&typeof still.version==='string'&&Number.isSafeInteger(still.atMs)&&still.atMs>=0&&still.atMs<signedCard.durationMs,'selected signed frame metadata invalid');
-  const frameLabel=`Frame ${(still.atMs/1000).toFixed(1)}s into this video`;
-  const imageRow=pictures.locator(`li[data-entry-type="image"][data-parent-clip-id="${id}"][data-still-version="${still.version}"]`).filter({hasText:frameLabel});
-  await imageRow.waitFor({timeout:30000});assert.equal(await imageRow.count(),1,'signed frame offset and version must identify one image row');
-  // Preserve the selected signed row's bounded state before and after the unchanged image wait.
-  const selectedPictureState=()=>imageRow.evaluate((row,expected)=>{const img=row.querySelector('img.clip-picture'),button=row.querySelector('[data-action="picture"]'),text=row.textContent||'',style=img?getComputedStyle(img):null,r=img?.getBoundingClientRect(),records=window.storyProbe?.received||[],outgoing=window.storyProbe?.outgoing||[],matching=records.filter(m=>['clip-still-card','clip-still-v2-card'].includes(m.type)&&m.clipId===expected.clipId&&m.manifestSha256===expected.manifestSha256&&m.version===expected.version&&m.atMs===expected.atMs&&m.imageDescriptor?.infoHash===expected.imageHash),requests=outgoing.filter(m=>['META_REQ','OPEN'].includes(m.op)&&m.hash===expected.imageHash);return {frameMs:expected.atMs,version:expected.version==='semk2-clip-still/1'||expected.version==='semk2-clip-still/2'?expected.version:'other',rowMatchesParent:row.dataset.parentClipId===expected.clipId,rowMatchesVersion:row.dataset.stillVersion===expected.version,frameLabelMatches:text.includes(`Frame ${(expected.atMs/1000).toFixed(1)}s into this video`),matchingSignedMetadata:matching.length,automaticPictures:document.querySelector('#clip-pictures-auto')?.checked??null,sourcePresent:!!img?.getAttribute('src'),imageHidden:img?.hidden??null,imageDisplay:style?.display??null,imageVisibility:style?.visibility??null,imageComplete:img?.complete??null,naturalWidth:img?.naturalWidth??null,naturalHeight:img?.naturalHeight??null,imageRect:r?{top:r.top,bottom:r.bottom,width:r.width,height:r.height}:null,viewportHeight:innerHeight,loadButtonHidden:button?.hidden??null,loadButtonDisabled:button?.getAttribute('aria-disabled')??null,status:/Loading picture/i.test(text)?'loading':/Picture available from a participant/i.test(text)?'available':/Waiting for a picture copy/i.test(text)?'waiting':/Picture unavailable/i.test(text)?'unavailable':'other',matchingPeerRequestCount:requests.length}}, {clipId:id,manifestSha256:signedCard.manifest.sha256,version:still.version,atMs:still.atMs,imageHash:still.imageDescriptor.infoHash});
-  try{observations.selectedPictureBeforeWait=await bounded(selectedPictureState(),3000)}catch{observations.selectedPictureBeforeWait={unavailable:true}}
-  // The policy may defer an aged image for a 30-second recovery slot and then allow up to 60 seconds for delivery. This is a separate, bounded later-picture proof; prior 30-second failures remain failures.
-  const imageWaitStarted=performance.now(),imageCard=imageRow.locator('img.clip-picture[src]');observations.selectedPictureWait={deadlineMs:90000,elapsedMs:null,scope:'later automatic selected-frame delivery, following current video proof'};
-  try{await imageCard.waitFor({timeout:90000})}catch(error){try{observations.selectedPictureAtTimeout=await bounded(selectedPictureState(),3000)}catch{observations.selectedPictureAtTimeout={unavailable:true}}throw error}finally{observations.selectedPictureWait.elapsedMs=Math.round(performance.now()-imageWaitStarted)}
-  observations.selectedPictureAfterWait=await selectedPictureState();assert(observations.selectedPictureAfterWait.rowMatchesParent&&observations.selectedPictureAfterWait.rowMatchesVersion&&observations.selectedPictureAfterWait.frameLabelMatches&&observations.selectedPictureAfterWait.matchingSignedMetadata>0&&observations.selectedPictureAfterWait.matchingPeerRequestCount>0,'selected signed frame must have a matching peer request');
+  // Bind the actual clip poster to the signed still and its peer request.
+  const imageRow=card(pictures,id);
+  await openFeedPost(pictures,imageRow);
+  const imageWaitStarted=performance.now(),imageCard=imageRow.locator('img[data-video-poster][data-poster-id][src]');
+  observations.selectedPictureWait={deadlineMs:90000,elapsedMs:null,scope:'Requested clip poster after independent video proof'};
+  try{await imageCard.waitFor({timeout:90000})}
+  finally{observations.selectedPictureWait.elapsedMs=Math.round(performance.now()-imageWaitStarted)}
+  const posterId=await imageCard.getAttribute('data-poster-id');
+  const still=await pictures.evaluate(({clipId,hash,posterId})=>storyProbe.received.find(message=>{
+    if(!['clip-still-card','clip-still-v2-card'].includes(message.type)||message.clipId!==clipId||message.manifestSha256!==hash)return false;
+    const imageId=message.type==='clip-still-v2-card'?`extra:${message.clipId}:${message.atMs}:${message.imageDescriptor.sha256}`:message.clipId;
+    return imageId===posterId;
+  }),{clipId:id,hash:signedCard.manifest.sha256,posterId});
+  assert(still&&Number.isSafeInteger(still.atMs)&&still.atMs>=0&&still.atMs<signedCard.durationMs,'displayed poster did not identify a signed frame');
+  const selectedPictureState=()=>imageRow.evaluate((row,expected)=>{
+    const img=row.querySelector('img[data-video-poster]');
+    const requests=storyProbe.outgoing.filter(message=>['META_REQ','OPEN'].includes(message.op)&&message.hash===expected.imageHash);
+    return {rowMatchesParent:row.dataset.clipId===expected.clipId,samePoster:img?.dataset.posterId===expected.posterId,
+      sourcePresent:!!img?.getAttribute('src'),imageComplete:img?.complete,naturalWidth:img?.naturalWidth,
+      naturalHeight:img?.naturalHeight,matchingPeerRequestCount:requests.length};
+  },{clipId:id,posterId,imageHash:still.imageDescriptor.infoHash});
+  observations.selectedPictureAfterWait=await selectedPictureState();
+  assert(observations.selectedPictureAfterWait.rowMatchesParent&&observations.selectedPictureAfterWait.samePoster&&observations.selectedPictureAfterWait.matchingPeerRequestCount>0,'selected signed frame must have a matching peer request');
   observations.pictureBeforeReveal=await imageCard.evaluate(img=>({loading:img.loading,complete:img.complete,naturalWidth:img.naturalWidth,top:img.getBoundingClientRect().top,viewportHeight:innerHeight}));
   await imageCard.scrollIntoViewIfNeeded();
   await imageCard.evaluate(img=>new Promise((resolve,reject)=>{if(img.complete&&img.naturalWidth&&img.naturalHeight)return resolve();img.addEventListener('load',resolve,{once:true});img.addEventListener('error',()=>reject(Error('Selected picture failed to decode')),{once:true});setTimeout(()=>reject(Error('Selected picture decode deadline')),30000)}));
@@ -355,7 +363,7 @@ try {
   assert(momentPicture.pitchPixels >= 1000 && momentPicture.ballPixels >= 2, "viewer picture lacks decoded synthetic pitch and ball content");
   checks.pictureDecodedAndBound = true;
   assert.equal(await pictures.evaluate(() => storyProbe.urls.filter((x) => x.type === "video/mp4").length), 0);
-  checks.sceneAutomaticallyWatchedAndPictureOnly = true;
+  checks.scenePlayedAndPictureOnly = true;
   checks.sharerEditorial = true;
   enter("ai");
   await auto.waitForFunction(() => document.querySelectorAll('li[data-entry-type="transcript"]').length > 0, null, { timeout: 12e4 });
@@ -423,22 +431,22 @@ try {
   // Replay the watched clip while preserving its original context.
   enter("replay");
   const beforePlays = await auto.evaluate(() => storyProbe.plays.length);
+  await openFeedPost(host,card(host,id));
   await card(host, id).getByText("More", { exact: true }).click();
   await card(host, id).locator("[data-action=replay]").click();
-  await replay(auto, id).waitFor({ timeout: 3e4 });
+  await playReadyVideo(auto,replay(auto,id));
   await auto.waitForFunction(({ original: original2, n }) => document.querySelector("#clip-context-heading").textContent==="Earlier highlight" && (document.querySelector("#clip-context-original").textContent.includes(original2) || document.querySelector("#clip-context-caption").textContent.includes(original2)) && document.querySelector("#clip-context-time").textContent.includes("First shared") && storyProbe.plays.length > n, { original, n: beforePlays }, { timeout: 3e4 });
   // Reuse the uniquely identified signed frame already decoded above; a
   // parent clip may now have multiple different valid picture variants.
   assert.equal(await imageRow.count(),1,'selected signed frame row must remain unique');
   await imageCard.waitFor({ timeout: 3e4 });
   const replayPicture=await selectedPictureState();
-  assert(replayPicture.rowMatchesParent&&replayPicture.rowMatchesVersion&&replayPicture.frameLabelMatches&&replayPicture.matchingSignedMetadata>0&&replayPicture.matchingPeerRequestCount>0&&replayPicture.sourcePresent&&replayPicture.imageComplete&&replayPicture.naturalWidth>0&&replayPicture.naturalHeight>0,'replay must retain the same signed and decoded picture');
+  assert(replayPicture.rowMatchesParent&&replayPicture.samePoster&&replayPicture.matchingPeerRequestCount>0&&replayPicture.sourcePresent&&replayPicture.imageComplete&&replayPicture.naturalWidth>0&&replayPicture.naturalHeight>0,'replay must retain the same signed and decoded picture');
   observations.replaySelectedPicture={samePreviouslySelectedSignedFrame:true,sourcePresent:true,decoded:true};
   assert.equal(await pictures.evaluate(() => storyProbe.urls.filter((x) => x.type === "video/mp4").length), 0);
   const replayCard = replay(pictures, id);
-  if (!(await replayCard.locator("details").first().evaluate((e) => e.open))) await replayCard.getByText("More", { exact: true }).click();
-  await replayCard.locator("[data-action=play]").click();
-  await pictures.waitForSelector(`li[data-clip-id="${id}"][data-local=true]`, { timeout: 6e4 });
+  await getAndPlayVideo(pictures,replayCard,60000);
+  await pictures.waitForFunction(expected=>{const video=document.querySelector("#clip-player");return !video.paused&&video.currentTime>.2&&video.closest("li[data-entry-type=replay]")?.dataset.parentClipId===expected},id,{timeout:30000});
   checks.replayContextAndManualPictureChoice = true;
   // Save private visual evidence and verify cleanup.
   enter("layout");
@@ -517,8 +525,8 @@ try {
   if (owned) audit = await owned.close().catch(() => void 0);
   if (control) await bounded(control.close()).catch(() => errors.push("server-cleanup"));
 }
-const after = await hashes(), unchanged = JSON.stringify(before) === JSON.stringify(after), required = ["onePicker", "captureOverlapsKnownScene", "pictureDecodedAndBound", "sceneClipAudioEvidence", "sceneAutomaticallyWatchedAndPictureOnly", "sharerEditorial", "aiEvidenceBoundToCard", "replayContextAndManualPictureChoice", "layouts", "stopAndPrivacy"];
-const report = { passed: !failure && required.every((k) => checks[k] === true) && errors.length === 0 && audit?.passed && unchanged, publicMode, checks, observations, failure, errors, inputsUnchanged: unchanged, before, after, audit, scope: "One owned Chrome on one Mac; locally generated fictional audio and canvas; private peer story with default automatic local speech recognition and bounded text-only AI; automatic goal playback follows an explicit trusted Return to Watching after chat. No physical device, separate network, real programme, or strict gesture acceptance.", physicalDevices: false, separateNetworks: false };
+const after = await hashes(), unchanged = JSON.stringify(before) === JSON.stringify(after), required = ["onePicker", "captureOverlapsKnownScene", "pictureDecodedAndBound", "sceneClipAudioEvidence", "scenePlayedAndPictureOnly", "sharerEditorial", "aiEvidenceBoundToCard", "replayContextAndManualPictureChoice", "layouts", "stopAndPrivacy"];
+const report = { passed: !failure && required.every((k) => checks[k] === true) && errors.length === 0 && audit?.passed && unchanged, publicMode, checks, observations, failure, errors, inputsUnchanged: unchanged, before, after, audit, scope: "One owned Chrome on one Mac; locally generated fictional audio and canvas; private peer story with default automatic local speech recognition and bounded text-only AI; the viewer selects the goal and replay with trusted Play after chat. No physical device, separate network, real programme, or strict gesture acceptance.", physicalDevices: false, separateNetworks: false };
 await writeFile(reportPath, JSON.stringify(report, null, 2) + "\n", { mode: 384 });
 console.log(JSON.stringify({ passed: report.passed, checks, failure, errors, inputsUnchanged: unchanged, normalCleanup: audit?.passed }));
 if (!report.passed) process.exitCode = 1;

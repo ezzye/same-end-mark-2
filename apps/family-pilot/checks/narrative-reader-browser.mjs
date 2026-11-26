@@ -6,6 +6,8 @@ import {launchResourceBrowser} from './owned-resource-browser.mjs';
 import {pathToFileURL} from 'node:url';
 const source=String.raw`
 import {createTimelineView} from './src/timeline-view';
+import {createGridView} from './src/grid-view';
+import {TEMPLATES} from './src/grid-page';
 import {createRoomTimeline} from './src/room-timeline';
 const $=(id:string)=>document.getElementById(id)!;
 const list=$('room-timeline') as HTMLOListElement;
@@ -16,18 +18,19 @@ const correction=proof('correction','Correction: it was a save, not a goal.',200
 const clip={clipId:'clip',roomId:'room',sourceKey:'source',signature:'clip-sig',caption:'A supporter shares this clip.',issuedAtMs:1000,durationMs:5000,totalBytes:100,manifest:{sha256:'hash'}};
 const sample={text:'The ball is played into the',sampleStartMs:0,sampleEndMs:1500};
 const description={type:'clip-audio-transcript',kind:'speech-recognition',roomId:'room',sourceKey:'source',clipId:'clip',manifestSha256:'hash',durationMs:5000,signature:'sample-sig',text:sample.text,evidence:[{transcript:sample}]};
-const view=createTimelineView(list,$('timeline-announcement'),$('timeline-latest') as HTMLButtonElement,()=>({available:0,local:false,busy:false,description}),()=>{},undefined,()=>false,undefined,()=> 'current');
-view.setSocialFeed(true);
+const grid=createGridView({list,template:TEMPLATES.standard});
+const view=createTimelineView(list,$('timeline-announcement'),grid.focusTarget,()=>({available:0,local:false,busy:false,description}),()=>{},undefined,()=>false,undefined,()=> 'current');
+view.setPlaceRows(grid);view.setSocialFeed(true);
 const item=(e:any)=>({key:'transcript:'+e.id,type:'transcript',value:{members:[e]}});
 const post=(id:string,text:string,source:any,kind?:string)=>({key:'commentary:'+id,type:'commentary',value:{id,roomId:'room',sourceKey:'source',signature:'ai-'+id,revision:0,version:kind?'semk2-commentary/2':'semk2-commentary/1',kind,headline:'Update',significance:kind?2:undefined,text,edited:false,withdrawn:false,evidence:[{transcript:source,quote:source.text}]}});
 const chat={key:'text:chat',type:'text',value:{id:'chat',name:'Family',text:'Watching here!',role:'viewer',own:false,recipients:[],queued:[],accepted:[]}};
 const clipItem={key:'clip:clip',type:'clip',value:clip};
-function show(mode:string){view.clear();if(mode==='transcript')view.render([item(full),item(thin),item(correction),clipItem,chat] as any);else view.render([post('long','The home side wins the ball. A cross reaches the far post.',full,'update'),post('legacy','A cross from the right.',thin),post('correction','Correction: it was a save, not a goal.',correction,'correction'),clipItem,chat] as any)}
+function show(mode:string){view.clear();grid.reset();if(mode==='transcript')view.render([item(full),item(thin),item(correction),clipItem,chat] as any);else view.render([post('long','The home side wins the ball. A cross reaches the far post.',full,'update'),post('legacy','A cross from the right.',thin),post('correction','Correction: it was a save, not a goal.',correction,'correction'),clipItem,chat] as any)}
 Object.assign(window,{narrativeFixture:{show,correction:()=>!!view.correctionTarget('source','correction'),story:()=>!!view.storyTarget('correction')}});`;
 const script=(await build({stdin:{contents:source,resolveDir:process.cwd(),sourcefile:'narrative-fixture.ts',loader:'ts'},bundle:true,platform:'browser',format:'iife',write:false})).outputFiles[0].text;
 const html=await readFile('index.html','utf8'),css=html.match(/<style[^>]*>([\s\S]*?)<\/style>/i)?.[1];assert(css);
 const executablePath=process.env.PILOT_BROWSER,version=process.env.PILOT_VERSION,examples=process.env.PILOT_EXAMPLES;assert(executablePath?.startsWith('/')&&version&&examples?.startsWith('/'),'Set PILOT_BROWSER, PILOT_VERSION and PILOT_EXAMPLES');
-const shell=`<style>${css}</style><main id="session-panel"><div id="room-feed"><ol id="room-timeline"></ol><details id="transcript-pending"><summary>Transcript fragments awaiting context</summary><div id="transcript-pending-content"></div></details><button id="timeline-latest">Back to latest</button><p id="timeline-announcement" role="status"></p></div></main>`;
+const shell=`<style>${css}</style><main id="session-panel" class="room-story"><div id="room-feed"><ol id="room-timeline"></ol><details id="transcript-pending"><summary>Transcript fragments awaiting context</summary><div id="transcript-pending-content"></div></details><p id="timeline-announcement" role="status"></p></div></main>`;
 let owner;const snapshots=[];
 try{
  owner=await launchResourceBrowser({executablePath,version,label:'narrative-reader',autoplayPolicy:'user-gesture-required'});

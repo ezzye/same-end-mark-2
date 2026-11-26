@@ -1,7 +1,6 @@
 // Runs inside each test page before the app. It watches the room feed the way a
 // reader does: a sentence that was on screen, went away and came back is a flash.
 (()=>{
-  if(window.__feedGrid)try{localStorage.setItem('same-end-steady-pages','on')}catch{}
   const start=performance.now(),seen=new Map(),heights=[],mediaGaps=[];const place=new Map(),moved=[],shiftLog=[];let moves=0,swaps=0,shift=0,shifts=0,feedShift=0;
   try{new PerformanceObserver(l=>{for(const e of l.getEntries())if(!e.hadRecentInput){shift+=e.value;shifts++;if((e.sources||[]).some(x=>{const n=x.node&&(x.node.nodeType===1?x.node:x.node.parentElement);return n&&n.closest&&n.closest('#room-timeline > li:not(.grid-hold)')}))feedShift+=e.value;if(shiftLog.length<40)shiftLog.push([Math.round(e.startTime),Math.round(e.value*1000)/1000,(e.sources||[]).slice(0,3).map(x=>{const n=x.node&&x.node.nodeType===1?x.node:x.node&&x.node.parentElement;return n?(n.id?'#'+n.id:n.tagName.toLowerCase()+'.'+String(n.className).slice(0,24))+' '+Math.round(x.previousRect.top)+'>'+Math.round(x.currentRect.top):'?'}).join(', ')])}}).observe({type:'layout-shift',buffered:true})}catch{}
   let lastHeight=0,frames=0,longFrames=0,lastFrame=start;

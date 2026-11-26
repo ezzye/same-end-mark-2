@@ -27,7 +27,7 @@ export async function checkPhoneReceipt([desktop,phone], {settleScroll,visible,d
   try {
     for(let index=0;index<10;index++){
      if(index===5){
-      await headedPost.locator(':scope > .kept-session').waitFor();
+      await phone.locator('.grid-where').getByText('Room conversation',{exact:true}).waitFor();
       releaseHead = await holdPageHead(phone);
      }
      await desktop.locator('#chat-text').fill(words(index));
@@ -38,8 +38,7 @@ export async function checkPhoneReceipt([desktop,phone], {settleScroll,visible,d
     const retry=phone.locator('#chat-retry-posts'),input=phone.locator('#chat-text');
     const passage=headedPost.locator('.card-body');
     const reading=()=>passage.evaluate(node=>({rect:node.getBoundingClientRect().toJSON(),same:window.__composerReceiptAnchor===node,
-     rowTop:node.closest('li').getBoundingClientRect().top,
-     heading:!!node.closest('li').querySelector(':scope > .kept-session'),
+     title:document.querySelector('.grid-where')?.textContent,
      remaining:document.documentElement.scrollHeight-innerHeight-scrollY,retryHeight:document.getElementById('chat-retry-posts').getBoundingClientRect().height}));
     const snapshot=()=>phone.evaluate(()=>{
      const state=window.__composerSnapshot();delete state.readerNode;return state;
@@ -100,7 +99,8 @@ export async function checkPhoneReceipt([desktop,phone], {settleScroll,visible,d
     const beforePending=await reading();
     assert(beforePending.retryHeight===0&&beforePending.remaining>120&&visible(beforePending.rect,(await snapshot()).bounds),
      'begin reading below the Retry control with space to scroll');
-    await phone.locator('#chat-send').click();
+    await phone.locator('#chat-send').evaluate(button=>button.focus({preventScroll:true}));
+    await phone.keyboard.press('Enter');
     await desktop.getByText(pendingPost,{exact:true}).first().waitFor();
     await desktop.waitForFunction(()=>window.__composerHeldReceipt.pending);
     await retry.waitFor({state:'visible'});
@@ -111,20 +111,25 @@ export async function checkPhoneReceipt([desktop,phone], {settleScroll,visible,d
     await input.click();
     await input.fill('Unsent draft during peer acknowledgement');
     await input.evaluate(field=>field.setSelectionRange(6,18));
+    await passage.evaluate(node=>node.scrollIntoView({block:'center',behavior:'instant'}));
     await settleScroll(phone);
     const pending=await reading(),draft=await snapshot();
     assert(pending.retryHeight>0&&pending.remaining>120&&visible(pending.rect,draft.bounds),'read below the pending Retry control with space to scroll');
-    assert(pending.heading,'The held older page must still show the heading on the reading card');
+    assert.match(pending.title,/Room conversation/,'the session title must be in the page heading');
+    const verifiedHead=phone.waitForResponse(response=>{
+     const request=response.request();
+     return new URL(response.url()).pathname==='/api/page' && request.method()==='POST' &&
+      request.postDataJSON().action==='head' && response.ok();
+    },{timeout:20000});
     await releaseHead();
-    await headedPost.locator(':scope > .kept-session').waitFor({state:'detached'});
+    await verifiedHead;
     await settleScroll(phone);
-    const afterHeading=await reading(),headed=await snapshot();
-    draftPreserved(headed,draft);
-    const headingDeltaPx=afterHeading.rect.top-pending.rect.top;
-    const headingOffsetChangePx=(afterHeading.rect.top-afterHeading.rowTop)-(pending.rect.top-pending.rowTop);
-    assert(afterHeading.same&&afterHeading.retryHeight===pending.retryHeight&&visible(afterHeading.rect,headed.bounds));
-    assert(headingOffsetChangePx<=-20,'The signed update must have moved the session heading off the same reading card');
-    assert(Math.abs(headingDeltaPx)<=2,'Moving the session heading must preserve the older passage (delta '+headingDeltaPx+'px)');
+    const afterHead=await reading(),pageUpdated=await snapshot();
+    draftPreserved(pageUpdated,draft);
+    const headDeltaPx=afterHead.rect.top-pending.rect.top;
+    assert(afterHead.same&&afterHead.retryHeight===pending.retryHeight&&visible(afterHead.rect,pageUpdated.bounds));
+    assert.equal(afterHead.title,pending.title,'a newer signed snapshot keeps the heading outside the posts');
+    assert(Math.abs(headDeltaPx)<=2,'receiving the signed snapshot must preserve the passage (delta '+headDeltaPx+'px)');
 
     stage('phone-acknowledge-post-while-reading');
     const heldChannels=await desktop.evaluate(()=>window.__composerHeldReceipt.release());
@@ -132,12 +137,12 @@ export async function checkPhoneReceipt([desktop,phone], {settleScroll,visible,d
     await settleScroll(phone);
     const acknowledged=await reading(),current=await snapshot();
     draftPreserved(current,draft);
-    const appearedPx=shown.rect.top-beforePending.rect.top,disappearedPx=acknowledged.rect.top-afterHeading.rect.top;
+    const appearedPx=shown.rect.top-beforePending.rect.top,disappearedPx=acknowledged.rect.top-afterHead.rect.top;
     assert(shown.same&&shown.retryHeight>0&&visible(shown.rect,shownBounds));
     assert(acknowledged.same&&acknowledged.retryHeight===0&&visible(acknowledged.rect,current.bounds));
     assert(Math.abs(appearedPx)<=2&&Math.abs(disappearedPx)<=2,
      'Retry must preserve the older passage while appearing ('+appearedPx+'px) and collapsing ('+disappearedPx+'px)');
-    return {beforePending,shown,pending,afterHeading,acknowledged,appearedPx,headingDeltaPx,headingOffsetChangePx,disappearedPx,heldChannels,draftPreserved:true};
+    return {beforePending,shown,pending,afterHead,acknowledged,appearedPx,headDeltaPx,disappearedPx,heldChannels,draftPreserved:true};
   } finally {
     await releaseHead();
   }

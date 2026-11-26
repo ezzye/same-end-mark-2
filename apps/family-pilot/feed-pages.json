@@ -1,0 +1,34 @@
+{
+  "about": "What one page of the room feed holds (ADR-110). A page closes when the next post would go over its total, or over the limit for that post's kind. Text and chat count only towards the total. Edit, then run npm test: checks/grid-page.test.mjs refuses a config that cannot work.",
+  "templates": {
+    "lean": {
+      "about": "Slow connections, Save-Data, and phones with 2 GB or 2 cores or fewer.",
+      "posts": 16,
+      "videos": 8,
+      "pictures": 6,
+      "sounds": 6,
+      "pictureLoading": "press"
+    },
+    "standard": {
+      "about": "Most devices, and any browser that does not say what it is (Safari, Firefox).",
+      "posts": 24,
+      "videos": 12,
+      "pictures": 10,
+      "sounds": 10,
+      "pictureLoading": "auto"
+    },
+    "rich": {
+      "about": "8 GB, 8 cores and a fast connection.",
+      "posts": 36,
+      "videos": 20,
+      "pictures": 15,
+      "sounds": 15,
+      "pictureLoading": "auto"
+    }
+  },
+  "choose": {
+    "lean": { "slowerThanMbps": 1.5, "connections": ["slow-2g", "2g", "3g"], "saveData": true, "memoryGbAtMost": 2, "coresAtMost": 2 },
+    "rich": { "fasterThanMbps": 10, "memoryGbAtLeast": 8, "coresAtLeast": 8 }
+  },
+  "spaceWhileLoadingPx": { "words": 150, "chat": 96, "picture": 260, "sound": 120, "video": 300 }
+}

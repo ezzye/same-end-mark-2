@@ -145,6 +145,7 @@ export function createClipPictureViewer(ctx:Context) {
     enableAuto(value:boolean){suspended=false;auto=value;if(!auto){waitingSince.clear();if(retryTimer){clearTimeout(retryTimer);retryTimer=undefined;retryDue=Infinity}replayTarget=undefined;prune()} if(!auto&&active?.kind==='auto')active.abort.abort();if(auto)schedule()},
     refresh(){const {removed}=prune();if(removed)notify();schedule()},
     get(id:string):Picture|undefined{prune();return cache.get(id)?.picture},
+    busyFor(id:string){return active?.id===id||pending?.id===id},
     get busy(){return !!active||!!pending||workBusy},
     suspend(){generation++;suspended=true;if(retryTimer){clearTimeout(retryTimer);retryTimer=undefined;retryDue=Infinity}active?.abort.abort();if(pending){pending.resolve();pending=undefined}},
     clear(){waitingSince.clear();if(retryTimer){clearTimeout(retryTimer);retryTimer=undefined;retryDue=Infinity}generation++;auto=false;suspended=false;replayTarget=undefined;active?.abort.abort();if(pending){pending.resolve();pending=undefined}for(const id of [...cache.keys()])revoke(id);failed.clear()}

@@ -16,7 +16,6 @@
     "test:capture": "node checks/capture-browser.mjs",
     "test:app": "node checks/app-browser.mjs",
     "test:steady": "node checks/feed-steady-browser.mjs",
-    "test:steady:pages": "FEED_GRID=1 node checks/feed-steady-browser.mjs",
     "test:pages": "node --test checks/grid-page.test.mjs && node checks/grid-view-browser.mjs",
     "verify": "npm run check && npm test && npm run test:peers",
     "test:startup": "node checks/startup-browser.mjs",

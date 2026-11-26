@@ -24,6 +24,8 @@ const baselineSource = baselineRef
 // The image is added only after both actions are visible.
 const fixtureSource = `
 import { createTimelineView } from './timeline-view';
+import { createGridView } from './grid-view';
+import { TEMPLATES } from './grid-page';
 
 const card = {
   clipId: 'poster', roomId: 'room', sourceKey: 'source',
@@ -32,14 +34,17 @@ const card = {
 };
 const state = { card, available: 1, local: true, busy: false };
 const sound = { parent: card, available: 1, local: true, selected: false };
+const list = document.querySelector('#room-timeline');
+const grid = createGridView({ list, template: TEMPLATES.lean });
 const view = createTimelineView(
-  document.querySelector('#room-timeline'),
+  list,
   document.querySelector('#timeline-announcement'),
-  document.querySelector('#timeline-latest'),
+  grid.focusTarget,
   () => state, () => {},
   undefined, undefined, undefined, undefined, undefined, undefined, undefined,
   { audioState: () => sound, playAudio: () => {} },
 );
+view.setPlaceRows?.(grid);
 view.setSocialFeed(true);
 const items = [{ key: 'clip:poster', type: 'clip', value: card }];
 view.render(items);
@@ -75,7 +80,7 @@ try {
     <style>${css}</style>
     <main id="room-feed"><div id="room-stream">
       <ol id="room-timeline"></ol>
-      <div id="timeline-latest-slot"><button id="timeline-latest">Back to latest</button></div>
+
       <p id="timeline-announcement"></p>
     </div></main>
   `);
