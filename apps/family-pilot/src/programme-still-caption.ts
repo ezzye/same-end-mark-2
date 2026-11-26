@@ -27,14 +27,10 @@ const MAX_SPEECH_LENGTH=500;
 const unsafeText=/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
 const retrospectiveFootball=/\b(?:replays?|another look|look(?:ing)? back|last (?:season|match|game|week|year|time)|yesterday|earlier|previous(?:ly)?|ago|used to|back then|when (?:he|she|it) was)\b/i;
 const uncertainFootball=/\b(?:if|would|could|might|almost|nearly|needs? to|wanted to|not|never|no goal|ruled (?:out|off)|disallowed)\b/i;
-const footballContext=/\b(?:football|goal(?:s|keeper)?|handball|penalty|offside|VAR|referee|corner kick|free[ -]kick|woodwork|the shot|the ball)\b/i;
 const overturnedCall=/\b(?:ruled (?:out|off)|disallowed|(?:not|never|no) (?:a )?(?:goal|penalty|handball|corner)|(?:the )?flag was up|goal kick (?:instead|after all)|handball .{0,24}(?:dismissed|rejected|denied)|(?:dismissed|rejected|denied) .{0,18}handball)\b/i;
 const unsettledCall=/\b(?:offside|(?:checking|reviewing) (?:the |a |for )?(?:goal|penalty|handball)|VAR (?:check|review))\b/i;
 const handballTopic=/\b(?:(?:appeal(?:s|ing)?|check(?:s|ing)?) for|claim(?:s|ing)?|possible) (?:a )?handball\b/i;
 const cornerCall=/\b(?:he|she|they) (?:wins?|won) (?:a|the) corner[.!](?=\s|$)/i;
-const footballClause=/^(?:The|A|An) (?:goalkeeper|keeper|referee|assistant referee|defender|full[- ]back|centre[- ]back|midfielder|winger|forward|striker|substitute|shot|header|cross|pass|ball) (?:has (?:played|knocked|cleared|pushed|blocked|hit|given|taken|sent|saved)|(?:plays|knocks|clears|sends|heads|blocks|takes|puts|hits|gets|turns|pushes|keeps|beats|catches|gathers|wins|falls|comes|goes|runs|picks|spills|leaves|cuts|shoots|strikes|moves|drives|rolls|saves|gives|swings|curls|makes|crosses|collects)) (?:[a-z]+[ -]){1,26}[a-z]+[.!]$/u;
-const generalClause=/^(?:(?:The|A|An)\s+\p{L}|Watch (?:the|a|an)\s+\p{L})/u;
-const unfinishedClause=/\b(?:a|an|the|this|that|to|at|from|for|with|and|or|but)[.!]$/i;
 const sentenceEnding=/[.!?]$/;
 const teamCode=/^[A-Z]{2,4}$/;
 const knownTeamCodes=new Map([
@@ -151,38 +147,26 @@ export function programmeStillSpeechText(text:string):string{
   return clean.length<=MAX_SPEECH_LENGTH&&!unsafeText.test(clean)&&programmeSpeech(clean)&&adCueScore(text)===0?clean:'';
 }
 
-function nearbyCommentary(speech:readonly ProgrammeStillSpeech[], at:number, football:boolean):string|undefined{
+function nearbyFootballCommentary(speech:readonly ProgrammeStillSpeech[], at:number):string|undefined{
   const nearby=speech.filter(entry=>entry.endMs-entry.startMs<=MAX_SPEECH_SEGMENT_MS&&
     entry.endMs>=at-SPEECH_BEFORE_MS&&entry.startMs<=at+SPEECH_AFTER_MS)
     .sort((a,b)=>distance(a,at)-distance(b,at)||Math.abs(at-a.startMs)-Math.abs(at-b.startMs));
-  if(football&&nearby.some(entry=>retrospectiveFootball.test(entry.text)||overturnedCall.test(entry.text)))return;
-  const revisedDecision=football&&nearby.some(entry=>unsettledCall.test(entry.text));
+  if(nearby.some(entry=>retrospectiveFootball.test(entry.text)||overturnedCall.test(entry.text)))return;
+  const revisedDecision=nearby.some(entry=>unsettledCall.test(entry.text));
   let topic:string|undefined;
   for(const entry of nearby){
-    if(football&&(entry.endMs>at+4_500||uncertainFootball.test(entry.text)))continue;
+    if(entry.endMs>at+4_500||uncertainFootball.test(entry.text))continue;
     const sentences=entry.text.match(/[^.!?]+[.!?](?!\S)/gu)??[];
-    if(football&&sentences.length>1&&entry.endMs-entry.startMs>6_000)continue;
+    if(sentences.length>1&&entry.endMs-entry.startMs>6_000)continue;
     for(const raw of sentences){
       const sentence=raw.trim();
-      if(football){
-        if(sentence.endsWith('?'))continue;
-        const words=sentence.replace(/[.!]$/,'').replace(/’/g,"'").replace(/^(?:and |oh,? )/i,'');
-        const action=footballActions.find(item=>item.pattern.test(words));
-        if(action){
-          if(!action.decision||!revisedDecision)return action.text;
-          continue;
-        }
-        if(sentence.length<=200&&!unfinishedClause.test(sentence)&&footballClause.test(sentence)&&
-          (!revisedDecision||!/\b(?:goal|penalty(?! area| spot)|handball)\b/i.test(sentence)))return `The commentator said, “${sentence}”`;
-      }else if(sentence.length<=200&&generalClause.test(sentence)&&
-        sentence.split(/\s+/).length>=5&&!unfinishedClause.test(sentence)&&!/[“”"?]/u.test(sentence)&&!footballContext.test(sentence)){
-        return `In the programme, someone said, “${sentence}”`;
-      }
+      if(sentence.endsWith('?'))continue;
+      const words=sentence.replace(/[.!]$/,'').replace(/’/g,"'").replace(/^(?:and |oh,? )/i,'');
+      const action=footballActions.find(item=>item.pattern.test(words));
+      if(action&&(!action.decision||!revisedDecision))return action.text;
     }
-    if(football){
-      if(cornerCall.test(entry.text))topic??='The commentator called a corner.';
-      if(handballTopic.test(entry.text))topic??='The commentary mentioned a possible handball.';
-    }
+    if(cornerCall.test(entry.text))topic??='The commentator called a corner.';
+    if(handballTopic.test(entry.text))topic??='The commentary mentioned a possible handball.';
   }
   return topic;
 }
@@ -230,10 +214,16 @@ function fixtureAgrees(teams:readonly string[]|undefined,score:NonNullable<Scree
   return observed.some(code=>codes.includes(code));
 }
 
+/** Older cards signed an optional ASR sentence between the subject and score. */
+export function reportingPhotoCaption(caption:string):string {
+  const context=caption.replace(/(?:^| )(?:The commentator said|In the programme, someone said), “[^”]*”(?= |$)/gu,'').trim();
+  return context||'A photo from the shared programme.';
+}
+
 export function programmeStillCaption(speech:readonly ProgrammeStillSpeech[], at:number, context:ProgrammeStillContext={}):string{
   const listed=context.title?.replace(/\s+/g,' ').trim()??'';
   const football=context.football===true;
-  const spoken=nearbyCommentary(speech,at,football);
+  const spoken=football?nearbyFootballCommentary(speech,at):undefined;
   const score=football&&context.score&&validScore(context.score)?context.score:undefined;
   const listedTeams=context.teams?.length===2?context.teams:twoTeamFixture(listed);
   const notedTeams=football&&!listed?twoTeamFixture(context.fixtureNote):undefined;

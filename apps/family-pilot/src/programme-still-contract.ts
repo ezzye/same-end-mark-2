@@ -6,7 +6,7 @@ import {verifyObjectBytes} from './object-integrity';
 import type {ObjectDescriptor} from './contracts';
 
 export const PROGRAMME_STILL_ID = /^[A-Za-z0-9_-]{43}$/;
-export const PROGRAMME_STILL_LIMIT = 48;
+export const PROGRAMME_STILL_LIMIT = 96;
 export const PROGRAMME_STILL_MAX_BYTES = CLIP_JPEG_MAX_BYTES;
 export const PROGRAMME_STILL_CAPTION_LIMIT = 600;
 

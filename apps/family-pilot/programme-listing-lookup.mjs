@@ -2,6 +2,7 @@
 const MAX_BYTES = 512 * 1024;
 const TIMEOUT_MS = 3000;
 const MAX_RESULTS = 12;
+const MAX_PEOPLE = 60, MAX_ROLES = 48;
 const SOURCES = ['Wikipedia', 'TVmaze', 'ESPN Premier League', 'ESPN Nations League'];
 const EXTRA_LEAGUES = [
   { match: /women.?s?\s*(?:euro|european)/i, code: 'uefa.weuro', name: 'UEFA Women’s EURO' },
@@ -74,7 +75,8 @@ function tvmaze(data) {
     const title = cleanText(item?.show?.name);
     const id = item?.show?.id;
     if (!title || !Number.isSafeInteger(id) || id <= 0) return [];
-    return [{ title, url: `https://www.tvmaze.com/shows/${id}`, source: 'TVmaze', kind: 'programme', people: [], teams: [] }];
+    const year = /^(\d{4})-\d{2}-\d{2}$/.exec(item?.show?.premiered ?? '')?.[1];
+    return [{ title, url: `https://www.tvmaze.com/shows/${id}`, source: 'TVmaze', kind: 'programme', people: [], teams: [], ...(year ? {dateScope:year} : {}) }];
   }).slice(0, 4);
 }
 function castOf(cast) {
@@ -84,8 +86,8 @@ function castOf(cast) {
   for (const item of cast) {
     const person = cleanText(item?.person?.name, 80), role = cleanText(item?.character?.name, 90);
     if (!person) continue;
-    if (people.size < 40) people.add(person);
-    if (role && roles.length < 24 && !roles.some(entry => entry.person === person && entry.role === role)) roles.push({person, role});
+    if (people.size < MAX_PEOPLE) people.add(person);
+    if (role && people.has(person) && roles.length < MAX_ROLES && !roles.some(entry => entry.person === person && entry.role === role)) roles.push({person, role});
   }
   return {people:[...people], ...(roles.length ? {roles} : {})};
 }
@@ -262,8 +264,12 @@ async function lookupEpisodeUrl(query, fetchImpl) {
     const [ep, cast] = await Promise.all([readJson(episodeUrl, fetchImpl), readJson(new URL(`https://api.tvmaze.com/episodes/${id}/guestcast`), fetchImpl)]);
     const title = cleanText(ep?._embedded?.show?.name, 120);
     if (!title || !Array.isArray(cast)) throw Error('episode unavailable');
-    const code = Number.isInteger(ep.season) && Number.isInteger(ep.number) ? ` S${String(ep.season).padStart(2,'0')}E${String(ep.number).padStart(2,'0')}` : '';
-    return {status:'results', results:[{title:title+code, source:'TVmaze', url:`https://www.tvmaze.com/episodes/${id}`, kind:'programme', ...castOf(cast), teams:[], peopleContext:'episode guest cast'}], sources:[{name:'TVmaze',status:'ok'}]};
+    if(ep.id!==undefined&&String(ep.id)!==id)throw Error('episode unavailable');
+    const episode = Number.isInteger(ep.season) && Number.isInteger(ep.number) ? `S${String(ep.season).padStart(2,'0')}E${String(ep.number).padStart(2,'0')}` : '';
+    const showId=ep._embedded.show.id;
+    const regulars=Number.isSafeInteger(showId)&&showId>0
+      ? await readJson(new URL(`https://api.tvmaze.com/shows/${showId}/cast`),fetchImpl).catch(()=>[]) : [];
+    return {status:'results', results:[{title:episode?`${title} ${episode}`:title, ...(episode?{episode}:{}), source:'TVmaze', url:`https://www.tvmaze.com/episodes/${id}`, kind:'programme', ...castOf([...(Array.isArray(regulars)?regulars:[]),...cast]), teams:[], peopleContext:'episode guest cast'}], sources:[{name:'TVmaze',status:'ok'}]};
   } catch { return {status:'unavailable',results:[],sources:[{name:'TVmaze',status:'unavailable'}]}; }
 }
 
@@ -277,7 +283,10 @@ export async function lookupProgrammeListing({ query, fetchImpl = globalThis.fet
   const wiki = new URL('https://en.wikipedia.org/w/api.php');
   for (const [key, value] of Object.entries({ action: 'query', list: 'search', srsearch: text, srlimit: '4', format: 'json', formatversion: '2' })) wiki.searchParams.set(key, value);
   const episodeCode = /\bS(\d{1,2})\s*E(\d{1,3})\b/i.exec(text);
-  const tv = new URL('https://api.tvmaze.com/search/shows'); tv.searchParams.set('q', text.replace(/\bS\d{1,2}\s*E\d{1,3}\b/i, '').trim());
+  const seriesQuery = text.replace(/\bS\d{1,2}\s*E\d{1,3}\b/i, '').trim();
+  const seriesYear = /\s((?:18|19|20)\d{2})$/.exec(seriesQuery);
+  const seriesTitle = seriesYear ? seriesQuery.slice(0, seriesYear.index) : seriesQuery;
+  const tv = new URL('https://api.tvmaze.com/search/shows'); tv.searchParams.set('q', seriesTitle);
   const date = listingDate(text);
   const explicitYear = /\b((?:19|20)\d{2})\b/.exec(text);
   const season = /\b((?:19|20)\d{2})\s*[-–/]\s*(\d{2}|(?:19|20)\d{2})\b/.exec(text);
@@ -321,10 +330,10 @@ export async function lookupProgrammeListing({ query, fetchImpl = globalThis.fet
   if (!fixture) await Promise.all([
     addFilmCredits(results,text,fetchImpl).catch(()=>{const source=sources.find(item=>item.name==='Wikipedia');if(source)source.status='partial'}),
     (async () => {
-    const series = text.replace(/\bS\d{1,2}\s*E\d{1,3}\b/i,'').trim();
-    const candidates = results.filter(item => item.source === 'TVmaze');
-    const programme = candidates.find(item => listingKey(item.title) === listingKey(series))
-      || candidates.find(item => listingKey(item.title) === listingKey(series.replace(/\s+(?:19|20)\d{2}$/,'')));
+    const candidates = results.filter(item => item.source === 'TVmaze' &&
+      (listingKey(item.title)===listingKey(seriesQuery)||
+        (seriesYear&&item.dateScope===seriesYear[1]&&listingKey(item.title)===listingKey(seriesTitle))));
+    const programme = candidates.length === 1 ? candidates[0] : undefined;
     if (programme) {
       try {
         const id = programme.url.split('/').pop();
@@ -333,17 +342,25 @@ export async function lookupProgrammeListing({ query, fetchImpl = globalThis.fet
           const epUrl = new URL(`https://api.tvmaze.com/shows/${id}/episodebynumber`);
           epUrl.searchParams.set('season', String(Number(episodeCode[1]))); epUrl.searchParams.set('number', String(Number(episodeCode[2])));
           const episode = await readJson(epUrl, fetchImpl);
-          if (!Number.isSafeInteger(episode?.id) || episode.id <= 0) throw new Error('episode unavailable');
-          programme.title = `${programme.title} S${episodeCode[1].padStart(2, '0')}E${episodeCode[2].padStart(2, '0')}`;
+          const season = Number(episodeCode[1]), number = Number(episodeCode[2]);
+          if (!Number.isSafeInteger(episode?.id) || episode.id <= 0 ||
+            (episode.season !== undefined && episode.season !== season) ||
+            (episode.number !== undefined && episode.number !== number)) throw new Error('episode unavailable');
+          programme.episode = `S${String(season).padStart(2, '0')}E${String(number).padStart(2, '0')}`;
+          programme.title = `${programme.title} ${programme.episode}`;
           programme.url = `https://www.tvmaze.com/episodes/${episode.id}`;
           castUrl = new URL(`https://api.tvmaze.com/episodes/${episode.id}/guestcast`);
+          programme.seriesCastUrl = new URL(`https://api.tvmaze.com/shows/${id}/cast`);
           programme.peopleContext = 'episode guest cast';
           episodeMatch = programme;
           if (typeof episode.airdate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(episode.airdate)) programme.date = episode.airdate;
         } else programme.peopleContext = 'series cast';
-        const cast = await readJson(castUrl, fetchImpl);
+        // An episode's guest list leaves out the regulars, who are the names most
+        // often heard, so the series cast comes first when both are available.
+        const seriesCastUrl = programme.seriesCastUrl; delete programme.seriesCastUrl;
+        const [cast, regulars] = await Promise.all([readJson(castUrl, fetchImpl), seriesCastUrl ? readJson(seriesCastUrl, fetchImpl).catch(() => []) : []]);
         if (!Array.isArray(cast)) throw new Error('cast unavailable');
-        Object.assign(programme,castOf(cast));
+        Object.assign(programme,castOf([...(Array.isArray(regulars) ? regulars : []), ...cast]));
       } catch { sources.find(source => source.name === 'TVmaze').status = 'partial'; }
     }
     })(),

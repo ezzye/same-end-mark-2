@@ -6,7 +6,7 @@ const bundle=await build({stdin:{contents:`
   export * from './src/programme-still-caption';
   export {validProgrammeStillCaption} from './src/programme-still-contract';
 `,resolveDir:process.cwd()},bundle:true,format:'esm',write:false});
-const {programmeStillCaption,programmeStillScoreAt,programmeStillSpeechText,programmeStillTeamsAt,validProgrammeStillCaption}=
+const {reportingPhotoCaption,programmeStillCaption,programmeStillScoreAt,programmeStillSpeechText,programmeStillTeamsAt,validProgrammeStillCaption}=
   await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].text).toString('base64'));
 
 const at=56_340;
@@ -25,12 +25,12 @@ test('a football caption combines the selected fixture with grounded play and an
   assert.equal(caption,'Spain v England. The commentator described the goalkeeper tipping the ball over the bar. Just before the photo, the scoreboard read ESP 0–2 ENG at 56:54 on the match clock.');
 });
 
-test('keeps a clear nearby football action even when an adjacent segment is malformed',()=>{
+test('drops a copied football sentence and retains grounded context',()=>{
   const words='The defender gets a foot to the ball before the striker can shoot.';
   assert.equal(programmeStillCaption([
     speech(garbledHandball),
     speech(words,at-3_000,at-750),
-  ],at,football),`Spain v England. The commentator said, “${words}”`);
+  ],at,football),'Spain v England. The commentary mentioned a possible handball.');
 });
 
 test('reports a clear handball topic without repeating the malformed sentence, team or decision',()=>{
@@ -126,9 +126,9 @@ test('a clearly different on-screen matchup disqualifies the local title while u
     'Spain v England. Just before the photo, the scoreboard read SPA 0–2 ENG.');
 });
 
-test('general programme captions preserve useful narration without guessing what is visible',()=>{
+test('general programme captions use confirmed context without copying speech or guessing what is visible',()=>{
   assert.equal(programmeStillCaption([speech('Watch the circle move across the board.')],at),
-    'In the programme, someone said, “Watch the circle move across the board.”');
+    'A photo from the shared programme.');
   assert.equal(programmeStillCaption([speech('Okay, Virgil.')],at,{title:'The night train'}),
     'A photo from The night train.');
   assert.equal(programmeStillCaption([],at),'A photo from the shared programme.');
@@ -141,8 +141,7 @@ test('photo captions satisfy text and UTF-8 protocol limits without cutting a se
   const label='界'.repeat(240);
   const words='The '+('界'.repeat(25)+' ').repeat(7)+'train is here.';
   const caption=programmeStillCaption([speech(words)],at,{title:label});
-  assert.ok(caption.startsWith(label+'.'));
-  assert.ok(caption.endsWith('train is here.”'));
+  assert.equal(caption,'A photo from '+label+'.');
   assert.ok(validProgrammeStillCaption(caption));
   assert.ok(Buffer.byteLength(caption)<1800);
   assert.equal(programmeStillCaption([],at,{title:'界'.repeat(241)}),'A photo from the shared programme.');
@@ -212,4 +211,11 @@ test('a competing scoreboard pairing vetoes earlier identity despite a blank fra
   const prior=programmeStillTeamsAt([...pair,other],at,0);
   assert.deepEqual(prior,{priorTeams:null});
   assert.equal(programmeStillCaption([],at,{football:true,...prior}),'A photo from the shared football coverage.');
+});
+
+test('old signed captions retain the programme and confirmed score without their raw excerpt',()=>{
+ const legacy='Spain v England. The commentator said, “The defender gets a foot to the ball.” Just before the photo, the scoreboard read ESP 0–2 ENG.';
+ assert.equal(reportingPhotoCaption(legacy),'Spain v England. Just before the photo, the scoreboard read ESP 0–2 ENG.');
+ assert.equal(reportingPhotoCaption('In the programme, someone said, “The last train is coming.”'),'A photo from the shared programme.');
+ assert.equal(reportingPhotoCaption('Spain v England. The commentator called a corner.'),'Spain v England. The commentator called a corner.');
 });

@@ -1,6 +1,7 @@
 import {isHotTake} from '../hot-take.mjs';
 import type {CommentaryEntry} from './commentary-room';
 import {splitScoreLine} from './score-line';
+import {isVerbatimPost} from './editor-own-words';
 /** Conservative presentation checks, not a grammar or source-fidelity proof.
  * Words that fail remain available as signed source; never alter quotations. */
 const goalCall = /^\s*goal\s*!+\s*$/iu;
@@ -40,6 +41,17 @@ function readablePassage(text:string,minimumSentences:number):boolean {
  });
 }
 
+/** Compatible peers may still send signed quote posts or extractive updates. */
+const reportingCache=new WeakMap<CommentaryEntry,boolean>();
+export function reportingCommentary(entry:CommentaryEntry):boolean {
+ if(entry.withdrawn)return true;
+ const cached=reportingCache.get(entry);if(cached!==undefined)return cached;
+ const evidence=entry.evidence.map(({transcript,quote})=>({id:transcript.id,revision:transcript.revision,quote}));
+ const reporting=!isVerbatimPost({...entry,evidence},entry.evidence.map(({transcript})=>transcript));
+ reportingCache.set(entry,reporting);
+ return reporting;
+}
+
 /** Keep older signed posts and their proof, but do not promote thin copy. */
 export function publicCommentary(e:CommentaryEntry):boolean {
  if(e.edited||e.kind==='explainer'||e.withdrawn)return true;
@@ -54,6 +66,6 @@ export function publicCommentary(e:CommentaryEntry):boolean {
  return e.evidence.some(p=>/^\s*goal\s*!+\s*$/iu.test(p.quote))&&!e.evidence.some(p=>/\b(?:replay|replayed|earlier|if|would|could|might|no goal|not a goal|disallowed|offside|under review)\b/iu.test(p.transcript.text));
 }
 
-export function commentaryPublishable(entry:CommentaryEntry,state:'current'|'unknown'|'stale'):boolean {
- return !entry.withdrawn&&state!=='stale'&&publicCommentary(entry);
+export function commentaryPublishable(entry:CommentaryEntry,state:'current'|'unknown'|'stale', reportingOnly=false):boolean {
+ return !entry.withdrawn&&state!=='stale'&&(!reportingOnly||reportingCommentary(entry))&&publicCommentary(entry);
 }

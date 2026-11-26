@@ -6,20 +6,25 @@ import {writeFile} from 'node:fs/promises';
 import {chromium,firefox} from 'playwright';
 import {createControlServer} from '../server.mjs';
 const reportPath=process.env.EDITOR_REPORT;assert(reportPath?.startsWith('/'),'Set EDITOR_REPORT to a private absolute path');
-// Every paragraph must pass the public readability gate.
+// Every paragraph must pass the public readability gate. Private source words
+// differ from the report offered by the share dialog.
+const firstSource='The winger cuts it back into the box. The home striker is pulled down and the referee gives a penalty.';
 const first=[
- 'The referee points to the spot after a tangle in the area. It is a penalty to the home side and the decision stands.',
- 'The winger went past his marker and cut the ball back. The defender held the striker before the whistle went.',
- 'It is the first clear opening of the evening. The defending side had several chances to stop the cross.'
+ 'A home forward is held as the ball comes into the area. The official signals for a penalty.',
+ 'The attack starts out wide. The delivery is turned back towards the middle.',
 ].join('\n\n');
-const second='The goalkeeper is ready on his line and the taker is taking his time. The whole ground has gone quiet while everybody waits for the whistle to go.';
+const secondSource='The keeper is on the line. The taker backs away from the spot and the crowd goes quiet.';
+const second='The goalkeeper waits on the line while the shooter gets set. The crowd falls quiet for the kick.';
+const diagnoseTranscriptRows=process.env.EDITOR_TEST_TRANSCRIPT_ROWS==='1';
 let providerCalls=0;
 const control=createControlServer({testMode:true,iceServers:[],commentaryEditor:true,commentaryGenerate:async({transcripts,freshRefs})=>{
  providerCalls++;
  const source=transcripts[(freshRefs?.at(-1)??transcripts.length)-1];
- return {kind:'update',headline:source.text===first?'Penalty given':'The goalkeeper waits',
-  significance:2,text:source.text,model:'deepseek-flash',usage:{},notes:[],
-  evidence:[{id:source.id,revision:source.revision,quote:source.text.split('. ')[0]+'.'}]};
+ assert([firstSource,secondSource].includes(source.text));
+ const opening=source.text===firstSource;
+ return {kind:'update',headline:opening?'Penalty given':'The goalkeeper waits',
+  significance:2,text:opening?first:second,model:'deepseek-flash',usage:{},notes:[],
+  evidence:[{id:source.id,revision:source.revision,quote:source.text}]};
 }});
 const log={steps:[],checks:{},passed:false};const step=async name=>{log.steps.push(name);await writeFile(reportPath,JSON.stringify(log,null,2),{mode:0o600})};
 const ready=p=>p.waitForFunction(()=>!!document.querySelector('#chat-status')?.textContent.match(/\d+ chat connection/)&&!document.querySelector('#chat-send')?.disabled,null,{timeout:60000});
@@ -28,22 +33,33 @@ let chrome,fox;
 try{
  await new Promise(r=>control.server.listen(0,'127.0.0.1',r));const base='http://127.0.0.1:'+control.server.address().port+'/';
  chrome=await chromium.launch({...(process.env.PILOT_BROWSER?{executablePath:process.env.PILOT_BROWSER}:{})});fox=await firefox.launch();log.browsers={host:chrome.version(),newcomer:fox.version()};
- const hostContext=await chrome.newContext();await hostContext.grantPermissions(['clipboard-read','clipboard-write'],{origin:new URL(base).origin}).catch(()=>{});const host=await hostContext.newPage();globalThis.hostPage=host;
+ const hostContext=await chrome.newContext();
+ if(diagnoseTranscriptRows)await hostContext.addInitScript(()=>localStorage.setItem('same-end-transcript-posts','1'));
+ await hostContext.grantPermissions(['clipboard-read','clipboard-write'],{origin:new URL(base).origin}).catch(()=>{});const host=await hostContext.newPage();globalThis.hostPage=host;
  await step('open room and publish two Editor posts');
  await host.goto(base);await host.click('#start-chat');await host.waitForFunction(()=>document.querySelector('#invite-output').value);
  const invite=await host.locator('#invite-output').inputValue(),witness=await chrome.newPage();await witness.goto(base);await witness.locator('#invite-input').fill(invite);await witness.click('#join');await ready(witness);
  await host.waitForFunction(()=>parseInt(document.querySelector('#chat-status').textContent,10)>=1,null,{timeout:60000});
  await host.evaluate(()=>sameEndPilotTest.enableFixtureEditor());
  const publish=async(text,start,end)=>host.evaluate(({text,start,end})=>sameEndPilotTest.publishFixtureTranscript(text,start,end).then(entry=>!!entry?.signature),{text,start,end});
- assert(await publish(first,0,9000),'the first transcript was signed');
+ assert(await publish(firstSource,0,9000),'the first transcript was signed');
  await hasPost(host,first);
  await step('publish a second signed post in the same room');
- assert(await publish(second,45000,52000),'the second transcript was signed');
+ assert(await publish(secondSource,45000,52000),'the second transcript was signed');
  await hasPost(host,second);
- const sourceWords=await host.evaluate(()=>[...document.querySelectorAll('#room-timeline > li[data-entry-type="transcript"]')].map(e=>({cited:e.dataset.cited,hidden:e.hidden,opacity:getComputedStyle(e.querySelector('.card-body')).opacity})));
- log.sourceWords=sourceWords;assert(sourceWords.length>=2&&sourceWords.every(w=>w.cited==='true'&&!w.hidden&&w.opacity==='1'),'cited source words are marked, shown and not dimmed');log.checks.citedSourceWordsReadable=true;
- const folded=await host.evaluate(()=>[...document.querySelectorAll('#room-timeline > li[data-entry-type="transcript"]')].map(e=>({read:e.dataset.deskRead,proseShown:!!e.querySelector('.card-body > p')&&getComputedStyle(e.querySelector('.card-body > p')).display!=='none',label:e.querySelector('.card-header strong, strong')?.textContent,summary:e.querySelector('details > summary')?.textContent})));
- log.folded=folded;assert(folded.every(t=>t.read==='true'&&!t.proseShown&&t.summary==='Read the source words'),'transcript the Editor has written up is folded to source words');log.checks.readTranscriptFoldedBehindEditorCopy=true;
+ if(diagnoseTranscriptRows){
+  const sourceWords=await host.evaluate(()=>[...document.querySelectorAll('#room-timeline > li[data-entry-type="transcript"]')].map(e=>({cited:e.dataset.cited,hidden:e.hidden,opacity:getComputedStyle(e.querySelector('.card-body')).opacity})));
+  log.sourceWords=sourceWords;assert(sourceWords.length>=2&&sourceWords.every(w=>w.cited==='true'&&!w.hidden&&w.opacity==='1'),'cited source words are marked, shown and not dimmed');log.checks.citedSourceWordsReadable=true;
+  const folded=await host.evaluate(()=>[...document.querySelectorAll('#room-timeline > li[data-entry-type="transcript"]')].map(e=>({read:e.dataset.deskRead,proseShown:!!e.querySelector('.card-body > p')&&getComputedStyle(e.querySelector('.card-body > p')).display!=='none',label:e.querySelector('.card-header strong, strong')?.textContent,summary:e.querySelector('details > summary')?.textContent})));
+  log.folded=folded;assert(folded.every(t=>t.read==='true'&&!t.proseShown&&t.summary==='Read the source words'),'transcript the Editor has written up is folded to source words');log.checks.readTranscriptFoldedBehindEditorCopy=true;
+ }else{
+  assert.equal(await host.locator('#room-timeline > li[data-entry-type="transcript"]').count(),0);
+  const pending=host.locator('#transcript-pending');
+  assert.equal(await pending.evaluate(details=>details.open),false,'host source review starts closed');
+  assert.equal(await pending.getByText(firstSource,{exact:true}).count(),1,'the source still exists in host controls');
+  assert.equal(await witness.locator('#transcript-pending').isVisible(),false,'the viewer has no source controls');
+  log.checks.rawWordsStayInHostControls=true;
+ }
  await step('sharer prepares share text for one post');
  const card=host.locator('#room-timeline > li[data-entry-type="commentary"]',{hasText:'Penalty given'});await card.locator('[data-action="share-editor"]').click();
  const dialog=host.locator('dialog.selected-share[open]');
@@ -51,7 +67,7 @@ try{
  const xButton=dialog.locator('.social-share:not([hidden]) button[data-social="x"]');
  await xButton.waitFor({state:'visible'});
  await dialog.locator('[data-share-caption]').waitFor({state:'visible'});
- const draft=await dialog.locator('textarea').inputValue();assert(draft.startsWith('Penalty given.')&&draft.length>=14&&draft.length<=250,'a meaningful opening is offered');
+ const draft=await dialog.locator('textarea').inputValue();assert(draft.startsWith('Penalty given.')&&draft.length>=14&&draft.length<=250,'a meaningful opening is offered');assert(!draft.includes(firstSource),'prepared text uses reporting');
  await host.evaluate(()=>{window.__socialHandoff='';window.open=(url)=>{window.__socialHandoff=String(url);return null}});log.initialXDisabled=await dialog.locator('button[data-social="x"]').isDisabled();assert.equal(log.initialXDisabled,false,'the suggested text fits X alongside the resolved room link');await dialog.locator('button[data-social="x"]').click();const firstX=new URL(await host.evaluate(()=>window.__socialHandoff));assert.equal(firstX.searchParams.get('text'),`${draft}\n\nJoin our private watchalong:`);assert.match(firstX.searchParams.get('url'),/#room=.*post=/);log.checks.sitesOfferedOnOpening=true;
  await dialog.locator('textarea').fill('What a moment for the home side.');
  await host.waitForFunction(()=>{const d=document.querySelector('dialog.selected-share[open]');return !!d?.querySelector('.social-share:not([hidden]) button[data-social="x"]')},null,{timeout:20000});await dialog.locator('button[data-social="x"]').click();assert(new URL(await host.evaluate(()=>window.__socialHandoff)).searchParams.get('text').startsWith('What a moment for the home side.'));log.checks.sitesFollowAnEdit=true;

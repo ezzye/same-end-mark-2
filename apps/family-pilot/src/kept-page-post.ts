@@ -1,6 +1,7 @@
 import type {TimelineItem} from './room-timeline';
 import type {FeedEntry} from './room-feed';
 import {stillId} from './clip-still-contract';
+import {reportingPhotoCaption} from './programme-still-caption';
 
 export type PageMedia = 'image/jpeg' | 'audio/mp4' | 'video/mp4';
 export type PageStory = {
@@ -14,6 +15,8 @@ export type SourcePost = {
 };
 export type StoryAccess = {
   clipText:(id:string)=>string;
+  /** Keep recognised speech as 'Transcript' posts. Off in the app since ADR-111. */
+  transcripts?:boolean;
   isPublished:(row:Extract<TimelineItem,{type:'commentary'}>)=>boolean;
   read:(row:TimelineItem,signal:AbortSignal)=>Promise<Uint8Array[]>;
 };
@@ -33,6 +36,8 @@ export function timelinePost(row:TimelineItem,access:StoryAccess):SourcePost|nul
         withdrawn:p.withdrawn||!access.isPublished(row),story:{by:'Room editor',title:p.headline||'',text:p.text}};
     }
     case 'transcript': {
+      // Recognised speech is not a post on the lasting page unless the caller asks for it (ADR-111).
+      if(!access.transcripts)return null;
       const members=row.value.members.filter(m=>m.text.trim()&&m.text!=='[BLANK_AUDIO]');
       if(!members.length)return null;
       return {id:'transcript:'+members[0].id,kind:'transcript',revision:members.map(m=>m.signature).join('.'),
@@ -48,7 +53,7 @@ export function timelinePost(row:TimelineItem,access:StoryAccess):SourcePost|nul
     case 'programme-still': {
       const p=row.value;
       return {id:'photo:'+p.stillId,kind:'photo',revision:p.signature,at:p.issuedAtMs,
-        story:{by:'Room photo',title:'',text:p.caption},media:media('image/jpeg')};
+        story:{by:'Room photo',title:'',text:reportingPhotoCaption(p.caption)},media:media('image/jpeg')};
     }
     case 'image': {
       const p=row.value,text=access.clipText(p.clipId);
@@ -74,4 +79,11 @@ export function decodeStory(bytes:Uint8Array):PageStory {
   if(!s||['title','text','by','session'].some(k=>typeof s[k]!=='string')||
     s.parent!==undefined&&typeof s.parent!=='string'||s.mime!==undefined&&!['image/jpeg','audio/mp4','video/mp4'].includes(s.mime))throw Error('Invalid saved post');
   return s;
+}
+
+/** Old page entries lack the Editor kind and source proof. Filter known
+ * transcript and dialogue entries when reading, preserving the signed archive. */
+export function reportingKeptStory(kind:string,story:PageStory):PageStory|null {
+  if(kind==='transcript'||(kind==='commentary'&&['From the scene','From the commentary'].includes(story.title)))return null;
+  return kind==='photo'?{...story,text:reportingPhotoCaption(story.text)}:story;
 }

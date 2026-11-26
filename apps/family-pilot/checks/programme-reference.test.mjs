@@ -55,6 +55,6 @@ test('only exact heard character names follow the selected programme', async () 
   assert.deepEqual(dramaCharacterReference(series,seriesRoles,first).people,[],'the previous programme cannot supply a name in the new scene');
   assert.deepEqual(dramaProgrammeReference(filmResult,[{text:'Elodie bought it.'},first[1]]).people,['Mara'],'the source check never expands a partial name');
   assert.deepEqual(dramaProgrammeReference(filmResult,[{...first[1],concern:'speech incomplete'}]).people,[]);
-  assert.equal(hasUncitedDramaCharacter('Élodie D’Orsay hears an admission.',[{quote:first[0].text}],filmResult.people),false);
+  assert.equal(hasUncitedDramaCharacter('An admission addressed to Élodie D’Orsay.',[{quote:first[0].text}],filmResult.people),false);
   assert.equal(hasUncitedDramaCharacter('Élodie D’Orsay hears an admission.',[{quote:'Elodie hears an admission.'}],filmResult.people),true);
 });

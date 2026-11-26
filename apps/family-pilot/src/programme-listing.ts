@@ -1,6 +1,6 @@
 import {interpretSharerProgrammeChat, type SharerProgrammeDeclaration} from './sharer-programme-chat';
 import {listingDate} from '../programme-listing-lookup.mjs';
-import {dramaCharacterReference,validateProgrammeReference} from '../programme-reference.mjs';
+import {programmeNamesReference,validateProgrammeReference} from '../programme-reference.mjs';
 
 import {programmeSpeechHints} from './programme-speech-hints';
 
@@ -37,7 +37,7 @@ function candidate(value:unknown):Candidate|null {
   const reference:ProgrammeReference={title,kind:v.kind,teams:Array.isArray(v.teams)?v.teams:[],people:Array.isArray(v.people)?v.people:[],
     ...(competition?{competition}:{}),...(date?{date}:{}),...(peopleContext?{peopleContext}:{}),...(episode?{episode}:{}),...(dateScope?{dateScope}:{})};
   try {validateProgrammeReference(reference)} catch {return null}
-  const roles = Array.isArray(v.roles) ? v.roles.slice(0,24).flatMap(row=>{
+  const roles = Array.isArray(v.roles) ? v.roles.slice(0,48).flatMap(row=>{
     const person=clean(row?.person,80), role=clean(row?.role,90);
     return person&&role&&reference.people.includes(person)&&!/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(role) ? [{person,role}] : [];
   }) : [];
@@ -57,6 +57,17 @@ type Selection = {context:SharerProgrammeDeclaration; listing:Candidate|null; re
 const storageSlot='same-end-owner-watching-v1';
 const normal=(text:string)=>text.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
 
+const episodeNumber = (value:string) => {
+  const code=/^S(\d{1,2})\s*E(\d{1,3})$/iu.exec(value);
+  return code ? `S${Number(code[1])}E${Number(code[2])}` : undefined;
+};
+function programmeIdentity(item:ProgrammeReference) {
+  const suffix=/\s+(S\d{1,2}\s*E\d{1,3})$/iu.exec(item.title);
+  const title=suffix?item.title.slice(0,suffix.index):item.title;
+  const labelled=suffix&&episodeNumber(suffix[1]), declared=item.episode&&episodeNumber(item.episode);
+  return {title,episode:declared||labelled||undefined,conflict:!!declared&&!!labelled&&declared!==labelled};
+}
+
 function identifiedListing(raw:unknown, context:SharerProgrammeDeclaration):Candidate|null {
   const ref=context.reference, rows=(raw as {results?:unknown})?.results;
   if(!Array.isArray(rows))return null;
@@ -72,12 +83,14 @@ function identifiedListing(raw:unknown, context:SharerProgrammeDeclaration):Cand
       }
       if(ref.competition&&!(' '+normal(item.competition??'')+' ').includes(' '+normal(ref.competition)+' '))return false;
     }else {
-      const filmTag=context.profile==='drama'&&/\s*\((?:(\d{4}) )?film\)$/i.exec(item.title);
-      const title=normal(filmTag?item.title.slice(0,filmTag.index):item.title);
-      const combinedEpisode=ref.episode&&title===normal(ref.title+' '+ref.episode);
-      if(title!==normal(ref.title)&&!combinedEpisode)return false;
-      if(ref.episode&&!combinedEpisode&&normal(item.episode??'')!==normal(ref.episode))return false;
-      if(ref.date&&!(item.date??item.dateScope??(filmTag&&filmTag[1])??'').toString().startsWith(ref.date))return false;
+      const want=programmeIdentity(ref), found=programmeIdentity(item);
+      const filmTag=(context.profile==='drama'||item.peopleContext==='film cast')&&/\s*\((?:(\d{4}) )?film\)$/i.exec(found.title);
+      const title=filmTag?found.title.slice(0,filmTag.index):found.title;
+      if(want.conflict||found.conflict||normal(title)!==normal(want.title)||want.episode!==found.episode)return false;
+      // A series-wide query cannot acquire an unidentified episode's guest cast.
+      if(item.peopleContext==='episode guest cast'&&!found.episode)return false;
+      if(ref.episode&&!want.episode&&normal(ref.episode)!==normal(item.episode??''))return false;
+      if(ref.date&&!(item.dateScope??(filmTag&&filmTag[1])??item.date??'').toString().startsWith(ref.date))return false;
     }
     return true;
   });
@@ -198,9 +211,16 @@ export function createProgrammeListingController(options:Options) {
     const {roles,url,source,...online}=selected.listing;
     return {...online,...reference,people:online.people};
   }
-  function dramaReference(excerpts:readonly {text:string;concern?:string}[]):ProgrammeReference|null {
+  function dramaReference(_excerpts?:readonly {text:string;concern?:string}[]):ProgrammeReference|null {
     const reference=active();
-    return reference?{...dramaCharacterReference(reference,selected?.listing?.roles??[],excerpts),kind:'programme'}:null;
+    const listing=selected?.listing;
+    if(!reference)return null;
+    const credits=listing&&['film cast','series cast','episode guest cast'].includes(listing.peopleContext??'')?listing.roles??[]:[];
+    return {...programmeNamesReference(reference,credits),kind:'programme'};
   }
-  return {observe,active,forget,dramaReference,enriched(){sync();return !!selected?.listing},profile(){sync();return selected?.context.profile??'general'},speechHints(){sync();return names}};
+  /** Only characters from the selected title or episode enter programme context. */
+  function editorReference():ProgrammeReference|null {
+    return active()?.kind==='programme'?dramaReference():active();
+  }
+  return {observe,active,forget,dramaReference,editorReference,enriched(){sync();return !!selected?.listing},profile(){sync();return selected?.context.profile??'general'},speechHints(){sync();return names}};
 }

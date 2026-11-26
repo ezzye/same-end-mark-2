@@ -146,3 +146,5 @@ These decisions are proposed for Mark 2. “Accepted baseline” means the docum
 - [ADR-109 · Steady pages: every post has a fixed place](109-steady-pages.md)
 - [ADR-110 · The feed is pages, set in one config file](110-the-feed-is-pages.md)
 - [ADR-111 · A room is named when it is made, and shows what it is for](111-rooms-are-named.md)
+- [ADR-112: Programme names for misheard names](112-programme-names-for-misheard-names.md)
+- [ADR-113: Reporting, not transcripts, in the room](113-reporting-not-transcripts-in-the-room.md)

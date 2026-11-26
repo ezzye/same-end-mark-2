@@ -25,6 +25,14 @@ export const HIGHLIGHT_PACING:ClipPacing = {
   limit:4, windowMs:600_000, lowPriorityLimit:2,
 };
 
+/** The room's default since ADR-111: video and pictures carry more of the programme now the feed carries no transcript.
+ * A first look after 45 seconds, a routine clip after two quiet minutes, and up to eight clips in ten minutes, three of
+ * them kept for the moments that matter. Retained room bytes and the card limit above still bound the total. */
+export const RICHER_PACING:ClipPacing = {
+  openingHoldMs:45_000, firstBaselineMs:45_000, baselineMs:120_000,
+  limit:8, windowMs:600_000, lowPriorityLimit:5,
+};
+
 /** In a film or drama the score swells often, so only a long, strong rise in the sound asks for a clip (ADR-080).
  * The numbers come from one film, Sintel, where they keep the long loud passages and drop the short swells. */
 export const DRAMA_SOUND_CUE = {minRiseDb:15, minMs:5_000} as const;
