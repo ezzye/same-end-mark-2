@@ -89,6 +89,7 @@ import {packAudioRenditionDescriptor, type AudioMediaTuple} from './live-audio-r
 import {deriveProgrammeAudioIntent} from './programme-audio-intent';
 import {roomCreationError,shareTabAndCreateRoom} from './share-tab-room';
 import {createRoomHome} from './room-home';
+import {createAppTabs} from './app-tabs';
 import {createRoomMembershipReader, isRoomPeer} from './room-membership';
 import {mountRoomDirectory} from './room-directory';
 import {createDirectoryCoverPublisher} from './directory-cover-publisher';
@@ -3031,6 +3032,13 @@ function sampleDeliveryHealth(){
  $('delivery-suggestion').classList.toggle('hidden',health.state!=='Low and shrinking buffer');
 }
 const unifiedEntry=createUnifiedEntry();
+const appTabs = createAppTabs({
+ nav: $('se-tabs'), status: $('se-tabs-status'), badge: $('people-waiting'),
+ home: $<HTMLDialogElement>('room-home-dialog'), people: $<HTMLDialogElement>('people-dialog'),
+ peopleHeading: $('people-heading'), inRoomLabel: $('people-in-room'), requests: $('people-requests'),
+ view:()=>document.body?.dataset?.view, inRoom:()=>!!role, hosting:()=>role==='host',
+ peopleLabel:()=>$('room-people').textContent||'', resumeRoom:()=>homeBrowser.resume(),
+});
 const chatPrivacy=bindChatPrivacyNotice($<HTMLDetailsElement>('home-chat-privacy'),$<HTMLDetailsElement>('composer-chat-privacy'));
 const setUnifiedRoomName=(name:string)=>{reportRoomName=name;roomShell.name(name)};
 let authenticatedRoomTitle=false;
@@ -3042,7 +3050,7 @@ function display(){
  const setting=$<HTMLSelectElement>('picture-preset');if(setting)setting.disabled=uiBusy||role==='host';
  const connected=[...peerStates].filter(([id,state])=>peers.has(id)&&state==='connected').length;
  const participants=role&&peersEnabled&&ws?.readyState===WebSocket.OPEN?peers.size+1:null;
- roomShell.presence(participants,connected);
+ roomShell.presence(participants,connected);appTabs.sync();
  $('connection-state').textContent=connected?`${connected} peer connection${connected===1?'':'s'}`:'Finding a usable peer path';
  const stats=activeStats();$('buffer-state').textContent=stats?`${Number(stats.bufferedSeconds||0).toFixed(1)} seconds`:'Waiting for video';
  renderBroadcast(connected);
@@ -4696,21 +4704,22 @@ const hostRoomAccess=mountHostRoomAccess({document,origin:location.origin,reques
 }});
 const homeBrowser = createRoomHome({
  dialog: $<HTMLDialogElement>('room-home-dialog'), directory: $('directory-home-section'), timeline: $('room-timeline'),
- button: $<HTMLButtonElement>('room-home'), returnButton: $<HTMLButtonElement>('home-return-room'), status: $('home-browse-status'),
+ button: $<HTMLButtonElement>('tab-home'), returnButton: $<HTMLButtonElement>('home-return-room'), status: $('home-browse-status'),
+ canOpen:()=>role==='viewer',
  onBrowse(){ directorScroll.cancel(); director.veto(); refreshAutomaticAnchoring(); homeDirectory.navigate(); },
  onReturn(){ refreshAutomaticAnchoring(); },
  cancelEntry:()=>cancelPendingRoomEntry(), committing:pendingRoomEntryCommitting,
 });
-/** The owner sees on the room itself that someone is waiting; pressing it opens the requests in Room settings. */
+/** The owner sees on the room itself that someone is waiting; pressing it opens People. */
 function showJoinRequests(waiting:number){
  const notice=$<HTMLButtonElement>('room-join-requests');
  notice.hidden=!waiting||role!=='host';
  notice.textContent=joinRequestCopy.asking(waiting);
+ appTabs.waiting(role==='host'?waiting:0);
 }
 $('room-join-requests').onclick=()=>{
- const heading=$('join-requests-heading');
- for(let box=heading.closest('details');box;box=box.parentElement?.closest('details')??null)box.open=true;
- heading.scrollIntoView({block:'start'});heading.focus({preventScroll:true});
+ appTabs.select('people');
+ $('join-requests-heading').focus({preventScroll:true});
 };
 const homeDirectory = mountRoomDirectory({
  controlOrigin:controlOrigin || location.origin, request:directoryRequest, ready:()=>!!config,

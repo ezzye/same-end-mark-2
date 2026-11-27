@@ -7,6 +7,7 @@ type HomeOptions = {
   button: HTMLButtonElement;
   returnButton: HTMLButtonElement;
   status: HTMLElement;
+  canOpen(): boolean;
   onBrowse(): void;
   onReturn(): void;
   cancelEntry(): void;
@@ -79,7 +80,7 @@ export function createRoomHome(options: HomeOptions) {
     clear(true);
   };
   button.onclick = () => {
-    if (dialog.open) return;
+    if (dialog.open || !options.canOpen()) return;
     ++visit;
     restorePlace = readingPlace(timeline);
     dialog.append(directory);
