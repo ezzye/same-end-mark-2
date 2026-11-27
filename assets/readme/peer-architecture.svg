@@ -35,6 +35,6 @@
 <text x="694" y="531" class="p">Viewer IP visible to Wikimedia</text>
 <text x="694" y="562" class="s muted">No referrer or credentials in image request</text>
 <text x="48" y="631" class="p">Optional owner-only Room Keeper holds a verified disk replica; guests need only a browser.</text>
-<text x="48" y="667" class="s muted">OpenAI / DeepSeek receive permitted text and context; no programme media or guest chat.</text>
-<text x="48" y="696" class="s muted">Static app and recognition assets use HTTPS. TURN relays encrypted peer traffic.</text>
+<text x="48" y="667" class="s muted">OpenAI / DeepSeek: permitted text; no programme media or ordinary guest chat.</text>
+<text x="48" y="696" class="s muted">Opted-in answers can reach DeepSeek. Static assets use HTTPS; TURN relays encrypted peers.</text>
 </svg>
