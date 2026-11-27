@@ -1,7 +1,7 @@
 import {requestReceipts,type RequestReceipt} from './room-request-receipts';
 import {joinRequestCards,joinRequestCopy,waitingRequests,type JoinDecision,type JoinRequest} from './join-requests';
 import {roomPeopleLabel} from './room-presence';
-import {cleanNickname,NICKNAME_LIMIT} from './person-store';
+import {cleanNickname,NICKNAME_LIMIT} from './nickname';
 import {roomTimeLeft} from './room-home';
 import {parsePublicRoomRoute,privatePageLink} from './public-room-link';
 import {isPlaceholderName,roomEmblem} from './room-name';

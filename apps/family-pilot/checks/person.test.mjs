@@ -8,7 +8,8 @@ async function load(file) {
   const {outputFiles} = await build({entryPoints:[fileURLToPath(new URL('../src/' + file, import.meta.url))], bundle:true, format:'esm', write:false});
   return import('data:text/javascript;base64,' + Buffer.from(outputFiles[0].contents).toString('base64'));
 }
-const {createPersonStore, cleanNickname, ownsKey, NICKNAME_LIMIT} = await load('person-store.ts');
+const {createPersonStore, ownsKey} = await load('person-store.ts');
+const {cleanNickname, NICKNAME_LIMIT} = await load('nickname.ts');
 const {createPersonView, personCopy} = await load('person-view.ts');
 const {whoIsHere, hereCopy} = await load('room-presence.ts');
 
@@ -18,6 +19,12 @@ test('a nickname is one ordinary line of at most forty characters', () => {
   assert.equal(cleanNickname(42), '');
   assert.equal([...cleanNickname('é'.repeat(60))].length, NICKNAME_LIMIT);
   assert.equal(cleanNickname('x'.repeat(39) + ' y'), 'x'.repeat(39));
+});
+
+test('nicknames fit the existing message limit without splitting an emoji', () => {
+  assert.equal(cleanNickname('x'.repeat(39) + '😀'), 'x'.repeat(39));
+  assert.equal(cleanNickname('😀'.repeat(30)), '😀'.repeat(20));
+  assert.equal(cleanNickname('Ada\uD800Dan'), 'Ada Dan');
 });
 
 test('the browser keeps one person: the same key and nickname on the next visit', async () => {

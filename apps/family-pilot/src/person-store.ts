@@ -1,18 +1,10 @@
 import {b64, unb64} from './authority';
+import {cleanNickname} from './nickname';
 
 /** Who this browser is to other people: a nickname they chose and a key that stays the same from visit to visit. */
 export type Person = {nickname:string; publicKey?:string; privateKey?:CryptoKey};
 type KeyPairData = {publicKey:string; privateKey:CryptoKey};
 type Saved = Person & {createdAt:number};
-
-export const NICKNAME_LIMIT = 40;
-
-/** One line, limited to the same 40 UTF-16 code units as the existing room messages. */
-export function cleanNickname(value:unknown):string {
-  if (typeof value !== 'string') return '';
-  const line = value.normalize('NFC').replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/gu, ' ').replace(/\s+/g, ' ').trim();
-  return line.slice(0, NICKNAME_LIMIT).replace(/\p{Cs}$/u, '').trim();
-}
 
 function hasKey(person:Person): person is Person & KeyPairData {
   const {publicKey, privateKey} = person;

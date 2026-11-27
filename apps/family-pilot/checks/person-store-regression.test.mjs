@@ -8,14 +8,8 @@ const {outputFiles} = await build({
   entryPoints:[fileURLToPath(new URL('../src/person-store.ts', import.meta.url))],
   bundle:true, format:'esm', write:false,
 });
-const {cleanNickname, createPersonStore, ownsKey} = await import(
+const {createPersonStore, ownsKey} = await import(
   'data:text/javascript;base64,' + Buffer.from(outputFiles[0].contents).toString('base64'));
-
-test('nicknames fit the existing message limit without splitting an emoji', () => {
-  assert.equal(cleanNickname('x'.repeat(39) + '😀'), 'x'.repeat(39));
-  assert.equal(cleanNickname('😀'.repeat(30)), '😀'.repeat(20));
-  assert.equal(cleanNickname('Ada\uD800Dan'), 'Ada Dan');
-});
 
 test('a nickname persists when Ed25519 generation is unavailable', async t => {
   t.mock.method(crypto.subtle, 'generateKey', async () => {

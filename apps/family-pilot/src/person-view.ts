@@ -1,5 +1,5 @@
 import type {Person} from './person-store';
-import {cleanNickname} from './person-store';
+import {cleanNickname} from './nickname';
 
 export const personCopy = {
   named: (nickname:string) => `You are ${nickname}.`,
