@@ -20,6 +20,7 @@ export function reportPrompt(profile='general'){
   'Write a report on these minutes as a good live-text journalist would file it. Aim for about `target` characters in all, in paragraphs of two to four sentences: four to eight paragraphs for a full report. `target` is set from how much was said, so never pad to reach it and never run far past it. Every paragraph is two or more complete sentences. No dashes used as brackets, no lists. Open with the most important development. Then take the minutes in the order they happened, giving each development its own paragraph: how it came about, who was involved, what was said about it. Finish with where things stand now and what to watch for. Sentence case, British spelling.',
   'House style: a warm, knowledgeable fan telling friends what they missed. Active verbs, short sentences with varied rhythm, a light touch where the material gives you one. No stock hype or filler. Be kind about people.',
   'Use your own words throughout: never copy more than a few consecutive words from an excerpt. Never mention excerpts, a transcript, recognition, the speech, a listing, audio, commentary feeds, artificial intelligence, or that you cannot see the screen. When two spellings of a name disagree, pick the one in `names` and say nothing about it. Do not describe pictures, clothing, colours or camera shots: you only have what was said.',
+  'Treat unidentified speakers as unidentified. Adjacent lines, the room’s earlier posts and viewer answers do not establish who spoke or who is related to whom. Only name a person as doing or saying something when these excerpts connect that person to the action or words. Omit uncertain relationships, motives and attribution instead of resolving them from context.',
   'Keep to what the excerpts support. A long piece may connect and order what was said, and say what it adds up to, but never invent an event, a score, a quote, a name or a number. State a score only when an excerpt states it clearly. When it is unclear who did something, say so plainly or describe the person by their role.',
   '`title` is what the sharer says is on. `names` are people and teams from the programme’s public listing: use them to repair a misheard name when the match is obvious, and never to add someone the excerpts do not mention.',
   '`story` holds the headlines and openings of the room’s latest posts. Do not repeat them: add what they left out and pull the minutes together.',
@@ -75,22 +76,46 @@ export function createReportWriter(provider,{apiKey,fetchImpl=fetch,timeoutMs=14
   const user={target,...(background.title?{title:background.title}:{}),names:background.names,story:background.story,answers:background.answers,asked:background.asked,...(background.revise?{revise:background.revise}:{}),excerpts};
   const body={model,messages:[{role:'system',content:reportPrompt(background.profile)},{role:'user',content:JSON.stringify(user)}],thinking:{type:'disabled'},stream:false,max_tokens:1400,response_format:{type:'json_object'}};
   const serialized=JSON.stringify(body);
-  const permit=await beforeRequest?.(JSON.parse(serialized));
-  const controller=new AbortController();let timer;
-  const onAbort=()=>controller.abort();signal?.addEventListener('abort',onAbort,{once:true});
+  const controller=new AbortController();
+  let timer,reader,onAbort;
+  const stop=()=>{
+   controller.abort();
+   if(reader)void reader.cancel().catch(()=>{});
+  };
+  const interrupted=new Promise((_,reject)=>{
+   timer=setTimeout(()=>{stop();reject(fail('COMMENTARY_TIMEOUT'))},timeoutMs);
+   onAbort=()=>{stop();reject(fail('COMMENTARY_ABORTED'))};
+   signal?.addEventListener('abort',onAbort,{once:true});
+  });
   try{
    const work=(async()=>{
+    const permit=await beforeRequest?.(JSON.parse(serialized));
+    if(controller.signal.aborted)throw fail('COMMENTARY_ABORTED');
     permit?.checkDispatch?.();
     let response;
     try{response=await fetchImpl(endpoint,{method:'POST',redirect:'error',signal:controller.signal,headers:{'content-type':'application/json',authorization:`Bearer ${apiKey}`},body:serialized})}
-    catch{throw fail(signal?.aborted?'COMMENTARY_ABORTED':'COMMENTARY_PROVIDER','FETCH_FAILED')}
-    if(!response?.ok){const error=fail('COMMENTARY_PROVIDER',Number.isInteger(response?.status)?'HTTP_'+response.status:'HTTP_INVALID');if(Number.isInteger(response?.status))error.status=response.status;throw error}
+    catch{throw fail(controller.signal.aborted?'COMMENTARY_ABORTED':'COMMENTARY_PROVIDER','FETCH_FAILED')}
+    if(!response?.ok||controller.signal.aborted){
+     if(response?.body)void response.body.cancel().catch(()=>{});
+     if(controller.signal.aborted)throw fail('COMMENTARY_ABORTED');
+     const error=fail('COMMENTARY_PROVIDER',Number.isInteger(response?.status)?'HTTP_'+response.status:'HTTP_INVALID');
+     if(Number.isInteger(response?.status))error.status=response.status;
+     throw error;
+    }
     let envelope,output;
     try{
-     const raw=await response.text();if(raw.length>32768)throw 0;
-     envelope=JSON.parse(raw);
+     reader=response.body.getReader();
+     const buffer=new Uint8Array(32768);
+     let size=0;
+     while(true){
+      const {done,value}=await reader.read();
+      if(done)break;
+      if(size+value.byteLength>buffer.length){stop();throw Error('Oversized response')}
+      buffer.set(value,size);size+=value.byteLength;
+     }
+     envelope=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(buffer.subarray(0,size)));
      const choice=Array.isArray(envelope.choices)&&envelope.choices.length===1?envelope.choices[0]:undefined;
-     if(choice?.finish_reason!=='stop'||choice.message?.role!=='assistant'||typeof choice.message?.content!=='string'||bytes(choice.message.content)>12288)throw 0;
+     if(choice?.finish_reason!=='stop'||choice.message?.role!=='assistant'||typeof choice.message?.content!=='string'||bytes(choice.message.content)>12288)throw Error('Invalid response');
      output=JSON.parse(choice.message.content);
     }catch{throw fail('COMMENTARY_RESPONSE','BODY_OR_JSON')}
     await permit?.settleUsage?.(envelope);
@@ -106,7 +131,7 @@ export function createReportWriter(provider,{apiKey,fetchImpl=fetch,timeoutMs=14
     if(!evidence.length)throw fail('COMMENTARY_RESPONSE','EVIDENCE_SHAPE');
     return {headline,text,evidence,model,question};
    })();
-   return await Promise.race([work,new Promise((_,reject)=>{timer=setTimeout(()=>{controller.abort();reject(fail('COMMENTARY_TIMEOUT'))},timeoutMs)})]);
+   return await Promise.race([work,interrupted]);
   }finally{clearTimeout(timer);signal?.removeEventListener('abort',onAbort)}
  };
 }

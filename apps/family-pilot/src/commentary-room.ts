@@ -6,6 +6,7 @@ import canonicalize from 'canonicalize';
 import {b64,unb64,randomKey,verifySourceSignature} from './authority';
 import {validateTranscript,type TranscriptEntry} from './transcript-room';
 import {isReportPlaceholder} from '../report-contract.mjs';
+import {readableNarrative} from './public-narrative';
 import {validateCommentaryResult,validateEditorFields,validateEditorResult,isEditorResult,type CommentaryResult,type EditorPost,type EditorKind} from './commentary-contract';
 /** Version 2 is a live-desk Editor post: version 1 plus a signed kind, headline and significance, and
  * `updated`, set when the Editor itself replaced the post with a fuller account of the same moment. */
@@ -25,6 +26,15 @@ function legacyPassage(text:string, headline?:string){
  return headline?.trim()||'Room update';
 }
 const longText=(text:unknown)=>typeof text==='string'&&(text.length>PASSAGE_LIMITS.shortChars||new TextEncoder().encode(text).length>PASSAGE_LIMITS.shortBytes);
+function legacyText(entry:Pick<CommentaryEntry,'version'|'text'|'headline'>){
+ if(!longText(entry.text))return entry.text;
+ const opening=legacyPassage(entry.text,entry.headline);
+ if(entry.version!==REPORT)return opening;
+ // Earlier live feeds require two readable sentences even for a signed recap.
+ const preview=opening+' Read the full report in the current version of Same End.';
+ return !longText(preview)&&readableNarrative(preview)?preview:
+  'A longer report is available. Read it in the current version of Same End.';
+}
 function wireParts(e:CommentaryEntry):string[]{
  const raw=JSON.stringify(e),data=new TextEncoder().encode(raw);
  if(data.length<=FRAME_BYTES)return [raw];
@@ -56,9 +66,9 @@ export function validateCommentaryEntry(value:unknown,roomId:string,sourceKey:st
 export function validateCommentaryFallback(value:unknown, entry:CommentaryEntry) {
  if(entry.version!=='semk2-commentary/3'&&entry.version!=='semk2-commentary/4'&&entry.version!==REPORT)throw Error('Invalid commentary fallback');
  const legacy=validateCommentaryEntry(value,entry.roomId,entry.sourceKey);
- const {signature:_signature,version:_version,profile:_profile,dialogue:_dialogue,text,...subject}=entry;
+ const {signature:_signature,version:_version,profile:_profile,dialogue:_dialogue,text:_text,...subject}=entry;
  const {signature:_legacySignature,version,text:opening,...legacySubject}=legacy;
- if(version!=='semk2-commentary/2'||opening!==(longText(text)?legacyPassage(text,entry.headline):text)||
+ if(version!=='semk2-commentary/2'||opening!==legacyText(entry)||
     canonicalize(subject)!==canonicalize(legacySubject))throw Error('Invalid commentary fallback');
  return legacy;
 }
@@ -165,7 +175,7 @@ export function createCommentaryRoom(added:(entry:CommentaryEntry)=>void, locall
    if(canonicalize(o)!==canonicalize(n))return false;
    entries.set(e.id,e);if(!restored)ctx?.changed();return true;
   }
-  if(e.revision===old.revision&&old.version==='semk2-commentary/2'&&(e.version==='semk2-commentary/3'||e.version===REPORT)&&(old.text===e.text||old.text===legacyPassage(e.text,e.headline))&&!old.withdrawn){
+  if(e.revision===old.revision&&old.version==='semk2-commentary/2'&&(e.version==='semk2-commentary/3'||e.version===REPORT)&&(old.text===e.text||old.text===legacyText(e))&&!old.withdrawn){
    const {version:ov,text:ot,signature:os,...o}=old,{version:nv,text:nt,signature:ns,...n}=e;
    if(canonicalize(o)!==canonicalize(n))return false;
    entries.set(e.id,e);if(!restored)ctx?.changed();return true;
@@ -200,11 +210,16 @@ export function createCommentaryRoom(added:(entry:CommentaryEntry)=>void, locall
    return entry;
   }catch{/* Reject unauthenticated or conflicting stored commentary. */}
  }
- async function issue(base:Omit<Unsigned,'signature'|'type'|'version'|'roomId'|'sourceKey'|'id'|'revision'>,id=randomKey(),revision=0,stillCurrent:()=>boolean=()=>true,ordered=false){const c=ctx,v=version;if(!c?.privateKey||!c.current()||pending>=8)throw Error('Commentary unavailable');pending++;try{const unsigned:Unsigned={type:'ai-commentary',version:base.dialogue||base.profile==='drama'?'semk2-commentary/4':base.headline===undefined?'semk2-commentary/1':entries.get(id)?.version===REPORT||base.kind==='recap'&&reportLength(base.text)?REPORT:entries.get(id)?.version==='semk2-commentary/3'||longText(base.text)?'semk2-commentary/3':'semk2-commentary/2',roomId:c.roomId,sourceKey:c.sourceKey,id,revision,...base};const signature=b64(new Uint8Array(await crypto.subtle.sign('Ed25519',c.privateKey,payload(unsigned))));if(ctx!==c||version!==v||!c.current()||!stillCurrent())return;const e=validateCommentaryEntry({...unsigned,signature},c.roomId,c.sourceKey,c.transcripts());validateKnown(e);
+ async function issue(base:Omit<Unsigned,'signature'|'type'|'version'|'roomId'|'sourceKey'|'id'|'revision'>,id=randomKey(),revision=0,stillCurrent:()=>boolean=()=>true,ordered=false){const c=ctx,v=version;if(!c?.privateKey||!c.current()||pending>=8)throw Error('Commentary unavailable');pending++;
+ try{
+  const old=entries.get(id),unsigned:Unsigned={type:'ai-commentary',version:base.dialogue||base.profile==='drama'?'semk2-commentary/4':base.headline===undefined?'semk2-commentary/1':old?.version===REPORT||base.kind==='recap'&&reportLength(base.text)?REPORT:old?.version==='semk2-commentary/3'||longText(base.text)?'semk2-commentary/3':'semk2-commentary/2',roomId:c.roomId,sourceKey:c.sourceKey,id,revision,...base};
+  if(unsigned.version===REPORT&&old&&isReportPlaceholder(old)&&unsigned.evidence.length>old.evidence.length&&
+     bytes(JSON.stringify({...unsigned,signature:'A'.repeat(86)}))>ENTRY_BYTES_PASSAGE)unsigned.evidence=old.evidence;
+  const signature=b64(new Uint8Array(await crypto.subtle.sign('Ed25519',c.privateKey,payload(unsigned))));if(ctx!==c||version!==v||!c.current()||!stillCurrent())return;const e=validateCommentaryEntry({...unsigned,signature},c.roomId,c.sourceKey,c.transcripts());validateKnown(e);
  let fallback:CommentaryEntry|undefined;
  if(e.version==='semk2-commentary/3'||e.version==='semk2-commentary/4'||e.version===REPORT){
   const {dialogue:_dialogue,profile:_profile,...legacyBase}=unsigned;
-  const legacy:Unsigned={...legacyBase,version:'semk2-commentary/2',text:e.withdrawn?'':longText(e.text)?legacyPassage(e.text,e.headline):e.text};
+  const legacy:Unsigned={...legacyBase,version:'semk2-commentary/2',text:legacyText(e)};
   const legacySignature=b64(new Uint8Array(await crypto.subtle.sign('Ed25519',c.privateKey,payload(legacy))));
   if(ctx!==c||version!==v||!c.current()||!stillCurrent())return;
   fallback=validateCommentaryEntry({...legacy,signature:legacySignature},c.roomId,c.sourceKey,c.transcripts());
@@ -225,7 +240,8 @@ export function createCommentaryRoom(added:(entry:CommentaryEntry)=>void, locall
    if(!e||!isReportPlaceholder(e)||e.revision!==0||stale(e)||report.kind!=='recap'||!report.text.trim())throw Error('Commentary unavailable');
    const evidence=report.evidence.map(p=>({transcript:transcripts.find(t=>t.id===p.id&&t.revision===p.revision)!,quote:p.quote}));
    for(const prior of e.evidence)if(!evidence.some(p=>canonicalize(p)===canonicalize(prior)))throw Error('Commentary unavailable');
-   return issue({kind:'recap',headline:report.headline,significance:report.significance,updated:true,text:report.text,model:report.model,evidence,edited:false,withdrawn:false},id,1,current)},
+   return issue({kind:'recap',headline:report.headline,significance:report.significance,updated:true,text:report.text,model:report.model,evidence,edited:false,withdrawn:false},id,1,current)
+    .then(()=>entries.get(id)?.revision===1&&entries.get(id)?.updated===true)},
   /** Sign a post that keeps a place in the feed for writing still to come (ADR-114). Resolves to its id once it stands. */
   hold(result:EditorPost,transcripts:TranscriptEntry[],current:()=>boolean):Promise<string|undefined>{const valid=validateEditorResult(result,transcripts),id=randomKey();return issue({kind:valid.kind,headline:valid.headline,significance:valid.significance,updated:false,text:valid.text,model:valid.model,evidence:valid.evidence.map(p=>({transcript:transcripts.find(t=>t.id===p.id&&t.revision===p.revision)!,quote:p.quote})),edited:false,withdrawn:false},id,0,current).then(()=>entries.get(id)?.revision===0?id:undefined)},/** The Editor replaces its own earlier post with the complete account of the same moment. */
   revise(id:string,result:EditorPost,transcripts:TranscriptEntry[],current:()=>boolean){const e=entries.get(id),valid=validateEditorResult(result,transcripts);if(!e||!isDeskVersion(e.version)||e.revision>=99||e.withdrawn||e.edited||e.updated||stale(e)||!valid.text)throw Error('Commentary unavailable');

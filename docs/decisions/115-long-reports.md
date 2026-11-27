@@ -6,13 +6,13 @@
 
 **Version 5 of the signed post.** `semk2-commentary/5` is a `recap` of up to 4,000 characters (5,200 bytes), with the same fields as versions 2 and 3 and its own signing domain. Nothing else may use it: a version 5 post must be a `recap`, and unless the sharer has edited or removed it, it must be longer than a passage. A report that fits 1,500 characters is still sent as a version 3 passage, so nothing changes for it. With its two citations a version 5 post stays inside the 8 KiB a post may occupy and travels in the existing parts (at most four). When two full excerpts would not fit beside a long text, the desk keeps the place's citation and drops the second.
 
-**Readers say they can read it.** A reader sends `commentary-hello/4` before the earlier hellos. A sharer sends version 5 whole only to peers that said so. Every other peer receives the signed version 2 opening that is already made for passages: the report's headline and first sentence. A reader that first held the opening takes the whole report at the same revision once its hello is processed. Pages on the previous release ignore the new hello and the new version.
+**Readers say they can read it.** A reader sends `commentary-hello/4` before the earlier hellos. A sharer sends version 5 whole only to peers that said so. Every other peer receives the signed version 2 opening that is already made for passages: the report's headline and first sentence, followed by a short note about the full report. The note lets the opening pass the earlier reader’s two-sentence readability check. A reader that first held the opening takes the whole report at the same revision once its hello is processed. Pages on the previous release ignore the new hello and the new version.
 
 **Filling a place.** `commentary.fillReport` replaces a held place with the report under the report's own bounds, keeps the place's citation exactly, and may be used once per place. The Editor's ordinary revision path keeps its 1,500-character bound.
 
 **How long a report is.** The gateway now takes up to 36 excerpts over 7 minutes (request body up to 48 KB) and gives the writer a `target`: 60% of the length of what was said, between 1,200 and 3,600 characters. A report is never asked to be longer than its material. The desk files one about every 4 minutes once 220 unreported words have been said. Output is capped at 1,400 tokens, inside the existing cost bound.
 
-**Folded in the feed.** A report over 1,700 characters is shown folded to about 20 rem with "Read the full report", and opens in place. The folded card is about as tall as the held place, so the feed stays scannable and barely moves when a report is written.
+**Folded in the feed.** Live and saved reports over 1,700 characters are shown folded to about 20 rem with "Read the full report", and opens in place. The folded card is about as tall as the held place, so the feed stays scannable and barely moves when a report is written.
 
 ## Evidence
 

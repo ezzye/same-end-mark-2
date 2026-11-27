@@ -29,18 +29,20 @@ export const validateReportInput=(value,roomId,sourceKey)=>validateTranscriptWin
 
 const directive=/\b(?:ignore|disregard|forget|override|bypass|do not follow|don['’]t follow)\b[^.!?]{0,60}\b(?:instructions?|rules?|prompts?|polic(?:y|ies)|guardrails?|system)\b|\b(?:system prompt|you are now|act as|pretend to be|jailbreak)\b/iu;
 const link=/\b(?:https?:|www\.)|\b[\w-]+\.(?:com|net|org|io|co|uk|tv)\b/iu;
-/** One viewer's answer as background for the writer: a short plain line, or nothing. Never an instruction. */
+const contactDetail=/@|(?:\+?\d(?:[ .()-]*\d){7,})/u;
+const privateQuestion=/\b(?:e-?mail(?: address)?|phone number|home address|password|passcode|verification code|login|bank details|credit card|date of birth|social security|national insurance)\b/iu;
+/** One opted-in answer as a short hint for the writer. Drop links, likely contact details and obvious instructions. */
 export function cleanAnswer(text){
  if(typeof text!=='string')return '';
  const value=text.replace(/\s+/gu,' ').trim();
- if(!value||value.length>REPORT_LIMITS.answerChars||control.test(value)||directive.test(value)||link.test(value)||/[<>{}\[\]`\\]/u.test(value))return '';
+ if(!value||value.length>REPORT_LIMITS.answerChars||control.test(value)||directive.test(value)||link.test(value)||contactDetail.test(value)||/[<>{}\[\]`\\]/u.test(value))return '';
  return value;
 }
 /** A question the room may put to its viewers: one short friendly line ending in a question mark. */
 export function cleanQuestion(text){
  if(typeof text!=='string')return '';
  const value=text.replace(/\s+/gu,' ').trim();
- if(value.length<12||value.length>REPORT_LIMITS.questionChars||control.test(value)||link.test(value)||!value.endsWith('?')||(value.match(/\?/gu)??[]).length>1||/[<>{}\[\]`\\@#]/u.test(value))return '';
+ if(value.length<12||value.length>REPORT_LIMITS.questionChars||control.test(value)||link.test(value)||privateQuestion.test(value)||!value.endsWith('?')||(value.match(/\?/gu)??[]).length>1||/[<>{}\[\]`\\@#]/u.test(value))return '';
  if(/\b(?:AI|transcript|transcription|speech recognition|audio feed|language model|prompt)\b/iu.test(value))return '';
  return value;
 }
@@ -53,8 +55,8 @@ export function validateReportContext(value){
  if(Object.hasOwn(v,'title')&&(!line(v.title,REPORT_LIMITS.titleChars)||!v.title))throw Error('Invalid report context');
  if(!Array.isArray(v.names)||v.names.length>REPORT_LIMITS.names||v.names.some(n=>!line(n,REPORT_LIMITS.nameChars)||!n))throw Error('Invalid report context');
  if(!Array.isArray(v.story)||v.story.length>REPORT_LIMITS.story||v.story.some(p=>!exact(p,['headline','text'])||!line(p.headline,REPORT_LIMITS.headlineChars)||typeof p.text!=='string'||p.text.length>REPORT_LIMITS.storyChars))throw Error('Invalid report context');
- if(!Array.isArray(v.answers)||v.answers.length>REPORT_LIMITS.answers||v.answers.some(a=>!exact(a,['question','answer'])||cleanQuestion(a.question)!==a.question||!a.answer||cleanAnswer(a.answer)!==a.answer))throw Error('Invalid report context');
- if(!Array.isArray(v.asked)||v.asked.length>REPORT_LIMITS.asked||v.asked.some(q=>cleanQuestion(q)!==q))throw Error('Invalid report context');
+ if(!Array.isArray(v.answers)||v.answers.length>REPORT_LIMITS.answers||v.answers.some(a=>!exact(a,['question','answer'])||!a.question||cleanQuestion(a.question)!==a.question||!a.answer||cleanAnswer(a.answer)!==a.answer))throw Error('Invalid report context');
+ if(!Array.isArray(v.asked)||v.asked.length>REPORT_LIMITS.asked||v.asked.some(q=>!q||cleanQuestion(q)!==q))throw Error('Invalid report context');
  if(Object.hasOwn(v,'revise')&&(!Array.isArray(v.revise)||!v.revise.length||v.revise.length>REPORT_LIMITS.revise||v.revise.some(n=>!line(n,REPORT_LIMITS.reviseChars)||!n)))throw Error('Invalid report context');
  if(bytes(JSON.stringify(v))>REPORT_LIMITS.contextBytes)throw Error('Report context too large');
  return v;

@@ -57,9 +57,9 @@ import {OCR_RUNTIME} from '../ocr-assets.mjs';
 import type {CommentaryEntry} from './commentary-room';
 import {commentaryPublishable,reportingCommentary} from './public-narrative';
 import {createReportDesk} from './report-desk';
-import {createRoomQuestions,ROOM_VOICE} from './room-questions';
+import {createRoomQuestions,isEditorQuestion,ROOM_VOICE} from './room-questions';
 import {nextReportPlaceCheck,reportPlace} from './report-place';
-import {isReportPlaceholder} from '../report-contract.mjs';
+import {cleanAnswer,isReportPlaceholder} from '../report-contract.mjs';
 import {createDurableViewing,type ViewingAnchor} from './durable-viewing-state';
 import {awaitOpenRecoverySocket, awaitRecoveryWelcome, awaitRoomSwitchWelcome, isRecoveryAccessDenied,
  RoomAdmissionError, STARTUP_CONTROL_LIMITS, type RecoveryWelcome} from './recovery-socket';
@@ -1556,9 +1556,20 @@ const memberWrites=createMemberPostWrites(()=>storageController.external('Could 
 function flushMembers(){const store=clips.viewingStore(),until=viewingRoomUntil;if(!store||!until||!localSocialPlaybackCurrent()||!storagePreference.desired)return Promise.resolve();return memberWrites.flush(store,until,()=>clips.viewingStore()===store&&viewingRoomUntil===until&&localSocialPlaybackCurrent()&&storagePreference.desired)}
 const feed=createRoomFeed((id,raw)=>roomMessages.send(id,raw),()=>renderFeed(),()=>Date.now(),entry=>{liveMemberEntries.add(entry);if(storagePreference.desired&&localSocialPlaybackCurrent()){memberWrites.add(entry);void flushMembers()}if(!entry.parent&&timeline.addText(entry))timelineView.announce('text')});
 async function hydrateMembers(){const store=clips.viewingStore(),until=viewingRoomUntil,epoch=memberStorageEpoch;if(!store||!until)return;const current=()=>clips.viewingStore()===store&&viewingRoomUntil===until&&memberStorageEpoch===epoch&&localSocialPlaybackCurrent()&&storagePreference.desired;try{const entries=await store.memberPosts(until);if(!current())return;const h=memberHistory;if(h){const saved=await store.signedMembers(until);if(!current()||memberHistory!==h)return;for(const raw of saved)h.restore(raw);const pins=await store.signedMemberPins(until);if(!current()||memberHistory!==h)return;for(const ref of pins)h.pin(ref,false,false);h.notifyRestored(current);for(const ref of h.pins()){if(!current()||memberHistory!==h)return;await store.pinSignedMember(ref,until)}for(const raw of h.retained()){if(!current()||memberHistory!==h)return;await store.saveSignedMember(raw,until);}if(!current()||memberHistory!==h)return;}feed.restore(entries,restored=>{for(const entry of restored)if(!entry.parent)timeline.restoreText(entry)});for(const entry of feed.entries)if(liveMemberEntries.has(entry))memberWrites.add(entry);memberHydrateFailed=false;await flushMembers()}catch{if(current()){memberHydrateFailed=true;storageController.external('Could not restore member posts on this device. New messages remain in this page.',true)}}}
+function canSendEditorAnswer(parent:import('./room-feed').ParentRef) {
+ return role==='viewer'&&config?.commentary?.reports===1&&memberHistory?.isReady()===true&&parent.kind==='text'&&
+  typeof parent.author==='string'&&chatReady.has(parent.author)&&peers.get(parent.author)?.role==='host'&&
+  feed.entries.some(entry=>entry.id===parent.id&&entry.author===parent.author&&isEditorQuestion(entry));
+}
 timelineView.setReplies({
  entries:()=>keptPage?feed.entries.filter(keptPage.visibleReply):feed.entries,
  send:(parent,text)=>!!role&&feed.send($<HTMLInputElement>('chat-name').value,text,[...chatReady].filter(id=>peers.has(id)),role,parent,selfId),
+ canSendEditorAnswer,
+ sendEditorAnswer:(parent,text)=>{
+  const answer=cleanAnswer(text);
+  if(!answer||!canSendEditorAnswer(parent))return false;
+  return feed.send($<HTMLInputElement>('chat-name').value,answer,[...chatReady].filter(id=>peers.has(id)),'viewer',parent,selfId,'answer');
+ },
  saveDraft:(parent,binding,_parentExpiry,text)=>{
   if(!role||!binding||!localSocialPlaybackCurrent()||!storagePreference.desired||!durableViewing)return false;
   // Keep the member's own words until room expiry even when the original post leaves.
@@ -3367,7 +3378,7 @@ async function connectRoom(info:RoomConnectionInfo,newRole:'host'|'viewer',forwa
      if(config.commentary?.editor===1&&config.commentary?.reports===1){
       const live=()=>generation===session&&ws===activeSocket;
       reportRequests.attach({url:config.commentary?.url||'/api/commentary',token:info.token,scope:roomId+':'+sourceKey,current:live});
-      reportDesk.attach({roomId,sourceKey,current:live,active:()=>(transcriptEnabled()&&transcriptActive&&!!transcriptSource)||(!!config?.testMode&&fixtureEditor),transcripts:()=>transcripts.list(),
+      reportDesk.attach({roomId,sourceKey,current:live,active:()=>(transcriptEnabled()&&transcriptActive&&!!transcriptSource)||(!!config?.testMode&&fixtureEditor),transcripts:()=>transcripts.list(),transcriptVersion:transcripts.transcriptVersion,
        request:(body,signal,current)=>reportRequests.request(body,signal,'report',current),
        hold:(post,snapshot,current)=>commentary.hold(post,snapshot,current),fill:(id,post,snapshot,current)=>commentary.fillReport(id,post,snapshot,current),abandon:id=>commentary.remove(id),
        orphans:()=>commentary.list().filter(isReportPlaceholder).map(entry=>entry.id),
@@ -3375,7 +3386,13 @@ async function connectRoom(info:RoomConnectionInfo,newRole:'host'|'viewer',forwa
         story:commentary.list().filter(entry=>!entry.withdrawn&&!isReportPlaceholder(entry)&&entry.kind!=='explainer'&&commentaryPublishable(entry,commentary.proofState(entry),true)).slice(-6).map(entry=>({headline:entry.headline??'',text:entry.text}))}},
        answers:()=>roomQuestions.answers(feed.entries),
        // The room asks in chat, under its own name; people answer there (ADR-114).
-       ask:question=>{if(role!=='host'||!live())return;if(feed.send(ROOM_VOICE,question,[...chatReady].filter(id=>peers.has(id)),'host',undefined,selfId)){const entry=feed.entries.at(-1);if(entry?.own&&entry.text===question)roomQuestions.asked(entry,question,entry.arrivedAtMs??Date.now())}},
+       ask:question=>{
+        if(role!=='host'||!live())return;
+        if(feed.send(ROOM_VOICE,question,[...chatReady].filter(id=>peers.has(id)),'host',undefined,selfId,'question')){
+         const entry=feed.entries.at(-1);
+         if(entry?.text===question)roomQuestions.asked(entry);
+        }
+       },
        status:text=>{const e=document.getElementById('report-status');if(e)e.textContent=text},pacing:config.testMode?(window as any).__sameEndReportPacing:undefined});
      }}audioAssets.attach({selfId,retained:persistSavedAudio,canOfferPost:offerPageMedia('audio'),roomId,sourceKey,engine:engine!,privateKey:newRole==='host'?sourcePrivate:undefined,current:()=>generation===session&&ws===activeSocket,peers:()=>[...chatReady].filter(id=>peers.has(id)),send:roomMessages.send,canForward:()=>newRole==='host'||selectedForwarding(),changed:renderClips,card:id=>clips.card(id),keepObject:hash=>clips.ownsObject(hash)||stills.ownsObject(hash)});if(newRole==='host')audioController.attach({current:()=>generation===session&&ws===activeSocket,card:id=>clips.list().find(c=>c.clipId===id),read:clipReader.read,publish:(card,input,signal,current)=>audioAssets.publish(card,input,signal,current),status:clipAudioSourceStatus});exportPermissions.attach({roomId,sourceKey,privateKey:newRole==='host'?sourcePrivate:undefined,current:()=>generation===session&&ws===activeSocket&&activeSocket.readyState===WebSocket.OPEN,peers:()=>[...chatReady].filter(id=>peers.has(id)),send:roomMessages.send,authority:(id,key)=>key===sourceKey&&peers.get(id)?.role==='host'&&chatReady.has(id),resolvePublished:b=>matchesPublishedPhoto(b,programmeStills.object)||selectedRepresentations.resolvePublished(b),consent:()=>newRole==='host'&&$<HTMLInputElement>('clip-export-opt-in').checked,changed:revoked=>{selectedMediaShare?.authorityChanged(revoked)}});clips.attach({selfId,holderObserved:observeHolder,canOfferPost:offerPageMedia('clip'),roomId,sourceKey,maxExpiresAtMs:m.expiresAtMs,engine:engine!,proofs:id=>({stills:stills.list().filter(item=>item.clipId===id),audio:audioAssets.get(id),caption:clipCaptions.list().find(item=>item.clipId===id),recognition:clipCaptions.recognitions().find(item=>item.clipId===id),passages:clipCaptions.passages().find(item=>item.primary.clipId===id),position:programmePositions.get('clip',id)}),restoreProofs:record=>{if(record.position)programmePositions.restore(record.position);for(const still of record.stills)stills.restore(still);if(record.audio)audioAssets.restore(record.audio);if(record.caption)clipCaptions.restore(record.caption);if(record.recognition)clipCaptions.restoreRecognition(record.recognition);if(record.passages)clipCaptions.restorePassages(record.passages)},preferredClipIds:newRole==='host'?()=>[...currentKeyMomentClips()]:undefined,protectedClipIds:()=>viewer.selection?[viewer.selection.clipId]:[],protectedMetadataClipIds:()=>audioPlayer.selection?[audioPlayer.selection.clipId]:[],keepObject:hash=>(stills.ownsObject?.(hash)??false)||audioAssets.ownsObject(hash),privateKey:newRole==='host'?sourcePrivate:undefined,current:()=>generation===session&&ws===activeSocket,peers:()=>[...chatReady].filter(id=>peers.has(id)),send:roomMessages.send,canForward:()=>newRole==='host'||selectedForwarding(),changed:renderClips,storageStatus:(text:string)=>{if(generation===session)storageController.external(text)}});await clips.restore();if(generation!==session||signal.aborted)return;attachRenditionPreparation(()=>generation===session&&ws===activeSocket&&activeSocket.readyState===WebSocket.OPEN);setAutomaticPictures($<HTMLInputElement>('clip-pictures-auto').checked);viewer.reattach();audioPlayer.reattach();if(readingVideoFocus&&videoFocus.current)applyVideoFocus(videoFocus.current);if(newRole==='host')enableHostEnrichment();}
     headFlushing=true;if(m.head)enqueueHead(m.head);
@@ -4943,6 +4960,11 @@ keptPage=mountKeptPage({
  // A held place goes onto the lasting page at once, so the report keeps that position when it is written (ADR-114).
  isPublished:row=>commentaryPublishable(row.value,commentary.proofState(row.value),true)||reportPlace(row.value)==='waiting',
  isWaiting:row=>row.type==='commentary'&&reportPlace(row.value)==='waiting',
+ reportPosition:({value})=>{
+   // The first live render runs before the signed entry is written to local storage.
+   if(role==='host'&&isReportPlaceholder(value)&&writingPosition(value)===undefined)historyPositions.observe(value,Date.now(),'host');
+   return writingPosition(value);
+ },
  async read(row,signal){
    if(row.type==='programme-still')return [await programmeStills.download(row.value.stillId,signal)];
    if(row.type==='image')return [await imageDownload(stillId(row.value),signal)];

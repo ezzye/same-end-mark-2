@@ -32,11 +32,12 @@ export type ReportDeskContext={
  /** True while the programme's speech is being written up. */
  active:()=>boolean;
  transcripts:()=>TranscriptEntry[];
+ transcriptVersion?:()=>number;
  request:(body:unknown,signal:AbortSignal,current:()=>boolean)=>Promise<unknown>;
  /** Sign and send the post that keeps the report's place. Resolves to its id, or nothing if it could not be placed. */
  hold:(post:EditorPost,snapshot:TranscriptEntry[],current:()=>boolean)=>Promise<string|undefined>;
  /** Replace the held place with the finished report. */
- fill:(id:string,post:EditorPost,snapshot:TranscriptEntry[],current:()=>boolean)=>Promise<unknown>;
+ fill:(id:string,post:EditorPost,snapshot:TranscriptEntry[],current:()=>boolean)=>Promise<boolean>;
  /** Give the place up: nothing will be written there. */
  abandon:(id:string)=>Promise<unknown>;
  /** Places held by an earlier session of this room that were never filled. */
@@ -100,58 +101,66 @@ export function reportFaults(report:{headline:string;text:string;evidence:readon
  * when the report arrives. Media and short posts carry on meanwhile. A place that cannot be filled is given up. */
 export function createReportDesk(){
  let ctx:ReportDeskContext|undefined,enabled=false,generation=0,timer:ReturnType<typeof setTimeout>|undefined;
+ let observedVersion:number|undefined,observedActive:boolean|undefined;
  let busy=false,firstHeardAt:number|undefined,lastOpenedAt:number|undefined,lastQuestionAt=-Infinity,abort:AbortController|undefined;
  const observed=new Map<string,string>(),fresh=new Map<string,TranscriptEntry>(),asked:string[]=[];
  const now=()=>ctx?.now?.()??performance.now();
  const pace=()=>({...REPORT_PACING,...ctx?.pacing});
  const status=(text:string)=>{try{ctx?.status?.(text)}catch{}};
  const stop=()=>{if(timer)clearTimeout(timer);timer=undefined};
- function reset(){stop();generation++;abort?.abort();abort=undefined;busy=false;observed.clear();fresh.clear();firstHeardAt=undefined;lastOpenedAt=undefined}
- function dueIn(c:ReportDeskContext){
-  let count=0;for(const t of fresh.values())count+=words(t.text);
-  if(count<pace().minWords||firstHeardAt===undefined)return Infinity;
-  const due=lastOpenedAt===undefined?firstHeardAt+pace().firstAfterMs:lastOpenedAt+pace().everyMs;
-  return Math.max(0,due-now());
+ function reset(){stop();generation++;abort?.abort();abort=undefined;busy=false;observedVersion=undefined;observedActive=undefined;observed.clear();fresh.clear();firstHeardAt=undefined;lastOpenedAt=undefined}
+ function active(c:ReportDeskContext){try{return c.current()&&c.active()}catch{return false}}
+ function dueIn(){
+  const {minWords,firstAfterMs,everyMs}=pace();
+  const queued=[...fresh.values()];
+  if(firstHeardAt===undefined||queued.reduce((n,t)=>n+words(t.text),0)<minWords)return Infinity;
+  const due=lastOpenedAt===undefined?firstHeardAt+firstAfterMs:lastOpenedAt+everyMs;
+  const delay=due-now();
+  if(delay>0)return delay;
+  return reportWindow(queued).reduce((n,t)=>n+words(t.text),0)>=minWords?0:Infinity;
  }
  function schedule(){
-  const c=ctx;stop();if(!c||!enabled||busy)return;
-  const wait=dueIn(c);if(!Number.isFinite(wait))return;
+  const c=ctx;stop();if(!c||!enabled||busy||!active(c))return;
+  const wait=dueIn();if(!Number.isFinite(wait))return;
   timer=setTimeout(()=>{timer=undefined;void open()},wait);
  }
  async function open(){
   const c=ctx,v=generation;if(!c||!enabled||busy)return;
   const live=()=>ctx===c&&enabled&&v===generation;
-  const valid=()=>{try{return live()&&c.current()&&c.active()}catch{return false}};
-  if(!valid()||dueIn(c)>0){schedule();return}
+  const valid=()=>live()&&active(c);
+  if(!valid())return;
+  if(dueIn()>0){schedule();return}
   const present=new Map(c.transcripts().map(t=>[t.id,JSON.stringify(t)]));
   for(const [id,t] of fresh)if(present.get(id)!==JSON.stringify(t))fresh.delete(id);
   const snapshot=reportWindow([...fresh.values()]);
   try{validateReportInput(snapshot,c.roomId,c.sourceKey)}catch{for(const t of snapshot)fresh.delete(t.id);schedule();return}
-  if(snapshot.reduce((n,t)=>n+words(t.text),0)<pace().minWords){schedule();return}
+  if(snapshot.reduce((n,t)=>n+words(t.text),0)<pace().minWords)return;
   busy=true;lastOpenedAt=now();
   // These minutes now belong to this report, whether or not it is written.
   for(const t of [...fresh.values()])if(t.startMs<=snapshot.at(-1)!.startMs)fresh.delete(t.id);
   const anchor=snapshot.at(-1)!,prior:Evidence={id:anchor.id,revision:anchor.revision,quote:anchorQuote(anchor.text)};
   const a=abort=new AbortController(),giveUp=setTimeout(()=>a.abort(),pace().giveUpMs);
+  const writing=()=>valid()&&!a.signal.aborted;
   let place:string|undefined,filled=false;
   const unchanged=()=>{const list=c.transcripts();return snapshot.every(t=>{const n=list.find(x=>x.id===t.id);return !n||JSON.stringify(n)===JSON.stringify(t)})};
   try{
    status('Report: holding a place');
-   place=await c.hold({...REPORT_PLACEHOLDER,significance:2,kind:'recap',evidence:[prior],model:'deepseek-flash'},snapshot,valid);
-   if(!place||!valid())return;
+   place=await c.hold({...REPORT_PLACEHOLDER,significance:2,kind:'recap',evidence:[prior],model:'deepseek-flash'},snapshot,writing);
+   if(!place||!writing())return;
    let notes:string[]|undefined;
-   for(let attempt=0;attempt<2&&valid()&&!a.signal.aborted&&unchanged();attempt++){
+   for(let attempt=0;attempt<2&&writing()&&unchanged();attempt++){
     status('Report: writing');
     let report:Report;
     const attemptAbort=new AbortController(),onAbort=()=>attemptAbort.abort();a.signal.addEventListener('abort',onAbort,{once:true});
     const limit=setTimeout(()=>attemptAbort.abort(),pace().attemptMs);
     try{
      const requestId=randomKey(),body={roomId:c.roomId,sourceKey:c.sourceKey,requestId,transcripts:snapshot,purpose:'report' as const,context:reportContext(c.background(),c.answers(),asked,notes)};
-     const data=await c.request(body,attemptAbort.signal,valid) as {requestId?:unknown;result?:unknown};
+     const data=await c.request(body,attemptAbort.signal,writing) as {requestId?:unknown;result?:unknown};
      if(!data||Object.keys(data).sort().join(',')!=='requestId,result'||data.requestId!==requestId)throw Error('Invalid response');
      report=validateReportResult(data.result,snapshot) as Report;
     }catch{continue}finally{clearTimeout(limit);a.signal.removeEventListener('abort',onAbort)}
-    if(!valid())return;
+    if(!writing())return;
+    if(attemptAbort.signal.aborted)continue;
     const question=cleanQuestion(report.question??'');
     if(question&&!asked.includes(question)&&now()-lastQuestionAt>=pace().questionEveryMs){
      lastQuestionAt=now();asked.push(question);if(asked.length>REPORT_LIMITS.asked)asked.shift();
@@ -163,12 +172,9 @@ export function createReportDesk(){
     if(faults.length){notes=faults;continue}
     // The place was held with one citation; the report keeps it and may add one more from another excerpt.
     const extra=report.evidence.find(e=>e.id!==prior.id);
-    // A long report with two full excerpts attached can outgrow the 8 KiB a post may occupy; the second citation gives way.
-    const size=(list:Evidence[])=>new TextEncoder().encode(report.text+report.headline+JSON.stringify(list.map(e=>[snapshot.find(t=>t.id===e.id),e.quote]))).length+700;
-    const post:EditorPost={kind:'recap',headline:report.headline,significance:2,text:report.text,evidence:extra&&size([prior,extra])<=8192?[prior,extra]:[prior],model:report.model};
+    const post:EditorPost={kind:'recap',headline:report.headline,significance:2,text:report.text,evidence:extra?[prior,extra]:[prior],model:report.model};
     if(!unchanged())break;
-    await c.fill(place,post,snapshot,valid);
-    filled=valid();
+    filled=await c.fill(place,post,snapshot,writing);
     break;
    }
   }catch{/* Given up below. */}
@@ -191,15 +197,19 @@ export function createReportDesk(){
   resetSource(){const on=enabled;reset();enabled=on;for(const t of ctx?.transcripts()??[])observed.set(t.id,JSON.stringify(t))},
   observe(){
    const c=ctx;if(!c||!enabled)return;
-   for(const t of c.transcripts()){
+   const version=c.transcriptVersion?.(),isActive=active(c);
+   if(version!==undefined&&version===observedVersion&&isActive===observedActive)return;
+   observedVersion=version;observedActive=isActive;
+   const entries=c.transcripts();
+   for(const t of entries){
     const raw=JSON.stringify(t),old=observed.get(t.id);if(old===raw)continue;
     observed.set(t.id,raw);
     if(old!==undefined){fresh.delete(t.id);continue}
-    if(!c.active()||transcriptNeedsReview(t)||isSharerEditorAdvertising(t.text)||!t.text.trim())continue;
+    if(!isActive||transcriptNeedsReview(t)||isSharerEditorAdvertising(t.text)||!t.text.trim())continue;
     firstHeardAt??=now();fresh.set(t.id,t);
     if(fresh.size>REPORT_LIMITS.excerpts*4)fresh.delete(fresh.keys().next().value!);
    }
-   if(observed.size>2000){const keep=new Set(c.transcripts().map(t=>t.id));for(const id of observed.keys())if(!keep.has(id))observed.delete(id)}
+   if(observed.size>2000){const keep=new Set(entries.map(t=>t.id));for(const id of observed.keys())if(!keep.has(id))observed.delete(id)}
    schedule();
   },
   /** For checks: what the desk is doing. */

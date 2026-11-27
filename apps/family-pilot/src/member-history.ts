@@ -1,13 +1,13 @@
 import {ed25519} from '@noble/curves/ed25519.js';
 import canonicalize from 'canonicalize';
 import {b64,unb64,verifySourceSignature} from './authority';
-import {validParent, type FeedEntry, type ParentRef} from './room-feed';
+import {validEditorChat,validParent,type EditorChatUse,type FeedEntry,type ParentRef} from './room-feed';
 
 // Membership bindings arrive only over this room's authenticated coordinator
 // connection. Envelopes cannot nominate their own verification key.
 const BINDING_PAGE_SIZE=64;
 type Binding={peerId:string;role:'host'|'viewer';key:string;issuedAtMs:number};
-export type MemberHistoryEnvelope={type:'member-post/1';roomId:string;author:string;id:string;name:string;text:string;role:'host'|'viewer';parent:ParentRef|null;issuedAtMs:number;expiresAtMs:number;signature:string};
+export type MemberHistoryEnvelope={type:'member-post/1';roomId:string;author:string;id:string;name:string;text:string;role:'host'|'viewer';parent:ParentRef|null;editor?:EditorChatUse;issuedAtMs:number;expiresAtMs:number;signature:string};
 const peer=(x:unknown):x is string=>typeof x==='string'&&/^[A-Za-z0-9_-]{16}$/.test(x);
 const uuid=(x:unknown):x is string=>typeof x==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(x);
 const exact=(v:any,keys:string[])=>!!v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
@@ -24,9 +24,11 @@ export function createMemberHistory(o:{roomId:string;selfId:string;role:'host'|'
  let writingCache:MemberHistoryEnvelope[]|undefined;
  let assembling:{revision:number;pages:Map<number,Binding[]>}|undefined;
  const live=()=>!closed&&o.current()&&now()<o.expiresAtMs;
+ const postFields=['type','roomId','author','id','name','text','role','parent','issuedAtMs','expiresAtMs','signature'];
  const envelopeShape=(v:any):v is MemberHistoryEnvelope=>{
-  if(!live()||!exact(v,['type','roomId','author','id','name','text','role','parent','issuedAtMs','expiresAtMs','signature'])||v.type!=='member-post/1'||v.roomId!==o.roomId||!peer(v.author)||!uuid(v.id)||typeof v.name!=='string'||v.name.length>40||typeof v.text!=='string'||!v.text.trim()||v.text.length>1000||!['host','viewer'].includes(v.role)||!(v.parent===null||validParent(v.parent))||!Number.isSafeInteger(v.issuedAtMs)||!Number.isSafeInteger(v.expiresAtMs)||v.expiresAtMs!==o.expiresAtMs||v.issuedAtMs>now()+60000||v.issuedAtMs>=v.expiresAtMs||v.expiresAtMs<=now()||typeof v.signature!=='string'||!/^[A-Za-z0-9_-]{86}$/.test(v.signature))return false;
-  return true;
+  const editor=Object.hasOwn(v??{},'editor');
+  if(!live()||!exact(v,editor?[...postFields,'editor']:postFields)||v.type!=='member-post/1'||v.roomId!==o.roomId||!peer(v.author)||!uuid(v.id)||typeof v.name!=='string'||v.name.length>40||typeof v.text!=='string'||!v.text.trim()||v.text.length>1000||!['host','viewer'].includes(v.role)||!(v.parent===null||validParent(v.parent))||!Number.isSafeInteger(v.issuedAtMs)||!Number.isSafeInteger(v.expiresAtMs)||v.expiresAtMs!==o.expiresAtMs||v.issuedAtMs>now()+60000||v.issuedAtMs>=v.expiresAtMs||v.expiresAtMs<=now()||typeof v.signature!=='string'||!/^[A-Za-z0-9_-]{86}$/.test(v.signature))return false;
+  return !editor||validEditorChat(v.editor,v.role,v.parent);
  };
  const verified=(v:MemberHistoryEnvelope)=>{
   const binding=bindings.get(v.author);if(!binding||binding.role!==v.role||v.issuedAtMs<binding.issuedAtMs-60000)return false;
@@ -47,8 +49,8 @@ export function createMemberHistory(o:{roomId:string;selfId:string;role:'host'|'
  }
  function remember(raw:string,persist=true){const record=read(raw);return !!record&&rememberVerified(record,persist)}
  function deliver(entry:MemberHistoryEnvelope){
-  const {id,issuedAtMs,author,name,text,role,parent}=entry;
-  return o.deliver({id,issuedAtMs,author,name,text,role,...(parent?{parent}:{}),own:false,recipients:[],queued:[],accepted:[]});
+  const {id,issuedAtMs,author,name,text,role,parent,editor}=entry;
+  return o.deliver({id,issuedAtMs,author,name,text,role,...(parent?{parent}:{}),...(editor?{editor}:{}),own:false,recipients:[],queued:[],accepted:[]});
  }
  function syncIfNeeded(){
   const time=now();
@@ -119,7 +121,7 @@ export function createMemberHistory(o:{roomId:string;selfId:string;role:'host'|'
    }
    for(const p of o.peers())request(p);return true;
   },
-  create(entry:FeedEntry){if(!live()||!bound||entry.author!==o.selfId)return undefined;const unsigned={type:'member-post/1' as const,roomId:o.roomId,author:o.selfId,id:entry.id,name:entry.name,text:entry.text,role:o.role,parent:entry.parent??null,issuedAtMs:now(),expiresAtMs:o.expiresAtMs};const raw=JSON.stringify({...unsigned,signature:b64(ed25519.sign(encode(unsigned),secret))});entry.issuedAtMs=unsigned.issuedAtMs;return raw},
+  create(entry:FeedEntry){if(!live()||!bound||entry.author!==o.selfId)return undefined;const unsigned={type:'member-post/1' as const,roomId:o.roomId,author:o.selfId,id:entry.id,name:entry.name,text:entry.text,role:o.role,parent:entry.parent??null,...(entry.editor?{editor:entry.editor}:{}),issuedAtMs:now(),expiresAtMs:o.expiresAtMs};const raw=JSON.stringify({...unsigned,signature:b64(ed25519.sign(encode(unsigned),secret))});entry.issuedAtMs=unsigned.issuedAtMs;return raw},
   remember,
   ready(peerId:string){request(peerId)},
   retry(peerId:string){const ids:string[]=[];if(!live()||!peer(peerId))return ids;for(const {entry,raw} of chronologicalRecords().slice(-8)){if(entry.author===o.selfId&&o.send(peerId,raw))ids.push(entry.id)}return ids},

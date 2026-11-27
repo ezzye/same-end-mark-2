@@ -1,5 +1,6 @@
 import type {TimelineItem} from './room-timeline';
 import type {FeedEntry} from './room-feed';
+import {REPORT_PLACEHOLDER} from '../report-contract.mjs';
 import {stillId} from './clip-still-contract';
 import {reportingPhotoCaption} from './programme-still-caption';
 
@@ -18,8 +19,9 @@ export type StoryAccess = {
   /** Keep recognised speech as 'Transcript' posts. Off in the app since ADR-111. */
   transcripts?:boolean;
   isPublished:(row:Extract<TimelineItem,{type:'commentary'}>)=>boolean;
-  /** A live post that holds a place for writing still to come. It is shown to readers now and saved only once written (ADR-114). */
+  /** A live post that holds a place while the report is written (ADR-114). */
   isWaiting?:(row:TimelineItem)=>boolean;
+  reportPosition?:(row:Extract<TimelineItem,{type:'commentary'}>)=>number|undefined;
   read:(row:TimelineItem,signal:AbortSignal)=>Promise<Uint8Array[]>;
 };
 export function textPost(e:FeedEntry):SourcePost {
@@ -33,9 +35,10 @@ export function timelinePost(row:TimelineItem,access:StoryAccess):SourcePost|nul
   switch(row.type){
     case 'text':return textPost(row.value);
     case 'commentary': {
-      const p=row.value;
-      return {id:'commentary:'+p.id,kind:'commentary',revision:p.signature+String(access.isPublished(row)),
-        withdrawn:p.withdrawn||!access.isPublished(row),story:{by:'Room editor',title:p.headline||'',text:p.text}};
+      const p=row.value,published=access.isPublished(row);
+      return {id:'commentary:'+p.id,kind:'commentary',revision:p.signature+String(published),
+        at:p.kind==='recap'?access.reportPosition?.(row):undefined,
+        withdrawn:p.withdrawn||!published,story:{by:'Room editor',title:p.headline||'',text:p.text}};
     }
     case 'transcript': {
       // Recognised speech is not a post on the lasting page unless the caller asks for it (ADR-111).
@@ -83,9 +86,14 @@ export function decodeStory(bytes:Uint8Array):PageStory {
   return s;
 }
 
+export function isKeptReportReservation(kind:string,story:PageStory):boolean {
+  return kind==='commentary'&&story.title===REPORT_PLACEHOLDER.headline&&story.text===REPORT_PLACEHOLDER.text;
+}
+
 /** Old page entries lack the Editor kind and source proof. Filter known
  * transcript and dialogue entries when reading, preserving the signed archive. */
 export function reportingKeptStory(kind:string,story:PageStory):PageStory|null {
-  if(kind==='transcript'||(kind==='commentary'&&['From the scene','From the commentary'].includes(story.title)))return null;
+  if(isKeptReportReservation(kind,story)||kind==='transcript'||kind==='commentary'&&
+    ['From the scene','From the commentary'].includes(story.title))return null;
   return kind==='photo'?{...story,text:reportingPhotoCaption(story.text)}:story;
 }

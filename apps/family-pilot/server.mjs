@@ -263,9 +263,14 @@ export function createControlServer(options={}){
    // Older cached clients require maxPeers in config before connecting.
    if(req.method==='GET'&&req.url==='/api/config'){const built=await renditionAssets;return reply(res,200,{testMode,screenVisionAvailable:false,deliveryPolicy,audioDeliveryPolicy,...(mediaLadder?{mediaLadder:mediaLadder.config}:{}),...(holderLookup?{holderLookup:1}:{}),...(built?{renditionWorker:built.asset}:{}),signalPath:'/signal',viewerResume:true,persistentPages:1,roomSharing:1,roomAwayListing:1,directoryCover:1,memberHistory:1,roomChatVersion:1,chatRoomProfile:CHAT_ROOM_PROFILE,roomLifetimeHours:DAY_ROOM_HOURS,maxPeers:maxPeers??8,membershipPages:1,...(options.commentaryGenerate?{commentary:{available:true,url:`http://${req.headers.host}/api/commentary`,requestPolicy:'unmetered',intervalMs:30000,maxRequests:240,...(options.commentaryEditor===true?{editor:1,richerFeed:1,reports:1}:{})}}:{})});}
    if(req.method==='POST'&&req.url==='/api/commentary'&&options.commentaryGenerate){
-    const chunks=[];let size=0;for await(const chunk of req){size+=chunk.length;if(size>20000)return reply(res,413,{code:'COMMENTARY_SIZE'});chunks.push(chunk)}
+    const chunks=[];let size=0;for await(const chunk of req){size+=chunk.length;if(size>48000)return reply(res,413,{code:'COMMENTARY_SIZE'});chunks.push(chunk)}
+    const body=Buffer.concat(chunks).toString('utf8');
+    if(size>20000){
+     let purpose;try{purpose=JSON.parse(body)?.purpose}catch{}
+     if(purpose!=='report')return reply(res,413,{code:'COMMENTARY_SIZE'});
+    }
     const endpoint=makeCommentaryHandler({store:aiStore,requestStore:options.commentaryRequestStore,generate:options.commentaryGenerate,origin:`http://${req.headers.host}`,roomKeyForId:id=>typeof id==='string'&&/^[A-Za-z0-9_-]{22}$/.test(id)?'ROOM#'+id:undefined});
-    const result=await endpoint({rawPath:'/api/commentary',requestContext:{http:{method:'POST'}},headers:req.headers,body:Buffer.concat(chunks).toString('utf8')});res.writeHead(result.statusCode,{...security,...result.headers});res.end(result.body);return;
+    const result=await endpoint({rawPath:'/api/commentary',requestContext:{http:{method:'POST'}},headers:req.headers,body});res.writeHead(result.statusCode,{...security,...result.headers});res.end(result.body);return;
    }
    if(req.method==='POST'&&req.url==='/api/rooms'){
     const trustedTest=testMode&&isLoopback(req);if(!trustedTest&&(!createHashValue||!equal(req.headers['x-create-key'],createHashValue)))return reply(res,403,{error:'Host access key required'});
