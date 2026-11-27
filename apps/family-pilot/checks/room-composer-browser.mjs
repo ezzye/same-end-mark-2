@@ -12,6 +12,7 @@ import {createControlServer} from '../server.mjs';
 import {FONT_ASSETS} from '../font-assets.mjs';
 import {launchResourceBrowser} from './owned-resource-browser.mjs';
 import {checkPhoneReceipt} from './room-composer-receipt-case.mjs';
+import {chooseTestNickname} from './test-nickname.mjs';
 import {checkSocialVideoIntent, socialVideoCompanions, socialVideoViewports} from './social-video-intent-case.mjs';
 
 export const fixtureSource=String.raw`
@@ -327,6 +328,8 @@ async function main(){
    await guest.click('#join');
    appStage=privateFixture?'receipt-room-peer-connections':'peer-connections';
    for(const page of [host,guest])await page.waitForFunction(()=>document.querySelector('#chat-status').textContent.startsWith('1 chat connection')&&!document.querySelector('#chat-send').disabled,null,{timeout:30000});
+   await chooseTestNickname(host,'Synthetic room owner');
+   await chooseTestNickname(guest,'Synthetic room guest');
   };
   const leavePeerRoom=async pages=>{
    for(const page of [...pages].reverse())await page.evaluate(()=>document.querySelector('#leave').click());
@@ -349,7 +352,7 @@ async function main(){
       if(scoreRect&&scoreRect.height>0&&getComputedStyle(score).position==='sticky'&&scoreRect.top<=top+1&&scoreRect.bottom>top)top=scoreRect.bottom;
       const overlapX=rect&&stream&&rect.right>stream.left&&rect.left<stream.right;
       if(overlapX&&['sticky','fixed'].includes(getComputedStyle(composer).position)&&rect.top<=parseFloat(getComputedStyle(composer).top)+1&&rect.bottom>top)top=rect.bottom;
-      return {scrollY,viewport:{width:innerWidth,height:innerHeight},bounds:{top,bottom},horizontalOverflow:document.documentElement.scrollWidth>innerWidth,composer:{rect,position:getComputedStyle(composer).position,stickyTop:getComputedStyle(composer).top,fieldRects:[name,input,$('chat-send')].map(box),name:name.value,sameFields:fields.input===$('chat-text')&&fields.name===$('chat-name')&&fields.composer===$('room-composer'),stream,feed:{rect:box($('room-feed')),display:getComputedStyle($('room-feed')).display,scrollWidth:$('room-feed').scrollWidth,clientWidth:$('room-feed').clientWidth}},focus:document.activeElement?.id,input:{value:input.value,selection:[input.selectionStart,input.selectionEnd],rect:box(input)},pages:{current:list.dataset.gridPage},first:box(visibleRows[0]),firstText:visibleRows[0]?.querySelector('.card-body')?.textContent,reader:box(reading),readerNode:reading};
+      return {scrollY,viewport:{width:innerWidth,height:innerHeight},bounds:{top,bottom},horizontalOverflow:document.documentElement.scrollWidth>innerWidth,composer:{rect,position:getComputedStyle(composer).position,stickyTop:getComputedStyle(composer).top,fieldRects:[...(name.closest('#chat-name-field')?.hidden?[]:[name]),input,$('chat-send')].map(box),name:name.value,sameFields:fields.input===$('chat-text')&&fields.name===$('chat-name')&&fields.composer===$('room-composer'),stream,feed:{rect:box($('room-feed')),display:getComputedStyle($('room-feed')).display,scrollWidth:$('room-feed').scrollWidth,clientWidth:$('room-feed').clientWidth}},focus:document.activeElement?.id,input:{value:input.value,selection:[input.selectionStart,input.selectionEnd],rect:box(input)},pages:{current:list.dataset.gridPage},first:box(visibleRows[0]),firstText:visibleRows[0]?.querySelector('.card-body')?.textContent,reader:box(reading),readerNode:reading};
      };
     });
    }
@@ -411,7 +414,9 @@ async function main(){
     }
    }
    for(let i=0;i<7;i++){appStage=label+'-message-'+i;const words=marker+i+' '+Array(3).fill('Synthetic local peer content.').join(' ');await host.fill('#chat-text',words);await host.click('#chat-send');await viewer.waitForFunction(words=>[...document.querySelectorAll('#room-timeline > li .card-body')].some(node=>node.textContent.includes(words)),words)}
-   await viewer.locator('#chat-name').fill('Synthetic '+label);await viewer.locator('#chat-text').click();await viewer.locator('#chat-text').fill('Unsent synthetic composer draft');await viewer.locator('#chat-text').evaluate(e=>e.setSelectionRange(3,9));
+   const nickname=viewer.locator('#chat-name');
+   if(await nickname.isVisible())await nickname.fill('Synthetic '+label);
+   await viewer.locator('#chat-text').click();await viewer.locator('#chat-text').fill('Unsent synthetic composer draft');await viewer.locator('#chat-text').evaluate(e=>e.setSelectionRange(3,9));
    await viewer.locator('#room-timeline > li:visible').last().evaluate(e=>e.scrollIntoView({block:'center',behavior:'instant'}));await viewer.mouse.move(260,400);await viewer.mouse.wheel(0,12);await settleScroll(viewer);const before=await appSnap();checkComposerPosition(before);assert.equal(before.focus,'chat-text');assert(visible(before.reader,before.bounds),'the older peer passage must be visible before a new post');
    await viewer.evaluate(()=>{
     window.__composerReader=[...document.querySelectorAll('#room-timeline > li .card-body')].filter(row=>row.getClientRects().length).at(-1);
@@ -444,7 +449,8 @@ async function main(){
    await viewer.locator('#chat-send').click();
    await host.waitForFunction(reply=>[...document.querySelectorAll('#room-timeline > li .card-body')].some(node=>node.textContent.includes(reply)),reply);
    assert.equal(await viewer.locator('#chat-text').inputValue(),'','successful send must clear the message field');
-   assert.equal(await viewer.locator('#chat-name').inputValue(),before.composer.name,'send must retain display name');
+   await viewer.locator('#chat-name-field').waitFor({state:'hidden'});
+   assert.equal(await nickname.inputValue(),before.composer.name,'send must retain the chosen nickname');
    const transport=await viewer.evaluate(()=>{const p=window.__newestPeer;return {connectedPeers:p.pcs.filter(pc=>pc.connectionState==='connected').length,openDataChannels:p.channels.filter(ch=>ch.readyState==='open').length,receivedMarkers:p.received,coordinatorContent:p.coordinatorContent}});assert(transport.connectedPeers>0&&transport.openDataChannels>0&&transport.receivedMarkers>=8);assert.equal(transport.coordinatorContent,0);const network=await peerNetworkStats(viewer);await writeFile(join(artifacts,'full-app-peer-stream-'+label+'.txt'),sanitise(await viewer.locator('#room-feed').innerText())+'\n',{mode:0o600});
    if(targetIndex===1){
     await leavePeerRoom(appPages);

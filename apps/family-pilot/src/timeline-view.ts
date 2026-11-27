@@ -51,7 +51,7 @@ export function timelineParentKeys(item:TimelineItem):string[]{
  if(item.type==='transcript')return item.value.members.map(member=>parentKey({kind:'transcript',id:member.id}));
  const parent=timelineParent(item);return parent?[parentKey(parent)]:[];
 }
-export type ReplyOptions={entries:()=>readonly FeedEntry[];send:(parent:ParentRef,text:string)=>boolean;
+export type ReplyOptions={entries:()=>readonly FeedEntry[];send:(parent:ParentRef,text:string)=>boolean;beforePost?:()=>string;
   canSendEditorAnswer?:(parent:ParentRef)=>boolean;sendEditorAnswer?:(parent:ParentRef,text:string)=>boolean;saveDraft?:(parent:ParentRef,binding:string,expires:number|undefined,text:string)=>boolean|undefined};
 
 
@@ -289,6 +289,8 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
       if(!visibleReplyTargets.has(formKey(target))||(target.expires!==undefined&&target.expires<=Date.now())){
         status.textContent='The original post is unavailable. Your reply has not been sent.';return;
       }
+      const blocked=replyOptions?.beforePost?.();
+      if(blocked){status.textContent=blocked;return}
       const forEditor=event.submitter===editorAnswer;
       const sent=forEditor?replyOptions?.sendEditorAnswer?.(parent,input.value):replyOptions?.send(parent,input.value);
       if(sent){

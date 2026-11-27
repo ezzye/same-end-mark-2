@@ -1,6 +1,7 @@
 // A room listed on the homepage is entered directly: no request, no approval by the host.
 // Local control server, two real browser engines on one machine, text chat only.
 // EDITOR_REPORT=/absolute/private/path.json node checks/directory-direct-join-browser.mjs
+import {clickChatPost} from './test-nickname.mjs';
 import assert from 'node:assert/strict';
 import {openRoomSettings} from './room-settings-browser-controls.mjs';
 import {writeFile} from 'node:fs/promises';
@@ -32,7 +33,7 @@ try{
  assert.deepEqual(visitorPosts.filter(a=>['request','status'].includes(a)),[],'the visitor made no invitation request');
  assert.equal(await host.locator('#directory-requests .directory-card').count(),0);log.checks.noRequestOrApproval=true;
  await host.waitForFunction(()=>parseInt(document.querySelector('#chat-status').textContent,10)>=1,null,{timeout:60000});
- await visitor.locator('#chat-text').fill('Hello from the homepage link');await visitor.click('#chat-send');
+ await visitor.locator('#chat-text').fill('Hello from the homepage link');await clickChatPost(visitor);
  await host.waitForFunction(()=>[...document.querySelectorAll('#room-timeline li')].some(e=>e.textContent.includes('Hello from the homepage link')),null,{timeout:30000});log.checks.visitorAndHostShareTheRoom=true;
  await step('the same link opened cold in a new browser goes straight in');
  const coldContext=await fox.newContext(),cold=await coldContext.newPage(),coldPosts=directoryPosts(cold);await cold.goto(href);await ready(cold);
@@ -51,7 +52,7 @@ try{
  await late.goto(href);
  const requestCard=late.locator('#directory-rooms .directory-room-card');
  await requestCard.getByRole('button',{name:'Ask to join',exact:true}).click({timeout:20000});
- await requestCard.getByLabel('Your name').fill('Generated visitor');
+ await requestCard.getByLabel(/^Your (?:name|nickname)$/i).fill('Generated visitor');
  await requestCard.getByRole('button',{name:'Send to the host',exact:true}).click();
  await late.locator('#directory-pending').getByText('Waiting for the host.',{exact:true}).waitFor({timeout:20000});
  await host.locator('#se-tabs [data-tab=people]').click();

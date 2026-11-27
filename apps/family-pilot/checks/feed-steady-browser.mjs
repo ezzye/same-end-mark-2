@@ -1,5 +1,6 @@
 // Open a private lasting page in an owned Mac Chrome and exercise its signed
 // feed with generated posts and small media. Browser contexts simulate devices.
+import {clickChatPost} from './test-nickname.mjs';
 import assert from 'node:assert/strict';
 import feedPages from '../feed-pages.json' with {type:'json'};
 import {execFileSync} from 'node:child_process';
@@ -148,7 +149,7 @@ const ready = page => page.waitForFunction(() => {
 });
 async function post(page, words) {
   await page.locator('#chat-text').fill(words);
-  await page.locator('#chat-send').click();
+  await clickChatPost(page);
   assert.equal(await page.locator('#chat-text').inputValue(), '', 'The fixture post did not submit');
 }
 function generatedMovie() {

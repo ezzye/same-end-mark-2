@@ -68,7 +68,7 @@ test('without storage a person lasts for the visit', async () => {
   assert.equal((await createPersonStore({factory:null}).load()).nickname, '');
 });
 
-function view(saved = '', automated = false) {
+function view(saved = '', initialLookup = null) {
   const element = () => {
     const attributes = new Map();
     return {value:'', hidden:false, textContent:'', focused:0, focus() { this.focused++; },
@@ -78,10 +78,10 @@ function view(saved = '', automated = false) {
   let nickname = saved;
   const renames = [];
   const store = {
-    load:async () => ({nickname}),
+    load:initialLookup ?? (async () => ({nickname})),
     rename:async value => { nickname = cleanNickname(value); renames.push(nickname); return {nickname}; },
   };
-  return {...parts, renames, person:createPersonView({store, ...parts, automated:() => automated}), settle:() => new Promise(resolve => setTimeout(resolve))};
+  return {...parts, renames, person:createPersonView({store, ...parts}), settle:() => new Promise(resolve => setTimeout(resolve))};
 }
 
 test('the composer asks for a nickname until one goes out with a post, then never again', async () => {
@@ -157,16 +157,24 @@ test('a name given when asking to join becomes the nickname', async () => {
   assert.equal(page.composerField.hidden, true);
 });
 
-test('a browser driven by a script posts under a fixed name and is never saved under it', async () => {
-  const page = view('', true);
-  await page.settle();
-  assert.equal(page.person.postingAs(), personCopy.automated);
-  page.person.used(personCopy.automated);
-  await page.settle();
-  assert.deepEqual(page.renames, []);
-  assert.equal(page.composerField.hidden, false, 'the question still shows, so layout checks see what a person sees');
+test('a slow lookup does not erase an unsaved nickname already typed', async () => {
+  let finish;
+  const page = view('', () => new Promise(resolve => { finish = resolve; }));
   page.composerInput.value = 'Kit9';
+  finish({nickname:''});
+  await page.settle();
   assert.equal(page.person.postingAs(), 'Kit9');
+  assert.equal(page.composerField.hidden, false);
+});
+
+test('a replayed older post or a room question does not rename the owner in People', () => {
+  const people = [{id:'host', owner:true}];
+  const posts = [
+    {author:'host', name:'Ada', issuedAtMs:30, own:false},
+    {author:'host', name:'Old name', issuedAtMs:10, arrivedAtMs:35, own:false},
+    {author:'host', name:'Room', issuedAtMs:40, editor:'question', own:false},
+  ];
+  assert.deepEqual(whoIsHere(people, posts), {named:[hereCopy.owner('Ada')], quiet:0});
 });
 
 const {createRoomFeed} = await load('room-feed.ts');

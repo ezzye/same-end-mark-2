@@ -239,7 +239,13 @@ const $=<T extends HTMLElement=HTMLElement>(id:string)=>document.getElementById(
 let keptPage:ReturnType<typeof mountKeptPage>|undefined;
 const postAttachment=composerAttachment({add:$<HTMLButtonElement>('post-add'),file:$<HTMLInputElement>('post-file'),status:$('post-status'),asks:$('page-asks')},{
  scope:()=>keptPage?.attachmentScope(),
- post:(scope,id,words,media)=>(person.postingAs()?keptPage?.share(scope,id,person.postingAs(),words,media):(nicknameNeeded(),undefined))??Promise.resolve(false),
+ post:async(scope,id,words,media)=>{
+  if(nicknameNeeded())return false;
+  const name=person.postingAs();
+  const sent=await keptPage?.share(scope,id,name,words,media);
+  if(sent)person.chose(name);
+  return sent??false;
+ },
  decide:(key,add)=>keptPage?.decide(key,add)??Promise.resolve(false),
 });
 let savedPlaying:HTMLMediaElement|null=null;
@@ -1560,7 +1566,7 @@ let memberHistory:ReturnType<typeof createMemberHistory>|undefined,memberHistory
 let memberHydrateFailed=false;const liveMemberEntries=new WeakSet<object>();
 const memberWrites=createMemberPostWrites(()=>storageController.external('Could not save some member posts on this device. They remain in this page.',true));
 function flushMembers(){const store=clips.viewingStore(),until=viewingRoomUntil;if(!store||!until||!localSocialPlaybackCurrent()||!storagePreference.desired)return Promise.resolve();return memberWrites.flush(store,until,()=>clips.viewingStore()===store&&viewingRoomUntil===until&&localSocialPlaybackCurrent()&&storagePreference.desired)}
-const feed=createRoomFeed((id,raw)=>roomMessages.send(id,raw),()=>renderFeed(),()=>Date.now(),entry=>{if(entry.own)person.used(entry.name);liveMemberEntries.add(entry);if(storagePreference.desired&&localSocialPlaybackCurrent()){memberWrites.add(entry);void flushMembers()}if(!entry.parent&&timeline.addText(entry))timelineView.announce('text')});
+const feed=createRoomFeed((id,raw)=>roomMessages.send(id,raw),()=>renderFeed(),()=>Date.now(),entry=>{if(entry.own&&entry.editor!=='question')person.used(entry.name);liveMemberEntries.add(entry);if(storagePreference.desired&&localSocialPlaybackCurrent()){memberWrites.add(entry);void flushMembers()}if(!entry.parent&&timeline.addText(entry))timelineView.announce('text')});
 feed.requireName();
 async function hydrateMembers(){const store=clips.viewingStore(),until=viewingRoomUntil,epoch=memberStorageEpoch;if(!store||!until)return;const current=()=>clips.viewingStore()===store&&viewingRoomUntil===until&&memberStorageEpoch===epoch&&localSocialPlaybackCurrent()&&storagePreference.desired;try{const entries=await store.memberPosts(until);if(!current())return;const h=memberHistory;if(h){const saved=await store.signedMembers(until);if(!current()||memberHistory!==h)return;for(const raw of saved)h.restore(raw);const pins=await store.signedMemberPins(until);if(!current()||memberHistory!==h)return;for(const ref of pins)h.pin(ref,false,false);h.notifyRestored(current);for(const ref of h.pins()){if(!current()||memberHistory!==h)return;await store.pinSignedMember(ref,until)}for(const raw of h.retained()){if(!current()||memberHistory!==h)return;await store.saveSignedMember(raw,until);}if(!current()||memberHistory!==h)return;}feed.restore(entries,restored=>{for(const entry of restored)if(!entry.parent)timeline.restoreText(entry)});for(const entry of feed.entries)if(liveMemberEntries.has(entry))memberWrites.add(entry);memberHydrateFailed=false;await flushMembers()}catch{if(current()){memberHydrateFailed=true;storageController.external('Could not restore member posts on this device. New messages remain in this page.',true)}}}
 function canSendEditorAnswer(parent:import('./room-feed').ParentRef) {
@@ -1570,11 +1576,12 @@ function canSendEditorAnswer(parent:import('./room-feed').ParentRef) {
 }
 timelineView.setReplies({
  entries:()=>keptPage?feed.entries.filter(keptPage.visibleReply):feed.entries,
- send:(parent,text)=>!!role&&!nicknameNeeded()&&feed.send(person.postingAs(),text,[...chatReady].filter(id=>peers.has(id)),role,parent,selfId),
+ beforePost:()=>nicknameNeeded()?personCopy.needed:'',
+ send:(parent,text)=>!!role&&feed.send(person.postingAs(),text,[...chatReady].filter(id=>peers.has(id)),role,parent,selfId),
  canSendEditorAnswer,
  sendEditorAnswer:(parent,text)=>{
   const answer=cleanAnswer(text);
-  if(!answer||!canSendEditorAnswer(parent)||nicknameNeeded())return false;
+  if(!answer||!canSendEditorAnswer(parent))return false;
   return feed.send(person.postingAs(),answer,[...chatReady].filter(id=>peers.has(id)),'viewer',parent,selfId,'answer');
  },
  saveDraft:(parent,binding,_parentExpiry,text)=>{
@@ -1705,6 +1712,12 @@ function saveDurableAnchor(){
 }
 const showChatRoomLeft=limitPost($<HTMLInputElement>('chat-text'),$('chat-count'));
 $<HTMLInputElement>('chat-text').addEventListener('input',event=>{durableViewing?.update('draft',(event.target as HTMLInputElement).value.slice(0,4000))});
+$('chat-name').addEventListener('input',()=>{
+ if(person.postingAs()&&$('chat-name').getAttribute('aria-invalid')==='true'){
+  $('chat-name').removeAttribute('aria-invalid');
+  if($('composer-status').textContent===personCopy.needed)composerNotice('');
+ }
+});
 for(const event of ['wheel','touchstart','pointerdown','keydown'] as const)document.addEventListener(event,input=>{if(input.isTrusted){durableAnchorTouched=true;finishReadingRestore()}},{capture:true,passive:true});
 window.addEventListener('scroll',event=>{if(event.isTrusted&&timelineView.hasSharedPost()){const owned=event.target===document||event.target===window?directorScroll.ownsWindow():event.target===$('room-timeline')&&directorScroll.ownsElement();if(!owned){sharedPostInteractionVersion++;durableAnchorTouched=true;finishReadingRestore()}}if(durableAnchorTouched)saveDurableAnchor()},{passive:true,capture:true});
 for(const event of ['loadeddata','canplay','resize','seeked'])clipVideo.addEventListener(event,()=>{
@@ -2976,12 +2989,13 @@ $('transcript-prepare').onclick=()=>{if(role!=='host'||speechReadiness.busy||tra
 
 function renderFeed(){
  renderTimeline();
+ appTabs.refreshPeople();
  const ready=[...chatReady].filter(id=>peers.has(id));
  const preparing=config.memberHistory===1&&roomProfile===CHAT_ROOM_PROFILE&&(!memberHistory||!memberHistory.isReady());
  const canPost=!!role&&!preparing&&(ready.length>0||role==='host'&&roomProfile===CHAT_ROOM_PROFILE&&!!selfId);
  $<HTMLButtonElement>('chat-send').disabled=!canPost;
  postAttachment.show(canPost&&!!keptPage?.accepts());
- composerNotice(!role||canPost?'':preparing?'Getting ready to post. Your draft will stay here.':'Waiting to connect before you can post.');
+ composerNotice(role&&$('chat-name').getAttribute('aria-invalid')==='true'&&!person.postingAs()?personCopy.needed:!role||canPost?'':preparing?'Getting ready to post. Your draft will stay here.':'Waiting to connect before you can post.');
  const showRetry=!!role&&roomProfile===CHAT_ROOM_PROFILE&&(feed.canRetry(selfId,ready)||
    !!memberHistory&&feed.entries.some(e=>e.own&&feed.isSigned(e)&&ready.some(p=>!e.accepted.includes(p))));
  timelineView.setFeedNoticeVisible($('chat-retry-posts'),showRetry);

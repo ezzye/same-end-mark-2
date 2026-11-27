@@ -1,6 +1,7 @@
 import {requestReceipts,type RequestReceipt} from './room-request-receipts';
 import {joinRequestCards,joinRequestCopy,waitingRequests,type JoinDecision,type JoinRequest} from './join-requests';
 import {roomPeopleLabel} from './room-presence';
+import {cleanNickname,NICKNAME_LIMIT} from './person-store';
 import {roomTimeLeft} from './room-home';
 import {parsePublicRoomRoute,privatePageLink} from './public-room-link';
 import {isPlaceholderName,roomEmblem} from './room-name';
@@ -335,7 +336,7 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
   ask.type='button';ask.className='directory-join';ask.textContent=sent?directoryCopy.asked:directoryCopy.ask;ask.disabled=sent;
   ask.onclick=()=>{status.textContent='';form.hidden=false;ask.hidden=true;if(!name.value)name.value=nickname?.()??'';name.focus()};
   form.hidden=true;
-  name.name='name';name.required=true;name.maxLength=60;
+  name.name='name';name.required=true;name.maxLength=NICKNAME_LIMIT;
   message.name='message';message.maxLength=300;
   const nameLabel=node('label',directoryCopy.name),messageLabel=node('label',directoryCopy.note);
   nameLabel.append(name);messageLabel.append(message);
@@ -351,15 +352,17 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
     form.hidden=true;ask.hidden=false;ask.disabled=true;ask.textContent=directoryCopy.asked;
     renderPending();void check();return;
    }
+   const requestedName=cleanNickname(name.value);
+   if(!requestedName){status.textContent='Pick a nickname to ask to join.';name.focus();return}
    submit.disabled=true;
    try{
-    const result=await request({action:'request',roomId:room.roomId,name:name.value,message:message.value});
+    const result=await request({action:'request',roomId:room.roomId,name:requestedName,message:message.value});
     const receipt=receipts.from({roomId:room.roomId,id:result.id,token:result.token,title:room.title});
     pending.set(room.roomId,receipt);
     requestStatuses.set(room.roomId,{status:'pending'});
     const saved=receipts.remember(receipt);
     renderPending();
-    nicknameUsed?.(name.value);
+    nicknameUsed?.(requestedName);
     name.value='';message.value='';submit.disabled=false;
     form.hidden=true;ask.hidden=false;ask.disabled=true;ask.textContent=directoryCopy.asked;
     status.textContent=saved?directoryCopy.waiting:directoryCopy.keepOpen;

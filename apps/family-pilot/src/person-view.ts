@@ -7,7 +7,6 @@ export const personCopy = {
   change: 'Change',
   pick: 'Pick a nickname',
   needed: 'Pick a nickname to post. Any nickname will do.',
-  automated: 'Automated check',
 } as const;
 
 type PersonViewOptions = {
@@ -19,20 +18,18 @@ type PersonViewOptions = {
   renameButton: HTMLButtonElement;
   form: HTMLFormElement;
   input: HTMLInputElement;
-  /** True in a browser driven by a test or a script, which posts under a fixed name and is never asked. */
-  automated?(): boolean;
 };
 
 /** Asks for a nickname once, where the person first posts, and lets them change it under People. */
 export function createPersonView(options:PersonViewOptions) {
   const {store, composerInput, composerField, line, renameButton, form, input} = options;
-  const automated = options.automated ?? (() => globalThis.navigator?.webdriver === true);
   let nickname = '';
   let revision = 0;
+  let pendingSave = Promise.resolve<Person>({nickname});
 
-  function apply(person:Person) {
+  function apply(person:Person, preserveDraft = false) {
     nickname = person.nickname;
-    composerInput.value = nickname;
+    if (nickname || !preserveDraft) composerInput.value = nickname;
     composerField.hidden = !!nickname;
     if (nickname) composerInput.removeAttribute?.('aria-invalid');
     line.textContent = nickname ? personCopy.named(nickname) : personCopy.unnamed;
@@ -40,7 +37,9 @@ export function createPersonView(options:PersonViewOptions) {
   }
   async function save(value:unknown) {
     const mine = ++revision;
-    const person = await store.rename(value);
+    apply({nickname:cleanNickname(value)});
+    pendingSave = pendingSave.then(() => store.rename(value));
+    const person = await pendingSave;
     if (mine === revision) apply(person);
   }
 
@@ -55,15 +54,16 @@ export function createPersonView(options:PersonViewOptions) {
     form.hidden = true;
     renameButton.hidden = false;
     void save(input.value);
+    renameButton.focus?.({preventScroll:true});
   };
   apply({nickname});
   const mine = revision;
-  void store.load().then(person => { if (mine === revision) apply(person); });
+  void store.load().then(person => { if (mine === revision) apply(person, true); });
 
   return {
     nickname: () => nickname,
     /** The name to post under: the nickname typed or saved. Empty means the person has to be asked first. */
-    postingAs: () => cleanNickname(composerInput.value) || (automated() ? personCopy.automated : ''),
+    postingAs: () => nickname || cleanNickname(composerInput.value),
     /** After a post goes out under the name typed in the composer, that name becomes the nickname. */
     used(name:unknown) {
       const typed = cleanNickname(composerInput.value);

@@ -2,6 +2,7 @@
 // PILOT_EXPIRE_ROUND=1 also runs one real-time expired-grant return.
 // The browser makes real popup and download events. Social requests are fulfilled locally,
 // and ClipboardItem payloads go to a test sink so a user's clipboard is left alone.
+import {clickChatPost} from './test-nickname.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -470,7 +471,7 @@ try {
   await guest.locator('#join').click();
   await Promise.all([ready(host), ready(guest)]);
   await guest.locator('#chat-text').fill(caption);
-  await guest.locator('#chat-send').click();
+  await clickChatPost(guest);
   const post = (page, type, text = '') => page.locator(`#room-timeline > li[data-entry-type="${type}"]`).filter({hasText: text});
   await post(host, 'text', caption).waitFor();
   await verifyRound({

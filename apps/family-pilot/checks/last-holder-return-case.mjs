@@ -1,3 +1,4 @@
+import {clickChatPost} from './test-nickname.mjs';
 import assert from "node:assert/strict";
 import {
   verifyCardCaption,
@@ -128,7 +129,7 @@ async function runLastHolderReturnCase({
     const message = "Generated trial: the commentary remains here.",
       draft = "Generated trial: unfinished viewer draft";
     await holder.fill("#chat-text", message);
-    await holder.click("#chat-send");
+    await clickChatPost(holder);
     await until(async () =>
       (await p.locator("#room-timeline").innerText()).includes(message),
     );
@@ -437,7 +438,7 @@ async function runLastHolderReturnCase({
     assert(e.timing.returnToPlaybackMs <= 6e4);
     checks.explicitMatchingPlayback = true;
     await reopened.fill("#chat-text", "Generated trial: holder has returned.");
-    await reopened.click("#chat-send");
+    await clickChatPost(reopened);
     await until(async () =>
       (await p.locator("#room-timeline").innerText()).includes(
         "Generated trial: holder has returned.",

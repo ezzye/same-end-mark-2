@@ -1,6 +1,7 @@
+import {clickChatPost} from './test-nickname.mjs';
 export async function sendChat(page, text) {
   await page.locator('#chat-text').fill(text);
-  await page.locator('#chat-send').click();
+  await clickChatPost(page);
   await page.waitForFunction(() => document.querySelector('#chat-text').value === '');
 }
 

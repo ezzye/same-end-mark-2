@@ -1,5 +1,6 @@
 // Disposable loopback room, real Chrome tab capture, synthetic video and sound.
 // PILOT_BROWSER, PILOT_VERSION and PILOT_REPORT must identify the owned browser and private receipt.
+import {clickChatPost} from './test-nickname.mjs';
 import assert from 'node:assert/strict';
 import {createHash,randomUUID} from 'node:crypto';
 import {readFile,writeFile} from 'node:fs/promises';
@@ -67,7 +68,7 @@ const ready = page => page.waitForFunction(() =>
 const row = (page, text) => page.locator('#room-timeline').getByText(text, {exact: true});
 async function say(page, words) {
   await page.locator('#chat-text').fill(words);
-  await page.locator('#chat-send').click();
+  await clickChatPost(page);
 }
 async function waitUntil(predicate, message, timeout = 16000) {
   const until = Date.now() + timeout;
@@ -216,7 +217,7 @@ try {
   assert.equal(after,draft,'The guest’s unsent draft must survive hydration in the later epoch');
   assert(!await row(guest,pruned).first().isVisible(),'The guest’s removed post must remain absent after renewal');
   report.checks.removedPostDidNotReturn = true;
-  await guest.locator('#chat-send').click();
+  await clickChatPost(guest);
   await row(host,draft).first().waitFor();
   const fresh = 'The host can still reply after the transport rollover.';
   await say(host,fresh);

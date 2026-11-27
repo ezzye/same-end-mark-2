@@ -1,3 +1,4 @@
+import {clickChatPost} from './test-nickname.mjs';
 import assert from 'node:assert/strict';
 import {writeFile} from 'node:fs/promises';
 import {assertPausedViewer} from './direct-room-native-case.mjs';
@@ -21,7 +22,7 @@ export async function runSharedSpeechNewcomer({fresh,share,parent,recognition,vi
  await bounded(fresh.p.waitForFunction(()=>window.sameEndPilotTest?.snapshot()?.joined===true&&window.sameEndPilotTest?.snapshot()?.role==='viewer'&&!document.querySelector('#chat-send')?.disabled,null,{timeout:left()}));
  step('newcomer-competing-post');
  await bounded(host.p.waitForFunction(()=>window.sameEndPilotTest?.snapshot()?.joined===true&&!document.querySelector('#chat-send')?.disabled,null,{timeout:left()}));
- await bounded(host.p.locator('#chat-text').fill('Generated competing room post'));await bounded(host.p.locator('#chat-send').click());await bounded(fresh.p.waitForFunction(()=>document.querySelector('#room-timeline')?.textContent.includes('Generated competing room post'),null,{timeout:left()}));
+ await bounded(host.p.locator('#chat-text').fill('Generated competing room post'));await bounded(clickChatPost(host.p));await bounded(fresh.p.waitForFunction(()=>document.querySelector('#room-timeline')?.textContent.includes('Generated competing room post'),null,{timeout:left()}));
  step('newcomer-marked-card');
  const id=parent.payload.clipId,ref=`clip2:${id}:${parent.payload.sourceKey}:${parent.payload.manifest.sha256}`;
  await bounded(fresh.p.waitForFunction(({id,ref,text})=>{const rows=[...document.querySelectorAll('li[data-entry-type="clip"]')].filter(e=>e.dataset.clipId===id);return rows.length===1&&rows[0].getAttribute('data-shared-post')===ref&&rows[0].getAttribute('aria-current')==='true'&&rows[0].textContent.includes(text)&&rows[0].textContent.includes('Speech recognition from a clip sample · may be wrong')},{id,ref,text:recognition.payload.text},{timeout:left()}));

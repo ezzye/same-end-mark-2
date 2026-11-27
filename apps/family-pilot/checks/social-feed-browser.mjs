@@ -1,3 +1,4 @@
+import {clickChatPost} from './test-nickname.mjs';
 import {runAvailableDuringRepair} from './available-during-repair-case.mjs';
 import {installClipResumeWireObserver} from './clip-resume-wire-observer.mjs';
 import {recognitionNetworkDecision,recordRecognitionNetwork} from './recognition-network-policy.mjs';
@@ -338,7 +339,9 @@ window.__socialDiskProof=async parent=>{
   stage='public-room-member-chat';
   await passiveCheckpoint(viewer,'two-way member chat',async()=>{
    for(const [sender,recipient,name,text] of [[host,viewer,'Synthetic host','Synthetic host hello'],[viewer,host,'Synthetic visitor','Synthetic visitor reply']]){
-    await sender.fill('#chat-name',name);await sender.fill('#chat-text',text);await sender.click('#chat-send');
+    const nickname=sender.locator('#chat-name');
+    if(await nickname.isVisible())await nickname.fill(name);
+    await sender.fill('#chat-text',text);await clickChatPost(sender);
     for(const page of [sender,recipient])await wait(page,text=>[...document.querySelectorAll('#room-timeline > li[data-entry-type="text"]')].some(e=>e.textContent.includes(text)),text,20000);
    }
   },1000);
@@ -445,7 +448,7 @@ window.__socialDiskProof=async parent=>{
  let filler;
  for(let i=0;i<36&&Number(await newest.getAttribute('data-page-number'))===startNumber;i++){
   const text='Numbered page fixture message '+i;
-  await host.fill('#chat-text',text);await host.click('#chat-send');
+  await host.fill('#chat-text',text);await clickChatPost(host);
   filler=viewer.locator('li[data-entry-type="text"]').filter({hasText:text});
   await filler.waitFor({state:'attached'});
   await host.waitForTimeout(180);

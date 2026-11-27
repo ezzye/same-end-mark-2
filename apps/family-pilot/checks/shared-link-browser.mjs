@@ -4,6 +4,7 @@
 // sole-CFT preflight and input freeze. The owned-memory guard below is mandatory. Run once from apps/family-pilot; never runs providers.
 // PILOT_BROWSER: absolute Chrome for Testing path; PILOT_VERSION: exact version;
 // PILOT_REPORT: fresh absolute private JSON path. This is not family/device acceptance.
+import {clickChatPost} from './test-nickname.mjs';
 import assert from 'node:assert/strict';
 import {openFeedPost,playReadyVideo} from './feed-page-browser-helpers.mjs';
 import {classifySharedLossEvents,requireSharedLiveResumeProof} from './shared-loss-phases.mjs';
@@ -424,7 +425,7 @@ try{
   await viewer.click('#programme-back-live');await wait(viewer,()=>{const a=document.querySelector('#programme-live-audio');return !a.paused&&!a.muted},null,30000);await proveTone(viewer,'programme-live-audio');
   const fault=await host.evaluate(()=>{sharedLinkProbe.expectedFaultAt=performance.now();return sharedLinkProbe.expectedFaultAt});(observations.hostMonotonicMarks??=[]).push({name:'recovery-fault-start',at:fault});
   const before=await viewer.evaluate(()=>{const p=audioNowProbe,a=p.pcs.filter(x=>x.kind==='audio'&&x.pc.connectionState==='connected'),last=p.verifiedAppends.at(-1);if(a.length!==1||!last)throw Error('audio fault preconditions unavailable');const x={pcs:p.pcs.length,binary:p.receivedBinary,verified:p.verifiedAppendCount,sequence:last.sequence,epoch:last.epochId,at:performance.now(),gestures:sharedLinkProbe.gestureCount,gestureDropped:sharedLinkProbe.gestureDropped};a[0].pc.close();return x});
-  await host.fill('#chat-text','Generated recovery message');await host.click('#chat-send');await viewer.locator('li[data-entry-type="text"]').filter({hasText:'Generated recovery message'}).waitFor({timeout:Math.min(20000,remaining())});
+  await host.fill('#chat-text','Generated recovery message');await clickChatPost(host);await viewer.locator('li[data-entry-type="text"]').filter({hasText:'Generated recovery message'}).waitFor({timeout:Math.min(20000,remaining())});
   await wait(viewer,x=>audioNowProbe.pcs.length>x.pcs&&audioNowProbe.pcs.some(y=>y.kind==='audio'&&y.pc.connectionState==='connected')&&audioNowProbe.receivedBinary>x.binary&&audioNowProbe.verifiedAppends.some(a=>a.count>x.verified&&a.at>x.at&&a.epochId===x.epoch&&a.sequence>x.sequence),before,45000);
   await wait(viewer,()=>{const a=document.querySelector('#programme-live-audio');return !a.paused&&!a.muted&&a.currentTime>0},null,30000);
   const proof=await viewer.evaluate(x=>({newViewerGestures:sharedLinkProbe.gestureCount-x.gestures,gestureDropped:sharedLinkProbe.gestureDropped-x.gestureDropped,appendCount:audioNowProbe.verifiedAppendCount,epoch:window.sameEndPilotTest?.storyState?.().liveRecordingId,overlaps:audioNowProbe.samples.filter(s=>s.active>1).length}),before);

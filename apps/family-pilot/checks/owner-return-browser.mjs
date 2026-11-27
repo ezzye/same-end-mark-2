@@ -1,4 +1,5 @@
 // A fresh host session after reload, using the normal homepage and room UI.
+import {clickChatPost} from './test-nickname.mjs';
 import assert from 'node:assert/strict';
 import {writeFile} from 'node:fs/promises';
 import {chromium} from 'playwright';
@@ -12,7 +13,7 @@ const step=name=>log.steps.push(name);
 const ready=page=>page.waitForFunction(()=>/[1-8] chat connection/.test(document.querySelector('#chat-status')?.textContent??'')&&
  !document.querySelector('#chat-send')?.disabled,null,{timeout:60000});
 const sees=(page,message)=>page.waitForFunction(text=>[...document.querySelectorAll('#room-timeline li')].some(row=>row.textContent.includes(text)),message,{timeout:60000});
-const say=async(page,text)=>{await page.locator('#chat-text').fill(text);await page.locator('#chat-send').click()};
+const say=async(page,text)=>{await page.locator('#chat-text').fill(text);await clickChatPost(page)};
 const offer=page=>page.locator('#owner-return').waitFor({state:'visible'});
 let browser;
 try{

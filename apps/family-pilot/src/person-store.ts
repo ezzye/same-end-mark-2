@@ -2,23 +2,30 @@ import {b64, unb64} from './authority';
 
 /** Who this browser is to other people: a nickname they chose and a key that stays the same from visit to visit. */
 export type Person = {nickname:string; publicKey?:string; privateKey?:CryptoKey};
-type Saved = {nickname:string; publicKey:string; privateKey:CryptoKey; createdAt:number};
+type KeyPairData = {publicKey:string; privateKey:CryptoKey};
+type Saved = Person & {createdAt:number};
 
 export const NICKNAME_LIMIT = 40;
 
-/** One line of ordinary characters, at most forty. Anything else a person types is trimmed away, never refused. */
+/** One line, limited to the same 40 UTF-16 code units as the existing room messages. */
 export function cleanNickname(value:unknown):string {
   if (typeof value !== 'string') return '';
-  const line = value.normalize('NFC').replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ').replace(/\s+/g, ' ').trim();
-  return [...line].slice(0, NICKNAME_LIMIT).join('').trim();
+  const line = value.normalize('NFC').replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/gu, ' ').replace(/\s+/g, ' ').trim();
+  return line.slice(0, NICKNAME_LIMIT).replace(/\p{Cs}$/u, '').trim();
 }
 
-const key = (value:unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9_-]{43}$/.test(value);
+function hasKey(person:Person): person is Person & KeyPairData {
+  const {publicKey, privateKey} = person;
+  return typeof publicKey === 'string' && /^[A-Za-z0-9_-]{43}$/.test(publicKey) &&
+    privateKey?.type === 'private' && privateKey.algorithm?.name === 'Ed25519' &&
+    !!privateKey.usages?.includes('sign') && privateKey.extractable === false;
+}
+
 function validSaved(value:unknown): value is Saved {
   const saved = value as Saved;
   return !!saved && typeof saved === 'object' && typeof saved.nickname === 'string' && saved.nickname === cleanNickname(saved.nickname) &&
-    key(saved.publicKey) && saved.privateKey?.type === 'private' && saved.privateKey.algorithm?.name === 'Ed25519' &&
-    !!saved.privateKey.usages?.includes('sign') && saved.privateKey.extractable === false;
+    Number.isSafeInteger(saved.createdAt) &&
+    (hasKey(saved) || saved.publicKey === undefined && saved.privateKey === undefined);
 }
 
 /** True when the saved private key signs for the saved public key. */
@@ -33,7 +40,7 @@ export async function ownsKey(person:Person):Promise<boolean> {
   }
 }
 
-async function newKey():Promise<Pick<Saved,'publicKey'|'privateKey'>|undefined> {
+async function newKey():Promise<KeyPairData|undefined> {
   try {
     const pair = await crypto.subtle.generateKey('Ed25519', false, ['sign', 'verify']) as CryptoKeyPair;
     return {publicKey:b64(new Uint8Array(await crypto.subtle.exportKey('raw', pair.publicKey))), privateKey:pair.privateKey};
@@ -54,15 +61,14 @@ function openBacking(factory:IDBFactory):Promise<IDBDatabase> {
   });
 }
 
-/**
- * The person kept in this browser profile. The private key cannot be exported, so the person cannot be copied out of
- * the browser; clearing the browser's data makes a new person. Without storage the person lasts as long as the page.
- */
+/** Keeps the nickname and, where supported, a non-exportable private CryptoKey in this browser profile. */
 export function createPersonStore(options:{factory?:IDBFactory|null; now?:()=>number} = {}) {
   const now = options.now ?? Date.now;
   let factory:IDBFactory|null|undefined;
   try { factory = options.factory === undefined ? globalThis.indexedDB : options.factory; } catch { /* Storage is unavailable. */ }
   let memory:Person = {nickname:''};
+  let keyUnavailable = false;
+  let generatedKey:Promise<KeyPairData|undefined>|undefined;
 
   // Read and write in one transaction, so two tabs opened together agree on one key.
   async function update(change:(saved:Saved|undefined)=>Saved|undefined):Promise<Saved|undefined> {
@@ -78,7 +84,19 @@ export function createPersonStore(options:{factory?:IDBFactory|null; now?:()=>nu
           get.onsuccess = () => {
             const saved = validSaved(get.result) ? get.result : undefined;
             result = change(saved);
-            if (result && result !== saved) store.put(result, 'me');
+            if (!result || result === saved) return;
+            try {
+              store.put(result, 'me');
+            } catch (error) {
+              if ((error as Error|null)?.name !== 'DataCloneError' || !hasKey(result)) {
+                tx.abort();
+                return;
+              }
+              // Some engines can make a CryptoKey but cannot store it. The nickname is still writable.
+              keyUnavailable = true;
+              result = {nickname:result.nickname, createdAt:result.createdAt};
+              try { store.put(result, 'me'); } catch { tx.abort(); }
+            }
           };
           tx.oncomplete = () => resolve(result);
           tx.onerror = tx.onabort = () => reject(tx.error);
@@ -89,13 +107,13 @@ export function createPersonStore(options:{factory?:IDBFactory|null; now?:()=>nu
 
   async function load():Promise<Person> {
     const saved = await update(found => found);
-    if (saved) return memory = saved;
-    if (!memory.publicKey) memory = {...memory, ...await newKey()};
-    const candidate = memory;
-    if (!candidate.publicKey || !candidate.privateKey) return memory;
-    const kept = await update(found => found ??
-      {nickname:candidate.nickname, publicKey:candidate.publicKey!, privateKey:candidate.privateKey!, createdAt:now()});
-    return memory = kept ?? memory;
+    if (saved && hasKey(saved)) return memory = saved;
+    const keys = keyUnavailable ? undefined : await (generatedKey ??= newKey());
+    if (saved && !keys) return memory = saved;
+    const candidate = {...(saved ?? memory), ...keys};
+    const kept = await update(found => found && (hasKey(found) || !keys) ? found :
+      {nickname:found?.nickname ?? candidate.nickname, createdAt:found?.createdAt ?? saved?.createdAt ?? now(), ...keys});
+    return memory = kept ?? candidate;
   }
 
   return {
@@ -103,10 +121,10 @@ export function createPersonStore(options:{factory?:IDBFactory|null; now?:()=>nu
     /** Saves the nickname and returns the person as kept. An empty nickname is allowed: it clears the name. */
     async rename(nickname:unknown):Promise<Person> {
       const name = cleanNickname(nickname);
-      await load();
-      memory = {...memory, nickname:name};
-      const kept = await update(found => found ? found.nickname === name ? found : {...found, nickname:name} : undefined);
-      return memory = kept ?? memory;
+      const current = await load();
+      const kept = await update(found => found?.nickname === name ? found :
+        {...(found ?? current), nickname:name, createdAt:found?.createdAt ?? now()});
+      return memory = kept ?? {...current, nickname:name};
     },
   };
 }

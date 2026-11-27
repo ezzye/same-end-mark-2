@@ -1,3 +1,4 @@
+import {clickChatPost} from './test-nickname.mjs';
 import {OWNED_RESOURCE_INPUTS} from './owned-resource-inputs.mjs';
 import {publicAppAssets,allowedPublicRequest,cleanAppHash,verifyEditorPolicy} from './public-app-assets.mjs';
 import {installEditorBlobRegistry} from './editor-blob-registry.mjs';
@@ -402,7 +403,7 @@ async function run() {
   await host.getByLabel("Note", { exact: true }).fill("Earlier Ecuador penalty, 2022. This is a replay, not a second goal.");
   await host.getByRole("button", { name: "Publish note" }).click();
   await host.fill("#chat-text", "archive-private-marker: watching the earlier penalty");
-  await host.click("#chat-send");
+  await clickChatPost(host);
   await viewer.locator("li[data-entry-type=text]").filter({ hasText: "archive-private-marker" }).waitFor({ timeout: 3e4 });
   await viewer.locator("li[data-entry-type=match]").filter({ hasText: "Archived penalty" }).waitFor({ timeout: 3e4 });
   checks.chatEditorial = true;

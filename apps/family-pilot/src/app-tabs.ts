@@ -128,6 +128,7 @@ export function createAppTabs(options: TabsOptions) {
     select,
     sync,
     current,
+    refreshPeople:showHere,
     waiting(count: number) {
       badge.hidden = !count;
       badge.textContent = count ? String(count) : '';

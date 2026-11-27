@@ -1,3 +1,4 @@
+import {clickChatPost} from './test-nickname.mjs';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {writeFile} from 'node:fs/promises';
@@ -83,7 +84,7 @@ try{
  await wait(host,()=>!!document.querySelector('#invite-output').value);
  await guest.goto(await host.locator('#invite-output').inputValue());
  await wait(guest,()=>!document.querySelector('#chat-send').disabled&&document.querySelector('#chat-status')?.textContent.startsWith('1 chat connection'));
- const post=async(from,to,text)=>{await from.locator('#chat-text').fill(text);await from.locator('#chat-send').click();await to.getByText(text,{exact:false}).first().waitFor({state:'attached'})};
+ const post=async(from,to,text)=>{await from.locator('#chat-text').fill(text);await clickChatPost(from);await to.getByText(text,{exact:false}).first().waitFor({state:'attached'})};
  await post(guest,host,'Fixture ready');passed();
  step('One picker starts automatic highlights');
  await disableAutomaticClipEnrichment(host);

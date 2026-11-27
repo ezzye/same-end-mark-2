@@ -11,7 +11,7 @@ export function peerConnectionsLabel(connected: number) {
 }
 
 export type RoomPerson = {id: string; owner: boolean};
-export type RoomPost = {author?: string; name: string; own: boolean};
+export type RoomPost = {author?: string; name: string; own: boolean; editor?: string; issuedAtMs?: number; arrivedAtMs?: number};
 
 export const hereCopy = {
   owner: (name: string) => `${name} · room owner`,
@@ -23,12 +23,17 @@ export const hereCopy = {
  * person who has not posted is counted, not named.
  */
 export function whoIsHere(people: readonly RoomPerson[], posts: readonly RoomPost[]) {
-  const names = new Map<string, string>();
-  for (const post of posts) if (!post.own && post.author && post.name.trim()) names.set(post.author, post.name.trim());
+  const names = new Map<string, {name: string; time: number}>();
+  for (const post of posts) {
+    const name = post.name.trim();
+    if (post.own || !post.author || !name || post.editor === 'question') continue;
+    const time = post.issuedAtMs ?? post.arrivedAtMs ?? 0;
+    if ((names.get(post.author)?.time ?? -1) <= time) names.set(post.author, {name, time});
+  }
   const named: string[] = [];
   let quiet = 0;
   for (const person of people) {
-    const name = names.get(person.id);
+    const name = names.get(person.id)?.name;
     if (!name) quiet++;
     else named.push(person.owner ? hereCopy.owner(name) : name);
   }

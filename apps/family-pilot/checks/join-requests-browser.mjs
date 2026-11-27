@@ -1,5 +1,6 @@
 // Run after npm run build. This uses two separate Chrome processes and synthetic text only.
 // EXPECTED_SOURCE_COMMIT=<sha> node checks/join-requests-browser.mjs --published
+import {clickChatPost} from './test-nickname.mjs';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {isAbsolute,join} from 'node:path';
@@ -30,13 +31,15 @@ function pendingCard(page) {
   return page.locator('#directory-pending .directory-card').filter({has:page.getByRole('heading',{name:title,exact:true})});
 }
 
-async function ask(page,name,note='') {
+async function ask(page,name,note='',prefilled=false) {
   const card = page.locator('#directory-rooms .directory-room-card')
     .filter({has:page.getByRole('heading',{name:title,exact:true})});
   await card.waitFor(eventually);
   assert.equal(await card.locator('a.directory-join').count(),0,'A request room offers no direct directory link');
   await card.getByRole('button',{name:'Ask to join',exact:true}).click();
-  await card.getByLabel('Your nickname').fill(name);
+  const nickname = card.getByLabel('Your nickname');
+  if(prefilled) assert.equal(await nickname.inputValue(),name,'The form starts with the saved nickname');
+  else await nickname.fill(name);
   if(note) await card.getByLabel('A note or how to reach you (optional)').fill(note);
   await card.getByRole('button',{name:'Send to the host',exact:true}).click();
   await card.getByRole('button',{name:'Asked to join',exact:true}).waitFor(eventually);
@@ -51,7 +54,7 @@ function requestCard(page,name) {
 
 async function chat(from,to,message) {
   await from.locator('#chat-text').fill(message);
-  await from.locator('#chat-send').click();
+  await clickChatPost(from);
   await text(to.locator('#room-timeline'),message).first().waitFor(eventually);
 }
 
@@ -227,14 +230,20 @@ try {
   const admittedContext = await guestBrowser.newContext({serviceWorkers:'block'});
   let admitted = await makePage(admittedContext);
   const firstNote = 'Here for the synthetic conversation.';
-  await ask(admitted,'Test guest One',firstNote);
+  await admitted.locator('#se-tabs [data-tab="people"]').click();
+  await admitted.getByRole('button',{name:'Pick a nickname',exact:true}).click();
+  await admitted.locator('#person-nickname').fill('Test guest One');
+  await admitted.locator('#person-form').getByRole('button',{name:'Save',exact:true}).click();
+  await admitted.getByText('You are Test guest One.',{exact:true}).waitFor(eventually);
+  await admitted.locator('#se-tabs [data-tab="home"]').click();
+  await ask(admitted,'Test guest One',firstNote,true);
   await admitted.reload();
   await text(pendingCard(admitted),'Waiting for the host.').waitFor(eventually);
   await host.getByRole('button',{name:'1 person is asking to join',exact:true}).waitFor(eventually);
   assert.ok(await host.locator('#room-controls').getAttribute('open')===null);
   assert.ok(await admitted.locator('#session-panel').isHidden());
   await admitted.close();
-  report.checked.push('Homepage visitor requested admission and the owner saw a singular notice with Room settings closed.');
+  report.checked.push('The request form reused the saved nickname and the owner saw a singular notice with Room settings closed.');
 
   begin('second request and the notice in both mobile themes');
   const refusedContext = await guestBrowser.newContext({serviceWorkers:'block'});

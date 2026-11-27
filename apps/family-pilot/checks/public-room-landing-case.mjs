@@ -42,7 +42,7 @@ export async function runPublicRoomLandingCase({host,viewer,invite,base,publicRo
  crumbs.push({step:'approval-only route displayed',canonicalValidated:true});
  const card=viewer.locator('#directory-rooms .directory-card');assert.equal(await card.count(),1);
  await card.getByRole('button',{name:'Ask to join',exact:true}).click();
- await card.getByLabel('Your name').fill('Synthetic visitor');
+ await card.getByLabel(/^Your (?:name|nickname)$/i).fill('Synthetic visitor');
  await card.getByLabel('A note or how to reach you (optional)').fill('Local test request');
  await card.getByRole('button',{name:'Send to the host',exact:true}).click();
  const approval=viewer.locator('#directory-pending');

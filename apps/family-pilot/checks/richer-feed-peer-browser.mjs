@@ -1,5 +1,6 @@
 // The signed transcript, authenticated gateway, Editor, peer transport and share UI are real.
 // Provider output, the encyclopedia response and public-thumbnail bytes are deterministic fixtures.
+import {clickChatPost} from './test-nickname.mjs';
 import assert from 'node:assert/strict';
 import {mkdir, readFile, writeFile} from 'node:fs/promises';
 import {chromium, firefox} from 'playwright';
@@ -168,7 +169,7 @@ try {
   assert.deepEqual(await story(viewer).locator('.card-headline').allTextContents(),
     [headlines[0],'Hot take',title],'the related report introduces its opinion and background');
   await host.locator('#chat-text').fill('Anyone else watching?');
-  await host.locator('#chat-send').click();
+  await clickChatPost(host);
   await viewer.locator('#room-timeline li[data-entry-type=text]').filter({hasText:'Anyone else watching?'}).waitFor();
   assert.equal(await viewer.locator('#room-timeline > li:not([hidden])').first().getAttribute('data-entry-type'),'text',
     'a newer unrelated chat message stays first');

@@ -1,3 +1,4 @@
+import {clickChatPost} from './test-nickname.mjs';
 import assert from 'node:assert/strict';
 import twitterText from 'twitter-text';
 import {observation, passiveCheckpoint, playPost} from './social-feed-journey-observer.mjs';
@@ -283,7 +284,7 @@ export async function runSelectedExportCase({host, viewer, invite, inputObjects,
   await passiveCheckpoint(viewer, 'own words only', async () => {
     for (const [sender, text] of [[host, 'Private source conversation, not for export'],
       [viewer, 'My own view of this generated clip']]) {
-      await sender.fill('#chat-text', text); await sender.click('#chat-send');
+      await sender.fill('#chat-text', text); await clickChatPost(sender);
       await wait(viewer, text => [...document.querySelectorAll('li[data-entry-type="text"]')]
         .some(row => row.textContent.includes(text)), text);
     }

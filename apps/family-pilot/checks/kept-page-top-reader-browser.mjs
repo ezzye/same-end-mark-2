@@ -1,5 +1,6 @@
 // A late desktop reader sees live and saved entries in a real private room.
 // Only the disposable author uses built-in test-mode media publication.
+import {clickChatPost} from './test-nickname.mjs';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
@@ -140,7 +141,7 @@ const row = (page, text) => page.locator('#room-timeline > li:visible').filter({
 const ownerHas = (page, text) => row(page, text).locator('.kept-actions').waitFor({state: 'visible'});
 const post = async (page, text) => {
   await page.locator('#chat-text').fill(text);
-  await page.locator('#chat-send').click();
+  await clickChatPost(page);
   assert.equal(await page.locator('#chat-text').inputValue(), '');
 };
 const photo = (page, caption, color) => page.evaluate(async ({caption, color}) => {

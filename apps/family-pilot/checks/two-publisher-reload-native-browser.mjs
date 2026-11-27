@@ -1,3 +1,4 @@
+import {clickChatPost} from './test-nickname.mjs';
 import {openJoinSettings,openRoomSettings} from './room-settings-browser-controls.mjs';
 import {localHttpAction,localSignal,quietProbe} from './publisher-reload-guard.mjs';
 import {publisherSnapshot} from '../infra/publisher-registry.mjs';
@@ -58,7 +59,7 @@ try{
  // The ordinary viewer makes the host's chat ready before the host posts.
  const invite=await host.p.locator('#invite-output').inputValue();await viewer.p.fill('#invite-input',invite);await openJoinSettings(viewer.p);await viewer.p.uncheck('#join-pictures-auto');await viewer.p.check('#forwarding');await viewer.p.click('#join');await Promise.all([ready(host.p,1),ready(viewer.p,1)]);
  // Prepare an actual host-authored text share; never print its private link.
- const hostText='Generated local room invitation';await host.p.fill('#chat-text',hostText);await host.p.click('#chat-send');
+ const hostText='Generated local room invitation';await host.p.fill('#chat-text',hostText);await clickChatPost(host.p);
  const ownRow=host.p.locator('#room-timeline li').filter({hasText:hostText});await ownRow.locator('[data-action="share-own"]').click();
  const share=host.p.locator('dialog.selected-share[open]').filter({has:host.p.getByText('Share your post',{exact:true})});await share.getByRole('button',{name:'Prepare share text'}).click();await share.locator('[data-share-caption]').waitFor({state:'visible',timeout:Math.min(30000,remaining())});
  const caption=await share.locator('[data-share-caption]').innerText(),directHref=caption.match(/https?:\/\/\S+/)?.[0];assert(directHref,'Host share did not produce a link');assert(inspectSharedLink(directHref).hasPostReference);const sharedUrl=new URL(directHref);assert(sharedUrl.origin===new URL(base).origin&&sharedUrl.pathname==='/'&&!sharedUrl.search,'Unexpected share destination');const roomId=new URLSearchParams(sharedUrl.hash.slice(1)).get('room');assert(roomId&&control.rooms.has(roomId),'Shared room unavailable');await share.getByRole('button',{name:'Close',exact:true}).click();

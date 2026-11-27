@@ -1,4 +1,5 @@
 // Run against the checked-out public UI. Only generated words and isolated temporary profiles are used.
+import {clickChatPost} from './test-nickname.mjs';
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
 import {createControlServer} from '../server.mjs';
@@ -19,7 +20,7 @@ try{
  await hostPage.locator('#lasting-pages summary').click();await hostPage.fill('#page-name','Weekend highlights');await hostPage.click('#page-create');
  await hostPage.waitForFunction(()=>document.querySelector('#invite-output')?.value.includes('#go='));
  const link=await hostPage.inputValue('#invite-output');
- const post=async(text)=>{await hostPage.fill('#chat-text',text);await hostPage.click('#chat-send');};
+ const post=async(text)=>{await hostPage.fill('#chat-text',text);await clickChatPost(hostPage);};
  const first='Keep this opening exchange.',second='Remove this earlier conversation.';
  const row=(p,t)=>p.locator('#room-timeline > li:visible').filter({hasText:t}).first();
  await post(first);await post(second);
