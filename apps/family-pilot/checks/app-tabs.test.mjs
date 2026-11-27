@@ -32,15 +32,19 @@ function fixture({role = null, view = 'board'} = {}) {
   nav.querySelectorAll = () => buttons;
   header.append(nav);
   const inRoomLabel = node('label'), requests = node('requests'), peopleHeading = node('heading');
+  const hereSection = node('here'), hereList = node('list'), hereQuiet = node('quiet');
+  hereList.replaceChildren = (...items) => { hereList.children = items; };
+  globalThis.document = {createElement:() => node('li')};
   const tabs = createAppTabs({
     nav, status, badge, home:state.home, people:state.people, peopleHeading, inRoomLabel, requests,
     view:() => state.view, inRoom:() => !!state.role, hosting:() => state.role === 'host',
     peopleLabel:() => state.label,
+    hereSection, hereList, hereQuiet, here:() => state.here ?? null, quietLabel:people => people + ' quiet',
     resumeRoom() { state.resumed++; state.home.close(); },
   });
   const press = tab => nav.emit('click', {target:buttons.find(button => button.dataset.tab === tab)});
   const marked = () => buttons.filter(button => button.getAttribute('aria-current') === 'page').map(button => button.dataset.tab);
-  return {state, tabs, press, marked, header, nav, status, badge, inRoomLabel, requests, peopleHeading, peopleTab:buttons[2]};
+  return {state, tabs, press, marked, header, nav, status, badge, inRoomLabel, requests, peopleHeading, hereSection, hereList, hereQuiet, peopleTab:buttons[2]};
 }
 
 test('outside a room, Home is the list of rooms and Room is where one is started', () => {
@@ -115,4 +119,19 @@ test('leaving the room empties People', () => {
   page.tabs.sync();
   assert.equal(page.requests.hidden, true);
   assert.equal(page.inRoomLabel.textContent, tabsCopy.nobody);
+});
+
+test('People lists who is here by the name they post under, and counts the rest', () => {
+  const page = fixture({role:'viewer', view:'room'});
+  page.state.here = {named:['Ada', 'Kit9 · room owner'], quiet:2};
+  page.tabs.sync();
+  assert.equal(page.hereList.children.length, 0, 'nothing is drawn while People is closed');
+  page.press('people');
+  assert.equal(page.hereSection.hidden, false);
+  assert.deepEqual(page.hereList.children.map(item => item.textContent), ['Ada', 'Kit9 · room owner']);
+  assert.equal(page.hereQuiet.textContent, '2 quiet');
+  page.state.here = {named:[], quiet:0};
+  page.tabs.sync();
+  assert.equal(page.hereSection.hidden, true);
+  assert.equal(page.hereQuiet.textContent, '');
 });

@@ -46,7 +46,7 @@ function roomMetadata(room: ListedRoom) {
 const directoryCopy={
  ask:'Ask to join',asked:'Asked to join',send:'Send to the host',
  how:'The host can let you in on this page, or send you the room link by WhatsApp, text or email.',
- name:'Your name',note:'A note or how to reach you (optional)',
+ name:'Your nickname',note:'A note or how to reach you (optional)',
  waiting:'Sent. Check your join requests here.',
  keepOpen:'Sent. This browser could not save the request. Keep this tab open.',
 } as const;
@@ -60,7 +60,7 @@ const requestStatusCopy = {
  approved:'Your invitation is approved.',
  declined:'The host declined this request.',
 } as const;
-export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()=>true,canBrowse=canEnter,browsingFromRoom=()=>false,canAutoJoin,invitation=()=>'',requestsChanged=()=>{},controlOrigin=location.origin}:{/** Told how many people are waiting for the owner's answer, whenever that changes. */requestsChanged?:(waiting:number)=>void;request:(body?:object)=>Promise<any>;host:()=>Host|null;join:(url:string,title?:string)=>Promise<boolean>;ready?:()=>boolean;canEnter?:()=>boolean;canBrowse?:()=>boolean;browsingFromRoom?:()=>boolean;canAutoJoin?:(roomId:string)=>Promise<boolean>;invitation?:()=>string;controlOrigin?:string}){
+export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()=>true,canBrowse=canEnter,browsingFromRoom=()=>false,canAutoJoin,invitation=()=>'',requestsChanged=()=>{},nickname,nicknameUsed,controlOrigin=location.origin}:{/** The visitor's saved nickname, to start the request form with, and word that a request went out under a name. */nickname?:()=>string;nicknameUsed?:(name:string)=>void;/** Told how many people are waiting for the owner's answer, whenever that changes. */requestsChanged?:(waiting:number)=>void;request:(body?:object)=>Promise<any>;host:()=>Host|null;join:(url:string,title?:string)=>Promise<boolean>;ready?:()=>boolean;canEnter?:()=>boolean;canBrowse?:()=>boolean;browsingFromRoom?:()=>boolean;canAutoJoin?:(roomId:string)=>Promise<boolean>;invitation?:()=>string;controlOrigin?:string}){
  const el=(id:string)=>document.getElementById(id)!;
  const receipts=requestReceipts();
  const pending=new Map(receipts.load().map(receipt=>[receipt.roomId,receipt]));
@@ -333,7 +333,7 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
   const status=node('p'),sent=pending.has(room.roomId);
   box.className='directory-ask';
   ask.type='button';ask.className='directory-join';ask.textContent=sent?directoryCopy.asked:directoryCopy.ask;ask.disabled=sent;
-  ask.onclick=()=>{status.textContent='';form.hidden=false;ask.hidden=true;name.focus()};
+  ask.onclick=()=>{status.textContent='';form.hidden=false;ask.hidden=true;if(!name.value)name.value=nickname?.()??'';name.focus()};
   form.hidden=true;
   name.name='name';name.required=true;name.maxLength=60;
   message.name='message';message.maxLength=300;
@@ -359,6 +359,7 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
     requestStatuses.set(room.roomId,{status:'pending'});
     const saved=receipts.remember(receipt);
     renderPending();
+    nicknameUsed?.(name.value);
     name.value='';message.value='';submit.disabled=false;
     form.hidden=true;ask.hidden=false;ask.disabled=true;ask.textContent=directoryCopy.asked;
     status.textContent=saved?directoryCopy.waiting:directoryCopy.keepOpen;

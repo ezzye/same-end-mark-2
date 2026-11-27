@@ -39,8 +39,8 @@ Each is releasable on its own and deletes something before it adds.
 
 | | Slice | State |
 |---|---|---|
-| 1 | The three-screen shell: Home, Room and People as tabs, phone width first, no new behaviour | Patch delivered 27 November, [ADR-116](../../decisions/116-three-screens.md) |
-| 2 | A person: a key and a nickname per browser, asked for once | Not started |
+| 1 | The three-screen shell: Home, Room and People as tabs, phone width first, no new behaviour | Released 27 November, [ADR-116](../../decisions/116-three-screens.md) |
+| 2 | A person: a key and a nickname per browser, asked for once | Patch delivered 27 November, [ADR-117](../../decisions/117-a-person.md). A nickname stays optional in chat until follows need it |
 | 3 | Follow and People: follow replaces Request to join; Accept, Ignore, Remove, Block; the audience of a room; pictures only from accepted people | Not started |
 | 4 | Home for you: the people row, rooms from people you follow first, plain card states (Live now, Earlier, Away, Planned), planned rooms; Home opens for a host in their room | Not started |
 | 5 | Tell me: browser notifications when someone you follow starts a room | Not started; needs a check that addresses can pass through the server unstored |

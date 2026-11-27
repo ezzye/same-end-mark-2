@@ -36,7 +36,7 @@ async function ask(page,name,note='') {
   await card.waitFor(eventually);
   assert.equal(await card.locator('a.directory-join').count(),0,'A request room offers no direct directory link');
   await card.getByRole('button',{name:'Ask to join',exact:true}).click();
-  await card.getByLabel('Your name').fill(name);
+  await card.getByLabel('Your nickname').fill(name);
   if(note) await card.getByLabel('A note or how to reach you (optional)').fill(note);
   await card.getByRole('button',{name:'Send to the host',exact:true}).click();
   await card.getByRole('button',{name:'Asked to join',exact:true}).waitFor(eventually);
