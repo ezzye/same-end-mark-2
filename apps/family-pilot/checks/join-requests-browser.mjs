@@ -242,6 +242,7 @@ try {
   await ask(refused,'Test guest Two');
   await refused.close();
   const noticePlural = host.getByRole('button',{name:'2 people are asking to join',exact:true});
+  await host.getByRole('button',{name:'People, 2 requests waiting',exact:true}).waitFor(eventually);
   await noticePlural.waitFor(eventually);
   await host.setViewportSize({width:390,height:844});
   await mobileReadability(host,'dark');
@@ -249,7 +250,7 @@ try {
   await mobileReadability(host,'light');
   report.checked.push('The plural notice was below the room name and within a 390px mobile viewport in both themes.');
 
-  begin('notice opens focused Room settings and identifies both requests');
+  begin('notice opens People and identifies both requests');
   await noticePlural.click();
   const heading = host.getByRole('heading',{name:'People asking to join',exact:true});
   await heading.waitFor();
@@ -264,9 +265,14 @@ try {
   assert.ok(await firstCard.locator('details button').first().isVisible());
   await sharing.click();
   await mobileReadability(host,'light',true);
+  // People is in front of the header, so the owner goes back to the room to change appearance.
+  await host.locator('#se-tabs [data-tab=room]').click();
+  await host.locator('#people-dialog').waitFor({state:'hidden'});
   await host.locator('[data-theme-toggle]').click();
+  await noticePlural.click();
+  await heading.waitFor();
   await mobileReadability(host,'dark',true);
-  report.checked.push('The notice opened and focused People asking to join. Each card showed the right name, note, state and actions.');
+  report.checked.push('The notice opened People and focused People asking to join. Each card showed the right name, note, state and actions.');
 
   begin('owner retries a failed approval');
   const admit = firstCard.getByRole('button',{name:'Let them in here',exact:true});
@@ -310,13 +316,16 @@ try {
   }
   assert.ok(await admitted.locator('#room-join-requests').isHidden(),'Only the owner gets the request notice');
   await chat(admitted,host,'Hello from the approved browser.');
+  await host.locator('#se-tabs [data-tab=room]').click();
   await chat(host,admitted,'Hello from the owner browser.');
   report.checked.push('Approval survived reload and tab closure, enabled deliberate entry and led to two-way browser chat.');
 
   begin('decline reaches the other guest and clears the owner notice');
+  await host.getByRole('button',{name:'1 person is asking to join',exact:true}).click();
   await secondCard.getByRole('button',{name:'Decline',exact:true}).click();
   await text(secondCard,'Declined').waitFor(immediate);
   await notice.waitFor({state:'hidden',...immediate});
+  await host.locator('#se-tabs [data-tab=room]').click();
   refused = await makePage(refusedContext);
   const decline = pendingCard(refused);
   await text(decline,'The host declined this request.').waitFor(eventually);

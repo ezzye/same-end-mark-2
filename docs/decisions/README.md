@@ -150,3 +150,4 @@ These decisions are proposed for Mark 2. “Accepted baseline” means the docum
 - [ADR-113: Reporting, not transcripts, in the room](113-reporting-not-transcripts-in-the-room.md)
 - [ADR-114 · Reports are written behind a held place, and the room asks its viewers](114-reports-written-behind-a-held-place.md)
 - [ADR-115 · Long reports: a signed format for the Editor's long form](115-long-reports.md)
+- [ADR-116: Three screens: Home, Room and People](116-three-screens.md)
