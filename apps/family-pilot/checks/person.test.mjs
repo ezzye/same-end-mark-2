@@ -68,8 +68,12 @@ test('without storage a person lasts for the visit', async () => {
   assert.equal((await createPersonStore({factory:null}).load()).nickname, '');
 });
 
-function view(saved = '') {
-  const element = () => ({value:'', hidden:false, textContent:'', focused:0, focus() { this.focused++; }});
+function view(saved = '', automated = false) {
+  const element = () => {
+    const attributes = new Map();
+    return {value:'', hidden:false, textContent:'', focused:0, focus() { this.focused++; },
+      setAttribute:(key, value) => attributes.set(key, value), removeAttribute:key => attributes.delete(key), getAttribute:key => attributes.get(key) ?? null};
+  };
   const parts = {composerInput:element(), composerField:element(), line:element(), renameButton:element(), form:element(), input:element()};
   let nickname = saved;
   const renames = [];
@@ -77,7 +81,7 @@ function view(saved = '') {
     load:async () => ({nickname}),
     rename:async value => { nickname = cleanNickname(value); renames.push(nickname); return {nickname}; },
   };
-  return {...parts, renames, person:createPersonView({store, ...parts}), settle:() => new Promise(resolve => setTimeout(resolve))};
+  return {...parts, renames, person:createPersonView({store, ...parts, automated:() => automated}), settle:() => new Promise(resolve => setTimeout(resolve))};
 }
 
 test('the composer asks for a nickname until one goes out with a post, then never again', async () => {
@@ -86,9 +90,16 @@ test('the composer asks for a nickname until one goes out with a post, then neve
   assert.equal(page.composerField.hidden, false);
   assert.equal(page.line.textContent, personCopy.unnamed);
   assert.equal(page.renameButton.textContent, personCopy.pick);
-  page.person.used('');
+  assert.equal(page.person.postingAs(), '', 'there is no name to post under until one is typed');
+  page.composerField.hidden = true;
+  page.person.ask();
+  assert.equal(page.composerField.hidden, false);
+  assert.equal(page.composerInput.getAttribute('aria-invalid'), 'true');
+  assert.equal(page.composerInput.focused, 1);
+  page.composerInput.value = 'Typed, never posted';
+  page.person.used('Someone else');
   await page.settle();
-  assert.deepEqual(page.renames, [], 'posting without a name stays allowed and saves nothing');
+  assert.deepEqual(page.renames, [], 'only a name that went out with a post is saved');
   page.composerInput.value = ' Kit9 ';
   assert.equal(page.person.postingAs(), 'Kit9');
   page.person.used(page.person.postingAs());
@@ -97,9 +108,10 @@ test('the composer asks for a nickname until one goes out with a post, then neve
   assert.equal(page.composerField.hidden, true);
   assert.equal(page.composerInput.value, 'Kit9', 'later posts still go out under the nickname');
   assert.equal(page.line.textContent, personCopy.named('Kit9'));
-  page.person.used('Someone else');
+  assert.equal(page.composerInput.getAttribute('aria-invalid'), null);
+  page.person.chose('Someone else');
   await page.settle();
-  assert.deepEqual(page.renames, ['Kit9'], 'a saved nickname is not replaced by a later post');
+  assert.deepEqual(page.renames, ['Kit9'], 'a saved nickname is not replaced by a name given in a form');
 });
 
 test('a returning person is not asked, and changes the nickname under People', async () => {
@@ -134,4 +146,39 @@ test('who is here: named by their latest post, the owner marked, the silent coun
   ];
   assert.deepEqual(whoIsHere(people, posts), {named:[hereCopy.owner('Kit9'), 'Ada L'], quiet:2});
   assert.equal(hereCopy.quiet(1), '1 person has not said anything yet.');
+});
+
+test('a name given when asking to join becomes the nickname', async () => {
+  const page = view();
+  await page.settle();
+  page.person.chose('  Dee ');
+  await page.settle();
+  assert.deepEqual(page.renames, ['Dee']);
+  assert.equal(page.composerField.hidden, true);
+});
+
+test('a browser driven by a script posts under a fixed name and is never saved under it', async () => {
+  const page = view('', true);
+  await page.settle();
+  assert.equal(page.person.postingAs(), personCopy.automated);
+  page.person.used(personCopy.automated);
+  await page.settle();
+  assert.deepEqual(page.renames, []);
+  assert.equal(page.composerField.hidden, false, 'the question still shows, so layout checks see what a person sees');
+  page.composerInput.value = 'Kit9';
+  assert.equal(page.person.postingAs(), 'Kit9');
+});
+
+const {createRoomFeed} = await load('room-feed.ts');
+test('once a name is required, this page sends nothing without one', () => {
+  const sent = [];
+  const feed = createRoomFeed((peer, raw) => { sent.push(raw); return true; }, () => {});
+  assert.equal(feed.send('', 'No name yet', ['peer-a'], 'viewer'), true, 'unchanged until required');
+  feed.requireName();
+  const before = sent.length;
+  assert.equal(feed.send('  ', 'Still no name', ['peer-a'], 'viewer'), false);
+  assert.equal(sent.length, before);
+  assert.equal(feed.send('Kit9', 'Named now', ['peer-a'], 'viewer'), true);
+  feed.receive('peer-a', 'viewer', JSON.stringify({type:'text', id:crypto.randomUUID(), name:'', text:'From an older page'}));
+  assert.equal(feed.entries.at(-1).text, 'From an older page', 'what others send without a name is still shown');
 });

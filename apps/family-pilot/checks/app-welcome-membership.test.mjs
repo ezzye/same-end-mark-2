@@ -184,6 +184,7 @@ test('reported interface change reconnects even if the old peer still appears co
 test('actual app renders text safely, preserves draft on unavailable send and clears on leave',async()=>{
  const f=await setup(false);try{
   f.api.setConfig({testMode:false,maxPeers:4,signalPath:'/signal',roomChatVersion:1});f.socket.emit(welcome(f,[{...peer(A),roomChatVersion:1}],false));await f.join;
+  document.getElementById('chat-name').value='Kit9';
   const engine=f.engines[0],input=document.getElementById('chat-text');input.value='<img src=x onerror=alert(1)>';elements.get('chat-send').onclick();assert.equal(input.value,'<img src=x onerror=alert(1)>');
   engine.options.onChatState(A,true);elements.get('chat-send').onclick();assert.equal(input.value,'');const row=elements.get('room-timeline').children[0];assert.equal(row.children[1].children[1].textContent,'<img src=x onerror=alert(1)>');assert.equal(engine.sentChat.length,1);
   const received=JSON.stringify({type:'text',id:crypto.randomUUID(),name:'<b>',text:'<script>'});engine.options.onChatMessage(A,received);
@@ -200,6 +201,7 @@ for(const v2 of [false,true])test(`${v2?'v2':'v1'} capability contradictions dur
 test('same invitation rejoins with feed and draft, different invitation clears them',async()=>{
  const f=await setup(false);try{
   f.api.setConfig({testMode:false,maxPeers:4,signalPath:'/signal',roomChatVersion:1});f.socket.emit(welcome(f,[{...peer(A),roomChatVersion:1}],false));await f.join;
+  document.getElementById('chat-name').value='Kit9';
   f.engines[0].options.onChatState(A,true);document.getElementById('chat-text').value='retained message';elements.get('chat-send').onclick();document.getElementById('chat-text').value='draft';
   const key='A'.repeat(43),join='J'.repeat(43),invite=`http://localhost/#room=rrrrrrrrrrrrrrrrrrrrrr&join=${join}&source=${key}`;f.api.setIdentity('r'.repeat(22),key,invite);
   const rejoin=f.api.joinInvitation(invite);await tick();const sock=Socket.instances.at(-1);sock.emit({type:'welcome',roomId:'r'.repeat(22),sourceKey:key,role:'viewer',selfId:'aaaaaaaaaaaaaaaa',iceServers:[],peers:[],head:null});await rejoin;

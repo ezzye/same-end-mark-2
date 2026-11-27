@@ -91,7 +91,7 @@ import {roomCreationError,shareTabAndCreateRoom} from './share-tab-room';
 import {createRoomHome} from './room-home';
 import {createAppTabs} from './app-tabs';
 import {createPersonStore} from './person-store';
-import {createPersonView} from './person-view';
+import {createPersonView,personCopy} from './person-view';
 import {hereCopy,whoIsHere} from './room-presence';
 import {createRoomMembershipReader, isRoomPeer} from './room-membership';
 import {mountRoomDirectory} from './room-directory';
@@ -239,7 +239,7 @@ const $=<T extends HTMLElement=HTMLElement>(id:string)=>document.getElementById(
 let keptPage:ReturnType<typeof mountKeptPage>|undefined;
 const postAttachment=composerAttachment({add:$<HTMLButtonElement>('post-add'),file:$<HTMLInputElement>('post-file'),status:$('post-status'),asks:$('page-asks')},{
  scope:()=>keptPage?.attachmentScope(),
- post:(scope,id,words,media)=>keptPage?.share(scope,id,person.postingAs(),words,media)??Promise.resolve(false),
+ post:(scope,id,words,media)=>(person.postingAs()?keptPage?.share(scope,id,person.postingAs(),words,media):(nicknameNeeded(),undefined))??Promise.resolve(false),
  decide:(key,add)=>keptPage?.decide(key,add)??Promise.resolve(false),
 });
 let savedPlaying:HTMLMediaElement|null=null;
@@ -1561,6 +1561,7 @@ let memberHydrateFailed=false;const liveMemberEntries=new WeakSet<object>();
 const memberWrites=createMemberPostWrites(()=>storageController.external('Could not save some member posts on this device. They remain in this page.',true));
 function flushMembers(){const store=clips.viewingStore(),until=viewingRoomUntil;if(!store||!until||!localSocialPlaybackCurrent()||!storagePreference.desired)return Promise.resolve();return memberWrites.flush(store,until,()=>clips.viewingStore()===store&&viewingRoomUntil===until&&localSocialPlaybackCurrent()&&storagePreference.desired)}
 const feed=createRoomFeed((id,raw)=>roomMessages.send(id,raw),()=>renderFeed(),()=>Date.now(),entry=>{if(entry.own)person.used(entry.name);liveMemberEntries.add(entry);if(storagePreference.desired&&localSocialPlaybackCurrent()){memberWrites.add(entry);void flushMembers()}if(!entry.parent&&timeline.addText(entry))timelineView.announce('text')});
+feed.requireName();
 async function hydrateMembers(){const store=clips.viewingStore(),until=viewingRoomUntil,epoch=memberStorageEpoch;if(!store||!until)return;const current=()=>clips.viewingStore()===store&&viewingRoomUntil===until&&memberStorageEpoch===epoch&&localSocialPlaybackCurrent()&&storagePreference.desired;try{const entries=await store.memberPosts(until);if(!current())return;const h=memberHistory;if(h){const saved=await store.signedMembers(until);if(!current()||memberHistory!==h)return;for(const raw of saved)h.restore(raw);const pins=await store.signedMemberPins(until);if(!current()||memberHistory!==h)return;for(const ref of pins)h.pin(ref,false,false);h.notifyRestored(current);for(const ref of h.pins()){if(!current()||memberHistory!==h)return;await store.pinSignedMember(ref,until)}for(const raw of h.retained()){if(!current()||memberHistory!==h)return;await store.saveSignedMember(raw,until);}if(!current()||memberHistory!==h)return;}feed.restore(entries,restored=>{for(const entry of restored)if(!entry.parent)timeline.restoreText(entry)});for(const entry of feed.entries)if(liveMemberEntries.has(entry))memberWrites.add(entry);memberHydrateFailed=false;await flushMembers()}catch{if(current()){memberHydrateFailed=true;storageController.external('Could not restore member posts on this device. New messages remain in this page.',true)}}}
 function canSendEditorAnswer(parent:import('./room-feed').ParentRef) {
  return role==='viewer'&&config?.commentary?.reports===1&&memberHistory?.isReady()===true&&parent.kind==='text'&&
@@ -1569,11 +1570,11 @@ function canSendEditorAnswer(parent:import('./room-feed').ParentRef) {
 }
 timelineView.setReplies({
  entries:()=>keptPage?feed.entries.filter(keptPage.visibleReply):feed.entries,
- send:(parent,text)=>!!role&&feed.send(person.postingAs(),text,[...chatReady].filter(id=>peers.has(id)),role,parent,selfId),
+ send:(parent,text)=>!!role&&!nicknameNeeded()&&feed.send(person.postingAs(),text,[...chatReady].filter(id=>peers.has(id)),role,parent,selfId),
  canSendEditorAnswer,
  sendEditorAnswer:(parent,text)=>{
   const answer=cleanAnswer(text);
-  if(!answer||!canSendEditorAnswer(parent))return false;
+  if(!answer||!canSendEditorAnswer(parent)||nicknameNeeded())return false;
   return feed.send(person.postingAs(),answer,[...chatReady].filter(id=>peers.has(id)),'viewer',parent,selfId,'answer');
  },
  saveDraft:(parent,binding,_parentExpiry,text)=>{
@@ -2987,6 +2988,8 @@ function renderFeed(){
  const unsupported=[...peers.values()].filter(p=>p.roomChatVersion!==1).length,waiting=[...peers.values()].filter(p=>p.roomChatVersion===1&&!chatReady.has(p.id)).length;
  $('chat-status').textContent=config.memberHistory===1&&roomProfile===CHAT_ROOM_PROFILE&&(!memberHistory||!memberHistory.isReady())?'Preparing secure member posts. Your draft will be kept.':ready.length?`${ready.length} chat connection${ready.length===1?'':'s'} ready.${waiting?` ${waiting} connecting or unavailable.`:''}${unsupported?` ${unsupported} do not support chat.`:''}`:unsupported?'No chat connection ready; some participants do not support chat.':role==='host'&&roomProfile===CHAT_ROOM_PROFILE?'Post now; it can reach people when they join.':'Waiting for a chat connection.';
 }
+/** Nobody posts without a nickname. Asks for one in the composer and reports whether it had to. */
+function nicknameNeeded(){if(person.postingAs())return false;person.ask();composerNotice(personCopy.needed);return true}
 function composerNotice(text:string){
  const notice=$('composer-status');
  if(!notice)return;
@@ -4587,6 +4590,7 @@ $('stop').onclick=()=>{cancelRecovery();void ui(stopPublishing)};
 $('chat-retry-posts').onclick=()=>{if(role&&roomProfile===CHAT_ROOM_PROFILE){const ready=[...chatReady].filter(id=>peers.has(id));feed.retry(selfId,ready);for(const peer of ready)for(const id of memberHistory?.retry(peer)??[])feed.markQueued(peer,id)}};
 $('chat-send').onclick=()=>{
  const input=$<HTMLInputElement>('chat-text'), text=input.value;
+ if(role&&nicknameNeeded())return;
  if(role&&postAttachment.send(text,()=>{
   if(input.value===text){input.value='';durableViewing?.update('draft','');}
   composerNotice('');
@@ -4732,7 +4736,7 @@ $('room-join-requests').onclick=()=>{
 const homeDirectory = mountRoomDirectory({
  controlOrigin:controlOrigin || location.origin, request:directoryRequest, ready:()=>!!config,
  invitation:()=>role==='host'?shortenPageLink(lastInvitation):'',
- requestsChanged:showJoinRequests, nickname:()=>person.nickname(), nicknameUsed:name=>person.used(name),
+ requestsChanged:showJoinRequests, nickname:()=>person.nickname(), nicknameUsed:name=>person.chose(name),
  canAutoJoin:async id=>!await ownerRooms.load(id),
  host:()=>role==='host'&&!leaving&&ws?.readyState===WebSocket.OPEN?{roomId,hostToken:token}:null,
  canBrowse:()=>!role||homeBrowser.open,

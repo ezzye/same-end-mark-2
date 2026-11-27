@@ -38,8 +38,10 @@ try {
   await new Promise((resolve,reject) => service.server.once('error',reject).listen(0,'127.0.0.1',resolve));
   const origin = 'http://127.0.0.1:'+service.server.address().port;
   browser = await chromium.launch({...launch,timeout:20_000});
-  const context = async () => {
+  // Chrome under Playwright says it is automated, and an automated page is never asked. `asPerson` removes that mark.
+  const context = async (asPerson = false) => {
     const made = await browser.newContext({serviceWorkers:'block',viewport:{width:390,height:844}});
+    if (asPerson) await made.addInitScript(() => Object.defineProperty(Navigator.prototype,'webdriver',{get:() => false}));
     await made.route(/^https?:/,route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
     return made;
   };
@@ -59,7 +61,7 @@ try {
   const invitation = await owner.locator('#invite-output').inputValue();
 
   stage = 'a new guest is asked once';
-  const guests = await context();
+  const guests = await context(true);
   const guest = await open(guests,invitation);
   await connected(guest);
   await guest.locator('#chat-name-field').waitFor();
@@ -67,23 +69,34 @@ try {
   assert.match(first.publicKey,/^[A-Za-z0-9_-]{43}$/,'A key is made without asking');
   assert.equal(first.nickname,'');
   assert.deepEqual([first.extractable,first.type],[false,'private'],'The private key cannot be copied out of the browser');
-  await shot(guest,'phone-1-asked');
   await tab(guest,'people').click();
   await guest.getByText('You have not picked a nickname.',{exact:true}).waitFor();
   await guest.getByText('1 person has not said anything yet.',{exact:true}).waitFor();
   await tab(guest,'room').click();
+  await post(guest,'Evening all');
+  await guest.getByText('Pick a nickname to post. Any nickname will do.',{exact:true}).waitFor();
+  assert.equal(await guest.locator('#chat-text').inputValue(),'Evening all','The words stay while the nickname is asked for');
+  assert.equal(await guest.evaluate(() => document.activeElement?.id),'chat-name');
+  assert.equal(await owner.getByText('Evening all').count(),0,'Nothing was sent without a nickname');
+  await shot(guest,'phone-1-asked');
   await post(guest,'Evening all','  Kit9 ');
+  await owner.getByText('Evening all').first().waitFor(wait);
   await guest.locator('#chat-name-field').waitFor({state:'hidden'});
   assert.equal((await saved(guest)).nickname,'Kit9');
   await post(guest,'Second thought');
   await owner.getByText('Second thought').first().waitFor(wait);
-  report.checked.push('A key was made silently; the nickname was asked in the composer, saved with the first post and not asked again.');
+  report.checked.push('A key was made silently; a post without a nickname was held and the nickname asked for; it was saved with the first post and not asked again.');
 
   stage = 'People names who is here';
   await tab(owner,'people').click();
   await owner.locator('#people-here-list li').filter({hasText:/^Kit9$/}).waitFor(wait);
   await owner.getByText('You have not picked a nickname.',{exact:true}).waitFor();
   await tab(owner,'room').click();
+  await post(owner,'Unnamed and automated');
+  await guest.getByText('Unnamed and automated').first().waitFor(wait);
+  await tab(guest,'people').click();
+  await guest.locator('#people-here-list li').filter({hasText:'Automated check · room owner'}).waitFor(wait);
+  await tab(guest,'room').click();
   await post(owner,'Welcome','Ada');
   await tab(guest,'people').click();
   await guest.locator('#people-here-list li').filter({hasText:'Ada · room owner'}).waitFor(wait);

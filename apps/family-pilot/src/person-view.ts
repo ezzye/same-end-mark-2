@@ -6,6 +6,8 @@ export const personCopy = {
   unnamed: 'You have not picked a nickname.',
   change: 'Change',
   pick: 'Pick a nickname',
+  needed: 'Pick a nickname to post. Any nickname will do.',
+  automated: 'Automated check',
 } as const;
 
 type PersonViewOptions = {
@@ -17,11 +19,14 @@ type PersonViewOptions = {
   renameButton: HTMLButtonElement;
   form: HTMLFormElement;
   input: HTMLInputElement;
+  /** True in a browser driven by a test or a script, which posts under a fixed name and is never asked. */
+  automated?(): boolean;
 };
 
 /** Asks for a nickname once, where the person first posts, and lets them change it under People. */
 export function createPersonView(options:PersonViewOptions) {
   const {store, composerInput, composerField, line, renameButton, form, input} = options;
+  const automated = options.automated ?? (() => globalThis.navigator?.webdriver === true);
   let nickname = '';
   let revision = 0;
 
@@ -29,6 +34,7 @@ export function createPersonView(options:PersonViewOptions) {
     nickname = person.nickname;
     composerInput.value = nickname;
     composerField.hidden = !!nickname;
+    if (nickname) composerInput.removeAttribute?.('aria-invalid');
     line.textContent = nickname ? personCopy.named(nickname) : personCopy.unnamed;
     renameButton.textContent = nickname ? personCopy.change : personCopy.pick;
   }
@@ -56,12 +62,23 @@ export function createPersonView(options:PersonViewOptions) {
 
   return {
     nickname: () => nickname,
-    /** The name to post under: what is typed in the composer, or the saved nickname. */
-    postingAs: () => cleanNickname(composerInput.value),
-    /** After a post or a request goes out under a name, that name becomes the nickname if none was saved. */
+    /** The name to post under: the nickname typed or saved. Empty means the person has to be asked first. */
+    postingAs: () => cleanNickname(composerInput.value) || (automated() ? personCopy.automated : ''),
+    /** After a post goes out under the name typed in the composer, that name becomes the nickname. */
     used(name:unknown) {
-      const typed = cleanNickname(name);
-      if (typed && !nickname) void save(typed);
+      const typed = cleanNickname(composerInput.value);
+      if (typed && typed === cleanNickname(name) && !nickname) void save(typed);
+    },
+    /** A name given in a form, such as a request to join, becomes the nickname if none was saved. */
+    chose(name:unknown) {
+      const given = cleanNickname(name);
+      if (given && !nickname) void save(given);
+    },
+    /** Shows the question and puts the cursor in it. */
+    ask() {
+      composerField.hidden = false;
+      composerInput.setAttribute?.('aria-invalid', 'true');
+      composerInput.focus?.();
     },
     /** Puts the composer back to the saved nickname, for example after leaving a room. */
     reset() { composerInput.value = nickname; },
