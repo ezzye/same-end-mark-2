@@ -217,8 +217,13 @@ export function mountKeptPage(o:Options){
     liveKeys.clear();
     const selected=rows.filter(row=>{
       const post=timelinePost(row,o);if(!post)return true;
-      if(!observe(post)&&!(row.type==='text'&&currentChat(row.value)))return false;
-      if(!post.withdrawn){liveKeys.set(post.id,row.key);remember(row.key,post);}return true;
+      const waiting=o.isWaiting?.(row);
+      if(!observe(post)&&!(row.type==='text'&&currentChat(row.value))&&!waiting)return false;
+      if(!post.withdrawn){
+        liveKeys.set(post.id,row.key);
+        if(waiting)lastShown.delete(row.key);else remember(row.key,post);
+      }
+      return true;
     });
     schedule();return selected;
   }

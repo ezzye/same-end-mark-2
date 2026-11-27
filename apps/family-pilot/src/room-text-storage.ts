@@ -64,7 +64,7 @@ export function mergeRoomText(previous: RoomTextCopy[], incoming: RoomTextCopy[]
       if (entry.revision < old.revision || old.type === 'ai-commentary' && old.withdrawn) continue;
       if (entry.revision === old.revision &&
           !(old.type === 'ai-commentary' && old.version === 'semk2-commentary/2' &&
-            entry.type === 'ai-commentary' && ['semk2-commentary/3','semk2-commentary/4'].includes(entry.version))) continue;
+            entry.type === 'ai-commentary' && ['semk2-commentary/3','semk2-commentary/4','semk2-commentary/5'].includes(entry.version))) continue;
       if(prior.positionAt!==undefined)copy.positionAt=earliestReceipt(prior.positionAt,copy.positionAt);
       copy.receivedAt = earliestReceipt(prior.receivedAt, copy.receivedAt);
     }

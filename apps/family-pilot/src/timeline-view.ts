@@ -15,6 +15,8 @@ import {boundClipCaption,isRecognition,reportingClipDescription,type ClipDescrip
 import type {CommentaryEntry} from './commentary-room';
 import type {TranscriptEntry} from './transcript-room';
 import {completeTextEnd,correctionLead,standaloneDecisionCorrection,type TranscriptPassage} from './transcript-passage';
+import {reportPlace} from './report-place';
+import {updateReportFold} from './report-fold';
 import {commentaryPublishable,readableNarrative,readableProgrammeExcerpt,publicCommentary,reportingCommentary} from './public-narrative';
 import {feedCopy} from './feed-copy';
 import {fragmentClip} from './transcript-fragment-placement';
@@ -49,11 +51,13 @@ export function timelineParentKeys(item:TimelineItem):string[]{
  if(item.type==='transcript')return item.value.members.map(member=>parentKey({kind:'transcript',id:member.id}));
  const parent=timelineParent(item);return parent?[parentKey(parent)]:[];
 }
-export type ReplyOptions={entries:()=>readonly FeedEntry[];send:(parent:ParentRef,text:string)=>boolean;saveDraft?:(parent:ParentRef,binding:string,expires:number|undefined,text:string)=>boolean|undefined};
+export type ReplyOptions={entries:()=>readonly FeedEntry[];send:(parent:ParentRef,text:string)=>boolean;
+  canSendEditorAnswer?:(parent:ParentRef)=>boolean;sendEditorAnswer?:(parent:ParentRef,text:string)=>boolean;saveDraft?:(parent:ParentRef,binding:string,expires:number|undefined,text:string)=>boolean|undefined};
 
 
 type ReplyTarget = {parent:ParentRef; binding:string; expires?:number};
-type ReplyEditor = {form:HTMLFormElement; input:HTMLTextAreaElement; send:HTMLButtonElement};
+type ReplyEditor = {form:HTMLFormElement; input:HTMLTextAreaElement; send:HTMLButtonElement;
+  editorAnswer:HTMLButtonElement; editorNotice:HTMLElement};
 type ReplyThread = {
   target:ReplyTarget; root:HTMLElement; list:HTMLElement; button:HTMLButtonElement;
   status:HTMLElement; editor?:ReplyEditor; signature:string;
@@ -102,7 +106,7 @@ type ProgrammeStillOptions={
   share:{allowed:(card:ProgrammeStillCard)=>boolean;open:(card:ProgrammeStillCard)=>void};
 };
 const setText=(node:HTMLElement,text:string)=>{if(node.textContent!==text)node.textContent=text};
-const EDITOR_KIND_LABEL={'key-moment':'Key moment','update':'Live update','atmosphere':'Atmosphere','explainer':'Explainer','correction':'Correction','scene':'Setting the scene','quote':'In their words','recap':'Recap'} as const;
+const EDITOR_KIND_LABEL={'key-moment':'Key moment','update':'Live update','atmosphere':'Atmosphere','explainer':'Explainer','correction':'Correction','scene':'Setting the scene','quote':'In their words','recap':'Report'} as const;
 function heldClipWords(description:ClipDescription|undefined){
  if(!description)return '';
  const samples=[...new Set(description.evidence.flatMap(({transcript:p})=>p&&typeof p.text==='string'&&p.text.trim()?[`Transcript · ${(p.sampleStartMs/1000).toFixed(1)}–${(p.sampleEndMs/1000).toFixed(1)}s: ${p.text}`]:[]))];
@@ -232,9 +236,18 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     else {editor.form.remove();view.editor=undefined}
   }
 
+  function syncEditorAnswer(view:ReplyThread) {
+    if(!view.editor)return;
+    const {editorAnswer,editorNotice,send}=view.editor;
+    const allowed=replyOptions?.canSendEditorAnswer?.(view.target.parent)===true;
+    editorAnswer.hidden=editorNotice.hidden=!allowed;
+    editorAnswer.disabled=send.disabled||!allowed;
+  }
+
   function openReplyEditor(view:ReplyThread, restoring=false):ReplyEditor|undefined {
     if(view.editor){
       view.editor.form.hidden=false;
+      syncEditorAnswer(view);
       view.button.setAttribute('aria-expanded','true');
       return view.editor;
     }
@@ -253,6 +266,10 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     if(status.textContent===replyEditorsFull)status.textContent='';
     const form=document.createElement('form'),input=document.createElement('textarea');
     const send=document.createElement('button'),cancel=document.createElement('button');
+    const editorAnswer=document.createElement('button'),editorNotice=document.createElement('small');
+    editorAnswer.type='submit';editorAnswer.dataset.action='send-editor-answer';
+    editorAnswer.textContent='Send to room and DeepSeek';
+    editorNotice.textContent='Use this option to let DeepSeek use your answer when writing reports. Send reply keeps it in the room.';
     const left=document.createElement('small');left.className='post-count';const showLeft=limitPost(input,left);
     input.rows=2;input.setAttribute('aria-label','Your reply');
     send.type='submit';send.textContent='Send reply';
@@ -272,15 +289,19 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
       if(!visibleReplyTargets.has(formKey(target))||(target.expires!==undefined&&target.expires<=Date.now())){
         status.textContent='The original post is unavailable. Your reply has not been sent.';return;
       }
-      if(replyOptions?.send(parent,input.value)){
-        const warning=clearDraft();status.textContent=['Queued for at least one connection; receipt is shown when acknowledged.',warning].filter(Boolean).join(' ');
+      const forEditor=event.submitter===editorAnswer;
+      const sent=forEditor?replyOptions?.sendEditorAnswer?.(parent,input.value):replyOptions?.send(parent,input.value);
+      if(sent){
+        const warning=clearDraft();
+        status.textContent=[forEditor?'Answer queued. DeepSeek may use it in a report.':'Queued for at least one connection; receipt is shown when acknowledged.',warning].filter(Boolean).join(' ');
         queueMicrotask(()=>render(lastItems));
-      }else status.textContent='Reply not sent. Check the connection and message length, then try again.';
+      }else status.textContent=forEditor?'Answer not sent. Check the connection and keep it to 160 characters, with no links or contact details.':'Reply not sent. Check the connection and message length, then try again.';
     };
-    form.append(input,left,send,cancel);
+    form.append(input,left,send,cancel,editorNotice,editorAnswer);
     view.root.insertBefore(form,status);
     button.setAttribute('aria-expanded','true');
-    view.editor={input,send,form};
+    view.editor={input,send,form,editorAnswer,editorNotice};
+    syncEditorAnswer(view);
     return view.editor;
   }
 
@@ -321,7 +342,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     if(!replyOptions)return;
     const target=replyTargets(item)[0];if(!target)return;
     const view=replyViews.get(formKey(target))??createReplyThread(target);
-    view.target.expires=target.expires;if(view.editor)view.editor.send.disabled=false;
+    view.target.expires=target.expires;if(view.editor)view.editor.send.disabled=false;syncEditorAnswer(view);
     if(view.root.parentElement!==row.element)moveView(view,row.element);
     const keys=new Set(timelineParentKeys(item));const entries=replyOptions.entries().filter(e=>e.parent&&keys.has(parentKey(e.parent)));
     const signature=JSON.stringify(entries.map(e=>[e.author,e.id,e.name,e.text,e.queued,e.accepted,e.notSent]));
@@ -342,7 +363,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     target.append(view.root);
     if(focused){try{input.focus({preventScroll:true});if(start!=null&&end!=null)input.setSelectionRange(start,end,direction??undefined)}catch{}}
   }
-  function moveDraft(view:ReplyThread){if(view.editor)view.editor.send.disabled=true;if(view.list.children.length){view.list.replaceChildren();view.signature=''}const area=ensureOrphan();area.root.hidden=false;moveView(view,area.drafts)}
+  function moveDraft(view:ReplyThread){if(view.editor)view.editor.send.disabled=true;syncEditorAnswer(view);if(view.list.children.length){view.list.replaceChildren();view.signature=''}const area=ensureOrphan();area.root.hidden=false;moveView(view,area.drafts)}
   function renderOrphans(items:readonly TimelineItem[]){
     if(!replyOptions)return;const keys=new Set(items.flatMap(timelineParentKeys));
     const missing=replyOptions.entries().filter(e=>e.parent&&!keys.has(parentKey(e.parent)));
@@ -749,8 +770,9 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     body.className='card-body';caveat.textContent='';caveat.hidden=true;caveat.className='small';element.dataset.entryType='commentary';stamp(element);summary.textContent=feedCopy.whatWasSaid;const provider=document.createElement('p');provider.hidden=true;const sourceOffsets=document.createElement('p');details.append(summary,provider,sourceOffsets,caveat,quotes);edit.type=remove.type='button';edit.textContent='Edit';remove.textContent='Remove';edit.addEventListener('click',()=>{const text=window.prompt('Edit this post',body.textContent||'');if(text!==null)commentaryAction?.(e.id,'edit',text)});remove.addEventListener('click',()=>commentaryAction?.(e.id,'remove'));element.append(headline,body,clip,details,edit,remove);return {type:'commentary',element,details,label,badge,headline,sourceOffsets,clip,body,quotes,caveat,edit,remove};
   }
   // A post that is out of date or not fit to read is not a post: only someone who can put it right sees it.
-  const unshown=(e:CommentaryEntry)=>
-    socialFeed&&!canCorrect(e)&&!e.withdrawn&&!commentaryPublishable(e,commentaryState(e));
+  // A held place for a report shows while its writing may still come, and never once it will not (ADR-114).
+  const unshown=(e:CommentaryEntry)=>{const place=reportPlace(e);return place==='gone'||
+    place!=='waiting'&&socialFeed&&!canCorrect(e)&&!e.withdrawn&&!commentaryPublishable(e,commentaryState(e))};
   function placeCommentaryCopy(row:CommentaryRow,earlier:boolean,held=false){
     const folded=earlier||held;
     const parent=folded?row.details:row.element;
@@ -1056,13 +1078,15 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
         const displayedEvidence=[...e.evidence].sort((a,b)=>a.transcript.startMs-b.transcript.startMs);
         const offsets=displayedEvidence.map(p=>`${(p.transcript.startMs/1000).toFixed(1)}–${(p.transcript.endMs/1000).toFixed(1)}s`).join(', ');
         const editor=isDeskVersion(e.version);
-        const earlier=socialFeed&&stale&&!e.withdrawn,held=socialFeed&&!earlier&&!publicCommentary(e);
+        const waiting=reportPlace(e)==='waiting';if(waiting)row.element.dataset.reportPending='true';else delete row.element.dataset.reportPending;
+        const earlier=socialFeed&&stale&&!e.withdrawn,held=socialFeed&&!earlier&&!waiting&&!publicCommentary(e);
         placeCommentaryCopy(row,earlier,held);row.element.dataset.heldCopy=String(held);
-        const status=[e.updated?'Updated':'',e.edited?'Edited by sharer':'',e.withdrawn?'Removed':stale?'Stale: transcript corrected':''].filter(Boolean);
+        const status=[e.updated&&e.kind!=='recap'?'Updated':'',e.edited?'Edited by sharer':'',e.withdrawn?'Removed':stale?'Stale: transcript corrected':''].filter(Boolean);
         const sourceLabel=`Source offsets ${offsets} (may restart)`;
         setText(row.label,[editor?'Room':sourceLabel,...status].join(' · '));
         setText(row.sourceOffsets,editor?sourceLabel:'');row.sourceOffsets.hidden=!editor;
         {const parts=splitScoreLine(e.text),shown=!e.withdrawn&&!earlier&&!held&&editor&&!!parts.score&&!parts.prose;setText(row.body,e.withdrawn?'Commentary removed':editor&&!parts.prose?parts.body:e.text);let score=scoreLines.get(row.element);if(shown&&!score){score=document.createElement('p');score.className='score-line';scoreLines.set(row.element,score);row.body.parentElement?.insertBefore(score,row.body)}if(score){score.hidden=!shown;setText(score,shown?`Screen: ${parts.score}${parts.clock?` · ${parts.clock}`:''}${parts.sampleTime?` · ${parts.sampleTime}`:''}`:'')}}
+        updateReportFold(row.element,row.body,!waiting&&!held&&!earlier&&!e.withdrawn&&e.kind==='recap');
         updateScreenObservation(row.details,editor&&!e.withdrawn&&!e.edited?e.text:'');
         // Live-desk Editor posts carry a signed kind, headline and significance; their signing provenance remains in the record.
         const desk=editor&&!e.edited&&!e.withdrawn&&!!e.kind,kind=desk?e.kind!:undefined;setText(row.badge,held?feedCopy.notShown:earlier?feedCopy.outOfDate:kind?EDITOR_KIND_LABEL[kind]:'Live text');setText(row.headline,desk?e.headline||'':'');row.headline.hidden=held||!desk||!e.headline;if(kind){row.element.dataset.editorKind=kind;row.element.dataset.significance=String(e.significance)}else{delete row.element.dataset.editorKind;delete row.element.dataset.significance}
@@ -1120,7 +1144,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
         else{delete row.clip.dataset.clipId;row.clip.hidden=true}
         updateSourceQuotes(row.quotes,transcriptPosts||canCorrect(e)?displayedEvidence:[],kind==='correction'&&!stale&&displayedEvidence.length===1?splitScoreLine(e.text).body:undefined);
         row.remove.hidden=!canCorrect(e)||e.withdrawn;
-        row.edit.hidden=row.remove.hidden||stale;
+        row.edit.hidden=row.remove.hidden||stale||waiting;
       }
       else if(item.type==='transcript'&&row.type==='transcript'){const result=updateTranscript(row,item.value,active);removedFocus=result.removedFocus||removedFocus;if(result.added&&items.at(-1)?.key===item.key)added=true;
         let hasCitation = false;
@@ -1161,7 +1185,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
           const url=state(stillId(item.value)).picture?.url;
           usable=!!url&&row.picture.getAttribute('src')===url&&row.picture.complete&&row.picture.naturalWidth>0;
         }else if(item.type==='transcript')usable=!item.value.uncertainStart&&completeTextEnd(item.value.members.map(member=>member.text).join(' '))>0;
-        else if(item.type==='commentary')usable=!item.value.withdrawn&&!!item.value.text.trim();
+        else if(item.type==='commentary')usable=!item.value.withdrawn&&!!item.value.text.trim()&&reportPlace(item.value)!=='gone';
         else if(item.type==='text')usable=!!item.value.text.trim();
         if(!usable&&(item.type==='transcript'||item.type==='commentary'||item.type==='text')&&active&&row.element.contains(active)&&isEditing(active))usable=true;
         const wasHidden=row.element.hidden;row.element.hidden=!usable;
@@ -1196,7 +1220,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     for(const item of visibleItems){const row=rows.get(item.key);if(row)renderReplies(item,row)}
     for(const [key,view] of replyViews){
       if(!formKeys.has(key)&&!view.editor?.input.value){view.root.remove();replyViews.delete(key);continue}
-      if(!formKeys.has(key)&&view.editor?.input.value&&visibleReplyTargets.has(key)){const item=parentsByTarget.get(key)!,row=rows.get(item.key);if(view.editor)view.editor.send.disabled=false;if(row)moveView(view,row.element);if(view.list.children.length){view.list.replaceChildren();view.signature=''}}
+      if(!formKeys.has(key)&&view.editor?.input.value&&visibleReplyTargets.has(key)){const item=parentsByTarget.get(key)!,row=rows.get(item.key);if(view.editor)view.editor.send.disabled=false;syncEditorAnswer(view);if(row)moveView(view,row.element);if(view.list.children.length){view.list.replaceChildren();view.signature=''}}
     }
     renderOrphans(visibleItems);
     // Media card trees never move. Removing a barrier must not disconnect a player.

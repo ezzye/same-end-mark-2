@@ -8,10 +8,11 @@ import {registerMemberBinding,memberBindingSnapshot} from '../infra/member-bindi
 if(!globalThis.crypto)globalThis.crypto=webcrypto;
 const {outputFiles}=await build({stdin:{resolveDir:process.cwd(),contents:`
  export {createMemberHistory} from './src/member-history';
+ export {createRoomFeed} from './src/room-feed';
  export {createRoomWritingHistory} from './src/room-writing-history';
  export {orderRoomHistory} from './src/room-feed-order';
 `},bundle:true,platform:'node',format:'cjs',write:false});
-const mod=new Module(process.cwd()+'/member-history-test.cjs');mod.filename=process.cwd()+'/member-history-test.cjs';mod._compile(outputFiles[0].text,mod.filename);const {createMemberHistory,createRoomWritingHistory,orderRoomHistory}=mod.exports;
+const mod=new Module(process.cwd()+'/member-history-test.cjs');mod.filename=process.cwd()+'/member-history-test.cjs';mod._compile(outputFiles[0].text,mod.filename);const {createMemberHistory,createRoomFeed,createRoomWritingHistory,orderRoomHistory}=mod.exports;
 const a='AAAAAAAAAAAAAAAA',b='BBBBBBBBBBBBBBBB',c='CCCCCCCCCCCCCCCC',until=100000,roomId='room';
 function fixture(selfId,role='viewer') {const wires=[],delivered=[],persisted=[];let time=1000,active=true,relay=true,selected;const h=createMemberHistory({roomId,selfId,role,expiresAtMs:until,current:()=>active,send:(p,r)=>{wires.push([p,r]);return true},peers:()=>[],selected:()=>selected,canRelay:()=>relay,deliver:e=>{delivered.push(e);return true},persist:r=>persisted.push(r),persistPin:()=>{},sync:()=>{},now:()=>time});return {h,wires,delivered,persisted,setTime:v=>time=v,stop:()=>active=false,relay:v=>relay=v,select:v=>selected=v}}
 function snapshot(...items){const room={roomId,expiresAtMs:until};for(const x of items)registerMemberBinding(room,{id:x.id,role:x.role??'viewer'},x.h.key,1000);return memberBindingSnapshot(room)}
@@ -26,6 +27,33 @@ test('forged payloads, room and binding changes, expired records and obsolete se
  for(const patch of [{text:'forged'},{author:b},{roomId:'other'},{parent:{kind:'text',id:'bad',author:a}},{expiresAtMs:until+1},{signature:'A'.repeat(86)}]){bob.h.receive(a,JSON.stringify({...obj,...patch}));assert.equal(bob.delivered.length,0)}
  assert.equal(bob.h.snapshot({...snap,revision:0,records:[]}),false);assert.equal(bob.h.snapshot({...snap,records:snap.records.map(x=>x.peerId===a?{...x,key:bob.h.key}:x)}),false);
  bob.setTime(until);bob.h.receive(a,raw);assert.equal(bob.delivered.length,0);bob.setTime(2000);bob.stop();bob.h.receive(a,raw);assert.equal(bob.delivered.length,0);
+});
+test('an Editor answer carries consent only in its authenticated signed room message',()=>{
+ const viewer=fixture(a),host=fixture(b,'host'),snap=snapshot({id:a,...viewer},{id:b,role:'host',...host});
+ assert(viewer.h.snapshot(snap));assert(host.h.snapshot(snap));
+ const question={...entry(b),role:'host',name:'Room',text:'Who has just joined the game?',editor:'question'};
+ const questionWire=host.h.create(question);
+ assert(viewer.h.receive(b,questionWire));assert.equal(viewer.delivered[0].editor,'question');
+ const parent={kind:'text',id:question.id,author:b};
+ const send=[];
+ const outgoing=createRoomFeed((_peer,wire)=>{send.push(wire);return true},()=>{});
+ assert.equal(outgoing.send('Alice','Morata',[b],'viewer',parent,a,'answer'),false,'consent cannot be sent unsigned');
+ outgoing.setSigner(post=>viewer.h.create(post),undefined,true);
+ assert(outgoing.send('Alice','Morata',[b],'viewer',parent,a,'answer'));
+ const [signed,legacy]=send;
+ assert.equal(JSON.parse(signed).editor,'answer');
+ assert.deepEqual(Object.keys(JSON.parse(legacy)).sort(),['id','name','parent','text','type']);
+ const incoming=createRoomFeed(()=>true,()=>{});
+ assert(incoming.receive(a,'viewer',legacy));assert.equal(incoming.entries[0].editor,undefined);
+ assert(host.h.receive(a,signed));assert.equal(host.delivered[0].editor,'answer');
+ assert(incoming.acceptVerified(host.delivered[0]));
+ assert.equal(incoming.entries[0].editor,'answer','the earlier legacy frame can be upgraded after verification');
+ const forgedLegacy=JSON.stringify({...JSON.parse(legacy),id:crypto.randomUUID(),editor:'answer'});
+ incoming.receive(a,'viewer',forgedLegacy);
+ assert.equal(incoming.entries.length,1);
+ const ordinary=JSON.parse(viewer.h.create(entry(a,parent)));
+ assert(host.h.receive(a,JSON.stringify({...ordinary,editor:'answer'})));
+ assert.equal(host.delivered.length,1,'appending an opt-in invalidates the signature');
 });
 test('local storage bytes require fresh coordinator binding, and relay opt-out is honored',()=>{
  const alice=fixture(a),bob=fixture(b),carol=fixture(c),snap=snapshot({id:a,...alice},{id:b,...bob},{id:c,...carol});assert(alice.h.snapshot(snap));const post=entry(),raw=alice.h.create(post);bob.h.restore(raw);assert.equal(bob.delivered.length,0);assert(bob.h.snapshot(snap));bob.h.restore(raw);assert.equal(bob.delivered[0].own,false);bob.relay(false);bob.h.receive(c,JSON.stringify({type:'member-history-request/1',selected:`text:${a}:${post.id}`}));assert.equal(bob.wires.filter(([p,r])=>p===c&&JSON.parse(r).type==='member-post/1').length,0);

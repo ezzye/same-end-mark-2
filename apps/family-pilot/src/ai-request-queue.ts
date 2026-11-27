@@ -1,6 +1,6 @@
 import {boundedRequest,CommentaryRetryableError,CommentaryPublicLimitError,CommentaryRateLimitError,CommentaryUnavailableError} from './ai-request';
 
-type Purpose='commentary'|'clip-caption'|'event-selection';
+type Purpose='commentary'|'clip-caption'|'event-selection'|'report';
 type Config={url:string;token:string;current:()=>boolean;scope?:string;onPublicLimit?:()=>void};
 type Job={body:unknown;purpose:Purpose;signal:AbortSignal;current:()=>boolean;recovery:boolean;onDispatch?:()=>void;prepare?:()=>unknown;resolve:(v:unknown)=>void;reject:(e:Error)=>void;cancel:()=>void};
 // Shared by the host and additional sharer queues for this room during this page session.
@@ -26,7 +26,7 @@ export function createAiRequestQueue(){
     if(roomScope(c.scope)&&unavailableRooms.has(roomScope(c.scope)!)){for(const job of pending.values()){remove(job);job.reject(new CommentaryUnavailableError())}pending.clear();return}
     if(!valid(c.current)){if(config===c&&generation===v)detach();return}
     if(config!==c||generation!==v||running||!pending.size)return;
-    const purposes:Purpose[]=['commentary','clip-caption','event-selection'];const index=lastPurpose?purposes.indexOf(lastPurpose):-1;const next=purposes.map((_,i)=>purposes[(index+1+i)%purposes.length]).find(purpose=>pending.has(purpose));
+    const purposes:Purpose[]=['commentary','clip-caption','event-selection','report'];const index=lastPurpose?purposes.indexOf(lastPurpose):-1;const next=purposes.map((_,i)=>purposes[(index+1+i)%purposes.length]).find(purpose=>pending.has(purpose));
     const recovery=pending.get('clip-caption');
     // One recovery may follow a regular caption; then a waiting commentary wins.
     const forced=lastPurpose==='clip-caption'&&lastCaptionWasRecovery?pending.get('commentary'):undefined;

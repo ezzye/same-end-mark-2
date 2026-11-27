@@ -148,3 +148,5 @@ These decisions are proposed for Mark 2. “Accepted baseline” means the docum
 - [ADR-111 · A room is named when it is made, and shows what it is for](111-rooms-are-named.md)
 - [ADR-112: Programme names for misheard names](112-programme-names-for-misheard-names.md)
 - [ADR-113: Reporting, not transcripts, in the room](113-reporting-not-transcripts-in-the-room.md)
+- [ADR-114 · Reports are written behind a held place, and the room asks its viewers](114-reports-written-behind-a-held-place.md)
+- [ADR-115 · Long reports: a signed format for the Editor's long form](115-long-reports.md)

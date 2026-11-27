@@ -1,7 +1,10 @@
 import {POST_LIMIT} from './post-text';
 /** Peer identity for live entries is supplied by the authenticated link. */
 export type ParentRef={kind:'text'|'match'|'clip'|'replay'|'image'|'audio'|'transcript'|'commentary';id:string;author?:string};
-export type FeedEntry={id:string; author?:string; parent?:ParentRef; name:string; text:string; role:'host'|'viewer'; own:boolean; recipients:string[]; queued:string[]; accepted:string[]; notSent?:string[]; issuedAtMs?:number; arrivedAtMs?:number};
+export type EditorChatUse='question'|'answer';
+export const validEditorChat=(use:unknown,role:unknown,parent:unknown):use is EditorChatUse=>
+ use==='question'?role==='host'&&parent==null:use==='answer'&&role==='viewer'&&validParent(parent)&&parent.kind==='text';
+export type FeedEntry={id:string; author?:string; parent?:ParentRef; editor?:EditorChatUse; name:string; text:string; role:'host'|'viewer'; own:boolean; recipients:string[]; queued:string[]; accepted:string[]; notSent?:string[]; issuedAtMs?:number; arrivedAtMs?:number};
 const bytes=(s:string)=>new TextEncoder().encode(s).length;
 export const validParent=(v:any):v is ParentRef=>!!v&&typeof v==='object'&&!Array.isArray(v)&&['text','match','clip','replay','image','audio','transcript','commentary'].includes(v.kind)&&typeof v.id==='string'&&/^[A-Za-z0-9_:-]{1,180}$/.test(v.id)&&(v.kind==='text'?Object.keys(v).length===3&&typeof v.author==='string'&&/^[A-Za-z0-9_-]{16}$/.test(v.author):Object.keys(v).length===2);
 export const parentKey=(v:ParentRef)=>JSON.stringify(v.kind==='text'?[v.kind,v.id,v.author]:[v.kind,v.id]);
@@ -18,12 +21,12 @@ export function createRoomFeed(send:(peer:string,raw:string)=>boolean,changed:()
  const add=(e:FeedEntry)=>{const arrival=now();if(Number.isFinite(arrival)&&Number.isFinite(new Date(arrival).getTime()))e.arrivedAtMs=arrival;entries.push(e);if(entries.length>200)entries.shift();try{added?.(e)}catch{/* An observer cannot undo accepted chat. */}notify()};
  return {
   entries,
-  send(name:string,text:string,peers:string[],role:'host'|'viewer',parent?:ParentRef,author?:string){
+  send(name:string,text:string,peers:string[],role:'host'|'viewer',parent?:ParentRef,author?:string,editor?:EditorChatUse){
    name=name.trim();text=text.trim();const ids=[...new Set(peers)];
    const localOnly=!ids.length&&role==='host'&&!parent&&typeof author==='string'&&/^[A-Za-z0-9_-]{16}$/.test(author);
-   if((!ids.length&&!localOnly)||!text||[...text].length>POST_LIMIT||name.length>40||parent&&!validParent(parent)||!allowed('local'))return false;
-   const id=crypto.randomUUID(),entry:FeedEntry={id,name,text,role,author,...(parent?{parent}:{}),own:true,recipients:ids,queued:[],accepted:[]};
-   const legacy=JSON.stringify(parent?{type:'reply',id,name,text,parent}:{type:'text',id,name,text}),signed=signer?.(entry),raw=signed??legacy;if(requireSignature&&!signed||bytes(raw)>4096||bytes(legacy)>4096)return false;
+   if((!ids.length&&!localOnly)||editor!==undefined&&!validEditorChat(editor,role,parent)||!text||[...text].length>POST_LIMIT||name.length>40||parent&&!validParent(parent)||!allowed('local'))return false;
+   const id=crypto.randomUUID(),entry:FeedEntry={id,name,text,role,author,...(parent?{parent}:{}),...(editor?{editor}:{}),own:true,recipients:ids,queued:[],accepted:[]};
+   const legacy=JSON.stringify(parent?{type:'reply',id,name,text,parent}:{type:'text',id,name,text}),signed=signer?.(entry),raw=signed??legacy;if((requireSignature||editor)&&!signed||bytes(raw)>4096||bytes(legacy)>4096)return false;
    // Version-1 peers understand the direct authenticated frame. A signed
    // copy is also offered to capable peers; only that copy may be relayed.
    const sent=ids.filter(peer=>{const first=send(peer,raw);return signed?(send(peer,legacy)||first):first});if(!sent.length&&!localOnly)return false;
@@ -41,10 +44,10 @@ export function createRoomFeed(send:(peer:string,raw:string)=>boolean,changed:()
       JSON.stringify(old.parent??null)===JSON.stringify(entry.parent??null);
      if(!same)return false;
      if(entry.issuedAtMs===undefined)return true;
-     if(old.issuedAtMs!==undefined)return old.issuedAtMs===entry.issuedAtMs;
+     if(old.issuedAtMs!==undefined)return old.issuedAtMs===entry.issuedAtMs&&old.editor===entry.editor;
      // An authenticated envelope can give earlier unsigned observations their
      // first issue time. Later copies cannot change that signed placement.
-     old.issuedAtMs=entry.issuedAtMs;notify();return true;
+     old.issuedAtMs=entry.issuedAtMs;old.editor=entry.editor;notify();return true;
     }
    }
    const key=entry.author+':'+entry.id;if(!seen.has(key))remember(key);add({...entry,own:false,recipients:[],queued:[],accepted:[]});return true;
@@ -76,7 +79,7 @@ export function createRoomFeed(send:(peer:string,raw:string)=>boolean,changed:()
   },
   restore(saved:FeedEntry[], beforeNotify?:(entries:FeedEntry[])=>void){
    // Saved data is display-only: it cannot grant export or receipt authority.
-   const inserted:FeedEntry[]=[];for(const e of saved){const key=e.author+':'+e.id;if(seen.has(key)||entries.some(x=>x.author===e.author&&x.id===e.id))continue;const item={...e,own:false,recipients:[],queued:[],accepted:[]};restored.add(item);entries.push(item);inserted.push(item);}
+   const inserted:FeedEntry[]=[];for(const e of saved){const key=e.author+':'+e.id;if(seen.has(key)||entries.some(x=>x.author===e.author&&x.id===e.id))continue;const item={...e,own:false,recipients:[],queued:[],accepted:[]};delete item.editor;restored.add(item);entries.push(item);inserted.push(item);}
    entries.sort((a,b)=>(a.arrivedAtMs??0)-(b.arrivedAtMs??0));if(entries.length>200)entries.splice(0,entries.length-200);const retained=inserted.filter(e=>entries.includes(e)).sort((a,b)=>(a.arrivedAtMs??0)-(b.arrivedAtMs??0));beforeNotify?.(retained);notify();return retained;
   },
   markNotSent(peer:string,id:string){const e=entries.find(e=>e.own&&e.id===id);if(!e||!e.queued.includes(peer)||e.accepted.includes(peer)||e.notSent?.includes(peer))return;(e.notSent??=[]).push(peer);notify()},

@@ -55,7 +55,7 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
  const allowedOrigins=parseFrontendOrigins(additionalFrontendOrigins);
  const secretHash=hash(secret);
  // Older cached pages require these historical wire values to recognise the coordinator.
- const ai=commentary&&typeof commentary.url==='string'&&/^https:\/\/[a-z0-9]+\.lambda-url\.eu-west-1\.on\.aws\/$/.test(commentary.url)?{available:commentary.available===true,url:commentary.url,requestPolicy:'unmetered',intervalMs:30000,maxRequests:240,editor:1,...(commentary.available===true?{richerFeed:1}:{})}:undefined;
+ const ai=commentary&&typeof commentary.url==='string'&&/^https:\/\/[a-z0-9]+\.lambda-url\.eu-west-1\.on\.aws\/$/.test(commentary.url)?{available:commentary.available===true,url:commentary.url,requestPolicy:'unmetered',intervalMs:30000,maxRequests:240,editor:1,...(commentary.available===true?{richerFeed:1,reports:1}:{})}:undefined;
  const mediaLadder=createMediaLadderService({configuration:mediaLadderConfiguration,getRoom:async id=>(await getRoom(id))?.data,store,clock:now});
  const security=ai?{...headers,'Content-Security-Policy':headers['Content-Security-Policy'].replace("connect-src 'self' wss:","connect-src 'self' wss: "+new URL(ai.url).origin)}:{...headers};
  if(mediaLadder)security['Content-Security-Policy']=security['Content-Security-Policy'].replace("connect-src 'self' wss:","connect-src 'self' wss: "+mediaLadder.config.storageOrigin);

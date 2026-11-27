@@ -2,6 +2,7 @@ import {createHash} from 'node:crypto';
 import {createDeepseekCommentary} from '../deepseek-commentary.mjs';
 import {lookupBackground} from '../background-lookup.mjs';
 import {createOpenaiCommentary} from '../openai-commentary.mjs';
+import {createReportWriter} from '../report-writer.mjs';
 import {roomStorageKey} from '../room-storage-key.mjs';
 import {reserveAiCredit} from './ai-credit-budget.mjs';
 
@@ -73,7 +74,7 @@ export async function deepseekHasBalance({apiKey,fetchImpl=fetch,signal,timeoutM
  * Application reservations cannot cover unrelated users of the API organisation;
  * enable only after checking free balance, purchased credits and Auto Recharge.
  */
-export function createAiProviderRouter({store,openaiApiKey,deepseekApiKey,grant,fetchImpl=fetch,now=Date.now,openaiFactory=createOpenaiCommentary,deepseekFactory=createDeepseekCommentary,checkDeepseekBalance=deepseekHasBalance,standard='gist',backgroundLookup=lookupBackground}={}){
+export function createAiProviderRouter({store,openaiApiKey,deepseekApiKey,grant,fetchImpl=fetch,now=Date.now,openaiFactory=createOpenaiCommentary,deepseekFactory=createDeepseekCommentary,checkDeepseekBalance=deepseekHasBalance,standard='gist',backgroundLookup=lookupBackground,reportFactory=createReportWriter}={}){
  const blockKey=grant&&typeof grant.id==='string'?'AI_PROVIDER_OPENAI#'+hash(grant.id):undefined;
  const active=()=>grant&&Number.isSafeInteger(grant.startMs)&&Number.isSafeInteger(grant.endMs)&&now()>=grant.startMs&&now()<grant.endMs;
  async function openaiAllowed(){
@@ -103,6 +104,11 @@ export function createAiProviderRouter({store,openaiApiKey,deepseekApiKey,grant,
    if(!await roomAuthorization.check()||!live()||(isOpenai&&!await openaiAllowed()))throw unavailable();
    return {checkDispatch(){if(!live()||(isOpenai&&!active()))throw unavailable()}};
   };
+  // A report is the longer piece filed after the fact (ADR-114): one prepaid DeepSeek call, no second provider.
+  if(input?.purpose==='report'){
+   if(!deepseekApiKey||!await checkDeepseekBalance({apiKey:deepseekApiKey,fetchImpl,signal:input?.signal,timeoutMs:Math.max(1,Math.min(1200,deadline-now()))})||!live())throw unavailable();
+   return await reportFactory('deepseek',{apiKey:deepseekApiKey,fetchImpl,timeoutMs:Math.max(1,Math.min(15000,deadline-now())),beforeRequest:body=>beforeRequest('deepseek',body)})({transcripts:input.transcripts,context:input.context,signal:input.signal});
+  }
   // Luna editorial quality is not yet qualified; keep editor and commentary
   // on DeepSeek only. Clip captions and event selection use Luna, then prepaid DeepSeek.
   const order=['clip-caption','event-selection'].includes(input?.purpose)?['openai','deepseek']:['deepseek'];

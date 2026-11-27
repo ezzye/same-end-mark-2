@@ -1,8 +1,9 @@
 import type {PageEntry,PageManifest} from '../page-manifest.mjs';
-import {decodeStory,reportingKeptStory,type PageStory} from './kept-page-post';
+import {decodeStory,isKeptReportReservation,reportingKeptStory,type PageStory} from './kept-page-post';
 import {findSavedPost} from './kept-page-share';
 import {savedPostShare,type SavedShareHooks} from './saved-post-dialog';
 import {showPostText} from './post-text';
+import {updateReportFold} from './report-fold';
 import {LIMIT} from './kept-page-replica-wire';
 import {STALE_LIMIT_MS} from './feed-display';
 import {SAVED_POST} from './shared-post-reference';
@@ -321,7 +322,10 @@ export function createPageView(o:Options) {
    if(e.createdAtMs){const t=el('time',new Date(e.createdAtMs).toLocaleString(undefined,{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}));t.dateTime=new Date(e.createdAtMs).toISOString();meta.append(t);}
    row.append(meta);if(s.title)row.append(el('h3',s.title));
    if(s.parent){const reply=el('small',s.by==='Replay'?'Earlier in this page':'Reply');row.append(reply);}
-   if(s.text){const body=el('p');showPostText(body,s.text);body.className='kept-text';row.append(body);}
+   if(s.text){
+     const body=el('p');showPostText(body,s.text);body.className='kept-text';row.append(body);
+     updateReportFold(row,body,e.kind==='commentary');
+   }
    const slot=el('div');slot.className='kept-media';row.append(slot);
    const share=button(s.mime==='video/mp4'?'Share post link':'Share post',()=>sharing.open(e,s));
    row.append(share);
@@ -445,6 +449,9 @@ export function createPageView(o:Options) {
          original=decodeStory(bytes);cached.set(e.hash,original);
        }catch{continue}
      }
+     // The manifest reserves the grid place until the live or saved report fills it.
+     // The signed live placeholder can use the place while the saved copy stays blank.
+     if(isKeptReportReservation(e.kind,original))continue;
      const story=reportingKeptStory(e.kind,original);
      if(!story){
        const visiblePage=o.grid.state().shown;

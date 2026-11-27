@@ -44,7 +44,7 @@ JS
 node --input-type=module - "$work/commentary-meta.json" <<'JS'
 import {readFile} from 'node:fs/promises';
 const meta=JSON.parse(await readFile(process.argv[2],'utf8'));
-for(const required of ['clip-caption-evidence.mjs','editor-caption-policy.mjs','background-card.mjs','background-lookup.mjs','hot-take.mjs']){
+for(const required of ['clip-caption-evidence.mjs','editor-caption-policy.mjs','background-card.mjs','background-lookup.mjs','hot-take.mjs','report-writer.mjs','report-contract.mjs']){
  if(!Object.hasOwn(meta.inputs,required))throw Error(`Missing commentary bundle input: ${required}`);
 }
 for(const [file,entry] of Object.entries(meta.outputs))for(const dependency of entry.imports||[]){
