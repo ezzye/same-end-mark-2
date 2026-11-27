@@ -1,3 +1,4 @@
+import {clickChatPost} from './test-nickname.mjs';
 import {readBrowserRenditionCode,allowedRenditionCodeRequest} from './rendition-browser-assets.mjs';
 import {getAndPlayVideo,openFeedPost,playReadyVideo} from './feed-page-browser-helpers.mjs';
 import {OWNED_RESOURCE_INPUTS} from './owned-resource-inputs.mjs';
@@ -294,7 +295,7 @@ try {
   await host.getByRole("button", { name: "Publish note" }).click();
   for (const [p, text] of [[host, "story-private-marker: What a save."], [auto, "story-private-marker: The match is close."]]) {
     await p.fill("#chat-text", text);
-    await p.click("#chat-send");
+    await clickChatPost(p);
   }
   for (const p of [host, auto, pictures]) for (const text of ["story-private-marker: What a save.", "story-private-marker: The match is close."]) await p.locator('li[data-entry-type="text"]').filter({ hasText: text }).waitFor({ timeout: 3e4 });
   for (const p of [auto, pictures]) await p.locator('li[data-entry-type="match"]').filter({ hasText: "story-private-marker: Green United press forward." }).waitFor({ timeout: 3e4 });

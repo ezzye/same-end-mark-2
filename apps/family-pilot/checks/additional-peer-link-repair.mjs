@@ -2,6 +2,7 @@
 // close the publisher's exact control channel and allow 25s for replacement.
 // The existing healthy member sends chat during repair; its PC and signalling
 // sockets must remain unchanged. No room rejoin, forged signalling or content.
+import {clickChatPost} from './test-nickname.mjs';
 export async function exerciseAdditionalPeerLinkRepair({host, sharer, viewer, ready, remaining, evidence, checks}) {
  const snapshot = page => page.evaluate(() => twoPublisherProbe.links.map((link, i) => ({
   i,
@@ -39,7 +40,7 @@ export async function exerciseAdditionalPeerLinkRepair({host, sharer, viewer, re
  await sharer.p.evaluate(i => twoPublisherProbe.links[i].channels.find(channel => channel.label === 'control').close(), oldPublisher.i);
  checks.targetControlClosed = true;
  await host.p.fill('#chat-text', 'Healthy member message');
- await host.p.click('#chat-send');
+ await clickChatPost(host.p);
  await viewer.p.waitForFunction(() => document.querySelector('#room-timeline')?.textContent.includes('Healthy member message'), null, {timeout: Math.min(10000, remaining())});
  let afterPublisher, afterReceiver, repairedPair;
  const until = Date.now() + Math.min(25000, remaining());
@@ -69,7 +70,7 @@ export async function exerciseAdditionalPeerLinkRepair({host, sharer, viewer, re
  if (!healthyPairUnchanged) throw Error('Healthy host-receiver connection changed');
  if (!noSocketRejoin) throw Error('A signalling socket was recreated');
  await host.p.fill('#chat-text', 'Healthy member after repair');
- await host.p.click('#chat-send');
+ await clickChatPost(host.p);
  await viewer.p.waitForFunction(() => document.querySelector('#room-timeline')?.textContent.includes('Healthy member after repair'), null, {timeout: Math.min(10000, remaining())});
  evidence.linkRepair.healthyChatAfterRepair = true;
  await sharer.p.evaluate(() => __holderWire.setPhase('newcomer'));

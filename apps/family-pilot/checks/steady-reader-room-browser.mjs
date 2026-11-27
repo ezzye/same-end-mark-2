@@ -1,4 +1,5 @@
 // Ordinary room UI over real WebRTC. The guest's probe observes DOM and frames without changing app logic.
+import {clickChatPost} from './test-nickname.mjs';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
@@ -125,7 +126,7 @@ const newestFirst = values => [...values].sort((a, b) => b - a);
 const row = (page, index) => page.locator('#room-timeline > li:visible').filter({has: page.getByText(words(index), {exact: true})});
 const post = async (host, index) => {
   await host.locator('#chat-text').fill(words(index));
-  await host.locator('#chat-send').click();
+  await clickChatPost(host);
   assert.equal(await host.locator('#chat-text').inputValue(), '', 'Host post did not submit');
 };
 const afterFrames = page => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));

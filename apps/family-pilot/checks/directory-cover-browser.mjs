@@ -1,6 +1,7 @@
 // Run after npm run build. Set COVER_REPORT_DIR to a fresh, mode-700 absolute directory.
 // Uses native Chrome tab capture of a generated scene and four isolated browser contexts.
 // COVER_EXPECTED_RELEASE pins an expressly authorised www.sameend.com run instead of loopback.
+import {clickChatPost} from './test-nickname.mjs';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {createHash,randomUUID} from 'node:crypto';
@@ -385,7 +386,7 @@ try {
   await guest.waitForFunction(()=>document.querySelector('#chat-status')?.textContent.includes('1 chat connection') &&
     !document.querySelector('#chat-send')?.disabled,null,{timeout});
   await guest.locator('#chat-text').fill(guestWords);
-  await guest.locator('#chat-send').click();
+  await clickChatPost(guest);
   await host.locator('#room-timeline').getByText(guestWords,{exact:true}).waitFor();
   await guest.bringToFront();
   const full = await renderedProgrammePhoto(guest);

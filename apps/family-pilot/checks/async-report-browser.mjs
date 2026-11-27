@@ -1,6 +1,7 @@
 // Mac Chrome host and phone-sized reader with a deliberately delayed, local scripted report writer.
 // After npm run build, use PILOT_BROWSER and PILOT_VERSION. Set REPORT_LEGACY_APP to the built
 // aa534a12 apps/family-pilot directory to run the same room with an actual older reader.
+import {clickChatPost} from './test-nickname.mjs';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {readFile,writeFile} from 'node:fs/promises';
@@ -160,7 +161,7 @@ try{
  };
  const chat=async(page,text)=>{
   await page.locator('#chat-text').fill(text);
-  await page.locator('#chat-send').click();
+  await clickChatPost(page);
  };
  stage='hold position before writer responds';
  await say(5);

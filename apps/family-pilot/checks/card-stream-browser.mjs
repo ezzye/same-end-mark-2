@@ -1,3 +1,4 @@
+import {clickChatPost} from './test-nickname.mjs';
 import {readBrowserRenditionCode,allowedRenditionCodeRequest} from './rendition-browser-assets.mjs';
 import {OWNED_RESOURCE_INPUTS} from './owned-resource-inputs.mjs';
 import {PAGE_ASSETS} from '../photo-assets.mjs';
@@ -267,7 +268,7 @@ try {
     const r=savedVideo.getBoundingClientRect();window.savedVideoRect={top:r.top,bottom:r.bottom};
     return {windowY:scrollY,timelineY:document.querySelector('#room-timeline').scrollTop,connected:savedVideo.isConnected,visible:r.width>0&&r.height>0&&r.top>=0&&r.bottom<=innerHeight,...savedVideoRect};
   });observations.readerBeforeSend=readerBefore;assert(readerBefore.connected&&readerBefore.visible,'reader anchor must begin connected and visible');
-  await host.fill('#chat-text','card-stream-fixture-preserve');await host.click('#chat-send');
+  await host.fill('#chat-text','card-stream-fixture-preserve');await clickChatPost(host);
   await viewer.locator('li[data-entry-type="text"]').filter({hasText:'card-stream-fixture-preserve'}).waitFor({timeout:20000});
   const readerAfter=await viewer.evaluate(()=>{
     const r=savedVideo.getBoundingClientRect(),b=window.sameEndReaderGeometry.readableViewport(document.querySelector('#room-timeline')),x=innerWidth/2,y=(b.top+b.bottom)/2,pointVideo=document.elementFromPoint(x,y)===savedVideo,centreHit=r.left<=x&&r.right>=x&&r.top<=y&&r.bottom>=y&&pointVideo;return {centreHit,pointVideo,readableBounds:{top:b.top,bottom:b.bottom,left:b.left,right:b.right},samePlayer:document.querySelector('#clip-player')===savedVideo,sameSource:savedVideo.src===savedVideoUrl,sameFocus:document.activeElement===savedFocus,connected:savedVideo.isConnected,visible:r.width>0&&r.height>0&&r.top>=0&&r.bottom<=innerHeight,playing:!savedVideo.paused&&!savedVideo.ended,muted:savedVideo.muted,topShift:Math.abs(r.top-savedVideoRect.top),bottomShift:Math.abs(r.bottom-savedVideoRect.bottom),windowY:scrollY,timelineY:document.querySelector('#room-timeline').scrollTop};
@@ -277,7 +278,7 @@ try {
 
   stage='image-and-content';
   await viewer.waitForFunction(()=>{const i=document.querySelector('li[data-entry-type="image"] img[src], li[data-entry-type="clip"] img[data-video-poster][src]');return i?.complete&&i.naturalWidth>0},null,{timeout:30000});
-  await host.fill('#chat-text','card-stream-fixture-chat');await host.click('#chat-send');
+  await host.fill('#chat-text','card-stream-fixture-chat');await clickChatPost(host);
   await viewer.locator('li[data-entry-type="text"]').filter({hasText:'card-stream-fixture-chat'}).waitFor({timeout:20000});
   await host.getByLabel('Title',{exact:true}).fill('card-stream-fixture-note');await host.getByLabel('Note',{exact:true}).fill('Fixture editorial text');
   await host.getByRole('button',{name:'Publish note'}).click();

@@ -12,7 +12,7 @@ const validId=(s:unknown):s is string=>typeof s==='string'&&/^[a-f0-9-]{36}$/.te
 export function createRoomFeed(send:(peer:string,raw:string)=>boolean,changed:()=>void,now=()=>Date.now(),added?:(entry:FeedEntry)=>void) {
  const entries:FeedEntry[]=[],seen=new Set<string>(),seenOrder:string[]=[],restored=new WeakSet<FeedEntry>();
  const originals=new WeakSet<FeedEntry>(),signedOriginals=new WeakSet<FeedEntry>(),attempted=new WeakMap<FeedEntry,Set<string>>();
- let signer:((entry:FeedEntry)=>string|undefined)|undefined,committed:((raw:string)=>void)|undefined,requireSignature=false;
+ let signer:((entry:FeedEntry)=>string|undefined)|undefined,committed:((raw:string)=>void)|undefined,requireSignature=false,nameRequired=false;
  const rate=new Map<string,{at:number;n:number}>();
  const allowed=(key:string)=>{const t=now(),r=rate.get(key);if(!r||t-r.at>=1000){if(!r&&rate.size>=32)rate.delete(rate.keys().next().value!);rate.set(key,{at:t,n:1});return true}return ++r.n<=10};
  const remember=(key:string)=>{seen.add(key);seenOrder.push(key);if(seenOrder.length>400)seen.delete(seenOrder.shift()!)};
@@ -23,6 +23,7 @@ export function createRoomFeed(send:(peer:string,raw:string)=>boolean,changed:()
   entries,
   send(name:string,text:string,peers:string[],role:'host'|'viewer',parent?:ParentRef,author?:string,editor?:EditorChatUse){
    name=name.trim();text=text.trim();const ids=[...new Set(peers)];
+   if(nameRequired&&!name)return false;
    const localOnly=!ids.length&&role==='host'&&!parent&&typeof author==='string'&&/^[A-Za-z0-9_-]{16}$/.test(author);
    if((!ids.length&&!localOnly)||editor!==undefined&&!validEditorChat(editor,role,parent)||!text||[...text].length>POST_LIMIT||name.length>40||parent&&!validParent(parent)||!allowed('local'))return false;
    const id=crypto.randomUUID(),entry:FeedEntry={id,name,text,role,author,...(parent?{parent}:{}),...(editor?{editor}:{}),own:true,recipients:ids,queued:[],accepted:[]};
@@ -32,6 +33,8 @@ export function createRoomFeed(send:(peer:string,raw:string)=>boolean,changed:()
    const sent=ids.filter(peer=>{const first=send(peer,raw);return signed?(send(peer,legacy)||first):first});if(!sent.length&&!localOnly)return false;
    entry.queued=sent;if(sent.length<ids.length)entry.notSent=ids.filter(peer=>!sent.includes(peer));if(signed)signedOriginals.add(entry);if(typeof author==='string'&&/^[A-Za-z0-9_-]{16}$/.test(author))originals.add(entry);add(entry);if(signed)committed?.(signed);return true;
   },
+  /** From now on this page sends nothing without a name. What others send is still shown. */
+  requireName(required=true){nameRequired=required},
   isSigned(entry:FeedEntry){return signedOriginals.has(entry)},
   demoteSigned(){for(const e of entries)if(signedOriginals.has(e)){e.own=false;e.recipients=[];e.queued=[];e.accepted=[];e.notSent=[]}notify()},
   setSigner(create?:((entry:FeedEntry)=>string|undefined),save?:((raw:string)=>void),required=false){signer=create;committed=save;requireSignature=required},

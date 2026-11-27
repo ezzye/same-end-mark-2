@@ -1,6 +1,7 @@
 // Run with a built app, an owned Chrome binary, and a fresh private PILOT_REPORT.
 // PILOT_REACH_BASELINE_APP points to the built pre-fix app. For a qualified public
 // release, set PILOT_EXPECTED_RELEASE to its full source SHA. Faults are loopback only.
+import {clickChatPost} from './test-nickname.mjs';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {createHash, randomUUID} from 'node:crypto';
@@ -40,7 +41,7 @@ const ready = (page, count) => page.waitForFunction(count =>
 
 async function post(page, text) {
   await page.locator('#chat-text').fill(text);
-  await page.locator('#chat-send').click();
+  await clickChatPost(page);
   await row(page, text).waitFor();
 }
 async function receipt(page, text, count) {

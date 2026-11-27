@@ -1,5 +1,6 @@
 // Local release check. A production operator may supply the exact deployed SHA
 // to repeat the same visible journey in a temporary, clearly named listing.
+import {clickChatPost} from './test-nickname.mjs';
 import assert from 'node:assert/strict';
 import {writeFile} from 'node:fs/promises';
 import {randomUUID} from 'node:crypto';
@@ -69,7 +70,7 @@ try {
  assert(membership&&heading&&membership.y<825&&Math.abs(membership.y-heading.y)<180);
  receipt.checks.visibleNearRoomHeadingOnPhoneWidth=true;
  for(const [sender,words] of [[last,'A post from the last person to join.'],[host,'A reply from the first person in the room.']]){
-  stage=words;await sender.locator('#chat-text').fill(words);await sender.locator('#chat-send').click();
+  stage=words;await sender.locator('#chat-text').fill(words);await clickChatPost(sender);
   await Promise.all(peers.map(p=>waitFor(p,text=>[...document.querySelectorAll('#room-timeline > li')].some(e=>e.textContent.includes(text)),words)));
  }
  receipt.checks.twoWayChatOnEveryBrowser=true;

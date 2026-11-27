@@ -1,5 +1,6 @@
 // Local synthetic peer qualification; no provider or real programme.
 // Run from apps/family-pilot with the owned resource guard enabled.
+import {clickChatPost} from './test-nickname.mjs';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {readFile,writeFile,readdir} from 'node:fs/promises';
@@ -78,7 +79,7 @@ try{
  await bound(host.p.click('#start-chat'));await bound(host.p.waitForFunction(()=>!!document.querySelector('#invite-output').value));const invite=new URL(await bound(host.p.locator('#invite-output').inputValue())),ip=new URLSearchParams(invite.hash.slice(1));const capability=(await bound(post('/api/directory',{action:'direct-create',roomId:ip.get('room'),token:ip.get('join')}))).token;const link=new URL(base);link.hash=new URLSearchParams({room:ip.get('room'),share:capability});const linkHref=link.href;
  assert.deepEqual((await bound((await bound(fetch(new URL('/api/directory',base)))).json())).rooms,[]);const crawler=await bound(fetch(linkHref));const html=await bound(crawler.text());assert(!html.includes('Generated chat from local host'));assert(!html.includes(capability));checks.unlisted=true;checks.crawlerNoPrivateContent=true;
  stage='join';await bound(viewer.p.goto(linkHref));await bound(ready(viewer.p));const sessionBefore=await bound(sessionFingerprint(viewer.p,ip.get('room')));assert(sessionBefore,'viewer session persisted');const initial=await bound(assertPausedViewer(viewer.p));assert.equal(initial.welcome?.role,'viewer');assert(await bound(viewer.p.locator('#viewer-panel').isVisible()));assert(!(await bound(viewer.p.locator('#host-panel').isVisible())));const denied=await bound(fetch(new URL('/api/directory',base),{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({action:'direct-revoke',roomId:ip.get('room'),hostToken:capability})}));assert(!denied.ok);checks.viewerHasNoAdminAuthority=true;checks.immediateViewerJoin=true;
- await bound(host.p.locator('#chat-text').fill('Generated chat from local host'));await bound(host.p.click('#chat-send'));await bound(viewer.p.waitForFunction(()=>document.querySelector('#room-timeline')?.textContent.includes('Generated chat from local host')));await bound(viewer.p.locator('#chat-text').fill('Generated reply from local viewer'));await bound(viewer.p.click('#chat-send'));await bound(host.p.waitForFunction(()=>document.querySelector('#room-timeline')?.textContent.includes('Generated reply from local viewer')));await bound(viewer.p.evaluate(()=>scrollBy(0,500)));await bound(assertPausedViewer(viewer.p));checks.realPeerChatAndNoAutoplay=true;
+ await bound(host.p.locator('#chat-text').fill('Generated chat from local host'));await bound(clickChatPost(host.p));await bound(viewer.p.waitForFunction(()=>document.querySelector('#room-timeline')?.textContent.includes('Generated chat from local host')));await bound(viewer.p.locator('#chat-text').fill('Generated reply from local viewer'));await bound(clickChatPost(viewer.p));await bound(host.p.waitForFunction(()=>document.querySelector('#room-timeline')?.textContent.includes('Generated reply from local viewer')));await bound(viewer.p.evaluate(()=>scrollBy(0,500)));await bound(assertPausedViewer(viewer.p));checks.realPeerChatAndNoAutoplay=true;
  stage='reload';await bound(viewer.p.reload());await bound(ready(viewer.p));const reload=await bound(assertPausedViewer(viewer.p));assert.equal(reload.welcome.role,'viewer');assert.deepEqual(await bound(sessionFingerprint(viewer.p,ip.get('room'))),sessionBefore,'same session storage on reload');checks.reloadViewer=true;
  if (correction) {
   stage = 'fixture-publish';
@@ -152,7 +153,7 @@ try{
  const stoppedJoin=await bound(assertPausedViewer(fresh.p));
  assert.equal(stoppedJoin.welcome?.role,'viewer');
  await bound(fresh.p.locator('#chat-text').fill('Generated reply after the tab stopped sharing'));
- await bound(fresh.p.click('#chat-send'));
+ await bound(clickChatPost(fresh.p));
  await bound(host.p.getByText('Generated reply after the tab stopped sharing',{exact:true}).waitFor());
  await bound(ready(viewer.p));checks.stoppedShareAdmitsGuestsToChat=true;
  }

@@ -1,3 +1,4 @@
+import {clickChatPost} from './test-nickname.mjs';
 import {readBrowserRenditionCode,allowedRenditionCodeRequest} from './rendition-browser-assets.mjs';
 import {OWNED_RESOURCE_INPUTS} from './owned-resource-inputs.mjs';
 import {PAGE_ASSETS} from '../photo-assets.mjs';
@@ -253,7 +254,7 @@ try {
 
   stage='image-and-content';
   await viewer.waitForFunction(()=>{const i=document.querySelector('li[data-entry-type="image"] img[src], li[data-entry-type="clip"] img[data-video-poster][src]');return i?.complete&&i.naturalWidth>0},null,{timeout:30000});
-  await host.fill('#chat-text','card-stream-fixture-chat');await host.click('#chat-send');
+  await host.fill('#chat-text','card-stream-fixture-chat');await clickChatPost(host);
   await viewer.locator('li[data-entry-type="text"]').filter({hasText:'card-stream-fixture-chat'}).waitFor({timeout:20000});
   await host.getByLabel('Title',{exact:true}).fill('card-stream-fixture-note');await host.getByLabel('Note',{exact:true}).fill('Fixture editorial text');
   await host.getByRole('button',{name:'Publish note'}).click();

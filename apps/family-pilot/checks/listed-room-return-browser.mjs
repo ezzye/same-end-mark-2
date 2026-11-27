@@ -2,6 +2,7 @@
 // EXPECTED_RELEASE pins both the public manifest and the pages of a live run.
 // RETURN_CONTENT=1 adds local host-only feed restoration.
 // RETURN_LIVE_FEED=1 adds generated native photo and chat to an exact release check.
+import {clickChatPost} from './test-nickname.mjs';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
@@ -109,7 +110,7 @@ const waitFound = (page,selector,text) => page.waitForFunction(({selector,text})
 {selector,text},{timeout:deadline});
 const say = async (page,words) => {
   await page.locator('#chat-text').fill(words);
-  await page.locator('#chat-send').click();
+  await clickChatPost(page);
 };
 const sees = (page,words) => waitFound(page,'#room-timeline > li',words);
 const watchCapture = () => {

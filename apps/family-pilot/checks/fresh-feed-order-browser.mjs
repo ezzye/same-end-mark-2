@@ -1,6 +1,7 @@
 // Baseline reproduction and fixed-release acceptance for the same late-join journey.
 // A private host signs generated fixture cards. The first fresh guest runs the
 // original served bundle and ordinary room UI with no injected page code.
+import {clickChatPost} from './test-nickname.mjs';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
@@ -148,7 +149,7 @@ const card = (page, key) => rows(page).and(page.locator(`[data-entry-type="${kin
 const sees = (page,key) => card(page,key).waitFor({state:'visible',timeout:25000});
 const post = async (page,text) => {
   await page.locator('#chat-text').fill(text);
-  await page.locator('#chat-send').click();
+  await clickChatPost(page);
 };
 const order = (page, clipId) => page.evaluate(({words,kinds,clipId}) =>
   [...document.querySelectorAll('#room-timeline > li[data-entry-type]:not([hidden])')].flatMap(row => {

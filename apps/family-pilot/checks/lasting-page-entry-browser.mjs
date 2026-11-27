@@ -1,3 +1,4 @@
+import {clickChatPost} from './test-nickname.mjs';
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
 import {createControlServer} from '../server.mjs';
@@ -46,7 +47,7 @@ try{
   await peer.waitForFunction(()=>document.querySelector('#chat-status')?.textContent?.includes('1 chat connection ready'));
   await guest.fill('#chat-name','Visitor');
   await guest.fill('#chat-text','Anyone here for the evening?');
-  await guest.click('#chat-send');
+  await clickChatPost(guest);
   await peer.getByText('Anyone here for the evening?',{exact:true}).first().waitFor();
   console.log('PASS Chrome Home owner create/return and viewer-to-viewer chat after owner departure via '+(listed?'opted-in public directory card':'private invitation')+'.');
 }finally{await browser?.close();await service.close();}

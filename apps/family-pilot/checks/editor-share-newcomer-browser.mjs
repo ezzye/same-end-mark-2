@@ -1,6 +1,7 @@
 // A newcomer opens the sharer's link to one Editor post. Scripted gateway, fictional text,
 // two real browser engines on one machine. Not a device, network or editorial acceptance.
 // EDITOR_REPORT=/absolute/private/path.json node checks/editor-share-newcomer-browser.mjs
+import {clickChatPost} from './test-nickname.mjs';
 import assert from 'node:assert/strict';
 import {writeFile} from 'node:fs/promises';
 import {chromium,firefox} from 'playwright';
@@ -96,7 +97,7 @@ try{
  const box=await fresh.evaluate(()=>{const f=document.getElementById('chat-text'),s=document.getElementById('chat-send'),r=f.getBoundingClientRect(),q=s.getBoundingClientRect();const c=document.getElementById('room-composer'),cs=getComputedStyle(c),chain=[];for(let n=c;n&&n!==document.documentElement;n=n.parentElement){const st=getComputedStyle(n),rr=n.getBoundingClientRect();chain.push([n.id||n.tagName,st.position,st.overflowY,st.display,Math.round(rr.top),Math.round(rr.bottom)].join('|'))}return {top:r.top,bottom:r.bottom,sendBottom:q.bottom,height:innerHeight,width:r.width,disabled:s.disabled,pos:cs.position,stickyTop:cs.top,chain,scrollY}});log.messageBox=box;
  assert(box.top>=0&&box.bottom<=box.height&&box.sendBottom<=box.height&&box.width>=150,'message box and Send are on screen without scrolling: '+JSON.stringify(box));
  log.newcomerReads=await fresh.evaluate(()=>[...document.querySelectorAll('[role=status],.small,.notice,summary,button,h2,label')].filter(e=>{const r=e.getBoundingClientRect(),st=getComputedStyle(e);return r.width>0&&r.height>0&&st.visibility!=='hidden'&&!e.closest('#room-timeline')}).map(e=>(e.tagName+': '+e.textContent.trim().replace(/\s+/g,' ')).slice(0,170)).filter((t,i,a)=>t.length>8&&a.indexOf(t)===i));
- await fresh.locator('#chat-text').fill('Evening all, just arrived.');await fresh.locator('#chat-send').click();
+ await fresh.locator('#chat-text').fill('Evening all, just arrived.');await clickChatPost(fresh);
  await host.waitForFunction(()=>[...document.querySelectorAll('#room-timeline li')].some(e=>e.textContent.includes('Evening all, just arrived.')),null,{timeout:30000});log.checks.phoneMessageBoxInReach=true;
  // Inspect the real post body and sticky composer at two phone-sized viewport heights.
  await fresh.locator('#chat-text').fill('Draft survives reading and resizing');

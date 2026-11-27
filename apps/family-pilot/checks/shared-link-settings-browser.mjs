@@ -1,5 +1,6 @@
 // Run in family-pilot with the built app. PILOT_REPORT must be a fresh private path.
 // Two ordinary local peers exercise the host setting from a member's Share dialog.
+import {clickChatPost} from './test-nickname.mjs';
 import assert from 'node:assert/strict';
 import {createHash, randomBytes} from 'node:crypto';
 import {open} from 'node:fs/promises';
@@ -46,7 +47,7 @@ try{
  await (await reveal(viewer,'invite-input')).fill(invite);await viewer.click('#join');
  await viewer.waitForFunction(()=>document.querySelector('#chat-status')?.textContent.startsWith('1 chat connection'));
  const post='A good save just before half-time.';
- await viewer.fill('#chat-text',post);await viewer.click('#chat-send');
+ await viewer.fill('#chat-text',post);await clickChatPost(viewer);
  await host.locator('#room-timeline').getByText(post,{exact:true}).first().waitFor();
  const share=viewer.locator('#room-timeline li').filter({hasText:post}).getByRole('button',{name:/share/i}).first();
  const revoke = await reveal(host,'direct-links-revoke');

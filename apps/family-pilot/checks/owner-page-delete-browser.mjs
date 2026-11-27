@@ -1,4 +1,5 @@
 // Only the two rooms named and created by this run can be deleted. Both use a fresh owner profile.
+import {clickChatPost} from './test-nickname.mjs';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {chromium} from 'playwright';
@@ -45,7 +46,7 @@ try {
     assert.equal(url.origin,origin);
     assert.ok(match,'Expected a compact private room invitation');
     await page.fill('#chat-text','A saved note for '+suffix);
-    await page.click('#chat-send');
+    await clickChatPost(page);
     await page.locator('#room-timeline > li:visible').getByText('A saved note for '+suffix,{exact:true}).first().waitFor();
     owned.set(match[1],name);
     return {id:match[1],name,invitation,page,word:'A saved note for '+suffix};

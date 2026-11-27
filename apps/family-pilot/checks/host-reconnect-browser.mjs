@@ -1,5 +1,6 @@
 // The same visible text-room journey runs against loopback or an explicitly pinned release.
 // Only the host's coordinator connection is interrupted. No network interface is changed.
+import {clickChatPost} from './test-nickname.mjs';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {writeFile} from 'node:fs/promises';
@@ -32,7 +33,7 @@ const saw = (page, words) => waitFor(page, text =>
   [...document.querySelectorAll('#room-timeline > li')].some(row => row.textContent.includes(text)), words);
 const send = async (page, text) => {
   await page.locator('#chat-text').fill(text);
-  await page.locator('#chat-send').click();
+  await clickChatPost(page);
 };
 const status = (page, text, timeout) => waitFor(page, expected =>
   document.querySelector('#room-status')?.textContent === expected, text, timeout);
@@ -203,7 +204,7 @@ try {
     }
     await chatReady(host);
     await chatReady(guest);
-    await host.locator('#chat-send').click();
+    await clickChatPost(host);
     await saw(guest, draft);
     await send(guest, guestReply);
     await saw(host, guestReply);

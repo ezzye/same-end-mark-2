@@ -1,4 +1,5 @@
 // A private three-browser journey over the actual control and WebRTC paths.
+import {chooseTestNickname,clickChatPost} from './test-nickname.mjs';
 import assert from 'node:assert/strict';
 import {createHash, randomUUID} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
@@ -74,12 +75,13 @@ async function open(page,url){
   if(release)assert.equal(await page.locator('meta[name=same-end-source-commit]').getAttribute('content'),release);
 }
 async function attach(page, words, file) {
+  await chooseTestNickname(page);
   await page.locator('#chat-text').fill(words);
   const chooser = page.waitForEvent('filechooser');
   await page.locator('#post-add').click();
   await (await chooser).setFiles(file);
   await status(page,'Attached: '+file.name);
-  await page.locator('#chat-send').click();
+  await clickChatPost(page);
 }
 async function removeFixture(){
   const management = await contexts[0].newPage();

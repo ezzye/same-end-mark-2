@@ -1,3 +1,4 @@
+import {clickChatPost} from './test-nickname.mjs';
 import {OWNED_RESOURCE_INPUTS} from './owned-resource-inputs.mjs';
 // Generated screen and tone only. Explicit P2P clip selection; no personal capture.
 import assert from 'node:assert/strict';
@@ -73,7 +74,7 @@ const cards=p=>p.locator('#room-timeline > li[data-entry-type="clip"][data-clip-
 const action=(p,name)=>cards(p).first().locator(`[data-action="${name}"]`);
 const diagnostics=p=>p.evaluate(()=>JSON.parse(document.querySelector('#diagnostics').textContent));
 const ready=(p,count)=>p.waitForFunction(count=>document.querySelector('#chat-status').textContent.startsWith(count+' chat connection')&&!document.querySelector('#chat-send').disabled&&clipProbe.sockets.at(-1)?.readyState===WebSocket.OPEN,count,{timeout:30000});
-async function say(p,text,count){await p.fill('#chat-text',text);await p.click('#chat-send');await p.waitForFunction(({text,count})=>[...document.querySelectorAll(document.querySelector('#room-timeline')?'#room-timeline > li[data-entry-type="text"]':'#chat-entries > p')].some(e=>e.textContent.includes(text)&&e.textContent.toLowerCase().includes('accepted by '+count)),{text,count},{timeout:20000});}
+async function say(p,text,count){await p.fill('#chat-text',text);await clickChatPost(p);await p.waitForFunction(({text,count})=>[...document.querySelectorAll(document.querySelector('#room-timeline')?'#room-timeline > li[data-entry-type="text"]':'#chat-entries > p')].some(e=>e.textContent.includes(text)&&e.textContent.toLowerCase().includes('accepted by '+count)),{text,count},{timeout:20000});}
 async function playback(p){await action(p,'play').click();await p.bringToFront();await p.waitForFunction(()=>{const v=document.querySelector('#clip-player');return v.currentTime>.5&&!v.paused&&v.getVideoPlaybackQuality().totalVideoFrames>5},null,{timeout:30000});await p.evaluate(async()=>{const v=document.querySelector('#clip-player'),c=new AudioContext(),a=c.createAnalyser();a.fftSize=2048;c.createMediaElementSource(v).connect(a);a.connect(c.destination);await c.resume();window.clipTone={c,a}});let rms=0;for(let i=0;i<30;i++){rms=Math.max(rms,await p.evaluate(()=>{const b=new Float32Array(clipTone.a.fftSize);clipTone.a.getFloatTimeDomainData(b);return Math.sqrt(b.reduce((n,v)=>n+v*v,0)/b.length)}));if(rms>.001)break;await wait(100)}assert(rms>.001,'decoded generated speech audio');observations.push({decodedSpeechRms:rms})}
 try{
  if(control){

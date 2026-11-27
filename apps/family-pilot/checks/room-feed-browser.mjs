@@ -1,3 +1,4 @@
+import {clickChatPost} from './test-nickname.mjs';
 import {OWNED_RESOURCE_INPUTS} from './owned-resource-inputs.mjs';
 // Generated media and synthetic text only. Four isolated contexts on one Mac.
 import assert from 'node:assert/strict';
@@ -31,7 +32,7 @@ const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const bounded=async(promise,ms=15000)=>{let timer;try{return await Promise.race([promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Deadline exceeded')),ms)})])}finally{clearTimeout(timer)}};
 const snap=page=>page.evaluate(()=>{const s=window.sameEndPilotTest.snapshot();return {frames:s.presentedFrames,time:s.playhead,objects:s.receivedObjects,errors:s.errors.length}});
 const entry=(page,text)=>page.locator('#room-timeline > li[data-entry-type="text"]').filter({hasText:text});
-async function send(page,text){await page.fill('#chat-text',text);await page.click('#chat-send');}
+async function send(page,text){await page.fill('#chat-text',text);await clickChatPost(page);}
 async function join(page,invite,forwarding=true,picture=true){await page.fill('#invite-input',invite);await page.locator('#forwarding').setChecked(forwarding);await page.click('#join');await page.waitForFunction(()=>{const s=window.sameEndPilotTest.snapshot();return s.joined||s.errors.length>0},null,{timeout:20000});assert(await page.evaluate(()=>window.sameEndPilotTest.snapshot().joined),'joined before playback');if(picture){await page.click('#play');await page.waitForFunction(()=>window.sameEndPilotTest.snapshot().presentedFrames>20,null,{timeout:45000})}else await page.waitForFunction(()=>window.sameEndPilotTest.snapshot().joined&&!document.querySelector('#chat-send').disabled,null,{timeout:20000});}
 try{
  await bounded(new Promise((resolve,reject)=>{control.server.once('error',reject);control.server.listen(0,'127.0.0.1',resolve)}));

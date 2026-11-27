@@ -15,6 +15,12 @@ type TabsOptions = {
   peopleHeading: HTMLElement;
   inRoomLabel: HTMLElement;
   requests: HTMLElement;
+  hereSection: HTMLElement;
+  hereList: HTMLElement;
+  hereQuiet: HTMLElement;
+  /** Who is in the room by the name they post under, or null outside a room. */
+  here(): {named: string[]; quiet: number} | null;
+  quietLabel(people: number): string;
   /** 'entry' | 'board' | 'room', as the page body states it. */
   view(): string | undefined;
   inRoom(): boolean;
@@ -41,6 +47,21 @@ export function createAppTabs(options: TabsOptions) {
     return options.view() === 'entry' ? 'room' : 'home';
   }
 
+  let shownHere = '';
+  function showHere() {
+    const here = people.open ? options.here() : null;
+    const signature = JSON.stringify(here);
+    if (signature === shownHere) return;
+    shownHere = signature;
+    options.hereSection.hidden = !here || !(here.named.length || here.quiet);
+    options.hereList.replaceChildren?.(...(here?.named ?? []).map(name => {
+      const item = document.createElement('li');
+      item.textContent = name;
+      return item;
+    }));
+    options.hereQuiet.textContent = here?.quiet ? options.quietLabel(here.quiet) : '';
+  }
+
   function sync() {
     const front = people.open ? people : home.open ? home : null;
     if (front && nav.parentNode !== front) front.append?.(nav);
@@ -54,6 +75,7 @@ export function createAppTabs(options: TabsOptions) {
     options.requests.hidden = !(inRoom && options.hosting());
     const label = inRoom ? options.peopleLabel() : tabsCopy.nobody;
     if (options.inRoomLabel.textContent !== label) options.inRoomLabel.textContent = label;
+    showHere();
   }
 
   function select(tab: Tab, opener?: HTMLElement) {
@@ -106,6 +128,7 @@ export function createAppTabs(options: TabsOptions) {
     select,
     sync,
     current,
+    refreshPeople:showHere,
     waiting(count: number) {
       badge.hidden = !count;
       badge.textContent = count ? String(count) : '';

@@ -1,3 +1,4 @@
+import {clickChatPost} from './test-nickname.mjs';
 import assert from 'node:assert/strict';
 import {observation, passiveCheckpoint, requirePost, playPost, assertNoPlaySinceNavigation, decodedAudioEvidence} from './social-feed-journey-observer.mjs';
 
@@ -18,7 +19,7 @@ export async function runFeedRepliesCase(ctx) {
  const parentText='This generated pattern is our connection check. Tell us whether the picture and tone work for you.';
  step('ordinary-member-post');
  await host.fill('#chat-name','Trial host');await viewer.fill('#chat-name','Trial viewer');
- await passiveCheckpoint(viewer,'member post arrival',async()=>{await host.fill('#chat-text',parentText);await host.click('#chat-send');await wait(viewer,text=>[...document.querySelectorAll('#room-timeline li[data-entry-type="text"]')].some(e=>e.textContent.includes(text)),parentText)},500);
+ await passiveCheckpoint(viewer,'member post arrival',async()=>{await host.fill('#chat-text',parentText);await clickChatPost(host);await wait(viewer,text=>[...document.querySelectorAll('#room-timeline li[data-entry-type="text"]')].some(e=>e.textContent.includes(text)),parentText)},500);
  const parentRow=viewer.locator('#room-timeline li[data-entry-type="text"]').filter({hasText:parentText});assert.equal(await parentRow.count(),1);
  const chatKey=await parentRow.locator('section.inline-replies').getAttribute('data-reply-parent');assert.equal(JSON.parse(chatKey)[0],'text');
  const visitorReply='I have joined. I will press Play to check the generated picture and tone.';
@@ -65,7 +66,7 @@ export async function runFeedRepliesCase(ctx) {
  await screenshot(viewer,'missing-reply');result.checks.unavailableParentReplyVisible=true;
  step('draft-parent-eviction');
  const evictionText='An earlier discussion can leave the bounded feed while a reply is still being written.';
- await host.fill('#chat-text',evictionText);await host.click('#chat-send');await wait(viewer,text=>[...document.querySelectorAll('#room-timeline li[data-entry-type="text"]')].some(e=>e.textContent.includes(text)),evictionText);
+ await host.fill('#chat-text',evictionText);await clickChatPost(host);await wait(viewer,text=>[...document.querySelectorAll('#room-timeline li[data-entry-type="text"]')].some(e=>e.textContent.includes(text)),evictionText);
  const evictionRow=viewer.locator('#room-timeline li[data-entry-type="text"]').filter({hasText:evictionText});assert.equal(await evictionRow.count(),1);
  const evictionKey=await evictionRow.locator('section.inline-replies').getAttribute('data-reply-parent'),evictionSection=await open(viewer,evictionKey),evictionDraft='Please keep this unfinished reply available even if the original post leaves the feed.';
  await evictionSection.locator('textarea').fill(evictionDraft);
@@ -74,7 +75,7 @@ export async function runFeedRepliesCase(ctx) {
  // Pace below the existing 10-per-second send/receive limit. No synthetic ACKs.
  await passiveCheckpoint(viewer,'history rollover while composing',async()=>{
   for(let i=0;i<205;i++){
-   await host.fill('#chat-text',`Generated history check ${i+1}: a complete ordinary test message.`);await host.click('#chat-send');
+   await host.fill('#chat-text',`Generated history check ${i+1}: a complete ordinary test message.`);await clickChatPost(host);
    assert.equal(await host.locator('#chat-text').inputValue(),'','history post must actually queue');await host.waitForTimeout(160);
   }
   await wait(viewer,()=>document.querySelector('.missing-replies')?.contains(window.__evictedReplyInput),undefined,20000);

@@ -1,4 +1,5 @@
 /** Local Chrome owner -> native Electron keeper -> fresh Chrome viewer. Uses only temporary profiles and synthetic text. */
+import {clickChatPost} from './test-nickname.mjs';
 import assert from 'node:assert/strict';
 import {mkdtemp,rm,mkdir,readFile,writeFile} from 'node:fs/promises';
 import {join,resolve} from 'node:path';
@@ -69,7 +70,7 @@ try{
   invite=await ownerPage.inputValue('#invite-output');room=new URL(invite).hash.slice('#go='.length).split('.')[0];
   assert.match(room,/^[A-Za-z0-9_-]{22}$/);
   stage='owner posts';
-  await ownerPage.fill('#chat-name','Room owner');await ownerPage.fill('#chat-text',fixture);await ownerPage.click('#chat-send');
+  await ownerPage.fill('#chat-name','Room owner');await ownerPage.fill('#chat-text',fixture);await clickChatPost(ownerPage);
   await wait(async()=>{const r=await fetch(base+'api/page',{method:'POST',body:JSON.stringify({action:'head',roomId:room}),headers:{'content-type':'application/json'}});return (await r.json()).revision>=2;},'Owner post missing from coordinator');
   stage='keeper attaches';
   ({launch:native,page:keeperPage}=await launchKeeper(base));

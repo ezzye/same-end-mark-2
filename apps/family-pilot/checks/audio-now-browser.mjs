@@ -1,3 +1,4 @@
+import {clickChatPost} from './test-nickname.mjs';
 import {readBrowserRenditionCode,allowedRenditionCodeRequest} from './rendition-browser-assets.mjs';
 // REVIEW-ONLY driver. Root must pin the built checkout and browser and supply its
 // sole-CFT preflight and input freeze. The owned-memory guard below is mandatory. Run once from apps/family-pilot; never runs providers.
@@ -285,7 +286,7 @@ try{
  });
  await check('audio-pc-failure-and-chat',async()=>{
   const counts=await viewer.evaluate(()=>{const p=audioNowProbe,a=p.pcs.filter(x=>x.kind==='audio'&&x.pc.connectionState==='connected'),b=p.pcs.filter(x=>x.kind==='base'&&x.pc.connectionState==='connected'),last=p.verifiedAppends.at(-1);if(a.length!==1||b.length!==1||!last)throw Error('expected peers and verified prior audio');const result={audio:a.length,base:b.length,prior:p.pcs.length,binary:p.receivedBinary,verified:p.verifiedAppendCount,epoch:last.epochId,sequence:last.sequence};a[0].pc.close();return result});
-  await host.fill('#chat-text','Generated recovery message');await host.click('#chat-send');await viewer.locator('li[data-entry-type="text"]').filter({hasText:'Generated recovery message'}).waitFor({timeout:Math.min(20000,remaining())});
+  await host.fill('#chat-text','Generated recovery message');await clickChatPost(host);await viewer.locator('li[data-entry-type="text"]').filter({hasText:'Generated recovery message'}).waitFor({timeout:Math.min(20000,remaining())});
   await wait(viewer,n=>audioNowProbe.pcs.length>n&&audioNowProbe.pcs.some(x=>x.kind==='audio'&&x.pc.connectionState==='connected')&&!document.querySelector('#chat-send').disabled,counts.prior,35000);
   await wait(viewer,x=>audioNowProbe.receivedBinary>x.binary&&audioNowProbe.verifiedAppendCount>x.verified&&audioNowProbe.verifiedAppends.some(a=>a.epochId===x.epoch&&a.sequence>x.sequence),counts,30000);
   await viewer.click('#programme-back-live');await wait(viewer,()=>!document.querySelector('#programme-live-audio').paused,null,25000);observations.recovery={baseChatContinued:true,newAudioConnection:true,newVerifiedAppend:true,tone:await proveTone(viewer,'programme-live-audio')};

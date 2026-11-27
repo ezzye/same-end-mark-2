@@ -1,5 +1,6 @@
 // PREPARED ONLY: local synthetic member chat; requires independent review and fresh owned-resource clearance.
 // One local browser, two isolated contexts. No real programme, provider, external write or browser launch by this file's preparation.
+import {clickChatPost} from './test-nickname.mjs';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {readFile,writeFile,readdir} from 'node:fs/promises';
@@ -35,7 +36,7 @@ async function stateFor(page,room){return page.evaluate(async room=>{
  },room)}
 async function awaitState(page,room,predicate){const end=Date.now()+Math.min(20000,remain());while(Date.now()<end){const row=await bound(stateFor(page,room),4000);if(row&&predicate(row))return row;await new Promise(resolve=>setTimeout(resolve,100))}throw Error('IndexedDB state did not settle before deadline')}
 const rows=(page,text)=>page.locator('li[data-entry-type="text"]').filter({has:page.locator('p.card-body > span').filter({hasText:text})});
-const clickPost=async(page,text)=>{await bound(page.locator('#chat-text').fill(text));await bound(page.locator('#chat-send').click())};
+const clickPost=async(page,text)=>{await bound(page.locator('#chat-text').fill(text));await bound(clickChatPost(page))};
 const hasExact=async(page,text)=>{await bound(page.waitForFunction(text=>[...document.querySelectorAll('li[data-entry-type="text"] > p.card-body > span')].filter(e=>e.textContent===text).length===1,text,{timeout:Math.min(25000,remain())}))};
 try{
  stage='hash-inputs';files=[...new Set([...await bound(walk('src')),...await bound(walk('dist')),...(await bound(readdir('.'))).filter(n=>n.endsWith('.mjs')||n.endsWith('.mts')),...await bound(walk('infra')),'index.html','package-lock.json','checks/member-retention-native-browser.mjs','checks/direct-room-native-case.mjs','checks/direct-owned-acquire.mjs','checks/direct-network-policy.mjs','checks/direct-deadline.mjs','checks/direct-cleanup.mjs',...OWNED_RESOURCE_INPUTS,executablePath,process.execPath])];before=await bound(hashes());

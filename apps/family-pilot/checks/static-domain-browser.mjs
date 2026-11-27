@@ -1,3 +1,4 @@
+import {clickChatPost} from './test-nickname.mjs';
 import {OWNED_RESOURCE_INPUTS} from './owned-resource-inputs.mjs';
 // Pre-cutover only: locally fulfill reviewed Pages bytes at www.sameend.com.
 // DNS, TLS, Pages headers and frame-ancestors are deliberately NOT tested here.
@@ -23,7 +24,7 @@ const digestFiles=async paths=>Object.fromEntries(await Promise.all(paths.map(as
 const contentType=path=>({'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.wasm':'application/wasm','.woff2':'font/woff2','.json':'application/json','.bin':'application/octet-stream','.onnx':'application/octet-stream'}[extname(path)]||'application/octet-stream');
 const ready=p=>p.waitForFunction(()=>document.querySelector('#chat-status')?.textContent.startsWith('1 chat connection')&&!document.querySelector('#chat-send')?.disabled&&probe.sockets.at(-1)?.readyState===WebSocket.OPEN&&probe.channels.some(c=>c.label.includes('room-chat')&&c.readyState==='open'),null,{timeout:20000});
 const row=(p,t)=>p.locator('#room-timeline > li[data-entry-type="text"]').filter({hasText:t});
-async function send(p,t){await call(()=>p.fill('#chat-text',t));await call(()=>p.click('#chat-send'));await call(()=>p.waitForFunction(t=>[...document.querySelectorAll('#room-timeline > li[data-entry-type="text"]')].some(e=>e.textContent.includes(t)&&e.textContent.toLowerCase().includes('accepted by 1')),t,{timeout:15000}));}
+async function send(p,t){await call(()=>p.fill('#chat-text',t));await call(()=>clickChatPost(p));await call(()=>p.waitForFunction(t=>[...document.querySelectorAll('#room-timeline > li[data-entry-type="text"]')].some(e=>e.textContent.includes(t)&&e.textContent.toLowerCase().includes('accepted by 1')),t,{timeout:15000}));}
 try {
  assert.equal(env.PILOT_DOMAIN_PREFLIGHT,'1','explicit preflight required');
  assert(isAbsolute(env.PILOT_PAGES_DIR||'')&&isAbsolute(env.PILOT_BROWSER||'')&&env.PILOT_VERSION&&isAbsolute(reportPath||''),'absolute paths and browser version required');
