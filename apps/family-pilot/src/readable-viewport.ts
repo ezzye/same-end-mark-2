@@ -30,12 +30,19 @@ export function readableViewport(container:HTMLElement, intersect=true, exempt?:
   if(rect.height>0&&rect.top<=visualTop+1&&rect.bottom>visualTop)top=Math.max(top,Math.min(bottom,rect.bottom));
  }
  const occlusions:Rectangle[]=[];
- const streamControls=doc?.getElementById?.('stream-primary-controls');
- if(streamControls&&streamControls!==exempt&&!(exempt&&streamControls.contains?.(exempt))){
-  const controlStyle=view?.getComputedStyle?.(streamControls),rect=streamControls.getBoundingClientRect();
-  if(controlStyle?.position==='fixed'&&controlStyle.display!=='none'&&controlStyle.visibility!=='hidden'&&controlStyle.visibility!=='collapse'&&controlStyle.opacity!=='0'&&validRectangle(rect)){
-   const clipped=intersection(rect,{top,bottom,left,right});if(area(clipped)>0)occlusions.push(clipped);
-  }
+ const tabs=doc?.getElementById?.('se-tabs');
+ const fixedControls=[tabs,doc?.getElementById?.('stream-primary-controls'),
+  doc?.querySelector?.('.grid-playing:not([hidden])'),doc?.getElementById?.('message')];
+ for(const control of fixedControls){
+  if(!control||control===exempt||exempt&&control.contains?.(exempt))continue;
+  const style=view?.getComputedStyle?.(control);
+  if(style?.position!=='fixed'||style.display==='none'||style.visibility==='hidden'||style.visibility==='collapse'||style.opacity==='0')continue;
+  const rect=control.getBoundingClientRect();
+  if(!validRectangle(rect))continue;
+  const clipped=intersection(rect,{top,bottom,left,right});
+  if(area(clipped)<=0)continue;
+  if(control===tabs&&clipped.left<=left+1&&clipped.right>=right-1&&clipped.bottom>=bottom-1)bottom=clipped.top;
+  else occlusions.push(clipped);
  }
  const composer=doc?.getElementById?.('room-composer');
  if(composer&&composer!==exempt&&!(exempt&&composer.contains?.(exempt))){

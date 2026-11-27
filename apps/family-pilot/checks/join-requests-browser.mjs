@@ -242,6 +242,7 @@ try {
   await ask(refused,'Test guest Two');
   await refused.close();
   const noticePlural = host.getByRole('button',{name:'2 people are asking to join',exact:true});
+  await host.getByRole('button',{name:'People, 2 requests waiting',exact:true}).waitFor(eventually);
   await noticePlural.waitFor(eventually);
   await host.setViewportSize({width:390,height:844});
   await mobileReadability(host,'dark');

@@ -129,7 +129,7 @@ body.room-story:not(.room-host) #clips-panel{background:transparent;padding:0}
 /* Stream toolbar */
 #watch-stage,body.room-story #watch-stage{background:transparent;border:0;padding:4px 0;margin:0 0 6px}
 .stream-toolbar{display:flex;flex-wrap:wrap;gap:8px}
-#stream-primary-controls{position:fixed;right:max(8px,env(safe-area-inset-right));bottom:max(var(--stream-controls-bottom,8px),env(safe-area-inset-bottom));z-index:6;display:flex;flex-wrap:wrap;justify-content:flex-end;gap:6px;width:max-content;max-width:calc(100vw - 16px);padding:6px;background:var(--dugout);border:1px solid var(--touchline);border-radius:10px;box-shadow:0 4px 18px #0008}
+#stream-primary-controls{position:fixed;right:max(8px,env(safe-area-inset-right));bottom:max(var(--stream-controls-bottom,8px),calc(var(--se-tabs-clearance) + 8px));z-index:6;display:flex;flex-wrap:wrap;justify-content:flex-end;gap:6px;width:max-content;max-width:calc(100vw - 16px);padding:6px;background:var(--dugout);border:1px solid var(--touchline);border-radius:10px;box-shadow:0 4px 18px #0008}
 #stream-primary-controls[data-flow="true"]{position:static;box-shadow:none}
 #stream-primary-controls button{margin:0}
 #stream-primary-controls #stream-sound-choice-jump{flex-basis:100%;min-height:48px;background:var(--signal);color:var(--pitch);border-color:var(--signal);font-weight:700;white-space:normal}
@@ -356,11 +356,11 @@ body.room-story #room-timeline[data-grid]>li[data-grid-kind="chat"]>button,body.
 .grid-fresh{position:absolute;top:-7px;right:-7px;min-width:18px;height:18px;padding:0 5px;box-sizing:border-box;border-radius:9px;background:var(--signal);color:#19161a;font:700 11px/18px var(--body)}
 @media(pointer:coarse){:is(.grid-number,.grid-step){min-width:42px;height:42px}}
 /* What is playing, on another page: a chip in the corner, never in the page. */
-.grid-playing{position:fixed;right:16px;bottom:16px;z-index:25;margin:0;padding:0 16px;min-height:44px;border-radius:999px;border:0;background:var(--u-btn,var(--signal));color:#19161a;font:700 14px/1 var(--body);box-shadow:0 6px 20px #0005}
+.grid-playing{position:fixed;right:max(16px,env(safe-area-inset-right));bottom:calc(var(--se-tabs-clearance) + 8px);z-index:25;margin:0;padding:0 16px;min-height:44px;border-radius:999px;border:0;background:var(--u-btn,var(--signal));color:#19161a;font:700 14px/1 var(--body);box-shadow:0 6px 20px #0005}
 .grid-playing[hidden]{display:none}
 /* Lines above the feed keep their space, and a notice floats, so neither pushes the page down. */
 body.room-story #room-presence>span{display:block;min-height:1.55em}
-body.room-story #message.notice{position:fixed;left:12px;right:12px;bottom:12px;z-index:30;margin:0 auto;max-width:640px;box-shadow:0 6px 24px rgba(0,0,0,.4)}
+body.room-story #message.notice{position:fixed;left:max(12px,env(safe-area-inset-left));right:max(12px,env(safe-area-inset-right));bottom:calc(var(--se-tabs-clearance) + var(--se-playing-space,0px) + 8px);z-index:30;margin:0 auto;max-width:640px;max-height:35dvh;overflow:auto;box-shadow:0 6px 24px rgba(0,0,0,.4)}
 @media(max-width:519px){.grid-head{grid-template-columns:minmax(0,1fr);margin-bottom:10px}.grid-head .grid-pager{width:100%;justify-content:space-between}.grid-pager,.grid-numbers{gap:3px}.grid-gap{width:12px}.grid-pager :is(.grid-number,.grid-step){min-width:34px;padding-inline:5px}body.room-story #room-timeline[data-grid]>li.story-card.story-card{padding:10px 12px 10px 50px}body.room-story #room-timeline[data-grid]>li.story-card.story-card::before{left:10px}}
 @media(max-width:699px){#room-feed .composer{display:flex;flex-wrap:wrap;padding:8px}#room-feed .composer label{font-size:0;gap:0}#room-feed .composer label input{font-size:16px}#room-feed .composer .composer-name{flex:1 0 100%}#room-feed .composer .composer-text{flex:1 1 140px}#room-feed .composer #chat-send{flex:0 1 auto;max-width:100%}}
 @media(min-width:700px) and (max-width:1099px){#room-feed .composer{grid-template-columns:180px minmax(0,1fr) auto}#room-feed .composer .composer-name{grid-column:auto}}
@@ -633,19 +633,24 @@ button:focus-visible,a:focus-visible,input:focus-visible,summary:focus-visible{o
 body header.se-header,body.room-story header.se-header{margin:0;padding:0;min-height:70px;display:flex;align-items:center;flex-wrap:nowrap;border-bottom:1px solid var(--touchline);gap:24px}
 body.tuning-in header.se-header,body.invite-failed header.se-header{display:none}
 .se-brand{display:inline-flex;align-items:center;gap:6px;font:800 31px/.9 var(--cond);letter-spacing:-.045em}.se-brand b{color:var(--u-accent)}.se-mark{color:var(--signal);flex:none}
-.se-tabs{position:fixed;z-index:40;left:50%;bottom:calc(14px + env(safe-area-inset-bottom));transform:translateX(-50%);display:flex;flex-direction:column;align-items:center;gap:6px;margin:0;max-width:calc(100% - 24px)}
+/* Leave one shared space for the fixed navigation, including the device inset. */
+:root{--se-tabs-gap:14px;--se-tabs-row-height:56px;--se-tabs-clearance:calc(var(--se-tabs-gap) + var(--se-tabs-row-height) + env(safe-area-inset-bottom) + var(--se-tabs-status-space,0px));scroll-padding-bottom:calc(var(--se-tabs-clearance) + 8px)}
+:root:has(#se-tabs-status:not(:empty)){--se-tabs-status-space:calc(4rem + 6px)}
+:root:has(body:is(.tuning-in,.invite-failed)){--se-tabs-clearance:env(safe-area-inset-bottom)}
+body:has(.grid-playing:not([hidden])){--se-playing-space:52px}
+.se-tabs{position:fixed;z-index:40;left:50%;bottom:calc(var(--se-tabs-gap) + env(safe-area-inset-bottom));transform:translateX(-50%);display:flex;flex-direction:column;align-items:center;gap:6px;margin:0;max-width:calc(100% - 24px)}
 .se-tabs-row{display:flex;gap:4px;padding:5px;border:1px solid var(--touchline);border-radius:999px;background:var(--paper);box-shadow:0 6px 22px rgb(0 0 0/.16)}
-body .se-tabs button{position:relative;min-height:44px;min-width:84px;margin:0;padding:0 18px;border:0;border-radius:999px;background:none;color:var(--muted);font-weight:700}
+body .se-tabs button{position:relative;min-height:44px;min-width:84px;margin:0;padding:0 18px;border:0;border-radius:999px;background:none;color:var(--muted);font-weight:700;white-space:nowrap}
 body .se-tabs button[aria-current=page]{background:var(--floodlight);color:var(--pitch)}
 .se-tab-badge{position:absolute;top:3px;right:8px;min-width:19px;padding:0 5px;border-radius:999px;background:var(--signal);color:#211e22;font-size:.72rem;line-height:19px;text-align:center}
 .se-tab-badge[hidden],#se-tabs-status:empty{display:none}
-#se-tabs-status{margin:0;padding:8px 14px;border:1px solid var(--touchline);border-radius:12px;background:var(--paper);color:var(--floodlight);font-size:.9rem;text-align:center}
+#se-tabs-status{margin:0;padding:8px 14px;max-block-size:4rem;overflow:auto;border:1px solid var(--touchline);border-radius:12px;background:var(--paper);color:var(--floodlight);font-size:.9rem;text-align:center}
 body.tuning-in .se-tabs,body.invite-failed .se-tabs{display:none}
-body,body.room-story{padding-bottom:calc(96px + env(safe-area-inset-bottom))}
-#room-home-dialog,#people-dialog{padding-bottom:calc(96px + env(safe-area-inset-bottom))}
+body,body.room-story{padding-bottom:calc(var(--se-tabs-clearance) + 24px)}
+#room-home-dialog,#people-dialog{padding-bottom:calc(var(--se-tabs-clearance) + 24px)}
 #people-dialog{width:min(560px,100%);border:1px solid var(--touchline);border-radius:16px;background:var(--pitch);color:var(--floodlight)}
 #people-dialog h2{margin-top:0}
-@media(max-width:600px){.se-tabs{left:0;right:0;bottom:0;transform:none;max-width:none;align-items:stretch}.se-tabs-row{justify-content:space-around;border-radius:0;border-width:1px 0 0;padding:6px 8px calc(6px + env(safe-area-inset-bottom));box-shadow:none}#se-tabs-status{margin:0 12px}body .se-tabs button{flex:1}#people-dialog{width:100%;max-width:100%;height:100%;max-height:100%;border:0;border-radius:0;margin:0}}
+@media(max-width:600px){:root{--se-tabs-gap:0px;--se-tabs-row-height:57px}.se-tabs{left:0;right:0;bottom:0;transform:none;max-width:none;align-items:stretch}.se-tabs-row{justify-content:space-around;border-radius:0;border-width:1px 0 0;padding:6px max(8px,env(safe-area-inset-right)) calc(6px + env(safe-area-inset-bottom)) max(8px,env(safe-area-inset-left));box-shadow:none}#se-tabs-status{margin:0 12px}body .se-tabs button{flex:1}#people-dialog{width:100%;max-width:100%;height:100%;max-height:100%;border:0;border-radius:0;margin:0}}
 .se-header button{margin:0;border:0;background:none;color:var(--muted);padding:0 12px;font-weight:700}
 body[data-view=entry] .se-board-head [data-view-target=entry]{color:var(--floodlight)}
 .se-header .se-theme{font:600 24px/1 system-ui;border:1px solid var(--touchline);border-radius:50%;width:42px;min-height:42px;padding:0}
@@ -782,7 +787,7 @@ body.room-story #room-rail{padding:0 12px 12px;border-radius:0 0 12px 12px}
 @media (pointer:coarse){.kept-actions summary,#kept-page-controls summary{min-height:44px}}
 </style></head>
 <body>
-<header class="se-header"><div class="se-brand"><svg class="se-mark" viewBox="0 0 40 32" width="40" height="32" aria-hidden="true" fill="none"><g stroke="currentColor" stroke-width="4.5"><rect x="3" y="10" width="20" height="15" rx="5" transform="rotate(-16 13 18)"/><rect x="17" y="6" width="20" height="15" rx="5" transform="rotate(-16 27 14)"/></g></svg><span>same<b>end</b></span></div><nav id="se-tabs" class="se-tabs" aria-label="Screens"><p id="se-tabs-status" role="status" aria-live="polite"></p><div class="se-tabs-row"><button type="button" id="tab-home" data-tab="home" data-view-target="board" aria-controls="room-home-dialog">Home</button><button type="button" data-tab="room" data-view-target="entry">Room</button><button type="button" data-tab="people" aria-haspopup="dialog" aria-controls="people-dialog">People<span id="people-waiting" class="se-tab-badge" hidden></span></button></div></nav><span id="room-status" class="small" role="status">No room joined</span><button type="button" class="se-theme" data-theme-toggle aria-label="Change appearance" title="Change appearance">◐</button></header>
+<header class="se-header"><div class="se-brand"><svg class="se-mark" viewBox="0 0 40 32" width="40" height="32" aria-hidden="true" fill="none"><g stroke="currentColor" stroke-width="4.5"><rect x="3" y="10" width="20" height="15" rx="5" transform="rotate(-16 13 18)"/><rect x="17" y="6" width="20" height="15" rx="5" transform="rotate(-16 27 14)"/></g></svg><span>same<b>end</b></span></div><nav id="se-tabs" class="se-tabs" aria-label="Screens"><p id="se-tabs-status" role="status" aria-live="polite"></p><div class="se-tabs-row"><button type="button" id="tab-home" data-tab="home" data-view-target="board" aria-controls="room-home-dialog">Home</button><button type="button" data-tab="room" data-view-target="entry">Room</button><button type="button" data-tab="people" aria-haspopup="dialog" aria-controls="people-dialog">People<span id="people-waiting" class="se-tab-badge" aria-hidden="true" hidden></span></button></div></nav><span id="room-status" class="small" role="status">No room joined</span><button type="button" class="se-theme" data-theme-toggle aria-label="Change appearance" title="Change appearance">◐</button></header>
 
 <p id="startup-guidance" class="notice" role="status" tabindex="-1">Preparing the app. If this message stays here, refresh the page, update your device and browser, open the invitation in a regular browser, or try another device.</p>
 <button id="startup-retry" type="button" hidden>Try again</button>

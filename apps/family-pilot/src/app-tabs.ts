@@ -1,7 +1,7 @@
 export type Tab = 'home' | 'room' | 'people';
 
 export const tabsCopy = {
-  hostHome: 'Home is closed while you are sharing. Your room stays open.',
+  hostHome: 'Home is unavailable while you are hosting. Your room stays open.',
   nobody: 'Join or start a room to see who is here.',
   waiting: (people: number) => people === 1 ? '1 request waiting' : `${people} requests waiting`,
 } as const;
@@ -32,6 +32,8 @@ export function createAppTabs(options: TabsOptions) {
   const slot = nav.parentNode, next = nav.nextSibling;
   // Optional calls let app-level tests mount this against their partial documents, as unified-entry does.
   const buttons = Array.from(nav.querySelectorAll?.<HTMLButtonElement>('[data-tab]') ?? []);
+  const peopleTab = buttons.find(button => button.dataset.tab === 'people');
+  let peopleOpener: HTMLElement | undefined;
 
   function current(): Tab {
     if (people.open) return 'people';
@@ -54,27 +56,43 @@ export function createAppTabs(options: TabsOptions) {
     if (options.inRoomLabel.textContent !== label) options.inRoomLabel.textContent = label;
   }
 
-  function select(tab: Tab) {
+  function select(tab: Tab, opener?: HTMLElement) {
     status.textContent = '';
-    if (tab !== 'people' && people.open) people.close();
+    const switchFromPeople = tab !== 'people' && people.open;
+    if (switchFromPeople) {
+      peopleOpener = undefined;
+      people.close();
+    }
     if (tab === 'home' && options.inRoom() && options.hosting()) status.textContent = tabsCopy.hostHome;
     if (tab === 'room' && options.inRoom() && home.open) options.resumeRoom();
     if (tab === 'people' && !people.open) {
       if (home.open) options.resumeRoom();
       if (home.open) return sync();
+      peopleOpener = opener;
       people.showModal();
+      sync();
       options.peopleHeading.focus({preventScroll: true});
+      return;
     }
     sync();
+    if (switchFromPeople) opener?.focus({preventScroll: true});
   }
 
   // Capture, so People closes before another controller answers the same press.
   nav.addEventListener?.('click', event => {
     const button = (event.target as Element | null)?.closest?.<HTMLElement>('[data-tab]');
     const tab = button?.dataset.tab;
-    if (tab === 'home' || tab === 'room' || tab === 'people') select(tab);
+    if (tab === 'home' || tab === 'room' || tab === 'people') select(tab, button ?? undefined);
   }, true);
-  people.addEventListener?.('close', sync);
+  people.addEventListener?.('close', () => {
+    sync();
+    if (people.open || !peopleOpener) return;
+    const opener = peopleOpener;
+    peopleOpener = undefined;
+    const fallback = buttons.find(button => button.dataset.tab === current());
+    const target = opener.isConnected && !opener.hidden ? opener : fallback;
+    target?.focus({preventScroll: true});
+  });
   home.addEventListener?.('close', sync);
   if (typeof MutationObserver === 'function') {
     const watch = new MutationObserver(sync);
@@ -91,8 +109,8 @@ export function createAppTabs(options: TabsOptions) {
     waiting(count: number) {
       badge.hidden = !count;
       badge.textContent = count ? String(count) : '';
-      if (count) badge.setAttribute('aria-label', tabsCopy.waiting(count));
-      else badge.removeAttribute('aria-label');
+      if (count) peopleTab?.setAttribute('aria-label', 'People, ' + tabsCopy.waiting(count));
+      else peopleTab?.removeAttribute('aria-label');
     },
   };
 }

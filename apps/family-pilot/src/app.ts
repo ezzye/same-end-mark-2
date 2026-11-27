@@ -4707,6 +4707,7 @@ const homeBrowser = createRoomHome({
  button: $<HTMLButtonElement>('tab-home'), returnButton: $<HTMLButtonElement>('home-return-room'), status: $('home-browse-status'),
  canOpen:()=>role==='viewer',
  onBrowse(){ directorScroll.cancel(); director.veto(); refreshAutomaticAnchoring(); homeDirectory.navigate(); },
+ onClose:appTabs.sync,
  onReturn(){ refreshAutomaticAnchoring(); },
  cancelEntry:()=>cancelPendingRoomEntry(), committing:pendingRoomEntryCommitting,
 });
@@ -4718,7 +4719,7 @@ function showJoinRequests(waiting:number){
  appTabs.waiting(role==='host'?waiting:0);
 }
 $('room-join-requests').onclick=()=>{
- appTabs.select('people');
+ appTabs.select('people',$('room-join-requests'));
  $('join-requests-heading').focus({preventScroll:true});
 };
 const homeDirectory = mountRoomDirectory({

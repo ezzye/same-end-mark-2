@@ -40,7 +40,7 @@ function fixture({role = null, view = 'board'} = {}) {
   });
   const press = tab => nav.emit('click', {target:buttons.find(button => button.dataset.tab === tab)});
   const marked = () => buttons.filter(button => button.getAttribute('aria-current') === 'page').map(button => button.dataset.tab);
-  return {state, tabs, press, marked, header, nav, status, badge, inRoomLabel, requests, peopleHeading};
+  return {state, tabs, press, marked, header, nav, status, badge, inRoomLabel, requests, peopleHeading, peopleTab:buttons[2]};
 }
 
 test('outside a room, Home is the list of rooms and Room is where one is started', () => {
@@ -93,7 +93,7 @@ test('an owner sees requests and their count on People, and is told why Home is 
   page.tabs.waiting(2);
   assert.equal(page.badge.hidden, false);
   assert.equal(page.badge.textContent, '2');
-  assert.equal(page.badge.getAttribute('aria-label'), tabsCopy.waiting(2));
+  assert.equal(page.peopleTab.getAttribute('aria-label'), 'People, '+tabsCopy.waiting(2));
   page.press('people');
   assert.equal(page.requests.hidden, false);
   page.press('home');
@@ -104,7 +104,7 @@ test('an owner sees requests and their count on People, and is told why Home is 
   assert.equal(page.status.textContent, '');
   page.tabs.waiting(0);
   assert.equal(page.badge.hidden, true);
-  assert.equal(page.badge.getAttribute('aria-label'), null);
+  assert.equal(page.peopleTab.getAttribute('aria-label'), null);
 });
 
 test('leaving the room empties People', () => {

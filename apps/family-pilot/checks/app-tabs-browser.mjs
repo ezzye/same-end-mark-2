@@ -2,14 +2,18 @@
 // APP_TABS_SCREENSHOTS=/absolute/dir node checks/app-tabs-browser.mjs
 import assert from 'node:assert/strict';
 import {isAbsolute,join} from 'node:path';
-import {chromium} from 'playwright';
+import {chromium, webkit, firefox} from 'playwright';
 import {createControlServer} from '../server.mjs';
 
 const screenshots = process.env.APP_TABS_SCREENSHOTS;
 assert.ok(!screenshots || isAbsolute(screenshots),'Screenshot directory must be an absolute path');
-const launch = {headless:true,...(process.env.PILOT_BROWSER ? {executablePath:process.env.PILOT_BROWSER} : {channel:'chrome'})};
+const engine = process.env.APP_TABS_ENGINE || 'chromium';
+const browserType = {chromium, webkit, firefox}[engine];
+assert.ok(browserType,'Choose chromium, webkit or firefox');
+const launch = {headless:true,...(engine === 'chromium' ?
+  (process.env.PILOT_BROWSER ? {executablePath:process.env.PILOT_BROWSER} : {channel:'chrome'}) : {})};
 const service = createControlServer({testMode:true,iceServers:[]});
-const report = {passed:false,checked:[]};
+const report = {engine,passed:false,checked:[]};
 const wait = {timeout:25_000};
 let browser, stage = 'start';
 
@@ -26,10 +30,34 @@ async function barIsUsable(page) {
   }
 }
 
+function controlsClearTheBar(page) {
+  return page.evaluate(() => {
+    const nav = document.querySelector('#se-tabs .se-tabs-row');
+    const playing = document.querySelector('.grid-playing');
+    const notice = document.getElementById('message');
+    if (!nav || !playing || !notice) return false;
+    const wasHidden = playing.hidden;
+    const hadNotice = notice.classList.contains('hidden');
+    const oldText = notice.textContent;
+    playing.hidden = false;
+    notice.classList.remove('hidden');
+    notice.textContent = 'Connection notice';
+    const bar = nav.getBoundingClientRect();
+    const player = playing.getBoundingClientRect();
+    const note = notice.getBoundingClientRect();
+    const hit = document.elementFromPoint(player.left + player.width / 2, player.top + player.height / 2);
+    const fits = player.width > 0 && note.width > 0 && player.bottom <= bar.top && note.bottom <= bar.top;
+    playing.hidden = wasHidden;
+    notice.classList.toggle('hidden', hadNotice);
+    notice.textContent = oldText;
+    return fits && playing.contains(hit);
+  });
+}
+
 try {
   await new Promise((resolve,reject) => service.server.once('error',reject).listen(0,'127.0.0.1',resolve));
   const origin = 'http://127.0.0.1:'+service.server.address().port;
-  browser = await chromium.launch({...launch,timeout:20_000});
+  browser = await browserType.launch({...launch,timeout:20_000});
   const open = async () => {
     const context = await browser.newContext({serviceWorkers:'block',viewport:{width:390,height:844}});
     const page = await context.newPage();
@@ -65,7 +93,7 @@ try {
   const invitation = await host.locator('#invite-output').inputValue();
   assert.deepEqual(await marked(host),['room']);
   await tab(host,'home').click();
-  await host.getByText('Home is closed while you are sharing. Your room stays open.',{exact:true}).waitFor();
+  await host.getByText('Home is unavailable while you are hosting. Your room stays open.',{exact:true}).waitFor();
   assert.ok(await host.locator('#room-home-dialog').isHidden());
   assert.deepEqual(await marked(host),['room']);
   await tab(host,'people').click();
@@ -100,19 +128,37 @@ try {
   await guest.locator('#people-dialog').waitFor({state:'hidden'});
   assert.deepEqual(await marked(guest),['room']);
   assert.equal(await guest.locator('#se-tabs').evaluate(nav => nav.parentElement.tagName),'HEADER');
+  await guest.waitForFunction(() => document.activeElement?.getAttribute('data-tab') === 'people');
   assert.equal(await guest.locator('#chat-text').inputValue(),'Half a thought','The room and its draft stayed mounted');
+  await guest.locator('#chat-text').evaluate(input => {
+    input.focus();
+    input.setSelectionRange(2,7);
+  });
   await tab(guest,'home').click();
   await guest.locator('#room-home-dialog').waitFor();
   await tab(guest,'room').click();
   await guest.locator('#room-home-dialog').waitFor({state:'hidden'});
   assert.deepEqual(await marked(guest),['room']);
-  report.checked.push('A guest went Room, Home, People and back with the bar always in front; the draft survived.');
+  await guest.waitForFunction(() => {
+    const input = document.getElementById('chat-text');
+    return document.activeElement === input && input.selectionStart === 2 && input.selectionEnd === 7;
+  });
+  await tab(guest,'home').focus();
+  await guest.keyboard.press('Enter');
+  await guest.locator('#room-home-dialog').waitFor();
+  await guest.keyboard.press('Escape');
+  await guest.locator('#room-home-dialog').waitFor({state:'hidden'});
+  await guest.waitForFunction(() => document.activeElement?.id === 'tab-home');
+  report.checked.push('Guest navigation preserves the room, draft selection, and keyboard focus.');
 
-  stage = 'laptop width';
-  await guest.setViewportSize({width:1280,height:800});
-  await barIsUsable(guest);
+  stage = 'navigation and bottom controls across viewports';
+  for (const width of [320,390,1280]) {
+    await guest.setViewportSize({width,height:800});
+    await barIsUsable(guest);
+    assert.ok(await controlsClearTheBar(guest),'Playback return and room notices clear the bar at '+width+'px');
+  }
   await shot(guest,'laptop-room');
-  report.checked.push('The bar fits at 1280px.');
+  report.checked.push('Playback return and notices are clear of the tab bar at 320px, 390px and 1280px.');
   report.passed = true;
 } catch (error) {
   report.failure = {stage,message:String(error?.message || error).split('\n')[0].slice(0,200)};

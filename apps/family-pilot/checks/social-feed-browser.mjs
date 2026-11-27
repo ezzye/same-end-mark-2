@@ -301,7 +301,12 @@ window.__socialDiskProof=async parent=>{
   return {c,p};
  }
  const hc=await context(false),vc=await context(true);host=hc.p;viewer=vc.p;
- stage='room';await host.goto(base,{waitUntil:'load'});await wait(host,()=>!document.querySelector('#start-chat')?.disabled);await host.click('#start-chat');await wait(host,()=>!!document.querySelector('#invite-output')?.value,undefined,30000);const invite=await host.locator('#invite-output').inputValue();
+ stage='room';await host.goto(base,{waitUntil:'load'});
+ if(publicLanding){
+  await host.locator('#entry-room-name').fill('Synthetic public room');
+  await host.locator('#entry-public').uncheck();
+ }
+ await wait(host,()=>!document.querySelector('#start-chat')?.disabled);await host.click('#start-chat');await wait(host,()=>!!document.querySelector('#invite-output')?.value,undefined,30000);const invite=await host.locator('#invite-output').inputValue();
  const invitedId=new URLSearchParams(new URL(invite).hash.slice(1)).get('room')||'';
  assert((savedAudioOutage||recognitionNative?/^[A-Za-z0-9_-]{22}$/:/^0-[A-Za-z0-9_-]{22}$/).test(invitedId),'unexpected room identifier for this coordinator');
  let joinEvidence;

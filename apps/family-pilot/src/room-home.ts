@@ -9,6 +9,7 @@ type HomeOptions = {
   status: HTMLElement;
   canOpen(): boolean;
   onBrowse(): void;
+  onClose?(): void;
   onReturn(): void;
   cancelEntry(): void;
   committing(): boolean;
@@ -62,6 +63,7 @@ export function createRoomHome(options: HomeOptions) {
     slot.insertBefore(directory, next);
     document.documentElement.classList.remove('room-browsing-home');
     status.textContent = '';
+    options.onClose?.();
     const field = editor;
     const range = selection;
     editor = undefined;

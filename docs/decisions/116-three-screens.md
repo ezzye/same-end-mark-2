@@ -15,12 +15,12 @@
 - **Room** is the room you are in. Outside a room it is the page where one is started.
 - **People** is new: a dialog that says how many are in the room and, for the owner, holds **People asking to join**. The request list moved here from Room settings; its elements, ids and behaviour are unchanged. Outside a room it says "Join or start a room to see who is here."
 - **Removed:** the header's two buttons, and the guest's in-room Home button with its styles. The Home tab is now the button `room-home.ts` listens to; `canOpen` keeps it to guests in a room.
-- **The bar moves into whichever dialog is in front.** Home and People are modal, which makes the rest of the page inert. `app-tabs.ts` appends the bar to the open dialog and puts it back when the dialog closes, the same way `room-home.ts` moves the directory.
+- **The bar moves into whichever dialog is in front.** Home and People are modal, which makes the rest of the page inert. `app-tabs.ts` appends the bar to the open dialog and puts it back when the dialog closes. The return path restores keyboard focus after the bar has moved, and keeps the room composer selection if it was active when Home opened.
 - The owner's "N people are asking to join" notice now opens People, and the People tab carries the count.
 
 ## Not changed, on purpose
 
-- **An owner still cannot browse Home from their room.** `room-directory.ts` gives a host no directory. Pressing Home says "Home is closed while you are sharing. Your room stays open." Slice 4 opens it.
+- **An owner still cannot browse Home from their room.** `room-directory.ts` gives a host no directory. Pressing Home says "Home is unavailable while you are hosting. Your room stays open." Slice 4 opens it.
 - A first-time visitor still lands on the start page, which is now under the Room tab.
 - "Return to room" stays in the Home dialog beside the Room tab.
 - Nothing about names, requests, access or what the coordinator holds.

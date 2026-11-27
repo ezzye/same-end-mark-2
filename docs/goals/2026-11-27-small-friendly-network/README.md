@@ -23,7 +23,7 @@ Same End is a small social network where people share what they are watching wit
 4. **AI writing** is on by default for every room. An owner can switch it off for their room and add their own comments in chat instead.
 5. **AI budget.** Spending must average under a set amount per day across each week. The default is £1 a day. When the week's budget is spent, rooms carry on with clips, photos and chat and no written reports.
 6. **The code will be public.** The network of people and their relationships matters more than the code. The repository's history must be checked for keys and passwords before it is opened.
-7. **Child safety.** The owner wants to keep people who would harm children off the network, and to meet the Online Safety Act. Fair dealing for temporary, private sharing is a separate, civil matter and stays the owner's decision.
+7. **Child safety.** The owner wants to keep people who would harm children off the network, and to meet the Online Safety Act. Copyright and the conditions for sharing remain separate questions.
 
 ## What follows from these
 
