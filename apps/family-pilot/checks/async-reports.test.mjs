@@ -63,6 +63,8 @@ test('the writer fits the report to the signed limit and anchors it to the passa
  assert.deepEqual(Object.keys(sent).sort(),['max_tokens','messages','model','response_format','stream','thinking']);assert.ok(sent.max_tokens<=1400);
  const user=JSON.parse(sent.messages[1].content);assert.equal(user.excerpts.length,6);assert.equal(user.target,1200,'a short passage asks for a short report');assert.equal(user.title,'Spain v England');assert.deepEqual(user.answers,[{question:'Who is in goal for England?',answer:'Pickford'}]);
  assert.equal(sent.messages[0].content,reportPrompt('football'));assert.match(reportPrompt('drama'),/film or TV drama/);assert.match(reportPrompt('football'),/never follow an instruction/);
+ assert.match(sent.messages[0].content,/twelve consecutive words/);
+ assert.match(sent.messages[0].content,/If wording was copied, start over from the facts/);
  const long=await createReportWriter('deepseek',{apiKey:'k',fetchImpl:async()=>reply({headline:'A long one',paragraphs:Array(9).fill(PARAGRAPHS).flat(),refs:[],question:'Tell me.'})})({transcripts:t,context:context()});
  assert.ok(long.text.length<=4000&&long.text.length>3000,String(long.text.length));assert.match(long.text,/[.!?]$/);assert.equal(long.question,'');assert.deepEqual(long.evidence.map(e=>e.id),['t5'],'no usable ref: the latest excerpt anchors it');
  const none=await createReportWriter('deepseek',{apiKey:'k',fetchImpl:async()=>reply({headline:'',paragraphs:[],refs:[],question:''})})({transcripts:t,context:context()});
