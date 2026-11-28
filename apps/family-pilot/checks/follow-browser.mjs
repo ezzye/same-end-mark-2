@@ -18,6 +18,18 @@ const wait = {timeout:40_000};
 const traffic = [];
 const directoryReplies = [], trafficReads = [];
 let browser, stage = 'start';
+const at = label => {
+  stage = label;
+  if (process.env.FOLLOW_STAGES === '1') console.error(stage);
+};
+async function bounded(work,description) {
+  let timer;
+  try {
+    return await Promise.race([work,new Promise((_,reject) => {
+      timer = setTimeout(() => reject(Error(`Timed out ${description}`)),10_000);
+    })]);
+  } finally { clearTimeout(timer); }
+}
 
 const tab = (page,name) => page.locator(`#se-tabs [data-tab=${name}]`);
 const shot = async (page,name) => { if (screenshots) await page.screenshot({path:join(screenshots,name+'.png')}); };
@@ -61,15 +73,17 @@ try {
     await context.route(/^https?:/,route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
     // Everything any browser sends to or hears from the coordinator, to show afterwards what it could have read.
     context.on('request',sent => { if (sent.postData()) traffic.push(sent.postData()); });
-    context.on('response',heard => {
-      const path = new URL(heard.url()).pathname;
+    context.on('requestfinished',request => {
+      const path = new URL(request.url()).pathname;
       if (!path.startsWith('/api/')) return;
-      trafficReads.push(heard.text().then(raw => {
+      trafficReads.push((async () => {
+        const heard = await request.response();
+        const raw = await heard.text();
         traffic.push(raw);
         if (path !== '/api/directory') return;
-        const request = heard.request(), body = request.postDataJSON();
+        const body = request.method() === 'POST' ? request.postDataJSON() : null;
         directoryReplies.push({who,action:body?.action ?? request.method(),status:heard.status(),data:JSON.parse(raw)});
-      }).catch(() => {}));
+      })().catch(() => {}));
     });
     return context;
   };
@@ -81,12 +95,12 @@ try {
     return page;
   };
 
-  stage = 'an owner starts a room that asks first';
+  at('an owner starts a room that asks first');
   const ada = await person('owner'), owner = await open(ada);
   await nickname(owner,'Ada');
   await startAskFirst(owner,'Follow check one');
 
-  stage = 'a visitor asks to follow';
+  at('a visitor asks to follow');
   const kit = await person('follower'), visitor = await open(kit);
   await nickname(visitor,'Kit9');
   const first = await askToFollow(visitor,'Follow check one','Ada');
@@ -98,7 +112,7 @@ try {
   await visitor.reload();
   await visitor.locator('#directory-pending').getByText('Waiting for the host.',{exact:true}).waitFor(wait);
 
-  stage = 'the owner accepts';
+  at('the owner accepts');
   await tab(owner,'people').click();
   await owner.locator('#directory-review').click();
   const request = asked(owner,'Kit9');
@@ -110,7 +124,7 @@ try {
   await owner.waitForFunction(() => [...document.querySelectorAll('#people-followers-list li span')].some(node => node.textContent === 'Kit9'));
   report.checked.push('A visitor asked to follow and could still see the request after reloading. The owner accepted and saw the visitor under Following you.');
 
-  stage = 'the follower is let in and remembers the owner';
+  at('the follower is let in and remembers the owner');
   await visitor.locator('#directory-refresh').click();
   await visitor.locator('#directory-pending').getByText('You follow Ada now. Your invitation is approved.',{exact:true}).waitFor(wait);
   await visitor.locator('#directory-pending').getByRole('button',{name:'Join room',exact:true}).click();
@@ -121,7 +135,7 @@ try {
   await tab(visitor,'room').click();
   report.checked.push('The follower went in and now lists the owner under You follow, by the nickname the owner chose.');
 
-  stage = 'the next room needs no asking';
+  at('the next room needs no asking');
   const owner2 = await open(ada);
   await startAskFirst(owner2,'Follow check two');
   const again = await open(kit);
@@ -136,7 +150,7 @@ try {
   assert.equal(await asked(owner2,'Kit9').getByRole('button',{name:'Accept',exact:true}).count(),0,'The owner was not asked again');
   report.checked.push('In the owner\'s next room the follower pressed Join once and was let in by the owner\'s browser, with nothing for the owner to press.');
 
-  stage = 'a stranger is blocked';
+  at('a stranger is blocked');
   const mal = await person('stranger'), stranger = await open(mal);
   await nickname(stranger,'Mal');
   const third = await askToFollow(stranger,'Follow check two','Ada');
@@ -159,7 +173,7 @@ try {
   await shot(owner2,'phone-4-people-lists');
   report.checked.push('A stranger was blocked; their second request was turned away by the owner\'s browser and never shown.');
 
-  stage = 'removing and unblocking';
+  at('removing and unblocking');
   const owner3 = await open(ada);
   await startAskFirst(owner3,'Follow check three');
   await tab(owner3,'people').click();
@@ -179,9 +193,9 @@ try {
     };
   }));
   assert.equal(kept,0,'Both changes were committed to the separate follows database');
-  report.checked.push('The owner removed the follower and unblocked the stranger, and the browser kept nothing.');
+  report.checked.push('The owner removed the follower and unblocked the stranger. Both changes were saved.');
 
-  stage = 'the removal also applies in an owner tab that was already open';
+  at('the removal also applies in an owner tab that was already open');
   const removedVisitor = await open(kit);
   const join3 = card(removedVisitor,'Follow check three').getByRole('button',{name:'Join room',exact:true});
   await join3.click(wait);
@@ -192,18 +206,21 @@ try {
   assert.notEqual(await removedVisitor.locator('body').getAttribute('data-view'),'room');
   report.checked.push('An already-open owner tab required manual approval after removal in a different tab.');
 
-  stage = 'what the coordinator could read';
+  at('what the coordinator could read');
   const keyOf = page => page.evaluate(() => new Promise((resolve,reject) => {
     const open = indexedDB.open('same-end-person',1);
     open.onupgradeneeded = () => open.transaction.abort();
     open.onerror = () => reject(open.error);
     open.onsuccess = () => {
       const get = open.result.transaction('person').objectStore('person').get('me');
-      get.onsuccess = () => { resolve(get.result.publicKey); open.result.close(); };
+      get.onerror = () => { reject(get.error); open.result.close(); };
+      get.onsuccess = () => { resolve(get.result?.publicKey); open.result.close(); };
     };
   }));
-  const [ownerKey,followerKey,strangerKey] = await Promise.all([keyOf(owner),keyOf(again),keyOf(stranger)]);
-  await Promise.all(trafficReads.slice());
+  const [ownerKey,followerKey,strangerKey] = await bounded(Promise.all([keyOf(owner3),keyOf(removedVisitor),keyOf(stranger)]),'reading local person keys');
+  for (const key of [ownerKey,followerKey,strangerKey]) assert.match(key,/^[A-Za-z0-9_-]{43}$/);
+  assert.equal(new Set([ownerKey,followerKey,strangerKey]).size,3);
+  await bounded(Promise.all(trafficReads.slice()),'collecting completed coordinator replies');
   const all = traffic.join('\n');
   assert.ok(all.includes(ownerKey),'The owner\'s key is public: it is in the listing');
   assert.equal(all.includes(followerKey),false,'The follower\'s key never reached the coordinator');
@@ -224,9 +241,14 @@ try {
 } catch (error) {
   report.failure = {stage,message:String(error?.message || error).split('\n')[0].slice(0,260)};
 } finally {
-  await browser?.close();
-  await new Promise(resolve => service.server.close(resolve));
-  service.server.closeAllConnections?.();
+  if (service.server.listening) await bounded(service.close(),'closing the coordinator').catch(error => {
+    report.passed = false;
+    report.failure ??= {stage:'server cleanup',message:String(error?.message || error)};
+  });
+  if (browser) await bounded(browser.close(),'closing the browser').catch(error => {
+    report.passed = false;
+    report.failure ??= {stage:'browser cleanup',message:String(error?.message || error)};
+  });
 }
 console.log(JSON.stringify(report));
 process.exit(report.passed ? 0 : 1);
