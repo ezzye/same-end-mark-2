@@ -26,7 +26,7 @@ async function post(page,words,nickname) {
   await page.locator('#chat-send').click();
 }
 const saved = page => page.evaluate(() => new Promise(resolve => {
-  const open = indexedDB.open('same-end-person',1);
+  const open = indexedDB.open('same-end-person');
   open.onupgradeneeded = () => open.transaction.abort();
   open.onerror = () => resolve(undefined);
   open.onsuccess = () => {

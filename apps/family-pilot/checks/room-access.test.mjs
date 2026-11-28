@@ -181,6 +181,39 @@ test('Leave waits for a listing already being saved and withdraws using the exac
   assert.equal(f.stored('directory-save').disabled,false);
 });
 
+test('Leave can withdraw a room even while the unsent listing is waiting for a signature', async () => {
+  const proof = deferred();
+  const f = fixture(async body => {
+    if (!body) return {rooms:[]};
+    if (body.action === 'direct-status') return {enabled:true};
+    return {saved:true,direct:false};
+  }, {ownerProof:() => proof.promise});
+  const connect = f.access.connect(host,true);
+  assert.equal(f.stored('directory-save').disabled,true);
+  const leave = f.access.withdrawOnLeave(host,'current-member');
+  await tick();
+  assert.deepEqual(f.calls.filter(body => body?.action === 'listing'), [
+    {...host,action:'listing',listed:false,leavingHostId:'current-member'}
+  ]);
+  await leave;
+  proof.resolve({person:'owner-key',personSeal:'owner-seal',personProof:'owner-signature'});
+  await connect;
+  assert.equal(f.calls.some(body => body?.action === 'listing' && body.listed), false);
+});
+
+test('a late signed listing cannot override a newer private setting for the same room', async () => {
+  const proof = deferred();
+  const f = fixture(async body => body ? {enabled:true} : {rooms:[]}, {ownerProof:() => proof.promise});
+  const stale = f.access.connect(host,true);
+  await f.access.connect(host,false);
+  assert.equal(f.state(),'Off the homepage');
+  proof.resolve({person:'owner-key',personSeal:'owner-seal',personProof:'owner-signature'});
+  await stale;
+  await tick();
+  assert.equal(f.calls.some(body => body?.action === 'listing'), false);
+  assert.equal(f.state(),'Off the homepage');
+});
+
 test('only the choice shown at new-room entry grants a public cover; returning to a legacy room grants nothing', async () => {
   const states=[];
   let enabled=false;

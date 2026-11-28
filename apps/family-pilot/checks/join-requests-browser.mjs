@@ -36,14 +36,15 @@ async function ask(page,name,note='',prefilled=false) {
     .filter({has:page.getByRole('heading',{name:title,exact:true})});
   await card.waitFor(eventually);
   assert.equal(await card.locator('a.directory-join').count(),0,'A request room offers no direct directory link');
-  await card.getByRole('button',{name:'Ask to join',exact:true}).click();
+  await card.getByRole('button',{name:/^Ask to (join|follow)$/,exact:true}).click();
   const nickname = card.getByLabel('Your nickname');
+  await nickname.waitFor(eventually);
   if(prefilled) assert.equal(await nickname.inputValue(),name,'The form starts with the saved nickname');
   else await nickname.fill(name);
   if(note) await card.getByLabel('A note or how to reach you (optional)').fill(note);
   await card.getByRole('button',{name:'Send to the host',exact:true}).click();
-  await card.getByRole('button',{name:'Asked to join',exact:true}).waitFor(eventually);
-  assert.ok(await card.getByRole('button',{name:'Asked to join',exact:true}).isDisabled());
+  await card.getByRole('button',{name:'Asked to follow',exact:true}).waitFor(eventually);
+  assert.ok(await card.getByRole('button',{name:'Asked to follow',exact:true}).isDisabled());
   await text(pendingCard(page),'Waiting for the host.').waitFor(eventually);
 }
 
@@ -266,9 +267,9 @@ try {
   assert.ok(await heading.evaluate(element=>document.activeElement===element));
   const firstCard = requestCard(host,'Test guest One'), secondCard = requestCard(host,'Test guest Two');
   await text(firstCard,firstNote).waitFor();
-  await text(firstCard,'Waiting for you').waitFor();
+  await text(firstCard,'Wants to follow you').waitFor();
   await text(secondCard,'No note').waitFor();
-  await text(secondCard,'Waiting for you').waitFor();
+  await text(secondCard,'Wants to follow you').waitFor();
   const sharing = firstCard.locator('summary').filter({hasText:/^Send them the link$/});
   await sharing.click();
   assert.ok(await firstCard.locator('details button').first().isVisible());
@@ -284,7 +285,7 @@ try {
   report.checked.push('The notice opened People and focused People asking to join. Each card showed the right name, note, state and actions.');
 
   begin('owner retries a failed approval');
-  const admit = firstCard.getByRole('button',{name:'Let them in here',exact:true});
+  const admit = firstCard.getByRole('button',{name:'Accept',exact:true});
   if (!published) {
     let blocked = 0;
     const directory = '**/api/directory';
@@ -302,7 +303,7 @@ try {
       await host.getByText('Could not update this request. Try again.',{exact:true}).waitFor(immediate);
       assert.equal(blocked,1);
       await text(firstCard,firstNote).waitFor();
-      await text(firstCard,'Waiting for you').waitFor();
+      await text(firstCard,'Wants to follow you').waitFor();
       assert.ok(await admit.isEnabled());
       assert.ok(await noticePlural.isVisible());
     } finally {
@@ -317,7 +318,8 @@ try {
   await host.getByRole('button',{name:'1 person is asking to join',exact:true}).waitFor(immediate);
   admitted = await makePage(admittedContext);
   const invite = pendingCard(admitted);
-  await text(invite,'Your invitation is approved.').waitFor(eventually);
+  // The owner's browser has a person key, so being let in also makes this visitor a follower.
+  await invite.getByText(/^You follow .+ now\. Your invitation is approved\.$/).waitFor(eventually);
   assert.ok(await admitted.locator('#session-panel').isHidden(),'Approval alone does not enter the room');
   await invite.getByRole('button',{name:'Join room',exact:true}).click();
   for(const page of [admitted,host]) {
@@ -331,7 +333,7 @@ try {
 
   begin('decline reaches the other guest and clears the owner notice');
   await host.getByRole('button',{name:'1 person is asking to join',exact:true}).click();
-  await secondCard.getByRole('button',{name:'Decline',exact:true}).click();
+  await secondCard.getByRole('button',{name:'Ignore',exact:true}).click();
   await text(secondCard,'Declined').waitFor(immediate);
   await notice.waitFor({state:'hidden',...immediate});
   await host.locator('#se-tabs [data-tab=room]').click();

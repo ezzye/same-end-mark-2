@@ -152,3 +152,5 @@ These decisions are proposed for Mark 2. “Accepted baseline” means the docum
 - [ADR-115 · Long reports: a signed format for the Editor's long form](115-long-reports.md)
 - [ADR-116: Three screens: Home, Room and People](116-three-screens.md)
 - [ADR-117: A person: one nickname and one key per browser](117-a-person.md)
+- [ADR-118: Follow: an owner accepts a person once](118-follow.md)
+- [ADR-119: Who is asking is sealed to the owner](119-sealed-requests.md)
