@@ -835,7 +835,8 @@ body.room-story #room-rail{padding:0 12px 12px;border-radius:0 0 12px 12px}
   <label class="se-room-name">Room name <input id="entry-room-name" maxlength="80" autocomplete="off" aria-describedby="home-create-error" placeholder="What are you watching? e.g. Spain v England"></label>
   <button id="start-chat" disabled>Start a room</button>
   <button id="share-create" disabled>Start with a tab</button>
-  <label class="se-entry-cover"><input id="entry-public" type="checkbox" checked> Show this room on Home</label>
+  <label class="se-entry-cover"><input id="entry-public" type="checkbox" checked> List this room for everyone on Home</label>
+  <p class="small">Your followers can find your room even when the public listing is off.</p>
   <fieldset id="entry-join" class="se-entry-join"><legend>From Home</legend>
    <label><input type="radio" name="entry-join" value="open" checked> Anyone can join</label>
    <label><input type="radio" name="entry-join" value="ask"> People ask me first</label>
@@ -933,7 +934,8 @@ body.room-story #room-rail{padding:0 12px 12px;border-radius:0 0 12px 12px}
     <label>Room title<input name="title" maxlength="80" required></label>
     <label>About this room<textarea name="description" maxlength="400" required></textarea></label>
     <label>Host display name<input name="host" maxlength="60" required></label>
-    <label><input name="listed" type="checkbox"> Show this room on the homepage</label>
+    <label><input name="listed" type="checkbox"> List this room for everyone on Home</label>
+    <p class="small">Your followers can find your room even when the public listing is off.</p>
     <fieldset id="directory-join-setting" class="se-entry-join"><legend>From the homepage</legend>
      <label><input type="radio" name="join" value="open" checked> Anyone can join</label>
      <label><input type="radio" name="join" value="ask"> People ask me first</label>
