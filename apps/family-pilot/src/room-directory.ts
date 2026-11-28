@@ -95,6 +95,8 @@ type DirectoryOptions={
  browsingFromRoom?:()=>boolean;
  /** Takes an owner looking at Home back to the room they are hosting. */
  resumeOwn?:()=>void;
+ /** Opens the report form for a room on Home (ADR-124). */
+ report?:(room:{roomId:string;title:string;person?:string;name:string})=>void;
  /** Planned rooms, when this Home shows them (ADR-121). */
  plans?:{show(plans:unknown):Promise<void>;reminded(owner:unknown,title:unknown):boolean};
  canAutoJoin?:(roomId:string)=>Promise<boolean>;
@@ -112,7 +114,7 @@ type DirectoryOptions={
  signFollowAcceptance?:(roomId:string,tokenHash:string)=>Promise<string|undefined>;
  controlOrigin?:string;
 };
-export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()=>true,canBrowse=canEnter,browsingFromRoom=()=>false,resumeOwn,plans,
+export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()=>true,canBrowse=canEnter,browsingFromRoom=()=>false,resumeOwn,report,plans,
  canAutoJoin,invitation=()=>'',requestsChanged=()=>{},nickname,nicknameUsed,follows,sealFollow,openFollow,signFollowAcceptance,followerRooms,tell,
  controlOrigin=location.origin}:DirectoryOptions){
  const el=(id:string)=>document.getElementById(id)!;
@@ -411,6 +413,8 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
    Array.from(list.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('form input, form textarea')).some(field => field.value !== '');
  }
  let navigationVersion = 0;
+ // The coordinator says whether it takes reports.
+ let canReport=false;
  // Rooms kept off Home that owners this person follows show their followers. Asked for less often than the public list.
  let followerOnlyRooms:ListedRoom[]=[],followerOnlyTurn=0;
  async function followerOnly(data:{rooms:ListedRoom[];followers?:unknown},background:boolean):Promise<ListedRoom[]>{
@@ -448,6 +452,7 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
    const data = await request();
    if (!stillNeeded()) return;
    const route=currentRoute();
+   canReport=data.report===1;
    const everyRoom: ListedRoom[] = [...data.rooms,...await followerOnly(data,background)];
    await Promise.all([proveOwners(everyRoom),follows?.load()]);
    if (!stillNeeded()) return;
@@ -524,6 +529,12 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
   observed.set(visual,visible);
   observer?.observe(visual);
   card.append(title,metadata,description,visual);
+  if(report&&canReport&&host()?.roomId!==room.roomId){
+   const tell=document.createElement('button');tell.type='button';tell.className='directory-report';tell.textContent='Report';
+   tell.setAttribute('aria-label','Report '+room.title);
+   tell.onclick=()=>report({roomId:room.roomId,title:room.title,name:room.host,...(owners.get(room.roomId)?{person:owners.get(room.roomId)!.key}:{})});
+   card.append(tell);
+  }
   updateCover(visibleRooms.get(room.roomId)!);
   if (room.availability && isTarget) openedTarget='';
   // The owner's own card, seen from their room, only leads back to it.

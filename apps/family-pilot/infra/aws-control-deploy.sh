@@ -110,6 +110,19 @@ if identity_file:
 elif 'PublicIdentitySecret' in previous: params.append({'ParameterKey':'PublicIdentitySecret','UsePreviousValue':True})
 elif os.environ.get('PUBLIC_CREATION_ENABLED')=='true': raise ValueError('A public identity secret file is required')
 # Notifications (ADR-123): the signing secret is read from a private file and its contact from the environment.
+# Reports and the site owner's switch (ADR-124). The owner's key is read from a private file; the addresses from the environment.
+owner_file=os.environ.get('SITE_OWNER_KEY_FILE')
+if owner_file:
+ owner_key=open(owner_file).read().strip()
+ assert 43<=len(owner_key)<=128 and all(c.isascii() and (c.isalnum() or c in '_-') for c in owner_key) and owner_key!=secret, 'Invalid site owner key'
+ params.append({'ParameterKey':'SiteOwnerKey','ParameterValue':owner_key})
+elif 'SiteOwnerKey' in previous: params.append({'ParameterKey':'SiteOwnerKey','UsePreviousValue':True})
+for env_name,key in (('SITE_CONTACT','SiteContact'),('REPORT_EMAIL_TO','ReportEmailTo'),('REPORT_EMAIL_FROM','ReportEmailFrom')):
+ value=os.environ.get(env_name)
+ if value is not None:
+  assert value=='' or ('@' in value and ' ' not in value and len(value)<=254), 'Invalid '+env_name
+  params.append({'ParameterKey':key,'ParameterValue':value})
+ elif key in previous: params.append({'ParameterKey':key,'UsePreviousValue':True})
 push_file=os.environ.get('PUSH_VAPID_PRIVATE_KEY_FILE')
 if push_file:
  push_key=open(push_file).read().strip();push_contact=os.environ.get('PUSH_CONTACT','')

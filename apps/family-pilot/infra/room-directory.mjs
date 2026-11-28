@@ -142,7 +142,11 @@ export function viewerSharingError(room,sessionHash,token,resume,at=Date.now()){
 }
 
 // Directory responses expose only the listing-specific admission capability, never private links or request credentials.
-export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,mutate,mutatePageRequest,hostAuthorised,viewerAuthorised,directSecret,now=Date.now,maxPeers,notes,planNotes,pushRelay}){
+export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,mutate,mutatePageRequest,hostAuthorised,viewerAuthorised,directSecret,now=Date.now,maxPeers,notes,planNotes,pushRelay,safety}){
+ // The site owner's switch (ADR-124). With none, nothing is held off.
+ const open={rooms:{},keys:{}};
+ const siteState=()=>safety?safety.state():open;
+ const heldOff=(site,room)=>!!site.rooms[room.roomId]||!!site.keys[room.listing?.person??room.followers?.person];
  // Planned rooms are small public cards, each signed by the person planning it (ADR-121). One bounded record holds them all.
  const currentPlans=(item,at=now())=>(Array.isArray(item?.data?.plans)?item.data.plans:[])
   .filter(plan=>planShape(plan)&&plan.atMs+PLAN_LIMITS.keptMs>at);
@@ -186,6 +190,7 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
   }else{
    const plan=body.plan;
    if(!planShape(plan))throw Error('Add a title and a time');
+   if((await siteState()).keys[plan.person])throw Error('This room cannot be shown on Home. See the House rules.');
    if(!signedBy(plan.person,plan.proof,planWords(plan)))throw Error('Invalid plan');
    await changePlans(plan,'plan');
   }
@@ -206,7 +211,7 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
   throw Error('Home is busy. Try again.');
  }
  async function followed(body){
-  const handles=body.handles;
+  const handles=body.handles,site=await siteState();
   if(!notes||Object.keys(body).some(key=>key!=='action'&&key!=='handles')||
      !Array.isArray(handles)||handles.length>2*FOLLOWER_LIMITS.owners||!handles.every(followerHandle))throw Error('Invalid directory request');
   const at=now(),candidates=new Set();
@@ -219,7 +224,7 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
    const batch=await Promise.all(ids.slice(start,start+8).map(id=>read(id)));
    for(const record of batch){
     const checkedAt=now();
-    if(!unexpiredStarted(record,checkedAt)||publiclyListed(record))continue;
+    if(!unexpiredStarted(record,checkedAt)||publiclyListed(record)||heldOff(site,record))continue;
     const shown=followerPublication(record,checkedAt);
     const handle=shown&&handles.find(value=>shown.handles.includes(value));
     if(!handle)continue;
@@ -263,9 +268,9 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
    // Cached directory code compares the capacity numerically. Preserve its
    // rendering and admission affordance with an unbounded legacy value.
    if(method==='GET'){
-    const rooms=[];
+    const rooms=[],site=await siteState();
     for(const room of await list()){
-     if((!room.pageOffline&&!unexpiredStarted(room,now()))||!publiclyListed(room))continue;
+     if((!room.pageOffline&&!unexpiredStarted(room,now()))||!publiclyListed(room)||heldOff(site,room))continue;
      const participants=room.participantCount??members(room).filter(ready).length;
      const open=hostPresent(room)||(room.pageEpoch===true&&participants>0&&!!listedShare(room));
      const availability=open?undefined:'host-away';
@@ -282,11 +287,15 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
      });
     }
     // A coordinator that keeps planned rooms says so by sending the list, even when it is empty.
-    const plans=planNotes?currentPlans(await planNotes.get('PLANS').catch(()=>null)).map(publicPlan).sort((a,b)=>a.atMs-b.atMs):undefined;
-    return {status:200,data:{rooms,...(plans?{plans}:{}),...(notes?{followers:1}:{})}};
+    const plans=planNotes?currentPlans(await planNotes.get('PLANS').catch(()=>null)).filter(plan=>!site.keys[plan.person]).map(publicPlan).sort((a,b)=>a.atMs-b.atMs):undefined;
+    return {status:200,data:{rooms,...(plans?{plans}:{}),...(notes?{followers:1}:{}),...(safety?{report:1}:{})}};
    }
    if(method==='POST'&&body&&typeof body==='object'&&(body.action==='plan'||body.action==='unplan'))return await planned(body);
    if(method==='POST'&&body&&typeof body==='object'&&body.action==='followed')return await followed(body);
+   if(method==='POST'&&body&&typeof body==='object'&&!Array.isArray(body)&&(body.action==='report'||String(body.action).startsWith('owner-'))){
+    if(!safety)throw Error('Reports are not available');
+    return body.action==='report'?await safety.report(body):await safety.owner(body);
+   }
    if(!body||typeof body!=='object'||Array.isArray(body)||typeof body.roomId!=='string'||
     (body.action==='cover-publish'?method!=='COVER-POST':method!=='POST'))return {status:400,data:{error:'Invalid directory request'}};
    if(body.action==='direct-resolve')return await resolveDirectLink(body);
@@ -296,6 +305,7 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
     return {status:200,data:coverState(room)};
    }
    let result,ownerRoom,push;
+   const site=await siteState();
    const apply=(r,writeCover)=>{
     ownerRoom=undefined;push=undefined;
     const directAction=['direct-create','direct-revoke','direct-enable','direct-status'].includes(body.action);
@@ -306,6 +316,10 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
     const at=now();
     if(!(guestRequest&&r.pageOffline)&&!(mayBeAway?unexpiredStarted(r,at):active(r,at)))throw Error('This room is no longer available');
     const host=!r.pageOffline&&hostAuthorised(r,body.hostToken);
+    // The site owner's switch: a closed room does nothing more here, and a room held off or a refused key lists nothing.
+    if(site.rooms[r.roomId]?.closed&&!unlist)throw Error('This room has been closed by the site owner');
+    if(((body.action==='listing'&&body.listed===true)||body.action==='followers')&&(site.keys[body.person]||(body.action==='listing'&&site.rooms[r.roomId])))
+     throw Error('This room cannot be shown on Home. See the House rules.');
     r.directoryRequests ||= [];
     if(body.action==='direct-create'){
      if(r.directDisabled===true)throw Error('Shared room links are disabled by the host');
@@ -486,6 +500,8 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
    return {status:200,data:result};
   }catch(e){return {status:400,data:{error:e.message||'Room unavailable'}};}
  }
+ /** True when the site owner closed this room: the door that hands out connections asks before letting anyone in. */
+ directory.closed=async roomId=>!!safety&&safety.closed(roomId);
  directory.readCover=async (roomId,revision)=>{
   if(!standaloneRoomId(roomId)||!validCoverRevision(revision))return;
   if(publicCoverRevision(await readCoverRoom(roomId),now())!==revision)return;

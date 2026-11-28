@@ -85,6 +85,32 @@
       "AllowedPattern": "(|mailto:[^\\s@]+@[^\\s@]+|https://\\S+)",
       "Description": "Contact address the push services may use about notifications; required with PushVapidPrivateKey."
     },
+    "SiteOwnerKey": {
+      "Type": "String",
+      "NoEcho": true,
+      "Default": "",
+      "MaxLength": 128,
+      "AllowedPattern": "(|[A-Za-z0-9_-]{43,128})",
+      "Description": "Optional secret that opens the site owner's page (reports and the switch). Empty turns the owner page off."
+    },
+    "SiteContact": {
+      "Type": "String",
+      "Default": "",
+      "MaxLength": 254,
+      "Description": "Optional contact email address shown on the About and House rules pages."
+    },
+    "ReportEmailTo": {
+      "Type": "String",
+      "Default": "",
+      "MaxLength": 254,
+      "Description": "Optional address, verified with Amazon SES, that is told when a report is waiting."
+    },
+    "ReportEmailFrom": {
+      "Type": "String",
+      "Default": "",
+      "MaxLength": 254,
+      "Description": "Optional sender address, verified with Amazon SES, for the report alert."
+    },
     "AudioDeliveryPolicyJson": {
       "Type": "String",
       "Default": "",
@@ -228,6 +254,11 @@
             "PolicyDocument": {
               "Version": "2012-10-17",
               "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Action": "ses:SendEmail",
+                  "Resource": "*"
+                },
                 {
                   "Effect": "Allow",
                   "Action": [
@@ -400,6 +431,18 @@
             },
             "PUSH_CONTACT": {
               "Ref": "PushContact"
+            },
+            "SITE_OWNER_KEY": {
+              "Ref": "SiteOwnerKey"
+            },
+            "SITE_CONTACT": {
+              "Ref": "SiteContact"
+            },
+            "REPORT_EMAIL_TO": {
+              "Ref": "ReportEmailTo"
+            },
+            "REPORT_EMAIL_FROM": {
+              "Ref": "ReportEmailFrom"
             },
             "PILOT_AUDIO_DELIVERY_POLICY_JSON": {
               "Ref": "AudioDeliveryPolicyJson"
