@@ -17,7 +17,7 @@ export const tellCopy = {
   blocked: 'Notifications are blocked for this site. Allow them in the browser\'s settings, then try again.',
   install: 'On iPhone and iPad, add Same End to the Home Screen first: press Share, then Add to Home Screen, and open it from there.',
   unsupported: 'This browser cannot show notifications.',
-  failed: 'Could not turn notifications on. Try again.',
+  failed: 'Could not change notifications. Try again.',
 } as const;
 
 /** The parts of the browser this needs, so a check can stand in for them. */
@@ -52,21 +52,37 @@ export function browserPush():PushBrowser {
     async subscribe(key) {
       if (await Notification.requestPermission() !== 'granted') return;
       const worker = await navigator.serviceWorker.register(WORKER);
+      if (!worker.active) {
+        const installing = worker.installing ?? worker.waiting;
+        if (!installing) throw Error('Notification worker unavailable');
+        await new Promise<void>((resolve,reject) => {
+          const changed = () => {
+            if (installing.state === 'activated') { installing.removeEventListener('statechange',changed); resolve(); }
+            else if (installing.state === 'redundant') { installing.removeEventListener('statechange',changed); reject(Error('Notification worker failed')); }
+          };
+          installing.addEventListener('statechange',changed);
+          changed();
+        });
+      }
       const before = await worker.pushManager.getSubscription();
       // A subscription made for an earlier signing key cannot be used with this one.
-      if (before && !addressOf(before, key)) await before.unsubscribe();
+      if (before && !addressOf(before, key) && !await before.unsubscribe()) throw Error('Could not replace subscription');
       return addressOf(await worker.pushManager.subscribe({userVisibleOnly:true, applicationServerKey:unb64(key) as BufferSource}), key);
     },
-    async unsubscribe() { await (await (await registration())?.pushManager.getSubscription())?.unsubscribe(); },
+    async unsubscribe() {
+      const subscription = await (await registration())?.pushManager.getSubscription();
+      if (subscription && !await subscription.unsubscribe()) throw Error('Could not unsubscribe');
+    },
   };
 }
 
-type Saved = {on:boolean; told:Record<string,string>};
+type Saved = {on:boolean; told:Record<string,{auth:string; at:number}>; revision?:string};
 /** A live room from an owner this person follows, whose owner proved who they are. */
 export type TellRoom = {key:string; seal:string; roomId:string; handle?:string};
 type Storage = Pick<globalThis.Storage,'getItem'|'setItem'>;
-const STATE = 'same-end-tell', ROOMS = 'same-end-told-rooms';
-const AGAIN_MS = 12 * 60 * 60 * 1000, RETRY_MS = 60_000;
+const STATE = 'same-end-tell';
+const RETRY_MS = 60_000, REFRESH_MS = 2 * 60_000;
+const SEND_WINDOW_MS = 10 * 60_000, RESTART_MS = 12 * 60 * 60_000, ROOM_RETENTION_MS = 30 * 24 * 60 * 60_000;
 
 function stored<T>(storage:Storage|null|undefined, name:string, fallback:T):T {
   try { const value = JSON.parse(storage?.getItem(name) ?? 'null'); return value && typeof value === 'object' ? value as T : fallback; } catch { return fallback; }
@@ -75,6 +91,7 @@ function store(storage:Storage|null|undefined, name:string, value:unknown) {
   try { storage?.setItem(name, JSON.stringify(value)); } catch { /* It lasts for this visit. */ }
 }
 function localStore():Storage|null { try { return globalThis.localStorage; } catch { return null; } }
+function volatileStore():Storage { const rows = new Map<string,string>(); return {getItem:key => rows.get(key) ?? null, setItem:(key,value) => { rows.set(key,value); }}; }
 
 /** The follower's side: the switch under People, and handing the address to each owner. */
 export function createTellMe(options:{
@@ -82,17 +99,18 @@ export function createTellMe(options:{
   person():Promise<Person>;
   request(body:object):Promise<unknown>;
   following(key:string):boolean;
+  refreshFollowing?():Promise<boolean>;
   section:HTMLElement; button:HTMLButtonElement; status:HTMLElement;
   push?:PushBrowser; storage?:Storage|null; now?:()=>number;
 }) {
   const {section, button, status} = options;
-  const push = options.push ?? browserPush(), storage = options.storage === undefined ? localStore() : options.storage, now = options.now ?? Date.now;
+  const push = options.push ?? browserPush(), storage = (options.storage === undefined ? localStore() : options.storage) ?? volatileStore(), now = options.now ?? Date.now;
   const tried = new Map<string,number>();
   let state:Saved = {on:false, told:{}};
   let working = Promise.resolve();
   const read = () => {
     const saved = stored<Partial<Saved>>(storage, STATE, {});
-    state = {on:saved.on === true, told:saved.told && typeof saved.told === 'object' ? {...saved.told} : {}};
+    state = {on:saved.on === true, told:saved.told && typeof saved.told === 'object' ? {...saved.told} : {}, revision:typeof saved.revision === 'string' ? saved.revision : undefined};
   };
   const write = () => store(storage, STATE, state);
   // One address never looks like another, and nothing of it is worth hiding from this browser's own storage.
@@ -113,17 +131,32 @@ export function createTellMe(options:{
   button.onclick = () => {
     const key = options.key();
     if (!key) return;
+    read();
     button.disabled = true;
     // Asking for permission has to start in the press itself.
-    const asked = state.on ? push.unsubscribe().then(() => undefined) : push.subscribe(key);
+    const turningOff = state.on;
+    const revision = b64(crypto.getRandomValues(new Uint8Array(16)));
+    state = {...state, on:turningOff ? false : state.on, revision};
+    write();
+    if (turningOff) draw();
+    const asked = turningOff ? push.unsubscribe().then(() => undefined) : push.subscribe(key);
     return working = working.then(async () => {
       read();
       try {
         const address = await asked;
-        state = {on:!!address, told:{}};
+        read();
+        if (state.revision !== revision) {
+          // Another tab turned this off while subscription was in flight.
+          if (address && !state.on) await push.unsubscribe();
+          return;
+        }
+        state = {on:!!address, told:{}, revision};
         write();
         draw(address || state.on ? undefined : push.permission() === 'denied' ? tellCopy.blocked : undefined);
-      } catch { draw(tellCopy.failed); }
+      } catch {
+        if (turningOff) { read(); if (state.revision === revision) { state.on = true; write(); } }
+        draw(tellCopy.failed);
+      }
       finally { button.disabled = false; }
     });
   };
@@ -132,26 +165,40 @@ export function createTellMe(options:{
     const key = options.key();
     read();
     if (!key || !state.on || !push.supported()) return;
+    if (options.refreshFollowing && !await options.refreshFollowing()) return;
     let address = await push.current(key);
+    read();
+    if (!state.on) return;
     // Someone unfollowed or blocked still holds the old address, so it is replaced. The others get the new one below.
     const dropped = Object.keys(state.told).some(owner => !options.following(owner));
     if (dropped || (!address && push.permission() === 'granted')) {
+      const revision = state.revision;
       if (dropped) await push.unsubscribe();
+      read();
+      if (!state.on || state.revision !== revision) return;
       address = await push.subscribe(key);
+      read();
+      if (!state.on) { await push.unsubscribe(); return; }
+      if (state.revision !== revision) return;
       state.told = {};
       write();
     }
     if (!address) return;
     const person = await options.person(), time = now();
     for (const room of rooms) {
-      if (state.told[room.key] === mark(address) || !options.following(room.key) || time - (tried.get(room.key) ?? -RETRY_MS) < RETRY_MS) continue;
+      if ((state.told[room.key]?.auth === mark(address) && time - state.told[room.key].at < REFRESH_MS) || !options.following(room.key) || time - (tried.get(room.key) ?? -RETRY_MS) < RETRY_MS) continue;
       tried.set(room.key, time);
       const note = await sealTell(person, room, time, address);
-      if (!note) continue;
+      read();
+      if (options.refreshFollowing && !await options.refreshFollowing()) return;
+      if (!note || !state.on || !options.following(room.key)) continue;
+      const currentAddress = await push.current(key);
+      read();
+      if (!state.on || !currentAddress || currentAddress.auth !== address.auth) return;
       try {
         await options.request({action:'tell', roomId:room.roomId, ...note, ...(room.handle ? {handle:room.handle} : {})});
-        state.told[room.key] = mark(address);
-        write();
+        read();
+        if (state.on && options.following(room.key)) { state.told[room.key] = {auth:mark(address), at:time}; write(); }
       } catch { /* Tried again the next time their room is seen. */ }
     }
   }
@@ -169,6 +216,7 @@ export function createTellMe(options:{
 type Host = {roomId:string; hostToken:string};
 type Followers = {
   list(list:'followers'):KnownPerson[];
+  load?():Promise<boolean>;
   setPush(key:unknown, at:number, address?:PushAddress):Promise<boolean>;
 };
 
@@ -178,47 +226,102 @@ export function createTellFollowers(options:{
   follows:Followers;
   request(body:object):Promise<unknown>;
   title():string;
+  current?(host:Host):boolean;
   storage?:Storage|null; now?:()=>number;
 }) {
-  const storage = options.storage === undefined ? localStore() : options.storage, now = options.now ?? Date.now;
-  let announcing:string|undefined;
+  const storage = (options.storage === undefined ? localStore() : options.storage) ?? volatileStore(), now = options.now ?? Date.now;
+  const announcing = new Set<string>();
+  const current = (host:Host) => options.current?.(host) ?? true;
+  type RoomRecord = {started:number; done:Record<string,boolean>; attempted?:Record<string,boolean>};
+  const roomKey = 'same-end-tell-room-state-v2';
+  const lastAttempt = new Map<string,number>();
+  // Host tokens remain only in memory. A fresh controller or a changed token is a new session.
+  const sessions = new Map<string,string>();
+  function roomState(roomId:string, time:number):RoomRecord {
+    const rooms = stored<Record<string,RoomRecord>>(storage, roomKey, {});
+    const kept = Object.entries(rooms)
+      .filter(([, row]) => row && Number.isFinite(row.started) && time - row.started < ROOM_RETENTION_MS)
+      .sort((a,b) => b[1].started - a[1].started).slice(0, 39);
+    const updated = Object.fromEntries(kept);
+    const room = updated[roomId] ?? {started:time, done:{}};
+    updated[roomId] = room;
+    if (!rooms[roomId]) store(storage, roomKey, updated);
+    return room;
+  }
+  function saveRoom(roomId:string, room:RoomRecord) {
+    const rooms = stored<Record<string,RoomRecord>>(storage, roomKey, {});
+    room.done = Object.fromEntries(Object.entries(room.done).slice(-256));
+    if (room.attempted) room.attempted = Object.fromEntries(Object.entries(room.attempted).slice(-100));
+    rooms[roomId] = room;
+    store(storage, roomKey, rooms);
+  }
   return {
-    /** Fetches the sealed notes waiting on this room and keeps the address of each one that is from a follower. */
-    async collect(host:Host) {
+    /** Fetch signed notes and suppress notification only for people who saw this room. */
+    async collect(host:Host, active:()=>boolean = () => true) {
       const reply = await options.request({...host, action:'tells'}) as {tells?:unknown};
+      if ((!active() || !current(host))) return;
       const owner = await options.person();
       for (const note of Array.isArray(reply.tells) ? reply.tells.slice(0, 24) as Partial<SealedTell>[] : []) {
         const told = await openTell(owner, note);
-        if (told && told.at <= now() + 300_000) await options.follows.setPush(told.person, told.at, told.address);
+        if ((!active() || !current(host))) return;
+        if (told && told.at <= now() + 300_000 && told.at >= now() - 7 * 24 * 60 * 60 * 1000 &&
+            told.at + 300_000 >= (options.follows.list('followers').find(p => p.key === told.person)?.since ?? Infinity) &&
+            await options.follows.setPush(told.person, told.at, told.address) && told.address) {
+          const room = roomState(host.roomId, now());
+          room.done[told.person] = true;
+          saveRoom(host.roomId, room);
+        }
       }
-      // Whoever left a note was looking at this room, so it is not announced to them as news.
-      const rooms = stored<Record<string,number>>(storage, ROOMS, {});
-      if (rooms[host.roomId] === undefined) store(storage, ROOMS, {...rooms, [host.roomId]:now()});
     },
-    /** Tells each follower who asked that this room has started. Once for a room, and again only after twelve hours. */
-    async announce(host:Host) {
-      const told = stored<Record<string,number>>(storage, ROOMS, {}), time = now();
-      if (announcing === host.roomId || time - (told[host.roomId] ?? -AGAIN_MS) < AGAIN_MS) return;
-      const followers = options.follows.list('followers').filter(person => person.push);
-      if (!followers.length) return;
-      announcing = host.roomId;
+    /** Record each successful recipient independently, so partial failures can be retried. */
+    async announce(host:Host, active:()=>boolean = () => true) {
+      if (announcing.has(host.roomId) || (!active() || !current(host))) return;
+      const time = now();
+      let room = roomState(host.roomId, time);
+      const sessionChanged = sessions.get(host.roomId) !== host.hostToken;
+      sessions.set(host.roomId, host.hostToken);
+      if (sessionChanged && time - room.started >= RESTART_MS) {
+        room = {started:time, done:{}, attempted:{}};
+        saveRoom(host.roomId, room);
+        lastAttempt.delete(host.roomId);
+      }
+      if (time - room.started >= SEND_WINDOW_MS || time - (lastAttempt.get(host.roomId) ?? -RETRY_MS) < RETRY_MS) return;
+      lastAttempt.set(host.roomId, time);
+      for (const [id, at] of lastAttempt) if (time - at > SEND_WINDOW_MS) lastAttempt.delete(id);
+      announcing.add(host.roomId);
       try {
         const message = await roomStarted(await options.person(), host.roomId, options.title() || 'A room', time);
-        if (!message) return;
-        // Recorded before sending, so a reload part-way through does not tell anyone twice.
-        store(storage, ROOMS, Object.fromEntries([...Object.entries(told).filter(([, at]) => time - at < 7 * 24 * 60 * 60 * 1000).slice(-40), [host.roomId, time]]));
-        for (const follower of followers.slice(0, 100)) {
-          const sealed = await sealPush(follower.push!, message);
-          if (!sealed) continue;
+        if (!message || (!active() || !current(host))) return;
+        for (const follower of options.follows.list('followers').filter(person => person.push && !room.done[person.key])) {
+          if ((!active() || !current(host))) return;
+          const address = follower.push;
+          if (!address) continue;
+          const sealed = await sealPush(address, message);
+          if (!sealed || (!active() || !current(host))) continue;
+          // Recheck consent after asynchronous encryption.
+          if (options.follows.load && !await options.follows.load()) return;
+          if (!current(host) || !active()) return;
+          const latest = options.follows.list('followers').find(p => p.key === follower.key)?.push;
+          if (!latest || latest.auth !== address.auth || latest.at !== address.at) continue;
           try {
-            const sent = await options.request({...host, action:'notify', endpoint:follower.push!.endpoint, message:sealed}) as {gone?:boolean};
-            // The push service says the address is finished: the follower turned notifications off or changed browser.
-            if (sent.gone) await options.follows.setPush(follower.key, Math.max(time, follower.push!.at + 1));
+            const updated = roomState(host.roomId, now());
+            const attempted = updated.attempted ?? {};
+            if (!attempted[follower.key] && Object.keys(attempted).length >= 100) continue;
+            attempted[follower.key] = true;
+            updated.attempted = attempted;
+            saveRoom(host.roomId, updated);
+            const sent = await options.request({...host, action:'notify', endpoint:address.endpoint, message:sealed}) as {sent?:boolean; gone?:boolean};
+            if (sent.gone) await options.follows.setPush(follower.key, Math.max(time, address.at + 1));
+            if (sent.sent || sent.gone) {
+              const updated = roomState(host.roomId, now());
+              updated.done[follower.key] = true;
+              saveRoom(host.roomId, updated);
+            }
           } catch (error) {
             if (/not available|sent all its notifications|Unknown directory action/.test((error as Error).message)) return;
           }
         }
-      } finally { announcing = undefined; }
+      } finally { announcing.delete(host.roomId); }
     },
   };
 }

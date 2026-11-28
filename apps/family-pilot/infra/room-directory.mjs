@@ -41,7 +41,7 @@ const planShape=plan=>!!plan&&typeof plan==='object'&&planId(plan.id)&&canonical
  plan.host===plan.host.trim()&&plan.title===plan.title.trim()&&!/https?:|www\.|:\/\//i.test(plan.title+' '+plan.host)&&Number.isSafeInteger(plan.atMs)&&signature(plan.proof);
 // A follower's notification address, sealed to the owner (ADR-123). It waits on the room only until the owner's browser collects it.
 const sealedTell=s=>typeof s==='string'&&/^[A-Za-z0-9_-]{60,1500}$/.test(s);
-export const TELL_LIMITS={waiting:24,perRoom:150};
+export const TELL_LIMITS={waiting:24,perRoom:150,waitingMs:5*60*1000};
 const sealedProof=s=>typeof s==='string'&&/^[A-Za-z0-9_-]{60,800}$/.test(s);
 const canonicalBytes=(value,bytes)=>typeof value==='string'&&value.length===Math.ceil(bytes*4/3)&&
  Buffer.from(value,'base64url').toString('base64url')===value;
@@ -424,12 +424,12 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
      if(!sealedTell(body.sealed)||!sealKey(body.sealKey))throw Error('Invalid notification request');
      r.tells=(r.tells??[]).filter(waiting=>waiting.sealKey!==body.sealKey);
      if(r.tells.length>=TELL_LIMITS.waiting)throw Error('Try again in a moment');
-     r.tells.push({sealed:body.sealed,sealKey:body.sealKey});
+     r.tells.push({sealed:body.sealed,sealKey:body.sealKey,expiresAtMs:at+TELL_LIMITS.waitingMs});
      result={saved:true};
     }else if(body.action==='tells'){
      // Collecting removes them: the coordinator keeps a sealed address only until this call.
      if(!host)throw Error('Host approval required');
-     result={tells:r.tells??[]};
+     result={tells:(r.tells??[]).map(({sealed,sealKey})=>({sealed,sealKey}))};
      delete r.tells;
     }else if(body.action==='notify'){
      if(!host)throw Error('Host approval required');
@@ -475,7 +475,7 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
      if(grant?.handles.length)ownerRoom={handles:grant.handles,untilMs:Math.min(grant.expiresAtMs,r.expiresAtMs)};
     }
    };
-   if(!await mutatePageRequest?.(body.roomId,body,apply))await mutate(body.roomId,apply);
+   if(!await mutatePageRequest?.(body.roomId,body,apply))await mutate(body.roomId,apply,body.action==='review'&&body.id?'review-decision':body.action);
    // The address and the message go straight to the push service. Neither is written anywhere.
    if(push)result=await pushRelay.send(push.endpoint,push.message);
    if(ownerRoom){

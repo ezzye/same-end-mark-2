@@ -20,6 +20,7 @@ cp assets/favicon.ico "$work/favicon.ico"
 node --input-type=module - "$work" <<'JS'
 import {readFile,mkdir,writeFile} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
+import {dirname} from 'node:path';
 import {ASR_HTTP_ASSETS} from './asr-assets.mjs';
 import {PAGE_ASSETS} from './photo-assets.mjs';
 import {readRenditionAssets,readPreviousRenditionAsset} from './scripts/read-rendition-assets.mjs';
@@ -31,6 +32,7 @@ if(previous.asset.path!==rendition.asset.path)await writeFile(output+previous.as
 for(const [path,asset] of Object.entries(PAGE_ASSETS)){
  const bytes=await readFile('dist'+path);
  if(bytes.length!==asset.bytes||createHash('sha256').update(bytes).digest('hex')!==asset.sha256)throw Error('Changed page asset: '+path);
+ await mkdir(dirname(output+path),{recursive:true});
  await writeFile(output+path,bytes);
 }
 for(const [path,asset] of Object.entries(ASR_HTTP_ASSETS)){
@@ -51,7 +53,7 @@ for(const [file,entry] of Object.entries(meta.outputs))for(const dependency of e
  if(dependency.external && (dependency.path.startsWith('.')||dependency.path.startsWith('/')))throw Error(`External local dependency in ${file}: ${dependency.path}`);
 }
 JS
-(cd "$work" && zip -qr control.zip aws-control.mjs ai-commentary.mjs index.html app.js favicon.ico asr fonts photos rendition)
+(cd "$work" && zip -qr control.zip aws-control.mjs ai-commentary.mjs index.html app.js favicon.ico asr fonts photos rendition app.webmanifest icons notify)
 # Load the actual ZIP member in a fresh directory outside the checkout. No
 # provider call or network access is made by this import-only smoke check.
 mkdir "$work/extracted-smoke"

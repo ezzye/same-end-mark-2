@@ -164,6 +164,16 @@ export function createControlServer(options={}){
  const pageSecret=createSecret||encode(32);
  const pageStore=localPageStore(options.stateFile??process.env.PILOT_STATE_FILE,pageSecret);
  const coverBytes=new WeakMap();
+ // Sealed push requests exist only in process memory, never in snapshots.
+ const tellQueues=new WeakMap();
+ const readTells=room=>(tellQueues.get(room)?.tells??[]).filter(note=>note.expiresAtMs>Date.now());
+ const saveTells=(room,tells)=>{
+  const previous=tellQueues.get(room);if(previous)clearTimeout(previous.timer);
+  if(!tells?.length){tellQueues.delete(room);return}
+  const entry={tells};
+  entry.timer=setTimeout(()=>{if(tellQueues.get(room)===entry)saveTells(room,readTells(room))},Math.max(1,Math.min(...tells.map(note=>note.expiresAtMs))-Date.now()));
+  entry.timer.unref?.();tellQueues.set(room,entry);
+ };
  // Private follower discovery pointers last for the running process here.
  const noteRows=new Map();
  const notes={get:async key=>noteRows.get(key)??null,
@@ -175,7 +185,7 @@ export function createControlServer(options={}){
  const pushRelay=options.pushRelay===null?undefined:makePushRelay({privateKey:generateKeyPairSync('ec',{namedCurve:'P-256'}).privateKey.export({format:'jwk'}).d,
   subject:'mailto:local@same-end.test',extraOrigins:options.pushOrigins??[]});
  const directory=makeRoomDirectory({pushRelay,notes,planNotes,maxPeers,directSecret:createSecret||encode(32),hostAuthorised:(r,t)=>equal(t,r.hostHash),viewerAuthorised:(r,t)=>equal(t,r.viewerHash),list:async()=>{expireRooms();return [...rooms.values(),...pageStore.listedPages().filter(page=>!rooms.has(page.roomId)).map(offlinePage)]},read:async id=>{expireRooms();return rooms.get(id)??expiredRoomLinks.get(id);},
-  mutatePageRequest:makePageRequestMutation({store:pageStore,readEpoch:id=>{expireRooms();const data=rooms.get(id);return data?{data,requests:data.directoryRequests}:null},
+  mutatePageRequest:makePageRequestMutation({store:pageStore,readTells:pushRelay?async(id,room)=>readTells(rooms.get(id)):undefined,readEpoch:id=>{expireRooms();const data=rooms.get(id);return data?{data,requests:data.directoryRequests}:null},
    commit:(epoch,updated,ops)=>{
     if(storageFailed)throw Error('Local room storage unavailable');
     if(updated&&(rooms.get(updated.roomId)!==epoch.data||epoch.data.directoryRequests!==epoch.requests||updated.expiresAtMs<=Date.now()))return false;
@@ -192,10 +202,15 @@ export function createControlServer(options={}){
     return true;
    }}),
   readCoverBytes:(id,revision)=>{const row=coverBytes.get(rooms.get(id));return row?.revision===revision?row.jpegBase64:undefined},
-  mutate:async(id,fn)=>{
+  mutate:async(id,fn,action)=>{
    expireRooms();const room=rooms.get(id);if(!room)throw Error('Room unavailable');
    const before=room.pageEpoch?JSON.stringify(directoryState(room)):undefined;
-   fn(room,jpegBase64=>coverBytes.set(room,{revision:room.directoryCover.revision,jpegBase64}));
+   const tellAction=!!pushRelay&&['tell','tells','review','review-decision'].includes(action);
+   if(tellAction)room.tells=readTells(room);
+   try{fn(room,jpegBase64=>coverBytes.set(room,{revision:room.directoryCover.revision,jpegBase64}));
+    if(tellAction&&action!=='review')saveTells(room,room.tells);
+   }finally{delete room.tells;}
+   if(action==='review')return;
    if(room.pageEpoch && JSON.stringify(directoryState(room))!==before){
     try{pageStore.setDirectory(id,{roomId:id,sourceKey:room.sourceKey,...directoryState(room)});}catch(error){storageFailed=true;throw error;}
    }

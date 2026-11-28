@@ -107,7 +107,7 @@ type DirectoryOptions={
  openFollow?:(request:Partial<FollowReview>,roomId:string)=>Promise<string|{person:string;seal?:string}|undefined>;
  /** Rooms kept off Home that followers still see (ADR-122). */
   /** Tell me (ADR-123): a follower's address goes to owners seen live; an owner collects addresses and announces a room. */
- tell?:{seen(rooms:{key:string;seal:string;roomId:string;handle?:string}[]):unknown;collect(host:Host):Promise<void>;announce(host:Host):Promise<void>};
+ tell?:{seen(rooms:{key:string;seal:string;roomId:string;handle?:string}[]):unknown;collect(host:Host,active:()=>boolean):Promise<void>;announce(host:Host,active:()=>boolean):Promise<void>};
  followerRooms?:{publication(roomId:string):Promise<({handles:string[]}&object)|undefined>;lookups():Promise<{person:string;handles:string[]}[]>};
  signFollowAcceptance?:(roomId:string,tokenHash:string)=>Promise<string|undefined>;
  controlOrigin?:string;
@@ -675,7 +675,7 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
   if(!sameHost(h))return;
   await reviewRequests(h,data.requests,revision);
   // Notifications never hold up admissions, and a failure here is tried again at the next check.
-  if(tell&&sameHost(h))void (async()=>{if(data.tells)await tell.collect(h);if(sameHost(h))await tell.announce(h)})().catch(()=>{});
+  if(tell&&sameHost(h))void (async()=>{if(data.tells)await tell.collect(h,()=>sameHost(h));if(sameHost(h))await tell.announce(h,()=>sameHost(h))})().catch(()=>{});
  }
  if(browsing()&&ready()){
   for(const [id,q] of pending){

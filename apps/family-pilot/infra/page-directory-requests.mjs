@@ -6,7 +6,7 @@ const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 
 // Pending names and notes live in a bounded TTL item. Decisions stay in the
 // host's transport epoch so an old approval cannot open a later one.
-export function makePageRequestMutation({store,now=Date.now,readEpoch,commit}) {
+export function makePageRequestMutation({store,now=Date.now,readEpoch,commit,readTells}) {
  return async function mutatePageRequest(id,body,apply) {
   const {action}=body;
   if(!['request','status','review'].includes(action)||!standaloneRoomId(id))return false;
@@ -25,7 +25,8 @@ export function makePageRequestMutation({store,now=Date.now,readEpoch,commit}) {
    const awaiting=(inbox?.data.requests??[]).filter(q=>q.listingGeneration===record.listingGeneration&&q.expiresAtMs>at);
    const requests=[...kept,...awaiting];
    if(action==='status'||(action==='review'&&!body.id)){
-    apply({...original,directoryRequests:requests});
+    const tells=action==='review'&&active&&readTells?await readTells(id,original,at):undefined;
+    apply({...original,directoryRequests:requests,...(tells?{tells}:{})});
     return true;
    }
    const room={...original,directoryRequests:requests.map(q=>q.id===body.id?{...q}:q)};

@@ -53,7 +53,9 @@ export function makePushRelay({privateKey,subject,fetch:send=globalThis.fetch,no
      Authorization:`vapid t=${token(url.origin)}, k=${publicKey}`,'Content-Encoding':'aes128gcm','Content-Type':'application/octet-stream',
      TTL:String(PUSH_LIMITS.ttlSeconds),Urgency:'normal'}});
     status=reply.status;
-    await reply.arrayBuffer?.().catch(()=>{});
+    // The response body is untrusted and is not needed. Never buffer it: a push
+    // service could otherwise consume arbitrary memory before the timeout.
+    try{reply.body?.cancel?.()?.catch(()=>{})}catch{}
    }catch{/* The push service could not be reached. Nothing about the address is recorded. */}
    return {sent:status>=200&&status<300,gone:status===404||status===410};
   },

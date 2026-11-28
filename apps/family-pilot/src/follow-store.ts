@@ -9,7 +9,7 @@ export type PeopleList = 'followers' | 'following' | 'blocked';
 export type KnownPush = PushAddress & {at:number};
 export type KnownPerson = {key:string; nickname:string; since:number; seal?:string; push?:KnownPush};
 const isKnownPush = (value:unknown):value is KnownPush => isPushAddress(value) && Number.isSafeInteger((value as KnownPush).at);
-type Saved = KnownPerson & {list:PeopleList};
+type Saved = KnownPerson & {list:PeopleList; pushAt?:number};
 type Approval = {receiptId:string; key:string; expiresAtMs:number};
 type Snapshot = {people:Map<string,Saved>; approvals:Map<string,Approval>};
 type Change = (snapshot:Snapshot, store?:IDBObjectStore) => boolean;
@@ -107,7 +107,8 @@ export function createFollowStore(options:{factory?:IDBFactory|null; now?:()=>nu
     const id = personId(list,key), before = snapshot.people.get(id);
     const kept = isSealKey(seal) ? seal : before?.seal;
     const saved:Saved = {list,key,nickname:cleanNickname(nickname),since:before?.since ?? now(),...(isSealKey(kept) ? {seal:kept} : {}),
-      ...(list === 'followers' && isKnownPush(before?.push) ? {push:before.push} : {})};
+      ...(list === 'followers' && isKnownPush(before?.push) ? {push:before.push} : {}),
+      ...(list === 'followers' && Number.isSafeInteger(before?.pushAt) ? {pushAt:before!.pushAt} : {})};
     snapshot.people.set(id,saved);
     store?.put(saved,id);
   }
@@ -150,10 +151,9 @@ export function createFollowStore(options:{factory?:IDBFactory|null; now?:()=>nu
       if (!isPersonKey(key) || !Number.isSafeInteger(at) || (address !== undefined && !isPushAddress(address))) return Promise.resolve(false);
       return commit((snapshot,store) => {
         const id = personId('followers',key), saved = snapshot.people.get(id);
-        if (!saved || (saved.push && saved.push.at >= at)) return false;
+        if (!saved || Math.max(saved.pushAt ?? -1, saved.push?.at ?? -1) >= at) return false;
         const {push:_before, ...rest} = saved;
-        const next:Saved = address ? {...rest, push:{endpoint:address.endpoint, p256dh:address.p256dh, auth:address.auth, at}} : rest;
-        if (!address && !saved.push) return true;
+        const next:Saved = address ? {...rest, pushAt:at, push:{endpoint:address.endpoint, p256dh:address.p256dh, auth:address.auth, at}} : {...rest, pushAt:at};
         snapshot.people.set(id,next);
         store?.put(next,id);
         return true;

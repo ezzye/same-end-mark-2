@@ -114,15 +114,29 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
   }
   return null;
  }});
- async function mutateRoom(id,fn){
+ async function mutateRoom(id,fn,directoryAction){
   for(let attempt=0;attempt<ROOM_CAS_ATTEMPTS;attempt++){
    const item=await getRoom(id);
    if(!item||!available(item.data,now()))throw Error('Room unavailable');
    const room=copy(item.data);
    let jpegBase64;
+   // Notification requests are separate TTL records, never part of a durable page or room.
+   const isTellAction=!!pushRelay&&['tell','tells','review','review-decision'].includes(directoryAction);
+   const tellKey=`TELL#${id}`;
+   const tellRow=isTellAction?await store.get(tellKey):undefined;
+   if(isTellAction)room.tells=(tellRow?.data?.epoch===room.expiresAtMs?tellRow.data.tells:[]).filter(note=>note.expiresAtMs>now());
+   else delete room.tells; // discard any legacy inline queue on the next room write
    const result=fn(room,bytes=>{jpegBase64=bytes});
    if(result===skipWrite)return {room,result:false};
+   if(directoryAction==='review')return {room,result};
+   const tells=room.tells;
+   delete room.tells;
    const writes=roomWrite(item,room,jpegBase64);
+   if(isTellAction){
+    if(tells?.length)writes.push({key:tellKey,expected:tellRow?.version,data:{epoch:room.expiresAtMs,tells},expiresAtMs:Math.max(...tells.map(note=>note.expiresAtMs))});
+    else if(tellRow)writes.push({key:tellKey,expected:tellRow.version,remove:true});
+    else writes.push({key:tellKey,expected:undefined,check:true});
+   }
    if(room.pageEpoch && JSON.stringify(directoryState(room))!==JSON.stringify(directoryState(item.data))){
     const key=pageDirectoryKey(id),previous=await store.get(key);
     if(room.listingGeneration!==item.data.listingGeneration){
@@ -178,6 +192,7 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
   readCoverRoom:async id=>(await readRoomRoot(id))?.data,
   readCoverBytes:async (id,revision)=>{const row=(await store.get(coverKey(id)))?.data;return row?.revision===revision?row.jpegBase64:undefined},
   mutatePageRequest:makePageRequestMutation({store,now,readEpoch:getRoom,
+   readTells:pushRelay?async(id,room,at)=>{const row=await store.get(`TELL#${id}`);return row?.data?.epoch===room.expiresAtMs?(row.data.tells??[]).filter(note=>note.expiresAtMs>at):[]}:undefined,
    commit:(epoch,updated,ops)=>store.transact(updated?[...ops,...roomWrite(epoch,updated)]:ops)}),
   mutate:mutateRoom,list:directoryRooms});
  async function removeConnection(id,expected,quiet=false){

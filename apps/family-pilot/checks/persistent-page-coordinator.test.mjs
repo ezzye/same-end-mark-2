@@ -641,3 +641,27 @@ test('a lasting room name change preserves public entry and pending and approved
   assert.equal((await client.readPageEpoch(p.roomId,prior.share,f.options)).viewerToken,prior.share);
  }
 });
+
+test('lasting page reviews show transient tells for public and follower-only discovery',async()=>{
+ const pushRelay={publicKey:'K',extraOrigins:[],send:async()=>({sent:true,gone:false})};
+ const f=cloud({pushRelay}),p=await identity(),owner=await client.openPageEpoch(p.sourceKey,p.privateKey,p.manifest,f.options);
+ await f.join(owner,'host','owner');
+ const dir=(action,body={})=>f.http({roomId:p.roomId,action,...body},'/api/directory');
+ const note={sealed:'a'.repeat(400),sealKey:createECDH('prime256v1').generateKeys().toString('base64url')};
+ const review=()=>dir('review',{hostToken:owner.hostToken});
+ const collect=()=>dir('tells',{hostToken:owner.hostToken});
+ assert.equal((await dir('listing',{hostToken:owner.hostToken,listed:true,title:'Evenings',description:'A page',host:'Owner'})).status,200);
+ assert.equal((await dir('tell',note)).status,200);
+ assert.equal((await review()).data.tells,1);
+ assert.equal((await collect()).data.tells.length,1);
+ assert.equal((await review()).data.tells,undefined);
+ assert.equal((await dir('listing',{hostToken:owner.hostToken,listed:false})).status,200);
+ const personSeal=createECDH('prime256v1').generateKeys().toString('base64url');
+ const personProof=await signPageBytes(p.privateKey,new TextEncoder().encode(`same-end-owner-v2\0${p.roomId}\0${personSeal}`));
+ const handle=randomBytes(8).toString('base64url');
+ assert.equal((await dir('followers',{hostToken:owner.hostToken,person:p.sourceKey,personSeal,personProof,host:'Owner',day:Math.floor(Date.now()/86400000),handles:[handle]})).status,200);
+ assert.equal((await dir('tell',{...note,handle})).status,200);
+ assert.equal((await review()).data.tells,1);
+ assert.equal((await collect()).data.tells.length,1);
+ assert.equal((await review()).data.tells,undefined);
+});

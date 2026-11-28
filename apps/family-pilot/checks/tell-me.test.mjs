@@ -148,6 +148,27 @@ test('the notification worker names the room only when someone followed really s
   assert.deepEqual((await (await worker(new IDBFactory(), now)).push(real)).title, 'Same End', 'a browser with no follow lists shows the plain words');
 });
 
+test('notification clicks focus a same-origin window or open Home', async () => {
+  const source = workerSource;
+  for (const hasPage of [true, false]) {
+    const handlers = {}, actions = [];
+    const self = {
+      addEventListener:(name, handler) => { handlers[name] = handler; },
+      location:{origin:'https://www.sameend.com'},
+      clients:{matchAll:async options => {
+        assert.equal(options.type, 'window'); assert.equal(options.includeUncontrolled, true);
+        return [{url:'https://elsewhere.example/', focus:async () => actions.push('wrong')},
+          ...(hasPage ? [{url:'https://www.sameend.com/', focus:async () => actions.push('focus')}] : [])];
+      }, openWindow:async url => actions.push('open ' + url)},
+    };
+    vm.runInNewContext(source, {self, URL});
+    let done;
+    handlers.notificationclick({notification:{close:() => actions.push('close')}, waitUntil:work => { done = work; }});
+    await done;
+    assert.deepEqual(actions, ['close', hasPage ? 'focus' : 'open /']);
+  }
+});
+
 test('the relay signs for the push service, forwards the bytes and keeps to known push services', async () => {
   const signer = createECDH('prime256v1');
   signer.generateKeys();
@@ -171,6 +192,8 @@ test('the relay signs for the push service, forwards the bytes and keeps to know
   assert.deepEqual(JSON.parse(b(claims)), {aud:'https://fcm.googleapis.com', exp:1_800_000_000 + 43_200, sub:'mailto:hello@sameend.test'});
   const point = b(key), publicKey = createPublicKey({format:'jwk', key:{kty:'EC', crv:'P-256', x:point.subarray(1, 33).toString('base64url'), y:point.subarray(33).toString('base64url')}});
   assert.equal(verifySignature('sha256', Buffer.from(header + '.' + claims), {key:publicKey, dsaEncoding:'ieee-p1363'}, b(signature)), true);
+  status = 302;
+  assert.deepEqual(await relay.send(kit.address.endpoint, message), {sent:false, gone:false}, 'redirects are not followed');
   status = 410;
   assert.deepEqual(await relay.send(kit.address.endpoint, message), {sent:false, gone:true});
   status = 500;
@@ -185,7 +208,12 @@ test('the relay signs for the push service, forwards the bytes and keeps to know
     await assert.rejects(relay.send(bad, message), /Invalid notification/);
   }
   await assert.rejects(relay.send(kit.address.endpoint, 'not base64!'), /Invalid notification/);
-  assert.equal(calls.length, 3, 'nothing is sent to a refused address');
+  assert.equal(calls.length, 4, 'nothing is sent to a refused address');
+  let cancelled = false;
+  const bounded = makePushRelay({privateKey:signer.getPrivateKey().toString('base64url').padStart(43, 'A'), subject:'mailto:hello@sameend.test',
+    fetch:async () => ({status:201, body:{cancel:async () => {cancelled = true;}}, arrayBuffer:async () => {throw Error('must not buffer');}})});
+  assert.deepEqual(await bounded.send(kit.address.endpoint, message), {sent:true, gone:false});
+  assert.equal(cancelled, true, 'the unused response body is cancelled rather than buffered');
   assert.equal(makePushRelay({}), undefined, 'without the secret, notifications are off');
   assert.equal(makePushRelay({privateKey:'A'.repeat(43), subject:'someone'}), undefined, 'a contact is required');
   assert.ok(pushEndpoint('http://127.0.0.1:9/push/x', ['http://127.0.0.1:9']), 'a check may stand in for a push service');
@@ -309,7 +337,7 @@ test('an owner collects followers\' addresses and tells them once when a room st
   assert.deepEqual(sent, [], 'the same room is not announced again, even after a reload');
   now += 13 * 3600_000;
   await tell.announce(host);
-  assert.equal(sent.length, 1, 'a lasting room is announced again the next day');
+  assert.equal(sent.length, 0, 'a continuously live room is not announced again the next day');
   await tell.announce({roomId:'c'.repeat(22), hostToken:'t'});
-  assert.equal(sent.length, 2, 'a new room is announced');
+  assert.equal(sent.length, 1, 'a new room is announced');
 });

@@ -4767,7 +4767,7 @@ const homePlans=createHomePlans({section:$('directory-plans-section'),list:$('di
  request:directoryRequest,person:()=>personStore.load(),zone:()=>timeZone.zone(),follows,refresh:()=>$('directory-refresh').click?.()});
 redrawPlans=()=>homePlans.redraw();
 // Tell me (ADR-123): a notification when someone you follow starts a room.
-const tellMe=createTellMe({key:()=>config?.pushKey,person:()=>personStore.load(),request:directoryRequest,following:key=>follows.has('following',key),
+const tellMe=createTellMe({key:()=>config?.pushKey,person:()=>personStore.load(),request:directoryRequest,following:key=>follows.has('following',key),refreshFollowing:()=>follows.load(),
  section:$('tell-me-section'),button:$<HTMLButtonElement>('tell-me'),status:$('tell-me-status')});
 const tellFollowers=createTellFollowers({person:()=>personStore.load(),follows,request:directoryRequest,title:()=>$('unified-room-name')?.textContent?.trim()||''});
 const homeDirectory = mountRoomDirectory({
@@ -4778,7 +4778,7 @@ const homeDirectory = mountRoomDirectory({
  follows, sealFollow:async(room,name,message)=>sealFollow(await personStore.load(),room,name,message),
  openFollow:async(sealed,id)=>openFollowRequest(await personStore.load(),sealed,id),
  followerRooms:createFollowerRooms({person:()=>personStore.load(),follows}),
- tell:{seen:rooms=>tellMe.seen(rooms),collect:h=>tellFollowers.collect(h),announce:h=>tellFollowers.announce(h)},
+ tell:{seen:rooms=>tellMe.seen(rooms),collect:(h,active)=>tellFollowers.collect(h,active),announce:(h,active)=>tellFollowers.announce(h,active)},
  signFollowAcceptance:async(id,tokenHash)=>signFollowAcceptance(await personStore.load(),id,tokenHash),
  canAutoJoin:async id=>!await ownerRooms.load(id),
  host:()=>role==='host'&&!leaving&&ws?.readyState===WebSocket.OPEN?{roomId,hostToken:token}:null,

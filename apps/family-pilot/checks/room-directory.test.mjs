@@ -625,7 +625,7 @@ function ownerPerson(){
 }
 test('a room kept off Home is shown only to someone holding one of its followers\' handles',async()=>{
  const day=20_000,DAY=86_400_000;
- const {f,r,action,rooms}=await coverFixture({profile:CHAT_ROOM_PROFILE,clock:day*DAY});
+ const {f,r,action,rooms}=await coverFixture({profile:CHAT_ROOM_PROFILE,clock:day*DAY,adapter:{pushRelay:{publicKey:'K',extraOrigins:[],send:async()=>({sent:true,gone:false})}}});
  const ada=ownerPerson(),handle=randomBytes(8).toString('base64url'),other=randomBytes(8).toString('base64url'),stranger=randomBytes(8).toString('base64url');
  const publication={person:ada.person,personSeal:ada.personSeal,personProof:ada.proof(r.roomId),host:'Ada',day,handles:[handle,other]};
  const followed=handles=>f.http('/api/directory',{action:'followed',handles});
@@ -636,6 +636,12 @@ test('a room kept off Home is shown only to someone holding one of its followers
  assert.equal((await f.http('/api/directory',{action:'followers',roomId:r.roomId,hostToken:'wrong',...publication})).statusCode,400,'only the host publishes');
  assert.equal((await action('followers',publication)).statusCode,200);
  assert.deepEqual(await rooms(),[],'the room stays off Home');
+ const note={sealed:'a'.repeat(400),sealKey:ownerPerson().personSeal};
+ const tell=handle=>f.http('/api/directory',{action:'tell',roomId:r.roomId,...note,...(handle?{handle}:{})});
+ assert.equal((await tell()).statusCode,400);
+ assert.equal((await tell(stranger)).statusCode,400);
+ assert.equal((await tell(handle)).statusCode,200,'the matching private handle may leave a sealed note');
+ assert.equal(data(await action('tells')).tells.length,1);
  const [found]=data(await followed([stranger,handle])).rooms;
  assert.deepEqual([found.roomId,found.host,found.person,found.personSeal,found.personProof,found.handle,found.participants],
   [r.roomId,'Ada',ada.person,ada.personSeal,publication.personProof,handle,1]);
@@ -787,4 +793,27 @@ test('without the signing secret the coordinator passes on no notifications',asy
  assert.equal((await action('listing',{...listingFields,openDirect:false})).statusCode,200);
  assert.match(data(await f.http('/api/directory',{action:'tell',roomId:r.roomId,sealed:'a'.repeat(100),sealKey:createECDH('prime256v1').generateKeys().toString('base64url')})).error,/not taking notification/);
  assert.match(data(await action('notify',{endpoint:'https://fcm.googleapis.com/fcm/send/abc',message:'M'})).error,/not available/);
+});
+
+
+test('sealed tells expire separately when an owner goes away, and are never stored in the room',async()=>{
+ const pushRelay={publicKey:'K'.repeat(87),extraOrigins:[],send:async()=>({sent:true,gone:false})};
+ const {f,r,action,connectMember}=await coverFixture({profile:CHAT_ROOM_PROFILE,clock:1800000000000,adapter:{pushRelay}});
+ const note={sealed:'q'.repeat(400),sealKey:createECDH('prime256v1').generateKeys().toString('base64url')};
+ const tell=()=>f.http('/api/directory',{action:'tell',roomId:r.roomId,...note});
+ await action('listing',listingFields);
+ assert.equal((await tell()).statusCode,200);
+ const key='TELL#'+r.roomId, row=f.db.get(key);
+ assert.equal(row.expiresAtMs,1800000300000);
+ assert.equal(JSON.stringify(f.db.get('ROOM#'+r.roomId)).includes(note.sealed),false);
+ assert.equal(JSON.stringify(row).includes('fcm.googleapis.com'),false);
+ await f.run({requestContext:{routeKey:'$disconnect',connectionId:'host'}});
+ assert.equal((await tell()).statusCode,400);
+ f.advance(300001);
+ assert(f.db.has(key),'TTL deletion is asynchronous; the fixture deliberately retains the expired row');
+ await connectMember('host-return',r.hostToken);
+ assert.deepEqual(data(await action('tells')).tells,[],'expired notes cannot be picked up');
+ assert.equal(f.db.has(key),false,'a later collection removes the expired record');
+ assert.equal((await tell()).statusCode,200,'the visitor can retry after expiry');
+ assert.equal(data(await action('tells')).tells.length,1);
 });
