@@ -285,13 +285,14 @@ try {
   stage = 'start listed room with a native capture';
   host = await pageFor(ownerProfile,true);
   await host.bringToFront();
+  await host.locator('#entry-room-name').fill(title);
   await host.getByText('Hosting settings',{exact:true}).click();
   await host.locator('#entry-public').check();
   for (const id of ['entry-transcript','entry-commentary','entry-captions','entry-score','entry-cloud']) {
     await host.locator('#'+id).uncheck();
   }
   const created = host.waitForResponse(response => response.request().method() === 'POST' &&
-    new URL(response.url()).pathname === '/api/rooms' && response.status() === 201,{timeout:deadline})
+    new URL(response.url()).pathname === '/api/page' && response.request().postDataJSON()?.action === 'open' && response.ok(),{timeout:deadline})
     .then(async response => {
       const {roomId,hostToken,expiresAtMs} = await response.json();
       assert(/^[A-Za-z0-9_-]{22}$/.test(roomId) && /^[A-Za-z0-9_-]{43}$/.test(hostToken),
@@ -302,7 +303,7 @@ try {
   await captureAttached(host,sourceOrigin);
   await host.waitForFunction(() => !!document.querySelector('#invite-output')?.value,null,{timeout:deadline});
   const invitation = await host.locator('#invite-output').inputValue();
-  assert(new URLSearchParams(new URL(invitation).hash.slice(1)).get('room') === trial.roomId,
+  assert(new URLSearchParams(new URL(invitation).hash.slice(1)).get('go')?.split('.')[0] === trial.roomId,
     'Invitation was not for the trial room');
   await openRoomSettings(host,'#directory-host');
   const form = host.locator('#directory-listing');
@@ -313,6 +314,7 @@ try {
   await host.locator('#directory-save').click();
   const visitors = await owned.browser.newContext({viewport:{width:390,height:820},serviceWorkers:'block'});
   board = await pageFor(visitors);
+  await board.locator('#se-tabs [data-tab=home]').click();
   await card(board).getByRole('link',{name:'Join room'}).waitFor();
   await waitFound(board,'#directory-rooms .directory-card',title);
   const publicRoute = await card(board).getByRole('link',{name:'Join room'}).getAttribute('href');
@@ -395,7 +397,7 @@ try {
   stage = 'close host tab and keep the public room listed as away';
   await host.close();
   await board.bringToFront();
-  await card(board).getByText('Host away',{exact:true}).waitFor();
+  await card(board).getByText('Away',{exact:true}).waitFor();
   await card(board).getByText(/0 people in the room/).waitFor();
   assert.equal(await card(board).getByRole('link',{name:'Join room'}).count(),0);
   assert.equal(await card(board).getByRole('button',{name:/request invitation/i}).count(),0);
@@ -404,7 +406,7 @@ try {
   const linkedVisitor = await pageFor(visitors);
   await linkedVisitor.goto(publicRoute);
   if (release) assert.equal(await linkedVisitor.locator('meta[name="same-end-source-commit"]').getAttribute('content'),release);
-  await card(linkedVisitor).getByText('Host away',{exact:true}).waitFor();
+  await card(linkedVisitor).getByText('Away',{exact:true}).waitFor();
   assert.equal(await card(linkedVisitor).getByRole('link',{name:'Join room'}).count(),0);
   await linkedVisitor.close();
   report.checks.publicLinkWhileAway = true;
@@ -412,7 +414,8 @@ try {
   stage = 'return as owner without requesting capture';
   host = await pageFor(ownerProfile,true);
   await host.bringToFront();
-  await host.locator('#owner-return-open').click();
+  await host.locator('#lasting-pages > summary').click();
+  await host.locator('#page-return').click();
   await waitPeople(host,1);
   assert((await host.locator('#invite-output').inputValue()) === invitation,'Owner return changed the room invitation');
   assert.equal(await host.evaluate(() => window.returnCheckCaptureCount),0,'Owner return opened the capture picker');
@@ -478,14 +481,17 @@ try {
 
   stage = 'withdraw the trial room from Home';
   const observer = await pageFor(visitors);
+  await observer.locator('#se-tabs [data-tab=home]').click();
   await card(observer).getByRole('link',{name:'Join room'}).waitFor();
+  await openRoomSettings(host,'#directory-host');
+  await host.locator('#directory-unlist').click();
   await host.locator('#leave').click();
   await observer.bringToFront();
   await card(observer).waitFor({state:'detached'});
   withdrawn = true;
   assert.equal(await host.locator('#owner-return').isVisible(),false);
   assert.equal(blockedProviderCalls,0,'The trial attempted an external editor call');
-  report.checks.publicListingWithdrawnOnLeave = true;
+  report.checks.publicListingWithdrawnOnUnlist = true;
 } catch (error) {
   // Never persist URLs, response bodies, room identifiers or credentials from this trial.
   report.failure = {stage, kind:error.name};

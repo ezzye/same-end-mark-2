@@ -92,9 +92,12 @@ import {createRoomHome} from './room-home';
 import {createAppTabs} from './app-tabs';
 import {createPersonStore} from './person-store';
 import {createFollowStore} from './follow-store';
-import {openFollow,proveOwner,sealFollow,signFollowAcceptance} from './follow-proof';
+import {openFollowRequest,proveOwner,sealFollow,signFollowAcceptance} from './follow-proof';
+import {createFollowerRooms} from './follower-rooms';
 import {createPeopleLists} from './people-lists';
 import {createPersonView,personCopy} from './person-view';
+import {createTimeZoneView} from './time-zone-view';
+import {createHomePlans} from './home-plans';
 import {hereCopy,whoIsHere} from './room-presence';
 import {createRoomMembershipReader, isRoomPeer} from './room-membership';
 import {mountRoomDirectory} from './room-directory';
@@ -260,6 +263,8 @@ const peopleLists=createPeopleLists(follows,{followers:peopleSection('followers'
 void follows.load();
 const person=createPersonView({store:personStore,composerInput:$<HTMLInputElement>('chat-name'),composerField:$('chat-name-field'),
  line:$('person-line'),renameButton:$<HTMLButtonElement>('person-rename'),form:$<HTMLFormElement>('person-form'),input:$<HTMLInputElement>('person-nickname')});
+let redrawPlans=()=>{};
+const timeZone=createTimeZoneView({store:personStore,select:$<HTMLSelectElement>('person-zone'),changed:()=>redrawPlans()});
 // Room participants automatically help forward verified media, including on mobile data.
 const storageOptIn=$<HTMLInputElement>('clip-storage-opt-in');if(storageOptIn)storageOptIn.checked=false;
 const forwardingControl=$<HTMLInputElement>('forwarding');
@@ -4738,7 +4743,7 @@ const hostRoomAccess=mountHostRoomAccess({document,origin:location.origin,reques
 const homeBrowser = createRoomHome({
  dialog: $<HTMLDialogElement>('room-home-dialog'), directory: $('directory-home-section'), timeline: $('room-timeline'),
  button: $<HTMLButtonElement>('tab-home'), returnButton: $<HTMLButtonElement>('home-return-room'), status: $('home-browse-status'),
- canOpen:()=>role==='viewer',
+ canOpen:()=>!!role,
  onBrowse(){ directorScroll.cancel(); director.veto(); refreshAutomaticAnchoring(); homeDirectory.navigate(); },
  onClose:appTabs.sync,
  onReturn(){ refreshAutomaticAnchoring(); },
@@ -4755,17 +4760,23 @@ $('room-join-requests').onclick=()=>{
  appTabs.select('people',$('room-join-requests'));
  $('join-requests-heading').focus({preventScroll:true});
 };
+const homePlans=createHomePlans({section:$('directory-plans-section'),list:$('directory-plans'),planner:$('plan-room'),form:$<HTMLFormElement>('plan-form'),
+ title:$<HTMLInputElement>('plan-title'),when:$<HTMLInputElement>('plan-when'),zoneNote:$('plan-zone'),status:$('plan-status'),
+ request:directoryRequest,person:()=>personStore.load(),zone:()=>timeZone.zone(),follows,refresh:()=>$('directory-refresh').click?.()});
+redrawPlans=()=>homePlans.redraw();
 const homeDirectory = mountRoomDirectory({
+ plans:homePlans,
  controlOrigin:controlOrigin || location.origin, request:directoryRequest, ready:()=>!!config,
  invitation:()=>role==='host'?shortenPageLink(lastInvitation):'',
  requestsChanged:showJoinRequests, nickname:()=>person.nickname(), nicknameUsed:name=>person.chose(name),
  follows, sealFollow:async(room,name,message)=>sealFollow(await personStore.load(),room,name,message),
- openFollow:async(sealed,id)=>openFollow(await personStore.load(),sealed,id),
+ openFollow:async(sealed,id)=>openFollowRequest(await personStore.load(),sealed,id),
+ followerRooms:createFollowerRooms({person:()=>personStore.load(),follows}),
  signFollowAcceptance:async(id,tokenHash)=>signFollowAcceptance(await personStore.load(),id,tokenHash),
  canAutoJoin:async id=>!await ownerRooms.load(id),
  host:()=>role==='host'&&!leaving&&ws?.readyState===WebSocket.OPEN?{roomId,hostToken:token}:null,
  canBrowse:()=>!role||homeBrowser.open,
- canEnter:()=>!uiBusy&&(!role||role==='viewer'&&homeBrowser.open), browsingFromRoom:()=>homeBrowser.open,
+ canEnter:()=>!uiBusy&&(!role||role==='viewer'&&homeBrowser.open), browsingFromRoom:()=>homeBrowser.open, resumeOwn:()=>homeBrowser.resume(),
  join:async(invite,title)=>{
   const browsing=homeBrowser.open;
   const target=new URL(invite);

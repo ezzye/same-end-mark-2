@@ -3,7 +3,7 @@ import {inviteSend} from './invite-send';
 export type JoinDecision='approved'|'declined';
 export type FollowDecision=JoinDecision|'blocked';
 /** `sealed` and `sealKey` come with a request from a browser that has a person key: who is asking, readable only by the owner (ADR-119). */
-export type JoinRequest={id:string;name:string;message?:string;status:'pending'|JoinDecision;sealed?:string;sealKey?:string;tokenHash?:string};
+export type JoinRequest={id:string;name:string;message?:string;status:'pending'|JoinDecision;sealed?:string;sealKey?:string;tokenHash?:string;forFollowers?:true};
 
 export const joinRequestCopy={
   none:'Nobody is asking to join.',

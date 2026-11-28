@@ -170,7 +170,7 @@ async function pageFor(context) {
     const request = route.request();
     const url = new URL(request.url());
     if (['blob:','data:'].includes(url.protocol)) return route.continue();
-    const controlPaths = ['/api/config','/api/rooms','/api/socket-ticket',directoryPath,coverPath];
+    const controlPaths = ['/api/config','/api/page','/api/socket-ticket',directoryPath,coverPath];
     const publicShellAsset = release && url.pathname===pagesIconPath && !url.search;
     const toolAsset = publicShellAsset || Object.hasOwn(ASR_HTTP_ASSETS,url.pathname) || Object.hasOwn(OCR_HTTP_ASSETS,url.pathname) ||
       /^\/rendition\/small-video-[a-f0-9]{16}\.js$/.test(url.pathname);
@@ -311,6 +311,7 @@ try {
   await assertRelease(host);
   await host.bringToFront();
   await step('start a listed room from a native synthetic tab');
+  await host.locator('#entry-room-name').fill(title);
   await host.getByText('Hosting settings',{exact:true}).click();
   await host.locator('#entry-public').check();
   await host.locator('#entry-cover').waitFor();
@@ -321,7 +322,7 @@ try {
     await host.locator('#'+id).uncheck();
   }
   const created = host.waitForResponse(response=>response.request().method()==='POST' &&
-    new URL(response.url()).pathname==='/api/rooms' && response.status()===201,{timeout});
+    new URL(response.url()).pathname==='/api/page' && response.request().postDataJSON()?.action==='open' && response.ok(),{timeout});
   await host.locator('#share-create').click();
   const {roomId,hostToken} = await (await created).json();
   trial = {roomId,hostToken};
@@ -346,12 +347,12 @@ try {
 
   await step('inspect the fresh text card at phone and desktop widths');
   await Promise.all([mobile.goto(origin),desktop.goto(origin)]);
+  await Promise.all([mobile,desktop].map(page=>page.locator('#se-tabs [data-tab=home]').click()));
   await mobile.bringToFront();
   for (const [page,width,name] of [[mobile,390,'01-mobile-fresh'],[desktop,1366,'02-desktop-fresh']]) {
     await assertRelease(page);
     await card(page).getByRole('heading',{name:title,exact:true}).waitFor();
     await people(page,1).waitFor();
-    await card(page).getByText(/\b(?:hr|min)\b.*\bleft\b/).waitFor();
     assert.equal(await card(page).count(),1);
     assert.equal(await card(page).locator('img').count(),0,'A fresh room displayed a photo before the feed had one');
     assert.equal(await page.locator('#session-panel').isVisible(),false,'Browsing Home took a seat');
@@ -418,22 +419,23 @@ try {
   await step('close the host tab and check the remaining guest and public card');
   await host.close();
   await mobile.bringToFront();
-  await card(mobile).locator('.directory-room-badge').filter({hasText:'Host away'}).waitFor();
+  await card(mobile).locator('.directory-room-badge').filter({hasText:/^Earlier$/}).waitFor();
   await people(mobile,1).waitFor();
-  assert.equal(await link(mobile).count(),0,'Host away still offered new entry');
+  await link(mobile).waitFor(); // A connected holder can serve the lasting room while its owner is away.
   assert.equal((await readCover(second.revision)).status,200,'Host away unexpectedly withdrew the listed cover');
   await picture(mobile).waitFor();
   assert.equal((await imageDetails(picture(mobile))).digest,second.digest);
   assert(await guest.locator('#session-panel').isVisible(),'Remaining guest lost access to their room');
   await screenshot(mobile,'06-mobile-host-away');
-  report.checks.hostAwayKeepsCoverAndActualHeadcount = true;
+  report.checks.holderKeepsCoverAndActualHeadcount = true;
 
   await step('return in the host profile and unlist the room');
   host = await pageFor(ownerContext);
   await host.goto(origin);
   await assertRelease(host);
   await host.bringToFront();
-  await host.locator('#owner-return-open').click();
+  await host.locator('#lasting-pages > summary').click();
+  await host.locator('#page-return').click();
   await host.waitForFunction(()=>!!document.querySelector('#invite-output')?.value,null,{timeout});
   assert.equal(await host.locator('#invite-output').inputValue(),invitation);
   await openRoomSettings(host,'#directory-host');

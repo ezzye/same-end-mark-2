@@ -1,9 +1,10 @@
 import {cleanNickname} from './nickname';
-import {isPersonKey} from './person-store';
+import {isPersonKey, isSealKey} from './person-store';
 
 /** `followers` may open ask-first rooms this browser starts. `following` are owners who accepted this person. */
 export type PeopleList = 'followers' | 'following' | 'blocked';
-export type KnownPerson = {key:string; nickname:string; since:number};
+/** `seal` is the person's sealing key, once known. It lets the two of them share rooms kept off Home (ADR-122). */
+export type KnownPerson = {key:string; nickname:string; since:number; seal?:string};
 type Saved = KnownPerson & {list:PeopleList};
 type Approval = {receiptId:string; key:string; expiresAtMs:number};
 type Snapshot = {people:Map<string,Saved>; approvals:Map<string,Approval>};
@@ -98,9 +99,10 @@ export function createFollowStore(options:{factory?:IDBFactory|null; now?:()=>nu
     });
   }
 
-  function addPerson(snapshot:Snapshot, store:IDBObjectStore|undefined, list:PeopleList, key:string, nickname:unknown) {
-    const id = personId(list,key);
-    const saved:Saved = {list,key,nickname:cleanNickname(nickname),since:snapshot.people.get(id)?.since ?? now()};
+  function addPerson(snapshot:Snapshot, store:IDBObjectStore|undefined, list:PeopleList, key:string, nickname:unknown, seal?:unknown) {
+    const id = personId(list,key), before = snapshot.people.get(id);
+    const kept = isSealKey(seal) ? seal : before?.seal;
+    const saved:Saved = {list,key,nickname:cleanNickname(nickname),since:before?.since ?? now(),...(isSealKey(kept) ? {seal:kept} : {})};
     snapshot.people.set(id,saved);
     store?.put(saved,id);
   }
@@ -111,13 +113,13 @@ export function createFollowStore(options:{factory?:IDBFactory|null; now?:()=>nu
     has: (list:PeopleList, key:unknown) => isPersonKey(key) && known.people.has(personId(list,key)),
     list: (list:PeopleList):KnownPerson[] => [...known.people.values()].filter(person => person.list === list)
       .sort((a,b) => a.nickname.localeCompare(b.nickname) || a.key.localeCompare(b.key))
-      .map(({key,nickname,since}) => ({key,nickname,since})),
+      .map(({key,nickname,since,seal}) => ({key,nickname,since,...(isSealKey(seal) ? {seal} : {})})),
     /** Blocking also removes that follower in the same transaction. */
-    add(list:PeopleList, key:unknown, nickname:unknown) {
+    add(list:PeopleList, key:unknown, nickname:unknown, seal?:unknown) {
       if (!isPersonKey(key)) return Promise.resolve(false);
       return commit((snapshot,store) => {
         if (list === 'followers' && snapshot.people.has(personId('blocked',key))) return false;
-        addPerson(snapshot,store,list,key,nickname);
+        addPerson(snapshot,store,list,key,nickname,seal);
         if (list === 'blocked') {
           const follower = personId('followers',key);
           snapshot.people.delete(follower);
@@ -135,15 +137,26 @@ export function createFollowStore(options:{factory?:IDBFactory|null; now?:()=>nu
         return true;
       });
     },
+    /** Records the sealing key of someone already on a list. It never adds anyone. */
+    setSeal(list:PeopleList, key:unknown, seal:unknown) {
+      if (!isPersonKey(key) || !isSealKey(seal)) return Promise.resolve(false);
+      if (known.people.get(personId(list,key))?.seal === seal) return Promise.resolve(true);
+      return commit((snapshot,store) => {
+        const saved = snapshot.people.get(personId(list,key));
+        if (!saved) return false;
+        if (saved.seal !== seal) addPerson(snapshot,store,list,key,saved.nickname,seal);
+        return true;
+      });
+    },
     /** Consume a verified approval once. Re-reading it can never reverse a later Unfollow. */
-    rememberFollowing(key:unknown, nickname:unknown, receiptId:string, expiresAtMs:number) {
+    rememberFollowing(key:unknown, nickname:unknown, receiptId:string, expiresAtMs:number, seal?:unknown) {
       if (!isPersonKey(key) || !isReceiptId(receiptId) || !Number.isSafeInteger(expiresAtMs)) return Promise.resolve(false);
       return commit((snapshot,store) => {
         if (!store || expiresAtMs <= now()) return false;
         const prior = snapshot.approvals.get(receiptId);
         const following = snapshot.people.has(personId('following',key));
         if (prior) return prior.key === key && prior.expiresAtMs === expiresAtMs && following;
-        if (!following) addPerson(snapshot,store,'following',key,nickname);
+        if (!following) addPerson(snapshot,store,'following',key,nickname,seal);
         const marker:Approval = {receiptId,key,expiresAtMs};
         snapshot.approvals.set(receiptId,marker);
         store.put(marker,approvalId(receiptId));

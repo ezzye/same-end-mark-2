@@ -15,7 +15,9 @@ export function makePageRequestMutation({store,now=Date.now,readEpoch,commit}) {
    const listing=await store.get(directoryKey);
    if(!listing)return false;
    const record=listing.data;
-   if(record.roomId!==id||!record.listing?.listed)throw Error('This room is not accepting requests');
+   if(record.roomId!==id)throw Error('This room is not accepting requests');
+   // A page kept off Home has no inbox. The room itself decides, and takes requests only from its owner's followers (ADR-122).
+   if(!record.listing?.listed)return false;
    const [inbox,epoch]=await Promise.all([store.get(inboxKey),readEpoch(id)]);
    const at=now(),active=epoch?.data?.pageEpoch&&epoch.data.sourceKey===record.sourceKey&&epoch.data.expiresAtMs>at;
    const original=active?epoch.data:offlinePage(record);

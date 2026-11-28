@@ -154,3 +154,6 @@ These decisions are proposed for Mark 2. “Accepted baseline” means the docum
 - [ADR-117: A person: one nickname and one key per browser](117-a-person.md)
 - [ADR-118: Follow: an owner accepts a person once](118-follow.md)
 - [ADR-119: Who is asking is sealed to the owner](119-sealed-requests.md)
+- [ADR-120: Home for you: the people row, follow-first order and plain card states](120-home-for-you.md)
+- [ADR-121: Planned rooms, in the reader's own time](121-planned-rooms.md)
+- [ADR-122: Rooms kept off Home reach followers by a private code](122-rooms-for-followers.md)

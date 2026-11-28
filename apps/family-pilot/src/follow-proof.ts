@@ -16,17 +16,19 @@ const tokenDigest = async (token:string) => Array.from(new Uint8Array(await cryp
 // Use the same normalized display fields the coordinator records. The token commitment binds admission to this proof.
 const followWords = (roomId:string, tokenHash:string, name:string, message:string) =>
   text(JSON.stringify(['same-end-follow-v2', roomId, tokenHash, name, message]));
+const followSealWords = (roomId:string, tokenHash:string, seal:string) =>
+  text(JSON.stringify(['same-end-follow-seal-key-v1', roomId, tokenHash, seal]));
 const acceptanceWords = (roomId:string, tokenHash:string) => text(JSON.stringify(['same-end-follow-accept-v1', roomId, tokenHash]));
 // The owner's person key comes from the trusted directory at first contact. Its signature binds the sealing key to that claim.
 const ownerWords = (roomId:string, seal:string) => text(`same-end-owner-v2\0${roomId}\0${seal}`);
 const curve = {name:'ECDH', namedCurve:'P-256'} as const;
 const importSealingKey = (key:string) => crypto.subtle.importKey('raw', unb64(key), curve, false, []);
 
-async function sign(person:Person, message:BufferSource) {
+export async function sign(person:Person, message:BufferSource) {
   if (!isPersonKey(person.publicKey) || !person.privateKey) return;
   try { return b64(new Uint8Array(await crypto.subtle.sign('Ed25519', person.privateKey, message))); } catch { /* No proof. */ }
 }
-async function verify(key:unknown, proof:unknown, message:BufferSource) {
+export async function verify(key:unknown, proof:unknown, message:BufferSource) {
   if (!isPersonKey(key) || !signed(proof)) return false;
   try {
     const publicKey = await crypto.subtle.importKey('raw', unb64(key), 'Ed25519', false, ['verify']);
@@ -69,12 +71,16 @@ export async function sealFollow(person:Person, room:{roomId:string; personSeal?
   if (!isSealKey(room.personSeal)) return;
   try {
     const requestToken = b64(crypto.getRandomValues(new Uint8Array(32)));
-    const proof = await sign(person, followWords(room.roomId, await tokenDigest(requestToken), name, message));
+    const tokenHash = await tokenDigest(requestToken);
+    const proof = await sign(person, followWords(room.roomId, tokenHash, name, message));
     if (!proof) return;
+    // Keep the original proof so owners on the earlier release can still open and approve the request.
+    const seal = isSealKey(person.sealPublic) ? person.sealPublic : undefined;
+    const sealProof = seal && await sign(person, followSealWords(room.roomId, tokenHash, seal));
     const once = await crypto.subtle.generateKey(curve, false, ['deriveBits']) as CryptoKeyPair;
     const iv = crypto.getRandomValues(new Uint8Array(12));
     const sealed = new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM', iv, additionalData:text(room.roomId)},
-      await sealingKey(once.privateKey, room.personSeal, room.roomId, 'encrypt'), text(JSON.stringify({person:person.publicKey, proof}))));
+      await sealingKey(once.privateKey, room.personSeal, room.roomId, 'encrypt'), text(JSON.stringify({person:person.publicKey, proof, ...(sealProof ? {seal, sealProof} : {})}))));
     const whole = new Uint8Array(iv.length + sealed.length);
     whole.set(iv);
     whole.set(sealed, iv.length);
@@ -83,7 +89,11 @@ export async function sealFollow(person:Person, room:{roomId:string; personSeal?
 }
 
 /** Only a proof for this admission, room and display text establishes the requester's identity. */
-export async function openFollow(owner:Person, request:Partial<FollowReview>, roomId:string):Promise<string|undefined> {
+export const openFollow = async (owner:Person, request:Partial<FollowReview>, roomId:string):Promise<string|undefined> =>
+  (await openFollowRequest(owner, request, roomId))?.person;
+
+/** The requester's key and, from newer browsers, the sealing key they sent with it for rooms kept off Home (ADR-122). */
+export async function openFollowRequest(owner:Person, request:Partial<FollowReview>, roomId:string):Promise<{person:string; seal?:string}|undefined> {
   if (!owner.sealPrivate || !isSealKey(request.sealKey) || typeof request.sealed !== 'string' || !/^[A-Za-z0-9_-]{60,800}$/.test(request.sealed) ||
       !isTokenHash(request.tokenHash) || typeof request.name !== 'string' || request.name.length > 60 ||
       typeof request.message !== 'string' || request.message.length > 300) return;
@@ -91,7 +101,13 @@ export async function openFollow(owner:Person, request:Partial<FollowReview>, ro
     const whole = unb64(request.sealed);
     const opened = await crypto.subtle.decrypt({name:'AES-GCM', iv:whole.slice(0, 12), additionalData:text(roomId)},
       await sealingKey(owner.sealPrivate, request.sealKey, roomId, 'decrypt'), whole.slice(12));
-    const proof = JSON.parse(new TextDecoder().decode(opened)) as {person?:string; proof?:string};
-    return await verify(proof.person, proof.proof, followWords(roomId, request.tokenHash, request.name, request.message)) ? proof.person : undefined;
+    const proof = JSON.parse(new TextDecoder().decode(opened)) as {person?:string; proof?:string; seal?:unknown; sealProof?:unknown};
+    if (!await verify(proof.person, proof.proof, followWords(roomId, request.tokenHash, request.name, request.message))) return;
+    const seal = isSealKey(proof.seal) && await verify(proof.person, proof.sealProof, followSealWords(roomId, request.tokenHash, proof.seal))
+      ? proof.seal : undefined;
+    if (seal) {
+      try { await importSealingKey(seal); return {person:proof.person!, seal}; } catch { /* Keep the original verified identity. */ }
+    }
+    return {person:proof.person!};
   } catch { /* This record did not produce a verified request. */ }
 }
