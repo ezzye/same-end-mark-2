@@ -36,7 +36,7 @@ const ownerWords=(roomId,seal)=>`same-end-owner-v2\0${roomId}\0${seal}`;
 const planId=s=>typeof s==='string'&&/^[A-Za-z0-9_-]{16}$/.test(s);
 export const planWords=plan=>JSON.stringify(['same-end-plan-v1',plan.id,plan.person,plan.host,plan.title,plan.atMs]);
 export const unplanWords=plan=>JSON.stringify(['same-end-unplan-v1',plan.id,plan.person]);
-const planShape=plan=>!!plan&&typeof plan==='object'&&planId(plan.id)&&personKey(plan.person)&&text(plan.host,40)&&text(plan.title,80)&&
+const planShape=plan=>!!plan&&typeof plan==='object'&&planId(plan.id)&&canonicalBytes(plan.person,32)&&text(plan.host,40)&&text(plan.title,80)&&
  plan.host===plan.host.trim()&&plan.title===plan.title.trim()&&!/https?:|www\.|:\/\//i.test(plan.title+' '+plan.host)&&Number.isSafeInteger(plan.atMs)&&signature(plan.proof);
 const sealedProof=s=>typeof s==='string'&&/^[A-Za-z0-9_-]{60,800}$/.test(s);
 const canonicalBytes=(value,bytes)=>typeof value==='string'&&value.length===Math.ceil(bytes*4/3)&&
@@ -138,35 +138,53 @@ export function viewerSharingError(room,sessionHash,token,resume,at=Date.now()){
 }
 
 // Directory responses expose only the listing-specific admission capability, never private links or request credentials.
-export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,mutate,mutatePageRequest,hostAuthorised,viewerAuthorised,directSecret,now=Date.now,maxPeers,notes}){
+export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,mutate,mutatePageRequest,hostAuthorised,viewerAuthorised,directSecret,now=Date.now,maxPeers,notes,planNotes}){
  // Planned rooms are small public cards, each signed by the person planning it (ADR-121). One bounded record holds them all.
- const currentPlans=item=>(Array.isArray(item?.data?.plans)?item.data.plans:[]).filter(plan=>planShape(plan)&&plan.atMs+PLAN_LIMITS.keptMs>now());
+ const currentPlans=(item,at=now())=>(Array.isArray(item?.data?.plans)?item.data.plans:[])
+  .filter(plan=>planShape(plan)&&plan.atMs+PLAN_LIMITS.keptMs>at);
  const publicPlan=({id,person,host,title,atMs,proof})=>({id,person,host,title,atMs,proof});
- async function changePlans(change){
+ const samePlan=(a,b)=>a.id===b.id&&a.person===b.person;
+ async function changePlans(plan,action){
+  const key='PLAN-WITHDRAWN#'+digest(plan.person+'\0'+plan.id);
   for(let attempt=0;attempt<5;attempt++){
-   const item=await notes.get('PLANS'),plans=change(currentPlans(item));
-   const until=Math.max(now(),...plans.map(plan=>plan.atMs))+PLAN_LIMITS.keptMs;
-   if(await notes.put('PLANS',{plans},item?.version,until))return plans;
+   const [item,withdrawal]=await Promise.all([planNotes.get('PLANS'),planNotes.get(key)]);
+   const at=now(),plans=currentPlans(item,at);
+   const removed=withdrawal?.data?.untilMs>at;
+   const previous=plans.find(saved=>samePlan(saved,plan));
+   const others=plans.filter(saved=>saved!==previous);
+   const marker={key,expected:withdrawal?.version,check:true};
+   if(action==='unplan'){
+    if(removed||!previous)return;
+    const untilMs=(previous.lastScheduledMs??previous.atMs)+PLAN_LIMITS.keptMs;
+    delete marker.check;
+    marker.data={untilMs};
+    marker.expiresAtMs=untilMs;
+   }else{
+    if(removed)throw Error('This plan has been taken down. Make a new plan to put it on Home.');
+    if(previous&&planWords(previous)===planWords(plan))return;
+    if(plan.atMs<at-3_600_000||plan.atMs>at+PLAN_LIMITS.aheadMs)throw Error('Pick a time in the next sixty days');
+    if(others.filter(saved=>saved.person===plan.person).length>=PLAN_LIMITS.perPerson)throw Error('You can plan three rooms at a time. Take one down first.');
+    if(others.length>=PLAN_LIMITS.all)throw Error('Home has no space for another planned room right now.');
+    const lastScheduledMs=Math.max(previous?.lastScheduledMs??previous?.atMs??0,plan.atMs);
+    others.push({...publicPlan(plan),lastScheduledMs});
+   }
+   const expiresAtMs=Math.max(at,...others.map(plan=>plan.atMs+PLAN_LIMITS.keptMs));
+   const update={key:'PLANS',expected:item?.version,data:{plans:others},expiresAtMs};
+   if(await planNotes.transact([update,marker]))return;
   }
   throw Error('Home is busy. Try again.');
  }
  async function planned(body){
-  if(!notes)throw Error('Planned rooms are not available');
+  if(!planNotes)throw Error('Planned rooms are not available');
   if(body.action==='unplan'){
-   if(!planId(body.id)||!personKey(body.person)||!signature(body.proof)||!signedBy(body.person,body.proof,unplanWords(body)))throw Error('Invalid plan');
-   await changePlans(plans=>plans.filter(plan=>!(plan.id===body.id&&plan.person===body.person)));
-   return {status:200,data:{saved:true}};
+   if(!planId(body.id)||!canonicalBytes(body.person,32)||!signature(body.proof)||!signedBy(body.person,body.proof,unplanWords(body)))throw Error('Invalid plan');
+   await changePlans(body,'unplan');
+  }else{
+   const plan=body.plan;
+   if(!planShape(plan))throw Error('Add a title and a time');
+   if(!signedBy(plan.person,plan.proof,planWords(plan)))throw Error('Invalid plan');
+   await changePlans(plan,'plan');
   }
-  const plan=body.plan;
-  if(!planShape(plan))throw Error('Add a title and a time');
-  if(plan.atMs<now()-3_600_000||plan.atMs>now()+PLAN_LIMITS.aheadMs)throw Error('Pick a time in the next sixty days');
-  if(!signedBy(plan.person,plan.proof,planWords(plan)))throw Error('Invalid plan');
-  await changePlans(plans=>{
-   const others=plans.filter(saved=>!(saved.id===plan.id&&saved.person===plan.person));
-   if(others.filter(saved=>saved.person===plan.person).length>=PLAN_LIMITS.perPerson)throw Error('You can plan three rooms at a time. Take one down first.');
-   if(others.length>=PLAN_LIMITS.all)throw Error('Home has no space for another planned room right now.');
-   return [...others,publicPlan(plan)];
-  });
   return {status:200,data:{saved:true}};
  }
  // A lookup can miss without disclosing whom the reader follows. Index only
@@ -260,8 +278,8 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
      });
     }
     // A coordinator that keeps planned rooms says so by sending the list, even when it is empty.
-    const plans=notes?currentPlans(await notes.get('PLANS').catch(()=>null)).map(publicPlan).sort((a,b)=>a.atMs-b.atMs):undefined;
-    return {status:200,data:{rooms,...(plans?{plans,followers:1}:{})}};
+    const plans=planNotes?currentPlans(await planNotes.get('PLANS').catch(()=>null)).map(publicPlan).sort((a,b)=>a.atMs-b.atMs):undefined;
+    return {status:200,data:{rooms,...(plans?{plans}:{}),...(notes?{followers:1}:{})}};
    }
    if(method==='POST'&&body&&typeof body==='object'&&(body.action==='plan'||body.action==='unplan'))return await planned(body);
    if(method==='POST'&&body&&typeof body==='object'&&body.action==='followed')return await followed(body);

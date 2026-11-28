@@ -719,5 +719,17 @@ test('the deployed coordinator keeps planned rooms beside the rooms',async()=>{
  assert.equal((await f.http('/api/directory',{action:'plan',plan})).statusCode,200);
  assert.deepEqual(data(await f.http('/api/directory')).plans,[plan]);
  assert.equal((await f.http('/api/directory',{action:'plan',plan:{...plan,title:'Changed'}})).statusCode,400);
+ const markerKey='NOTE#PLAN-WITHDRAWN#'+createHash('sha256').update(plan.person+'\0'+plan.id).digest('hex');
+ const proof=sign(null,Buffer.from(JSON.stringify(['same-end-unplan-v1',plan.id,plan.person])),ada.privateKey).toString('base64url');
+ const cancel={action:'unplan',id:plan.id,person:plan.person,proof};
+ f.setHook(ops=>{
+  assert.deepEqual(ops.map(op=>op.key),['NOTE#PLANS',markerKey]);
+  assert.equal(ops[1].expiresAtMs, plan.atMs+86_400_000);
+ });
+ assert.equal((await f.http('/api/directory',cancel)).statusCode,200);
+ f.setHook(null);
+ assert.equal(f.db.get(markerKey).data.untilMs,plan.atMs+86_400_000);
+ assert.equal((await f.http('/api/directory',{action:'plan',plan})).statusCode,400);
+ assert.deepEqual(data(await f.http('/api/directory')).plans,[]);
  assert(f.db.has('NOTE#PLANS'));
 });

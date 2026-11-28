@@ -19,13 +19,15 @@ const {createTimeZoneView, timeZoneCopy} = await load('time-zone-view.ts');
 const HOUR = 3_600_000, DAY = 24 * HOUR;
 function coordinator(start = Date.UTC(2026, 10, 28, 12)) {
   const rows = new Map();
-  const notes = {get:async key => rows.get(key) ?? null, put:async (key, data, expected) => {
-    if (rows.get(key)?.version !== expected) return false;
-    rows.set(key, {version:(expected ?? 0) + 1, data:structuredClone(data)});
+  const planNotes = {get:async key => rows.get(key) ?? null, transact:async operations => {
+    if (operations.some(op => rows.get(op.key)?.version !== op.expected)) return false;
+    for (const {key, expected, check, data, expiresAtMs} of operations) {
+      if (!check) rows.set(key, {version:(expected ?? 0) + 1, data:structuredClone(data), expiresAtMs});
+    }
     return true;
   }};
   const clock = {now:start};
-  const directory = makeRoomDirectory({notes, list:async () => [], read:async () => null, mutate:async () => {}, directSecret:'s'.repeat(32), now:() => clock.now});
+  const directory = makeRoomDirectory({planNotes, list:async () => [], read:async () => null, mutate:async () => {}, directSecret:'s'.repeat(32), now:() => clock.now});
   return {directory, clock, rows, plans:async () => (await directory('GET')).data.plans};
 }
 function nodePerson() {
@@ -153,6 +155,48 @@ test('the coordinator keeps three plans a person, drops them a day after their t
   const none = makeRoomDirectory({list:async () => [], read:async () => null, mutate:async () => {}, directSecret:'s'.repeat(32)});
   assert.equal(Object.hasOwn((await none('GET')).data, 'plans'), false, 'a coordinator that keeps no plans says nothing of them');
   assert.equal((await none('POST', {action:'plan', plan:ada.plan('a', soon)})).status, 400);
+});
+
+test('a withdrawal remains effective through the last accepted time for earlier signed submissions', async () => {
+  const home = coordinator(), ada = nodePerson(), bo = nodePerson();
+  const soon = home.clock.now + HOUR;
+  const original = ada.plan('a', home.clock.now + PLAN_LIMITS.aheadMs, 'Far ahead');
+  const moved = ada.plan('a', soon, 'Moved earlier');
+  const post = plan => home.directory('POST', {action:'plan', plan});
+  assert.equal((await post(original)).status, 200);
+  const version = home.rows.get('PLANS').version;
+  assert.equal((await post(original)).status, 200);
+  assert.equal(home.rows.get('PLANS').version, version, 'a duplicate plan needs no write');
+  assert.equal((await post(moved)).status, 200);
+  const cancel = () => home.directory('POST', ada.unplan('a'));
+  const [withdrawn] = await Promise.all([cancel(), post(ada.plan('a', soon + HOUR, 'Moved again'))]);
+  assert.equal(withdrawn.status, 200);
+  assert.deepEqual(await home.plans(), []);
+  const cancelled = home.rows.get('PLANS');
+  const [[, marker]] = [...home.rows].filter(([key]) => key.startsWith('PLAN-WITHDRAWN#'));
+  assert.equal(marker.expiresAtMs, original.atMs + DAY);
+  assert.equal(marker.data.untilMs, marker.expiresAtMs);
+  assert.deepEqual(cancelled.data, {plans:[]}, 'withdrawals never occupy the public record');
+  assert.equal((await cancel()).status, 200);
+  assert.equal(home.rows.get('PLANS').version, cancelled.version, 'taking a plan down twice needs one write');
+  assert.match((await post(moved)).data.error, /taken down/);
+  home.clock.now += 2 * DAY;
+  assert.match((await post(original)).data.error, /taken down/, 'moving a plan earlier did not shorten withdrawal of the old version');
+  assert.equal((await post(bo.plan('a', home.clock.now + HOUR))).status, 200, 'the same ID from someone else is independent');
+  assert.deepEqual((await home.plans()).map(plan => [plan.person, plan.id]), [[bo.person, original.id]]);
+  home.clock.now = marker.expiresAtMs;
+  assert.match((await post(original)).data.error, /sixty days/, 'the signed time independently disallows the retry after expiry');
+});
+
+test('prior withdrawals do not use the active plan quota', async () => {
+  const home = coordinator(), ada = nodePerson();
+  const at = home.clock.now + HOUR;
+  for (let index = 0; index < PLAN_LIMITS.all * 5; index++) {
+    home.rows.set('PLAN-WITHDRAWN#'+index, {version:1, data:{untilMs:at}, expiresAtMs:at});
+  }
+  const plan = ada.plan('a', at);
+  assert.equal((await home.directory('POST', {action:'plan', plan})).status, 200);
+  assert.deepEqual(await home.plans(), [plan]);
 });
 
 class Node {

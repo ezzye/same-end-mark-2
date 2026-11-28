@@ -163,11 +163,14 @@ export function createControlServer(options={}){
  const pageSecret=createSecret||encode(32);
  const pageStore=localPageStore(options.stateFile??process.env.PILOT_STATE_FILE,pageSecret);
  const coverBytes=new WeakMap();
- // Small shared records, such as planned rooms, last for the running process here.
+ // Private follower discovery pointers last for the running process here.
  const noteRows=new Map();
  const notes={get:async key=>noteRows.get(key)??null,
   put:async(key,data,expected,expiresAtMs)=>{if(noteRows.get(key)?.version!==expected)return false;noteRows.set(key,{version:(expected??0)+1,data:structuredClone(data),expiresAtMs});return true}};
- const directory=makeRoomDirectory({notes,maxPeers,directSecret:createSecret||encode(32),hostAuthorised:(r,t)=>equal(t,r.hostHash),viewerAuthorised:(r,t)=>equal(t,r.viewerHash),list:async()=>{expireRooms();return [...rooms.values(),...pageStore.listedPages().filter(page=>!rooms.has(page.roomId)).map(offlinePage)]},read:async id=>{expireRooms();return rooms.get(id)??expiredRoomLinks.get(id);},
+ // Keep a plan and its withdrawal in the same authenticated, expiring store.
+ const planNotes={get:async key=>pageStore.get('NOTE#'+key),
+  transact:ops=>pageStore.transact(ops.map(op=>({...op,key:'NOTE#'+op.key})))};
+ const directory=makeRoomDirectory({notes,planNotes,maxPeers,directSecret:createSecret||encode(32),hostAuthorised:(r,t)=>equal(t,r.hostHash),viewerAuthorised:(r,t)=>equal(t,r.viewerHash),list:async()=>{expireRooms();return [...rooms.values(),...pageStore.listedPages().filter(page=>!rooms.has(page.roomId)).map(offlinePage)]},read:async id=>{expireRooms();return rooms.get(id)??expiredRoomLinks.get(id);},
   mutatePageRequest:makePageRequestMutation({store:pageStore,readEpoch:id=>{expireRooms();const data=rooms.get(id);return data?{data,requests:data.directoryRequests}:null},
    commit:(epoch,updated,ops)=>{
     if(storageFailed)throw Error('Local room storage unavailable');

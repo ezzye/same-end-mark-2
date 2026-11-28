@@ -168,8 +168,10 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
   return available(room, now()) && equal(token, room.hostHash);
  }, programmeLookup);
  // Small shared records, such as planned rooms, sit beside the rooms in the same table and expire by its TTL.
- const notes={get:key=>store.get('NOTE#'+key),put:(key,data,expected,expiresAtMs)=>store.transact([{key:'NOTE#'+key,expected,data,expiresAtMs}])};
- const directory=makeRoomDirectory({notes,now,directSecret:secret,hostAuthorised:(r,t)=>equal(t,r.hostHash),viewerAuthorised:(r,t)=>equal(t,r.viewerHash),read:async id=>(await getRoom(id))?.data,
+ const writeNotes=ops=>store.transact(ops.map(op=>({...op,key:'NOTE#'+op.key})));
+ const notes={get:key=>store.get('NOTE#'+key),put:(key,data,expected,expiresAtMs)=>writeNotes([{key,expected,data,expiresAtMs}])};
+ const planNotes={get:notes.get,transact:writeNotes};
+ const directory=makeRoomDirectory({notes,planNotes,now,directSecret:secret,hostAuthorised:(r,t)=>equal(t,r.hostHash),viewerAuthorised:(r,t)=>equal(t,r.viewerHash),read:async id=>(await getRoom(id))?.data,
   // Membership snapshots keep the host inline even when viewer records spill
   // to pages, so a cover read does not need to hydrate the viewer list.
   readCoverRoom:async id=>(await readRoomRoot(id))?.data,
