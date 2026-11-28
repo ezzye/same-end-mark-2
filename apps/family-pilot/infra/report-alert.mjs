@@ -6,6 +6,17 @@ const address=value=>typeof value==='string'&&value.length<=254&&/^[^\s@<>"]+@[^
 const WORDS={child:'a child at risk or sexual content involving a child',threat:'threats, harassment or bullying',sexual:'sexual or violent content',
  hate:'hate',illegal:'something else illegal',other:'something else'};
 
+const PLACES=['England and Wales','Wales','Scotland','Northern Ireland'];
+/**
+ * The details a UK company's website must show: its number, where it is registered and its registered office.
+ * Each is shown only when set and well formed, so nothing appears on About until the owner supplies it.
+ */
+export function siteCompany({number,place,office}={}){
+ const company={...(typeof number==='string'&&/^[A-Z0-9]{8}$/.test(number)?{number}:{}),...(PLACES.includes(place)?{place}:{}),
+  ...(typeof office==='string'&&office.length>=5&&office.length<=200&&!/[\x00-\x1f\x7f<>]/.test(office)?{office:office.trim()}:{})};
+ return Object.keys(company).length?company:undefined;
+}
+
 /** The contact address shown on the About page: a plain email address, or nothing. */
 export const siteContact=value=>address(value)?value:undefined;
 

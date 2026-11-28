@@ -30,7 +30,7 @@ import {makeCommentaryHandler} from './infra/commentary-handler.mjs';
 import {randomBytes,createHash,timingSafeEqual,generateKeyPairSync} from 'node:crypto';
 import {makePushRelay} from './infra/push-relay.mjs';
 import {makeSiteSafety} from './infra/site-safety.mjs';
-import {siteContact} from './infra/report-alert.mjs';
+import {siteCompany,siteContact} from './infra/report-alert.mjs';
 import {fileURLToPath} from 'node:url';
 import {WebSocketServer,WebSocket} from 'ws';
 import {PROFILE_V2,validateHeadV2,validateHeadTransitionV2,validateWelcomeCapacityV2,validSourceKeyV2} from './protocol-v2.mjs';
@@ -291,7 +291,7 @@ export function createControlServer(options={}){
    if(req.method==='GET'&&req.url==='/health')return reply(res,200,{ok:true,mediaServer:false});
  // Older cached pages require these historical wire values to recognise the coordinator.
    // Older cached clients require maxPeers in config before connecting.
-   if(req.method==='GET'&&req.url==='/api/config'){const built=await renditionAssets;return reply(res,200,{testMode,screenVisionAvailable:false,...(safety?.hasOwner?{ownerPage:1}:{}),...(siteContact(options.contact)?{contact:options.contact}:{}),...(pushRelay?{pushKey:pushRelay.publicKey}:{}),deliveryPolicy,audioDeliveryPolicy,...(mediaLadder?{mediaLadder:mediaLadder.config}:{}),...(holderLookup?{holderLookup:1}:{}),...(built?{renditionWorker:built.asset}:{}),signalPath:'/signal',viewerResume:true,persistentPages:1,roomSharing:1,roomAwayListing:1,directoryCover:1,memberHistory:1,roomChatVersion:1,chatRoomProfile:CHAT_ROOM_PROFILE,roomLifetimeHours:DAY_ROOM_HOURS,maxPeers:maxPeers??8,membershipPages:1,...(options.commentaryGenerate?{commentary:{available:true,url:`http://${req.headers.host}/api/commentary`,requestPolicy:'unmetered',intervalMs:30000,maxRequests:240,...(options.commentaryEditor===true?{editor:1,richerFeed:1,reports:1}:{})}}:{})});}
+   if(req.method==='GET'&&req.url==='/api/config'){const built=await renditionAssets;return reply(res,200,{testMode,screenVisionAvailable:false,...(safety?.hasOwner?{ownerPage:1}:{}),...(siteContact(options.contact)?{contact:options.contact}:{}),...(siteCompany(options.company)?{company:siteCompany(options.company)}:{}),...(pushRelay?{pushKey:pushRelay.publicKey}:{}),deliveryPolicy,audioDeliveryPolicy,...(mediaLadder?{mediaLadder:mediaLadder.config}:{}),...(holderLookup?{holderLookup:1}:{}),...(built?{renditionWorker:built.asset}:{}),signalPath:'/signal',viewerResume:true,persistentPages:1,roomSharing:1,roomAwayListing:1,directoryCover:1,memberHistory:1,roomChatVersion:1,chatRoomProfile:CHAT_ROOM_PROFILE,roomLifetimeHours:DAY_ROOM_HOURS,maxPeers:maxPeers??8,membershipPages:1,...(options.commentaryGenerate?{commentary:{available:true,url:`http://${req.headers.host}/api/commentary`,requestPolicy:'unmetered',intervalMs:30000,maxRequests:240,...(options.commentaryEditor===true?{editor:1,richerFeed:1,reports:1}:{})}}:{})});}
    if(req.method==='POST'&&req.url==='/api/commentary'&&options.commentaryGenerate){
     const chunks=[];let size=0;for await(const chunk of req){size+=chunk.length;if(size>48000)return reply(res,413,{code:'COMMENTARY_SIZE'});chunks.push(chunk)}
     const body=Buffer.concat(chunks).toString('utf8');

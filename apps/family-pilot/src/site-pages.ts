@@ -2,7 +2,16 @@
  * About and House rules (ADR-124), the link to the site owner's page, and Report this room. The pages are part of the
  * one document, so they open without a request and read the same offline.
  */
-type Config = {contact?:string; ownerPage?:1};
+type Config = {contact?:string; ownerPage?:1; company?:{number?:string; place?:string; office?:string}};
+
+/** The line a UK company's site must carry, from whichever of its details the coordinator supplied. */
+export function companyLine(company:Config['company']):string {
+  const said = (value:unknown, limit:number) => typeof value === 'string' && value.length <= limit ? value.replace(/[\x00-\x1f\x7f]+/g, ' ').trim() : '';
+  const number = said(company?.number, 8), place = said(company?.place, 20), office = said(company?.office, 200);
+  if (!number && !place && !office) return '';
+  const registered = place || number ? `Unsigned Media Ltd is a company registered${place ? ` in ${place}` : ''}${number ? `, number ${number}` : ''}.` : '';
+  return [registered, office ? `Registered office: ${office}.` : ''].filter(Boolean).join(' ');
+}
 export function createSitePages(options:{
   pages:Record<'about'|'rules', HTMLDialogElement>;
   openOwner():void; ownerLink:HTMLElement; reportRoom:HTMLButtonElement;
@@ -39,6 +48,11 @@ export function createSitePages(options:{
         if (link && contact) { link.href = 'mailto:' + contact; link.textContent = contact; }
       }
       options.ownerLink.hidden = config.ownerPage !== 1;
+      const line = companyLine(config.company);
+      if (typeof document !== 'undefined') for (const place of document.querySelectorAll?.<HTMLElement>('.site-company') ?? []) {
+        place.hidden = !line;
+        place.textContent = line;
+      }
     },
     /** Report this room shows only while in a room. */
     room() { options.reportRoom.hidden = !options.inRoom(); },

@@ -117,10 +117,11 @@ if owner_file:
  assert 43<=len(owner_key)<=128 and all(c.isascii() and (c.isalnum() or c in '_-') for c in owner_key) and owner_key!=secret, 'Invalid site owner key'
  params.append({'ParameterKey':'SiteOwnerKey','ParameterValue':owner_key})
 elif 'SiteOwnerKey' in previous: params.append({'ParameterKey':'SiteOwnerKey','UsePreviousValue':True})
-for env_name,key in (('SITE_CONTACT','SiteContact'),('REPORT_EMAIL_TO','ReportEmailTo'),('REPORT_EMAIL_FROM','ReportEmailFrom')):
+for env_name,key in (('SITE_CONTACT','SiteContact'),('REPORT_EMAIL_TO','ReportEmailTo'),('REPORT_EMAIL_FROM','ReportEmailFrom'),
+  ('SITE_COMPANY_NUMBER','SiteCompanyNumber'),('SITE_COMPANY_PLACE','SiteCompanyPlace'),('SITE_COMPANY_OFFICE','SiteCompanyOffice')):
  value=os.environ.get(env_name)
  if value is not None:
-  assert value=='' or ('@' in value and ' ' not in value and len(value)<=254), 'Invalid '+env_name
+  assert value=='' or env_name.startswith('SITE_COMPANY_') or ('@' in value and ' ' not in value and len(value)<=254), 'Invalid '+env_name
   params.append({'ParameterKey':key,'ParameterValue':value})
  elif key in previous: params.append({'ParameterKey':key,'UsePreviousValue':True})
 push_file=os.environ.get('PUSH_VAPID_PRIVATE_KEY_FILE')

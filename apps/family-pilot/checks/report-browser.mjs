@@ -9,7 +9,8 @@ const screenshots = process.env.REPORT_SCREENSHOTS;
 assert.ok(!screenshots || isAbsolute(screenshots),'Screenshot directory must be an absolute path');
 const launch = {headless:true,...(process.env.PILOT_BROWSER ? {executablePath:process.env.PILOT_BROWSER} : {channel:'chrome'})};
 const ownerKey = 'k'.repeat(48), contact = 'hello@same-end.test', alerts = [];
-const service = createControlServer({testMode:true,iceServers:[],ownerKey,contact,reportAlert:async detail => { alerts.push(detail); }});
+const company = {number:'01234567',place:'England and Wales',office:'Suite 1, 2 Example Street, Exampleton EX1 2MP'};
+const service = createControlServer({testMode:true,iceServers:[],ownerKey,contact,company,reportAlert:async detail => { alerts.push(detail); }});
 const report = {passed:false,checked:[]};
 const wait = {timeout:40_000};
 const calls = [], reads = [];
@@ -95,6 +96,7 @@ try {
   for (const words of ['The writing uses an outside AI service.','People in a room can see each other\'s internet address.','Gone is not secret.','cannot delete anything from someone\'s own device','no adverts and no tracking'])
     await about.getByText(words).waitFor();
   assert.equal(await about.getByRole('link',{name:contact,exact:true}).getAttribute('href'),'mailto:'+contact);
+  await about.getByText('Unsigned Media Ltd is a company registered in England and Wales, number 01234567. Registered office: Suite 1, 2 Example Street, Exampleton EX1 2MP.',{exact:true}).waitFor();
   await shot(visitor,'phone-2-about');
   await about.getByRole('button',{name:'Close',exact:true}).click();
   report.checked.push('House rules and About opened from Home with no request, showed the 18+ rule, the three plain statements and the contact address the coordinator supplied.');

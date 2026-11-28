@@ -99,6 +99,24 @@
       "MaxLength": 254,
       "Description": "Optional contact email address shown on the About and House rules pages."
     },
+    "SiteCompanyNumber": {
+      "Type": "String",
+      "Default": "",
+      "AllowedPattern": "(|[A-Z0-9]{8})",
+      "Description": "Optional company number shown on the About page."
+    },
+    "SiteCompanyPlace": {
+      "Type": "String",
+      "Default": "",
+      "AllowedValues": ["", "England and Wales", "Wales", "Scotland", "Northern Ireland"],
+      "Description": "Optional part of the United Kingdom the company is registered in, shown on the About page."
+    },
+    "SiteCompanyOffice": {
+      "Type": "String",
+      "Default": "",
+      "MaxLength": 200,
+      "Description": "Optional registered office address shown on the About page."
+    },
     "ReportEmailTo": {
       "Type": "String",
       "Default": "",
@@ -437,6 +455,15 @@
             },
             "SITE_CONTACT": {
               "Ref": "SiteContact"
+            },
+            "SITE_COMPANY_NUMBER": {
+              "Ref": "SiteCompanyNumber"
+            },
+            "SITE_COMPANY_PLACE": {
+              "Ref": "SiteCompanyPlace"
+            },
+            "SITE_COMPANY_OFFICE": {
+              "Ref": "SiteCompanyOffice"
             },
             "REPORT_EMAIL_TO": {
               "Ref": "ReportEmailTo"

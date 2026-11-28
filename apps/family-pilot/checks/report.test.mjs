@@ -3,7 +3,7 @@ import {fileURLToPath} from 'node:url';
 import test from 'node:test';
 import {build} from 'esbuild';
 import {makeSiteSafety, REPORT_LIMITS} from '../infra/site-safety.mjs';
-import {makeReportAlert, reportEmail, siteContact} from '../infra/report-alert.mjs';
+import {makeReportAlert, reportEmail, siteCompany, siteContact} from '../infra/report-alert.mjs';
 import {makeRoomDirectory} from '../infra/room-directory.mjs';
 
 async function load(file) {
@@ -12,6 +12,7 @@ async function load(file) {
 }
 const {createReporter, postReference, reportCopy, REPORT_REASONS} = await load('report.ts');
 const {createOwnerPage, ownerCopy} = await load('owner-page.ts');
+const {companyLine} = await load('site-pages.ts');
 
 const ownerKey = 'O'.repeat(43), roomA = 'room-aaaaaaaaaaaaaaaaaa', person = 'p'.repeat(42) + 'A';
 function site(options = {}) {
@@ -237,4 +238,17 @@ test('the owner page opens with the key, lists reports and acts on them', async 
   assert.equal(parts.status.textContent, ownerCopy.none);
   assert.deepEqual(asked, ['owner-reports', 'owner-reports', 'owner-room', 'owner-key', 'owner-room', 'owner-dismiss']);
   delete globalThis.document;
+});
+
+test('company details appear on About only when set, and only in the form the law names', () => {
+  const full = {number:'01234567', place:'England and Wales', office:'Suite 1, 2 Example Street, Exampleton EX1 2MP'};
+  assert.deepEqual(siteCompany(full), full);
+  assert.equal(siteCompany({}), undefined, 'nothing set, nothing shown');
+  assert.equal(siteCompany({number:'', place:'', office:''}), undefined);
+  assert.deepEqual(siteCompany({number:'123', place:'Narnia', office:full.office}), {office:full.office}, 'a malformed value is left out');
+  assert.equal(siteCompany({office:'<b>12 Street</b>'}), undefined);
+  assert.equal(companyLine(full), 'Unsigned Media Ltd is a company registered in England and Wales, number 01234567. Registered office: Suite 1, 2 Example Street, Exampleton EX1 2MP.');
+  assert.equal(companyLine({number:'SC123456'}), 'Unsigned Media Ltd is a company registered, number SC123456.');
+  assert.equal(companyLine(undefined), '');
+  assert.equal(companyLine({office:{}}), '');
 });
