@@ -1,11 +1,15 @@
 import {cleanNickname} from './nickname';
 import {isPersonKey, isSealKey} from './person-store';
+import {isPushAddress, type PushAddress} from './push-seal';
 
 /** `followers` may open ask-first rooms this browser starts. `following` are owners who accepted this person. */
 export type PeopleList = 'followers' | 'following' | 'blocked';
 /** `seal` is the person's sealing key, once known. It lets the two of them share rooms kept off Home (ADR-122). */
-export type KnownPerson = {key:string; nickname:string; since:number; seal?:string};
-type Saved = KnownPerson & {list:PeopleList};
+/** `push` is where a follower asked to be told when this browser's person starts a room, and when they said so (ADR-123). */
+export type KnownPush = PushAddress & {at:number};
+export type KnownPerson = {key:string; nickname:string; since:number; seal?:string; push?:KnownPush};
+const isKnownPush = (value:unknown):value is KnownPush => isPushAddress(value) && Number.isSafeInteger((value as KnownPush).at);
+type Saved = KnownPerson & {list:PeopleList; pushAt?:number};
 type Approval = {receiptId:string; key:string; expiresAtMs:number};
 type Snapshot = {people:Map<string,Saved>; approvals:Map<string,Approval>};
 type Change = (snapshot:Snapshot, store?:IDBObjectStore) => boolean;
@@ -102,7 +106,9 @@ export function createFollowStore(options:{factory?:IDBFactory|null; now?:()=>nu
   function addPerson(snapshot:Snapshot, store:IDBObjectStore|undefined, list:PeopleList, key:string, nickname:unknown, seal?:unknown) {
     const id = personId(list,key), before = snapshot.people.get(id);
     const kept = isSealKey(seal) ? seal : before?.seal;
-    const saved:Saved = {list,key,nickname:cleanNickname(nickname),since:before?.since ?? now(),...(isSealKey(kept) ? {seal:kept} : {})};
+    const saved:Saved = {list,key,nickname:cleanNickname(nickname),since:before?.since ?? now(),...(isSealKey(kept) ? {seal:kept} : {}),
+      ...(list === 'followers' && isKnownPush(before?.push) ? {push:before.push} : {}),
+      ...(list === 'followers' && Number.isSafeInteger(before?.pushAt) ? {pushAt:before!.pushAt} : {})};
     snapshot.people.set(id,saved);
     store?.put(saved,id);
   }
@@ -113,7 +119,7 @@ export function createFollowStore(options:{factory?:IDBFactory|null; now?:()=>nu
     has: (list:PeopleList, key:unknown) => isPersonKey(key) && known.people.has(personId(list,key)),
     list: (list:PeopleList):KnownPerson[] => [...known.people.values()].filter(person => person.list === list)
       .sort((a,b) => a.nickname.localeCompare(b.nickname) || a.key.localeCompare(b.key))
-      .map(({key,nickname,since,seal}) => ({key,nickname,since,...(isSealKey(seal) ? {seal} : {})})),
+      .map(({key,nickname,since,seal,push}) => ({key,nickname,since,...(isSealKey(seal) ? {seal} : {}),...(isKnownPush(push) ? {push} : {})})),
     /** Blocking also removes that follower in the same transaction. */
     add(list:PeopleList, key:unknown, nickname:unknown, seal?:unknown) {
       if (!isPersonKey(key)) return Promise.resolve(false);
@@ -134,6 +140,22 @@ export function createFollowStore(options:{factory?:IDBFactory|null; now?:()=>nu
         const id = personId(list,key);
         snapshot.people.delete(id);
         store?.delete(id);
+        return true;
+      });
+    },
+    /**
+     * Records where a follower asked to be told, or forgets it. Only someone already a follower, and only a newer word
+     * from them than the one held. Leaving out the address forgets it.
+     */
+    setPush(key:unknown, at:number, address?:PushAddress) {
+      if (!isPersonKey(key) || !Number.isSafeInteger(at) || (address !== undefined && !isPushAddress(address))) return Promise.resolve(false);
+      return commit((snapshot,store) => {
+        const id = personId('followers',key), saved = snapshot.people.get(id);
+        if (!saved || Math.max(saved.pushAt ?? -1, saved.push?.at ?? -1) >= at) return false;
+        const {push:_before, ...rest} = saved;
+        const next:Saved = address ? {...rest, pushAt:at, push:{endpoint:address.endpoint, p256dh:address.p256dh, auth:address.auth, at}} : {...rest, pushAt:at};
+        snapshot.people.set(id,next);
+        store?.put(next,id);
         return true;
       });
     },

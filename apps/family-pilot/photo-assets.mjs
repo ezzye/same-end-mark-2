@@ -15,8 +15,17 @@ export const PHOTO_ASSETS = Object.freeze({
   '/photos/supporters-flags-1600.webp': Object.freeze({ bytes: 64410, sha256: '9f8fbd36467998e7bac7f899452d8d8cebb8b52e1f63a160a778246f600968a0', mime: 'image/webp' }),
   '/photos/supporters-flags-960.webp': Object.freeze({ bytes: 32858, sha256: '45d96389299be8ae42ccfa61a141bcb9603cc6a2676420c655f398e390dbcea5', mime: 'image/webp' })
 });
+// The installable app and the notification worker (ADR-123). Pinned like every other page asset, so a change to
+// either file is a deliberate change here too: run `node scripts/pin-app-assets.mjs` after editing one.
+export const APP_ASSETS = Object.freeze({
+  '/app.webmanifest': Object.freeze({ bytes: 481, sha256: '76f968edefcdc2c6d9018b64b4b6988f0c0346f584215a721d3b238e36bbb3a7', mime: 'application/manifest+json' }),
+  '/icons/app-180.png': Object.freeze({ bytes: 5448, sha256: '1805a8925696090f6c861479d04469655e9e0d0f5f9a2e82708603e918238a89', mime: 'image/png' }),
+  '/icons/app-192.png': Object.freeze({ bytes: 5688, sha256: '059c5ac8c4de07afd356892fbaa9da23a717c97ca1f5eac09da559a512d50bbf', mime: 'image/png' }),
+  '/icons/app-512.png': Object.freeze({ bytes: 16059, sha256: 'ea8f1bfecb7fa2eecdc042289fee8aeb194f030f0bb0051effc306e07bc0e5b6', mime: 'image/png' }),
+  '/notify/sw.js': Object.freeze({ bytes: 3128, sha256: 'bf0787fe9159bfbd1bc275dc753afef2dc3ee4118cc8bb1cd3625811ee1ce697', mime: 'text/javascript; charset=utf-8' }),
+});
 // Every static application asset the page may request besides "/" and app.js.
 export const PAGE_ASSETS = Object.freeze({
-  ...FONT_ASSETS, ...PHOTO_ASSETS,
+  ...FONT_ASSETS, ...PHOTO_ASSETS, ...APP_ASSETS,
   '/favicon.ico': Object.freeze({ bytes: 5250, sha256: '8fd003b469e0e3831132761ba4e4d221eae9a0cf235dfb01d43ecd7509f71fbe', mime: 'image/x-icon' }),
 });

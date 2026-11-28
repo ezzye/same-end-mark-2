@@ -6,7 +6,7 @@ import {createHash} from 'node:crypto';
 import {makeAdapter} from '../infra/aws-control.mjs';
 import {createControlServer} from '../server.mjs';
 import {FONT_ASSETS} from '../font-assets.mjs';
-import {PHOTO_ASSETS,PAGE_ASSETS} from '../photo-assets.mjs';
+import {APP_ASSETS,PHOTO_ASSETS,PAGE_ASSETS} from '../photo-assets.mjs';
 const domain='example.lambda-url.eu-west-1.on.aws';
 const source=path=>readFile(new URL('../assets'+path,import.meta.url));
 function adapter(reader){const run=makeAdapter({store:{get:async()=>null,transact:async()=>true},post:async()=>{},disconnect:async()=>{},secret:'S'.repeat(43),signalUrl:'wss://example.execute-api.eu-west-1.amazonaws.com/pilot',readAsset:async()=>'',...(reader?{readFontAsset:async path=>reader(path)}:{})});return {get:path=>run({rawPath:path,requestContext:{domainName:domain,http:{method:'GET'}},headers:{}})}}
@@ -25,8 +25,23 @@ test('every pinned photo matches its source, is credited and stays a bounded dow
  assert(phone<=200*1024,'phone-sized photos together stay under 200 KiB');
 });
 
-test('page assets are the fonts, photos and site icon',()=>{
- assert.deepEqual(Object.keys(PAGE_ASSETS).sort(),[...Object.keys(FONT_ASSETS),...Object.keys(PHOTO_ASSETS),'/favicon.ico'].sort());
+test('page assets are the fonts, photos, site icon and the installable app',()=>{
+ assert.deepEqual(Object.keys(PAGE_ASSETS).sort(),[...Object.keys(FONT_ASSETS),...Object.keys(PHOTO_ASSETS),...Object.keys(APP_ASSETS),'/favicon.ico'].sort());
+ assert.deepEqual(Object.keys(APP_ASSETS),['/app.webmanifest','/icons/app-180.png','/icons/app-192.png','/icons/app-512.png','/notify/sw.js']);
+});
+test('the installable app names icons that exist and the page links to it',async()=>{
+ const manifest=JSON.parse(await source('/app.webmanifest')),page=await readFile(new URL('../index.html',import.meta.url),'utf8');
+ assert.equal(manifest.display,'standalone');assert.equal(manifest.start_url,'/');
+ for(const icon of manifest.icons){
+  const bytes=await source(icon.src),size=Number(icon.sizes.split('x')[0]);
+  assert.equal(bytes.subarray(1,4).toString(),'PNG');
+  assert.deepEqual([bytes.readUInt32BE(16),bytes.readUInt32BE(20)],[size,size],icon.src);
+ }
+ assert(manifest.icons.some(icon=>icon.sizes==='192x192')&&manifest.icons.some(icon=>icon.sizes==='512x512'&&icon.purpose==='maskable'));
+ assert.equal(page.split('<link rel="manifest" href="/app.webmanifest">').length,2);
+ assert.equal(page.split('<link rel="apple-touch-icon" href="/icons/app-180.png">').length,2);
+ const worker=(await source('/notify/sw.js')).toString();
+ assert.equal(/addEventListener\('fetch'|caches\.|skipWaiting|clients\.claim/.test(worker),false,'the notification worker serves and caches nothing');
 });
 
 test('browser tab icon includes desktop pixel sizes and is served intact by the coordinator', async () => {

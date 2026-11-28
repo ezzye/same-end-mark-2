@@ -70,6 +70,21 @@
       "AllowedPattern": "[A-Za-z0-9_-]*",
       "Description": "Independent secret for short-lived hashed network identity; required when public creation is enabled."
     },
+    "PushVapidPrivateKey": {
+      "Type": "String",
+      "NoEcho": true,
+      "Default": "",
+      "MaxLength": 43,
+      "AllowedPattern": "(|[A-Za-z0-9_-]{43})",
+      "Description": "Optional P-256 private value (base64url) that signs notifications passed to browser push services. Empty turns notifications off."
+    },
+    "PushContact": {
+      "Type": "String",
+      "Default": "",
+      "MaxLength": 200,
+      "AllowedPattern": "(|mailto:[^\\s@]+@[^\\s@]+|https://\\S+)",
+      "Description": "Contact address the push services may use about notifications; required with PushVapidPrivateKey."
+    },
     "AudioDeliveryPolicyJson": {
       "Type": "String",
       "Default": "",
@@ -379,6 +394,12 @@
             },
             "PUBLIC_IDENTITY_SECRET": {
               "Ref": "PublicIdentitySecret"
+            },
+            "PUSH_VAPID_PRIVATE_KEY": {
+              "Ref": "PushVapidPrivateKey"
+            },
+            "PUSH_CONTACT": {
+              "Ref": "PushContact"
             },
             "PILOT_AUDIO_DELIVERY_POLICY_JSON": {
               "Ref": "AudioDeliveryPolicyJson"

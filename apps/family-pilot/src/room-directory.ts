@@ -106,12 +106,14 @@ type DirectoryOptions={
  sealFollow?:(room:{roomId:string;personSeal?:string},name:string,message:string)=>Promise<FollowRequest|undefined>;
  openFollow?:(request:Partial<FollowReview>,roomId:string)=>Promise<string|{person:string;seal?:string}|undefined>;
  /** Rooms kept off Home that followers still see (ADR-122). */
+  /** Tell me (ADR-123): a follower's address goes to owners seen live; an owner collects addresses and announces a room. */
+ tell?:{seen(rooms:{key:string;seal:string;roomId:string;handle?:string}[]):unknown;collect(host:Host,active:()=>boolean):Promise<void>;announce(host:Host,active:()=>boolean):Promise<void>};
  followerRooms?:{publication(roomId:string):Promise<({handles:string[]}&object)|undefined>;lookups():Promise<{person:string;handles:string[]}[]>};
  signFollowAcceptance?:(roomId:string,tokenHash:string)=>Promise<string|undefined>;
  controlOrigin?:string;
 };
 export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()=>true,canBrowse=canEnter,browsingFromRoom=()=>false,resumeOwn,plans,
- canAutoJoin,invitation=()=>'',requestsChanged=()=>{},nickname,nicknameUsed,follows,sealFollow,openFollow,signFollowAcceptance,followerRooms,
+ canAutoJoin,invitation=()=>'',requestsChanged=()=>{},nickname,nicknameUsed,follows,sealFollow,openFollow,signFollowAcceptance,followerRooms,tell,
  controlOrigin=location.origin}:DirectoryOptions){
  const el=(id:string)=>document.getElementById(id)!;
  const receipts=requestReceipts();
@@ -451,6 +453,9 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
    if (!stillNeeded()) return;
    // A room for followers is shown only when its owner proved it and this person follows them.
    const listed=everyRoom.filter(room=>!room.forFollowers||followsOwner(room.roomId));
+   // Owners this person follows, whose rooms are live now, can be given this browser's notification address.
+   if(tell&&!host())tell.seen(listed.filter(room=>followsOwner(room.roomId)&&roomState(room)==='live').map(room=>{
+    const owner=owners.get(room.roomId)!;return {key:owner.key,seal:owner.seal,roomId:room.roomId,...(room.handle?{handle:room.handle}:{})}}));
    await plans?.show(route.kind==='none'?data.plans:undefined);
    if (!stillNeeded()) return;
    const target=route.kind==='target'?listed.find(room=>room.roomId===route.roomId):undefined;
@@ -669,6 +674,8 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
   const data=await request({...h,action:'review'});
   if(!sameHost(h))return;
   await reviewRequests(h,data.requests,revision);
+  // Notifications never hold up admissions, and a failure here is tried again at the next check.
+  if(tell&&sameHost(h))void (async()=>{if(data.tells)await tell.collect(h,()=>sameHost(h));if(sameHost(h))await tell.announce(h,()=>sameHost(h))})().catch(()=>{});
  }
  if(browsing()&&ready()){
   for(const [id,q] of pending){

@@ -5,6 +5,7 @@ export class RoomExpiredError extends Error {
 }
 
 export class RoomCapacityError extends Error { constructor(){super('This room is full. Try again when someone leaves.');this.name='RoomCapacityError';} }
+import {pushEndpoint} from './push-relay.mjs';
 import {ECDH,createHash,createHmac,createPublicKey,randomBytes,verify as verifySignature} from 'node:crypto';
 import {CHAT_ROOM_PROFILE} from '../room-profile.mjs';
 import {standaloneRoomId} from '../room-storage-key.mjs';
@@ -38,6 +39,9 @@ export const planWords=plan=>JSON.stringify(['same-end-plan-v1',plan.id,plan.per
 export const unplanWords=plan=>JSON.stringify(['same-end-unplan-v1',plan.id,plan.person]);
 const planShape=plan=>!!plan&&typeof plan==='object'&&planId(plan.id)&&canonicalBytes(plan.person,32)&&text(plan.host,40)&&text(plan.title,80)&&
  plan.host===plan.host.trim()&&plan.title===plan.title.trim()&&!/https?:|www\.|:\/\//i.test(plan.title+' '+plan.host)&&Number.isSafeInteger(plan.atMs)&&signature(plan.proof);
+// A follower's notification address, sealed to the owner (ADR-123). It waits on the room only until the owner's browser collects it.
+const sealedTell=s=>typeof s==='string'&&/^[A-Za-z0-9_-]{60,1500}$/.test(s);
+export const TELL_LIMITS={waiting:24,perRoom:150,waitingMs:5*60*1000};
 const sealedProof=s=>typeof s==='string'&&/^[A-Za-z0-9_-]{60,800}$/.test(s);
 const canonicalBytes=(value,bytes)=>typeof value==='string'&&value.length===Math.ceil(bytes*4/3)&&
  Buffer.from(value,'base64url').toString('base64url')===value;
@@ -138,7 +142,7 @@ export function viewerSharingError(room,sessionHash,token,resume,at=Date.now()){
 }
 
 // Directory responses expose only the listing-specific admission capability, never private links or request credentials.
-export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,mutate,mutatePageRequest,hostAuthorised,viewerAuthorised,directSecret,now=Date.now,maxPeers,notes,planNotes}){
+export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,mutate,mutatePageRequest,hostAuthorised,viewerAuthorised,directSecret,now=Date.now,maxPeers,notes,planNotes,pushRelay}){
  // Planned rooms are small public cards, each signed by the person planning it (ADR-121). One bounded record holds them all.
  const currentPlans=(item,at=now())=>(Array.isArray(item?.data?.plans)?item.data.plans:[])
   .filter(plan=>planShape(plan)&&plan.atMs+PLAN_LIMITS.keptMs>at);
@@ -291,9 +295,9 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
     if(!unexpiredStarted(room,now())||!hostAuthorised(room,body.hostToken))throw Error('Host approval required');
     return {status:200,data:coverState(room)};
    }
-   let result,ownerRoom;
+   let result,ownerRoom,push;
    const apply=(r,writeCover)=>{
-    ownerRoom=undefined;
+    ownerRoom=undefined;push=undefined;
     const directAction=['direct-create','direct-revoke','direct-enable','direct-status'].includes(body.action);
     // Leaving deliberately can unlist even if the host socket already closed.
     const unlist=body.action==='listing'&&body.listed===false;
@@ -412,6 +416,30 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
      r.directoryRequests.push({id,tokenHash,name:body.name.trim(),message:body.message.trim(),status:'pending',
       ...(follow?{sealed:body.sealed,sealKey:body.sealKey}:{}),...(asFollower?{followerHandle:body.handle,followerOwner:publication.person}:r.pageEpoch?{listingGeneration:r.listingGeneration}:{})});
      result={id,token,status:'pending'};
+    }else if(body.action==='tell'){
+     // Anyone who can ask to enter may leave a sealed address for the owner. Only the owner's browser can open it.
+     const publication=followerPublication(r,at);
+     const allowed=publiclyListed(r)||(!!publication&&followerHandle(body.handle)&&publication.handles.includes(body.handle));
+     if(!pushRelay||!allowed||!hostPresent(r))throw Error('This room is not taking notification requests');
+     if(!sealedTell(body.sealed)||!sealKey(body.sealKey))throw Error('Invalid notification request');
+     r.tells=(r.tells??[]).filter(waiting=>waiting.sealKey!==body.sealKey);
+     if(r.tells.length>=TELL_LIMITS.waiting)throw Error('Try again in a moment');
+     r.tells.push({sealed:body.sealed,sealKey:body.sealKey,expiresAtMs:at+TELL_LIMITS.waitingMs});
+     result={saved:true};
+    }else if(body.action==='tells'){
+     // Collecting removes them: the coordinator keeps a sealed address only until this call.
+     if(!host)throw Error('Host approval required');
+     result={tells:(r.tells??[]).map(({sealed,sealKey})=>({sealed,sealKey}))};
+     delete r.tells;
+    }else if(body.action==='notify'){
+     if(!host)throw Error('Host approval required');
+     if(!pushRelay)throw Error('Notifications are not available');
+     if(!pushEndpoint(body.endpoint,pushRelay.extraOrigins)||typeof body.message!=='string'||!/^[A-Za-z0-9_-]{1,1200}$/.test(body.message))throw Error('Invalid notification');
+     // Only a count is kept. It bounds how many notifications one room can send.
+     if((r.notified??0)>=TELL_LIMITS.perRoom)throw Error('This room has sent all its notifications');
+     r.notified=(r.notified??0)+1;
+     push={endpoint:body.endpoint,message:body.message};
+     result={};
     }else if(body.action==='status'){
      const request=r.directoryRequests.find(q=>q.id===body.id&&currentRequest(r,q,at)&&typeof body.token==='string'&&body.token.length===43&&q.tokenHash===digest(body.token));
      if(!request)throw Error('Request unavailable');
@@ -439,14 +467,17 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
      const current=r.directoryRequests.filter(q=>currentRequest(r,q,at));
      const recent=new Set(current.filter(q=>q.status!=='pending').slice(-24));
      result={requests:current.filter(q=>q.status==='pending'||recent.has(q)).map(({id,name,message,status,sealed,sealKey,tokenHash,followerHandle})=>
-      ({id,name,message,status,...(sealed?{sealed,sealKey,tokenHash}:{}),...(followerHandle?{forFollowers:true}:{})}))};
+      ({id,name,message,status,...(sealed?{sealed,sealKey,tokenHash}:{}),...(followerHandle?{forFollowers:true}:{})})),
+      ...(r.tells?.length?{tells:r.tells.length}:{})};
     }else throw Error('Unknown directory action');
     if(!publiclyListed(r)&&(body.action==='followers'||unlist)){
      const grant=followerPublication(r,at);
      if(grant?.handles.length)ownerRoom={handles:grant.handles,untilMs:Math.min(grant.expiresAtMs,r.expiresAtMs)};
     }
    };
-   if(!await mutatePageRequest?.(body.roomId,body,apply))await mutate(body.roomId,apply);
+   if(!await mutatePageRequest?.(body.roomId,body,apply))await mutate(body.roomId,apply,body.action==='review'&&body.id?'review-decision':body.action);
+   // The address and the message go straight to the push service. Neither is written anywhere.
+   if(push)result=await pushRelay.send(push.endpoint,push.message);
    if(ownerRoom){
     for(let start=0;start<ownerRoom.handles.length;start+=8){
      await Promise.all(ownerRoom.handles.slice(start,start+8).map(handle=>indexFollowerRoom(handle,body.roomId,ownerRoom.untilMs)));

@@ -91,7 +91,9 @@ test('when nobody left holds a part the answer is no, and what did arrive is kep
   const r=await room(t,['sharer','new'],[]);
   r.meet('sharer','new');await until(()=>r.replicas.new.reachable());await sleep(50);
   const work=r.replicas.new.requestAssets(r.hashes);
-  await until(()=>r.served.length>=4);r.leave('sharer');
+  // Disconnect once the reader has verified and stored four parts. Serving a part starts earlier.
+  await until(async () => (await r.stores.new.heldContent(r.roomId, r.hashes)).size >= 4);
+  r.leave('sharer');
   assert.equal(await work,null);
   const kept=(await r.stores.new.heldContent(r.roomId,r.hashes)).size;
   assert.equal(kept>=4&&kept<12,true,String(kept));
