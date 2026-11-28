@@ -204,7 +204,7 @@ try {
   await card(visitor,'Just us').getByText(/You follow Ada · For followers · /).waitFor();
   assert.equal(await card(visitor,'Just us').getByText(/You asked for a reminder/).count(),0,'A different room by the same owner is not promoted');
   await card(visitor,'Home check one').getByText(/^You asked for a reminder · /).waitFor(wait);
-  
+
   await card(visitor,'Just us').scrollIntoViewIfNeeded();
   await shot(visitor,'phone-7-for-followers');
   const outsider = await open(sam);
@@ -256,10 +256,12 @@ try {
   assert.equal(all.includes('same-end-reminders') || directoryCalls.some(call => /remind/i.test(JSON.stringify(call.body ?? ''))),false,'A reminder is not sent anywhere');
   const published = directoryCalls.filter(call => call.action === 'followers' && call.status === 200);
   const lookups = directoryCalls.filter(call => call.action === 'followed');
-  assert.ok(published.length >= 2 && published.every(call => call.who === 'owner'),'Only the owner published handles');
+  assert.ok(published.length >= 2 && published.filter(call => call.body.handles.length).every(call => call.who === 'owner'),'Only the owner published handles');
   assert.ok(published.some(call => call.body.handles.length === 1) && published.at(-1).body.handles.length === 0,'One handle while Kit followed, none after removal');
-  assert.ok(lookups.length > 0 && lookups.every(call => call.who === 'follower' && call.body.owners.every(row => row.person === ownerKey &&
-    row.handles.length === 2 && row.handles.every(handle => /^[A-Za-z0-9_-]{11}$/.test(handle)))),'Only the follower asked, and only by handle');
+  assert.ok(lookups.length > 0 && lookups.every(call => call.who === 'follower' &&
+    Object.keys(call.body).sort().join() === 'action,handles' && call.body.handles.length === 2 &&
+    call.body.handles.every(handle => /^[A-Za-z0-9_-]{11}$/.test(handle))),
+    'Discovery sent only rotating handles, with no owner or follower identifiers');
   assert.ok(lookups.some(call => call.data.rooms?.some(room => room.title === 'Just us')) && !directoryCalls.some(call => call.action === 'GET' && call.data.rooms?.some(room => room.title === 'Just us')),
     'The room was never in the public list');
   const plans = directoryCalls.filter(call => call.action === 'plan');

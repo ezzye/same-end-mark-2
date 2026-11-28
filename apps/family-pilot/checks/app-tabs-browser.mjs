@@ -103,7 +103,7 @@ try {
   await host.getByRole('heading',{name:'People asking to join',exact:true}).waitFor();
   assert.equal(await host.locator('#se-tabs-status').textContent(),'');
   await tab(host,'room').click();
-  report.checked.push('The host is told why Home is closed, and finds requests under People.');
+  report.checked.push('The host opened Home, returned to the same room and found requests under People.');
 
   stage = 'a guest moves between Room, Home and People';
   const guest = await open();

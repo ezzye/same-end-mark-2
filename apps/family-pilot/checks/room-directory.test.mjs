@@ -628,23 +628,23 @@ test('a room kept off Home is shown only to someone holding one of its followers
  const {f,r,action,rooms}=await coverFixture({profile:CHAT_ROOM_PROFILE,clock:day*DAY});
  const ada=ownerPerson(),handle=randomBytes(8).toString('base64url'),other=randomBytes(8).toString('base64url'),stranger=randomBytes(8).toString('base64url');
  const publication={person:ada.person,personSeal:ada.personSeal,personProof:ada.proof(r.roomId),host:'Ada',day,handles:[handle,other]};
- const followed=owners=>f.http('/api/directory',{action:'followed',owners});
+ const followed=handles=>f.http('/api/directory',{action:'followed',handles});
  assert.equal(data(await f.http('/api/directory')).followers,1,'the coordinator says it keeps rooms for followers');
- assert.deepEqual(data(await followed([{person:ada.person,handles:[handle]}])).rooms,[]);
+ assert.deepEqual(data(await followed([handle])).rooms,[]);
  for(const bad of [{personProof:ownerPerson().proof(r.roomId)},{personProof:ada.proof('another-room')},{handles:['short']},{handles:Array(101).fill(handle)},{host:''},{person:'P'.repeat(43)},{day:day-2},{day:day+1}])
   assert.equal((await action('followers',{...publication,...bad})).statusCode,400,JSON.stringify(Object.keys(bad)));
  assert.equal((await f.http('/api/directory',{action:'followers',roomId:r.roomId,hostToken:'wrong',...publication})).statusCode,400,'only the host publishes');
  assert.equal((await action('followers',publication)).statusCode,200);
  assert.deepEqual(await rooms(),[],'the room stays off Home');
- const [found]=data(await followed([{person:ada.person,handles:[stranger,handle]}])).rooms;
+ const [found]=data(await followed([stranger,handle])).rooms;
  assert.deepEqual([found.roomId,found.host,found.person,found.personSeal,found.personProof,found.handle,found.participants],
   [r.roomId,'Ada',ada.person,ada.personSeal,publication.personProof,handle,1]);
  assert.equal(Object.hasOwn(found,'share'),false,'no way in comes with the card');
  assert.equal(Object.hasOwn(found,'handles'),false,'nobody is shown the other handles');
- assert.deepEqual(data(await followed([{person:ada.person,handles:[stranger]}])).rooms,[],'a stranger sees nothing');
- assert.deepEqual(data(await followed([{person:ownerPerson().person,handles:[handle]}])).rooms,[],'a handle is for one owner');
- assert.equal((await followed(Array(17).fill({person:ada.person,handles:[handle]}))).statusCode,400);
- assert.equal((await followed([{person:ada.person,handles:[handle,handle,handle]}])).statusCode,400);
+ assert.deepEqual(data(await followed([stranger])).rooms,[],'a stranger sees nothing');
+ assert.equal((await f.http('/api/directory',{action:'followed',owners:[{person:ada.person,handles:[handle]}]})).statusCode,400,'lookups accept opaque handles only');
+ assert.equal((await followed(Array(33).fill(handle))).statusCode,400);
+ assert.equal((await followed(['invalid'])).statusCode,400);
  const ask=fields=>f.http('/api/directory',{action:'request',roomId:r.roomId,name:'Bo',message:'',...fields});
  assert.equal((await ask({})).statusCode,400,'without a handle the room takes no requests');
  assert.equal((await ask({handle:stranger})).statusCode,400);
@@ -670,20 +670,20 @@ test('a room kept off Home is shown only to someone holding one of its followers
  const pending=data(await newRequest(handle));
  assert.ok(pending.id);
  assert.equal((await action('followers',{...publication,handles:[other]})).statusCode,200);
- assert.deepEqual(data(await followed([{person:ada.person,handles:[handle]}])).rooms,[]);
+ assert.deepEqual(data(await followed([handle])).rooms,[]);
  assert.equal((await newRequest(handle)).statusCode,400);
  assert.equal((await status(pending.id,pending.token)).statusCode,400);
  assert.equal((await status(id,token)).statusCode,400);
  assert.equal((await ticket()).statusCode,403);
- assert.equal(data(await followed([{person:ada.person,handles:[other]}])).rooms.length,1);
+ assert.equal(data(await followed([other])).rooms.length,1);
  assert.equal((await action('followers',publication)).statusCode,200);
  assert.equal((await status(id,token)).statusCode,400,'republishing a handle does not revive its withdrawn grants');
  assert.equal((await action('followers',{handles:[]})).statusCode,200);
- assert.deepEqual(data(await followed([{person:ada.person,handles:[other]}])).rooms,[],'removing the last follower clears the room');
+ assert.deepEqual(data(await followed([other])).rooms,[],'removing the last follower clears the room');
  assert.equal((await action('followers',publication)).statusCode,200);
  // Once listed, the room is on Home for everyone and is not repeated for followers.
  assert.equal((await action('listing',{...listingFields,openDirect:false})).statusCode,200);
- assert.deepEqual(data(await followed([{person:ada.person,handles:[other]}])).rooms,[]);
+ assert.deepEqual(data(await followed([other])).rooms,[]);
  assert.equal([...f.db.keys()].some(key=>key.includes(handle)||key.includes(other)),false,'handles are never keys');
 });
 
@@ -694,7 +694,7 @@ test('an unlisted publication expires at the end of the following UTC day even w
  room.data.expiresAtMs=(day+3)*DAY;
  const ada=ownerPerson(),handle=randomBytes(8).toString('base64url');
  const publication={person:ada.person,personSeal:ada.personSeal,personProof:ada.proof(r.roomId),host:'Ada',day,handles:[handle]};
- const find=()=>f.http('/api/directory',{action:'followed',owners:[{person:ada.person,handles:[handle]}]});
+ const find=()=>f.http('/api/directory',{action:'followed',handles:[handle]});
  const ask=()=>f.http('/api/directory',{action:'request',roomId:r.roomId,handle,name:'Bo',message:'',
   sealed:'c'.repeat(80),sealKey:ada.personSeal,requestToken:randomBytes(32).toString('base64url')});
  assert.equal((await action('followers',publication)).statusCode,200);

@@ -416,9 +416,11 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
   if(!background||followerOnlyTurn++%3===0)try{
    await follows.load();
    const asked=await followerRooms.lookups();
-   const found:unknown=asked.length?(await request({action:'followed',owners:asked})).rooms:[];
+   const ownersByHandle=new Map(asked.flatMap(owner=>owner.handles.map(handle=>[handle,owner.person] as const)));
+   const handles=[...ownersByHandle.keys()].sort();
+   const found:unknown=handles.length?(await request({action:'followed',handles})).rooms:[];
    followerOnlyRooms=(Array.isArray(found)?found:[]).filter((room:ListedRoom)=>typeof room?.roomId==='string'&&typeof room.title==='string'&&
-    typeof room.host==='string'&&typeof room.handle==='string').map(({share:_none,...room}:ListedRoom)=>({...room,description:'',forFollowers:true as const}));
+    typeof room.host==='string'&&typeof room.handle==='string'&&ownersByHandle.get(room.handle)===room.person&&!!room.person).map(({share:_none,...room}:ListedRoom)=>({...room,description:'',forFollowers:true as const}));
   }catch{followerOnlyRooms=[]}
   const shown=new Set(data.rooms.map(room=>room.roomId));
   return followerOnlyRooms.filter(room=>!shown.has(room.roomId));

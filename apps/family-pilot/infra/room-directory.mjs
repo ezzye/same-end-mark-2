@@ -169,42 +169,45 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
   });
   return {status:200,data:{saved:true}};
  }
- // Rooms an owner keeps off Home but shows their followers. The index names rooms by owner; who follows is never stored.
- const ownerNote=person=>'OWNER#'+person;
- async function indexOwnerRoom(person,roomId,untilMs){
+ // A lookup can miss without disclosing whom the reader follows. Index only
+ // expiring room pointers; the live room authorizes every result independently.
+ const handleNote=handle=>'FOLLOW#'+digest(handle);
+ async function indexFollowerRoom(handle,roomId,untilMs){
+  const key=handleNote(handle);
   for(let attempt=0;attempt<5;attempt++){
-   const item=await notes.get(ownerNote(person));
-   const kept=(Array.isArray(item?.data?.rooms)?item.data.rooms:[]).filter(row=>row.roomId!==roomId&&row.untilMs>now());
-   const rooms=[...kept,{roomId,untilMs}].slice(-FOLLOWER_LIMITS.rooms);
-   if(JSON.stringify(rooms)===JSON.stringify(item?.data?.rooms))return;
-   if(await notes.put(ownerNote(person),{rooms},item?.version,Math.max(...rooms.map(row=>row.untilMs))))return;
+   const item=await notes.get(key);
+   const rows=(item?.data?.rooms??[]).filter(row=>row.untilMs>now());
+   if(rows.some(row=>row.roomId===roomId&&row.untilMs===untilMs))return;
+   const rooms=[...rows.filter(row=>row.roomId!==roomId),{roomId,untilMs}].slice(-FOLLOWER_LIMITS.rooms);
+   if(await notes.put(key,{rooms},item?.version,Math.max(...rooms.map(row=>row.untilMs))))return;
   }
   throw Error('Home is busy. Try again.');
  }
  async function followed(body){
-  const asked=body.owners;
-  if(!notes||!Array.isArray(asked)||asked.length>FOLLOWER_LIMITS.owners||!asked.every(row=>row&&personKey(row.person)&&
-     Array.isArray(row.handles)&&row.handles.length>0&&row.handles.length<=2&&row.handles.every(followerHandle)))throw Error('Invalid directory request');
-  const rooms=new Map();
-  for(const {person,handles} of asked){
-   const item=await notes.get(ownerNote(person));
-   for(const row of Array.isArray(item?.data?.rooms)?item.data.rooms:[]){
-    if(row.untilMs<=now()||rooms.has(row.roomId))continue;
-    const room=await read(row.roomId).catch(()=>null);
-    const at=now();
-    if(!unexpiredStarted(room,at)||publiclyListed(room))continue;
-    const shown=followerPublication(room,at);
-    if(shown?.person!==person)continue;
-    const handle=handles.find(given=>shown.handles.includes(given));
+  const handles=body.handles;
+  if(!notes||Object.keys(body).some(key=>key!=='action'&&key!=='handles')||
+     !Array.isArray(handles)||handles.length>2*FOLLOWER_LIMITS.owners||!handles.every(followerHandle))throw Error('Invalid directory request');
+  const at=now(),candidates=new Set();
+  for(const entry of await Promise.all([...new Set(handles)].map(handle=>notes.get(handleNote(handle))))){
+   for(const pointer of entry?.data?.rooms??[])if(pointer.untilMs>at)candidates.add(pointer.roomId);
+  }
+  const rooms=[];
+  const ids=[...candidates];
+  for(let start=0;start<ids.length;start+=8){
+   const batch=await Promise.all(ids.slice(start,start+8).map(id=>read(id)));
+   for(const record of batch){
+    const checkedAt=now();
+    if(!unexpiredStarted(record,checkedAt)||publiclyListed(record))continue;
+    const shown=followerPublication(record,checkedAt);
+    const handle=shown&&handles.find(value=>shown.handles.includes(value));
     if(!handle)continue;
-    const participants=room.participantCount??members(room).filter(ready).length;
-    const present=hostPresent(room);
-    rooms.set(room.roomId,{roomId:room.roomId,title:room.roomTitle?.name??'Room',description:'',host:shown.host,
-     person,personSeal:shown.personSeal,personProof:shown.personProof,participants,handle,
-     ...(present?{}:participants>0&&room.pageEpoch===true?{held:true}:{availability:'host-away'})});
+    const participants=record.participantCount??members(record).filter(ready).length;
+    rooms.push({roomId:record.roomId,title:record.roomTitle?.name??'Room',description:'',host:shown.host,
+     person:shown.person,personSeal:shown.personSeal,personProof:shown.personProof,participants,handle,
+     ...(hostPresent(record)?{}:participants>0&&record.pageEpoch===true?{held:true}:{availability:'host-away'})});
    }
   }
-  return {status:200,data:{rooms:[...rooms.values()]}};
+  return {status:200,data:{rooms}};
  }
  if(typeof directSecret!=='string'||directSecret.length<16)throw Error('Direct room secret required');
  const listedToken=r=>createHmac('sha256',directSecret).update('same-end-listed-room-v1\0').update(r.roomId).update('\0'+(r.listingGeneration||0)).update('\0'+(r.directGeneration||0)).digest('base64url');
@@ -354,7 +357,7 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
      r.followers={person:body.person,personSeal:body.personSeal,personProof:body.personProof,host:body.host.trim(),handles,expiresAtMs};
      r.directoryRequests=r.directoryRequests.filter(request=>!request.followerHandle||
       prior?.person===body.person&&currentRequest(r,request,at));
-     ownerRoom=handles.length?{person:body.person,untilMs:Math.min(expiresAtMs,r.expiresAtMs)}:undefined;
+     ownerRoom=handles.length?{handles,untilMs:Math.min(expiresAtMs,r.expiresAtMs)}:undefined;
      result={saved:true};
     }else if(body.action==='cover-settings'){
      if(!host)throw Error('Host approval required');
@@ -422,7 +425,11 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
     }else throw Error('Unknown directory action');
    };
    if(!await mutatePageRequest?.(body.roomId,body,apply))await mutate(body.roomId,apply);
-   if(ownerRoom)await indexOwnerRoom(ownerRoom.person,body.roomId,ownerRoom.untilMs);
+   if(ownerRoom){
+    for(let start=0;start<ownerRoom.handles.length;start+=8){
+     await Promise.all(ownerRoom.handles.slice(start,start+8).map(handle=>indexFollowerRoom(handle,body.roomId,ownerRoom.untilMs)));
+    }
+   }
    return {status:200,data:result};
   }catch(e){return {status:400,data:{error:e.message||'Room unavailable'}};}
  }
