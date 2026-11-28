@@ -549,3 +549,70 @@ test('a listed room can receive a request while the host is away, then admit it 
  f.setTime(r.expiresAtMs);
  assert.equal((await visitor('status',{id:request.id,token:request.token})).statusCode,400);
 });
+
+test('a listing carries the owner identity only when the complete listing proof is supplied',async()=>{
+ const {action,rooms}=await coverFixture();
+ const person='P'.repeat(43),personSeal='S'.repeat(87),personProof='s'.repeat(86);
+ const ownerIdentity={person,personSeal,personProof};
+ const ask={...listingFields,openDirect:false};
+ for(const bad of [{person},{personProof},{person,personProof},{person,personSeal},{...ownerIdentity,person:'short'},{...ownerIdentity,personSeal:'short'},{...ownerIdentity,personProof:'short'},{...ownerIdentity,person:1}])
+  assert.equal((await action('listing',{...ask,...bad})).statusCode,400);
+ assert.equal((await action('listing',{listed:false,...ownerIdentity})).statusCode,400,'an unlisted room publishes no owner');
+ assert.equal((await action('listing',{...ask,...ownerIdentity})).statusCode,200);
+ const [listed]=await rooms();
+ assert.deepEqual([listed.person,listed.personSeal,listed.personProof],[person,personSeal,personProof]);
+ assert.equal((await action('listing',{...ask,...ownerIdentity,title:'Renamed programme'})).statusCode,200);
+ assert.equal((await rooms())[0].person,person,'a renamed room keeps its owner');
+ assert.equal((await action('listing',ask)).statusCode,200);
+ assert.equal((await rooms())[0].person,undefined,'saving without a key withdraws it');
+});
+
+test('sealed requests commit to a unique receipt and expose approval proof only to that receipt',async()=>{
+ const {f,r,action,rooms}=await coverFixture();
+ await action('listing',{...listingFields,openDirect:false,person:'P'.repeat(43),personSeal:'S'.repeat(87),personProof:'s'.repeat(86)});
+ const requestToken=Buffer.alloc(32,5).toString('base64url');
+ const follow={sealed:'c'.repeat(290),sealKey:'E'.repeat(87),requestToken};
+ const followAcceptance=Buffer.alloc(64,7).toString('base64url');
+ const tokenHash=createHash('sha256').update(requestToken).digest('hex');
+ const visitor=(act,fields={})=>f.http('/api/directory',{action:act,roomId:r.roomId,...fields});
+ const ask=fields=>visitor('request',{name:'Kit9',message:'From the match',...fields});
+ for(const bad of [
+  {sealed:follow.sealed},{sealKey:follow.sealKey},{requestToken},{...follow,requestToken:undefined},
+  {...follow,requestToken:requestToken+'='},{...follow,requestToken:requestToken.slice(0,-1)+'B'},
+  {...follow,sealed:'short'},{...follow,sealKey:'short'},{...follow,sealed:'c'.repeat(801)},{...follow,sealed:1},
+  {...follow,person:'Q'.repeat(43)},{...follow,nonce:'n'.repeat(22)},{...follow,proof:'t'.repeat(86)},
+ ])
+  assert.equal((await ask(bad)).statusCode,400);
+ const acceptedRequest=await ask(follow);
+ assert.equal(acceptedRequest.statusCode,200);
+ const receipt=data(acceptedRequest);
+ assert.equal(receipt.token,requestToken);
+ assert.equal(receipt.status,'pending');
+ assert.equal((await ask(follow)).statusCode,400,'a pending request cannot reuse the receipt');
+ const legacy=data(await visitor('request',{name:'Old page',message:'',person:'Q'.repeat(43),nonce:'n'.repeat(22),proof:'t'.repeat(86)}));
+ assert.equal(legacy.status,'pending');
+ const stored=f.db.get('ROOM#'+r.roomId).data.directoryRequests;
+ assert.deepEqual(stored[0],{id:receipt.id,tokenHash,name:'Kit9',message:'From the match',status:'pending',sealed:follow.sealed,sealKey:follow.sealKey});
+ assert.deepEqual(stored[1],{id:legacy.id,tokenHash:createHash('sha256').update(legacy.token).digest('hex'),name:'Old page',message:'',status:'pending'});
+ assert.equal((await visitor('review')).statusCode,400);
+ assert.ok(!(await rooms()).some(room=>room.tokenHash||room.sealed||room.followAcceptance));
+ assert.deepEqual(data(await visitor('status',receipt)),{status:'pending'});
+ assert.deepEqual(data(await action('review')).requests,[
+  {id:receipt.id,name:'Kit9',message:'From the match',status:'pending',sealed:follow.sealed,sealKey:follow.sealKey,tokenHash},
+  {id:legacy.id,name:'Old page',message:'',status:'pending'},
+ ]);
+ const accept=(fields={})=>action('review',{id:receipt.id,decision:'approved',followAcceptance,...fields});
+ assert.equal((await accept({followAcceptance:'short'})).statusCode,400);
+ assert.equal((await accept({followAcceptance:followAcceptance.slice(0,-1)+'B'})).statusCode,400);
+ assert.equal((await accept({decision:'declined'})).statusCode,400);
+ assert.equal((await accept({id:legacy.id})).statusCode,400,'a room-only request cannot publish a follow acceptance');
+ assert.equal((await action('review',{followAcceptance})).statusCode,400);
+ const approved=await accept();
+ assert.equal(approved.statusCode,200);
+ assert.ok(data(approved).requests.every(request=>!('followAcceptance' in request)));
+ assert.equal((await visitor('status',{id:receipt.id,token:legacy.token})).statusCode,400);
+ assert.deepEqual(data(await visitor('status',receipt)),{status:'approved',sourceKey,followAcceptance});
+ assert.equal((await ask(follow)).statusCode,400,'an approved request cannot reuse the receipt');
+ assert.equal((await action('review',{id:legacy.id,decision:'approved'})).statusCode,200);
+ assert.deepEqual(data(await visitor('status',legacy)),{status:'approved',sourceKey});
+});

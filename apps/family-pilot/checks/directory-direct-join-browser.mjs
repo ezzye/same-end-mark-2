@@ -51,7 +51,7 @@ try{
  assert.equal(await late.locator('#directory-rooms a.directory-join').count(),0);assert.equal(await late.locator('#directory-rooms form').count(),1,'with links off the host approves each visitor');
  await late.goto(href);
  const requestCard=late.locator('#directory-rooms .directory-room-card');
- await requestCard.getByRole('button',{name:'Ask to join',exact:true}).click({timeout:20000});
+ await requestCard.getByRole('button',{name:'Ask to follow',exact:true}).click({timeout:20000});
  await requestCard.getByLabel(/^Your (?:name|nickname)$/i).fill('Generated visitor');
  await requestCard.getByRole('button',{name:'Send to the host',exact:true}).click();
  await late.locator('#directory-pending').getByText('Waiting for the host.',{exact:true}).waitFor({timeout:20000});
@@ -59,10 +59,12 @@ try{
  const people=host.locator('#people-dialog');
  await people.getByRole('button',{name:'Refresh requests',exact:true}).click();
  const request=people.locator('article.join-request').filter({has:host.getByRole('heading',{name:'Generated visitor',exact:true})});
- await request.getByRole('button',{name:'Let them in here',exact:true}).click({timeout:20000});
+ await request.getByText('Wants to follow you',{exact:true}).waitFor({timeout:20000});
+ await request.getByRole('button',{name:'Accept',exact:true}).click();
  await request.getByText('Let in',{exact:true}).waitFor();
  const approval=late.locator('#directory-pending');
- await approval.getByText('Your invitation is approved.',{exact:true}).waitFor({timeout:25000});
+ await approval.getByText('You follow Test host now. Your invitation is approved.',{exact:true}).waitFor({timeout:25000});
+ assert.notEqual(await late.locator('body').getAttribute('data-view'),'room','approval still requires an explicit Join room press');
  await approval.getByRole('button',{name:'Join room',exact:true}).click();
  await ready(late);log.checks.optOutApprovalFlow=true;
  log.checks.linksOffWithdrawsTheLink=true;

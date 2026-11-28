@@ -1,0 +1,202 @@
+import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import {fileURLToPath} from 'node:url';
+import test from 'node:test';
+import {build} from 'esbuild';
+import {IDBFactory} from 'fake-indexeddb';
+
+async function load(file) {
+  const {outputFiles} = await build({entryPoints:[fileURLToPath(new URL('../src/' + file, import.meta.url))], bundle:true, format:'esm', write:false});
+  return import('data:text/javascript;base64,' + Buffer.from(outputFiles[0].contents).toString('base64'));
+}
+const {createPersonStore} = await load('person-store.ts');
+const {createFollowStore} = await load('follow-store.ts');
+const {proveOwner, provedOwner, sealFollow, openFollow, signFollowAcceptance, verifyFollowAcceptance} = await load('follow-proof.ts');
+const {createPeopleLists, peopleListsCopy} = await load('people-lists.ts');
+const {joinRequestCards, followRequestCopy, joinRequestCopy} = await load('join-requests.ts');
+
+const roomA = 'a'.repeat(22), roomB = 'b'.repeat(22);
+const person = () => createPersonStore({factory:new IDBFactory()}).load();
+const key = letter => letter.repeat(42) + 'A';
+const tokenHash = token => createHash('sha256').update(token).digest('hex');
+
+test('an owner signs a room as theirs, and nobody else can claim it', async () => {
+  const kit = await person(), ada = await person();
+  const owned = {roomId:roomA, ...await proveOwner(kit, roomA)};
+  assert.equal(await provedOwner(owned), true);
+  assert.equal(await provedOwner({...owned, roomId:roomB}), false, 'the signature names the room');
+  assert.equal(await provedOwner({...owned, person:ada.publicKey}), false, 'a room cannot borrow another owner\'s key');
+  assert.equal(await provedOwner({roomId:roomA}), false);
+  assert.match(owned.personSeal, /^[A-Za-z0-9_-]{87}$/);
+  assert.equal(await provedOwner({...owned, personSeal:ada.sealPublic}), false, 'nobody can swap in a sealing key of their own');
+  assert.equal(await verifyFollowAcceptance(owned.person, roomA, key('t'), owned.personProof), false,
+    'publishing a room does not accept a follow request');
+  assert.equal(await proveOwner({...kit, sealPublic:undefined}, roomA), undefined, 'without a sealing key a room publishes no owner');
+});
+
+test('a sealed follow request is valid only for its owner, room, receipt and display text', async () => {
+  const kit = await person(), ada = await person(), eve = await person();
+  const room = {roomId:roomA, ...await proveOwner(ada, roomA)};
+  const name = 'Kit9', message = 'From the five-a-side 🥅';
+  const wire = await sealFollow(kit, room, name, message);
+  const {requestToken, ...envelope} = wire;
+  const review = {...envelope, tokenHash:tokenHash(requestToken), name, message};
+  assert.match(requestToken, /^[A-Za-z0-9_-]{43}$/);
+  assert.equal(Buffer.from(requestToken, 'base64url').toString('base64url'), requestToken);
+  assert.match(envelope.sealKey, /^[A-Za-z0-9_-]{87}$/);
+  assert.match(envelope.sealed, /^[A-Za-z0-9_-]{60,800}$/);
+  assert.equal(JSON.stringify(wire).includes(kit.publicKey), false);
+  assert.equal(Buffer.from(envelope.sealed, 'base64url').includes(Buffer.from(kit.publicKey)), false);
+  assert.equal(await openFollow(ada, review, roomA), kit.publicKey);
+  assert.equal(await openFollow(eve, review, roomA), undefined);
+  assert.equal(await openFollow(ada, review, roomB), undefined);
+
+  const again = await sealFollow(kit, room, name, message);
+  assert.notEqual(again.requestToken, requestToken);
+  assert.notEqual(again.sealKey, envelope.sealKey);
+  assert.notEqual(again.sealed, envelope.sealed);
+  assert.equal(await openFollow(ada, {...review, tokenHash:tokenHash(again.requestToken)}, roomA), undefined);
+  assert.equal(await openFollow(ada, {...review, name:'Kit'}, roomA), undefined);
+  assert.equal(await openFollow(ada, {...review, message:''}, roomA), undefined);
+  assert.equal(await openFollow(ada, envelope, roomA), undefined);
+  assert.equal(await sealFollow(kit, {roomId:roomA}, name, message), undefined);
+  assert.equal(await sealFollow({nickname:'No key'}, room, name, message), undefined);
+});
+
+test('a follow acceptance matches the requested owner, room and saved receipt', async () => {
+  const kit = await person(), ada = await person();
+  const room = {roomId:roomA, ...await proveOwner(ada, roomA)};
+  const {requestToken} = await sealFollow(kit, room, 'Kit9', '');
+  const later = await sealFollow(kit, room, 'Kit9', '');
+  const signature = await signFollowAcceptance(ada, roomA, tokenHash(requestToken));
+  assert.equal(await verifyFollowAcceptance(ada.publicKey, roomA, requestToken, signature), true);
+  assert.equal(await verifyFollowAcceptance(kit.publicKey, roomA, requestToken, signature), false);
+  assert.equal(await verifyFollowAcceptance(ada.publicKey, roomB, requestToken, signature), false);
+  assert.equal(await verifyFollowAcceptance(ada.publicKey, roomA, later.requestToken, signature), false);
+  assert.equal(await verifyFollowAcceptance(ada.publicKey, roomA, requestToken, undefined), false);
+  assert.equal(await signFollowAcceptance(ada, roomA, 'missing token hash'), undefined);
+});
+
+test('the lists live in this browser and are there on the next visit', async () => {
+  const factory = new IDBFactory();
+  await createPersonStore({factory}).rename('Kit9');
+  let changes = 0;
+  const store = createFollowStore({factory, now:() => 5, changed:() => changes++});
+  await store.load();
+  assert.equal(await store.add('followers', key('A'), '  Ada '), true);
+  await store.add('followers', key('B'), 'Ben');
+  await store.add('following', key('A'), 'Ada');
+  assert.equal(await store.add('followers', 'not a key', 'Mallory'), false);
+  assert.equal(store.has('followers', key('A')), true);
+  assert.equal(store.has('followers', undefined), false);
+  assert.deepEqual(store.list('followers'), [{key:key('A'), nickname:'Ada', since:5}, {key:key('B'), nickname:'Ben', since:5}]);
+  assert.ok(changes >= 4);
+  const again = createFollowStore({factory});
+  assert.equal(again.has('followers', key('A')), false, 'nothing is known until the lists are read');
+  await again.load();
+  assert.deepEqual(again.list('followers').map(known => known.nickname), ['Ada', 'Ben']);
+  assert.deepEqual(again.list('following').map(known => known.nickname), ['Ada']);
+  assert.equal((await createPersonStore({factory}).load()).nickname, 'Kit9', 'the person kept beside the lists is untouched');
+});
+
+test('blocking someone stops them following; removing and unblocking put things back', async () => {
+  const factory = new IDBFactory();
+  const store = createFollowStore({factory});
+  await store.add('followers', key('A'), 'Ada');
+  await store.add('blocked', key('A'), 'Ada');
+  assert.equal(store.has('followers', key('A')), false);
+  assert.equal(store.has('blocked', key('A')), true);
+  await store.remove('blocked', key('A'));
+  await store.remove('blocked', key('A'));
+  const again = createFollowStore({factory});
+  await again.load();
+  assert.deepEqual([again.list('followers'), again.list('blocked')], [[], []]);
+});
+
+test('a browser that already holds a person from the earlier release keeps them when the lists arrive', async () => {
+  const factory = new IDBFactory();
+  const before = await new Promise((resolve, reject) => {
+    const open = factory.open('same-end-person', 1);
+    open.onupgradeneeded = () => open.result.createObjectStore('person');
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => { open.result.close(); resolve(createPersonStore({factory}).rename('Kit9')); };
+  });
+  const store = createFollowStore({factory});
+  await store.load();
+  await store.add('following', key('A'), 'Ada');
+  const after = await createPersonStore({factory}).load();
+  assert.equal(after.publicKey, before.publicKey);
+  assert.equal(after.nickname, 'Kit9');
+});
+
+test('without storage the lists last for the visit', async () => {
+  const store = createFollowStore({factory:null});
+  await store.load();
+  await store.add('followers', key('A'), 'Ada');
+  assert.equal(store.has('followers', key('A')), true);
+});
+
+class Element {
+  constructor(tag) { this.tag = tag; this.children = []; this.dataset = {}; this.textContent = ''; this.hidden = false; this.attributes = new Map(); }
+  append(...nodes) { this.children.push(...nodes); }
+  replaceChildren(...nodes) { this.children = nodes; }
+  setAttribute(name, value) { this.attributes.set(name, value); }
+}
+test('People shows each list with the one thing you can do about a person', async () => {
+  globalThis.document = {createElement:tag => new Element(tag)};
+  const store = createFollowStore({factory:new IDBFactory()});
+  const section = () => ({section:new Element('section'), list:new Element('ul')});
+  const sections = {followers:section(), following:section(), blocked:section()};
+  const lists = createPeopleLists(store, sections);
+  assert.deepEqual(Object.values(sections).map(part => part.section.hidden), [true, true, true]);
+  await store.add('followers', key('A'), 'Ada');
+  await store.add('following', key('B'), '');
+  lists.render();
+  assert.deepEqual(Object.values(sections).map(part => part.section.hidden), [false, false, true]);
+  const [name, remove] = sections.followers.list.children[0].children;
+  assert.equal(name.textContent, 'Ada');
+  assert.equal(remove.textContent, 'Remove');
+  assert.equal(remove.attributes.get('aria-label'), 'Remove Ada');
+  assert.equal(sections.following.list.children[0].children[0].textContent, peopleListsCopy.unnamed);
+  assert.equal(sections.following.list.children[0].children[1].textContent, 'Unfollow');
+  await remove.onclick();
+  assert.equal(store.has('followers', key('A')), false);
+  assert.equal(sections.followers.section.hidden, true);
+});
+
+test('a proved request is a request to follow: Accept, Ignore or Block', async () => {
+  globalThis.document = {createElement:tag => new Element(tag)};
+  const requests = [
+    {id:'1', name:'Kit9', message:'From the match', status:'pending', sealed:'s'.repeat(80), sealKey:'k'.repeat(87)},
+    {id:'2', name:'Old page', status:'pending'},
+    {id:'3', name:'Unopened', status:'pending', sealed:'t'.repeat(80), sealKey:'k'.repeat(87)},
+  ];
+  const decided = [], followDecisions = [], said = [];
+  const cards = joinRequestCards(requests, {
+    decide:async (id, decision) => { decided.push([id, decision]); }, invitation:() => '', say:words => said.push(words),
+    follow:{proved:request => request.id === '1', decide:async (id, decision) => { followDecisions.push([id, decision]); }},
+  });
+  const labels = card => card.children.filter(node => node.tag === 'button').map(node => node.textContent);
+  assert.equal(cards[0].children[2].textContent, followRequestCopy.wants);
+  assert.deepEqual(labels(cards[0]).slice(0, 3), ['Accept', 'Ignore', 'Block']);
+  assert.deepEqual(labels(cards[1]).slice(0, 2), [joinRequestCopy.letIn, joinRequestCopy.decline], 'a request without a key is answered as before');
+  assert.deepEqual(labels(cards[2]).slice(0, 2), [joinRequestCopy.letIn, joinRequestCopy.decline], 'a request that did not open earns no follow');
+  const press = label => cards[0].children.find(node => node.textContent === label).onclick();
+  await press('Accept');
+  assert.deepEqual([decided, followDecisions], [[], [['1', 'approved']]]);
+  assert.equal(said.at(-1), followRequestCopy.accepted('Kit9'));
+  await cards[1].children.find(node => node.textContent === joinRequestCopy.letIn).onclick();
+  assert.deepEqual(decided, [['2', 'approved']]);
+  const again = joinRequestCards(requests, {
+    decide:async (id, decision) => { decided.push([id, decision]); }, invitation:() => '', say:words => said.push(words),
+    follow:{proved:request => request.id === '1', decide:async (id, decision) => { followDecisions.push([id, decision]); }},
+  });
+  await again[0].children.find(node => node.textContent === 'Block').onclick();
+  assert.deepEqual(followDecisions.at(-1), ['1', 'blocked']);
+  const failing = joinRequestCards(requests, {decide:async () => { throw Error('offline'); }, invitation:() => '', say:words => said.push(words),
+    follow:{proved:() => true, decide:async () => { throw Error('offline'); }}});
+  const accept = failing[0].children.find(node => node.textContent === 'Accept');
+  await accept.onclick();
+  assert.equal(accept.disabled, false);
+  assert.equal(said.at(-1), joinRequestCopy.failed);
+});

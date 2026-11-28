@@ -4,6 +4,7 @@ import {checkRoomName,isPlaceholderName} from './room-name';
 
 type Host = {roomId: string; hostToken: string};
 type Listing = {title: string; description: string; host: string};
+type OwnerProof = {person: string; personSeal: string; personProof: string};
 export type DirectoryAvailability = 'host-away' | 'waiting-for-share';
 type Visibility = 'checking' | 'off-homepage' | 'join' | 'request' | 'unknown' | DirectoryAvailability;
 type LinkSetting = 'checking' | 'enabled' | 'disabled' | 'unknown';
@@ -60,7 +61,11 @@ function directoryState(data: unknown, id: string) {
 }
 
 /** The settings show observed homepage availability separately from the host's invitation. */
-export function mountHostRoomAccess({document, origin, request, onTitle, closeSharePanels, coverSupported = () => false, onCover = () => {}}: {
+export function mountHostRoomAccess({document, origin, request, onTitle, closeSharePanels, coverSupported = () => false, onCover = () => {}, ownerProof, hostName}: {
+  /** The owner's person key and their signature naming this room as theirs, published with a listing (ADR-118). */
+  ownerProof?: (roomId: string) => Promise<OwnerProof | undefined>;
+  /** The owner's nickname, shown as the host of a room listed as it starts. */
+  hostName?: () => string;
   document: Document;
   origin: string;
   request: DirectoryRequest;
@@ -205,7 +210,6 @@ export function mountHostRoomAccess({document, origin, request, onTitle, closeSh
     if (connection !== host || pending.has(host.roomId) || withdrawing.has(host.roomId)) return;
     pending.add(host.roomId);
     onCover();
-    if (value && knownPrivateRoom === host.roomId) knownPrivateRoom = '';
     const version = ++revision;
     const previousLinks = links;
     visibility = 'checking';
@@ -218,13 +222,16 @@ export function mountHostRoomAccess({document, origin, request, onTitle, closeSh
     render(isLinkWrite ? undefined : 'Saving homepage settings…');
     let listingMessage: string | undefined, linkMessage: string | undefined;
     try {
-      const mutation = hostRequest(host, body);
+      const owner = value && ownerProof ? await ownerProof(host.roomId).catch(() => undefined) : undefined;
+      if (connection !== host || revision !== version || withdrawing.has(host.roomId)) return;
+      if (value && knownPrivateRoom === host.roomId) knownPrivateRoom = '';
+      const mutation = hostRequest(host, {...body, ...owner});
       mutations.set(host.roomId, mutation);
       const result = await mutation.finally(() => mutations.delete(host.roomId));
+      if (connection !== host || revision !== version) return;
       const key = isLinkWrite ? body.action === 'direct-revoke' ? 'revoked' : 'enabled' : 'saved';
       if (!result || typeof result !== 'object' || (result as Record<string, unknown>)[key] !== true)
         throw Error('Unconfirmed room setting');
-      if (connection !== host) return;
       if (isLinkWrite) {
         links = body.action === 'direct-revoke' ? 'disabled' : 'enabled';
         if (links === 'enabled') linkMessage = 'New member and post links enabled. Previously revoked links stay closed to new visitors.';
@@ -248,7 +255,7 @@ export function mountHostRoomAccess({document, origin, request, onTitle, closeSh
       }
       await Promise.all([readListing(host, version, false, undefined, body.action !== 'direct-revoke'),readCover(host,version,true)]);
     } catch {
-      if (connection !== host) return;
+      if (connection !== host || revision !== version) return;
       visibility = 'unknown';
       if (isLinkWrite) {
         links = 'unknown';
@@ -299,6 +306,8 @@ export function mountHostRoomAccess({document, origin, request, onTitle, closeSh
 
   return {
     async withdrawOnLeave(host: Host, leavingHostId: string) {
+      // An unsent listing loses authority now. Only a request already sent needs to settle.
+      if (connection?.roomId === host.roomId) revision++;
       if (knownPrivateRoom === host.roomId && !mutations.has(host.roomId)) return;
       onCover();
       withdrawing.add(host.roomId);
@@ -333,6 +342,7 @@ export function mountHostRoomAccess({document, origin, request, onTitle, closeSh
     seedTitle,
     refreshAvailability: () => check(),
     async connect(host: Host, listNewRoom?: boolean, pageTitle?:string, askToJoin = false, coverEnabled = false) {
+      revision++;
       if (listNewRoom === false) knownPrivateRoom = host.roomId;
       else if (knownPrivateRoom !== host.roomId) knownPrivateRoom = '';
       coverKnown = false;
@@ -348,7 +358,8 @@ export function mountHostRoomAccess({document, origin, request, onTitle, closeSh
         links = 'checking';
         showJoinChoice(askToJoin);
         // Every new listed room may show a picture, lasting pages included (ADR-111).
-        await saveListing(pageTitle?{...defaultListing,title:pageTitle}:defaultListing,coverEnabled,askToJoin);
+        const named={...defaultListing,host:hostName?.()||defaultListing.host};
+        await saveListing(pageTitle?{...named,title:pageTitle}:named,coverEnabled,askToJoin);
       } else {
         const version = ++revision;
         coverKnown = true;

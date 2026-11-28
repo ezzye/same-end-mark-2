@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import {mkdtemp,rm,readFile,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
@@ -283,6 +284,52 @@ test('listed pages receive expiring requests with no owner or transport; decisio
   await assert.rejects(client.readPageEpoch(p.roomId,first.token,f.options),{status:403});
   assert.equal((await client.readPageEpoch(p.roomId,back.viewerToken,f.options)).viewerToken,back.viewerToken);
 });
+test('existing room-only receipts and sealed requests survive an owner-identity upgrade and offline return',async()=>{
+ const f=cloud(),p=await identity(),owner=await client.openPageEpoch(p.sourceKey,p.privateKey,p.manifest,f.options);
+ await f.join(owner,'host','departing-owner');
+ const dir=(action,body={})=>f.http({roomId:p.roomId,action,...body},'/api/directory');
+ const listing={listed:true,title:'Evenings',description:'A page',host:'Owner'};
+ const rootKey='ROOM#'+p.roomId,inboxKey='PAGE-ASK#'+p.roomId,directoryKey='PAGE-DIRECTORY#'+p.roomId;
+ assert.equal((await dir('listing',{...listing,hostToken:owner.hostToken})).status,200);
+ f.advance(ROOM_LIFETIME_MS-2000);
+ const legacy=(await dir('request',{name:'Room-only guest',message:''})).data;
+ const generation=f.rows.get(directoryKey).data.listingGeneration;
+ const ownerFields={person:'P'.repeat(43),personSeal:'S'.repeat(87),personProof:'s'.repeat(86)};
+ assert.equal((await dir('listing',{...listing,...ownerFields,hostToken:owner.hostToken})).status,200);
+ assert.equal(f.rows.get(directoryKey).data.listingGeneration,generation);
+ assert.deepEqual((await dir('status',legacy)).data,{status:'pending'});
+ f.advance(3000);f.rows.delete(rootKey);
+ const requestToken=Buffer.alloc(32,9).toString('base64url');
+ const sealed='c'.repeat(290),sealKey='E'.repeat(87);
+ const tokenHash=createHash('sha256').update(requestToken).digest('hex');
+ const response=await dir('request',{name:'Follower',message:'A note',sealed,sealKey,requestToken});
+ assert.equal(response.status,200);
+ const receipt=response.data;
+ assert.equal(receipt.token,requestToken);
+ assert.equal((await dir('request',{name:'Follower',message:'A note',sealed,sealKey,requestToken})).status,400);
+ const pending=f.rows.get(inboxKey).data.requests;
+ assert.equal(pending.length,2);
+ assert.deepEqual(pending.find(q=>q.id===receipt.id),{
+  id:receipt.id,name:'Follower',message:'A note',status:'pending',tokenHash,sealed,sealKey,
+  listingGeneration:generation,expiresAtMs:f.rows.get(inboxKey).expiresAtMs,
+ });
+ assert.equal(f.rows.has(rootKey),false);
+ assert.deepEqual((await dir('status',receipt)).data,{status:'pending'});
+ assert.equal((await dir('review',{hostToken:owner.hostToken})).status,400);
+ const back=await client.openPageEpoch(p.sourceKey,p.privateKey,p.manifest,f.options);
+ await f.join(back,'host','returning-owner');
+ const review=(await dir('review',{hostToken:back.hostToken})).data.requests;
+ assert.deepEqual(review,[{id:legacy.id,name:'Room-only guest',message:'',status:'pending'},
+  {id:receipt.id,name:'Follower',message:'A note',status:'pending',tokenHash,sealed,sealKey}]);
+ const followAcceptance=Buffer.alloc(64,7).toString('base64url');
+ const answer=await dir('review',{hostToken:back.hostToken,id:receipt.id,decision:'approved',followAcceptance});
+ assert.equal(answer.status,200);
+ assert.ok(answer.data.requests.every(q=>!('followAcceptance' in q)));
+ assert.deepEqual((await dir('status',receipt)).data,{status:'approved',sourceKey:p.sourceKey,
+  profile:back.profile,persistentPage:true,followAcceptance});
+ assert.equal((await client.readPageEpoch(p.roomId,receipt.token,f.options)).viewerToken,receipt.token);
+});
+
 test('idle page requests expire with no active epoch, freeing pending capacity and blocking stale approvals',async()=>{
   const f=cloud(),p=await identity(),owner=await client.openPageEpoch(p.sourceKey,p.privateKey,p.manifest,f.options);
   await f.join(owner,'host','owner');

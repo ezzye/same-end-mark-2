@@ -91,6 +91,9 @@ import {roomCreationError,shareTabAndCreateRoom} from './share-tab-room';
 import {createRoomHome} from './room-home';
 import {createAppTabs} from './app-tabs';
 import {createPersonStore} from './person-store';
+import {createFollowStore} from './follow-store';
+import {openFollow,proveOwner,sealFollow,signFollowAcceptance} from './follow-proof';
+import {createPeopleLists} from './people-lists';
 import {createPersonView,personCopy} from './person-view';
 import {hereCopy,whoIsHere} from './room-presence';
 import {createRoomMembershipReader, isRoomPeer} from './room-membership';
@@ -250,7 +253,12 @@ const postAttachment=composerAttachment({add:$<HTMLButtonElement>('post-add'),fi
 });
 let savedPlaying:HTMLMediaElement|null=null;
 const roomShell=createRoomShellView(document);
-const person=createPersonView({store:createPersonStore(),composerInput:$<HTMLInputElement>('chat-name'),composerField:$('chat-name-field'),
+const personStore=createPersonStore();
+const peopleSection=(list:string)=>({section:$('people-'+list),list:$('people-'+list+'-list')});
+const follows=createFollowStore({changed:()=>peopleLists.render()});
+const peopleLists=createPeopleLists(follows,{followers:peopleSection('followers'),following:peopleSection('following'),blocked:peopleSection('blocked')});
+void follows.load();
+const person=createPersonView({store:personStore,composerInput:$<HTMLInputElement>('chat-name'),composerField:$('chat-name-field'),
  line:$('person-line'),renameButton:$<HTMLButtonElement>('person-rename'),form:$<HTMLFormElement>('person-form'),input:$<HTMLInputElement>('person-nickname')});
 // Room participants automatically help forward verified media, including on mobile data.
 const storageOptIn=$<HTMLInputElement>('clip-storage-opt-in');if(storageOptIn)storageOptIn.checked=false;
@@ -4723,7 +4731,7 @@ async function directoryRequest(body?: object,signal=new AbortController().signa
  if(!response.ok)throw Object.assign(Error(data.error||'Rooms unavailable'),{status:response.status});
  return data;
 }
-const hostRoomAccess=mountHostRoomAccess({document,origin:location.origin,request:directoryRequest,
+const hostRoomAccess=mountHostRoomAccess({document,origin:location.origin,request:directoryRequest,ownerProof:async id=>proveOwner(await personStore.load(),id),hostName:()=>person.nickname(),
  coverSupported:()=>config?.directoryCover===1, onCover:(host,state)=>{directoryCoverPublisher.configure(host,state);if(state?.enabled)coverFromCurrentFeed();},onTitle:title=>{if(!isPlaceholderName(title)){setUnifiedRoomName(title);renameOwnRoom(title)}},closeSharePanels:()=>{
  selectedChatShare.close();selectedEditorShare.close();selectedMediaShare?.close();
 }});
@@ -4751,6 +4759,9 @@ const homeDirectory = mountRoomDirectory({
  controlOrigin:controlOrigin || location.origin, request:directoryRequest, ready:()=>!!config,
  invitation:()=>role==='host'?shortenPageLink(lastInvitation):'',
  requestsChanged:showJoinRequests, nickname:()=>person.nickname(), nicknameUsed:name=>person.chose(name),
+ follows, sealFollow:async(room,name,message)=>sealFollow(await personStore.load(),room,name,message),
+ openFollow:async(sealed,id)=>openFollow(await personStore.load(),sealed,id),
+ signFollowAcceptance:async(id,tokenHash)=>signFollowAcceptance(await personStore.load(),id,tokenHash),
  canAutoJoin:async id=>!await ownerRooms.load(id),
  host:()=>role==='host'&&!leaving&&ws?.readyState===WebSocket.OPEN?{roomId,hostToken:token}:null,
  canBrowse:()=>!role||homeBrowser.open,

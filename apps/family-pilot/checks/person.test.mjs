@@ -2,13 +2,14 @@ import assert from 'node:assert/strict';
 import {fileURLToPath} from 'node:url';
 import test from 'node:test';
 import {build} from 'esbuild';
-import {IDBFactory} from 'fake-indexeddb';
+import {IDBFactory, IDBObjectStore} from 'fake-indexeddb';
 
 async function load(file) {
   const {outputFiles} = await build({entryPoints:[fileURLToPath(new URL('../src/' + file, import.meta.url))], bundle:true, format:'esm', write:false});
   return import('data:text/javascript;base64,' + Buffer.from(outputFiles[0].contents).toString('base64'));
 }
-const {createPersonStore, ownsKey} = await load('person-store.ts');
+const {createPersonStore, isPersonKey, isSealKey, ownsKey} = await load('person-store.ts');
+const {createFollowStore} = await load('follow-store.ts');
 const {cleanNickname, NICKNAME_LIMIT} = await load('nickname.ts');
 const {createPersonView, personCopy} = await load('person-view.ts');
 const {whoIsHere, hereCopy} = await load('room-presence.ts');
@@ -34,10 +35,13 @@ test('the browser keeps one person: the same key and nickname on the next visit'
   assert.equal(first.nickname, '');
   assert.equal(first.privateKey.extractable, false);
   assert.equal(await ownsKey(first), true);
+  assert.match(first.sealPublic, /^[A-Za-z0-9_-]{87}$/);
+  assert.deepEqual([first.sealPrivate.type, first.sealPrivate.extractable], ['private', false]);
   await createPersonStore({factory}).rename('  Kit9 ');
   const again = await createPersonStore({factory}).load();
   assert.equal(again.nickname, 'Kit9');
   assert.equal(again.publicKey, first.publicKey);
+  assert.equal(again.sealPublic, first.sealPublic);
   assert.equal(await ownsKey(again), true);
 });
 
@@ -55,6 +59,7 @@ test('a nickname can be cleared, and a damaged record starts a new person', asyn
   assert.equal((await createPersonStore({factory}).load()).publicKey, first.publicKey);
   await new Promise((resolve, reject) => {
     const open = factory.open('same-end-person', 1);
+    open.onerror = () => reject(open.error);
     open.onsuccess = () => {
       const tx = open.result.transaction('person', 'readwrite');
       tx.objectStore('person').put({nickname:'Mallory', publicKey:'short'}, 'me');
@@ -196,4 +201,131 @@ test('once a name is required, this page sends nothing without one', () => {
   assert.equal(feed.send('Kit9', 'Named now', ['peer-a'], 'viewer'), true);
   feed.receive('peer-a', 'viewer', JSON.stringify({type:'text', id:crypto.randomUUID(), name:'', text:'From an older page'}));
   assert.equal(feed.entries.at(-1).text, 'From an older page', 'what others send without a name is still shown');
+});
+
+test('a person made on the earlier release gains a sealing key and keeps everything else', async () => {
+  const factory = new IDBFactory();
+  const first = await createPersonStore({factory}).rename('Kit9');
+  await new Promise((resolve, reject) => {
+    const open = factory.open('same-end-person', 1);
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const tx = open.result.transaction('person', 'readwrite');
+      const {sealPublic, sealPrivate, ...earlier} = first;
+      tx.objectStore('person').put(earlier, 'me');
+      tx.oncomplete = () => { open.result.close(); resolve(); };
+    };
+  });
+  const [a, b] = await Promise.all([createPersonStore({factory}).load(), createPersonStore({factory}).load()]);
+  assert.equal(a.publicKey, first.publicKey);
+  assert.equal(a.nickname, 'Kit9');
+  assert.match(a.sealPublic, /^[A-Za-z0-9_-]{87}$/);
+  assert.notEqual(a.sealPublic, first.sealPublic);
+  assert.equal(b.sealPublic, a.sealPublic, 'two tabs agree on the new key');
+});
+
+test('an unsupported seal is never published, while the existing signed nickname still works', async t => {
+  const factory = new IDBFactory();
+  const put = IDBObjectStore.prototype.put;
+  const rejectSeals = t.mock.method(IDBObjectStore.prototype, 'put', function (value, key) {
+    if (key === 'me' && value.sealPrivate) throw new DOMException('Unsupported ECDH key', 'DataCloneError');
+    return put.call(this,value,key);
+  });
+  const person = await createPersonStore({factory}).rename('Kit9');
+  assert.equal(person.nickname, 'Kit9');
+  assert.equal(await ownsKey(person), true);
+  assert.equal(person.sealPublic, undefined);
+  const oldBrowser = await createPersonStore({factory}).load();
+  assert.equal(oldBrowser.publicKey, person.publicKey);
+  assert.equal(oldBrowser.sealPublic, undefined);
+  rejectSeals.mock.restore();
+  const upgrade = await createPersonStore({factory}).load();
+  assert.equal(upgrade.publicKey, person.publicKey);
+  assert.equal(isSealKey(upgrade.sealPublic), true);
+});
+
+test('nickname persists when this browser cannot clone either private key', async t => {
+  const factory = new IDBFactory();
+  const put = IDBObjectStore.prototype.put;
+  t.mock.method(IDBObjectStore.prototype, 'put', function (value,key) {
+    if (key === 'me' && value.privateKey) throw new DOMException('Unsupported CryptoKey','DataCloneError');
+    return put.call(this,value,key);
+  });
+  for (const person of [await createPersonStore({factory}).rename('Kit9'), await createPersonStore({factory}).load()]) {
+    assert.equal(person.nickname, 'Kit9');
+    assert.equal(person.publicKey, undefined);
+    assert.equal(person.sealPublic, undefined);
+  }
+});
+
+test('encoded keys must have the exact length, raw EC prefix and canonical base64url ending', () => {
+  assert.equal(isPersonKey('A'.repeat(43)), true);
+  assert.equal(isPersonKey('A'.repeat(42) + 'B'), false);
+  assert.equal(isPersonKey('A'.repeat(43) + '='), false);
+  assert.equal(isSealKey('B' + 'A'.repeat(86)), true);
+  assert.equal(isSealKey('C' + 'A'.repeat(86)), false);
+  assert.equal(isSealKey('BQ' + 'A'.repeat(85)), false);
+  assert.equal(isSealKey('B' + 'A'.repeat(85) + 'B'), false);
+});
+
+test('follow writes use a fresh durable snapshot and blocking wins over stale follower actions', async () => {
+  const factory = new IDBFactory();
+  const first = createFollowStore({factory}), second = createFollowStore({factory});
+  const key = 'A'.repeat(43);
+  assert.equal(await first.add('followers',key,'Ada'), true);
+  assert.equal(await second.load(), true);
+  assert.equal(second.has('followers',key), true);
+  assert.equal(await first.remove('followers',key), true);
+  assert.equal(await second.load(), true);
+  assert.equal(second.has('followers',key), false);
+  assert.equal(await first.add('blocked',key,'Ada'), true);
+  assert.equal(await second.add('followers',key,'Ada'), false);
+  assert.equal(second.has('blocked',key), true);
+  assert.equal(second.has('followers',key), false);
+  const unblocked = second.remove('blocked',key);
+  const followed = second.add('followers',key,'Ada');
+  assert.deepEqual(await Promise.all([unblocked,followed]), [true,true]);
+  assert.equal(await first.load(), true);
+  assert.equal(first.has('followers',key), true);
+  assert.equal(first.has('blocked',key), false);
+});
+
+test('rechecking an approved receipt cannot reverse an Unfollow after reload', async () => {
+  const factory = new IDBFactory();
+  let time = 100;
+  const open = () => createFollowStore({factory,now:()=>time});
+  const key = 'A'.repeat(43), id = 'a'.repeat(16);
+  const first = open();
+  assert.equal(await first.rememberFollowing(key,'Ada',id,200), true);
+  assert.equal(first.has('following',key), true);
+  const reloaded = open();
+  assert.equal(await reloaded.rememberFollowing(key,'Ada',id,200), true);
+  assert.equal(await first.remove('following',key), true);
+  assert.equal(await reloaded.rememberFollowing(key,'Ada',id,200), false);
+  assert.equal(reloaded.has('following',key), false);
+  time = 200;
+  assert.equal(await open().rememberFollowing(key,'Ada',id,200), false);
+  assert.equal(await open().rememberFollowing(key,'Ada','b'.repeat(16),300), true);
+});
+
+test('memory-only follow state cannot be mistaken for durable approval', async () => {
+  const store = createFollowStore({factory:null, now:()=>100});
+  const key = 'A'.repeat(43);
+  assert.equal(await store.load(), false);
+  assert.equal(await store.add('followers',key,'Ada'), false);
+  assert.equal(store.has('followers',key), true);
+  assert.equal(await store.rememberFollowing(key,'Ada','a'.repeat(16),200), false);
+  assert.equal(store.has('following',key), false);
+});
+
+test('a failed follow removal leaves the last durable row available for retry', async t => {
+  const store = createFollowStore({factory:new IDBFactory()});
+  const key = 'A'.repeat(43);
+  assert.equal(await store.add('following',key,'Ada'), true);
+  const fail = t.mock.method(IDBObjectStore.prototype, 'delete', () => { throw Error('Storage temporarily unavailable'); });
+  assert.equal(await store.remove('following',key), false);
+  assert.equal(store.has('following',key), true);
+  fail.mock.restore();
+  assert.equal(await store.remove('following',key), true);
+  assert.equal(store.has('following',key), false);
 });

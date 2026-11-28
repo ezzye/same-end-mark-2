@@ -10,6 +10,7 @@ export type RequestReceipt = {
   token: string;
   title: string;
   expiresAtMs: number;
+  followOwner?: {key:string; nickname:string; joinOnly?:true};
 };
 
 function decode(value: string | null, roomId: string): RequestReceipt | undefined {
@@ -21,8 +22,11 @@ function decode(value: string | null, roomId: string): RequestReceipt | undefine
         typeof record.token !== 'string' || !/^[\w-]{43}$/.test(record.token) ||
         typeof record.title !== 'string' || record.title.length > 80 ||
         !Number.isSafeInteger(record.expiresAtMs) || record.expiresAtMs <= Date.now()) return;
-    const {id, token, title, expiresAtMs} = record;
-    return {roomId, id, token, title, expiresAtMs};
+    const {id, token, title, expiresAtMs, followOwner} = record;
+    const owner = typeof followOwner?.key === 'string' && /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(followOwner.key) &&
+      typeof followOwner.nickname === 'string' && followOwner.nickname.length <= 60
+      ? {key:followOwner.key, nickname:followOwner.nickname, ...(followOwner.joinOnly===true?{joinOnly:true as const}:{})} : undefined;
+    return {roomId, id, token, title, expiresAtMs, ...(owner ? {followOwner:owner} : {})};
   } catch {
     return;
   }

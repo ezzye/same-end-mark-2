@@ -11,6 +11,14 @@ import {standaloneRoomId} from '../room-storage-key.mjs';
 import {sanitizeDirectoryCover,validCoverRevision} from './directory-cover.mjs';
 const digest=s=>createHash('sha256').update(s).digest('hex');
 const text=(s,n)=>typeof s==='string'&&s.trim().length>0&&s.length<=n&&!/[\x00-\x1f\x7f]/.test(s);
+// The directory carries the owner's public keys and room-bound proof. Browsers verify it before sealing
+// requester identity to the advertised owner or using a saved follow (ADR-119).
+const personKey=s=>typeof s==='string'&&/^[A-Za-z0-9_-]{43}$/.test(s);
+const sealKey=s=>typeof s==='string'&&/^[A-Za-z0-9_-]{87}$/.test(s);
+const signature=s=>typeof s==='string'&&/^[A-Za-z0-9_-]{86}$/.test(s);
+const sealedProof=s=>typeof s==='string'&&/^[A-Za-z0-9_-]{60,800}$/.test(s);
+const canonicalBytes=(value,bytes)=>typeof value==='string'&&value.length===Math.ceil(bytes*4/3)&&
+ Buffer.from(value,'base64url').toString('base64url')===value;
 const members=r=>r.members instanceof Map?[...r.members.values()]:Object.values(r.members);
 const ready=m=>m.ready!==false&&(m.ws===undefined||m.ws.readyState===1);
 const unexpiredStarted=(room,now)=>room?.started&&room.expiresAtMs>now;
@@ -144,6 +152,7 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
      const coverRevision=coverState(room).coverRevision;
      rooms.push({
       roomId:room.roomId,title:room.listing.title,description:room.listing.description,host:room.listing.host,
+      ...(room.listing.person?{person:room.listing.person,personSeal:room.listing.personSeal,personProof:room.listing.personProof}:{}),
       participants,capacity:maxPeers??'Infinity',
       ...(room.pageEpoch?{pageSource:room.sourceKey}:{expiresAtMs:room.expiresAtMs}),...(share?{share}:{}),...(availability?{availability}:{}),...(coverRevision?{coverRevision}:{})
      });
@@ -197,13 +206,16 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
      }
      if(typeof body.listed!=='boolean'||body.listed&&(!text(body.title,80)||!text(body.description,400)||!text(body.host,60)))throw Error('Add a title, description and host name');
      if(body.coverEnabled!==undefined&&typeof body.coverEnabled!=='boolean')throw Error('Invalid cover setting');
-     const listing=body.listed?{listed:true,title:body.title.trim(),description:body.description.trim(),host:body.host.trim(),...(body.openDirect===true?{directConsent:true}:{})}:{listed:false};
+     if((body.person!==undefined||body.personSeal!==undefined||body.personProof!==undefined)&&!(body.listed&&personKey(body.person)&&sealKey(body.personSeal)&&signature(body.personProof)))throw Error('Invalid owner identity');
+     const listing=body.listed?{listed:true,title:body.title.trim(),description:body.description.trim(),host:body.host.trim(),...(body.openDirect===true?{directConsent:true}:{}),...(body.person?{person:body.person,personSeal:body.personSeal,personProof:body.personProof}:{})}:{listed:false};
      if(listing.listed){
       setRoomTitle(r,listing.title);
-      // A title edited in Room settings must preserve admission and cover state too.
+      // A title edit or the first identity added to a legacy listing preserves existing admission and cover state.
       const previous=r.listing;
+      const sameIdentity=!previous?.person||
+       previous.person===listing.person&&previous.personSeal===listing.personSeal&&previous.personProof===listing.personProof;
       const sameSettings=previous?.listed&&previous.description===listing.description&&
-       previous.host===listing.host&&previous.directConsent===listing.directConsent&&
+       previous.host===listing.host&&previous.directConsent===listing.directConsent&&sameIdentity&&
        (body.coverEnabled===undefined||body.coverEnabled===coverState(r).enabled);
       if(sameSettings){
        r.listing=listing;
@@ -234,21 +246,44 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
     }else if(body.action==='request'){
      if(!r.listing?.listed)throw Error('This room is not accepting requests');
      if(!text(body.name,60)||typeof body.message!=='string'||body.message.length>300||/[\x00-\x1f\x7f]/.test(body.message))throw Error('Enter your name and a short message');
-     if(r.directoryRequests.filter(request=>request.status==='pending'&&currentRequest(r,request)).length>=24)throw Error('This room has too many pending requests');
+     const follow=body.sealed!==undefined||body.sealKey!==undefined||body.requestToken!==undefined;
+     if(follow&&(!sealedProof(body.sealed)||!sealKey(body.sealKey)||!canonicalBytes(body.requestToken,32)||
+        body.person!==undefined||body.nonce!==undefined||body.proof!==undefined))throw Error('Invalid follow request');
+     const current=r.directoryRequests.filter(request=>currentRequest(r,request));
+     if(current.filter(request=>request.status==='pending').length>=24)throw Error('This room has too many pending requests');
      if(maxPeers!==undefined&&members(r).length>=maxPeers)throw Error('This room is full');
-     const token=randomBytes(32).toString('base64url'),id=randomBytes(12).toString('base64url');
-     r.directoryRequests.push({id,tokenHash:digest(token),name:body.name.trim(),message:body.message.trim(),status:'pending',...(r.pageEpoch?{listingGeneration:r.listingGeneration}:{})});result={id,token,status:'pending'};
+     const token=follow?body.requestToken:randomBytes(32).toString('base64url'),tokenHash=digest(token);
+     if(follow&&current.some(request=>request.tokenHash===tokenHash))throw Error('Request unavailable');
+     const id=randomBytes(12).toString('base64url');
+     r.directoryRequests.push({id,tokenHash,name:body.name.trim(),message:body.message.trim(),status:'pending',
+      ...(follow?{sealed:body.sealed,sealKey:body.sealKey}:{}),...(r.pageEpoch?{listingGeneration:r.listingGeneration}:{})});
+     result={id,token,status:'pending'};
     }else if(body.action==='status'){
      const request=r.directoryRequests.find(q=>q.id===body.id&&currentRequest(r,q)&&typeof body.token==='string'&&body.token.length===43&&q.tokenHash===digest(body.token));
-     if(!request)throw Error('Request unavailable');result={status:request.status,...(request.status==='approved'?{sourceKey:r.sourceKey,profile:r.profile,...(r.pageEpoch?{persistentPage:true}:{})}:{})};
+     if(!request)throw Error('Request unavailable');
+     result={status:request.status};
+     if(request.status==='approved'){
+      result.sourceKey=r.sourceKey;result.profile=r.profile;
+      if(r.pageEpoch)result.persistentPage=true;
+      if(request.sealed&&request.followAcceptance)result.followAcceptance=request.followAcceptance;
+     }
     }else if(body.action==='review'){
      if(!host)throw Error('Host approval required');
-     if(body.id){const request=r.directoryRequests.find(q=>q.id===body.id&&currentRequest(r,q));if(!request||!['approved','declined'].includes(body.decision)||request.status!=='pending')throw Error('Request unavailable');request.status=body.decision;}
-     // Keep routine host review responses small. Older decided requests
-     // retain their own status endpoint and any approved invitation.
+     if(!body.id&&body.followAcceptance!==undefined)throw Error('Invalid follow acceptance');
+     if(body.id){
+      const request=r.directoryRequests.find(q=>q.id===body.id&&currentRequest(r,q));
+      if(!request||!['approved','declined'].includes(body.decision)||request.status!=='pending')throw Error('Request unavailable');
+      if(body.followAcceptance!==undefined){
+       if(!request.sealed||body.decision!=='approved'||!canonicalBytes(body.followAcceptance,64))throw Error('Invalid follow acceptance');
+       request.followAcceptance=body.followAcceptance;
+      }
+      request.status=body.decision;
+     }
+     // Keep routine host review responses small. Only the owner can see a sealed request's token commitment.
      const current=r.directoryRequests.filter(q=>currentRequest(r,q));
      const recent=new Set(current.filter(q=>q.status!=='pending').slice(-24));
-     result={requests:current.filter(q=>q.status==='pending'||recent.has(q)).map(({tokenHash,listingGeneration,expiresAtMs,...q})=>q)};
+     result={requests:current.filter(q=>q.status==='pending'||recent.has(q)).map(({id,name,message,status,sealed,sealKey,tokenHash})=>
+      ({id,name,message,status,...(sealed?{sealed,sealKey,tokenHash}:{})}))};
     }else throw Error('Unknown directory action');
    };
    if(!await mutatePageRequest?.(body.roomId,body,apply))await mutate(body.roomId,apply);
