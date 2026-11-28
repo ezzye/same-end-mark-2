@@ -1,8 +1,11 @@
 import {clickChatPost} from './test-nickname.mjs';
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
+import {writeFile} from 'node:fs/promises';
 import {createControlServer} from '../server.mjs';
 const listed=process.argv.includes('--listed');
+const reportPath=process.env.PILOT_REPORT;
+const report={scope:'Three isolated Chrome contexts and a local coordinator; synthetic saved text, no physical device or WAN',listed,checks:{},passed:false};
 const service=createControlServer({testMode:true,iceServers:[]});
 await new Promise((ok,no)=>service.server.once('error',no).listen(0,'127.0.0.1',ok));
 const base='http://127.0.0.1:'+service.server.address().port;
@@ -14,6 +17,7 @@ try{
   first.setDefaultTimeout(12000);
   await first.goto(base);
   await first.locator('button[data-view-target=entry]').first().click();
+  await first.fill('#entry-room-name','Our evenings');
   await first.locator('#lasting-pages summary').click();
   await first.fill('#page-name','Our evenings');
   await first.locator('#lasting-pages summary').click();
@@ -31,11 +35,13 @@ try{
     return response.ok&&(await response.json()).revision>=2;
   },id,{timeout:30000});
   if(listed)await first.waitForFunction(async roomId=>(await (await fetch('/api/directory?includeAway=1')).json()).rooms.some(r=>r.roomId===roomId&&r.share&&r.title==='Our evenings'),id);
+  report.checks.ownerPublishedPost=true;
   const holder=await newContext(),peer=await holder.newPage();
   await peer.goto(invitation);
   await peer.waitForFunction(()=>window.sameEndPilotTest?.snapshot().role==='viewer'&&window.sameEndPilotTest?.snapshot().peers===1);
   // The participant must have fetched the signed page and its post, not merely joined.
   await peer.locator('#room-timeline').getByText(savedWords,{exact:true}).first().waitFor({timeout:30000});
+  report.checks.peerReadSavedPost=true;
   await owner.close();
   await peer.waitForFunction(()=>window.sameEndPilotTest?.snapshot().peers===0);
   const visitor=await newContext(),guest=await visitor.newPage();
@@ -44,19 +50,24 @@ try{
     const card=directory.rooms.find(room=>room.roomId===id);
     assert.ok(card?.share);assert.notEqual(card.share,new URL(invitation).hash.slice(4).split('.')[1]);
     assert.equal(card.held,true,'coordinator must mark owner-absent page as held');
+    assert.equal(card.title,'Our evenings','the page keeps its title when its owner leaves');
     await guest.goto(base);
     await guest.locator('#se-tabs').waitFor();
     await guest.locator('#se-tabs [data-tab=home]').click();
-    const homeCard=guest.locator('.directory-room-card');
+    const homeCard=guest.locator('.directory-room-card').filter({hasText:'Our evenings'});
     await homeCard.locator('.directory-room-badge').filter({hasText:/^Earlier$/}).waitFor();
     await homeCard.getByRole('link',{name:'Join room'}).click();
   }else await guest.goto(invitation);
   await guest.waitForFunction(()=>document.querySelector('#chat-status')?.textContent?.includes('1 chat connection ready'));
   await peer.waitForFunction(()=>document.querySelector('#chat-status')?.textContent?.includes('1 chat connection ready'));
   await guest.locator('#room-timeline').getByText(savedWords,{exact:true}).first().waitFor({timeout:30000});
+  report.checks.earlierAndPeerServedPost=listed;
   await guest.fill('#chat-name','Visitor');
   await guest.fill('#chat-text','Anyone here for the evening?');
   await clickChatPost(guest);
   await peer.getByText('Anyone here for the evening?',{exact:true}).first().waitFor();
+  report.checks.chatAfterOwnerDeparture=true;
+  report.passed=true;
   console.log('PASS Chrome owner-created saved post served by remaining peer and viewer-to-viewer chat after owner departure via '+(listed?'Earlier public directory card':'private invitation')+'.');
-}finally{await browser?.close();await service.close();}
+}catch(error){report.failure=String(error?.message??error).split('\n')[0];throw error;
+}finally{await browser?.close();await service.close();if(reportPath)await writeFile(reportPath,JSON.stringify(report,null,2)+'\n',{mode:0o600});}
