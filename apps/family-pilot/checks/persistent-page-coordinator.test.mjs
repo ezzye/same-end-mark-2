@@ -65,6 +65,7 @@ function cloud(adapterOptions={}) {
     assert.equal(welcome.statusCode,200);
   };
   return {options,http,rows,listed,join,prepareJoin,sent,
+    leave:id=>adapter({requestContext:{routeKey:'$disconnect',connectionId:id}}),
     ping:id=>adapter({requestContext:{routeKey:'$default',connectionId:id},body:JSON.stringify({type:'ping',membershipSync:1})}),advance:ms=>{time+=ms;}};
 }
 async function openBody(page,challenge) {
@@ -174,6 +175,28 @@ test('concurrent page guests can spill into a new membership page before expired
   assert.equal(Object.keys(f.rows.get(overflow+original.expiresAtMs+'#0').data).length,1);
   assert.equal(Object.keys(f.rows.get(overflow+renewed.expiresAtMs+'#0').data).length,1);
   assert.equal(f.rows.get('ROOM#'+p.roomId).data.participantCount,33);
+});
+test('a listed lasting page is marked held while a participant remains after the owner leaves',async()=>{
+  const f=cloud(),p=await identity();
+  const epoch=await client.openPageEpoch(p.sourceKey,p.privateKey,p.manifest,f.options);
+  await f.join(epoch,'host','owner');
+  const listed=await f.http({action:'listing',roomId:p.roomId,hostToken:epoch.hostToken,listed:true,
+    title:'Our page',description:'A lasting page',host:'Owner',openDirect:true},'/api/directory');
+  assert.equal(listed.status,200);
+  const live=(await f.listed())[0];
+  assert.equal(live.held,undefined);
+  await f.join(await client.readPageEpoch(p.roomId,live.share,f.options),'viewer','holder');
+  await f.leave('owner');
+  const held=(await f.listed())[0];
+  assert.equal(held.held,true);
+  assert.equal(held.availability,undefined);
+  assert.equal(held.share,live.share);
+  assert.equal(held.participants,1);
+  await f.leave('holder');
+  const away=(await f.listed())[0];
+  assert.equal(away.held,undefined);
+  assert.equal(away.availability,'host-away');
+  assert.equal(away.share,undefined);
 });
 test('a public opt-in keeps its Home card across expired epochs; its revocable listing grant never becomes the private invitation',async()=>{
   const f=cloud(),p=await identity();

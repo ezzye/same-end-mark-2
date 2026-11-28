@@ -234,7 +234,7 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
       ...(room.listing.person?{person:room.listing.person,personSeal:room.listing.personSeal,personProof:room.listing.personProof}:{}),
       participants,capacity:maxPeers??'Infinity',
       ...(room.pageEpoch?{pageSource:room.sourceKey}:{expiresAtMs:room.expiresAtMs}),...(share?{share}:{}),...(availability?{availability}:{}),
-      // The owner has gone and others who hold the page keep it readable: Home calls that Earlier (ADR-120).
+      // Owner absent with a connected participant and a listing grant. This does not prove content availability.
       ...(open&&!hostPresent(room)?{held:true}:{}),...(coverRevision?{coverRevision}:{})
      });
     }

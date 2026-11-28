@@ -9,7 +9,7 @@ const {roomState, roomOrder, roomStateCopy, homePeople, homePeopleCopy, createHo
 test('a room is Live now, Earlier or Away', () => {
   assert.equal(roomState({}), 'live');
   assert.equal(roomState({held:true}), 'earlier');
-  assert.equal(roomState({availability:'waiting-for-share'}), 'earlier');
+  assert.equal(roomState({availability:'waiting-for-share'}), 'live', 'the owner is present but has not started sharing');
   assert.equal(roomState({availability:'host-away'}), 'away');
   assert.equal(roomState({availability:'host-away', held:true}), 'away');
   assert.equal(roomState({held:'yes'}), 'live', 'only the coordinator\'s own true marks a held room');

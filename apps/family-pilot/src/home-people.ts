@@ -8,12 +8,12 @@ export const roomStateCopy = {
 } as const;
 
 /**
- * Live now: the owner is in the room. Earlier: the owner has gone and someone who holds the room is still there, so it
- * can be read. Away: nobody who holds it is there.
+ * Live now: the owner is in the room. Earlier: the owner has gone and the
+ * coordinator reports another connected participant. Away: no one is available.
  */
 export function roomState(room: {availability?: string; held?: boolean}): RoomState {
   if (room.availability === 'host-away') return 'away';
-  return room.held === true || room.availability === 'waiting-for-share' ? 'earlier' : 'live';
+  return room.held === true ? 'earlier' : 'live';
 }
 const stateOrder: Record<RoomState, number> = {live: 0, earlier: 1, away: 2};
 

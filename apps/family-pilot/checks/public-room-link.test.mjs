@@ -346,7 +346,7 @@ test('a public link preserves other rows while its host is absent or awaiting sc
  availability='waiting-for-share';
  page.poll();
  await tick();
- assert.equal(badge(),'Earlier');
+ assert.equal(badge(),'Live now');
  assert.equal(list.children[1],otherCard);
  assert.equal(list.fields[0].value,'A message for another host');
  assert.deepEqual(page.joins,[]);

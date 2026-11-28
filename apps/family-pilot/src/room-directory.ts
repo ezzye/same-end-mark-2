@@ -451,7 +451,9 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
    const target=route.kind==='target'?listed.find(room=>room.roomId===route.roomId):undefined;
    const rooms=route.kind==='invalid'?[]:target&&!target.availability?[target]:
     [...listed].sort((a,b)=>roomRank(a,target,followsOwner(a.roomId),remindedOf(a.roomId))-roomRank(b,target,followsOwner(b.roomId),remindedOf(b.roomId)));
-   showPeople(listed);
+   // A direct room link can narrow the visible cards; point the people row only
+   // at cards that actually exist in this view.
+   showPeople(rooms);
    void plans?.show(route.kind==='none'?data.plans:undefined);
    const status=el('directory-status');
    if(route.kind==='invalid')status.textContent='This room link is invalid.';
