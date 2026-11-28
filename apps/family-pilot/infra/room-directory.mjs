@@ -154,7 +154,9 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
       roomId:room.roomId,title:room.listing.title,description:room.listing.description,host:room.listing.host,
       ...(room.listing.person?{person:room.listing.person,personSeal:room.listing.personSeal,personProof:room.listing.personProof}:{}),
       participants,capacity:maxPeers??'Infinity',
-      ...(room.pageEpoch?{pageSource:room.sourceKey}:{expiresAtMs:room.expiresAtMs}),...(share?{share}:{}),...(availability?{availability}:{}),...(coverRevision?{coverRevision}:{})
+      ...(room.pageEpoch?{pageSource:room.sourceKey}:{expiresAtMs:room.expiresAtMs}),...(share?{share}:{}),...(availability?{availability}:{}),
+      // The owner has gone and others who hold the page keep it readable: Home calls that Earlier (ADR-120).
+      ...(open&&!hostPresent(room)?{held:true}:{}),...(coverRevision?{coverRevision}:{})
      });
     }
     return {status:200,data:{rooms}};

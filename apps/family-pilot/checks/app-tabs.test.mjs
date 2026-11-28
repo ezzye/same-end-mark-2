@@ -102,7 +102,6 @@ test('an owner sees requests and their count on People, and is told why Home is 
   assert.equal(page.requests.hidden, false);
   page.press('home');
   assert.equal(page.state.people.open, false);
-  assert.equal(page.status.textContent, tabsCopy.hostHome);
   assert.deepEqual(page.marked(), ['room']);
   page.press('room');
   assert.equal(page.status.textContent, '');

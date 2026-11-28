@@ -1,7 +1,6 @@
 export type Tab = 'home' | 'room' | 'people';
 
 export const tabsCopy = {
-  hostHome: 'Home is unavailable while you are hosting. Your room stays open.',
   nobody: 'Join or start a room to see who is here.',
   waiting: (people: number) => people === 1 ? '1 request waiting' : `${people} requests waiting`,
 } as const;
@@ -85,7 +84,6 @@ export function createAppTabs(options: TabsOptions) {
       peopleOpener = undefined;
       people.close();
     }
-    if (tab === 'home' && options.inRoom() && options.hosting()) status.textContent = tabsCopy.hostHome;
     if (tab === 'room' && options.inRoom() && home.open) options.resumeRoom();
     if (tab === 'people' && !people.open) {
       if (home.open) options.resumeRoom();

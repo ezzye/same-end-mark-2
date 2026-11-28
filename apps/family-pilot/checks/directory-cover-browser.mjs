@@ -418,7 +418,7 @@ try {
   await step('close the host tab and check the remaining guest and public card');
   await host.close();
   await mobile.bringToFront();
-  await card(mobile).locator('.directory-room-badge').filter({hasText:'Host away'}).waitFor();
+  await card(mobile).locator('.directory-room-badge').filter({hasText:/^Away$/}).waitFor();
   await people(mobile,1).waitFor();
   assert.equal(await link(mobile).count(),0,'Host away still offered new entry');
   assert.equal((await readCover(second.revision)).status,200,'Host away unexpectedly withdrew the listed cover');

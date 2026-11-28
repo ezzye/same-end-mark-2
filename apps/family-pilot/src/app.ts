@@ -4738,7 +4738,7 @@ const hostRoomAccess=mountHostRoomAccess({document,origin:location.origin,reques
 const homeBrowser = createRoomHome({
  dialog: $<HTMLDialogElement>('room-home-dialog'), directory: $('directory-home-section'), timeline: $('room-timeline'),
  button: $<HTMLButtonElement>('tab-home'), returnButton: $<HTMLButtonElement>('home-return-room'), status: $('home-browse-status'),
- canOpen:()=>role==='viewer',
+ canOpen:()=>!!role,
  onBrowse(){ directorScroll.cancel(); director.veto(); refreshAutomaticAnchoring(); homeDirectory.navigate(); },
  onClose:appTabs.sync,
  onReturn(){ refreshAutomaticAnchoring(); },
@@ -4765,7 +4765,7 @@ const homeDirectory = mountRoomDirectory({
  canAutoJoin:async id=>!await ownerRooms.load(id),
  host:()=>role==='host'&&!leaving&&ws?.readyState===WebSocket.OPEN?{roomId,hostToken:token}:null,
  canBrowse:()=>!role||homeBrowser.open,
- canEnter:()=>!uiBusy&&(!role||role==='viewer'&&homeBrowser.open), browsingFromRoom:()=>homeBrowser.open,
+ canEnter:()=>!uiBusy&&(!role||role==='viewer'&&homeBrowser.open), browsingFromRoom:()=>homeBrowser.open, resumeOwn:()=>homeBrowser.resume(),
  join:async(invite,title)=>{
   const browsing=homeBrowser.open;
   const target=new URL(invite);

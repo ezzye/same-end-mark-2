@@ -395,7 +395,7 @@ try {
   stage = 'close host tab and keep the public room listed as away';
   await host.close();
   await board.bringToFront();
-  await card(board).getByText('Host away',{exact:true}).waitFor();
+  await card(board).getByText('Away',{exact:true}).waitFor();
   await card(board).getByText(/0 people in the room/).waitFor();
   assert.equal(await card(board).getByRole('link',{name:'Join room'}).count(),0);
   assert.equal(await card(board).getByRole('button',{name:/request invitation/i}).count(),0);
@@ -404,7 +404,7 @@ try {
   const linkedVisitor = await pageFor(visitors);
   await linkedVisitor.goto(publicRoute);
   if (release) assert.equal(await linkedVisitor.locator('meta[name="same-end-source-commit"]').getAttribute('content'),release);
-  await card(linkedVisitor).getByText('Host away',{exact:true}).waitFor();
+  await card(linkedVisitor).getByText('Away',{exact:true}).waitFor();
   assert.equal(await card(linkedVisitor).getByRole('link',{name:'Join room'}).count(),0);
   await linkedVisitor.close();
   report.checks.publicLinkWhileAway = true;

@@ -53,7 +53,7 @@ function setup(search,rooms,hash='',options={}){
  const originalStorage=Object.getOwnPropertyDescriptor(globalThis,'localStorage');
  Object.defineProperty(globalThis,'localStorage',{value:options.storage??new MemoryStorage(),configurable:true});
  try {
-  mountRoomDirectory({request,host:()=>null,ready:options.ready||(()=>true),canEnter:options.canEnter||(()=>true),canAutoJoin:options.canAutoJoin,browsingFromRoom:options.browsingFromRoom,join:options.join|| (async url=>{joins.push(url);return true;})});
+  mountRoomDirectory({request,host:options.host||(()=>null),follows:options.follows,resumeOwn:options.resumeOwn,canBrowse:options.canBrowse,ready:options.ready||(()=>true),canEnter:options.canEnter||(()=>true),canAutoJoin:options.canAutoJoin,browsingFromRoom:options.browsingFromRoom,join:options.join|| (async url=>{joins.push(url);return true;})});
  } finally {
   globalThis.setInterval=old;
   if(originalStorage)Object.defineProperty(globalThis,'localStorage',originalStorage);
@@ -336,7 +336,7 @@ test('a public link preserves other rows while its host is absent or awaiting sc
  const list=page.nodes.get('directory-rooms');
  assert.equal(list.children.length,2);
  const badge=()=>list.children[0].children.find(n=>n.className==='directory-room-visual').children.find(n=>n.className==='directory-room-badge').textContent;
- assert.equal(badge(),'Host away');
+ assert.equal(badge(),'Away');
  assert.match(list.children[0].children[1].textContent,/2 people/);
  assert(!list.children[0].children.some(child=>['a','form'].includes(child.tagName)));
  assert.deepEqual(page.joins,[]);
@@ -346,7 +346,7 @@ test('a public link preserves other rows while its host is absent or awaiting sc
  availability='waiting-for-share';
  page.poll();
  await tick();
- assert.equal(badge(),'Waiting for sharing');
+ assert.equal(badge(),'Earlier');
  assert.equal(list.children[1],otherCard);
  assert.equal(list.fields[0].value,'A message for another host');
  assert.deepEqual(page.joins,[]);
@@ -450,4 +450,30 @@ test('a host answers a request by sending the room invitation in a private app o
  assert.match(said.at(-1),/Choose the recipient in Email/);
  app('google-messages').onclick();await tick();assert.deepEqual(copied,[words],'an app that cannot be given words gets them on the clipboard');
  assert.match(said.at(-1),/Invitation copied\. Paste it into your message in Google Messages/);
+});
+
+test('an owner looking at Home from their room sees the rooms, goes back by their own card and cannot join another',async()=>{
+ const mine='m'.repeat(21)+'Q',share='C'.repeat(43);let returned=0;
+ const page=setup('',[{...room(other),share},{...room(mine),share}],'',{host:()=>({roomId:mine,hostToken:'t'}),
+  browsingFromRoom:()=>true,canBrowse:()=>true,canEnter:()=>false,resumeOwn:()=>{returned++},
+  status:()=>({status:'pending'})});
+ await tick();
+ const cards=page.nodes.get('directory-rooms').children;
+ assert.equal(cards.length,2,'the owner sees Home while hosting');
+ const own=cards.find(card=>card.children.at(-1).textContent==='Back to your room');
+ assert(own,'their own room leads back to it');
+ own.children.at(-1).onclick();assert.equal(returned,1);
+ const theirs=cards.find(card=>card!==own),link=theirs.children.find(child=>child.tagName==='a'),status=theirs.children.at(-1);
+ link.onclick({preventDefault(){}});await tick();
+ assert.equal(status.textContent,'You are hosting a room. Leave it to join this one.');
+ assert.deepEqual(page.joins,[]);
+});
+test('a held room is Earlier and the cards say Live now',async()=>{
+ const share='C'.repeat(43);
+ const page=setup('',[{...room(id),share,held:true},{...room(other),share}]);
+ await tick();
+ const badge=card=>card.children.find(n=>n.className==='directory-room-visual').children.find(n=>n.className==='directory-room-badge').textContent;
+ const cards=page.nodes.get('directory-rooms').children;
+ assert.deepEqual(cards.map(badge),['Live now','Earlier'],'live rooms come before earlier ones');
+ assert(cards[1].children.some(child=>child.tagName==='a'),'an Earlier room can still be opened');
 });

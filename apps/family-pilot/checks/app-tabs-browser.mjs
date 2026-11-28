@@ -93,7 +93,10 @@ try {
   const invitation = await host.locator('#invite-output').inputValue();
   assert.deepEqual(await marked(host),['room']);
   await tab(host,'home').click();
-  await host.getByText('Home is unavailable while you are hosting. Your room stays open.',{exact:true}).waitFor();
+  // An owner sees Home in front of their room, which keeps running (ADR-120).
+  await host.locator('#room-home-dialog').waitFor();
+  assert.deepEqual(await marked(host),['home']);
+  await tab(host,'room').click();
   assert.ok(await host.locator('#room-home-dialog').isHidden());
   assert.deepEqual(await marked(host),['room']);
   await tab(host,'people').click();
