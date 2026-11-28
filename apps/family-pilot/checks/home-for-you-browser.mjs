@@ -39,7 +39,11 @@ const asked = (page,name) => page.locator('#directory-requests article.join-requ
 const inRoom = (page,title) => page.waitForFunction(expected => document.body.dataset.view === 'room' &&
   document.querySelector('#unified-room-name')?.textContent === expected,title,wait);
 const refresh = page => page.locator('#directory-refresh').click();
-const said = (atMs,timeZone,locale) => new Intl.DateTimeFormat(locale,{timeZone,weekday:'short',day:'numeric',month:'short',hour:'2-digit',minute:'2-digit',timeZoneName:'short'}).format(new Date(atMs));
+// Browser ICU data can use different punctuation or zone abbreviations than Node.
+const said = (page,atMs,timeZone) => page.evaluate(({instant,zone}) =>
+  new Intl.DateTimeFormat(navigator.language,{timeZone:zone,weekday:'short',day:'numeric',month:'short',hour:'2-digit',minute:'2-digit',timeZoneName:'short'}).format(instant),
+  {instant:atMs.getTime(),zone:timeZone});
+
 
 /** Presses Refresh until a room is, or is no longer, on Home. */
 async function shown(page,title,expected) {
@@ -160,7 +164,9 @@ try {
   at('the planner confirms the room was published');
   await owner.getByText('It is on Home.',{exact:true}).waitFor(wait);
   at('the owner sees the planned room in London time');
-  await plan(owner,'Home check one').getByText('Your room · '+said(startsAt,'Europe/London','en-GB'),{exact:true}).waitFor(wait);
+  const ownedPlan=plan(owner,'Home check one');
+  await ownedPlan.waitFor(wait);
+  assert.equal(await ownedPlan.locator('.directory-room-presence').textContent(),'Your room · '+await said(owner,startsAt,'Europe/London'));
   await plan(owner,'Home check one').getByRole('button',{name:'Take down',exact:true}).waitFor();
   await shot(owner,'phone-3-planned-by-owner');
   await own.getByRole('button',{name:'Back to your room',exact:true}).click();
@@ -170,9 +176,9 @@ try {
   at('the follower reads the time in New York, then Tokyo');
   await refresh(visitor);
   const planned = plan(visitor,'Home check one');
-  await planned.getByText('You follow Ada · '+said(startsAt,'America/New_York','en-GB'),{exact:true}).waitFor(wait);
+  await planned.getByText('You follow Ada · '+await said(visitor,startsAt,'America/New_York'),{exact:true}).waitFor(wait);
   assert.equal(await planned.locator('.directory-plan-badge').textContent(),'Planned');
-  assert.notEqual(said(startsAt,'America/New_York','en-GB'),said(startsAt,'Europe/London','en-GB'));
+  assert.notEqual(await said(visitor,startsAt,'America/New_York'),await said(owner,startsAt,'Europe/London'));
   await planned.scrollIntoViewIfNeeded();
   await shot(visitor,'phone-4-planned-new-york');
   await tab(visitor,'people').click();
@@ -180,9 +186,9 @@ try {
   await visitor.locator('#person-zone').selectOption('Asia/Tokyo');
   await shot(visitor,'phone-5-time-zone');
   await tab(visitor,'home').click();
-  await planned.getByText('You follow Ada · '+said(startsAt,'Asia/Tokyo','en-GB'),{exact:true}).waitFor(wait);
+  await planned.getByText('You follow Ada · '+await said(visitor,startsAt,'Asia/Tokyo'),{exact:true}).waitFor(wait);
   await visitor.reload();
-  await plan(visitor,'Home check one').getByText('You follow Ada · '+said(startsAt,'Asia/Tokyo','en-GB'),{exact:true}).waitFor(wait);
+  await plan(visitor,'Home check one').getByText('You follow Ada · '+await said(visitor,startsAt,'Asia/Tokyo'),{exact:true}).waitFor(wait);
   report.checked.push('The same planned room read as London time for the owner, New York time for the follower, then Tokyo time once the follower chose that zone under People, and still after a reload.');
 
   at('Remind me');
