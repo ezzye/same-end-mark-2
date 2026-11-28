@@ -157,7 +157,9 @@ try {
   await owner.locator('#plan-title').fill('Home check one');
   await owner.locator('#plan-when').fill(london);
   await owner.getByRole('button',{name:'Put it on Home',exact:true}).click();
+  at('the planner confirms the room was published');
   await owner.getByText('It is on Home.',{exact:true}).waitFor(wait);
+  at('the owner sees the planned room in London time');
   await plan(owner,'Home check one').getByText('Your room · '+said(startsAt,'Europe/London','en-GB'),{exact:true}).waitFor(wait);
   await plan(owner,'Home check one').getByRole('button',{name:'Take down',exact:true}).waitFor();
   await shot(owner,'phone-3-planned-by-owner');
@@ -271,7 +273,7 @@ try {
   report.checked.push('The coordinator saw the owner\'s key, the plan as an instant and opaque daily handles. It never saw the follower\'s keys, anyone\'s time zone or a reminder.');
   report.passed = true;
 } catch (error) {
-  report.failure = {stage,message:String(error?.message || error).split('\n')[0].slice(0,300)};
+  report.failure = {stage,message:String(error?.message || error).split('\n').slice(0,4).join(' ').slice(0,480)};
 } finally {
   if (service.server.listening) await bounded(service.close(),'closing the coordinator').catch(error => {
     report.passed = false;
