@@ -59,6 +59,8 @@ await writeFile('dist/ocr/NOTICE.txt',(await Promise.all([['tesseract.js','LICEN
 // The public page, local server and coordinator all serve the same pinned assets.
 await mkdir('dist/fonts', {recursive:true});
 await mkdir('dist/photos', {recursive:true});
+await mkdir('dist/icons', {recursive:true});
+await mkdir('dist/notify', {recursive:true});
 for (const [path, asset] of Object.entries(PAGE_ASSETS)) {
   const bytes = await readFile(new URL('./assets' + path, import.meta.url));
   if (bytes.length !== asset.bytes || createHash('sha256').update(bytes).digest('hex') !== asset.sha256) throw Error('Pinned page asset changed: ' + path);
