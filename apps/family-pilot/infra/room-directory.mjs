@@ -23,6 +23,10 @@ const signedBy=(person,proof,words)=>{
 };
 const DAY_MS=86_400_000;
 export const PLAN_LIMITS={perPerson:3,all:150,aheadMs:60*DAY_MS,keptMs:DAY_MS};
+/** One follower's opaque name for an owner's rooms on one day. Only that owner and that follower can work it out (ADR-122). */
+const followerHandle=s=>typeof s==='string'&&/^[A-Za-z0-9_-]{11}$/.test(s);
+export const FOLLOWER_LIMITS={handles:100,rooms:3,owners:16};
+const ownerWords=(roomId,seal)=>`same-end-owner-v2\0${roomId}\0${seal}`;
 const planId=s=>typeof s==='string'&&/^[A-Za-z0-9_-]{16}$/.test(s);
 export const planWords=plan=>JSON.stringify(['same-end-plan-v1',plan.id,plan.person,plan.host,plan.title,plan.atMs]);
 export const unplanWords=plan=>JSON.stringify(['same-end-unplan-v1',plan.id,plan.person]);
@@ -95,7 +99,7 @@ export function reportRoomSharing(room,hostId,{state,sequence}){
 }
 
 const currentRequest=(room,request)=>room.pageEpoch!==true||
- (room.listing?.listed===true&&request.listingGeneration===room.listingGeneration);
+ (room.listing?.listed===true?request.listingGeneration===room.listingGeneration:request.followers===true);
 export const approvedRequest=(room,token)=>typeof token==='string'&&token.length===43&&
  (room.directoryRequests||[]).some(request=>request.status==='approved'&&currentRequest(room,request)&&request.tokenHash===digest(token));
 export const approvedViewer=(room,token)=>approvedDirect(room,token)||approvedListed(room,token)||approvedRequest(room,token);
@@ -151,6 +155,39 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
   });
   return {status:200,data:{saved:true}};
  }
+ // Rooms an owner keeps off Home but shows their followers. The index names rooms by owner; who follows is never stored.
+ const ownerNote=person=>'OWNER#'+person;
+ async function indexOwnerRoom(person,roomId,untilMs){
+  for(let attempt=0;attempt<5;attempt++){
+   const item=await notes.get(ownerNote(person));
+   const kept=(Array.isArray(item?.data?.rooms)?item.data.rooms:[]).filter(row=>row.roomId!==roomId&&row.untilMs>now());
+   const rooms=[...kept,{roomId,untilMs}].slice(-FOLLOWER_LIMITS.rooms);
+   if(JSON.stringify(rooms)===JSON.stringify(item?.data?.rooms))return;
+   if(await notes.put(ownerNote(person),{rooms},item?.version,Math.max(...rooms.map(row=>row.untilMs))))return;
+  }
+ }
+ async function followed(body){
+  const asked=body.owners;
+  if(!notes||!Array.isArray(asked)||asked.length>FOLLOWER_LIMITS.owners||!asked.every(row=>row&&personKey(row.person)&&
+     Array.isArray(row.handles)&&row.handles.length>0&&row.handles.length<=2&&row.handles.every(followerHandle)))throw Error('Invalid directory request');
+  const rooms=[];
+  for(const {person,handles} of asked){
+   const item=await notes.get(ownerNote(person));
+   for(const row of Array.isArray(item?.data?.rooms)?item.data.rooms:[]){
+    const room=await read(row.roomId).catch(()=>null);
+    const shown=room?.followers;
+    if(!room||!unexpiredStarted(room,now())||publiclyListed(room)||shown?.person!==person)continue;
+    const handle=handles.find(given=>shown.handles.includes(given));
+    if(!handle)continue;
+    const participants=room.participantCount??members(room).filter(ready).length;
+    const present=hostPresent(room);
+    rooms.push({roomId:room.roomId,title:room.roomTitle?.name??'Room',description:'',host:shown.host,
+     person,personSeal:shown.personSeal,personProof:shown.personProof,participants,handle,
+     ...(present?{}:participants>0&&room.pageEpoch===true?{held:true}:{availability:'host-away'})});
+   }
+  }
+  return {status:200,data:{rooms}};
+ }
  if(typeof directSecret!=='string'||directSecret.length<16)throw Error('Direct room secret required');
  const listedToken=r=>createHmac('sha256',directSecret).update('same-end-listed-room-v1\0').update(r.roomId).update('\0'+(r.listingGeneration||0)).update('\0'+(r.directGeneration||0)).digest('base64url');
  const directToken=r=>createHmac('sha256',directSecret).update('same-end-direct-room-v1\0').update(r.roomId).update('\0'+(r.directGeneration||0)).digest('base64url');
@@ -203,9 +240,10 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
     }
     // A coordinator that keeps planned rooms says so by sending the list, even when it is empty.
     const plans=notes?currentPlans(await notes.get('PLANS').catch(()=>null)).map(publicPlan).sort((a,b)=>a.atMs-b.atMs):undefined;
-    return {status:200,data:{rooms,...(plans?{plans}:{})}};
+    return {status:200,data:{rooms,...(plans?{plans,followers:1}:{})}};
    }
    if(method==='POST'&&body&&typeof body==='object'&&(body.action==='plan'||body.action==='unplan'))return await planned(body);
+   if(method==='POST'&&body&&typeof body==='object'&&body.action==='followed')return await followed(body);
    if(!body||typeof body!=='object'||Array.isArray(body)||typeof body.roomId!=='string'||
     (body.action==='cover-publish'?method!=='COVER-POST':method!=='POST'))return {status:400,data:{error:'Invalid directory request'}};
    if(body.action==='direct-resolve')return await resolveDirectLink(body);
@@ -214,7 +252,7 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
     if(!unexpiredStarted(room,now())||!hostAuthorised(room,body.hostToken))throw Error('Host approval required');
     return {status:200,data:coverState(room)};
    }
-   let result;
+   let result,ownerRoom;
    const apply=(r,writeCover)=>{
     const directAction=['direct-create','direct-revoke','direct-enable','direct-status'].includes(body.action);
     // Leaving deliberately can unlist even if the host socket already closed.
@@ -275,6 +313,15 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
      const direct=body.listed&&body.openDirect===true&&r.directDisabled!==true&&!!r.started;if(direct)r.listedJoinHash=digest(listedToken(r));
      if(!coverEligible(r)||body.coverEnabled!==undefined)setCoverEnabled(r,coverEligible(r)&&body.coverEnabled===true);
      result={saved:true,direct,...(body.coverEnabled!==undefined?{cover:coverState(r)}:{})};
+    }else if(body.action==='followers'){
+     if(!host)throw Error('Host approval required');
+     if(!notes)throw Error('Rooms for followers are not available');
+     if(!personKey(body.person)||!sealKey(body.personSeal)||!signature(body.personProof)||!text(body.host,60)||
+        !Array.isArray(body.handles)||body.handles.length>FOLLOWER_LIMITS.handles||!body.handles.every(followerHandle)||
+        !signedBy(body.person,body.personProof,ownerWords(r.roomId,body.personSeal)))throw Error('Invalid owner identity');
+     r.followers={person:body.person,personSeal:body.personSeal,personProof:body.personProof,host:body.host.trim(),handles:[...new Set(body.handles)]};
+     ownerRoom={person:body.person,untilMs:r.pageEpoch?now()+2*DAY_MS:r.expiresAtMs};
+     result={saved:true};
     }else if(body.action==='cover-settings'){
      if(!host)throw Error('Host approval required');
      if(typeof body.enabled!=='boolean'||body.enabled&&!coverEligible(r))throw Error('List this room with shared links on to add a cover');
@@ -291,7 +338,9 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
      writeCover(jpegBase64);
      result=coverState(r);
     }else if(body.action==='request'){
-     if(!r.listing?.listed)throw Error('This room is not accepting requests');
+     // A room off Home takes a request only from someone holding one of its followers' handles.
+     const asFollower=!r.listing?.listed&&followerHandle(body.handle)&&r.followers?.handles.includes(body.handle);
+     if(!r.listing?.listed&&!asFollower)throw Error('This room is not accepting requests');
      if(!text(body.name,60)||typeof body.message!=='string'||body.message.length>300||/[\x00-\x1f\x7f]/.test(body.message))throw Error('Enter your name and a short message');
      const follow=body.sealed!==undefined||body.sealKey!==undefined||body.requestToken!==undefined;
      if(follow&&(!sealedProof(body.sealed)||!sealKey(body.sealKey)||!canonicalBytes(body.requestToken,32)||
@@ -303,7 +352,7 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
      if(follow&&current.some(request=>request.tokenHash===tokenHash))throw Error('Request unavailable');
      const id=randomBytes(12).toString('base64url');
      r.directoryRequests.push({id,tokenHash,name:body.name.trim(),message:body.message.trim(),status:'pending',
-      ...(follow?{sealed:body.sealed,sealKey:body.sealKey}:{}),...(r.pageEpoch?{listingGeneration:r.listingGeneration}:{})});
+      ...(follow?{sealed:body.sealed,sealKey:body.sealKey}:{}),...(asFollower?{followers:true}:r.pageEpoch?{listingGeneration:r.listingGeneration}:{})});
      result={id,token,status:'pending'};
     }else if(body.action==='status'){
      const request=r.directoryRequests.find(q=>q.id===body.id&&currentRequest(r,q)&&typeof body.token==='string'&&body.token.length===43&&q.tokenHash===digest(body.token));
@@ -334,6 +383,7 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
     }else throw Error('Unknown directory action');
    };
    if(!await mutatePageRequest?.(body.roomId,body,apply))await mutate(body.roomId,apply);
+   if(ownerRoom)await indexOwnerRoom(ownerRoom.person,body.roomId,ownerRoom.untilMs);
    return {status:200,data:result};
   }catch(e){return {status:400,data:{error:e.message||'Room unavailable'}};}
  }

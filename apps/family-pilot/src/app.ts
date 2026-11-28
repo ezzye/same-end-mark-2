@@ -92,7 +92,8 @@ import {createRoomHome} from './room-home';
 import {createAppTabs} from './app-tabs';
 import {createPersonStore} from './person-store';
 import {createFollowStore} from './follow-store';
-import {openFollow,proveOwner,sealFollow,signFollowAcceptance} from './follow-proof';
+import {openFollowRequest,proveOwner,sealFollow,signFollowAcceptance} from './follow-proof';
+import {createFollowerRooms} from './follower-rooms';
 import {createPeopleLists} from './people-lists';
 import {createPersonView,personCopy} from './person-view';
 import {createTimeZoneView} from './time-zone-view';
@@ -4769,7 +4770,8 @@ const homeDirectory = mountRoomDirectory({
  invitation:()=>role==='host'?shortenPageLink(lastInvitation):'',
  requestsChanged:showJoinRequests, nickname:()=>person.nickname(), nicknameUsed:name=>person.chose(name),
  follows, sealFollow:async(room,name,message)=>sealFollow(await personStore.load(),room,name,message),
- openFollow:async(sealed,id)=>openFollow(await personStore.load(),sealed,id),
+ openFollow:async(sealed,id)=>openFollowRequest(await personStore.load(),sealed,id),
+ followerRooms:createFollowerRooms({person:()=>personStore.load(),follows}),
  signFollowAcceptance:async(id,tokenHash)=>signFollowAcceptance(await personStore.load(),id,tokenHash),
  canAutoJoin:async id=>!await ownerRooms.load(id),
  host:()=>role==='host'&&!leaving&&ws?.readyState===WebSocket.OPEN?{roomId,hostToken:token}:null,

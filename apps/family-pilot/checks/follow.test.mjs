@@ -200,3 +200,62 @@ test('a proved request is a request to follow: Accept, Ignore or Block', async (
   assert.equal(accept.disabled, false);
   assert.equal(said.at(-1), joinRequestCopy.failed);
 });
+
+const {createFollowerRooms} = await load('follower-rooms.ts');
+const {openFollowRequest} = await load('follow-proof.ts');
+
+test('a request carries the requester\'s sealing key to the owner alone, and the lists keep it', async () => {
+  const owner = await person(), asker = await person();
+  const sealed = await sealFollow(asker, {roomId:roomA, personSeal:owner.sealPublic}, 'Bo', '');
+  const request = {sealed:sealed.sealed, sealKey:sealed.sealKey, tokenHash:tokenHash(sealed.requestToken), name:'Bo', message:''};
+  assert.deepEqual(await openFollowRequest(owner, request, roomA), {person:asker.publicKey, seal:asker.sealPublic});
+  assert.equal(await openFollow(owner, request, roomA), asker.publicKey, 'the earlier reading still works');
+  assert.equal(await openFollowRequest(await person(), request, roomA), undefined);
+
+  const factory = new IDBFactory(), lists = createFollowStore({factory});
+  await lists.add('followers', asker.publicKey, 'Bo', asker.sealPublic);
+  await lists.add('followers', key('c'), 'Cy');
+  assert.equal(await lists.setSeal('followers', key('c'), 'not a key'), false);
+  assert.equal(await lists.setSeal('followers', key('z'), owner.sealPublic), false, 'a sealing key never adds anyone');
+  assert.equal(await lists.setSeal('followers', key('c'), owner.sealPublic), true);
+  await lists.add('followers', asker.publicKey, 'Bo again');
+  const again = createFollowStore({factory});
+  await again.load();
+  assert.deepEqual(again.list('followers').map(({nickname, seal}) => [nickname, seal]), [['Bo again', asker.sealPublic], ['Cy', owner.sealPublic]],
+    'a new nickname keeps the sealing key');
+});
+
+test('an owner and a follower work out the same daily handle, and nobody else can', async () => {
+  const DAY = 86_400_000;
+  const ada = {...await person(), nickname:'Ada'}, bo = await person(), cy = await person(), eve = await person();
+  let now = 20_000 * DAY + 1000;
+  const rooms = (me, lists) => createFollowerRooms({person:async () => me, follows:{list:list => lists[list] ?? []}, now:() => now});
+  const known = (who, since = 1) => ({key:who.publicKey, nickname:'x', since, seal:who.sealPublic});
+  const owner = rooms(ada, {followers:[known(bo), known(cy, 2), {key:key('n'), nickname:'old browser', since:3}]});
+  const publication = await owner.publication(roomA);
+  assert.equal(publication.host, 'Ada');
+  assert.equal(await provedOwner({roomId:roomA, ...publication}), true);
+  assert.equal(publication.handles.length, 2, 'a follower whose sealing key is not known yet has no handle');
+  assert(publication.handles.every(handle => /^[A-Za-z0-9_-]{11}$/.test(handle)));
+  const asks = async (me, owners) => rooms(me, {following:owners}).lookups();
+  const [fromBo] = await asks(bo, [known(ada)]);
+  assert.equal(fromBo.person, ada.publicKey);
+  assert.equal(fromBo.handles.length, 2);
+  assert(publication.handles.includes(fromBo.handles[0]), 'the follower\'s handle for today is one the owner published');
+  const [fromCy] = await asks(cy, [known(ada)]);
+  assert(publication.handles.includes(fromCy.handles[0]));
+  assert.notEqual(fromBo.handles[0], fromCy.handles[0], 'each follower has their own');
+  const [fromEve] = await asks(eve, [known(ada)]);
+  assert.equal(publication.handles.includes(fromEve.handles[0]), false, 'someone the owner did not accept has no handle that works');
+  const [wrongOwner] = await asks(bo, [{...known(ada), key:cy.publicKey}]);
+  assert.equal(publication.handles.includes(wrongOwner.handles[0]), false, 'a handle is tied to the owner\'s own key');
+  now += DAY;
+  const tomorrow = await owner.publication(roomA);
+  assert.equal(tomorrow.handles.some(handle => publication.handles.includes(handle)), false, 'handles change every day');
+  const [later] = await asks(bo, [known(ada)]);
+  assert(tomorrow.handles.includes(later.handles[0]));
+  assert.equal(later.handles[1], fromBo.handles[0], 'yesterday\'s handle is offered too, for an owner who has been away');
+  assert.equal(await rooms({...ada, nickname:''}, {followers:[known(bo)]}).publication(roomA), undefined, 'an owner needs a nickname');
+  assert.deepEqual(await asks(bo, [{key:ada.publicKey, nickname:'Ada', since:1}]), [], 'no sealing key, nothing to ask with');
+  assert.equal((await asks(bo, Array.from({length:20}, (_, index) => known(ada, index)))).length, 16);
+});
