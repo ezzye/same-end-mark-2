@@ -316,10 +316,10 @@ export function createPageView(o:Options) {
    }
  }
  function make(e:PageEntry,s:PageStory){
-   const row=el('li');row.className='story-card kept-story';row.dataset.savedPost=e.id;
+   const row=el('li');row.className='story-card kept-story';row.dataset.savedPost=e.id;row.dataset.reportKind=e.kind;
    const meta=el('div');meta.className='kept-byline';
    const by=el('strong',s.by);meta.append(by);
-   if(e.createdAtMs){const t=el('time',new Date(e.createdAtMs).toLocaleString(undefined,{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}));t.dateTime=new Date(e.createdAtMs).toISOString();meta.append(t);}
+   if(e.createdAtMs){const t=el('time',new Date(e.createdAtMs).toLocaleString(undefined,{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}));t.dateTime=new Date(e.createdAtMs).toISOString();row.dataset.reportTime=t.textContent||'';meta.append(t);}
    row.append(meta);if(s.title)row.append(el('h3',s.title));
    if(s.parent){const reply=el('small',s.by==='Replay'?'Earlier in this page':'Reply');row.append(reply);}
    if(s.text){

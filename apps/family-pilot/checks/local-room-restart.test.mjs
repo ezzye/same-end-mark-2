@@ -45,8 +45,8 @@ function temporaryState() {
  const dir = mkdtempSync(join(tmpdir(), 'same-end-state-'));
  return {dir, path: join(dir, 'rooms.json'), remove: () => rmSync(dir, {recursive: true, force: true})};
 }
-async function start(path) {
- const control = createControlServer({testMode: true, createSecret: secret, stateFile: path, iceServers: []});
+async function start(path, options = {}) {
+ const control = createControlServer({testMode: true, createSecret: secret, stateFile: path, iceServers: [], ...options});
  await new Promise(resolve => control.server.listen(0, '127.0.0.1', resolve));
  const base = `http://127.0.0.1:${control.server.address().port}`;
  return {
@@ -70,6 +70,39 @@ async function cleanup(fixture, state) {
  if (fixture?.control.server.listening) await fixture.control.close();
  state.remove();
 }
+
+test('local moderation and its report queue persist across a restart', async () => {
+ const state = temporaryState(), ownerKey = 'Y'.repeat(43);
+ let f;
+ try {
+  f = await start(state.path, {ownerKey});
+  const creation = await fetch(f.base + '/api/rooms', {method:'POST', headers:{'x-create-key':secret}, body:JSON.stringify({sourceKey, profile})});
+  const room = await creation.json();
+  assert.equal(creation.status, 201);
+  const [host] = await f.join(room, room.hostToken);
+  const directory = body => f.post('/api/directory', {roomId:room.roomId, ...body});
+  assert.deepEqual(await directory({action:'report', kind:'room', reason:'other'}), [200, {sent:true}]);
+  assert.equal((await directory({action:'owner-room', ownerKey, off:true, closed:true}))[0], 200);
+  assert.equal((await exchange(host, {type:'ping'}, 'pong')).type, 'pong');
+  await f.control.close();
+  f = await start(state.path, {ownerKey});
+  const [status, owner] = await directory({action:'owner-reports', ownerKey});
+  assert.equal(status, 200);
+  assert.equal(owner.reports[0].roomId, room.roomId);
+  assert.equal(owner.rooms[0].closed, true);
+  const guest = new WebSocket(f.base.replace('http', 'ws') + '/signal');
+  await once(guest, 'open');
+  const denied = await exchange(guest, {
+   type:'auth',roomId:room.roomId,token:room.viewerToken,sourceKey,profile,forwarding:true,roomChatVersion:1
+  }, 'error');
+  assert.match(denied.message, /closed by the site owner/);
+  assert.equal((await directory({action:'owner-room', ownerKey, off:false}))[0], 200);
+  const [, welcome] = await f.join(room, room.viewerToken);
+  assert.equal(welcome.role, 'viewer');
+ } finally {
+  await cleanup(f, state);
+ }
+});
 
 test('local social room survives restart with link and membership; revocation persists', async () => {
  const state = temporaryState();
@@ -134,7 +167,7 @@ test('local expiry keeps only temporary proof that the old direct link ended', a
   assert.equal((await resolve())[0], 200);
   clock.mock.mockImplementation(() => room.expiresAtMs);
   const directory = await fetch(f.base + '/api/directory');
-  assert.deepEqual(await directory.json(), {rooms: [], plans: [], followers: 1});
+  assert.deepEqual(await directory.json(), {rooms: [], plans: [], followers: 1, report: 1});
   assert.deepEqual(await resolve(), [410, {code: 'room-expired', error: 'This room has ended.'}]);
   assert.equal((await resolve('Z'.repeat(43)))[0], 400);
   assert.deepEqual(JSON.parse(JSON.parse(readFileSync(state.path, 'utf8')).payload), []);

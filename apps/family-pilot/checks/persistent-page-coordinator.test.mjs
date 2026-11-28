@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createECDH,createHash,randomBytes} from 'node:crypto';
+import {createECDH,createHash,generateKeyPairSync,randomBytes,sign} from 'node:crypto';
 import {mkdtemp,rm,readFile,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
@@ -198,6 +198,26 @@ test('a listed lasting page is marked held while a participant remains after the
   assert.equal(away.availability,'host-away');
   assert.equal(away.share,undefined);
 });
+test('a publicly listed offline page can be reported without reopening its signaling epoch',async()=>{
+ const ownerKey='Y'.repeat(43),f=cloud({ownerKey}),p=await identity();
+ const epoch=await client.openPageEpoch(p.sourceKey,p.privateKey,p.manifest,f.options);
+ await f.join(epoch,'host','host');
+ const directory=body=>f.http({roomId:p.roomId,...body},'/api/directory');
+ await directory({action:'listing',listed:true,title:'Our evenings',description:'A family page',host:'Host',hostToken:epoch.hostToken});
+ f.advance(ROOM_LIFETIME_MS+1);
+ f.rows.delete('ROOM#'+p.roomId);
+ assert.equal((await f.listed())[0].availability,'host-away');
+ assert.equal((await directory({action:'report',kind:'room',reason:'other'})).status,200);
+ const {reports}= (await directory({action:'owner-reports',ownerKey})).data;
+ assert.equal(reports.length,1);
+ assert.equal(reports[0].title,'Our evenings');
+ assert.equal(reports[0].host,'Host');
+ assert.equal(f.rows.has('ROOM#'+p.roomId),false);
+ const dismissal=await directory({action:'owner-dismiss',ownerKey,id:reports[0].id});
+ assert.deepEqual(dismissal.data.reports,[]);
+ assert.equal(f.rows.has('NOTE#REPORT#'+reports[0].id),false);
+});
+
 test('a public opt-in keeps its Home card across expired epochs; its revocable listing grant never becomes the private invitation',async()=>{
   const f=cloud(),p=await identity();
   const first=await client.openPageEpoch(p.sourceKey,p.privateKey,p.manifest,f.options);
@@ -348,7 +368,11 @@ test('existing room-only receipts and sealed requests survive an owner-identity 
  f.advance(ROOM_LIFETIME_MS-2000);
  const legacy=(await dir('request',{name:'Room-only guest',message:''})).data;
  const generation=f.rows.get(directoryKey).data.listingGeneration;
- const ownerFields={person:'P'.repeat(43),personSeal:'S'.repeat(87),personProof:'s'.repeat(86)};
+ const {publicKey,privateKey}=generateKeyPairSync('ed25519');
+ const person=publicKey.export({format:'der',type:'spki'}).subarray(12).toString('base64url');
+ const personSeal=createECDH('prime256v1').generateKeys().toString('base64url');
+ const personProof=sign(null,Buffer.from(['same-end-owner-v2',p.roomId,personSeal].join(String.fromCharCode(0))),privateKey).toString('base64url');
+ const ownerFields={person,personSeal,personProof};
  assert.equal((await dir('listing',{...listing,...ownerFields,hostToken:owner.hostToken})).status,200);
  assert.equal(f.rows.get(directoryKey).data.listingGeneration,generation);
  assert.deepEqual((await dir('status',legacy)).data,{status:'pending'});

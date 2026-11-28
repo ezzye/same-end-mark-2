@@ -9,7 +9,7 @@ import {descriptionAllowed,validDescription} from './description-relay.mjs';
 import {makeKinesisTurnProvider} from './turn-provider.mjs';
 import {holderInventoryValid,holderLookupValid,replaceHolderInventory,holderLookupAllowed,findHolders} from './holder-directory.mjs';
 import {makeRoomDirectory,roomTitleMetadata,approvedViewer,admittedViewerSession,rememberViewerSession,
- RoomExpiredError,RoomSharingUnavailableError,viewerSharingError,isListedInvite,roomSharingMessage,reportRoomSharing,approvedRequest} from './room-directory.mjs';
+ RoomExpiredError,RoomClosedError,RoomSharingUnavailableError,viewerSharingError,isListedInvite,roomSharingMessage,reportRoomSharing,approvedRequest} from './room-directory.mjs';
 import {DIRECTORY_COVER_PATH,DIRECTORY_COVER_REQUEST_BYTES} from './directory-cover.mjs';
 import {legacyPublisherResponse} from './legacy-publisher-control.mjs';
 import {registerMemberBinding,memberBindingSnapshot} from './member-bindings.mjs';
@@ -22,6 +22,8 @@ import {audioDeliverySettings,audioDeliverySettingsFromJson} from '../audio-deli
 // The coordinator serves room metadata and the opted-in public directory cover.
 import {randomBytes, createHash, timingSafeEqual} from 'node:crypto';
 import {makePushRelay} from './push-relay.mjs';
+import {makeSiteSafety} from './site-safety.mjs';
+import {makeReportAlert,siteCompany,siteContact} from './report-alert.mjs';
 import {readFile} from 'node:fs/promises';
 import {ASR_HTTP_ASSETS} from '../asr-assets.mjs';
 import {PAGE_ASSETS} from '../photo-assets.mjs';
@@ -47,7 +49,7 @@ const coverKey=id=>`DIRECTORY-COVER#${id}`;
 const ROOM_CAS_ATTEMPTS=32;
 
 // Storage contract supports optimistic, multi-item compare-and-swap; tests inject a memory implementation.
-export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup=false,probeConnection,iceServers=[],turnProvider,now=()=>Date.now(),readAsset,readTranscriptionAsset,readFontAsset,commentary,programmeLookup,additionalFrontendOrigins=[],publicCreation=false,publicIdentitySecret,deliveryPolicy,audioDeliveryPolicy,renditionAssets,previousRenditionAsset,mediaLadder:mediaLadderConfiguration,logAdmission=entry=>console.log(JSON.stringify(entry)),pushRelay}={}){
+export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup=false,probeConnection,iceServers=[],turnProvider,now=()=>Date.now(),readAsset,readTranscriptionAsset,readFontAsset,commentary,programmeLookup,additionalFrontendOrigins=[],publicCreation=false,publicIdentitySecret,deliveryPolicy,audioDeliveryPolicy,renditionAssets,previousRenditionAsset,mediaLadder:mediaLadderConfiguration,logAdmission=entry=>console.log(JSON.stringify(entry)),pushRelay,ownerKey,reportAlert,contact,company}={}){
  deliveryPolicy=deliveryPolicy===undefined?deliverySettingsFromJson(process.env.PILOT_DELIVERY_POLICY_JSON):deliverySettings(deliveryPolicy);
  audioDeliveryPolicy=audioDeliveryPolicy===undefined?audioDeliverySettingsFromJson(process.env.PILOT_AUDIO_DELIVERY_POLICY_JSON):audioDeliverySettings(audioDeliveryPolicy);
  if(!store||!post||!disconnect||typeof secret!=='string'||secret.length<32||!/^wss:\/\//.test(signalUrl||''))throw Error('Invalid coordinator configuration');
@@ -114,7 +116,7 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
   }
   return null;
  }});
- async function mutateRoom(id,fn,directoryAction){
+ async function mutateRoom(id,fn,directoryAction,joinGuard=false){
   for(let attempt=0;attempt<ROOM_CAS_ATTEMPTS;attempt++){
    const item=await getRoom(id);
    if(!item||!available(item.data,now()))throw Error('Room unavailable');
@@ -146,6 +148,7 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
     writes.push({key,expected:previous?.version,durable:true,listedDirectory:room.listing?.listed===true,
      data:{roomId:id,sourceKey:room.sourceKey,...directoryState(room)}});
    }
+   if(joinGuard)writes.push(await roomAdmissionCondition(id));
    if(await store.transact(writes))return {room,result};
   }
   throw Error('Concurrent room update');
@@ -184,9 +187,22 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
  }, programmeLookup);
  // Small shared records, such as planned rooms, sit beside the rooms in the same table and expire by its TTL.
  const writeNotes=ops=>store.transact(ops.map(op=>({...op,key:'NOTE#'+op.key})));
- const notes={get:key=>store.get('NOTE#'+key),put:(key,data,expected,expiresAtMs)=>writeNotes([{key,expected,data,expiresAtMs}])};
- const planNotes={get:notes.get,transact:writeNotes};
- const directory=makeRoomDirectory({pushRelay,notes,planNotes,now,directSecret:secret,hostAuthorised:(r,t)=>equal(t,r.hostHash),viewerAuthorised:(r,t)=>equal(t,r.viewerHash),read:async id=>(await getRoom(id))?.data,
+ const notes={get:key=>store.get('NOTE#'+key),transact:writeNotes,put:(key,data,expected,expiresAtMs)=>writeNotes([{key,expected,data,expiresAtMs}])};
+ // Reports and the site owner's switch (ADR-124).
+ const safety=makeSiteSafety({notes,now,ownerKey,alert:reportAlert,read:async id=>{
+  if(!keyForRoom(id))return null;
+  const room=(await readRoomRoot(id))?.data;
+  if(room?.started&&available(room,now()))return room;
+  if(!standaloneRoomId(id))return null;
+  const saved=(await store.get(pageDirectoryKey(id)))?.data;
+  return saved?.roomId===id&&saved.listing?.listed===true?saved:null;
+ }});
+ async function roomAdmissionCondition(id){
+  const condition=await safety.admissionCondition(id);
+  if(!condition)throw new RoomClosedError();
+  return {...condition,key:'NOTE#'+condition.key};
+ }
+ const directory=makeRoomDirectory({safety,pushRelay,notes,planNotes:notes,now,directSecret:secret,hostAuthorised:(r,t)=>equal(t,r.hostHash),viewerAuthorised:(r,t)=>equal(t,r.viewerHash),read:async id=>(await getRoom(id))?.data,
   // Membership snapshots keep the host inline even when viewer records spill
   // to pages, so a cover read does not need to hydrate the viewer list.
   readCoverRoom:async id=>(await readRoomRoot(id))?.data,
@@ -323,7 +339,7 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
   if(path==='/api/directory'&&['GET','POST'].includes(method)){const result=await directory(method,body,event.queryStringParameters?.includeAway==='1');return answer(result.status,result.data);}
   if(method==='GET'&&path==='/health')return answer(200,{ok:true,mediaServer:false});
   // Cached clients require maxPeers to parse config; admission has no such cap.
-  if(method==='GET'&&path==='/api/config')return answer(200,{testMode:false,screenVisionAvailable:false,...(pushRelay?{pushKey:pushRelay.publicKey}:{}),deliveryPolicy,audioDeliveryPolicy,...(mediaLadder?{mediaLadder:mediaLadder.config}:{}),...(holderLookup?{holderLookup:1}:{}),...(renditionAssets?{renditionWorker:renditionAssets.asset}:{}),publicCreation:admission.enabled,signalUrl,socketAuth:'ticket',viewerResume:true,persistentPages:1,roomSharing:1,roomAwayListing:1,directoryCover:1,memberHistory:1,roomChatVersion:1,chatRoomProfile:CHAT_ROOM_PROFILE,roomLifetimeHours:DAY_ROOM_HOURS,maxPeers:8,membershipPages:1,...(ai?{commentary:ai}:{})});
+  if(method==='GET'&&path==='/api/config')return answer(200,{testMode:false,screenVisionAvailable:false,...(safety?{report:1}:{}),...(safety?.hasOwner?{ownerPage:1}:{}),...(contact?{contact}:{}),...(company?{company}:{}),...(pushRelay?{pushKey:pushRelay.publicKey}:{}),deliveryPolicy,audioDeliveryPolicy,...(mediaLadder?{mediaLadder:mediaLadder.config}:{}),...(holderLookup?{holderLookup:1}:{}),...(renditionAssets?{renditionWorker:renditionAssets.asset}:{}),publicCreation:admission.enabled,signalUrl,socketAuth:'ticket',viewerResume:true,persistentPages:1,roomSharing:1,roomAwayListing:1,directoryCover:1,memberHistory:1,roomChatVersion:1,chatRoomProfile:CHAT_ROOM_PROFILE,roomLifetimeHours:DAY_ROOM_HOURS,maxPeers:8,membershipPages:1,...(ai?{commentary:ai}:{})});
   if(method==='GET'&&(path==='/'||path==='/app.js')){const data=await readAsset(path);return answer(200,data,{'Content-Type':path==='/'?'text/html; charset=utf-8':'text/javascript; charset=utf-8'});}
   const rendition=path===renditionAssets?.asset.path?renditionAssets:path===previousRenditionAsset?.asset.path?previousRenditionAsset:undefined;
   if(method==='GET'&&rendition)return {...answer(200,rendition.bytes.toString('base64'),{'Content-Type':rendition.asset.mime,'Cache-Control':'public, max-age=31536000, immutable'}),isBase64Encoded:true};
@@ -396,12 +412,15 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
      if(error)return answer(error.status,{code:error.code,error:error.message});
     }
     if(sessionHash&&role!=='viewer')return answer(403,{error:'Join unavailable'});const matches=sessionHash?Object.entries(room.members).filter(([,m])=>m.role==='viewer'&&m.sessionHash===sessionHash):[];if(matches.length>1)return answer(403,{error:'Join unavailable'});const previous=matches[0];if(!role)return answer(403,{error:'Join unavailable'});let previousConnection;if(previous){previousConnection=await store.get(`CONN#${previous[0]}`);if(!previousConnection||previousConnection.data.roomId!==room.roomId||previousConnection.data.memberId!==previous[1].id||previousConnection.data.sessionHash!==sessionHash)return answer(403,{error:'Join unavailable'});}const host=role==='host'&&Object.entries(room.members).find(([,m])=>m.role==='host'&&(m.ready||m.joinedAt+10000>at));
+    let admissionCondition;
+    try{admissionCondition=await roomAdmissionCondition(room.roomId);}
+    catch(error){if(error instanceof RoomClosedError)return answer(error.status,{error:error.message,code:error.code});throw error;}
     if(host){
      if(room.profile!==CHAT_ROOM_PROFILE)return answer(403,{error:'Join unavailable'});
      const ownerActive=()=>answer(403,{error:'Your room is open in another tab. Close that tab and try again.',code:'owner-active'});
      if(probed||room.hostProbeUntil>at||!host[1].ready)return ownerActive();
      room.hostProbeUntil=at+10000;
-     if(!await store.transact(roomWrite(item,room)))continue;
+     if(!await store.transact([...roomWrite(item,room),admissionCondition]))continue;
      probed=true;
      const [id,member]=host,c=await store.get(`CONN#${id}`);
      if(c?.data.roomId===room.roomId&&c.data.memberId===member.id&&await boundedPost(id,{type:'pong'})==='gone'){
@@ -413,7 +432,7 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
     const windowStart=room.ticketWindowStart||now();if(now()-windowStart>=10000){room.ticketWindowStart=now();room.ticketCount=0;}else room.ticketWindowStart=windowStart;
     if((room.ticketCount||0)>=16)return answer(429,{error:'Please retry later'});room.ticketCount=(room.ticketCount||0)+1;
     const ticket=random(32),expiresAtMs=Math.min(now()+10000,room.expiresAtMs);const data={roomId:room.roomId,role,sourceKey:room.sourceKey,...(room.profile?{profile:room.profile}:{}),forwarding:role==='host'||body.forwarding===true,...(body.roomChatVersion===1?{roomChatVersion:1}:{}),origin:h.origin,expiresAtMs,...(body.membershipPages===1?{membershipPages:1}:{}),...(body.resume!==undefined?{resume:body.resume}:{}),...(sessionHash?{sessionHash,previous:previous?{connectionId:previous[0],memberId:previous[1].id}:null}:{})};
-    if(await store.transact([...roomWrite(item,room),{key:`TICKET#${hash(ticket)}`,expected:undefined,data,expiresAtMs},...(previousConnection?[{key:`CONN#${previous[0]}`,expected:previousConnection.version,check:true}]:[])]))return answer(200,{ticket});
+    if(await store.transact([...roomWrite(item,room),{key:`TICKET#${hash(ticket)}`,expected:undefined,data,expiresAtMs},admissionCondition,...(previousConnection?[{key:`CONN#${previous[0]}`,expected:previousConnection.version,check:true}]:[])]))return answer(200,{ticket});
    }return answer(503,{error:'Please retry'});
   }
   return answer(404,{error:'Not found'});
@@ -441,7 +460,10 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
    const member={id:random(12),role:info.role,forwarding:info.forwarding,...(info.roomChatVersion===1?{roomChatVersion:1}:{}),ready:false,joinedAt:now(),...(info.membershipPages===1?{membershipPages:1}:{}),...(info.sessionHash?{sessionHash:info.sessionHash}:{})};room.members[id]=member;
    const data={roomId:room.roomId,role:info.role,sourceKey:info.sourceKey,...(info.profile?{profile:info.profile}:{}),memberId:member.id,...(info.roomChatVersion===1?{roomChatVersion:1}:{}),expiresAtMs:room.expiresAtMs,...(info.resume!==undefined?{resume:info.resume}:{}),...(info.sessionHash?{sessionHash:info.sessionHash}:{})};
    const removed=[...stale.filter(x=>x.connection).map(x=>({key:`CONN#${x.id}`,expected:x.connection.version,remove:true})),...(replaced?[{key:`CONN#${replaced.id}`,expected:replaced.connection.version,remove:true}]:[])];
-   if(await store.transact([{key:tk,expected:claim.version,remove:true},...roomWrite(item,room),{key:`CONN#${id}`,expected:undefined,data,expiresAtMs:room.expiresAtMs},...removed])){
+   let admissionCondition;
+   try{admissionCondition=await roomAdmissionCondition(room.roomId);}
+   catch(error){if(error instanceof RoomClosedError)return response(403,'Denied');throw error;}
+   if(await store.transact([{key:tk,expected:claim.version,remove:true},...roomWrite(item,room),{key:`CONN#${id}`,expected:undefined,data,expiresAtMs:room.expiresAtMs},admissionCondition,...removed])){
     if(replaced?.member.ready)await broadcast(room,{type:'peer-left',id:replaced.member.id,revision:room.membershipRevision},id);
     await Promise.all([...stale.map(x=>x.id),...(replaced?[replaced.id]:[])].map(x=>disconnect(x).catch(()=>{})));
     return response(200,'',{'Sec-WebSocket-Protocol':'semk2'});
@@ -464,6 +486,7 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
    // Resolve TURN before making a page guest visible. The latest room CAS will
    // recheck the grant if the owner withdraws it while TURN is being prepared.
    if(pageViewer&&!viewerAllowed(item.data,current))throw Error('invalid credentials');
+   if(pageViewer&&await safety.closed(conn.data.roomId))throw new RoomClosedError();
    const pageTurn=pageViewer?await readTurn():null;
    const {room}=await mutateRoom(conn.data.roomId,r=>{
     const member=r.members[id];
@@ -478,7 +501,7 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
     if(member.role==='viewer')rememberViewerSession(r,member.sessionHash,m.token);
     r.membershipRevision=(r.membershipRevision||0)+1;
     if(member.role==='host'){r.started=true;r.pendingUntil=null;if(r.profile===CHAT_ROOM_PROFILE)r.lastHostId=member.id;}
-   });
+   },undefined,true);
    const turn=pageViewer?pageTurn:await readTurn();
    const activeConn=await store.get(`CONN#${id}`),active=await getRoom(room.roomId);
    if(!active||!available(active.data,now())||active.data.members[id]?.id!==current.id||!active.data.members[id]?.ready||activeConn?.data.memberId!==current.id)return response(403,'Denied');
@@ -573,8 +596,8 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
     }
    }else throw Error('operation denied');
    return response(200,'');
-  }catch(error){await send(id,error instanceof RoomSharingUnavailableError||error instanceof RoomExpiredError?
-   {type:'error',message:error.message,code:error.code}:{type:'error',message:'Control request rejected'}).catch(()=>{});await disconnect(id).catch(()=>{});await removeConnection(id);return response(error instanceof RoomSharingUnavailableError||error instanceof RoomExpiredError?error.status:403,'Rejected');}}
+  }catch(error){await send(id,error instanceof RoomSharingUnavailableError||error instanceof RoomExpiredError||error instanceof RoomClosedError?
+   {type:'error',message:error.message,code:error.code}:{type:'error',message:'Control request rejected'}).catch(()=>{});await disconnect(id).catch(()=>{});await removeConnection(id);return response(error instanceof RoomSharingUnavailableError||error instanceof RoomExpiredError||error instanceof RoomClosedError?error.status:403,'Rejected');}}
  return async event=>{try{if(event.requestContext?.http)return await http(event);const route=event.requestContext?.routeKey;if(route==='$connect')return await connect(event);if(route==='$disconnect'){await removeConnection(event.requestContext.connectionId);return response(200,'');}if(route==='$default')return await message(event);return response(400,{error:'Request rejected'});}catch{return response(500,{error:'Request unavailable'});}};
 }
 
@@ -592,7 +615,10 @@ async function production(){
  let mediaLadder;if(process.env.MEDIA_LADDER_ENABLED==='true'){try{const {createAwsMediaLadderCloud}=await import('./media-ladder-aws.mjs');const region=process.env.MEDIA_LADDER_REGION||process.env.AWS_REGION,bucket=process.env.MEDIA_LADDER_BUCKET;if(!process.env.MEDIA_LADDER_STATE_TABLE)throw Error('Missing processing state table');mediaLadder={enabled:true,store:makeStateStore({db:new DynamoDBClient({region}),table:process.env.MEDIA_LADDER_STATE_TABLE,GetItemCommand,TransactWriteItemsCommand,QueryCommand}),storageOrigin:`https://${bucket}.s3.${region}.amazonaws.com`,cloud:await createAwsMediaLadderCloud({region,bucket,queueUrl:process.env.MEDIA_LADDER_QUEUE_URL,resultTable:process.env.MEDIA_LADDER_RESULT_TABLE})};}catch{console.warn('Optional media preparation configuration unavailable')}}
  // Notifications are on only when the signing secret is set (ADR-123).
  const pushRelay=makePushRelay({privateKey:process.env.PUSH_VAPID_PRIVATE_KEY,subject:process.env.PUSH_CONTACT});
- return makeAdapter({pushRelay,store,renditionAssets,previousRenditionAsset,mediaLadder,turnProvider,holderLookup:process.env.PILOT_HOLDER_LOOKUP==='1',publicCreation:process.env.PUBLIC_CREATION_ENABLED==='true',publicIdentitySecret:process.env.PUBLIC_IDENTITY_SECRET,additionalFrontendOrigins:process.env.ADDITIONAL_FRONTEND_ORIGINS||'[]',commentary:process.env.PILOT_COMMENTARY_URL?{url:process.env.PILOT_COMMENTARY_URL,available:process.env.PILOT_COMMENTARY_ENABLED==='true'}:undefined,secret:process.env.PILOT_CREATE_SECRET,signalUrl:process.env.SIGNAL_URL,iceServers:JSON.parse(process.env.PILOT_ICE_SERVERS||'[]'),post:(id,data,options)=>api.send(new PostToConnectionCommand({ConnectionId:id,Data:Buffer.from(data)}),options),probeConnection:(id,options)=>api.send(new GetConnectionCommand({ConnectionId:id}),options),disconnect:(id,options)=>api.send(new DeleteConnectionCommand({ConnectionId:id}),options),readAsset:path=>readFile(new URL(path==='/'?'./index.html':'./app.js',import.meta.url),'utf8'),readTranscriptionAsset:path=>readFile(new URL('.'+path,import.meta.url)),readFontAsset:path=>readFile(new URL('.'+path,import.meta.url))});
+ // Reports (ADR-124): the owner page needs SITE_OWNER_KEY; the email alert needs both SES addresses.
+ const reportAlert=makeReportAlert({to:process.env.REPORT_EMAIL_TO,from:process.env.REPORT_EMAIL_FROM,site:process.env.SITE_URL||undefined});
+ return makeAdapter({ownerKey:process.env.SITE_OWNER_KEY,reportAlert,contact:siteContact(process.env.SITE_CONTACT),
+  company:siteCompany({number:process.env.SITE_COMPANY_NUMBER,place:process.env.SITE_COMPANY_PLACE,office:process.env.SITE_COMPANY_OFFICE}),pushRelay,store,renditionAssets,previousRenditionAsset,mediaLadder,turnProvider,holderLookup:process.env.PILOT_HOLDER_LOOKUP==='1',publicCreation:process.env.PUBLIC_CREATION_ENABLED==='true',publicIdentitySecret:process.env.PUBLIC_IDENTITY_SECRET,additionalFrontendOrigins:process.env.ADDITIONAL_FRONTEND_ORIGINS||'[]',commentary:process.env.PILOT_COMMENTARY_URL?{url:process.env.PILOT_COMMENTARY_URL,available:process.env.PILOT_COMMENTARY_ENABLED==='true'}:undefined,secret:process.env.PILOT_CREATE_SECRET,signalUrl:process.env.SIGNAL_URL,iceServers:JSON.parse(process.env.PILOT_ICE_SERVERS||'[]'),post:(id,data,options)=>api.send(new PostToConnectionCommand({ConnectionId:id,Data:Buffer.from(data)}),options),probeConnection:(id,options)=>api.send(new GetConnectionCommand({ConnectionId:id}),options),disconnect:(id,options)=>api.send(new DeleteConnectionCommand({ConnectionId:id}),options),readAsset:path=>readFile(new URL(path==='/'?'./index.html':'./app.js',import.meta.url),'utf8'),readTranscriptionAsset:path=>readFile(new URL('.'+path,import.meta.url)),readFontAsset:path=>readFile(new URL('.'+path,import.meta.url))});
 }
 export async function handler(event){cached??=production();return (await cached)(event);}
 

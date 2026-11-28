@@ -85,6 +85,50 @@
       "AllowedPattern": "(|mailto:[^\\s@]+@[^\\s@]+|https://\\S+)",
       "Description": "Contact address the push services may use about notifications; required with PushVapidPrivateKey."
     },
+    "SiteOwnerKey": {
+      "Type": "String",
+      "NoEcho": true,
+      "Default": "",
+      "MaxLength": 128,
+      "AllowedPattern": "(|[A-Za-z0-9_-]{43,128})",
+      "Description": "Optional secret that opens the site owner's page (reports and the switch). Empty turns the owner page off."
+    },
+    "SiteContact": {
+      "Type": "String",
+      "Default": "",
+      "MaxLength": 254,
+      "Description": "Optional contact email address shown on the About and House rules pages."
+    },
+    "SiteCompanyNumber": {
+      "Type": "String",
+      "Default": "",
+      "AllowedPattern": "(|[A-Z0-9]{8})",
+      "Description": "Optional company number shown on the About page."
+    },
+    "SiteCompanyPlace": {
+      "Type": "String",
+      "Default": "",
+      "AllowedValues": ["", "England and Wales", "Wales", "Scotland", "Northern Ireland"],
+      "Description": "Optional part of the United Kingdom the company is registered in, shown on the About page."
+    },
+    "SiteCompanyOffice": {
+      "Type": "String",
+      "Default": "",
+      "MaxLength": 200,
+      "Description": "Optional registered office address shown on the About page."
+    },
+    "ReportEmailTo": {
+      "Type": "String",
+      "Default": "",
+      "AllowedValues": ["", "blackyt@streamit2.me"],
+      "Description": "Verified mailbox that receives report alerts. Empty disables report email."
+    },
+    "ReportEmailFrom": {
+      "Type": "String",
+      "Default": "",
+      "AllowedValues": ["", "blackyt@streamit2.me"],
+      "Description": "Verified sender mailbox for report alerts. Empty disables report email."
+    },
     "AudioDeliveryPolicyJson": {
       "Type": "String",
       "Default": "",
@@ -228,6 +272,20 @@
             "PolicyDocument": {
               "Version": "2012-10-17",
               "Statement": [
+                {
+                  "Sid": "SendReportAlertsToOwnerMailbox",
+                  "Effect": "Allow",
+                  "Action": "ses:SendEmail",
+                  "Resource": [
+                    {"Fn::Sub": "arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/blackyt@streamit2.me"},
+                    {"Fn::Sub": "arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/streamit2.me"}
+                  ],
+                  "Condition": {
+                    "StringEquals": {"ses:FromAddress": "blackyt@streamit2.me"},
+                    "ForAllValues:StringEquals": {"ses:Recipients": ["blackyt@streamit2.me"]},
+                    "Null": {"ses:Recipients": "false"}
+                  }
+                },
                 {
                   "Effect": "Allow",
                   "Action": [
@@ -400,6 +458,27 @@
             },
             "PUSH_CONTACT": {
               "Ref": "PushContact"
+            },
+            "SITE_OWNER_KEY": {
+              "Ref": "SiteOwnerKey"
+            },
+            "SITE_CONTACT": {
+              "Ref": "SiteContact"
+            },
+            "SITE_COMPANY_NUMBER": {
+              "Ref": "SiteCompanyNumber"
+            },
+            "SITE_COMPANY_PLACE": {
+              "Ref": "SiteCompanyPlace"
+            },
+            "SITE_COMPANY_OFFICE": {
+              "Ref": "SiteCompanyOffice"
+            },
+            "REPORT_EMAIL_TO": {
+              "Ref": "ReportEmailTo"
+            },
+            "REPORT_EMAIL_FROM": {
+              "Ref": "ReportEmailFrom"
             },
             "PILOT_AUDIO_DELIVERY_POLICY_JSON": {
               "Ref": "AudioDeliveryPolicyJson"
@@ -755,6 +834,16 @@
       "Value": {
         "Fn::Sub": "wss://${WsApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}/pilot"
       }
+    }
+  },
+  "Rules": {
+    "ReportEmailAddressesPaired": {
+      "Assertions": [
+        {
+          "Assert": {"Fn::Equals": [{"Ref": "ReportEmailTo"}, {"Ref": "ReportEmailFrom"}]},
+          "AssertDescription": "Set both report email addresses to the verified mailbox or leave both empty."
+        }
+      ]
     }
   },
   "Conditions": {

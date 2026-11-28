@@ -10,11 +10,11 @@ type Lists = {list(list:PeopleList):KnownPerson[]; remove(list:PeopleList, key:s
 type Section = {section:HTMLElement; list:HTMLElement};
 
 /** Who follows you, whom you follow and whom you have blocked, each with the one thing you can do about them. */
-export function createPeopleLists(store:Lists, sections:Record<PeopleList, Section>) {
+export function createPeopleLists(store:Lists, sections:Record<PeopleList, Section>, report?:(person:KnownPerson) => void, canReport:() => boolean = () => true) {
   let shown = '';
   function render() {
     const all = (Object.keys(sections) as PeopleList[]).map(list => [list, store.list(list)] as const);
-    const signature = JSON.stringify(all);
+    const signature = JSON.stringify([all,canReport()]);
     if (signature === shown) return;
     shown = signature;
     for (const [list, people] of all) {
@@ -40,6 +40,15 @@ export function createPeopleLists(store:Lists, sections:Record<PeopleList, Secti
           }
         };
         item.append(name, button, status);
+        if (report && canReport()) {
+          const tell = document.createElement('button');
+          tell.type = 'button';
+          tell.className = 'card-report';
+          tell.textContent = 'Report';
+          tell.setAttribute('aria-label', `Report ${name.textContent}`);
+          tell.onclick = () => report(person);
+          item.append(tell);
+        }
         return item;
       }));
     }
