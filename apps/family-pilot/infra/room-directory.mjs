@@ -293,6 +293,7 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
    }
    let result,ownerRoom;
    const apply=(r,writeCover)=>{
+    ownerRoom=undefined;
     const directAction=['direct-create','direct-revoke','direct-enable','direct-status'].includes(body.action);
     // Leaving deliberately can unlist even if the host socket already closed.
     const unlist=body.action==='listing'&&body.listed===false;
@@ -375,7 +376,6 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
      r.followers={person:body.person,personSeal:body.personSeal,personProof:body.personProof,host:body.host.trim(),handles,expiresAtMs};
      r.directoryRequests=r.directoryRequests.filter(request=>!request.followerHandle||
       prior?.person===body.person&&currentRequest(r,request,at));
-     ownerRoom=handles.length?{handles,untilMs:Math.min(expiresAtMs,r.expiresAtMs)}:undefined;
      result={saved:true};
     }else if(body.action==='cover-settings'){
      if(!host)throw Error('Host approval required');
@@ -441,6 +441,10 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
      result={requests:current.filter(q=>q.status==='pending'||recent.has(q)).map(({id,name,message,status,sealed,sealKey,tokenHash,followerHandle})=>
       ({id,name,message,status,...(sealed?{sealed,sealKey,tokenHash}:{}),...(followerHandle?{forFollowers:true}:{})}))};
     }else throw Error('Unknown directory action');
+    if(!publiclyListed(r)&&(body.action==='followers'||unlist)){
+     const grant=followerPublication(r,at);
+     if(grant?.handles.length)ownerRoom={handles:grant.handles,untilMs:Math.min(grant.expiresAtMs,r.expiresAtMs)};
+    }
    };
    if(!await mutatePageRequest?.(body.roomId,body,apply))await mutate(body.roomId,apply);
    if(ownerRoom){

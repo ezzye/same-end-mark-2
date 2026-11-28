@@ -684,6 +684,12 @@ test('a room kept off Home is shown only to someone holding one of its followers
  // Once listed, the room is on Home for everyone and is not repeated for followers.
  assert.equal((await action('listing',{...listingFields,openDirect:false})).statusCode,200);
  assert.deepEqual(data(await followed([other])).rooms,[]);
+ const pointers=()=>[...f.db.keys()].filter(key=>key.startsWith('NOTE#FOLLOW#')).length;
+ const before=pointers();
+ assert.equal((await action('followers',{...publication,handles:[stranger]})).statusCode,200);
+ assert.equal(pointers(),before,'public rooms do not displace private pointers');
+ assert.equal((await action('listing',{listed:false})).statusCode,200);
+ assert.equal(data(await followed([stranger])).rooms[0].roomId,r.roomId,'unlisting indexes its current follower handles');
  assert.equal([...f.db.keys()].some(key=>key.includes(handle)||key.includes(other)),false,'handles are never keys');
 });
 
