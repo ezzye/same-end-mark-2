@@ -47,19 +47,20 @@ export function createHomePlans(options:PlansOptions) {
   const now = options.now ?? Date.now;
   let storage = options.storage;
   if (storage === undefined) try { storage = globalThis.localStorage; } catch { storage = null; }
-  const proved = new Map<string,boolean>();
   let reminders:Reminder[] = [];
+  let submitting = false;
   let shown:RoomPlan[] = [], drawn = '', me:string|undefined, revision = 0;
 
   function readReminders() {
+    if (!storage) return;
     try {
       const saved:unknown = JSON.parse(storage?.getItem(REMINDERS) ?? '[]');
       reminders = (Array.isArray(saved) ? saved : []).filter((row):row is Reminder => !!row && typeof row.id === 'string' &&
         typeof row.person === 'string' && Number.isSafeInteger(row.atMs) && row.atMs + DAY_MS > now()).slice(-40);
-    } catch { reminders = []; }
+    } catch { storage = null; }
   }
   function writeReminders() {
-    try { storage?.setItem(REMINDERS, JSON.stringify(reminders)); } catch { /* The reminder lasts for this visit. */ }
+    try { storage?.setItem(REMINDERS, JSON.stringify(reminders)); } catch { storage = null; /* The reminder lasts for this visit. */ }
   }
   const reminding = (plan:RoomPlan) => reminders.some(row => row.id === plan.id && row.person === plan.person);
 
@@ -134,6 +135,8 @@ export function createHomePlans(options:PlansOptions) {
   planner.addEventListener?.('toggle', prepareForm);
   form.onsubmit = event => {
     event.preventDefault?.();
+    if (submitting) return;
+    submitting = true;
     return (async () => {
       const say = (words:string) => { status.textContent = words; };
       const zone = options.zone(), title = cleanPlanTitle(options.title.value);
@@ -154,7 +157,7 @@ export function createHomePlans(options:PlansOptions) {
         say(plansCopy.saved);
         options.refresh();
       } catch (error) { say((error as Error).message || plansCopy.failed); }
-    })();
+    })().finally(() => { submitting = false; });
   };
 
   readReminders();
@@ -165,9 +168,7 @@ export function createHomePlans(options:PlansOptions) {
       if (!Array.isArray(plans)) { planner.hidden = true; shown = []; draw(); return; }
       const person = await options.person().catch(() => undefined);
       const checked = await Promise.all(plans.filter(isRoomPlan).slice(0, 200).map(async plan => {
-        const id = plan.id + plan.proof;
-        if (!proved.has(id)) proved.set(id, await provedPlan(plan));
-        return proved.get(id) ? plan : undefined;
+        return await provedPlan(plan) ? plan : undefined;
       }));
       if (mine !== revision) return;
       me = person?.publicKey;

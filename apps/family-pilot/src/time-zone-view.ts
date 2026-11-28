@@ -14,6 +14,8 @@ type TimeZoneOptions = {
 /** The time zone a person reads times in, chosen under People. Until they choose, it follows the device. */
 export function createTimeZoneView({store, select, changed}:TimeZoneOptions) {
   let chosen:string|undefined;
+  let revision = 0;
+  let pending = Promise.resolve();
   const device = deviceTimeZone();
   const option = (value:string, label:string) => {
     const node = document.createElement('option');
@@ -29,10 +31,15 @@ export function createTimeZoneView({store, select, changed}:TimeZoneOptions) {
   };
   select.onchange = () => {
     const value = select.value;
+    const mine = ++revision;
     chosen = isTimeZone(value) ? value : undefined;
     changed?.();
-    void store.setTimeZone(value).then(apply);
+    pending = pending.catch(() => {}).then(async () => {
+      const person = await store.setTimeZone(value);
+      if (mine === revision) apply(person);
+    });
   };
-  void store.load().then(apply);
+  const initial = revision;
+  void store.load().then(person => { if (initial === revision) apply(person); });
   return {zone: () => chosen ?? device};
 }

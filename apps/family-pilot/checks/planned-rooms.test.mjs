@@ -171,9 +171,9 @@ async function home(zone, extra = {}) {
   const parts = Object.fromEntries(['section', 'list', 'planner', 'form', 'title', 'when', 'zoneNote', 'status'].map(name => [name, new Node()]));
   const clock = {now:Date.UTC(2026, 10, 28, 12)};
   let refreshed = 0;
-  const plans = createHomePlans({...parts, request:async body => { sent.push(body); if (extra.fail) throw Error(extra.fail); return {saved:true}; },
+  const plans = createHomePlans({...parts, request:async body => { sent.push(body); if (extra.wait) await extra.wait; if (extra.fail) throw Error(extra.fail); return {saved:true}; },
     person:() => store.load(), zone:() => zone.name, follows:extra.follows, now:() => clock.now, refresh:() => refreshed++,
-    storage:{getItem:key => saved.get(key) ?? null, setItem:(key, value) => saved.set(key, value)}});
+    storage:extra.storage ?? {getItem:key => saved.get(key) ?? null, setItem:(key, value) => saved.set(key, value)}});
   return {plans, parts, me, sent, saved, clock, refreshed:() => refreshed};
 }
 
@@ -274,5 +274,82 @@ test('someone without a nickname is asked for one before planning', async () => 
   await view.parts.form.onsubmit({preventDefault() {}});
   assert.equal(view.parts.status.textContent, plansCopy.nickname);
   assert.deepEqual(view.sent, []);
+  delete globalThis.document;
+});
+
+test('a previously verified proof cannot authenticate changed plan fields', async () => {
+  const view = await home({name:'UTC'});
+  const ada = await createPersonStore({factory:new IDBFactory()}).rename('Ada');
+  const plan = await signPlan(ada, 'Real', Date.UTC(2026, 11, 5));
+  await view.plans.show([plan]);
+  assert.equal(view.parts.list.children.length, 1);
+  await view.plans.show([{...plan, title:'Forged'}]);
+  assert.equal(view.parts.list.children.length, 0);
+  delete globalThis.document;
+});
+
+test('concurrent plan requests respect the per-person limit', async () => {
+  const home = coordinator(), ada = nodePerson(), at = home.clock.now + HOUR;
+  const replies = await Promise.all([..."abcd"].map(id => home.directory('POST', {action:'plan', plan:ada.plan(id, at)})));
+  assert.equal(replies.filter(reply => reply.status === 200).length, 3);
+  assert.equal((await home.plans()).length, 3);
+});
+
+test('a late initial zone load and rapid changes cannot override the latest selection', async () => {
+  globalThis.document = {createElement:() => ({})};
+  let resolveLoad, releaseFirst;
+  const load = new Promise(resolve => { resolveLoad = resolve; });
+  const first = new Promise(resolve => { releaseFirst = resolve; });
+  const saved = [];
+  const select = {value:'', replaceChildren() {}};
+  const view = createTimeZoneView({select, store:{load:() => load, setTimeZone:async zone => {
+    saved.push(zone);
+    if (saved.length === 1) await first;
+    return {nickname:'Ada', timeZone:zone};
+  }}});
+  select.value = 'Europe/London'; select.onchange();
+  select.value = 'Asia/Tokyo'; select.onchange();
+  resolveLoad({nickname:'Ada', timeZone:'America/New_York'});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(view.zone(), 'Asia/Tokyo');
+  releaseFirst();
+  await new Promise(resolve => setImmediate(resolve));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(saved, ['Europe/London', 'Asia/Tokyo']);
+  assert.equal(view.zone(), 'Asia/Tokyo');
+  assert.equal(select.value, 'Asia/Tokyo');
+  delete globalThis.document;
+});
+
+
+test('reminders remain usable for this visit when browser storage fails', async () => {
+  const storage = {getItem:() => null, setItem:() => { throw Error('unavailable'); }};
+  const view = await home({name:'UTC'}, {storage});
+  const ada = await createPersonStore({factory:new IDBFactory()}).rename('Ada');
+  const plan = await signPlan(ada, 'Film', view.clock.now + 10 * 60_000);
+  await view.plans.show([plan]);
+  view.parts.list.children[0].children[3].onclick();
+  assert.equal(view.plans.reminded(ada.publicKey), true);
+  await view.plans.show([plan]);
+  assert.equal(view.parts.list.children[0].children[3].textContent, plansCopy.reminding);
+  view.parts.list.children[0].children[3].onclick();
+  assert.equal(view.plans.reminded(ada.publicKey), false);
+  delete globalThis.document;
+});
+
+test('repeated submission while saving creates only one plan', async () => {
+  let release;
+  const wait = new Promise(resolve => { release = resolve; });
+  const view = await home({name:'UTC'}, {wait});
+  await view.plans.show([]);
+  view.parts.title.value = 'Quiz';
+  view.parts.when.value = '2026-12-05T19:30';
+  const event = {preventDefault() {}};
+  const first = view.parts.form.onsubmit(event);
+  view.parts.form.onsubmit(event);
+  while (!view.sent.length) await new Promise(resolve => setImmediate(resolve));
+  assert.equal(view.sent.length, 1);
+  release();
+  await first;
   delete globalThis.document;
 });
