@@ -5,7 +5,7 @@ export class RoomExpiredError extends Error {
 }
 
 export class RoomCapacityError extends Error { constructor(){super('This room is full. Try again when someone leaves.');this.name='RoomCapacityError';} }
-import {createHash,createHmac,createPublicKey,randomBytes,verify as verifySignature} from 'node:crypto';
+import {ECDH,createHash,createHmac,createPublicKey,randomBytes,verify as verifySignature} from 'node:crypto';
 import {CHAT_ROOM_PROFILE} from '../room-profile.mjs';
 import {standaloneRoomId} from '../room-storage-key.mjs';
 import {sanitizeDirectoryCover,validCoverRevision} from './directory-cover.mjs';
@@ -24,7 +24,13 @@ const signedBy=(person,proof,words)=>{
 const DAY_MS=86_400_000;
 export const PLAN_LIMITS={perPerson:3,all:150,aheadMs:60*DAY_MS,keptMs:DAY_MS};
 /** One follower's opaque name for an owner's rooms on one day. Only that owner and that follower can work it out (ADR-122). */
-const followerHandle=s=>typeof s==='string'&&/^[A-Za-z0-9_-]{11}$/.test(s);
+const followerHandle=s=>canonicalBytes(s,8);
+const followerDay=at=>Math.floor(at/DAY_MS);
+const followerPublication=(room,at)=>room.followers?.expiresAtMs>at?room.followers:undefined;
+const realSealingKey=key=>{
+ if(!canonicalBytes(key,65))return false;
+ try{return ECDH.convertKey(key,'prime256v1','base64url','base64url','uncompressed')===key}catch{return false}
+};
 export const FOLLOWER_LIMITS={handles:100,rooms:3,owners:16};
 const ownerWords=(roomId,seal)=>`same-end-owner-v2\0${roomId}\0${seal}`;
 const planId=s=>typeof s==='string'&&/^[A-Za-z0-9_-]{16}$/.test(s);
@@ -98,11 +104,16 @@ export function reportRoomSharing(room,hostId,{state,sequence}){
  return true;
 }
 
-const currentRequest=(room,request)=>room.pageEpoch!==true||
- (room.listing?.listed===true?request.listingGeneration===room.listingGeneration:request.followers===true);
-export const approvedRequest=(room,token)=>typeof token==='string'&&token.length===43&&
- (room.directoryRequests||[]).some(request=>request.status==='approved'&&currentRequest(room,request)&&request.tokenHash===digest(token));
-export const approvedViewer=(room,token)=>approvedDirect(room,token)||approvedListed(room,token)||approvedRequest(room,token);
+const currentRequest=(room,request,at)=>{
+ if(request.followerHandle){
+  const publication=followerPublication(room,at);
+  return !publiclyListed(room)&&!!publication&&publication.person===request.followerOwner&&publication.handles.includes(request.followerHandle);
+ }
+ return room.pageEpoch!==true||(publiclyListed(room)&&request.listingGeneration===room.listingGeneration);
+};
+export const approvedRequest=(room,token,at=Date.now())=>typeof token==='string'&&token.length===43&&
+ (room.directoryRequests||[]).some(request=>request.status==='approved'&&currentRequest(room,request,at)&&request.tokenHash===digest(token));
+export const approvedViewer=(room,token,at=Date.now())=>approvedDirect(room,token)||approvedListed(room,token)||approvedRequest(room,token,at);
 export const approvedDirect=(room,token)=>typeof token==='string'&&token.length===43&&room.directJoinHash===digest(token);
 // Bind a resumed session to the direct capability that originally admitted it.
 // Page grants stay independently verifiable. A remembered tab must not revive a withdrawn public capability.
@@ -110,16 +121,19 @@ export const admittedViewerSession=(room,sessionHash,token,resume)=>room.pageEpo
 // Call only after room membership credentials have been accepted.
 export function rememberViewerSession(room,sessionHash,token){
  if(!sessionHash)return;
+ const tokenHash=digest(token);
+ // A private follower grant must still be current on re-entry, even from the same tab.
+ if(room.directoryRequests?.some(request=>request.followerHandle&&request.tokenHash===tokenHash))return;
  room.admittedViewerSessions ||= [];
  room.admittedViewerSessions=room.admittedViewerSessions.filter(x=>x.sessionHash!==sessionHash);
- room.admittedViewerSessions.push({sessionHash,tokenHash:digest(token)});
+ room.admittedViewerSessions.push({sessionHash,tokenHash});
  if(room.admittedViewerSessions.length>256)room.admittedViewerSessions.shift();
 }
 
-export function viewerSharingError(room,sessionHash,token,resume){
+export function viewerSharingError(room,sessionHash,token,resume,at=Date.now()){
  // Existing invitations to chat-only rooms remain usable by peers while the host is away.
  if(room.profile===CHAT_ROOM_PROFILE&&room.sharing&&!hostPresent(room)&&
-  !(room.pageEpoch===true&&typeof token==='string'&&(room.viewerHash?.toString('hex')===digest(token)||approvedViewer(room,token)))&&
+  !(room.pageEpoch===true&&typeof token==='string'&&(room.viewerHash?.toString('hex')===digest(token)||approvedViewer(room,token,at)))&&
   !admittedViewerSession(room,sessionHash,token,resume))return new RoomSharingUnavailableError();
 }
 
@@ -165,28 +179,32 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
    if(JSON.stringify(rooms)===JSON.stringify(item?.data?.rooms))return;
    if(await notes.put(ownerNote(person),{rooms},item?.version,Math.max(...rooms.map(row=>row.untilMs))))return;
   }
+  throw Error('Home is busy. Try again.');
  }
  async function followed(body){
   const asked=body.owners;
   if(!notes||!Array.isArray(asked)||asked.length>FOLLOWER_LIMITS.owners||!asked.every(row=>row&&personKey(row.person)&&
      Array.isArray(row.handles)&&row.handles.length>0&&row.handles.length<=2&&row.handles.every(followerHandle)))throw Error('Invalid directory request');
-  const rooms=[];
+  const rooms=new Map();
   for(const {person,handles} of asked){
    const item=await notes.get(ownerNote(person));
    for(const row of Array.isArray(item?.data?.rooms)?item.data.rooms:[]){
+    if(row.untilMs<=now()||rooms.has(row.roomId))continue;
     const room=await read(row.roomId).catch(()=>null);
-    const shown=room?.followers;
-    if(!room||!unexpiredStarted(room,now())||publiclyListed(room)||shown?.person!==person)continue;
+    const at=now();
+    if(!unexpiredStarted(room,at)||publiclyListed(room))continue;
+    const shown=followerPublication(room,at);
+    if(shown?.person!==person)continue;
     const handle=handles.find(given=>shown.handles.includes(given));
     if(!handle)continue;
     const participants=room.participantCount??members(room).filter(ready).length;
     const present=hostPresent(room);
-    rooms.push({roomId:room.roomId,title:room.roomTitle?.name??'Room',description:'',host:shown.host,
+    rooms.set(room.roomId,{roomId:room.roomId,title:room.roomTitle?.name??'Room',description:'',host:shown.host,
      person,personSeal:shown.personSeal,personProof:shown.personProof,participants,handle,
      ...(present?{}:participants>0&&room.pageEpoch===true?{held:true}:{availability:'host-away'})});
    }
   }
-  return {status:200,data:{rooms}};
+  return {status:200,data:{rooms:[...rooms.values()]}};
  }
  if(typeof directSecret!=='string'||directSecret.length<16)throw Error('Direct room secret required');
  const listedToken=r=>createHmac('sha256',directSecret).update('same-end-listed-room-v1\0').update(r.roomId).update('\0'+(r.listingGeneration||0)).update('\0'+(r.directGeneration||0)).digest('base64url');
@@ -207,7 +225,7 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
   const sessionHash=typeof viewerSessionKey==='string'&&/^[A-Za-z0-9_-]{43}$/.test(viewerSessionKey)
    ?digest(viewerSessionKey):undefined;
   if(direct||isListedInvite(room,token)){
-   const error=viewerSharingError(room,sessionHash,token,resume);
+   const error=viewerSharingError(room,sessionHash,token,resume,now());
    if(error)return {status:error.status,data:{code:error.code,error:error.message}};
   }
   if(!direct&&!approvedListed(room,token)&&!admittedViewerSession(room,sessionHash,token,resume))return unavailable;
@@ -259,13 +277,14 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
     const unlist=body.action==='listing'&&body.listed===false;
     const guestRequest=r?.profile===CHAT_ROOM_PROFILE&&(body.action==='request'||body.action==='status');
     const mayBeAway=directAction||body.action==='cover-settings'||guestRequest||(unlist&&r?.profile===CHAT_ROOM_PROFILE);
-    if(!(guestRequest&&r.pageOffline)&&!(mayBeAway?unexpiredStarted(r,now()):active(r,now())))throw Error('This room is no longer available');
+    const at=now();
+    if(!(guestRequest&&r.pageOffline)&&!(mayBeAway?unexpiredStarted(r,at):active(r,at)))throw Error('This room is no longer available');
     const host=!r.pageOffline&&hostAuthorised(r,body.hostToken);
     r.directoryRequests ||= [];
     if(body.action==='direct-create'){
      if(r.directDisabled===true)throw Error('Shared room links are disabled by the host');
      const liveSession=typeof body.viewerSessionKey==='string'&&/^[A-Za-z0-9_-]{43}$/.test(body.viewerSessionKey)&&members(r).some(m=>m.role==='viewer'&&ready(m)&&m.sessionHash===digest(body.viewerSessionKey));
-     if(!host&&!liveSession&&!viewerAuthorised(r,body.token)&&(!approvedViewer(r,body.token)||approvedListed(r,body.token)))throw Error('Room membership required');
+     if(!host&&!liveSession&&!viewerAuthorised(r,body.token)&&(!approvedViewer(r,body.token,at)||approvedListed(r,body.token)))throw Error('Room membership required');
      const token=directToken(r);r.directJoinHash=digest(token);result={token,generation:r.directGeneration||0};
     }else if(body.action==='direct-revoke'){
      if(!host)throw Error('Host access required');r.directGeneration=(r.directGeneration||0)+1;r.directDisabled=true;delete r.directJoinHash;delete r.listedJoinHash;setCoverEnabled(r,false);result={revoked:true,generation:r.directGeneration};
@@ -309,6 +328,7 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
       }
      }
      r.listingGeneration=(r.listingGeneration||0)+1;delete r.listedJoinHash;r.listing=listing;
+     if(listing.listed)r.directoryRequests=r.directoryRequests.filter(request=>!request.followerHandle);
      // Explicit consent enables listing-only admission unless shared links are off.
      const direct=body.listed&&body.openDirect===true&&r.directDisabled!==true&&!!r.started;if(direct)r.listedJoinHash=digest(listedToken(r));
      if(!coverEligible(r)||body.coverEnabled!==undefined)setCoverEnabled(r,coverEligible(r)&&body.coverEnabled===true);
@@ -316,11 +336,25 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
     }else if(body.action==='followers'){
      if(!host)throw Error('Host approval required');
      if(!notes)throw Error('Rooms for followers are not available');
-     if(!personKey(body.person)||!sealKey(body.personSeal)||!signature(body.personProof)||!text(body.host,60)||
+     if(Array.isArray(body.handles)&&body.handles.length===0){
+      delete r.followers;
+      r.directoryRequests=r.directoryRequests.filter(request=>!request.followerHandle);
+      result={saved:true};
+      return;
+     }
+     if(!canonicalBytes(body.person,32)||!realSealingKey(body.personSeal)||!canonicalBytes(body.personProof,64)||!text(body.host,60)||
         !Array.isArray(body.handles)||body.handles.length>FOLLOWER_LIMITS.handles||!body.handles.every(followerHandle)||
         !signedBy(body.person,body.personProof,ownerWords(r.roomId,body.personSeal)))throw Error('Invalid owner identity');
-     r.followers={person:body.person,personSeal:body.personSeal,personProof:body.personProof,host:body.host.trim(),handles:[...new Set(body.handles)]};
-     ownerRoom={person:body.person,untilMs:r.pageEpoch?now()+2*DAY_MS:r.expiresAtMs};
+     const today=followerDay(at);
+     if(!Number.isSafeInteger(body.day)||body.day<today-1||body.day>today)throw Error('Room handles have expired. Check your device clock and try again.');
+     const expiresAtMs=(body.day+2)*DAY_MS;
+     const handles=[...new Set(body.handles)];
+     // Dropped receipts must stay withdrawn if their handle is published again later.
+     const prior=followerPublication(r,at);
+     r.followers={person:body.person,personSeal:body.personSeal,personProof:body.personProof,host:body.host.trim(),handles,expiresAtMs};
+     r.directoryRequests=r.directoryRequests.filter(request=>!request.followerHandle||
+      prior?.person===body.person&&currentRequest(r,request,at));
+     ownerRoom=handles.length?{person:body.person,untilMs:Math.min(expiresAtMs,r.expiresAtMs)}:undefined;
      result={saved:true};
     }else if(body.action==='cover-settings'){
      if(!host)throw Error('Host approval required');
@@ -338,24 +372,27 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
      writeCover(jpegBase64);
      result=coverState(r);
     }else if(body.action==='request'){
-     // A room off Home takes a request only from someone holding one of its followers' handles.
-     const asFollower=!r.listing?.listed&&followerHandle(body.handle)&&r.followers?.handles.includes(body.handle);
-     if(!r.listing?.listed&&!asFollower)throw Error('This room is not accepting requests');
+     // Private requests use the live room, where the owner can open the sealed proof.
+     const publication=followerPublication(r,at);
+     const asFollower=!publiclyListed(r)&&!!publication&&followerHandle(body.handle)&&publication.handles.includes(body.handle)&&hostPresent(r);
+     if(!publiclyListed(r)&&!asFollower)throw Error('This room is not accepting requests');
      if(!text(body.name,60)||typeof body.message!=='string'||body.message.length>300||/[\x00-\x1f\x7f]/.test(body.message))throw Error('Enter your name and a short message');
      const follow=body.sealed!==undefined||body.sealKey!==undefined||body.requestToken!==undefined;
+     if(asFollower&&!follow)throw Error('This browser could not seal a follow request');
      if(follow&&(!sealedProof(body.sealed)||!sealKey(body.sealKey)||!canonicalBytes(body.requestToken,32)||
         body.person!==undefined||body.nonce!==undefined||body.proof!==undefined))throw Error('Invalid follow request');
-     const current=r.directoryRequests.filter(request=>currentRequest(r,request));
+     const current=r.directoryRequests.filter(request=>currentRequest(r,request,at));
      if(current.filter(request=>request.status==='pending').length>=24)throw Error('This room has too many pending requests');
      if(maxPeers!==undefined&&members(r).length>=maxPeers)throw Error('This room is full');
      const token=follow?body.requestToken:randomBytes(32).toString('base64url'),tokenHash=digest(token);
      if(follow&&current.some(request=>request.tokenHash===tokenHash))throw Error('Request unavailable');
+     r.directoryRequests=r.directoryRequests.filter(request=>!request.followerHandle||currentRequest(r,request,at));
      const id=randomBytes(12).toString('base64url');
      r.directoryRequests.push({id,tokenHash,name:body.name.trim(),message:body.message.trim(),status:'pending',
-      ...(follow?{sealed:body.sealed,sealKey:body.sealKey}:{}),...(asFollower?{followers:true}:r.pageEpoch?{listingGeneration:r.listingGeneration}:{})});
+      ...(follow?{sealed:body.sealed,sealKey:body.sealKey}:{}),...(asFollower?{followerHandle:body.handle,followerOwner:publication.person}:r.pageEpoch?{listingGeneration:r.listingGeneration}:{})});
      result={id,token,status:'pending'};
     }else if(body.action==='status'){
-     const request=r.directoryRequests.find(q=>q.id===body.id&&currentRequest(r,q)&&typeof body.token==='string'&&body.token.length===43&&q.tokenHash===digest(body.token));
+     const request=r.directoryRequests.find(q=>q.id===body.id&&currentRequest(r,q,at)&&typeof body.token==='string'&&body.token.length===43&&q.tokenHash===digest(body.token));
      if(!request)throw Error('Request unavailable');
      result={status:request.status};
      if(request.status==='approved'){
@@ -367,19 +404,21 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
      if(!host)throw Error('Host approval required');
      if(!body.id&&body.followAcceptance!==undefined)throw Error('Invalid follow acceptance');
      if(body.id){
-      const request=r.directoryRequests.find(q=>q.id===body.id&&currentRequest(r,q));
+      const request=r.directoryRequests.find(q=>q.id===body.id&&currentRequest(r,q,at));
       if(!request||!['approved','declined'].includes(body.decision)||request.status!=='pending')throw Error('Request unavailable');
-      if(body.followAcceptance!==undefined){
-       if(!request.sealed||body.decision!=='approved'||!canonicalBytes(body.followAcceptance,64))throw Error('Invalid follow acceptance');
-       request.followAcceptance=body.followAcceptance;
-      }
+      const acceptance=body.followAcceptance;
+      if(acceptance!==undefined&&(!request.sealed||body.decision!=='approved'||!canonicalBytes(acceptance,64)))throw Error('Invalid follow acceptance');
+      if(request.followerHandle&&body.decision==='approved'&&
+       (!acceptance||!signedBy(request.followerOwner,acceptance,
+        JSON.stringify(['same-end-follow-accept-v1',r.roomId,request.tokenHash]))))throw Error('Invalid follow acceptance');
+      if(acceptance!==undefined)request.followAcceptance=acceptance;
       request.status=body.decision;
      }
      // Keep routine host review responses small. Only the owner can see a sealed request's token commitment.
-     const current=r.directoryRequests.filter(q=>currentRequest(r,q));
+     const current=r.directoryRequests.filter(q=>currentRequest(r,q,at));
      const recent=new Set(current.filter(q=>q.status!=='pending').slice(-24));
-     result={requests:current.filter(q=>q.status==='pending'||recent.has(q)).map(({id,name,message,status,sealed,sealKey,tokenHash})=>
-      ({id,name,message,status,...(sealed?{sealed,sealKey,tokenHash}:{})}))};
+     result={requests:current.filter(q=>q.status==='pending'||recent.has(q)).map(({id,name,message,status,sealed,sealKey,tokenHash,followerHandle})=>
+      ({id,name,message,status,...(sealed?{sealed,sealKey,tokenHash}:{}),...(followerHandle?{forFollowers:true}:{})}))};
     }else throw Error('Unknown directory action');
    };
    if(!await mutatePageRequest?.(body.roomId,body,apply))await mutate(body.roomId,apply);

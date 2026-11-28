@@ -80,7 +80,7 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
  };
  const requestedEpoch=async({roomId,sourceKey},token)=>{
   const room=(await getRoom(roomId))?.data;
-  if(room?.pageEpoch&&room.sourceKey===sourceKey&&available(room,now())&&approvedRequest(room,token))return room.expiresAtMs;
+  if(room?.pageEpoch&&room.sourceKey===sourceKey&&available(room,now())&&approvedRequest(room,token,now()))return room.expiresAtMs;
  };
  const pages=makePageCoordinator({store,secret,now,requestedEpoch,deletion:async(roomId,sourceKey)=>{
   const key=keyForRoom(roomId), item=await getRoom(roomId), room=item?.data;
@@ -372,9 +372,9 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
     }
     if(!available(room,at))return answer(403,{error:'Invitation unavailable'});
     const sessionHash=body.viewerSessionKey?hash(body.viewerSessionKey):undefined;
-    const role=equal(body.token,room.hostHash)?'host':(equal(body.token,room.viewerHash)||approvedViewer(room,body.token)||admittedViewerSession(room,sessionHash,body.token,body.resume))?'viewer':null;
+    const role=equal(body.token,room.hostHash)?'host':(equal(body.token,room.viewerHash)||approvedViewer(room,body.token,at)||admittedViewerSession(room,sessionHash,body.token,body.resume))?'viewer':null;
     if(role==='viewer'||isListedInvite(room,body.token)){
-     const error=viewerSharingError(room,sessionHash,body.token,body.resume);
+     const error=viewerSharingError(room,sessionHash,body.token,body.resume,at);
      if(error)return answer(error.status,{code:error.code,error:error.message});
     }
     if(sessionHash&&role!=='viewer')return answer(403,{error:'Join unavailable'});const matches=sessionHash?Object.entries(room.members).filter(([,m])=>m.role==='viewer'&&m.sessionHash===sessionHash):[];if(matches.length>1)return answer(403,{error:'Join unavailable'});const previous=matches[0];if(!role)return answer(403,{error:'Join unavailable'});let previousConnection;if(previous){previousConnection=await store.get(`CONN#${previous[0]}`);if(!previousConnection||previousConnection.data.roomId!==room.roomId||previousConnection.data.memberId!==previous[1].id||previousConnection.data.sessionHash!==sessionHash)return answer(403,{error:'Join unavailable'});}const host=role==='host'&&Object.entries(room.members).find(([,m])=>m.role==='host'&&(m.ready||m.joinedAt+10000>at));
@@ -441,7 +441,7 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
    if(!item||!available(item.data,now())||conn.data.expiresAtMs<=now())throw Error('expired');const current=item.data.members[id];if(!current||current.id!==conn.data.memberId)throw Error('missing member');if(!current.ready){
    if(!(exact(m,['type','roomId','token','sourceKey','forwarding','roomChatVersion','membershipPages'])&&m.profile===undefined||joinV2(m,['type','roomId','token','sourceKey','forwarding','profile'],['roomChatVersion','membershipPages']))||(m.profile===CHAT_ROOM_PROFILE&&m.roomChatVersion!==1)||(m.membershipPages!==undefined&&m.membershipPages!==current.membershipPages)||m.roomChatVersion!==conn.data.roomChatVersion||current.roomChatVersion!==conn.data.roomChatVersion||m.type!=='auth'||m.profile===PROFILE_V2&&typeof m.forwarding!=='boolean'||m.roomId!==item.data.roomId||m.sourceKey!==conn.data.sourceKey||m.profile!==conn.data.profile)throw Error('invalid auth');
    const pageViewer=item.data.pageEpoch===true&&current.role==='viewer';
-   const viewerAllowed=(r,member)=>equal(m.token,r.viewerHash)||approvedViewer(r,m.token)||admittedViewerSession(r,member.sessionHash,m.token,conn.data.resume);
+   const viewerAllowed=(r,member)=>equal(m.token,r.viewerHash)||approvedViewer(r,m.token,now())||admittedViewerSession(r,member.sessionHash,m.token,conn.data.resume);
    const readTurn=()=>turnProvider?Promise.resolve().then(()=>turnProvider(`${item.data.roomId}:${current.id}`)).catch(()=>null):null;
    // Resolve TURN before making a page guest visible. The latest room CAS will
    // recheck the grant if the owner withdraws it while TURN is being prepared.
@@ -452,7 +452,7 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
     if(!member||member.ready||member.id!==conn.data.memberId)throw Error('invalid member');
     const canView=member.role==='viewer'&&viewerAllowed(r,member);
     if(member.role==='viewer'&&(canView||isListedInvite(r,m.token))){
-     const error=viewerSharingError(r,member.sessionHash,m.token,conn.data.resume);
+     const error=viewerSharingError(r,member.sessionHash,m.token,conn.data.resume,now());
      if(error)throw error;
     }
     if(!(member.role==='host'?equal(m.token,r.hostHash):canView))throw Error('invalid credentials');

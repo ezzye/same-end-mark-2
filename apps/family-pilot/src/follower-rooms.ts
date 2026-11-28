@@ -29,14 +29,14 @@ async function handleFor(code:CryptoKey, day:number):Promise<string> {
 }
 
 export type FollowerLookup = {person:string; handles:string[]};
-export type FollowerPublication = OwnerProof & {host:string; handles:string[]};
+export type FollowerPublication = {handles:[]} | (OwnerProof & {host:string; day:number; handles:string[]});
 type Lists = {list(list:'followers'|'following'):KnownPerson[]};
 
 export function createFollowerRooms(options:{person():Promise<Person>; follows:Lists; now?:()=>number}) {
   const now = options.now ?? Date.now;
   const codes = new Map<string,Promise<CryptoKey|undefined>>();
   const code = (me:Person, role:'owner'|'follower', other:KnownPerson) => {
-    const id = `${role}:${me.publicKey}:${other.key}:${other.seal}`;
+    const id = `${role}:${me.publicKey}:${me.sealPublic}:${other.key}:${other.seal}`;
     if (!codes.has(id)) codes.set(id, role === 'owner' ? sharedCode(me, other.seal!, me.publicKey!, other.key) : sharedCode(me, other.seal!, other.key, me.publicKey!));
     return codes.get(id)!;
   };
@@ -44,16 +44,17 @@ export function createFollowerRooms(options:{person():Promise<Person>; follows:L
     .sort((a, b) => b.since - a.since).slice(0, limit);
   return {
     /** What an owner gives the coordinator for a room: proof it is theirs and today's handle for each follower. */
-    async publication(roomId:string):Promise<FollowerPublication|undefined> {
+    async publication(roomId:string):Promise<FollowerPublication> {
       const me = await options.person();
       const proof = me.nickname ? await proveOwner(me, roomId) : undefined;
-      if (!proof) return;
+      if (!proof) return {handles:[]};
       const day = Math.floor(now() / DAY_MS);
-      const handles = await Promise.all(recent(options.follows.list('followers'), FOLLOWER_ROOM_LIMITS.handles).map(async follower => {
+      const derived = await Promise.all(recent(options.follows.list('followers'), FOLLOWER_ROOM_LIMITS.handles).map(async follower => {
         const shared = await code(me, 'owner', follower);
         return shared ? handleFor(shared, day) : undefined;
       }));
-      return {...proof, host:me.nickname, handles:handles.filter((handle):handle is string => !!handle).sort()};
+      const handles = derived.filter((handle):handle is string => !!handle).sort();
+      return handles.length ? {...proof, host:me.nickname, day, handles} : {handles:[]};
     },
     /** What a follower asks with: for each owner, today's handle and yesterday's, in case the owner has been away. */
     async lookups():Promise<FollowerLookup[]> {

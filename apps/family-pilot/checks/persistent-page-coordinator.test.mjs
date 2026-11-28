@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createHash} from 'node:crypto';
+import {createECDH,createHash,randomBytes} from 'node:crypto';
 import {mkdtemp,rm,readFile,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
@@ -271,6 +271,37 @@ test('an approved Home request opens only the current lasting-page epoch using i
   await assert.rejects(client.readPageEpoch(p.roomId,next.data.token,f.options),{status:403});
   assert.ok((await client.readPageEpoch(p.roomId,owner.viewerToken,f.options)).expiresAtMs>owner.expiresAtMs);
 });
+test('followers request an unlisted lasting page through its active epoch, with no public inbox',async()=>{
+  const f=cloud(),p=await identity();
+  const owner=await client.openPageEpoch(p.sourceKey,p.privateKey,p.manifest,f.options);
+  await f.join(owner,'host','owner');
+  const directory=(action,body={})=>f.http({roomId:p.roomId,action,...body},'/api/directory');
+  const host={hostToken:owner.hostToken};
+  const sign=async words=>Buffer.from(await crypto.subtle.sign('Ed25519',p.privateKey,Buffer.from(words))).toString('base64url');
+  const publicListing={...host,listed:true,title:'Our page',description:'Public listing',host:'Owner'};
+  assert.equal((await directory('listing',publicListing)).status,200);
+  assert.equal((await directory('listing',{...host,listed:false})).status,200);
+  assert.deepEqual(await f.listed(),[]);
+  assert.deepEqual((await directory('review',host)).data.requests,[]);
+  const personSeal=createECDH('prime256v1').generateKeys().toString('base64url');
+  const personProof=await sign(`same-end-owner-v2\0${p.roomId}\0${personSeal}`);
+  const handle=randomBytes(8).toString('base64url');
+  const day=Math.floor((owner.expiresAtMs-ROOM_LIFETIME_MS)/86_400_000);
+  assert.equal((await directory('followers',{...host,person:p.sourceKey,personSeal,personProof,host:'Owner',handles:[handle],day})).status,200);
+  const requestToken=randomBytes(32).toString('base64url');
+  const {status,data:{id,token}}=await directory('request',{handle,name:'Follower',message:'',sealed:'c'.repeat(80),sealKey:personSeal,requestToken});
+  assert.equal(status,200);
+  assert.equal(f.rows.has('PAGE-ASK#'+p.roomId),false);
+  assert.equal(f.rows.get('ROOM#'+p.roomId).data.directoryRequests[0].id,id);
+  const [review]=(await directory('review',host)).data.requests;
+  const followAcceptance=await sign(JSON.stringify(['same-end-follow-accept-v1',p.roomId,review.tokenHash]));
+  assert.equal((await directory('review',{...host,id,decision:'approved',followAcceptance})).status,200);
+  assert.equal((await client.readPageEpoch(p.roomId,token,f.options)).viewerToken,token);
+  assert.equal((await directory('followers',{...host,handles:[]})).status,200);
+  await assert.rejects(client.readPageEpoch(p.roomId,token,f.options),{status:403});
+  assert.equal((await directory('status',{id,token})).status,400);
+});
+
 test('listed pages receive expiring requests with no owner or transport; decisions bind to the returned epoch',async()=>{
   const f=cloud(),p=await identity(),owner=await client.openPageEpoch(p.sourceKey,p.privateKey,p.manifest,f.options);
   await f.join(owner,'host','departing-owner');

@@ -206,6 +206,7 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
    if(!q)return;
    const key=provedRequest(q);
    if(q.sealed&&!key)throw Error('Could not verify this follow request.');
+   if(q.forFollowers&&answer!=='automatic')return;
    let decision=answer;
    let acceptance:string|undefined;
    if(key&&follows){
@@ -253,7 +254,7 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
   const busy=(id:string)=>pendingAnswers.has(answerKey(h,id));
   const visible=requests.filter(q=>{
    const key=provedRequest(q);
-   return (!q.sealed||!!key)&&!follows?.has('blocked',key)&&
+   return !q.forFollowers&&(!q.sealed||!!key)&&!follows?.has('blocked',key)&&
     !(q.status==='pending'&&follows?.has('followers',key)&&!manuallyAccepted.has(answerKey(h,q.id)));
   });
   const review=JSON.stringify([h,visible,visible.map(q=>[q.status==='pending'&&busy(q.id),!!provedRequest(q)])]);
@@ -280,7 +281,7 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
   if(!sameHost(h)||revision!==reviewRevision)return;
   provedRequests=new Map(verified.filter(row=>row!==undefined));
   renderRequests(h,rows);
-  if(rows.some(q=>q.status==='pending'&&q.sealed&&!provedRequest(q)))
+  if(rows.some(q=>q.status==='pending'&&q.sealed&&!q.forFollowers&&!provedRequest(q)))
    el('directory-request-status').textContent='Some follow requests can only be verified in the browser that listed the room.';
   if(!saved||!follows)return;
   for(const q of rows){
@@ -418,7 +419,7 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
    const found:unknown=asked.length?(await request({action:'followed',owners:asked})).rooms:[];
    followerOnlyRooms=(Array.isArray(found)?found:[]).filter((room:ListedRoom)=>typeof room?.roomId==='string'&&typeof room.title==='string'&&
     typeof room.host==='string'&&typeof room.handle==='string').map(({share:_none,...room}:ListedRoom)=>({...room,description:'',forFollowers:true as const}));
-  }catch{/* Keep the last answer until the next try. */}
+  }catch{followerOnlyRooms=[]}
   const shown=new Set(data.rooms.map(room=>room.roomId));
   return followerOnlyRooms.filter(room=>!shown.has(room.roomId));
  }
@@ -429,7 +430,7 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
   const publication=await followerRooms.publication(h.roomId);
   if(!publication||!sameHost(h))return;
   const signature=JSON.stringify([h,publication]);
-  if(signature===publishedFollowers||!publication.handles.length&&!publishedFollowers)return;
+  if(signature===publishedFollowers)return;
   try{await request({...h,action:'followers',...publication});if(sameHost(h))publishedFollowers=signature}
   catch(error){if(/Unknown directory action|not available/.test((error as Error).message))followersUnsupported=true}
  }
@@ -661,10 +662,11 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
  }
  async function check(){syncReviewHost();if(checking||document.hidden)return;checking=true;const h=host(),revision=reviewRevision;try{
  if(h){
+  await publishFollowers(h);
+  if(!sameHost(h))return;
   const data=await request({...h,action:'review'});
   if(!sameHost(h))return;
   await reviewRequests(h,data.requests,revision);
-  void publishFollowers(h);
  }
  if(browsing()&&ready()){
   for(const [id,q] of pending){

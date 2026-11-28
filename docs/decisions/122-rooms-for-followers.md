@@ -6,21 +6,21 @@
 
 - A room its owner keeps off Home appears on the Home of each person the owner has accepted, marked "For followers". A follower goes in with one press, by the same sealed request the owner's browser already approves for known followers. Nobody else is shown the room.
 - An owner and a follower share a private code that nobody sends. Each has a P-256 sealing key (ADR-119). Either of them can combine their own private key with the other's public key and reach the same secret; HKDF-SHA-256, tied to the owner's and follower's person keys, turns it into an HMAC key. This is the code the owner's browser "hands" the follower on Accept: accepting is what makes the owner's side compute it.
-- The follower's public sealing key travels to the owner inside the sealed follow request. The owner's is already in the signed listing. Each browser saves the other's sealing key beside the name in its follow lists. People who followed before this release gain the key the next time the follower asks to enter one of the owner's rooms, or sees one of the owner's listed rooms.
+- The follower's public sealing key and a signature binding it to the request travel to the owner inside the sealed follow request. The owner's is already in the signed listing. Each browser saves the other's sealing key beside the name in its follow lists. People who followed before this release gain the key the next time the follower asks to enter one of the owner's rooms, or sees one of the owner's listed rooms.
 - From the code comes a handle: the first 64 bits of an HMAC over the day number. It changes every day. While hosting, the owner's browser gives the coordinator today's handle for each follower, at most 100 for a room, with the owner's signature over the room. The coordinator checks that signature, keeps the handles on the room record, and keeps one small record per owner naming up to three such rooms.
 - A follower's browser asks with the owner's key and its own handle for today and yesterday, for at most sixteen owners at a time, on a manual refresh and on every third background refresh. The coordinator answers only with rooms whose list holds that handle. An unlisted room takes a request to enter only with a handle on its list. The follower's browser checks the owner's signature and that it follows that owner before it shows the card.
-- Removing or blocking a follower drops their handle at the owner's next check, within about ten seconds. The room leaves their Home and no longer takes their requests.
+- Removing or blocking a follower drops their handle at the owner's next check while the owner is active. The room leaves the follower's Home after refresh. Requests that have yet to be used can no longer open the room. A later publication does not bring back withdrawn approvals.
 - Every room an owner starts is shown to their followers, as agreed for Follow. A room for nobody but people with the link would need a separate setting.
 
 ## What the coordinator can and cannot tell
 
-- It holds no person key of any follower, no list of followers, and nothing that says two handles belong to one person on different days or for different owners.
+- It holds no follower's person or sealing key beside any handle. The current lookup format submits today's and yesterday's handles together, which lets the coordinator associate them.
 - It knows how many followers an owner published handles for. It sees that some browser at some network address holds a valid handle for an owner's rooms, as it already sees which address enters which room. It does not learn which person that is.
-- A handle is useless to anyone else for long: it works for one owner, for two days at most, and only for seeing the card and asking to enter. The owner's browser still decides who comes in, from the sealed proof of who is asking.
+- The coordinator stops accepting the handle at the end of the following UTC day, even if the owner never publishes again. A handle lets a browser see the card and submit a sealed request. The owner verifies the follower in its local list and signs the admission.
 
 ## Checked against misuse
 
-- The follower's sealing key inside the request is encrypted to the owner but not covered by the requester's signature, so that owners on the earlier release can still read requests. Someone who names another person's sealing key as their own gains nothing: they cannot compute the code without that person's private key.
+- The original identity proof remains valid for older clients. The owner saves a follower sealing key only when the new signature verifies and the P-256 key is valid. Someone who names another person's sealing key gains nothing without its private key.
 - A removed follower can still compute their handle. It no longer matches anything.
 - Requests for a page kept off Home are held on the room itself and need the owner present. `infra/page-directory-requests.mjs` now passes such a page to the room instead of refusing it, which also stops the owner of an unlisted page seeing "Could not check people asking to join".
 - The body limit of 2,048 bytes on directory requests sets the limits of 100 handles and sixteen owners.
