@@ -310,6 +310,13 @@ try{
  assert.doesNotMatch(await returning.locator('#room-timeline').innerText(),/Report coming|More to follow/);
  if(shots)await returning.screenshot({path:shots+'/phone-4-saved-report.png'});
  result.checks.savedReportStaysInOrderAndFolds=true;
+ const savedReference=await saved.evaluate(card=>({kind:card.dataset.reportKind,time:card.dataset.reportTime}));
+ assert.equal(savedReference.kind,'commentary');
+ assert(savedReference.time,'The saved report has a displayed time for its report reference');
+ await saved.getByRole('button',{name:'Report this post',exact:true}).click();
+ await returning.locator('#report-dialog').getByRole('heading',{name:/Report a post in/}).waitFor();
+ await returning.locator('#report-close').click();
+ result.checks.savedPostReportUsesKindAndTime=true;
  await noRaw(returning);
  assert.deepEqual(result.pageErrors,[]);
  result.passed=true;

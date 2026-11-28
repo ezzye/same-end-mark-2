@@ -84,13 +84,14 @@ export function createReporter(options:Parts & {request(body:object):Promise<unk
 
 /** A name for a post that says what kind it is and when it was shared, and nothing of what it holds. */
 export function postReference(card:{dataset:DOMStringMap; querySelector(selector:string):{textContent:string|null}|null}):string {
-  const kind = card.dataset.entryType || card.querySelector('.card-kind')?.textContent || 'post';
-  const when = card.dataset.sharedAt || '';
+  const kind = card.dataset.reportKind || card.dataset.entryType || card.querySelector('.card-kind')?.textContent || 'post';
+  const when = card.dataset.reportTime || card.dataset.sharedAt || '';
   return `${kind}.${when}`.replace(/[^A-Za-z0-9_.:-]+/g, '-').replace(/^[-.]+|[-.]+$/g, '').slice(0, 80) || 'post';
 }
 
 /** Puts a quiet Report button on every post in the feed, as posts arrive. */
 export function reportPosts(feed:HTMLElement, report:(post:string) => void, enabled:() => boolean) {
+  let hasReportButtons = false;
   const addCard = (card:HTMLElement) => {
     if (card.querySelector(':scope > .card-report')) return;
     const button = document.createElement('button');
@@ -99,10 +100,14 @@ export function reportPosts(feed:HTMLElement, report:(post:string) => void, enab
     button.textContent = reportCopy.button;
     button.setAttribute('aria-label', 'Report this post');
     card.append(button);
+    hasReportButtons = true;
   };
   const add = () => {
     if (enabled()) for (const card of feed.querySelectorAll<HTMLElement>('.story-card')) addCard(card);
-    else for (const button of feed.querySelectorAll('.story-card > .card-report')) button.remove();
+    else if (hasReportButtons) {
+      for (const button of feed.querySelectorAll('.story-card > .card-report')) button.remove();
+      hasReportButtons = false;
+    }
   };
   feed.addEventListener('click', event => {
     const button = (event.target as HTMLElement|null)?.closest?.('.card-report');
