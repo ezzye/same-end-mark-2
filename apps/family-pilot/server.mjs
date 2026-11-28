@@ -27,7 +27,8 @@ import {OCR_HTTP_ASSETS} from './ocr-assets.mjs';
 import {PAGE_ASSETS} from './photo-assets.mjs';
 import {readRenditionAssets} from './scripts/read-rendition-assets.mjs';
 import {makeCommentaryHandler} from './infra/commentary-handler.mjs';
-import {randomBytes,createHash,timingSafeEqual} from 'node:crypto';
+import {randomBytes,createHash,timingSafeEqual,generateKeyPairSync} from 'node:crypto';
+import {makePushRelay} from './infra/push-relay.mjs';
 import {fileURLToPath} from 'node:url';
 import {WebSocketServer,WebSocket} from 'ws';
 import {PROFILE_V2,validateHeadV2,validateHeadTransitionV2,validateWelcomeCapacityV2,validSourceKeyV2} from './protocol-v2.mjs';
@@ -170,7 +171,10 @@ export function createControlServer(options={}){
  // Keep a plan and its withdrawal in the same authenticated, expiring store.
  const planNotes={get:async key=>pageStore.get('NOTE#'+key),
   transact:ops=>pageStore.transact(ops.map(op=>({...op,key:'NOTE#'+op.key})))};
- const directory=makeRoomDirectory({notes,planNotes,maxPeers,directSecret:createSecret||encode(32),hostAuthorised:(r,t)=>equal(t,r.hostHash),viewerAuthorised:(r,t)=>equal(t,r.viewerHash),list:async()=>{expireRooms();return [...rooms.values(),...pageStore.listedPages().filter(page=>!rooms.has(page.roomId)).map(offlinePage)]},read:async id=>{expireRooms();return rooms.get(id)??expiredRoomLinks.get(id);},
+ // The local server signs notifications with a key made for this run. `pushOrigins` lets a check stand in for a push service.
+ const pushRelay=options.pushRelay===null?undefined:makePushRelay({privateKey:generateKeyPairSync('ec',{namedCurve:'P-256'}).privateKey.export({format:'jwk'}).d,
+  subject:'mailto:local@same-end.test',extraOrigins:options.pushOrigins??[]});
+ const directory=makeRoomDirectory({pushRelay,notes,planNotes,maxPeers,directSecret:createSecret||encode(32),hostAuthorised:(r,t)=>equal(t,r.hostHash),viewerAuthorised:(r,t)=>equal(t,r.viewerHash),list:async()=>{expireRooms();return [...rooms.values(),...pageStore.listedPages().filter(page=>!rooms.has(page.roomId)).map(offlinePage)]},read:async id=>{expireRooms();return rooms.get(id)??expiredRoomLinks.get(id);},
   mutatePageRequest:makePageRequestMutation({store:pageStore,readEpoch:id=>{expireRooms();const data=rooms.get(id);return data?{data,requests:data.directoryRequests}:null},
    commit:(epoch,updated,ops)=>{
     if(storageFailed)throw Error('Local room storage unavailable');
@@ -268,7 +272,7 @@ export function createControlServer(options={}){
    if(req.method==='GET'&&req.url==='/health')return reply(res,200,{ok:true,mediaServer:false});
  // Older cached pages require these historical wire values to recognise the coordinator.
    // Older cached clients require maxPeers in config before connecting.
-   if(req.method==='GET'&&req.url==='/api/config'){const built=await renditionAssets;return reply(res,200,{testMode,screenVisionAvailable:false,deliveryPolicy,audioDeliveryPolicy,...(mediaLadder?{mediaLadder:mediaLadder.config}:{}),...(holderLookup?{holderLookup:1}:{}),...(built?{renditionWorker:built.asset}:{}),signalPath:'/signal',viewerResume:true,persistentPages:1,roomSharing:1,roomAwayListing:1,directoryCover:1,memberHistory:1,roomChatVersion:1,chatRoomProfile:CHAT_ROOM_PROFILE,roomLifetimeHours:DAY_ROOM_HOURS,maxPeers:maxPeers??8,membershipPages:1,...(options.commentaryGenerate?{commentary:{available:true,url:`http://${req.headers.host}/api/commentary`,requestPolicy:'unmetered',intervalMs:30000,maxRequests:240,...(options.commentaryEditor===true?{editor:1,richerFeed:1,reports:1}:{})}}:{})});}
+   if(req.method==='GET'&&req.url==='/api/config'){const built=await renditionAssets;return reply(res,200,{testMode,screenVisionAvailable:false,...(pushRelay?{pushKey:pushRelay.publicKey}:{}),deliveryPolicy,audioDeliveryPolicy,...(mediaLadder?{mediaLadder:mediaLadder.config}:{}),...(holderLookup?{holderLookup:1}:{}),...(built?{renditionWorker:built.asset}:{}),signalPath:'/signal',viewerResume:true,persistentPages:1,roomSharing:1,roomAwayListing:1,directoryCover:1,memberHistory:1,roomChatVersion:1,chatRoomProfile:CHAT_ROOM_PROFILE,roomLifetimeHours:DAY_ROOM_HOURS,maxPeers:maxPeers??8,membershipPages:1,...(options.commentaryGenerate?{commentary:{available:true,url:`http://${req.headers.host}/api/commentary`,requestPolicy:'unmetered',intervalMs:30000,maxRequests:240,...(options.commentaryEditor===true?{editor:1,richerFeed:1,reports:1}:{})}}:{})});}
    if(req.method==='POST'&&req.url==='/api/commentary'&&options.commentaryGenerate){
     const chunks=[];let size=0;for await(const chunk of req){size+=chunk.length;if(size>48000)return reply(res,413,{code:'COMMENTARY_SIZE'});chunks.push(chunk)}
     const body=Buffer.concat(chunks).toString('utf8');

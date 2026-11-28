@@ -739,3 +739,52 @@ test('the deployed coordinator keeps planned rooms beside the rooms',async()=>{
  assert.deepEqual(data(await f.http('/api/directory')).plans,[]);
  assert(f.db.has('NOTE#PLANS'));
 });
+
+test('a sealed notification address waits on the room only until the owner collects it, and a notification is passed on without being kept',async()=>{
+ const pushed=[];let answer={sent:true,gone:false};
+ const pushRelay={publicKey:'K'.repeat(87),extraOrigins:[],send:async(endpoint,message)=>{pushed.push({endpoint,message});return answer}};
+ const {f,r,action}=await coverFixture({profile:CHAT_ROOM_PROFILE,adapter:{additionalFrontendOrigins:['https://sameend.com'],pushRelay}});
+ assert.equal(data(await f.http('/api/config')).pushKey,'K'.repeat(87),'browsers learn the key to subscribe with');
+ const note=letter=>({sealed:letter.repeat(400),sealKey:createECDH('prime256v1').generateKeys().toString('base64url')});
+ const tell=fields=>f.http('/api/directory',{action:'tell',roomId:r.roomId,...fields});
+ const first=note('a');
+ assert.equal((await tell(first)).statusCode,400,'a room off Home takes a note only with a follower\'s handle');
+ assert.equal((await action('listing',{...listingFields,openDirect:false})).statusCode,200);
+ for(const bad of [{sealed:'short'},{sealed:'!'.repeat(100)},{sealed:'a'.repeat(1501)},{sealKey:'nope'}])
+  assert.equal((await tell({...first,...bad})).statusCode,400,JSON.stringify(Object.keys(bad)));
+ assert.equal((await tell(first)).statusCode,200);
+ assert.equal((await tell(first)).statusCode,200);
+ assert.equal((await tell(note('b'))).statusCode,200);
+ assert.equal(data(await action('review')).tells,2,'the owner is told how many wait, and a repeat is not counted twice');
+ assert.equal((await f.http('/api/directory',{action:'tells',roomId:r.roomId,hostToken:'wrong'})).statusCode,400,'only the host collects');
+ assert.deepEqual(data(await action('tells')).tells.map(({sealed})=>sealed[0]),['a','b']);
+ assert.deepEqual(data(await action('tells')).tells,[],'collecting removes them');
+ assert.equal(Object.hasOwn(data(await action('review')),'tells'),false);
+ assert.equal([...f.db.values()].some(row=>JSON.stringify(row).includes('a'.repeat(400))),false,'nothing of a collected note is left in storage');
+ for(let filled=0;filled<24;filled++)assert.equal((await tell(note('c'))).statusCode,200);
+ assert.match(data(await tell(note('d'))).error,/Try again/,'only a few may wait at once');
+ await action('tells');
+ // Passing a notification on.
+ const endpoint='https://fcm.googleapis.com/fcm/send/abc',message='M'.repeat(400);
+ const notify=fields=>action('notify',{endpoint,message,...fields});
+ assert.deepEqual(data(await notify()),{sent:true,gone:false});
+ assert.deepEqual(pushed,[{endpoint,message}]);
+ answer={sent:false,gone:true};
+ assert.deepEqual(data(await notify()),{sent:false,gone:true},'the owner learns when an address is finished');
+ for(const bad of [{endpoint:'https://evil.test/x'},{endpoint:'http://fcm.googleapis.com/fcm/send/abc'},{message:'not base64!'},{message:'M'.repeat(1201)},{message:''}])
+  assert.equal((await notify(bad)).statusCode,400,JSON.stringify(bad).slice(0,40));
+ assert.equal((await f.http('/api/directory',{action:'notify',roomId:r.roomId,hostToken:'wrong',endpoint,message})).statusCode,400,'only the host sends');
+ assert.equal(pushed.length,2,'a refused request reaches no push service');
+ const stored=JSON.stringify([...f.db.entries()]);
+ assert.equal(stored.includes('fcm.googleapis.com')||stored.includes(message),false,'neither the address nor the message is stored');
+ for(let more=2;more<150;more++)await notify();
+ assert.match(data(await notify()).error,/sent all its notifications/,'one room can send only so many');
+ assert.equal(pushed.length,150);
+});
+test('without the signing secret the coordinator passes on no notifications',async()=>{
+ const {f,r,action}=await coverFixture({profile:CHAT_ROOM_PROFILE});
+ assert.equal(Object.hasOwn(data(await f.http('/api/config')),'pushKey'),false);
+ assert.equal((await action('listing',{...listingFields,openDirect:false})).statusCode,200);
+ assert.match(data(await f.http('/api/directory',{action:'tell',roomId:r.roomId,sealed:'a'.repeat(100),sealKey:createECDH('prime256v1').generateKeys().toString('base64url')})).error,/not taking notification/);
+ assert.match(data(await action('notify',{endpoint:'https://fcm.googleapis.com/fcm/send/abc',message:'M'})).error,/not available/);
+});

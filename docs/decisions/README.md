@@ -157,3 +157,4 @@ These decisions are proposed for Mark 2. “Accepted baseline” means the docum
 - [ADR-120: Home for you: the people row, follow-first order and plain card states](120-home-for-you.md)
 - [ADR-121: Planned rooms, in the reader's own time](121-planned-rooms.md)
 - [ADR-122: Rooms kept off Home reach followers by a private code](122-rooms-for-followers.md)
+- [ADR-123: Tell me: a notification when someone you follow starts a room](123-tell-me.md)

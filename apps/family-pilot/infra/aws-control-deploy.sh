@@ -107,6 +107,17 @@ if identity_file:
  params.append({'ParameterKey':'PublicIdentitySecret','ParameterValue':identity})
 elif 'PublicIdentitySecret' in previous: params.append({'ParameterKey':'PublicIdentitySecret','UsePreviousValue':True})
 elif os.environ.get('PUBLIC_CREATION_ENABLED')=='true': raise ValueError('A public identity secret file is required')
+# Notifications (ADR-123): the signing secret is read from a private file and its contact from the environment.
+push_file=os.environ.get('PUSH_VAPID_PRIVATE_KEY_FILE')
+if push_file:
+ push_key=open(push_file).read().strip();push_contact=os.environ.get('PUSH_CONTACT','')
+ assert len(push_key)==43 and all(c.isascii() and (c.isalnum() or c in '_-') for c in push_key), 'Invalid notification signing key'
+ assert push_contact.startswith(('mailto:','https://')) and ' ' not in push_contact, 'Set PUSH_CONTACT to a mailto: or https: contact'
+ params.append({'ParameterKey':'PushVapidPrivateKey','ParameterValue':push_key})
+ params.append({'ParameterKey':'PushContact','ParameterValue':push_contact})
+else:
+ for key in ('PushVapidPrivateKey','PushContact'):
+  if key in previous: params.append({'ParameterKey':key,'UsePreviousValue':True})
 turn_arn=os.environ.get('PILOT_TURN_CHANNEL_ARN')
 if turn_arn is not None:
  import re
