@@ -30,10 +30,81 @@ async function coverFixture({profile,...options}={}){
  return {f,r,coverKey,action,publish,coverRequest,rooms,connectMember};
 }
 
+test('closing a room blocks directory entry and all stages of new socket admission',async()=>{
+ const ownerKey='W'.repeat(43);
+ const {f,r,action,publish,coverRequest,rooms}=await coverFixture({adapter:{ownerKey}});
+ const {cover}=data(await action('listing',{...listingFields,coverEnabled:true}));
+ const {coverRevision}=data(await publish(cover));
+ const {share}= (await rooms())[0];
+ assert.equal((await coverRequest(coverRevision)).statusCode,200);
+ const olderTicket=await f.ticket(r,share),pendingTicket=await f.ticket(r,share);
+ assert(olderTicket&&pendingTicket);
+ assert.equal((await f.connect('pending-viewer',pendingTicket)).statusCode,200);
+ const change=closed=>action('owner-room',{ownerKey,off:closed,closed});
+ const ticket=()=>f.http('/api/socket-ticket',{roomId:r.roomId,sourceKey,token:r.viewerToken,forwarding:true});
+ f.setHook(async ops=>{
+  if(!ops.some(op=>op.key.startsWith('TICKET#')&&!op.remove))return;
+  f.setHook(null);
+  assert.equal((await change(true)).statusCode,200);
+ });
+ const denied=await ticket();
+ assert.equal(denied.statusCode,403,'a closure racing the ticket transaction prevents issuance');
+ assert.match(data(denied).error,/closed by the site owner/);
+ assert.equal((await f.connect('old-ticket-viewer',olderTicket)).statusCode,403);
+ assert.equal((await f.auth('pending-viewer',r,share)).statusCode,403);
+ assert.equal(f.sent.some(([id,m])=>id==='pending-viewer'&&m.type==='welcome'),false);
+ assert.equal((await f.message('host',{type:'ping'})).statusCode,200,'already admitted sockets continue');
+ assert.equal((await coverRequest(coverRevision)).statusCode,404);
+ for(const step of ['direct-resolve','cover-status','request']){
+  const result=await action(step,{token:share,name:'Guest',message:''});
+  assert.equal(result.statusCode,403);
+  assert.match(data(result).error,/closed by the site owner/);
+ }
+ assert.deepEqual(await rooms(),[]);
+ assert.equal((await change(false)).statusCode,200);
+ assert.equal((await ticket()).statusCode,200);
+ assert.equal((await coverRequest(coverRevision)).statusCode,200);
+});
+
+test('refusing the proven owner suppresses public and follower publication and planned rooms',async()=>{
+ const ownerKey='W'.repeat(43),day=20_000,dayMs=86_400_000;
+ const {f,r,action,rooms}=await coverFixture({profile:CHAT_ROOM_PROFILE,clock:day*dayMs,adapter:{ownerKey}});
+ const {person,personSeal,proof,privateKey}=ownerPerson();
+ const identity={person,personSeal,personProof:proof(r.roomId)};
+ const handle=randomBytes(8).toString('base64url');
+ const publication={...identity,host:'Host',day,handles:[handle]};
+ const followed=async()=>data(await f.http('/api/directory',{action:'followed',handles:[handle]})).rooms;
+ const plan={id:'p'.repeat(16),person,host:'Host',title:'Film night',atMs:day*dayMs+3_600_000};
+ plan.proof=sign(null,Buffer.from(JSON.stringify(['same-end-plan-v1',plan.id,person,plan.host,plan.title,plan.atMs])),privateKey).toString('base64url');
+ const sendPlan=()=>f.http('/api/directory',{action:'plan',plan});
+ assert.equal((await sendPlan()).statusCode,200);
+ assert.equal((await action('followers',publication)).statusCode,200);
+ assert.equal((await followed()).length,1);
+ assert.equal((await action('listing',{...listingFields,...identity})).statusCode,200);
+ const refuse=refused=>action('owner-key',{ownerKey,person,refused});
+ assert.equal((await refuse(true)).statusCode,200);
+ assert.deepEqual(await rooms(),[]);
+ assert.deepEqual(data(await f.http('/api/directory')).plans,[]);
+ assert.equal((await sendPlan()).statusCode,400);
+ assert.equal((await action('followers',publication)).statusCode,400);
+ assert.equal((await action('listing',listingFields)).statusCode,400,'omitting a proven owner does not evade the switch');
+ assert.equal((await action('listing',{listed:false})).statusCode,200,'the host can withdraw a listing');
+ assert.deepEqual(await followed(),[],'a refused key cannot be discovered from a saved follower handle');
+ assert.equal((await action('listing',listingFields)).statusCode,400,'unlisting does not forget the refused key');
+ assert.equal((await action('followers',{handles:[]})).statusCode,200,'the host can withdraw a follower publication');
+ assert.equal((await refuse(false)).statusCode,200);
+ assert.equal((await action('listing',{...listingFields,...identity})).statusCode,200);
+ assert.equal((await rooms()).length,1);
+ assert.deepEqual(data(await f.http('/api/directory')).plans,[plan]);
+});
+
 test('a listed room stays text-only until the host permits a bounded directory cover',async()=>{
  const reads=[];
  const {f,r,coverKey,action,publish,coverRequest,rooms}=await coverFixture({onGet:key=>reads.push(key)});
- assert.equal(data(await f.http('/api/config')).directoryCover,1);
+ const config=data(await f.http('/api/config'));
+ assert.equal(config.directoryCover,1);
+ assert.equal(config.report,1);
+ assert.equal(config.ownerPage,undefined);
  assert.equal((await action('cover-settings',{enabled:true})).statusCode,400,'unlisted rooms cannot opt in');
  await action('listing',listingFields);
  const disabled=data(await action('cover-status'));
@@ -550,12 +621,12 @@ test('a listed room can receive a request while the host is away, then admit it 
  assert.equal((await visitor('status',{id:request.id,token:request.token})).statusCode,400);
 });
 
-test('a listing carries the owner identity only when the complete listing proof is supplied',async()=>{
- const {action,rooms}=await coverFixture();
- const person='P'.repeat(43),personSeal='S'.repeat(87),personProof='s'.repeat(86);
+test('a listing carries the owner identity only when the complete listing proof verifies',async()=>{
+ const {r,action,rooms}=await coverFixture();
+ const {person,personSeal,proof}=ownerPerson(),personProof=proof(r.roomId);
  const ownerIdentity={person,personSeal,personProof};
  const ask={...listingFields,openDirect:false};
- for(const bad of [{person},{personProof},{person,personProof},{person,personSeal},{...ownerIdentity,person:'short'},{...ownerIdentity,personSeal:'short'},{...ownerIdentity,personProof:'short'},{...ownerIdentity,person:1}])
+ for(const bad of [{person},{personProof},{person,personProof},{person,personSeal},{...ownerIdentity,person:'short'},{...ownerIdentity,personSeal:'short'},{...ownerIdentity,personProof:'short'},{...ownerIdentity,person:1},{...ownerIdentity,personProof:proof('other-room')}])
   assert.equal((await action('listing',{...ask,...bad})).statusCode,400);
  assert.equal((await action('listing',{listed:false,...ownerIdentity})).statusCode,400,'an unlisted room publishes no owner');
  assert.equal((await action('listing',{...ask,...ownerIdentity})).statusCode,200);
@@ -569,7 +640,8 @@ test('a listing carries the owner identity only when the complete listing proof 
 
 test('sealed requests commit to a unique receipt and expose approval proof only to that receipt',async()=>{
  const {f,r,action,rooms}=await coverFixture();
- await action('listing',{...listingFields,openDirect:false,person:'P'.repeat(43),personSeal:'S'.repeat(87),personProof:'s'.repeat(86)});
+ const owner=ownerPerson();
+ await action('listing',{...listingFields,openDirect:false,person:owner.person,personSeal:owner.personSeal,personProof:owner.proof(r.roomId)});
  const requestToken=Buffer.alloc(32,5).toString('base64url');
  const follow={sealed:'c'.repeat(290),sealKey:'E'.repeat(87),requestToken};
  const followAcceptance=Buffer.alloc(64,7).toString('base64url');

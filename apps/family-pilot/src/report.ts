@@ -91,25 +91,34 @@ export function postReference(card:{dataset:DOMStringMap; querySelector(selector
 
 /** Puts a quiet Report button on every post in the feed, as posts arrive. */
 export function reportPosts(feed:HTMLElement, report:(post:string) => void, enabled:() => boolean) {
+  const addCard = (card:HTMLElement) => {
+    if (card.querySelector(':scope > .card-report')) return;
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'card-report';
+    button.textContent = reportCopy.button;
+    button.setAttribute('aria-label', 'Report this post');
+    card.append(button);
+  };
   const add = () => {
-    if (!enabled()) return;
-    // On the card itself, last: some kinds of post hide their header.
-    for (const head of feed.querySelectorAll<HTMLElement>('.story-card')) {
-      if (head.querySelector(':scope > .card-report')) continue;
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.className = 'card-report';
-      button.textContent = reportCopy.button;
-      button.setAttribute('aria-label', 'Report this post');
-      head.append(button);
-    }
+    if (enabled()) for (const card of feed.querySelectorAll<HTMLElement>('.story-card')) addCard(card);
+    else for (const button of feed.querySelectorAll('.story-card > .card-report')) button.remove();
   };
   feed.addEventListener('click', event => {
     const button = (event.target as HTMLElement|null)?.closest?.('.card-report');
     const card = button?.closest<HTMLElement>('.story-card');
     if (card) { event.stopPropagation(); report(postReference(card)); }
   });
-  if (typeof MutationObserver !== 'undefined') new MutationObserver(add).observe(feed, {childList:true, subtree:true});
+  if (typeof MutationObserver !== 'undefined') new MutationObserver(records => {
+    if (!enabled()) return;
+    for (const record of records) for (const node of record.addedNodes) {
+      if (!(node instanceof HTMLElement)) continue;
+      if (node.matches('.story-card')) addCard(node);
+      for (const card of node.querySelectorAll<HTMLElement>('.story-card')) addCard(card);
+      const parent = node.closest<HTMLElement>('.story-card');
+      if (parent) addCard(parent);
+    }
+  }).observe(feed, {childList:true, subtree:true});
   add();
   return {refresh:add};
 }

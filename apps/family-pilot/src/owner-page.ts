@@ -15,19 +15,16 @@ type Report = {id:string; at:number; kind:string; reason:string; roomId:string; 
 type Held = {roomId:string; at:number; closed?:boolean; title?:string};
 type Refused = {person:string; at:number; name?:string};
 type State = {reports:Report[]; rooms:Held[]; keys:Refused[]};
-type Storage = Pick<globalThis.Storage,'getItem'|'setItem'|'removeItem'>;
 
 export function createOwnerPage(options:{
   dialog:HTMLDialogElement; form:HTMLFormElement; key:HTMLInputElement; status:HTMLElement; body:HTMLElement;
   reports:HTMLElement; rooms:HTMLElement; keys:HTMLElement; close:HTMLButtonElement;
-  request(body:object):Promise<unknown>; when(at:number):string; storage?:Storage|null;
+  request(body:object):Promise<unknown>; when(at:number):string;
 }) {
   const {dialog, form, key, status, body, reports, rooms, keys} = options;
-  let storage = options.storage;
-  if (storage === undefined) try { storage = globalThis.sessionStorage; } catch { storage = null; }
-  const KEY = 'same-end-owner-key';
+  // Remove a key retained by older versions; never read or write the secret to storage.
+  try { globalThis.sessionStorage?.removeItem('same-end-owner-key'); } catch { /* Storage unavailable. */ }
   let secret = '';
-  try { secret = storage?.getItem(KEY) ?? ''; } catch { /* Asked for. */ }
   const reasonWords = new Map<string,string>(REPORT_REASONS);
   const el = <K extends keyof HTMLElementTagNameMap>(tag:K, text = '') => { const node = document.createElement(tag); node.textContent = text; return node; };
   const button = (text:string, act:() => Promise<unknown>) => {
@@ -50,7 +47,7 @@ export function createOwnerPage(options:{
       card.className = 'owner-report';
       const lines = [
         `${report.kind === 'room' ? 'Room' : report.kind === 'post' ? 'Post' : 'Person'} · ${options.when(report.at)}`,
-        `Room: ${report.title || 'untitled'}${report.host ? ` (owner ${report.host})` : ''} · ${report.roomId}`,
+        report.roomId ? `Room: ${report.title || 'untitled'}${report.host ? ` (owner ${report.host})` : ''} · ${report.roomId}` : '',
         report.name || report.person ? `Person: ${report.name ?? ''} ${report.person ?? ''}`.trim() : '',
         report.post ? `Post: ${report.post}` : '',
         report.note ? `Note: ${report.note}` : '',
@@ -58,8 +55,8 @@ export function createOwnerPage(options:{
       const actions = el('div');
       actions.className = 'owner-actions';
       const room = held.get(report.roomId);
-      if (!room) actions.append(button('Take room off Home', act({action:'owner-room', roomId:report.roomId, off:true, title:report.title})));
-      if (!room?.closed) actions.append(button('Close room', act({action:'owner-room', roomId:report.roomId, off:true, closed:true, title:report.title})));
+      if (report.roomId && !room) actions.append(button('Take room off Home', act({action:'owner-room', roomId:report.roomId, off:true, title:report.title})));
+      if (report.roomId && !room?.closed) actions.append(button('Close room', act({action:'owner-room', roomId:report.roomId, off:true, closed:true, title:report.title})));
       for (const [person, name, label] of [[report.person, report.name, 'reported person'], [report.owner, report.host, 'room owner']] as const)
         if (person && !refused.has(person)) actions.append(button(`Refuse the ${label}'s key`, act({action:'owner-key', person, refused:true, ...(name ? {name:name.slice(0, 40)} : {})})));
       actions.append(button('Dismiss', act({action:'owner-dismiss', id:report.id})));
@@ -80,17 +77,17 @@ export function createOwnerPage(options:{
 
   async function load() {
     try { draw(await ask({action:'owner-reports'})); }
-    catch { secret = ''; try { storage?.removeItem(KEY); } catch { /* Nothing kept. */ } body.hidden = true; form.hidden = false; status.textContent = ownerCopy.wrong; }
+    catch { secret = ''; body.hidden = true; form.hidden = false; status.textContent = ownerCopy.wrong; }
   }
   form.onsubmit = event => {
     event.preventDefault?.();
     if (!key.value) return;
     secret = key.value;
     key.value = '';
-    try { storage?.setItem(KEY, secret); } catch { /* Asked for again next time. */ }
     return load();
   };
-  options.close.onclick = () => dialog.close?.();
+  options.close.onclick = () => { secret = ''; key.value = ''; dialog.close?.(); };
+  dialog.addEventListener?.('close', () => { secret = ''; key.value = ''; });
   return {
     open() {
       body.hidden = true;

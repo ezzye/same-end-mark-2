@@ -17,9 +17,12 @@ const {companyLine} = await load('site-pages.ts');
 const ownerKey = 'O'.repeat(43), roomA = 'room-aaaaaaaaaaaaaaaaaa', person = 'p'.repeat(42) + 'A';
 function site(options = {}) {
   const rows = new Map(), clock = {now:1_800_000_000_000}, alerts = [];
-  const notes = {get:async key => rows.get(key) ?? null, put:async (key, data, expected, until) => {
-    if (rows.get(key)?.version !== expected) return false;
-    rows.set(key, {version:(expected ?? 0) + 1, data:structuredClone(data), until});
+  const notes = {get:async key => rows.get(key) ?? null, transact:async operations => {
+    if (options.rejectTransaction?.(operations) || operations.some(op => rows.get(op.key)?.version !== op.expected)) return false;
+    for (const op of operations) {
+      if (op.remove) rows.delete(op.key);
+      else if (!op.check) rows.set(op.key, {version:(op.expected ?? 0) + 1, data:structuredClone(op.data), until:op.expiresAtMs});
+    }
     return true;
   }};
   const rooms = new Map([[roomA, {roomId:roomA, listing:{listed:true, title:'Film night', host:'Ada', person}}]]);
@@ -31,8 +34,11 @@ const asOwner = (safety, action, fields = {}) => safety.owner({action, ownerKey,
 
 test('a report records the room, the person and the reason, and never who sent it', async () => {
   const {safety, rows, alerts} = site();
-  assert.deepEqual((await safety.report({action:'report', kind:'person', reason:'threat', roomId:roomA, person, name:' Eve ', note:' Kept shouting at people '})).data, {sent:true});
-  const [kept] = rows.get('REPORTS').data.reports;
+  assert.deepEqual((await safety.report({action:'report', kind:'person', reason:'threat', roomId:roomA, person, name:' Eve ', note:' Kept shouting at people ', reporter:'unrequested reporter metadata', content:'unrequested content', post:'unrequested-reference'})).data, {sent:true});
+  const [entry] = rows.get('REPORTS').data.reports;
+  const {data:kept, until} = rows.get('REPORT#' + entry.id);
+  assert.equal(until, kept.at + REPORT_LIMITS.keptMs);
+  assert.deepEqual(Object.keys(entry).sort(), ['at', 'group', 'id', 'roomless']);
   assert.deepEqual({...kept, id:'', at:0}, {id:'', at:0, kind:'person', reason:'threat', roomId:roomA, title:'Film night', host:'Ada', owner:person, person, name:'Eve', note:'Kept shouting at people'});
   assert.deepEqual(alerts, [{reason:'threat'}], 'the alert carries the reason and nothing else');
   await safety.report({action:'report', kind:'post', reason:'sexual', roomId:roomA, post:'text.20:14'});
@@ -49,6 +55,7 @@ test('a report that is malformed, or for a room that is not there, is refused', 
     {kind:'room', reason:'other', roomId:roomA, note:'x'.repeat(301)}, {kind:'room', reason:'other', roomId:roomA, note:'line\nbreak'},
     {kind:'post', reason:'other', roomId:roomA}, {kind:'post', reason:'other', roomId:roomA, post:'<script>'}, {kind:'person', reason:'other', roomId:roomA},
     {kind:'person', reason:'other', roomId:roomA, person:'short'}, {kind:'room', reason:'other', roomId:'../etc'}];
+  bad.push({kind:'person', reason:'other', name:'  '});
   for (const body of bad) await assert.rejects(safety.report({action:'report', ...body}), /Choose a reason/, JSON.stringify(body).slice(0, 60));
   await assert.rejects(safety.report({action:'report', kind:'room', reason:'other', roomId:'room-zzzzzzzzzzzzzzzzzz'}), /no longer here/);
 });
@@ -59,12 +66,52 @@ test('reports are bounded for each room, lapse after thirty days, and a failed e
   await assert.rejects(safety.report({action:'report', kind:'room', reason:'other', roomId:roomA}), /already with the site owner/);
   assert.equal(alerts.length, 1);
   assert.equal(rows.get('REPORTS').data.reports.length, REPORT_LIMITS.perRoom, 'the email failing does not lose a report');
+  const oldExpiry = rows.get('REPORT#' + rows.get('REPORTS').data.reports[0].id).until;
+  clock.now += 100;
+  await safety.report({action:'report', kind:'person', reason:'other', person});
+  const recent = rows.get('REPORTS').data.reports.at(-1);
+  assert.equal(rows.get('REPORT#' + recent.id).until, oldExpiry + 100, 'a later submission has its own TTL');
+  clock.now = oldExpiry;
+  assert.deepEqual((await asOwner(safety, 'owner-reports')).reports.map(row => row.id), [recent.id]);
   clock.now += REPORT_LIMITS.alertEveryMs + 1;
   clock.now += REPORT_LIMITS.keptMs;
   assert.deepEqual((await asOwner(safety, 'owner-reports')).reports, [], 'after thirty days they are no longer shown');
   await safety.report({action:'report', kind:'room', reason:'child', roomId:roomA});
-  assert.equal(rows.get('REPORTS').data.reports.length, 1, 'and the old ones are dropped from storage at the next write');
+  assert.equal(rows.get('REPORTS').data.reports.length, 1, 'expired entries are dropped from the capacity index');
   assert.deepEqual(alerts.at(-1), {reason:'child'});
+});
+
+test('only a committed cooldown reservation can send an alert', async () => {
+  const rejected = site({rejectTransaction:ops => ops.some(op => op.key === 'REPORT-ALERT')});
+  await rejected.safety.report({kind:'room', reason:'child', roomId:roomA});
+  assert.equal(rejected.alerts.length, 0);
+  assert.equal((await asOwner(rejected.safety, 'owner-reports')).reports.length, 1);
+  const {safety, notes, rooms, alerts} = site();
+  const other = makeSiteSafety({notes, read:async id => rooms.get(id), alert:async detail => alerts.push(detail), now:() => 1_800_000_000_000});
+  await Promise.all([safety, other].map(coordinator => coordinator.report({kind:'room', reason:'other', roomId:roomA})));
+  assert.deepEqual(alerts, [{reason:'other'}]);
+  assert.equal((await asOwner(safety, 'owner-reports')).reports.length, 2);
+});
+
+test('a delayed switch read cannot roll back a completed owner change', async () => {
+  const {safety, notes, clock} = site();
+  const get = notes.get;
+  let finish;
+  notes.get = async key => {
+    const value = await get(key);
+    if (key === 'SITE' && !finish) await new Promise(resolve => { finish = resolve; });
+    return value;
+  };
+  const pending = safety.state();
+  await new Promise(resolve => setImmediate(resolve));
+  await asOwner(safety, 'owner-room', {roomId:roomA, off:true, closed:true});
+  finish();
+  assert.equal(safety.roomClosed(await pending, roomA), true);
+  assert.equal(safety.roomClosed(await safety.state(), roomA), true);
+  notes.get = async () => { throw Error('store unavailable'); };
+  clock.now += 15_001;
+  await assert.rejects(safety.state(), /store unavailable/);
+  await assert.rejects(safety.closed(roomA), /store unavailable/);
 });
 
 test('only the site owner\'s key opens the switch', async () => {
@@ -206,9 +253,9 @@ test('a post is named by its kind and time, never by what it says', () => {
 test('the owner page opens with the key, lists reports and acts on them', async () => {
   globalThis.document = {createElement:tag => new Node(tag)};
   const parts = Object.fromEntries(['dialog', 'form', 'key', 'status', 'body', 'reports', 'rooms', 'keys', 'close'].map(name => [name, new Node()]));
-  const {safety} = site(), kept = new Map(), asked = [];
+  const {safety} = site(), asked = [];
   await safety.report({action:'report', kind:'person', reason:'threat', roomId:roomA, person:'q'.repeat(43), name:'Eve', note:'Shouting'});
-  const page = createOwnerPage({...parts, when:() => 'today', storage:{getItem:key => kept.get(key) ?? null, setItem:(key, value) => kept.set(key, value), removeItem:key => kept.delete(key)},
+  const page = createOwnerPage({...parts, when:() => 'today',
     request:async body => { asked.push(body.action); return (await safety.owner(body)).data; }});
   page.open();
   assert.equal(parts.dialog.open, true);
@@ -216,7 +263,6 @@ test('the owner page opens with the key, lists reports and acts on them', async 
   parts.key.value = 'wrong';
   await parts.form.onsubmit({preventDefault() {}});
   assert.equal(parts.status.textContent, ownerCopy.wrong);
-  assert.equal(kept.size, 0, 'a wrong key is not kept');
   parts.key.value = ownerKey;
   await parts.form.onsubmit({preventDefault() {}});
   assert.equal(parts.body.hidden, false);
@@ -237,6 +283,17 @@ test('the owner page opens with the key, lists reports and acts on them', async 
   assert.equal(parts.reports.children.length, 0);
   assert.equal(parts.status.textContent, ownerCopy.none);
   assert.deepEqual(asked, ['owner-reports', 'owner-reports', 'owner-room', 'owner-key', 'owner-room', 'owner-dismiss']);
+  delete globalThis.document;
+});
+
+test('a report of a person outside a room has no room actions', async () => {
+  globalThis.document = {createElement:tag => new Node(tag)};
+  const parts = Object.fromEntries(['dialog', 'form', 'key', 'status', 'body', 'reports', 'rooms', 'keys', 'close'].map(name => [name, new Node()]));
+  const page = createOwnerPage({...parts, when:() => 'today', request:async () => ({reports:[{id:'r',at:1,kind:'person',reason:'other',roomId:'',person:'q'.repeat(43),name:'Eve'}],rooms:[],keys:[]})});
+  page.open(); parts.key.value = ownerKey; await parts.form.onsubmit({preventDefault() {}});
+  const card = parts.reports.children[0];
+  assert(!card.children.some(node => node.textContent.startsWith('Room:')));
+  assert.deepEqual(card.children.at(-1).children.map(node => node.textContent), ["Refuse the reported person's key", 'Dismiss']);
   delete globalThis.document;
 });
 

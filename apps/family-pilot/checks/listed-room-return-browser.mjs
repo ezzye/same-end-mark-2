@@ -434,6 +434,14 @@ try {
     Object.assign(report.fixtureOrder,{after:restoredOrder,afterDisk:restoredDiskOrder});
     assert.deepEqual(restoredOrder,originalOrder,'The generated feed order changed on owner return');
     report.checks.closedOwnerRestoredMixedFeedAndPhotoBytes = true;
+    const restoredPost = host.locator('#room-timeline .story-card').filter({hasText:fixtureWords.owner}).first();
+    const restoredReference = await restoredPost.evaluate(card => ({kind:card.dataset.entryType,time:card.dataset.sharedAt}));
+    assert.equal(restoredReference.kind,'text');
+    assert(restoredReference.time,'The restored post has a displayed time');
+    await restoredPost.getByRole('button',{name:'Report this post',exact:true}).click();
+    await host.locator('#report-dialog').getByRole('heading',{name:/Report a post in/}).waitFor();
+    await host.locator('#report-close').click();
+    report.checks.restoredPostHasReportAndKindTime = true;
     if (originalOrder.includes('transcript')) report.checks.visibleTranscriptReturned = true;
     const clip = host.locator('#room-timeline > li[data-clip-id="'+fixtureClipId+'"]');
     const details = clip.locator('details').first();

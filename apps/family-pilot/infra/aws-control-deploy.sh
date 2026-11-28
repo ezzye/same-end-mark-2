@@ -10,7 +10,7 @@ fi
 work="$(mktemp -d "${TMPDIR:-/tmp}/semk2-package.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 npm run build >/dev/null
-./node_modules/.bin/esbuild infra/aws-control.mjs --bundle --platform=node --format=esm --target=node22 --external:@aws-sdk/client-dynamodb --external:@aws-sdk/client-apigatewaymanagementapi --banner:js="import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url);" --outfile="$work/aws-control.mjs" >/dev/null
+./node_modules/.bin/esbuild infra/aws-control.mjs --bundle --platform=node --format=esm --target=node22 --external:@aws-sdk/client-dynamodb --external:@aws-sdk/client-apigatewaymanagementapi --banner:js="import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url);" --metafile="$work/control-meta.json" --outfile="$work/aws-control.mjs" >/dev/null
 ./node_modules/.bin/esbuild infra/ai-commentary.mjs --bundle --platform=node --format=esm --target=node22 --external:@aws-sdk/* --banner:js="import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url);" --metafile="$work/commentary-meta.json" --outfile="$work/ai-commentary.mjs" >/dev/null
 cp index.html "$work/index.html"
 cp dist/app.js "$work/app.js"
@@ -43,25 +43,32 @@ for(const [path,asset] of Object.entries(ASR_HTTP_ASSETS)){
 JS
 # Guard the real deployment bundle: these modules and their relative dependencies
 # must be included in the bundle, not resolved from the developer's checkout.
-node --input-type=module - "$work/commentary-meta.json" <<'JS'
+node --input-type=module - "$work/control-meta.json" "$work/commentary-meta.json" <<'JS'
 import {readFile} from 'node:fs/promises';
-const meta=JSON.parse(await readFile(process.argv[2],'utf8'));
+const meta=JSON.parse(await readFile(process.argv[3],'utf8'));
 for(const required of ['clip-caption-evidence.mjs','editor-caption-policy.mjs','background-card.mjs','background-lookup.mjs','hot-take.mjs','report-writer.mjs','report-contract.mjs']){
  if(!Object.hasOwn(meta.inputs,required))throw Error(`Missing commentary bundle input: ${required}`);
 }
-for(const [file,entry] of Object.entries(meta.outputs))for(const dependency of entry.imports||[]){
+const control=JSON.parse(await readFile(process.argv[2],'utf8'));
+if(!Object.keys(control.inputs).some(input=>input.startsWith('node_modules/@aws-sdk/client-sesv2/'))){
+ throw Error('Missing pinned SESv2 client in the control bundle');
+}
+for(const [file,entry] of [...Object.entries(meta.outputs),...Object.entries(control.outputs)])for(const dependency of entry.imports||[]){
  if(dependency.external && (dependency.path.startsWith('.')||dependency.path.startsWith('/')))throw Error(`External local dependency in ${file}: ${dependency.path}`);
+ if(dependency.external && dependency.path==='@aws-sdk/client-sesv2')throw Error('SESv2 client resolved outside the control bundle');
 }
 JS
 (cd "$work" && zip -qr control.zip aws-control.mjs ai-commentary.mjs index.html app.js favicon.ico asr fonts photos rendition app.webmanifest icons notify)
 # Load the actual ZIP member in a fresh directory outside the checkout. No
 # provider call or network access is made by this import-only smoke check.
 mkdir "$work/extracted-smoke"
-unzip -q "$work/control.zip" ai-commentary.mjs -d "$work/extracted-smoke"
-node --input-type=module - "$work/extracted-smoke/ai-commentary.mjs" <<'JS'
+unzip -q "$work/control.zip" aws-control.mjs ai-commentary.mjs -d "$work/extracted-smoke"
+node --input-type=module - "$work/extracted-smoke/aws-control.mjs" "$work/extracted-smoke/ai-commentary.mjs" <<'JS'
 import {pathToFileURL} from 'node:url';
-const gateway=await import(pathToFileURL(process.argv[2]).href);
-if(typeof gateway.handler!=='function')throw Error('Packaged gateway handler is not exported');
+for(const path of process.argv.slice(2)){
+ const gateway=await import(pathToFileURL(path).href);
+ if(typeof gateway.handler!=='function')throw Error('Packaged gateway handler is not exported');
+}
 JS
 if [[ "$mode" == "--prepare" ]]; then
   out="${2:-$PWD/infra/aws-control-package.zip}"
@@ -109,11 +116,14 @@ if identity_file:
  params.append({'ParameterKey':'PublicIdentitySecret','ParameterValue':identity})
 elif 'PublicIdentitySecret' in previous: params.append({'ParameterKey':'PublicIdentitySecret','UsePreviousValue':True})
 elif os.environ.get('PUBLIC_CREATION_ENABLED')=='true': raise ValueError('A public identity secret file is required')
-# Notifications (ADR-123): the signing secret is read from a private file and its contact from the environment.
 # Reports and the site owner's switch (ADR-124). The owner's key is read from a private file; the addresses from the environment.
 owner_file=os.environ.get('SITE_OWNER_KEY_FILE')
 if owner_file:
- owner_key=open(owner_file).read().strip()
+ import stat
+ with os.fdopen(os.open(owner_file,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)) as f:
+  info=os.fstat(f.fileno())
+  assert stat.S_ISREG(info.st_mode) and info.st_uid==os.getuid() and stat.S_IMODE(info.st_mode)==0o600, 'A mode-600 site owner key file is required'
+  owner_key=f.read(132).strip()
  assert 43<=len(owner_key)<=128 and all(c.isascii() and (c.isalnum() or c in '_-') for c in owner_key) and owner_key!=secret, 'Invalid site owner key'
  params.append({'ParameterKey':'SiteOwnerKey','ParameterValue':owner_key})
 elif 'SiteOwnerKey' in previous: params.append({'ParameterKey':'SiteOwnerKey','UsePreviousValue':True})
@@ -121,9 +131,12 @@ for env_name,key in (('SITE_CONTACT','SiteContact'),('REPORT_EMAIL_TO','ReportEm
   ('SITE_COMPANY_NUMBER','SiteCompanyNumber'),('SITE_COMPANY_PLACE','SiteCompanyPlace'),('SITE_COMPANY_OFFICE','SiteCompanyOffice')):
  value=os.environ.get(env_name)
  if value is not None:
+  if env_name.startswith('REPORT_EMAIL_'):
+   assert value in ('','blackyt@streamit2.me'), 'Report email must use the approved mailbox'
   assert value=='' or env_name.startswith('SITE_COMPANY_') or ('@' in value and ' ' not in value and len(value)<=254), 'Invalid '+env_name
   params.append({'ParameterKey':key,'ParameterValue':value})
  elif key in previous: params.append({'ParameterKey':key,'UsePreviousValue':True})
+# Notifications (ADR-123): the signing secret is read from a private file and its contact from the environment.
 push_file=os.environ.get('PUSH_VAPID_PRIVATE_KEY_FILE')
 if push_file:
  push_key=open(push_file).read().strip();push_contact=os.environ.get('PUSH_CONTACT','')

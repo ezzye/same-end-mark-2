@@ -120,14 +120,14 @@
     "ReportEmailTo": {
       "Type": "String",
       "Default": "",
-      "MaxLength": 254,
-      "Description": "Optional address, verified with Amazon SES, that is told when a report is waiting."
+      "AllowedValues": ["", "blackyt@streamit2.me"],
+      "Description": "Verified mailbox that receives report alerts. Empty disables report email."
     },
     "ReportEmailFrom": {
       "Type": "String",
       "Default": "",
-      "MaxLength": 254,
-      "Description": "Optional sender address, verified with Amazon SES, for the report alert."
+      "AllowedValues": ["", "blackyt@streamit2.me"],
+      "Description": "Verified sender mailbox for report alerts. Empty disables report email."
     },
     "AudioDeliveryPolicyJson": {
       "Type": "String",
@@ -273,9 +273,18 @@
               "Version": "2012-10-17",
               "Statement": [
                 {
+                  "Sid": "SendReportAlertsToOwnerMailbox",
                   "Effect": "Allow",
                   "Action": "ses:SendEmail",
-                  "Resource": "*"
+                  "Resource": [
+                    {"Fn::Sub": "arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/blackyt@streamit2.me"},
+                    {"Fn::Sub": "arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/streamit2.me"}
+                  ],
+                  "Condition": {
+                    "StringEquals": {"ses:FromAddress": "blackyt@streamit2.me"},
+                    "ForAllValues:StringEquals": {"ses:Recipients": ["blackyt@streamit2.me"]},
+                    "Null": {"ses:Recipients": "false"}
+                  }
                 },
                 {
                   "Effect": "Allow",
@@ -825,6 +834,16 @@
       "Value": {
         "Fn::Sub": "wss://${WsApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}/pilot"
       }
+    }
+  },
+  "Rules": {
+    "ReportEmailAddressesPaired": {
+      "Assertions": [
+        {
+          "Assert": {"Fn::Equals": [{"Ref": "ReportEmailTo"}, {"Ref": "ReportEmailFrom"}]},
+          "AssertDescription": "Set both report email addresses to the verified mailbox or leave both empty."
+        }
+      ]
     }
   },
   "Conditions": {

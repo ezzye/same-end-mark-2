@@ -9,7 +9,7 @@ import {descriptionAllowed,validDescription} from './description-relay.mjs';
 import {makeKinesisTurnProvider} from './turn-provider.mjs';
 import {holderInventoryValid,holderLookupValid,replaceHolderInventory,holderLookupAllowed,findHolders} from './holder-directory.mjs';
 import {makeRoomDirectory,roomTitleMetadata,approvedViewer,admittedViewerSession,rememberViewerSession,
- RoomExpiredError,RoomSharingUnavailableError,viewerSharingError,isListedInvite,roomSharingMessage,reportRoomSharing,approvedRequest} from './room-directory.mjs';
+ RoomExpiredError,RoomClosedError,RoomSharingUnavailableError,viewerSharingError,isListedInvite,roomSharingMessage,reportRoomSharing,approvedRequest} from './room-directory.mjs';
 import {DIRECTORY_COVER_PATH,DIRECTORY_COVER_REQUEST_BYTES} from './directory-cover.mjs';
 import {legacyPublisherResponse} from './legacy-publisher-control.mjs';
 import {registerMemberBinding,memberBindingSnapshot} from './member-bindings.mjs';
@@ -116,7 +116,7 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
   }
   return null;
  }});
- async function mutateRoom(id,fn,directoryAction){
+ async function mutateRoom(id,fn,directoryAction,joinGuard=false){
   for(let attempt=0;attempt<ROOM_CAS_ATTEMPTS;attempt++){
    const item=await getRoom(id);
    if(!item||!available(item.data,now()))throw Error('Room unavailable');
@@ -148,6 +148,7 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
     writes.push({key,expected:previous?.version,durable:true,listedDirectory:room.listing?.listed===true,
      data:{roomId:id,sourceKey:room.sourceKey,...directoryState(room)}});
    }
+   if(joinGuard)writes.push(await roomAdmissionCondition(id));
    if(await store.transact(writes))return {room,result};
   }
   throw Error('Concurrent room update');
@@ -186,11 +187,22 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
  }, programmeLookup);
  // Small shared records, such as planned rooms, sit beside the rooms in the same table and expire by its TTL.
  const writeNotes=ops=>store.transact(ops.map(op=>({...op,key:'NOTE#'+op.key})));
- const notes={get:key=>store.get('NOTE#'+key),put:(key,data,expected,expiresAtMs)=>writeNotes([{key,expected,data,expiresAtMs}])};
- const planNotes={get:notes.get,transact:writeNotes};
+ const notes={get:key=>store.get('NOTE#'+key),transact:writeNotes,put:(key,data,expected,expiresAtMs)=>writeNotes([{key,expected,data,expiresAtMs}])};
  // Reports and the site owner's switch (ADR-124).
- const safety=makeSiteSafety({notes,now,ownerKey,alert:reportAlert,read:async id=>(await getRoom(id))?.data});
- const directory=makeRoomDirectory({safety,pushRelay,notes,planNotes,now,directSecret:secret,hostAuthorised:(r,t)=>equal(t,r.hostHash),viewerAuthorised:(r,t)=>equal(t,r.viewerHash),read:async id=>(await getRoom(id))?.data,
+ const safety=makeSiteSafety({notes,now,ownerKey,alert:reportAlert,read:async id=>{
+  if(!keyForRoom(id))return null;
+  const room=(await readRoomRoot(id))?.data;
+  if(room?.started&&available(room,now()))return room;
+  if(!standaloneRoomId(id))return null;
+  const saved=(await store.get(pageDirectoryKey(id)))?.data;
+  return saved?.roomId===id&&saved.listing?.listed===true?saved:null;
+ }});
+ async function roomAdmissionCondition(id){
+  const condition=await safety.admissionCondition(id);
+  if(!condition)throw new RoomClosedError();
+  return {...condition,key:'NOTE#'+condition.key};
+ }
+ const directory=makeRoomDirectory({safety,pushRelay,notes,planNotes:notes,now,directSecret:secret,hostAuthorised:(r,t)=>equal(t,r.hostHash),viewerAuthorised:(r,t)=>equal(t,r.viewerHash),read:async id=>(await getRoom(id))?.data,
   // Membership snapshots keep the host inline even when viewer records spill
   // to pages, so a cover read does not need to hydrate the viewer list.
   readCoverRoom:async id=>(await readRoomRoot(id))?.data,
@@ -327,7 +339,7 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
   if(path==='/api/directory'&&['GET','POST'].includes(method)){const result=await directory(method,body,event.queryStringParameters?.includeAway==='1');return answer(result.status,result.data);}
   if(method==='GET'&&path==='/health')return answer(200,{ok:true,mediaServer:false});
   // Cached clients require maxPeers to parse config; admission has no such cap.
-  if(method==='GET'&&path==='/api/config')return answer(200,{testMode:false,screenVisionAvailable:false,...(safety?.hasOwner?{ownerPage:1}:{}),...(contact?{contact}:{}),...(company?{company}:{}),...(pushRelay?{pushKey:pushRelay.publicKey}:{}),deliveryPolicy,audioDeliveryPolicy,...(mediaLadder?{mediaLadder:mediaLadder.config}:{}),...(holderLookup?{holderLookup:1}:{}),...(renditionAssets?{renditionWorker:renditionAssets.asset}:{}),publicCreation:admission.enabled,signalUrl,socketAuth:'ticket',viewerResume:true,persistentPages:1,roomSharing:1,roomAwayListing:1,directoryCover:1,memberHistory:1,roomChatVersion:1,chatRoomProfile:CHAT_ROOM_PROFILE,roomLifetimeHours:DAY_ROOM_HOURS,maxPeers:8,membershipPages:1,...(ai?{commentary:ai}:{})});
+  if(method==='GET'&&path==='/api/config')return answer(200,{testMode:false,screenVisionAvailable:false,...(safety?{report:1}:{}),...(safety?.hasOwner?{ownerPage:1}:{}),...(contact?{contact}:{}),...(company?{company}:{}),...(pushRelay?{pushKey:pushRelay.publicKey}:{}),deliveryPolicy,audioDeliveryPolicy,...(mediaLadder?{mediaLadder:mediaLadder.config}:{}),...(holderLookup?{holderLookup:1}:{}),...(renditionAssets?{renditionWorker:renditionAssets.asset}:{}),publicCreation:admission.enabled,signalUrl,socketAuth:'ticket',viewerResume:true,persistentPages:1,roomSharing:1,roomAwayListing:1,directoryCover:1,memberHistory:1,roomChatVersion:1,chatRoomProfile:CHAT_ROOM_PROFILE,roomLifetimeHours:DAY_ROOM_HOURS,maxPeers:8,membershipPages:1,...(ai?{commentary:ai}:{})});
   if(method==='GET'&&(path==='/'||path==='/app.js')){const data=await readAsset(path);return answer(200,data,{'Content-Type':path==='/'?'text/html; charset=utf-8':'text/javascript; charset=utf-8'});}
   const rendition=path===renditionAssets?.asset.path?renditionAssets:path===previousRenditionAsset?.asset.path?previousRenditionAsset:undefined;
   if(method==='GET'&&rendition)return {...answer(200,rendition.bytes.toString('base64'),{'Content-Type':rendition.asset.mime,'Cache-Control':'public, max-age=31536000, immutable'}),isBase64Encoded:true};
@@ -383,7 +395,6 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
    return answer(429,{error:'Room creation is busy. Please try again later.'});
   }
   if(method==='POST'&&path==='/api/socket-ticket'){
-   if(typeof body?.roomId==='string'&&await directory.closed(body.roomId))return answer(403,{error:'This room has been closed by the site owner'});
    if(!(exact(body,['roomId','token','sourceKey','forwarding','viewerSessionKey','roomChatVersion','resume','membershipPages'])&&body.profile===undefined||joinV2(body,['roomId','token','sourceKey','forwarding','profile'],['viewerSessionKey','roomChatVersion','resume','membershipPages']))||(body.membershipPages!==undefined&&body.membershipPages!==1)||(body.resume!==undefined&&typeof body.resume!=='boolean')||(body.roomChatVersion!==undefined&&body.roomChatVersion!==1)||(body.profile===CHAT_ROOM_PROFILE&&body.roomChatVersion!==1)||(body.viewerSessionKey!==undefined&&!safeKey(body.viewerSessionKey))||!safeKey(body.sourceKey)||body.profile===PROFILE_V2&&typeof body.forwarding!=='boolean'||typeof body.token!=='string')return answer(400,{error:'Invalid join'});
    let probed=false;
    for(let attempt=0;attempt<8;attempt++){
@@ -401,12 +412,15 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
      if(error)return answer(error.status,{code:error.code,error:error.message});
     }
     if(sessionHash&&role!=='viewer')return answer(403,{error:'Join unavailable'});const matches=sessionHash?Object.entries(room.members).filter(([,m])=>m.role==='viewer'&&m.sessionHash===sessionHash):[];if(matches.length>1)return answer(403,{error:'Join unavailable'});const previous=matches[0];if(!role)return answer(403,{error:'Join unavailable'});let previousConnection;if(previous){previousConnection=await store.get(`CONN#${previous[0]}`);if(!previousConnection||previousConnection.data.roomId!==room.roomId||previousConnection.data.memberId!==previous[1].id||previousConnection.data.sessionHash!==sessionHash)return answer(403,{error:'Join unavailable'});}const host=role==='host'&&Object.entries(room.members).find(([,m])=>m.role==='host'&&(m.ready||m.joinedAt+10000>at));
+    let admissionCondition;
+    try{admissionCondition=await roomAdmissionCondition(room.roomId);}
+    catch(error){if(error instanceof RoomClosedError)return answer(error.status,{error:error.message,code:error.code});throw error;}
     if(host){
      if(room.profile!==CHAT_ROOM_PROFILE)return answer(403,{error:'Join unavailable'});
      const ownerActive=()=>answer(403,{error:'Your room is open in another tab. Close that tab and try again.',code:'owner-active'});
      if(probed||room.hostProbeUntil>at||!host[1].ready)return ownerActive();
      room.hostProbeUntil=at+10000;
-     if(!await store.transact(roomWrite(item,room)))continue;
+     if(!await store.transact([...roomWrite(item,room),admissionCondition]))continue;
      probed=true;
      const [id,member]=host,c=await store.get(`CONN#${id}`);
      if(c?.data.roomId===room.roomId&&c.data.memberId===member.id&&await boundedPost(id,{type:'pong'})==='gone'){
@@ -418,7 +432,7 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
     const windowStart=room.ticketWindowStart||now();if(now()-windowStart>=10000){room.ticketWindowStart=now();room.ticketCount=0;}else room.ticketWindowStart=windowStart;
     if((room.ticketCount||0)>=16)return answer(429,{error:'Please retry later'});room.ticketCount=(room.ticketCount||0)+1;
     const ticket=random(32),expiresAtMs=Math.min(now()+10000,room.expiresAtMs);const data={roomId:room.roomId,role,sourceKey:room.sourceKey,...(room.profile?{profile:room.profile}:{}),forwarding:role==='host'||body.forwarding===true,...(body.roomChatVersion===1?{roomChatVersion:1}:{}),origin:h.origin,expiresAtMs,...(body.membershipPages===1?{membershipPages:1}:{}),...(body.resume!==undefined?{resume:body.resume}:{}),...(sessionHash?{sessionHash,previous:previous?{connectionId:previous[0],memberId:previous[1].id}:null}:{})};
-    if(await store.transact([...roomWrite(item,room),{key:`TICKET#${hash(ticket)}`,expected:undefined,data,expiresAtMs},...(previousConnection?[{key:`CONN#${previous[0]}`,expected:previousConnection.version,check:true}]:[])]))return answer(200,{ticket});
+    if(await store.transact([...roomWrite(item,room),{key:`TICKET#${hash(ticket)}`,expected:undefined,data,expiresAtMs},admissionCondition,...(previousConnection?[{key:`CONN#${previous[0]}`,expected:previousConnection.version,check:true}]:[])]))return answer(200,{ticket});
    }return answer(503,{error:'Please retry'});
   }
   return answer(404,{error:'Not found'});
@@ -446,7 +460,10 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
    const member={id:random(12),role:info.role,forwarding:info.forwarding,...(info.roomChatVersion===1?{roomChatVersion:1}:{}),ready:false,joinedAt:now(),...(info.membershipPages===1?{membershipPages:1}:{}),...(info.sessionHash?{sessionHash:info.sessionHash}:{})};room.members[id]=member;
    const data={roomId:room.roomId,role:info.role,sourceKey:info.sourceKey,...(info.profile?{profile:info.profile}:{}),memberId:member.id,...(info.roomChatVersion===1?{roomChatVersion:1}:{}),expiresAtMs:room.expiresAtMs,...(info.resume!==undefined?{resume:info.resume}:{}),...(info.sessionHash?{sessionHash:info.sessionHash}:{})};
    const removed=[...stale.filter(x=>x.connection).map(x=>({key:`CONN#${x.id}`,expected:x.connection.version,remove:true})),...(replaced?[{key:`CONN#${replaced.id}`,expected:replaced.connection.version,remove:true}]:[])];
-   if(await store.transact([{key:tk,expected:claim.version,remove:true},...roomWrite(item,room),{key:`CONN#${id}`,expected:undefined,data,expiresAtMs:room.expiresAtMs},...removed])){
+   let admissionCondition;
+   try{admissionCondition=await roomAdmissionCondition(room.roomId);}
+   catch(error){if(error instanceof RoomClosedError)return response(403,'Denied');throw error;}
+   if(await store.transact([{key:tk,expected:claim.version,remove:true},...roomWrite(item,room),{key:`CONN#${id}`,expected:undefined,data,expiresAtMs:room.expiresAtMs},admissionCondition,...removed])){
     if(replaced?.member.ready)await broadcast(room,{type:'peer-left',id:replaced.member.id,revision:room.membershipRevision},id);
     await Promise.all([...stale.map(x=>x.id),...(replaced?[replaced.id]:[])].map(x=>disconnect(x).catch(()=>{})));
     return response(200,'',{'Sec-WebSocket-Protocol':'semk2'});
@@ -469,6 +486,7 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
    // Resolve TURN before making a page guest visible. The latest room CAS will
    // recheck the grant if the owner withdraws it while TURN is being prepared.
    if(pageViewer&&!viewerAllowed(item.data,current))throw Error('invalid credentials');
+   if(pageViewer&&await safety.closed(conn.data.roomId))throw new RoomClosedError();
    const pageTurn=pageViewer?await readTurn():null;
    const {room}=await mutateRoom(conn.data.roomId,r=>{
     const member=r.members[id];
@@ -483,7 +501,7 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
     if(member.role==='viewer')rememberViewerSession(r,member.sessionHash,m.token);
     r.membershipRevision=(r.membershipRevision||0)+1;
     if(member.role==='host'){r.started=true;r.pendingUntil=null;if(r.profile===CHAT_ROOM_PROFILE)r.lastHostId=member.id;}
-   });
+   },undefined,true);
    const turn=pageViewer?pageTurn:await readTurn();
    const activeConn=await store.get(`CONN#${id}`),active=await getRoom(room.roomId);
    if(!active||!available(active.data,now())||active.data.members[id]?.id!==current.id||!active.data.members[id]?.ready||activeConn?.data.memberId!==current.id)return response(403,'Denied');
@@ -578,8 +596,8 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
     }
    }else throw Error('operation denied');
    return response(200,'');
-  }catch(error){await send(id,error instanceof RoomSharingUnavailableError||error instanceof RoomExpiredError?
-   {type:'error',message:error.message,code:error.code}:{type:'error',message:'Control request rejected'}).catch(()=>{});await disconnect(id).catch(()=>{});await removeConnection(id);return response(error instanceof RoomSharingUnavailableError||error instanceof RoomExpiredError?error.status:403,'Rejected');}}
+  }catch(error){await send(id,error instanceof RoomSharingUnavailableError||error instanceof RoomExpiredError||error instanceof RoomClosedError?
+   {type:'error',message:error.message,code:error.code}:{type:'error',message:'Control request rejected'}).catch(()=>{});await disconnect(id).catch(()=>{});await removeConnection(id);return response(error instanceof RoomSharingUnavailableError||error instanceof RoomExpiredError||error instanceof RoomClosedError?error.status:403,'Rejected');}}
  return async event=>{try{if(event.requestContext?.http)return await http(event);const route=event.requestContext?.routeKey;if(route==='$connect')return await connect(event);if(route==='$disconnect'){await removeConnection(event.requestContext.connectionId);return response(200,'');}if(route==='$default')return await message(event);return response(400,{error:'Request rejected'});}catch{return response(500,{error:'Request unavailable'});}};
 }
 

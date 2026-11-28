@@ -4,6 +4,10 @@ export class RoomExpiredError extends Error {
  constructor(){super('This room has ended.');this.code=RoomExpiredError.code;this.status=410;}
 }
 
+export class RoomClosedError extends Error {
+ constructor(){super('This room has been closed by the site owner');this.code='room-unavailable';this.status=403;}
+}
+
 export class RoomCapacityError extends Error { constructor(){super('This room is full. Try again when someone leaves.');this.name='RoomCapacityError';} }
 import {pushEndpoint} from './push-relay.mjs';
 import {ECDH,createHash,createHmac,createPublicKey,randomBytes,verify as verifySignature} from 'node:crypto';
@@ -14,7 +18,6 @@ const digest=s=>createHash('sha256').update(s).digest('hex');
 const text=(s,n)=>typeof s==='string'&&s.trim().length>0&&s.length<=n&&!/[\x00-\x1f\x7f]/.test(s);
 // The directory carries the owner's public keys and room-bound proof. Browsers verify it before sealing
 // requester identity to the advertised owner or using a saved follow (ADR-119).
-const personKey=s=>typeof s==='string'&&/^[A-Za-z0-9_-]{43}$/.test(s);
 const sealKey=s=>typeof s==='string'&&/^[A-Za-z0-9_-]{87}$/.test(s);
 const signature=s=>typeof s==='string'&&/^[A-Za-z0-9_-]{86}$/.test(s);
 const ED25519_SPKI=Buffer.from('302a300506032b6570032100','hex');
@@ -146,7 +149,11 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
  // The site owner's switch (ADR-124). With none, nothing is held off.
  const open={rooms:{},keys:{}};
  const siteState=()=>safety?safety.state():open;
- const heldOff=(site,room)=>!!site.rooms[room.roomId]||!!site.keys[room.listing?.person??room.followers?.person];
+ const roomOff=(site,id)=>safety?.roomOff(site,id)??false;
+ const roomClosed=(site,id)=>safety?.roomClosed(site,id)??false;
+ const refused=(site,person)=>safety?.refused(site,person)??false;
+ const refusedOwner=(site,room)=>[room.listing?.person,room.directoryPerson,room.followers?.person].some(person=>refused(site,person));
+ const heldOff=(site,room)=>roomOff(site,room.roomId)||refusedOwner(site,room);
  // Planned rooms are small public cards, each signed by the person planning it (ADR-121). One bounded record holds them all.
  const currentPlans=(item,at=now())=>(Array.isArray(item?.data?.plans)?item.data.plans:[])
   .filter(plan=>planShape(plan)&&plan.atMs+PLAN_LIMITS.keptMs>at);
@@ -190,7 +197,7 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
   }else{
    const plan=body.plan;
    if(!planShape(plan))throw Error('Add a title and a time');
-   if((await siteState()).keys[plan.person])throw Error('This room cannot be shown on Home. See the House rules.');
+   if(refused(await siteState(),plan.person))throw Error('This room cannot be shown on Home. See the House rules.');
    if(!signedBy(plan.person,plan.proof,planWords(plan)))throw Error('Invalid plan');
    await changePlans(plan,'plan');
   }
@@ -287,7 +294,7 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
      });
     }
     // A coordinator that keeps planned rooms says so by sending the list, even when it is empty.
-    const plans=planNotes?currentPlans(await planNotes.get('PLANS').catch(()=>null)).filter(plan=>!site.keys[plan.person]).map(publicPlan).sort((a,b)=>a.atMs-b.atMs):undefined;
+    const plans=planNotes?currentPlans(await planNotes.get('PLANS').catch(()=>null)).filter(plan=>!refused(site,plan.person)).map(publicPlan).sort((a,b)=>a.atMs-b.atMs):undefined;
     return {status:200,data:{rooms,...(plans?{plans}:{}),...(notes?{followers:1}:{}),...(safety?{report:1}:{})}};
    }
    if(method==='POST'&&body&&typeof body==='object'&&(body.action==='plan'||body.action==='unplan'))return await planned(body);
@@ -298,14 +305,18 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
    }
    if(!body||typeof body!=='object'||Array.isArray(body)||typeof body.roomId!=='string'||
     (body.action==='cover-publish'?method!=='COVER-POST':method!=='POST'))return {status:400,data:{error:'Invalid directory request'}};
-   if(body.action==='direct-resolve')return await resolveDirectLink(body);
+   const site=await siteState();
+   if(body.action==='direct-resolve'){
+    if(roomClosed(site,body.roomId))throw new RoomClosedError();
+    return await resolveDirectLink(body);
+   }
    if(body.action==='cover-status'){
+    if(roomClosed(site,body.roomId))throw new RoomClosedError();
     const room=await readCoverRoom(body.roomId);
     if(!unexpiredStarted(room,now())||!hostAuthorised(room,body.hostToken))throw Error('Host approval required');
     return {status:200,data:coverState(room)};
    }
    let result,ownerRoom,push;
-   const site=await siteState();
    const apply=(r,writeCover)=>{
     ownerRoom=undefined;push=undefined;
     const directAction=['direct-create','direct-revoke','direct-enable','direct-status'].includes(body.action);
@@ -317,9 +328,11 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
     if(!(guestRequest&&r.pageOffline)&&!(mayBeAway?unexpiredStarted(r,at):active(r,at)))throw Error('This room is no longer available');
     const host=!r.pageOffline&&hostAuthorised(r,body.hostToken);
     // The site owner's switch: a closed room does nothing more here, and a room held off or a refused key lists nothing.
-    if(site.rooms[r.roomId]?.closed&&!unlist)throw Error('This room has been closed by the site owner');
-    if(((body.action==='listing'&&body.listed===true)||body.action==='followers')&&(site.keys[body.person]||(body.action==='listing'&&site.rooms[r.roomId])))
+    if(roomClosed(site,r.roomId)&&!unlist)throw new RoomClosedError();
+    const publishingFollowers=body.action==='followers'&&Array.isArray(body.handles)&&body.handles.length>0;
+    if((body.action==='listing'&&body.listed===true||publishingFollowers)&&(heldOff(site,r)||refused(site,body.person)))
      throw Error('This room cannot be shown on Home. See the House rules.');
+    if(body.action==='cover-publish'&&heldOff(site,r))throw Error('This cover is no longer available');
     r.directoryRequests ||= [];
     if(body.action==='direct-create'){
      if(r.directDisabled===true)throw Error('Shared room links are disabled by the host');
@@ -350,8 +363,12 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
      }
      if(typeof body.listed!=='boolean'||body.listed&&(!text(body.title,80)||!text(body.description,400)||!text(body.host,60)))throw Error('Add a title, description and host name');
      if(body.coverEnabled!==undefined&&typeof body.coverEnabled!=='boolean')throw Error('Invalid cover setting');
-     if((body.person!==undefined||body.personSeal!==undefined||body.personProof!==undefined)&&!(body.listed&&personKey(body.person)&&sealKey(body.personSeal)&&signature(body.personProof)))throw Error('Invalid owner identity');
+     if((body.person!==undefined||body.personSeal!==undefined||body.personProof!==undefined)&&
+        !(body.listed&&canonicalBytes(body.person,32)&&realSealingKey(body.personSeal)&&canonicalBytes(body.personProof,64)&&
+        signedBy(body.person,body.personProof,ownerWords(r.roomId,body.personSeal))))throw Error('Invalid owner identity');
      const listing=body.listed?{listed:true,title:body.title.trim(),description:body.description.trim(),host:body.host.trim(),...(body.openDirect===true?{directConsent:true}:{}),...(body.person?{person:body.person,personSeal:body.personSeal,personProof:body.personProof}:{})}:{listed:false};
+     // Keep the room's last identified owner through unlisting and updates from older pages.
+     r.directoryPerson=listing.person??r.directoryPerson??r.listing?.person;
      if(listing.listed){
       setRoomTitle(r,listing.title);
       // A title edit or the first identity added to a legacy listing preserves existing admission and cover state.
@@ -377,6 +394,7 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
      if(!host)throw Error('Host approval required');
      if(!notes)throw Error('Rooms for followers are not available');
      if(Array.isArray(body.handles)&&body.handles.length===0){
+      r.directoryPerson??=r.followers?.person;
       delete r.followers;
       r.directoryRequests=r.directoryRequests.filter(request=>!request.followerHandle);
       result={saved:true};
@@ -392,6 +410,7 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
      // Dropped receipts must stay withdrawn if their handle is published again later.
      const prior=followerPublication(r,at);
      r.followers={person:body.person,personSeal:body.personSeal,personProof:body.personProof,host:body.host.trim(),handles,expiresAtMs};
+     r.directoryPerson=body.person;
      r.directoryRequests=r.directoryRequests.filter(request=>!request.followerHandle||
       prior?.person===body.person&&currentRequest(r,request,at));
      result={saved:true};
@@ -498,17 +517,21 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
     }
    }
    return {status:200,data:result};
-  }catch(e){return {status:400,data:{error:e.message||'Room unavailable'}};}
+  }catch(e){return {status:e instanceof RoomClosedError?e.status:400,data:{error:e.message||'Room unavailable'}};}
  }
  /** True when the site owner closed this room: the door that hands out connections asks before letting anyone in. */
  directory.closed=async roomId=>!!safety&&safety.closed(roomId);
  directory.readCover=async (roomId,revision)=>{
   if(!standaloneRoomId(roomId)||!validCoverRevision(revision))return;
-  if(publicCoverRevision(await readCoverRoom(roomId),now())!==revision)return;
+  const [room,site]=await Promise.all([readCoverRoom(roomId),siteState()]);
+  if(!room||heldOff(site,room)||publicCoverRevision(room,now())!==revision)return;
   const jpegBase64=await readCoverBytes(roomId,revision);
   // A listing may have become private or received a replacement while bytes
   // were being fetched. Check the current room record again before serving.
-  if(jpegBase64&&publicCoverRevision(await readCoverRoom(roomId),now())===revision)return jpegBase64;
+  if(jpegBase64){
+   const [current,site]=await Promise.all([readCoverRoom(roomId),siteState()]);
+   if(current&&!heldOff(site,current)&&publicCoverRevision(current,now())===revision)return jpegBase64;
+  }
  };
  return directory;
 }

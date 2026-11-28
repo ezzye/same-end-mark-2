@@ -114,7 +114,9 @@ try {
   await form.locator('#report-note').fill('Synthetic check note');
   await shot(visitor,'phone-3-report');
   await form.getByRole('button',{name:'Send report',exact:true}).click();
-  await form.getByText('Sent to the site owner. Thank you.',{exact:true}).waitFor(wait);
+  await form.locator('#moderation-report-status').waitFor();
+  await visitor.waitForFunction(() => { const t=document.querySelector('#moderation-report-status')?.textContent; return !!t && t !== 'Sending…'; },null,wait);
+  assert.equal(await form.locator('#moderation-report-status').textContent(),'Sent to the site owner. Thank you.');
   await form.getByRole('button',{name:'Close',exact:true}).click();
 
   at('a visitor reports a post from inside a room');
@@ -132,11 +134,14 @@ try {
   await form.getByRole('button',{name:'Close',exact:true}).click();
   await tab(visitor,'people').click();
   await visitor.getByRole('button',{name:'Report this room',exact:true}).waitFor();
+  await visitor.getByRole('button',{name:'Report this room',exact:true}).click();
+  await form.getByRole('heading',{name:'Report Quiz hour',exact:true}).waitFor();
+  await form.getByRole('button',{name:'Close',exact:true}).click();
   await bounded(Promise.all(reads.slice()),'collecting replies');
   const sent = calls.filter(call => call.body.action === 'report');
   assert.deepEqual(sent.map(call => [call.who,call.status,call.body.kind,call.body.reason]),[['visitor',200,'room','threat'],['visitor',200,'post','other']]);
   assert.equal(JSON.stringify(sent).includes('Synthetic chat line'),false,'A report never carries what was posted');
-  assert.match(sent[1].body.post,/^[A-Za-z0-9_.:-]{1,80}$/);
+  assert.match(sent[1].body.post,/^text\..+$/,'Chat report identifies its type and displayed time without content');
   assert.deepEqual(alerts,[{reason:'threat'}],'One alert, with the reason only');
   report.checked.push('A visitor reported a room from its card on Home and a chat post from inside another room. Each report held the room and a reason; the post report held no words from the post. One alert was raised, carrying the reason only.');
 
@@ -153,6 +158,7 @@ try {
   await page.getByRole('button',{name:'Open',exact:true}).click();
   const reports = page.locator('.owner-report');
   await reports.first().waitFor(wait);
+  assert.equal(await desk.evaluate(secret => JSON.stringify({local:Object.entries(localStorage),session:Object.entries(sessionStorage),url:location.href}).includes(secret), ownerKey),false,'Owner key stays out of URL and browser storage');
   assert.equal(await reports.count(),2);
   const film = reports.filter({hasText:'Film night'});
   await film.getByText('Threats, harassment or bullying',{exact:true}).waitFor();
@@ -199,9 +205,15 @@ try {
   assert.ok(calls.filter(call => String(call.body.action).startsWith('owner-')).every(call => call.who === 'site owner'),'Only the site owner used the switch');
   assert.equal(calls.some(call => call.who !== 'site owner' && call.raw.includes('Synthetic check note')),false,'Nobody else is sent a report');
   report.checked.push('Allow again undid the refusal and the hold, and Dismiss cleared both reports. No report was sent to anyone but the site owner.');
+  await page.getByRole('button',{name:'Close',exact:true}).click();
+  await desk.getByRole('button',{name:'About',exact:true}).click();
+  await desk.locator('#about-dialog').getByRole('button',{name:'Site owner',exact:true}).click();
+  assert.equal(await page.locator('#owner-form').isVisible(),true,'Closing the owner page forgets its key');
+  assert.equal(await page.locator('#owner-key').inputValue(),'');
+  report.checked.push('The owner key was absent from URL and browser storage, and reopening the owner page required it again.');
   report.passed = true;
 } catch (error) {
-  report.failure = {stage,message:String(error?.message || error).split('\n')[0].slice(0,300)};
+  report.failure = {stage,message:String(error?.message || error).split('\n')[0].slice(0,300), actions:calls.map(call => ({action:call.body.action,status:call.status}))};
 } finally {
   if (service.server.listening) await bounded(service.close(),'closing the coordinator').catch(() => {});
   if (browser) await bounded(browser.close(),'closing the browser').catch(() => {});
