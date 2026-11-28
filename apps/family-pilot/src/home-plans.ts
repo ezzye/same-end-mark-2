@@ -6,7 +6,7 @@ export const plansCopy = {
   badge: 'Planned',
   remind: 'Remind me',
   reminding: 'Reminder set',
-  remindHow: 'When this room opens it will be at the top of Home in this browser.',
+  remindHow: 'When a room with this title opens, it will be at the top of Home in this browser.',
   takeDown: 'Take down',
   by: (host:string, followed:boolean, mine:boolean) => mine ? 'Your room' : (followed ? 'You follow ' : 'Hosted by ') + host,
   zone: (zone:string) => `Times are in ${zone.replaceAll('_', ' ')}. You can change the time zone under People.`,
@@ -180,10 +180,14 @@ export function createHomePlans(options:PlansOptions) {
     },
     /** Draws again after the time zone or the lists of people change. */
     redraw() { prepareForm(); draw(); },
-    /** True from half an hour before a room this person asked to be reminded of, for a day. */
-    reminded(owner:unknown) {
+    /** Match an extant, verified plan to its verified owner and room title. */
+    reminded(owner:unknown, title:unknown) {
       const time = now();
-      return typeof owner === 'string' && reminders.some(row => row.person === owner && time >= row.atMs - EARLY_MS && time < row.atMs + DAY_MS);
+      const normal = (value:string) => value.normalize('NFKC').replace(/\s+/g, ' ').trim().toLocaleLowerCase('en-US');
+      return typeof owner === 'string' && typeof title === 'string' && shown.some(plan =>
+        plan.person === owner && normal(plan.title) === normal(title) && !options.follows?.has('blocked', owner) &&
+        reminders.some(row => row.person === owner && row.id === plan.id) &&
+        time >= plan.atMs - EARLY_MS && time < plan.atMs + DAY_MS);
     },
   };
 }

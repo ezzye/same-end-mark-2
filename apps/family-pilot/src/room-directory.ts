@@ -96,7 +96,7 @@ type DirectoryOptions={
  /** Takes an owner looking at Home back to the room they are hosting. */
  resumeOwn?:()=>void;
  /** Planned rooms, when this Home shows them (ADR-121). */
- plans?:{show(plans:unknown):Promise<void>;reminded(owner:unknown):boolean};
+ plans?:{show(plans:unknown):Promise<void>;reminded(owner:unknown,title:unknown):boolean};
  canAutoJoin?:(roomId:string)=>Promise<boolean>;
  invitation?:()=>string;
  requestsChanged?:(waiting:number)=>void;
@@ -136,7 +136,7 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
   for(const owner of owners.values())if(follows?.has('following',owner.key))void follows.setSeal?.('following',owner.key,owner.seal);
  }
  const followsOwner=(roomId:string)=>!!follows?.has('following',owners.get(roomId)?.key);
- const remindedOf=(roomId:string)=>!!plans?.reminded(owners.get(roomId)?.key);
+ const remindedOf=(room:ListedRoom)=>!!plans?.reminded(owners.get(room.roomId)?.key,room.title);
  // The people this browser's person follows, across the top of Home. Pressing one goes to their room's card.
  const peopleRow=document.getElementById('home-people');
  const drawPeople=peopleRow?createHomePeople(peopleRow,person=>{
@@ -330,7 +330,7 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
    if (now - updated >= COUNT_FRESHNESS_MS || (room.expiresAtMs && now >= room.expiresAtMs)) {
     visible.present = false;
     disposeCover(visible);
-    metadata.textContent = roomMetadata({...room, participants: NaN}, followsOwner(room.roomId), remindedOf(room.roomId));
+    metadata.textContent = roomMetadata({...room, participants: NaN}, followsOwner(room.roomId), remindedOf(room));
    }
   }
  }
@@ -357,7 +357,7 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
    visible.present = !!next;
    visible.room = next ?? {...visible.room, participants: NaN};
    visible.updated = Date.now();
-   visible.metadata.textContent = roomMetadata(visible.room, followsOwner(id), remindedOf(id));
+   visible.metadata.textContent = roomMetadata(visible.room, followsOwner(id), remindedOf(visible.room));
    visible.visual.setAttribute('data-state',roomState(visible.room));
    visible.title.textContent = visible.room.title;
    showEmblem(visible.visual,visible.room.title);
@@ -448,13 +448,13 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
    if (!stillNeeded()) return;
    // A room for followers is shown only when its owner proved it and this person follows them.
    const listed=everyRoom.filter(room=>!room.forFollowers||followsOwner(room.roomId));
+   await plans?.show(route.kind==='none'?data.plans:undefined);
+   if (!stillNeeded()) return;
    const target=route.kind==='target'?listed.find(room=>room.roomId===route.roomId):undefined;
    const rooms=route.kind==='invalid'?[]:target&&!target.availability?[target]:
-    [...listed].sort((a,b)=>roomRank(a,target,followsOwner(a.roomId),remindedOf(a.roomId))-roomRank(b,target,followsOwner(b.roomId),remindedOf(b.roomId)));
-   // A direct room link can narrow the visible cards; point the people row only
-   // at cards that actually exist in this view.
+    [...listed].sort((a,b)=>roomRank(a,target,followsOwner(a.roomId),remindedOf(a))-roomRank(b,target,followsOwner(b.roomId),remindedOf(b)));
+   // Point the people row only at cards available in the current directory view.
    showPeople(rooms);
-   void plans?.show(route.kind==='none'?data.plans:undefined);
    const status=el('directory-status');
    if(route.kind==='invalid')status.textContent='This room link is invalid.';
    else if(route.kind==='target'&&!target)status.textContent=rooms.length
@@ -499,7 +499,7 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
  function renderRoom(room: ListedRoom, isTarget = false) {
   const card=node('article');
   card.className='directory-card directory-room-card';
-  const metadata=node('p',roomMetadata(room,followsOwner(room.roomId),remindedOf(room.roomId)));
+  const metadata=node('p',roomMetadata(room,followsOwner(room.roomId),remindedOf(room)));
   metadata.className='directory-room-presence';
   const title=node('h3',room.title), description=node('p',room.description);
   title.tabIndex=-1;

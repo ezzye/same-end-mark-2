@@ -154,12 +154,12 @@ try {
   const london = new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/London',dateStyle:'short',timeStyle:'short'}).format(startsAt).replace(' ','T');
   await owner.locator('#plan-room summary').click();
   await owner.getByText('Times are in Europe/London. You can change the time zone under People.',{exact:true}).waitFor();
-  await owner.locator('#plan-title').fill('Film night');
+  await owner.locator('#plan-title').fill('Home check one');
   await owner.locator('#plan-when').fill(london);
   await owner.getByRole('button',{name:'Put it on Home',exact:true}).click();
   await owner.getByText('It is on Home.',{exact:true}).waitFor(wait);
-  await plan(owner,'Film night').getByText('Your room · '+said(startsAt,'Europe/London','en-GB'),{exact:true}).waitFor(wait);
-  await plan(owner,'Film night').getByRole('button',{name:'Take down',exact:true}).waitFor();
+  await plan(owner,'Home check one').getByText('Your room · '+said(startsAt,'Europe/London','en-GB'),{exact:true}).waitFor(wait);
+  await plan(owner,'Home check one').getByRole('button',{name:'Take down',exact:true}).waitFor();
   await shot(owner,'phone-3-planned-by-owner');
   await own.getByRole('button',{name:'Back to your room',exact:true}).click();
   await owner.locator('#room-home-dialog').waitFor({state:'hidden'});
@@ -167,7 +167,7 @@ try {
 
   at('the follower reads the time in New York, then Tokyo');
   await refresh(visitor);
-  const planned = plan(visitor,'Film night');
+  const planned = plan(visitor,'Home check one');
   await planned.getByText('You follow Ada · '+said(startsAt,'America/New_York','en-GB'),{exact:true}).waitFor(wait);
   assert.equal(await planned.locator('.directory-plan-badge').textContent(),'Planned');
   assert.notEqual(said(startsAt,'America/New_York','en-GB'),said(startsAt,'Europe/London','en-GB'));
@@ -180,20 +180,20 @@ try {
   await tab(visitor,'home').click();
   await planned.getByText('You follow Ada · '+said(startsAt,'Asia/Tokyo','en-GB'),{exact:true}).waitFor(wait);
   await visitor.reload();
-  await plan(visitor,'Film night').getByText('You follow Ada · '+said(startsAt,'Asia/Tokyo','en-GB'),{exact:true}).waitFor(wait);
+  await plan(visitor,'Home check one').getByText('You follow Ada · '+said(startsAt,'Asia/Tokyo','en-GB'),{exact:true}).waitFor(wait);
   report.checked.push('The same planned room read as London time for the owner, New York time for the follower, then Tokyo time once the follower chose that zone under People, and still after a reload.');
 
   at('Remind me');
-  const remind = plan(visitor,'Film night').getByRole('button',{name:'Remind me',exact:true});
+  const remind = plan(visitor,'Home check one').getByRole('button',{name:'Remind me',exact:true});
   assert.equal(await remind.getAttribute('aria-pressed'),'false');
   await remind.click();
-  await plan(visitor,'Film night').getByRole('button',{name:'Reminder set',exact:true}).waitFor();
-  await plan(visitor,'Film night').getByText('When this room opens it will be at the top of Home in this browser.',{exact:true}).waitFor();
+  await plan(visitor,'Home check one').getByRole('button',{name:'Reminder set',exact:true}).waitFor();
+  await plan(visitor,'Home check one').getByText('When a room with this title opens, it will be at the top of Home in this browser.',{exact:true}).waitFor();
   await card(visitor,'Home check one').getByText(/^You asked for a reminder · You follow Ada · /).waitFor(wait);
   assert.equal((await titles(visitor))[0],'Home check one');
-  await plan(visitor,'Film night').scrollIntoViewIfNeeded();
+  await plan(visitor,'Home check one').scrollIntoViewIfNeeded();
   await shot(visitor,'phone-6-reminder');
-  report.checked.push('Remind me marked the planned room in the follower\'s browser; with the time near and the owner live, the owner\'s room said so at the top of Home.');
+  report.checked.push('Remind me marked the planned room in the follower\'s browser; with the time near and the owner live, the matching room said so at the top of Home.');
 
   at('a room kept off Home reaches the follower only');
   const owner2 = await open(ada);
@@ -202,6 +202,8 @@ try {
   await owner2.locator('#directory-review').click();
   await shown(visitor,'Just us',true);
   await card(visitor,'Just us').getByText(/You follow Ada · For followers · /).waitFor();
+  assert.equal(await card(visitor,'Just us').getByText(/You asked for a reminder/).count(),0,'A different room by the same owner is not promoted');
+  await card(visitor,'Home check one').getByText(/^You asked for a reminder · /).waitFor(wait);
   
   await card(visitor,'Just us').scrollIntoViewIfNeeded();
   await shot(visitor,'phone-7-for-followers');
@@ -226,10 +228,11 @@ try {
 
   at('the owner takes the plan down');
   await tab(owner,'home').click();
-  await plan(owner,'Film night').getByRole('button',{name:'Take down',exact:true}).click(wait);
+  await plan(owner,'Home check one').getByRole('button',{name:'Take down',exact:true}).click(wait);
   await owner.getByText('Taken down.',{exact:true}).waitFor(wait);
   await refresh(visitor2);
   await visitor2.locator('#directory-plans-section').waitFor({state:'hidden',...wait});
+  assert.equal(await card(visitor2,'Home check one').getByText(/You asked for a reminder/).count(),0,'A removed plan no longer promotes its room');
 
   at('what the coordinator could read');
   const keysOf = page => page.evaluate(() => new Promise((resolve,reject) => {

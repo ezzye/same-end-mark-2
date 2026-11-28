@@ -199,18 +199,18 @@ test('Home shows planned rooms in the reader\'s own time and a reminder kept in 
   assert.equal(button.textContent, plansCopy.remind);
   assert.equal(button.attributes['aria-pressed'], 'false');
   assert.equal(note.textContent, '');
-  assert.equal(view.plans.reminded(ada.publicKey), false);
+  assert.equal(view.plans.reminded(ada.publicKey, 'Film night'), false);
   button.onclick();
   assert.equal(card().children[3].textContent, plansCopy.reminding);
   assert.equal(card().children[3].attributes['aria-pressed'], 'true');
   assert.equal(card().children[4].textContent, plansCopy.remindHow);
   assert.equal(view.refreshed(), 1);
-  assert.equal(view.plans.reminded(ada.publicKey), false, 'not before its time');
+  assert.equal(view.plans.reminded(ada.publicKey, 'Film night'), false, 'not before its time');
   view.clock.now = at - 20 * 60_000;
-  assert.equal(view.plans.reminded(ada.publicKey), true, 'from half an hour before');
-  assert.equal(view.plans.reminded(eve.publicKey), false);
+  assert.equal(view.plans.reminded(ada.publicKey, 'Film night'), true, 'from half an hour before');
+  assert.equal(view.plans.reminded(eve.publicKey, 'Film night'), false);
   view.clock.now = at + DAY + 1;
-  assert.equal(view.plans.reminded(ada.publicKey), false);
+  assert.equal(view.plans.reminded(ada.publicKey, 'Film night'), false);
   assert.match(view.saved.get('same-end-reminders'), new RegExp(plan.id), 'the reminder is in this browser only');
   assert.deepEqual(view.sent, [], 'nothing about a reminder is sent');
   zone.name = 'Asia/Kolkata';
@@ -329,11 +329,11 @@ test('reminders remain usable for this visit when browser storage fails', async 
   const plan = await signPlan(ada, 'Film', view.clock.now + 10 * 60_000);
   await view.plans.show([plan]);
   view.parts.list.children[0].children[3].onclick();
-  assert.equal(view.plans.reminded(ada.publicKey), true);
+  assert.equal(view.plans.reminded(ada.publicKey, 'Film'), true);
   await view.plans.show([plan]);
   assert.equal(view.parts.list.children[0].children[3].textContent, plansCopy.reminding);
   view.parts.list.children[0].children[3].onclick();
-  assert.equal(view.plans.reminded(ada.publicKey), false);
+  assert.equal(view.plans.reminded(ada.publicKey, 'Film'), false);
   delete globalThis.document;
 });
 
@@ -351,5 +351,20 @@ test('repeated submission while saving creates only one plan', async () => {
   assert.equal(view.sent.length, 1);
   release();
   await first;
+  delete globalThis.document;
+});
+
+
+test('a reminder matches the verified plan title and stops when the plan disappears', async () => {
+  const view = await home({name:'UTC'});
+  const ada = await createPersonStore({factory:new IDBFactory()}).rename('Ada');
+  const plan = await signPlan(ada, 'Film night', view.clock.now + 10 * 60_000);
+  await view.plans.show([plan]);
+  view.parts.list.children[0].children[3].onclick();
+  assert.equal(view.plans.reminded(ada.publicKey, '  FILM   night '), true);
+  assert.equal(view.plans.reminded(ada.publicKey, 'Other room'), false);
+  assert.equal(view.plans.reminded('other owner', 'Film night'), false);
+  await view.plans.show([]);
+  assert.equal(view.plans.reminded(ada.publicKey, 'Film night'), false);
   delete globalThis.document;
 });

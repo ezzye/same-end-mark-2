@@ -10,7 +10,7 @@
 - Time is kept as an instant and never as a local time. Each reader sees it in their own time zone with the zone named, for example "Sat 5 Dec, 14:30 GMT-5". The planner types the time in their own zone.
 - The time zone is part of the person. It is saved with the nickname and keys in the person store and chosen under People. Until someone chooses, it follows the device. It stays in the browser: the coordinator receives instants only, and no time zone.
 - A time the clocks skip is refused with a plain message. A time that happens twice when the clocks go back is read as the first of the two.
-- Remind me is kept in the browser's local storage and sent nowhere. From half an hour before the time, for a day, a live room from that person goes to the top of Home and says "You asked for a reminder". It is a mark on Home, not an alert. Notifications are slice 5.
+- Remind me is kept in the browser's local storage and sent nowhere. From half an hour before the time, for a day, a live room with the same title from the verified planner goes to the top of Home and says "You asked for a reminder". Matching ignores case and extra whitespace. A removed plan no longer promotes a room. It is a mark on Home, not an alert. Notifications are slice 5.
 
 ## Checked against misuse
 
