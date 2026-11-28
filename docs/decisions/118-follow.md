@@ -17,4 +17,4 @@ Part one covers requests from listed rooms. The follow-from-room flow, Follow ba
 
 ## Verification
 
-`checks/follow.test.mjs` covers browser storage, receipt-bound confirmation and the People actions. `checks/follow-browser.mjs` covers request, confirmation, reload, one-press entry to a second room, Ignore, Block, Remove and Unfollow across browser profiles. Older requests keep their room-only flow in the coordinator and browser checks.
+`checks/follow.test.mjs` covers browser storage, receipt-bound confirmation and the People actions. `checks/follow-browser.mjs` covers request, confirmation, reload, one-press entry to a second room, Block, Remove and Unblock across browser profiles. `checks/join-requests-browser.mjs` covers Ignore and approval after the requester closes their tab. Older requests keep their room-only flow in the coordinator tests.

@@ -38,6 +38,7 @@ async function ask(page,name,note='',prefilled=false) {
   assert.equal(await card.locator('a.directory-join').count(),0,'A request room offers no direct directory link');
   await card.getByRole('button',{name:/^Ask to (join|follow)$/,exact:true}).click();
   const nickname = card.getByLabel('Your nickname');
+  await nickname.waitFor(eventually);
   if(prefilled) assert.equal(await nickname.inputValue(),name,'The form starts with the saved nickname');
   else await nickname.fill(name);
   if(note) await card.getByLabel('A note or how to reach you (optional)').fill(note);
