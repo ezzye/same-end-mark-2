@@ -134,7 +134,7 @@ test('local expiry keeps only temporary proof that the old direct link ended', a
   assert.equal((await resolve())[0], 200);
   clock.mock.mockImplementation(() => room.expiresAtMs);
   const directory = await fetch(f.base + '/api/directory');
-  assert.deepEqual(await directory.json(), {rooms: []});
+  assert.deepEqual(await directory.json(), {rooms: [], plans: []});
   assert.deepEqual(await resolve(), [410, {code: 'room-expired', error: 'This room has ended.'}]);
   assert.equal((await resolve('Z'.repeat(43)))[0], 400);
   assert.deepEqual(JSON.parse(JSON.parse(readFileSync(state.path, 'utf8')).payload), []);

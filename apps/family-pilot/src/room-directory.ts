@@ -45,17 +45,18 @@ type VisibleRoom = {
 };
 const REFRESH_MS = 10_000;
 const COUNT_FRESHNESS_MS = 3 * REFRESH_MS;
-function roomRank(room: ListedRoom, target: ListedRoom|undefined, followed: boolean) {
- return target?.roomId === room.roomId ? -1 : roomOrder(room, followed);
+function roomRank(room: ListedRoom, target: ListedRoom|undefined, followed: boolean, reminded: boolean) {
+ // A room this person asked to be reminded of goes to the top once it is live.
+ return target?.roomId === room.roomId ? -2 : reminded && roomState(room) === 'live' ? -1 : roomOrder(room, followed);
 }
 function showDescription(node:HTMLElement, room:ListedRoom) {
  node.textContent=room.description;
  node.hidden=room.description.trim()==='Join the conversation.';
 }
 const roomBadge = (room: ListedRoom) => roomStateCopy[roomState(room)];
-function roomMetadata(room: ListedRoom, followed = false) {
+function roomMetadata(room: ListedRoom, followed = false, reminded = false) {
  const expiry = room.expiresAtMs ? roomTimeLeft(room.expiresAtMs) : '';
- return [(followed ? 'You follow ' : 'Hosted by ') + room.host, roomPeopleLabel(room.participants), expiry].filter(Boolean).join(' · ');
+ return [reminded && roomState(room) === 'live' ? 'You asked for a reminder' : '', (followed ? 'You follow ' : 'Hosted by ') + room.host, roomPeopleLabel(room.participants), expiry].filter(Boolean).join(' · ');
 }
 
 const directoryCopy={
@@ -90,6 +91,8 @@ type DirectoryOptions={
  browsingFromRoom?:()=>boolean;
  /** Takes an owner looking at Home back to the room they are hosting. */
  resumeOwn?:()=>void;
+ /** Planned rooms, when this Home shows them (ADR-121). */
+ plans?:{show(plans:unknown):Promise<void>;reminded(owner:unknown):boolean};
  canAutoJoin?:(roomId:string)=>Promise<boolean>;
  invitation?:()=>string;
  requestsChanged?:(waiting:number)=>void;
@@ -101,7 +104,7 @@ type DirectoryOptions={
  signFollowAcceptance?:(roomId:string,tokenHash:string)=>Promise<string|undefined>;
  controlOrigin?:string;
 };
-export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()=>true,canBrowse=canEnter,browsingFromRoom=()=>false,resumeOwn,
+export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()=>true,canBrowse=canEnter,browsingFromRoom=()=>false,resumeOwn,plans,
  canAutoJoin,invitation=()=>'',requestsChanged=()=>{},nickname,nicknameUsed,follows,sealFollow,openFollow,signFollowAcceptance,
  controlOrigin=location.origin}:DirectoryOptions){
  const el=(id:string)=>document.getElementById(id)!;
@@ -125,6 +128,7 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
   }
  }
  const followsOwner=(roomId:string)=>!!follows?.has('following',owners.get(roomId)?.key);
+ const remindedOf=(roomId:string)=>!!plans?.reminded(owners.get(roomId)?.key);
  // The people this browser's person follows, across the top of Home. Pressing one goes to their room's card.
  const peopleRow=document.getElementById('home-people');
  const drawPeople=peopleRow?createHomePeople(peopleRow,person=>{
@@ -315,7 +319,7 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
    if (now - updated >= COUNT_FRESHNESS_MS || (room.expiresAtMs && now >= room.expiresAtMs)) {
     visible.present = false;
     disposeCover(visible);
-    metadata.textContent = roomMetadata({...room, participants: NaN}, followsOwner(room.roomId));
+    metadata.textContent = roomMetadata({...room, participants: NaN}, followsOwner(room.roomId), remindedOf(room.roomId));
    }
   }
  }
@@ -342,7 +346,7 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
    visible.present = !!next;
    visible.room = next ?? {...visible.room, participants: NaN};
    visible.updated = Date.now();
-   visible.metadata.textContent = roomMetadata(visible.room, followsOwner(id));
+   visible.metadata.textContent = roomMetadata(visible.room, followsOwner(id), remindedOf(id));
    visible.visual.setAttribute('data-state',roomState(visible.room));
    visible.title.textContent = visible.room.title;
    showEmblem(visible.visual,visible.room.title);
@@ -408,8 +412,9 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
    if (!stillNeeded()) return;
    const target=route.kind==='target'?listed.find(room=>room.roomId===route.roomId):undefined;
    const rooms=route.kind==='invalid'?[]:target&&!target.availability?[target]:
-    [...listed].sort((a,b)=>roomRank(a,target,followsOwner(a.roomId))-roomRank(b,target,followsOwner(b.roomId)));
+    [...listed].sort((a,b)=>roomRank(a,target,followsOwner(a.roomId),remindedOf(a.roomId))-roomRank(b,target,followsOwner(b.roomId),remindedOf(b.roomId)));
    showPeople(listed);
+   void plans?.show(route.kind==='none'?data.plans:undefined);
    const status=el('directory-status');
    if(route.kind==='invalid')status.textContent='This room link is invalid.';
    else if(route.kind==='target'&&!target)status.textContent=rooms.length
@@ -454,7 +459,7 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
  function renderRoom(room: ListedRoom, isTarget = false) {
   const card=node('article');
   card.className='directory-card directory-room-card';
-  const metadata=node('p',roomMetadata(room,followsOwner(room.roomId)));
+  const metadata=node('p',roomMetadata(room,followsOwner(room.roomId),remindedOf(room.roomId)));
   metadata.className='directory-room-presence';
   const title=node('h3',room.title), description=node('p',room.description);
   title.tabIndex=-1;

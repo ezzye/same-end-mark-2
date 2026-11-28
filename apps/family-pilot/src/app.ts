@@ -95,6 +95,8 @@ import {createFollowStore} from './follow-store';
 import {openFollow,proveOwner,sealFollow,signFollowAcceptance} from './follow-proof';
 import {createPeopleLists} from './people-lists';
 import {createPersonView,personCopy} from './person-view';
+import {createTimeZoneView} from './time-zone-view';
+import {createHomePlans} from './home-plans';
 import {hereCopy,whoIsHere} from './room-presence';
 import {createRoomMembershipReader, isRoomPeer} from './room-membership';
 import {mountRoomDirectory} from './room-directory';
@@ -260,6 +262,8 @@ const peopleLists=createPeopleLists(follows,{followers:peopleSection('followers'
 void follows.load();
 const person=createPersonView({store:personStore,composerInput:$<HTMLInputElement>('chat-name'),composerField:$('chat-name-field'),
  line:$('person-line'),renameButton:$<HTMLButtonElement>('person-rename'),form:$<HTMLFormElement>('person-form'),input:$<HTMLInputElement>('person-nickname')});
+let redrawPlans=()=>{};
+const timeZone=createTimeZoneView({store:personStore,select:$<HTMLSelectElement>('person-zone'),changed:()=>redrawPlans()});
 // Room participants automatically help forward verified media, including on mobile data.
 const storageOptIn=$<HTMLInputElement>('clip-storage-opt-in');if(storageOptIn)storageOptIn.checked=false;
 const forwardingControl=$<HTMLInputElement>('forwarding');
@@ -4755,7 +4759,12 @@ $('room-join-requests').onclick=()=>{
  appTabs.select('people',$('room-join-requests'));
  $('join-requests-heading').focus({preventScroll:true});
 };
+const homePlans=createHomePlans({section:$('directory-plans-section'),list:$('directory-plans'),planner:$('plan-room'),form:$<HTMLFormElement>('plan-form'),
+ title:$<HTMLInputElement>('plan-title'),when:$<HTMLInputElement>('plan-when'),zoneNote:$('plan-zone'),status:$('plan-status'),
+ request:directoryRequest,person:()=>personStore.load(),zone:()=>timeZone.zone(),follows,refresh:()=>$('directory-refresh').click?.()});
+redrawPlans=()=>homePlans.redraw();
 const homeDirectory = mountRoomDirectory({
+ plans:homePlans,
  controlOrigin:controlOrigin || location.origin, request:directoryRequest, ready:()=>!!config,
  invitation:()=>role==='host'?shortenPageLink(lastInvitation):'',
  requestsChanged:showJoinRequests, nickname:()=>person.nickname(), nicknameUsed:name=>person.chose(name),

@@ -22,11 +22,11 @@ const ownerWords = (roomId:string, seal:string) => text(`same-end-owner-v2\0${ro
 const curve = {name:'ECDH', namedCurve:'P-256'} as const;
 const importSealingKey = (key:string) => crypto.subtle.importKey('raw', unb64(key), curve, false, []);
 
-async function sign(person:Person, message:BufferSource) {
+export async function sign(person:Person, message:BufferSource) {
   if (!isPersonKey(person.publicKey) || !person.privateKey) return;
   try { return b64(new Uint8Array(await crypto.subtle.sign('Ed25519', person.privateKey, message))); } catch { /* No proof. */ }
 }
-async function verify(key:unknown, proof:unknown, message:BufferSource) {
+export async function verify(key:unknown, proof:unknown, message:BufferSource) {
   if (!isPersonKey(key) || !signed(proof)) return false;
   try {
     const publicKey = await crypto.subtle.importKey('raw', unb64(key), 'Ed25519', false, ['verify']);

@@ -5,7 +5,7 @@ export class RoomExpiredError extends Error {
 }
 
 export class RoomCapacityError extends Error { constructor(){super('This room is full. Try again when someone leaves.');this.name='RoomCapacityError';} }
-import {createHash,createHmac,randomBytes} from 'node:crypto';
+import {createHash,createHmac,createPublicKey,randomBytes,verify as verifySignature} from 'node:crypto';
 import {CHAT_ROOM_PROFILE} from '../room-profile.mjs';
 import {standaloneRoomId} from '../room-storage-key.mjs';
 import {sanitizeDirectoryCover,validCoverRevision} from './directory-cover.mjs';
@@ -16,6 +16,18 @@ const text=(s,n)=>typeof s==='string'&&s.trim().length>0&&s.length<=n&&!/[\x00-\
 const personKey=s=>typeof s==='string'&&/^[A-Za-z0-9_-]{43}$/.test(s);
 const sealKey=s=>typeof s==='string'&&/^[A-Za-z0-9_-]{87}$/.test(s);
 const signature=s=>typeof s==='string'&&/^[A-Za-z0-9_-]{86}$/.test(s);
+const ED25519_SPKI=Buffer.from('302a300506032b6570032100','hex');
+/** True when the person key signed these words. The coordinator checks what it publishes under a person's key. */
+const signedBy=(person,proof,words)=>{
+ try{return verifySignature(null,Buffer.from(words),createPublicKey({key:Buffer.concat([ED25519_SPKI,Buffer.from(person,'base64url')]),format:'der',type:'spki'}),Buffer.from(proof,'base64url'))}catch{return false}
+};
+const DAY_MS=86_400_000;
+export const PLAN_LIMITS={perPerson:3,all:150,aheadMs:60*DAY_MS,keptMs:DAY_MS};
+const planId=s=>typeof s==='string'&&/^[A-Za-z0-9_-]{16}$/.test(s);
+export const planWords=plan=>JSON.stringify(['same-end-plan-v1',plan.id,plan.person,plan.host,plan.title,plan.atMs]);
+export const unplanWords=plan=>JSON.stringify(['same-end-unplan-v1',plan.id,plan.person]);
+const planShape=plan=>!!plan&&typeof plan==='object'&&planId(plan.id)&&personKey(plan.person)&&text(plan.host,40)&&text(plan.title,80)&&
+ plan.host===plan.host.trim()&&plan.title===plan.title.trim()&&!/https?:|www\.|:\/\//i.test(plan.title+' '+plan.host)&&Number.isSafeInteger(plan.atMs)&&signature(plan.proof);
 const sealedProof=s=>typeof s==='string'&&/^[A-Za-z0-9_-]{60,800}$/.test(s);
 const canonicalBytes=(value,bytes)=>typeof value==='string'&&value.length===Math.ceil(bytes*4/3)&&
  Buffer.from(value,'base64url').toString('base64url')===value;
@@ -108,7 +120,37 @@ export function viewerSharingError(room,sessionHash,token,resume){
 }
 
 // Directory responses expose only the listing-specific admission capability, never private links or request credentials.
-export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,mutate,mutatePageRequest,hostAuthorised,viewerAuthorised,directSecret,now=Date.now,maxPeers}){
+export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,mutate,mutatePageRequest,hostAuthorised,viewerAuthorised,directSecret,now=Date.now,maxPeers,notes}){
+ // Planned rooms are small public cards, each signed by the person planning it (ADR-121). One bounded record holds them all.
+ const currentPlans=item=>(Array.isArray(item?.data?.plans)?item.data.plans:[]).filter(plan=>planShape(plan)&&plan.atMs+PLAN_LIMITS.keptMs>now());
+ const publicPlan=({id,person,host,title,atMs,proof})=>({id,person,host,title,atMs,proof});
+ async function changePlans(change){
+  for(let attempt=0;attempt<5;attempt++){
+   const item=await notes.get('PLANS'),plans=change(currentPlans(item));
+   const until=Math.max(now(),...plans.map(plan=>plan.atMs))+PLAN_LIMITS.keptMs;
+   if(await notes.put('PLANS',{plans},item?.version,until))return plans;
+  }
+  throw Error('Home is busy. Try again.');
+ }
+ async function planned(body){
+  if(!notes)throw Error('Planned rooms are not available');
+  if(body.action==='unplan'){
+   if(!planId(body.id)||!personKey(body.person)||!signature(body.proof)||!signedBy(body.person,body.proof,unplanWords(body)))throw Error('Invalid plan');
+   await changePlans(plans=>plans.filter(plan=>!(plan.id===body.id&&plan.person===body.person)));
+   return {status:200,data:{saved:true}};
+  }
+  const plan=body.plan;
+  if(!planShape(plan))throw Error('Add a title and a time');
+  if(plan.atMs<now()-3_600_000||plan.atMs>now()+PLAN_LIMITS.aheadMs)throw Error('Pick a time in the next sixty days');
+  if(!signedBy(plan.person,plan.proof,planWords(plan)))throw Error('Invalid plan');
+  await changePlans(plans=>{
+   const others=plans.filter(saved=>!(saved.id===plan.id&&saved.person===plan.person));
+   if(others.filter(saved=>saved.person===plan.person).length>=PLAN_LIMITS.perPerson)throw Error('You can plan three rooms at a time. Take one down first.');
+   if(others.length>=PLAN_LIMITS.all)throw Error('Home has no space for another planned room right now.');
+   return [...others,publicPlan(plan)];
+  });
+  return {status:200,data:{saved:true}};
+ }
  if(typeof directSecret!=='string'||directSecret.length<16)throw Error('Direct room secret required');
  const listedToken=r=>createHmac('sha256',directSecret).update('same-end-listed-room-v1\0').update(r.roomId).update('\0'+(r.listingGeneration||0)).update('\0'+(r.directGeneration||0)).digest('base64url');
  const directToken=r=>createHmac('sha256',directSecret).update('same-end-direct-room-v1\0').update(r.roomId).update('\0'+(r.directGeneration||0)).digest('base64url');
@@ -159,8 +201,11 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
       ...(open&&!hostPresent(room)?{held:true}:{}),...(coverRevision?{coverRevision}:{})
      });
     }
-    return {status:200,data:{rooms}};
+    // A coordinator that keeps planned rooms says so by sending the list, even when it is empty.
+    const plans=notes?currentPlans(await notes.get('PLANS').catch(()=>null)).map(publicPlan).sort((a,b)=>a.atMs-b.atMs):undefined;
+    return {status:200,data:{rooms,...(plans?{plans}:{})}};
    }
+   if(method==='POST'&&body&&typeof body==='object'&&(body.action==='plan'||body.action==='unplan'))return await planned(body);
    if(!body||typeof body!=='object'||Array.isArray(body)||typeof body.roomId!=='string'||
     (body.action==='cover-publish'?method!=='COVER-POST':method!=='POST'))return {status:400,data:{error:'Invalid directory request'}};
    if(body.action==='direct-resolve')return await resolveDirectLink(body);

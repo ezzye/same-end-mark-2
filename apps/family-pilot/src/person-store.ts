@@ -1,11 +1,14 @@
 import {b64, unb64} from './b64url';
 import {cleanNickname} from './nickname';
+import {isTimeZone} from './local-time';
 
 /**
  * Who this browser is to other people: a nickname they chose and a key that stays the same from visit to visit.
  * The sealing key lets others write to this person so that nobody in between can read it (ADR-119).
  */
-export type Person = {nickname:string; publicKey?:string; privateKey?:CryptoKey; sealPublic?:string; sealPrivate?:CryptoKey};
+export type Person = {nickname:string; publicKey?:string; privateKey?:CryptoKey; sealPublic?:string; sealPrivate?:CryptoKey;
+  /** The time zone this person reads times in. Without one, times follow the device (ADR-121). */
+  timeZone?:string};
 type Seal = {sealPublic:string; sealPrivate:CryptoKey};
 type KeyPairData = {publicKey:string; privateKey:CryptoKey};
 type Saved = Person & {createdAt:number};
@@ -156,6 +159,7 @@ export function createPersonStore(options:{factory?:IDBFactory|null; now?:()=>nu
       const signing = found && hasKey(found) ? found : saved && hasKey(saved) ? saved : keys;
       if (found && (hasKey(found) || !signing) && (hasSeal(found) || !seal)) return found;
       return {nickname:found?.nickname ?? saved?.nickname ?? memory.nickname, createdAt:found?.createdAt ?? saved?.createdAt ?? now(),
+        ...(found?.timeZone ?? saved?.timeZone ? {timeZone:found?.timeZone ?? saved?.timeZone} : {}),
         ...(signing && {publicKey:signing.publicKey, privateKey:signing.privateKey}), ...(signing && seal)};
     });
     // An uncommitted sealing key must never appear in a public listing.
@@ -171,6 +175,18 @@ export function createPersonStore(options:{factory?:IDBFactory|null; now?:()=>nu
       const kept = await update(found => found?.nickname === name ? found :
         {...(found ?? current), nickname:name, createdAt:found?.createdAt ?? now()});
       return memory = kept ?? {...current, nickname:name};
+    },
+    /** Saves the time zone this person reads times in. Anything else goes back to following the device. */
+    async setTimeZone(zone:unknown):Promise<Person> {
+      const current = await load();
+      const {timeZone:_previous, ...rest} = current;
+      const next:Person = isTimeZone(zone) ? {...rest, timeZone:zone} : rest;
+      const kept = await update(found => {
+        if (found?.timeZone === next.timeZone) return found;
+        const {timeZone:_saved, ...base} = found ?? {...current, createdAt:now()};
+        return {...base, ...(next.timeZone ? {timeZone:next.timeZone} : {})};
+      });
+      return memory = kept ?? next;
     },
   };
 }
