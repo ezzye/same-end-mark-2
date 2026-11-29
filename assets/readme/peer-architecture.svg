@@ -6,8 +6,8 @@
 <text x="48" y="53" class="h">Lasting pages live on devices. The coordinator keeps signed commitments.</text>
 <rect x="330" y="86" width="590" height="110" rx="15" fill="#34423e"/>
 <text x="355" y="124" class="h">AWS room coordinator</text>
-<text x="355" y="156" class="p muted">Durable room key + current revision/hash; discovery</text>
-<text x="355" y="183" class="s muted">Renewable transport; one opted-in public cover</text>
+<text x="355" y="156" class="p muted">Signed page heads · discovery · plans · reports</text>
+<text x="355" y="183" class="s muted">Renewable transport; sealed requests; public cover</text>
 <rect x="48" y="86" width="240" height="110" rx="15" fill="#34423e"/>
 <text x="70" y="124" class="h">Home visitors</text>
 <text x="70" y="156" class="s muted">Public room card</text>
