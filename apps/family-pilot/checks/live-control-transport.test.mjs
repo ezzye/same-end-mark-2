@@ -29,6 +29,29 @@ test('negotiated control sends only verified authorized availability and carries
   a.closePeer('b');assert(ready.some(([id,,on])=>id==='a'&&!on));assert.deepEqual(a.livePeers(),[]);
  }finally{a.close();b.close();globalThis.RTCPeerConnection=previous}
 });
+test('live negotiation recovers when the first hello and reply hit chat backpressure',async()=>{
+ const previous=globalThis.RTCPeerConnection,pcs=[],ready=[],received=[],hellos=[];
+ class Channel {
+  constructor(label,side){this.label=label;this.side=side;this.readyState='connecting';this.ordered=true;this.maxRetransmits=null;this.maxPacketLifeTime=null;this.bufferedAmount=0}
+  send(data){if(data==='{"type":"edge-stream/1"}')hellos.push(this.side);queueMicrotask(()=>{this.peer.onmessage?.({data});if(this.peer.side==='b'&&data==='{"type":"edge-stream/1"}')setTimeout(()=>{this.peer.bufferedAmount=0},20)})}
+  close(){this.readyState='closed'}
+ }
+ class PC {constructor(){this.channels=[];this.sctp={maxMessageSize:16384};pcs.push(this)}createDataChannel(label){const c=new Channel(label,'a');this.channels.push(c);return c}async createOffer(){return {type:'offer',sdp:'x'}}async setLocalDescription(d){this.localDescription={...d,toJSON:()=>d}}close(){}}
+ globalThis.RTCPeerConnection=PC;
+ const opts=id=>({selfId:id,roomId:'r',iceServers:[],sendSignal(){},onState(){},chatAllowed:()=>true,liveControl:{allowed:()=>true,onReady:(peer,on)=>ready.push([id,peer,on]),onMessage:(peer,m)=>received.push([id,peer,m])}});
+ const a=createObjectPeerEngine(opts('a'),'muxed'),b=createObjectPeerEngine(opts('b'),'muxed');let chat;
+ try{
+  await b.connect('a',false);const bp=pcs.at(-1);await a.connect('b',true);const ap=pcs.at(-1);
+  for(const c of ap.channels){const remote=new Channel(c.label,'b');c.peer=remote;remote.peer=c;bp.ondatachannel({channel:remote});c.readyState=remote.readyState='open';if(c.label.endsWith('room-chat-1')){chat=c;remote.bufferedAmount=16384}remote.onopen?.();c.onopen?.()}
+  for(let i=0;i<300&&ready.filter(x=>x[2]).length<2;i++)await wait();
+  assert.deepEqual(a.livePeers(),['b']);assert.deepEqual(b.livePeers(),['a']);
+  const headA={sequence:1,signature:'signed-a'},headB={sequence:2,signature:'signed-b'};
+  assert.equal(a.sendLiveHead('b',headA),true);assert.equal(b.sendLiveHead('a',headB),true);await wait();
+  assert(received.some(([id,,m])=>id==='b'&&m.op==='LIVE_HEAD'&&m.head.signature==='signed-a'));
+  assert(received.some(([id,,m])=>id==='a'&&m.op==='LIVE_HEAD'&&m.head.signature==='signed-b'));
+  const before=hellos.length;chat.send('{"type":"edge-stream/1"}');await new Promise(r=>setTimeout(r,100));assert.equal(hellos.length,before+1,'duplicate hello must not start a reply loop');
+ }finally{a.close();b.close();globalThis.RTCPeerConnection=previous}
+});
 test('one stream upload permit bounds actual concurrent wire transfers across links',async()=>{
  const previous=globalThis.RTCPeerConnection,pcs=[],events=[],blocked=[];let hold=true;
  class Channel {constructor(label,tag){this.label=label;this.tag=tag;this.readyState='connecting';this.ordered=true;this.maxRetransmits=null;this.maxPacketLifeTime=null;this.bufferedAmount=0}send(data){let message;if(typeof data==='string'){try{message=JSON.parse(data)}catch{}}if(message?.op==='OPEN_ACK')events.push(this.tag);const copy=typeof data==='string'?data:data.slice().buffer;const deliver=()=>this.peer.onmessage?.({data:copy});if(hold&&this.tag==='b'&&this.label.startsWith('slot-')&&data instanceof Uint8Array){blocked.push(deliver);return}queueMicrotask(deliver)}close(){this.readyState='closed'}}
