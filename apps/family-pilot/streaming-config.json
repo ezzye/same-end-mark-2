@@ -1,0 +1,24 @@
+{
+  "about": "Settings for the stream at the top of a room (ADR-126). Every number here is a starting guess, to be replaced by what the tests and real devices show. Edit, then run npm run test:stream: checks/streaming-units.test.mjs refuses a config that cannot work, checks/stream-swarm-sim.test.mjs checks simulated rooms, and npm run report:stream shows what the change does to every room.",
+  "fragmentSeconds": 2,
+  "renditions": {
+    "sound48": { "kind": "sound", "bitsPerSecond": 48000 },
+    "sound96": { "kind": "sound", "bitsPerSecond": 96000 },
+    "video360": { "kind": "video", "bitsPerSecond": 400000, "width": 640, "height": 360 },
+    "video720": { "kind": "video", "bitsPerSecond": 1800000, "width": 1280, "height": 720 }
+  },
+  "delayLadderSeconds": [10, 20, 40, 80, 160, 320],
+  "devices": {
+    "laptop": { "about": "Computers, and any browser that does not say what it is.", "startRung": 2, "maxRung": 6, "cacheMiB": 128, "sound": "sound96", "video": "video360" },
+    "phone": { "about": "Phones and tablets.", "startRung": 2, "maxRung": 4, "cacheMiB": 48, "sound": "sound48", "video": "video360" }
+  },
+  "cacheShareForStream": 0.75,
+  "climb": { "afterStalls": 1, "withinSeconds": 120 },
+  "descendAfterStableSeconds": 600,
+  "quality": { "lowerAfterSeconds": 15, "giveUpWaitingSeconds": 60 },
+  "ready": { "bufferFraction": 1, "rateMargin": 1 },
+  "swarm": { "maxNeighbours": 6, "sharerMaxNeighbours": 12, "leafNeighbours": 2, "keepFreeForNewcomers": 2, "strandedAfterSeconds": 6, "slotsPerLink": 4, "serveAtOnce": 2, "urgentFragments": 2, "requestsPerPeer": 1, "maxRequests": 6, "startRequests": 2, "targetFetchSeconds": 4, "hedgeFirstMs": 4000, "hedgeMinMs": 1500, "retryMs": 2000, "askSharerAfterMs": 3000, "sharerSpreadMs": 4000, "moveAfterMs": 600, "fillOrder": "rarest" },
+  "headRetentionExtraSeconds": 60,
+  "serveOnMobileData": false,
+  "maxRoomPeople": null
+}

@@ -1,0 +1,45 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {build} from 'esbuild';
+import Module from 'node:module';
+import {webcrypto} from 'node:crypto';
+if(!globalThis.crypto)globalThis.crypto=webcrypto;
+const built=await build({stdin:{contents:"export {createObjectPeerEngine} from './src/peer-engine'",resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'cjs',write:false});
+const mod=new Module(process.cwd()+'/live-control-test.cjs');mod.filename=process.cwd()+'/live-control-test.cjs';mod.paths=Module._nodeModulePaths(process.cwd());mod._compile(built.outputFiles[0].text,mod.filename);
+const {createObjectPeerEngine}=mod.exports;
+const wait=()=>new Promise(r=>setTimeout(r,10));
+test('negotiated control sends only verified authorized availability and carries heads',async()=>{
+ const previous=globalThis.RTCPeerConnection,pcs=[],received=[],ready=[];let allowed=true;
+ class Channel {constructor(label){this.label=label;this.readyState='connecting';this.ordered=true;this.maxRetransmits=null;this.maxPacketLifeTime=null;this.bufferedAmount=0}send(data){queueMicrotask(()=>this.peer.onmessage?.({data}))}close(){this.readyState='closed'}}
+ class PC {constructor(){this.channels=[];this.sctp={maxMessageSize:16384};pcs.push(this)}createDataChannel(label){const c=new Channel(label);this.channels.push(c);return c}async createOffer(){return {type:'offer',sdp:'x'}}async setLocalDescription(d){this.localDescription={...d,toJSON:()=>d}}close(){}}
+ globalThis.RTCPeerConnection=PC;
+ const opts=id=>({selfId:id,roomId:'r',iceServers:[],sendSignal(){},onState(){},chatAllowed:()=>true,canServeHash:()=>allowed,liveControl:{allowed:()=>true,onReady:(peer,on)=>ready.push([id,peer,on]),onMessage:(peer,m)=>received.push([id,peer,m])}});
+ const a=createObjectPeerEngine(opts('a'),'muxed'),b=createObjectPeerEngine(opts('b'),'muxed');
+ try{
+  await b.connect('a',false);const bp=pcs.at(-1);await a.connect('b',true);const ap=pcs.at(-1);
+  for(const c of ap.channels){const remote=new Channel(c.label);c.peer=remote;remote.peer=c;bp.ondatachannel({channel:remote});c.readyState=remote.readyState='open';remote.onopen?.();c.onopen?.()}
+  for(let i=0;i<50&&ready.filter(x=>x[2]).length<2;i++)await wait();
+  assert.deepEqual(a.livePeers(),['b']);assert.deepEqual(b.livePeers(),['a']);
+  const descriptor=await a.put({kind:'media',track:'muxed',sequence:7,mediaStartMs:0,durationMs:1000,mime:'video/mp4',codecConfigId:'x',bytes:new Uint8Array([1,2,3])});
+  assert.equal(a.announceLiveHave('b',{...descriptor,sequence:8}),false);
+  allowed=false;assert.equal(a.announceLiveHave('b',descriptor),false);allowed=true;
+  const init=await a.put({kind:'init',track:'muxed',sequence:0,mediaStartMs:0,durationMs:0,mime:'video/mp4',codecConfigId:'x',bytes:new Uint8Array([4,5,6])});assert.equal(a.announceLiveHave('b',init),true);
+  assert.equal(a.announceLiveHave('b',descriptor),true);assert.equal(a.sendLiveHead('b',{sequence:7}),true);
+  await wait();assert(received.some(([id,,m])=>id==='b'&&m.op==='HAVE'&&m.infoHash===init.infoHash));assert(received.some(([id,,m])=>id==='b'&&m.op==='HAVE'&&m.infoHash===descriptor.infoHash));assert(received.some(([id,,m])=>id==='b'&&m.op==='LIVE_HEAD'&&m.head.sequence===7));
+  a.closePeer('b');assert(ready.some(([id,,on])=>id==='a'&&!on));assert.deepEqual(a.livePeers(),[]);
+ }finally{a.close();b.close();globalThis.RTCPeerConnection=previous}
+});
+test('one stream upload permit bounds actual concurrent wire transfers across links',async()=>{
+ const previous=globalThis.RTCPeerConnection,pcs=[],events=[],blocked=[];let hold=true;
+ class Channel {constructor(label,tag){this.label=label;this.tag=tag;this.readyState='connecting';this.ordered=true;this.maxRetransmits=null;this.maxPacketLifeTime=null;this.bufferedAmount=0}send(data){let message;if(typeof data==='string'){try{message=JSON.parse(data)}catch{}}if(message?.op==='OPEN_ACK')events.push(this.tag);const copy=typeof data==='string'?data:data.slice().buffer;const deliver=()=>this.peer.onmessage?.({data:copy});if(hold&&this.tag==='b'&&this.label.startsWith('slot-')&&data instanceof Uint8Array){blocked.push(deliver);return}queueMicrotask(deliver)}close(){this.readyState='closed'}}
+ class PC {constructor(){this.channels=[];this.sctp={maxMessageSize:16384};pcs.push(this)}createDataChannel(label){const c=new Channel(label,'');this.channels.push(c);return c}async createOffer(){return {type:'offer',sdp:'x'}}async setLocalDescription(d){this.localDescription={...d,toJSON:()=>d}}close(){}}
+ globalThis.RTCPeerConnection=PC;let streamHash='';
+ const opts=id=>({selfId:id,roomId:'r',iceServers:[],sendSignal(){},onState(){},liveControl:{allowed:()=>true,onReady(){},onMessage(){},maxServing:1,isStreamHash:hash=>hash===streamHash}});
+ const a=createObjectPeerEngine(opts('a'),'muxed'),b=createObjectPeerEngine(opts('b'),'muxed'),c=createObjectPeerEngine(opts('c'),'muxed');
+ async function link(reader,id){await reader.connect('a',false);const remotePc=pcs.at(-1);await a.connect(id,true);const sourcePc=pcs.at(-1);for(const ch of sourcePc.channels){ch.tag=id;const remote=new Channel(ch.label,'remote');ch.peer=remote;remote.peer=ch;remotePc.ondatachannel({channel:remote});ch.readyState=remote.readyState='open';remote.onopen?.();ch.onopen?.()}}
+ try{await link(b,'b');await link(c,'c');const d=await a.put({kind:'media',track:'muxed',sequence:1,mediaStartMs:0,durationMs:1000,mime:'video/mp4',codecConfigId:'x',bytes:new Uint8Array(50000).fill(42)});streamHash=d.infoHash;
+  const first=b.fetch(d,['a']);for(let i=0;i<100&&!blocked.length;i++)await wait();assert(blocked.length,'first upload reaches its wire');
+  const second=c.fetch(d,['a']);await new Promise(r=>setTimeout(r,150));assert.deepEqual(events,['b']);
+  hold=false;for(const send of blocked.splice(0))send();assert.equal((await first).length,50000);assert.equal((await second).length,50000);assert.deepEqual(events,['b','c']);
+ }finally{hold=false;for(const send of blocked.splice(0))send();a.close();b.close();c.close();globalThis.RTCPeerConnection=previous}
+});
