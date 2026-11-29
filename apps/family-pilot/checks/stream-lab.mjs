@@ -344,6 +344,25 @@ async function open(id, kbit) {
 }
 // This reads only storage created by the disposable browser context. It
 // verifies actual bytes because a card arriving is independent of its media.
+async function archiveBudget(page) {
+  return page.evaluate(async () => {
+    const open = indexedDB.open('same-end-kept-pages');
+    const db = await new Promise((resolve, reject) => {
+      open.onsuccess = () => resolve(open.result);
+      open.onerror = () => reject(open.error);
+    });
+    try {
+      const get = db.transaction('settings').objectStore('settings').get(1);
+      return await new Promise((resolve, reject) => {
+        get.onsuccess = () => resolve(get.result);
+        get.onerror = () => reject(get.error);
+      });
+    } finally {
+      db.close();
+    }
+  });
+}
+
 async function retainedAssets(page, verify = false, expected = []) {
   return page.evaluate(
     async ({ verify, expected }) => {
@@ -404,27 +423,15 @@ async function join(id, kbit) {
     await storage.getByText('Storage on this device', { exact: true }).click();
     await storage.getByRole('spinbutton', { name: 'Limit in GB' }).fill(String(storageGb));
     await storage.getByRole('button', { name: 'Save limit', exact: true }).click();
-    await page.waitForFunction(
-      async (n) => {
-        const open = indexedDB.open('same-end-kept-pages');
-        const db = await new Promise((ok, no) => {
-          open.onsuccess = () => ok(open.result);
-          open.onerror = () => no(open.error);
-        });
-        try {
-          const get = db.transaction('settings').objectStore('settings').get(1);
-          const settings = await new Promise((ok, no) => {
-            get.onsuccess = () => ok(get.result);
-            get.onerror = () => no(get.error);
-          });
-          return settings?.budget === n;
-        } finally {
-          db.close();
-        }
-      },
-      Math.round(storageGb * 1000) * 1000000,
-      { timeout: 10000 },
-    );
+    const deadline = Date.now() + 10000;
+    const expected = Math.round(storageGb * 1e9);
+    let budget;
+    do {
+      budget = await archiveBudget(page);
+      if (budget?.budget === expected) break;
+      await wait(500);
+    } while (Date.now() < deadline);
+    assert.equal(budget?.budget, expected, 'Kept-page budget was saved');
   }
   joinedAt[id] = Date.now();
 }
@@ -566,6 +573,21 @@ try {
     ),
   );
   result.playerRetired = true;
+  if (storageGb) {
+    const available = await retainedAssets(host);
+    const sourceBytes = available.reduce((sum, part) => sum + part.bytes, 0);
+    const budget = Math.round(storageGb * 1e9);
+    assert(sourceBytes > budget, 'The sharer must offer more signed media than the viewer can retain');
+    let peakUsed = 0;
+    for (let i = 0; i < 12; i++) {
+      const settings = await archiveBudget(viewer);
+      assert.equal(settings.budget, budget);
+      assert(settings.used <= budget, 'Automatic kept-page copies must fit the saved budget');
+      peakUsed = Math.max(peakUsed, settings.used);
+      await wait(1000);
+    }
+    result.retentionBudget = { budget, sourceBytes, peakUsed };
+  }
   if (checkRetention) {
     const until = Date.now() + 90000;
     let after = [];
@@ -592,7 +614,11 @@ try {
     );
     await host.locator('#leave').click();
     await host.waitForFunction(() => document.querySelector('#session-panel')?.hidden);
-    const afterLeave = await retainedAssets(viewer, true, during.map((part) => part.hash));
+    const afterLeave = await retainedAssets(
+      viewer,
+      true,
+      during.map((part) => part.hash),
+    );
     assert.equal(
       afterLeave.filter((part) => part.valid).length,
       during.length,
