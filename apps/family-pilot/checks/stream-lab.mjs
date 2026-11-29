@@ -430,6 +430,7 @@ async function join(id, kbit) {
 }
 try {
   browserServer = await chromium.launchServer({
+    host: '127.0.0.1',
     executablePath,
     headless: process.env.LAB_HEADFUL !== '1',
     args: [
@@ -589,6 +590,15 @@ try {
       during.length,
       'Kept-page bytes must arrive after stop while a supplier is still connected',
     );
+    await host.locator('#leave').click();
+    await host.waitForFunction(() => document.querySelector('#session-panel')?.hidden);
+    const afterLeave = await retainedAssets(viewer, true, during.map((part) => part.hash));
+    assert.equal(
+      afterLeave.filter((part) => part.valid).length,
+      during.length,
+      'Completed kept-page copies survive the sharer leaving',
+    );
+    result.retention.verifiedAfterDeparture = afterLeave.length;
   }
 } catch (e) {
   result.failure = String(e?.message ?? e)
