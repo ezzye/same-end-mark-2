@@ -18,7 +18,7 @@ export function createStreamViewer(o:{element:HTMLVideoElement;config:StreamingC
  const streamBits=()=>sizes.length<3?o.bitsPerSecond:sizes.reduce((a,b)=>a+b,0)*8/(sizes.length*o.config.fragmentSeconds);
  let playout:Playout;
  const buffered=()=>Math.max(0,Number(playout?.stats().bufferedSeconds)||0);
- const ready=()=>streamButton({config:o.config,hasStream:available,bufferedSeconds:buffered(),delaySeconds:ladder.delaySeconds(),deliveryBitsPerSecond:meter.bitsPerSecond(),streamBitsPerSecond:streamBits(),caughtUp});
+ const ready=(seconds=buffered())=>streamButton({config:o.config,hasStream:available,bufferedSeconds:seconds,delaySeconds:ladder.delaySeconds(),deliveryBitsPerSecond:meter.bitsPerSecond(),streamBitsPerSecond:streamBits(),caughtUp});
  const snapshot=():StreamViewerSnapshot=>({available,bufferedSeconds:buffered(),delaySeconds:ladder.delaySeconds(),rung:ladder.rung(),suppliers,state:ready().state,pausedByUser,muted:o.element.muted,networkPaused,qualityAdvice,stalled:buffering,failed:!!failure});
  function syncSound(){const next=!closed&&!failure&&!buffering&&!networkPaused&&!pausedByUser&&!o.element.paused&&!o.element.muted;if(next!==soundActive){soundActive=next;o.onSoundChange?.(next)}}
  function render(){
@@ -33,7 +33,22 @@ export function createStreamViewer(o:{element:HTMLVideoElement;config:StreamingC
   syncSound();o.onChange?.(snapshot());
  }
  async function maybePlay(){
-  if(closed||failure||!available||pausedByUser||networkPaused||blocked||playing||ready().state!=='ready'||!o.element.paused)return;
+  if(closed||failure||!available||pausedByUser||networkPaused||blocked||playing||!o.element.paused||o.element.seeking)return;
+  const state=ready().state;
+  if(state==='filling'){
+   // A gap can leave the paused playhead before a fully playable later range.
+   // Subsequent appends cannot extend the earlier range across that gap.
+   const ranges=o.element.buffered;
+   for(let i=0;i<ranges.length;i++){
+    const start=ranges.start(i);
+    if(start<=o.element.currentTime)continue;
+    // Seek just inside the range to allow for media timestamp rounding.
+    const target=start+0.001;
+    if(ready(ranges.end(i)-target).state==='ready'){o.element.currentTime=target;return}
+   }
+   return;
+  }
+  if(state!=='ready')return;
   playing=true;try{await playout.play();buffering=false;climbed=false}catch{blocked=true}finally{playing=false;render()}
  }
  playout=(o.playoutFactory??createPlayout)({element:o.element,maxForwardSeconds:o.config.delayLadderSeconds[ladder.topRung()-1]+o.config.fragmentSeconds*2,onState:(state)=>{

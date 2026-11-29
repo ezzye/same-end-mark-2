@@ -245,8 +245,30 @@ export function createObjectPeerEngine<T extends ObjectTrack>(options: ObjectPee
    if(!options.chatAllowed?.(id)||l.chat||!ch.ordered||ch.maxRetransmits!==null||ch.maxPacketLifeTime!==null){ch.close();return;}
    l.chat=ch;
    if(options.sharedSender)l.senders.set(ch,options.sharedSender.register(ch,id,'essential'));
-   ch.onopen=()=>{if(current()){if(repairReady(l))repair?.ready(id,l.token);try{options.onChatState?.(id,true)}catch{};if(options.liveControl?.allowed(id)){let attempts=0;const hello=()=>{if(!current()||attempts>=5||(attempts>0&&l.liveCap))return;attempts++;api.sendChat(id,'{"type":"edge-stream/1"}');setTimeout(hello,1000)};hello()}}};
+   const liveHello='{"type":"edge-stream/1"}';
+   let helloWrites=0,receivedHello=false;
+   let helloTimer:ReturnType<typeof setTimeout>|undefined;
+   const probeLive=()=>{
+    if(!current()||ch.readyState!=='open'||!options.liveControl?.allowed(id))return;
+    if(l.liveCap||(!receivedHello&&helloWrites>=5))return;
+    // A reliable channel only delivers writes it accepted. A busy sender can
+    // refuse both our opening hello and our reply before it drains.
+    if(api.sendChat(id,liveHello)){
+     helloWrites++;
+     if(receivedHello){l.liveCap=true;reportDataReady(id,l);return}
+    }
+    if(helloTimer===undefined&&(receivedHello||helloWrites<5)){
+     helloTimer=setTimeout(()=>{helloTimer=undefined;probeLive()},1000);
+    }
+   };
+   ch.onopen=()=>{
+    if(!current())return;
+    if(repairReady(l))repair?.ready(id,l.token);
+    try{options.onChatState?.(id,true)}catch{}
+    probeLive();
+   };
    ch.onclose=()=>{
+    clearTimeout(helloTimer);
     // A connected transport without its signed-message channel cannot deliver
     // room updates. Retire only the current repair-capable link so the existing
     // bounded link-repair protocol can replace it. Legacy links keep their
@@ -265,7 +287,13 @@ export function createObjectPeerEngine<T extends ObjectTrack>(options: ObjectPee
     }
    };
    ch.onerror=()=>{try{ch.close()}catch{}};
-   const queue=createChatReceiveQueue({current:()=>current()&&ch.readyState==='open',deliver:raw=>{if(raw==='{\"type\":\"edge-stream/1\"}'&&options.liveControl?.allowed(id)){if(!l.liveCap){l.liveCap=true;api.sendChat(id,'{"type":"edge-stream/1"}');reportDataReady(id,l)}return}options.onChatMessage?.(id,raw)},reject:cause=>{
+   const queue=createChatReceiveQueue({current:()=>current()&&ch.readyState==='open',deliver:raw=>{
+    if(raw===liveHello&&options.liveControl?.allowed(id)){
+     if(!receivedHello){receivedHello=true;probeLive()}
+     return;
+    }
+    options.onChatMessage?.(id,raw);
+   },reject:cause=>{
     if(cause!=='rate'){if(policyBlockedPeers.size<policyLimit)policyBlockedPeers.add(id);else policyHistoryFull=true;}
     try{ch.close()}catch{}
    }});l.chatQueue=queue;
