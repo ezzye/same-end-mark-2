@@ -14,10 +14,10 @@ function fixture(extra={}){
  return {viewer,nodes,element,options,buffer:n=>{seconds=n;options.onStats()},plays:()=>plays};
 }
 test('buffers before muted autoplay; explicit pause remains authoritative',async()=>{
- const f=fixture();f.viewer.setStreamAvailable(true);f.viewer.setCaughtUp(true);f.buffer(19);assert.equal(f.plays(),0);assert.equal(f.viewer.snapshot().state,'filling');f.buffer(20);await Promise.resolve();assert.equal(f.plays(),1);assert.equal(f.element.muted,true);f.viewer.pause();f.buffer(25);await Promise.resolve();assert.equal(f.plays(),1);await f.viewer.play();assert.equal(f.plays(),2);await f.viewer.close();
+ const f=fixture();f.viewer.setStreamAvailable(true);f.viewer.setCaughtUp(true);f.buffer(19);assert.equal(f.plays(),0);assert.equal(f.viewer.snapshot().state,'filling');f.buffer(19.96);await Promise.resolve();assert.equal(f.plays(),1);assert.equal(f.element.muted,true);f.viewer.pause();f.buffer(25);await Promise.resolve();assert.equal(f.plays(),1);await f.viewer.play();assert.equal(f.plays(),2);await f.viewer.close();
 });
-test('stall increases delay and waits to refill, and picture overlay does not cover healthy playback',async()=>{
- const f=fixture();f.viewer.setStreamAvailable(true);f.viewer.setCaughtUp(true);f.buffer(20);await Promise.resolve();f.buffer(10);assert.equal(f.nodes.get('room-live-overlay').hidden,true);f.options.onState('buffering');assert.equal(f.viewer.snapshot().rung,3);assert.equal(f.nodes.get('room-live-overlay').hidden,false);f.buffer(39);await Promise.resolve();assert.equal(f.plays(),1);f.buffer(40);await Promise.resolve();assert.equal(f.plays(),2);await f.viewer.close();
+test('a stall raises the delay rung but resumes once three fragments are buffered',async()=>{
+ const f=fixture();f.viewer.setStreamAvailable(true);f.viewer.setCaughtUp(true);f.buffer(20);await Promise.resolve();f.buffer(10);assert.equal(f.nodes.get('room-live-overlay').hidden,true);f.buffer(0);f.options.onState('buffering');assert.equal(f.viewer.snapshot().rung,3);assert.equal(f.nodes.get('room-live-overlay').hidden,false);assert.match(f.nodes.get('room-live-overlay').textContent,/0 of 6 seconds/);f.buffer(5.9);await Promise.resolve();assert.equal(f.plays(),1);f.buffer(6);await Promise.resolve();assert.equal(f.plays(),2);await f.viewer.close();
 });
 
 test('sound ownership follows audible picture, stalls, resume and external mute',async()=>{
