@@ -88,9 +88,9 @@ The owner's decision: while the live picture is working, it has priority, and au
 The same measurements changed four rules:
 
 - The fragment a stopped player is waiting for is asked for first. Before, a viewer could fetch later fragments for over a minute while the one it had stopped on waited its turn.
-- A viewer stops asking for the picture only once playback has actually stopped and delivery is slow (`slowPicture.pauseWhen`), not while it still has a full buffer.
+- With the default `slowPicture.pauseWhen` setting, a viewer enters the download cooldown after playback has stalled, delivery is slow, and its contiguous playable buffer has stopped growing for one probe interval.
 - Slow is judged against what the picture really costs, taken from the fragments that arrive, not against the rendition's ceiling. With twice the delay in hand the picture plays even when arriving slowly (`ready.playWhenSlowAtFraction`).
-- A stall while delivery is slow still steps further behind (`climb.whenSlow`), because there is no smaller picture to fall back to yet.
+- A stall can still raise the delay rung (including while delivery is slow if `climb.whenSlow` is on). The player can restart with up to three fragments of contiguous playable video. Initial startup uses the configured buffer target as before, with a small allowance for media sample timing.
 
 The person sharing sees the same pinned player at the same delay (`sharerSeesPicture`).
 

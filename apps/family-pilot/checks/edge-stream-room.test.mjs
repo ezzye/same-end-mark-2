@@ -23,7 +23,7 @@ async function fixture(){
    revokeServe(peer,hash){state.revoked.push({peer,hash})},
    sendLiveUrgent(peer,epoch,d){state.urgent.push(d.sequence)},
   };
-  const sink={async append(d,b){if(state.blockInit&&d.sequence===0)await state.blockInit;if(state.failOn===d.sequence)throw Error('decoder failure');assert.equal(hash('sha256',b),d.sha256);items.push(d.sequence)},fail(){state.failed=true},setStreamAvailable(){},setSuppliers(){},setCaughtUp(){},setNetworkPaused(value){state.networkPaused=value},snapshot(){return {bufferedSeconds:state.buffered??0,pausedByUser:!!state.paused,qualityAdvice:state.advice??'hold',stalled:!!state.stalled}},async close(){state.closed++}};
+  const sink={async append(d,b){if(state.blockInit&&d.sequence===0)await state.blockInit;if(state.failOn===d.sequence)throw Error('decoder failure');assert.equal(hash('sha256',b),d.sha256);if(state.growBuffer&&d.kind==='media')state.buffered=(state.buffered??0)+d.durationMs/1000;items.push(d.sequence)},fail(){state.failed=true},setStreamAvailable(){},setSuppliers(){},setCaughtUp(){},setNetworkPaused(value){state.networkPaused=value},snapshot(){return {bufferedSeconds:state.buffered??0,pausedByUser:!!state.paused,qualityAdvice:state.advice??'hold',stalled:!!state.stalled}},async close(){state.closed++}};
   room=createEdgeStreamRoom({roomId:'room',sourceKey:identity.publicKey,...(host?{privateKey:identity.privateKey}:{}),selfId:id,engine,config,device:'phone',now:()=>state.now??performance.now(),current:()=>true,isHost:p=>p==='host',forward:()=>state.forward,openPicture:()=>sink});
   const result={room,engine,cache,items,state};nodes.set(id,result);return result;
  }
@@ -62,7 +62,19 @@ test('compact history does not skip an unavailable earlier fragment',async()=>{
 });
 
 test('network cooldown stops picture requests, respects user pause, and a fast probe resumes',async()=>{
- const f=await fixture();try{const h=f.node('host',{host:true}),v=f.node('viewer');f.connect('host','viewer');await h.room.publish(input('init',0));await h.room.publish(input('media',1));await until(()=>v.items.includes(1));v.state.now=100;v.state.advice='lower-quality';v.room.tick();assert.equal(v.room.snapshot().network.state,'normal','slow with picture still playing is not a reason to stop asking');v.state.stalled=true;v.room.tick();assert.equal(v.room.snapshot().network.state,'cooldown');assert.equal(v.state.networkPaused,true);const next={...input('media',2),bytes:new Uint8Array(100000).fill(2)};await h.room.publish(next);await sleep(40);assert(!v.items.includes(2));v.state.now=30101;v.state.paused=true;v.room.tick();assert.equal(v.room.snapshot().network.state,'cooldown');v.state.paused=false;v.room.tick();await until(()=>v.items.includes(2));assert.equal(v.room.snapshot().network.state,'normal');assert.equal(v.state.networkPaused,false);assert.equal(v.room.snapshot().network.recoveries,1);}finally{f.close()}
+ const f=await fixture();try{const h=f.node('host',{host:true}),v=f.node('viewer');v.state.now=1000;f.connect('host','viewer');await h.room.publish(input('init',0));await h.room.publish(input('media',1));await until(()=>v.items.includes(1));v.state.now=1000+f.config.slowPicture.probeSeconds*1000;v.state.advice='lower-quality';v.room.tick();assert.equal(v.room.snapshot().network.state,'normal','slow with picture still playing is not a reason to stop asking');v.state.stalled=true;v.room.tick();assert.equal(v.room.snapshot().network.state,'cooldown');assert.equal(v.state.networkPaused,true);const next={...input('media',2),bytes:new Uint8Array(100000).fill(2)};await h.room.publish(next);await sleep(40);assert(!v.items.includes(2));v.state.now+=f.config.slowPicture.pauseSeconds*1000+1;v.state.paused=true;v.room.tick();assert.equal(v.room.snapshot().network.state,'cooldown');v.state.paused=false;v.room.tick();await until(()=>v.items.includes(2));assert.equal(v.room.snapshot().network.state,'normal');assert.equal(v.state.networkPaused,false);assert.equal(v.room.snapshot().network.recoveries,1);}finally{f.close()}
+});
+
+test('recent playable append defers cooldown until progress has stopped for the probe interval',async()=>{
+ const f=await fixture();try{
+  const h=f.node('host',{host:true}),v=f.node('viewer');v.state.now=1000;v.state.growBuffer=true;f.connect('host','viewer');
+  await h.room.publish(input('init',0));await h.room.publish(input('media',1));await until(()=>v.items.includes(1));
+  const interval=f.config.slowPicture.probeSeconds*1000;v.state.stalled=true;v.state.advice='lower-quality';
+  v.state.now=1000+interval-1;v.room.tick();assert.equal(v.room.snapshot().network.state,'normal');
+  await h.room.publish(input('media',2));await until(()=>v.items.includes(2));
+  v.state.now=1000+2*interval-2;v.room.tick();assert.equal(v.room.snapshot().network.state,'normal','new playable data resets the no-progress interval');
+  v.state.now++;v.room.tick();assert.equal(v.room.snapshot().network.state,'cooldown','the complete no-progress interval permits cooldown');assert.equal(v.state.networkPaused,true);
+ }finally{f.close()}
 });
 
 test('compact signed heads are paced and late relay catches up despite slow fetches',async()=>{

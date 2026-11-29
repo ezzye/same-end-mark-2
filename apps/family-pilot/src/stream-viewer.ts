@@ -24,8 +24,15 @@ export function createStreamViewer(o:{element:HTMLVideoElement;config:StreamingC
   // without waiting to accumulate that entire delay at the stopped playhead.
   return buffering?Math.min(target,3*o.config.fragmentSeconds):target;
  };
- const ready=(seconds=buffered())=>streamButton({config:o.config,hasStream:available,bufferedSeconds:seconds,
-  delaySeconds:bufferTarget()/o.config.ready.bufferFraction,deliveryBitsPerSecond:meter.bitsPerSecond(),streamBitsPerSecond:streamBits(),caughtUp:buffering||caughtUp});
+ const ready=(seconds=buffered())=>{
+  const target=bufferTarget();
+  // Audio and video sample boundaries rarely produce the exact nominal
+  // fragment duration in MSE, even when every expected fragment is present.
+  const timingAllowance=Math.min(0.05,target*0.01);
+  return streamButton({config:o.config,hasStream:available,bufferedSeconds:seconds+timingAllowance,
+   delaySeconds:target/o.config.ready.bufferFraction,deliveryBitsPerSecond:meter.bitsPerSecond(),
+   streamBitsPerSecond:streamBits(),caughtUp:buffering||caughtUp});
+ };
  const snapshot=():StreamViewerSnapshot=>({available,bufferedSeconds:buffered(),delaySeconds:ladder.delaySeconds(),rung:ladder.rung(),suppliers,state:ready().state,pausedByUser,muted:o.element.muted,networkPaused,qualityAdvice,stalled:buffering,failed:!!failure});
  function syncSound(){const next=!closed&&!failure&&!buffering&&!networkPaused&&!pausedByUser&&!o.element.paused&&!o.element.muted;if(next!==soundActive){soundActive=next;o.onSoundChange?.(next)}}
  function render(){
