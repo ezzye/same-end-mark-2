@@ -18,6 +18,7 @@ import { writeFile, mkdir } from 'node:fs/promises';
 import { join as path } from 'node:path';
 import { chromium } from 'playwright';
 import { createControlServer } from '../server.mjs';
+import { verifyPageManifest } from '../page-manifest.mjs';
 
 const arg = (name, fallback) => {
   const i = process.argv.indexOf('--' + name);
@@ -50,6 +51,8 @@ const withSound = process.env.LAB_KEEP_SOUND === '1';
 const cpuRate = Number(arg('viewer-cpu', '1'));
 const checkRetention = process.argv.includes('--check-retention');
 const checkSound = process.argv.includes('--check-sound');
+const stopDuringTransfer = process.argv.includes('--stop-during-transfer');
+const receiveOnly = process.argv.includes('--receive-only');
 const storageGb = Number(arg('storage-gb', '0'));
 assert(
   storageGb === 0 || (storageGb >= 0.001 && storageGb <= 1),
@@ -64,7 +67,8 @@ assert(
 );
 
 /** Runs in every page before the app. Caps what this page's data channels send, by a token bucket. */
-function shape() {
+function shape(stopDuringTransfer) {
+  const liveHashes = new Set();
   const state = (window.__uplink = { kbit: 0, queued: 0, sent: 0, byLabel: {}, channels: new Set() });
   const nativeSend = RTCDataChannel.prototype.send,
     native = Object.getOwnPropertyDescriptor(RTCDataChannel.prototype, 'bufferedAmount').get;
@@ -117,6 +121,14 @@ function shape() {
     if (queues.size) timer = setTimeout(pump, 20);
   }
   RTCDataChannel.prototype.send = function (data) {
+    if (stopDuringTransfer && typeof data === 'string' && this.label === 'control') {
+      const message = JSON.parse(data);
+      if (message.op === 'LIVE_HEAD' && Array.isArray(message.head?.objects)) {
+        for (const object of message.head.objects) if (object.kind === 'media') liveHashes.add(object.infoHash);
+        while (liveHashes.size > 32) liveHashes.delete(liveHashes.values().next().value);
+      }
+      if (message.op === 'OPEN_ACK' && liveHashes.has(message.hash)) window.__stopDuringTransfer?.();
+    }
     if (!state.kbit && !queues.has(this)) {
       state.sent += size(data);
       return nativeSend.call(this, data);
@@ -210,6 +222,7 @@ const result = {
     cut: cut?.[0] ?? null,
     leave: leave?.[0] ?? null,
     automaticClips: clipsMode,
+    receiveOnly, stopDuringTransfer,
   },
   limits: [
     'One computer; pages in one Chrome',
@@ -272,7 +285,7 @@ async function open(id, kbit) {
     id.startsWith('phone') ? { viewport: { width: 412, height: 915 }, isMobile: true, hasTouch: true } : {},
   );
   contexts.push(context);
-  await context.addInitScript(shape);
+  await context.addInitScript(shape, stopDuringTransfer && id === 'sharer');
   // Chrome on Linux encodes H.264 in software at Baseline profile only, and the app asks for High and checks that
   // it got it. LAB_BASELINE=1 relabels what the encoder returns so the bench can run there. The Mac needs neither shim.
   if (id === 'sharer' && process.env.LAB_BASELINE === '1')
@@ -401,6 +414,26 @@ async function retainedAssets(page, verify = false, expected = []) {
     { verify, expected },
   );
 }
+// Read the actual signed page, without putting its identifiers or hashes in the report.
+async function signedPage(page) {
+  const room = await page.evaluate(async () => {
+    if (!(await indexedDB.databases()).some((db) => db.name === 'same-end-kept-pages')) return null;
+    const request = (r) => new Promise((resolve, reject) => {
+      r.onsuccess = () => resolve(r.result);
+      r.onerror = () => reject(r.error);
+    });
+    const db = await request(indexedDB.open('same-end-kept-pages'));
+    try {
+      const rooms = await request(db.transaction('rooms').objectStore('rooms').getAll());
+      return rooms.find((r) => r.page?.entries.some((e) => e.kind === 'clip')) ?? null;
+    } finally { db.close(); }
+  });
+  if (!room) return null;
+  assert(await verifyPageManifest(room.page, room.source), 'Stored page signature must verify');
+  return { source: room.source, roomId: room.page.roomId,
+    hashes: [...new Set(room.page.entries.flatMap((entry) => entry.assets ?? []))] };
+}
+
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 let invitation;
 async function join(id, kbit) {
@@ -415,6 +448,9 @@ async function join(id, kbit) {
         }
       }
     }, clipBoxes);
+  if (receiveOnly) {
+    await page.locator('#forwarding').evaluate((box) => { box.checked = false; box.dispatchEvent(new Event('change')); });
+  }
   await page.fill('#invite-input', invitation);
   await page.click('#join');
   await page.waitForFunction(() => !document.querySelector('#chat-send').disabled, null, { timeout: 30000 });
@@ -560,13 +596,40 @@ try {
     assert(await player.evaluate((v) => v.muted));
     result.sound = { additionalDecodedAudioBytes: after - before };
   }
-  const during = checkRetention ? await retainedAssets(viewer) : [];
-  if (checkRetention)
-    assert(
-      during.some((p) => !p.bytes),
-      'At least one signed asset must wait while the picture runs',
-    );
-  await host.locator('#moments-stop-global').click();
+  const activeViewers = ids.filter((id) => pages[id]);
+  let beforeSource, beforeViewer, connectionsAtStop;
+  async function connections() {
+    return Object.fromEntries(await Promise.all(Object.entries(pages).map(async ([id, page]) => {
+      const stats = await page.evaluate(() => window.sameEndPilotTest.snapshot().peerStats);
+      return [id, {created: stats.pcCreated, active: stats.activePC}];
+    })));
+  }
+  if (checkRetention) {
+    assert(viewer, 'Retention check requires viewer-1 to remain present until stop');
+    beforeSource = await signedPage(host);
+    beforeViewer = await signedPage(viewer);
+    assert(beforeSource?.hashes.length, 'The source must have signed media references before stop');
+    assert(beforeViewer && beforeViewer.source === beforeSource.source && beforeViewer.roomId === beforeSource.roomId,
+      'Viewer 1 must have the source signed page before stop');
+    const sourceRefs = new Set(beforeSource.hashes);
+    const shared = beforeViewer.hashes.filter((hash) => sourceRefs.has(hash));
+    assert(shared.length, 'Viewer 1 must have source-signed media references before stop');
+    const during = await retainedAssets(viewer, true, shared);
+    beforeViewer = { count: shared.length, missing: during.filter((part) => !part.bytes).length };
+    assert(beforeViewer.missing > 0, 'At least one source-signed asset must be missing on viewer 1 before stop');
+    connectionsAtStop = await connections();
+  }
+  if (stopDuringTransfer) {
+    await host.evaluate(() => new Promise((resolve, reject) => {
+      const timer = setTimeout(() => { delete window.__stopDuringTransfer; reject(Error('No live object opened at stop')); }, 12000);
+      window.__stopDuringTransfer = () => {
+        delete window.__stopDuringTransfer;
+        clearTimeout(timer);
+        setTimeout(() => { document.querySelector('#moments-stop-global').click(); resolve(); }, 0);
+      };
+    }));
+    result.stoppedDuringTransfer = true;
+  } else await host.locator('#moments-stop-global').click();
   await Promise.all(
     Object.values(pages).map((p) =>
       p.locator('#room-live-player').waitFor({ state: 'hidden', timeout: 25000 }),
@@ -589,42 +652,74 @@ try {
     result.retentionBudget = { budget, sourceBytes, peakUsed };
   }
   if (checkRetention) {
-    const until = Date.now() + 90000;
-    let after = [];
+    const started = Date.now();
+    const source = await signedPage(host);
+    assert(source?.hashes.length, 'The source must retain signed media references after stop');
+    assert(beforeSource.hashes.every((hash) => source.hashes.includes(hash)),
+      'The source signed page must still reference the pre-stop assets');
+    const sourceAssets = await retainedAssets(host, true, source.hashes);
+    assert(sourceAssets.length === source.hashes.length && sourceAssets.every((part) => part.valid),
+      'The source must hold bytes matching every signed asset reference');
+    result.retention = { expected: source.hashes.length, missingBeforeStop: beforeViewer.missing,
+      preStopReferences: beforeViewer.count, viewers: {} };
+    const deadline = Date.now() + 90000;
+    let pending = activeViewers;
     do {
-      after = await retainedAssets(
-        viewer,
-        true,
-        during.map((p) => p.hash),
-      );
-      if (after.length === during.length && after.every((p) => p.valid)) break;
-      await wait(2000);
-    } while (Date.now() < until);
-    const verified = after.filter((p) => p.valid);
-    result.retention = {
-      expected: during.length,
-      missingBeforeStop: during.filter((p) => !p.bytes).length,
-      verified: verified.length,
-      bytes: verified.reduce((sum, p) => sum + p.bytes, 0),
-    };
-    assert.equal(
-      verified.length,
-      during.length,
-      'Kept-page bytes must arrive after stop while a supplier is still connected',
-    );
+      await Promise.all(pending.map(async (id) => {
+        const page = await signedPage(pages[id]);
+        const refs = new Set(page?.hashes ?? []);
+        const matchingPage = page?.source === source.source && page?.roomId === source.roomId;
+        const referenced = matchingPage ? source.hashes.filter((hash) => refs.has(hash)).length : 0;
+        const assets = matchingPage ? await retainedAssets(pages[id], true, source.hashes) : [];
+        const valid = assets.filter((part) => part.valid);
+        result.retention.viewers[id] = { referenced, verified: valid.length,
+          bytes: valid.reduce((sum, part) => sum + part.bytes, 0), elapsedMs: Date.now() - started };
+      }));
+      pending = activeViewers.filter((id) => {
+        const v = result.retention.viewers[id];
+        return v.referenced !== source.hashes.length || v.verified !== source.hashes.length;
+      });
+      if (pending.length && Date.now() < deadline) await wait(2000);
+    } while (pending.length && Date.now() < deadline);
+    result.retention.elapsedMs = Date.now() - started;
+    assert(!pending.length, `Retention timed out after ${result.retention.elapsedMs} ms: ${pending.map((id) => {
+      const v = result.retention.viewers[id];
+      return `${id} references ${v.referenced}/${source.hashes.length}, verified ${v.verified}/${source.hashes.length}`;
+    }).join('; ')}`);
+
+    result.retention.connectionsAtStop = connectionsAtStop;
+    result.retention.connectionsAfterCopy = await connections();
+    if (stopDuringTransfer) assert.deepEqual(result.retention.connectionsAfterCopy, connectionsAtStop,
+      'Ending a live transfer must preserve established room connections');
+
+    // Observe the host disappear from each still-connected viewer before using a new same-origin
+    // page in that viewer's context. This tests durable storage, not a live page's in-memory copy.
+    const peersBefore = Object.fromEntries(await Promise.all(activeViewers.map(async (id) =>
+      [id, await pages[id].evaluate(() => window.sameEndPilotTest.snapshot().peers)])));
+    assert(activeViewers.every((id) => peersBefore[id] > 0), 'Each viewer must observe the host before departure');
     await host.locator('#leave').click();
     await host.locator('#session-panel').waitFor({ state: 'hidden' });
-    const afterLeave = await retainedAssets(
-      viewer,
-      true,
-      during.map((part) => part.hash),
-    );
-    assert.equal(
-      afterLeave.filter((part) => part.valid).length,
-      during.length,
-      'Completed kept-page copies survive the sharer leaving',
-    );
-    result.retention.verifiedAfterDeparture = afterLeave.length;
+    await Promise.all(activeViewers.map(async (id) => {
+      await pages[id].waitForFunction((before) => window.sameEndPilotTest?.snapshot().peers < before,
+        peersBefore[id], { timeout: 25000 });
+      const reader = await pages[id].context().newPage();
+      try {
+        await reader.goto(base);
+        const page = await signedPage(reader);
+        const refs = new Set(page?.hashes ?? []);
+        const matchingPage = page?.source === source.source && page?.roomId === source.roomId;
+        const referenced = matchingPage ? source.hashes.filter((hash) => refs.has(hash)).length : 0;
+        const assets = matchingPage ? await retainedAssets(reader, true, source.hashes) : [];
+        const verified = assets.filter((part) => part.valid).length;
+        Object.assign(result.retention.viewers[id], { referencedAfterDeparture: referenced,
+          verifiedAfterDeparture: verified, departureElapsedMs: Date.now() - started });
+        assert(referenced === source.hashes.length && verified === source.hashes.length,
+          `${id} after departure: references ${referenced}/${source.hashes.length}, verified ${verified}/${source.hashes.length}`);
+      } finally { await reader.close(); }
+    }));
+    const primary = result.retention.viewers['viewer-1'];
+    Object.assign(result.retention, { verified: primary.verified, bytes: primary.bytes,
+      verifiedAfterDeparture: primary.verifiedAfterDeparture, departureElapsedMs: Date.now() - started });
   }
 } catch (e) {
   result.failure = String(e?.message ?? e)

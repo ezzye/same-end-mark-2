@@ -93,3 +93,9 @@ The same measurements changed four rules:
 - A stall while delivery is slow still steps further behind (`climb.whenSlow`), because there is no smaller picture to fall back to yet.
 
 The person sharing sees the same pinned player at the same delay (`sharerSeesPicture`).
+
+### Keeping the room connected when the picture stops
+
+A signed end stops new live requests and discards queued live payloads. An already open live transfer can finish the ordered FIN and acknowledgement exchange on its existing slot. If the peer never finishes, the transport times out that link and applies the room’s bounded repair policy. This lets the same connection carry the deferred kept-page objects immediately after capture stops.
+
+The short browser regression starts three viewers, caps the sharer at 800 kbit/s and stops during an accepted live object. It verifies the page signature and each asset digest in every viewer’s storage, then checks them again from fresh pages after the sharer leaves. Use `--check-retention --stop-during-transfer` with `lab:stream`. Add `--receive-only` to exercise rooms where only the sharer can supply the deferred parts.

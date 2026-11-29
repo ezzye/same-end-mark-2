@@ -91,7 +91,7 @@ export function createEdgeStreamRoom(o:Options){
       for(const [hash,claim] of entries){
         const present=engine.inspectCache?.(hash)??engine.peek?.(hash)??engine.has(hash);
         if(forwarding&&claim.epoch===epoch&&known.has(hash)&&present)continue;
-        if(!forwarding)engine.revokeServe?.(id,hash);
+        if(!forwarding&&!head?.ended)engine.revokeServe?.(id,hash);
         if(engine.sendLiveWithdraw?.(id,claim.epoch,claim.d)){entries.delete(hash);continue;}
         // Legacy prefix withdrawal is conservative; backfill remaining objects.
         if(engine.sendLiveDropped?.(id,claim.d.sequence+1)){
@@ -250,7 +250,7 @@ export function createEdgeStreamRoom(o:Options){
     if(h.epochId!==epoch){if(lastIssued&&h.issuedAtMs<=lastIssued)return;reset();epoch=h.epochId;}
     if(init&&initial.infoHash!==init.infoHash||head?.ended)return;
     head=h;lastIssued=h.issuedAtMs;lastSignature=h.signature;if(!compact(id)||h.objects.length>2)legacyHead=h;remember(h);fanout(id);
-    if(h.ended){restartViewer();swarm.close();return;}
+    if(h.ended){engine.endLiveServing?.();restartViewer();swarm.close();return;}
     for(const d of h.objects)retain(d);
     for(const [peer,claims] of pendingHave){
       for(const [hash,seq] of claims)if(known.get(hash)?.sequence===seq){noteHave(peer,hash,seq);claims.delete(hash);}
@@ -293,7 +293,7 @@ export function createEdgeStreamRoom(o:Options){
     const {signature: _signature,...unsigned}=h;
     const full=await signHead({...unsigned,objects:[init,...[...media.values()].slice(-windowSize)]},o.privateKey);
     if(fence!==publication||!current()||head&&head.sequence>=h.sequence)return;
-    legacyHead=full;head=h;remember(h);if(ended)outbound.clear();fanout();if(!ended){const d=h.objects.at(-1)!;announce(d);}
+    legacyHead=full;head=h;remember(h);if(ended){engine.endLiveServing?.();outbound.clear();}fanout();if(!ended){const d=h.objects.at(-1)!;announce(d);}
   }
   /** The sharer watches the same picture, at the same delay, in the same pinned player as everyone else. */
   function preview(d:ObjectDescriptor,bytes:Uint8Array){
