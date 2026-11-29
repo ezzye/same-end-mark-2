@@ -116,7 +116,7 @@ export function createPlayout(options: PlayoutOptions): Playout {
         if (lastSequence === undefined && descriptor.sequence < 1) throw new Error('Invalid first media sequence');
         if (descriptor.mediaStartMs <= lastStart) throw new Error('Media timestamps are not increasing');
       } else throw new Error('Unknown media object kind');
-      if (source && descriptor.kind === 'media' && source.buffered.length && source.buffered.end(source.buffered.length - 1) - element.currentTime > MAX_FORWARD_SECONDS) throw new Error('Playback buffer is full; resume playback or rejoin the live stream.');
+      if (source && descriptor.kind === 'media' && source.buffered.length && source.buffered.end(source.buffered.length - 1) - element.currentTime > (options.maxForwardSeconds ?? MAX_FORWARD_SECONDS)) throw new Error('Playback buffer is full; resume playback or rejoin the live stream.');
       if (source && descriptor.kind === 'media' && source.buffered.length && element.currentTime > RETAIN_SECONDS) {
         const until = element.currentTime - RETAIN_SECONDS;
         if (source.buffered.start(0) < until) await update(() => source!.remove(0, until));

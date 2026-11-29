@@ -16,6 +16,8 @@
     "test:capture": "node checks/capture-browser.mjs",
     "test:app": "node checks/app-browser.mjs",
     "test:steady": "node checks/feed-steady-browser.mjs",
+    "test:stream": "node --test checks/streaming-units.test.mjs checks/live-swarm.test.mjs checks/stream-swarm-sim.test.mjs checks/stream-swarm-large.test.mjs checks/stream-swarm-rooms.test.mjs checks/edge-stream*.test.mjs checks/stream-viewer.test.mjs checks/live-control-transport.test.mjs checks/stream-network-policy.test.mjs checks/stream-serve-gate.test.mjs",
+    "report:stream": "node checks/stream-swarm-report.mjs",
     "test:pages": "node --test checks/grid-page.test.mjs && node checks/grid-view-browser.mjs",
     "verify": "npm run check && npm test && npm run test:peers",
     "test:startup": "node checks/startup-browser.mjs",

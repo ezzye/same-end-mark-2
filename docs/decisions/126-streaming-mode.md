@@ -1,0 +1,72 @@
+# ADR-126: A stream at the top of the room, shared between viewers
+
+29 November 2026. The initial simulator and design are recorded below. The integrated room implementation is described in the final section.
+
+## What the owner asked for
+
+A streaming mode for a room: live video pinned at the top of the page, delivered peer to peer so that it costs nothing to host and has no single point of failure, with viewers sharing their buffers so that a bigger room makes a better stream. Playback runs behind live by part of the buffer. A pop-up says "buffering" when the buffer runs out. Decisions made the same day:
+
+- The delay behind live is a ladder. It rises to use more memory and to make up for a connection that delivers unevenly.
+- No limit on the number of people in a streaming room. Three to six is usual.
+- The limits are found by testing, so the settings live in a config file.
+- Buffering is on for every viewer by default.
+- The play button changes colour when there is enough buffer to play.
+
+## What exists already
+
+The live cast (ADR-007) already cuts the programme into two-second fragments, each a small torrent, and moves them with the BitTorrent wire protocol over lasting WebRTC channels, with a signed head listing what exists. What it does not do is share between viewers in any useful way: `processMedia` in `app.ts` fetches one fragment at a time, asks forwarding viewers in name order and then the sharer, and does not know who holds what. Heads arrive only through the coordinator. `part-swarm.ts` fetches from several holders at once, but only for finished clips.
+
+## Decision
+
+Add the stream as the top of the existing ladder of text, pictures, sound and video, and build it from parts that can each be tested without a network. This slice adds those parts and a simulated room that runs them. Later slices connect them to the peer engine and the page.
+
+| File | What it decides |
+|---|---|
+| `streaming-config.json`, `src/streaming-config.ts` | Every setting, and a reader that refuses a file that cannot work |
+| `src/live-swarm.ts` | Which fragment to ask whom for, and when to ask again |
+| `src/have-map.ts` | Who holds what, from bounded messages between neighbours |
+| `src/neighbour-choice.ts` | Who connects to whom when nobody connects to everyone |
+| `src/serve-order.ts` | Whose request is answered first, and when the sharer says "ask a viewer" |
+| `src/delay-ladder.ts` | How far behind live to play, and when the answer is a smaller picture instead |
+| `src/stream-readiness.ts` | The play button's state, and the speed measure behind it |
+
+### Rules that came out of the simulation
+
+Each of these was added because a simulated room failed without it. The tests keep the failing room.
+
+1. **Fetch the buffer rarest first, each viewer in a different order.** If everyone fetches the same fragment first, nobody has anything to give.
+2. **Viewers take turns to ask the sharer, and the sharer sends each fragment to one sharing viewer before any other.** This is what makes the sharer's upload stay near one copy of the stream whatever the size of the room.
+3. **Send to a few people at a time and queue the rest.** A copy finished quickly can be passed on; six copies sent slowly cannot.
+4. **A request waiting in one person's queue moves to anyone free who holds the fragment.**
+5. **Ask for only as many fragments at once as the measured speed can carry, plus one.** A slow viewer who asks six people at once holds six sending places and slows the room.
+6. **Keep places free for newcomers, and always let in someone who has no way in.** Otherwise the first few people fill each other's places and the rest can only reach each other.
+7. **People who pass the stream on connect to each other first, and may take the place of someone who only receives.** Otherwise the sharer's places fill with phones that send nothing.
+8. **Delay fixes bursts, not slowness.** Fast enough on average but stalling: go a rung further behind. Too slow on average, or a minute with no picture: say so, so the viewer drops to a smaller picture.
+9. **The play button needs a full buffer for the current rung, arriving at least as fast as it plays.** A higher margin was tried and left viewers waiting for ever with a full buffer.
+
+### What stays central
+
+The coordinator, for joining and introductions. TURN, for pairs with no direct route. The sharer.
+
+## What is and is not shown
+
+`npm run test:stream` runs 55 checks: the parts on their own, the scheduler on a made-up clock, and 17 rooms of 1 to 50 people, each with three seeds, against a model of today's one-at-a-time fetching. `npm run report:stream` writes the figures as a page.
+
+In the model, with a sharer who can upload three copies of the stream: rooms of 3, 6, 20 and 50 laptops play without stalling, and the sharer's part of the bytes falls from about a third to about a fiftieth. The same rooms fetched one at a time stall for a large part of the time.
+
+That is a model. Each person has an upload and a download speed, shared equally between whatever they are sending or receiving, and a fixed delay per message. It has no packet loss inside a transfer, no NAT, no TURN, no browser, no decoder and no battery. "Today's fetching" in it is the order of requests in `processMedia`, with senders who answer everyone at once; it is not a measurement of the released app. Sound and picture travel as one object in the model and will be separate objects in the app. The model says the logic holds together and which settings are worth trying. It does not say what a phone on a mobile network will do.
+
+Known limits the model already shows:
+
+- A room where nobody passes the stream on is limited to what the sharer can upload. Twelve receive-only phones on that sharer never start, and are told to use a smaller picture. Today's fetching lets some of them play badly instead.
+- Two laptops cannot always carry ten receive-only phones: two or three are left out, and told.
+- With uploads only a little above the stream's rate, some seeds stall for a few per cent of the time while the room settles.
+- A viewer starts only when a full buffer for the rung has arrived: about ten seconds when everyone joins together, two seconds when joining a room already watching.
+
+## Default playback in a shared-tab room
+
+A host's normal **Share screen and sound** action supplies signed heads and verified, two-second 360p fragments from the continuous clip encoder. Each viewer starts buffering immediately. Muted playback begins at the receiver's readiness threshold. Pause, picture sound and Go to live are per-viewer controls. Picture sound yields on a stall so the room's separate sound can continue. The social feed stays usable throughout.
+
+The room sends heads, availability and programme bytes through admitted WebRTC peers. The coordinator introduces members. TURN can relay encrypted links. Only clients that negotiate this extension exchange stream messages. The source signs each sliding head. A receiver binds availability to signed hashes and checks complete objects before playback or forwarding. Peers bound current stream neighbours, concurrent uploads and memory while retaining the social room's existing membership and messaging model.
+
+A slow receiver pauses picture pulls and periodically probes for recovery. The viewer can continue with live sound and posts. Capability, forwarding preference and available device/network information govern serving. The regular web stream uses the shared 360p AVC capture, optionally carrying AAC. The legacy cast and the separate live-sound renditions keep their own controls. The 720p entry and modelled room sizes are design inputs. Qualification evidence should identify the actual browsers, routes, source revision and observed playback.

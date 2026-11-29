@@ -1,0 +1,215 @@
+// Fetching a live stream from everyone who holds it (ADR-126). part-swarm.ts fetches one finished file; this
+// keeps going as new fragments are announced. The fragments about to play come first and go to the fastest known
+// holder; the rest of the buffer is fetched rarest first, so that what few people hold gets spread around.
+import type {SwarmSettings} from './streaming-config';
+
+export type LiveFragment={id:string;sequence:number;bytes:number};
+export type LiveSwarmOptions<T>={
+  settings:Pick<SwarmSettings,'urgentFragments'|'requestsPerPeer'|'maxRequests'|'hedgeFirstMs'|'hedgeMinMs'|'retryMs'|'askSharerAfterMs'|'fillOrder'|'moveAfterMs'>;
+  /** Peers known to hold this fragment and willing to serve it, right now. */
+  holders:(fragment:LiveFragment)=>readonly string[];
+  /** Call `flowing` once the first bytes arrive: until then the request may only be waiting in that person's queue. */
+  fetch:(peer:string,fragment:LiveFragment,signal:AbortSignal,flowing:()=>void)=>Promise<T>;
+  deliver:(fragment:LiveFragment,value:T,peer:string,began:number,ended:number)=>void;
+  /**
+   * True for a fragment that is about to play. Without this, the earliest few wanted fragments count as urgent.
+   * A viewer who is still filling the buffer has nothing urgent, and should say so: then everyone fetches in a
+   * different order and has something to give each other.
+   */
+  urgent?:(fragment:LiveFragment)=>boolean;
+  /** Decides each viewer's own order among fragments that are equally rare. Random unless given. */
+  salt?:number;
+  /** How many requests may run at once just now, if fewer than the settings allow. See parallelRequests. */
+  parallel?:()=>number;
+  /** Lower is asked first when speed does not decide. The sharer gets a higher number so viewers lean on each other. */
+  rank?:(peer:string)=>number;
+  now?:()=>number;
+  timer?:(ms:number,run:()=>void)=>()=>void;
+};
+export type LiveSwarmStats={requests:number;hedges:number;moves:number;failures:number;wanted:number;inFlight:number;carried:Map<string,number>};
+export type LiveSwarm={
+  want(fragment:LiveFragment):void;
+  /** Stop caring about fragments before this one: they have played, or the viewer skipped ahead. */
+  dropBelow(sequence:number,keepInit?:boolean):void;
+  /** Call when holders change. */
+  wake():void;
+  close():void;
+  stats():LiveSwarmStats;
+};
+
+type Attempt={peer:string;fragment:LiveFragment;began:number;controller:AbortController;flowing:boolean};
+const median=(values:number[])=>[...values].sort((a,b)=>a-b)[values.length>>1];
+
+/**
+ * How many fragments a viewer should fetch at once. Each request takes a sending place from someone, and a slow
+ * viewer who asks six people at once holds six places for a long time and slows the whole room. So a viewer asks
+ * for only as many as its measured speed can finish in good time, plus one to find out whether it could go faster,
+ * and starts cautiously before it has a measure.
+ */
+export function parallelRequests(o:{deliveryBitsPerSecond:number|null;fragmentBytes:number;settings:Pick<SwarmSettings,'maxRequests'|'startRequests'|'targetFetchSeconds'>}):number{
+  if(o.deliveryBitsPerSecond===null)return Math.min(o.settings.startRequests,o.settings.maxRequests);
+  const fit=Math.floor(o.deliveryBitsPerSecond*o.settings.targetFetchSeconds/(o.fragmentBytes*8));
+  // One more than the speed supports. If the limit was the senders, the extra request raises the measured speed
+  // and the count climbs; if it was this viewer's own connection, the speed stays put and so does the count.
+  return Math.max(1,Math.min(o.settings.maxRequests,fit+1));
+}
+
+export function createLiveSwarm<T>(o:LiveSwarmOptions<T>):LiveSwarm{
+  const now=o.now??(()=>performance.now());
+  const timer=o.timer??((ms,run)=>{const t=setTimeout(run,ms);return ()=>clearTimeout(t);});
+  const {settings}=o,rank=o.rank??(()=>0),salt=o.salt??Math.floor(Math.random()*0x100000000);
+  const shuffled=(sequence:number)=>{
+    let h=Math.imul((sequence+1)^salt,0x9E3779B1);
+    h=Math.imul(h^h>>>15,0x85EBCA6B);
+    return (h^h>>>13)>>>0;
+  };
+  const wanted=new Map<string,LiveFragment>(),wantedAt=new Map<string,number>(),flights=new Map<string,Set<Attempt>>(),load=new Map<string,number>();
+  // Milliseconds per byte for each peer's recent fragments, and when a failed pairing may be tried again.
+  const pace=new Map<string,number[]>(),retryAt=new Map<string,number>(),carried=new Map<string,number>();
+  // Peer IDs change as people leave and rejoin; keep only a bounded recent history.
+  const remember=<V>(map:Map<string,V>,peer:string,value:V)=>{map.delete(peer);map.set(peer,value);while(map.size>256)map.delete(map.keys().next().value!);};
+  let closed=false,queued=false,cancelTimer:(()=>void)|undefined,requests=0,hedges=0,moves=0,failures=0;
+
+  const key=(peer:string,fragment:LiveFragment)=>peer+'\n'+fragment.id;
+  const busy=(peer:string)=>load.get(peer)??0;
+  const expected=(peer:string,fragment:LiveFragment)=>{
+    const known=pace.get(peer);
+    return known?.length?median(known)*fragment.bytes:undefined;
+  };
+  // A second request costs someone's upload, so what is about to play gets one quickly and the rest of the
+  // buffer only once the first has plainly got stuck, for instance in a busy person's queue.
+  const patience=(peer:string,fragment:LiveFragment,urgent:boolean)=>{
+    const usual=expected(peer,fragment);
+    return (usual===undefined?settings.hedgeFirstMs:Math.max(settings.hedgeMinMs,3*usual))*(urgent?1:3);
+  };
+  function settle(attempt:Attempt){
+    const flight=flights.get(attempt.fragment.id);
+    flight?.delete(attempt);
+    if(!flight?.size)flights.delete(attempt.fragment.id);
+    const left=busy(attempt.peer)-1;
+    if(left>0)load.set(attempt.peer,left);else load.delete(attempt.peer);
+  }
+  function start(peer:string,fragment:LiveFragment){
+    const attempt:Attempt={peer,fragment,began:now(),controller:new AbortController(),flowing:false};
+    const flight=flights.get(fragment.id)??new Set<Attempt>();
+    flight.add(attempt);flights.set(fragment.id,flight);
+    load.set(peer,busy(peer)+1);requests++;
+    const signal=attempt.controller.signal;
+    void Promise.resolve().then(()=>o.fetch(peer,fragment,signal,()=>{attempt.flowing=true;})).then(value=>{
+      settle(attempt);
+      if(closed||signal.aborted||!wanted.has(fragment.id))return;
+      const ended=now();
+      wanted.delete(fragment.id);wantedAt.delete(fragment.id);
+      remember(pace,peer,[...(pace.get(peer)??[]).slice(-7),(ended-attempt.began)/Math.max(1,fragment.bytes)]);
+      remember(carried,peer,(carried.get(peer)??0)+fragment.bytes);
+      for(const other of [...(flights.get(fragment.id)??[])])other.controller.abort();
+      o.deliver(fragment,value,peer,attempt.began,ended);
+    },()=>{
+      settle(attempt);
+      if(closed||signal.aborted)return;
+      failures++;
+      retryAt.set(key(peer,fragment),now()+settings.retryMs);
+    }).then(wake);
+  }
+  function choose(candidates:string[],fragment:LiveFragment,urgent:boolean){
+    const typical=[...pace.values()].flat();
+    const guess=typical.length?median(typical)*fragment.bytes:0;
+    const cost=(peer:string)=>{
+      // A peer already sending something will be slower by about that much.
+      const time=(expected(peer,fragment)??(urgent?guess*1.5:0))*(busy(peer)+1);
+      return urgent?[time,rank(peer),busy(peer)]:[rank(peer),busy(peer),time];
+    };
+    return candidates.map(peer=>({peer,cost:cost(peer)})).sort((a,b)=>
+      a.cost[0]-b.cost[0]||a.cost[1]-b.cost[1]||a.cost[2]-b.cost[2]||(carried.get(a.peer)??0)-(carried.get(b.peer)??0)||a.peer.localeCompare(b.peer))[0].peer;
+  }
+  function hand(){
+    queued=false;
+    if(closed)return;
+    cancelTimer?.();cancelTimer=undefined;
+    const t=now();
+    for(const [pairing,at] of retryAt)if(at<=t)retryAt.delete(pairing);
+    const inOrder=[...wanted.values()].sort((a,b)=>a.sequence-b.sequence);
+    const urgent=o.urgent?inOrder.filter(o.urgent).slice(0,settings.urgentFragments):inOrder.slice(0,settings.urgentFragments);
+    const holders=new Map(inOrder.map(fragment=>[fragment.id,o.holders(fragment)] as const));
+    const rest=inOrder.filter(fragment=>!urgent.includes(fragment));
+    if(settings.fillOrder==='rarest')rest.sort((a,b)=>
+      holders.get(a.id)!.length-holders.get(b.id)!.length||shuffled(a.sequence)-shuffled(b.sequence));
+    let active=0,wakeIn=Infinity;
+    const limit=Math.max(1,Math.min(settings.maxRequests,o.parallel?.()??settings.maxRequests));
+    for(const flight of flights.values())active+=flight.size;
+    const free=(fragment:LiveFragment,except?:string)=>holders.get(fragment.id)!.filter(peer=>{
+      if(peer===except||busy(peer)>=settings.requestsPerPeer)return false;
+      const again=retryAt.get(key(peer,fragment));
+      if(again!==undefined)wakeIn=Math.min(wakeIn,again-t);
+      return again===undefined;
+    });
+    for(const fragment of [...urgent,...rest]){
+      if(active>=limit)break;
+      const flight=flights.get(fragment.id),isUrgent=urgent.includes(fragment);
+      if(!flight?.size){
+        const candidates=free(fragment);
+        if(!candidates.length)continue;
+        // When only the sharer has a fragment, viewers take turns to ask: whoever asks first can pass it on,
+        // and the sharer sends it once instead of once per viewer. What is about to play does not wait.
+        if(!isUrgent&&candidates.every(peer=>rank(peer)>0)){
+          const turn=wantedAt.get(fragment.id)!+settings.askSharerAfterMs*shuffled(fragment.sequence)/0x100000000-t;
+          if(turn>0){wakeIn=Math.min(wakeIn,turn);continue;}
+        }
+        const peer=choose(candidates,fragment,isUrgent);
+        start(peer,fragment);active++;
+        wakeIn=Math.min(wakeIn,patience(peer,fragment,isUrgent));
+        continue;
+      }
+      if(flight.size!==1)continue;
+      const first=flight.values().next().value!;
+      // Still waiting in one person's queue when someone else who holds it is free: go to them instead.
+      if(!first.flowing){
+        const waited=t-first.began-settings.moveAfterMs;
+        if(waited<0)wakeIn=Math.min(wakeIn,-waited);
+        else{
+          const idle=free(fragment,first.peer).filter(peer=>!busy(peer));
+          if(idle.length){first.controller.abort();retryAt.set(key(first.peer,fragment),t+settings.retryMs);moves++;start(choose(idle,fragment,isUrgent),fragment);continue;}
+        }
+      }
+      const due=first.began+patience(first.peer,fragment,isUrgent)-t;
+      if(due>0){wakeIn=Math.min(wakeIn,due);continue;}
+      const candidates=free(fragment,first.peer);
+      if(!candidates.length)continue;
+      // What is about to play is asked for twice and the first copy wins. Anything else is moved instead:
+      // the stuck request is withdrawn, so no one sends the same fragment here twice.
+      if(!isUrgent){first.controller.abort();retryAt.set(key(first.peer,fragment),t+settings.retryMs);moves++;}
+      else hedges++;
+      start(choose(candidates,fragment,isUrgent),fragment);active++;
+    }
+    if(wakeIn<Infinity)cancelTimer=timer(Math.max(1,wakeIn)+1,hand);
+  }
+  function wake(){
+    if(closed||queued)return;
+    queued=true;queueMicrotask(hand);
+  }
+  return {
+    want(fragment){
+      if(closed||wanted.has(fragment.id))return;
+      wanted.set(fragment.id,fragment);wantedAt.set(fragment.id,now());wake();
+    },
+    dropBelow(sequence,keepInit=false){
+      for(const [id,fragment] of wanted){
+        if(fragment.sequence>=sequence||(keepInit&&fragment.sequence===0))continue;
+        wanted.delete(id);wantedAt.delete(id);
+        for(const attempt of [...(flights.get(id)??[])])attempt.controller.abort();
+      }
+      wake();
+    },
+    wake,
+    close(){
+      closed=true;cancelTimer?.();
+      for(const flight of flights.values())for(const attempt of flight)attempt.controller.abort();
+      wanted.clear();
+    },
+    stats(){
+      let inFlight=0;
+      for(const flight of flights.values())inFlight+=flight.size;
+      return {requests,hedges,moves,failures,wanted:wanted.size,inFlight,carried:new Map(carried)};
+    },
+  };
+}

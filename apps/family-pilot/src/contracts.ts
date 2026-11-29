@@ -28,8 +28,10 @@ export interface PeerDeliveryObservation {
   id: number; atMs: number; startedAtMs: number; expectedBytes: number;
   remoteVerifiedBytes: number; pathEpoch: number;
 }
+export type LiveControlMessage = {op:'HAVE';track:'muxed';from:number;to:number;infoHash:string}|{op:'DROPPED';track:'muxed';below:number}|{op:'LIVE_HEAD';head:unknown};
 export interface PeerOptions {
   selfId: string; roomId: string; iceServers: RTCIceServer[];
+  liveControl?: {maxServing?:number;isStreamHash?:(hash:string)=>boolean;allowed:(peerId:string)=>boolean;onReady:(peerId:string,ready:boolean)=>void;onMessage:(peerId:string,message:LiveControlMessage)=>void};
   sharedSender?: SharedSendArbiter;
   /** Local-only advisory classification, captured once per accepted serving transfer. */
   preferUploadObject?: (hash:string,peerId:string)=>boolean;
@@ -58,6 +60,10 @@ export type ObjectFetchProgress = {verifiedBytes:number; totalBytes:number; remo
 export interface PeerEngine {
   connect(peerId: string, initiator: boolean): Promise<void>;
   sendChat(peerId:string,raw:string,current?:()=>boolean): boolean;
+  announceLiveHave?(peerId:string,descriptor:ObjectDescriptor):boolean;
+  sendLiveDropped?(peerId:string,below:number):boolean;
+  sendLiveHead?(peerId:string,head:unknown):boolean;
+  livePeers?():string[];
   handleSignal(peerId: string, data: unknown): Promise<void>;
   put(input: MediaInput): Promise<ObjectDescriptor>;
   fetch(descriptor: ObjectDescriptor, suppliers: string[], signal?: AbortSignal, onProgress?: (progress:ObjectFetchProgress)=>void, resume?:ObjectResumeLease): Promise<Uint8Array>;
@@ -104,6 +110,7 @@ export interface Publisher {stop(): Promise<void>; muxedTimingSettled?():Promise
 export interface PlayoutOptions {
   element: HTMLVideoElement; onState: (state: string, detail?: string) => void;
   onStats?: (stats: Record<string, number | string | boolean>) => void;
+  maxForwardSeconds?: number;
 }
 export interface Playout {
   append(descriptor: ObjectDescriptor, bytes: Uint8Array): Promise<void>;
