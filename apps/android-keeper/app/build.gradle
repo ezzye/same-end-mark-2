@@ -1,0 +1,51 @@
+plugins { id "com.android.application" }
+
+// A release is signed with the owner's own key, named in keystore.properties beside this project.
+// That file and the key stay out of the repository. Without it only the debug build can be made.
+def keys = new Properties()
+def keyFile = rootProject.file("keystore.properties")
+if (keyFile.exists()) keyFile.withInputStream { keys.load(it) }
+
+android {
+    namespace "com.sameend.keeper"
+    compileSdk 35
+    defaultConfig {
+        applicationId "com.sameend.keeper"
+        minSdk 27
+        targetSdk 35
+        versionCode 1
+        versionName "0.1.0"
+        // A test may point the app at a page on this computer; a release always opens Same End.
+        buildConfigField "String", "HOME", "\"https://www.sameend.com/\""
+    }
+    buildFeatures { buildConfig true }
+    signingConfigs {
+        release {
+            if (keyFile.exists()) {
+                storeFile rootProject.file(keys["storeFile"])
+                storePassword keys["storePassword"]
+                keyAlias keys["keyAlias"]
+                keyPassword keys["keyPassword"]
+            }
+        }
+    }
+    buildTypes {
+        release {
+            minifyEnabled false
+            if (keyFile.exists()) signingConfig signingConfigs.release
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    applicationVariants.configureEach { variant ->
+        variant.outputs.configureEach { outputFileName = "Same-End-Room-Keeper-${variant.versionName}-android${variant.buildType.name != "release" ? "-" + variant.buildType.name : keyFile.exists() ? "" : "-unsigned"}.apk" }
+    }
+}
+
+dependencies {
+    implementation "androidx.webkit:webkit:1.12.1"
+    implementation "androidx.core:core:1.15.0"
+    testImplementation "junit:junit:4.13.2"
+}
