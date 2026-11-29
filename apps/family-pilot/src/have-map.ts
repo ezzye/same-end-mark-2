@@ -24,6 +24,7 @@ export type HaveMap={
   dropped(peer:string,below:number):void;
   apply(peer:string,message:HaveMessage):void;
   forget(peer:string):void;
+  remove(peer:string,seq:number):void;
   holders(seq:number,among?:Iterable<string>):string[];
   has(peer:string,seq:number):boolean;
 };
@@ -53,6 +54,7 @@ export function createHaveMap(o:{maxPeers?:number}={}):HaveMap{
       if(message.op==='HAVE')map.note(peer,message.from,message.to);else map.dropped(peer,message.below);
     },
     forget(peer){held.delete(peer);},
+    remove(peer,seq){held.get(peer)?.delete(seq);},
     holders(seq,among){
       const out:string[]=[];
       for(const peer of among??held.keys())if(held.get(peer)?.has(seq))out.push(peer);

@@ -16,3 +16,31 @@ test('closed or revoked queued requests never acquire a slot',async()=>{
  const pending=gate.acquire('b',()=>current);current=false;a();assert.equal(await pending,null);
  const held=await gate.acquire('c',()=>true),closing=gate.acquire('d',()=>true);gate.close();assert.equal(await closing,null);held();
 });
+test('relay preference is bounded and an older receive-only request gets a turn',async()=>{
+ const gate=createStreamServeGate(1,3000);try{
+  const first=await gate.acquire('first',()=>true);
+  const phone=gate.acquire('phone',()=>true,false), relay=gate.acquire('relay',()=>true,true);
+  first();const r=await relay;let phoneGranted=false;phone.then(()=>{phoneGranted=true});await Promise.resolve();assert.equal(phoneGranted,false);r();(await phone)();
+  const hold=await gate.acquire('hold',()=>true);const old=gate.acquire('old',()=>true,false);await new Promise(r=>setTimeout(r,1050));
+  const newer=gate.acquire('new',()=>true,true);hold();const o=await old;let newerGranted=false;newer.then(()=>{newerGranted=true});await Promise.resolve();assert.equal(newerGranted,false);o();(await newer)();
+ }finally{gate.close()}
+});
+test('waiting is capped at three seconds even when configured longer',async()=>{
+ const gate=createStreamServeGate(1,9000);try{const held=await gate.acquire('a',()=>true);const started=Date.now();assert.equal(await gate.acquire('b',()=>true),null);assert.ok(Date.now()-started<3300);held()}finally{gate.close()}
+});
+test('source deferral yields to urgent work and expires even if the relay is stuck',async()=>{
+ const gate=createStreamServeGate(1,3000);try{
+  let alternate=true,urgent=false,started=Date.now(),done=false;
+  const delayed=gate.acquire('viewer',()=>true,false,()=>urgent,()=>alternate).then(x=>{done=true;return x});
+  await new Promise(r=>setTimeout(r,150));assert.equal(done,false);
+  urgent=true;const release=await delayed;assert.ok(Date.now()-started<1000);release();
+  urgent=false;started=Date.now();const fallback=await gate.acquire('viewer',()=>true,false,()=>false,()=>alternate);assert.ok(Date.now()-started>=1400&&Date.now()-started<2200);fallback();
+  started=Date.now();const leaving=gate.acquire('viewer',()=>true,false,()=>false,()=>alternate);setTimeout(()=>{alternate=false},120);(await leaving)();assert.ok(Date.now()-started<800);
+ }finally{gate.close()}
+});
+test('an urgent flood cannot overtake a request aged one second',async()=>{
+ const gate=createStreamServeGate(1,3000);try{
+  const held=await gate.acquire('first',()=>true);const old=gate.acquire('old',()=>true);await new Promise(r=>setTimeout(r,1050));
+  let granted=false;const urgent=gate.acquire('new',()=>true,false,()=>true).then(x=>{granted=true;return x});held();const a=await old;await Promise.resolve();assert.equal(granted,false);a();(await urgent)();
+ }finally{gate.close()}
+});
