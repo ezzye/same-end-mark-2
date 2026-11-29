@@ -18,7 +18,7 @@ Gateway: one new `delete` action in `infra/page-coordinator.mjs`. Keeper 0.1.1 a
 
 ## Offering the desktop app
 
-Home shows "Same End for your computer" inside Your lasting pages: what it does, a download for Mac and for Windows with the SHA-256 of each, and install steps. The steps include the unsigned-app prompts when the release is marked unsigned. It is hidden inside the app itself.
+*Since [ADR-125](125-keeping-for-longer.md) the offer is on its own page, Keep a room for longer, opened from People, About and the room start panel.* Home shows "Same End for your computer" inside Your lasting pages: what it does, a download for Mac and for Windows with the SHA-256 of each, and install steps. The steps include the unsigned-app prompts when the release is marked unsigned. It is hidden inside the app itself.
 
 Each platform appears when its tested installer has a version, a public HTTPS URL, a SHA-256 digest and a signing status in `src/keeper-release.ts`. Platforms can ship independently. See `apps/room-keeper/README.md` for the release procedure.
 

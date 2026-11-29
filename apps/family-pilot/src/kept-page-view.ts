@@ -11,7 +11,9 @@ import type {GridView} from './grid-view';
 
 type Action='keep'|'unkeep'|'remove'|'session';
 type Options=SavedShareHooks & {roomId:string;
- list:HTMLElement; controls:HTMLElement; owner:boolean; grid:GridView; preserveReading?:(change:()=>void)=>void;currentDisplay?:()=>boolean;
+ list:HTMLElement; controls:HTMLElement; owner:boolean; grid:GridView;
+ /** Whether to show what this device holds against its limit. A reader whose browser keeps nothing has no use for it. */
+ panel?:boolean; storageEnabled?:boolean; preserveReading?:(change:()=>void)=>void;currentDisplay?:()=>boolean;
  readPost:(id:string,requested:boolean)=>Promise<Uint8Array|null>;asset:(hash:string,localOnly?:boolean)=>Promise<Uint8Array|null>;
  /** All the parts of one file, in order, or null when some part cannot be had. */
  assets?:(entry:PageEntry,signal:AbortSignal)=>Promise<Uint8Array[]|null>;
@@ -19,9 +21,17 @@ type Options=SavedShareHooks & {roomId:string;
  held:(hashes:readonly string[])=>Promise<Set<string>>;reachable:()=>boolean;
  change:(id:string,action:Action)=>Promise<void>;budget:(value:number)=>Promise<void>;
  sound:(player:HTMLMediaElement|null)=>void;muted:()=>boolean;liveMedia:(id:string)=>boolean;
+ /** A reader's own choices for this device. The owner's page is not changed by them. */
+ local?:{kept:(id:string)=>boolean;hidden:(id:string)=>boolean;hiddenCount:()=>number;
+  keep:(entry:PageEntry,on:boolean)=>Promise<void>;remove:(entry:PageEntry)=>Promise<void>;restore:()=>void};
 };
 const el=<T extends keyof HTMLElementTagNameMap>(tag:T,words='')=>{const e=document.createElement(tag);e.textContent=words;return e;};
 function button(words:string,run:()=>void){const b=el('button',words);b.type='button';b.className='secondary';b.onclick=run;return b;}
+function tool(run:()=>void){const b=el('button');b.type='button';b.className='post-tool';b.onclick=run;return b;}
+function label(b:Element,words:string,pressed?:boolean){
+ if(b.textContent!==words)b.textContent=words;
+ if(pressed!==undefined&&b.getAttribute('aria-pressed')!==String(pressed))b.setAttribute('aria-pressed',String(pressed));
+}
 type Card={el:HTMLLIElement;media:HTMLElement;entry:PageEntry;story:PageStory;url?:string;loading?:boolean;waitingSince?:number;dispose:()=>void};
 type PlaybackRequest={card:Card;abort:AbortController;player?:HTMLMediaElement;resumeWhenVerified?:boolean};
 export function createPageView(o:Options) {
@@ -33,7 +43,8 @@ export function createPageView(o:Options) {
  let selection:PlaybackRequest|undefined;
  const clipLinks=new Map<string,HTMLButtonElement>();
  let replacementTimer:ReturnType<typeof setTimeout>|undefined;
- const cards=new Map<string,Card>(), cached=new Map<string,PageStory>(), tools=new Map<string,HTMLDetailsElement>();
+ const cards=new Map<string,Card>(), cached=new Map<string,PageStory>(), tools=new Map<string,HTMLElement>();
+ let localStale=false;
  let live=new Map<string,HTMLElement>(),inactiveLive=new Set<HTMLElement>();
  let held=new Set<string>(),inventoryScope='',readingInventory=false,inventoryDirty=false;
  let selectedId:string|undefined,selectedRef='',scrolled=false,searchEpoch=0,searchKey='';
@@ -81,13 +92,24 @@ export function createPageView(o:Options) {
  }
  const status=el('p');status.setAttribute('role','status');status.className='small';
  o.grid.onPageChange(()=>void update(page));
- const settings=el('details'),summary=el('summary','Page storage'), usage=el('p');
- const label=el('label','Disk budget in GB '),input=el('input');input.type='number';input.min='0.001';input.max='1000';input.step='any';input.value='5';label.append(input);
- const save=button('Save disk budget',()=>{const value=input.valueAsNumber;if(!input.reportValidity()||!Number.isFinite(value))return;execute(()=>o.budget(Math.round(value*1e9)));});
- settings.append(summary,usage,label,save);o.controls.replaceChildren(...(o.owner?[settings]:[]),status);o.controls.hidden=false;
+ const settings=el('details'),summary=el('summary','Storage on this device'), usage=el('p');
+ const limit=el('label','Limit in GB '),input=el('input');input.type='number';input.min='0.001';input.max='1000';input.step='any';input.value='5';limit.append(input);
+ const save=button('Save limit',()=>{const value=input.valueAsNumber;if(!input.reportValidity()||!Number.isFinite(value))return;execute(()=>o.budget(Math.round(value*1e9)));});
+ const about=el('p',o.owner?'When the limit is reached, the oldest posts you have not kept make way, pictures and clips first. Kept posts are never taken.'
+   :o.local?'When the limit is reached, the oldest posts you have not kept here make way. This changes your device only.'
+   :'When the limit is reached, the app pauses copying new posts until there is space.');about.className='small';
+ const restore=button('',()=>o.local?.restore());restore.hidden=true;
+ settings.append(summary,...(o.storageEnabled===false?[el('p','Temporary browser copies are off. Use Keep on a post to turn them on.'),restore]:[usage,limit,save,about,restore]));o.controls.replaceChildren(...(o.panel??o.owner?[settings]:[]),status);o.controls.hidden=false;
+ if(o.owner||o.local)o.list.setAttribute?.('data-post-tools','');
+ function removedHere(){
+   const count=o.local?.hiddenCount()??0;
+   restore.hidden=!count;
+   label(restore,count===1?'Show the post I removed from this device':`Show the ${count} posts I removed from this device`);
+ }
+ removedHere();
  function say(words:string){if(!closed)status.textContent=words;}
  function execute(action:()=>Promise<void>){void action().catch(error=>say(error.message||'The page could not be updated.'));}
- function storage(bytes:number,capacity:number){usage.textContent=`${(bytes/1e6).toFixed(1)} MB used of ${+(capacity/1e9).toFixed(3)} GB on this device.`;if(document.activeElement!==input)input.value=String(capacity/1e9);}
+ function storage(bytes:number,capacity:number){usage.textContent=`${(bytes/1e6).toFixed(1)} MB used of a ${+(capacity/1e9).toFixed(3)} GB limit.`;if(document.activeElement!==input)input.value=String(capacity/1e9);}
  function releasePlayback(){
    if(!selection)return;
    const {card,player,abort}=selection;
@@ -107,17 +129,38 @@ export function createPageView(o:Options) {
  }
  function pause(){if(selection){releasePlayback();arrange();}}
  function syncSound(){if(playing)playing.muted=o.muted();}
+ /** Keep and Remove on a post. The owner's change the page for everyone; a reader's change that reader's device. */
  function actions(e:PageEntry){
    let menu=tools.get(e.id);
+   const now=()=>page?.entries.find(x=>x.id===e.id);
    if(!menu){
-     menu=el('details');menu.className='kept-actions';menu.append(el('summary','Manage post'));
-     const keep=button('',()=>{const current=page?.entries.find(x=>x.id===e.id);if(current)execute(()=>o.change(e.id,current.kept?'unkeep':'keep'));});
-     const remove=button('Remove post',()=>{if(confirm('Remove this post from your page?'))execute(()=>o.change(e.id,'remove'));});
-     const session=button('Remove this session',()=>{if(confirm('Remove all posts from this session, including kept posts?'))execute(()=>o.change(e.id,'session'));});
-     menu.append(keep,remove,session);tools.set(e.id,menu);
+     menu=el('div');menu.className=o.owner?'kept-actions':'kept-here';
+     if(o.owner){
+       const keep=tool(()=>{const current=now();if(current)execute(()=>o.change(e.id,current.kept?'unkeep':'keep'));});
+       const remove=tool(()=>{if(confirm('Remove this post from your page? It goes from every device in the room.'))execute(()=>o.change(e.id,'remove'));});
+       const session=tool(()=>{if(confirm('Remove all posts from this session, including kept posts?'))execute(()=>o.change(e.id,'session'));});
+       label(remove,'Remove');label(session,'Remove session');
+       keep.title='The limit on your disk never takes a kept post';
+       // Clearing a whole session is rarer and bigger, so it sits one press further away.
+       const more=el('details'),dots=el('summary','\u22ef');more.className='kept-more';dots.setAttribute('aria-label','More for this post');
+       more.append(dots,session);
+       menu.append(keep,remove,more);
+     }else{
+       const keep=tool(()=>{const current=now();if(current)execute(()=>o.local!.keep(current,!o.local!.kept(e.id)));});
+       const remove=tool(()=>{const current=now();if(current&&confirm('Take this post off this device? It stays in the room for everyone else.'))execute(()=>o.local!.remove(current));});
+       label(remove,'Remove');
+       keep.title='Keep a copy on this device';remove.title='Take this post off this device only';
+       menu.append(keep,remove);
+     }
+     tools.set(e.id,menu);
    }
-   menu.children[1].textContent=e.kept?'Unkeep post':'Keep post';
-   (menu.children[3] as HTMLElement).hidden=!e.sessionId;
+   if(o.owner){
+     label(menu.children[0],e.kept?'Kept':'Keep',!!e.kept);
+     (menu.children[2] as HTMLElement).hidden=!e.sessionId;
+   }else{
+     const kept=!!o.local?.kept(e.id);
+     label(menu.children[0],kept?'Kept here':'Keep',kept);
+   }
    return menu;
  }
  const observer=typeof IntersectionObserver==='function'?new IntersectionObserver(items=>{
@@ -391,7 +434,7 @@ export function createPageView(o:Options) {
      if(sessionLabel){const at=o.grid.where(e.id);if(at)pageTitles.set(at.page,sessionLabel);}
      previousSession=e.sessionId;
      if(e.id===selectedId)target=display;
-     if(o.owner){const menu=actions(e);if(menu.parentElement!==display)display.append(menu);}
+     if(o.owner||o.local){const menu=actions(e);if(menu.parentElement!==display)display.append(menu);}
    }
    o.grid.titles(pageTitles);
    o.grid.sync([]);
@@ -413,11 +456,12 @@ export function createPageView(o:Options) {
  }
  async function update(next:PageManifest|null){
    const generation=++version;
-   if(page?.hash!==next?.hash){
+   if(page?.hash!==next?.hash||localStale){
+     localStale=false;removedHere();
      const entries=next?.entries??[];
      const hashes=new Map(entries.map(entry=>[entry.id,entry.hash]));
      for(const [id,hash] of suppressedStories)if(hashes.get(id)!==hash)suppressedStories.delete(id);
-     entriesById=new Map(entries.filter(entry=>entry.kind!=='transcript'&&!suppressedStories.has(entry.id))
+     entriesById=new Map(entries.filter(entry=>entry.kind!=='transcript'&&!suppressedStories.has(entry.id)&&!o.local?.hidden(entry.id))
        .map(entry=>[entry.id,entry]));
    }
    page=next;sharedEntry(next);if(!next)mark();
@@ -480,6 +524,8 @@ export function createPageView(o:Options) {
    if(generation===version)preserveReading(arrange);
  }
  return {update,availability,authorityChanged,say,storage,pause,syncSound,pictureShare,
+   /** This person kept, removed or restored something on their own device. */
+   localChanged(){localStale=true;return update(page);},
    videoState(id:string){const card=savedVideo(id);return card?{local:allHeld(card),available:o.reachable()}:undefined;},
    playVideo(id:string){const card=savedVideo(id);if(!card||!allHeld(card)&&!o.reachable())return false;void playSaved(card);return true;},
    words(id:string){const card=cards.get(id);return card?[card.story.title,card.story.text].filter(Boolean).join(' '):undefined;},
@@ -488,5 +534,5 @@ export function createPageView(o:Options) {
      for(const [id,node] of live){const entry=entriesById.get(id);if(entry)o.grid.claim(id,entry.kind,[node]);}
      arrange();
    },
-   close(){o.grid.onPageChange();clearTimeout(replacementTimer);for(const row of inactiveLive)if(!('heldRow' in row.dataset))row.inert=false;inactiveLive.clear();closed=true;version++;searchEpoch++;sharing.close();mark();observer?.disconnect();pause();for(const c of cards.values())c.dispose();for(const menu of tools.values())menu.remove();for(const link of clipLinks.values())link.remove();for(const e of live.values()){e.removeAttribute('data-kept-replaced');e.querySelector(':scope > .kept-session')?.remove();}o.controls.replaceChildren();o.controls.hidden=true;}};
+   close(){o.grid.onPageChange();clearTimeout(replacementTimer);for(const row of inactiveLive)if(!('heldRow' in row.dataset))row.inert=false;inactiveLive.clear();closed=true;version++;searchEpoch++;sharing.close();mark();observer?.disconnect();pause();for(const c of cards.values())c.dispose();for(const menu of tools.values())menu.remove();for(const link of clipLinks.values())link.remove();for(const e of live.values()){e.removeAttribute('data-kept-replaced');e.querySelector(':scope > .kept-session')?.remove();}o.controls.replaceChildren();o.controls.hidden=true;o.list.removeAttribute?.('data-post-tools');}};
 }

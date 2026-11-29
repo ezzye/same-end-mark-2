@@ -368,9 +368,8 @@ try {
     await open(picture,'the earlier photo');
   }));
   const photoRow = row(host, picture);
-  await photoRow.getByText('Manage post', {exact: true}).click();
   host.once('dialog', dialog => {void dialog.accept();});
-  await photoRow.getByRole('button', {name: 'Remove post', exact: true}).click();
+  await photoRow.getByRole('button', {name: 'Remove', exact: true}).click();
   await Promise.all(chosen.map(name => row(pages.get(name), picture).waitFor({state: 'hidden'})));
   report.removedOnAllPages = true;
   assert.deepEqual(report.errors, []);

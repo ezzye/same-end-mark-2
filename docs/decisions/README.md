@@ -159,3 +159,4 @@ These decisions are proposed for Mark 2. “Accepted baseline” means the docum
 - [ADR-122: Rooms kept off Home reach followers by a private code](122-rooms-for-followers.md)
 - [ADR-123: Tell me: a notification when someone you follow starts a room](123-tell-me.md)
 - [ADR-124: Report, the site owner's switch, About and House rules](124-report-and-the-owners-switch.md)
+- [ADR-125: Keeping for longer: Keep and Remove for everyone, the limit, and the apps](125-keeping-for-longer.md)

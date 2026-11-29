@@ -6,7 +6,7 @@ import {mountKeptPage} from './kept-page-app';
 import {composerAttachment} from './post-attach';
 import {retryPageRenewal} from './kept-page-renewal';
 import {openPruningJournal} from './kept-page-pruning';
-import {renameOwnerPage,createPageOwner,deleteOwnerPage,openOwnerPage,openInvitedPage,privatePageLink,keeperBridge,rememberKeeperAttachment,currentPageConnection,setPageConnection,type PageConnection} from './persistent-page-entry';
+import {renameOwnerPage,createPageOwner,deleteOwnerPage,openOwnerPage,openInvitedPage,privatePageLink,keeperShell,rememberKeeperAttachment,currentPageConnection,setPageConnection,onPageConnection,type PageConnection} from './persistent-page-entry';
 import {pageHome} from './persistent-page-home';
 import {limitPost} from './post-text';
 import {createHistoricalPassages} from './historical-passages';
@@ -110,6 +110,9 @@ import {createDirectoryCoverPublisher} from './directory-cover-publisher';
 import {mountHostRoomAccess} from './room-access';
 import {parsePublicRoomRoute,parseDirectRoomLink,directRoomLink,shortPageLink,shortenPageLink,parseShortPageLink} from './public-room-link';
 import {keeperRelease,showKeeperRelease} from './keeper-release';
+import {androidShell,androidShellVersion,createShellKeeping} from './keeper-shell';
+import {createScreenAwake} from './screen-awake';
+import {createLocalKeep} from './local-keep';
 import {ownShareReference,clipShareReference,editorPostReference} from './shared-post-reference';
 import {directViewerSession,prepareDirectViewerSession,clearDirectViewerSession} from './direct-viewer-session';
 import {createTranscriptEventSelection} from './transcript-event-selection';
@@ -284,6 +287,12 @@ if(forwardingControl){
  }catch{/* Keep the current choice when storage is unavailable. */}
 }
 const selectedForwarding=()=>forwardingControl?.checked ?? true;
+const shellKeeping=createShellKeeping();
+function updateAndroidKeeping(){
+ if(!androidShell())return;
+ const page=currentPageConnection();
+ shellKeeping.tell(!!page&&(!!page.privateKey||selectedForwarding()),$('unified-room-name')?.textContent?.trim()||'');
+}
 forwardingControl?.addEventListener('change',()=>{
  try{localStorage.setItem(forwardingPreference,forwardingControl.checked?'on':'off');}catch{/* This tab still respects the choice. */}
  archiveSession?.forwardingChanged();
@@ -3085,7 +3094,7 @@ const appTabs = createAppTabs({
  peopleLabel:()=>$('room-people').textContent||'', resumeRoom:()=>homeBrowser.resume(),
 });
 const chatPrivacy=bindChatPrivacyNotice($<HTMLDetailsElement>('home-chat-privacy'),$<HTMLDetailsElement>('composer-chat-privacy'));
-const setUnifiedRoomName=(name:string)=>{reportRoomName=name;roomShell.name(name)};
+const setUnifiedRoomName=(name:string)=>{reportRoomName=name;roomShell.name(name);updateAndroidKeeping()};
 let authenticatedRoomTitle=false;
 function message(text:string,error=false){const e=$('message');e.textContent=text;e.classList.toggle('hidden',!text);e.classList.toggle('error',error)}
 function failure(error:unknown){lastError=error instanceof Error?error.message:'The operation failed';message(lastError,true)}
@@ -3778,7 +3787,7 @@ async function enterOwnerPage(id:string,listing?:NewListing){
   if(signal.aborted||session!==expected)throw new DOMException('Page entry cancelled','AbortError');
   lastInvitation=privatePageLink(location.origin,id,sourceKey,epoch.viewerToken);
   $<HTMLInputElement>('invite-output').value=shortenPageLink(lastInvitation);updateUnifiedInvite();hideOwnerReturn();
-  if(keeperBridge())await rememberKeeperAttachment({role:'owner',roomId:id});
+  if(keeperShell())await rememberKeeperAttachment({role:'owner',roomId:id});
   streamStatus('Your page is open. Share its private invitation to bring someone in.');
   return lastInvitation;
  }catch(error){if(session===expected)await leave();throw error;}
@@ -4474,9 +4483,9 @@ const refreshPageHome=pageHome({
   const url=new URL(invitation);
   if(url.origin!==location.origin||!isCompleteInvitation(url.hash)||!parseShortPageLink(url.hash)&&new URLSearchParams(url.hash.slice(1)).get('page')!=='1')throw Error('Paste the private invitation from a lasting page.');
   await joinInvitation(url.href,true);
-  if(!currentPageConnection()||role!=='viewer')throw Error('Could not attach the keeper to this page.');
+  if(!currentPageConnection()||role!=='viewer')throw Error('Could not keep this room in the app.');
   await rememberKeeperAttachment({role:'viewer',invitation:url.href});
-  message('This keeper will reopen the page at startup.');
+  message('This app will open the room again each time it starts.');
  },true);},
  remove:(id,name,retry)=>{
   if(role||uiBusy||leaving){message('Leave the room before deleting it.');return}
@@ -4490,7 +4499,7 @@ const refreshPageHome=pageHome({
  userBusy:()=>uiBusy||!!role||leaving,notice:text=>message(text)
 });
 function updateWelcomeControls(){
- showKeeperRelease(document.getElementById('keeper-download'),keeperRelease,!!keeperBridge());
+ showKeeperRelease(document.getElementById('keeper-download'),keeperRelease,{desktop:keeperShell()&&!androidShell(),android:androidShellVersion()});
  const canHost=!!config&&(config.testMode||config.publicCreation===true||(parsePublicRoomRoute(location.search||'',location.hash).kind==='none'&&!!new URLSearchParams(location.hash.slice(1)).get('host')));
  void refreshPageHome(config?.persistentPages===1,canHost,!role&&!location.search&&!isCompleteInvitation(location.hash)&&!parseDirectRoomLink(location.hash));
  $('host-start-controls').classList.remove('hidden');
@@ -4778,7 +4787,11 @@ const reporter=createReporter({dialog:$<HTMLDialogElement>('report-dialog'),head
 const ownerPage=createOwnerPage({dialog:$<HTMLDialogElement>('owner-dialog'),form:$<HTMLFormElement>('owner-form'),key:$<HTMLInputElement>('owner-key'),status:$('owner-status'),
  body:$('owner-body'),reports:$('owner-reports'),rooms:$('owner-rooms'),keys:$('owner-keys'),close:$<HTMLButtonElement>('owner-close'),request:directoryRequest,
  when:at=>sayWhen(at,timeZone.zone())});
-const sitePages=createSitePages({pages:{about:$<HTMLDialogElement>('about-dialog'),rules:$<HTMLDialogElement>('rules-dialog')},openOwner:()=>ownerPage.open(),
+const screenAwake=createScreenAwake({box:$<HTMLInputElement>('stay-awake'),row:$('stay-awake-row'),status:$('stay-awake-status'),
+ inRoom:()=>!!currentPageConnection(),offered:!androidShell()});
+onPageConnection(()=>{updateAndroidKeeping();void screenAwake.sync()});
+globalThis.addEventListener?.('same-end-shell-stop',()=>{void leave().catch(failure)});
+const sitePages=createSitePages({pages:{about:$<HTMLDialogElement>('about-dialog'),rules:$<HTMLDialogElement>('rules-dialog'),apps:$<HTMLDialogElement>('apps-dialog')},openOwner:()=>ownerPage.open(),
  ownerLink:$('owner-open'),reportRoom:$<HTMLButtonElement>('report-room'),
  inRoom:()=>role&&roomId?{roomId,title:$('unified-room-name')?.textContent?.trim()||''}:undefined,report:room=>reporter.open({kind:'room',...room})});
 const postReports=reportPosts($('room-timeline'),post=>reporter.open({kind:'post',post,...(roomId?{roomId}:{}),title:$('unified-room-name')?.textContent?.trim()||''}),()=>!!role&&config?.report===1);
@@ -5028,7 +5041,14 @@ keptPage=mountKeptPage({
  postLink:(room,ref,signal)=>makeDirectRoomLink(room,signal,ref),
  archiveOwnWords:e=>feed.entries.some(row=>row.own&&e.id==='text:'+(row.author||'room')+':'+row.id),
  archiveSharedTarget:()=>archiveSharedTarget,
- forwarding:selectedForwarding,storage:()=>storagePreference.desired,valid:()=>localSocialPlaybackCurrent(),
+ forwarding:selectedForwarding,storage:()=>storagePreference.desired,
+ enableStorage:()=>{
+   if(!storageOptIn||storageOptIn.disabled)return false;
+   storageOptIn.checked=true;
+   storageOptIn.dispatchEvent(new Event('change'));
+   return storagePreference.desired;
+ },
+ valid:()=>localSocialPlaybackCurrent(),localKeep:createLocalKeep(),
  automaticAsset:entry=>{
    if(entry.kind==='clip')return streamVideoAuto.checked&&(!keyMomentsOnly()||currentKeyMomentClips().has(entry.id.slice('clip:'.length)));
    if(entry.kind==='photo'||entry.kind==='image')return feedGrid.autoPictures()&&$<HTMLInputElement>('clip-pictures-auto').checked;
@@ -5076,5 +5096,5 @@ for(const player of [clipVideo,clipAudio,liveAudio,alternateLiveAudio])player.ad
  // A rejected or background play during a peer read does not cancel the viewer's queued tap.
  if(!player.paused&&savedPlaying)keptPage?.pause();
 });
-forwardingControl?.addEventListener('change',()=>keptPage?.refresh());
+forwardingControl?.addEventListener('change',()=>{updateAndroidKeeping();keptPage?.refresh()});
 storageOptIn?.addEventListener('change',()=>keptPage?.preferenceChanged());

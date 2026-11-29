@@ -271,7 +271,7 @@ try {
     await sleep(120);
   }
   stage = 'verify seed signing before reader opens';
-  await row(host, seed.at(-1)).getByText('Manage post', {exact: true}).waitFor();
+  await row(host, seed.at(-1)).locator('.kept-actions').waitFor();
 
   stage = 'reader joins and scrolls through arrived saved posts';
   const viewer = await open(false, invite);
@@ -333,11 +333,10 @@ try {
 
   stage = 'owner removes a post above the guest anchor';
   await reset(removed);
-  await row(host, removed).getByText('Manage post', {exact: true}).click();
   host.once('dialog', dialog => dialog.accept());
   const signedRemoval = host.waitForResponse(response => response.url() === new URL('/api/page', control).href &&
     response.ok() && response.request().method() === 'POST' && response.request().postDataJSON().action === 'publish');
-  await row(host, removed).getByRole('button', {name: 'Remove post', exact: true}).click();
+  await row(host, removed).getByRole('button', {name: 'Remove', exact: true}).click();
   await (await signedRemoval).finished();
   await row(host, removed).waitFor({state: 'hidden'});
   await row(viewer, removed).waitFor({state: 'hidden'});
@@ -372,11 +371,10 @@ try {
     });
     assert.equal(await viewer.locator('dialog[open]').count(), 0, 'An offline retained post can be shared');
     stage = 'remove the post while the reader is offline';
-    await row(host, offlineRemoval).getByText('Manage post', {exact: true}).click();
     host.once('dialog', dialog => dialog.accept());
     const publish = host.waitForResponse(response => response.url() === new URL('/api/page', control).href &&
       response.ok() && response.request().method() === 'POST' && response.request().postDataJSON().action === 'publish');
-    await row(host, offlineRemoval).getByRole('button', {name:'Remove post',exact:true}).click();
+    await row(host, offlineRemoval).getByRole('button', {name:'Remove',exact:true}).click();
     await (await publish).finished();
     assert(await row(viewer, offlineRemoval).isVisible(), 'The reader lost the retained post before the deadline');
     stage = 'expire the retained feed with the network still offline';

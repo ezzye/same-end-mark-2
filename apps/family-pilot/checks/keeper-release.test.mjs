@@ -40,12 +40,12 @@ test('Home can keep the exact existing Mac download during the handover to S3',(
 test('Home says what the app does and how to install it on a Mac and on Windows',()=>{
   const area=new Element('div');showKeeperRelease(area,release,false);
   assert.equal(area.hidden,false);
-  assert.match(area.text,/keeps your page and its posts on your own computer/);
-  assert.match(area.text,/Nobody needs it to read or post/);
+  assert.match(area.text,/serves the posts saved on your device/);
+  assert.match(area.text,/read and post from a browser/);
   assert.match(area.text,/Download for Mac, version 0\.1\.4/);
   assert.match(area.text,/Download for Windows, version 0\.1\.3/);
   assert.deepEqual(area.all('a').map(a=>a.href),[release.mac.url,release.windows.url]);
-  assert.match(area.text,/drag Same End into Applications/);assert.match(area.text,/Privacy & Security may offer Open Anyway/);
+  assert.match(area.text,/drag Same End into Applications/);assert.match(area.text,/Privacy & Security and scroll down to Security.*Open Anyway/);
   assert.match(area.text,/SmartScreen/);assert.match(area.text,new RegExp('SHA-256 '+sum));
   assert.match(area.text,/Quit and close my room/);
   const signed=new Element('div');showKeeperRelease(signed,{...release,

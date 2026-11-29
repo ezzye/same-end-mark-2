@@ -183,7 +183,7 @@ try {
   const manage = prunable.locator('.kept-actions');
   await manage.locator('summary').click();
   host.once('dialog', dialog => { void dialog.accept(); });
-  await manage.getByRole('button',{name:'Remove post',exact:true}).click();
+  await manage.getByRole('button',{name:'Remove',exact:true}).click();
   await row(guest,pruned).first().waitFor({state:'hidden'});
   await guest.locator('#chat-text').fill(draft);
   const head = async () => {

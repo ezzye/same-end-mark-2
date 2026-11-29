@@ -1,4 +1,4 @@
-import {keeperBridge,keeperAttachment,listOwnerPages,clearKeeperAttachment} from './persistent-page-entry';
+import {keeperShell,keeperAttachment,listOwnerPages,clearKeeperAttachment} from './persistent-page-entry';
 
 export function pageHome(actions:{
   create:()=>void;open:(id:string)=>void;attach:(invitation:string)=>void;remove:(id:string,name:string,retry:boolean)=>void;userBusy:()=>boolean;notice:(text:string)=>void;
@@ -20,12 +20,12 @@ export function pageHome(actions:{
   button('page-return',()=>{const owner=chosen();if(owner&&!owner.cleanupPending)actions.open(owner.roomId);});
   button('page-delete',()=>{const owner=chosen();if(owner)actions.remove(owner.roomId,owner.name,owner.cleanupPending===true);});
   button('keeper-attach',()=>actions.attach(el<HTMLInputElement>('keeper-invitation')?.value.trim()??''));
-  button('keeper-detach',()=>{void clearKeeperAttachment().then(()=>{const b=el('keeper-detach');if(b)b.hidden=true;actions.notice('The keeper will open Home next time.');}).catch(()=>actions.notice('Could not change the keeper startup setting.'));});
+  button('keeper-detach',()=>{void clearKeeperAttachment().then(()=>{const b=el('keeper-detach');if(b)b.hidden=true;actions.notice('The app will open Home next time.');}).catch(()=>actions.notice('Could not change what the app opens.'));});
   return async (available:boolean,canCreate:boolean,tryStartup:boolean)=>{
     if(!area||!select)return;
     area.hidden=!available;
     if(!available){const row=el('page-return-controls');if(row)row.hidden=true;return;}
-    const version=++revision, bridge=keeperBridge();
+    const version=++revision, bridge=keeperShell();
     const create=el<HTMLButtonElement>('page-create');if(create)create.disabled=!canCreate||actions.userBusy();
     const attach=el('keeper-attach-controls');if(attach)attach.hidden=!bridge;
     try{

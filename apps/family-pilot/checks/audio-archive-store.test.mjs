@@ -2,13 +2,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { webcrypto } from "node:crypto";
 import { build } from "esbuild";
-import { existsSync, readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 globalThis.crypto ??= webcrypto;
-const local = resolve("source-signature.mjs");
-const source = existsSync(local)
-  ? local
-  : "/Users/errolelliott/IdeaProjects/same-end-mark-2/.local/worktrees/same-end-adaptive-audio-20261109/apps/family-pilot/source-signature.mjs";
+const source = fileURLToPath(new URL("../source-signature.mjs", import.meta.url));
 const built = await build({
   stdin: {
     contents:
