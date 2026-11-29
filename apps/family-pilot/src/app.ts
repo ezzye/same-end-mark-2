@@ -309,7 +309,7 @@ function updateAndroidKeeping(){
 }
 forwardingControl?.addEventListener('change',()=>{
  try{localStorage.setItem(forwardingPreference,forwardingControl.checked?'on':'off');}catch{/* This tab still respects the choice. */}
- archiveSession?.forwardingChanged();
+ archiveSession?.forwardingChanged();edgeRoom?.forwardingChanged();
 });
 let player=$<HTMLVideoElement>('player');const preview=$<HTMLVideoElement>('preview');
 const wait=(ms:number)=>new Promise<void>(r=>setTimeout(r,ms));
@@ -3385,7 +3385,7 @@ async function connectRoom(info:RoomConnectionInfo,newRole:'host'|'viewer',forwa
     if(roomProfile===CHAT_ROOM_PROFILE){
       const current=()=>generation===session&&ws===activeSocket&&Date.now()<m.expiresAtMs&&!sessionSignal.aborted&&localSocialPlaybackCurrent()&&
         (activeSocket.readyState===WebSocket.OPEN||interruptedRoomSockets.has(activeSocket));
-      peerOptions.liveControl={isStreamHash:hash=>!!edgeRoom?.canServe(hash),maxServing:edgeConfig.swarm.serveAtOnce,allowed:id=>current()&&peers.has(id),onReady:(id,up)=>edgeRoom?.readyPeer(id,up),onMessage:(id,msg)=>edgeRoom?.message(id,msg)};
+      peerOptions.liveControl={isStreamHash:hash=>!!edgeRoom?.canServe(hash),preferredReceiver:id=>peers.get(id)?.forwarding===true,urgent:(hash,id)=>!!edgeRoom?.urgent(hash,id),defer:(hash,id)=>!!edgeRoom?.defer(hash,id),maxServing:edgeConfig.swarm.serveAtOnce,allowed:id=>current()&&peers.has(id),onReady:(id,up)=>edgeRoom?.readyPeer(id,up),onMessage:(id,msg)=>edgeRoom?.message(id,msg)};
       peerOptions.maxCacheBytes=edgeConfig.devices[edgeDevice()].cacheBytes;
       const earlier=peerOptions.canServeHash!,authorize=peerOptions.authorizeObject!,priority=peerOptions.preferUploadObject!;
       peerOptions.canServeHash=(hash,peer)=>!!edgeRoom?.canServe(hash,peer)||earlier(hash,peer);
@@ -5136,4 +5136,6 @@ for(const player of [clipVideo,clipAudio,liveAudio,alternateLiveAudio])player.ad
  if(!player.paused&&savedPlaying)keptPage?.pause();
 });
 forwardingControl?.addEventListener('change',()=>{updateAndroidKeeping();keptPage?.refresh()});
+document.addEventListener('visibilitychange',()=>edgeRoom?.forwardingChanged());
+(navigator as Navigator&{connection?:EventTarget}).connection?.addEventListener('change',()=>edgeRoom?.forwardingChanged());
 storageOptIn?.addEventListener('change',()=>keptPage?.preferenceChanged());

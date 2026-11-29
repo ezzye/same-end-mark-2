@@ -10,22 +10,24 @@ const {createEdgeStreamRoom,createSourceIdentity,signHead,randomKey,readStreamin
 const hash=(algo,b)=>createHash(algo).update(b).digest('hex'), sleep=ms=>new Promise(r=>setTimeout(r,ms));
 async function until(f,ms=2500){const end=Date.now()+ms;while(Date.now()<end){if(f())return;await sleep(10)}throw Error('timeout waiting for room state')}
 async function fixture(){
- const identity=await createSourceIdentity(),config=readStreamingConfig(),nodes=new Map(),deliveries=[];config.swarm.askSharerAfterMs=0;config.swarm.retryMs=100;config.swarm.moveAfterMs=100;
+ const identity=await createSourceIdentity(),config=readStreamingConfig(),nodes=new Map(),deliveries=[],heads=[];config.swarm.askSharerAfterMs=0;config.swarm.retryMs=100;config.swarm.moveAfterMs=100;
  function node(id,{host=false,forward=true}={}){
-  const cache=new Map(),items=[],state={forward,closed:0};let room;
+  const cache=new Map(),items=[],state={forward,closed:0,withdrawals:[],revoked:[],heads:[]};let room;
   const engine={
    async put(input){const {info}=await buildObjectInfo(input.bytes);const d={kind:input.kind,track:'muxed',sequence:input.sequence,mediaStartMs:input.mediaStartMs,durationMs:input.durationMs,mime:input.mime,codecConfigId:input.codecConfigId,lengthBytes:input.bytes.length,infoHash:hash('sha1',info),sha256:hash('sha256',input.bytes)};cache.set(d.infoHash,{d,bytes:input.bytes.slice()});return d},
-   has:key=>cache.has(key),
+   has:key=>cache.has(key),liveCompact:peer=>!nodes.get(peer)?.state.legacy,
    async fetch(d,[peer],signal,progress){if(signal?.aborted)throw Error('aborted');const n=nodes.get(peer);if(n?.state.slow)await sleep(n.state.slow);if(signal?.aborted)throw Error('aborted');if(!n||!n.state.forceServe&&!n.room.canServe(d.infoHash,id))throw Error('not served');const value=n.cache.get(d.infoHash);if(!value||hash('sha256',value.bytes)!==d.sha256)throw Error('integrity');const copy=value.bytes.slice();cache.set(d.infoHash,{d,bytes:copy});progress?.({verifiedBytes:copy.length,totalBytes:copy.length});deliveries.push([id,peer,d.sequence]);return copy},
-   sendLiveHead(peer,head){queueMicrotask(()=>nodes.get(peer)?.room.message(id,{op:'LIVE_HEAD',head:structuredClone(head)}));return true},
+   sendLiveHead(peer,head){heads.push({from:id,to:peer,head:structuredClone(head),at:Date.now(),bytes:new TextEncoder().encode(JSON.stringify({op:'LIVE_HEAD',head})).length});queueMicrotask(()=>nodes.get(peer)?.room.message(id,{op:'LIVE_HEAD',head:structuredClone(head)}));return true},
    announceLiveHave(peer,d){if(!cache.has(d.infoHash)||!room.canServe(d.infoHash,peer))return false;queueMicrotask(()=>nodes.get(peer)?.room.message(id,{op:'HAVE',track:'muxed',from:d.sequence,to:d.sequence,infoHash:d.infoHash}));return true},sendLiveDropped(){return true},
+   sendLiveWithdraw(peer,epoch,d){state.withdrawals.push({peer,epoch,d});queueMicrotask(()=>nodes.get(peer)?.room.message(id,{op:'LIVE_WITHDRAW',epochId:epoch,sequence:d.sequence,infoHash:d.infoHash}));return true},
+   revokeServe(peer,hash){state.revoked.push({peer,hash})},
   };
   const sink={async append(d,b){if(state.failOn===d.sequence)throw Error('decoder failure');assert.equal(hash('sha256',b),d.sha256);items.push(d.sequence)},fail(){state.failed=true},setStreamAvailable(){},setSuppliers(){},setCaughtUp(){},setNetworkPaused(value){state.networkPaused=value},snapshot(){return {bufferedSeconds:0,pausedByUser:!!state.paused,qualityAdvice:state.advice??'hold'}},async close(){state.closed++}};
   room=createEdgeStreamRoom({roomId:'room',sourceKey:identity.publicKey,...(host?{privateKey:identity.privateKey}:{}),selfId:id,engine,config,device:'phone',now:()=>state.now??performance.now(),current:()=>true,isHost:p=>p==='host',forward:()=>state.forward,openPicture:()=>sink});
   const result={room,engine,cache,items,state};nodes.set(id,result);return result;
  }
  function connect(a,b){nodes.get(a).room.readyPeer(b,true);nodes.get(b).room.readyPeer(a,true)}
- return {identity,nodes,node,connect,deliveries,close(){for(const n of nodes.values())n.room.close()}};
+ return {identity,nodes,node,connect,deliveries,heads,close(){for(const n of nodes.values())n.room.close()}};
 }
 const input=(kind,sequence,seed=1)=>({kind,track:'muxed',sequence,mediaStartMs:kind==='init'?0:(sequence-1)*2000,durationMs:kind==='init'?0:2000,mime:'video/mp4; codecs="avc1.42E01E"',codecConfigId:'c',bytes:Uint8Array.from([seed,sequence,3])});
 test('late joiner verifies a signed head and fetches ordered init and media',async()=>{
@@ -54,10 +56,62 @@ test('a validly signed non-contiguous window does not advance the current head',
 test('a decoder failure is reported and halts picture appends',async()=>{
  const f=await fixture();try{const h=f.node('host',{host:true}),v=f.node('viewer');v.state.failOn=1;f.connect('host','viewer');await h.room.publish(input('init',0));await h.room.publish(input('media',1));await until(()=>v.state.failed);await h.room.publish(input('media',2));await sleep(50);assert.deepEqual(v.items,[0]);assert(v.state.failed);}finally{f.close()}
 });
-test('rejoins when an unavailable fragment falls out of the signed window',async()=>{
- const f=await fixture();try{const h=f.node('host',{host:true}),v=f.node('viewer');h.state.forceServe=true;f.connect('host','viewer');const initial=await h.engine.put(input('init',0)),one=await h.engine.put(input('media',1)),two=await h.engine.put(input('media',2));h.cache.delete(one.infoHash);const now=Date.now(),epoch=randomKey();const head=async(sequence,objects)=>signHead({version:'semk2-pilot/1',roomId:'room',epochId:epoch,sequence,issuedAtMs:now+sequence,expiresAtMs:now+30000,ended:false,objects},f.identity.privateKey);v.room.message('host',{op:'LIVE_HEAD',head:await head(1,[initial,one])});await until(()=>v.items.includes(0));v.room.message('host',{op:'LIVE_HEAD',head:await head(2,[initial,two])});await until(()=>v.items.includes(2));assert(v.state.closed>=1);}finally{f.close()}
+test('compact history does not skip an unavailable earlier fragment',async()=>{
+ const f=await fixture();try{const h=f.node('host',{host:true}),v=f.node('viewer');h.state.forceServe=true;f.connect('host','viewer');const initial=await h.engine.put(input('init',0)),one=await h.engine.put(input('media',1)),two=await h.engine.put(input('media',2));h.cache.delete(one.infoHash);const now=Date.now(),epoch=randomKey();const head=async(sequence,objects)=>signHead({version:'semk2-pilot/1',roomId:'room',epochId:epoch,sequence,issuedAtMs:now+sequence,expiresAtMs:now+30000,ended:false,objects},f.identity.privateKey);v.room.message('host',{op:'LIVE_HEAD',head:await head(1,[initial,one])});v.room.message('host',{op:'HAVE',track:'muxed',from:0,to:0,infoHash:initial.infoHash});await until(()=>v.items.includes(0));v.room.message('host',{op:'LIVE_HEAD',head:await head(2,[initial,two])});v.room.message('host',{op:'HAVE',track:'muxed',from:2,to:2,infoHash:two.infoHash});await sleep(100);assert(!v.items.includes(2),'compact history keeps the missing earlier fragment until retention expires');}finally{f.close()}
 });
 
 test('network cooldown stops picture requests, respects user pause, and a fast probe resumes',async()=>{
  const f=await fixture();try{const h=f.node('host',{host:true}),v=f.node('viewer');f.connect('host','viewer');await h.room.publish(input('init',0));await h.room.publish(input('media',1));await until(()=>v.items.includes(1));v.state.now=100;v.state.advice='lower-quality';v.room.tick();assert.equal(v.room.snapshot().network.state,'cooldown');assert.equal(v.state.networkPaused,true);const next={...input('media',2),bytes:new Uint8Array(100000).fill(2)};await h.room.publish(next);await sleep(40);assert(!v.items.includes(2));v.state.now=30101;v.state.paused=true;v.room.tick();assert.equal(v.room.snapshot().network.state,'cooldown');v.state.paused=false;v.room.tick();await until(()=>v.items.includes(2));assert.equal(v.room.snapshot().network.state,'normal');assert.equal(v.state.networkPaused,false);assert.equal(v.room.snapshot().network.recoveries,1);}finally{f.close()}
+});
+
+test('compact signed heads are paced and late relay catches up despite slow fetches',async()=>{
+ const f=await fixture();try{const h=f.node('host',{host:true}),r=f.node('relay'),v=f.node('leaf');
+  await h.room.publish(input('init',0));for(let i=1;i<=5;i++)await h.room.publish(input('media',i));
+  h.state.slow=180;f.connect('host','relay');await until(()=>r.items.includes(5),5000);
+  assert.deepEqual(r.items,[0,1,2,3,4,5]);
+  const sent=f.heads.filter(x=>x.from==='host'&&x.to==='relay');assert(sent.length>=5);assert(sent.every(x=>x.bytes<4096));
+  assert(sent.slice(1).every((x,i)=>x.at-sent[i].at>=35));
+  r.state.slow=120;f.connect('relay','leaf');await until(()=>v.items.includes(5),5000);
+  assert.deepEqual(v.items,[0,1,2,3,4,5]);assert(f.heads.filter(x=>x.from==='relay'&&x.to==='leaf').every(x=>x.bytes<4096));
+ }finally{f.close()}
+});
+
+test('cache loss withdraws the exact verified claim and opt-out revokes active service',async()=>{
+ const f=await fixture();try{const h=f.node('host',{host:true}),v=f.node('viewer');f.connect('host','viewer');await h.room.publish(input('init',0));await h.room.publish(input('media',1));await until(()=>v.items.includes(1));await sleep(150);
+ const entry=[...v.cache.values()].find(x=>x.d.sequence===1);assert(entry);v.cache.delete(entry.d.infoHash);v.room.tick();
+ assert(v.state.withdrawals.some(x=>x.d.infoHash===entry.d.infoHash&&x.d.sequence===1&&x.epoch));
+ v.state.forward=false;v.room.forwardingChanged();assert(v.state.revoked.some(x=>x.peer==='host'));
+ }finally{f.close()}
+});
+
+test('a legacy leaf receives a source-signed complete window through an upgraded relay',async()=>{
+ const f=await fixture();try{const h=f.node('host',{host:true}),r=f.node('relay'),v=f.node('legacy');v.state.legacy=true;
+  f.connect('host','relay');await h.room.publish(input('init',0));for(let i=1;i<=5;i++)await h.room.publish(input('media',i));
+  await until(()=>r.items.includes(5),4000);f.connect('relay','legacy');
+  await until(()=>f.heads.some(x=>x.from==='relay'&&x.to==='legacy'&&x.head.objects?.length===6),4000);
+  await until(()=>v.items.includes(5),4000);assert.deepEqual(v.items,[0,1,2,3,4,5]);
+  assert(f.heads.filter(x=>x.from==='relay'&&x.to==='legacy').every(x=>!x.head.capability));
+ }finally{f.close()}
+});
+
+test('missing compact metadata rejoins at the next verified fragment after a bounded wait',async()=>{
+ const f=await fixture();try{const h=f.node('host',{host:true}),v=f.node('viewer');h.state.forceServe=true;f.connect('host','viewer');
+  const init=await h.engine.put(input('init',0)),one=await h.engine.put(input('media',1)),three=await h.engine.put(input('media',3));const now=Date.now(),epoch=randomKey();
+  const signed=async(seq,d)=>signHead({version:'semk2-pilot/1',roomId:'room',epochId:epoch,sequence:seq,issuedAtMs:now+seq,expiresAtMs:now+30000,ended:false,objects:[init,d]},f.identity.privateKey);
+  v.room.message('host',{op:'LIVE_HEAD',head:await signed(1,one)});for(const d of [init,one,three])v.room.message('host',{op:'HAVE',track:'muxed',from:d.sequence,to:d.sequence,infoHash:d.infoHash});
+  await until(()=>v.items.includes(1));v.room.message('host',{op:'LIVE_HEAD',head:await signed(3,three)});await until(()=>v.room.snapshot().headSequence===3);
+  v.state.now=100;v.room.tick();v.state.now=4101;v.room.tick();await until(()=>v.items.includes(3));assert.deepEqual(v.items,[0,1,0,3]);
+ }finally{f.close()}
+});
+
+test('source defers only for a live alternate and accepts urgency only for its current signed identity',async()=>{
+ const f=await fixture();try{const h=f.node('host',{host:true}),relay=f.node('relay'),leaf=f.node('leaf');f.connect('host','relay');f.connect('host','leaf');
+ await h.room.publish(input('init',0));await h.room.publish(input('media',1));await until(()=>relay.items.includes(1));await sleep(100);
+ const d=[...h.cache.values()].find(x=>x.d.sequence===1).d,head=f.heads.find(x=>x.from==='host'&&x.head.objects?.some(y=>y.infoHash===d.infoHash))?.head;assert(head);
+ assert.equal(h.room.defer(d.infoHash,'leaf'),true);
+ h.room.message('leaf',{op:'LIVE_URGENT',epochId:'a'.repeat(43),sequence:1,infoHash:d.infoHash});assert.equal(h.room.urgent(d.infoHash,'leaf'),false);
+ h.room.message('leaf',{op:'LIVE_URGENT',epochId:head.epochId,sequence:2,infoHash:d.infoHash});assert.equal(h.room.urgent(d.infoHash,'leaf'),false);
+ h.room.message('leaf',{op:'LIVE_URGENT',epochId:head.epochId,sequence:1,infoHash:d.infoHash});assert.equal(h.room.urgent(d.infoHash,'leaf'),true);
+ h.room.readyPeer('relay',false);assert.equal(h.room.defer(d.infoHash,'leaf'),false,'a departed alternate cannot delay the last holder');
+ }finally{f.close()}
 });

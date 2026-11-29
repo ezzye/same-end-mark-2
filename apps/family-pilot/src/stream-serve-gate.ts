@@ -1,25 +1,37 @@
-/** Fair, bounded admission for live-stream uploads only. Existing clip/audio
- * transfers use their own paths. Waiting is bounded below the wire timeout. */
-export function createStreamServeGate(limit:number, waitMs=6000){
+/** Completion-based, bounded admission for live-stream uploads. */
+export function createStreamServeGate(limit:number, waitMs=3000){
  if(!Number.isSafeInteger(limit)||limit<1||limit>64)throw Error('invalid stream serving limit');
- type Waiter={peer:string;current:()=>boolean;resolve:(release:(()=>void)|null)=>void;deadline:number};
- const queue:Waiter[]=[];let active=0,closed=false,lastPeer='',timer:ReturnType<typeof setInterval>|undefined;
+ if(!Number.isFinite(waitMs)||waitMs<0)throw Error('invalid stream serving wait');
+ waitMs=Math.min(waitMs,3000);
+ type Waiter={peer:string;preferred:boolean;urgent:()=>boolean;defer:()=>boolean;current:()=>boolean;resolve:(release:(()=>void)|null)=>void;since:number;deadline:number};
+ const queue:Waiter[]=[];let active=0,closed=false,lastPeer='',timer:ReturnType<typeof setTimeout>|undefined;
  const safe=(w:Waiter)=>{try{return w.current()}catch{return false}};
  function pump(){
+  if(timer){clearTimeout(timer);timer=undefined;}
   const now=Date.now();
   for(let i=queue.length-1;i>=0;i--)if(closed||queue[i].deadline<=now||!safe(queue[i]))queue.splice(i,1)[0].resolve(null);
+  const flag=(fn:()=>boolean)=>{try{return fn()===true}catch{return false}};
   while(!closed&&active<limit&&queue.length){
-   let i=queue.findIndex(w=>w.peer!==lastPeer);if(i<0)i=0;
+   // Deferral is advisory and bounded independently of the admission timeout.
+   const eligible=(w:Waiter)=>flag(w.urgent)||now-w.since>=Math.min(2000,waitMs/2)||!flag(w.defer);
+   const aged=queue.findIndex(w=>eligible(w)&&now-w.since>=1000);
+   let i=aged;
+   if(i<0)i=queue.findIndex(w=>eligible(w)&&flag(w.urgent));
+   if(i<0)i=queue.findIndex(w=>eligible(w)&&w.preferred&&w.peer!==lastPeer);
+   if(i<0)i=queue.findIndex(w=>eligible(w)&&w.preferred);
+   if(i<0)i=queue.findIndex(w=>eligible(w)&&w.peer!==lastPeer);
+   if(i<0)i=queue.findIndex(eligible);
+   if(i<0)break;
    const w=queue.splice(i,1)[0];if(!safe(w)){w.resolve(null);continue;}
    active++;lastPeer=w.peer;let released=false;
    w.resolve(()=>{if(released)return;released=true;active--;pump()});
   }
-  if(!queue.length&&timer){clearInterval(timer);timer=undefined;}
+  if(queue.length)timer=setTimeout(pump,Math.max(0,Math.min(100,Math.min(...queue.map(w=>w.deadline))-Date.now())));
  }
  return {
-  acquire(peer:string,current:()=>boolean):Promise<(()=>void)|null>{
+  acquire(peer:string,current:()=>boolean,preferred=false,urgent:()=>boolean=()=>false,defer:()=>boolean=()=>false):Promise<(()=>void)|null>{
    if(closed||queue.length>=64)return Promise.resolve(null);
-   return new Promise(resolve=>{queue.push({peer,current,resolve,deadline:Date.now()+waitMs});pump();if(queue.length&&!timer)timer=setInterval(pump,100);});
+   return new Promise(resolve=>{const now=Date.now();queue.push({peer,current,preferred,urgent,defer,resolve,since:now,deadline:now+waitMs});pump();});
   },
   close(){closed=true;pump();},
  };

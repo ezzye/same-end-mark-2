@@ -25,7 +25,7 @@ test('negotiated control sends only verified authorized availability and carries
   allowed=false;assert.equal(a.announceLiveHave('b',descriptor),false);allowed=true;
   const init=await a.put({kind:'init',track:'muxed',sequence:0,mediaStartMs:0,durationMs:0,mime:'video/mp4',codecConfigId:'x',bytes:new Uint8Array([4,5,6])});assert.equal(a.announceLiveHave('b',init),true);
   assert.equal(a.announceLiveHave('b',descriptor),true);assert.equal(a.sendLiveHead('b',{sequence:7}),true);
-  await wait();assert(received.some(([id,,m])=>id==='b'&&m.op==='HAVE'&&m.infoHash===init.infoHash));assert(received.some(([id,,m])=>id==='b'&&m.op==='HAVE'&&m.infoHash===descriptor.infoHash));assert(received.some(([id,,m])=>id==='b'&&m.op==='LIVE_HEAD'&&m.head.sequence===7));
+  await wait();const epoch='a'.repeat(43);assert.equal(a.sendLiveWithdraw('b',epoch,descriptor),true);assert.equal(a.sendLiveUrgent('b',epoch,descriptor),true);await wait();assert(received.some(([id,,m])=>id==='b'&&m.op==='LIVE_URGENT'&&m.epochId===epoch&&m.infoHash===descriptor.infoHash));assert(received.some(([id,,m])=>id==='b'&&m.op==='LIVE_WITHDRAW'&&m.epochId===epoch&&m.infoHash===descriptor.infoHash));assert(received.some(([id,,m])=>id==='b'&&m.op==='HAVE'&&m.infoHash===init.infoHash));assert(received.some(([id,,m])=>id==='b'&&m.op==='HAVE'&&m.infoHash===descriptor.infoHash));assert(received.some(([id,,m])=>id==='b'&&m.op==='LIVE_HEAD'&&m.head.sequence===7));
   a.closePeer('b');assert(ready.some(([id,,on])=>id==='a'&&!on));assert.deepEqual(a.livePeers(),[]);
  }finally{a.close();b.close();globalThis.RTCPeerConnection=previous}
 });
@@ -42,4 +42,17 @@ test('one stream upload permit bounds actual concurrent wire transfers across li
   const second=c.fetch(d,['a']);await new Promise(r=>setTimeout(r,150));assert.deepEqual(events,['b']);
   hold=false;for(const send of blocked.splice(0))send();assert.equal((await first).length,50000);assert.equal((await second).length,50000);assert.deepEqual(events,['b','c']);
  }finally{hold=false;for(const send of blocked.splice(0))send();a.close();b.close();c.close();globalThis.RTCPeerConnection=previous}
+});
+test('legacy peer receives only recognized controls when it does not advertise withdrawal support',async()=>{
+ const previous=globalThis.RTCPeerConnection,pcs=[],sent=[];
+ class Channel {constructor(label,legacy=false){this.label=label;this.legacy=legacy;this.readyState='connecting';this.ordered=true;this.maxRetransmits=null;this.maxPacketLifeTime=null;this.bufferedAmount=0}send(data){let m;try{m=JSON.parse(data)}catch{}if(this.legacy&&m?.op==='LIVE_HEAD'&&m.head?.capability)return;if(!this.legacy&&m?.op)sent.push(m.op);queueMicrotask(()=>this.peer.onmessage?.({data}))}close(){this.readyState='closed'}}
+ class PC {constructor(){this.channels=[];this.sctp={maxMessageSize:16384};pcs.push(this)}createDataChannel(label){const c=new Channel(label);this.channels.push(c);return c}async createOffer(){return {type:'offer',sdp:'x'}}async setLocalDescription(d){this.localDescription={...d,toJSON:()=>d}}close(){}}
+ globalThis.RTCPeerConnection=PC;
+ const opts=id=>({selfId:id,roomId:'r',iceServers:[],sendSignal(){},onState(){},chatAllowed:()=>true,liveControl:{allowed:()=>true,onReady(){},onMessage(){}}});
+ const a=createObjectPeerEngine(opts('a'),'muxed'),legacy=createObjectPeerEngine(opts('b'),'muxed');
+ try{await legacy.connect('a',false);const bp=pcs.at(-1);await a.connect('b',true);const ap=pcs.at(-1);
+  for(const c of ap.channels){const other=new Channel(c.label,true);c.peer=other;other.peer=c;bp.ondatachannel({channel:other});c.readyState=other.readyState='open';other.onopen?.();c.onopen?.()}
+  await new Promise(r=>setTimeout(r,40));const d=await a.put({kind:'init',track:'muxed',sequence:0,mediaStartMs:0,durationMs:0,mime:'video/mp4',codecConfigId:'x',bytes:new Uint8Array([1])});
+  assert.equal(a.sendLiveWithdraw('b','a'.repeat(43),d),false);assert.equal(a.sendLiveUrgent('b','a'.repeat(43),d),false);await wait();assert(!sent.includes('LIVE_WITHDRAW'));assert(!sent.includes('LIVE_URGENT'));
+ }finally{a.close();legacy.close();globalThis.RTCPeerConnection=previous}
 });
