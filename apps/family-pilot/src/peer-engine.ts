@@ -80,7 +80,7 @@ interface Entry<T extends ObjectTrack> { bytes: Uint8Array; info: Uint8Array; ha
 interface Transfer { gen: number; hash: string; wire: any; serving: boolean; pending: Promise<void>; queued: number; failed?: Error; remoteFin: boolean; closeAck: boolean; ownFin: boolean; handshake: boolean; ack: boolean; finished: boolean; releaseServing?:()=>void; clearServingEntry?:()=>void }
 interface QueueJob { run: () => void; reject: (error: Error) => void; signal?: AbortSignal; abort?: () => void }
 interface Slot { channel?: RTCDataChannel; gen: number; transfer?: Transfer; active: boolean; queue: QueueJob[]; retiredAck?:number }
-interface Link { liveCap?:boolean; liveV2?:boolean; liveReady?:boolean; token: object; bytesSent:number;bytesReceived:number; pathEpoch:number; pathMonitor?:RTCIceTransport; senders: Map<RTCDataChannel,SharedSendHandle>; pc: RTCPeerConnection; control?: RTCDataChannel; chat?: RTCDataChannel; chatQueue?:ReturnType<typeof createChatReceiveQueue>; slots: [Slot, Slot]; candidates: RTCIceCandidateInit[]; makingOffer: boolean; signalGeneration: number; iceUfrag?: string; oldIceUfrags: Set<string>; iceSuperseded: boolean; closed: boolean; closeCause?:Error; metas: Map<string, {resolve: (v: Uint8Array) => void; reject: (e: Error) => void}>; signalChain: Promise<void>; controlChain:Promise<void>; controlQueued:number }
+interface Link { liveAnnounced?:boolean; liveCap?:boolean; liveV2?:boolean; liveReady?:boolean; token: object; bytesSent:number;bytesReceived:number; pathEpoch:number; pathMonitor?:RTCIceTransport; senders: Map<RTCDataChannel,SharedSendHandle>; pc: RTCPeerConnection; control?: RTCDataChannel; chat?: RTCDataChannel; chatQueue?:ReturnType<typeof createChatReceiveQueue>; slots: [Slot, Slot]; candidates: RTCIceCandidateInit[]; makingOffer: boolean; signalGeneration: number; iceUfrag?: string; oldIceUfrags: Set<string>; iceSuperseded: boolean; closed: boolean; closeCause?:Error; metas: Map<string, {resolve: (v: Uint8Array) => void; reject: (e: Error) => void}>; signalChain: Promise<void>; controlChain:Promise<void>; controlQueued:number }
 
 export type ObjectPeerOptions<T extends ObjectTrack = 'muxed'> = Omit<PeerOptions,'loadObject'> & {
  pieceWindow?:number;
@@ -228,7 +228,7 @@ export function createObjectPeerEngine<T extends ObjectTrack>(options: ObjectPee
     // previous behaviour, and old callbacks cannot close a replacement.
     const owned=current();let canRepair=false;
     if(owned&&repair&&!policyHistoryFull&&!policyBlockedPeers.has(id))try{canRepair=repair.canRepair(id,l.token)&&allowRepair?.(id)===true}catch{/* Fail closed without starting repair. */}
-    if(owned&&l.liveReady){l.liveReady=false;try{options.liveControl?.onReady(id,false)}catch{}}l.liveCap=false;l.liveV2=false;
+    if(owned&&l.liveReady){l.liveReady=false;try{options.liveControl?.onReady(id,false)}catch{}}l.liveCap=false;l.liveV2=false;l.liveAnnounced=false;
     if(owned)try{options.onChatState?.(id,false)}catch{}
     queue.close();if(l.chatQueue===queue)l.chatQueue=undefined;l.senders.get(ch)?.close();l.senders.delete(ch);if(l.chat===ch)l.chat=undefined;
     if(canRepair){
@@ -247,7 +247,14 @@ export function createObjectPeerEngine<T extends ObjectTrack>(options: ObjectPee
    ch.onmessage=e=>queue.receive(e.data);
   } catch {l.senders.get(ch)?.close();l.senders.delete(ch);if(l.chat===ch)l.chat=undefined;try{ch.close()}catch{}}
  };
- const reportDataReady = (id:string,l:Link) => { if(closed||l.closed||links.get(id)!==l)return; const ready=dataChannelsOpen(l); if(ready&&l.liveCap&&!l.liveReady&&options.liveControl?.allowed(id)){l.liveReady=true;try{sendControl(l,{op:'LIVE_HEAD',head:{capability:'edge-stream/2'}})}catch{}try{options.liveControl.onReady(id,true)}catch{}} if(ready && repairReady(l))repair?.ready(id,l.token); try{options.onDataReady?.(id,!!ready,l.token)}catch{} };
+ // Give the compact capability marker one round trip before asking an upgraded
+ // neighbour for a legacy window. A legacy source can start immediately on its first head.
+ const announceLiveReady=(id:string,l:Link)=>{
+  if(l.liveAnnounced||!l.liveReady||closed||l.closed||links.get(id)!==l||!options.liveControl?.allowed(id))return;
+  l.liveAnnounced=true;
+  try{options.liveControl.onReady(id,true)}catch{}
+ };
+ const reportDataReady = (id:string,l:Link) => { if(closed||l.closed||links.get(id)!==l)return; const ready=dataChannelsOpen(l); if(ready&&l.liveCap&&!l.liveReady&&options.liveControl?.allowed(id)){l.liveReady=true;try{sendControl(l,{op:'LIVE_HEAD',head:{capability:'edge-stream/2'}})}catch{}if(l.liveV2)announceLiveReady(id,l);else setTimeout(()=>announceLiveReady(id,l),500)} if(ready && repairReady(l))repair?.ready(id,l.token); try{options.onDataReady?.(id,!!ready,l.token)}catch{} };
  const setupChannel = (id: string,l: Link,ch: RTCDataChannel) => { if(ch.label===namespace+'room-chat-1'){setupChat(id,l,ch);return;} if(closed||l.closed){ch.close();return;} if(!ch.label.startsWith(namespace)){ch.close();stop(id,'invalid channel namespace',l);return;} const label=ch.label.slice(namespace.length); if(label==='control'){if(l.control){stop(id,'duplicate control',l);return;} l.control=ch;try{if(options.sharedSender)l.senders.set(ch,options.sharedSender.register(ch,id,'essential'))}catch{ch.close();stop(id,'sender registration failed',l);return} ch.onmessage=e=>{if(!options.loadObject&&!options.authorizeObject&&!options.captureServe){void controlMessage(id,l,e.data);return}
    // Capture the local capability on arrival, before an earlier disk job can
    // delay this message and a replacement grant can take its place.
@@ -289,7 +296,7 @@ export function createObjectPeerEngine<T extends ObjectTrack>(options: ObjectPee
  async function controlMessage(id: string,l: Link,raw: unknown,captured?:ReturnType<NonNullable<typeof options.captureServe>>) { if(closed||l.closed||links.get(id)!==l)return; try { if(typeof raw!=='string'||raw.length>Math.max(LIVE_CONTROL_LIMIT,Math.ceil(maxObject/PIECE)*30+1024))throw Error('invalid control'); const m=JSON.parse(raw); if(!m||typeof m!=='object'||typeof m.op!=='string')throw Error('invalid control');
    if(m.op==='HAVE'||m.op==='DROPPED'||m.op==='LIVE_HEAD'||m.op==='LIVE_WITHDRAW'||m.op==='LIVE_URGENT'){
     if(track!=='muxed'||!options.liveControl?.allowed(id))return;
-    if(m.op==='LIVE_HEAD'){if(m.head?.capability==='edge-stream/2'&&Object.keys(m.head).length===1&&Object.keys(m).length===2){if(!l.liveV2){l.liveV2=true;if(l.liveReady)try{options.liveControl.onReady(id,true)}catch{}}return}if(raw.length>LIVE_CONTROL_LIMIT||Object.keys(m).length!==2||!m.head||typeof m.head!=='object'||Array.isArray(m.head))return;try{options.liveControl.onMessage(id,{op:'LIVE_HEAD',head:m.head})}catch{}return;}
+    if(m.op==='LIVE_HEAD'){if(m.head?.capability==='edge-stream/2'&&Object.keys(m.head).length===1&&Object.keys(m).length===2){if(!l.liveV2){l.liveV2=true;l.liveAnnounced=false;announceLiveReady(id,l)}return}if(raw.length>LIVE_CONTROL_LIMIT||Object.keys(m).length!==2||!m.head||typeof m.head!=='object'||Array.isArray(m.head))return;if(!m.head.capability)announceLiveReady(id,l);try{options.liveControl.onMessage(id,{op:'LIVE_HEAD',head:m.head})}catch{}return;}
     if(m.op==='LIVE_WITHDRAW'||m.op==='LIVE_URGENT'){if(!l.liveV2||Object.keys(m).length!==4||typeof m.epochId!=='string'||!/^[A-Za-z0-9_-]{43}$/.test(m.epochId)||!Number.isSafeInteger(m.sequence)||m.sequence<0||!validHash(m.infoHash,40))return;try{options.liveControl.onMessage(id,{op:m.op,epochId:m.epochId,sequence:m.sequence,infoHash:m.infoHash})}catch{}return;}
     if(m.op==='HAVE'){
      if(Object.keys(m).length!==5||m.track!=='muxed'||!Number.isSafeInteger(m.from)||m.from<0||m.to!==m.from||!validHash(m.infoHash,40))return;

@@ -316,6 +316,7 @@ try {
   evidence.hostWire = await host.evaluate(() => wire);
   if (!legacy) {
     assert(evidence.hostWire.LIVE_HEAD?.count > 0);
+    assert.equal(evidence.hostWire['edge-stream/window-response']?.count ?? 0, 0, 'upgraded peers need no legacy windows');
     assert(evidence.hostWire.LIVE_HEAD.maxBytes <= 4096, 'steady signed heads fit in 4 KiB');
   }
   assert.deepEqual(errors, []);
