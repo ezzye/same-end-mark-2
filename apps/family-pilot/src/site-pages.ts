@@ -1,5 +1,5 @@
 /**
- * About and House rules (ADR-124), the link to the site owner's page, and Report this room. The pages are part of the
+ * About and House rules (ADR-124), Keep a room for longer (ADR-125), the link to the site owner's page, and Report this room. The pages are part of the
  * one document, so they open without a request and read the same offline.
  */
 type Config = {contact?:string; ownerPage?:1; report?:1; company?:{number?:string; place?:string; office?:string}};
@@ -13,7 +13,7 @@ export function companyLine(company:Config['company']):string {
   return [registered, office ? `Registered office: ${office}.` : ''].filter(Boolean).join(' ');
 }
 export function createSitePages(options:{
-  pages:Record<'about'|'rules', HTMLDialogElement>;
+  pages:Record<string, HTMLDialogElement>;
   openOwner():void; ownerLink:HTMLElement; reportRoom:HTMLButtonElement;
   inRoom():{roomId:string; title:string}|undefined;
   report(room:{roomId:string; title:string}):void;
@@ -23,7 +23,7 @@ export function createSitePages(options:{
   const show = (name:string) => {
     for (const page of Object.values(pages)) if (page.open) page.close?.();
     if (name === 'owner') return options.openOwner();
-    const page = pages[name as 'about'|'rules'];
+    const page = Object.hasOwn(pages, name) ? pages[name] : undefined;
     if (!page) return;
     page.showModal?.();
     (page.querySelector?.('h2') as HTMLElement|null)?.focus?.();

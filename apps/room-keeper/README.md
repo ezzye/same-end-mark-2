@@ -65,7 +65,7 @@ Home offers each platform after a native run and an anonymous download check of 
 
 Starting with 0.1.2, **Check for updates…** in the tray shows the installed version and reads the S3 `latest.json` for that computer's platform. It distinguishes a newer release, no newer release for this computer and a failed check. It opens Same End, where Home shows the download, its checksum and signing status. Download and installation are manual.
 
-The 0.1.1 tray still reads the former GitHub release list. To move to the S3 release, open [Same End Home](https://www.sameend.com/) in a browser and look under **Your lasting pages → Same End for your computer**. Use the installer shown there after the new version is listed.
+The 0.1.1 tray still reads the former GitHub release list. To move to the S3 release, open [Same End Home](https://www.sameend.com/) in a browser and choose **People → Keep a room for longer**. Use the installer shown there after the new version is listed.
 
 On the matching release machine, `npm run release:mac` and `npm run release:win` require working code-signing credentials and write under `dist-signed`. The Mac target requests provider notarization. Submit and staple the finished DMG through the authorised Apple release process. Run `npm run verify:release -- <app> <installer>` with the expected Apple team ID or Windows certificate thumbprint. The macOS check verifies the app, Gatekeeper assessment and stapled tickets. The Windows check verifies both Authenticode signatures and requires the exact publisher. Check installer and restart behaviour on each operating system before creating an official version tag. All package scripts disable publication.
 

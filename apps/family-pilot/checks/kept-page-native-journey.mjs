@@ -180,7 +180,7 @@ try{
   await ownerPage.locator('#lasting-pages > summary').click();await ownerPage.click('#page-return');
   const manage=ownerPage.locator(photoSelector).first().locator('.kept-actions');
   await manage.locator('summary').click();
-  ownerPage.once('dialog',dialog=>dialog.accept());await manage.getByRole('button',{name:'Remove post',exact:true}).click();
+  ownerPage.once('dialog',dialog=>dialog.accept());await manage.getByRole('button',{name:'Remove',exact:true}).click();
   await wait(()=>keeperPage.evaluate(async ({room,id,hash})=>{const p=await sameEndKeeper.readPage(room);return !!p&&!p.entries.some(e=>e.id===id)&&!await sameEndKeeper.hasContent(room,hash);},{room,id:ids.photo,hash:ids.photoHash}),'Keeper retained pruned photo',30000);
   await wait(async()=>await friendPage.locator(photoSelector).count()===0,'Fresh visitor still shows removed photo',30000);
   assert.equal(await fileHash('dist/app.js'),bundle,'Web bundle changed during the journey');

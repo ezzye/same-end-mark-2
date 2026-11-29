@@ -15,6 +15,12 @@ export interface KeptPageStore {
   discardStaged(roomId:string):Promise<unknown>;
   /** Removes a page and everything held for it from this device. */
   purgeRoom(roomId:string):Promise<unknown>;
+  /** Files this person asked to keep on this device. A copy made to fit the limit never takes them. Browser copies only. */
+  protect?(roomId:string,hashes:readonly string[]):void;
+  /** Takes the named files off this device. The page is unchanged, and other people keep their copies. Browser copies only. */
+  dropContent?(roomId:string,hashes:readonly string[]):Promise<unknown>;
+  /** After the limit is lowered: drops the oldest files nobody asked to keep here until this device is within it. Browser copies only. */
+  fit?(roomId:string):Promise<unknown>;
   commitPage(source:string,page:PageManifest,posts?:PostBytes[],expected?:PageHead):Promise<unknown>;
   planPage(source:string,page:PageManifest,posts?:PostBytes[]):Promise<{removeIds:string[];fits:boolean}>;
 }
@@ -37,7 +43,21 @@ function plan(entries:PageManifest['entries'],sizes:Record<string,number>,limit:
   }
   return {removeIds,fits:total<=limit};
 }
+/**
+ * The files a reader's device gives up to make room, in order: files of the oldest posts first, posts the
+ * owner marked Keep after the rest, words last, and never a file this person asked to keep here.
+ */
+export function readerVictims(page:PageManifest,sizes:Record<string,number>,kept:ReadonlySet<string>){
+  const words=new Set(page.entries.map(e=>e.hash)),seen=new Set<string>(),order:string[]=[];
+  const take=(hashes:readonly string[])=>{for(const h of hashes)if(sizes[h]&&!kept.has(h)&&!seen.has(h)){seen.add(h);order.push(h);}};
+  for(const e of page.entries)if(!e.kept)take(e.assets??[]);
+  for(const e of page.entries)if(e.kept)take(e.assets??[]);
+  take(Object.keys(sizes).filter(h=>!words.has(h)));
+  for(const e of page.entries)take([e.hash]);
+  return order;
+}
 function browserArchive(back:ArchiveBackend,transient=false):KeptPageStore {
+  const keptHere=new Map<string,ReadonlySet<string>>();
   const check=async(bytes:Uint8Array,hash:string,limit:number)=>{
     if(!(bytes instanceof Uint8Array)||!bytes.length||bytes.length>limit||await pageContentHash(bytes)!==hash)throw Error('Page content hash mismatch');
   };
@@ -136,13 +156,41 @@ function browserArchive(back:ArchiveBackend,transient=false):KeptPageStore {
           for(const victim of [...keys.filter(k=>!metadata.has(k)),...keys.filter(k=>metadata.has(k))]){
             victims.push(victim);need-=sizes[victim];if(need<=0)break;
           }
+        }else if(need>0&&!preserveExisting&&keptHere.has(room)){
+          // Something this person asked for makes room for itself. A copy made in the background never does.
+          for(const victim of readerVictims(r.page,sizes,keptHere.get(room)??new Set())){
+            if(victim===h)continue;
+            victims.push(victim);need-=sizes[victim];if(need<=0)break;
+          }
+          if(need>0)victims.length=0;
         }
         if(need>0)throw Error('Replica budget is full');
         for(const victim of victims){io.drop(victim);delete sizes[victim];}
         io.put(h,bytes);io.save({...r,sizes:{...sizes,[h]:bytes.length}});
       });
     },
-    purgeRoom:room=>{if(!roomValid(room))throw Error('Invalid room');return back.purge(room);},
+    purgeRoom:room=>{if(!roomValid(room))throw Error('Invalid room');keptHere.delete(room);return back.purge(room);},
+    protect(room,hashes){keptHere.set(room,new Set(hashes));},
+    async dropContent(room,hashes){
+      if(!roomValid(room))throw Error('Invalid room');
+      return back.change(room,(r,_s,io)=>{
+        const sizes={...r.sizes};let changed=false;
+        for(const h of new Set(hashes))if(sizes[h]){io.drop(h);delete sizes[h];changed=true;}
+        if(changed)io.save({...r,sizes});
+      });
+    },
+    async fit(room){
+      if(!roomValid(room))throw Error('Invalid room');
+      return back.change(room,(r,s,io)=>{
+        let over=s.used-s.budget;
+        if(over<=0||!r.page||!keptHere.has(room))return;
+        const sizes={...r.sizes};
+        for(const victim of readerVictims(r.page,sizes,keptHere.get(room)??new Set())){
+          io.drop(victim);over-=sizes[victim];delete sizes[victim];if(over<=0)break;
+        }
+        io.save({...r,sizes});
+      });
+    },
     async discardStaged(room) {
       return back.change(room,(r,_s,io)=>{
         const keep=new Set(r.page?.entries.flatMap(refs)),sizes={...r.sizes};

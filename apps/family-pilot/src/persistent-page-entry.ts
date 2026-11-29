@@ -3,6 +3,7 @@ import {createSourceIdentity} from './authority';
 import {pageRoomId,signPageManifest,verifyPageManifest,type PageManifest} from '../page-manifest.mjs';
 import {readPageHead,openPageEpoch,publishPageHead,readPageEpoch,deletePage,type PageOptions} from './page-coordinator';
 import {parseShortPageLink} from './public-room-link';
+import {androidShell} from './keeper-shell';
 
 export type PageConnection={roomId:string;sourceKey:string;privateKey?:CryptoKey;viewerToken:string;hostToken?:string;manifest?:PageManifest};
 type SavedOwner={roomId:string;sourceKey:string;privateKey:CryptoKey;manifest:PageManifest;name:string;registration?:string};
@@ -11,6 +12,8 @@ type OwnerRecord=SavedOwner|PendingDeletion;
 type Attachment={role:'owner';roomId:string}|{role:'viewer';invitation:string};
 type Keeper={readPage(roomId:string):Promise<PageManifest|null>};
 export function keeperBridge():Keeper|undefined {return (globalThis as typeof globalThis & {sameEndKeeper?:Keeper}).sameEndKeeper;}
+/** True in either app made for keeping a room: the one for a computer, which has its own disk store, or the one for an Android phone. */
+export const keeperShell=()=>!!keeperBridge()||!!androidShell();
 let current:PageConnection|null=null;
 const subscribers=new Set<(page:PageConnection|null)=>void>();
 export function onPageConnection(subscriber:(page:PageConnection|null)=>void) {
