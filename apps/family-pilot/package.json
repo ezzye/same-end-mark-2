@@ -17,6 +17,7 @@
     "test:app": "node checks/app-browser.mjs",
     "test:steady": "node checks/feed-steady-browser.mjs",
     "test:stream": "node --test checks/streaming-units.test.mjs checks/live-swarm.test.mjs checks/stream-swarm-sim.test.mjs checks/stream-swarm-large.test.mjs checks/stream-swarm-rooms.test.mjs checks/edge-stream*.test.mjs checks/stream-viewer.test.mjs checks/live-control-transport.test.mjs checks/stream-network-policy.test.mjs checks/stream-serve-gate.test.mjs",
+    "test:stream:gap": "node checks/stream-gap-browser.mjs",
     "test:stream:peers": "node checks/stream-peers-browser.mjs",
     "lab:stream": "node checks/stream-lab.mjs",
     "report:stream": "node checks/stream-swarm-report.mjs",
