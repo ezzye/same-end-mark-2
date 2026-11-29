@@ -18,7 +18,14 @@ export function createStreamViewer(o:{element:HTMLVideoElement;config:StreamingC
  const streamBits=()=>sizes.length<3?o.bitsPerSecond:sizes.reduce((a,b)=>a+b,0)*8/(sizes.length*o.config.fragmentSeconds);
  let playout:Playout;
  const buffered=()=>Math.max(0,Number(playout?.stats().bufferedSeconds)||0);
- const ready=(seconds=buffered())=>streamButton({config:o.config,hasStream:available,bufferedSeconds:seconds,delaySeconds:ladder.delaySeconds(),deliveryBitsPerSecond:meter.bitsPerSecond(),streamBitsPerSecond:streamBits(),caughtUp});
+ const bufferTarget=()=>{
+  const target=ladder.delaySeconds()*o.config.ready.bufferFraction;
+  // A stall can move the target further behind live. Refill enough to resume
+  // without waiting to accumulate that entire delay at the stopped playhead.
+  return buffering?Math.min(target,3*o.config.fragmentSeconds):target;
+ };
+ const ready=(seconds=buffered())=>streamButton({config:o.config,hasStream:available,bufferedSeconds:seconds,
+  delaySeconds:bufferTarget()/o.config.ready.bufferFraction,deliveryBitsPerSecond:meter.bitsPerSecond(),streamBitsPerSecond:streamBits(),caughtUp:buffering||caughtUp});
  const snapshot=():StreamViewerSnapshot=>({available,bufferedSeconds:buffered(),delaySeconds:ladder.delaySeconds(),rung:ladder.rung(),suppliers,state:ready().state,pausedByUser,muted:o.element.muted,networkPaused,qualityAdvice,stalled:buffering,failed:!!failure});
  function syncSound(){const next=!closed&&!failure&&!buffering&&!networkPaused&&!pausedByUser&&!o.element.paused&&!o.element.muted;if(next!==soundActive){soundActive=next;o.onSoundChange?.(next)}}
  function render(){
@@ -28,7 +35,7 @@ export function createStreamViewer(o:{element:HTMLVideoElement;config:StreamingC
   soundButton.textContent=o.element.muted?'Turn picture sound on':'Mute picture sound';soundButton.setAttribute('aria-pressed',String(!o.element.muted));
   overlay.hidden=!available||(!failure&&(pausedByUser||(!networkPaused&&!buffering&&!blocked&&(!o.element.paused||state.state==='ready'))));
   const message=failure|| (networkPaused?'Picture paused to keep sound steady. Retrying automatically.':blocked?'Press Play picture to allow playback.':qualityAdvice==='lower-quality'?'Picture is arriving slowly. You can keep reading and listening while it buffers.':climbed?'Playing a little further behind for a steadier picture.':state.state==='slow'?state.label:'Buffering picture.');
-  overlay.textContent=`${message} ${seconds} of ${Math.ceil(ladder.delaySeconds()*o.config.ready.bufferFraction)} seconds · D${ladder.rung()} · ${suppliers} ${suppliers===1?'peer':'peers'}`;
+  overlay.textContent=`${message} ${seconds} of ${Math.ceil(bufferTarget())} seconds · D${ladder.rung()} · ${suppliers} ${suppliers===1?'peer':'peers'}`;
   status.textContent=failure?failure:pausedByUser?'Picture paused on this device.':networkPaused?'Picture paused to keep sound steady. Retrying automatically.':qualityAdvice==='lower-quality'?'Picture is arriving slowly. You can keep reading and listening while it buffers.':overlay.hidden?(o.element.paused?'Picture ready.':'Playing picture.') : overlay.textContent;
   syncSound();o.onChange?.(snapshot());
  }

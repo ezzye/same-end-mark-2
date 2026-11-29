@@ -49,7 +49,7 @@ export function createEdgeStreamRoom(o:Options){
   let sink:PictureSink|undefined, draining=false, closed=false, initAppended=false, failedDecoder=false;
   let lastSignature='', published=0, receivedFromHost=0, receivedFromViewers=0, appended=0, approximateBytes=0;
   let sampleBytes=100_000, changing=0, publication=0, missingSequence=0, missingSince=0;
-  let localInit:Ready|undefined;
+  let localInit:Ready|undefined, lastPlayableProgress=clock();
   const receivedSizes:number[]=[];
   const pictureRate=()=>receivedSizes.length<3?config.renditions[device.video].bitsPerSecond:receivedSizes.reduce((a,b)=>a+b,0)*8/(receivedSizes.length*config.fragmentSeconds);
   const current=()=>!closed&&o.current();
@@ -175,7 +175,7 @@ export function createEdgeStreamRoom(o:Options){
   }
   function restartViewer(){
     const old=sink;sink=undefined;if(old)void old.close().catch(()=>{});
-    draining=false;initAppended=false;ready.clear();changing++;
+    draining=false;initAppended=false;ready.clear();lastPlayableProgress=clock();changing++;
   }
   function reset(){
     restartViewer();swarm.close();swarm=makeSwarm();head=undefined;init=undefined;media.clear();known.clear();
@@ -188,8 +188,10 @@ export function createEdgeStreamRoom(o:Options){
       while(current()&&player===sink&&fresh()){
         const slot=initAppended?next:0,item=ready.get(slot);if(!item)break;
         if(player.snapshot().bufferedSeconds>=config.delayLadderSeconds[device.maxRung-1]+config.fragmentSeconds)break;
+        const bufferedBefore=player.snapshot().bufferedSeconds;
         await player.append(item.d,item.bytes,item);
         if(player!==sink||!current())return;
+        if(player.snapshot().bufferedSeconds>bufferedBefore)lastPlayableProgress=clock();
         ready.delete(slot);appended++;if(slot===0){initAppended=true;if(!next)next=1;}else next++;
       }
       player.setCaughtUp(initAppended&&next>(head?.objects.at(-1)?.sequence??0));
@@ -316,7 +318,10 @@ export function createEdgeStreamRoom(o:Options){
   function stop(){const fence=++publication;restartViewer();localInit=undefined;void sign(true,fence).catch(()=>{});}
   function slowEnoughToPause(){
     const s=sink?.snapshot(),when=config.slowPicture.pauseWhen;
-    return !!s&&when!=='never'&&s.qualityAdvice==='lower-quality'&&(when==='slow'||s.stalled===true);
+    // An estimated slow rate can coexist with steadily growing playable video.
+    // Let the active refill keep going before switching to sparse network probes.
+    return !!s&&when!=='never'&&s.qualityAdvice==='lower-quality'&&
+      (when==='slow'||s.stalled===true)&&clock()-lastPlayableProgress>=config.slowPicture.probeSeconds*1000;
   }
   function tick(){if(!current())return;
     reconcile();
