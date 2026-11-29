@@ -81,3 +81,22 @@ test('only natural automatic audio completion signals after releasing its video 
   h.audio.ended=false;h.player.select('a');await tick();h.audio.ended=true;h.audio.dispatchEvent(new Event('ended'));await tick();assert.deepEqual(events,[false]);
  }finally{h.close()}
 });
+
+test('automatic highlights wait while the live picture works, and for sound, until both let go',async()=>{
+ const h=setup();try{
+  h.viewer.setAutomaticHeld(true,'picture');h.viewer.start('highlights');await tick();
+  assert.equal(h.videoCalls.length,0,'nothing is fetched while the picture holds');
+  h.viewer.setAutomaticHeld(true);h.viewer.setAutomaticHeld(false,'picture');await tick();
+  assert.equal(h.videoCalls.length,0,'sound still holds');
+  h.viewer.setAutomaticHeld(false);await tick();await tick();
+  assert.equal(h.videoCalls.length,1);assert(h.video.playing);
+ }finally{h.close()}
+});
+
+test('an explicit clip play bypasses the picture hold',async()=>{
+ const h=setup();try{
+  h.viewer.setAutomaticHeld(true,'picture');h.viewer.start('highlights');await tick();
+  h.viewer.request('a','play');await tick();await tick();
+  assert.equal(h.videoCalls.length,1);assert(h.video.playing);
+ }finally{h.close()}
+});

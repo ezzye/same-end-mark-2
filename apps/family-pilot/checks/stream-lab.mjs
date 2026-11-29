@@ -1,0 +1,731 @@
+// A bench for the room's live picture (ADR-126). It runs the built app in real Chrome pages on this computer: one
+// sharer with a generated moving tab, and viewers who join by invitation. Each page's upload can be capped, and
+// cut for a while, by slowing what its data channels send. Once a second it records what every viewer's player is
+// doing, and at the end writes the figures as JSON and as a page.
+//
+//   npm run build
+//   PILOT_BROWSER=/path/to/chrome node checks/stream-lab.mjs --name weak-sharer --viewers 3 --seconds 120 \
+//        --sharer-kbit 1500 --viewer-kbit 5000 --late 1@60 --cut sharer@70-95 --out ../../docs/evidence/stream-lab
+//
+// It is one computer. The cap is applied where a page hands bytes to the browser, so it limits how fast each
+// person can send; it does not add delay, loss, or a limit on receiving, and it is not a mobile network.
+import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { readFile } from 'node:fs/promises';
+import { writeFile, mkdir } from 'node:fs/promises';
+import { join as path } from 'node:path';
+import { chromium } from 'playwright';
+import { createControlServer } from '../server.mjs';
+
+const arg = (name, fallback) => {
+  const i = process.argv.indexOf('--' + name);
+  return i < 0 ? fallback : process.argv[i + 1];
+};
+const name = arg('name', 'run'),
+  viewerCount = Number(arg('viewers', '3')),
+  seconds = Number(arg('seconds', '120')),
+  out = arg('out', '.');
+const sharerKbit = Number(arg('sharer-kbit', '0')),
+  viewerKbit = arg('viewer-kbit', '0').split(',').map(Number);
+// --late 2@60: the last two viewers join 60 seconds after the picture starts. --cut sharer@70-95 or viewer-1@70-95: no upload in that window.
+const late = (arg('late', '') || '').match(/^(\d+)@(\d+)$/),
+  cut = (arg('cut', '') || '').match(/^(sharer|viewer-\d+)@(\d+)-(\d+)$/);
+const leave = (arg('leave', '') || '').match(/^(viewer-\d+)@(\d+)$/);
+// --clips off | video-off | pictures-off: viewers join with those automatic choices for posts switched off.
+const clipsMode = arg('clips', 'on'),
+  clipsOff = clipsMode !== 'on';
+const clipBoxes =
+  clipsMode === 'video-off'
+    ? ['join-video-auto']
+    : clipsMode === 'pictures-off'
+      ? ['join-pictures-auto']
+      : ['join-video-auto', 'join-pictures-auto'];
+const mac = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+const executablePath = process.env.PILOT_BROWSER ?? (existsSync(mac) ? mac : undefined);
+assert(executablePath, 'Set PILOT_BROWSER to a Chrome that can encode H.264');
+const title = 'Same End Stream Lab Fixture';
+const withSound = process.env.LAB_KEEP_SOUND === '1';
+const cpuRate = Number(arg('viewer-cpu', '1'));
+const checkRetention = process.argv.includes('--check-retention');
+const checkSound = process.argv.includes('--check-sound');
+const storageGb = Number(arg('storage-gb', '0'));
+assert(
+  storageGb === 0 || (storageGb >= 0.001 && storageGb <= 1),
+  'Test storage limit must be between 0.001 and 1 GB',
+);
+assert(Number.isInteger(viewerCount) && viewerCount >= 1 && viewerCount <= 7, 'Use 1 to 7 viewers');
+assert(Number.isInteger(seconds) && seconds >= 5 && seconds <= 600, 'Use 5 to 600 seconds');
+assert(Number.isFinite(cpuRate) && cpuRate >= 1 && cpuRate <= 12, 'Use a CPU slowdown between 1 and 12');
+assert(
+  /^[a-zA-Z0-9_-]+$/.test(name) && [sharerKbit, ...viewerKbit].every((n) => Number.isFinite(n) && n >= 0),
+  'Invalid fixture name or upload rate',
+);
+
+/** Runs in every page before the app. Caps what this page's data channels send, by a token bucket. */
+function shape() {
+  const state = (window.__uplink = { kbit: 0, queued: 0, sent: 0, byLabel: {}, channels: new Set() });
+  const nativeSend = RTCDataChannel.prototype.send,
+    native = Object.getOwnPropertyDescriptor(RTCDataChannel.prototype, 'bufferedAmount').get;
+  const size = (d) => (typeof d === 'string' ? d.length : (d.byteLength ?? d.size ?? 0));
+  let tokens = 0,
+    last = performance.now(),
+    timer;
+  const queues = new Map();
+  function pump() {
+    timer = undefined;
+    const now = performance.now(),
+      rate = state.kbit * 125; // bytes per second
+    tokens = Math.min(Math.max(16384, rate / 4), tokens + ((now - last) * rate) / 1000);
+    last = now;
+    let moved = true;
+    while (moved) {
+      moved = false;
+      for (const [channel, queue] of queues) {
+        if (!queue.length) {
+          queues.delete(channel);
+          continue;
+        }
+        if (channel.readyState !== 'open') {
+          state.queued -= queue.reduce((a, d) => a + size(d), 0);
+          queues.delete(channel);
+          continue;
+        }
+        const bytes = size(queue[0]);
+        if (bytes > tokens && state.kbit > 0) continue;
+        tokens -= bytes;
+        state.queued -= bytes;
+        state.sent += bytes;
+        {
+          const k = String(channel.label).replace(/[0-9a-f]{8,}|\d+/gi, '#');
+          state.byLabel[k] = (state.byLabel[k] ?? 0) + bytes;
+        }
+        const data = queue.shift();
+        try {
+          nativeSend.call(channel, data);
+        } catch {
+          state.queued -= queue.reduce((total, entry) => total + size(entry), 0);
+          queues.delete(channel);
+          continue;
+        }
+        moved = true;
+        if (!queue.length && native.call(channel) <= channel.bufferedAmountLowThreshold)
+          channel.dispatchEvent(new Event('bufferedamountlow'));
+      }
+    }
+    if (queues.size) timer = setTimeout(pump, 20);
+  }
+  RTCDataChannel.prototype.send = function (data) {
+    if (!state.kbit && !queues.has(this)) {
+      state.sent += size(data);
+      return nativeSend.call(this, data);
+    }
+    const queue = queues.get(this) ?? [];
+    queue.push(data);
+    queues.set(this, queue);
+    state.queued += size(data);
+    if (!timer) timer = setTimeout(pump, 0);
+  };
+  Object.defineProperty(RTCDataChannel.prototype, 'bufferedAmount', {
+    get() {
+      return native.call(this) + (queues.get(this) ?? []).reduce((a, d) => a + size(d), 0);
+    },
+  });
+  window.__setUplink = (kbit) => {
+    state.kbit = kbit;
+    last = performance.now();
+    if (!timer && queues.size) timer = setTimeout(pump, 0);
+  };
+}
+const sample = async () => {
+  const v = document.querySelector('#room-live-video'),
+    hook = window.sameEndPilotTest?.edgeStream?.() ?? null,
+    player = hook?.player ?? null;
+  const buffered = v && v.buffered.length ? v.buffered.end(v.buffered.length - 1) - v.currentTime : 0;
+  const storage = await navigator.storage.estimate();
+  const quality = v?.getVideoPlaybackQuality();
+  return {
+    t: performance.now(),
+    time: v?.currentTime ?? 0,
+    paused: v ? v.paused : true,
+    frames: quality?.totalVideoFrames ?? 0,
+    droppedFrames: quality?.droppedVideoFrames ?? 0,
+    decodedAudio: v?.webkitAudioDecodedByteCount ?? null,
+    storageBytes: storage.usage ?? null,
+    storageQuota: storage.quota ?? null,
+    width: v?.videoWidth ?? 0,
+    ahead: buffered,
+    state: document.querySelector('#room-live-play')?.dataset.state ?? null,
+    overlay: document.querySelector('#room-live-overlay')?.hidden === false,
+    overlayText: document.querySelector('#room-live-overlay')?.textContent ?? '',
+    rung: player?.rung ?? null,
+    suppliers: player?.suppliers ?? null,
+    advice: player?.qualityAdvice ?? null,
+    networkPaused: player?.networkPaused ?? null,
+    fromHost: hook?.receivedFromHost ?? 0,
+    fromViewers: hook?.receivedFromViewers ?? 0,
+    posts: [...document.querySelectorAll('[data-entry-type]')].reduce(
+      (a, e) => ((a[e.dataset.entryType] = (a[e.dataset.entryType] ?? 0) + 1), a),
+      {},
+    ),
+    published: hook?.published ?? 0,
+    mediaSequence: hook?.mediaSequence ?? 0,
+    delivered: hook?.delivered ?? 0,
+    uplinkSent: window.__uplink?.sent ?? 0,
+    panel: (() => {
+      const e = document.getElementById('room-live-player');
+      if (!e) return null;
+      const r = e.getBoundingClientRect();
+      return {
+        hidden: e.hidden,
+        shown: !!e.offsetParent,
+        top: Math.round(r.top),
+        width: Math.round(r.width),
+        height: Math.round(r.height),
+        window: [innerWidth, innerHeight],
+      };
+    })(),
+    uplinkByLabel: { ...(window.__uplink?.byLabel ?? {}) },
+    uplinkQueued: window.__uplink?.queued ?? 0,
+  };
+};
+
+const bundleSha256 = createHash('sha256')
+  .update(await readFile(new URL('../dist/app.js', import.meta.url)))
+  .digest('hex');
+const result = {
+  name,
+  bundleSha256,
+  cpuRate,
+  storageGb,
+  withSound,
+  started: new Date().toISOString(),
+  settings: {
+    viewers: viewerCount,
+    seconds,
+    sharerKbit,
+    viewerKbit,
+    late: late?.[0] ?? null,
+    cut: cut?.[0] ?? null,
+    leave: leave?.[0] ?? null,
+    automaticClips: clipsMode,
+  },
+  limits: [
+    'One computer; pages in one Chrome',
+    'Upload capped in the page; no added delay, loss or limit on receiving',
+    withSound ? 'Generated moving picture and synthetic tone' : 'Generated moving picture with no sound',
+  ],
+  people: {},
+  errors: [],
+};
+const server = createControlServer({ testMode: true, maxPeers: viewerCount + 2, iceServers: [] });
+await new Promise((ok, no) => {
+  server.server.once('error', no);
+  server.server.listen(0, '127.0.0.1', ok);
+});
+const base = `http://127.0.0.1:${server.server.address().port}/`;
+let browserServer, browser, processSession;
+const resource = [];
+async function closeBrowser() {
+  if (!browserServer) return;
+  const child = browserServer.process();
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  const exited = new Promise((resolve) => child.once('exit', resolve));
+  const fallback = setTimeout(() => {
+    void browserServer.kill().catch(() => {});
+  }, 10000);
+  try {
+    void browserServer.close().catch(() => {});
+    await exited;
+    result.browserClosed = true;
+  } finally {
+    clearTimeout(fallback);
+  }
+}
+async function processes(second) {
+  if (!processSession) return;
+  const { processInfo } = await processSession.send('SystemInfo.getProcessInfo');
+  const byType = {};
+  for (const process of processInfo) {
+    const d = (byType[process.type] ??= { count: 0, cpuSeconds: 0 });
+    d.count++;
+    d.cpuSeconds += process.cpuTime;
+  }
+  const ids = processInfo.map((p) => p.id).filter((id) => Number.isSafeInteger(id) && id > 0);
+  const rss = ids.length
+    ? execFileSync('/bin/ps', ['-o', 'rss=', '-p', ids.join(',')], { encoding: 'utf8', timeout: 4000 })
+    : '';
+  const residentBytes = rss
+    .trim()
+    .split(/\s+/)
+    .map(Number)
+    .reduce((sum, kib) => sum + kib * 1024, 0);
+  resource.push({ second, byType, residentBytes });
+}
+const contexts = [],
+  pages = {},
+  joinedAt = {},
+  pageSessions = {};
+async function open(id, kbit) {
+  const context = await browser.newContext(
+    id.startsWith('phone') ? { viewport: { width: 412, height: 915 }, isMobile: true, hasTouch: true } : {},
+  );
+  contexts.push(context);
+  await context.addInitScript(shape);
+  // Chrome on Linux encodes H.264 in software at Baseline profile only, and the app asks for High and checks that
+  // it got it. LAB_BASELINE=1 relabels what the encoder returns so the bench can run there. The Mac needs neither shim.
+  if (id === 'sharer' && process.env.LAB_BASELINE === '1')
+    await context.addInitScript(() => {
+      const Native = window.VideoEncoder;
+      if (!Native) return;
+      window.VideoEncoder = class extends Native {
+        constructor(init) {
+          let codec = '';
+          super({
+            error: init.error,
+            output: (chunk, metadata) => {
+              const d = metadata?.decoderConfig;
+              if (d && /^avc1\.[0-9a-f]{6}$/i.test(codec) && d.description) {
+                const bytes = new Uint8Array(
+                  d.description instanceof ArrayBuffer
+                    ? d.description.slice(0)
+                    : d.description.buffer.slice(
+                        d.description.byteOffset,
+                        d.description.byteOffset + d.description.byteLength,
+                      ),
+                );
+                for (let i = 0; i < 3; i++) bytes[1 + i] = parseInt(codec.slice(5 + i * 2, 7 + i * 2), 16);
+                metadata = { ...metadata, decoderConfig: { ...d, codec, description: bytes } };
+              }
+              init.output(chunk, metadata);
+            },
+          });
+          this.__codec = (c) => {
+            codec = c;
+          };
+        }
+        configure(config) {
+          this.__codec(config.codec);
+          return super.configure(config);
+        }
+      };
+      window.VideoEncoder.isConfigSupported = Native.isConfigSupported.bind(Native);
+    });
+  // Chrome for Testing on Linux has no AAC encoder, so the sharer here shares the picture without its sound.
+  if (id === 'sharer' && !withSound)
+    await context.addInitScript(() => {
+      const native = navigator.mediaDevices.getDisplayMedia.bind(navigator.mediaDevices);
+      navigator.mediaDevices.getDisplayMedia = async (options) => {
+        const stream = await native({ ...options, audio: false });
+        for (const track of stream.getAudioTracks()) {
+          track.stop();
+          stream.removeTrack(track);
+        }
+        return stream;
+      };
+    });
+  const page = await context.newPage();
+  pages[id] = page;
+  const cdp = await context.newCDPSession(page);
+  pageSessions[id] = cdp;
+  if (id !== 'sharer' && cpuRate > 1) await cdp.send('Emulation.setCPUThrottlingRate', { rate: cpuRate });
+  if (process.env.LAB_DEBUG)
+    page.on('console', (m) => {
+      if (m.type() === 'error' || m.type() === 'warning')
+        (result.console ??= []).push(`${id}: ${m.text().slice(0, 200)}`);
+    });
+  page.on('pageerror', (e) => result.errors.push(`${id}: ${String(e.message).slice(0, 200)}`));
+  await page.goto(base);
+  await page.waitForFunction(() => !document.querySelector('#start-chat').disabled, null, { timeout: 30000 });
+  await page.evaluate((k) => window.__setUplink(k), kbit);
+  result.people[id] = { uplinkKbit: kbit || null, samples: [] };
+  return page;
+}
+// This reads only storage created by the disposable browser context. It
+// verifies actual bytes because a card arriving is independent of its media.
+async function retainedAssets(page, verify = false, expected = []) {
+  return page.evaluate(
+    async ({ verify, expected }) => {
+      if (!(await indexedDB.databases()).some((db) => db.name === 'same-end-kept-pages')) return [];
+      const request = (req) =>
+        new Promise((resolve, reject) => {
+          req.onsuccess = () => resolve(req.result);
+          req.onerror = () => reject(req.error);
+        });
+      const db = await request(indexedDB.open('same-end-kept-pages'));
+      try {
+        const rooms = await request(db.transaction('rooms').objectStore('rooms').getAll());
+        const active = rooms.find((room) => room.page && room.page.entries.some((e) => e.kind === 'clip'));
+        if (!active) return [];
+        const { roomId, entries } = active.page;
+        const hashes = expected.length ? expected : [...new Set(entries.flatMap((e) => e.assets ?? []))];
+        const objects = await Promise.all(
+          hashes.map((hash) => request(db.transaction('bytes').objectStore('bytes').get([roomId, hash]))),
+        );
+        return Promise.all(
+          hashes.map(async (hash, i) => {
+            const bytes = objects[i];
+            const actual =
+              verify && bytes
+                ? Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), (b) =>
+                    b.toString(16).padStart(2, '0'),
+                  ).join('')
+                : null;
+            return { hash, bytes: bytes?.byteLength ?? 0, valid: actual === hash };
+          }),
+        );
+      } finally {
+        db.close();
+      }
+    },
+    { verify, expected },
+  );
+}
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+let invitation;
+async function join(id, kbit) {
+  const page = await open(id, kbit);
+  if (clipsOff)
+    await page.evaluate((ids) => {
+      for (const id of ids) {
+        const e = document.getElementById(id);
+        if (e && e.checked) {
+          e.checked = false;
+          e.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+      }
+    }, clipBoxes);
+  await page.fill('#invite-input', invitation);
+  await page.click('#join');
+  await page.waitForFunction(() => !document.querySelector('#chat-send').disabled, null, { timeout: 30000 });
+  if (storageGb) {
+    const storage = page.locator('#kept-page-controls');
+    await storage.getByText('Storage on this device', { exact: true }).click();
+    await storage.getByRole('spinbutton', { name: 'Limit in GB' }).fill(String(storageGb));
+    await storage.getByRole('button', { name: 'Save limit', exact: true }).click();
+    await page.waitForFunction(
+      async (n) => {
+        const open = indexedDB.open('same-end-kept-pages');
+        const db = await new Promise((ok, no) => {
+          open.onsuccess = () => ok(open.result);
+          open.onerror = () => no(open.error);
+        });
+        try {
+          const get = db.transaction('settings').objectStore('settings').get(1);
+          const settings = await new Promise((ok, no) => {
+            get.onsuccess = () => ok(get.result);
+            get.onerror = () => no(get.error);
+          });
+          return settings?.budget === n;
+        } finally {
+          db.close();
+        }
+      },
+      Math.round(storageGb * 1000) * 1000000,
+      { timeout: 10000 },
+    );
+  }
+  joinedAt[id] = Date.now();
+}
+try {
+  browserServer = await chromium.launchServer({
+    executablePath,
+    headless: process.env.LAB_HEADFUL !== '1',
+    args: [
+      `--auto-select-tab-capture-source-by-title=${title}`,
+      '--use-mock-keychain',
+      '--disable-background-timer-throttling',
+      '--disable-renderer-backgrounding',
+      '--disable-backgrounding-occluded-windows',
+      '--allow-loopback-in-peer-connection',
+      '--disable-features=WebRtcHideLocalIpsWithMdns',
+    ],
+  });
+  browser = await chromium.connect(browserServer.wsEndpoint());
+  result.browser = browser.version();
+  processSession = await browser.newBrowserCDPSession();
+  const host = await open('sharer', sharerKbit);
+  await host.click('#start-chat');
+  await host.waitForFunction(() => !!document.querySelector('#invite-output').value);
+  invitation = await host.locator('#invite-output').inputValue();
+  const lateCount = late ? Number(late[1]) : 0,
+    ids = Array.from({ length: viewerCount }, (_, i) => 'viewer-' + (i + 1));
+  const kbitFor = (i) => viewerKbit[Math.min(i, viewerKbit.length - 1)] || 0;
+  for (const [i, id] of ids.entries()) if (i < viewerCount - lateCount) await join(id, kbitFor(i));
+  // The writing, captions and stills are switched off: this bench is about the picture.
+  await host.evaluate(() => {
+    for (const id of [
+      'transcript-opt-in',
+      'commentary-opt-in',
+      'clip-caption-opt-in',
+      'clip-still-opt-in',
+      'clip-audio-opt-in',
+    ]) {
+      const e = document.getElementById(id);
+      if (e) {
+        e.checked = false;
+        e.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+    }
+  });
+  const source = await contexts[0].newPage();
+  await source.setContent(
+    `<!doctype html><title>${title}</title><canvas width="640" height="360"></canvas><button>Start tone</button><script>document.querySelector('button').onclick=async()=>{const a=new AudioContext(),o=a.createOscillator(),g=a.createGain();g.gain.value=.02;o.connect(g).connect(a.destination);o.start();await a.resume();window.tone=a};let n=0,c=document.querySelector('canvas').getContext('2d');setInterval(()=>{c.fillStyle='#194737';c.fillRect(0,0,640,360);for(let i=0;i<40;i++){c.fillStyle='hsl('+((n*3+i*31)%360)+',80%,55%)';c.fillRect((n*7+i*53)%640,(n*3+i*29)%360,60,40)}c.fillStyle='#fff';c.font='48px sans-serif';c.fillText(String(n++),20,60)},33)</script>`,
+  );
+  await source.bringToFront();
+  if (withSound) {
+    await source.click('button');
+    await source.waitForFunction(() => window.tone?.state === 'running');
+  }
+  await host.bringToFront();
+  await host.click('#moments-start');
+  await host.waitForFunction(() => window.sameEndPilotTest?.edgeStream?.()?.published > 0, null, {
+    timeout: 90000,
+  });
+  const began = Date.now();
+  result.pictureBeganAfterJoinMs = Object.fromEntries(
+    Object.entries(joinedAt).map(([id, at]) => [id, began - at]),
+  );
+  for (const id of Object.keys(joinedAt)) joinedAt[id] = began; // viewers already in the room count from when the picture began
+  let lateDone = !late,
+    cutOn = false,
+    left = false;
+  for (let second = 0; second < seconds; second++) {
+    const tick = began + (second + 1) * 1000;
+    if (!lateDone && second >= Number(late[2])) {
+      lateDone = true;
+      for (const [i, id] of ids.entries()) if (i >= viewerCount - lateCount) await join(id, kbitFor(i));
+    }
+    if (cut) {
+      const inside = second >= Number(cut[2]) && second < Number(cut[3]);
+      if (inside !== cutOn) {
+        cutOn = inside;
+        const usual = cut[1] === 'sharer' ? sharerKbit : kbitFor(ids.indexOf(cut[1]));
+        await pages[cut[1]]?.evaluate((k) => window.__setUplink(k), inside ? 1 : usual);
+      }
+    }
+    if (leave && !left && second >= Number(leave[2])) {
+      left = true;
+      await pages[leave[1]]?.context().close();
+      delete pages[leave[1]];
+    }
+    if (second % 5 === 0) await processes(second);
+    await Promise.all(
+      Object.entries(pages).map(async ([id, page]) => {
+        try {
+          const s = await page.evaluate(sample);
+          if (second % 5 === 0) {
+            const heap = await pageSessions[id].send('Runtime.getHeapUsage');
+            s.jsHeapBytes = heap.usedSize;
+            s.embedderHeapBytes = heap.embedderHeapUsedSize;
+          }
+          result.people[id].samples.push({ second, ...s });
+        } catch (error) {
+          result.errors.push(id + ' sample ' + second + ' ' + error.name);
+        }
+      }),
+    );
+    await wait(Math.max(0, tick - Date.now()));
+  }
+  result.resource = resource;
+  const viewer = pages['viewer-1'];
+  if (checkSound) {
+    assert(withSound && viewer, 'Sound check requires a viewer and LAB_KEEP_SOUND=1');
+    const player = viewer.locator('#room-live-video');
+    assert(
+      await player.evaluate((v) => v.muted && !v.paused),
+      'The viewer must start muted and keep playing',
+    );
+    const before = await player.evaluate((v) => v.webkitAudioDecodedByteCount);
+    await viewer.locator('#room-live-sound').click();
+    await viewer.waitForFunction(
+      (n) => {
+        const v = document.querySelector('#room-live-video');
+        return v && !v.muted && v.webkitAudioDecodedByteCount > n + 1000;
+      },
+      before,
+      { timeout: 15000 },
+    );
+    const after = await player.evaluate((v) => v.webkitAudioDecodedByteCount);
+    await viewer.locator('#room-live-sound').click();
+    assert(await player.evaluate((v) => v.muted));
+    result.sound = { additionalDecodedAudioBytes: after - before };
+  }
+  const during = checkRetention ? await retainedAssets(viewer) : [];
+  if (checkRetention)
+    assert(
+      during.some((p) => !p.bytes),
+      'At least one signed asset must wait while the picture runs',
+    );
+  await host.locator('#moments-stop-global').click();
+  await Promise.all(
+    Object.values(pages).map((p) =>
+      p.locator('#room-live-player').waitFor({ state: 'hidden', timeout: 25000 }),
+    ),
+  );
+  result.playerRetired = true;
+  if (checkRetention) {
+    const until = Date.now() + 90000;
+    let after = [];
+    do {
+      after = await retainedAssets(
+        viewer,
+        true,
+        during.map((p) => p.hash),
+      );
+      if (after.length === during.length && after.every((p) => p.valid)) break;
+      await wait(2000);
+    } while (Date.now() < until);
+    const verified = after.filter((p) => p.valid);
+    result.retention = {
+      expected: during.length,
+      held: during.filter((p) => !p.bytes).length,
+      verified: verified.length,
+      bytes: verified.reduce((sum, p) => sum + p.bytes, 0),
+    };
+    assert.equal(
+      verified.length,
+      during.length,
+      'Kept-page bytes must arrive after stop while a supplier is still connected',
+    );
+  }
+} catch (e) {
+  result.failure = String(e?.message ?? e)
+    .split('\n')[0]
+    .slice(0, 300);
+  process.exitCode = 1;
+  if (process.env.LAB_DEBUG)
+    console.error(
+      await pages.sharer
+        ?.evaluate(() =>
+          [...document.querySelectorAll('[role=status],[aria-live],.small')]
+            .map((e) => e.textContent.trim())
+            .filter(Boolean)
+            .slice(0, 30)
+            .join(' | '),
+        )
+        .catch(() => ''),
+      result.console?.slice(-15),
+    );
+} finally {
+  try {
+    await closeBrowser();
+  } finally {
+    const stopped = new Promise((ok) => server.server.close(ok));
+    server.server.closeAllConnections();
+    await stopped;
+  }
+}
+
+// What each viewer saw, from the samples.
+const summary = {};
+for (const [id, person] of Object.entries(result.people)) {
+  if (id === 'sharer' || !person.samples.length) continue;
+  const s = person.samples,
+    first = s.findIndex((x) => !x.paused && x.frames > 0),
+    joinSecond = s[0].second;
+  let stalls = 0,
+    stalled = 0,
+    inStall = false;
+  for (let i = Math.max(0, first); i < s.length; i++) {
+    const x = s[i],
+      prior = s[i - 1];
+    const stuck = !!prior && x.frames === prior.frames && x.time <= prior.time + 0.05;
+    if (stuck) {
+      stalled++;
+      if (!inStall) stalls++;
+    }
+    inStall = stuck;
+  }
+  const lastSample = s[s.length - 1],
+    total = lastSample.fromHost + lastSample.fromViewers;
+  summary[id] = {
+    joinedAtSecond: joinSecond,
+    secondsToPicture: first < 0 ? null : s[first].second - joinSecond,
+    stalls: first < 0 ? null : stalls,
+    secondsStalled: first < 0 ? null : stalled,
+    highestRung: Math.max(...s.map((x) => x.rung ?? 0)),
+    finalRung: lastSample.rung,
+    fromSharerPercent: total ? Math.round((100 * lastSample.fromHost) / total) : null,
+    megabytes: +(total / 1e6).toFixed(2),
+    peakStorageBytes: Math.max(...s.map((x) => x.storageBytes ?? 0)),
+    peakJsHeapBytes: Math.max(...s.map((x) => x.jsHeapBytes ?? 0)),
+    framesDropped: lastSample.droppedFrames,
+    decodedAudioBytes: lastSample.decodedAudio,
+    buttonStates: [...new Set(s.map((x) => x.state))],
+    toldSlow: s.some((x) => x.advice === 'lower-quality'),
+    networkPaused: s.some((x) => x.networkPaused),
+    framesDecoded: lastSample.frames,
+  };
+}
+const sharer = result.people.sharer?.samples ?? [];
+result.summary = summary;
+result.sharer = {
+  fragments: sharer.at(-1)?.published ?? 0,
+  megabytesSent: +((sharer.at(-1)?.uplinkSent ?? 0) / 1e6).toFixed(2),
+  secondsToPicture: sharer.find((x) => !x.paused && x.frames > 0)?.second ?? null,
+  decodedFrames: sharer.at(-1)?.frames ?? 0,
+  playerInViewport: sharer.some((x) => x.panel?.shown && x.panel.top >= 0 && x.panel.top < x.panel.window[1]),
+};
+await mkdir(out, { recursive: true });
+await writeFile(path(out, `stream-lab-${name}.json`), JSON.stringify(result) + '\n');
+
+const esc = (s) =>
+  String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+const colour = { none: '#c9ced6', filling: '#d39a2c', slow: '#c0582b', ready: '#2f8a4e' };
+function strip(id, person) {
+  const s = person.samples,
+    w = 760,
+    h = 120,
+    pad = 36,
+    x = (sec) => pad + ((w - pad - 8) * sec) / Math.max(1, seconds),
+    maxAhead = Math.max(20, ...s.map((v) => v.ahead)),
+    y = (v) => h - 22 - ((h - 34) * v) / maxAhead;
+  const bars = s
+    .map(
+      (v) =>
+        `<rect x="${x(v.second).toFixed(1)}" y="${h - 20}" width="${((w - pad - 8) / seconds + 0.5).toFixed(1)}" height="8" fill="${v.paused && v.overlay ? '#b3261e' : (colour[v.state] ?? '#c9ced6')}"/>`,
+    )
+    .join('');
+  const line = `<polyline fill="none" stroke="#1f6feb" stroke-width="2" points="${s.map((v) => x(v.second).toFixed(1) + ',' + y(v.ahead).toFixed(1)).join(' ')}"/>`;
+  const rungs = s
+    .filter((v, i) => i && v.rung !== s[i - 1].rung && v.rung)
+    .map(
+      (v) =>
+        `<line x1="${x(v.second)}" x2="${x(v.second)}" y1="10" y2="${h - 22}" stroke="#7a3db8" stroke-dasharray="3 3"/><text x="${x(v.second) + 3}" y="20" font-size="10" fill="#7a3db8">D${v.rung}</text>`,
+    )
+    .join('');
+  return `<svg viewBox="0 0 ${w} ${h}" width="${w}" role="img" aria-label="${esc(id)}: seconds buffered over time"><line x1="${pad}" y1="${h - 22}" x2="${w - 8}" y2="${h - 22}" stroke="#333"/>
+    <text x="${pad - 4}" y="${y(maxAhead) + 4}" text-anchor="end" font-size="10">${Math.round(maxAhead)}s</text><text x="${pad - 4}" y="${h - 22}" text-anchor="end" font-size="10">0</text>
+    ${[0, 0.25, 0.5, 0.75, 1].map((f) => `<text x="${x(seconds * f)}" y="${h - 1}" text-anchor="middle" font-size="10">${Math.round(seconds * f)}s</text>`).join('')}${line}${rungs}${bars}</svg>`;
+}
+const html = `<!doctype html><html lang="en-GB"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Stream lab: ${esc(name)}</title>
+<style>body{font:15px/1.45 system-ui,sans-serif;margin:24px auto;max-width:820px;padding:0 16px;color:#1b1f24}h1{font-size:21px}h2{font-size:16px;margin:22px 0 4px}table{border-collapse:collapse;width:100%}
+th,td{text-align:left;padding:5px 8px;border-bottom:1px solid #dde2e8;font-size:13px}.note{background:#f4f6f9;padding:10px 14px;border-left:4px solid #1f6feb}.key span{display:inline-block;width:12px;height:12px;margin:0 4px 0 12px;vertical-align:-1px}</style>
+<h1>Stream lab: ${esc(name)}</h1>
+<p class="note">Real Chrome pages running the built app on one computer (${esc(result.browser)}). ${result.limits.map(esc).join('. ')}.</p>
+<p>${viewerCount} viewers, ${seconds} seconds. Viewer CPU slowdown ${cpuRate}×. Sharer upload ${sharerKbit ? sharerKbit + ' kbit/s' : 'not capped'}; viewer upload ${viewerKbit.some(Boolean) ? viewerKbit.join(', ') + ' kbit/s' : 'not capped'}${late ? `; ${late[1]} joined at ${late[2]} s` : ''}${cut ? `; ${cut[1]} upload cut from ${cut[2]} to ${cut[3]} s` : ''}${leave ? `; ${leave[1]} left at ${leave[2]} s` : ''}${clipsOff ? `; viewers joined with automatic posts set to ${clipsMode}` : ''}.
+Sharer made ${result.sharer.fragments} fragments and sent ${result.sharer.megabytesSent} MB in all.</p>
+${result.failure ? `<p><b>The run did not finish:</b> ${esc(result.failure)}</p>` : ''}
+<table><tr><th>Viewer</th><th>Seconds to picture</th><th>Stalls</th><th>Seconds stalled</th><th>Highest rung</th><th>From the sharer</th><th>Received</th><th>Told picture is slow</th></tr>
+${Object.entries(summary)
+  .map(
+    ([id, v]) =>
+      `<tr><td>${esc(id)}${v.joinedAtSecond ? ` (joined at ${v.joinedAtSecond} s)` : ''}</td><td>${v.secondsToPicture ?? 'never'}</td><td>${v.stalls ?? '–'}</td><td>${v.secondsStalled ?? '–'}</td><td>D${v.highestRung}</td><td>${v.fromSharerPercent ?? '–'}%</td><td>${v.megabytes} MB</td><td>${v.toldSlow ? 'yes' : 'no'}</td></tr>`,
+  )
+  .join('')}</table>
+<h2>Each viewer, second by second</h2>
+<p class="key">Line: seconds buffered ahead. Bar: play button <span style="background:${colour.none}"></span>none <span style="background:${colour.filling}"></span>filling <span style="background:${colour.slow}"></span>slow <span style="background:${colour.ready}"></span>ready <span style="background:#b3261e"></span>paused with the pop-up showing. Dashed line: change of delay rung.</p>
+${Object.entries(result.people)
+  .filter(([id]) => id !== 'sharer')
+  .map(([id, p]) => `<h2>${esc(id)}</h2>${p.samples.length ? strip(id, p) : '<p>No samples.</p>'}`)
+  .join('')}
+${result.errors.length ? `<h2>Page errors</h2><pre>${esc(result.errors.join('\n'))}</pre>` : ''}</html>`;
+await writeFile(path(out, `stream-lab-${name}.html`), html);
+console.log(
+  JSON.stringify({ name, failure: result.failure ?? null, sharer: result.sharer, summary }, null, 1),
+);
+
+// Browser and HTTP server have exited. Do not keep Playwright's client transport alive.
+process.exit(process.exitCode ?? 0);

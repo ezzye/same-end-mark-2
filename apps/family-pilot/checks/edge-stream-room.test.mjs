@@ -12,7 +12,7 @@ async function until(f,ms=2500){const end=Date.now()+ms;while(Date.now()<end){if
 async function fixture(){
  const identity=await createSourceIdentity(),config=readStreamingConfig(),nodes=new Map(),deliveries=[],heads=[];config.swarm.askSharerAfterMs=0;config.swarm.retryMs=100;config.swarm.moveAfterMs=100;
  function node(id,{host=false,forward=true}={}){
-  const cache=new Map(),items=[],state={forward,closed:0,withdrawals:[],revoked:[],heads:[]};let room;
+  const cache=new Map(),items=[],state={forward,closed:0,withdrawals:[],revoked:[],heads:[],urgent:[]};let room;
   const engine={
    async put(input){const {info}=await buildObjectInfo(input.bytes);const d={kind:input.kind,track:'muxed',sequence:input.sequence,mediaStartMs:input.mediaStartMs,durationMs:input.durationMs,mime:input.mime,codecConfigId:input.codecConfigId,lengthBytes:input.bytes.length,infoHash:hash('sha1',info),sha256:hash('sha256',input.bytes)};cache.set(d.infoHash,{d,bytes:input.bytes.slice()});return d},
    has:key=>cache.has(key),liveCompact:peer=>!nodes.get(peer)?.state.legacy,
@@ -21,13 +21,14 @@ async function fixture(){
    announceLiveHave(peer,d){if(!cache.has(d.infoHash)||!room.canServe(d.infoHash,peer))return false;queueMicrotask(()=>nodes.get(peer)?.room.message(id,{op:'HAVE',track:'muxed',from:d.sequence,to:d.sequence,infoHash:d.infoHash}));return true},sendLiveDropped(){return true},
    sendLiveWithdraw(peer,epoch,d){state.withdrawals.push({peer,epoch,d});queueMicrotask(()=>nodes.get(peer)?.room.message(id,{op:'LIVE_WITHDRAW',epochId:epoch,sequence:d.sequence,infoHash:d.infoHash}));return true},
    revokeServe(peer,hash){state.revoked.push({peer,hash})},
+   sendLiveUrgent(peer,epoch,d){state.urgent.push(d.sequence)},
   };
-  const sink={async append(d,b){if(state.failOn===d.sequence)throw Error('decoder failure');assert.equal(hash('sha256',b),d.sha256);items.push(d.sequence)},fail(){state.failed=true},setStreamAvailable(){},setSuppliers(){},setCaughtUp(){},setNetworkPaused(value){state.networkPaused=value},snapshot(){return {bufferedSeconds:0,pausedByUser:!!state.paused,qualityAdvice:state.advice??'hold'}},async close(){state.closed++}};
+  const sink={async append(d,b){if(state.blockInit&&d.sequence===0)await state.blockInit;if(state.failOn===d.sequence)throw Error('decoder failure');assert.equal(hash('sha256',b),d.sha256);items.push(d.sequence)},fail(){state.failed=true},setStreamAvailable(){},setSuppliers(){},setCaughtUp(){},setNetworkPaused(value){state.networkPaused=value},snapshot(){return {bufferedSeconds:state.buffered??0,pausedByUser:!!state.paused,qualityAdvice:state.advice??'hold',stalled:!!state.stalled}},async close(){state.closed++}};
   room=createEdgeStreamRoom({roomId:'room',sourceKey:identity.publicKey,...(host?{privateKey:identity.privateKey}:{}),selfId:id,engine,config,device:'phone',now:()=>state.now??performance.now(),current:()=>true,isHost:p=>p==='host',forward:()=>state.forward,openPicture:()=>sink});
   const result={room,engine,cache,items,state};nodes.set(id,result);return result;
  }
  function connect(a,b){nodes.get(a).room.readyPeer(b,true);nodes.get(b).room.readyPeer(a,true)}
- return {identity,nodes,node,connect,deliveries,heads,close(){for(const n of nodes.values())n.room.close()}};
+ return {identity,config,nodes,node,connect,deliveries,heads,close(){for(const n of nodes.values())n.room.close()}};
 }
 const input=(kind,sequence,seed=1)=>({kind,track:'muxed',sequence,mediaStartMs:kind==='init'?0:(sequence-1)*2000,durationMs:kind==='init'?0:2000,mime:'video/mp4; codecs="avc1.42E01E"',codecConfigId:'c',bytes:Uint8Array.from([seed,sequence,3])});
 test('late joiner verifies a signed head and fetches ordered init and media',async()=>{
@@ -61,7 +62,7 @@ test('compact history does not skip an unavailable earlier fragment',async()=>{
 });
 
 test('network cooldown stops picture requests, respects user pause, and a fast probe resumes',async()=>{
- const f=await fixture();try{const h=f.node('host',{host:true}),v=f.node('viewer');f.connect('host','viewer');await h.room.publish(input('init',0));await h.room.publish(input('media',1));await until(()=>v.items.includes(1));v.state.now=100;v.state.advice='lower-quality';v.room.tick();assert.equal(v.room.snapshot().network.state,'cooldown');assert.equal(v.state.networkPaused,true);const next={...input('media',2),bytes:new Uint8Array(100000).fill(2)};await h.room.publish(next);await sleep(40);assert(!v.items.includes(2));v.state.now=30101;v.state.paused=true;v.room.tick();assert.equal(v.room.snapshot().network.state,'cooldown');v.state.paused=false;v.room.tick();await until(()=>v.items.includes(2));assert.equal(v.room.snapshot().network.state,'normal');assert.equal(v.state.networkPaused,false);assert.equal(v.room.snapshot().network.recoveries,1);}finally{f.close()}
+ const f=await fixture();try{const h=f.node('host',{host:true}),v=f.node('viewer');f.connect('host','viewer');await h.room.publish(input('init',0));await h.room.publish(input('media',1));await until(()=>v.items.includes(1));v.state.now=100;v.state.advice='lower-quality';v.room.tick();assert.equal(v.room.snapshot().network.state,'normal','slow with picture still playing is not a reason to stop asking');v.state.stalled=true;v.room.tick();assert.equal(v.room.snapshot().network.state,'cooldown');assert.equal(v.state.networkPaused,true);const next={...input('media',2),bytes:new Uint8Array(100000).fill(2)};await h.room.publish(next);await sleep(40);assert(!v.items.includes(2));v.state.now=30101;v.state.paused=true;v.room.tick();assert.equal(v.room.snapshot().network.state,'cooldown');v.state.paused=false;v.room.tick();await until(()=>v.items.includes(2));assert.equal(v.room.snapshot().network.state,'normal');assert.equal(v.state.networkPaused,false);assert.equal(v.room.snapshot().network.recoveries,1);}finally{f.close()}
 });
 
 test('compact signed heads are paced and late relay catches up despite slow fetches',async()=>{
@@ -114,4 +115,23 @@ test('source defers only for a live alternate and accepts urgency only for its c
  h.room.message('leaf',{op:'LIVE_URGENT',epochId:head.epochId,sequence:1,infoHash:d.infoHash});assert.equal(h.room.urgent(d.infoHash,'leaf'),true);
  h.room.readyPeer('relay',false);assert.equal(h.room.defer(d.infoHash,'leaf'),false,'a departed alternate cannot delay the last holder');
  }finally{f.close()}
+});
+
+test('the sharer sees its own picture, in order, in the same player',async()=>{
+ const f=await fixture();try{const h=f.node('host',{host:true});await h.room.publish(input('init',0));for(let i=1;i<=4;i++)await h.room.publish(input('media',i));await until(()=>h.items.includes(4));assert.deepEqual(h.items,[0,1,2,3,4]);assert.equal(h.room.snapshot().delivered,5);}finally{f.close()}
+});
+
+test('host queue drains after buffer space returns and closes when source stops',async()=>{
+ const f=await fixture();try{const h=f.node('host',{host:true});h.state.buffered=100;await h.room.publish(input('init',0));await h.room.publish(input('media',1));assert.deepEqual(h.items,[]);h.state.buffered=0;h.room.tick();await until(()=>h.items.includes(1));assert.deepEqual(h.items,[0,1]);h.room.stop();assert.equal(h.state.closed,1);assert.equal(h.room.snapshot().player,null);}finally{f.close()}
+});
+test('host keeps the first media when init append is still in flight',async()=>{
+ const f=await fixture();try{const h=f.node('host',{host:true});let release;h.state.blockInit=new Promise(r=>release=r);await h.room.publish(input('init',0));await h.room.publish(input('media',1));release();await until(()=>h.items.includes(1));assert.deepEqual(h.items,[0,1]);}finally{f.close()}
+});
+
+test('host bounds queued media and rejoins retained fragments after falling behind',async()=>{
+ const f=await fixture();try{f.config.devices.phone.cacheBytes=12;const h=f.node('host',{host:true});h.state.buffered=100;await h.room.publish(input('init',0));for(let i=1;i<=6;i++)await h.room.publish(input('media',i));h.state.buffered=0;h.room.tick();await until(()=>h.items.length===1);h.room.tick();await until(()=>h.items.includes(6));assert.deepEqual(h.items,[0,0,4,5,6]);assert.equal(h.state.closed,1);}finally{f.close()}
+});
+
+test('the next missing media is urgent even when the buffer is empty',async()=>{
+ const f=await fixture();try{const h=f.node('host',{host:true}),v=f.node('viewer');f.connect('host','viewer');await h.room.publish(input('init',0));await h.room.publish(input('media',1));await until(()=>v.items.includes(1));assert(v.state.urgent.includes(1));}finally{f.close()}
 });

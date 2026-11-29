@@ -391,5 +391,6 @@ export function mountKeptPage(o:Options){
       return !hiddenHere(id)&&((!ctx&&!readerWaiting())||!e.parent||(ctx?.privateKey?!journal?.has(id):display.includes(id)||currentChat(e)));
     },
     pause:()=>view?.pause(),syncSound:()=>view?.syncSound(),refresh:()=>replica?.refresh().catch(report),
+    automaticAssetChanged:()=>replica?.choicesChanged(),
     preferenceChanged(){const p=currentPageConnection();if(!p||p.privateKey||keeperShell())return;if(!o.storage()){void purgeGuest(p.roomId).catch(report);return;}stop();void activate(p).catch(report);}};
 }

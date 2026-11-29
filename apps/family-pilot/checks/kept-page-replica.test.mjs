@@ -471,3 +471,28 @@ test('turning off automatic video keeps it on demand while other media arrives',
   assert.equal(await f.store.hasContent(f.roomId,f.files.clip[0].hash),false);
   assert.deepEqual(await f.reader.requestAsset(f.files.clip[0].hash),f.files.clip[0].bytes);
 });
+
+test('picture priority holds automatic media, permits a requested asset, and resumes copying on release',async t=>{
+  let pictureWorking=true;
+  const f=await mediaPage(t,{automaticAsset:()=>!pictureWorking});
+  await until(()=>f.store.hasContent(f.roomId,f.page.entries[0].hash));
+  await sleep(150);
+  assert.equal((await f.store.heldContent(f.roomId)).has(f.files.photo[0].hash),false);
+  assert.deepEqual(await f.reader.requestAsset(f.files.clip[0].hash),f.files.clip[0].bytes,'explicit request bypasses the automatic hold');
+  pictureWorking=false;
+  f.reader.choicesChanged();
+  await until(async()=>{const held=await f.store.heldContent(f.roomId);return f.every.every(h=>held.has(h));});
+});
+
+test('release cannot invent a missing copy, but a returning supplier completes it',async t=>{
+  let pictureWorking=true;
+  const f=await mediaPage(t,{automaticAsset:()=>!pictureWorking});
+  await until(()=>f.store.hasContent(f.roomId,f.page.entries[0].hash));
+  f.disconnectPeers();
+  pictureWorking=false;
+  f.reader.choicesChanged();
+  await sleep(200);
+  assert.equal(await f.store.hasContent(f.roomId,f.files.photo[0].hash),false);
+  f.reconnectPeers();
+  await until(async()=>{const held=await f.store.heldContent(f.roomId);return f.every.every(h=>held.has(h));});
+});

@@ -18,8 +18,15 @@ export function streamButton(o:{config:StreamingConfig;hasStream:boolean;buffere
   if(fill<1)return {state:'filling',fill,label:`Buffering: ${Math.floor(o.bufferedSeconds)} of ${Math.ceil(need)} seconds`};
   // Once a viewer holds everything published so far, fragments can only arrive as fast as they are made, so the
   // speed test has nothing left to measure and the full buffer decides.
+  // Arriving slowly, but with this much in hand it will play for a long time before it could run out.
+  if(o.bufferedSeconds>=need*o.config.ready.playWhenSlowAtFraction)return {state:'ready',fill:1,label:'Play stream'};
   const fast=o.caughtUp===true||(o.deliveryBitsPerSecond!==null&&o.deliveryBitsPerSecond>=o.streamBitsPerSecond*o.config.ready.rateMargin);
   return fast?{state:'ready',fill:1,label:'Play stream'}:{state:'slow',fill:1,label:'Buffered, but arriving too slowly to keep playing'};
+}
+
+/** The live picture is working for this viewer: there is one, they have not paused it, it can play here, and it has not been set aside for being too slow. While this holds, automatic copies of posts' video, sound and pictures wait. */
+export function picturePlayable(s:{available:boolean;pausedByUser:boolean;networkPaused:boolean;failed:boolean}):boolean{
+  return s.available&&!s.pausedByUser&&!s.networkPaused&&!s.failed;
 }
 
 export type DeliveryMeter={

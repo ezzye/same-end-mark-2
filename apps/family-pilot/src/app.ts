@@ -42,6 +42,7 @@ import {createSelectedChatShare} from './selected-chat-share';
 import {createSelectedEditorShare} from './selected-editor-share';
 import {keyMomentClips} from './key-moment-clips';
 import {preferUploadObject} from './upload-object-priority';
+import {picturePlayable} from './stream-readiness';
 import {scoreLine,scoreSampleForEvent} from './score-line';
 import {createLocalScoreEvidence} from './local-score-evidence';
 import {editorShareCaption} from './editor-share-caption';
@@ -294,6 +295,10 @@ const edgeConfig=readStreamingConfig();
 const edgeDevice=()=>navigator.maxTouchPoints>0&&matchMedia('(pointer: coarse)').matches?'phone' as const:'laptop' as const;
 const edgeCapture=createEdgeStreamCapture();
 let edgeRoom:ReturnType<typeof createEdgeStreamRoom>|undefined,edgePlayer:ReturnType<typeof createStreamViewer>|undefined;
+// The live picture comes first (ADR-126): while it is working here, automatic highlight video and the kept page's
+// copies of video, sound and pictures wait.
+let pictureHoldsAutomatic=false;
+function holdAutomaticForPicture(hold:boolean){if(hold===pictureHoldsAutomatic)return;pictureHoldsAutomatic=hold;viewer.setAutomaticHeld(hold,'picture');keptPage?.automaticAssetChanged()}
 let edgeAudible=false;
 function edgeForwarding(){
  const network=(navigator as Navigator&{connection?:{type?:string;saveData?:boolean}}).connection;
@@ -3404,6 +3409,7 @@ async function connectRoom(info:RoomConnectionInfo,newRole:'host'|'viewer',forwa
        isHost:id=>peers.get(id)?.role==='host',forward:edgeForwarding,
        openPicture:()=>edgePlayer=createStreamViewer({element:$<HTMLVideoElement>('room-live-video'),config:edgeConfig,device,
          bitsPerSecond:edgeConfig.renditions.video360.bitsPerSecond+edgeConfig.renditions.sound96.bitsPerSecond,
+         onChange:s=>holdAutomaticForPicture(edgeConfig.posts.holdAutomaticWhilePictureWorks&&picturePlayable(s)),
          onSoundChange:value=>{edgeAudible=value;syncProgrammeOutputMute();}})});
      if(newRole==='host')edgeCapture.attach(edgeRoom);
      audioPolicy=new LiveAudioRenditionPolicy(config.audioDeliveryPolicy, config.testMode);audioControlCost.reset();lastActiveAudioProfile=undefined;
@@ -3906,7 +3912,7 @@ function stopPublishing():Promise<void>{
  return stoppingPublisher;
 }
 async function leave(preserveFeed=false,deleteDisk=false,keepStory=false,viewerAlreadySuspended=false,closeForSwitch=false){
- $('room-live-waiting').hidden=true;edgeCapture.attach(undefined);if(!keepStory)edgeCapture.finish();edgeRoom?.close();edgeRoom=undefined;edgePlayer=undefined;edgeAudible=false;
+ $('room-live-waiting').hidden=true;edgeCapture.attach(undefined);if(!keepStory)edgeCapture.finish();edgeRoom?.close();edgeRoom=undefined;edgePlayer=undefined;edgeAudible=false;holdAutomaticForPicture(false);
  reachNotice.reset();
  homeDirectory.clearHostReview();
  if(!preserveFeed){pageRenewal?.abort();pageRenewal=undefined;setPageConnection(null);authenticatedRoomTitle=false;showOwnRoomName('');}
@@ -5089,6 +5095,8 @@ keptPage=mountKeptPage({
  },
  valid:()=>localSocialPlaybackCurrent(),localKeep:createLocalKeep(),
  automaticAsset:entry=>{
+   // The live picture comes first: while it is working here, copies of posts' video, sound and pictures wait.
+   if(pictureHoldsAutomatic)return false;
    if(entry.kind==='clip')return streamVideoAuto.checked&&(!keyMomentsOnly()||currentKeyMomentClips().has(entry.id.slice('clip:'.length)));
    if(entry.kind==='photo'||entry.kind==='image')return feedGrid.autoPictures()&&$<HTMLInputElement>('clip-pictures-auto').checked;
    return true;

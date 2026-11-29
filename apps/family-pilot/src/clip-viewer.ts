@@ -72,6 +72,7 @@ export function createClipViewer(ctx:Context){
  };
  function deferPreparation(id:string,delay:number,reason:string){say(deferralWords(reason));lastPreparationDeferralReason=reason;preparationRetry.set(id,now()+delay);while(preparationRetry.size>128)preparationRetry.delete(preparationRetry.keys().next().value!);pending=undefined;schedulePreparationRetry();notify();}
  let automaticWait:{clipId:string;reason:string;retryAtMs:number}|undefined;
+ const holds={sound:false,picture:false};
  const issued=(c:ClipCard)=>Number.isSafeInteger(c.issuedAtMs)?c.issuedAtMs:0;
  const showTransfer=()=>ctx.transfer([progressTransfer,lastTransfer].filter(Boolean).join(' '));
  let suppressPause=false, playAttempt=0, deferredAuto:Request|undefined, budgetTimer:ReturnType<typeof setTimeout>|undefined;
@@ -752,7 +753,9 @@ export function createClipViewer(ctx:Context){
    }else{observe();schedule()}
    notify();
   },
-  setAutomaticHeld(value:boolean){
+  /** Two things can make automatic highlights wait: live sound in trouble, and the live picture working. */
+  setAutomaticHeld(wait:boolean,reason:'sound'|'picture'='sound'){
+   holds[reason]=wait;const value=holds.sound||holds.picture;
    if(automaticHeld===value)return;automaticHeld=value;
    if(value){
     if(active?.request.action==='auto'&&!active.local){

@@ -7,16 +7,16 @@ export function createStreamNetworkPolicy(o:{cooldownMs:number;probeMs:number;mi
   state:()=>mode,
   tick(now:number,slow:boolean,userPaused:boolean){
    if(mode==='normal'){
-    if(!slow)armed=true;
-    else if(armed&&!userPaused){armed=false;return cool(now)}
+    if(!slow){armed=true;deadline=0;}
+    else if(armed&&!userPaused&&now>=deadline){armed=false;return cool(now)}
    }else if(mode==='cooldown'&&now>=deadline&&!userPaused){mode='probing';deadline=now+o.probeMs;probes++;}
    else if(mode==='probing'&&now>=deadline)return cool(now);
    return mode;
   },
-  probe(bytes:number,ms:number,now:number){
+  probe(bytes:number,ms:number,now:number,minimumBitsPerSecond=o.minimumBitsPerSecond){
    if(mode!=='probing')return mode;
-   if(!(bytes>0)||!(ms>0)||bytes*8000/ms<o.minimumBitsPerSecond)return cool(now);
-   mode='normal';recoveries++;return mode;
+   if(!(bytes>0)||!(ms>0)||bytes*8000/ms<minimumBitsPerSecond)return cool(now);
+   mode='normal';armed=true;deadline=now+o.probeMs;recoveries++;return mode;
   },
   reset(){mode='normal';deadline=0;armed=true;},
   snapshot(){return {state:mode,pauses,probes,recoveries};},
