@@ -603,7 +603,7 @@ try {
     const verified = after.filter((p) => p.valid);
     result.retention = {
       expected: during.length,
-      held: during.filter((p) => !p.bytes).length,
+      missingBeforeStop: during.filter((p) => !p.bytes).length,
       verified: verified.length,
       bytes: verified.reduce((sum, p) => sum + p.bytes, 0),
     };
@@ -613,7 +613,7 @@ try {
       'Kept-page bytes must arrive after stop while a supplier is still connected',
     );
     await host.locator('#leave').click();
-    await host.waitForFunction(() => document.querySelector('#session-panel')?.hidden);
+    await host.locator('#session-panel').waitFor({ state: 'hidden' });
     const afterLeave = await retainedAssets(
       viewer,
       true,
