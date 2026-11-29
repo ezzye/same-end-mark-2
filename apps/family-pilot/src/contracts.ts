@@ -80,6 +80,7 @@ export interface PeerEngine {
   drop(infoHash: string): void;
   closePeer(peerId: string): void;
   revokeServe?(peerId:string,hash:string):void;
+  endLiveServing?():void;
   stats(): Record<string, number | string>;
   /** Read counters without purging, fetching or touching the cache. */
   peekStats?(): Record<string, number | string>;

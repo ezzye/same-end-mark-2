@@ -49,6 +49,7 @@ export interface ObjectPeerEngine<T extends ObjectTrack> {
  closePeer(peerId: string): void;
  /** Archive-only: retire an active serving transfer on permission release. */
  revokeServe(peerId:string,hash:string): void;
+ endLiveServing(): void;
  stats(): Record<string, number | string>;
  peekStats(): Record<string, number | string>;
  peekPeers(): {id:string;identity:object;channel:string;state:string;bytesSent:number;bytesReceived:number}[];
@@ -77,7 +78,7 @@ const b64 = (b: Uint8Array) => { let s = ''; for (let i = 0; i < b.length; i += 
 const unb64 = (s: string) => Uint8Array.from(atob(s), c => c.charCodeAt(0));
 const frame = (g: number, type: number, bytes = new Uint8Array()) => { const a = new Uint8Array(5 + bytes.length); new DataView(a.buffer).setUint32(0, g); a[4] = type; a.set(bytes, 5); return a; };
 interface Entry<T extends ObjectTrack> { bytes: Uint8Array; info: Uint8Array; hashes: Uint8Array; descriptor: WireDescriptor<T>; touched: number }
-interface Transfer { gen: number; hash: string; wire: any; serving: boolean; pending: Promise<void>; queued: number; failed?: Error; remoteFin: boolean; closeAck: boolean; ownFin: boolean; handshake: boolean; ack: boolean; finished: boolean; releaseServing?:()=>void; clearServingEntry?:()=>void }
+interface Transfer { liveStream?: boolean; liveEndTimer?: ReturnType<typeof setTimeout>; gen: number; hash: string; wire: any; serving: boolean; pending: Promise<void>; queued: number; failed?: Error; remoteFin: boolean; closeAck: boolean; ownFin: boolean; handshake: boolean; ack: boolean; finished: boolean; releaseServing?:()=>void; clearServingEntry?:()=>void }
 interface QueueJob { run: () => void; reject: (error: Error) => void; signal?: AbortSignal; abort?: () => void }
 interface Slot { channel?: RTCDataChannel; gen: number; transfer?: Transfer; active: boolean; queue: QueueJob[]; retiredAck?:number }
 interface Link { liveAnnounced?:boolean; liveCap?:boolean; liveV2?:boolean; liveReady?:boolean; token: object; bytesSent:number;bytesReceived:number; pathEpoch:number; pathMonitor?:RTCIceTransport; senders: Map<RTCDataChannel,SharedSendHandle>; pc: RTCPeerConnection; control?: RTCDataChannel; chat?: RTCDataChannel; chatQueue?:ReturnType<typeof createChatReceiveQueue>; slots: [Slot, Slot]; candidates: RTCIceCandidateInit[]; makingOffer: boolean; signalGeneration: number; iceUfrag?: string; oldIceUfrags: Set<string>; iceSuperseded: boolean; closed: boolean; closeCause?:Error; metas: Map<string, {resolve: (v: Uint8Array) => void; reject: (e: Error) => void}>; signalChain: Promise<void>; controlChain:Promise<void>; controlQueued:number }
@@ -154,7 +155,7 @@ export function createObjectPeerEngine<T extends ObjectTrack>(options: ObjectPee
  // until the wire is destroyed and every already queued write has settled.
  const disposeTransfer = (t:Transfer|undefined) => {
   if(!t || t.finished)return;
-  t.finished=true;
+  t.finished=true;clearTimeout(t.liveEndTimer);
   t.clearServingEntry?.();t.clearServingEntry=undefined;
   try{t.wire.destroy()}catch{}
   const release=t.releaseServing;t.releaseServing=undefined;
@@ -192,7 +193,31 @@ export function createObjectPeerEngine<T extends ObjectTrack>(options: ObjectPee
  };
  const attach = (id: string, l: Link, slotIndex: number, gen: number, hash: string, serving: boolean, entry?: Entry<T>, permit:()=>boolean=()=>true, releaseServing?:()=>void) => { const s=l.slots[slotIndex], w=new Wire('webrtc'); let preferred=false; if(serving)try{preferred=options.preferUploadObject?.(hash,id)===true}catch{/* Optional hint fails closed. */} let servingEntry=entry; entry=undefined; const t: Transfer = {gen,hash,wire:w,serving,pending:Promise.resolve(),queued:0,remoteFin:false,closeAck:false,ownFin:false,handshake:false,ack:false,finished:false,releaseServing,clearServingEntry:()=>{servingEntry=undefined}}; s.transfer=t;
   w.on('error',(e: Error)=>failure(t,e));
-  w.on('data',(chunk: Uint8Array)=>{ if(t.finished)return; const copy=new Uint8Array(chunk); t.queued+=copy.length; if(t.queued>LIMIT*4){failure(t,Error('wire queue exceeded'));return;} t.pending=t.pending.then(async()=>{ for(let i=0;i<copy.length;){await until(()=>!!s.channel && s.channel.readyState==='open' && s.channel.bufferedAmount <= LIMIT,l,t); const size=Math.min(options.sharedSender&&(track==='muxed'||options.dataSendClass!==undefined)?1019:16379, Math.max(1,(l.pc.sctp?.maxMessageSize || 16384)-5),copy.length-i); const data=frame(gen,0,copy.subarray(i,i+size)),ch=s.channel!,handle=l.senders.get(ch); const authorized=()=>!closed&&!l.closed&&links.get(id)===l&&s.channel===ch&&s.transfer===t&&!t.failed&&t.gen===gen&&(!serving||servingAllowed(hash,id))&&permit();if(!authorized())throw Error('object authorization revoked');if(handle)await handle.send(data,authorized,preferred);else {if(!authorized())throw Error('object authorization revoked');ch.send(data)} count('bytesSent',size);l.bytesSent+=size; i+=size;} t.queued-=copy.length; }).catch((e: Error)=>failure(t,e)); });
+  w.on('data',(chunk:Uint8Array)=>{
+   if(t.finished||t.liveEndTimer!==undefined)return;
+   const copy=new Uint8Array(chunk);
+   t.queued+=copy.length;
+   if(t.queued>LIMIT*4){failure(t,Error('wire queue exceeded'));return;}
+   t.pending=t.pending.then(async()=>{
+    for(let offset=0;offset<copy.length;){
+     await until(()=>t.liveEndTimer!==undefined||!!s.channel&&s.channel.readyState==='open'&&s.channel.bufferedAmount<=LIMIT,l,t);
+     if(t.liveEndTimer!==undefined)return;
+     const size=Math.min(options.sharedSender&&(track==='muxed'||options.dataSendClass!==undefined)?1019:16379,
+       Math.max(1,(l.pc.sctp?.maxMessageSize||16384)-5),copy.length-offset);
+     const ch=s.channel!,data=frame(gen,0,copy.subarray(offset,offset+size)),handle=l.senders.get(ch);
+     const authorized=()=>!closed&&!l.closed&&links.get(id)===l&&s.channel===ch&&s.transfer===t&&!t.failed&&
+       t.gen===gen&&t.liveEndTimer===undefined&&(!serving||servingAllowed(hash,id))&&permit();
+     if(!authorized())throw Error('object authorization revoked');
+     if(handle)await handle.send(data,authorized,preferred);
+     else ch.send(data);
+     count('bytesSent',size);l.bytesSent+=size;offset+=size;
+    }
+   }).catch((error:Error)=>{
+    // The sender rechecks queued payloads. A signed end can retire one while
+    // it waits, before the viewer's normal FIN reaches this same slot.
+    if(t.liveEndTimer===undefined||error.message!=='send no longer current')failure(t,error);
+   }).finally(()=>{t.queued-=copy.length;});
+  });
   w.on('handshake',(h: string)=>{if(h!==hash){failure(t,Error('wrong handshake'));return;} t.handshake=true; if(serving)w.unchoke();});
   if(serving && servingEntry) w.on('request',(index: number,offset: number,length: number,cb: (err: Error|null,b?: Uint8Array)=>void)=>{let allowed=false;try{allowed=servingAllowed(hash,id)&&permit()}catch{}if(!allowed){cb(Error('object authorization revoked'));return;}const item=servingEntry;if(!item){cb(Error('object retired'));return;}const start=index*PIECE+offset; if(!Number.isSafeInteger(index)||!Number.isSafeInteger(offset)||!Number.isSafeInteger(length)||index<0||offset<0||length<=0||length>PIECE||offset+length>PIECE||start+length>item.bytes.length){cb(Error('invalid request'));return;} cb(null,item.bytes.slice(start,start+length));});
   return t; };
@@ -200,7 +225,7 @@ export function createObjectPeerEngine<T extends ObjectTrack>(options: ObjectPee
  // Acknowledging FIN proves all earlier ordered data arrived, even if bufferedAmount
  // accounting has not yet updated. Retire serving slots synchronously on ACK so an
  // immediately following OPEN cannot race the asynchronous finish poll.
- const retire = (s: Slot, t: Transfer) => {if(t.finished)return;if(t.serving){count('objectsServed');report();}disposeTransfer(t);if(s.transfer===t)s.transfer=undefined;};
+ const retire = (s: Slot, t: Transfer) => {if(t.finished)return;if(t.serving&&t.liveEndTimer===undefined){count('objectsServed');report();}disposeTransfer(t);if(s.transfer===t)s.transfer=undefined;};
  const finish = async (l: Link, s: Slot, t: Transfer, signal?: AbortSignal) => { await t.pending; if(t.failed)throw t.failed; if(l.closed)throw l.closeCause ?? Error('peer closed'); if(s.transfer!==t && !t.finished)throw Error('transfer replaced'); if(!t.ownFin){const ch=s.channel!,handle=l.senders.get(ch);if(handle)await handle.send(frame(t.gen,1),()=>!closed&&!l.closed&&s.channel===ch&&s.transfer===t&&!t.failed);else ch.send(frame(t.gen,1));t.ownFin=true;} await until(()=>t.finished||t.remoteFin&&t.closeAck,l,t,signal,TIMEOUT,'finish');retire(s,t); };
  // OPEN and slot frames use different channels: wait for the acknowledgement before
  // sending FIN, then retire the generation with the same ordered FIN exchange.
@@ -308,18 +333,18 @@ export function createObjectPeerEngine<T extends ObjectTrack>(options: ObjectPee
    if(raw.length>Math.ceil(maxObject/PIECE)*30+1024)throw Error('invalid control');
    if(m.op==='META_REQ'){if(!validHash(m.hash,40)||typeof m.req!=='string'||m.req.length>80)throw Error('invalid metadata request');const grant=captured;const permit=()=>!options.captureServe||!!grant&&grant.current();const e=options.loadObject||options.authorizeObject||options.captureServe?await getForServe(m.hash,id,l,permit):(servingAllowed(m.hash,id)?get(m.hash):undefined);if(closed||l.closed||links.get(id)!==l)return;if(options.captureServe&&(!permit()||e&&!grant!.accepts(e.descriptor)))return;sendControl(l,{op:'META',req:m.req,hash:m.hash,info:e?b64(e.info):null},permit);}
    else if(m.op==='META'){if(typeof m.req!=='string'||!validHash(m.hash,40)||!(m.info===null||typeof m.info==='string'))throw Error('invalid metadata response');const pending=l.metas.get(m.req);if(pending){l.metas.delete(m.req);if(m.info===null)pending.reject(new PeerFetchUnavailable('object unavailable'));else pending.resolve(unb64(m.info));}}
-   else if(m.op==='OPEN'){if(!Number.isInteger(m.slot)||m.slot<0||m.slot>1||!Number.isInteger(m.g)||m.g<1||!validHash(m.hash,40))throw Error('invalid open');const s=l.slots[m.slot], expectedRemoteSlot=options.selfId<id?1:0;if(m.slot!==expectedRemoteSlot||s.transfer||m.g!==s.gen+1||s.channel?.readyState!=='open')throw Error('slot unavailable');const grant=captured;const permit=()=>!options.captureServe||!!grant&&grant.current();const entry=options.loadObject||options.authorizeObject||options.captureServe?await getForServe(m.hash,id,l,permit):(servingAllowed(m.hash,id)?get(m.hash):undefined);if(closed||l.closed||links.get(id)!==l)return;if(options.captureServe&&(!permit()||entry&&!grant!.accepts(entry.descriptor)))return;if(s.transfer||m.g!==s.gen+1||s.channel?.readyState!=='open')throw Error('slot unavailable');if(!entry){sendControl(l,{op:'OPEN_FAIL',slot:m.slot,g:m.g});s.gen=m.g;return;}let releaseServing:(()=>void)|undefined;
+   else if(m.op==='OPEN'){if(!Number.isInteger(m.slot)||m.slot<0||m.slot>1||!Number.isInteger(m.g)||m.g<1||!validHash(m.hash,40))throw Error('invalid open');const s=l.slots[m.slot], expectedRemoteSlot=options.selfId<id?1:0;if(m.slot!==expectedRemoteSlot||s.transfer||m.g!==s.gen+1||s.channel?.readyState!=='open')throw Error('slot unavailable');const grant=captured;const permit=()=>!options.captureServe||!!grant&&grant.current();const entry=options.loadObject||options.authorizeObject||options.captureServe?await getForServe(m.hash,id,l,permit):(servingAllowed(m.hash,id)?get(m.hash):undefined);if(closed||l.closed||links.get(id)!==l)return;if(options.captureServe&&(!permit()||entry&&!grant!.accepts(entry.descriptor)))return;if(s.transfer||m.g!==s.gen+1||s.channel?.readyState!=='open')throw Error('slot unavailable');if(!entry){sendControl(l,{op:'OPEN_FAIL',slot:m.slot,g:m.g});s.gen=m.g;return;}let releaseServing:(()=>void)|undefined,liveStream=false;
    if(serveGate&&options.liveControl?.isStreamHash?.(m.hash)){
     const acquired=await serveGate.acquire(id,()=>!closed&&!l.closed&&links.get(id)===l&&servingAllowed(m.hash,id)&&permit(),options.liveControl?.preferredReceiver?.(id)===true,()=>options.liveControl?.urgent?.(m.hash,id)===true,()=>options.liveControl?.defer?.(m.hash,id)===true);
     if(closed||l.closed||links.get(id)!==l){acquired?.();return;}
     if(!acquired){sendControl(l,{op:'OPEN_FAIL',slot:m.slot,g:m.g});s.gen=m.g;return;}
     // Waiting must not keep an evicted, expired or revoked cache entry servable.
     if(!servingAllowed(m.hash,id)||!permit()||get(m.hash)!==entry){acquired();sendControl(l,{op:'OPEN_FAIL',slot:m.slot,g:m.g});s.gen=m.g;return;}
-    releaseServing=acquired;
+    releaseServing=acquired;liveStream=true;
    }
    if(grant?.acquire){const acquired=grant.acquire();if(!acquired){releaseServing?.();sendControl(l,{op:'OPEN_FAIL',slot:m.slot,g:m.g},permit);s.gen=m.g;return;}const streamRelease=releaseServing;releaseServing=()=>{streamRelease?.();acquired();};}
    s.gen=m.g;let t:Transfer;try{t=attach(id,l,m.slot,m.g,m.hash,true,entry,permit,releaseServing)}catch(error){releaseServing?.();throw error}
-   sendControl(l,{op:'OPEN_ACK',slot:m.slot,g:m.g,hash:m.hash},permit);startHandshake(t);}
+   t.liveStream=liveStream;sendControl(l,{op:'OPEN_ACK',slot:m.slot,g:m.g,hash:m.hash},permit);startHandshake(t);}
    else if(m.op==='OPEN_ACK'||m.op==='OPEN_FAIL'||m.op==='CLOSE_ACK'){if(!Number.isInteger(m.slot)||m.slot<0||m.slot>1||!Number.isInteger(m.g))throw Error('invalid ack');const s=l.slots[m.slot],t=s.transfer;if(m.g<s.gen){count('staleFrames');return;}if(!t&&m.op==='CLOSE_ACK'&&s.retiredAck===m.g){s.retiredAck=undefined;return;}if(!t||t.gen!==m.g)throw Error('unexpected ack');if(m.op==='OPEN_ACK'){if(m.hash!==t.hash||t.serving||t.ack)throw Error('invalid open ack');t.ack=true;}else if(m.op==='OPEN_FAIL')failure(t,new PeerFetchUnavailable('object unavailable'));else {if(t.closeAck||!t.ownFin)throw Error('unexpected close ack');t.closeAck=true;if(t.serving&&t.remoteFin)retire(s,t);}}
    else throw Error('unknown control');
   } catch(e){const cause=e instanceof Error?e:Error(String(e));stop(id,cause.message,l,cause);} }
@@ -553,6 +578,18 @@ export function createObjectPeerEngine<T extends ObjectTrack>(options: ObjectPee
    }catch{return false}
   },
   whenDigestsSettled:drainDigests,
+  endLiveServing(){
+   for(const [id,link] of links)for(const slot of link.slots){
+    const t=slot.transfer;
+    if(!t?.serving||!t.liveStream||t.finished||t.ownFin&&t.remoteFin||t.liveEndTimer!==undefined)continue;
+    t.clearServingEntry?.();
+    // The signed end cancels outstanding viewer fetches. Keep the ordered
+    // FIN/ACK exchange and the shared room connection alive while it drains.
+    t.liveEndTimer=setTimeout(()=>{
+     if(slot.transfer===t)stop(id,'live transfer did not finish',link,new PeerFetchUnavailable('live transfer did not finish'));
+    },CANCEL_TIMEOUT);
+   }
+  },
   has(hash){return !closed && !!get(hash);},peek(hash){if(closed)return false;purge();return cache.has(hash);},inspectCache(hash){if(closed)return false;const entry=cache.get(hash);return !!entry&&(!(options.expireInit||entry.descriptor.kind!=='init')||Date.now()-entry.touched<=(options.cacheTtlMs??TTL));},drop(hash){const e=cache.get(hash);if(e){cache.delete(hash);cacheBytes-=e.bytes.length;report()}},closePeer(id){preparingPeers.delete(id);repair?.forget(id);stop(id,'closed',undefined,new PeerFetchUnavailable('peer closed'));},revokeServe(id,hash){const l=links.get(id);if(!l)return;const s=l.slots.find(slot=>slot.transfer?.serving&&slot.transfer.hash===hash),t=s?.transfer;if(!s||!t)return;
    // Both ordered FINs prove the object exchange is complete. A final ACK may
    // still be in flight; retire locally without renegotiating this healthy link.

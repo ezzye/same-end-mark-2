@@ -30,6 +30,12 @@ test('a config that cannot work is refused, with the setting named',()=>{
   refuse(c=>{c.swarm.requestsPerPeer=5;},/requestsPerPeer/);
   refuse(c=>{c.swarm.fillOrder='newest';},/fillOrder/);
   refuse(c=>{c.ready.rateMargin=0.5;},/ready\.rateMargin/);
+  refuse(c=>{delete c.climb.whenSlow;},/climb\.whenSlow/);
+  refuse(c=>{c.slowPicture.pauseSeconds=0;},/slowPicture\.pauseSeconds/);
+  refuse(c=>{delete c.slowPicture;},/slowPicture/);
+  refuse(c=>{delete c.posts;},/posts/);
+  refuse(c=>{c.ready.playWhenSlowAtFraction=0.5;},/ready\.playWhenSlowAtFraction/);
+  refuse(c=>{c.slowPicture.pauseWhen='sometimes';},/slowPicture\.pauseWhen/);
   refuse(c=>{c.maxRoomPeople=1;},/maxRoomPeople/);
   refuse(c=>{delete c.quality;},/quality is missing/);
   refuse(c=>{c.serveOnMobileData='yes';},/serveOnMobileData/);
@@ -45,7 +51,7 @@ test('the delay ladder climbs a rung after a stall and stops at the top',()=>{
 });
 
 test('a ladder that waits for two stalls ignores one, and forgets an old one',()=>{
-  const patient=m.readStreamingConfig(edited(c=>{c.climb={afterStalls:2,withinSeconds:60};}));
+  const patient=m.readStreamingConfig(edited(c=>{c.climb={afterStalls:2,withinSeconds:60,whenSlow:true};}));
   const c=clock(),ladder=m.createDelayLadder({config:patient,device:'laptop',bitsPerSecond:496_000,now:c.now});
   assert.equal(ladder.stall(),false);
   c.pass(61_000);assert.equal(ladder.stall(),false,'the first stall is too old to count');
@@ -222,4 +228,10 @@ test('the sharer asks a second viewer to wait only briefly, and never for what i
   assert.equal(defer({urgent:true}),false);
   assert.equal(defer({beganSendingToSharerAt:undefined}),false,'nobody who shares has it yet');
   assert.equal(defer({now:5000}),false,'the wait is over');
+});
+
+test('automatic copies wait only while the live picture is really working here',()=>{
+  const working={available:true,pausedByUser:false,networkPaused:false,failed:false};
+  assert.equal(m.picturePlayable(working),true);
+  for(const change of [{available:false},{pausedByUser:true},{networkPaused:true},{failed:true}])assert.equal(m.picturePlayable({...working,...change}),false,JSON.stringify(change));
 });

@@ -69,3 +69,60 @@ test('authorized return audio receives service ahead of queued video',async()=>{
  block.bufferedAmount=65536;const picture=video.send(new Uint8Array([1]),()=>true);globalThis.__servingWires[0].events.data(new Uint8Array(2000));await tick();const sound=live.send(new Uint8Array([1]),()=>true);block.bufferedAmount=0;await Promise.all([picture,sound]);await new Promise(r=>setTimeout(r,50));assert.ok(out.findIndex(x=>x[0]==='archive')>=0);assert.ok(out.findIndex(x=>x[0]==='archive')<out.findIndex(x=>x[0]==='video'));assert.ok(out.findIndex(x=>x[0]==='live')<out.findIndex(x=>x[0]==='video'));assert.ok(out.filter(x=>x[0]==='archive').every(x=>x[1]<=1024));
  }finally{valid=false;held.close();video.close();live.close();e.close();sender.close()}
 });
+
+test('ending live service discards a queued piece and reuses its slot for a kept object', async () => {
+  const original = globalThis.RTCPeerConnection;
+  globalThis.__servingWires = [];
+  const channels = new Map(), controls = [], sent = [];
+  let retrySend, liveHash, ended = false, closed = false;
+  globalThis.RTCPeerConnection = class {
+    signalingState = 'stable';
+    createDataChannel(label) {
+      const channel = {label, readyState: 'open', bufferedAmount: 0, close() {this.readyState='closed';}};
+      channels.set(label, channel);
+      return channel;
+    }
+    async createOffer() { return {type:'offer',sdp:'x'}; }
+    async setLocalDescription(d) { this.localDescription = {...d,toJSON:()=>d}; }
+    close() { closed = true; }
+  };
+  const sender = {register() { return {
+    trySend(raw, current) { if (!current()) return false; controls.push(JSON.parse(raw)); return true; },
+    send(data, current) {
+      if (data[4] !== 0) { assert(current()); sent.push(data[4]); return Promise.resolve(); }
+      return new Promise((resolve,reject) => { retrySend = () => {
+        if (current()) { sent.push(0); resolve(); } else reject(Error('send no longer current'));
+      }; });
+    }, close() {}
+  }; }};
+  const engine = createObjectPeerEngine({selfId:'a', roomId:'room', iceServers:[], sharedSender:sender,
+    canServeHash:hash=>hash!==liveHash||!ended, liveControl:{allowed:()=>true, isStreamHash:hash=>hash===liveHash&&!ended,
+      onReady(){}, onMessage(){}}, sendSignal(){}, onState(){}}, 'muxed');
+  const control = (message) => channels.get('control').onmessage({data:JSON.stringify(message)});
+  const put = (n) => engine.put({kind:'media',track:'muxed',sequence:n,mediaStartMs:n,durationMs:1,
+    mime:'video/mp4',codecConfigId:'x',bytes:new Uint8Array(2000).fill(n)});
+  try {
+    await engine.connect('b',true);
+    liveHash = (await put(1)).infoHash;
+    const kept = await put(2);
+    control({op:'OPEN',slot:1,g:1,hash:liveHash});
+    await tick(); await tick();
+    const wire = globalThis.__servingWires[0];
+    assert(controls.some(m=>m.op==='OPEN_ACK'&&m.g===1));
+    wire.events.data(new Uint8Array(900));
+    await tick(); assert.equal(typeof retrySend,'function');
+    ended = true; engine.endLiveServing?.();
+    retrySend();
+    const fin = Uint8Array.of(0,0,0,1,1);
+    channels.get('slot-1').onmessage({data:fin.buffer});
+    await tick(); await tick();
+    assert.deepEqual(sent,[1],'the revoked payload was discarded and the FIN was sent');
+    control({op:'CLOSE_ACK',slot:1,g:1});
+    await tick();
+    assert.equal(wire.destroyed,true);
+    assert.equal(closed,false);
+    control({op:'OPEN',slot:1,g:2,hash:kept.infoHash}); await tick(); await tick();
+    assert(controls.some(m=>m.op==='OPEN_ACK'&&m.g===2));
+    assert.equal(closed,false);
+  } finally { engine.close(); globalThis.RTCPeerConnection=original; delete globalThis.__servingWires; }
+});

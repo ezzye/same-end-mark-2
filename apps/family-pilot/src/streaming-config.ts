@@ -13,13 +13,20 @@ export type StreamingConfig={
   delayLadderSeconds:readonly number[];
   devices:Readonly<Record<DeviceClass,DeviceSettings>>;
   cacheShareForStream:number;
-  climb:{afterStalls:number;withinSeconds:number};
+  /** whenSlow: also step further behind when the picture stalls because it is arriving slowly, since there is no smaller picture to fall back to. */
+  climb:{afterStalls:number;withinSeconds:number;whenSlow:boolean};
+  /** How long a viewer stops asking for the picture after it has been arriving slowly, and how long each retry may take. */
+  slowPicture:{pauseWhen:'slow'|'stalled'|'never';pauseSeconds:number;probeSeconds:number};
   descendAfterStableSeconds:number;
   quality:{lowerAfterSeconds:number;giveUpWaitingSeconds:number};
-  ready:{bufferFraction:number;rateMargin:number};
+  ready:{bufferFraction:number;rateMargin:number;playWhenSlowAtFraction:number};
+  /** While the live picture is working for a viewer, automatic copies of posts' video, sound and pictures wait; they can still choose one to play. */
+  posts:{holdAutomaticWhilePictureWorks:boolean};
   swarm:SwarmSettings;
   headRetentionSeconds:number;
   serveOnMobileData:boolean;
+  /** The person sharing sees the pinned player too. */
+  sharerSeesPicture:boolean;
   /** null means no limit. */
   maxRoomPeople:number|null;
 };
@@ -32,6 +39,14 @@ const number=(v:unknown,what:string,min:number,max=Infinity)=>{
 const whole=(v:unknown,what:string,min:number,max=Infinity)=>{
   if(!Number.isInteger(v))fail(`${what} must be a whole number`);
   return number(v,what,min,max);
+};
+const flag=(v:unknown,what:string)=>{
+  if(typeof v!=='boolean')fail(`${what} must be true or false`);
+  return v as boolean;
+};
+const pauseWhen=(v:unknown)=>{
+  if(v!=='slow'&&v!=='stalled'&&v!=='never')fail('slowPicture.pauseWhen must be "slow", "stalled" or "never"');
+  return v as 'slow'|'stalled'|'never';
 };
 const record=(v:unknown,what:string)=>{
   if(!v||typeof v!=='object'||Array.isArray(v))fail(`${what} is missing`);
@@ -98,14 +113,16 @@ export function readStreamingConfig(input:unknown=raw):StreamingConfig{
   const maxRoomPeople=c.maxRoomPeople===null?null:whole(c.maxRoomPeople,'maxRoomPeople',2);
   return {
     fragmentSeconds,renditions,delayLadderSeconds:ladder,devices,cacheShareForStream,
-    climb:{afterStalls:whole(climb.afterStalls,'climb.afterStalls',1,20),withinSeconds:number(climb.withinSeconds,'climb.withinSeconds',1,3600)},
+    climb:{afterStalls:whole(climb.afterStalls,'climb.afterStalls',1,20),withinSeconds:number(climb.withinSeconds,'climb.withinSeconds',1,3600),whenSlow:flag(climb.whenSlow,'climb.whenSlow')},
+    posts:{holdAutomaticWhilePictureWorks:flag(record(c.posts,'posts').holdAutomaticWhilePictureWorks,'posts.holdAutomaticWhilePictureWorks')},
+    slowPicture:{pauseWhen:pauseWhen(record(c.slowPicture,'slowPicture').pauseWhen),pauseSeconds:number(record(c.slowPicture,'slowPicture').pauseSeconds,'slowPicture.pauseSeconds',1,600),probeSeconds:number(record(c.slowPicture,'slowPicture').probeSeconds,'slowPicture.probeSeconds',1,600)},
     descendAfterStableSeconds:number(c.descendAfterStableSeconds,'descendAfterStableSeconds',10,86_400),
     quality:{lowerAfterSeconds:number(record(c.quality,'quality').lowerAfterSeconds,'quality.lowerAfterSeconds',1,600),
       giveUpWaitingSeconds:number(record(c.quality,'quality').giveUpWaitingSeconds,'quality.giveUpWaitingSeconds',5,3600)},
-    ready:{bufferFraction:number(ready.bufferFraction,'ready.bufferFraction',0.1,1),rateMargin:number(ready.rateMargin,'ready.rateMargin',1,5)},
+    ready:{bufferFraction:number(ready.bufferFraction,'ready.bufferFraction',0.1,1),rateMargin:number(ready.rateMargin,'ready.rateMargin',1,5),playWhenSlowAtFraction:number(ready.playWhenSlowAtFraction,'ready.playWhenSlowAtFraction',1,100)},
     swarm,
     headRetentionSeconds:ladder[ladder.length-1]+number(c.headRetentionExtraSeconds,'headRetentionExtraSeconds',fragmentSeconds*2,3600),
-    serveOnMobileData:c.serveOnMobileData as boolean,maxRoomPeople,
+    serveOnMobileData:c.serveOnMobileData as boolean,sharerSeesPicture:flag(c.sharerSeesPicture,'sharerSeesPicture'),maxRoomPeople,
   };
 }
 

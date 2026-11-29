@@ -13,12 +13,15 @@
     "phone": { "about": "Phones and tablets.", "startRung": 2, "maxRung": 4, "cacheMiB": 48, "sound": "sound48", "video": "video360" }
   },
   "cacheShareForStream": 0.75,
-  "climb": { "afterStalls": 1, "withinSeconds": 120 },
+  "climb": { "afterStalls": 1, "withinSeconds": 120, "whenSlow": true },
+  "posts": { "holdAutomaticWhilePictureWorks": true },
+  "slowPicture": { "pauseWhen": "stalled", "pauseSeconds": 30, "probeSeconds": 15 },
   "descendAfterStableSeconds": 600,
   "quality": { "lowerAfterSeconds": 15, "giveUpWaitingSeconds": 60 },
-  "ready": { "bufferFraction": 1, "rateMargin": 1 },
+  "ready": { "bufferFraction": 1, "rateMargin": 1, "playWhenSlowAtFraction": 2 },
   "swarm": { "maxNeighbours": 6, "sharerMaxNeighbours": 12, "leafNeighbours": 2, "keepFreeForNewcomers": 2, "strandedAfterSeconds": 6, "slotsPerLink": 4, "serveAtOnce": 2, "urgentFragments": 2, "requestsPerPeer": 1, "maxRequests": 6, "startRequests": 2, "targetFetchSeconds": 4, "hedgeFirstMs": 4000, "hedgeMinMs": 1500, "retryMs": 2000, "askSharerAfterMs": 3000, "sharerSpreadMs": 4000, "moveAfterMs": 600, "fillOrder": "rarest" },
   "headRetentionExtraSeconds": 60,
   "serveOnMobileData": false,
+  "sharerSeesPicture": true,
   "maxRoomPeople": null
 }

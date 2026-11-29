@@ -45,3 +45,33 @@ test('network hold preserves user pause and resumes automatically after network 
  f.viewer.setNetworkPaused(false);await Promise.resolve();assert.equal(f.plays(),2);
  f.viewer.setNetworkPaused(true);f.viewer.pause();f.viewer.setNetworkPaused(false);await Promise.resolve();assert.equal(f.plays(),2);assert.equal(f.viewer.snapshot().pausedByUser,true);await f.viewer.close();
 });
+test('a stall while the picture is arriving slowly still steps further behind when the config says so',async()=>{
+ for(const [whenSlow,rung] of [[true,3],[false,2]]){
+  let time=1000;const f=fixture({now:()=>time,config:{...normalized,climb:{...normalized.climb,whenSlow}}});f.viewer.setStreamAvailable(true);
+  time=2000;await f.viewer.append({},new Uint8Array(1000),{beganMs:1000,endedMs:2000});
+  f.buffer(20);await Promise.resolve();f.options.onState('buffering');
+  assert.equal(f.viewer.snapshot().rung,rung,`whenSlow ${whenSlow}`);await f.viewer.close();
+ }
+});
+test('slow is judged against what the picture really costs, not the rendition ceiling',async()=>{
+ // 2-second fragments of 90,000 bytes are a 360 kbit/s picture. Arriving at 400 kbit/s keeps up with it, though the ceiling is 496.
+ let time=0;const f=fixture({now:()=>time});f.viewer.setStreamAvailable(true);
+ for(let i=0;i<4;i++){const began=time;time+=1800;await f.viewer.append({kind:'media'},new Uint8Array(90000),{beganMs:began,endedMs:time});}
+ f.buffer(20);await Promise.resolve();
+ assert.equal(f.viewer.snapshot().state,'ready');assert.equal(f.plays(),1);await f.viewer.close();
+});
+test('with twice the delay in hand the picture plays even while arriving slowly',async()=>{
+ let time=0;const f=fixture({now:()=>time});f.viewer.setStreamAvailable(true);
+ for(let i=0;i<4;i++){const began=time;time+=4000;await f.viewer.append({kind:'media'},new Uint8Array(90000),{beganMs:began,endedMs:time});}
+ f.buffer(30);await Promise.resolve();assert.equal(f.viewer.snapshot().state,'slow');assert.equal(f.plays(),0);
+ f.buffer(40);await Promise.resolve();assert.equal(f.viewer.snapshot().state,'ready');assert.equal(f.plays(),1);await f.viewer.close();
+});
+test('the snapshot says when playback has stopped for want of picture, and when the picture cannot play here',async()=>{
+ const f=fixture();f.viewer.setStreamAvailable(true);f.viewer.setCaughtUp(true);f.buffer(20);await Promise.resolve();
+ assert.equal(f.viewer.snapshot().stalled,false);f.options.onState('buffering');assert.equal(f.viewer.snapshot().stalled,true);
+ assert.equal(f.viewer.snapshot().failed,false);f.viewer.fail();assert.equal(f.viewer.snapshot().failed,true);await f.viewer.close();
+});
+
+test('closing a picture reports it unavailable to release automatic transfers',async()=>{
+ const changes=[];const f=fixture({onChange:s=>changes.push(s.available)});f.viewer.setStreamAvailable(true);await f.viewer.close();assert.deepEqual(changes.slice(-2),[true,false]);
+});

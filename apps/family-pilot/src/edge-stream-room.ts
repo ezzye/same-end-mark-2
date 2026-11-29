@@ -11,7 +11,7 @@ export type PictureSink = {
   setStreamAvailable(value:boolean):void;
   setSuppliers(n:number):void;
   setCaughtUp(value:boolean):void;
-  snapshot():{bufferedSeconds:number;pausedByUser:boolean;qualityAdvice?:'hold'|'lower-quality'};
+  snapshot():{bufferedSeconds:number;pausedByUser:boolean;qualityAdvice?:'hold'|'lower-quality';stalled?:boolean};
   setNetworkPaused?(paused:boolean):void;
   pause?():void;
   fail?(detail?:string):void;
@@ -42,13 +42,16 @@ export function createEdgeStreamRoom(o:Options){
   const advertised=new Map<string,Map<string,{epoch:string;d:ObjectDescriptor}>>();
   const urgentClaims=new Map<string,{hash:string;until:number}>(), spreadStarted=new Map<string,number>();
   let have=createHaveMap(), meter=createDeliveryMeter();
-  const network=createStreamNetworkPolicy({cooldownMs:30_000,probeMs:15_000,minimumBitsPerSecond:config.renditions[device.video].bitsPerSecond});
+  const network=createStreamNetworkPolicy({cooldownMs:config.slowPicture.pauseSeconds*1000,probeMs:config.slowPicture.probeSeconds*1000,minimumBitsPerSecond:config.renditions[device.video].bitsPerSecond});
   let legacyHead:LiveHead|undefined;
   const routes=new Map<string,{from:string;until:number}>();
   let head:LiveHead|undefined, epoch='', init:ObjectDescriptor|undefined, next=0, sequence=0, lastIssued=0;
   let sink:PictureSink|undefined, draining=false, closed=false, initAppended=false, failedDecoder=false;
   let lastSignature='', published=0, receivedFromHost=0, receivedFromViewers=0, appended=0, approximateBytes=0;
   let sampleBytes=100_000, changing=0, publication=0, missingSequence=0, missingSince=0;
+  let localInit:Ready|undefined;
+  const receivedSizes:number[]=[];
+  const pictureRate=()=>receivedSizes.length<3?config.renditions[device.video].bitsPerSecond:receivedSizes.reduce((a,b)=>a+b,0)*8/(receivedSizes.length*config.fragmentSeconds);
   const current=()=>!closed&&o.current();
   const fresh=()=>!!head&&head.expiresAtMs>Date.now()&&!head.ended&&current();
   function links(){
@@ -88,7 +91,7 @@ export function createEdgeStreamRoom(o:Options){
       for(const [hash,claim] of entries){
         const present=engine.inspectCache?.(hash)??engine.peek?.(hash)??engine.has(hash);
         if(forwarding&&claim.epoch===epoch&&known.has(hash)&&present)continue;
-        if(!forwarding)engine.revokeServe?.(id,hash);
+        if(!forwarding&&!head?.ended)engine.revokeServe?.(id,hash);
         if(engine.sendLiveWithdraw?.(id,claim.epoch,claim.d)){entries.delete(hash);continue;}
         // Legacy prefix withdrawal is conservative; backfill remaining objects.
         if(engine.sendLiveDropped?.(id,claim.d.sequence+1)){
@@ -176,7 +179,7 @@ export function createEdgeStreamRoom(o:Options){
   }
   function reset(){
     restartViewer();swarm.close();swarm=makeSwarm();head=undefined;init=undefined;media.clear();known.clear();
-    epoch='';next=0;sequence=0;approximateBytes=0;missingSequence=0;missingSince=0;legacyHead=undefined;routes.clear();history.clear();outbound.clear();urgentClaims.clear();spreadStarted.clear();failedDecoder=false;have=createHaveMap();meter=createDeliveryMeter();network.reset();
+    epoch='';next=0;sequence=0;approximateBytes=0;missingSequence=0;missingSince=0;legacyHead=undefined;routes.clear();history.clear();outbound.clear();urgentClaims.clear();spreadStarted.clear();failedDecoder=false;localInit=undefined;receivedSizes.length=0;have=createHaveMap();meter=createDeliveryMeter();network.reset();
   }
   async function drain(){
     if(draining||!sink||!fresh()||failedDecoder)return;
@@ -187,24 +190,31 @@ export function createEdgeStreamRoom(o:Options){
         if(player.snapshot().bufferedSeconds>=config.delayLadderSeconds[device.maxRung-1]+config.fragmentSeconds)break;
         await player.append(item.d,item.bytes,item);
         if(player!==sink||!current())return;
-        ready.delete(slot);appended++;if(slot===0)initAppended=true;else next++;
+        ready.delete(slot);appended++;if(slot===0){initAppended=true;if(!next)next=1;}else next++;
       }
       player.setCaughtUp(initAppended&&next>(head?.objects.at(-1)?.sequence??0));
     }catch{
       if(player===sink){failedDecoder=true;player.fail?.();swarm.close();}
     }finally{if(generation===changing)draining=false;}
   }
+  /** The fragment the player needs next, when it has stopped for it or is about to. */
+  function waitingFor(sequence:number){
+    if(sequence!==next||!sink)return false;
+    const s=sink.snapshot();
+    return s.stalled===true||s.bufferedSeconds<config.swarm.urgentFragments*config.fragmentSeconds;
+  }
   function makeSwarm(){return createLiveSwarm<Uint8Array>({settings:config.swarm,
     holders:f=>have.holders(f.sequence,links()),rank:id=>o.isHost(id)?1:0,
     parallel:()=>network.state()==='probing'?1:parallelRequests({deliveryBitsPerSecond:meter.bitsPerSecond(),fragmentBytes:sampleBytes,settings:config.swarm}),
-    urgent:f=>f.sequence===0||!!sink&&sink.snapshot().bufferedSeconds>0&&sink.snapshot().bufferedSeconds<4&&f.sequence===next,
+    urgent:f=>f.sequence===0||waitingFor(f.sequence),
     fetch:(peer,f,signal,flowing)=>{const d=known.get(f.id);if(!d||!fresh())return Promise.reject(Error('Stream fragment expired'));
-      if(f.sequence===0||!!sink&&sink.snapshot().bufferedSeconds>0&&sink.snapshot().bufferedSeconds<4&&f.sequence===next)engine.sendLiveUrgent?.(peer,epoch,d);
+      if(f.sequence===0||waitingFor(f.sequence))engine.sendLiveUrgent?.(peer,epoch,d);
       return engine.fetch(d,[peer],signal,progress=>{if(progress.verifiedBytes>0)flowing()});},
     deliver:(f,bytes,id,beganMs,endedMs)=>{const d=known.get(f.id);if(!d||!fresh())return;
       if(o.isHost(id))receivedFromHost+=bytes.length;else receivedFromViewers+=bytes.length;
       meter.add(beganMs,endedMs,bytes.length);announce(d);
-      if(network.state()==='probing'&&d.kind==='media'){const paused=network.probe(bytes.length,endedMs-beganMs,clock())==='cooldown';sink?.setNetworkPaused?.(paused);if(paused){const old=swarm;queueMicrotask(()=>old.close());}}
+      if(d.kind==='media'){receivedSizes.push(bytes.length);if(receivedSizes.length>15)receivedSizes.shift();}
+      if(network.state()==='probing'&&d.kind==='media'){const paused=network.probe(bytes.length,endedMs-beganMs,clock(),pictureRate())==='cooldown';sink?.setNetworkPaused?.(paused);if(paused){const old=swarm;queueMicrotask(()=>old.close());}}
       if(d.sequence===0&&!initAppended||d.sequence>=next)ready.set(d.sequence,{d,bytes,beganMs,endedMs});
       void drain();}
   });}
@@ -240,7 +250,7 @@ export function createEdgeStreamRoom(o:Options){
     if(h.epochId!==epoch){if(lastIssued&&h.issuedAtMs<=lastIssued)return;reset();epoch=h.epochId;}
     if(init&&initial.infoHash!==init.infoHash||head?.ended)return;
     head=h;lastIssued=h.issuedAtMs;lastSignature=h.signature;if(!compact(id)||h.objects.length>2)legacyHead=h;remember(h);fanout(id);
-    if(h.ended){restartViewer();swarm.close();return;}
+    if(h.ended){engine.endLiveServing?.();restartViewer();swarm.close();return;}
     for(const d of h.objects)retain(d);
     for(const [peer,claims] of pendingHave){
       for(const [hash,seq] of claims)if(known.get(hash)?.sequence===seq){noteHave(peer,hash,seq);claims.delete(hash);}
@@ -283,7 +293,17 @@ export function createEdgeStreamRoom(o:Options){
     const {signature: _signature,...unsigned}=h;
     const full=await signHead({...unsigned,objects:[init,...[...media.values()].slice(-windowSize)]},o.privateKey);
     if(fence!==publication||!current()||head&&head.sequence>=h.sequence)return;
-    legacyHead=full;head=h;remember(h);if(ended)outbound.clear();fanout();if(!ended){const d=h.objects.at(-1)!;announce(d);}
+    legacyHead=full;head=h;remember(h);if(ended){engine.endLiveServing?.();outbound.clear();}fanout();if(!ended){const d=h.objects.at(-1)!;announce(d);}
+  }
+  /** The sharer watches the same picture, at the same delay, in the same pinned player as everyone else. */
+  function preview(d:ObjectDescriptor,bytes:Uint8Array){
+    if(failedDecoder)return;
+    if(!sink){sink=o.openPicture();sink.setStreamAvailable(true);}
+    sink.setSuppliers(links().length);
+    const at=clock(),item={d,bytes,beganMs:at,endedMs:at};
+    if(d.kind==='init')localInit=item;
+    ready.set(d.sequence,item);
+    void drain();
   }
   async function publish(input:MediaInput){
     if(!o.privateKey||!current())return;
@@ -291,16 +311,30 @@ export function createEdgeStreamRoom(o:Options){
     else if(!init||init.codecConfigId!==input.codecConfigId||head?.ended)return;
     const fence=publication,d=await engine.put(input);if(!current()||publication!==fence)return;
     retain(d);published++;await sign(false,fence);
+    if(config.sharerSeesPicture&&current()&&publication===fence&&known.has(d.infoHash))preview(d,input.bytes);
   }
-  function stop(){const fence=++publication;void sign(true,fence).catch(()=>{});}
+  function stop(){const fence=++publication;restartViewer();localInit=undefined;void sign(true,fence).catch(()=>{});}
+  function slowEnoughToPause(){
+    const s=sink?.snapshot(),when=config.slowPicture.pauseWhen;
+    return !!s&&when!=='never'&&s.qualityAdvice==='lower-quality'&&(when==='slow'||s.stalled===true);
+  }
   function tick(){if(!current())return;
     reconcile();
     if(head&&links().some(id=>!compact(id))&&(!legacyHead||legacyHead.sequence<head.sequence))requestLegacy();
     for(const [id,route] of routes)if(route.until<Date.now())routes.delete(id);
     if(head&&head.expiresAtMs<=Date.now()){if(!o.privateKey&&sink){reset();lastSignature='';}return;}
     for(const id of needsBackfill)if(links().includes(id))sendCurrent(id);else needsBackfill.delete(id);
-    if(!o.privateKey){
-      const before=network.state(),after=network.tick(clock(),sink?.snapshot().qualityAdvice==='lower-quality',!!sink?.snapshot().pausedByUser);
+    if(o.privateKey){
+      // A paused or full local player may fall behind the bounded retained window. Reopen at its oldest retained fragment.
+      const oldest=[...media.keys()][0];
+      if(sink&&!sink.snapshot().pausedByUser&&!draining&&localInit&&oldest!==undefined&&next>0&&next<oldest){
+        const paused=sink.snapshot().pausedByUser,initial=localInit,remaining=[...ready.entries()].filter(([seq])=>seq>=oldest);
+        restartViewer();next=oldest;for(const [seq,item] of remaining)ready.set(seq,item);
+        sink=o.openPicture();sink.setStreamAvailable(true);if(paused)sink.pause?.();ready.set(0,initial);
+      }
+      void drain();
+    }else{
+      const before=network.state(),after=network.tick(clock(),slowEnoughToPause(),!!sink?.snapshot().pausedByUser);
       if(after!==before){
         sink?.setNetworkPaused?.(after==='cooldown');
         swarm.close();swarm=makeSwarm();

@@ -78,3 +78,24 @@ Upgraded neighbours exchange a source-signed head containing the initialization 
 A viewer running the previous streaming release needs the sliding window. The source signs that window too. An upgraded relay with an older neighbour can request a source-signed window across up to four upgraded hops. The older viewer receives the format it already accepts. The pinned 360p player, bandwidth cooldown and feed remain part of the normal room journey.
 
 The upload gate holds a permit until its transfer finishes. It limits queue waits to three seconds and rechecks cache presence and serving permission when it grants a slot. A receiver about to run out of playable material can signal urgency for a signed fragment. The source may briefly defer a new request when a connected viewer can already supply that fragment. A receiver that can forward gets preference, and waiting receive-only viewers gain priority after a second. Run `npm run test:stream:peers` in the family pilot with Chrome available to exercise signed playback order, serving, departure, relay-only late joining and receive-only participation. `PILOT_STREAM_LEGACY_DIR` can point to the previous release's family pilot with its dependencies installed.
+
+## The picture comes first, and what measurement changed
+
+Measured with `npm run lab:stream` (the built app in Chrome pages with capped uploads), a room whose sharer could upload 800 kbit/s stalled every viewer for about 100 seconds. The kept page's background copies of a post's video were leaving the sharer at the same time as the live picture and took about two thirds of the upload.
+
+The owner's decision: while the live picture is working, it has priority, and automatic video, sound and pictures for posts can wait. For a viewer, "working" means there is a picture, they have not paused it, it can play on their device, and it has not been set aside for arriving too slowly. While that holds, automatic highlight video and the kept page's automatic copies wait; a post the viewer chooses still plays. `posts.holdAutomaticWhilePictureWorks` turns this off.
+
+The same measurements changed four rules:
+
+- The fragment a stopped player is waiting for is asked for first. Before, a viewer could fetch later fragments for over a minute while the one it had stopped on waited its turn.
+- A viewer stops asking for the picture only once playback has actually stopped and delivery is slow (`slowPicture.pauseWhen`), not while it still has a full buffer.
+- Slow is judged against what the picture really costs, taken from the fragments that arrive, not against the rendition's ceiling. With twice the delay in hand the picture plays even when arriving slowly (`ready.playWhenSlowAtFraction`).
+- A stall while delivery is slow still steps further behind (`climb.whenSlow`), because there is no smaller picture to fall back to yet.
+
+The person sharing sees the same pinned player at the same delay (`sharerSeesPicture`).
+
+### Keeping the room connected when the picture stops
+
+A signed end stops new live requests and discards queued live payloads. An already open live transfer can finish the ordered FIN and acknowledgement exchange on its existing slot. If the peer never finishes, the transport times out that link and applies the room’s bounded repair policy. This lets the same connection carry the deferred kept-page objects immediately after capture stops.
+
+The short browser regression starts three viewers, caps the sharer at 800 kbit/s and stops during an accepted live object. It verifies the page signature and each asset digest in every viewer’s storage, then checks them again from fresh pages after the sharer leaves. Use `--check-retention --stop-during-transfer` with `lab:stream`. Add `--receive-only` to exercise rooms where only the sharer can supply the deferred parts.
