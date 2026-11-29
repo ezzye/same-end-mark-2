@@ -26,6 +26,8 @@ final class Rooms {
     /** Set by the screen while there is one: how an outside link is opened, and what to ask when a room starts being kept. */
     static Outside outside;
     static Runnable whenKept;
+    static Runnable whenKeepFailed;
+    private static boolean keepFailure;
 
     interface Outside { void open(String address); }
 
@@ -63,7 +65,7 @@ final class Rooms {
                     if (ask == null) return;
                     if (ask.keep) {
                         KeepService.keep(app, ask.title);
-                        if (whenKept != null) whenKept.run();
+
                     }
                     else KeepService.stop(app);
                 });
@@ -77,6 +79,24 @@ final class Rooms {
         if (holder != null && holder.getBaseContext() == screen) holder.setBaseContext(screen.getApplicationContext());
         outside = null;
         whenKept = null;
+        whenKeepFailed = null;
+    }
+
+    static void keepStarted() {
+        keepFailure = false;
+        if (whenKept != null) whenKept.run();
+    }
+
+    static void keepFailed() {
+        keepFailure = true;
+        if (whenKeepFailed != null) whenKeepFailed.run();
+    }
+
+    static void clearKeepFailure() { keepFailure = false; }
+    static boolean takeKeepFailure() {
+        boolean failed = keepFailure;
+        keepFailure = false;
+        return failed;
     }
 
     /** Stop keeping was pressed on the notification: ask the page to leave its room. */

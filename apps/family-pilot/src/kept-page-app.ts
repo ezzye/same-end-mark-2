@@ -22,6 +22,7 @@ type Options=StoryAccess & SavedShareHooks & {
   controlOrigin:string; engine:()=>PeerEngine|undefined;peers:()=>string[];ownerPeer:()=>string|undefined;send:(id:string,raw:string)=>boolean;
   forwarding:()=>boolean;storage:()=>boolean;valid:()=>boolean;render:()=>void;preserveReading?:(change:()=>void)=>void;
   automaticAsset?:(entry:PageEntry)=>boolean;
+  enableStorage?:()=>boolean;
   /** What this person keeps on, and has taken off, their own device. */
   localKeep?:LocalKeep;
   target:(key:string)=>HTMLElement|undefined|null;capture:()=>{id?:string;name:string};
@@ -36,6 +37,15 @@ const matches=(a:PageEntry,b:PageEntry)=>a.id===b.id&&a.hash===b.hash&&(a.assets
 export function mountKeptPage(o:Options){
   const localKeep=o.localKeep??createLocalKeep();
   let pageChanged:(()=>void)|undefined,localLink:Parameters<typeof createPageView>[0]['local'];
+  let refreshChoices:(()=>Promise<void>)|undefined,choiceAlarm:ReturnType<typeof setTimeout>|undefined;
+  localKeep.onChange((external,room)=>{
+    if(!external||!choiceRoom||room&&room!==choiceRoom||!refreshChoices)return;
+    clearTimeout(choiceAlarm);
+    choiceAlarm=setTimeout(()=>{
+      choiceAlarm=undefined;
+      void refreshChoices?.().catch(report);
+    },25);
+  });
   /** True for a post this reader took off their own device. An owner's page has no such posts. */
   let choiceRoom='';
   const hiddenHere=(id:string)=>!!choiceRoom&&localKeep.hidden(choiceRoom,id);
@@ -58,6 +68,7 @@ export function mountKeptPage(o:Options){
     replica?.close();replica=undefined;writer=undefined;link=undefined;
     if(alarm)clearTimeout(alarm);alarm=undefined;writing=false;buffer=new Map();
     journal?.close();journal=undefined;manifest=null;ctx=null;pageChanged=undefined;localLink=undefined;
+    clearTimeout(choiceAlarm);choiceAlarm=undefined;refreshChoices=undefined;
     if(keepScreen&&view)learn({kind:'waiting'});
     else{
       clearTimeout(expiry);expiry=undefined;clearTimeout(heldCheck);heldCheck=undefined;
@@ -78,7 +89,7 @@ export function mountKeptPage(o:Options){
       finally{if(active===controller){writing=false;schedule(buffer.size?1500:180);}}
     },delay);
   }
-  const mayKeepLive=(id:string)=>display.mayKeepLive(id)&&(!ownerScreen||!journal?.has(id));
+  const mayKeepLive=(id:string)=>!hiddenHere(id)&&display.mayKeepLive(id)&&(!ownerScreen||!journal?.has(id));
   const refreshHeldLayout=()=>o.preserveReading?o.preserveReading(refreshLiveNodes):refreshLiveNodes();
   function refreshLiveNodes(){
     if(!view)return;
@@ -129,8 +140,9 @@ export function mountKeptPage(o:Options){
     const active=()=>!signal.aborted&&currentPageConnection()===page&&o.valid();
     sessionId=crypto.randomUUID();lastCapture='';
     const keeper=keeperShell();
-    const persist=!!page.privateKey||keeper||o.storage();
-    const store=persist?await openKeptPageStore():createMemoryKeptPageStore();
+    const reader=!page.privateKey&&!keeper;
+    const persist=!reader||o.storage();
+    const store=persist?await openKeptPageStore(reader?()=>active()&&o.storage():undefined):createMemoryKeptPageStore();
     if(!active())return;
     if(persist&&!page.privateKey&&!keeper)lastGuestCopyRoom=page.roomId;
     const privateKey=page.privateKey;
@@ -157,55 +169,91 @@ export function mountKeptPage(o:Options){
           const local=await store.readPost(page.roomId,id);
           const bytes=local??(requested&&currentDisplay()?await boundReplica?.requestPost(id):null);
           return bytes&&await pageContentHash(bytes)===wanted.hash?bytes:null;
-        },after=>after.entries.some(e=>matches(e,wanted)));
+        },after=>!hiddenHere(id)&&after.entries.some(e=>matches(e,wanted)));
       },
       asset:(h,localOnly)=>readDisplayed(async()=>{
         const local=await store.readAsset(page.roomId,h);
         return local??(localOnly||!currentDisplay()?null:await boundReplica?.requestAsset(h))??null;
-      },after=>after.entries.some(e=>e.assets?.includes(h))),
+      },after=>after.entries.some(e=>!hiddenHere(e.id)&&e.assets?.includes(h))),
       assets:isOwner?undefined:(entry,signal)=>readDisplayed(
         async()=>await boundReplica?.requestAssets(entry.assets??[],signal)??null,
-        after=>after.entries.some(e=>matches(e,entry))),
+        after=>!hiddenHere(entry.id)&&after.entries.some(e=>matches(e,entry))),
       held:async hashes=>{const contents=await store.heldContent(page.roomId,hashes);return active()?contents:new Set<string>();},
       reachable:()=>!!boundReplica?.reachable(),
       async change(id,kind){await writer?.change({id,kind});await storage();},
       async budget(bytes){await store.setBudget(bytes);try{await writer?.enforceBudget();if(!isOwner)await store.fit?.(page.roomId);}finally{await storage();if(active())view?.availability();}}};
     shownFor=screenFor(page);ownerScreen=isOwner;
     // A reader in a browser chooses what stays on their own device. The apps made for keeping hold the whole page.
-    const room=page.roomId,ownChoices=persist&&!isOwner&&!keeper&&!!store.protect&&!!store.dropContent;
+    const room=page.roomId,ownChoices=reader&&!!store.protect&&!!store.dropContent;
     choiceRoom=ownChoices?room:'';
     const refs=(e:PageEntry)=>[e.hash,...(e.assets??[])];
     const protect=()=>{
-      if(!ownChoices||!manifest)return;
-      localKeep.prune(room,new Set(manifest.entries.map(e=>e.id)));
-      const kept=new Set(localKeep.keptIds(room));
-      store.protect!(room,manifest.entries.filter(e=>kept.has(e.id)).flatMap(refs));
+      if(!ownChoices||!manifest)return [];
+      const pinned=new Set<string>(),visible=new Set<string>(),removed=new Set<string>();
+      for(const e of manifest.entries){
+        const hidden=hiddenHere(e.id), kept=localKeep.kept(room,e.id);
+        for(const h of refs(e)){
+          (hidden?removed:visible).add(h);
+          if(persist&&kept&&!hidden)pinned.add(h);
+        }
+      }
+      for(const h of visible)removed.delete(h);
+      store.protect!(room,[...pinned],[...removed],()=>active()&&!choiceAlarm);
+      return [...removed];
     };
-    if(ownChoices)pageChanged=protect;
+    let choiceHead='';
+    if(ownChoices)pageChanged=()=>{
+      if(!manifest||manifest.hash===choiceHead)return;
+      choiceHead=manifest.hash;
+      try{localKeep.prune(room,new Set(manifest.entries.map(e=>e.id)));}catch(error){report(error);}
+      const removed=protect();
+      if(removed.length)void store.dropContent!(room,removed).then(storage).catch(report);
+    };
+    const syncChoices=async()=>{
+      if(!active())return;
+      const removed=protect();
+      boundReplica?.choicesChanged();
+      await Promise.all([view?.localChanged(),removed.length?store.dropContent!(room,removed):undefined]);
+      if(!active())return;
+      o.render();await storage();view?.availability();
+    };
+    if(ownChoices)refreshChoices=syncChoices;
     localLink=ownChoices?{
-      kept:id=>localKeep.kept(room,id),hidden:id=>localKeep.hidden(room,id),hiddenCount:()=>localKeep.hiddenCount(room),
+      kept:id=>persist&&localKeep.kept(room,id),hidden:id=>localKeep.hidden(room,id),hiddenCount:()=>localKeep.hiddenCount(room),
       async keep(entry,on){
+        if(on&&!persist){
+          if(!confirm('Turn on temporary browser copies to keep this post? The browser may also save other posts, clips and audio from the room.'))return;
+          if(!active())return;
+          const wasKept=localKeep.kept(room,entry.id);
+          localKeep.keep(room,entry.id,true);
+          if(!o.enableStorage?.()){
+            if(!wasKept)localKeep.keep(room,entry.id,false);
+            throw Error('Temporary browser copies could not be turned on. Use Viewing and data settings and try again.');
+          }
+          return;
+        }
         localKeep.keep(room,entry.id,on);protect();
+        boundReplica?.choicesChanged();
         await view?.localChanged();
         if(!on||!active())return;
-        // Fetch its words and files now, while someone who holds them is here.
-        const words=await link?.readPost(entry.id,true);
-        const files=entry.assets?.length?await link?.assets?.(entry,signal):[];
-        if(!active())return;
-        await storage();view?.availability();
-        if(!words||!files)view?.say('Kept here. Its file will be copied when someone with a copy is in the room.');
+        // Give this choice priority now and whenever a peer with a copy returns.
+        const hashes=refs(entry),held=await store.heldContent(room,hashes);
+        if(!active()||!localKeep.kept(room,entry.id))return;
+        if(hashes.some(h=>!held.has(h))){
+          view?.say('Marked to keep. Copying needs a device with the post and storage space here.');
+        }
       },
       async remove(entry){
-        localKeep.hide(room,entry.id);protect();
-        const others=new Set((manifest?.entries??[]).filter(e=>e.id!==entry.id&&!localKeep.hidden(room,e.id)).flatMap(refs));
-        await store.dropContent!(room,refs(entry).filter(hash=>!others.has(hash)));
-        if(!active())return;
-        await view?.localChanged();o.render();await storage();view?.availability();
-        view?.say('Removed from this device. It is still in the room for everyone else.');
+        localKeep.hide(room,entry.id);
+        await syncChoices();
+        if(active())view?.say('Removed from this device. It is still in the room for everyone else.');
       },
-      restore(){localKeep.restore(room);void view?.localChanged().catch(report);o.render();},
+      restore(){
+        try{localKeep.restore(room);}catch(error){report(error);}
+        void syncChoices().catch(report);
+      },
     }:undefined;
-    view??=createPageView({panel:isOwner||ownChoices||keeper,preserveReading:o.preserveReading,roomId:page.roomId,postLink:o.postLink,archiveOwnWords:o.archiveOwnWords,archiveSharedTarget:o.archiveSharedTarget,list:o.timeline,grid:o.grid,controls:o.controls,owner:isOwner,
+    view??=createPageView({panel:isOwner||ownChoices||keeper,storageEnabled:persist,preserveReading:o.preserveReading,roomId:page.roomId,postLink:o.postLink,archiveOwnWords:o.archiveOwnWords,archiveSharedTarget:o.archiveSharedTarget,list:o.timeline,grid:o.grid,controls:o.controls,owner:isOwner,
       currentDisplay:()=>!!link?.currentDisplay(),
       readPost:async(id,requested)=>await link?.readPost(id,requested)??null,
       asset:async(h,localOnly)=>await link?.asset(h,localOnly)??null,
@@ -230,8 +278,10 @@ export function mountKeptPage(o:Options){
     if(!active())return;
     boundReplica=replica=createKeptPageReplica({roomId:page.roomId,sourceKey:page.sourceKey,engine,store,readHead:head,
       current:active,send:o.send,canServe:()=>active()&&(isOwner||o.forwarding()),canReceive:()=>active(),
-      automaticAsset:ownChoices?entry=>localKeep.hidden(room,entry.id)?false:localKeep.kept(room,entry.id)?true:o.automaticAsset?.(entry)??true:o.automaticAsset,fullReplica:()=>isOwner||(keeper&&o.forwarding()),
-      changed:m=>{if(m&&active())visible(m);},
+      automaticAsset:o.automaticAsset,fullReplica:()=>isOwner||(keeper&&o.forwarding()),
+      keepEntry:ownChoices&&persist?entry=>localKeep.kept(room,entry.id):undefined,
+      skipEntry:ownChoices?entry=>localKeep.hidden(room,entry.id):undefined,
+      changed:m=>{if(m&&active()){visible(m);if(ownChoices)void storage().catch(report);}},
       unavailable:kind=>{if(active()&&!isOwner)learn({kind});},
       availabilityChanged:()=>{if(active())view?.availability();}});
     contributions=createPageContributions({roomId:page.roomId,engine,live:active,owner:()=>isOwner&&!!writer,ownerPeer:o.ownerPeer,send:o.send,asked:o.asked,answered:o.answered,add:post});
@@ -332,11 +382,14 @@ export function mountKeptPage(o:Options){
     accepts:()=>!!ctx&&!!contributions&&o.valid()&&(!!writer||!!o.ownerPeer()),
     decide:(key:string,add:boolean)=>contributions?.decide(key,add)??Promise.resolve(false),layout:refreshLiveNodes,stop,keepOnScreen,
     videoState:(id:string)=>view?.videoState(id),playVideo:(id:string)=>view?.playVideo(id)??false,
-    legacyCurrent:(id:string)=>display.newChat(id)||!!ctx?.privateKey&&!!journal&&!journal.has(id)||
-      link?.currentDisplay()===true&&display.includes(id),
-    allowsLegacyMedia:(roomId:string,id:string)=>ctx?.roomId===roomId&&o.valid()&&
+    legacyCurrent:(id:string)=>!hiddenHere(id)&&(display.newChat(id)||!!ctx?.privateKey&&!!journal&&!journal.has(id)||
+      link?.currentDisplay()===true&&display.includes(id)),
+    allowsLegacyMedia:(roomId:string,id:string)=>ctx?.roomId===roomId&&o.valid()&&!hiddenHere(id)&&
       (ctx.privateKey?!!journal&&!journal.has(id):link?.currentDisplay()===true&&display.includes(id)),
-    visibleReply:(e:FeedEntry)=>(!ctx&&!readerWaiting())||!e.parent||(ctx?.privateKey?!journal?.has(textPost(e).id):display.includes(textPost(e).id)||currentChat(e)),
+    visibleReply:(e:FeedEntry)=>{
+      const id=textPost(e).id;
+      return !hiddenHere(id)&&((!ctx&&!readerWaiting())||!e.parent||(ctx?.privateKey?!journal?.has(id):display.includes(id)||currentChat(e)));
+    },
     pause:()=>view?.pause(),syncSound:()=>view?.syncSound(),refresh:()=>replica?.refresh().catch(report),
     preferenceChanged(){const p=currentPageConnection();if(!p||p.privateKey||keeperShell())return;if(!o.storage()){void purgeGuest(p.roomId).catch(report);return;}stop();void activate(p).catch(report);}};
 }

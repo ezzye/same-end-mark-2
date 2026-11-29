@@ -22,5 +22,5 @@ export async function recoverKeptPageHead(store:KeptPageStore,roomId:string,sour
 /** Browser viewer opt-out. The caller distinguishes this viewer from an owner or attached native keeper. */
 export async function purgeKeptGuestCopy(roomId:string){
   if(!/^[A-Za-z0-9_-]{21}[AQgw]$/.test(roomId))throw Error('Invalid room');
-  await (await openKeptPageBackend()).purge(roomId);
+  await (await openKeptPageBackend()).purge(roomId,true);
 }

@@ -119,8 +119,7 @@ export function showKeeperRelease(area: HTMLElement | null, release: unknown, wh
   }
   area.replaceChildren(
     el("h3", "Same End on your own device"),
-    el("p", "An optional app for someone who wants their room kept for longer. It keeps the room and its posts on your own computer or phone " +
-      "and goes on serving them to the people in the room after you close the window. Share tabs in Chrome on a computer as usual. Nobody needs it to read or post."),
+    el("p", "A keeper serves the posts saved on your device to other people in the room. You can read and post from a browser."),
     ...code,
     ...downloads,
     ...(r.mac || r.windows ? [

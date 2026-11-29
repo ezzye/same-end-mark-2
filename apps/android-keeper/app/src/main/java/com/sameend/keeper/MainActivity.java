@@ -26,6 +26,7 @@ public class MainActivity extends Activity {
     private WebView page;
     private FrameLayout frame;
     private ValueCallback<Uri[]> picking;
+    private boolean resumed;
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
@@ -36,7 +37,8 @@ public class MainActivity extends Activity {
         if (page.getParent() instanceof ViewGroup) ((ViewGroup) page.getParent()).removeView(page);
         frame.addView(page, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         Rooms.outside = this::outside;
-        Rooms.whenKept = this::prepareToKeep;
+        Rooms.whenKept = () -> { if (resumed) prepareToKeep(); };
+        Rooms.whenKeepFailed = this::showKeepFailure;
         page.setWebChromeClient(new Chrome());
         String handed = getIntent() == null ? null : getIntent().getDataString();
         if (page.getUrl() == null) page.loadUrl(Policy.startUrl(handed, Rooms.home()));
@@ -61,7 +63,20 @@ public class MainActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        resumed = true;
         if (KeepService.keeping()) prepareToKeep();
+        showKeepFailure();
+    }
+
+    @Override protected void onPause() {
+        resumed = false;
+        super.onPause();
+    }
+
+    private void showKeepFailure() {
+        if (!resumed || !Rooms.takeKeepFailure()) return;
+        new AlertDialog.Builder(this).setTitle(R.string.keeping_failed_title)
+            .setMessage(R.string.keeping_failed_text).setPositiveButton(android.R.string.ok, null).show();
     }
 
     @Override protected void onDestroy() {

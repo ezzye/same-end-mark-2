@@ -40,8 +40,8 @@ test('Home can keep the exact existing Mac download during the handover to S3',(
 test('Home says what the app does and how to install it on a Mac and on Windows',()=>{
   const area=new Element('div');showKeeperRelease(area,release,false);
   assert.equal(area.hidden,false);
-  assert.match(area.text,/keeps the room and its posts on your own computer or phone/);
-  assert.match(area.text,/Nobody needs it to read or post/);
+  assert.match(area.text,/serves the posts saved on your device/);
+  assert.match(area.text,/read and post from a browser/);
   assert.match(area.text,/Download for Mac, version 0\.1\.4/);
   assert.match(area.text,/Download for Windows, version 0\.1\.3/);
   assert.deepEqual(area.all('a').map(a=>a.href),[release.mac.url,release.windows.url]);

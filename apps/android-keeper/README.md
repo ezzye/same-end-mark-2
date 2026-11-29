@@ -18,7 +18,13 @@ It does not start by itself after the phone restarts, and it has no updater. Hom
 
 ## Build
 
-Needs JDK 17 or newer, the Android SDK (platform 35, build-tools 35) and Gradle 8.11 or newer. Set `ANDROID_HOME`.
+Needs JDK 17 or newer, the Android SDK (platform 35, build-tools 35.0.0) and Gradle 8.11 or newer. Set `ANDROID_HOME`. The following versions were used on an Apple Silicon Mac for the build in this handoff:
+
+- Eclipse Temurin JDK 21.0.13.1+2; macOS AArch64 archive SHA-256 `48067f2b7c958ed104a9d8a5749be7d25220b0a356b4d2d1bcfaab3e16ad0b14`.
+- Gradle 8.14.3 binary distribution SHA-256 `bd71102213493060956ec229d946beee57158dbd89d0e62b91bca0fa2c5f3531`.
+- Android command-line tools for macOS ARM 15859902 SHA-256 `835b62a26162b229b441d1f6d4680383815a270809eb33522c0d480fa5002c4e`, SDK platform 35 and build-tools 35.0.0.
+
+Download the JDK from [Adoptium](https://adoptium.net/temurin/releases/), Gradle from [Gradle releases](https://gradle.org/releases/) and Android tools from [Android Developers](https://developer.android.com/studio#command-line-tools-only); verify the publisher's checksum for the exact archive and platform you use. Installing the Android SDK requires accepting its licence. The Gradle wrapper and dependency verification metadata are not included, and dependencies are fetched from Google and Maven Central; these instructions do not guarantee byte-for-byte reproducible builds.
 
 ```sh
 gradle testDebugUnitTest      # the link and message rules
@@ -29,7 +35,7 @@ A debug build is for trying on your own phone. It is signed with a throwaway key
 
 ## A release
 
-A release is signed with the owner's own key. Android accepts an update only when it is signed with the same key as the installed app, so **the key must be kept, backed up, and never committed**. Losing it means everyone uninstalls and starts again.
+A release is signed with its publisher's own key. Third-party builders must create and protect their own key; the official Same End key is private and is never needed to build the source. Android accepts an update only when it is signed with the same key as the installed app, so a third-party build cannot update the official app or vice versa. **Keep and back up your key, and never commit it or its passwords.** Losing it means users of your signed app must uninstall and start again.
 
 1. Once, make a key outside the repository: `keytool -genkeypair -v -keystore <somewhere safe>/same-end-android.jks -keyalg RSA -keysize 4096 -validity 10000 -alias sameend`.
 2. Beside this README, write `keystore.properties` (ignored by git) with `storeFile=<absolute path>`, `storePassword=…`, `keyAlias=sameend`, `keyPassword=…`.

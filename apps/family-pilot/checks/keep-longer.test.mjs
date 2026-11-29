@@ -16,7 +16,11 @@ const {createScreenAwake} = await load('screen-awake.ts');
 const {openKeptPageStore, readerVictims} = await load('kept-page-replica-store.ts');
 const {validKeeperRelease, showKeeperRelease, sourceUrl} = await load('keeper-release.ts');
 
-const memory = () => { const map = new Map(); return {getItem:key => map.get(key) ?? null, setItem:(key,value) => { map.set(key,String(value)); }, map}; };
+const memory = () => {
+  const map=new Map();
+  return {getItem:key=>map.get(key)??null,setItem:(key,value)=>{map.set(key,String(value));},
+    removeItem:key=>map.delete(key),key:i=>[...map.keys()][i]??null,get length(){return map.size;},map};
+};
 const roomA = 'A'.repeat(22), roomB = 'B'.repeat(22);
 
 test('a reader keeps and removes posts on their own device, and the choice outlasts the page', () => {
@@ -47,25 +51,61 @@ test('a post the owner removed needs no note on a reader\'s device', () => {
   keep.prune(roomA,new Set(['a','c']));
   assert.equal(changes,1,'nothing is written when nothing changed');
   keep.prune(roomA,new Set());
-  assert.doesNotMatch(store.map.get('same-end.local-keep.v1'),new RegExp(roomA),'a room with no choices left is not named');
+  assert.equal(store.map.size,0,'a room with no choices left is not named');
 });
 
-test('a reader\'s choices are bounded, survive a browser with no storage, and ignore damaged notes', () => {
-  const none = createLocalKeep(() => undefined);
-  none.keep(roomA,'a',true);
-  assert.equal(none.kept(roomA,'a'),true);
-  const throwing = createLocalKeep(() => ({getItem() { throw Error('blocked'); }, setItem() { throw Error('blocked'); }}));
-  throwing.hide(roomA,'a');
-  assert.equal(throwing.hidden(roomA,'a'),true);
-  const damaged = memory(); damaged.setItem('same-end.local-keep.v1','{"rooms":{"x":{"k":"no","h":[1,"ok"]}}}');
-  const read = createLocalKeep(() => damaged);
+test('new choices retain earlier pins and removals and report a real storage failure', () => {
+  const damaged=memory();
+  damaged.setItem('same-end.local-keep.v1','{"rooms":{"x":{"k":"no","h":[1,"ok"]}}}');
+  const read=createLocalKeep(()=>damaged);
   assert.deepEqual([...read.keptIds('x')],[]);
   assert.equal(read.hidden('x','ok'),true);
-  const full = memory(), many = createLocalKeep(() => full);
-  for (let i = 0; i < 450; i++) many.keep(roomA,'p' + i,true);
-  assert.equal(many.keptIds(roomA).length,400);
-  assert.equal(many.kept(roomA,'p0'),false);
-  assert.equal(many.kept(roomA,'p449'),true);
+  const none=createLocalKeep(()=>undefined);
+  assert.throws(()=>none.keep(roomA,'a',true),/could not save/);
+  assert.equal(none.kept(roomA,'a'),false);
+  const full=memory(),many=createLocalKeep(()=>full);
+  for(let i=0;i<450;i++)many.keep(roomA,'p'+i,true);
+  for(let i=0;i<450;i++)many.hide(roomA,'h'+i);
+  for(let i=0;i<45;i++)many.keep('room-'+i,'other',true);
+  assert.equal(many.keptIds(roomA).length,450);
+  assert.equal(many.hiddenCount(roomA),450);
+  assert.equal(many.kept(roomA,'p0'),true);
+  assert.equal(many.hidden(roomA,'h0'),true);
+  assert.equal(many.kept('room-0','other'),true);
+  full.setItem=()=>{throw Error('QuotaExceededError');};
+  assert.throws(()=>many.hide(roomA,'new'),/could not save/);
+  assert.equal(many.hidden(roomA,'new'),false);
+  assert.equal(many.kept(roomA,'p0'),true);
+});
+
+test('same-origin tabs keep independent writes and update choices from the latest storage event', t => {
+  const events=new EventTarget(),store=memory(),legacy='same-end.local-keep.v1';
+  store.setItem(legacy,JSON.stringify({rooms:{[roomA]:{k:['older-pin'],h:['older-remove']}}}));
+  const originalAdd=globalThis.addEventListener,originalRemove=globalThis.removeEventListener;
+  globalThis.addEventListener=events.addEventListener.bind(events);globalThis.removeEventListener=events.removeEventListener.bind(events);
+  t.after(()=>{
+    if(originalAdd)globalThis.addEventListener=originalAdd;else delete globalThis.addEventListener;
+    if(originalRemove)globalThis.removeEventListener=originalRemove;else delete globalThis.removeEventListener;
+  });
+  const first=createLocalKeep(()=>store),second=createLocalKeep(()=>store);
+  assert.equal(first.kept(roomA,'older-pin'),true);
+  assert.equal(first.hidden(roomA,'older-remove'),true);
+  const changed=[],stop=first.onChange((external,room)=>{if(external)changed.push(room);});
+  t.after(stop);
+  first.keep(roomA,'first',true);
+  second.hide(roomA,'second');
+  const key='same-end.local-keep.v2:'+JSON.stringify([roomA,'second']);
+  events.dispatchEvent(Object.assign(new Event('storage'),{key,storageArea:store,newValue:'k'}));
+  assert.equal(first.hidden(roomA,'second'),true,'the event payload can be stale');
+  assert.equal(first.kept(roomA,'first'),true);
+  assert.deepEqual(changed,[roomA]);
+  second.keep(roomA,'older-pin',false);
+  second.restore(roomA);
+  const third=createLocalKeep(()=>store);
+  assert.equal(third.kept(roomA,'first'),true,'the stale first tab write survives other tab changes');
+  assert.equal(third.kept(roomA,'older-pin'),false,'an old-format pin can be cleared');
+  assert.equal(third.hidden(roomA,'older-remove'),false,'an old-format remove can be restored');
+  assert.equal(third.hidden(roomA,'second'),false);
 });
 
 async function readerPage(entriesFor) {
@@ -92,6 +132,9 @@ test('a reader\'s device gives up the oldest files nobody kept: owner-kept after
   assert.deepEqual(readerVictims(page,sizes,new Set()),[hash.f1,hash.f3,hash.f2,hash.w1,hash.w2,hash.w3]);
   assert.deepEqual(readerVictims(page,sizes,new Set([hash.f1,hash.w1])),[hash.f3,hash.f2,hash.w2,hash.w3]);
   assert.deepEqual(readerVictims(page,{[hash.f3]:1},new Set()),[hash.f3],'only what this device holds can be given up');
+  const shared={...page,entries:page.entries.map((entry,i)=>i===0?{...entry,assets:[hash.f2,hash.w3,hash.f1]}:entry)};
+  assert.deepEqual(readerVictims(shared,sizes,new Set()),[hash.f1,hash.f3,hash.f2,hash.w1,hash.w2,hash.w3],
+    'a shared asset keeps the strongest signed retention priority');
 });
 
 test('something a reader asks for makes room for itself; a background copy never does; a kept file is never taken', async t => {
@@ -122,17 +165,26 @@ test('Remove takes a post\'s files off this device, and a lowered limit is met b
   await store.prepareReplica(sourceKey,page,page);
   for (const name of Object.keys(hash)) await store.putReplicaContent(roomId,page.hash,hash[name],bytes[name],true);
   assert.equal(await used(),33);
+  await store.dropContent(roomId,[hash.w3,hash.f3]);
+  assert.equal(await used(),33,'an owner or keeper cannot remove local content through the reader path');
+  await store.setBudget(base + 15);
+  await store.fit(roomId);
+  assert.equal(await used(),33,'a device that never set its own choices is left alone');
+  store.protect(roomId,[hash.f1],[hash.w3,hash.f3]);
   await store.dropContent(roomId,[hash.w3,hash.f3,'f'.repeat(64)]);
   assert.equal(await used(),22);
   assert.equal(await store.readAsset(roomId,hash.f3),null);
   assert.deepEqual(await store.readPage(roomId),page,'the page itself is untouched');
-  await store.setBudget(base + 15);
-  await store.fit(roomId);
-  assert.equal(await used(),22,'a device that never set its own choices is left alone');
-  store.protect(roomId,[hash.f1]);
+  await assert.rejects(store.putReplicaContent(roomId,page.hash,hash.f3,bytes.f3,true),/reader no longer wants/);
+  await assert.rejects(store.putReplicaContent(roomId,page.hash,hash.f3,bytes.f3),/reader no longer wants/);
+  await assert.rejects(store.putReplicaContent(roomId,page.hash,hash.f2,bytes.f2,false,true),/reader no longer wants/,
+    'an unpinned request cannot reclaim storage after the choice changed');
   await store.fit(roomId);
   assert.deepEqual(await store.heldContent(roomId),new Set([hash.w1,hash.w2,hash.f1]));
   await assert.rejects(store.dropContent('not a room',[hash.f1]),/Invalid room/);
+  store.protect(roomId,[hash.f1],[],()=>false);
+  await assert.rejects(store.putReplicaContent(roomId,page.hash,hash.f3,bytes.f3),/reader no longer wants/,
+    'a superseded browser reader cannot reclaim storage');
 });
 
 test('the Android app is recognised only by its own port, and its version by the name it adds', () => {
@@ -198,6 +250,23 @@ test('the screen is kept on only when asked, in a room, with Same End showing', 
   assert.equal(awake.holding(),false);
   box.checked = false; box.onchange(); await new Promise(setImmediate);
   assert.equal(store.map.get('same-end.stay-awake.v1'),'off');
+  assert.equal(status.textContent,'');
+});
+
+test('a released or late wake lock never leaves a reader seeing a false active status', async () => {
+  let answer, lost, releases = 0;
+  const locks = {request:() => new Promise(resolve => { answer = resolve; })};
+  const {box,status,awake} = awakeParts({locks,stored:'on'});
+  const sentinel = {async release() { releases++; },addEventListener(_type, callback) { lost = callback; }};
+  const first = awake.sync();
+  answer(sentinel); await first;
+  lost();
+  assert.equal(awake.holding(),false);
+  assert.match(status.textContent,/released/);
+  const second = awake.sync();
+  box.checked = false; box.onchange();
+  answer(sentinel); await second;
+  assert.equal(releases,1);
   assert.equal(status.textContent,'');
 });
 

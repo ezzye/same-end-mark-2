@@ -24,21 +24,30 @@ export function createScreenAwake(o:{
     if(!offered)return;
     const need=wanted&&o.inRoom()&&visible();
     if(!need){
-      const old=held;held=undefined;
+      const old=held;
+      held=undefined;
+      say(wanted?'The screen can stay on while you are in a room and Same End is visible.':'');
       if(old)await old.release().catch(()=>{});
-      say(wanted?'The screen will stay on while you are in a room and Same End is showing.':'');
       return;
     }
     if(held||asking)return;
     asking=true;
     try{
       const lock=await locks!.request('screen');
-      lock.addEventListener('release',()=>{if(held===lock)held=undefined});
+      if(!wanted||!o.inRoom()||!visible()){
+        await lock.release().catch(()=>{});
+        return;
+      }
       held=lock;
-      say('The screen is staying on. This room is kept for as long as Same End is showing.');
-      // The answer may have changed while the browser was asked.
-      if(!(wanted&&o.inRoom()&&visible())){held=undefined;await lock.release().catch(()=>{})}
-    }catch{say('This browser would not keep the screen on. A low battery setting can prevent it.')}
+      lock.addEventListener('release',()=>{
+        if(held!==lock)return;
+        held=undefined;
+        say('The browser released the screen. Turn the setting off and on to try again.');
+      });
+      say('The screen is staying on while Same End is visible.');
+    }catch{
+      if(wanted&&o.inRoom()&&visible())say('This browser would not keep the screen on. A low battery setting can prevent it.');
+    }
     finally{asking=false}
   }
   o.box.onchange=()=>{

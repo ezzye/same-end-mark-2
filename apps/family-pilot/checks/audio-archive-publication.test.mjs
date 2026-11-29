@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { build } from 'esbuild';
-import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { webcrypto } from 'node:crypto';
 globalThis.crypto ??= webcrypto;
-const source = '/Users/errolelliott/IdeaProjects/same-end-mark-2/.local/worktrees/same-end-adaptive-audio-20261109/apps/family-pilot/source-signature.mjs';
+const source = fileURLToPath(new URL('../source-signature.mjs', import.meta.url));
 const built = await build({ stdin: { contents: "export * from './src/audio-archive-publication';export * from './src/live-audio-rendition-contract'", resolveDir: process.cwd(), loader: 'ts' }, bundle: true, platform: 'node', format: 'esm', write: false, plugins: [{ name: 'signature', setup(b) { b.onResolve({ filter: /source-signature\.mjs$/ }, () => ({ path: source })); } }] });
 const a = await import('data:text/javascript;base64,' + Buffer.from(built.outputFiles[0].contents).toString('base64'));
 const group = { recordingId: 'R'.repeat(43), profile: 'aac96', epochId: 'R'.repeat(43) };

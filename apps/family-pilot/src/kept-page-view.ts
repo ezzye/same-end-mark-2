@@ -13,7 +13,7 @@ type Action='keep'|'unkeep'|'remove'|'session';
 type Options=SavedShareHooks & {roomId:string;
  list:HTMLElement; controls:HTMLElement; owner:boolean; grid:GridView;
  /** Whether to show what this device holds against its limit. A reader whose browser keeps nothing has no use for it. */
- panel?:boolean; preserveReading?:(change:()=>void)=>void;currentDisplay?:()=>boolean;
+ panel?:boolean; storageEnabled?:boolean; preserveReading?:(change:()=>void)=>void;currentDisplay?:()=>boolean;
  readPost:(id:string,requested:boolean)=>Promise<Uint8Array|null>;asset:(hash:string,localOnly?:boolean)=>Promise<Uint8Array|null>;
  /** All the parts of one file, in order, or null when some part cannot be had. */
  assets?:(entry:PageEntry,signal:AbortSignal)=>Promise<Uint8Array[]|null>;
@@ -96,9 +96,10 @@ export function createPageView(o:Options) {
  const limit=el('label','Limit in GB '),input=el('input');input.type='number';input.min='0.001';input.max='1000';input.step='any';input.value='5';limit.append(input);
  const save=button('Save limit',()=>{const value=input.valueAsNumber;if(!input.reportValidity()||!Number.isFinite(value))return;execute(()=>o.budget(Math.round(value*1e9)));});
  const about=el('p',o.owner?'When the limit is reached, the oldest posts you have not kept make way, pictures and clips first. Kept posts are never taken.'
-   :'When the limit is reached, the oldest posts you have not kept here make way. This changes your device only.');about.className='small';
+   :o.local?'When the limit is reached, the oldest posts you have not kept here make way. This changes your device only.'
+   :'When the limit is reached, the app pauses copying new posts until there is space.');about.className='small';
  const restore=button('',()=>o.local?.restore());restore.hidden=true;
- settings.append(summary,usage,limit,save,about,restore);o.controls.replaceChildren(...(o.panel??o.owner?[settings]:[]),status);o.controls.hidden=false;
+ settings.append(summary,...(o.storageEnabled===false?[el('p','Temporary browser copies are off. Use Keep on a post to turn them on.'),restore]:[usage,limit,save,about,restore]));o.controls.replaceChildren(...(o.panel??o.owner?[settings]:[]),status);o.controls.hidden=false;
  if(o.owner||o.local)o.list.setAttribute?.('data-post-tools','');
  function removedHere(){
    const count=o.local?.hiddenCount()??0;

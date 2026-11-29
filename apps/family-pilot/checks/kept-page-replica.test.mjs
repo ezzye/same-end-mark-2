@@ -17,8 +17,8 @@ async function owner(){
   return {source,roomId,sign};
 }
 const hash=(bytes,algo)=>createHash(algo).update(bytes).digest('hex');
+globalThis.indexedDB=indexedDB;globalThis.IDBKeyRange=IDBKeyRange;
 test('willing IDB replica resumes sparse bytes, hides removals before next copy, and CAS recovery confirms exact successor',async()=>{
-  globalThis.indexedDB=indexedDB;globalThis.IDBKeyRange=IDBKeyRange;
   const {source,roomId,sign}=await owner(),store=await openKeptPageStore();
   const a=text('retained'),b=text('removed'),ha=await auth.pageContentHash(a),hb=await auth.pageContentHash(b);
   const e=(id,h)=>({id,kind:'text',hash:h,kept:false,sessionId:null});
@@ -33,6 +33,27 @@ test('willing IDB replica resumes sparse bytes, hides removals before next copy,
   let published=0;
   await recoverKeptPageHead(store,roomId,source,async()=>first,async p=>{published++;return p;});assert.equal(published,1);
   await purgeKeptGuestCopy(roomId);assert.equal(await reopened.readPage(roomId),null);assert.equal((await reopened.status()).usedBytes,0);
+});
+test('a guest can resume after opting back in without reviving an owner-deleted copy',async()=>{
+  const {source,roomId,sign}=await owner();
+  const normal=await openKeptPageStore();
+  let consent=true;
+  const reader=await openKeptPageStore(()=>consent);
+  const bytes=text('a post to keep'),hash=await auth.pageContentHash(bytes);
+  const page=await sign([{id:'post:1',kind:'text',hash,kept:false,sessionId:null}]);
+  await reader.prepareReplica(source,page,page);
+  await reader.putReplicaContent(roomId,page.hash,hash,bytes);
+  await purgeKeptGuestCopy(roomId);
+  assert.equal(await reader.readPost(roomId,'post:1'),null);
+  await assert.rejects(normal.prepareReplica(source,page,page),/room has been deleted/);
+  consent=false;
+  await assert.rejects(reader.prepareReplica(source,page,page),/room has been deleted/);
+  consent=true;
+  await reader.prepareReplica(source,page,page);
+  await reader.putReplicaContent(roomId,page.hash,hash,bytes);
+  assert.deepEqual(await reader.readPost(roomId,'post:1'),bytes);
+  await normal.purgeRoom(roomId);
+  await assert.rejects(reader.prepareReplica(source,page,page),/room has been deleted/);
 });
 test('two peers show newer text before video, reuse photos across heads, load selected assets, and stop serving on consent change',async t=>{
   const {source,roomId,sign}=await owner(),a=createMemoryKeptPageStore(),b=createMemoryKeptPageStore();
@@ -109,22 +130,36 @@ async function readerAndOwner(t,options={}){
     return next;
   }
   const first=await publish(options.first.map(([id,words])=>note(id,words)));
-  for(const [id,other,store] of [['a','b',a],['b','a',b]])replicas[id]=createKeptPageReplica({
+  const connect=(id,other,store)=>createKeptPageReplica({
     roomId,sourceKey:source,store,engine:engine(id),current:()=>true,canReceive:()=>true,canServe:()=>id==='a',holdMs:options.holdMs,
     readHead:async()=>id==='b'?readerHead():headFor(published),
     unavailable:kind=>{if(id==='b')options.onUnavailable?.(kind);},
     send(_peer,raw){if(reachable)later(()=>replicas[other].receive(id,raw));return true;},
     changed(page){if(id==='b'){const last=shown.at(-1),now=page?page.revision:null;if(last!==now&&(shown.length||now!==null))shown.push(now);}}});
+  replicas.a=connect('a','b',a);
+  replicas.b=connect('b','a',b);
   t.after(()=>{for(const r of Object.values(replicas))r.close();for(const job of jobs)clearTimeout(job);});
   replicas.a.ready('b');replicas.b.ready('a');
   await until(()=>shown.at(-1)===first.revision);
   return {
     note,publish,headFor,first,shown,reader:replicas.b,store:b,roomId,
+    restartReader(store){
+      replicas.b.close();
+      replicas.b=connect('b','a',store);
+      replicas.b.ready('a');
+    },
     cut(){reachable=false;},restore(){reachable=true;},
     setHead(head){readerHead=()=>head;},
     failHead(error){readerHead=()=>{throw error;};},
   };
 }
+test('a reader changing storage can get the signed page again over the existing connection',async t=>{
+  const f=await readerAndOwner(t,{first:[['post','a post to keep']]});
+  const newStore=createMemoryKeptPageStore();
+  f.restartReader(newStore);
+  await until(async()=>!!await newStore.readPost(f.roomId,'post'));
+  assert.deepEqual(await newStore.readPost(f.roomId,'post'),text('a post to keep'));
+});
 test('authority loss reports waiting before the old display deadline and definitive loss reports gone',async t=>{
   const events=[];
   const f=await readerAndOwner(t,{first:[['a','last good text']],holdMs:800,onUnavailable:kind=>events.push(kind)});
@@ -296,8 +331,8 @@ test('an in-flight local post read loses authority when the coordinator accepts 
 });
 
 // A page with a picture, a sound file and a video, held by its owner and opened by a reader on another computer.
-async function mediaPage(t,{wire=(read=>read()),budget,missing=()=>false,backup=false,automaticAsset}={}){
-  const {source,roomId,sign}=await owner(),a=createMemoryKeptPageStore(),b=createMemoryKeptPageStore();
+async function mediaPage(t,{wire=(read=>read()),budget,missing=()=>false,backup=false,automaticAsset,readerStore,keepEntry,skipEntry}={}){
+  const {source,roomId,sign}=await owner(),a=createMemoryKeptPageStore(),b=readerStore??createMemoryKeptPageStore();
   if(budget)await b.setBudget(budget);
   const file=(fill,size)=>{const bytes=new Uint8Array(size).fill(fill);return {bytes,hash:hash(bytes,'sha256')};};
   const files={photo:[file(1,90_000)],audio:[file(2,200_000),file(3,60_000)],clip:[file(4,256*1024),file(5,256*1024),file(6,120_000)]};
@@ -325,7 +360,7 @@ async function mediaPage(t,{wire=(read=>read()),budget,missing=()=>false,backup=
       return (await replicas[other].loadObject(d.infoHash,id)).bytes;}});};
   for(const [id,store] of [['a',a],['b',b],...(backup?[['c',relay]]:[])]){
     engines[id]=engine(id);
-    replicas[id]=createKeptPageReplica({roomId,sourceKey:source,store,engine:wire(()=>engines[id]),current:()=>true,canReceive:()=>id==='b',canServe:()=>id!=='b',automaticAsset,
+    replicas[id]=createKeptPageReplica({roomId,sourceKey:source,store,engine:wire(()=>engines[id]),current:()=>true,canReceive:()=>id==='b',canServe:()=>id!=='b',automaticAsset,keepEntry:id==='b'?keepEntry:undefined,skipEntry:id==='b'?skipEntry:undefined,
       readHead:async()=>({roomId,sourceKey:source,hash:page.hash,revision:page.revision}),
       send(peer,raw){later(()=>replicas[peer].receive(id,raw));return true;},changed(){}});
   }
@@ -333,7 +368,10 @@ async function mediaPage(t,{wire=(read=>read()),budget,missing=()=>false,backup=
   replicas.a.ready('b');replicas.b.ready('a');
   if(backup){replicas.c.ready('b');replicas.b.ready('c');}
   const every=Object.values(files).flat().map(f=>f.hash);
-  return {files,every,reader:replicas.b,store:b,roomId,reconnectOwner(){engines.a.closed=true;engines.a=engine('a');}};
+  return {files,every,page,reader:replicas.b,store:b,roomId,
+    disconnectPeers(){replicas.b.forget('a');replicas.a.forget('b');},
+    reconnectPeers(){replicas.a.ready('b');replicas.b.ready('a');},
+    reconnectOwner(){engines.a.closed=true;engines.a=engine('a');}};
 }
 test('everything on the page reaches a reader in the end: pictures, then sound, then video, without being asked for',async t=>{
   const f=await mediaPage(t);
@@ -386,6 +424,44 @@ test('an oversized audio part is skipped while a smaller one that fits still arr
   assert.equal(await f.store.hasContent(f.roomId,f.files.photo[0].hash),true);
   assert.equal(await f.store.hasContent(f.roomId,f.files.audio[0].hash),false);
   assert.deepEqual(await f.reader.requestAsset(f.files.clip[0].hash),f.files.clip[0].bytes);
+});
+
+test('a saved Keep copies pinned media when a supplier returns to a full reader, and local Remove blocks retries',async t=>{
+  const store=await openKeptPageStore();
+  let pinned=false,removed=false;
+  const f=await mediaPage(t,{readerStore:store,automaticAsset:e=>e.kind==='audio',
+    keepEntry:e=>pinned&&e.kind==='photo',skipEntry:e=>removed&&e.kind==='photo'});
+  const {roomId,files,reader,page}=f, [largeAudio,smallAudio]=files.audio, photo=files.photo[0];
+  const photoEntry=page.entries.find(e=>e.kind==='photo');
+  t.after(()=>store.purgeRoom(roomId));
+  await until(async()=>await store.hasContent(roomId,largeAudio.hash)&&await store.hasContent(roomId,smallAudio.hash));
+  assert.equal(await store.hasContent(roomId,photo.hash),false);
+  await store.setBudget((await store.status()).usedBytes);
+  assert.equal((await store.status()).freeBytes,0);
+  f.disconnectPeers();
+  pinned=true;
+  const hashes=[photoEntry.hash,photo.hash];
+  store.protect(roomId,hashes);
+  reader.choicesChanged();
+  assert.equal(await store.hasContent(roomId,photo.hash),false);
+  f.reconnectPeers();
+  await until(()=>store.hasContent(roomId,photo.hash));
+  assert.deepEqual(await store.readAsset(roomId,photo.hash),photo.bytes);
+  assert.equal(await store.hasContent(roomId,largeAudio.hash),false,'the pin took priority over cached unkept media');
+  pinned=false;removed=true;
+  store.protect(roomId,[],hashes);
+  reader.choicesChanged();
+  await store.dropContent(roomId,hashes);
+  await reader.refresh();
+  assert.equal(await reader.requestAsset(photo.hash),null);
+  assert.equal(await reader.requestPost(photoEntry.id),null);
+  assert.equal(await store.hasContent(roomId,photo.hash),false);
+  assert.equal(await store.hasContent(roomId,photoEntry.hash),false);
+  removed=false;
+  store.protect(roomId,[]);
+  reader.choicesChanged();
+  await until(()=>store.hasContent(roomId,photoEntry.hash));
+  assert.deepEqual(await reader.requestAsset(photo.hash),photo.bytes);
 });
 
 test('turning off automatic video keeps it on demand while other media arrives',async t=>{

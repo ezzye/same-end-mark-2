@@ -287,6 +287,12 @@ if(forwardingControl){
  }catch{/* Keep the current choice when storage is unavailable. */}
 }
 const selectedForwarding=()=>forwardingControl?.checked ?? true;
+const shellKeeping=createShellKeeping();
+function updateAndroidKeeping(){
+ if(!androidShell())return;
+ const page=currentPageConnection();
+ shellKeeping.tell(!!page&&(!!page.privateKey||selectedForwarding()),$('unified-room-name')?.textContent?.trim()||'');
+}
 forwardingControl?.addEventListener('change',()=>{
  try{localStorage.setItem(forwardingPreference,forwardingControl.checked?'on':'off');}catch{/* This tab still respects the choice. */}
  archiveSession?.forwardingChanged();
@@ -3088,7 +3094,7 @@ const appTabs = createAppTabs({
  peopleLabel:()=>$('room-people').textContent||'', resumeRoom:()=>homeBrowser.resume(),
 });
 const chatPrivacy=bindChatPrivacyNotice($<HTMLDetailsElement>('home-chat-privacy'),$<HTMLDetailsElement>('composer-chat-privacy'));
-const setUnifiedRoomName=(name:string)=>{reportRoomName=name;roomShell.name(name)};
+const setUnifiedRoomName=(name:string)=>{reportRoomName=name;roomShell.name(name);updateAndroidKeeping()};
 let authenticatedRoomTitle=false;
 function message(text:string,error=false){const e=$('message');e.textContent=text;e.classList.toggle('hidden',!text);e.classList.toggle('error',error)}
 function failure(error:unknown){lastError=error instanceof Error?error.message:'The operation failed';message(lastError,true)}
@@ -4781,19 +4787,9 @@ const reporter=createReporter({dialog:$<HTMLDialogElement>('report-dialog'),head
 const ownerPage=createOwnerPage({dialog:$<HTMLDialogElement>('owner-dialog'),form:$<HTMLFormElement>('owner-form'),key:$<HTMLInputElement>('owner-key'),status:$('owner-status'),
  body:$('owner-body'),reports:$('owner-reports'),rooms:$('owner-rooms'),keys:$('owner-keys'),close:$<HTMLButtonElement>('owner-close'),request:directoryRequest,
  when:at=>sayWhen(at,timeZone.zone())});
-// Keeping for longer (ADR-125): the Android app is told when a room is being kept, and a phone's browser can hold its screen on.
-const shellKeeping=createShellKeeping();
 const screenAwake=createScreenAwake({box:$<HTMLInputElement>('stay-awake'),row:$('stay-awake-row'),status:$('stay-awake-status'),
  inRoom:()=>!!currentPageConnection(),offered:!androidShell()});
-let shellTitleTimer:ReturnType<typeof setTimeout>|undefined;
-onPageConnection(page=>{
- // The phone keeps a room when it owns it or passes it on. Only reading one is not keeping it.
- const tell=()=>{const now=currentPageConnection();shellKeeping.tell(!!now&&(!!now.privateKey||selectedForwarding()),$('unified-room-name')?.textContent?.trim()||'')};
- clearTimeout(shellTitleTimer);tell();
- // The room's name arrives a moment after the connection.
- if(page&&androidShell())shellTitleTimer=setTimeout(tell,4000);
- void screenAwake.sync();
-});
+onPageConnection(()=>{updateAndroidKeeping();void screenAwake.sync()});
 globalThis.addEventListener?.('same-end-shell-stop',()=>{void leave().catch(failure)});
 const sitePages=createSitePages({pages:{about:$<HTMLDialogElement>('about-dialog'),rules:$<HTMLDialogElement>('rules-dialog'),apps:$<HTMLDialogElement>('apps-dialog')},openOwner:()=>ownerPage.open(),
  ownerLink:$('owner-open'),reportRoom:$<HTMLButtonElement>('report-room'),
@@ -5045,7 +5041,14 @@ keptPage=mountKeptPage({
  postLink:(room,ref,signal)=>makeDirectRoomLink(room,signal,ref),
  archiveOwnWords:e=>feed.entries.some(row=>row.own&&e.id==='text:'+(row.author||'room')+':'+row.id),
  archiveSharedTarget:()=>archiveSharedTarget,
- forwarding:selectedForwarding,storage:()=>storagePreference.desired,valid:()=>localSocialPlaybackCurrent(),localKeep:createLocalKeep(),
+ forwarding:selectedForwarding,storage:()=>storagePreference.desired,
+ enableStorage:()=>{
+   if(!storageOptIn||storageOptIn.disabled)return false;
+   storageOptIn.checked=true;
+   storageOptIn.dispatchEvent(new Event('change'));
+   return storagePreference.desired;
+ },
+ valid:()=>localSocialPlaybackCurrent(),localKeep:createLocalKeep(),
  automaticAsset:entry=>{
    if(entry.kind==='clip')return streamVideoAuto.checked&&(!keyMomentsOnly()||currentKeyMomentClips().has(entry.id.slice('clip:'.length)));
    if(entry.kind==='photo'||entry.kind==='image')return feedGrid.autoPictures()&&$<HTMLInputElement>('clip-pictures-auto').checked;
@@ -5093,5 +5096,5 @@ for(const player of [clipVideo,clipAudio,liveAudio,alternateLiveAudio])player.ad
  // A rejected or background play during a peer read does not cancel the viewer's queued tap.
  if(!player.paused&&savedPlaying)keptPage?.pause();
 });
-forwardingControl?.addEventListener('change',()=>keptPage?.refresh());
+forwardingControl?.addEventListener('change',()=>{updateAndroidKeeping();keptPage?.refresh()});
 storageOptIn?.addEventListener('change',()=>keptPage?.preferenceChanged());

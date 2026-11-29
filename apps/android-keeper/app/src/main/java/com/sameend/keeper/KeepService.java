@@ -24,21 +24,35 @@ public class KeepService extends Service {
     private static final String KEEP = "com.sameend.keeper.KEEP", STOP = "com.sameend.keeper.STOP", USER_STOP = "com.sameend.keeper.USER_STOP";
     private static final int NOTE = 1;
     private static volatile boolean keeping;
+    // All requests and service callbacks run on Android's main thread.
+    private static boolean requested;
     private PowerManager.WakeLock awake;
     private WifiManager.WifiLock wifi;
 
     static boolean keeping() { return keeping; }
 
     static void keep(Context app, String title) {
+        requested = true;
         try {
             app.startForegroundService(new Intent(app, KeepService.class).setAction(KEEP).putExtra("title", title));
         } catch (RuntimeException refused) {
-            // Android refuses a start from the background. The room is kept from the next time the app is opened.
+            requested = false;
+            Rooms.keepFailed();
         }
     }
 
     static void stop(Context app) {
-        if (keeping) app.startService(new Intent(app, KeepService.class).setAction(STOP));
+        boolean wasRequested = requested || keeping;
+        requested = false;
+        Rooms.clearKeepFailure();
+        if (wasRequested) {
+            try {
+                app.startService(new Intent(app, KeepService.class).setAction(STOP));
+            } catch (RuntimeException refused) {
+                // A pending KEEP checks requested before acquiring any locks.
+                app.stopService(new Intent(app, KeepService.class));
+            }
+        }
     }
 
     @Override public IBinder onBind(Intent intent) { return null; }
@@ -46,28 +60,46 @@ public class KeepService extends Service {
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         String action = intent == null ? STOP : intent.getAction();
         if (KEEP.equals(action)) {
-            Notification note = note(intent.getStringExtra("title"));
+            if (!requested) { stopSelfResult(startId); return START_NOT_STICKY; }
             try {
+                Notification note = note(intent.getStringExtra("title"));
                 ServiceCompat.startForeground(this, NOTE, note,
                     Build.VERSION.SDK_INT >= 34 ? ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE : 0);
+                hold();
+                keeping = true;
             } catch (RuntimeException refused) {
-                stopSelf();
+                requested = false;
+                keeping = false;
+                release();
+                ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE);
+                stopSelfResult(startId);
+                Rooms.keepFailed();
                 return START_NOT_STICKY;
             }
-            keeping = true;
-            hold();
+            Rooms.keepStarted();
         } else {
-            if (USER_STOP.equals(action)) Rooms.leaveRoom();
+            if (USER_STOP.equals(action)) {
+                requested = false;
+                Rooms.clearKeepFailure();
+                Rooms.leaveRoom();
+            } else if (requested) {
+                // A newer KEEP supersedes this queued STOP.
+                return START_NOT_STICKY;
+            }
             release();
             keeping = false;
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE);
-            stopSelf();
+            stopSelfResult(startId);
         }
         // If Android ends the app the page is gone with it, so there is nothing to restart for.
         return START_NOT_STICKY;
     }
 
     @Override public void onDestroy() {
+        if (requested && keeping) {
+            requested = false;
+            Rooms.keepFailed();
+        }
         release();
         keeping = false;
         super.onDestroy();

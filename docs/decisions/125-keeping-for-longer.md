@@ -10,7 +10,7 @@
   - Keep notes the post in this browser, fetches its words and files while someone who holds them is here, and has it copied later if nobody is. A file kept here is never given up to make room.
   - Remove takes the post's files off this device, hides the post here, and stops it being copied again. The room is unchanged for everyone else. "Show the posts I removed from this device", under Storage on this device, brings them back.
   - The owner's signed list still decides what is in the room. A post the owner removes goes from every device, kept or not, and its note is dropped.
-  - These choices are kept in the browser's own storage under one key, for at most 40 rooms and 400 posts a room, and are sent nowhere.
+  - These choices are kept per post in the browser's own storage and sent nowhere. Tabs in that browser share those choices. If browser storage is full, Same End reports that it could not save a new choice and leaves existing choices in place. A reader who has turned off temporary copies can still Remove a post. Keep asks before turning temporary copies back on and explains that the browser may then save other room posts and media.
 - **The limit.** "Page storage" is now "Storage on this device", shown to owners and readers: what is used against the limit, and the limit itself, 5 GB to begin with. For a reader, something they ask for (Keep, or playing a clip) now makes room for itself by giving up the oldest files nobody kept here: files of posts the owner did not keep first, the owner's kept posts next, words last. A copy made in the background still never pushes anything out; it stops at the limit. Lowering the limit thins a reader's copy in the same order.
 - **Keep a room for longer** is one page, opened from People, About and the room start panel. It says what keeps a room (a device that holds it, switched on and connected), what Keep and Remove do, and offers each published app.
 - **A phone's browser** can be asked to keep its screen on while in a room (`src/screen-awake.ts`, the Screen Wake Lock API). A phone stops a page soon after the screen goes off, so this is the only way a phone without the app keeps a room: on screen, on a charger.
@@ -26,7 +26,7 @@
 ## What this does not do
 
 - A reader's Keep is not a promise that a post lasts. It lasts on that device for as long as the owner leaves it on the page and the browser keeps its storage.
-- A reader's Remove deletes nothing from anyone else's device, and does not stop that reader being sent the post's few words again.
+- A reader's Remove applies to that device. If another visible post uses the same file, that visible post keeps access to it.
 - Background copying does not make room for new posts on a reader's device that is at its limit. The reader raises the limit, removes posts, or keeps the ones that matter.
 - The Android app does not start by itself after the phone restarts, has no update of its own beyond the note on Home, and is not in Google Play.
 - Nothing here stores anything on the site.

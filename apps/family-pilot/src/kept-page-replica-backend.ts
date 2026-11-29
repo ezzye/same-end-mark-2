@@ -1,13 +1,13 @@
 import type {PageManifest} from '../page-manifest.mjs';
-export type ArchiveRoom={page:PageManifest|null;source:string;sizes:Record<string,number>;deleted?:true};
+export type ArchiveRoom={page:PageManifest|null;source:string;sizes:Record<string,number>;deleted?:true;ownerDeleted?:true};
 type Settings={budget:number;used:number};
 type Edit={put(h:string,b:Uint8Array):void;drop(h:string):void;save(r:ArchiveRoom):void};
 type Change<T>=(room:ArchiveRoom,settings:Settings,io:Edit)=>T;
 export interface ArchiveBackend {
   room(id:string):Promise<ArchiveRoom|undefined>;bytes(id:string,h:string):Promise<Uint8Array|undefined>;
   list():Promise<Settings&{rooms:ArchiveRoom[]}>;budget(n:number):Promise<void>;
-  change<T>(id:string,fn:Change<T>):Promise<T>;
-  purge(id:string):Promise<void>;
+  change<T>(id:string,fn:Change<T>,resumeGuest?:()=>boolean):Promise<T>;
+  purge(id:string,guest?:boolean):Promise<void>;
 }
 const empty=():ArchiveRoom=>({source:'',page:null,sizes:{}});
 const size=(r:ArchiveRoom)=>Object.values(r.sizes).reduce((a,b)=>a+b,0);
@@ -36,18 +36,20 @@ async function connect():Promise<ArchiveBackend>{
       const tx=db.transaction('settings','readwrite'),done=completed(tx),st=tx.objectStore('settings');
       const get=st.get(1);get.onsuccess=()=>st.put({...get.result??initial(),budget:n},1);await done;
     },
-    async purge(id){
+    async purge(id,guest=false){
       const tx=db.transaction(['rooms','bytes','settings'],'readwrite'),done=completed(tx);
       const rooms=tx.objectStore('rooms'),settings=tx.objectStore('settings'),bytes=tx.objectStore('bytes');
       const room=rooms.get(id),config=settings.get(1);
       config.onsuccess=()=>{
         const s:Settings=config.result??initial();
-        bytes.delete(IDBKeyRange.bound([id],[id,[]]));rooms.put({...empty(),deleted:true},id);
-        settings.put({...s,used:s.used-size(room.result??empty())},1);
+        const old:ArchiveRoom=room.result??empty();
+        bytes.delete(IDBKeyRange.bound([id],[id,[]]));
+        rooms.put({...empty(),deleted:true,...(!guest||old.ownerDeleted?{ownerDeleted:true}:{})},id);
+        settings.put({...s,used:s.used-size(old)},1);
       };
       await done;
     },
-    async change<T>(id:string,fn:Change<T>){
+    async change<T>(id:string,fn:Change<T>,resumeGuest?:()=>boolean){
       const tx=db.transaction(['rooms','bytes','settings'],'readwrite'),done=completed(tx);
       const rooms=tx.objectStore('rooms'),bytes=tx.objectStore('bytes'),settings=tx.objectStore('settings');
       const roomRequest=rooms.get(id),settingsRequest=settings.get(1);
@@ -56,7 +58,7 @@ async function connect():Promise<ArchiveBackend>{
       settingsRequest.onsuccess=()=>{
         try{
           const room:ArchiveRoom=roomRequest.result??empty(),s:Settings=settingsRequest.result??initial();
-          if(room.deleted)throw Error('This room has been deleted.');
+          if(room.deleted&&(room.ownerDeleted||!resumeGuest?.()))throw Error('This room has been deleted.');
           result=fn(room,s,{put:(h,b)=>{bytes.put(b,[id,h]);},drop:h=>{bytes.delete([id,h]);},
             save:r=>{rooms.put(r,id);settings.put({...s,used:s.used+size(r)-size(room)},1);}});
         }catch(e){error=e;tx.abort();}
@@ -70,10 +72,14 @@ export function memoryKeptPageBackend():ArchiveBackend {
   let settings={used:0,budget:64*1024*1024};
   return {async room(id){return structuredClone(rooms.get(id));},async bytes(id,h){return objects.get(id+h)?.slice();},
     async list(){return {...settings,rooms:[...rooms.values()].map(r=>structuredClone(r))};},async budget(n){settings.budget=n;},
-    async purge(id){const r=rooms.get(id);if(r){for(const h of Object.keys(r.sizes))objects.delete(id+h);settings.used-=size(r);}rooms.set(id,{...empty(),deleted:true});},
-    async change(id,fn){
+    async purge(id,guest=false){
+      const r=rooms.get(id);
+      if(r){for(const h of Object.keys(r.sizes))objects.delete(id+h);settings.used-=size(r);}
+      rooms.set(id,{...empty(),deleted:true,...(!guest||r?.ownerDeleted?{ownerDeleted:true}:{})});
+    },
+    async change(id,fn,resumeGuest){
       const old=rooms.get(id)??empty();
-      if(old.deleted)throw Error('This room has been deleted.');
+      if(old.deleted&&(old.ownerDeleted||!resumeGuest?.()))throw Error('This room has been deleted.');
       return fn(old,settings,{put:(h,b)=>{objects.set(id+h,b.slice());},drop:h=>{objects.delete(id+h);},
         save:r=>{settings={...settings,used:settings.used+size(r)-size(old)};rooms.set(id,structuredClone(r));}});
     }};
