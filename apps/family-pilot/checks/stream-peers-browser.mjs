@@ -45,7 +45,7 @@ const server = createServer((req, res) => {
 });
 await new Promise((done, fail) => server.once('error', fail).listen(0, '127.0.0.1', done));
 const origin = `http://127.0.0.1:${server.address().port}`;
-let browser;
+let browser, browserServer;
 async function open(id, publicKey) {
   const context = await browser.newContext(),
     page = await context.newPage();
@@ -221,7 +221,7 @@ const evidence = {
   checks: {},
 };
 try {
-  browser = await chromium.launch({
+  browserServer = await chromium.launchServer({
     executablePath,
     headless: true,
     args: [
@@ -230,6 +230,7 @@ try {
       '--disable-renderer-backgrounding',
     ],
   });
+  browser = await chromium.connect(browserServer.wsEndpoint());
   evidence.browser = browser.version();
   const key = await open('host', '');
   for (const id of ['a', 'b', 'leaving', 'receiver']) {
@@ -320,10 +321,6 @@ try {
     assert(evidence.hostWire.LIVE_HEAD.maxBytes <= 4096, 'steady signed heads fit in 4 KiB');
   }
   assert.deepEqual(errors, []);
-  evidence.passed = true;
-  console.log(JSON.stringify(evidence, null, 2));
-  if (process.env.PILOT_REPORT)
-    await writeFile(process.env.PILOT_REPORT, JSON.stringify(evidence, null, 2) + '\n', { mode: 0o600 });
 } catch (error) {
   const states = {};
   for (const [id, { page }] of peers) {
@@ -339,6 +336,37 @@ try {
   console.error(JSON.stringify({ errors, states }, null, 2));
   throw error;
 } finally {
-  if (browser) await browser.close();
-  await new Promise((resolve) => server.close(resolve));
+  try {
+    if (browserServer) {
+      const child = browserServer.process();
+      // This process belongs to the isolated fixture. Reap it if Chrome stalls
+      // while draining WebRTC handles during graceful shutdown.
+      const exited = new Promise((done, fail) => {
+        if (child.exitCode !== null || child.signalCode !== null) return done();
+        child.once('exit', done);
+        child.once('error', fail);
+      });
+      const reap = setTimeout(() => {
+        if (child.exitCode === null && child.signalCode === null) void browserServer.kill();
+      }, 10000);
+      try {
+        void browserServer.close().catch(() => {});
+        await exited;
+        evidence.browserClosed = true;
+      } finally {
+        clearTimeout(reap);
+      }
+    }
+  } finally {
+    const stopped = new Promise((done) => server.close(done));
+    server.closeAllConnections();
+    await stopped;
+  }
 }
+evidence.passed = true;
+console.log(JSON.stringify(evidence, null, 2));
+if (process.env.PILOT_REPORT) {
+  await writeFile(process.env.PILOT_REPORT, JSON.stringify(evidence, null, 2) + '\n', { mode: 0o600 });
+}
+// Playwright's remote transport can outlive a reaped Chrome process. Both owned servers are closed.
+process.exit(0);
