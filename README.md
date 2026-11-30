@@ -16,6 +16,16 @@ The product priorities remain continuous audio unless continuous video is sustai
 
 **Keeping from Android is now available.** Open **People → Keep a room for longer** for the signed Android 0.1.1 download and checksum. Friends still join in a browser. The [release evidence and setup](https://github.com/ezzye/same-end-source/releases/tag/keeper-android-v0.1.1) cover one Pixel with unrestricted battery use, including screen-off and overnight recovery; an initial morning clip timeout and later successful retries are recorded. They do not qualify every Android device or network.
 
+## See Same End in action
+
+[![Watch the Same End introduction on YouTube](https://i.ytimg.com/vi/TZ5GrksnnpQ/hqdefault.jpg)](https://www.youtube.com/watch?v=TZ5GrksnnpQ)
+
+**[Watch the Same End introduction on YouTube](https://www.youtube.com/watch?v=TZ5GrksnnpQ)**
+
+Try [Same End](https://www.sameend.com/): start a room, share a browser tab and tell your friends what you’re watching. We’d love your feedback: what worked, what could be better, and what are you watching? [Share feedback in the public source repository](https://github.com/ezzye/same-end-source/issues/new).
+
+Music: [“Everybody Knows” by Ezzye](https://soundcloud.com/ezzye-1/everybody-knows). Explore the [public source](https://github.com/ezzye/same-end-source).
+
 ## Inside the guide
 
 | Topic | What you’ll learn |
