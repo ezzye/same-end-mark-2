@@ -2,6 +2,7 @@ package com.sameend.keeper;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.KeyguardManager;
 import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
@@ -12,7 +13,6 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.PowerManager;
 import android.provider.Settings;
-import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.webkit.PermissionRequest;
 import android.webkit.ValueCallback;
@@ -26,7 +26,7 @@ public class MainActivity extends Activity {
     private WebView page;
     private FrameLayout frame;
     private ValueCallback<Uri[]> picking;
-    private boolean resumed;
+    private boolean resumed, started;
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
@@ -34,10 +34,12 @@ public class MainActivity extends Activity {
         setContentView(frame);
         keepClearOfBars();
         page = Rooms.on(this);
-        if (page.getParent() instanceof ViewGroup) ((ViewGroup) page.getParent()).removeView(page);
-        frame.addView(page, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        if (screenAvailable() || page.getParent() == null) Rooms.showOnScreen(this, frame);
         Rooms.outside = this::outside;
-        Rooms.whenKept = () -> { if (resumed) prepareToKeep(); };
+        Rooms.whenKept = () -> {
+            if (!started || !screenAvailable()) Rooms.showInBackground(this);
+            else if (resumed) prepareToKeep();
+        };
         Rooms.whenKeepFailed = this::showKeepFailure;
         page.setWebChromeClient(new Chrome());
         String handed = getIntent() == null ? null : getIntent().getDataString();
@@ -61,10 +63,23 @@ public class MainActivity extends Activity {
         if (handed != null && Policy.sameSite(handed, Rooms.home())) page.loadUrl(handed.trim());
     }
 
+    private boolean screenAvailable() {
+        return getSystemService(PowerManager.class).isInteractive() &&
+            !getSystemService(KeyguardManager.class).isKeyguardLocked();
+    }
+
+    @Override protected void onStart() {
+        super.onStart();
+        started = true;
+    }
+
     @Override protected void onResume() {
         super.onResume();
         resumed = true;
-        if (KeepService.keeping()) prepareToKeep();
+        if (screenAvailable()) {
+            Rooms.showOnScreen(this, frame);
+            if (KeepService.keeping()) prepareToKeep();
+        }
         showKeepFailure();
     }
 
@@ -77,6 +92,17 @@ public class MainActivity extends Activity {
         if (!resumed || !Rooms.takeKeepFailure()) return;
         new AlertDialog.Builder(this).setTitle(R.string.keeping_failed_title)
             .setMessage(R.string.keeping_failed_text).setPositiveButton(android.R.string.ok, null).show();
+    }
+
+    @Override protected void onStop() {
+        started = false;
+        Rooms.showInBackground(this);
+        super.onStop();
+    }
+
+    @Override public void onWindowFocusChanged(boolean focused) {
+        super.onWindowFocusChanged(focused);
+        if (focused && resumed && page != null && screenAvailable()) Rooms.showOnScreen(this, frame);
     }
 
     @Override protected void onDestroy() {

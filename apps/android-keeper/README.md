@@ -7,9 +7,9 @@ It is a shell around the web app, like `apps/room-keeper`, and not a second clie
 ## What it does
 
 - **One window.** It loads `https://www.sameend.com/` and nothing else. Other https links open in the person's browser after a press. Every other scheme is refused (`Policy.java`).
-- **Keeping.** The page says `keep:` and the room's name when it is in a room, and `stop` when it leaves. The app starts or stops `KeepService`, which shows "Keeping “name”", and holds a wake lock and a Wi-Fi lock. The messages are accepted only from Same End's origin, in the main frame (`Rooms.java`).
+- **Keeping.** The page says `keep:` and the room's name when it is in a room, and `stop` when it leaves. The app starts or stops `KeepService`, which shows "Keeping “name”", and holds a partial wake lock. On Android versions before 14 it also requests the legacy Wi-Fi lock. The messages are accepted only from Same End's origin, in the main frame (`Rooms.java`).
 - **Stop keeping**, on the notification, asks the page to leave its room.
-- **The page outlives the screen.** The WebView belongs to the process, not the activity, so closing the screen or swiping the app away does not end a kept room. The notification is the way back in and the way to stop.
+- **The page outlives the screen.** The WebView belongs to the process, not the activity, so the keeper can continue without its activity. When the physical display is off, the app moves its WebView into a tiny private display to keep WebRTC signalling responsive. The display renders only the keeper’s own window and immediately discards its frames. The notification is the way back in and the way to stop.
 - **The first time a room is kept** it asks for the notification permission (Android 13 and later) and offers the setting that lets it run without battery limits.
 - **Storage.** Keys, the nickname and kept posts live in the window's own storage inside the app. They are excluded from cloud backup and device transfer. Uninstalling the app, or clearing its data, loses them.
 - **No capture.** Camera, microphone and screen requests are refused. Sharing a tab stays in Chrome on a computer.
@@ -44,7 +44,7 @@ A release is signed with its publisher's own key. Third-party builders must crea
 
 ## Before it is published: the run on a real phone
 
-None of this has been run on a device. Do it with the exact file to be published, and record the phone, its Android version, the file's SHA-256 and what happened.
+Use the exact file to be published and record the phone, Android version, file SHA-256 and test outcomes. See the GitHub release for the published build’s acceptance evidence.
 
 1. Install the file. Open Same End, pick a nickname, open your room from its private invitation under Your lasting pages with **Keep this room in this app**.
 2. The notification "Keeping “your room”" appears. Allow notifications and the battery setting when asked.

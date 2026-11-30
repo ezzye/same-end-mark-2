@@ -15,7 +15,7 @@ export type KeeperRelease = {
  * Where anyone can read the code and build the apps for themselves. It stays empty until the repository is public;
  * the pages say "open source" only when this is set.
  */
-export const sourceUrl: string | null = null;
+export const sourceUrl: string | null = "https://github.com/ezzye/same-end-source";
 
 export const keeperRelease: KeeperRelease | null = {
   mac: {
@@ -23,6 +23,12 @@ export const keeperRelease: KeeperRelease | null = {
     url: s3Downloads + "Same-End-Room-Keeper-0.1.2-mac-arm64.dmg",
     sha256: "9632d9fdfa85a469ca877a90e0a8e0d67080910e7ad79b3c6efd3f787afde785",
     signing: "ad-hoc",
+  },
+  android: {
+    version: "0.1.1",
+    url: s3Downloads + "Same-End-Room-Keeper-0.1.1-android.apk",
+    sha256: "9fd6733122235df3ecfc5bdab34becfd2f1342d0a1726a6ecddb9bf5a8514a45",
+    signing: "own-key",
   },
 };
 

@@ -9,6 +9,7 @@ import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
+import android.widget.FrameLayout;
 import android.webkit.WebViewClient;
 
 import androidx.webkit.WebViewCompat;
@@ -22,6 +23,7 @@ import java.util.Collections;
  */
 final class Rooms {
     private static WebView page;
+    private static RoomWindow background;
     private static MutableContextWrapper holder;
     /** Set by the screen while there is one: how an outside link is opened, and what to ask when a room starts being kept. */
     static Outside outside;
@@ -76,10 +78,34 @@ final class Rooms {
 
     /** The screen has gone. The page stays, belonging to the app alone. */
     static void off(Context screen) {
-        if (holder != null && holder.getBaseContext() == screen) holder.setBaseContext(screen.getApplicationContext());
+        if (holder == null || holder.getBaseContext() != screen) return;
+        holder.setBaseContext(screen.getApplicationContext());
         outside = null;
         whenKept = null;
         whenKeepFailed = null;
+    }
+
+    static void showOnScreen(Context screen, FrameLayout frame) {
+        if (page == null || holder.getBaseContext() != screen) return;
+        closeBackground();
+        RoomWindow.move(page, frame);
+    }
+
+    static void showInBackground(Context screen) {
+        if (!KeepService.keeping() || page == null || background != null || holder.getBaseContext() != screen) return;
+        Context app = screen.getApplicationContext();
+        try {
+            background = RoomWindow.open(app, page);
+        } catch (RuntimeException unavailable) {
+            KeepService.stop(app);
+            keepFailed();
+        }
+    }
+
+    static void closeBackground() {
+        RoomWindow closed = background;
+        background = null;
+        if (closed != null) closed.close();
     }
 
     static void keepStarted() {
@@ -100,8 +126,12 @@ final class Rooms {
     }
 
     /** Stop keeping was pressed on the notification: ask the page to leave its room. */
-    static void leaveRoom() {
-        if (page != null) page.evaluateJavascript("window.dispatchEvent(new Event('same-end-shell-stop'))", null);
+    static void leaveRoom(Runnable complete) {
+        if (page == null) {
+            complete.run();
+            return;
+        }
+        page.evaluateJavascript("window.dispatchEvent(new Event('same-end-shell-stop'))", ignored -> complete.run());
     }
 
     /**

@@ -311,7 +311,7 @@ test('the Android app is offered only as its exact, owner-signed file', () => {
 
 test('an unsigned Mac build comes with the steps to open it, for someone who trusts it', t => {
   globalThis.document = {createElement:tag => new Element(tag)}; t.after(() => { delete globalThis.document; });
-  const area = new Element('div'); showKeeperRelease(area,release,false);
+  const area = new Element('div'); showKeeperRelease(area,release,{source:null});
   assert.equal(area.hidden,false);
   assert.match(area.text,/not signed with an Apple developer certificate/);
   assert.match(area.text,/Go on only if you trust it and downloaded it from this page/);
@@ -329,12 +329,12 @@ test('an unsigned Mac build comes with the steps to open it, for someone who tru
 
 test('the pages say open source only once there is public code to point to', t => {
   globalThis.document = {createElement:tag => new Element(tag)}; t.after(() => { delete globalThis.document; });
-  assert.equal(sourceUrl,null,'set this when the repository has been checked and made public');
-  const quiet = new Element('div'); showKeeperRelease(quiet,release,{});
+  assert.equal(sourceUrl,'https://github.com/ezzye/same-end-source');
+  const quiet = new Element('div'); showKeeperRelease(quiet,release,{source:null});
   assert.doesNotMatch(quiet.text,/open source/i);
-  const open = new Element('div'); showKeeperRelease(open,release,{source:'https://github.com/example/same-end'});
+  const open = new Element('div'); showKeeperRelease(open,release,{});
   assert.match(open.text,/Same End is open source\. Anyone can read the code and build these apps for themselves/);
-  assert.equal(open.all('a')[0].href,'https://github.com/example/same-end');
+  assert.equal(open.all('a')[0].href,sourceUrl);
   for (const bad of ['http://github.com/example/same-end','https://example.org/code','javascript:alert(1)','https://github.com/example']) {
     const area = new Element('div'); showKeeperRelease(area,release,{source:bad});
     assert.doesNotMatch(area.text,/open source/i);
