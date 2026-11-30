@@ -34,6 +34,10 @@ const sharerKbit = Number(arg('sharer-kbit', '0')),
 const late = (arg('late', '') || '').match(/^(\d+)@(\d+)$/),
   cut = (arg('cut', '') || '').match(/^(sharer|viewer-\d+)@(\d+)-(\d+)$/);
 const leave = (arg('leave', '') || '').match(/^(viewer-\d+)@(\d+)$/);
+// --hide viewer-1@60-90 puts that person's page out of sight for those seconds, as another tab in front would.
+const hide = (arg('hide', '') || '').match(/^(sharer|viewer-\d+)@(\d+)-(\d+)$/);
+// --press viewer-1=words presses that choice whenever the card is offered (sound, words or wait).
+const press = Object.fromEntries((arg('press', '') || '').split(',').filter(Boolean).map((x) => x.split('=')));
 // --clips off | video-off | pictures-off: viewers join with those automatic choices for posts switched off.
 const clipsMode = arg('clips', 'on'),
   clipsOff = clipsMode !== 'on';
@@ -175,6 +179,13 @@ const sample = async () => {
     suppliers: player?.suppliers ?? null,
     advice: player?.qualityAdvice ?? null,
     networkPaused: player?.networkPaused ?? null,
+    breakMode: player?.breakMode ?? null,
+    away: player?.away ?? null,
+    warned: player?.warning ?? null,
+    surpriseStops: player?.surpriseStops ?? null,
+    card: document.querySelector('#room-live-break')?.hidden === false ? document.querySelector('#room-live-break-title')?.textContent : '',
+    returnOffered: document.querySelector('#room-live-return')?.hidden === false,
+    statusText: document.querySelector('#room-live-status')?.textContent ?? '',
     fromHost: hook?.receivedFromHost ?? 0,
     fromViewers: hook?.receivedFromViewers ?? 0,
     posts: [...document.querySelectorAll('[data-entry-type]')].reduce(
@@ -286,6 +297,14 @@ async function open(id, kbit) {
   );
   contexts.push(context);
   await context.addInitScript(shape, stopDuringTransfer && id === 'sharer');
+  // Every page in the bench counts as in sight unless --hide says otherwise: a headless page may report itself hidden.
+  await context.addInitScript(() => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => (window.__labHidden ? 'hidden' : 'visible') });
+    window.__setHidden = (value) => {
+      window.__labHidden = value;
+      document.dispatchEvent(new Event('visibilitychange'));
+    };
+  });
   // Chrome on Linux encodes H.264 in software at Baseline profile only, and the app asks for High and checks that
   // it got it. LAB_BASELINE=1 relabels what the encoder returns so the bench can run there. The Mac needs neither shim.
   if (id === 'sharer' && process.env.LAB_BASELINE === '1')
@@ -534,6 +553,7 @@ try {
   for (const id of Object.keys(joinedAt)) joinedAt[id] = began; // viewers already in the room count from when the picture began
   let lateDone = !late,
     cutOn = false,
+    hideOn = false,
     left = false;
   for (let second = 0; second < seconds; second++) {
     const tick = began + (second + 1) * 1000;
@@ -549,6 +569,18 @@ try {
         await pages[cut[1]]?.evaluate((k) => window.__setUplink(k), inside ? 1 : usual);
       }
     }
+    if (hide) {
+      const inside = second >= Number(hide[2]) && second < Number(hide[3]);
+      if (inside !== hideOn) {
+        hideOn = inside;
+        await pages[hide[1]]?.evaluate((v) => window.__setHidden(v), inside);
+      }
+    }
+    for (const [id, choice] of Object.entries(press))
+      await pages[id]?.evaluate((c) => {
+        const card = document.getElementById('room-live-break');
+        if (card && !card.hidden) document.getElementById('room-live-break-' + c)?.click();
+      }, choice);
     if (leave && !left && second >= Number(leave[2])) {
       left = true;
       await pages[leave[1]]?.context().close();
@@ -786,6 +818,15 @@ for (const [id, person] of Object.entries(result.people)) {
     decodedAudioBytes: lastSample.decodedAudio,
     buttonStates: [...new Set(s.map((x) => x.state))],
     toldSlow: s.some((x) => x.advice === 'lower-quality'),
+    // What the viewer was offered: seconds with the choice on screen, seconds on sound or words, seconds out of sight,
+    // stops that came without a warning, and seconds with the picture stopped and nothing on screen to say why.
+    secondsChoosing: s.filter((x) => x.card).length,
+    secondsOnBreak: s.filter((x) => (x.breakMode === 'sound' || x.breakMode === 'words') && !x.away).length,
+    secondsAway: s.filter((x) => x.away).length,
+    secondsReturnOffered: s.filter((x) => x.returnOffered).length,
+    secondsWarned: s.filter((x) => x.warned).length,
+    surpriseStops: lastSample.surpriseStops,
+    cards: [...new Set(s.map((x) => x.card).filter(Boolean))],
     networkPaused: s.some((x) => x.networkPaused),
     framesDecoded: lastSample.frames,
   };

@@ -14,7 +14,7 @@ import {build} from 'esbuild';
 export async function loadStreamModules(){
   const bundled=await build({stdin:{contents:`
     export * from './src/streaming-config';export * from './src/delay-ladder';export * from './src/stream-readiness';
-    export * from './src/have-map';export * from './src/live-swarm';export * from './src/neighbour-choice';export * from './src/serve-order';`,resolveDir:process.cwd(),loader:'ts'},
+    export * from './src/have-map';export * from './src/live-swarm';export * from './src/neighbour-choice';export * from './src/serve-order';export * from './src/grant-order';`,resolveDir:process.cwd(),loader:'ts'},
     bundle:true,platform:'node',format:'esm',write:false,logLevel:'silent'});
   return import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64'));
 }
@@ -29,10 +29,14 @@ const gone=(why)=>Object.assign(Error(why),{gone:true});
 
 /**
  * people: [{id, device:'laptop'|'phone', upBps, downBps, joinAt?, leaveAt?, serves?, dip?:{everyMs,forMs,downBps}}]
- * strategy: 'swarm' is the new scheduler; 'one-at-a-time' is how a live cast fetches today (app.ts processMedia).
+ * strategy: 'swarm' is the scheduler in src/live-swarm.ts, where each viewer asks for what it wants; 'grant' is
+ * src/grant-order.ts, where whoever has upload free offers it and the receiver chooses the fragment;
+ * 'one-at-a-time' is how a live cast fetched before either.
  */
-export async function simulate({modules,config,seed=1,seconds=180,strategy='swarm',video,people,source={upBps:2_000_000},lossRate=0,latencyMs=40}){
-  const {createLiveSwarm,parallelRequests,createHaveMap,createDelayLadder,createStepAdvisor,streamButton,createDeliveryMeter,streamBitsPerSecond,chooseNeighbours,answerNeighbour,roomFor,neighbourLimit,nextToServe,sharerShouldDefer}=modules;
+export async function simulate({modules,config,seed=1,seconds=180,strategy='swarm',video,people,source={upBps:2_000_000},lossRate=0,latencyMs=40,trial:asked={}}){
+  // What the search settled on for 'grant'. Each can be overridden to see what it is worth.
+  const trial=strategy==='grant'?{startFrom:'edge',rare:1,startSkip:6000,fillUpload:3,...asked}:asked;
+  const {createLiveSwarm,parallelRequests,createHaveMap,createDelayLadder,createStepAdvisor,streamButton,createDeliveryMeter,streamBitsPerSecond,chooseNeighbours,answerNeighbour,roomFor,neighbourLimit,chooseGrant,chooseRequest,nextToServe,sharerShouldDefer}=modules;
   const rand=random(seed),fragMs=config.fragmentSeconds*1000,endAt=seconds*1000;
   let t=0,order=0;
   const events=[];
@@ -48,6 +52,7 @@ export async function simulate({modules,config,seed=1,seconds=180,strategy='swar
   const nodes=new Map(),transfers=new Set();
   // Today's cast has no sending queue: everyone who asks is sent to at once.
   const serveAtOnce=strategy==='swarm'?config.swarm.serveAtOnce:Infinity;
+  const grants=strategy==='grant',managed=strategy!=='one-at-a-time';
   const published=[];                                   // sequence -> bytes, as the sharer makes them
   const sizeOf=(node)=>Math.round(streamBitsPerSecond(config,node.device,video)*config.fragmentSeconds/8);
   const downNow=(node)=>node.dip&&t>=(node.dip.fromMs??0)&&(t-(node.dip.fromMs??0))%node.dip.everyMs<node.dip.forMs?node.dip.downBps:node.downBps;
@@ -56,17 +61,22 @@ export async function simulate({modules,config,seed=1,seconds=180,strategy='swar
     const up=tr.from.upBps/Math.max(1,tr.from.sending.size),down=downNow(tr.to)/Math.max(1,tr.to.receiving.size);
     return Math.min(up,down)/8/1000;                    // bytes per millisecond
   }
+  function account(tr){
+    if(!tr.flowing)return;
+    const bytes=Math.min(tr.left,Math.max(0,tr.rate*(t-tr.since)));
+    tr.left-=bytes;tr.from.wireBytes+=bytes;tr.since=t;
+  }
   function retime(node){
     for(const tr of [...node.sending,...node.receiving]){
       if(!tr.flowing)continue;
-      tr.left-=tr.rate*(t-tr.since);tr.since=t;tr.rate=rate(tr);
+      account(tr);tr.rate=rate(tr);
       tr.cancel?.();
       tr.cancel=at(tr.rate>0?Math.max(0,tr.left)/tr.rate:1e12,()=>finish(tr));
     }
   }
   function close(tr){
     if(!transfers.delete(tr))return false;
-    tr.cancel?.();tr.from.sending.delete(tr);tr.to.receiving.delete(tr);
+    account(tr);tr.cancel?.();tr.from.sending.delete(tr);tr.to.receiving.delete(tr);
     const waiting=tr.from.queue.indexOf(tr);
     if(waiting>=0)tr.from.queue.splice(waiting,1);
     // A place to send has come free: the next person waiting gets it.
@@ -112,9 +122,63 @@ export async function simulate({modules,config,seed=1,seconds=180,strategy='swar
     });
   }
 
+  // ---- strategy 'grant': the sender offers a place, the receiver chooses the fragment (src/grant-order.ts) ----
+  const slots=(node)=>{
+    const base=trial.slots??1;
+    if(!trial.fillUpload)return base;
+    // A receiver on a slow connection cannot take all this sender can give: open another place.
+    let used=0;for(const tr of node.sending)used+=tr.rate*8000;
+    return node.sending.size>=base&&used<node.upBps*0.8?Math.min(node.sending.size+1,trial.fillUpload):base;
+  };
+  function kick(node){
+    if(!grants||node.kicked||!node.present)return;
+    node.kicked=true;at(0,()=>{node.kicked=false;offer(node);});
+  }
+  function offer(node){
+    if(!node.present||!node.serves)return;
+    while(node.sending.size+node.pending<slots(node)){
+      const neighbours=[];let wake=Infinity;
+      for(const id of node.neighbours){
+        const n=nodes.get(id);
+        if(!n?.present||n===sharer||node.sendingTo.has(id))continue;
+        const until=node.declined.get(id);
+        if(until!==undefined){if(until>t){wake=Math.min(wake,until-t);continue;}node.declined.delete(id);}
+        const base=node.baseSeen.get(id);
+        if(base===undefined)continue;
+        const lacks=[];for(const seq of node.held.keys())if(seq>=base&&!node.have.has(id,seq))lacks.push(seq);
+        lacks.sort((a,b)=>a-b);
+        const urgent=node.urgentSeen.get(id);
+        neighbours.push({id,spreads:n.serves,capacity:n.serves?(trial.equalCapacity?1:n.upBps/reference.bits):0,lacks,urgent:urgent!==undefined&&node.held.has(urgent)?urgent:undefined,given:node.given.get(id)??0});
+      }
+      const grant=chooseGrant({sharer:node===sharer,others:Math.max(1,[...nodes.values()].filter(n=>n.present&&n!==sharer).length-1),neighbours,fresh:seq=>!node.spread.has(seq),holders:trial.rare===undefined?undefined:seq=>node.have.holders(seq,node.neighbours).length,rare:trial.rare,random:rand});
+      if(!grant){if(wake<Infinity)at(wake+1,()=>kick(node));return;}
+      const to=nodes.get(grant.id);
+      node.pending++;node.sendingTo.add(to.id);
+      at(latencyMs,()=>{
+        const seq=to.present&&node.present?to.pick(node,grant.sequences):undefined;
+        const first=seq!==undefined&&node===sharer&&to.serves&&!node.spread.has(seq);
+        if(first){node.spread.set(seq,t);node.given.set(to.id,(node.given.get(to.id)??0)+1);}
+        // A first copy that never arrives was not a first copy: the fragment is still the sharer's to spread.
+        const undo=()=>{if(first&&!to.held.has(seq)){node.spread.delete(seq);node.given.set(to.id,Math.max(0,(node.given.get(to.id)??1)-1));}};
+        at(latencyMs,()=>{
+          node.pending--;
+          if(seq===undefined||!node.present||!to.present||!node.held.has(seq)){
+            undo();node.sendingTo.delete(to.id);to.flight?.delete(seq);node.declined.set(to.id,t+(trial.declineMs??400));kick(node);return;
+          }
+          const bytes=published[seq],began=t;
+          const done=()=>{node.sendingTo.delete(to.id);to.flight.delete(seq);kick(node);kick(to);};
+          const tr={peer:to.id,fragment:String(seq),askedAt:t,serves:to.serves,urgent:false,from:node,to,bytes,left:bytes,rate:0,since:t,flowing:false,
+            ok:()=>{done();to.receive(seq,node.id,began);},no:()=>{undo();done();},failAt:rand()<lossRate?rand():undefined};
+          if(tr.failAt!==undefined)tr.left=bytes*tr.failAt;
+          transfers.add(tr);begin(tr);
+        });
+      });
+    }
+  }
+
   function link(a,b){a.neighbours.add(b.id);b.neighbours.add(a.id);}
   function unlink(a,b){
-    for(const [x,y] of [[a,b],[b,a]]){x.neighbours.delete(y.id);x.have?.forget(y.id);x.swarm?.wake();}
+    for(const [x,y] of [[a,b],[b,a]]){x.neighbours.delete(y.id);x.have?.forget(y.id);x.baseSeen?.delete(y.id);x.urgentSeen?.delete(y.id);x.swarm?.wake();}
   }
   const counted=(ids)=>[...ids].map(id=>{
     const n=nodes.get(id);
@@ -139,7 +203,8 @@ export async function simulate({modules,config,seed=1,seconds=180,strategy='swar
       // New neighbours tell each other what they already hold, and the newest fragment they know of.
       for(const [x,y] of [[node,n],[n,node]])at(latencyMs,()=>{
         if(!x.present||!y.present)return;
-        if(x.serves&&x.held.size){const seqs=[...x.held.keys()];y.have?.note(x.id,Math.max(Math.min(...seqs),Math.max(...seqs)-500),Math.max(...seqs));}
+        if(grants){if(x.base!==undefined)y.baseSeen.set(x.id,x.base);kick(y);}
+        if((x.serves||grants)&&x.held.size){const seqs=[...x.held.keys()];y.have?.note(x.id,Math.max(Math.min(...seqs),Math.max(...seqs)-500),Math.max(...seqs));}
         if(x.newest>=0)hear(y,x.newest);
         y.swarm?.wake();
       });
@@ -155,21 +220,23 @@ export async function simulate({modules,config,seed=1,seconds=180,strategy='swar
   function hold(node,seq){
     node.held.set(seq,published[seq]);node.cacheBytes+=published[seq];
     node.peakCache=Math.max(node.peakCache,node.cacheBytes);
-    if(node.serves)for(const id of node.neighbours)at(latencyMs,()=>{const n=nodes.get(id);if(n?.present){n.have?.note(node.id,seq);n.swarm?.wake();}});
+    if(node.serves||grants)for(const id of node.neighbours)at(latencyMs,()=>{const n=nodes.get(id);if(n?.present){n.have?.note(node.id,seq);n.swarm?.wake();if(grants)kick(n);}});
+    if(grants)kick(node);
   }
   function leave(node){
     if(!node.present)return;
     node.present=false;node.leftAt=t;node.swarm?.close();node.stopped=true;
     for(const tr of [...node.sending,...node.receiving,...node.queue])if(close(tr))tr.no(gone('left'));
-    for(const id of node.neighbours){const n=nodes.get(id);n.neighbours.delete(node.id);n.have?.forget(node.id);n.swarm?.wake();}
+    for(const id of node.neighbours){const n=nodes.get(id);n.neighbours.delete(node.id);n.have?.forget(node.id);n.baseSeen?.delete(node.id);n.urgentSeen?.delete(node.id);n.sendingTo?.delete(node.id);n.swarm?.wake();kick(n);}
     node.neighbours.clear();
   }
 
   // The sharer.
   const sharer={id:SOURCE,device:'laptop',present:true,serves:true,upBps:source.upBps,downBps:1e9,neighbours:new Set(),
-    sending:new Set(),receiving:new Set(),queue:[],sent:new Map(),spread:new Map(),held:new Map(),cacheBytes:0,peakCache:0,sentBytes:0,newest:-1,joinedAt:0,heardAt:0};
+    sending:new Set(),receiving:new Set(),queue:[],sent:new Map(),spread:new Map(),held:new Map(),cacheBytes:0,peakCache:0,sentBytes:0,wireBytes:0,newest:-1,joinedAt:0,heardAt:0,
+    pending:0,sendingTo:new Set(),declined:new Map(),given:new Map(),baseSeen:new Map(),urgentSeen:new Map(),have:grants?createHaveMap():undefined};
   nodes.set(SOURCE,sharer);
-  const reference={device:'laptop'};
+  const reference={device:'laptop'};reference.bits=streamBitsPerSecond(config,'laptop',video);
   const publish=()=>{
     const seq=published.length;
     published.push(sizeOf(reference));
@@ -182,7 +249,8 @@ export async function simulate({modules,config,seed=1,seconds=180,strategy='swar
 
   function viewer(spec){
     const node={id:spec.id,device:spec.device??'laptop',present:false,serves:spec.serves!==false,upBps:spec.upBps,downBps:spec.downBps,dip:spec.dip,
-      neighbours:new Set(),sending:new Set(),receiving:new Set(),queue:[],sent:new Map(),spread:new Map(),held:new Map(),cacheBytes:0,peakCache:0,sentBytes:0,newest:-1,heardAt:0,
+      neighbours:new Set(),sending:new Set(),receiving:new Set(),queue:[],sent:new Map(),spread:new Map(),held:new Map(),cacheBytes:0,peakCache:0,sentBytes:0,wireBytes:0,newest:-1,heardAt:0,
+      pending:0,sendingTo:new Set(),declined:new Map(),given:new Map(),baseSeen:new Map(),urgentSeen:new Map(),flight:new Set(),
       fromSource:0,fromPeers:0,stalls:0,stallTimes:[],stalledMs:0,playedMs:0,skips:0,startupMs:null,lowerQuality:false,state:'filling',joinedAt:0};
     nodes.set(node.id,node);
     const device=config.devices[node.device],bits=streamBitsPerSecond(config,node.device,video);
@@ -200,7 +268,7 @@ export async function simulate({modules,config,seed=1,seconds=180,strategy='swar
     const forgetBefore=(seq)=>{
       let dropped=false;
       for(const [held,bytes] of node.held)if(held<seq){node.held.delete(held);node.cacheBytes-=bytes;dropped=true;}
-      if(dropped&&node.serves)for(const id of node.neighbours)at(latencyMs,()=>nodes.get(id)?.have?.dropped(node.id,seq));
+      if(dropped&&(node.serves||grants))for(const id of node.neighbours)at(latencyMs,()=>nodes.get(id)?.have?.dropped(node.id,seq));
     };
     const want=()=>{
       if(first===null)return;
@@ -212,7 +280,26 @@ export async function simulate({modules,config,seed=1,seconds=180,strategy='swar
     const skipTo=(seq)=>{position=seq*fragMs;first=seq;wanted=seq-1;node.swarm?.dropBelow(seq);forgetBefore(seq);want();};
 
     const urgent=f=>node.state!=='filling'&&f.sequence<index()+config.swarm.urgentFragments+1;
-    if(strategy==='swarm'){
+    if(grants){
+      node.have=createHaveMap();
+      node.receive=(seq,from,began)=>{meter.add(began,t,published[seq]);received(seq,from);};
+      node.pick=(granter,only)=>{
+        if(first===null||node.stopped||node.flight.size>=config.swarm.maxRequests)return undefined;
+        const available=[];
+        for(let seq=index();seq<=node.newest;seq++)if(!node.held.has(seq)&&!node.flight.has(seq)&&granter.held.has(seq)&&(!only||only.includes(seq)))available.push(seq);
+        const seq=only&&available.length?Math.min(...available):chooseRequest({available,position:index(),soon:trial.soon??3,holders:s=>node.have.holders(s,node.neighbours).length});
+        if(seq!==undefined)node.flight.add(seq);
+        return seq;
+      };
+      const tell=()=>{
+        const base=first===null?undefined:index();
+        if(base!==node.base){node.base=base;for(const id of node.neighbours)at(latencyMs,()=>{const n=nodes.get(id);if(n?.present){n.baseSeen.set(node.id,base);kick(n);}});}
+        let urgent;
+        if(first!==null&&(node.state==='stalled'||node.state==='playing'&&buffered()<config.swarm.urgentFragments*fragMs||trial.urgentWhileFilling&&node.state==='filling')){urgent=index();while(node.held.has(urgent))urgent++;if(urgent>node.newest||node.flight.has(urgent))urgent=undefined;}
+        if(urgent!==node.urgentTold){node.urgentTold=urgent;for(const id of node.neighbours)at(latencyMs,()=>{const n=nodes.get(id);if(n?.present){if(urgent===undefined)n.urgentSeen.delete(node.id);else n.urgentSeen.set(node.id,urgent);kick(n);}});}
+      };
+      node.tell=tell;
+    } else if(strategy==='swarm'){
       node.have=createHaveMap();
       node.swarm=createLiveSwarm({settings:config.swarm,now,timer:at,rank:peer=>peer===SOURCE?1:0,salt:Math.floor(rand()*0x100000000),
         urgent,parallel:()=>parallelRequests({deliveryBitsPerSecond:speed(),fragmentBytes:published[published.length-1],settings:config.swarm}),
@@ -250,21 +337,28 @@ export async function simulate({modules,config,seed=1,seconds=180,strategy='swar
       at(tickMs,tick);
       if(node.newest<0)return;
       const keep=Math.ceil(config.headRetentionSeconds/config.fragmentSeconds);
-      const delayFragments=Math.ceil((strategy==='swarm'?ladder.delaySeconds():config.fragmentSeconds*3)/config.fragmentSeconds);
-      if(first===null){skipTo(Math.max(0,node.newest-delayFragments+1));node.onHead?.(node.newest);}
+      const delayFragments=Math.ceil((managed?ladder.delaySeconds():config.fragmentSeconds*3)/config.fragmentSeconds);
+      if(first===null){skipTo(trial.startFrom==='edge'?node.newest:Math.max(0,node.newest-delayFragments+1));node.onHead?.(node.newest);}
       // Fallen off the end of what anyone still lists: jump back to the chosen delay.
       if(index()<node.newest-keep){node.skips++;skipTo(Math.max(0,node.newest-delayFragments+1));node.state=node.state==='playing'?'stalled':node.state;}
+      // Not yet playing, and the first fragment wanted has not come while later ones have: begin from those instead.
+      if(trial.startSkip&&node.startupMs===null){
+        let hole=index();while(node.held.has(hole))hole++;
+        const later=[...node.held.keys()].filter(k=>k>hole).sort((x,y)=>x-y)[0];
+        if(later===undefined||node.hole!==hole){node.hole=hole;node.holeSince=t;}
+        else if(t-node.holeSince>trial.startSkip){skipTo(later);node.hole=undefined;}
+      }
       const ahead=buffered()/1000;
       if(node.state==='playing'){
         if(node.held.has(index())){position+=tickMs;node.playedMs+=tickMs;}
         else{
           node.state='stalled';node.stalls++;node.stallTimes.push(t-node.joinedAt);
-          if(strategy==='swarm')ladder.stall();
+          if(managed)ladder.stall();
         }
       } else {
         if(node.state==='stalled')node.stalledMs+=tickMs;
         const caughtUp=index()+Math.round(ahead*1000/fragMs)>=node.newest;
-        const ready=strategy==='swarm'
+        const ready=managed
           ?streamButton({config,hasStream:true,bufferedSeconds:ahead,delaySeconds:ladder.delaySeconds(),deliveryBitsPerSecond:speed(),streamBitsPerSecond:bits,caughtUp}).state==='ready'
           :ahead>=1;
         if(ready){
@@ -272,20 +366,21 @@ export async function simulate({modules,config,seed=1,seconds=180,strategy='swar
           node.state='playing';
           // A slow fill leaves the viewer further behind than the rung asks for. Move up to the rung's delay,
           // as far as what is already held allows, so memory stays within what the rung was sized for.
-          if(strategy==='swarm'){
+          if(managed){
             const target=(node.newest+1)*fragMs-ladder.delaySeconds()*1000;
             if(target>position&&target<=position+ahead*1000)position=target;
           }
         }
       }
-      if(strategy==='swarm'&&advise({state:node.state,deliveryBitsPerSecond:speed(),streamBitsPerSecond:bits,rung:ladder.rung(),topRung:ladder.topRung()})==='lower-quality')node.lowerQuality=true;
+      if(managed&&advise({state:node.state,deliveryBitsPerSecond:speed(),streamBitsPerSecond:bits,rung:ladder.rung(),topRung:ladder.topRung()})==='lower-quality')node.lowerQuality=true;
       // Keep what has played while there is room: someone further behind may still want it.
       if(node.cacheBytes>share){
         let seq=Math.min(...node.held.keys());
         while(node.cacheBytes>share&&seq<index()-1)seq++,forgetBefore(seq);
       }
       node.swarm?.dropBelow(index());
-      node.rung=strategy==='swarm'?ladder.rung():0;
+      node.tell?.();
+      node.rung=managed?ladder.rung():0;
       node.at=index();node.missing=[];for(let seq=index();seq<=node.newest&&node.missing.length<8;seq++)if(!node.held.has(seq))node.missing.push(seq);node.speed=speed();node.left=node.swarm?.stats();
     };
     at(spec.joinAt??0,()=>{node.present=true;node.joinedAt=t;node.heardAt=t;topUp(node);at(tickMs,tick);});
@@ -309,6 +404,7 @@ export async function simulate({modules,config,seed=1,seconds=180,strategy='swar
     events.shift();t=e.t;e.run();
   }
   t=endAt;
+  for(const tr of transfers)account(tr);
   for(const node of nodes.values()){node.stopped=true;node.swarm?.close();}
 
   const per=viewers.map(n=>{
@@ -325,6 +421,7 @@ export async function simulate({modules,config,seed=1,seconds=180,strategy='swar
     rebuffer:watched?sum(p=>p.stalledMs)/watched:1,
     sourceShare:total?sum(p=>p.fromSource)/total:1,
     sourceUploadBps:sharer.sentBytes*8/seconds,
+    sourceWireUploadBps:sharer.wireBytes*8/seconds,
     medianStartupMs:starts.length?starts[starts.length>>1]:null,
     neverStarted:per.filter(p=>p.neverStarted).length,
     stalls:sum(p=>p.stalls),skips:sum(p=>p.skips),lowerQuality:per.filter(p=>p.lowerQuality).length};
