@@ -14,6 +14,7 @@
   },
   "cacheShareForStream": 0.75,
   "climb": { "afterStalls": 1, "withinSeconds": 120, "whenSlow": true },
+  "break": { "warnBelowSeconds": 8, "quietWaitSeconds": 8, "chooseSeconds": 5, "repeatWithinSeconds": 60, "hiddenAfterSeconds": 10, "offerAgainSeconds": 60, "rememberAfter": 2 },
   "posts": { "holdAutomaticWhilePictureWorks": true },
   "slowPicture": { "pauseWhen": "stalled", "pauseSeconds": 30, "probeSeconds": 15 },
   "descendAfterStableSeconds": 600,

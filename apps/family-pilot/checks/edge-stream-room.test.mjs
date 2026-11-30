@@ -23,7 +23,7 @@ async function fixture(){
    revokeServe(peer,hash){state.revoked.push({peer,hash})},
    sendLiveUrgent(peer,epoch,d){state.urgent.push(d.sequence)},
   };
-  const sink={async append(d,b){if(state.blockInit&&d.sequence===0)await state.blockInit;if(state.failOn===d.sequence)throw Error('decoder failure');assert.equal(hash('sha256',b),d.sha256);if(state.growBuffer&&d.kind==='media')state.buffered=(state.buffered??0)+d.durationMs/1000;items.push(d.sequence)},fail(){state.failed=true},setStreamAvailable(){},setSuppliers(){},setCaughtUp(){},setNetworkPaused(value){state.networkPaused=value},snapshot(){return {bufferedSeconds:state.buffered??0,pausedByUser:!!state.paused,qualityAdvice:state.advice??'hold',stalled:!!state.stalled}},async close(){state.closed++}};
+  const sink={async append(d,b){if(state.blockInit&&d.sequence===0)await state.blockInit;if(state.failOn===d.sequence)throw Error('decoder failure');assert.equal(hash('sha256',b),d.sha256);if(state.growBuffer&&d.kind==='media')state.buffered=(state.buffered??0)+d.durationMs/1000;items.push(d.sequence)},fail(){state.failed=true},setStreamAvailable(){},setSuppliers(){},setCaughtUp(){},setNetworkPaused(value){state.networkPaused=value},pause(){state.paused=true},restoreBreak(mode,chosen){state.restored=[mode,chosen]},snapshot(){return {bufferedSeconds:state.buffered??0,pausedByUser:!!state.paused,qualityAdvice:state.advice??'hold',stalled:!!state.stalled,away:!!state.away,breakMode:state.breakMode,breakSoundChosen:state.breakSoundChosen}},async close(){state.closed++}};
   room=createEdgeStreamRoom({roomId:'room',sourceKey:identity.publicKey,...(host?{privateKey:identity.privateKey}:{}),selfId:id,engine,config,device:'phone',now:()=>state.now??performance.now(),current:()=>true,isHost:p=>p==='host',forward:()=>state.forward,openPicture:()=>sink});
   const result={room,engine,cache,items,state};nodes.set(id,result);return result;
  }
@@ -146,4 +146,53 @@ test('host bounds queued media and rejoins retained fragments after falling behi
 
 test('the next missing media is urgent even when the buffer is empty',async()=>{
  const f=await fixture();try{const h=f.node('host',{host:true}),v=f.node('viewer');f.connect('host','viewer');await h.room.publish(input('init',0));await h.room.publish(input('media',1));await until(()=>v.items.includes(1));assert(v.state.urgent.includes(1));}finally{f.close()}
+});
+
+test('a viewer whose page is out of sight asks for no more picture, and rejoins when it is back',async()=>{
+ const f=await fixture();try{const h=f.node('host',{host:true}),v=f.node('viewer');f.connect('host','viewer');
+  await h.room.publish(input('init',0));await h.room.publish(input('media',1));await until(()=>v.items.includes(1));
+  v.state.away=true;const before=v.room.snapshot().wanted;
+  for(let i=2;i<=4;i++)await h.room.publish(input('media',i));await new Promise(r=>setTimeout(r,150));
+  assert.equal(v.items.includes(4),false,'nothing fetched while away');assert.equal(v.room.snapshot().wanted,before);
+  v.room.tick();v.state.away=false;v.room.tick();
+  await h.room.publish(input('media',5));await until(()=>v.items.includes(5));
+ }finally{f.close()}
+});
+test('the sharer does not decode its own picture while its page is out of sight',async()=>{
+ const f=await fixture();try{const h=f.node('host',{host:true});await h.room.publish(input('init',0));await h.room.publish(input('media',1));await until(()=>h.items.includes(1));
+  h.state.away=true;await h.room.publish(input('media',2));await h.room.publish(input('media',3));await new Promise(r=>setTimeout(r,50));
+  assert.equal(h.items.includes(3),false);
+ }finally{f.close()}
+});
+
+test('hiding cancels in-flight viewer transfers and resumes using the same peer links',async()=>{
+ const f=await fixture();try{const h=f.node('host',{host:true}),v=f.node('viewer');f.connect('host','viewer');
+  await h.room.publish(input('init',0));await h.room.publish(input('media',1));await until(()=>v.items.includes(1));
+  h.state.slow=300;await h.room.publish(input('media',2));await until(()=>v.room.snapshot().wanted>0);
+  v.state.away=true;v.room.tick();assert.equal(v.room.snapshot().wanted,0);
+  await sleep(350);assert.equal(v.items.includes(2),false);assert.equal(f.deliveries.some(([id,,seq])=>id==='viewer'&&seq===2),false);
+  h.state.slow=0;v.state.away=false;v.room.tick();await until(()=>v.items.includes(2));assert.equal(v.room.snapshot().peers,1);
+ }finally{f.close()}
+});
+test('host stays suspended past its retained window and resumes at the latest fragment',async()=>{
+ const f=await fixture();try{const h=f.node('host',{host:true}),v=f.node('viewer');f.connect('host','viewer');
+  await h.room.publish(input('init',0));await h.room.publish(input('media',1));await until(()=>h.items.includes(1));
+  h.state.breakMode='words';h.state.breakSoundChosen=true;h.state.paused=true;h.state.away=true;h.room.tick();const before=h.items.length;
+  for(let i=2;i<=32;i++){await h.room.publish(input('media',i));h.room.tick()}
+  assert.equal(h.items.length,before);assert.equal(h.state.closed,0);assert.equal(h.room.snapshot().published,33);
+  h.state.away=false;h.room.tick();await until(()=>h.items.includes(32));await until(()=>v.room.snapshot().headSequence>=33);
+  const window=Math.min(24,Math.ceil(f.config.delayLadderSeconds[f.config.devices.phone.startRung-1]/f.config.fragmentSeconds)+3);
+  await until(()=>h.items.includes(32));const resumed=h.items.slice(before);
+  assert.deepEqual(resumed,[0,...Array.from({length:window},(_,i)=>33-window+i)]);
+  assert.equal(h.room.snapshot().peers,1);
+ }finally{f.close()}
+});
+
+test('return preserves an explicit break and user pause',async()=>{
+ const f=await fixture();try{const h=f.node('host',{host:true}),v=f.node('viewer');f.connect('host','viewer');
+  await h.room.publish(input('init',0));await h.room.publish(input('media',1));await until(()=>v.items.includes(1));
+  v.state.breakMode='words';v.state.breakSoundChosen=true;v.state.paused=true;v.state.away=true;v.room.tick();
+  await h.room.publish(input('media',2));v.state.away=false;v.room.tick();
+  assert.deepEqual(v.state.restored,['words',true]);assert.equal(v.room.snapshot().player.pausedByUser,true);
+ }finally{f.close()}
 });

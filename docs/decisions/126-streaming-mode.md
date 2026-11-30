@@ -99,3 +99,34 @@ The person sharing sees the same pinned player at the same delay (`sharerSeesPic
 A signed end stops new live requests and discards queued live payloads. An already open live transfer can finish the ordered FIN and acknowledgement exchange on its existing slot. If the peer never finishes, the transport times out that link and applies the room’s bounded repair policy. This lets the same connection carry the deferred kept-page objects immediately after capture stops.
 
 The short browser regression starts three viewers, caps the sharer at 800 kbit/s and stops during an accepted live object. It verifies the page signature and each asset digest in every viewer’s storage, then checks them again from fresh pages after the sharer leaves. Use `--check-retention --stop-during-transfer` with `lab:stream`. Add `--receive-only` to exercise rooms where only the sharer can supply the deferred parts.
+
+## When the picture runs short: a warning, a choice, and a way back
+
+What a viewer feels matters more than the bits that arrive. A picture that stops without warning, for an unknown time, with nothing else happening, feels broken. The same stop feels like a pause if it was announced, has a rough length, and leaves the room's sound and words running. `stream-break.ts` holds the rules and `stream-viewer.ts` shows them.
+
+- While the picture still plays and its buffer is running down below `break.warnBelowSeconds`, a line under the picture says how many seconds are left and that sound and posts carry on.
+- A stop expected to last no longer than `break.quietWaitSeconds` shows only the buffering line, as before.
+- A longer stop, a second stop within `break.repeatWithinSeconds`, or a short stop that overruns, puts a card over the picture: Keep listening, Just the words, or Wait for the picture. With no answer after `break.chooseSeconds` the viewer is on sound. This default is the owner's decision: something should always be happening.
+- On sound or words the picture goes on filling but does not start by itself. When there is enough, the page says "Picture ready" and offers Back to picture and Stay. Going back rejoins the room where it is now and says how many posts arrived meanwhile.
+- Someone who makes the same choice `break.rememberAfter` times is not asked again; the page says what it did.
+- A page out of sight for `break.hiddenAfterSeconds` (another tab in front, or the screen off) stops showing and fetching the picture, and automatic posts stop waiting for it. When the page is seen again the picture rejoins by itself. The owner decided this applies to the sharer's own player too: the sharer is usually looking at the tab being shared, and decoding a picture nobody sees costs the laptop that has least to spare.
+
+"Just the words" silences programme output during the break. Back to picture restores the room sound preference. The break leaves that saved preference intact. An explicit Keep listening enables sound for the break. The automatic Sound choice follows the viewer's room sound preference and browser playback permission.
+
+The bench records what the viewer was offered: seconds with the card up, seconds on sound or words, seconds out of sight, and stops that came without a warning (`surpriseStops`). `--hide viewer-1@60-100` puts a page out of sight and `--press viewer-2=words` presses a choice.
+
+
+## Measuring the ideal upload bound
+
+For a stream at rate r, the sharer must be able to upload r and the combined upload of the sharer and viewers must cover r times the viewer count. The sweep uses this ideal bound. Download limits, a sparse topology and churn can prevent playback even inside it.
+
+The experimental grant strategy in `grant-order.ts` lets the sender choose a recipient and the recipient choose a fragment. The sharer gives first copies priority and favours peers that can forward quickly. The receiver prioritises fragments about to play. The browser uses the existing asking scheduler.
+
+From `apps/family-pilot`, these commands compare rooms of three, six and twelve viewers for 300 simulated seconds over two seeds with the checked-in configuration.
+
+```sh
+npm run sweep:stream -- --sizes 3,6,12 --seeds 2 --seconds 300 --trial '{"strategy":"swarm"}'
+npm run sweep:stream -- --sizes 3,6,12 --seeds 2 --seconds 300 --trial '{"strategy":"grant"}'
+```
+
+Of 28 cases within the ideal bound, 8 played cleanly with the asking model and 25 with grants. The grant sweep also played cleanly in 25 of 28 cases with `"loss":0.02` added to the trial settings. Clean means every viewer starts playback and each stalls for less than one second. The simulator includes modelled loss and upload limits. These figures describe the specified simulation.

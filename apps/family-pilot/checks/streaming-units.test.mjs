@@ -34,6 +34,9 @@ test('a config that cannot work is refused, with the setting named',()=>{
   refuse(c=>{c.slowPicture.pauseSeconds=0;},/slowPicture\.pauseSeconds/);
   refuse(c=>{delete c.slowPicture;},/slowPicture/);
   refuse(c=>{delete c.posts;},/posts/);
+  refuse(c=>{delete c.break;},/break/);
+  refuse(c=>{c.break.chooseSeconds=0;},/break\.chooseSeconds/);
+  refuse(c=>{c.break.rememberAfter=0;},/break\.rememberAfter/);
   refuse(c=>{c.ready.playWhenSlowAtFraction=0.5;},/ready\.playWhenSlowAtFraction/);
   refuse(c=>{c.slowPicture.pauseWhen='sometimes';},/slowPicture\.pauseWhen/);
   refuse(c=>{c.maxRoomPeople=1;},/maxRoomPeople/);
@@ -233,5 +236,5 @@ test('the sharer asks a second viewer to wait only briefly, and never for what i
 test('automatic copies wait only while the live picture is really working here',()=>{
   const working={available:true,pausedByUser:false,networkPaused:false,failed:false};
   assert.equal(m.picturePlayable(working),true);
-  for(const change of [{available:false},{pausedByUser:true},{networkPaused:true},{failed:true}])assert.equal(m.picturePlayable({...working,...change}),false,JSON.stringify(change));
+  for(const change of [{available:false},{pausedByUser:true},{networkPaused:true},{failed:true},{away:true}])assert.equal(m.picturePlayable({...working,...change}),false,JSON.stringify(change));
 });

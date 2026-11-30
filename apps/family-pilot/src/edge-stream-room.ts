@@ -11,7 +11,8 @@ export type PictureSink = {
   setStreamAvailable(value:boolean):void;
   setSuppliers(n:number):void;
   setCaughtUp(value:boolean):void;
-  snapshot():{bufferedSeconds:number;pausedByUser:boolean;qualityAdvice?:'hold'|'lower-quality';stalled?:boolean};
+  snapshot():{bufferedSeconds:number;pausedByUser:boolean;qualityAdvice?:'hold'|'lower-quality';stalled?:boolean;away?:boolean;breakMode?:string;breakSoundChosen?:boolean};
+  restoreBreak?(mode:'sound'|'words',chosen:boolean):void;
   setNetworkPaused?(paused:boolean):void;
   pause?():void;
   fail?(detail?:string):void;
@@ -49,7 +50,8 @@ export function createEdgeStreamRoom(o:Options){
   let sink:PictureSink|undefined, draining=false, closed=false, initAppended=false, failedDecoder=false;
   let lastSignature='', published=0, receivedFromHost=0, receivedFromViewers=0, appended=0, approximateBytes=0;
   let sampleBytes=100_000, changing=0, publication=0, missingSequence=0, missingSince=0;
-  let localInit:Ready|undefined, lastPlayableProgress=clock();
+  let localInit:Ready|undefined, localLatest:Ready|undefined, lastPlayableProgress=clock();
+  let wasAway=false;
   const receivedSizes:number[]=[];
   const pictureRate=()=>receivedSizes.length<3?config.renditions[device.video].bitsPerSecond:receivedSizes.reduce((a,b)=>a+b,0)*8/(receivedSizes.length*config.fragmentSeconds);
   const current=()=>!closed&&o.current();
@@ -179,18 +181,18 @@ export function createEdgeStreamRoom(o:Options){
   }
   function reset(){
     restartViewer();swarm.close();swarm=makeSwarm();head=undefined;init=undefined;media.clear();known.clear();
-    epoch='';next=0;sequence=0;approximateBytes=0;missingSequence=0;missingSince=0;legacyHead=undefined;routes.clear();history.clear();outbound.clear();urgentClaims.clear();spreadStarted.clear();failedDecoder=false;localInit=undefined;receivedSizes.length=0;have=createHaveMap();meter=createDeliveryMeter();network.reset();
+    epoch='';next=0;sequence=0;approximateBytes=0;missingSequence=0;missingSince=0;legacyHead=undefined;routes.clear();history.clear();outbound.clear();urgentClaims.clear();spreadStarted.clear();failedDecoder=false;localInit=undefined;localLatest=undefined;wasAway=false;receivedSizes.length=0;have=createHaveMap();meter=createDeliveryMeter();network.reset();
   }
   async function drain(){
     if(draining||!sink||!fresh()||failedDecoder)return;
     const player=sink, generation=changing;draining=true;
     try{
-      while(current()&&player===sink&&fresh()){
+      while(current()&&player===sink&&fresh()&&!player.snapshot().away){
         const slot=initAppended?next:0,item=ready.get(slot);if(!item)break;
         if(player.snapshot().bufferedSeconds>=config.delayLadderSeconds[device.maxRung-1]+config.fragmentSeconds)break;
         const bufferedBefore=player.snapshot().bufferedSeconds;
         await player.append(item.d,item.bytes,item);
-        if(player!==sink||!current())return;
+        if(player!==sink||generation!==changing||!current())return;
         if(player.snapshot().bufferedSeconds>bufferedBefore)lastPlayableProgress=clock();
         ready.delete(slot);appended++;if(slot===0){initAppended=true;if(!next)next=1;}else next++;
       }
@@ -221,11 +223,15 @@ export function createEdgeStreamRoom(o:Options){
       void drain();}
   });}
   let swarm=makeSwarm();
+  // A viewer whose page is out of sight asks for no more picture: what it would have taken is left for the others.
   function request(d:ObjectDescriptor){if(d.kind==='init'?initAppended:d.sequence<next)return;
+    if(sink?.snapshot().away)return;
     if(!ready.has(d.sequence))swarm.want({id:d.infoHash,sequence:d.sequence,bytes:d.lengthBytes});}
   function updateViewer(h:LiveHead){
     if(failedDecoder||network.state()==='cooldown')return;
     if(!sink){sink=o.openPicture();sink.setStreamAvailable(true);}
+    if(sink.snapshot().away){pauseAway();return;}
+    if(wasAway){resumeAway();return;}
     sink.setSuppliers(links().filter(id=>[...known.values()].some(d=>have.has(id,d.sequence))).length);
     sink.setCaughtUp(false);
     // A receiver which falls outside the retained window can rejoin at the newest independently decodable fragment.
@@ -237,9 +243,31 @@ export function createEdgeStreamRoom(o:Options){
     for(const d of media.values())request(d);
     swarm.wake();void drain();
   }
+  function trimLocalPreview(){
+    const sequences=[...ready.keys()].filter(seq=>seq>0).sort((a,b)=>a-b);
+    for(const seq of sequences.slice(0,-windowSize))ready.delete(seq);
+    ready.delete(0);
+  }
+  function pauseAway(){
+    if(!wasAway){wasAway=true;if(!o.privateKey){swarm.close();swarm=makeSwarm();ready.clear();}else if(localLatest){ready.set(localLatest.d.sequence,localLatest);trimLocalPreview();}missingSequence=0;}
+  }
+  function resumeAway(){
+    wasAway=false;
+    if(o.privateKey){
+      if(!localInit||!localLatest)return;
+      const state=sink?.snapshot(),initial=localInit;
+      const recent=[...ready.entries()].filter(([seq])=>seq>0).sort((a,b)=>a[0]-b[0]);
+      let start=recent.length-1;while(start>0&&recent[start-1][0]+1===recent[start][0])start--;
+      const suffix=recent.slice(start);if(!suffix.length)return;
+      restartViewer();next=suffix[0][0];sink=o.openPicture();if(state?.breakMode==='sound'||state?.breakMode==='words')sink.restoreBreak?.(state.breakMode,!!state.breakSoundChosen);if(state?.pausedByUser)sink.pause?.();sink.setStreamAvailable(true);ready.set(0,initial);for(const [seq,item] of suffix)ready.set(seq,item);void drain();
+    }else if(head&&fresh()){
+      const sequences=[...media.keys()],newest=sequences.length?Math.max(...sequences):undefined;
+      resetViewerWindow(head,newest===undefined?undefined:Math.max(Math.min(...sequences),newest-windowSize+1));updateViewer(head);
+    }
+  }
   function resetViewerWindow(h:LiveHead,start?:number){
-    const paused=sink?.snapshot().pausedByUser;restartViewer();swarm.close();swarm=makeSwarm();next=start??[...media.keys()][0]??1;
-    sink=o.openPicture();sink.setStreamAvailable(true);if(paused)sink.pause?.();
+    const state=sink?.snapshot();restartViewer();swarm.close();swarm=makeSwarm();next=start??[...media.keys()][0]??1;
+    sink=o.openPicture();if(state?.breakMode==='sound'||state?.breakMode==='words')sink.restoreBreak?.(state.breakMode,!!state.breakSoundChosen);if(state?.pausedByUser)sink.pause?.();sink.setStreamAvailable(true);
   }
   async function accept(id:string,value:unknown){
     if(o.privateKey||!current()||!peers.has(id)||!value||typeof value!=='object')return;
@@ -303,7 +331,11 @@ export function createEdgeStreamRoom(o:Options){
     if(!sink){sink=o.openPicture();sink.setStreamAvailable(true);}
     sink.setSuppliers(links().length);
     const at=clock(),item={d,bytes,beganMs:at,endedMs:at};
-    if(d.kind==='init')localInit=item;
+    if(d.kind==='init')localInit=item;else localLatest=item;
+    // The sharer is usually looking at the tab being shared, not this page. Decoding a picture nobody sees costs
+    // the laptop that has least to spare; the preview reopens from the newest fragments when they look again.
+    if(d.kind!=='init'&&sink.snapshot().away){pauseAway();ready.set(d.sequence,item);trimLocalPreview();return;}
+    if(d.kind!=='init'&&wasAway){ready.set(d.sequence,item);trimLocalPreview();resumeAway();return;}
     ready.set(d.sequence,item);
     void drain();
   }
@@ -315,7 +347,7 @@ export function createEdgeStreamRoom(o:Options){
     retain(d);published++;await sign(false,fence);
     if(config.sharerSeesPicture&&current()&&publication===fence&&known.has(d.infoHash))preview(d,input.bytes);
   }
-  function stop(){const fence=++publication;restartViewer();localInit=undefined;void sign(true,fence).catch(()=>{});}
+  function stop(){const fence=++publication;restartViewer();localInit=undefined;localLatest=undefined;wasAway=false;void sign(true,fence).catch(()=>{});}
   function slowEnoughToPause(){
     const s=sink?.snapshot(),when=config.slowPicture.pauseWhen;
     // An estimated slow rate can coexist with steadily growing playable video.
@@ -329,13 +361,15 @@ export function createEdgeStreamRoom(o:Options){
     for(const [id,route] of routes)if(route.until<Date.now())routes.delete(id);
     if(head&&head.expiresAtMs<=Date.now()){if(!o.privateKey&&sink){reset();lastSignature='';}return;}
     for(const id of needsBackfill)if(links().includes(id))sendCurrent(id);else needsBackfill.delete(id);
+    if(sink?.snapshot().away){pauseAway();return;}
+    if(wasAway){resumeAway();return;}
     if(o.privateKey){
       // A paused or full local player may fall behind the bounded retained window. Reopen at its oldest retained fragment.
       const oldest=[...media.keys()][0];
       if(sink&&!sink.snapshot().pausedByUser&&!draining&&localInit&&oldest!==undefined&&next>0&&next<oldest){
-        const paused=sink.snapshot().pausedByUser,initial=localInit,remaining=[...ready.entries()].filter(([seq])=>seq>=oldest);
+        const state=sink.snapshot(),initial=localInit,remaining=[...ready.entries()].filter(([seq])=>seq>=oldest);
         restartViewer();next=oldest;for(const [seq,item] of remaining)ready.set(seq,item);
-        sink=o.openPicture();sink.setStreamAvailable(true);if(paused)sink.pause?.();ready.set(0,initial);
+        sink=o.openPicture();if(state.breakMode==='sound'||state.breakMode==='words')sink.restoreBreak?.(state.breakMode,!!state.breakSoundChosen);if(state.pausedByUser)sink.pause?.();sink.setStreamAvailable(true);ready.set(0,initial);
       }
       void drain();
     }else{

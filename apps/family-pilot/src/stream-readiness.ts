@@ -25,8 +25,9 @@ export function streamButton(o:{config:StreamingConfig;hasStream:boolean;buffere
 }
 
 /** The live picture is working for this viewer: there is one, they have not paused it, it can play here, and it has not been set aside for being too slow. While this holds, automatic copies of posts' video, sound and pictures wait. */
-export function picturePlayable(s:{available:boolean;pausedByUser:boolean;networkPaused:boolean;failed:boolean}):boolean{
-  return s.available&&!s.pausedByUser&&!s.networkPaused&&!s.failed;
+export function picturePlayable(s:{available:boolean;pausedByUser:boolean;networkPaused:boolean;failed:boolean;away?:boolean}):boolean{
+  // Out of sight counts as not working: nobody is watching it, so posts need not wait for it.
+  return s.available&&!s.pausedByUser&&!s.networkPaused&&!s.failed&&!s.away;
 }
 
 export type DeliveryMeter={
