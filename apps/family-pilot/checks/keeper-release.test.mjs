@@ -38,7 +38,7 @@ test('Home can keep the exact existing Mac download during the handover to S3',(
   assert.equal(validKeeperRelease({mac:{...legacy,url:legacy.url.replace('/ezzye/','/unrelated/')}}),false);
 });
 test('Home says what the app does and how to install it on a Mac and on Windows',()=>{
-  const area=new Element('div');showKeeperRelease(area,release,false);
+  const area=new Element('div');showKeeperRelease(area,release,{source:null});
   assert.equal(area.hidden,false);
   assert.match(area.text,/serves the posts saved on your device/);
   assert.match(area.text,/read and post from a browser/);
@@ -49,14 +49,14 @@ test('Home says what the app does and how to install it on a Mac and on Windows'
   assert.match(area.text,/SmartScreen/);assert.match(area.text,new RegExp('SHA-256 '+sum));
   assert.match(area.text,/Quit and close my room/);
   const signed=new Element('div');showKeeperRelease(signed,{...release,
-    mac:{...release.mac,signing:'developer-id-notarised'},windows:{...release.windows,signing:'authenticode'}},false);
+    mac:{...release.mac,signing:'developer-id-notarised'},windows:{...release.windows,signing:'authenticode'}},{source:null});
   assert.doesNotMatch(signed.text,/ad hoc signature|installer is unsigned/);
 });
 test('a platform may be offered once its own installer has been published',()=>{
   for(const platform of ['mac','windows']){
     const area=new Element('div');
     const single={[platform]:release[platform]};
-    showKeeperRelease(area,single,false);
+    showKeeperRelease(area,single,{source:null});
     assert.equal(area.hidden,false);
     assert.deepEqual(area.all('a').map(a=>a.href),[release[platform].url]);
   }

@@ -11,6 +11,8 @@ import android.content.pm.ServiceInfo;
 import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.IBinder;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.PowerManager;
 
 import androidx.core.app.ServiceCompat;
@@ -26,6 +28,8 @@ public class KeepService extends Service {
     private static volatile boolean keeping;
     // All requests and service callbacks run on Android's main thread.
     private static boolean requested;
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private Runnable waitingToStop;
     private PowerManager.WakeLock awake;
     private WifiManager.WifiLock wifi;
 
@@ -81,18 +85,29 @@ public class KeepService extends Service {
             if (USER_STOP.equals(action)) {
                 requested = false;
                 Rooms.clearKeepFailure();
-                Rooms.leaveRoom();
+                // Let the page close its room socket while its window is still responsive.
+                Runnable finish = () -> finishStop(startId);
+                cancelWaitingToStop();
+                waitingToStop = finish;
+                handler.postDelayed(finish, 1500);
+                Rooms.leaveRoom(finish);
+                return START_NOT_STICKY;
             } else if (requested) {
                 // A newer KEEP supersedes this queued STOP.
                 return START_NOT_STICKY;
             }
-            release();
-            keeping = false;
-            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE);
-            stopSelfResult(startId);
+            finishStop(startId);
         }
         // If Android ends the app the page is gone with it, so there is nothing to restart for.
         return START_NOT_STICKY;
+    }
+
+    private void finishStop(int startId) {
+        if (requested) return;
+        keeping = false;
+        release();
+        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE);
+        stopSelfResult(startId);
     }
 
     @Override public void onDestroy() {
@@ -133,7 +148,7 @@ public class KeepService extends Service {
             awake.setReferenceCounted(false);
         }
         if (!awake.isHeld()) awake.acquire();
-        if (wifi == null) {
+        if (Build.VERSION.SDK_INT < 34 && wifi == null) {
             WifiManager manager = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
             if (manager != null) {
                 wifi = manager.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "sameend:keeping");
@@ -143,7 +158,14 @@ public class KeepService extends Service {
         if (wifi != null && !wifi.isHeld()) wifi.acquire();
     }
 
+    private void cancelWaitingToStop() {
+        if (waitingToStop != null) handler.removeCallbacks(waitingToStop);
+        waitingToStop = null;
+    }
+
     private void release() {
+        cancelWaitingToStop();
+        Rooms.closeBackground();
         if (awake != null && awake.isHeld()) awake.release();
         if (wifi != null && wifi.isHeld()) wifi.release();
     }
