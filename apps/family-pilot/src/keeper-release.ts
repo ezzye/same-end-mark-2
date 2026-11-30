@@ -117,10 +117,10 @@ export function showKeeperRelease(area: HTMLElement | null, release: unknown, wh
   ]));
   const code: HTMLElement[] = [];
   if (validSource(source)) {
-    const line = el("p", "Same End is open source. Anyone can read the code and build these apps for themselves: "), link = el("a", source.replace("https://", ""));
+    const line = el("p", "Same End is open source. Anyone can read the code and build these apps for themselves. "), link = el("a", "View source on GitHub");
     link.href = source;
     link.rel = "noopener";
-    line.append(link, ".");
+    line.append(link);
     code.push(line);
   }
   area.replaceChildren(
