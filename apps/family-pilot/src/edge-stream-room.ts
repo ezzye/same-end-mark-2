@@ -445,6 +445,7 @@ export function createEdgeStreamRoom(o:Options){
   }
   const timer=setInterval(tick,1000);
   return {publish,stop,message,readyPeer,canServe,urgent,defer,tick,forwardingChanged,
+    sharingPicture:()=>!!o.privateKey&&fresh()&&head?.objects.some(d=>d.kind==='media')===true,
     snapshot(){
       const stats=swarm.stats();
       const receiveProgress=o.privateKey||!sink?null:{

@@ -21,3 +21,99 @@ test('expired signed head is never resurrected by a queued retry',async()=>{
  const pair=await crypto.subtle.generateKey('Ed25519',true,['sign','verify']),key=Buffer.from(await crypto.subtle.exportKey('raw',pair.publicKey)).toString('base64url');let now=100000,allow=true;const sent=[];const room=createLiveAudioRoom({selfId:'a',roomId:'r',sourceKey:key,privateKey:pair.privateKey,iceServers:[],current:()=>true,canForward:()=>false,now:()=>now,clock:()=>now,send:(id,raw)=>{const m=JSON.parse(raw);if(m.type==='live-audio-head')sent.push(m);return allow}});
  try{room.ready('b');room.receive('b',JSON.stringify({type:'live-audio-hello',version:1}));room.beginCapture(Buffer.alloc(32,1).toString('base64url'));allow=false;await room.publish({kind:'init',sequence:0,bytes:Uint8Array.of(1),mapping:map});await room.publish({kind:'media',sequence:1,bytes:Uint8Array.of(2),mapping:map,fragment:{startTicks:0,durationTicks:48000}});const count=sent.length;now+=15000;allow=true;room.tick();assert.equal(room.currentHead(),undefined);assert.equal(sent.length,count)}finally{room.close()}
 });
+test('paced legacy heads send first, newest and terminal promptly to the right peer', async () => {
+ const pair = await crypto.subtle.generateKey('Ed25519', true, ['sign', 'verify']);
+ const key = Buffer.from(await crypto.subtle.exportKey('raw', pair.publicKey)).toString('base64url');
+ const sent = [];
+ const timers = new Map();
+ let now = 100000, timerId = 0, interval = 2000;
+ const setTimer = (fn, delay) => {
+  const id = ++timerId;
+  timers.set(id, {at: now + delay, fn});
+  return id;
+ };
+ const advance = target => {
+  while (true) {
+   const next = [...timers].sort((a, b) => a[1].at - b[1].at)[0];
+   if (!next || next[1].at > target) break;
+   timers.delete(next[0]);
+   now = next[1].at;
+   next[1].fn();
+  }
+  now = target;
+ };
+ const room = createLiveAudioRoom({
+  selfId: 'a', roomId: 'r', sourceKey: key, privateKey: pair.privateKey, iceServers: [],
+  current: () => true, canForward: () => false, legacyHeadIntervalMs: () => interval,
+  now: () => now, clock: () => now, setTimer, clearTimer: id => timers.delete(id),
+  send(id, raw) {
+   const head = JSON.parse(raw);
+   if (head.type === 'live-audio-head') sent.push({id, raw, head});
+   return true;
+  },
+ });
+ const publishInit = () => room.publish({kind:'init', sequence:0, bytes:Uint8Array.of(1), mapping:map});
+ const publish = sequence => room.publish({
+  kind:'media', sequence, bytes:Uint8Array.of(2), mapping:map,
+  fragment:{startTicks:(sequence-1)*24000, durationTicks:24000},
+ });
+ const hello = JSON.stringify({type:'live-audio-hello', version:1});
+ const attach = async id => {
+  room.ready(id);
+  room.receive(id, hello);
+  await Promise.resolve();
+ };
+ try {
+  room.beginCapture(Buffer.alloc(32, 1).toString('base64url'));
+  await publishInit();
+  await publish(1);
+  assert.equal(sent.length, 0);
+
+  await attach('b');
+  assert.deepEqual(sent.map(row => [row.id, row.head.sequence]), [['b', 1]]);
+  const first = sent[0].raw;
+  room.receive('b', hello);
+  for (let sequence = 2; sequence <= 4; sequence++) {
+   advance(now + 500);
+   await publish(sequence);
+  }
+  assert.equal(sent.length, 1);
+  advance(102000);
+  assert.deepEqual(sent.map(row => [row.id, row.head.sequence]), [['b', 1], ['b', 4]]);
+  assert.deepEqual(sent.at(-1).head, room.currentHead(), 'send the latest signed head as produced');
+  assert.deepEqual(sent.at(-1).head.media.map(part => part.sequence), [1, 2, 3, 4]);
+
+  await attach('c');
+  assert.deepEqual(sent.slice(2).map(row => [row.id, row.head.sequence]), [['c', 4]]);
+  const current = sent.at(-1).raw;
+  room.queueExpired('b', first);
+  room.queueExpired('b', current);
+  advance(105000);
+  room.tick();
+  assert.deepEqual(sent.slice(3).map(row => [row.id, row.raw]), [['b', current]], 'retry only the current queued head');
+
+  advance(105050);
+  await publish(5);
+  advance(105100);
+  const beforeFinish = sent.length;
+  await room.finish();
+  assert.deepEqual(sent.slice(beforeFinish).map(row => [row.id, row.head.state]), [['b', 'ended'], ['c', 'ended']]);
+  const expiredCapture = sent.at(-1).head.epochId;
+
+  const beforeNewCapture = sent.length;
+  room.beginCapture(Buffer.alloc(32, 2).toString('base64url'));
+  await publishInit();
+  await publish(1);
+  assert.deepEqual(sent.slice(beforeNewCapture).map(row => [row.id, row.head.state]), [['b', 'running'], ['c', 'running']]);
+  assert.notEqual(sent.at(-1).head.epochId, expiredCapture);
+  room.forgetPeer('c');
+
+  const beforeUnpaced = sent.length;
+  interval = 0;
+  advance(105200);
+  await publish(2);
+  advance(105300);
+  await publish(3);
+  assert.deepEqual(sent.slice(beforeUnpaced).map(row => [row.id, row.head.sequence]), [['b', 2], ['b', 3]]);
+ } finally { room.close(); }
+});
