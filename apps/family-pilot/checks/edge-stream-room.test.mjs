@@ -23,7 +23,7 @@ async function fixture(){
    revokeServe(peer,hash){state.revoked.push({peer,hash})},
    sendLiveUrgent(peer,epoch,d){state.urgent.push(d.sequence)},
   };
-  const sink={async append(d,b){if(state.blockInit&&d.sequence===0)await state.blockInit;if(state.failOn===d.sequence)throw Error('decoder failure');assert.equal(hash('sha256',b),d.sha256);if(state.growBuffer&&d.kind==='media')state.buffered=(state.buffered??0)+d.durationMs/1000;items.push(d.sequence)},fail(){state.failed=true},setStreamAvailable(){},setSuppliers(){},setCaughtUp(){},setNetworkPaused(value){state.networkPaused=value},pause(){state.paused=true},restoreBreak(mode,chosen){state.restored=[mode,chosen]},snapshot(){return {bufferedSeconds:state.buffered??0,pausedByUser:!!state.paused,qualityAdvice:state.advice??'hold',stalled:!!state.stalled,away:!!state.away,breakMode:state.breakMode,breakSoundChosen:state.breakSoundChosen}},async close(){state.closed++}};
+  const sink={async append(d,b){if(state.blockInit&&d.sequence===0)await state.blockInit;if(state.failOn===d.sequence)throw Error('decoder failure');assert.equal(hash('sha256',b),d.sha256);if(state.growBuffer&&d.kind==='media')state.buffered=(state.buffered??0)+d.durationMs/1000;items.push(d.sequence)},fail(){state.failed=true},setStreamAvailable(){},setSuppliers(){},setCaughtUp(){},setNetworkPaused(value){state.networkPaused=value},setWaitingForPicture(value){state.waiting=value},pause(){state.paused=true},restoreBreak(mode,chosen){state.restored=[mode,chosen]},snapshot(){return {bufferedSeconds:state.buffered??0,pausedByUser:!!state.paused,qualityAdvice:state.advice??'hold',stalled:!!state.stalled,playing:!!state.playing,away:!!state.away,breakMode:state.breakMode,breakSoundChosen:state.breakSoundChosen}},async close(){state.closed++}};
   room=createEdgeStreamRoom({roomId:'room',sourceKey:identity.publicKey,...(host?{privateKey:identity.privateKey}:{}),selfId:id,engine,config,device:'phone',now:()=>state.now??performance.now(),current:()=>true,isHost:p=>p==='host',forward:()=>state.forward,openPicture:()=>sink});
   const result={room,engine,cache,items,state};nodes.set(id,result);return result;
  }
@@ -31,6 +31,29 @@ async function fixture(){
  return {identity,config,nodes,node,connect,deliveries,heads,close(){for(const n of nodes.values())n.room.close()}};
 }
 const input=(kind,sequence,seed=1)=>({kind,track:'muxed',sequence,mediaStartMs:kind==='init'?0:(sequence-1)*2000,durationMs:kind==='init'?0:2000,mime:'video/mp4; codecs="avc1.42E01E"',codecConfigId:'c',bytes:Uint8Array.from([seed,sequence,3])});
+async function gapFixture(f){
+ const host=f.node('host',{host:true}),viewer=f.node('viewer');
+ host.state.forceServe=true;f.connect('host','viewer');
+ const init=await host.engine.put(input('init',0)),one=await host.engine.put(input('media',1));
+ const now=Date.now(),epoch=randomKey();
+ async function head(parts){
+  const sequence=parts.at(-1).sequence;
+  const signed=await signHead({version:'semk2-pilot/1',roomId:'room',epochId:epoch,sequence,issuedAtMs:now+sequence,expiresAtMs:now+30000,ended:false,objects:[init,...parts]},f.identity.privateKey);
+  viewer.room.message('host',{op:'LIVE_HEAD',head:signed});
+ }
+ function announce(d){
+  viewer.room.message('host',{op:'HAVE',track:'muxed',from:d.sequence,to:d.sequence,infoHash:d.infoHash});
+ }
+ await head([one]);for(const d of [init,one])announce(d);
+ await until(()=>viewer.items.includes(1));
+ async function offer(from,to){
+  const parts=[];
+  for(let seq=from;seq<=to;seq++)parts.push(await host.engine.put(input('media',seq)));
+  await head(parts);for(const d of parts)announce(d);
+  await until(()=>parts.every(d=>viewer.cache.has(d.infoHash)));
+ }
+ return {host,viewer,head,offer,announce};
+}
 test('late joiner verifies a signed head and fetches ordered init and media',async()=>{
  const f=await fixture();try{const h=f.node('host',{host:true}),v=f.node('viewer');await h.room.publish(input('init',0));await h.room.publish(input('media',1));f.connect('host','viewer');await until(()=>v.items.includes(1));assert.deepEqual(v.items,[0,1]);assert(f.deliveries.some(([a,b])=>a==='viewer'&&b==='host'));}finally{f.close()}
 });
@@ -57,8 +80,16 @@ test('a validly signed non-contiguous window does not advance the current head',
 test('a decoder failure is reported and halts picture appends',async()=>{
  const f=await fixture();try{const h=f.node('host',{host:true}),v=f.node('viewer');v.state.failOn=1;f.connect('host','viewer');await h.room.publish(input('init',0));await h.room.publish(input('media',1));await until(()=>v.state.failed);await h.room.publish(input('media',2));await sleep(50);assert.deepEqual(v.items,[0]);assert(v.state.failed);}finally{f.close()}
 });
-test('compact history does not skip an unavailable earlier fragment',async()=>{
- const f=await fixture();try{const h=f.node('host',{host:true}),v=f.node('viewer');h.state.forceServe=true;f.connect('host','viewer');const initial=await h.engine.put(input('init',0)),one=await h.engine.put(input('media',1)),two=await h.engine.put(input('media',2));h.cache.delete(one.infoHash);const now=Date.now(),epoch=randomKey();const head=async(sequence,objects)=>signHead({version:'semk2-pilot/1',roomId:'room',epochId:epoch,sequence,issuedAtMs:now+sequence,expiresAtMs:now+30000,ended:false,objects},f.identity.privateKey);v.room.message('host',{op:'LIVE_HEAD',head:await head(1,[initial,one])});v.room.message('host',{op:'HAVE',track:'muxed',from:0,to:0,infoHash:initial.infoHash});await until(()=>v.items.includes(0));v.room.message('host',{op:'LIVE_HEAD',head:await head(2,[initial,two])});v.room.message('host',{op:'HAVE',track:'muxed',from:2,to:2,infoHash:two.infoHash});await sleep(100);assert(!v.items.includes(2),'compact history keeps the missing earlier fragment until retention expires');}finally{f.close()}
+test('later verified fragments must form a playable section before a viewer skips',async()=>{
+ const f=await fixture();try{
+  const {host,viewer,head,offer}=await gapFixture(f);
+  const missing=await host.engine.put(input('media',2));host.cache.delete(missing.infoHash);
+  await head([missing]);await offer(3,4);await offer(6,8);
+  viewer.state.now=100;viewer.room.tick();assert.equal(viewer.state.waiting,'gap');
+  viewer.state.now+=f.config.swarm.strandedAfterSeconds*1000+1;viewer.room.tick();
+  assert.equal(viewer.state.closed,0,'scattered fragments do not replace the original buffer');
+  assert.deepEqual(viewer.items,[0,1]);
+ }finally{f.close()}
 });
 
 test('network cooldown stops picture requests, respects user pause, and a fast probe resumes',async()=>{
@@ -107,13 +138,82 @@ test('a legacy leaf receives a source-signed complete window through an upgraded
  }finally{f.close()}
 });
 
-test('missing compact metadata rejoins at the next verified fragment after a bounded wait',async()=>{
- const f=await fixture();try{const h=f.node('host',{host:true}),v=f.node('viewer');h.state.forceServe=true;f.connect('host','viewer');
-  const init=await h.engine.put(input('init',0)),one=await h.engine.put(input('media',1)),three=await h.engine.put(input('media',3));const now=Date.now(),epoch=randomKey();
-  const signed=async(seq,d)=>signHead({version:'semk2-pilot/1',roomId:'room',epochId:epoch,sequence:seq,issuedAtMs:now+seq,expiresAtMs:now+30000,ended:false,objects:[init,d]},f.identity.privateKey);
-  v.room.message('host',{op:'LIVE_HEAD',head:await signed(1,one)});for(const d of [init,one,three])v.room.message('host',{op:'HAVE',track:'muxed',from:d.sequence,to:d.sequence,infoHash:d.infoHash});
-  await until(()=>v.items.includes(1));v.room.message('host',{op:'LIVE_HEAD',head:await signed(3,three)});await until(()=>v.room.snapshot().headSequence===3);
-  v.state.now=100;v.room.tick();v.state.now=4101;v.room.tick();await until(()=>v.items.includes(3));assert.deepEqual(v.items,[0,1,0,3]);
+for(const known of [false,true])test(`a gap with ${known?'known':'missing'} metadata rejoins using a verified contiguous section`,async()=>{
+ const f=await fixture();try{
+  const {host,viewer,head,offer,announce}=await gapFixture(f);
+  if(known){
+   const missing=await host.engine.put(input('media',2));host.cache.delete(missing.infoHash);
+   await head([missing]);announce(missing);
+  }
+  await offer(3,7);
+  viewer.state.now=100;viewer.room.tick();assert.equal(viewer.state.waiting,'gap');
+  viewer.state.now+=f.config.swarm.strandedAfterSeconds*1000-1;viewer.room.tick();
+  assert.deepEqual(viewer.items,[0,1],'the missing fragment still has time to arrive');
+  viewer.state.now++;viewer.room.tick();await until(()=>viewer.items.includes(7));
+  assert.equal(viewer.state.closed,1);
+  assert.equal(viewer.state.waiting,'refilling');
+  assert.deepEqual(viewer.items,[0,1,0,3,4,5,6,7]);
+  assert.equal(f.deliveries.filter(([id,,seq])=>id==='viewer'&&seq===0).length,1,'the verified init was reused');
+ }finally{f.close()}
+});
+
+test('a missing fragment that arrives in time fills the gap without restarting the player',async()=>{
+ const f=await fixture();try{
+  const {host,viewer,head,offer,announce}=await gapFixture(f);
+  const two=await host.engine.put(input('media',2));await head([two]);await offer(3,7);
+  viewer.state.now=100;viewer.room.tick();assert.equal(viewer.state.waiting,'gap');
+  announce(two);await until(()=>viewer.items.includes(7));viewer.room.tick();
+  assert.equal(viewer.state.closed,0);
+  assert.equal(viewer.state.waiting,null);
+  assert.deepEqual(viewer.items,[0,1,2,3,4,5,6,7]);
+ }finally{f.close()}
+});
+
+test('a gap never discards picture that is advancing or explicitly paused',async()=>{
+ const f=await fixture();try{
+  const {viewer,offer}=await gapFixture(f);await offer(3,7);
+  viewer.state.now=100;viewer.room.tick();
+  viewer.state.now+=f.config.swarm.strandedAfterSeconds*1000+1;viewer.state.playing=true;viewer.room.tick();
+  assert.equal(viewer.state.closed,0);assert.equal(viewer.state.waiting,null);
+  viewer.state.playing=false;viewer.state.paused=true;viewer.room.tick();
+  viewer.state.now+=f.config.swarm.strandedAfterSeconds*1000;viewer.room.tick();
+  assert.equal(viewer.state.closed,0);
+  viewer.state.paused=false;viewer.room.tick();
+  viewer.state.now+=f.config.swarm.strandedAfterSeconds*1000;viewer.room.tick();
+  await until(()=>viewer.items.includes(7));assert.equal(viewer.state.closed,1);
+ }finally{f.close()}
+});
+
+test('a recovery from an explicit break waits for the configured refill target and preserves the choice',async()=>{
+ const f=await fixture();try{
+  f.config.ready.bufferFraction=0.5;
+  const {viewer,offer}=await gapFixture(f);
+  viewer.state.breakMode='sound';viewer.state.breakSoundChosen=true;
+  await offer(3,4);
+  viewer.state.now=100;viewer.room.tick();
+  viewer.state.now+=f.config.swarm.strandedAfterSeconds*1000;viewer.room.tick();
+  assert.equal(viewer.state.closed,0,'four verified seconds cannot replace a six-second refill');
+  await offer(5,5);viewer.room.tick();await until(()=>viewer.items.includes(5));
+  assert.deepEqual(viewer.state.restored,['sound',true]);
+  assert.deepEqual(viewer.items,[0,1,0,3,4,5]);
+ }finally{f.close()}
+});
+
+test('gap recovery pins the obtainable section with the most verified fragments',async()=>{
+ const f=await fixture();try{
+  const {host,viewer,head,offer,announce}=await gapFixture(f);
+  await offer(3,4);
+  viewer.state.now=100;viewer.room.tick();
+  const later=[];
+  for(let sequence=5;sequence<=8;sequence++)later.push(await host.engine.put(input('media',sequence)));
+  host.state.slow=250;await head(later);for(const part of later)announce(part);
+  await until(()=>viewer.room.snapshot().mediaSequence===8);
+  viewer.state.now+=f.config.swarm.strandedAfterSeconds*1000;viewer.room.tick();
+  assert.deepEqual(viewer.room.snapshot().receiveProgress.replacement,{first:3,last:7});
+  assert.equal(viewer.state.closed,0,'partial verified section stays queued');
+  await until(()=>[5,6,7].every(seq=>viewer.room.snapshot().receiveProgress.ready.includes(seq)));
+  viewer.room.tick();await until(()=>viewer.items.includes(7));
+  assert.deepEqual(viewer.items.slice(0,8),[0,1,0,3,4,5,6,7]);
  }finally{f.close()}
 });
 

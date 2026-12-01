@@ -162,6 +162,38 @@ test('a request that is already flowing is left alone, however free the others a
   assert.deepEqual(asked(w),['a:1']);
 });
 
+test('an urgent fragment replaces queued lookahead even when there is only one request slot',async()=>{
+  const w=world({a:{queued:true,ms:seq=>seq===9?Infinity:100}},{maxRequests:1},{urgent:f=>f.sequence===1});
+  w.want(9);await w.run(10);assert.deepEqual(asked(w),['a:9']);
+  w.want(1);await w.run(150);
+  assert.deepEqual(asked(w),['a:9','a:1']);
+  assert.equal(w.got[0].seq,1);
+  assert.equal(w.swarm.stats().moves,1);
+  assert.equal(w.swarm.stats().inFlight,0);
+  w.swarm.close();
+});
+
+test('a single stalled urgent transfer can move to an available alternate at the request limit',async()=>{
+  let available=false;
+  const w=world({a:{queued:true,ms:()=>Infinity},b:{has:()=>available,ms:()=>200}},
+    {maxRequests:1},{urgent:()=>true});
+  w.want(1);await w.run(1000);
+  assert.deepEqual(asked(w),['a:1']);
+  available=true;w.swarm.wake();await w.run();
+  assert.deepEqual(asked(w),['a:1','b:1']);
+  assert.equal(w.got[0].peer,'b');
+  assert.equal(w.swarm.stats().moves,1);
+});
+
+test('prioritising a recovery section leaves a flowing transfer alone and fills the section in order',async()=>{
+  const w=world({a:{ms:()=>200},b:{ms:()=>200,has:seq=>seq!==5}},
+    {maxRequests:1},{urgent:()=>false,prefer:f=>f.sequence===2||f.sequence===3});
+  w.want(9);await w.run(20);
+  w.want(5,3,2);await w.run();
+  assert.deepEqual(w.got.map(g=>g.seq),[9,2,3,5]);
+  assert.equal(w.swarm.stats().moves,0);
+});
+
 test('fragments that have played are let go, and their requests cancelled',async()=>{
   const w=world({a:{ms:()=>1000}});
   w.want(1,2,3);await w.run(100);

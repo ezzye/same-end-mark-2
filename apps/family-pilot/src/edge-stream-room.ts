@@ -11,9 +11,10 @@ export type PictureSink = {
   setStreamAvailable(value:boolean):void;
   setSuppliers(n:number):void;
   setCaughtUp(value:boolean):void;
-  snapshot():{bufferedSeconds:number;pausedByUser:boolean;qualityAdvice?:'hold'|'lower-quality';stalled?:boolean;away?:boolean;breakMode?:string;breakSoundChosen?:boolean};
+  snapshot():{bufferedSeconds:number;pausedByUser:boolean;qualityAdvice?:'hold'|'lower-quality';stalled?:boolean;playing?:boolean;away?:boolean;breakMode?:string;breakSoundChosen?:boolean};
   restoreBreak?(mode:'sound'|'words',chosen:boolean):void;
   setNetworkPaused?(paused:boolean):void;
+  setWaitingForPicture?(reason:'gap'|'refilling'|null):void;
   pause?():void;
   fail?(detail?:string):void;
   close():Promise<void>;
@@ -50,7 +51,8 @@ export function createEdgeStreamRoom(o:Options){
   let sink:PictureSink|undefined, draining=false, closed=false, initAppended=false, failedDecoder=false;
   let lastSignature='', published=0, receivedFromHost=0, receivedFromViewers=0, appended=0, approximateBytes=0;
   let sampleBytes=100_000, changing=0, publication=0, missingSequence=0, missingSince=0;
-  let localInit:Ready|undefined, localLatest:Ready|undefined, lastPlayableProgress=clock();
+  let replacement:{first:number;last:number;until:number}|undefined;
+  let localInit:Ready|undefined, localLatest:Ready|undefined, verifiedInit:Ready|undefined, lastPlayableProgress=clock();
   let wasAway=false;
   const receivedSizes:number[]=[];
   const pictureRate=()=>receivedSizes.length<3?config.renditions[device.video].bitsPerSecond:receivedSizes.reduce((a,b)=>a+b,0)*8/(receivedSizes.length*config.fragmentSeconds);
@@ -181,7 +183,7 @@ export function createEdgeStreamRoom(o:Options){
   }
   function reset(){
     restartViewer();swarm.close();swarm=makeSwarm();head=undefined;init=undefined;media.clear();known.clear();
-    epoch='';next=0;sequence=0;approximateBytes=0;missingSequence=0;missingSince=0;legacyHead=undefined;routes.clear();history.clear();outbound.clear();urgentClaims.clear();spreadStarted.clear();failedDecoder=false;localInit=undefined;localLatest=undefined;wasAway=false;receivedSizes.length=0;have=createHaveMap();meter=createDeliveryMeter();network.reset();
+    epoch='';next=0;sequence=0;approximateBytes=0;missingSequence=0;missingSince=0;replacement=undefined;legacyHead=undefined;routes.clear();history.clear();outbound.clear();urgentClaims.clear();spreadStarted.clear();failedDecoder=false;localInit=undefined;localLatest=undefined;verifiedInit=undefined;wasAway=false;receivedSizes.length=0;have=createHaveMap();meter=createDeliveryMeter();network.reset();
   }
   async function drain(){
     if(draining||!sink||!fresh()||failedDecoder)return;
@@ -205,12 +207,13 @@ export function createEdgeStreamRoom(o:Options){
   function waitingFor(sequence:number){
     if(sequence!==next||!sink)return false;
     const s=sink.snapshot();
-    return s.stalled===true||s.bufferedSeconds<config.swarm.urgentFragments*config.fragmentSeconds;
+    return s.stalled===true||missingSequence===sequence||s.bufferedSeconds<config.swarm.urgentFragments*config.fragmentSeconds;
   }
   function makeSwarm(){return createLiveSwarm<Uint8Array>({settings:config.swarm,
     holders:f=>have.holders(f.sequence,links()),rank:id=>o.isHost(id)?1:0,
     parallel:()=>network.state()==='probing'?1:parallelRequests({deliveryBitsPerSecond:meter.bitsPerSecond(),fragmentBytes:sampleBytes,settings:config.swarm}),
     urgent:f=>f.sequence===0||waitingFor(f.sequence),
+    prefer:f=>!!replacement&&f.sequence>=replacement.first&&f.sequence<=replacement.last,
     fetch:(peer,f,signal,flowing)=>{const d=known.get(f.id);if(!d||!fresh())return Promise.reject(Error('Stream fragment expired'));
       if(f.sequence===0||waitingFor(f.sequence))engine.sendLiveUrgent?.(peer,epoch,d);
       return engine.fetch(d,[peer],signal,progress=>{if(progress.verifiedBytes>0)flowing()});},
@@ -219,7 +222,9 @@ export function createEdgeStreamRoom(o:Options){
       meter.add(beganMs,endedMs,bytes.length);announce(d);
       if(d.kind==='media'){receivedSizes.push(bytes.length);if(receivedSizes.length>15)receivedSizes.shift();}
       if(network.state()==='probing'&&d.kind==='media'){const paused=network.probe(bytes.length,endedMs-beganMs,clock(),pictureRate())==='cooldown';sink?.setNetworkPaused?.(paused);if(paused){const old=swarm;queueMicrotask(()=>old.close());}}
-      if(d.sequence===0&&!initAppended||d.sequence>=next)ready.set(d.sequence,{d,bytes,beganMs,endedMs});
+      const item={d,bytes,beganMs,endedMs};
+      if(d.kind==='init')verifiedInit=item;
+      if(d.sequence===0&&!initAppended||d.sequence>=next)ready.set(d.sequence,item);
       void drain();}
   });}
   let swarm=makeSwarm();
@@ -227,21 +232,69 @@ export function createEdgeStreamRoom(o:Options){
   function request(d:ObjectDescriptor){if(d.kind==='init'?initAppended:d.sequence<next)return;
     if(sink?.snapshot().away)return;
     if(!ready.has(d.sequence))swarm.want({id:d.infoHash,sequence:d.sequence,bytes:d.lengthBytes});}
-  function updateViewer(h:LiveHead){
+  function updateViewer(){
     if(failedDecoder||network.state()==='cooldown')return;
     if(!sink){sink=o.openPicture();sink.setStreamAvailable(true);}
     if(sink.snapshot().away){pauseAway();return;}
     if(wasAway){resumeAway();return;}
     sink.setSuppliers(links().filter(id=>[...known.values()].some(d=>have.has(id,d.sequence))).length);
     sink.setCaughtUp(false);
-    // A receiver which falls outside the retained window can rejoin at the newest independently decodable fragment.
-    if(next&&!ready.has(next)&&!draining&&next<([...media.keys()][0]??0)){
-      resetViewerWindow(h);
-    }
     if(!next)next=[...media.keys()][0]??1;
     if(init)request(init);
     for(const d of media.values())request(d);
     swarm.wake();void drain();
+  }
+  function planReplacement(need:number){
+    if(replacement&&clock()<replacement.until)return;
+    const count=Math.ceil(need/config.fragmentSeconds), neighbours=links();
+    const eligible=[...media.keys()].filter(seq=>seq>next&&(ready.has(seq)||have.holders(seq,neighbours).length>0)).sort((a,b)=>a-b);
+    let firstIndex=0,received=0,best=-1;
+    replacement=undefined;
+    for(let i=0;i<eligible.length;i++){
+      const seq=eligible[i];
+      if(i&&seq!==eligible[i-1]+1){firstIndex=i;received=0;}
+      if(ready.has(seq))received++;
+      if(i-firstIndex+1>count){if(ready.has(eligible[firstIndex]))received--;firstIndex++;}
+      if(i-firstIndex+1<count||received<best)continue;
+      best=received;
+      replacement={first:eligible[firstIndex],last:seq,until:clock()+2*config.swarm.strandedAfterSeconds*1000};
+    }
+    if(replacement)swarm.wake();
+  }
+  function recoverViewerGap(){
+    const player=sink,state=player?.snapshot();
+    if(!player||!state||!fresh()||!next||draining||failedDecoder||state.pausedByUser||
+       state.playing||network.state()==='cooldown'||ready.has(next)||
+       ![...ready.keys()].some(seq=>seq>next)){
+      if(missingSequence){missingSequence=0;replacement=undefined;player?.setWaitingForPicture?.(null);}
+      return;
+    }
+    if(missingSequence!==next){
+      missingSequence=next;missingSince=clock();player.setWaitingForPicture?.('gap');swarm.wake();
+      return;
+    }
+    if(clock()-missingSince<config.swarm.strandedAfterSeconds*1000||!verifiedInit)return;
+    // Give the missing fragment a chance to arrive. Rejoin only once there is
+    // an independently decodable, contiguous section already verified here.
+    const onBreak=state.breakMode==='sound'||state.breakMode==='words';
+    const need=onBreak
+      ?Math.min(config.delayLadderSeconds[device.startRung-1]*config.ready.bufferFraction,3*config.fragmentSeconds)
+      :config.delayLadderSeconds[0]*config.ready.bufferFraction;
+    const newer=[...ready].filter(([seq])=>seq>next).sort(([a],[b])=>a-b);
+    let start=0,previous=0,seconds=0,rejoin=0;
+    for(const [seq,item] of newer){
+      if(!start||seq!==previous+1){start=seq;seconds=0;}
+      previous=seq;seconds+=item.d.durationMs/1000;
+      if(seconds>=need-0.05)rejoin=start;
+    }
+    if(!rejoin){planReplacement(need);return;}
+    restartViewer();next=rejoin;missingSequence=0;replacement=undefined;swarm.dropBelow(next,true);
+    ready.set(0,verifiedInit);
+    for(const [seq,item] of newer)if(seq>=next)ready.set(seq,item);
+    sink=o.openPicture();
+    if(state.breakMode==='sound'||state.breakMode==='words')sink.restoreBreak?.(state.breakMode,!!state.breakSoundChosen);
+    sink.setWaitingForPicture?.('refilling');sink.setStreamAvailable(true);
+    updateViewer();
   }
   function trimLocalPreview(){
     const sequences=[...ready.keys()].filter(seq=>seq>0).sort((a,b)=>a-b);
@@ -249,7 +302,7 @@ export function createEdgeStreamRoom(o:Options){
     ready.delete(0);
   }
   function pauseAway(){
-    if(!wasAway){wasAway=true;if(!o.privateKey){swarm.close();swarm=makeSwarm();ready.clear();}else if(localLatest){ready.set(localLatest.d.sequence,localLatest);trimLocalPreview();}missingSequence=0;}
+    if(!wasAway){wasAway=true;if(!o.privateKey){swarm.close();swarm=makeSwarm();ready.clear();}else if(localLatest){ready.set(localLatest.d.sequence,localLatest);trimLocalPreview();}missingSequence=0;replacement=undefined;}
   }
   function resumeAway(){
     wasAway=false;
@@ -262,10 +315,10 @@ export function createEdgeStreamRoom(o:Options){
       restartViewer();next=suffix[0][0];sink=o.openPicture();if(state?.breakMode==='sound'||state?.breakMode==='words')sink.restoreBreak?.(state.breakMode,!!state.breakSoundChosen);if(state?.pausedByUser)sink.pause?.();sink.setStreamAvailable(true);ready.set(0,initial);for(const [seq,item] of suffix)ready.set(seq,item);void drain();
     }else if(head&&fresh()){
       const sequences=[...media.keys()],newest=sequences.length?Math.max(...sequences):undefined;
-      resetViewerWindow(head,newest===undefined?undefined:Math.max(Math.min(...sequences),newest-windowSize+1));updateViewer(head);
+      resetViewerWindow(newest===undefined?undefined:Math.max(Math.min(...sequences),newest-windowSize+1));updateViewer();
     }
   }
-  function resetViewerWindow(h:LiveHead,start?:number){
+  function resetViewerWindow(start?:number){
     const state=sink?.snapshot();restartViewer();swarm.close();swarm=makeSwarm();next=start??[...media.keys()][0]??1;
     sink=o.openPicture();if(state?.breakMode==='sound'||state?.breakMode==='words')sink.restoreBreak?.(state.breakMode,!!state.breakSoundChosen);if(state?.pausedByUser)sink.pause?.();sink.setStreamAvailable(true);
   }
@@ -285,7 +338,7 @@ export function createEdgeStreamRoom(o:Options){
     for(const [peer,claims] of pendingHave){
       for(const [hash,seq] of claims)if(known.get(hash)?.sequence===seq){noteHave(peer,hash,seq);claims.delete(hash);}
     }
-    updateViewer(h);
+    updateViewer();
   }
   function message(id:string,m:LiveControlMessage){
     if(!current()||!peers.has(id))return;
@@ -373,26 +426,27 @@ export function createEdgeStreamRoom(o:Options){
       }
       void drain();
     }else{
+      // Use a verified replacement before deciding whether to stop asking.
+      recoverViewerGap();
       const before=network.state(),after=network.tick(clock(),slowEnoughToPause(),!!sink?.snapshot().pausedByUser);
       if(after!==before){
         sink?.setNetworkPaused?.(after==='cooldown');
         swarm.close();swarm=makeSwarm();
-        if(after!=='cooldown'&&head)updateViewer(head);
+        if(after!=='cooldown'&&head)updateViewer();
       }
-      // A compact head can be lost or arrive after a newer signed head. Wait
-      // briefly for the missing metadata, then rejoin at the next signed,
-      // independently decodable fragment rather than stall until eviction.
-      const later=[...media.keys()].find(seq=>seq>next);
-      if(head&&fresh()&&next>0&&!media.has(next)&&later!==undefined&&!draining&&!sink?.snapshot().pausedByUser&&network.state()!=='cooldown'){
-        if(missingSequence!==next){missingSequence=next;missingSince=clock();}
-        else if(clock()-missingSince>=4000){missingSequence=0;resetViewerWindow(head,later);updateViewer(head);}
-      }else missingSequence=0;
       void drain();
     }
   }
   const timer=setInterval(tick,1000);
   return {publish,stop,message,readyPeer,canServe,urgent,defer,tick,forwardingChanged,
-    snapshot:()=>({published,receivedFromHost,receivedFromViewers,network:network.snapshot(),headSequence:head?.sequence??0,mediaSequence:head?.objects.at(-1)?.sequence??0,peers:peers.size,wanted:swarm.stats().wanted,delivered:appended,player:sink?.snapshot()??null}),
+    snapshot(){
+      const stats=swarm.stats();
+      const receiveProgress=o.privateKey||!sink?null:{
+        next,hasNext:media.has(next),nextHolders:have.holders(next,links()).length,inFlight:stats.inFlight,
+        ready:[...ready.keys()].sort((a,b)=>a-b).slice(0,25),replacement:replacement&&{first:replacement.first,last:replacement.last}
+      };
+      return {published,receivedFromHost,receivedFromViewers,network:network.snapshot(),headSequence:head?.sequence??0,mediaSequence:head?.objects.at(-1)?.sequence??0,peers:peers.size,wanted:stats.wanted,delivered:appended,player:sink?.snapshot()??null,receiveProgress};
+    },
     close(){closed=true;publication++;clearInterval(timer);if(pumpTimer)clearTimeout(pumpTimer);reset();swarm.close();peers.clear();pendingHave.clear();needsBackfill.clear();}
   };
 }

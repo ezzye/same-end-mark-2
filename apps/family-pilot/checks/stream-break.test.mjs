@@ -36,7 +36,19 @@ test('a long wait offers the choice with an honest time, and no answer means sou
  assert.equal(view.card.detail,'Sound carries on in 5 seconds unless you choose.');assert.equal(view.holdPicture,false);
  r.step(4,stalled(22));assert.equal(r.b.view().card.detail,'Sound carries on in 2 seconds unless you choose.');
  r.step(6,stalled(20));
- assert.equal(r.b.view().mode,'sound');assert.equal(r.b.view().holdPicture,true);assert.match(r.b.view().line,/^Listening\. The picture is catching up\.$/);
+ assert.equal(r.b.view().mode,'sound');assert.equal(r.b.view().holdPicture,true);assert.match(r.b.view().line,/^Listening\. Picture will return automatically when ready\.$/);
+});
+
+test('default sound restores ready picture and explicitly chosen sound does not',()=>{
+ const ready={...stalled(0,20),ready:true};
+ for(const select of [false,true]){
+  const r=rules();r.step(0,playing());r.step(1,stalled(25));
+  if(select)r.b.choose('sound');else r.step(6,stalled(20));
+  assert.equal(r.b.view().mode,'sound');
+  assert.equal(r.step(20,ready),select?undefined:'returned');
+  assert.equal(r.b.view().mode,select?'sound':'picture');
+  assert.equal(r.b.view().offerReturn,select);
+ }
 });
 
 test('a wait that looked short and was not becomes a question',()=>{
@@ -82,6 +94,7 @@ test('someone who has chosen the same way twice is not asked a third time',()=>{
  memory.remember('sound');assert.equal(memory.remembered(),'sound');
  const r=rules({remembered:memory.remembered,remember:memory.remember});r.step(0,playing());r.step(1,stalled(25));
  assert.equal(r.b.view().mode,'sound');assert.equal(r.b.view().soundChosen,true);assert.match(r.b.view().line,/^Switched to sound, as you chose before\. Listening\./);
+ assert.equal(r.step(20,{...stalled(0,20),ready:true}),undefined);assert.equal(r.b.view().offerReturn,true);
  memory.remember('words');assert.equal(memory.remembered(),undefined,'a different choice means ask again');
  stored='not json';assert.equal(memory.remembered(),undefined);
 });
@@ -138,7 +151,7 @@ async function slow(p){
  p.viewer.setCaughtUp(false);
 }
 
-test('the player shows the choice over the picture, takes sound when nothing is pressed, and does not restart by itself',async()=>{
+test('the player fills a long interruption with sound and restarts picture without a click',async()=>{
  const p=player();await p.start();await slow(p);assert.equal(p.state.plays,1);
  p.stall();
  assert.equal(p.nodes.get('room-live-break').hidden,false);
@@ -147,12 +160,11 @@ test('the player shows the choice over the picture, takes sound when nothing is 
  p.later(6);
  assert.equal(p.viewer.snapshot().breakMode,'sound');assert.equal(p.nodes.get('room-live-break').hidden,true);
  assert.deepEqual(p.state.breaks.at(-1),['sound',false]);
- assert.match(p.nodes.get('room-live-status').textContent,/^Listening\. The picture is catching up\.$/);
- await p.buffer(20);
- assert.equal(p.state.plays,1,'enough picture, but they have not asked for it');
- assert.equal(p.nodes.get('room-live-return').hidden,false);assert.equal(p.nodes.get('room-live-status').textContent,'Picture ready.');
- p.state.posts=3;p.nodes.get('room-live-back').click();await p.settle();
- assert.equal(p.state.plays,2);assert.equal(p.viewer.snapshot().breakMode,'picture');assert.deepEqual(p.state.breaks.at(-1),['picture',true]);
+ assert.match(p.nodes.get('room-live-status').textContent,/^Listening\. Picture will return automatically when ready\.$/);
+ await p.buffer(5);
+ assert.equal(p.state.plays,1,'the restart still requires sufficient picture');
+ p.state.posts=3;await p.buffer(20);
+ assert.equal(p.state.plays,2);assert.equal(p.viewer.snapshot().breakMode,'picture');assert.deepEqual(p.state.breaks.at(-1),['picture',false]);
  assert.equal(p.nodes.get('room-live-return').hidden,true);
  await p.viewer.close();
 });
@@ -207,10 +219,28 @@ test('closing a viewer on words releases its temporary sound override',async()=>
 
 test('a reopened player restores an explicit break without remembering it again',async()=>{
  const p=player();
- p.viewer.restoreBreak('sound',true);await p.start();
+ p.viewer.restoreBreak('sound',true);
+ p.viewer.setWaitingForPicture('refilling');await p.start();
  assert.equal(p.state.plays,0);assert.equal(p.viewer.snapshot().breakMode,'sound');
  assert.deepEqual(p.state.breaks.at(-1),['sound',true]);assert.equal(p.state.stored,null);
  p.nodes.get('room-live-back').click();await p.settle();
  assert.equal(p.state.plays,1);assert.equal(p.viewer.snapshot().breakMode,'picture');
  await p.viewer.close();
+});
+
+test('a reopened player on temporary sound resumes as soon as the replacement buffer is ready',async()=>{
+ const p=player();
+ try{
+  p.viewer.restoreBreak('sound',false);
+  p.viewer.setWaitingForPicture('refilling');
+  p.viewer.setStreamAvailable(true);p.viewer.setCaughtUp(true);
+  await p.buffer(5);
+  assert.equal(p.state.plays,0);
+  assert.equal(p.viewer.snapshot().breakMode,'sound');
+  await p.buffer(6);
+  assert.equal(p.state.plays,1);
+  assert.equal(p.viewer.snapshot().breakMode,'picture');
+  assert.deepEqual(p.state.breaks,[['sound',false],['picture',false]]);
+  assert.equal(p.state.stored,null);
+ }finally{await p.viewer.close()}
 });

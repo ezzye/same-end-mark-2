@@ -107,7 +107,7 @@ What a viewer feels matters more than the bits that arrive. A picture that stops
 - While the picture still plays and its buffer is running down below `break.warnBelowSeconds`, a line under the picture says how many seconds are left and that sound and posts carry on.
 - A stop expected to last no longer than `break.quietWaitSeconds` shows only the buffering line, as before.
 - A longer stop, a second stop within `break.repeatWithinSeconds`, or a short stop that overruns, puts a card over the picture: Keep listening, Just the words, or Wait for the picture. With no answer after `break.chooseSeconds` the viewer is on sound. This default is the owner's decision: something should always be happening.
-- On sound or words the picture goes on filling but does not start by itself. When there is enough, the page says "Picture ready" and offers Back to picture and Stay. Going back rejoins the room where it is now and says how many posts arrived meanwhile.
+- Sound selected by the five-second timeout is temporary. Picture resumes automatically after the buffer is ready. When a viewer chooses Sound or Words, the buffer still fills and the page offers Back to picture and Stay. Going back rejoins the room where it is now and says how many posts arrived meanwhile.
 - Someone who makes the same choice `break.rememberAfter` times is not asked again; the page says what it did.
 - A page out of sight for `break.hiddenAfterSeconds` (another tab in front, or the screen off) stops showing and fetching the picture, and automatic posts stop waiting for it. When the page is seen again the picture rejoins by itself. The owner decided this applies to the sharer's own player too: the sharer is usually looking at the tab being shared, and decoding a picture nobody sees costs the laptop that has least to spare.
 
@@ -134,3 +134,8 @@ Of 28 cases within the ideal bound, 8 played cleanly with the asking model and 2
 ## Changed by ADR-127
 
 1 December 2026. [ADR-127](127-private-by-default.md) replaces "no limit on the number of people in a streaming room" with four device slots in a private room and eight in an unlocked one. It also keeps automatic copies of posts' video waiting while a live picture is running, including for a viewer whose picture is too slow or out of sight (`posts.holdAutomaticVideoWhileLive`). The measurements above were made before that setting existed.
+
+
+### Recovery after an interrupted upload
+
+A missing fragment can stop the playable buffer from growing even as peers deliver and verify later fragments. The receiver prioritises the missing fragment and explains the wait. An urgent request can take a slot from work that was waiting to start. When the missing fragment remains unavailable, the receiver focuses requests on one contiguous stretch farther ahead. It rejoins after that stretch verifies and buffers. It reuses the verified initialization object, then plays from the recovered buffer without waiting for the earlier transfer-speed estimate. A manual pause or an explicit Sound or Words choice still takes precedence.
