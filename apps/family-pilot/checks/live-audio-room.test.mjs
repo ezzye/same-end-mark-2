@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {build} from 'esbuild';
-const stub=`export function isCleanPeerFetchAbort(error){return error?.cleanEngineAbort===true}export function createObjectPeerEngine(options){globalThis.__audioOptions=options;return {async connect(){},async handleSignal(){},async put(x){return {...Object.fromEntries(Object.entries(x).filter(([k])=>k!=='bytes')),lengthBytes:x.bytes.length,infoHash:(x.kind==='init'?'a':'b').repeat(40),sha256:(x.kind==='init'?'c':'d').repeat(64)}},async fetch(d,suppliers,signal){return globalThis.__audioFetch?globalThis.__audioFetch(d,suppliers,signal):new Uint8Array(d.lengthBytes)},drop(){},closePeer(){},stats(){return {}},close(){}}}`;
+const stub=`export function isCleanPeerFetchAbort(error){return error?.cleanEngineAbort===true}export function createObjectPeerEngine(options){globalThis.__audioOptions=options;return {async connect(){},async handleSignal(){},async put(x){return {...Object.fromEntries(Object.entries(x).filter(([k])=>k!=='bytes')),lengthBytes:x.bytes.length,infoHash:x.kind==='init'?'a'.repeat(40):x.sequence.toString(16).padStart(40,'0'),sha256:(x.kind==='init'?'c':'d').repeat(64)}},async fetch(d,suppliers,signal){return globalThis.__audioFetch?globalThis.__audioFetch(d,suppliers,signal):new Uint8Array(d.lengthBytes)},drop(hash){globalThis.__audioDrop?.(hash)},closePeer(){},stats(){return {}},close(){}}}`;
 const built=await build({entryPoints:['src/live-audio-room.ts'],bundle:true,platform:'node',format:'esm',write:false,plugins:[{name:'peer-fake',setup(b){b.onResolve({filter:/\.\/peer-engine$/},()=>({path:'fake',namespace:'fake'}));b.onLoad({filter:/.*/,namespace:'fake'},()=>({contents:stub,loader:'js'}));}}]});
 const {createLiveAudioRoom}=await import(`data:text/javascript;base64,${Buffer.from(built.outputFiles[0].contents).toString('base64')}`);
 const pair=await crypto.subtle.generateKey('Ed25519',true,['sign','verify']);
@@ -96,6 +96,67 @@ test('an authorized verified fetch survives same-epoch signed-head rollover only
   hold.resolve(new Uint8Array([1,2]));assert.deepEqual(await pending,new Uint8Array([1,2]));
  }finally{delete globalThis.__audioFetch;f.r.close()}
 });
+
+for(const revoke of ['deadline','forget','terminal','epoch']){
+ test(`paced audio serves an older offered window only to its peer until ${revoke}`,async()=>{
+  let at=100000;
+  const dropped=[];
+  globalThis.__audioDrop=hash=>dropped.push(hash);
+  const f=room({
+   clock:()=>at,legacyHeadIntervalMs:()=>2000,
+   setTimer:()=>0,clearTimer(){},
+   send:(id,raw)=>id!=='c'||JSON.parse(raw).type!=='live-audio-head',
+  });
+  const advance=time=>{at=time;f.time(time);};
+  const {canServeHash,authorizeObject}=globalThis.__audioOptions;
+  try{
+   for (const id of ['b','c']) {
+    f.r.ready(id);
+    f.r.receive(id,JSON.stringify({type:'live-audio-hello',version:1}));
+   }
+   f.r.beginCapture('A'.repeat(43));
+   await f.r.publish(object('init',0));
+   let first;
+   for(let sequence=1;sequence<=7;sequence++){
+    advance(100000+(sequence-1)*500);
+    const media=object('media',sequence);
+    await f.r.publish({...media,fragment:{startTicks:(sequence-1)*24000,durationTicks:24000}});
+    if(sequence===1)first=f.r.currentHead().media[0];
+   }
+   assert.equal(f.r.currentHead().media[0].sequence,2);
+   assert(canServeHash(first.infoHash,'b'));
+   assert(await authorizeObject(first.infoHash,'b'));
+   assert.equal(canServeHash(first.infoHash,'c'),false,'rejected queue admission grants no window');
+   assert.equal(await authorizeObject(first.infoHash,'unknown'),false);
+   assert.equal(dropped.includes(first.infoHash),false);
+   await assert.rejects(f.r.fetch(first),/no longer available/,'the extra window is for that serving route only');
+
+   if(revoke==='deadline'){
+    advance(105999);
+    assert(canServeHash(first.infoHash,'b'));
+    advance(106000);
+    assert.equal(canServeHash(first.infoHash,'b'),false,'expires before the next maintenance tick');
+    f.r.tick();
+   }else if(revoke==='forget'){
+    f.r.forgetPeer('b');
+    f.r.ready('b');
+    f.r.receive('b',JSON.stringify({type:'live-audio-hello',version:1}));
+   }else if(revoke==='terminal'){
+    await f.r.finish();
+    assert.equal(f.r.currentHead().state,'ended');
+    assert(canServeHash(f.r.currentHead().media[0].infoHash,'b'),'terminal current window still serves');
+   }else{
+    f.r.beginCapture('B'.repeat(43));
+   }
+   assert.equal(canServeHash(first.infoHash,'b'),false);
+   assert.equal(await authorizeObject(first.infoHash,'b'),false);
+   assert(dropped.includes(first.infoHash),'unused offered bytes are evicted');
+  }finally{
+   f.r.close();
+   delete globalThis.__audioDrop;
+  }
+ });
+}
 
 test('fetch authorization remains bounded and releases capacity on success and failure',async()=>{
  const f=await windowFixture(),hold=holdFetch();try{

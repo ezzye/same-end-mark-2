@@ -57,6 +57,7 @@ type Options = {
     setTimer?: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>;
     clearTimer?: (timer: ReturnType<typeof setTimeout>) => void;
 };
+type AdvertisedLegacyWindow = {epoch:string; sequence:number; expiresAtMs:number; until:number; hashes:string[]};
 type Peer = {
     hello: boolean;
     headRetries: Map<string, {raw:string; nextAt:number|null}>;
@@ -71,13 +72,12 @@ type Peer = {
     localRecovery?: {nextAt:number|null; generation:number; round:number};
     lastPathReset: number;
     headReplyAt: number;
-    legacyReply?: {lastAt:number; epoch:string; sequence:number; timer?:ReturnType<typeof setTimeout>};
+    legacyReply?: {lastAt:number; epoch:string; sequence:number; windows:AdvertisedLegacyWindow[]; timer?:ReturnType<typeof setTimeout>};
     headReplyTimer?: ReturnType<typeof setTimeout>;
     renditionReplies: Partial<Record<AudioRenditionProfile, {lastAt:number; lastKey:string; lastTerminalKey?:string; timer?:ReturnType<typeof setTimeout>}>>;
 };
 const enc = new TextEncoder();
-// Bounds apply only to already-authorized receiver fetches. They do not extend
-// the sender's retained window or permit a new request for an old descriptor.
+// Bounds apply only to already-authorized receiver fetches.
 const MAX_FETCH_LEASES = 2, MAX_FETCH_LEASE_BYTES = 1024 * 1024, FETCH_LEASE_MS = 12000;
 // Keep issue times ordered during small corrections; expiry uses the current wall clock.
 const MAX_SOURCE_CLOCK_LEAD_MS = 1000;
@@ -85,6 +85,7 @@ const MAX_SOURCE_CLOCK_LEAD_MS = 1000;
 const HELLO_RETRY_MS = 3000;
 // Six half-second fragments provide at least a three-second running window.
 const MAX_LEGACY_HEAD_INTERVAL_MS = 2000;
+const ADVERTISED_LEGACY_WINDOW_MS = 2 * MAX_LEGACY_HEAD_INTERVAL_MS;
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 // Both signed wire versions describe the same flat object with a different key order.
 // Compare exact own data fields without evaluating accessors or accepting extra fields.
@@ -236,13 +237,18 @@ export function createLiveAudioRoom(o: Options) {
         catch(error){if(cancellation.reason==='deadline'&&isCleanPeerFetchAbort(error))throw new PeerFetchUnavailable('History fetch timed out');throw error}
         finally{clearTimer(timer);signal.removeEventListener('abort',cancel);fetchControllers.delete(controller);fetchLeases--;fetchLeaseBytes-=d.lengthBytes}
     };
-    const authorizedHash = (hash: string) => {
+    const offeredLegacyWindows = (peer: Peer|undefined, legacy: LiveAudioHead|undefined, at: number|undefined, wall: number) => {
+        if (!o.privateKey || legacy?.state !== 'running' || !peer?.hello || at === undefined) return [];
+        return peer.legacyReply?.windows.filter(w => w.epoch === legacy.epochId && at < w.until && wall < w.expiresAtMs) ?? [];
+    };
+    const authorizedHash = (hash: string, id: string) => {
         const legacy = usableLegacy();
         if (legacy && [legacy.init, ...legacy.media].some(d => d.infoHash === hash)) return true;
+        if (active() && offeredLegacyWindows(peers.get(id), legacy, helloClock(), now()).some(w => w.hashes.includes(hash))) return true;
         return (['aac96', 'aac48mono'] as const).some(p => { const h = currentRendition(p); return !!h && (h.init[1] === hash || h.media.some(d => d[4] === hash)); });
     };
     const engine = createObjectPeerEngine({ verifiedPathProvenance:true, sharedSender: o.sharedSender, selfId: o.selfId, roomId: o.roomId, iceServers: o.iceServers, maxObjectBytes: 2 * 1024 * 1024, maxCacheBytes: 8 * 1024 * 1024, cacheTtlMs: 30000, expireInit: false, cacheEviction: 'media-first', pieceWindow: 4,
-        canServe: () => active() && (!!o.privateKey || o.canForward()), canServeHash: (hash,id) => authorizedHash(hash) || historyAllowed(hash,id), authorizeObject: async (hash,id)=>authorizedHash(hash)||historyAllowed(hash,id), loadObject: async (hash,id)=>historyAllowed(hash,id)?historyArchive.load(hash):undefined, onDelivery: o.onDelivery,
+        canServe: () => active() && (!!o.privateKey || o.canForward()), canServeHash: (hash,id) => authorizedHash(hash,id) || historyAllowed(hash,id), authorizeObject: async (hash,id)=>authorizedHash(hash,id)||historyAllowed(hash,id), loadObject: async (hash,id)=>historyAllowed(hash,id)?historyArchive.load(hash):undefined, onDelivery: o.onDelivery,
         sendSignal: (id, signal, current) => { if (!active() || !peers.get(id)?.hello || current && !current() || !send(id, { type: 'live-audio-signal', version: 1, round: peers.get(id)!.round, signal }))
             throw Error('Audio signal could not be queued'); },
         onState: (id, state) => { const p = peers.get(id); if (!p)
@@ -259,6 +265,11 @@ export function createLiveAudioRoom(o: Options) {
         wanted.add(legacy.init.infoHash);
         for (const d of legacy.media)
             wanted.add(d.infoHash);
+        if (o.privateKey && legacy.state === 'running') {
+            const at = helloClock(), wall = now();
+            for (const peer of peers.values()) for (const window of offeredLegacyWindows(peer, legacy, at, wall))
+                for (const hash of window.hashes) wanted.add(hash);
+        }
     } for (const p of ['aac96', 'aac48mono'] as const) { const h = currentRendition(p); if (h) { wanted.add(h.init[1]); for (const d of h.media) wanted.add(d[4]); } }
     for (const hash of retained)
         if (!wanted.has(hash)) {
@@ -313,14 +324,24 @@ export function createLiveAudioRoom(o: Options) {
         if (peer.legacyReply?.timer !== undefined) clearTimer(peer.legacyReply.timer);
         peer.legacyReply = undefined;
     };
+    const recordLegacyOffer = (id: string, peer: Peer, h: LiveAudioHead, at: number) => {
+        const reply = peer.legacyReply;
+        if (!o.privateKey || !reply || h.state !== 'running' || !active() || peers.get(id) !== peer || usableLegacy() !== h ||
+            reply.windows.some(w => w.epoch === h.epochId && w.sequence === h.sequence)) return;
+        // An admitted head can lag the source's latest window by one or two
+        // updates. Keep its signed media briefly for only that same peer.
+        reply.windows = [{
+            epoch: h.epochId, sequence: h.sequence, expiresAtMs: h.expiresAtMs,
+            until: at + ADVERTISED_LEGACY_WINDOW_MS, hashes: h.media.map(d => d.infoHash),
+        }, ...reply.windows.slice(0, 1)];
+    };
     const sendLegacy = (id: string, h: LiveAudioHead) => {
         const peer = peers.get(id);
         if (!active() || !peer?.hello) return;
-        const interval = legacyInterval();
+        const interval = legacyInterval(), at = interval > 0 ? helloClock() : undefined;
         if (interval > 0) {
-            const at = helloClock();
             if (at === undefined) return;
-            const reply = peer.legacyReply ??= {lastAt: -Infinity, epoch: '', sequence: -1};
+            const reply = peer.legacyReply ??= {lastAt: -Infinity, epoch: '', sequence: -1, windows: []};
             if (reply.epoch === h.epochId && reply.sequence === h.sequence) return;
             const due = reply.lastAt + interval;
             if (reply.epoch === h.epochId && h.state === 'running' && at < due) {
@@ -340,7 +361,10 @@ export function createLiveAudioRoom(o: Options) {
         } else clearLegacyReply(peer);
         const raw = JSON.stringify(h), retry = peer.headRetries.get('legacy');
         if (!o.send(id, raw)) deferHead(id, raw);
-        else if (peer.headRetries.get('legacy') === retry) peer.headRetries.delete('legacy');
+        else {
+            if (at !== undefined) recordLegacyOffer(id, peer, h, at);
+            if (peer.headRetries.get('legacy') === retry) peer.headRetries.delete('legacy');
+        }
     };
     const sendHeads = (id: string) => {
         const peer = peers.get(id);
@@ -821,7 +845,11 @@ export function createLiveAudioRoom(o: Options) {
                 retry.nextAt = retryTime + HELLO_RETRY_MS;
                 const legacyReply = key === 'legacy' ? p.legacyReply : undefined;
                 if (legacyReply) legacyReply.lastAt = Math.max(legacyReply.lastAt, retryTime);
-                if (o.send(id, retry.raw) && p.headRetries.get(key) === retry) p.headRetries.delete(key);
+                const offered = legacyReply ? usableLegacy() : undefined;
+                if (o.send(id, retry.raw)) {
+                    if (offered) recordLegacyOffer(id, p, offered, retryTime);
+                    if (p.headRetries.get(key) === retry) p.headRetries.delete(key);
+                }
             }
             const local = p.localRecovery, localTime = local ? helloClock() : undefined;
             if (local && (local.generation !== p.generation || local.round !== p.round || p.connected || !p.hello)) p.localRecovery = undefined;
@@ -857,8 +885,8 @@ export function createLiveAudioRoom(o: Options) {
         async whenRenditionsSettled() { await Promise.allSettled([...lowOperations]); return publisher ? publisher.whenSettled() : {pendingOperations: 0, pendingTimers: 0}; },
         inspectTransfer() { const h=usableLegacy(), last=h?.media.at(-1),m=h?.map,observed=now();return {counters:engine.peekStats?.(), peers:engine.peekPeers?.()??[], pending, pendingBytes, headAgeMs:h&&Number.isFinite(h.issuedAtMs)&&Number.isFinite(observed)&&observed>=h.issuedAtMs?observed-h.issuedAtMs:null, edgeMs:last&&m?1000*(m.firstCommonTicks/m.commonTimescale+(last.startTicks+last.durationTicks-m.firstPtsTicks)/m.timescale):null, state:h?.state??null}; },
         stats() { const last = head?.media.at(-1), m = head?.map; return { ...engine.stats(), peers: peers.size, pending, pendingBytes, headAgeMs: head ? Math.max(0, now() - head.issuedAtMs) : -1, commonEdgeMs: last && m ? 1000 * (m.firstCommonTicks / m.commonTimescale + (last.startTicks + last.durationTicks - m.firstPtsTicks) / m.timescale) : null }; },
-        forgetPeer(id: string) { const p = peers.get(id); if (p)
-            { historyRate.delete(id);for(const [key,v] of issued)if(v.peer===id)issued.delete(key);for(const [key,v] of receivedGrants)if(v.sourcePeer===id)receivedGrants.delete(key); p.generation++; if (p.headReplyTimer !== undefined) clearTimer(p.headReplyTimer); clearRenditionReplies(p); clearLegacyReply(p); } peers.delete(id); subscriptions.remove(id); engine.closePeer(id); notify(); },
+        forgetPeer(id: string) { const p = peers.get(id), prune = !!p?.legacyReply?.windows.length; if (p)
+            { historyRate.delete(id);for(const [key,v] of issued)if(v.peer===id)issued.delete(key);for(const [key,v] of receivedGrants)if(v.sourcePeer===id)receivedGrants.delete(key); p.generation++; if (p.headReplyTimer !== undefined) clearTimer(p.headReplyTimer); clearRenditionReplies(p); clearLegacyReply(p); } peers.delete(id); subscriptions.remove(id); engine.closePeer(id); if (prune) refreshRetained(); notify(); },
         close() { if (closed)
             return; closed = true; generation++; abortFetches(); cancelHistory('Audio room closed');issued.clear();outbound.clear();seenRequests.clear();historyRate.clear();receivedGrants.clear();historyArchive.close(); publisher?.close(); renditionHeads?.close(); subscriptions.close(); head = undefined; recording = undefined; retiredRecordings.clear(); retained.clear(); for (const p of peers.values()) { if (p.headReplyTimer !== undefined) clearTimer(p.headReplyTimer); clearRenditionReplies(p); clearLegacyReply(p); } peers.clear(); engine.close(); notify(); }
     };
