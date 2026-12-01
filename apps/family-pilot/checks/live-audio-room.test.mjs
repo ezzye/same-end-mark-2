@@ -158,6 +158,71 @@ for(const revoke of ['deadline','forget','terminal','epoch']){
  });
 }
 
+test('only a peer requesting authorized legacy audio gets unpaced heads, and its demand expires', async () => {
+ let at = 100000;
+ const sent = [];
+ const f = room({
+  clock: () => at, legacyHeadIntervalMs: () => 2000,
+  setTimer: () => 0, clearTimer() {},
+  send(id, raw) {
+   const head = JSON.parse(raw);
+   if (head.type === 'live-audio-head') sent.push({id, head});
+   return true;
+  },
+ });
+ const {canServeHash, authorizeObject} = globalThis.__audioOptions;
+ const sequences = id => sent.filter(row => row.id === id).map(row => row.head.sequence);
+ const publish = async (sequence, time = 100000 + (sequence - 1) * 500) => {
+  at = time;
+  f.time(at);
+  await f.r.publish({
+   ...object('media', sequence),
+   fragment: {startTicks: (sequence - 1) * 24000, durationTicks: 24000},
+  });
+ };
+ try {
+  for (const id of ['b', 'c']) {
+   f.r.ready(id);
+   f.r.receive(id, JSON.stringify({type:'live-audio-hello', version:1}));
+  }
+  f.r.beginCapture('A'.repeat(43));
+  await f.r.publish(object('init', 0));
+  await publish(1);
+  const init = f.r.currentHead().init.infoHash;
+  await publish(2);
+  assert.deepEqual(sequences('b'), [1]);
+  assert(canServeHash(init, 'c'), 'availability checks do not indicate demand');
+  assert.equal(await authorizeObject('unknown-audio', 'c'), false);
+
+  assert(await authorizeObject(init, 'b'));
+  assert.deepEqual(sequences('b'), [1, 2], 'actual demand sends the newest pending head immediately');
+  assert(await authorizeObject(init, 'b'));
+  assert.deepEqual(sequences('b'), [1, 2], 'duplicate requests do not resend the same head');
+  await publish(3);
+  await publish(4);
+  assert(await authorizeObject(f.r.currentHead().media.at(-1).infoHash, 'b'));
+  assert.deepEqual(sequences('b'), [1, 2, 3, 4]);
+  assert.deepEqual(sequences('c'), [1]);
+
+  for (let sequence = 5; sequence <= 19; sequence++) await publish(sequence);
+  assert.equal(sequences('b').at(-1), 19, 'new signed object request extends the demand window');
+  assert.deepEqual(sequences('c'), [1, 5, 9, 13, 17]);
+  const earlierOffer = f.r.currentHead().media[0].infoHash;
+  await publish(20);
+  assert.equal(sequences('b').at(-1), 19, 'after eight seconds the peer returns to paced delivery');
+  assert(!f.r.currentHead().media.some(d => d.infoHash === earlierOffer));
+  assert(await authorizeObject(earlierOffer, 'b'));
+  assert.equal(sequences('b').at(-1), 20, 'new demand can restart immediate delivery');
+
+  f.r.beginCapture('B'.repeat(43));
+  await f.r.publish(object('init', 0));
+  await publish(1, at + 500);
+  const epoch = f.r.currentHead().epochId;
+  await publish(2, at + 500);
+  assert.deepEqual(sent.filter(row => row.id === 'b' && row.head.epochId === epoch).map(row => row.head.sequence), [1]);
+ } finally { f.r.close(); }
+});
+
 test('fetch authorization remains bounded and releases capacity on success and failure',async()=>{
  const f=await windowFixture(),hold=holdFetch();try{
   const d=f.r.currentHead().media[0],one=f.r.fetch(d),two=f.r.fetch(d);
