@@ -72,7 +72,7 @@ type Peer = {
     localRecovery?: {nextAt:number|null; generation:number; round:number};
     lastPathReset: number;
     headReplyAt: number;
-    legacyReply?: {lastAt:number; epoch:string; sequence:number; demandUntil:number; windows:AdvertisedLegacyWindow[]; timer?:ReturnType<typeof setTimeout>};
+    legacyReply?: {lastAt:number; epoch:string; sequence:number; demandUntil:number; startUntil:number; windows:AdvertisedLegacyWindow[]; timer?:ReturnType<typeof setTimeout>};
     headReplyTimer?: ReturnType<typeof setTimeout>;
     renditionReplies: Partial<Record<AudioRenditionProfile, {lastAt:number; lastKey:string; lastTerminalKey?:string; timer?:ReturnType<typeof setTimeout>}>>;
 };
@@ -87,6 +87,7 @@ const HELLO_RETRY_MS = 3000;
 const MAX_LEGACY_HEAD_INTERVAL_MS = 2000;
 const ADVERTISED_LEGACY_WINDOW_MS = 2 * MAX_LEGACY_HEAD_INTERVAL_MS;
 const LEGACY_AUDIO_DEMAND_MS = 8000;
+const LEGACY_AUDIO_START_MS = 6000;
 const ACTIVE_LEGACY_HEAD_INTERVAL_MS = 1000;
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 // Both signed wire versions describe the same flat object with a different key order.
@@ -333,7 +334,7 @@ export function createLiveAudioRoom(o: Options) {
         const interval = o.legacyHeadIntervalMs?.() ?? 0;
         return Number.isFinite(interval) ? Math.max(0, Math.min(interval, MAX_LEGACY_HEAD_INTERVAL_MS)) : 0;
     };
-    const legacyReply = (peer: Peer) => peer.legacyReply ??= {lastAt: -Infinity, epoch: '', sequence: -1, demandUntil: 0, windows: []};
+    const legacyReply = (peer: Peer) => peer.legacyReply ??= {lastAt: -Infinity, epoch: '', sequence: -1, demandUntil: 0, startUntil: 0, windows: []};
     const clearLegacyReply = (peer: Peer) => {
         if (peer.legacyReply?.timer !== undefined) clearTimer(peer.legacyReply.timer);
         peer.legacyReply = undefined;
@@ -357,7 +358,8 @@ export function createLiveAudioRoom(o: Options) {
             if (at === undefined) return;
             const reply = legacyReply(peer);
             if (reply.epoch === h.epochId && reply.sequence === h.sequence) return;
-            const cadence = at < reply.demandUntil ? Math.min(interval, ACTIVE_LEGACY_HEAD_INTERVAL_MS) : interval;
+            const cadence = at < reply.startUntil && at < reply.demandUntil ? 0
+                : at < reply.demandUntil ? Math.min(interval, ACTIVE_LEGACY_HEAD_INTERVAL_MS) : interval;
             const due = reply.lastAt + cadence;
             if (!immediate && reply.epoch === h.epochId && h.state === 'running' && at < due) {
                 // Keep one timer and read the current head when it fires.
@@ -391,7 +393,10 @@ export function createLiveAudioRoom(o: Options) {
         // An actual object request promotes only this listener. The first
         // response is prompt and subsequent heads still leave picture capacity.
         reply.demandUntil = Math.max(reply.demandUntil, at + LEGACY_AUDIO_DEMAND_MS);
-        if (starting) sendLegacy(id, h, true);
+        if (starting) {
+            reply.startUntil = at + LEGACY_AUDIO_START_MS;
+            sendLegacy(id, h, true);
+        }
     };
     const sendHeads = (id: string) => {
         const peer = peers.get(id);

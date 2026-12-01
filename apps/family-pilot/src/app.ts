@@ -552,6 +552,7 @@ let pictureBreakSoundOverride:boolean|undefined;
 // During a picture break the signed audio lane can prime before it owns output.
 let pictureBreakAudioWanted=false,pictureBreakListening=false;
 let pictureBreakAudioViewer:ReturnType<typeof createLiveAudioViewer>|undefined;
+let pictureBreakAudioRetryAt=0;
 const pictureBreakElement=$<HTMLAudioElement>('room-live-break-audio');
 const programmeSoundEnabled=()=>pictureBreakSoundOverride??streamSoundEnabled;
 const hostSoundIntent=createHostSoundIntent();
@@ -937,6 +938,7 @@ function acceptRoomLegacyHead(newRole:'host'|'viewer',head:Parameters<typeof acc
    })});
    // The picture fallback follows live sound even before its first Play.
    listener.pause({keepLatest:true});
+   pictureBreakAudioRetryAt=0;
    pictureBreakAudioViewer=listener;
   }
   pictureBreakAudioViewer.update(head);
@@ -3070,6 +3072,11 @@ function syncPictureBreakPlayback(retry=false){
  }
  if(!pictureBreakElement.paused)return;
  const status=listener.status();
+ if(!status.returnReady&&!status.joiningLatest&&(status.positionExpired||status.failureClass==='availability')&&performance.now()>=pictureBreakAudioRetryAt){
+  pictureBreakAudioRetryAt=performance.now()+5000;
+  listener.rejoin();
+  return;
+ }
  if(!status.returnReady||status.native?.intent||status.native?.state==='blocked'&&!retry)return;
  if(listener.seekLatest())void listener.play().catch(()=>{});
 }
