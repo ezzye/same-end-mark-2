@@ -6,7 +6,7 @@ export const pageInboxKey=id=>'PAGE-ASK#'+id;
 export const listedPageId=key=>typeof key==='string'&&key.startsWith(prefix)&&standaloneRoomId(key.slice(prefix.length))?key.slice(prefix.length):null;
 // Explicit public listing consent and separate revocable share credentials.
 // Preserve generations on withdrawal so relisting cannot revive an old link.
-const keys=['roomTitle','listing','directoryPerson','listingGeneration','listedJoinHash','directJoinHash','directGeneration','directDisabled'];
+const keys=['roomTitle','listing','directoryPerson','listingGeneration','listedJoinHash','directJoinHash','directGeneration','directDisabled','undertakings'];
 export function directoryState(room) {
   return Object.fromEntries(keys.filter(key=>room[key]!==undefined).map(key=>[key,room[key]]));
 }

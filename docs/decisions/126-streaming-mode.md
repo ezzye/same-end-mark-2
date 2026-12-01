@@ -130,3 +130,7 @@ npm run sweep:stream -- --sizes 3,6,12 --seeds 2 --seconds 300 --trial '{"strate
 ```
 
 Of 28 cases within the ideal bound, 8 played cleanly with the asking model and 25 with grants. The grant sweep also played cleanly in 25 of 28 cases with `"loss":0.02` added to the trial settings. Clean means every viewer starts playback and each stalls for less than one second. The simulator includes modelled loss and upload limits. These figures describe the specified simulation.
+
+## Changed by ADR-127
+
+1 December 2026. [ADR-127](127-private-by-default.md) replaces "no limit on the number of people in a streaming room" with four device slots in a private room and eight in an unlocked one. It also keeps automatic copies of posts' video waiting while a live picture is running, including for a viewer whose picture is too slow or out of sight (`posts.holdAutomaticVideoWhileLive`). The measurements above were made before that setting existed.

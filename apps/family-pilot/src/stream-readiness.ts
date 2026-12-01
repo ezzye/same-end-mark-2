@@ -30,6 +30,14 @@ export function picturePlayable(s:{available:boolean;pausedByUser:boolean;networ
   return s.available&&!s.pausedByUser&&!s.networkPaused&&!s.failed&&!s.away;
 }
 
+/** A live picture is running in the room and this viewer has not turned it off, even when it is arriving too slowly here
+ * or the page is out of sight. While this holds, automatic copies of posts' video wait: fetching them would take upload
+ * the picture needs, from the sharer and from the viewers passing it on (ADR-127). Words, pictures, sound and any post
+ * the viewer chooses are not held by this. */
+export function liveHoldsPostVideo(s:{available:boolean;pausedByUser:boolean;failed:boolean}):boolean{
+  return s.available&&!s.pausedByUser&&!s.failed;
+}
+
 export type DeliveryMeter={
   /** One finished transfer: when it began and ended on the meter's clock, and how many bytes it carried. */
   add(beganMs:number,endedMs:number,bytes:number):void;

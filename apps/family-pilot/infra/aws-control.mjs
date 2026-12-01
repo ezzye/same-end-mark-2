@@ -8,7 +8,7 @@ import {DAY_ROOM_HOURS, LEGACY_ROOM_LIFETIME_MS, ROOM_LIFETIME_MS} from '../room
 import {descriptionAllowed,validDescription} from './description-relay.mjs';
 import {makeKinesisTurnProvider} from './turn-provider.mjs';
 import {holderInventoryValid,holderLookupValid,replaceHolderInventory,holderLookupAllowed,findHolders} from './holder-directory.mjs';
-import {makeRoomDirectory,roomTitleMetadata,approvedViewer,admittedViewerSession,rememberViewerSession,
+import {makeRoomDirectory,roomTitleMetadata,approvedViewer,admittedViewerSession,rememberViewerSession,roomFullForViewer,
  RoomExpiredError,RoomClosedError,RoomSharingUnavailableError,viewerSharingError,isListedInvite,roomSharingMessage,reportRoomSharing,approvedRequest} from './room-directory.mjs';
 import {DIRECTORY_COVER_PATH,DIRECTORY_COVER_REQUEST_BYTES} from './directory-cover.mjs';
 import {legacyPublisherResponse} from './legacy-publisher-control.mjs';
@@ -338,8 +338,8 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
   }
   if(path==='/api/directory'&&['GET','POST'].includes(method)){const result=await directory(method,body,event.queryStringParameters?.includeAway==='1');return answer(result.status,result.data);}
   if(method==='GET'&&path==='/health')return answer(200,{ok:true,mediaServer:false});
-  // Cached clients require maxPeers to parse config; admission has no such cap.
-  if(method==='GET'&&path==='/api/config')return answer(200,{testMode:false,screenVisionAvailable:false,...(safety?{report:1}:{}),...(safety?.hasOwner?{ownerPage:1}:{}),...(contact?{contact}:{}),...(company?{company}:{}),...(pushRelay?{pushKey:pushRelay.publicKey}:{}),deliveryPolicy,audioDeliveryPolicy,...(mediaLadder?{mediaLadder:mediaLadder.config}:{}),...(holderLookup?{holderLookup:1}:{}),...(renditionAssets?{renditionWorker:renditionAssets.asset}:{}),publicCreation:admission.enabled,signalUrl,socketAuth:'ticket',viewerResume:true,persistentPages:1,roomSharing:1,roomAwayListing:1,directoryCover:1,memberHistory:1,roomChatVersion:1,chatRoomProfile:CHAT_ROOM_PROFILE,roomLifetimeHours:DAY_ROOM_HOURS,maxPeers:8,membershipPages:1,...(ai?{commentary:ai}:{})});
+  // Cached clients require maxPeers to parse config. Actual admission uses the room's own limit.
+  if(method==='GET'&&path==='/api/config')return answer(200,{testMode:false,screenVisionAvailable:false,...(safety?{report:1}:{}),...(safety?.hasOwner?{ownerPage:1}:{}),...(contact?{contact}:{}),...(company?{company}:{}),...(pushRelay?{pushKey:pushRelay.publicKey}:{}),deliveryPolicy,audioDeliveryPolicy,...(mediaLadder?{mediaLadder:mediaLadder.config}:{}),...(holderLookup?{holderLookup:1}:{}),...(renditionAssets?{renditionWorker:renditionAssets.asset}:{}),publicCreation:admission.enabled,signalUrl,socketAuth:'ticket',viewerResume:true,persistentPages:1,roomSharing:1,roomAwayListing:1,directoryCover:1,memberHistory:1,roomChatVersion:1,chatRoomProfile:CHAT_ROOM_PROFILE,roomLifetimeHours:DAY_ROOM_HOURS,maxPeers:8,roomUndertakings:1,membershipPages:1,...(ai?{commentary:ai}:{})});
   if(method==='GET'&&(path==='/'||path==='/app.js')){const data=await readAsset(path);return answer(200,data,{'Content-Type':path==='/'?'text/html; charset=utf-8':'text/javascript; charset=utf-8'});}
   const rendition=path===renditionAssets?.asset.path?renditionAssets:path===previousRenditionAsset?.asset.path?previousRenditionAsset:undefined;
   if(method==='GET'&&rendition)return {...answer(200,rendition.bytes.toString('base64'),{'Content-Type':rendition.asset.mime,'Cache-Control':'public, max-age=31536000, immutable'}),isBase64Encoded:true};
@@ -412,6 +412,8 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
      if(error)return answer(error.status,{code:error.code,error:error.message});
     }
     if(sessionHash&&role!=='viewer')return answer(403,{error:'Join unavailable'});const matches=sessionHash?Object.entries(room.members).filter(([,m])=>m.role==='viewer'&&m.sessionHash===sessionHash):[];if(matches.length>1)return answer(403,{error:'Join unavailable'});const previous=matches[0];if(!role)return answer(403,{error:'Join unavailable'});let previousConnection;if(previous){previousConnection=await store.get(`CONN#${previous[0]}`);if(!previousConnection||previousConnection.data.roomId!==room.roomId||previousConnection.data.memberId!==previous[1].id||previousConnection.data.sessionHash!==sessionHash)return answer(403,{error:'Join unavailable'});}const host=role==='host'&&Object.entries(room.members).find(([,m])=>m.role==='host'&&(m.ready||m.joinedAt+10000>at));
+    // A private room has four device slots and an unlocked room eight; one is the owner's (ADR-127).
+    if(role==='viewer'&&roomFullForViewer(room,previous?1:0,at))return answer(403,{error:'This room is full. Try again when someone leaves.',code:'room-full'});
     let admissionCondition;
     try{admissionCondition=await roomAdmissionCondition(room.roomId);}
     catch(error){if(error instanceof RoomClosedError)return answer(error.status,{error:error.message,code:error.code});throw error;}
@@ -457,6 +459,8 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
    }
    for(const [other,member] of Object.entries(room.members))if(!member.ready&&member.joinedAt+10000<=now()&&(stale.length<16||member.role==='host'&&info.role==='host')){const connection=await store.get(`CONN#${other}`);stale.push({id:other,connection});delete room.members[other];}
    if(info.role==='host'&&Object.values(room.members).some(m=>m.role==='host'))return response(403,'Denied');
+   // Two tickets can be issued for one free slot. The room record decides who gets it.
+   if(info.role==='viewer'&&roomFullForViewer(room,0,now()))return response(403,'Denied');
    const member={id:random(12),role:info.role,forwarding:info.forwarding,...(info.roomChatVersion===1?{roomChatVersion:1}:{}),ready:false,joinedAt:now(),...(info.membershipPages===1?{membershipPages:1}:{}),...(info.sessionHash?{sessionHash:info.sessionHash}:{})};room.members[id]=member;
    const data={roomId:room.roomId,role:info.role,sourceKey:info.sourceKey,...(info.profile?{profile:info.profile}:{}),memberId:member.id,...(info.roomChatVersion===1?{roomChatVersion:1}:{}),expiresAtMs:room.expiresAtMs,...(info.resume!==undefined?{resume:info.resume}:{}),...(info.sessionHash?{sessionHash:info.sessionHash}:{})};
    const removed=[...stale.filter(x=>x.connection).map(x=>({key:`CONN#${x.id}`,expected:x.connection.version,remove:true})),...(replaced?[{key:`CONN#${replaced.id}`,expected:replaced.connection.version,remove:true}]:[])];

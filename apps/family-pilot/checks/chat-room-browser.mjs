@@ -99,6 +99,13 @@ try{
    );
    // The live homepage may have other hosts' thumbnails. Exercise only this test's text room.
    if(publicMode&&url.origin===controlOrigin&&path==='/api/directory-cover'&&method==='GET')return route.abort();
+   if(!publicMode&&url.origin===controlOrigin&&path==='/api/config'&&method==='GET'){
+    // This test exercises legacy day-room reconnects; private-room-browser checks lasting-page rooms.
+    return route.fetch().then(async response=>{
+     const body=await response.json();delete body.persistentPages;
+     await route.fulfill({response,json:body});
+    });
+   }
    if(isApp||isControl)return route.continue();
    errors.push('unexpected-http');
    return route.abort();
@@ -109,11 +116,15 @@ try{
  await host.goto(base);
  if(release)assert.equal(await host.locator('meta[name="same-end-source-commit"]').getAttribute('content'),release);
  await host.getByText('Hosting settings',{exact:true}).click();
- assert(await host.locator('#entry-public').isChecked(),'New rooms should be listed by default');
- if(publicMode)await host.locator('#entry-public').uncheck();
+ // A new room is private until its owner gives the undertaking (ADR-127). This journey needs a listed, unlocked room.
+ assert(!await host.locator('#entry-public').isChecked()&&await host.locator('#entry-public').isDisabled(),'New rooms should be private by default');
+ await host.locator('#entry-undertaking').check();
+ if(!publicMode)await host.locator('#entry-public').check();
  for(const id of ['entry-transcript','entry-commentary','entry-captions','entry-score','entry-cloud']){
   await host.locator('#'+id).uncheck();
  }
+ stage='new-day-room';
+ await host.locator('#entry-room-name').fill(title);
  const create=host.waitForResponse(response=>response.request().method()==='POST'&&
   new URL(response.url()).pathname==='/api/rooms'&&response.ok()).then(async response=>{
    const {roomId,hostToken,expiresAtMs}=await response.json();
@@ -121,7 +132,7 @@ try{
    assert.match(hostToken,/^[A-Za-z0-9_-]{43}$/);
    trial={roomId,hostToken,expiresAtMs};
   });
- await Promise.all([create,host.getByRole('button',{name:'Start a room',exact:true}).click()]);
+ await Promise.all([create,host.locator('#start-chat').click()]);
  await host.waitForSelector('#session-panel:not(.hidden)');
  await host.waitForFunction(()=>!!document.querySelector('#invite-output').value);
  const invite=await host.locator('#invite-output').inputValue();

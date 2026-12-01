@@ -1,3 +1,7 @@
+// These checks predate ADR-127 and exercise listing, links and large memberships with every room unlocked.
+// checks/private-rooms.test.mjs covers private rooms and the undertakings as deployed.
+import {roomPolicyForChecks} from '../infra/room-directory.mjs';
+roomPolicyForChecks({required:false,slots:{private:1000,unlocked:1000}});
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';

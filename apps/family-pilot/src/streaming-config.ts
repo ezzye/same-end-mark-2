@@ -23,7 +23,7 @@ export type StreamingConfig={
   /** What a viewer is offered when the picture runs short (stream-break.ts). */
   break:{warnBelowSeconds:number;quietWaitSeconds:number;chooseSeconds:number;repeatWithinSeconds:number;hiddenAfterSeconds:number;offerAgainSeconds:number;rememberAfter:number};
   /** While the live picture is working for a viewer, automatic copies of posts' video, sound and pictures wait; they can still choose one to play. */
-  posts:{holdAutomaticWhilePictureWorks:boolean};
+  posts:{holdAutomaticWhilePictureWorks:boolean;holdAutomaticVideoWhileLive:boolean};
   swarm:SwarmSettings;
   headRetentionSeconds:number;
   serveOnMobileData:boolean;
@@ -118,7 +118,9 @@ export function readStreamingConfig(input:unknown=raw):StreamingConfig{
     climb:{afterStalls:whole(climb.afterStalls,'climb.afterStalls',1,20),withinSeconds:number(climb.withinSeconds,'climb.withinSeconds',1,3600),whenSlow:flag(climb.whenSlow,'climb.whenSlow')},
     break:(b=>({warnBelowSeconds:number(b.warnBelowSeconds,'break.warnBelowSeconds',0,120),quietWaitSeconds:number(b.quietWaitSeconds,'break.quietWaitSeconds',0,600),chooseSeconds:number(b.chooseSeconds,'break.chooseSeconds',1,120),
       repeatWithinSeconds:number(b.repeatWithinSeconds,'break.repeatWithinSeconds',0,3600),hiddenAfterSeconds:number(b.hiddenAfterSeconds,'break.hiddenAfterSeconds',0,3600),offerAgainSeconds:number(b.offerAgainSeconds,'break.offerAgainSeconds',1,3600),rememberAfter:whole(b.rememberAfter,'break.rememberAfter',1,20)}))(record(c.break,'break')),
-    posts:{holdAutomaticWhilePictureWorks:flag(record(c.posts,'posts').holdAutomaticWhilePictureWorks,'posts.holdAutomaticWhilePictureWorks')},
+    // A config written before ADR-127 has no second switch: the picture comes first.
+    posts:{holdAutomaticWhilePictureWorks:flag(record(c.posts,'posts').holdAutomaticWhilePictureWorks,'posts.holdAutomaticWhilePictureWorks'),
+      holdAutomaticVideoWhileLive:record(c.posts,'posts').holdAutomaticVideoWhileLive===undefined?true:flag(record(c.posts,'posts').holdAutomaticVideoWhileLive,'posts.holdAutomaticVideoWhileLive')},
     slowPicture:{pauseWhen:pauseWhen(record(c.slowPicture,'slowPicture').pauseWhen),pauseSeconds:number(record(c.slowPicture,'slowPicture').pauseSeconds,'slowPicture.pauseSeconds',1,600),probeSeconds:number(record(c.slowPicture,'slowPicture').probeSeconds,'slowPicture.probeSeconds',1,600)},
     descendAfterStableSeconds:number(c.descendAfterStableSeconds,'descendAfterStableSeconds',10,86_400),
     quality:{lowerAfterSeconds:number(record(c.quality,'quality').lowerAfterSeconds,'quality.lowerAfterSeconds',1,600),

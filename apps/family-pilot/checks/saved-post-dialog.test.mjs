@@ -14,7 +14,7 @@ class Element{
 }
 const room='A'.repeat(22),viewer='b'.repeat(43),settle=()=>new Promise(resolve=>setTimeout(resolve,15));
 /** One post on a lasting page, opened in the share dialog on a device with or without a share sheet. */
-async function device({mime,sheet=true,fileShare=true,shareFails=false,clipboard=true,linkFails=false,fileMissing=false}={}){
+async function device({mime,sheet=true,fileShare=true,shareFails=false,clipboard=true,linkFails=false,fileMissing=false,shareAllowed}={}){
   const body=new Element('body'),shared=[],copied=[],reads=[],sites=[],links=[],downloads=[];
   globalThis.document={body,createElement:tag=>new Element(tag)};
   globalThis.location=new URL('https://www.sameend.com/');
@@ -25,14 +25,14 @@ async function device({mime,sheet=true,fileShare=true,shareFails=false,clipboard
   const bytes=Uint8Array.of(1,2,3),hash=await pageContentHash(bytes);
   const entry={id:mime?'photo:1':'text:1',kind:mime?'photo':'text',hash:'0'.repeat(64),kept:false,sessionId:null,...(mime?{assets:[hash]}:{})};
   const story={title:'',text:'The title comes up.',by:'Room photo',session:'Film',...(mime?{mime}:{})};
-  const ui=savedPostShare({roomId:room,current:()=>true,archiveOwnWords:()=>true,archiveSharedTarget:()=>({canScroll:()=>false}),
+  const ui=savedPostShare({roomId:room,current:()=>true,shareAllowed,archiveOwnWords:()=>true,archiveSharedTarget:()=>({canScroll:()=>false}),
     read:async h=>{reads.push(h);return fileMissing?null:bytes;},
     postLink:async(r,ref)=>{links.push(ref);if(linkFails)throw Error('Shared room links are disabled by the host');return 'https://www.sameend.com/#go='+r+'.'+viewer+'.'+ref.slice(6,22);},
     sites:({full,mediaKind,file})=>({
       show(){sites.push({words:full.textContent,media:mediaKind(),file:file()});},clear(){},
       downloadOriginal(attachment){downloads.push(attachment);return true;}
     })});
-  const open=async(videoOnly=false)=>{body.children=[];ui.open(entry,story,videoOnly);for(const end=Date.now()+3000;Date.now()<end&&!/^(Ready|Anyone|The )/.test(body.children[0].children[2].textContent);)await new Promise(r=>setTimeout(r,5));
+  const open=async(videoOnly=false)=>{body.children=[];ui.open(entry,story,videoOnly);if(!body.children.length)return null;for(const end=Date.now()+3000;Date.now()<end&&!/^(Ready|Anyone|The )/.test(body.children[0].children[2].textContent);)await new Promise(r=>setTimeout(r,5));
     const [title,words,status,actions]=body.children[0].children;
     return {title:title.textContent,words:words.textContent,status:()=>status.textContent,labels:actions.children.map(b=>b.textContent),
       primary:actions.children.filter(b=>b.className==='share-primary').map(b=>b.textContent),press:label=>actions.children.find(b=>b.textContent===label).onclick()};};
@@ -115,4 +115,19 @@ test('a failed link share suggests copying, including manual copying without a c
   assert.match(v.status(),/Use Copy words and link/);
   v.press('Copy words and link');
   assert.match(v.status(),/Select the words above/);
+});
+
+test('a saved video is only offered while room sharing is allowed',async()=>{
+  let allowed=false;
+  const d=await device({mime:'video/mp4',shareAllowed:()=>allowed});
+  assert.equal(await d.open(true),null,'private room opens no download or send dialog');
+  assert.deepEqual(d.reads,[]);
+  allowed=true;
+  const share=await d.open(true);
+  assert.deepEqual(share.labels,['Send video','Download video']);
+  allowed=false;
+  share.press('Download video');
+  share.press('Send video');
+  assert.deepEqual(d.downloads,[]);
+  assert.deepEqual(d.shared,[]);
 });

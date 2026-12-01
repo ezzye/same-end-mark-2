@@ -10,8 +10,9 @@ import {createControlServer} from '../server.mjs';
 
 const {PILOT_BROWSER:executablePath,PILOT_BROWSER_VERSION:version,PRESENCE_REPORT:output,PRESENCE_LIVE_SHA:sha}=process.env;
 assert(output?.startsWith('/') && (!sha || /^[a-f0-9]{40}$/.test(sha)));
-const roomSize=Number(process.env.PRESENCE_ROOM_SIZE || '10');
-assert(Number.isInteger(roomSize) && roomSize>=2 && roomSize<=12,'Invalid fixture size');
+// An unlocked room has eight device slots (ADR-127): the owner and seven guests.
+const roomSize=Number(process.env.PRESENCE_ROOM_SIZE || '8');
+assert(Number.isInteger(roomSize) && roomSize>=2 && roomSize<=8,'Invalid fixture size');
 const name='Same End connection check '+randomUUID().slice(0,8);
 const receipt={mode:sha?'production':'local',source:sha,browser:version,roomSize,checks:{},started:new Date().toISOString()};
 let control,owned,host,board,visibleListing=false,stage='start';
@@ -35,6 +36,8 @@ try {
  };
  host=await pageFor(1190);board=await pageFor(390);peers.push(host);
  stage='unlisted host';await host.locator('#host-start-controls .se-setup > summary').click();
+ // The owner gives the undertaking, which unlocks eight slots and the listing made from Room settings below.
+ await host.locator('#entry-undertaking').check();
  for(const id of ['entry-public','entry-transcript','entry-commentary','entry-captions','entry-score','entry-cloud'])await host.locator('#'+id).uncheck();
  await host.locator('#start-chat').click();await waitPeople(host,1);
  assert.equal(await host.locator('#room-peer-connections').textContent(),'0 peer connections from this device');

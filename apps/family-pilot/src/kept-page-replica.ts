@@ -7,7 +7,7 @@ import {CHUNK,LIMIT,MANIFEST_LIMIT,chunkScope,seal,unseal,validDescriptor,validT
 
 type Options={roomId:string;sourceKey:string;engine:ObjectEngine;store:PageStore;readHead:()=>Promise<PageHead|null>;
   keepEntry?:(entry:PageEntry)=>boolean;skipEntry?:(entry:PageEntry)=>boolean;
-  automaticAsset?:(entry:PageEntry)=>boolean;availabilityChanged?:()=>void;fullReplica?:()=>boolean;holdMs?:number;canServe:()=>boolean;canReceive:()=>boolean;unavailable?:(kind:'waiting'|'gone')=>void;current:()=>boolean;send:(peer:string,raw:string)=>boolean;changed:(page:PageManifest|null)=>void};
+  automaticAsset?:(entry:PageEntry)=>boolean;holdBackgroundVideo?:()=>boolean;availabilityChanged?:()=>void;fullReplica?:()=>boolean;holdMs?:number;canServe:()=>boolean;canReceive:()=>boolean;unavailable?:(kind:'waiting'|'gone')=>void;current:()=>boolean;send:(peer:string,raw:string)=>boolean;changed:(page:PageManifest|null)=>void};
 type Chunk={d:ObjectDescriptor;size:number};
 type BackgroundCopy={allowed:()=>boolean;signal:AbortSignal;space?:{free:number;sizeKey:string}};
 type PartAttempt={signal:AbortSignal;admit:(bytes:number)=>void};
@@ -311,7 +311,13 @@ export function createKeptPageReplica(o:Options) {
     const media=[...entries.filter(picture),...entries.filter(e=>e.kind==='audio'),...entries.filter(e=>!picture(e)&&e.kind!=='audio')];
     for(const entry of media){
       if(!current()||!pinned&&!free)return;
-      const allowed=()=>current()&&wants(entry)&&(pinned||o.fullReplica?.()||o.automaticAsset?.(entry)!==false);
+      const allowed=()=>{
+        if(!current()||!wants(entry))return false;
+        if(pinned)return true;
+        // A full replica still defers automatic video when live picture needs the link.
+        if(entry.kind==='clip'&&o.holdBackgroundVideo?.())return false;
+        return o.fullReplica?.()||o.automaticAsset?.(entry)!==false;
+      };
       const wanted=(entry.assets??[]).filter(hash=>!held.has(hash));
       if(!wanted.length||!allowed())continue;
       await fetchParts({parts:wanted,signal,subscribe,live:allowed,

@@ -331,7 +331,7 @@ test('an in-flight local post read loses authority when the coordinator accepts 
 });
 
 // A page with a picture, a sound file and a video, held by its owner and opened by a reader on another computer.
-async function mediaPage(t,{wire=(read=>read()),budget,missing=()=>false,backup=false,automaticAsset,readerStore,keepEntry,skipEntry}={}){
+async function mediaPage(t,{wire=(read=>read()),budget,missing=()=>false,backup=false,automaticAsset,holdBackgroundVideo,fullReplica,readerStore,keepEntry,skipEntry}={}){
   const {source,roomId,sign}=await owner(),a=createMemoryKeptPageStore(),b=readerStore??createMemoryKeptPageStore();
   if(budget)await b.setBudget(budget);
   const file=(fill,size)=>{const bytes=new Uint8Array(size).fill(fill);return {bytes,hash:hash(bytes,'sha256')};};
@@ -360,7 +360,7 @@ async function mediaPage(t,{wire=(read=>read()),budget,missing=()=>false,backup=
       return (await replicas[other].loadObject(d.infoHash,id)).bytes;}});};
   for(const [id,store] of [['a',a],['b',b],...(backup?[['c',relay]]:[])]){
     engines[id]=engine(id);
-    replicas[id]=createKeptPageReplica({roomId,sourceKey:source,store,engine:wire(()=>engines[id]),current:()=>true,canReceive:()=>id==='b',canServe:()=>id!=='b',automaticAsset,keepEntry:id==='b'?keepEntry:undefined,skipEntry:id==='b'?skipEntry:undefined,
+    replicas[id]=createKeptPageReplica({roomId,sourceKey:source,store,engine:wire(()=>engines[id]),current:()=>true,canReceive:()=>id==='b',canServe:()=>id!=='b',automaticAsset,holdBackgroundVideo,fullReplica,keepEntry:id==='b'?keepEntry:undefined,skipEntry:id==='b'?skipEntry:undefined,
       readHead:async()=>({roomId,sourceKey:source,hash:page.hash,revision:page.revision}),
       send(peer,raw){later(()=>replicas[peer].receive(id,raw));return true;},changed(){}});
   }
@@ -482,6 +482,36 @@ test('picture priority holds automatic media, permits a requested asset, and res
   pictureWorking=false;
   f.reader.choicesChanged();
   await until(async()=>{const held=await f.store.heldContent(f.roomId);return f.every.every(h=>held.has(h));});
+});
+
+test('a full replica holds background video for the live picture, then resumes the remaining copies',async t=>{
+  let streaming=true;
+  const f=await mediaPage(t,{automaticAsset:()=>false,fullReplica:()=>true,holdBackgroundVideo:()=>streaming});
+  await until(()=>f.store.hasContent(f.roomId,f.files.audio[1].hash));
+  await f.reader.refresh();
+  assert.equal(await f.store.hasContent(f.roomId,f.files.photo[0].hash),true,'full replica still receives lighter media');
+  assert.equal(await f.store.hasContent(f.roomId,f.files.clip[0].hash),false);
+  assert.deepEqual(await f.reader.requestAsset(f.files.clip[0].hash),f.files.clip[0].bytes,'explicit playback can request a held video');
+  await f.reader.refresh();
+  assert.equal(await f.store.hasContent(f.roomId,f.files.clip[1].hash),false);
+  streaming=false;
+  f.reader.choicesChanged();
+  await until(async()=>{const held=await f.store.heldContent(f.roomId);return f.every.every(h=>held.has(h));});
+});
+
+test('an explicit Keep takes priority while a full replica holds its background video',async t=>{
+  let keep=false;
+  const store=await openKeptPageStore();
+  const f=await mediaPage(t,{readerStore:store,fullReplica:()=>true,holdBackgroundVideo:()=>true,keepEntry:e=>keep&&e.kind==='clip'});
+  t.after(()=>store.purgeRoom(f.roomId));
+  await until(()=>f.store.hasContent(f.roomId,f.files.audio[1].hash));
+  await f.reader.refresh();
+  assert.equal(await f.store.hasContent(f.roomId,f.files.clip[2].hash),false);
+  keep=true;
+  const clip=f.page.entries.find(e=>e.kind==='clip');
+  store.protect(f.roomId,[clip.hash,...clip.assets]);
+  f.reader.choicesChanged();
+  await until(()=>f.store.hasContent(f.roomId,f.files.clip[2].hash));
 });
 
 test('release cannot invent a missing copy, but a returning supplier completes it',async t=>{

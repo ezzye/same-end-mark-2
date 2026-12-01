@@ -11,10 +11,12 @@ const baseline = process.env.PILOT_SAVED_SHARE_BASELINE_APP;
 const appRoot = resolve(baseline ?? '.');
 const source = `
 import {createPageView} from './src/kept-page-view';
+import {createGridView} from './src/grid-view';
+import {TEMPLATES} from './src/grid-page';
 import {savedReference} from './src/kept-page-share';
 import {shortPageLink} from './src/public-room-link';
 import {pageContentHash} from './page-manifest.mjs';
-window.fixture=async ({owner, fileShare})=>{
+window.fixture=async ({owner, fileShare, unlocked=true})=>{
   const room='A'.repeat(22);
   const canvas=document.createElement('canvas');
   canvas.width=320;canvas.height=180;
@@ -49,7 +51,14 @@ window.fixture=async ({owner, fileShare})=>{
   Object.defineProperty(navigator,'canShare',{value:d=>!d.files||fileShare});
   Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{observed.clipboard=text;}}});
   let livePhoto=false;
-  const view=createPageView({roomId:room,list:document.querySelector('ol'),controls:document.querySelector('aside'),owner,
+  const list=document.querySelector('ol');
+  const grid=createGridView({list,template:{...TEMPLATES.standard,posts:entries.length}});
+  window.setSharing=value=>{
+    unlocked=value;
+    document.body.classList.toggle('room-private',!unlocked);
+  };
+  window.setSharing(unlocked);
+  const view=createPageView({roomId:room,list,grid,controls:document.querySelector('aside'),owner,shareAllowed:()=>unlocked,
     postLink:async(r,f)=>{observed.links++;return shortPageLink(location.origin,r,'j'.repeat(43),f);},
     archiveSharedTarget:()=>({reference:owner?ref.slice(0,22):ref,canScroll:()=>true}),archiveOwnWords:()=>false,
     archiveExportAllowed:()=>false,archiveSendAllowed:()=>owner,
@@ -148,6 +157,7 @@ try {
     for(const owner of [false, true]) {
       await screen({owner, fileShare: true}, async (page, fixture, context) => {
         const video = saved(page, 'video');
+        await page.locator('[data-saved-post="video"][aria-current="true"]').waitFor();
         assert.equal(await video.getAttribute('aria-current'), 'true');
         assert.equal(await video.getAttribute('data-shared-post'), owner ? fixture.ref.slice(0,22) : fixture.ref);
         await button(video, 'Share post link').click();
@@ -223,6 +233,26 @@ try {
         outcomes.prunedTargetRemoved = true;
       });
     }
+
+    await screen({owner: false, fileShare: false, unlocked: false}, async (page, fixture) => {
+      const sharePhoto = saved(page, 'photo').locator('[data-action="share-saved-post"]');
+      const sendVideo = saved(page, 'video').locator('[data-action="send-video"]');
+      await sharePhoto.waitFor({state:'attached'});
+      await sendVideo.waitFor({state:'attached'});
+      assert.equal(await sharePhoto.isVisible(), false);
+      assert.equal(await sendVideo.isVisible(), false);
+      await sharePhoto.evaluate(element=>element.click());
+      await sendVideo.evaluate(element=>element.click());
+      assert.equal(await page.locator('dialog[open]').count(), 0);
+      assert.equal(await page.evaluate(()=>fixtureData.links+fixtureData.videoReads), 0);
+      await page.evaluate(()=>setSharing(true));
+      await sharePhoto.click();
+      const photo = dialogFor(page, 'Share post');
+      const [picture] = await Promise.all([page.waitForEvent('download'), button(photo, 'Download picture').click()]);
+      assert.equal(sha(await readFile(await picture.path())), fixture.photoHash);
+      await close(photo);
+      outcomes.privateKeepsActionsClosedAndConfirmedAccessDownloadsExactPicture = true;
+    });
 
     await screen({owner: false, fileShare: false}, async (page, fixture, context) => {
       await button(saved(page, 'photo'), 'Share post').click();

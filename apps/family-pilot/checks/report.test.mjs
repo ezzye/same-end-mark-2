@@ -1,3 +1,6 @@
+// The listing checks here predate ADR-127 and run with every room unlocked. checks/private-rooms.test.mjs covers the undertakings.
+import {roomPolicyForChecks} from '../infra/room-directory.mjs';
+roomPolicyForChecks({required:false});
 import assert from 'node:assert/strict';
 import {fileURLToPath} from 'node:url';
 import test from 'node:test';

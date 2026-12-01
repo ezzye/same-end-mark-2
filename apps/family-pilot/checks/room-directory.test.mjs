@@ -1,3 +1,7 @@
+// These checks predate ADR-127 and exercise listing, links and large memberships with every room unlocked.
+// checks/private-rooms.test.mjs covers private rooms and the undertakings as deployed.
+import {roomPolicyForChecks} from '../infra/room-directory.mjs';
+roomPolicyForChecks({required:false,slots:{private:1000,unlocked:1000}});
 import {createECDH,generateKeyPairSync,sign,createHash,randomBytes} from 'node:crypto';import canonicalize from 'canonicalize';import {validatePublisherRecord} from '../publisher-contract.mjs';import test from 'node:test';import assert from 'node:assert/strict';import {makeAdapter} from '../infra/aws-control.mjs';
 import {membershipRefreshFrames,welcomeFrames} from '../infra/membership-frames.mjs';
 import {CHAT_ROOM_PROFILE} from '../room-profile.mjs';
@@ -573,7 +577,7 @@ test('existing room spills membership and signing history across pages through 1
  assert(writes>300);
  const listing=await listed();
  assert.equal(listing.participants,41);
- assert.equal(listing.capacity,'Infinity');
+ assert.equal(listing.capacity,1000,'the directory reports the configured fixture limit');
  assert(listing.participants<listing.capacity,'cached clients still allow entry');
  assert([...f.db.keys()].some(key=>key.startsWith(`ROOM-PAGE#${room.roomId}#members#`)));
  assert([...f.db.keys()].some(key=>key.startsWith(`ROOM-PAGE#${room.roomId}#bindings#`)));

@@ -9,6 +9,8 @@ export type SavedShareHooks={
   postLink:(roomId:string,ref:string,signal:AbortSignal)=>Promise<string>;
   archiveOwnWords:(entry:PageEntry)=>boolean;
   archiveSharedTarget:()=>{reference?:string;canScroll:()=>boolean};
+  /** False in a private room, where a post cannot be shared or downloaded outside it (ADR-127). */
+  shareAllowed?:()=>boolean;
 };
 type Context=SavedShareHooks & {roomId:string;read:(hash:string)=>Promise<Uint8Array|null>;current:(entry:PageEntry)=>boolean;
   sites?:typeof attachSocialShare;
@@ -52,11 +54,12 @@ const el=<T extends keyof HTMLElementTagNameMap>(tag:T,words='')=>{const node=do
 export function savedPostShare(c:Context){
   let stop:(()=>void)|undefined;
   function open(entry:PageEntry,story:PageStory,videoOnly=false){
+    if(c.shareAllowed?.()===false)return;
     stop?.();
     const held=mediaOf(entry,story);
     if(!c.current(entry)||videoOnly&&held!=='video')return;
     const media=videoOnly?'video':held==='video'?undefined:held;
-    const abort=new AbortController(),current=()=>!abort.signal.aborted&&c.current(entry);
+    const abort=new AbortController(),current=()=>!abort.signal.aborted&&c.shareAllowed?.()!==false&&c.current(entry);
 
     const dialog=el('dialog'),title=el('h2',videoOnly?savedShareCopy.titleVideo:savedShareCopy.title);
     const words=el('p'),status=el('p',media?savedShareCopy.getting(media):'Preparing…'),actions=el('div'),close=el('button','Close');

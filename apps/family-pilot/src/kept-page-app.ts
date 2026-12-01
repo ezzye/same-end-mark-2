@@ -22,6 +22,7 @@ type Options=StoryAccess & SavedShareHooks & {
   controlOrigin:string; engine:()=>PeerEngine|undefined;peers:()=>string[];ownerPeer:()=>string|undefined;send:(id:string,raw:string)=>boolean;
   forwarding:()=>boolean;storage:()=>boolean;valid:()=>boolean;render:()=>void;preserveReading?:(change:()=>void)=>void;
   automaticAsset?:(entry:PageEntry)=>boolean;
+  holdBackgroundVideo?:()=>boolean;
   enableStorage?:()=>boolean;
   /** What this person keeps on, and has taken off, their own device. */
   localKeep?:LocalKeep;
@@ -253,7 +254,7 @@ export function mountKeptPage(o:Options){
         void syncChoices().catch(report);
       },
     }:undefined;
-    view??=createPageView({panel:isOwner||ownChoices||keeper,storageEnabled:persist,preserveReading:o.preserveReading,roomId:page.roomId,postLink:o.postLink,archiveOwnWords:o.archiveOwnWords,archiveSharedTarget:o.archiveSharedTarget,list:o.timeline,grid:o.grid,controls:o.controls,owner:isOwner,
+    view??=createPageView({panel:isOwner||ownChoices||keeper,storageEnabled:persist,preserveReading:o.preserveReading,roomId:page.roomId,postLink:o.postLink,shareAllowed:o.shareAllowed,archiveOwnWords:o.archiveOwnWords,archiveSharedTarget:o.archiveSharedTarget,list:o.timeline,grid:o.grid,controls:o.controls,owner:isOwner,
       currentDisplay:()=>!!link?.currentDisplay(),
       readPost:async(id,requested)=>await link?.readPost(id,requested)??null,
       asset:async(h,localOnly)=>await link?.asset(h,localOnly)??null,
@@ -278,7 +279,7 @@ export function mountKeptPage(o:Options){
     if(!active())return;
     boundReplica=replica=createKeptPageReplica({roomId:page.roomId,sourceKey:page.sourceKey,engine,store,readHead:head,
       current:active,send:o.send,canServe:()=>active()&&(isOwner||o.forwarding()),canReceive:()=>active(),
-      automaticAsset:o.automaticAsset,fullReplica:()=>isOwner||(keeper&&o.forwarding()),
+      automaticAsset:o.automaticAsset,holdBackgroundVideo:o.holdBackgroundVideo,fullReplica:()=>isOwner||(keeper&&o.forwarding()),
       keepEntry:ownChoices&&persist?entry=>localKeep.kept(room,entry.id):undefined,
       skipEntry:ownChoices?entry=>localKeep.hidden(room,entry.id):undefined,
       changed:m=>{if(m&&active()){visible(m);if(ownChoices)void storage().catch(report);}},
