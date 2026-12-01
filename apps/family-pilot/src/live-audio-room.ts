@@ -87,6 +87,7 @@ const HELLO_RETRY_MS = 3000;
 const MAX_LEGACY_HEAD_INTERVAL_MS = 2000;
 const ADVERTISED_LEGACY_WINDOW_MS = 2 * MAX_LEGACY_HEAD_INTERVAL_MS;
 const LEGACY_AUDIO_DEMAND_MS = 8000;
+const ACTIVE_LEGACY_HEAD_INTERVAL_MS = 1000;
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 // Both signed wire versions describe the same flat object with a different key order.
 // Compare exact own data fields without evaluating accessors or accepting extra fields.
@@ -348,7 +349,7 @@ export function createLiveAudioRoom(o: Options) {
             until: at + ADVERTISED_LEGACY_WINDOW_MS, hashes: h.media.map(d => d.infoHash),
         }, ...reply.windows.slice(0, 1)];
     };
-    const sendLegacy = (id: string, h: LiveAudioHead) => {
+    const sendLegacy = (id: string, h: LiveAudioHead, immediate = false) => {
         const peer = peers.get(id);
         if (!active() || !peer?.hello) return;
         const interval = legacyInterval(), at = interval > 0 ? helloClock() : undefined;
@@ -356,8 +357,9 @@ export function createLiveAudioRoom(o: Options) {
             if (at === undefined) return;
             const reply = legacyReply(peer);
             if (reply.epoch === h.epochId && reply.sequence === h.sequence) return;
-            const due = reply.lastAt + (at < reply.demandUntil ? 0 : interval);
-            if (reply.epoch === h.epochId && h.state === 'running' && at < due) {
+            const cadence = at < reply.demandUntil ? Math.min(interval, ACTIVE_LEGACY_HEAD_INTERVAL_MS) : interval;
+            const due = reply.lastAt + cadence;
+            if (!immediate && reply.epoch === h.epochId && h.state === 'running' && at < due) {
                 // Keep one timer and read the current head when it fires.
                 if (reply.timer === undefined) reply.timer = setTimer(() => {
                     reply.timer = undefined;
@@ -386,10 +388,10 @@ export function createLiveAudioRoom(o: Options) {
         const at = helloClock();
         if (at === undefined) return;
         const reply = legacyReply(peer), starting = at >= reply.demandUntil;
-        // Authorization runs on actual object requests. While this listener
-        // is fetching, deliver the normal responsive audio head cadence.
+        // An actual object request promotes only this listener. The first
+        // response is prompt and subsequent heads still leave picture capacity.
         reply.demandUntil = Math.max(reply.demandUntil, at + LEGACY_AUDIO_DEMAND_MS);
-        if (starting) sendLegacy(id, h);
+        if (starting) sendLegacy(id, h, true);
     };
     const sendHeads = (id: string) => {
         const peer = peers.get(id);

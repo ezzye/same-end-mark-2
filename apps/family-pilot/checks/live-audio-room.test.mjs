@@ -158,7 +158,7 @@ for(const revoke of ['deadline','forget','terminal','epoch']){
  });
 }
 
-test('only a peer requesting authorized legacy audio gets unpaced heads, and its demand expires', async () => {
+test('authorized legacy audio demand gets a prompt head then one-second updates until it expires', async () => {
  let at = 100000;
  const sent = [];
  const f = room({
@@ -201,15 +201,15 @@ test('only a peer requesting authorized legacy audio gets unpaced heads, and its
   await publish(3);
   await publish(4);
   assert(await authorizeObject(f.r.currentHead().media.at(-1).infoHash, 'b'));
-  assert.deepEqual(sequences('b'), [1, 2, 3, 4]);
+  assert.deepEqual(sequences('b'), [1, 2, 4]);
   assert.deepEqual(sequences('c'), [1]);
 
   for (let sequence = 5; sequence <= 19; sequence++) await publish(sequence);
-  assert.equal(sequences('b').at(-1), 19, 'new signed object request extends the demand window');
+  assert.deepEqual(sequences('b'), [1, 2, 4, 6, 8, 10, 12, 14, 16, 18], 'new signed object request keeps one-second updates');
   assert.deepEqual(sequences('c'), [1, 5, 9, 13, 17]);
-  const earlierOffer = f.r.currentHead().media[0].infoHash;
+  const earlierOffer = sent.filter(row => row.id === 'b').at(-1).head.media[0].infoHash;
   await publish(20);
-  assert.equal(sequences('b').at(-1), 19, 'after eight seconds the peer returns to paced delivery');
+  assert.equal(sequences('b').at(-1), 18, 'after eight seconds the peer returns to two-second updates');
   assert(!f.r.currentHead().media.some(d => d.infoHash === earlierOffer));
   assert(await authorizeObject(earlierOffer, 'b'));
   assert.equal(sequences('b').at(-1), 20, 'new demand can restart immediate delivery');
