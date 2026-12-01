@@ -549,8 +549,8 @@ function sendPlaybackReport(peer:string){
 clipVideo.muted=true;clipVideo.controls=false;
 let streamSoundEnabled=true, synchronisingSound=false, explicitProgrammePause=false;
 let pictureBreakSoundOverride:boolean|undefined;
-// During a picture break the signed audio lane can prime before it owns output.
-let pictureBreakAudioWanted=false,pictureBreakListening=false;
+// During a picture break the signed audio lane follows the listener's choice.
+let pictureBreakListening=false;
 let pictureBreakAudioViewer:ReturnType<typeof createLiveAudioViewer>|undefined;
 let pictureBreakAudioRetryAt=0;
 const pictureBreakElement=$<HTMLAudioElement>('room-live-break-audio');
@@ -931,7 +931,7 @@ function acceptRetainedHead(head: any, profile: 'legacy' | 'aac96' | 'aac48mono'
 function acceptRoomLegacyHead(newRole:'host'|'viewer',head:Parameters<typeof acceptRetainedHead>[0],room:ReturnType<typeof createLiveAudioRoom>,generation:number,socket:WebSocket){
  if(generation!==session||liveAudioRoom!==room||ws!==socket)return;
  if(newRole==='viewer'){
-  if(!pictureBreakAudioWanted||roomProfile!==CHAT_ROOM_PROFILE||!MediaSource.isTypeSupported('audio/mp4; codecs="mp4a.40.2"'))return;
+  if(!pictureBreakListening||roomProfile!==CHAT_ROOM_PROFILE||!MediaSource.isTypeSupported('audio/mp4; codecs="mp4a.40.2"'))return;
   if(!pictureBreakAudioViewer){
    const listener=createLiveAudioViewer({element:pictureBreakElement,fetch:(descriptor,signal)=>room.fetch(descriptor,signal),onChange:()=>queueMicrotask(()=>{
     if(pictureBreakAudioViewer===listener)syncPictureBreakPlayback();
@@ -3082,17 +3082,15 @@ function syncPictureBreakPlayback(retry=false){
 }
 function updatePictureBreakAudio(s:StreamViewerSnapshot){
  const listening=s.available&&(s.breakMode==='sound'||(s.away&&s.breakMode!=='words'));
- const wanted=s.available&&s.breakMode!=='words'&&(listening||s.warning||s.breakMode==='choosing');
- const start=role==='viewer'&&wanted&&!pictureBreakAudioWanted;
  const changed=listening!==pictureBreakListening;
- pictureBreakAudioWanted=wanted;pictureBreakListening=listening;
- if(!wanted&&pictureBreakAudioViewer){
+ pictureBreakListening=listening;
+ if(!listening&&pictureBreakAudioViewer){
   const listener=pictureBreakAudioViewer;
   pictureBreakAudioViewer=undefined;
   pictureBreakElement.muted=true;
   listener.close();
  }
- if(start&&liveAudioRoom&&ws){
+ if(changed&&listening&&role==='viewer'&&liveAudioRoom&&ws){
   const head=liveAudioRoom.currentHead();
   if(head)acceptRoomLegacyHead('viewer',head,liveAudioRoom,session,ws);
  }
