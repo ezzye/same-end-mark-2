@@ -935,6 +935,8 @@ function acceptRoomLegacyHead(newRole:'host'|'viewer',head:Parameters<typeof acc
    const listener=createLiveAudioViewer({element:pictureBreakElement,fetch:(descriptor,signal)=>room.fetch(descriptor,signal),onChange:()=>queueMicrotask(()=>{
     if(pictureBreakAudioViewer===listener)syncPictureBreakPlayback();
    })});
+   // The picture fallback follows live sound even before its first Play.
+   listener.pause({keepLatest:true});
    pictureBreakAudioViewer=listener;
   }
   pictureBreakAudioViewer.update(head);
