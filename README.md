@@ -16,7 +16,7 @@ Music in the video is [“Everybody Knows” by Ezzye](https://soundcloud.com/ez
 2. On your computer, share the browser tab with the video you want to watch.
 3. Your friend can join and chat from a browser on a phone or computer.
 
-Same End is in alpha. Tell me what you’re watching, what worked and what could be better. [Share feedback](https://github.com/ezzye/same-end-mark-2/issues/new).
+Same End is in alpha and is for adults aged 18 and over. Tell me what you’re watching, what worked and what could be better. [Share feedback](https://github.com/ezzye/same-end-mark-2/issues/new).
 
 ## Keeping a room open
 
