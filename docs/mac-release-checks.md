@@ -1,8 +1,12 @@
 # Mark 2 release checks on the Mac
 
-GitHub shows the result on the pull request and on the exact commit under **Same End Mac / qualification**. The logged-in Mac polls the private Mark 2 repository every five minutes. Public site deployment still uses GitHub Pages. AWS deployment and live device checks keep their existing release process.
+GitHub shows the result on the pull request and on the exact commit under **Same End Mac / qualification**. The polling service accepts jobs only while the repository is private. Public site deployment still uses GitHub Pages. AWS deployment and live device checks keep their existing release process.
 
-## Request a check
+## Run a check on the public repository
+
+On the Mac, review the changes and run `python3 tools/mac_ci.py --pr NUMBER --sha FULL_SHA` for the current head of a same-repository pull request into `main`. Verify the **Same End Mac / qualification** status on that commit before merging. Before deployment, run `python3 tools/mac_ci.py --main --sha FULL_SHA` with the merged commit and verify its status. The watcher ignores `/mac-check` comments while the repository is public.
+
+## Request a check while the repository is private
 
 1. Review the changes on a same-repository pull request into main. Copy its full 40-character head commit SHA.
 2. As the repository owner, leave a new comment containing just `/mac-check FULL_SHA`, substituting the copied SHA. Changes to the pull request require a fresh comment for the new revision.

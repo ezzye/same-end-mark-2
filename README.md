@@ -22,9 +22,9 @@ The product priorities remain continuous audio unless continuous video is sustai
 
 **[Watch the Same End introduction on YouTube](https://www.youtube.com/watch?v=TZ5GrksnnpQ)**
 
-Try [Same End](https://www.sameend.com/): start a room, share a browser tab and tell your friends what you’re watching. We’d love your feedback: what worked, what could be better, and what are you watching? [Share feedback in the public source repository](https://github.com/ezzye/same-end-source/issues/new).
+Try [Same End](https://www.sameend.com/): start a room, share a browser tab and tell your friends what you’re watching. We’d love your feedback: what worked, what could be better, and what are you watching? [Share feedback](https://github.com/ezzye/same-end-mark-2/issues/new).
 
-Music: [“Everybody Knows” by Ezzye](https://soundcloud.com/ezzye-1/everybody-knows). Explore the [public source](https://github.com/ezzye/same-end-source).
+Music: [“Everybody Knows” by Ezzye](https://soundcloud.com/ezzye-1/everybody-knows). Explore the [source code](https://github.com/ezzye/same-end-mark-2).
 
 ## Inside the guide
 
