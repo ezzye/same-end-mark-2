@@ -1,11 +1,141 @@
-import {test} from 'node:test';import assert from 'node:assert/strict';import {build} from 'esbuild';import Module from 'node:module';import {webcrypto} from 'node:crypto';
+import {test} from 'node:test';import assert from 'node:assert/strict';import {build} from 'esbuild';import Module from 'node:module';import {createHash,webcrypto} from 'node:crypto';
 globalThis.crypto??=webcrypto;
-const {outputFiles}=await build({stdin:{contents:"export {createPeerEngine} from './src/peer-engine';",resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'cjs',write:false});const mod=new Module(process.cwd()+'/peer-chat-regression.cjs');mod.filename=process.cwd()+'/peer-chat-regression.cjs';mod.paths=Module._nodeModulePaths(process.cwd());mod._compile(outputFiles[0].text,mod.filename);const {createPeerEngine}=mod.exports;
+const {outputFiles}=await build({stdin:{contents:"export {createPeerEngine} from './src/peer-engine';export {buildObjectInfo} from './src/object-integrity';export {createSharedSendArbiter} from './src/shared-send-arbiter';",resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'cjs',write:false});const mod=new Module(process.cwd()+'/peer-chat-regression.cjs');mod.filename=process.cwd()+'/peer-chat-regression.cjs';mod.paths=Module._nodeModulePaths(process.cwd());mod._compile(outputFiles[0].text,mod.filename);const {createPeerEngine,buildObjectInfo,createSharedSendArbiter}=mod.exports;
 const pause=ms=>new Promise(r=>setTimeout(r,ms));
-async function setup(repair=true,legacy=false,openChannels=true){const pcs=[],signals=[],chatStates=[];let allowed=true;class PC{constructor(){this.channels=[];this.signalingState='stable';this.iceGatheringState='complete';this.connectionState='connected';pcs.push(this)}createDataChannel(label){const ch={label,readyState:'open',ordered:true,maxRetransmits:null,maxPacketLifeTime:null,bufferedAmount:0,sent:[],send(v){this.sent.push(v)},close(){if(this.readyState==='closed')return;this.readyState='closed';this.onclose?.()}};this.channels.push(ch);return ch}async createOffer(){return {type:'offer',sdp:'v=0\r\na=ice-ufrag:one\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n'}}async setLocalDescription(d){this.localDescription={...d,toJSON:()=>d}}async setRemoteDescription(d){this.remoteDescription=d}close(){this.closed=true}}
- const previous=globalThis.RTCPeerConnection;globalThis.RTCPeerConnection=PC;const engine=createPeerEngine({selfId:'a',roomId:'r',iceServers:[],chatAllowed:()=>true,...(repair?{allowLinkRepair:()=>allowed}:{}),sendSignal:(_id,s)=>signals.push(s),onState(){},onChatState:(_id,ready)=>chatStates.push(ready)});await engine.connect('b',true);const pc=pcs[0];if(repair){const offer=signals[0].description;await engine.handleSignal('b',{description:{type:'answer',sdp:legacy?offer.sdp.split('\r\n').filter(line=>!line.startsWith('a=x-same-end-link:')).join('\r\n'):offer.sdp}})}if(openChannels)for(const ch of pc.channels)ch.onopen?.();return {pc,pcs,engine,signals,chatStates,revoke(){allowed=false},chat:pc.channels.find(x=>x.label==='room-chat-1'),close(){engine.close();globalThis.RTCPeerConnection=previous}}}
+async function setup(repair=true,legacy=false,openChannels=true,live=false,sharedSender){const pcs=[],signals=[],chatStates=[],states=[];let allowed=true;class PC{constructor(){this.channels=[];this.signalingState='stable';this.iceGatheringState='complete';this.connectionState='connected';pcs.push(this)}createDataChannel(label){const ch={label,readyState:'open',ordered:true,maxRetransmits:null,maxPacketLifeTime:null,bufferedAmount:0,sent:[],send(v){this.sent.push(v)},close(){if(this.readyState==='closed')return;this.readyState='closed';this.onclose?.()}};this.channels.push(ch);return ch}async createOffer(){return {type:'offer',sdp:'v=0\r\na=ice-ufrag:one\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n'}}async setLocalDescription(d){this.localDescription={...d,toJSON:()=>d}}async setRemoteDescription(d){this.remoteDescription=d}close(){this.closed=true}}
+ const previous=globalThis.RTCPeerConnection;globalThis.RTCPeerConnection=PC;const engine=createPeerEngine({selfId:'a',roomId:'r',iceServers:[],chatAllowed:()=>true,...(repair?{allowLinkRepair:()=>allowed}:{}),...(live?{liveControl:{allowed:()=>allowed,isStreamHash:()=>true,onReady(){},onMessage(){}}}:{}),sharedSender,sendSignal:(_id,s)=>signals.push(s),onState:(...state)=>states.push(state),onChatState:(_id,ready)=>chatStates.push(ready)});await engine.connect('b',true);const pc=pcs[0];if(repair){const offer=signals[0].description;await engine.handleSignal('b',{description:{type:'answer',sdp:legacy?offer.sdp.split('\r\n').filter(line=>!line.startsWith('a=x-same-end-link:')).join('\r\n'):offer.sdp}})}if(openChannels)for(const ch of pc.channels)ch.onopen?.();return {pc,pcs,engine,signals,chatStates,states,revoke(){allowed=false},chat:pc.channels.find(x=>x.label==='room-chat-1'),close(){engine.close();globalThis.RTCPeerConnection=previous}}}
 test('a formerly ready control-chat channel closing retires its stale connected link and schedules bounded repair',async()=>{const f=await setup();try{assert(f.chatStates.includes(true));f.chat.close();assert.equal(f.pc.closed,true,'a connected peer with no signed-message channel must not remain as the current link');assert.equal(f.engine.stats().activePC,0);for(let i=0;i<160&&(f.pcs.length<2||f.signals.length<2);i++)await pause(10);assert(f.pcs.length>=2,'negotiated repair creates a replacement');const offer=f.signals.at(-1).description;assert.match(offer.sdp,/x-same-end-link:1 1 /);await f.engine.handleSignal('b',{description:{type:'answer',sdp:offer.sdp}});const replacement=f.pcs.at(-1);for(const ch of replacement.channels)ch.onopen?.();assert.equal(f.engine.sendChat('b','{\"type\":\"test\"}'),true);assert.equal(replacement.channels.find(ch=>ch.label==='room-chat-1').sent.length,1,'signed-message channel becomes usable again');const old=f.chat.onclose;old?.();assert.equal(replacement.closed,undefined,'old channel callback cannot close replacement')}finally{f.close()}});
 test('without the opt-in repair capability chat close preserves the legacy peer',async()=>{const f=await setup(false);try{f.chat.close();assert.equal(f.pc.closed,undefined);assert.equal(f.engine.stats().activePC,1)}finally{f.close()}});
+test('an unresponsive canceled live transfer repairs only its authenticated room edge', async () => {
+ const f = await setup(true, false, true, true);
+ const nativeSet = globalThis.setTimeout;
+ const abort = new AbortController();
+ try {
+  const initialOffer = f.signals[0].description;
+  await f.engine.connect('c', true);
+  const healthy = f.pcs.at(-1);
+  await f.engine.handleSignal('c', {description: {...f.signals.at(-1).description, type: 'answer'}});
+  for (const channel of healthy.channels) channel.onopen?.();
+  const healthyIdentity = f.engine.peekPeers().find(peer => peer.id === 'c').identity;
+  const initialOfferCount = f.signals.length;
+
+  const control = f.pc.channels.find(channel => channel.label === 'control');
+  f.chat.onmessage({data: '{"type":"edge-stream/1"}'});
+  control.onmessage({data: '{"op":"LIVE_HEAD","head":{"capability":"edge-stream/2"}}'});
+  assert.deepEqual(f.engine.livePeers(), ['b']);
+  const bytes = new Uint8Array([1, 2, 3]);
+  const {info} = await buildObjectInfo(bytes);
+  const descriptor = {
+   kind: 'media', track: 'muxed', sequence: 1, mediaStartMs: 0, durationMs: 2000,
+   mime: 'video/mp4', codecConfigId: 'fixture', lengthBytes: bytes.length,
+   infoHash: createHash('sha1').update(info).digest('hex'),
+   sha256: createHash('sha256').update(bytes).digest('hex'),
+  };
+  let waitingForOpenAck = false;
+  const send = control.send.bind(control);
+  control.send = raw => {
+   send(raw);
+   const frame = JSON.parse(raw);
+   if (frame.op === 'META_REQ') {
+    queueMicrotask(() => control.onmessage({data: JSON.stringify({
+     op: 'META', req: frame.req, hash: frame.hash, info: Buffer.from(info).toString('base64'),
+    })}));
+   }
+   if (frame.op === 'OPEN') waitingForOpenAck = true;
+  };
+  // Withhold the remote OPEN_ACK past the cancellation deadline. Bound just
+  // that timer so the real transfer state and repair timers still run.
+  globalThis.setTimeout = (fn, ms, ...args) => nativeSet(fn, ms === 12000 ? 30 : ms, ...args);
+  const pending = assert.rejects(f.engine.fetch(descriptor, ['b'], abort.signal), {name: 'AbortError'});
+  for (let i = 0; i < 100 && !waitingForOpenAck; i++) await pause(5);
+  assert(waitingForOpenAck, 'transfer entered its ordered cancellation handshake');
+  abort.abort();
+  await pending;
+  assert.equal(f.pc.closed, true);
+  assert.equal(f.engine.has(descriptor.infoHash), false);
+  assert.equal(f.engine.sendChat('c', 'unrelated edge remains usable'), true);
+  assert.equal(f.engine.peekPeers().find(peer => peer.id === 'c').identity, healthyIdentity);
+
+  for (let i = 0; i < 150 && f.signals.length === initialOfferCount; i++) await pause(10);
+  assert.equal(f.signals.length, initialOfferCount + 1, 'only the failed edge is repaired');
+  const offer = f.signals.at(-1).description;
+  const anchor = /^a=x-same-end-link:1 0 (\S+) -$/m.exec(initialOffer.sdp)?.[1];
+  assert(anchor, 'initial connection negotiated a repair anchor');
+  assert.match(offer.sdp, /^a=x-same-end-link:1 1 \S+ \S+$/m);
+  assert(offer.sdp.split('\r\n').some(line => line.startsWith('a=x-same-end-link:') && line.endsWith(' ' + anchor)));
+  await f.engine.handleSignal('b', {description: {...offer, type: 'answer'}});
+  const replacement = f.pcs.at(-1);
+  for (const channel of replacement.channels) channel.onopen?.();
+  assert.equal(f.engine.sendChat('b', 'replacement is usable'), true);
+  control.onclose?.();
+  assert.equal(replacement.closed, undefined, 'stale callbacks cannot retire the replacement');
+ } finally {
+  abort.abort();
+  globalThis.setTimeout = nativeSet;
+  f.close();
+ }
+});
+test('a live source can repair a negotiated edge after its real sender queue times out', async () => {
+ const sender = createSharedSendArbiter();
+ let sourceWriteQueued = false;
+ const f = await setup(true, false, true, true, {
+  register(channel, peer, kind) {
+   const handle = sender.register(channel, peer, kind);
+   if (peer !== 'b' || channel.label !== 'slot-1') return handle;
+   return {
+    ...handle,
+    send(...args) {
+     const pending = handle.send(...args);
+     sourceWriteQueued = true;
+     return pending;
+    },
+   };
+  },
+  close: () => sender.close(),
+ });
+ const nativeNow = Date.now;
+ let now = nativeNow();
+ Date.now = () => now;
+ try {
+  const control = f.pc.channels.find(channel => channel.label === 'control');
+  const slot = f.pc.channels.find(channel => channel.label === 'slot-1');
+  f.chat.onmessage({data: '{"type":"edge-stream/1"}'});
+  control.onmessage({data: '{"op":"LIVE_HEAD","head":{"capability":"edge-stream/2"}}'});
+  assert.deepEqual(f.engine.livePeers(), ['b']);
+  const asset = await f.engine.put({
+   kind: 'media', track: 'muxed', sequence: 1, mediaStartMs: 0, durationMs: 2000,
+   mime: 'video/mp4', codecConfigId: 'fixture', bytes: new Uint8Array([1, 2, 3]),
+  });
+
+  // Essential protocol frames still fit while the real arbiter has no room to
+  // hand its optional data to the browser.
+  control.bufferedAmount = 8192;
+  control.onmessage({data: JSON.stringify({op: 'OPEN', slot: 1, g: 1, hash: asset.infoHash})});
+  for (let i = 0; i < 100 && !sourceWriteQueued; i++) await pause(5);
+  assert(sourceWriteQueued);
+  assert(control.sent.some(raw => JSON.parse(raw).op === 'OPEN_ACK'));
+  assert.equal(slot.sent.length, 0);
+  // The peer canceled. The source waits to drain before the ordered FIN.
+  slot.onmessage({data: new Uint8Array([0, 0, 0, 1, 1]).buffer});
+  now += 12000;
+  for (let i = 0; i < 100 && !f.pc.closed; i++) await pause(5);
+  assert(f.states.some(([peer, state, reason]) => peer === 'b' && state === 'closed' && reason === 'sender queue timed out'));
+  assert.equal(slot.sent.length, 0);
+
+  for (let i = 0; i < 150 && f.signals.length < 2; i++) await pause(10);
+  assert.equal(f.signals.length, 2, 'the real arbiter deadline schedules one replacement edge');
+  const offer = f.signals.at(-1).description;
+  assert.match(offer.sdp, /^a=x-same-end-link:1 1 [^ ]+ [^ ]+$/m);
+  await f.engine.handleSignal('b', {description: {...offer, type: 'answer'}});
+  const replacement = f.pcs.at(-1);
+  for (const channel of replacement.channels) channel.onopen?.();
+  assert.equal(f.engine.sendChat('b', 'replacement is usable'), true);
+ } finally {
+  Date.now = nativeNow;
+  f.close();
+  sender.close();
+ }
+});
 for(const rateReceiver of ['a','b'])test(`two engines recover with a rate rejection on lexical ${rateReceiver}`,async()=>{
  const previous=globalThis.RTCPeerConnection,nativeSet=globalThis.setTimeout,nativeClear=globalThis.clearTimeout,pcs=[],engines={},received=[],states=[],delayed=[];let signalErrors=[];
  class Channel{constructor(label){this.label=label;this.readyState='connecting';this.ordered=true;this.maxRetransmits=null;this.maxPacketLifeTime=null;this.bufferedAmount=0}send(raw){if(this.readyState!=='open')throw Error('closed');queueMicrotask(()=>this.peer?.onmessage?.({data:raw}))}close(){if(this.readyState==='closed')return;this.readyState='closed';const other=this.peer;queueMicrotask(()=>{this.onclose?.();if(other&&other.readyState!=='closed'){other.readyState='closed';other.onclose?.()}})}}

@@ -57,6 +57,28 @@ async function gapFixture(f){
 test('late joiner verifies a signed head and fetches ordered init and media',async()=>{
  const f=await fixture();try{const h=f.node('host',{host:true}),v=f.node('viewer');await h.room.publish(input('init',0));await h.room.publish(input('media',1));f.connect('host','viewer');await until(()=>v.items.includes(1));assert.deepEqual(v.items,[0,1]);assert(f.deliveries.some(([a,b])=>a==='viewer'&&b==='host'));}finally{f.close()}
 });
+test('the source can seed its only relay across the opposite side of the eight-device ring',async()=>{
+ const f=await fixture();try{
+  const h=f.node('host',{host:true}),relay=f.node('a'),leaf=f.node('b');
+  for(const id of ['c','d','w','y','z'])f.node(id);
+  // Alphabetically the source is opposite "a". The ordinary six ring neighbours exclude it.
+  f.connect('a','host');
+  for(const id of ['b','c','d','w','y','z'])f.connect('a',id);
+  const targets=new Set(),announce=relay.engine.announceLiveHave;
+  relay.engine.announceLiveHave=(id,descriptor)=>{
+   const sent=announce(id,descriptor);
+   if(sent&&descriptor.sequence===1)targets.add(id);
+   return sent;
+  };
+  await h.room.publish(input('init',0));await h.room.publish(input('media',1));
+  await until(()=>relay.items.includes(1)&&leaf.items.includes(1));
+  assert.deepEqual(relay.items,[0,1]);
+  assert(f.deliveries.some(([to,from,seq])=>to==='a'&&from==='host'&&seq===1));
+  assert(f.deliveries.some(([to,from,seq])=>to==='b'&&from==='a'&&seq===1));
+  assert(targets.has('host'));
+  assert.equal(targets.size,f.config.swarm.maxNeighbours);
+ }finally{f.close()}
+});
 test('untrusted and expired signed heads do not start a viewer',async()=>{
  const f=await fixture();try{const h=f.node('host',{host:true}),v=f.node('viewer');f.connect('host','viewer');const d=await h.engine.put(input('init',0));const now=Date.now();const unsigned={version:'semk2-pilot/1',roomId:'room',epochId:randomKey(),sequence:1,issuedAtMs:now-5000,expiresAtMs:now-1,ended:false,objects:[d]};const expired=await signHead(unsigned,f.identity.privateKey);v.room.message('host',{op:'LIVE_HEAD',head:expired});v.room.message('host',{op:'LIVE_HEAD',head:{...expired,expiresAtMs:now+10000}});await sleep(50);assert.equal(v.room.snapshot().headSequence,0);assert.deepEqual(v.items,[])}finally{f.close()}
 });

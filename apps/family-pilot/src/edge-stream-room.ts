@@ -69,6 +69,12 @@ export function createEdgeStreamRoom(o:Options){
         if(links.length===count)break;
       }
     }
+    // Keep a ready host link inside the same cap. The viewer with the last
+    // surviving host link must be able to seed the rest of the ring.
+    if(!o.privateKey&&links.length&&!links.some(id=>o.isHost(id))){
+      const source=sorted.find(id=>id!==o.selfId&&o.isHost(id));
+      if(source)links[links.length-1]=source;
+    }
     return links;
   }
   const holds=(d:ObjectDescriptor)=>!!engine.has(d.infoHash);
