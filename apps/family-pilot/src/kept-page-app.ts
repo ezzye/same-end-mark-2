@@ -253,7 +253,7 @@ export function mountKeptPage(o:Options){
         void syncChoices().catch(report);
       },
     }:undefined;
-    view??=createPageView({panel:isOwner||ownChoices||keeper,storageEnabled:persist,preserveReading:o.preserveReading,roomId:page.roomId,postLink:o.postLink,archiveOwnWords:o.archiveOwnWords,archiveSharedTarget:o.archiveSharedTarget,list:o.timeline,grid:o.grid,controls:o.controls,owner:isOwner,
+    view??=createPageView({panel:isOwner||ownChoices||keeper,storageEnabled:persist,preserveReading:o.preserveReading,roomId:page.roomId,postLink:o.postLink,shareAllowed:o.shareAllowed,archiveOwnWords:o.archiveOwnWords,archiveSharedTarget:o.archiveSharedTarget,list:o.timeline,grid:o.grid,controls:o.controls,owner:isOwner,
       currentDisplay:()=>!!link?.currentDisplay(),
       readPost:async(id,requested)=>await link?.readPost(id,requested)??null,
       asset:async(h,localOnly)=>await link?.asset(h,localOnly)??null,

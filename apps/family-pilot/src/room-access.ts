@@ -61,7 +61,11 @@ function directoryState(data: unknown, id: string) {
 }
 
 /** The settings show observed homepage availability separately from the host's invitation. */
-export function mountHostRoomAccess({document, origin, request, onTitle, closeSharePanels, coverSupported = () => false, onCover = () => {}, ownerProof, hostName}: {
+export function mountHostRoomAccess({document, origin, request, onTitle, closeSharePanels, coverSupported = () => false, onCover = () => {}, ownerProof, hostName, undertakingsSupported = () => false, onAccess = () => {}}: {
+  /** The coordinator keeps rooms private until their owner gives the undertakings (ADR-127). */
+  undertakingsSupported?: () => boolean;
+  /** The room's level as the coordinator last confirmed it to the owner. */
+  onAccess?: (roomId: string, unlocked: boolean) => void;
   /** The owner's person key and their signature naming this room as theirs, published with a listing (ADR-118). */
   ownerProof?: (roomId: string) => Promise<OwnerProof | undefined>;
   /** The owner's nickname, shown as the host of a room listed as it starts. */
@@ -92,7 +96,13 @@ export function mountHostRoomAccess({document, origin, request, onTitle, closeSh
   const revoke = element<HTMLButtonElement>('direct-links-revoke');
   const enable = element<HTMLButtonElement>('direct-links-enable');
   const refresh = element<HTMLButtonElement>('room-access-refresh');
+  const undertakings = element('room-undertakings');
+  const undertaking = element<HTMLInputElement>('room-undertaking');
+  const undertake = element<HTMLButtonElement>('room-undertaking-save');
   let connection: Host | undefined;
+  // Unknown until the coordinator says. A coordinator from before the undertakings has only unlocked rooms.
+  let unlocked: boolean | undefined;
+  let undertakingMessage = '';
   let knownPrivateRoom = '', publishedTitle = '';
   let hostInRoom = false, loadingForm = false;
   let visibility: Visibility = 'checking', links: LinkSetting = 'checking';
@@ -114,6 +124,17 @@ export function mountHostRoomAccess({document, origin, request, onTitle, closeSh
     show('directory-host-status', listingMessage);
     show('direct-links-status', linkMessage);
     for (const action of [save, hide, revoke, enable, refresh, listed, ...listingFields.map(input)]) if (action) action.disabled = !connection || busy || loadingForm;
+    const locked = undertakingsSupported() && unlocked === false;
+    if (undertakings) undertakings.hidden = !connection || !locked;
+    show('room-undertaking-status', undertakingMessage || 'This room is private: four devices, your invitation only, no sharing or downloads outside it, and not on the room list.');
+    if (undertake) undertake.disabled = !connection || busy || loadingForm || !undertaking?.checked;
+    if (undertaking) undertaking.disabled = !connection || busy || loadingForm;
+    if (locked) {
+      // A private room cannot be listed or have its links turned on. Hiding a listing still works.
+      for (const action of [save, enable, listed]) if (action) action.disabled = true;
+      if (listed?.checked) selectListing(false);
+      show('direct-links-status', 'Member and post links are off in a private room. Your room invitation still works.');
+    }
     for (const choice of [openChoice, askChoice]) if (choice) choice.disabled = !connection || busy || loadingForm || !listed?.checked;
     if (joinSetting) joinSetting.hidden = !listed?.checked;
     if (cover) cover.disabled = !connection || busy || !coverKnown || !listed?.checked || links === 'disabled';
@@ -139,6 +160,19 @@ export function mountHostRoomAccess({document, origin, request, onTitle, closeSh
   }
   function hostRequest(host: Host, body: object) {
     return request({roomId: host.roomId, hostToken: host.hostToken, ...body});
+  }
+  function setUnlocked(host: Host, value: boolean) {
+    if (host !== connection) return;
+    unlocked = value;
+    if (value) undertakingMessage = '';
+    onAccess(host.roomId, value);
+  }
+  /** Records the owner's undertaking with the coordinator. The room is unlocked only once the coordinator confirms it. */
+  async function giveUndertaking(host: Host) {
+    const result = await hostRequest(host, {action: 'undertakings', ownContent: true});
+    if (!result || typeof result !== 'object' || (result as Record<string, unknown>).saved !== true ||
+        (result as Record<string, unknown>).unlocked !== true) throw Error('Undertaking not confirmed');
+    setUnlocked(host, true);
   }
   async function readListing(host: Host, version: number, updateForm: boolean, expected?: false | (Listing & {direct: boolean}), allowDirect = true) {
     try {
@@ -167,6 +201,8 @@ export function mountHostRoomAccess({document, origin, request, onTitle, closeSh
       const data = await hostRequest(host, {action: 'direct-status'});
       if (data && typeof data === 'object' && 'enabled' in data && typeof data.enabled === 'boolean') {
         setting = data.enabled ? 'enabled' : 'disabled';
+        if (host === connection && revision === version)
+          setUnlocked(host, 'unlocked' in data && typeof data.unlocked === 'boolean' ? data.unlocked : true);
         if ('openDirect' in data && typeof data.openDirect === 'boolean') ask = !data.openDirect;
       }
     } catch {}
@@ -297,6 +333,21 @@ export function mountHostRoomAccess({document, origin, request, onTitle, closeSh
   if (revoke) revoke.onclick = () => { if (connection) void write(connection, {action: 'direct-revoke'}, true); };
   if (enable) enable.onclick = () => { if (connection) void write(connection, {action: 'direct-enable'}, true); };
   if (refresh) refresh.onclick = () => { void check(); };
+  if (undertaking) undertaking.onchange = () => { render(); };
+  if (undertake) undertake.onclick = () => {
+    const host = connection;
+    if (!host || !undertaking?.checked || pending.has(host.roomId) || withdrawing.has(host.roomId)) return;
+    pending.add(host.roomId);
+    undertakingMessage = 'Saving…';
+    render();
+    void giveUndertaking(host).then(() => { undertakingMessage = ''; }, () => {
+      undertakingMessage = 'Could not confirm this. The room is still private. Try again.';
+    }).finally(() => {
+      pending.delete(host.roomId);
+      if (connection === host) void check(true);
+      else render();
+    });
+  };
 
   function seedTitle(id: string, title: string) {
     if (connection?.roomId!==id || isPlaceholderName(title)) return;
@@ -341,8 +392,10 @@ export function mountHostRoomAccess({document, origin, request, onTitle, closeSh
     },
     seedTitle,
     refreshAvailability: () => check(),
-    async connect(host: Host, listNewRoom?: boolean, pageTitle?:string, askToJoin = false, coverEnabled = false) {
+    async connect(host: Host, listNewRoom?: boolean, pageTitle?:string, askToJoin = false, coverEnabled = false, undertaking = false) {
       revision++;
+      unlocked = undefined;
+      undertakingMessage = '';
       if (listNewRoom === false) knownPrivateRoom = host.roomId;
       else if (knownPrivateRoom !== host.roomId) knownPrivateRoom = '';
       coverKnown = false;
@@ -351,6 +404,12 @@ export function mountHostRoomAccess({document, origin, request, onTitle, closeSh
       onCover();
       connection = host;
       hostInRoom = true;
+      if (undertakingsSupported() && listNewRoom !== undefined) {
+        // A new room starts private. It is listed only after the coordinator has the owner's undertaking.
+        if (undertaking) await giveUndertaking(host).catch(() => { undertakingMessage = 'Could not confirm your undertaking. The room is private. Try again here.'; });
+        if (connection !== host) return;
+        if (unlocked !== true) { setUnlocked(host, false); listNewRoom = false; knownPrivateRoom = host.roomId; }
+      }
       if (listNewRoom === undefined) {
         if (pending.has(host.roomId)) render();
         await check(true);
@@ -380,6 +439,8 @@ export function mountHostRoomAccess({document, origin, request, onTitle, closeSh
       onCover();
       revision++;
       visibility = links = 'unknown';
+      unlocked = undefined;
+      undertakingMessage = '';
       if (reset) {
         hostInRoom = false;
         setForm();
@@ -390,6 +451,8 @@ export function mountHostRoomAccess({document, origin, request, onTitle, closeSh
     },
     linkEpoch: () => linkEpoch,
     linksDisabled: (roomId: string) => connection?.roomId === roomId && links === 'disabled',
+    /** True only once the coordinator has confirmed the owner's undertaking for this room. */
+    unlocked: (roomId: string) => connection?.roomId === roomId && unlocked === true,
     linkWriting: (roomId: string) => linkWrites.has(roomId),
   };
 }

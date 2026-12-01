@@ -109,8 +109,10 @@ try{
  await host.goto(base);
  if(release)assert.equal(await host.locator('meta[name="same-end-source-commit"]').getAttribute('content'),release);
  await host.getByText('Hosting settings',{exact:true}).click();
- assert(await host.locator('#entry-public').isChecked(),'New rooms should be listed by default');
- if(publicMode)await host.locator('#entry-public').uncheck();
+ // A new room is private until its owner gives the undertaking (ADR-127). This journey needs a listed, unlocked room.
+ assert(!await host.locator('#entry-public').isChecked()&&await host.locator('#entry-public').isDisabled(),'New rooms should be private by default');
+ await host.locator('#entry-undertaking').check();
+ if(!publicMode)await host.locator('#entry-public').check();
  for(const id of ['entry-transcript','entry-commentary','entry-captions','entry-score','entry-cloud']){
   await host.locator('#'+id).uncheck();
  }

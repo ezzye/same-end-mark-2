@@ -330,3 +330,88 @@ test('an old name can retry without publishing the draft listing or changing its
  assert.equal(f.calls.some(body=>body?.action==='listing'),false);
  assert.equal(f.stored('cover').checked,true);
 });
+
+// Private by default (ADR-127).
+const undertakingOptions = levels => ({undertakingsSupported: () => true, onAccess: (id, unlocked) => levels.push([id, unlocked])});
+
+test('a new room without the undertaking stays private: nothing is listed and listing is locked', async () => {
+  const levels = [];
+  const f = fixture(async body => body?.action === 'direct-status' ? {enabled: false, unlocked: false, slots: 4} : {rooms: []}, undertakingOptions(levels));
+  // Even when the page asked for a listing, an owner who gave no undertaking gets none.
+  await f.access.connect(host, true);
+  assert.deepEqual(f.calls.map(call => call?.action), ['direct-status']);
+  assert.equal(f.access.unlocked(roomId), false);
+  assert.equal(f.access.linksDisabled(roomId), true);
+  assert.equal(levels.at(-1)[1], false);
+  assert.equal(f.state(), 'Off the homepage');
+  assert.equal(f.stored('room-undertakings').hidden, false);
+  for (const id of ['listed', 'directory-save', 'direct-links-enable']) assert.equal(f.stored(id).disabled, true, id);
+  assert.match(f.stored('direct-links-status').textContent, /private room/);
+  assert.match(f.stored('room-undertaking-status').textContent, /four devices/);
+});
+
+test('the undertaking is recorded before a new room is listed', async () => {
+  const levels = [];
+  const f = fixture(async body => !body ? {rooms: [room({share})]} :
+    body.action === 'undertakings' ? {saved: true, unlocked: true, slots: 8} :
+    body.action === 'direct-status' ? {enabled: true, unlocked: true, slots: 8} : {saved: true, direct: true}, undertakingOptions(levels));
+  await f.access.connect(host, true, undefined, false, false, true);
+  assert.deepEqual(f.calls[0], {...host, action: 'undertakings', ownContent: true});
+  assert.equal(f.calls[1].action, 'listing');
+  assert.equal(f.access.unlocked(roomId), true);
+  assert.deepEqual(levels[0], [roomId, true]);
+  assert.equal(f.state(), 'Listed on the homepage');
+  assert.equal(f.stored('room-undertakings').hidden, true);
+});
+
+test('an undertaking the coordinator did not confirm leaves the room private and unlisted', async () => {
+  for (const answer of [{saved: true}, {saved: true, unlocked: false}, null]) {
+    const levels = [];
+    const f = fixture(async body => {
+      if (body?.action === 'undertakings') { if (answer === null) throw Error('offline'); return answer; }
+      return body?.action === 'direct-status' ? {enabled: false, unlocked: false, slots: 4} : {rooms: []};
+    }, undertakingOptions(levels));
+    await f.access.connect(host, true, undefined, false, false, true);
+    assert.deepEqual(f.calls.map(call => call?.action), ['undertakings', 'direct-status']);
+    assert.equal(f.access.unlocked(roomId), false);
+    assert.equal(levels.at(-1)[1], false);
+    assert.match(f.stored('room-undertaking-status').textContent, /Could not confirm/);
+  }
+});
+
+test('an owner unlocks a private room from its settings by ticking the undertaking', async () => {
+  const levels = [];
+  let given = false;
+  const f = fixture(async body => {
+    if (body?.action === 'undertakings') { given = true; return {saved: true, unlocked: true, slots: 8}; }
+    return body?.action === 'direct-status' ? {enabled: given, unlocked: given, slots: given ? 8 : 4} : {rooms: []};
+  }, undertakingOptions(levels));
+  await f.access.connect(host);
+  assert.equal(f.access.unlocked(roomId), false);
+  assert.equal(f.stored('room-undertaking-save').disabled, true);
+  // The button does nothing until the box is ticked.
+  f.stored('room-undertaking-save').onclick();
+  await tick();
+  assert.equal(given, false);
+  f.stored('room-undertaking').checked = true;
+  f.stored('room-undertaking').onchange();
+  assert.equal(f.stored('room-undertaking-save').disabled, false);
+  f.stored('room-undertaking-save').onclick();
+  for (let n = 0; n < 6; n++) await tick();
+  assert.equal(given, true);
+  assert.equal(f.access.unlocked(roomId), true);
+  assert.equal(f.access.linksDisabled(roomId), false);
+  assert.equal(levels.at(-1)[1], true);
+  assert.equal(f.stored('room-undertakings').hidden, true);
+  assert.equal(f.stored('listed').disabled, false);
+});
+
+test('a coordinator from before the undertakings leaves rooms as they were', async () => {
+  const levels = [];
+  const f = fixture(async body => body?.action === 'direct-status' ? {enabled: true} : {rooms: []},
+    {onAccess: (id, unlocked) => levels.push([id, unlocked])});
+  await f.access.connect(host, false, undefined, false, false, true);
+  assert.deepEqual(f.calls.map(call => call?.action), ['direct-status']);
+  assert.equal(f.access.unlocked(roomId), true);
+  assert.deepEqual(levels, [[roomId, true]]);
+});

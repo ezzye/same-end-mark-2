@@ -160,3 +160,5 @@ These decisions are proposed for Mark 2. “Accepted baseline” means the docum
 - [ADR-123: Tell me: a notification when someone you follow starts a room](123-tell-me.md)
 - [ADR-124: Report, the site owner's switch, About and House rules](124-report-and-the-owners-switch.md)
 - [ADR-125: Keeping for longer: Keep and Remove for everyone, the limit, and the apps](125-keeping-for-longer.md)
+- [ADR-126: A stream at the top of the room, shared between viewers](126-streaming-mode.md)
+- [ADR-127: Private by default, unlocked by an undertaking, and the stream first](127-private-by-default.md)

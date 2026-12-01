@@ -238,3 +238,20 @@ test('automatic copies wait only while the live picture is really working here',
   assert.equal(m.picturePlayable(working),true);
   for(const change of [{available:false},{pausedByUser:true},{networkPaused:true},{failed:true},{away:true}])assert.equal(m.picturePlayable({...working,...change}),false,JSON.stringify(change));
 });
+
+test('while a room is streaming, automatic post video waits even where the picture is slow or out of sight',()=>{
+  // ADR-127: the stream comes first. Only a viewer who turned the picture off, or whose device cannot play it, is released.
+  const live={available:true,pausedByUser:false,networkPaused:false,failed:false,away:false};
+  assert.equal(m.liveHoldsPostVideo(live),true);
+  for(const still of [{networkPaused:true},{away:true}]){
+    assert.equal(m.picturePlayable({...live,...still}),false,JSON.stringify(still));
+    assert.equal(m.liveHoldsPostVideo({...live,...still}),true,JSON.stringify(still));
+  }
+  for(const released of [{available:false},{pausedByUser:true},{failed:true}])
+    assert.equal(m.liveHoldsPostVideo({...live,...released}),false,JSON.stringify(released));
+  assert.equal(config.posts.holdAutomaticVideoWhileLive,true);
+  // A config from before this switch keeps the stream first; an explicit choice is honoured and a wrong type refused.
+  assert.equal(m.readStreamingConfig(edited(c=>{delete c.posts.holdAutomaticVideoWhileLive;})).posts.holdAutomaticVideoWhileLive,true);
+  assert.equal(m.readStreamingConfig(edited(c=>{c.posts.holdAutomaticVideoWhileLive=false;})).posts.holdAutomaticVideoWhileLive,false);
+  assert.throws(()=>m.readStreamingConfig(edited(c=>{c.posts.holdAutomaticVideoWhileLive='yes';})),/holdAutomaticVideoWhileLive/);
+});
