@@ -17,6 +17,8 @@ export type LiveSwarmOptions<T>={
    * different order and has something to give each other.
    */
   urgent?:(fragment:LiveFragment)=>boolean;
+  /** Fill a selected contiguous section before unrelated lookahead, without bypassing the sharer's pacing. */
+  prefer?:(fragment:LiveFragment)=>boolean;
   /** Decides each viewer's own order among fragments that are equally rare. Random unless given. */
   salt?:number;
   /** How many requests may run at once just now, if fewer than the settings allow. See parallelRequests. */
@@ -132,8 +134,10 @@ export function createLiveSwarm<T>(o:LiveSwarmOptions<T>):LiveSwarm{
     const urgent=o.urgent?inOrder.filter(o.urgent).slice(0,settings.urgentFragments):inOrder.slice(0,settings.urgentFragments);
     const holders=new Map(inOrder.map(fragment=>[fragment.id,o.holders(fragment)] as const));
     const rest=inOrder.filter(fragment=>!urgent.includes(fragment));
-    if(settings.fillOrder==='rarest')rest.sort((a,b)=>
-      holders.get(a.id)!.length-holders.get(b.id)!.length||shuffled(a.sequence)-shuffled(b.sequence));
+    const priority=(fragment:LiveFragment)=>urgent.includes(fragment)?0:o.prefer?.(fragment)?1:2;
+    rest.sort((a,b)=>priority(a)-priority(b)||(priority(a)===1||settings.fillOrder==='earliest'
+      ?a.sequence-b.sequence
+      :holders.get(a.id)!.length-holders.get(b.id)!.length||shuffled(a.sequence)-shuffled(b.sequence)));
     let active=0,wakeIn=Infinity;
     const limit=Math.max(1,Math.min(settings.maxRequests,o.parallel?.()??settings.maxRequests));
     for(const flight of flights.values())active+=flight.size;
@@ -143,12 +147,33 @@ export function createLiveSwarm<T>(o:LiveSwarmOptions<T>):LiveSwarm{
       if(again!==undefined)wakeIn=Math.min(wakeIn,again-t);
       return again===undefined;
     });
+    const release=(attempt:Attempt)=>{
+      attempt.controller.abort();
+      retryAt.set(key(attempt.peer,attempt.fragment),t+settings.retryMs);
+      moves++;
+    };
+    function makeRoom(fragment:LiveFragment){
+      if(active>limit)return false; // A reduced limit already needs existing attempts to settle.
+      const attempts=[...flights.values()].flatMap(group=>[...group]);
+      if(attempts.some(attempt=>attempt.controller.signal.aborted))return false;
+      const candidates=holders.get(fragment.id)!.filter(peer=>!retryAt.has(key(peer,fragment)));
+      const replace=attempts.find(attempt=>!attempt.flowing&&priority(attempt.fragment)>priority(fragment)&&
+        candidates.some(peer=>busy(peer)-Number(peer===attempt.peer)<settings.requestsPerPeer));
+      if(!replace)return false;
+      release(replace);
+      return true;
+    }
     for(const fragment of [...urgent,...rest]){
-      if(active>=limit)break;
       const flight=flights.get(fragment.id),isUrgent=urgent.includes(fragment);
+      if(active>=limit&&priority(fragment)===2)break;
       if(!flight?.size){
         const candidates=free(fragment);
-        if(!candidates.length)continue;
+        if(active>=limit||!candidates.length){
+          // A queued lookahead must not starve the fragment or section needed to resume.
+          // Wait for the aborted request to release its slot before issuing a replacement.
+          if(priority(fragment)<2&&makeRoom(fragment))return;
+          continue;
+        }
         // When only the sharer has a fragment, viewers take turns to ask: whoever asks first can pass it on,
         // and the sharer sends it once instead of once per viewer. What is about to play does not wait.
         if(!isUrgent&&candidates.every(peer=>rank(peer)>0)){
@@ -168,17 +193,18 @@ export function createLiveSwarm<T>(o:LiveSwarmOptions<T>):LiveSwarm{
         if(waited<0)wakeIn=Math.min(wakeIn,-waited);
         else{
           const idle=free(fragment,first.peer).filter(peer=>!busy(peer));
-          if(idle.length){first.controller.abort();retryAt.set(key(first.peer,fragment),t+settings.retryMs);moves++;start(choose(idle,fragment,isUrgent),fragment);continue;}
+          if(idle.length&&!first.controller.signal.aborted){release(first);return;}
         }
       }
+      if(active>=limit)continue;
       const due=first.began+patience(first.peer,fragment,isUrgent)-t;
       if(due>0){wakeIn=Math.min(wakeIn,due);continue;}
       const candidates=free(fragment,first.peer);
       if(!candidates.length)continue;
       // What is about to play is asked for twice and the first copy wins. Anything else is moved instead:
       // the stuck request is withdrawn, so no one sends the same fragment here twice.
-      if(!isUrgent){first.controller.abort();retryAt.set(key(first.peer,fragment),t+settings.retryMs);moves++;}
-      else hedges++;
+      if(!isUrgent){release(first);return;}
+      hedges++;
       start(choose(candidates,fragment,isUrgent),fragment);active++;
     }
     if(wakeIn<Infinity)cancelTimer=timer(Math.max(1,wakeIn)+1,hand);

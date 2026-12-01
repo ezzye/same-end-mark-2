@@ -279,6 +279,7 @@ export function mountKeptPage(o:Options){
     if(!active())return;
     boundReplica=replica=createKeptPageReplica({roomId:page.roomId,sourceKey:page.sourceKey,engine,store,readHead:head,
       current:active,send:o.send,canServe:()=>active()&&(isOwner||o.forwarding()),canReceive:()=>active(),
+      isOwnerPeer:peer=>o.ownerPeer()===peer,
       automaticAsset:o.automaticAsset,holdBackgroundVideo:o.holdBackgroundVideo,fullReplica:()=>isOwner||(keeper&&o.forwarding()),
       keepEntry:ownChoices&&persist?entry=>localKeep.kept(room,entry.id):undefined,
       skipEntry:ownChoices?entry=>localKeep.hidden(room,entry.id):undefined,

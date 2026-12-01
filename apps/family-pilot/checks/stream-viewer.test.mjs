@@ -72,6 +72,39 @@ test('the snapshot says when playback has stopped for want of picture, and when 
  assert.equal(f.viewer.snapshot().failed,false);f.viewer.fail();assert.equal(f.viewer.snapshot().failed,true);await f.viewer.close();
 });
 
+test('a missing segment is explained and a verified replacement window starts despite the old delivery rate',async()=>{
+ const notices=[];
+ let time=5000;
+ const f=fixture({now:()=>time,onChange:()=>notices.push(document.getElementById('room-live-status').textContent)});
+ try{
+  f.viewer.setStreamAvailable(true);
+  await f.viewer.append({},new Uint8Array(1000),{beganMs:0,endedMs:5000});
+  f.buffer(20);
+  assert.equal(f.viewer.snapshot().state,'slow');
+  assert.equal(f.plays(),0,'ordinary startup still checks delivery rate');
+  f.viewer.tick();time=21000;f.viewer.tick();
+  assert.equal(f.viewer.snapshot().qualityAdvice,'lower-quality');
+
+  f.buffer(8);f.viewer.setWaitingForPicture('gap');
+  assert.match(f.nodes.get('room-live-status').textContent,/next part of the live picture hasn’t arrived\. Retrying automatically\./);
+  assert.match(f.nodes.get('room-live-overlay').textContent,/8 of 20 seconds/);
+  assert.equal(f.viewer.snapshot().playing,false);
+
+  f.viewer.setWaitingForPicture('refilling');
+  assert.match(f.nodes.get('room-live-status').textContent,/Refilling the picture buffer from a newer part/);
+  assert.match(f.nodes.get('room-live-overlay').textContent,/8 of 10 seconds/);
+  f.viewer.setWaitingForPicture('gap');f.buffer(9.94);
+  assert.match(f.nodes.get('room-live-status').textContent,/Refilling the picture buffer from a newer part/);
+  assert.equal(f.plays(),0);
+  f.viewer.setWaitingForPicture(null);f.buffer(9.9759);await Promise.resolve();
+  assert.equal(f.plays(),1);
+  assert.ok(notices.includes('The picture buffer is ready. Resuming automatically.'));
+  f.viewer.setWaitingForPicture('gap');
+  assert.equal(f.viewer.snapshot().playing,true);
+  assert.equal(f.nodes.get('room-live-status').textContent,'Playing picture.');
+ }finally{await f.viewer.close()}
+});
+
 test('closing a picture reports it unavailable to release automatic transfers',async()=>{
  const changes=[];const f=fixture({onChange:s=>changes.push(s.available)});f.viewer.setStreamAvailable(true);await f.viewer.close();assert.deepEqual(changes.slice(-2),[true,false]);
 });

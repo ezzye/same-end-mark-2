@@ -11,7 +11,7 @@ export type StreamButton={
 };
 
 export function streamButton(o:{config:StreamingConfig;hasStream:boolean;bufferedSeconds:number;delaySeconds:number;
-  deliveryBitsPerSecond:number|null;streamBitsPerSecond:number;caughtUp?:boolean}):StreamButton{
+  deliveryBitsPerSecond:number|null;streamBitsPerSecond:number;caughtUp?:boolean;recovering?:boolean}):StreamButton{
   if(!o.hasStream)return {state:'none',fill:0,label:'No stream in this room yet'};
   const need=o.delaySeconds*o.config.ready.bufferFraction;
   const fill=need>0?Math.max(0,Math.min(1,o.bufferedSeconds/need)):0;
@@ -20,8 +20,10 @@ export function streamButton(o:{config:StreamingConfig;hasStream:boolean;buffere
   // speed test has nothing left to measure and the full buffer decides.
   // Arriving slowly, but with this much in hand it will play for a long time before it could run out.
   if(o.bufferedSeconds>=need*o.config.ready.playWhenSlowAtFraction)return {state:'ready',fill:1,label:'Play stream'};
-  const fast=o.caughtUp===true||(o.deliveryBitsPerSecond!==null&&o.deliveryBitsPerSecond>=o.streamBitsPerSecond*o.config.ready.rateMargin);
-  return fast?{state:'ready',fill:1,label:'Play stream'}:{state:'slow',fill:1,label:'Buffered, but arriving too slowly to keep playing'};
+  // A completed recovery buffer can start playback even if recent transfer
+  // history includes the interruption.
+  const ready=o.caughtUp===true||o.recovering===true||(o.deliveryBitsPerSecond!==null&&o.deliveryBitsPerSecond>=o.streamBitsPerSecond*o.config.ready.rateMargin);
+  return ready?{state:'ready',fill:1,label:'Play stream'}:{state:'slow',fill:1,label:'Buffered, but arriving too slowly to keep playing'};
 }
 
 /** The live picture is working for this viewer: there is one, they have not paused it, it can play here, and it has not been set aside for being too slow. While this holds, automatic copies of posts' video, sound and pictures wait. */

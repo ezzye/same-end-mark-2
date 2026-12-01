@@ -2,10 +2,11 @@ import {pageContentHash,verifyPageManifest,type PageEntry,type PageHead,type Pag
 import type {ObjectDescriptor} from './contracts';
 import type {ObjectEngine} from './current-engine';
 import type {PageStore} from './kept-page-store';
-import {fetchParts} from './part-swarm';
+import {fetchParts,type SwarmOptions} from './part-swarm';
 import {CHUNK,LIMIT,MANIFEST_LIMIT,chunkScope,seal,unseal,validDescriptor,validTarget,type Target} from './kept-page-replica-wire';
 
 type Options={roomId:string;sourceKey:string;engine:ObjectEngine;store:PageStore;readHead:()=>Promise<PageHead|null>;
+  isOwnerPeer?:(peer:string)=>boolean;
   keepEntry?:(entry:PageEntry)=>boolean;skipEntry?:(entry:PageEntry)=>boolean;
   automaticAsset?:(entry:PageEntry)=>boolean;holdBackgroundVideo?:()=>boolean;availabilityChanged?:()=>void;fullReplica?:()=>boolean;holdMs?:number;canServe:()=>boolean;canReceive:()=>boolean;unavailable?:(kind:'waiting'|'gone')=>void;current:()=>boolean;send:(peer:string,raw:string)=>boolean;changed:(page:PageManifest|null)=>void};
 type Chunk={d:ObjectDescriptor;size:number};
@@ -31,6 +32,10 @@ export function createKeptPageReplica(o:Options) {
   const oversized=new Map<string,number>();
   const backgroundRate=new Map<string,{start:number;count:number}>();
   const stillReceiving=(page:PageHead)=>isCurrentHead(page)&&o.canReceive();
+  const readyOwner=(peer:string)=>peers.has(peer)&&willing.has(peer)&&o.isOwnerPeer?.(peer)===true;
+  const ownerSupplier=()=>[...peers].find(readyOwner);
+  const canPull=(peer:string,h:string,target:Target)=>live()&&o.canReceive()&&cachedHead?.hash===h&&peers.has(peer)&&
+    (offers.get(peer)===h||target.kind==='asset'&&readyOwner(peer));
   // The channel also carries foreground requests, replies and presence messages.
   // Leave headroom under its 64-message receive window when copying a long page on a LAN.
   async function backgroundSlot(peer:string){
@@ -185,6 +190,7 @@ export function createKeptPageReplica(o:Options) {
         await backgroundSlot(peer);
         if(!automatic.allowed())throw Error('Background transfer stopped');
       }
+      if(!canPull(peer,h,t))throw Error('Page transfer stopped');
       const {d,size}=await ask(peer,h,t,i,stop);
       stop?.throwIfAborted();
       if(cachedHead?.hash!==h)throw Error('Page revision changed');
@@ -202,7 +208,7 @@ export function createKeptPageReplica(o:Options) {
       const signal=stop?AbortSignal.any([stop,transfer.controller.signal]):transfer.controller.signal;
       const received=await o.engine.fetch(d,[peer],signal);
       signal.throwIfAborted();
-      if(!live()||!o.canReceive()||!peers.has(peer)||offers.get(peer)!==h||cachedHead?.hash!==h)throw Error('Page transfer stopped');
+      if(!canPull(peer,h,t))throw Error('Page transfer stopped');
       const bytes=unseal(received,scope);
       if(bytes.length!==expected)throw Error('Incomplete kept object');
       out??=new Uint8Array(size);out.set(bytes,i*CHUNK);
@@ -221,6 +227,7 @@ export function createKeptPageReplica(o:Options) {
     notification=setTimeout(()=>{notification=undefined;if(isCurrentHead(visiblePage)){lastNotification=Date.now();o.changed(visiblePage);}},Math.max(0,150-(Date.now()-lastNotification)));
   }
   async function transferContent(peer:string,page:PageManifest,target:Target,hash:string,automatic?:BackgroundCopy,attempt?:PartAttempt){
+    if(!stillReceiving(page)||!wantsTarget(page,target))throw Error('Page transfer stopped');
     const bytes=await pull(peer,page.hash,target,automatic,attempt);
     await head();
     attempt?.signal.throwIfAborted();
@@ -246,7 +253,7 @@ export function createKeptPageReplica(o:Options) {
       if(automatic||!existing.background)return existing.work;
       // Join a transfer already in progress. If it only failed because it was automatic, retry with the user's priority.
       return existing.work.catch(()=>{
-        if(!stillReceiving(page)||offers.get(peer)!==page.hash)throw Error('Page transfer stopped');
+        if(!stillReceiving(page)||!canPull(peer,page.hash,target))throw Error('Page transfer stopped');
         return receiveContent(peer,page,target,hash);
       });
     }
@@ -273,6 +280,28 @@ export function createKeptPageReplica(o:Options) {
   }
   function suppliers(hash:string){
     return [...offers].filter(([peer,h])=>peers.has(peer)&&h===hash).map(([peer])=>peer);
+  }
+  async function fetchPageAssets<T>(request:SwarmOptions<T>){
+    // An offer means the peer has the current signed page, not each asset.
+    // Keep the usual order and parallelism, then try the authenticated owner
+    // for missing assets that pass did not ask it for.
+    const ownerAttempts=new Map<string,Set<string>>();
+    const first=await fetchParts({...request,fetch(peer,hash,signal){
+      if(readyOwner(peer)){
+        let attempted=ownerAttempts.get(peer);
+        if(!attempted){attempted=new Set();ownerAttempts.set(peer,attempted);}
+        attempted.add(hash);
+      }
+      return request.fetch(peer,hash,signal);
+    }});
+    const owner=ownerSupplier();
+    if(!first.missing.length||!owner||request.signal?.aborted||request.live?.()===false)return first;
+    const attempted=ownerAttempts.get(owner);
+    const fallback=first.missing.filter(hash=>!attempted?.has(hash));
+    if(!fallback.length)return first;
+    const last=await fetchParts({...request,parts:fallback,suppliers:()=>readyOwner(owner)?[owner]:[]});
+    for(const [hash,bytes] of last.parts)first.parts.set(hash,bytes);
+    return {parts:first.parts,missing:first.missing.filter(hash=>!first.parts.has(hash))};
   }
   // Foreground playback can cancel automatic media without aborting unrelated room traffic.
   // A canceled attempt keeps its supplier slot until the peer engine unwinds.
@@ -320,7 +349,7 @@ export function createKeptPageReplica(o:Options) {
       };
       const wanted=(entry.assets??[]).filter(hash=>!held.has(hash));
       if(!wanted.length||!allowed())continue;
-      await fetchParts({parts:wanted,signal,subscribe,live:allowed,
+      await fetchPageAssets({parts:wanted,signal,subscribe,live:allowed,
         suppliers:()=>suppliers(page.hash).filter(peer=>!slow.has(peer)),
         async fetch(peer,hash,attempt){
           const sizeKey=JSON.stringify([peer,hash]);
@@ -373,7 +402,7 @@ export function createKeptPageReplica(o:Options) {
         // A hedge for the same hash and length reserves the same logical file bytes.
         // The scheduler independently limits the number of buffers in flight.
         const reservations=new Map<string,{cost:number;claims:number}>();
-        const fetched=await fetchParts({parts:wanted,signal,subscribe,
+        const fetched=await fetchPageAssets({parts:wanted,signal,subscribe,
           suppliers:()=>suppliers(page.hash),live:()=>stillReceiving(page)&&includes(),
           async fetch(peer,hash,attempt){
             let key:string|undefined;
@@ -409,7 +438,9 @@ export function createKeptPageReplica(o:Options) {
     const local=await (target.kind==='asset'?o.store.readAsset(o.roomId,hash):o.store.readPost(o.roomId,target.key));
     if(!mayRead())return null;
     if(local)return local;
-    for(const peer of suppliers(page.hash)){
+    const offered=suppliers(page.hash),owner=target.kind==='asset'?ownerSupplier():undefined;
+    const candidates=owner&&!offered.includes(owner)?[...offered,owner]:offered;
+    for(const peer of candidates){
       if(!mayRead())return null;
       try{const received=await receiveContent(peer,page,target,hash);return mayRead()?received:null;}
       catch{/* Try another current peer. */}
@@ -434,9 +465,22 @@ export function createKeptPageReplica(o:Options) {
           if(page){
             if(!job.signal.aborted&&o.keepEntry)await copyMissing(page,job.signal,true);
             if(!job.signal.aborted)await copyMissing(page,job.signal);
-            break;
+            return;
           }
         }catch{/* Another peer may have the manifest. */}
+      }
+      // A previously verified local page can still need the owner's assets,
+      // even when none of the connected peers re-advertised that page.
+      if(!job.signal.aborted&&ownerSupplier()){
+        try{
+          const page=await o.store.readPage(o.roomId);
+          const confirmed=page&&await head(true);
+          if(page&&confirmed&&await verifyPageManifest(page,o.sourceKey,confirmed)&&stillReceiving(page)){
+            show(page);
+            if(!job.signal.aborted&&o.keepEntry)await copyMissing(page,job.signal,true);
+            if(!job.signal.aborted)await copyMissing(page,job.signal);
+          }
+        }catch{/* Retry through the normal page refresh. */}
       }
     }finally{
       background=undefined;downloading=false;nextRetry=Date.now()+500;
@@ -467,7 +511,11 @@ export function createKeptPageReplica(o:Options) {
     if(m?.type!==type)return false;
     const now=Date.now(),rate=rates.get(peer);
     if(!rate||now-rate.start>=1000)rates.set(peer,{start:now,n:1});else if(++rate.n>64)return true;
-    if(m.op==='hello'){const first=!willing.has(peer);willing.add(peer);if(first)send(peer,{op:'hello'});void offer(peer).catch(()=>{});}
+    if(m.op==='hello'){
+      const first=!willing.has(peer);willing.add(peer);
+      if(first){send(peer,{op:'hello'});if(readyOwner(peer))void sync();}
+      void offer(peer).catch(()=>{});
+    }
     if(m.op==='offer'&&epochHash(m.head)){
       // A reader can replace its local replica while the peer connection stays open.
       // An offer shows that the peer supports replicas, even if it has already said hello.
@@ -496,6 +544,7 @@ export function createKeptPageReplica(o:Options) {
       show(p,true);
       const op=o.canServe()?'offer':'withdraw';
       for(const id of willing)send(id,{op,head:p.hash});
+      for(const id of peers)if(o.isOwnerPeer?.(id)&&!willing.has(id))send(id,{op:'hello'});
     }
     else{for(const id of peers)send(id,{op:'hello'});}
     await sync();

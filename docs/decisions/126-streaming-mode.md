@@ -107,7 +107,7 @@ What a viewer feels matters more than the bits that arrive. A picture that stops
 - While the picture still plays and its buffer is running down below `break.warnBelowSeconds`, a line under the picture says how many seconds are left and that sound and posts carry on.
 - A stop expected to last no longer than `break.quietWaitSeconds` shows only the buffering line, as before.
 - A longer stop, a second stop within `break.repeatWithinSeconds`, or a short stop that overruns, puts a card over the picture: Keep listening, Just the words, or Wait for the picture. With no answer after `break.chooseSeconds` the viewer is on sound. This default is the owner's decision: something should always be happening.
-- On sound or words the picture goes on filling but does not start by itself. When there is enough, the page says "Picture ready" and offers Back to picture and Stay. Going back rejoins the room where it is now and says how many posts arrived meanwhile.
+- Sound selected by the five-second timeout is temporary. Picture resumes automatically after the buffer is ready. When a viewer chooses Sound or Words, the buffer still fills and the page offers Back to picture and Stay. Going back rejoins the room where it is now and says how many posts arrived meanwhile.
 - Someone who makes the same choice `break.rememberAfter` times is not asked again; the page says what it did.
 - A page out of sight for `break.hiddenAfterSeconds` (another tab in front, or the screen off) stops showing and fetching the picture, and automatic posts stop waiting for it. When the page is seen again the picture rejoins by itself. The owner decided this applies to the sharer's own player too: the sharer is usually looking at the tab being shared, and decoding a picture nobody sees costs the laptop that has least to spare.
 
@@ -134,3 +134,16 @@ Of 28 cases within the ideal bound, 8 played cleanly with the asking model and 2
 ## Changed by ADR-127
 
 1 December 2026. [ADR-127](127-private-by-default.md) replaces "no limit on the number of people in a streaming room" with four device slots in a private room and eight in an unlocked one. It also keeps automatic copies of posts' video waiting while a live picture is running, including for a viewer whose picture is too slow or out of sight (`posts.holdAutomaticVideoWhileLive`). The measurements above were made before that setting existed.
+
+
+### Recovery after an interrupted upload
+
+A missing fragment can stop the playable buffer from growing even as peers deliver and verify later fragments. The receiver prioritises the missing fragment and explains the wait. An urgent request can take a slot from work that was waiting to start. When the missing fragment remains unavailable, the receiver focuses requests on one contiguous stretch farther ahead. It rejoins after that stretch verifies and buffers. It reuses the verified initialization object, then plays from the recovered buffer without waiting for the earlier transfer-speed estimate. A manual pause or an explicit Sound or Words choice still takes precedence.
+
+When the authenticated sharer is reachable, each viewer includes that connection within the neighbour limit so the remaining route can seed the room after other source connections close. The scheduler prefers other verified holders. A data-channel sender deadline or cancellation cleanup deadline can close a stalled connection while retaining the authenticated state that lets the room repair it. A valid refusal before an object opens releases only that transfer slot. Protocol faults and permission revocation can invalidate the repair state.
+
+For retained assets already named in the verified current page, the receiver may try the authenticated owner after peers with current offers cannot supply the bytes. This recovery still requires the owner to authorize the exact current page and the receiver to verify the signed asset hash. Existing background post-video priority still applies.
+
+While the sharer is publishing live picture, the separate Sound fallback sends the newest signed audio window to peers with no active audio fetches at most once every two seconds. An authenticated peer requesting an authorized live audio object receives prompt updates for the first six seconds to fill its buffer, followed by at most one signed update per second while its requests continue. If its initial usable audio has moved beyond the signed window, the listening fallback rejoins the current window. A new recording or terminal update sends immediately. The sharer can serve fragments from the last two queued windows to their intended peer for up to four seconds, within each window’s signed expiry and the current recording. The recording pipeline continues to archive each fragment as it arrives.
+
+The fallback fetches audio payloads when a viewer enters Sound or listens with the picture out of sight. A buffering warning or an open choice panel alone consumes only the regular signed metadata updates.

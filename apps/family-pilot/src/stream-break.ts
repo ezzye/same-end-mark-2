@@ -3,8 +3,8 @@
 // A picture that stops without warning, for an unknown time, with nothing else happening, feels broken. The same
 // stop feels like a pause if the viewer was told it was coming, knows roughly how long it will be, and still has
 // the room's sound and words. So: warn before the buffer runs out; stay quiet about a short wait; for a longer
-// one, or a picture that keeps stopping, offer a choice and take sound if they make none; and when the picture
-// is ready again, say so and let them come back when they want.
+// one, or a picture that keeps stopping, offer a choice and use sound temporarily if they make none. Respect
+// a viewer's choice to stay on sound or words when the picture is ready again.
 import type {StreamingConfig} from './streaming-config';
 
 export type BreakMode='picture'|'choosing'|'sound'|'words'|'waiting';
@@ -101,6 +101,10 @@ export function createStreamBreak(o:{config:StreamingConfig;now:()=>number;/** F
       // No answer is an answer: sound, so that something is always happening.
       else if(t>=chooseUntil){apply('sound');note='';}
     }
+    if(mode==='sound'&&!soundChosen&&input.ready){
+      mode='picture';
+      return 'returned' as const;
+    }
     if(mode==='waiting'&&input.playing){mode='picture';}
     return undefined;
   }
@@ -115,7 +119,9 @@ export function createStreamBreak(o:{config:StreamingConfig;now:()=>number;/** F
       out.card={title:overran?'The picture is taking longer than expected':repeated?'The picture keeps stopping':`The picture needs about ${need} seconds`,detail:`Sound carries on in ${left} ${left===1?'second':'seconds'} unless you choose.`};
     }
     if(away)out.line='Picture paused while this page is out of sight.';
-    else if(held)out.line=out.offerReturn?'Picture ready.':`${note?note+' ':''}${mode==='sound'?'Listening.':'Reading.'} The picture is catching up.`;
+    else if(held)out.line=out.offerReturn?'Picture ready.':mode==='sound'&&!soundChosen
+      ?'Listening. Picture will return automatically when ready.'
+      :`${note?note+' ':''}${mode==='sound'?'Listening.':'Reading.'} The picture is catching up.`;
     else if(mode==='waiting')out.line='Waiting for the picture.';
     return out;
   }

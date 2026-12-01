@@ -29,6 +29,13 @@ export interface SharedSendArbiter {
   close(): void;
 }
 
+export class SenderQueueTimeout extends Error {
+  constructor() {
+    super('sender queue timed out');
+    this.name = 'SenderQueueTimeout';
+  }
+}
+
 const MAX_CHANNELS_PER_PEER = 9, MAX_JOBS = 128, MAX_PENDING = 256 * 1024;
 const MAX_NATIVE = 64 * 1024, MAX_OPTIONAL_NATIVE = 2 * 1024;
 const MAX_RETIRED = 256 * 1024, MAX_TOTAL = MAX_PENDING + MAX_NATIVE + MAX_RETIRED;
@@ -77,9 +84,9 @@ export function createSharedSendArbiter(): SharedSendArbiter {
     count--;
     pending -= job.bytes;
   }
-  function rejectJob(entry: Entry, job: Job, reason: string) {
+  function rejectJob(entry: Entry, job: Job, error: Error) {
     remove(entry, job);
-    job.reject(Error(reason));
+    job.reject(error);
   }
   function schedule() {
     if (!closed && count && timer === undefined) {
@@ -91,7 +98,7 @@ export function createSharedSendArbiter(): SharedSendArbiter {
       let current = false;
       try { current = isCurrent(entry, job); } catch { /* Fail closed. */ }
       if (!current || Date.now() >= job.deadline) {
-        rejectJob(entry, job, current ? 'sender queue timed out' : 'send no longer current');
+        rejectJob(entry, job, current ? new SenderQueueTimeout() : Error('send no longer current'));
       }
     }
   }
@@ -166,7 +173,7 @@ export function createSharedSendArbiter(): SharedSendArbiter {
         if (entry.closed) return;
         entry.closed = true;
         channel.removeEventListener?.('bufferedamountlow', onDrain);
-        for (const job of [...entry.queue]) rejectJob(entry, job, 'sender channel closed');
+        for (const job of [...entry.queue]) rejectJob(entry, job, Error('sender channel closed'));
         try {
           const observed = entry.channel.bufferedAmount;
           retiredNative += Number.isFinite(observed) && observed >= 0
@@ -219,7 +226,7 @@ export function createSharedSendArbiter(): SharedSendArbiter {
       for (const entry of entries) {
         entry.closed = true;
         entry.channel.removeEventListener?.('bufferedamountlow', entry.onDrain);
-        for (const job of [...entry.queue]) rejectJob(entry, job, 'sender session closed');
+        for (const job of [...entry.queue]) rejectJob(entry, job, Error('sender session closed'));
       }
       entries.clear();
       lastChannel.clear();

@@ -8,20 +8,29 @@ const out=await build({stdin:{contents:"export * from './src/peer-engine';export
 const mod=new Module(process.cwd()+'/peer-cancel-bundle.cjs');mod.filename=process.cwd()+'/peer-cancel-bundle.cjs';mod.paths=Module._nodeModulePaths(process.cwd());mod._compile(out.outputFiles[0].text,mod.filename);
 const pause=ms=>new Promise(r=>setTimeout(r,ms));
 async function until(fn){for(let i=0;i<200;i++){if(fn())return;await pause(5)}throw Error('fixture timeout')}
-async function fixture(onDelivery){
- const pcs=[],received=[];let heldAck,onRequest,onFin,holdBlock=false,heldBlock;
+async function fixture(onDelivery, rejectFirstOpen=false){
+ const pcs=[],received=[];let heldAck,heldRejection,onRequest,onFin,holdBlock=false,heldBlock,denyOpen=false;
  class Channel{constructor(label){this.label=label;this.readyState='open';this.bufferedAmount=0;this.ordered=true;this.maxRetransmits=null;this.maxPacketLifeTime=null;this.sent=[]}
-  send(data){this.sent.push(data);if(holdBlock&&!this.requester&&this.label==='slot-0'&&data instanceof Uint8Array&&data[4]===0&&data[9]===7&&!heldBlock){heldBlock=()=>queueMicrotask(()=>this.peer.onmessage?.({data:data.slice().buffer}));return}if(this.label==='slot-0'&&this.requester&&data instanceof Uint8Array&&data[4]===1)onFin?.();if(this.label==='slot-0' && this.requester && data instanceof Uint8Array && data[4]===0 && data[9]===6)onRequest?.();if(typeof data==='string'&&this.label==='control'&&JSON.parse(data).op==='OPEN_ACK'&&!heldAck){heldAck=()=>this.peer.onmessage?.({data});return}queueMicrotask(()=>this.peer.onmessage?.({data:typeof data==='string'?data:data.slice().buffer}))}
+  send(data){this.sent.push(data);
+   if(rejectFirstOpen&&typeof data==='string'&&this.label==='control'){
+    const {op}=JSON.parse(data);
+    if(this.requester&&op==='OPEN'&&!heldRejection)denyOpen=true;
+    if(!this.requester&&op==='OPEN_FAIL'){
+     heldRejection=()=>{denyOpen=false;this.peer.onmessage?.({data});};
+     return;
+    }
+   }
+   if(holdBlock&&!this.requester&&this.label==='slot-0'&&data instanceof Uint8Array&&data[4]===0&&data[9]===7&&!heldBlock){heldBlock=()=>queueMicrotask(()=>this.peer.onmessage?.({data:data.slice().buffer}));return}if(this.label==='slot-0'&&this.requester&&data instanceof Uint8Array&&data[4]===1)onFin?.();if(this.label==='slot-0' && this.requester && data instanceof Uint8Array && data[4]===0 && data[9]===6)onRequest?.();if(typeof data==='string'&&this.label==='control'&&JSON.parse(data).op==='OPEN_ACK'&&!heldAck){heldAck=()=>this.peer.onmessage?.({data});return}queueMicrotask(()=>this.peer.onmessage?.({data:typeof data==='string'?data:data.slice().buffer}))}
   close(){this.readyState='closed'} }
  class PC{constructor(){this.channels=[];this.signalingState='stable';this.sctp={maxMessageSize:16384};this.closed=false;pcs.push(this)}createDataChannel(label){const c=new Channel(label);this.channels.push(c);return c}async createOffer(){return {type:'offer',sdp:'x'}}async setLocalDescription(d){this.localDescription={...d,toJSON:()=>d}}close(){this.closed=true}}
  globalThis.RTCPeerConnection=PC;
- const opts=id=>({selfId:id,roomId:'room',iceServers:[],...(id==='a'&&onDelivery?{onDelivery}:{}),pieceWindow:4,sendSignal(){},onState(){},chatAllowed:()=>true,onChatMessage:(_id,m)=>received.push(m)});
+ const opts=id=>({selfId:id,roomId:'room',iceServers:[],...(id==='a'&&onDelivery?{onDelivery}:{}),...(id==='b'&&rejectFirstOpen?{canServeHash:()=>!denyOpen}:{}),pieceWindow:4,sendSignal(){},onState(){},chatAllowed:()=>true,onChatMessage:(_id,m)=>received.push(m)});
  const reader=mod.exports.createPeerEngine(opts('a')),writer=mod.exports.createPeerEngine(opts('b'));
  await writer.connect('a',false);await reader.connect('b',true);
  for(const c of pcs[1].channels){c.requester=true;const remote=new Channel(c.label);c.peer=remote;remote.peer=c;pcs[0].channels.push(remote);pcs[0].ondatachannel({channel:remote})}
  const bytes=new Uint8Array(50000).map((_,i)=>i%251);
  const d=await writer.put({kind:'media',track:'muxed',sequence:1,mediaStartMs:0,durationMs:1,mime:'video/mp4',codecConfigId:'x',bytes});
- return {reader,writer,pcs,d,bytes,received,ack:()=>heldAck?.(),hasAck:()=>!!heldAck,onRequest:fn=>{onRequest=fn},onFin:fn=>{onFin=fn},holdBlock:()=>{holdBlock=true},hasBlock:()=>!!heldBlock,releaseBlock:()=>heldBlock?.(),close(){reader.close();writer.close()}};
+ return {reader,writer,pcs,d,bytes,received,ack:()=>heldAck?.(),hasAck:()=>!!heldAck,hasRejection:()=>!!heldRejection,rejectOpen:()=>heldRejection?.(),onRequest:fn=>{onRequest=fn},onFin:fn=>{onFin=fn},holdBlock:()=>{holdBlock=true},hasBlock:()=>!!heldBlock,releaseBlock:()=>heldBlock?.(),close(){reader.close();writer.close()}};
 }
 test('cancel before OPEN_ACK drains FIN, preserves chat, and permits a verified next generation',async()=>{
  const f=await fixture();try{const ac=new AbortController(),pending=f.reader.fetch(f.d,['b'],ac.signal);pending.catch(()=>{});await until(f.hasAck);ac.abort();await pause(30);const slot=f.pcs[1].channels.find(c=>c.label==='slot-0');assert.equal(slot.sent.length,0,'FIN must wait for OPEN_ACK');f.ack();await assert.rejects(pending,e=>e.name==='AbortError');assert.equal(f.reader.has(f.d.infoHash),false);assert.equal(f.pcs[1].closed,false);assert.equal(f.reader.sendChat('b','still here'),true);await until(()=>f.received.includes('still here'));const fetched=await f.reader.fetch(f.d,['b']);assert.deepEqual(fetched,f.bytes);assert.equal(f.reader.stats().objectsVerified,1)}finally{f.close()}
@@ -29,6 +38,31 @@ test('cancel before OPEN_ACK drains FIN, preserves chat, and permits a verified 
 test('cancel cleanup deadline closes an unresponsive peer',async()=>{
  const f=await fixture(),native=setTimeout;globalThis.setTimeout=(fn,ms,...args)=>native(fn,ms===12000?30:ms,...args);try{const ac=new AbortController(),pending=f.reader.fetch(f.d,['b'],ac.signal);pending.catch(()=>{});await until(f.hasAck);ac.abort();await assert.rejects(pending,e=>e.name==='AbortError');assert.equal(f.pcs[1].closed,true);assert.equal(f.reader.has(f.d.infoHash),false)}finally{globalThis.setTimeout=native;f.close()}
 });
+
+for(const delayedFailure of [false,true]){
+ test(`OPEN_FAIL ${delayedFailure?'during cleanup':'before cleanup runs'} retires a canceled generation without closing its peer`,async()=>{
+  const f=await fixture(undefined,true),ac=new AbortController();
+  try{
+   const canceled=assert.rejects(f.reader.fetch(f.d,['b'],ac.signal),{name:'AbortError'});
+   await until(f.hasRejection);
+   ac.abort();
+   if(delayedFailure)await pause(50);
+   f.rejectOpen();
+   await canceled;
+   const slot=f.pcs[1].channels.find(channel=>channel.label==='slot-0');
+   assert.equal(slot.sent.length,0,'a remote refusal owns no slot that needs FIN');
+   assert.equal(f.pcs[1].closed,false);
+   assert.equal(f.reader.has(f.d.infoHash),false);
+   assert(f.reader.sendChat('b','after refusal'));
+   await until(()=>f.received.includes('after refusal'));
+
+   const next=f.reader.fetch(f.d,['b']);
+   await until(f.hasAck);
+   f.ack();
+   assert.deepEqual(await next,f.bytes);
+  }finally{f.close();}
+ });
+}
 
 test('cancel with a piece request in flight drains it and leaves chat usable',async()=>{
  const f=await fixture();try{const ac=new AbortController();let requested=false;f.onRequest(()=>{requested=true;ac.abort()});const pending=f.reader.fetch(f.d,['b'],ac.signal);pending.catch(()=>{});await until(f.hasAck);f.ack();await assert.rejects(pending,e=>e.name==='AbortError');assert.equal(requested,true);assert.equal(f.reader.has(f.d.infoHash),false);assert.equal(f.pcs[1].closed,false);assert.equal(f.reader.sendChat('b','after piece'),true);await until(()=>f.received.includes('after piece'))}finally{f.close()}

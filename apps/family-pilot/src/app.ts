@@ -549,9 +549,10 @@ function sendPlaybackReport(peer:string){
 clipVideo.muted=true;clipVideo.controls=false;
 let streamSoundEnabled=true, synchronisingSound=false, explicitProgrammePause=false;
 let pictureBreakSoundOverride:boolean|undefined;
-// During a picture break the signed audio lane can prime before it owns output.
-let pictureBreakAudioWanted=false,pictureBreakListening=false;
+// During a picture break the signed audio lane follows the listener's choice.
+let pictureBreakListening=false;
 let pictureBreakAudioViewer:ReturnType<typeof createLiveAudioViewer>|undefined;
+let pictureBreakAudioRetryAt=0;
 const pictureBreakElement=$<HTMLAudioElement>('room-live-break-audio');
 const programmeSoundEnabled=()=>pictureBreakSoundOverride??streamSoundEnabled;
 const hostSoundIntent=createHostSoundIntent();
@@ -930,11 +931,14 @@ function acceptRetainedHead(head: any, profile: 'legacy' | 'aac96' | 'aac48mono'
 function acceptRoomLegacyHead(newRole:'host'|'viewer',head:Parameters<typeof acceptRetainedHead>[0],room:ReturnType<typeof createLiveAudioRoom>,generation:number,socket:WebSocket){
  if(generation!==session||liveAudioRoom!==room||ws!==socket)return;
  if(newRole==='viewer'){
-  if(!pictureBreakAudioWanted||roomProfile!==CHAT_ROOM_PROFILE||!MediaSource.isTypeSupported('audio/mp4; codecs="mp4a.40.2"'))return;
+  if(!pictureBreakListening||roomProfile!==CHAT_ROOM_PROFILE||!MediaSource.isTypeSupported('audio/mp4; codecs="mp4a.40.2"'))return;
   if(!pictureBreakAudioViewer){
    const listener=createLiveAudioViewer({element:pictureBreakElement,fetch:(descriptor,signal)=>room.fetch(descriptor,signal),onChange:()=>queueMicrotask(()=>{
     if(pictureBreakAudioViewer===listener)syncPictureBreakPlayback();
    })});
+   // The picture fallback follows live sound even before its first Play.
+   listener.pause({keepLatest:true});
+   pictureBreakAudioRetryAt=0;
    pictureBreakAudioViewer=listener;
   }
   pictureBreakAudioViewer.update(head);
@@ -3068,22 +3072,25 @@ function syncPictureBreakPlayback(retry=false){
  }
  if(!pictureBreakElement.paused)return;
  const status=listener.status();
+ if(!status.returnReady&&!status.joiningLatest&&(status.positionExpired||status.failureClass==='availability')&&performance.now()>=pictureBreakAudioRetryAt){
+  pictureBreakAudioRetryAt=performance.now()+5000;
+  listener.rejoin();
+  return;
+ }
  if(!status.returnReady||status.native?.intent||status.native?.state==='blocked'&&!retry)return;
  if(listener.seekLatest())void listener.play().catch(()=>{});
 }
 function updatePictureBreakAudio(s:StreamViewerSnapshot){
  const listening=s.available&&(s.breakMode==='sound'||(s.away&&s.breakMode!=='words'));
- const wanted=s.available&&s.breakMode!=='words'&&(listening||s.warning||s.breakMode==='choosing');
- const start=role==='viewer'&&wanted&&!pictureBreakAudioWanted;
  const changed=listening!==pictureBreakListening;
- pictureBreakAudioWanted=wanted;pictureBreakListening=listening;
- if(!wanted&&pictureBreakAudioViewer){
+ pictureBreakListening=listening;
+ if(!listening&&pictureBreakAudioViewer){
   const listener=pictureBreakAudioViewer;
   pictureBreakAudioViewer=undefined;
   pictureBreakElement.muted=true;
   listener.close();
  }
- if(start&&liveAudioRoom&&ws){
+ if(changed&&listening&&role==='viewer'&&liveAudioRoom&&ws){
   const head=liveAudioRoom.currentHead();
   if(head)acceptRoomLegacyHead('viewer',head,liveAudioRoom,session,ws);
  }
@@ -3563,7 +3570,7 @@ async function connectRoom(info:RoomConnectionInfo,newRole:'host'|'viewer',forwa
      audioPolicy=new LiveAudioRenditionPolicy(config.audioDeliveryPolicy, config.testMode);audioControlCost.reset();lastActiveAudioProfile=undefined;
      let room:ReturnType<typeof createLiveAudioRoom>;
 
-     room=createLiveAudioRoom({sharedSender,selfId,roomId,sourceKey,iceServers:m.iceServers,privateKey:newRole==='host'?sourcePrivate:undefined,enableRenditions:false,onPublishedArchiveObject:(event,current)=>archiveController?.captureObject(event.group,event.map,event.descriptor,event.bytes,current),onArchiveTerminal:(group,map,_init,final,state,current)=>archiveController?.captureTerminal(group,final?packAudioRenditionDescriptor(final,group.profile==='legacy'?'aac96':group.profile,map) as AudioMediaTuple:null,state,current),send:roomMessages.send,current:()=>generation===session&&ws===activeSocket&&activeSocket.readyState===WebSocket.OPEN,canForward:()=>newRole==='host'||selectedForwarding(),onDelivery:event=>{if(generation===session&&liveAudioRoom===room){audioPolicy?.observe(event);noteRemoteAudioDelivery(event)}},onControlReceived:bytes=>{if(generation===session&&liveAudioRoom===room)audioControlCost.record(bytes,performance.now())},onHead:head=>acceptRoomLegacyHead(newRole,head,room,generation,activeSocket),onRenditionHead:head=>{if(newRole==='viewer'&&generation===session&&liveAudioRoom===room)acceptRetainedHead(head,head.profile,room,generation,activeSocket)},onChange:()=>queueMicrotask(()=>{if(liveAudioRoom===room&&generation===session){syncHostRenditionPressure();syncProgrammeLive();renderProgramme()}})});
+     room=createLiveAudioRoom({sharedSender,selfId,roomId,sourceKey,iceServers:m.iceServers,privateKey:newRole==='host'?sourcePrivate:undefined,enableRenditions:false,legacyHeadIntervalMs:()=>edgeRoom?.sharingPicture()?2000:0,onPublishedArchiveObject:(event,current)=>archiveController?.captureObject(event.group,event.map,event.descriptor,event.bytes,current),onArchiveTerminal:(group,map,_init,final,state,current)=>archiveController?.captureTerminal(group,final?packAudioRenditionDescriptor(final,group.profile==='legacy'?'aac96':group.profile,map) as AudioMediaTuple:null,state,current),send:roomMessages.send,current:()=>generation===session&&ws===activeSocket&&activeSocket.readyState===WebSocket.OPEN,canForward:()=>newRole==='host'||selectedForwarding(),onDelivery:event=>{if(generation===session&&liveAudioRoom===room){audioPolicy?.observe(event);noteRemoteAudioDelivery(event)}},onControlReceived:bytes=>{if(generation===session&&liveAudioRoom===room)audioControlCost.record(bytes,performance.now())},onHead:head=>acceptRoomLegacyHead(newRole,head,room,generation,activeSocket),onRenditionHead:head=>{if(newRole==='viewer'&&generation===session&&liveAudioRoom===room)acceptRetainedHead(head,head.profile,room,generation,activeSocket)},onChange:()=>queueMicrotask(()=>{if(liveAudioRoom===room&&generation===session){syncHostRenditionPressure();syncProgrammeLive();renderProgramme()}})});
      liveAudioRoom=room;
 
      programmePositions.attach({roomId,sourceKey,expiresAtMs:m.expiresAtMs,privateKey:newRole==='host'?sourcePrivate:undefined,current:()=>generation===session&&ws===activeSocket&&activeSocket.readyState===WebSocket.OPEN,peers:()=>[...chatReady].filter(id=>peers.has(id)),send:roomMessages.send,canForward:()=>newRole==='host'||selectedForwarding(),changed:position=>{if(position?.subject.kind==='clip')clips.persistPost(position.subject.id);renderProgramme();queueMicrotask(()=>{if(role)renderEditorEvidence()})},subject:(kind,id)=>{if(kind==='clip'){const card=clips.list().find(c=>c.clipId===id);return card?{signature:card.signature,expiresAtMs:card.expiresAtMs,durationMs:card.durationMs}:undefined}const entry=transcripts.list().find(e=>e.id===id);return entry?{signature:entry.signature,durationMs:entry.endMs-entry.startMs}:undefined}});

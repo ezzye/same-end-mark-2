@@ -331,7 +331,7 @@ test('an in-flight local post read loses authority when the coordinator accepts 
 });
 
 // A page with a picture, a sound file and a video, held by its owner and opened by a reader on another computer.
-async function mediaPage(t,{wire=(read=>read()),budget,missing=()=>false,backup=false,automaticAsset,holdBackgroundVideo,fullReplica,readerStore,keepEntry,skipEntry}={}){
+async function mediaPage(t,{wire=(read=>read()),budget,missing=()=>false,backup=false,automaticAsset,holdBackgroundVideo,fullReplica,readerStore,keepEntry,skipEntry,recognizeOwner=false,ownerAnnouncement='normal',negotiateOwner=true,savedPage=false}={}){
   const {source,roomId,sign}=await owner(),a=createMemoryKeptPageStore(),b=readerStore??createMemoryKeptPageStore();
   if(budget)await b.setBudget(budget);
   const file=(fill,size)=>{const bytes=new Uint8Array(size).fill(fill);return {bytes,hash:hash(bytes,'sha256')};};
@@ -344,6 +344,7 @@ async function mediaPage(t,{wire=(read=>read()),budget,missing=()=>false,backup=
     for(const part of parts)await a.putAsset(roomId,part.hash,part.bytes);
   }
   const page=await sign(entries);await a.commitPage(source,page,posts);
+  if(savedPage)await b.prepareReplica(source,page,page);
   const relay=createMemoryKeptPageStore();
   if(backup){
     await relay.prepareReplica(source,page,page);
@@ -351,7 +352,7 @@ async function mediaPage(t,{wire=(read=>read()),budget,missing=()=>false,backup=
   }
   const ownerRead=a.readAsset;
   a.readAsset=(room,hash)=>missing(hash,files)?Promise.resolve(null):ownerRead(room,hash);
-  const cache=new Map(),replicas={},jobs=new Set(),engines={};
+  const cache=new Map(),replicas={},jobs=new Set(),engines={},assetRequests=[];
   const later=fn=>{const timer=setTimeout(()=>{jobs.delete(timer);fn();},0);jobs.add(timer);};
   const engine=id=>{const state={closed:false};return Object.assign(state,{
     async put(input){if(state.closed)throw Error('engine closed');const {bytes,...rest}=input,h=hash(bytes,'sha1'),d={...rest,infoHash:h,sha256:hash(bytes,'sha256'),lengthBytes:bytes.length};cache.set(id+h,d);return d;},
@@ -360,15 +361,26 @@ async function mediaPage(t,{wire=(read=>read()),budget,missing=()=>false,backup=
       return (await replicas[other].loadObject(d.infoHash,id)).bytes;}});};
   for(const [id,store] of [['a',a],['b',b],...(backup?[['c',relay]]:[])]){
     engines[id]=engine(id);
-    replicas[id]=createKeptPageReplica({roomId,sourceKey:source,store,engine:wire(()=>engines[id]),current:()=>true,canReceive:()=>id==='b',canServe:()=>id!=='b',automaticAsset,holdBackgroundVideo,fullReplica,keepEntry:id==='b'?keepEntry:undefined,skipEntry:id==='b'?skipEntry:undefined,
+    replicas[id]=createKeptPageReplica({roomId,sourceKey:source,store,engine:wire(()=>engines[id]),current:()=>true,canReceive:()=>id==='b',canServe:()=>id!=='b',isOwnerPeer:recognizeOwner&&id==='b'?peer=>peer==='a':undefined,automaticAsset,holdBackgroundVideo,fullReplica,keepEntry:id==='b'?keepEntry:undefined,skipEntry:id==='b'?skipEntry:undefined,
       readHead:async()=>({roomId,sourceKey:source,hash:page.hash,revision:page.revision}),
-      send(peer,raw){later(()=>replicas[peer].receive(id,raw));return true;},changed(){}});
+      send(peer,raw){
+        const m=JSON.parse(raw);
+        if(id==='b'&&m.op==='get'&&m.t.kind==='asset')assetRequests.push({peer,hash:m.t.key});
+        if(id==='a'&&peer==='b'){
+          if(!negotiateOwner)return true;
+          if(m.op==='offer'){
+            if(ownerAnnouncement==='missing')return true;
+            if(ownerAnnouncement==='stale')raw=JSON.stringify({...m,head:'0'.repeat(64)});
+          }
+        }
+        later(()=>replicas[peer].receive(id,raw));return true;
+      },changed(){}});
   }
   t.after(()=>{for(const r of Object.values(replicas))r.close();for(const job of jobs)clearTimeout(job);});
   replicas.a.ready('b');replicas.b.ready('a');
   if(backup){replicas.c.ready('b');replicas.b.ready('c');}
   const every=Object.values(files).flat().map(f=>f.hash);
-  return {files,every,page,reader:replicas.b,store:b,roomId,
+  return {files,every,page,reader:replicas.b,store:b,roomId,assetRequests,
     disconnectPeers(){replicas.b.forget('a');replicas.a.forget('b');},
     reconnectPeers(){replicas.a.ready('b');replicas.b.ready('a');},
     reconnectOwner(){engines.a.closed=true;engines.a=engine('a');}};
@@ -378,6 +390,41 @@ test('everything on the page reaches a reader in the end: pictures, then sound, 
   await until(async()=>{const held=await f.store.heldContent(f.roomId);return f.every.every(h=>held.has(h));});
   assert.equal(f.reader.reachable(),true);
   assert.deepEqual(await f.store.readAsset(f.roomId,f.files.clip[2].hash),f.files.clip[2].bytes);
+});
+
+for(const ownerAnnouncement of ['missing','stale'])test(`current signed assets wait for normal suppliers before falling back to an owner with a ${ownerAnnouncement} offer`,async t=>{
+  const f=await mediaPage(t,{backup:true,recognizeOwner:true,ownerAnnouncement,automaticAsset:()=>false,
+    holdBackgroundVideo:()=>true,fullReplica:()=>true,missing:(hash,files)=>hash===files.audio[0].hash});
+  const {photo,audio,clip}=f.files;
+  await until(()=>f.store.hasContent(f.roomId,audio[1].hash));
+  assert.deepEqual(await f.store.readAsset(f.roomId,photo[0].hash),photo[0].bytes);
+  assert.deepEqual(f.assetRequests.filter(r=>r.hash===photo[0].hash).map(r=>r.peer),['c','a']);
+  assert.deepEqual(f.assetRequests.filter(r=>r.hash===audio[0].hash).map(r=>r.peer),['c']);
+  assert(!f.assetRequests.some(r=>clip.some(part=>part.hash===r.hash)),'ordinary video stays held');
+  assert.deepEqual(await f.reader.requestAsset(clip[0].hash),clip[0].bytes,'an explicit read can use the same authorized fallback');
+});
+
+test('a ready owner without a replica handshake is not queried for an asset',async t=>{
+  const f=await mediaPage(t,{backup:true,recognizeOwner:true,negotiateOwner:false,automaticAsset:()=>false});
+  await until(()=>f.reader.reachable());
+  assert.equal(await f.reader.requestAsset(f.files.photo[0].hash),null);
+  assert(!f.assetRequests.some(r=>r.peer==='a'));
+});
+
+test('a negotiated owner fills the missing asset of an already verified local page without offers',async t=>{
+  const f=await mediaPage(t,{savedPage:true,recognizeOwner:true,ownerAnnouncement:'missing',
+    automaticAsset:entry=>entry.kind==='photo'});
+  await until(()=>f.store.hasContent(f.roomId,f.files.photo[0].hash));
+  assert.deepEqual(await f.store.readAsset(f.roomId,f.files.photo[0].hash),f.files.photo[0].bytes);
+  assert.deepEqual(f.assetRequests.map(r=>r.peer),['a']);
+});
+
+test('a current owner tried through its normal offer is not asked for the same missing part again in that pass',async t=>{
+  const f=await mediaPage(t,{recognizeOwner:true,automaticAsset:entry=>entry.kind==='photo',
+    missing:(hash,files)=>hash===files.photo[0].hash});
+  await until(()=>f.assetRequests.some(r=>r.hash===f.files.photo[0].hash));
+  await sleep(100);
+  assert.deepEqual(f.assetRequests.filter(r=>r.hash===f.files.photo[0].hash).map(r=>r.peer),['a']);
 });
 test('a reader short of room keeps its pictures and leaves sound and video until they are asked for',async t=>{
   const f=await mediaPage(t,{budget:400_000});
