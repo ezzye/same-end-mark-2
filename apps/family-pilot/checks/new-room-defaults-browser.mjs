@@ -12,7 +12,7 @@ const started=page=>page.waitForFunction(()=>!!document.querySelector('#invite-o
 const visibility=(page,words)=>page.waitForFunction(words=>document.querySelector('#room-visibility')?.textContent===words,words);
 try {
  const host=await browser.newPage();await host.goto(base);await host.waitForFunction(()=>!document.querySelector('#start-chat').disabled);
- for(const id of ['entry-score','entry-transcript','entry-commentary','entry-captions','publisher-export-opt-in','cloud-ladder-enabled','entry-cloud','independent-audio'])assert.equal(await host.locator('#'+id).isChecked(),true,id+' defaults on');
+ for(const id of ['entry-score','entry-transcript','entry-commentary','entry-captions','cloud-ladder-enabled','entry-cloud','independent-audio'])assert.equal(await host.locator('#'+id).isChecked(),true,id+' defaults on');
  for(const id of ['entry-undertaking','entry-public','entry-export','clip-export-opt-in'])assert.equal(await host.locator('#'+id).isChecked(),false,id+' defaults off');
  for(const id of ['entry-public','entry-export'])assert.equal(await host.locator('#'+id).isDisabled(),true,id+' waits for the undertaking');
  assert.equal(await host.locator('#entry-undertakings').isHidden(),false);

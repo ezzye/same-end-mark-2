@@ -338,7 +338,7 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
   }
   if(path==='/api/directory'&&['GET','POST'].includes(method)){const result=await directory(method,body,event.queryStringParameters?.includeAway==='1');return answer(result.status,result.data);}
   if(method==='GET'&&path==='/health')return answer(200,{ok:true,mediaServer:false});
-  // Cached clients require maxPeers to parse config; admission has no such cap.
+  // Cached clients require maxPeers to parse config. Actual admission uses the room's own limit.
   if(method==='GET'&&path==='/api/config')return answer(200,{testMode:false,screenVisionAvailable:false,...(safety?{report:1}:{}),...(safety?.hasOwner?{ownerPage:1}:{}),...(contact?{contact}:{}),...(company?{company}:{}),...(pushRelay?{pushKey:pushRelay.publicKey}:{}),deliveryPolicy,audioDeliveryPolicy,...(mediaLadder?{mediaLadder:mediaLadder.config}:{}),...(holderLookup?{holderLookup:1}:{}),...(renditionAssets?{renditionWorker:renditionAssets.asset}:{}),publicCreation:admission.enabled,signalUrl,socketAuth:'ticket',viewerResume:true,persistentPages:1,roomSharing:1,roomAwayListing:1,directoryCover:1,memberHistory:1,roomChatVersion:1,chatRoomProfile:CHAT_ROOM_PROFILE,roomLifetimeHours:DAY_ROOM_HOURS,maxPeers:8,roomUndertakings:1,membershipPages:1,...(ai?{commentary:ai}:{})});
   if(method==='GET'&&(path==='/'||path==='/app.js')){const data=await readAsset(path);return answer(200,data,{'Content-Type':path==='/'?'text/html; charset=utf-8':'text/javascript; charset=utf-8'});}
   const rendition=path===renditionAssets?.asset.path?renditionAssets:path===previousRenditionAsset?.asset.path?previousRenditionAsset:undefined;

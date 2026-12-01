@@ -52,4 +52,4 @@ The phone test now releases the page update and the acknowledgement separately. 
 
 ## Amended by ADR-107
 
-25 November 2026. The four-second grace period still ends permission to read, forward and share. It no longer empties the screen: the last verified list stays visible until its replacement arrives, the page is gone, or two minutes pass. See [ADR-107](107-the-screen-changes-only-on-news.md).
+25 November 2026. The four-second grace period still ends permission to read, forward and share. It no longer empties the screen: the last verified list stays visible until its replacement arrives, the page is gone, or two minutes pass. See [ADR-109](109-steady-pages.md) for the reserved post slots.

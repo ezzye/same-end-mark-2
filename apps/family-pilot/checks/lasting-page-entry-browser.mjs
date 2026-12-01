@@ -16,20 +16,25 @@ try{
   await first.locator('button[data-view-target=entry]').first().click();
   await first.locator('#lasting-pages summary').click();
   await first.fill('#page-name','Our evenings');
-  await first.locator('#lasting-pages summary').click();
-  await first.locator('#entry-public').setChecked(listed);
-  await first.click('#start-chat');
-  await first.waitForFunction(()=>document.querySelector('#invite-output')?.value.includes('#go='));
+  assert.equal(await first.locator('#page-list-public').isDisabled(),true);
+  if(listed){
+    await first.check('#page-undertaking');
+    await first.check('#page-list-public');
+  }
+  await first.click('#page-create');
+  const accessReady=(isListed)=>document.querySelector('#invite-output')?.value.includes('#go=')&&document.body.classList.contains('room-private')!==isListed;
+  await first.waitForFunction(accessReady,listed);
   const invitation=await first.inputValue('#invite-output'), id=new URL(invitation).hash.slice(4).split('.')[0];
   assert.ok(id);
   if(listed)await first.waitForFunction(async roomId=>(await (await fetch('/api/directory?includeAway=1')).json()).rooms.some(r=>r.roomId===roomId&&r.share&&r.title==='Our evenings'),id);
+  else assert.equal((await (await first.request.get(base+'/api/directory?includeAway=1')).json()).rooms.some(r=>r.roomId===id),false);
   await first.close();
   const second=await owner.newPage();await second.goto(base);
   await second.locator('button[data-view-target=entry]').first().click();
   await second.locator('#page-return-controls').waitFor();
   await second.waitForFunction(()=>document.querySelector('#saved-pages')?.selectedOptions[0]?.text==='Our evenings');
   await second.click('#page-return');
-  await second.waitForFunction(()=>document.querySelector('#invite-output')?.value.includes('#go='));
+  await second.waitForFunction(accessReady,listed);
   assert.equal(await second.inputValue('#invite-output'),invitation);
   const holder=await newContext(),peer=await holder.newPage();
   await peer.goto(invitation);

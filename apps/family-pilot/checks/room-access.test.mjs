@@ -406,6 +406,17 @@ test('an owner unlocks a private room from its settings by ticking the undertaki
   assert.equal(f.stored('listed').disabled, false);
 });
 
+test('a coordinator with undertakings must explicitly confirm an unlocked room', async () => {
+  const levels = [];
+  const f = fixture(async body => body?.action === 'direct-status' ? {enabled: true} : {rooms: []}, undertakingOptions(levels));
+  await f.access.connect(host);
+  assert.equal(f.access.unlocked(roomId), false);
+  assert.equal(f.access.linksDisabled(roomId), true);
+  assert.equal(f.stored('listed').disabled, true);
+  assert.equal(f.stored('direct-links-enable').disabled, true);
+  assert.deepEqual(levels, [[roomId, false]]);
+});
+
 test('a coordinator from before the undertakings leaves rooms as they were', async () => {
   const levels = [];
   const f = fixture(async body => body?.action === 'direct-status' ? {enabled: true} : {rooms: []},

@@ -200,9 +200,9 @@ export function mountHostRoomAccess({document, origin, request, onTitle, closeSh
     try {
       const data = await hostRequest(host, {action: 'direct-status'});
       if (data && typeof data === 'object' && 'enabled' in data && typeof data.enabled === 'boolean') {
-        setting = data.enabled ? 'enabled' : 'disabled';
-        if (host === connection && revision === version)
-          setUnlocked(host, 'unlocked' in data && typeof data.unlocked === 'boolean' ? data.unlocked : true);
+        const confirmed = 'unlocked' in data && typeof data.unlocked === 'boolean' ? data.unlocked : !undertakingsSupported();
+        setting = confirmed && data.enabled ? 'enabled' : 'disabled';
+        if (host === connection && revision === version) setUnlocked(host, confirmed);
         if ('openDirect' in data && typeof data.openDirect === 'boolean') ask = !data.openDirect;
       }
     } catch {}

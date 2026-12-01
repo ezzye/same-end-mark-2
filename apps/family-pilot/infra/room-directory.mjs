@@ -12,12 +12,15 @@ export class RoomCapacityError extends Error { constructor(){super('This room is
 
 // Private by default (ADR-127). A room has four device slots, no public listing and no member or post links until its
 // owner gives the undertakings. Giving them unlocks eight slots and lets the owner list the room and turn links on.
-export const ROOM_SLOTS={private:4,unlocked:8};
+export const ROOM_SLOTS=Object.freeze({private:4,unlocked:8});
 export const UNDERTAKING_NEEDED='Confirm that you own this content and can share it freely before listing this room or turning on links.';
 let policy={required:true,slots:ROOM_SLOTS};
 /** A seam for checks written before ADR-127: they exercise listing, links and large memberships with every room treated
  * as unlocked. The coordinators never call this. checks/private-rooms.test.mjs covers the rules as deployed. */
-export function roomPolicyForChecks({required=true,slots=ROOM_SLOTS}={}){policy={required,slots};}
+export function roomPolicyForChecks({required=true,slots=ROOM_SLOTS}={}){
+ if(process.env.NODE_TEST_CONTEXT!=='child-v8')throw Error('Room policy fixtures require a Node test worker');
+ policy={required,slots};
+}
 export const roomUnlocked=room=>!policy.required||room?.undertakings?.ownContent===true;
 export const roomSlots=room=>roomUnlocked(room)?policy.slots.unlocked:policy.slots.private;
 /** True when one more follower device would not fit. One slot is always the owner's, present or away.
@@ -138,7 +141,7 @@ const currentRequest=(room,request,at)=>{
   const publication=followerPublication(room,at);
   return !publiclyListed(room)&&!!publication&&publication.person===request.followerOwner&&publication.handles.includes(request.followerHandle);
  }
- return room.pageEpoch!==true||(publiclyListed(room)&&request.listingGeneration===room.listingGeneration);
+ return roomUnlocked(room)&&(room.pageEpoch!==true||(publiclyListed(room)&&request.listingGeneration===room.listingGeneration));
 };
 export const approvedRequest=(room,token,at=Date.now())=>typeof token==='string'&&token.length===43&&
  (room.directoryRequests||[]).some(request=>request.status==='approved'&&currentRequest(room,request,at)&&request.tokenHash===digest(token));
@@ -146,7 +149,14 @@ export const approvedViewer=(room,token,at=Date.now())=>approvedDirect(room,toke
 export const approvedDirect=(room,token)=>typeof token==='string'&&token.length===43&&roomUnlocked(room)&&room.directJoinHash===digest(token);
 // Bind a resumed session to the direct capability that originally admitted it.
 // Page grants stay independently verifiable. A remembered tab must not revive a withdrawn public capability.
-export const admittedViewerSession=(room,sessionHash,token,resume)=>room.pageEpoch!==true&&resume!==false&&typeof sessionHash==='string'&&/^[a-f0-9]{64}$/.test(sessionHash)&&typeof token==='string'&&token.length===43&&(room.admittedViewerSessions||[]).some(x=>x.sessionHash===sessionHash&&x.tokenHash===digest(token));
+export function admittedViewerSession(room,sessionHash,token,resume){
+ if(room.pageEpoch===true||resume===false||typeof sessionHash!=='string'||!/^[a-f0-9]{64}$/.test(sessionHash)||typeof token!=='string'||token.length!==43)return false;
+ const tokenHash=digest(token);
+ // Old public link sessions carry only a token hash. In a private room the
+ // remembered grant can resume the owner's invitation, never a public grant.
+ if(!roomUnlocked(room)&&room.viewerHash?.toString('hex')!==tokenHash)return false;
+ return (room.admittedViewerSessions||[]).some(x=>x.sessionHash===sessionHash&&x.tokenHash===tokenHash);
+}
 // Call only after room membership credentials have been accepted.
 export function rememberViewerSession(room,sessionHash,token){
  if(!sessionHash)return;
@@ -273,7 +283,7 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
   try { room=await read(roomId); }
   catch { return {status:503,data:{error:'Could not check this room. Try again.'}}; }
   const unavailable={status:400,data:{error:'Room link unavailable'}};
-  if((resume!==undefined&&typeof resume!=='boolean')||!room?.started||typeof token!=='string'||!/^[A-Za-z0-9_-]{43}$/.test(token))return unavailable;
+  if((resume!==undefined&&typeof resume!=='boolean')||!room?.started||!roomUnlocked(room)||typeof token!=='string'||!/^[A-Za-z0-9_-]{43}$/.test(token))return unavailable;
   const direct=approvedDirect(room,token);
   if(room.expiresAtMs<=now()){
    const listed=room.listedJoinHash===digest(token);
@@ -294,8 +304,8 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
   try{
    // Listings publish a separate capability only after explicit consent; hiding or disabling invalidates it.
    const listedShare=r=>{if(r.directDisabled===true||!r.started||r.listing?.directConsent!==true)return;const token=listedToken(r);return r.listedJoinHash===digest(token)?token:undefined};
-   // Cached directory code compares the capacity numerically. Preserve its
-   // rendering and admission affordance with an unbounded legacy value.
+   // Cached directory code compares capacity numerically. Report the same
+   // limit that admission enforces.
    if(method==='GET'){
     const rooms=[],site=await siteState();
     for(const room of await list()){
@@ -309,7 +319,7 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
      rooms.push({
       roomId:room.roomId,title:room.listing.title,description:room.listing.description,host:room.listing.host,
       ...(room.listing.person?{person:room.listing.person,personSeal:room.listing.personSeal,personProof:room.listing.personProof}:{}),
-      participants,capacity:maxPeers??'Infinity',
+      participants,capacity:maxPeers??roomSlots(room),
       ...(room.pageEpoch?{pageSource:room.sourceKey}:{expiresAtMs:room.expiresAtMs}),...(share?{share}:{}),...(availability?{availability}:{}),
       // Owner absent with a connected participant and a listing grant. This does not prove content availability.
       ...(open&&!hostPresent(room)?{held:true}:{}),...(coverRevision?{coverRevision}:{})

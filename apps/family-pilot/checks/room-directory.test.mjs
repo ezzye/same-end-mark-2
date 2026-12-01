@@ -577,7 +577,7 @@ test('existing room spills membership and signing history across pages through 1
  assert(writes>300);
  const listing=await listed();
  assert.equal(listing.participants,41);
- assert.equal(listing.capacity,'Infinity');
+ assert.equal(listing.capacity,1000,'the directory reports the configured fixture limit');
  assert(listing.participants<listing.capacity,'cached clients still allow entry');
  assert([...f.db.keys()].some(key=>key.startsWith(`ROOM-PAGE#${room.roomId}#members#`)));
  assert([...f.db.keys()].some(key=>key.startsWith(`ROOM-PAGE#${room.roomId}#bindings#`)));

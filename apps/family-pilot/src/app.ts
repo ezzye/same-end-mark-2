@@ -296,18 +296,22 @@ const edgeConfig=readStreamingConfig();
 const edgeDevice=()=>navigator.maxTouchPoints>0&&matchMedia('(pointer: coarse)').matches?'phone' as const:'laptop' as const;
 const edgeCapture=createEdgeStreamCapture();
 let edgeRoom:ReturnType<typeof createEdgeStreamRoom>|undefined,edgePlayer:ReturnType<typeof createStreamViewer>|undefined;
-// The live picture comes first (ADR-126): while it is working here, automatic highlight video and the kept page's
-// copies of video, sound and pictures wait.
-let pictureHoldsAutomatic=false;
-// The stream comes first (ADR-127). While a live picture is running, automatic copies of posts' video also wait on a
-// viewer whose own picture is too slow or out of sight, so they do not take the upload the stream needs.
-let liveHoldsVideo=false;
-function holdAutomaticForPicture(hold:boolean){if(hold===pictureHoldsAutomatic)return;pictureHoldsAutomatic=hold;viewer.setAutomaticHeld(hold||liveHoldsVideo,'picture');keptPage?.automaticAssetChanged()}
-function holdAutomaticVideoForLive(hold:boolean){if(hold===liveHoldsVideo)return;liveHoldsVideo=hold;viewer.setAutomaticHeld(hold||pictureHoldsAutomatic,'picture');keptPage?.automaticAssetChanged()}
+// Healthy picture holds automatic media (ADR-126). During a picture interruption,
+// background post video still yields to live delivery (ADR-127).
+let pictureHoldsAutomatic=false, liveHoldsVideo=false;
+function setPictureDeliveryPriority(state?: StreamViewerSnapshot) {
+ const holdMedia=!!state&&edgeConfig.posts.holdAutomaticWhilePictureWorks&&picturePlayable(state);
+ const holdVideo=!!state&&edgeConfig.posts.holdAutomaticVideoWhileLive&&liveHoldsPostVideo(state);
+ if(holdMedia===pictureHoldsAutomatic&&holdVideo===liveHoldsVideo)return;
+ pictureHoldsAutomatic=holdMedia;
+ liveHoldsVideo=holdVideo;
+ viewer.setAutomaticHeld(holdMedia||holdVideo,'picture');
+ keptPage?.automaticAssetChanged();
+}
 // Private by default (ADR-127). Until the coordinator says the owner gave the undertakings, nothing in a room offers a
 // way to take posts outside it: no Share, no Send video, no download, no member or post links.
 let roomSharingUnlocked=false,exportChoice:boolean|undefined;
-const roomSharingAllowed=()=>config?.roomUndertakings!==1||roomSharingUnlocked;
+const roomSharingAllowed=()=>!!config&&(config.roomUndertakings!==1||roomSharingUnlocked);
 /** The owner's consent to sharing outside the room follows the room's level: off and fixed in a private room, on when one is unlocked. */
 function setExportConsent(allowed:boolean){
  const consent=document.getElementById('clip-export-opt-in') as HTMLInputElement|null,entry=document.getElementById('entry-export') as HTMLInputElement|null;
@@ -3551,7 +3555,7 @@ async function connectRoom(info:RoomConnectionInfo,newRole:'host'|'viewer',forwa
        isHost:id=>peers.get(id)?.role==='host',forward:edgeForwarding,
        openPicture:()=>edgePlayer=createStreamViewer({element:$<HTMLVideoElement>('room-live-video'),config:edgeConfig,device,
          bitsPerSecond:edgeConfig.renditions.video360.bitsPerSecond+edgeConfig.renditions.sound96.bitsPerSecond,
-         onChange:s=>{updatePictureBreakAudio(s);holdAutomaticForPicture(edgeConfig.posts.holdAutomaticWhilePictureWorks&&picturePlayable(s));holdAutomaticVideoForLive(edgeConfig.posts.holdAutomaticVideoWhileLive&&liveHoldsPostVideo(s))},
+         onChange:s=>{updatePictureBreakAudio(s);setPictureDeliveryPriority(s)},
          onSoundChange:value=>{edgeAudible=value;syncProgrammeOutputMute();},
          onBreakChange:pictureBreakSound,postCount:()=>document.querySelectorAll('[data-entry-type]').length,
          storage:{read:()=>{try{return localStorage.getItem('same-end-picture-break')}catch{return null}},write:value=>{try{localStorage.setItem('same-end-picture-break',value)}catch{/* asked again next time */}}}})});
@@ -3644,7 +3648,7 @@ async function connectRoom(info:RoomConnectionInfo,newRole:'host'|'viewer',forwa
         }
        },
        status:text=>{const e=document.getElementById('report-status');if(e)e.textContent=text},pacing:config.testMode?(window as any).__sameEndReportPacing:undefined});
-     }}audioAssets.attach({selfId,retained:persistSavedAudio,canOfferPost:offerPageMedia('audio'),roomId,sourceKey,engine:engine!,privateKey:newRole==='host'?sourcePrivate:undefined,current:()=>generation===session&&ws===activeSocket,peers:()=>[...chatReady].filter(id=>peers.has(id)),send:roomMessages.send,canForward:()=>newRole==='host'||selectedForwarding(),changed:renderClips,card:id=>clips.card(id),keepObject:hash=>clips.ownsObject(hash)||stills.ownsObject(hash)});if(newRole==='host')audioController.attach({current:()=>generation===session&&ws===activeSocket,card:id=>clips.list().find(c=>c.clipId===id),read:clipReader.read,publish:(card,input,signal,current)=>audioAssets.publish(card,input,signal,current),status:clipAudioSourceStatus});exportPermissions.attach({roomId,sourceKey,privateKey:newRole==='host'?sourcePrivate:undefined,current:()=>generation===session&&ws===activeSocket&&activeSocket.readyState===WebSocket.OPEN,peers:()=>[...chatReady].filter(id=>peers.has(id)),send:roomMessages.send,authority:(id,key)=>key===sourceKey&&peers.get(id)?.role==='host'&&chatReady.has(id),resolvePublished:b=>matchesPublishedPhoto(b,programmeStills.object)||selectedRepresentations.resolvePublished(b),consent:()=>newRole==='host'&&$<HTMLInputElement>('clip-export-opt-in').checked,changed:revoked=>{selectedMediaShare?.authorityChanged(revoked)}});clips.attach({selfId,holderObserved:observeHolder,canOfferPost:offerPageMedia('clip'),roomId,sourceKey,maxExpiresAtMs:m.expiresAtMs,engine:engine!,proofs:id=>({stills:stills.list().filter(item=>item.clipId===id),audio:audioAssets.get(id),caption:clipCaptions.list().find(item=>item.clipId===id),recognition:clipCaptions.recognitions().find(item=>item.clipId===id),passages:clipCaptions.passages().find(item=>item.primary.clipId===id),position:programmePositions.get('clip',id)}),restoreProofs:record=>{if(record.position)programmePositions.restore(record.position);for(const still of record.stills)stills.restore(still);if(record.audio)audioAssets.restore(record.audio);if(record.caption)clipCaptions.restore(record.caption);if(record.recognition)clipCaptions.restoreRecognition(record.recognition);if(record.passages)clipCaptions.restorePassages(record.passages)},preferredClipIds:newRole==='host'?()=>[...currentKeyMomentClips()]:undefined,protectedClipIds:()=>viewer.selection?[viewer.selection.clipId]:[],protectedMetadataClipIds:()=>audioPlayer.selection?[audioPlayer.selection.clipId]:[],keepObject:hash=>(stills.ownsObject?.(hash)??false)||audioAssets.ownsObject(hash),privateKey:newRole==='host'?sourcePrivate:undefined,current:()=>generation===session&&ws===activeSocket,peers:()=>[...chatReady].filter(id=>peers.has(id)),send:roomMessages.send,canForward:()=>newRole==='host'||selectedForwarding(),changed:renderClips,storageStatus:(text:string)=>{if(generation===session)storageController.external(text)}});await clips.restore();if(generation!==session||signal.aborted)return;attachRenditionPreparation(()=>generation===session&&ws===activeSocket&&activeSocket.readyState===WebSocket.OPEN);setAutomaticPictures($<HTMLInputElement>('clip-pictures-auto').checked);viewer.reattach();audioPlayer.reattach();if(readingVideoFocus&&videoFocus.current)applyVideoFocus(videoFocus.current);if(newRole==='host')enableHostEnrichment();}
+     }}audioAssets.attach({selfId,retained:persistSavedAudio,canOfferPost:offerPageMedia('audio'),roomId,sourceKey,engine:engine!,privateKey:newRole==='host'?sourcePrivate:undefined,current:()=>generation===session&&ws===activeSocket,peers:()=>[...chatReady].filter(id=>peers.has(id)),send:roomMessages.send,canForward:()=>newRole==='host'||selectedForwarding(),changed:renderClips,card:id=>clips.card(id),keepObject:hash=>clips.ownsObject(hash)||stills.ownsObject(hash)});if(newRole==='host')audioController.attach({current:()=>generation===session&&ws===activeSocket,card:id=>clips.list().find(c=>c.clipId===id),read:clipReader.read,publish:(card,input,signal,current)=>audioAssets.publish(card,input,signal,current),status:clipAudioSourceStatus});exportPermissions.attach({roomId,sourceKey,privateKey:newRole==='host'?sourcePrivate:undefined,current:()=>generation===session&&ws===activeSocket&&activeSocket.readyState===WebSocket.OPEN,peers:()=>[...chatReady].filter(id=>peers.has(id)),send:roomMessages.send,authority:(id,key)=>key===sourceKey&&peers.get(id)?.role==='host'&&chatReady.has(id),resolvePublished:b=>matchesPublishedPhoto(b,programmeStills.object)||selectedRepresentations.resolvePublished(b),consent:()=>newRole==='host'&&roomSharingAllowed()&&$<HTMLInputElement>('clip-export-opt-in').checked,changed:revoked=>{selectedMediaShare?.authorityChanged(revoked)}});clips.attach({selfId,holderObserved:observeHolder,canOfferPost:offerPageMedia('clip'),roomId,sourceKey,maxExpiresAtMs:m.expiresAtMs,engine:engine!,proofs:id=>({stills:stills.list().filter(item=>item.clipId===id),audio:audioAssets.get(id),caption:clipCaptions.list().find(item=>item.clipId===id),recognition:clipCaptions.recognitions().find(item=>item.clipId===id),passages:clipCaptions.passages().find(item=>item.primary.clipId===id),position:programmePositions.get('clip',id)}),restoreProofs:record=>{if(record.position)programmePositions.restore(record.position);for(const still of record.stills)stills.restore(still);if(record.audio)audioAssets.restore(record.audio);if(record.caption)clipCaptions.restore(record.caption);if(record.recognition)clipCaptions.restoreRecognition(record.recognition);if(record.passages)clipCaptions.restorePassages(record.passages)},preferredClipIds:newRole==='host'?()=>[...currentKeyMomentClips()]:undefined,protectedClipIds:()=>viewer.selection?[viewer.selection.clipId]:[],protectedMetadataClipIds:()=>audioPlayer.selection?[audioPlayer.selection.clipId]:[],keepObject:hash=>(stills.ownsObject?.(hash)??false)||audioAssets.ownsObject(hash),privateKey:newRole==='host'?sourcePrivate:undefined,current:()=>generation===session&&ws===activeSocket,peers:()=>[...chatReady].filter(id=>peers.has(id)),send:roomMessages.send,canForward:()=>newRole==='host'||selectedForwarding(),changed:renderClips,storageStatus:(text:string)=>{if(generation===session)storageController.external(text)}});await clips.restore();if(generation!==session||signal.aborted)return;attachRenditionPreparation(()=>generation===session&&ws===activeSocket&&activeSocket.readyState===WebSocket.OPEN);setAutomaticPictures($<HTMLInputElement>('clip-pictures-auto').checked);viewer.reattach();audioPlayer.reattach();if(readingVideoFocus&&videoFocus.current)applyVideoFocus(videoFocus.current);if(newRole==='host')enableHostEnrichment();}
     headFlushing=true;if(m.head)enqueueHead(m.head);
     for(const {message} of staged){
      if(message.type==='head')enqueueHead(message.head);
@@ -4058,7 +4062,7 @@ function stopPublishing():Promise<void>{
  return stoppingPublisher;
 }
 async function leave(preserveFeed=false,deleteDisk=false,keepStory=false,viewerAlreadySuspended=false,closeForSwitch=false){
- $('room-live-waiting').hidden=true;edgeCapture.attach(undefined);if(!keepStory)edgeCapture.finish();edgeRoom?.close();edgeRoom=undefined;edgePlayer=undefined;edgeAudible=false;holdAutomaticForPicture(false);holdAutomaticVideoForLive(false);
+ $('room-live-waiting').hidden=true;edgeCapture.attach(undefined);if(!keepStory)edgeCapture.finish();edgeRoom?.close();edgeRoom=undefined;edgePlayer=undefined;edgeAudible=false;setPictureDeliveryPriority();
  reachNotice.reset();
  homeDirectory.clearHostReview();
  if(!preserveFeed){pageRenewal?.abort();pageRenewal=undefined;setPageConnection(null);authenticatedRoomTitle=false;showOwnRoomName('');}
@@ -5167,6 +5171,7 @@ const programmePhotoSelection=createProgrammePhotoSelection({
 timelineView.setProgrammeStills({picture:programmePictures.get,request:programmePictures.request,
  share:{allowed:card=>roomSharingAllowed()&&(!!keptPage?.pictureShare?.canOpen('photo:'+card.stillId)||programmePhotoSelection.allowed(card)),
    open:card=>{
+     if(!roomSharingAllowed())return;
      if(!keptPage?.pictureShare?.open('photo:'+card.stillId))selectedMediaShare?.open(card,'image',card.stillId);
    }},
  state:programmePictures.state,rejectPicture:programmePictures.rejectPicture});
@@ -5206,7 +5211,7 @@ selectedMediaShare=createSelectedMediaShare<SharePost,ShareMedia>({
    :currentKeptMedia('clip:'+rep.parent.clipId)&&
     (rep.kind==='video'||currentKeptMedia(rep.kind+':'+rep.id))&&selectedRepresentations.current(rep),
  authorized:rep=>exportPermissions.canExport(rep.binding),
- request:rep=>{if(role==='host')return exportPermissions.issueLocal(rep.binding,rep.kind==='video');const source=[...chatReady].find(id=>peers.get(id)?.role==='host');return !!source&&exportPermissions.request(source,rep.binding)},
+ request:rep=>{if(!roomSharingAllowed())return false;if(role==='host')return exportPermissions.issueLocal(rep.binding,rep.kind==='video');const source=[...chatReady].find(id=>peers.get(id)?.role==='host');return !!source&&exportPermissions.request(source,rep.binding)},
  read:(rep,signal)=>'picture' in rep?programmePhotoSelection.read(rep,signal):selectedRepresentations.read(rep,signal),
  author:()=>'the room sharer',
  // Offer the Editor's headline and opening when they are still backed by current evidence (ADR-078).
@@ -5214,7 +5219,7 @@ selectedMediaShare=createSelectedMediaShare<SharePost,ShareMedia>({
  link:(id,signal,parent)=>'stillId' in parent?programmePhotoSelection.link(parent,signal):makeDirectRoomLink(id,signal,clipShareReference(parent)),
  autoPrepare:true,
  // A video only ever leaves as a file the host sends themselves (ADR-090), so pressing Send video is the consent.
- localConsent:rep=>role==='host'?roomSharingAllowed()&&(rep.kind==='video'||$<HTMLInputElement>('clip-export-opt-in').checked):undefined,
+ localConsent:rep=>!roomSharingAllowed()?false:role==='host'?rep.kind==='video'||$<HTMLInputElement>('clip-export-opt-in').checked:undefined,
  linksDisabled:()=>hostRoomAccess.linksDisabled(roomId),
 });
 timelineView.setShareClip((card,kind,imageId)=>{
@@ -5245,10 +5250,10 @@ keptPage=mountKeptPage({
    return storagePreference.desired;
  },
  valid:()=>localSocialPlaybackCurrent(),localKeep:createLocalKeep(),
+ holdBackgroundVideo:()=>liveHoldsVideo,
  automaticAsset:entry=>{
-   // The live picture comes first: while it is working here, copies of posts' video, sound and pictures wait.
+   // While the live picture is working, ordinary automatic media copies wait.
    if(pictureHoldsAutomatic)return false;
-   if(liveHoldsVideo&&entry.kind==='clip')return false;
    if(entry.kind==='clip')return streamVideoAuto.checked&&(!keyMomentsOnly()||currentKeyMomentClips().has(entry.id.slice('clip:'.length)));
    if(entry.kind==='photo'||entry.kind==='image')return feedGrid.autoPictures()&&$<HTMLInputElement>('clip-pictures-auto').checked;
    return true;

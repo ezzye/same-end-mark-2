@@ -59,7 +59,7 @@ export function savedPostShare(c:Context){
     const held=mediaOf(entry,story);
     if(!c.current(entry)||videoOnly&&held!=='video')return;
     const media=videoOnly?'video':held==='video'?undefined:held;
-    const abort=new AbortController(),current=()=>!abort.signal.aborted&&c.current(entry);
+    const abort=new AbortController(),current=()=>!abort.signal.aborted&&c.shareAllowed?.()!==false&&c.current(entry);
 
     const dialog=el('dialog'),title=el('h2',videoOnly?savedShareCopy.titleVideo:savedShareCopy.title);
     const words=el('p'),status=el('p',media?savedShareCopy.getting(media):'Preparing…'),actions=el('div'),close=el('button','Close');
