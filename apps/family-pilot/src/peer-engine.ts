@@ -70,6 +70,11 @@ function selectedPairKey(ice: RTCIceTransport | undefined): string | undefined {
 }
 const LIVE_CONTROL_LIMIT = 65536;
 const PIECE = 16384, TTL = 120000, TIMEOUT = 12000, CANCEL_TIMEOUT = TIMEOUT, LIMIT = 65536;
+class OpenRejected extends PeerFetchUnavailable {
+ constructor(){super('object unavailable');}
+}
+const transferUnavailable=(error:unknown):error is PeerFetchUnavailable|SenderQueueTimeout=>
+ error instanceof SenderQueueTimeout||error instanceof PeerFetchUnavailable&&!(error instanceof OpenRejected);
 const hex = (b: Uint8Array) => Array.from(b, x => x.toString(16).padStart(2, '0')).join('');
 const digest = async (algorithm: string, b: Uint8Array) => new Uint8Array(await crypto.subtle.digest(algorithm, b as BufferSource));
 const wait = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
@@ -243,6 +248,11 @@ export function createObjectPeerEngine<T extends ObjectTrack>(options: ObjectPee
     (async()=>{await until(()=>t.ack,l,t);await finish(l,s,t);})(),
     new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(new PeerFetchTimeout('cancel cleanup')),CANCEL_TIMEOUT);})
    ]);
+  } catch(error) {
+   // A genuine OPEN refusal never acquired the remote slot, so there is no
+   // ordered FIN to drain. The next generation can use this same connection.
+   if(error instanceof OpenRejected&&!l.closed&&!t.ack&&t.failed===error)retire(s,t);
+   else throw error;
   } finally {if(timer)clearTimeout(timer);}
  };
  const setupChat = (id:string,l:Link,ch:RTCDataChannel) => {
@@ -379,7 +389,7 @@ export function createObjectPeerEngine<T extends ObjectTrack>(options: ObjectPee
    if(grant?.acquire){const acquired=grant.acquire();if(!acquired){releaseServing?.();sendControl(l,{op:'OPEN_FAIL',slot:m.slot,g:m.g},permit);s.gen=m.g;return;}const streamRelease=releaseServing;releaseServing=()=>{streamRelease?.();acquired();};}
    s.gen=m.g;let t:Transfer;try{t=attach(id,l,m.slot,m.g,m.hash,true,entry,permit,releaseServing)}catch(error){releaseServing?.();throw error}
    t.liveStream=liveStream;sendControl(l,{op:'OPEN_ACK',slot:m.slot,g:m.g,hash:m.hash},permit);startHandshake(t);}
-   else if(m.op==='OPEN_ACK'||m.op==='OPEN_FAIL'||m.op==='CLOSE_ACK'){if(!Number.isInteger(m.slot)||m.slot<0||m.slot>1||!Number.isInteger(m.g))throw Error('invalid ack');const s=l.slots[m.slot],t=s.transfer;if(m.g<s.gen){count('staleFrames');return;}if(!t&&m.op==='CLOSE_ACK'&&s.retiredAck===m.g){s.retiredAck=undefined;return;}if(!t||t.gen!==m.g)throw Error('unexpected ack');if(m.op==='OPEN_ACK'){if(m.hash!==t.hash||t.serving||t.ack)throw Error('invalid open ack');t.ack=true;}else if(m.op==='OPEN_FAIL')failure(t,new PeerFetchUnavailable('object unavailable'));else {if(t.closeAck||!t.ownFin)throw Error('unexpected close ack');t.closeAck=true;if(t.serving&&t.remoteFin)retire(s,t);}}
+   else if(m.op==='OPEN_ACK'||m.op==='OPEN_FAIL'||m.op==='CLOSE_ACK'){if(!Number.isInteger(m.slot)||m.slot<0||m.slot>1||!Number.isInteger(m.g))throw Error('invalid ack');const s=l.slots[m.slot],t=s.transfer;if(m.g<s.gen){count('staleFrames');return;}if(!t&&m.op==='CLOSE_ACK'&&s.retiredAck===m.g){s.retiredAck=undefined;return;}if(!t||t.gen!==m.g)throw Error('unexpected ack');if(m.op==='OPEN_ACK'){if(m.hash!==t.hash||t.serving||t.ack)throw Error('invalid open ack');t.ack=true;}else if(m.op==='OPEN_FAIL')failure(t,new OpenRejected());else {if(t.closeAck||!t.ownFin)throw Error('unexpected close ack');t.closeAck=true;if(t.serving&&t.remoteFin)retire(s,t);}}
    else throw Error('unknown control');
   } catch(e){const cause=e instanceof Error?e:Error(String(e));stop(id,cause.message,l,cause);} }
  // A description may contain several media sections. Only one distinct credential
@@ -590,15 +600,24 @@ export function createObjectPeerEngine<T extends ObjectTrack>(options: ObjectPee
        if(!reportedPieces.has(index)){reportedPieces.add(index);verifiedBytes+=owned.length;remoteVerifiedBytes+=owned.length;if(rankSuppliers){measuredBytes+=owned.length;if(!Number.isFinite(firstPiece))firstPiece=performance.now()} observation.piece(index,owned.length);try{onProgress?.({verifiedBytes,totalBytes:d.lengthBytes,remoteVerifiedBytes});}catch{}}
       }).catch(error=>{if(!closed && !signal?.aborted && !l.closed && links.get(id)===l && s.transfer===t && s.gen===gen && !t.failed)callback(error instanceof Error?error:Error('piece digest failed'));});
      });
-    },predicate=>until(predicate,l,t,signal,TIMEOUT,'piece'),()=>{ensureFetchOpen();checkResume();if(signal?.aborted)throw engineAbort();if(t.failed)throw t.failed;if(l.closed)throw l.closeCause ?? Error('peer closed');},initial);try{await verify(bytes,d,hashes);checkReceive();}catch(e){count('integrityRejected');throw e;}checkResume();await finish(l,s,t,signal);checkReceive();checkResume();ensureFetchOpen();checkResume();if(signal?.aborted)throw engineAbort();store({bytes:bytes.slice(),info:info!,hashes,descriptor:Object.freeze({...d}),touched:Date.now()});count('objectsVerified');report();ensureFetchOpen();checkResume();trace('fetch-end',{seq:d.sequence,bytes:bytes.length});if(rankSuppliers&&measuredBytes&&Number.isFinite(firstPiece))measurement.success(measuredBytes,performance.now()-measureStart,firstPiece-measureStart);observation.complete();if(onVerifiedRemote&&remoteAttempts===1&&!resume&&pathPair&&l.pathMonitor&&selectedPairKey(l.pathMonitor)===pathPair&&links.get(id)===l&&!l.closed&&l.pathEpoch===pathEpoch){const pathCurrent=()=>!closed&&!l.closed&&links.get(id)===l&&l.pathEpoch===pathEpoch&&!!l.pathMonitor&&l.pc.sctp?.transport?.iceTransport===l.pathMonitor&&selectedPairKey(l.pathMonitor)===pathPair;try{onVerifiedRemote(pathCurrent)}catch{}}return bytes;}catch(e){if(!isEngineAbort(e)||(t.failed&&!(reconnecting()&&t.failed===reconnectShutdown))||(l.closed&&!(reconnecting()&&l.closeCause===reconnectShutdown)))independentFailure=true;if((e as Error)?.name==='AbortError' && signal?.aborted && !t.failed){try{await cancelTransfer(l,s,t);}catch(error){
-     const safePartial=isPartialSupplierDeadline(signal)&&!independentFailure&&!fatalFetchError&&!digestTasks.size&&!t.failed&&!l.closed;
-     // An unreachable peer can delay the ordered finish without breaking the
-     // protocol. Close the stale link and retain its negotiated repair anchor.
-     const repairTimeout=error instanceof PeerFetchTimeout&&!t.failed&&!l.closed&&repair?.canRepair(id,l.token);
-     stop(id,'cancel cleanup failed',l,repairTimeout?error:undefined);
-     if(safePartial)throw new PartialSupplierUnresponsive();
-     independentFailure=true;
-    }}else if(e instanceof PeerFetchUnavailable&&!t.ack&&t.failed===e){retire(s,t);}else{const cause=e instanceof Error?e:Error(String(e));failure(t,cause);stop(id,'transfer failed',l,cause);}throw e;}};try{return await enqueue(s,task,signal);}catch(e){if(e instanceof PartialSupplierUnresponsive)throw e;if(rankSuppliers&&!signal?.aborted&&!l.closed&&links.get(id)===l&&e instanceof PeerFetchUnavailable)measurement.failure();if(resume&&!isEngineAbort(e)&&!(e instanceof PeerFetchUnavailable))resume.invalidate?.();if(!isEngineAbort(e)||(l.closed&&!(reconnecting()&&l.closeCause===reconnectShutdown))||(s.transfer?.failed&&!(reconnecting()&&s.transfer.failed===reconnectShutdown)))independentFailure=true;ensureFetchOpen();checkResume();if(signal?.aborted)throw engineAbort();last=e as Error;if(!(e instanceof PeerFetchUnavailable)&&fatalFetchError===undefined)fatalFetchError=e;}}
+    },predicate=>until(predicate,l,t,signal,TIMEOUT,'piece'),()=>{ensureFetchOpen();checkResume();if(signal?.aborted)throw engineAbort();if(t.failed)throw t.failed;if(l.closed)throw l.closeCause ?? Error('peer closed');},initial);try{await verify(bytes,d,hashes);checkReceive();}catch(e){count('integrityRejected');throw e;}checkResume();await finish(l,s,t,signal);checkReceive();checkResume();ensureFetchOpen();checkResume();if(signal?.aborted)throw engineAbort();store({bytes:bytes.slice(),info:info!,hashes,descriptor:Object.freeze({...d}),touched:Date.now()});count('objectsVerified');report();ensureFetchOpen();checkResume();trace('fetch-end',{seq:d.sequence,bytes:bytes.length});if(rankSuppliers&&measuredBytes&&Number.isFinite(firstPiece))measurement.success(measuredBytes,performance.now()-measureStart,firstPiece-measureStart);observation.complete();if(onVerifiedRemote&&remoteAttempts===1&&!resume&&pathPair&&l.pathMonitor&&selectedPairKey(l.pathMonitor)===pathPair&&links.get(id)===l&&!l.closed&&l.pathEpoch===pathEpoch){const pathCurrent=()=>!closed&&!l.closed&&links.get(id)===l&&l.pathEpoch===pathEpoch&&!!l.pathMonitor&&l.pc.sctp?.transport?.iceTransport===l.pathMonitor&&selectedPairKey(l.pathMonitor)===pathPair;try{onVerifiedRemote(pathCurrent)}catch{}}return bytes;}catch(e){
+    const canceled=(e as Error)?.name==='AbortError'&&signal?.aborted;
+    const refused=canceled&&!l.closed&&!t.ack&&t.failed instanceof OpenRejected;
+    if(!isEngineAbort(e)||(t.failed&&!refused&&!(reconnecting()&&t.failed===reconnectShutdown))||(l.closed&&!(reconnecting()&&l.closeCause===reconnectShutdown)))independentFailure=true;
+    if(refused){retire(s,t);}
+    else if(canceled&&!t.failed){
+     try{await cancelTransfer(l,s,t);}catch(error){
+      const safePartial=isPartialSupplierDeadline(signal)&&!independentFailure&&!fatalFetchError&&!digestTasks.size&&!t.failed&&!l.closed;
+      // A current availability failure can close the stale link while
+      // retaining its negotiated repair anchor. Other failures remain terminal.
+      const repairCause=transferUnavailable(error)&&(!t.failed||t.failed===error)&&!l.closed&&repair?.canRepair(id,l.token);
+      stop(id,'cancel cleanup failed',l,repairCause?error:undefined);
+      if(safePartial)throw new PartialSupplierUnresponsive();
+      independentFailure=true;
+     }
+    }else if(canceled&&transferUnavailable(t.failed)&&!l.closed&&repair?.canRepair(id,l.token)){
+     stop(id,'cancel cleanup failed',l,t.failed);
+    }else if(e instanceof PeerFetchUnavailable&&!t.ack&&t.failed===e){retire(s,t);}else{const cause=e instanceof Error?e:Error(String(e));failure(t,cause);stop(id,'transfer failed',l,cause);}throw e;}};try{return await enqueue(s,task,signal);}catch(e){if(e instanceof PartialSupplierUnresponsive)throw e;if(rankSuppliers&&!signal?.aborted&&!l.closed&&links.get(id)===l&&e instanceof PeerFetchUnavailable)measurement.failure();if(resume&&!isEngineAbort(e)&&!(e instanceof PeerFetchUnavailable))resume.invalidate?.();if(!isEngineAbort(e)||(l.closed&&!(reconnecting()&&l.closeCause===reconnectShutdown))||(s.transfer?.failed&&!(reconnecting()&&s.transfer.failed===reconnectShutdown)))independentFailure=true;ensureFetchOpen();checkResume();if(signal?.aborted)throw engineAbort();last=e as Error;if(!(e instanceof PeerFetchUnavailable)&&fatalFetchError===undefined)fatalFetchError=e;}}
    throw fatalFetchError ?? last;}catch(error){if(isEngineAbort(error)&&signal?.aborted&&!independentFailure&&!fatalFetchError&&!digestTasks.size)markCleanPeerFetchAbort(error as object);if(isEngineAbort(error)&&signal?.aborted&&!independentFailure&&!fatalFetchError&&(isAudioSafetyHold(signal)||isClipReconnect(signal)||isAutomaticClipTimeout(signal)||isManualClipStall(signal)))markClipResumableError(error as object);if(isEngineAbort(error)&&signal?.aborted&&isAudioSafetyHold(signal)&&!independentFailure&&!fatalFetchError){if(digestTasks.size)void drainDigests().then(()=>{if(independentFailure||fatalFetchError)observation.fail();else observation.cancel()});else observation.cancel()}else observation.fail();throw error;}},
   sendChat(id,raw,current){
    const l=links.get(id),ch=l?.chat;
