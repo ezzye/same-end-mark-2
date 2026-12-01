@@ -139,3 +139,5 @@ Of 28 cases within the ideal bound, 8 played cleanly with the asking model and 2
 ### Recovery after an interrupted upload
 
 A missing fragment can stop the playable buffer from growing even as peers deliver and verify later fragments. The receiver prioritises the missing fragment and explains the wait. An urgent request can take a slot from work that was waiting to start. When the missing fragment remains unavailable, the receiver focuses requests on one contiguous stretch farther ahead. It rejoins after that stretch verifies and buffers. It reuses the verified initialization object, then plays from the recovered buffer without waiting for the earlier transfer-speed estimate. A manual pause or an explicit Sound or Words choice still takes precedence.
+
+For retained assets already named in the verified current page, the receiver may try the authenticated owner after peers with current offers cannot supply the bytes. This recovery still requires the owner to authorize the exact current page and the receiver to verify the signed asset hash. Existing background post-video priority still applies.
