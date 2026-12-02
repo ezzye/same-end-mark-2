@@ -184,7 +184,7 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
   for(let waited=0;!ready()&&waited<15000;waited+=250)await new Promise(resolve=>setTimeout(resolve,250));
   if(!ready())throw Error('The room service is not ready. Try again.');
   const allowed=!automatic||!canAutoJoin||await canAutoJoin(room.roomId);
-  if(generation!==entryGeneration||location.href!==route||!canEnter()||!roomIsOpen(room))return;
+  if(approvalEntry()||generation!==entryGeneration||location.href!==route||!canEnter()||!roomIsOpen(room))return;
   if(!allowed){el('directory-status').textContent='Join this room below.';status.textContent='';return}
   await join(href,room.title);status.textContent=''}catch(e){status.textContent=(e as Error).message||'This room could not be opened.'}}
  let lastReview='',reviewRevision=0,reviewEpoch=0;

@@ -242,7 +242,7 @@ import {createEdgeStreamCapture} from './edge-stream-capture';
 import {createStreamViewer,type StreamViewerSnapshot} from './stream-viewer';
 import {readStreamingConfig} from './streaming-config';
 import {createSourceIdentity,randomKey,signHead,verifyHead} from './authority';
-import {createInviteEntry,isCompleteInvitation,swarmLabel} from './invite-entry';
+import {createInviteEntry,isCompleteInvitation,pastedInviteEntry,swarmLabel} from './invite-entry';
 import {createInviteEntryView} from './invite-entry-view';
 import {observeMediaPlaying} from './media-playing-evidence';
 import {readVideoPreparationPreference,saveVideoPreparationPreference,type VideoPreparationPreference} from './video-preparation-preferences';
@@ -4743,6 +4743,15 @@ function updateWelcomeControls(){
 function syncWelcomeLocation(){
  if(!config||uiBusy||role||leaving){welcomeLocationPending=true;return}
  welcomeLocationPending=false;updateWelcomeControls();
+ if(checkPastedOnStartup){
+  checkPastedOnStartup=false;
+  const navigation=performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming|undefined;
+  const href=pastedEntry.take(!location.search&&!location.hash,navigation?.type);
+  if(href)try{
+   const link=roomEntryUrl(href,location.origin);
+   if(isCompleteInvitation(link.hash)||parseDirectRoomLink(link.hash)){openInvitation(link.href);return;}
+  }catch{/* A stale or damaged receipt leaves the visitor on Home. */}
+ }
  void offerOwnerReturn();
  if(parsePublicRoomRoute(location.search||'',location.hash).kind!=='none'){unifiedEntry.board();return;}
  const params=new URLSearchParams(location.hash.slice(1));
@@ -4754,6 +4763,8 @@ function syncWelcomeLocation(){
 // once per link. Sound needs a gesture, so the room opens muted unless the
 // viewer pressed Try again; the stream's Enable sound control turns it on.
 const inviteEntry=createInviteEntry();
+const pastedEntry=pastedInviteEntry(()=>sessionStorage);
+let checkPastedOnStartup=true;
 let inviteEntryAttempt=0;
 // A pasted invitation is not necessarily the page URL; retain it only for this attempt.
 let invitationBeingOpened='';
@@ -4779,6 +4790,7 @@ function isUnavailableRoomLink(error:RoomTicketError){
 }
 function showEndedRoomHome(code='room-expired',href=''){
  inviteEntryAttempt++; invitationBeingOpened=''; lastInvitation='';
+ pastedEntry.clear();
  const canRetry=code==='room-host-away'||code==='room-waiting-for-share';
  history.replaceState(null,'',canRetry&&href?href:location.pathname);
  const notice=$('home-ended-notice');
@@ -4794,6 +4806,7 @@ function showEndedRoomHome(code='room-expired',href=''){
 function openInvitation(href:string){
  if(uiBusy)return;
  invitationBeingOpened=href;
+ const pastedAt=!location.hash&&!location.search?location.href:undefined;
  const attempt=++inviteEntryAttempt;
  setTuneIn('joining');cancelRecovery();
  void ui(async()=>{
@@ -4806,8 +4819,7 @@ function openInvitation(href:string){
    throw error;
   }
   if(attempt!==inviteEntryAttempt)return;
-  // A pasted invitation should return to the same room when the visitor reloads.
-  if(role==='viewer')history.replaceState(null,'',location.pathname+roomEntryUrl(href,location.origin).hash);
+  if(role==='viewer'&&pastedAt===location.href)pastedEntry.remember(roomEntryUrl(href,location.origin).href);
   setTuneIn(role?'off':'failed');
  }).then(()=>{
   const reason=$('message').textContent?.trim();
@@ -4858,8 +4870,8 @@ function renderBroadcastSound(){
  const sound=state.intent!=='paused'&&!state.soundError&&state.owner==='video'&&clipPlaying?'clip':state.intent!=='paused'&&!state.soundError&&state.owner==='live'&&status?.sourceState==='running'&&!status.stalled&&(modernAudio?modernAudio.playing():(activeAudio()===alternateLiveAudio?alternateLiveSoundEvidence.playing:liveSoundEvidence.playing))?'live':state.intent!=='paused'&&state.owner==='audio'&&earlierSoundEvidence.playing?'earlier':'none';
  const panel=$('programme-orientation');if(panel&&panel.dataset.sound!==sound)panel.dataset.sound=sound;
 }
-window.addEventListener('hashchange',syncWelcomeLocation);
-window.addEventListener('popstate',()=>{if(!role)void offerOwnerReturn()});
+window.addEventListener('hashchange',()=>{pastedEntry.clear();syncWelcomeLocation()});
+window.addEventListener('popstate',()=>{pastedEntry.clear();if(!role)void offerOwnerReturn()});
 async function ui(action:()=>Promise<unknown>,homeCreate=false){if(uiBusy)return;uiBusy=true;
  const homeError=$('home-create-error');homeError.textContent='';homeError.classList.add('hidden');
  const setting=$<HTMLSelectElement>('picture-preset');if(setting)setting.disabled=true;message('');$('cancel-action').classList.remove('hidden');for(const id of ['start','start-chat','share-create','join'])$<HTMLButtonElement>(id).disabled=true;try{await action()}catch(error){if(error instanceof CaptureEndedError)message(error.message);else if(!(error instanceof DOMException&&error.name==='AbortError')){
@@ -4912,6 +4924,7 @@ $('leave').onclick=()=>{
   }
   if(generation!==session)return;
   try{clearDirectViewerSession(sessionStorage)}catch{}
+  pastedEntry.clear();
   inviteEntryAttempt++;invitationBeingOpened='';cancelRecovery();viewerSessionKey='';lastInvitation='';
   await Promise.all([leave(false,true),forgetOwnerRoom(leavingRoom)]);
   await offerOwnerReturn();
@@ -5105,6 +5118,7 @@ const homeDirectory = mountRoomDirectory({
    if(!authenticatedRoomTitle)setUnifiedRoomName(title&&!isPlaceholderName(title)?title:'');
    if (browsing) {
     homeBrowser.finish();
+    pastedEntry.clear();
     history.replaceState(null,'',target.href);
     window.scrollTo(0,0);
     $('unified-room-name').focus({preventScroll:true});

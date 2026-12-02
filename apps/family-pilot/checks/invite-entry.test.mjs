@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {build} from 'esbuild';
 import {fileURLToPath} from 'node:url';
 const out=await build({entryPoints:[fileURLToPath(new URL('../src/invite-entry.ts',import.meta.url))],bundle:true,format:'esm',platform:'neutral',write:false});
-const {isCompleteInvitation,createInviteEntry,swarmLabel}=await import('data:text/javascript;base64,'+Buffer.from(out.outputFiles[0].text).toString('base64'));
+const {isCompleteInvitation,createInviteEntry,pastedInviteEntry,swarmLabel}=await import('data:text/javascript;base64,'+Buffer.from(out.outputFiles[0].text).toString('base64'));
 const t43='A'.repeat(43),s43='b_'.repeat(21)+'c';
 
 test('only complete viewer invitations are opened automatically',()=>{
@@ -18,6 +18,25 @@ test('each invitation link opens once; leaving or failing never re-joins by itse
  assert.equal(entry.take(href,h),true);assert.equal(entry.take(href,h),false);assert.equal(entry.seen(href),true);
  const h2=`#room=r2&join=${t43}&source=${s43}`;assert.equal(entry.take('https://sameend.com/'+h2,h2),true,'a new link opens once');
  assert.equal(entry.take('https://sameend.com/#host=x','#host=x'),false);
+});
+
+test('a successful pasted invitation can restore on a same-tab Home reload only',()=>{
+ const rows=new Map(),storage={getItem:key=>rows.get(key)??null,setItem:(key,value)=>rows.set(key,value),removeItem:key=>rows.delete(key)};
+ const entry=pastedInviteEntry(()=>storage),href=`https://www.sameend.com/#room=R1&join=${t43}&source=${s43}`;
+ entry.remember(href);
+ assert.equal(pastedInviteEntry(()=>storage).take(true,'reload'),href);
+ assert.equal(entry.take(true,'reload'),null,'startup can take the link only once');
+ for(const [home,kind] of [[true,'navigate'],[true,'back_forward'],[false,'reload']]){
+  entry.remember(href);
+  assert.equal(entry.take(home,kind),null,'fresh Home, back/forward, and another view leave the invitation unopened');
+  assert.equal(entry.take(true,'reload'),null,'navigation clears the previously pasted link');
+ }
+ entry.remember(href);
+ entry.clear();
+ assert.equal(entry.take(true,'reload'),null,'Leave clears the link');
+ const unavailable=pastedInviteEntry(()=>{throw Error('No storage')});
+ unavailable.remember(href);
+ assert.equal(unavailable.take(true,'reload'),null);
 });
 
 test('swarm label counts people and peer links without claiming direct network routes or media',()=>{
