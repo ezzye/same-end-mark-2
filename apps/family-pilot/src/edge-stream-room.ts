@@ -230,6 +230,17 @@ export function createEdgeStreamRoom(o:Options){
     const s=sink.snapshot();
     return s.stalled===true||missingSequence===sequence||s.bufferedSeconds<config.swarm.urgentFragments*config.fragmentSeconds;
   }
+  function preferBufferedCursor(sequence:number){
+    if(sequence!==next||!sink)return false;
+    const state=sink.snapshot(),part=media.get(sequence);
+    if(!state.playing||state.pausedByUser||state.away||!part)return false;
+    const normal=config.swarm.urgentFragments*config.fragmentSeconds;
+    const lead=normal+Math.min(config.fragmentSeconds,part.durationMs/1000);
+    if(state.bufferedSeconds<normal||state.bufferedSeconds>=lead)return false;
+    if(have.holders(sequence,links()).length!==1||(!ready.has(sequence+1)&&!ready.has(sequence+2)))return false;
+    const rate=meter.bitsPerSecond();
+    return !!rate&&part.lengthBytes*8/rate<=lead;
+  }
   function repairCursor(){
     const state=sink?.snapshot();
     if(o.privateKey||!fresh()||!initAppended||!state?.stalled||state.pausedByUser||state.away||state.breakSoundChosen||state.breakMode==='words'||
@@ -262,7 +273,9 @@ export function createEdgeStreamRoom(o:Options){
     holders:f=>pendingProbe||probeOnly&&f.id!==probeOnly?[]:fragmentSuppliers(f),rank:id=>o.isHost(id)?1:0,
     parallel:()=>network.state()==='probing'?1:parallelRequests({deliveryBitsPerSecond:meter.bitsPerSecond(),fragmentBytes:sampleBytes,settings:config.swarm}),
     urgent:f=>f.sequence===0||waitingFor(f.sequence),
-    prefer:f=>!!replacement&&f.sequence>=replacement.first&&f.sequence<=replacement.last,
+    // A lone holder may need one more fragment of lead. Keep this below
+    // actual urgency, with ordinary spreading, hedging and upload limits.
+    prefer:f=>preferBufferedCursor(f.sequence)||!!replacement&&f.sequence>=replacement.first&&f.sequence<=replacement.last,
     fetch:(peer,f,signal,flowing)=>{const d=known.get(f.id);if(!d||!fresh()||signal.aborted)return Promise.reject(Error('Stream fragment expired'));
       const neighbours=links(),offered=have.holders(f.sequence,neighbours);
       let direct:{hash:string}|undefined;

@@ -605,3 +605,47 @@ for(const proof of ['verified remote','active owner request','cached'])test(`a t
   }
  }finally{f.close()}
 });
+
+for(const scenario of ['sole holder near the cursor','ample buffer','another holder','transfer cannot fit'])test(`verified lookahead prefers the exact cursor only within the bounded lead (${scenario})`,async()=>{
+ const f=await fixture();try{
+  f.config.swarm.startRequests=1;f.config.swarm.maxRequests=1;
+  const {host,viewer,head,offer,announce}=await gapFixture(f,65_000);
+  host.state.slow=600;
+  await offer(3,3); // Finite real receipt supplies the rate and verified lookahead.
+  host.state.slow=0;
+  const size=scenario==='transfer cannot fit'?2_000_000:420_000;
+  const cursor=await host.engine.put(recoveryPart(2,size)),later=await host.engine.put(recoveryPart(4));
+  const relay=scenario==='another holder'?f.node('relay'):undefined;
+  if(relay){relay.state.forceServe=true;await relay.engine.put(recoveryPart(2,size));f.connect('relay','viewer');}
+  const fetch=viewer.engine.fetch,asked=[];
+  let laterAborted=false;
+  viewer.engine.fetch=(d,peers,signal,progress)=>{
+   asked.push(d.sequence);
+   if(d.infoHash===later.infoHash)return new Promise((_,reject)=>signal.addEventListener('abort',()=>{
+     laterAborted=true;reject(Error('aborted'));
+   },{once:true}));
+   return fetch(d,peers,signal,progress);
+  };
+  viewer.state.playing=true;viewer.state.buffered=scenario==='ample buffer'?6.2:5.4;
+  await head([later]);announce(later);
+  await until(()=>asked.includes(4));
+  await head([cursor]);await until(()=>viewer.room.snapshot().receiveProgress.hasNext);
+  announce(cursor);
+  if(relay)viewer.room.message('relay',{op:'HAVE',track:'muxed',from:2,to:2,infoHash:cursor.infoHash});
+  await until(()=>viewer.room.snapshot().receiveProgress.nextHolders===(relay?2:1));
+  if(scenario==='sole holder near the cursor'){
+   await until(()=>viewer.items.includes(3));
+   assert.deepEqual(asked,[4,2]);
+   assert.equal(laterAborted,true,'the queued lookahead makes room within the existing recipient limit');
+   assert(!viewer.state.urgent.includes(2),'early receiver preference does not send wire urgency');
+  }else{
+   await sleep(40);
+   assert.deepEqual(asked,[4]);
+   assert.equal(laterAborted,false);
+   viewer.state.buffered=3.8;announce(cursor);
+   await until(()=>viewer.items.includes(3));
+   assert.deepEqual(asked,[4,2]);
+   assert(viewer.state.urgent.includes(2),'the existing true-urgency path still takes over');
+  }
+ }finally{f.close()}
+});
