@@ -382,9 +382,9 @@ export function createKeptPageReplica(o:Options) {
     let free=(await o.store.status()).freeBytes;
     const slow=new Set<string>();
     const current=()=>!signal.aborted&&stillReceiving(page);
-    for(const entry of entries){
-      if(!current()||!pinned&&!free)return;
-      if(held.has(entry.hash))continue;
+    const hasSpace=()=>current()&&(pinned||free>0);
+    async function copyPost(entry:PageEntry){
+      if(!hasSpace()||held.has(entry.hash))return;
       const allowed=()=>current()&&wants(entry);
       for(const peer of contentSuppliers(page.hash)){
         const sizeKey=JSON.stringify([peer,entry.hash]);
@@ -397,21 +397,22 @@ export function createKeptPageReplica(o:Options) {
       }
     }
     const picture=(entry:PageEntry)=>entry.kind==='photo'||entry.kind==='image';
-    const media=[...entries.filter(picture),...entries.filter(e=>e.kind==='audio'),...entries.filter(e=>!picture(e)&&e.kind!=='audio')];
-    for(const entry of media){
-      if(!current()||!pinned&&!free)return;
-      const full=()=>o.fullReplica?.()===true;
-      const allowed=()=>current()&&wants(entry)&&(pinned||full()||o.automaticAsset?.(entry)!==false);
-      // Pressure gates new automatic parts. The peer engine pauses admitted
-      // bytes and retains their progress while the signed page stays current.
-      const mayStart=()=>allowed()&&(pinned||
-        ((entry.kind!=='clip'||!o.holdBackgroundVideo?.())&&(full()||!o.holdBackgroundMedia?.())));
+    const full=()=>o.fullReplica?.()===true;
+    const allowsMedia=(entry:PageEntry)=>current()&&wants(entry)&&(pinned||full()||o.automaticAsset?.(entry)!==false);
+    // Pressure gates new automatic parts. The peer engine pauses admitted
+    // bytes and retains their progress while the signed page stays current.
+    const mayStartMedia=(entry:PageEntry)=>allowsMedia(entry)&&(pinned||
+      ((entry.kind!=='clip'||!o.holdBackgroundVideo?.())&&(full()||!o.holdBackgroundMedia?.())));
+    async function copyMedia(entry:PageEntry){
+      if(!hasSpace())return false;
+      const allowed=()=>allowsMedia(entry);
+      const mayStart=()=>mayStartMedia(entry);
       const copyPeer=o.copyIdentity?.()??'';
       const coldClip=entry.kind==='clip'&&!pinned&&!!copyPeer;
       const assets=entry.assets??[];
       const ordered=coldClip?rotateClipParts(assets,copyPeer):assets;
       const wanted=ordered.filter(hash=>!held.has(hash));
-      if(!wanted.length||!mayStart())continue;
+      if(!wanted.length||!mayStart())return false;
       await fetchPageAssets({parts:wanted,signal,subscribe,live:allowed,mayStart,
         suppliers:()=>suppliers(page.hash).filter(peer=>!slow.has(peer)),
         hasPart:coldClip?(peer,hash)=>assetHints.get(peer)?.has(hash)===true:undefined,
@@ -434,6 +435,28 @@ export function createKeptPageReplica(o:Options) {
           }
           finally{free+=reserved;}
         }});
+      return true;
+    }
+    // A waiting clip or audio envelope can delay an otherwise available still.
+    // Give one single-asset photo a turn after text when the live link has room.
+    const hasPendingMediaPost=entries.some(e=>(e.kind==='clip'||e.kind==='audio')&&e.assets?.length&&!held.has(e.hash));
+    const earlyPhoto=!pinned&&hasPendingMediaPost&&!o.holdBackgroundMedia?.()
+      ?entries.find(e=>picture(e)&&e.assets?.length===1&&!held.has(e.assets[0])&&mayStartMedia(e))
+      :undefined;
+    let triedPhoto=false;
+    if(earlyPhoto){
+      for(const entry of entries)if(!entry.assets?.length)await copyPost(entry);
+      await copyPost(earlyPhoto);
+      if(!o.holdBackgroundMedia?.())triedPhoto=await copyMedia(earlyPhoto);
+    }
+    for(const entry of entries){
+      if(!hasSpace())return;
+      if(!earlyPhoto||(entry!==earlyPhoto&&entry.assets?.length))await copyPost(entry);
+    }
+    const media=[...entries.filter(picture),...entries.filter(e=>e.kind==='audio'),...entries.filter(e=>!picture(e)&&e.kind!=='audio')];
+    for(const entry of media){
+      if(!hasSpace())return;
+      if(!triedPhoto||entry!==earlyPhoto)await copyMedia(entry);
     }
   }
   /** Read one signed file, retaining its signed part order including repeated parts. */
