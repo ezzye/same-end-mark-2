@@ -228,3 +228,35 @@ test('an object request paused beyond its old grant obtains a fresh grant for th
  assert.equal(renewed,true);
  assert.equal(selectedGets,2);
 });
+
+test('background unavailable is bounded per peer and object; an explicit request and another holder still work',async t=>{
+  const gets=[];
+  const r=await room(t,['sharer','relay','reader'],['reader'],{partSizes:[1024],wire(from,to,m){
+    if(from==='reader'&&to==='relay'&&m.op==='get'&&m.t.kind==='asset')gets.push(m.t.key);
+  }});
+  await r.seed('relay',[]);r.meet('relay','reader');
+  await until(()=>r.replicas.reader.reachable());
+  await until(()=>gets.length===1);
+  for(let i=0;i<5;i++){r.replicas.reader.choicesChanged();await sleep(180)}
+  assert.equal(gets.length,1,'automatic retries do not repeatedly ask a peer that explicitly lacks this asset');
+  assert.equal(await r.replicas.reader.requestAsset(r.hashes[0]),null,'a deliberate user request still tries the peer');
+  assert.equal(gets.length,2,'foreground requests are not held by background negative hints');
+  r.meet('sharer','reader');
+  await until(()=>r.stores.reader.hasContent(r.roomId,r.hashes[0]));
+  assert.deepEqual(await r.stores.reader.readAsset(r.roomId,r.hashes[0]),r.parts[0],'another actual holder still makes progress');
+});
+
+test('a peer that newly copies an unavailable asset can announce it and be retried',async t=>{
+  const events=[];
+  const r=await room(t,['sharer','relay','reader'],['relay','reader'],{partSizes:[1024],wire(from,to,m){
+    if((m.op==='get'&&m.t.kind==='asset')||m.op==='have')events.push({from,to,m});
+  }});
+  await r.seed('relay',[]);r.meet('relay','reader');
+  await until(()=>events.some(e=>e.from==='reader'&&e.to==='relay'&&e.m.op==='get'));
+  r.meet('sharer','relay');
+  await until(()=>r.stores.relay.hasContent(r.roomId,r.hashes[0]));
+  await until(()=>events.some(e=>e.from==='relay'&&e.to==='reader'&&e.m.op==='have'&&e.m.assets.includes(r.hashes[0])));
+  await until(()=>r.stores.reader.hasContent(r.roomId,r.hashes[0]),8000);
+  assert.deepEqual(await r.stores.reader.readAsset(r.roomId,r.hashes[0]),r.parts[0]);
+  assert.equal(events.filter(e=>e.from==='reader'&&e.to==='relay'&&e.m.op==='get').length,2,'one unavailable response followed by one fresh retry');
+});

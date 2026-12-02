@@ -3,6 +3,7 @@ import type {ObjectDescriptor} from './contracts';
 import type {ObjectEngine} from './current-engine';
 import type {PageStore} from './kept-page-store';
 import {fetchParts,type SwarmOptions} from './part-swarm';
+import {createKeptUnavailable} from './kept-page-unavailable';
 import {CHUNK,LIMIT,MANIFEST_LIMIT,chunkScope,seal,unseal,validDescriptor,validTarget,type Target} from './kept-page-replica-wire';
 
 type Options={roomId:string;sourceKey:string;engine:ObjectEngine;store:PageStore;readHead:()=>Promise<PageHead|null>;
@@ -15,6 +16,7 @@ type PartAttempt={signal:AbortSignal;admit:(bytes:number)=>void};
 type Grant={peer:string;head:string;target:Target;index:number;descriptor:ObjectDescriptor;until:number};
 const type='kept-page/1',epochHash=(v:unknown):v is string=>typeof v==='string'&&/^[0-9a-f]{64}$/.test(v);
 const enc=new TextEncoder(),dec=new TextDecoder('utf-8',{fatal:true});
+class KeptContentUnavailable extends Error {constructor(){super('Kept content unavailable')}}
 const ASSET_HINT_BATCH=24, ASSET_HINTS_PER_PEER=128, ASSET_HINT_INTERVAL_MS=150;
 const GRANT_MS=30_000, GRANT_REFRESH_MARGIN_MS=5_000;
 function rotateClipParts(parts:readonly string[],peer:string){
@@ -29,6 +31,7 @@ export function createKeptPageReplica(o:Options) {
   const peers=new Set<string>(),willing=new Set<string>(),busy=new Map<string,number>();
   const grants=new Map<string,Grant>(),offers=new Map<string,string>(),rates=new Map<string,{start:number;n:number}>();
   const assetHints=new Map<string,Set<string>>(),pendingAssetHints=new Set<string>();
+  const negative=createKeptUnavailable();let negativeTimer:ReturnType<typeof setTimeout>|undefined,negativeAt=Infinity;
   let assetHintTimer:ReturnType<typeof setTimeout>|undefined;
   const replies=new Map<number,{peer:string;head:string;ok:(c:Chunk)=>void;no:(e:Error)=>void}>();
   let active=true,sequence=0,downloading=false,nextRetry=0,visible:string|undefined,headFlight:Promise<PageHead|null>|undefined;
@@ -63,6 +66,7 @@ export function createKeptPageReplica(o:Options) {
   }
   function clearAssetHints(){
     assetHints.clear();pendingAssetHints.clear();clearTimeout(assetHintTimer);assetHintTimer=undefined;
+    negative.clear();clearTimeout(negativeTimer);negativeTimer=undefined;negativeAt=Infinity;
   }
   function shareCopiedAsset(page:PageManifest,hash:string){
     if(!stillReceiving(page)||!o.canServe()||!o.copyIdentity?.()||o.holdBackgroundVideo?.())return;
@@ -194,6 +198,13 @@ export function createKeptPageReplica(o:Options) {
     }catch{send(peer,{op:'unavailable',id});}
     finally{const left=(busy.get(peer)??1)-1;if(left)busy.set(peer,left);else busy.delete(peer);}
   }
+  function scheduleNegativeRetry(){
+    // Do not postpone an already-due wake merely because another event ran first.
+    if(negativeTimer!==undefined&&negativeAt<=Date.now())return;
+    const at=negative.next();if(at===negativeAt)return;
+    clearTimeout(negativeTimer);negativeTimer=undefined;negativeAt=at;
+    if(Number.isFinite(at))negativeTimer=setTimeout(()=>{negativeTimer=undefined;negativeAt=Infinity;if(live())void sync()},Math.max(1,at-Date.now()+1));
+  }
   function ask(peer:string,h:string,t:Target,i:number,signal?:AbortSignal):Promise<Chunk>{
     if(signal?.aborted||!live()||!o.canReceive()||cachedHead?.hash!==h)return Promise.reject(Error('Page transfer stopped'));
     const id=++sequence;
@@ -217,7 +228,12 @@ export function createKeptPageReplica(o:Options) {
       }
       if(!canPull(peer,h,t))throw Error('Page transfer stopped');
       let askedAt=Date.now();
-      const {d,size}=await ask(peer,h,t,i,stop);
+      const askChunk=async(requestSignal=stop)=>{
+        if(automatic&&negative.remaining(peer,h,t)>0){scheduleNegativeRetry();throw new KeptContentUnavailable()}
+        try{const result=await ask(peer,h,t,i,requestSignal);if(negative.available(peer,h,t))scheduleNegativeRetry();return result}
+        catch(error){if(automatic&&!requestSignal?.aborted&&error instanceof KeptContentUnavailable){negative.unavailable(peer,h,t);if(t.kind==='asset')assetHints.get(peer)?.delete(t.key);scheduleNegativeRetry()}throw error}
+      };
+      const {d,size}=await askChunk();
       stop?.throwIfAborted();
       if(cachedHead?.hash!==h)throw Error('Page revision changed');
       if(!validDescriptor(d,i)||!Number.isSafeInteger(size)||size<1||size>(t.kind==='manifest'?MANIFEST_LIMIT:LIMIT)||
@@ -239,7 +255,7 @@ export function createKeptPageReplica(o:Options) {
         askedAt=Date.now();
         // Request a new ordinary grant for the same verified target. This
         // never changes the old grant's expiry or accepts a replacement part.
-        const next=await ask(peer,h,t,i,signal);
+        const next=await askChunk(signal);
         if(!validDescriptor(next.d,i)||next.size!==size||next.d.infoHash!==d.infoHash||
           next.d.sha256!==d.sha256||next.d.lengthBytes!==d.lengthBytes)throw Error('Kept object changed');
       };
@@ -548,7 +564,7 @@ export function createKeptPageReplica(o:Options) {
   }
   function ready(peer:string){peers.add(peer);send(peer,{op:'hello'});}
   function forget(peer:string){
-    peers.delete(peer);willing.delete(peer);assetHints.delete(peer);const wasOffering=offers.delete(peer);rates.delete(peer);backgroundRate.delete(peer);
+    peers.delete(peer);willing.delete(peer);assetHints.delete(peer);negative.forget(peer);scheduleNegativeRetry();const wasOffering=offers.delete(peer);rates.delete(peer);backgroundRate.delete(peer);
     transfers.get(peer)?.controller.abort();transfers.delete(peer);
     if(live()&&wasOffering){supplierChanged();o.availabilityChanged?.();}
     for(const [id,r] of replies)if(r.peer===peer){replies.delete(id);r.no(Error('Page peer left'));}
@@ -585,6 +601,7 @@ export function createKeptPageReplica(o:Options) {
       let changed=false;
       for(const hash of m.assets){
         if(!epochHash(hash)||hints.has(hash))continue;
+        if(negative.hinted(peer,m.head,hash))scheduleNegativeRetry();
         if(hints.size>=ASSET_HINTS_PER_PEER)hints.delete(hints.values().next().value!);
         hints.add(hash);changed=true;
       }
@@ -593,7 +610,7 @@ export function createKeptPageReplica(o:Options) {
     if(m.op==='get'&&Number.isSafeInteger(m.id)&&epochHash(m.head)&&validTarget(m.t)&&Number.isSafeInteger(m.i)&&m.i>=0&&m.i<LIMIT/CHUNK){
       void answer(peer,m.id,m.head,m.t,m.i).catch(()=>{});
     }
-    if(m.op==='unavailable'){const r=replies.get(m.id);if(r?.peer===peer){replies.delete(m.id);r.no(Error('Kept content unavailable'));}}
+    if(m.op==='unavailable'){const r=replies.get(m.id);if(r?.peer===peer){replies.delete(m.id);r.no(new KeptContentUnavailable());}}
     if(m.op==='object'){const r=replies.get(m.id);if(r?.peer===peer){replies.delete(m.id);r.ok({d:m.d,size:m.size});}}
     return true;
   }
