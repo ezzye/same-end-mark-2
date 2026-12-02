@@ -10,7 +10,7 @@ const mod=new Module(process.cwd()+'/peer-cancel-bundle.cjs');mod.filename=proce
 const pause=ms=>new Promise(r=>setTimeout(r,ms));
 async function until(fn){for(let i=0;i<200;i++){if(fn())return;await pause(5)}throw Error('fixture timeout')}
 async function fixture(onDelivery, rejectFirstOpen=false, isLiveReceiveHash){
- const pcs=[],received=[];let heldAck,heldRejection,onRequest,onFin,onMeta,holdBlock=false,heldBlock=[],denyOpen=false;
+ const pcs=[],received=[],heldBlocks=new Map();let heldAck,heldRejection,onRequest,onFin,onMeta,denyOpen=false;
  class Channel{constructor(label){this.label=label;this.readyState='open';this.bufferedAmount=0;this.ordered=true;this.maxRetransmits=null;this.maxPacketLifeTime=null;this.sent=[]}
   send(data){this.sent.push(data);
    if(onMeta&&!this.requester&&typeof data==='string'&&this.label==='control'){
@@ -24,7 +24,11 @@ async function fixture(onDelivery, rejectFirstOpen=false, isLiveReceiveHash){
      return;
     }
    }
-   if(holdBlock&&this.supplier==='b'&&!this.requester&&this.label==='slot-0'&&data instanceof Uint8Array&&(heldBlock.length||data[4]===0&&data[9]===7)){heldBlock.push(()=>queueMicrotask(()=>this.peer.onmessage?.({data:data.slice().buffer})));return}if(this.label==='slot-0'&&this.requester&&data instanceof Uint8Array&&data[4]===1)onFin?.();if(this.label==='slot-0' && this.requester && data instanceof Uint8Array && data[4]===0 && data[9]===6)onRequest?.();if(typeof data==='string'&&this.label==='control'&&JSON.parse(data).op==='OPEN_ACK'&&!heldAck){heldAck=()=>this.peer.onmessage?.({data});return}queueMicrotask(()=>this.peer.onmessage?.({data:typeof data==='string'?data:data.slice().buffer}))}
+   const held=heldBlocks.get(this.supplier);
+   if(held&&!this.requester&&this.label==='slot-0'&&data instanceof Uint8Array&&(held.length||data[4]===0&&data[9]===7)){
+    held.push(()=>queueMicrotask(()=>this.peer.onmessage?.({data:data.slice().buffer})));return;
+   }
+   if(this.label==='slot-0'&&this.requester&&data instanceof Uint8Array&&data[4]===1)onFin?.();if(this.label==='slot-0' && this.requester && data instanceof Uint8Array && data[4]===0 && data[9]===6)onRequest?.();if(typeof data==='string'&&this.label==='control'&&JSON.parse(data).op==='OPEN_ACK'&&!heldAck){heldAck=()=>this.peer.onmessage?.({data});return}queueMicrotask(()=>this.peer.onmessage?.({data:typeof data==='string'?data:data.slice().buffer}))}
   close(){this.readyState='closed'} }
  class PC{constructor(){this.channels=[];this.signalingState='stable';this.sctp={maxMessageSize:16384};this.closed=false;pcs.push(this)}createDataChannel(label){const c=new Channel(label);this.channels.push(c);return c}async createOffer(){return {type:'offer',sdp:'x'}}async setLocalDescription(d){this.localDescription={...d,toJSON:()=>d}}close(){this.closed=true}}
  globalThis.RTCPeerConnection=PC;
@@ -41,7 +45,10 @@ async function fixture(onDelivery, rejectFirstOpen=false, isLiveReceiveHash){
  const {supplier:writer}=await connectSupplier('b');
  const bytes=new Uint8Array(50000).map((_,i)=>i%251);
  const d=await writer.put({kind:'media',track:'muxed',sequence:1,mediaStartMs:0,durationMs:1,mime:'video/mp4',codecConfigId:'x',bytes});
- return {reader,writer,pcs,d,bytes,received,connectSupplier,ack:()=>heldAck?.(),hasAck:()=>!!heldAck,hasRejection:()=>!!heldRejection,rejectOpen:()=>heldRejection?.(),onRequest:fn=>{onRequest=fn},onFin:fn=>{onFin=fn},onMeta:fn=>{onMeta=fn},holdBlock:()=>{holdBlock=true},hasBlock:()=>heldBlock.length>0,releaseBlock:()=>{holdBlock=false;for(const deliver of heldBlock.splice(0))deliver();},close(){reader.close();for(const provider of providers)provider.close()}};
+ return {reader,writer,pcs,d,bytes,received,connectSupplier,ack:()=>heldAck?.(),hasAck:()=>!!heldAck,hasRejection:()=>!!heldRejection,rejectOpen:()=>heldRejection?.(),onRequest:fn=>{onRequest=fn},onFin:fn=>{onFin=fn},onMeta:fn=>{onMeta=fn},holdBlock:(peer='b')=>{if(!heldBlocks.has(peer))heldBlocks.set(peer,[]);},
+  hasBlock:(peer='b')=>(heldBlocks.get(peer)?.length??0)>0,
+  releaseBlock:(peer='b')=>{const held=heldBlocks.get(peer);heldBlocks.delete(peer);for(const deliver of held??[])deliver();},
+  close(){reader.close();for(const provider of providers)provider.close()}};
 }
 
 test('a single-piece signed index may use an idle relay while its own link and other objects wait behind live',async()=>{
@@ -321,4 +328,131 @@ test('late wire data after cancellation cannot start a digest after the drain',a
  const f=await fixture(),original=globalThis.crypto,ac=new AbortController();let pieceDigests=0;
  Object.defineProperty(globalThis,'crypto',{configurable:true,value:{randomUUID:original.randomUUID.bind(original),getRandomValues:original.getRandomValues.bind(original),subtle:{digest:async(algorithm,bytes)=>{if(algorithm==='SHA-1'&&bytes.byteLength===16384)pieceDigests++;return original.subtle.digest(algorithm,bytes)}}}});
  try{f.holdBlock();const pending=f.reader.fetch(f.d,['b'],ac.signal,()=>{});pending.catch(()=>{});await until(f.hasAck);f.ack();await until(f.hasBlock);ac.abort();await assert.rejects(pending,e=>e.name==='AbortError');await f.reader.whenDigestsSettled();const before=pieceDigests;f.releaseBlock();await pause(30);assert.equal(pieceDigests,before)}finally{Object.defineProperty(globalThis,'crypto',{configurable:true,value:original});f.close()}
+});
+
+const slotControl=pc=>pc.channels.find(c=>c.label==='control').sent.filter(frame=>typeof frame==='string').map(JSON.parse);
+function objectPieces(pc,descriptor){
+ const generations=new Set(slotControl(pc).filter(m=>m.op==='OPEN'&&m.hash===descriptor.infoHash).map(m=>m.g));
+ return pc.channels.find(c=>c.label==='slot-0').sent
+  .filter(frame=>frame instanceof Uint8Array&&frame[4]===0&&frame[9]===6)
+  .map(frame=>new DataView(frame.buffer,frame.byteOffset,frame.byteLength))
+  .filter(view=>generations.has(view.getUint32(0)))
+  .map(view=>view.getUint32(10));
+}
+
+test('one already open signed index finishes its sole piece before newly queued same-link video',async()=>{
+ let liveHash;
+ const f=await fixture(undefined,false,hash=>hash===liveHash);
+ try{
+  const pair=await crypto.subtle.generateKey('Ed25519',true,['sign','verify']);
+  const source=Buffer.from(await crypto.subtle.exportKey('raw',pair.publicKey)).toString('base64url');
+  const roomId=await pageRoomId(source);
+  const first=await signPageManifest({roomId,revision:1,previousHash:null,entries:[]},pair.privateKey);
+  const second=await signPageManifest({roomId,revision:2,previousHash:first.hash,entries:[]},pair.privateKey);
+  const encoded=[first,second].map(page=>new TextEncoder().encode(JSON.stringify(page)));
+  const [index,nextIndex]=await Promise.all(encoded.map(bytes=>f.writer.put({
+   ...f.d,kind:'init',sequence:0,mime:'application/octet-stream',codecConfigId:'kept/1',bytes
+  })));
+  const pictureBytes=new Uint8Array(9000).fill(245);
+  const video=await f.writer.put({...f.d,sequence:2,bytes:pictureBytes});
+  liveHash=video.infoHash;
+  const pc=f.pcs[1],opens=()=>slotControl(pc).filter(m=>m.op==='OPEN').map(m=>m.hash);
+  const fetchIndex=d=>f.reader.fetch(d,['b'],undefined,undefined,undefined,undefined,{expectedManifest:true});
+  f.reader.setLiveObjectHeadroom(true);
+  let received;
+  const initial=fetchIndex(index).then(bytes=>{received=bytes;});initial.catch(()=>{});
+  await until(f.hasAck);
+  assert.deepEqual(opens(),[index.infoHash]);
+  assert.deepEqual(objectPieces(pc,index),[],'OPEN is admitted but its acknowledgement has not reached the requester');
+  const picture=f.reader.fetch(video,['b']);picture.catch(()=>{});
+  const queued=fetchIndex(nextIndex);queued.catch(()=>{});
+  // Stop the next payload, once the initial index has finished its ordered piece.
+  f.onFin(f.holdBlock);
+  f.ack();
+  await until(()=>received!==undefined);
+  assert.deepEqual(received,encoded[0]);
+  assert(await verifyPageManifest(JSON.parse(new TextDecoder().decode(received)),source));
+  await until(f.hasBlock);
+  assert.deepEqual(opens(),[index.infoHash,video.infoHash]);
+  assert.deepEqual(objectPieces(pc,index),[0]);
+  assert.deepEqual(objectPieces(pc,nextIndex),[],'a second signed index cannot borrow the live slot');
+  f.onFin(undefined);f.releaseBlock();
+  assert.deepEqual(await picture,pictureBytes);
+  assert.deepEqual(await queued,encoded[1]);
+  assert.deepEqual(objectPieces(pc,nextIndex),[0]);
+  assert.equal(pc.closed,false);
+ }finally{f.close();}
+});
+
+test('ordinary bulk on a second path drains its current piece and resumes when live headroom returns',async()=>{
+ let liveHash;
+ const f=await fixture(undefined,false,hash=>hash===liveHash);
+ try{
+  const {supplier:relay,localPC}=await f.connectSupplier('c');
+  const bulkBytes=new Uint8Array(50000).map((_,i)=>i%239);
+  const retained=await relay.put({...f.d,sequence:0,kind:'init',mime:'application/octet-stream',codecConfigId:'kept/1',bytes:bulkBytes});
+  const pictureBytes=new Uint8Array(9000).fill(246);
+  const video=await f.writer.put({...f.d,sequence:2,bytes:pictureBytes});
+  liveHash=video.infoHash;
+  f.reader.setLiveObjectHeadroom(false);
+  f.holdBlock('b');
+  let pictureDone=false;
+  const picture=f.reader.fetch(video,['b']).then(bytes=>{pictureDone=true;return bytes;});picture.catch(()=>{});
+  await until(f.hasAck);f.ack();await until(f.hasBlock);
+  const progress=[];
+  const bulk=f.reader.fetch(retained,['c'],undefined,data=>progress.push(data.verifiedBytes));bulk.catch(()=>{});
+  await pause(40);
+  assert.deepEqual(slotControl(localPC).filter(m=>m.hash===retained.infoHash),[],'no ordinary object META or OPEN at startup with live priority');
+  assert.deepEqual(objectPieces(localPC,retained),[]);
+
+  f.holdBlock('c');
+  f.reader.setLiveObjectHeadroom(true);
+  await until(()=>f.hasBlock('c'));
+  assert.deepEqual(objectPieces(localPC,retained),[0]);
+  assert.equal(pictureDone,false,'headroom did not end live demand');
+
+  f.reader.setLiveObjectHeadroom(false);
+  f.releaseBlock('c');
+  await until(()=>progress.includes(16384));
+  await pause(40);
+  assert.deepEqual(objectPieces(localPC,retained),[0],'the already issued piece drains but the next piece waits');
+  assert.equal(pictureDone,false);
+
+  f.reader.setLiveObjectHeadroom(true);
+  assert.deepEqual(await bulk,bulkBytes);
+  assert.deepEqual(objectPieces(localPC,retained),[0,1,2,3],'resuming during the cast reuses the verified first piece');
+  assert.equal(pictureDone,false);
+  f.releaseBlock('b');
+  assert.deepEqual(await picture,pictureBytes);
+  assert.equal(localPC.closed,false);
+ }finally{f.close();}
+});
+
+test('a healthy same-link ordinary object can send only its first already admitted piece before live',async()=>{
+ let liveHash;
+ const f=await fixture(undefined,false,hash=>hash===liveHash);
+ try{
+  const pictureBytes=new Uint8Array(9000).fill(247);
+  const video=await f.writer.put({...f.d,sequence:2,bytes:pictureBytes});
+  liveHash=video.infoHash;
+  f.reader.setLiveObjectHeadroom(true);
+  const pc=f.pcs[1],opens=()=>slotControl(pc).filter(m=>m.op==='OPEN').map(m=>m.hash);
+  let bulkDone=false;
+  const bulk=f.reader.fetch(f.d,['b']).then(bytes=>{bulkDone=true;return bytes;});bulk.catch(()=>{});
+  await until(f.hasAck);
+  assert.deepEqual(opens(),[f.d.infoHash]);
+  assert.deepEqual(objectPieces(pc,f.d),[]);
+  const picture=f.reader.fetch(video,['b']);picture.catch(()=>{});
+  f.onFin(f.holdBlock);
+  f.ack();
+  await until(f.hasBlock);
+  assert.deepEqual(opens(),[f.d.infoHash,video.infoHash]);
+  assert.deepEqual(objectPieces(pc,f.d),[0]);
+  assert.equal(bulkDone,false);
+  f.onFin(undefined);f.releaseBlock();
+  assert.deepEqual(await picture,pictureBytes);
+  assert.deepEqual(await bulk,f.bytes);
+  assert.deepEqual(objectPieces(pc,f.d),[0,1,2,3]);
+  assert.equal(pc.closed,false);
+ }finally{f.close();}
 });
