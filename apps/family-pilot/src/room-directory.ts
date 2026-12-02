@@ -252,11 +252,11 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
    if(!isCurrent()||decision==='automatic'||decision==='blocked')return;
    const data=await request({...h,action:'review',id,decision,...(acceptance?{followAcceptance:acceptance}:{})});
    if(!isCurrent())return;
+   reviewRevision++;
    // A follower may need the new handle as soon as the owner closes the room. If publication fails, the next review retries it.
    if(decision==='approved'&&key)await publishFollowers(h).catch(()=>{});
    if(!isCurrent())return;
    manuallyAccepted.delete(pendingKey);
-   reviewRevision++;
    renderRequests(h,data.requests);
   }).finally(()=>{pendingAnswers.delete(pendingKey);if(isCurrent())renderRequests(h,reviewedRequests);});
   decisionQueue=operation.catch(()=>{});
