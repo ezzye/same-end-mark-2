@@ -1,4 +1,5 @@
 import { ROOM_ID_PATTERN } from '../room-profile.mjs';
+import { isSealKey } from './person-store';
 
 const prefix = 'same-end:join-request:';
 // An away-page request can wait for a day, then receive a decision in a day-long room.
@@ -10,7 +11,7 @@ export type RequestReceipt = {
   token: string;
   title: string;
   expiresAtMs: number;
-  followOwner?: {key:string; nickname:string; joinOnly?:true};
+  followOwner?: {key:string; nickname:string; seal?:string; sealProof?:string; joinOnly?:true};
 };
 
 function decode(value: string | null, roomId: string): RequestReceipt | undefined {
@@ -25,7 +26,9 @@ function decode(value: string | null, roomId: string): RequestReceipt | undefine
     const {id, token, title, expiresAtMs, followOwner} = record;
     const owner = typeof followOwner?.key === 'string' && /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(followOwner.key) &&
       typeof followOwner.nickname === 'string' && followOwner.nickname.length <= 60
-      ? {key:followOwner.key, nickname:followOwner.nickname, ...(followOwner.joinOnly===true?{joinOnly:true as const}:{})} : undefined;
+      ? {key:followOwner.key, nickname:followOwner.nickname,...(isSealKey(followOwner.seal)&&typeof followOwner.sealProof==='string'&&
+        /^[A-Za-z0-9_-]{85}[AQgw]$/.test(followOwner.sealProof)?{seal:followOwner.seal,sealProof:followOwner.sealProof}:{}),
+        ...(followOwner.joinOnly===true?{joinOnly:true as const}:{})} : undefined;
     return {roomId, id, token, title, expiresAtMs, ...(owner ? {followOwner:owner} : {})};
   } catch {
     return;

@@ -117,7 +117,8 @@ type DirectoryOptions={
  /** Rooms kept off Home that followers still see (ADR-122). */
   /** Tell me (ADR-123): a follower's address goes to owners seen live; an owner collects addresses and announces a room. */
  tell?:{seen(rooms:{key:string;seal:string;roomId:string;handle?:string}[]):unknown;collect(host:Host,active:()=>boolean):Promise<void>;announce(host:Host,active:()=>boolean):Promise<void>};
- followerRooms?:{publication(roomId:string,fallbackHost?:string):Promise<({handles:string[]}&object)|undefined>;lookups():Promise<{person:string;handles:string[]}[]>};
+ followerRooms?:{publication(roomId:string,fallbackHost?:string):Promise<({handles:string[]}&object)|undefined>;
+  lookups():Promise<{person:string;handles:string[]}[]>;handlesFor?(owner:{key:string;seal:string}):Promise<string[]>};
  signFollowAcceptance?:(roomId:string,tokenHash:string)=>Promise<string|undefined>;
  controlOrigin?:string;
 };
@@ -130,7 +131,7 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
  const requestStatuses=new Map<string,RequestStatus>();
  // The directory supplies first contact. The signature checks that the advertised
  // signing key approved this room and sealing key. Future follows match the saved signing key.
- type Owner = {key:string; seal:string; claim:string; nickname:string};
+ type Owner = {key:string; seal:string; proof:string; claim:string; nickname:string};
  const owners=new Map<string,Owner>();
  async function proveOwners(rooms:readonly ListedRoom[]){
   const listed=new Set(rooms.map(room=>room.roomId));
@@ -140,7 +141,7 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
    const previous=owners.get(room.roomId);
    if(!claim){owners.delete(room.roomId);continue}
    if(previous?.claim===claim){previous.nickname=room.host;continue}
-   if(await provedOwner(room))owners.set(room.roomId,{claim,key:room.person!,seal:room.personSeal!,nickname:room.host});
+   if(await provedOwner(room))owners.set(room.roomId,{claim,key:room.person!,seal:room.personSeal!,proof:room.personProof!,nickname:room.host});
    else owners.delete(room.roomId);
   }
   // An owner this person follows signed their sealing key: keep it, so the two can share rooms kept off Home.
@@ -250,6 +251,9 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
    }
    if(!isCurrent()||decision==='automatic'||decision==='blocked')return;
    const data=await request({...h,action:'review',id,decision,...(acceptance?{followAcceptance:acceptance}:{})});
+   if(!isCurrent())return;
+   // A follower may need the new handle as soon as the owner closes the room. If publication fails, the next review retries it.
+   if(decision==='approved'&&key)await publishFollowers(h).catch(()=>{});
    if(!isCurrent())return;
    manuallyAccepted.delete(pendingKey);
    reviewRevision++;
@@ -457,14 +461,19 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
  }
  // An owner gives the coordinator today's handle for each follower, and again when the followers or the day change.
  let publishedFollowers='',followersUnsupported=false;
- async function publishFollowers(h:Host){
-  if(!followerRooms||!follows||followersUnsupported||!await follows.load())return;
-  const publication=await followerRooms.publication(h.roomId,approvalEntry()?'The sharer':undefined);
-  if(!publication||!sameHost(h))return;
-  const signature=JSON.stringify([h,publication]);
-  if(signature===publishedFollowers)return;
-  try{await request({...h,action:'followers',...publication});if(sameHost(h))publishedFollowers=signature}
-  catch(error){if(/Unknown directory action|not available/.test((error as Error).message))followersUnsupported=true}
+ let publicationQueue=Promise.resolve();
+ function publishFollowers(h:Host){
+  const operation=publicationQueue.then(async()=>{
+   if(!sameHost(h)||!followerRooms||!follows||followersUnsupported||!await follows.load())return;
+   const publication=await followerRooms.publication(h.roomId,approvalEntry()?'The sharer':undefined);
+   if(!publication||!sameHost(h))return;
+   const signature=JSON.stringify([h,publication]);
+   if(signature===publishedFollowers)return;
+   try{await request({...h,action:'followers',...publication});if(sameHost(h))publishedFollowers=signature}
+   catch(error){if(!approvalEntry()&&/Unknown directory action|not available/.test((error as Error).message))followersUnsupported=true}
+  });
+  publicationQueue=operation.catch(()=>{});
+  return operation;
  }
  function publishCurrentHost(){
   const h=host();
@@ -648,6 +657,9 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
     if(approvalEntry()&&!owner)throw Error(directoryCopy.followUnavailable);
     const envelope=owner?await sealFollow?.({roomId:room.roomId,personSeal:owner.seal},requestedName,requestNote):undefined;
     if(owner&&!envelope)throw Error('This browser could not seal a follow request. Ask the host for a room link.');
+    const handles=owner&&followsOwner(room.roomId)
+     ? await followerRooms?.handlesFor?.(owner)??followedHandles.get(owner.key)
+     : undefined;
     if(!visibleRooms.get(room.roomId)?.present||owner?.claim!==owners.get(room.roomId)?.claim)
      throw Error('The listing changed. Refresh rooms and try again.');
     const handle=visibleRooms.get(room.roomId)?.room.handle,link=visibleRooms.get(room.roomId)?.room.link;
@@ -655,8 +667,9 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
     if(approvalEntry()&&!sessionKey)throw Error('Could not keep your request in this browser. Try again.');
     const result=await request({action:'request',roomId:room.roomId,name:requestedName,message:requestNote,...envelope,...(handle?{handle}:link?{link}:{}),
      ...(sessionKey?{viewerSessionKey:sessionKey}:{}),
-     ...(owner&&followsOwner(room.roomId)&&followedHandles.get(owner.key)?.length?{followerHandles:followedHandles.get(owner.key)!.slice(0,2)}:{})});
-    const followOwner=owner&&envelope?.requestToken===result.token ? {key:owner.key,nickname:owner.nickname,...(automatic?{joinOnly:true as const}:{})} : undefined;
+     ...(handles?.length?{followerHandles:handles.slice(0,2)}:{})});
+    const followOwner=owner&&envelope?.requestToken===result.token
+     ? {key:owner.key,nickname:owner.nickname,seal:owner.seal,sealProof:owner.proof,...(automatic?{joinOnly:true as const}:{})} : undefined;
     const receipt=receipts.from({roomId:room.roomId,id:result.id,token:result.token,title:room.title,...(followOwner?{followOwner}:{})});
     pending.set(room.roomId,receipt);
     requestStatuses.set(room.roomId,{status:'pending'});
@@ -758,8 +771,13 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
      }
      let followed:string|undefined;
      if(owner&&confirmed&&follows){
+      const visibleOwner=owners.get(id);
+      const seal=visibleOwner?.key===owner.key?visibleOwner.seal:
+       !owner.joinOnly&&owner.seal&&owner.sealProof&&await provedOwner({roomId:id,person:owner.key,personSeal:owner.seal,personProof:owner.sealProof})
+        ?owner.seal:undefined;
+      if(pending.get(id)!==q)continue;
       const known=owner.joinOnly ? await follows.load()&&follows.has('following',owner.key)
-       : await follows.rememberFollowing(owner.key,owner.nickname,q.id,q.expiresAtMs,owners.get(id)?.key===owner.key?owners.get(id)?.seal:undefined);
+       : await follows.rememberFollowing(owner.key,owner.nickname,q.id,q.expiresAtMs,seal);
       if(known)followed=owner.nickname;
      }
      if(pending.get(id)!==q)continue;

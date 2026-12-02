@@ -35,13 +35,18 @@ type Lists = {list(list:'followers'|'following'):KnownPerson[]};
 export function createFollowerRooms(options:{person():Promise<Person>; follows:Lists; now?:()=>number}) {
   const now = options.now ?? Date.now;
   const codes = new Map<string,Promise<CryptoKey|undefined>>();
-  const code = (me:Person, role:'owner'|'follower', other:KnownPerson) => {
+  const code = (me:Person, role:'owner'|'follower', other:Pick<KnownPerson,'key'|'seal'>) => {
     const id = `${role}:${me.publicKey}:${me.sealPublic}:${other.key}:${other.seal}`;
     if (!codes.has(id)) codes.set(id, role === 'owner' ? sharedCode(me, other.seal!, me.publicKey!, other.key) : sharedCode(me, other.seal!, other.key, me.publicKey!));
     return codes.get(id)!;
   };
   const recent = (people:KnownPerson[], limit:number) => people.filter(person => isSealKey(person.seal))
     .sort((a, b) => b.since - a.since).slice(0, limit);
+  async function followerHandles(me:Person,owner:Pick<KnownPerson,'key'|'seal'>,day:number) {
+    if (!isPersonKey(me.publicKey) || !me.sealPrivate || !isSealKey(owner.seal)) return [];
+    const shared=await code(me,'follower',owner);
+    return shared?[await handleFor(shared,day),await handleFor(shared,day-1)]:[];
+  }
   return {
     /** What an owner gives the coordinator for a room: proof it is theirs and today's handle for each follower. */
     async publication(roomId:string,fallbackHost=''):Promise<FollowerPublication> {
@@ -63,10 +68,15 @@ export function createFollowerRooms(options:{person():Promise<Person>; follows:L
       if (!isPersonKey(me.publicKey) || !me.sealPrivate) return [];
       const day = Math.floor(now() / DAY_MS);
       const asked = await Promise.all(recent(options.follows.list('following'), FOLLOWER_ROOM_LIMITS.owners).map(async owner => {
-        const shared = await code(me, 'follower', owner);
-        return shared ? {person:owner.key, handles:[await handleFor(shared, day), await handleFor(shared, day - 1)]} : undefined;
+        const handles=await followerHandles(me,owner,day);
+        return handles.length ? {person:owner.key,handles} : undefined;
       }));
       return asked.filter((row):row is FollowerLookup => !!row);
+    },
+    /** A listed or linked card already proved this owner's key. Derive current handles on the join action. */
+    async handlesFor(owner:Pick<KnownPerson,'key'|'seal'>):Promise<string[]> {
+      const me=await options.person();
+      return followerHandles(me,owner,Math.floor(now()/DAY_MS));
     },
   };
 }

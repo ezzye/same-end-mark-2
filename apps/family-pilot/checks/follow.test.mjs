@@ -266,5 +266,8 @@ test('an owner and a follower work out the same daily handle, and nobody else ca
   assert.deepEqual(unnamed.handles,[]);
   assert.equal(await provedOwner({roomId:roomA,...unnamed}),true,'a first follower can verify an unnamed owner');
   assert.deepEqual(await asks(bo, [{key:ada.publicKey, nickname:'Ada', since:1}]), [], 'no sealing key, nothing to ask with');
+  const currentCard=rooms(bo,{following:[{key:ada.publicKey,nickname:'Ada',since:1}]});
+  assert.deepEqual(await currentCard.handlesFor(known(ada)),later.handles,'a verified card can provide the key before saved discovery catches up');
+  assert.deepEqual(await currentCard.handlesFor({...known(ada),seal:undefined}),[]);
   assert.equal((await asks(bo, Array.from({length:20}, (_, index) => known(ada, index)))).length, 16);
 });

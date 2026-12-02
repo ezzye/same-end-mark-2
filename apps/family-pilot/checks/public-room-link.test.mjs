@@ -99,6 +99,27 @@ test('a sealed follow request is tied to the requesting browser key without putt
  assert.equal(storage.length,1);
  assert(!storage.getItem(storage.key(0)).includes(viewerKey));
 });
+test('a reopened receipt can restore a previously signed sealing key before Home loads',async()=>{
+ const owner=syntheticFollowOwner(),identity=owner.identity(id);
+ const unrelatedSeal=syntheticFollowOwner().identity(id).personSeal;
+ for(const seal of [identity.personSeal,unrelatedSeal]){
+  const storage=new MemoryStorage(),saved=[];
+  storage.setItem('same-end:join-request:'+id,JSON.stringify({
+   roomId:id,id:requestId,token:requestToken,title:'Listed room',expiresAtMs:Date.now()+60_000,
+   followOwner:{key:identity.person,nickname:'Host',seal,sealProof:identity.personProof}
+  }));
+  const f=setup('',[],'',{
+   approvalEntry:()=>true,storage,
+   follows:{load:async()=>true,has:()=>false,rememberFollowing:async(...args)=>{saved.push(args);return true;}},
+   status:()=>({status:'approved',sourceKey:'source',followAcceptance:owner.acceptance(id,requestToken)})
+  });
+  for(let remaining=100;remaining>0&&!saved.length;remaining--)await new Promise(resolve=>setTimeout(resolve,5));
+  assert.equal(saved.length,1);
+  assert.deepEqual(saved[0].slice(0,3),[identity.person,'Host',requestId]);
+  assert.equal(saved[0][4],seal===identity.personSeal?identity.personSeal:undefined);
+  assert.equal(f.joins.length,0,'approval still waits for the deliberate Join action');
+ }
+});
 test('a valid linked card retains its provenance even if it is listed on Home',async()=>{
  const f=setup('',[room(id)],'',{approvalEntry:()=>true});
  await tick();

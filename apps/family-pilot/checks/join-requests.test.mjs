@@ -63,9 +63,10 @@ test('a decision prevents a second answer until it succeeds or the owner can ret
   assert.equal(decline.disabled,true);
 });
 
-function ownerPage(){
+function ownerPage({follow=false,publish=async()=>({saved:true})}={}){
   const nodes=new Map(),calls=[],counts=[];
-  let list=[{id:'r1',name:'Sam',message:'Next door',status:'pending'}];
+  let accepted=false;
+  let list=[{id:'r1',name:'Sam',message:'Next door',status:'pending',...(follow?{sealed:'proof',tokenHash:'a'.repeat(64)}:{})}];
   let active={roomId:'A'.repeat(22),hostToken:'h'.repeat(43)},poll,heldReview,heldDecision,heldDecisionResponse;
   globalThis.document=Object.assign(new EventTarget(),{hidden:false,activeElement:null,createElement:tag=>new Element(tag),
     getElementById:id=>{if(!nodes.has(id))nodes.set(id,new Element());return nodes.get(id);}});
@@ -74,9 +75,17 @@ function ownerPage(){
   let directory;
   try{
     directory=mountRoomDirectory({host:()=>active,join:async()=>{},canBrowse:()=>false,requestsChanged:n=>counts.push(n),
+      ...(follow?{
+        approvalEntry:()=>true,
+        openFollow:async()=>({person:'guest-key',seal:'guest-seal'}),
+        signFollowAcceptance:async()=>'acceptance',
+        follows:{load:async()=>true,has:(which,key)=>which==='followers'&&key==='guest-key'&&accepted,add:async()=>accepted=true},
+        followerRooms:{publication:async()=>({handles:accepted?['test-handle']:[]})}
+      }:{}),
       request:async body=>{
         calls.push(body);
         if(!body)return {rooms:[]};
+        if(body.action==='followers')return publish(body);
         if(body.action!=='review')throw Error('unexpected');
         if(body.id){
           if(heldDecision){
@@ -113,6 +122,24 @@ function ownerPage(){
     navigate:directory.navigate,clearHostReview:directory.clearHostReview,
   };
 }
+test('an accepted follow immediately publishes its handle and retries a transient publication failure',async()=>{
+ const response=deferred();
+ let attempts=0;
+ const f=ownerPage({follow:true,publish:async body=>{
+  if(body.handles.length&&attempts++===0)await response.promise;
+  return {saved:true};
+ }});
+ await f.check();
+ const accepting=f.cards()[0].button('approved').onclick();
+ await tick();
+ assert.equal(attempts,1,'publishing the new handle does not wait for the next poll');
+ assert.equal(f.cards()[0].dataset.joinRequest,'pending','successful acknowledgment waits for the publication attempt');
+ response.reject(Error('The service is temporarily not available'));
+ await accepting;
+ assert.equal(f.cards()[0].dataset.joinRequest,'approved','the accepted follow survives a transient publication error');
+ await f.check();
+ assert.equal(attempts,2,'the next review retries the handle publication automatically');
+});
 test('the owner is told on the room that someone is waiting, answers in Room settings, and the count follows',async()=>{
   const f=ownerPage();await f.check();
   assert.deepEqual(f.counts,[1]);
