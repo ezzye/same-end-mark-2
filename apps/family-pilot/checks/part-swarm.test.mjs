@@ -223,3 +223,23 @@ test('the retained-parts watchdog leaves blocked sources alone during live deman
  w.calls[1].resolve('signed part');
  assert.equal((await work).parts.get('tail'),'signed part');
 });
+
+test('watchdog pauses for a player reservation after its live request ends, then resumes on spare',async()=>{
+ const w=controlledLinks(['one','two']);
+ const bandwidth=createLiveObjectBandwidth(100,w.options.now);
+ bandwidth.setCapacity('reserved');
+ const endLive=bandwidth.beginLive();
+ const work=fetchParts({parts:['tail'],...w.options,now:bandwidth.clock});
+ await flush();
+ endLive();
+ await w.advance(30000);
+ assert.deepEqual(w.calls.map(c=>c.peer),['one'],'reservation consumes neither hedge nor timeout after live request ends');
+ assert.equal(w.calls[0].signal.aborted,false);
+ bandwidth.setCapacity('spare');w.change(['one','two']);
+ await w.advance(4001);
+ assert.deepEqual(w.calls.map(c=>c.peer),['one','two'],'watchdog resumes real waiting once upload capacity is spare');
+ await w.advance(8000);
+ assert.equal(w.calls[0].signal.aborted,true);
+ w.calls[0].reject(w.calls[0].signal.reason);w.calls[1].resolve('signed part');
+ assert.equal((await work).parts.get('tail'),'signed part');
+});

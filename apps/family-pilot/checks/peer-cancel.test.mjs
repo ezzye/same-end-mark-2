@@ -456,3 +456,32 @@ test('a healthy same-link ordinary object can send only its first already admitt
   assert.equal(pc.closed,false);
  }finally{f.close();}
 });
+
+test('a player reservation holds new kept copies between live requests and releases them on spare or cast end',async()=>{
+ let liveHash;
+ const f=await fixture(undefined,false,hash=>hash===liveHash);
+ try{
+  const {supplier:relay,localPC}=await f.connectSupplier('c');
+  const videoBytes=new Uint8Array(9000).fill(232);
+  const video=await f.writer.put({...f.d,sequence:2,bytes:videoBytes});liveHash=video.infoHash;
+  const kept=async n=>relay.put({...f.d,sequence:n,kind:'init',mime:'application/octet-stream',codecConfigId:'kept/1',bytes:new Uint8Array(9000).fill(n)});
+  const first=await kept(41),second=await kept(42);
+  const requests=d=>slotControl(localPC).filter(m=>(m.op==='META_REQ'||m.op==='OPEN')&&m.hash===d.infoHash);
+  f.reader.setLiveObjectCapacity('reserved');
+  const picture=f.reader.fetch(video,['b']);picture.catch(()=>{});
+  await until(f.hasAck);f.ack();assert.deepEqual(await picture,videoBytes);
+  const copy=f.reader.fetch(first,['c']);copy.catch(()=>{});
+  await pause(60);
+  assert.deepEqual(requests(first),[],'ending a live request does not release the player reservation');
+  f.reader.setLiveObjectCapacity('spare');
+  assert.deepEqual(await copy,new Uint8Array(9000).fill(41));
+  assert(requests(first).some(m=>m.op==='OPEN'),'spare capacity automatically admits the held copy');
+  f.reader.setLiveObjectCapacity('reserved');
+  const after=f.reader.fetch(second,['c']);after.catch(()=>{});
+  await pause(60);
+  assert.deepEqual(requests(second),[],'the next copy remains held while the player reserves upload');
+  f.reader.setLiveObjectCapacity('idle');
+  assert.deepEqual(await after,new Uint8Array(9000).fill(42),'ending the cast automatically releases the held copy');
+  assert(requests(second).some(m=>m.op==='OPEN'));
+ }finally{f.close()}
+});
