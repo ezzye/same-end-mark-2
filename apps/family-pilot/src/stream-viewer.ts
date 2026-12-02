@@ -5,7 +5,7 @@ import type {DeviceClass,StreamingConfig} from './streaming-config';
 import type {ObjectDescriptor,Playout} from './contracts';
 import {createChoiceMemory,createStreamBreak,type BreakChoice,type BreakMode} from './stream-break';
 type PictureWaitReason='gap'|'refilling'|null;
-export type StreamViewerSnapshot={available:boolean;bufferedSeconds:number;delaySeconds:number;rung:number;suppliers:number;state:string;pausedByUser:boolean;playing:boolean;muted:boolean;networkPaused:boolean;qualityAdvice:'hold'|'lower-quality';stalled:boolean;failed:boolean;
+export type StreamViewerSnapshot={available:boolean;bufferedSeconds:number;bufferTargetSeconds:number;delaySeconds:number;rung:number;suppliers:number;state:string;pausedByUser:boolean;playing:boolean;muted:boolean;networkPaused:boolean;qualityAdvice:'hold'|'lower-quality';stalled:boolean;failed:boolean;
  /** What the viewer is doing instead of watching, if anything, and whether the page is out of sight (stream-break.ts). */
  breakMode:BreakMode;breakSoundChosen:boolean;away:boolean;stalls:number;surpriseStops:number;warning:boolean};
 /** Feed only verified, ordered objects from one signed source epoch. Sound is muted by default. */
@@ -67,7 +67,7 @@ export function createStreamViewer(o:{element:HTMLVideoElement;config:StreamingC
   }
   return undefined;
  }
- const snapshot=():StreamViewerSnapshot=>({available,bufferedSeconds:buffered(),delaySeconds:ladder.delaySeconds(),rung:ladder.rung(),suppliers,state:ready().state,pausedByUser,playing:available&&!o.element.paused&&!buffering,muted:o.element.muted,networkPaused,qualityAdvice,stalled:buffering,failed:!!failure,
+ const snapshot=():StreamViewerSnapshot=>({available,bufferedSeconds:buffered(),bufferTargetSeconds:bufferTarget(),delaySeconds:ladder.delaySeconds(),rung:ladder.rung(),suppliers,state:ready().state,pausedByUser,playing:available&&!o.element.paused&&!buffering,muted:o.element.muted,networkPaused,qualityAdvice,stalled:buffering,failed:!!failure,
   breakMode:brk.view().mode,breakSoundChosen:brk.view().soundChosen,away:brk.view().away,stalls:brk.counts().stalls,surpriseStops:brk.counts().surprises,warning:!!brk.view().warning});
  function syncSound(){const next=!closed&&!failure&&!buffering&&!networkPaused&&!pausedByUser&&!brk.view().holdPicture&&!o.element.paused&&!o.element.muted;if(next!==soundActive){soundActive=next;o.onSoundChange?.(next)}}
  const toLive=()=>{ladder.goLive();const ranges=o.element.buffered;if(ranges.length){const i=ranges.length-1;const target=Math.max(ranges.start(i),ranges.end(i)-ladder.delaySeconds());if(target>o.element.currentTime)o.element.currentTime=target;}buffering=false;climbed=false;};

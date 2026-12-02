@@ -26,7 +26,30 @@ function begin(label) {
   stage = label;
   process.stderr.write(label+'\n');
 }
-let hostBrowser, guestBrowser, owner, host, makePage, roomId;
+let hostBrowser, guestBrowser, hostServer, guestServer, owner, host, makePage, roomId;
+const closeAudit={host:{},guest:{}}, exits={};
+function trackServer(label,server){
+  const process=server.process(),record=closeAudit[label];
+  record.pid=process.pid;record.launchedAt=Date.now();
+  exits[label]=new Promise(resolve=>{
+    const done=(code,signal)=>{if(record.exitedAt)return;Object.assign(record,{exitedAt:Date.now(),exitCode:code,signal});resolve();};
+    process.once('exit',done);
+    if(process.exitCode!==null||process.signalCode!==null)done(process.exitCode,process.signalCode);
+  });
+}
+async function closeServer(label,server){
+  if(!server)return;const record=closeAudit[label];record.closeStartedAt=Date.now();
+  // Do not wait for Playwright's close promise after its exact owned process has exited.
+  // Attach its rejection handler immediately and prove exit with the listener installed at launch.
+  const closing=server.close().then(()=>{record.closeResolvedAt=Date.now()},()=>{record.closeRejectedAt=Date.now()});
+  try{await finishClose(label,()=>exits[label],30_000)}catch(error){
+    record.forcedAt=Date.now();void server.kill().catch(()=>{});
+    try{await finishClose(label+' forced exit',()=>exits[label],5_000)}catch{record.exitUnverified=true}
+    throw error;
+  }
+  void closing;
+}
+
 
 function pendingCard(page) {
   return page.locator('#directory-pending .directory-card').filter({has:page.getByRole('heading',{name:title,exact:true})});
@@ -176,8 +199,10 @@ try {
     report.sourceCommit = expectedCommit;
   }
   begin('launch separate Chrome processes');
-  hostBrowser = await chromium.launch({...launch,timeout:20_000});
-  guestBrowser = await chromium.launch({...launch,timeout:20_000});
+  hostServer=await chromium.launchServer({...launch,timeout:20_000});trackServer('host',hostServer);
+  hostBrowser=await chromium.connect(hostServer.wsEndpoint(),{timeout:20_000});
+  guestServer=await chromium.launchServer({...launch,timeout:20_000});trackServer('guest',guestServer);
+  guestBrowser=await chromium.connect(guestServer.wsEndpoint(),{timeout:20_000});
   report.chrome = hostBrowser.version();
   makePage = async context=>{
     const page = await context.newPage();
@@ -450,13 +475,17 @@ try {
     report.passed = false;
   }
   begin('close the test browser processes and coordinator');
+  const contextAudit=[];
   try {
-    await finishClose('Contexts',()=>Promise.all([hostBrowser,guestBrowser].flatMap(browser=>browser?.contexts()??[]).map(context=>context.close())),30_000);
+    const work=[['host',hostBrowser],['guest',guestBrowser]].flatMap(([label,browser])=>(browser?.contexts()??[]).map(context=>{const item={browser:label,startedAt:Date.now()};contextAudit.push(item);return context.close().then(()=>{item.resolvedAt=Date.now()},error=>{item.failedAt=Date.now();throw error})}));
+    await finishClose('Contexts',()=>Promise.all(work),30_000);
   } catch (error) {
     report.teardownFailure = safeFailure(error);report.passed = false;
   }
+  report.contextCloseAudit=contextAudit;
   try {
-    await finishClose('Chrome',()=>Promise.all([hostBrowser?.close(),guestBrowser?.close()]),30_000);
+    const outcomes=await Promise.allSettled([closeServer('host',hostServer),closeServer('guest',guestServer)]);
+    const failure=outcomes.find(value=>value.status==='rejected');if(failure)throw failure.reason;
   } catch (error) {
     report.teardownFailure = safeFailure(error);report.passed = false;
   }
@@ -466,6 +495,7 @@ try {
   } catch (error) {
     report.teardownFailure = safeFailure(error);report.passed = false;
   }
+  report.closeAudit=closeAudit;
   await new Promise(resolve=>process.stdout.write(JSON.stringify(report)+'\n',resolve));
   process.exit(report.passed ? 0 : 1);
 }

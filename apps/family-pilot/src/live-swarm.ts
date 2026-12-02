@@ -33,6 +33,8 @@ export type LiveSwarm={
   want(fragment:LiveFragment):void;
   /** Stop caring about fragments before this one: they have played, or the viewer skipped ahead. */
   dropBelow(sequence:number,keepInit?:boolean):void;
+  /** Keep at most one running attempt for the selected fragment. */
+  focus(id:string):void;
   /** Call when holders change. */
   wake():void;
   close():void;
@@ -224,6 +226,14 @@ export function createLiveSwarm<T>(o:LiveSwarmOptions<T>):LiveSwarm{
         wanted.delete(id);wantedAt.delete(id);
         for(const attempt of [...(flights.get(id)??[])])attempt.controller.abort();
       }
+      wake();
+    },
+    focus(id){
+      let keep:Attempt|undefined;
+      for(const attempt of flights.get(id)??[]){
+        if(!attempt.controller.signal.aborted&&(!keep||attempt.flowing))keep=attempt;
+      }
+      for(const flight of flights.values())for(const attempt of flight)if(attempt!==keep)attempt.controller.abort();
       wake();
     },
     wake,
