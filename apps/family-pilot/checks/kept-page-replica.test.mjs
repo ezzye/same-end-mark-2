@@ -419,6 +419,20 @@ test('a negotiated owner fills the missing asset of an already verified local pa
   assert.deepEqual(f.assetRequests.map(r=>r.peer),['a']);
 });
 
+test('a negotiated owner without an offer supplies a missing post from the verified current page',async t=>{
+  const f=await mediaPage(t,{savedPage:true,recognizeOwner:true,ownerAnnouncement:'missing',automaticAsset:()=>false});
+  await until(()=>f.store.readPost(f.roomId,'photo:1'));
+  assert.deepEqual(await f.store.readPost(f.roomId,'photo:1'),text('about the photo'));
+  assert.deepEqual(await f.reader.requestPost('photo:1'),text('about the photo'));
+});
+
+test('an owner without a replica handshake cannot supply a post without an offer',async t=>{
+  const f=await mediaPage(t,{savedPage:true,recognizeOwner:true,ownerAnnouncement:'missing',negotiateOwner:false,automaticAsset:()=>false});
+  await sleep(50);
+  assert.equal(await f.reader.requestPost('photo:1'),null);
+  assert.equal(await f.store.readPost(f.roomId,'photo:1'),null);
+});
+
 test('a current owner tried through its normal offer is not asked for the same missing part again in that pass',async t=>{
   const f=await mediaPage(t,{recognizeOwner:true,automaticAsset:entry=>entry.kind==='photo',
     missing:(hash,files)=>hash===files.photo[0].hash});

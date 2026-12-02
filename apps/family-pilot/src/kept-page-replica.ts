@@ -49,7 +49,7 @@ export function createKeptPageReplica(o:Options) {
   const readyOwner=(peer:string)=>peers.has(peer)&&willing.has(peer)&&o.isOwnerPeer?.(peer)===true;
   const ownerSupplier=()=>[...peers].find(readyOwner);
   const canPull=(peer:string,h:string,target:Target)=>live()&&o.canReceive()&&cachedHead?.hash===h&&peers.has(peer)&&
-    (offers.get(peer)===h||target.kind==='asset'&&readyOwner(peer));
+    (offers.get(peer)===h||target.kind!=='manifest'&&readyOwner(peer));
   // The channel also carries foreground requests, replies and presence messages.
   // Leave headroom under its 64-message receive window when copying a long page on a LAN.
   async function backgroundSlot(peer:string){
@@ -336,6 +336,10 @@ export function createKeptPageReplica(o:Options) {
   function suppliers(hash:string){
     return [...offers].filter(([peer,h])=>peers.has(peer)&&h===hash).map(([peer])=>peer);
   }
+  function contentSuppliers(hash:string){
+    const offered=suppliers(hash),owner=ownerSupplier();
+    return owner&&!offered.includes(owner)?[...offered,owner]:offered;
+  }
   async function fetchPageAssets<T>(request:SwarmOptions<T>){
     // An offer means the peer has the current signed page, not each asset.
     // Keep the usual order and parallelism, then try the authenticated owner
@@ -382,7 +386,7 @@ export function createKeptPageReplica(o:Options) {
       if(!current()||!pinned&&!free)return;
       if(held.has(entry.hash))continue;
       const allowed=()=>current()&&wants(entry);
-      for(const peer of suppliers(page.hash)){
+      for(const peer of contentSuppliers(page.hash)){
         const sizeKey=JSON.stringify([peer,entry.hash]);
         if(!allowed()||slow.has(peer)||!pinned&&(oversized.get(sizeKey)??0)>free)continue;
         try{
@@ -502,9 +506,7 @@ export function createKeptPageReplica(o:Options) {
     const local=await (target.kind==='asset'?o.store.readAsset(o.roomId,hash):o.store.readPost(o.roomId,target.key));
     if(!mayRead())return null;
     if(local)return local;
-    const offered=suppliers(page.hash),owner=target.kind==='asset'?ownerSupplier():undefined;
-    const candidates=owner&&!offered.includes(owner)?[...offered,owner]:offered;
-    for(const peer of candidates){
+    for(const peer of contentSuppliers(page.hash)){
       if(!mayRead())return null;
       try{const received=await receiveContent(peer,page,target,hash);return mayRead()?received:null;}
       catch{/* Try another current peer. */}
