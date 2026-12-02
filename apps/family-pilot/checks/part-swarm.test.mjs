@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {build} from 'esbuild';
-const bundled=await build({stdin:{contents:"export * from './src/part-swarm';",resolveDir:process.cwd()},bundle:true,platform:'node',format:'esm',write:false});
-const {fetchParts}=await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64'));
+const bundled=await build({stdin:{contents:"export * from './src/part-swarm'; export * from './src/live-object-bandwidth';",resolveDir:process.cwd()},bundle:true,platform:'node',format:'esm',write:false});
+const {fetchParts,createLiveObjectBandwidth}=await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64'));
 
 import {network} from './part-swarm-network.mjs';
 const names=n=>Array.from({length:n},(_,i)=>'p'+String(i).padStart(3,'0'));
@@ -202,4 +202,24 @@ test('a timeout on one part preserves a supplier that can complete a different p
   ]);
   w.calls[2].resolve('first bytes');w.calls[3].resolve('second bytes');
   assert.deepEqual([...(await work).parts],[['first','first bytes'],['second','second bytes']]);
+});
+
+test('the retained-parts watchdog leaves blocked sources alone during live demand, then times real waiting',async()=>{
+ const w=controlledLinks(['one','two']);
+ const bandwidth=createLiveObjectBandwidth(100,w.options.now);
+ const work=fetchParts({parts:['tail'],...w.options,now:bandwidth.clock});
+ await flush();
+ assert.deepEqual(w.calls.map(c=>c.peer),['one']);
+ const release=bandwidth.beginLive();
+ await w.advance(13000);
+ assert.deepEqual(w.calls.map(c=>c.peer),['one'],'a deliberate live wait spent neither the hedge nor the timeout');
+ assert.equal(w.calls[0].signal.aborted,false);
+ release();w.change(['one','two']);
+ await w.advance(4001);
+ assert.deepEqual(w.calls.map(c=>c.peer),['one','two']);
+ await w.advance(8000);
+ assert.equal(w.calls[0].signal.aborted,true,'real unserved time can still retire a supplier');
+ w.calls[0].reject(w.calls[0].signal.reason);
+ w.calls[1].resolve('signed part');
+ assert.equal((await work).parts.get('tail'),'signed part');
 });

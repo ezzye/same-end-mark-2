@@ -77,3 +77,24 @@ test('suspended transfers only retain their copied bytes under one engine budget
  right.release();
  bandwidth.close();
 });
+
+
+test('the bulk clock excludes overlapping live work only and restarts after genuine activity',()=>{
+ let wall=100;
+ const bandwidth=createLiveObjectBandwidth(100,()=>wall);
+ wall+=1000;
+ const first=bandwidth.beginLive();
+ wall+=15000;
+ const second=bandwidth.beginLive();
+ first();
+ wall+=45000;
+ assert.equal(bandwidth.clock(),1100);
+ second();
+ assert.equal(bandwidth.clock(),1100);
+ wall+=12000;
+ assert.equal(bandwidth.clock(),13100);
+ const ending=bandwidth.beginLive();
+ wall+=1000;bandwidth.close();
+ wall+=4000;ending();
+ assert.equal(bandwidth.clock(),17100);
+});

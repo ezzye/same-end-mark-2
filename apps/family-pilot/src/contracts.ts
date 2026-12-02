@@ -71,7 +71,10 @@ export interface PeerEngine {
   liveCompact?(peerId:string):boolean;
   handleSignal(peerId: string, data: unknown): Promise<void>;
   put(input: MediaInput): Promise<ObjectDescriptor>;
-  fetch(descriptor: ObjectDescriptor, suppliers: string[], signal?: AbortSignal, onProgress?: (progress:ObjectFetchProgress)=>void, resume?:ObjectResumeLease): Promise<Uint8Array>;
+  fetch(descriptor: ObjectDescriptor, suppliers: string[], signal?: AbortSignal, onProgress?: (progress:ObjectFetchProgress)=>void, resume?:ObjectResumeLease,
+    onVerifiedRemote?: (current:()=>boolean)=>void, renewAfterWait?:()=>Promise<void>): Promise<Uint8Array>;
+  /** Monotonic link time excluding deliberate live priority waits. */
+  bulkClock?:()=>number;
   /** Resolves when already-started piece digest work has actually settled. */
   whenDigestsSettled?():Promise<void>;
   has(infoHash: string): boolean;

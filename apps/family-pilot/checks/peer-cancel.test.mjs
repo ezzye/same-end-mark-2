@@ -34,7 +34,8 @@ async function fixture(onDelivery, rejectFirstOpen=false, isLiveReceiveHash){
 }
 for(const withClipLease of [false,true])test(`live picture pauses the same-link ${withClipLease?'selected clip':'kept object'} and it resumes from saved pieces during the cast`,async()=>{
  let liveHash;
- const f=await fixture(undefined,false,hash=>hash===liveHash);
+ const observations=[];
+ const f=await fixture(event=>observations.push(event),false,hash=>hash===liveHash);
  try{
   const liveBytes=new Uint8Array(9000).fill(251);
   const liveDescriptor=await f.writer.put({...f.d,sequence:2,bytes:liveBytes});
@@ -74,6 +75,8 @@ for(const withClipLease of [false,true])test(`live picture pauses the same-link 
   assert.deepEqual(opens().map(m=>m.hash),[f.d.infoHash,liveHash,f.d.infoHash]);
   assert.deepEqual(requests(f.d.infoHash),[0,1,2,3],'the stored verified first piece was reused');
   assert.equal(progress.at(-1),f.bytes.length);
+  assert.equal(observations.filter(e=>e.expectedBytes===f.bytes.length).at(-1)?.kind,'cancelled','paused bulk cannot bias delivery rate');
+  assert.equal(observations.filter(e=>e.expectedBytes===liveBytes.length).at(-1)?.kind,'complete');
   assert.equal(f.pcs[1].closed,false);
  }finally{f.close();}
 });

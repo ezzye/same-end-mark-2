@@ -41,7 +41,8 @@ export interface ObjectPeerEngine<T extends ObjectTrack> {
  liveCompact(peerId:string):boolean;
  handleSignal(peerId: string, data: unknown): Promise<void>;
  put(input: WireInput<T>): Promise<WireDescriptor<T>>;
- fetch(descriptor: WireDescriptor<T>, suppliers: string[], signal?: AbortSignal, onProgress?: (progress:ObjectFetchProgress)=>void, resume?:ObjectResumeLease, onVerifiedRemote?: (current:()=>boolean)=>void): Promise<Uint8Array>;
+ fetch(descriptor: WireDescriptor<T>, suppliers: string[], signal?: AbortSignal, onProgress?: (progress:ObjectFetchProgress)=>void, resume?:ObjectResumeLease, onVerifiedRemote?: (current:()=>boolean)=>void, renewAfterWait?:()=>Promise<void>): Promise<Uint8Array>;
+ bulkClock?:()=>number;
  whenDigestsSettled():Promise<void>;
  has(infoHash: string): boolean;
  peek(infoHash: string): boolean;
@@ -562,7 +563,8 @@ export function createObjectPeerEngine<T extends ObjectTrack>(options: ObjectPee
    try{const message={op:'LIVE_HEAD',head};if(new TextEncoder().encode(JSON.stringify(message)).length>Math.min(LIVE_CONTROL_LIMIT,l.pc.sctp?.maxMessageSize||16384))return false;sendControl(l,message,()=>!closed&&links.get(id)===l&&!!l.liveCap&&!!options.liveControl?.allowed(id));return true}catch{return false}
   },
   async put(input){trace('put-start',{seq:input.sequence,bytes:input.bytes.length});if(closed)throw Error('engine closed');const bytes=new Uint8Array(input.bytes);if(!bytes.length||bytes.length>maxObject)throw Error('object too large or empty');const {info,hashes}=await getInfo(bytes);ensureOpen();const descriptor: WireDescriptor<T>={kind:input.kind,track:input.track,sequence:input.sequence,mediaStartMs:input.mediaStartMs,durationMs:input.durationMs,mime:input.mime,codecConfigId:input.codecConfigId,lengthBytes:bytes.length,infoHash:hex(await digest('SHA-1',info)),sha256:hex(await digest('SHA-256',bytes))};ensureOpen();validateDescriptor(descriptor);store({bytes,info,hashes,descriptor:Object.freeze({...descriptor}),touched:Date.now()});ensureOpen();trace('put-end',{seq:input.sequence,bytes:bytes.length});return Object.freeze(descriptor);},
-  async fetch(d,suppliers,signal,onProgress,resume,onVerifiedRemote){trace('fetch-start',{seq:d.sequence,bytes:d.lengthBytes});const reconnecting=()=>reconnectClosing&&!!signal?.aborted&&isClipReconnect(signal);const ensureFetchOpen=()=>{if(closed&&reconnecting())throw engineAbort();ensureOpen()};const checkResume=()=>{if(resume&&!signal?.aborted&&!resume.alive())throw Error('clip resume invalidated')};ensureFetchOpen();checkResume();validateDescriptor(d);if(signal?.aborted)throw engineAbort();const observation=delivery.start(d.lengthBytes);
+  bulkClock:receiveBandwidth?.clock,
+  async fetch(d,suppliers,signal,onProgress,resume,onVerifiedRemote,renewAfterWait){trace('fetch-start',{seq:d.sequence,bytes:d.lengthBytes});const reconnecting=()=>reconnectClosing&&!!signal?.aborted&&isClipReconnect(signal);const ensureFetchOpen=()=>{if(closed&&reconnecting())throw engineAbort();ensureOpen()};const checkResume=()=>{if(resume&&!signal?.aborted&&!resume.alive())throw Error('clip resume invalidated')};ensureFetchOpen();checkResume();validateDescriptor(d);if(signal?.aborted)throw engineAbort();const observation=delivery.start(d.lengthBytes);
    const live=!!receiveBandwidth&&options.isLiveReceiveHash?.(d.infoHash)===true;
    let checkpoint:BulkCheckpoint|undefined;
    const shouldYieldBulk=(slot:Slot)=>!live&&(receiveBandwidth?.needed()||slot.queue.some(job=>job.live));
@@ -571,7 +573,11 @@ export function createObjectPeerEngine<T extends ObjectTrack>(options: ObjectPee
     if(preserve&&!resume){checkpoint??=receiveBandwidth.checkpoint();preserve(checkpoint.put);}
     throw bulkYield;
    };
-   let releaseLive:(()=>void)|undefined,pausedOnce=false;
+   let releaseLive:(()=>void)|undefined,pausedOnce=false,needsRenewal=false;
+   const parked=()=>{
+    if(!pausedOnce)observation.cancel();
+    pausedOnce=true;needsRenewal=true;
+   };
    let fatalFetchError:unknown,independentFailure=false;const poison=()=>{independentFailure=true;try{resume?.invalidate?.()}catch{}};try{if(signal?.aborted)throw engineAbort();const own=resume?undefined:get(d.infoHash);if(own){try{await verify(own.bytes,d,own.hashes);ensureFetchOpen();checkResume();if(signal?.aborted)throw engineAbort();trace('fetch-end',{seq:d.sequence,bytes:own.bytes.length});observation.complete();return own.bytes.slice();}catch(e){if(!isEngineAbort(e))independentFailure=true;ensureFetchOpen();checkResume();if(signal?.aborted)throw engineAbort();fatalFetchError=e;count('integrityRejected');}}
    // Prefer links already ready at selection time; later readiness is not raced.
    const ordered=[...new Set(suppliers)],ready:string[]=[],waiting:string[]=[];
@@ -649,7 +655,7 @@ export function createObjectPeerEngine<T extends ObjectTrack>(options: ObjectPee
     },predicate=>until(predicate,l,t,signal,TIMEOUT,'piece'),()=>{ensureFetchOpen();checkResume();if(signal?.aborted)throw engineAbort();if(t.failed)throw t.failed;if(l.closed)throw l.closeCause ?? Error('peer closed');},initial,receiveBandwidth&&!live?(preserve,inflight)=>{
       if(inflight)return shouldYieldBulk(s);
       yieldBulk(s,preserve);
-    }:undefined);try{await verify(bytes,d,hashes);checkReceive();}catch(e){count('integrityRejected');throw e;}checkResume();await finish(l,s,t,signal);checkReceive();checkResume();ensureFetchOpen();checkResume();if(signal?.aborted)throw engineAbort();store({bytes:bytes.slice(),info:info!,hashes,descriptor:Object.freeze({...d}),touched:Date.now()});count('objectsVerified');report();ensureFetchOpen();checkResume();trace('fetch-end',{seq:d.sequence,bytes:bytes.length});if(rankSuppliers&&measuredBytes&&Number.isFinite(firstPiece))measurement.success(measuredBytes,performance.now()-measureStart,firstPiece-measureStart);observation.complete();if(onVerifiedRemote&&remoteAttempts===1&&!resume&&!pausedOnce&&pathPair&&l.pathMonitor&&selectedPairKey(l.pathMonitor)===pathPair&&links.get(id)===l&&!l.closed&&l.pathEpoch===pathEpoch){const pathCurrent=()=>!closed&&!l.closed&&links.get(id)===l&&l.pathEpoch===pathEpoch&&!!l.pathMonitor&&l.pc.sctp?.transport?.iceTransport===l.pathMonitor&&selectedPairKey(l.pathMonitor)===pathPair;try{onVerifiedRemote(pathCurrent)}catch{}}return bytes;}catch(e){
+    }:undefined);try{await verify(bytes,d,hashes);checkReceive();}catch(e){count('integrityRejected');throw e;}checkResume();await finish(l,s,t,signal);checkReceive();checkResume();ensureFetchOpen();checkResume();if(signal?.aborted)throw engineAbort();store({bytes:bytes.slice(),info:info!,hashes,descriptor:Object.freeze({...d}),touched:Date.now()});count('objectsVerified');report();ensureFetchOpen();checkResume();trace('fetch-end',{seq:d.sequence,bytes:bytes.length});if(rankSuppliers&&!pausedOnce&&measuredBytes&&Number.isFinite(firstPiece))measurement.success(measuredBytes,performance.now()-measureStart,firstPiece-measureStart);observation.complete();if(onVerifiedRemote&&remoteAttempts===1&&!resume&&!pausedOnce&&pathPair&&l.pathMonitor&&selectedPairKey(l.pathMonitor)===pathPair&&links.get(id)===l&&!l.closed&&l.pathEpoch===pathEpoch){const pathCurrent=()=>!closed&&!l.closed&&links.get(id)===l&&l.pathEpoch===pathEpoch&&!!l.pathMonitor&&l.pc.sctp?.transport?.iceTransport===l.pathMonitor&&selectedPairKey(l.pathMonitor)===pathPair;try{onVerifiedRemote(pathCurrent)}catch{}}return bytes;}catch(e){
     if(e===bulkYield){
       // Finish the previous ordered generation before another object uses it.
       try{await cancelTransfer(l,s,t);}
@@ -679,11 +685,19 @@ export function createObjectPeerEngine<T extends ObjectTrack>(options: ObjectPee
      stop(id,'cancel cleanup failed',l,t.failed);
     }else if(e instanceof PeerFetchUnavailable&&!t.ack&&t.failed===e){retire(s,t);}else{const cause=e instanceof Error?e:Error(String(e));failure(t,cause);stop(id,'transfer failed',l,cause);}throw e;}};
     for(;;){
-     if(!live&&receiveBandwidth?.needed())await receiveBandwidth.waitForHeadroom(signal);
+     if(!live&&receiveBandwidth?.needed()){
+      parked();await receiveBandwidth.waitForHeadroom(signal);
+     }
      ensureFetchOpen();checkResume();if(signal?.aborted)throw engineAbort();
      if(l.closed){last=l.closeCause??new PeerFetchUnavailable('peer closed');break;}
-     try{return await enqueue(s,task,signal,live);}
-     catch(e){if(e===bulkYield){pausedOnce=true;continue;}if(e instanceof PartialSupplierUnresponsive)throw e;if(rankSuppliers&&!signal?.aborted&&!l.closed&&links.get(id)===l&&e instanceof PeerFetchUnavailable)measurement.failure();if(resume&&!isEngineAbort(e)&&!(e instanceof PeerFetchUnavailable))resume.invalidate?.();if(!isEngineAbort(e)||(l.closed&&!(reconnecting()&&l.closeCause===reconnectShutdown))||(s.transfer?.failed&&!(reconnecting()&&s.transfer.failed===reconnectShutdown)))independentFailure=true;ensureFetchOpen();checkResume();if(signal?.aborted)throw engineAbort();last=e as Error;if(!(e instanceof PeerFetchUnavailable)&&fatalFetchError===undefined)fatalFetchError=e;break;}
+     try{
+      if(needsRenewal&&renewAfterWait){
+       await renewAfterWait();
+       needsRenewal=false;
+       if(receiveBandwidth?.needed())continue;
+      }
+      return await enqueue(s,task,signal,live);
+     }catch(e){if(e===bulkYield){parked();continue;}if(e instanceof PartialSupplierUnresponsive)throw e;if(rankSuppliers&&!signal?.aborted&&!l.closed&&links.get(id)===l&&e instanceof PeerFetchUnavailable)measurement.failure();if(resume&&!isEngineAbort(e)&&!(e instanceof PeerFetchUnavailable))resume.invalidate?.();if(!isEngineAbort(e)||(l.closed&&!(reconnecting()&&l.closeCause===reconnectShutdown))||(s.transfer?.failed&&!(reconnecting()&&s.transfer.failed===reconnectShutdown)))independentFailure=true;ensureFetchOpen();checkResume();if(signal?.aborted)throw engineAbort();last=e as Error;if(!(e instanceof PeerFetchUnavailable)&&fatalFetchError===undefined)fatalFetchError=e;break;}
     }
    }
    throw fatalFetchError ?? last;}catch(error){if(isEngineAbort(error)&&signal?.aborted&&!independentFailure&&!fatalFetchError&&!digestTasks.size)markCleanPeerFetchAbort(error as object);if(isEngineAbort(error)&&signal?.aborted&&!independentFailure&&!fatalFetchError&&(isAudioSafetyHold(signal)||isClipReconnect(signal)||isAutomaticClipTimeout(signal)||isManualClipStall(signal)))markClipResumableError(error as object);if(isEngineAbort(error)&&signal?.aborted&&isAudioSafetyHold(signal)&&!independentFailure&&!fatalFetchError){if(digestTasks.size)void drainDigests().then(()=>{if(independentFailure||fatalFetchError)observation.fail();else observation.cancel()});else observation.cancel()}else observation.fail();throw error;}finally{releaseLive?.();checkpoint?.release();}},

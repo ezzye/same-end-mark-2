@@ -25,7 +25,8 @@ async function room(t,names,holders,options={}){
     stores[id]=createMemoryKeptPageStore();
     const engine={
       async put(input){const {bytes,...rest}=input,h=hash(bytes,'sha1'),d={...rest,infoHash:h,sha256:hash(bytes),lengthBytes:bytes.length};cache.set(id+h,{descriptor:d,bytes});return d;},
-      async fetch(d,[from],signal){
+      async fetch(d,[from],signal,_progress,_resume,_observe,renewAfterWait){
+        await options.resume?.({id,from,d,renewAfterWait,replicas});
         if(d.lengthBytes>PART/2)started.push(from);
         // Each holder uploads one part at a time, as one data channel does.
         const turn=(uploads.get(from)??Promise.resolve()).then(()=>sleep(d.lengthBytes>PART/2?PART_MS:1));
@@ -201,4 +202,29 @@ test('automatic copy completes parallel parts when the last two parts exactly fi
   await r.replicas.new.refresh();
   await until(async()=>(await r.stores.new.heldContent(r.roomId,[first,last])).size===2);
   assert.equal((await r.stores.new.status()).freeBytes,0);
+});
+
+
+test('an object request paused beyond its old grant obtains a fresh grant for the same part',async t=>{
+ const realNow=Date.now;
+ let wallOffset=0,expectedHash,renewed=false,selectedGets=0;
+ Date.now=()=>realNow()+wallOffset;
+ t.after(()=>{Date.now=realNow;});
+ const r=await room(t,['sharer','reader'],[],{partSizes:clipAfterStop,
+  wire(from,to,m){if(from==='reader'&&to==='sharer'&&m.op==='get'&&m.t.kind==='asset'&&m.t.key===expectedHash)selectedGets++;},
+  async resume({id,from,d,renewAfterWait,replicas}){
+   if(id!=='reader'||!expectedHash||d.lengthBytes<59_825||renewed)return;
+   assert(replicas[from].canServeHash(d.infoHash,id));
+   wallOffset+=31_000;
+   assert.equal(replicas[from].canServeHash(d.infoHash,id),false,'the old capability really expires');
+   await renewAfterWait();
+   assert(replicas[from].canServeHash(d.infoHash,id),'ordinary same-object Get grants a new bounded capability');
+   renewed=true;
+  }});
+ r.meet('sharer','reader');
+ await until(()=>r.replicas.reader.reachable());
+ expectedHash=r.hashes.at(-1);
+ assert.deepEqual(await r.replicas.reader.requestAsset(expectedHash),r.parts.at(-1));
+ assert.equal(renewed,true);
+ assert.equal(selectedGets,2);
 });

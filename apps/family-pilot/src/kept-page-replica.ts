@@ -16,6 +16,7 @@ type Grant={peer:string;head:string;target:Target;index:number;descriptor:Object
 const type='kept-page/1',epochHash=(v:unknown):v is string=>typeof v==='string'&&/^[0-9a-f]{64}$/.test(v);
 const enc=new TextEncoder(),dec=new TextDecoder('utf-8',{fatal:true});
 const ASSET_HINT_BATCH=24, ASSET_HINTS_PER_PEER=128, ASSET_HINT_INTERVAL_MS=150;
+const GRANT_MS=30_000, GRANT_REFRESH_MARGIN_MS=5_000;
 function rotateClipParts(parts:readonly string[],peer:string){
   if(parts.length<2||!peer)return parts;
   let salt=0x811c9dc5;
@@ -188,7 +189,7 @@ export function createKeptPageReplica(o:Options) {
       if(!isCurrentHead(page)||!o.canServe()||!peers.has(peer))return;
       revokeExpired();
       if(grants.size>=256)grants.delete(grants.keys().next().value!);
-      grants.set(grantKey(d.infoHash,peer),{peer,head:h,target:t,index:i,descriptor:d,until:Date.now()+30_000});
+      grants.set(grantKey(d.infoHash,peer),{peer,head:h,target:t,index:i,descriptor:d,until:Date.now()+GRANT_MS});
       send(peer,{op:'object',id,size,d});
     }catch{send(peer,{op:'unavailable',id});}
     finally{const left=(busy.get(peer)??1)-1;if(left)busy.set(peer,left);else busy.delete(peer);}
@@ -215,6 +216,7 @@ export function createKeptPageReplica(o:Options) {
         if(!automatic.allowed())throw Error('Background transfer stopped');
       }
       if(!canPull(peer,h,t))throw Error('Page transfer stopped');
+      let askedAt=Date.now();
       const {d,size}=await ask(peer,h,t,i,stop);
       stop?.throwIfAborted();
       if(cachedHead?.hash!==h)throw Error('Page revision changed');
@@ -230,7 +232,17 @@ export function createKeptPageReplica(o:Options) {
       let transfer=transfers.get(peer);
       if(!transfer){transfer={head:h,controller:new AbortController()};transfers.set(peer,transfer);}
       const signal=stop?AbortSignal.any([stop,transfer.controller.signal]):transfer.controller.signal;
-      const received=await o.engine.fetch(d,[peer],signal);
+      const received=await o.engine.fetch(d,[peer],signal,undefined,undefined,undefined,async()=>{
+        if(Date.now()-askedAt<GRANT_MS-GRANT_REFRESH_MARGIN_MS)return;
+        signal.throwIfAborted();
+        if(!canPull(peer,h,t)||automatic&&!automatic.allowed())throw Error('Page transfer stopped');
+        askedAt=Date.now();
+        // Request a new ordinary grant for the same verified target. This
+        // never changes the old grant's expiry or accepts a replacement part.
+        const next=await ask(peer,h,t,i,signal);
+        if(!validDescriptor(next.d,i)||next.size!==size||next.d.infoHash!==d.infoHash||
+          next.d.sha256!==d.sha256||next.d.lengthBytes!==d.lengthBytes)throw Error('Kept object changed');
+      });
       signal.throwIfAborted();
       if(!canPull(peer,h,t))throw Error('Page transfer stopped');
       const bytes=unseal(received,scope);
@@ -310,7 +322,8 @@ export function createKeptPageReplica(o:Options) {
     // Keep the usual order and parallelism, then try the authenticated owner
     // for missing assets that pass did not ask it for.
     const ownerAttempts=new Map<string,Set<string>>();
-    const first=await fetchParts({...request,fetch(peer,hash,signal,receiving){
+    const now=o.engine.bulkClock;
+    const first=await fetchParts({now,...request,fetch(peer,hash,signal,receiving){
       if(readyOwner(peer)){
         let attempted=ownerAttempts.get(peer);
         if(!attempted){attempted=new Set();ownerAttempts.set(peer,attempted);}
@@ -323,7 +336,7 @@ export function createKeptPageReplica(o:Options) {
     const attempted=ownerAttempts.get(owner);
     const fallback=first.missing.filter(hash=>!attempted?.has(hash));
     if(!fallback.length)return first;
-    const last=await fetchParts({...request,parts:fallback,suppliers:()=>readyOwner(owner)?[owner]:[]});
+    const last=await fetchParts({now,...request,parts:fallback,suppliers:()=>readyOwner(owner)?[owner]:[]});
     for(const [hash,bytes] of last.parts)first.parts.set(hash,bytes);
     return {parts:first.parts,missing:first.missing.filter(hash=>!first.parts.has(hash))};
   }

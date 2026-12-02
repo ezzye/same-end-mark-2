@@ -11,7 +11,7 @@ type Mode='pictures'|'highlights';
 type ReplayCue={id:string;clipId:string;issuedAtMs:number;expiresAtMs:number};
 type Request={id:string; action:'get'|'play'|'auto'|'preview'; replay?:ReplayCue; presentation?:ReplayCue; focused?:boolean; resumable?:boolean; continuation?:VideoContinuation;transfer?:ClipCard;fallbackEligible?:boolean;fallbackTried?:boolean;originalFallback?:{signature:string;completeOnly:boolean};adoptedReplay?:boolean;recoveryStage?:1|2;failureReported?:boolean;selectionSignature?:string};
 type BookmarkPlay={id:string;timer?:ReturnType<typeof setTimeout>;valid:()=>boolean};
-type Context={/** Viewer's own choice of which posts may be prepared without being asked for. Manual Get and Play never consult it. */automatic?:(card:ClipCard)=>boolean;/** True for a clip of one of the programme's most valuable moments: it is prepared ahead of routine clips. */priority?:(card:ClipCard)=>boolean;waitForPosition?:()=>Promise<unknown>|undefined;waitForBookmark?:()=>Promise<unknown>|undefined;progressive?:()=>boolean;onRetainedPausedReconnect?:()=>void;downloadVerifiedLocal?:(postId:string,assetId:string,signal:AbortSignal)=>Promise<Uint8Array[]>;viewingPosition?:(post:string,asset:string,duration:number,expires:number,time?:number|null)=>number|undefined;prepareOnly?:boolean;clickOnly?:boolean;localPlaybackCurrent?:()=>boolean;canContinueLocal?:()=>boolean;canStageAsset?:(id:string)=>boolean;fallbackChild?:(id:string)=>ClipCard|{waitMs:number}|undefined;recoveryChild?:(id:string,failed:ClipCard,localOnly:boolean)=>ClipCard|undefined;canRecoverPlayback?:()=>boolean;canResumeAsset?:(id:string)=>boolean;availableMoment?:(parentId:string)=>number;representation?:(parentId:string,automatic:boolean)=>ClipCard|{waitMs:number}|undefined;bookmarkedLocal?:(parent:ClipCard,sessionBookmark?:string)=>ClipCard|undefined;representationCurrent?:(parentId:string,transfer:ClipCard)=>boolean;localRepresentationByHash?:(parentId:string,hash:string)=>ClipCard|undefined;canResume?:(id:string)=>boolean;discardResume?:(id?:string)=>void;retainResumeFor?:(id:string)=>void;cards:()=>ClipCard[]; has:(id:string)=>boolean; available:(id:string)=>number; download:(id:string,signal:AbortSignal,onProgress?:(progress:ClipProgress)=>void,localOnly?:boolean,options?:ClipDownloadOptions)=>Promise<Uint8Array[]>; delivery?:()=>AdaptiveDeliveryPolicy; current:()=>boolean; busy?:()=>boolean; beforeClear?:()=>void; layoutAutomaticEnd?:(change:()=>void)=>void; beforeAutomaticPlay?:()=>boolean; onAutomaticEnd?:()=>void; onReplayAccepted?:()=>void; onPlaybackStart?:()=>void;playbackFailed?:(clipId:string,reason:'decode'|'transfer'|'unsupported'|'blocked')=>void; programmeSelect?:(id:string,action:'play'|'skip')=>void; programmeReady?:(id:string,origin:'auto'|'manual',proof:ClipReadyProof)=>number|undefined|void; programmeClear?:(token:number)=>void; programmeEnd?:(id:string,reason:'ended'|'error')=>void; programmePause?:()=>boolean; programmeResume?:()=>void; video:HTMLVideoElement; status:(text:string)=>void; transfer:(text:string)=>void; changed:()=>void; now?:()=>number; monotonic?:()=>number};
+type Context={/** Viewer's own choice of which posts may be prepared without being asked for. Manual Get and Play never consult it. */automatic?:(card:ClipCard)=>boolean;/** True for a clip of one of the programme's most valuable moments: it is prepared ahead of routine clips. */priority?:(card:ClipCard)=>boolean;waitForPosition?:()=>Promise<unknown>|undefined;waitForBookmark?:()=>Promise<unknown>|undefined;progressive?:()=>boolean;onRetainedPausedReconnect?:()=>void;downloadVerifiedLocal?:(postId:string,assetId:string,signal:AbortSignal)=>Promise<Uint8Array[]>;viewingPosition?:(post:string,asset:string,duration:number,expires:number,time?:number|null)=>number|undefined;prepareOnly?:boolean;clickOnly?:boolean;localPlaybackCurrent?:()=>boolean;canContinueLocal?:()=>boolean;canStageAsset?:(id:string)=>boolean;fallbackChild?:(id:string)=>ClipCard|{waitMs:number}|undefined;recoveryChild?:(id:string,failed:ClipCard,localOnly:boolean)=>ClipCard|undefined;canRecoverPlayback?:()=>boolean;canResumeAsset?:(id:string)=>boolean;availableMoment?:(parentId:string)=>number;representation?:(parentId:string,automatic:boolean)=>ClipCard|{waitMs:number}|undefined;bookmarkedLocal?:(parent:ClipCard,sessionBookmark?:string)=>ClipCard|undefined;representationCurrent?:(parentId:string,transfer:ClipCard)=>boolean;localRepresentationByHash?:(parentId:string,hash:string)=>ClipCard|undefined;canResume?:(id:string)=>boolean;discardResume?:(id?:string)=>void;retainResumeFor?:(id:string)=>void;cards:()=>ClipCard[]; has:(id:string)=>boolean; available:(id:string)=>number; download:(id:string,signal:AbortSignal,onProgress?:(progress:ClipProgress)=>void,localOnly?:boolean,options?:ClipDownloadOptions)=>Promise<Uint8Array[]>; delivery?:()=>AdaptiveDeliveryPolicy; bulkClock?:()=> (()=>number)|undefined; current:()=>boolean; busy?:()=>boolean; beforeClear?:()=>void; layoutAutomaticEnd?:(change:()=>void)=>void; beforeAutomaticPlay?:()=>boolean; onAutomaticEnd?:()=>void; onReplayAccepted?:()=>void; onPlaybackStart?:()=>void;playbackFailed?:(clipId:string,reason:'decode'|'transfer'|'unsupported'|'blocked')=>void; programmeSelect?:(id:string,action:'play'|'skip')=>void; programmeReady?:(id:string,origin:'auto'|'manual',proof:ClipReadyProof)=>number|undefined|void; programmeClear?:(token:number)=>void; programmeEnd?:(id:string,reason:'ended'|'error')=>void; programmePause?:()=>boolean; programmeResume?:()=>void; video:HTMLVideoElement; status:(text:string)=>void; transfer:(text:string)=>void; changed:()=>void; now?:()=>number; monotonic?:()=>number};
 const MIB=1024*1024;
 /** Container evidence only; native decoding and audible output are separate facts. */
 export type ClipReadyProof={durationSeconds:number;audioTrack:'supported'|'absent'|'unknown'};
@@ -421,6 +421,10 @@ export function createClipViewer(ctx:Context){
   }
   automaticWait=undefined;if(budgetTimer){clearTimeout(budgetTimer);budgetTimer=undefined}
   pending=undefined;request.transfer=asset;const abort=new AbortController(),stamp=epoch,start=clock(),signature=JSON.stringify(c);if(probeDeadlineAtMs!==undefined)probeTimeoutMs=Math.max(0,probeDeadlineAtMs-start.mono);if(probeMaxDeadlineAtMs!==undefined)probeMaxTimeoutMs=Math.max(0,probeMaxDeadlineAtMs-start.mono);const parentValid=()=>(expireAdoptedReplay(request),valid(stamp,c.clipId,abort.signal)&&(!request.selectionSignature||ctx.localPlaybackCurrent?.()!==false)&&(!request.replay||request.replay.expiresAtMs>now())&&JSON.stringify(card(c.clipId))===signature);const stillValid=()=>parentValid()&&representationValid();active={request,abort,local:wasLocal,reservationId};if(request.action==='get'&&ctx.clickOnly&&ctx.prepareOnly)ctx.retainResumeFor?.(request.id);notify();
+  const bulkNow=wasLocal?undefined:ctx.bulkClock?.();
+  const bulkStarted=bulkNow?.()??0;
+  let usefulProgressAt=bulkStarted;
+  const probeElapsed=()=>bulkNow&&probeDeadlineAtMs===undefined?bulkNow()-bulkStarted:elapsed(start);
   let timeout=false,timeoutReason:'idle'|'total'|'probe'|undefined,lastProgress=clock(),lastPeerProgress:ReturnType<typeof clock>|undefined,peerVerified=0,verified=0,idleGeneration=0,probeDeadlineMs=probeTimeoutMs;
   const queueOriginal=(completeOnly=false)=>{
    if(!parentValid()||pending||request.action==='play'&&(userPaused||blocked||ctx.canRecoverPlayback?.()===false))return false;
@@ -446,24 +450,38 @@ export function createClipViewer(ctx:Context){
    abort.abort();progressTransfer='';showTransfer();
    say(fallback?'Trying the original video…':'The video stopped arriving. Try again when a participant has a copy.');notify()
   };
-  const armIdle=()=>{if(!active||active.abort!==abort)return;clearTimeout(active.idleTimer);const timerGeneration=++idleGeneration;active.idleTimer=setTimeout(()=>{if(timerGeneration!==idleGeneration)return;if(request.action==='auto')timedOut('idle');else manualStalled()},request.action==='auto'?45000:MANUAL_STALL_MS)};active.rearm=()=>{lastProgress=clock();armIdle()};
+  const idleElapsed=()=>bulkNow?bulkNow()-usefulProgressAt:elapsed(lastProgress);
+  const armIdle=()=>{
+   if(active?.abort!==abort)return;
+   clearTimeout(active.idleTimer);
+   const timerGeneration=++idleGeneration,limit=request.action==='auto'?45000:MANUAL_STALL_MS;
+   const expire=()=>{
+    if(timerGeneration!==idleGeneration||active?.abort!==abort)return;
+    const remaining=bulkNow?limit-idleElapsed():0;
+    if(remaining>0&&!abort.signal.aborted){active.idleTimer=setTimeout(expire,remaining);return;}
+    if(request.action==='auto')timedOut('idle');else manualStalled();
+   };
+   active.idleTimer=setTimeout(expire,limit);
+  };
+  active.rearm=()=>{lastProgress=clock();if(bulkNow)usefulProgressAt=bulkNow();armIdle()};
   const extendProbe=()=>{
    // A signed smaller copy may be little larger than the original 256 KiB
    // evidence floor. Require its real quarter-progress (and at least one
    // verified piece); retain the existing original-copy rule and deadlines.
    const floor=asset.clipId===c.clipId?PROBE_MIN_BYTES:16384;
-   if(probeTimeoutMs===undefined||probeDeadlineMs!==probeTimeoutMs||elapsed(start)>=(probeMaxTimeoutMs??VIDEO_PROBE_MAX_MS)||!lastPeerProgress||elapsed(lastPeerProgress)>PROBE_RECENT_MS||peerVerified<Math.max(floor,Math.ceil(asset.totalBytes/4)))return false;
+   if(probeTimeoutMs===undefined||probeDeadlineMs!==probeTimeoutMs||probeElapsed()>=(probeMaxTimeoutMs??VIDEO_PROBE_MAX_MS)||!lastPeerProgress||elapsed(lastPeerProgress)>PROBE_RECENT_MS||peerVerified<Math.max(floor,Math.ceil(asset.totalBytes/4)))return false;
    probeDeadlineMs=probeMaxTimeoutMs??VIDEO_PROBE_MAX_MS;return true;
   };
   const probeExpired=()=>{
    if(request.action!=='auto'||!parentValid())return;
-   if(probeDeadlineMs!==undefined&&elapsed(start)>=probeDeadlineMs&&!extendProbe()){timedOut('probe');return}
-   if(active?.abort===abort)active.totalTimer=setTimeout(probeExpired,Math.max(1,(probeDeadlineMs??300000)-elapsed(start)));
+   if(elapsed(start)>=300000){timedOut('total');return}
+   if(probeDeadlineMs!==undefined&&probeElapsed()>=probeDeadlineMs&&!extendProbe()){timedOut('probe');return}
+   if(active?.abort===abort)active.totalTimer=setTimeout(probeExpired,Math.max(1,Math.min((probeDeadlineMs??300000)-probeElapsed(),300000-elapsed(start))));
   };
   const deadlineExceeded=()=>{
-   if(probeDeadlineMs!==undefined&&elapsed(start)>=probeDeadlineMs&&!extendProbe()){timedOut('probe');return true}
+   if(probeDeadlineMs!==undefined&&probeElapsed()>=probeDeadlineMs&&!extendProbe()){timedOut('probe');return true}
    if(elapsed(start)>=300000){timedOut('total');return true}
-   if(elapsed(lastProgress)>=45000){timedOut('idle');return true}
+   if(idleElapsed()>=45000){timedOut('idle');return true}
    return false;
   };
   if(request.action!=='auto')armIdle();
@@ -471,8 +489,8 @@ export function createClipViewer(ctx:Context){
   const armExpiry=()=>{if(!active||active.abort!==abort)return;active.expiryTimer=setTimeout(()=>{if(active?.abort!==abort||stamp!==epoch||abort.signal.aborted)return;if(c.expiresAtMs>now()&&(!request.replay||request.replay.expiresAtMs>now())){armExpiry();return}abort.abort();progressTransfer='';showTransfer();say('Clip or replay expired before retrieval finished.')},Math.max(0,Math.min(c.expiresAtMs,request.replay?.expiresAtMs??c.expiresAtMs)-now()))};armExpiry();
   const progress=(p:ClipProgress)=>{if(!stillValid()||p.clipId!==asset.clipId||p.totalBytes!==asset.totalBytes||!Number.isSafeInteger(p.verifiedBytes)||p.verifiedBytes<=verified||p.verifiedBytes>asset.totalBytes||(p.source!=='peer'&&p.source!=='local'))return;
    if(request.action==='auto'&&deadlineExceeded())return;
-   if(request.action!=='auto'&&elapsed(lastProgress)>=MANUAL_STALL_MS){manualStalled();return}
-   const earlier=verified;verified=p.verifiedBytes;if(request.action==='auto'&&p.source==='peer')request.resumable=true;lastProgress=clock();const remote=p.remoteVerifiedBytes;
+   if(request.action!=='auto'&&idleElapsed()>=MANUAL_STALL_MS){manualStalled();return}
+   const earlier=verified;verified=p.verifiedBytes;if(request.action==='auto'&&p.source==='peer')request.resumable=true;lastProgress=clock();if(bulkNow)usefulProgressAt=bulkNow();const remote=p.remoteVerifiedBytes;
    // Count verified peer payload progress. Protocol overhead and rejected bytes are excluded.
    if(p.source==='peer'){const fromPeers=typeof remote==='number'&&Number.isSafeInteger(remote)?(remote>peerVerified&&remote<=verified?remote-peerVerified:0):verified-earlier;if(request.action==='auto')peerBytes.automatic+=fromPeers;else peerBytes.manual+=fromPeers}
    if(p.source==='peer'&&typeof remote==='number'&&Number.isSafeInteger(remote)&&remote>peerVerified&&remote<=verified){peerVerified=remote;lastPeerProgress=lastProgress;}progressTransfer=`${p.source==='local'?'Local clip ready':'Piece hashes checked; whole clip verification pending'}: ${(verified/MIB).toFixed(2)} of ${(asset.totalBytes/MIB).toFixed(2)} MiB.`;showTransfer();if(active?.abort===abort){active.fraction=Math.min(1,verified/asset.totalBytes);if(request.action!=='auto')notify()}armIdle();

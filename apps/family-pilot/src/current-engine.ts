@@ -1,6 +1,6 @@
 import type {PeerEngine} from './contracts';
 
-export type ObjectEngine=Pick<PeerEngine,'put'|'fetch'>;
+export type ObjectEngine=Pick<PeerEngine,'put'|'fetch'|'bulkClock'>;
 
 /**
  * Object transfer through whichever peer engine the room has now. A room replaces its engine when it reconnects, so
@@ -13,6 +13,7 @@ export function currentEngine(read:()=>PeerEngine|undefined):ObjectEngine {
     return now;
   };
   return {
+    get bulkClock(){return read()?.bulkClock;},
     put:input=>engine().put(input),
     fetch:(...request)=>engine().fetch(...request),
   };
