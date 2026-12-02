@@ -59,6 +59,11 @@ export interface ObjectResumeLease {
 }
 /** Piece hashes are verified; the complete object is not verified until fetch resolves. */
 export type ObjectFetchProgress = {verifiedBytes:number; totalBytes:number; remoteVerifiedBytes?:number};
+/** Receiver policy supplied by the current authenticated kept-page request. */
+export interface KeptPageFetchPolicy {
+  expectedManifest?: boolean;
+  renewAfterWait?(): Promise<void>;
+}
 export interface PeerEngine {
   connect(peerId: string, initiator: boolean): Promise<void>;
   sendChat(peerId:string,raw:string,current?:()=>boolean): boolean;
@@ -72,9 +77,10 @@ export interface PeerEngine {
   handleSignal(peerId: string, data: unknown): Promise<void>;
   put(input: MediaInput): Promise<ObjectDescriptor>;
   fetch(descriptor: ObjectDescriptor, suppliers: string[], signal?: AbortSignal, onProgress?: (progress:ObjectFetchProgress)=>void, resume?:ObjectResumeLease,
-    onVerifiedRemote?: (current:()=>boolean)=>void, renewAfterWait?:()=>Promise<void>, expectedKeptManifest?:true): Promise<Uint8Array>;
+    onVerifiedRemote?: (current:()=>boolean)=>void, keptPage?:KeptPageFetchPolicy): Promise<Uint8Array>;
   /** Monotonic link time excluding deliberate live priority waits. */
   bulkClock?:()=>number;
+  setLiveObjectHeadroom?(available:boolean):void;
   /** Resolves when already-started piece digest work has actually settled. */
   whenDigestsSettled?():Promise<void>;
   has(infoHash: string): boolean;

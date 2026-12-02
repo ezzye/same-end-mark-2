@@ -11,9 +11,17 @@ export type BulkCheckpoint={
 export function createLiveObjectBandwidth(checkpointLimit:number,now=()=>performance.now()){
   const waiting=new Set<()=>void>();
   let activeLive=0,closed=false,retainedBytes=0,liveSince=0,liveWait=0;
+  let headroom=false;
+  const needsSharedLink=()=>activeLive>0&&!headroom;
   const wake=()=>{for(const done of waiting)done();};
   return {
-    needed:()=>activeLive>0,
+    needed:needsSharedLink,
+    hasHeadroom:()=>headroom,
+    setHeadroom(available:boolean){
+      if(headroom===available)return;
+      headroom=available;
+      if(available)wake();
+    },
     clock:()=>((!closed&&activeLive)?liveSince:now())-liveWait,
     beginLive(){
       if(activeLive++===0)liveSince=now();
@@ -25,7 +33,7 @@ export function createLiveObjectBandwidth(checkpointLimit:number,now=()=>perform
       };
     },
     async waitForHeadroom(signal?:AbortSignal){
-      while(activeLive&&!signal?.aborted&&!closed){
+      while(needsSharedLink()&&!signal?.aborted&&!closed){
         await new Promise<void>(resolve=>{
           const done=()=>{waiting.delete(done);signal?.removeEventListener('abort',done);resolve();};
           waiting.add(done);signal?.addEventListener('abort',done,{once:true});

@@ -71,7 +71,7 @@ test('a single-piece signed index may use an idle relay while its own link and o
   const picture=f.reader.fetch(first,['b']);picture.catch(()=>{});
   await until(f.hasAck);f.ack();await until(f.hasBlock);
   const morePicture=f.reader.fetch(second,['b']);morePicture.catch(()=>{});
-  const expected=(d,id)=>f.reader.fetch(d,[id],undefined,undefined,undefined,undefined,undefined,true);
+  const expected=(d,id)=>f.reader.fetch(d,[id],undefined,undefined,undefined,undefined,{expectedManifest:true});
   const page=expected(index,'c');page.catch(()=>{});
   const same=expected(onLiveLink,'b'),large=expected(oversized,'c'),photo=f.reader.fetch(ordinary,['c']);
   for(const pending of [same,large,photo])pending.catch(()=>{});
@@ -114,7 +114,7 @@ test('a signed picture job arriving during manifest META opens first and the sam
    // Queue actual signed video ahead before the original META response is delivered.
    picture=f.reader.fetch(video,['b']);picture.catch(()=>{});
   });
-  const request=f.reader.fetch(index,['b'],undefined,undefined,undefined,undefined,undefined,true);request.catch(()=>{});
+  const request=f.reader.fetch(index,['b'],undefined,undefined,undefined,undefined,{expectedManifest:true});request.catch(()=>{});
   await until(f.hasAck);
   const frames=()=>f.pcs[1].channels.find(c=>c.label==='control').sent.map(JSON.parse);
   const opens=()=>frames().filter(m=>m.op==='OPEN').map(m=>m.hash);

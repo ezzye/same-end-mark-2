@@ -25,8 +25,8 @@ async function room(t,names,holders,options={}){
     stores[id]=createMemoryKeptPageStore();
     const engine={
       async put(input){const {bytes,...rest}=input,h=hash(bytes,'sha1'),d={...rest,infoHash:h,sha256:hash(bytes),lengthBytes:bytes.length};cache.set(id+h,{descriptor:d,bytes});return d;},
-      async fetch(d,[from],signal,_progress,_resume,_observe,renewAfterWait){
-        await options.resume?.({id,from,d,renewAfterWait,replicas});
+      async fetch(d,[from],signal,_progress,_resume,_observe,keptPage){
+        await options.resume?.({id,from,d,renewAfterWait:keptPage?.renewAfterWait,replicas});
         if(d.lengthBytes>PART/2)started.push(from);
         // Each holder uploads one part at a time, as one data channel does.
         const turn=(uploads.get(from)??Promise.resolve()).then(()=>sleep(d.lengthBytes>PART/2?PART_MS:1));

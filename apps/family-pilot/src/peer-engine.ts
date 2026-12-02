@@ -23,7 +23,7 @@ import 'core-js-typed-arrays/modules/es.uint8-array.from-hex.js';
 import Wire from 'bittorrent-protocol';
 // @ts-ignore packages ship JavaScript without TypeScript declarations
 import bencode from 'bencode';
-import type {MediaInput, ObjectDescriptor, ObjectFetchProgress, ObjectResumeLease, PeerEngine, PeerOptions} from './contracts';
+import type {MediaInput, ObjectDescriptor, ObjectFetchProgress, ObjectResumeLease, KeptPageFetchPolicy, PeerEngine, PeerOptions} from './contracts';
 
 /** The wire protocol moves immutable objects; each instance owns exactly one media track. */
 export type ObjectTrack = 'muxed' | 'audio';
@@ -41,8 +41,9 @@ export interface ObjectPeerEngine<T extends ObjectTrack> {
  liveCompact(peerId:string):boolean;
  handleSignal(peerId: string, data: unknown): Promise<void>;
  put(input: WireInput<T>): Promise<WireDescriptor<T>>;
- fetch(descriptor: WireDescriptor<T>, suppliers: string[], signal?: AbortSignal, onProgress?: (progress:ObjectFetchProgress)=>void, resume?:ObjectResumeLease, onVerifiedRemote?: (current:()=>boolean)=>void, renewAfterWait?:()=>Promise<void>, expectedKeptManifest?:true): Promise<Uint8Array>;
+ fetch(descriptor: WireDescriptor<T>, suppliers: string[], signal?: AbortSignal, onProgress?: (progress:ObjectFetchProgress)=>void, resume?:ObjectResumeLease, onVerifiedRemote?: (current:()=>boolean)=>void, keptPage?:KeptPageFetchPolicy): Promise<Uint8Array>;
  bulkClock?:()=>number;
+  setLiveObjectHeadroom?(available:boolean):void;
  whenDigestsSettled():Promise<void>;
  has(infoHash: string): boolean;
  peek(infoHash: string): boolean;
@@ -564,12 +565,13 @@ export function createObjectPeerEngine<T extends ObjectTrack>(options: ObjectPee
   },
   async put(input){trace('put-start',{seq:input.sequence,bytes:input.bytes.length});if(closed)throw Error('engine closed');const bytes=new Uint8Array(input.bytes);if(!bytes.length||bytes.length>maxObject)throw Error('object too large or empty');const {info,hashes}=await getInfo(bytes);ensureOpen();const descriptor: WireDescriptor<T>={kind:input.kind,track:input.track,sequence:input.sequence,mediaStartMs:input.mediaStartMs,durationMs:input.durationMs,mime:input.mime,codecConfigId:input.codecConfigId,lengthBytes:bytes.length,infoHash:hex(await digest('SHA-1',info)),sha256:hex(await digest('SHA-256',bytes))};ensureOpen();validateDescriptor(descriptor);store({bytes,info,hashes,descriptor:Object.freeze({...descriptor}),touched:Date.now()});ensureOpen();trace('put-end',{seq:input.sequence,bytes:bytes.length});return Object.freeze(descriptor);},
   bulkClock:receiveBandwidth?.clock,
-  async fetch(d,suppliers,signal,onProgress,resume,onVerifiedRemote,renewAfterWait,expectedKeptManifest){trace('fetch-start',{seq:d.sequence,bytes:d.lengthBytes});const reconnecting=()=>reconnectClosing&&!!signal?.aborted&&isClipReconnect(signal);const ensureFetchOpen=()=>{if(closed&&reconnecting())throw engineAbort();ensureOpen()};const checkResume=()=>{if(resume&&!signal?.aborted&&!resume.alive())throw Error('clip resume invalidated')};ensureFetchOpen();checkResume();validateDescriptor(d);if(signal?.aborted)throw engineAbort();const observation=delivery.start(d.lengthBytes);
+  setLiveObjectHeadroom:available=>receiveBandwidth?.setHeadroom(available),
+  async fetch(d,suppliers,signal,onProgress,resume,onVerifiedRemote,keptPage){trace('fetch-start',{seq:d.sequence,bytes:d.lengthBytes});const reconnecting=()=>reconnectClosing&&!!signal?.aborted&&isClipReconnect(signal);const ensureFetchOpen=()=>{if(closed&&reconnecting())throw engineAbort();ensureOpen()};const checkResume=()=>{if(resume&&!signal?.aborted&&!resume.alive())throw Error('clip resume invalidated')};ensureFetchOpen();checkResume();validateDescriptor(d);if(signal?.aborted)throw engineAbort();const observation=delivery.start(d.lengthBytes);
    const live=!!receiveBandwidth&&options.isLiveReceiveHash?.(d.infoHash)===true;
    // The caller has already confirmed the expected signed room head. A
    // one-piece index can use an idle receive path without borrowing a live
    // job's slot on that peer or raising its own sender priority.
-   const smallManifest=expectedKeptManifest===true&&track==='muxed'&&suppliers.length===1&&d.kind==='init'&&d.sequence===0&&
+   const smallManifest=keptPage?.expectedManifest===true&&track==='muxed'&&suppliers.length===1&&d.kind==='init'&&d.sequence===0&&
     d.mime==='application/octet-stream'&&d.codecConfigId==='kept/1'&&d.lengthBytes<=4096;
    const waitingForOtherLive=()=>!smallManifest&&receiveBandwidth?.needed();
    let checkpoint:BulkCheckpoint|undefined;
@@ -592,7 +594,7 @@ export function createObjectPeerEngine<T extends ObjectTrack>(options: ObjectPee
    if(live&&ready.length)releaseLive=receiveBandwidth?.beginLive();
    const ranked=rankSuppliers?supplierSelection.order(ready.map(id=>{const link=links.get(id)!;const slot=link.slots[options.selfId<id?0:1];return {link,queued:slot.queue.length+(slot.active?1:0)}}),d.lengthBytes).map(link=>ready.find(id=>links.get(id)===link)!):ready;
    let remoteAttempts=0;let last: Error=new PeerFetchUnavailable('no supplier available');for(const id of [...ranked,...waiting]){ensureFetchOpen();checkResume();if(signal?.aborted)throw engineAbort();const l=links.get(id);if(!l||l.closed)continue;const pathEpoch=l.pathEpoch,pathPair=selectedPairKey(l.pathMonitor);remoteAttempts++;const slotIndex=options.selfId<id?0:1,s=l.slots[slotIndex],measurement=supplierSelection.begin(l);let measureStart=0,firstPiece=NaN,measuredBytes=0;
-   let manifestMeta:{info:Uint8Array;hashes:Uint8Array}|undefined;
+   let validatedMeta:{info:Uint8Array;hashes:Uint8Array}|undefined;
    const task=async()=>{yieldBulk(s);const receivePermit=options.captureReceive?.(d.infoHash,id);const permitted=()=>!options.captureReceive||!!receivePermit&&receivePermit();const checkReceive=()=>{if(!permitted())throw Error('object authorization revoked')};checkReceive();await until(()=>l.control?.readyState==='open'&&s.channel?.readyState==='open',l,undefined,signal,TIMEOUT,'channels');checkReceive();checkResume();
     if(live&&!releaseLive)releaseLive=receiveBandwidth?.beginLive();
     yieldBulk(s);
@@ -608,12 +610,12 @@ export function createObjectPeerEngine<T extends ObjectTrack>(options: ObjectPee
      }finally{l.metas.delete(req);}
      return {info:info!,hashes:await parseInfo(info!,d)};
     };
-    const meta=manifestMeta??await readMeta();
+    const meta=validatedMeta??await readMeta();
     checkReceive();ensureFetchOpen();checkResume();if(signal?.aborted)throw engineAbort();
-    // If this same receive slot yields after validated META, keep only the
-    // digest-checked metadata for this grant, descriptor and link. OPEN and
-    // every byte still follow the existing authorization and integrity checks.
-    if(smallManifest)manifestMeta=meta;
+    // The descriptor and supplier stay fixed for this attempt. Keeping small,
+    // digest-checked metadata avoids another round trip when live takes over.
+    // Each subsequent OPEN and piece still needs the current grant.
+    if(!live&&receiveBandwidth&&meta.info.length<=4096)validatedMeta=meta;
     const {info,hashes}=meta;
     yieldBulk(s);
     const initial = new Map<number, Uint8Array>();
@@ -647,7 +649,13 @@ export function createObjectPeerEngine<T extends ObjectTrack>(options: ObjectPee
      try { onProgress?.({verifiedBytes, totalBytes: d.lengthBytes, remoteVerifiedBytes}); } catch {}
     }
     yieldBulk(s);
-    if(s.gen>=0xfffffffe)throw Error('generation exhausted');const gen=++s.gen,t=attach(id,l,slotIndex,gen,d.infoHash,false,undefined,permitted);try{sendControl(l,{op:'OPEN',slot:slotIndex,g:gen,hash:d.infoHash},permitted);await until(()=>t.ack,l,t,signal,TIMEOUT,'open-ack');checkReceive();checkResume();startHandshake(t);await until(()=>t.handshake,l,t,signal,TIMEOUT,'handshake');checkResume();t.wire.interested();await until(()=>!t.wire.peerChoking,l,t,signal,TIMEOUT,'unchoke');checkResume();const bytes=await fetchPieceWindow(d.lengthBytes,PIECE,pieceWindow,(index,length,callback)=>{
+    let requestedFirstPiece=false;
+    if(s.gen>=0xfffffffe)throw Error('generation exhausted');const gen=++s.gen,t=attach(id,l,slotIndex,gen,d.infoHash,false,undefined,permitted);try{sendControl(l,{op:'OPEN',slot:slotIndex,g:gen,hash:d.infoHash},permitted);await until(()=>t.ack,l,t,signal,TIMEOUT,'open-ack');checkReceive();checkResume();startHandshake(t);await until(()=>t.handshake,l,t,signal,TIMEOUT,'handshake');checkResume();t.wire.interested();await until(()=>!t.wire.peerChoking,l,t,signal,TIMEOUT,'unchoke');checkResume();
+    // With a healthy moving picture, let an admitted transfer request at most
+    // one piece before reconsidering a live request that arrived during OPEN.
+    const window=!live&&receiveBandwidth?.hasHeadroom()?1:pieceWindow;
+    const bytes=await fetchPieceWindow(d.lengthBytes,PIECE,window,(index,length,callback)=>{
+     requestedFirstPiece=true;
      if(!onProgress && !options.onDelivery && !resume){
       if(!rankSuppliers){t.wire.request(index,0,length,callback);return;}
       t.wire.request(index,0,length,(error:Error|null,block?:Uint8Array)=>{
@@ -679,6 +687,9 @@ export function createObjectPeerEngine<T extends ObjectTrack>(options: ObjectPee
       }).catch(error=>{if(!closed && !signal?.aborted && !l.closed && links.get(id)===l && s.transfer===t && s.gen===gen && !t.failed)callback(error instanceof Error?error:Error('piece digest failed'));});
      });
     },predicate=>until(predicate,l,t,signal,TIMEOUT,'piece'),()=>{ensureFetchOpen();checkResume();if(signal?.aborted)throw engineAbort();if(t.failed)throw t.failed;if(l.closed)throw l.closeCause ?? Error('peer closed');},initial,receiveBandwidth&&!live?(preserve,inflight)=>{
+      // A confirmed index has exactly one piece. Once OPEN has succeeded it
+      // can finish on the ordinary sender lane, even if live arrived meanwhile.
+      if(smallManifest||!requestedFirstPiece&&window===1&&receiveBandwidth.hasHeadroom())return;
       if(inflight)return shouldYieldBulk(s);
       yieldBulk(s,preserve);
     }:undefined);try{await verify(bytes,d,hashes);checkReceive();}catch(e){count('integrityRejected');throw e;}checkResume();await finish(l,s,t,signal);checkReceive();checkResume();ensureFetchOpen();checkResume();if(signal?.aborted)throw engineAbort();store({bytes:bytes.slice(),info:info!,hashes,descriptor:Object.freeze({...d}),touched:Date.now()});count('objectsVerified');report();ensureFetchOpen();checkResume();trace('fetch-end',{seq:d.sequence,bytes:bytes.length});if(rankSuppliers&&!pausedOnce&&measuredBytes&&Number.isFinite(firstPiece))measurement.success(measuredBytes,performance.now()-measureStart,firstPiece-measureStart);observation.complete();if(onVerifiedRemote&&remoteAttempts===1&&!resume&&!pausedOnce&&pathPair&&l.pathMonitor&&selectedPairKey(l.pathMonitor)===pathPair&&links.get(id)===l&&!l.closed&&l.pathEpoch===pathEpoch){const pathCurrent=()=>!closed&&!l.closed&&links.get(id)===l&&l.pathEpoch===pathEpoch&&!!l.pathMonitor&&l.pc.sctp?.transport?.iceTransport===l.pathMonitor&&selectedPairKey(l.pathMonitor)===pathPair;try{onVerifiedRemote(pathCurrent)}catch{}}return bytes;}catch(e){
@@ -717,8 +728,8 @@ export function createObjectPeerEngine<T extends ObjectTrack>(options: ObjectPee
      ensureFetchOpen();checkResume();if(signal?.aborted)throw engineAbort();
      if(l.closed){last=l.closeCause??new PeerFetchUnavailable('peer closed');break;}
      try{
-      if(needsRenewal&&renewAfterWait){
-       await renewAfterWait();
+      if(needsRenewal&&keptPage?.renewAfterWait){
+       await keptPage.renewAfterWait();
        needsRenewal=false;
        if(waitingForOtherLive())continue;
       }

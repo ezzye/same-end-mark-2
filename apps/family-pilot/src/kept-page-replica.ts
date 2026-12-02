@@ -232,7 +232,7 @@ export function createKeptPageReplica(o:Options) {
       let transfer=transfers.get(peer);
       if(!transfer){transfer={head:h,controller:new AbortController()};transfers.set(peer,transfer);}
       const signal=stop?AbortSignal.any([stop,transfer.controller.signal]):transfer.controller.signal;
-      const received=await o.engine.fetch(d,[peer],signal,undefined,undefined,undefined,async()=>{
+      const renewAfterWait=async()=>{
         if(Date.now()-askedAt<GRANT_MS-GRANT_REFRESH_MARGIN_MS)return;
         signal.throwIfAborted();
         if(!canPull(peer,h,t)||automatic&&!automatic.allowed())throw Error('Page transfer stopped');
@@ -242,7 +242,10 @@ export function createKeptPageReplica(o:Options) {
         const next=await ask(peer,h,t,i,signal);
         if(!validDescriptor(next.d,i)||next.size!==size||next.d.infoHash!==d.infoHash||
           next.d.sha256!==d.sha256||next.d.lengthBytes!==d.lengthBytes)throw Error('Kept object changed');
-      },t.kind==='manifest'&&i===0?true:undefined);
+      };
+      const received=await o.engine.fetch(d,[peer],signal,undefined,undefined,undefined,{
+        expectedManifest:t.kind==='manifest'&&i===0,renewAfterWait,
+      });
       signal.throwIfAborted();
       if(!canPull(peer,h,t))throw Error('Page transfer stopped');
       const bytes=unseal(received,scope);

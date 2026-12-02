@@ -305,6 +305,7 @@ let edgeRoom:ReturnType<typeof createEdgeStreamRoom>|undefined,edgePlayer:Return
 let pictureHoldsAutomatic=false, liveHoldsVideo=false,livePictureAvailable=false;
 function setPictureDeliveryPriority(state?: StreamViewerSnapshot) {
  const needsLink=!!state&&pictureNeedsObjectBandwidth(state,edgeConfig.fragmentSeconds);
+ engine?.setLiveObjectHeadroom?.(state?.playing===true&&!needsLink&&!state.stalled&&!state.away&&!state.pausedByUser&&!state.breakSoundChosen&&state.breakMode!=='words');
  const holdMedia=edgeConfig.posts.holdAutomaticWhilePictureWorks&&needsLink;
  const holdVideo=edgeConfig.posts.holdAutomaticVideoWhileLive&&needsLink;
  const available=state?.available===true;
