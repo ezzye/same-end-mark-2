@@ -1,4 +1,5 @@
 import {engineAbort} from './peer-fetch-abort';
+import type {LiveObjectCapacity} from './contracts';
 
 export type BulkCheckpoint={
   get(index:number):Uint8Array|undefined;
@@ -10,26 +11,31 @@ export type BulkCheckpoint={
 /** One active signed live fetch takes precedence over bulk requests on this browser's links. */
 export function createLiveObjectBandwidth(checkpointLimit:number,now=()=>performance.now()){
   const waiting=new Set<()=>void>();
-  let activeLive=0,closed=false,retainedBytes=0,liveSince=0,liveWait=0;
-  let headroom=false;
-  const needsSharedLink=()=>activeLive>0&&!headroom;
+  let activeLive=0,closed=false,retainedBytes=0,liveWait=0;
+  let capacity:LiveObjectCapacity='idle',pausedAt:number|undefined;
+  const needsSharedLink=()=>capacity==='reserved'||(activeLive>0&&capacity!=='spare');
   const wake=()=>{for(const done of waiting)done();};
+  function updateClock(){
+    const hold=!closed&&(activeLive>0||capacity==='reserved');
+    if(hold&&pausedAt===undefined)pausedAt=now();
+    if(!hold&&pausedAt!==undefined){liveWait+=now()-pausedAt;pausedAt=undefined;}
+  }
   return {
     needed:needsSharedLink,
-    hasHeadroom:()=>headroom,
-    setHeadroom(available:boolean){
-      if(headroom===available)return;
-      headroom=available;
-      if(available)wake();
+    hasHeadroom:()=>capacity==='spare',
+    setCapacity(next:LiveObjectCapacity){
+      if(closed||capacity===next)return;
+      capacity=next;updateClock();
+      if(!needsSharedLink())wake();
     },
-    clock:()=>((!closed&&activeLive)?liveSince:now())-liveWait,
+    clock:()=>(pausedAt??now())-liveWait,
     beginLive(){
-      if(activeLive++===0)liveSince=now();
+      activeLive++;updateClock();
       let released=false;
       return ()=>{
         if(released)return;
-        released=true;
-        if(--activeLive===0){if(!closed)liveWait+=now()-liveSince;wake();}
+        released=true;activeLive--;updateClock();
+        if(!needsSharedLink())wake();
       };
     },
     async waitForHeadroom(signal?:AbortSignal){
@@ -55,6 +61,6 @@ export function createLiveObjectBandwidth(checkpointLimit:number,now=()=>perform
         release(){pieces.clear();retainedBytes-=bytes;bytes=0;},
       };
     },
-    close(){if(closed)return;if(activeLive)liveWait+=now()-liveSince;closed=true;wake();},
+    close(){if(closed)return;closed=true;updateClock();wake();},
   };
 }

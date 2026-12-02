@@ -358,7 +358,7 @@ test('one already open signed index finishes its sole piece before newly queued 
   liveHash=video.infoHash;
   const pc=f.pcs[1],opens=()=>slotControl(pc).filter(m=>m.op==='OPEN').map(m=>m.hash);
   const fetchIndex=d=>f.reader.fetch(d,['b'],undefined,undefined,undefined,undefined,{expectedManifest:true});
-  f.reader.setLiveObjectHeadroom(true);
+  f.reader.setLiveObjectCapacity('spare');
   let received;
   const initial=fetchIndex(index).then(bytes=>{received=bytes;});initial.catch(()=>{});
   await until(f.hasAck);
@@ -394,7 +394,7 @@ test('ordinary bulk on a second path drains its current piece and resumes when l
   const pictureBytes=new Uint8Array(9000).fill(246);
   const video=await f.writer.put({...f.d,sequence:2,bytes:pictureBytes});
   liveHash=video.infoHash;
-  f.reader.setLiveObjectHeadroom(false);
+  f.reader.setLiveObjectCapacity('reserved');
   f.holdBlock('b');
   let pictureDone=false;
   const picture=f.reader.fetch(video,['b']).then(bytes=>{pictureDone=true;return bytes;});picture.catch(()=>{});
@@ -406,19 +406,19 @@ test('ordinary bulk on a second path drains its current piece and resumes when l
   assert.deepEqual(objectPieces(localPC,retained),[]);
 
   f.holdBlock('c');
-  f.reader.setLiveObjectHeadroom(true);
+  f.reader.setLiveObjectCapacity('spare');
   await until(()=>f.hasBlock('c'));
   assert.deepEqual(objectPieces(localPC,retained),[0]);
   assert.equal(pictureDone,false,'headroom did not end live demand');
 
-  f.reader.setLiveObjectHeadroom(false);
+  f.reader.setLiveObjectCapacity('reserved');
   f.releaseBlock('c');
   await until(()=>progress.includes(16384));
   await pause(40);
   assert.deepEqual(objectPieces(localPC,retained),[0],'the already issued piece drains but the next piece waits');
   assert.equal(pictureDone,false);
 
-  f.reader.setLiveObjectHeadroom(true);
+  f.reader.setLiveObjectCapacity('spare');
   assert.deepEqual(await bulk,bulkBytes);
   assert.deepEqual(objectPieces(localPC,retained),[0,1,2,3],'resuming during the cast reuses the verified first piece');
   assert.equal(pictureDone,false);
@@ -435,7 +435,7 @@ test('a healthy same-link ordinary object can send only its first already admitt
   const pictureBytes=new Uint8Array(9000).fill(247);
   const video=await f.writer.put({...f.d,sequence:2,bytes:pictureBytes});
   liveHash=video.infoHash;
-  f.reader.setLiveObjectHeadroom(true);
+  f.reader.setLiveObjectCapacity('spare');
   const pc=f.pcs[1],opens=()=>slotControl(pc).filter(m=>m.op==='OPEN').map(m=>m.hash);
   let bulkDone=false;
   const bulk=f.reader.fetch(f.d,['b']).then(bytes=>{bulkDone=true;return bytes;});bulk.catch(()=>{});

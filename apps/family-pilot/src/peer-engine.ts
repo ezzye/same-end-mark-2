@@ -23,7 +23,7 @@ import 'core-js-typed-arrays/modules/es.uint8-array.from-hex.js';
 import Wire from 'bittorrent-protocol';
 // @ts-ignore packages ship JavaScript without TypeScript declarations
 import bencode from 'bencode';
-import type {MediaInput, ObjectDescriptor, ObjectFetchProgress, ObjectResumeLease, KeptPageFetchPolicy, PeerEngine, PeerOptions} from './contracts';
+import type {MediaInput, ObjectDescriptor, ObjectFetchProgress, ObjectResumeLease, KeptPageFetchPolicy, LiveObjectCapacity, PeerEngine, PeerOptions} from './contracts';
 
 /** The wire protocol moves immutable objects; each instance owns exactly one media track. */
 export type ObjectTrack = 'muxed' | 'audio';
@@ -43,7 +43,7 @@ export interface ObjectPeerEngine<T extends ObjectTrack> {
  put(input: WireInput<T>): Promise<WireDescriptor<T>>;
  fetch(descriptor: WireDescriptor<T>, suppliers: string[], signal?: AbortSignal, onProgress?: (progress:ObjectFetchProgress)=>void, resume?:ObjectResumeLease, onVerifiedRemote?: (current:()=>boolean)=>void, keptPage?:KeptPageFetchPolicy): Promise<Uint8Array>;
  bulkClock?:()=>number;
-  setLiveObjectHeadroom?(available:boolean):void;
+  setLiveObjectCapacity?(capacity:LiveObjectCapacity):void;
  whenDigestsSettled():Promise<void>;
  has(infoHash: string): boolean;
  peek(infoHash: string): boolean;
@@ -565,7 +565,7 @@ export function createObjectPeerEngine<T extends ObjectTrack>(options: ObjectPee
   },
   async put(input){trace('put-start',{seq:input.sequence,bytes:input.bytes.length});if(closed)throw Error('engine closed');const bytes=new Uint8Array(input.bytes);if(!bytes.length||bytes.length>maxObject)throw Error('object too large or empty');const {info,hashes}=await getInfo(bytes);ensureOpen();const descriptor: WireDescriptor<T>={kind:input.kind,track:input.track,sequence:input.sequence,mediaStartMs:input.mediaStartMs,durationMs:input.durationMs,mime:input.mime,codecConfigId:input.codecConfigId,lengthBytes:bytes.length,infoHash:hex(await digest('SHA-1',info)),sha256:hex(await digest('SHA-256',bytes))};ensureOpen();validateDescriptor(descriptor);store({bytes,info,hashes,descriptor:Object.freeze({...descriptor}),touched:Date.now()});ensureOpen();trace('put-end',{seq:input.sequence,bytes:bytes.length});return Object.freeze(descriptor);},
   bulkClock:receiveBandwidth?.clock,
-  setLiveObjectHeadroom:available=>receiveBandwidth?.setHeadroom(available),
+  setLiveObjectCapacity:capacity=>receiveBandwidth?.setCapacity(capacity),
   async fetch(d,suppliers,signal,onProgress,resume,onVerifiedRemote,keptPage){trace('fetch-start',{seq:d.sequence,bytes:d.lengthBytes});const reconnecting=()=>reconnectClosing&&!!signal?.aborted&&isClipReconnect(signal);const ensureFetchOpen=()=>{if(closed&&reconnecting())throw engineAbort();ensureOpen()};const checkResume=()=>{if(resume&&!signal?.aborted&&!resume.alive())throw Error('clip resume invalidated')};ensureFetchOpen();checkResume();validateDescriptor(d);if(signal?.aborted)throw engineAbort();const observation=delivery.start(d.lengthBytes);
    const live=!!receiveBandwidth&&options.isLiveReceiveHash?.(d.infoHash)===true;
    // The caller has already confirmed the expected signed room head. A

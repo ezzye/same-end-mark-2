@@ -305,7 +305,10 @@ let edgeRoom:ReturnType<typeof createEdgeStreamRoom>|undefined,edgePlayer:Return
 let pictureHoldsAutomatic=false, liveHoldsVideo=false,livePictureAvailable=false;
 function setPictureDeliveryPriority(state?: StreamViewerSnapshot) {
  const needsLink=!!state&&pictureNeedsObjectBandwidth(state,edgeConfig.fragmentSeconds);
- engine?.setLiveObjectHeadroom?.(state?.playing===true&&!needsLink&&!state.stalled&&!state.away&&!state.pausedByUser&&!state.breakSoundChosen&&state.breakMode!=='words');
+ const playingHere=state?.playing===true&&!state.stalled&&!state.away&&!state.pausedByUser&&!state.breakSoundChosen&&state.breakMode!=='words';
+ // A receiver can be waiting for the next signed fragment or its scheduled
+ // retry with no fetch currently open. Keep that capacity ready for video.
+ engine?.setLiveObjectCapacity?.(role==='host'?'idle':needsLink?'reserved':playingHere?'spare':'idle');
  const holdMedia=edgeConfig.posts.holdAutomaticWhilePictureWorks&&needsLink;
  const holdVideo=edgeConfig.posts.holdAutomaticVideoWhileLive&&needsLink;
  const available=state?.available===true;

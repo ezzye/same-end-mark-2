@@ -64,6 +64,7 @@ export interface KeptPageFetchPolicy {
   expectedManifest?: boolean;
   renewAfterWait?(): Promise<void>;
 }
+export type LiveObjectCapacity='idle'|'reserved'|'spare';
 export interface PeerEngine {
   connect(peerId: string, initiator: boolean): Promise<void>;
   sendChat(peerId:string,raw:string,current?:()=>boolean): boolean;
@@ -80,7 +81,7 @@ export interface PeerEngine {
     onVerifiedRemote?: (current:()=>boolean)=>void, keptPage?:KeptPageFetchPolicy): Promise<Uint8Array>;
   /** Monotonic link time excluding deliberate live priority waits. */
   bulkClock?:()=>number;
-  setLiveObjectHeadroom?(available:boolean):void;
+  setLiveObjectCapacity?(capacity:LiveObjectCapacity):void;
   /** Resolves when already-started piece digest work has actually settled. */
   whenDigestsSettled?():Promise<void>;
   has(infoHash: string): boolean;
