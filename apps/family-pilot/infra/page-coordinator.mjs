@@ -1,6 +1,6 @@
 import {createHmac, randomBytes, timingSafeEqual} from 'node:crypto';
 import {pageRoomId,pageChallengeBytes,pageDeleteBytes,verifyPageProof,verifyPageBytes} from '../page-manifest.mjs';
-import {approvedDirect,isListedInvite} from './room-directory.mjs';
+import {approvedDirect,isListedInvite,invitationKnown,linkAdmits,linkedCard} from './room-directory.mjs';
 import {pageDirectoryKey,pageInboxKey} from './page-directory-state.mjs';
 import {CHAT_ROOM_PROFILE} from '../room-profile.mjs';
 
@@ -50,10 +50,14 @@ export function makePageCoordinator({store,secret,epoch,requestedEpoch,deletion,
       if (!record || typeof body.viewerToken!=='string' || !/^[A-Za-z0-9_-]{43}$/.test(body.viewerToken)) return forbidden();
       if (!same(body.viewerToken,mac('page-viewer/1',roomId,record.sourceKey))) {
         const access=(await store.get(pageDirectoryKey(roomId)))?.data;
-        if (!access || access.directDisabled || !(approvedDirect(access,body.viewerToken)||isListedInvite(access,body.viewerToken))) {
+        // One of the owner's one-use invitations opens the page. The room decides whose it is (ADR-128).
+        if (!access || !(invitationKnown(access,body.viewerToken)||linkAdmits(access,body.viewerToken)||(!access.directDisabled&&isListedInvite(access,body.viewerToken)))) {
           const expiresAtMs=await requestedEpoch?.(record,body.viewerToken);
-          if (!expiresAtMs || expiresAtMs<=now()) return forbidden();
-          return result(200,{roomId,sourceKey:record.sourceKey,viewerToken:body.viewerToken,expiresAtMs,profile:CHAT_ROOM_PROFILE});
+          if (expiresAtMs && expiresAtMs>now()) return result(200,{roomId,sourceKey:record.sourceKey,viewerToken:body.viewerToken,expiresAtMs,profile:CHAT_ROOM_PROFILE});
+          // A member or post link shows the page's card. Its holder asks the owner.
+          if (access && !access.directDisabled && approvedDirect(access,body.viewerToken))
+            return result(403,{code:'approval-needed',error:'Ask the sharer to let you in.',room:linkedCard({...access,roomId},now())});
+          return forbidden();
         }
       }
       return credentials(record,false,body.viewerToken);

@@ -215,7 +215,7 @@ try {
   assert.ok(await notice.isHidden(),'An empty request list has no notice');
   await openRoomSettings(host,'#directory-host');
   await host.getByText('Member and post links enabled.',{exact:true}).waitFor(eventually);
-  await host.getByText('Listed on the homepage. Visitors ask to join and you answer under “People asking to join”.',{exact:true}).waitFor(eventually);
+  await host.getByText('Listed on Home. Nobody gets in from Home until you accept them under People.',{exact:true}).waitFor(eventually);
   assert.ok(await host.locator('#directory-join-setting').getByRole('radio',{name:'People ask me first',exact:true}).isChecked());
   await host.locator('#room-controls > summary').click();
 

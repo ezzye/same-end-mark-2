@@ -41,6 +41,8 @@ type ListedRoom = {
  /** A room kept off Home that its owner shows their followers, and this follower's handle for it (ADR-122). */
  forFollowers?: true;
  handle?: string;
+ /** A room this person opened a member or post link to. The link lets them ask its sharer; it does not let them in (ADR-128). */
+ link?: string;
 };
 type VisibleRoom = {
  card:HTMLElement; metadata:HTMLElement; title:HTMLElement; description:HTMLElement; visual:HTMLElement;
@@ -60,7 +62,7 @@ function showDescription(node:HTMLElement, room:ListedRoom) {
 const roomBadge = (room: ListedRoom) => roomStateCopy[roomState(room)];
 function roomMetadata(room: ListedRoom, followed = false, reminded = false) {
  const expiry = room.expiresAtMs ? roomTimeLeft(room.expiresAtMs) : '';
- return [reminded && roomState(room) === 'live' ? 'You asked for a reminder' : '', (followed ? 'You follow ' : 'Hosted by ') + room.host, room.forFollowers ? 'For followers' : '', roomPeopleLabel(room.participants), expiry].filter(Boolean).join(' · ');
+ return [reminded && roomState(room) === 'live' ? 'You asked for a reminder' : '', (followed ? 'You follow ' : 'Hosted by ') + room.host, room.forFollowers ? 'For followers' : room.link ? 'From a link you opened' : '', roomPeopleLabel(room.participants), expiry].filter(Boolean).join(' · ');
 }
 
 const directoryCopy={
@@ -417,11 +419,28 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
  let canReport=false;
  // Rooms kept off Home that owners this person follows show their followers. Asked for less often than the public list.
  let followerOnlyRooms:ListedRoom[]=[],followerOnlyTurn=0;
+ // This person's handles for each owner they follow. They let an accepted follower into a lasting page while its owner is away (ADR-128).
+ let followedHandles=new Map<string,string[]>();
+ // Rooms this person opened a member or post link to, for this visit. Each shows as a card where they can ask its sharer.
+ let linkedRooms:ListedRoom[]=[];
+ const linkText=(value:unknown,most:number):value is string=>typeof value==='string'&&value.length<=most&&!/[\x00-\x1f\x7f]/.test(value);
+ function linked(card:unknown,link:string){
+  const room=card as Partial<ListedRoom>|null;
+  if(!room||typeof room!=='object'||!/^[A-Za-z0-9_-]{43}$/.test(link)||typeof room.roomId!=='string'||!/^[A-Za-z0-9_-]{1,40}$/.test(room.roomId)||
+     !linkText(room.title,80)||!room.title.trim()||!linkText(room.host,60))return;
+  const owner=typeof room.person==='string'&&typeof room.personSeal==='string'&&typeof room.personProof==='string'
+   ?{person:room.person,personSeal:room.personSeal,personProof:room.personProof}:{};
+  const row={roomId:room.roomId,title:room.title,description:'',host:room.host||'The sharer',
+   participants:Number.isSafeInteger(room.participants)&&room.participants!>=0?room.participants:undefined,
+   ...owner,...(room.availability==='host-away'?{availability:'host-away' as const}:{}),link} as ListedRoom;
+  linkedRooms=[...linkedRooms.filter(other=>other.roomId!==row.roomId),row].slice(-4);
+ }
  async function followerOnly(data:{rooms:ListedRoom[];followers?:unknown},background:boolean):Promise<ListedRoom[]>{
   if(!followerRooms||!follows||data.followers!==1){followerOnlyRooms=[];return []}
   if(!background||followerOnlyTurn++%3===0)try{
    await follows.load();
    const asked=await followerRooms.lookups();
+   followedHandles=new Map(asked.map(owner=>[owner.person,owner.handles]));
    const ownersByHandle=new Map(asked.flatMap(owner=>owner.handles.map(handle=>[handle,owner.person] as const)));
    const handles=[...ownersByHandle.keys()].sort();
    const found:unknown=handles.length?(await request({action:'followed',handles})).rooms:[];
@@ -453,7 +472,8 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
    if (!stillNeeded()) return;
    const route=currentRoute();
    canReport=data.report===1;
-   const everyRoom: ListedRoom[] = [...data.rooms,...await followerOnly(data,background)];
+   const others=await followerOnly(data,background),shown=new Set([...data.rooms,...others].map(room=>room.roomId));
+   const everyRoom: ListedRoom[] = [...data.rooms,...others,...linkedRooms.filter(room=>!shown.has(room.roomId))];
    await Promise.all([proveOwners(everyRoom),follows?.load()]);
    if (!stillNeeded()) return;
    // A room for followers is shown only when its owner proved it and this person follows them.
@@ -601,8 +621,9 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
     if(owner&&!envelope)throw Error('This browser could not seal a follow request. Ask the host for a room link.');
     if(!visibleRooms.get(room.roomId)?.present||owner?.claim!==owners.get(room.roomId)?.claim)
      throw Error('The listing changed. Refresh rooms and try again.');
-    const handle=visibleRooms.get(room.roomId)?.room.handle;
-    const result=await request({action:'request',roomId:room.roomId,name:requestedName,message:requestNote,...envelope,...(handle?{handle}:{})});
+    const handle=visibleRooms.get(room.roomId)?.room.handle,link=visibleRooms.get(room.roomId)?.room.link;
+    const result=await request({action:'request',roomId:room.roomId,name:requestedName,message:requestNote,...envelope,...(handle?{handle}:link?{link}:{}),
+     ...(owner&&followsOwner(room.roomId)&&followedHandles.get(owner.key)?.length?{followerHandles:followedHandles.get(owner.key)!.slice(0,2)}:{})});
     const followOwner=owner&&envelope?.requestToken===result.token ? {key:owner.key,nickname:owner.nickname,...(automatic?{joinOnly:true as const}:{})} : undefined;
     const receipt=receipts.from({roomId:room.roomId,id:result.id,token:result.token,title:room.title,...(followOwner?{followOwner}:{})});
     pending.set(room.roomId,receipt);
@@ -709,7 +730,10 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
      requestStatuses.set(id,approved);
      if(autoJoinRoom===id){
       autoJoinRoom=undefined;
-      if(confirmed&&followed&&await enterApproved(q,approved))continue;
+      // With the owner away, the coordinator lets in a follower the owner had already accepted.
+      const granted=result.followerGrant===true&&!!owner?.joinOnly&&!!follows&&await follows.load()&&follows.has('following',owner.key);
+      if(pending.get(id)!==q)continue;
+      if((confirmed&&followed||granted)&&await enterApproved(q,approved))continue;
      }
     }
     else if(result?.status==='pending'||result?.status==='declined'){
@@ -772,5 +796,5 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
   if (host() || pending.size || lastReview) void check();
   void refresh(true);
  }, REFRESH_MS);
- return {navigate,clearHostReview:clearReview};
+ return {navigate,clearHostReview:clearReview,linked};
 }

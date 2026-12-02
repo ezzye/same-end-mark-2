@@ -8,18 +8,55 @@ export class RoomClosedError extends Error {
  constructor(){super('This room has been closed by the site owner');this.code='room-unavailable';this.status=403;}
 }
 
+/** The sharer's invitation was spent on another browser (ADR-128). Said only to someone holding a real invitation. */
+export class InvitationUsedError extends Error {
+ constructor(){super('This invitation has been used. Ask the sharer for a new one.');this.code='invitation-used';this.status=403;}
+}
+
 export class RoomCapacityError extends Error { constructor(){super('This room is full. Try again when someone leaves.');this.name='RoomCapacityError';} }
 
 // Private by default (ADR-127). A room has four device slots, no public listing and no member or post links until its
 // owner gives the undertakings. Giving them unlocks eight slots and lets the owner list the room and turn links on.
 export const ROOM_SLOTS=Object.freeze({private:4,unlocked:8});
 export const UNDERTAKING_NEEDED='Confirm that you own this content and can share it freely before listing this room or turning on links.';
-let policy={required:true,slots:ROOM_SLOTS};
+let policy={required:true,slots:ROOM_SLOTS,openEntry:false};
 /** A seam for checks written before ADR-127: they exercise listing, links and large memberships with every room treated
  * as unlocked. The coordinators never call this. checks/private-rooms.test.mjs covers the rules as deployed. */
-export function roomPolicyForChecks({required=true,slots=ROOM_SLOTS}={}){
+export function roomPolicyForChecks({required=true,slots=ROOM_SLOTS,openEntry=!required}={}){
  if(process.env.NODE_TEST_CONTEXT!=='child-v8')throw Error('Room policy fixtures require a Node test worker');
- policy={required,slots};
+ policy={required,slots,openEntry};
+}
+
+// Entry by approval (ADR-128). The sharer's invitation lets one browser in and every other way in needs the sharer to
+// accept the person. `openEntry` keeps the earlier doors (a reusable invitation, links and listings that admit) for the
+// checks written around them; the coordinators never set it. checks/approval-entry.test.mjs covers the rules as deployed.
+export const INVITE_LIMITS=Object.freeze({unused:64,kept:200});
+const hashText=value=>typeof value==='string'?value:value?.toString('hex');
+function invitation(room,token){
+ if(typeof token!=='string'||token.length!==43)return;
+ const hash=digest(token);
+ if(hashText(room.viewerHash)===hash)return {first:true};
+ return (room.invites||[]).find(invite=>invite.hash===hash);
+}
+const invitationSession=(room,invite)=>invite.first?room.viewerInviteSession:invite.session;
+/** True for a link the sharer made, used or not. It proves someone was invited, not that they may enter now. */
+export const invitationKnown=(room,token)=>!!invitation(room,token);
+/** An invitation admits the first browser to use it, and that browser again. Nobody else. */
+export function invitationAdmits(room,token,sessionHash){
+ const invite=invitation(room,token);
+ if(!invite)return false;
+ if(policy.openEntry)return true;
+ const session=invitationSession(room,invite);
+ return session===undefined||(typeof sessionHash==='string'&&session===sessionHash);
+}
+/** Spends an invitation on the browser session it has just admitted. True when the room record changed. */
+export function useInvitation(room,token,sessionHash){
+ const invite=invitation(room,token);
+ if(!invite||policy.openEntry||invitationSession(room,invite)!==undefined)return false;
+ // A browser that gave no session cannot come back on this link.
+ const session=typeof sessionHash==='string'?sessionHash:'spent';
+ if(invite.first)room.viewerInviteSession=session;else invite.session=session;
+ return true;
 }
 export const roomUnlocked=room=>!policy.required||room?.undertakings?.ownContent===true;
 export const roomSlots=room=>roomUnlocked(room)?policy.slots.unlocked:policy.slots.private;
@@ -77,8 +114,10 @@ const unexpiredStarted=(room,now)=>room?.started&&room.expiresAtMs>now;
 const hostPresent=room=>members(room).some(member=>member.role==='host'&&ready(member));
 const active=(room,now)=>unexpiredStarted(room,now)&&hostPresent(room);
 // A listing saved before the undertakings were asked for stays off Home until the owner gives them.
+// A room is on the list only once its owner has given the undertaking (ADR-127, kept by ADR-128).
 const publiclyListed=room=>room.listing?.listed===true&&roomUnlocked(room);
-const coverEligible=room=>standaloneRoomId(room.roomId)&&publiclyListed(room)&&room.directDisabled!==true;
+// A private room's card carries no picture from the programme.
+const coverEligible=room=>standaloneRoomId(room.roomId)&&publiclyListed(room)&&roomUnlocked(room)&&room.directDisabled!==true;
 
 function coverState(room){
  const cover=room.directoryCover;
@@ -110,7 +149,7 @@ function publicCoverRevision(room,at){
  if(room.profile!==CHAT_ROOM_PROFILE&&!hostPresent(room))return;
  return coverState(room).coverRevision;
 }
-export const isListedInvite=(room,token)=>typeof token==='string'&&token.length===43&&roomUnlocked(room)&&
+export const isListedInvite=(room,token)=>policy.openEntry&&typeof token==='string'&&token.length===43&&roomUnlocked(room)&&
  room.listing?.listed===true&&room.listing.directConsent===true&&room.directDisabled!==true&&
  room.listedJoinHash===digest(token);
 export const approvedListed=(room,token)=>isListedInvite(room,token)&&
@@ -139,13 +178,17 @@ export function reportRoomSharing(room,hostId,{state,sequence}){
 const currentRequest=(room,request,at)=>{
  if(request.followerHandle){
   const publication=followerPublication(room,at);
-  return !publiclyListed(room)&&!!publication&&publication.person===request.followerOwner&&publication.handles.includes(request.followerHandle);
+  return (request.awayGrant===true||!publiclyListed(room))&&!!publication&&publication.person===request.followerOwner&&publication.handles.includes(request.followerHandle);
  }
+ // Someone who arrived by a member or post link asked on the strength of that link. Turning links off withdraws it.
+ if(request.linkGeneration!==undefined)return directLinkCurrent(room)&&request.linkGeneration===(room.directGeneration||0);
  return roomUnlocked(room)&&(room.pageEpoch!==true||(publiclyListed(room)&&request.listingGeneration===room.listingGeneration));
 };
 export const approvedRequest=(room,token,at=Date.now())=>typeof token==='string'&&token.length===43&&
  (room.directoryRequests||[]).some(request=>request.status==='approved'&&currentRequest(room,request,at)&&request.tokenHash===digest(token));
-export const approvedViewer=(room,token,at=Date.now())=>approvedDirect(room,token)||approvedListed(room,token)||approvedRequest(room,token,at);
+// A member or post link no longer admits anyone. It shows the room and lets its holder ask the sharer (ADR-128).
+export const approvedViewer=(room,token,at=Date.now())=>policy.openEntry&&(approvedDirect(room,token)||approvedListed(room,token))||approvedRequest(room,token,at);
+const directLinkCurrent=room=>roomUnlocked(room)&&room.directDisabled!==true;
 export const approvedDirect=(room,token)=>typeof token==='string'&&token.length===43&&roomUnlocked(room)&&room.directJoinHash===digest(token);
 // Bind a resumed session to the direct capability that originally admitted it.
 // Page grants stay independently verifiable. A remembered tab must not revive a withdrawn public capability.
@@ -172,9 +215,22 @@ export function rememberViewerSession(room,sessionHash,token){
 export function viewerSharingError(room,sessionHash,token,resume,at=Date.now()){
  // Existing invitations to chat-only rooms remain usable by peers while the host is away.
  if(room.profile===CHAT_ROOM_PROFILE&&room.sharing&&!hostPresent(room)&&
-  !(room.pageEpoch===true&&typeof token==='string'&&(room.viewerHash?.toString('hex')===digest(token)||approvedViewer(room,token,at)))&&
+  !(room.pageEpoch===true&&typeof token==='string'&&(invitationKnown(room,token)||approvedViewer(room,token,at)))&&
   !admittedViewerSession(room,sessionHash,token,resume))return new RoomSharingUnavailableError();
 }
+
+/** What the holder of a member or post link is shown: enough to ask the sharer, and nothing that lets them in. */
+export function linkedCard(room,at=Date.now()){
+ const shown=followerPublication(room,at),listed=room.listing?.listed===true;
+ const owner=listed&&room.listing.person?room.listing:shown;
+ const present=room.members?members(room).filter(ready).length:0;
+ return {roomId:room.roomId,title:room.roomTitle?.name??(listed?room.listing.title:'Room'),host:(listed?room.listing.host:shown?.host)??'',
+  participants:room.participantCount??present,
+  ...(owner?.person?{person:owner.person,personSeal:owner.personSeal,personProof:owner.personProof}:{}),
+  ...(room.members&&hostPresent(room)?{}:{availability:'host-away'})};
+}
+/** Only the checks' earlier doors let a member or post link admit its holder. */
+export const linkAdmits=(room,token)=>policy.openEntry&&room.directDisabled!==true&&approvedDirect(room,token);
 
 // Directory responses expose only the listing-specific admission capability, never private links or request credentials.
 export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,mutate,mutatePageRequest,hostAuthorised,viewerAuthorised,directSecret,now=Date.now,maxPeers,notes,planNotes,pushRelay,safety}){
@@ -283,7 +339,18 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
   try { room=await read(roomId); }
   catch { return {status:503,data:{error:'Could not check this room. Try again.'}}; }
   const unavailable={status:400,data:{error:'Room link unavailable'}};
-  if((resume!==undefined&&typeof resume!=='boolean')||!room?.started||!roomUnlocked(room)||typeof token!=='string'||!/^[A-Za-z0-9_-]{43}$/.test(token))return unavailable;
+  if((resume!==undefined&&typeof resume!=='boolean')||!room?.started||typeof token!=='string'||!/^[A-Za-z0-9_-]{43}$/.test(token))return unavailable;
+  // The sharer's own links, to the room or to a post, are one-use invitations (ADR-128): they open for the first browser
+  // to use them and for that browser again.
+  if(!policy.openEntry&&invitationKnown(room,token)){
+   const session=typeof viewerSessionKey==='string'&&/^[A-Za-z0-9_-]{43}$/.test(viewerSessionKey)?digest(viewerSessionKey):undefined;
+   if(room.expiresAtMs<=now()){const ended=new RoomExpiredError();return {status:ended.status,data:{code:ended.code,error:ended.message}};}
+   if(!invitationAdmits(room,token,session)){const used=new InvitationUsedError();return {status:used.status,data:{code:used.code,error:used.message}};}
+   const away=viewerSharingError(room,session,token,resume,now());
+   if(away)return {status:away.status,data:{code:away.code,error:away.message}};
+   return {status:200,data:{sourceKey:room.sourceKey,...(room.profile?{profile:room.profile}:{})}};
+  }
+  if(!roomUnlocked(room))return unavailable;
   const direct=approvedDirect(room,token);
   if(room.expiresAtMs<=now()){
    const listed=room.listedJoinHash===digest(token);
@@ -297,13 +364,18 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
    const error=viewerSharingError(room,sessionHash,token,resume,now());
    if(error)return {status:error.status,data:{code:error.code,error:error.message}};
   }
+  // A browser admitted on this link before links stopped admitting can still resume its own session.
+  if(direct&&!policy.openEntry&&!admittedViewerSession(room,sessionHash,token,resume)){
+   if(room.directDisabled===true)return unavailable;
+   return {status:403,data:{code:'approval-needed',error:'Ask the sharer to let you in.',room:linkedCard(room,now())}};
+  }
   if(!direct&&!approvedListed(room,token)&&!admittedViewerSession(room,sessionHash,token,resume))return unavailable;
   return {status:200,data:{sourceKey:room.sourceKey,...(room.profile?{profile:room.profile}:{})}};
  }
  async function directory(method,body={},includeAway=false){
   try{
    // Listings publish a separate capability only after explicit consent; hiding or disabling invalidates it.
-   const listedShare=r=>{if(r.directDisabled===true||!r.started||r.listing?.directConsent!==true)return;const token=listedToken(r);return r.listedJoinHash===digest(token)?token:undefined};
+   const listedShare=r=>{if(!policy.openEntry||r.directDisabled===true||!r.started||r.listing?.directConsent!==true)return;const token=listedToken(r);return r.listedJoinHash===digest(token)?token:undefined};
    // Cached directory code compares capacity numerically. Report the same
    // limit that admission enforces.
    if(method==='GET'){
@@ -374,17 +446,28 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
      if(body.ownContent!==true||Object.keys(body).some(key=>!['action','roomId','hostToken','ownContent'].includes(key)))throw Error('Invalid undertaking');
      if(!unlocked)r.undertakings={ownContent:true,atMs:at};
      result={saved:true,unlocked:true,slots:roomSlots(r)};
+    }else if(body.action==='invite-create'){
+     // Each link the sharer posts lets one browser in (ADR-128). Asking for more than the room keeps retires the oldest unused one.
+     if(!host)throw Error('Host access required');
+     if(Object.keys(body).some(key=>!['action','roomId','hostToken'].includes(key)))throw Error('Invalid invitation request');
+     r.invites=[...(r.invites||[])];
+     const unused=r.invites.filter(invite=>invite.session===undefined);
+     if(unused.length>=INVITE_LIMITS.unused)r.invites.splice(r.invites.indexOf(unused[0]),1);
+     if(r.invites.length>=INVITE_LIMITS.kept)r.invites.shift();
+     const token=randomBytes(32).toString('base64url');
+     r.invites.push({hash:digest(token)});
+     result={token};
     }else if(body.action==='direct-create'){
      if(!unlocked||r.directDisabled===true)throw Error('Shared room links are disabled by the host');
      const liveSession=typeof body.viewerSessionKey==='string'&&/^[A-Za-z0-9_-]{43}$/.test(body.viewerSessionKey)&&members(r).some(m=>m.role==='viewer'&&ready(m)&&m.sessionHash===digest(body.viewerSessionKey));
-     if(!host&&!liveSession&&!viewerAuthorised(r,body.token)&&(!approvedViewer(r,body.token,at)||approvedListed(r,body.token)))throw Error('Room membership required');
+     if(!host&&!liveSession&&!viewerAuthorised(r,body.token)&&!invitationKnown(r,body.token)&&(!approvedViewer(r,body.token,at)||approvedListed(r,body.token)))throw Error('Room membership required');
      const token=directToken(r);r.directJoinHash=digest(token);result={token,generation:r.directGeneration||0};
     }else if(body.action==='direct-revoke'){
      if(!host)throw Error('Host access required');r.directGeneration=(r.directGeneration||0)+1;r.directDisabled=true;delete r.directJoinHash;delete r.listedJoinHash;setCoverEnabled(r,false);result={revoked:true,generation:r.directGeneration};
     }else if(body.action==='direct-enable'){
      if(!host)throw Error('Host access required');if(!unlocked)throw Error(UNDERTAKING_NEEDED);r.directDisabled=false;if(r.listing?.listed&&r.listing.directConsent===true&&r.started)r.listedJoinHash=digest(listedToken(r));result={enabled:true};
     }else if(body.action==='direct-status'){
-     if(!host)throw Error('Host access required');result={enabled:unlocked&&r.directDisabled!==true,unlocked,slots:roomSlots(r),...(publiclyListed(r)?{openDirect:r.listing.directConsent===true}:{})};
+     if(!host)throw Error('Host access required');result={enabled:unlocked&&r.directDisabled!==true,unlocked,slots:roomSlots(r),...(publiclyListed(r)?{openDirect:policy.openEntry&&r.listing.directConsent===true}:{})};
     }else if(body.action==='room-title'){
      if(!host)throw Error('Host approval required');
      if(!text(body.title,80)||body.onlyIfMissing!==undefined&&body.onlyIfMissing!==true||
@@ -407,7 +490,7 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
      if((body.person!==undefined||body.personSeal!==undefined||body.personProof!==undefined)&&
         !(body.listed&&canonicalBytes(body.person,32)&&realSealingKey(body.personSeal)&&canonicalBytes(body.personProof,64)&&
         signedBy(body.person,body.personProof,ownerWords(r.roomId,body.personSeal))))throw Error('Invalid owner identity');
-     const listing=body.listed?{listed:true,title:body.title.trim(),description:body.description.trim(),host:body.host.trim(),...(body.openDirect===true?{directConsent:true}:{}),...(body.person?{person:body.person,personSeal:body.personSeal,personProof:body.personProof}:{})}:{listed:false};
+     const listing=body.listed?{listed:true,title:body.title.trim(),description:body.description.trim(),host:body.host.trim(),...(policy.openEntry&&body.openDirect===true?{directConsent:true}:{}),...(body.person?{person:body.person,personSeal:body.personSeal,personProof:body.personProof}:{})}:{listed:false};
      // Keep the room's last identified owner through unlisting and updates from older pages.
      r.directoryPerson=listing.person??r.directoryPerson??r.listing?.person;
      if(listing.listed){
@@ -428,7 +511,7 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
      r.listingGeneration=(r.listingGeneration||0)+1;delete r.listedJoinHash;r.listing=listing;
      if(listing.listed)r.directoryRequests=r.directoryRequests.filter(request=>!request.followerHandle);
      // Explicit consent enables listing-only admission unless shared links are off.
-     const direct=body.listed&&body.openDirect===true&&r.directDisabled!==true&&!!r.started;if(direct)r.listedJoinHash=digest(listedToken(r));
+     const direct=policy.openEntry&&body.listed&&body.openDirect===true&&r.directDisabled!==true&&!!r.started;if(direct)r.listedJoinHash=digest(listedToken(r));
      if(!coverEligible(r)||body.coverEnabled!==undefined)setCoverEnabled(r,coverEligible(r)&&body.coverEnabled===true);
      result={saved:true,direct,...(body.coverEnabled!==undefined?{cover:coverState(r)}:{})};
     }else if(body.action==='followers'){
@@ -473,8 +556,16 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
     }else if(body.action==='request'){
      // Private requests use the live room, where the owner can open the sealed proof.
      const publication=followerPublication(r,at);
-     const asFollower=!publiclyListed(r)&&!!publication&&followerHandle(body.handle)&&publication.handles.includes(body.handle)&&hostPresent(r);
-     if(!publiclyListed(r)&&!asFollower)throw Error('This room is not accepting requests');
+     // The owner gave the coordinator a handle for each person they accepted (ADR-122). While the owner is away from a
+     // lasting page that someone is keeping open, holding one of those handles is the owner's acceptance (ADR-128).
+     const offered=[body.handle,...(Array.isArray(body.followerHandles)?body.followerHandles.slice(0,2):[])].filter(followerHandle);
+     const accepted=publication&&offered.find(handle=>publication.handles.includes(handle));
+     const held=r.pageEpoch===true&&!hostPresent(r)&&members(r).some(ready);
+     const awayGrant=!!accepted&&held;
+     const asFollower=awayGrant||!publiclyListed(r)&&accepted===body.handle&&!!accepted&&hostPresent(r);
+     const linked=!asFollower&&body.link!==undefined&&directLinkCurrent(r)&&approvedDirect(r,body.link);
+     if(body.link!==undefined&&!linked&&!publiclyListed(r)&&!asFollower)throw Error('This room link is unavailable');
+     if(!publiclyListed(r)&&!asFollower&&!linked)throw Error('This room is not accepting requests');
      if(!text(body.name,60)||typeof body.message!=='string'||body.message.length>300||/[\x00-\x1f\x7f]/.test(body.message))throw Error('Enter your name and a short message');
      const follow=body.sealed!==undefined||body.sealKey!==undefined||body.requestToken!==undefined;
      if(asFollower&&!follow)throw Error('This browser could not seal a follow request');
@@ -487,9 +578,9 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
      if(follow&&current.some(request=>request.tokenHash===tokenHash))throw Error('Request unavailable');
      r.directoryRequests=r.directoryRequests.filter(request=>!request.followerHandle||currentRequest(r,request,at));
      const id=randomBytes(12).toString('base64url');
-     r.directoryRequests.push({id,tokenHash,name:body.name.trim(),message:body.message.trim(),status:'pending',
-      ...(follow?{sealed:body.sealed,sealKey:body.sealKey}:{}),...(asFollower?{followerHandle:body.handle,followerOwner:publication.person}:r.pageEpoch?{listingGeneration:r.listingGeneration}:{})});
-     result={id,token,status:'pending'};
+     r.directoryRequests.push({id,tokenHash,name:body.name.trim(),message:body.message.trim(),status:awayGrant?'approved':'pending',
+      ...(follow?{sealed:body.sealed,sealKey:body.sealKey}:{}),...(asFollower?{followerHandle:accepted,followerOwner:publication.person,...(awayGrant?{awayGrant:true,...(publiclyListed(r)?{listingGeneration:r.listingGeneration}:{})}:{})}:linked&&!publiclyListed(r)?{linkGeneration:r.directGeneration||0}:r.pageEpoch?{listingGeneration:r.listingGeneration}:{})});
+     result={id,token,status:awayGrant?'approved':'pending'};
     }else if(body.action==='tell'){
      // Anyone who can ask to enter may leave a sealed address for the owner. Only the owner's browser can open it.
      const publication=followerPublication(r,at);
@@ -520,6 +611,7 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
      result={status:request.status};
      if(request.status==='approved'){
       result.sourceKey=r.sourceKey;result.profile=r.profile;
+      if(request.awayGrant===true)result.followerGrant=true;
       if(r.pageEpoch)result.persistentPage=true;
       if(request.sealed&&request.followAcceptance)result.followAcceptance=request.followAcceptance;
      }

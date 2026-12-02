@@ -43,6 +43,7 @@ import {createSelectedEditorShare} from './selected-editor-share';
 import {keyMomentClips} from './key-moment-clips';
 import {preferUploadObject} from './upload-object-priority';
 import {picturePlayable,liveHoldsPostVideo} from './stream-readiness';
+import {invitationSessionKey,invitationWithToken} from './invitation-session';
 import type {BreakMode} from './stream-break';
 import {scoreLine,scoreSampleForEvent} from './score-line';
 import {createLocalScoreEvidence} from './local-score-evidence';
@@ -362,7 +363,7 @@ async function roomRequest(path:string,init:RequestInit,signal:AbortSignal){
  catch(error){if(signal.aborted)throw abortReason(signal);throw error}
  finally{clearTimeout(timer);signal.removeEventListener('abort',onAbort)}
 }
-type Config={ownerPage?:1;report?:1;contact?:string;company?:{number?:string;place?:string;office?:string};pushKey?:string;persistentPages?:1;directoryCover?:1;membershipPages?:1;roomSharing?:1;roomAwayListing?:1;roomUndertakings?:1;roomLifetimeHours?:number;publisherLadderIndex?:2;mediaLadder?:{version:2;storageOrigin:string};holderLookup?:1;audioDeliveryPolicy?:unknown;deliveryPolicy?:unknown;renditionWorker?:unknown;testMode:boolean;publicCreation?:boolean;signalPath?:string;signalUrl?:string;socketAuth?:'ticket';viewerResume?:boolean;publisherAuthority?:number;memberHistory?:number;publisherPostIndex?:number;publisherPostPerSource?:32;publisherCaptionIndex?:1;publisherRenditionIndex?:1;publisherAudioIndex?:1;publisherStillIndex?:1;roomChatVersion?:number;chatRoomProfile?:string;commentary?:{available:boolean;url:string;intervalMs?:number;maxRequests?:number;requestPolicy?:'unmetered';editor?:1;richerFeed?:1;reports?:1}};
+type Config={ownerPage?:1;report?:1;contact?:string;company?:{number?:string;place?:string;office?:string};pushKey?:string;persistentPages?:1;directoryCover?:1;membershipPages?:1;roomSharing?:1;roomAwayListing?:1;roomUndertakings?:1;approvalEntry?:1;roomLifetimeHours?:number;publisherLadderIndex?:2;mediaLadder?:{version:2;storageOrigin:string};holderLookup?:1;audioDeliveryPolicy?:unknown;deliveryPolicy?:unknown;renditionWorker?:unknown;testMode:boolean;publicCreation?:boolean;signalPath?:string;signalUrl?:string;socketAuth?:'ticket';viewerResume?:boolean;publisherAuthority?:number;memberHistory?:number;publisherPostIndex?:number;publisherPostPerSource?:32;publisherCaptionIndex?:1;publisherRenditionIndex?:1;publisherAudioIndex?:1;publisherStillIndex?:1;roomChatVersion?:number;chatRoomProfile?:string;commentary?:{available:boolean;url:string;intervalMs?:number;maxRequests?:number;requestPolicy?:'unmetered';editor?:1;richerFeed?:1;reports?:1}};
 function validConfig(value:unknown): value is Config {
  if(!value || typeof value!=='object')return false;
  const c=value as Record<string,unknown>;
@@ -4159,6 +4160,7 @@ async function leave(preserveFeed=false,deleteDisk=false,keepStory=false,viewerA
   if(generation===session){leaving=false;if(welcomeLocationPending)syncWelcomeLocation()}
  }
 }
+function invitationSession(room:string){let store:Storage|undefined;try{store=localStorage}catch{/* The key then lasts for this page. */}return invitationSessionKey(store,room,randomKey)}
 async function joinInvitation(invitation: string, forwarding = true, options: { recovery?: boolean; epoch?: number; rejoin?: boolean } = {}) {
  const resuming=!!options.recovery||(options.rejoin===true&&role==='viewer'&&invitation===lastInvitation&&!!viewerSessionKey);
  const url = new URL(invitation);
@@ -4193,10 +4195,10 @@ async function joinInvitation(invitation: string, forwarding = true, options: { 
     let store: Storage | undefined;
     try { store = sessionStorage; } catch { /* A page session still works. */ }
     if (switching) {
-     const preparedIdentity = await prepareDirectViewerSession(store, direct.roomId, randomKey, entryCurrent);
+     const preparedIdentity = await prepareDirectViewerSession(store, direct.roomId, () => invitationSession(direct.roomId), entryCurrent);
      directIdentity = preparedIdentity;
      commitIdentity = preparedIdentity.commit;
-    } else directIdentity = await directViewerSession(store, direct.roomId, randomKey, entryCurrent);
+    } else directIdentity = await directViewerSession(store, direct.roomId, () => invitationSession(direct.roomId), entryCurrent);
    }
    if (!entryCurrent()) throw new DOMException('Join cancelled', 'AbortError');
    const resolveKey = resuming ? viewerSessionKey : directIdentity?.key;
@@ -4209,6 +4211,8 @@ async function joinInvitation(invitation: string, forwarding = true, options: { 
    if (!entryCurrent()) throw new DOMException('Join cancelled', 'AbortError');
    if (!response.ok) {
     if (options.recovery) retireDeniedRecovery(response.status, direct.roomId);
+    // A member or post link shows the room. Its holder asks the sharer from the card on Home (ADR-128).
+    if (data.code === 'approval-needed') homeDirectory.linked(data.room, direct.capability);
     throw new RoomTicketError(response.status, data.error || 'This room link is unavailable', data.code);
    }
    id = direct.roomId;
@@ -4239,6 +4243,10 @@ async function joinInvitation(invitation: string, forwarding = true, options: { 
    }catch(error){
     if(error instanceof Error&&'status' in error&&error.status===410&&'code' in error&&error.code==='page-deleted')
      throw new RoomTicketError(error.status,error.message,error.code);
+    if(error instanceof Error&&'code' in error&&error.code==='approval-needed'){
+     homeDirectory.linked('room' in error?error.room:undefined,join);
+     throw new RoomTicketError(403,error.message,'approval-needed');
+    }
     throw error;
    }
    if(!entryCurrent())throw new DOMException('Join cancelled','AbortError');
@@ -4252,7 +4260,8 @@ async function joinInvitation(invitation: string, forwarding = true, options: { 
    info.page=invitedPage.connection;
   }
   const joinViewerKey = resuming ? viewerSessionKey : config.viewerResume
-   ? directIdentity?.key ?? (invitation === lastInvitation && viewerSessionKey ? viewerSessionKey : randomKey()) : '';
+   // An invitation lets one browser in, and that browser back (ADR-128). The key that makes it the same browser is kept per room.
+   ? directIdentity?.key ?? (invitation === lastInvitation && viewerSessionKey ? viewerSessionKey : invitationSession(id)) : '';
   const replace = async (prepared?: ReadyRoomSocket) => {
    if (!entryCurrent()) throw new DOMException('Join cancelled', 'AbortError');
    if (prepared?.switching) prepared.welcome.assertReady();
@@ -4752,7 +4761,7 @@ function showEndedRoomHome(code='room-expired',href=''){
  const canRetry=code==='room-host-away'||code==='room-waiting-for-share';
  history.replaceState(null,'',canRetry&&href?href:location.pathname);
  const notice=$('home-ended-notice');
- notice.textContent=(code==='link-unavailable'||code==='room-unavailable')?'This room link is unavailable.':code==='room-sharing-stopped'?'The host has stopped sharing.':code==='page-deleted'?'This room has been deleted.':code==='room-host-away'?'The host is away. ':code==='room-waiting-for-share'?'Waiting for screen sharing. ':'This room has ended.';
+ notice.textContent=code==='approval-needed'?'The sharer decides who comes in. Ask to follow them below.':code==='invitation-used'?'This invitation has been used. Each one lets one person in. Ask the sharer for a new one, or ask to follow them if the room is on Home.':(code==='link-unavailable'||code==='room-unavailable')?'This room link is unavailable.':code==='room-sharing-stopped'?'The host has stopped sharing.':code==='page-deleted'?'This room has been deleted.':code==='room-host-away'?'The host is away. ':code==='room-waiting-for-share'?'Waiting for screen sharing. ':'This room has ended.';
  if(canRetry&&href){
   const retry=document.createElement('button');retry.type='button';retry.className='secondary';
   retry.textContent='Try this room again';retry.onclick=()=>openInvitation(href);notice.append(retry);
@@ -4766,7 +4775,7 @@ function openInvitation(href:string){
  invitationBeingOpened=href;
  const attempt=++inviteEntryAttempt;
  setTuneIn('joining');cancelRecovery();
- void ui(async()=>{try{await joinInvitation(href,selectedForwarding())}catch(error){if(attempt===inviteEntryAttempt&&error instanceof RoomTicketError&&isUnavailableRoomLink(error)){
+ void ui(async()=>{try{await joinInvitation(href,selectedForwarding())}catch(error){if(attempt===inviteEntryAttempt&&error instanceof RoomTicketError&&(error.code==='approval-needed'||error.code==='invitation-used'||isUnavailableRoomLink(error))){
   showEndedRoomHome(error.code??'link-unavailable',href);return;
  }if(attempt===inviteEntryAttempt)setTuneIn(error instanceof DOMException&&error.name==='AbortError'?'off':'failed');throw error}if(attempt===inviteEntryAttempt)setTuneIn(role?'off':'failed')}).then(()=>{const reason=$('message').textContent?.trim();if(attempt===inviteEntryAttempt&&inviteEntryView.state==='failed'&&!role&&reason){const explanation=reason==='Control request rejected'?'The room may have ended, or this invitation may no longer be valid.':reason+(/[.!?]$/.test(reason)?'':'.');$('tune-in-status-text').textContent=reason.startsWith('This room is full.')?reason:explanation+(parseDirectRoomLink(new URL(href).hash)?' Try again, or ask the sender for a current room link.':' Try again, or ask the sender for a new invitation.')}});
 }
@@ -4958,7 +4967,7 @@ async function directoryRequest(body?: object,signal=new AbortController().signa
 }
 function closeRoomSharePanels(){selectedChatShare.close();selectedEditorShare.close();selectedMediaShare?.close()}
 const hostRoomAccess=mountHostRoomAccess({document,origin:location.origin,request:directoryRequest,undertakingsSupported:()=>config?.roomUndertakings===1,
- onAccess:(id,unlocked)=>{if(id===roomId&&role==='host')applyRoomAccess({unlocked},true)},ownerProof:async id=>proveOwner(await personStore.load(),id),hostName:()=>person.nickname(),
+ onAccess:(id,unlocked)=>{if(id===roomId&&role==='host'){applyRoomAccess({unlocked},true);if(invitationMayBeSpent())void nextHostInvitation()}},ownerProof:async id=>proveOwner(await personStore.load(),id),hostName:()=>person.nickname(),
  coverSupported:()=>config?.directoryCover===1, onCover:(host,state)=>{directoryCoverPublisher.configure(host,state);if(state?.enabled)coverFromCurrentFeed();},onTitle:title=>{if(!isPlaceholderName(title)){setUnifiedRoomName(title);renameOwnRoom(title)}},closeSharePanels:()=>{
  selectedChatShare.close();selectedEditorShare.close();selectedMediaShare?.close();
 }});
@@ -5097,10 +5106,12 @@ const startupConfig=createStartupConfig<Config>({
 $('startup-retry').onclick=()=>{startupConfig.start();$('startup-guidance').focus()};
 startupConfig.start();
 
+// A link the sharer makes, to the room or to a post, is a one-use invitation: it lets one browser straight in (ADR-128).
+// A link a member makes shows the room, and whoever opens it asks the sharer.
 async function makeDirectRoomLink(id:string,signal:AbortSignal=new AbortController().signal,post?:string){
  const generation=session,linkEpoch=hostRoomAccess.linkEpoch(),ownToken=token,ownRole=role;if(!ownRole||id!==roomId||hostRoomAccess.linkWriting(id))throw Error('Room unavailable');
  if(!roomSharingAllowed()||hostRoomAccess.linksDisabled(id))throw Error('Shared room links are disabled by the host');
- const {response,data}=await roomRequest('/api/directory',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'direct-create',roomId:id,...(ownRole==='host'?{hostToken:ownToken}:{token:ownToken,...(viewerSessionKey?{viewerSessionKey}:{})})})},signal);
+ const {response,data}=await roomRequest('/api/directory',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:ownRole==='host'&&config?.approvalEntry===1?'invite-create':'direct-create',roomId:id,...(ownRole==='host'?{hostToken:ownToken}:{token:ownToken,...(viewerSessionKey?{viewerSessionKey}:{})})})},signal);
  if(!response.ok||generation!==session||linkEpoch!==hostRoomAccess.linkEpoch()||hostRoomAccess.linkWriting(id)||roomId!==id||role!==ownRole)throw Error(data.error||'Room unavailable');
  if(currentPageConnection()?.roomId===id){
   const key=sourceKey,reference=post?await savedReferenceForLive(id,post):undefined;
@@ -5133,15 +5144,41 @@ function selectHostInvite(){
  input.focus?.();input.select?.();return true;
 }
 function inviteCopyFailed(){unifiedInviteStatus(selectHostInvite()?'Copy unavailable. The invitation is selected in Room settings.':'Copy unavailable. Try sharing the link instead.')}
+// Only an invitation made here and not yet handed over is known to be unused. The one a room starts with, or an owner
+// returns to, may already have been given to someone, so it is replaced before it is offered.
+let freshInvitation='',invitationRefresh:Promise<void>|undefined;
+const invitationMayBeSpent=()=>lastInvitation!==freshInvitation;
+/** Asks the coordinator for the sharer's next one-use invitation and puts it in place of the one on show. */
+function nextHostInvitation(){
+ if(invitationRefresh)return invitationRefresh;
+ if(role!=='host'||config?.approvalEntry!==1||!lastInvitation||!roomId)return Promise.resolve();
+ const id=roomId,own=token,shown=lastInvitation,generation=session;
+ invitationRefresh=(async()=>{
+  try{
+   const data=await directoryRequest({action:'invite-create',roomId:id,hostToken:own}) as {token?:unknown};
+   const next=typeof data?.token==='string'?invitationWithToken(shown,data.token):'';
+   if(!next||generation!==session||role!=='host'||roomId!==id||lastInvitation!==shown)return;
+   lastInvitation=next;freshInvitation=next;
+   const field=document.getElementById('invite-output') as HTMLInputElement|null;if(field)field.value=shortenPageLink(next);
+  }catch{/* The next press tries again and says so if it still cannot. */}
+  finally{invitationRefresh=undefined}
+ })();
+ return invitationRefresh;
+}
 async function sendRoomInvitation(useShareSheet: boolean) {
  try {
-  // Use the host's existing guest invitation synchronously to preserve native sharing activation.
+  // Use the host's existing guest invitation synchronously to preserve native sharing activation. Each invitation lets
+  // one person in (ADR-128), so one that may be spent is replaced first and a fresh one is made after every hand-over.
+  const hosting = role === 'host' && config?.approvalEntry === 1;
+  if (hosting && (invitationRefresh || invitationMayBeSpent())) await nextHostInvitation();
   const link = role === 'host' ? shortenPageLink(lastInvitation) : await unifiedInviteLink();
   if (!link) return;
+  if (hosting && invitationMayBeSpent()) { unifiedInviteStatus('Could not make a new invitation. Check your connection and try again.'); return; }
   if (useShareSheet && typeof navigator.share === 'function') {
    try {
     await navigator.share({title:'Join my room', url:link});
-    unifiedInviteStatus('');
+    unifiedInviteStatus(hosting?'That link lets one person in. Share again for the next person.':'');
+    if (hosting) { freshInvitation = ''; void nextHostInvitation(); }
    } catch (error) {
     if (!(error instanceof Error && error.name === 'AbortError'))
      unifiedInviteStatus('Could not share. Use Copy room link instead.');
@@ -5150,7 +5187,8 @@ async function sendRoomInvitation(useShareSheet: boolean) {
   }
   try {
    await navigator.clipboard.writeText(link);
-   unifiedInviteStatus('Room link copied.');
+   unifiedInviteStatus(hosting?'Link copied. It lets one person in. Copy again for the next person.':role==='viewer'?'Room link copied. Whoever opens it asks the sharer to let them in.':'Room link copied.');
+   if (hosting) { freshInvitation = ''; void nextHostInvitation(); }
   } catch { inviteCopyFailed(); }
  } catch (error) {
   unifiedInviteStatus(error instanceof Error && error.message === 'Shared room links are disabled by the host'

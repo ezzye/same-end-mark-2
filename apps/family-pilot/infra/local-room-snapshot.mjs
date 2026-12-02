@@ -5,7 +5,7 @@ import {randomBytes, createHmac, timingSafeEqual} from 'node:crypto';
 // One operator process owns this private metadata file. It never contains media or sockets.
 const MAX_BYTES = 16 * 1024 * 1024;
 const FIELDS = ['roomId', 'sourceKey', 'profile', 'expiresAtMs', 'pendingUntil', 'started',
- 'pageEpoch', 'listing', 'listingGeneration', 'listedJoinHash', 'directoryRequests', 'directJoinHash', 'directGeneration', 'directDisabled', 'undertakings',
+ 'pageEpoch', 'listing', 'listingGeneration', 'listedJoinHash', 'directoryRequests', 'directJoinHash', 'directGeneration', 'directDisabled', 'undertakings', 'invites', 'viewerInviteSession',
  'admittedViewerSessions', 'lastHostId', 'sharing', 'publisherRegistry', 'publisherPostIndex', 'memberBindings'];
 const KEYS = new Set([...FIELDS, 'hostHash', 'viewerHash']);
 const hex = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
@@ -32,6 +32,9 @@ function validRoom(room) {
    || sharing.sequence < 1 || !/^[A-Za-z0-9_-]{16}$/.test(sharing.hostId)) return false;
  }
  if (room.listing !== undefined && !object(room.listing)) return false;
+ if (room.viewerInviteSession !== undefined && !(hex(room.viewerInviteSession) || room.viewerInviteSession === 'spent')) return false;
+ if (room.invites !== undefined && (!Array.isArray(room.invites) || room.invites.length > 200 || room.invites.some(invite => !object(invite) || !hex(invite.hash)
+  || (invite.session !== undefined && !(hex(invite.session) || invite.session === 'spent')) || Object.keys(invite).some(key => key !== 'hash' && key !== 'session')))) return false;
  if (room.undertakings !== undefined && (!object(room.undertakings) || room.undertakings.ownContent !== true || !integer(room.undertakings.atMs)
   || Object.keys(room.undertakings).length !== 2)) return false;
  if (room.directoryRequests !== undefined && (!Array.isArray(room.directoryRequests) || room.directoryRequests.filter(request => request?.status === 'pending').length > 24)) return false;

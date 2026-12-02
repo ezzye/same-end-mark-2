@@ -28,7 +28,7 @@ const visibilityLabel: Record<Visibility, string> = {
   checking: 'Checking homepage visibility…',
   'off-homepage': 'Off the homepage',
   join: 'Listed on the homepage',
-  request: 'Listed · invitation requests',
+  request: 'Listed · people ask to follow',
   'host-away': 'Listed · host away',
   'waiting-for-share': 'Listed · waiting for screen sharing',
   unknown: 'Homepage visibility unknown',
@@ -37,7 +37,7 @@ const visibilityMessage: Record<Visibility, string> = {
   checking: 'Checking the homepage…',
   'off-homepage': 'This room is off the public list. Your followers can find it on Home.',
   join: 'Listed on the homepage. Anyone can join while you’re here.',
-  request: 'Listed on the homepage. Visitors ask to join and you answer under “People asking to join”.',
+  request: 'Listed on Home. Nobody gets in from Home until you accept them under People.',
   'host-away': 'Listed on the homepage. Visitors can join after you return.',
   'waiting-for-share': 'Listed on the homepage. Visitors can join after you share a tab.',
   unknown: 'Could not confirm homepage visibility. Check again.',
@@ -126,7 +126,7 @@ export function mountHostRoomAccess({document, origin, request, onTitle, closeSh
     for (const action of [save, hide, revoke, enable, refresh, listed, ...listingFields.map(input)]) if (action) action.disabled = !connection || busy || loadingForm;
     const locked = undertakingsSupported() && unlocked === false;
     if (undertakings) undertakings.hidden = !connection || !locked;
-    show('room-undertaking-status', undertakingMessage || 'This room is private: four devices, your invitation only, no sharing or downloads outside it, and not on the room list.');
+    show('room-undertaking-status', undertakingMessage || 'This room is private: four devices, your invitations only, no sharing or downloads outside it, and not on the room list.');
     if (undertake) undertake.disabled = !connection || busy || loadingForm || !undertaking?.checked;
     if (undertaking) undertaking.disabled = !connection || busy || loadingForm;
     if (locked) {

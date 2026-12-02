@@ -121,8 +121,8 @@ test('revoking switches a confirmed direct listing to approval and re-enabling c
   assert.equal(f.closed, 1);
   await tick();
   assert.equal(f.access.linkWriting(roomId), false);
-  assert.equal(f.state(), 'Listed · invitation requests');
-  assert.match(f.stored('directory-host-status').textContent, /Visitors ask to join/);
+  assert.equal(f.state(), 'Listed · people ask to follow');
+  assert.match(f.stored('directory-host-status').textContent, /until you accept them/);
   f.stored('direct-links-enable').onclick();
   await tick();
   assert.equal(f.state(), 'Listed on the homepage');
@@ -249,8 +249,8 @@ test('a new room started with people asking first is listed without open entry',
   assert.equal(f.calls[0].listed, true);
   assert.equal(f.calls[0].openDirect, false);
   assert.equal(f.stored('ask-choice').checked, true);
-  assert.equal(f.state(), 'Listed · invitation requests');
-  assert.match(f.stored('directory-host-status').textContent, /Visitors ask to join/);
+  assert.equal(f.state(), 'Listed · people ask to follow');
+  assert.match(f.stored('directory-host-status').textContent, /until you accept them/);
 });
 
 test('refreshing actual visibility leaves a draft join policy alone until Save listing', async () => {
@@ -273,7 +273,7 @@ test('refreshing actual visibility leaves a draft join policy alone until Save l
   f.stored('directory-listing').onsubmit({preventDefault() {}});
   await tick();
   assert.equal(openDirect, false);
-  assert.equal(f.state(), 'Listed · invitation requests');
+  assert.equal(f.state(), 'Listed · people ask to follow');
   assert.equal(f.calls.some(body => body?.action === 'direct-revoke'), false);
 });
 

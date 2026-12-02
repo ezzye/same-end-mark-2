@@ -30,3 +30,5 @@
 Deploy the coordinator first. The public list carries `followers: 1` when it supports this, and a browser asks only then. An owner's browser stops publishing for the visit if the coordinator does not know the action. `checks/follow.test.mjs` shows that owner and follower reach the same handle and nobody else does. `checks/room-directory.test.mjs` covers the deployed adapter: publishing, lookup, entry by handle and removal. The browser journey confirms that the follower's keys never reach the coordinator and the room is never in the public list.
 
 **Adversarial review requested:** the static key agreement and handle derivation in `src/follower-rooms.ts`, the `followers`, `followed` and `request` paths in `infra/room-directory.mjs`, and the change to `infra/page-directory-requests.mjs`.
+
+**Changed 2 December 2026 by [ADR-128](128-entry-by-approval.md):** while the owner is away from a lasting page that someone is keeping, a request carrying a published handle is approved at once. With the owner present, the owner's browser still decides.

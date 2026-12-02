@@ -12,7 +12,7 @@ async function request<T>(body:Record<string,unknown>,options:PageOptions={},mis
   if (missing && response.status===404) return null as T;
   if (!response.ok) {
     const data=await response.json().catch(()=>null);
-    throw Object.assign(Error(data?.error||'Page coordinator unavailable'),{status:response.status,code:data?.code});
+    throw Object.assign(Error(data?.error||'Page coordinator unavailable'),{status:response.status,code:data?.code,...(data?.room?{room:data.room}:{})});
   }
   return await response.json() as T;
 }

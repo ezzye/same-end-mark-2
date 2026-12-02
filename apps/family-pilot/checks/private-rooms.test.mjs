@@ -47,7 +47,9 @@ function fixture(){
  const leave=id=>run({requestContext:{routeKey:'$disconnect',connectionId:id}});
  const directory=(room,action,extra={})=>http('/api/directory',{action,roomId:room.roomId,...extra});
  const welcome=id=>sent.findLast(([to,m])=>to===id&&m.type==='welcome')?.[1];
- return {http,create,ticket,connect,join,leave,directory,welcome,sent};
+ // Each of the sharer's invitations lets one browser in (ADR-128), so every guest here gets their own.
+ const invite=async room=>data(await directory(room,'invite-create',{hostToken:room.hostToken})).token;
+ return {http,create,ticket,connect,join,leave,directory,welcome,sent,invite};
 }
 
 test('the level of a room follows its undertaking, and one slot is always the owner’s',()=>{
@@ -73,22 +75,23 @@ test('a new room is private: host and three devices, no listing, no member or po
  const f=fixture(),r=await f.create();
  assert.equal(data(await f.http('/api/config')).roomUndertakings,1);
  assert.equal((await f.join('host',r,r.hostToken)).status,200);
- for(const id of ['a','b','c'])assert.equal((await f.join(id,r,r.viewerToken)).status,200);
- const full=await f.join('d',r,r.viewerToken);
+ for(const id of ['a','b','c'])assert.equal((await f.join(id,r,await f.invite(r))).status,200);
+ const spare=await f.invite(r),later=await f.invite(r);
+ const full=await f.join('d',r,spare);
  assert.equal(full.status,403);assert.equal(full.code,'room-full');assert.match(full.error,/full/);
  // Someone leaving frees their slot. The owner's own slot is not for followers.
- await f.leave('c');assert.equal((await f.join('d',r,r.viewerToken)).status,200);
- await f.leave('host');assert.equal((await f.join('e',r,r.viewerToken)).code,'room-full');
+ await f.leave('c');assert.equal((await f.join('d',r,spare)).status,200);
+ await f.leave('host');assert.equal((await f.join('e',r,later)).code,'room-full');
  assert.equal((await f.join('host2',r,r.hostToken)).status,200);
 
- const listed=await f.directory(r,'listing',{hostToken:r.hostToken,...listing});
- assert.equal(listed.statusCode,400);assert.equal(data(listed).error,UNDERTAKING_NEEDED);
- assert.deepEqual(data(await f.http('/api/directory')).rooms,[]);
  assert.equal(data(await f.directory(r,'direct-create',{hostToken:r.hostToken})).error,'Shared room links are disabled by the host');
  assert.equal(data(await f.directory(r,'direct-create',{token:r.viewerToken})).error,'Shared room links are disabled by the host');
  assert.equal(data(await f.directory(r,'direct-enable',{hostToken:r.hostToken})).error,UNDERTAKING_NEEDED);
  assert.deepEqual(data(await f.directory(r,'direct-status',{hostToken:r.hostToken})),{enabled:false,unlocked:false,slots:4});
- // Hiding a listing is always allowed.
+ // A listing needs the undertaking. Hiding one is always allowed.
+ const listed=await f.directory(r,'listing',{hostToken:r.hostToken,...listing});
+ assert.equal(listed.statusCode,400);assert.equal(data(listed).error,UNDERTAKING_NEEDED);
+ assert.deepEqual(data(await f.http('/api/directory')).rooms,[]);
  assert.equal(data(await f.directory(r,'listing',{hostToken:r.hostToken,listed:false})).saved,true);
 });
 
@@ -102,60 +105,52 @@ test('only the owner’s exact undertaking unlocks eight devices, listing and li
  }
  assert.equal(data(await f.directory(r,'direct-status',{hostToken:r.hostToken})).unlocked,false);
  assert.deepEqual(data(await undertake({hostToken:r.hostToken,ownContent:true})),{saved:true,unlocked:true,slots:8});
- // Giving it again changes nothing.
  assert.deepEqual(data(await undertake({hostToken:r.hostToken,ownContent:true})),{saved:true,unlocked:true,slots:8});
  assert.deepEqual(data(await f.directory(r,'direct-status',{hostToken:r.hostToken})),{enabled:true,unlocked:true,slots:8});
 
- for(let n=0;n<7;n++)assert.equal((await f.join('v'+n,r,r.viewerToken)).status,200,'follower '+n);
- assert.equal((await f.join('v7',r,r.viewerToken)).code,'room-full');
-
+ for(let n=0;n<7;n++)assert.equal((await f.join('v'+n,r,await f.invite(r))).status,200,'follower '+n);
+ assert.equal((await f.join('v7',r,await f.invite(r))).code,'room-full');
  assert.equal(data(await f.directory(r,'listing',{hostToken:r.hostToken,...listing})).saved,true);
- const rooms=data(await f.http('/api/directory')).rooms;
- assert.equal(rooms.length,1);assert.equal(rooms[0].title,'Our own film');assert.equal(rooms[0].capacity,8);
+ const [card]=data(await f.http('/api/directory')).rooms;
+ assert.equal(card.capacity,8);assert.equal('share' in card,false);
+ // A member can make a link in an unlocked room. It shows the room; it does not let anyone in.
  const link=data(await f.directory(r,'direct-create',{token:r.viewerToken})).token;
  assert.match(link,/^[\w-]{43}$/);
- assert.equal(data(await f.directory(r,'direct-resolve',{token:link})).sourceKey,sourceKey);
- // A link is a way in, not an extra slot.
- assert.equal((await f.join('linked',r,link)).code,'room-full');
- await f.leave('v6');assert.equal((await f.join('linked',r,link)).status,200);
+ const shown=await f.directory(r,'direct-resolve',{token:link});
+ assert.equal(shown.statusCode,403);assert.equal(data(shown).code,'approval-needed');
+ await f.leave('v6');assert.notEqual((await f.join('linked',r,link)).status,200);
 });
 
 test('two tickets for one free slot admit one device',async()=>{
  const f=fixture(),r=await f.create();
- await f.join('host',r,r.hostToken);await f.join('a',r,r.viewerToken);await f.join('b',r,r.viewerToken);
- const first=data(await f.ticket(r,r.viewerToken)).ticket,second=data(await f.ticket(r,r.viewerToken)).ticket;
+ await f.join('host',r,r.hostToken);await f.join('a',r,await f.invite(r));await f.join('b',r,await f.invite(r));
+ const first=data(await f.ticket(r,await f.invite(r))).ticket,second=data(await f.ticket(r,await f.invite(r))).ticket;
  assert.ok(first&&second);
  assert.equal((await f.connect('c',first)).statusCode,200);
  assert.equal((await f.connect('d',second)).statusCode,403);
 });
 
-test('migrated public listing, approvals and links stay shut until the owner gives the undertaking in AWS',async()=>{
+test('a listing and links made before the undertakings stay shut until the owner gives them',async()=>{
  const f=fixture(),r=await f.create(CHAT_ROOM_PROFILE);
  await f.join('host',r,r.hostToken);
- const session={viewerSessionKey:key()};
- let link,request;
- roomPolicyForChecks({required:false});
+ let link;
+ roomPolicyForChecks({required:false,openEntry:false});
  try{
-  assert.equal(data(await f.directory(r,'listing',{hostToken:r.hostToken,...listing})).saved,true);
   link=data(await f.directory(r,'direct-create',{hostToken:r.hostToken})).token;
-  request=data(await f.directory(r,'request',{name:'Visitor',message:'May I?'}));
-  assert.equal((await f.directory(r,'review',{hostToken:r.hostToken,id:request.id,decision:'approved'})).statusCode,200);
-  assert.equal((await f.join('prior-member',r,link,session)).status,200);
-  await f.leave('prior-member');
+  assert.equal(data(await f.directory(r,'listing',{hostToken:r.hostToken,...listing})).saved,true);
   assert.equal(data(await f.http('/api/directory')).rooms.length,1);
  }finally{roomPolicyForChecks();}
  assert.deepEqual(data(await f.http('/api/directory')).rooms,[]);
- assert.equal((await f.directory(r,'direct-resolve',{token:link,...session})).statusCode,400);
- assert.equal((await f.join('returning-member',r,link,session)).status,403);
- assert.equal((await f.directory(r,'status',{id:request.id,token:request.token})).statusCode,400);
- assert.equal((await f.join('prior-request',r,request.token)).status,403);
  assert.equal(data(await f.directory(r,'request',{name:'Visitor',message:'May I?'})).error,'This room is not accepting requests');
+ assert.equal((await f.directory(r,'direct-resolve',{token:link})).statusCode,400);
+ assert.equal(data(await f.directory(r,'request',{name:'Visitor',message:'May I?',link})).error,'This room link is unavailable');
+ assert.notEqual((await f.join('stranger',r,link)).status,200);
  // The owner's invitation is untouched.
  assert.equal((await f.join('friend',r,r.viewerToken)).status,200);
  await f.directory(r,'undertakings',{hostToken:r.hostToken,ownContent:true});
  assert.equal(data(await f.http('/api/directory')).rooms.length,1);
- assert.equal(data(await f.directory(r,'direct-resolve',{token:link})).sourceKey,sourceKey);
- assert.equal((await f.join('stranger',r,link)).status,200);
+ assert.equal(data(await f.directory(r,'direct-resolve',{token:link})).code,'approval-needed');
+ assert.notEqual((await f.join('stranger',r,link)).status,200);
 });
 
 test('private migration preserves the owner invitation and current follower grants',()=>{
@@ -174,14 +169,15 @@ test('members are told the room’s level when they join, and a returning device
  const f=fixture(),r=await f.create(CHAT_ROOM_PROFILE);
  await f.join('host',r,r.hostToken);
  assert.deepEqual(f.welcome('host').roomAccess,{unlocked:false,slots:4});
- const session=n=>({viewerSessionKey:String(n).repeat(43)});
- for(const n of [1,2,3])assert.equal((await f.join('v'+n,r,r.viewerToken,session(n))).status,200);
+ const session=n=>({viewerSessionKey:String(n).repeat(43)}),links=[];
+ for(const n of [1,2,3]){links[n]=await f.invite(r);assert.equal((await f.join('v'+n,r,links[n],session(n))).status,200);}
  assert.deepEqual(f.welcome('v3').roomAccess,{unlocked:false,slots:4});
- assert.equal((await f.join('v4',r,r.viewerToken,session(4))).code,'room-full');
- // The same browser session coming back replaces itself.
- assert.equal((await f.join('v1-again',r,r.viewerToken,session(1))).status,200);
+ links[4]=await f.invite(r);
+ assert.equal((await f.join('v4',r,links[4],session(4))).code,'room-full');
+ // The same browser session coming back on its own link replaces itself.
+ assert.equal((await f.join('v1-again',r,links[1],session(1))).status,200);
  await f.directory(r,'undertakings',{hostToken:r.hostToken,ownContent:true});
- assert.equal((await f.join('v4',r,r.viewerToken,session(4))).status,200);
+ assert.equal((await f.join('v4',r,links[4],session(4))).status,200);
  assert.deepEqual(f.welcome('v4').roomAccess,{unlocked:true,slots:8});
 });
 
@@ -201,37 +197,20 @@ test('the local coordinator keeps the same slots and rules',async()=>{
   const r=(await post('/api/rooms',{sourceKey})).body;
   assert.equal((await join(r,r.hostToken))[1].type,'welcome');
   const directory=(action,extra={})=>post('/api/directory',{action,roomId:r.roomId,hostToken:r.hostToken,...extra});
-  const session={viewerSessionKey:key()};
-  let link,request;
-  roomPolicyForChecks({required:false});
-  try{
-   assert.equal((await directory('listing',listing)).body.saved,true);
-   link=(await directory('direct-create')).body.token;
-   request=(await directory('request',{name:'Visitor',message:'May I?'})).body;
-   assert.equal((await directory('review',{id:request.id,decision:'approved'})).status,200);
-   const [olderMember,admitted]=await join(r,link,session);
-   assert.equal(admitted.type,'welcome');
-   const closed=once(olderMember,'close');olderMember.close();await closed;
-  }finally{roomPolicyForChecks();}
-  assert.deepEqual((await (await fetch(base+'/api/directory')).json()).rooms,[]);
-  assert.equal((await directory('direct-resolve',{token:link,...session})).status,400);
-  assert.equal((await join(r,link,session))[1].type,'error');
-  assert.equal((await directory('status',{id:request.id,token:request.token})).status,400);
-  assert.equal((await join(r,request.token))[1].type,'error');
+  const invite=async()=>(await directory('invite-create')).body.token;
   const guests=[];
-  for(let n=0;n<3;n++){const [ws,m]=await join(r,r.viewerToken);assert.equal(m.type,'welcome');guests.push(ws)}
-  const [,refused]=await join(r,r.viewerToken);
+  for(let n=0;n<3;n++){const [ws,m]=await join(r,await invite());assert.equal(m.type,'welcome');guests.push(ws)}
+  const [,refused]=await join(r,await invite());
   assert.equal(refused.type,'error');assert.equal(refused.code,'room-full');
-  assert.equal((await directory('listing',listing)).body.error,UNDERTAKING_NEEDED);
   assert.equal((await directory('direct-create')).body.error,'Shared room links are disabled by the host');
   assert.deepEqual((await directory('undertakings',{ownContent:true})).body,{saved:true,unlocked:true,slots:8});
-  for(let n=3;n<7;n++)assert.equal((await join(r,r.viewerToken))[1].type,'welcome','follower '+n);
-  assert.equal((await join(r,r.viewerToken))[1].code,'room-full');
+  for(let n=3;n<7;n++)assert.equal((await join(r,await invite()))[1].type,'welcome','follower '+n);
+  assert.equal((await join(r,await invite()))[1].code,'room-full');
   assert.equal((await directory('listing',listing)).body.saved,true);
   assert.match((await directory('direct-create')).body.token,/^[\w-]{43}$/);
   // A device leaving frees its slot.
   const closed=once(guests[0],'close');guests[0].close();await closed;
   await new Promise(resolve=>setTimeout(resolve,50));
-  assert.equal((await join(r,r.viewerToken))[1].type,'welcome');
+  assert.equal((await join(r,await invite()))[1].type,'welcome');
  }finally{sockets.forEach(ws=>ws.terminate());await control.close();}
 });
