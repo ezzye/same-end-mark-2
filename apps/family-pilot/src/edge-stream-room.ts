@@ -24,9 +24,10 @@ type Options = {
   config:StreamingConfig; device:DeviceClass; current():boolean; isHost(id:string):boolean;
   forward():boolean; openPicture():PictureSink; now?:()=>number;
 };
-type StreamTransfer={bytes:Uint8Array;remote:boolean;directRepair?:boolean};
+type StreamTransfer={bytes:Uint8Array;remote:boolean};
 type Ready = StreamTransfer & {d:ObjectDescriptor; beganMs:number; endedMs:number; arrivedAt:number};
-type PendingProbe={item:Ready;before:number};
+type PendingProbe={item:Ready;before:number;exact:boolean};
+type ProbeTarget={part:ObjectDescriptor;peer?:string};
 
 /** A signed sliding head travels over existing admitted RTC links. Old clients keep their normal room feed. */
 export function createEdgeStreamRoom(o:Options){
@@ -300,18 +301,18 @@ export function createEdgeStreamRoom(o:Options){
         // deliver anything. Require an entire later fragment verified from a peer.
         const remote=remoteBytes===d.lengthBytes;
         if(!signal.aborted&&remote)noteRepairEvidence(d,requestedCursor,requestedEpoch);
-        return {bytes,remote,directRepair:!!direct};
+        return {bytes,remote};
       }).finally(()=>{if(direct&&activeDirectRepair===direct)activeDirectRepair=undefined;});},
-    deliver:(f,{bytes,remote,directRepair},id,beganMs,endedMs)=>{const d=known.get(f.id);if(!d||!fresh())return;
+    deliver:(f,{bytes,remote},id,beganMs,endedMs)=>{const d=known.get(f.id);if(!d||!fresh())return;
       if(o.isHost(id))receivedFromHost+=bytes.length;else receivedFromViewers+=bytes.length;
       meter.add(beganMs,endedMs,bytes.length);announce(d);
       if(d.kind==='media'){receivedSizes.push(bytes.length);if(receivedSizes.length>15)receivedSizes.shift();}
-      const item={d,bytes,remote,directRepair,beganMs,endedMs,arrivedAt:clock()};
+      const item={d,bytes,remote,beganMs,endedMs,arrivedAt:clock()};
       if(network.state()==='probing'&&d.kind==='media'&&(!probeOnly||probeOnly===d.infoHash)){
         // Decide from the resulting in-order buffer before dropping the supplier.
         const fillingReplacement=probeOnly===d.infoHash&&replacement&&d.sequence>=replacement.first&&d.sequence<=replacement.last;
         if((d.sequence===next||fillingReplacement)&&sink&&!network.fast(bytes.length,endedMs-beganMs,pictureRate()))
-          pendingProbe={item,before:sink.snapshot().bufferedSeconds};
+          pendingProbe={item,before:sink.snapshot().bufferedSeconds,exact:d.sequence===next};
         else finishProbe(item);
       }
       if(d.kind==='init')verifiedInit=item;
@@ -380,7 +381,7 @@ export function createEdgeStreamRoom(o:Options){
     const deficit=target-state.bufferedSeconds;
     const useful=grew&&state.stalled&&!state.pausedByUser&&!state.away&&deficit>0.05&&
       probeCanFinish(nextPart,pending.item,network.remainingProbeMs(clock()))&&nextPart.durationMs/1000>=deficit-0.05;
-    if(!useful&&grew&&pending.item.directRepair&&pending.item.remote&&state.stalled&&!state.pausedByUser&&
+    if(!useful&&grew&&pending.exact&&pending.item.remote&&state.stalled&&!state.pausedByUser&&
        !state.away&&!state.breakSoundChosen&&state.breakMode!=='words'){
       // An exact missing part really advanced the contiguous buffer. Give
       // normal refill its existing no-progress interval after this one probe.
@@ -393,20 +394,24 @@ export function createEdgeStreamRoom(o:Options){
       ?Math.min(config.delayLadderSeconds[device.startRung-1]*config.ready.bufferFraction,3*config.fragmentSeconds)
       :config.delayLadderSeconds[0]*config.ready.bufferFraction;
   }
-  function recoveryProbeTarget(){
+  function recoveryProbeTarget():ProbeTarget|undefined{
     if(!sink||!fresh()||!verifiedInit)return;
     const state=sink.snapshot();
     if(state.pausedByUser||state.away||!state.stalled||ready.has(next))return;
     const recent=(item:Ready|undefined):item is Ready=>!!item&&clock()-item.arrivedAt<=config.swarm.strandedAfterSeconds*1000;
     const seconds=config.slowPicture.probeSeconds*1000,adjacent=ready.get(next+1),atCursor=media.get(next);
-    if(recent(adjacent)&&probeCanFinish(atCursor,adjacent,seconds))return atCursor;
     if(atCursor&&repairCursor()?.infoHash===atCursor.infoHash){
       const neighbours=links(),offered=have.holders(next,neighbours);
+      // A currently advertised supplier is already working on the missing
+      // fragment. Focus the existing probe on it without restarting its wire.
+      const peer=swarm.activeSupplier(atCursor.infoHash,offered);
+      if(peer!==undefined)return {part:atCursor,peer};
       const direct=activeDirectRepair?.hash===atCursor.infoHash||repairOwner(atCursor.infoHash,offered,neighbours);
       if(direct)for(const item of ready.values()){
-        if(nearRepairCursor(item.d.sequence,next)&&recent(item)&&probeCanFinish(atCursor,item,seconds))return atCursor;
+        if(nearRepairCursor(item.d.sequence,next)&&recent(item)&&probeCanFinish(atCursor,item,seconds))return {part:atCursor};
       }
     }
+    if(recent(adjacent)&&probeCanFinish(atCursor,adjacent,seconds))return {part:atCursor};
     if(![...ready.values()].some(item=>item.d.sequence>next&&recent(item)))return;
     // A known replacement is useful early only when one received part proves
     // that a verified contiguous section is already one part away.
@@ -419,7 +424,7 @@ export function createEdgeStreamRoom(o:Options){
       if(missing||!media.has(seq))return;
       missing=media.get(seq);
     }
-    if(proof&&probeCanFinish(missing,proof,seconds))return missing;
+    if(proof&&probeCanFinish(missing,proof,seconds))return {part:missing};
   }
   function resumePictureNetwork(){
     if(network.state()==='normal')return;
@@ -622,9 +627,9 @@ export function createEdgeStreamRoom(o:Options){
       const recoveryTarget=before==='normal'&&slow?recoveryProbeTarget():undefined;
       const after=network.tick(clock(),slow,!!sink?.snapshot().pausedByUser,!!recoveryTarget);
       if(after!==before){
-        pendingProbe=undefined;probeOnly=after==='probing'?recoveryTarget?.infoHash:undefined;
+        pendingProbe=undefined;probeOnly=after==='probing'?recoveryTarget?.part.infoHash:undefined;
         sink?.setNetworkPaused?.(after==='cooldown');
-        if(after==='probing'&&recoveryTarget)swarm.focus(recoveryTarget.infoHash);
+        if(after==='probing'&&recoveryTarget)swarm.focus(recoveryTarget.part.infoHash,recoveryTarget.peer);
         else{swarm.close();swarm=makeSwarm();}
         if(after!=='cooldown'&&head)updateViewer();
       }
