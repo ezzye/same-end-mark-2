@@ -24,7 +24,7 @@ type Options = {
   config:StreamingConfig; device:DeviceClass; current():boolean; isHost(id:string):boolean;
   forward():boolean; openPicture():PictureSink; now?:()=>number;
 };
-type StreamTransfer={bytes:Uint8Array;remote:boolean};
+type StreamTransfer={bytes:Uint8Array;remote:boolean;directRepair?:boolean};
 type Ready = StreamTransfer & {d:ObjectDescriptor; beganMs:number; endedMs:number; arrivedAt:number};
 type PendingProbe={item:Ready;before:number};
 
@@ -247,10 +247,14 @@ export function createEdgeStreamRoom(o:Options){
        network.state()==='cooldown'||ready.has(next))return;
     return media.get(next);
   }
+  function nearRepairCursor(sequence:number,cursor:number){
+    const maxLead=Math.ceil(replacementSeconds('sound')/config.fragmentSeconds);
+    return sequence>cursor&&sequence-cursor<=maxLead;
+  }
   function noteRepairEvidence(d:ObjectDescriptor,requestedCursor:number,requestedEpoch:string){
     const cursor=repairCursor();
-    if(!cursor||epoch!==requestedEpoch||cursor.sequence!==requestedCursor||d.sequence<=cursor.sequence||
-       d.sequence-cursor.sequence>config.swarm.urgentFragments||directRepairs.has(cursor.infoHash))return;
+    if(!cursor||epoch!==requestedEpoch||cursor.sequence!==requestedCursor||
+       !nearRepairCursor(d.sequence,cursor.sequence)||directRepairs.has(cursor.infoHash))return;
     const at=clock();
     if(repairEvidence?.hash===cursor.infoHash&&at-repairEvidence.at<repairEvidenceMs)return;
     repairEvidence={hash:cursor.infoHash,at};
@@ -296,13 +300,13 @@ export function createEdgeStreamRoom(o:Options){
         // deliver anything. Require an entire later fragment verified from a peer.
         const remote=remoteBytes===d.lengthBytes;
         if(!signal.aborted&&remote)noteRepairEvidence(d,requestedCursor,requestedEpoch);
-        return {bytes,remote};
+        return {bytes,remote,directRepair:!!direct};
       }).finally(()=>{if(direct&&activeDirectRepair===direct)activeDirectRepair=undefined;});},
-    deliver:(f,{bytes,remote},id,beganMs,endedMs)=>{const d=known.get(f.id);if(!d||!fresh())return;
+    deliver:(f,{bytes,remote,directRepair},id,beganMs,endedMs)=>{const d=known.get(f.id);if(!d||!fresh())return;
       if(o.isHost(id))receivedFromHost+=bytes.length;else receivedFromViewers+=bytes.length;
       meter.add(beganMs,endedMs,bytes.length);announce(d);
       if(d.kind==='media'){receivedSizes.push(bytes.length);if(receivedSizes.length>15)receivedSizes.shift();}
-      const item={d,bytes,remote,beganMs,endedMs,arrivedAt:clock()};
+      const item={d,bytes,remote,directRepair,beganMs,endedMs,arrivedAt:clock()};
       if(network.state()==='probing'&&d.kind==='media'&&(!probeOnly||probeOnly===d.infoHash)){
         // Decide from the resulting in-order buffer before dropping the supplier.
         const fillingReplacement=probeOnly===d.infoHash&&replacement&&d.sequence>=replacement.first&&d.sequence<=replacement.last;
@@ -376,6 +380,12 @@ export function createEdgeStreamRoom(o:Options){
     const deficit=target-state.bufferedSeconds;
     const useful=grew&&state.stalled&&!state.pausedByUser&&!state.away&&deficit>0.05&&
       probeCanFinish(nextPart,pending.item,network.remainingProbeMs(clock()))&&nextPart.durationMs/1000>=deficit-0.05;
+    if(!useful&&grew&&pending.item.directRepair&&pending.item.remote&&state.stalled&&!state.pausedByUser&&
+       !state.away&&!state.breakSoundChosen&&state.breakMode!=='words'){
+      // An exact missing part really advanced the contiguous buffer. Give
+      // normal refill its existing no-progress interval after this one probe.
+      resumePictureNetwork();updateViewer();return;
+    }
     finishProbe(pending.item,useful?nextPart:undefined);
   }
   function replacementSeconds(breakMode?:string){
@@ -390,6 +400,13 @@ export function createEdgeStreamRoom(o:Options){
     const recent=(item:Ready|undefined):item is Ready=>!!item&&clock()-item.arrivedAt<=config.swarm.strandedAfterSeconds*1000;
     const seconds=config.slowPicture.probeSeconds*1000,adjacent=ready.get(next+1),atCursor=media.get(next);
     if(recent(adjacent)&&probeCanFinish(atCursor,adjacent,seconds))return atCursor;
+    if(atCursor&&repairCursor()?.infoHash===atCursor.infoHash){
+      const neighbours=links(),offered=have.holders(next,neighbours);
+      const direct=activeDirectRepair?.hash===atCursor.infoHash||repairOwner(atCursor.infoHash,offered,neighbours);
+      if(direct)for(const item of ready.values()){
+        if(nearRepairCursor(item.d.sequence,next)&&recent(item)&&probeCanFinish(atCursor,item,seconds))return atCursor;
+      }
+    }
     if(![...ready.values()].some(item=>item.d.sequence>next&&recent(item)))return;
     // A known replacement is useful early only when one received part proves
     // that a verified contiguous section is already one part away.

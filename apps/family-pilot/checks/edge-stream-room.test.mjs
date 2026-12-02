@@ -31,11 +31,11 @@ async function fixture(){
  return {identity,config,nodes,node,connect,deliveries,heads,close(){for(const n of nodes.values())n.room.close()}};
 }
 const input=(kind,sequence,seed=1)=>({kind,track:'muxed',sequence,mediaStartMs:kind==='init'?0:(sequence-1)*2000,durationMs:kind==='init'?0:2000,mime:'video/mp4; codecs="avc1.42E01E"',codecConfigId:'c',bytes:Uint8Array.from([seed,sequence,3])});
-async function gapFixture(f,mediaSize){
+async function gapFixture(f,mediaSize,initialSequence=1){
  const host=f.node('host',{host:true}),viewer=f.node('viewer');
  host.state.forceServe=true;f.connect('host','viewer');
  const media=sequence=>mediaSize?{...input('media',sequence),bytes:new Uint8Array(mediaSize).fill(sequence)}:input('media',sequence);
- const init=await host.engine.put(input('init',0)),one=await host.engine.put(media(1));
+ const init=await host.engine.put(input('init',0)),first=await host.engine.put(media(initialSequence));
  const now=Date.now(),epoch=randomKey();
  async function head(parts){
   const sequence=parts.at(-1).sequence;
@@ -45,8 +45,8 @@ async function gapFixture(f,mediaSize){
  function announce(d){
   viewer.room.message('host',{op:'HAVE',track:'muxed',from:d.sequence,to:d.sequence,infoHash:d.infoHash});
  }
- await head([one]);for(const d of [init,one])announce(d);
- await until(()=>viewer.items.includes(1));
+ await head([first]);for(const d of [init,first])announce(d);
+ await until(()=>viewer.items.includes(initialSequence));
  async function offer(from,to){
   const parts=[];
   for(let seq=from;seq<=to;seq++)parts.push(await host.engine.put(media(seq)));
@@ -603,6 +603,60 @@ for(const proof of ['verified remote','active owner request','cached'])test(`a t
    assert.deepEqual(asks,['host'],'the once-only owner request continues across the transition');
    assert.deepEqual(viewer.room.snapshot().network,{state:'normal',pauses:0,probes:1,recoveries:0});
   }
+ }finally{f.close()}
+});
+
+for(const proof of ['nearby live bytes','distant live bytes','nearby cached bytes','unavailable owner'])test(
+ `an unseeded signed cursor only keeps a bounded refill after nearby remote progress (${proof})`,async()=>{
+ const f=await fixture();try{
+  const {host,viewer,head,offer}=await gapFixture(f,65_000,20);
+  const near=proof!=='distant live bytes',proofSequence=near?24:25;
+  const cursor=await host.engine.put(recoveryPart(21,65_000)),attempts=[];
+  const fetch=viewer.engine.fetch;
+  viewer.engine.fetch=async(d,peers,...args)=>{
+   if(d.infoHash===cursor.infoHash){
+    attempts.push(...peers);
+    if(proof==='unavailable owner')throw Error('Source copy unavailable');
+    viewer.state.now+=3000;
+   }
+   const bytes=await fetch(d,peers,...args);
+   if(d.sequence===proofSequence)viewer.state.now+=1000;
+   return bytes;
+  };
+  viewer.state.now=25_000;viewer.state.stalled=true;
+  viewer.state.advice='lower-quality';viewer.state.breakMode='sound';
+  viewer.state.growBuffer=true;viewer.state.buffered=2;viewer.state.readyAt=6;
+  if(proof==='nearby cached bytes')viewer.state.localCache=new Set([proofSequence]);
+  await head([cursor]);
+  await until(()=>viewer.room.snapshot().receiveProgress.hasNext);
+  assert.equal(viewer.room.snapshot().receiveProgress.nextHolders,0);
+  assert.deepEqual(attempts,[],'the signed cursor alone does not ask the owner');
+  await offer(proofSequence,proofSequence);
+  assert.deepEqual(viewer.items,[0,20],'the newer signed bytes cannot play across the gap');
+  assert.deepEqual(attempts,[],'the owner repair still waits for its assigned stagger');
+  viewer.state.now+=1000;
+  viewer.room.tick();
+  if(proof==='nearby live bytes'){
+   assert.equal(viewer.room.snapshot().network.state,'probing');
+   await until(()=>viewer.items.includes(21)&&viewer.room.snapshot().network.state==='normal');
+   assert.equal(viewer.state.buffered,4,'the exact missing fragment improves the refill without reaching six seconds');
+   assert.equal(viewer.room.snapshot().network.pauses,0);
+   // No current or replacement part becomes fetchable. The partial refill
+   // has one ordinary no-progress interval and then an ordinary cooldown.
+   viewer.state.now+=f.config.slowPicture.probeSeconds*1000-1;
+   viewer.room.tick();assert.equal(viewer.room.snapshot().network.state,'normal');
+   viewer.state.now++;
+  }else if(proof==='unavailable owner'){
+   assert.equal(viewer.room.snapshot().network.state,'probing');
+   await until(()=>attempts.length===1);
+   viewer.state.now+=f.config.slowPicture.probeSeconds*1000;
+  }
+  viewer.room.tick();
+  assert.equal(viewer.room.snapshot().network.state,'cooldown');
+  assert.equal(viewer.room.snapshot().network.pauses,1);
+  viewer.state.now+=20_000;
+  viewer.room.tick();assert.equal(viewer.room.snapshot().network.state,'cooldown');
+  assert.deepEqual(attempts,proof==='nearby live bytes'||proof==='unavailable owner'?['host']:[]);
  }finally{f.close()}
 });
 
