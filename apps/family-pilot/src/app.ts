@@ -98,6 +98,7 @@ import {createPersonStore} from './person-store';
 import {createFollowStore} from './follow-store';
 import {openFollowRequest,proveOwner,sealFollow,signFollowAcceptance} from './follow-proof';
 import {createFollowerRooms} from './follower-rooms';
+import {createFollowerRemovalSync} from './follower-removal-sync';
 import {createReporter,reportPosts} from './report';
 import {createOwnerPage} from './owner-page';
 import {createSitePages} from './site-pages';
@@ -275,9 +276,10 @@ const roomShell=createRoomShellView(document);
 const personStore=createPersonStore();
 const peopleSection=(list:string)=>({section:$('people-'+list),list:$('people-'+list+'-list')});
 let config:Config;
+let followerRemoval:ReturnType<typeof createFollowerRemovalSync>|undefined;
 const follows=createFollowStore({changed:()=>peopleLists.render()});
 const peopleLists=createPeopleLists(follows,{followers:peopleSection('followers'),following:peopleSection('following'),blocked:peopleSection('blocked')},
- person=>reporter.open({kind:'person',person:person.key,name:person.nickname,...(role&&roomId?{roomId}:{})}),()=>config?.report===1);
+ person=>reporter.open({kind:'person',person:person.key,name:person.nickname,...(role&&roomId?{roomId}:{})}),()=>config?.report===1,()=>followerRemoval?.removed());
 void follows.load();
 const person=createPersonView({store:personStore,composerInput:$<HTMLInputElement>('chat-name'),composerField:$('chat-name-field'),
  line:$('person-line'),renameButton:$<HTMLButtonElement>('person-rename'),form:$<HTMLFormElement>('person-form'),input:$<HTMLInputElement>('person-nickname')});
@@ -5223,10 +5225,21 @@ const roomInvitations=createRoomInvitations({
   }
  }
 });
+followerRemoval=createFollowerRemovalSync({
+ storage:()=>{try{return localStorage}catch{return null}},
+ room:()=>role==='host'&&!leaving&&ws?.readyState===WebSocket.OPEN?roomId:undefined,
+ publish:()=>homeDirectory.publishCurrentHost(),
+ changed:(pending,confirmed)=>{const status=$('follower-removal-status'),retry=$<HTMLButtonElement>('follower-removal-retry');
+  status.textContent=pending?'Removal saved on this device. Some kept rooms may still let this person in until the update reaches them. Reopen each room to update it.':confirmed?'This room’s follower list is updated. Other kept rooms update when you reopen them.':'';
+  status.hidden=!pending&&!confirmed;retry.hidden=!pending;}
+});
+$('follower-removal-retry').onclick=()=>void followerRemoval?.flush();
+window.addEventListener('online',()=>void followerRemoval?.flush());
+setInterval(()=>void followerRemoval?.flush(),10000);
 function offerHostInvitation(template:string,unused:boolean){
  lastInvitation=template;
  roomInvitations.open(template,unused);
- if(config?.approvalEntry===1)void homeDirectory.publishCurrentHost();
+ if(config?.approvalEntry===1){void homeDirectory.publishCurrentHost();void followerRemoval?.flush()}
  updateUnifiedInvite();
 }
 async function sendRoomInvitation(useShareSheet:boolean) {

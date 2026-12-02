@@ -464,20 +464,20 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
  let publicationQueue=Promise.resolve();
  function publishFollowers(h:Host){
   const operation=publicationQueue.then(async()=>{
-   if(!sameHost(h)||!followerRooms||!follows||followersUnsupported||!await follows.load())return;
+   if(!sameHost(h)||!followerRooms||!follows||followersUnsupported||!await follows.load())return false;
    const publication=await followerRooms.publication(h.roomId,approvalEntry()?'The sharer':undefined);
-   if(!publication||!sameHost(h))return;
+   if(!publication||!sameHost(h))return false;
    const signature=JSON.stringify([h,publication]);
-   if(signature===publishedFollowers)return;
-   try{await request({...h,action:'followers',...publication});if(sameHost(h))publishedFollowers=signature}
-   catch(error){if(!approvalEntry()&&/Unknown directory action|not available/.test((error as Error).message))followersUnsupported=true}
+   if(signature===publishedFollowers)return true;
+   try{const result=await request({...h,action:'followers',...publication});if(result?.saved===true&&sameHost(h)){publishedFollowers=signature;return true}return false}
+   catch(error){if(!approvalEntry()&&/Unknown directory action|not available/.test((error as Error).message))followersUnsupported=true;return false}
   });
-  publicationQueue=operation.catch(()=>{});
+  publicationQueue=operation.then(()=>{},()=>{});
   return operation;
  }
  function publishCurrentHost(){
   const h=host();
-  if(h)return publishFollowers(h).catch(()=>{});
+  return h?publishFollowers(h).catch(()=>false):Promise.resolve(false);
  }
  async function refresh(background = false) {
   if (refreshing || !browsing()) return;

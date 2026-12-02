@@ -409,6 +409,23 @@ try {
   await host.getByRole('button',{name:'1 person is asking to join',exact:true}).click();
   await requestCard(host,'Link stranger').getByRole('button',{name:'Ignore',exact:true}).click();
   await host.locator('#se-tabs [data-tab=room]').click();
+  if(process.argv.includes('--removed')){
+    begin('remove a follower while a keeper and the follower remain connected');
+    await host.locator('#se-tabs [data-tab=people]').click();
+    const updated=host.waitForResponse(response=>{const request=response.request();return request.method()==='POST'&&new URL(response.url()).pathname==='/api/directory'&&request.postDataJSON()?.action==='followers'},{timeout:25000});
+    await host.getByRole('button',{name:'Remove Test guest One',exact:true}).click();
+    const acknowledgement=await updated;assert(acknowledgement.ok()&&(await acknowledgement.json()).saved===true);
+    await host.locator('#follower-removal-retry').waitFor({state:'hidden',...eventually});
+    assert.match(await host.locator('#follower-removal-status').textContent(),/follower list is updated/);
+    await chat(admitted,keeper,'A connected follower can still chat after removal.');
+    await admitted.close();await host.close();
+    admitted=await makePage(admittedContext);await admitted.goto(memberLink);
+    const removedCard=admitted.locator('#directory-rooms .directory-room-card').filter({has:admitted.getByRole('heading',{name:title,exact:true})});
+    await removedCard.getByRole('button',{name:'Join room',exact:true}).click(eventually);
+    await admitted.locator('#directory-pending').getByText('Waiting for the host.',{exact:true}).waitFor(eventually);
+    assert.ok(await admitted.locator('#session-panel').isHidden());
+    report.checked.push('An acknowledged removal preserved the existing session, then prevented automatic return while a keeper remained.');
+  }
   await keeper.context().close();await linkStranger.context().close();
   } else {
   begin('leaving clears a nonzero request notice and list');

@@ -164,6 +164,18 @@ test('People shows each list with the one thing you can do about a person', asyn
   assert.equal(sections.followers.section.hidden, true);
 });
 
+test('only a successfully removed follower schedules a room publication', async () => {
+  globalThis.document={createElement:tag=>new Element(tag)};
+  const section=()=>({section:new Element('section'),list:new Element('ul')});
+  const sections={followers:section(),following:section(),blocked:section()};
+  let attempts=0,success=false,updates=0;
+  const store={list:list=>list==='followers'?[{key:key('A'),nickname:'Ada',since:1}]:[],remove:async()=>{attempts++;return success}};
+  createPeopleLists(store,sections,undefined,()=>true,()=>updates++);
+  const button=sections.followers.list.children[0].children[1];
+  await button.onclick();assert.equal(attempts,1);assert.equal(updates,0);
+  success=true;await button.onclick();assert.equal(attempts,2);assert.equal(updates,1);
+});
+
 test('a proved request is a request to follow: Accept, Ignore or Block', async () => {
   globalThis.document = {createElement:tag => new Element(tag)};
   const requests = [
