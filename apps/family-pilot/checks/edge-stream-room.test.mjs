@@ -23,7 +23,7 @@ async function fixture(){
    revokeServe(peer,hash){state.revoked.push({peer,hash})},
    sendLiveUrgent(peer,epoch,d){state.urgent.push(d.sequence)},
   };
-  const sink={async append(d,b){if(state.blockInit&&d.sequence===0)await state.blockInit;if(state.failOn===d.sequence)throw Error('decoder failure');assert.equal(hash('sha256',b),d.sha256);if(state.growBuffer&&d.kind==='media')state.buffered=(state.buffered??0)+d.durationMs/1000;items.push(d.sequence)},fail(){state.failed=true},setStreamAvailable(){},setSuppliers(){},setCaughtUp(){},setNetworkPaused(value){state.networkPaused=value},setWaitingForPicture(value){state.waiting=value},pause(){state.paused=true},restoreBreak(mode,chosen){state.restored=[mode,chosen]},snapshot(){return {bufferedSeconds:state.buffered??0,pausedByUser:!!state.paused,qualityAdvice:state.advice??'hold',stalled:!!state.stalled,playing:!!state.playing,away:!!state.away,breakMode:state.breakMode,breakSoundChosen:state.breakSoundChosen}},async close(){state.closed++}};
+  const sink={async append(d,b){if(state.blockInit&&d.sequence===0)await state.blockInit;if(state.failOn===d.sequence)throw Error('decoder failure');assert.equal(hash('sha256',b),d.sha256);if(state.growBuffer&&d.kind==='media')state.buffered=(state.buffered??0)+d.durationMs/1000;items.push(d.sequence)},fail(){state.failed=true},setStreamAvailable(){},setSuppliers(){},setCaughtUp(){},setNetworkPaused(value){state.networkPaused=value},setWaitingForPicture(value){state.waiting=value},pause(){state.paused=true},restoreBreak(mode,chosen){state.restored=[mode,chosen]},snapshot(){return {bufferedSeconds:state.buffered??0,pausedByUser:!!state.paused,state:state.readiness,qualityAdvice:state.advice??'hold',stalled:!!state.stalled,playing:!!state.playing,away:!!state.away,breakMode:state.breakMode,breakSoundChosen:state.breakSoundChosen}},async close(){state.closed++}};
   room=createEdgeStreamRoom({roomId:'room',sourceKey:identity.publicKey,...(host?{privateKey:identity.privateKey}:{}),selfId:id,engine,config,device:'phone',now:()=>state.now??performance.now(),current:()=>true,isHost:p=>p==='host',forward:()=>state.forward,openPicture:()=>sink});
   const result={room,engine,cache,items,state};nodes.set(id,result);return result;
  }
@@ -52,8 +52,68 @@ async function gapFixture(f){
   await head(parts);for(const d of parts)announce(d);
   await until(()=>parts.every(d=>viewer.cache.has(d.infoHash)));
  }
- return {host,viewer,head,offer,announce};
+ return {host,viewer,head,offer,announce,init,epoch,now};
 }
+test('a delayed compact head fills a hole without rewinding the signed live edge or reopening the player',async()=>{
+ const f=await fixture();try{
+  const {host,viewer,head,offer,announce}=await gapFixture(f);
+  await offer(3,7);
+  const two=await host.engine.put(input('media',2));
+  announce(two); // HAVE reached this viewer before the descriptor on another path.
+  assert.equal(viewer.room.snapshot().receiveProgress.hasNext,false);
+  await head([two]);await until(()=>viewer.items.includes(7));
+  assert.deepEqual(viewer.items,[0,1,2,3,4,5,6,7]);
+  assert.equal(viewer.room.snapshot().headSequence,7);
+  assert.equal(viewer.room.snapshot().mediaSequence,7);
+  assert.equal(viewer.state.closed,0);
+  await head([two]);await sleep(30);
+  assert.equal(f.deliveries.filter(([id,,seq])=>id==='viewer'&&seq===2).length,1);
+ }finally{f.close()}
+});
+
+test('late metadata must belong to this open stream and verify before it can fill a hole',async()=>{
+ const f=await fixture();try{
+  const {host,viewer,offer,announce,init,epoch,now}=await gapFixture(f);
+  await offer(3,7);
+  const two=await host.engine.put(input('media',2));announce(two);
+  const base={version:'semk2-pilot/1',roomId:'room',epochId:epoch,sequence:2,
+   issuedAtMs:now+2,expiresAtMs:now+30000,ended:false,objects:[init,two]};
+  const signed=await signHead(base,f.identity.privateKey);
+  const send=h=>viewer.room.message('host',{op:'LIVE_HEAD',head:h});
+  send({...signed,expiresAtMs:signed.expiresAtMs+1});
+  for(const change of [{epochId:randomKey()},{ended:true},
+      {issuedAtMs:now-2000,expiresAtMs:now-1000},{sequence:7},
+      {objects:[{...init,codecConfigId:'other'},{...two,codecConfigId:'other'}]}]){
+   send(await signHead({...base,...change},f.identity.privateKey));
+  }
+  await sleep(50);
+  assert.equal(viewer.room.snapshot().receiveProgress.hasNext,false);
+  assert.equal(viewer.room.snapshot().headSequence,7);
+  send(await signHead({...base,sequence:8,issuedAtMs:now+8,ended:true,objects:[init]},f.identity.privateKey));
+  await until(()=>viewer.room.snapshot().headSequence===8);
+  send(signed);await sleep(30);
+  assert.deepEqual(viewer.items,[0,1]);
+  assert.equal(viewer.room.snapshot().player,null);
+ }finally{f.close()}
+});
+
+test('a relay replays a repaired compact head to a late joining viewer in sequence order',async()=>{
+ const f=await fixture();try{
+  const {host,viewer:relay,head,offer,announce}=await gapFixture(f);
+  for(let sequence=3;sequence<=7;sequence++)await offer(sequence,sequence);
+  const two=await host.engine.put(input('media',2));
+  announce(two);await head([two]);await until(()=>relay.items.includes(7));
+  relay.room.readyPeer('host',false);host.room.readyPeer('viewer',false);
+
+  const leaf=f.node('leaf');f.connect('viewer','leaf');
+  await until(()=>leaf.items.includes(7));
+  assert.deepEqual(leaf.items,[0,1,2,3,4,5,6,7]);
+  assert.equal(leaf.room.snapshot().headSequence,7);
+  const replay=f.heads.filter(h=>h.from==='viewer'&&h.to==='leaf');
+  assert.deepEqual(replay.map(h=>h.head.sequence),[1,2,3,4,5,6,7]);
+  assert(f.deliveries.some(([to,from,seq])=>to==='leaf'&&from==='viewer'&&seq===2));
+ }finally{f.close()}
+});
 test('late joiner verifies a signed head and fetches ordered init and media',async()=>{
  const f=await fixture();try{const h=f.node('host',{host:true}),v=f.node('viewer');await h.room.publish(input('init',0));await h.room.publish(input('media',1));f.connect('host','viewer');await until(()=>v.items.includes(1));assert.deepEqual(v.items,[0,1]);assert(f.deliveries.some(([a,b])=>a==='viewer'&&b==='host'));}finally{f.close()}
 });
@@ -203,6 +263,69 @@ test('a gap never discards picture that is advancing or explicitly paused',async
   viewer.state.paused=false;viewer.room.tick();
   viewer.state.now+=f.config.swarm.strandedAfterSeconds*1000;viewer.room.tick();
   await until(()=>viewer.items.includes(7));assert.equal(viewer.state.closed,1);
+ }finally{f.close()}
+});
+
+test('an advancing viewer gives the missing fragment time and rejoins locally on stall without cooldown',async()=>{
+ const f=await fixture();try{
+  const {viewer,offer}=await gapFixture(f);await offer(3,7);
+  viewer.state.now=30_000;viewer.state.advice='lower-quality';viewer.state.playing=true;
+  viewer.room.tick();viewer.state.now+=f.config.swarm.strandedAfterSeconds*1000;viewer.room.tick();
+  assert.deepEqual(viewer.items,[0,1]);assert.equal(viewer.state.closed,0);
+  viewer.state.playing=false;viewer.state.stalled=true;viewer.room.tick();
+  await until(()=>viewer.items.includes(7));
+  assert.deepEqual(viewer.items,[0,1,0,3,4,5,6,7]);
+  assert.equal(viewer.room.snapshot().network.pauses,0);
+ }finally{f.close()}
+});
+
+test('a fresh gap with a verified replacement completes its grace without entering cooldown',async()=>{
+ const f=await fixture();try{
+  const {viewer,offer}=await gapFixture(f);await offer(3,7);
+  viewer.state.now=30_000;viewer.state.advice='lower-quality';viewer.state.stalled=true;
+  viewer.room.tick();assert.equal(viewer.state.waiting,'gap');
+  assert.equal(viewer.room.snapshot().network.state,'normal');
+  assert.equal(viewer.state.closed,0);
+  viewer.state.now+=f.config.swarm.strandedAfterSeconds*1000;viewer.room.tick();
+  await until(()=>viewer.items.includes(7));assert.equal(viewer.room.snapshot().network.pauses,0);
+ }finally{f.close()}
+});
+
+for(const choice of ['sound','words'])test(`verified picture repairs during network cooldown while preserving a choice of ${choice}`,async()=>{
+ const f=await fixture();try{
+  const {viewer,offer}=await gapFixture(f);await offer(3,5);
+  viewer.state.now=30_000;viewer.state.advice='lower-quality';viewer.state.stalled=true;
+  viewer.room.tick();assert.equal(viewer.room.snapshot().network.state,'cooldown');
+  viewer.state.breakMode=choice;viewer.state.breakSoundChosen=choice==='sound';viewer.state.paused=true;
+  viewer.state.now+=f.config.swarm.strandedAfterSeconds*1000;viewer.room.tick();
+  assert.equal(viewer.state.closed,0,'manual picture pause keeps its current position');
+  assert.equal(viewer.state.networkPaused,true);
+  viewer.state.paused=false;viewer.room.tick();
+  viewer.state.now+=f.config.swarm.strandedAfterSeconds*1000;viewer.room.tick();
+  await until(()=>viewer.items.includes(5));
+  assert.deepEqual(viewer.items,[0,1,0,3,4,5]);
+  assert.deepEqual(viewer.state.restored,[choice,choice==='sound']);
+  assert.equal(viewer.state.networkPaused,false);
+  assert.equal(viewer.room.snapshot().network.state,'normal');
+  assert.equal(viewer.room.snapshot().network.probes,0);
+ }finally{f.close()}
+});
+
+test('a verified next fragment that refills the existing picture during a slow probe restores playback without reopening',async()=>{
+ const f=await fixture();try{
+  const {host,viewer,head,announce}=await gapFixture(f);
+  viewer.state.now=30_000;viewer.state.advice='lower-quality';viewer.state.stalled=true;
+  viewer.room.tick();assert.equal(viewer.room.snapshot().network.state,'cooldown');
+  const two=await host.engine.put(input('media',2));host.state.slow=40;
+  await head([two]);announce(two);await until(()=>viewer.room.snapshot().mediaSequence===2);
+  viewer.state.growBuffer=true;viewer.state.readiness='ready';
+  viewer.state.now+=f.config.slowPicture.pauseSeconds*1000;viewer.room.tick();
+  await until(()=>viewer.items.includes(2)&&viewer.room.snapshot().network.state==='normal');
+  assert.deepEqual(viewer.items,[0,1,2]);assert.equal(viewer.state.closed,0);
+  assert.equal(viewer.state.networkPaused,false);
+  assert.equal(viewer.room.snapshot().network.pauses,2,'the slow probe entered cooldown before the local append');
+  assert.equal(viewer.room.snapshot().network.probes,1);
+  assert.equal(viewer.room.snapshot().network.recoveries,0,'the probe rate itself remained slow');
  }finally{f.close()}
 });
 

@@ -11,7 +11,7 @@ export type PictureSink = {
   setStreamAvailable(value:boolean):void;
   setSuppliers(n:number):void;
   setCaughtUp(value:boolean):void;
-  snapshot():{bufferedSeconds:number;pausedByUser:boolean;qualityAdvice?:'hold'|'lower-quality';stalled?:boolean;playing?:boolean;away?:boolean;breakMode?:string;breakSoundChosen?:boolean};
+  snapshot():{bufferedSeconds:number;pausedByUser:boolean;state?:string;qualityAdvice?:'hold'|'lower-quality';stalled?:boolean;playing?:boolean;away?:boolean;breakMode?:string;breakSoundChosen?:boolean};
   restoreBreak?(mode:'sound'|'words',chosen:boolean):void;
   setNetworkPaused?(paused:boolean):void;
   setWaitingForPicture?(reason:'gap'|'refilling'|null):void;
@@ -140,7 +140,7 @@ export function createEdgeStreamRoom(o:Options){
   }
   function remember(h:LiveHead){
     history.set(h.sequence,h);
-    while(history.size>retention+1)history.delete(history.keys().next().value!);
+    while(history.size>retention+1)history.delete(Math.min(...history.keys()));
   }
   const compact=(id:string)=>engine.liveCompact?.(id)??true;
   function requestLegacy(){
@@ -168,7 +168,8 @@ export function createEdgeStreamRoom(o:Options){
   function sendCurrent(peer:string){
     if(!head||!current()||head.expiresAtMs<=Date.now())return;
     if(!compact(peer)){if(legacyHead&&legacyHead.epochId===epoch&&legacyHead.expiresAtMs>Date.now()){outbound.delete(peer);enqueue(peer,legacyHead)}else requestLegacy();needsBackfill.delete(peer);return;}
-    const recent=[...history.values()].filter(h=>h.epochId===epoch&&h.expiresAtMs>Date.now()).slice(-windowSize);
+    const recent=[...history.values()].filter(h=>h.epochId===epoch&&h.expiresAtMs>Date.now())
+      .sort((a,b)=>a.sequence-b.sequence).slice(-windowSize);
     for(const h of recent.length?recent:[head])enqueue(peer,h);
     needsBackfill.delete(peer);
   }
@@ -179,7 +180,7 @@ export function createEdgeStreamRoom(o:Options){
     if(d.kind==='init'){init=d;return;}
     media.set(d.sequence,d);approximateBytes+=d.lengthBytes;sampleBytes=d.lengthBytes;
     while(media.size>retention||approximateBytes>byteLimit){
-      const [seq,old]=media.entries().next().value!;
+      const seq=Math.min(...media.keys()),old=media.get(seq)!;
       media.delete(seq);known.delete(old.infoHash);ready.delete(seq);approximateBytes-=old.lengthBytes;swarm.dropBelow(seq+1,true);
     }
   }
@@ -201,8 +202,12 @@ export function createEdgeStreamRoom(o:Options){
         const bufferedBefore=player.snapshot().bufferedSeconds;
         await player.append(item.d,item.bytes,item);
         if(player!==sink||generation!==changing||!current())return;
-        if(player.snapshot().bufferedSeconds>bufferedBefore)lastPlayableProgress=clock();
+        const after=player.snapshot(),grew=after.bufferedSeconds>bufferedBefore;
+        if(grew)lastPlayableProgress=clock();
         ready.delete(slot);appended++;if(slot===0){initAppended=true;if(!next)next=1;}else next++;
+        if(grew&&after.state==='ready'&&!after.pausedByUser&&network.state()==='cooldown'){
+          resumePictureNetwork();updateViewer();
+        }
       }
       player.setCaughtUp(initAppended&&next>(head?.objects.at(-1)?.sequence??0));
     }catch{
@@ -267,19 +272,17 @@ export function createEdgeStreamRoom(o:Options){
     }
     if(replacement)swarm.wake();
   }
+  function resumePictureNetwork(){
+    if(network.state()==='normal')return;
+    network.reset();swarm.close();swarm=makeSwarm();sink?.setNetworkPaused?.(false);
+  }
   function recoverViewerGap(){
     const player=sink,state=player?.snapshot();
-    if(!player||!state||!fresh()||!next||draining||failedDecoder||state.pausedByUser||
-       state.playing||network.state()==='cooldown'||ready.has(next)||
+    if(!player||!state||!fresh()||!next||draining||failedDecoder||state.pausedByUser||ready.has(next)||
        ![...ready.keys()].some(seq=>seq>next)){
       if(missingSequence){missingSequence=0;replacement=undefined;player?.setWaitingForPicture?.(null);}
-      return;
+      return false;
     }
-    if(missingSequence!==next){
-      missingSequence=next;missingSince=clock();player.setWaitingForPicture?.('gap');swarm.wake();
-      return;
-    }
-    if(clock()-missingSince<config.swarm.strandedAfterSeconds*1000||!verifiedInit)return;
     // Give the missing fragment a chance to arrive. Rejoin only once there is
     // an independently decodable, contiguous section already verified here.
     const onBreak=state.breakMode==='sound'||state.breakMode==='words';
@@ -293,14 +296,28 @@ export function createEdgeStreamRoom(o:Options){
       previous=seq;seconds+=item.d.durationMs/1000;
       if(seconds>=need-0.05)rejoin=start;
     }
-    if(!rejoin){planReplacement(need);return;}
+    const canRejoin=!!rejoin&&!!verifiedInit;
+    if(state.playing&&!canRejoin){
+      if(missingSequence){missingSequence=0;replacement=undefined;player.setWaitingForPicture?.(null);}
+      return false;
+    }
+    if(missingSequence!==next){
+      missingSequence=next;missingSince=clock();replacement=undefined;swarm.wake();
+    }
+    // Age a known gap while the current range still plays, without replacing it.
+    player.setWaitingForPicture?.(state.playing?null:'gap');
+    if(state.playing||clock()-missingSince<config.swarm.strandedAfterSeconds*1000)return canRejoin;
+    if(!rejoin||!verifiedInit){planReplacement(need);return false;}
     restartViewer();next=rejoin;missingSequence=0;replacement=undefined;swarm.dropBelow(next,true);
     ready.set(0,verifiedInit);
     for(const [seq,item] of newer)if(seq>=next)ready.set(seq,item);
     sink=o.openPicture();
     if(state.breakMode==='sound'||state.breakMode==='words')sink.restoreBreak?.(state.breakMode,!!state.breakSoundChosen);
+    // A local repair also proves we have playable work, even during a network cooldown.
+    resumePictureNetwork();
     sink.setWaitingForPicture?.('refilling');sink.setStreamAvailable(true);
     updateViewer();
+    return true;
   }
   function trimLocalPreview(){
     const sequences=[...ready.keys()].filter(seq=>seq>0).sort((a,b)=>a-b);
@@ -328,19 +345,40 @@ export function createEdgeStreamRoom(o:Options){
     const state=sink?.snapshot();restartViewer();swarm.close();swarm=makeSwarm();next=start??[...media.keys()][0]??1;
     sink=o.openPicture();if(state?.breakMode==='sound'||state?.breakMode==='words')sink.restoreBreak?.(state.breakMode,!!state.breakSoundChosen);if(state?.pausedByUser)sink.pause?.();sink.setStreamAvailable(true);
   }
+  // Relay paths can deliver two valid compact heads in a different order. The latest head
+  // still controls the stream. An earlier signature can identify a single missing object.
+  function missingFromEarlierHead(h:LiveHead){
+    if(!head||!fresh()||h.ended||h.epochId!==epoch||h.sequence>=head.sequence||
+       h.issuedAtMs>lastIssued||h.expiresAtMs<=Date.now()||h.objects.length!==2||
+       !init||h.objects[0]?.infoHash!==init.infoHash||h.objects[0]?.sha256!==init.sha256||
+       h.objects[0]?.mime!==init.mime||h.objects[0]?.codecConfigId!==init.codecConfigId)return false;
+    const part=h.objects[1],latest=head.objects.at(-1)?.sequence??0;
+    return part?.kind==='media'&&part.sequence>=Math.max(1,next,latest-retention+1)&&
+      part.sequence<latest&&!media.has(part.sequence);
+  }
   async function accept(id:string,value:unknown){
     if(o.privateKey||!current()||!peers.has(id)||!value||typeof value!=='object')return;
     const h=value as LiveHead;
-    if(!Array.isArray(h.objects)||h.objects.length>25||h.signature===lastSignature||h.epochId===epoch&&head&&h.sequence<=head.sequence)return;
+    if(!Array.isArray(h.objects)||h.objects.length>25||h.signature===lastSignature)return;
+    if(h.epochId===epoch&&head&&h.sequence<=head.sequence&&!missingFromEarlierHead(h))return;
     try{await verifyHead(h,o.roomId,o.sourceKey);}catch{return;}
-    if(!current()||!peers.has(id)||h.issuedAtMs<lastIssued||h.epochId===epoch&&head&&h.sequence<=head.sequence)return;
+    if(!current()||!peers.has(id)||h.expiresAtMs<=Date.now())return;
     const [initial,...parts]=h.objects;
     if(!initial||initial.kind!=='init'||initial.sequence!==0||parts.some((d,i)=>d.kind!=='media'||d.sequence<1||i>0&&d.sequence!==parts[i-1].sequence+1||d.mime!==initial.mime||d.codecConfigId!==initial.codecConfigId))return;
-    if(h.epochId!==epoch){if(lastIssued&&h.issuedAtMs<=lastIssued)return;reset();epoch=h.epochId;}
-    if(init&&initial.infoHash!==init.infoHash||head?.ended)return;
-    head=h;lastIssued=h.issuedAtMs;lastSignature=h.signature;if(!compact(id)||h.objects.length>2)legacyHead=h;remember(h);fanout(id);
-    if(h.ended){engine.endLiveServing?.();restartViewer();swarm.close();return;}
-    for(const d of h.objects)retain(d);
+    if(h.epochId===epoch&&head&&h.sequence<=head.sequence){
+      if(!missingFromEarlierHead(h))return;
+      retain(parts[0]);
+      if(!media.has(parts[0].sequence))return;
+      remember(h);
+      for(const peer of links())if(peer!==id&&compact(peer))enqueue(peer,h);
+    }else{
+      if(h.issuedAtMs<lastIssued)return;
+      if(h.epochId!==epoch){if(lastIssued&&h.issuedAtMs<=lastIssued)return;reset();epoch=h.epochId;}
+      if(init&&initial.infoHash!==init.infoHash||head?.ended)return;
+      head=h;lastIssued=h.issuedAtMs;lastSignature=h.signature;if(!compact(id)||h.objects.length>2)legacyHead=h;remember(h);fanout(id);
+      if(h.ended){engine.endLiveServing?.();restartViewer();swarm.close();return;}
+      for(const d of h.objects)retain(d);
+    }
     for(const [peer,claims] of pendingHave){
       for(const [hash,seq] of claims)if(known.get(hash)?.sequence===seq){noteHave(peer,hash,seq);claims.delete(hash);}
     }
@@ -432,9 +470,9 @@ export function createEdgeStreamRoom(o:Options){
       }
       void drain();
     }else{
-      // Use a verified replacement before deciding whether to stop asking.
-      recoverViewerGap();
-      const before=network.state(),after=network.tick(clock(),slowEnoughToPause(),!!sink?.snapshot().pausedByUser);
+      // Leave downloads active while a verified local replacement is waiting out the gap grace.
+      const localRepair=recoverViewerGap();
+      const before=network.state(),after=network.tick(clock(),!localRepair&&slowEnoughToPause(),!!sink?.snapshot().pausedByUser);
       if(after!==before){
         sink?.setNetworkPaused?.(after==='cooldown');
         swarm.close();swarm=makeSwarm();
