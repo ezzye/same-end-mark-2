@@ -331,7 +331,7 @@ test('an in-flight local post read loses authority when the coordinator accepts 
 });
 
 // A page with a picture, a sound file and a video, held by its owner and opened by a reader on another computer.
-async function mediaPage(t,{wire=(read=>read()),budget,missing=()=>false,backup=false,automaticAsset,holdBackgroundVideo,fullReplica,readerStore,keepEntry,skipEntry,recognizeOwner=false,ownerAnnouncement='normal',negotiateOwner=true,savedPage=false}={}){
+async function mediaPage(t,{wire=(read=>read()),budget,missing=()=>false,backup=false,automaticAsset,holdBackgroundMedia,holdBackgroundVideo,fullReplica,readerStore,keepEntry,skipEntry,recognizeOwner=false,ownerAnnouncement='normal',negotiateOwner=true,savedPage=false}={}){
   const {source,roomId,sign}=await owner(),a=createMemoryKeptPageStore(),b=readerStore??createMemoryKeptPageStore();
   if(budget)await b.setBudget(budget);
   const file=(fill,size)=>{const bytes=new Uint8Array(size).fill(fill);return {bytes,hash:hash(bytes,'sha256')};};
@@ -361,7 +361,7 @@ async function mediaPage(t,{wire=(read=>read()),budget,missing=()=>false,backup=
       return (await replicas[other].loadObject(d.infoHash,id)).bytes;}});};
   for(const [id,store] of [['a',a],['b',b],...(backup?[['c',relay]]:[])]){
     engines[id]=engine(id);
-    replicas[id]=createKeptPageReplica({roomId,sourceKey:source,store,engine:wire(()=>engines[id]),current:()=>true,canReceive:()=>id==='b',canServe:()=>id!=='b',isOwnerPeer:recognizeOwner&&id==='b'?peer=>peer==='a':undefined,automaticAsset,holdBackgroundVideo,fullReplica,keepEntry:id==='b'?keepEntry:undefined,skipEntry:id==='b'?skipEntry:undefined,
+    replicas[id]=createKeptPageReplica({roomId,sourceKey:source,store,engine:wire(()=>engines[id]),current:()=>true,canReceive:()=>id==='b',canServe:()=>id!=='b',isOwnerPeer:recognizeOwner&&id==='b'?peer=>peer==='a':undefined,automaticAsset,holdBackgroundMedia,holdBackgroundVideo,fullReplica,keepEntry:id==='b'?keepEntry:undefined,skipEntry:id==='b'?skipEntry:undefined,
       readHead:async()=>({roomId,sourceKey:source,hash:page.hash,revision:page.revision}),
       send(peer,raw){
         const m=JSON.parse(raw);
@@ -529,6 +529,81 @@ test('picture priority holds automatic media, permits a requested asset, and res
   pictureWorking=false;
   f.reader.choicesChanged();
   await until(async()=>{const held=await f.store.heldContent(f.roomId);return f.every.every(h=>held.has(h));});
+});
+
+function holdFirstKeptFetch(matches){
+  let signal,release;
+  let count=0;
+  return {
+    get signal(){return signal;},
+    get count(){return count;},
+    release(){release();},
+    wire:read=>({
+      put:(...args)=>read().put(...args),
+      async fetch(descriptor,peers,attempt,...rest){
+        if(matches(descriptor)){
+          count++;
+          if(!signal){
+            signal=attempt;
+            await new Promise((resolve,reject)=>{
+              const abort=()=>reject(Error('Page transfer stopped'));
+              release=()=>{attempt.removeEventListener('abort',abort);resolve();};
+              attempt.addEventListener('abort',abort,{once:true});
+            });
+          }
+        }
+        return read().fetch(descriptor,peers,attempt,...rest);
+      },
+    }),
+  };
+}
+
+test('live picture pressure crossings leave the original signed post transfer intact',async t=>{
+  let pressure=false;
+  const fetch=holdFirstKeptFetch(d=>d.lengthBytes<200);
+  const f=await mediaPage(t,{savedPage:true,wire:fetch.wire,holdBackgroundMedia:()=>pressure});
+  await until(()=>fetch.signal);
+  for(const state of [true,false,true]){
+    pressure=state;
+    f.reader.deliveryChanged();
+    assert.equal(fetch.signal.aborted,false);
+  }
+  fetch.release();
+  await until(()=>f.store.readPost(f.roomId,'clip:1'));
+  assert.deepEqual(await f.store.readPost(f.roomId,'clip:1'),text('about the clip'));
+  assert.equal(await f.store.hasContent(f.roomId,f.files.photo[0].hash),false);
+});
+
+test('a real reader removal still cancels that admitted signed post',async t=>{
+  let removed=false;
+  const fetch=holdFirstKeptFetch(d=>d.lengthBytes<200);
+  const f=await mediaPage(t,{savedPage:true,wire:fetch.wire,skipEntry:e=>removed&&e.id==='clip:1'});
+  await until(()=>fetch.signal);
+  removed=true;
+  f.reader.choicesChanged();
+  assert.equal(fetch.signal.aborted,true);
+  await until(()=>f.store.readPost(f.roomId,'audio:1'));
+  assert.equal(await f.store.readPost(f.roomId,'clip:1'),null);
+});
+
+test('picture pressure retains an admitted clip part, defers its siblings, and resumes from the stored part',async t=>{
+  let pressure=false;
+  const fetch=holdFirstKeptFetch(d=>d.lengthBytes>256*1024);
+  const f=await mediaPage(t,{wire:fetch.wire,holdBackgroundVideo:()=>pressure});
+  await until(()=>fetch.signal);
+  const [first,...later]=f.files.clip;
+  pressure=true;
+  f.reader.deliveryChanged();
+  assert.equal(fetch.signal.aborted,false);
+  fetch.release();
+  await until(()=>f.store.hasContent(f.roomId,first.hash));
+  assert.deepEqual(await f.store.readAsset(f.roomId,first.hash),first.bytes);
+  assert.equal(f.assetRequests.some(r=>later.some(part=>part.hash===r.hash)),false);
+  pressure=false;
+  f.reader.deliveryChanged();
+  await until(async()=>{const held=await f.store.heldContent(f.roomId);return f.files.clip.every(p=>held.has(p.hash));});
+  assert.equal(f.assetRequests.filter(r=>r.hash===first.hash).length,1);
+  assert.equal(fetch.count,2);
 });
 
 test('a full replica holds background video for the live picture, then resumes the remaining copies',async t=>{
