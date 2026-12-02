@@ -1,3 +1,4 @@
+import {syntheticFollowOwner,signedDirectory} from './follow-request-fixture.mjs';
 // Entry by approval (ADR-128), on both coordinators as deployed: the sharer's invitation lets one browser in, any sharer
 // can list a room, and every other way in needs the sharer to accept the person.
 import test from 'node:test';
@@ -7,7 +8,8 @@ import {createHash,randomBytes} from 'node:crypto';
 import {WebSocket} from 'ws';
 import {makeAdapter} from '../infra/aws-control.mjs';
 import {createControlServer} from '../server.mjs';
-import {INVITE_LIMITS,invitationAdmits,invitationKnown,useInvitation,linkedCard,makeRoomDirectory,approvedRequest} from '../infra/room-directory.mjs';
+import {linkedCard,makeRoomDirectory,approvedRequest,viewerAdmission} from '../infra/room-directory.mjs';
+import {createInvitation,INVITE_LIMITS,invitationAccess,useInvitation} from '../infra/room-invitations.mjs';
 import {makePageCoordinator} from '../infra/page-coordinator.mjs';
 
 const sourceKey='A'.repeat(43),origin='https://example.lambda-url.eu-west-2.on.aws',secret='S'.repeat(43);
@@ -36,7 +38,7 @@ function fixture(){
  const http=(path,body,extra={})=>run({rawPath:path,requestContext:{domainName:new URL(origin).host,http:{method:body?'POST':'GET'}},headers:{origin,...extra},...(body?{body:JSON.stringify(body)}:{})});
  const create=async profile=>data(await http('/api/rooms',profile?{sourceKey,profile}:{sourceKey},{'x-create-key':secret}));
  const fields=(room,token,extra={})=>({roomId:room.roomId,token,sourceKey,forwarding:true,...(room.profile?{profile:room.profile,roomChatVersion:1}:{}),...extra});
- const ticket=(room,token,extra)=>http('/api/socket-ticket',fields(room,token,extra));
+ const ticket=(room,token,extra)=>http('/api/socket-ticket',fields(room,token,{viewerSessionKey:forms.viewerSessionKey(token),...extra}));
  const connect=(id,t)=>run({requestContext:{routeKey:'$connect',connectionId:id},headers:{origin,'sec-websocket-protocol':`semk2, ${t}`}});
  const auth=(id,room,token,extra)=>run({requestContext:{routeKey:'$default',connectionId:id},body:JSON.stringify({type:'auth',...fields(room,token,extra)})});
  /** Joins as one device. Returns the refusal when the door stays shut. */
@@ -48,11 +50,16 @@ function fixture(){
   return {status:(await auth(id,room,token)).statusCode};
  };
  const leave=id=>run({requestContext:{routeKey:'$disconnect',connectionId:id}});
- const directory=(room,action,extra={})=>http('/api/directory',{action,roomId:room.roomId,...extra});
+ const owner=syntheticFollowOwner(),forms=signedDirectory(owner);
+ const directory=async(room,action,extra={})=>{
+  const body={action,roomId:room.roomId,...extra};
+  const reply=await http('/api/directory',forms.complete(body));
+  forms.remember(body,data(reply));return reply;
+ };
  const welcome=id=>sent.findLast(([to,m])=>to===id&&m.type==='welcome')?.[1];
  // Each of the sharer's invitations lets one browser in (ADR-128), so every guest here gets their own.
  const invite=async room=>data(await directory(room,'invite-create',{hostToken:room.hostToken})).token;
- return {http,create,ticket,connect,join,leave,directory,welcome,sent,invite,auth};
+ return {http,owner,forms,create,ticket,connect,join,leave,directory,welcome,sent,invite,auth};
 }
 
 
@@ -91,19 +98,35 @@ test('two browsers racing on one invitation admit one',async()=>{
  const first=data(await f.ticket(r,link,a)).ticket,second=data(await f.ticket(r,link,b)).ticket;
  assert.ok(first&&second);
  assert.equal((await f.connect('a',first)).statusCode,200);assert.equal((await f.connect('b',second)).statusCode,200);
- const results=[await f.auth('a',r,link),await f.auth('b',r,link)].map(answer=>answer.statusCode);
+ const results=(await Promise.all([f.auth('a',r,link),f.auth('b',r,link)])).map(answer=>answer.statusCode);
  assert.deepEqual(results.filter(status=>status===200).length,1);
  assert.equal(f.sent.filter(([,m])=>m.type==='welcome'&&m.role==='viewer').length,1);
 });
 
-test('the room keeps a bounded set of invitations and retires the oldest unused',async()=>{
+test('minting at the outstanding limit keeps all issued invitations usable out of order',async()=>{
  const f=fixture(),r=await f.create();
  await f.join('host',r,r.hostToken);
- const links=[];
- for(let n=0;n<=INVITE_LIMITS.unused;n++)links.push(await f.invite(r));
- assert.equal(new Set(links).size,links.length);
- assert.equal((await f.join('late',r,links[0],session())).status,403);
- assert.equal((await f.join('newest',r,links.at(-1),session())).status,200);
+ const links=[r.viewerToken];
+ for(let n=1;n<INVITE_LIMITS.unused;n++)links.push(await f.invite(r));
+ assert.equal(new Set(links).size,INVITE_LIMITS.unused);
+ const limit=await f.directory(r,'invite-create',{hostToken:r.hostToken});
+ assert.equal(limit.statusCode,409);assert.equal(data(limit).code,'invitation-limit');
+ assert.equal((await f.join('last',r,links.at(-1),session())).status,200);
+ assert.ok(await f.invite(r),'using one frees exactly one outstanding place');
+ assert.equal((await f.directory(r,'invite-create',{hostToken:r.hostToken})).statusCode,409);
+ assert.equal((await f.join('earliest',r,links[0],session())).status,200);
+ assert.equal((await f.join('middle',r,links[32],session())).status,200);
+});
+
+test('bound invitations are preserved at the lifetime cap',()=>{
+ const original=key(),room={viewerHash:require_hash(original)},first=require_hash(key());
+ assert.equal(useInvitation(room,original,first),true);
+ for(let i=1;i<INVITE_LIMITS.kept;i++){
+  const invitation=createInvitation(room);
+  assert.equal(useInvitation(room,invitation,require_hash(key())),true);
+ }
+ assert.throws(()=>createInvitation(room),{code:'invitation-limit'});
+ assert.equal(invitationAccess(room,original,first),'returning');
 });
 
 test('a listed room never opens without the sharer accepting',async()=>{
@@ -126,19 +149,22 @@ test('a listed room never opens without the sharer accepting',async()=>{
  assert.equal((await f.join('other',r,declined.token,session())).status,403);
  await f.directory(r,'review',{hostToken:r.hostToken,id:ask.id,decision:'approved'});
  assert.equal(data(await f.directory(r,'status',{id:ask.id,token:ask.token})).status,'approved');
- assert.equal((await f.join('visitor',r,ask.token,session())).status,200);
+ assert.equal((await f.join('wrong-browser',r,ask.token,session())).status,403);
+ assert.equal((await f.join('visitor',r,ask.token)).status,200);
 });
 
 test('a member or post link shows the room and lets its holder ask; it admits nobody',async()=>{
  const f=fixture(),r=await f.create();
  await f.join('host',r,r.hostToken);
  await f.directory(r,'undertakings',{hostToken:r.hostToken,ownContent:true});
- await f.join('member',r,r.viewerToken,session());
- const link=data(await f.directory(r,'direct-create',{token:r.viewerToken})).token;
+ await f.directory(r,'followers',{hostToken:r.hostToken,...f.owner.identity(r.roomId),host:'Host',day:Math.floor(Date.now()/86_400_000),handles:[]});
+ const member=session();
+ await f.join('member',r,r.viewerToken,member);
+ const link=data(await f.directory(r,'direct-create',{token:r.viewerToken,...member})).token;
  const shown=await f.directory(r,'direct-resolve',{token:link,...session()});
  assert.equal(shown.statusCode,403);
  assert.equal(data(shown).code,'approval-needed');
- assert.deepEqual(Object.keys(data(shown).room).sort(),['host','participants','roomId','title']);
+ assert.deepEqual(Object.keys(data(shown).room).sort(),['host','participants','person','personProof','personSeal','roomId','title']);
  assert.equal(data(shown).room.participants,2);
  assert.equal(JSON.stringify(data(shown)).includes(sourceKey),false,'the card gives nothing that opens the room');
  assert.equal((await f.join('stranger',r,link,session())).status,403);
@@ -151,7 +177,7 @@ test('a member or post link shows the room and lets its holder ask; it admits no
  const waiting=data(await f.directory(r,'review',{hostToken:r.hostToken})).requests;
  assert.equal(waiting.length,1);assert.equal(waiting[0].name,'Stranger');
  await f.directory(r,'review',{hostToken:r.hostToken,id:ask.id,decision:'approved'});
- assert.equal((await f.join('stranger',r,ask.token,session())).status,200);
+ assert.equal((await f.join('stranger',r,ask.token)).status,200);
  // Turning links off withdraws what was asked or granted on the strength of a link.
  const second=data(await f.directory(r,'request',{name:'Later',message:'',link}));
  await f.directory(r,'review',{hostToken:r.hostToken,id:second.id,decision:'approved'});
@@ -166,7 +192,7 @@ test('the card for a link carries the owner’s identity when the room has publi
  assert.deepEqual(linkedCard(listed,at),{roomId:'r',title:'Named',host:'Sam',participants:1,...owner});
  const followers={roomId:'r',members:{},followers:{...owner,host:'Sam',handles:['h'],expiresAtMs:at+1000}};
  assert.deepEqual(linkedCard(followers,at),{roomId:'r',title:'Room',host:'Sam',participants:0,...owner,availability:'host-away'});
- assert.deepEqual(linkedCard({roomId:'r',followers:{...owner,host:'Sam',handles:[],expiresAtMs:at-1}},at),{roomId:'r',title:'Room',host:'',participants:0,availability:'host-away'});
+ assert.deepEqual(linkedCard({roomId:'r',followers:{...owner,host:'Sam',handles:[],expiresAtMs:at-1}},at),{roomId:'r',title:'Room',host:'Sam',participants:0,...owner,availability:'host-away'});
 });
 
 test('invitation state reads the same from either coordinator’s record',()=>{
@@ -174,14 +200,13 @@ test('invitation state reads the same from either coordinator’s record',()=>{
  const digest=require_hash;
  for(const viewerHash of [digest(token),Buffer.from(digest(token),'hex')]){
   const room={viewerHash,invites:[{hash:digest(other)}]};
-  assert.equal(invitationKnown(room,token),true);assert.equal(invitationKnown(room,key()),false);assert.equal(invitationKnown(room,undefined),false);
-  assert.equal(invitationAdmits(room,token,a),true);
+  assert.equal(invitationAccess(room,token,a),'unused');
+  assert.equal(invitationAccess(room,key()),undefined);assert.equal(invitationAccess(room,undefined),undefined);
   assert.equal(useInvitation(room,token,a),true);assert.equal(useInvitation(room,token,b),false);
   assert.equal(room.viewerInviteSession,a);
-  assert.equal(invitationAdmits(room,token,a),true);assert.equal(invitationAdmits(room,token,b),false);assert.equal(invitationAdmits(room,token),false);
-  assert.equal(invitationKnown(room,token),true);
+  assert.equal(invitationAccess(room,token,a),'returning');assert.equal(invitationAccess(room,token,b),'used');assert.equal(invitationAccess(room,token),'used');
   assert.equal(useInvitation(room,other),true);assert.equal(room.invites[0].session,'spent');
-  assert.equal(invitationAdmits(room,other,a),false);assert.equal(invitationAdmits(room,other),false);
+  assert.equal(invitationAccess(room,other,a),'used');assert.equal(invitationAccess(room,other),'used');
  }
 });
 
@@ -193,7 +218,7 @@ test('a lasting page opens for one of its owner’s invitations and shows a card
  rows.set('PAGE#'+roomId,{version:1,data:{roomId,sourceKey}});
  const viewer=token=>pages({action:'viewer',roomId,viewerToken:token});
  const opened=await viewer(invite);
- assert.equal(opened.status,200);assert.equal(opened.data.viewerToken,invite);
+ assert.equal(opened.status,200);assert.equal(opened.data.viewerToken,invite);assert.equal(opened.data.ownerInvite,true);
  const shown=await viewer(link);
  assert.equal(shown.status,403);assert.equal(shown.data.code,'approval-needed');assert.equal(shown.data.room.title,'Film night');
  assert.equal((await viewer(key())).status,403);assert.equal((await viewer(key())).data.code,undefined);
@@ -260,24 +285,25 @@ function page({listed=false,holders={keeper:{role:'viewer',ready:true}}}={}){
  const at=1_800_000_000_000,handle=randomBytes(8).toString('base64url'),earlier=randomBytes(8).toString('base64url');
  const room={roomId:'P'.repeat(21)+'A',sourceKey,profile:'semk2-room/1',pageEpoch:true,started:true,expiresAtMs:at+3_600_000,members:holders,
   undertakings:{ownContent:true,atMs:1},listingGeneration:3,
-  ...(listed?{listing:{listed:true,title:'Film night',description:'',host:'Ada'}}:{}),
+  ...(listed?{listing:{listed:true,title:'Film night',description:'',host:'Ada',person:'owner-key'}}:{}),
   followers:{person:'owner-key',personSeal:'seal',personProof:'proof',host:'Ada',handles:[handle],expiresAtMs:at+86_400_000}};
  const directory=makeRoomDirectory({list:async()=>[room],read:async()=>room,mutate:async(id,apply)=>apply(room),
-  hostAuthorised:(r,token)=>token==='host',viewerAuthorised:()=>false,directSecret:'s'.repeat(32),now:()=>at});
+  hostAuthorised:(r,token)=>token==='host',directSecret:'s'.repeat(32),now:()=>at});
+ const browserKey=key();
  const ask=extra=>directory('POST',{action:'request',roomId:room.roomId,name:'Follower',message:'',
-  sealed:'x'.repeat(80),sealKey:'k'.repeat(87),requestToken:key(),...extra});
- return {at,room,handle,earlier,directory,ask};
+  sealed:'x'.repeat(80),sealKey:'k'.repeat(87),requestToken:key(),viewerSessionKey:browserKey,...extra});
+ return {at,room,handle,earlier,directory,ask,sessionHash:require_hash(browserKey)};
 }
 
 test('an accepted follower enters a lasting page that someone is keeping while its owner is away',async()=>{
  const p=page(),answer=await p.ask({handle:p.handle});
  assert.equal(answer.status,200);assert.equal(answer.data.status,'approved');
- assert.equal(approvedRequest(p.room,answer.data.token,p.at),true);
+ assert.equal(approvedRequest(p.room,answer.data.token,p.at,p.sessionHash),true);
  const status=(await p.directory('POST',{action:'status',roomId:p.room.roomId,id:answer.data.id,token:answer.data.token})).data;
  assert.equal(status.status,'approved');assert.equal(status.followerGrant,true);assert.equal(status.sourceKey,sourceKey);
  // The owner dropping that follower's handle ends it.
  p.room.followers.handles=[];
- assert.equal(approvedRequest(p.room,answer.data.token,p.at),false);
+ assert.equal(approvedRequest(p.room,answer.data.token,p.at,p.sessionHash),false);
 });
 
 test('only someone the owner accepted gets that, and only while the owner is away from a kept page',async()=>{
@@ -291,7 +317,7 @@ test('only someone the owner accepted gets that, and only while the owner is awa
  // With the owner there, the owner's browser decides, as before.
  const present=page({holders:{owner:{role:'host',ready:true}}}),waiting=await present.ask({handle:present.handle});
  assert.equal(waiting.data.status,'pending');
- assert.equal(approvedRequest(present.room,waiting.data.token,present.at),false);
+ assert.equal(approvedRequest(present.room,waiting.data.token,present.at,present.sessionHash),false);
  // A room that is not a lasting page keeps waiting for its owner.
  const day=page();delete day.room.pageEpoch;
  assert.equal((await day.ask({handle:day.handle})).data.error,'This room is not accepting requests');
@@ -304,13 +330,35 @@ test('on a listed page a follower is let in while the owner is away, and a stran
  const p=page({listed:true});
  const follower=await p.ask({followerHandles:[p.earlier,p.handle]});
  assert.equal(follower.data.status,'approved');
- assert.equal(approvedRequest(p.room,follower.data.token,p.at),true);
+ assert.equal(approvedRequest(p.room,follower.data.token,p.at,p.sessionHash),true);
  const stranger=await p.ask({followerHandles:[p.earlier]});
  assert.equal(stranger.data.status,'pending');
- assert.equal(approvedRequest(p.room,stranger.data.token,p.at),false);
+ assert.equal(approvedRequest(p.room,stranger.data.token,p.at,p.sessionHash),false);
  const plain=await p.ask({});
  assert.equal(plain.data.status,'pending');
  // More than two guesses at a handle are not read.
  const guesses=await p.ask({followerHandles:[p.earlier,p.earlier,p.handle]});
  assert.equal(guesses.data.status,'pending');
+});
+
+test('day room keeps one-use binding authoritative over pre-rollout admission receipts',()=>{
+ const token=key(),allowed=require_hash(key()),other=require_hash(key());
+ const room={viewerHash:require_hash(token),viewerInviteSession:allowed,admittedViewerSessions:[{sessionHash:other,tokenHash:require_hash(token)}]};
+ assert.equal(invitationAccess(room,token,allowed),'returning');
+ assert.throws(()=>viewerAdmission(room,token,other),{code:'invitation-used'});
+});
+
+test('automatic away approvals have bounded retention and never evict an existing active grant',async()=>{
+ const p=page({listed:true});
+ const receipts=[];
+ for(let i=0;i<200;i++){
+  const reply=await p.ask({followerHandles:[p.handle]});
+  assert.equal(reply.data.status,'approved');
+  receipts.push(reply.data);
+ }
+ const full=await p.ask({followerHandles:[p.handle]});
+ assert.equal(full.status,400);
+ assert.match(full.data.error,/send an invitation/);
+ assert.equal(p.room.directoryRequests.length,200);
+ assert.equal(approvedRequest(p.room,receipts[0].token,p.at,p.sessionHash),true);
 });

@@ -1,3 +1,4 @@
+import {freshInvitation} from './fresh-invitation-browser.mjs';
 import {readBrowserRenditionCode,allowedRenditionCodeRequest} from './rendition-browser-assets.mjs';
 import {randomUUID} from 'node:crypto';
 // REVIEW-ONLY driver. Root must pin the built checkout and browser and supply its
@@ -185,7 +186,7 @@ try{
  }
  mark('host-setup');host=await task(()=>createPage(false));await wait(host,()=>!document.querySelector('#start-chat')?.disabled,null,15000);
  await host.click('#start-chat');await wait(host,()=>!!document.querySelector('#invite-output')?.value,null,15000);
- const invite=await host.locator('#invite-output').inputValue();mark('host-created');
+ let invite=await host.locator('#invite-output').inputValue();mark('host-created');
  await host.click('#clip-ai-options > summary');for(const id of ['transcript-opt-in','commentary-opt-in','clip-caption-opt-in'])await host.uncheck('#'+id);
  assert(await host.evaluate(()=>['transcript-opt-in','commentary-opt-in','clip-caption-opt-in'].every(id=>!document.getElementById(id).checked)));mark('ai-options-disabled');
  // Serve only this generated fixture from an exact intercepted same-origin URL.
@@ -213,6 +214,7 @@ try{
   try{await fixtureFence.close(page)}catch(error){failResource('fixture resource fence failed');throw error}
  }
  async function heldPage(){
+  invite=await task(()=>freshInvitation(host));
   const page=await task(()=>createPage(true,invite,true));
   await wait(page,()=>document.querySelector('#tune-in')?.dataset.state==='joining'&&document.body.classList.contains('tuning-in'),null,10000);
   await wait(page,()=>audioNowProbe.auth.attempts===1&&audioNowProbe.auth.held&&audioNowProbe.auth.sent===0,null,5000);
@@ -236,9 +238,11 @@ try{
  // Run before the first capture completes: two real phone contexts share the
  // same real source. Only the primary viewer's Enable sound is clicked.
  await check('first-video-and-reader-intent',async()=>{
+  invite=await task(()=>freshInvitation(host));
   viewer=await task(()=>createPage(true,invite,false,false,true));await ready(viewer);
   assert.equal(await viewer.evaluate(()=>audioNowProbe.auth.sent),1);await viewer.click('#stream-sound');
   const reader=await task(()=>createPage(true,base,true,false,true));await wait(reader,()=>!document.querySelector('#join')?.disabled,null,15000);
+  invite=await task(()=>freshInvitation(host));
   await reader.fill('#invite-input',invite);await reader.click('#join');
   await wait(reader,()=>document.querySelector('#tune-in')?.dataset.state==='joining'&&audioNowProbe.auth.held&&audioNowProbe.auth.sent===0,null,5000);
   assert(await reader.locator('#tune-in').isVisible(),'pasted invitation must visibly tune in while real auth is held');
@@ -317,6 +321,7 @@ try{
   await closeCase(reader);await closeCase(viewer);viewer=undefined;
  });
  await check('pasted-retry-preserves-sound-and-options',async()=>{
+  invite=await task(()=>freshInvitation(host));
   const page=await task(()=>createPage(true,base,false,true));await wait(page,()=>!document.querySelector('#join')?.disabled,null,15000);
   await page.getByText('Data preferences',{exact:true}).first().click();await page.uncheck('#join-video-auto');await page.uncheck('#join-pictures-auto');
   await page.fill('#invite-input',invite);await page.click('#join');await wait(page,()=>document.querySelector('#tune-in')?.dataset.state==='failed'&&!document.querySelector('#tune-in-retry-actions')?.hidden,null,20000);
@@ -328,6 +333,7 @@ try{
   observations.pastedRetry={urlRemainedRoot:true,realAuthRetry:true,videoAuto:false,picturesAuto:false,soundEnabled:true,liveTone:await proveTone(page,'programme-live-audio')};await closeCase(page);
  });
  await check('pasted-cancel-no-hidden-retry',async()=>{
+  invite=await task(()=>freshInvitation(host));
   const page=await task(()=>createPage(true,base,true));await wait(page,()=>!document.querySelector('#join')?.disabled,null,15000);await page.fill('#invite-input',invite);await page.click('#join');
   await wait(page,()=>document.querySelector('#tune-in')?.dataset.state==='joining'&&audioNowProbe.auth.held&&audioNowProbe.auth.sent===0,null,5000);
   await page.click('#tune-in-cancel');await wait(page,()=>document.querySelector('#tune-in').classList.contains('hidden')&&document.activeElement===document.querySelector('#join')&&!document.querySelector('#join').disabled,null,10000);
@@ -335,6 +341,7 @@ try{
   const result=await page.evaluate(()=>({attempts:audioNowProbe.auth.attempts,sent:audioNowProbe.auth.sent,hidden:document.querySelector('#tune-in').classList.contains('hidden'),hashEmpty:location.hash===''}));assert.deepEqual(result,{attempts:1,sent:0,hidden:true,hashEmpty:true});observations.pastedCancel={...result,hiddenRetryInvokedWithoutRejoin:true};await closeCase(page);
  });
  await check('pasted-foreign-malformed-and-host-fallback',async()=>{
+  invite=await task(()=>freshInvitation(host));
   const foreign=new URL(invite);foreign.protocol='https:';foreign.host='example.invalid';const page=await task(()=>createPage(true,base));await wait(page,()=>!document.querySelector('#join')?.disabled,null,15000);
   await page.fill('#invite-input',foreign.href);await page.click('#join');await wait(page,()=>document.querySelector('#tune-in')?.dataset.state==='failed'&&!document.querySelector('#tune-in-retry-actions')?.hidden,null,20000);
   assert.match(await page.locator('#message').innerText(),/original website/i);assert.equal(await page.evaluate(()=>audioNowProbe.auth.attempts),0);assert.equal(await page.evaluate(()=>location.hash),'');
@@ -359,6 +366,7 @@ try{
   const prior=await viewer.evaluate(()=>audioNowProbe.auth.attempts);await viewer.click('#leave');await wait(viewer,()=>!document.body.classList.contains('room-story'),null,15000);await waitMs(2500);assert.equal(await viewer.evaluate(()=>audioNowProbe.auth.attempts),prior);assert.equal(await viewer.locator('#tune-in').isVisible(),false);await closeCase(viewer);viewer=undefined;
  });
  await check('unknown-room-and-manual-join',async()=>{
+  invite=await task(()=>freshInvitation(host));
   const bad=new URL(invite),hash=new URLSearchParams(bad.hash.slice(1));hash.set('room',randomBytes(16).toString('base64url'));bad.hash=hash.toString();
   const failed=await task(()=>createPage(true,bad.href));await wait(failed,()=>document.querySelector('#tune-in')?.dataset.state==='failed'&&!document.querySelector('#tune-in-retry-actions')?.hidden,null,20000);
   const guidance='The room may have ended, or this invitation may no longer be valid. Try again, or ask the sender for a new invitation.';
@@ -371,6 +379,7 @@ try{
   observations.unknownRoom={errorShown:true,retryReachedCoordinatorAndReceivedError:true,manualValidFormJoinClearedFailure:true};await closeCase(failed);
  });
  await check('transient-failure-retry-with-sound',async()=>{
+  invite=await task(()=>freshInvitation(host));
   viewer=await task(()=>createPage(true,invite,false,true));await wait(viewer,()=>document.querySelector('#tune-in')?.dataset.state==='failed'&&!document.querySelector('#tune-in-retry-actions')?.hidden,null,20000);
   assert.deepEqual(await viewer.evaluate(()=>({attempts:audioNowProbe.auth.attempts,sent:audioNowProbe.auth.sent,injectedClose:audioNowProbe.auth.injectedClose})),{attempts:1,sent:0,injectedClose:1});await viewer.evaluate(()=>{const p=new URLSearchParams(location.hash.slice(1));audioNowProbe.expected={room:p.get('room'),source:p.get('source')}});
   await viewer.click('#tune-in-retry');await ready(viewer);assert(await viewer.evaluate(()=>audioNowProbe.auth.attempts>=2&&audioNowProbe.auth.sent>=1),'retry must send real WebSocket authentication to the coordinator');
@@ -381,6 +390,7 @@ try{
   const retryTone=await proveTone(viewer,'programme-live-audio');observations.validRetry={oneInjectedTransportCloseBeforeAuth:true,realRetryConnected:true,nativeAudioAdvanced:true,liveBadge:true,generated440Hz:retryTone};await closeCase(viewer);viewer=undefined;
  });
  await check('native-live-sound-and-badge',async()=>{
+  invite=await task(()=>freshInvitation(host));
   viewer=await task(()=>createPage(true,invite));await ready(viewer);
   await viewer.evaluate(()=>{const p=new URLSearchParams(location.hash.slice(1));audioNowProbe.expected={room:p.get('room'),source:p.get('source')}});
   await wait(viewer,()=>audioNowProbe.validHeads.length>0&&audioNowProbe.receivedBinary>0,null,45000);

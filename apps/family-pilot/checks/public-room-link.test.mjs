@@ -4,9 +4,10 @@ import {fileURLToPath} from 'node:url';
 import {build} from 'esbuild';
 import {createControlServer} from '../server.mjs';
 import {CHAT_ROOM_PROFILE} from '../room-profile.mjs';
+import {syntheticFollowOwner} from './follow-request-fixture.mjs';
 const built=await build({entryPoints:[fileURLToPath(new URL('../src/public-room-link.ts',import.meta.url)),fileURLToPath(new URL('../src/room-directory.ts',import.meta.url))],bundle:true,format:'esm',platform:'neutral',outdir:'out',write:false});
 const load=async name=>import('data:text/javascript;base64,'+Buffer.from(built.outputFiles.find(f=>f.path.endsWith(name+'.js')).text).toString('base64'));
-const {publicRoomLink,parsePublicRoomRoute}=await load('public-room-link');
+const {publicRoomLink,parsePublicRoomRoute,roomEntryUrl}=await load('public-room-link');
 const {mountRoomDirectory}=await load('room-directory');
 const id='3-'+'a'.repeat(22), other='b'.repeat(22),tick=()=>new Promise(resolve=>setImmediate(resolve));
 test('public links are canonical and routes reject pollution and private authority',()=>{
@@ -15,6 +16,12 @@ test('public links are canonical and routes reject pollution and private authori
  for(const [search,hash] of [[`?publicRoom=${id}&publicRoom=${other}`, ''],[`?publicRoom=${id}&join=secret`,''],['?publicRoom=bad',''],[`?publicRoom=${id}`,'#room=private&join=secret&source=secret'],[`?publicRoom=${id}`,'#host=secret']])assert.equal(parsePublicRoomRoute(search,hash).kind,'invalid');
  assert.equal(parsePublicRoomRoute('','#room=private&join=secret').kind,'none');
  assert.throws(()=>publicRoomLink(`${id}&source=secret`));
+});
+test('a pasted apex link uses the canonical browser origin without losing its fragment',()=>{
+ const href='https://sameend.com/#go='+other+'.'+'A'.repeat(43),origin='https://www.sameend.com';
+ assert.equal(roomEntryUrl(href,origin).href,href.replace('://sameend','://www.sameend'));
+ for(const alternative of ['https://www.sameend.com.bad.example','http://sameend.com','https://someone@www.sameend.com'])
+  assert.throws(()=>roomEntryUrl(alternative+new URL(href).hash,origin),/original website/);
 });
 class Element {
  constructor(tag='div'){this.tagName=tag;this.children=[];this.textContent='';this.disabled=false;this.value='';this.attributes={};this.elements={namedItem:()=>({checked:false})};}
@@ -52,14 +59,16 @@ function setup(search,rooms,hash='',options={}){
  };
  const originalStorage=Object.getOwnPropertyDescriptor(globalThis,'localStorage');
  Object.defineProperty(globalThis,'localStorage',{value:options.storage??new MemoryStorage(),configurable:true});
+ let directory;
  try {
-  mountRoomDirectory({request,host:options.host||(()=>null),follows:options.follows,resumeOwn:options.resumeOwn,canBrowse:options.canBrowse,ready:options.ready||(()=>true),canEnter:options.canEnter||(()=>true),canAutoJoin:options.canAutoJoin,browsingFromRoom:options.browsingFromRoom,join:options.join|| (async url=>{joins.push(url);return true;})});
+  directory=mountRoomDirectory({request,host:options.host||(()=>null),follows:options.follows,resumeOwn:options.resumeOwn,canBrowse:options.canBrowse,ready:options.ready||(()=>true),canEnter:options.canEnter||(()=>true),canAutoJoin:options.canAutoJoin,browsingFromRoom:options.browsingFromRoom,approvalEntry:options.approvalEntry,
+   sealFollow:options.sealFollow,viewerSessionKey:options.viewerSessionKey,join:options.join|| (async url=>{joins.push(url);return true;})});
  } finally {
   globalThis.setInterval=old;
   if(originalStorage)Object.defineProperty(globalThis,'localStorage',originalStorage);
   else delete globalThis.localStorage;
  }
- return {nodes,calls,joins,poll,changeHash:value=>{location.hash=value;events.dispatchEvent(new Event('hashchange'));},
+ return {nodes,calls,joins,poll,directory,changeHash:value=>{location.hash=value;events.dispatchEvent(new Event('hashchange'));},
   storageChange:key=>events.dispatchEvent(Object.assign(new Event('storage'),{key,storageArea:options.storage})),
   approve:()=>{status='approved';}};
 }
@@ -67,6 +76,42 @@ const room=roomId=>({roomId,title:'Listed room',description:'Description',host:'
 const requestCards=page=>page.nodes.get('directory-pending').children;
 const requestState=page=>requestCards(page)[0]?.children[1].textContent;
 const askControls=page=>page.nodes.get('directory-rooms').children[0].children.at(-1).children;
+test('approval-aware Home ignores an old entry token and explains unsigned cards',async()=>{
+ const f=setup(`?publicRoom=${id}`,[{...room(id),share:'A'.repeat(43)}],'',{approvalEntry:()=>true});
+ await tick();
+ assert.equal(f.joins.length,0);
+ const card=f.nodes.get('directory-rooms').children[0];
+ assert.equal(card.children.some(child=>child.tagName==='a'||child.className==='directory-ask'),false);
+ assert.match(card.children.at(-1).textContent,/reopen.*invitation/);
+});
+test('a sealed follow request is tied to the requesting browser key without putting that key in its receipt',async()=>{
+ const owner=syntheticFollowOwner(),storage=new MemoryStorage(),viewerKey='D'.repeat(42)+'A';
+ const f=setup('',[{...room(id),...owner.identity(id)}],'',{
+  approvalEntry:()=>true,storage,viewerSessionKey:roomId=>{assert.equal(roomId,id);return viewerKey},
+  sealFollow:async()=>({...owner.request(),requestToken})
+ });
+ for(let remaining=100;remaining>0&&!f.nodes.get('directory-rooms')?.children.length;remaining--)
+  await new Promise(resolve=>setTimeout(resolve,5));
+ assert.equal(askControls(f)[0].textContent,'Ask to follow');
+ await askToJoin(f);
+ const request=f.calls.find(call=>call?.action==='request');
+ assert.equal(request.viewerSessionKey,viewerKey);
+ assert.equal(storage.length,1);
+ assert(!storage.getItem(storage.key(0)).includes(viewerKey));
+});
+test('a valid linked card retains its provenance even if it is listed on Home',async()=>{
+ const f=setup('',[room(id)],'',{approvalEntry:()=>true});
+ await tick();
+ f.directory.linked({roomId:id,title:'Name from link',host:'Host',participants:1},'A'.repeat(43),other);
+ f.directory.navigate();await tick();
+ assert.doesNotMatch(f.nodes.get('directory-rooms').children[0].children[1].textContent,/From a link/);
+ f.directory.linked({roomId:id,title:'Name from link',host:'Host',participants:1},'A'.repeat(43),id);
+ f.directory.navigate();await tick();
+ const card=f.nodes.get('directory-rooms').children[0];
+ assert.match(card.children[1].textContent,/From a link you opened/);
+ assert.equal(card.children[0].textContent,'Listed room');
+ assert.equal(f.joins.length,0);
+});
 async function askToJoin(page){
  const [ask,form]=askControls(page);
  ask.onclick();
@@ -438,17 +483,17 @@ test('a host answers a request by sending the room invitation in a private app o
  globalThis.document={createElement:tag=>Object.assign(new Element(tag),{dataset:{}})};
  globalThis.window={open:(...args)=>opened.push(args),location:{assign:href=>opened.push(['assign',href])}};
  Object.defineProperty(globalThis,'navigator',{configurable:true,value:{clipboard:{writeText:async text=>{copied.push(text)}}}});
- const row=inviteSend(()=>link,text=>said.push(text)),app=id=>row.children.find(child=>child.dataset?.inviteApp===id);
+ const row=inviteSend(async send=>{if(!link)return 'unavailable';await send(link,()=>true);return 'sent'},text=>said.push(text)),app=id=>row.children.find(child=>child.dataset?.inviteApp===id);
  assert.deepEqual(row.children.slice(1).map(child=>child.textContent),['WhatsApp','Messages','Google Messages','Telegram','Email']);
- app('whatsapp').onclick();
- assert.deepEqual(opened,[],'nothing opens before the room has an invitation');assert.match(said.at(-1),/no invitation yet/);
+ await app('whatsapp').onclick();
+ assert.deepEqual(opened,[],'nothing opens before the room has an invitation');assert.match(said.at(-1),/Could not make an invitation/);
  link='https://www.sameend.com/#room=r&join=j&source=s';
  const words='Join my room on Same End: '+link;
- app('whatsapp').onclick();assert.equal(opened.at(-1)[0],'https://wa.me/?text='+encodeURIComponent(words));
- app('messages').onclick();assert.deepEqual(opened.at(-1),['assign','sms:?&body='+encodeURIComponent(words)]);
- app('email').onclick();assert.deepEqual(opened.at(-1),['assign','mailto:?body='+encodeURIComponent(words)]);
+ await app('whatsapp').onclick();assert.equal(opened.at(-1)[0],'https://wa.me/?text='+encodeURIComponent(words));
+ await app('messages').onclick();assert.deepEqual(opened.at(-1),['assign','sms:?&body='+encodeURIComponent(words)]);
+ await app('email').onclick();assert.deepEqual(opened.at(-1),['assign','mailto:?body='+encodeURIComponent(words)]);
  assert.match(said.at(-1),/Choose the recipient in Email/);
- app('google-messages').onclick();await tick();assert.deepEqual(copied,[words],'an app that cannot be given words gets them on the clipboard');
+ await app('google-messages').onclick();assert.deepEqual(copied,[words],'an app that cannot be given words gets them on the clipboard');
  assert.match(said.at(-1),/Invitation copied\. Paste it into your message in Google Messages/);
 });
 

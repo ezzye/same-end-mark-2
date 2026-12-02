@@ -44,9 +44,10 @@ export function createFollowerRooms(options:{person():Promise<Person>; follows:L
     .sort((a, b) => b.since - a.since).slice(0, limit);
   return {
     /** What an owner gives the coordinator for a room: proof it is theirs and today's handle for each follower. */
-    async publication(roomId:string):Promise<FollowerPublication> {
+    async publication(roomId:string,fallbackHost=''):Promise<FollowerPublication> {
       const me = await options.person();
-      const proof = me.nickname ? await proveOwner(me, roomId) : undefined;
+      const host=me.nickname||fallbackHost;
+      const proof = host ? await proveOwner(me, roomId) : undefined;
       if (!proof) return {handles:[]};
       const day = Math.floor(now() / DAY_MS);
       const derived = await Promise.all(recent(options.follows.list('followers'), FOLLOWER_ROOM_LIMITS.handles).map(async follower => {
@@ -54,7 +55,7 @@ export function createFollowerRooms(options:{person():Promise<Person>; follows:L
         return shared ? handleFor(shared, day) : undefined;
       }));
       const handles = derived.filter((handle):handle is string => !!handle).sort();
-      return handles.length ? {...proof, host:me.nickname, day, handles} : {handles:[]};
+      return {...proof, host, day, handles};
     },
     /** What a follower asks with: for each owner, today's handle and yesterday's, in case the owner has been away. */
     async lookups():Promise<FollowerLookup[]> {

@@ -1,12 +1,13 @@
-import { roomLinkPreparationMessage } from "./public-room-link";
+import { roomLinkEntryHelp, roomLinkPreparationMessage } from "./public-room-link";
 import { safeOutboundCaption } from "./outbound-safe";
 import { attachSocialShare } from "./social-share";
 import { selectedShareReturn } from "./selected-share-return";
 import twitterText from "twitter-text";
 import type { FeedEntry } from "./room-feed";
 
-// The directory check and local authorship are rechecked on every handoff.
-// No received chat, source text, media or private reply context is included.
+const chatShareHelp = "Only your own post text is included. " + roomLinkEntryHelp;
+
+// Recheck the room and local authorship when the sender hands off the post.
 export function createSelectedChatShare(options: {
   current: (entry: FeedEntry) => boolean;
   link: (roomId: string, entry: FeedEntry) => Promise<string>;
@@ -23,7 +24,7 @@ export function createSelectedChatShare(options: {
   dialog.setAttribute("aria-labelledby", title.id);
   const note = document.createElement("p");
   note.textContent =
-    "Only your own post text is included. Add context so it makes sense outside this room; a shareable room link lets anyone who has it join.";
+    chatShareHelp;
   const label = document.createElement("label");
   label.textContent = "Caption";
   const input = document.createElement("textarea");
@@ -95,7 +96,7 @@ export function createSelectedChatShare(options: {
     }
     note.textContent = availability === 'identity' || availability === 'older' || availability === 'exhausted'
       ? 'The link opens the room; this post cannot be offered to additional participants. Copy its text and post again if you want to offer it.'
-      : 'Only your own post text is included. Add context so it makes sense outside this room; a shareable room link lets anyone who has it join.';
+      : chatShareHelp;
     if (!safeOutboundCaption(text)) {
       status.textContent =
         "Remove private links, invitation details or credentials before sharing.";
@@ -259,7 +260,7 @@ export function createSelectedChatShare(options: {
       const availability = options.availability?.(entry);
       note.textContent = availability === 'identity' || availability === 'older' || availability === 'exhausted'
         ? 'The link opens the room; this post cannot be offered to additional participants. Copy its text and post again if you want to offer it.'
-        : 'Only your own post text is included. Add context so it makes sense outside this room; a shareable room link lets anyone who has it join.';
+        : chatShareHelp;
       status.textContent = entry.parent
         ? "This is a reply. Add your own context; the other post is not included."
         : "";

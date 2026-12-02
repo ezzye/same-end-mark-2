@@ -5,11 +5,11 @@ import {assertPausedViewer} from './direct-room-native-case.mjs';
 export async function instrumentReplyWire(context){
  await context.addInitScript(()=>{window.__replyWire=[];const send=RTCDataChannel.prototype.send;RTCDataChannel.prototype.send=function(value){if(typeof value==='string'){try{const m=JSON.parse(value);if(m.text==='Synthetic private reply draft, sent only by explicit action')window.__replyWire.push(m)}catch{}}return Reflect.apply(send,this,[value])}});
 }
-export async function checkReplyDraft({fresh,host,candidateSelector,postRef,sharedHref,bound,ready,remain,newPage,checks}){
+export async function checkReplyDraft({fresh,host,candidateSelector,sharedHref,bound,ready,remain,newPage,checks}){
 
  const draft='Synthetic private reply draft, sent only by explicit action';
- // data-shared-post and aria-current belong to the same row, not descendants.
- const selected=fresh.p.locator('li[aria-current="true"][data-shared-post]');
+ // Find the signed clip on the room timeline and choose Reply on that ordinary row.
+ const selected=fresh.p.locator(candidateSelector);
  assert.equal(await bound(selected.count()),1);
  const originalParent=await bound(selected.locator('.inline-replies').getAttribute('data-reply-parent'));
  assert(originalParent,'selected signed parent is replyable');
@@ -19,14 +19,15 @@ export async function checkReplyDraft({fresh,host,candidateSelector,postRef,shar
  await bound(assertPausedViewer(fresh.p));
  assert.equal(await bound(host.p.getByText(draft,{exact:true}).count()),0,'unsent draft must not reach peer');
  assert.equal(await bound(fresh.p.evaluate(()=>window.__replyWire.length)),0,'draft never entered peer transport');checks.unsentDraftPrivate=true;
- // Close the actual tab, retain its browser context and storage, then reopen the same direct selected-post link.
+ // Close the actual tab, retain its browser context and storage, then reopen the same owner invitation.
  await bound(fresh.p.close());
  await new Promise(r=>setTimeout(r,1000));
  assert.equal(await bound(host.p.getByText(draft,{exact:true}).count()),0,'closing must not send draft');
  fresh.p=await newPage();
  await bound(fresh.p.goto(sharedHref));await bound(ready(fresh.p));
- await bound(fresh.p.waitForFunction(ref=>[...document.querySelectorAll('#room-timeline li')].some(e=>e.getAttribute('data-shared-post')===ref&&e.getAttribute('aria-current')==='true'),postRef,{timeout:Math.min(60000,remain())}));
- const reopened=fresh.p.locator('li[aria-current="true"][data-shared-post]');
+ const reopened=fresh.p.locator(candidateSelector);
+ await bound(reopened.waitFor({timeout:Math.min(60000,remain())}));
+ assert.equal(await bound(fresh.p.locator('li[aria-current="true"][data-shared-post]').count()),0);
  assert.equal(await bound(reopened.count()),1);assert.equal(await bound(reopened.locator('.inline-replies').getAttribute('data-reply-parent')),originalParent,'same signed parent');
  if(await bound(reopened.locator('[data-action="reply"]').getAttribute('aria-expanded'))!=='true')await bound(reopened.locator('[data-action="reply"]').click());
  assert.equal(await bound(reopened.getByLabel('Your reply').inputValue()),draft,'draft restored after close');

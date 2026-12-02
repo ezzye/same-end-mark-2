@@ -6,7 +6,7 @@ import {createHash,randomBytes} from 'node:crypto';
 import {WebSocket} from 'ws';
 import {makeAdapter} from '../infra/aws-control.mjs';
 import {createControlServer} from '../server.mjs';
-import {ROOM_SLOTS,UNDERTAKING_NEEDED,approvedRequest,admittedViewerSession,roomPolicyForChecks,roomUnlocked,roomSlots,roomFullForViewer} from '../infra/room-directory.mjs';
+import {ROOM_SLOTS,UNDERTAKING_NEEDED,approvedRequest,viewerAdmission,roomUnlocked,roomSlots,roomFullForViewer} from '../infra/room-directory.mjs';
 import {CHAT_ROOM_PROFILE} from '../room-profile.mjs';
 
 const sourceKey='A'.repeat(43),origin='https://example.lambda-url.eu-west-2.on.aws',secret='S'.repeat(43);
@@ -49,7 +49,7 @@ function fixture(){
  const welcome=id=>sent.findLast(([to,m])=>to===id&&m.type==='welcome')?.[1];
  // Each of the sharer's invitations lets one browser in (ADR-128), so every guest here gets their own.
  const invite=async room=>data(await directory(room,'invite-create',{hostToken:room.hostToken})).token;
- return {http,create,ticket,connect,join,leave,directory,welcome,sent,invite};
+ return {db,http,create,ticket,connect,join,leave,directory,welcome,sent,invite};
 }
 
 test('the level of a room follows its undertaking, and one slot is always the owner’s',()=>{
@@ -114,7 +114,7 @@ test('only the owner’s exact undertaking unlocks eight devices, listing and li
  const [card]=data(await f.http('/api/directory')).rooms;
  assert.equal(card.capacity,8);assert.equal('share' in card,false);
  // A member can make a link in an unlocked room. It shows the room; it does not let anyone in.
- const link=data(await f.directory(r,'direct-create',{token:r.viewerToken})).token;
+ const link=data(await f.directory(r,'direct-create',{hostToken:r.hostToken})).token;
  assert.match(link,/^[\w-]{43}$/);
  const shown=await f.directory(r,'direct-resolve',{token:link});
  assert.equal(shown.statusCode,403);assert.equal(data(shown).code,'approval-needed');
@@ -133,13 +133,11 @@ test('two tickets for one free slot admit one device',async()=>{
 test('a listing and links made before the undertakings stay shut until the owner gives them',async()=>{
  const f=fixture(),r=await f.create(CHAT_ROOM_PROFILE);
  await f.join('host',r,r.hostToken);
- let link;
- roomPolicyForChecks({required:false,openEntry:false});
- try{
-  link=data(await f.directory(r,'direct-create',{hostToken:r.hostToken})).token;
-  assert.equal(data(await f.directory(r,'listing',{hostToken:r.hostToken,...listing})).saved,true);
-  assert.equal(data(await f.http('/api/directory')).rooms.length,1);
- }finally{roomPolicyForChecks();}
+ const link='K'.repeat(43);
+ const item=f.db.get('ROOM#'+r.roomId),row=item.data;
+ item.listedDirectory=true;
+ row.directJoinHash=createHash('sha256').update(link).digest('hex');
+ row.listing={...listing,directConsent:true};
  assert.deepEqual(data(await f.http('/api/directory')).rooms,[]);
  assert.equal(data(await f.directory(r,'request',{name:'Visitor',message:'May I?'})).error,'This room is not accepting requests');
  assert.equal((await f.directory(r,'direct-resolve',{token:link})).statusCode,400);
@@ -157,11 +155,12 @@ test('private migration preserves the owner invitation and current follower gran
  const now=Date.now(),invitation=key(),request=key(),sessionHash=hash(key());
  const recipient='signed-follower',handle='follower-handle';
  for(const viewerHash of [hash(invitation),Buffer.from(hash(invitation),'hex')]){
-  const room={viewerHash,admittedViewerSessions:[{sessionHash,tokenHash:hash(invitation)}],
+  const room={viewerHash,admittedViewerSessions:[{sessionHash,tokenHash:hash(invitation)},{sessionHash,tokenHash:hash(request)}],
    followers:{person:recipient,handles:[handle],expiresAtMs:now+60000},
    directoryRequests:[{tokenHash:hash(request),status:'approved',followerHandle:handle,followerOwner:recipient}]};
-  assert.equal(admittedViewerSession(room,sessionHash,invitation,true),true);
-  assert.equal(approvedRequest(room,request,now),true);
+  assert.equal(viewerAdmission(room,invitation,sessionHash,true),'invitation');
+  assert.equal(approvedRequest(room,request,now),false);
+  assert.equal(approvedRequest(room,request,now,sessionHash),true);
  }
 });
 

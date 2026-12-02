@@ -107,7 +107,7 @@ test('a picture that has not reached this device says so, and the words can stil
 });
 test('a post with only words shares its words and link',async()=>{
   const d=await device({}),v=await d.open();
-  assert.deepEqual(v.labels,['Share','Copy words and link']);assert.match(v.status(),/Anyone with this link/);
+  assert.deepEqual(v.labels,['Share','Copy words and link']);assert.match(v.status(),/member’s link requires an approved follow/);
 });
 test('a failed link share suggests copying, including manual copying without a clipboard API',async()=>{
   const d=await device({shareFails:true,clipboard:false}),v=await d.open();

@@ -261,6 +261,10 @@ test('an owner and a follower work out the same daily handle, and nobody else ca
   assert(tomorrow.handles.includes(later.handles[0]));
   assert.equal(later.handles[1], fromBo.handles[0], 'yesterday\'s handle is offered too, for an owner who has been away');
   assert.deepEqual(await rooms({...ada, nickname:''}, {followers:[known(bo)]}).publication(roomA), {handles:[]}, 'a clear needs no person fields');
+  const unnamed = await rooms({...ada,nickname:''},{followers:[]}).publication(roomA,'The sharer');
+  assert.equal(unnamed.host,'The sharer');
+  assert.deepEqual(unnamed.handles,[]);
+  assert.equal(await provedOwner({roomId:roomA,...unnamed}),true,'a first follower can verify an unnamed owner');
   assert.deepEqual(await asks(bo, [{key:ada.publicKey, nickname:'Ada', since:1}]), [], 'no sealing key, nothing to ask with');
   assert.equal((await asks(bo, Array.from({length:20}, (_, index) => known(ada, index)))).length, 16);
 });

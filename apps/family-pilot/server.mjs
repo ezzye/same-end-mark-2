@@ -1,5 +1,5 @@
 import {makePageRequestMutation} from './infra/page-directory-requests.mjs';
-import {pageDirectoryKey,directoryState,restoreDirectory,offlinePage} from './infra/page-directory-state.mjs';
+import {pageDirectoryKey,pageFollowersKey,directoryState,restoreDirectory,offlinePage} from './infra/page-directory-state.mjs';
 import {PAGE_ENDPOINT,makePageCoordinator,pageKey} from './infra/page-coordinator.mjs';
 import {localPageStore} from './infra/local-page-store.mjs';
 import {WIKIMEDIA_PICTURE_CSP} from './background-card.mjs';
@@ -10,8 +10,9 @@ import {createMediaLadderService} from './infra/media-ladder-service.mjs';
 import {DAY_ROOM_HOURS, LEGACY_ROOM_LIFETIME_MS, ROOM_LIFETIME_MS} from './room-lifetime.mjs';
 import {holderInventoryValid,holderLookupValid,replaceHolderInventory,holderLookupAllowed,findHolders} from './infra/holder-directory.mjs';
 import {localRoomSnapshot} from './infra/local-room-snapshot.mjs';
-import {makeRoomDirectory,roomTitleMetadata,approvedViewer,admittedViewerSession,rememberViewerSession,RoomCapacityError,roomFullForViewer,invitationAdmits,invitationKnown,useInvitation,InvitationUsedError,
- RoomExpiredError,RoomClosedError,RoomSharingUnavailableError,viewerSharingError,isListedInvite,roomSharingMessage,reportRoomSharing,approvedRequest} from './infra/room-directory.mjs';
+import {makeRoomDirectory,roomTitleMetadata,viewerAdmission,rememberRequestSession,RoomCapacityError,roomFullForViewer,
+ RoomExpiredError,RoomClosedError,RoomSharingUnavailableError,roomSharingMessage,reportRoomSharing} from './infra/room-directory.mjs';
+import {invitationAccess,useInvitation,InvitationUsedError} from './infra/room-invitations.mjs';
 import {DIRECTORY_COVER_PATH,DIRECTORY_COVER_REQUEST_BYTES} from './infra/directory-cover.mjs';
 import {legacyPublisherResponse} from './infra/legacy-publisher-control.mjs';
 import {registerMemberBinding,memberBindingSnapshot} from './infra/member-bindings.mjs';
@@ -121,7 +122,7 @@ export function createControlServer(options={}){
    if(room.started&&room.expiresAtMs<=now){
     expiredRoomLinks.set(id,{
      started:true,expiresAtMs:room.expiresAtMs,sourceKey:room.sourceKey,profile:room.profile,
-     viewerHash:room.viewerHash,directJoinHash:room.directJoinHash,listedJoinHash:room.listedJoinHash
+     viewerHash:room.viewerHash,invites:room.invites,directJoinHash:room.directJoinHash,directDisabled:room.directDisabled,undertakings:room.undertakings
     });
    }
   }
@@ -194,11 +195,11 @@ export function createControlServer(options={}){
   const saved=pageStore.get(pageDirectoryKey(id))?.data;
   return saved?.roomId===id&&saved.listing?.listed===true?saved:null;
  }});
- const directory=makeRoomDirectory({safety,pushRelay,notes,planNotes,maxPeers,directSecret:createSecret||encode(32),hostAuthorised:(r,t)=>equal(t,r.hostHash),viewerAuthorised:(r,t)=>invitationKnown(r,t),list:async()=>{expireRooms();return [...rooms.values(),...pageStore.listedPages().filter(page=>!rooms.has(page.roomId)).map(offlinePage)]},read:async id=>{expireRooms();return rooms.get(id)??expiredRoomLinks.get(id);},
-  mutatePageRequest:makePageRequestMutation({store:pageStore,readTells:pushRelay?async(id,room)=>readTells(rooms.get(id)):undefined,readEpoch:id=>{expireRooms();const data=rooms.get(id);return data?{data,requests:data.directoryRequests}:null},
+ const directory=makeRoomDirectory({safety,pushRelay,notes,planNotes,maxPeers,directSecret:createSecret||encode(32),hostAuthorised:(r,t)=>equal(t,r.hostHash),list:async()=>{expireRooms();return [...rooms.values(),...pageStore.listedPages().filter(page=>!rooms.has(page.roomId)).map(offlinePage)]},read:async id=>{expireRooms();return rooms.get(id)??expiredRoomLinks.get(id);},
+  mutatePageRequest:makePageRequestMutation({store:pageStore,readTells:pushRelay?async(id,room)=>readTells(rooms.get(id)):undefined,readEpoch:id=>{expireRooms();const data=rooms.get(id);return data?{data,requests:data.directoryRequests,membershipRevision:data.membershipRevision}:null},
    commit:(epoch,updated,ops)=>{
     if(storageFailed)throw Error('Local room storage unavailable');
-    if(updated&&(rooms.get(updated.roomId)!==epoch.data||epoch.data.directoryRequests!==epoch.requests||updated.expiresAtMs<=Date.now()))return false;
+    if(updated&&(rooms.get(updated.roomId)!==epoch.data||epoch.data.directoryRequests!==epoch.requests||epoch.data.membershipRevision!==epoch.membershipRevision||updated.expiresAtMs<=Date.now()))return false;
     if(!updated)return pageStore.transact(ops);
     // Journal the decision alongside removal of the pending note. Recover it
     // if the process exits before the separate signaling snapshot is written.
@@ -215,21 +216,25 @@ export function createControlServer(options={}){
   mutate:async(id,fn,action)=>{
    expireRooms();const room=rooms.get(id);if(!room)throw Error('Room unavailable');
    const before=room.pageEpoch?JSON.stringify(directoryState(room)):undefined;
+   const followersBefore=room.pageEpoch&&action==='followers'?JSON.stringify(room.followers):undefined;
    const tellAction=!!pushRelay&&['tell','tells','review','review-decision'].includes(action);
    if(tellAction)room.tells=readTells(room);
-   try{fn(room,jpegBase64=>coverBytes.set(room,{revision:room.directoryCover.revision,jpegBase64}));
+   let changed;
+   try{changed=fn(room,jpegBase64=>coverBytes.set(room,{revision:room.directoryCover.revision,jpegBase64}));
     if(tellAction&&action!=='review')saveTells(room,room.tells);
    }finally{delete room.tells;}
-   if(action==='review')return;
-   if(room.pageEpoch && JSON.stringify(directoryState(room))!==before){
-    try{pageStore.setDirectory(id,{roomId:id,sourceKey:room.sourceKey,...directoryState(room)});}catch(error){storageFailed=true;throw error;}
+   if(changed===false||['review','status','direct-status'].includes(action))return;
+   const followersChanged=action==='followers'&&followersBefore!==JSON.stringify(room.followers);
+   if(room.pageEpoch&&(followersChanged||JSON.stringify(directoryState(room))!==before)){
+    try{pageStore.setDirectory(id,{roomId:id,sourceKey:room.sourceKey,...directoryState(room)},followersChanged?(room.followers??null):undefined);}
+    catch(error){storageFailed=true;throw error;}
    }
    if(!room.directoryCover?.revision)coverBytes.delete(room);
    persist();
   }});
  for(const room of rooms.values())if(room.pageEpoch){
   if(pageStore.get(pageKey(room.roomId))?.data?.deleted){rooms.delete(room.roomId);continue;}
-  restoreDirectory(room,pageStore.get(pageDirectoryKey(room.roomId))?.data);
+  restoreDirectory(room,pageStore.get(pageDirectoryKey(room.roomId))?.data,pageStore.get(pageFollowersKey(room.roomId))?.data);
   const key='PAGE-DECISION#'+room.roomId,journal=pageStore.get(key);
   if(journal?.data.epoch!==room.expiresAtMs)continue;
   const decisions=new Map((room.directoryRequests??[]).map(q=>[q.id,q]));
@@ -237,10 +242,11 @@ export function createControlServer(options={}){
   room.directoryRequests=[...decisions.values()];persist();
   pageStore.transact([{key,expected:journal.version,remove:true}]);
  }
- const requestedEpoch=({roomId,sourceKey},token)=>{
+ const restoredFollowers=Promise.all([...rooms.values()].map(room=>directory.restoreFollowerIndex(room))).catch(()=>{});
+ const requestedEpoch=({roomId,sourceKey},token,sessionHash)=>{
   expireRooms();
   const room=rooms.get(roomId);
-  if(room?.pageEpoch&&room.sourceKey===sourceKey&&approvedRequest(room,token))return room.expiresAtMs;
+  if(room?.pageEpoch&&room.sourceKey===sourceKey&&viewerAdmission(room,token,sessionHash))return room.expiresAtMs;
  };
  const pages=makePageCoordinator({store:pageStore,secret:pageSecret,requestedEpoch,deletion:(roomId,sourceKey)=>{
   const room=rooms.get(roomId);
@@ -266,8 +272,9 @@ export function createControlServer(options={}){
    const expiresAtMs=Date.now()+duration;
    rooms.set(roomId,{roomId,sourceKey,profile:CHAT_ROOM_PROFILE,pageEpoch:true,started:true,hostHash:hash(hostFor(expiresAtMs)),viewerHash:hash(viewerToken),
      expiresAtMs,members:new Map(),membershipRevision:0,head:null,lastHeadSequence:-1,epochId:null});
-   restoreDirectory(rooms.get(roomId),pageStore.get(pageDirectoryKey(roomId))?.data);
+   const room=restoreDirectory(rooms.get(roomId),pageStore.get(pageDirectoryKey(roomId))?.data,pageStore.get(pageFollowersKey(roomId))?.data);
    persist();
+   await directory.restoreFollowerIndex(room);
    return expiresAtMs;
  }});
  const server=http.createServer(async(req,res)=>{
@@ -291,6 +298,7 @@ export function createControlServer(options={}){
      for await(const chunk of req){size+=chunk.length;if(size>limit)return reply(res,413,{error:'Request too large'});chunks.push(chunk)}
      try{body=JSON.parse(Buffer.concat(chunks).toString())}catch{return reply(res,400,{error:'Invalid request'})}
     }
+    if(body.action==='followed')await restoredFollowers;
     const result=req.url===PAGE_ENDPOINT?await pages(body,{canRegister:(testMode&&isLoopback(req))||!!(createHashValue&&equal(req.headers['x-create-key'],createHashValue))}):req.url==='/api/programme-listing'?await programmeListing(body):await directory(coverRoute?'COVER-POST':req.method,body,includeAway);
     return reply(res,result.status,result.data);
    }
@@ -362,25 +370,36 @@ export function createControlServer(options={}){
      expireRooms();room=rooms.get(m.roomId);
      if(!room||room.expiresAtMs<=Date.now()||m.sourceKey!==room.sourceKey||m.profile!==room.profile){
       const ended=expiredRoomLinks.get(m.roomId);
-      if(ended?.sourceKey===m.sourceKey&&ended.profile===m.profile&&equal(m.token,ended.viewerHash)){
+      if(ended?.sourceKey===m.sourceKey&&ended.profile===m.profile&&invitationAccess(ended,m.token)){
        throw new RoomExpiredError();
       }
       if(m.profile===CHAT_ROOM_PROFILE)throw new RoomUnavailableError('This room is unavailable.');
       throw Error('Invitation unavailable');
      }
      const sessionHash=m.viewerSessionKey?hash(m.viewerSessionKey).toString('hex'):undefined;
-     const role=equal(m.token,room.hostHash)?'host':(invitationAdmits(room,m.token,sessionHash)||approvedViewer(room,m.token)||admittedViewerSession(room,sessionHash,m.token,m.resume))?'viewer':null;
-     if(role==='viewer'||isListedInvite(room,m.token)){
-      const sharingError=viewerSharingError(room,sessionHash,m.token,m.resume);
-      if(sharingError)throw sharingError;
-     }
-     if(!role&&invitationKnown(room,m.token))throw new InvitationUsedError();
+     const isHost=equal(m.token,room.hostHash);
+     const grant=isHost?undefined:viewerAdmission(room,m.token,sessionHash,m.resume);
+     const role=isHost?'host':grant?'viewer':undefined;
      if(sessionHash&&role!=='viewer')throw Error('Join unavailable');const previous=sessionHash?[...room.members.values()].find(p=>p.role==='viewer'&&p.sessionHash===sessionHash):undefined;if(!role){if(room.profile===CHAT_ROOM_PROFILE)throw new RoomUnavailableError('This room is unavailable.');throw Error('Join unavailable')}if(role==='host'&&[...room.members.values()].some(p=>p.role==='host')){if(room.profile===CHAT_ROOM_PROFILE)throw new OwnerActiveError('Your room is open in another tab. Close that tab and try again.');throw Error('Join unavailable')}if(maxPeers!==undefined?room.members.size-(previous?1:0)>=maxPeers:role==='viewer'&&roomFullForViewer(room,previous?1:0))throw new RoomCapacityError();if(previous){room.members.delete(previous.id);room.membershipRevision++;for(const p of room.members.values())send(p.ws,{type:'peer-left',id:previous.id,revision:room.membershipRevision});previous.ws.close(1000,'Viewer replaced');}
      member={id:encode(12),role,forwarding:role==='host'||m.forwarding===true,...(m.roomChatVersion===1?{roomChatVersion:1}:{}),ws,membershipPages:m.membershipPages,...(sessionHash?{sessionHash}:{})};
-     if(role==='host'){room.pendingUntil=null;room.started=true;if(room.profile===CHAT_ROOM_PROFILE)room.lastHostId=member.id;}else{rememberViewerSession(room,sessionHash,m.token);
-      // The invitation is spent on this browser. A lasting page keeps that between visits (ADR-128).
-      if(useInvitation(room,m.token,sessionHash)&&room.pageEpoch)pageStore.setDirectory(room.roomId,{roomId:room.roomId,sourceKey:room.sourceKey,...directoryState(room)});}
-     persist();release();
+     if(role==='host'){
+      room.pendingUntil=null;room.started=true;
+      if(room.profile===CHAT_ROOM_PROFILE)room.lastHostId=member.id;
+      persist();
+     }else{
+      member.viewerTokenHash=hash(m.token).toString('hex');
+      if(grant==='invitation'&&useInvitation(room,m.token,sessionHash)){
+       if(room.pageEpoch){
+        try{pageStore.setDirectory(room.roomId,{roomId:room.roomId,sourceKey:room.sourceKey,...directoryState(room)});}
+        catch(error){storageFailed=true;throw error;}
+       }else persist();
+      }
+      if(grant==='request'&&sessionHash&&!room.pageEpoch){
+       rememberRequestSession(room,sessionHash,m.token);
+       persist();
+      }
+     }
+     release();
      room.members.set(member.id,member);
      const revision=++room.membershipRevision;
      clearTimeout(authDeadline);

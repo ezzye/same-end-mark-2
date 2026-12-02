@@ -1,7 +1,8 @@
 import {createHmac, randomBytes, timingSafeEqual} from 'node:crypto';
 import {pageRoomId,pageChallengeBytes,pageDeleteBytes,verifyPageProof,verifyPageBytes} from '../page-manifest.mjs';
-import {approvedDirect,isListedInvite,invitationKnown,linkAdmits,linkedCard} from './room-directory.mjs';
-import {pageDirectoryKey,pageInboxKey} from './page-directory-state.mjs';
+import {approvalNeeded,memberLink} from './room-directory.mjs';
+import {admissionToken,invitationAccess,InvitationUsedError,tokenHash,viewerSessionHash} from './room-invitations.mjs';
+import {pageDirectoryKey,pageInboxKey,pageFollowersKey} from './page-directory-state.mjs';
 import {CHAT_ROOM_PROFILE} from '../room-profile.mjs';
 
 export const PAGE_ENDPOINT='/api/page';
@@ -28,13 +29,13 @@ export function makePageCoordinator({store,secret,epoch,requestedEpoch,deletion,
     return !extra.length && Number.isSafeInteger(until) && until>at && until<=at+challengeTtl &&
       /^[A-Za-z0-9_-]{32}$/.test(nonce) && same(tag,mac('page-challenge/1',roomId,expiry,nonce));
   }
-  async function credentials(record,owner,grant) {
+  async function credentials(record,owner,grant,ownerInvite=false) {
     const {roomId,sourceKey}=record;
     const viewerToken=mac('page-viewer/1',roomId,sourceKey);
     const hostFor=expiresAtMs=>mac('page-host/1',roomId,sourceKey,expiresAtMs);
     const expiresAtMs=await epoch({roomId,sourceKey,viewerToken,hostFor});
     if (expiresAtMs===null) return conflict();
-    return result(200,{roomId,sourceKey,viewerToken:grant??viewerToken,expiresAtMs,profile:CHAT_ROOM_PROFILE,...(owner?{hostToken:hostFor(expiresAtMs),registration:mac('page-registration/1',roomId)}:{})});
+    return result(200,{roomId,sourceKey,viewerToken:grant??viewerToken,expiresAtMs,profile:CHAT_ROOM_PROFILE,...(ownerInvite?{ownerInvite:true}:{}),...(owner?{hostToken:hostFor(expiresAtMs),registration:mac('page-registration/1',roomId)}:{})});
   }
   return async (body,{canRegister=false}={})=>{
     const {roomId,action}=body??{};
@@ -46,21 +47,21 @@ export function makePageCoordinator({store,secret,epoch,requestedEpoch,deletion,
     // Keep only the room ID and deletion state so an old registration receipt cannot recreate the room.
     if (record?.deleted===true) return deleted();
     if (action==='head' && shape(body,'action','roomId')) return record?result(200,record):result(404,{error:'Page unavailable'});
-    if (action==='viewer' && shape(body,'action','roomId','viewerToken')) {
-      if (!record || typeof body.viewerToken!=='string' || !/^[A-Za-z0-9_-]{43}$/.test(body.viewerToken)) return forbidden();
-      if (!same(body.viewerToken,mac('page-viewer/1',roomId,record.sourceKey))) {
-        const access=(await store.get(pageDirectoryKey(roomId)))?.data;
-        // One of the owner's one-use invitations opens the page. The room decides whose it is (ADR-128).
-        if (!access || !(invitationKnown(access,body.viewerToken)||linkAdmits(access,body.viewerToken)||(!access.directDisabled&&isListedInvite(access,body.viewerToken)))) {
-          const expiresAtMs=await requestedEpoch?.(record,body.viewerToken);
-          if (expiresAtMs && expiresAtMs>now()) return result(200,{roomId,sourceKey:record.sourceKey,viewerToken:body.viewerToken,expiresAtMs,profile:CHAT_ROOM_PROFILE});
-          // A member or post link shows the page's card. Its holder asks the owner.
-          if (access && !access.directDisabled && approvedDirect(access,body.viewerToken))
-            return result(403,{code:'approval-needed',error:'Ask the sharer to let you in.',room:linkedCard({...access,roomId},now())});
-          return forbidden();
-        }
+    if (action==='viewer' && shape(body,'action','roomId','viewerToken',...(Object.hasOwn(body,'viewerSessionKey')?['viewerSessionKey']:[]))) {
+      if (!record || !admissionToken(body.viewerToken) || (body.viewerSessionKey!==undefined&&!admissionToken(body.viewerSessionKey)))return forbidden();
+      const {viewerToken}=body, sessionHash=viewerSessionHash(body.viewerSessionKey);
+      const access=(await store.get(pageDirectoryKey(roomId)))?.data;
+      const viewerHash=tokenHash(mac('page-viewer/1',roomId,record.sourceKey));
+      const invitation=invitationAccess({...access,viewerHash},viewerToken,sessionHash);
+      if (invitation==='used') {
+        const error=new InvitationUsedError();
+        return result(error.status,{code:error.code,error:error.message});
       }
-      return credentials(record,false,body.viewerToken);
+      if (invitation) return credentials(record,false,viewerToken,true);
+      const expiresAtMs=await requestedEpoch?.(record,viewerToken,sessionHash);
+      if (expiresAtMs && expiresAtMs>now())return result(200,{roomId,sourceKey:record.sourceKey,viewerToken,expiresAtMs,profile:CHAT_ROOM_PROFILE});
+      if (access&&memberLink(access,viewerToken))return result(403,approvalNeeded({...access,roomId}));
+      return forbidden();
     }
     if (action==='challenge' && shape(body,'action','roomId',...registrationFields)) {
       if (!record && !canRegister && !restored) return forbidden();
@@ -73,7 +74,7 @@ export function makePageCoordinator({store,secret,epoch,requestedEpoch,deletion,
           !validChallenge(roomId,challenge) || await pageRoomId(sourceKey).catch(()=>null)!==roomId ||
           !await verifyPageBytes(sourceKey,pageDeleteBytes(challenge,roomId),signature)) return forbidden();
       const [linked,transport]=await Promise.all([
-        Promise.all([pageDirectoryKey(roomId),pageInboxKey(roomId)].map(async key=>({key,row:await store.get(key)}))),
+        Promise.all([pageDirectoryKey(roomId),pageInboxKey(roomId),pageFollowersKey(roomId)].map(async key=>({key,row:await store.get(key)}))),
         deletion?.(roomId,sourceKey)
       ]);
       const ok=await store.transact([

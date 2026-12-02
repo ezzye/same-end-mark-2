@@ -53,7 +53,6 @@ async function startAskFirst(page,title) {
   assert.ok(!await page.locator('#entry-public').isChecked(),'A new room is private unless the owner says otherwise');
   await page.locator('#entry-undertaking').check();
   await page.locator('#entry-public').check();
-  await page.locator('input[name=entry-join][value=ask]').check();
   await page.locator('#start-chat').click();
   await inRoom(page,title);
 }

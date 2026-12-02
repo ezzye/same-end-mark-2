@@ -1,4 +1,4 @@
-import {pageDirectoryKey,pageInboxKey,listedPageId} from './page-directory-state.mjs';
+import {pageDirectoryKey,pageInboxKey,pageFollowersKey,listedPageId} from './page-directory-state.mjs';
 import {createHmac,randomBytes,timingSafeEqual} from 'node:crypto';
 import {readFileSync,writeFileSync,renameSync,unlinkSync,statSync} from 'node:fs';
 
@@ -23,12 +23,17 @@ export function localPageStore(stateFile,secret) {
       for(const row of rows.values())if(row.expiresAtMs&&row.expiresAtMs<=Date.now())return this.transact([]);
     },
     listedPages() {return [...rows].filter(([key,row])=>listedPageId(key)&&row.data?.listing?.listed===true).map(([,row])=>row.data);},
-    setDirectory(roomId,data) {
+    setDirectory(roomId,data,publication) {
       const key=pageDirectoryKey(roomId);
       const prior=rows.get(key),ops=[{key,expected:prior?.version,data}];
       const inboxKey=pageInboxKey(roomId),inbox=rows.get(inboxKey);
       if(inbox&&prior?.data.listingGeneration!==data.listingGeneration)
         ops.push({key:inboxKey,expected:inbox.version,remove:true});
+      if(publication!==undefined){
+        const key=pageFollowersKey(roomId),previous=rows.get(key);
+        if(publication?.handles.length)ops.push({key,expected:previous?.version,data:publication,expiresAtMs:publication.expiresAtMs});
+        else if(previous)ops.push({key,expected:previous.version,remove:true});
+      }
       return this.transact(ops);
     },
     transact(ops) {

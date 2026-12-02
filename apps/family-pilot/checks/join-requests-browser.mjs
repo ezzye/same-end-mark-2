@@ -1,6 +1,7 @@
 // Run after npm run build. This uses two separate Chrome processes and synthetic text only.
 // EXPECTED_SOURCE_COMMIT=<sha> node checks/join-requests-browser.mjs --published
 import {clickChatPost} from './test-nickname.mjs';
+import {freshInvitation} from './fresh-invitation-browser.mjs';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {isAbsolute,join} from 'node:path';
@@ -197,14 +198,9 @@ try {
   await host.locator('#page-name').fill(title);
   const homeChoice = host.locator('#page-join');
   await homeChoice.waitFor({state:'hidden'});
+  await host.locator('#page-undertaking').check();
   await host.locator('#page-list-public').check();
-  const askFirst = homeChoice.getByRole('radio',{name:'People ask me first',exact:true});
-  await askFirst.check();
-  const labelFits = await askFirst.evaluate(radio=>{
-    const box = radio.closest('label').getBoundingClientRect();
-    return box.height>=44 && box.left>=0 && box.right<=innerWidth;
-  });
-  assert.ok(labelFits,'People ask me first has a 44px touch target at phone width');
+  assert.match(await homeChoice.textContent(),/People who find it on Home ask to follow you/);
   await host.locator('#page-create').click();
   await host.waitForFunction(()=>document.querySelector('#invite-output')?.value.includes('#go='));
   const invitation = new URL(await host.locator('#invite-output').inputValue());
@@ -216,7 +212,7 @@ try {
   await openRoomSettings(host,'#directory-host');
   await host.getByText('Member and post links enabled.',{exact:true}).waitFor(eventually);
   await host.getByText('Listed on Home. Nobody gets in from Home until you accept them under People.',{exact:true}).waitFor(eventually);
-  assert.ok(await host.locator('#directory-join-setting').getByRole('radio',{name:'People ask me first',exact:true}).isChecked());
+  assert.match(await host.locator('#directory-join-setting').textContent(),/People who find it on Home ask to follow you/);
   await host.locator('#room-controls > summary').click();
 
   const invited = await newGuest();
@@ -343,6 +339,40 @@ try {
   assert.equal(await decline.getByRole('button',{name:'Join room',exact:true}).count(),0);
   assert.ok(await refused.locator('#session-panel').isHidden());
   report.checked.push('A second visitor reopened Home and saw the decline without an entry button. The owner notice disappeared at zero.');
+
+  begin('accepted follower returns while a guest keeps the page and the owner is away');
+  const keeper = await newGuest();
+  begin('keeper opens a fresh invitation');
+  await keeper.goto(await freshInvitation(host));
+  const keeperDiagnostic=async error=>{report.keeperDiagnostic=await keeper.evaluate(()=>({view:document.body.dataset.view,chat:document.querySelector('#chat-status')?.textContent,people:document.querySelector('#room-people')?.textContent,notice:document.querySelector('#home-ended-notice')?.hidden?null:document.querySelector('#home-ended-notice')?.textContent,tuning:document.querySelector('#tune-in')?.classList.contains('hidden')?'hidden':document.querySelector('#tune-in-status-text')?.textContent}));throw error};
+  await keeper.waitForFunction(()=>document.body.dataset.view==='room',null,eventually).catch(keeperDiagnostic);
+  await keeper.waitForFunction(()=>/\d+ chat connection/.test(document.querySelector('#chat-status')?.textContent||''),null,eventually).catch(keeperDiagnostic);
+  begin('owner and follower close while keeper remains');
+  await admitted.close();
+  await host.close();
+  admitted = await makePage(admittedContext);
+  await admitted.locator('#se-tabs [data-tab=home]').click();
+  const awayCard = admitted.locator('#directory-rooms .directory-room-card').filter({has:admitted.getByRole('heading',{name:title,exact:true})});
+  await awayCard.getByText('Away',{exact:true}).waitFor(eventually);
+  await awayCard.getByRole('button',{name:'Join room',exact:true}).click();
+  begin('accepted follower rejoins');
+  await admitted.waitForFunction(()=>document.body.dataset.view==='room',null,eventually);
+  await chat(admitted,keeper,'A follower returned while the owner was away.');
+  begin('stranger asks while owner is away');
+  const stranger = await newGuest();
+  await ask(stranger,'Away stranger');
+  assert.ok(await stranger.locator('#session-panel').isHidden());
+  report.checked.push('A previously accepted follower rejoined the kept page while the owner was away; a stranger could only ask.');
+  begin('owner returns to review stranger');
+  host = await makePage(owner);
+  await host.locator('header [data-view-target="entry"]').click();
+  await host.locator('#page-return').click();
+  await host.waitForFunction(()=>document.body.dataset.view==='room',null,eventually);
+  await host.getByRole('button',{name:'1 person is asking to join',exact:true}).click();
+  await requestCard(host,'Away stranger').getByRole('button',{name:'Ignore',exact:true}).click();
+  await host.locator('#se-tabs [data-tab=room]').click();
+  await keeper.context().close();
+  await stranger.context().close();
 
   begin('leaving clears a nonzero request notice and list');
   const outstanding = await newGuest();

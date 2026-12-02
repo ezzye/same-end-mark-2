@@ -1,6 +1,10 @@
-# Direct room links and historical directory workflow
+# Room discovery and admission
 
-**Current owner direction, 13 November 2026:** outward shared posts link directly to an unlisted private room. Anyone with the intentionally shared link joins immediately as an ordinary participant, without a listing, request, approval or extra sign-in. The shareable room-join capability conveys no host, administrator, source-signing or publishing authority; source consent remains necessary for media export. Playback waits for explicit Play. A host can disable shared-link admissions and explicitly enable new links; existing admitted participants can remain and resume with their own sessions. Full, ended, expired, revoked and temporarily unavailable states must be honest at the same room destination.
+The sharer can give each guest a separate one-use invitation. A public listing requires the rights undertaking and lets visitors ask to follow. A member’s shared link also leads to a follow request. An accepted follower can enter a lasting page while another device keeps it online and the owner’s published handle remains current. See [ADR-128](../../../docs/decisions/128-entry-by-approval.md) for the current admission and return rules.
+
+## Earlier shared-link policy · 13 November 2026
+
+The following records the previous policy. outward shared posts link directly to an unlisted private room. Anyone with the intentionally shared link joins immediately as an ordinary participant, without a listing, request, approval or extra sign-in. The shareable room-join capability conveys no host, administrator, source-signing or publishing authority; source consent remains necessary for media export. Playback waits for explicit Play. A host can disable shared-link admissions and explicitly enable new links; existing admitted participants can remain and resume with their own sessions. Full, ended, expired, revoked and temporarily unavailable states must be honest at the same room destination.
 
 The selected-media preview budgets one room link when suggesting a caption and counts the actual link when preparing it. Safe, distinct original words are included in full when they fit. Members can restore the full original or edit their own wording. A signed source note, media author, partial capture and AI or sampled-speech attribution remain separate. A prepared file and caption can be handed to a share app or downloaded and copied separately.
 

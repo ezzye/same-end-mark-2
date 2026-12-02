@@ -1,6 +1,7 @@
 // Local release check. A production operator may supply the exact deployed SHA
 // to repeat the same visible journey in a temporary, clearly named listing.
 import {clickChatPost} from './test-nickname.mjs';
+import {freshInvitation} from './fresh-invitation-browser.mjs';
 import assert from 'node:assert/strict';
 import {writeFile} from 'node:fs/promises';
 import {randomUUID} from 'node:crypto';
@@ -57,7 +58,7 @@ try {
  for(let i=1;i<roomSize;i++){
   stage='join '+(i+1);
   const guest=await pageFor(i===roomSize-1?390:1000);peers.push(guest);
-  await card(guest).getByRole('link',{name:/join/i}).click();
+  await guest.goto(await freshInvitation(host));
   await waitPeople(guest,i+1);await waitPeople(host,i+1);
  }
  stage='directory and all peers';await assertDirectory(roomSize);

@@ -5,7 +5,7 @@ import {randomBytes, createHmac, timingSafeEqual} from 'node:crypto';
 // One operator process owns this private metadata file. It never contains media or sockets.
 const MAX_BYTES = 16 * 1024 * 1024;
 const FIELDS = ['roomId', 'sourceKey', 'profile', 'expiresAtMs', 'pendingUntil', 'started',
- 'pageEpoch', 'listing', 'listingGeneration', 'listedJoinHash', 'directoryRequests', 'directJoinHash', 'directGeneration', 'directDisabled', 'undertakings', 'invites', 'viewerInviteSession',
+ 'pageEpoch', 'listing', 'directoryIdentity', 'listingGeneration', 'listedJoinHash', 'directoryRequests', 'directJoinHash', 'legacyDirectJoinHash', 'directGeneration', 'directDisabled', 'undertakings', 'followers', 'invites', 'viewerInviteSession',
  'admittedViewerSessions', 'lastHostId', 'sharing', 'publisherRegistry', 'publisherPostIndex', 'memberBindings'];
 const KEYS = new Set([...FIELDS, 'hostHash', 'viewerHash']);
 const hex = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
@@ -23,6 +23,7 @@ function validRoom(room) {
  if (room.listingGeneration !== undefined && !integer(room.listingGeneration)) return false;
  if (room.listedJoinHash !== undefined && !hex(room.listedJoinHash)) return false;
  if (room.directJoinHash !== undefined && !hex(room.directJoinHash)) return false;
+ if (room.legacyDirectJoinHash !== undefined && !hex(room.legacyDirectJoinHash)) return false;
  if (room.directGeneration !== undefined && !integer(room.directGeneration)) return false;
  if (room.directDisabled !== undefined && typeof room.directDisabled !== 'boolean') return false;
  if (room.lastHostId !== undefined && !/^[A-Za-z0-9_-]{16}$/.test(room.lastHostId)) return false;
@@ -39,8 +40,8 @@ function validRoom(room) {
   || Object.keys(room.undertakings).length !== 2)) return false;
  if (room.directoryRequests !== undefined && (!Array.isArray(room.directoryRequests) || room.directoryRequests.filter(request => request?.status === 'pending').length > 24)) return false;
  if (room.admittedViewerSessions !== undefined && (!Array.isArray(room.admittedViewerSessions) || room.admittedViewerSessions.length > 256
-  || room.admittedViewerSessions.some(item => !object(item) || !hex(item.sessionHash) || !hex(item.tokenHash)))) return false;
- for (const key of ['publisherRegistry', 'publisherPostIndex', 'memberBindings']) {
+  || room.admittedViewerSessions.some(item => !object(item) || !hex(item.sessionHash) || !hex(item.tokenHash) || (item.request !== undefined && item.request !== true)))) return false;
+ for (const key of ['directoryIdentity', 'publisherRegistry', 'publisherPostIndex', 'memberBindings']) {
   if (room[key] !== undefined && !object(room[key])) return false;
  }
  return true;
@@ -84,7 +85,7 @@ export function localRoomSnapshot(path, secret, maxRooms) {
   save(rooms) {
    const records = [...rooms.values()].map(room => {
     const record = {};
-    for (const field of FIELDS) if (room[field] !== undefined) record[field] = room[field];
+    for (const field of FIELDS) if (room[field] !== undefined && !(field==='followers'&&room.pageEpoch)) record[field] = room[field];
     record.hostHash = room.hostHash.toString('hex');
     record.viewerHash = room.viewerHash.toString('hex');
     return record;

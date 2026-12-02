@@ -1,3 +1,4 @@
+import {roomLinkEntryHelp} from './public-room-link';
 import type {PageEntry} from '../page-manifest.mjs';
 import type {PageStory} from './kept-page-post';
 import {checkedSavedLink,savedCaption,savedFile,savedReference} from './kept-page-share';
@@ -28,7 +29,7 @@ export const savedShareCopy={
     ?'Ready. Send video hands it to the app and person you choose. It goes on its own, with no link.'
     :`Ready. Share ${savedShareCopy.noun[media]} opens your apps with the ${savedShareCopy.noun[media]} and the words attached.`,
   readyDownload:(media:Media)=>`Ready. Download the ${savedShareCopy.noun[media]}, then attach it in the app you choose.`,
-  readyWords:'Anyone with this link can open the shared page.',
+  readyWords:roomLinkEntryHelp,
   noLink:'The room link is not available, so this goes without one.',
   noFile:(media:Media,why:string)=>`The ${savedShareCopy.noun[media]} is not on this device yet. ${why}`,
   handed:(copy:string)=>`Choose the app. If it leaves the words out, use ${copy} and paste them.`,

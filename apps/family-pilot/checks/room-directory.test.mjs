@@ -1,14 +1,15 @@
-// These checks predate ADR-127 and exercise listing, links and large memberships with every room unlocked.
-// checks/private-rooms.test.mjs covers private rooms and the undertakings as deployed.
-import {roomPolicyForChecks} from '../infra/room-directory.mjs';
-roomPolicyForChecks({required:false,slots:{private:1000,unlocked:1000}});
+import {syntheticFollowOwner,signedDirectory} from './follow-request-fixture.mjs';
 import {createECDH,generateKeyPairSync,sign,createHash,randomBytes} from 'node:crypto';import canonicalize from 'canonicalize';import {validatePublisherRecord} from '../publisher-contract.mjs';import test from 'node:test';import assert from 'node:assert/strict';import {makeAdapter} from '../infra/aws-control.mjs';
 import {membershipRefreshFrames,welcomeFrames} from '../infra/membership-frames.mjs';
+import {makeRoomMembershipStore} from '../infra/room-membership-store.mjs';
 import {CHAT_ROOM_PROFILE} from '../room-profile.mjs';
 const sourceKey='A'.repeat(43),origin='https://example.lambda-url.eu-west-2.on.aws',secret='S'.repeat(43);
-function fixture(options={}){let time=options.clock??Date.now(),hook,postHook;const db=new Map(),sent=[],disconnected=[];const store={async *listedRoomKeys(){yield [...db.entries()].filter(([,row])=>row.listedDirectory).map(([key])=>key)},async get(k){const row=structuredClone(db.get(k)||null);await options.onGet?.(k);return row},async transact(ops){if(hook)await hook(ops);if(ops.some(o=>(db.get(o.key)?.version)!==o.expected))return false;for(const o of ops)if(o.check)continue;else if(o.remove)db.delete(o.key);else db.set(o.key,{version:(o.expected??0)+1,data:structuredClone(o.data),listedDirectory:o.listedDirectory,expiresAtMs:o.expiresAtMs});return true}};const run=makeAdapter({store,secret,...options.adapter,signalUrl:'wss://example.execute-api.eu-west-2.amazonaws.com/pilot',post:async(id,data)=>{const value=JSON.parse(data);if(postHook)await postHook(id,value);sent.push([id,value])},disconnect:async id=>disconnected.push(id),readAsset:async()=>'<html></html>',now:()=>time});const http=async(path,body,extra={})=>run({rawPath:path,requestContext:{domainName:new URL(origin).host,http:{method:body?'POST':'GET',...(options.sourceIp?{sourceIp:options.sourceIp}:{})}},headers:{origin,...extra},...(body?{body:JSON.stringify(body)}:{})});const create=async()=>{const r=await http('/api/rooms',{sourceKey},{'x-create-key':secret});return JSON.parse(r.body)};const ticket=async(room,token)=>{const r=await http('/api/socket-ticket',{roomId:room.roomId,token,sourceKey,forwarding:true});return JSON.parse(r.body).ticket};const connect=async(id,t)=>run({requestContext:{routeKey:'$connect',connectionId:id},headers:{origin,'sec-websocket-protocol':`semk2, ${t}`}});const message=async(id,m)=>run({requestContext:{routeKey:'$default',connectionId:id},body:JSON.stringify(m)});const auth=(id,r,t)=>message(id,{type:'auth',roomId:r.roomId,token:t,sourceKey,forwarding:true});return {db,sent,disconnected,run,http,create,ticket,connect,message,auth,setHook:x=>hook=x,setPostHook:x=>postHook=x,advance:ms=>time+=ms,setTime:t=>time=t}}
+function fixture(options={}){const owner=syntheticFollowOwner(),forms=signedDirectory(owner);let time=options.clock??Date.now(),hook,postHook;const db=new Map(),sent=[],disconnected=[];const store={async *listedRoomKeys(){yield [...db.entries()].filter(([,row])=>row.listedDirectory).map(([key])=>key)},async get(k){const row=structuredClone(db.get(k)||null);await options.onGet?.(k);return row},async transact(ops){if(hook)await hook(ops);if(ops.some(o=>(db.get(o.key)?.version)!==o.expected))return false;for(const o of ops)if(o.check)continue;else if(o.remove)db.delete(o.key);else db.set(o.key,{version:(o.expected??0)+1,data:structuredClone(o.data),listedDirectory:o.listedDirectory,expiresAtMs:o.expiresAtMs});return true}};const run=makeAdapter({store,secret,...options.adapter,signalUrl:'wss://example.execute-api.eu-west-2.amazonaws.com/pilot',post:async(id,data)=>{const value=JSON.parse(data);if(postHook)await postHook(id,value);sent.push([id,value])},disconnect:async id=>disconnected.push(id),readAsset:async()=>'<html></html>',now:()=>time});const http=async(path,body,extra={})=>{const result=await run({rawPath:path,requestContext:{domainName:new URL(origin).host,http:{method:body?'POST':'GET',...(options.sourceIp?{sourceIp:options.sourceIp}:{})}},headers:{origin,...extra},...(body?{body:JSON.stringify(path==='/api/directory'&&!options.rawForms?forms.complete(body):body)}:{})});if(path==='/api/directory'&&body)forms.remember(body,JSON.parse(result.body));return result};const create=async()=>{const r=await http('/api/rooms',{sourceKey},{'x-create-key':secret});return JSON.parse(r.body)};const ticket=async(room,token)=>{const r=await http('/api/socket-ticket',{roomId:room.roomId,token,sourceKey,forwarding:true,viewerSessionKey:forms.viewerSessionKey(token)});return JSON.parse(r.body).ticket};const connect=async(id,t)=>run({requestContext:{routeKey:'$connect',connectionId:id},headers:{origin,'sec-websocket-protocol':`semk2, ${t}`}});const message=async(id,m)=>run({requestContext:{routeKey:'$default',connectionId:id},body:JSON.stringify(m)});const auth=(id,r,t)=>message(id,{type:'auth',roomId:r.roomId,token:t,sourceKey,forwarding:true});return {store,db,sent,disconnected,run,http,create,ticket,connect,message,auth,requestSession:forms.viewerSessionKey,setHook:x=>hook=x,setPostHook:x=>postHook=x,advance:ms=>time+=ms,setTime:t=>time=t}}
 
 const data=r=>JSON.parse(r.body);
+const hostAction=(f,r,action,fields={})=>f.http('/api/directory',{action,roomId:r.roomId,hostToken:r.hostToken,...fields});
+async function unlock(f,r){assert.equal((await hostAction(f,r,'undertakings',{ownContent:true})).statusCode,200);}
+async function newInvite(f,r){const result=await hostAction(f,r,'invite-create');assert.equal(result.statusCode,200);return data(result).token;}
 // An 8 × 8 synthetic grayscale JPEG with a JFIF application segment.
 const jpegCover='/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDABIMDRANCxIQDhAUExIVGywdGxgYGzYnKSAsQDlEQz85Pj1HUGZXR0thTT0+WXlaYWltcnNyRVV9hnxvhWZwcm7/wAALCAAIAAgBAREA/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/9oACAEBAAA/ANCv/9k=';
 const sanitizedCover=Buffer.concat([Buffer.from(jpegCover,'base64').subarray(0,2),Buffer.from(jpegCover,'base64').subarray(20)]);
@@ -19,11 +20,12 @@ async function coverFixture({profile,...options}={}){
  const r=profile?data(await f.http('/api/rooms',{sourceKey,profile},{'x-create-key':secret})):await f.create();
  const connectMember=async (id,token)=>{
   const fields={roomId:r.roomId,sourceKey,forwarding:true,token,...(profile?{profile,roomChatVersion:1}:{})};
-  const {ticket}=data(await f.http('/api/socket-ticket',fields));
+  const {ticket}=data(await f.http('/api/socket-ticket',{...fields,viewerSessionKey:f.requestSession(token)}));
   assert.equal((await f.connect(id,ticket)).statusCode,200);
   assert.equal((await f.message(id,{type:'auth',...fields})).statusCode,200);
  };
  await connectMember('host',r.hostToken);
+ await unlock(f,r);
  const coverKey=`DIRECTORY-COVER#${r.roomId}`;
  const action=(action,fields={})=>f.http('/api/directory',{action,roomId:r.roomId,hostToken:r.hostToken,...fields});
  const publish=({generation,coverRevision},fields={})=>f.http('/api/directory-cover',{action:'cover-publish',roomId:r.roomId,
@@ -39,9 +41,10 @@ test('closing a room blocks directory entry and all stages of new socket admissi
  const {f,r,action,publish,coverRequest,rooms}=await coverFixture({adapter:{ownerKey}});
  const {cover}=data(await action('listing',{...listingFields,coverEnabled:true}));
  const {coverRevision}=data(await publish(cover));
- const {share}= (await rooms())[0];
+ assert.equal((await rooms())[0].share,undefined);
+ const invitation=await newInvite(f,r);
  assert.equal((await coverRequest(coverRevision)).statusCode,200);
- const olderTicket=await f.ticket(r,share),pendingTicket=await f.ticket(r,share);
+ const olderTicket=await f.ticket(r,invitation),pendingTicket=await f.ticket(r,invitation);
  assert(olderTicket&&pendingTicket);
  assert.equal((await f.connect('pending-viewer',pendingTicket)).statusCode,200);
  const change=closed=>action('owner-room',{ownerKey,off:closed,closed});
@@ -55,12 +58,12 @@ test('closing a room blocks directory entry and all stages of new socket admissi
  assert.equal(denied.statusCode,403,'a closure racing the ticket transaction prevents issuance');
  assert.match(data(denied).error,/closed by the site owner/);
  assert.equal((await f.connect('old-ticket-viewer',olderTicket)).statusCode,403);
- assert.equal((await f.auth('pending-viewer',r,share)).statusCode,403);
+ assert.equal((await f.auth('pending-viewer',r,invitation)).statusCode,403);
  assert.equal(f.sent.some(([id,m])=>id==='pending-viewer'&&m.type==='welcome'),false);
  assert.equal((await f.message('host',{type:'ping'})).statusCode,200,'already admitted sockets continue');
  assert.equal((await coverRequest(coverRevision)).statusCode,404);
  for(const step of ['direct-resolve','cover-status','request']){
-  const result=await action(step,{token:share,name:'Guest',message:''});
+  const result=await action(step,{token:invitation,name:'Guest',message:''});
   assert.equal(result.statusCode,403);
   assert.match(data(result).error,/closed by the site owner/);
  }
@@ -253,10 +256,10 @@ test('an in-flight first cover cannot reappear when the host unlists and relists
 
 test('the cover sees the inline host in a paged room and remains available when the host is away',async()=>{
  const {f,r,coverKey,action,publish,coverRequest,rooms,connectMember}=await coverFixture({profile:CHAT_ROOM_PROFILE});
- for(let i=0;i<35;i++){
-  if(i%15===0)f.advance(10000);
-  await connectMember(`guest-${i}`,r.viewerToken);
- }
+ const key=`ROOM#${r.roomId}`,membership=makeRoomMembershipStore(f.store),room=await membership.get(key,r.roomId);
+ const members={...room.data.members,...Object.fromEntries(Array.from({length:35},(_,i)=>[`guest-${i}`,{id:`guest-${i}`,role:'viewer',ready:true}]))};
+ const {root,writes}=membership.split(room,{...room.data,members});
+ assert.equal(await f.store.transact([{key,expected:room.version,data:root,expiresAtMs:root.expiresAtMs},...writes]),true);
  const storedRoom=f.db.get(`ROOM#${r.roomId}`).data;
  assert.equal(storedRoom.membershipStorage.members,1);
  assert.equal(storedRoom.members.host.role,'host');
@@ -281,25 +284,25 @@ test('the cover sees the inline host in a paged room and remains available when 
 });
 
 test('directory private listing and approved invitation end-to-end',async()=>{
- const f=fixture(),r=await f.create();await f.connect('host',await f.ticket(r,r.hostToken));await f.auth('host',r,r.hostToken);
+ const f=fixture(),r=await f.create();await f.connect('host',await f.ticket(r,r.hostToken));await f.auth('host',r,r.hostToken);await unlock(f,r);
  const action=(a,extra={})=>f.http('/api/directory',{action:a,roomId:r.roomId,...extra});
  assert.deepEqual(data(await f.http('/api/directory')).rooms,[]);
  const listing={listed:true,title:'Friends',description:'An evening together',host:'Ez',openDirect:true};
  assert.equal((await action('listing',{...listing,hostToken:r.viewerToken})).statusCode,400);
  assert.equal((await action('listing',{...listing,hostToken:r.hostToken})).statusCode,200);
- const publicRoom=data(await f.http('/api/directory')).rooms[0];assert.deepEqual(Object.keys(publicRoom).sort(),['capacity','description','expiresAtMs','host','participants','roomId','share','title'].sort());
+ const publicRoom=data(await f.http('/api/directory')).rooms[0];assert.deepEqual(Object.keys(publicRoom).sort(),['capacity','description','expiresAtMs','host','participants','person','personProof','personSeal','roomId','title'].sort());
  const q=data(await action('request',{name:'Guest',message:'Hello'}));assert.equal(q.status,'pending');assert.equal(await f.ticket(r,q.token),undefined);
  assert.equal((await action('status',{id:q.id,token:'Z'.repeat(43)})).statusCode,400);
  assert.deepEqual(data(await action('status',{id:q.id,token:q.token})),{status:'pending'});
  assert.equal((await action('review',{id:q.id,decision:'approved',hostToken:r.viewerToken})).statusCode,400);
- const reviewed=data(await action('review',{id:q.id,decision:'approved',hostToken:r.hostToken}));assert.equal('tokenHash' in reviewed.requests[0],false);
+ const reviewed=data(await action('review',{id:q.id,decision:'approved',hostToken:r.hostToken}));assert.equal('tokenHash' in reviewed.requests[0],true);
  const result=data(await action('status',{id:q.id,token:q.token}));assert.equal(result.status,'approved');assert.equal(result.sourceKey,sourceKey);
  const ticket=await f.ticket(r,q.token);assert.ok(ticket);await f.connect('guest',ticket);assert.equal((await f.auth('guest',r,q.token)).statusCode,200);assert.equal(f.sent.find(([id,m])=>id==='guest'&&m.type==='welcome')[1].role,'viewer');
  await action('listing',{listed:false,hostToken:r.hostToken});assert.deepEqual(data(await f.http('/api/directory')).rooms,[]);assert.equal((await action('request',{name:'Hidden',message:''})).statusCode,400);
  f.advance(4*3600000+1);assert.equal((await action('status',{id:q.id,token:q.token})).statusCode,400);
 });
 test('declines, bounded requests, host departure and directory CORS',async()=>{
- const f=fixture(),r=await f.create();await f.connect('host',await f.ticket(r,r.hostToken));await f.auth('host',r,r.hostToken);
+ const f=fixture(),r=await f.create();await f.connect('host',await f.ticket(r,r.hostToken));await f.auth('host',r,r.hostToken);await unlock(f,r);
  const action=(a,extra={})=>f.http('/api/directory',{action:a,roomId:r.roomId,...extra});
  await action('listing',{listed:true,title:'Room',description:'Description',host:'Host',hostToken:r.hostToken});
  const q=data(await action('request',{name:'Guest',message:''}));await action('review',{id:q.id,decision:'declined',hostToken:r.hostToken});assert.equal(await f.ticket(r,q.token),undefined);
@@ -308,28 +311,34 @@ test('declines, bounded requests, host departure and directory CORS',async()=>{
  const g=fixture({adapter:{additionalFrontendOrigins:['https://sameend.com']}}),event={rawPath:'/api/directory',requestContext:{domainName:new URL(origin).host,http:{method:'OPTIONS'}},headers:{origin:'https://sameend.com','access-control-request-method':'POST','access-control-request-headers':'content-type'}};
  assert.equal((await g.run(event)).statusCode,204);assert.equal((await g.run({...event,headers:{...event.headers,origin:'https://unknown.invalid'}})).statusCode,403);
 });
-test('unlisted direct links join as viewers, revoke new joins, and leave existing members alone',async()=>{
- const f=fixture(),r=await f.create();await f.connect('host',await f.ticket(r,r.hostToken));await f.auth('host',r,r.hostToken);
- const action=(action,extra={})=>f.http('/api/directory',{action,roomId:r.roomId,...extra});
- assert.deepEqual(data(await f.http('/api/directory')).rooms,[]);
- assert.equal((await action('direct-create',{token:'X'.repeat(43)})).statusCode,400);
- const cap=data(await action('direct-create',{hostToken:r.hostToken})).token;assert.match(cap,/^[\w-]{43}$/);assert.notEqual(cap,r.viewerToken);assert.notEqual(cap,r.hostToken);
- assert.equal((await action('direct-resolve',{token:'X'.repeat(43)})).statusCode,400);
- assert.equal(data(await action('direct-resolve',{token:cap})).sourceKey,sourceKey);
- const t=await f.ticket(r,cap);assert.ok(t);await f.connect('viewer',t);assert.equal((await f.auth('viewer',r,cap)).statusCode,200);assert.equal(f.sent.find(([id,m])=>id==='viewer'&&m.type==='welcome')[1].role,'viewer');
- assert.equal((await action('direct-revoke',{hostToken:cap})).statusCode,400);
- assert.equal((await action('direct-revoke',{hostToken:r.hostToken})).statusCode,200);
- assert.equal((await action('direct-resolve',{token:cap})).statusCode,400);assert.equal(await f.ticket(r,cap),undefined);assert.ok(f.db.has('CONN#viewer'));assert.equal(f.disconnected.includes('viewer'),false);
- assert.ok(await f.ticket(r,r.viewerToken));f.advance(4*3600000+1);assert.equal((await action('direct-resolve',{token:cap})).statusCode,400);
+test('revoking member links withdraws a listed room’s link-based requests and leaves live members connected',async()=>{
+ const {f,r,action}=await coverFixture();
+ await action('listing',listingFields);
+ const token=data(await action('direct-create')).token;
+ const request=(extra={})=>action('request',{name:'Guest',message:'',...extra});
+ const ordinary=data(await request()),linked=data(await request({link:token}));
+ const waiting=data(await request({name:'Waiting',link:token}));
+ for(const receipt of [ordinary,linked])await action('review',{id:receipt.id,decision:'approved'});
+ const live=await f.ticket(r,linked.token);
+ assert.equal((await f.connect('viewer',live)).statusCode,200);
+ assert.equal((await f.auth('viewer',r,linked.token)).statusCode,200);
+ await action('direct-revoke');
+ assert.equal((await action('status',{id:linked.id,token:linked.token})).statusCode,400);
+ assert.equal((await action('status',{id:waiting.id,token:waiting.token})).statusCode,400);
+ assert.equal(await f.ticket(r,linked.token),undefined);
+ assert.ok(await f.ticket(r,ordinary.token));
+ assert.equal((await action('request',{name:'New',message:'',link:token})).statusCode,400);
+ assert.equal((await f.message('viewer',{type:'ping'})).statusCode,200);
 });
+
 test('one link is stable across repeated and concurrent preparation; revocation rotates it',async()=>{
- const f=fixture(),r=await f.create();await f.connect('host',await f.ticket(r,r.hostToken));await f.auth('host',r,r.hostToken);
+ const f=fixture(),r=await f.create();await f.connect('host',await f.ticket(r,r.hostToken));await f.auth('host',r,r.hostToken);await unlock(f,r);
  const action=(action,extra={})=>f.http('/api/directory',{action,roomId:r.roomId,...extra});
  const first=data(await action('direct-create',{hostToken:r.hostToken})).token;
  const results=await Promise.all(Array.from({length:150},()=>action('direct-create',{hostToken:r.hostToken})));
  // Optimistic contention may return retry errors, but it cannot consume link slots.
  for(const result of results.filter(x=>x.statusCode===200))assert.equal(data(result).token,first);
- assert.equal(data(await action('direct-create',{token:first})).token,first);
+ assert.equal((await action('direct-create',{token:first})).statusCode,400);
  assert.equal((await action('direct-revoke',{hostToken:r.hostToken})).statusCode,200);
  assert.equal((await action('direct-resolve',{token:first})).statusCode,400);
  assert.equal((await action('direct-create',{hostToken:r.hostToken})).statusCode,400);
@@ -340,12 +349,12 @@ test('one link is stable across repeated and concurrent preparation; revocation 
 test('a matching direct link confirms expiry while missing or invalid links stay unconfirmed', async () => {
  const f=fixture(),r=await f.create();
  await f.connect('host',await f.ticket(r,r.hostToken));
- assert.equal((await f.auth('host',r,r.hostToken)).statusCode,200);
+ assert.equal((await f.auth('host',r,r.hostToken)).statusCode,200);await unlock(f,r);
  const action=(action,fields={})=>f.http('/api/directory',{action,roomId:r.roomId,...fields});
  const {token}=data(await action('direct-create',{hostToken:r.hostToken}));
 
  f.setTime(r.expiresAtMs-1);
- assert.equal((await action('direct-resolve',{token})).statusCode,200);
+ assert.equal(data(await action('direct-resolve',{token})).code,'approval-needed');
  f.setTime(r.expiresAtMs);
  const expired=await action('direct-resolve',{token});
  assert.equal(expired.statusCode,410);
@@ -359,36 +368,27 @@ test('a matching direct link confirms expiry while missing or invalid links stay
  assert.equal(missing.statusCode,400);
  assert.equal(data(missing).code,undefined);
 });
-test('direct resolution supports new and resumed viewers beyond eight',async()=>{
- const f=fixture(),r=await f.create();await f.connect('host',await f.ticket(r,r.hostToken));await f.auth('host',r,r.hostToken);
- const action=(action,extra={})=>f.http('/api/directory',{action,roomId:r.roomId,...extra});const cap=data(await action('direct-create',{hostToken:r.hostToken})).token;
- const viewerSessionKey='J'.repeat(43),body={roomId:r.roomId,token:cap,sourceKey,forwarding:true,viewerSessionKey};
- let t=data(await f.http('/api/socket-ticket',body)).ticket;await f.connect('same',t);await f.auth('same',r,cap);
- for(let i=0;i<6;i++){t=await f.ticket(r,cap);await f.connect('v'+i,t);await f.auth('v'+i,r,cap)}
- assert.equal((await action('direct-resolve',{token:cap})).statusCode,200);
- assert.equal((await f.http('/api/socket-ticket',{roomId:r.roomId,token:cap,sourceKey,forwarding:true})).statusCode,200);
- t=data(await f.http('/api/socket-ticket',body)).ticket;assert.ok(t,'same session can replace its previous membership');
- assert.equal((await f.connect('replacement',t)).statusCode,200);assert.equal((await f.auth('replacement',r,cap)).statusCode,200);
-});
-test('revocation blocks new visitors while an admitted viewer can resume using their own bounded session',async()=>{
- const f=fixture(),r=await f.create();await f.connect('host',await f.ticket(r,r.hostToken));await f.auth('host',r,r.hostToken);
- const action=(action,extra={})=>f.http('/api/directory',{action,roomId:r.roomId,...extra}),cap=data(await action('direct-create',{hostToken:r.hostToken})).token,key='Y'.repeat(43),body={roomId:r.roomId,token:cap,sourceKey,forwarding:true,viewerSessionKey:key};
- const t=data(await f.http('/api/socket-ticket',body)).ticket;await f.connect('guest',t);await f.auth('guest',r,cap);await action('direct-revoke',{hostToken:r.hostToken});
- assert.equal((await action('direct-resolve',{token:cap})).statusCode,400);assert.equal((await action('direct-resolve',{token:cap,viewerSessionKey:'Z'.repeat(43)})).statusCode,400);
- assert.equal((await action('direct-resolve',{token:cap,viewerSessionKey:key})).statusCode,200);const resume=data(await f.http('/api/socket-ticket',body)).ticket;assert.ok(resume);assert.equal((await f.connect('resume',resume)).statusCode,200);assert.equal((await f.auth('resume',r,cap)).statusCode,200);
-});
-test('owner disables direct creation for every credential until explicitly re-enabled',async()=>{
- const f=fixture(),r=await f.create();await f.connect('host',await f.ticket(r,r.hostToken));await f.auth('host',r,r.hostToken);
- const act=(action,extra={})=>f.http('/api/directory',{action,roomId:r.roomId,...extra});const cap=data(await act('direct-create',{hostToken:r.hostToken})).token,key='Z'.repeat(43),body={roomId:r.roomId,token:cap,sourceKey,forwarding:true,viewerSessionKey:key};
- let t=data(await f.http('/api/socket-ticket',body)).ticket;await f.connect('guest',t);await f.auth('guest',r,cap);
- assert.equal((await act('direct-revoke',{hostToken:r.hostToken})).statusCode,200);assert.equal(data(await act('direct-status',{hostToken:r.hostToken})).enabled,false);
- for(const credentials of [{token:cap,viewerSessionKey:key},{token:r.viewerToken},{hostToken:r.hostToken}])assert.equal((await act('direct-create',credentials)).statusCode,400);
- assert.equal((await act('direct-enable',{hostToken:r.viewerToken})).statusCode,400);assert.equal((await act('direct-enable',{hostToken:cap})).statusCode,400);assert.equal((await act('direct-status',{hostToken:cap})).statusCode,400);
- assert.equal((await act('direct-resolve',{token:cap,viewerSessionKey:key})).statusCode,200);assert.equal((await act('direct-resolve',{token:cap})).statusCode,400);
- assert.equal((await act('direct-enable',{hostToken:r.hostToken})).statusCode,200);const next=data(await act('direct-create',{token:r.viewerToken})).token;assert.notEqual(next,cap);assert.equal((await act('direct-resolve',{token:cap})).statusCode,400);assert.equal((await act('direct-resolve',{token:next})).statusCode,200);
+test('a legacy member-link session can resume, with its own key, after the owner disables links',async()=>{
+ const {f,r,action}=await coverFixture();
+ const token=data(await action('direct-create')).token,viewerSessionKey='Y'.repeat(43);
+ const digest=value=>createHash('sha256').update(value).digest('hex');
+ f.db.get('ROOM#'+r.roomId).data.admittedViewerSessions=[{sessionHash:digest(viewerSessionKey),tokenHash:digest(token)}];
+ assert.equal(data(await action('direct-resolve',{token})).code,'approval-needed');
+ assert.equal((await action('direct-resolve',{token,viewerSessionKey})).statusCode,200);
+ await action('direct-revoke');
+ assert.equal((await action('direct-resolve',{token})).statusCode,400);
+ assert.equal((await action('direct-resolve',{token,viewerSessionKey:'Z'.repeat(43)})).statusCode,400);
+ assert.equal((await action('direct-resolve',{token,viewerSessionKey})).statusCode,200);
+ const ticket=data(await f.http('/api/socket-ticket',{roomId:r.roomId,token,sourceKey,forwarding:true,viewerSessionKey})).ticket;
+ assert.ok(ticket);assert.equal((await f.connect('resume',ticket)).statusCode,200);assert.equal((await f.auth('resume',r,token)).statusCode,200);
+ assert.equal((await action('direct-create')).statusCode,400);
+ await action('direct-enable');
+ const next=data(await action('direct-create')).token;
+ assert.notEqual(next,token);
+ assert.equal(data(await action('direct-resolve',{token:next})).code,'approval-needed');
 });
 test('delayed create loses a race with owner disabling',async()=>{
- const f=fixture(),r=await f.create();await f.connect('host',await f.ticket(r,r.hostToken));await f.auth('host',r,r.hostToken);
+ const f=fixture(),r=await f.create();await f.connect('host',await f.ticket(r,r.hostToken));await f.auth('host',r,r.hostToken);await unlock(f,r);
  const act=(action,extra={})=>f.http('/api/directory',{action,roomId:r.roomId,...extra});let release,started,delayed=false;const hold=new Promise(r=>release=r),seen=new Promise(r=>started=r);
  f.setHook(async ops=>{if(!delayed&&ops.some(op=>op.data?.directJoinHash)){delayed=true;started();await hold}});
  const pending=act('direct-create',{hostToken:r.hostToken});await seen;assert.equal((await act('direct-revoke',{hostToken:r.hostToken})).statusCode,200);release();assert.equal((await pending).statusCode,400);assert.equal(data(await act('direct-status',{hostToken:r.hostToken})).enabled,false);
@@ -397,62 +397,43 @@ test('delayed create loses a race with owner disabling',async()=>{
 test('an authenticated viewer can make a direct link after the room owner disconnects',async()=>{
  const f=fixture(),r=data(await f.http('/api/rooms',{sourceKey,profile:'semk2-room/1'},{'x-create-key':secret})),base={roomId:r.roomId,sourceKey,forwarding:true,profile:'semk2-room/1',roomChatVersion:1},session='Y'.repeat(43);
  for(const [id,token,viewerSessionKey] of [['host',r.hostToken,undefined],['viewer',r.viewerToken,session]]){const ticket=data(await f.http('/api/socket-ticket',{...base,token,...(viewerSessionKey?{viewerSessionKey}:{})})).ticket;assert(ticket);assert.equal((await f.connect(id,ticket)).statusCode,200);assert.equal((await f.message(id,{type:'auth',...base,token})).statusCode,200)}
+ await unlock(f,r);
+ assert.equal((await f.message('host',{type:'room-sharing',state:'active',sequence:1})).statusCode,200);
  await f.run({requestContext:{routeKey:'$disconnect',connectionId:'host'}});
- const create=await f.http('/api/directory',{action:'direct-create',roomId:r.roomId,token:r.viewerToken,viewerSessionKey:session});assert.equal(create.statusCode,200);const cap=data(create).token;assert.equal((await f.http('/api/directory',{action:'direct-resolve',roomId:r.roomId,token:cap})).statusCode,200);
+ const create=await f.http('/api/directory',{action:'direct-create',roomId:r.roomId,token:r.viewerToken,viewerSessionKey:session});assert.equal(create.statusCode,200);const cap=data(create).token;
+ const card=await f.http('/api/directory',{action:'direct-resolve',roomId:r.roomId,token:cap});
+ assert.equal(card.statusCode,403);assert.equal(data(card).code,'approval-needed');
  await f.run({requestContext:{routeKey:'$disconnect',connectionId:'viewer'}});assert.equal((await f.http('/api/directory',{action:'direct-create',roomId:r.roomId,token:'invalid',viewerSessionKey:session})).statusCode,400);
 });
 
 
-test('a listed room carries its shared link, which admits a visitor directly; hiding, revoking and disabling withdraw it',async()=>{
- const f=fixture(),r=await f.create();await f.connect('host',await f.ticket(r,r.hostToken));await f.auth('host',r,r.hostToken);
- const action=(a,extra={})=>f.http('/api/directory',{action:a,roomId:r.roomId,...extra}),rooms=async()=>data(await f.http('/api/directory')).rooms;
- const listing={listed:true,title:'Friends',description:'An evening together',host:'Ez',openDirect:true};
- assert.deepEqual(data(await action('listing',{...listing,hostToken:r.hostToken})),{saved:true,direct:true});
- const [room]=await rooms();assert.match(room.share,/^[A-Za-z0-9_-]{43}$/);
- // The listed capability is the room's ordinary shared link: it resolves and is admitted without any request or approval.
- const resolved=data(await action('direct-resolve',{token:room.share}));assert.equal(resolved.sourceKey,sourceKey);
- assert.ok(await f.ticket(r,room.share),'the visitor receives a socket ticket with no host action');
- assert.equal((await action('direct-create',{token:room.share})).statusCode,400,'public listing token alone cannot issue a durable private link');
- const privateLink=data(await action('direct-create',{hostToken:r.hostToken})).token;assert.notEqual(privateLink,room.share,'private and listed admission are distinct');
- const ticket=await f.ticket(r,room.share);await f.connect('listed',ticket);assert.equal((await f.auth('listed',r,room.share)).statusCode,200);assert.equal(f.sent.find(([id,m])=>id==='listed'&&m.type==='welcome')[1].role,'viewer');
- assert.equal(data(await action('review',{hostToken:r.hostToken})).requests.length,0,'no invitation request was created');
- // Hiding the room removes it from the list; the link already given out keeps working, as any shared link does.
- await action('listing',{listed:false,hostToken:r.hostToken});assert.deepEqual(await rooms(),[]);
- assert.equal((await action('direct-resolve',{token:room.share})).statusCode,400);assert.equal(await f.ticket(r,room.share),undefined);assert.equal((await action('direct-resolve',{token:privateLink})).statusCode,200);assert.ok(f.db.has('CONN#listed'));assert.notEqual((await f.message('listed',{type:'publisher-authority',record:{}})).statusCode,200,'viewer cannot grant publisher authority');
- // Turning shared links off rotates the capability: the old one stops admitting, and a listed room then offers none.
- await action('listing',{...listing,hostToken:r.hostToken});await action('direct-revoke',{hostToken:r.hostToken});
- const [closed]=await rooms();assert.equal(closed.share,undefined);assert.equal((await action('direct-resolve',{token:room.share})).statusCode,400);
- assert.deepEqual(data(await action('listing',{...listing,hostToken:r.hostToken})),{saved:true,direct:false},'listing while links are off does not publish one');
+test('legacy listing consent and grants cannot disclose or authorize room entry',async()=>{
+ const {f,r,action,rooms}=await coverFixture();
+ const prior='L'.repeat(43),row=f.db.get('ROOM#'+r.roomId).data;
+ row.listedJoinHash=createHash('sha256').update(prior).digest('hex');
+ row.listing={...listingFields,directConsent:true};
+ f.db.get('ROOM#'+r.roomId).listedDirectory=true;
  assert.equal((await rooms())[0].share,undefined);
- // Turning them back on publishes the new capability for the listed room.
- await action('direct-enable',{hostToken:r.hostToken});const [reopened]=await rooms();assert.match(reopened.share,/^[A-Za-z0-9_-]{43}$/);assert.notEqual(reopened.share,room.share);
- assert.equal((await action('direct-resolve',{token:reopened.share})).statusCode,200);
+ assert.equal((await action('direct-resolve',{token:prior})).statusCode,400);
+ assert.equal(await f.ticket(r,prior),undefined);
+ assert.deepEqual(data(await action('listing',listingFields)),{saved:true,direct:false});
+ const saved=f.db.get('ROOM#'+r.roomId).data;
+ assert.equal(saved.listing.directConsent,undefined);assert.equal(saved.listedJoinHash,undefined);
 });
 
-test('an unlisted room never appears and a room listed before this change offers no link until its listing is saved again',async()=>{
- const f=fixture(),created=await f.create(),key='ROOM#0',r={...created,roomId:'0-'+'J'.repeat(22)};
- const original=f.db.get('ROOM#'+created.roomId);f.db.delete('ROOM#'+created.roomId);f.db.set(key,{...original,data:{...original.data,roomId:r.roomId}});
- await f.connect('host',await f.ticket(r,r.hostToken));await f.auth('host',r,r.hostToken);
- assert.deepEqual(data(await f.http('/api/directory')).rooms,[]);
- const cap=data(await f.http('/api/directory',{action:'direct-create',roomId:r.roomId,hostToken:r.hostToken})).token;assert.ok(cap);
- const item=f.db.get(key);item.data.listing={listed:true,title:'Old',description:'Listed earlier',host:'Ez'};item.version++;
- const [old]=data(await f.http('/api/directory')).rooms;assert.equal(old.title,'Old');assert.equal(old.share,undefined);
- await f.http('/api/directory',{action:'listing',roomId:r.roomId,hostToken:r.hostToken,listed:true,title:'Edited',description:'Old client',host:'Ez'});assert.equal(data(await f.http('/api/directory')).rooms[0].share,undefined);
- await f.http('/api/directory',{action:'listing',roomId:r.roomId,hostToken:r.hostToken,listed:true,title:'New',description:'Consented',host:'Ez',openDirect:true});assert.notEqual(data(await f.http('/api/directory')).rooms[0].share,cap);
-});
-
-test('listing ticket and remembered session respect hide without exposing private links',async()=>{
+test('a viewer cannot install a valid owner-signed publisher grant',async()=>{
  const owner=generateKeyPairSync('ed25519'),key=owner.publicKey.export({type:'spki',format:'der'}).subarray(-32).toString('base64url');
- const f=fixture(),r=data(await f.http('/api/rooms',{sourceKey:key,profile:'semk2-room/1'},{'x-create-key':secret})),base={roomId:r.roomId,sourceKey:key,forwarding:true,profile:'semk2-room/1',roomChatVersion:1},act=(action,extra={})=>f.http('/api/directory',{action,roomId:r.roomId,...extra});
- let t=data(await f.http('/api/socket-ticket',{...base,token:r.hostToken})).ticket;await f.connect('host',t);await f.message('host',{type:'auth',...base,token:r.hostToken});await act('listing',{hostToken:r.hostToken,listed:true,openDirect:true,title:'Room',description:'Public',host:'Host'});const share=data(await f.http('/api/directory')).rooms[0].share,session='Y'.repeat(43);
- const late=data(await f.http('/api/socket-ticket',{...base,token:share,viewerSessionKey:'Z'.repeat(43)})).ticket;assert(late);t=data(await f.http('/api/socket-ticket',{...base,token:share,viewerSessionKey:session})).ticket;await f.connect('viewer',t);assert.equal((await f.message('viewer',{type:'auth',...base,token:share})).statusCode,200);assert.equal(f.sent.find(([id,m])=>id==='viewer'&&m.type==='welcome')[1].role,'viewer');
- assert.equal((await act('direct-create',{token:share,viewerSessionKey:session})).statusCode,200,'active member may deliberately share');await act('listing',{hostToken:r.hostToken,listed:false});assert.equal((await f.connect('late',late)).statusCode,200);assert.notEqual((await f.message('late',{type:'auth',...base,token:share})).statusCode,200);assert.equal((await act('direct-resolve',{token:share})).statusCode,400);assert.equal((await act('direct-resolve',{token:share,viewerSessionKey:session})).statusCode,200);
- await f.run({requestContext:{routeKey:'$disconnect',connectionId:'viewer'}});const resumed=data(await f.http('/api/socket-ticket',{...base,token:share,viewerSessionKey:session})).ticket;assert(resumed,'admitted session can resume');await f.connect('again',resumed);assert.equal((await f.message('again',{type:'auth',...base,token:share})).statusCode,200);
- const next=generateKeyPairSync('ed25519').publicKey.export({type:'spki',format:'der'}).subarray(-32).toString('base64url'),issuedAtMs=Date.now(),grant={version:'semk2-publisher/1',roomId:r.roomId,member:createHash('sha256').update(session).digest('hex'),sourceKey:next,generation:1,action:'grant',issuedAtMs,expiresAtMs:issuedAtMs+60000};const signed={...grant,signature:sign(null,Buffer.from(canonicalize({domain:'same-end.publisher-authority.v1',record:grant})),owner.privateKey).toString('base64url')};validatePublisherRecord(signed,r.roomId,key,r.expiresAtMs);assert.notEqual((await f.message('again',{type:'publisher-authority',record:signed})).statusCode,200);assert(![...f.db.values()].some(x=>x.data?.publisherRegistry?.records?.[grant.member]),'viewer cannot install a valid owner-signed grant');
-});
-
-test('a listing capability cannot admit a new guest after the host disconnects',async()=>{
- const f=fixture(),r=await f.create();await f.connect('host',await f.ticket(r,r.hostToken));await f.auth('host',r,r.hostToken);await f.http('/api/directory',{action:'listing',roomId:r.roomId,hostToken:r.hostToken,listed:true,openDirect:true,title:'Room',description:'Public',host:'Host'});const cap=data(await f.http('/api/directory')).rooms[0].share;await f.run({requestContext:{routeKey:'$disconnect',connectionId:'host'}});assert.deepEqual(data(await f.http('/api/directory')).rooms,[]);assert.equal(await f.ticket(r,cap),undefined);
+ const f=fixture(),r=data(await f.http('/api/rooms',{sourceKey:key,profile:'semk2-room/1'},{'x-create-key':secret})),session='Y'.repeat(43);
+ const base={roomId:r.roomId,sourceKey:key,forwarding:true,profile:'semk2-room/1',roomChatVersion:1,token:r.viewerToken};
+ const ticket=data(await f.http('/api/socket-ticket',{...base,viewerSessionKey:session})).ticket;
+ assert.equal((await f.connect('viewer',ticket)).statusCode,200);
+ assert.equal((await f.message('viewer',{type:'auth',...base})).statusCode,200);
+ const next=generateKeyPairSync('ed25519').publicKey.export({type:'spki',format:'der'}).subarray(-32).toString('base64url');
+ const issuedAtMs=Date.now(),grant={version:'semk2-publisher/1',roomId:r.roomId,member:createHash('sha256').update(session).digest('hex'),sourceKey:next,generation:1,action:'grant',issuedAtMs,expiresAtMs:issuedAtMs+60000};
+ const signed={...grant,signature:sign(null,Buffer.from(canonicalize({domain:'same-end.publisher-authority.v1',record:grant})),owner.privateKey).toString('base64url')};
+ validatePublisherRecord(signed,r.roomId,key,r.expiresAtMs);
+ assert.notEqual((await f.message('viewer',{type:'publisher-authority',record:signed})).statusCode,200);
+ assert(![...f.db.values()].some(x=>x.data?.publisherRegistry?.records?.[grant.member]));
 });
 
 test('listed participant counts exclude reservations and remove only confirmed departed sockets',async()=>{
@@ -467,28 +448,28 @@ test('listed participant counts exclude reservations and remove only confirmed d
  const listed=async()=>data(await f.http('/api/directory')).rooms;
  const close=id=>f.run({requestContext:{routeKey:'$disconnect',connectionId:id}});
  await f.connect('host',await f.ticket(room,room.hostToken));
- await f.auth('host',room,room.hostToken);
+ await f.auth('host',room,room.hostToken);await unlock(f,room);
  await action('listing',{listed:true,title:'Fixture',description:'Ready connections',host:'Host',hostToken:room.hostToken});
- for(let i=0;i<10;i++){
-  const id=`viewer${i}`;
-  await f.connect(id,await f.ticket(room,room.viewerToken));
-  assert.equal((await f.auth(id,room,room.viewerToken)).statusCode,200);
+ for(let i=0;i<6;i++){
+  const id=`viewer${i}`,invitation=await newInvite(f,room);
+  await f.connect(id,await f.ticket(room,invitation));
+  assert.equal((await f.auth(id,room,invitation)).statusCode,200);
  }
- await f.connect('reserved',await f.ticket(room,room.viewerToken));
- assert.equal((await listed())[0].participants,11);
+ await f.connect('reserved',await f.ticket(room,await newInvite(f,room)));
+ assert.equal((await listed())[0].participants,7);
  assert.equal(probes.includes('reserved'),false);
- assert.equal((await listed())[0].participants,11);
- assert.equal(probes.length,11,'directory traffic shares the probe cooldown');
+ assert.equal((await listed())[0].participants,7);
+ assert.equal(probes.length,7,'directory traffic shares the probe cooldown');
  gone.add('viewer0');
  f.advance(10001);
- assert.equal((await listed())[0].participants,10);
+ assert.equal((await listed())[0].participants,6);
  assert.equal(f.db.has('CONN#viewer0'),false);
  assert.equal(f.db.has('CONN#viewer1'),true);
  assert(f.sent.some(([id,m])=>id==='host'&&m.type==='peer-left'));
  await close('viewer0');
- assert.equal((await listed())[0].participants,10,'a delayed disconnect does not double count');
+ assert.equal((await listed())[0].participants,6,'a delayed disconnect does not double count');
  await close('viewer2');
- assert.equal((await listed())[0].participants,9);
+ assert.equal((await listed())[0].participants,5);
  gone.add('host');
  f.advance(10001);
  assert.deepEqual(await listed(),[]);
@@ -498,7 +479,7 @@ test('approved requests release pending capacity and invitations survive across 
  const f=fixture(),room=await f.create();
  const action=(action,extra={})=>f.http('/api/directory',{action,roomId:room.roomId,...extra});
  await f.connect('host',await f.ticket(room,room.hostToken));
- await f.auth('host',room,room.hostToken);
+ await f.auth('host',room,room.hostToken);await unlock(f,room);
  await action('listing',{listed:true,title:'Fixture',description:'Approval route',host:'Host',hostToken:room.hostToken});
  const requests=[];
  for(let i=0;i<38;i++){
@@ -540,6 +521,7 @@ test('existing room spills membership and signing history across pages through 1
   return last(id,'welcome');
  }
  const host=await join('host',room.hostToken,{legacy:true});
+ await unlock(f,room);
  // Represent a room existing before presence counts or membership pages.
  const root=`ROOM#${room.roomId}`;
  delete f.db.get(root).data.participantCount;
@@ -550,8 +532,8 @@ test('existing room spills membership and signing history across pages through 1
  await f.message('host',{type:'member-bind',key:hostKey});
  for(let i=0;i<135;i++){
   if(i%12===0)f.advance(10001);
-  const id=`guest-${i}`,welcome=await join(id,room.viewerToken);
-  assert.equal(welcome.participants,Math.min(i+2,42));
+  const id=`guest-${i}`,welcome=await join(id,await newInvite(f,room));
+  assert.equal(welcome.participants,Math.min(i+2,8));
   const key=Buffer.alloc(32,i+2).toString('base64url');
   assert.equal((await f.message(id,{type:'member-bind',key})).statusCode,200);
   if(i===134){
@@ -559,10 +541,10 @@ test('existing room spills membership and signing history across pages through 1
    const refresh=last(id,'membership-refresh');
    assert.equal(refresh.selfId,welcome.selfId);
    assert.equal(refresh.revision,welcome.revision);
-   assert.equal(refresh.participants,42);
-   assert.equal(refresh.peers.length,41);
+   assert.equal(refresh.participants,8);
+   assert.equal(refresh.peers.length,7);
   }
-  if(i>=40)await close(id); // Retain these keys while releasing the sockets.
+  if(i>=6)await close(id); // Retain these keys while releasing the sockets.
   if(i===64||i===134){
    const revision=i+2;
    const pages=f.sent.filter(([peer,m])=>peer===id&&m.type==='member-bindings-page'&&m.revision===revision).map(([,m])=>m);
@@ -576,10 +558,9 @@ test('existing room spills membership and signing history across pages through 1
  }
  assert(writes>300);
  const listing=await listed();
- assert.equal(listing.participants,41);
- assert.equal(listing.capacity,1000,'the directory reports the configured fixture limit');
+ assert.equal(listing.participants,7);
+ assert.equal(listing.capacity,8);
  assert(listing.participants<listing.capacity,'cached clients still allow entry');
- assert([...f.db.keys()].some(key=>key.startsWith(`ROOM-PAGE#${room.roomId}#members#`)));
  assert([...f.db.keys()].some(key=>key.startsWith(`ROOM-PAGE#${room.roomId}#bindings#`)));
 });
 
@@ -626,7 +607,7 @@ test('a listed room can receive a request while the host is away, then admit it 
 });
 
 test('a listing carries the owner identity only when the complete listing proof verifies',async()=>{
- const {r,action,rooms}=await coverFixture();
+ const {r,action,rooms}=await coverFixture({rawForms:true});
  const {person,personSeal,proof}=ownerPerson(),personProof=proof(r.roomId);
  const ownerIdentity={person,personSeal,personProof};
  const ask={...listingFields,openDirect:false};
@@ -643,13 +624,15 @@ test('a listing carries the owner identity only when the complete listing proof 
 });
 
 test('sealed requests commit to a unique receipt and expose approval proof only to that receipt',async()=>{
- const {f,r,action,rooms}=await coverFixture();
+ const {f,r,action,rooms}=await coverFixture({rawForms:true});
  const owner=ownerPerson();
  await action('listing',{...listingFields,openDirect:false,person:owner.person,personSeal:owner.personSeal,personProof:owner.proof(r.roomId)});
  const requestToken=Buffer.alloc(32,5).toString('base64url');
- const follow={sealed:'c'.repeat(290),sealKey:'E'.repeat(87),requestToken};
- const followAcceptance=Buffer.alloc(64,7).toString('base64url');
+ const viewerSessionKey=randomBytes(32).toString('base64url');
+ const sessionHash=createHash('sha256').update(viewerSessionKey).digest('hex');
+ const follow={sealed:'c'.repeat(290),sealKey:'E'.repeat(87),requestToken,viewerSessionKey};
  const tokenHash=createHash('sha256').update(requestToken).digest('hex');
+ const followAcceptance=sign(null,Buffer.from(JSON.stringify(['same-end-follow-accept-v1',r.roomId,tokenHash])),owner.privateKey).toString('base64url');
  const visitor=(act,fields={})=>f.http('/api/directory',{action:act,roomId:r.roomId,...fields});
  const ask=fields=>visitor('request',{name:'Kit9',message:'From the match',...fields});
  for(const bad of [
@@ -664,33 +647,30 @@ test('sealed requests commit to a unique receipt and expose approval proof only 
  const receipt=data(acceptedRequest);
  assert.equal(receipt.token,requestToken);
  assert.equal(receipt.status,'pending');
- assert.equal((await ask(follow)).statusCode,400,'a pending request cannot reuse the receipt');
- const legacy=data(await visitor('request',{name:'Old page',message:'',person:'Q'.repeat(43),nonce:'n'.repeat(22),proof:'t'.repeat(86)}));
- assert.equal(legacy.status,'pending');
+ assert.deepEqual(data(await ask(follow)),receipt,'an exact retry returns the original receipt');
+ assert.equal((await ask({...follow,sealed:'f'.repeat(290)})).statusCode,400);
+ assert.equal((await visitor('request',{name:'Old page',message:''})).statusCode,400);
  const stored=f.db.get('ROOM#'+r.roomId).data.directoryRequests;
- assert.deepEqual(stored[0],{id:receipt.id,tokenHash,name:'Kit9',message:'From the match',status:'pending',sealed:follow.sealed,sealKey:follow.sealKey});
- assert.deepEqual(stored[1],{id:legacy.id,tokenHash:createHash('sha256').update(legacy.token).digest('hex'),name:'Old page',message:'',status:'pending'});
+ assert.deepEqual(stored,[{id:receipt.id,tokenHash,sessionHash,name:'Kit9',message:'From the match',status:'pending',sealed:follow.sealed,sealKey:follow.sealKey,followOwner:owner.person}]);
  assert.equal((await visitor('review')).statusCode,400);
  assert.ok(!(await rooms()).some(room=>room.tokenHash||room.sealed||room.followAcceptance));
  assert.deepEqual(data(await visitor('status',receipt)),{status:'pending'});
  assert.deepEqual(data(await action('review')).requests,[
   {id:receipt.id,name:'Kit9',message:'From the match',status:'pending',sealed:follow.sealed,sealKey:follow.sealKey,tokenHash},
-  {id:legacy.id,name:'Old page',message:'',status:'pending'},
  ]);
  const accept=(fields={})=>action('review',{id:receipt.id,decision:'approved',followAcceptance,...fields});
  assert.equal((await accept({followAcceptance:'short'})).statusCode,400);
  assert.equal((await accept({followAcceptance:followAcceptance.slice(0,-1)+'B'})).statusCode,400);
  assert.equal((await accept({decision:'declined'})).statusCode,400);
- assert.equal((await accept({id:legacy.id})).statusCode,400,'a room-only request cannot publish a follow acceptance');
+ assert.equal((await accept({followAcceptance:undefined})).statusCode,400);
+ assert.equal((await accept({followAcceptance:Buffer.alloc(64,7).toString('base64url')})).statusCode,400);
  assert.equal((await action('review',{followAcceptance})).statusCode,400);
  const approved=await accept();
  assert.equal(approved.statusCode,200);
  assert.ok(data(approved).requests.every(request=>!('followAcceptance' in request)));
- assert.equal((await visitor('status',{id:receipt.id,token:legacy.token})).statusCode,400);
+ assert.equal((await visitor('status',{id:receipt.id,token:randomBytes(32).toString('base64url')})).statusCode,400);
  assert.deepEqual(data(await visitor('status',receipt)),{status:'approved',sourceKey,followAcceptance});
- assert.equal((await ask(follow)).statusCode,400,'an approved request cannot reuse the receipt');
- assert.equal((await action('review',{id:legacy.id,decision:'approved'})).statusCode,200);
- assert.deepEqual(data(await visitor('status',legacy)),{status:'approved',sourceKey});
+ assert.deepEqual(data(await ask(follow)),{...receipt,status:'approved'});
 });
 
 function ownerPerson(){
@@ -701,7 +681,7 @@ function ownerPerson(){
 }
 test('a room kept off Home is shown only to someone holding one of its followers\' handles',async()=>{
  const day=20_000,DAY=86_400_000;
- const {f,r,action,rooms}=await coverFixture({profile:CHAT_ROOM_PROFILE,clock:day*DAY,adapter:{pushRelay:{publicKey:'K',extraOrigins:[],send:async()=>({sent:true,gone:false})}}});
+ const {f,r,action,rooms}=await coverFixture({rawForms:true,profile:CHAT_ROOM_PROFILE,clock:day*DAY,adapter:{pushRelay:{publicKey:'K',extraOrigins:[],send:async()=>({sent:true,gone:false})}}});
  const ada=ownerPerson(),handle=randomBytes(8).toString('base64url'),other=randomBytes(8).toString('base64url'),stranger=randomBytes(8).toString('base64url');
  const publication={person:ada.person,personSeal:ada.personSeal,personProof:ada.proof(r.roomId),host:'Ada',day,handles:[handle,other]};
  const followed=handles=>f.http('/api/directory',{action:'followed',handles});
@@ -731,13 +711,14 @@ test('a room kept off Home is shown only to someone holding one of its followers
  assert.equal((await ask({})).statusCode,400,'without a handle the room takes no requests');
  assert.equal((await ask({handle:stranger})).statusCode,400);
  assert.equal((await ask({handle})).statusCode,400,'discovery does not replace a sealed identity');
- const sealedForm={sealed:'c'.repeat(80),sealKey:ownerPerson().personSeal};
+ const viewerSessionKey=randomBytes(32).toString('base64url');
+ const sealedForm={sealed:'c'.repeat(80),sealKey:ownerPerson().personSeal,viewerSessionKey};
  const newRequest=(handle)=>ask({...sealedForm,handle,requestToken:randomBytes(32).toString('base64url')});
  const asked=await newRequest(handle);
  assert.equal(asked.statusCode,200);
  const {id,token}=data(asked);
  const status=(id,token)=>f.http('/api/directory',{action:'status',roomId:r.roomId,id,token});
- const ticket=()=>f.http('/api/socket-ticket',{roomId:r.roomId,token,sourceKey,forwarding:true,profile:CHAT_ROOM_PROFILE,roomChatVersion:1});
+ const ticket=()=>f.http('/api/socket-ticket',{roomId:r.roomId,token,sourceKey,forwarding:true,profile:CHAT_ROOM_PROFILE,roomChatVersion:1,viewerSessionKey});
  const [review]=data(await action('review')).requests;
  assert.equal(review.name,'Bo');
  assert.equal(review.forFollowers,true);
@@ -784,7 +765,7 @@ test('an unlisted publication expires at the end of the following UTC day even w
  const publication={person:ada.person,personSeal:ada.personSeal,personProof:ada.proof(r.roomId),host:'Ada',day,handles:[handle]};
  const find=()=>f.http('/api/directory',{action:'followed',handles:[handle]});
  const ask=()=>f.http('/api/directory',{action:'request',roomId:r.roomId,handle,name:'Bo',message:'',
-  sealed:'c'.repeat(80),sealKey:ada.personSeal,requestToken:randomBytes(32).toString('base64url')});
+  sealed:'c'.repeat(80),sealKey:ada.personSeal,requestToken:randomBytes(32).toString('base64url'),viewerSessionKey:randomBytes(32).toString('base64url')});
  assert.equal((await action('followers',publication)).statusCode,200);
  const {id,token}=data(await ask());
  assert.ok(id);

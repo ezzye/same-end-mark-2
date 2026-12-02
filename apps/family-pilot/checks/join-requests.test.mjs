@@ -27,7 +27,7 @@ const requests=[{id:'r1',name:'Sam',message:'It is Sam from next door',status:'p
 
 test('each person asking has a card; only a waiting one can be answered',()=>{
   globalThis.document={createElement:tag=>new Element(tag)};
-  const cards=joinRequestCards(requests,{decide:async()=>{},invitation:()=>'',say(){}});
+  const cards=joinRequestCards(requests,{decide:async()=>{},sendInvitation:async()=>'unavailable',say(){}});
   assert.deepEqual(cards.map(c=>c.dataset.joinRequest),['pending','approved','declined']);
   assert.match(cards[0].textContent,/Sam.*It is Sam from next door.*Waiting for you/);
   assert.match(cards[1].textContent,/Dee.*No note.*Let in/);
@@ -44,7 +44,7 @@ test('a decision prevents a second answer until it succeeds or the owner can ret
   const [card]=joinRequestCards(requests,{decide:async(id,decision)=>{
     sent.push([id,decision]);
     if(sent.length===1){await response.promise;throw Error('offline');}
-  },invitation:()=>'',say:words=>said.push(words)});
+  },sendInvitation:async()=>'unavailable',say:words=>said.push(words)});
   const letIn=card.button('approved'),decline=card.button('declined');
   const pressed=letIn.onclick();
   assert.equal(letIn.disabled,true);
@@ -73,7 +73,7 @@ function ownerPage(){
   const timer=globalThis.setInterval;globalThis.setInterval=fn=>{poll=fn;return 0;};
   let directory;
   try{
-    directory=mountRoomDirectory({host:()=>active,join:async()=>{},canBrowse:()=>false,invitation:()=>'https://www.sameend.com/#go=x',requestsChanged:n=>counts.push(n),
+    directory=mountRoomDirectory({host:()=>active,join:async()=>{},canBrowse:()=>false,requestsChanged:n=>counts.push(n),
       request:async body=>{
         calls.push(body);
         if(!body)return {rooms:[]};

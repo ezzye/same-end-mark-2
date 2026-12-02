@@ -1,7 +1,4 @@
-// These checks predate ADR-127 and exercise listing, links and large memberships with every room unlocked.
-// checks/private-rooms.test.mjs covers private rooms and the undertakings as deployed.
-import {roomPolicyForChecks} from '../infra/room-directory.mjs';
-roomPolicyForChecks({required:false,slots:{private:1000,unlocked:1000}});
+import {syntheticFollowOwner,signedDirectory} from './follow-request-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash, generateKeyPairSync, sign} from 'node:crypto';
@@ -49,6 +46,7 @@ function temporaryState() {
  const dir = mkdtempSync(join(tmpdir(), 'same-end-state-'));
  return {dir, path: join(dir, 'rooms.json'), remove: () => rmSync(dir, {recursive: true, force: true})};
 }
+const formOwner=syntheticFollowOwner(),forms=signedDirectory(formOwner);
 async function start(path, options = {}) {
  const control = createControlServer({testMode: true, createSecret: secret, stateFile: path, iceServers: [], ...options});
  await new Promise(resolve => control.server.listen(0, '127.0.0.1', resolve));
@@ -56,8 +54,10 @@ async function start(path, options = {}) {
  return {
   control, base,
   async post(path, body) {
-   const response = await fetch(base + path, {method: 'POST', body: JSON.stringify(body)});
-   return [response.status, await response.json()];
+   const response=await fetch(base+path,{method:'POST',body:JSON.stringify(path==='/api/directory'?forms.complete(body):body)});
+   const data=await response.json();
+   if(path==='/api/directory')forms.remember(body,data);
+   return [response.status,data];
   },
   async join(room, token, session, roomSource = sourceKey) {
    const ws = new WebSocket(base.replace('http', 'ws') + '/signal');
@@ -66,6 +66,7 @@ async function start(path, options = {}) {
     type: 'auth', roomId: room.roomId, token, sourceKey: roomSource, profile,
     forwarding: true, roomChatVersion: 1, ...(session ? {viewerSessionKey: session} : {})
    }, 'welcome');
+   if(token===room.hostToken)assert.equal((await this.post('/api/directory',{action:'undertakings',roomId:room.roomId,hostToken:token,ownContent:true}))[0],200);
    return [ws, welcome];
   }
  };
@@ -108,7 +109,7 @@ test('local moderation and its report queue persist across a restart', async () 
  }
 });
 
-test('local social room survives restart with link and membership; revocation persists', async () => {
+test('local social room survives restart with an owner invitation and member keys', async () => {
  const state = temporaryState();
  let f;
  try {
@@ -116,7 +117,7 @@ test('local social room survives restart with link and membership; revocation pe
   const [status, room] = await f.post('/api/rooms', {sourceKey, profile});
   assert.equal(status, 201);
   await f.join(room, room.hostToken);
-  const [code, link] = await f.post('/api/directory', {action: 'direct-create', roomId: room.roomId, hostToken: room.hostToken});
+  const [code, link] = await f.post('/api/directory', {action: 'invite-create', roomId: room.roomId, hostToken: room.hostToken});
   assert.equal(code, 200);
   const [viewer] = await f.join(room, link.token, 'B'.repeat(43));
   const binding = await exchange(viewer, {type: 'member-bind', key: 'C'.repeat(42) + 'A'}, 'member-bindings');
@@ -127,7 +128,7 @@ test('local social room survives restart with link and membership; revocation pe
 
   await f.control.close();
   f = await start(state.path);
-  assert.equal((await f.post('/api/directory', {action: 'direct-resolve', roomId: room.roomId, token: link.token}))[0], 200);
+  assert.equal((await f.post('/api/directory', {action: 'direct-resolve', roomId: room.roomId, token: link.token, viewerSessionKey:'B'.repeat(43)}))[0], 200);
   const [returned, welcome] = await f.join(room, link.token, 'B'.repeat(43));
   assert.equal(welcome.role, 'viewer');
   assert.deepEqual(welcome.peers, []);
@@ -136,7 +137,7 @@ test('local social room survives restart with link and membership; revocation pe
 
   await f.control.close();
   f = await start(state.path);
-  assert.equal((await f.post('/api/directory', {action: 'direct-resolve', roomId: room.roomId, token: link.token}))[0], 400);
+  assert.equal((await f.post('/api/directory', {action: 'direct-resolve', roomId: room.roomId, token: link.token}))[1].code, 'invitation-used');
   assert.equal((await f.post('/api/directory', {action: 'direct-resolve', roomId: room.roomId, token: link.token, viewerSessionKey: 'B'.repeat(43)}))[0], 200);
   assert.throws(() => createControlServer({testMode: true, createSecret: 'wrong-secret-123456', stateFile: state.path, iceServers: []}), /snapshot/);
  } finally { await cleanup(f, state); }
@@ -168,7 +169,7 @@ test('local expiry keeps only temporary proof that the old direct link ended', a
   assert.equal(created, 200);
   const resolve = (token = link.token) => f.post('/api/directory', {action: 'direct-resolve', roomId: room.roomId, token});
 
-  assert.equal((await resolve())[0], 200);
+  assert.equal((await resolve())[1].code, 'approval-needed');
   clock.mock.mockImplementation(() => room.expiresAtMs);
   const directory = await fetch(f.base + '/api/directory');
   assert.deepEqual(await directory.json(), {rooms: [], plans: [], followers: 1, report: 1});
@@ -288,77 +289,27 @@ test('a restored local room ignores prior guest authority and keeps its expiry a
  } finally { await cleanup(f, state); }
 });
 
-test('local links work before capture, after a stop and on host return',async()=>{
- const state=temporaryState();
- const session='g'.repeat(43);
- let f;
+test('local day rooms keep spent invitation bindings while an owner is away',async()=>{
+ const state=temporaryState();let f;
  try{
   f=await start(state.path);
   const [,room]=await f.post('/api/rooms',{sourceKey,profile});
-  const [host]=await f.join(room,room.hostToken);
-  const [guest]=await f.join(room,room.viewerToken,session);
-  const [,direct]=await f.post('/api/directory',{action:'direct-create',roomId:room.roomId,hostToken:room.hostToken});
-  const fresh=(token=direct.token)=>f.post('/api/directory',{
-   action:'direct-resolve',roomId:room.roomId,token,viewerSessionKey:session,resume:false
-  });
-  const share=(ws,state,sequence)=>exchange(ws,{type:'room-sharing',state,sequence},'room-sharing');
-  const rooms=async(includeAway=true)=>(await (await fetch(f.base+'/api/directory'+(includeAway?'?includeAway=1':''))).json()).rooms;
-  const [saved]=await f.post('/api/directory',{
-   action:'listing',roomId:room.roomId,hostToken:room.hostToken,listed:true,title:'Fixture',
-   description:'With a shared tab',host:'Host',openDirect:true
-  });
-  assert.equal(saved,200);
-  const listed=(await rooms())[0].share;
-  assert.ok(listed);
-  const joinFresh=async()=>{
-   for(const token of [direct.token,listed]){
-    assert.equal((await fresh(token))[0],200);
-    const [ws,welcome]=await f.join(room,token);
-    assert.equal(welcome.role,'viewer');
-    ws.close();
-    await once(ws,'close');
-   }
-  };
-  await joinFresh();
-  assert.equal((await share(host,'active',1)).state,'active');
-  assert.equal((await share(host,'stopped',2)).state,'stopped');
-  assert.equal((await share(host,'active',1)).state,'stopped');
-  assert.equal((await rooms())[0].share,listed);
-  await joinFresh();
-  const [newGuest]=await f.join(room,room.viewerToken);
-  newGuest.close();
-  await once(newGuest,'close');
-  await exchange(guest,{type:'ping'},'pong');
-
-  const departure=receive(guest,'peer-left');
-  host.close();
-  await departure;
-  for(const token of [direct.token,listed])assert.equal((await fresh(token))[1].code,'room-host-away');
-  assert.equal((await rooms())[0].availability,'host-away');
-  assert.deepEqual(await rooms(false),[]);
-
-  const auth={
-   type:'auth',roomId:room.roomId,token:room.viewerToken,sourceKey,profile,
-   forwarding:true,roomChatVersion:1,viewerSessionKey:session
-  };
-  const socket=()=>new WebSocket(f.base.replace('http','ws')+'/signal');
-  const deliberate=socket();
-  await once(deliberate,'open');
-  const declined=await exchange(deliberate,{...auth,resume:false},'error');
-  assert.equal(declined.code,'room-host-away');
-  const resumed=socket();
-  await once(resumed,'open');
-  assert.equal((await exchange(resumed,{...auth,resume:true},'welcome')).role,'viewer');
-
-  await f.control.close();
-  f=await start(state.path);
-  assert.equal((await fresh())[1].code,'room-host-away');
-  assert.equal((await rooms())[0].participants,0);
+  const [host]=await f.join(room,room.hostToken),session='C'.repeat(43);
+  const directory=(action,fields={})=>f.post('/api/directory',{action,roomId:room.roomId,hostToken:room.hostToken,...fields});
+  const [,unused]=await directory('invite-create');
+  const [,member]=await directory('direct-create');
+  const [viewer]=await f.join(room,room.viewerToken,session);
+  await exchange(host,{type:'room-sharing',state:'active',sequence:1},'room-sharing');
+  const left=receive(viewer,'peer-left');host.close();await left;
+  assert.equal((await directory('direct-resolve',{token:member.token}))[1].code,'approval-needed');
+  assert.equal((await directory('direct-resolve',{token:unused.token}))[1].code,'room-host-away');
+  assert.equal((await directory('direct-resolve',{token:room.viewerToken,viewerSessionKey:session}))[0],200);
+  assert.equal((await directory('direct-resolve',{token:room.viewerToken,viewerSessionKey:'D'.repeat(43)}))[1].code,'invitation-used');
+  await f.control.close();f=await start(state.path);
+  assert.equal((await f.join(room,room.viewerToken,session))[1].role,'viewer');
   await f.join(room,room.hostToken);
-  assert.equal((await rooms())[0].availability,undefined);
-  assert.equal((await rooms())[0].share,listed);
-  await joinFresh();
- }finally{await cleanup(f,state)}
+  assert.equal((await f.join(room,unused.token))[1].role,'viewer');
+ }finally{await cleanup(f,state);}
 });
 
 test('a full local invitation confirms expiry with retained viewer proof and otherwise reports unavailable',async t=>{

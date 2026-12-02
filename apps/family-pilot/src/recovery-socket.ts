@@ -54,7 +54,7 @@ export interface RecoveryWelcome {
   dispose(): void;
 }
 
-type RecoveryRoom = {roomId: string; sourceKey: string; profile?: string; expectedExpiresAt?: number; expectedDeadlineMono?: number};
+type RecoveryRoom = {roomId: string; sourceKey: string; profile?: string; expectedExpiresAt?: number; expectedDeadlineMono?: number; allowKeepingPeer?:boolean};
 type RecoveryRole = 'host' | 'viewer';
 type RecoveryRejection = 'denied' | 'unconfirmed';
 const accessDenialCodes = new Set(['unauthorized', 'access-denied', 'room-expired']);
@@ -89,8 +89,9 @@ export function awaitRecoveryWelcome(socket: WebSocket, signal: AbortSignal, roo
     let expiresAtMs = 0;
     let bytes = 0, count = 0, welcomed = false, adopting = false, disposed = false, failure: Error | undefined;
     let roster: ReturnType<typeof createRoomMembershipReader> | undefined;
-    const hosts = new Set<string>();
-    const hostChanges = new Map<string, {host: boolean; revision: number}>();
+    const admissionPeers = new Set<string>();
+    const peerChanges = new Map<string, {available:boolean;revision:number}>();
+    const availableForSwitch=(peer:{role:string})=>peer.role==='host'||room.allowKeepingPeer===true&&peer.role==='viewer';
     const encoder = new TextEncoder();
     const timer = setTimeout(() => fail('Room recovery welcome timed out'), timeoutMs);
 
@@ -104,8 +105,8 @@ export function awaitRecoveryWelcome(socket: WebSocket, signal: AbortSignal, roo
       socket.removeEventListener('message', onMessage);
       frames.length = 0;
       revisions.clear();
-      hostChanges.clear();
-      hosts.clear();
+      peerChanges.clear();
+      admissionPeers.clear();
       roster = undefined;
     }
     function fail(reason: string | Error) {
@@ -130,7 +131,7 @@ export function awaitRecoveryWelcome(socket: WebSocket, signal: AbortSignal, roo
         throw failure ?? new Error('The room connection closed');
       }
       if (expiresAtMs <= Date.now() || (room.expectedDeadlineMono !== undefined && performance.now() >= room.expectedDeadlineMono)) throw new RoomAdmissionError('room-expired', 'This room has ended.');
-      if (switching && !hosts.size)
+      if (switching && !admissionPeers.size)
         throw new RoomAdmissionError('room-unavailable', 'The sharer is temporarily away.');
     }
     async function adopt(receive: (event: MessageEvent<string>) => Promise<void>) {
@@ -161,7 +162,7 @@ export function awaitRecoveryWelcome(socket: WebSocket, signal: AbortSignal, roo
         }
         let complete: ReturnType<NonNullable<typeof roster>['result']>;
         if (m?.type === 'error') {
-          if (switching && ['room-full', 'room-unavailable', 'room-ended', 'room-expired', 'room-sharing-stopped', 'room-host-away'].includes(m.code)) {
+          if (switching && ['invitation-used', 'room-full', 'room-unavailable', 'room-ended', 'room-expired', 'room-sharing-stopped', 'room-host-away'].includes(m.code)) {
             const message = typeof m.message === 'string' ? m.message : 'Could not join this room.';
             return fail(new RoomAdmissionError(m.code, message));
           }
@@ -198,10 +199,10 @@ export function awaitRecoveryWelcome(socket: WebSocket, signal: AbortSignal, roo
           if (disposition !== 'apply') return;
           priorRevision = Math.max(priorRevision, m.revision);
           if (switching) {
-            const host = m.type === 'peer-joined' && m.peer.role === 'host';
-            if (!welcomed) hostChanges.set(id, {host, revision: m.revision});
-            else if (host) hosts.add(id);
-            else hosts.delete(id);
+            const available=m.type==='peer-joined'&&availableForSwitch(m.peer);
+            if (!welcomed) peerChanges.set(id,{available,revision:m.revision});
+            else if (available) admissionPeers.add(id);
+            else admissionPeers.delete(id);
           }
           if (m.type === 'peer-left') departed(id, m.revision);
         } else if (!welcomed && m?.type !== 'signal') {
@@ -209,14 +210,14 @@ export function awaitRecoveryWelcome(socket: WebSocket, signal: AbortSignal, roo
         }
         frames.push(event);
         if (complete) {
-          for (const peer of complete) if (peer.role === 'host') hosts.add(peer.id);
-          for (const [id, {host, revision}] of hostChanges) {
+          for (const peer of complete) if (availableForSwitch(peer)) admissionPeers.add(peer.id);
+          for (const [id, {available,revision}] of peerChanges) {
             if (revision <= membershipFloor) continue;
-            if (host) hosts.add(id);
-            else hosts.delete(id);
+            if (available) admissionPeers.add(id);
+            else admissionPeers.delete(id);
           }
-          hostChanges.clear();
-          if (switching && !hosts.size)
+          peerChanges.clear();
+          if (switching && !admissionPeers.size)
             return fail(new RoomAdmissionError('room-unavailable', 'The sharer is temporarily away.'));
           welcomed = true;
           // A recovery handover aborts its old session's signal. A switch has a separate signal.

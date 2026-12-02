@@ -3,7 +3,7 @@ import {CHAT_ROOM_PROFILE} from '../room-profile.mjs';
 import {readControlOrigin,roomRequestUrl} from './control-origin';
 export type PageOptions={controlOrigin?:string; createKey?:string; registration?:string; signal?:AbortSignal; fetch?:typeof fetch};
 type PublicHead=PageHead & {roomId:string;sourceKey:string};
-type ViewerEpoch={roomId:string;sourceKey:string;expiresAtMs:number;profile:typeof CHAT_ROOM_PROFILE;viewerToken:string};
+type ViewerEpoch={roomId:string;sourceKey:string;expiresAtMs:number;profile:typeof CHAT_ROOM_PROFILE;viewerToken:string;ownerInvite?:true};
 type OwnerEpoch=ViewerEpoch & {hostToken:string;registration:string};
 async function request<T>(body:Record<string,unknown>,options:PageOptions={},missing=false):Promise<T> {
   const endpoint=roomRequestUrl('/api/page',readControlOrigin(options.controlOrigin??''));
@@ -17,7 +17,8 @@ async function request<T>(body:Record<string,unknown>,options:PageOptions={},mis
   return await response.json() as T;
 }
 export const readPageHead=(roomId:string,options?:PageOptions)=>request<PublicHead|null>({action:'head',roomId},options,true);
-export const readPageEpoch=(roomId:string,viewerToken:string,options?:PageOptions)=>request<ViewerEpoch>({action:'viewer',roomId,viewerToken},options);
+export const readPageEpoch=(roomId:string,viewerToken:string,options?:PageOptions,viewerSessionKey?:string)=>
+ request<ViewerEpoch>({action:'viewer',roomId,viewerToken,...(viewerSessionKey?{viewerSessionKey}:{})},options);
 export const publishPageHead=(manifest:PageManifest,options?:PageOptions)=>request<PublicHead>({action:'publish',roomId:manifest.roomId,proof:pageProof(manifest)},options);
 export async function openPageEpoch(sourceKey:string,privateKey:CryptoKey,manifest:PageManifest,options?:PageOptions):Promise<OwnerEpoch> {
   if (!await verifyPageManifest(manifest,sourceKey)) throw Error('Page signature or content is invalid');

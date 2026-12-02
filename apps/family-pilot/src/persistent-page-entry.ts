@@ -124,9 +124,9 @@ export async function openOwnerPage(roomId:string,options:PageOptions={}) {
   const connection:PageConnection={roomId,sourceKey:owner.sourceKey,privateKey:owner.privateKey,viewerToken:epoch.viewerToken,hostToken:epoch.hostToken,manifest};
   return {connection,epoch,name:owner.name};
 }
-export async function openInvitedPage(roomId:string,sourceKey:string|null,viewerToken:string,options:PageOptions) {
+export async function openInvitedPage(roomId:string,sourceKey:string|null,viewerToken:string,options:PageOptions,viewerSessionKey?:string) {
   if(sourceKey!==null&&await pageRoomId(sourceKey)!==roomId)throw Error('The invitation does not match this page.');
-  const epoch=await readPageEpoch(roomId,viewerToken,options);
+  const epoch=await readPageEpoch(roomId,viewerToken,options,viewerSessionKey);
   if(epoch.roomId!==roomId||epoch.viewerToken!==viewerToken||
     (sourceKey===null?await pageRoomId(epoch.sourceKey)!==roomId:epoch.sourceKey!==sourceKey))throw Error('The invitation does not match this page.');
   return {connection:{roomId,sourceKey:epoch.sourceKey,viewerToken} as PageConnection,epoch};

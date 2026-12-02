@@ -1,3 +1,4 @@
+import {freshInvitation} from './fresh-invitation-browser.mjs';
 // Run after npm run build. RETURN_REPORT is a private absolute JSON path.
 // EXPECTED_RELEASE pins both the public manifest and the pages of a live run.
 // RETURN_CONTENT=1 adds local host-only feed restoration.
@@ -287,6 +288,7 @@ try {
   await host.bringToFront();
   await host.locator('#entry-room-name').fill(title);
   await host.getByText('Hosting settings',{exact:true}).click();
+  await host.locator('#entry-undertaking').check();
   await host.locator('#entry-public').check();
   for (const id of ['entry-transcript','entry-commentary','entry-captions','entry-score','entry-cloud']) {
     await host.locator('#'+id).uncheck();
@@ -315,17 +317,16 @@ try {
   const visitors = await owned.browser.newContext({viewport:{width:390,height:820},serviceWorkers:'block'});
   board = await pageFor(visitors);
   await board.locator('#se-tabs [data-tab=home]').click();
-  await card(board).getByRole('link',{name:'Join room'}).waitFor();
+  await card(board).getByRole('button',{name:'Ask to follow'}).waitFor();
   await waitFound(board,'#directory-rooms .directory-card',title);
-  const publicRoute = await card(board).getByRole('link',{name:'Join room'}).getAttribute('href');
-  assert(publicRoute && new URL(publicRoute).searchParams.get('publicRoom') === trial.roomId,
-    'Public link was not for the trial room');
-  report.checks.nativeCaptureAndPublicJoin = true;
+  const publicRoute = origin + '/?publicRoom=' + trial.roomId;
+  assert.equal(await card(board).getByRole('link',{name:'Join room'}).count(),0);
+  report.checks.nativeCaptureAndListingRequiresApproval = true;
 
   if (content) {
     stage = 'stage generated feed entries and close the only guest';
     const earlyVisitor = await pageFor(visitors);
-    await earlyVisitor.goto(publicRoute);
+    await earlyVisitor.goto(await freshInvitation(host));
     await Promise.all([readyForChat(earlyVisitor),readyForChat(host)]);
     stage = 'post both fixture chat messages';
     await say(host,fixtureWords.owner);
@@ -374,7 +375,7 @@ try {
   if (liveFeed) {
     stage = 'capture a native programme photo and ordinary chat on the release';
     const guest = await pageFor(visitors);
-    await guest.goto(publicRoute);
+    await guest.goto(await freshInvitation(host));
     assert.equal(await guest.locator('meta[name="same-end-source-commit"]').getAttribute('content'),release);
     await Promise.all([readyForChat(guest),readyForChat(host)]);
     await say(host,fixtureWords.owner);
@@ -400,7 +401,7 @@ try {
   await card(board).getByText('Away',{exact:true}).waitFor();
   await card(board).getByText(/0 people in the room/).waitFor();
   assert.equal(await card(board).getByRole('link',{name:'Join room'}).count(),0);
-  assert.equal(await card(board).getByRole('button',{name:/request invitation/i}).count(),0);
+  await card(board).getByRole('button',{name:'Ask to follow'}).waitFor();
   assert.equal(await board.locator('#owner-return').isVisible(),false);
   report.checks.hostAwayVisibleAtZeroWithoutJoin = true;
   const linkedVisitor = await pageFor(visitors);
@@ -417,13 +418,13 @@ try {
   await host.locator('#lasting-pages > summary').click();
   await host.locator('#page-return').click();
   await waitPeople(host,1);
-  assert((await host.locator('#invite-output').inputValue()) === invitation,'Owner return changed the room invitation');
+  assert.equal(new URLSearchParams(new URL(await host.locator('#invite-output').inputValue()).hash.slice(1)).get('go')?.split('.')[0],trial.roomId,'Owner returned to a different page');
   assert.equal(await host.evaluate(() => window.returnCheckCaptureCount),0,'Owner return opened the capture picker');
   await host.locator('#moments-start').waitFor();
   await board.bringToFront();
-  await card(board).getByRole('link',{name:'Join room'}).waitFor();
+  await card(board).getByRole('button',{name:'Ask to follow'}).waitFor();
   await card(board).getByText(/1 person in the room/).waitFor();
-  report.checks.sameOwnerAndLinkWithoutCapture = true;
+  report.checks.sameOwnerWithoutCapture = true;
 
   if (content) {
     stage = 'restore mixed feed and verify the decoded photo with no peers';
@@ -465,7 +466,7 @@ try {
 
   stage = 'join from Home before the owner shares another tab';
   await board.bringToFront();
-  await card(board).getByRole('link',{name:'Join room'}).click();
+  await board.goto(await freshInvitation(host));
   await Promise.all([waitPeople(host,2),waitPeople(board,2)]);
   await say(board,'Visitor chat after the owner returned.');
   await sees(host,'Visitor chat after the owner returned.');
@@ -490,7 +491,7 @@ try {
   stage = 'withdraw the trial room from Home';
   const observer = await pageFor(visitors);
   await observer.locator('#se-tabs [data-tab=home]').click();
-  await card(observer).getByRole('link',{name:'Join room'}).waitFor();
+  await card(observer).getByRole('button',{name:'Ask to follow'}).waitFor();
   await openRoomSettings(host,'#directory-host');
   await host.locator('#directory-unlist').click();
   await host.locator('#leave').click();

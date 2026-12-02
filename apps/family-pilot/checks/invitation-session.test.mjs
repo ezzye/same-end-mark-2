@@ -47,6 +47,14 @@ test('damaged, foreign and surplus entries never break joining', () => {
   assert.match(invitationSessionKey(broken, 'room-a', random, now), /^[A-Za-z0-9_-]{43}$/);
 });
 
+test('a lasting page keeps its browser key beyond thirty days and after many other rooms', () => {
+  const store=storage(), now=5_000_000;
+  const previous=invitationSessionKey(store,'lasting-room',random,now);
+  assert.equal(invitationSessionKey(store,'lasting-room',random,now+day,true),previous,'upgrades the existing key');
+  for(let n=0;n<60;n++)invitationSessionKey(store,'day-'+n,random,now+31*day+n);
+  assert.equal(invitationSessionKey(store,'lasting-room',random,now+100*day,true),previous);
+});
+
 test('the next invitation is the same link with only its token changed', () => {
   const next = 'N'.repeat(43), room = 'https://www.sameend.com/#room=R1&join=' + 'O'.repeat(43) + '&source=' + 'S'.repeat(43) + '&mode=semk2-room%2F1';
   const changed = new URL(invitationWithToken(room, next)), before = new URLSearchParams(new URL(room).hash.slice(1)), after = new URLSearchParams(changed.hash.slice(1));
