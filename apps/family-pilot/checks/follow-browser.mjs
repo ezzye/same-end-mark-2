@@ -61,7 +61,7 @@ async function askToFollow(page,title,host) {
   await page.locator('#directory-refresh').click();
   const ask = card(page,title).locator('.directory-ask > button');
   await ask.filter({hasText:/^Ask to follow$/}).click(wait);
-  await card(page,title).getByText(`If ${host} accepts, you can request entry to their ask-first rooms without another approval while they are hosting.`,{exact:true}).waitFor();
+  await card(page,title).getByText(`If ${host} accepts, you can join their rooms with one press while they’re hosting or someone is keeping their lasting page.`,{exact:true}).waitFor();
   return card(page,title);
 }
 

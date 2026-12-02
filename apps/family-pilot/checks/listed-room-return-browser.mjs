@@ -418,6 +418,7 @@ try {
   await host.locator('#lasting-pages > summary').click();
   await host.locator('#page-return').click();
   await waitPeople(host,1);
+  await host.waitForFunction(()=>!!document.querySelector('#invite-output')?.value,null,{timeout:deadline});
   assert.equal(new URLSearchParams(new URL(await host.locator('#invite-output').inputValue()).hash.slice(1)).get('go')?.split('.')[0],trial.roomId,'Owner returned to a different page');
   assert.equal(await host.evaluate(() => window.returnCheckCaptureCount),0,'Owner return opened the capture picker');
   await host.locator('#moments-start').waitFor();

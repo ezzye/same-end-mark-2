@@ -180,7 +180,7 @@ try{
  await bound(hostRow.locator('[data-action="share-clip"]').click());
  const dialog=host.p.locator('dialog.selected-share[open]').filter({has:host.p.getByText('Share selected media',{exact:true})});
  await bound(dialog.locator('textarea').fill('Generated local capture'));
- await bound(dialog.getByRole('button',{name:'Prepare selected media'}).click());
+ await bound(dialog.getByRole('button',{name:'Prepare caption and room link'}).click());
  await bound(dialog.locator('[data-share-caption]').waitFor({state:'visible',timeout:Math.min(60000,remain())}));
  const caption=await bound(dialog.locator('[data-share-caption]').innerText()),sharedHref=caption.match(/https?:\/\/\S+/)?.[0];
  assert(sharedHref);
