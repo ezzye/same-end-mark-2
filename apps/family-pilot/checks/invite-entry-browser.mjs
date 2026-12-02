@@ -24,10 +24,11 @@ import {memoryAnomalyEvidence,pairedMemoryFailure,pairedEvidenceComplete,systemM
 
 const renditionCode=await readBrowserRenditionCode();
 const executablePath=process.env.PILOT_BROWSER,version=process.env.PILOT_VERSION,reportPath=process.env.PILOT_REPORT;
+const legacyOnly=process.env.PILOT_LEGACY_ONLY==='1';
 const fence=createLifecycleFence();
 const runMs=450000,deadline=Date.now()+runMs,contexts=[],pages=[],checks={},observations={},errors=[],stages=[],screenshots=[];
 let control,owned,audit,stage='preflight',host,viewer,source,lastCase,failure;
-const sourceMessages=[];
+const sourceMessages=[],applicationPageErrors=[];
 const safeSourceText=value=>String(value||'').replace(/(?:https?|wss?):\/\/[^\s)]+/gi,'[URL]').replace(/[A-Za-z0-9_-]{32,}/g,'[redacted]').replace(/[\r\n\t]+/g,' ').slice(0,300);
 const sourceMessage=(kind,value)=>{if(sourceMessages.length<20)sourceMessages.push({kind,text:safeSourceText(value)})};
 let sampler,samplerCreation,launchPromise,lateSamplerCleanup,lateBrowserCleanup,ticker,sampleInFlight=Promise.resolve(),nativeSampleInFlight=Promise.resolve(),resourceStop,resolveStop;
@@ -74,8 +75,9 @@ const task=async fn=>cap(trackStage(Promise.resolve().then(fn)));
 const check=async(name,fn)=>{mark(name);await task(fn);checks[name]=true};
 const screenshot=async(page,selector,name)=>{
  const target=page.locator(selector);assert(await target.isVisible());
- assert.equal(await target.locator('#invite-input,#invite-output').count(),0,'private invitation fields must never enter screenshots');
- const bytes=await cap(target.screenshot({type:'png',animations:'disabled',timeout:10000}),12000);
+ const fields=target.locator('#invite-input,#invite-output,#room-link-manual');
+ for(let i=0;i<await fields.count();i++)assert.equal(await fields.nth(i).isVisible(),false,'invitation fields must be hidden before capture');
+ const bytes=await cap(target.screenshot({type:'png',animations:'disabled',mask:[fields],maskColor:'#222',timeout:10000}),12000);
  const path=reportPath+'.'+name+'.png';await cap(writeFile(path,bytes,{mode:0o600,flag:'wx'}),5000);screenshots.push({name,path});
 };
 const viewportScreenshot=async(page,name)=>{
@@ -83,7 +85,7 @@ const viewportScreenshot=async(page,name)=>{
  try{
   await page.evaluate(()=>window.scrollTo({top:0,left:0,behavior:'instant'}));
   await wait(page,()=>scrollY===0,null,5000);assert.equal(page.viewportSize()?.width,390,'phone viewport required');
-  const fields=page.locator('#invite-input,#invite-output');
+  const fields=page.locator('#invite-input,#invite-output,#room-link-manual');
   for(let i=0;i<await fields.count();i++)assert.equal(await fields.nth(i).isVisible(),false,'invitation field must not be visible in viewport capture');
   const bytes=await cap(page.screenshot({type:'png',animations:'disabled',mask:[fields],maskColor:'#222',timeout:10000}),12000);
   const path=reportPath+'.'+name+'.png';await cap(writeFile(path,bytes,{mode:0o600,flag:'wx'}),5000);screenshots.push({name,path});
@@ -198,13 +200,22 @@ try{
     const list=snapshot();let active=0;for(const x of list)if(x&&!x.paused&&!x.muted&&!x.ended)active++;const tone={};for(const id of ids){const a=p.analysers[id];if(!a)continue;const wave=new Float32Array(a.fftSize),spectrum=new Float32Array(a.frequencyBinCount);a.getFloatTimeDomainData(wave);a.getFloatFrequencyData(spectrum);let sum=0,best=-Infinity,bin=0;for(const x of wave)sum+=x*x;for(let i=1;i<spectrum.length;i++)if(spectrum[i]>best){best=spectrum[i];bin=i}tone[id]={rms:Math.sqrt(sum/wave.length),peakHz:bin*p.ctx.sampleRate/a.fftSize}}bounded(p.samples,{at:performance.now(),active,media:list,tone},1800)},100);
   },{holdAuth,faultAuth});
   const page=await ctx.newPage();pages.push(page);lastCase=page;
-  page.on('pageerror',()=>errors.push('application page error'));
+  page.on('pageerror',error=>{errors.push('application page error');if(applicationPageErrors.length<10)applicationPageErrors.push({stage,name:error?.name||'Error',message:safeSourceText(error?.message),stack:safeSourceText(error?.stack)})});
   // Short page links do not contain the signing source. Observe it from the real page coordinator response.
   page.on('response',async response=>{try{const req=response.request();if(new URL(response.url()).pathname!=='/api/page'||req.method()!=='POST'||!['open','viewer'].includes(req.postDataJSON()?.action)||!response.ok())return;const data=await response.json();if(typeof data.roomId==='string'&&typeof data.sourceKey==='string')await page.evaluate(({room,source})=>{audioNowProbe.expected={room,source}},{room:data.roomId,source:data.sourceKey})}catch{}});
   const allowedGet=new Set(['/','/app.js','/api/config','/api/directory',...Object.keys(PAGE_ASSETS)]);
   await page.route('**/*',async route=>{const request=route.request(),u=new URL(request.url());if(allowedRenditionCodeRequest(renditionCode,origin,request.url(),request.method(),request.postData()))return route.continue();if(['http:','https:'].includes(u.protocol)&&u.origin!==origin){errors.push('external HTTP request blocked');return route.abort()}if(request.method()==='GET'&&u.origin===origin&&!allowedGet.has(u.pathname)&&!(u.pathname===OCR_RUNTIME.engine&&!u.search&&!u.hash)){errors.push('unexpected HTTP read blocked: '+u.pathname);return route.abort()}if(u.pathname==='/api/commentary'){errors.push('provider request blocked');return route.abort()}if(request.method()!=='GET'&&!['/api/rooms','/api/socket-ticket','/api/directory'].includes(u.pathname)){let pageAction='';try{pageAction=JSON.parse(request.postData()||'{}').action}catch{}if(u.pathname!=='/api/page'||!['challenge','open','publish','viewer','head'].includes(pageAction)){errors.push('unexpected HTTP mutation blocked: '+u.pathname);return route.abort()}}if((request.postData()||'').length>16384){errors.push('oversized HTTP body blocked');return route.abort()}return route.continue()});
   await cap(page.goto(url),15000);return page;
  }
+ async function closeCase(page){
+  if(!page.isClosed())await cap(page.evaluate(()=>audioNowProbe.releaseAuth()),3000);
+  if(!page.isClosed()){
+   const evidence=await cap(page.evaluate(()=>({binary:audioNowProbe.coordinatorBinary,mediaFrames:audioNowProbe.coordinatorMediaFrames})),3000);
+   if(evidence.binary||evidence.mediaFrames)errors.push('programme media or card metadata reached coordinator');
+  }
+  try{await fixtureFence.close(page)}catch(error){failResource('fixture resource fence failed');throw error}
+ }
+ if(!legacyOnly){
  mark('host-setup');host=await task(()=>createPage(false));await wait(host,()=>!document.querySelector('#start-chat')?.disabled,null,15000);
  await host.getByText('Hosting settings',{exact:true}).click();for(const id of ['entry-transcript','entry-commentary','entry-captions','entry-score','entry-cloud'])await host.uncheck('#'+id);
  await host.click('#start-chat');await wait(host,()=>!!document.querySelector('#invite-output')?.value,null,15000);
@@ -227,14 +238,6 @@ try{
  mark('source-starting');await source.click('button');await wait(source,()=>window.fixtureAudio?.state==='running',null,10000);
  const sound=await source.evaluate(()=>({audioRunning:window.fixtureAudio?.state==='running',trustedClick:window.fixtureClickTrusted===true}));assert(sound.audioRunning&&sound.trustedClick);Object.assign(observations.sourceSetup,sound);mark('source-sound-ready');
  mark('capture-entry');await host.bringToFront();await host.click('#moments-start');await wait(host,()=>audioNowProbe.captures.length===1&&audioNowProbe.captures[0].getVideoTracks().some(t=>t.readyState==='live')&&audioNowProbe.captures[0].getAudioTracks().some(t=>t.readyState==='live'),null,30000);const captureResolvedWall=Date.now();mark('capture-resolved');
- async function closeCase(page){
-  if(!page.isClosed())await cap(page.evaluate(()=>audioNowProbe.releaseAuth()),3000);
-  if(!page.isClosed()){
-   const evidence=await cap(page.evaluate(()=>({binary:audioNowProbe.coordinatorBinary,mediaFrames:audioNowProbe.coordinatorMediaFrames})),3000);
-   if(evidence.binary||evidence.mediaFrames)errors.push('programme media or card metadata reached coordinator');
-  }
-  try{await fixtureFence.close(page)}catch(error){failResource('fixture resource fence failed');throw error}
- }
  async function heldPage(){
   invite=await task(()=>freshInvitation(host));
   const page=await task(()=>createPage(true,invite,true));
@@ -418,12 +421,14 @@ try{
   await cap(viewer.locator('#room-live-player').waitFor({state:'visible',timeout:65000}),65000);
   assert.equal(await viewer.locator('#room-live-sound').getAttribute('aria-pressed'),'false','picture sound starts muted');
   const tone=await enableLiveSound(viewer);observations.liveSound={generated440Hz:tone,actualPictureAndSoundAdvanced:true};
+  const settings=viewer.locator('#room-controls');if(await settings.getAttribute('open')!==null)await settings.locator(':scope > summary').click();
   await screenshot(viewer,'#room-main','joined-phone-onair-feed');
   await viewportScreenshot(viewer,'joined-phone-top-viewport');
   await viewer.click('#room-live-sound');await wait(viewer,()=>document.querySelector('#room-live-video').muted&&document.querySelector('#room-live-sound').getAttribute('aria-pressed')==='false',null,10000);observations.muted=true;
   await viewer.click('#room-live-sound');await wait(viewer,()=>!document.querySelector('#room-live-video').muted&&document.querySelector('#room-live-sound').getAttribute('aria-pressed')==='true',null,10000);
   await viewer.click('#room-live-pause');await wait(viewer,()=>document.querySelector('#room-live-video').paused,null,10000);observations.paused=true;await closeCase(viewer);viewer=undefined;
  });
+ }
  await check('legacy-invite-focus',async()=>{
   // Focus-only legacy fixture: the local test hook creates a synthetic publisher;
   // the primary chat-room checks above already prove real native tab capture.
@@ -452,8 +457,8 @@ finally{
  if(sampler)try{await cleanupCap(sampler.close(),12000);cleanup.sampler=true;resources.provenance=sampler.provenance()}catch{errors.push('memory sampler cleanup failed')}finally{resources.provenance=sampler.provenance()}
  else if(lateSamplerCleanup)try{cleanup.sampler=await cleanupCap(lateSamplerCleanup,30000);if(!cleanup.sampler)errors.push('late sampler cleanup unverified')}catch{errors.push('late sampler cleanup unverified')}
  if(control)try{await cleanupCap(control.close());cleanup.server=cleanup.stageSettled;if(!cleanup.server){void waitStages().then(()=>control.close()).catch(()=>{});errors.push('server cleanup unverified after unsettled work')}}catch{void waitStages().then(()=>control.close()).catch(()=>{});errors.push('local server cleanup failed')}
- const required=['cancel-and-escape','first-video-and-reader-intent','pasted-retry-preserves-sound-and-options','pasted-cancel-no-hidden-retry','pasted-foreign-malformed-and-host-fallback','automatic-join-and-tuning','leave-does-not-rejoin','unknown-room-and-manual-join','transient-failure-retry-with-sound','native-live-picture-and-sound','legacy-invite-focus'];
- const report={passed:!failure&&!resourceStop&&!errors.length&&required.every(k=>checks[k])&&!!audit?.passed&&Object.values(cleanup).every(Boolean),scope:'Generated moving canvas and 440 Hz oscillator, real tab capture, local private room, native media and RTC on one Mac. Transcription, commentary and AI captions explicitly disabled before capture. No physical listening, separate-network or physical-device acceptance. The reader case measures typing-last intent after an earlier real wheel scroll; it does not assess wheel-last centre reading. The two phone-sized viewers are foregrounded in turn, not simultaneously observed physical devices. The legacy-focus publisher is synthetic. Media state checks are observations, not continuous proof of every instant.',checks,resources,cleanup,screenshots,sourceMessages,notRun:required.filter(k=>!checks[k]&&k!==failure?.stage),stages,observations,failure,errors,cleanupVerified:Object.values(cleanup).every(Boolean)&&!!audit?.passed,physicalListening:false,separateNetworks:false};
+ const required=legacyOnly?['legacy-invite-focus']:['cancel-and-escape','first-video-and-reader-intent','pasted-retry-preserves-sound-and-options','pasted-cancel-no-hidden-retry','pasted-foreign-malformed-and-host-fallback','automatic-join-and-tuning','leave-does-not-rejoin','unknown-room-and-manual-join','transient-failure-retry-with-sound','native-live-picture-and-sound','legacy-invite-focus'];
+ const report={passed:!failure&&!resourceStop&&!errors.length&&required.every(k=>checks[k])&&!!audit?.passed&&Object.values(cleanup).every(Boolean),scope:legacyOnly?'Local legacy synthetic-publisher focus check only; no tab capture, physical device or listening acceptance.':'Generated moving canvas and 440 Hz oscillator, real tab capture, local private room, native media and RTC on one Mac. Transcription, commentary and AI captions explicitly disabled before capture. No physical listening, separate-network or physical-device acceptance. The reader case measures typing-last intent after an earlier real wheel scroll; it does not assess wheel-last centre reading. The two phone-sized viewers are foregrounded in turn, not simultaneously observed physical devices. The legacy-focus publisher is synthetic. Media state checks are observations, not continuous proof of every instant.',checks,resources,cleanup,screenshots,sourceMessages,applicationPageErrors,notRun:required.filter(k=>!checks[k]&&k!==failure?.stage),stages,observations,failure,errors,cleanupVerified:Object.values(cleanup).every(Boolean)&&!!audit?.passed,physicalListening:false,separateNetworks:false};
  if(reportPath?.startsWith('/'))try{await writeFile(reportPath,JSON.stringify(report,null,2)+'\n',{mode:0o600,flag:'wx'})}catch{console.error('Private report could not be written');process.exitCode=1}
  console.log(JSON.stringify({passed:report.passed,checks,failure,errors,cleanupVerified:report.cleanupVerified}));if(!report.passed)process.exitCode=1;
 }
