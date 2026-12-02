@@ -179,3 +179,73 @@ test('timeout retry waits for late integrity failure and old lease cannot clear 
  receiver.attach({roomId:'room',sourceKey:f.card.sourceKey,engine,current:()=>true,peers:()=>['peer'],send:()=>true,canForward:()=>false,changed(){}});for(const card of [f.card,next]){receiver.receive('peer',JSON.stringify(card));receiver.receive('peer',JSON.stringify({type:'clip-have',clipIds:[card.clipId]}))}
  try{await assert.rejects(receiver.download(f.card.clipId,ac.signal));assert(receiver.canResume(f.card.clipId));const retry=receiver.download(next.clipId,new AbortController().signal);await new Promise(r=>setTimeout(r,10));assert.equal(calls,1,'replacement must wait for digest drain');oldLease.invalidate();assert.equal(receiver.canResume(f.card.clipId),false);releaseDrain();const output=await retry;assert.deepEqual(output.map(x=>[...x]),[[7,8],[9,10,11]]);assert(receiver.has(next.clipId));oldLease.invalidate();assert(receiver.has(next.clipId),'old lease cannot invalidate later committed clip');}finally{releaseDrain();receiver.clear();f.room.clear()}
 });
+
+async function preparationAtPictureHold(t){
+ const f=await fixture(),receiver=createClipRoom(),requested=[];
+ const label=d=>d.infoHash===f.card.manifest.infoHash?'manifest':d.kind;
+ const held=Promise.withResolvers(),headroom=Promise.withResolvers(),settled=Promise.withResolvers();
+ const starts=[],signals=[];
+ let viewer,operation,pressure=false,automatic=true;
+ const engine={has:()=>true,drop(){},async fetch(d,_peers,signal,_progress,lease){
+  let bytes=lease.get(0);
+  if(!bytes){
+   if(d.kind==='media'){await headroom.promise;signal.throwIfAborted();}
+   requested.push(label(d));
+   bytes=f.cache.get(d.infoHash).bytes.slice();
+   assert(lease.put(0,bytes));
+  }
+  return bytes;
+ }};
+ receiver.attach({roomId:'room',sourceKey:f.card.sourceKey,engine,current:()=>true,peers:()=>['peer'],
+  send:()=>true,canForward:()=>false,changed:()=>viewer?.observe()});
+ receiver.receive('peer',JSON.stringify(f.card));
+ receiver.receive('peer',JSON.stringify({type:'clip-have',clipIds:[f.card.clipId]}));
+ viewer=createClipViewer({cards:()=>receiver.list(),has:id=>receiver.has(id),available:id=>receiver.available(id),
+  canResume:id=>receiver.canResume(id),busy:()=>receiver.busy,current:()=>true,prepareOnly:true,automatic:()=>automatic,
+  video:new EventTarget(),status:message=>{if(message==='Clip ready. Press Play in the timeline.')settled.resolve();},changed(){},
+  transfer(message){
+   if(pressure||!message.startsWith('Piece hashes checked'))return;
+   pressure=true;
+   viewer.setAutomaticHeld(true,'picture');
+   held.resolve();
+  },
+  download(id,signal,progress){
+   starts.push(id);signals.push(signal);
+   return operation=receiver.download(id,signal,progress);
+  }});
+ t.after(()=>{viewer.stop();headroom.resolve();receiver.clear();f.room.clear();});
+ viewer.start('highlights');
+ await held.promise;
+ await new Promise(resolve=>setImmediate(resolve));
+ return {f,receiver,viewer,requested,starts,signals,settled,headroom,operation,disableAutomatic(){automatic=false;viewer.recheckAutomatic();}};
+}
+
+test('automatic clip preparation keeps verified bytes when picture pressure starts between objects',{timeout:3000},async t=>{
+ const {f,receiver,viewer,requested,starts,signals,settled,headroom}=await preparationAtPictureHold(t);
+ assert(receiver.canResume(f.card.clipId),'verified index and init remain leased');
+ assert.equal(receiver.has(f.card.clipId),false);
+ assert.deepEqual(requested,['manifest','init']);
+ assert.equal(signals[0].aborted,false);
+ viewer.setAutomaticHeld(false,'picture');
+ headroom.resolve();
+ await settled.promise;
+ assert(receiver.has(f.card.clipId));
+ assert.deepEqual(starts,[f.card.clipId]);
+ assert.deepEqual(requested,['manifest','init','media']);
+});
+
+for(const [name,cancel] of [
+ ['actual live sound pressure',f=>f.viewer.setAutomaticHeld(true,'sound')],
+ ['a reader changing automatic preference',f=>f.disableAutomatic()],
+ ['an explicit stop',f=>f.viewer.stop()],
+]){
+ test(name+' still cancels admitted clip preparation during a picture hold',{timeout:3000},async t=>{
+  const f=await preparationAtPictureHold(t);
+  assert.equal(f.signals[0].aborted,false);
+  cancel(f);
+  assert.equal(f.signals[0].aborted,true);
+  f.headroom.resolve();
+  await assert.rejects(f.operation);
+  assert.equal(f.receiver.has(f.f.card.clipId),false);
+ });
+}

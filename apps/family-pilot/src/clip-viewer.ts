@@ -773,10 +773,13 @@ export function createClipViewer(ctx:Context){
   },
   /** Two things can make automatic highlights wait: live sound in trouble, and the live picture working. */
   setAutomaticHeld(wait:boolean,reason:'sound'|'picture'='sound'){
+   const soundBegan=ctx.prepareOnly&&reason==='sound'&&wait&&!holds.sound;
    holds[reason]=wait;const value=holds.sound||holds.picture;
-   if(automaticHeld===value)return;automaticHeld=value;
+   if(automaticHeld===value&&!soundBegan)return;automaticHeld=value;
    if(value){
-    if(active?.request.action==='auto'&&!active.local){
+    // Picture pressure stops new preparation. The peer engine paces an
+    // admitted preparation and keeps its checked pieces across the wait.
+    if((!ctx.prepareOnly||holds.sound)&&active?.request.action==='auto'&&!active.local){
      // One bounded continuation may follow an actual audio-safety interrupt.
      // It stays attached to this exact request and still needs healthy audio,
      // origin settlement, a retained charge and the original probe deadlines.

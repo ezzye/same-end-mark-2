@@ -230,13 +230,18 @@ test('an object request paused beyond its old grant obtains a fresh grant for th
 });
 
 test('background unavailable is bounded per peer and object; an explicit request and another holder still work',async t=>{
-  const gets=[];
+  const gets=[],pending=new Set();let unavailableSeen=false;
   const r=await room(t,['sharer','relay','reader'],['reader'],{partSizes:[1024],wire(from,to,m){
-    if(from==='reader'&&to==='relay'&&m.op==='get'&&m.t.kind==='asset')gets.push(m.t.key);
+    if(from==='reader'&&to==='relay'&&m.op==='get'&&m.t.kind==='asset'){gets.push(m.t.key);pending.add(m.id);}
+    if(from==='relay'&&to==='reader'&&m.op==='unavailable'&&pending.has(m.id))unavailableSeen=true;
   }});
   await r.seed('relay',[]);r.meet('relay','reader');
   await until(()=>r.replicas.reader.reachable());
-  await until(()=>gets.length===1);
+  await until(()=>unavailableSeen);
+  // The wire observer sees the reply before its queued delivery. Allow that
+  // delivery and its rejection handler to complete before aborting background work.
+  await sleep(20);
+  assert.equal(gets.length,1,'one initial request received an unavailable reply');
   for(let i=0;i<5;i++){r.replicas.reader.choicesChanged();await sleep(180)}
   assert.equal(gets.length,1,'automatic retries do not repeatedly ask a peer that explicitly lacks this asset');
   assert.equal(await r.replicas.reader.requestAsset(r.hashes[0]),null,'a deliberate user request still tries the peer');
