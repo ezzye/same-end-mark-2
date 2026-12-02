@@ -8,6 +8,8 @@ export type SwarmOptions<T>={
   /** Wake the scheduler when the set of current suppliers changes. */
   subscribe?:(wake:()=>void)=>(()=>void);
   live?:()=>boolean;
+  /** Stop starting attempts while allowing already admitted transfers to settle. */
+  mayStart?:()=>boolean;
   now?:()=>number;
   timer?:(ms:number,run:()=>void)=>()=>void;
 };
@@ -110,6 +112,11 @@ export function fetchParts<T>(o:SwarmOptions<T>):Promise<SwarmResult<T>> {
         cancel(attempt);
       }
       else wake=Math.min(wake,due);
+    }
+    if(o.mayStart?.()===false){
+      if(!flights.size){end();return;}
+      if(wake<Infinity)cancelTimer=timer(wake+1,hand);
+      return;
     }
     if(o.hasPart)for(const peer of everyone){
       if(busy.size>=MAX_LINKS)break;

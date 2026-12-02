@@ -22,6 +22,7 @@ type Options=StoryAccess & SavedShareHooks & {
   controlOrigin:string; engine:()=>PeerEngine|undefined;peers:()=>string[];ownerPeer:()=>string|undefined;copyIdentity:()=>string;send:(id:string,raw:string)=>boolean;
   forwarding:()=>boolean;storage:()=>boolean;valid:()=>boolean;render:()=>void;preserveReading?:(change:()=>void)=>void;
   automaticAsset?:(entry:PageEntry)=>boolean;
+  holdBackgroundMedia?:()=>boolean;
   holdBackgroundVideo?:()=>boolean;
   enableStorage?:()=>boolean;
   /** What this person keeps on, and has taken off, their own device. */
@@ -280,7 +281,7 @@ export function mountKeptPage(o:Options){
     boundReplica=replica=createKeptPageReplica({roomId:page.roomId,sourceKey:page.sourceKey,engine,store,readHead:head,
       current:active,send:o.send,canServe:()=>active()&&(isOwner||o.forwarding()),canReceive:()=>active(),
       isOwnerPeer:peer=>o.ownerPeer()===peer,copyIdentity:o.copyIdentity,
-      automaticAsset:o.automaticAsset,holdBackgroundVideo:o.holdBackgroundVideo,fullReplica:()=>isOwner||(keeper&&o.forwarding()),
+      automaticAsset:o.automaticAsset,holdBackgroundMedia:o.holdBackgroundMedia,holdBackgroundVideo:o.holdBackgroundVideo,fullReplica:()=>isOwner||(keeper&&o.forwarding()),
       keepEntry:ownChoices&&persist?entry=>localKeep.kept(room,entry.id):undefined,
       skipEntry:ownChoices?entry=>localKeep.hidden(room,entry.id):undefined,
       changed:m=>{if(m&&active()){visible(m);if(ownChoices)void storage().catch(report);}},
@@ -393,6 +394,7 @@ export function mountKeptPage(o:Options){
       return !hiddenHere(id)&&((!ctx&&!readerWaiting())||!e.parent||(ctx?.privateKey?!journal?.has(id):display.includes(id)||currentChat(e)));
     },
     pause:()=>view?.pause(),syncSound:()=>view?.syncSound(),refresh:()=>replica?.refresh().catch(report),
+    deliveryChanged:()=>replica?.deliveryChanged(),
     automaticAssetChanged:()=>replica?.choicesChanged(),
     preferenceChanged(){const p=currentPageConnection();if(!p||p.privateKey||keeperShell())return;if(!o.storage()){void purgeGuest(p.roomId).catch(report);return;}stop();void activate(p).catch(report);}};
 }

@@ -9,7 +9,7 @@ import {CHUNK,LIMIT,MANIFEST_LIMIT,chunkScope,seal,unseal,validDescriptor,validT
 type Options={roomId:string;sourceKey:string;engine:ObjectEngine;store:PageStore;readHead:()=>Promise<PageHead|null>;
   isOwnerPeer?:(peer:string)=>boolean;copyIdentity?:()=>string;
   keepEntry?:(entry:PageEntry)=>boolean;skipEntry?:(entry:PageEntry)=>boolean;
-  automaticAsset?:(entry:PageEntry)=>boolean;holdBackgroundVideo?:()=>boolean;availabilityChanged?:()=>void;fullReplica?:()=>boolean;holdMs?:number;canServe:()=>boolean;canReceive:()=>boolean;unavailable?:(kind:'waiting'|'gone')=>void;current:()=>boolean;send:(peer:string,raw:string)=>boolean;changed:(page:PageManifest|null)=>void};
+  automaticAsset?:(entry:PageEntry)=>boolean;holdBackgroundMedia?:()=>boolean;holdBackgroundVideo?:()=>boolean;availabilityChanged?:()=>void;fullReplica?:()=>boolean;holdMs?:number;canServe:()=>boolean;canReceive:()=>boolean;unavailable?:(kind:'waiting'|'gone')=>void;current:()=>boolean;send:(peer:string,raw:string)=>boolean;changed:(page:PageManifest|null)=>void};
 type Chunk={d:ObjectDescriptor;size:number};
 type BackgroundCopy={allowed:()=>boolean;signal:AbortSignal;space?:{free:number;sizeKey:string}};
 type PartAttempt={signal:AbortSignal;admit:(bytes:number)=>void};
@@ -351,7 +351,7 @@ export function createKeptPageReplica(o:Options) {
       return request.fetch(peer,hash,signal,receiving);
     }});
     const owner=ownerSupplier();
-    if(!first.missing.length||!owner||request.signal?.aborted||request.live?.()===false)return first;
+    if(!first.missing.length||!owner||request.signal?.aborted||request.live?.()===false||request.mayStart?.()===false)return first;
     const attempted=ownerAttempts.get(owner);
     const fallback=first.missing.filter(hash=>!attempted?.has(hash));
     if(!fallback.length)return first;
@@ -396,20 +396,19 @@ export function createKeptPageReplica(o:Options) {
     const media=[...entries.filter(picture),...entries.filter(e=>e.kind==='audio'),...entries.filter(e=>!picture(e)&&e.kind!=='audio')];
     for(const entry of media){
       if(!current()||!pinned&&!free)return;
-      const allowed=()=>{
-        if(!current()||!wants(entry))return false;
-        if(pinned)return true;
-        // A full replica still defers automatic video when live picture needs the link.
-        if(entry.kind==='clip'&&o.holdBackgroundVideo?.())return false;
-        return o.fullReplica?.()||o.automaticAsset?.(entry)!==false;
-      };
+      const full=()=>o.fullReplica?.()===true;
+      const allowed=()=>current()&&wants(entry)&&(pinned||full()||o.automaticAsset?.(entry)!==false);
+      // Pressure gates new automatic parts. The peer engine pauses admitted
+      // bytes and retains their progress while the signed page stays current.
+      const mayStart=()=>allowed()&&(pinned||
+        ((entry.kind!=='clip'||!o.holdBackgroundVideo?.())&&(full()||!o.holdBackgroundMedia?.())));
       const copyPeer=o.copyIdentity?.()??'';
       const coldClip=entry.kind==='clip'&&!pinned&&!!copyPeer;
       const assets=entry.assets??[];
       const ordered=coldClip?rotateClipParts(assets,copyPeer):assets;
       const wanted=ordered.filter(hash=>!held.has(hash));
-      if(!wanted.length||!allowed())continue;
-      await fetchPageAssets({parts:wanted,signal,subscribe,live:allowed,
+      if(!wanted.length||!mayStart())continue;
+      await fetchPageAssets({parts:wanted,signal,subscribe,live:allowed,mayStart,
         suppliers:()=>suppliers(page.hash).filter(peer=>!slow.has(peer)),
         hasPart:coldClip?(peer,hash)=>assetHints.get(peer)?.has(hash)===true:undefined,
         async fetch(peer,hash,attempt,receiving){
@@ -633,6 +632,7 @@ export function createKeptPageReplica(o:Options) {
   doc?.addEventListener('visibilitychange',expireHold);
   doc?.defaultView?.addEventListener('pageshow',expireHold);
   return {ready,forget,receive,refresh,isCurrentHead,
+    deliveryChanged(){supplierChanged();void sync();},
     choicesChanged(){background?.abort();void sync();},
     requestAsset:(hash:string)=>onDemand({kind:'asset',key:hash},hash),requestAssets:onDemandParts,
     /** A peer offers the current page. A particular file may be held by a different peer. */

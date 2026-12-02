@@ -314,7 +314,7 @@ function setPictureDeliveryPriority(state?: StreamViewerSnapshot) {
  liveHoldsVideo=holdVideo;
  livePictureAvailable=available;
  viewer.setAutomaticHeld(holdMedia||holdVideo,'picture');
- keptPage?.automaticAssetChanged();
+ keptPage?.deliveryChanged();
 }
 // Private by default (ADR-127). Until the coordinator says the owner gave the undertakings, nothing in a room offers a
 // way to take posts outside it: no Share, no Send video, no download, no member or post links.
@@ -2983,7 +2983,7 @@ $('clip-still-opt-in').onchange=()=>{
  if(enabled&&transcriptSource)programmeStillCapture.start(screenReadingTrack,transcriptSource);
  else programmeStillCapture.stop();
 };
-$('clip-pictures-auto').onchange=()=>{setAutomaticPictures($<HTMLInputElement>('clip-pictures-auto').checked);keptPage?.refresh();};
+$('clip-pictures-auto').onchange=()=>{setAutomaticPictures($<HTMLInputElement>('clip-pictures-auto').checked);keptPage?.automaticAssetChanged();};
 $('watch-start').onclick=event=>{try{requireSocialPlaybackAuthority()}catch{return}clearRetainedClipCue();const state=programme.state,wasExplicitPause=explicitProgrammePause;explicitProgrammePause=false;if(state.intent==='paused'&&wasExplicitPause){if(event?.isTrusted){automaticFollowing.update(false);automaticFollowing.rearm()}if(state.selection?.finished&&!audioPlayer.ownsPlayback&&!viewer.selection){viewer.releaseManualHold();programme.backToLive();startStreamWatching()}else programme.resume();refreshAutomaticAnchoring();return}if(!audioPlayer.ownsPlayback&&!viewer.selection&&state.selection?.finished){viewer.releaseManualHold();programme.backToLive()}else if(state.intent==='paused'||state.blocked)programme.resume();if(audioPlayer.ownsPlayback){director.rearm();audioPlayer.resume()}else startStreamWatching()};
 $('audio-resume').onclick=()=>{director.rearm();audioStage.follow();audioPlayer.resume();audioStage.reveal()};
 $('audio-stop').onclick=()=>{keptPage?.pause();explicitProgrammePause=true;programme.pause();if(programmeAudioToken)programme.skipClip(programmeAudioToken);audioPlayer.stop('Audio stopped.')};
@@ -3017,13 +3017,13 @@ function rememberVideoPreparation(choice:VideoPreparationPreference,value:boolea
 joinVideoAuto.onchange=()=>rememberVideoPreparation('automatic',joinVideoAuto.checked);
 streamVideoKeyOnly.onchange=()=>{
  rememberVideoPreparation('keyMomentsOnly',streamVideoKeyOnly.checked);
- keyMomentCache=undefined;viewer.recheckAutomatic();keptPage?.refresh();
+ keyMomentCache=undefined;viewer.recheckAutomatic();keptPage?.automaticAssetChanged();
 };
 streamVideoAuto.onchange=()=>{
  joinVideoAuto.checked=streamVideoAuto.checked;
  rememberVideoPreparation('automatic',streamVideoAuto.checked);
  if(streamVideoAuto.checked){viewer.releaseManualHold();startStreamWatching()}else stopWatching();
- keptPage?.refresh();
+ keptPage?.automaticAssetChanged();
 };
 // Native volumechange is queued: an earlier app-set unmute can arrive before
 // the live play promise establishes owner. Only the retained provisional grant
@@ -5377,10 +5377,9 @@ keptPage=mountKeptPage({
    return storagePreference.desired;
  },
  valid:()=>localSocialPlaybackCurrent(),localKeep:createLocalKeep(),
+ holdBackgroundMedia:()=>pictureHoldsAutomatic,
  holdBackgroundVideo:()=>liveHoldsVideo,
  automaticAsset:entry=>{
-   // Automatic copies wait during startup and refill.
-   if(pictureHoldsAutomatic)return false;
    if(entry.kind==='clip')return streamVideoAuto.checked&&(!keyMomentsOnly()||currentKeyMomentClips().has(entry.id.slice('clip:'.length)));
    if(entry.kind==='photo'||entry.kind==='image')return feedGrid.autoPictures()&&$<HTMLInputElement>('clip-pictures-auto').checked;
    return true;
