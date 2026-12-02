@@ -487,7 +487,7 @@ test('a player reservation holds new kept copies between live requests and relea
 });
 
 
-for(const situation of ['healthy lookahead','startup reserve','urgent queued fragment','reserve shrinks during metadata']){
+for(const situation of ['healthy lookahead','lookahead arrives during metadata','startup reserve','urgent queued fragment','reserve shrinks during metadata']){
  test('a waiting object only gets one piece after a verified same-link live turn ('+situation+')',async()=>{
   const live=new Set(),urgent=new Set(),progress=[];
   const f=await fixture(undefined,false,hash=>live.has(hash),hash=>urgent.has(hash));
@@ -505,7 +505,11 @@ for(const situation of ['healthy lookahead','startup reserve','urgent queued fra
    await until(f.hasAck);f.ack();await until(f.hasBlock);
    const bulk=f.reader.fetch(f.d,['b'],undefined,p=>progress.push(p.remoteVerifiedBytes));
    bulk.catch(()=>{});
-   const secondLive=begin(second),thirdLive=begin(third);
+   let secondLive,thirdLive;
+   const enqueueLookahead=()=>{secondLive=begin(second);thirdLive=begin(third);};
+   if(situation==='lookahead arrives during metadata'){
+    f.onMeta(reply=>{if(reply.hash===f.d.infoHash&&!secondLive)enqueueLookahead();});
+   }else enqueueLookahead();
    assert.deepEqual(opens(),[first.infoHash],'first live job still gets its turn');
    if(situation==='reserve shrinks during metadata'){
     f.onMeta(reply=>{
@@ -514,7 +518,7 @@ for(const situation of ['healthy lookahead','startup reserve','urgent queued fra
    }
    f.onFin(f.holdBlock);f.releaseBlock();
    await firstLive;await until(f.hasBlock);
-   const fair=situation==='healthy lookahead';
+   const fair=situation==='healthy lookahead'||situation==='lookahead arrives during metadata';
    assert.deepEqual(opens(),[first.infoHash,fair?f.d.infoHash:second.infoHash]);
    assert.deepEqual(objectPieces(pc,f.d),fair?[0]:[]);
    if(situation==='startup reserve')assert(!frames().some(frame=>frame.hash===f.d.infoHash),'startup admits no bulk control');

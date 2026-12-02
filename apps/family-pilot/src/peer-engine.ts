@@ -204,14 +204,16 @@ export function createObjectPeerEngine<T extends ObjectTrack>(options: ObjectPee
   return new Promise<T>((resolve,reject)=>{
    const pump = () => {
     if(s.active)return;
-    const ordinary=s.queue[0]?.live&&s.verifiedLiveTurn&&receiveBandwidth?.canShareBusyLink()&&!s.queue.some(job=>job.urgent?.())
-      ?s.queue.findIndex(job=>!job.live):-1;
+    const canShare=s.verifiedLiveTurn&&receiveBandwidth?.canShareBusyLink()&&!s.queue.some(job=>job.urgent?.());
+    const ordinary=canShare&&s.queue[0]?.live?s.queue.findIndex(job=>!job.live):-1;
     const next=s.queue.splice(Math.max(0,ordinary),1)[0];
     if(!next){s.verifiedLiveTurn=false;return;}
     if(!next.live)s.verifiedLiveTurn=false;
     s.active=true;
     if(next.abort)next.signal?.removeEventListener('abort',next.abort);
-    next.run(ordinary>=0);
+    // A one-request-per-peer swarm may queue its next fragment while the
+    // ordinary job has already started reading metadata.
+    next.run(!next.live&&!!canShare);
    };
    const job: QueueJob = {signal,reject,live,urgent,run:onePieceTurn=>{
     Promise.resolve().then(()=>task(onePieceTurn)).then(value=>{
