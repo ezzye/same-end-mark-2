@@ -626,7 +626,13 @@ export function createObjectPeerEngine<T extends ObjectTrack>(options: ObjectPee
      try{
       sendControl(l,{op:'META_REQ',hash:d.infoHash,req},permitted);if(rankSuppliers)measurement.attempt();observation.remote();
       ensureFetchOpen();checkResume();if(signal?.aborted)throw engineAbort();
-      await until(()=>!!info||!!metaError,l,undefined,signal,TIMEOUT,'metadata');
+      await until(()=>{
+       if(info||metaError)return true;
+       // There is no OPEN generation to retire while waiting for metadata.
+       // Release a borrowed busy slot promptly when picture needs it again.
+       if(onePieceTurn)yieldToPicture();
+       return false;
+      },l,undefined,signal,TIMEOUT,'metadata');
       checkReceive();checkResume();if(metaError)throw metaError;
      }finally{l.metas.delete(req);}
      return {info:info!,hashes:await parseInfo(info!,d)};

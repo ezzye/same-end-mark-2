@@ -9,12 +9,12 @@ const out=await build({stdin:{contents:"export * from './src/peer-engine';export
 const mod=new Module(process.cwd()+'/peer-cancel-bundle.cjs');mod.filename=process.cwd()+'/peer-cancel-bundle.cjs';mod.paths=Module._nodeModulePaths(process.cwd());mod._compile(out.outputFiles[0].text,mod.filename);
 const pause=ms=>new Promise(r=>setTimeout(r,ms));
 async function until(fn){for(let i=0;i<200;i++){if(fn())return;await pause(5)}throw Error('fixture timeout')}
-async function fixture(onDelivery, rejectFirstOpen=false,isLiveReceiveHash,isUrgentLiveReceiveHash){
+async function fixture(onDelivery, rejectFirstOpen=false,isLiveReceiveHash,isUrgentLiveReceiveHash,captureReceive){
  const pcs=[],received=[],heldBlocks=new Map();let heldAck,heldRejection,onRequest,onFin,onMeta,denyOpen=false;
  class Channel{constructor(label){this.label=label;this.readyState='open';this.bufferedAmount=0;this.ordered=true;this.maxRetransmits=null;this.maxPacketLifeTime=null;this.sent=[]}
   send(data){this.sent.push(data);
    if(onMeta&&!this.requester&&typeof data==='string'&&this.label==='control'){
-    const response=JSON.parse(data);if(response.op==='META')onMeta(response);
+    const response=JSON.parse(data);if(response.op==='META'&&onMeta(response,()=>queueMicrotask(()=>this.peer.onmessage?.({data})))===false)return;
    }
    if(rejectFirstOpen&&typeof data==='string'&&this.label==='control'){
     const {op}=JSON.parse(data);
@@ -32,7 +32,7 @@ async function fixture(onDelivery, rejectFirstOpen=false,isLiveReceiveHash,isUrg
   close(){this.readyState='closed'} }
  class PC{constructor(){this.channels=[];this.signalingState='stable';this.sctp={maxMessageSize:16384};this.closed=false;pcs.push(this)}createDataChannel(label){const c=new Channel(label);this.channels.push(c);return c}async createOffer(){return {type:'offer',sdp:'x'}}async setLocalDescription(d){this.localDescription={...d,toJSON:()=>d}}close(){this.closed=true}}
  globalThis.RTCPeerConnection=PC;
- const opts=id=>({selfId:id,roomId:'room',iceServers:[],...(id==='a'&&onDelivery?{onDelivery}:{}),...(id==='a'&&isLiveReceiveHash?{isLiveReceiveHash}:{}),...(id==='a'&&isUrgentLiveReceiveHash?{isUrgentLiveReceiveHash}:{}),...(id==='b'&&rejectFirstOpen?{canServeHash:()=>!denyOpen}:{}),pieceWindow:isLiveReceiveHash?1:4,sendSignal(){},onState(){},chatAllowed:()=>true,onChatMessage:(_id,m)=>received.push(m)});
+ const opts=id=>({selfId:id,roomId:'room',iceServers:[],...(id==='a'&&onDelivery?{onDelivery}:{}),...(id==='a'&&isLiveReceiveHash?{isLiveReceiveHash}:{}),...(id==='a'&&isUrgentLiveReceiveHash?{isUrgentLiveReceiveHash}:{}),...(id==='a'&&captureReceive?{captureReceive}:{}),...(id==='b'&&rejectFirstOpen?{canServeHash:()=>!denyOpen}:{}),pieceWindow:isLiveReceiveHash?1:4,sendSignal(){},onState(){},chatAllowed:()=>true,onChatMessage:(_id,m)=>received.push(m)});
  const reader=mod.exports.createPeerEngine(opts('a')),providers=[];
  async function connectSupplier(id){
   const supplier=mod.exports.createPeerEngine(opts(id)),start=pcs.length;
@@ -487,10 +487,16 @@ test('a player reservation holds new kept copies between live requests and relea
 });
 
 
-for(const situation of ['healthy lookahead','lookahead arrives during metadata','startup reserve','urgent queued fragment','reserve shrinks during metadata']){
+for(const situation of ['healthy lookahead','lookahead arrives during metadata','startup reserve','urgent queued fragment','reserve shrinks during metadata','reserve shrinks without a metadata reply']){
  test('a waiting object only gets one piece after a verified same-link live turn ('+situation+')',async()=>{
   const live=new Set(),urgent=new Set(),progress=[];
-  const f=await fixture(undefined,false,hash=>live.has(hash),hash=>urgent.has(hash));
+  const lostMetadata=situation==='reserve shrinks without a metadata reply';
+  let ordinaryHash,grant=1,renewals=0,lateReply;
+  const capture=hash=>{
+   const captured=grant;
+   return ()=>hash!==ordinaryHash||captured>0&&captured===grant;
+  };
+  const f=await fixture(undefined,false,hash=>live.has(hash),hash=>urgent.has(hash),capture);
   try{
    const clips=await Promise.all([251,252,253].map((n,i)=>f.writer.put({...f.d,sequence:20+i,bytes:new Uint8Array(9000).fill(n)})));
    const [first,second,third]=clips;
@@ -503,18 +509,30 @@ for(const situation of ['healthy lookahead','lookahead arrives during metadata',
    const begin=d=>{const pending=f.reader.fetch(d,['b']);pending.catch(()=>{});return pending;};
    const firstLive=begin(first);
    await until(f.hasAck);f.ack();await until(f.hasBlock);
-   const bulk=f.reader.fetch(f.d,['b'],undefined,p=>progress.push(p.remoteVerifiedBytes));
+   ordinaryHash=f.d.infoHash;
+   const keep=lostMetadata?{renewAfterWait:async()=>{renewals++;grant=2;}}:undefined;
+   const bulk=f.reader.fetch(f.d,['b'],undefined,p=>progress.push(p.remoteVerifiedBytes),undefined,undefined,keep);
    bulk.catch(()=>{});
    let secondLive,thirdLive;
    const enqueueLookahead=()=>{secondLive=begin(second);thirdLive=begin(third);};
-   if(situation==='lookahead arrives during metadata'){
-    f.onMeta(reply=>{if(reply.hash===f.d.infoHash&&!secondLive)enqueueLookahead();});
+   if(lostMetadata){
+    f.onMeta((reply,deliver)=>{
+     if(reply.hash!==ordinaryHash)return;
+     lateReply=deliver;
+     grant=0;
+     urgent.add(second.infoHash);
+     enqueueLookahead();
+     f.reader.setLiveObjectCapacity('reserved');
+     f.onMeta(undefined);
+     return false;
+    });
+   }else if(situation==='lookahead arrives during metadata'){
+    f.onMeta(reply=>{if(reply.hash===ordinaryHash&&!secondLive)enqueueLookahead();});
    }else enqueueLookahead();
    assert.deepEqual(opens(),[first.infoHash],'first live job still gets its turn');
-   if(situation==='reserve shrinks during metadata'){
-    f.onMeta(reply=>{
-     if(reply.hash===f.d.infoHash)f.reader.setLiveObjectCapacity('reserved');
-    });
+   const shrinking=situation.startsWith('reserve shrinks');
+   if(shrinking&&!lostMetadata){
+    f.onMeta(reply=>{if(reply.hash===ordinaryHash)f.reader.setLiveObjectCapacity('reserved');});
    }
    f.onFin(f.holdBlock);f.releaseBlock();
    await firstLive;await until(f.hasBlock);
@@ -522,7 +540,16 @@ for(const situation of ['healthy lookahead','lookahead arrives during metadata',
    assert.deepEqual(opens(),[first.infoHash,fair?f.d.infoHash:second.infoHash]);
    assert.deepEqual(objectPieces(pc,f.d),fair?[0]:[]);
    if(situation==='startup reserve')assert(!frames().some(frame=>frame.hash===f.d.infoHash),'startup admits no bulk control');
-   if(situation==='reserve shrinks during metadata')assert(frames().some(frame=>frame.op==='META_REQ'&&frame.hash===f.d.infoHash));
+   const metaRequests=()=>frames().filter(frame=>frame.op==='META_REQ'&&frame.hash===ordinaryHash);
+   if(shrinking)assert(metaRequests().length>0);
+   if(lostMetadata){
+    assert.equal(renewals,0);
+    assert.equal(grant,0);
+    assert.equal(metaRequests().length,1);
+    lateReply();
+    await pause(25);
+    assert.deepEqual(opens(),[first.infoHash,second.infoHash],'the abandoned reply cannot open an object under a revoked grant');
+   }
    if(fair){
     f.releaseBlock();await until(f.hasBlock);
     assert.equal(opens().at(-1),second.infoHash,'one bulk piece then the next queued live fragment');
@@ -533,6 +560,12 @@ for(const situation of ['healthy lookahead','lookahead arrives during metadata',
    f.onFin(undefined);f.releaseBlock();
    await Promise.all([secondLive,thirdLive]);
    assert.deepEqual(await bulk,f.bytes);
+   if(lostMetadata){
+    assert.equal(renewals,1);
+    const [abandoned,current]=metaRequests();
+    assert.equal(metaRequests().length,2);
+    assert.notEqual(abandoned.req,current.req,'resumption reads fresh metadata under the renewed grant');
+   }
    assert.deepEqual(objectPieces(pc,f.d),[0,1,2,3],'the next turn reuses the already verified piece');
    assert.equal(pc.closed,false);
   }finally{f.close();}
