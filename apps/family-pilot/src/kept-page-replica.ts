@@ -242,7 +242,7 @@ export function createKeptPageReplica(o:Options) {
         const next=await ask(peer,h,t,i,signal);
         if(!validDescriptor(next.d,i)||next.size!==size||next.d.infoHash!==d.infoHash||
           next.d.sha256!==d.sha256||next.d.lengthBytes!==d.lengthBytes)throw Error('Kept object changed');
-      });
+      },t.kind==='manifest'&&i===0?true:undefined);
       signal.throwIfAborted();
       if(!canPull(peer,h,t))throw Error('Page transfer stopped');
       const bytes=unseal(received,scope);

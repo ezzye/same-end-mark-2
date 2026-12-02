@@ -3,15 +3,19 @@ import assert from 'node:assert/strict';
 import {build} from 'esbuild';
 import Module from 'node:module';
 import {webcrypto} from 'node:crypto';
+import {pageContentHash,pageRoomId,signPageManifest,verifyPageManifest} from '../page-manifest.mjs';
 if(!globalThis.crypto)globalThis.crypto=webcrypto;
 const out=await build({stdin:{contents:"export * from './src/peer-engine';export {markClipReconnect,isClipResumableError,markAudioSafetyHold} from './src/audio-safety-cancellation';",resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'cjs',write:false});
 const mod=new Module(process.cwd()+'/peer-cancel-bundle.cjs');mod.filename=process.cwd()+'/peer-cancel-bundle.cjs';mod.paths=Module._nodeModulePaths(process.cwd());mod._compile(out.outputFiles[0].text,mod.filename);
 const pause=ms=>new Promise(r=>setTimeout(r,ms));
 async function until(fn){for(let i=0;i<200;i++){if(fn())return;await pause(5)}throw Error('fixture timeout')}
 async function fixture(onDelivery, rejectFirstOpen=false, isLiveReceiveHash){
- const pcs=[],received=[];let heldAck,heldRejection,onRequest,onFin,holdBlock=false,heldBlock=[],denyOpen=false;
+ const pcs=[],received=[];let heldAck,heldRejection,onRequest,onFin,onMeta,holdBlock=false,heldBlock=[],denyOpen=false;
  class Channel{constructor(label){this.label=label;this.readyState='open';this.bufferedAmount=0;this.ordered=true;this.maxRetransmits=null;this.maxPacketLifeTime=null;this.sent=[]}
   send(data){this.sent.push(data);
+   if(onMeta&&!this.requester&&typeof data==='string'&&this.label==='control'){
+    const response=JSON.parse(data);if(response.op==='META')onMeta(response);
+   }
    if(rejectFirstOpen&&typeof data==='string'&&this.label==='control'){
     const {op}=JSON.parse(data);
     if(this.requester&&op==='OPEN'&&!heldRejection)denyOpen=true;
@@ -20,18 +24,108 @@ async function fixture(onDelivery, rejectFirstOpen=false, isLiveReceiveHash){
      return;
     }
    }
-   if(holdBlock&&!this.requester&&this.label==='slot-0'&&data instanceof Uint8Array&&(heldBlock.length||data[4]===0&&data[9]===7)){heldBlock.push(()=>queueMicrotask(()=>this.peer.onmessage?.({data:data.slice().buffer})));return}if(this.label==='slot-0'&&this.requester&&data instanceof Uint8Array&&data[4]===1)onFin?.();if(this.label==='slot-0' && this.requester && data instanceof Uint8Array && data[4]===0 && data[9]===6)onRequest?.();if(typeof data==='string'&&this.label==='control'&&JSON.parse(data).op==='OPEN_ACK'&&!heldAck){heldAck=()=>this.peer.onmessage?.({data});return}queueMicrotask(()=>this.peer.onmessage?.({data:typeof data==='string'?data:data.slice().buffer}))}
+   if(holdBlock&&this.supplier==='b'&&!this.requester&&this.label==='slot-0'&&data instanceof Uint8Array&&(heldBlock.length||data[4]===0&&data[9]===7)){heldBlock.push(()=>queueMicrotask(()=>this.peer.onmessage?.({data:data.slice().buffer})));return}if(this.label==='slot-0'&&this.requester&&data instanceof Uint8Array&&data[4]===1)onFin?.();if(this.label==='slot-0' && this.requester && data instanceof Uint8Array && data[4]===0 && data[9]===6)onRequest?.();if(typeof data==='string'&&this.label==='control'&&JSON.parse(data).op==='OPEN_ACK'&&!heldAck){heldAck=()=>this.peer.onmessage?.({data});return}queueMicrotask(()=>this.peer.onmessage?.({data:typeof data==='string'?data:data.slice().buffer}))}
   close(){this.readyState='closed'} }
  class PC{constructor(){this.channels=[];this.signalingState='stable';this.sctp={maxMessageSize:16384};this.closed=false;pcs.push(this)}createDataChannel(label){const c=new Channel(label);this.channels.push(c);return c}async createOffer(){return {type:'offer',sdp:'x'}}async setLocalDescription(d){this.localDescription={...d,toJSON:()=>d}}close(){this.closed=true}}
  globalThis.RTCPeerConnection=PC;
  const opts=id=>({selfId:id,roomId:'room',iceServers:[],...(id==='a'&&onDelivery?{onDelivery}:{}),...(id==='a'&&isLiveReceiveHash?{isLiveReceiveHash}:{}),...(id==='b'&&rejectFirstOpen?{canServeHash:()=>!denyOpen}:{}),pieceWindow:isLiveReceiveHash?1:4,sendSignal(){},onState(){},chatAllowed:()=>true,onChatMessage:(_id,m)=>received.push(m)});
- const reader=mod.exports.createPeerEngine(opts('a')),writer=mod.exports.createPeerEngine(opts('b'));
- await writer.connect('a',false);await reader.connect('b',true);
- for(const c of pcs[1].channels){c.requester=true;const remote=new Channel(c.label);c.peer=remote;remote.peer=c;pcs[0].channels.push(remote);pcs[0].ondatachannel({channel:remote})}
+ const reader=mod.exports.createPeerEngine(opts('a')),providers=[];
+ async function connectSupplier(id){
+  const supplier=mod.exports.createPeerEngine(opts(id)),start=pcs.length;
+  providers.push(supplier);
+  await supplier.connect('a',false);await reader.connect(id,true);
+  const [remotePC,localPC]=pcs.slice(start);
+  for(const c of localPC.channels){c.requester=true;const remote=new Channel(c.label);remote.supplier=id;c.peer=remote;remote.peer=c;remotePC.channels.push(remote);remotePC.ondatachannel({channel:remote})}
+  return {supplier,localPC};
+ }
+ const {supplier:writer}=await connectSupplier('b');
  const bytes=new Uint8Array(50000).map((_,i)=>i%251);
  const d=await writer.put({kind:'media',track:'muxed',sequence:1,mediaStartMs:0,durationMs:1,mime:'video/mp4',codecConfigId:'x',bytes});
- return {reader,writer,pcs,d,bytes,received,ack:()=>heldAck?.(),hasAck:()=>!!heldAck,hasRejection:()=>!!heldRejection,rejectOpen:()=>heldRejection?.(),onRequest:fn=>{onRequest=fn},onFin:fn=>{onFin=fn},holdBlock:()=>{holdBlock=true},hasBlock:()=>heldBlock.length>0,releaseBlock:()=>{holdBlock=false;for(const deliver of heldBlock.splice(0))deliver();},close(){reader.close();writer.close()}};
+ return {reader,writer,pcs,d,bytes,received,connectSupplier,ack:()=>heldAck?.(),hasAck:()=>!!heldAck,hasRejection:()=>!!heldRejection,rejectOpen:()=>heldRejection?.(),onRequest:fn=>{onRequest=fn},onFin:fn=>{onFin=fn},onMeta:fn=>{onMeta=fn},holdBlock:()=>{holdBlock=true},hasBlock:()=>heldBlock.length>0,releaseBlock:()=>{holdBlock=false;for(const deliver of heldBlock.splice(0))deliver();},close(){reader.close();for(const provider of providers)provider.close()}};
 }
+
+test('a single-piece signed index may use an idle relay while its own link and other objects wait behind live',async()=>{
+ const live=new Set();
+ const f=await fixture(undefined,false,hash=>live.has(hash));
+ try {
+  const {supplier:relay,localPC}=await f.connectSupplier('c');
+  const identity=await crypto.subtle.generateKey('Ed25519',true,['sign','verify']);
+  const source=Buffer.from(await crypto.subtle.exportKey('raw',identity.publicKey)).toString('base64url');
+  const roomId=await pageRoomId(source),story=await pageContentHash(Uint8Array.of(7)),asset=await pageContentHash(Uint8Array.of(8));
+  const manifest=await signPageManifest({roomId,revision:1,previousHash:null,
+    entries:[{id:'photo',kind:'photo',hash:story,kept:false,sessionId:null,assets:[asset]}]},identity.privateKey);
+  const pageBytes=new TextEncoder().encode(JSON.stringify(manifest));
+  assert(pageBytes.length<1024,'Only the signed manifest is fetched in this diagnostic');
+  const kept=(bytes)=>({...f.d,sequence:0,kind:'init',mime:'application/octet-stream',codecConfigId:'kept/1',bytes});
+  const index=await relay.put(kept(pageBytes));
+  const updated=await signPageManifest({roomId,revision:2,previousHash:manifest.hash,entries:manifest.entries},identity.privateKey);
+  const updateBytes=new TextEncoder().encode(JSON.stringify(updated));
+  const onLiveLink=await f.writer.put(kept(updateBytes));
+  const oversizedBytes=new Uint8Array(4097).fill(248),ordinaryBytes=Uint8Array.of(10,9,8);
+  const oversized=await relay.put(kept(oversizedBytes)),ordinary=await relay.put(kept(ordinaryBytes));
+  const first=await f.writer.put({...f.d,sequence:2,bytes:new Uint8Array(9000).fill(252)});
+  const second=await f.writer.put({...f.d,sequence:3,bytes:new Uint8Array(9000).fill(253)});
+  live.add(first.infoHash);live.add(second.infoHash);
+
+  f.holdBlock();
+  const picture=f.reader.fetch(first,['b']);picture.catch(()=>{});
+  await until(f.hasAck);f.ack();await until(f.hasBlock);
+  const morePicture=f.reader.fetch(second,['b']);morePicture.catch(()=>{});
+  const expected=(d,id)=>f.reader.fetch(d,[id],undefined,undefined,undefined,undefined,undefined,true);
+  const page=expected(index,'c');page.catch(()=>{});
+  const same=expected(onLiveLink,'b'),large=expected(oversized,'c'),photo=f.reader.fetch(ordinary,['c']);
+  for(const pending of [same,large,photo])pending.catch(()=>{});
+  assert(f.reader.sendChat('c','independent retained-page control stays available'));
+  await until(()=>f.received.includes('independent retained-page control stays available'));
+  const requests=(peer,d)=>peer.channels.find(c=>c.label==='control').sent.map(JSON.parse).filter(m=>m.hash===d.infoHash);
+  const received=await page;
+  assert.deepEqual(received,pageBytes);
+  assert(await verifyPageManifest(JSON.parse(new TextDecoder().decode(received)),source));
+  assert(requests(localPC,index).some(m=>m.op==='OPEN'));
+  assert.deepEqual(requests(f.pcs[1],onLiveLink),[],'the same link stays behind its live request');
+  assert.deepEqual(requests(localPC,oversized),[],'an index over the explicit 4 KiB cap keeps the general hold');
+  assert.deepEqual(requests(localPC,ordinary),[],'an ordinary photo keeps the general hold');
+
+  f.onFin(f.holdBlock);
+  f.releaseBlock();await picture;await until(f.hasBlock);
+  assert.deepEqual(requests(f.pcs[1],onLiveLink),[],'the queued second live job also goes first');
+  f.onFin(undefined);f.releaseBlock();await morePicture;
+  assert.deepEqual(await same,updateBytes);
+  assert.deepEqual(await large,oversizedBytes);
+  assert.deepEqual(await photo,ordinaryBytes);
+ }finally{f.close()}
+});
+
+test('a signed picture job arriving during manifest META opens first and the same grant reuses validated META',async()=>{
+ let live;
+ const f=await fixture(undefined,false,hash=>hash===live);
+ try {
+  const keys=await crypto.subtle.generateKey('Ed25519',true,['sign','verify']);
+  const source=Buffer.from(await crypto.subtle.exportKey('raw',keys.publicKey)).toString('base64url');
+  const roomId=await pageRoomId(source);
+  const manifest=await signPageManifest({roomId,revision:1,previousHash:null,entries:[]},keys.privateKey);
+  const bytes=new TextEncoder().encode(JSON.stringify(manifest));
+  const index=await f.writer.put({...f.d,sequence:0,kind:'init',mime:'application/octet-stream',codecConfigId:'kept/1',bytes});
+  const video=await f.writer.put({...f.d,sequence:2,bytes:new Uint8Array(9000).fill(253)});
+  live=video.infoHash;
+  let picture;
+  f.onMeta(reply=>{
+   if(reply.hash!==index.infoHash||picture)return;
+   // Queue actual signed video ahead before the original META response is delivered.
+   picture=f.reader.fetch(video,['b']);picture.catch(()=>{});
+  });
+  const request=f.reader.fetch(index,['b'],undefined,undefined,undefined,undefined,undefined,true);request.catch(()=>{});
+  await until(f.hasAck);
+  const frames=()=>f.pcs[1].channels.find(c=>c.label==='control').sent.map(JSON.parse);
+  const opens=()=>frames().filter(m=>m.op==='OPEN').map(m=>m.hash);
+  assert.deepEqual(opens(),[video.infoHash],'new live work still opens first on the same path');
+  f.ack();await picture;
+  const stored=await request;
+  assert(await verifyPageManifest(JSON.parse(new TextDecoder().decode(stored)),source));
+  assert.deepEqual(opens(),[video.infoHash,index.infoHash]);
+  assert.equal(frames().filter(m=>m.op==='META_REQ'&&m.hash===index.infoHash).length,1,'the adopted revision did not restart META');
+ }finally{f.close()}
+});
 for(const withClipLease of [false,true])test(`live picture pauses the same-link ${withClipLease?'selected clip':'kept object'} and it resumes from saved pieces during the cast`,async()=>{
  let liveHash;
  const observations=[];

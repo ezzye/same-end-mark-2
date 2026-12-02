@@ -72,7 +72,7 @@ export interface PeerEngine {
   handleSignal(peerId: string, data: unknown): Promise<void>;
   put(input: MediaInput): Promise<ObjectDescriptor>;
   fetch(descriptor: ObjectDescriptor, suppliers: string[], signal?: AbortSignal, onProgress?: (progress:ObjectFetchProgress)=>void, resume?:ObjectResumeLease,
-    onVerifiedRemote?: (current:()=>boolean)=>void, renewAfterWait?:()=>Promise<void>): Promise<Uint8Array>;
+    onVerifiedRemote?: (current:()=>boolean)=>void, renewAfterWait?:()=>Promise<void>, expectedKeptManifest?:true): Promise<Uint8Array>;
   /** Monotonic link time excluding deliberate live priority waits. */
   bulkClock?:()=>number;
   /** Resolves when already-started piece digest work has actually settled. */

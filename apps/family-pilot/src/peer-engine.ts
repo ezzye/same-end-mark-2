@@ -41,7 +41,7 @@ export interface ObjectPeerEngine<T extends ObjectTrack> {
  liveCompact(peerId:string):boolean;
  handleSignal(peerId: string, data: unknown): Promise<void>;
  put(input: WireInput<T>): Promise<WireDescriptor<T>>;
- fetch(descriptor: WireDescriptor<T>, suppliers: string[], signal?: AbortSignal, onProgress?: (progress:ObjectFetchProgress)=>void, resume?:ObjectResumeLease, onVerifiedRemote?: (current:()=>boolean)=>void, renewAfterWait?:()=>Promise<void>): Promise<Uint8Array>;
+ fetch(descriptor: WireDescriptor<T>, suppliers: string[], signal?: AbortSignal, onProgress?: (progress:ObjectFetchProgress)=>void, resume?:ObjectResumeLease, onVerifiedRemote?: (current:()=>boolean)=>void, renewAfterWait?:()=>Promise<void>, expectedKeptManifest?:true): Promise<Uint8Array>;
  bulkClock?:()=>number;
  whenDigestsSettled():Promise<void>;
  has(infoHash: string): boolean;
@@ -564,10 +564,16 @@ export function createObjectPeerEngine<T extends ObjectTrack>(options: ObjectPee
   },
   async put(input){trace('put-start',{seq:input.sequence,bytes:input.bytes.length});if(closed)throw Error('engine closed');const bytes=new Uint8Array(input.bytes);if(!bytes.length||bytes.length>maxObject)throw Error('object too large or empty');const {info,hashes}=await getInfo(bytes);ensureOpen();const descriptor: WireDescriptor<T>={kind:input.kind,track:input.track,sequence:input.sequence,mediaStartMs:input.mediaStartMs,durationMs:input.durationMs,mime:input.mime,codecConfigId:input.codecConfigId,lengthBytes:bytes.length,infoHash:hex(await digest('SHA-1',info)),sha256:hex(await digest('SHA-256',bytes))};ensureOpen();validateDescriptor(descriptor);store({bytes,info,hashes,descriptor:Object.freeze({...descriptor}),touched:Date.now()});ensureOpen();trace('put-end',{seq:input.sequence,bytes:bytes.length});return Object.freeze(descriptor);},
   bulkClock:receiveBandwidth?.clock,
-  async fetch(d,suppliers,signal,onProgress,resume,onVerifiedRemote,renewAfterWait){trace('fetch-start',{seq:d.sequence,bytes:d.lengthBytes});const reconnecting=()=>reconnectClosing&&!!signal?.aborted&&isClipReconnect(signal);const ensureFetchOpen=()=>{if(closed&&reconnecting())throw engineAbort();ensureOpen()};const checkResume=()=>{if(resume&&!signal?.aborted&&!resume.alive())throw Error('clip resume invalidated')};ensureFetchOpen();checkResume();validateDescriptor(d);if(signal?.aborted)throw engineAbort();const observation=delivery.start(d.lengthBytes);
+  async fetch(d,suppliers,signal,onProgress,resume,onVerifiedRemote,renewAfterWait,expectedKeptManifest){trace('fetch-start',{seq:d.sequence,bytes:d.lengthBytes});const reconnecting=()=>reconnectClosing&&!!signal?.aborted&&isClipReconnect(signal);const ensureFetchOpen=()=>{if(closed&&reconnecting())throw engineAbort();ensureOpen()};const checkResume=()=>{if(resume&&!signal?.aborted&&!resume.alive())throw Error('clip resume invalidated')};ensureFetchOpen();checkResume();validateDescriptor(d);if(signal?.aborted)throw engineAbort();const observation=delivery.start(d.lengthBytes);
    const live=!!receiveBandwidth&&options.isLiveReceiveHash?.(d.infoHash)===true;
+   // The caller has already confirmed the expected signed room head. A
+   // one-piece index can use an idle receive path without borrowing a live
+   // job's slot on that peer or raising its own sender priority.
+   const smallManifest=expectedKeptManifest===true&&track==='muxed'&&suppliers.length===1&&d.kind==='init'&&d.sequence===0&&
+    d.mime==='application/octet-stream'&&d.codecConfigId==='kept/1'&&d.lengthBytes<=4096;
+   const waitingForOtherLive=()=>!smallManifest&&receiveBandwidth?.needed();
    let checkpoint:BulkCheckpoint|undefined;
-   const shouldYieldBulk=(slot:Slot)=>!live&&(receiveBandwidth?.needed()||slot.queue.some(job=>job.live));
+   const shouldYieldBulk=(slot:Slot)=>!live&&(waitingForOtherLive()||slot.queue.some(job=>job.live));
    const yieldBulk=(slot:Slot,preserve?:PreservePieces)=>{
     if(!receiveBandwidth||!shouldYieldBulk(slot))return;
     if(preserve&&!resume){checkpoint??=receiveBandwidth.checkpoint();preserve(checkpoint.put);}
@@ -585,10 +591,30 @@ export function createObjectPeerEngine<T extends ObjectTrack>(options: ObjectPee
    for(const id of ordered){const l=links.get(id),slot=l?.slots[options.selfId<id?0:1];(l&&!l.closed&&l.control?.readyState==='open'&&slot?.channel?.readyState==='open'?ready:waiting).push(id);}
    if(live&&ready.length)releaseLive=receiveBandwidth?.beginLive();
    const ranked=rankSuppliers?supplierSelection.order(ready.map(id=>{const link=links.get(id)!;const slot=link.slots[options.selfId<id?0:1];return {link,queued:slot.queue.length+(slot.active?1:0)}}),d.lengthBytes).map(link=>ready.find(id=>links.get(id)===link)!):ready;
-   let remoteAttempts=0;let last: Error=new PeerFetchUnavailable('no supplier available');for(const id of [...ranked,...waiting]){ensureFetchOpen();checkResume();if(signal?.aborted)throw engineAbort();const l=links.get(id);if(!l||l.closed)continue;const pathEpoch=l.pathEpoch,pathPair=selectedPairKey(l.pathMonitor);remoteAttempts++;const slotIndex=options.selfId<id?0:1,s=l.slots[slotIndex],measurement=supplierSelection.begin(l);let measureStart=0,firstPiece=NaN,measuredBytes=0;const task=async()=>{yieldBulk(s);const receivePermit=options.captureReceive?.(d.infoHash,id);const permitted=()=>!options.captureReceive||!!receivePermit&&receivePermit();const checkReceive=()=>{if(!permitted())throw Error('object authorization revoked')};checkReceive();await until(()=>l.control?.readyState==='open'&&s.channel?.readyState==='open',l,undefined,signal,TIMEOUT,'channels');checkReceive();checkResume();
+   let remoteAttempts=0;let last: Error=new PeerFetchUnavailable('no supplier available');for(const id of [...ranked,...waiting]){ensureFetchOpen();checkResume();if(signal?.aborted)throw engineAbort();const l=links.get(id);if(!l||l.closed)continue;const pathEpoch=l.pathEpoch,pathPair=selectedPairKey(l.pathMonitor);remoteAttempts++;const slotIndex=options.selfId<id?0:1,s=l.slots[slotIndex],measurement=supplierSelection.begin(l);let measureStart=0,firstPiece=NaN,measuredBytes=0;
+   let manifestMeta:{info:Uint8Array;hashes:Uint8Array}|undefined;
+   const task=async()=>{yieldBulk(s);const receivePermit=options.captureReceive?.(d.infoHash,id);const permitted=()=>!options.captureReceive||!!receivePermit&&receivePermit();const checkReceive=()=>{if(!permitted())throw Error('object authorization revoked')};checkReceive();await until(()=>l.control?.readyState==='open'&&s.channel?.readyState==='open',l,undefined,signal,TIMEOUT,'channels');checkReceive();checkResume();
     if(live&&!releaseLive)releaseLive=receiveBandwidth?.beginLive();
     yieldBulk(s);
-    measureStart=performance.now();const req=crypto.randomUUID();let info: Uint8Array|undefined,metaError: Error|undefined; l.metas.set(req,{resolve:v=>{info=v},reject:e=>{metaError=e}}); try{sendControl(l,{op:'META_REQ',hash:d.infoHash,req},permitted);if(rankSuppliers)measurement.attempt();observation.remote();ensureFetchOpen();checkResume();if(signal?.aborted)throw engineAbort();await until(()=>!!info||!!metaError,l,undefined,signal,TIMEOUT,'metadata');checkReceive();checkResume();if(metaError)throw metaError;}finally{l.metas.delete(req);}const hashes=await parseInfo(info!,d);checkReceive();ensureFetchOpen();checkResume();if(signal?.aborted)throw engineAbort();
+    measureStart=performance.now();
+    const readMeta=async()=>{
+     const req=crypto.randomUUID();let info:Uint8Array|undefined,metaError:Error|undefined;
+     l.metas.set(req,{resolve:v=>{info=v},reject:e=>{metaError=e}});
+     try{
+      sendControl(l,{op:'META_REQ',hash:d.infoHash,req},permitted);if(rankSuppliers)measurement.attempt();observation.remote();
+      ensureFetchOpen();checkResume();if(signal?.aborted)throw engineAbort();
+      await until(()=>!!info||!!metaError,l,undefined,signal,TIMEOUT,'metadata');
+      checkReceive();checkResume();if(metaError)throw metaError;
+     }finally{l.metas.delete(req);}
+     return {info:info!,hashes:await parseInfo(info!,d)};
+    };
+    const meta=manifestMeta??await readMeta();
+    checkReceive();ensureFetchOpen();checkResume();if(signal?.aborted)throw engineAbort();
+    // If this same receive slot yields after validated META, keep only the
+    // digest-checked metadata for this grant, descriptor and link. OPEN and
+    // every byte still follow the existing authorization and integrity checks.
+    if(smallManifest)manifestMeta=meta;
+    const {info,hashes}=meta;
     yieldBulk(s);
     const initial = new Map<number, Uint8Array>();
     const beforeSeeds = verifiedBytes;
@@ -685,7 +711,7 @@ export function createObjectPeerEngine<T extends ObjectTrack>(options: ObjectPee
      stop(id,'cancel cleanup failed',l,t.failed);
     }else if(e instanceof PeerFetchUnavailable&&!t.ack&&t.failed===e){retire(s,t);}else{const cause=e instanceof Error?e:Error(String(e));failure(t,cause);stop(id,'transfer failed',l,cause);}throw e;}};
     for(;;){
-     if(!live&&receiveBandwidth?.needed()){
+     if(!live&&receiveBandwidth&&waitingForOtherLive()){
       parked();await receiveBandwidth.waitForHeadroom(signal);
      }
      ensureFetchOpen();checkResume();if(signal?.aborted)throw engineAbort();
@@ -694,7 +720,7 @@ export function createObjectPeerEngine<T extends ObjectTrack>(options: ObjectPee
       if(needsRenewal&&renewAfterWait){
        await renewAfterWait();
        needsRenewal=false;
-       if(receiveBandwidth?.needed())continue;
+       if(waitingForOtherLive())continue;
       }
       return await enqueue(s,task,signal,live);
      }catch(e){if(e===bulkYield){parked();continue;}if(e instanceof PartialSupplierUnresponsive)throw e;if(rankSuppliers&&!signal?.aborted&&!l.closed&&links.get(id)===l&&e instanceof PeerFetchUnavailable)measurement.failure();if(resume&&!isEngineAbort(e)&&!(e instanceof PeerFetchUnavailable))resume.invalidate?.();if(!isEngineAbort(e)||(l.closed&&!(reconnecting()&&l.closeCause===reconnectShutdown))||(s.transfer?.failed&&!(reconnecting()&&s.transfer.failed===reconnectShutdown)))independentFailure=true;ensureFetchOpen();checkResume();if(signal?.aborted)throw engineAbort();last=e as Error;if(!(e instanceof PeerFetchUnavailable)&&fatalFetchError===undefined)fatalFetchError=e;break;}
