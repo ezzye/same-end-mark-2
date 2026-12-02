@@ -7,7 +7,7 @@ import {join} from 'node:path';
 import {chromium} from 'playwright';
 import {createControlServer} from '../server.mjs';
 import {freshInvitation} from './fresh-invitation-browser.mjs';
-import {clickChatPost} from './test-nickname.mjs';
+import {chooseTestNickname,clickChatPost} from './test-nickname.mjs';
 
 const output = process.env.ENTRY_REPORT;
 const source = process.env.EXPECTED_RELEASE;
@@ -32,9 +32,16 @@ async function visit(href, existingContext) {
   return page;
 }
 async function sharePost(page, text) {
+  const who = page === host ? 'owner' : 'member';
+  stage = who + ' composes a post';
+  await chooseTestNickname(page);
   await page.locator('#chat-text').fill(text);
-  await clickChatPost(page);
+  stage = who + ' sends the post';
+  await page.locator('#chat-send').click();
   const row = page.locator('#room-timeline li').filter({has:page.getByText(text,{exact:true})}).first();
+  stage = who + ' reads their posted text';
+  await row.waitFor({state:'visible'});
+  stage = who + ' opens Share on the post';
   await row.getByRole('button',{name:'Share',exact:true}).click();
   const dialog = page.locator('dialog.selected-share[open]');
   const caption = dialog.locator('[data-share-caption]');
@@ -78,6 +85,8 @@ try {
   roomId = fragment.get('go')?.split('.')[0];
   const member = await visit(initial);
   await inRoom(member);
+  stage = 'owner and invited member connect';
+  await Promise.all([host,member].map(page => page.waitForFunction(() => /[1-9]\d* chat connection/.test(document.querySelector('#chat-status')?.textContent || ''))));
   stage = 'owner post invitation';
   const invitation = await sharePost(host, 'Generated post from the room owner.');
   const recipient = await visit(invitation);
@@ -120,11 +129,22 @@ try {
 } catch(error) {
   if(!source) report.localState = await Promise.all(peers.map(page => page.evaluate(() => ({
     view:document.body.dataset.view,
+    chat:document.querySelector('#chat-status')?.textContent,
+    people:document.querySelector('#room-people')?.textContent,
+    sendEnabled:!document.querySelector('#chat-send')?.disabled,
+    messageCount:document.querySelectorAll('#room-timeline li').length,
+    privateRoom:document.body.classList.contains('room-private'),
+    share:[...document.querySelectorAll('#room-timeline button')].filter(button=>button.textContent?.trim()==='Share').map(button=>({
+      action:button.dataset.action,label:button.getAttribute('aria-label'),hidden:button.hidden,disabled:button.disabled,
+      width:button.getBoundingClientRect().width,display:getComputedStyle(button).display,
+      row:button.closest('li')?.dataset.entryType
+    })),
     tuneIn:document.querySelector('#tune-in')?.dataset.state,
     cards:[...document.querySelectorAll('#directory-rooms .directory-room-card')].map(c => ({title:c.querySelector('h3')?.textContent,buttons:[...c.querySelectorAll('button')].map(b=>b.textContent)})),
     status:document.querySelector('#directory-status')?.textContent
   })).catch(()=>({closed:true}))));
   report.failure = {stage,message:String(error.message).split('\n')[0].replace(/https?:\/\/\S+/g,'[URL]').replace(/[\w-]{22,}/g,'[value]').slice(0,180)};
+  if(!source)report.failure.detail=String(error.message).replace(/\u001b\[[\d;]*m/g,'').split('\n').slice(1,13).join(' ').replace(/https?:\/\/\S+/g,'[URL]').replace(/[\w-]{22,}/g,'[value]').slice(0,850);
 } finally {
   for(const page of peers.toReversed()) {
     const leave = page.locator('#leave');

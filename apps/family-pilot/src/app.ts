@@ -326,7 +326,8 @@ function setExportConsent(allowed:boolean){
  if(next!==consent.checked){consent.checked=next;consent.dispatchEvent?.(new Event('change',{bubbles:true}))}
 }
 function applyRoomAccess(value:unknown,owner:boolean){
- roomSharingUnlocked=!!value&&typeof value==='object'&&(value as {unlocked?:unknown}).unlocked===true;
+ // The undertaking is irreversible for this room. A delayed welcome or membership refresh may still show it as private.
+ if(value&&typeof value==='object'&&(value as {unlocked?:unknown}).unlocked===true)roomSharingUnlocked=true;
  document.body?.classList?.toggle?.('room-private',!roomSharingAllowed());
  if(owner)setExportConsent(roomSharingAllowed());
  if(!roomSharingAllowed()){
@@ -3687,6 +3688,7 @@ async function connectRoom(info:RoomConnectionInfo,newRole:'host'|'viewer',forwa
     earlyDescription?.ready();
     if(newRole==='host'&&earlyDescription){const relay=earlyDescription;putEarlyDescription=card=>relay.put(card);const latest=clips.list().filter(card=>card.sourceKey===sourceKey).sort((a,b)=>b.issuedAtMs-a.issuedAtMs)[0];if(latest)relay.put(latest)}
     if(newRole==='host'&&roomProfile===CHAT_ROOM_PROFILE){chatRoomExpiresAt=m.expiresAtMs;chatRoomDeadlineMono=Math.min(info.expectedDeadlineMono??Infinity,performance.now()+Math.max(0,m.expiresAtMs-Date.now()));}
+    applyRoomAccess(m.roomAccess,newRole==='host');
     joined=true;if(newRole==='host'&&info.newListing)resetUndertakings();if(newRole==='host'&&config.roomSharing===1)hostSharing.connect(info.roomId,activeSocket);if(newRole==='host')void hostRoomAccess.connect({roomId:info.roomId,hostToken:info.token},info.newListing?.listed,info.pageTitle,info.newListing?.askFirst,info.newListing?.cover,info.newListing?.undertaking);joinedRoom=roomProfile===CHAT_ROOM_PROFILE?{roomId,sourceKey}:undefined;if(joinedRoom){socialPlaybackAuthority.begin(roomId,sourceKey,m.expiresAtMs);viewingRoomUntil=m.expiresAtMs;beginDurableViewing(m.expiresAtMs,info.renewingPage===true)}
     if(joinedRoom){
      const updatedPositions=new Map<string,RoomTextCopy>();
@@ -3729,7 +3731,6 @@ async function connectRoom(info:RoomConnectionInfo,newRole:'host'|'viewer',forwa
      bindingTimer=setTimeout(retryBinding,1200);sessionSignal.addEventListener('abort',()=>{if(bindingTimer!==undefined)clearTimeout(bindingTimer)},{once:true});
     }
     if(info.page)setPageConnection(info.page);
-    applyRoomAccess(m.roomAccess,newRole==='host');
     const savedTitle=applyRoomTitle(m.roomTitle);
     const fallbackTitle=info.pageTitle&&!isPlaceholderName(info.pageTitle)?info.pageTitle:'';
     if(!savedTitle&&fallbackTitle)setUnifiedRoomName(fallbackTitle);

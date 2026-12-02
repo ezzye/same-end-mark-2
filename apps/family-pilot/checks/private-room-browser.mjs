@@ -179,7 +179,7 @@ try {
     await form.locator('[name=listed]').check();
     await host.locator('#directory-save').click();
     listed = true;
-    await host.waitForFunction(() => document.querySelector('#room-visibility')?.textContent === 'Listed on the homepage');
+    await host.locator('#room-visibility', {hasText:'Listed · people ask to follow'}).waitFor({state:'visible'});
     assert.equal(await directoryHasRoom(), true);
     receipt.checks.listingOptIn = true;
     await host.locator('#directory-unlist').click();
