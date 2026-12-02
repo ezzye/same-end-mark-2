@@ -119,9 +119,9 @@ function safeFailure(error) {
     ? message.slice(0,150) : error?.name || 'Error';
 }
 
-async function finishClose(label,close) {
+async function finishClose(label,close,ms=10000) {
   const timeout = Promise.withResolvers();
-  const timer = setTimeout(()=>timeout.reject(new Error(label+' did not close')),10_000);
+  const timer = setTimeout(()=>timeout.reject(new Error(label+' did not close')),ms);
   try {
     await Promise.race([close(),timeout.promise]);
   } finally {
@@ -216,7 +216,7 @@ try {
   await host.locator('#room-controls > summary').click();
 
   const invited = await newGuest();
-  await invited.goto(invitation.href);
+  await invited.goto(await freshInvitation(host));
   await invited.locator('#chat-send').waitFor(eventually);
   await invited.waitForFunction(()=>/\d+ chat connection/.test(document.querySelector('#chat-status')?.textContent||''));
   assert.ok(await notice.isHidden(),'The private invitation does not file a request');
@@ -340,6 +340,7 @@ try {
   assert.ok(await refused.locator('#session-panel').isHidden());
   report.checked.push('A second visitor reopened Home and saw the decline without an entry button. The owner notice disappeared at zero.');
 
+  if (process.argv.includes('--held')) {
   begin('accepted follower returns while a guest keeps the page and the owner is away');
   const keeper = await newGuest();
   begin('keeper opens a fresh invitation');
@@ -353,10 +354,14 @@ try {
   admitted = await makePage(admittedContext);
   await admitted.locator('#se-tabs [data-tab=home]').click();
   const awayCard = admitted.locator('#directory-rooms .directory-room-card').filter({has:admitted.getByRole('heading',{name:title,exact:true})});
-  await awayCard.getByText('Away',{exact:true}).waitFor(eventually);
+  // A kept page remains available rather than being labelled Away.
+  await awayCard.getByText(/1 person in the room/).waitFor(eventually);
+  report.followReturnTraffic=[];
+  admitted.on('response',async response=>{try{const u=new URL(response.url());if(!['/api/directory','/api/page'].includes(u.pathname))return;const request=response.request();const body=request.method()==='POST'?request.postDataJSON():{};const data=await response.json();report.followReturnTraffic.push({path:u.pathname,action:body?.action,http:response.status(),status:data?.status,code:data?.code,followerGrant:data?.followerGrant,handleCount:Array.isArray(body?.followerHandles)?body.followerHandles.length:0,hasHandle:typeof body?.handle==='string'});}catch{}});
+  admitted.on('websocket',socket=>socket.on('framereceived',frame=>{try{const m=JSON.parse(frame.payload);if(m.type==='error'||m.type==='joined')report.followReturnTraffic.push({socket:m.type,code:m.code});}catch{}}));
   await awayCard.getByRole('button',{name:'Join room',exact:true}).click();
   begin('accepted follower rejoins');
-  await admitted.waitForFunction(()=>document.body.dataset.view==='room',null,eventually);
+  await admitted.waitForFunction(()=>document.body.dataset.view==='room',null,eventually).catch(async error=>{report.followReturnDiagnostic=await admitted.evaluate(()=>({view:document.body.dataset.view,directory:document.querySelector('#directory-status')?.textContent,pending:document.querySelector('#directory-pending')?.innerText,card:[...document.querySelectorAll('#directory-rooms .directory-room-card')].find(e=>e.querySelector('h3')?.textContent===document.querySelector('#unified-room-name')?.textContent)?.innerText,notice:document.querySelector('#home-ended-notice')?.hidden?null:document.querySelector('#home-ended-notice')?.textContent}));throw error});
   await chat(admitted,keeper,'A follower returned while the owner was away.');
   begin('stranger asks while owner is away');
   const stranger = await newGuest();
@@ -371,9 +376,41 @@ try {
   await host.getByRole('button',{name:'1 person is asking to join',exact:true}).click();
   await requestCard(host,'Away stranger').getByRole('button',{name:'Ignore',exact:true}).click();
   await host.locator('#se-tabs [data-tab=room]').click();
-  await keeper.context().close();
   await stranger.context().close();
 
+  begin('unlisted member link with a keeper and the owner away');
+  begin('keeper copies member link');
+  await openRoomSettings(keeper);
+  const memberLink = await freshInvitation(keeper);
+  begin('owner removes listing');
+  await openRoomSettings(host,'#directory-host');
+  await host.locator('#directory-unlist').click();
+  await host.waitForFunction(()=>document.querySelector('#room-visibility')?.textContent==='Off the homepage',null,eventually);
+  await admitted.close();await host.close();
+  begin('follower opens unlisted member link');
+  admitted = await makePage(admittedContext);
+  await admitted.goto(memberLink);
+  const memberCard=admitted.locator('#directory-rooms .directory-room-card').filter({has:admitted.getByRole('heading',{name:title,exact:true})});
+  await memberCard.getByRole('button',{name:'Join room',exact:true}).click(eventually);
+  await admitted.waitForFunction(()=>document.body.dataset.view==='room',null,eventually);
+  await chat(admitted,keeper,'A follower returned through the unlisted member link.');
+  begin('stranger opens unlisted member link');
+  const linkStranger=await newGuest();await linkStranger.goto(memberLink);
+  const linkCard=linkStranger.locator('#directory-rooms .directory-room-card').filter({has:linkStranger.getByRole('heading',{name:title,exact:true})});
+  await linkCard.getByRole('button',{name:'Ask to follow',exact:true}).click();
+  await linkCard.getByLabel('Your nickname').fill('Link stranger');
+  await linkCard.getByRole('button',{name:'Send to the host',exact:true}).click();
+  await linkStranger.locator('#directory-pending').getByText('Waiting for the host.',{exact:true}).waitFor(eventually);
+  assert.ok(await linkStranger.locator('#session-panel').isHidden());
+  report.checked.push('Off Home, an accepted follower returned through a member link while a stranger had to ask.');
+  begin('owner returns to unlisted page');
+  host=await makePage(owner);await host.locator('header [data-view-target="entry"]').click();await host.locator('#page-return').click();
+  await host.waitForFunction(()=>document.body.dataset.view==='room',null,eventually);
+  await host.getByRole('button',{name:'1 person is asking to join',exact:true}).click();
+  await requestCard(host,'Link stranger').getByRole('button',{name:'Ignore',exact:true}).click();
+  await host.locator('#se-tabs [data-tab=room]').click();
+  await keeper.context().close();await linkStranger.context().close();
+  } else {
   begin('leaving clears a nonzero request notice and list');
   const outstanding = await newGuest();
   await ask(outstanding,'Test guest Three');
@@ -383,6 +420,7 @@ try {
   assert.ok(await notice.evaluate(element=>element.hidden),'Leaving clears the notice itself');
   assert.equal(await host.locator('#directory-requests article').count(),0);
   report.checked.push('Leaving with an outstanding request cleared the notice and cards.');
+  }
   report.passed = true;
 } catch (error) {
   report.failure = {stage,message:safeFailure(error)};
@@ -396,12 +434,20 @@ try {
   }
   begin('close the test browser processes and coordinator');
   try {
+    await finishClose('Contexts',()=>Promise.all([hostBrowser,guestBrowser].flatMap(browser=>browser?.contexts()??[]).map(context=>context.close())),30_000);
+  } catch (error) {
+    report.teardownFailure = safeFailure(error);report.passed = false;
+  }
+  try {
     await finishClose('Chrome',()=>Promise.all([hostBrowser?.close(),guestBrowser?.close()]),30_000);
+  } catch (error) {
+    report.teardownFailure = safeFailure(error);report.passed = false;
+  }
+  try {
     service?.server.closeAllConnections();
     await finishClose('Coordinator',()=>service?.close());
   } catch (error) {
-    report.teardownFailure = safeFailure(error);
-    report.passed = false;
+    report.teardownFailure = safeFailure(error);report.passed = false;
   }
   await new Promise(resolve=>process.stdout.write(JSON.stringify(report)+'\n',resolve));
   process.exit(report.passed ? 0 : 1);
