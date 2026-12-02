@@ -300,15 +300,15 @@ const edgeConfig=readStreamingConfig();
 const edgeDevice=()=>navigator.maxTouchPoints>0&&matchMedia('(pointer: coarse)').matches?'phone' as const:'laptop' as const;
 const edgeCapture=createEdgeStreamCapture();
 let edgeRoom:ReturnType<typeof createEdgeStreamRoom>|undefined,edgePlayer:ReturnType<typeof createStreamViewer>|undefined;
-// Leave room for initial playback and a refill. Once buffered, ordinary work
-// can use the gaps between signed live fetches.
+// Leave room for initial playback and a refill. A deep moving buffer also
+// leaves one piece between signed live lookahead requests on the same link.
 let pictureHoldsAutomatic=false, liveHoldsVideo=false,livePictureAvailable=false;
 function setPictureDeliveryPriority(state?: StreamViewerSnapshot) {
  const needsLink=!!state&&pictureNeedsObjectBandwidth(state,edgeConfig.fragmentSeconds);
  const playingHere=state?.playing===true&&!state.stalled&&!state.away&&!state.pausedByUser&&!state.breakSoundChosen&&state.breakMode!=='words';
  // A receiver can be waiting for the next signed fragment or its scheduled
  // retry with no fetch currently open. Keep that capacity ready for video.
- engine?.setLiveObjectCapacity?.(role==='host'?'idle':needsLink?'reserved':playingHere?'spare':'idle');
+ engine?.setLiveObjectCapacity?.(role==='host'?'idle':needsLink?'reserved':playingHere?(state.hasPlaybackReserve?'deep':'spare'):'idle');
  const holdMedia=edgeConfig.posts.holdAutomaticWhilePictureWorks&&needsLink;
  const holdVideo=edgeConfig.posts.holdAutomaticVideoWhileLive&&needsLink;
  const available=state?.available===true;
@@ -3563,6 +3563,7 @@ async function connectRoom(info:RoomConnectionInfo,newRole:'host'|'viewer',forwa
       peerOptions.liveControl={isStreamHash:hash=>!!edgeRoom?.canServe(hash),preferredReceiver:id=>peers.get(id)?.forwarding===true,urgent:(hash,id)=>!!edgeRoom?.urgent(hash,id),defer:(hash,id)=>!!edgeRoom?.defer(hash,id),maxServing:edgeConfig.swarm.serveAtOnce,allowed:id=>current()&&peers.has(id),onReady:(id,up)=>edgeRoom?.readyPeer(id,up),onMessage:(id,msg)=>edgeRoom?.message(id,msg)};
       peerOptions.maxCacheBytes=edgeConfig.devices[edgeDevice()].cacheBytes;
       peerOptions.isLiveReceiveHash=hash=>!!edgeRoom?.isLiveObject(hash);
+      peerOptions.isUrgentLiveReceiveHash=hash=>!!edgeRoom?.isUrgentLiveObject(hash);
       const earlier=peerOptions.canServeHash!,authorize=peerOptions.authorizeObject!,priority=peerOptions.preferUploadObject!;
       peerOptions.canServeHash=(hash,peer)=>!!edgeRoom?.canServe(hash,peer)||earlier(hash,peer);
       peerOptions.authorizeObject=(hash,peer)=>edgeRoom?.canServe(hash,peer)?Promise.resolve(true):authorize(hash,peer);

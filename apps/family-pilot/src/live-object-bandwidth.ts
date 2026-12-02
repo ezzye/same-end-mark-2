@@ -13,7 +13,8 @@ export function createLiveObjectBandwidth(checkpointLimit:number,now=()=>perform
   const waiting=new Set<()=>void>();
   let activeLive=0,closed=false,retainedBytes=0,liveWait=0;
   let capacity:LiveObjectCapacity='idle',pausedAt:number|undefined;
-  const needsSharedLink=()=>capacity==='reserved'||(activeLive>0&&capacity!=='spare');
+  const hasHeadroom=()=>capacity==='spare'||capacity==='deep';
+  const needsSharedLink=()=>capacity==='reserved'||(activeLive>0&&!hasHeadroom());
   const wake=()=>{for(const done of waiting)done();};
   function updateClock(){
     const hold=!closed&&(activeLive>0||capacity==='reserved');
@@ -22,7 +23,8 @@ export function createLiveObjectBandwidth(checkpointLimit:number,now=()=>perform
   }
   return {
     needed:needsSharedLink,
-    hasHeadroom:()=>capacity==='spare',
+    hasHeadroom,
+    canShareBusyLink:()=>capacity==='deep',
     setCapacity(next:LiveObjectCapacity){
       if(closed||capacity===next)return;
       capacity=next;updateClock();

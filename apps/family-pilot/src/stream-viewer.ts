@@ -5,7 +5,7 @@ import type {DeviceClass,StreamingConfig} from './streaming-config';
 import type {ObjectDescriptor,Playout} from './contracts';
 import {createChoiceMemory,createStreamBreak,type BreakChoice,type BreakMode} from './stream-break';
 type PictureWaitReason='gap'|'refilling'|null;
-export type StreamViewerSnapshot={available:boolean;bufferedSeconds:number;bufferTargetSeconds:number;delaySeconds:number;rung:number;suppliers:number;state:string;pausedByUser:boolean;playing:boolean;muted:boolean;networkPaused:boolean;qualityAdvice:'hold'|'lower-quality';stalled:boolean;failed:boolean;
+export type StreamViewerSnapshot={available:boolean;bufferedSeconds:number;bufferTargetSeconds:number;delaySeconds:number;rung:number;suppliers:number;state:string;pausedByUser:boolean;playing:boolean;hasPlaybackReserve:boolean;muted:boolean;networkPaused:boolean;qualityAdvice:'hold'|'lower-quality';stalled:boolean;failed:boolean;
  /** What the viewer is doing instead of watching, if anything, and whether the page is out of sight (stream-break.ts). */
  breakMode:BreakMode;breakSoundChosen:boolean;away:boolean;stalls:number;surpriseStops:number;warning:boolean};
 /** Feed only verified, ordered objects from one signed source epoch. Sound is muted by default. */
@@ -28,8 +28,15 @@ export function createStreamViewer(o:{element:HTMLVideoElement;config:StreamingC
  const meter=createDeliveryMeter({now:o.now}),now=o.now??(()=>performance.now()),advise=createStepAdvisor({config:o.config,now});
  let available=false,suppliers=0,pausedByUser=!!o.initialPaused,closed=false,playing=false,blocked=false,buffering=false,climbed=false,caughtUp=false,soundActive=false,networkPaused=false,failure='',qualityAdvice:'hold'|'lower-quality'='hold',steadySince:number|undefined;
  let waitingForPicture:PictureWaitReason=null,refilling=false;
+ const startupBuffer=o.config.delayLadderSeconds[o.config.devices[o.device].startRung-1]*o.config.ready.bufferFraction;
+ let presentedFrames=0,lastPresented=-Infinity;
  const memory=createChoiceMemory({read:()=>o.storage?.read()??null,write:value=>o.storage?.write(value),after:o.config.break.rememberAfter});
  const brk=createStreamBreak({config:o.config,now,offers:!!card&&!!backButton,remembered:memory.remembered,remember:memory.remember});
+ const activePlayback=()=>{
+  const view=brk.view();
+  return available&&!closed&&!failure&&!pausedByUser&&!networkPaused&&!buffering&&
+   !o.element.paused&&!o.element.ended&&!o.element.seeking&&!view.holdPicture&&!view.away;
+ };
  const pageHidden=o.hidden??(()=>typeof document.visibilityState==='string'&&document.visibilityState==='hidden');
  let breakMode:BreakMode='picture',postsAtBreak=0,arrived='',arrivedUntil=0;
  o.element.muted=true;
@@ -67,8 +74,13 @@ export function createStreamViewer(o:{element:HTMLVideoElement;config:StreamingC
   }
   return undefined;
  }
- const snapshot=():StreamViewerSnapshot=>({available,bufferedSeconds:buffered(),bufferTargetSeconds:bufferTarget(),delaySeconds:ladder.delaySeconds(),rung:ladder.rung(),suppliers,state:ready().state,pausedByUser,playing:available&&!o.element.paused&&!buffering,muted:o.element.muted,networkPaused,qualityAdvice,stalled:buffering,failed:!!failure,
-  breakMode:brk.view().mode,breakSoundChosen:brk.view().soundChosen,away:brk.view().away,stalls:brk.counts().stalls,surpriseStops:brk.counts().surprises,warning:!!brk.view().warning});
+ const snapshot=():StreamViewerSnapshot=>{
+  const seconds=buffered(),view=brk.view();
+  return {available,bufferedSeconds:seconds,bufferTargetSeconds:bufferTarget(),delaySeconds:ladder.delaySeconds(),rung:ladder.rung(),suppliers,state:ready(seconds).state,
+   pausedByUser,playing:available&&!o.element.paused&&!buffering,hasPlaybackReserve:activePlayback()&&seconds>=startupBuffer&&now()-lastPresented<=o.config.fragmentSeconds*1000,
+   muted:o.element.muted,networkPaused,qualityAdvice,stalled:buffering,failed:!!failure,
+   breakMode:view.mode,breakSoundChosen:view.soundChosen,away:view.away,stalls:brk.counts().stalls,surpriseStops:brk.counts().surprises,warning:!!view.warning};
+ };
  function syncSound(){const next=!closed&&!failure&&!buffering&&!networkPaused&&!pausedByUser&&!brk.view().holdPicture&&!o.element.paused&&!o.element.muted;if(next!==soundActive){soundActive=next;o.onSoundChange?.(next)}}
  const toLive=()=>{ladder.goLive();const ranges=o.element.buffered;if(ranges.length){const i=ranges.length-1;const target=Math.max(ranges.start(i),ranges.end(i)-ladder.delaySeconds());if(target>o.element.currentTime)o.element.currentTime=target;}buffering=false;climbed=false;};
  /** Coming back from sound or words: the room has moved on, so rejoin it where it is now. */
@@ -117,7 +129,9 @@ export function createStreamViewer(o:{element:HTMLVideoElement;config:StreamingC
   o.onBreakChange?.(view.mode,true);render();void maybePlay();
  }
  function render(){
-  if(closed)return;const state=ready(),seconds=Math.floor(buffered());panel.hidden=!available;
+  if(closed)return;
+  if(!activePlayback())lastPresented=-Infinity;
+  const state=ready(),seconds=Math.floor(buffered());panel.hidden=!available;
   const view=brk.view(),aside=!failure&&!pausedByUser&&(view.holdPicture||!!view.card);
   const advancing=!o.element.paused&&!buffering;const focusPlay=advancing&&document.activeElement===playButton,focusPause=pausedByUser&&document.activeElement===pauseButton;playButton.hidden=advancing||aside;pauseButton.hidden=pausedByUser||aside;liveButton.hidden=soundButton.hidden=aside;if(focusPlay)pauseButton.focus();if(focusPause)playButton.focus();
   playButton.dataset.state=state.state;playButton.style.setProperty('--buffer-fill',`${Math.round(state.fill*100)}%`);playButton.textContent=blocked?'Play picture':state.state==='ready'?'Play picture':state.label;
@@ -168,7 +182,11 @@ export function createStreamViewer(o:{element:HTMLVideoElement;config:StreamingC
   if(state==='play-blocked')blocked=true;
   if(state==='error'){clearBreak();failure='Picture unavailable on this device. Sound and posts can continue.';buffering=false;o.element.muted=true;playout.pause();}
   step();render();
- },onStats:()=>{step();render();void maybePlay()}});
+ },onStats:stats=>{
+  const frames=Number(stats.presentedFrames);
+  if(frames>presentedFrames){presentedFrames=frames;if(activePlayback())lastPresented=now();}
+  step();render();void maybePlay();
+ }});
  playButton.onclick=()=>{pausedByUser=false;blocked=false;render();void maybePlay()};
  pauseButton.onclick=()=>{pausedByUser=true;buffering=false;clearBreak();playout.pause();render()};
  soundButton.onclick=()=>{o.element.muted=!o.element.muted;render()};

@@ -35,6 +35,8 @@ export interface PeerOptions {
   sharedSender?: SharedSendArbiter;
   /** Locally authenticated live picture identity, independent of this device holding its bytes. */
   isLiveReceiveHash?: (hash:string)=>boolean;
+  /** A signed fragment that the local live player needs immediately. */
+  isUrgentLiveReceiveHash?: (hash:string)=>boolean;
   /** Local-only advisory classification, captured once per accepted serving transfer. */
   preferUploadObject?: (hash:string,peerId:string)=>boolean;
   chatAllowed?: (peerId:string)=>boolean;
@@ -64,7 +66,7 @@ export interface KeptPageFetchPolicy {
   expectedManifest?: boolean;
   renewAfterWait?(): Promise<void>;
 }
-export type LiveObjectCapacity='idle'|'reserved'|'spare';
+export type LiveObjectCapacity='idle'|'reserved'|'spare'|'deep';
 export interface PeerEngine {
   connect(peerId: string, initiator: boolean): Promise<void>;
   sendChat(peerId:string,raw:string,current?:()=>boolean): boolean;

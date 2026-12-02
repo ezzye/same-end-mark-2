@@ -635,6 +635,7 @@ export function createEdgeStreamRoom(o:Options){
   return {publish,stop,message,readyPeer,canServe,urgent,defer,tick,forwardingChanged,
     hasLivePicture:()=>fresh(),
     isLiveObject:(hash:string)=>fresh()&&known.has(hash),
+    isUrgentLiveObject(hash:string){const d=known.get(hash);return fresh()&&!!d&&(d.kind==='init'||waitingFor(d.sequence));},
     sharingPicture:()=>!!o.privateKey&&fresh()&&head?.objects.some(d=>d.kind==='media')===true,
     snapshot(){
       const stats=swarm.stats();
