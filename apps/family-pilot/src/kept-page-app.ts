@@ -19,7 +19,7 @@ import type {PeerEngine} from './contracts';
 import {createLocalKeep,type LocalKeep} from './local-keep';
 
 type Options=StoryAccess & SavedShareHooks & {
-  controlOrigin:string; engine:()=>PeerEngine|undefined;peers:()=>string[];ownerPeer:()=>string|undefined;send:(id:string,raw:string)=>boolean;
+  controlOrigin:string; engine:()=>PeerEngine|undefined;peers:()=>string[];ownerPeer:()=>string|undefined;copyIdentity:()=>string;send:(id:string,raw:string)=>boolean;
   forwarding:()=>boolean;storage:()=>boolean;valid:()=>boolean;render:()=>void;preserveReading?:(change:()=>void)=>void;
   automaticAsset?:(entry:PageEntry)=>boolean;
   holdBackgroundVideo?:()=>boolean;
@@ -279,7 +279,7 @@ export function mountKeptPage(o:Options){
     if(!active())return;
     boundReplica=replica=createKeptPageReplica({roomId:page.roomId,sourceKey:page.sourceKey,engine,store,readHead:head,
       current:active,send:o.send,canServe:()=>active()&&(isOwner||o.forwarding()),canReceive:()=>active(),
-      isOwnerPeer:peer=>o.ownerPeer()===peer,
+      isOwnerPeer:peer=>o.ownerPeer()===peer,copyIdentity:o.copyIdentity,
       automaticAsset:o.automaticAsset,holdBackgroundVideo:o.holdBackgroundVideo,fullReplica:()=>isOwner||(keeper&&o.forwarding()),
       keepEntry:ownChoices&&persist?entry=>localKeep.kept(room,entry.id):undefined,
       skipEntry:ownChoices?entry=>localKeep.hidden(room,entry.id):undefined,

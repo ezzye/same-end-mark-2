@@ -66,3 +66,5 @@ ADR-126 already makes automatic copies of posts wait while the live picture is w
 ## Changed by ADR-128
 
 2 December 2026. [ADR-128](128-entry-by-approval.md) makes the sharer's invitation work once, and a listing or a member's link lead to Ask to follow. Everything here stands, including that a room is listed only after the undertaking.
+
+The same day's [streaming bandwidth decision](126-streaming-mode.md#sharing-bandwidth-with-room-objects-2-december-2026) supersedes the full-broadcast hold on automatic video copies. The room gives live video first use of the link and resumes object transfers during the broadcast when capacity permits.

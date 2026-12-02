@@ -125,6 +125,22 @@ test('the play button: empty, filling, buffered but slow, and ready',()=>{
   assert.equal(button({bufferedSeconds:999,deliveryBitsPerSecond:600_000}).fill,1);
 });
 
+test('automatic objects wait for live startup and refill, and can resume while the cast remains available',()=>{
+ const active={available:true,pausedByUser:false,networkPaused:false,failed:false,away:false,breakMode:'picture',breakSoundChosen:false,playing:true,bufferedSeconds:18,stalled:false,state:'ready'};
+ const needsPicture=state=>m.pictureNeedsObjectBandwidth({...active,...state},2);
+ assert.equal(needsPicture({bufferedSeconds:0,state:'filling'}),true);
+ assert.equal(needsPicture({playing:false,bufferedSeconds:18,state:'filling'}),true,'preserve startup headroom until the configured target is met');
+ assert.equal(needsPicture({playing:true,bufferedSeconds:18,state:'filling'}),false,'established playback has spare capacity above its reserve');
+ assert.equal(needsPicture({bufferedSeconds:4,stalled:true,state:'filling'}),true);
+ assert.equal(needsPicture({bufferedSeconds:6,stalled:true,state:'ready'}),false);
+ assert.equal(needsPicture({}),false);
+ assert.equal(needsPicture({bufferedSeconds:0,available:false}),false);
+ assert.equal(needsPicture({bufferedSeconds:0,networkPaused:true}),true,'cooldown reserves the link for the next live probe');
+ for(const choice of [{pausedByUser:true},{away:true},{failed:true},{breakMode:'sound',breakSoundChosen:true},{breakMode:'words'}])
+  assert.equal(needsPicture({bufferedSeconds:0,networkPaused:true,...choice}),false,JSON.stringify(choice));
+ assert.equal(needsPicture({bufferedSeconds:0,networkPaused:true,breakMode:'sound',breakSoundChosen:false}),true,'automatic sound still intends to bring the picture back');
+});
+
 test('a lower buffer fraction turns the button sooner',()=>{
   const eager=m.readStreamingConfig(edited(c=>{c.ready.bufferFraction=0.5;}));
   assert.equal(m.streamButton({config:eager,hasStream:true,bufferedSeconds:10,delaySeconds:20,deliveryBitsPerSecond:900_000,streamBitsPerSecond:496_000}).state,'ready');
@@ -233,22 +249,7 @@ test('the sharer asks a second viewer to wait only briefly, and never for what i
   assert.equal(defer({now:5000}),false,'the wait is over');
 });
 
-test('automatic copies wait only while the live picture is really working here',()=>{
-  const working={available:true,pausedByUser:false,networkPaused:false,failed:false};
-  assert.equal(m.picturePlayable(working),true);
-  for(const change of [{available:false},{pausedByUser:true},{networkPaused:true},{failed:true},{away:true}])assert.equal(m.picturePlayable({...working,...change}),false,JSON.stringify(change));
-});
-
-test('while a room is streaming, automatic post video waits even where the picture is slow or out of sight',()=>{
-  // ADR-127: the stream comes first. Only a viewer who turned the picture off, or whose device cannot play it, is released.
-  const live={available:true,pausedByUser:false,networkPaused:false,failed:false,away:false};
-  assert.equal(m.liveHoldsPostVideo(live),true);
-  for(const still of [{networkPaused:true},{away:true}]){
-    assert.equal(m.picturePlayable({...live,...still}),false,JSON.stringify(still));
-    assert.equal(m.liveHoldsPostVideo({...live,...still}),true,JSON.stringify(still));
-  }
-  for(const released of [{available:false},{pausedByUser:true},{failed:true}])
-    assert.equal(m.liveHoldsPostVideo({...live,...released}),false,JSON.stringify(released));
+test('the automatic video priority config defaults on and permits explicit opt-out',()=>{
   assert.equal(config.posts.holdAutomaticVideoWhileLive,true);
   // A config from before this switch keeps the stream first; an explicit choice is honoured and a wrong type refused.
   assert.equal(m.readStreamingConfig(edited(c=>{delete c.posts.holdAutomaticVideoWhileLive;})).posts.holdAutomaticVideoWhileLive,true);

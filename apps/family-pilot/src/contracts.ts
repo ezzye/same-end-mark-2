@@ -33,6 +33,8 @@ export interface PeerOptions {
   selfId: string; roomId: string; iceServers: RTCIceServer[];
   liveControl?: {maxServing?:number;preferredReceiver?:(peerId:string)=>boolean;urgent?:(hash:string,peerId:string)=>boolean;defer?:(hash:string,peerId:string)=>boolean;isStreamHash?:(hash:string)=>boolean;allowed:(peerId:string)=>boolean;onReady:(peerId:string,ready:boolean)=>void;onMessage:(peerId:string,message:LiveControlMessage)=>void};
   sharedSender?: SharedSendArbiter;
+  /** Locally authenticated live picture identity, independent of this device holding its bytes. */
+  isLiveReceiveHash?: (hash:string)=>boolean;
   /** Local-only advisory classification, captured once per accepted serving transfer. */
   preferUploadObject?: (hash:string,peerId:string)=>boolean;
   chatAllowed?: (peerId:string)=>boolean;

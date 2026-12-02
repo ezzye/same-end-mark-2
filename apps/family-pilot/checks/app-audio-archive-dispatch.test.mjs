@@ -36,7 +36,7 @@ function pair({ forwardA = true, forwardB = true, actualEngine = false, onProofH
     const chat = session.bindChat(other); chat.ready(true); sessions.set(self,session);
     const store = fakeStore(self === bob); stores.set(self,store);
     const engineFactory = (options, namespace) => {
-      assert.equal(namespace, 'live-audio-archive-1-'); assert.equal(options.dataSendClass, 'essential');
+      assert.equal(namespace, 'live-audio-archive-1-'); assert.equal(options.dataSendClass, 'playback-repair');
       const e = { options, tokens:[], closes:0, holdReady:false, async connect(peer) { const token={}; e.tokens.push(token); options.onLinkCreated(peer,token); if (!e.holdReady) queueMicrotask(() => options.onDataReady(peer,true,token)); }, async handleSignal(peer, data) { signals.push([self,peer,data]); },
         async fetch(descriptor, peers, signal) { const supplier = engines.get(peers[0]); const p = supplier.options.captureServe(descriptor.infoHash,self); if (!p?.current() || !p.accepts(descriptor)) throw Error('unauthorized'); const loaded = await supplier.options.loadObject(descriptor.infoHash,self); if (signal?.aborted || !p.current() || !loaded || !await a.verifyObjectBytes(loaded.bytes,descriptor)) throw Error('stale or corrupt'); return loaded.bytes.slice(); },
         closePeer(){e.closes++;}, close(){}, sendChat(){return false}, async put(){throw Error('unused')}, whenDigestsSettled:async()=>{}, has:()=>false,peek:()=>false,drop(){},stats:()=>({}) };

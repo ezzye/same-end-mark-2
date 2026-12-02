@@ -42,7 +42,7 @@ import {createSelectedChatShare} from './selected-chat-share';
 import {createSelectedEditorShare} from './selected-editor-share';
 import {keyMomentClips} from './key-moment-clips';
 import {preferUploadObject} from './upload-object-priority';
-import {picturePlayable,liveHoldsPostVideo} from './stream-readiness';
+import {pictureNeedsObjectBandwidth} from './stream-readiness';
 import {invitationSessionKey} from './invitation-session';
 import {createRoomInvitations} from './room-invitations';
 import type {BreakMode} from './stream-break';
@@ -298,15 +298,18 @@ const edgeConfig=readStreamingConfig();
 const edgeDevice=()=>navigator.maxTouchPoints>0&&matchMedia('(pointer: coarse)').matches?'phone' as const:'laptop' as const;
 const edgeCapture=createEdgeStreamCapture();
 let edgeRoom:ReturnType<typeof createEdgeStreamRoom>|undefined,edgePlayer:ReturnType<typeof createStreamViewer>|undefined;
-// Healthy picture holds automatic media (ADR-126). During a picture interruption,
-// background post video still yields to live delivery (ADR-127).
-let pictureHoldsAutomatic=false, liveHoldsVideo=false;
+// Leave room for initial playback and a refill. Once buffered, ordinary work
+// can use the gaps between signed live fetches.
+let pictureHoldsAutomatic=false, liveHoldsVideo=false,livePictureAvailable=false;
 function setPictureDeliveryPriority(state?: StreamViewerSnapshot) {
- const holdMedia=!!state&&edgeConfig.posts.holdAutomaticWhilePictureWorks&&picturePlayable(state);
- const holdVideo=!!state&&edgeConfig.posts.holdAutomaticVideoWhileLive&&liveHoldsPostVideo(state);
- if(holdMedia===pictureHoldsAutomatic&&holdVideo===liveHoldsVideo)return;
+ const needsLink=!!state&&pictureNeedsObjectBandwidth(state,edgeConfig.fragmentSeconds);
+ const holdMedia=edgeConfig.posts.holdAutomaticWhilePictureWorks&&needsLink;
+ const holdVideo=edgeConfig.posts.holdAutomaticVideoWhileLive&&needsLink;
+ const available=state?.available===true;
+ if(holdMedia===pictureHoldsAutomatic&&holdVideo===liveHoldsVideo&&available===livePictureAvailable)return;
  pictureHoldsAutomatic=holdMedia;
  liveHoldsVideo=holdVideo;
+ livePictureAvailable=available;
  viewer.setAutomaticHeld(holdMedia||holdVideo,'picture');
  keptPage?.automaticAssetChanged();
 }
@@ -3552,6 +3555,7 @@ async function connectRoom(info:RoomConnectionInfo,newRole:'host'|'viewer',forwa
         (activeSocket.readyState===WebSocket.OPEN||interruptedRoomSockets.has(activeSocket));
       peerOptions.liveControl={isStreamHash:hash=>!!edgeRoom?.canServe(hash),preferredReceiver:id=>peers.get(id)?.forwarding===true,urgent:(hash,id)=>!!edgeRoom?.urgent(hash,id),defer:(hash,id)=>!!edgeRoom?.defer(hash,id),maxServing:edgeConfig.swarm.serveAtOnce,allowed:id=>current()&&peers.has(id),onReady:(id,up)=>edgeRoom?.readyPeer(id,up),onMessage:(id,msg)=>edgeRoom?.message(id,msg)};
       peerOptions.maxCacheBytes=edgeConfig.devices[edgeDevice()].cacheBytes;
+      peerOptions.isLiveReceiveHash=hash=>!!edgeRoom?.isLiveObject(hash);
       const earlier=peerOptions.canServeHash!,authorize=peerOptions.authorizeObject!,priority=peerOptions.preferUploadObject!;
       peerOptions.canServeHash=(hash,peer)=>!!edgeRoom?.canServe(hash,peer)||earlier(hash,peer);
       peerOptions.authorizeObject=(hash,peer)=>edgeRoom?.canServe(hash,peer)?Promise.resolve(true):authorize(hash,peer);
@@ -5343,7 +5347,7 @@ $<HTMLInputElement>('clip-export-opt-in').onchange=()=>{if($<HTMLInputElement>('
 
 keptPage=mountKeptPage({
  grid:feedGrid,preserveReading:timelineView.layoutMedia,
- controlOrigin,engine:()=>engine,peers:()=>[...chatReady],send:(peer,raw)=>roomMessages.send(peer,raw),
+ controlOrigin,engine:()=>engine,peers:()=>[...chatReady],copyIdentity:()=>edgeRoom?.hasLivePicture()?'':selfId,send:(peer,raw)=>roomMessages.send(peer,raw),
  // Only the authenticated owner token for this page epoch can receive the host role.
  ownerPeer:()=>role==='viewer'&&currentPageConnection()?.roomId===roomId&&currentPageConnection()?.sourceKey===sourceKey&&localSocialPlaybackCurrent()
    ?[...chatReady].find(id=>peers.get(id)?.role==='host'):undefined,
@@ -5360,7 +5364,7 @@ keptPage=mountKeptPage({
  valid:()=>localSocialPlaybackCurrent(),localKeep:createLocalKeep(),
  holdBackgroundVideo:()=>liveHoldsVideo,
  automaticAsset:entry=>{
-   // While the live picture is working, ordinary automatic media copies wait.
+   // Automatic copies wait during startup and refill.
    if(pictureHoldsAutomatic)return false;
    if(entry.kind==='clip')return streamVideoAuto.checked&&(!keyMomentsOnly()||currentKeyMomentClips().has(entry.id.slice('clip:'.length)));
    if(entry.kind==='photo'||entry.kind==='image')return feedGrid.autoPictures()&&$<HTMLInputElement>('clip-pictures-auto').checked;

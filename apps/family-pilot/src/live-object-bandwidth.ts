@@ -1,0 +1,51 @@
+import {engineAbort} from './peer-fetch-abort';
+
+export type BulkCheckpoint={
+  get(index:number):Uint8Array|undefined;
+  readonly length:number;
+  put(index:number,piece:Uint8Array):void;
+  release():void;
+};
+
+/** One active signed live fetch takes precedence over bulk requests on this browser's links. */
+export function createLiveObjectBandwidth(checkpointLimit:number){
+  const waiting=new Set<()=>void>();
+  let activeLive=0,closed=false,retainedBytes=0;
+  const wake=()=>{for(const done of waiting)done();};
+  return {
+    needed:()=>activeLive>0,
+    beginLive(){
+      activeLive++;
+      let released=false;
+      return ()=>{
+        if(released)return;
+        released=true;
+        if(--activeLive===0)wake();
+      };
+    },
+    async waitForHeadroom(signal?:AbortSignal){
+      while(activeLive&&!signal?.aborted&&!closed){
+        await new Promise<void>(resolve=>{
+          const done=()=>{waiting.delete(done);signal?.removeEventListener('abort',done);resolve();};
+          waiting.add(done);signal?.addEventListener('abort',done,{once:true});
+        });
+      }
+      if(signal?.aborted)throw engineAbort();
+      if(closed)throw Error('engine closed');
+    },
+    checkpoint():BulkCheckpoint{
+      const pieces=new Map<number,Uint8Array>();
+      let bytes=0;
+      return {
+        get:(index:number)=>pieces.get(index),
+        get length(){return pieces.size;},
+        put(index:number,piece:Uint8Array){
+          if(pieces.has(index)||retainedBytes+piece.length>checkpointLimit)return;
+          pieces.set(index,piece.slice());bytes+=piece.length;retainedBytes+=piece.length;
+        },
+        release(){pieces.clear();retainedBytes-=bytes;bytes=0;},
+      };
+    },
+    close(){closed=true;wake();},
+  };
+}

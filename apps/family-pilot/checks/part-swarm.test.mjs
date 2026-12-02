@@ -74,11 +74,46 @@ function controlledLinks(initial){
       now:()=>time,suppliers:()=>peers,
       subscribe(next){wake=next;return ()=>{wake=undefined;};},
       timer(ms,run){const item={at:time+ms,run};timers.add(item);return ()=>timers.delete(item);},
-      fetch(peer,part,signal){
-        return new Promise((resolve,reject)=>calls.push({peer,part,signal,resolve,reject}));
+      fetch(peer,part,signal,receiving){
+        return new Promise((resolve,reject)=>calls.push({peer,part,signal,receiving,resolve,reject}));
       }
     }};
 }
+
+test('a late verified holder can take the last unanswered retained part before the normal hedge',async()=>{
+  const w=controlledLinks(['manifest-only','holding-peer']);
+  const tail='last retained clip part';
+  let held=false;
+  const work=fetchParts({parts:[tail],hasPart:(peer,part)=>held&&peer==='holding-peer'&&part===tail,...w.options});
+  await flush();
+  assert.deepEqual(w.calls.map(c=>c.peer),['manifest-only']);
+  await w.advance(1000);
+  held=true;w.change(['manifest-only','holding-peer']);await flush();
+  assert.deepEqual(w.calls.map(c=>c.peer),['manifest-only','holding-peer']);
+  const bytes=new Uint8Array(59_825);
+  w.calls[1].resolve(bytes);
+  assert.equal((await work).parts.get(tail),bytes);
+  assert.equal(w.calls[0].signal.aborted,true);
+});
+
+test('a hint leaves acknowledged data alone and an unavailable or departing holder gives way to fallback',async()=>{
+  const w=controlledLinks(['sending','hinted','fallback']);
+  let hint=false;
+  const work=fetchParts({parts:['retained'],hasPart:peer=>hint&&peer==='hinted',...w.options});
+  await flush();
+  w.calls[0].receiving();
+  hint=true;w.change(['sending','hinted','fallback']);await flush();
+  assert.deepEqual(w.calls.map(c=>c.peer),['sending']);
+  w.change(['hinted','fallback']);await flush();
+  assert.equal(w.calls[0].signal.aborted,true);
+  assert.equal(w.calls[1].peer,'hinted');
+  w.calls[0].reject(w.calls[0].signal.reason);
+  w.calls[1].reject(Error('Kept content unavailable'));
+  await flush();
+  assert.deepEqual(w.calls.map(c=>c.peer),['sending','hinted','fallback']);
+  w.calls[2].resolve('verified');
+  assert.equal((await work).parts.get('retained'),'verified');
+});
 
 test('the swarm uses four links and waits for a detached attempt to drain before assigning its slot',async()=>{
   const abort=new AbortController(),w=controlledLinks(['a','b','c','d','e','f']);

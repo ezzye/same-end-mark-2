@@ -15,7 +15,7 @@ const PART=256*1024, PART_MS=40;
 async function room(t,names,holders,options={}){
   const pair=await crypto.subtle.generateKey('Ed25519',false,['sign','verify']);
   const source=Buffer.from(await crypto.subtle.exportKey('raw',pair.publicKey)).toString('base64url'),roomId=await auth.pageRoomId(source);
-  const parts=Array.from({length:12},(_,i)=>new Uint8Array(PART).fill(i+1)),hashes=parts.map(p=>hash(p));
+  const parts=(options.partSizes??Array(12).fill(PART)).map((size,i)=>new Uint8Array(size).fill(i+1)),hashes=parts.map(p=>hash(p));
   const words=new TextEncoder().encode('the film');
   const order=options.order?.(hashes)??hashes;
   const page=await auth.signPageManifest({entries:[{id:'film',kind:'clip',hash:hash(words),kept:false,sessionId:null,assets:order}],roomId,revision:1,previousHash:null},pair.privateKey);
@@ -36,8 +36,13 @@ async function room(t,names,holders,options={}){
         return (await replicas[from].loadObject(d.infoHash,id)).bytes;
       }};
     replicas[id]=createKeptPageReplica({roomId,sourceKey:source,store:stores[id],engine,current:()=>here.has(id),canReceive:()=>true,canServe:()=>true,
-      fullReplica:()=>holders.includes(id),automaticAsset:()=>false,readHead:async()=>{headReads[id]=(headReads[id]??0)+1;return {roomId,sourceKey:source,hash:page.hash,revision:page.revision};},
-      send(peer,raw){if(!here.has(peer))return false;later(()=>here.has(peer)&&replicas[peer].receive(id,raw));return true;},changed(){}});
+      fullReplica:()=>holders.includes(id),automaticAsset:()=>false,copyIdentity:()=>id,holdBackgroundVideo:()=>options.hold?.(id)??false,
+      isOwnerPeer:peer=>peer===names[0],readHead:async()=>{headReads[id]=(headReads[id]??0)+1;return {roomId,sourceKey:source,hash:page.hash,revision:page.revision};},
+      send(peer,raw){
+        if(!here.has(peer))return false;
+        if(options.wire?.(id,peer,JSON.parse(raw))===false)return true;
+        later(()=>here.has(peer)&&replicas[peer].receive(id,raw));return true;
+      },changed(){}});
   }
   t.after(()=>{for(const r of Object.values(replicas))r.close();for(const job of jobs)clearTimeout(job);});
   const sharer=names[0];
@@ -45,9 +50,65 @@ async function room(t,names,holders,options={}){
   await stores[sharer].commitPage(source,page,[{id:'film',bytes:words}]);
   const meet=(a,b)=>{replicas[a].ready(b);replicas[b].ready(a);};
   const leave=id=>{here.delete(id);for(const other of names)if(other!==id)replicas[other].forget(id);};
-  return {roomId,parts,hashes,order,replicas,stores,started,cancelled,served,headReads,meet,leave,sharer};
+  const seed=async(id,indices)=>{
+    await stores[id].prepareReplica(source,page,page);
+    for(const i of indices)await stores[id].putReplicaContent(roomId,page.hash,hashes[i],parts[i]);
+  };
+  return {roomId,parts,hashes,order,replicas,stores,started,cancelled,served,headReads,meet,leave,seed,sharer};
 }
 const whole=parts=>Buffer.concat(parts);
+
+const clipAfterStop=[1142,65543,63436,60045,63340,62551,67156,66343,70248,67723,70291,71274,68056,61851,60208,59825];
+
+test('simultaneous automatic readers seed different signed parts after live video releases the link',async t=>{
+  const held=new Set(['r1','r2']),firstGets=new Map();
+  const r=await room(t,['sharer','r1','r2'],['r1','r2'],{partSizes:clipAfterStop,hold:id=>held.has(id),
+    wire(from,to,m){if(to==='sharer'&&m.op==='get'&&m.t.kind==='asset'&&!firstGets.has(from))firstGets.set(from,m.t.key);}});
+  for(const reader of held)r.meet('sharer',reader);
+  await until(()=>r.replicas.r1.reachable()&&r.replicas.r2.reachable());
+  await Promise.all([r.replicas.r1.refresh(),r.replicas.r2.refresh()]);
+  assert.equal(firstGets.size,0,'no automatic video gets while the live link is reserved');
+  held.clear();
+  for(const reader of ['r1','r2'])r.replicas[reader].choicesChanged();
+  await until(()=>firstGets.size===2);
+  assert.notEqual(firstGets.get('r1'),firstGets.get('r2'));
+  await until(async()=>(await r.stores.r1.heldContent(r.roomId,r.hashes)).size===clipAfterStop.length);
+  r.leave('sharer');
+  assert.deepEqual(whole(await r.replicas.r1.requestAssets(r.hashes)),whole(r.parts),'local replay keeps the signed part order');
+});
+
+test('a newly copied final 59,825-byte part reaches a reader with an unanswered automatic request',async t=>{
+  const held=new Set(['reader','relay']),events=[];
+  let tail;
+  const r=await room(t,['sharer','reader','relay'],['reader','relay'],{partSizes:clipAfterStop,hold:id=>held.has(id),
+    wire(from,to,m){
+      if(m.op==='have'||m.op==='offer'||m.op==='get'&&m.t.kind==='asset')events.push({from,to,m});
+      // A manifest-only response path leaves the reader's first request
+      // unanswered while another peer copies this exact part.
+      if(from==='reader'&&to==='sharer'&&m.op==='get'&&m.t.key===tail)return false;
+    }});
+  tail=r.hashes.at(-1);
+  const prefix=clipAfterStop.slice(0,-1).map((_,i)=>i);
+  await r.seed('reader',prefix);await r.seed('relay',prefix);
+  r.meet('sharer','reader');
+  await until(()=>r.replicas.reader.reachable());
+  r.meet('reader','relay');
+  await until(()=>events.some(e=>e.from==='relay'&&e.to==='reader'&&e.m.op==='offer'));
+  await r.replicas.reader.refresh();
+  assert(!events.some(e=>e.m.op==='get'&&e.m.t.key===tail),'the last part still yields to live video');
+  held.delete('reader');r.replicas.reader.choicesChanged();
+  await until(()=>events.some(e=>e.from==='reader'&&e.to==='sharer'&&e.m.op==='get'&&e.m.t.key===tail));
+  r.meet('sharer','relay');
+  held.delete('relay');r.replicas.relay.choicesChanged();
+  // The ordinary hedge for the reader would wait four seconds. Let the
+  // exact possession hint guide it while the original request is unanswered.
+  await until(()=>r.stores.reader.hasContent(r.roomId,tail),3000);
+  assert(events.some(e=>e.from==='relay'&&e.to==='reader'&&e.m.op==='have'&&e.m.assets.includes(tail)));
+  assert(events.some(e=>e.from==='reader'&&e.to==='relay'&&e.m.op==='get'&&e.m.t.key===tail));
+  r.leave('sharer');r.leave('relay');
+  assert.deepEqual(await r.stores.reader.readAsset(r.roomId,tail),r.parts.at(-1));
+  assert.deepEqual(whole(await r.replicas.reader.requestAssets(r.hashes)),whole(r.parts));
+});
 
 test('a newcomer gets a video from the sharer and every reader who holds it, faster than one part at a time',async t=>{
   const r=await room(t,['sharer','r1','r2','r3','new','old'],['r1','r2','r3']);

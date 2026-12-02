@@ -6,7 +6,7 @@ import {fetchParts,type SwarmOptions} from './part-swarm';
 import {CHUNK,LIMIT,MANIFEST_LIMIT,chunkScope,seal,unseal,validDescriptor,validTarget,type Target} from './kept-page-replica-wire';
 
 type Options={roomId:string;sourceKey:string;engine:ObjectEngine;store:PageStore;readHead:()=>Promise<PageHead|null>;
-  isOwnerPeer?:(peer:string)=>boolean;
+  isOwnerPeer?:(peer:string)=>boolean;copyIdentity?:()=>string;
   keepEntry?:(entry:PageEntry)=>boolean;skipEntry?:(entry:PageEntry)=>boolean;
   automaticAsset?:(entry:PageEntry)=>boolean;holdBackgroundVideo?:()=>boolean;availabilityChanged?:()=>void;fullReplica?:()=>boolean;holdMs?:number;canServe:()=>boolean;canReceive:()=>boolean;unavailable?:(kind:'waiting'|'gone')=>void;current:()=>boolean;send:(peer:string,raw:string)=>boolean;changed:(page:PageManifest|null)=>void};
 type Chunk={d:ObjectDescriptor;size:number};
@@ -15,10 +15,20 @@ type PartAttempt={signal:AbortSignal;admit:(bytes:number)=>void};
 type Grant={peer:string;head:string;target:Target;index:number;descriptor:ObjectDescriptor;until:number};
 const type='kept-page/1',epochHash=(v:unknown):v is string=>typeof v==='string'&&/^[0-9a-f]{64}$/.test(v);
 const enc=new TextEncoder(),dec=new TextDecoder('utf-8',{fatal:true});
+const ASSET_HINT_BATCH=24, ASSET_HINTS_PER_PEER=128, ASSET_HINT_INTERVAL_MS=150;
+function rotateClipParts(parts:readonly string[],peer:string){
+  if(parts.length<2||!peer)return parts;
+  let salt=0x811c9dc5;
+  for(let i=0;i<peer.length;i++)salt=Math.imul(salt^peer.charCodeAt(i),0x01000193);
+  const start=(salt>>>0)%parts.length;
+  return [...parts.slice(start),...parts.slice(0,start)];
+}
 export type PageReplica=ReturnType<typeof createKeptPageReplica>;
 export function createKeptPageReplica(o:Options) {
   const peers=new Set<string>(),willing=new Set<string>(),busy=new Map<string,number>();
   const grants=new Map<string,Grant>(),offers=new Map<string,string>(),rates=new Map<string,{start:number;n:number}>();
+  const assetHints=new Map<string,Set<string>>(),pendingAssetHints=new Set<string>();
+  let assetHintTimer:ReturnType<typeof setTimeout>|undefined;
   const replies=new Map<number,{peer:string;head:string;ok:(c:Chunk)=>void;no:(e:Error)=>void}>();
   let active=true,sequence=0,downloading=false,nextRetry=0,visible:string|undefined,headFlight:Promise<PageHead|null>|undefined;
   const supplierListeners=new Set<()=>void>();
@@ -49,6 +59,20 @@ export function createKeptPageReplica(o:Options) {
   function replaceTransfers(keep?:string){
     for(const [peer,transfer] of transfers)if(transfer.head!==keep){transfer.controller.abort();transfers.delete(peer);}
     for(const [id,r] of replies)if(r.head!==keep){replies.delete(id);r.no(Error('Page revision changed'));}
+  }
+  function clearAssetHints(){
+    assetHints.clear();pendingAssetHints.clear();clearTimeout(assetHintTimer);assetHintTimer=undefined;
+  }
+  function shareCopiedAsset(page:PageManifest,hash:string){
+    if(!stillReceiving(page)||!o.canServe()||!o.copyIdentity?.()||o.holdBackgroundVideo?.())return;
+    if(pendingAssetHints.size>=ASSET_HINT_BATCH)pendingAssetHints.delete(pendingAssetHints.values().next().value!);
+    pendingAssetHints.add(hash);
+    assetHintTimer??=setTimeout(()=>{
+      assetHintTimer=undefined;
+      const assets=[...pendingAssetHints];pendingAssetHints.clear();
+      if(!stillReceiving(page)||!o.canServe()||!o.copyIdentity?.()||o.holdBackgroundVideo?.())return;
+      for(const peer of willing)send(peer,{op:'have',head:page.hash,assets});
+    },ASSET_HINT_INTERVAL_MS);
   }
   const live=()=>active&&o.current();
   const send=(peer:string,details:Record<string,unknown>)=>live()&&peers.has(peer)&&o.send(peer,JSON.stringify({type,...details}));
@@ -81,7 +105,7 @@ export function createKeptPageReplica(o:Options) {
       if(next.revision<latestHead.revision||sameRevision!==sameHash)next=null;
     }
     const moved=cachedHead?.hash!==next?.hash;
-    if(moved){grants.clear();oversized.clear();}
+    if(moved){grants.clear();oversized.clear();clearAssetHints();}
     cachedHead=next;
     if(moved)o.availabilityChanged?.();
     if(next)latestHead=next;
@@ -102,7 +126,7 @@ export function createKeptPageReplica(o:Options) {
     if(!headFlight)headFlight=o.readHead().then(h=>{
       headUntil=Date.now()+2000;return observeHead(h);
     },error=>{
-      headUntil=0;cachedHead=null;grants.clear();if(live())o.availabilityChanged?.();
+      headUntil=0;cachedHead=null;grants.clear();clearAssetHints();if(live())o.availabilityChanged?.();
       const status=error?.status;
       if(error instanceof SyntaxError || status>=400&&status<500&&status!==408&&status!==429)observeHead(null);
       else announce('waiting');
@@ -286,13 +310,13 @@ export function createKeptPageReplica(o:Options) {
     // Keep the usual order and parallelism, then try the authenticated owner
     // for missing assets that pass did not ask it for.
     const ownerAttempts=new Map<string,Set<string>>();
-    const first=await fetchParts({...request,fetch(peer,hash,signal){
+    const first=await fetchParts({...request,fetch(peer,hash,signal,receiving){
       if(readyOwner(peer)){
         let attempted=ownerAttempts.get(peer);
         if(!attempted){attempted=new Set();ownerAttempts.set(peer,attempted);}
         attempted.add(hash);
       }
-      return request.fetch(peer,hash,signal);
+      return request.fetch(peer,hash,signal,receiving);
     }});
     const owner=ownerSupplier();
     if(!first.missing.length||!owner||request.signal?.aborted||request.live?.()===false)return first;
@@ -347,23 +371,32 @@ export function createKeptPageReplica(o:Options) {
         if(entry.kind==='clip'&&o.holdBackgroundVideo?.())return false;
         return o.fullReplica?.()||o.automaticAsset?.(entry)!==false;
       };
-      const wanted=(entry.assets??[]).filter(hash=>!held.has(hash));
+      const copyPeer=o.copyIdentity?.()??'';
+      const coldClip=entry.kind==='clip'&&!pinned&&!!copyPeer;
+      const assets=entry.assets??[];
+      const ordered=coldClip?rotateClipParts(assets,copyPeer):assets;
+      const wanted=ordered.filter(hash=>!held.has(hash));
       if(!wanted.length||!allowed())continue;
       await fetchPageAssets({parts:wanted,signal,subscribe,live:allowed,
         suppliers:()=>suppliers(page.hash).filter(peer=>!slow.has(peer)),
-        async fetch(peer,hash,attempt){
+        hasPart:coldClip?(peer,hash)=>assetHints.get(peer)?.has(hash)===true:undefined,
+        async fetch(peer,hash,attempt,receiving){
           const sizeKey=JSON.stringify([peer,hash]);
           if(!pinned&&(oversized.get(sizeKey)??0)>free)throw Error('Replica budget is full');
           let reserved=0;
           try{
             await transferPart(peer,page,hash,attempt,size=>{
+              receiving();
               if(!pinned){
                 if(size>free)throw Error('Replica budget is full');
                 free-=size;reserved=size;
               }
             },{allowed,signal,space:pinned?undefined:{free,sizeKey}});
-            if(!held.has(hash)){held.add(hash);reserved=0;}
-          }catch(error){if(String(error).includes('timed out'))slow.add(peer);throw error;}
+            if(!held.has(hash)){held.add(hash);reserved=0;if(coldClip)shareCopiedAsset(page,hash);}
+          }catch(error){
+            if(!attempt.aborted&&coldClip)assetHints.get(peer)?.delete(hash);
+            if(String(error).includes('timed out'))slow.add(peer);throw error;
+          }
           finally{free+=reserved;}
         }});
     }
@@ -499,7 +532,7 @@ export function createKeptPageReplica(o:Options) {
   }
   function ready(peer:string){peers.add(peer);send(peer,{op:'hello'});}
   function forget(peer:string){
-    peers.delete(peer);willing.delete(peer);const wasOffering=offers.delete(peer);rates.delete(peer);backgroundRate.delete(peer);
+    peers.delete(peer);willing.delete(peer);assetHints.delete(peer);const wasOffering=offers.delete(peer);rates.delete(peer);backgroundRate.delete(peer);
     transfers.get(peer)?.controller.abort();transfers.delete(peer);
     if(live()&&wasOffering){supplierChanged();o.availabilityChanged?.();}
     for(const [id,r] of replies)if(r.peer===peer){replies.delete(id);r.no(Error('Page peer left'));}
@@ -522,13 +555,25 @@ export function createKeptPageReplica(o:Options) {
       willing.add(peer);
       const old=offers.get(peer);
       offers.set(peer,m.head);
-      if(old!==m.head){supplierChanged();o.availabilityChanged?.();}
+      if(old!==m.head){assetHints.delete(peer);supplierChanged();o.availabilityChanged?.();}
       if(old!==m.head||!visiblePage){
         if(downloading&&m.head!==cachedHead?.hash)checkAnnounced();
         else void sync();
       }
     }
-    if(m.op==='withdraw'&&offers.get(peer)===m.head&&offers.delete(peer)){supplierChanged();o.availabilityChanged?.();}
+    if(m.op==='withdraw'&&offers.get(peer)===m.head&&offers.delete(peer)){assetHints.delete(peer);supplierChanged();o.availabilityChanged?.();}
+    // A hint is optional and only informs this revision's automatic scheduler.
+    // All content still goes through the existing signed manifest and hash checks.
+    if(m.op==='have'&&cachedHead?.hash===m.head&&offers.get(peer)===m.head&&Array.isArray(m.assets)&&m.assets.length<=ASSET_HINT_BATCH){
+      const hints=assetHints.get(peer)??new Set<string>();
+      let changed=false;
+      for(const hash of m.assets){
+        if(!epochHash(hash)||hints.has(hash))continue;
+        if(hints.size>=ASSET_HINTS_PER_PEER)hints.delete(hints.values().next().value!);
+        hints.add(hash);changed=true;
+      }
+      if(changed){assetHints.set(peer,hints);if(!o.holdBackgroundVideo?.())supplierChanged();}
+    }
     if(m.op==='get'&&Number.isSafeInteger(m.id)&&epochHash(m.head)&&validTarget(m.t)&&Number.isSafeInteger(m.i)&&m.i>=0&&m.i<LIMIT/CHUNK){
       void answer(peer,m.id,m.head,m.t,m.i).catch(()=>{});
     }
@@ -571,7 +616,7 @@ export function createKeptPageReplica(o:Options) {
     },
     close(){
       active=false;background?.abort();foreground?.abort();doc?.removeEventListener('visibilitychange',expireHold);doc?.defaultView?.removeEventListener('pageshow',expireHold);
-      clearHold();clearTimeout(notification);clearTimeout(retryTimer);clearTimeout(announcedTimer);clearInterval(timer);
+      clearHold();clearAssetHints();clearTimeout(notification);clearTimeout(retryTimer);clearTimeout(announcedTimer);clearInterval(timer);
       replaceTransfers();for(const peer of peers)forget(peer);grants.clear();
     }};
 }

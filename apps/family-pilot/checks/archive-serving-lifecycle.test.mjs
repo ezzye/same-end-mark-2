@@ -60,11 +60,11 @@ test('revocation removes a real arbiter queued frame while essential work procee
    blocker.bufferedAmount=0;await sound;assert.deepEqual(out,['live']);
   }finally{ticket.release();held.close();live.close();e.close();sender.close()}
 });
-test('authorized return audio receives service ahead of queued video',async()=>{
+test('saved-position sound repair receives service ahead of queued post video',async()=>{
  globalThis.__servingWires=[];let pc;const out=[],sender=mod.exports.createSharedSendArbiter(),block={readyState:'open',bufferedAmount:0,send(){}};
  const held=sender.register(block,'b','essential'),video=sender.register({readyState:'open',bufferedAmount:0,send(){out.push(['video',1])}},'b','optional'),live=sender.register({readyState:'open',bufferedAmount:0,send(){out.push(['live',1])}},'b','essential');
  globalThis.RTCPeerConnection=class{constructor(){pc=this;this.channels=[];this.signalingState='stable';this.sctp={maxMessageSize:16384}}createDataChannel(label){const c={label,readyState:'open',bufferedAmount:0,send(payload){if(typeof payload!=='string')out.push(['archive',payload.length])},close(){this.readyState='closed'}};this.channels.push(c);return c}async createOffer(){return {type:'offer',sdp:'x'}}async setLocalDescription(d){this.localDescription={...d,toJSON:()=>d}}close(){}};
- let valid=true;const e=createObjectPeerEngine({selfId:'a',roomId:'r',iceServers:[],sharedSender:sender,dataSendClass:'essential',maxObjectBytes:512*1024,sendSignal(){},onState(){},captureServe:()=>({current:()=>valid,accepts:()=>true,acquire:()=>()=>{}})},'audio','archive-');
+ let valid=true;const e=createObjectPeerEngine({selfId:'a',roomId:'r',iceServers:[],sharedSender:sender,dataSendClass:'playback-repair',maxObjectBytes:512*1024,sendSignal(){},onState(){},captureServe:()=>({current:()=>valid,accepts:()=>true,acquire:()=>()=>{}})},'audio','archive-');
  try{await e.connect('b',true);const d=await e.put({kind:'media',track:'audio',sequence:1,mediaStartMs:0,durationMs:1,mime:'audio/mp4',codecConfigId:'x',bytes:new Uint8Array(2000)});pc.channels.find(c=>c.label==='archive-control').onmessage({data:JSON.stringify({op:'OPEN',slot:1,g:1,hash:d.infoHash})});await tick();await tick();assert.equal(globalThis.__servingWires.length,1);
  block.bufferedAmount=65536;const picture=video.send(new Uint8Array([1]),()=>true);globalThis.__servingWires[0].events.data(new Uint8Array(2000));await tick();const sound=live.send(new Uint8Array([1]),()=>true);block.bufferedAmount=0;await Promise.all([picture,sound]);await new Promise(r=>setTimeout(r,50));assert.ok(out.findIndex(x=>x[0]==='archive')>=0);assert.ok(out.findIndex(x=>x[0]==='archive')<out.findIndex(x=>x[0]==='video'));assert.ok(out.findIndex(x=>x[0]==='live')<out.findIndex(x=>x[0]==='video'));assert.ok(out.filter(x=>x[0]==='archive').every(x=>x[1]<=1024));
  }finally{valid=false;held.close();video.close();live.close();e.close();sender.close()}
@@ -73,7 +73,7 @@ test('authorized return audio receives service ahead of queued video',async()=>{
 test('ending live service discards a queued piece and reuses its slot for a kept object', async () => {
   const original = globalThis.RTCPeerConnection;
   globalThis.__servingWires = [];
-  const channels = new Map(), controls = [], sent = [];
+  const channels = new Map(), controls = [], sent = [], priorities = [];
   let retrySend, liveHash, ended = false, closed = false;
   globalThis.RTCPeerConnection = class {
     signalingState = 'stable';
@@ -88,7 +88,8 @@ test('ending live service discards a queued piece and reuses its slot for a kept
   };
   const sender = {register() { return {
     trySend(raw, current) { if (!current()) return false; controls.push(JSON.parse(raw)); return true; },
-    send(data, current) {
+    send(data, current, priority) {
+      priorities.push(priority);
       if (data[4] !== 0) { assert(current()); sent.push(data[4]); return Promise.resolve(); }
       return new Promise((resolve,reject) => { retrySend = () => {
         if (current()) { sent.push(0); resolve(); } else reject(Error('send no longer current'));
@@ -96,7 +97,7 @@ test('ending live service discards a queued piece and reuses its slot for a kept
     }, close() {}
   }; }};
   const engine = createObjectPeerEngine({selfId:'a', roomId:'room', iceServers:[], sharedSender:sender,
-    canServeHash:hash=>hash!==liveHash||!ended, liveControl:{allowed:()=>true, isStreamHash:hash=>hash===liveHash&&!ended,
+    preferUploadObject:()=>true, canServeHash:hash=>hash!==liveHash||!ended, liveControl:{allowed:()=>true, isStreamHash:hash=>hash===liveHash&&!ended,
       onReady(){}, onMessage(){}}, sendSignal(){}, onState(){}}, 'muxed');
   const control = (message) => channels.get('control').onmessage({data:JSON.stringify(message)});
   const put = (n) => engine.put({kind:'media',track:'muxed',sequence:n,mediaStartMs:n,durationMs:1,
@@ -111,6 +112,7 @@ test('ending live service discards a queued piece and reuses its slot for a kept
     assert(controls.some(m=>m.op==='OPEN_ACK'&&m.g===1));
     wire.events.data(new Uint8Array(900));
     await tick(); assert.equal(typeof retrySend,'function');
+    assert.deepEqual(priorities,['realtime'],'the admitted live object uses the live slot priority');
     ended = true; engine.endLiveServing?.();
     retrySend();
     const fin = Uint8Array.of(0,0,0,1,1);
@@ -123,6 +125,9 @@ test('ending live service discards a queued piece and reuses its slot for a kept
     assert.equal(closed,false);
     control({op:'OPEN',slot:1,g:2,hash:kept.infoHash}); await tick(); await tick();
     assert(controls.some(m=>m.op==='OPEN_ACK'&&m.g===2));
+    globalThis.__servingWires[1].events.data(new Uint8Array(900));
+    await tick(); retrySend(); await tick();
+    assert.deepEqual(priorities,['realtime','realtime',true],'FIN drains promptly and the preferred post uses ordinary object bandwidth');
     assert.equal(closed,false);
   } finally { engine.close(); globalThis.RTCPeerConnection=original; delete globalThis.__servingWires; }
 });
