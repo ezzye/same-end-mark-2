@@ -1,3 +1,6 @@
+import {freshInvitation} from './fresh-invitation-browser.mjs';
+import {openRoomSettings} from './room-settings-browser-controls.mjs';
+import {OCR_RUNTIME} from '../ocr-assets.mjs';
 import {readBrowserRenditionCode,allowedRenditionCodeRequest} from './rendition-browser-assets.mjs';
 import {randomUUID} from 'node:crypto';
 // REVIEW-ONLY driver. Root must pin the built checkout and browser and supply its
@@ -5,7 +8,7 @@ import {randomUUID} from 'node:crypto';
 // PILOT_BROWSER: absolute Chrome for Testing path; PILOT_VERSION: exact version;
 // PILOT_REPORT: fresh absolute private JSON path. This is not family/device acceptance.
 import assert from 'node:assert/strict';
-import {playReadyVideo} from './feed-page-browser-helpers.mjs';
+import {getAndPlayVideo,openFeedPost} from './feed-page-browser-helpers.mjs';
 import {randomBytes} from 'node:crypto';
 import {writeFile} from 'node:fs/promises';
 import {build} from 'esbuild';
@@ -21,10 +24,11 @@ import {memoryAnomalyEvidence,pairedMemoryFailure,pairedEvidenceComplete,systemM
 
 const renditionCode=await readBrowserRenditionCode();
 const executablePath=process.env.PILOT_BROWSER,version=process.env.PILOT_VERSION,reportPath=process.env.PILOT_REPORT;
+const legacyOnly=process.env.PILOT_LEGACY_ONLY==='1';
 const fence=createLifecycleFence();
 const runMs=450000,deadline=Date.now()+runMs,contexts=[],pages=[],checks={},observations={},errors=[],stages=[],screenshots=[];
 let control,owned,audit,stage='preflight',host,viewer,source,lastCase,failure;
-const sourceMessages=[];
+const sourceMessages=[],applicationPageErrors=[];
 const safeSourceText=value=>String(value||'').replace(/(?:https?|wss?):\/\/[^\s)]+/gi,'[URL]').replace(/[A-Za-z0-9_-]{32,}/g,'[redacted]').replace(/[\r\n\t]+/g,' ').slice(0,300);
 const sourceMessage=(kind,value)=>{if(sourceMessages.length<20)sourceMessages.push({kind,text:safeSourceText(value)})};
 let sampler,samplerCreation,launchPromise,lateSamplerCleanup,lateBrowserCleanup,ticker,sampleInFlight=Promise.resolve(),nativeSampleInFlight=Promise.resolve(),resourceStop,resolveStop;
@@ -71,8 +75,9 @@ const task=async fn=>cap(trackStage(Promise.resolve().then(fn)));
 const check=async(name,fn)=>{mark(name);await task(fn);checks[name]=true};
 const screenshot=async(page,selector,name)=>{
  const target=page.locator(selector);assert(await target.isVisible());
- assert.equal(await target.locator('#invite-input,#invite-output').count(),0,'private invitation fields must never enter screenshots');
- const bytes=await cap(target.screenshot({type:'png',animations:'disabled',timeout:10000}),12000);
+ const fields=target.locator('#invite-input,#invite-output,#room-link-manual');
+ for(let i=0;i<await fields.count();i++)assert.equal(await fields.nth(i).isVisible(),false,'invitation fields must be hidden before capture');
+ const bytes=await cap(target.screenshot({type:'png',animations:'disabled',mask:[fields],maskColor:'#222',timeout:10000}),12000);
  const path=reportPath+'.'+name+'.png';await cap(writeFile(path,bytes,{mode:0o600,flag:'wx'}),5000);screenshots.push({name,path});
 };
 const viewportScreenshot=async(page,name)=>{
@@ -80,7 +85,7 @@ const viewportScreenshot=async(page,name)=>{
  try{
   await page.evaluate(()=>window.scrollTo({top:0,left:0,behavior:'instant'}));
   await wait(page,()=>scrollY===0,null,5000);assert.equal(page.viewportSize()?.width,390,'phone viewport required');
-  const fields=page.locator('#invite-input,#invite-output');
+  const fields=page.locator('#invite-input,#invite-output,#room-link-manual');
   for(let i=0;i<await fields.count();i++)assert.equal(await fields.nth(i).isVisible(),false,'invitation field must not be visible in viewport capture');
   const bytes=await cap(page.screenshot({type:'png',animations:'disabled',mask:[fields],maskColor:'#222',timeout:10000}),12000);
   const path=reportPath+'.'+name+'.png';await cap(writeFile(path,bytes,{mode:0o600,flag:'wx'}),5000);screenshots.push({name,path});
@@ -91,6 +96,21 @@ const proveTone=async(page,id)=>{
  const evidence=await page.evaluate(id=>{const p=audioNowProbe,s=p.samples.slice(-20).filter(x=>{const m=x.media.find(y=>y?.id===id),t=x.tone[id];return m&&!m.paused&&!m.muted&&t&&t.rms>.001&&Math.abs(t.peakHz-440)<25});return {toneSamples:s.length,maxRms:Math.max(0,...s.map(x=>x.tone[id].rms)),context:p.ctx?.state,analyserError:!!p.analyserError}},id);
  assert(evidence.context==='running'&&!evidence.analyserError&&evidence.toneSamples>=3);return evidence;
 };
+// Current rooms expose live picture sound on the visible picture player. A click
+// on its own sound control supplies the gesture for the observational analyser.
+const enableLiveSound=async page=>{
+ await cap(page.locator('#room-live-player').waitFor({state:'visible',timeout:65000}),65000);
+ const sound=page.locator('#room-live-sound');await cap(sound.waitFor({state:'visible',timeout:15000}),15000);
+ if(await sound.getAttribute('aria-pressed')!=='true')await cap(sound.click(),15000);
+ const play=page.locator('#room-live-play');if(await play.isVisible())await cap(play.click(),15000);
+ await wait(page,()=>{const v=document.querySelector('#room-live-video');return v&&!v.paused&&!v.muted&&v.readyState>=2&&v.currentTime>0&&v.videoWidth>0&&v.getVideoPlaybackQuality().totalVideoFrames>2},null,65000);
+ return proveTone(page,'room-live-video');
+};
+const clipControlEvidence=(page,id)=>page.evaluate(id=>{
+ const row=[...document.querySelectorAll('#room-timeline > li[data-entry-type=clip]')].find(e=>e.dataset.clipId===id);
+ const state=action=>{const e=row?.querySelector(`[data-action="${action}"]`);return e?{hidden:e.hidden,disabled:e.getAttribute('aria-disabled'),visible:!!e.getClientRects().length,text:e.textContent?.slice(0,80)}:null};
+ return row?{postFormat:row.dataset.postFormat??null,readiness:row.dataset.readiness??null,local:row.dataset.local??null,cardHidden:row.hidden,get:state('get'),play:state('play')}:null;
+},id);
 const trace=page=>page.evaluate(()=>{
  const p=window.audioNowProbe;const media=id=>{const e=document.getElementById(id),b=[];if(!e)return null;for(let i=0;i<e.buffered.length;i++)b.push([e.buffered.start(i),e.buffered.end(i)]);return {id,time:e.currentTime,duration:Number.isFinite(e.duration)?e.duration:null,paused:e.paused,muted:e.muted,ended:e.ended,ready:e.readyState,buffered:b}};
  return {media:['programme-live-audio','clip-player','clip-audio-player'].map(media),status:document.querySelector('#programme-state')?.textContent?.slice(0,120),chatReady:!document.querySelector('#chat-send')?.disabled,headCount:p?.validHeads.length??0,receivedBinary:p?.receivedBinary??0,latestHead:p?.validHeads.at(-1)?{epoch:p.validHeads.at(-1).epochId,state:p.validHeads.at(-1).state,sequence:p.validHeads.at(-1).sequence}:null,verifiedAppendCount:p?.verifiedAppendCount??0,sockets:p?.sockets.map(x=>x.readyState)??[],story:window.sameEndPilotTest?.storyState?.()??null,connectionNote:document.querySelector('#moments-connection')?.textContent?.slice(0,180),momentNote:document.querySelector('#moments-status')?.textContent?.slice(0,180),chatNote:document.querySelector('#chat-status')?.textContent?.slice(0,180),connections:p?.pcs.map(x=>({kind:x.kind,state:x.pc.connectionState}))??[],captureCount:p?.captures.length??0,policySamples:p?.policySamples??[],policyTraceError:p?.policyTraceError??false,chatFrames:p?.chatFrames??[],chatCloses:p?.chatCloses??[],chatCloseRequests:p?.chatCloseRequests??[],events:p?.events.slice(-30)??[]};
@@ -103,6 +123,8 @@ try{
  const preflightFailure=systemFailure(resources.preflight)||systemFailure(resources.preflight?.laterSample);if(preflightFailure){failResource(preflightFailure);throw Error('resource stop: '+preflightFailure)}
  mark('prepare');
  const verifier=await build({stdin:{contents:"import {verifyAudioHead} from './src/live-audio-contract';window.__verifyAudioNow=verifyAudioHead",resolveDir:process.cwd(),sourcefile:'audio-now-verifier.ts',loader:'ts'},bundle:true,format:'iife',platform:'browser',write:false});
+ // Keep the generated fixture in memory even if the operator has a state-file setting.
+ delete process.env.PILOT_STATE_FILE;
  control=createControlServer({testMode:true,maxPeers:8,iceServers:[]});
  const listening=new Promise((resolve,reject)=>{control.server.once('error',reject);control.server.listen(0,'127.0.0.1',resolve)});trackStage(listening);await cap(listening,15000);
  const base=`http://127.0.0.1:${control.server.address().port}/`,origin=new URL(base).origin;
@@ -118,12 +140,12 @@ try{
  async function createPage(viewerMode, url=base, holdAuth=false, faultAuth=false, observeFirstClip=false){
   const ctx=await fence.acquire(()=>owned.browser.newContext({viewport:viewerMode?{width:390,height:844}:{width:1200,height:900}}),context=>context.close());contexts.push(ctx);
   if(observeFirstClip)await ctx.addInitScript(()=>{
-   const p=window.firstClipProbe={cardAt:null,firstId:null,ready:null,firstPlayingAt:null,playingEvents:0,earlyFrames:0,hiddenAtCard:null,hiddenAtReady:null,focusAtReady:null,trustedActions:[],actionOverflow:0};
-   for(const type of ['pointerdown','click','keydown','wheel'])document.addEventListener(type,e=>{if(!e.isTrusted)return;const entry={type,target:e.target?.closest?.('#stream-sound')?'stream-sound':e.target?.closest?.('button[data-action=play]')?'play-video':'other'};if(p.trustedActions.length<40)p.trustedActions.push(entry);else p.actionOverflow++},{capture:true,passive:true});
+   const p=window.firstClipProbe={cardAt:null,firstId:null,ready:null,firstPlayingAt:null,playRequestedAt:null,playingEvents:0,earlyFrames:0,hiddenAtCard:null,hiddenAtReady:null,focusAtReady:null,trustedActions:[],actionOverflow:0};
+   for(const type of ['pointerdown','click','keydown','wheel'])document.addEventListener(type,e=>{if(!e.isTrusted)return;const entry={type,target:e.target?.closest?.('#room-live-sound')?'live-sound':e.target?.closest?.('button[data-action=play]')?'play-video':'other'};if(type==='click'&&entry.target==='play-video')p.playRequestedAt=performance.now();if(p.trustedActions.length<40)p.trustedActions.push(entry);else p.actionOverflow++},{capture:true,passive:true});
    document.addEventListener('DOMContentLoaded',()=>{
     const scan=()=>{const row=document.querySelector('#room-timeline > li[data-entry-type="clip"]');if(row&&p.cardAt===null){p.cardAt=performance.now();p.firstId=row.dataset.clipId||null;p.hiddenAtCard=document.hidden}
      const v=document.querySelector('#clip-player'),owner=v?.closest('li[data-entry-type="clip"]'),rect=v?.getBoundingClientRect();if(v&&!v.paused&&v.currentTime>0){p.earlyFrames=Math.max(p.earlyFrames,v.getVideoPlaybackQuality().totalVideoFrames)}
-     if(!p.ready&&!document.hidden&&document.hasFocus()&&p.cardAt!==null&&p.firstId&&owner?.dataset.clipId===p.firstId&&v.muted&&!v.paused&&v.currentTime>.5&&v.getVideoPlaybackQuality().totalVideoFrames>=5&&rect&&rect.width>0&&rect.height>0&&rect.top>=0&&rect.bottom<=innerHeight){p.ready={at:performance.now(),time:v.currentTime,frames:v.getVideoPlaybackQuality().totalVideoFrames,rect:{top:rect.top,bottom:rect.bottom,width:rect.width,height:rect.height},viewportHeight:innerHeight};p.hiddenAtReady=document.hidden;p.focusAtReady=document.hasFocus()}}
+     if(!p.ready&&!document.hidden&&document.hasFocus()&&p.cardAt!==null&&p.firstId&&owner?.dataset.clipId===p.firstId&&!v.paused&&v.currentTime>.5&&v.getVideoPlaybackQuality().totalVideoFrames>=5&&rect&&rect.width>0&&rect.height>0&&rect.top>=0&&rect.bottom<=innerHeight){p.ready={at:performance.now(),time:v.currentTime,muted:v.muted,frames:v.getVideoPlaybackQuality().totalVideoFrames,rect:{top:rect.top,bottom:rect.bottom,width:rect.width,height:rect.height},viewportHeight:innerHeight};p.hiddenAtReady=document.hidden;p.focusAtReady=document.hasFocus()}}
     const observer=new MutationObserver(scan);observer.observe(document.documentElement,{subtree:true,childList:true,attributes:true,attributeFilter:['class','hidden']});setInterval(scan,100);scan();
     document.addEventListener('playing',event=>{if(event.target?.id==='clip-player'){p.playingEvents++;if(p.firstPlayingAt===null)p.firstPlayingAt=performance.now()}},true);
    },{once:true});
@@ -168,25 +190,37 @@ try{
     this.addEventListener('error',bad,{once:true});this.addEventListener('abort',bad,{once:true});this.addEventListener('updateend',done,{once:true});
     try{const result=Reflect.apply(append,this,[input]);void crypto.subtle.digest('SHA-256',bytes).then(async digest=>{for(let i=0;i<200&&!ended;i++)await new Promise(r=>setTimeout(r,25));if(!ended||failed)return;const hex=[...new Uint8Array(digest)].map(x=>x.toString(16).padStart(2,'0')).join(''),found=candidates.find(x=>x.sha256===hex);if(found){p.verifiedAppendCount++;bounded(p.verifiedAppends,{epochId:found.epochId,sequence:found.sequence,count:p.verifiedAppendCount,at:performance.now()},256)}}).catch(()=>{});return result}catch(error){this.removeEventListener('error',bad);this.removeEventListener('abort',bad);this.removeEventListener('updateend',done);throw error}
    };
-   const ids=['programme-live-audio','clip-player','clip-audio-player'];
+   const ids=['room-live-video','programme-live-audio','clip-player','clip-audio-player'];
    const snapshot=()=>ids.map(id=>{const e=document.getElementById(id);return e?{id,paused:e.paused,muted:e.muted,ended:e.ended,time:e.currentTime,ready:e.readyState}:null});
    for(const event of ['play','playing','pause','ended','waiting','canplay'])document.addEventListener(event,e=>{if(ids.includes(e.target?.id))bounded(p.events,{type:event,id:e.target.id,at:performance.now(),media:snapshot()})},true);
    // Observational tap: normal native element remains connected to the audible output.
-   document.addEventListener('click',e=>{if(!['stream-sound','tune-in-retry'].includes(e.target?.id)||p.ctx)return;try{p.ctx=new AudioContext();for(const id of ids){const element=document.getElementById(id),node=p.ctx.createMediaElementSource(element),analyser=p.ctx.createAnalyser();analyser.fftSize=4096;node.connect(analyser);analyser.connect(p.ctx.destination);p.analysers[id]=analyser}void p.ctx.resume()}catch{p.analyserError=true}},true);
+   document.addEventListener('click',e=>{if(e.target?.id!=='room-live-sound'||p.ctx)return;try{p.ctx=new AudioContext();for(const id of ['room-live-video']){const element=document.getElementById(id),node=p.ctx.createMediaElementSource(element),analyser=p.ctx.createAnalyser();analyser.fftSize=4096;node.connect(analyser);analyser.connect(p.ctx.destination);p.analysers[id]=analyser}void p.ctx.resume()}catch{p.analyserError=true}},true);
    setInterval(()=>{if(!p.ctx)return;
     if(performance.now()>=p.nextPolicySample){p.nextPolicySample=performance.now()+1000;try{const h=window.sameEndPilotTest?.sharedLinkState?.(),a=document.getElementById('programme-live-audio');if(h){const last=a?.buffered.length?a.buffered.end(a.buffered.length-1):null;bounded(p.policySamples,{at:performance.now(),hidden:h.hidden,policy:h.policy,directorWaiting:h.directorWaiting,viewer:h.viewer,programme:{intent:h.programme.intent,owner:h.programme.owner,pending:h.programme.pending,blocked:h.programme.blocked,positionExpired:h.programme.live.positionExpired},audio:{paused:a?.paused,time:a?.currentTime,bufferSeconds:last===null?null:Math.max(0,last-a.currentTime)},cards:h.clipRoom.cards.slice(-3).map(c=>({clipId:c.clipId,validNow:c.validNow,memoryComplete:c.memory?.complete??false,diskIndexed:c.disk?.indexed??false,freshAvailabilityClaims:c.freshAvailabilityClaims}))},240)}}catch{p.policyTraceError=true}}
     const list=snapshot();let active=0;for(const x of list)if(x&&!x.paused&&!x.muted&&!x.ended)active++;const tone={};for(const id of ids){const a=p.analysers[id];if(!a)continue;const wave=new Float32Array(a.fftSize),spectrum=new Float32Array(a.frequencyBinCount);a.getFloatTimeDomainData(wave);a.getFloatFrequencyData(spectrum);let sum=0,best=-Infinity,bin=0;for(const x of wave)sum+=x*x;for(let i=1;i<spectrum.length;i++)if(spectrum[i]>best){best=spectrum[i];bin=i}tone[id]={rms:Math.sqrt(sum/wave.length),peakHz:bin*p.ctx.sampleRate/a.fftSize}}bounded(p.samples,{at:performance.now(),active,media:list,tone},1800)},100);
   },{holdAuth,faultAuth});
   const page=await ctx.newPage();pages.push(page);lastCase=page;
-  page.on('pageerror',()=>errors.push('application page error'));
+  page.on('pageerror',error=>{errors.push('application page error');if(applicationPageErrors.length<10)applicationPageErrors.push({stage,name:error?.name||'Error',message:safeSourceText(error?.message),stack:safeSourceText(error?.stack)})});
+  // Short page links do not contain the signing source. Observe it from the real page coordinator response.
+  page.on('response',async response=>{try{const req=response.request();if(new URL(response.url()).pathname!=='/api/page'||req.method()!=='POST'||!['open','viewer'].includes(req.postDataJSON()?.action)||!response.ok())return;const data=await response.json();if(typeof data.roomId==='string'&&typeof data.sourceKey==='string')await page.evaluate(({room,source})=>{audioNowProbe.expected={room,source}},{room:data.roomId,source:data.sourceKey})}catch{}});
   const allowedGet=new Set(['/','/app.js','/api/config','/api/directory',...Object.keys(PAGE_ASSETS)]);
-  await page.route('**/*',async route=>{const request=route.request(),u=new URL(request.url());if(allowedRenditionCodeRequest(renditionCode,origin,request.url(),request.method(),request.postData()))return route.continue();if(['http:','https:'].includes(u.protocol)&&u.origin!==origin){errors.push('external HTTP request blocked');return route.abort()}if(request.method()==='GET'&&u.origin===origin&&!allowedGet.has(u.pathname)){errors.push('unexpected HTTP read blocked');return route.abort()}if(u.pathname==='/api/commentary'){errors.push('provider request blocked');return route.abort()}if(request.method()!=='GET'&&!['/api/rooms','/api/socket-ticket','/api/directory'].includes(u.pathname)){errors.push('unexpected HTTP mutation blocked');return route.abort()}if((request.postData()||'').length>16384){errors.push('oversized HTTP body blocked');return route.abort()}return route.continue()});
+  await page.route('**/*',async route=>{const request=route.request(),u=new URL(request.url());if(allowedRenditionCodeRequest(renditionCode,origin,request.url(),request.method(),request.postData()))return route.continue();if(['http:','https:'].includes(u.protocol)&&u.origin!==origin){errors.push('external HTTP request blocked');return route.abort()}if(request.method()==='GET'&&u.origin===origin&&!allowedGet.has(u.pathname)&&!(u.pathname===OCR_RUNTIME.engine&&!u.search&&!u.hash)){errors.push('unexpected HTTP read blocked: '+u.pathname);return route.abort()}if(u.pathname==='/api/commentary'){errors.push('provider request blocked');return route.abort()}if(request.method()!=='GET'&&!['/api/rooms','/api/socket-ticket','/api/directory'].includes(u.pathname)){let pageAction='';try{pageAction=JSON.parse(request.postData()||'{}').action}catch{}if(u.pathname!=='/api/page'||!['challenge','open','publish','viewer','head'].includes(pageAction)){errors.push('unexpected HTTP mutation blocked: '+u.pathname);return route.abort()}}if((request.postData()||'').length>16384){errors.push('oversized HTTP body blocked');return route.abort()}return route.continue()});
   await cap(page.goto(url),15000);return page;
  }
+ async function closeCase(page){
+  if(!page.isClosed())await cap(page.evaluate(()=>audioNowProbe.releaseAuth()),3000);
+  if(!page.isClosed()){
+   const evidence=await cap(page.evaluate(()=>({binary:audioNowProbe.coordinatorBinary,mediaFrames:audioNowProbe.coordinatorMediaFrames})),3000);
+   if(evidence.binary||evidence.mediaFrames)errors.push('programme media or card metadata reached coordinator');
+  }
+  try{await fixtureFence.close(page)}catch(error){failResource('fixture resource fence failed');throw error}
+ }
+ if(!legacyOnly){
  mark('host-setup');host=await task(()=>createPage(false));await wait(host,()=>!document.querySelector('#start-chat')?.disabled,null,15000);
+ await host.getByText('Hosting settings',{exact:true}).click();for(const id of ['entry-transcript','entry-commentary','entry-captions','entry-score','entry-cloud'])await host.uncheck('#'+id);
  await host.click('#start-chat');await wait(host,()=>!!document.querySelector('#invite-output')?.value,null,15000);
- const invite=await host.locator('#invite-output').inputValue();mark('host-created');
- await host.click('#clip-ai-options > summary');for(const id of ['transcript-opt-in','commentary-opt-in','clip-caption-opt-in'])await host.uncheck('#'+id);
+ let invite=await host.locator('#invite-output').inputValue();mark('host-created');
+ await openRoomSettings(host);await host.click('#clip-ai-options > summary');for(const id of ['transcript-opt-in','commentary-opt-in','clip-caption-opt-in'])await host.uncheck('#'+id);
  assert(await host.evaluate(()=>['transcript-opt-in','commentary-opt-in','clip-caption-opt-in'].every(id=>!document.getElementById(id).checked)));mark('ai-options-disabled');
  // Serve only this generated fixture from an exact intercepted same-origin URL.
  // A new document receives these response headers, not the app document's CSP.
@@ -204,15 +238,8 @@ try{
  mark('source-starting');await source.click('button');await wait(source,()=>window.fixtureAudio?.state==='running',null,10000);
  const sound=await source.evaluate(()=>({audioRunning:window.fixtureAudio?.state==='running',trustedClick:window.fixtureClickTrusted===true}));assert(sound.audioRunning&&sound.trustedClick);Object.assign(observations.sourceSetup,sound);mark('source-sound-ready');
  mark('capture-entry');await host.bringToFront();await host.click('#moments-start');await wait(host,()=>audioNowProbe.captures.length===1&&audioNowProbe.captures[0].getVideoTracks().some(t=>t.readyState==='live')&&audioNowProbe.captures[0].getAudioTracks().some(t=>t.readyState==='live'),null,30000);const captureResolvedWall=Date.now();mark('capture-resolved');
- async function closeCase(page){
-  if(!page.isClosed())await cap(page.evaluate(()=>audioNowProbe.releaseAuth()),3000);
-  if(!page.isClosed()){
-   const evidence=await cap(page.evaluate(()=>({binary:audioNowProbe.coordinatorBinary,mediaFrames:audioNowProbe.coordinatorMediaFrames})),3000);
-   if(evidence.binary||evidence.mediaFrames)errors.push('programme media or card metadata reached coordinator');
-  }
-  try{await fixtureFence.close(page)}catch(error){failResource('fixture resource fence failed');throw error}
- }
  async function heldPage(){
+  invite=await task(()=>freshInvitation(host));
   const page=await task(()=>createPage(true,invite,true));
   await wait(page,()=>document.querySelector('#tune-in')?.dataset.state==='joining'&&document.body.classList.contains('tuning-in'),null,10000);
   await wait(page,()=>audioNowProbe.auth.attempts===1&&audioNowProbe.auth.held&&audioNowProbe.auth.sent===0,null,5000);
@@ -234,11 +261,13 @@ try{
   observations.cancellation={button:true,escape:true,focusAndInertRestored:true};
  });
  // Run before the first capture completes: two real phone contexts share the
- // same real source. Only the primary viewer's Enable sound is clicked.
+ // same real source. Each viewer chooses its own feed video with the visible Play control.
  await check('first-video-and-reader-intent',async()=>{
+  invite=await task(()=>freshInvitation(host));
   viewer=await task(()=>createPage(true,invite,false,false,true));await ready(viewer);
-  assert.equal(await viewer.evaluate(()=>audioNowProbe.auth.sent),1);await viewer.click('#stream-sound');
+  assert.equal(await viewer.evaluate(()=>audioNowProbe.auth.sent),1);
   const reader=await task(()=>createPage(true,base,true,false,true));await wait(reader,()=>!document.querySelector('#join')?.disabled,null,15000);
+  invite=await task(()=>freshInvitation(host));
   await reader.fill('#invite-input',invite);await reader.click('#join');
   await wait(reader,()=>document.querySelector('#tune-in')?.dataset.state==='joining'&&audioNowProbe.auth.held&&audioNowProbe.auth.sent===0,null,5000);
   assert(await reader.locator('#tune-in').isVisible(),'pasted invitation must visibly tune in while real auth is held');
@@ -295,39 +324,43 @@ try{
   await viewer.bringToFront();await wait(viewer,()=>document.visibilityState==='visible'&&document.hasFocus(),null,5000);await wait(viewer,()=>firstClipProbe.cardAt!==null,null,65000);
   const primaryId=await viewer.evaluate(()=>firstClipProbe.firstId);
   const primaryCard=viewer.locator(`li[data-entry-type="clip"][data-clip-id="${primaryId}"]`);
-  await primaryCard.locator('button[data-action=play]:not([hidden])').waitFor({state:'attached',timeout:45000});
+  await openFeedPost(viewer,primaryCard,45000);
+  observations.firstVideoReaderDiagnostic.primaryControlsBefore=await clipControlEvidence(viewer,primaryId);
   const beforePlay=await viewer.evaluate(()=>({playing:firstClipProbe.playingEvents,paused:document.querySelector('#clip-player').paused}));
   assert.deepEqual(beforePlay,{playing:0,paused:true},'preparation started the untouched viewer');
-  const requestedAt=await viewer.evaluate(()=>performance.now());
-  await playReadyVideo(viewer,primaryCard);
+  try{await getAndPlayVideo(viewer,primaryCard,65000)}catch(error){observations.firstVideoReaderDiagnostic.primaryControlsAtFailure=await clipControlEvidence(viewer,primaryId);throw error}
+  observations.firstVideoReaderDiagnostic.primaryControlsAfter=await clipControlEvidence(viewer,primaryId);
   await wait(viewer,()=>!!firstClipProbe.ready,null,15000);
-  const first=await viewer.evaluate(()=>{const p=firstClipProbe;return {cardAt:p.cardAt,ready:p.ready,hiddenAtCard:p.hiddenAtCard,hiddenAtReady:p.hiddenAtReady,focusAtReady:p.focusAtReady,playingEvents:p.playingEvents,trustedActions:p.trustedActions,actionOverflow:p.actionOverflow}});observations.firstVideoReaderDiagnostic.primary=first;
-  assert(first.actionOverflow===0&&first.trustedActions.some(e=>e.type==='click'&&e.target==='stream-sound')&&first.trustedActions.filter(e=>e.type==='click'&&e.target==='play-video').length===1,'primary must use one trusted Play after Enable sound');
-  assert(first.ready.at-requestedAt<=15000,'first muted full-frame video did not start within 15 seconds of its card');assert(!first.hiddenAtReady&&first.focusAtReady===true,'primary video was not visible and focused when it qualified');
+  const first=await viewer.evaluate(()=>{const p=firstClipProbe;return {cardAt:p.cardAt,ready:p.ready,playRequestedAt:p.playRequestedAt,hiddenAtCard:p.hiddenAtCard,hiddenAtReady:p.hiddenAtReady,focusAtReady:p.focusAtReady,playingEvents:p.playingEvents,trustedActions:p.trustedActions,actionOverflow:p.actionOverflow}});observations.firstVideoReaderDiagnostic.primary=first;
+  assert(first.actionOverflow===0&&first.trustedActions.filter(e=>e.type==='click'&&e.target==='play-video').length===1,'primary must use one trusted Play');
+  assert(first.playRequestedAt!==null&&first.ready.at-first.playRequestedAt<=15000,'first full-frame video did not start within 15 seconds of the trusted Play action');assert(!first.hiddenAtReady&&first.focusAtReady===true,'primary video was not visible and focused when it qualified');
   const frame=await viewer.evaluate(()=>{const v=document.querySelector('#clip-player');return {time:v.currentTime,frames:v.getVideoPlaybackQuality().totalVideoFrames,src:v.currentSrc}});observations.firstVideoReaderDiagnostic.primaryFrame={time:frame.time,frames:frame.frames,sourcePresent:!!frame.src};
-  await wait(viewer,x=>{const v=document.querySelector('#clip-player');return v.currentSrc===x.src&&v.muted&&!v.paused&&v.currentTime>x.time+.2&&v.getVideoPlaybackQuality().totalVideoFrames>=x.frames+5},frame,5000);
+  await wait(viewer,x=>{const v=document.querySelector('#clip-player');const live=document.querySelector('#room-live-video');const liveAudible=live&&!live.paused&&!live.muted&&live.volume>0;return v.currentSrc===x.src&&(!liveAudible||v.muted)&&!v.paused&&v.currentTime>x.time+.2&&v.getVideoPlaybackQuality().totalVideoFrames>=x.frames+5},frame,5000);
   await reader.bringToFront();await wait(reader,()=>document.visibilityState==='visible'&&document.hasFocus(),null,5000);
   const returnToReader=await reader.evaluate(readerState);observations.firstVideoReaderDiagnostic.returnToReader=returnToReader;
   assert(returnToReader.visibility==='visible'&&!returnToReader.hidden&&returnToReader.hasFocus&&returnToReader.focused&&returnToReader.selectionStart===after.selectionStart&&returnToReader.selectionEnd===after.selectionEnd&&Math.abs(returnToReader.top-after.top)<8&&returnToReader.playingEvents===0&&returnToReader.videoPaused,'reader changed before choosing Play video');
   const readerId=await reader.evaluate(()=>firstClipProbe.firstId);
-  await playReadyVideo(reader,reader.locator(`li[data-entry-type="clip"][data-clip-id="${readerId}"]`),45000);
-  await wait(reader,()=>{const v=document.querySelector('#clip-player'),row=v?.closest('li[data-entry-type="clip"]');return row?.dataset.clipId===firstClipProbe.firstId&&v.muted&&!v.paused&&v.currentTime>.5&&v.getVideoPlaybackQuality().totalVideoFrames>=5},null,45000);
-  const afterPlay=await reader.evaluate(()=>{const p=firstClipProbe,v=document.querySelector('#clip-player');return {playingEvents:p.playingEvents,muted:v.muted,time:v.currentTime,frames:v.getVideoPlaybackQuality().totalVideoFrames,hidden:document.hidden}});observations.firstVideoReaderDiagnostic.afterPlay=afterPlay;assert(afterPlay.playingEvents>0&&afterPlay.muted&&afterPlay.frames>=5);
+  const readerCard=reader.locator(`li[data-entry-type="clip"][data-clip-id="${readerId}"]`);
+  await openFeedPost(reader,readerCard,45000);observations.firstVideoReaderDiagnostic.readerControlsBefore=await clipControlEvidence(reader,readerId);
+  try{await getAndPlayVideo(reader,readerCard,65000)}catch(error){observations.firstVideoReaderDiagnostic.readerControlsAtFailure=await clipControlEvidence(reader,readerId);throw error}
+  await wait(reader,()=>{const v=document.querySelector('#clip-player'),row=v?.closest('li[data-entry-type="clip"]');const live=document.querySelector('#room-live-video'),liveAudible=live&&!live.paused&&!live.muted&&live.volume>0;return row?.dataset.clipId===firstClipProbe.firstId&&(!liveAudible||v.muted)&&!v.paused&&v.currentTime>.5&&v.getVideoPlaybackQuality().totalVideoFrames>=5},null,45000);
+  const afterPlay=await reader.evaluate(()=>{const p=firstClipProbe,v=document.querySelector('#clip-player');return {playingEvents:p.playingEvents,muted:v.muted,time:v.currentTime,frames:v.getVideoPlaybackQuality().totalVideoFrames,hidden:document.hidden}});observations.firstVideoReaderDiagnostic.afterPlay=afterPlay;assert(afterPlay.playingEvents>0&&afterPlay.frames>=5);
   observations.firstVideoTwoPhones={primary:{...first,autoJoin:true,trustedPlay:true,noPlaybackBeforePlay:true},reader:{before,foregroundBefore,after,returnToReader,afterPlay,pastedJoin:true,intent:'typing-last; wheel-first is not a wheel-last centre-reading test'},visibilityNote:'Foreground was switched between isolated tabs; this does not establish simultaneous visibility on physical phones.'};
   await closeCase(reader);await closeCase(viewer);viewer=undefined;
  });
  await check('pasted-retry-preserves-sound-and-options',async()=>{
+  invite=await task(()=>freshInvitation(host));
   const page=await task(()=>createPage(true,base,false,true));await wait(page,()=>!document.querySelector('#join')?.disabled,null,15000);
-  await page.getByText('Data preferences',{exact:true}).first().click();await page.uncheck('#join-video-auto');await page.uncheck('#join-pictures-auto');
+  await page.getByText('Viewing and data settings',{exact:true}).first().click();await page.uncheck('#join-video-auto');await page.uncheck('#join-pictures-auto');
   await page.fill('#invite-input',invite);await page.click('#join');await wait(page,()=>document.querySelector('#tune-in')?.dataset.state==='failed'&&!document.querySelector('#tune-in-retry-actions')?.hidden,null,20000);
   assert.equal(await page.evaluate(()=>location.hash),'');assert.deepEqual(await page.evaluate(()=>({attempts:audioNowProbe.auth.attempts,sent:audioNowProbe.auth.sent,injectedClose:audioNowProbe.auth.injectedClose})),{attempts:1,sent:0,injectedClose:1});
-  await page.evaluate(value=>{const q=new URLSearchParams(new URL(value).hash.slice(1));audioNowProbe.expected={room:q.get('room'),source:q.get('source')}},invite);
   await page.click('#tune-in-retry');await ready(page);assert.equal(await page.evaluate(()=>location.hash),'');assert(await page.evaluate(()=>audioNowProbe.auth.attempts>=2&&audioNowProbe.auth.sent>=1));
-  assert.equal(await page.locator('#stream-video-auto').isChecked(),false);assert.equal(await page.locator('#clip-pictures-auto').isChecked(),false);assert.equal(await page.locator('#stream-sound').getAttribute('aria-pressed'),'true');
-  await wait(page,()=>audioNowProbe.validHeads.length>0&&audioNowProbe.receivedBinary>0,null,45000);await wait(page,()=>{const a=document.querySelector('#programme-live-audio');return a&&!a.paused&&!a.muted&&a.readyState>=3&&a.currentTime>0},null,30000);
-  observations.pastedRetry={urlRemainedRoot:true,realAuthRetry:true,videoAuto:false,picturesAuto:false,soundEnabled:true,liveTone:await proveTone(page,'programme-live-audio')};await closeCase(page);
+  assert.equal(await page.locator('#stream-video-auto').isChecked(),false);assert.equal(await page.locator('#clip-pictures-auto').isChecked(),false);
+  const liveTone=await enableLiveSound(page);
+  observations.pastedRetry={urlRemainedRoot:true,realAuthRetry:true,videoAuto:false,picturesAuto:false,visiblePictureSoundEnabled:true,liveTone};await closeCase(page);
  });
  await check('pasted-cancel-no-hidden-retry',async()=>{
+  invite=await task(()=>freshInvitation(host));
   const page=await task(()=>createPage(true,base,true));await wait(page,()=>!document.querySelector('#join')?.disabled,null,15000);await page.fill('#invite-input',invite);await page.click('#join');
   await wait(page,()=>document.querySelector('#tune-in')?.dataset.state==='joining'&&audioNowProbe.auth.held&&audioNowProbe.auth.sent===0,null,5000);
   await page.click('#tune-in-cancel');await wait(page,()=>document.querySelector('#tune-in').classList.contains('hidden')&&document.activeElement===document.querySelector('#join')&&!document.querySelector('#join').disabled,null,10000);
@@ -335,10 +368,11 @@ try{
   const result=await page.evaluate(()=>({attempts:audioNowProbe.auth.attempts,sent:audioNowProbe.auth.sent,hidden:document.querySelector('#tune-in').classList.contains('hidden'),hashEmpty:location.hash===''}));assert.deepEqual(result,{attempts:1,sent:0,hidden:true,hashEmpty:true});observations.pastedCancel={...result,hiddenRetryInvokedWithoutRejoin:true};await closeCase(page);
  });
  await check('pasted-foreign-malformed-and-host-fallback',async()=>{
+  invite=await task(()=>freshInvitation(host));
   const foreign=new URL(invite);foreign.protocol='https:';foreign.host='example.invalid';const page=await task(()=>createPage(true,base));await wait(page,()=>!document.querySelector('#join')?.disabled,null,15000);
   await page.fill('#invite-input',foreign.href);await page.click('#join');await wait(page,()=>document.querySelector('#tune-in')?.dataset.state==='failed'&&!document.querySelector('#tune-in-retry-actions')?.hidden,null,20000);
   assert.match(await page.locator('#message').innerText(),/original website/i);assert.equal(await page.evaluate(()=>audioNowProbe.auth.attempts),0);assert.equal(await page.evaluate(()=>location.hash),'');
-  const token=new URLSearchParams(foreign.hash.slice(1)).get('join');assert(token);assert.equal(await page.evaluate(value=>document.body.innerText.includes(value),token),false,'foreign invitation token echoed');await closeCase(page);
+  const foreignHash=new URLSearchParams(foreign.hash.slice(1));const token=foreignHash.get('join')||foreignHash.get('go')?.split('.')[1];assert(token);assert.equal(await page.evaluate(value=>document.body.innerText.includes(value),token),false,'foreign invitation token echoed');await closeCase(page);
   for(const kind of ['malformed','host-only']){
    const other=await task(()=>createPage(true,base));await wait(other,()=>!document.querySelector('#join')?.disabled,null,15000);const marker='private-fixture-'+randomBytes(12).toString('hex');
    const input=kind==='host-only'?base+'#host='+marker:base+'#room='+marker+'&join=short&source=short';await other.fill('#invite-input',input);await other.click('#join');
@@ -349,9 +383,8 @@ try{
  });
  await check('automatic-join-and-tuning',async()=>{
   viewer=await heldPage();assert.match(await viewer.locator('#tune-in-status-text').innerText(),/tuning in/i);
-  assert.notEqual(await viewer.locator('#programme-orientation').getAttribute('data-sound'),'live');
   await viewer.evaluate(()=>audioNowProbe.releaseAuth());await Promise.all([ready(host),ready(viewer)]);assert.equal(await viewer.locator('#tune-in').isVisible(),false);
-  await wait(viewer,()=>document.activeElement===document.querySelector('#programme-orientation'),null,10000);
+  assert(await viewer.locator('#session-panel').isVisible());
   assert(await viewer.evaluate(()=>[...document.body.children].filter(n=>n instanceof HTMLElement&&n.id!=='tune-in').every(n=>!n.inert)));
   observations.autoJoin={phoneViewport:true,joiningVisibleDuringHeldRealWebSocketAuth:true,chatConnectedWithoutViewerClick:true,underlyingControlsRestored:true};
  });
@@ -359,48 +392,48 @@ try{
   const prior=await viewer.evaluate(()=>audioNowProbe.auth.attempts);await viewer.click('#leave');await wait(viewer,()=>!document.body.classList.contains('room-story'),null,15000);await waitMs(2500);assert.equal(await viewer.evaluate(()=>audioNowProbe.auth.attempts),prior);assert.equal(await viewer.locator('#tune-in').isVisible(),false);await closeCase(viewer);viewer=undefined;
  });
  await check('unknown-room-and-manual-join',async()=>{
-  const bad=new URL(invite),hash=new URLSearchParams(bad.hash.slice(1));hash.set('room',randomBytes(16).toString('base64url'));bad.hash=hash.toString();
+  invite=await task(()=>freshInvitation(host));
+  const bad=new URL(invite),hash=new URLSearchParams(bad.hash.slice(1));const compact=hash.get('go');if(compact)hash.set('go',randomBytes(16).toString('base64url')+'.'+compact.split('.')[1]);else hash.set('room',randomBytes(16).toString('base64url'));bad.hash=hash.toString();
   const failed=await task(()=>createPage(true,bad.href));await wait(failed,()=>document.querySelector('#tune-in')?.dataset.state==='failed'&&!document.querySelector('#tune-in-retry-actions')?.hidden,null,20000);
-  const guidance='The room may have ended, or this invitation may no longer be valid. Try again, or ask the sender for a new invitation.';
-  await wait(failed,text=>document.querySelector('#message')?.textContent?.includes('Control request rejected')&&document.querySelector('#tune-in-status-text')?.textContent?.trim()===text,guidance,10000);
-  const error=await failed.locator('#message').innerText(),card=await failed.locator('#tune-in-status-text').innerText();assert.match(error,/Control request rejected/);assert.equal(card.trim(),guidance);assert(!card.includes('Control request rejected'));assert(await failed.locator('#tune-in').isVisible());
+  // A compact invitation is checked by the page coordinator before socket auth.
+  // A failed entry must remain readable and retry must repeat that real request.
+  const card=await failed.locator('#tune-in-status-text').innerText();
+  assert.match(card,/try again|new invitation/i);assert(await failed.locator('#tune-in').isVisible());
   await screenshot(failed,'#tune-in','failed-phone');
-  const prior=await failed.evaluate(()=>({...audioNowProbe.auth}));assert(prior.sent>=1&&prior.serverErrors>=1,'unknown room must reach the real coordinator and receive an error');await failed.click('#tune-in-retry');await wait(failed,b=>audioNowProbe.auth.sent>b.sent&&audioNowProbe.auth.serverErrors>b.serverErrors,prior,20000);await wait(failed,()=>document.querySelector('#tune-in')?.dataset.state==='failed'&&!document.querySelector('#tune-in-retry-actions')?.hidden,null,20000);
+  const retry=failed.waitForResponse(response=>{const req=response.request();return new URL(response.url()).pathname==='/api/page'&&req.method()==='POST'&&req.postDataJSON()?.action==='viewer'},{timeout:20000});
+  await failed.click('#tune-in-retry');const response=await cap(retry,20000);
+  assert(!response.ok(),'unknown room retry must be rejected by the coordinator');
+  await wait(failed,()=>document.querySelector('#tune-in')?.dataset.state==='failed'&&!document.querySelector('#tune-in-retry-actions')?.hidden,null,20000);
   await failed.fill('#invite-input',invite);await failed.click('#join');await ready(failed);
   await wait(failed,()=>!document.body.classList.contains('invite-failed')&&document.querySelector('#tune-in').classList.contains('hidden'),null,10000);
-  observations.unknownRoom={errorShown:true,retryReachedCoordinatorAndReceivedError:true,manualValidFormJoinClearedFailure:true};await closeCase(failed);
+  observations.unknownRoom={errorShown:true,retryReachedPageCoordinatorAndWasRejected:true,manualValidFormJoinClearedFailure:true};await closeCase(failed);
  });
  await check('transient-failure-retry-with-sound',async()=>{
+  invite=await task(()=>freshInvitation(host));
   viewer=await task(()=>createPage(true,invite,false,true));await wait(viewer,()=>document.querySelector('#tune-in')?.dataset.state==='failed'&&!document.querySelector('#tune-in-retry-actions')?.hidden,null,20000);
-  assert.deepEqual(await viewer.evaluate(()=>({attempts:audioNowProbe.auth.attempts,sent:audioNowProbe.auth.sent,injectedClose:audioNowProbe.auth.injectedClose})),{attempts:1,sent:0,injectedClose:1});await viewer.evaluate(()=>{const p=new URLSearchParams(location.hash.slice(1));audioNowProbe.expected={room:p.get('room'),source:p.get('source')}});
+  assert.deepEqual(await viewer.evaluate(()=>({attempts:audioNowProbe.auth.attempts,sent:audioNowProbe.auth.sent,injectedClose:audioNowProbe.auth.injectedClose})),{attempts:1,sent:0,injectedClose:1});
   await viewer.click('#tune-in-retry');await ready(viewer);assert(await viewer.evaluate(()=>audioNowProbe.auth.attempts>=2&&audioNowProbe.auth.sent>=1),'retry must send real WebSocket authentication to the coordinator');
-  await wait(viewer,()=>audioNowProbe.validHeads.length>0&&audioNowProbe.receivedBinary>0,null,45000);
-  await wait(viewer,()=>{const a=document.querySelector('#programme-live-audio');return a&&!a.paused&&!a.muted&&a.readyState>=3&&a.currentTime>0},null,30000);
-  const initial=await viewer.locator('#programme-live-audio').evaluate(a=>a.currentTime);await wait(viewer,t=>document.querySelector('#programme-live-audio').currentTime>t+.5,initial,10000);
-  await wait(viewer,()=>document.querySelector('#programme-orientation').dataset.sound==='live',null,10000);
-  const retryTone=await proveTone(viewer,'programme-live-audio');observations.validRetry={oneInjectedTransportCloseBeforeAuth:true,realRetryConnected:true,nativeAudioAdvanced:true,liveBadge:true,generated440Hz:retryTone};await closeCase(viewer);viewer=undefined;
+  const retryTone=await enableLiveSound(viewer);observations.validRetry={oneInjectedTransportCloseBeforeAuth:true,realRetryConnected:true,visiblePictureAndSoundAdvanced:true,generated440Hz:retryTone};await closeCase(viewer);viewer=undefined;
  });
- await check('native-live-sound-and-badge',async()=>{
+ await check('native-live-picture-and-sound',async()=>{
+  invite=await task(()=>freshInvitation(host));
   viewer=await task(()=>createPage(true,invite));await ready(viewer);
-  await viewer.evaluate(()=>{const p=new URLSearchParams(location.hash.slice(1));audioNowProbe.expected={room:p.get('room'),source:p.get('source')}});
-  await wait(viewer,()=>audioNowProbe.validHeads.length>0&&audioNowProbe.receivedBinary>0,null,45000);
-  assert.notEqual(await viewer.locator('#programme-orientation').getAttribute('data-sound'),'live','muted viewer cannot claim live');
-  await viewer.click('#stream-sound');await wait(viewer,()=>{const a=document.querySelector('#programme-live-audio');return a&&!a.paused&&!a.muted&&a.readyState>=3&&a.currentTime>0},null,25000);
-  const tone=await proveTone(viewer,'programme-live-audio');await wait(viewer,()=>document.querySelector('#programme-orientation').dataset.sound==='live',null,10000);
-  observations.liveSound={generated440Hz:tone,actualAudioAdvanced:true,liveBadge:true};
+  await cap(viewer.locator('#room-live-player').waitFor({state:'visible',timeout:65000}),65000);
+  assert.equal(await viewer.locator('#room-live-sound').getAttribute('aria-pressed'),'false','picture sound starts muted');
+  const tone=await enableLiveSound(viewer);observations.liveSound={generated440Hz:tone,actualPictureAndSoundAdvanced:true};
+  const settings=viewer.locator('#room-controls');if(await settings.getAttribute('open')!==null)await settings.locator(':scope > summary').click();
   await screenshot(viewer,'#room-main','joined-phone-onair-feed');
   await viewportScreenshot(viewer,'joined-phone-top-viewport');
-  const waiting=await viewer.evaluate(()=>{const a=document.querySelector('#programme-live-audio');a.dispatchEvent(new Event('waiting'));return document.querySelector('#programme-orientation').dataset.sound});assert.notEqual(waiting,'live');
-  await wait(viewer,()=>document.querySelector('#programme-orientation').dataset.sound==='live',null,10000);observations.syntheticWaitingEventNotLive=true;
-  await viewer.click('#stream-sound');await wait(viewer,()=>document.querySelector('#programme-orientation').dataset.sound!=='live',null,10000);observations.mutedNotLive=true;
-  await viewer.click('#stream-sound');await wait(viewer,()=>{const a=document.querySelector('#programme-live-audio');return !a.paused&&!a.muted&&a.currentTime>0},null,20000);await wait(viewer,()=>document.querySelector('#programme-orientation').dataset.sound==='live',null,10000);
-  await viewer.click('#watch-stop');await wait(viewer,()=>document.querySelector('#programme-live-audio').paused&&document.querySelector('#programme-orientation').dataset.sound!=='live',null,10000);observations.pausedNotLive=true;await closeCase(viewer);viewer=undefined;
+  await viewer.click('#room-live-sound');await wait(viewer,()=>document.querySelector('#room-live-video').muted&&document.querySelector('#room-live-sound').getAttribute('aria-pressed')==='false',null,10000);observations.muted=true;
+  await viewer.click('#room-live-sound');await wait(viewer,()=>!document.querySelector('#room-live-video').muted&&document.querySelector('#room-live-sound').getAttribute('aria-pressed')==='true',null,10000);
+  await viewer.click('#room-live-pause');await wait(viewer,()=>document.querySelector('#room-live-video').paused,null,10000);observations.paused=true;await closeCase(viewer);viewer=undefined;
  });
+ }
  await check('legacy-invite-focus',async()=>{
   // Focus-only legacy fixture: the local test hook creates a synthetic publisher;
   // the primary chat-room checks above already prove real native tab capture.
   const legacyHost=await task(()=>createPage(false));await wait(legacyHost,()=>typeof window.sameEndPilotTest?.createAndPublish==='function',null,15000);
-  await legacyHost.getByText('Data preferences',{exact:true}).first().click();
+  await legacyHost.getByText('Viewing and data settings',{exact:true}).first().click();
   const {inviteUrl:legacyInvite}=await cap(legacyHost.evaluate(()=>window.sameEndPilotTest.createAndPublish()),30000);
   const params=new URLSearchParams(new URL(legacyInvite).hash.slice(1));assert(!params.has('mode'),'legacy fixture must use the legacy profile');
   const legacyViewer=await task(()=>createPage(true,legacyInvite));await wait(legacyViewer,()=>!document.querySelector('#viewer-panel').classList.contains('hidden')&&document.activeElement===document.querySelector('#play'),null,30000);
@@ -424,8 +457,8 @@ finally{
  if(sampler)try{await cleanupCap(sampler.close(),12000);cleanup.sampler=true;resources.provenance=sampler.provenance()}catch{errors.push('memory sampler cleanup failed')}finally{resources.provenance=sampler.provenance()}
  else if(lateSamplerCleanup)try{cleanup.sampler=await cleanupCap(lateSamplerCleanup,30000);if(!cleanup.sampler)errors.push('late sampler cleanup unverified')}catch{errors.push('late sampler cleanup unverified')}
  if(control)try{await cleanupCap(control.close());cleanup.server=cleanup.stageSettled;if(!cleanup.server){void waitStages().then(()=>control.close()).catch(()=>{});errors.push('server cleanup unverified after unsettled work')}}catch{void waitStages().then(()=>control.close()).catch(()=>{});errors.push('local server cleanup failed')}
- const required=['cancel-and-escape','first-video-and-reader-intent','pasted-retry-preserves-sound-and-options','pasted-cancel-no-hidden-retry','pasted-foreign-malformed-and-host-fallback','automatic-join-and-tuning','leave-does-not-rejoin','unknown-room-and-manual-join','transient-failure-retry-with-sound','native-live-sound-and-badge','legacy-invite-focus'];
- const report={passed:!failure&&!resourceStop&&!errors.length&&required.every(k=>checks[k])&&!!audit?.passed&&Object.values(cleanup).every(Boolean),scope:'Generated moving canvas and 440 Hz oscillator, real tab capture, local private room, native media and RTC on one Mac. Transcription, commentary and AI captions explicitly disabled before capture. No physical listening, separate-network or physical-device acceptance. The reader case measures typing-last intent after an earlier real wheel scroll; it does not assess wheel-last centre reading. The two phone-sized viewers are foregrounded in turn, not simultaneously observed physical devices. The legacy-focus publisher and waiting-event test are synthetic; the waiting event is not a real network stall. Media state checks are observations, not continuous proof of every instant.',checks,resources,cleanup,screenshots,sourceMessages,notRun:required.filter(k=>!checks[k]&&k!==failure?.stage),stages,observations,failure,errors,cleanupVerified:Object.values(cleanup).every(Boolean)&&!!audit?.passed,physicalListening:false,separateNetworks:false};
+ const required=legacyOnly?['legacy-invite-focus']:['cancel-and-escape','first-video-and-reader-intent','pasted-retry-preserves-sound-and-options','pasted-cancel-no-hidden-retry','pasted-foreign-malformed-and-host-fallback','automatic-join-and-tuning','leave-does-not-rejoin','unknown-room-and-manual-join','transient-failure-retry-with-sound','native-live-picture-and-sound','legacy-invite-focus'];
+ const report={passed:!failure&&!resourceStop&&!errors.length&&required.every(k=>checks[k])&&!!audit?.passed&&Object.values(cleanup).every(Boolean),scope:legacyOnly?'Local legacy synthetic-publisher focus check only; no tab capture, physical device or listening acceptance.':'Generated moving canvas and 440 Hz oscillator, real tab capture, local private room, native media and RTC on one Mac. Transcription, commentary and AI captions explicitly disabled before capture. No physical listening, separate-network or physical-device acceptance. The reader case measures typing-last intent after an earlier real wheel scroll; it does not assess wheel-last centre reading. The two phone-sized viewers are foregrounded in turn, not simultaneously observed physical devices. The legacy-focus publisher is synthetic. Media state checks are observations, not continuous proof of every instant.',checks,resources,cleanup,screenshots,sourceMessages,applicationPageErrors,notRun:required.filter(k=>!checks[k]&&k!==failure?.stage),stages,observations,failure,errors,cleanupVerified:Object.values(cleanup).every(Boolean)&&!!audit?.passed,physicalListening:false,separateNetworks:false};
  if(reportPath?.startsWith('/'))try{await writeFile(reportPath,JSON.stringify(report,null,2)+'\n',{mode:0o600,flag:'wx'})}catch{console.error('Private report could not be written');process.exitCode=1}
  console.log(JSON.stringify({passed:report.passed,checks,failure,errors,cleanupVerified:report.cleanupVerified}));if(!report.passed)process.exitCode=1;
 }

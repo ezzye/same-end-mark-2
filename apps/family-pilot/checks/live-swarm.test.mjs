@@ -229,3 +229,18 @@ test('historical peer delivery statistics remain bounded across long churn',asyn
 test('eviction drops old media wants while preserving a pending init',async()=>{
  const w=world({p:{ms:()=>Infinity,queued:true}});w.want(0,1,2);await w.run(1);w.swarm.dropBelow(2,true);await w.run(2);assert.equal(w.swarm.stats().wanted,2);w.swarm.close();
 });
+
+test('switching to a focused probe retains its running attempt and drains unrelated flights',async()=>{
+ let focused=false;
+ const w=world({a:{ms:()=>500},b:{ms:()=>800}},{},{
+  holders:f=>f.sequence===1?['a']:focused?[]:['b']
+ });
+ w.want(1,2);await w.run(10);
+ assert.deepEqual(asked(w),['a:1','b:2']);
+ focused=true;w.swarm.focus('1');
+ await w.run(600);
+ assert.deepEqual(w.got.map(g=>g.seq),[1]);
+ assert.deepEqual(asked(w),['a:1','b:2']);
+ assert.equal(w.swarm.stats().inFlight,0);
+ assert.equal(w.swarm.stats().wanted,1,'ordinary backlog is available after recovery');
+});

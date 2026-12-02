@@ -28,7 +28,7 @@ const visibilityLabel: Record<Visibility, string> = {
   checking: 'Checking homepage visibility…',
   'off-homepage': 'Off the homepage',
   join: 'Listed on the homepage',
-  request: 'Listed · invitation requests',
+  request: 'Listed · people ask to follow',
   'host-away': 'Listed · host away',
   'waiting-for-share': 'Listed · waiting for screen sharing',
   unknown: 'Homepage visibility unknown',
@@ -37,7 +37,7 @@ const visibilityMessage: Record<Visibility, string> = {
   checking: 'Checking the homepage…',
   'off-homepage': 'This room is off the public list. Your followers can find it on Home.',
   join: 'Listed on the homepage. Anyone can join while you’re here.',
-  request: 'Listed on the homepage. Visitors ask to join and you answer under “People asking to join”.',
+  request: 'Listed on Home. Nobody gets in from Home until you accept them under People.',
   'host-away': 'Listed on the homepage. Visitors can join after you return.',
   'waiting-for-share': 'Listed on the homepage. Visitors can join after you share a tab.',
   unknown: 'Could not confirm homepage visibility. Check again.',
@@ -61,9 +61,10 @@ function directoryState(data: unknown, id: string) {
 }
 
 /** The settings show observed homepage availability separately from the host's invitation. */
-export function mountHostRoomAccess({document, origin, request, onTitle, closeSharePanels, coverSupported = () => false, onCover = () => {}, ownerProof, hostName, undertakingsSupported = () => false, onAccess = () => {}}: {
+export function mountHostRoomAccess({document, origin, request, onTitle, closeSharePanels, coverSupported = () => false, onCover = () => {}, ownerProof, hostName, undertakingsSupported = () => false, approvalEntry = () => false, onAccess = () => {}}: {
   /** The coordinator keeps rooms private until their owner gives the undertakings (ADR-127). */
   undertakingsSupported?: () => boolean;
+  approvalEntry?: () => boolean;
   /** The room's level as the coordinator last confirmed it to the owner. */
   onAccess?: (roomId: string, unlocked: boolean) => void;
   /** The owner's person key and their signature naming this room as theirs, published with a listing (ADR-118). */
@@ -116,17 +117,21 @@ export function mountHostRoomAccess({document, origin, request, onTitle, closeSh
     const label = element(id);
     if (label && label.textContent !== message) label.textContent = message;
   }
-  function render(listingMessage = visibilityMessage[visibility], linkMessage = linkLabel[links]) {
+  function render(listingMessage?:string, linkMessage = linkLabel[links]) {
     const busy = !!connection && (pending.has(connection.roomId) || withdrawing.has(connection.roomId));
     const label = element('room-visibility');
     if (label) label.hidden = !hostInRoom;
     show('room-visibility', visibilityLabel[visibility]);
-    show('directory-host-status', listingMessage);
+    show('directory-host-status', listingMessage ?? (approvalEntry()&&visibility==='host-away'
+      ? 'Listed on Home. Accepted followers can enter while someone is keeping the page.'
+      : approvalEntry()&&visibility==='waiting-for-share'
+        ? 'Listed on Home. People can ask to follow you.'
+        : visibilityMessage[visibility]));
     show('direct-links-status', linkMessage);
     for (const action of [save, hide, revoke, enable, refresh, listed, ...listingFields.map(input)]) if (action) action.disabled = !connection || busy || loadingForm;
     const locked = undertakingsSupported() && unlocked === false;
     if (undertakings) undertakings.hidden = !connection || !locked;
-    show('room-undertaking-status', undertakingMessage || 'This room is private: four devices, your invitation only, no sharing or downloads outside it, and not on the room list.');
+    show('room-undertaking-status', undertakingMessage || 'This room is private: four devices, your invitations only, no sharing or downloads outside it, and not on the room list.');
     if (undertake) undertake.disabled = !connection || busy || loadingForm || !undertaking?.checked;
     if (undertaking) undertaking.disabled = !connection || busy || loadingForm;
     if (locked) {
@@ -178,7 +183,7 @@ export function mountHostRoomAccess({document, origin, request, onTitle, closeSh
     try {
       const row = directoryState(await request(), host.roomId);
       if (host !== connection || version !== revision) return false;
-      const direct = !!row && !!directoryJoinLink(origin, row);
+      const direct = !approvalEntry() && !!row && !!directoryJoinLink(origin, row);
       if ((!allowDirect && direct) || (expected === false && row) ||
           expected && (!row || row.title !== expected.title || row.description !== expected.description ||
             row.host !== expected.host || (!row.availability && direct !== expected.direct)))
@@ -203,7 +208,7 @@ export function mountHostRoomAccess({document, origin, request, onTitle, closeSh
         const confirmed = 'unlocked' in data && typeof data.unlocked === 'boolean' ? data.unlocked : !undertakingsSupported();
         setting = confirmed && data.enabled ? 'enabled' : 'disabled';
         if (host === connection && revision === version) setUnlocked(host, confirmed);
-        if ('openDirect' in data && typeof data.openDirect === 'boolean') ask = !data.openDirect;
+        if (!approvalEntry() && 'openDirect' in data && typeof data.openDirect === 'boolean') ask = !data.openDirect;
       }
     } catch {}
     if (host === connection && revision === version) links = setting;
@@ -272,7 +277,7 @@ export function mountHostRoomAccess({document, origin, request, onTitle, closeSh
         links = body.action === 'direct-revoke' ? 'disabled' : 'enabled';
         if (links === 'enabled') linkMessage = 'New member and post links enabled. Previously revoked links stay closed to new visitors.';
       } else {
-        if (!('direct' in result) || typeof result.direct !== 'boolean') throw Error('Unconfirmed listing');
+        if (!approvalEntry() && (!('direct' in result) || typeof result.direct !== 'boolean')) throw Error('Unconfirmed listing');
         if (coverSupported()) {
           if ('cover' in result) setCoverState(host, result.cover, true);
           else await readCover(host,version,true);
@@ -281,7 +286,7 @@ export function mountHostRoomAccess({document, origin, request, onTitle, closeSh
         publishedTitle=value?.title??'';
         if (value) setForm(value, true);
         else { knownPrivateRoom = host.roomId; selectListing(false); }
-        const expected = value ? {...value, direct: result.direct} : false;
+        const expected = value ? {...value, direct: !approvalEntry() && 'direct' in result && result.direct===true} : false;
         const [confirmed] = await Promise.all([
           readListing(host, version, false, expected),
           previousLinks === 'checking' ? readLinks(host, version) : undefined,
@@ -307,11 +312,11 @@ export function mountHostRoomAccess({document, origin, request, onTitle, closeSh
       else if (connection?.roomId === host.roomId) void check(true);
     }
   }
-  /** ask: homepage visitors request to join and the owner answers; otherwise the card lets anyone in. */
+  /** Only the old coordinator takes an admission setting as part of listing. */
   function saveListing(value?: Listing, coverEnabled = coverKnown && cover ? cover.checked : undefined, ask = askChoice?.checked === true) {
     const host = connection;
     if (!host) return;
-    const body = value ? {action: 'listing', listed: true, openDirect: !ask, ...value, ...(coverSupported() && coverEnabled !== undefined ? {coverEnabled:links !== 'disabled' && coverEnabled} : {})} : {action: 'listing', listed: false};
+    const body = value ? {action: 'listing', listed: true, ...(!approvalEntry()?{openDirect:!ask}:{}), ...value, ...(coverSupported() && coverEnabled !== undefined ? {coverEnabled:links !== 'disabled' && coverEnabled} : {})} : {action: 'listing', listed: false};
     return write(host, body, false, value);
   }
 

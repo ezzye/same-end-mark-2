@@ -33,6 +33,10 @@ export interface PeerOptions {
   selfId: string; roomId: string; iceServers: RTCIceServer[];
   liveControl?: {maxServing?:number;preferredReceiver?:(peerId:string)=>boolean;urgent?:(hash:string,peerId:string)=>boolean;defer?:(hash:string,peerId:string)=>boolean;isStreamHash?:(hash:string)=>boolean;allowed:(peerId:string)=>boolean;onReady:(peerId:string,ready:boolean)=>void;onMessage:(peerId:string,message:LiveControlMessage)=>void};
   sharedSender?: SharedSendArbiter;
+  /** Locally authenticated live picture identity, independent of this device holding its bytes. */
+  isLiveReceiveHash?: (hash:string)=>boolean;
+  /** A signed fragment that the local live player needs immediately. */
+  isUrgentLiveReceiveHash?: (hash:string)=>boolean;
   /** Local-only advisory classification, captured once per accepted serving transfer. */
   preferUploadObject?: (hash:string,peerId:string)=>boolean;
   chatAllowed?: (peerId:string)=>boolean;
@@ -57,6 +61,12 @@ export interface ObjectResumeLease {
 }
 /** Piece hashes are verified; the complete object is not verified until fetch resolves. */
 export type ObjectFetchProgress = {verifiedBytes:number; totalBytes:number; remoteVerifiedBytes?:number};
+/** Receiver policy supplied by the current authenticated kept-page request. */
+export interface KeptPageFetchPolicy {
+  expectedManifest?: boolean;
+  renewAfterWait?(): Promise<void>;
+}
+export type LiveObjectCapacity='idle'|'reserved'|'spare'|'deep';
 export interface PeerEngine {
   connect(peerId: string, initiator: boolean): Promise<void>;
   sendChat(peerId:string,raw:string,current?:()=>boolean): boolean;
@@ -69,7 +79,11 @@ export interface PeerEngine {
   liveCompact?(peerId:string):boolean;
   handleSignal(peerId: string, data: unknown): Promise<void>;
   put(input: MediaInput): Promise<ObjectDescriptor>;
-  fetch(descriptor: ObjectDescriptor, suppliers: string[], signal?: AbortSignal, onProgress?: (progress:ObjectFetchProgress)=>void, resume?:ObjectResumeLease): Promise<Uint8Array>;
+  fetch(descriptor: ObjectDescriptor, suppliers: string[], signal?: AbortSignal, onProgress?: (progress:ObjectFetchProgress)=>void, resume?:ObjectResumeLease,
+    onVerifiedRemote?: (current:()=>boolean)=>void, keptPage?:KeptPageFetchPolicy): Promise<Uint8Array>;
+  /** Monotonic link time excluding deliberate live priority waits. */
+  bulkClock?:()=>number;
+  setLiveObjectCapacity?(capacity:LiveObjectCapacity):void;
   /** Resolves when already-started piece digest work has actually settled. */
   whenDigestsSettled?():Promise<void>;
   has(infoHash: string): boolean;

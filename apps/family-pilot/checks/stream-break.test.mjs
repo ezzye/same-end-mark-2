@@ -135,14 +135,15 @@ function player(extra={}){
  const state={time:0,hidden:false,seconds:0,plays:0,pauses:0,breaks:[],posts:0,stored:null};
  globalThis.document={getElementById:id=>nodes.get(id)??null,addEventListener(){},removeEventListener(){}};
  let options;const element={muted:false,paused:true,currentTime:0,buffered:{length:0}};
- const factory=o=>{options=o;return {stats:()=>({bufferedSeconds:state.seconds}),append:async()=>{},play:async()=>{state.plays++;element.paused=false;o.onState('playing')},pause:()=>{state.pauses++;element.paused=true;o.onState('paused')},close:async()=>{},end(){}}};
+ const stats=()=>({bufferedSeconds:state.seconds,presentedFrames:0});
+ const factory=o=>{options=o;return {stats,append:async()=>{},play:async()=>{state.plays++;element.paused=false;o.onState('playing')},pause:()=>{state.pauses++;element.paused=true;o.onState('paused')},close:async()=>{},end(){}}};
  const viewer=createStreamViewer({element,config,device:'laptop',bitsPerSecond:496000,playoutFactory:factory,now:()=>state.time,hidden:()=>state.hidden,
   storage:{read:()=>state.stored,write:v=>{state.stored=v}},onBreakChange:(mode,chosen)=>state.breaks.push([mode,chosen]),postCount:()=>state.posts,...extra});
  const settle=()=>new Promise(r=>setImmediate(r));
  return {viewer,nodes,element,state,options:()=>options,settle,
-  buffer:async n=>{state.seconds=n;options.onStats();await settle()},
-  async start(){viewer.setStreamAvailable(true);viewer.setCaughtUp(true);state.seconds=20;options.onStats();await settle();},
-  stall(){state.seconds=0;options.onStats();options.onState('buffering');},
+  buffer:async n=>{state.seconds=n;options.onStats(stats());await settle()},
+  async start(){viewer.setStreamAvailable(true);viewer.setCaughtUp(true);state.seconds=20;options.onStats(stats());await settle();},
+  stall(){state.seconds=0;options.onStats(stats());options.onState('buffering');},
   later(seconds){state.time+=seconds*1000;viewer.tick();}};
 }
 // A slow room: the picture arrives at a fifth of its cost, so six seconds of it take thirty to arrive.

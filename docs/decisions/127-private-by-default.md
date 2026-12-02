@@ -62,3 +62,9 @@ ADR-126 already makes automatic copies of posts wait while the live picture is w
 - `checks/private-room-browser.mjs`: an ordinary owner invitation, four and eight device slots, refusal of the next device at both limits, guest sharing access, two-way chat, reuse of a free slot and separate listing consent. The production check can also use an attached Android Chrome guest.
 - `checks/kept-page-share-browser.mjs`: private saved-post sharing and download guards, unlocked share controls and byte-verified JPEG/MP4 downloads.
 - Before deploying, qualify the reviewed PR head and the merged commit. Publish the verified coordinator code before Pages, then check the live manifest, admission and playback.
+
+## Changed by ADR-128
+
+2 December 2026. [ADR-128](128-entry-by-approval.md) makes the sharer's invitation work once, and a listing or a member's link lead to Ask to follow. Everything here stands, including that a room is listed only after the undertaking.
+
+The same day's [streaming bandwidth decision](126-streaming-mode.md#sharing-bandwidth-with-room-objects-2-december-2026) supersedes the full-broadcast hold on automatic video copies. The room gives live video first use of the link and resumes object transfers during the broadcast when capacity permits.

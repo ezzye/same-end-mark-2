@@ -13,3 +13,15 @@ test('persistent slowness after a successful probe retries after a grace period'
 test('probe uses measured picture rate when available',()=>{
  const p=createStreamNetworkPolicy({cooldownMs:10,probeMs:20,minimumBitsPerSecond:496000});p.tick(1,true,false);p.tick(11,true,false);assert.equal(p.probe(50000,1000,12,360000),'normal');
 });
+
+test('one early recovery probe can try exactly one follow-up and never extends its existing deadline',()=>{
+ const p=createStreamNetworkPolicy({cooldownMs:30000,probeMs:15000,minimumBitsPerSecond:400000});
+ assert.equal(p.tick(100,true,true,true),'normal');
+ assert.equal(p.tick(100,true,false,true),'probing');
+ assert.equal(p.probe(60000,4000,4100,400000,true),'probing');
+ assert.equal(p.remainingProbeMs(4100),11000);
+ assert.equal(p.probe(60000,4000,8100,400000,true),'cooldown');
+ assert.equal(p.tick(38100,true,false),'probing');
+ assert.equal(p.probe(60000,2000,53099,400000,true),'probing');
+ assert.equal(p.tick(53100,true,false),'cooldown');
+});

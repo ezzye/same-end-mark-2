@@ -1,6 +1,7 @@
 // Run after npm run build. This uses two separate Chrome processes and synthetic text only.
 // EXPECTED_SOURCE_COMMIT=<sha> node checks/join-requests-browser.mjs --published
 import {clickChatPost} from './test-nickname.mjs';
+import {freshInvitation} from './fresh-invitation-browser.mjs';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {isAbsolute,join} from 'node:path';
@@ -25,7 +26,30 @@ function begin(label) {
   stage = label;
   process.stderr.write(label+'\n');
 }
-let hostBrowser, guestBrowser, owner, host, makePage, roomId;
+let hostBrowser, guestBrowser, hostServer, guestServer, owner, host, makePage, roomId;
+const closeAudit={host:{},guest:{}}, exits={};
+function trackServer(label,server){
+  const process=server.process(),record=closeAudit[label];
+  record.pid=process.pid;record.launchedAt=Date.now();
+  exits[label]=new Promise(resolve=>{
+    const done=(code,signal)=>{if(record.exitedAt)return;Object.assign(record,{exitedAt:Date.now(),exitCode:code,signal});resolve();};
+    process.once('exit',done);
+    if(process.exitCode!==null||process.signalCode!==null)done(process.exitCode,process.signalCode);
+  });
+}
+async function closeServer(label,server){
+  if(!server)return;const record=closeAudit[label];record.closeStartedAt=Date.now();
+  // Do not wait for Playwright's close promise after its exact owned process has exited.
+  // Attach its rejection handler immediately and prove exit with the listener installed at launch.
+  const closing=server.close().then(()=>{record.closeResolvedAt=Date.now()},()=>{record.closeRejectedAt=Date.now()});
+  try{await finishClose(label,()=>exits[label],30_000)}catch(error){
+    record.forcedAt=Date.now();void server.kill().catch(()=>{});
+    try{await finishClose(label+' forced exit',()=>exits[label],5_000)}catch{record.exitUnverified=true}
+    throw error;
+  }
+  void closing;
+}
+
 
 function pendingCard(page) {
   return page.locator('#directory-pending .directory-card').filter({has:page.getByRole('heading',{name:title,exact:true})});
@@ -118,9 +142,9 @@ function safeFailure(error) {
     ? message.slice(0,150) : error?.name || 'Error';
 }
 
-async function finishClose(label,close) {
+async function finishClose(label,close,ms=10000) {
   const timeout = Promise.withResolvers();
-  const timer = setTimeout(()=>timeout.reject(new Error(label+' did not close')),10_000);
+  const timer = setTimeout(()=>timeout.reject(new Error(label+' did not close')),ms);
   try {
     await Promise.race([close(),timeout.promise]);
   } finally {
@@ -175,8 +199,10 @@ try {
     report.sourceCommit = expectedCommit;
   }
   begin('launch separate Chrome processes');
-  hostBrowser = await chromium.launch({...launch,timeout:20_000});
-  guestBrowser = await chromium.launch({...launch,timeout:20_000});
+  hostServer=await chromium.launchServer({...launch,timeout:20_000});trackServer('host',hostServer);
+  hostBrowser=await chromium.connect(hostServer.wsEndpoint(),{timeout:20_000});
+  guestServer=await chromium.launchServer({...launch,timeout:20_000});trackServer('guest',guestServer);
+  guestBrowser=await chromium.connect(guestServer.wsEndpoint(),{timeout:20_000});
   report.chrome = hostBrowser.version();
   makePage = async context=>{
     const page = await context.newPage();
@@ -197,14 +223,9 @@ try {
   await host.locator('#page-name').fill(title);
   const homeChoice = host.locator('#page-join');
   await homeChoice.waitFor({state:'hidden'});
+  await host.locator('#page-undertaking').check();
   await host.locator('#page-list-public').check();
-  const askFirst = homeChoice.getByRole('radio',{name:'People ask me first',exact:true});
-  await askFirst.check();
-  const labelFits = await askFirst.evaluate(radio=>{
-    const box = radio.closest('label').getBoundingClientRect();
-    return box.height>=44 && box.left>=0 && box.right<=innerWidth;
-  });
-  assert.ok(labelFits,'People ask me first has a 44px touch target at phone width');
+  assert.match(await homeChoice.textContent(),/People who find it on Home ask to follow you/);
   await host.locator('#page-create').click();
   await host.waitForFunction(()=>document.querySelector('#invite-output')?.value.includes('#go='));
   const invitation = new URL(await host.locator('#invite-output').inputValue());
@@ -215,12 +236,12 @@ try {
   assert.ok(await notice.isHidden(),'An empty request list has no notice');
   await openRoomSettings(host,'#directory-host');
   await host.getByText('Member and post links enabled.',{exact:true}).waitFor(eventually);
-  await host.getByText('Listed on the homepage. Visitors ask to join and you answer under “People asking to join”.',{exact:true}).waitFor(eventually);
-  assert.ok(await host.locator('#directory-join-setting').getByRole('radio',{name:'People ask me first',exact:true}).isChecked());
+  await host.getByText('Listed on Home. Nobody gets in from Home until you accept them under People.',{exact:true}).waitFor(eventually);
+  assert.match(await host.locator('#directory-join-setting').textContent(),/People who find it on Home ask to follow you/);
   await host.locator('#room-controls > summary').click();
 
   const invited = await newGuest();
-  await invited.goto(invitation.href);
+  await invited.goto(await freshInvitation(host));
   await invited.locator('#chat-send').waitFor(eventually);
   await invited.waitForFunction(()=>/\d+ chat connection/.test(document.querySelector('#chat-status')?.textContent||''));
   assert.ok(await notice.isHidden(),'The private invitation does not file a request');
@@ -344,6 +365,94 @@ try {
   assert.ok(await refused.locator('#session-panel').isHidden());
   report.checked.push('A second visitor reopened Home and saw the decline without an entry button. The owner notice disappeared at zero.');
 
+  if (process.argv.includes('--held')) {
+  begin('accepted follower returns while a guest keeps the page and the owner is away');
+  const keeper = await newGuest();
+  begin('keeper opens a fresh invitation');
+  await keeper.goto(await freshInvitation(host));
+  const keeperDiagnostic=async error=>{report.keeperDiagnostic=await keeper.evaluate(()=>({view:document.body.dataset.view,chat:document.querySelector('#chat-status')?.textContent,people:document.querySelector('#room-people')?.textContent,notice:document.querySelector('#home-ended-notice')?.hidden?null:document.querySelector('#home-ended-notice')?.textContent,tuning:document.querySelector('#tune-in')?.classList.contains('hidden')?'hidden':document.querySelector('#tune-in-status-text')?.textContent}));throw error};
+  await keeper.waitForFunction(()=>document.body.dataset.view==='room',null,eventually).catch(keeperDiagnostic);
+  await keeper.waitForFunction(()=>/\d+ chat connection/.test(document.querySelector('#chat-status')?.textContent||''),null,eventually).catch(keeperDiagnostic);
+  begin('owner and follower close while keeper remains');
+  await admitted.close();
+  await host.close();
+  admitted = await makePage(admittedContext);
+  await admitted.locator('#se-tabs [data-tab=home]').click();
+  const awayCard = admitted.locator('#directory-rooms .directory-room-card').filter({has:admitted.getByRole('heading',{name:title,exact:true})});
+  // A kept page remains available rather than being labelled Away.
+  await awayCard.getByText(/1 person in the room/).waitFor(eventually);
+  report.followReturnTraffic=[];
+  admitted.on('response',async response=>{try{const u=new URL(response.url());if(!['/api/directory','/api/page'].includes(u.pathname))return;const request=response.request();const body=request.method()==='POST'?request.postDataJSON():{};const data=await response.json();report.followReturnTraffic.push({path:u.pathname,action:body?.action,http:response.status(),status:data?.status,code:data?.code,followerGrant:data?.followerGrant,handleCount:Array.isArray(body?.followerHandles)?body.followerHandles.length:0,hasHandle:typeof body?.handle==='string'});}catch{}});
+  admitted.on('websocket',socket=>socket.on('framereceived',frame=>{try{const m=JSON.parse(frame.payload);if(m.type==='error'||m.type==='joined')report.followReturnTraffic.push({socket:m.type,code:m.code});}catch{}}));
+  await awayCard.getByRole('button',{name:'Join room',exact:true}).click();
+  begin('accepted follower rejoins');
+  await admitted.waitForFunction(()=>document.body.dataset.view==='room',null,eventually).catch(async error=>{report.followReturnDiagnostic=await admitted.evaluate(()=>({view:document.body.dataset.view,directory:document.querySelector('#directory-status')?.textContent,pending:document.querySelector('#directory-pending')?.innerText,card:[...document.querySelectorAll('#directory-rooms .directory-room-card')].find(e=>e.querySelector('h3')?.textContent===document.querySelector('#unified-room-name')?.textContent)?.innerText,notice:document.querySelector('#home-ended-notice')?.hidden?null:document.querySelector('#home-ended-notice')?.textContent}));throw error});
+  await chat(admitted,keeper,'A follower returned while the owner was away.');
+  begin('stranger asks while owner is away');
+  const stranger = await newGuest();
+  await ask(stranger,'Away stranger');
+  assert.ok(await stranger.locator('#session-panel').isHidden());
+  report.checked.push('A previously accepted follower rejoined the kept page while the owner was away; a stranger could only ask.');
+  begin('owner returns to review stranger');
+  host = await makePage(owner);
+  await host.locator('header [data-view-target="entry"]').click();
+  await host.locator('#page-return').click();
+  await host.waitForFunction(()=>document.body.dataset.view==='room',null,eventually);
+  await host.getByRole('button',{name:'1 person is asking to join',exact:true}).click();
+  await requestCard(host,'Away stranger').getByRole('button',{name:'Ignore',exact:true}).click();
+  await host.locator('#se-tabs [data-tab=room]').click();
+  await stranger.context().close();
+
+  begin('unlisted member link with a keeper and the owner away');
+  begin('keeper copies member link');
+  await openRoomSettings(keeper);
+  const memberLink = await freshInvitation(keeper);
+  begin('owner removes listing');
+  await openRoomSettings(host,'#directory-host');
+  await host.locator('#directory-unlist').click();
+  await host.waitForFunction(()=>document.querySelector('#room-visibility')?.textContent==='Off the homepage',null,eventually);
+  await admitted.close();await host.close();
+  begin('follower opens unlisted member link');
+  admitted = await makePage(admittedContext);
+  await admitted.goto(memberLink);
+  const memberCard=admitted.locator('#directory-rooms .directory-room-card').filter({has:admitted.getByRole('heading',{name:title,exact:true})});
+  await memberCard.getByRole('button',{name:'Join room',exact:true}).click(eventually);
+  await admitted.waitForFunction(()=>document.body.dataset.view==='room',null,eventually);
+  await chat(admitted,keeper,'A follower returned through the unlisted member link.');
+  begin('stranger opens unlisted member link');
+  const linkStranger=await newGuest();await linkStranger.goto(memberLink);
+  const linkCard=linkStranger.locator('#directory-rooms .directory-room-card').filter({has:linkStranger.getByRole('heading',{name:title,exact:true})});
+  await linkCard.getByRole('button',{name:'Ask to follow',exact:true}).click();
+  await linkCard.getByLabel('Your nickname').fill('Link stranger');
+  await linkCard.getByRole('button',{name:'Send to the host',exact:true}).click();
+  await linkStranger.locator('#directory-pending').getByText('Waiting for the host.',{exact:true}).waitFor(eventually);
+  assert.ok(await linkStranger.locator('#session-panel').isHidden());
+  report.checked.push('Off Home, an accepted follower returned through a member link while a stranger had to ask.');
+  begin('owner returns to unlisted page');
+  host=await makePage(owner);await host.locator('header [data-view-target="entry"]').click();await host.locator('#page-return').click();
+  await host.waitForFunction(()=>document.body.dataset.view==='room',null,eventually);
+  await host.getByRole('button',{name:'1 person is asking to join',exact:true}).click();
+  await requestCard(host,'Link stranger').getByRole('button',{name:'Ignore',exact:true}).click();
+  await host.locator('#se-tabs [data-tab=room]').click();
+  if(process.argv.includes('--removed')){
+    begin('remove a follower while a keeper and the follower remain connected');
+    await host.locator('#se-tabs [data-tab=people]').click();
+    const updated=host.waitForResponse(response=>{const request=response.request();return request.method()==='POST'&&new URL(response.url()).pathname==='/api/directory'&&request.postDataJSON()?.action==='followers'},{timeout:25000});
+    await host.getByRole('button',{name:'Remove Test guest One',exact:true}).click();
+    const acknowledgement=await updated;assert(acknowledgement.ok()&&(await acknowledgement.json()).saved===true);
+    await host.locator('#follower-removal-retry').waitFor({state:'hidden',...eventually});
+    assert.match(await host.locator('#follower-removal-status').textContent(),/follower list is updated/);
+    await chat(admitted,keeper,'A connected follower can still chat after removal.');
+    await admitted.close();await host.close();
+    admitted=await makePage(admittedContext);await admitted.goto(memberLink);
+    const removedCard=admitted.locator('#directory-rooms .directory-room-card').filter({has:admitted.getByRole('heading',{name:title,exact:true})});
+    await removedCard.getByRole('button',{name:'Join room',exact:true}).click(eventually);
+    await admitted.locator('#directory-pending').getByText('Waiting for the host.',{exact:true}).waitFor(eventually);
+    assert.ok(await admitted.locator('#session-panel').isHidden());
+    report.checked.push('An acknowledged removal preserved the existing session, then prevented automatic return while a keeper remained.');
+  }
+  await keeper.context().close();await linkStranger.context().close();
+  } else {
   begin('leaving clears a nonzero request notice and list');
   const outstanding = await newGuest();
   await ask(outstanding,'Test guest Three');
@@ -353,6 +462,7 @@ try {
   assert.ok(await notice.evaluate(element=>element.hidden),'Leaving clears the notice itself');
   assert.equal(await host.locator('#directory-requests article').count(),0);
   report.checked.push('Leaving with an outstanding request cleared the notice and cards.');
+  }
   report.passed = true;
 } catch (error) {
   report.failure = {stage,message:safeFailure(error)};
@@ -365,14 +475,27 @@ try {
     report.passed = false;
   }
   begin('close the test browser processes and coordinator');
+  const contextAudit=[];
   try {
-    await finishClose('Chrome',()=>Promise.all([hostBrowser?.close(),guestBrowser?.close()]),30_000);
+    const work=[['host',hostBrowser],['guest',guestBrowser]].flatMap(([label,browser])=>(browser?.contexts()??[]).map(context=>{const item={browser:label,startedAt:Date.now()};contextAudit.push(item);return context.close().then(()=>{item.resolvedAt=Date.now()},error=>{item.failedAt=Date.now();throw error})}));
+    await finishClose('Contexts',()=>Promise.all(work),30_000);
+  } catch (error) {
+    report.teardownFailure = safeFailure(error);report.passed = false;
+  }
+  report.contextCloseAudit=contextAudit;
+  try {
+    const outcomes=await Promise.allSettled([closeServer('host',hostServer),closeServer('guest',guestServer)]);
+    const failure=outcomes.find(value=>value.status==='rejected');if(failure)throw failure.reason;
+  } catch (error) {
+    report.teardownFailure = safeFailure(error);report.passed = false;
+  }
+  try {
     service?.server.closeAllConnections();
     await finishClose('Coordinator',()=>service?.close());
   } catch (error) {
-    report.teardownFailure = safeFailure(error);
-    report.passed = false;
+    report.teardownFailure = safeFailure(error);report.passed = false;
   }
+  report.closeAudit=closeAudit;
   await new Promise(resolve=>process.stdout.write(JSON.stringify(report)+'\n',resolve));
   process.exit(report.passed ? 0 : 1);
 }

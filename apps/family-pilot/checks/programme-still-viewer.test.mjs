@@ -15,14 +15,14 @@ const jpeg=Uint8Array.from([255,216,...segment(0xdb,[0,...Array(64).fill(1)]),..
 const photo=(name,time)=>({stillId:name.repeat(43),sourceKey:'S'.repeat(43),capturedAtMs:time,issuedAtMs:time,
   expiresAtMs:Date.now()+60_000,width:32,height:18,imageDescriptor:{lengthBytes:jpeg.length}});
 
-function fixture(t) {
+function fixture(t,{bulkClock,read}={}) {
   let list=[], current=true, decoder=async()=>({width:32,height:18,close(){}});
   const downloads=[], offers=new Map();
   const previous=Object.getOwnPropertyDescriptor(globalThis,'createImageBitmap');
   Object.defineProperty(globalThis,'createImageBitmap',{configurable:true,value:blob=>decoder(blob)});
   t.after(()=>{if(previous)Object.defineProperty(globalThis,'createImageBitmap',previous);else delete globalThis.createImageBitmap});
-  const viewer=createProgrammeStillViewer({list:()=>list,has:()=>false,available:id=>offers.get(id)??0,current:()=>current,
-    async download(id,signal,localOnly){downloads.push({id,signal,localOnly});return jpeg.slice()},changed(){}});
+  const viewer=createProgrammeStillViewer({list:()=>list,has:()=>false,available:id=>offers.get(id)??0,current:()=>current,bulkClock,
+    async download(id,signal,localOnly){downloads.push({id,signal,localOnly});return read?read(signal):jpeg.slice()},changed(){}});
   t.after(()=>viewer.clear());
   return {viewer,downloads,offer(...photos){for(const card of photos)offers.set(card.stillId,1);list=photos;viewer.refresh()},decoder:fn=>{decoder=fn},leave(){current=false;viewer.suspend()}};
 }
@@ -99,4 +99,32 @@ test('decode mismatch is actionable; late decoder results after a disconnect nev
   finish({width:32,height:18,close(){closed++}});
   await waitFor(()=>closed===2);
   assert.equal(f.viewer.get(card.stillId),undefined);
+});
+
+
+test('a signed-live priority wait does not spend a selected photo deadline, but idle capacity does',async t=>{
+ const realSet=globalThis.setTimeout,realClear=globalThis.clearTimeout;
+ const deadlines=[];
+ let now=1000,finish;
+ globalThis.setTimeout=(callback,ms,...args)=>{
+  if(ms===10000){const timer=realSet(()=>{},ms);deadlines.push(()=>{realClear(timer);callback();});return timer;}
+  return realSet(callback,ms,...args);
+ };
+ t.after(()=>{globalThis.setTimeout=realSet;});
+ const f=fixture(t,{bulkClock:()=>()=>now,read:()=>new Promise(resolve=>{finish=resolve;})});
+ const first=photo('P',Date.now()),second=photo('Q',Date.now()+1);
+ f.offer(first,second);f.viewer.request(first.stillId);
+ await waitFor(()=>f.downloads.length===1);
+ deadlines[0](); // The wall timer fired; the bulk clock has made no progress.
+ assert.equal(f.downloads[0].signal.aborted,false);
+ assert.equal(f.viewer.state(first.stillId),'loading');
+ now+=100;
+ finish(jpeg.slice());
+ await waitFor(()=>f.viewer.state(first.stillId)==='ready');
+ f.viewer.request(second.stillId);
+ await waitFor(()=>f.downloads.length===2);
+ now+=10000;deadlines.at(-1)();
+ assert.equal(f.downloads[1].signal.aborted,true);
+ assert.equal(f.viewer.state(second.stillId),'failed');
+ finish(jpeg.slice());
 });

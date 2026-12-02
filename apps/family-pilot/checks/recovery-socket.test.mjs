@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { build } from 'esbuild';
 
 const bundle = await build({ entryPoints: ['src/recovery-socket.ts'], bundle: true, platform: 'node', format: 'esm', write: false });
-const { awaitOpenRecoverySocket, awaitRecoveryWelcome, STARTUP_CONTROL_LIMITS } = await import('data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].text).toString('base64'));
+const { awaitOpenRecoverySocket, awaitRecoveryWelcome, awaitRoomSwitchWelcome, RoomAdmissionError, STARTUP_CONTROL_LIMITS } = await import('data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].text).toString('base64'));
 class Socket extends EventTarget {
   readyState = 0;
   listeners = new Map();
@@ -160,6 +160,36 @@ test('welcome distinguishes transient failures from explicit access denial', asy
     assert.deepEqual(rejections, expected, label);
     assert.equal(socket.closes, 1, label);
     socket.clean();
+  }
+});
+
+test('a room switch reports a spent invitation before committing to the new room', async () => {
+  const socket = new Socket();socket.readyState=1;
+  const pending = awaitRoomSwitchWelcome(socket, controller().signal, room, () => {});
+  socket.message({type:'error',code:'invitation-used',message:'This invitation has been used.'});
+  await assert.rejects(pending,error=>error instanceof RoomAdmissionError&&error.code==='invitation-used');
+  assert.equal(socket.closes,1);
+  socket.clean();
+});
+
+test('an approved lasting-page switch can proceed while another authenticated peer is keeping it',async()=>{
+  for(const [allowKeepingPeer,peers,allowed] of [
+    [false,[{id:peer,role:'viewer',forwarding:true}],false],
+    [true,[{id:peer,role:'viewer',forwarding:true}],true],
+    [true,[],false]
+  ]){
+    const socket=new Socket();socket.readyState=1;
+    const pending=awaitRoomSwitchWelcome(socket,controller().signal,{...room,allowKeepingPeer},()=>{});
+    socket.message(welcome({peers}));
+    if(!allowed){
+      await assert.rejects(pending,error=>error instanceof RoomAdmissionError&&error.code==='room-unavailable');
+      socket.clean();continue;
+    }
+    const prepared=await pending;
+    prepared.assertReady();
+    socket.message({type:'peer-left',id:peer,revision:6});
+    assert.throws(()=>prepared.assertReady(),error=>error instanceof RoomAdmissionError&&error.code==='room-unavailable');
+    prepared.dispose();socket.clean();
   }
 });
 

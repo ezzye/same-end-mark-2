@@ -44,6 +44,62 @@ function fixture() {
   };
 }
 const data = (s) => new TextEncoder().encode(s);
+test('a live wire chunk retains its turn between frames and releases a queued copy immediately', async () => {
+  const arbiter = createSharedSendArbiter(), sent = [];
+  const slot = peer => arbiter.register({
+    readyState:'open', bufferedAmount:0, send(bytes) { sent.push(new TextDecoder().decode(bytes)); },
+  }, peer, 'optional');
+  const picture = slot('viewer'), copy = slot('keeper');
+  try {
+    const release = picture.beginLiveWrite();
+    const pending = copy.send(data('object'), () => true);
+    await picture.send(data('frame 1'), () => true, 'realtime');
+    assert.deepEqual(sent, ['frame 1']);
+    await picture.send(data('frame 2'), () => true, 'realtime');
+    release();
+    release();
+    await pending;
+    assert.deepEqual(sent, ['frame 1', 'frame 2', 'object']);
+  } finally { arbiter.close(); }
+});
+test('live frames preempt an active copy and saved sound repair, then both resume in order', async () => {
+  const arbiter = createSharedSendArbiter();
+  const sent = [];
+  let occupied = 0;
+  const drain = new EventTarget();
+  Object.assign(drain, {readyState:'open', send() {}});
+  Object.defineProperty(drain, 'bufferedAmount', {get: () => occupied});
+  arbiter.register(drain, 'control', 'essential');
+  const add = (peer, kind) => arbiter.register({
+    readyState: 'open', bufferedAmount: 0,
+    send(bytes) { sent.push(peer); occupied += bytes.length; },
+  }, peer, kind);
+  const clip = add('clip', 'optional'), repair = add('saved sound', 'playback-repair');
+  const first = add('viewer A', 'optional'), second = add('viewer B', 'optional');
+  const sound = add('live sound', 'essential');
+  const roomFor = n => {
+    occupied = 2048 - n;
+    drain.dispatchEvent(new Event('bufferedamountlow'));
+  };
+  const frame = new Uint8Array(1024), permitted = () => true;
+  try {
+    await clip.send(frame, permitted);
+    occupied = 65536;
+    const jobs = [
+      clip.send(new Uint8Array(12), permitted, true),
+      repair.send(frame, permitted),
+      first.send(frame, permitted, 'realtime'),
+      first.send(frame, permitted, 'realtime'),
+      second.send(frame, permitted, 'realtime'),
+      sound.send(new Uint8Array(20), permitted),
+    ];
+    roomFor(64);
+    assert.deepEqual(sent, ['clip', 'live sound'], 'reserve room for the waiting live picture');
+    for (let i = 0; i < 5; i++) roomFor(1024);
+    await Promise.all(jobs);
+    assert.deepEqual(sent, ['clip','live sound','viewer A','viewer B','viewer A','saved sound','clip']);
+  } finally { arbiter.close(); }
+});
 test('preferred turns alternate with fair rounds across three peers and same-peer channels', async () => {
   const f = fixture(),
     a = f.add('a', 'a1'),

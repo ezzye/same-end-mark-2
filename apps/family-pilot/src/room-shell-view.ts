@@ -88,6 +88,9 @@ export function createRoomShellView(document: Document) {
       hide('clips-panel', !story);
       hide('watch-stage', !story);
       hide('clip-host', !story || role !== 'host');
+      // The legacy player's Play control lives in this disclosure. Open it
+      // before the invitation screen restores focus to that control.
+      if(!story && role==='viewer'){const settings=element<HTMLDetailsElement>('room-controls');if(settings)settings.open=true;}
       setText('rejoin', story ? 'Reconnect to room' : 'Rejoin live');
 
       // The same invitation controls serve both roles without duplicating link actions.

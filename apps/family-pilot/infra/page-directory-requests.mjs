@@ -21,7 +21,7 @@ export function makePageRequestMutation({store,now=Date.now,readEpoch,commit,rea
    const [inbox,epoch]=await Promise.all([store.get(inboxKey),readEpoch(id)]);
    const at=now(),active=epoch?.data?.pageEpoch&&epoch.data.sourceKey===record.sourceKey&&epoch.data.expiresAtMs>at;
    const original=active?epoch.data:offlinePage(record);
-   const kept=(original.directoryRequests??[]).filter(q=>q.listingGeneration===record.listingGeneration);
+   const kept=original.directoryRequests??[];
    const awaiting=(inbox?.data.requests??[]).filter(q=>q.listingGeneration===record.listingGeneration&&q.expiresAtMs>at);
    const requests=[...kept,...awaiting];
    if(action==='status'||(action==='review'&&!body.id)){
@@ -30,7 +30,7 @@ export function makePageRequestMutation({store,now=Date.now,readEpoch,commit,rea
     return true;
    }
    const room={...original,directoryRequests:requests.map(q=>q.id===body.id?{...q}:q)};
-   apply(room);
+   if(apply(room)===false)return true;
    const priorIds=new Set(kept.map(q=>q.id));
    const pending=[],epochRequests=[];
    for(const q of room.directoryRequests){
@@ -44,6 +44,8 @@ export function makePageRequestMutation({store,now=Date.now,readEpoch,commit,rea
    if(pending.length)operations.push({key:inboxKey,expected:inbox?.version,data:{requests:pending},expiresAtMs:Math.max(...pending.map(q=>q.expiresAtMs))});
    else if(inbox)operations.push({key:inboxKey,expected:inbox.version,remove:true});
    const update=active&&!same(original.directoryRequests??[],epochRequests);
+   // A held-page grant depends on the member and publication read from this
+   // epoch. Its write already conditions on that epoch's version.
    const requestedUntil=awaiting.find(q=>q.id===body.id)?.expiresAtMs??Infinity;
    if(update&&Math.min(original.expiresAtMs,requestedUntil)<=now())continue;
    if(await commit(epoch,update?{...original,directoryRequests:epochRequests}:null,operations))return true;

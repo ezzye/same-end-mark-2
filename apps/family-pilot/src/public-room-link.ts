@@ -1,5 +1,8 @@
 import {CHAT_ROOM_PROFILE, ROOM_ID_PATTERN} from '../room-profile.mjs';
 import {validSharedPost} from './shared-post-reference';
+
+export const roomLinkEntryHelp = 'A link from the sharer admits one browser. A member’s link requires an approved follow.';
+
 // A public directory identifier carries no authority. Never derive this URL
 // from the current address, which may contain private invitation fragments.
 export type PublicRoomRoute = {kind:'none'} | {kind:'invalid'} | {kind:'target';roomId:string};
@@ -11,6 +14,17 @@ export function publicRoomLink(roomId:string):string {
  return url.href;
 }
 
+/** The public apex redirects to www. Treat a pasted apex link the same as opening it directly. */
+export function roomEntryUrl(href:string,origin:string):URL {
+ const url=new URL(href);
+ if(url.origin===origin&&!url.username&&!url.password)return url;
+ if(origin==='https://www.sameend.com'&&url.origin==='https://sameend.com'&&!url.username&&!url.password) {
+  url.hostname='www.sameend.com';
+  return url;
+ }
+ throw Error('Open this invitation in its original website.');
+}
+
 export function parsePublicRoomRoute(search:string,hash:string):PublicRoomRoute {
  const params=new URLSearchParams(search);
  if(!params.has('publicRoom')) return {kind:'none'};
@@ -20,10 +34,15 @@ export function parsePublicRoomRoute(search:string,hash:string):PublicRoomRoute 
 }
 
 /** Show an actionable reason only when supplied by the link service. */
+export function roomInvitationLimit(error:unknown):string|undefined {
+ if(!(error instanceof Error)||!('code' in error)||error.code!=='invitation-limit')return;
+ const exhausted='This room has used all its invitations. New guests can ask to follow.';
+ return error.message===exhausted?exhausted:'This room already has 64 unused invitations. Share one you already made, or try again once a friend joins.';
+}
 export function roomLinkPreparationMessage(error: unknown): string {
  if (error instanceof Error && error.message === 'Shared room links are disabled by the host')
   return 'The host has turned off member and post links. The host can enable new links in Room access.';
- return 'Could not prepare a room link. Try again.';
+ return roomInvitationLimit(error)??'Could not prepare a room link. Try again.';
 }
 
 // The capability is deliberately in the fragment: it is not sent in HTTP requests or referrers.

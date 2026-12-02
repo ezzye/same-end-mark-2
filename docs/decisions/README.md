@@ -162,3 +162,4 @@ These decisions are proposed for Mark 2. “Accepted baseline” means the docum
 - [ADR-125: Keeping for longer: Keep and Remove for everyone, the limit, and the apps](125-keeping-for-longer.md)
 - [ADR-126: A stream at the top of the room, shared between viewers](126-streaming-mode.md)
 - [ADR-127: Private by default, unlocked by an undertaking, and the stream first](127-private-by-default.md)
+- [ADR-128: Entry by approval: one-use links from the sharer, and a follow for everyone else](128-entry-by-approval.md)

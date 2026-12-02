@@ -1,9 +1,11 @@
 import { openShareLink } from "./share-download";
 import { sendTargets } from "./send-to-people";
+import type { InvitationHandoff } from "./room-invitations";
+import { roomInvitationLimit } from "./public-room-link";
 
 export const inviteSendCopy = {
   heading: "Send them the link",
-  missing: "This room has no invitation yet. Open Room settings to make one.",
+  missing: "Could not make an invitation. Check your connection and try again.",
   pasted: (app: string) => `Invitation copied. Paste it into your message in ${app}.`,
   opened: (app: string) => `Choose the recipient in ${app}.`,
 } as const;
@@ -11,7 +13,7 @@ export const inviteSendCopy = {
 /**
  * Ways for a host to answer a request to join: a private message that carries the room invitation. The host chooses the recipient in their messaging app.
  */
-export function inviteSend(invitation: () => string, say: (text: string) => void): HTMLElement {
+export function inviteSend(handoff: InvitationHandoff, say: (text: string) => void): HTMLElement {
   const row = document.createElement("details");
   row.className = "social-share invite-send";
   const heading = document.createElement("summary");
@@ -23,22 +25,35 @@ export function inviteSend(invitation: () => string, say: (text: string) => void
     button.type = "button";
     button.textContent = label;
     button.dataset.inviteApp = id;
-    button.onclick = () => {
-      const link = invitation();
-      if (!link) return say(inviteSendCopy.missing);
-      const words = "Join my room on Same End:";
-      const text = `${words} ${link}`;
-      const target = sendTargets(text, words, link).find(candidate => candidate.id === id);
-      if (!target) return;
-      if (target.prefill === "none") {
-        const copy = navigator.clipboard?.writeText(text);
-        openShareLink(target.href);
-        if (copy) void copy.then(() => say(inviteSendCopy.pasted(label)), () => say("Use Copy room link, then paste it into your message."));
-        else say("Use Copy room link, then paste it into your message.");
-        return;
+    button.onclick = async () => {
+      button.disabled = true;
+      try {
+        const outcome = await handoff(async (link,current) => {
+          const words = "Join my room on Same End:";
+          const text = `${words} ${link}`;
+          const target = sendTargets(text, words, link).find(candidate => candidate.id === id);
+          if (!target || !current()) return;
+          if (target.prefill === "none") {
+            try {
+              if (typeof navigator.clipboard?.writeText !== "function") throw Error("Clipboard unavailable");
+              const copy = navigator.clipboard.writeText(text);
+              openShareLink(target.href);
+              await copy;
+              if (current()) say(inviteSendCopy.pasted(label));
+            } catch { if (current()) say("Use Copy room link, then paste it into your message."); }
+            return;
+          }
+          openShareLink(target.href);
+          say(inviteSendCopy.opened(label));
+        });
+        if (outcome === "unavailable") say(inviteSendCopy.missing);
+        if (outcome === "ready") say(`Invitation ready. Choose ${label} again.`);
+        if (outcome === "busy") say("Finish sharing the current invitation, then try again.");
+      } catch (error) {
+        say(roomInvitationLimit(error)??inviteSendCopy.missing);
+      } finally {
+        button.disabled = false;
       }
-      openShareLink(target.href);
-      say(inviteSendCopy.opened(label));
     };
     row.append(button);
   }

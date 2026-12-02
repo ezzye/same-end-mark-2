@@ -1,3 +1,4 @@
+import { freshInvitation } from './fresh-invitation-browser.mjs';
 // A bench for the room's live picture (ADR-126). It runs the built app in real Chrome pages on this computer: one
 // sharer with a generated moving tab, and viewers who join by invitation. Each page's upload can be capped, and
 // cut for a while, by slowing what its data channels send. Once a second it records what every viewer's player is
@@ -454,8 +455,7 @@ async function signedPage(page) {
 }
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-let invitation;
-async function join(id, kbit) {
+async function join(host, id, kbit) {
   const page = await open(id, kbit);
   if (clipsOff)
     await page.evaluate((ids) => {
@@ -470,7 +470,7 @@ async function join(id, kbit) {
   if (receiveOnly) {
     await page.locator('#forwarding').evaluate((box) => { box.checked = false; box.dispatchEvent(new Event('change')); });
   }
-  await page.fill('#invite-input', invitation);
+  await page.fill('#invite-input', await freshInvitation(host));
   await page.click('#join');
   await page.waitForFunction(() => !document.querySelector('#chat-send').disabled, null, { timeout: 30000 });
   if (storageGb) {
@@ -509,13 +509,13 @@ try {
   result.browser = browser.version();
   processSession = await browser.newBrowserCDPSession();
   const host = await open('sharer', sharerKbit);
+  if (viewerCount > 3) await host.locator('#entry-undertaking').check();
   await host.click('#start-chat');
   await host.waitForFunction(() => !!document.querySelector('#invite-output').value);
-  invitation = await host.locator('#invite-output').inputValue();
   const lateCount = late ? Number(late[1]) : 0,
     ids = Array.from({ length: viewerCount }, (_, i) => 'viewer-' + (i + 1));
   const kbitFor = (i) => viewerKbit[Math.min(i, viewerKbit.length - 1)] || 0;
-  for (const [i, id] of ids.entries()) if (i < viewerCount - lateCount) await join(id, kbitFor(i));
+  for (const [i, id] of ids.entries()) if (i < viewerCount - lateCount) await join(host, id, kbitFor(i));
   // The writing, captions and stills are switched off: this bench is about the picture.
   await host.evaluate(() => {
     for (const id of [
@@ -559,7 +559,7 @@ try {
     const tick = began + (second + 1) * 1000;
     if (!lateDone && second >= Number(late[2])) {
       lateDone = true;
-      for (const [i, id] of ids.entries()) if (i >= viewerCount - lateCount) await join(id, kbitFor(i));
+      for (const [i, id] of ids.entries()) if (i >= viewerCount - lateCount) await join(host, id, kbitFor(i));
     }
     if (cut) {
       const inside = second >= Number(cut[2]) && second < Number(cut[3]);

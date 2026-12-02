@@ -102,6 +102,16 @@ test('cast hosts keep the separate Stop cast control', () => {
   assert.equal(hidden('stop'), true);
 });
 
+test('a legacy viewer can see the play control as the invitation screen returns focus', () => {
+  const {view,get,hidden}=fixture();
+  view.enter('viewer',false);
+  assert.equal(get('room-controls').open,true,'legacy player disclosure opens on entry');
+  assert.equal(hidden('viewer-panel'),false);
+  assert.equal(hidden('viewer-media'),false);
+  view.home();assert.equal(get('room-controls').open,false);
+  view.enter('viewer',true);assert.equal(get('room-controls').open,false,'normal story entry leaves settings closed');
+});
+
 test('the page has one Leave control and one settings entry point for secondary room actions', async () => {
   const html = await readFile('index.html', 'utf8');
   const room = html.slice(html.indexOf('<section id="session-panel"'), html.indexOf('<footer>'));

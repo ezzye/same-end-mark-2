@@ -25,7 +25,7 @@ const stubs={
  './capture-lifetime':`export const abortReason=s=>s.reason;export class CaptureEndedError extends Error{};export function createCaptureLifetime(){};export function selectCaptureTracks(){};export function ownCaptureTracks(){}`,
  './authority':`export const unb64=text=>Uint8Array.from(atob(text.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0));export const b64=bytes=>btoa(String.fromCharCode(...bytes)).replace(/=/g,'').replace(/\\+/g,'-').replace(/\\//g,'_');export const verifySourceSignature=()=>false;export const validateDescriptor=()=>{};export function createSourceIdentity(){return globalThis.__membershipSigningIdentity};export function randomKey(){return 'K'.repeat(43)};export function signHead(){};export const verifyHead=(...a)=>globalThis.__fixture.verifyHead(...a);`,
 };
-const built=await build({stdin:{contents:app+`\nwindow.__membershipTest={connectRoom,joinInvitation,cancelPendingRoomEntry,openInvitation,leave,ui,requireRoomName,newListing,getRole:()=>role,setClipRestore:fn=>{clips.restore=fn},setClipDelete:fn=>{clips.deleteStorage=fn},suppliers,snapshot,processMedia,feed,validConfig,setConfig:v=>config=v,setIdentity:(id,key,invite)=>{roomId=id;sourceKey=key;lastInvitation=invite},prepareRecovery:()=>{config.viewerResume=true;viewerSessionKey='K'.repeat(43);lastInvitation='http://localhost/#room=rrrrrrrrrrrrrrrrrrrrrr&join='+('J'.repeat(43))+'&source='+('A'.repeat(43));},scheduleRecovery,cancelRecovery,recoverNow:()=>joinInvitation(lastInvitation,true,{recovery:true,epoch:recoveryEpoch}),getIntent:()=>wantsPlay,testDeliveryHold:(overrides,testRole)=>{if(testRole!==undefined)role=testRole;window.__holdDescriptors??={};for(const [k,v] of Object.entries(overrides)){window.__holdDescriptors[k]??=Object.getOwnPropertyDescriptor(viewer,k);Object.defineProperty(viewer,k,{value:v,configurable:true})}renderStreamControls()},restoreDeliveryViewer:()=>{for(const [k,v] of Object.entries(window.__holdDescriptors||{}))Object.defineProperty(viewer,k,v)}};`,resolveDir:process.cwd()+'/src',sourcefile:'app.ts',loader:'ts'},bundle:true,platform:'node',format:'esm',write:false,alias:{punycode:'punycode/'},plugins:[{name:'app-boundaries',setup(b){b.onResolve({filter:/^\.\//},a=>stubs[a.path]?{path:a.path,namespace:'stub'}:undefined);b.onLoad({filter:/.*/,namespace:'stub'},a=>({contents:stubs[a.path],loader:'js'}));}}]});
+const built=await build({stdin:{contents:app+`\nwindow.__membershipTest={connectRoom,joinInvitation,cancelPendingRoomEntry,openInvitation,leave,ui,requireRoomName,newListing,getRole:()=>role,setClipRestore:fn=>{clips.restore=fn},setOwnerRestore:fn=>{restoreReturningOwnerText=fn},setClipDelete:fn=>{clips.deleteStorage=fn},suppliers,snapshot,processMedia,feed,validConfig,setConfig:v=>config=v,setIdentity:(id,key,invite)=>{roomId=id;sourceKey=key;lastInvitation=invite},prepareRecovery:()=>{config.viewerResume=true;viewerSessionKey='K'.repeat(43);lastInvitation='http://localhost/#room=rrrrrrrrrrrrrrrrrrrrrr&join='+('J'.repeat(43))+'&source='+('A'.repeat(43));},scheduleRecovery,cancelRecovery,recoverNow:()=>joinInvitation(lastInvitation,true,{recovery:true,epoch:recoveryEpoch}),getIntent:()=>wantsPlay,testDeliveryHold:(overrides,testRole)=>{if(testRole!==undefined)role=testRole;window.__holdDescriptors??={};for(const [k,v] of Object.entries(overrides)){window.__holdDescriptors[k]??=Object.getOwnPropertyDescriptor(viewer,k);Object.defineProperty(viewer,k,{value:v,configurable:true})}renderStreamControls()},restoreDeliveryViewer:()=>{for(const [k,v] of Object.entries(window.__holdDescriptors||{}))Object.defineProperty(viewer,k,v)}};`,resolveDir:process.cwd()+'/src',sourcefile:'app.ts',loader:'ts'},bundle:true,platform:'node',format:'esm',write:false,alias:{punycode:'punycode/'},plugins:[{name:'app-boundaries',setup(b){b.onResolve({filter:/^\.\//},a=>stubs[a.path]?{path:a.path,namespace:'stub'}:undefined);b.onLoad({filter:/.*/,namespace:'stub'},a=>({contents:stubs[a.path],loader:'js'}));}}]});
 const dataUrl='data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'),tick=()=>new Promise(r=>setTimeout(r,0)),defer=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b});return {promise,resolve,reject}};
 class Element extends EventTarget{after(...nodes){const parent=this.parent;if(!parent)return;let index=parent.children.indexOf(this)+1;for(const node of nodes){if(node.parent){const old=node.parent.children.indexOf(node);if(old>=0){node.parent.children.splice(old,1);if(node.parent===parent&&old<index)index--}}node.parent=parent;parent.children.splice(index++,0,node)}}get parentElement(){return this.parent??null}constructor(){super();this.style=fakeStyle();this.classList=fakeClassList();this.textContent='';this.children=[];this.value='';this.paused=true;this.src='';this.currentSrc='';this.srcObject=null;this.buffered={length:0};this.dataset={};this.attrs={};this.scrollTop=0;this.scrollHeight=0;this.clientHeight=100;}replaceChildren(){this.children=[]}append(...nodes){for(const n of nodes){n.parent=this;this.children.push(n)}}insertBefore(node,reference){node.remove();const index=this.children.indexOf(reference);if(index<0)return this.append(node);node.parent=this;this.children.splice(index,0,node)}remove(){if(this.parent)this.parent.children=this.parent.children.filter(x=>x!==this);this.parent=null}contains(node){return node===this||this.children.some(x=>x.contains(node))}querySelector(selector){if(selector!=='source')return null;for(const child of this.children){if(child.tagName?.toLowerCase()==='source')return child;const nested=child.querySelector?.(selector);if(nested)return nested}return null}get isConnected(){return !!this.parent}getBoundingClientRect(){return {top:0,bottom:100}}hasAttribute(k){return !!this.attrs&&k in this.attrs}toggleAttribute(k,force){this.attrs||={};const on=force??!(k in this.attrs);if(on)this.attrs[k]='';else delete this.attrs[k];return on}setAttribute(k,v){this.attrs[k]=v}getAttribute(k){return k==='src'?(this.attrs[k]??(this.src||null)):(this.attrs[k]??null)}focus(){}cloneNode(){return new Element()}replaceWith(){}removeAttribute(){this.src=''}pause(){this.paused=true}load(){}}
 class Socket extends EventTarget {static OPEN=1;static instances=[];static connecting=false;constructor(url,protocols){super();this.protocols=protocols;this.readyState=Socket.connecting?0:1;this.sent=[];this.welcomed=false;this.revision=0;Socket.instances.push(this)}send(value){this.sent.push(JSON.parse(value))}close(){this.readyState=3}emit(value,raw=false){value={...value};if(!raw&&value.type==='welcome'){if(value.revision===undefined)value.revision=0;if(value.expiresAtMs===undefined)value.expiresAtMs=Date.now()+60000;this.revision=value.revision;this.welcomed=true}else if(!raw&&(value.type==='peer-joined'||value.type==='peer-left')){if(value.revision===undefined)value.revision=this.welcomed?++this.revision:0;else if(this.welcomed&&Number.isSafeInteger(value.revision))this.revision=Math.max(this.revision,value.revision)}const event=new MessageEvent('message',{data:JSON.stringify(value)});this.dispatchEvent(event);this.onmessage?.(event)}}
@@ -353,6 +353,61 @@ async function ticketFixture(role='viewer',options={}){
 }
 const failUpgrade=socket=>{socket.onerror?.();socket.onclose?.()};
 const chatWelcome=(info,role='viewer')=>({type:'welcome',...info,role,selfId:'aaaaaaaaaaaaaaaa',iceServers:[],peers:[],head:null});
+test('an owner undertaking confirmed during text restoration stays applied after welcome',async()=>{
+ const f=await setup('chat'),restore=defer(),restoring=defer(),consent=defer(),originalFetch=globalThis.fetch;
+ let joining;
+ try{
+  await f.api.leave();
+  f.api.setConfig({testMode:false,signalPath:'/signal',roomChatVersion:1,chatRoomProfile:'semk2-room/1',roomUndertakings:1});
+  f.api.setOwnerRestore(()=>{restoring.resolve();return restore.promise});
+  globalThis.fetch=async(path,init)=>{
+   if(!String(path).startsWith('/api/directory'))return originalFetch(path,init);
+   const action=init?.body?JSON.parse(init.body).action:undefined;
+   if(action==='undertakings')await consent.promise;
+   return {ok:true,json:async()=>action==='undertakings'?{saved:true,unlocked:true}:
+    action==='direct-status'?{enabled:true,unlocked:true}:{rooms:[]}};
+  };
+  const info={...f.info,restoreOwner:true,newListing:{listed:false,askFirst:false,cover:false,undertaking:true}};
+  joining=f.api.connectRoom(info,'host',true);
+  void joining.catch(error=>restoring.reject(error));
+  Socket.instances.at(-1).emit({...chatWelcome(f.info,'host'),expiresAtMs:Date.now()+60000,roomAccess:{unlocked:false}});
+  await restoring.promise;
+  assert.equal(document.body.classList.contains('room-private'),true,'the welcome starts locked pending coordinator confirmation');
+  consent.resolve();
+  for(let remaining=30;remaining>0&&document.body.classList.contains('room-private');remaining--)await tick();
+  assert.equal(document.body.classList.contains('room-private'),false,'the newer undertaking is applied while history is still loading');
+  restore.resolve();
+  await joining;
+  assert.equal(document.body.classList.contains('room-private'),false,'finishing the original welcome does not put the owner back in private mode');
+ }finally{
+  consent.resolve();restore.resolve();
+  await f.close();
+  await joining?.catch(()=>{});
+  globalThis.fetch=originalFetch;
+ }
+});
+
+test('a stale membership refresh keeps confirmed room access, and another room starts private',async()=>{
+ const f=await setup('chat');
+ try{
+  f.api.setConfig({testMode:false,signalPath:'/signal',roomChatVersion:1,chatRoomProfile:'semk2-room/1',roomUndertakings:1,membershipPages:1});
+  f.socket.emit({...chatWelcome(f.info),roomAccess:{unlocked:true},expiresAtMs:Date.now()+60000});
+  await f.join;
+  assert.equal(document.body.classList.contains('room-private'),false);
+  for(const roomAccess of [{unlocked:false},undefined]){
+   f.socket.emit({type:'membership-refresh',revision:10,selfId:'aaaaaaaaaaaaaaaa',participants:1,peers:[],roomAccess});
+   await tick();
+   assert.equal(document.body.classList.contains('room-private'),false);
+  }
+  await f.api.leave();
+  assert.equal(document.body.classList.contains('room-private'),true,'leaving clears the confirmed undertaking');
+  const next={...f.info,roomId:'t'.repeat(22)},joining=f.api.connectRoom(next,'viewer',true);
+  Socket.instances.at(-1).emit({...chatWelcome(next),roomAccess:{unlocked:false},expiresAtMs:Date.now()+60000});
+  await joining;
+  assert.equal(document.body.classList.contains('room-private'),true,'a different room still needs its own undertaking');
+ }finally{await f.close()}
+});
+
 test('viewer ticket upgrade retries once with same invitation, profile, forwarding and key',async()=>{const f=await ticketFixture();try{f.api.feed.entries.push({id:'retained',own:false});const old=f.sockets[0],late={open:old.onopen,message:old.onmessage,error:old.onerror,close:old.onclose};failUpgrade(old);await tick();assert.equal(f.requests.length,2);assert.equal(f.api.feed.entries[0].id,'retained');assert.deepEqual(f.requests[0],f.requests[1]);assert.equal(f.requests[0].profile,'semk2-room/1');assert.equal(f.requests[0].forwarding,false);assert.equal(f.requests[0].viewerSessionKey,'K'.repeat(43));assert.equal(f.sockets.length,2);const next=f.sockets[1];assert.notEqual(old.protocols[1],next.protocols[1]);assert.equal(next.protocols[1],'2'.repeat(43));late.open?.();late.message?.({data:JSON.stringify(chatWelcome(f.info))});late.error?.();late.close?.();await tick();assert.equal(globalThis.__fixture.engineCount,0);assert.equal(next.sent.length,0);next.onopen();next.emit(chatWelcome(f.info));await f.join;assert.equal(f.api.snapshot().profile,'semk2-room/1')}finally{await f.close()}});
 test('retry is bounded to one failed replacement and host never retries',async()=>{for(const role of ['viewer','host']){const f=await ticketFixture(role);try{failUpgrade(f.sockets[0]);await tick();if(role==='viewer'){assert.equal(f.sockets.length,2);failUpgrade(f.sockets[1])}await assert.rejects(f.join);assert.equal(f.requests.length,role==='viewer'?2:1);assert.equal(f.api.snapshot().joined,false)}finally{await f.close()}}});
 test('leave while the fresh ticket is pending cannot open a replacement socket',async()=>{const f=await ticketFixture('viewer',{holdSecond:true});try{failUpgrade(f.sockets[0]);await tick();assert.equal(f.requests.length,2);await f.api.leave();f.releaseTicket();await assert.rejects(f.join);await tick();assert.equal(f.sockets.length,1)}finally{await f.close()}});

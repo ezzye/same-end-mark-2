@@ -26,18 +26,15 @@ export function streamButton(o:{config:StreamingConfig;hasStream:boolean;buffere
   return ready?{state:'ready',fill:1,label:'Play stream'}:{state:'slow',fill:1,label:'Buffered, but arriving too slowly to keep playing'};
 }
 
-/** The live picture is working for this viewer: there is one, they have not paused it, it can play here, and it has not been set aside for being too slow. While this holds, automatic copies of posts' video, sound and pictures wait. */
-export function picturePlayable(s:{available:boolean;pausedByUser:boolean;networkPaused:boolean;failed:boolean;away?:boolean}):boolean{
-  // Out of sight counts as not working: nobody is watching it, so posts need not wait for it.
-  return s.available&&!s.pausedByUser&&!s.networkPaused&&!s.failed&&!s.away;
-}
-
-/** A live picture is running in the room and this viewer has not turned it off, even when it is arriving too slowly here
- * or the page is out of sight. While this holds, automatic copies of posts' video wait: fetching them would take upload
- * the picture needs, from the sharer and from the viewers passing it on (ADR-127). Words, pictures, sound and any post
- * the viewer chooses are not held by this. */
-export function liveHoldsPostVideo(s:{available:boolean;pausedByUser:boolean;failed:boolean}):boolean{
-  return s.available&&!s.pausedByUser&&!s.failed;
+/** A ramp-up or a refill gets the link before ordinary automatic media. A
+ * healthy buffer may use idle capacity while the cast still runs. */
+export function pictureNeedsObjectBandwidth(s:{available:boolean;pausedByUser:boolean;networkPaused:boolean;failed:boolean;away:boolean;
+  breakMode:string;breakSoundChosen:boolean;playing:boolean;bufferedSeconds:number;stalled:boolean;state:string},fragmentSeconds:number):boolean{
+  if(!s.available||s.pausedByUser||s.failed||s.away||s.breakSoundChosen||s.breakMode==='words')return false;
+  // During startup the player may already have several fragments but still
+  // be waiting for its configured playback buffer. Give it that whole window.
+  const waitingToPlay=(!s.playing||s.stalled)&&s.state!=='ready';
+  return s.networkPaused||waitingToPlay||s.bufferedSeconds<3*fragmentSeconds;
 }
 
 export type DeliveryMeter={

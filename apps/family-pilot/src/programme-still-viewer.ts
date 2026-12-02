@@ -14,6 +14,7 @@ type Options = {
   current: () => boolean;
   changed: () => void;
   delivery?: () => AdaptiveDeliveryPolicy | undefined;
+  bulkClock?: () => (()=>number)|undefined;
 };
 
 const MANUAL_LOAD_TIMEOUT_MS = 10_000;
@@ -136,14 +137,22 @@ export function createProgrammeStillViewer(options: Options) {
     active = job;
     options.changed();
     let timedOut = false;
-    const timer = setTimeout(() => {
+    const clock=local?undefined:options.bulkClock?.();
+    const timeoutMs=deliberate?MANUAL_LOAD_TIMEOUT_MS:decision?.probeTimeoutMs??AUTO_LOAD_TIMEOUT_MS;
+    const deadline=(clock?.()??0)+timeoutMs;
+    let timer:ReturnType<typeof setTimeout>;
+    const timeout=()=>{
+      const remaining=clock?deadline-clock():0;
+      if(!abort.signal.aborted&&remaining>0){timer=setTimeout(timeout,remaining);return;}
+      if(abort.signal.aborted)return;
       timedOut = true;
       abort.abort();
       if (current() && cardFor(id) === card) {
         failed.set(id, {card, availability:availability(id)});
         options.changed();
       }
-    }, deliberate ? MANUAL_LOAD_TIMEOUT_MS : decision?.probeTimeoutMs ?? AUTO_LOAD_TIMEOUT_MS);
+    };
+    timer=setTimeout(timeout,timeoutMs);
     const valid = () => !abort.signal.aborted && current() && cardFor(id) === card;
     void (async () => {
       try {

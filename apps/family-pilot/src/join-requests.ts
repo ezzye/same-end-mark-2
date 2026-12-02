@@ -1,4 +1,5 @@
 import {inviteSend} from './invite-send';
+import type {InvitationHandoff} from './room-invitations';
 
 export type JoinDecision='approved'|'declined';
 export type FollowDecision=JoinDecision|'blocked';
@@ -40,7 +41,7 @@ export const waitingRequests=(requests:readonly JoinRequest[])=>requests.filter(
  * `decide` reaches the coordinator; `say` reports the outcome beside the list.
  */
 export function joinRequestCards(requests:readonly JoinRequest[],o:{
-  decide:(id:string,decision:JoinDecision)=>Promise<void>;invitation:()=>string;say:(words:string)=>void;busy?:(id:string)=>boolean;
+  decide:(id:string,decision:JoinDecision)=>Promise<void>;sendInvitation:InvitationHandoff;say:(words:string)=>void;busy?:(id:string)=>boolean;
   follow?:FollowAnswers;
 }):HTMLElement[] {
   const el=(tag:string,words='')=>{const node=document.createElement(tag);node.textContent=words;return node;};
@@ -77,9 +78,9 @@ export function joinRequestCards(requests:readonly JoinRequest[],o:{
       const block=answer(followRequestCopy.block,'blocked',followRequestCopy.blocked(request.name));
       block.dataset.followBlock='';block.className='secondary';
       card.append(answer(followRequestCopy.accept,'approved',followRequestCopy.accepted(request.name)),
-        answer(followRequestCopy.ignore,'declined',followRequestCopy.ignored),block,inviteSend(o.invitation,o.say));
+        answer(followRequestCopy.ignore,'declined',followRequestCopy.ignored),block,inviteSend(o.sendInvitation,o.say));
     }else card.append(answer(joinRequestCopy.letIn,'approved',joinRequestCopy.letInDone),answer(joinRequestCopy.decline,'declined',joinRequestCopy.declined),
-      inviteSend(o.invitation,o.say));
+      inviteSend(o.sendInvitation,o.say));
     return card;
   });
 }

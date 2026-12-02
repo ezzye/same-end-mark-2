@@ -33,6 +33,10 @@ export type LiveSwarm={
   want(fragment:LiveFragment):void;
   /** Stop caring about fragments before this one: they have played, or the viewer skipped ahead. */
   dropBelow(sequence:number,keepInit?:boolean):void;
+  /** An in-flight request from a currently eligible supplier, preferring one already receiving pieces. */
+  activeSupplier(id:string,eligible:readonly string[]):string|undefined;
+  /** Keep at most one running attempt for the selected fragment. */
+  focus(id:string,peer?:string):void;
   /** Call when holders change. */
   wake():void;
   close():void;
@@ -213,6 +217,14 @@ export function createLiveSwarm<T>(o:LiveSwarmOptions<T>):LiveSwarm{
     if(closed||queued)return;
     queued=true;queueMicrotask(hand);
   }
+  function activeAttempt(id:string,eligible?:(peer:string)=>boolean){
+    let current:Attempt|undefined;
+    for(const attempt of flights.get(id)??[]){
+      if(attempt.controller.signal.aborted||eligible&&!eligible(attempt.peer))continue;
+      if(!current||attempt.flowing)current=attempt;
+    }
+    return current;
+  }
   return {
     want(fragment){
       if(closed||wanted.has(fragment.id))return;
@@ -224,6 +236,12 @@ export function createLiveSwarm<T>(o:LiveSwarmOptions<T>):LiveSwarm{
         wanted.delete(id);wantedAt.delete(id);
         for(const attempt of [...(flights.get(id)??[])])attempt.controller.abort();
       }
+      wake();
+    },
+    activeSupplier(id,eligible){return activeAttempt(id,peer=>eligible.includes(peer))?.peer;},
+    focus(id,peer){
+      const keep=activeAttempt(id,peer===undefined?undefined:id=>id===peer);
+      for(const flight of flights.values())for(const attempt of flight)if(attempt!==keep)attempt.controller.abort();
       wake();
     },
     wake,

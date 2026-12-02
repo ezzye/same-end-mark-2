@@ -11,7 +11,7 @@ function setup(n=2,policy,hooks={}){
  class Video extends EventTarget {classList={add(){},remove(){}};ended=false;src='';play(){return Promise.resolve()}pause(){}load(){}getAttribute(k){return k==='src'?(this.src||null):null}removeAttribute(){this.src=''}}
  const video=new Video(), cards=Array.from({length:n},(_,i)=>({clipId:'c'+i,totalBytes:1024,expiresAtMs:1000000,manifest:{lengthBytes:100}}));let download=async id=>{calls.push(id);return [Uint8Array.of(1)]};
  const viewer=createClipViewer({...hooks,cards:()=>cards,has:id=>hooks.has?.(id)??local,available:id=>hooks.available?.(id)??peers,download:(id,s,onProgress,localOnly)=>download(id,s,onProgress,localOnly),...(policy?{delivery:()=>policy}:{}),current:()=>true,busy:()=>busy,video,status:s=>statuses.push(s),transfer:t=>transfers.push(t),changed:hooks.changed??(()=>{}),now:()=>clock,monotonic:()=>monotonic??clock});
- return {viewer,video,cards,calls,statuses,transfers,created,revoked,set download(v){download=v},set peers(v){peers=v},set busy(v){busy=v},set local(v){local=v},set clock(v){clock=v},set monotonic(v){monotonic=v},close(){viewer.stop();globalThis.URL=oldURL}};
+ return {viewer,video,cards,calls,statuses,transfers,created,revoked,get clock(){return clock},set download(v){download=v},set peers(v){peers=v},set busy(v){busy=v},set local(v){local=v},set clock(v){clock=v},set monotonic(v){monotonic=v},close(){viewer.stop();globalThis.URL=oldURL}};
 }
 test('starts newest only and never plays until full download resolves',async()=>{const h=setup();try{const d=deferred();h.download=(id)=>{h.calls.push(id);return d.promise};h.viewer.start('highlights');await tick();assert.deepEqual(h.calls,['c1']);assert.equal(h.created.length,0);d.resolve([Uint8Array.of(1)]);await tick();assert.equal(h.created.length,1);h.video.ended=true;h.video.dispatchEvent(new Event('ended'));await tick();assert.deepEqual(h.calls,['c1']);assert.deepEqual(h.revoked,['blob:0'])}finally{h.close()}});
 test('late download cannot play after stop and manual overrides serialize',async()=>{const h=setup(3);try{const d=deferred();h.download=(id)=>{h.calls.push(id);return id==='c2'?d.promise:Promise.resolve([Uint8Array.of(1)])};h.viewer.start('highlights');await tick();h.viewer.request('c0','play');h.viewer.request('c1','play');await tick();assert.deepEqual(h.calls,['c2']);d.resolve([Uint8Array.of(1)]);await tick();await tick();assert.deepEqual(h.calls,['c2','c1']);assert.equal(h.created.length,1);h.viewer.stop();assert.equal(h.revoked.length,1)}finally{h.close()}});
@@ -924,4 +924,31 @@ test('a video put off in a prepare-on-press room never goes on saying it is bein
   assert.equal(stalled.viewer.debugSnapshot().lastPreparationDeferralReason,'transfer-timeout');
   assert.equal(stalled.created.length,0);
  }finally{stalled.close();timers.restore()}
+});
+
+
+for(const action of ['auto','get','probe'])test(`highlight survives deliberate live preemption beyond its watchdog (${action})`,async()=>{
+ let heldAt,spent=0;
+ const bulkNow=()=>((heldAt??h.clock)-spent);
+ const policy=action==='probe'?{decide:()=>({allowed:true,reservationId:1,probeTimeoutMs:20000}),
+  begin:()=>true,settle:()=>true,cancel:()=>true}:undefined;
+ const h=setup(1,policy,{bulkClock:()=>bulkNow}),t=fakeTimers(h),d=deferred();
+ try{
+  let signal,progress;
+  h.download=(_id,s,p)=>{signal=s;progress=p;return d.promise};
+  if(action==='get')h.viewer.request('c0','get');else h.viewer.start('highlights');
+  await tick();assert(signal);
+  t.advance(1000);
+  progress({clipId:'c0',verifiedBytes:64,totalBytes:1024,source:'peer'});
+  heldAt=h.clock;
+  t.advance(55000);
+  assert.equal(signal.aborted,false);
+  spent+=h.clock-heldAt;heldAt=undefined;
+  t.advance(1000);
+  progress({clipId:'c0',verifiedBytes:1024,totalBytes:1024,source:'peer'});
+  d.resolve([Uint8Array.of(1)]);await tick();
+  assert.equal(signal.aborted,false);
+  if(action==='get')assert(h.statuses.includes('Clip ready. Press Play in the timeline.'));
+  else assert.equal(h.created.length,1);
+ }finally{h.close();t.restore();}
 });

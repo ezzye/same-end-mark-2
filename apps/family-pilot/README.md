@@ -8,7 +8,7 @@ This is a limited pilot profile, not the fully qualified Mark 2 baseline. See [t
 
 ## Current alpha homepage
 
-At [www.sameend.com](https://www.sameend.com/), the primary action is **Share a tab and create private room** when the coordinator enables public creation. A second action creates an unlisted room before capture. Hosts copy the private room link, optionally list room details and approve requests. A complete viewer invitation opens its scrolling feed automatically; browsers can still require a sound gesture. No room media is exposed by its directory listing.
+At [www.sameend.com](https://www.sameend.com/), the primary action is **Share a tab and create private room** when the coordinator enables public creation. A second action creates an unlisted room before capture. Sharers can issue a separate one-use invitation for each person. After the rights undertaking, they can also list the room and accept follow requests. A complete viewer invitation opens its scrolling feed automatically; browsers can still require a sound gesture. No room media is exposed by its directory listing.
 
 The homepage, host controls, invitation entry and room stream use the same photographic broadcast design. Photos are pinned same-origin application assets with credits; they depict atmosphere, not a live/private programme preview. See the [site-wide design release record](../../docs/sitewide-design-release-2026-11-08.md) and [directory contract](docs/room-directory.md). A public listing, membership count or connection does not establish playback.
 

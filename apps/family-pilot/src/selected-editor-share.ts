@@ -1,4 +1,4 @@
-import {roomLinkPreparationMessage} from './public-room-link';
+import {roomLinkEntryHelp, roomLinkPreparationMessage} from './public-room-link';
 import {safeOutboundCaption} from './outbound-safe';
 import {backgroundSource,pictureUrl,WIKIMEDIA_PICTURE_CSP} from '../background-card.mjs';
 import {attachSocialShare,startShareDownload} from './social-share';
@@ -65,7 +65,7 @@ export function createSelectedEditorShare(options: {
   title.tabIndex = -1;
   dialog.setAttribute('aria-labelledby', title.id);
   const note = document.createElement('p');
-  note.textContent = 'The link lets anyone who has it join the room at this post. You can edit the caption before sharing.';
+  note.textContent = 'You can edit the caption before sharing. ' + roomLinkEntryHelp;
   const label = document.createElement('label');
   const input = document.createElement('textarea');
   input.rows = 7;

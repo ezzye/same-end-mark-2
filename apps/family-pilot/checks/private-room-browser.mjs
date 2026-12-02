@@ -7,6 +7,7 @@ import { createControlServer } from '../server.mjs';
 import { launchOwnedBrowser } from './owned-browser.mjs';
 import { openRoomSettings } from './room-settings-browser-controls.mjs';
 import { clickChatPost } from './test-nickname.mjs';
+import { freshInvitation } from './fresh-invitation-browser.mjs';
 
 const {
   PILOT_BROWSER: executablePath, PILOT_BROWSER_VERSION: version,
@@ -124,10 +125,10 @@ try {
 
   stage = 'private capacity';
   const guests = [];
-  for (let count = 2; count <= 4; count++) guests.push(await join(invitation, count, true, count === 4 ? 390 : 1024, useAndroid && count === 4));
+  for (let count = 2; count <= 4; count++) guests.push(await join(await freshInvitation(host), count, true, count === 4 ? 390 : 1024, useAndroid && count === 4));
   await openRoomSettings(guests[0]);
   await guestShare(guests[0]).waitFor({ state: 'hidden' });
-  await expectFull(invitation);
+  await expectFull(await freshInvitation(host));
   await ready(host, 4);
   receipt.checks.privateSlots = 4;
 
@@ -143,10 +144,10 @@ try {
   receipt.checks.ownerUndertaking = true;
 
   stage = 'unlocked capacity';
-  for (let count = 5; count <= 8; count++) guests.push(await join(invitation, count, false, count === 8 ? 390 : 1024));
+  for (let count = 5; count <= 8; count++) guests.push(await join(await freshInvitation(host), count, false, count === 8 ? 390 : 1024));
   await openRoomSettings(guests.at(-1));
   await guestShare(guests.at(-1)).waitFor({ state: 'visible' });
-  await expectFull(invitation);
+  await expectFull(await freshInvitation(host));
   await Promise.all([host, ...guests].map(page => ready(page, 8)));
   receipt.checks.unlockedSlots = 8;
   receipt.checks.androidPresentAtBothCaps = useAndroid;
@@ -165,7 +166,7 @@ try {
   stage = 'reuse a free slot';
   await last.locator('#leave').click();
   await ready(host, 7);
-  const replacement = await join(invitation, 8, false);
+  const replacement = await join(await freshInvitation(host), 8, false);
   receipt.checks.slotReused = true;
   await replacement.locator('#leave').click();
 
@@ -178,7 +179,7 @@ try {
     await form.locator('[name=listed]').check();
     await host.locator('#directory-save').click();
     listed = true;
-    await host.waitForFunction(() => document.querySelector('#room-visibility')?.textContent === 'Listed on the homepage');
+    await host.locator('#room-visibility', {hasText:'Listed · people ask to follow'}).waitFor({state:'visible'});
     assert.equal(await directoryHasRoom(), true);
     receipt.checks.listingOptIn = true;
     await host.locator('#directory-unlist').click();

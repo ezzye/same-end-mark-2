@@ -10,7 +10,7 @@ type Lists = {list(list:PeopleList):KnownPerson[]; remove(list:PeopleList, key:s
 type Section = {section:HTMLElement; list:HTMLElement};
 
 /** Who follows you, whom you follow and whom you have blocked, each with the one thing you can do about them. */
-export function createPeopleLists(store:Lists, sections:Record<PeopleList, Section>, report?:(person:KnownPerson) => void, canReport:() => boolean = () => true) {
+export function createPeopleLists(store:Lists, sections:Record<PeopleList, Section>, report?:(person:KnownPerson) => void, canReport:() => boolean = () => true, followerRemoved:()=>void = () => {}) {
   let shown = '';
   function render() {
     const all = (Object.keys(sections) as PeopleList[]).map(list => [list, store.list(list)] as const);
@@ -32,7 +32,7 @@ export function createPeopleLists(store:Lists, sections:Record<PeopleList, Secti
         status.hidden = true;
         button.onclick = async () => {
           button.disabled = true;
-          if (await store.remove(list, person.key)) render();
+          if (await store.remove(list, person.key)) { if(list==='followers')followerRemoved(); render(); }
           else {
             status.textContent = 'Could not save this change. Try again.';
             status.hidden = false;

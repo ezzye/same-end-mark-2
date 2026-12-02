@@ -1,5 +1,5 @@
 import { privateVideoCopy, privateVideoHandoff } from "./private-video-share";
-import { roomLinkPreparationMessage } from "./public-room-link";
+import { roomLinkEntryHelp, roomLinkPreparationMessage } from "./public-room-link";
 import { safeOutboundCaption } from "./outbound-safe";
 import { attachSocialShare } from "./social-share";
 import { selectedShareReturn } from "./selected-share-return";
@@ -23,6 +23,8 @@ function formatFileSize(bytes: number): string {
     : `${(bytes / 1_000_000).toFixed(1)} MB`;
   return `${size} (${bytes.toLocaleString()} bytes)`;
 }
+
+const mediaShareHelp = "Choose what to share from this post. " + roomLinkEntryHelp;
 
 export { openingThatFits };
 
@@ -58,7 +60,7 @@ export function createSelectedMediaShare<
   dialog.setAttribute("aria-labelledby", title.id);
   const note = document.createElement("p");
   note.textContent =
-    "Choose what to share from this post. The source author controls media sharing. Anyone with the included room link can join while it is valid.";
+    mediaShareHelp;
   const selectionLabel = document.createElement("label");
   selectionLabel.textContent = "Media";
   const selection = document.createElement("select");
@@ -388,7 +390,7 @@ export function createSelectedMediaShare<
     title.textContent = video ? "Send video" : "Share selected media";
     note.textContent = video
       ? "The source author controls who can share this video outside the room."
-      : "Choose what to share from this post. The source author controls media sharing. Anyone with the included room link can join while it is valid.";
+      : mediaShareHelp;
     label.hidden = suggestionNote.hidden = attribution.hidden = fit.hidden = video;
     sourceNote.hidden = video || !sourceNote.textContent;
     showSource();

@@ -164,6 +164,18 @@ test('People shows each list with the one thing you can do about a person', asyn
   assert.equal(sections.followers.section.hidden, true);
 });
 
+test('only a successfully removed follower schedules a room publication', async () => {
+  globalThis.document={createElement:tag=>new Element(tag)};
+  const section=()=>({section:new Element('section'),list:new Element('ul')});
+  const sections={followers:section(),following:section(),blocked:section()};
+  let attempts=0,success=false,updates=0;
+  const store={list:list=>list==='followers'?[{key:key('A'),nickname:'Ada',since:1}]:[],remove:async()=>{attempts++;return success}};
+  createPeopleLists(store,sections,undefined,()=>true,()=>updates++);
+  const button=sections.followers.list.children[0].children[1];
+  await button.onclick();assert.equal(attempts,1);assert.equal(updates,0);
+  success=true;await button.onclick();assert.equal(attempts,2);assert.equal(updates,1);
+});
+
 test('a proved request is a request to follow: Accept, Ignore or Block', async () => {
   globalThis.document = {createElement:tag => new Element(tag)};
   const requests = [
@@ -261,6 +273,13 @@ test('an owner and a follower work out the same daily handle, and nobody else ca
   assert(tomorrow.handles.includes(later.handles[0]));
   assert.equal(later.handles[1], fromBo.handles[0], 'yesterday\'s handle is offered too, for an owner who has been away');
   assert.deepEqual(await rooms({...ada, nickname:''}, {followers:[known(bo)]}).publication(roomA), {handles:[]}, 'a clear needs no person fields');
+  const unnamed = await rooms({...ada,nickname:''},{followers:[]}).publication(roomA,'The sharer');
+  assert.equal(unnamed.host,'The sharer');
+  assert.deepEqual(unnamed.handles,[]);
+  assert.equal(await provedOwner({roomId:roomA,...unnamed}),true,'a first follower can verify an unnamed owner');
   assert.deepEqual(await asks(bo, [{key:ada.publicKey, nickname:'Ada', since:1}]), [], 'no sealing key, nothing to ask with');
+  const currentCard=rooms(bo,{following:[{key:ada.publicKey,nickname:'Ada',since:1}]});
+  assert.deepEqual(await currentCard.handlesFor(known(ada)),later.handles,'a verified card can provide the key before saved discovery catches up');
+  assert.deepEqual(await currentCard.handlesFor({...known(ada),seal:undefined}),[]);
   assert.equal((await asks(bo, Array.from({length:20}, (_, index) => known(ada, index)))).length, 16);
 });

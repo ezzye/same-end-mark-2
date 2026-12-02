@@ -4,7 +4,7 @@ import type {PublisherIdentityState} from './publisher-control';
 
 // A resumed member and its publisher key must be restored together.
 const KEY='same-end-direct-viewer-session-v2', LEGACY='same-end-direct-viewer-session-v1';
-type Session={roomId:string;key:string;expiresAt:number;identity:NonNullable<PublisherIdentityState['identity']>;member:string};
+type Session={roomId:string;key:string;expiresAt:number;identity:NonNullable<PublisherIdentityState['identity']>;member:string;remembered:boolean};
 let cached:Session|undefined, version=0;
 const validKey=(x:unknown):x is string=>typeof x==='string'&&/^[A-Za-z0-9_-]{43}$/.test(x);
 const digest=async(key:string)=>[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(key)))].map(x=>x.toString(16).padStart(2,'0')).join('');
@@ -24,7 +24,7 @@ export async function prepareDirectViewerSession(
   }
   cached = session;
  }});
- if(cached?.roomId===roomId&&cached.expiresAt>now){check(current,v);return commit(cached)}
+ if(cached?.roomId===roomId&&cached.expiresAt>now){check(current,v);return commit({...cached,remembered:true})}
  let saved:any;
  try{saved=JSON.parse(storage?.getItem(KEY)||'null')}catch{/* Unavailable or corrupt storage gets a fresh session. */}
  if(saved&&saved.roomId===roomId&&validKey(saved.key)&&validKey(saved.publicKey)&&typeof saved.privateKey==='string'&&saved.privateKey.length<=256&&Number.isSafeInteger(saved.expiresAt)&&saved.expiresAt>now&&saved.expiresAt<=now+ROOM_LIFETIME_MS){
@@ -35,12 +35,12 @@ export async function prepareDirectViewerSession(
    const signature=await crypto.subtle.sign('Ed25519',privateKey,challenge);
    if(!await crypto.subtle.verify('Ed25519',publicKey,signature,challenge))throw Error('Key pair mismatch');
    const member=await digest(saved.key);check(current,v);
-   return commit({roomId,key:saved.key,expiresAt:saved.expiresAt,identity:{privateKey,publicKey:saved.publicKey},member});
+   return commit({roomId,key:saved.key,expiresAt:saved.expiresAt,identity:{privateKey,publicKey:saved.publicKey},member,remembered:true});
   }catch(error){check(current,v);/* Never trust a label or an unverified key pair. */}
  }
  const key=random(),identity=await createSourceIdentity(),member=await digest(key);
  const encoded=b64(new Uint8Array(await crypto.subtle.exportKey('pkcs8',identity.privateKey)));check(current,v);
- return commit({roomId,key,expiresAt:now+ROOM_LIFETIME_MS,identity,member},encoded);
+ return commit({roomId,key,expiresAt:now+ROOM_LIFETIME_MS,identity,member,remembered:false},encoded);
 }
 
 export async function directViewerSession(

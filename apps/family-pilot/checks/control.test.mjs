@@ -1,7 +1,3 @@
-// These checks predate ADR-127 and exercise listing, links and large memberships with every room unlocked.
-// checks/private-rooms.test.mjs covers private rooms and the undertakings as deployed.
-import {roomPolicyForChecks} from '../infra/room-directory.mjs';
-roomPolicyForChecks({required:false,slots:{private:1000,unlocked:1000}});
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -11,6 +7,12 @@ import {createControlServer,validSignal,validSignalV2} from '../server.mjs';
 const sourceKey='A'.repeat(43), key='long-secret-for-test-only';
 async function fixture(options={}){const c=createControlServer({testMode:true,iceServers:[],...options});await new Promise(r=>c.server.listen(0,'127.0.0.1',r));const port=c.server.address().port;const base=`http://127.0.0.1:${port}`;const sockets=[];return {c,base,port,sockets,async end(){sockets.forEach(s=>s.terminate());await c.close()}}}
 async function create(f){const r=await fetch(f.base+'/api/rooms',{method:'POST',body:JSON.stringify({sourceKey})});return {status:r.status,body:await r.json()}}
+async function directory(f,room,action,extra={}){
+ const reply=await fetch(f.base+'/api/directory',{method:'POST',body:JSON.stringify({action,roomId:room.roomId,hostToken:room.hostToken,...extra})});
+ assert.equal(reply.status,200);
+ return reply.json();
+}
+const newInvite=async(f,r)=>(await directory(f,r,'invite-create')).token;
 async function wsOpen(f,headers={}){const ws=new WebSocket(f.base.replace('http:','ws:')+'/signal',{headers});f.sockets.push(ws);await once(ws,'open');return ws}
 const receive=ws=>new Promise((resolve,reject)=>{const timeout=setTimeout(()=>reject(Error('message timeout')),2000);ws.once('message',m=>{clearTimeout(timeout);resolve(JSON.parse(m.toString()))});});
 async function join(f,room,token){const ws=await wsOpen(f);const welcome=receive(ws);ws.send(JSON.stringify({type:'auth',roomId:room.roomId,token,sourceKey,forwarding:true}));return [ws,await welcome]}
@@ -69,8 +71,9 @@ test('local v2 ordering ignores older and equal heads but rejects conflicts, epo
 test('ticketless viewer resume reclaims its own place at full capacity',async()=>{
  const f=await fixture();try{
   const room=(await create(f)).body,sessionKey='Z'.repeat(43);await join(f,room,room.hostToken);
-  const add=async(sessionKey)=>{const ws=await wsOpen(f),welcome=receive(ws);ws.send(JSON.stringify({type:'auth',roomId:room.roomId,token:room.viewerToken,sourceKey,forwarding:false,...(sessionKey?{viewerSessionKey:sessionKey}:{})}));return [ws,await welcome]};
-  const [old,first]=await add(sessionKey);for(let i=0;i<6;i++)await add();
+  await directory(f,room,'undertakings',{ownContent:true});
+  const add=async(sessionKey,token=room.viewerToken)=>{const ws=await wsOpen(f),welcome=receive(ws);ws.send(JSON.stringify({type:'auth',roomId:room.roomId,token,sourceKey,forwarding:false,...(sessionKey?{viewerSessionKey:sessionKey}:{})}));return [ws,await welcome]};
+  const [old,first]=await add(sessionKey);for(let i=0;i<6;i++)await add(undefined,await newInvite(f,room));
   const [next,welcome]=await add(sessionKey);assert.notEqual(first.selfId,welcome.selfId);assert.equal(f.c.rooms.get(room.roomId).members.size,8);assert.equal(f.c.rooms.get(room.roomId).members.has(first.selfId),false);assert.equal(f.c.rooms.get(room.roomId).members.has(welcome.selfId),true);
   await new Promise(r=>setTimeout(r,10));assert.equal(f.c.rooms.get(room.roomId).members.size,8);assert.equal(next.readyState,WebSocket.OPEN);assert.equal(old.readyState,WebSocket.CLOSED);
  }finally{await f.end()}
@@ -127,7 +130,8 @@ test('membership revisions remain ordered through viewer replacement and stale s
   assert.equal(hw.revision,1);assert.equal(hw.expiresAtMs,room.expiresAtMs);
   const keeperJoined=receive(host),[keeper,kw]=await join(f,room,room.viewerToken);
   assert.equal(kw.revision,2);assert.equal((await keeperJoined).revision,2);
-  async function resumable(){const ws=await wsOpen(f),welcome=receive(ws);ws.send(JSON.stringify({type:'auth',roomId:room.roomId,token:room.viewerToken,sourceKey,forwarding:false,viewerSessionKey:'Z'.repeat(43)}));return [ws,await welcome]}
+  const reconnectInvite=await newInvite(f,room);
+  async function resumable(){const ws=await wsOpen(f),welcome=receive(ws);ws.send(JSON.stringify({type:'auth',roomId:room.roomId,token:reconnectInvite,sourceKey,forwarding:false,viewerSessionKey:'Z'.repeat(43)}));return [ws,await welcome]}
   const added=collect(keeper,1),[old,first]=await resumable();assert.equal(first.revision,3);assert.equal((await added)[0].revision,3);
   const changes=collect(keeper,2),oldClosed=once(old,'close'),[next,replacement]=await resumable();
   const events=await changes;assert.deepEqual(events.map(e=>[e.type,e.revision]),[['peer-left',4],['peer-joined',5]]);
@@ -149,7 +153,7 @@ test('local capacity is explained only after a valid join capability',async()=>{
  const f=await fixture({maxPeers:2});try{
   const room=(await create(f)).body;await join(f,room,room.hostToken);await join(f,room,room.viewerToken);
   const [,invalid]=await join(f,room,'invalid');assert.equal(invalid.message,'Control request rejected');assert.equal(invalid.code,undefined);
-  const [,full]=await join(f,room,room.viewerToken);assert.equal(full.code,'room-full');assert.equal(full.message,'This room is full. Try again when someone leaves.');
+  const [,full]=await join(f,room,await newInvite(f,room));assert.equal(full.code,'room-full');assert.equal(full.message,'This room is full. Try again when someone leaves.');
  }finally{await f.end()}
 });
 
@@ -161,7 +165,7 @@ test('local member bindings use authenticated peer identity and remain after dep
  const hostBind=receive(host),response=receive(author),key=Buffer.alloc(32,8).toString('base64url');author.send(JSON.stringify({type:'member-bind',key}));const snap=await response;await hostBind;assert.equal(snap.records[0].peerId,w.selfId);assert.equal(snap.records[0].role,'viewer');
  const unsolicited=[];host.on('message',wire=>{const m=JSON.parse(wire.toString());if(m.type==='member-bindings')unsolicited.push(m)});
  for(let i=0;i<20;i++)author.send(JSON.stringify({type:'member-bind',key}));const recovery=receive(author);author.send(JSON.stringify({type:'member-bindings-sync'}));assert.equal((await recovery).type,'member-bindings');assert.deepEqual(unsolicited,[],'duplicate binds are not broadcast');
- const left=receive(host);author.close();await left;const [newcomer]=await add(r.viewerToken);const observed=receive(newcomer);newcomer.send(JSON.stringify({type:'member-bindings-sync'}));assert.equal((await observed).records[0].peerId,w.selfId);
+ const left=receive(host);author.close();await left;const [newcomer]=await add(await newInvite(f,r));const observed=receive(newcomer);newcomer.send(JSON.stringify({type:'member-bindings-sync'}));assert.equal((await observed).records[0].peerId,w.selfId);
  }finally{await f.end()}
 });
 
@@ -197,6 +201,7 @@ test('local day room opts in, keeps its invitation after the owner leaves, and r
    return [ws,await welcome];
   };
   const [host]=await auth(room.hostToken);
+  const anotherInvitation=await newInvite(f,room);
   const [,conflict]=await auth(room.hostToken);
   assert.equal(conflict.code,'owner-active');
   const closed=once(host,'close');host.close();await closed;
@@ -204,7 +209,7 @@ test('local day room opts in, keeps its invitation after the owner leaves, and r
   const [viewer,view]=await auth(room.viewerToken);
   assert.equal(view.role,'viewer');
   const joining=receive(viewer);
-  const [second]=await auth(room.viewerToken);
+  const [second]=await auth(anotherInvitation);
   assert.equal((await joining).type,'peer-joined');
   const [,full]=await auth(room.hostToken);
   assert.equal(full.code,'room-full');
@@ -220,7 +225,7 @@ test('local day room opts in, keeps its invitation after the owner leaves, and r
  }finally{await f.end();t.mock.timers.reset()}
 });
 
-test('local room welcomes more than eight and reports ready membership after a disconnect',async()=>{
+test('local room welcomes eight and reports ready membership after a disconnect',async()=>{
  const f=await fixture();
  try{
   const {body:room}=await create(f);
@@ -231,28 +236,29 @@ test('local room welcomes more than eight and reports ready membership after a d
   const action=(action,rest)=>fetch(f.base+'/api/directory',{method:'POST',body:JSON.stringify({
    action,roomId:room.roomId,...rest
   })});
+  await directory(f,room,'undertakings',{ownContent:true});
   const listing=await action('listing',{listed:true,title:'Fixture',description:'Local ready members',
    host:'Host',hostToken:room.hostToken});
   assert.equal(listing.status,200);
   const guests=[];
-  for(let i=0;i<10;i++){
-   const [socket,member]=await join(f,room,room.viewerToken);
+  for(let i=0;i<7;i++){
+   const [socket,member]=await join(f,room,await newInvite(f,room));
    assert.equal(member.participants,i+2);
    assert.equal(member.peers.length,i+1);
    guests.push(socket);
   }
   const count=async()=>((await (await fetch(f.base+'/api/directory')).json()).rooms[0]).participants;
-  assert.equal(await count(),11);
+  assert.equal(await count(),8);
   const left=receive(host);
   guests.at(-1).close();
   assert.equal((await left).type,'peer-left');
-  assert.equal(await count(),10);
+  assert.equal(await count(),7);
   const reconciled=receive(host);
   host.send(JSON.stringify({type:'ping',membershipSync:1}));
   const snapshot=await reconciled;
   assert.equal(snapshot.type,'membership-refresh');
-  assert.equal(snapshot.participants,10);
-  assert.equal(snapshot.peers.length,9);
+  assert.equal(snapshot.participants,7);
+  assert.equal(snapshot.peers.length,6);
   assert.equal(snapshot.selfId,welcome.selfId);
  }finally{await f.end()}
 });

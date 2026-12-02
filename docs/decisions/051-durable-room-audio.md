@@ -51,6 +51,8 @@ The archive object's only current application download caller repairs the saved 
 
 The wire cannot authenticate a requester's subjective reason for requesting an authorised object. A future background bulk-download caller needs a separately optional policy before using this transport. The existing sender rotates essential work across peers and channels; strict essential priority can still defer optional clips under sustained essential backlog. This correction is local scheduling, not a guarantee of network QoS, saved-audio deadlines or useful clip cadence. Source, application playback and constrained-path evidence remain separate, and GP-AUDIO/GP-QUEUE remain open.
 
+On 2 December 2026 the [live bandwidth decision](126-streaming-mode.md#sharing-bandwidth-with-room-objects-2-december-2026) gives an active live picture priority over repairing an earlier listening position. A saved-position repair still precedes ordinary object copying when live traffic has room to spare.
+
 
 ## Public coordinator startup compatibility — 12 November 2026
 

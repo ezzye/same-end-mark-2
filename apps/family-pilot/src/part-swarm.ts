@@ -1,17 +1,21 @@
 export type SwarmOptions<T>={
   parts:readonly string[];
   suppliers:()=>readonly string[];
-  fetch:(peer:string,part:string,signal:AbortSignal)=>Promise<T>;
+  fetch:(peer:string,part:string,signal:AbortSignal,receiving:()=>void)=>Promise<T>;
+  /** Optional hint of a supplier that recently stored this exact part. */
+  hasPart?:(peer:string,part:string)=>boolean;
   signal?:AbortSignal;
   /** Wake the scheduler when the set of current suppliers changes. */
   subscribe?:(wake:()=>void)=>(()=>void);
   live?:()=>boolean;
+  /** Stop starting attempts while allowing already admitted transfers to settle. */
+  mayStart?:()=>boolean;
   now?:()=>number;
   timer?:(ms:number,run:()=>void)=>()=>void;
 };
 export type SwarmResult<T>={parts:Map<string,T>;missing:string[];carried:Map<string,number>};
 
-type Attempt={peer:string;part:string;began:number;controller:AbortController};
+type Attempt={peer:string;part:string;began:number;controller:AbortController;receiving:boolean};
 const MAX_LINKS=4, MULTI_PEER_TIMEOUT_MS=12_000;
 const FIRST_HEDGE_MS=4000, MIN_HEDGE_MS=1500, OWN_PACE_FLOOR_MS=250;
 const median=(times:number[])=>[...times].sort((a,b)=>a-b)[times.length>>1];
@@ -59,7 +63,7 @@ export function fetchParts<T>(o:SwarmOptions<T>):Promise<SwarmResult<T>> {
     attempt.controller.abort();
   }
   function start(peer:string,part:string){
-    const attempt={peer,part,began:now(),controller:new AbortController()};
+    const attempt={peer,part,began:now(),controller:new AbortController(),receiving:false};
     const attempted=tried.get(part)??new Set<string>();
     attempted.add(peer);tried.set(part,attempted);
     const flight=flights.get(part)??new Set<Attempt>();
@@ -74,7 +78,7 @@ export function fetchParts<T>(o:SwarmOptions<T>):Promise<SwarmResult<T>> {
     };
     void Promise.resolve().then(()=>{
       signal.throwIfAborted();
-      return o.fetch(peer,part,signal);
+      return o.fetch(peer,part,signal,()=>{attempt.receiving=true;});
     }).then(value=>{
       if(!finished&&!signal.aborted&&!stopped()){
         const ms=now()-attempt.began;
@@ -108,6 +112,26 @@ export function fetchParts<T>(o:SwarmOptions<T>):Promise<SwarmResult<T>> {
         cancel(attempt);
       }
       else wake=Math.min(wake,due);
+    }
+    if(o.mayStart?.()===false){
+      if(!flights.size){end();return;}
+      if(wake<Infinity)cancelTimer=timer(wake+1,hand);
+      return;
+    }
+    if(o.hasPart)for(const peer of everyone){
+      if(busy.size>=MAX_LINKS)break;
+      if(busy.has(peer))continue;
+      const preferred=order.find(part=>{
+        if(!may(peer,part)||!o.hasPart!(peer,part))return false;
+        if(waiting.has(part))return true;
+        const flight=flights.get(part);
+        if(flight?.size!==1)return false;
+        const first=flight.values().next().value!;
+        // A new verified holder can cover an unanswered request. Leave an
+        // acknowledged transfer and the ordinary hedge rules in place.
+        return !first.receiving&&!o.hasPart!(first.peer,part);
+      });
+      if(preferred!==undefined)start(peer,preferred);
     }
     for(const peer of everyone){
       if(busy.size>=MAX_LINKS)break;

@@ -11,7 +11,7 @@ function fixture(extra={}){
  let options,seconds=0,plays=0;const element={muted:false,paused:true,currentTime:0,buffered:{length:0}};
  const factory=o=>{options=o;return {stats:()=>({bufferedSeconds:seconds}),append:async()=>{},play:async()=>{plays++;element.paused=false;o.onState('playing')},pause:()=>{element.paused=true;o.onState('paused')},close:async()=>{},end(){}}};
  const viewer=createStreamViewer({element,config:normalized,device:'laptop',bitsPerSecond:496000,playoutFactory:factory,...extra});
- return {viewer,nodes,element,options,buffer:n=>{seconds=n;options.onStats()},plays:()=>plays};
+ return {viewer,nodes,element,options,buffer:n=>{seconds=n;options.onStats({presentedFrames:0})},plays:()=>plays};
 }
 test('buffers before muted autoplay; explicit pause remains authoritative',async()=>{
  const f=fixture();f.viewer.setStreamAvailable(true);f.viewer.setCaughtUp(true);f.buffer(19);assert.equal(f.plays(),0);assert.equal(f.viewer.snapshot().state,'filling');f.buffer(19.96);await Promise.resolve();assert.equal(f.plays(),1);assert.equal(f.element.muted,true);f.viewer.pause();f.buffer(25);await Promise.resolve();assert.equal(f.plays(),1);await f.viewer.play();assert.equal(f.plays(),2);await f.viewer.close();
@@ -107,4 +107,32 @@ test('a missing segment is explained and a verified replacement window starts de
 
 test('closing a picture reports it unavailable to release automatic transfers',async()=>{
  const changes=[];const f=fixture({onChange:s=>changes.push(s.available)});f.viewer.setStreamAvailable(true);await f.viewer.close();assert.deepEqual(changes.slice(-2),[true,false]);
+});
+
+
+test('only recently presented picture with the whole initial buffer may share a busy link',async()=>{
+ let clock=1000;
+ const f=fixture({now:()=>clock});
+ const reserve=()=>f.viewer.snapshot().hasPlaybackReserve;
+ try{
+  f.viewer.setStreamAvailable(true);f.viewer.setCaughtUp(true);
+  f.buffer(18);f.options.onStats({presentedFrames:1});
+  assert.equal(reserve(),false,'an initial frame while waiting for startup does not prove playback');
+  f.buffer(22);await Promise.resolve();
+  assert.equal(f.viewer.snapshot().playing,true);
+  assert.equal(reserve(),false,'a ready unpaused element must still present a new frame');
+  f.options.onStats({presentedFrames:2});
+  assert.equal(reserve(),true);
+  f.buffer(19.9);
+  assert.equal(reserve(),false,'dropping just below the normal twenty-second startup target withdraws the turn');
+  f.buffer(22);
+  clock+=normalized.fragmentSeconds*1000+1;f.viewer.tick();
+  assert.equal(reserve(),false,'a stationary element cannot keep borrowing');
+  f.options.onStats({presentedFrames:3});
+  assert.equal(reserve(),true);
+  f.viewer.setNetworkPaused(true);
+  assert.equal(reserve(),false);
+  f.viewer.setNetworkPaused(false);await Promise.resolve();
+  assert.equal(reserve(),false,'recovery must present a fresh frame before borrowing');
+ }finally{await f.viewer.close();}
 });

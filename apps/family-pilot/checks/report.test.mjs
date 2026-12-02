@@ -1,6 +1,3 @@
-// The listing checks here predate ADR-127 and run with every room unlocked. checks/private-rooms.test.mjs covers the undertakings.
-import {roomPolicyForChecks} from '../infra/room-directory.mjs';
-roomPolicyForChecks({required:false});
 import assert from 'node:assert/strict';
 import {fileURLToPath} from 'node:url';
 import test from 'node:test';
@@ -153,10 +150,10 @@ test('the switch holds a room off Home, closes it, refuses a key, and undoes eac
 
 test('the directory obeys the switch: nothing held off or refused reaches Home, and a closed room does nothing', async () => {
   const {safety, rooms, notes} = site();
-  const live = {roomId:roomA, started:true, expiresAtMs:Infinity, members:{h:{role:'host', ready:true}}, listing:{listed:true, title:'Film night', description:'', host:'Ada', person}};
+  const live = {roomId:roomA, undertakings:{ownContent:true,atMs:1}, started:true, expiresAtMs:Infinity, members:{h:{role:'host', ready:true}}, listing:{listed:true, title:'Film night', description:'', host:'Ada', person}};
   rooms.set(roomA, live);
   const directory = makeRoomDirectory({safety, notes, planNotes:undefined, list:async () => [live], read:async id => rooms.get(id) ?? null,
-    mutate:async (id, apply) => apply(rooms.get(id)), hostAuthorised:(room, token) => token === 'host', viewerAuthorised:() => false, directSecret:'s'.repeat(32), now:() => 1_800_000_000_000});
+    mutate:async (id, apply) => apply(rooms.get(id)), hostAuthorised:(room, token) => token === 'host', directSecret:'s'.repeat(32), now:() => 1_800_000_000_000});
   const titles = async () => (await directory('GET')).data.rooms.map(room => room.title);
   assert.equal((await directory('GET')).data.report, 1, 'the coordinator says it takes reports');
   assert.deepEqual(await titles(), ['Film night']);

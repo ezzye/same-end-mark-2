@@ -3,22 +3,36 @@ import type {ObjectDescriptor} from './contracts';
 import type {ObjectEngine} from './current-engine';
 import type {PageStore} from './kept-page-store';
 import {fetchParts,type SwarmOptions} from './part-swarm';
+import {createKeptUnavailable} from './kept-page-unavailable';
 import {CHUNK,LIMIT,MANIFEST_LIMIT,chunkScope,seal,unseal,validDescriptor,validTarget,type Target} from './kept-page-replica-wire';
 
 type Options={roomId:string;sourceKey:string;engine:ObjectEngine;store:PageStore;readHead:()=>Promise<PageHead|null>;
-  isOwnerPeer?:(peer:string)=>boolean;
+  isOwnerPeer?:(peer:string)=>boolean;copyIdentity?:()=>string;
   keepEntry?:(entry:PageEntry)=>boolean;skipEntry?:(entry:PageEntry)=>boolean;
-  automaticAsset?:(entry:PageEntry)=>boolean;holdBackgroundVideo?:()=>boolean;availabilityChanged?:()=>void;fullReplica?:()=>boolean;holdMs?:number;canServe:()=>boolean;canReceive:()=>boolean;unavailable?:(kind:'waiting'|'gone')=>void;current:()=>boolean;send:(peer:string,raw:string)=>boolean;changed:(page:PageManifest|null)=>void};
+  automaticAsset?:(entry:PageEntry)=>boolean;holdBackgroundMedia?:()=>boolean;holdBackgroundVideo?:()=>boolean;availabilityChanged?:()=>void;fullReplica?:()=>boolean;holdMs?:number;canServe:()=>boolean;canReceive:()=>boolean;unavailable?:(kind:'waiting'|'gone')=>void;current:()=>boolean;send:(peer:string,raw:string)=>boolean;changed:(page:PageManifest|null)=>void};
 type Chunk={d:ObjectDescriptor;size:number};
 type BackgroundCopy={allowed:()=>boolean;signal:AbortSignal;space?:{free:number;sizeKey:string}};
 type PartAttempt={signal:AbortSignal;admit:(bytes:number)=>void};
 type Grant={peer:string;head:string;target:Target;index:number;descriptor:ObjectDescriptor;until:number};
 const type='kept-page/1',epochHash=(v:unknown):v is string=>typeof v==='string'&&/^[0-9a-f]{64}$/.test(v);
 const enc=new TextEncoder(),dec=new TextDecoder('utf-8',{fatal:true});
+class KeptContentUnavailable extends Error {constructor(){super('Kept content unavailable')}}
+const ASSET_HINT_BATCH=24, ASSET_HINTS_PER_PEER=128, ASSET_HINT_INTERVAL_MS=150;
+const GRANT_MS=30_000, GRANT_REFRESH_MARGIN_MS=5_000;
+function rotateClipParts(parts:readonly string[],peer:string){
+  if(parts.length<2||!peer)return parts;
+  let salt=0x811c9dc5;
+  for(let i=0;i<peer.length;i++)salt=Math.imul(salt^peer.charCodeAt(i),0x01000193);
+  const start=(salt>>>0)%parts.length;
+  return [...parts.slice(start),...parts.slice(0,start)];
+}
 export type PageReplica=ReturnType<typeof createKeptPageReplica>;
 export function createKeptPageReplica(o:Options) {
   const peers=new Set<string>(),willing=new Set<string>(),busy=new Map<string,number>();
   const grants=new Map<string,Grant>(),offers=new Map<string,string>(),rates=new Map<string,{start:number;n:number}>();
+  const assetHints=new Map<string,Set<string>>(),pendingAssetHints=new Set<string>();
+  const negative=createKeptUnavailable();let negativeTimer:ReturnType<typeof setTimeout>|undefined,negativeAt=Infinity;
+  let assetHintTimer:ReturnType<typeof setTimeout>|undefined;
   const replies=new Map<number,{peer:string;head:string;ok:(c:Chunk)=>void;no:(e:Error)=>void}>();
   let active=true,sequence=0,downloading=false,nextRetry=0,visible:string|undefined,headFlight:Promise<PageHead|null>|undefined;
   const supplierListeners=new Set<()=>void>();
@@ -35,7 +49,7 @@ export function createKeptPageReplica(o:Options) {
   const readyOwner=(peer:string)=>peers.has(peer)&&willing.has(peer)&&o.isOwnerPeer?.(peer)===true;
   const ownerSupplier=()=>[...peers].find(readyOwner);
   const canPull=(peer:string,h:string,target:Target)=>live()&&o.canReceive()&&cachedHead?.hash===h&&peers.has(peer)&&
-    (offers.get(peer)===h||target.kind==='asset'&&readyOwner(peer));
+    (offers.get(peer)===h||target.kind!=='manifest'&&readyOwner(peer));
   // The channel also carries foreground requests, replies and presence messages.
   // Leave headroom under its 64-message receive window when copying a long page on a LAN.
   async function backgroundSlot(peer:string){
@@ -49,6 +63,21 @@ export function createKeptPageReplica(o:Options) {
   function replaceTransfers(keep?:string){
     for(const [peer,transfer] of transfers)if(transfer.head!==keep){transfer.controller.abort();transfers.delete(peer);}
     for(const [id,r] of replies)if(r.head!==keep){replies.delete(id);r.no(Error('Page revision changed'));}
+  }
+  function clearAssetHints(){
+    assetHints.clear();pendingAssetHints.clear();clearTimeout(assetHintTimer);assetHintTimer=undefined;
+    negative.clear();clearTimeout(negativeTimer);negativeTimer=undefined;negativeAt=Infinity;
+  }
+  function shareCopiedAsset(page:PageManifest,hash:string){
+    if(!stillReceiving(page)||!o.canServe()||!o.copyIdentity?.()||o.holdBackgroundVideo?.())return;
+    if(pendingAssetHints.size>=ASSET_HINT_BATCH)pendingAssetHints.delete(pendingAssetHints.values().next().value!);
+    pendingAssetHints.add(hash);
+    assetHintTimer??=setTimeout(()=>{
+      assetHintTimer=undefined;
+      const assets=[...pendingAssetHints];pendingAssetHints.clear();
+      if(!stillReceiving(page)||!o.canServe()||!o.copyIdentity?.()||o.holdBackgroundVideo?.())return;
+      for(const peer of willing)send(peer,{op:'have',head:page.hash,assets});
+    },ASSET_HINT_INTERVAL_MS);
   }
   const live=()=>active&&o.current();
   const send=(peer:string,details:Record<string,unknown>)=>live()&&peers.has(peer)&&o.send(peer,JSON.stringify({type,...details}));
@@ -81,7 +110,7 @@ export function createKeptPageReplica(o:Options) {
       if(next.revision<latestHead.revision||sameRevision!==sameHash)next=null;
     }
     const moved=cachedHead?.hash!==next?.hash;
-    if(moved){grants.clear();oversized.clear();}
+    if(moved){grants.clear();oversized.clear();clearAssetHints();}
     cachedHead=next;
     if(moved)o.availabilityChanged?.();
     if(next)latestHead=next;
@@ -102,7 +131,7 @@ export function createKeptPageReplica(o:Options) {
     if(!headFlight)headFlight=o.readHead().then(h=>{
       headUntil=Date.now()+2000;return observeHead(h);
     },error=>{
-      headUntil=0;cachedHead=null;grants.clear();if(live())o.availabilityChanged?.();
+      headUntil=0;cachedHead=null;grants.clear();clearAssetHints();if(live())o.availabilityChanged?.();
       const status=error?.status;
       if(error instanceof SyntaxError || status>=400&&status<500&&status!==408&&status!==429)observeHead(null);
       else announce('waiting');
@@ -164,10 +193,17 @@ export function createKeptPageReplica(o:Options) {
       if(!isCurrentHead(page)||!o.canServe()||!peers.has(peer))return;
       revokeExpired();
       if(grants.size>=256)grants.delete(grants.keys().next().value!);
-      grants.set(grantKey(d.infoHash,peer),{peer,head:h,target:t,index:i,descriptor:d,until:Date.now()+30_000});
+      grants.set(grantKey(d.infoHash,peer),{peer,head:h,target:t,index:i,descriptor:d,until:Date.now()+GRANT_MS});
       send(peer,{op:'object',id,size,d});
     }catch{send(peer,{op:'unavailable',id});}
     finally{const left=(busy.get(peer)??1)-1;if(left)busy.set(peer,left);else busy.delete(peer);}
+  }
+  function scheduleNegativeRetry(){
+    // Do not postpone an already-due wake merely because another event ran first.
+    if(negativeTimer!==undefined&&negativeAt<=Date.now())return;
+    const at=negative.next();if(at===negativeAt)return;
+    clearTimeout(negativeTimer);negativeTimer=undefined;negativeAt=at;
+    if(Number.isFinite(at))negativeTimer=setTimeout(()=>{negativeTimer=undefined;negativeAt=Infinity;if(live())void sync()},Math.max(1,at-Date.now()+1));
   }
   function ask(peer:string,h:string,t:Target,i:number,signal?:AbortSignal):Promise<Chunk>{
     if(signal?.aborted||!live()||!o.canReceive()||cachedHead?.hash!==h)return Promise.reject(Error('Page transfer stopped'));
@@ -191,7 +227,13 @@ export function createKeptPageReplica(o:Options) {
         if(!automatic.allowed())throw Error('Background transfer stopped');
       }
       if(!canPull(peer,h,t))throw Error('Page transfer stopped');
-      const {d,size}=await ask(peer,h,t,i,stop);
+      let askedAt=Date.now();
+      const askChunk=async(requestSignal=stop)=>{
+        if(automatic&&negative.remaining(peer,h,t)>0){scheduleNegativeRetry();throw new KeptContentUnavailable()}
+        try{const result=await ask(peer,h,t,i,requestSignal);if(negative.available(peer,h,t))scheduleNegativeRetry();return result}
+        catch(error){if(automatic&&!requestSignal?.aborted&&error instanceof KeptContentUnavailable){negative.unavailable(peer,h,t);if(t.kind==='asset')assetHints.get(peer)?.delete(t.key);scheduleNegativeRetry()}throw error}
+      };
+      const {d,size}=await askChunk();
       stop?.throwIfAborted();
       if(cachedHead?.hash!==h)throw Error('Page revision changed');
       if(!validDescriptor(d,i)||!Number.isSafeInteger(size)||size<1||size>(t.kind==='manifest'?MANIFEST_LIMIT:LIMIT)||
@@ -206,7 +248,20 @@ export function createKeptPageReplica(o:Options) {
       let transfer=transfers.get(peer);
       if(!transfer){transfer={head:h,controller:new AbortController()};transfers.set(peer,transfer);}
       const signal=stop?AbortSignal.any([stop,transfer.controller.signal]):transfer.controller.signal;
-      const received=await o.engine.fetch(d,[peer],signal);
+      const renewAfterWait=async()=>{
+        if(Date.now()-askedAt<GRANT_MS-GRANT_REFRESH_MARGIN_MS)return;
+        signal.throwIfAborted();
+        if(!canPull(peer,h,t)||automatic&&!automatic.allowed())throw Error('Page transfer stopped');
+        askedAt=Date.now();
+        // Request a new ordinary grant for the same verified target. This
+        // never changes the old grant's expiry or accepts a replacement part.
+        const next=await askChunk(signal);
+        if(!validDescriptor(next.d,i)||next.size!==size||next.d.infoHash!==d.infoHash||
+          next.d.sha256!==d.sha256||next.d.lengthBytes!==d.lengthBytes)throw Error('Kept object changed');
+      };
+      const received=await o.engine.fetch(d,[peer],signal,undefined,undefined,undefined,{
+        expectedManifest:t.kind==='manifest'&&i===0,renewAfterWait,
+      });
       signal.throwIfAborted();
       if(!canPull(peer,h,t))throw Error('Page transfer stopped');
       const bytes=unseal(received,scope);
@@ -281,25 +336,30 @@ export function createKeptPageReplica(o:Options) {
   function suppliers(hash:string){
     return [...offers].filter(([peer,h])=>peers.has(peer)&&h===hash).map(([peer])=>peer);
   }
+  function contentSuppliers(hash:string){
+    const offered=suppliers(hash),owner=ownerSupplier();
+    return owner&&!offered.includes(owner)?[...offered,owner]:offered;
+  }
   async function fetchPageAssets<T>(request:SwarmOptions<T>){
     // An offer means the peer has the current signed page, not each asset.
     // Keep the usual order and parallelism, then try the authenticated owner
     // for missing assets that pass did not ask it for.
     const ownerAttempts=new Map<string,Set<string>>();
-    const first=await fetchParts({...request,fetch(peer,hash,signal){
+    const now=o.engine.bulkClock;
+    const first=await fetchParts({now,...request,fetch(peer,hash,signal,receiving){
       if(readyOwner(peer)){
         let attempted=ownerAttempts.get(peer);
         if(!attempted){attempted=new Set();ownerAttempts.set(peer,attempted);}
         attempted.add(hash);
       }
-      return request.fetch(peer,hash,signal);
+      return request.fetch(peer,hash,signal,receiving);
     }});
     const owner=ownerSupplier();
-    if(!first.missing.length||!owner||request.signal?.aborted||request.live?.()===false)return first;
+    if(!first.missing.length||!owner||request.signal?.aborted||request.live?.()===false||request.mayStart?.()===false)return first;
     const attempted=ownerAttempts.get(owner);
     const fallback=first.missing.filter(hash=>!attempted?.has(hash));
     if(!fallback.length)return first;
-    const last=await fetchParts({...request,parts:fallback,suppliers:()=>readyOwner(owner)?[owner]:[]});
+    const last=await fetchParts({now,...request,parts:fallback,suppliers:()=>readyOwner(owner)?[owner]:[]});
     for(const [hash,bytes] of last.parts)first.parts.set(hash,bytes);
     return {parts:first.parts,missing:first.missing.filter(hash=>!first.parts.has(hash))};
   }
@@ -322,11 +382,11 @@ export function createKeptPageReplica(o:Options) {
     let free=(await o.store.status()).freeBytes;
     const slow=new Set<string>();
     const current=()=>!signal.aborted&&stillReceiving(page);
-    for(const entry of entries){
-      if(!current()||!pinned&&!free)return;
-      if(held.has(entry.hash))continue;
+    const hasSpace=()=>current()&&(pinned||free>0);
+    async function copyPost(entry:PageEntry){
+      if(!hasSpace()||held.has(entry.hash))return;
       const allowed=()=>current()&&wants(entry);
-      for(const peer of suppliers(page.hash)){
+      for(const peer of contentSuppliers(page.hash)){
         const sizeKey=JSON.stringify([peer,entry.hash]);
         if(!allowed()||slow.has(peer)||!pinned&&(oversized.get(sizeKey)??0)>free)continue;
         try{
@@ -337,35 +397,66 @@ export function createKeptPageReplica(o:Options) {
       }
     }
     const picture=(entry:PageEntry)=>entry.kind==='photo'||entry.kind==='image';
-    const media=[...entries.filter(picture),...entries.filter(e=>e.kind==='audio'),...entries.filter(e=>!picture(e)&&e.kind!=='audio')];
-    for(const entry of media){
-      if(!current()||!pinned&&!free)return;
-      const allowed=()=>{
-        if(!current()||!wants(entry))return false;
-        if(pinned)return true;
-        // A full replica still defers automatic video when live picture needs the link.
-        if(entry.kind==='clip'&&o.holdBackgroundVideo?.())return false;
-        return o.fullReplica?.()||o.automaticAsset?.(entry)!==false;
-      };
-      const wanted=(entry.assets??[]).filter(hash=>!held.has(hash));
-      if(!wanted.length||!allowed())continue;
-      await fetchPageAssets({parts:wanted,signal,subscribe,live:allowed,
+    const full=()=>o.fullReplica?.()===true;
+    const allowsMedia=(entry:PageEntry)=>current()&&wants(entry)&&(pinned||full()||o.automaticAsset?.(entry)!==false);
+    // Pressure gates new automatic parts. The peer engine pauses admitted
+    // bytes and retains their progress while the signed page stays current.
+    const mayStartMedia=(entry:PageEntry)=>allowsMedia(entry)&&(pinned||
+      ((entry.kind!=='clip'||!o.holdBackgroundVideo?.())&&(full()||!o.holdBackgroundMedia?.())));
+    async function copyMedia(entry:PageEntry){
+      if(!hasSpace())return false;
+      const allowed=()=>allowsMedia(entry);
+      const mayStart=()=>mayStartMedia(entry);
+      const copyPeer=o.copyIdentity?.()??'';
+      const coldClip=entry.kind==='clip'&&!pinned&&!!copyPeer;
+      const assets=entry.assets??[];
+      const ordered=coldClip?rotateClipParts(assets,copyPeer):assets;
+      const wanted=ordered.filter(hash=>!held.has(hash));
+      if(!wanted.length||!mayStart())return false;
+      await fetchPageAssets({parts:wanted,signal,subscribe,live:allowed,mayStart,
         suppliers:()=>suppliers(page.hash).filter(peer=>!slow.has(peer)),
-        async fetch(peer,hash,attempt){
+        hasPart:coldClip?(peer,hash)=>assetHints.get(peer)?.has(hash)===true:undefined,
+        async fetch(peer,hash,attempt,receiving){
           const sizeKey=JSON.stringify([peer,hash]);
           if(!pinned&&(oversized.get(sizeKey)??0)>free)throw Error('Replica budget is full');
           let reserved=0;
           try{
             await transferPart(peer,page,hash,attempt,size=>{
+              receiving();
               if(!pinned){
                 if(size>free)throw Error('Replica budget is full');
                 free-=size;reserved=size;
               }
             },{allowed,signal,space:pinned?undefined:{free,sizeKey}});
-            if(!held.has(hash)){held.add(hash);reserved=0;}
-          }catch(error){if(String(error).includes('timed out'))slow.add(peer);throw error;}
+            if(!held.has(hash)){held.add(hash);reserved=0;if(coldClip)shareCopiedAsset(page,hash);}
+          }catch(error){
+            if(!attempt.aborted&&coldClip)assetHints.get(peer)?.delete(hash);
+            if(String(error).includes('timed out'))slow.add(peer);throw error;
+          }
           finally{free+=reserved;}
         }});
+      return true;
+    }
+    // A waiting clip or audio envelope can delay an otherwise available still.
+    // Give one single-asset photo a turn after text when the live link has room.
+    const hasPendingMediaPost=entries.some(e=>(e.kind==='clip'||e.kind==='audio')&&e.assets?.length&&!held.has(e.hash));
+    const earlyPhoto=!pinned&&hasPendingMediaPost&&!o.holdBackgroundMedia?.()
+      ?entries.find(e=>picture(e)&&e.assets?.length===1&&!held.has(e.assets[0])&&mayStartMedia(e))
+      :undefined;
+    let triedPhoto=false;
+    if(earlyPhoto){
+      for(const entry of entries)if(!entry.assets?.length)await copyPost(entry);
+      await copyPost(earlyPhoto);
+      if(!o.holdBackgroundMedia?.())triedPhoto=await copyMedia(earlyPhoto);
+    }
+    for(const entry of entries){
+      if(!hasSpace())return;
+      if(!earlyPhoto||(entry!==earlyPhoto&&entry.assets?.length))await copyPost(entry);
+    }
+    const media=[...entries.filter(picture),...entries.filter(e=>e.kind==='audio'),...entries.filter(e=>!picture(e)&&e.kind!=='audio')];
+    for(const entry of media){
+      if(!hasSpace())return;
+      if(!triedPhoto||entry!==earlyPhoto)await copyMedia(entry);
     }
   }
   /** Read one signed file, retaining its signed part order including repeated parts. */
@@ -438,9 +529,7 @@ export function createKeptPageReplica(o:Options) {
     const local=await (target.kind==='asset'?o.store.readAsset(o.roomId,hash):o.store.readPost(o.roomId,target.key));
     if(!mayRead())return null;
     if(local)return local;
-    const offered=suppliers(page.hash),owner=target.kind==='asset'?ownerSupplier():undefined;
-    const candidates=owner&&!offered.includes(owner)?[...offered,owner]:offered;
-    for(const peer of candidates){
+    for(const peer of contentSuppliers(page.hash)){
       if(!mayRead())return null;
       try{const received=await receiveContent(peer,page,target,hash);return mayRead()?received:null;}
       catch{/* Try another current peer. */}
@@ -499,7 +588,7 @@ export function createKeptPageReplica(o:Options) {
   }
   function ready(peer:string){peers.add(peer);send(peer,{op:'hello'});}
   function forget(peer:string){
-    peers.delete(peer);willing.delete(peer);const wasOffering=offers.delete(peer);rates.delete(peer);backgroundRate.delete(peer);
+    peers.delete(peer);willing.delete(peer);assetHints.delete(peer);negative.forget(peer);scheduleNegativeRetry();const wasOffering=offers.delete(peer);rates.delete(peer);backgroundRate.delete(peer);
     transfers.get(peer)?.controller.abort();transfers.delete(peer);
     if(live()&&wasOffering){supplierChanged();o.availabilityChanged?.();}
     for(const [id,r] of replies)if(r.peer===peer){replies.delete(id);r.no(Error('Page peer left'));}
@@ -522,17 +611,30 @@ export function createKeptPageReplica(o:Options) {
       willing.add(peer);
       const old=offers.get(peer);
       offers.set(peer,m.head);
-      if(old!==m.head){supplierChanged();o.availabilityChanged?.();}
+      if(old!==m.head){assetHints.delete(peer);supplierChanged();o.availabilityChanged?.();}
       if(old!==m.head||!visiblePage){
         if(downloading&&m.head!==cachedHead?.hash)checkAnnounced();
         else void sync();
       }
     }
-    if(m.op==='withdraw'&&offers.get(peer)===m.head&&offers.delete(peer)){supplierChanged();o.availabilityChanged?.();}
+    if(m.op==='withdraw'&&offers.get(peer)===m.head&&offers.delete(peer)){assetHints.delete(peer);supplierChanged();o.availabilityChanged?.();}
+    // A hint is optional and only informs this revision's automatic scheduler.
+    // All content still goes through the existing signed manifest and hash checks.
+    if(m.op==='have'&&cachedHead?.hash===m.head&&offers.get(peer)===m.head&&Array.isArray(m.assets)&&m.assets.length<=ASSET_HINT_BATCH){
+      const hints=assetHints.get(peer)??new Set<string>();
+      let changed=false;
+      for(const hash of m.assets){
+        if(!epochHash(hash)||hints.has(hash))continue;
+        if(negative.hinted(peer,m.head,hash))scheduleNegativeRetry();
+        if(hints.size>=ASSET_HINTS_PER_PEER)hints.delete(hints.values().next().value!);
+        hints.add(hash);changed=true;
+      }
+      if(changed){assetHints.set(peer,hints);if(!o.holdBackgroundVideo?.())supplierChanged();}
+    }
     if(m.op==='get'&&Number.isSafeInteger(m.id)&&epochHash(m.head)&&validTarget(m.t)&&Number.isSafeInteger(m.i)&&m.i>=0&&m.i<LIMIT/CHUNK){
       void answer(peer,m.id,m.head,m.t,m.i).catch(()=>{});
     }
-    if(m.op==='unavailable'){const r=replies.get(m.id);if(r?.peer===peer){replies.delete(m.id);r.no(Error('Kept content unavailable'));}}
+    if(m.op==='unavailable'){const r=replies.get(m.id);if(r?.peer===peer){replies.delete(m.id);r.no(new KeptContentUnavailable());}}
     if(m.op==='object'){const r=replies.get(m.id);if(r?.peer===peer){replies.delete(m.id);r.ok({d:m.d,size:m.size});}}
     return true;
   }
@@ -555,6 +657,7 @@ export function createKeptPageReplica(o:Options) {
   doc?.addEventListener('visibilitychange',expireHold);
   doc?.defaultView?.addEventListener('pageshow',expireHold);
   return {ready,forget,receive,refresh,isCurrentHead,
+    deliveryChanged(){supplierChanged();void sync();},
     choicesChanged(){background?.abort();void sync();},
     requestAsset:(hash:string)=>onDemand({kind:'asset',key:hash},hash),requestAssets:onDemandParts,
     /** A peer offers the current page. A particular file may be held by a different peer. */
@@ -571,7 +674,7 @@ export function createKeptPageReplica(o:Options) {
     },
     close(){
       active=false;background?.abort();foreground?.abort();doc?.removeEventListener('visibilitychange',expireHold);doc?.defaultView?.removeEventListener('pageshow',expireHold);
-      clearHold();clearTimeout(notification);clearTimeout(retryTimer);clearTimeout(announcedTimer);clearInterval(timer);
+      clearHold();clearAssetHints();clearTimeout(notification);clearTimeout(retryTimer);clearTimeout(announcedTimer);clearInterval(timer);
       replaceTransfers();for(const peer of peers)forget(peer);grants.clear();
     }};
 }

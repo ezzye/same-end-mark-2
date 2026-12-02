@@ -11,7 +11,7 @@ export type PictureSink = {
   setStreamAvailable(value:boolean):void;
   setSuppliers(n:number):void;
   setCaughtUp(value:boolean):void;
-  snapshot():{bufferedSeconds:number;pausedByUser:boolean;state?:string;qualityAdvice?:'hold'|'lower-quality';stalled?:boolean;playing?:boolean;away?:boolean;breakMode?:string;breakSoundChosen?:boolean};
+  snapshot():{bufferedSeconds:number;bufferTargetSeconds?:number;pausedByUser:boolean;state?:string;qualityAdvice?:'hold'|'lower-quality';stalled?:boolean;playing?:boolean;away?:boolean;breakMode?:string;breakSoundChosen?:boolean};
   restoreBreak?(mode:'sound'|'words',chosen:boolean):void;
   setNetworkPaused?(paused:boolean):void;
   setWaitingForPicture?(reason:'gap'|'refilling'|null):void;
@@ -24,7 +24,10 @@ type Options = {
   config:StreamingConfig; device:DeviceClass; current():boolean; isHost(id:string):boolean;
   forward():boolean; openPicture():PictureSink; now?:()=>number;
 };
-type Ready = {d:ObjectDescriptor; bytes:Uint8Array; beganMs:number; endedMs:number};
+type StreamTransfer={bytes:Uint8Array;remote:boolean};
+type Ready = StreamTransfer & {d:ObjectDescriptor; beganMs:number; endedMs:number; arrivedAt:number};
+type PendingProbe={item:Ready;before:number;exact:boolean};
+type ProbeTarget={part:ObjectDescriptor;peer?:string};
 
 /** A signed sliding head travels over existing admitted RTC links. Old clients keep their normal room feed. */
 export function createEdgeStreamRoom(o:Options){
@@ -43,6 +46,12 @@ export function createEdgeStreamRoom(o:Options){
   const pendingHave=new Map<string,Map<string,number>>();
   const advertised=new Map<string,Map<string,{epoch:string;d:ObjectDescriptor}>>();
   const urgentClaims=new Map<string,{hash:string;until:number}>(), spreadStarted=new Map<string,number>();
+  const directRepairs=new Set<string>();
+  const repairDelay=200+(Array.from(o.selfId).reduce((n,c)=>Math.imul(n,31)+c.charCodeAt(0),0)>>>0)%601;
+  const repairEvidenceMs=2*config.fragmentSeconds*1000;
+  let repairEvidence:{hash:string;at:number}|undefined;
+  let repairWake:ReturnType<typeof setTimeout>|undefined;
+  let activeDirectRepair:{hash:string}|undefined;
   let have=createHaveMap(), meter=createDeliveryMeter();
   const network=createStreamNetworkPolicy({cooldownMs:config.slowPicture.pauseSeconds*1000,probeMs:config.slowPicture.probeSeconds*1000,minimumBitsPerSecond:config.renditions[device.video].bitsPerSecond});
   let legacyHead:LiveHead|undefined;
@@ -52,6 +61,7 @@ export function createEdgeStreamRoom(o:Options){
   let lastSignature='', published=0, receivedFromHost=0, receivedFromViewers=0, appended=0, approximateBytes=0;
   let sampleBytes=100_000, changing=0, publication=0, missingSequence=0, missingSince=0;
   let replacement:{first:number;last:number;until:number}|undefined;
+  let pendingProbe:PendingProbe|undefined,probeOnly:string|undefined;
   let localInit:Ready|undefined, localLatest:Ready|undefined, verifiedInit:Ready|undefined, lastPlayableProgress=clock();
   let wasAway=false;
   const receivedSizes:number[]=[];
@@ -181,16 +191,17 @@ export function createEdgeStreamRoom(o:Options){
     media.set(d.sequence,d);approximateBytes+=d.lengthBytes;sampleBytes=d.lengthBytes;
     while(media.size>retention||approximateBytes>byteLimit){
       const seq=Math.min(...media.keys()),old=media.get(seq)!;
-      media.delete(seq);known.delete(old.infoHash);ready.delete(seq);approximateBytes-=old.lengthBytes;swarm.dropBelow(seq+1,true);
+      media.delete(seq);known.delete(old.infoHash);directRepairs.delete(old.infoHash);ready.delete(seq);approximateBytes-=old.lengthBytes;swarm.dropBelow(seq+1,true);
     }
   }
   function restartViewer(){
     const old=sink;sink=undefined;if(old)void old.close().catch(()=>{});
-    draining=false;initAppended=false;ready.clear();lastPlayableProgress=clock();changing++;
+    draining=false;initAppended=false;pendingProbe=undefined;ready.clear();lastPlayableProgress=clock();changing++;
   }
   function reset(){
     restartViewer();swarm.close();swarm=makeSwarm();head=undefined;init=undefined;media.clear();known.clear();
-    epoch='';next=0;sequence=0;approximateBytes=0;missingSequence=0;missingSince=0;replacement=undefined;legacyHead=undefined;routes.clear();history.clear();outbound.clear();urgentClaims.clear();spreadStarted.clear();failedDecoder=false;localInit=undefined;localLatest=undefined;verifiedInit=undefined;wasAway=false;receivedSizes.length=0;have=createHaveMap();meter=createDeliveryMeter();network.reset();
+    clearTimeout(repairWake);repairWake=undefined;repairEvidence=undefined;activeDirectRepair=undefined;directRepairs.clear();
+    epoch='';next=0;sequence=0;approximateBytes=0;missingSequence=0;missingSince=0;replacement=undefined;legacyHead=undefined;routes.clear();history.clear();outbound.clear();urgentClaims.clear();spreadStarted.clear();failedDecoder=false;localInit=undefined;localLatest=undefined;verifiedInit=undefined;wasAway=false;receivedSizes.length=0;have=createHaveMap();meter=createDeliveryMeter();probeOnly=undefined;network.reset();
   }
   async function drain(){
     if(draining||!sink||!fresh()||failedDecoder)return;
@@ -212,7 +223,7 @@ export function createEdgeStreamRoom(o:Options){
       player.setCaughtUp(initAppended&&next>(head?.objects.at(-1)?.sequence??0));
     }catch{
       if(player===sink){failedDecoder=true;player.fail?.();swarm.close();}
-    }finally{if(generation===changing)draining=false;}
+    }finally{if(generation===changing){draining=false;settlePendingProbe();}}
   }
   /** The fragment the player needs next, when it has stopped for it or is about to. */
   function waitingFor(sequence:number){
@@ -220,20 +231,90 @@ export function createEdgeStreamRoom(o:Options){
     const s=sink.snapshot();
     return s.stalled===true||missingSequence===sequence||s.bufferedSeconds<config.swarm.urgentFragments*config.fragmentSeconds;
   }
-  function makeSwarm(){return createLiveSwarm<Uint8Array>({settings:config.swarm,
-    holders:f=>have.holders(f.sequence,links()),rank:id=>o.isHost(id)?1:0,
+  function preferBufferedCursor(sequence:number){
+    if(sequence!==next||!sink)return false;
+    const state=sink.snapshot(),part=media.get(sequence);
+    if(!state.playing||state.pausedByUser||state.away||!part)return false;
+    const normal=config.swarm.urgentFragments*config.fragmentSeconds;
+    const lead=normal+Math.min(config.fragmentSeconds,part.durationMs/1000);
+    if(state.bufferedSeconds<normal||state.bufferedSeconds>=lead)return false;
+    if(have.holders(sequence,links()).length!==1||(!ready.has(sequence+1)&&!ready.has(sequence+2)))return false;
+    const rate=meter.bitsPerSecond();
+    return !!rate&&part.lengthBytes*8/rate<=lead;
+  }
+  function repairCursor(){
+    const state=sink?.snapshot();
+    if(o.privateKey||!fresh()||!initAppended||!state?.stalled||state.pausedByUser||state.away||state.breakSoundChosen||state.breakMode==='words'||
+       network.state()==='cooldown'||ready.has(next))return;
+    return media.get(next);
+  }
+  function nearRepairCursor(sequence:number,cursor:number){
+    const maxLead=Math.ceil(replacementSeconds('sound')/config.fragmentSeconds);
+    return sequence>cursor&&sequence-cursor<=maxLead;
+  }
+  function noteRepairEvidence(d:ObjectDescriptor,requestedCursor:number,requestedEpoch:string){
+    const cursor=repairCursor();
+    if(!cursor||epoch!==requestedEpoch||cursor.sequence!==requestedCursor||
+       !nearRepairCursor(d.sequence,cursor.sequence)||directRepairs.has(cursor.infoHash))return;
+    const at=clock();
+    if(repairEvidence?.hash===cursor.infoHash&&at-repairEvidence.at<repairEvidenceMs)return;
+    repairEvidence={hash:cursor.infoHash,at};
+    clearTimeout(repairWake);
+    repairWake=setTimeout(()=>{repairWake=undefined;swarm.wake();},repairDelay);
+  }
+  function repairOwner(hash:string,offered:readonly string[],neighbours:readonly string[]){
+    if(offered.length||directRepairs.has(hash)||repairEvidence?.hash!==hash)return;
+    const age=clock()-repairEvidence.at;
+    if(age<repairDelay||age>=repairEvidenceMs||repairCursor()?.infoHash!==hash)return;
+    // This role comes from current authenticated membership. Requests still
+    // use the existing live engine, source cache checks and upload limits.
+    return neighbours.find(o.isHost);
+  }
+  function fragmentSuppliers(f:{id:string;sequence:number}){
+    const neighbours=links(),offered=have.holders(f.sequence,neighbours),owner=repairOwner(f.id,offered,neighbours);
+    return owner?[owner]:offered;
+  }
+  function makeSwarm(){return createLiveSwarm<StreamTransfer>({settings:config.swarm,
+    holders:f=>pendingProbe||probeOnly&&f.id!==probeOnly?[]:fragmentSuppliers(f),rank:id=>o.isHost(id)?1:0,
     parallel:()=>network.state()==='probing'?1:parallelRequests({deliveryBitsPerSecond:meter.bitsPerSecond(),fragmentBytes:sampleBytes,settings:config.swarm}),
     urgent:f=>f.sequence===0||waitingFor(f.sequence),
-    prefer:f=>!!replacement&&f.sequence>=replacement.first&&f.sequence<=replacement.last,
-    fetch:(peer,f,signal,flowing)=>{const d=known.get(f.id);if(!d||!fresh())return Promise.reject(Error('Stream fragment expired'));
+    // A lone holder may need one more fragment of lead. Keep this below
+    // actual urgency, with ordinary spreading, hedging and upload limits.
+    prefer:f=>preferBufferedCursor(f.sequence)||!!replacement&&f.sequence>=replacement.first&&f.sequence<=replacement.last,
+    fetch:(peer,f,signal,flowing)=>{const d=known.get(f.id);if(!d||!fresh()||signal.aborted)return Promise.reject(Error('Stream fragment expired'));
+      const neighbours=links(),offered=have.holders(f.sequence,neighbours);
+      let direct:{hash:string}|undefined;
+      if(!offered.includes(peer)){
+        // Re-check after selection. An intervening HAVE takes precedence,
+        // and a failed unadvertised request is not repeated for this cursor.
+        if(repairOwner(f.id,offered,neighbours)!==peer)return Promise.reject(Error('Stream supplier unavailable'));
+        directRepairs.add(f.id);activeDirectRepair=direct={hash:f.id};
+      }
       if(f.sequence===0||waitingFor(f.sequence))engine.sendLiveUrgent?.(peer,epoch,d);
-      return engine.fetch(d,[peer],signal,progress=>{if(progress.verifiedBytes>0)flowing()});},
-    deliver:(f,bytes,id,beganMs,endedMs)=>{const d=known.get(f.id);if(!d||!fresh())return;
+      const requestedCursor=next,requestedEpoch=epoch;
+      let remoteBytes=0;
+      return engine.fetch(d,[peer],signal,progress=>{
+        if(progress.verifiedBytes>0)flowing();
+        remoteBytes=progress.remoteVerifiedBytes??0;
+      }).then(bytes=>{
+        // A stale signed head or cached hit does not show that the link can
+        // deliver anything. Require an entire later fragment verified from a peer.
+        const remote=remoteBytes===d.lengthBytes;
+        if(!signal.aborted&&remote)noteRepairEvidence(d,requestedCursor,requestedEpoch);
+        return {bytes,remote};
+      }).finally(()=>{if(direct&&activeDirectRepair===direct)activeDirectRepair=undefined;});},
+    deliver:(f,{bytes,remote},id,beganMs,endedMs)=>{const d=known.get(f.id);if(!d||!fresh())return;
       if(o.isHost(id))receivedFromHost+=bytes.length;else receivedFromViewers+=bytes.length;
       meter.add(beganMs,endedMs,bytes.length);announce(d);
       if(d.kind==='media'){receivedSizes.push(bytes.length);if(receivedSizes.length>15)receivedSizes.shift();}
-      if(network.state()==='probing'&&d.kind==='media'){const paused=network.probe(bytes.length,endedMs-beganMs,clock(),pictureRate())==='cooldown';sink?.setNetworkPaused?.(paused);if(paused){const old=swarm;queueMicrotask(()=>old.close());}}
-      const item={d,bytes,beganMs,endedMs};
+      const item={d,bytes,remote,beganMs,endedMs,arrivedAt:clock()};
+      if(network.state()==='probing'&&d.kind==='media'&&(!probeOnly||probeOnly===d.infoHash)){
+        // Decide from the resulting in-order buffer before dropping the supplier.
+        const fillingReplacement=probeOnly===d.infoHash&&replacement&&d.sequence>=replacement.first&&d.sequence<=replacement.last;
+        if((d.sequence===next||fillingReplacement)&&sink&&!network.fast(bytes.length,endedMs-beganMs,pictureRate()))
+          pendingProbe={item,before:sink.snapshot().bufferedSeconds,exact:d.sequence===next};
+        else finishProbe(item);
+      }
       if(d.kind==='init')verifiedInit=item;
       if(d.sequence===0&&!initAppended||d.sequence>=next)ready.set(d.sequence,item);
       void drain();}
@@ -272,9 +353,82 @@ export function createEdgeStreamRoom(o:Options){
     }
     if(replacement)swarm.wake();
   }
+  function probeCanFinish(part:ObjectDescriptor|undefined,proof:Ready,leftMs:number):part is ObjectDescriptor{
+    const elapsed=proof.endedMs-proof.beganMs;
+    return !!part&&proof.remote&&elapsed>0&&leftMs>0&&elapsed*part.lengthBytes/proof.bytes.length<leftMs&&
+      (activeDirectRepair?.hash===part.infoHash&&repairCursor()?.infoHash===part.infoHash||
+       fragmentSuppliers({id:part.infoHash,sequence:part.sequence}).length>0);
+  }
+  function finishProbe(item:Ready,followUp?:ObjectDescriptor){
+    if(network.state()!=='probing')return;
+    const mode=network.probe(item.bytes.length,item.endedMs-item.beganMs,clock(),pictureRate(),!!followUp);
+    if(mode==='probing'&&followUp){probeOnly=followUp.infoHash;updateViewer();return;}
+    probeOnly=undefined;
+    sink?.setNetworkPaused?.(mode==='cooldown');
+    if(mode==='cooldown'){const old=swarm;queueMicrotask(()=>old.close());}
+  }
+  function settlePendingProbe(){
+    const pending=pendingProbe;pendingProbe=undefined;
+    if(!pending||network.state()!=='probing'||!sink||!fresh()||failedDecoder)return;
+    const state=sink.snapshot();
+    const grew=state.bufferedSeconds>pending.before&&next>pending.item.d.sequence;
+    if(grew&&state.state==='ready'&&!state.pausedByUser&&!state.away){
+      resumePictureNetwork();updateViewer();return;
+    }
+    if(!grew&&ready.has(pending.item.d.sequence)&&recoverViewerGap())return;
+    const nextPart=media.get(next);
+    const target=state.bufferTargetSeconds??Math.min(config.delayLadderSeconds[device.startRung-1]*config.ready.bufferFraction,3*config.fragmentSeconds);
+    const deficit=target-state.bufferedSeconds;
+    const useful=grew&&state.stalled&&!state.pausedByUser&&!state.away&&deficit>0.05&&
+      probeCanFinish(nextPart,pending.item,network.remainingProbeMs(clock()))&&nextPart.durationMs/1000>=deficit-0.05;
+    if(!useful&&grew&&pending.exact&&pending.item.remote&&state.stalled&&!state.pausedByUser&&
+       !state.away&&!state.breakSoundChosen&&state.breakMode!=='words'){
+      // An exact missing part really advanced the contiguous buffer. Give
+      // normal refill its existing no-progress interval after this one probe.
+      resumePictureNetwork();updateViewer();return;
+    }
+    finishProbe(pending.item,useful?nextPart:undefined);
+  }
+  function replacementSeconds(breakMode?:string){
+    return breakMode==='sound'||breakMode==='words'
+      ?Math.min(config.delayLadderSeconds[device.startRung-1]*config.ready.bufferFraction,3*config.fragmentSeconds)
+      :config.delayLadderSeconds[0]*config.ready.bufferFraction;
+  }
+  function recoveryProbeTarget():ProbeTarget|undefined{
+    if(!sink||!fresh()||!verifiedInit)return;
+    const state=sink.snapshot();
+    if(state.pausedByUser||state.away||!state.stalled||ready.has(next))return;
+    const recent=(item:Ready|undefined):item is Ready=>!!item&&clock()-item.arrivedAt<=config.swarm.strandedAfterSeconds*1000;
+    const seconds=config.slowPicture.probeSeconds*1000,adjacent=ready.get(next+1),atCursor=media.get(next);
+    if(atCursor&&repairCursor()?.infoHash===atCursor.infoHash){
+      const neighbours=links(),offered=have.holders(next,neighbours);
+      // A currently advertised supplier is already working on the missing
+      // fragment. Focus the existing probe on it without restarting its wire.
+      const peer=swarm.activeSupplier(atCursor.infoHash,offered);
+      if(peer!==undefined)return {part:atCursor,peer};
+      const direct=activeDirectRepair?.hash===atCursor.infoHash||repairOwner(atCursor.infoHash,offered,neighbours);
+      if(direct)for(const item of ready.values()){
+        if(nearRepairCursor(item.d.sequence,next)&&recent(item)&&probeCanFinish(atCursor,item,seconds))return {part:atCursor};
+      }
+    }
+    if(recent(adjacent)&&probeCanFinish(atCursor,adjacent,seconds))return {part:atCursor};
+    if(![...ready.values()].some(item=>item.d.sequence>next&&recent(item)))return;
+    // A known replacement is useful early only when one received part proves
+    // that a verified contiguous section is already one part away.
+    planReplacement(replacementSeconds(state.breakMode));
+    if(!replacement)return;
+    let proof:Ready|undefined,missing:ObjectDescriptor|undefined;
+    for(let seq=replacement.first;seq<=replacement.last;seq++){
+      const part=ready.get(seq);
+      if(part){if(recent(part))proof=part;continue;}
+      if(missing||!media.has(seq))return;
+      missing=media.get(seq);
+    }
+    if(proof&&probeCanFinish(missing,proof,seconds))return {part:missing};
+  }
   function resumePictureNetwork(){
     if(network.state()==='normal')return;
-    network.reset();swarm.close();swarm=makeSwarm();sink?.setNetworkPaused?.(false);
+    pendingProbe=undefined;probeOnly=undefined;network.reset();swarm.close();swarm=makeSwarm();sink?.setNetworkPaused?.(false);
   }
   function recoverViewerGap(){
     const player=sink,state=player?.snapshot();
@@ -285,10 +439,7 @@ export function createEdgeStreamRoom(o:Options){
     }
     // Give the missing fragment a chance to arrive. Rejoin only once there is
     // an independently decodable, contiguous section already verified here.
-    const onBreak=state.breakMode==='sound'||state.breakMode==='words';
-    const need=onBreak
-      ?Math.min(config.delayLadderSeconds[device.startRung-1]*config.ready.bufferFraction,3*config.fragmentSeconds)
-      :config.delayLadderSeconds[0]*config.ready.bufferFraction;
+    const need=replacementSeconds(state.breakMode);
     const newer=[...ready].filter(([seq])=>seq>next).sort(([a],[b])=>a-b);
     let start=0,previous=0,seconds=0,rejoin=0;
     for(const [seq,item] of newer){
@@ -427,7 +578,7 @@ export function createEdgeStreamRoom(o:Options){
     if(failedDecoder)return;
     if(!sink){sink=o.openPicture();sink.setStreamAvailable(true);}
     sink.setSuppliers(links().length);
-    const at=clock(),item={d,bytes,beganMs:at,endedMs:at};
+    const at=clock(),item={d,bytes,remote:false,beganMs:at,endedMs:at,arrivedAt:at};
     if(d.kind==='init')localInit=item;else localLatest=item;
     // The sharer is usually looking at the tab being shared, not this page. Decoding a picture nobody sees costs
     // the laptop that has least to spare; the preview reopens from the newest fragments when they look again.
@@ -472,10 +623,14 @@ export function createEdgeStreamRoom(o:Options){
     }else{
       // Leave downloads active while a verified local replacement is waiting out the gap grace.
       const localRepair=recoverViewerGap();
-      const before=network.state(),after=network.tick(clock(),!localRepair&&slowEnoughToPause(),!!sink?.snapshot().pausedByUser);
+      const before=network.state(),slow=!localRepair&&slowEnoughToPause();
+      const recoveryTarget=before==='normal'&&slow?recoveryProbeTarget():undefined;
+      const after=network.tick(clock(),slow,!!sink?.snapshot().pausedByUser,!!recoveryTarget);
       if(after!==before){
+        pendingProbe=undefined;probeOnly=after==='probing'?recoveryTarget?.part.infoHash:undefined;
         sink?.setNetworkPaused?.(after==='cooldown');
-        swarm.close();swarm=makeSwarm();
+        if(after==='probing'&&recoveryTarget)swarm.focus(recoveryTarget.part.infoHash,recoveryTarget.peer);
+        else{swarm.close();swarm=makeSwarm();}
         if(after!=='cooldown'&&head)updateViewer();
       }
       void drain();
@@ -483,6 +638,9 @@ export function createEdgeStreamRoom(o:Options){
   }
   const timer=setInterval(tick,1000);
   return {publish,stop,message,readyPeer,canServe,urgent,defer,tick,forwardingChanged,
+    hasLivePicture:()=>fresh(),
+    isLiveObject:(hash:string)=>fresh()&&known.has(hash),
+    isUrgentLiveObject(hash:string){const d=known.get(hash);return fresh()&&!!d&&(d.kind==='init'||waitingFor(d.sequence));},
     sharingPicture:()=>!!o.privateKey&&fresh()&&head?.objects.some(d=>d.kind==='media')===true,
     snapshot(){
       const stats=swarm.stats();

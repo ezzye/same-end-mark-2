@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {build} from 'esbuild';
-const bundled=await build({stdin:{contents:"export * from './src/part-swarm';",resolveDir:process.cwd()},bundle:true,platform:'node',format:'esm',write:false});
-const {fetchParts}=await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64'));
+const bundled=await build({stdin:{contents:"export * from './src/part-swarm'; export * from './src/live-object-bandwidth';",resolveDir:process.cwd()},bundle:true,platform:'node',format:'esm',write:false});
+const {fetchParts,createLiveObjectBandwidth}=await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64'));
 
 import {network} from './part-swarm-network.mjs';
 const names=n=>Array.from({length:n},(_,i)=>'p'+String(i).padStart(3,'0'));
@@ -74,11 +74,46 @@ function controlledLinks(initial){
       now:()=>time,suppliers:()=>peers,
       subscribe(next){wake=next;return ()=>{wake=undefined;};},
       timer(ms,run){const item={at:time+ms,run};timers.add(item);return ()=>timers.delete(item);},
-      fetch(peer,part,signal){
-        return new Promise((resolve,reject)=>calls.push({peer,part,signal,resolve,reject}));
+      fetch(peer,part,signal,receiving){
+        return new Promise((resolve,reject)=>calls.push({peer,part,signal,receiving,resolve,reject}));
       }
     }};
 }
+
+test('a late verified holder can take the last unanswered retained part before the normal hedge',async()=>{
+  const w=controlledLinks(['manifest-only','holding-peer']);
+  const tail='last retained clip part';
+  let held=false;
+  const work=fetchParts({parts:[tail],hasPart:(peer,part)=>held&&peer==='holding-peer'&&part===tail,...w.options});
+  await flush();
+  assert.deepEqual(w.calls.map(c=>c.peer),['manifest-only']);
+  await w.advance(1000);
+  held=true;w.change(['manifest-only','holding-peer']);await flush();
+  assert.deepEqual(w.calls.map(c=>c.peer),['manifest-only','holding-peer']);
+  const bytes=new Uint8Array(59_825);
+  w.calls[1].resolve(bytes);
+  assert.equal((await work).parts.get(tail),bytes);
+  assert.equal(w.calls[0].signal.aborted,true);
+});
+
+test('a hint leaves acknowledged data alone and an unavailable or departing holder gives way to fallback',async()=>{
+  const w=controlledLinks(['sending','hinted','fallback']);
+  let hint=false;
+  const work=fetchParts({parts:['retained'],hasPart:peer=>hint&&peer==='hinted',...w.options});
+  await flush();
+  w.calls[0].receiving();
+  hint=true;w.change(['sending','hinted','fallback']);await flush();
+  assert.deepEqual(w.calls.map(c=>c.peer),['sending']);
+  w.change(['hinted','fallback']);await flush();
+  assert.equal(w.calls[0].signal.aborted,true);
+  assert.equal(w.calls[1].peer,'hinted');
+  w.calls[0].reject(w.calls[0].signal.reason);
+  w.calls[1].reject(Error('Kept content unavailable'));
+  await flush();
+  assert.deepEqual(w.calls.map(c=>c.peer),['sending','hinted','fallback']);
+  w.calls[2].resolve('verified');
+  assert.equal((await work).parts.get('retained'),'verified');
+});
 
 test('the swarm uses four links and waits for a detached attempt to drain before assigning its slot',async()=>{
   const abort=new AbortController(),w=controlledLinks(['a','b','c','d','e','f']);
@@ -167,4 +202,44 @@ test('a timeout on one part preserves a supplier that can complete a different p
   ]);
   w.calls[2].resolve('first bytes');w.calls[3].resolve('second bytes');
   assert.deepEqual([...(await work).parts],[['first','first bytes'],['second','second bytes']]);
+});
+
+test('the retained-parts watchdog leaves blocked sources alone during live demand, then times real waiting',async()=>{
+ const w=controlledLinks(['one','two']);
+ const bandwidth=createLiveObjectBandwidth(100,w.options.now);
+ const work=fetchParts({parts:['tail'],...w.options,now:bandwidth.clock});
+ await flush();
+ assert.deepEqual(w.calls.map(c=>c.peer),['one']);
+ const release=bandwidth.beginLive();
+ await w.advance(13000);
+ assert.deepEqual(w.calls.map(c=>c.peer),['one'],'a deliberate live wait spent neither the hedge nor the timeout');
+ assert.equal(w.calls[0].signal.aborted,false);
+ release();w.change(['one','two']);
+ await w.advance(4001);
+ assert.deepEqual(w.calls.map(c=>c.peer),['one','two']);
+ await w.advance(8000);
+ assert.equal(w.calls[0].signal.aborted,true,'real unserved time can still retire a supplier');
+ w.calls[0].reject(w.calls[0].signal.reason);
+ w.calls[1].resolve('signed part');
+ assert.equal((await work).parts.get('tail'),'signed part');
+});
+
+test('watchdog pauses for a player reservation after its live request ends, then resumes on spare',async()=>{
+ const w=controlledLinks(['one','two']);
+ const bandwidth=createLiveObjectBandwidth(100,w.options.now);
+ bandwidth.setCapacity('reserved');
+ const endLive=bandwidth.beginLive();
+ const work=fetchParts({parts:['tail'],...w.options,now:bandwidth.clock});
+ await flush();
+ endLive();
+ await w.advance(30000);
+ assert.deepEqual(w.calls.map(c=>c.peer),['one'],'reservation consumes neither hedge nor timeout after live request ends');
+ assert.equal(w.calls[0].signal.aborted,false);
+ bandwidth.setCapacity('spare');w.change(['one','two']);
+ await w.advance(4001);
+ assert.deepEqual(w.calls.map(c=>c.peer),['one','two'],'watchdog resumes real waiting once upload capacity is spare');
+ await w.advance(8000);
+ assert.equal(w.calls[0].signal.aborted,true);
+ w.calls[0].reject(w.calls[0].signal.reason);w.calls[1].resolve('signed part');
+ assert.equal((await work).parts.get('tail'),'signed part');
 });

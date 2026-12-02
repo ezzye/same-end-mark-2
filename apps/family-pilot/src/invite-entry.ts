@@ -31,6 +31,23 @@ export function createInviteEntry() {
   };
 }
 
+const PASTED_INVITATION='same-end-pasted-invitation-v1';
+/** Restore a successfully pasted invitation on reload without putting it in the address bar. */
+export function pastedInviteEntry(storage:()=>Pick<Storage,'getItem'|'setItem'|'removeItem'>) {
+  function clear(){try{storage().removeItem(PASTED_INVITATION)}catch{/* Site storage may be unavailable. */}}
+  return {
+    clear,
+    remember(href:string){try{storage().setItem(PASTED_INVITATION,href)}catch{/* Reopening the original link still works. */}},
+    take(onHome:boolean,navigationType?:string){
+      let href:string|null=null;
+      try{if(onHome&&navigationType==='reload')href=storage().getItem(PASTED_INVITATION)}
+      catch{/* This tab cannot restore the entry without its storage. */}
+      clear();
+      return href;
+    }
+  };
+}
+
 export type SwarmView = { connected: number; participants: number; missedOption?: boolean };
 
 /**
