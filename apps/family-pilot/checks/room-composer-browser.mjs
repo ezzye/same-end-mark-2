@@ -176,7 +176,7 @@ async function main(){
   assert(s.composer.feed.scrollWidth<=s.composer.feed.clientWidth+2,'feed must not overflow horizontally');
   for(const rect of s.composer.fieldRects)assert(rect&&rect.width>0&&rect.height>0&&rect.left>=-1&&rect.right<=s.viewport.width+1,'name, message and Post controls must fit within the viewport width');
   assert(s.composer.sameFields,'responsive composer must keep the original name/message nodes');
-  if(s.viewport.width>=920){assert.equal(s.composer.feed.display,'grid');assert(Math.abs(s.composer.rect.width-Math.max(250,s.composer.feed.rect.width*.31))<=2,'desktop composer must use its 31% side column, at least 250px');assert(s.composer.rect.left>=s.composer.stream.right+8,'desktop composer must sit to the right of the stream')}
+  if(s.viewport.width>=920){assert.equal(s.composer.feed.display,'grid');assert(Math.abs(s.composer.rect.width-Math.max(300,s.composer.feed.rect.width*.31))<=2,'desktop chat panel must use its 31% side column, at least 300px');assert(s.composer.rect.left>=s.composer.stream.right+8,'desktop composer must sit to the right of the stream')}
   else assert(s.composer.rect.left>=s.composer.feed.rect.left-2&&s.composer.rect.right<=s.composer.feed.rect.right+2,'mobile composer must fit its feed');
   for(let i=0;i<s.composer.fieldRects.length;i++)for(let j=i+1;j<s.composer.fieldRects.length;j++)assert(!intersects(s.composer.fieldRects[i],s.composer.fieldRects[j]),'composer controls must not overlap');
  };
