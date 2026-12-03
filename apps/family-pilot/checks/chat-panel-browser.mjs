@@ -240,6 +240,7 @@ try {
  await say(ben,'Ama, are you there?');
  await ama.waitForFunction(()=>document.querySelector('#chat-unread').textContent==='1'&&!document.querySelector('#chat-unread').hidden,null,{timeout});
  await shot(ama,'phone-chat-button');
+ const feedTopBeforeChat=await ama.locator('#room-stream').evaluate(e=>e.getBoundingClientRect().top);
  await ama.locator('#chat-open').tap();
  await ama.waitForFunction(()=>document.body.classList.contains('chat-full'));
  const full=await ama.evaluate(()=>{const r=document.querySelector('#room-composer').getBoundingClientRect(),hit=document.elementFromPoint(innerWidth/2,innerHeight-30);
@@ -257,6 +258,7 @@ try {
  await ama.waitForFunction(()=>!document.body.classList.contains('chat-full'));
  assert(await ama.locator('#chat-emoji-picker').isHidden());
  assert.equal(await ama.evaluate(()=>getComputedStyle(document.querySelector('#room-composer')).position),'static');
+ await ama.waitForFunction(top=>Math.abs(document.querySelector('#room-stream').getBoundingClientRect().top-top)<=2,feedTopBeforeChat,{timeout:3000});
  report.checks.phoneFullScreen=true;
 
  at('the panel holds together from a small phone to a wide desktop');

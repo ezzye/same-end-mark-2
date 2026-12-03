@@ -189,7 +189,7 @@ export function createChatPanel(root:HTMLElement|null,options:ChatPanelOptions):
  doc.addEventListener('keydown',event=>{
   if(event.key!=='Escape')return;
   if(picker&&!picker.hidden){event.preventDefault();showPicker(false);emojiButton?.focus()}
-  else if(body.classList.contains('chat-full')){event.preventDefault();full(false);if(open&&!open.hidden)open.focus();else input.focus()}
+  else if(body.classList.contains('chat-full')){event.preventDefault();dismiss()}
  });
  doc.addEventListener('pointerdown',event=>{const target=event.target as Node|null;if(picker&&!picker.hidden&&target&&!picker.contains(target)&&!emojiButton?.contains(target))showPicker(false)});
  drawQuick();
@@ -200,15 +200,40 @@ export function createChatPanel(root:HTMLElement|null,options:ChatPanelOptions):
   if(!body.classList.contains('chat-full')||!visual)return;
   root.style.setProperty('--chat-full-height',visual.height+'px');root.style.setProperty('--chat-full-top',visual.offsetTop+'px');
  };
+ const stream=find('room-stream');
+ let feedPosition:{scrollY:number;streamTop?:number}|undefined;
  const full=(on:boolean)=>{
+  if(on){
+   const panelTop=root.getBoundingClientRect().top,streamTop=stream?.getBoundingClientRect().top;
+   feedPosition={scrollY:view.scrollY,streamTop};
+   // Keep the space the inline chat occupied. Otherwise a reader near the end is
+   // scrolled upward as soon as the fixed sheet reduces the document height.
+   const space=streamTop===undefined?root.offsetHeight:streamTop-panelTop;
+   root.parentElement?.style.setProperty('--chat-inline-space',Math.max(0,space)+'px');
+  }
   body.classList.toggle('chat-full',on);
-  if(on){fit();toEnd()}else{root.style.removeProperty('--chat-full-height');root.style.removeProperty('--chat-full-top');showPicker(false)}
+  if(on){fit();toEnd()}else{
+   root.style.removeProperty('--chat-full-height');root.style.removeProperty('--chat-full-top');
+   root.parentElement?.style.removeProperty('--chat-inline-space');showPicker(false);
+  }
   showOpen();
+ };
+ const dismiss=()=>{
+  const previous=feedPosition;
+  full(false);
+  if(previous){
+   const top=stream&&previous.streamTop!==undefined
+    ?view.scrollY+stream.getBoundingClientRect().top-previous.streamTop:previous.scrollY;
+   view.scrollTo({top,behavior:'instant'});
+  }
+  feedPosition=undefined;
+  showOpen();
+  (open&&!open.hidden?open:log).focus({preventScroll:true});
  };
  view.visualViewport?.addEventListener('resize',fit);view.visualViewport?.addEventListener('scroll',fit);
  const showOpen=()=>{if(open)open.hidden=body.classList.contains('chat-full')||inView()};
- open?.addEventListener('click',()=>{full(true);close?.focus()});
- close?.addEventListener('click',()=>{full(false);if(open&&!open.hidden)open.focus();else input.focus()});
+ open?.addEventListener('click',()=>{full(true);close?.focus({preventScroll:true})});
+ close?.addEventListener('click',dismiss);
  view.addEventListener('scroll',()=>{showOpen();if(follow&&unseen&&inView()){unseen=0;showUnseen()}},{passive:true});
  doc.addEventListener('visibilitychange',()=>{if(follow&&unseen&&inView()){unseen=0;showUnseen()}});
  view.addEventListener('resize',()=>{if(view.innerWidth>=920&&body.classList.contains('chat-full'))full(false);showOpen()},{passive:true});
