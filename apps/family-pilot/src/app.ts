@@ -125,6 +125,7 @@ import {createLocalEventProvenance} from './local-event-provenance';
 import {readControlOrigin,roomRequestUrl} from './control-origin';
 import {createComposerScrollReserve} from './composer-scroll-reserve';
 import {createRoomComposerLayout} from './room-composer-layout';
+import {createChatPanel} from './chat-panel';
 import {readableViewport,visibleMediaFraction,targetUnobscured,correctReadableScroll} from './readable-viewport';
 import {stillId,stillParentId} from './clip-still-contract';
 import {RoomDeliveryPolicy} from './room-delivery-policy';
@@ -1254,6 +1255,8 @@ const mediaAnchoring=createMediaAnchoring($('session-panel'));
 const videoFollowing=mediaAnchoring.owner('video'),audioFollowing=mediaAnchoring.owner('audio'),automaticFollowing=mediaAnchoring.automatic('automatic');
 const composerScrollReserve=createComposerScrollReserve([$('chat-text'),$('chat-name')],$('room-rail'));
 createRoomComposerLayout($('room-composer'),{write:change=>directorScroll.write(change)});
+const chatStorage={getItem:(key:string)=>{try{return localStorage.getItem(key)}catch{return null}},setItem:(key:string,value:string)=>{try{localStorage.setItem(key,value)}catch{/* Recent emoji are a convenience. */}}};
+const chatPanel=createChatPanel($('room-composer'),{input:$<HTMLInputElement>('chat-text'),storage:chatStorage});
 const clipStage=createClipCardStage({
  playback:$('clip-playback'),media:clipVideo,parking:$('clip-player-parking'),timeline:$('room-timeline'),
  jump:$<HTMLButtonElement>('stream-playing-jump'),target:selection=>timelineView.mediaTarget(selection),
@@ -1743,7 +1746,10 @@ function writeTimeline(){
  const focusedTranscript=active&&active!==document.body&&ordered.find(row=>row.type==='transcript'&&timelineView.directorTarget(row.key)?.contains(active))?.key;
  const assembled=historicalPassages.assemble(orderRoomHistory(ordered,writingPosition),historicalPosition,focusedTranscript||undefined);
  savedFeedOrder.record(assembled);
- timelineView.render(keptPage?.record(assembled,feed.entries)??assembled,true,writingPosition,keptPage?.layout);
+ const pageRows=keptPage?.record(assembled,feed.entries)??assembled;
+ timelineView.render(pageRows,true,writingPosition,keptPage?.layout);
+ {const onPage=new Set<unknown>();for(const row of pageRows)if(row.type==='text')onPage.add(row.value);
+  chatPanel.render(feed.entries.filter(entry=>entry.parent?!keptPage||keptPage.visibleReply(entry):onPage.has(entry)),role?peers.size+1:0)}
  {const wait=nextReportPlaceCheck(commentary.list());if(reportPlaceTimer)clearTimeout(reportPlaceTimer);reportPlaceTimer=wait===undefined?undefined:setTimeout(()=>{reportPlaceTimer=undefined;renderTimeline()},Math.max(250,wait))}
  selectedMediaShare?.sourceChanged();
  renderStorySoFar();catchUp.sync();const savedSelection=durableViewing?.snapshot().selected;if(savedSelection&&allClips().some(c=>c.clipId===savedSelection.post&&c.manifest.sha256===savedSelection.asset&&c.expiresAtMs===savedSelection.expires))timelineView.selectDurablePost(savedSelection.post);renderClipContext();
@@ -4136,7 +4142,7 @@ async function leave(preserveFeed=false,deleteDisk=false,keepStory=false,viewerA
  $<HTMLInputElement>('homepage-source-note').value='';if(!keepMoments){$<HTMLInputElement>('moments-source-note').value='';$<HTMLInputElement>('moments-source-note').disabled=false}cancelClipOperation(keepMoments);if(preserveFeed){audioAssets.detach();clips.detach();transcripts.detach();commentary.detach();clipCaptions.detach();stills.detach();programmeStills.detach();matchRoom.detach();replays.detach()}else{audioAssets.clear();clips.clear();transcripts.clear();commentary.clear();clipCaptions.clear();stills.clear();programmeStills.clear();matchRoom.clearLeave();replays.clearLeave();timeline.clear();historicalPassages.clear();historyPositions.clear();timelineView.clear();clipOwners.clear()}renderClips();
  if(preserveFeed)for(const id of chatReady)keptPage?.replica?.forget(id);
  else feedGrid.reset();
- chatReady.clear();if(!preserveFeed){dramaScreen.stop();screenReading.enable(false);screenReadingTrack=undefined;showScreenReading();feed.clear();$<HTMLInputElement>('chat-text').value='';person.reset();}
+ chatReady.clear();if(!preserveFeed){dramaScreen.stop();screenReading.enable(false);screenReadingTrack=undefined;showScreenReading();feed.clear();chatPanel.reset();$<HTMLInputElement>('chat-text').value='';person.reset();}
  pictureWatchdog.reset();
  leaving=true;session++;const generation=session;captureRequest++;forgetPending();
  const oldPublisher=publisher,oldSocket=ws,oldEngine=engine,oldPlayout=playout,oldAudio=testAudio,oldPlayer=player;
@@ -4913,13 +4919,18 @@ $('chat-send').onclick=()=>{
   if(input.value===text){input.value='';durableViewing?.update('draft','');}
   composerNotice('');
  }))return;
- if(!role||!feed.send(person.postingAs(),text,[...chatReady].filter(id=>peers.has(id)),role,undefined,selfId)){
+ if(!role||!feed.send(person.postingAs(),text,[...chatReady].filter(id=>peers.has(id)),role,chatPanel.replyParent(),selfId)){
   composerNotice('Message not sent. Check the connection and message length, then try again.');return;
  }
- input.value='';showChatRoomLeft();durableViewing?.update('draft','');composerNotice('');
+ input.value='';showChatRoomLeft();durableViewing?.update('draft','');composerNotice('');chatPanel.clearReply();
  chatPrivacy.posted();
  if(role==='host')programmeListing.observe(text);
 };
+$('chat-text').addEventListener('keydown',event=>{
+ // Enter sends, as in any chat. Not while a phone or language keyboard is still composing a word.
+ if(event.key!=='Enter'||event.shiftKey||event.isComposing||$<HTMLButtonElement>('chat-send').disabled)return;
+ event.preventDefault();$('chat-send').click();
+});
 $('leave').onclick=()=>{
  if((leaving&&!hostRestore)||uiBusy||hostLeavePending)return;
  const host=idleHostOwner??storyOwner;
