@@ -172,3 +172,45 @@ test('matched observations expire and a repeated, partial or mismatched claim ca
   note('download','new-copy','a','b',140);note('upload','new-copy','a','b',120);
   assert.equal(k.c.snapshot().relayCapacity.a,undefined,'withdrawal fences both halves of a completed transfer');
 });
+
+const initViewer=id=>({id,spreads:true,awaitingMedia:true,initCredit:{used:false}});
+const soleWithWaiter=()=>[{id:'a',spreads:true},{...initViewer('b'),spreads:false}];
+test('the sole provisional relay gets its trial, then ordinary offers can start the other initialized viewers',()=>{
+  const k=copies(),init=[initViewer('a'),initViewer('b')];
+  assert.equal(k.c.begin('one',1,init,1),'a');
+  k.c.held('one','a');
+  assert.equal(k.c.begin('two',2,soleWithWaiter(),1),undefined);
+  assert.equal(k.c.waitingFor('two'),undefined);
+  assert.equal(k.c.begin('three',3,soleWithWaiter(),1),undefined);
+  k.pass(2*settings.waitMs);
+  assert.equal(k.c.begin('four',4,soleWithWaiter(),1),'a');
+  assert.equal(k.c.snapshot().started,2);
+});
+test('a corroborated adequate relay keeps the next first copy even while other viewers await media',()=>{
+ const k=copies(),initial=[initViewer('a'),initViewer('b')];k.c.begin('one',1,initial,1);
+ k.c.observeRelay('download','one','a','b',140,2000,1);k.c.observeRelay('upload','one','a','b',120,2000,1);
+ assert.equal(k.c.begin('two',2,soleWithWaiter(),1),'a');
+ k.pass(12000);
+ assert.equal(k.c.begin('later',3,soleWithWaiter(),1),'a');
+});
+test('a second eligible seed ends startup broadening and the original reservation still retries normally',()=>{
+ const k=copies();k.c.begin('one',1,[initViewer('a'),initViewer('b')],1);
+ assert.equal(k.c.begin('two',2,soleWithWaiter(),1),undefined);
+ k.pass(settings.waitMs);
+ assert.deepEqual(k.c.due(people('a','b'),1),[{hash:'one',to:'b'}]);
+ assert(k.c.begin('three',3,people('a','b'),1));
+ assert.equal(k.c.begin('four',4,soleWithWaiter(),1),'a');
+});
+test('a lone viewer, legacy links and receive-only links require no readiness signal from another viewer',()=>{
+ for(const neighbours of [[initViewer('a')],[initViewer('a'),{id:'other',spreads:false}]]){
+  const k=copies(),others=neighbours.length-1;
+  assert.equal(k.c.begin('one',1,neighbours,others),'a');
+  assert.equal(k.c.begin('two',2,[...people('a'),...neighbours.slice(1)],others),'a');
+ }
+});
+test('a failed initial offer clears the startup exception and a fresh epoch starts with its own trial',()=>{
+ const k=copies();k.c.begin('old',1,[initViewer('a'),initViewer('b')],1);
+ k.c.drop('old');assert.equal(k.c.begin('next',2,soleWithWaiter(),1),'a');
+ k.c.reset();const to=k.c.begin('new',1,[initViewer('a'),initViewer('b')],1),other=to==='a'?'b':'a';
+ assert.equal(k.c.begin('new-next',2,[...people(to),{...initViewer(other),spreads:false}],1),undefined);
+});

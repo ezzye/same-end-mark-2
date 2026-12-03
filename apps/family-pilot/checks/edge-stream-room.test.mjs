@@ -1098,3 +1098,25 @@ test('a matched transfer during expired readiness cannot admit its supplier to t
   await publish(2);assert.deepEqual(keptFor(2),[],'only an independent current readiness report can admit a seed');
  }finally{f.close()}
 });
+
+test('source offers the next startup fragment to all when only the first unmeasured relay is media-ready',async()=>{
+ const f=await fixture();let unblock;const firstPart=new Promise(resolve=>{unblock=resolve});
+ try{
+  const {host,keptFor}=await meshFixture(f,['a','b','c']);
+  await until(()=>['a','b','c'].every(id=>f.heads.some(h=>h.from===id&&h.head.capability===FIRST_COPY_READY&&h.head.sequence===0)));
+  for(const id of ['b','c']){
+   const e=f.nodes.get(id).engine,read=e.fetch;
+   e.fetch=async(d,...args)=>{if(d.sequence===1)await firstPart;return read(d,...args)};
+  }
+  const offers=[],offer=host.engine.announceLiveHave;
+  host.engine.announceLiveHave=(peer,d)=>{const sent=offer(peer,d);if(sent)offers.push([peer,d.sequence]);return sent};
+  await host.room.publish(input('media',1));
+  await until(()=>f.heads.some(h=>h.from==='a'&&h.head.capability===FIRST_COPY_READY&&h.head.sequence===1));
+  assert.deepEqual(keptFor(1),['a']);
+  host.state.now=performance.now()+3500; // The unused 3-second init credits expired, the 9-second media readiness is current.
+  await host.room.publish(input('media',2));
+  assert.deepEqual(keptFor(2),[]);
+  assert.deepEqual(offers.filter(([,seq])=>seq===2).map(([id])=>id).sort(),['a','b','c']);
+  unblock();await until(()=>['a','b','c'].every(id=>f.nodes.get(id).items.includes(2)));
+ }finally{unblock();f.close()}
+});

@@ -13,6 +13,8 @@ import {createRelayDelivery} from './relay-delivery';
 import type {FirstCopySettings} from './streaming-config';
 
 export type FirstCopyNeighbour={id:string;/** They pass the stream on. */spreads:boolean;
+  /** Verified the initialization and has yet to report receiving media in this epoch. */
+  awaitingMedia?:boolean;
   /** Shared through a scheduling pass so two simultaneous retries cannot spend the same provisional offer. */
   initCredit?:{used:boolean}};
 /** What to do about a first copy that has waited too long: tell `to` next, or with no `to`, tell everyone. */
@@ -31,6 +33,7 @@ export function createFirstCopies(o:{settings:FirstCopySettings;fragmentMs:numbe
   const copies=new Map<string,Copy>(),capacity=new Map<string,number>(),recent:string[]=[];
   const delivery=createRelayDelivery(now,o.fragmentMs);
   let started=0,offeredAgain=0,gaveUp=0;
+  let firstGrant=true,startup:{peer:string;hash:string;until:number}|undefined;
   const given=(id:string)=>recent.filter(x=>x===id).length;
   function score(id:string,sample:number){
     const known=capacity.get(id);
@@ -78,8 +81,22 @@ export function createFirstCopies(o:{settings:FirstCopySettings;fragmentMs:numbe
     /** A new fragment. Returns the neighbour to tell first, or nothing: then tell everyone, as before. */
     begin(hash:string,sequence:number,neighbours:readonly FirstCopyNeighbour[],others:number):string|undefined{
       if(!settings.enabled||copies.has(hash)||copies.size>=MAX_WAITING)return undefined;
+      if(startup){
+        const peer=startup.peer,able=neighbours.filter(n=>n.spreads&&!n.initCredit?.used);
+        const waiting=neighbours.some(n=>n.id!==peer&&n.awaitingMedia);
+        if(now()>=startup.until||!waiting||able.some(n=>n.id!==peer)||
+           (delivery.estimate(startup.peer)??0)>=Math.max(1,others))startup=undefined;
+        else if(able.length===1)return undefined;
+      }
       const to=choose(sequence,neighbours,others,new Set());
       if(!to)return undefined;
+      if(firstGrant){
+        firstGrant=false;
+        // The init credit permits one trial. While other initialized viewers still lack media,
+        // give them ordinary source offers if that trial remains the only unproven route.
+        if(others>0&&neighbours.find(n=>n.id===to)?.initCredit)
+          startup={peer:to,hash,until:now()+Math.min(3*o.fragmentMs,settings.waitMs*settings.tries)};
+      }
       started++;give(to,neighbours);
       copies.set(hash,{sequence,to,tried:new Set([to]),offeredAt:now(),held:new Map(),failed:false,
         watchers:neighbours.filter(n=>n.spreads&&n.id!==to).length});
@@ -129,11 +146,12 @@ export function createFirstCopies(o:{settings:FirstCopySettings;fragmentMs:numbe
     /** A neighbour has gone. Anything kept for them is due at once. */
     forget(peer:string){
       capacity.delete(peer);delivery.forget(peer);
+      if(startup?.peer===peer)startup=undefined;
       for(const copy of copies.values())if(copy.to===peer&&copy.releasedAt===undefined)copy.offeredAt=-Infinity;
     },
-    drop(hash:string){copies.delete(hash);},
+    drop(hash:string){copies.delete(hash);if(startup?.hash===hash)startup=undefined;},
     /** A new stream. What was learnt about each neighbour is kept. */
-    reset(){copies.clear();delivery.reset();},
+    reset(){copies.clear();delivery.reset();firstGrant=true;startup=undefined;},
     snapshot(){return {started,offeredAgain,gaveUp,relayCapacity:delivery.snapshot(),waiting:[...copies.values()].filter(c=>c.releasedAt===undefined).length,capacity:Object.fromEntries([...capacity].map(([id,c])=>[id,Math.round(c*100)/100]))};},
   };
 }

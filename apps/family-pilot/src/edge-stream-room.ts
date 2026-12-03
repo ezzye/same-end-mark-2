@@ -125,7 +125,8 @@ export function createEdgeStreamRoom(o:Options){
     const report=available.get(id),initCredit=report?.initCredit;
     // Selection spends the credit; an in-flight transfer keeps its ordinary completion deadline.
     const until=(report?.until??-Infinity)+(initCredit?.used?config.firstCopy.waitMs:0);
-    return {id,spreads:(o.forwards?.(id)??true)&&until>clock(),initCredit};
+    const willing=o.forwards?.(id)??true;
+    return {id,spreads:willing&&until>clock(),initCredit,awaitingMedia:willing&&report?.sequence===0&&report.until!==-Infinity};
   });
   function activeReceiver(){
     const state=sink?.snapshot();
