@@ -95,8 +95,8 @@ export function createHeadRelay(o:{engine:PeerEngine;roomId:string;sourceKey:str
       const id=value.id;
       if(typeof id!=='string'||!ROUTE_ID.test(id))return;
       if(value.capability==='edge-stream/window-request'){
-        const hops=Number(value.hops);
-        if(!Number.isInteger(value.hops)||hops<1||hops>MAX_HOPS||routes.has(id))return;
+        const hops=value.hops;
+        if(typeof hops!=='number'||!Number.isInteger(hops)||hops<1||hops>MAX_HOPS||routes.has(id))return;
         route(id,peer);
         if(o.source&&whole&&whole.expiresAtMs>Date.now())engine.sendLiveHead?.(peer,{capability:'edge-stream/window-response',id,head:whole});
         else if(hops>1)for(const next of o.links())if(next!==peer&&compact(next))engine.sendLiveHead?.(next,{capability:'edge-stream/window-request',id,hops:hops-1});
