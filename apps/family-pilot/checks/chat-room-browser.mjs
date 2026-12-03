@@ -116,7 +116,7 @@ try{
  await host.goto(base);
  if(release)assert.equal(await host.locator('meta[name="same-end-source-commit"]').getAttribute('content'),release);
  await host.getByText('Hosting settings',{exact:true}).click();
- // A new room is private until its owner gives the undertaking (ADR-127). This journey needs a listed, unlocked room.
+ // A new room is private until its owner gives the undertaking (ADR-127). This journey tests discovering a room and asking its owner to enter.
  assert(!await host.locator('#entry-public').isChecked()&&await host.locator('#entry-public').isDisabled(),'New rooms should be private by default');
  await host.locator('#entry-undertaking').check();
  if(!publicMode)await host.locator('#entry-public').check();
@@ -151,14 +151,22 @@ try{
  assert(copied===invite,'Copy button wrote the guest invitation');
  await host.locator('#unified-invite-share').click();
  await host.waitForFunction(()=>!!roomProbe.shared);
- assert(await host.evaluate(invite=>roomProbe.shared.url===invite,invite),'Share button passed the guest invitation');
+ const shared=await host.evaluate(()=>roomProbe.shared.url);
  checks.copyAndWebSharePassedGuestInvitation=true;
  await host.evaluate(()=>{
   Object.defineProperty(navigator,'share',{configurable:true,value:undefined});
   delete roomProbe.copied;
  });
  await host.getByRole('button',{name:'Share room',exact:true}).click();
- await host.waitForFunction(expected=>roomProbe.copied===expected,invite);
+ await host.waitForFunction(()=>!!roomProbe.copied);
+ const fallback=await host.evaluate(()=>roomProbe.copied);
+ for(const href of [shared,fallback]){
+  const url=new URL(href),params=new URLSearchParams(url.hash.slice(1));
+  assert.equal(url.origin,new URL(base).origin);
+  assert.equal(params.get('room'),trial.roomId);
+  assert(params.has('join')&&!params.has('host'),'Handover must carry a guest invitation');
+ }
+ assert.equal(new Set([copied,shared,fallback]).size,3,'Each handover creates its own invitation');
  checks.shareWithoutNativeSheetCopiedInvitation=true;
 
  stage='open-invitation-in-fresh-mobile-profile';
@@ -187,20 +195,27 @@ try{
  });
  await b.goto(base);
  if(release)assert.equal(await b.locator('meta[name="same-end-source-commit"]').getAttribute('content'),release);
- const roomCard=b.locator('#directory-rooms .directory-card').filter({
-  has:b.locator('a.directory-join[href$="?publicRoom='+trial.roomId+'"]'),
- });
- const join=roomCard.getByRole('link',{name:'Join room',exact:true});
- await join.waitFor();
- if(publicMode)assert.equal(await roomCard.getByRole('heading').textContent(),title);
+ const roomCard=b.locator('#directory-rooms .directory-room-card').filter({has:b.getByRole('heading',{name:title,exact:true})});
+ const ask=roomCard.getByRole('button',{name:'Ask to follow',exact:true});
+ await ask.waitFor();
  const rowInDirectory=(await directoryRooms()).find(room=>room.roomId===trial.roomId);
- assert(rowInDirectory?.share&&!rowInDirectory.availability,'Home listing should be joinable');
+ assert(rowInDirectory&&!rowInDirectory.availability,'Live room should be listed');
  assert(!rowInDirectory.coverRevision,'Chat room should have no programme thumbnail');
- await join.click();
- await b.waitForSelector('#session-panel:not(.hidden)');
+ await ask.click();
+ await roomCard.getByLabel('Your nickname').fill('Chat journey guest');
+ await roomCard.getByRole('button',{name:'Send to the host',exact:true}).click();
+ await b.getByText('Waiting for the host.',{exact:true}).first().waitFor();
+ assert(await b.locator('#session-panel').isHidden(),'Guest waits outside the room for approval');
+ await host.locator('#room-join-requests').click();
+ const person=host.locator('#directory-requests article.join-request').filter({has:host.getByRole('heading',{name:'Chat journey guest',exact:true})});
+ await person.getByRole('button',{name:'Accept',exact:true}).click();
+ await host.locator('#se-tabs [data-tab=room]').click();
+ const enter=b.locator('#directory-pending').getByRole('button',{name:'Join room',exact:true});
+ await Promise.race([enter.waitFor(),b.waitForSelector('#session-panel:not(.hidden)')]);
+ if(await enter.isVisible())await enter.click();
  for(const page of pages)await ready(page,2);
- assert(!directoryActions.some(action=>['request','status'].includes(action)),'Listed guest made an approval request');
- checks.joinedFromHomeWithoutApprovalOrCapture=true;
+ assert(directoryActions.includes('request'),'Listed guest requested admission');
+ checks.joinedFromHomeAfterApprovalWithoutCapture=true;
 
  stage='exchange';
  const first='chat-room-fixture-first',reply='chat-room-fixture-reply';

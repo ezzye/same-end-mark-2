@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict';
 import {writeFile} from 'node:fs/promises';
 import {chromium} from 'playwright';
+import {build} from 'esbuild';
 import {createControlServer} from '../server.mjs';
 import {freshInvitation} from './fresh-invitation-browser.mjs';
 
@@ -31,6 +32,46 @@ try {
  const origin=`http://127.0.0.1:${server.server.address().port}`;
  const launch=process.env.PILOT_BROWSER?{executablePath:process.env.PILOT_BROWSER}:{channel:'chrome'};
  browser=await chromium.launch({...launch,args:['--allow-loopback-in-peer-connection','--disable-features=WebRtcHideLocalIpsWithMdns']});
+ at('isolated chat state regressions');
+ const fixture=await browser.newPage({viewport:{width:393,height:700},hasTouch:true,isMobile:true});
+ const bundle=await build({entryPoints:['src/chat-panel.ts'],bundle:true,format:'iife',globalName:'ChatTest',write:false});
+ await fixture.setContent(`<meta name="viewport" content="width=device-width, initial-scale=1"><style>body{margin:0} #room-composer{height:180px} #chat-log{height:80px;overflow:auto} #space{height:1600px} #chat-open{position:fixed;bottom:0;left:0} .chat-full #room-composer{position:fixed;top:0}</style><div id="room-composer"><ol id="chat-log"></ol><p id="chat-empty"></p><button id="chat-latest"></button><div id="chat-replying"><span id="chat-replying-text"></span><button id="chat-reply-cancel"></button></div><div id="chat-quick"></div><button id="chat-emoji"></button><div id="chat-emoji-picker" hidden></div><button id="chat-close"></button><input id="chat-text"></div><button id="chat-open"><span id="chat-unread"></span></button><div id="space"></div>`);
+ await fixture.addScriptTag({content:bundle.outputFiles[0].text});
+ await fixture.evaluate(()=>{
+  window.canReply=false;
+  window.panel=ChatTest.createChatPanel(document.querySelector('#room-composer'),{input:document.querySelector('#chat-text'),canReply:()=>window.canReply});
+  window.entries=[];window.panel.render(window.entries);
+  window.makeEntry=(id,text,extra={})=>({id,author:'a'.repeat(16),name:'Ama',text,role:'viewer',own:false,recipients:[],queued:[],accepted:[],...extra});
+ });
+ await fixture.evaluate(()=>window.scrollTo(0,900));
+ await fixture.evaluate(()=>{window.entries.push(window.makeEntry('1','first'));window.panel.render(window.entries)});
+ assert.equal(await fixture.locator('#chat-unread').textContent(),'1','The first message is counted when chat is offscreen');
+ assert.equal(await fixture.locator('#chat-unread').isHidden(),false);
+ await fixture.evaluate(()=>window.scrollTo(0,0));
+ assert(await fixture.locator('.chat-reply').isDisabled(),'Replies are unavailable without a peer');
+ await fixture.evaluate(()=>{window.canReply=true;window.panel.render(window.entries)});
+ assert(await fixture.locator('.chat-reply').isEnabled(),'Reply becomes available when a peer connects');
+ await fixture.locator('.chat-reply').focus();
+ await fixture.evaluate(()=>{window.entries.push(window.makeEntry('2','second'));window.panel.render(window.entries)});
+ assert(await fixture.locator('.chat-reply').first().evaluate(e=>e===document.activeElement),'A new message preserves keyboard focus');
+ await fixture.evaluate(()=>{window.entries.push(window.makeEntry('3','answer',{parent:{kind:'text',id:'1',author:'a'.repeat(16)}}));window.panel.render(window.entries)});
+ assert.match(await fixture.locator('.chat-quote').textContent(),/first/);
+ await fixture.evaluate(()=>{window.entries=window.entries.slice(1);window.panel.render(window.entries)});
+ assert.doesNotMatch(await fixture.locator('.chat-quote').textContent(),/first/,'Removing the parent removes its cached quote');
+ await fixture.locator('#chat-text').fill('abcd');
+ await fixture.locator('#chat-text').evaluate(e=>e.setSelectionRange(2,2));
+ await fixture.locator('#chat-quick [data-emoji="🔥"]').click();
+ await fixture.locator('#chat-quick [data-emoji="👍"]').click();
+ assert.equal(await fixture.locator('#chat-text').inputValue(),'ab🔥👍cd','Successive phone emoji stay at the caret');
+ await fixture.evaluate(()=>window.scrollTo(0,900));
+ await fixture.locator('#chat-open').click();
+ assert(await fixture.evaluate(()=>document.body.classList.contains('chat-full')));
+ await fixture.keyboard.press('Escape');
+ assert(!await fixture.evaluate(()=>document.body.classList.contains('chat-full')),'Escape closes full-screen chat');
+ await fixture.locator('#chat-open').click();
+ await fixture.setViewportSize({width:1000,height:700});
+ await fixture.waitForFunction(()=>!document.body.classList.contains('chat-full'),null,{timeout:5000});
+ await fixture.close();report.checks.chatStateRegressions=true;
  const newPage=async(options={})=>{
   const context=await browser.newContext({serviceWorkers:'block',locale:'en-GB',...options});
   const page=await context.newPage();page.setDefaultTimeout(timeout);pages.push(page);
@@ -158,6 +199,8 @@ try {
  report.checks.threePeople=true;
 
  at('the list follows new messages, and waits when someone reads back');
+ await host.bringToFront();
+ await host.locator('#chat-log').scrollIntoViewIfNeeded();
  for(let i=1;i<=22;i++){const text='Filler '+String(i).padStart(2,'0');await say(ben,text);await line(host,text).waitFor()}
  assert(await atEnd(host),'The list follows the newest message');
  const filled=await logState(host);assert(filled.full>filled.height+200,'A long chat scrolls inside the panel');

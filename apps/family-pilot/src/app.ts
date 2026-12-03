@@ -1256,7 +1256,8 @@ const videoFollowing=mediaAnchoring.owner('video'),audioFollowing=mediaAnchoring
 const composerScrollReserve=createComposerScrollReserve([$('chat-text'),$('chat-name')],$('room-rail'));
 createRoomComposerLayout($('room-composer'),{write:change=>directorScroll.write(change)});
 const chatStorage={getItem:(key:string)=>{try{return localStorage.getItem(key)}catch{return null}},setItem:(key:string,value:string)=>{try{localStorage.setItem(key,value)}catch{/* Recent emoji are a convenience. */}}};
-const chatPanel=createChatPanel($('room-composer'),{input:$<HTMLInputElement>('chat-text'),storage:chatStorage});
+const chatPanel=createChatPanel($('room-composer'),{input:$<HTMLInputElement>('chat-text'),storage:chatStorage,canReply:()=>!!role&&[...chatReady].some(id=>peers.has(id))});
+$('tab-home').addEventListener('click',()=>chatPanel.close());
 const clipStage=createClipCardStage({
  playback:$('clip-playback'),media:clipVideo,parking:$('clip-player-parking'),timeline:$('room-timeline'),
  jump:$<HTMLButtonElement>('stream-playing-jump'),target:selection=>timelineView.mediaTarget(selection),

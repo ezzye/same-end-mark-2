@@ -92,7 +92,7 @@ export function quickEmoji(recent:readonly string[],size=QUICK_EMOJI.length):str
 export type ChatPanelOptions={
  input:HTMLInputElement;
  /** False when a reply to this message could not be sent from here. */
- canReply?:(entry:FeedEntry)=>boolean;
+ canReply?:()=>boolean;
  storage?:Pick<Storage,'getItem'|'setItem'>;
 };
 export type ChatPanel={
@@ -100,11 +100,12 @@ export type ChatPanel={
  /** The message being replied to, if any, in the form the feed sends. */
  replyParent():ParentRef|undefined;
  clearReply():void;
+ close():void;
  reset():void;
 };
 
 const RECENT_KEY='same-end-chat-emoji';
-const idle:ChatPanel={render(){},replyParent:()=>undefined,clearReply(){},reset(){}};
+const idle:ChatPanel={render(){},replyParent:()=>undefined,clearReply(){},close(){},reset(){}};
 
 export function createChatPanel(root:HTMLElement|null,options:ChatPanelOptions):ChatPanel{
  const doc=root?.ownerDocument,view=doc?.defaultView;
@@ -121,7 +122,8 @@ export function createChatPanel(root:HTMLElement|null,options:ChatPanelOptions):
  };
  const rendered=new Map<FeedEntry,HTMLLIElement>();
  let hueOf=createHues();
- let replyTo:FeedEntry|undefined,follow=true,unseen=0,shown:readonly FeedEntry[]=[];
+ let replyTo:FeedEntry|undefined,follow=true,unseen=0,shown:readonly FeedEntry[]=[],initialised=false;
+ let replyAvailable=true;
  // A message can be held again as a new object once its signed copy arrives; it is still one message.
  const counted=new Set<string>();
  let recent:string[]=[];
@@ -130,8 +132,8 @@ export function createChatPanel(root:HTMLElement|null,options:ChatPanelOptions):
  const atEnd=()=>log.scrollHeight-log.scrollTop-log.clientHeight<48;
  const inView=()=>{
   if(body.classList.contains('chat-full'))return true;
-  const rect=root.getBoundingClientRect();
-  return rect.width>0&&rect.bottom>80&&rect.top<view.innerHeight-80;
+  const rect=log.getBoundingClientRect();
+  return !doc.hidden&&rect.width>0&&rect.bottom>0&&rect.bottom<=view.innerHeight;
  };
  const showUnseen=()=>{
   if(latest){latest.hidden=follow||!unseen;latest.textContent=unseen===1?'1 new message ↓':`${unseen} new messages ↓`}
@@ -164,7 +166,8 @@ export function createChatPanel(root:HTMLElement|null,options:ChatPanelOptions):
   input.value=next.value;
   input.dispatchEvent(new Event('input',{bubbles:true}));
   // A phone keyboard would cover the picker, so the field takes focus only where there is a real keyboard.
-  if(!view.matchMedia?.('(pointer:coarse)').matches){input.focus();input.setSelectionRange(next.caret,next.caret)}
+  input.setSelectionRange(next.caret,next.caret);
+  if(!view.matchMedia?.('(pointer:coarse)').matches)input.focus();
   recent=[emoji,...recent.filter(item=>item!==emoji)].slice(0,16);
   try{options.storage?.setItem(RECENT_KEY,JSON.stringify(recent))}catch{/* Private browsing may refuse. */}
   drawQuick();
@@ -183,7 +186,11 @@ export function createChatPanel(root:HTMLElement|null,options:ChatPanelOptions):
  };
  picker?.addEventListener('click',pick);
  emojiButton?.addEventListener('click',()=>showPicker(!!picker?.hidden));
- doc.addEventListener('keydown',event=>{if(event.key==='Escape'&&picker&&!picker.hidden){showPicker(false);emojiButton?.focus()}});
+ doc.addEventListener('keydown',event=>{
+  if(event.key!=='Escape')return;
+  if(picker&&!picker.hidden){event.preventDefault();showPicker(false);emojiButton?.focus()}
+  else if(body.classList.contains('chat-full')){event.preventDefault();full(false);if(open&&!open.hidden)open.focus();else input.focus()}
+ });
  doc.addEventListener('pointerdown',event=>{const target=event.target as Node|null;if(picker&&!picker.hidden&&target&&!picker.contains(target)&&!emojiButton?.contains(target))showPicker(false)});
  drawQuick();
 
@@ -200,10 +207,11 @@ export function createChatPanel(root:HTMLElement|null,options:ChatPanelOptions):
  };
  view.visualViewport?.addEventListener('resize',fit);view.visualViewport?.addEventListener('scroll',fit);
  const showOpen=()=>{if(open)open.hidden=body.classList.contains('chat-full')||inView()};
- open?.addEventListener('click',()=>full(true));
- close?.addEventListener('click',()=>{full(false);open?.focus()});
+ open?.addEventListener('click',()=>{full(true);close?.focus()});
+ close?.addEventListener('click',()=>{full(false);if(open&&!open.hidden)open.focus();else input.focus()});
  view.addEventListener('scroll',()=>{showOpen();if(follow&&unseen&&inView()){unseen=0;showUnseen()}},{passive:true});
- view.addEventListener('resize',showOpen,{passive:true});
+ doc.addEventListener('visibilitychange',()=>{if(follow&&unseen&&inView()){unseen=0;showUnseen()}});
+ view.addEventListener('resize',()=>{if(view.innerWidth>=920&&body.classList.contains('chat-full'))full(false);showOpen()},{passive:true});
 
  const message=(row:ChatRow):HTMLLIElement=>{
   const {entry}=row,item=make('li','chat-msg'),bubble=make('div','chat-bubble');
@@ -223,8 +231,9 @@ export function createChatPanel(root:HTMLElement|null,options:ChatPanelOptions):
   const text=make('p','chat-text',entry.text);if(emojiOnly(entry.text))text.classList.add('chat-big');
   const time=chatClock(at(entry)),foot=make('p','chat-foot');
   if(time){const stamp=make('time',undefined,time);const ms=at(entry);if(ms!==undefined)try{stamp.dateTime=new Date(ms).toISOString()}catch{/* Shown time is enough. */}foot.append(stamp)}
-  if(!room&&!entry.own&&entry.author&&(options.canReply?.(entry)??true)){
+  if(!room&&!entry.own&&entry.author){
    const reply=make('button','chat-reply','↩');reply.type='button';reply.title='Reply';reply.setAttribute('aria-label','Reply to '+name);
+   reply.disabled=!replyAvailable;
    reply.addEventListener('click',()=>{replyTo=entry;showReply();input.focus()});
    foot.append(reply);
   }
@@ -234,7 +243,10 @@ export function createChatPanel(root:HTMLElement|null,options:ChatPanelOptions):
  };
 
  const render=(entries:readonly FeedEntry[],count?:number)=>{
-  const wasFollowing=follow||!rendered.size,first=!counted.size;
+  const canReply=options.canReply?.()??true;
+  if(canReply!==replyAvailable){replyAvailable=canReply;for(const item of rendered.values()){const reply=item.querySelector<HTMLButtonElement>('.chat-reply');if(reply)reply.disabled=!canReply}}
+  const wasFollowing=follow||!rendered.size,first=!initialised;
+  initialised=true;
   const added=entries.filter(entry=>!counted.has(keyOf(entry)));for(const entry of added)counted.add(keyOf(entry));
   const fresh=added.filter(entry=>!entry.own).length,own=added.some(entry=>entry.own);
   // Rebuilt only when the conversation itself changed, so reading and selection are left alone.
@@ -242,11 +254,15 @@ export function createChatPanel(root:HTMLElement|null,options:ChatPanelOptions):
   if(!same){
    const items=chatRows(entries).map(row=>{
     let item=rendered.get(row.entry);
-    if(!item||item.dataset.lead!==String(row.lead)||item.dataset.quoted!==String(!!row.quote)){item=message(row);item.dataset.lead=String(row.lead);item.dataset.quoted=String(!!row.quote);rendered.set(row.entry,item)}
+    const quote=JSON.stringify(row.quote??null);
+    if(!item||item.dataset.lead!==String(row.lead)||item.dataset.quote!==quote){item=message(row);item.dataset.lead=String(row.lead);item.dataset.quote=quote;rendered.set(row.entry,item)}
     return item;
    });
    const kept=new Set(entries);for(const entry of rendered.keys())if(!kept.has(entry))rendered.delete(entry);
-   log.replaceChildren(...items);
+   // Preserve existing nodes and keyboard focus when new messages arrive.
+   let cursor=log.firstElementChild;
+   for(const item of items){if(item===cursor)cursor=cursor.nextElementSibling;else log.insertBefore(item,cursor)}
+   while(cursor){const next=cursor.nextElementSibling;cursor.remove();cursor=next}
    shown=[...entries];
    if(replyTo&&!kept.has(replyTo)){const key=keyOf(replyTo);replyTo=entries.find(entry=>keyOf(entry)===key);showReply()}
    if(wasFollowing||own)pin();else{boxHeight=log.clientHeight;fullHeight=log.scrollHeight}
@@ -262,6 +278,7 @@ export function createChatPanel(root:HTMLElement|null,options:ChatPanelOptions):
   render,
   replyParent:()=>replyTo?.author?{kind:'text',id:replyTo.id,author:replyTo.author}:undefined,
   clearReply,
-  reset(){rendered.clear();counted.clear();hueOf=createHues();shown=[];unseen=0;follow=true;clearReply();log.replaceChildren();if(empty)empty.hidden=false;showPicker(false);if(body.classList.contains('chat-full'))full(false);showUnseen()},
+  close(){if(body.classList.contains('chat-full'))full(false)},
+  reset(){rendered.clear();counted.clear();hueOf=createHues();shown=[];initialised=false;unseen=0;follow=true;clearReply();log.replaceChildren();if(empty)empty.hidden=false;showPicker(false);if(body.classList.contains('chat-full'))full(false);showUnseen()},
  };
 }
