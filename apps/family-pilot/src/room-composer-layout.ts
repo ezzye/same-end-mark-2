@@ -31,7 +31,7 @@ export function isPersistentComposerControl(container:HTMLElement,target:Element
  * its clipped active control through the caller's scroll owner, without moving
  * focus or selection. Each kind of work has one bounded animation frame.
  */
-export function createRoomComposerLayout(composer:HTMLElement,options:{write?:(change:()=>void)=>void}={}):{update():void;dispose():void} {
+export function createRoomComposerLayout(composer:HTMLElement,options:{write?:(change:()=>void)=>void;readableBottom?:(field:HTMLElement)=>number}={}):{update():void;dispose():void} {
   const doc=composer.ownerDocument,view=doc?.defaultView,score=doc?.getElementById?.('scoreboard'),controls=doc?.getElementById?.('stream-primary-controls');
   const property='--composer-sticky-top',saved=composer.style.getPropertyValue(property),priority=composer.style.getPropertyPriority(property);
   let pending:number|undefined,revealFrame:number|undefined,disposed=false,last:string|undefined;
@@ -74,8 +74,14 @@ export function createRoomComposerLayout(composer:HTMLElement,options:{write?:(c
       revealFrame=undefined;const intent=resized;resized=undefined;
       if(!intent||disposed||registeredLayouts.get(composer)!==update||doc.activeElement!==intent.target||!composer.contains(intent.target)||intent.target.isConnected===false||Math.abs((view.scrollX||0)-intent.x)>=1||Math.abs((view.scrollY||0)-intent.y)>=1)return;
       update();
-      const visual=view.visualViewport,top=Math.max(visual?.offsetTop||0,Number.parseFloat(view.getComputedStyle(composer).top)||0),bottom=(visual?.offsetTop||0)+(visual?.height||view.innerHeight),left=visual?.offsetLeft||0,right=left+(visual?.width||view.innerWidth);
-      const field=intent.target.getBoundingClientRect();
+      const visual=view.visualViewport,style=view.getComputedStyle(composer);
+      const top=Math.max(visual?.offsetTop||0,Number.parseFloat(style.top)||0);
+      const visualBottom=(visual?.offsetTop||0)+(visual?.height||view.innerHeight);
+      // The inline editor shares the screen with the bottom tabs. The full-screen sheet covers them.
+      const bottom=style.position==='static'?(options.readableBottom?.(intent.target)??visualBottom):visualBottom;
+      const left=visual?.offsetLeft||0,right=left+(visual?.width||view.innerWidth);
+      const entry=intent.target.closest?.('.chat-entry')??intent.target;
+      const field=entry.getBoundingClientRect();
       if(!(field.width>0&&field.height>0&&bottom>top&&right>left)||field.top>=top&&field.bottom<=bottom&&field.left>=left&&field.right<=right)return;
       const group=composer.getBoundingClientRect(),target=group.height<=bottom-top&&group.width<=right-left?group:field;
       const y=target.top<top?target.top-top:target.bottom>bottom?target.bottom-bottom:0,x=target.left<left?target.left-left:target.right>right?target.right-right:0;

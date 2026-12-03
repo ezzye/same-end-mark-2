@@ -82,6 +82,18 @@ test('a keyboard viewport resize uses its visible bounds, while an already visib
  const visible=resizeFixture({flowTop:700,fieldOffset:10});visible.view.dispatchEvent(new Event('resize'));visible.flush();assert.equal(visible.scrolls.length,0);visible.layout.dispose();
 });
 
+test('a focused inline message row clears the bottom navigation after a keyboard resize',()=>{
+ const f=resizeFixture({flowTop:200,height:620,fieldOffset:160});
+ f.layout.dispose();
+ f.view.getComputedStyle=()=>({position:'static',top:'auto'});
+ f.field.closest=()=>({getBoundingClientRect(){const r=f.field.getBoundingClientRect();return {...r,bottom:r.bottom+16,height:r.height+16}}});
+ f.layout=createRoomComposerLayout(f.composer,{readableBottom:()=>375});
+ f.visual.height=435;f.visual.dispatchEvent(new Event('resize'));f.flush();
+ assert.deepEqual(f.scrolls,[{left:0,top:45,behavior:'instant'}]);
+ assert.equal(f.doc.activeElement,f.field);
+ f.layout.dispose();
+});
+
 test('intervening user navigation, focus, position changes and disposal cancel the resize reveal',()=>{
  for(const event of ['wheel','touchmove','pointerdown','keydown','focusin','focusout']){const f=resizeFixture();f.view.dispatchEvent(new Event('resize'));f.view.dispatchEvent(new Event(event));f.flush();assert.equal(f.scrolls.length,0,event);f.layout.dispose()}
  for(const change of [f=>{f.doc.activeElement=null},f=>{f.view.scrollY=20},f=>{f.layout.dispose()}]){const f=resizeFixture();f.view.dispatchEvent(new Event('resize'));change(f);f.flush();assert.equal(f.scrolls.length,0);f.layout.dispose()}
