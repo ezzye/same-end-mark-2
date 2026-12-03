@@ -1254,7 +1254,10 @@ function requestTimelineClip(id:string,action:'get'|'play'|'skip',presentation?:
 const mediaAnchoring=createMediaAnchoring($('session-panel'));
 const videoFollowing=mediaAnchoring.owner('video'),audioFollowing=mediaAnchoring.owner('audio'),automaticFollowing=mediaAnchoring.automatic('automatic');
 const composerScrollReserve=createComposerScrollReserve([$('chat-text'),$('chat-name')],$('room-rail'));
-createRoomComposerLayout($('room-composer'),{write:change=>directorScroll.write(change)});
+createRoomComposerLayout($('room-composer'),{
+ write:change=>directorScroll.write(change),
+ readableBottom:field=>readableViewport($('room-composer'),false,field).bottom,
+});
 const chatStorage={getItem:(key:string)=>{try{return localStorage.getItem(key)}catch{return null}},setItem:(key:string,value:string)=>{try{localStorage.setItem(key,value)}catch{/* Recent emoji are a convenience. */}}};
 const chatPanel=createChatPanel($('room-composer'),{input:$<HTMLInputElement>('chat-text'),storage:chatStorage,canReply:()=>!!role&&[...chatReady].some(id=>peers.has(id))});
 $('tab-home').addEventListener('click',()=>chatPanel.close());

@@ -38,3 +38,9 @@ Taking plain chat out of the feed is a separate decision. It changes paging ([AD
 
 - `checks/chat-panel.test.mjs`: grouping, quoting, emoji detection and insertion, colours, the quick row, the emoji set, behaviour without a real page, and the page markup.
 - `checks/chat-panel-browser.mjs`: a host on a desktop, a guest on a phone and a second guest on a desktop, through the ordinary controls on local loopback.
+
+### Sending with the keyboard open, 3 December 2026
+
+On Android Chrome the page asks the browser to resize the layout when the keyboard opens. The inline composer also uses the readable space above the fixed navigation when it brings a focused input and its Send button into view. Full-screen chat has its own viewport sizing.
+
+In a private local test room on a physical Pixel 10 Pro XL, a native tap sent a reply on the previous release. Its automated click timed out with the keyboard open. With this change, three successive keyboard-open taps each delivered exactly one message to the other browser and cleared the draft. The ordinary automated click also succeeded. A separate WebKit 26 phone-layout check verified that the bottom People tab no longer covered Send at a viewport height of 435 pixels. That check used macOS WebKit emulation.
