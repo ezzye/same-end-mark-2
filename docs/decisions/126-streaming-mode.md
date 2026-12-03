@@ -169,6 +169,16 @@ The revised policy uses a sender’s completed upload and another participant’
 
 The sender’s observation alone is insufficient. A recipient can cancel after the sender transmits all pieces and before local verification completes. Partial, resumed and legacy transfers can still serve media. They contribute to the measured rate only when the two clients report a fully completed transfer. Access, signed media verification and ordinary fallback continue to use their existing checks.
 
+When the first source offer goes to an unmeasured slow viewer, other viewers can still be waiting for their first media. During the initial reservation window the source can return to ordinary offers while that viewer remains the sole candidate. The window ends when another candidate becomes ready, verification demonstrates sufficient forwarding, or the bounded startup interval expires.
+
+### Keeping room links when an object offer expires
+
+In a 200-second encoded-video comparison, moving the strong viewer to another position exposed a later failure. The deployed build had zero stalled viewer-seconds, the original first-copy candidate had 80 and the measured-relay version had 12. The host lost three of four otherwise healthy connections and kept a 300 kbit/s link. Another run kept the fast link and playback continued. Both runs show why the outcome depends on which connection survives.
+
+A browser trace on unchanged application bytes recorded three host-initiated closures while ICE, WebRTC and SCTP were still connected. Each serving slot reported `send no longer current` while finishing the object. Delaying the second automatic clip by 18 seconds moved its appearance from second 161 to second 179 and the source-link loss from second 162 to second 180. A paired-engine regression reproduced the same error when an updated signed page withdrew the grant for a queued object write. Rechecking the grant correctly stopped that payload. Treating the obsolete transfer as a failure of the shared peer connection then cut off later live media and chat.
+
+The sender now discards the withdrawn payload and finishes that slot with its ordered FIN and acknowledgment. It can deliver the next authorized object on the same connection and cannot credit an incomplete upload as verified forwarding. The existing deadline handles a peer that fails to finish the transfer. A genuine connection or protocol error still follows the transport error path.
+
 ## Changed by ADR-127
 
 1 December 2026. [ADR-127](127-private-by-default.md) replaces "no limit on the number of people in a streaming room" with four device slots in a private room and eight in an unlocked one. It also keeps automatic copies of posts' video waiting while a live picture is running, including for a viewer whose picture is too slow or out of sight (`posts.holdAutomaticVideoWhileLive`). The measurements above were made before that setting existed.
