@@ -1,7 +1,7 @@
 // A receiver can measure how long its verified download took. The supplier independently sees
 // the full object leave its live serving slot. Only matching observations inform the next first copy.
 const MAX_PEERS=256, MAX_PAIRS=512, MAX_ELAPSED_MS=60_000;
-type Observation={supplier:string;receiver:string;at:number;upload?:number;download?:number};
+type Observation={supplier:string;receiver:string;at:number;upload?:number;download?:number;retired?:boolean};
 type Rate={value:number;at:number};
 
 export function createRelayDelivery(now:()=>number,fragmentMs:number){
@@ -24,7 +24,7 @@ export function createRelayDelivery(now:()=>number,fragmentMs:number){
         if(observations.size>=MAX_PAIRS)return;
         pair={supplier,receiver,at:t};observations.set(key,pair);
       }
-      if(pair[side]!==undefined||t-pair.at>=lifetime)return;
+      if(pair.retired||pair[side]!==undefined||t-pair.at>=lifetime)return;
       pair[side]=elapsed;
       if(pair.upload===undefined||pair.download===undefined)return;
       const sample=Math.min(2*Math.max(1,others),durationMs/Math.max(pair.upload,pair.download)),previous=estimate(supplier);
@@ -39,7 +39,8 @@ export function createRelayDelivery(now:()=>number,fragmentMs:number){
     },
     forget(peer:string){
       rates.delete(peer);
-      for(const [key,pair] of observations)if(pair.supplier===peer||pair.receiver===peer)observations.delete(key);
+      // Keep the deduplication key while the signed fragment can still be replayed.
+      for(const pair of observations.values())if(pair.supplier===peer||pair.receiver===peer)pair.retired=true;
     },
     reset(){observations.clear();rates.clear();},
   };

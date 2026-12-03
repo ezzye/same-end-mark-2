@@ -39,7 +39,7 @@ type ProbeTarget={part:ObjectDescriptor;peer?:string};
 /** Sent by the sharer with a first copy: this fragment is being kept for you, take it now (first-copy.ts). */
 const FIRST_COPY='edge-stream/first-copy';
 const FIRST_COPY_READY='edge-stream/first-copy-ready';
-const RELAY_UPLOAD='edge-stream/relay-upload';
+const RELAY_UPLOAD='edge-stream/relay-upload',RELAY_DOWNLOAD='edge-stream/relay-download';
 const INFO_HASH=/^[0-9a-f]{40}$/,EPOCH_ID=/^[A-Za-z0-9_-]{43}$/;
 
 /** A signed sliding head travels over existing admitted RTC links. Old clients keep their normal room feed. */
@@ -127,17 +127,24 @@ export function createEdgeStreamRoom(o:Options){
     const until=(report?.until??-Infinity)+(initCredit?.used?config.firstCopy.waitMs:0);
     return {id,spreads:(o.forwards?.(id)??true)&&until>clock(),initCredit};
   });
-  function canTakeFirstCopy(){
+  function activeReceiver(){
     const state=sink?.snapshot();
-    return config.firstCopy.enabled&&fresh()&&o.forward()&&(o.firstCopyVisible?.()??true)&&!!state&&
+    return config.firstCopy.enabled&&fresh()&&(o.firstCopyVisible?.()??true)&&!!state&&
       !failedDecoder&&!state.away&&!state.pausedByUser&&network.state()==='normal';
   }
+  const canTakeFirstCopy=()=>o.forward()&&activeReceiver();
   function reportReadiness(d?:ObjectDescriptor,received?:{supplier:string;elapsedMs:number}){
     if(o.privateKey||!config.firstCopy.enabled)return;
-    const ready=canTakeFirstCopy();
-    if((ready&&!d)||(!ready&&!announcedReady))return;
+    const active=activeReceiver(),ready=active&&o.forward();
+    const receiptOnly=active&&!ready&&d&&received;
+    if((ready&&!d)||(!ready&&!announcedReady&&!receiptOnly))return;
     const host=links().find(o.isHost);
     if(!host||!compact(host))return;
+    // A viewer may verify a relay's delivery while choosing never to serve the picture.
+    if(receiptOnly){
+      engine.sendLiveHead?.(host,{capability:RELAY_DOWNLOAD,epochId:epoch,sequence:d.sequence,infoHash:d.infoHash,...received});
+      if(!announcedReady)return;
+    }
     if(engine.sendLiveHead?.(host,{capability:FIRST_COPY_READY,epochId:epoch,ready,
       ...(ready&&d?{sequence:d.sequence,infoHash:d.infoHash,...received}:{})}))announcedReady=ready;
   }
@@ -150,21 +157,23 @@ export function createEdgeStreamRoom(o:Options){
     const neighbours=links();
     if(typeof supplier!=='string'||typeof receiver!=='string'||supplier===receiver||
        !neighbours.includes(supplier)||!neighbours.includes(receiver)||!compact(supplier)||!compact(receiver)||
-       !(o.forwards?.(supplier)??true)||(available.get(supplier)?.until??-Infinity)<=clock())return;
+       !(o.forwards?.(supplier)??true)||available.get(supplier)?.until===-Infinity)return;
     firstCopies?.observeRelay(side,d.infoHash,supplier,receiver,elapsed,d.durationMs,peers.size-1);
   }
-  function noteUpload(supplier:string,m:Record<string,unknown>){
+  function noteTransfer(peer:string,m:Record<string,unknown>){
     if(!firstCopies||!config.firstCopy.enabled||!fresh()||m.epochId!==epoch||typeof m.infoHash!=='string')return;
     const d=known.get(m.infoHash),latest=head?.objects.at(-1)?.sequence??0;
     if(!d||d.kind!=='media'||m.sequence!==d.sequence||d.sequence<latest-3)return;
-    observeRelay('upload',d,supplier,m.receiver,m.elapsedMs);
+    if(m.capability===RELAY_UPLOAD)observeRelay('upload',d,peer,m.receiver,m.elapsedMs);
+    else observeRelay('download',d,m.supplier,peer,m.elapsedMs);
   }
   function noteReadiness(peer:string,m:Record<string,unknown>){
     if(!firstCopies||!config.firstCopy.enabled||!fresh()||!compact(peer)||m.epochId!==epoch)return;
     const previous=available.get(peer);
     if(m.ready===false){
-      if(previous&&previous.until!==-Infinity){
-        previous.until=-Infinity;
+      if(previous?.until!==-Infinity){
+        if(previous)previous.until=-Infinity;
+        else available.set(peer,{sequence:-1,until:-Infinity});
         firstCopies.forget(peer);
         settleFirstCopies();
       }
@@ -176,11 +185,13 @@ export function createEdgeStreamRoom(o:Options){
     if(d.kind==='init'){
       if(d!==init||d.sequence!==0||latest>1||!adverts.has(peer,d.infoHash)||initCreditSeen.has(peer)||initCreditSeen.size>=256)return;
       initCreditSeen.add(peer);
-      if(!previous)available.set(peer,{sequence:0,until:clock()+fragmentMs+Math.min(config.firstCopy.waitMs,1000),initCredit:{used:false}});
+      if(!previous||previous.sequence<0)available.set(peer,{sequence:0,until:clock()+fragmentMs+Math.min(config.firstCopy.waitMs,1000),initCredit:{used:false}});
       return;
     }
-    if(d.sequence<latest-3||d.sequence<=(previous?.sequence??0))return;
+    if(d.sequence<latest-3)return;
     if(typeof m.supplier==='string')observeRelay('download',d,m.supplier,peer,m.elapsedMs);
+    // Reordered transfer receipts can match independently. Only new progress renews readiness.
+    if(d.sequence<=(previous?.sequence??0))return;
     available.set(peer,{sequence:d.sequence,until:clock()+3*fragmentMs+Math.min(config.firstCopy.waitMs,3000)});
   }
   function keepFor(peer:string,d:ObjectDescriptor){
@@ -599,7 +610,7 @@ export function createEdgeStreamRoom(o:Options){
     if(m.op==='LIVE_HEAD'){
       const h=m.head as Record<string,unknown>;
       if(typeof h?.capability==='string'&&h.capability.startsWith('edge-stream/window-')){if(compact(id))void relay.control(id,h);return;}
-      if(h?.capability===RELAY_UPLOAD){noteUpload(id,h);return;}
+      if(h?.capability===RELAY_UPLOAD||h?.capability===RELAY_DOWNLOAD){noteTransfer(id,h);return;}
       if(h?.capability===FIRST_COPY_READY){noteReadiness(id,h);return;}
       if(h?.capability===FIRST_COPY){noteKeptForMe(id,h);return;}
       void accept(id,m.head);return;

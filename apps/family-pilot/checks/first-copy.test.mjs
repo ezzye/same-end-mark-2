@@ -164,5 +164,11 @@ test('matched observations expire and a repeated, partial or mismatched claim ca
   note('upload','late','a','b',150);k.pass(12000);note('download','late','a','b',150);
   assert.equal(k.c.snapshot().relayCapacity.a,undefined);
   note('upload','withdraw','a','b',120);k.c.forget('b');note('download','withdraw','a','b',140);
+  note('upload','withdraw','a','b',120);
   assert.equal(k.c.snapshot().relayCapacity.a,undefined);
+  note('upload','new-copy','a','b',120);note('download','new-copy','a','b',140);
+  assert(k.c.snapshot().relayCapacity.a>=3);
+  k.c.forget('a');
+  note('download','new-copy','a','b',140);note('upload','new-copy','a','b',120);
+  assert.equal(k.c.snapshot().relayCapacity.a,undefined,'withdrawal fences both halves of a completed transfer');
 });

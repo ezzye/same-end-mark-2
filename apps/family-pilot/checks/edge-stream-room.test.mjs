@@ -1036,3 +1036,65 @@ test('a validated receiver report needs the matching current supplier upload bef
     await until(()=>host.room.snapshot().firstCopies.relayCapacity[supplier]===undefined);
   }finally{f.close();}
 });
+
+test('a visible receive-only viewer corroborates a relay upload without becoming eligible to seed',async()=>{
+ const f=await fixture();try{
+  const {host,publish,keptFor}=await meshFixture(f,['relay','leaf'],{leaf:{forward:false}});
+  await until(()=>f.heads.some(h=>h.head.capability===FIRST_COPY_READY&&h.head.sequence===0));
+  await publish(1);
+  const receipt=f.heads.find(h=>h.from==='leaf'&&h.head.capability==='edge-stream/relay-download');
+  assert(receipt);assert.equal(receipt.head.supplier,'relay');
+  assert.equal(receipt.head.ready,undefined);
+  assert(f.deliveries.some(([to,from,n])=>to==='leaf'&&from==='relay'&&n===1));
+  f.nodes.get('relay').state.uploaded('leaf',receipt.head.infoHash,250);
+  await until(()=>host.room.snapshot().firstCopies.relayCapacity.relay>=1);
+  const leaf=f.nodes.get('leaf');
+  leaf.state.hidden=true;await publish(2);
+  assert.deepEqual(keptFor(2),['relay']);
+  assert(!f.heads.some(h=>h.from==='leaf'&&h.head.capability===FIRST_COPY_READY&&h.head.ready));
+  assert(!f.heads.some(h=>h.from==='leaf'&&h.head.capability==='edge-stream/relay-download'&&h.head.sequence===2));
+ }finally{f.close()}
+});
+
+test('a reordered verified delivery can match its supplier after later media refreshed the recipient',async()=>{
+ const f=await fixture();try{
+  const {host,publish}=await meshFixture(f,['a','b','c']);
+  let held;
+  for(const [peer,n] of f.nodes){
+   if(peer==='host')continue;
+   const send=n.engine.sendLiveHead;
+   n.engine.sendLiveHead=(to,h)=>{
+    if(!held&&to==='host'&&h.capability===FIRST_COPY_READY&&h.supplier&&h.sequence===1){
+     held={peer,head:h,release:()=>send(to,h)};return true;
+    }
+    return send(to,h);
+   };
+  }
+  await until(()=>f.heads.some(h=>h.head.capability===FIRST_COPY_READY&&h.head.sequence===0));
+  await publish(1);assert(held);
+  await publish(2);
+  assert(f.heads.some(h=>h.from===held.peer&&h.head.capability===FIRST_COPY_READY&&h.head.sequence===2));
+  const supplier=held.head.supplier;
+  f.nodes.get(supplier).state.uploaded(held.peer,held.head.infoHash,250);
+  assert.equal(host.room.snapshot().firstCopies.relayCapacity[supplier],undefined);
+  held.release();await until(()=>host.room.snapshot().firstCopies.relayCapacity[supplier]>=2);
+  const before=host.room.snapshot().firstCopies.relayCapacity[supplier];
+  held.release();await sleep(10);
+  assert.equal(host.room.snapshot().firstCopies.relayCapacity[supplier],before);
+ }finally{f.close()}
+});
+
+test('a matched transfer during expired readiness cannot admit its supplier to the next reservation',async()=>{
+ const f=await fixture();try{
+  const {host,publish,keptFor}=await meshFixture(f,['a','b','c']);
+  await until(()=>f.heads.some(h=>h.head.capability===FIRST_COPY_READY&&h.head.sequence===0));
+  await publish(1);
+  const receipt=f.heads.find(h=>h.head.capability===FIRST_COPY_READY&&h.head.supplier);
+  assert(receipt);const supplier=receipt.head.supplier;
+  // Readiness expires after nine seconds. Paired transfer reports remain fresh for twelve.
+  host.state.now=performance.now()+9500;
+  f.nodes.get(supplier).state.uploaded(receipt.from,receipt.head.infoHash,250);
+  await until(()=>host.room.snapshot().firstCopies.relayCapacity[supplier]>=2);
+  await publish(2);assert.deepEqual(keptFor(2),[],'only an independent current readiness report can admit a seed');
+ }finally{f.close()}
+});
