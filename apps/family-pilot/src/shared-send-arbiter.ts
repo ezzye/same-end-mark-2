@@ -36,6 +36,12 @@ export interface SharedSendArbiter {
   close(): void;
 }
 
+export class SenderWriteStale extends Error {
+  constructor() {
+    super('send no longer current');
+    this.name = 'SenderWriteStale';
+  }
+}
 export class SenderQueueTimeout extends Error {
   constructor() {
     super('sender queue timed out');
@@ -103,7 +109,7 @@ export function createSharedSendArbiter(): SharedSendArbiter {
       let current = false;
       try { current = isCurrent(entry, job); } catch { /* Fail closed. */ }
       if (!current || Date.now() >= job.deadline) {
-        rejectJob(entry, job, current ? new SenderQueueTimeout() : Error('send no longer current'));
+        rejectJob(entry, job, current ? new SenderQueueTimeout() : new SenderWriteStale());
       }
     }
   }
@@ -163,7 +169,7 @@ export function createSharedSendArbiter(): SharedSendArbiter {
       const job = entry.queue[0];
       remove(entry, job);
       try {
-        if (!isCurrent(entry, job)) throw Error('send no longer current');
+        if (!isCurrent(entry, job)) throw new SenderWriteStale();
         sendNative(entry.channel, job.payload);
         entry.lastNative += job.bytes;
         lastPeer.set(turn, entry.peer);
