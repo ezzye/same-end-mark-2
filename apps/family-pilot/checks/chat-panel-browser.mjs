@@ -128,6 +128,24 @@ try {
  assert.match(await fromAma.locator('time').textContent(),/^\d{2}:\d{2}$/);
  report.checks.nicknamesBothWays=true;
 
+ at('the inline Send control remains reachable in a phone keyboard-sized viewport');
+ const viewportPolicy=await ama.locator('meta[name="viewport"]').getAttribute('content');
+ assert(viewportPolicy.split(',').some(value=>value.trim()==='interactive-widget=resizes-content'));
+ const draft='Sent from the smaller phone viewport',input=ama.locator('#chat-text'),send=ama.locator('#chat-send');
+ await input.fill(draft);
+ await ama.setViewportSize({width:393,height:435});
+ await ama.waitForFunction(()=>{
+  const button=document.querySelector('#chat-send'),r=button.getBoundingClientRect();
+  return r.top>=0&&r.bottom<=innerHeight&&document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)===button;
+ },null,{timeout:5000});
+ assert(await input.evaluate(e=>e===document.activeElement),'Resizing preserves the editing field');
+ assert.equal(await input.inputValue(),draft);
+ await send.tap();
+ await line(host,draft).waitFor();
+ assert.equal(await input.inputValue(),'');
+ await ama.setViewportSize(phone.viewport);
+ report.checks.keyboardSizedViewport=true;
+
  at('text that looks like markup stays text');
  await say(ama,'<img src=x onerror=window.__chatInjected=1>');
  await line(host,'<img src=x').waitFor();
