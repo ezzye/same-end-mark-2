@@ -20,7 +20,7 @@ type Copy={sequence:number;to:string;tried:Set<string>;offeredAt:number;released
   /** When each neighbour said they held it. */
   held:Map<string,number>;
   /** Other neighbours who pass the stream on, and so will say when they hold it. */
-  watchers:number;failed:boolean};
+  watchers:number;failed:boolean;urgentOffer?:string};
 
 const LEAST=0.05,WEIGHT=0.3,MAX_WAITING=64;
 
@@ -67,13 +67,12 @@ export function createFirstCopies(o:{settings:FirstCopySettings;fragmentMs:numbe
   return {
     /** A new fragment. Returns the neighbour to tell first, or nothing: then tell everyone, as before. */
     begin(hash:string,sequence:number,neighbours:readonly FirstCopyNeighbour[],others:number):string|undefined{
-      if(!settings.enabled||copies.has(hash))return undefined;
+      if(!settings.enabled||copies.has(hash)||copies.size>=MAX_WAITING)return undefined;
       const to=choose(sequence,neighbours,others,new Set());
       if(!to)return undefined;
       started++;give(to);
       copies.set(hash,{sequence,to,tried:new Set([to]),offeredAt:now(),held:new Map(),failed:false,
         watchers:neighbours.filter(n=>n.spreads&&n.id!==to).length});
-      while(copies.size>MAX_WAITING)copies.delete(copies.keys().next().value!);
       return to;
     },
     /** A neighbour says they hold the fragment. True the first time anyone does: now tell everyone else. */
@@ -90,12 +89,21 @@ export function createFirstCopies(o:{settings:FirstCopySettings;fragmentMs:numbe
       const copy=copies.get(hash);
       return copy&&copy.releasedAt===undefined?copy.to:undefined;
     },
+    /** Let one stalled neighbour discover the source while the first transfer still has a chance to finish. */
+    offerUrgent(hash:string,peer:string):boolean{
+      const copy=copies.get(hash);
+      if(!copy||copy.releasedAt!==undefined||copy.to===peer||copy.urgentOffer)return false;
+      copy.urgentOffer=peer;
+      return true;
+    },
     /** Call about once a second. Returns the first copies that have waited too long and what to do about each. */
     due(neighbours:readonly FirstCopyNeighbour[],others:number):FirstCopyStep[]{
       const steps:FirstCopyStep[]=[],t=now();
       for(const [hash,copy] of copies){
-        if(copy.releasedAt===undefined&&t-copy.offeredAt>=settings.waitMs){
-          score(copy.to,0);copy.failed=true;
+        const available=neighbours.some(n=>n.id===copy.to&&n.spreads);
+        if(copy.releasedAt===undefined&&(!available||t-copy.offeredAt>=settings.waitMs)){
+          if(available)score(copy.to,0);
+          copy.failed=true;
           const next=copy.tried.size<settings.tries?choose(copy.sequence,neighbours,others,copy.tried):undefined;
           if(next){
             offeredAgain++;give(next);
@@ -104,7 +112,7 @@ export function createFirstCopies(o:{settings:FirstCopySettings;fragmentMs:numbe
             steps.push({hash,to:next});
           }else{gaveUp++;copy.releasedAt=t;steps.push({hash});}
         }
-        if(copy.releasedAt!==undefined&&t-copy.releasedAt>=settings.judgeMs){judge(copy);copies.delete(hash);}
+        if(copy.releasedAt!==undefined&&t-copy.releasedAt>=settings.judgeMs){if(available)judge(copy);copies.delete(hash);}
       }
       return steps;
     },
@@ -116,6 +124,6 @@ export function createFirstCopies(o:{settings:FirstCopySettings;fragmentMs:numbe
     drop(hash:string){copies.delete(hash);},
     /** A new stream. What was learnt about each neighbour is kept. */
     reset(){copies.clear();},
-    snapshot(){return {started,offeredAgain,gaveUp,waiting:copies.size,capacity:Object.fromEntries([...capacity].map(([id,c])=>[id,Math.round(c*100)/100]))};},
+    snapshot(){return {started,offeredAgain,gaveUp,waiting:[...copies.values()].filter(c=>c.releasedAt===undefined).length,capacity:Object.fromEntries([...capacity].map(([id,c])=>[id,Math.round(c*100)/100]))};},
   };
 }

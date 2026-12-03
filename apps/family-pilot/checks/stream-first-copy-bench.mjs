@@ -21,6 +21,7 @@ import { createServer } from 'node:http';
 import { existsSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
 import { chromium } from 'playwright';
 
@@ -118,7 +119,8 @@ async function start({ id, publicKey, person, firstCopy, trial, startSeconds }) 
     source = host ? await Stream.createSourceIdentity() : undefined;
   const forward = () => host || person.forward;
   const config = Stream.readStreamingConfig();
-  if (firstCopy !== undefined && config.firstCopy) Object.assign(config.firstCopy, firstCopy ? trial : {}, { enabled: firstCopy });
+  if (firstCopy === false && config.firstCopy) config.firstCopy.enabled = false;
+  if (firstCopy === true && config.firstCopy) Object.assign(config.firstCopy, trial);
   const arrived = [],
     supplied = [];
   // The player: it starts with enough in hand, plays in real time, and stalls when it runs out.
@@ -217,7 +219,7 @@ async function start({ id, publicKey, person, firstCopy, trial, startSeconds }) 
     finish() {
       advance();
       player.frozen = true;
-      return { player, arrived, supplied, sent: window.__uplink.sent, firstCopies: room.snapshot().firstCopies ?? null, rejected: engine.stats().integrityRejected ?? 0 };
+      return { player, arrived, supplied, sent: window.__uplink.sent, configuredFirstCopy: config.firstCopy?.enabled ?? false, firstCopies: room.snapshot().firstCopies ?? null, rejected: engine.stats().integrityRejected ?? 0 };
     },
   });
   return source?.publicKey;
@@ -349,8 +351,11 @@ export async function runRoom({ name, room, arm, origin, script, seconds, trial 
     const sent = Object.values(copies);
     result.sharer = {
       megabytesSent: figures.sharer.sent / 1e6,
-      // How many times, on average, a fragment left the sharer. One is the least there can be.
+      // Successful uncached fetches attributed to this source, divided by all published media fragments.
       copiesPerFragment: sent.reduce((a, b) => a + b, 0) / fragments,
+      fragmentsWithCompletedHostFetch: sent.length,
+      fragmentsPublished: fragments,
+      configuredFirstCopy: figures.sharer.configuredFirstCopy,
       firstCopies: figures.sharer.firstCopies,
     };
   } catch (error) {
@@ -365,7 +370,7 @@ export async function runRoom({ name, room, arm, origin, script, seconds, trial 
 function summarise(result) {
   const stayed = Object.values(result.viewers).filter((v) => !v.left);
   const worst = (pick) => (stayed.length ? Math.max(...stayed.map(pick)) : null);
-  result.summary = result.failure
+  result.summary = result.failure || result.errors.length || !stayed.length || Object.values(result.viewers).some(v => v.rejected > 0)
     ? { failed: true }
     : {
         everyonePlayed: stayed.every((v) => v.played),
@@ -416,7 +421,11 @@ export function report(results, arms) {
     const on = rows.on;
     for (const base of arms.filter((a) => a !== 'on')) {
       const b = rows[base];
-      if (!on || !b) continue;
+      if (!arms.includes('on')) continue;
+      if (!on || !b || results.some(r => r.room === room && [base, 'on'].includes(r.arm) && r.summary.failed)) {
+        verdicts.push({ room, against: base, verdict: 'inconclusive' });
+        continue;
+      }
       // Worse means a viewer loses picture they had: fewer clean runs, or over two seconds more stalled.
       const worse = on.clean / on.runs < b.clean / b.runs || on.stalled > b.stalled + 2 || on.played / on.runs < b.played / b.runs;
       const better = !worse && (on.clean / on.runs > b.clean / b.runs || on.stalled < b.stalled - 2 || on.copies < b.copies - 0.15);
@@ -426,7 +435,7 @@ export function report(results, arms) {
   return { table: lines.join('\n'), verdicts };
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   assert(executablePath, 'Set PILOT_BROWSER to a Chrome');
   const previousDir = arg('previous', ''),
     out = arg('out', ''),
@@ -454,8 +463,9 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     results = [];
   for (let n = 0; n < repeat; n++)
     for (const name of chosen)
-      for (const arm of arms) {
+      for (const arm of [...arms.slice(n % arms.length), ...arms.slice(0, n % arms.length)]) {
         const r = await runRoom({ name, room: structuredClone(rooms[name]), arm, origin, script: arm === 'previous' ? '/previous.js' : '/current.js', seconds, trial });
+        r.repeat = n + 1;
         results.push(r);
         console.error(`${name} ${arm} run ${n + 1}: ${JSON.stringify(r.summary)}${r.failure ? ' ' + r.failure : ''}`);
         if (out) {
@@ -469,5 +479,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   console.log(table + '\n\n' + verdicts.map((v) => `${v.room}: on is ${v.verdict} than ${v.against}`.replace('same than', 'the same as')).join('\n'));
   if (out) await writeFile(join(out, 'first-copy-bench.md'), table + '\n\n' + verdicts.map((v) => `- ${v.room}: on against ${v.against}: ${v.verdict}`).join('\n') + '\n');
   // Worse than the arm it replaces anywhere is a failure. Playwright's remote transport can outlive Chrome.
-  process.exit(verdicts.some((v) => v.verdict === 'worse') ? 1 : 0);
+  const incomplete = results.length !== chosen.length * arms.length * repeat ||
+    results.some(r => r.summary.failed || !r.summary.everyonePlayed);
+  process.exit(incomplete || verdicts.some(v => v.verdict === 'worse') ? 1 : 0);
 }

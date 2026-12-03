@@ -29,6 +29,8 @@ type Options = {
   forward():boolean; openPicture():PictureSink; now?:()=>number;
   /** Whether a neighbour has chosen to pass the stream on. Everyone, unless told. */
   forwards?(id:string):boolean;
+  /** A hidden viewer may still serve cached objects, but cannot receive fresh reservations. */
+  firstCopyVisible?():boolean;
 };
 type StreamTransfer={bytes:Uint8Array;remote:boolean};
 type Ready = StreamTransfer & {d:ObjectDescriptor; beganMs:number; endedMs:number; arrivedAt:number};
@@ -36,6 +38,7 @@ type PendingProbe={item:Ready;before:number;exact:boolean};
 type ProbeTarget={part:ObjectDescriptor;peer?:string};
 /** Sent by the sharer with a first copy: this fragment is being kept for you, take it now (first-copy.ts). */
 const FIRST_COPY='edge-stream/first-copy';
+const FIRST_COPY_READY='edge-stream/first-copy-ready';
 const INFO_HASH=/^[0-9a-f]{40}$/,EPOCH_ID=/^[A-Za-z0-9_-]{43}$/;
 
 /** A signed sliding head travels over existing admitted RTC links. Old clients keep their normal room feed. */
@@ -54,7 +57,9 @@ export function createEdgeStreamRoom(o:Options){
   const fragmentMs=config.fragmentSeconds*1000;
   // The sharer's side of first copies, and for a viewer the fragments the sharer has said it is keeping for them.
   const firstCopies=o.privateKey?createFirstCopies({settings:config.firstCopy,fragmentMs,now:clock}):undefined;
-  const keptForMe=new Map<string,{sequence:number;epochId:string;until:number}>(),lastHaveAt=new Map<string,number>();
+  const keptForMe=new Map<string,{sequence:number;epochId:string;until:number}>();
+  const available=new Map<string,{sequence:number;until:number}>();
+  let announcedReady=false,unofferedCursor:{hash:string;since:number;asked:boolean}|undefined;
   const repairDelay=200+(Array.from(o.selfId).reduce((n,c)=>Math.imul(n,31)+c.charCodeAt(0),0)>>>0)%601;
   const repairEvidenceMs=2*config.fragmentSeconds*1000;
   let repairEvidence:{hash:string;at:number}|undefined;
@@ -99,7 +104,6 @@ export function createEdgeStreamRoom(o:Options){
   function noteHave(peer:string,hash:string,seq:number){
     have.note(peer,seq);
     if(!o.privateKey)return;
-    lastHaveAt.set(peer,clock());
     if(!spreadStarted.has(hash)){spreadStarted.set(hash,Date.now());while(spreadStarted.size>retention+1)spreadStarted.delete(spreadStarted.keys().next().value!);}
     // The first copy has landed: everyone else may now hear that the sharer holds it too.
     const d=known.get(hash);
@@ -113,13 +117,41 @@ export function createEdgeStreamRoom(o:Options){
   const compact=relay.compact;
   function announce(d:ObjectDescriptor){if(o.forward())for(const id of links())if(!adverts.offer(id,d))relay.backfill(id);}
   function tellTheRest(d:ObjectDescriptor){for(const id of links())if(!adverts.has(id,d.infoHash)&&!adverts.offer(id,d))relay.backfill(id);}
-  // Someone counts as passing the stream on once they have said, lately, that they hold something. A viewer who
-  // has cleared the sharing box, or whose page is out of sight, says nothing and is not chosen.
-  const spreaders=()=>links().filter(compact).map(id=>({id,spreads:(o.forwards?.(id)??true)&&clock()-(lastHaveAt.get(id)??-Infinity)<3*fragmentMs+config.firstCopy.waitMs}));
+  // Ordinary HAVEs, including repeated advertisements for the init object, are not readiness signals.
+  const spreaders=()=>links().filter(compact).map(id=>({id,spreads:(o.forwards?.(id)??true)&&(available.get(id)?.until??-Infinity)>clock()}));
+  function canTakeFirstCopy(){
+    const state=sink?.snapshot();
+    return config.firstCopy.enabled&&fresh()&&o.forward()&&(o.firstCopyVisible?.()??true)&&!!state&&
+      !failedDecoder&&!state.away&&!state.pausedByUser&&network.state()==='normal';
+  }
+  function reportReadiness(d?:ObjectDescriptor){
+    if(o.privateKey||!config.firstCopy.enabled)return;
+    const ready=canTakeFirstCopy();
+    if((ready&&!d)||(!ready&&!announcedReady))return;
+    const host=links().find(o.isHost);
+    if(!host||!compact(host))return;
+    if(engine.sendLiveHead?.(host,{capability:FIRST_COPY_READY,epochId:epoch,ready,
+      ...(ready&&d?{sequence:d.sequence,infoHash:d.infoHash}:{})}))announcedReady=ready;
+  }
+  function noteReadiness(peer:string,m:Record<string,unknown>){
+    if(!firstCopies||!config.firstCopy.enabled||!fresh()||!compact(peer)||m.epochId!==epoch)return;
+    const previous=available.get(peer);
+    if(m.ready===false){
+      if(previous&&previous.until!==-Infinity){
+        previous.until=-Infinity;
+        firstCopies.forget(peer);
+        settleFirstCopies();
+      }
+      return;
+    }
+    if(m.ready!==true||typeof m.infoHash!=='string')return;
+    const d=known.get(m.infoHash),latest=head?.objects.at(-1)?.sequence??0;
+    if(!d||d.kind!=='media'||m.sequence!==d.sequence||d.sequence<latest-3||d.sequence<=(previous?.sequence??0))return;
+    available.set(peer,{sequence:d.sequence,until:clock()+3*fragmentMs+Math.min(config.firstCopy.waitMs,3000)});
+  }
   function keepFor(peer:string,d:ObjectDescriptor){
     if(!adverts.offer(peer,d))return false;
-    engine.sendLiveHead?.(peer,{capability:FIRST_COPY,epochId:epoch,sequence:d.sequence,infoHash:d.infoHash});
-    return true;
+    return engine.sendLiveHead?.(peer,{capability:FIRST_COPY,epochId:epoch,sequence:d.sequence,infoHash:d.infoHash})===true;
   }
   /** The sharer's new fragment goes to one neighbour first when there is one worth choosing, and otherwise to everyone. */
   function spread(d:ObjectDescriptor){
@@ -138,8 +170,9 @@ export function createEdgeStreamRoom(o:Options){
     }
   }
   function noteKeptForMe(peer:string,m:Record<string,unknown>){
-    if(o.privateKey||!o.isHost(peer)||typeof m.infoHash!=='string'||!INFO_HASH.test(m.infoHash)||typeof m.epochId!=='string'||!EPOCH_ID.test(m.epochId)||
+    if(o.privateKey||!config.firstCopy.enabled||!o.isHost(peer)||typeof m.infoHash!=='string'||!INFO_HASH.test(m.infoHash)||typeof m.epochId!=='string'||!EPOCH_ID.test(m.epochId)||
        !Number.isSafeInteger(m.sequence)||(m.sequence as number)<1)return;
+    if(!canTakeFirstCopy()){reportReadiness();return;}
     keptForMe.set(m.infoHash,{sequence:m.sequence as number,epochId:m.epochId,until:Date.now()+config.firstCopy.waitMs});
     while(keptForMe.size>16)keptForMe.delete(keptForMe.keys().next().value!);
     swarm.wake();
@@ -147,10 +180,11 @@ export function createEdgeStreamRoom(o:Options){
   /** The message can arrive before the head that names the fragment, so it is checked when it is used. */
   function isKeptForMe(f:{id:string;sequence:number}){
     const kept=keptForMe.get(f.id);
-    return !!kept&&kept.until>Date.now()&&kept.epochId===epoch&&kept.sequence===f.sequence&&known.get(f.id)?.sequence===f.sequence;
+    return !!kept&&kept.until>Date.now()&&kept.epochId===epoch&&kept.sequence===f.sequence&&known.get(f.id)?.sequence===f.sequence&&canTakeFirstCopy();
   }
   const reconcile=()=>adverts.reconcile({forwarding:o.forward()&&fresh(),ended:!!head?.ended,known:hash=>known.has(hash)});
   function forwardingChanged(){
+    reportReadiness();
     if(!o.forward())for(const id of peers)for(const d of known.values())engine.revokeServe?.(id,d.infoHash);
     reconcile();
     if(o.forward())for(const id of links())relay.backfill(id);
@@ -170,6 +204,7 @@ export function createEdgeStreamRoom(o:Options){
     draining=false;initAppended=false;pendingProbe=undefined;ready.clear();lastPlayableProgress=clock();changing++;
   }
   function reset(){
+    available.clear();announcedReady=false;unofferedCursor=undefined;
     restartViewer();swarm.close();swarm=makeSwarm();head=undefined;init=undefined;media.clear();known.clear();
     clearTimeout(repairWake);repairWake=undefined;repairEvidence=undefined;activeDirectRepair=undefined;directRepairs.clear();
     epoch='';next=0;sequence=0;approximateBytes=0;missingSequence=0;missingSince=0;replacement=undefined;relay.reset();urgentClaims.clear();spreadStarted.clear();firstCopies?.reset();keptForMe.clear();failedDecoder=false;localInit=undefined;localLatest=undefined;verifiedInit=undefined;wasAway=false;receivedSizes.length=0;have=createHaveMap();meter=createDeliveryMeter();probeOnly=undefined;network.reset();
@@ -218,6 +253,20 @@ export function createEdgeStreamRoom(o:Options){
     if(o.privateKey||!fresh()||!initAppended||!state?.stalled||state.pausedByUser||state.away||state.breakSoundChosen||state.breakMode==='words'||
        network.state()==='cooldown'||ready.has(next))return;
     return media.get(next);
+  }
+  // A stalled viewer may ask for a HAVE once, after its stagger, without starting an unadvertised fetch.
+  // Older senders ignore this hint. The reserving host offers itself to at most one extra viewer per fragment.
+  function askForStalledOffer(){
+    if(!config.firstCopy.enabled)return;
+    const d=repairCursor(),neighbours=links();
+    if(!d||have.holders(d.sequence,neighbours).length)return;
+    const host=neighbours.find(o.isHost);
+    if(!host||!compact(host))return;
+    if(unofferedCursor?.hash!==d.infoHash)unofferedCursor={hash:d.infoHash,since:clock(),asked:false};
+    if(!unofferedCursor.asked&&clock()-unofferedCursor.since>=repairDelay){
+      unofferedCursor.asked=true;
+      engine.sendLiveUrgent?.(host,epoch,d);
+    }
   }
   function nearRepairCursor(sequence:number,cursor:number){
     const maxLead=Math.ceil(replacementSeconds('sound')/config.fragmentSeconds);
@@ -279,6 +328,7 @@ export function createEdgeStreamRoom(o:Options){
       keptForMe.delete(f.id);
       if(o.isHost(id))receivedFromHost+=bytes.length;else receivedFromViewers+=bytes.length;
       meter.add(beganMs,endedMs,bytes.length);announce(d);
+      if(remote&&d.kind==='media')reportReadiness(d);
       if(d.kind==='media'){receivedSizes.push(bytes.length);if(receivedSizes.length>15)receivedSizes.shift();}
       const item={d,bytes,remote,beganMs,endedMs,arrivedAt:clock()};
       if(network.state()==='probing'&&d.kind==='media'&&(!probeOnly||probeOnly===d.infoHash)){
@@ -509,7 +559,13 @@ export function createEdgeStreamRoom(o:Options){
   }
   function message(id:string,m:LiveControlMessage){
     if(!current()||!peers.has(id))return;
-    if(m.op==='LIVE_HEAD'){const h=m.head as Record<string,unknown>;if(h&&typeof h==='object'&&typeof h.capability==='string'&&h.capability.startsWith('edge-stream/window-')){if(compact(id))void relay.control(id,h);return}if(h?.capability===FIRST_COPY){noteKeptForMe(id,h);return}void accept(id,m.head);return;}
+    if(m.op==='LIVE_HEAD'){
+      const h=m.head as Record<string,unknown>;
+      if(typeof h?.capability==='string'&&h.capability.startsWith('edge-stream/window-')){if(compact(id))void relay.control(id,h);return;}
+      if(h?.capability===FIRST_COPY_READY){noteReadiness(id,h);return;}
+      if(h?.capability===FIRST_COPY){noteKeptForMe(id,h);return;}
+      void accept(id,m.head);return;
+    }
     if(m.op==='HAVE'){
       if(known.get(m.infoHash)?.sequence===m.from){noteHave(id,m.infoHash,m.from);swarm.wake();}
       else {
@@ -520,6 +576,7 @@ export function createEdgeStreamRoom(o:Options){
     }
     if(m.op==='LIVE_URGENT'&&m.epochId===epoch&&known.get(m.infoHash)?.sequence===m.sequence&&fresh()){
       urgentClaims.set(id,{hash:m.infoHash,until:Date.now()+3000});
+      if(links().includes(id)&&firstCopies?.offerUrgent(m.infoHash,id)&&!adverts.offer(id,known.get(m.infoHash)!))relay.backfill(id);
     }
     if(m.op==='DROPPED'){have.dropped(id,m.below);const claims=pendingHave.get(id);if(claims)for(const [hash,seq] of claims)if(seq<m.below)claims.delete(hash);swarm.wake();}
     if(m.op==='LIVE_WITHDRAW'){
@@ -531,7 +588,8 @@ export function createEdgeStreamRoom(o:Options){
   }
   function readyPeer(id:string,up:boolean){
     const previous=new Set(links());
-    if(up)peers.add(id);else{peers.delete(id);have.forget(id);pendingHave.delete(id);relay.forget(id);adverts.forget(id);urgentClaims.delete(id);lastHaveAt.delete(id);firstCopies?.forget(id);}
+    if(up)peers.add(id);else{peers.delete(id);have.forget(id);pendingHave.delete(id);relay.forget(id);adverts.forget(id);urgentClaims.delete(id);available.delete(id);firstCopies?.forget(id);}
+    settleFirstCopies();
     for(const peer of links())if(!previous.has(peer)||up&&peer===id){relay.restart(peer);relay.sendCurrent(peer);}
     swarm.wake();
   }
@@ -576,6 +634,8 @@ export function createEdgeStreamRoom(o:Options){
       (when==='slow'||s.stalled===true)&&clock()-lastPlayableProgress>=config.slowPicture.probeSeconds*1000;
   }
   function tick(){if(!current())return;
+    reportReadiness();
+    askForStalledOffer();
     reconcile();
     relay.refresh();
     settleFirstCopies();

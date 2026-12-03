@@ -47,6 +47,26 @@ test('equal neighbours take turns',()=>{
   assert.deepEqual(chosen.map(id=>chosen.filter(x=>x===id).length),Array(9).fill(3));
 });
 
+test('a full reservation table leaves the next fragment unrestricted and preserves all existing timeouts',()=>{
+  const k=copies({tries:1}),neighbours=people('a');
+  for(let i=1;i<=64;i++)assert.equal(k.c.begin('h'+i,i,neighbours,0),'a');
+  assert.equal(k.c.begin('h65',65,neighbours,0),undefined);
+  assert.equal(k.c.waitingFor('h1'),'a');
+  k.pass(settings.waitMs);
+  assert.equal(k.c.due(neighbours,0).length,64);
+  assert.equal(k.c.snapshot().waiting,0);
+});
+
+test('a reservation grants at most one extra offer to a stalled viewer, including across reassignment',()=>{
+  const k=copies(),neighbours=people('a','b','c');
+  assert.equal(k.c.begin('h',1,neighbours,2),'a');
+  assert.equal(k.c.offerUrgent('h','a'),false);
+  assert.equal(k.c.offerUrgent('h','b'),true);
+  assert.equal(k.c.offerUrgent('h','c'),false);
+  assert.equal(k.c.due(people('b','c'),1).length,1);
+  assert.equal(k.c.offerUrgent('h','c'),false);
+});
+
 test('a neighbour who spreads fragments slowly is given fewer first copies',()=>{
   const k=copies(),count={a:0,b:0,slow:0};
   for(let s=1;s<=40;s++)count[round(k,'h'+s,s,people('a','b','slow'),()=>500,to=>to==='slow'?3900:400)]++;

@@ -11,7 +11,7 @@ const hash=(algo,b)=>createHash(algo).update(b).digest('hex'), sleep=ms=>new Pro
 async function until(f,ms=2500){const end=Date.now()+ms;while(Date.now()<end){if(f())return;await sleep(10)}throw Error('timeout waiting for room state')}
 async function fixture(){
  const identity=await createSourceIdentity(),config=readStreamingConfig(),nodes=new Map(),deliveries=[],heads=[];config.swarm.askSharerAfterMs=0;config.swarm.retryMs=100;config.swarm.moveAfterMs=100;
- function node(id,{host=false,forward=true}={}){
+ function node(id,{host=false,forward=true,firstCopy=config.firstCopy.enabled}={}){
   const cache=new Map(),items=[],state={forward,closed:0,withdrawals:[],revoked:[],heads:[],urgent:[]};let room;
   const engine={
    async put(input){const {info}=await buildObjectInfo(input.bytes);const d={kind:input.kind,track:'muxed',sequence:input.sequence,mediaStartMs:input.mediaStartMs,durationMs:input.durationMs,mime:input.mime,codecConfigId:input.codecConfigId,lengthBytes:input.bytes.length,infoHash:hash('sha1',info),sha256:hash('sha256',input.bytes)};cache.set(d.infoHash,{d,bytes:input.bytes.slice()});return d},
@@ -21,10 +21,10 @@ async function fixture(){
    announceLiveHave(peer,d){if(!cache.has(d.infoHash)||!room.canServe(d.infoHash,peer))return false;queueMicrotask(()=>nodes.get(peer)?.room.message(id,{op:'HAVE',track:'muxed',from:d.sequence,to:d.sequence,infoHash:d.infoHash}));return true},sendLiveDropped(){return true},
    sendLiveWithdraw(peer,epoch,d){state.withdrawals.push({peer,epoch,d});queueMicrotask(()=>nodes.get(peer)?.room.message(id,{op:'LIVE_WITHDRAW',epochId:epoch,sequence:d.sequence,infoHash:d.infoHash}));return true},
    revokeServe(peer,hash){state.revoked.push({peer,hash})},
-   sendLiveUrgent(peer,epoch,d){state.urgent.push(d.sequence)},
+   sendLiveUrgent(peer,epoch,d){state.urgent.push(d.sequence);if(state.wireUrgency)queueMicrotask(()=>nodes.get(peer)?.room.message(id,{op:'LIVE_URGENT',epochId:epoch,sequence:d.sequence,infoHash:d.infoHash}));return true},
   };
   const sink={async append(d,b){if(state.blockInit&&d.sequence===0)await state.blockInit;if(state.failOn===d.sequence)throw Error('decoder failure');assert.equal(hash('sha256',b),d.sha256);if(state.growBuffer&&d.kind==='media')state.buffered=(state.buffered??0)+d.durationMs/1000;items.push(d.sequence)},fail(){state.failed=true},setStreamAvailable(){},setSuppliers(){},setCaughtUp(){},setNetworkPaused(value){state.networkPaused=value},setWaitingForPicture(value){state.waiting=value},pause(){state.paused=true},restoreBreak(mode,chosen){state.restored=[mode,chosen]},snapshot(){return {bufferedSeconds:state.buffered??0,pausedByUser:!!state.paused,state:state.readyAt===undefined?state.readiness:(state.buffered??0)>=state.readyAt?'ready':'filling',bufferTargetSeconds:state.readyAt,qualityAdvice:state.advice??'hold',stalled:!!state.stalled,playing:!!state.playing,away:!!state.away,breakMode:state.breakMode,breakSoundChosen:state.breakSoundChosen}},async close(){state.closed++}};
-  room=createEdgeStreamRoom({roomId:'room',sourceKey:identity.publicKey,...(host?{privateKey:identity.privateKey}:{}),selfId:id,engine,config,device:'phone',now:()=>state.now??performance.now(),current:()=>true,isHost:p=>p==='host',forward:()=>state.forward,openPicture:()=>sink});
+  room=createEdgeStreamRoom({roomId:'room',sourceKey:identity.publicKey,...(host?{privateKey:identity.privateKey}:{}),selfId:id,engine,config:firstCopy===config.firstCopy.enabled?config:{...config,firstCopy:{...config.firstCopy,enabled:firstCopy}},device:'phone',now:()=>state.now??performance.now(),current:()=>true,isHost:p=>p==='host',forward:()=>state.forward,firstCopyVisible:()=>!state.hidden,openPicture:()=>sink});
   const result={room,engine,cache,items,state};nodes.set(id,result);return result;
  }
  function connect(a,b){nodes.get(a).room.readyPeer(b,true);nodes.get(b).room.readyPeer(a,true)}
@@ -792,6 +792,7 @@ for(const scenario of ['sole holder near the cursor','ample buffer','another hol
  }finally{f.close()}
 });
 const FIRST_COPY='edge-stream/first-copy';
+const FIRST_COPY_READY='edge-stream/first-copy-ready';
 /** A sharer and viewers who are all neighbours of each other. */
 async function meshFixture(f,ids,options={}){
  const host=f.node('host',{host:true});
@@ -840,6 +841,57 @@ test('a viewer who only receives is never chosen for a first copy',async()=>{
   assert.deepEqual(chosen,['a','a','a']);
  }finally{f.close()}
 });
+
+test('compact viewers need current readiness and an opted-out, hidden or paused viewer gets ordinary offers',async()=>{
+ const f=await fixture();try{
+  const {publish,keptFor,host}=await meshFixture(f,['a','old'],{old:{firstCopy:false}});
+  const viewer=f.nodes.get('a');
+  for(let i=1;i<=3;i++)await publish(i);
+  assert.deepEqual(keptFor(3),['a']);
+  // Replay of already advertised media (or another ordinary HAVE) cannot renew withdrawn readiness.
+  const previous=f.heads.filter(h=>h.from==='a'&&h.head.capability===FIRST_COPY_READY&&h.head.ready).at(-1).head;
+  viewer.state.hidden=true;viewer.room.forwardingChanged();
+  await sleep(0);
+  host.room.message('a',{op:'LIVE_HEAD',head:previous});
+  host.room.message('a',{op:'HAVE',track:'muxed',from:previous.sequence,to:previous.sequence,infoHash:previous.infoHash});
+  await publish(4);assert.deepEqual(keptFor(4),[]);
+  viewer.state.hidden=false;viewer.state.paused=true;viewer.room.tick();
+  await publish(5);assert.deepEqual(keptFor(5),[]);
+  viewer.state.paused=false;await publish(6);await publish(7);
+  assert.deepEqual(keptFor(7),['a']);
+  assert(!f.heads.some(h=>h.from==='old'&&h.head.capability===FIRST_COPY_READY));
+ }finally{f.close()}
+});
+
+test('a stalled viewer with no offers requests discovery once and receives the reserved fragment',async()=>{
+ const f=await fixture();let resume;
+ try{
+  f.config.firstCopy.waitMs=60_000;
+  const {publish,keptFor,host}=await meshFixture(f,['a','b','old'],{old:{firstCopy:false}});
+  for(let i=1;i<=3;i++)await publish(i);
+  const blocked=new Promise(resolve=>{resume=resolve;});
+  const offer=host.engine.announceLiveHave,offers=[],send=host.engine.sendLiveHead;
+  host.engine.announceLiveHave=(peer,d)=>{if(d.sequence===4)offers.push(peer);return offer(peer,d);};
+  host.engine.sendLiveHead=(peer,h)=>{
+   if(h.capability===FIRST_COPY&&h.sequence===4){
+    const n=f.nodes.get(peer),fetch=n.engine.fetch;
+    n.engine.fetch=async(d,...rest)=>{if(d.sequence===4)await blocked;return fetch(d,...rest);};
+   }
+   return send(peer,h);
+  };
+  await host.room.publish(input('media',4));
+  await until(()=>f.nodes.get('a').room.snapshot().mediaSequence===4&&f.nodes.get('b').room.snapshot().mediaSequence===4);
+  const [chosen]=keptFor(4),waiting=chosen==='a'?'b':'a',v=f.nodes.get(waiting);
+  assert.deepEqual([...new Set(offers)],[chosen],'relayed heads did not leak the source offer');
+  v.state.wireUrgency=true;v.state.stalled=true;v.state.buffered=0;v.state.now=1000;v.room.tick();
+  assert(!v.state.urgent.includes(4));
+  v.state.now+=1000;v.room.tick();v.room.tick();
+  assert.equal(v.state.urgent.filter(n=>n===4).length,1);
+  await until(()=>v.items.includes(4));
+  assert(f.deliveries.some(([to,from,seq])=>to===waiting&&from==='host'&&seq===4));
+  resume();
+ }finally{resume?.();f.close()}
+});
 test('a first copy the chosen neighbour does not take goes to another, and the room still gets every fragment',async()=>{
  const f=await fixture();try{
   f.config.firstCopy.waitMs=300;f.config.firstCopy.judgeMs=300;
@@ -861,6 +913,32 @@ test('a first copy the chosen neighbour does not take goes to another, and the r
   host.state.now=performance.now()+60_000;f.nodes.get(other).state.forward=false;
   await publish(6);
   assert.deepEqual(keptFor(6),[],'with nobody known to pass it on, everyone is told at once');
+ }finally{f.close()}
+});
+
+test('an older viewer can signal urgent need and a departing first recipient releases its assignment immediately',async()=>{
+ const f=await fixture();try{
+  f.config.firstCopy.waitMs=60_000;
+  const {host,publish,keptFor}=await meshFixture(f,['a','b','old'],{old:{firstCopy:false}});
+  for(let i=1;i<=3;i++)await publish(i);
+  const offered=[],send=host.engine.announceLiveHave;
+  host.engine.announceLiveHave=(peer,d)=>{
+   if(d.sequence!==4)return send(peer,d);
+   offered.push(peer);return true; // Hold transfers while inspecting assignment and recovery.
+  };
+  await host.room.publish(input('media',4));
+  const [chosen]=keptFor(4),other=chosen==='a'?'b':'a';
+  const head=f.heads.find(h=>h.from==='host'&&h.head.capability===FIRST_COPY&&h.head.sequence===4).head;
+  const urgency={op:'LIVE_URGENT',epochId:head.epochId,sequence:4,infoHash:head.infoHash};
+  host.room.message('old',urgency);
+  host.room.message('old',urgency);
+  host.room.message(other,urgency);
+  assert.deepEqual(offered,[chosen,'old']);
+  host.room.readyPeer(chosen,false);
+  assert.deepEqual(keptFor(4),[chosen,other]);
+  assert.equal(host.room.urgent(head.infoHash,chosen),false);
+  assert.equal(host.room.urgent(head.infoHash,other),true);
+  assert.equal(host.room.snapshot().firstCopies.waiting,1);
  }finally{f.close()}
 });
 test('a fragment the sharer is keeping for one neighbour waits behind it for the others, and is sent to that neighbour first',async()=>{
