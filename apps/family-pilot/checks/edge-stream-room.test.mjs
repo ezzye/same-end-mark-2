@@ -809,9 +809,9 @@ async function meshFixture(f,ids,options={}){
 test('once viewers pass the stream on, the sharer sends each new fragment once and they take it from each other',async()=>{
  const f=await fixture();try{
   const ids=['a','b','c'],{host,publish,fromHost,keptFor}=await meshFixture(f,ids);
+  await until(()=>f.heads.some(h=>h.head.capability===FIRST_COPY_READY&&h.head.sequence===0));
   for(let seq=1;seq<=8;seq++)await publish(seq);
-  // Nobody had said they pass the stream on when the first fragment was published: everyone was told at once.
-  assert.deepEqual(keptFor(1),[]);
+  assert.equal(keptFor(1).length,1,'a verified remote initialization can seed the first fragment');
   const chosen=[];
   for(const seq of [4,5,6,7,8]){
    assert.equal(keptFor(seq).length,1,`fragment ${seq} is kept for one neighbour`);
@@ -822,6 +822,49 @@ test('once viewers pass the stream on, the sharer sends each new fragment once a
   const s=host.room.snapshot().firstCopies;
   assert(s.started>=5&&s.gaveUp===0&&s.offeredAgain===0,JSON.stringify(s));
   for(const id of ids)assert.deepEqual(f.nodes.get(id).items,[0,1,2,3,4,5,6,7,8]);
+ }finally{f.close()}
+});
+
+test('startup credit survives neither use nor reconnect, and fresh media can qualify the viewer normally',async()=>{
+ const f=await fixture();try{
+  const {host,publish,keptFor}=await meshFixture(f,['a']),viewer=f.nodes.get('a');
+  const send=viewer.engine.sendLiveHead;
+  let sendMedia=false;
+  viewer.engine.sendLiveHead=(id,h)=>h.capability===FIRST_COPY_READY&&h.sequence>0&&!sendMedia?true:send(id,h);
+  await until(()=>f.heads.some(h=>h.head.capability===FIRST_COPY_READY&&h.head.sequence===0));
+  const initial=f.heads.find(h=>h.head.capability===FIRST_COPY_READY&&h.head.sequence===0).head;
+  await publish(1);assert.deepEqual(keptFor(1),['a']);
+  host.room.readyPeer('a',false);host.room.readyPeer('a',true);
+  host.room.message('a',{op:'LIVE_HEAD',head:initial});
+  sendMedia=true;
+  await publish(2);assert.deepEqual(keptFor(2),[],'an ordinary HAVE still allows delivery after the credit is spent');
+  await publish(3);assert.deepEqual(keptFor(3),['a']);
+ }finally{f.close()}
+});
+
+test('an expired, replayed startup credit leaves the first fragment unrestricted',async()=>{
+ const f=await fixture();try{
+  const {host,publish,keptFor}=await meshFixture(f,['a']);
+  await until(()=>f.heads.some(h=>h.head.capability===FIRST_COPY_READY&&h.head.sequence===0));
+  const initial=f.heads.find(h=>h.head.capability===FIRST_COPY_READY&&h.head.sequence===0).head;
+  host.state.now=performance.now()+10_000;
+  host.room.message('a',{op:'LIVE_HEAD',head:initial});
+  await publish(1);assert.deepEqual(keptFor(1),[]);
+ }finally{f.close()}
+});
+
+test('a cached initialization, mismatched control or withdrawn readiness cannot seed the first fragment',async()=>{
+ const f=await fixture();try{
+  const host=f.node('host',{host:true}),a=f.node('a'),b=f.node('b');
+  a.state.localCache=new Set([0]);f.connect('host','a');f.connect('host','b');
+  await host.room.publish(input('init',0));await until(()=>a.items.includes(0)&&b.items.includes(0));
+  const initial=f.heads.find(h=>h.from==='b'&&h.head.capability===FIRST_COPY_READY&&h.head.sequence===0).head;
+  assert(!f.heads.some(h=>h.from==='a'&&h.head.capability===FIRST_COPY_READY&&h.head.sequence===0));
+  for(const change of [{epochId:randomKey()},{infoHash:'f'.repeat(40)},{sequence:1}])
+   host.room.message('a',{op:'LIVE_HEAD',head:{...initial,...change}});
+  b.state.hidden=true;b.room.forwardingChanged();await sleep(0);
+  await host.room.publish(input('media',1));await until(()=>a.items.includes(1)&&b.items.includes(1));
+  assert(!f.heads.some(h=>h.head.capability===FIRST_COPY&&h.head.sequence===1));
  }finally{f.close()}
 });
 test('with first copies switched off the sharer tells everyone at once, as before',async()=>{

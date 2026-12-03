@@ -12,7 +12,9 @@
 import {chooseGrant} from './grant-order';
 import type {FirstCopySettings} from './streaming-config';
 
-export type FirstCopyNeighbour={id:string;/** They pass the stream on. */spreads:boolean};
+export type FirstCopyNeighbour={id:string;/** They pass the stream on. */spreads:boolean;
+  /** Shared through a scheduling pass so two simultaneous retries cannot spend the same provisional offer. */
+  initCredit?:{used:boolean}};
 /** What to do about a first copy that has waited too long: tell `to` next, or with no `to`, tell everyone. */
 export type FirstCopyStep={hash:string;to?:string};
 
@@ -36,7 +38,7 @@ export function createFirstCopies(o:{settings:FirstCopySettings;fragmentMs:numbe
     while(capacity.size>256)capacity.delete(capacity.keys().next().value!);
   }
   function choose(sequence:number,neighbours:readonly FirstCopyNeighbour[],others:number,tried:ReadonlySet<string>){
-    const able=neighbours.filter(n=>n.spreads&&!tried.has(n.id));
+    const able=neighbours.filter(n=>n.spreads&&!n.initCredit?.used&&!tried.has(n.id));
     if(!able.length)return undefined;
     // Now and then the copy goes to whoever has had fewest, so that someone who was slow once, or has only
     // just arrived, gets the chance to show what they can carry.
@@ -51,7 +53,9 @@ export function createFirstCopies(o:{settings:FirstCopySettings;fragmentMs:numbe
     return chooseGrant({sharer:true,others,fresh:()=>true,random,
       neighbours:able.map(n=>({id:n.id,spreads:true,capacity:carries(n.id),lacks:[sequence],given:given(n.id)}))})?.id;
   }
-  function give(id:string){
+  function give(id:string,neighbours:readonly FirstCopyNeighbour[]){
+    const credit=neighbours.find(n=>n.id===id)?.initCredit;
+    if(credit)credit.used=true;
     recent.push(id);
     while(recent.length>settings.remember)recent.shift();
   }
@@ -70,7 +74,7 @@ export function createFirstCopies(o:{settings:FirstCopySettings;fragmentMs:numbe
       if(!settings.enabled||copies.has(hash)||copies.size>=MAX_WAITING)return undefined;
       const to=choose(sequence,neighbours,others,new Set());
       if(!to)return undefined;
-      started++;give(to);
+      started++;give(to,neighbours);
       copies.set(hash,{sequence,to,tried:new Set([to]),offeredAt:now(),held:new Map(),failed:false,
         watchers:neighbours.filter(n=>n.spreads&&n.id!==to).length});
       return to;
@@ -106,7 +110,7 @@ export function createFirstCopies(o:{settings:FirstCopySettings;fragmentMs:numbe
           copy.failed=true;
           const next=copy.tried.size<settings.tries?choose(copy.sequence,neighbours,others,copy.tried):undefined;
           if(next){
-            offeredAgain++;give(next);
+            offeredAgain++;give(next,neighbours);
             copy.to=next;copy.tried.add(next);copy.offeredAt=t;copy.failed=false;
             copy.watchers=neighbours.filter(n=>n.spreads&&n.id!==next).length;
             steps.push({hash,to:next});

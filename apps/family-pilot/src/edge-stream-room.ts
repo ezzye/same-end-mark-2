@@ -58,7 +58,9 @@ export function createEdgeStreamRoom(o:Options){
   // The sharer's side of first copies, and for a viewer the fragments the sharer has said it is keeping for them.
   const firstCopies=o.privateKey?createFirstCopies({settings:config.firstCopy,fragmentMs,now:clock}):undefined;
   const keptForMe=new Map<string,{sequence:number;epochId:string;until:number}>();
-  const available=new Map<string,{sequence:number;until:number}>();
+  const available=new Map<string,{sequence:number;until:number;initCredit?:{used:boolean}}>();
+  // Keep a bounded per-epoch record across reconnects so a repeated init can never restore credit.
+  const initCreditSeen=new Set<string>();
   let announcedReady=false,unofferedCursor:{hash:string;since:number;asked:boolean}|undefined;
   const repairDelay=200+(Array.from(o.selfId).reduce((n,c)=>Math.imul(n,31)+c.charCodeAt(0),0)>>>0)%601;
   const repairEvidenceMs=2*config.fragmentSeconds*1000;
@@ -118,7 +120,12 @@ export function createEdgeStreamRoom(o:Options){
   function announce(d:ObjectDescriptor){if(o.forward())for(const id of links())if(!adverts.offer(id,d))relay.backfill(id);}
   function tellTheRest(d:ObjectDescriptor){for(const id of links())if(!adverts.has(id,d.infoHash)&&!adverts.offer(id,d))relay.backfill(id);}
   // Ordinary HAVEs, including repeated advertisements for the init object, are not readiness signals.
-  const spreaders=()=>links().filter(compact).map(id=>({id,spreads:(o.forwards?.(id)??true)&&(available.get(id)?.until??-Infinity)>clock()}));
+  const spreaders=()=>links().filter(compact).map(id=>{
+    const report=available.get(id),initCredit=report?.initCredit;
+    // Selection spends the credit; an in-flight transfer keeps its ordinary completion deadline.
+    const until=(report?.until??-Infinity)+(initCredit?.used?config.firstCopy.waitMs:0);
+    return {id,spreads:(o.forwards?.(id)??true)&&until>clock(),initCredit};
+  });
   function canTakeFirstCopy(){
     const state=sink?.snapshot();
     return config.firstCopy.enabled&&fresh()&&o.forward()&&(o.firstCopyVisible?.()??true)&&!!state&&
@@ -146,7 +153,14 @@ export function createEdgeStreamRoom(o:Options){
     }
     if(m.ready!==true||typeof m.infoHash!=='string')return;
     const d=known.get(m.infoHash),latest=head?.objects.at(-1)?.sequence??0;
-    if(!d||d.kind!=='media'||m.sequence!==d.sequence||d.sequence<latest-3||d.sequence<=(previous?.sequence??0))return;
+    if(!d||m.sequence!==d.sequence)return;
+    if(d.kind==='init'){
+      if(d!==init||d.sequence!==0||latest>1||!adverts.has(peer,d.infoHash)||initCreditSeen.has(peer)||initCreditSeen.size>=256)return;
+      initCreditSeen.add(peer);
+      if(!previous)available.set(peer,{sequence:0,until:clock()+fragmentMs+Math.min(config.firstCopy.waitMs,1000),initCredit:{used:false}});
+      return;
+    }
+    if(d.sequence<latest-3||d.sequence<=(previous?.sequence??0))return;
     available.set(peer,{sequence:d.sequence,until:clock()+3*fragmentMs+Math.min(config.firstCopy.waitMs,3000)});
   }
   function keepFor(peer:string,d:ObjectDescriptor){
@@ -204,7 +218,7 @@ export function createEdgeStreamRoom(o:Options){
     draining=false;initAppended=false;pendingProbe=undefined;ready.clear();lastPlayableProgress=clock();changing++;
   }
   function reset(){
-    available.clear();announcedReady=false;unofferedCursor=undefined;
+    available.clear();initCreditSeen.clear();announcedReady=false;unofferedCursor=undefined;
     restartViewer();swarm.close();swarm=makeSwarm();head=undefined;init=undefined;media.clear();known.clear();
     clearTimeout(repairWake);repairWake=undefined;repairEvidence=undefined;activeDirectRepair=undefined;directRepairs.clear();
     epoch='';next=0;sequence=0;approximateBytes=0;missingSequence=0;missingSince=0;replacement=undefined;relay.reset();urgentClaims.clear();spreadStarted.clear();firstCopies?.reset();keptForMe.clear();failedDecoder=false;localInit=undefined;localLatest=undefined;verifiedInit=undefined;wasAway=false;receivedSizes.length=0;have=createHaveMap();meter=createDeliveryMeter();probeOnly=undefined;network.reset();
@@ -328,7 +342,7 @@ export function createEdgeStreamRoom(o:Options){
       keptForMe.delete(f.id);
       if(o.isHost(id))receivedFromHost+=bytes.length;else receivedFromViewers+=bytes.length;
       meter.add(beganMs,endedMs,bytes.length);announce(d);
-      if(remote&&d.kind==='media')reportReadiness(d);
+      if(remote&&(d.kind==='media'||(d===init&&o.isHost(id))))reportReadiness(d);
       if(d.kind==='media'){receivedSizes.push(bytes.length);if(receivedSizes.length>15)receivedSizes.shift();}
       const item={d,bytes,remote,beganMs,endedMs,arrivedAt:clock()};
       if(network.state()==='probing'&&d.kind==='media'&&(!probeOnly||probeOnly===d.infoHash)){

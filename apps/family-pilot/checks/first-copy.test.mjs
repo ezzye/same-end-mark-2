@@ -67,6 +67,16 @@ test('a reservation grants at most one extra offer to a stalled viewer, includin
   assert.equal(k.c.offerUrgent('h','c'),false);
 });
 
+test('a provisional init credit is spent once even when multiple transfers need a retry in the same pass',()=>{
+  const k=copies(),initial=people('a');
+  k.c.begin('one',1,initial,1);k.c.begin('two',2,initial,1);
+  const next={id:'b',spreads:true,initCredit:{used:false}};
+  const steps=k.c.due([next],1);
+  assert.deepEqual(steps,[{hash:'one',to:'b'},{hash:'two'}]);
+  assert.equal(k.c.begin('three',3,[next],1),undefined);
+  assert.equal(k.c.waitingFor('one'),'b');
+});
+
 test('a neighbour who spreads fragments slowly is given fewer first copies',()=>{
   const k=copies(),count={a:0,b:0,slow:0};
   for(let s=1;s<=40;s++)count[round(k,'h'+s,s,people('a','b','slow'),()=>500,to=>to==='slow'?3900:400)]++;
