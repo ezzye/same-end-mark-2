@@ -128,3 +128,41 @@ test('now and then the copy goes to whoever has had fewest',()=>{
   for(let s=1;s<=40;s++)count[round(k,'h'+s,s,people('a','slow'),()=>500,to=>to==='slow'?3900:400)]++;
   assert(count.slow>=8,JSON.stringify(count));
 });
+
+test('two matching transfer endpoints qualify the timely relay immediately, regardless of which peer received the first grant',()=>{
+  for(const [fast,slow] of [['a','z'],['z','a']]){
+    const k=copies(),members=people(fast,slow,'m','n');
+    const measured=(side,hash,from,to,elapsed)=>k.c.observeRelay(side,hash,from,to,elapsed,2000,3);
+    k.c.begin('one',1,members,3);
+    measured('download','slow-copy',slow,'n',5200);
+    measured('upload','slow-copy',slow,'n',4100);
+    measured('upload','one',fast,'m',120);
+    assert.equal(k.c.snapshot().relayCapacity[fast],undefined);
+    measured('download','one',fast,'m',210);
+    for(let n=2;n<=5;n++)assert.equal(k.c.begin('part'+n,n,members,3),fast);
+    k.pass(settings.waitMs+1);
+    k.c.due(members,3);
+    const observed=k.c.snapshot();
+    assert(observed.relayCapacity[fast]>=3&&observed.relayCapacity[slow]<1);
+    assert.equal(k.c.begin('next',6,members,3),fast,'a delayed first hop cannot erase measured outgoing delivery');
+    assert.notEqual(k.c.begin('off',7,members.map(p=>({...p,spreads:p.id!==fast})),3),fast);
+    k.c.forget(fast);
+    assert.equal(k.c.snapshot().relayCapacity[fast],undefined);
+  }
+});
+
+test('matched observations expire and a repeated, partial or mismatched claim cannot refresh them',()=>{
+  const k=copies();
+  const note=(side,hash,src,dst,ms)=>k.c.observeRelay(side,hash,src,dst,ms,2000,3);
+  note('upload','h','a','b',120);
+  for(const [hash,src,dst,ms] of [['other','a','b',120],['h','c','b',120],['h','a','c',120],['h','a','a',120],['h','a','b',0],['h','a','b',61000],['h','a','b','120']])note('download',hash,src,dst,ms);
+  assert.deepEqual(Object.keys(k.c.snapshot().relayCapacity),[]);
+  note('download','h','a','b',5000);
+  assert.equal(k.c.snapshot().relayCapacity.a,0.4,'the slower endpoint bounds the rate');
+  k.pass(11000);note('download','h','a','b',5);note('upload','h','a','b',5);
+  k.pass(1000);assert.equal(k.c.snapshot().relayCapacity.a,undefined);
+  note('upload','late','a','b',150);k.pass(12000);note('download','late','a','b',150);
+  assert.equal(k.c.snapshot().relayCapacity.a,undefined);
+  note('upload','withdraw','a','b',120);k.c.forget('b');note('download','withdraw','a','b',140);
+  assert.equal(k.c.snapshot().relayCapacity.a,undefined);
+});

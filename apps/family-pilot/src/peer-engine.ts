@@ -37,6 +37,7 @@ export interface ObjectPeerEngine<T extends ObjectTrack> {
  sendLiveHead(peerId:string,head:unknown):boolean;
  sendLiveWithdraw(peerId:string,epochId:string,descriptor:WireDescriptor<T>):boolean;
  sendLiveUrgent(peerId:string,epochId:string,descriptor:WireDescriptor<T>):boolean;
+ observeLiveUploads?(listener:(peer:string,hash:string,elapsedMs:number)=>void):()=>void;
  livePeers():string[];
  liveCompact(peerId:string):boolean;
  handleSignal(peerId: string, data: unknown): Promise<void>;
@@ -87,7 +88,7 @@ const b64 = (b: Uint8Array) => { let s = ''; for (let i = 0; i < b.length; i += 
 const unb64 = (s: string) => Uint8Array.from(atob(s), c => c.charCodeAt(0));
 const frame = (g: number, type: number, bytes = new Uint8Array()) => { const a = new Uint8Array(5 + bytes.length); new DataView(a.buffer).setUint32(0, g); a[4] = type; a.set(bytes, 5); return a; };
 interface Entry<T extends ObjectTrack> { bytes: Uint8Array; info: Uint8Array; hashes: Uint8Array; descriptor: WireDescriptor<T>; touched: number }
-interface Transfer { liveStream?: boolean; liveEndTimer?: ReturnType<typeof setTimeout>; gen: number; hash: string; wire: any; serving: boolean; pending: Promise<void>; queued: number; failed?: Error; remoteFin: boolean; closeAck: boolean; ownFin: boolean; handshake: boolean; ack: boolean; finished: boolean; releaseServing?:()=>void; clearServingEntry?:()=>void }
+interface Transfer { completeUpload?:()=>void; liveStream?: boolean; liveEndTimer?: ReturnType<typeof setTimeout>; gen: number; hash: string; wire: any; serving: boolean; pending: Promise<void>; queued: number; failed?: Error; remoteFin: boolean; closeAck: boolean; ownFin: boolean; handshake: boolean; ack: boolean; finished: boolean; releaseServing?:()=>void; clearServingEntry?:()=>void }
 interface QueueJob { run: (onePieceTurn:boolean) => void; reject: (error: Error) => void; signal?: AbortSignal; abort?: () => void; live:boolean; urgent?:()=>boolean }
 interface Slot { channel?: RTCDataChannel; gen: number; transfer?: Transfer; active: boolean; queue: QueueJob[]; verifiedLiveTurn?:boolean; retiredAck?:number }
 interface Link { liveAnnounced?:boolean; liveCap?:boolean; liveV2?:boolean; liveReady?:boolean; token: object; bytesSent:number;bytesReceived:number; pathEpoch:number; pathMonitor?:RTCIceTransport; senders: Map<RTCDataChannel,SharedSendHandle>; pc: RTCPeerConnection; control?: RTCDataChannel; chat?: RTCDataChannel; chatQueue?:ReturnType<typeof createChatReceiveQueue>; slots: [Slot, Slot]; candidates: RTCIceCandidateInit[]; makingOffer: boolean; signalGeneration: number; iceUfrag?: string; oldIceUfrags: Set<string>; iceSuperseded: boolean; closed: boolean; closeCause?:Error; metas: Map<string, {resolve: (v: Uint8Array) => void; reject: (e: Error) => void}>; signalChain: Promise<void>; controlChain:Promise<void>; controlQueued:number }
@@ -116,6 +117,7 @@ export function createObjectPeerEngine<T extends ObjectTrack>(options: ObjectPee
  if(!Number.isInteger(pieceWindow)||pieceWindow<1||pieceWindow>4)throw Error('invalid piece window');
  const maxObject = options.maxObjectBytes ?? 8 * 1024 * 1024, maxCache = options.maxCacheBytes ?? 64 * 1024 * 1024;
  const receiveBandwidth=track==='muxed'&&options.isLiveReceiveHash?createLiveObjectBandwidth(maxObject):undefined;
+ let uploadListener:((peer:string,hash:string,elapsedMs:number)=>void)|undefined;
  const serveGate=options.liveControl?.isStreamHash?createStreamServeGate(options.liveControl.maxServing??2):undefined;
  const digestTasks=new Set<Promise<unknown>>();
  const drainDigests=async()=>{while(digestTasks.size)await Promise.allSettled([...digestTasks])};
@@ -263,13 +265,24 @@ export function createObjectPeerEngine<T extends ObjectTrack>(options: ObjectPee
    }).finally(()=>{t.queued-=copy.length;});
   });
   w.on('handshake',(h: string)=>{if(h!==hash){failure(t,Error('wrong handshake'));return;} t.handshake=true; if(serving)w.unchoke();});
-  if(serving && servingEntry) w.on('request',(index: number,offset: number,length: number,cb: (err: Error|null,b?: Uint8Array)=>void)=>{let allowed=false;try{allowed=servingAllowed(hash,id)&&permit()}catch{}if(!allowed){cb(Error('object authorization revoked'));return;}const item=servingEntry;if(!item){cb(Error('object retired'));return;}const start=index*PIECE+offset; if(!Number.isSafeInteger(index)||!Number.isSafeInteger(offset)||!Number.isSafeInteger(length)||index<0||offset<0||length<=0||length>PIECE||offset+length>PIECE||start+length>item.bytes.length){cb(Error('invalid request'));return;} cb(null,item.bytes.slice(start,start+length));});
+  // Count distinct complete pieces. A cancelled or partial object cannot supply a relay measurement.
+  const upload=serving&&uploadListener&&servingEntry?.descriptor.kind==='media'
+    ?{start:performance.now(),pieces:new Set<number>(),listener:uploadListener}:undefined;
+  if(serving && servingEntry) w.on('request',(index: number,offset: number,length: number,cb: (err: Error|null,b?: Uint8Array)=>void)=>{let allowed=false;try{allowed=servingAllowed(hash,id)&&permit()}catch{}if(!allowed){cb(Error('object authorization revoked'));return;}const item=servingEntry;if(!item){cb(Error('object retired'));return;}const start=index*PIECE+offset; if(!Number.isSafeInteger(index)||!Number.isSafeInteger(offset)||!Number.isSafeInteger(length)||index<0||offset<0||length<=0||length>PIECE||offset+length>PIECE||start+length>item.bytes.length){cb(Error('invalid request'));return;} if(upload&&t.liveStream&&offset===0&&length===Math.min(PIECE,item.bytes.length-start)){
+    upload.pieces.add(index);
+    if(upload.pieces.size===Math.ceil(item.bytes.length/PIECE))t.completeUpload=()=>{
+      if(uploadListener===upload.listener)upload.listener(id,hash,Math.max(1,Math.ceil(performance.now()-upload.start)));
+    };
+   }
+   cb(null,item.bytes.slice(start,start+length));});
   return t; };
  const startHandshake = (t: Transfer) => t.wire.handshake(t.hash,crypto.getRandomValues(new Uint8Array(20)));
  // Acknowledging FIN proves all earlier ordered data arrived, even if bufferedAmount
  // accounting has not yet updated. Retire serving slots synchronously on ACK so an
  // immediately following OPEN cannot race the asynchronous finish poll.
- const retire = (s: Slot, t: Transfer) => {if(t.finished)return;if(t.serving&&t.liveEndTimer===undefined){count('objectsServed');report();}disposeTransfer(t);if(s.transfer===t)s.transfer=undefined;};
+ const retire = (s: Slot, t: Transfer) => {if(t.finished)return;if(t.serving&&t.liveEndTimer===undefined){count('objectsServed');report();
+    if(t.liveStream&&!t.failed&&t.ownFin&&t.remoteFin&&t.closeAck){try{t.completeUpload?.();}catch{/* Optional observation. */}}
+   }disposeTransfer(t);if(s.transfer===t)s.transfer=undefined;};
  const finish = async (l: Link, s: Slot, t: Transfer, signal?: AbortSignal) => {
   await t.pending;
   if(t.failed)throw t.failed;
@@ -494,6 +507,7 @@ export function createObjectPeerEngine<T extends ObjectTrack>(options: ObjectPee
   if(signal)options.sendSignal(id,signal,current);
  }
  const api: ObjectPeerEngine<T> = {
+  observeLiveUploads(listener){uploadListener=listener;return ()=>{if(uploadListener===listener)uploadListener=undefined;};},
   async connect(id,initiator){
    const preparation=prepareIceServers(options.iceServers);
    if(preparation){const token=preparingPeers.get(id)??{};preparingPeers.set(id,token);await preparation;if(closed||preparingPeers.get(id)!==token)return;queueMicrotask(()=>{if(preparingPeers.get(id)===token)preparingPeers.delete(id)});}

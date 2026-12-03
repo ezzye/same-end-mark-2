@@ -5,11 +5,11 @@
 // neighbour about a new fragment first: the one who has shown they can pass it on fastest. The others hear about
 // it when that neighbour holds it, and by then they can take it from each other.
 //
-// The sharer has no figure for anyone's upload, so it keeps score from what it can see. Neighbours say when they
-// hold a fragment. How quickly the others held a fragment after the chosen neighbour did is how much that
-// neighbour can carry. A first copy that never arrives is offered to someone else, and then to everyone, so the
-// worst case is the old behaviour arriving late.
+// A pair of viewers can confirm a completed transfer and how long it took. The sharer uses this evidence
+// immediately. Where no current pair has measured the link, possession announcements and previous grants
+// guide the choice. A first copy that never arrives is offered to someone else, and then to everyone.
 import {chooseGrant} from './grant-order';
+import {createRelayDelivery} from './relay-delivery';
 import type {FirstCopySettings} from './streaming-config';
 
 export type FirstCopyNeighbour={id:string;/** They pass the stream on. */spreads:boolean;
@@ -29,6 +29,7 @@ const LEAST=0.05,WEIGHT=0.3,MAX_WAITING=64;
 export function createFirstCopies(o:{settings:FirstCopySettings;fragmentMs:number;now?:()=>number;random?:()=>number}){
   const {settings}=o,now=o.now??(()=>performance.now()),random=o.random??Math.random;
   const copies=new Map<string,Copy>(),capacity=new Map<string,number>(),recent:string[]=[];
+  const delivery=createRelayDelivery(now,o.fragmentMs);
   let started=0,offeredAgain=0,gaveUp=0;
   const given=(id:string)=>recent.filter(x=>x===id).length;
   function score(id:string,sample:number){
@@ -47,11 +48,15 @@ export function createFirstCopies(o:{settings:FirstCopySettings;fragmentMs:numbe
       return rested[Math.floor(random()*rested.length)].id;
     }
     // Passing a fragment to everyone else costs (others) times the stream, so nobody can be seen to carry more
-    // than that, and anyone who carries that much is as good as anyone else. Someone not yet tried is taken to
-    // be as good, so that they are tried.
-    const enough=Math.max(1,others),carries=(id:string)=>Math.min(enough,capacity.get(id)??enough);
+    // than that, and anyone who carries that much is as good as anyone else.
+    const enough=Math.max(1,others);
+    // A demonstrated upload can carry the rest of this room. Keep equally capable relays
+    // in rotation; an optimistic estimate alone does not compete with that evidence.
+    const proven=able.filter(n=>(delivery.estimate(n.id)??0)>=enough);
+    const pool=proven.length?proven:able;
+    const carries=(id:string)=>Math.min(enough,delivery.estimate(id)??capacity.get(id)??enough);
     return chooseGrant({sharer:true,others,fresh:()=>true,random,
-      neighbours:able.map(n=>({id:n.id,spreads:true,capacity:carries(n.id),lacks:[sequence],given:given(n.id)}))})?.id;
+      neighbours:pool.map(n=>({id:n.id,spreads:true,capacity:carries(n.id),lacks:[sequence],given:given(n.id)}))})?.id;
   }
   function give(id:string,neighbours:readonly FirstCopyNeighbour[]){
     const credit=neighbours.find(n=>n.id===id)?.initCredit;
@@ -69,6 +74,7 @@ export function createFirstCopies(o:{settings:FirstCopySettings;fragmentMs:numbe
     score(copy.to,after.length?after.length*o.fragmentMs/Math.max(o.fragmentMs/4,Math.max(...after)-arrived):0);
   }
   return {
+    observeRelay:delivery.observe,
     /** A new fragment. Returns the neighbour to tell first, or nothing: then tell everyone, as before. */
     begin(hash:string,sequence:number,neighbours:readonly FirstCopyNeighbour[],others:number):string|undefined{
       if(!settings.enabled||copies.has(hash)||copies.size>=MAX_WAITING)return undefined;
@@ -122,12 +128,12 @@ export function createFirstCopies(o:{settings:FirstCopySettings;fragmentMs:numbe
     },
     /** A neighbour has gone. Anything kept for them is due at once. */
     forget(peer:string){
-      capacity.delete(peer);
+      capacity.delete(peer);delivery.forget(peer);
       for(const copy of copies.values())if(copy.to===peer&&copy.releasedAt===undefined)copy.offeredAt=-Infinity;
     },
     drop(hash:string){copies.delete(hash);},
     /** A new stream. What was learnt about each neighbour is kept. */
-    reset(){copies.clear();},
-    snapshot(){return {started,offeredAgain,gaveUp,waiting:[...copies.values()].filter(c=>c.releasedAt===undefined).length,capacity:Object.fromEntries([...capacity].map(([id,c])=>[id,Math.round(c*100)/100]))};},
+    reset(){copies.clear();delivery.reset();},
+    snapshot(){return {started,offeredAgain,gaveUp,relayCapacity:delivery.snapshot(),waiting:[...copies.values()].filter(c=>c.releasedAt===undefined).length,capacity:Object.fromEntries([...capacity].map(([id,c])=>[id,Math.round(c*100)/100]))};},
   };
 }
