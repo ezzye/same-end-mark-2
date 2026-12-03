@@ -1,0 +1,121 @@
+// The sharer sends each new fragment once (ADR-126, "The sharer sends each fragment once").
+//
+// Everything in a room starts on one laptop. If every viewer asks that laptop for every fragment, its upload is
+// spent sending the same bytes several times, and when it runs out the whole room stops. So the sharer tells one
+// neighbour about a new fragment first: the one who has shown they can pass it on fastest. The others hear about
+// it when that neighbour holds it, and by then they can take it from each other.
+//
+// The sharer has no figure for anyone's upload, so it keeps score from what it can see. Neighbours say when they
+// hold a fragment. How quickly the others held a fragment after the chosen neighbour did is how much that
+// neighbour can carry. A first copy that never arrives is offered to someone else, and then to everyone, so the
+// worst case is the old behaviour arriving late.
+import {chooseGrant} from './grant-order';
+import type {FirstCopySettings} from './streaming-config';
+
+export type FirstCopyNeighbour={id:string;/** They pass the stream on. */spreads:boolean};
+/** What to do about a first copy that has waited too long: tell `to` next, or with no `to`, tell everyone. */
+export type FirstCopyStep={hash:string;to?:string};
+
+type Copy={sequence:number;to:string;tried:Set<string>;offeredAt:number;releasedAt?:number;
+  /** When each neighbour said they held it. */
+  held:Map<string,number>;
+  /** Other neighbours who pass the stream on, and so will say when they hold it. */
+  watchers:number;failed:boolean};
+
+const LEAST=0.05,WEIGHT=0.3,MAX_WAITING=64;
+
+export function createFirstCopies(o:{settings:FirstCopySettings;fragmentMs:number;now?:()=>number;random?:()=>number}){
+  const {settings}=o,now=o.now??(()=>performance.now()),random=o.random??Math.random;
+  const copies=new Map<string,Copy>(),capacity=new Map<string,number>(),recent:string[]=[];
+  let started=0,offeredAgain=0,gaveUp=0;
+  const given=(id:string)=>recent.filter(x=>x===id).length;
+  function score(id:string,sample:number){
+    const known=capacity.get(id);
+    capacity.delete(id);
+    capacity.set(id,Math.max(LEAST,known===undefined?sample:known*(1-WEIGHT)+sample*WEIGHT));
+    while(capacity.size>256)capacity.delete(capacity.keys().next().value!);
+  }
+  function choose(sequence:number,neighbours:readonly FirstCopyNeighbour[],others:number,tried:ReadonlySet<string>){
+    const able=neighbours.filter(n=>n.spreads&&!tried.has(n.id));
+    if(!able.length)return undefined;
+    // Now and then the copy goes to whoever has had fewest, so that someone who was slow once, or has only
+    // just arrived, gets the chance to show what they can carry.
+    if(settings.tryOthersEvery>0&&started%settings.tryOthersEvery===settings.tryOthersEvery-1){
+      const fewest=Math.min(...able.map(n=>given(n.id))),rested=able.filter(n=>given(n.id)===fewest);
+      return rested[Math.floor(random()*rested.length)].id;
+    }
+    // Passing a fragment to everyone else costs (others) times the stream, so nobody can be seen to carry more
+    // than that, and anyone who carries that much is as good as anyone else. Someone not yet tried is taken to
+    // be as good, so that they are tried.
+    const enough=Math.max(1,others),carries=(id:string)=>Math.min(enough,capacity.get(id)??enough);
+    return chooseGrant({sharer:true,others,fresh:()=>true,random,
+      neighbours:able.map(n=>({id:n.id,spreads:true,capacity:carries(n.id),lacks:[sequence],given:given(n.id)}))})?.id;
+  }
+  function give(id:string){
+    recent.push(id);
+    while(recent.length>settings.remember)recent.shift();
+  }
+  /** Scores the chosen neighbour by how many others held the fragment after them, and how soon. */
+  function judge(copy:Copy){
+    const arrived=copy.held.get(copy.to);
+    if(arrived===undefined){if(!copy.failed)score(copy.to,0);return;}
+    if(!copy.watchers)return;
+    const after=[...copy.held].filter(([id,at])=>id!==copy.to&&at>=arrived).map(([,at])=>at);
+    // Each copy passed on in the time one fragment plays is once the stream's cost.
+    score(copy.to,after.length?after.length*o.fragmentMs/Math.max(o.fragmentMs/4,Math.max(...after)-arrived):0);
+  }
+  return {
+    /** A new fragment. Returns the neighbour to tell first, or nothing: then tell everyone, as before. */
+    begin(hash:string,sequence:number,neighbours:readonly FirstCopyNeighbour[],others:number):string|undefined{
+      if(!settings.enabled||copies.has(hash))return undefined;
+      const to=choose(sequence,neighbours,others,new Set());
+      if(!to)return undefined;
+      started++;give(to);
+      copies.set(hash,{sequence,to,tried:new Set([to]),offeredAt:now(),held:new Map(),failed:false,
+        watchers:neighbours.filter(n=>n.spreads&&n.id!==to).length});
+      while(copies.size>MAX_WAITING)copies.delete(copies.keys().next().value!);
+      return to;
+    },
+    /** A neighbour says they hold the fragment. True the first time anyone does: now tell everyone else. */
+    held(hash:string,peer:string):boolean{
+      const copy=copies.get(hash);
+      if(!copy)return false;
+      if(!copy.held.has(peer))copy.held.set(peer,now());
+      if(copy.releasedAt!==undefined)return false;
+      copy.releasedAt=now();
+      return true;
+    },
+    /** Who a fragment is being kept for, while nobody else has been told about it. */
+    waitingFor(hash:string):string|undefined{
+      const copy=copies.get(hash);
+      return copy&&copy.releasedAt===undefined?copy.to:undefined;
+    },
+    /** Call about once a second. Returns the first copies that have waited too long and what to do about each. */
+    due(neighbours:readonly FirstCopyNeighbour[],others:number):FirstCopyStep[]{
+      const steps:FirstCopyStep[]=[],t=now();
+      for(const [hash,copy] of copies){
+        if(copy.releasedAt===undefined&&t-copy.offeredAt>=settings.waitMs){
+          score(copy.to,0);copy.failed=true;
+          const next=copy.tried.size<settings.tries?choose(copy.sequence,neighbours,others,copy.tried):undefined;
+          if(next){
+            offeredAgain++;give(next);
+            copy.to=next;copy.tried.add(next);copy.offeredAt=t;copy.failed=false;
+            copy.watchers=neighbours.filter(n=>n.spreads&&n.id!==next).length;
+            steps.push({hash,to:next});
+          }else{gaveUp++;copy.releasedAt=t;steps.push({hash});}
+        }
+        if(copy.releasedAt!==undefined&&t-copy.releasedAt>=settings.judgeMs){judge(copy);copies.delete(hash);}
+      }
+      return steps;
+    },
+    /** A neighbour has gone. Anything kept for them is due at once. */
+    forget(peer:string){
+      capacity.delete(peer);
+      for(const copy of copies.values())if(copy.to===peer&&copy.releasedAt===undefined)copy.offeredAt=-Infinity;
+    },
+    drop(hash:string){copies.delete(hash);},
+    /** A new stream. What was learnt about each neighbour is kept. */
+    reset(){copies.clear();},
+    snapshot(){return {started,offeredAgain,gaveUp,waiting:copies.size,capacity:Object.fromEntries([...capacity].map(([id,c])=>[id,Math.round(c*100)/100]))};},
+  };
+}

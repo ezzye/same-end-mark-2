@@ -1,0 +1,100 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {build} from 'esbuild';
+import Module from 'node:module';
+import {readFileSync} from 'node:fs';
+
+const built=await build({stdin:{contents:"export {createFirstCopies} from './src/first-copy';export {readStreamingConfig} from './src/streaming-config'",resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'cjs',write:false});
+const mod=new Module(process.cwd()+'/first-copy-test.cjs');mod.filename=mod.id;mod.paths=Module._nodeModulePaths(process.cwd());mod._compile(built.outputFiles[0].text,mod.filename);
+const {createFirstCopies,readStreamingConfig}=mod.exports;
+
+const settings={enabled:true,waitMs:3000,judgeMs:4000,tries:2,remember:30,tryOthersEvery:0};
+const people=(...ids)=>ids.map(id=>({id,spreads:true}));
+function copies(over={}){
+  let t=0;
+  const c=createFirstCopies({settings:{...settings,...over},fragmentMs:2000,now:()=>t,random:()=>0});
+  return {c,at:ms=>{t=ms;},pass:ms=>{t+=ms;},now:()=>t};
+}
+/** One fragment: given to whoever is chosen, who holds it after `takes` ms, and the others after `spread[id]` more. */
+function round(k,hash,seq,neighbours,takes,spread){
+  const to=k.c.begin(hash,seq,neighbours,neighbours.length-1);
+  if(!to)return to;
+  k.pass(takes(to));
+  assert.equal(k.c.held(hash,to),true,'the first to hold it releases it');
+  const began=k.now();
+  for(const n of neighbours)if(n.id!==to&&spread(to)!==undefined){k.at(began+spread(to));k.c.held(hash,n.id);}
+  k.at(began+settings.judgeMs);
+  assert.deepEqual(k.c.due(neighbours,neighbours.length-1),[]);
+  return to;
+}
+
+test('the checked-in config switches first copies on, and a config without the block leaves them off',()=>{
+  assert.equal(readStreamingConfig().firstCopy.enabled,true);
+  const old=JSON.parse(readFileSync('streaming-config.json','utf8'));delete old.firstCopy;
+  assert.equal(readStreamingConfig(old).firstCopy.enabled,false);
+  assert.throws(()=>readStreamingConfig({...old,firstCopy:{enabled:true,waitMs:1,judgeMs:4000,tries:2,remember:30,tryOthersEvery:0}}),/firstCopy\.waitMs/);
+});
+
+test('nobody is chosen when it is switched off or nobody passes the stream on',()=>{
+  assert.equal(copies({enabled:false}).c.begin('h',1,people('a','b'),1),undefined);
+  assert.equal(copies().c.begin('h',1,[{id:'a',spreads:false}],0),undefined);
+  assert.equal(copies().c.begin('h',1,[],0),undefined);
+});
+
+test('equal neighbours take turns',()=>{
+  const k=copies(),chosen=[];
+  for(let s=1;s<=9;s++)chosen.push(round(k,'h'+s,s,people('a','b','c'),()=>500,()=>500));
+  assert.deepEqual(chosen.map(id=>chosen.filter(x=>x===id).length),Array(9).fill(3));
+});
+
+test('a neighbour who spreads fragments slowly is given fewer first copies',()=>{
+  const k=copies(),count={a:0,b:0,slow:0};
+  for(let s=1;s<=40;s++)count[round(k,'h'+s,s,people('a','b','slow'),()=>500,to=>to==='slow'?3900:400)]++;
+  assert(count.slow<=3,JSON.stringify(count));
+  assert(count.a>=15&&count.b>=15,JSON.stringify(count));
+  const known=k.c.snapshot().capacity;
+  assert(known.slow<known.a&&known.slow<known.b);
+});
+
+test('a first copy nobody takes is offered to the next neighbour, and then to everyone',()=>{
+  const k=copies();
+  const first=k.c.begin('h',1,people('a','b','c'),2);
+  assert.equal(k.c.waitingFor('h'),first);
+  k.pass(2999);assert.deepEqual(k.c.due(people('a','b','c'),2),[]);
+  k.pass(1);
+  const [again]=k.c.due(people('a','b','c'),2);
+  assert.equal(again.hash,'h');assert(again.to&&again.to!==first);
+  assert.equal(k.c.waitingFor('h'),again.to);
+  k.pass(3000);
+  assert.deepEqual(k.c.due(people('a','b','c'),2),[{hash:'h'}]);
+  assert.equal(k.c.waitingFor('h'),undefined,'everyone has been told');
+  assert.equal(k.c.held('h','c'),false,'a later holder does not release it twice');
+  const s=k.c.snapshot();
+  assert.deepEqual([s.started,s.offeredAgain,s.gaveUp],[1,1,1]);
+  assert(s.capacity[first]<0.1&&s.capacity[again.to]<0.1,'both are remembered as not having taken it');
+});
+
+test('someone else holding it first releases it, and the chosen neighbour is scored on what they did',()=>{
+  const k=copies();
+  const to=k.c.begin('h',1,people('a','b'),1),other=to==='a'?'b':'a';
+  k.pass(800);
+  assert.equal(k.c.held('h',other),true);
+  assert.equal(k.c.waitingFor('h'),undefined);
+  k.pass(4000);k.c.due(people('a','b'),1);
+  assert(k.c.snapshot().capacity[to]<0.1);
+});
+
+test('a neighbour who leaves gives up what was being kept for them at once',()=>{
+  const k=copies();
+  const to=k.c.begin('h',1,people('a','b'),1);
+  k.c.forget(to);
+  const rest=people('a','b').filter(n=>n.id!==to);
+  const [step]=k.c.due(rest,0);
+  assert.equal(step.to,rest[0].id);
+});
+
+test('now and then the copy goes to whoever has had fewest',()=>{
+  const k=copies({tryOthersEvery:5}),count={a:0,slow:0};
+  for(let s=1;s<=40;s++)count[round(k,'h'+s,s,people('a','slow'),()=>500,to=>to==='slow'?3900:400)]++;
+  assert(count.slow>=8,JSON.stringify(count));
+});

@@ -120,7 +120,7 @@ The bench records what the viewer was offered: seconds with the card up, seconds
 
 For a stream at rate r, the sharer must be able to upload r and the combined upload of the sharer and viewers must cover r times the viewer count. The sweep uses this ideal bound. Download limits, a sparse topology and churn can prevent playback even inside it.
 
-The experimental grant strategy in `grant-order.ts` lets the sender choose a recipient and the recipient choose a fragment. The sharer gives first copies priority and favours peers that can forward quickly. The receiver prioritises fragments about to play. The browser uses the existing asking scheduler.
+The experimental grant strategy in `grant-order.ts` lets the sender choose a recipient and the recipient choose a fragment. The sharer gives first copies priority and favours peers that can forward quickly. The receiver prioritises fragments about to play. The browser keeps the asking scheduler; the next section takes the sharer's part of the grant rule into it.
 
 From `apps/family-pilot`, these commands compare rooms of three, six and twelve viewers for 300 simulated seconds over two seeds with the checked-in configuration.
 
@@ -130,6 +130,31 @@ npm run sweep:stream -- --sizes 3,6,12 --seeds 2 --seconds 300 --trial '{"strate
 ```
 
 Of 28 cases within the ideal bound, 8 played cleanly with the asking model and 25 with grants. The grant sweep also played cleanly in 25 of 28 cases with `"loss":0.02` added to the trial settings. Clean means every viewer starts playback and each stalls for less than one second. The simulator includes modelled loss and upload limits. These figures describe the specified simulation.
+
+## The sharer sends each fragment once
+
+Everything in a room starts on the sharer's laptop. With every viewer told about a new fragment at once, several ask the sharer for it before any of them can pass it on, and the sharer's upload goes on sending the same bytes again. A sharer who can send little more than one copy then falls behind for the whole room.
+
+From 3 December 2026 the sharer tells one neighbour about a new fragment first (`first-copy.ts`). It sends that neighbour the usual HAVE and a `LIVE_HEAD` control message with the capability `edge-stream/first-copy`, naming the epoch, sequence and hash. The neighbour takes the fragment without waiting for a turn, verifies it and announces it. When the sharer hears any neighbour say it holds the fragment, it tells its other neighbours that it holds it too. By then they can take it from each other, and the existing rule that defers a request the sharer need not answer applies as before.
+
+Who is chosen:
+
+- Only a neighbour on the current control protocol who has chosen to pass the stream on, and who has announced a fragment within the last three fragments plus the wait. Someone who has cleared the sharing box, or whose page is out of sight, announces nothing and is not chosen.
+- Among those, `chooseGrant` from `grant-order.ts` picks whoever has most upload left for it. Equals take turns.
+- The sharer has no figure for anyone's upload. It scores each chosen neighbour by how many other neighbours held the fragment after them and how soon: each copy passed on in the time one fragment plays counts as once the stream's cost. The figure is a moving average, capped at what the room needs.
+- Every `firstCopy.tryOthersEvery` fragments the copy goes to whoever has had fewest, so that a neighbour who was slow once is tried again.
+
+What bounds it:
+
+- A first copy nobody reports holding within `firstCopy.waitMs` is offered to another neighbour, up to `firstCopy.tries` in all, and then everyone is told. The worst case is the earlier behaviour, late by the waits.
+- If nobody qualifies, everyone is told at once, as before. The first fragments of a stream always go this way, because nobody has announced anything yet.
+- In the sharer's upload queue the first copy to its chosen neighbour counts as urgent, and a request for a fragment still being kept for someone else is deferred. A viewer whose playback is waiting can still signal urgency and be served.
+- A viewer accepts the message only from the sharer, checks its fields, and uses it only for a fragment the signed head names in the current epoch. It grants nothing the head and HAVE would not: it removes a wait.
+- A viewer on an earlier build ignores the message and asks in its own time. A sharer on an earlier build never sends it.
+
+`firstCopy.enabled` in `streaming-config.json` switches it off. A config without the block reads as off.
+
+`npm run bench:first-copy` (`checks/stream-first-copy-bench.mjs`) runs the room's scheduler and the peer engine in real Chrome pages over real WebRTC, in rooms of laptops and phones with different upload caps, viewers who only receive, a slowed processor, someone leaving and someone joining late. It runs each room with first copies off and on, and against another checkout with `--previous DIR`. Fragments are test bytes of a picture's size and a model stands in for the player; the upload cap is applied where a page hands bytes to the browser. It measures scheduling, and exits non-zero if the new rule is worse than the arm it is compared with in any room.
 
 ## Changed by ADR-127
 

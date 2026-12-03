@@ -791,3 +791,105 @@ for(const scenario of ['sole holder near the cursor','ample buffer','another hol
   }
  }finally{f.close()}
 });
+const FIRST_COPY='edge-stream/first-copy';
+/** A sharer and viewers who are all neighbours of each other. */
+async function meshFixture(f,ids,options={}){
+ const host=f.node('host',{host:true});
+ // Viewers are playing with picture in hand, so nothing they ask for is urgent.
+ for(const id of ids){f.node(id,options[id]).state.buffered=12;f.connect('host',id);}
+ for(const [i,a] of ids.entries())for(const b of ids.slice(i+1))f.connect(a,b);
+ await host.room.publish(input('init',0));
+ const reached=seq=>ids.every(id=>f.deliveries.some(([to,,s])=>to===id&&s===seq));
+ async function publish(seq){await host.room.publish(input('media',seq));await until(()=>reached(seq));}
+ const fromHost=seq=>f.deliveries.filter(([,from,s])=>from==='host'&&s===seq).map(([to])=>to);
+ const keptFor=seq=>f.heads.filter(h=>h.from==='host'&&h.head.capability===FIRST_COPY&&h.head.sequence===seq).map(h=>h.to);
+ return {host,publish,fromHost,keptFor};
+}
+test('once viewers pass the stream on, the sharer sends each new fragment once and they take it from each other',async()=>{
+ const f=await fixture();try{
+  const ids=['a','b','c'],{host,publish,fromHost,keptFor}=await meshFixture(f,ids);
+  for(let seq=1;seq<=8;seq++)await publish(seq);
+  // Nobody had said they pass the stream on when the first fragment was published: everyone was told at once.
+  assert.deepEqual(keptFor(1),[]);
+  const chosen=[];
+  for(const seq of [4,5,6,7,8]){
+   assert.equal(keptFor(seq).length,1,`fragment ${seq} is kept for one neighbour`);
+   assert.deepEqual(fromHost(seq),keptFor(seq),`fragment ${seq} leaves the sharer once, to that neighbour`);
+   chosen.push(keptFor(seq)[0]);
+  }
+  assert(new Set(chosen).size>1,'equal neighbours take turns: '+chosen);
+  const s=host.room.snapshot().firstCopies;
+  assert(s.started>=5&&s.gaveUp===0&&s.offeredAgain===0,JSON.stringify(s));
+  for(const id of ids)assert.deepEqual(f.nodes.get(id).items,[0,1,2,3,4,5,6,7,8]);
+ }finally{f.close()}
+});
+test('with first copies switched off the sharer tells everyone at once, as before',async()=>{
+ const f=await fixture();try{
+  f.config.firstCopy.enabled=false;
+  const ids=['a','b','c'],{host,publish,keptFor}=await meshFixture(f,ids);
+  for(let seq=1;seq<=5;seq++)await publish(seq);
+  for(let seq=1;seq<=5;seq++)assert.deepEqual(keptFor(seq),[]);
+  assert.equal(host.room.snapshot().firstCopies.started,0);
+ }finally{f.close()}
+});
+test('a viewer who only receives is never chosen for a first copy',async()=>{
+ const f=await fixture();try{
+  const ids=['a','phone'],{publish,keptFor}=await meshFixture(f,ids,{phone:{forward:false}});
+  for(let seq=1;seq<=6;seq++)await publish(seq);
+  const chosen=[4,5,6].flatMap(keptFor);
+  assert.deepEqual(chosen,['a','a','a']);
+ }finally{f.close()}
+});
+test('a first copy the chosen neighbour does not take goes to another, and the room still gets every fragment',async()=>{
+ const f=await fixture();try{
+  f.config.firstCopy.waitMs=300;f.config.firstCopy.judgeMs=300;
+  const ids=['a','b'],{host,publish,keptFor}=await meshFixture(f,ids);
+  for(let seq=1;seq<=3;seq++)await publish(seq);
+  // Whoever is chosen next stops passing the stream on just then, so the sharer never hears that they hold it.
+  const lost=new Set(),send=host.engine.sendLiveHead;
+  host.engine.sendLiveHead=(peer,head)=>{if(head.capability===FIRST_COPY&&head.sequence===4&&!lost.size){lost.add(peer);const viewer=f.nodes.get(peer);viewer.state.forward=false;viewer.room.forwardingChanged();}return send(peer,head)};
+  await publish(4);
+  const [first]=[...lost];
+  assert(first,'someone was chosen');
+  assert(f.nodes.get('a').items.includes(4)&&f.nodes.get('b').items.includes(4));
+  const other=first==='a'?'b':'a';
+  assert.deepEqual(keptFor(4),[first,other],'offered to the other neighbour when the first said nothing');
+  assert.equal(host.room.snapshot().firstCopies.offeredAgain,1);
+  await publish(5);
+  assert.equal(keptFor(5).at(-1),other);
+  // A neighbour who has said nothing for a while is no longer taken to pass the stream on.
+  host.state.now=performance.now()+60_000;f.nodes.get(other).state.forward=false;
+  await publish(6);
+  assert.deepEqual(keptFor(6),[],'with nobody known to pass it on, everyone is told at once');
+ }finally{f.close()}
+});
+test('a fragment the sharer is keeping for one neighbour waits behind it for the others, and is sent to that neighbour first',async()=>{
+ const f=await fixture();try{
+  f.config.firstCopy.waitMs=60_000;
+  const ids=['a','b'],{host,publish,keptFor}=await meshFixture(f,ids);
+  for(let seq=1;seq<=3;seq++)await publish(seq);
+  // Hold the chosen neighbour's fetch so the fragment stays kept while the sharer is asked about it.
+  host.state.slow=400;
+  await host.room.publish(input('media',4));
+  await until(()=>keptFor(4).length===1);
+  const [chosen]=keptFor(4),other=chosen==='a'?'b':'a',d=[...host.cache.values()].find(x=>x.d.sequence===4).d;
+  assert.equal(host.room.urgent(d.infoHash,chosen),true);
+  assert.equal(host.room.urgent(d.infoHash,other),false);
+  assert.equal(host.room.defer(d.infoHash,other),true);
+  assert.equal(host.room.defer(d.infoHash,chosen),false);
+  await until(()=>f.nodes.get(other).items.includes(4));
+  assert.equal(host.room.urgent(d.infoHash,chosen),false,'once it has landed it is an ordinary fragment again');
+ }finally{f.close()}
+});
+test('only the sharer can say a fragment is being kept, and a viewer ignores a malformed message',async()=>{
+ const f=await fixture();try{
+  const {viewer}=await gapFixture(f);
+  for(const head of [{capability:FIRST_COPY},{capability:FIRST_COPY,epochId:'x',sequence:2,infoHash:'0'.repeat(40)},{capability:FIRST_COPY,epochId:'a'.repeat(43),sequence:-1,infoHash:'0'.repeat(40)},{capability:FIRST_COPY,epochId:'a'.repeat(43),sequence:2,infoHash:'nope'}])
+   viewer.room.message('host',{op:'LIVE_HEAD',head});
+  f.node('other');f.connect('viewer','other');
+  viewer.room.message('other',{op:'LIVE_HEAD',head:{capability:FIRST_COPY,epochId:'a'.repeat(43),sequence:2,infoHash:'0'.repeat(40)}});
+  await sleep(50);
+  assert.deepEqual(viewer.items,[0,1]);
+  assert.equal(viewer.room.snapshot().headSequence,1);
+ }finally{f.close()}
+});
