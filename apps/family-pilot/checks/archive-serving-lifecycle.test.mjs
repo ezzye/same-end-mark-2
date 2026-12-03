@@ -92,7 +92,7 @@ test('ending live service discards a queued piece and reuses its slot for a kept
       priorities.push(priority);
       if (data[4] !== 0) { assert(current()); sent.push(data[4]); return Promise.resolve(); }
       return new Promise((resolve,reject) => { retrySend = () => {
-        if (current()) { sent.push(0); resolve(); } else reject(Error('send no longer current'));
+        if (current()) { sent.push(0); resolve(); } else reject(new mod.exports.SenderWriteStale());
       }; });
     }, close() {}
   }; }};

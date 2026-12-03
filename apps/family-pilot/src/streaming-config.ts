@@ -6,6 +6,18 @@ export type DeviceClass='laptop'|'phone';
 export type Rendition={kind:'sound'|'video';bitsPerSecond:number;width?:number;height?:number};
 export type DeviceSettings={startRung:number;maxRung:number;cacheBytes:number;sound:string;video:string};
 export type SwarmSettings={maxNeighbours:number;sharerMaxNeighbours:number;leafNeighbours:number;keepFreeForNewcomers:number;strandedAfterSeconds:number;slotsPerLink:number;serveAtOnce:number;urgentFragments:number;requestsPerPeer:number;maxRequests:number;startRequests:number;targetFetchSeconds:number;hedgeFirstMs:number;hedgeMinMs:number;retryMs:number;askSharerAfterMs:number;sharerSpreadMs:number;moveAfterMs:number;fillOrder:'earliest'|'rarest'};
+/** How the sharer hands out the first copy of each fragment (first-copy.ts). */
+export type FirstCopySettings={enabled:boolean;
+  /** How long the chosen neighbour has to say they hold it before it is offered to someone else. */
+  waitMs:number;
+  /** How long after the first neighbour holds it the others are watched, to score how well it spread. */
+  judgeMs:number;
+  /** How many neighbours are tried, one after another, before everyone is told. */
+  tries:number;
+  /** How many past first copies count when sharing them out. */
+  remember:number;
+  /** Every so many fragments the copy goes to whoever has had fewest. 0 for never. */
+  tryOthersEvery:number};
 export type StreamingConfig={
   fragmentSeconds:number;
   renditions:Readonly<Record<string,Rendition>>;
@@ -25,6 +37,7 @@ export type StreamingConfig={
   /** While the live picture is working for a viewer, automatic copies of posts' video, sound and pictures wait; they can still choose one to play. */
   posts:{holdAutomaticWhilePictureWorks:boolean;holdAutomaticVideoWhileLive:boolean};
   swarm:SwarmSettings;
+  firstCopy:FirstCopySettings;
   headRetentionSeconds:number;
   serveOnMobileData:boolean;
   /** The person sharing sees the pinned player too. */
@@ -111,6 +124,10 @@ export function readStreamingConfig(input:unknown=raw):StreamingConfig{
   if(swarm.leafNeighbours>swarm.maxNeighbours)fail('swarm.leafNeighbours cannot be more than swarm.maxNeighbours');
   if(swarm.keepFreeForNewcomers>=swarm.maxNeighbours)fail('swarm.keepFreeForNewcomers must leave at least one neighbour to ask for');
   if(swarm.requestsPerPeer>swarm.slotsPerLink)fail('swarm.requestsPerPeer cannot be more than swarm.slotsPerLink');
+  // A config written before the sharer chose who gets the first copy has no such block: everyone is told at once.
+  const firstCopy:FirstCopySettings=c.firstCopy===undefined?{enabled:false,waitMs:3000,judgeMs:4000,tries:2,remember:30,tryOthersEvery:0}:(f=>({
+    enabled:flag(f.enabled,'firstCopy.enabled'),waitMs:number(f.waitMs,'firstCopy.waitMs',200,60_000),judgeMs:number(f.judgeMs,'firstCopy.judgeMs',200,60_000),
+    tries:whole(f.tries,'firstCopy.tries',1,8),remember:whole(f.remember,'firstCopy.remember',1,512),tryOthersEvery:whole(f.tryOthersEvery,'firstCopy.tryOthersEvery',0,1000)}))(record(c.firstCopy,'firstCopy'));
   if(typeof c.serveOnMobileData!=='boolean')fail('serveOnMobileData must be true or false');
   const maxRoomPeople=c.maxRoomPeople===null?null:whole(c.maxRoomPeople,'maxRoomPeople',2);
   return {
@@ -126,7 +143,7 @@ export function readStreamingConfig(input:unknown=raw):StreamingConfig{
     quality:{lowerAfterSeconds:number(record(c.quality,'quality').lowerAfterSeconds,'quality.lowerAfterSeconds',1,600),
       giveUpWaitingSeconds:number(record(c.quality,'quality').giveUpWaitingSeconds,'quality.giveUpWaitingSeconds',5,3600)},
     ready:{bufferFraction:number(ready.bufferFraction,'ready.bufferFraction',0.1,1),rateMargin:number(ready.rateMargin,'ready.rateMargin',1,5),playWhenSlowAtFraction:number(ready.playWhenSlowAtFraction,'ready.playWhenSlowAtFraction',1,100)},
-    swarm,
+    swarm,firstCopy,
     headRetentionSeconds:ladder[ladder.length-1]+number(c.headRetentionExtraSeconds,'headRetentionExtraSeconds',fragmentSeconds*2,3600),
     serveOnMobileData:c.serveOnMobileData as boolean,sharerSeesPicture:flag(c.sharerSeesPicture,'sharerSeesPicture'),maxRoomPeople,
   };

@@ -19,6 +19,8 @@ export type LiveSwarmOptions<T>={
   urgent?:(fragment:LiveFragment)=>boolean;
   /** Fill a selected contiguous section before unrelated lookahead, without bypassing the sharer's pacing. */
   prefer?:(fragment:LiveFragment)=>boolean;
+  /** The sharer has kept this fragment for this viewer: take it without waiting for a turn, so it can be passed on. */
+  granted?:(fragment:LiveFragment)=>boolean;
   /** Decides each viewer's own order among fragments that are equally rare. Random unless given. */
   salt?:number;
   /** How many requests may run at once just now, if fewer than the settings allow. See parallelRequests. */
@@ -138,7 +140,7 @@ export function createLiveSwarm<T>(o:LiveSwarmOptions<T>):LiveSwarm{
     const urgent=o.urgent?inOrder.filter(o.urgent).slice(0,settings.urgentFragments):inOrder.slice(0,settings.urgentFragments);
     const holders=new Map(inOrder.map(fragment=>[fragment.id,o.holders(fragment)] as const));
     const rest=inOrder.filter(fragment=>!urgent.includes(fragment));
-    const priority=(fragment:LiveFragment)=>urgent.includes(fragment)?0:o.prefer?.(fragment)?1:2;
+    const priority=(fragment:LiveFragment)=>urgent.includes(fragment)?0:o.prefer?.(fragment)||o.granted?.(fragment)?1:2;
     rest.sort((a,b)=>priority(a)-priority(b)||(priority(a)===1||settings.fillOrder==='earliest'
       ?a.sequence-b.sequence
       :holders.get(a.id)!.length-holders.get(b.id)!.length||shuffled(a.sequence)-shuffled(b.sequence)));
@@ -180,7 +182,7 @@ export function createLiveSwarm<T>(o:LiveSwarmOptions<T>):LiveSwarm{
         }
         // When only the sharer has a fragment, viewers take turns to ask: whoever asks first can pass it on,
         // and the sharer sends it once instead of once per viewer. What is about to play does not wait.
-        if(!isUrgent&&candidates.every(peer=>rank(peer)>0)){
+        if(!isUrgent&&!o.granted?.(fragment)&&candidates.every(peer=>rank(peer)>0)){
           const turn=wantedAt.get(fragment.id)!+settings.askSharerAfterMs*shuffled(fragment.sequence)/0x100000000-t;
           if(turn>0){wakeIn=Math.min(wakeIn,turn);continue;}
         }

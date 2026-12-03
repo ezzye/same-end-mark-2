@@ -75,6 +75,8 @@ export interface PeerEngine {
   sendLiveHead?(peerId:string,head:unknown):boolean;
   sendLiveWithdraw?(peerId:string,epochId:string,descriptor:ObjectDescriptor):boolean;
   sendLiveUrgent?(peerId:string,epochId:string,descriptor:ObjectDescriptor):boolean;
+  /** Reports a complete live upload after the ordered transfer closes. */
+  observeLiveUploads?(listener:(peer:string,hash:string,elapsedMs:number)=>void):()=>void;
   livePeers?():string[];
   liveCompact?(peerId:string):boolean;
   handleSignal(peerId: string, data: unknown): Promise<void>;

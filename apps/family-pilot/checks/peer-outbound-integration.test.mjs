@@ -3,20 +3,21 @@ import assert from 'node:assert/strict';
 import {build} from 'esbuild';
 import Module from 'node:module';
 import {webcrypto} from 'node:crypto';
+import {pageRoomId,signPageManifest} from '../page-manifest.mjs';
 
 // Real engines, real bittorrent-protocol and WebCrypto. Fake RTC models only
 // ordered channel delivery and controlled native bufferedAmount; it does not
 // simulate SCTP, actual bandwidth, congestion, or network QoS.
 if(!globalThis.crypto)globalThis.crypto=webcrypto;
-const built=await build({stdin:{contents:"export {createObjectPeerEngine} from './src/peer-engine';export {createSharedSendArbiter} from './src/shared-send-arbiter';",resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'cjs',write:false});
+const built=await build({stdin:{contents:"export {createObjectPeerEngine} from './src/peer-engine';export {createSharedSendArbiter} from './src/shared-send-arbiter';export {createKeptPageReplica} from './src/kept-page-replica';export {createMemoryKeptPageStore} from './src/kept-page-store';",resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'cjs',write:false});
 const mod=new Module(process.cwd()+'/peer-outbound-integration-bundle.cjs');mod.filename=process.cwd()+'/peer-outbound-integration-bundle.cjs';mod.paths=Module._nodeModulePaths(process.cwd());mod._compile(built.outputFiles[0].text,mod.filename);
-const {createObjectPeerEngine,createSharedSendArbiter}=mod.exports;
+const {createObjectPeerEngine,createSharedSendArbiter,createKeptPageReplica,createMemoryKeptPageStore}=mod.exports;
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 async function bounded(promise,ms=5000){let timer;try{return await Promise.race([promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('bounded fixture timeout')),ms)})])}finally{clearTimeout(timer)}}
 async function until(fn){for(let n=0;n<1000;n++){if(fn())return;await pause(5)}throw Error('shared outbound integration fixture timed out')}
 const payload=(length,seed)=>Uint8Array.from({length},(_,i)=>(i*17+seed*29)%251);
-async function fixture({pressureAudio=false,chat=false}={}){
- const oldPC=globalThis.RTCPeerConnection,pcs=[],events=[],channels=[],chats=[];let blocked=true,clock=0,armed=false,forcedNative=0,largePending=0;
+async function fixture({pressureAudio=false,chat=false,roomId='r',serveOptions={}}={}){
+ const oldPC=globalThis.RTCPeerConnection,pcs=[],events=[],channels=[],chats=[],closes=[];let blocked=true,clock=0,armed=false,forcedNative=0,largePending=0;
  class Channel{
   constructor(label,source,peer){this.label=label;this.source=source;this.peerId=peer;this.readyState='open';this.ordered=true;this.maxRetransmits=null;this.maxPacketLifeTime=null;this.nativeBytes=0;channels.push(this)}
   get bufferedAmount(){return this.nativeBytes+(blocked&&this.source&&this.label.startsWith('base-')&&this.label.endsWith('slot-1')?8192:0)+(this.source&&this.peerId==='b'&&this.label==='audio-slot-1'?forcedNative:0)}
@@ -38,7 +39,7 @@ async function fixture({pressureAudio=false,chat=false}={}){
  // Transparent observer: all handoffs, queueing and decisions remain in the
  // real shared sender; it only counts outstanding large essential promises.
  const observedShared=pressureAudio?{register(channel,peer,kind){const h=shared.register(channel,peer,kind);return {close:()=>h.close(),trySend:(...args)=>h.trySend(...args),send(data,current){const tracked=kind==='essential'&&channel.label==='audio-slot-1'&&peer==='b'&&data instanceof Uint8Array&&data.byteLength>512;const result=h.send(data,current);if(tracked){largePending++;result.then(()=>largePending--,()=>largePending--)}return result}}},close:()=>shared.close()}:shared;
- const opts=(id,sharedSender)=>({selfId:id,roomId:'r',iceServers:[],sendSignal(){},onState(){},...(chat?{chatAllowed:()=>true,onChatMessage:(peer,raw)=>chats.push({id,peer,raw})}:{}),...(sharedSender?{sharedSender}:{})});
+ const opts=(id,sharedSender)=>({selfId:id,roomId,...(id==='a'?serveOptions:{}),iceServers:[],sendSignal(){},onState(peer,state,reason){if(state==='closed')closes.push({id,peer,reason})},...(chat?{chatAllowed:()=>true,onChatMessage:(peer,raw)=>chats.push({id,peer,raw})}:{}),...(sharedSender?{sharedSender}:{})});
  const writer=track=>{const e=createObjectPeerEngine(opts('a',observedShared),track,track==='audio'?'audio-':'base-');engines.push(e);return e};
  const sourceBase=writer('muxed'),sourceAudio=writer('audio');
  async function connect(source,track,id){const reader=createObjectPeerEngine(opts(id),track,track==='audio'?'audio-':'base-');engines.push(reader);await reader.connect('a',false);const remotePC=pcs.at(-1);await source.connect(id,true);const sourcePC=pcs.at(-1);sourcePC.peerId=id;
@@ -50,7 +51,7 @@ async function fixture({pressureAudio=false,chat=false}={}){
   const video=payload(100000,1),sound1=payload(4500,2),sound2=payload(4600,3),tiny=payload(96,4);
   const put=(engine,track,sequence,bytes)=>engine.put({kind:'media',track,sequence,mediaStartMs:sequence*500,durationMs:500,mime:track==='audio'?'audio/mp4':'video/mp4',codecConfigId:'test',bytes});
   const clip=await put(sourceBase,'muxed',1,video),a1=await put(sourceAudio,'audio',1,sound1),a2=await put(sourceAudio,'audio',2,sound2),small=pressureAudio?await put(sourceAudio,'audio',3,tiny):null;
-  return {sourceBase,sourceAudio,baseB,baseC,audioB,audioC,clip,a1,a2,small,video,sound1,sound2,tiny,events,channels,chats,get largePending(){return largePending},get pressured(){return forcedNative>0},armPressure(){armed=true},drainPressure(){forcedNative=0;clock++},release(){blocked=false;clock++},close(){for(const e of engines)e.close();shared.close();globalThis.RTCPeerConnection=oldPC}};
+  return {sourceBase,sourceAudio,baseB,baseC,audioB,audioC,clip,a1,a2,small,video,sound1,sound2,tiny,events,channels,chats,closes,get largePending(){return largePending},get pressured(){return forcedNative>0},armPressure(){armed=true},drainPressure(){forcedNative=0;clock++},release(){blocked=false;clock++},close(){for(const e of engines)e.close();shared.close();globalThis.RTCPeerConnection=oldPC}};
  }catch(error){for(const e of engines)e.close();shared.close();globalThis.RTCPeerConnection=oldPC;throw error}
 }
 
@@ -122,4 +123,50 @@ test('queued large audio does not prevent other-peer control, chat and small aud
   assert(f.largePending>0,'the first audio payload must still be waiting while the other transfer finishes');
   f.drainPressure();assert.deepEqual(await large,f.sound1);assertFrameOrder(f.events);
  }finally{f.drainPressure();f.release();f.close()}
+});
+
+
+test('replacing a signed page cancels its queued object bytes and drains FIN on the same room link',async()=>{
+ const keys=await crypto.subtle.generateKey('Ed25519',false,['sign','verify']);
+ const sourceKey=Buffer.from(await crypto.subtle.exportKey('raw',keys.publicKey)).toString('base64url');
+ const roomId=await pageRoomId(sourceKey);
+ const first=await signPageManifest({roomId,revision:1,previousHash:null,entries:[]},keys.privateKey);
+ const next=await signPageManifest({roomId,revision:2,previousHash:first.hash,entries:[]},keys.privateKey);
+ const store=createMemoryKeptPageStore(),messages=[];
+ let page=first,replica,grant,checkedQueued=false,withdrawn=false;
+ const f=await fixture({roomId,serveOptions:{canServeHash(hash,peer){
+  if(hash!==grant?.infoHash)return true;
+  const allowed=replica.canServeHash(hash,peer);
+  if(f.events.some(e=>e.type==='OPEN_ACK')){if(allowed)checkedQueued=true;else withdrawn=true;}
+  return allowed;
+ }}});
+ try{
+  await store.commitPage(sourceKey,first,[]);
+  replica=createKeptPageReplica({roomId,sourceKey,store,engine:f.sourceBase,current:()=>true,
+   canServe:()=>true,canReceive:()=>false,readHead:async()=>({roomId,sourceKey,hash:page.hash,revision:page.revision}),
+   send(_peer,raw){messages.push(JSON.parse(raw));return true;},changed(){}});
+  replica.ready('b');
+  const receive=msg=>replica.receive('b',JSON.stringify({type:'kept-page/1',...msg}));
+  receive({op:'hello'});
+  receive({op:'get',id:1,head:first.hash,t:{kind:'manifest',key:''},i:0});
+  await until(()=>messages.some(m=>m.op==='object'));
+  grant=messages.find(m=>m.op==='object').d;
+  const abort=new AbortController(),reading=f.baseB.fetch(grant,['a'],abort.signal);
+  reading.catch(()=>{});
+  await until(()=>checkedQueued);
+  await store.commitPage(sourceKey,next,[]);page=next;
+  await replica.refresh();
+  await until(()=>withdrawn);
+  abort.abort();f.release();
+  await assert.rejects(bounded(reading),e=>e?.name==='AbortError');
+  assert.deepEqual(f.closes,[],'an ordinary withdrawal must preserve both connections');
+  assert.deepEqual(f.events.filter(e=>e.label==='base-slot-1').map(e=>e.type),['FIN'],
+   'the withdrawn generation must send only terminal FIN, with zero payload bytes');
+  assert.equal(f.sourceBase.stats().objectsServed||0,0);
+  const connection=f.sourceBase.peekPeers().find(p=>p.id==='b');
+  assert.ok(connection,'the original room link remains available after cancellation');
+  assert.deepEqual(await f.baseB.fetch(f.clip,['a']),f.video);
+  assert.equal(f.sourceBase.peekPeers().find(p=>p.id==='b')?.identity,connection.identity);
+  assert.equal(f.sourceBase.stats().objectsServed,1);
+ }finally{replica?.close();f.release();f.close()}
 });

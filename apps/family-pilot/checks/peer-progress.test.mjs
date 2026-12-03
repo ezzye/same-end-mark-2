@@ -9,7 +9,7 @@ const out=await build({stdin:{contents:"export {createObjectPeerEngine} from './
 const mod=new Module(process.cwd()+'/peer-cancel-bundle.cjs');mod.filename=process.cwd()+'/peer-cancel-bundle.cjs';mod.paths=Module._nodeModulePaths(process.cwd());mod._compile(out.outputFiles[0].text,mod.filename);
 const pause=ms=>new Promise(r=>setTimeout(r,ms));
 async function until(fn){for(let i=0;i<200;i++){if(fn())return;await pause(5)}throw Error('fixture timeout')}
-async function fixture(pieceWindow=1){
+async function fixture(pieceWindow=1,liveUpload=false){
  const pcs=[],received=[];let heldAck,onRequest,mutate,mutateControl,reentrant;
  class Channel{constructor(label){this.label=label;this.readyState='open';this.bufferedAmount=0;this.ordered=true;this.maxRetransmits=null;this.maxPacketLifeTime=null;this.sent=[]}
   send(data){if(mutateControl && !this.requester && this.label==='control' && typeof data==='string')data=mutateControl(data);if(mutate && !this.requester && this.label==='slot-0' && data instanceof Uint8Array)data=mutate(data);this.sent.push(data);if(this.label==='slot-0' && this.requester && data instanceof Uint8Array && data[4]===0 && data[9]===6)onRequest?.();if(typeof data==='string'&&this.label==='control'&&JSON.parse(data).op==='OPEN_ACK'&&!heldAck){heldAck=()=>this.peer.onmessage?.({data});return}queueMicrotask(()=>this.peer.onmessage?.({data:typeof data==='string'?data:data.slice().buffer}))}
@@ -17,7 +17,7 @@ async function fixture(pieceWindow=1){
  class PC{constructor(){this.channels=[];this.signalingState='stable';this.sctp={maxMessageSize:16384};this.closed=false;pcs.push(this)}createDataChannel(label){const c=new Channel(label);this.channels.push(c);return c}async createOffer(){return {type:'offer',sdp:'x'}}async setLocalDescription(d){this.localDescription={...d,toJSON:()=>d}}close(){this.closed=true}}
  globalThis.RTCPeerConnection=PC;
  const opts=id=>({selfId:id,roomId:'room',iceServers:[],sendSignal(){},onState(){},chatAllowed:()=>true,onChatMessage:(_id,m)=>received.push(m),onChatState:(_id,ready)=>{if(!ready&&reentrant){const fn=reentrant;reentrant=undefined;fn()}}});
- const reader=mod.exports.createObjectPeerEngine({...opts('a'),pieceWindow},'muxed'),writer=mod.exports.createObjectPeerEngine({...opts('b'),pieceWindow},'muxed');
+ const reader=mod.exports.createObjectPeerEngine({...opts('a'),pieceWindow},'muxed'),writer=mod.exports.createObjectPeerEngine({...opts('b'),pieceWindow,...(liveUpload?{liveControl:{isStreamHash:()=>true,allowed:()=>true,onReady(){},onMessage(){}}}:{})},'muxed');
  await writer.connect('a',false);await reader.connect('b',true);
  for(const c of pcs[1].channels){c.requester=true;const remote=new Channel(c.label);c.peer=remote;remote.peer=c;pcs[0].channels.push(remote);pcs[0].ondatachannel({channel:remote})}
  const bytes=new Uint8Array(50000).map((_,i)=>i%251);
@@ -175,4 +175,46 @@ for (const lateResult of ['mismatch', 'error']) {
 
 test('opaque signed-audio fragment metadata works through real peer engine transfer',async()=>{
  const f=await fixture();try{const bytes=new Uint8Array(65536).map((_,i)=>(i*17+(i>>9))%251),d=await f.writer.put({kind:'init',track:'muxed',sequence:0,mediaStartMs:0,durationMs:0,mime:'application/octet-stream',codecConfigId:'audio-fragments/1',bytes});const task=f.reader.fetch(d,['b']);await until(f.hasAck);f.ack();assert.deepEqual(await task,bytes);assert(f.reader.has(d.infoHash));assert(Number(f.reader.peekStats().bytesReceived)>=bytes.length)}finally{f.close()}
+});
+
+test('the live upload observer reports one full object after close, a cached repeat adds nothing',async()=>{
+ const f=await fixture(1,true);try{
+  const uploads=[];
+  const remove=f.writer.observeLiveUploads((peer,hash,ms)=>uploads.push({peer,hash,ms}));
+  const pending=f.reader.fetch(f.d,['b']);
+  await until(f.hasAck);assert.deepEqual(uploads,[]);f.ack();
+  assert.deepEqual(await pending,f.bytes);
+  await until(()=>uploads.length===1);
+  assert.deepEqual(uploads.map(({peer,hash})=>[peer,hash]),[['a',f.d.infoHash]]);
+  assert(Number.isSafeInteger(uploads[0].ms)&&uploads[0].ms>0);
+  assert.deepEqual(await f.reader.fetch(f.d,['b']),f.bytes);
+  assert.equal(uploads.length,1);
+  remove();f.reader.drop(f.d.infoHash);
+  assert.deepEqual(await f.reader.fetch(f.d,['b']),f.bytes);
+  assert.equal(uploads.length,1);
+ }finally{f.close()}
+});
+
+for(const mode of ['cancel','partial resume'])test('the live upload observer excludes '+mode,async()=>{
+ const f=await fixture(1,true);try{
+  const uploads=[],progress=[];
+  f.writer.observeLiveUploads((...args)=>uploads.push(args));
+  const controller=new AbortController();
+  const lease=mode==='partial resume'?{alive:()=>true,get:i=>i===0?f.bytes.slice(0,16384):undefined,put:()=>true}:undefined;
+  const pending=f.reader.fetch(f.d,['b'],controller.signal,p=>{
+   progress.push(p.remoteVerifiedBytes);
+   if(mode==='cancel'&&p.remoteVerifiedBytes===16384)controller.abort();
+  },lease);
+  pending.catch(()=>{});
+  await until(f.hasAck);f.ack();
+  if(mode==='cancel'){
+   await assert.rejects(pending,e=>e.name==='AbortError');
+   assert.deepEqual(progress,[16384]);
+  }else{
+   assert.deepEqual(await pending,f.bytes);
+   assert.equal(progress.at(-1),f.bytes.length-16384);
+  }
+  await until(()=>f.writer.stats().objectsServed>=1);
+  assert.deepEqual(uploads,[]);
+ }finally{f.close()}
 });
