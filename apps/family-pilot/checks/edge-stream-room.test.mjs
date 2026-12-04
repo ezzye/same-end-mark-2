@@ -9,8 +9,9 @@ const mod=new Module(process.cwd()+'/edge-room-test.cjs');mod.filename=process.c
 const {createEdgeStreamRoom,createSourceIdentity,signHead,randomKey,readStreamingConfig,buildObjectInfo}=mod.exports;
 const hash=(algo,b)=>createHash(algo).update(b).digest('hex'), sleep=ms=>new Promise(r=>setTimeout(r,ms));
 async function until(f,ms=2500){const end=Date.now()+ms;while(Date.now()<end){if(f())return;await sleep(10)}throw Error('timeout waiting for room state')}
-async function fixture(){
+async function fixture({firstCopy}={}){
  const identity=await createSourceIdentity(),config=readStreamingConfig(),nodes=new Map(),deliveries=[],heads=[];config.swarm.askSharerAfterMs=0;config.swarm.retryMs=100;config.swarm.moveAfterMs=100;
+ if(firstCopy!==undefined)config.firstCopy.enabled=firstCopy;
  function node(id,{host=false,forward=true,firstCopy=config.firstCopy.enabled}={}){
   const cache=new Map(),items=[],state={forward,closed:0,withdrawals:[],revoked:[],heads:[],urgent:[]};let room;
   const engine={
@@ -808,7 +809,7 @@ async function meshFixture(f,ids,options={}){
  return {host,publish,fromHost,keptFor};
 }
 test('once viewers pass the stream on, the sharer sends each new fragment once and they take it from each other',async()=>{
- const f=await fixture();try{
+ const f=await fixture({firstCopy:true});try{
   const ids=['a','b','c'],{host,publish,fromHost,keptFor}=await meshFixture(f,ids);
   await until(()=>f.heads.some(h=>h.head.capability===FIRST_COPY_READY&&h.head.sequence===0));
   for(let seq=1;seq<=8;seq++)await publish(seq);
@@ -827,7 +828,7 @@ test('once viewers pass the stream on, the sharer sends each new fragment once a
 });
 
 test('startup credit survives neither use nor reconnect, and fresh media can qualify the viewer normally',async()=>{
- const f=await fixture();try{
+ const f=await fixture({firstCopy:true});try{
   const {host,publish,keptFor}=await meshFixture(f,['a']),viewer=f.nodes.get('a');
   const send=viewer.engine.sendLiveHead;
   let sendMedia=false;
@@ -844,7 +845,7 @@ test('startup credit survives neither use nor reconnect, and fresh media can qua
 });
 
 test('an expired, replayed startup credit leaves the first fragment unrestricted',async()=>{
- const f=await fixture();try{
+ const f=await fixture({firstCopy:true});try{
   const {host,publish,keptFor}=await meshFixture(f,['a']);
   await until(()=>f.heads.some(h=>h.head.capability===FIRST_COPY_READY&&h.head.sequence===0));
   const initial=f.heads.find(h=>h.head.capability===FIRST_COPY_READY&&h.head.sequence===0).head;
@@ -855,7 +856,7 @@ test('an expired, replayed startup credit leaves the first fragment unrestricted
 });
 
 test('a cached initialization, mismatched control or withdrawn readiness cannot seed the first fragment',async()=>{
- const f=await fixture();try{
+ const f=await fixture({firstCopy:true});try{
   const host=f.node('host',{host:true}),a=f.node('a'),b=f.node('b');
   a.state.localCache=new Set([0]);f.connect('host','a');f.connect('host','b');
   await host.room.publish(input('init',0));await until(()=>a.items.includes(0)&&b.items.includes(0));
@@ -878,7 +879,7 @@ test('with first copies switched off the sharer tells everyone at once, as befor
  }finally{f.close()}
 });
 test('a viewer who only receives is never chosen for a first copy',async()=>{
- const f=await fixture();try{
+ const f=await fixture({firstCopy:true});try{
   const ids=['a','phone'],{publish,keptFor}=await meshFixture(f,ids,{phone:{forward:false}});
   for(let seq=1;seq<=6;seq++)await publish(seq);
   const chosen=[4,5,6].flatMap(keptFor);
@@ -887,7 +888,7 @@ test('a viewer who only receives is never chosen for a first copy',async()=>{
 });
 
 test('compact viewers need current readiness and an opted-out, hidden or paused viewer gets ordinary offers',async()=>{
- const f=await fixture();try{
+ const f=await fixture({firstCopy:true});try{
   const {publish,keptFor,host}=await meshFixture(f,['a','old'],{old:{firstCopy:false}});
   const viewer=f.nodes.get('a');
   for(let i=1;i<=3;i++)await publish(i);
@@ -908,7 +909,7 @@ test('compact viewers need current readiness and an opted-out, hidden or paused 
 });
 
 test('a stalled viewer with no offers requests discovery once and receives the reserved fragment',async()=>{
- const f=await fixture();let resume;
+ const f=await fixture({firstCopy:true});let resume;
  try{
   f.config.firstCopy.waitMs=60_000;
   const {publish,keptFor,host}=await meshFixture(f,['a','b','old'],{old:{firstCopy:false}});
@@ -937,7 +938,7 @@ test('a stalled viewer with no offers requests discovery once and receives the r
  }finally{resume?.();f.close()}
 });
 test('a first copy the chosen neighbour does not take goes to another, and the room still gets every fragment',async()=>{
- const f=await fixture();try{
+ const f=await fixture({firstCopy:true});try{
   f.config.firstCopy.waitMs=300;f.config.firstCopy.judgeMs=300;
   const ids=['a','b'],{host,publish,keptFor}=await meshFixture(f,ids);
   for(let seq=1;seq<=3;seq++)await publish(seq);
@@ -961,7 +962,7 @@ test('a first copy the chosen neighbour does not take goes to another, and the r
 });
 
 test('an older viewer can signal urgent need and a departing first recipient releases its assignment immediately',async()=>{
- const f=await fixture();try{
+ const f=await fixture({firstCopy:true});try{
   f.config.firstCopy.waitMs=60_000;
   const {host,publish,keptFor}=await meshFixture(f,['a','b','old'],{old:{firstCopy:false}});
   for(let i=1;i<=3;i++)await publish(i);
@@ -986,7 +987,7 @@ test('an older viewer can signal urgent need and a departing first recipient rel
  }finally{f.close()}
 });
 test('a fragment the sharer is keeping for one neighbour waits behind it for the others, and is sent to that neighbour first',async()=>{
- const f=await fixture();try{
+ const f=await fixture({firstCopy:true});try{
   f.config.firstCopy.waitMs=60_000;
   const ids=['a','b'],{host,publish,keptFor}=await meshFixture(f,ids);
   for(let seq=1;seq<=3;seq++)await publish(seq);
@@ -1017,7 +1018,7 @@ test('only the sharer can say a fragment is being kept, and a viewer ignores a m
 });
 
 test('a validated receiver report needs the matching current supplier upload before the host favours that relay',async()=>{
-  const f=await fixture();try{
+  const f=await fixture({firstCopy:true});try{
     const {host,publish,keptFor}=await meshFixture(f,['a','b','c']);
     await until(()=>f.heads.some(h=>h.head.capability===FIRST_COPY_READY&&h.head.sequence===0));
     await publish(1);
@@ -1038,7 +1039,7 @@ test('a validated receiver report needs the matching current supplier upload bef
 });
 
 test('a visible receive-only viewer corroborates a relay upload without becoming eligible to seed',async()=>{
- const f=await fixture();try{
+ const f=await fixture({firstCopy:true});try{
   const {host,publish,keptFor}=await meshFixture(f,['relay','leaf'],{leaf:{forward:false}});
   await until(()=>f.heads.some(h=>h.head.capability===FIRST_COPY_READY&&h.head.sequence===0));
   await publish(1);
@@ -1057,7 +1058,7 @@ test('a visible receive-only viewer corroborates a relay upload without becoming
 });
 
 test('a reordered verified delivery can match its supplier after later media refreshed the recipient',async()=>{
- const f=await fixture();try{
+ const f=await fixture({firstCopy:true});try{
   const {host,publish}=await meshFixture(f,['a','b','c']);
   let held;
   for(const [peer,n] of f.nodes){
@@ -1085,7 +1086,7 @@ test('a reordered verified delivery can match its supplier after later media ref
 });
 
 test('a matched transfer during expired readiness cannot admit its supplier to the next reservation',async()=>{
- const f=await fixture();try{
+ const f=await fixture({firstCopy:true});try{
   const {host,publish,keptFor}=await meshFixture(f,['a','b','c']);
   await until(()=>f.heads.some(h=>h.head.capability===FIRST_COPY_READY&&h.head.sequence===0));
   await publish(1);
@@ -1100,7 +1101,7 @@ test('a matched transfer during expired readiness cannot admit its supplier to t
 });
 
 test('source offers the next startup fragment to all when only the first unmeasured relay is media-ready',async()=>{
- const f=await fixture();let unblock;const firstPart=new Promise(resolve=>{unblock=resolve});
+ const f=await fixture({firstCopy:true});let unblock;const firstPart=new Promise(resolve=>{unblock=resolve});
  try{
   const {host,keptFor}=await meshFixture(f,['a','b','c']);
   await until(()=>['a','b','c'].every(id=>f.heads.some(h=>h.from===id&&h.head.capability===FIRST_COPY_READY&&h.head.sequence===0)));
