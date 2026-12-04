@@ -21,7 +21,7 @@
   "quality": { "lowerAfterSeconds": 15, "giveUpWaitingSeconds": 60 },
   "ready": { "bufferFraction": 1, "rateMargin": 1, "playWhenSlowAtFraction": 2 },
   "swarm": { "maxNeighbours": 6, "sharerMaxNeighbours": 12, "leafNeighbours": 2, "keepFreeForNewcomers": 2, "strandedAfterSeconds": 6, "slotsPerLink": 4, "serveAtOnce": 2, "urgentFragments": 2, "requestsPerPeer": 1, "maxRequests": 6, "startRequests": 2, "targetFetchSeconds": 4, "hedgeFirstMs": 4000, "hedgeMinMs": 1500, "retryMs": 2000, "askSharerAfterMs": 3000, "sharerSpreadMs": 4000, "moveAfterMs": 600, "fillOrder": "rarest" },
-  "firstCopy": { "about": "The sharer tells one neighbour about each new fragment first, so it sends it once (first-copy.ts). Set enabled to false to tell everyone at once, as before.", "enabled": true, "waitMs": 3000, "judgeMs": 4000, "tries": 2, "remember": 30, "tryOthersEvery": 20 },
+  "firstCopy": { "about": "The sharer tells one neighbour about each new fragment first, so it sends it once (first-copy.ts). Set enabled to false to tell everyone at once, as before.", "enabled": false, "waitMs": 3000, "judgeMs": 4000, "tries": 2, "remember": 30, "tryOthersEvery": 20 },
   "headRetentionExtraSeconds": 60,
   "serveOnMobileData": false,
   "sharerSeesPicture": true,

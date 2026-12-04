@@ -1,0 +1,97 @@
+{
+  "created": "2026-12-04T08:35:23.617774+00:00",
+  "startingRemoteMain": "88186ba3ece9cdce968f3212c9c4618af4caf072",
+  "source": {
+    "on": "88186ba3ece9cdce968f3212c9c4618af4caf072",
+    "off": "88186ba3ece9cdce968f3212c9c4618af4caf072",
+    "before": "fd4e93fa15ebee8b3a9e02d36cb00a5cbdf6d4d3"
+  },
+  "appSha256": {
+    "on": "4eb2921c52a33fff909a8410f9617c038dbdc893213d9ee18501697cc93a242c",
+    "off": "6d35171350a438d7b635b1e854aef66baff26fa6e08120c30da6e361e89d65a4",
+    "before": "6d1accb97b7617bc8eb0c8f97f85bdf1ecf2108717bc308aa19d166464e6897b"
+  },
+  "publicAppSha256": "4eb2921c52a33fff909a8410f9617c038dbdc893213d9ee18501697cc93a242c",
+  "chrome": "Google Chrome 158.0.8127.108",
+  "os": "26.6.2",
+  "node": "v24.13.0",
+  "matrix": {
+    "initial": 45,
+    "seconds": 200,
+    "arms": [
+      "on",
+      "off",
+      "before"
+    ],
+    "order": "Round, room (failed/tight/mixed), arm (on/off/before). One Chrome room at a time.",
+    "rotation": "Left by one place per repetition from the stated list.",
+    "failed": {
+      "host": 700,
+      "viewers": [
+        300,
+        300,
+        6000,
+        300
+      ],
+      "weakViewers": "412x915 touch, 4x simulated CPU slowdown",
+      "strongAndHost": "1280x800, normal CPU"
+    },
+    "tight": {
+      "host": 450,
+      "viewers": [
+        5000,
+        5000,
+        5000
+      ]
+    },
+    "mixed": {
+      "host": 600,
+      "viewers": [
+        4000,
+        800,
+        500,
+        2000
+      ]
+    },
+    "soundRepetitions": [
+      5,
+      10
+    ],
+    "clips": "on",
+    "linuxBaseline": false,
+    "extension": "One five-run extension of every arm of an unclear room. Pooled ten reported beside first five.",
+    "thresholds": "on vs each comparator: stall median <=+2s, max <=+5s, slowest-start median <=+3s; no matched adverse missed picture or healthy-room link loss; sound continuous in run 5. Also retain sound run 10 for extension."
+  },
+  "interpretation": "for each room, compare on against off and before on matched run number and rotation for no-picture or healthy-link loss. Report five values, median and worst of summed viewer stalls; slowest start median and worst; all individual viewer and host metrics. For each continuous metric, if the widest within-arm range exceeds the smaller absolute on-versus-control median gap, declare ambiguity and require one extension, even if another criterion already fails. Missing threshold evidence is never a pass. After an extension, report the first five and pooled ten; apply the six fixed thresholds to the pooled data, report remaining spread separately and do not request another extension. For the additional \u201chelps\u201d claim, on must pass and improve median stalls by more than 2 seconds or median slowest start by more than 3 seconds against both controls, and its advantage must exceed the widest within-arm range for that metric. This conservative rule was selected before the measurements. Off-versus-before output compares their median gap with their widest within-arm range; it cannot itself identify the cause.",
+  "requestedPromptSha256": "b035535190608156bc79e6232e0ac414e930a02087857c040d36306ea38ace2d",
+  "applicationChangeDuringBench": "only uncommitted off.firstCopy.enabled=false",
+  "armChecks": {
+    "on": {
+      "published": 30,
+      "firstCopiesPresent": true,
+      "started": 29,
+      "durationSeconds": 60,
+      "browser": "158.0.8127.108"
+    },
+    "off": {
+      "published": 30,
+      "firstCopiesPresent": true,
+      "started": 0,
+      "durationSeconds": 60,
+      "browser": "158.0.8127.108"
+    },
+    "before": {
+      "published": 30,
+      "firstCopiesPresent": false,
+      "started": null,
+      "durationSeconds": 60,
+      "browser": "158.0.8127.108"
+    }
+  },
+  "fixtureSha256": "3e427915eece7f553d402c52ef22083ce22395986c24967f18e958b1572d19c2",
+  "soundMeasurement": {
+    "calibration": "Known AAC-in-MSE tone and deliberate silence verified. Headless Chrome default mute silenced a captured tab in the control. For explicit sound trials only, Playwright omits --mute-audio so the generated tone reaches the actual captured track.",
+    "capture": "Normal sound control on every viewer, then digital meter on captured sound from each rendered video, with no added audible output.",
+    "threshold": "After one second of established signal, at least one second below RMS 0.001 counts as digital silence. Missing coverage is unknown. Stage, decoder and meter readings are retained."
+  }
+}

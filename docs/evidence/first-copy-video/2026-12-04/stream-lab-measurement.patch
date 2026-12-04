@@ -1,0 +1,208 @@
+diff --git a/apps/family-pilot/checks/stream-lab.mjs b/apps/family-pilot/checks/stream-lab.mjs
+index 0914cd93..b7446b0e 100644
+--- a/apps/family-pilot/checks/stream-lab.mjs
++++ b/apps/family-pilot/checks/stream-lab.mjs
+@@ -59,6 +59,17 @@ const checkSound = process.argv.includes('--check-sound');
+ const stopDuringTransfer = process.argv.includes('--stop-during-transfer');
+ const receiveOnly = process.argv.includes('--receive-only');
+ const storageGb = Number(arg('storage-gb', '0'));
++
++// Independent per-browser profiles from the 200-second encoded ADR-126 room.
++const recheckFailedRoom = process.env.RECHECK_FAILED_ROOM === '1';
++if (recheckFailedRoom) {
++  assert(viewerCount === 4 && sharerKbit === 700 &&
++    viewerKbit.length === 4 && viewerKbit.filter(value => value === 6000).length === 1 &&
++    viewerKbit.filter(value => value === 300).length === 3,
++  'RECHECK_FAILED_ROOM requires one 700 kbit/s sharer and four viewers capped 6000,300,300,300 in any order');
++  assert(cpuRate === 1 && !receiveOnly && !late && !cut && !leave,
++    'The historical room sets CPU per browser, with all viewers forwarding and no cut or churn');
++}
+ assert(
+   storageGb === 0 || (storageGb >= 0.001 && storageGb <= 1),
+   'Test storage limit must be between 0.001 and 1 GB',
+@@ -155,6 +166,22 @@ function shape(stopDuringTransfer) {
+     if (!timer && queues.size) timer = setTimeout(pump, 0);
+   };
+ }
++const toneWorkletSource = "// Measurement only: observe captured, normally unmuted player audio and output silence.\nclass ToneProbe extends AudioWorkletProcessor {\n constructor(){super();this.total=0;this.signal=0;this.coverage=0;this.missing=0;this.silence=0;this.maxSilence=0;this.gaps=0;this.inGap=false;this.windowFrames=0;this.windowEnergy=0;this.windowMissing=0;this.lastPost=0;}\n process(inputs){\n  const input=inputs[0],channel=input?.[0],n=channel?.length??128;this.total+=n;this.windowFrames+=n;\n  if(!channel){this.missing+=n;this.windowMissing+=n;}else for(let i=0;i<channel.length;i++)this.windowEnergy+=channel[i]*channel[i];\n  if(this.windowFrames>=sampleRate/10){\n   const usable=this.windowMissing===0, loud=usable&&Math.sqrt(this.windowEnergy/this.windowFrames)>=0.001;\n   if(!this.coverage){if(loud)this.signal+=this.windowFrames;else this.signal=0;if(this.signal>=sampleRate)this.coverage=this.total;}\n   else if(!usable){this.silence=0;this.inGap=false;}\n   else if(loud){this.silence=0;this.inGap=false;}\n   else {this.silence+=this.windowFrames;this.maxSilence=Math.max(this.maxSilence,this.silence);if(this.silence>=sampleRate&&!this.inGap){this.gaps++;this.inGap=true;}}\n   this.windowFrames=0;this.windowEnergy=0;this.windowMissing=0;\n  }\n  if(this.total-this.lastPost>=sampleRate/4){this.lastPost=this.total;this.port.postMessage({renderSeconds:this.total/sampleRate,coverageStartSeconds:this.coverage?this.coverage/sampleRate:null,missingSeconds:this.missing/sampleRate,maxSilenceSeconds:this.maxSilence/sampleRate,gaps:this.gaps});}\n  return true;\n }\n}\nregisterProcessor('same-end-tone-probe',ToneProbe);\n";
++async function startToneMeter() {
++  let stage='capture-stream';
++  try {
++    const video=document.querySelector('#room-live-video'),stream=video?.captureStream?.(),track=stream?.getAudioTracks?.()[0];
++    if(!video||!track){window.__labTone={snapshot:()=>({state:'no-audio-track',stage})};return;}
++    stage='create-context';const ctx=new AudioContext();
++    stage='load-module';await ctx.audioWorklet.addModule('/__same-end-lab-tone-worklet.js');
++    stage='create-node';const node=new AudioWorkletNode(ctx,'same-end-tone-probe'),gain=ctx.createGain();gain.gain.value=0;
++    stage='connect';ctx.createMediaStreamSource(stream).connect(node).connect(gain).connect(ctx.destination);
++    let last=null,lastAt=0,suspensions=0,started=performance.now();ctx.addEventListener('statechange',()=>{if(ctx.state!=='running')suspensions++});node.port.onmessage=e=>{last=e.data;lastAt=performance.now()};
++    stage='resume';await Promise.race([ctx.resume(),new Promise(resolve=>setTimeout(resolve,3000))]);
++    stage='running';window.__labTone={snapshot:()=>({stage,state:ctx.state,suspensions,wallSeconds:(performance.now()-started)/1000,trackState:track.readyState,sameVideo:document.querySelector('#room-live-video')===video,heartbeatAgeMs:lastAt?performance.now()-lastAt:null,metrics:last})};
++  }catch(e){const error=e?.name??'Error',message=String(e?.message??e).slice(0,300);window.__labTone={snapshot:()=>({state:'unavailable',stage,error,message})};}
++}
++
+ const sample = async () => {
+   const v = document.querySelector('#room-live-video'),
+     hook = window.sameEndPilotTest?.edgeStream?.() ?? null,
+@@ -169,6 +196,11 @@ const sample = async () => {
+     frames: quality?.totalVideoFrames ?? 0,
+     droppedFrames: quality?.droppedVideoFrames ?? 0,
+     decodedAudio: v?.webkitAudioDecodedByteCount ?? null,
++    muted: v?.muted ?? null,
++    roomView: document.body.dataset.view ?? null,
++    roomPeers: Number.isInteger(hook?.peers) ? hook.peers : null,
++    firstCopies: hook?.firstCopies ?? null,
++    tone: window.__labTone?.snapshot?.() ?? null,
+     storageBytes: storage.usage ?? null,
+     storageQuota: storage.quota ?? null,
+     width: v?.videoWidth ?? 0,
+@@ -245,6 +277,20 @@ const result = {
+   errors: [],
+ };
+ const server = createControlServer({ testMode: true, maxPeers: viewerCount + 2, iceServers: [] });
++if (checkSound) {
++  const [appRequests] = server.server.listeners('request');
++  assert.equal(server.server.listenerCount('request'), 1);
++  server.server.removeListener('request', appRequests);
++  server.server.on('request', function (request, response) {
++    if (request.method === 'GET' && request.url === '/__same-end-lab-tone-worklet.js') {
++      result.toneModuleRequests = (result.toneModuleRequests ?? 0) + 1;
++      response.writeHead(200, {'Content-Type':'text/javascript; charset=utf-8','Cache-Control':'no-store'});
++      response.end(toneWorkletSource);
++      return;
++    }
++    return appRequests.call(this, request, response);
++  });
++}
+ await new Promise((ok, no) => {
+   server.server.once('error', no);
+   server.server.listen(0, '127.0.0.1', ok);
+@@ -292,10 +338,13 @@ const contexts = [],
+   pages = {},
+   joinedAt = {},
+   pageSessions = {};
++// Diagnostic only: normal sound-button activation is limited to explicit --check-sound runs.
++const soundEnabledAt = {};
+ async function open(id, kbit) {
+-  const context = await browser.newContext(
+-    id.startsWith('phone') ? { viewport: { width: 412, height: 915 }, isMobile: true, hasTouch: true } : {},
+-  );
++  const mobileEmulation = recheckFailedRoom ? id !== 'sharer' && kbit === 300 : id.startsWith('phone');
++  const context = await browser.newContext(mobileEmulation
++    ? { viewport: { width: 412, height: 915 }, isMobile: true, hasTouch: true }
++    : recheckFailedRoom ? { viewport: { width: 1280, height: 800 } } : {});
+   contexts.push(context);
+   await context.addInitScript(shape, stopDuringTransfer && id === 'sharer');
+   // Every page in the bench counts as in sight unless --hide says otherwise: a headless page may report itself hidden.
+@@ -362,7 +411,8 @@ async function open(id, kbit) {
+   pages[id] = page;
+   const cdp = await context.newCDPSession(page);
+   pageSessions[id] = cdp;
+-  if (id !== 'sharer' && cpuRate > 1) await cdp.send('Emulation.setCPUThrottlingRate', { rate: cpuRate });
++  const participantCpu = recheckFailedRoom ? (mobileEmulation ? 4 : 1) : (id === 'sharer' ? 1 : cpuRate);
++  if (participantCpu > 1) await cdp.send('Emulation.setCPUThrottlingRate', { rate: participantCpu });
+   if (process.env.LAB_DEBUG)
+     page.on('console', (m) => {
+       if (m.type() === 'error' || m.type() === 'warning')
+@@ -373,6 +423,17 @@ async function open(id, kbit) {
+   await page.waitForFunction(() => !document.querySelector('#start-chat').disabled, null, { timeout: 30000 });
+   await page.evaluate((k) => window.__setUplink(k), kbit);
+   result.people[id] = { uplinkKbit: kbit || null, samples: [] };
++  if (recheckFailedRoom) {
++    const device = await page.evaluate(() => ({
++      maxTouchPoints: navigator.maxTouchPoints,
++      coarsePointer: matchMedia('(pointer: coarse)').matches,
++      width: innerWidth,
++      height: innerHeight,
++    }));
++    const actual = device.maxTouchPoints > 0 && device.coarsePointer ? 'phone' : 'laptop';
++    assert.equal(actual, mobileEmulation ? 'phone' : 'laptop', id + ' emulated device class');
++    (result.fixtureProfiles ??= {})[id] = { kbit, cpu: participantCpu, actual, ...device };
++  }
+   return page;
+ }
+ // This reads only storage created by the disposable browser context. It
+@@ -495,6 +556,8 @@ try {
+     host: '127.0.0.1',
+     executablePath,
+     headless: process.env.LAB_HEADFUL !== '1',
++    // Playwright's default --mute-audio silences captured tab audio in headless Chrome.
++    ...(withSound && checkSound ? { ignoreDefaultArgs: ['--mute-audio'] } : {}),
+     args: [
+       `--auto-select-tab-capture-source-by-title=${title}`,
+       '--use-mock-keychain',
+@@ -596,7 +659,13 @@ try {
+             s.jsHeapBytes = heap.usedSize;
+             s.embedderHeapBytes = heap.embedderHeapUsedSize;
+           }
+-          result.people[id].samples.push({ second, ...s });
++          result.people[id].samples.push({ second, observedAtMs: Date.now(), ...s });
++          if (checkSound && id !== 'sharer' && soundEnabledAt[id] === undefined && s.width > 0 && !s.paused && s.muted === true) {
++            try {
++              await page.locator('#room-live-sound').click({ timeout: 2000 });
++              if (await page.locator('#room-live-video').evaluate((v) => !v.muted)) {soundEnabledAt[id] = second; await page.evaluate(startToneMeter);}
++            } catch (error) { result.errors.push(id + ' sound activation ' + second + ' ' + error.name); }
++          }
+         } catch (error) {
+           result.errors.push(id + ' sample ' + second + ' ' + error.name);
+         }
+@@ -605,10 +674,14 @@ try {
+     await wait(Math.max(0, tick - Date.now()));
+   }
+   result.resource = resource;
++  result.measurementLastJoinMs = ids.every(id => Number.isFinite(joinedAt[id])) ? Math.max(...ids.map(id => joinedAt[id])) : null;
++  result.soundEnabledAt = soundEnabledAt;
+   const viewer = pages['viewer-1'];
+   if (checkSound) {
+     assert(withSound && viewer, 'Sound check requires a viewer and LAB_KEEP_SOUND=1');
+     const player = viewer.locator('#room-live-video');
++    // Preserve the original muted-to-unmuted stock check after continuous sampling.
++    if (!(await player.evaluate((v) => v.muted))) await viewer.locator('#room-live-sound').click();
+     assert(
+       await player.evaluate((v) => v.muted && !v.paused),
+       'The viewer must start muted and keep playing',
+@@ -831,9 +904,45 @@ for (const [id, person] of Object.entries(result.people)) {
+     framesDecoded: lastSample.frames,
+   };
+ }
++// Independent observation of application peer-count continuity; this is not a network-layer diagnosis.
+ const sharer = result.people.sharer?.samples ?? [];
++const observationIds = Array.from({length:viewerCount}, (_, i) => 'viewer-' + (i+1));
++const lastJoinMs = result.measurementLastJoinMs ?? null;
++const postJoinAll = lastJoinMs === null ? [] : sharer.filter((x) => x.observedAtMs >= lastJoinMs);
++const postJoin = postJoinAll.filter((x) => Number.isInteger(x.roomPeers));
++const linkCoverageIncomplete = !!result.failure || !postJoin.length || postJoinAll.length!==postJoin.length || postJoin.at(-1).second < seconds-1 || postJoin.some((x,i)=>i>0&&x.second!==postJoin[i-1].second+1);
++const low = postJoin.reduce((a, x) => !a || x.roomPeers < a.roomPeers ? x : a, null);
++const linkSamples = sharer.map(({second, observedAtMs, roomPeers}) => ({second, observedAtMs, roomPeers}));
++let peakEstablished = false, lossWhileHealthy = false, uncertainDrop = false, eligibleIntervals = 0;
++for (let i=1; i<postJoin.length; i++) {
++  const prev=postJoin[i-1], cur=postJoin[i];
++  if (prev.roomPeers >= viewerCount) peakEstablished=true;
++  if (!peakEstablished || cur.second !== prev.second+1) continue;
++  const pairs=observationIds.map(id => { const samples=result.people[id]?.samples ?? [];return [samples.find(x=>x.second===prev.second),samples.find(x=>x.second===cur.second)]; });
++  const joined = pairs.every(([a,b])=>a && b && a.roomView==='room' && b.roomView==='room');
++  const moving = pairs.some(([a,b])=>a && b && !b.paused && (b.frames>a.frames || b.time>a.time+0.05));
++  if (joined && moving) eligibleIntervals++;
++  if (cur.roomPeers < prev.roomPeers) { if(joined && moving)lossWhileHealthy=true;else uncertainDrop=true; }
++}
++const healthyLoss = lossWhileHealthy ? true : (!peakEstablished || !eligibleIntervals || uncertainDrop || linkCoverageIncomplete ? null : false);
++for (const id of observationIds) {
++  const samples=result.people[id]?.samples ?? [], enabled=soundEnabledAt[id];
++  if (!checkSound) continue;
++  const after=enabled===undefined?[]:samples.filter(x=>x.second>enabled), intervals=[];
++  for(let i=1;i<after.length;i++) {
++    const a=after[i-1],b=after[i],known=Number.isFinite(a.decodedAudio)&&Number.isFinite(b.decodedAudio)&&b.decodedAudio>=a.decodedAudio;
++    intervals.push({second:b.second,muted:b.muted,paused:b.paused,playheadAdvanced:b.time>a.time+0.05,decodedBytesDelta:known?b.decodedAudio-a.decodedAudio:null});
++  }
++  const valid=intervals.filter(x=>x.muted===false&&!x.paused&&x.playheadAdvanced&&x.decodedBytesDelta!==null);
++  const decoderZeroIntervals=intervals.filter(x=>x.decodedBytesDelta===0).length;
++  const last=after.at(-1),tone=last?.tone,metrics=tone?.metrics;
++  const gap=Number.isFinite(metrics?.gaps)&&metrics.gaps>0;
++  const meterUnknown=!metrics||metrics.coverageStartSeconds===null||metrics.missingSeconds>0||tone.state!=='running'||tone.suspensions>0||metrics.coverageStartSeconds>5||tone.wallSeconds-metrics.renderSeconds>2||tone.trackState!=='live'||!tone.sameVideo||tone.heartbeatAgeMs===null||tone.heartbeatAgeMs>2000||!last||last.second<seconds-2;
++  if(summary[id])summary[id].soundEvidence={enabledAtSecond:enabled??null,intervals,digitalTone:metrics??null,meterState:tone??null,measuredContinuous:gap?false:(meterUnknown?null:true),decoderZeroIntervals,validIntervals:valid.length,method:'Normally unmuted video captureStream audio through silent AudioWorklet; >=1s tone establishes coverage, RMS <0.001 for >=1s is a digital silence; missing/suspended/replaced track, startup over 5s or incomplete tail is unknown; decoded bytes are independent, not human listening'};
++}
+ result.summary = summary;
+ result.sharer = {
++  linkSamples, lastViewerJoinedAtMs:lastJoinMs, fewestLinks:low?.roomPeers ?? null, fewestLinksSecond:low?.second ?? null, healthyLoss, healthyLossEligibleIntervals:eligibleIntervals, healthyLossUncertainDrop:uncertainDrop, linkCoverageIncomplete, peakEstablished, firstCopies:sharer.at(-1)?.firstCopies ?? null,
+   fragments: sharer.at(-1)?.published ?? 0,
+   megabytesSent: +((sharer.at(-1)?.uplinkSent ?? 0) / 1e6).toFixed(2),
+   secondsToPicture: sharer.find((x) => !x.paused && x.frames > 0)?.second ?? null,

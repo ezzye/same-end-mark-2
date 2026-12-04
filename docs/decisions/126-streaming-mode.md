@@ -179,6 +179,18 @@ A browser trace on unchanged application bytes recorded three host-initiated clo
 
 The sender now discards the withdrawn payload and finishes that slot with its ordered FIN and acknowledgment. It can deliver the next authorized object on the same connection and cannot credit an incomplete upload as verified forwarding. The existing deadline handles a peer that fails to finish the transfer. A genuine connection or protocol error still follows the transport error path.
 
+### 4 December 2026 · Repeated encoded-video decision
+
+Ninety 200-second trials compared main at `88186ba3` with first copies on, the same code with first copies off, and the preceding release at `fd4e93fa`. All three rooms needed the prescribed extra five trials per arm. The weak-phone room and mixed-upload room passed. The tight room failed rules 2 and 6. Its worst total stalls were 200 viewer-seconds with first copies on, 206 with them off and 109 on the preceding release. The excess over the preceding release was 91 seconds against a five-second allowance. The enabled build lost digital sound on all three viewers in runs 5 and 10, for up to 91.2 and 24.0 seconds respectively. All three builds had sound gaps in these two tight-room trials. Applying the agreed rule switches first copies off and retains the transport correction for withdrawn clip offers.
+
+| Room | Median slowest start, on / off / before (s) | Worst total stalls, on / off / before (viewer-s) | Enabled result |
+| --- | --- | --- | --- |
+| One strong viewer, three weak phones | 21 / 27 / 26 | 1 / 2 / 5 | Pass |
+| Tight, 450 kbit/s host | 22 / 26 / 26 | 200 / 206 / 109 | Fail |
+| Mixed uploads, 600 kbit/s host | 22 / 23.5 / 23 | 0 / 0 / 67 | Pass |
+
+Every pooled median stall count was zero. No room cleared the predeclared improvement criterion against both controls and repeat variation. Off and before had comparable median results within their repeat spreads. One disabled tight-room run failed the final sound assertion after all viewers had received picture. The failure is counted under the original no-picture rule. The digital meter followed the generated tone through the normal unmuted player. These are single-Mac room measurements. [Detailed results, per-viewer metrics and traces](../evidence/first-copy-video/2026-12-04/results.md), [sound measurements](../evidence/first-copy-video/2026-12-04/audio-evidence.json) and [matched measurement protocol](../evidence/first-copy-video/2026-12-04/protocol.json).
+
 ## Changed by ADR-127
 
 1 December 2026. [ADR-127](127-private-by-default.md) replaces "no limit on the number of people in a streaming room" with four device slots in a private room and eight in an unlocked one. It also keeps automatic copies of posts' video waiting while a live picture is running, including for a viewer whose picture is too slow or out of sight (`posts.holdAutomaticVideoWhileLive`). The measurements above were made before that setting existed.
