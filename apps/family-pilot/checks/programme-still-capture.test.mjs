@@ -6,7 +6,7 @@ const bundle=await build({stdin:{contents:`
   export * from './src/programme-still-capture';
   export * from './src/programme-still-frame';
 `, resolveDir:process.cwd()},bundle:true,format:'esm',write:false});
-const {createProgrammeStillCapture,programmeStillFingerprint,PROGRAMME_STILL_PACING,PROGRAMME_STILL_TARGET_BYTES}=
+const {createProgrammeStillCapture,programmeStillFingerprint,momentStillPacing,RICHER_STILL_PACING,PROGRAMME_STILL_PACING,PROGRAMME_STILL_TARGET_BYTES}=
   await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].text).toString('base64'));
 const {openingMs,adHoldMs,intervalMs,afterClipMs}=PROGRAMME_STILL_PACING;
 
@@ -27,7 +27,7 @@ function jpeg(width,height){
     ...seg(0xc0,[8,height>>8,height&255,width>>8,width&255,1,1,17,0]),...seg(0xda,[1,1,0,0,63,0]),1,255,217]);
 }
 
-function fixture(t,{surface='browser',frames,oversizeFirst=false,context,publishHook}={}){
+function fixture(t,{surface='browser',frames,oversizeFirst=false,context,publishHook,pacing}={}){
   const timesteps=new Map(),sent=[],encodes=[];
   let time=0,next=0,grabs=0,closed=0,advertising=false,overlap,clipBusy=false,room=true;
   const epoch=1_731_000_000_000;
@@ -68,7 +68,7 @@ function fixture(t,{surface='browser',frames,oversizeFirst=false,context,publish
     },
     now:()=>time,wallNow:()=>epoch+time,
     setTimer:(task,delay)=>{timesteps.set(++next,{task,time:time+delay});return next},
-    clearTimer:id=>timesteps.delete(id),
+    clearTimer:id=>timesteps.delete(id),...(pacing?{pacing}:{}),
   });
   const track=new Track(), controller=new AbortController();
   capture.start(track,{startedAt:time,signal:controller.signal});
@@ -386,4 +386,32 @@ test('switching off screen reading invalidates the held pair and subsequent phot
   assert.equal(f.sent.length,0);
   await f.until(openingMs+intervalMs+adHoldMs+2_000);
   assert.equal(f.sent[0].caption,'A photo from the shared football coverage.');
+});
+
+test('beside the stream a picture is taken only for a moment, and moments keep their distance (ADR-130)',async t=>{
+  assert.equal(momentStillPacing(120_000,true),RICHER_STILL_PACING,'routine pictures keep the fuller cadence');
+  const pacing=momentStillPacing(120_000,false);
+  assert.equal(pacing.routine,false);assert.equal(pacing.intervalMs,120_000);
+  // A moving picture, different at each moment; a still or repeated one is rightly withheld.
+  const scene=k=>{const pixels=new Uint8ClampedArray(40*24*4);for(let i=0;i<40*24;i++){const x=i%40,y=Math.floor(i/40),shade=(k%2?Math.floor(x/(k+2)):Math.floor(y/(k+1)))%2===0?225:35;pixels.set([shade,shade,shade,255],4*i)}return pixels};
+  const f=fixture(t,{pacing,frames:[1,2,3,4,5,6,7,8,9,10,11,12].map(scene)});
+  await f.until(600_000);
+  assert.equal(f.grabs(),0,'ten quiet minutes: nothing is sampled');
+  assert.equal(f.sent.length,0);
+  assert.equal(f.pending(),0,'and no timer is left running');
+  f.capture.noteMoment();
+  await f.until(600_000+pacing.adHoldMs+3_000);
+  assert.equal(f.sent.length,1,'a moment gets its picture');
+  await f.until(1_000_000);
+  assert.equal(f.sent.length,1,'and nothing follows it on a timer');
+  assert.equal(f.pending(),0);
+  // A second surge straight after is the same moment.
+  const at=1_000_000;
+  f.capture.noteMoment();await f.until(at+pacing.adHoldMs+3_000);
+  assert.equal(f.sent.length,2);
+  f.capture.noteMoment();await f.until(at+60_000);
+  assert.equal(f.sent.length,2,'within the gap a repeat cue is ignored');
+  await f.until(at+200_000);
+  f.capture.noteMoment();await f.until(at+200_000+pacing.adHoldMs+3_000);
+  assert.equal(f.sent.length,3,'after the gap the next moment is pictured');
 });

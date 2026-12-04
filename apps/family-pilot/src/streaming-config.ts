@@ -18,6 +18,23 @@ export type FirstCopySettings={enabled:boolean;
   remember:number;
   /** Every so many fragments the copy goes to whoever has had fewest. 0 for never. */
   tryOthersEvery:number};
+/** The page beside the stream holds only the moments (ADR-130). */
+export type HighlightSettings={enabled:boolean;
+  /** False: no clip is cut just because time has passed. */
+  routineClips:boolean;
+  /** False: no picture is taken just because time has passed. */
+  routinePictures:boolean;
+  /** Every kind of clip, in windowMs. */
+  clipsPerWindow:number;
+  /** Clips that are not goals, in windowMs. */
+  ordinaryClipsPerWindow:number;
+  windowMs:number;
+  /** The shortest gap between two pictures of moments. */
+  pictureGapMs:number;
+  /** moments: the Editor publishes key moments and the summaries at a break and at the end. all: every post, as before. */
+  writing:'moments'|'all'};
+/** A config written before ADR-130 has no such block: the fuller page of ADR-113. */
+export const FULL_PAGE:HighlightSettings=Object.freeze({enabled:false,routineClips:true,routinePictures:true,clipsPerWindow:8,ordinaryClipsPerWindow:5,windowMs:600_000,pictureGapMs:30_000,writing:'all'});
 export type StreamingConfig={
   fragmentSeconds:number;
   renditions:Readonly<Record<string,Rendition>>;
@@ -36,6 +53,8 @@ export type StreamingConfig={
   break:{warnBelowSeconds:number;quietWaitSeconds:number;chooseSeconds:number;repeatWithinSeconds:number;hiddenAfterSeconds:number;offerAgainSeconds:number;rememberAfter:number};
   /** While the live picture is working for a viewer, automatic copies of posts' video, sound and pictures wait; they can still choose one to play. */
   posts:{holdAutomaticWhilePictureWorks:boolean;holdAutomaticVideoWhileLive:boolean};
+  /** What the page keeps beside the stream (ADR-130). */
+  highlights:HighlightSettings;
   swarm:SwarmSettings;
   firstCopy:FirstCopySettings;
   headRetentionSeconds:number;
@@ -128,6 +147,14 @@ export function readStreamingConfig(input:unknown=raw):StreamingConfig{
   const firstCopy:FirstCopySettings=c.firstCopy===undefined?{enabled:false,waitMs:3000,judgeMs:4000,tries:2,remember:30,tryOthersEvery:0}:(f=>({
     enabled:flag(f.enabled,'firstCopy.enabled'),waitMs:number(f.waitMs,'firstCopy.waitMs',200,60_000),judgeMs:number(f.judgeMs,'firstCopy.judgeMs',200,60_000),
     tries:whole(f.tries,'firstCopy.tries',1,8),remember:whole(f.remember,'firstCopy.remember',1,512),tryOthersEvery:whole(f.tryOthersEvery,'firstCopy.tryOthersEvery',0,1000)}))(record(c.firstCopy,'firstCopy'));
+  const highlights:HighlightSettings=c.highlights===undefined?FULL_PAGE:(h=>{
+    const clipsPerWindow=whole(h.clipsPerWindow,'highlights.clipsPerWindow',1,64),ordinaryClipsPerWindow=whole(h.ordinaryClipsPerWindow,'highlights.ordinaryClipsPerWindow',0,64);
+    if(ordinaryClipsPerWindow>clipsPerWindow)fail('highlights.ordinaryClipsPerWindow cannot be more than highlights.clipsPerWindow');
+    if(h.writing!=='moments'&&h.writing!=='all')fail('highlights.writing must be "moments" or "all"');
+    return {enabled:flag(h.enabled,'highlights.enabled'),routineClips:flag(h.routineClips,'highlights.routineClips'),routinePictures:flag(h.routinePictures,'highlights.routinePictures'),
+      clipsPerWindow,ordinaryClipsPerWindow,windowMs:number(h.windowMinutes,'highlights.windowMinutes',1,240)*60_000,
+      pictureGapMs:number(h.picturesAtLeastSecondsApart,'highlights.picturesAtLeastSecondsApart',10,3600)*1000,writing:h.writing as 'moments'|'all'};
+  })(record(c.highlights,'highlights'));
   if(typeof c.serveOnMobileData!=='boolean')fail('serveOnMobileData must be true or false');
   const maxRoomPeople=c.maxRoomPeople===null?null:whole(c.maxRoomPeople,'maxRoomPeople',2);
   return {
@@ -143,7 +170,7 @@ export function readStreamingConfig(input:unknown=raw):StreamingConfig{
     quality:{lowerAfterSeconds:number(record(c.quality,'quality').lowerAfterSeconds,'quality.lowerAfterSeconds',1,600),
       giveUpWaitingSeconds:number(record(c.quality,'quality').giveUpWaitingSeconds,'quality.giveUpWaitingSeconds',5,3600)},
     ready:{bufferFraction:number(ready.bufferFraction,'ready.bufferFraction',0.1,1),rateMargin:number(ready.rateMargin,'ready.rateMargin',1,5),playWhenSlowAtFraction:number(ready.playWhenSlowAtFraction,'ready.playWhenSlowAtFraction',1,100)},
-    swarm,firstCopy,
+    highlights:highlights.enabled?highlights:FULL_PAGE,swarm,firstCopy,
     headRetentionSeconds:ladder[ladder.length-1]+number(c.headRetentionExtraSeconds,'headRetentionExtraSeconds',fragmentSeconds*2,3600),
     serveOnMobileData:c.serveOnMobileData as boolean,sharerSeesPicture:flag(c.sharerSeesPicture,'sharerSeesPicture'),maxRoomPeople,
   };

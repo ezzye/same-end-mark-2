@@ -4,8 +4,8 @@ const shortRound={name:'short-round-regressions',setup(b){b.onLoad({filter:/\/cl
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {build} from 'esbuild';
-const built=await build({stdin:{contents:"export * from './src/clip-context-moments'; export * from './src/clip-presentation'; export {HIGHLIGHT_PACING} from './src/clip-policy'",resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',write:false,plugins:[shortRound]});
-const {HIGHLIGHT_PACING,createClipContextMoments,clipPresentation,clipSourceNote,clipContextNote,displayClipCaption,sourceNoteCaption}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'));
+const built=await build({stdin:{contents:"export * from './src/clip-context-moments'; export * from './src/clip-presentation'; export {HIGHLIGHT_PACING,RICHER_PACING,highlightPacing,createClipPublicationBudget} from './src/clip-policy'",resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',write:false,plugins:[shortRound]});
+const {HIGHLIGHT_PACING,RICHER_PACING,highlightPacing,createClipPublicationBudget,createClipContextMoments,clipPresentation,clipSourceNote,clipContextNote,displayClipCaption,sourceNoteCaption}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'));
 class Track extends EventTarget { constructor(kind){super();this.kind=kind;this.readyState='live'} stop(){this.readyState='ended'} }
 class Stream extends EventTarget {
   constructor(tracks=[new Track('video'),new Track('audio')]){super();this.tracks=tracks;this.clones=[]}
@@ -842,4 +842,33 @@ test('a sustained roar after the scoring call leaves enough room to see the run-
  assert(goal[4].sourceEndMs>=60_000,'keeps the first twenty-two seconds of celebration');
  assert(goal[2]<=40_000);
  h.controller.stop();
+});
+
+test('beside the stream no routine clip is cut, and a goal still gets its clip (ADR-130)',async()=>{
+  const settings={routineClips:false,clipsPerWindow:3,ordinaryClipsPerWindow:2,windowMs:900_000};
+  const pacing=highlightPacing(settings);
+  assert.equal(pacing.routine,false);assert.equal(pacing.limit,3);assert.equal(pacing.lowPriorityLimit,2);assert.equal(pacing.windowMs,900_000);assert.equal(pacing.keepRoomForGoals,true);
+  const h=harness({pacing});h.controller.start();await tick();
+  // Five quiet minutes of fragments: the fuller page would have cut several clips by now.
+  await h.fragments(1,150);await tick();
+  assert.equal(h.publications.length,0,'nothing is cut because time has passed');
+  h.setTime(300000);h.controller.observeTranscript({id:'g',startMs:297800,endMs:298200,text:'Goal for United!'});await tick();
+  await h.fragments(151,160);await tick();
+  assert.equal(h.publications.length,1,'the goal is cut');
+  assert.equal(h.publications[0][4].hint,'goal');
+  await h.fragments(161,260);await tick();
+  assert.equal(h.publications.length,1,'and no routine clip follows it');
+  h.controller.stop();
+  // The fuller page is unchanged: the same quiet passage is cut on its timer.
+  const full=harness({pacing:RICHER_PACING});full.controller.start();await tick();await full.fragments(1,150);await tick();
+  assert.ok(full.publications.length>=1,'the fuller cadence still cuts routine clips');full.controller.stop();
+});
+test('the allowance beside the stream keeps a slot that only a goal can use (ADR-130)',()=>{
+  let mono=0;const pacing=highlightPacing({routineClips:false,clipsPerWindow:3,ordinaryClipsPerWindow:2,windowMs:900_000});
+  const budget=createClipPublicationBudget(pacing,()=>({mono,wall:mono}));
+  assert.equal(budget.reserve(true),true);assert.equal(budget.reserve(true),true);
+  assert.equal(budget.reserve(true),false,'a third near thing waits');
+  assert.equal(budget.reserve(false),true,'a goal still fits');
+  assert.equal(budget.reserve(false),false,'three in fifteen minutes is the most');
+  mono=900_001;assert.equal(budget.reserve(true),true,'the window moves on');
 });

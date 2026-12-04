@@ -164,3 +164,4 @@ These decisions are proposed for Mark 2. “Accepted baseline” means the docum
 - [ADR-127: Private by default, unlocked by an undertaking, and the stream first](127-private-by-default.md)
 - [ADR-128: Entry by approval: one-use links from the sharer, and a follow for everyone else](128-entry-by-approval.md)
 - [ADR-129: A chat panel in the room: the conversation and the message box together](129-chat-panel.md)
+- [ADR-130: The page keeps the moments, and the room can talk: no routine clips or pictures, writing for key moments and summaries, and a voice call](130-the-moments-and-a-call.md)

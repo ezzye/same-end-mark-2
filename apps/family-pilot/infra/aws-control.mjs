@@ -41,7 +41,7 @@ const exact=(o,k)=>!!o&&typeof o==='object'&&!Array.isArray(o)&&Object.keys(o).e
 const exactV2=(o,k)=>exact(o,k)&&Object.keys(o).length===k.length;
 const joinV2=(o,required,optional)=>exact(o,[...required,...optional])&&required.every(k=>Object.hasOwn(o,k))&&[PROFILE_V2,CHAT_ROOM_PROFILE].includes(o.profile)&&typeof o.forwarding==='boolean';
 const safeKey=s=>typeof s==='string'&&/^[A-Za-z0-9_-]{43}$/.test(s);
-const headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','Permissions-Policy':'camera=(), microphone=(), display-capture=(self)','Content-Security-Policy':`default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; media-src 'self' blob:; connect-src 'self' wss: ${WIKIMEDIA_PICTURE_CSP}; img-src 'self' data: blob: ${WIKIMEDIA_PICTURE_CSP}; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`};
+const headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','Permissions-Policy':'camera=(), microphone=(self), display-capture=(self)','Content-Security-Policy':`default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; media-src 'self' blob:; connect-src 'self' wss: ${WIKIMEDIA_PICTURE_CSP}; img-src 'self' data: blob: ${WIKIMEDIA_PICTURE_CSP}; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`};
 const response=(statusCode,body,extra={})=>({statusCode,headers:{...headers,...extra},body:typeof body==='string'?body:JSON.stringify(body)});
 const normalize=h=>Object.fromEntries(Object.entries(h||{}).map(([k,v])=>[k.toLowerCase(),v]));
 const available=(room,now)=>room&&room.expiresAtMs>now&&(!room.pendingUntil||room.pendingUntil>now);
@@ -60,7 +60,7 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
  const allowedOrigins=parseFrontendOrigins(additionalFrontendOrigins);
  const secretHash=hash(secret);
  // Older cached pages require these historical wire values to recognise the coordinator.
- const ai=commentary&&typeof commentary.url==='string'&&/^https:\/\/[a-z0-9]+\.lambda-url\.eu-west-1\.on\.aws\/$/.test(commentary.url)?{available:commentary.available===true,url:commentary.url,requestPolicy:'unmetered',intervalMs:30000,maxRequests:240,editor:1,...(commentary.available===true?{richerFeed:1,reports:1}:{})}:undefined;
+ const ai=commentary&&typeof commentary.url==='string'&&/^https:\/\/[a-z0-9]+\.lambda-url\.eu-west-1\.on\.aws\/$/.test(commentary.url)?{available:commentary.available===true,url:commentary.url,requestPolicy:'unmetered',intervalMs:30000,maxRequests:240,editor:1,...(commentary.available===true?{richerFeed:1,reports:1,summaries:1}:{})}:undefined;
  const mediaLadder=createMediaLadderService({configuration:mediaLadderConfiguration,getRoom:async id=>(await getRoom(id))?.data,store,clock:now});
  const security=ai?{...headers,'Content-Security-Policy':headers['Content-Security-Policy'].replace("connect-src 'self' wss:","connect-src 'self' wss: "+new URL(ai.url).origin)}:{...headers};
  if(mediaLadder)security['Content-Security-Policy']=security['Content-Security-Policy'].replace("connect-src 'self' wss:","connect-src 'self' wss: "+mediaLadder.config.storageOrigin);

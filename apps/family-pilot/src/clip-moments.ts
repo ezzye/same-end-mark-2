@@ -268,7 +268,7 @@ export function createClipMoments(deps: Dependencies) {
       r.drafts.push(draft);
       prune(r);
       const selectedByHint = !adBreak() && draft.hint && select(r, draft, draft.hint);
-      if (!selectedByHint && !adBreak() && (!r.firstQueued ? !r.source || roundElapsed(r.source, end) >= Math.max(pacing.openingHoldMs, pacing.firstBaselineMs ?? 0) : roundElapsed(r.lastBaseline, end) >= INTERVAL)) {
+      if (pacing.routine !== false && !selectedByHint && !adBreak() && (!r.firstQueued ? !r.source || roundElapsed(r.source, end) >= Math.max(pacing.openingHoldMs, pacing.firstBaselineMs ?? 0) : roundElapsed(r.lastBaseline, end) >= INTERVAL)) {
         select(r, draft, "baseline");
       }
       if (valid(r)) void startRound(r);

@@ -15,7 +15,11 @@ export const MOMENT_PUBLICATION_WINDOW_MS = 300_000;
  * baselineMs: a routine clip only after this long with no clip at all. openingHoldMs: no routine clip this soon after
  * capture starts, so the words lead. limit per windowMs bounds every kind of clip. suppressed(): true during an
  * advertising break, when nothing is cut. */
-export type ClipPacing = {baselineMs:number; openingHoldMs:number; limit:number; windowMs:number; firstBaselineMs?:number; lowPriorityLimit?:number; suppressed?:()=>boolean; blocked?:(startMs:number,endMs:number)=>boolean};
+export type ClipPacing = {baselineMs:number; openingHoldMs:number; limit:number; windowMs:number; firstBaselineMs?:number; lowPriorityLimit?:number; suppressed?:()=>boolean; blocked?:(startMs:number,endMs:number)=>boolean;
+  /** False: no routine clip at all. A clip is cut only for a moment: a goal, a near thing, a surge in the sound (ADR-130). */
+  routine?:boolean;
+  /** True: only a goal or a scoreboard change may use the slots above lowPriorityLimit, so a goal always has room. */
+  keepRoomForGoals?:boolean};
 /** The original cadence: a clip at once, then one a minute. Kept as the default for callers that pass no pacing. */
 export const ROUTINE_PACING:ClipPacing = {baselineMs:MOMENT_BASELINE_MS, openingHoldMs:0, limit:MOMENT_PUBLICATION_LIMIT, windowMs:MOMENT_PUBLICATION_WINDOW_MS};
 /** A first look after two quiet minutes, then five minutes since the last published clip.
@@ -32,6 +36,13 @@ export const RICHER_PACING:ClipPacing = {
   openingHoldMs:45_000, firstBaselineMs:45_000, baselineMs:120_000,
   limit:8, windowMs:600_000, lowPriorityLimit:5,
 };
+
+/** The page beside the stream (ADR-130): nothing routine, and a small allowance with room kept for goals.
+ * With the shipped settings that is at most three clips in fifteen minutes, two of them for moments that are not goals. */
+export function highlightPacing(settings:{routineClips:boolean;clipsPerWindow:number;ordinaryClipsPerWindow:number;windowMs:number}):ClipPacing{
+  return {...RICHER_PACING,limit:settings.clipsPerWindow,lowPriorityLimit:settings.ordinaryClipsPerWindow,windowMs:settings.windowMs,
+    routine:settings.routineClips,keepRoomForGoals:true};
+}
 
 /** In a film or drama the score swells often, so only a long, strong rise in the sound asks for a clip (ADR-080).
  * The numbers come from one film, Sintel, where they keep the long loud passages and drop the short swells. */

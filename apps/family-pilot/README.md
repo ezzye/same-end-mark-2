@@ -6,6 +6,10 @@ Browser publishers capture a user-selected tab/screen with optional shared audio
 
 This is a limited pilot profile, not the fully qualified Mark 2 baseline. See [the pilot profile decision](../../docs/decisions/007-family-pilot.md). Qualification claims are configuration-specific; failed tests are retained. A public URL or a successful ICE connection alone is not playback evidence.
 
+## The page beside the stream
+
+Since [ADR-130](../../docs/decisions/130-the-moments-and-a-call.md) the stream at the top of a room is the main thing and the page keeps only the moments: a clip, its sound and a picture for a goal or a near thing, writing for those moments, and a summary at a break and at the end. Nothing is cut or pictured just because time has passed. The settings are the `highlights` block of [`streaming-config.json`](streaming-config.json); `enabled: false` restores the fuller page. People in a room can also press **Talk** in the chat panel to speak to each other over their own peer links. The call is not recorded, kept or transcribed.
+
 ## Current alpha homepage
 
 At [www.sameend.com](https://www.sameend.com/), the primary action is **Share a tab and create private room** when the coordinator enables public creation. A second action creates an unlisted room before capture. Sharers can issue a separate one-use invitation for each person. After the rights undertaking, they can also list the room and accept follow requests. A complete viewer invitation opens its scrolling feed automatically; browsers can still require a sound gesture. No room media is exposed by its directory listing.

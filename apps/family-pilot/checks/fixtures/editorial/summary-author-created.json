@@ -1,0 +1,43 @@
+{
+ "about": "Author-created, fictional. Two invented clubs and invented players. For the operator-run summary check of ADR-130; not real speech and not a real match.",
+ "title": "Harbour Town v Marsh Rovers",
+ "names": ["Harbour Town", "Marsh Rovers", "Okafor", "Lindqvist", "Brennan", "Sadler"],
+ "cases": [
+  {
+   "id": "half",
+   "summary": "half",
+   "story": [
+    {"headline": "Okafor denied by the post", "text": "Okafor gets clear down the right and shoots across the goalkeeper. The ball comes back off the far post and Marsh Rovers scramble it away."},
+    {"headline": "Lindqvist puts Rovers ahead", "text": "Marsh Rovers lead. Lindqvist meets a corner at the near post and heads it in."},
+    {"headline": "Sadler saves from Brennan", "text": "Brennan is through on goal for Harbour Town and Sadler stands up well to block the shot with his legs."}
+   ],
+   "transcripts": [
+    {"id": "s1", "revision": 0, "startMs": 2640000, "endMs": 2649000, "text": "Harbour Town keeping the ball now but not really going anywhere with it, Rovers happy to sit in."},
+    {"id": "s2", "revision": 0, "startMs": 2650000, "endMs": 2659000, "text": "One minute of added time has been played. Brennan again, wins a free kick, about thirty yards out."},
+    {"id": "s3", "revision": 0, "startMs": 2660000, "endMs": 2669000, "text": "It's floated in and Sadler comes and claims it, no trouble at all for the Rovers goalkeeper."},
+    {"id": "s4", "revision": 0, "startMs": 2670000, "endMs": 2679000, "text": "And that's half-time here. Marsh Rovers lead by one goal to nil, Lindqvist with the header from the corner."},
+    {"id": "s5", "revision": 0, "startMs": 2680000, "endMs": 2689000, "text": "Harbour Town will feel they should be level. Okafor hit the post early on and Brennan was through but Sadler made the save."},
+    {"id": "s6", "revision": 0, "startMs": 2690000, "endMs": 2699000, "text": "Rovers have defended well though, and they have looked dangerous from every set piece. Plenty for the home side to think about."}
+   ],
+   "editorChecks": ["Opens with how things stand: Rovers lead by one at the break.", "Retells the post, the goal and the save in that order.", "States the score only as the excerpts state it.", "Adds no player, minute or detail that is in neither the story nor the excerpts.", "Reads as a summary someone who missed the half could follow."]
+  },
+  {
+   "id": "full",
+   "summary": "full",
+   "story": [
+    {"headline": "Rovers lead at the break", "text": "Marsh Rovers go in a goal up. Lindqvist headed in from a corner, after Okafor had hit the post for Harbour Town and Sadler had saved from Brennan."},
+    {"headline": "Brennan levels from the spot", "text": "Harbour Town are level. Brennan sends the goalkeeper the wrong way from the penalty spot after Okafor was brought down."},
+    {"headline": "Lindqvist sent off", "text": "Marsh Rovers are down to ten. Lindqvist is shown a second yellow card for a late challenge and walks."},
+    {"headline": "Okafor wins it late", "text": "Harbour Town lead for the first time. Okafor turns in a low cross at the far post."}
+   ],
+   "transcripts": [
+    {"id": "f1", "revision": 0, "startMs": 5580000, "endMs": 5589000, "text": "Rovers throwing everyone forward now, the goalkeeper Sadler is up for this corner as well."},
+    {"id": "f2", "revision": 0, "startMs": 5590000, "endMs": 5599000, "text": "It's headed clear by Brennan, and Harbour Town can break, but the referee has seen enough."},
+    {"id": "f3", "revision": 0, "startMs": 5600000, "endMs": 5609000, "text": "There's the final whistle! Harbour Town have won it by two goals to one, having been behind at half-time."},
+    {"id": "f4", "revision": 0, "startMs": 5610000, "endMs": 5619000, "text": "What a turnaround. Brennan's penalty got them level, then the red card for Lindqvist changed the game completely."},
+    {"id": "f5", "revision": 0, "startMs": 5620000, "endMs": 5629000, "text": "And Okafor, who hit the post in the first half, gets the winner at the far post. He deserved that tonight."}
+   ],
+   "editorChecks": ["Opens with the result as the excerpts state it.", "Covers the whole match in order: Rovers ahead at the break, the penalty, the sending-off, the winner.", "Does not repeat the first half at the length of the half-time summary.", "Adds nothing that is in neither the story nor the excerpts.", "No mention of excerpts, transcripts, audio or AI."]
+  }
+ ]
+}

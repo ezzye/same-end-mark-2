@@ -111,6 +111,8 @@ export function createClipContextMoments(deps:Dependencies) {
   const lowJob=(job:Job)=>!job.event&&(!job.cue||job.cue.hint==='excitement'||job.cue.hint==='scene'||
     deps.fusedGoals?.()===true&&job.cue.hint!=='detected goal'&&job.cue.hint!=='scoreboard');
   const goalJob=(job:Job)=>job.cue?.hint==='detected goal';
+  // What a clip costs the allowance. With room kept for goals, everything that is not a goal or a scoreboard change is ordinary (ADR-130).
+  const ordinaryJob=(job:Job)=>lowJob(job)||pacing.keepRoomForGoals===true&&!goalJob(job)&&job.cue?.hint!=='scoreboard';
   const valid=(r:Session)=>run===r&&!r.abort.signal.aborted&&deps.current();
   // Logical union of retained MediaInput payloads. This is not peak browser,
   // encoder or remuxer allocation, which is accounted for separately.
@@ -418,7 +420,7 @@ export function createClipContextMoments(deps:Dependencies) {
       else if(result.reason==='clock'||result.reason==='input')fallback(r,'The capture clock or format could not be verified.');
       else say(score?'The retained recording did not cover the scoreboard change.':scene?'The retained recording did not cover the picture change.':'The audio hint could not be covered by the retained recording.');
     }
-    if(budget.canReserve(true) && !r.pendingEvent && !r.cues.length && !r.queue.length && !r.pinned && !adBreak() && (!r.baselineDone ? !!r.source&&roundElapsed(r.source,clock)>=Math.max(pacing.openingHoldMs,pacing.firstBaselineMs??0) : roundElapsed(r.lastSelection,clock)>=pacing.baselineMs)){
+    if(pacing.routine!==false && budget.canReserve(true) && !r.pendingEvent && !r.cues.length && !r.queue.length && !r.pinned && !adBreak() && (!r.baselineDone ? !!r.source&&roundElapsed(r.source,clock)>=Math.max(pacing.openingHoldMs,pacing.firstBaselineMs??0) : roundElapsed(r.lastSelection,clock)>=pacing.baselineMs)){
       const result=safe.length>=2?planBaselineWindow(safe,!r.baselineDone&&!pacing.blocked):{state:'wait' as const,untilMediaMs:0};
       if(result.state==='ready'){r.baselineRefusal=undefined;queue(r,{objects:result.objects,coverage:result.coverage,requested:{startMs:result.requestedStartMs,endMs:result.requestedEndMs},cueStart:result.cueMediaStartMs,cueEnd:result.cueMediaEndMs,at:clock});}
       else if(result.state==='unavailable' && (result.reason==='budget'||result.reason==='missing') && r.baselineRefusal!==result.reason){
@@ -459,7 +461,7 @@ export function createClipContextMoments(deps:Dependencies) {
     const firstCue=r.queue[0].cue;
     const coveringIndex=firstCue?.hint==='scoreboard'?r.queue.findIndex(job=>decisionCoversScore(r,job,firstCue)):-1;
     const index=Math.max(0,coveringIndex);
-    if(!budget.canReserve(lowJob(r.queue[index]))){schedule(r,1000);return}
+    if(!budget.canReserve(ordinaryJob(r.queue[index]))){schedule(r,1000);return}
     const [job]=r.queue.splice(index,1);
     const score=job.cue?.hint==='scoreboard';
     const scene=job.cue?.hint==='scene'?job.cue.scene:undefined;
@@ -490,7 +492,7 @@ export function createClipContextMoments(deps:Dependencies) {
         }
         r.output=result.objects;
         if(!evict(r)) {say('A moment was skipped because local memory is full.');return}
-        if(!budget.reserve(lowJob(job)))return;
+        if(!budget.reserve(ordinaryJob(job)))return;
         const coverage = job.coverage === 'partial' || !sourceWindowContains(actual,job.requested) || (!job.cue && result.durationMs < MOMENT_DRAFT_MS - 100) ? 'partial' : 'complete';
         const hint=job.cue?.hint==='detected goal'&&job.cue.commentaryOnly?'goal':job.cue?.hint;
         const observation=score?` · ${SCORE_CHANGE_CAPTION}`:hint==='detected goal'?' · Possible goal detected':job.event||hint==='excitement'?' · Audio suggests a possible moment':hint?` · audio hint: ${hint}`:'';
