@@ -39,9 +39,14 @@ export const RICHER_PACING:ClipPacing = {
 
 /** The page beside the stream (ADR-130): nothing routine, and a small allowance with room kept for goals.
  * With the shipped settings that is at most three clips in fifteen minutes, two of them for moments that are not goals. */
-export function highlightPacing(settings:{routineClips:boolean;clipsPerWindow:number;ordinaryClipsPerWindow:number;windowMs:number}):ClipPacing{
-  return {...RICHER_PACING,limit:settings.clipsPerWindow,lowPriorityLimit:settings.ordinaryClipsPerWindow,windowMs:settings.windowMs,
-    routine:settings.routineClips,keepRoomForGoals:true};
+export function highlightPacing(settings:{routineClips:boolean;clipsPerWindow:number;ordinaryClipsPerWindow:number;windowMs:number},reduced=()=>true,guards:Pick<ClipPacing,'suppressed'|'blocked'>={}):ClipPacing{
+  return {...RICHER_PACING,...guards,
+    get limit(){return reduced()?settings.clipsPerWindow:RICHER_PACING.limit},
+    get lowPriorityLimit(){return reduced()?settings.ordinaryClipsPerWindow:RICHER_PACING.lowPriorityLimit},
+    get windowMs(){return reduced()?settings.windowMs:RICHER_PACING.windowMs},
+    get routine(){return !reduced()||settings.routineClips},
+    get keepRoomForGoals(){return reduced()},
+  };
 }
 
 /** In a film or drama the score swells often, so only a long, strong rise in the sound asks for a clip (ADR-080).
@@ -51,9 +56,13 @@ export const dramaSoundCue = (event:{startMs:number; endMs:number; levelRiseDb:n
 
 /** Shared across continuous and fallback capture, including recorder restarts. */
 export function createClipPublicationBudget(pacing:ClipPacing,now:()=>RoundClock){
- let entries:RoundClock[]=[];
- const prune=()=>{const clock=now();entries=entries.filter(at=>roundElapsed(at,clock)<pacing.windowMs)};
- const canReserve=(low:boolean)=>{prune();return entries.length<pacing.limit&&(!low||pacing.lowPriorityLimit===undefined||entries.length<pacing.lowPriorityLimit)};
- return {canReserve,reserve(low:boolean){if(!canReserve(low))return false;entries.push(now());return true},count(){prune();return entries.length}};
+ let entries:{at:RoundClock;ordinary:boolean}[]=[];
+ const prune=()=>{const clock=now();entries=entries.filter(({at})=>roundElapsed(at,clock)<pacing.windowMs)};
+ const canReserve=(low:boolean)=>{
+  prune();
+  const used=pacing.keepRoomForGoals===true?entries.filter(entry=>entry.ordinary).length:entries.length;
+  return entries.length<pacing.limit&&(!low||pacing.lowPriorityLimit===undefined||used<pacing.lowPriorityLimit);
+ };
+ return {canReserve,reserve(low:boolean){if(!canReserve(low))return false;entries.push({at:now(),ordinary:low});return true},count(){prune();return entries.length}};
 }
 export type ClipPublicationBudget=ReturnType<typeof createClipPublicationBudget>;

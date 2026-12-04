@@ -10,7 +10,7 @@ export const VOICE_TYPE='semk2-voice/1';
 /** A room holds at most eight people; a voice call holds the same. */
 export const VOICE_MAX_PEOPLE=8;
 const PART_CHARS=3000,MAX_PARTS=8,MAX_SDP_CHARS=PART_CHARS*MAX_PARTS;
-const GATHER_MS=3000,SEND_DEADLINE_MS=8000,SEND_RETRY_MS=60,RETRY_LINK_MS=2500,MAX_LINK_TRIES=3,ANSWER_WAIT_MS=20_000;
+const GATHER_MS=15_000,SEND_DEADLINE_MS=8000,SEND_RETRY_MS=60,RETRY_LINK_MS=2500,MAX_LINK_TRIES=3,ANSWER_WAIT_MS=45_000;
 const SESSION=/^[A-Za-z0-9_-]{8,32}$/u;
 
 export type VoicePhase='off'|'asking'|'on';
@@ -127,12 +127,16 @@ export function createVoiceRoom(deps:VoiceDeps){
    * room messages each way and not one per address. */
   async function sendDescription(peer:string,member:Member,link:Link,kind:'offer'|'answer'){
     const pc=link.pc;
-    if(pc.iceGatheringState!=='complete')await new Promise<void>(resolve=>{
-      const done=()=>{if(pc.iceGatheringState==='complete')finish()};
-      const timer=set(()=>finish(),GATHER_MS);
-      const finish=()=>{clear(timer);pc.removeEventListener('icegatheringstatechange',done);resolve()};
-      pc.addEventListener('icegatheringstatechange',done);
-    });
+    if(pc.iceGatheringState!=='complete'){
+      const complete=await new Promise<boolean>(resolve=>{
+        const done=()=>{if(pc.iceGatheringState==='complete')finish(true)};
+        const timer=set(()=>finish(false),GATHER_MS);
+        const finish=(value:boolean)=>{clear(timer);pc.removeEventListener('icegatheringstatechange',done);resolve(value)};
+        pc.addEventListener('icegatheringstatechange',done);
+        done();
+      });
+      if(!complete){if(holds(member,link)){problem='The call could not gather a network route. Check your connection and try again.';changed()}return false}
+    }
     const sdp=pc.localDescription?.sdp;
     if(member.link!==link||!inCall()||!sdp||sdp.length>MAX_SDP_CHARS)return false;
     const total=Math.ceil(sdp.length/PART_CHARS),id=newSession();
@@ -148,7 +152,7 @@ export function createVoiceRoom(deps:VoiceDeps){
     const state=()=>{
       if(member.link!==link)return;
       const s=pc.connectionState;
-      if(s==='connected'){link.connected=true;member.tries=0;if(link.answerTimer!==undefined){clear(link.answerTimer);link.answerTimer=undefined}changed()}
+      if(s==='connected'){link.connected=true;member.tries=0;if(problem.startsWith('The call could not'))problem='';if(link.answerTimer!==undefined){clear(link.answerTimer);link.answerTimer=undefined}changed()}
       else if(s==='failed'||s==='closed'){closeLink(peer,member);retry(peer,member);changed()}
       else if(s==='disconnected'){link.connected=false;changed()}
     };
@@ -166,7 +170,8 @@ export function createVoiceRoom(deps:VoiceDeps){
   }
   /** The side with the lower id asks; the other answers. A link that fails is tried again a few times, by the same side. */
   function retry(peer:string,member:Member){
-    if(!inCall()||!initiator(peer)||members.get(peer)!==member||member.retry!==undefined||member.tries>=MAX_LINK_TRIES)return;
+    if(!inCall()||!initiator(peer)||members.get(peer)!==member||member.retry!==undefined)return;
+    if(member.tries>=MAX_LINK_TRIES){problem='The call could not connect. Leave the call and choose Talk to try again.';changed();return}
     member.retry=set(()=>{member.retry=undefined;if(members.get(peer)===member&&!member.link)void offer(peer,member)},RETRY_LINK_MS);
   }
   async function offer(peer:string,member:Member){
@@ -191,7 +196,7 @@ export function createVoiceRoom(deps:VoiceDeps){
       if(!holds(member,link))return;
       await link.pc.setLocalDescription(await link.pc.createAnswer());
       if(!holds(member,link))return;
-      await sendDescription(peer,member,link,'answer');
+      if(!await sendDescription(peer,member,link,'answer'))throw Error('No description');
     }catch{if(holds(member,link)){closeLink(peer,member);changed()}}
   }
   function announce(peer:string,reply=false){

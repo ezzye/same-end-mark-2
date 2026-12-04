@@ -2,7 +2,20 @@ import {isGoalEventCue} from './goal-event-cue';
 import {isScoreReportCue} from './score-report-cue';
 
 /** Audio hints suggest a moment; they do not establish that an event happened. */
-export type SpeechHint='goal'|'score'|'penalty'|'red card'|'final whistle';
+export type SpeechHint='goal'|'score'|'penalty'|'red card'|'final whistle'|'chance';
+
+/** An affirmative chance in live play, rather than pressure, a hypothetical shot or a replay. */
+export function isFootballChanceCue(text:string):boolean{
+ return text.split(/[.!?;]+/u).some(clause=>
+  !/\b(?:if|would|might|perhaps|could have|no|not|never|replay|earlier|last (?:week|season|match|game))\b/iu.test(clause)&&
+  /\b(?:one[ -]on[ -]one|through on goal|with only (?:the )?(?:keeper|goalkeeper) to beat|off (?:the )?(?:post|crossbar|woodwork)|(?:hits?|strikes?|clips?) (?:the )?(?:post|crossbar|woodwork)|(?:just|inches) (?:wide|over)|(?:great|brilliant|point[ -]blank|superb|fine) save|(?:shot|header|effort|strike) (?:is |was )?(?:saved|blocked)|(?:saved|blocked) (?:the |his |her )?(?:shot|header|effort|strike))\b/iu.test(clause));
+}
+
+export function isFootballMomentCue(text:string):boolean{
+ return isFootballChanceCue(text)||text.split(/[.!?;]+/u).some(clause=>
+  !/\b(?:if|maybe|might|could|no|not|never|replay|earlier|last (?:week|season|match|game))\b/iu.test(clause)&&
+  (isGoalEventCue(clause)||/^\s*goal\s*$/iu.test(clause)||/\b(?:scores (?:for|to (?:put|give|make))|scores!|fires? (?:it )?into the net)\b/iu.test(clause)));
+}
 export function momentSpeechHint(text:string):SpeechHint|undefined {
  if(/\bfinal\s+whistle\b/i.test(text))return 'final whistle';
  if(/\bred\s+card\b/i.test(text))return 'red card';

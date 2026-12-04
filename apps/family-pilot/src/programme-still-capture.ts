@@ -14,7 +14,11 @@ export type ProgrammeStillPacing={openingMs:number; intervalMs:number; afterClip
    * and intervalMs is then the shortest gap between two of them (ADR-130). */
   routine?:boolean};
 /** The page beside the stream (ADR-130): a picture for a moment, and none between moments. */
-export const momentStillPacing=(gapMs:number,routine:boolean):ProgrammeStillPacing=>Object.freeze(routine?RICHER_STILL_PACING:{...RICHER_STILL_PACING,intervalMs:gapMs,routine:false});
+export const momentStillPacing=(gapMs:number,routine:boolean,reduced=()=>true):ProgrammeStillPacing=>routine?RICHER_STILL_PACING:Object.freeze({
+  ...RICHER_STILL_PACING,
+  get intervalMs(){return reduced()?gapMs:RICHER_STILL_PACING.intervalMs},
+  get routine(){return !reduced()},
+});
 /** The original cadence: a picture a minute. Kept as the default for callers that pass no pacing. */
 export const PROGRAMME_STILL_PACING:ProgrammeStillPacing=Object.freeze({
   openingMs:22_000,
@@ -88,7 +92,7 @@ export function createProgrammeStillCapture(deps:Dependencies){
     return at>=0&&!r.adSpeech.some(cue=>cue.startMs<end&&cue.endMs>start)&&!deps.overlapsAdvertising(start,end);
   };
   // With no routine pictures the next one has no time until a moment sets it.
-  const routineGap=pacing.routine===false?Infinity:pacing.intervalMs;
+  const routineGap=()=>pacing.routine===false?Infinity:pacing.intervalMs;
   function schedule(r:Run,at:number){
     if(r.timer!==undefined)clear(r.timer);
     r.timer=undefined;
@@ -186,7 +190,7 @@ export function createProgrammeStillCapture(deps:Dependencies){
         };
         if(!current())return;
         const {bytes,width,height,wall,mono,context,shown}=candidate;
-        r.nextAt=Math.max(r.nextAt,at+routineGap-pacing.adHoldMs);
+        r.nextAt=Math.max(r.nextAt,at+routineGap()-pacing.adHoldMs);
         const captionAt=()=>{
           const latest=frameContext(r,mono);
           const sameContext=latest&&latest.title===context?.title&&latest.fixtureNote===context?.fixtureNote&&latest.football===context?.football;
@@ -220,7 +224,7 @@ export function createProgrammeStillCapture(deps:Dependencies){
           r.recent=r.recent.slice(-RECENT_COUNT);
         }
       }else{
-        r.nextAt=at+routineGap;
+        r.nextAt=at+routineGap();
         r.earliestCueAt=Math.max(r.earliestCueAt,at+RETRY_MS);
         await collect(r,r.revision);
       }
@@ -300,6 +304,8 @@ export function createProgrammeStillCapture(deps:Dependencies){
     resetContext(){
       if(!run)return;
       run.speechFromMs=Math.max(0,now()-run.source.startedAt);
+      if(pacing.routine===false)run.nextAt=Infinity;
+      else if(!Number.isFinite(run.nextAt))run.nextAt=now()+pacing.openingMs;
       clearSpeech(run);
       invalidate(run);
     },

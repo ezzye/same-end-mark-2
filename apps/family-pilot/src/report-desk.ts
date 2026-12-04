@@ -1,6 +1,6 @@
 import {REPORT_LIMITS,REPORT_PLACEHOLDER,anchorQuote,cleanAnswer,cleanQuestion,validateReportContext,validateReportInput,validateReportResult} from '../report-contract.mjs';
 import {transcriptNeedsReview} from '../speech-concern.mjs';
-import {breakCue,type BreakCue} from './break-cue';
+import {breakCueIn,type BreakCue} from './break-cue';
 import {randomKey} from './authority';
 import type {EditorPost,EditorProfile} from './commentary-contract';
 import {isSharerEditorAdvertising} from './editor-ad-policy';
@@ -28,6 +28,7 @@ export const REPORT_PACING=Object.freeze({
  summaryMinWords:40,
  /** An announced break with too little said around it is forgotten after this long. */
  summaryGiveUpMs:150_000,
+ summaryRetryMs:15_000,
 });
 /** paced: a report every few minutes (ADR-114). breaks: one summary when a break is announced and one at the end (ADR-130). never: none. */
 export type ReportTiming='paced'|'breaks'|'never';
@@ -57,6 +58,7 @@ export type ReportDeskContext={
  timing?:()=>ReportTiming;
  /** True when the writer accepts `summary` (the coordinator says so). Without it a summary is asked for as an ordinary report. */
  summaries?:()=>boolean;
+ publishedSummaries?:()=>Iterable<BreakCue>;
  /** What viewers said in reply to the room's questions, newest last. */
  answers:()=>{question:string;answer:string}[];
  /** Put a question to the room's chat. */
@@ -104,9 +106,10 @@ export function reportContext(background:ReportBackground,answers:readonly {ques
 }
 
 /** Why a returned report cannot go to the room as it stands, as notes for one more attempt. */
-export function reportFaults(report:{headline:string;text:string;evidence:readonly Evidence[]},snapshot:readonly TranscriptEntry[]):string[] {
+export function reportFaults(report:{headline:string;text:string;evidence:readonly Evidence[]},snapshot:readonly TranscriptEntry[],summary?:BreakCue):string[] {
  const faults:string[]=[];
- if(report.text.length<REPORT_LIMITS.minChars)faults.push('Too short: write three or four full paragraphs about these minutes.');
+ const minimum=summary?REPORT_LIMITS.summaryMinChars:REPORT_LIMITS.minChars;
+ if(report.text.length<minimum)faults.push(summary?'Too short: include the supported score and key moments.':'Too short: write three or four full paragraphs about these minutes.');
  if(!readableReport(report.text))faults.push('Each paragraph needs two or more finished sentences, each starting with a capital letter and ending with a full stop.');
  if(isVerbatimPost({kind:'recap',headline:report.headline,text:report.text,evidence:report.evidence},snapshot))faults.push('Do not copy the speakers’ words: tell it in your own words.');
  return faults;
@@ -120,26 +123,43 @@ export function createReportDesk(){
  let observedVersion:number|undefined,observedActive:boolean|undefined;
  let busy=false,firstHeardAt:number|undefined,lastOpenedAt:number|undefined,lastQuestionAt=-Infinity,abort:AbortController|undefined;
  const observed=new Map<string,string>(),fresh=new Map<string,TranscriptEntry>(),asked:string[]=[];
- // An announced break or ending waiting for its summary, and the ones already written for this source.
- let cue:{kind:BreakCue;at:number}|undefined;const summarised=new Set<BreakCue>();
+ type PendingSummary={at:number;notBefore:number;proofs:TranscriptEntry[];attempts:number};
+ const cues=new Map<BreakCue,PendingSummary>(),summarised=new Set<BreakCue>();
+ const beforeProgramme=new Set<string>();
+ let scope='',previous:TranscriptEntry|undefined;
+ const nextCue=()=>cues.has('half')?'half':cues.has('full')?'full':undefined;
  const timing=():ReportTiming=>{try{return ctx?.timing?.()??'paced'}catch{return 'never'}};
  const now=()=>ctx?.now?.()??performance.now();
  const pace=()=>({...REPORT_PACING,...ctx?.pacing});
  const status=(text:string)=>{try{ctx?.status?.(text)}catch{}};
  const stop=()=>{if(timer)clearTimeout(timer);timer=undefined};
- function reset(){stop();generation++;abort?.abort();abort=undefined;busy=false;observedVersion=undefined;observedActive=undefined;observed.clear();fresh.clear();firstHeardAt=undefined;lastOpenedAt=undefined;cue=undefined;summarised.clear()}
+ function reset(){stop();generation++;abort?.abort();abort=undefined;busy=false;observedVersion=undefined;observedActive=undefined;observed.clear();fresh.clear();firstHeardAt=undefined;lastOpenedAt=undefined;previous=undefined}
  function active(c:ReportDeskContext){try{return c.current()&&c.active()}catch{return false}}
- function dueIn(){
+ const usable=(t:TranscriptEntry)=>!transcriptNeedsReview(t)&&!isSharerEditorAdvertising(t.text)&&!!t.text.trim();
+ function summaryWindow(c:ReportDeskContext,pending:PendingSummary){
+  const entries=c.transcripts(),anchor=pending.proofs.at(-1)!;
+  const at=entries.findIndex(t=>t.signature===anchor.signature);
+  if(at<0||pending.proofs.some(proof=>!entries.some(t=>t.signature===proof.signature)))return [];
+  const start=anchor.startMs-REPORT_LIMITS.windowMs,end=anchor.endMs+pace().summarySettleMs;
+  // Bound the window at the announcement even if a retry runs during later play.
+  return reportWindow(entries.slice(Math.max(0,at-REPORT_LIMITS.excerpts),at+REPORT_LIMITS.excerpts)
+   .filter(t=>!beforeProgramme.has(t.id)&&t.startMs>=start&&t.startMs<=end&&usable(t)));
+ }
+ function dueIn(c:ReportDeskContext){
   const {minWords,firstAfterMs,everyMs,summarySettleMs,summaryMinWords,summaryGiveUpMs}=pace();
   const queued=[...fresh.values()],mode=timing();
   if(mode==='never')return Infinity;
   if(mode==='breaks'){
-   if(!cue)return Infinity;
-   const settle=cue.at+summarySettleMs-now();
-   if(settle>0)return settle;
-   if(reportWindow(queued).reduce((n,t)=>n+words(t.text),0)>=summaryMinWords)return 0;
-   if(now()-cue.at>=summaryGiveUpMs){cue=undefined;return Infinity}
-   return 5_000;
+   const kind=nextCue();
+   if(!kind)return Infinity;
+   const cue=cues.get(kind)!;
+   const age=now()-cue.at;
+   if(age>=summaryGiveUpMs){cues.delete(kind);return dueIn(c)}
+   const wait=Math.max(cue.notBefore-now(),summarySettleMs-age);
+   if(wait>0)return wait;
+   const snapshot=summaryWindow(c,cue);
+   if(cue.proofs.every(proof=>snapshot.some(t=>t.signature===proof.signature))&&snapshot.reduce((n,t)=>n+words(t.text),0)>=summaryMinWords)return 0;
+   return Math.min(5_000,summaryGiveUpMs-age);
   }
   if(firstHeardAt===undefined||queued.reduce((n,t)=>n+words(t.text),0)<minWords)return Infinity;
   const due=lastOpenedAt===undefined?firstHeardAt+firstAfterMs:lastOpenedAt+everyMs;
@@ -148,36 +168,39 @@ export function createReportDesk(){
   return reportWindow(queued).reduce((n,t)=>n+words(t.text),0)>=minWords?0:Infinity;
  }
  function schedule(){
-  const c=ctx;stop();if(!c||!enabled||busy||!active(c))return;
-  const wait=dueIn();if(!Number.isFinite(wait))return;
+  const c=ctx;stop();if(!c||!enabled||busy||!c.current()||!active(c)&&!nextCue())return;
+  const wait=dueIn(c);if(!Number.isFinite(wait))return;
   timer=setTimeout(()=>{timer=undefined;void open()},wait);
  }
  async function open(){
   const c=ctx,v=generation;if(!c||!enabled||busy)return;
   const live=()=>ctx===c&&enabled&&v===generation;
-  const valid=()=>live()&&active(c);
+  const summary=timing()==='breaks'?nextCue():undefined;
+  const pending=summary?cues.get(summary):undefined;
+  const valid=()=>live()&&c.current()&&(pending!==undefined||active(c));
   if(!valid())return;
-  if(dueIn()>0){schedule();return}
+  if(dueIn(c)>0||pending&&pending!==cues.get(summary!)){schedule();return}
   const present=new Map(c.transcripts().map(t=>[t.id,JSON.stringify(t)]));
   for(const [id,t] of fresh)if(present.get(id)!==JSON.stringify(t))fresh.delete(id);
-  const snapshot=reportWindow([...fresh.values()]);
-  try{validateReportInput(snapshot,c.roomId,c.sourceKey)}catch{for(const t of snapshot)fresh.delete(t.id);schedule();return}
-  const summary=timing()==='breaks'?cue?.kind:undefined;
-  if(timing()==='breaks'&&!summary)return;
-  if(snapshot.reduce((n,t)=>n+words(t.text),0)<(summary?pace().summaryMinWords:pace().minWords))return;
+  const snapshot=pending?summaryWindow(c,pending):reportWindow([...fresh.values()]);
+  try{validateReportInput(snapshot,c.roomId,c.sourceKey)}catch{
+   if(pending)pending.notBefore=now()+pace().summaryRetryMs;
+   else for(const t of snapshot)fresh.delete(t.id);
+   schedule();return;
+  }
+  if(snapshot.reduce((n,t)=>n+words(t.text),0)<(summary?pace().summaryMinWords:pace().minWords)){schedule();return}
   busy=true;lastOpenedAt=now();
-  if(summary){cue=undefined;summarised.add(summary);if(summary==='full')summarised.add('half')}
   let asSummary=false;try{asSummary=!!summary&&c.summaries?.()===true}catch{asSummary=false}
   // These minutes now belong to this report, whether or not it is written.
   for(const t of [...fresh.values()])if(t.startMs<=snapshot.at(-1)!.startMs)fresh.delete(t.id);
-  const anchor=snapshot.at(-1)!,prior:Evidence={id:anchor.id,revision:anchor.revision,quote:anchorQuote(anchor.text)};
+  const prior:Evidence[]=(pending?.proofs??[snapshot.at(-1)!]).map(anchor=>({id:anchor.id,revision:anchor.revision,quote:anchorQuote(anchor.text)}));
   const a=abort=new AbortController(),giveUp=setTimeout(()=>a.abort(),pace().giveUpMs);
   const writing=()=>valid()&&!a.signal.aborted;
-  let place:string|undefined,filled=false;
+  let place:string|undefined,filled=false,empty=false;
   const unchanged=()=>{const list=c.transcripts();return snapshot.every(t=>{const n=list.find(x=>x.id===t.id);return !n||JSON.stringify(n)===JSON.stringify(t)})};
   try{
    status('Report: holding a place');
-   place=await c.hold({...REPORT_PLACEHOLDER,significance:2,kind:'recap',evidence:[prior],model:'deepseek-flash'},snapshot,writing);
+   place=await c.hold({...REPORT_PLACEHOLDER,significance:2,kind:'recap',evidence:prior,model:'deepseek-flash'},snapshot,writing);
    if(!place||!writing())return;
    let notes:string[]|undefined;
    for(let attempt=0;attempt<2&&writing()&&unchanged();attempt++){
@@ -194,17 +217,17 @@ export function createReportDesk(){
     if(!writing())return;
     if(attemptAbort.signal.aborted)continue;
     const question=cleanQuestion(report.question??'');
-    if(question&&!asked.includes(question)&&now()-lastQuestionAt>=pace().questionEveryMs){
+    if(!summary&&question&&!asked.includes(question)&&now()-lastQuestionAt>=pace().questionEveryMs){
      lastQuestionAt=now();asked.push(question);if(asked.length>REPORT_LIMITS.asked)asked.shift();
      try{c.ask(question)}catch{/* The report does not depend on the question. */}
     }
     // Nothing worth a report in these minutes: the place is given up, not padded.
-    if(!report.text)break;
-    const faults=reportFaults(report,snapshot);
+    if(!report.text){empty=true;break}
+    const faults=reportFaults(report,snapshot,summary);
     if(faults.length){notes=faults;continue}
-    // The place was held with one citation; the report keeps it and may add one more from another excerpt.
-    const extra=report.evidence.find(e=>e.id!==prior.id);
-    const post:EditorPost={kind:'recap',headline:report.headline,significance:2,text:report.text,evidence:extra?[prior,extra]:[prior],model:report.model};
+    // Keep the exact announcement so a resumed desk can identify a finished summary.
+    const extra=prior.length===1?report.evidence.find(e=>e.id!==prior[0].id):undefined;
+    const post:EditorPost={kind:'recap',headline:report.headline,significance:2,text:report.text,evidence:extra?[...prior,extra]:prior,model:report.model};
     if(!unchanged())break;
     filled=await c.fill(place,post,snapshot,writing);
     break;
@@ -213,20 +236,36 @@ export function createReportDesk(){
   finally{
    clearTimeout(giveUp);if(abort===a)abort=undefined;
    if(place&&!filled)try{await c.abandon(place)}catch{/* A reader drops an unfilled place after a few minutes anyway. */}
-   if(live()){busy=false;status(filled?'Report: published':'Report: waiting');schedule()}
+   if(live()){
+    if(summary&&pending){
+     if(filled){summarised.add(summary);cues.delete(summary)}
+     else if(empty||++pending.attempts>=2)cues.delete(summary);
+     else pending.notBefore=now()+pace().summaryRetryMs;
+    }
+    busy=false;status(filled?'Report: published':'Report: waiting');schedule();
+   }
   }
  }
  return {
-  attach(c:ReportDeskContext){reset();ctx=c;enabled=false;asked.length=0;lastQuestionAt=-Infinity},
+  attach(c:ReportDeskContext){
+   reset();const next=c.roomId+':'+c.sourceKey;
+   if(scope!==next){scope=next;cues.clear();summarised.clear();beforeProgramme.clear()}
+   ctx=c;enabled=false;asked.length=0;lastQuestionAt=-Infinity;
+  },
   detach(){reset();ctx=undefined;enabled=false},
   enable(on:boolean){
    reset();enabled=on&&!!ctx;const c=ctx;if(!c||!enabled)return;
    // What was said before the desk started is not reported, and a place left by an earlier session is cleared.
    for(const t of c.transcripts())observed.set(t.id,JSON.stringify(t));
    for(const id of c.orphans())void c.abandon(id).catch(()=>{});
-   status('Report: waiting');
+   for(const kind of c.publishedSummaries?.()??[]){summarised.add(kind);cues.delete(kind)}
+   status('Report: waiting');schedule();
   },
-  resetSource(){const on=enabled;reset();enabled=on;for(const t of ctx?.transcripts()??[])observed.set(t.id,JSON.stringify(t))},
+  resetSource(){
+   reset();cues.clear();summarised.clear();
+   beforeProgramme.clear();
+   for(const t of ctx?.transcripts()??[]){beforeProgramme.add(t.id);observed.set(t.id,JSON.stringify(t))}
+  },
   observe(){
    const c=ctx;if(!c||!enabled)return;
    const version=c.transcriptVersion?.(),isActive=active(c);
@@ -236,16 +275,28 @@ export function createReportDesk(){
    for(const t of entries){
     const raw=JSON.stringify(t),old=observed.get(t.id);if(old===raw)continue;
     observed.set(t.id,raw);
-    if(old!==undefined){fresh.delete(t.id);continue}
-    if(!isActive||transcriptNeedsReview(t)||isSharerEditorAdvertising(t.text)||!t.text.trim())continue;
+    if(old!==undefined){
+     fresh.delete(t.id);
+     if(previous?.id===t.id)previous=undefined;
+     for(const [kind,cue] of cues)if(cue.proofs.some(proof=>proof.id===t.id))cues.delete(kind);
+    }
+    if(!usable(t)){previous=undefined;continue}
+    if(timing()==='breaks'&&c.current()&&(isActive||nextCue())){
+     const cue=breakCueIn(t,previous);
+     if(cue&&!summarised.has(cue.kind)&&!cues.has(cue.kind)&&!summarised.has('full')){
+      const at=now();
+      cues.set(cue.kind,{at,notBefore:at,attempts:0,proofs:cue.split?[previous!,t]:[t]});
+     }
+     previous=t;
+    }
+    if(old!==undefined||!isActive)continue;
     firstHeardAt??=now();fresh.set(t.id,t);
-    if(timing()==='breaks'){const kind=breakCue(t.text);if(kind&&!summarised.has(kind)&&(!cue||kind==='full'&&cue.kind==='half'))cue={kind,at:now()}}
     if(fresh.size>REPORT_LIMITS.excerpts*4)fresh.delete(fresh.keys().next().value!);
    }
    if(observed.size>2000){const keep=new Set(entries.map(t=>t.id));for(const id of observed.keys())if(!keep.has(id))observed.delete(id)}
    schedule();
   },
   /** For checks: what the desk is doing. */
-  state(){return {enabled,busy,fresh:fresh.size,asked:[...asked],cue:cue?.kind,summarised:[...summarised]}},
+  state(){return {enabled,busy,fresh:fresh.size,asked:[...asked],cue:nextCue(),summarised:[...summarised]}},
  };
 }

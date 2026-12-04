@@ -18,7 +18,7 @@ class Pc extends EventTarget{
  addTrack(track){this.tracks.push(track)}
  async createOffer(){return {type:'offer',sdp:'v=0 offer '+this.n+' '+'x'.repeat(this.owner.sdpPadding)}}
  async createAnswer(){return {type:'answer',sdp:'v=0 answer '+this.n+' to '+this.remote.sdp.split(' ')[2]}}
- async setLocalDescription(d){if(this.owner.failLocal)throw Error('no');this.localDescription=d;if(d.type==='offer')offers.set(String(this.n),this);this.iceGatheringState='complete';this.dispatchEvent(new Event('icegatheringstatechange'))}
+ async setLocalDescription(d){if(this.owner.failLocal)throw Error('no');this.localDescription=d;if(d.type==='offer')offers.set(String(this.n),this);if(!this.owner.delayGather){this.iceGatheringState='complete';this.dispatchEvent(new Event('icegatheringstatechange'))}}
  async setRemoteDescription(d){
   if(this.closed)throw Error('closed');
   this.remote=d;
@@ -67,6 +67,18 @@ test('two people who choose Talk are linked once, by the one with the lower id, 
  assert.deepEqual(live(a)[0].configuration.iceServers,[{urls:'stun:stun.example:3478'}],'the room’s own STUN and TURN servers are used');
  assert.ok(w.log.every(e=>e.m.type===VOICE_TYPE));
  assert.ok(w.log.filter(e=>e.m.op==='sdp').length<=4,'setting a link up costs a handful of room messages');
+});
+
+test('waits for the final gathered candidates before sending a description',async()=>{
+ const w=world(['alice','bob']),a=w.get('alice'),b=w.get('bob');
+ a.delayGather=true;
+ await a.voice.join();await b.voice.join();await flush();
+ assert.equal(w.log.filter(e=>e.from==='alice'&&e.m.op==='sdp').length,0);
+ const pc=live(a)[0];pc.localDescription.sdp+=' late-relay-candidate';pc.iceGatheringState='complete';pc.dispatchEvent(new Event('icegatheringstatechange'));
+ await flush();
+ assert.match(w.log.find(e=>e.from==='alice'&&e.m.op==='sdp').m.data,/late-relay-candidate/);
+ assert.equal(a.voice.state().people[0].connected,true);
+ a.voice.close();b.voice.close();
 });
 
 test('mute silences the microphone and tells the call; leaving stops the microphone, closes the links and tells the call',async()=>{

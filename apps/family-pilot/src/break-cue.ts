@@ -12,7 +12,7 @@ const FULL=new RegExp(String.raw`\b${LEAD}\s+(?:the\s+)?(?:full[- ]?time|final w
 function announced(text:string,pattern:RegExp):boolean{
  for(const sentence of text.split(/[.!?;]+/u)){
   const match=pattern.exec(sentence);
-  if(!match)continue;
+  if(!match||/^\s*(?:if|unless|imagine|suppose)\b/iu.test(sentence))continue;
   // "and half-time" alone is too loose: "and" must open the clause.
   if(/^and\b/iu.test(match[0])&&sentence.slice(0,match.index).trim())continue;
   if(ABOUT.test(sentence.slice(0,match.index)))continue;
@@ -25,6 +25,16 @@ function announced(text:string,pattern:RegExp):boolean{
 /** The break or ending these recognised words announce as happening now, if any. The end wins over a break. */
 export function breakCue(text:string):BreakCue|undefined{
  if(typeof text!=='string'||!text.trim()||text.length>2000)return;
- if(announced(text,FULL))return 'full';
- if(announced(text,HALF))return 'half';
+ if(/^full[- ]?time[.!]?$/iu.test(text.trim())||announced(text,FULL))return 'full';
+ if(/^half[- ]?time[.!]?$/iu.test(text.trim())||announced(text,HALF))return 'half';
+}
+
+type SpeechExcerpt={text:string;startMs:number;endMs:number};
+
+/** Speech can be split mid-announcement. Join adjacent excerpts only when their source intervals line up. */
+export function breakCueIn(current:SpeechExcerpt,previous?:SpeechExcerpt):{kind:BreakCue;split:boolean}|undefined{
+ const close=previous&&current.startMs>=previous.startMs&&current.startMs<=previous.endMs+4_000;
+ const kind=close?breakCue(previous.text+' '+current.text):breakCue(current.text);
+ if(!kind||close&&breakCue(previous.text)===kind&&!breakCue(current.text))return;
+ return {kind,split:!!close&&!breakCue(current.text)};
 }

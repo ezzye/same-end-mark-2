@@ -4,14 +4,14 @@ import type {AdaptiveDeliveryPolicy} from './adaptive-delivery';
 /** Bounded background verification only; it never mounts or plays media. */
 export function createSocialAudioPreparation(options:{
  cards:()=>readonly ClipAudioAssetCard[];current:()=>boolean;has:(id:string)=>boolean;available:(id:string)=>number;
- busy:()=>boolean;download:(id:string,signal:AbortSignal)=>Promise<Uint8Array>;delivery:()=>AdaptiveDeliveryPolicy;
+ busy:()=>boolean;holdRemoteAutomatic?:()=>boolean;download:(id:string,signal:AbortSignal)=>Promise<Uint8Array>;delivery:()=>AdaptiveDeliveryPolicy;
  changed:()=>void;
 }){
  let active:{id:string;abort:AbortController}|undefined,timer:ReturnType<typeof setTimeout>|undefined,closed=false,timerDue=Infinity,lastInventory='';
  const retry=new Map<string,number>();
  function schedule(delay=0){if(closed)return;const due=performance.now()+delay;if(timer!==undefined&&timerDue<=due)return;if(timer!==undefined)clearTimeout(timer);timerDue=due;timer=setTimeout(()=>{timer=undefined;timerDue=Infinity;void pump()},delay)}
  async function pump(){
-  if(closed||active||!options.current())return;
+  if(closed||active||!options.current()||options.holdRemoteAutomatic?.())return;
   if(options.busy()){schedule(1000);return}
   const now=Date.now(),at=performance.now(),policy=options.delivery();
   // A denied large clip must not hide a smaller one that can be admitted now.

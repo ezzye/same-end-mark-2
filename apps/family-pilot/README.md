@@ -8,7 +8,7 @@ This is a limited pilot profile, not the fully qualified Mark 2 baseline. See [t
 
 ## The page beside the stream
 
-Since [ADR-130](../../docs/decisions/130-the-moments-and-a-call.md) the stream at the top of a room is the main thing and the page keeps only the moments: a clip, its sound and a picture for a goal or a near thing, writing for those moments, and a summary at a break and at the end. Nothing is cut or pictured just because time has passed. The settings are the `highlights` block of [`streaming-config.json`](streaming-config.json); `enabled: false` restores the fuller page. People in a room can also press **Talk** in the chat panel to speak to each other over their own peer links. The call is not recorded, kept or transcribed.
+[ADR-130](../../docs/decisions/130-the-moments-and-a-call.md) gives the live tab priority while viewers build a playback buffer. In a football room, name the match in host chat to keep goal and big-chance highlights and a summary at half-time and full-time. **Talk** in the chat panel opts in to the separate voice call. Typed chat remains available.
 
 ## Current alpha homepage
 

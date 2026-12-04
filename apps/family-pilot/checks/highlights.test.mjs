@@ -8,7 +8,7 @@ import shipped from '../streaming-config.json' with {type:'json'};
 import {REPORT_LIMITS,REPORT_PLACEHOLDER,anchorQuote,isReportPlaceholder,validateReportContext} from '../report-contract.mjs';
 import {createReportWriter,reportPrompt} from '../report-writer.mjs';
 const {build}=createRequire(process.cwd()+'/package.json')('esbuild');
-const client=await build({stdin:{contents:"export * from './src/transcript-room.ts';export * from './src/authority.ts';export * from './src/commentary-room.ts';export * from './src/commentary-controller.ts';export * from './src/report-desk.ts';export * from './src/editor-context.ts';export * from './src/break-cue.ts';export * from './src/streaming-config.ts';export {highlightPacing,RICHER_PACING} from './src/clip-policy.ts'",resolveDir:process.cwd()},bundle:true,platform:'node',format:'esm',write:false});
+const client=await build({stdin:{contents:"export * from './src/transcript-room.ts';export * from './src/authority.ts';export * from './src/commentary-room.ts';export * from './src/commentary-controller.ts';export * from './src/report-desk.ts';export * from './src/editor-context.ts';export * from './src/break-cue.ts';export * from './src/moment-speech-hint.ts';export * from './src/streaming-config.ts';export {highlightPacing,RICHER_PACING} from './src/clip-policy.ts'",resolveDir:process.cwd()},bundle:true,platform:'node',format:'esm',write:false});
 const m=await import('data:text/javascript;base64,'+Buffer.from(client.outputFiles[0].contents).toString('base64'));
 const edited=change=>{const copy=structuredClone(shipped);change(copy);return copy};
 
@@ -45,6 +45,17 @@ test('the words that announce a break or the end are heard, and talk about them 
   'Before the break they had two chances.',"It's not full-time yet.",'and after the interval they improved','A lovely break down the left',"that's a break for Spain down the right","There's the break from Spain",'','x'.repeat(2001)])
   assert.equal(m.breakCue(words),undefined,words);
  assert.equal(m.breakCue(42),undefined);
+ assert.equal(m.breakCue('If England score this game is over.'),undefined);
+ const entry=(text,startMs)=>({text,startMs,endMs:startMs+1_000});
+ assert.deepEqual(m.breakCueIn(entry('the interval.',2200),entry('The referee blows for',1000)),{kind:'half',split:true});
+ assert.equal(m.breakCueIn(entry('the interval.',10000),entry('The referee blows for',1000)),undefined);
+ assert.equal(m.breakCueIn(entry('half-time.',2200),entry('Five minutes until',1000)),undefined);
+});
+
+
+test('football highlights require affirmative goal or major chance evidence',()=>{
+ for(const line of ['Goal for Spain!', 'Rossi scores for the home side.', 'The shot hits the crossbar.', 'Rossi is through on goal.'])assert.ok(m.isFootballMomentCue(line),line);
+ for(const line of ['The final whistle goes.', 'A red card for Rashford.', 'The referee points to the penalty spot.', 'That replay was of a goal for Spain.', 'A shot might go just wide.'])assert.ok(!m.isFootballMomentCue(line),line);
 });
 
 // The live desk, as editor-desk.test.mjs drives it: a real signed room and the real controller; only the provider is scripted.
@@ -107,18 +118,19 @@ const PARAGRAPHS=['Spain go in ahead at the break after a half they controlled f
 const REPORT=PARAGRAPHS.join('\n\n');
 const speak=async(f,lines,from=0)=>{let i=from;for(const text of lines){await f.transcripts.publish(text,i*10000,i*10000+9000);i++}return f.transcripts.list()};
 const play=n=>Array.from({length:n},(_,i)=>`Passage ${i}: the home side work the ball wide and cross towards the near post once more tonight.`);
-function reports(f,{timing,summaries=()=>true,respond,pacing={summarySettleMs:0}}={}){
+function reports(f,{timing,summaries=()=>true,respond,pacing={summarySettleMs:0},active=()=>true}={}){
  let clock=0;const events=[],requests=[],asked=[];
  const d=m.createReportDesk();
- d.attach({roomId:'room',sourceKey:f.source.publicKey,current:()=>true,active:()=>true,pacing,transcripts:()=>f.transcripts.list(),now:()=>clock,timing,summaries,
+ const context={roomId:'room',sourceKey:f.source.publicKey,current:()=>true,active,pacing,transcripts:()=>f.transcripts.list(),now:()=>clock,timing,summaries,
   request:async body=>{requests.push(body);events.push('request');return respond(body)},
   hold:async(post,snapshot,current)=>{const id=await f.host.hold(post,snapshot,current);events.push('hold');return id},
   fill:async(id,post,snapshot,current)=>{const filled=await f.host.fillReport(id,post,snapshot,current);if(filled)events.push('fill');return filled},
   abandon:async id=>{await f.host.remove(id);events.push('abandon')},
   orphans:()=>f.host.list().filter(isReportPlaceholder).map(e=>e.id),
   background:summary=>({title:'Spain v England',profile:'football',names:['Morata','Pickford'],story:summary?[{headline:'Morata goes close',text:'A shot slides just wide.'},{headline:'Morata scores',text:'Spain lead from a corner.'}]:[{headline:'Latest',text:'The latest post.'}]}),
-  answers:()=>[],ask:q=>asked.push(q)});
- return {d,events,requests,tick:ms=>{clock+=ms}};
+  answers:()=>[],ask:q=>asked.push(q)};
+ const connect=()=>d.attach(context);connect();
+ return {d,events,requests,connect,tick:ms=>{clock+=ms}};
 }
 const settle=async(until,ms=3000)=>{const end=Date.now()+ms;while(!until()){if(Date.now()>end)throw Error('timed out');await new Promise(r=>setTimeout(r,5))}};
 const good=body=>({requestId:body.requestId,result:{headline:'Spain lead at the break',text:REPORT,evidence:[{id:body.transcripts.at(-1).id,revision:0,quote:anchorQuote(body.transcripts.at(-1).text)}],model:'deepseek-flash'}});
@@ -150,6 +162,50 @@ test('with only the moments kept, the report desk waits for the break and the en
  assert.equal(k.requests[1].context.summary,'full');
  assert.deepEqual(k.d.state().summarised,['half','full']);
  k.d.detach();
+});
+
+
+test('a split announcement survives stopping capture, a failed request and reconnect without duplicate summaries',async()=>{
+ const f=await room();
+ let active=true,failures=0;
+ const k=reports(f,{timing:()=>'breaks',active:()=>active,pacing:{summarySettleMs:30,summaryRetryMs:20},
+  respond:async body=>{if(failures++<2)throw Error('Temporary provider failure');return good(body)}});
+ try{
+  k.d.enable(true);
+  await speak(f,play(6));
+  await speak(f,["The referee blows for","the interval."],6);
+  k.d.observe();
+  assert.equal(k.d.state().cue,'half');
+  active=false;k.tick(31);k.d.observe();
+  await settle(()=>k.events.includes('abandon'));
+  assert.deepEqual(k.d.state().summarised,[]);
+  k.tick(25);k.d.observe();
+  await settle(()=>k.events.includes('fill'));
+  const recap=f.host.list().filter(e=>!e.withdrawn).at(-1);
+  assert.deepEqual(recap.evidence.map(e=>e.transcript.text),['The referee blows for','the interval.']);
+  assert.equal(k.requests.length,3);
+  await settle(()=>!k.d.state().busy);
+  k.d.detach();k.connect();k.d.enable(true);active=true;
+  await speak(f,["It's half time again."],8);k.d.observe();k.tick(100);
+  await new Promise(r=>setTimeout(r,50));
+  assert.equal(k.requests.length,3);
+ }finally{k.d.detach()}
+});
+
+test('a programme change fences closing speech from the previous match even after reconnect',async()=>{
+ const f=await room();
+ const k=reports(f,{timing:()=>'breaks',respond:async body=>good(body)});
+ try{
+  k.d.enable(true);
+  await speak(f,['The previous fixture finishes after several late goals.']);
+  k.d.observe();k.d.resetSource();
+  k.d.detach();k.connect();k.d.enable(true);
+  await speak(f,play(5),1);
+  await speak(f,["It’s half-time in this fixture."],6);k.d.observe();
+  await settle(()=>k.events.includes('fill'));
+  assert.equal(k.requests[0].context.summary,'half');
+  assert.ok(k.requests[0].transcripts.every(item=>!item.text.includes('previous fixture')));
+ }finally{k.d.detach()}
 });
 
 test('an older coordinator is never sent the summary key, and never asked at all when summaries are off',async()=>{
@@ -196,8 +252,8 @@ test('the report contract takes a summary of two kinds and a longer story with i
  assert.ok(ordinary.includes('Do not repeat them: add what they left out and pull the minutes together.'));
  for(const [kind,words] of [['half','the half, or the part of the programme, that has just ended'],['full','the whole programme, which has just ended']]){
   const prompt=reportPrompt('football',kind);
-  assert.ok(prompt.includes('This report is the summary of '+words));
-  assert.ok(prompt.includes('retell the moments from `story` in the order they happened'));
+  assert.ok(prompt.includes('Summarise '+words));
+  assert.ok(prompt.includes('use the event order in `story`'));
   assert.equal(prompt.includes('Do not repeat them'),false,'a summary is told to retell the story, not to avoid it');
   for(const kept of ['It is your source, never your wording.','never invent an event, a score, a quote, a name or a number','A run of twelve consecutive words'])assert.ok(prompt.includes(kept),kept);
  }
@@ -208,5 +264,57 @@ test('the report contract takes a summary of two kinds and a longer story with i
  const out=await write({transcripts:[{id:'t1',revision:0,startMs:0,endMs:9000,text:"And that's half-time here. Spain lead by one."}],context:{...base,summary:'half',story:[post(1)]}});
  assert.equal(out.text,REPORT);
  assert.equal(JSON.parse(sent.messages[1].content).summary,'half');
- assert.ok(sent.messages[0].content.includes('This report is the summary of the half'));
+ assert.ok(sent.messages[0].content.includes('Summarise the half'));
+});
+
+test('structured summaries assemble independently rewritten moments in signed story order',async()=>{
+ const story=[
+  {headline:'Okafor hits the post',text:'Okafor gets clear down the right. The shot comes back off the far post.'},
+  {headline:'Lindqvist heads in',text:'Lindqvist meets a corner and heads it in at the near post.'},
+  {headline:'Sadler makes a save',text:'Brennan is through on goal for Harbour Town. Sadler blocks the shot with his legs.'},
+ ];
+ const moments=[
+  {ref:'3',text:'Brennan got through on goal for Harbour Town with Sadler in his way. Sadler stayed upright and blocked Brennan’s effort with his legs.'},
+  {ref:'1',text:'Okafor broke clear on the right and fired across the goalkeeper. The shot hit the far post and came straight back into play.'},
+  {ref:'2',text:'Lindqvist found room at the near post to meet a corner. His header found the net for Marsh Rovers.'},
+ ];
+ const response={headline:'Rovers lead at the break',opening:{ref:'1',team:'Marsh Rovers',text:'Lindqvist headed in and Marsh Rovers lead two nil.'},moments,refs:['1']};
+ let sent;
+ const write=createReportWriter('deepseek',{apiKey:'k',fetchImpl:async(_url,init)=>{
+  sent=JSON.parse(init.body);
+  return new Response(JSON.stringify({choices:[{finish_reason:'stop',message:{role:'assistant',content:JSON.stringify(response)}}]}));
+ }});
+ const input={transcripts:[{id:'half',revision:0,startMs:0,endMs:9000,text:"And that's half-time. Marsh Rovers lead by one goal to nil."}],
+  context:{profile:'football',summary:'half',names:[],story,answers:[],asked:[]}};
+ const out=await write(input);
+ assert.deepEqual(JSON.parse(sent.messages[1].content).story.map(item=>item.ref),['1','2','3']);
+ assert.ok(sent.messages[0].content.includes('Every event sentence must stand alone'));
+ assert.equal(out.text.split('\n\n').length,2);
+ assert.ok(out.text.indexOf('Okafor')<out.text.indexOf('Lindqvist')&&out.text.indexOf('Lindqvist')<out.text.indexOf('Brennan'));
+ assert.ok(out.text.startsWith('Marsh Rovers lead 1–0 at half-time.'));
+ assert.ok(!out.text.includes('two nil'));
+ assert.equal(out.evidence[0].id,'half');
+ response.moments=[...moments.slice(0,2),{...moments[2],ref:'3'}];
+ await assert.rejects(write(input),{code:'COMMENTARY_RESPONSE'});
+ response.moments=[...moments.slice(0,2),{...moments[2],ref:'4'}];
+ await assert.rejects(write(input),{code:'COMMENTARY_RESPONSE'});
+ response.moments=[{...moments[0],text:'Before the goal, Brennan was through for Harbour Town.'},...moments.slice(1)];
+ await assert.rejects(write(input),{code:'COMMENTARY_RESPONSE'});
+ response.moments=moments;
+ response.opening.team='Harbour Town';
+ const withoutOpening=await write(input);
+ assert.ok(withoutOpening.text.startsWith('Okafor'));
+ assert.ok(!withoutOpening.text.includes('1–0'));
+ response.opening.team='Harbour Town';
+ const full={...input,context:{...input.context,summary:'full'}};
+ const fromSpeech=text=>write({...full,transcripts:[{...input.transcripts[0],text}]});
+ const turnaround=await fromSpeech("There's the final whistle! Harbour Town have won it by two goals to one, having been behind at half-time.");
+ assert.ok(turnaround.text.startsWith('Harbour Town won 2–1 after trailing at half-time.'));
+ assert.ok(turnaround.text.indexOf('Okafor')<turnaround.text.indexOf('Lindqvist')&&turnaround.text.indexOf('Lindqvist')<turnaround.text.indexOf('Brennan'));
+ assert.ok(sent.messages[0].content.includes('Use one concise sentence per event.'));
+ const otherClub=await fromSpeech("Harbour Town won two goals to one, with Marsh Rovers having been behind at half-time.");
+ assert.ok(otherClub.text.startsWith('Harbour Town won 2–1.'));
+ const earlierMatch=await fromSpeech("Harbour Town won two goals to one. They had led at half-time last week.");
+ assert.ok(earlierMatch.text.startsWith('Harbour Town won 2–1.'));
+
 });

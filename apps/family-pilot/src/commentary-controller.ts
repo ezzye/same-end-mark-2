@@ -1,3 +1,4 @@
+import {isFootballMomentCue} from './moment-speech-hint';
 import {readableNarrative} from './public-narrative';
 import {isSharerEditorAdvertising} from './editor-ad-policy';
 import {isGoalEventCue} from './goal-event-cue';
@@ -117,7 +118,8 @@ export function createCommentaryController(){
    const desk=c.editor;
    if(!desk)return {};
    const key=firstFresh(),profile=desk.profile();
-   askedBackground=wantsBackground(desk);askedTake=wantsTake(desk);suggestion=askedBackground?nextSuggestion(desk):undefined;
+   const supplements=desk.momentsOnly?.()!==true;
+   askedBackground=supplements&&wantsBackground(desk);askedTake=supplements&&wantsTake(desk);suggestion=askedBackground?nextSuggestion(desk):undefined;
    const composed=composeEditorContext({listing:desk.listing?.(snapshot.filter(t=>freshIds.has(t.id)))??undefined,
     brief:desk.brief(),story:desk.story(),profile,notebook:notebook.context(),revise:reviseNotes&&reviseNotes.key===key?reviseNotes.notes:undefined,
     explained,lookedUp:askedBackground?[...lookedUp.values()].slice(-BACKGROUND_LIMITS.lookedUp):undefined,suggest:suggestion,take:askedTake});
@@ -182,7 +184,8 @@ export function createCommentaryController(){
     let momentsOnly=false;try{momentsOnly=desk.momentsOnly?.()===true}catch{momentsOnly=false}
     // The passage was read and noted, and is not sent: the page keeps only the moments.
     let roundUps=true;try{roundUps=desk.roundUps?.()!==false}catch{roundUps=true}
-    const heldBack=momentsOnly&&!!post.text&&!isMomentPost(post,roundUps);
+    const supportedMoment=desk.profile()!=='football'||post.kind!=='key-moment'||post.evidence.some(e=>isFootballMomentCue(e.quote));
+    const heldBack=momentsOnly&&!!post.text&&(!isMomentPost(post,roundUps)||!supportedMoment);
     // Sub-editing: one more attempt at the same excerpts with the specific notes. A passage that will not be sent is not asked for twice.
     if(faults.length&&!heldBack&&key&&reviseNotes?.key!==key){reviseNotes={key,notes:faults};retryJob={snapshot:[...snapshot],freshIds:new Set(freshIds)};job.state='retryable';status(c,'Waiting');return}
     const failedTwice=faults.length>0;reviseNotes=undefined;job.state='completed';retryJob=undefined;
@@ -199,11 +202,13 @@ export function createCommentaryController(){
      if(valid()){if(!protectedResult.guarded&&r.notes?.length)notebook.apply(r.notes);accepted=snapshot;lastResult=post;posted=true;if(post.significance===3)lastKeyAt=now}else if(ctx===c&&enabled&&v===generation&&c.current()&&c.active())markOmitted(c);
     }else if(!post.text||heldBack){
      // A held-back passage still feeds the notebook, which is what the later round-up is written from.
-     if(valid()&&!protectedResult.guarded&&!verbatim&&r.notes?.length)notebook.apply(r.notes);accepted=[];lastResult=undefined;held+=heldBack?1:0}
+     if(valid()&&!protectedResult.guarded&&!verbatim&&r.notes?.length)notebook.apply(r.notes);
+     if(!heldBack){accepted=[];lastResult=undefined}
+     else held++}
     // The glossary explainer follows the news as its own post, once per term per source.
     if(!protectedResult.guarded&&r.explainer&&!isSharerEditorAdvertising(r.explainer.text)&&!isSharerEditorAdvertising(r.explainer.headline)&&!r.explainer.evidence.some(unsafeEvidence)&&post.kind!=='correction'&&!momentsOnly&&now-lastExplainerAt>=EXPLAINER_GAP_MS&&valid()){const term=glossaryKey(r.explainer.headline);if(term&&!explained.includes(term)){lastExplainerAt=now;explained=[...explained,term].slice(-MAX_EXPLAINED);await c.publish({kind:'explainer',headline:r.explainer.headline,significance:1,text:r.explainer.text,evidence:r.explainer.evidence,model:r.model},snapshot,valid).catch(()=>{})}}
     // Supplements follow a published report. Recheck the room switches at signature time as well.
-    if(posted&&!protectedResult.guarded&&askedTake&&r.take&&wantsTake(desk)&&!isHotTake(post)
+    if(!momentsOnly&&posted&&!protectedResult.guarded&&askedTake&&r.take&&wantsTake(desk)&&!isHotTake(post)
        &&!isSharerEditorAdvertising(r.take.text)&&!r.take.evidence.some(unsafeEvidence)
        &&['key-moment','update','atmosphere','scene'].includes(post.kind)&&valid()
        &&(!desk.ownWords||!isVerbatimPost({kind:'atmosphere',headline:HOT_TAKE_HEADLINE,text:r.take.text,evidence:r.take.evidence},snapshot))){
@@ -214,7 +219,7 @@ export function createCommentaryController(){
      }catch{/* The report stands without the opinion. */}
     }
     const background=r.background,source=background?backgroundSource(background.text):undefined;
-    if(posted&&!protectedResult.guarded&&askedBackground&&background&&source?.title===background.headline
+    if(!momentsOnly&&posted&&!protectedResult.guarded&&askedBackground&&background&&source?.title===background.headline
        &&wantsBackground(desk)&&!lookedUp.has(source.title.toLowerCase())
        &&!isSharerEditorAdvertising(background.text)&&!background.evidence.some(unsafeEvidence)&&post.kind!=='correction'&&valid()){
      const allowed=()=>valid()&&wantsBackground(desk);

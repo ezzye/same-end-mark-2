@@ -23,14 +23,39 @@ export function voicePeopleLine(state:VoiceState,name:(id:string)=>string):strin
 export function createVoiceView(parts:Parts,options:Options){
   const voices=new Map<string,HTMLAudioElement>();
   let shown=false;
+  const blocked=new Set<string>();
+  const controls=document.createElement('div');
+  controls.id='voice-floating-controls';
+  controls.setAttribute('role','region');
+  controls.setAttribute('aria-label','Call controls');
+  controls.hidden=true;
+  const status=document.createElement('span'), mute=document.createElement('button'), leave=document.createElement('button'), retry=document.createElement('button');
+  mute.type=leave.type=retry.type='button';
+  leave.textContent='Leave call';retry.textContent='Enable call sound';retry.hidden=true;
+  controls.append(status,mute,leave,retry);
+  document.body.append(controls);
+  const home=document.getElementById('room-home-dialog');
+  const placeControls=()=>{const parent=home?.hasAttribute('open')?home:document.body;if(controls.parentElement!==parent)parent.append(controls)};
+  if(home)new MutationObserver(placeControls).observe(home,{attributes:true,attributeFilter:['open']});
+  const refreshBlocked=()=>{retry.hidden=blocked.size===0};
+  const start=(peer:string,element:HTMLAudioElement)=>{
+    void element.play().then(()=>{if(voices.get(peer)===element){blocked.delete(peer);refreshBlocked()}}).catch(()=>{if(voices.get(peer)===element){blocked.add(peer);refreshBlocked()}});
+  };
+  mute.onclick=()=>options.press();leave.onclick=()=>options.leave();
+  retry.onclick=()=>{for(const peer of blocked){const element=voices.get(peer);if(element)start(peer,element)}};
   parts.talk.onclick=()=>options.press();
   parts.leave.onclick=()=>options.leave();
   return {
     /** The button is offered only where talking is possible: in a room, in a browser that has a microphone API. */
-    available(value:boolean){shown=value;parts.talk.hidden=!value;if(!value){parts.leave.hidden=true;parts.bar.hidden=true}},
+    available(value:boolean){shown=value;parts.talk.hidden=!value;if(!value){parts.leave.hidden=true;parts.bar.hidden=true;controls.hidden=true}},
     render(state:VoiceState){
       if(!shown)return;
       const button=voiceButton(state);
+      controls.hidden=state.phase!=='on';
+      status.textContent=(state.muted?'Microphone muted':'Microphone on')+(state.problem?' — '+state.problem:'');
+      mute.textContent=state.muted?'Unmute':'Mute';
+      mute.setAttribute('aria-pressed',String(state.muted));
+      placeControls();
       parts.label.textContent=button.label;
       parts.talk.title=button.hint;
       parts.talk.disabled=button.busy;
@@ -54,10 +79,10 @@ export function createVoiceView(parts:Parts,options:Options){
     /** One person's voice, or null when it has gone. The page never keeps or records it. */
     play(peer:string,stream:MediaStream|null){
       let element=voices.get(peer);
-      if(!stream){if(element){element.pause();element.srcObject=null;element.remove();voices.delete(peer)}return}
+      if(!stream){blocked.delete(peer);refreshBlocked();if(element){element.pause();element.srcObject=null;element.remove();voices.delete(peer)}return}
       if(!element){element=document.createElement('audio');element.autoplay=true;element.setAttribute('playsinline','');voices.set(peer,element);parts.audio.append(element)}
       element.srcObject=stream;
-      void element.play().catch(()=>{/* The browser wants a press first; joining the call was one, so this is rare. */});
+      start(peer,element);
     },
     clear(){for(const [peer] of [...voices])this.play(peer,null)},
   };

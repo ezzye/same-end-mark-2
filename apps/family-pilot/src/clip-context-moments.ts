@@ -7,7 +7,7 @@ import {remuxClipWindow} from './clip-window-source';
 import {sourceWindowContains,type SourceInterval} from './clip-window-coverage';
 import {roundElapsed, type RoundClock} from './clip-clock';
 import {MOMENT_DRAFT_MS, ROUTINE_PACING, createClipPublicationBudget} from './clip-policy';
-import {momentSpeechHint, type SpeechHint} from './moment-speech-hint';
+import {isFootballChanceCue,momentSpeechHint,type SpeechHint} from './moment-speech-hint';
 import {clipSceneCaption, clipScoreChangeCaption, SCORE_CHANGE_CAPTION, SCORE_CHANGE_NOTE_MARKER, validClipScoreTransition, type ClipScoreTransition} from './clip-presentation';
 import {ownCaptureTracks} from './capture-lifetime';
 import type {MediaInput, Publisher} from './contracts';
@@ -110,7 +110,7 @@ export function createClipContextMoments(deps:Dependencies) {
   const spokenJob=(job:Job)=>!!job.event||!!job.cue&&spokenCue(job.cue);
   const lowJob=(job:Job)=>!job.event&&(!job.cue||job.cue.hint==='excitement'||job.cue.hint==='scene'||
     deps.fusedGoals?.()===true&&job.cue.hint!=='detected goal'&&job.cue.hint!=='scoreboard');
-  const goalJob=(job:Job)=>job.cue?.hint==='detected goal';
+  const goalJob=(job:Job)=>job.cue?.hint==='detected goal'||pacing.keepRoomForGoals===true&&job.cue?.hint==='goal';
   // What a clip costs the allowance. With room kept for goals, everything that is not a goal or a scoreboard change is ordinary (ADR-130).
   const ordinaryJob=(job:Job)=>lowJob(job)||pacing.keepRoomForGoals===true&&!goalJob(job)&&job.cue?.hint!=='scoreboard';
   const valid=(r:Session)=>run===r&&!r.abort.signal.aborted&&deps.current();
@@ -171,7 +171,7 @@ export function createClipContextMoments(deps:Dependencies) {
         if(r.workOperation)await r.workOperation;
         if(!valid(r)||!r.master||r.transitionGeneration!==transition)return;
         const old=createClipMoments({...deps,budget,
-          pacing:{...pacing,blocked:(start,end)=>{const offset=r.fallbackSourceOffsetMs??0;return blocked(start+offset,end+offset)}},
+          pacing:Object.assign(Object.create(pacing) as typeof pacing,{blocked:(start:number,end:number)=>{const offset=r.fallbackSourceOffsetMs??0;return blocked(start+offset,end+offset)}}),
           publisher:(stream,options)=>deps.publisher(stream,{...options,...(r.nativeVideoFallback?{videoFrameTiming:'native' as const}:{})}),
           onEncoderFailure:detail=>{if(valid(r)&&detail==='Video capture fell more than 5 seconds behind.')r.nativeVideoFallback=true},
           choose:()=>Promise.resolve(r.master!.clone()),
@@ -456,11 +456,11 @@ export function createClipContextMoments(deps:Dependencies) {
   }
   function pump(r:Session){
     if(!valid(r)||r.transitioning||r.fallback||exporting||publishing||!r.queue.length||!deps.ready()||deps.capacity().busy||adBreak())return;
-    r.queue=r.queue.filter(job=>!lowJob(job)||budget.canReserve(true));
+    r.queue=r.queue.filter(job=>!ordinaryJob(job)||budget.canReserve(true));
     if(!r.queue.length)return;
     const firstCue=r.queue[0].cue;
     const coveringIndex=firstCue?.hint==='scoreboard'?r.queue.findIndex(job=>decisionCoversScore(r,job,firstCue)):-1;
-    const index=Math.max(0,coveringIndex);
+    const index=coveringIndex>=0&&budget.canReserve(ordinaryJob(r.queue[coveringIndex]))?coveringIndex:0;
     if(!budget.canReserve(ordinaryJob(r.queue[index]))){schedule(r,1000);return}
     const [job]=r.queue.splice(index,1);
     const score=job.cue?.hint==='scoreboard';
@@ -703,7 +703,10 @@ export function createClipContextMoments(deps:Dependencies) {
     const offset=Math.max(0,now().mono-r.source.mono);if(entry.endMs>offset+1000||offset-entry.endMs>30000||r.ids.has(entry.id)){r.adjacentScore.reset();return;}
     r.ids.set(entry.id,offset);while(r.ids.size>256)r.ids.delete(r.ids.keys().next().value!);
     if(deps.spokenCues?.()===false){r.adjacentScore.reset();return}
-    const individual=momentSpeechHint(entry.text),suppressed=r.adjacentScore.suppressIndividual(entry,offset),combined=r.adjacentScore.observe(entry,offset,!!individual);
+    const reduced=deps.footballMoments?.()===true;
+    const individual=reduced?(isFootballChanceCue(entry.text)?'chance':undefined):momentSpeechHint(entry.text);
+    const suppressed=!reduced&&r.adjacentScore.suppressIndividual(entry,offset);
+    const combined=!reduced?r.adjacentScore.observe(entry,offset,!!individual):undefined;
     if(suppressed&&(!individual||individual==='score'||individual==='goal'))return;
     const hint=individual||(combined?'score':undefined);if(!hint||adBreak()||(deps.fusedGoals?.()&&(hint==='goal'||hint==='score')))return;if(combined)entry=combined;
     const interval={startMs:entry.startMs,endMs:entry.endMs};
