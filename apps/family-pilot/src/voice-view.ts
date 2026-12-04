@@ -35,9 +35,17 @@ export function createVoiceView(parts:Parts,options:Options){
   controls.append(status,mute,leave,retry);
   document.body.append(controls);
   const home=document.getElementById('room-home-dialog');
-  const placeControls=()=>{const parent=home?.hasAttribute('open')?home:document.body;if(controls.parentElement!==parent)parent.append(controls)};
-  if(home)new MutationObserver(placeControls).observe(home,{attributes:true,attributeFilter:['open']});
-  const refreshBlocked=()=>{retry.hidden=blocked.size===0};
+  const placeControls=()=>{const parent=home?.hasAttribute('open')?home:document.body;if(controls.parentElement!==parent)parent.append(controls);showControls()};
+  // Both observers are conveniences. A page without them (an old browser, a test fixture) still gets the controls:
+  // render() places them, and they simply stay shown while the call is on.
+  if(home&&typeof MutationObserver==='function')new MutationObserver(placeControls).observe(home,{attributes:true,attributeFilter:['open']});
+  // The chat heading already has Mute and Leave call. The floating copy is for when that heading is off screen.
+  let headingInView=false,inCall=false;
+  // Sound the browser refused to start needs its button wherever the person is looking.
+  // Home is a dialog over the room, so the heading beneath it cannot be used there either.
+  const showControls=()=>{controls.hidden=!inCall||headingInView&&blocked.size===0&&!home?.hasAttribute('open')};
+  if(typeof IntersectionObserver==='function')new IntersectionObserver(entries=>{headingInView=entries.some(entry=>entry.isIntersecting&&entry.intersectionRatio>=0.6);showControls()},{threshold:[0,0.6,1]}).observe(parts.talk);
+  const refreshBlocked=()=>{retry.hidden=blocked.size===0;showControls()};
   const start=(peer:string,element:HTMLAudioElement)=>{
     void element.play().then(()=>{if(voices.get(peer)===element){blocked.delete(peer);refreshBlocked()}}).catch(()=>{if(voices.get(peer)===element){blocked.add(peer);refreshBlocked()}});
   };
@@ -47,11 +55,11 @@ export function createVoiceView(parts:Parts,options:Options){
   parts.leave.onclick=()=>options.leave();
   return {
     /** The button is offered only where talking is possible: in a room, in a browser that has a microphone API. */
-    available(value:boolean){shown=value;parts.talk.hidden=!value;if(!value){parts.leave.hidden=true;parts.bar.hidden=true;controls.hidden=true}},
+    available(value:boolean){shown=value;parts.talk.hidden=!value;if(!value){parts.leave.hidden=true;parts.bar.hidden=true;inCall=false;controls.hidden=true}},
     render(state:VoiceState){
       if(!shown)return;
       const button=voiceButton(state);
-      controls.hidden=state.phase!=='on';
+      inCall=state.phase==='on';showControls();
       status.textContent=(state.muted?'Microphone muted':'Microphone on')+(state.problem?' — '+state.problem:'');
       mute.textContent=state.muted?'Unmute':'Mute';
       mute.setAttribute('aria-pressed',String(state.muted));

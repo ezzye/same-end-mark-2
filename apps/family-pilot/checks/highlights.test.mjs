@@ -14,7 +14,7 @@ const edited=change=>{const copy=structuredClone(shipped);change(copy);return co
 
 test('the shipped settings keep only the moments, and a config without the block is the fuller page',()=>{
  const h=m.readStreamingConfig().highlights;
- assert.deepEqual(h,{enabled:true,routineClips:false,routinePictures:false,clipsPerWindow:3,ordinaryClipsPerWindow:2,windowMs:900_000,pictureGapMs:120_000,writing:'moments'});
+ assert.deepEqual(h,{enabled:true,routineClips:false,routinePictures:false,clipsPerWindow:3,ordinaryClipsPerWindow:2,windowMs:900_000,pictureGapMs:120_000,writing:'moments',notableGapMs:300_000,summaryAfterMs:2_700_000});
  assert.equal(m.readStreamingConfig(edited(c=>{delete c.highlights})).highlights,m.FULL_PAGE);
  assert.equal(m.readStreamingConfig(edited(c=>{c.highlights.enabled=false})).highlights,m.FULL_PAGE,'switched off, every other setting in the block is ignored');
  assert.equal(m.FULL_PAGE.writing,'all');assert.equal(m.FULL_PAGE.routineClips,true);
@@ -28,12 +28,32 @@ test('the shipped settings keep only the moments, and a config without the block
  assert.equal(m.RICHER_PACING.routine,undefined);assert.equal(m.RICHER_PACING.limit,8);
 });
 
-test('a moment post is a key moment, a correction that overturns one, or a round-up',()=>{
- const post=(kind,significance)=>({kind,significance});
- for(const p of [post('key-moment',3),post('recap',2),post('correction',3)])assert.equal(m.isMomentPost(p),true,p.kind);
- for(const p of [post('update',1),post('update',2),post('atmosphere',2),post('scene',1),post('explainer',1),post('correction',2),post('quote',1)])assert.equal(m.isMomentPost(p),false,p.kind+p.significance);
- assert.equal(m.isMomentPost(post('recap',2),false),false,'with summaries written elsewhere the Editor’s own round-up is not sent as well');
- assert.equal(m.isMomentPost(post('key-moment',3),false),true);
+test('what is sent: key moments, corrections of what the room was told, round-ups, and outside football the notable developments',()=>{
+ const post=(kind,significance,quote='The ball is played back to the goalkeeper.')=>({kind,significance,evidence:[{quote}]});
+ const rule=(extra={})=>({profile:'football',roundUps:true,revisesPublished:false,sinceNotableMs:Infinity,notableGapMs:300_000,...extra});
+ // Football: each of the owner's listed moments is sent when the words name it.
+ for(const quote of ['Goal for Spain!','Rossi is through on goal.','The shot hits the crossbar.','The referee points to the penalty spot.','It is a penalty to Spain.','A red card for Rashford.','Rashford is sent off for a second yellow.','The final whistle goes.'])
+  assert.equal(m.momentDecision(post('key-moment',3,quote),rule()),'send',quote);
+ assert.equal(m.momentDecision(post('key-moment',3),rule()),'hold','a football key moment with no such words is held');
+ for(const p of [post('update',1),post('update',2),post('atmosphere',2),post('scene',1),post('quote',1)])assert.equal(m.momentDecision(p,rule()),'hold',p.kind+p.significance);
+ // Corrections: one that changes something the room was told is sent whatever its significance.
+ assert.equal(m.momentDecision(post('correction',1),rule({revisesPublished:true})),'send','an overturned penalty reaches the room');
+ assert.equal(m.momentDecision(post('correction',2),rule({revisesPublished:true})),'send');
+ assert.equal(m.momentDecision(post('correction',3),rule()),'send');
+ assert.equal(m.momentDecision(post('correction',2),rule()),'hold','a correction to something the room never saw is held');
+ // Round-ups.
+ assert.equal(m.momentDecision(post('recap',2),rule()),'send');
+ assert.equal(m.momentDecision(post('recap',2),rule({roundUps:false})),'hold','with summaries written by the report desk the Editor’s own is not sent as well');
+ // Every other programme: the Editor judges. Its key moments go, and a notable development now and then.
+ for(const profile of ['general','drama','boxing']){
+  assert.equal(m.momentDecision(post('key-moment',3),rule({profile})),'send',profile);
+  assert.equal(m.momentDecision(post('update',2),rule({profile})),'send-notable',profile);
+  assert.equal(m.momentDecision(post('update',3),rule({profile})),'send-notable',profile);
+  assert.equal(m.momentDecision(post('update',2),rule({profile,sinceNotableMs:299_999})),'hold','not again within the gap');
+  assert.equal(m.momentDecision(post('update',1),rule({profile})),'hold');
+  assert.equal(m.momentDecision(post('atmosphere',2),rule({profile})),'hold');
+  assert.equal(m.momentDecision(post('update',2),rule({profile,notableGapMs:0})),'hold','a gap of 0 switches notable developments off');
+ }
 });
 
 test('the words that announce a break or the end are heard, and talk about them is not',()=>{
@@ -53,9 +73,11 @@ test('the words that announce a break or the end are heard, and talk about them 
 });
 
 
-test('football highlights require affirmative goal or major chance evidence',()=>{
- for(const line of ['Goal for Spain!', 'Rossi scores for the home side.', 'The shot hits the crossbar.', 'Rossi is through on goal.'])assert.ok(m.isFootballMomentCue(line),line);
- for(const line of ['The final whistle goes.', 'A red card for Rashford.', 'The referee points to the penalty spot.', 'That replay was of a goal for Spain.', 'A shot might go just wide.'])assert.ok(!m.isFootballMomentCue(line),line);
+test('football cues: goals, clear chances, a penalty given, a sending-off and the final whistle; not talk, replays or appeals',()=>{
+ for(const line of ['Goal for Spain!','Rossi scores for the home side.','The shot hits the crossbar.','Rossi is through on goal.',
+  'The final whistle goes.','A red card for Rashford.','The referee points to the penalty spot.','Penalty to Spain!','It’s a penalty.','The referee gives a penalty.','He is sent off.','That is a second yellow and he walks.','They are down to ten men.','The penalty is overturned.'])assert.ok(m.isFootballMomentCue(line),line);
+ for(const line of ['That replay was of a goal for Spain.','A shot might go just wide.','He goes down in the penalty area.','They appeal for a penalty.','Spain want a penalty there.','That could be a red card.','No penalty, says the referee.','He was not sent off.','Five minutes until the final whistle would suit them.','A corner for Spain.'])assert.ok(!m.isFootballMomentCue(line),line);
+ assert.ok(m.isFootballDecisionCue('The final whistle goes.'));assert.ok(!m.isFootballDecisionCue('Goal for Spain!'),'a goal is not a decision cue');
 });
 
 // The live desk, as editor-desk.test.mjs drives it: a real signed room and the real controller; only the provider is scripted.
@@ -118,8 +140,9 @@ const PARAGRAPHS=['Spain go in ahead at the break after a half they controlled f
 const REPORT=PARAGRAPHS.join('\n\n');
 const speak=async(f,lines,from=0)=>{let i=from;for(const text of lines){await f.transcripts.publish(text,i*10000,i*10000+9000);i++}return f.transcripts.list()};
 const play=n=>Array.from({length:n},(_,i)=>`Passage ${i}: the home side work the ball wide and cross towards the near post once more tonight.`);
-function reports(f,{timing,summaries=()=>true,respond,pacing={summarySettleMs:0},active=()=>true}={}){
- let clock=0;const events=[],requests=[],asked=[];
+const MOMENTS=[{headline:'Morata goes close',text:'A shot slides just wide.'},{headline:'Morata scores',text:'Spain lead from a corner.'}];
+function reports(f,{timing,summaries=()=>true,respond,pacing={summarySettleMs:0},active=()=>true,moments=()=>MOMENTS}={}){
+ let clock=0;const events=[],requests=[],asked=[],backgrounds=[];
  const d=m.createReportDesk();
  const context={roomId:'room',sourceKey:f.source.publicKey,current:()=>true,active,pacing,transcripts:()=>f.transcripts.list(),now:()=>clock,timing,summaries,
   request:async body=>{requests.push(body);events.push('request');return respond(body)},
@@ -127,10 +150,10 @@ function reports(f,{timing,summaries=()=>true,respond,pacing={summarySettleMs:0}
   fill:async(id,post,snapshot,current)=>{const filled=await f.host.fillReport(id,post,snapshot,current);if(filled)events.push('fill');return filled},
   abandon:async id=>{await f.host.remove(id);events.push('abandon')},
   orphans:()=>f.host.list().filter(isReportPlaceholder).map(e=>e.id),
-  background:summary=>({title:'Spain v England',profile:'football',names:['Morata','Pickford'],story:summary?[{headline:'Morata goes close',text:'A shot slides just wide.'},{headline:'Morata scores',text:'Spain lead from a corner.'}]:[{headline:'Latest',text:'The latest post.'}]}),
+  background:summary=>{backgrounds.push(summary);return {title:'Spain v England',profile:'football',names:['Morata','Pickford'],story:summary?moments():[{headline:'Latest',text:'The latest post.'}]}},
   answers:()=>[],ask:q=>asked.push(q)};
  const connect=()=>d.attach(context);connect();
- return {d,events,requests,connect,tick:ms=>{clock+=ms}};
+ return {d,events,requests,backgrounds,connect,tick:ms=>{clock+=ms}};
 }
 const settle=async(until,ms=3000)=>{const end=Date.now()+ms;while(!until()){if(Date.now()>end)throw Error('timed out');await new Promise(r=>setTimeout(r,5))}};
 const good=body=>({requestId:body.requestId,result:{headline:'Spain lead at the break',text:REPORT,evidence:[{id:body.transcripts.at(-1).id,revision:0,quote:anchorQuote(body.transcripts.at(-1).text)}],model:'deepseek-flash'}});
@@ -336,4 +359,117 @@ test('structured summaries assemble complete source sentences in signed story or
  assert.equal(sparse.text,JSON.parse(sent.messages[1].content).story[0].sentences.join(' '));
  assert.equal(sparse.headline,'Half-time summary');
 
+});
+
+// Issue 4 of the 4 December handoff: forty-five minutes with no announcement produced no summary at all.
+test('forty-five minutes with nothing announced gets one timed round-up of the moments, and a late announcement does not write it again',async()=>{
+ const f=await room();
+ const k=reports(f,{timing:()=>'breaks',respond:async body=>good(body),pacing:{summarySettleMs:0,summaryAfterMs:2_700_000,summaryRecheckMs:300_000,summaryConfirmMs:900_000}});
+ k.d.enable(true);k.d.observe();
+ await speak(f,play(12));k.d.observe();
+ k.tick(2_699_000);await speak(f,play(2),12);k.d.observe();await new Promise(r=>setTimeout(r,40));
+ assert.deepEqual(k.events,[],'not before the period is up');
+ k.tick(2_000);await speak(f,play(2),14);k.d.observe();
+ await settle(()=>k.events.includes('fill'));
+ assert.deepEqual(k.events,['hold','request','fill']);
+ assert.equal(k.requests[0].context.summary,'so-far','it is asked for as a round-up of a programme still going on, not as a half that ended');
+ assert.deepEqual(k.requests[0].context.story.map(p=>p.headline),['Morata goes close','Morata scores']);
+ assert.equal(k.d.state().timed,true);assert.deepEqual(k.d.state().summarised,[]);
+ await settle(()=>!k.d.state().busy);
+ // Half-time is announced four minutes later: the same period. Confirmed, not summarised again.
+ k.tick(240_000);await speak(f,["And that's half-time here. Spain lead by one at the break."],16);k.d.observe();await new Promise(r=>setTimeout(r,60));
+ assert.equal(k.requests.length,1,'no duplicate');assert.deepEqual(k.d.state().summarised,['half']);assert.equal(k.d.state().cue,undefined);
+ // A retry of the same words, and a reconnection, change nothing.
+ k.d.observe();k.connect();k.d.enable(true);k.d.observe();await new Promise(r=>setTimeout(r,40));
+ assert.equal(k.requests.length,1);
+ k.d.detach();
+});
+test('a timed round-up waits for something to round up, an announced break replaces a pending one, and the end is still summarised when more has happened',async()=>{
+ // Nothing posted: no round-up, and the check comes round again later.
+ const f=await room();let story=[];
+ const k=reports(f,{timing:()=>'breaks',respond:async body=>good(body),moments:()=>story,pacing:{summarySettleMs:0,summaryAfterMs:2_700_000,summaryRecheckMs:300_000,summaryConfirmMs:900_000}});
+ k.d.enable(true);k.d.observe();
+ await speak(f,play(6));k.d.observe();k.tick(2_701_000);await speak(f,play(2),6);k.d.observe();await new Promise(r=>setTimeout(r,40));
+ assert.deepEqual(k.events,[],'no moments, no round-up');
+ story=MOMENTS;k.tick(299_000);await speak(f,play(1),8);k.d.observe();await new Promise(r=>setTimeout(r,40));
+ assert.deepEqual(k.events,[],'not before the recheck');
+ k.tick(2_000);await speak(f,play(1),9);k.d.observe();
+ await settle(()=>k.events.includes('fill'));
+ assert.equal(k.requests[0].context.summary,'so-far');
+ await settle(()=>!k.d.state().busy);
+ // Twenty minutes on, with a new moment posted, the end is announced: outside the confirmation window and with news.
+ story=[...MOMENTS,{headline:'Kane levels late',text:'England are level from the spot.'}];
+ k.tick(1_200_000);await speak(f,["There's the final whistle! It finishes one each after that late penalty."],10);k.d.observe();
+ await settle(()=>k.requests.length===2&&k.events.filter(e=>e==='fill').length===2);
+ assert.equal(k.requests[1].context.summary,'full');
+ k.d.detach();
+ // The end announced soon after a timed round-up with nothing new since: confirmed, not written again.
+ const g=await room();
+ const q=reports(g,{timing:()=>'breaks',respond:async body=>good(body),pacing:{summarySettleMs:0,summaryAfterMs:2_700_000,summaryConfirmMs:900_000}});
+ q.d.enable(true);q.d.observe();await speak(g,play(6));q.d.observe();q.tick(2_701_000);await speak(g,play(2),6);q.d.observe();
+ await settle(()=>q.events.includes('fill'));await settle(()=>!q.d.state().busy);
+ q.tick(60_000);await speak(g,["There's the final whistle! Spain have won it."],8);q.d.observe();await new Promise(r=>setTimeout(r,60));
+ assert.equal(q.requests.length,1);assert.deepEqual(q.d.state().summarised.sort(),['full','half']);
+ q.d.detach();
+});
+test('a recognised break with a quiet minute around it is still summarised when there are moments to retell, and forgotten when there is nothing',async()=>{
+ const f=await room();
+ const k=reports(f,{timing:()=>'breaks',respond:async body=>good(body)});
+ k.d.enable(true);k.d.observe();
+ await speak(f,["It's half-time."]);k.d.observe();
+ await settle(()=>k.events.includes('fill'));
+ assert.equal(k.requests[0].context.summary,'half','three spoken words, two posted moments: the summary is written from the moments');
+ k.d.detach();
+ const g=await room();
+ const q=reports(g,{timing:()=>'breaks',respond:async body=>good(body),moments:()=>[],pacing:{summarySettleMs:0,summaryMinWords:40,summaryGiveUpMs:20}});
+ q.d.enable(true);q.d.observe();await speak(g,["It's half-time."]);q.d.observe();
+ assert.equal(q.d.state().cue,'half');
+ q.tick(25);await speak(g,['Ball.'],1);q.d.observe();
+ assert.equal(q.d.state().cue,undefined);assert.deepEqual(q.events,[]);
+ q.d.detach();
+});
+
+// Issue 3 of the 4 December handoff, and the owner's note of the same evening: outside football the Editor judges.
+test('the football desk sends a penalty, a sending-off and the final whistle, and the correction that overturns one; an unrelated correction is held',async()=>{
+ const script=[
+  body=>result(body,{kind:'key-moment',headline:'Penalty to the home side',significance:3}),
+  body=>result(body,{kind:'update',headline:'Keeping the ball',significance:1}),
+  body=>result(body,{kind:'correction',headline:'Penalty overturned',significance:2,text:'The penalty to the home side is overturned after a check: Rossi was offside before the foul.'}),
+  body=>result(body,{kind:'correction',headline:'Attendance corrected',significance:2,text:'The crowd tonight is forty-one thousand, the speakers say, correcting the figure given earlier.'}),
+  body=>result(body,{kind:'key-moment',headline:'Okafor sent off',significance:3}),
+  body=>result(body,{kind:'key-moment',headline:'Full time',significance:3}),
+ ];
+ const d=await desk((body,n)=>script[n-1](body),{momentsOnly:()=>true,notableGapMs:()=>300_000});
+ try{
+  const kinds=()=>d.f.host.list().map(e=>e.kind+':'+e.headline);
+  await d.say('The referee points to the penalty spot after Rossi goes down.',2000,6000);await d.until(()=>d.f.host.list().length===1);
+  await d.say('The home side keep the ball in midfield for now.',8000,12000);await d.until(()=>d.c.heldBack()===1);
+  await d.say('The penalty is overturned, Rossi was offside before the foul.',14000,18000);await d.until(()=>d.f.host.list().length===2);
+  assert.equal(d.f.host.list()[1].kind,'correction','significance 2, and it reaches the room because it overturns what the room was told');
+  await d.say('Correction on the attendance, it is forty-one thousand tonight.',20000,24000);await d.until(()=>d.c.heldBack()===2);
+  await d.say('That is a second yellow and Okafor is sent off.',26000,30000);await d.until(()=>d.f.host.list().length===3);
+  await d.say('And there goes the final whistle.',32000,36000);await d.until(()=>d.f.host.list().length===4);
+  assert.deepEqual(kinds(),['key-moment:Penalty to the home side','correction:Penalty overturned','key-moment:Okafor sent off','key-moment:Full time']);
+  assert.equal(d.c.heldBack(),2);
+ }finally{d.close()}
+});
+test('outside football the desk sends its own key moments and a notable development now and then, and holds the routine',async()=>{
+ const script=[
+  body=>result(body,{kind:'update',headline:'The band walks on',significance:2}),
+  body=>result(body,{kind:'update',headline:'A second song',significance:2}),
+  body=>result(body,{kind:'update',headline:'Tuning up',significance:1}),
+  body=>result(body,{kind:'key-moment',headline:'The winner is announced',significance:3}),
+ ];
+ const d=await desk((body,n)=>script[n-1](body),{momentsOnly:()=>true,notableGapMs:()=>300_000,profile:()=>'general',brief:()=>'Awards night'});
+ try{
+  await d.say('Here they come, the band walk on to the stage now.',2000,6000);await d.until(()=>d.f.host.list().length===1);
+  assert.equal(d.f.host.list()[0].headline,'The band walks on','a notable development is sent: the page is not left empty outside football');
+  await d.say('They go straight into a second song without a word.',8000,12000);await d.until(()=>d.c.heldBack()===1);
+  await d.say('A pause while the guitarist tunes up again.',14000,18000);await d.until(()=>d.c.heldBack()===2);
+  await d.say('And the winner of the award tonight is announced.',20000,24000);await d.until(()=>d.f.host.list().length===2);
+  assert.deepEqual(d.f.host.list().map(e=>e.kind),['update','key-moment'],'a key moment needs no football words outside football');
+ }finally{d.close()}
+ assert.equal(m.correctsPublished({headline:'Penalty overturned',text:'The penalty to Spain is cancelled.'},[{headline:'Penalty to Spain',text:'Rossi is brought down.'}]),true);
+ assert.equal(m.correctsPublished({headline:'Attendance corrected',text:'The crowd is forty-one thousand.'},[{headline:'Penalty to Spain',text:'Rossi is brought down.'}]),false);
+ assert.equal(m.correctsPublished({headline:'Penalty overturned',text:'The penalty is cancelled.'},[]),false,'nothing told, nothing to correct');
 });

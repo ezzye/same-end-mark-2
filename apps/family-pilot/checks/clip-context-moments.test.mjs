@@ -872,3 +872,67 @@ test('the allowance beside the stream keeps a slot that only a goal can use (ADR
   assert.equal(budget.reserve(false),false,'three in fifteen minutes is the most');
   mono=900_001;assert.equal(budget.reserve(true),true,'the window moves on');
 });
+
+// The Pixel retest of 4 December: the recogniser heard "Gulfo Green United" for "Goal for Green United", the event
+// detector reported nothing, and the sparse page sent the phone no clip of the goal.
+const SPARSE=()=>highlightPacing({routineClips:false,clipsPerWindow:3,ordinaryClipsPerWindow:2,windowMs:900_000});
+const sparseFootball=(extra={})=>harness({pacing:SPARSE(),fusedGoals:()=>true,chanceCues:()=>true,initDelay:500,...extra});
+test('a goal the recogniser mishears is still cut once from the confirmed scoreboard change (ADR-130)',async()=>{
+  const h=sparseFootball();
+  h.setTime(1000);h.controller.start();await tick();await h.fragments(1,22);
+  h.controller.observeTranscript({id:'misheard',startMs:24000,endMs:29000,text:'Gulfo Green United, Green United now let Blue City by two goals to one.'});await tick();
+  assert.equal(h.publications.length,0,'the misheard call selects nothing, as on the phone');
+  const score={home:'GRN',away:'BLU',fromHome:1,fromAway:1,toHome:2,toAway:1};
+  assert.equal(h.controller.observeScoreChange(19000,28000,39000,undefined,score),true,'the scoreboard change is accepted with speech present');
+  await tick();
+  assert.equal(h.publications.length,1);
+  const context=h.publications[0][4];
+  assert.equal(context.hint,'scoreboard');
+  assert.ok(context.sourceStartMs<=14500&&context.sourceEndMs>=27000,'the lead-in to the goal and the change are in the clip');
+  assert.equal(h.controller.observeScoreChange(19000,28000,41000,undefined,score),false,'a second confirmation is not a second clip');
+  // Later cues about the same play do not cut it again.
+  h.controller.observeTranscript({id:'late',startMs:26000,endMs:30000,text:'The referee points to the penalty spot.'});await tick();
+  await h.fragments(23,40);await tick();
+  assert.equal(h.publications.length,1,'the goal is in the feed once');
+  await h.fragments(41,200);await tick();
+  assert.equal(h.publications.length,1,'and five quiet minutes add nothing');
+  h.controller.stop();
+});
+test('on the sparse football page a penalty, a sending-off, the final whistle and a clear chance are each cut; pressure and replays are not',async()=>{
+  for(const [text,hint] of [['The referee points to the penalty spot.','penalty'],['That is a red card for Okafor.','red card'],['There goes the final whistle.','final whistle'],['Rossi is through on goal and the shot is saved!','chance']]){
+    const h=sparseFootball();
+    h.setTime(1000);h.controller.start();await tick();await h.fragments(1,13);
+    h.setTime(26000);h.controller.observeTranscript({id:'cue',startMs:23800,endMs:24200,text});await tick();
+    await h.fragments(14,22);await tick();
+    assert.deepEqual(h.publications.map(p=>p[4].hint),[hint],text);
+    h.controller.stop();
+  }
+  for(const text of ['United are keeping the ball well in midfield.','Let us see that chance again on the replay, the shot was saved.','If he scores here it would be some story.']){
+    const h=sparseFootball();
+    h.setTime(1000);h.controller.start();await tick();await h.fragments(1,13);
+    h.setTime(26000);h.controller.observeTranscript({id:'quiet',startMs:23800,endMs:24200,text});await tick();
+    await h.fragments(14,40);await tick();
+    assert.equal(h.publications.length,0,text);
+    h.controller.stop();
+  }
+});
+test('outside football the sparse page cuts a sound surge once, keeps to two ordinary clips in fifteen minutes, and cuts nothing in a quiet programme',async()=>{
+  // A music show or a talk: no football cues, no routine clips.
+  const h=harness({pacing:SPARSE(),initDelay:500});
+  h.setTime(1000);h.controller.start();await tick();await h.fragments(1,150);await tick();
+  assert.equal(h.publications.length,0,'five quiet minutes cut nothing');
+  // A new song starts: the sound rises. Two cues for the same swell are one clip.
+  h.setTime(300_000);
+  assert.equal(h.controller.observeExcitement(294_000,298_000),true);
+  assert.equal(h.controller.observeExcitement(295_000,299_000),false,'a second cue for the same moment is not a second clip');
+  await h.fragments(151,160);await tick();
+  assert.deepEqual(h.publications.map(p=>p[4].hint),['excitement']);
+  // A second moment a minute later uses the second ordinary slot; a third within the window is refused.
+  await h.fragments(161,190);h.setTime(380_000);assert.equal(h.controller.observeExcitement(374_000,378_000),true);
+  await h.fragments(191,200);await tick();
+  assert.equal(h.publications.length,2);
+  await h.fragments(201,230);h.setTime(460_000);assert.equal(h.controller.observeExcitement(454_000,458_000),false,'the third ordinary moment in fifteen minutes is not cut');
+  await h.fragments(231,260);await tick();
+  assert.equal(h.publications.length,2);
+  h.controller.stop();
+});

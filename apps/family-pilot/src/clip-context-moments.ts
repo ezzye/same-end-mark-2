@@ -703,10 +703,11 @@ export function createClipContextMoments(deps:Dependencies) {
     const offset=Math.max(0,now().mono-r.source.mono);if(entry.endMs>offset+1000||offset-entry.endMs>30000||r.ids.has(entry.id)){r.adjacentScore.reset();return;}
     r.ids.set(entry.id,offset);while(r.ids.size>256)r.ids.delete(r.ids.keys().next().value!);
     if(deps.spokenCues?.()===false){r.adjacentScore.reset();return}
-    const reduced=deps.footballMoments?.()===true;
-    const individual=reduced?(isFootballChanceCue(entry.text)?'chance':undefined):momentSpeechHint(entry.text);
-    const suppressed=!reduced&&r.adjacentScore.suppressIndividual(entry,offset);
-    const combined=!reduced?r.adjacentScore.observe(entry,offset,!!individual):undefined;
+    const individual=momentSpeechHint(entry.text)??(deps.chanceCues?.()===true&&isFootballChanceCue(entry.text)?'chance' as const:undefined);
+    // A penalty, a red card and the final whistle are moments in their own right. On the sparse football page a
+    // clear chance is one too (ADR-130); a goal comes from the event detector or the scoreboard.
+    const suppressed=r.adjacentScore.suppressIndividual(entry,offset);
+    const combined=r.adjacentScore.observe(entry,offset,!!individual);
     if(suppressed&&(!individual||individual==='score'||individual==='goal'))return;
     const hint=individual||(combined?'score':undefined);if(!hint||adBreak()||(deps.fusedGoals?.()&&(hint==='goal'||hint==='score')))return;if(combined)entry=combined;
     const interval={startMs:entry.startMs,endMs:entry.endMs};

@@ -6,7 +6,8 @@ const exact=(v,required,optional=[])=>!!v&&typeof v==='object'&&!Array.isArray(v
 
 /** A report covers several minutes: up to thirty-six signed excerpts spanning seven minutes (ADR-114, ADR-115). */
 /** A summary at a break or at the end may be told more of the room's earlier posts, since retelling them in order is its job (ADR-130). */
-export const REPORT_SUMMARIES=Object.freeze(['half','full']);
+// half and full follow an announced break and ending. so-far is the timed round-up written when neither was announced.
+export const REPORT_SUMMARIES=Object.freeze(['half','full','so-far']);
 export const REPORT_LIMITS=Object.freeze({summaryStory:10,summaryMinChars:200,excerpts:36,windowMs:420000,textBytes:20000,bodyBytes:46000,targetMin:1200,targetMax:3600,minChars:400,chars:REPORT_TEXT_LIMITS.chars,bytes:REPORT_TEXT_LIMITS.bytes,headlineChars:60,headlineBytes:120,contextBytes:5000,titleChars:120,names:40,nameChars:60,story:6,storyChars:240,answers:6,answerChars:160,questionChars:140,asked:6,revise:3,reviseChars:160});
 export const REPORT_PROFILES=Object.freeze(['football','boxing','drama','general']);
 

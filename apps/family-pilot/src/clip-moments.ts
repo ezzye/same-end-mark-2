@@ -29,7 +29,7 @@ type Dependencies = {
   pacing?: ClipPacing;
   /** False when sport words in the speech are not cues, as in a film or drama (ADR-080). */
   spokenCues?: () => boolean;
-  footballMoments?:()=>boolean;
+  chanceCues?:()=>boolean;
   budget?: ClipPublicationBudget;
   fusedGoals?:()=>boolean;
   now?: () => RoundClock;
@@ -472,11 +472,7 @@ export function createClipMoments(deps: Dependencies) {
     r.ids.set(entry.id, offset);
     while (r.ids.size > 256) r.ids.delete(r.ids.keys().next().value!);
     if (deps.spokenCues?.() === false) { r.adjacentScore.reset(); return; }
-    if(deps.footballMoments?.()){
-      if(!adBreak()&&isFootballChanceCue(entry.text))selectInterval(r,entry,'chance',offset);
-      return;
-    }
-    const individual = momentSpeechHint(entry.text);
+    const individual:SpeechHint|undefined = momentSpeechHint(entry.text)??(deps.chanceCues?.()===true&&isFootballChanceCue(entry.text)?'chance':undefined);
     const suppressed = r.adjacentScore.suppressIndividual(entry, offset);
     const combined = r.adjacentScore.observe(entry, offset, !!individual);
     if (suppressed && (!individual || individual === "score" || individual === "goal")) return;

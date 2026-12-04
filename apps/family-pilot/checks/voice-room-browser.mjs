@@ -142,6 +142,47 @@ try{
  await ama.locator('#chat-log .chat-text',{hasText:'Typed after the call'}).waitFor();
  report.checks.leaveEndsCall=true;
 
+ at('during a muted call on a phone, Home, Room and People stay tappable and the call controls stay reachable');
+ // The Pixel retest of 4 December found the floating call bar over the centres of Room and People.
+ await talk(ama).click();
+ await ama.waitForFunction(()=>document.querySelector('#voice-talk').dataset.voice==='live',null,{timeout});
+ await talk(ama).click();
+ await ama.waitForFunction(()=>document.querySelector('#voice-talk').dataset.voice==='muted',null,{timeout});
+ const navigation=page=>page.evaluate(()=>{
+  const bar=document.querySelector('#voice-floating-controls'),shown=!bar.hidden&&getComputedStyle(bar).display!=='none',box=bar.getBoundingClientRect();
+  const tabs=[...document.querySelectorAll('#se-tabs .se-tabs-row button')].map(button=>{const r=button.getBoundingClientRect(),hit=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);
+   return {name:button.textContent.trim().slice(0,6),reachable:hit===button||button.contains(hit),overlapped:shown&&!(box.right<=r.left||box.left>=r.right||box.bottom<=r.top||box.top>=r.bottom)}});
+  const mute=[...bar.querySelectorAll('button')].find(b=>/mute/i.test(b.textContent)),m=mute?.getBoundingClientRect();
+  const headingMute=document.querySelector('#voice-talk'),h=headingMute.getBoundingClientRect(),headingHit=document.elementFromPoint(h.left+h.width/2,h.top+h.height/2);
+  const open=document.querySelector('#chat-open'),o=open&&!open.hidden?open.getBoundingClientRect():undefined,openHit=o&&document.elementFromPoint(o.left+o.width/2,o.top+o.height/2);
+  return {shown,tabs,openChatReachable:!o||o.width===0||openHit===open||open.contains(openHit),floatingMuteReachable:!!m&&shown&&(el=>el===mute||mute.contains(el))(document.elementFromPoint(m.left+m.width/2,m.top+m.height/2)),
+   headingMuteReachable:h.bottom>0&&h.top<innerHeight&&(headingHit===headingMute||headingMute.contains(headingHit)),inside:!shown||box.left>=0&&box.right<=innerWidth&&box.top>=0&&box.bottom<=innerHeight}});
+ const checkNavigation=async label=>{
+  const state=await navigation(ama);
+  assert.equal(state.tabs.length,3,label);
+  for(const tab of state.tabs)assert(tab.reachable&&!tab.overlapped,label+': '+JSON.stringify(state));
+  assert(state.floatingMuteReachable||state.headingMuteReachable,label+': mute is reachable: '+JSON.stringify(state));
+  assert(state.inside,label+': '+JSON.stringify(state));
+  assert(state.openChatReachable,label+': the open-chat button is not covered: '+JSON.stringify(state));
+  return state;
+ };
+ const top=await checkNavigation('chat heading in view');
+ assert.equal(top.shown,false,'with the heading’s own Mute and Leave call on screen the floating copy is not shown as well');
+ // Scroll the chat heading away, as when reading the feed: the floating controls appear, above the bar.
+ await ama.evaluate(()=>{const filler=document.createElement('div');filler.id='voice-check-filler';filler.style.height='1600px';document.querySelector('#room-feed').append(filler);scrollTo(0,document.documentElement.scrollHeight)});
+ await ama.waitForFunction(()=>!document.querySelector('#voice-floating-controls').hidden,null,{timeout});
+ const scrolled=await checkNavigation('chat heading scrolled away');
+ assert.equal(scrolled.shown,true);assert.equal(scrolled.floatingMuteReachable,true);
+ await shot(ama,'7-phone-muted-navigation-clear');
+ // With the keyboard open the visible area is shorter; the controls and the bar still do not meet.
+ await ama.setViewportSize({width:393,height:520});await new Promise(r=>setTimeout(r,250));
+ await checkNavigation('short viewport, as with the keyboard open');
+ await ama.setViewportSize({width:393,height:852});
+ await ama.evaluate(()=>{document.querySelector('#voice-check-filler')?.remove();scrollTo(0,0)});
+ await ama.locator('#voice-floating-controls button',{hasText:'Leave call'}).click().catch(()=>ama.locator('#voice-leave').click());
+ await ama.waitForFunction(()=>document.querySelector('#voice-talk').dataset.voice==='off',null,{timeout});
+ report.checks.navigationClearDuringCall=true;
+
  at('the controls fit a phone and a narrow desktop column');
  for(const [page,name] of [[ama,'phone'],[host,'desktop']]){
   const fit=await page.evaluate(()=>{const head=document.querySelector('.chat-head').getBoundingClientRect(),button=document.querySelector('#voice-talk').getBoundingClientRect();

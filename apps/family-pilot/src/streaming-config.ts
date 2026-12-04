@@ -32,9 +32,13 @@ export type HighlightSettings={enabled:boolean;
   /** The shortest gap between two pictures of moments. */
   pictureGapMs:number;
   /** moments: the Editor publishes key moments and the summaries at a break and at the end. all: every post, as before. */
-  writing:'moments'|'all'};
+  writing:'moments'|'all';
+  /** Outside football, the shortest gap between two notable developments that are not key moments. */
+  notableGapMs:number;
+  /** With no break or ending announced, a summary of the moments so far is written after this long. 0: never. */
+  summaryAfterMs:number};
 /** A config written before ADR-130 has no such block: the fuller page of ADR-113. */
-export const FULL_PAGE:HighlightSettings=Object.freeze({enabled:false,routineClips:true,routinePictures:true,clipsPerWindow:8,ordinaryClipsPerWindow:5,windowMs:600_000,pictureGapMs:30_000,writing:'all'});
+export const FULL_PAGE:HighlightSettings=Object.freeze({enabled:false,routineClips:true,routinePictures:true,clipsPerWindow:8,ordinaryClipsPerWindow:5,windowMs:600_000,pictureGapMs:30_000,writing:'all',notableGapMs:0,summaryAfterMs:0});
 export type StreamingConfig={
   fragmentSeconds:number;
   renditions:Readonly<Record<string,Rendition>>;
@@ -153,7 +157,8 @@ export function readStreamingConfig(input:unknown=raw):StreamingConfig{
     if(h.writing!=='moments'&&h.writing!=='all')fail('highlights.writing must be "moments" or "all"');
     return {enabled:flag(h.enabled,'highlights.enabled'),routineClips:flag(h.routineClips,'highlights.routineClips'),routinePictures:flag(h.routinePictures,'highlights.routinePictures'),
       clipsPerWindow,ordinaryClipsPerWindow,windowMs:number(h.windowMinutes,'highlights.windowMinutes',1,240)*60_000,
-      pictureGapMs:number(h.picturesAtLeastSecondsApart,'highlights.picturesAtLeastSecondsApart',10,3600)*1000,writing:h.writing as 'moments'|'all'};
+      pictureGapMs:number(h.picturesAtLeastSecondsApart,'highlights.picturesAtLeastSecondsApart',10,3600)*1000,writing:h.writing as 'moments'|'all',
+      notableGapMs:number(h.notableEveryMinutes,'highlights.notableEveryMinutes',1,240)*60_000,summaryAfterMs:number(h.summaryAfterMinutes,'highlights.summaryAfterMinutes',5,600)*60_000};
   })(record(c.highlights,'highlights'));
   if(typeof c.serveOnMobileData!=='boolean')fail('serveOnMobileData must be true or false');
   const maxRoomPeople=c.maxRoomPeople===null?null:whole(c.maxRoomPeople,'maxRoomPeople',2);

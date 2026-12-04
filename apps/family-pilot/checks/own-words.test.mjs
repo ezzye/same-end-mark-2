@@ -81,6 +81,6 @@ test('the room gets more video and pictures, within the existing retention bound
  assert.equal(PROGRAMME_STILL_LIMIT,96);
  const app=fs.readFileSync('src/app.ts','utf8');
  // ADR-130 puts the page beside the stream first; the fuller cadence is what a room gets when that is switched off.
- assert.match(app,/pacing:\{\.\.\.\(highlights\.enabled\?highlightPacing\(highlights\):RICHER_PACING\),/);assert.match(app,/createProgrammeStillCapture\(\{pacing:highlights\.enabled\?momentStillPacing\(highlights\.pictureGapMs,highlights\.routinePictures\):RICHER_STILL_PACING,/);
+ assert.match(app,/pacing:highlights\.enabled\?highlightPacing\(highlights,\(\)=>true,\{suppressed:programmeAdActive,blocked:programmeAdOverlaps\}\):\{\.\.\.RICHER_PACING,suppressed:programmeAdActive,blocked:programmeAdOverlaps\}/);assert.match(app,/createProgrammeStillCapture\(\{pacing:highlights\.enabled\?momentStillPacing\(highlights\.pictureGapMs,highlights\.routinePictures\):RICHER_STILL_PACING,/);
  assert.match(app,/timelineView\.setTranscriptPosts\(transcriptPostsWanted\(\)\);/);assert.match(app,/localStorage\.getItem\('same-end-transcript-posts'\)==='1'/);assert.match(app,/editor:\{liveText:true,ownWords:true,/);
 });
