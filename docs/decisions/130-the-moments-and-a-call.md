@@ -33,7 +33,7 @@ The controls are in `streaming-config.json`. Disabling `highlights.enabled` rest
 
 The Editor keeps its notebook and publishes supported goals, clear chances and consequential corrections. The app still shares signed local transcript evidence for the posts it publishes. Rich background and opinion posts are suppressed in the reduced football profile.
 
-The separate report desk recognises supported English half-time and full-time phrases, including cues split over adjacent excerpts. It waits 35 seconds for closing remarks and can finish after capture stops. It excludes the previous programme’s evidence, retries a recoverable failure within the cue window, and aims for one published summary for each break. Its input is the bounded list of up to ten prior moment posts and the nearby signed speech. An unrecognised cue, limited speech or provider failure can leave a summary unavailable.
+The separate report desk recognises supported English half-time and full-time phrases, including cues split over adjacent excerpts. It waits 35 seconds for closing remarks and can finish after capture stops. It excludes the previous programme’s evidence, retries a recoverable failure within the cue window, and aims for one published summary for each break. Its input is the bounded list of up to ten prior moment posts and the nearby signed speech. With prior moments available, the writer selects complete sentences from those posts in source order and derives the opening score from the cited speech. An unrecognised cue, limited speech or provider failure can leave a summary unavailable.
 
 The gateway advertises `commentary.summaries: 1` before the app sends the optional `summary: 'half' | 'full'` report context. An older gateway can still produce the live Editor’s ordinary short recap. The site and coordinator both need the new version for the full feature.
 
@@ -59,7 +59,7 @@ A **Talk** button in the chat panel's heading. Pressing it asks for the micropho
 - The Talk button is a pill in the chat heading with a microphone mark: outlined when off, filled with a small pulsing dot when the microphone is live, amber with a struck-through microphone when muted. It is 44 pixels tall on touch screens.
 - The people in the call are shown as chips with an initial, in the colours of the panel.
 - The microphone controls stay visible while the call is active, including while browsing Home. If the browser blocks incoming playback, **Enable call sound** retries it.
-- Call setup waits for ICE gathering to finish, including a relay candidate when available. It surfaces a retry message if the connection cannot be set up within the attempt window.
+- Call setup sends the session description first and then sends network candidates as they become available, including relays. It surfaces a retry message if the connection cannot be set up within the attempt window.
 
 ## Operating limits
 

@@ -10,7 +10,8 @@ export const VOICE_TYPE='semk2-voice/1';
 /** A room holds at most eight people; a voice call holds the same. */
 export const VOICE_MAX_PEOPLE=8;
 const PART_CHARS=3000,MAX_PARTS=8,MAX_SDP_CHARS=PART_CHARS*MAX_PARTS;
-const GATHER_MS=15_000,SEND_DEADLINE_MS=8000,SEND_RETRY_MS=60,RETRY_LINK_MS=2500,MAX_LINK_TRIES=3,ANSWER_WAIT_MS=45_000;
+const MAX_ICE=32,MAX_CANDIDATE_CHARS=1500;
+const SEND_DEADLINE_MS=8000,SEND_RETRY_MS=60,RETRY_LINK_MS=2500,MAX_LINK_TRIES=3,ANSWER_WAIT_MS=45_000;
 const SESSION=/^[A-Za-z0-9_-]{8,32}$/u;
 
 export type VoicePhase='off'|'asking'|'on';
@@ -23,7 +24,7 @@ export type VoiceState={phase:VoicePhase;muted:boolean;
   /** Why Talk did not start, in words for the person, or ''. */
   problem:string};
 
-type Connection=Pick<RTCPeerConnection,'addTrack'|'createOffer'|'createAnswer'|'setLocalDescription'|'setRemoteDescription'|'close'|'addEventListener'|'removeEventListener'>&{localDescription:RTCSessionDescription|null;iceGatheringState:string;connectionState:string};
+type Connection=Pick<RTCPeerConnection,'addTrack'|'createOffer'|'createAnswer'|'setLocalDescription'|'setRemoteDescription'|'addIceCandidate'|'close'|'addEventListener'|'removeEventListener'>&{localDescription:RTCSessionDescription|null;iceGatheringState:string;connectionState:string};
 export type VoiceDeps={
   selfId:()=>string;
   /** People this device can exchange room messages with now. */
@@ -43,8 +44,9 @@ export type VoiceDeps={
   clearTimer?:(timer:unknown)=>void;
   now?:()=>number;
 };
-type Link={pc:Connection;remoteSession:string;tries:number;connected:boolean;answerTimer?:unknown;stop:()=>void;generation:number};
-type Member={session:string;muted:boolean;link?:Link;tries:number;retry?:unknown;incoming?:{id:string;kind:'offer'|'answer';parts:string[];total:number}};
+type Candidate={candidate:string;sdpMid:string|null;sdpMLineIndex:number|null;usernameFragment?:string|null};
+type Link={pc:Connection;remoteSession:string;tries:number;connected:boolean;answerTimer?:unknown;stop:()=>void;generation:number;id:string;sentDescription:boolean;localIce:Candidate[];localCount:number;remoteIce:Candidate[];remoteCount:number;remoteReady:boolean;draining:boolean};
+type Member={session:string;muted:boolean;link?:Link;tries:number;retry?:unknown;seenOffers:string[];incoming?:{id:string;kind:'offer'|'answer';parts:string[];total:number}};
 type Outgoing={raw:string;deadline:number;current:()=>boolean};
 
 const text=(value:unknown,max:number):value is string=>typeof value==='string'&&value.length>0&&value.length<=max;
@@ -83,7 +85,7 @@ export function createVoiceRoom(deps:VoiceDeps){
     if(raw.length>4000)return;
     let lane=outgoing.get(peer);
     if(!lane){lane={queue:[]};outgoing.set(peer,lane)}
-    if(lane.queue.length>=24)return;
+    if(lane.queue.length>=64)return;
     lane.queue.push({raw,deadline:now()+SEND_DEADLINE_MS,current});
     pump(peer);
   }
@@ -123,32 +125,35 @@ export function createVoiceRoom(deps:VoiceDeps){
   const holds=(member:Member,link:Link)=>member.link===link;
   const inCall=()=>phase==='on'&&!!mic;
 
-  /** One description, sent whole once the browser has gathered its addresses, so setting a link up costs two or three
-   * room messages each way and not one per address. */
-  async function sendDescription(peer:string,member:Member,link:Link,kind:'offer'|'answer'){
-    const pc=link.pc;
-    if(pc.iceGatheringState!=='complete'){
-      const complete=await new Promise<boolean>(resolve=>{
-        const done=()=>{if(pc.iceGatheringState==='complete')finish(true)};
-        const timer=set(()=>finish(false),GATHER_MS);
-        const finish=(value:boolean)=>{clear(timer);pc.removeEventListener('icegatheringstatechange',done);resolve(value)};
-        pc.addEventListener('icegatheringstatechange',done);
-        done();
-      });
-      if(!complete){if(holds(member,link)){problem='The call could not gather a network route. Check your connection and try again.';changed()}return false}
-    }
-    const sdp=pc.localDescription?.sdp;
-    if(member.link!==link||!inCall()||!sdp||sdp.length>MAX_SDP_CHARS)return false;
-    const total=Math.ceil(sdp.length/PART_CHARS),id=newSession();
-    const current=()=>member.link===link&&inCall();
-    for(let part=0;part<total;part++)post(peer,{op:'sdp',from:session,to:member.session,kind,id,part,total,data:sdp.slice(part*PART_CHARS,(part+1)*PART_CHARS)},current);
+  // Each offer and its answer share a fresh negotiation id. Candidates are sent only after all SDP parts,
+  // and are applied only to the matching link after its remote description has finished setting.
+  function sendIce(peer:string,member:Member,link:Link,candidate:Candidate){
+    post(peer,{op:'ice',from:session,to:member.session,id:link.id,candidate},()=>holds(member,link)&&inCall());
+  }
+  function sendDescription(peer:string,member:Member,link:Link,kind:'offer'|'answer'){
+    const sdp=link.pc.localDescription?.sdp;
+    if(!holds(member,link)||!inCall()||!sdp||sdp.length>MAX_SDP_CHARS)return false;
+    const total=Math.ceil(sdp.length/PART_CHARS),current=()=>holds(member,link)&&inCall();
+    for(let part=0;part<total;part++)post(peer,{op:'sdp',from:session,to:member.session,kind,id:link.id,part,total,data:sdp.slice(part*PART_CHARS,(part+1)*PART_CHARS)},current);
+    link.sentDescription=true;
+    for(const candidate of link.localIce)sendIce(peer,member,link,candidate);
+    link.localIce=[];
     return true;
   }
-  function openLink(peer:string,member:Member):Link|undefined{
+  async function drainIce(member:Member,link:Link){
+    if(link.draining||!link.remoteReady)return;
+    link.draining=true;
+    while(holds(member,link)&&link.remoteReady&&link.remoteIce.length){
+      const candidate=link.remoteIce.shift()!;
+      try{await link.pc.addIceCandidate(candidate)}catch{/* A bad or obsolete candidate need not end the call. */}
+    }
+    link.draining=false;
+  }
+  function openLink(peer:string,member:Member,id:string):Link|undefined{
     if(!mic)return;
     let pc:Connection;
     try{pc=connection({iceServers:deps.iceServers(),bundlePolicy:'max-bundle'})}catch{return}
-    const link:Link={pc,remoteSession:member.session,tries:member.tries,connected:false,generation,stop:()=>{}};
+    const link:Link={pc,remoteSession:member.session,tries:member.tries,connected:false,generation,id,sentDescription:false,localIce:[],localCount:0,remoteIce:[],remoteCount:0,remoteReady:false,draining:false,stop:()=>{}};
     const state=()=>{
       if(member.link!==link)return;
       const s=pc.connectionState;
@@ -161,9 +166,18 @@ export function createVoiceRoom(deps:VoiceDeps){
       const e=event as RTCTrackEvent,stream=e.streams?.[0]??(e.track?new MediaStream([e.track]):undefined);
       if(stream)try{deps.play(peer,stream)}catch{/* The page is an observer. */}
     };
+    const ice=(event:Event)=>{
+      if(!holds(member,link)||!inCall()||link.localCount>=MAX_ICE)return;
+      const c=(event as RTCPeerConnectionIceEvent).candidate;
+      if(!c||!text(c.candidate,MAX_CANDIDATE_CHARS))return;
+      const candidate:Candidate={candidate:c.candidate,sdpMid:c.sdpMid,sdpMLineIndex:c.sdpMLineIndex,...(c.usernameFragment?{usernameFragment:c.usernameFragment}:{})};
+      link.localCount++;
+      if(link.sentDescription)sendIce(peer,member,link,candidate);else link.localIce.push(candidate);
+    };
+    pc.addEventListener('icecandidate',ice);
     pc.addEventListener('connectionstatechange',state);
     pc.addEventListener('track',track);
-    link.stop=()=>{pc.removeEventListener('connectionstatechange',state);pc.removeEventListener('track',track)};
+    link.stop=()=>{pc.removeEventListener('icecandidate',ice);pc.removeEventListener('connectionstatechange',state);pc.removeEventListener('track',track);link.localIce=[];link.remoteIce=[]};
     try{for(const t of mic.getAudioTracks())pc.addTrack(t,mic)}catch{link.stop();try{pc.close()}catch{/* Closed. */}return}
     member.link=link;
     return link;
@@ -177,26 +191,27 @@ export function createVoiceRoom(deps:VoiceDeps){
   async function offer(peer:string,member:Member){
     if(!inCall()||!initiator(peer)||member.link||!ready(peer))return;
     member.tries++;
-    const link=openLink(peer,member);
+    const link=openLink(peer,member,newSession());
     if(!link)return;
     try{
       await link.pc.setLocalDescription(await link.pc.createOffer());
       if(!holds(member,link))return;
       link.answerTimer=set(()=>{link.answerTimer=undefined;if(holds(member,link)&&!link.connected){closeLink(peer,member);retry(peer,member);changed()}},ANSWER_WAIT_MS);
-      if(!await sendDescription(peer,member,link,'offer'))throw Error('No description');
+      if(!sendDescription(peer,member,link,'offer'))throw Error('No description');
     }catch{if(holds(member,link)){closeLink(peer,member);retry(peer,member);changed()}}
   }
-  async function answer(peer:string,member:Member,sdp:string){
+  async function answer(peer:string,member:Member,id:string,sdp:string){
     if(!inCall()||initiator(peer))return;
     closeLink(peer,member);
-    const link=openLink(peer,member);
+    const link=openLink(peer,member,id);
     if(!link)return;
     try{
       await link.pc.setRemoteDescription({type:'offer',sdp});
       if(!holds(member,link))return;
+      link.remoteReady=true;void drainIce(member,link);
       await link.pc.setLocalDescription(await link.pc.createAnswer());
       if(!holds(member,link))return;
-      if(!await sendDescription(peer,member,link,'answer'))throw Error('No description');
+      if(!sendDescription(peer,member,link,'answer'))throw Error('No description');
     }catch{if(holds(member,link)){closeLink(peer,member);changed()}}
   }
   function announce(peer:string,reply=false){
@@ -271,7 +286,7 @@ export function createVoiceRoom(deps:VoiceDeps){
         if(!member){
           // In the call, a person links to seven others at most; outside it, a full call is still seen as full.
           if(members.size>=(phase==='on'?VOICE_MAX_PEOPLE-1:VOICE_MAX_PEOPLE))return true;
-          member={session:from,muted:m.muted,tries:0};members.set(peer,member);
+          member={session:from,muted:m.muted,tries:0,seenOffers:[]};members.set(peer,member);
           // Someone who has just joined learns who is already here; a reply is never answered with another.
           if(phase==='on'){if(m.reply!==true)announce(peer,true);void offer(peer,member)}
         }else member.muted=m.muted;
@@ -280,11 +295,25 @@ export function createVoiceRoom(deps:VoiceDeps){
       if(!member||member.session!==from)return true;
       if(m.op==='out'){forget(peer);changed();return true}
       if(m.op==='mute'){if(typeof m.muted==='boolean'&&member.muted!==m.muted){member.muted=m.muted;changed()}return true}
+      if(m.op==='ice'){
+        const link=member.link,c=m.candidate as Record<string,unknown>|null;
+        if(!inCall()||m.to!==session||!link||m.id!==link.id||!c||typeof c!=='object'||
+           !text(c.candidate,MAX_CANDIDATE_CHARS)||(c.sdpMid!==null&&!(typeof c.sdpMid==='string'&&c.sdpMid.length<=256))||
+           (c.sdpMLineIndex!==null&&(!Number.isInteger(c.sdpMLineIndex)||(c.sdpMLineIndex as number)<0||(c.sdpMLineIndex as number)>65535))||
+           (c.sdpMid===null&&c.sdpMLineIndex===null)||
+           (c.usernameFragment!==undefined&&c.usernameFragment!==null&&!(typeof c.usernameFragment==='string'&&c.usernameFragment.length<=256))||link.remoteCount>=MAX_ICE)return true;
+        link.remoteCount++;
+        link.remoteIce.push({candidate:c.candidate as string,sdpMid:c.sdpMid as string|null,sdpMLineIndex:c.sdpMLineIndex as number|null,...(typeof c.usernameFragment==='string'?{usernameFragment:c.usernameFragment}:{})});
+        void drainIce(member,link);
+        return true;
+      }
       if(m.op==='sdp'){
         if(phase!=='on'||m.to!==session||(m.kind!=='offer'&&m.kind!=='answer')||!text(m.id,32)||!Number.isInteger(m.part)||!Number.isInteger(m.total)||
            (m.total as number)<1||(m.total as number)>MAX_PARTS||(m.part as number)<0||(m.part as number)>=(m.total as number)||!text(m.data,PART_CHARS))return true;
         // Only the side that asks sends an offer, and only the other side an answer.
-        if((m.kind==='offer')===initiator(peer))return true;
+        if((m.kind==='offer')===initiator(peer)||!SESSION.test(m.id as string))return true;
+        if(m.kind==='answer'&&member.link?.id!==m.id)return true;
+        if(m.kind==='offer'&&member.seenOffers.includes(m.id as string))return true;
         if(!member.incoming||member.incoming.id!==m.id){if(m.part!==0)return true;member.incoming={id:m.id as string,kind:m.kind,parts:[],total:m.total as number}}
         const incoming=member.incoming;
         if(incoming.kind!==m.kind||incoming.total!==m.total||incoming.parts.length!==m.part){member.incoming=undefined;return true}
@@ -292,10 +321,10 @@ export function createVoiceRoom(deps:VoiceDeps){
         if(incoming.parts.length<incoming.total)return true;
         member.incoming=undefined;
         const sdp=incoming.parts.join('');
-        if(incoming.kind==='offer')void answer(peer,member,sdp);
+        if(incoming.kind==='offer'){member.seenOffers.push(incoming.id);if(member.seenOffers.length>32)member.seenOffers.shift();void answer(peer,member,incoming.id,sdp);}
         else{
           const link=member.link;
-          if(link)void link.pc.setRemoteDescription({type:'answer',sdp}).catch(()=>{if(member!.link===link){closeLink(peer,member!);retry(peer,member!);changed()}});
+          if(link)void link.pc.setRemoteDescription({type:'answer',sdp}).then(()=>{if(holds(member!,link)){link.remoteReady=true;void drainIce(member!,link)}}).catch(()=>{if(member!.link===link){closeLink(peer,member!);retry(peer,member!);changed()}});
         }
         return true;
       }

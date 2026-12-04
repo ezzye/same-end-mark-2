@@ -13,13 +13,15 @@ class Mic{tracks=[new Track()];getAudioTracks(){return this.tracks}getTracks(){r
 // A stand-in connection. Two of them are joined when an offer made by one is answered by the other.
 const offers=new Map();let serial=0;
 class Pc extends EventTarget{
- localDescription=null;iceGatheringState='new';connectionState='new';tracks=[];closed=false;
+ localDescription=null;iceGatheringState='new';connectionState='new';tracks=[];candidates=[];closed=false;
  constructor(configuration,owner){super();this.configuration=configuration;this.owner=owner;this.n=++serial;owner.pcs.push(this)}
  addTrack(track){this.tracks.push(track)}
  async createOffer(){return {type:'offer',sdp:'v=0 offer '+this.n+' '+'x'.repeat(this.owner.sdpPadding)}}
  async createAnswer(){return {type:'answer',sdp:'v=0 answer '+this.n+' to '+this.remote.sdp.split(' ')[2]}}
- async setLocalDescription(d){if(this.owner.failLocal)throw Error('no');this.localDescription=d;if(d.type==='offer')offers.set(String(this.n),this);if(!this.owner.delayGather){this.iceGatheringState='complete';this.dispatchEvent(new Event('icegatheringstatechange'))}}
+ async setLocalDescription(d){if(this.owner.failLocal)throw Error('no');this.localDescription=d;if(d.type==='offer')offers.set(String(this.n),this);if(this.owner.earlyCandidate)this.candidate('early');if(!this.owner.delayGather){this.iceGatheringState='complete';this.dispatchEvent(new Event('icegatheringstatechange'))}}
  async setRemoteDescription(d){
+  if(this.closed)throw Error('closed');
+  if(this.owner.remoteGate)await this.owner.remoteGate;
   if(this.closed)throw Error('closed');
   this.remote=d;
   if(d.type==='offer'){this.peer=offers.get(d.sdp.split(' ')[2]);this.dispatchEvent(Object.assign(new Event('track'),{streams:[{from:this.peer.owner.id}]}))}
@@ -30,6 +32,8 @@ class Pc extends EventTarget{
    for(const pc of [this,other]){pc.connectionState='connected';pc.dispatchEvent(new Event('connectionstatechange'))}
   }
  }
+ async addIceCandidate(c){if(this.closed)throw Error('closed');this.candidates.push(c)}
+ candidate(value){this.dispatchEvent(Object.assign(new Event('icecandidate'),{candidate:{candidate:'candidate:'+value,sdpMid:'0',sdpMLineIndex:0,usernameFragment:'ufrag'}}))}
  fail(){this.connectionState='failed';this.dispatchEvent(new Event('connectionstatechange'))}
  close(){this.closed=true;this.connectionState='closed'}
 }
@@ -69,15 +73,47 @@ test('two people who choose Talk are linked once, by the one with the lower id, 
  assert.ok(w.log.filter(e=>e.m.op==='sdp').length<=4,'setting a link up costs a handful of room messages');
 });
 
-test('waits for the final gathered candidates before sending a description',async()=>{
- const w=world(['alice','bob']),a=w.get('alice'),b=w.get('bob');
- a.delayGather=true;
+test('trickles early and late relay candidates even while gathering never completes',async()=>{
+ const w=world(['alice','bob'],{sdpPadding:7000}),a=w.get('alice'),b=w.get('bob');
+ a.delayGather=true;a.earlyCandidate=true;
  await a.voice.join();await b.voice.join();await flush();
- assert.equal(w.log.filter(e=>e.from==='alice'&&e.m.op==='sdp').length,0);
- const pc=live(a)[0];pc.localDescription.sdp+=' late-relay-candidate';pc.iceGatheringState='complete';pc.dispatchEvent(new Event('icegatheringstatechange'));
- await flush();
- assert.match(w.log.find(e=>e.from==='alice'&&e.m.op==='sdp').m.data,/late-relay-candidate/);
+ const pc=live(a)[0];assert.notEqual(pc.iceGatheringState,'complete');
+ const sent=w.log.filter(e=>e.from==='alice');
+ const parts=sent.filter(e=>e.m.op==='sdp');assert.equal(parts.length,3);
+ const early=sent.findIndex(e=>e.m.op==='ice');
+ assert(early>sent.findLastIndex(e=>e.m.op==='sdp'),'all SDP parts precede ICE');
+ pc.candidate('relay-late');await flush();
+ assert.deepEqual(live(b)[0].candidates.map(c=>c.candidate),['candidate:early','candidate:relay-late']);
  assert.equal(a.voice.state().people[0].connected,true);
+ a.voice.close();b.voice.close();
+});
+
+test('queues ICE while remote description is pending and ignores stale negotiations and sessions',async()=>{
+ const w=world(['alice','bob']),a=w.get('alice'),b=w.get('bob');let release;
+ b.remoteGate=new Promise(r=>release=r);
+ await a.voice.join();await b.voice.join();await flush();
+ const first=live(a)[0],answerer=live(b)[0];
+ const offer=w.log.find(e=>e.from==='alice'&&e.m.op==='sdp').m;
+ first.candidate('queued');await flush();assert.equal(answerer.candidates.length,0);
+ release();await flush();assert.deepEqual(answerer.candidates.map(c=>c.candidate),['candidate:queued']);
+ const sessionB=w.log.find(e=>e.from==='bob'&&e.m.op==='in').m.from;
+ const inject=(m)=>b.voice.receive('alice',JSON.stringify({type:VOICE_TYPE,...m}));
+ inject({op:'ice',from:offer.from,to:sessionB,id:'stale-link-000',candidate:{candidate:'candidate:stale',sdpMid:'0',sdpMLineIndex:0}});
+ inject({op:'ice',from:'stale-session',to:sessionB,id:offer.id,candidate:{candidate:'candidate:stale',sdpMid:'0',sdpMLineIndex:0}});
+ inject({op:'ice',from:offer.from,to:'wrong-session',id:offer.id,candidate:{candidate:'candidate:stale',sdpMid:'0',sdpMLineIndex:0}});
+ // Replaying a completed old offer cannot replace the active link.
+ inject(offer);await flush();assert.equal(live(b)[0],answerer);assert.equal(answerer.candidates.length,1);
+ a.voice.close();b.voice.close();
+});
+
+test('candidate queues are bounded and pending candidates are cancelled on leave',async()=>{
+ const w=world(['alice','bob']),a=w.get('alice'),b=w.get('bob');let release;
+ b.remoteGate=new Promise(r=>release=r);
+ await a.voice.join();await b.voice.join();await flush();
+ const sender=live(a)[0],receiver=live(b)[0];
+ for(let i=0;i<80;i++)sender.candidate(String(i));
+ await flush();assert.equal(w.log.filter(e=>e.from==='alice'&&e.m.op==='ice').length,32);
+ b.voice.leave();release();await flush();assert.equal(receiver.candidates.length,0);
  a.voice.close();b.voice.close();
 });
 
@@ -163,11 +199,20 @@ test('a long description travels in parts and is put back together',async()=>{
 test('a link that fails is tried again by the same side, a few times and no more',async()=>{
  const timers=[];const w=world(['alice','bob']),a=w.get('alice'),b=w.get('bob');
  await a.voice.join();await b.voice.join();await flush();
+ const oldOffer=w.log.find(e=>e.from==='alice'&&e.m.op==='sdp').m;
+ const oldAnswer=w.log.find(e=>e.from==='bob'&&e.m.op==='sdp').m;
  live(a)[0].fail();await flush();
  assert.equal(a.voice.state().people[0].connected,false);assert.equal(a.playing.size,0);
  await new Promise(r=>setTimeout(r,2700));await flush();
  assert.equal(a.voice.state().people[0].connected,true,'Alice asked again and Bob answered');
  assert.equal(live(a).length,1);assert.equal(live(b).length,1,'Bob dropped his old side of the link');
+ const freshA=live(a)[0],freshB=live(b)[0];
+ const send=(who,peer,m)=>who.voice.receive(peer,JSON.stringify({type:VOICE_TYPE,...m}));
+ send(a,'bob',oldAnswer);send(b,'alice',oldOffer);
+ send(a,'bob',{op:'ice',from:oldAnswer.from,to:oldAnswer.to,id:oldAnswer.id,candidate:{candidate:'candidate:old',sdpMid:'0',sdpMLineIndex:0}});
+ send(b,'alice',{op:'ice',from:oldOffer.from,to:oldOffer.to,id:oldOffer.id,candidate:{candidate:'candidate:old',sdpMid:'0',sdpMLineIndex:0}});
+ await flush();assert.equal(live(a)[0],freshA);assert.equal(live(b)[0],freshB);
+ assert.equal(freshA.candidates.length,0);assert.equal(freshB.candidates.length,0);
 });
 
 test('someone who becomes unreachable leaves the call, and a torn-down room ends it with a word why',async()=>{

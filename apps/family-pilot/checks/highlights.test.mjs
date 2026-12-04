@@ -261,22 +261,22 @@ test('the report contract takes a summary of two kinds and a longer story with i
  // The writer passes the kind to the provider beside the story.
  let sent;
  const write=createReportWriter('deepseek',{apiKey:'k',fetchImpl:async(_url,init)=>{sent=JSON.parse(init.body);return new Response(JSON.stringify({choices:[{finish_reason:'stop',message:{role:'assistant',content:JSON.stringify({headline:'Spain lead at the break',paragraphs:PARAGRAPHS,refs:['1'],question:''})}}]}),{status:200})}});
- const out=await write({transcripts:[{id:'t1',revision:0,startMs:0,endMs:9000,text:"And that's half-time here. Spain lead by one."}],context:{...base,summary:'half',story:[post(1)]}});
+ const out=await write({transcripts:[{id:'t1',revision:0,startMs:0,endMs:9000,text:"And that's half-time here. Spain lead by one."}],context:{...base,summary:'half'}});
  assert.equal(out.text,REPORT);
  assert.equal(JSON.parse(sent.messages[1].content).summary,'half');
  assert.ok(sent.messages[0].content.includes('Summarise the half'));
 });
 
-test('structured summaries assemble independently rewritten moments in signed story order',async()=>{
+test('structured summaries assemble complete source sentences in signed story order',async()=>{
  const story=[
   {headline:'Okafor hits the post',text:'Okafor gets clear down the right. The shot comes back off the far post.'},
   {headline:'Lindqvist heads in',text:'Lindqvist meets a corner and heads it in at the near post.'},
   {headline:'Sadler makes a save',text:'Brennan is through on goal for Harbour Town. Sadler blocks the shot with his legs.'},
  ];
  const moments=[
-  {ref:'3',text:'Brennan got through on goal for Harbour Town with Sadler in his way. Sadler stayed upright and blocked Brennan’s effort with his legs.'},
-  {ref:'1',text:'Okafor broke clear on the right and fired across the goalkeeper. The shot hit the far post and came straight back into play.'},
-  {ref:'2',text:'Lindqvist found room at the near post to meet a corner. His header found the net for Marsh Rovers.'},
+  {ref:'3',sentences:[1,2],text:'A fabricated close-range shot and a run not in the event.'},
+  {ref:'1',sentences:[2]},
+  {ref:'2',sentences:[1]},
  ];
  const response={headline:'Rovers lead at the break',opening:{ref:'1',team:'Marsh Rovers',text:'Lindqvist headed in and Marsh Rovers lead two nil.'},moments,refs:['1']};
  let sent;
@@ -288,18 +288,27 @@ test('structured summaries assemble independently rewritten moments in signed st
   context:{profile:'football',summary:'half',names:[],story,answers:[],asked:[]}};
  const out=await write(input);
  assert.deepEqual(JSON.parse(sent.messages[1].content).story.map(item=>item.ref),['1','2','3']);
- assert.ok(sent.messages[0].content.includes('Every event sentence must stand alone'));
+ assert.ok(sent.messages[0].content.includes('Choose the sentence that best describes the outcome'));
  assert.equal(out.text.split('\n\n').length,2);
  assert.ok(out.text.indexOf('Okafor')<out.text.indexOf('Lindqvist')&&out.text.indexOf('Lindqvist')<out.text.indexOf('Brennan'));
  assert.ok(out.text.startsWith('Marsh Rovers lead 1–0 at half-time.'));
  assert.ok(!out.text.includes('two nil'));
+ assert.ok(!out.text.includes('fabricated'));
+ assert.ok(out.text.includes(story[0].text));
+ assert.ok(out.text.includes(story[2].text));
+ assert.equal(out.headline,'Marsh Rovers lead 1–0 at half-time');
  assert.equal(out.evidence[0].id,'half');
- response.moments=[...moments.slice(0,2),{...moments[2],ref:'3'}];
- await assert.rejects(write(input),{code:'COMMENTARY_RESPONSE'});
- response.moments=[...moments.slice(0,2),{...moments[2],ref:'4'}];
- await assert.rejects(write(input),{code:'COMMENTARY_RESPONSE'});
- response.moments=[{...moments[0],text:'Before the goal, Brennan was through for Harbour Town.'},...moments.slice(1)];
- await assert.rejects(write(input),{code:'COMMENTARY_RESPONSE'});
+ for(const invalid of [
+  [...moments.slice(0,2),{...moments[2],ref:'3'}],
+  [...moments.slice(0,2),{...moments[2],ref:'4'}],
+  [{ref:'3',sentences:[999],text:'Before the goal, Brennan was through for Harbour Town.'},...moments.slice(1)],
+  [],
+ ]){
+  response.moments=invalid;
+  const fallback=await write(input);
+  assert.ok(fallback.text.includes(story[2].text),fallback.text);
+  assert.ok(!fallback.text.includes('Before the goal'));
+ }
  response.moments=moments;
  response.opening.team='Harbour Town';
  const withoutOpening=await write(input);
@@ -311,10 +320,20 @@ test('structured summaries assemble independently rewritten moments in signed st
  const turnaround=await fromSpeech("There's the final whistle! Harbour Town have won it by two goals to one, having been behind at half-time.");
  assert.ok(turnaround.text.startsWith('Harbour Town won 2–1 after trailing at half-time.'));
  assert.ok(turnaround.text.indexOf('Okafor')<turnaround.text.indexOf('Lindqvist')&&turnaround.text.indexOf('Lindqvist')<turnaround.text.indexOf('Brennan'));
- assert.ok(sent.messages[0].content.includes('Use one concise sentence per event.'));
+ assert.ok(sent.messages[0].content.includes('Keep earlier chances brief'));
  const otherClub=await fromSpeech("Harbour Town won two goals to one, with Marsh Rovers having been behind at half-time.");
  assert.ok(otherClub.text.startsWith('Harbour Town won 2–1.'));
  const earlierMatch=await fromSpeech("Harbour Town won two goals to one. They had led at half-time last week.");
  assert.ok(earlierMatch.text.startsWith('Harbour Town won 2–1.'));
+
+ const sparseText='Brennan broke into the area with Sadler waiting near the goal and drove a shot across him towards the far corner. Sadler stayed upright and blocked the attempt with his legs, keeping Marsh Rovers ahead in the match. The final words in this clipped sentence fall off';
+ response.moments=[{ref:'1',sentences:[3],text:'Invented shot distance.'}];
+ const sparse=await write({...input,context:{...input.context,story:[{headline:'Sadler blocks the shot',text:sparseText.slice(0,REPORT_LIMITS.storyChars)}]}});
+ assert.deepEqual(JSON.parse(sent.messages[1].content).story[0].sentences,[
+  'Brennan broke into the area with Sadler waiting near the goal and drove a shot across him towards the far corner.',
+  'Sadler stayed upright and blocked the attempt with his legs, keeping Marsh Rovers ahead in the match.',
+ ]);
+ assert.equal(sparse.text,JSON.parse(sent.messages[1].content).story[0].sentences.join(' '));
+ assert.equal(sparse.headline,'Half-time summary');
 
 });
