@@ -3,7 +3,7 @@ export function createStreamServeGate(limit:number, waitMs=3000){
  if(!Number.isSafeInteger(limit)||limit<1||limit>64)throw Error('invalid stream serving limit');
  if(!Number.isFinite(waitMs)||waitMs<0)throw Error('invalid stream serving wait');
  waitMs=Math.min(waitMs,3000);
- type Waiter={peer:string;preferred:boolean;urgent:()=>boolean;defer:()=>boolean;current:()=>boolean;resolve:(release:(()=>void)|null)=>void;since:number;deadline:number};
+ type Waiter={peer:string;preferred:boolean;urgent:()=>boolean;defer:()=>boolean;current:()=>boolean;admitted?:()=>void;resolve:(release:(()=>void)|null)=>void;since:number;deadline:number};
  const queue:Waiter[]=[];let active=0,closed=false,lastPeer='',timer:ReturnType<typeof setTimeout>|undefined;
  const safe=(w:Waiter)=>{try{return w.current()}catch{return false}};
  function pump(){
@@ -24,15 +24,17 @@ export function createStreamServeGate(limit:number, waitMs=3000){
    if(i<0)break;
    const w=queue.splice(i,1)[0];if(!safe(w)){w.resolve(null);continue;}
    active++;lastPeer=w.peer;let released=false;
+   try{w.admitted?.();}catch{/* An optional route hint cannot block a grant. */}
    w.resolve(()=>{if(released)return;released=true;active--;pump()});
   }
   if(queue.length)timer=setTimeout(pump,Math.max(0,Math.min(100,Math.min(...queue.map(w=>w.deadline))-Date.now())));
  }
  return {
-  acquire(peer:string,current:()=>boolean,preferred=false,urgent:()=>boolean=()=>false,defer:()=>boolean=()=>false):Promise<(()=>void)|null>{
+  acquire(peer:string,current:()=>boolean,preferred=false,urgent:()=>boolean=()=>false,defer:()=>boolean=()=>false,admitted?:()=>void):Promise<(()=>void)|null>{
    if(closed||queue.length>=64)return Promise.resolve(null);
-   return new Promise(resolve=>{const now=Date.now();queue.push({peer,current,preferred,urgent,defer,resolve,since:now,deadline:now+waitMs});pump();});
+   return new Promise(resolve=>{const now=Date.now();queue.push({peer,current,preferred,urgent,defer,admitted,resolve,since:now,deadline:now+waitMs});pump();});
   },
+  wake:pump,
   close(){closed=true;pump();},
  };
 }
