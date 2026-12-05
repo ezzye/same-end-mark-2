@@ -22,7 +22,7 @@ export function voicePeopleLine(state:VoiceState,name:(id:string)=>string):strin
 
 export function createVoiceView(parts:Parts,options:Options){
   const voices=new Map<string,HTMLAudioElement>();
-  let shown=false;
+  let shown:boolean|undefined;
   const blocked=new Set<string>();
   const controls=document.createElement('div');
   controls.id='voice-floating-controls';
@@ -55,7 +55,12 @@ export function createVoiceView(parts:Parts,options:Options){
   parts.leave.onclick=()=>options.leave();
   return {
     /** The button is offered only where talking is possible: in a room, in a browser that has a microphone API. */
-    available(value:boolean){shown=value;parts.talk.hidden=!value;if(!value){parts.leave.hidden=true;parts.bar.hidden=true;inCall=false;controls.hidden=true}},
+    available(value:boolean){
+      if(shown===value)return false;
+      shown=value;parts.talk.hidden=!value;
+      if(!value){parts.leave.hidden=true;parts.bar.hidden=true;inCall=false;controls.hidden=true}
+      return true;
+    },
     render(state:VoiceState){
       if(!shown)return;
       const button=voiceButton(state);

@@ -11,13 +11,15 @@ export function createSocialAudioPreparation(options:{
  const retry=new Map<string,number>();
  function schedule(delay=0){if(closed)return;const due=performance.now()+delay;if(timer!==undefined&&timerDue<=due)return;if(timer!==undefined)clearTimeout(timer);timerDue=due;timer=setTimeout(()=>{timer=undefined;timerDue=Infinity;void pump()},delay)}
  async function pump(){
-  if(closed||active||!options.current()||options.holdRemoteAutomatic?.())return;
+  if(closed||active||!options.current())return;
   if(options.busy()){schedule(1000);return}
   const now=Date.now(),at=performance.now(),policy=options.delivery();
   // A denied large clip must not hide a smaller one that can be admitted now.
   let card:ClipAudioAssetCard|undefined,decision:ReturnType<AdaptiveDeliveryPolicy['decide']>|undefined,earliest=Infinity;
   for(const candidate of options.cards()){
    if(candidate.expiresAtMs<=now||options.has(candidate.clipId)||options.available(candidate.clipId)<=0)continue;
+   // A pending audio card retries on its own timer, outside the live player's callback.
+   if(options.holdRemoteAutomatic?.()){schedule(1000);return}
    const wait=(retry.get(candidate.clipId)??0)-now;if(wait>0){earliest=Math.min(earliest,wait);continue}
    const attempt=policy.decide({kind:'audio',bytes:candidate.audioDescriptor.lengthBytes,local:false,atMs:at});
    if(!attempt.allowed){earliest=Math.min(earliest,Number.isFinite(attempt.retryAtMs)?Math.max(500,attempt.retryAtMs-at):5000);continue}
@@ -30,5 +32,5 @@ export function createSocialAudioPreparation(options:{
   try{await options.download(card.clipId,abort.signal);retry.delete(card.clipId)}catch{retry.set(card.clipId,Date.now()+5000);while(retry.size>128)retry.delete(retry.keys().next().value!)}
   finally{clearTimeout(timeout);if(id!==undefined)policy.settle(id,performance.now(),0);if(active?.abort===abort)active=undefined;try{options.changed()}catch{}schedule(0)}
  }
- return {observe:()=>{const inventory=options.cards().map(c=>[c.clipId,c.signature,c.expiresAtMs,c.audioDescriptor.lengthBytes,options.has(c.clipId),options.available(c.clipId)]);const stamp=JSON.stringify(inventory);if(stamp!==lastInventory){lastInventory=stamp;schedule()}else if(timer===undefined&&!active)schedule()},isPreparing:(id:string)=>active?.id===id,cancel(){active?.abort.abort()},close(){closed=true;active?.abort.abort();if(timer!==undefined)clearTimeout(timer);timer=undefined;timerDue=Infinity}};
+ return {observe:()=>{const inventory=options.cards().map(c=>[c.clipId,c.signature,c.expiresAtMs,c.audioDescriptor.lengthBytes,options.has(c.clipId),options.available(c.clipId)]);const stamp=JSON.stringify([options.holdRemoteAutomatic?.()===true,inventory]);if(stamp!==lastInventory){lastInventory=stamp;schedule()}else if(timer===undefined&&!active)schedule()},isPreparing:(id:string)=>active?.id===id,cancel(){active?.abort.abort()},close(){closed=true;active?.abort.abort();if(timer!==undefined)clearTimeout(timer);timer=undefined;timerDue=Infinity}};
 }

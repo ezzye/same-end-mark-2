@@ -331,11 +331,6 @@ function setPictureDeliveryPriority(state?: StreamViewerSnapshot) {
  livePictureAvailable=available;
  viewer.setAutomaticHeld(holdMedia||holdVideo,'picture');
  keptPage?.deliveryChanged();
- if(highlights.enabled){
-  pictures.refresh();
-  programmePictures.refresh();
-  socialAudioPreparation.observe();
- }
 }
 // Private by default (ADR-127). Until the coordinator says the owner gave the undertakings, nothing in a room offers a
 // way to take posts outside it: no Share, no Send video, no download, no member or post links.
@@ -3282,7 +3277,11 @@ $('transcript-prepare').onclick=()=>{if(role!=='host'||speechReadiness.busy||tra
 
 function renderFeed(){
  renderTimeline();
- voiceView.available(voicePossible&&!!role&&roomProfile===CHAT_ROOM_PROFILE);voiceView.render(voice.state());showFeedKeptNote();
+ const voiceAvailabilityChanged=voiceView.available(voicePossible&&!!role&&roomProfile===CHAT_ROOM_PROFILE);
+ const call=voice.state();
+ // Feed updates can supply new participant names while a call is open.
+ if(voiceAvailabilityChanged||call.phase==='on')voiceView.render(call);
+ showFeedKeptNote();
  appTabs.refreshPeople();
  const ready=[...chatReady].filter(id=>peers.has(id));
  const preparing=config.memberHistory===1&&roomProfile===CHAT_ROOM_PROFILE&&(!memberHistory||!memberHistory.isReady());
