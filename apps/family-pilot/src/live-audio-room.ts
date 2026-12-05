@@ -1,3 +1,4 @@
+import { packAudioHead, verifyCompactAudioHead } from './compact-live-audio-head';
 import {randomKey} from './authority';
 import {createAudioHistoryArchive} from './live-audio-history-archive';
 import {AudioHistoryGone,historyDescriptors,signHistoryGrant,signHistoryUnavailable,validateHistoryQuery,validateHistoryRequest,verifyHistoryGrant,verifyHistoryUnavailable,type HistoryGrant,type HistoryProfile,type HistoryQuery,type HistoryRequest} from './live-audio-history-contract';
@@ -43,6 +44,8 @@ type Options = {
     onDelivery?: (event: PeerDeliveryObservation) => void;
     /** Opt in only when the caller can consume rendition heads. Legacy wire is otherwise unchanged. */
     enableRenditions?: boolean;
+    /** Negotiate an independent transport projection of signed v1 legacy heads. */
+    compactAudioHeads?: boolean;
     /** Pace repeated legacy heads while another live delivery needs the uplink. */
     legacyHeadIntervalMs?: () => number;
     onRenditionHead?: (head: AudioRenditionHead) => void;
@@ -60,6 +63,10 @@ type Options = {
 type AdvertisedLegacyWindow = {epoch:string; sequence:number; expiresAtMs:number; until:number; hashes:string[]};
 type Peer = {
     hello: boolean;
+    compactHeads?: boolean;
+    compactEpoch?: string;
+    compactFallbackAt?: number;
+    compactReceiveDisabled?: boolean;
     headRetries: Map<string, {raw:string; nextAt:number|null}>;
     helloAttempt: number;
     helloRetry?: {nextAt: number | null; generation: number};
@@ -317,6 +324,22 @@ export function createLiveAudioRoom(o: Options) {
         if (state.timer !== undefined) clearTimer(state.timer);
         state.timer = setTimer(() => { state.timer = undefined; if (peers.get(id) === peer) sendRendition(id, profile); }, Math.max(0, due - at));
     };
+    let packedHead: LiveAudioHead | undefined, packedRaw = '';
+    const legacyWire = (h: LiveAudioHead, compact: boolean) => {
+        if (!compact) return JSON.stringify(h);
+        if (packedHead !== h) {
+            const packed = packAudioHead(h);
+            packedHead = h;
+            packedRaw = packed ? JSON.stringify(packed) : '';
+        }
+        return packedRaw || JSON.stringify(h);
+    };
+    const matchesLegacy = (id: string, m: any, raw: string) => {
+        const h = usableLegacy();
+        return !!h && (m.version === 2
+            ? !!o.compactAudioHeads && peers.get(id)?.compactHeads === true && h.state === 'running' && raw === legacyWire(h, true)
+            : same(m, h));
+    };
     // Queue admission is not delivery. Remember only rejected or subsequently expired
     // current heads, and retry via tick without changing the signed payload or source.
     const deferHead = (id: string, raw: string) => {
@@ -324,10 +347,12 @@ export function createLiveAudioRoom(o: Options) {
         let m: any; try { m = JSON.parse(raw); } catch { return; }
         const key = m.type === 'live-audio-rendition-subscribe' ? 'subscribe' : m.type === 'live-audio-head' ? 'legacy' : m.type === 'live-audio-rendition-head' && (m.profile === 'aac96' || m.profile === 'aac48mono') ? m.profile : undefined;
         if (!key) return;
-        const valid = key === 'subscribe' ? !!o.enableRenditions && same(m, subscriptionMessage()) : key === 'legacy' ? !!usableLegacy() && same(m, head) && (needsLegacyMain(id) || !(o.enableRenditions && subscriptions.requested(id).some(profile => currentRendition(profile)))) : !!currentRendition(key as AudioRenditionProfile) && subscriptions.wants(id, key as AudioRenditionProfile) && same(m, currentRendition(key as AudioRenditionProfile));
+        const valid = key === 'subscribe' ? !!o.enableRenditions && same(m, subscriptionMessage()) : key === 'legacy' ? matchesLegacy(id, m, raw) && (needsLegacyMain(id) || !(o.enableRenditions && subscriptions.requested(id).some(profile => currentRendition(profile)))) : !!currentRendition(key as AudioRenditionProfile) && subscriptions.wants(id, key as AudioRenditionProfile) && same(m, currentRendition(key as AudioRenditionProfile));
         if (!valid) return;
         const at = helloClock();
-        p.headRetries.set(key, {raw, nextAt: at === undefined ? null : at + HELLO_RETRY_MS});
+        // A failed compact admission is retried at the existing deadline in v1.
+        const retryRaw = key === 'legacy' && m.version === 2 && head ? legacyWire(head, false) : raw;
+        p.headRetries.set(key, {raw:retryRaw, nextAt: at === undefined ? null : at + HELLO_RETRY_MS});
     };
     const sendSubscription = (id: string) => { const raw = JSON.stringify(subscriptionMessage()); if (!o.send(id, raw)) deferHead(id, raw); };
     const legacyInterval = () => {
@@ -350,14 +375,14 @@ export function createLiveAudioRoom(o: Options) {
             until: at + ADVERTISED_LEGACY_WINDOW_MS, hashes: h.media.map(d => d.infoHash),
         }, ...reply.windows.slice(0, 1)];
     };
-    const sendLegacy = (id: string, h: LiveAudioHead, immediate = false) => {
+    const sendLegacy = (id: string, h: LiveAudioHead, immediate = false, forceFull = false) => {
         const peer = peers.get(id);
         if (!active() || !peer?.hello) return;
         const interval = legacyInterval(), at = interval > 0 ? helloClock() : undefined;
         if (interval > 0) {
             if (at === undefined) return;
             const reply = legacyReply(peer);
-            if (reply.epoch === h.epochId && reply.sequence === h.sequence) return;
+            if (!forceFull && reply.epoch === h.epochId && reply.sequence === h.sequence) return;
             const cadence = at < reply.startUntil && at < reply.demandUntil ? 0
                 : at < reply.demandUntil ? Math.min(interval, ACTIVE_LEGACY_HEAD_INTERVAL_MS) : interval;
             const due = reply.lastAt + cadence;
@@ -376,9 +401,11 @@ export function createLiveAudioRoom(o: Options) {
             reply.epoch = h.epochId;
             reply.sequence = h.sequence;
         } else clearLegacyReply(peer);
-        const raw = JSON.stringify(h), retry = peer.headRetries.get('legacy');
+        const compact = !!o.compactAudioHeads && peer.compactHeads === true && peer.compactEpoch === h.epochId && h.state === 'running' && !forceFull;
+        const raw = legacyWire(h, compact), retry = peer.headRetries.get('legacy');
         if (!o.send(id, raw)) deferHead(id, raw);
         else {
+            if (o.compactAudioHeads) peer.compactEpoch = h.epochId;
             if (at !== undefined) recordLegacyOffer(id, peer, h, at);
             if (peer.headRetries.get('legacy') === retry) peer.headRetries.delete('legacy');
         }
@@ -398,7 +425,7 @@ export function createLiveAudioRoom(o: Options) {
             sendLegacy(id, h, true);
         }
     };
-    const sendHeads = (id: string) => {
+    const sendHeads = (id: string, forceLegacyFull = false) => {
         const peer = peers.get(id);
         if (!active() || !peer?.hello) return;
         if (o.enableRenditions) {
@@ -418,7 +445,7 @@ export function createLiveAudioRoom(o: Options) {
             const h = currentRendition(profile); if (h) { modernSent = true; sendRendition(id, profile); }
         }
         const legacy = usableLegacy();
-        if (legacy && (!modernSent || needsLegacyMain(id))) sendLegacy(id, legacy);
+        if (legacy && (!modernSent || needsLegacyMain(id))) sendLegacy(id, legacy, forceLegacyFull, forceLegacyFull);
     };
     const broadcast = () => { const legacy = usableLegacy(); if (!legacy) return;
         for (const [id, p] of peers) if (p.hello && (needsLegacyMain(id) || !(o.enableRenditions && subscriptions.requested(id).some(profile => currentRendition(profile))))) sendLegacy(id, legacy);
@@ -452,14 +479,19 @@ export function createLiveAudioRoom(o: Options) {
                     throw Error('Audio head rejected: clock');
                 if (head.state !== 'running')
                     throw Error('Audio head rejected: state');
-                if (!same(candidate.map, head.map))
+                const oldMap = head.map;
+                const sameMap = o.compactAudioHeads
+                    ? (Object.keys(oldMap) as (keyof AudioTimebase)[]).every(key => candidate.map[key] === oldMap[key])
+                    : same(candidate.map, oldMap);
+                const sameObject = o.compactAudioHeads ? sameDescriptor : same;
+                if (!sameMap)
                     throw Error('Audio head rejected: mapping');
-                if (!same(candidate.init, head.init))
+                if (!sameObject(candidate.init, head.init))
                     throw Error('Audio head rejected: initialization');
                 const prior = new Map(head.media.map(d => [d.sequence, d]));
                 for (const d of candidate.media) {
                     const old = prior.get(d.sequence);
-                    if (old && !same(old, d))
+                    if (old && !sameObject(old, d))
                         throw Error('Conflicting audio descriptor');
                 }
                 const last = head.media.at(-1)!, next = candidate.media.at(-1)!;
@@ -519,6 +551,7 @@ export function createLiveAudioRoom(o: Options) {
         p.helloRetry = undefined;
         const accepted = send(id, { type: 'live-audio-hello', version: 1 });
         if (!active() || peers.get(id) !== p || p.helloAttempt !== attempt || p.generation !== peerGeneration) return accepted;
+        if (accepted && o.compactAudioHeads && !p.compactReceiveDisabled) send(id, { type: 'live-audio-hello', version: 2 });
         if (!accepted) {
             const time = helloClock();
             if (!active() || peers.get(id) !== p || p.helloAttempt !== attempt || p.generation !== peerGeneration) return accepted;
@@ -551,6 +584,7 @@ export function createLiveAudioRoom(o: Options) {
             return false;
         p.round++;
         p.generation++;
+        p.compactEpoch = undefined;
         subscriptions.reset(id); subscriptions.hello(id); for (const r of Object.values(p.renditionReplies)) if (r) { if (r.timer !== undefined) { clearTimer(r.timer); r.timer = undefined; } r.lastKey = ''; }
         engine.closePeer(id);
         if (!send(id, { type: 'live-audio-reset', version: 1, round: p.round }))
@@ -612,6 +646,8 @@ export function createLiveAudioRoom(o: Options) {
             // Permit the current head to be offered again, retaining per-profile pacing.
             const p = peers.get(id);
             if (p?.hello) {
+                p.compactEpoch = undefined;
+                p.compactReceiveDisabled = false;
                 for (const state of Object.values(p.renditionReplies)) if (state) state.lastKey = '';
                 if (p.legacyReply) p.legacyReply.sequence = -1;
             }
@@ -636,13 +672,13 @@ export function createLiveAudioRoom(o: Options) {
             const m = JSON.parse(raw);
             if (m.type === 'live-audio-history-request' || m.type === 'live-audio-history-grant' || m.type === 'live-audio-history-unavailable') { expireHistory(); return !!peers.get(id)?.hello && (outbound.get(JSON.stringify([id,raw]))??0)>historyNow(); }
             if (m.type === 'live-audio-hello')
-                return exact(m, ['type', 'version']) && m.version === 1;
+                return exact(m, ['type', 'version']) && (m.version === 1 || m.version === 2 && !!o.compactAudioHeads);
             if (m.type === 'live-audio-signal')
                 return !!peers.get(id)?.hello && exact(m, ['type', 'version', 'round', 'signal']) && m.version === 1 && m.round === peers.get(id)?.round;
             if (m.type === 'live-audio-reset' || m.type === 'live-audio-reset-request')
                 return !!peers.get(id)?.hello && (m.type !== 'live-audio-reset-request' || !peers.get(id)?.connected) && exact(m, ['type', 'version', 'round']) && m.version === 1 && m.round === peers.get(id)?.round;
             if (m.type === 'live-audio-head')
-                return !!peers.get(id)?.hello && !!usableLegacy() && (needsLegacyMain(id) || !(o.enableRenditions && subscriptions.requested(id).some(profile => currentRendition(profile)))) && same(m, head);
+                return !!peers.get(id)?.hello && matchesLegacy(id, m, raw) && (needsLegacyMain(id) || !(o.enableRenditions && subscriptions.requested(id).some(profile => currentRendition(profile))));
             if (m.type === 'live-audio-rendition-subscribe')
                 return !!o.enableRenditions && !!peers.get(id)?.hello && same(m, subscriptionMessage());
             if (m.type === 'live-audio-rendition-head') {
@@ -674,6 +710,10 @@ export function createLiveAudioRoom(o: Options) {
                 if (m.type === 'live-audio-history-request' && p.hello) { receiveHistoryRequest(id,m); return true; }
                 if (m.type === 'live-audio-history-grant' && p.hello) { receiveHistoryGrant(id,m); return true; }
                 if (m.type === 'live-audio-history-unavailable' && p.hello) { receiveHistoryUnavailable(id,m); return true; }
+                if (m.type === 'live-audio-hello' && exact(m, ['type', 'version']) && m.version === 2) {
+                    if (o.compactAudioHeads && p.hello) p.compactHeads = true;
+                    return true;
+                }
                 if (m.type === 'live-audio-hello' && exact(m, ['type', 'version']) && m.version === 1) {
                     if (!p.hello) {
                         p.hello = true;
@@ -689,7 +729,18 @@ export function createLiveAudioRoom(o: Options) {
                             notify();
                         } });
                     }
-                    else sendHeads(id);
+                    else {
+                        const downgrade = !!o.compactAudioHeads && p.compactHeads === true;
+                        const at = downgrade && p.compactEpoch && usableLegacy() ? helloClock() : undefined;
+                        const full = at !== undefined && at - (p.compactFallbackAt ?? -Infinity) >= HELLO_RETRY_MS;
+                        if (downgrade) {
+                            p.compactEpoch = undefined;
+                            p.compactHeads = false;
+                            if (p.legacyReply) p.legacyReply.sequence = -1;
+                        }
+                        if (full) p.compactFallbackAt = at;
+                        sendHeads(id, full);
+                    }
                     return true;
                 }
                 if (m.type === 'live-audio-reset-request' && p.hello && o.selfId < id && exact(m, ['type', 'version', 'round']) && m.version === 1 && m.round === p.round) {
@@ -699,6 +750,7 @@ export function createLiveAudioRoom(o: Options) {
                 if (m.type === 'live-audio-reset' && p.hello && o.selfId > id && exact(m, ['type', 'version', 'round']) && m.version === 1 && Number.isSafeInteger(m.round) && m.round > p.round && m.round <= 1000000) {
                     p.round = m.round;
                     p.generation++;
+                    p.compactEpoch = undefined;
                     subscriptions.reset(id); subscriptions.hello(id); for (const r of Object.values(p.renditionReplies)) if (r) { if (r.timer !== undefined) { clearTimer(r.timer); r.timer = undefined; } r.lastKey = ''; }
                     engine.closePeer(id);
                     p.connected = false;
@@ -716,7 +768,20 @@ export function createLiveAudioRoom(o: Options) {
                     // older head after reconnecting; it must not replace local capture
                     // state or invalidate an in-flight publication's generation.
                     if (o.privateKey) return true;
-                    const candidate = verifyAudioHead(m, o.roomId, o.sourceKey, now());
+                    let candidate: LiveAudioHead;
+                    if (m.version === 2) {
+                        if (!o.compactAudioHeads || p.compactReceiveDisabled) return true;
+                        try { candidate = verifyCompactAudioHead(m, o.roomId, o.sourceKey, now()); }
+                        catch {
+                            const at = helloClock();
+                            if (at !== undefined && at - (p.compactFallbackAt ?? -Infinity) >= HELLO_RETRY_MS) {
+                                p.compactFallbackAt = at;
+                                p.compactReceiveDisabled = true;
+                                sendHello(id, p);
+                            }
+                            return true;
+                        }
+                    } else candidate = verifyAudioHead(m, o.roomId, o.sourceKey, now());
                     accept(candidate);
                     return true;
                 }
@@ -875,7 +940,7 @@ export function createLiveAudioRoom(o: Options) {
                 if (retry.nextAt === null) { retry.nextAt = retryTime + HELLO_RETRY_MS; continue; }
                 if (retryTime < retry.nextAt) continue;
                 let m: any; try { m = JSON.parse(retry.raw); } catch { p.headRetries.delete(key); continue; }
-                const valid = key === 'subscribe' ? !!o.enableRenditions && same(m, subscriptionMessage()) : key === 'legacy' ? !!usableLegacy() && same(m, head) && (needsLegacyMain(id) || !(o.enableRenditions && subscriptions.requested(id).some(profile => currentRendition(profile)))) : !!currentRendition(key as AudioRenditionProfile) && subscriptions.wants(id, key as AudioRenditionProfile) && same(m, currentRendition(key as AudioRenditionProfile));
+                const valid = key === 'subscribe' ? !!o.enableRenditions && same(m, subscriptionMessage()) : key === 'legacy' ? matchesLegacy(id, m, retry.raw) && (needsLegacyMain(id) || !(o.enableRenditions && subscriptions.requested(id).some(profile => currentRendition(profile)))) : !!currentRendition(key as AudioRenditionProfile) && subscriptions.wants(id, key as AudioRenditionProfile) && same(m, currentRendition(key as AudioRenditionProfile));
                 if (!p.hello || !valid) { p.headRetries.delete(key); continue; }
                 // Reserve pacing before calling the queue, which can invoke observers.
                 retry.nextAt = retryTime + HELLO_RETRY_MS;
@@ -924,6 +989,6 @@ export function createLiveAudioRoom(o: Options) {
         forgetPeer(id: string) { const p = peers.get(id), prune = !!p?.legacyReply?.windows.length; if (p)
             { historyRate.delete(id);for(const [key,v] of issued)if(v.peer===id)issued.delete(key);for(const [key,v] of receivedGrants)if(v.sourcePeer===id)receivedGrants.delete(key); p.generation++; if (p.headReplyTimer !== undefined) clearTimer(p.headReplyTimer); clearRenditionReplies(p); clearLegacyReply(p); } peers.delete(id); subscriptions.remove(id); engine.closePeer(id); if (prune) refreshRetained(); notify(); },
         close() { if (closed)
-            return; closed = true; generation++; abortFetches(); cancelHistory('Audio room closed');issued.clear();outbound.clear();seenRequests.clear();historyRate.clear();receivedGrants.clear();historyArchive.close(); publisher?.close(); renditionHeads?.close(); subscriptions.close(); head = undefined; recording = undefined; retiredRecordings.clear(); retained.clear(); for (const p of peers.values()) { if (p.headReplyTimer !== undefined) clearTimer(p.headReplyTimer); clearRenditionReplies(p); clearLegacyReply(p); } peers.clear(); engine.close(); notify(); }
+            return; closed = true; generation++; abortFetches(); cancelHistory('Audio room closed');issued.clear();outbound.clear();seenRequests.clear();historyRate.clear();receivedGrants.clear();historyArchive.close(); publisher?.close(); renditionHeads?.close(); subscriptions.close(); head = undefined; packedHead = undefined; packedRaw = ''; recording = undefined; retiredRecordings.clear(); retained.clear(); for (const p of peers.values()) { if (p.headReplyTimer !== undefined) clearTimer(p.headReplyTimer); clearRenditionReplies(p); clearLegacyReply(p); } peers.clear(); engine.close(); notify(); }
     };
 }
