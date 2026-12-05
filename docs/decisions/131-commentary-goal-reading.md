@@ -33,6 +33,10 @@ The Editor does not yet use `confirmed` or `overturned`. Marking a post "Updated
 - **Rulings are rare in the data.** `overturned` fired three times or fewer in the tuning matches. Its behaviour is proved on written passages only.
 - **The data's terms.** Both sets are published for research and education. The weights are fitted to them. Before the reading is switched on in anything commercial, ask the sets' owners or refit on recordings the project may use.
 
+## One real recording, later the same day
+
+The owner supplied a private recording of Spain v England with five marked goals. With a `tiny.en` recogniser in ten-second windows the spoken cue in use found none, the fused goal in use found two, and the new provisional reading found three, with ten other reports in 2 h 47 min that included the studio programmes. Together the two paths found four. The sound cue opened 267 surges, about 1.6 a minute. The [evidence page](../verification/commentary-goal-reading-20261205.md) has the table. This is one match: it does not settle the reasons above, and nothing was tuned on it.
+
 ## Checks
 
 - `checks/football-goal-tension.test.mjs`, on passages written for the check: the families; spoken scorelines; ordinary play reports nothing; a goal is called within about half a minute and confirmed; a save is not confirmed; a goal ruled out is overturned; two goals are two calls; the live reading equals scoring the finished transcript; late, repeated and malformed lines; memory over a long programme; in the fusion it asks for one clip only when switched on and never reports a goal; the setting is off unless the config says true.

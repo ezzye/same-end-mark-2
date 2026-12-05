@@ -62,6 +62,23 @@ Thresholds were taken from this table (provisional at four, confirmed at one) be
 
 A provisional report came a median 30 seconds after the moment and a confirmed one 106 seconds after. "At a shot" means a marked shot or penalty within 20 seconds before to 45 seconds after the report. No `overturned` report fired on the held-out matches.
 
+## One real recording with sound and the app's size of recogniser
+
+Later on 5 December the owner supplied a private recording of Spain v England (2 h 47 min, with the build-up, half-time and the programme after the match) and the elapsed times of its five goals. Only its sound was read, as 16 kHz mono. Speech was recognised with Whisper `tiny.en` in independent ten-second windows, as the app does, though with a different runtime from the app's. The recording, its sound and its words are not in this repository. Five goals are too few to fit or tune anything, and nothing was changed after seeing them.
+
+| Detector | Whole recording, five goals | Other reports | Owner's discovery passage, 25 minutes, four goals | Other reports |
+|---|---|---|---|---|
+| Sound cue alone (`src/audio-excitement.ts`) | a surge at 4 | 262 | a surge at 3 | 40 |
+| Spoken goal cue in use | 0 | 3 | 0 | 1 |
+| Fused goal in use, with the real surges | 2 | 0 | 1 | 0 |
+| New reading, provisional | 3 | 10 | 2 | 0 |
+| New reading, confirmed | 2 | 3 | 2 | 0 |
+| Fused goal in use or new provisional, as the app would run with the setting on | 4 | 10 | 3 | 0 |
+
+- The two paths found different goals. The fused goal found the two with a plain scoreline call and a surge; the new reading found the two the commentators talked through at length. The penalty was found by neither with `tiny.en`. With Whisper `small.en` on the discovery passage the fused goal found the penalty as well, and all four goals were found by one path or the other, with one other confirmed report.
+- **The sound cue fires about 1.6 times a minute on this broadcast.** A surge is opened by the commentator starting to speak over a quiet crowd bed as readily as by the crowd. As a corroborating signal it currently says little. The third goal had no surge of its own because an earlier surge had closed 12 seconds before it.
+- A different measure was tried on this recording and not adopted: the level of the quietest tenth of each second (what is left when the voice pauses) against its median over the previous 90 seconds. A rise of 8 dB held for 6 seconds was at 4 of the 5 goals with 52 other events, against 262. It should be tested on a recording it was not chosen on before it replaces anything.
+
 ## What was tried and set aside
 
 - A single linear weighting of the families: 35% of goals at one other report a match in the three-fold check.
@@ -75,4 +92,4 @@ A provisional report came a median 30 seconds after the moment and a confirmed o
 - The labels mark goals that stood. A goal ruled out is not marked, so `overturned` cannot be scored from them.
 - Some of the "other" reports are replays of an earlier goal and goals shown from other matches. They were not separated.
 - A detector report within the window of a goal counts once for that goal; a second report for the same goal within ninety seconds is not counted against it.
-- The sound cue was exercised only on generated noise, to check that `goal-tension-bench.mjs sound` runs. That is not evidence about sound.
+- `goal-tension-bench.mjs sound` was exercised only on generated noise, to check that it runs. The one real recording above was read by a separate script outside the repository.
