@@ -142,6 +142,18 @@ test('a denied monitor start exposes one explicit retry and discards late starts
  assert.equal(rig.monitors[0].srcObject,null);
 });
 
+test('a rejected monitor stream leaves capture live and the local control unavailable',()=>{
+ const states=[],stream=captured();
+ const handoff=createSharedTabSound({document:Object.assign(new EventTarget(),{hidden:false}),
+  postPlaying:()=>false,setRoomQuiet:()=>{},controlChanged:state=>states.push(state),
+  audioStream:track=>({track}),audio:()=>({set srcObject(_){throw Error('Unsupported local stream')}})});
+ handoff.attach('story',stream);
+ handoff.toggleLocalSound();
+ assert.deepEqual(states,['unavailable']);
+ assert.equal(handoff.monitoring,false);
+ assert.equal(stream.getAudioTracks()[0].readyState,'live');
+});
+
 test('retry success restores programme sound while reading the room',async()=>{
  let calls=0;
  const rig=setup({play:()=>++calls===1 ? Promise.reject(Error('Autoplay blocked')) : Promise.resolve()});

@@ -1007,7 +1007,7 @@ const sharedTabSound=createSharedTabSound({document,postPlaying:()=>{
  }
  if(sharedTabNote){
   sharedTabNote.hidden=state==='hidden';
-  sharedTabNote.textContent=state==='unavailable'?'This browser cannot control shared-tab sound separately on this device.':'Only affects this device. Other people still receive the shared sound.';
+  sharedTabNote.textContent=state==='unavailable'?'Separate tab sound control is unavailable for this share.':'Only affects this device. Other people still receive the shared sound.';
  }
 }});
 sharedTabToggle?.addEventListener('click',()=>sharedTabSound.toggleLocalSound());

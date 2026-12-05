@@ -100,7 +100,10 @@ export function createSharedTabSound(deps: {
         monitor = deps.audio?.() ?? new Audio();
         monitor.muted = true;
         monitor.srcObject = deps.audioStream?.(audio) ?? new MediaStream([audio]);
-      } catch { /* Monitoring is optional when the capture remains available. */ }
+      } catch {
+        // A browser can create the element and still reject its stream.
+        monitor = undefined;
+      }
     }
     capture = {scope, stream, video, audio, suppressed, monitor};
     video.addEventListener('ended', ended);
