@@ -81,13 +81,12 @@ export function publicCommentary(e:CommentaryEntry):boolean {
  // exchange. Its signed source, rather than a sports prose heuristic, is the check.
  if(e.kind==='quote'&&(e.version==='semk2-commentary/4'||e.headline==='From the scene'))return e.evidence.some(p=>p.transcript.text.includes(e.text));
  const body=splitScoreLine(e.text).body;
+ if(/^\s*goal\s*!+\s*$/iu.test(body))return e.evidence.some(p=>/^\s*goal\s*!+\s*$/iu.test(p.quote))&&!e.evidence.some(p=>/\b(?:replay|replayed|earlier|if|would|could|might|no goal|not a goal|disallowed|offside|under review)\b/iu.test(p.transcript.text));
  if(e.kind==='correction')return readableCorrection(body);
  const singleSentence=e.version==='semk2-commentary/4'&&e.profile==='drama';
  // The Editor's own long form: a report that has replaced its held place, or a recap.
  if(e.kind==='recap'&&readableReport(body,e.updated?1:2))return true;
- if(!(singleSentence?readableProgrammeExcerpt(body):readableNarrative(body)))return false;
- if(!/^\s*goal\s*!+\s*$/iu.test(body))return true;
- return e.evidence.some(p=>/^\s*goal\s*!+\s*$/iu.test(p.quote))&&!e.evidence.some(p=>/\b(?:replay|replayed|earlier|if|would|could|might|no goal|not a goal|disallowed|offside|under review)\b/iu.test(p.transcript.text));
+ return singleSentence?readableProgrammeExcerpt(body):readableNarrative(body);
 }
 
 export function commentaryPublishable(entry:CommentaryEntry,state:'current'|'unknown'|'stale', reportingOnly=false):boolean {

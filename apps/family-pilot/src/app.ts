@@ -2227,6 +2227,7 @@ const dramaProfile=()=>programmeListing.profile()==='drama';
 const footballEventProfile=()=>programmeListing.profile()==='football';
 // The sparse page applies to every kind of programme (ADR-130). Only the cues that are about football are football's.
 function footballMoments(){return highlights.enabled&&footballEventProfile()}
+function sparseNonFootballWriting(){return highlights.enabled&&momentWriting()&&!footballEventProfile()}
 const momentWriting=()=>highlights.writing==='moments';
 type ScoreDeliveryCandidate = {
  observation:ScreenScoreObservation; lastOld:number; confirmed:number;
@@ -2826,7 +2827,7 @@ function finishBreakAudio(id:string,reason:'ended'|'error'){
  });
 }
 const hostSharing=createHostSharingState();
-const moments=createClipContextMoments({fusedGoals:footballEventProfile,chanceCues:footballMoments,spokenCues:()=>!dramaProfile()&&(!highlights.enabled||footballEventProfile()||programmeListing.profile()==='boxing'),eventPadding:(start,end)=>dramaProfile()?dramaScreen.padding(start,end):undefined,pacing:highlights.enabled?highlightPacing(highlights,()=>true,{suppressed:programmeAdActive,blocked:programmeAdOverlaps}):{...RICHER_PACING,suppressed:programmeAdActive,blocked:programmeAdOverlaps},retainedFragment:()=>editorClipSource?.retry(),captureEnded:kind=>{if(kind==='video')hostSharing.set(roomId,'stopped');captureEndedKind=kind;renderClips()},captureEarliest,captureAccepted:stream=>{
+const moments=createClipContextMoments({fusedGoals:footballEventProfile,chanceCues:footballMoments,spokenCues:()=>!dramaProfile()&&(!highlights.enabled||footballEventProfile()||programmeListing.profile()==='boxing'),eventPadding:(start,end)=>dramaProfile()?dramaScreen.padding(start,end):undefined,pacing:highlights.enabled?highlightPacing(highlights,()=>true,{suppressed:programmeAdActive,blocked:programmeAdOverlaps}):{...RICHER_PACING,suppressed:programmeAdActive,blocked:programmeAdOverlaps},retainedFragment:()=>editorClipSource?.retry(),retainEditorContext:()=>!!editorClipSource&&sparseNonFootballWriting()&&$<HTMLInputElement>('commentary-opt-in').checked,captureEnded:kind=>{if(kind==='video')hostSharing.set(roomId,'stopped');captureEndedKind=kind;renderClips()},captureEarliest,captureAccepted:stream=>{
  captureEndedKind=undefined;
  hostSharing.set(roomId,'active');
  sharedTabSound.attach('story',stream);
@@ -2943,7 +2944,7 @@ async function startTranscript(source:TranscriptSource){
  if(config.commentary?.editor===1)editorClipSource=createEditorClipSource({
   context:recordingId=>selectionContext(recordingId,()=>current()&&activeRecordingId===recordingId&&!!config.commentary?.available&&$<HTMLInputElement>('commentary-opt-in').checked),
   standing:post=>post.roomId===roomId&&post.sourceKey===sourceKey&&commentary.list().some(entry=>entry.signature===post.signature),
-  includeNotable:()=>highlights.enabled&&momentWriting()&&!footballEventProfile(),
+  sparseNonFootball:sparseNonFootballWriting,
   offer:(event,valid,post)=>(!footballMoments()||event.evidence.some(e=>isFootballMomentCue(e.quote)))&&
     moments.offerEvent(event,valid,highlights.enabled&&!footballEventProfile()&&post.kind==='key-moment'&&post.significance===3),
  });

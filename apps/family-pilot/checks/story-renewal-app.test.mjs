@@ -25,7 +25,7 @@ test('late failed restart after leaving does not mark a replacement session inte
 async function scoreRecovery(){
  const helperStart=source.indexOf('function syncScreenReading(){'),helperEnd=source.indexOf('function showScreenReading(){',helperStart);
  const reset=source.slice(source.indexOf('function resetScoreSelection()'),source.indexOf("$('screen-reading-opt-in').onchange="));
- const profiles=source.match(/^const dramaProfile=.*$/m)?.[0];assert(profiles);
+ const profiles=['dramaProfile','scenePictureProfile'].map(name=>{const line=source.split('\n').find(row=>row.startsWith('const '+name+'='));assert(line);return line}).join('\n');
  const resetPhoto=source.slice(source.indexOf('function resetProgrammeStillContext()'),source.indexOf('function resetListingEditor()'));
  const helper=`let programmeStillContextSince=0;
  const programmeStillCapture={resetContext:()=>calls.push(['discard earlier photo context'])};
@@ -33,7 +33,7 @@ async function scoreRecovery(){
  function programmeEventTick(){calls.push(['evaluate programme events'])}
  let dramaTrack;
  const dramaScreen={sync:track=>{dramaTrack=track;calls.push(['drama',track])}};
- let chosen='football';const programmeListing={active:()=>undefined,profile:()=>chosen};
+ let chosen='football',named=false;const highlights={enabled:true};const programmeListing={active:()=>named?{title:'Concert'}:undefined,profile:()=>chosen};
  screenReading.state=()=>({enabled});
 
  `+profiles+'\n'+source.slice(helperStart,helperEnd)+reset+resetPhoto;
@@ -42,7 +42,7 @@ async function scoreRecovery(){
  const exports=`export {retryStoryRecording};
  export const state=()=>({enabled,restarts,calls,dramaTrack});
  export const setRole=value=>role=value;
- export const profile=value=>{chosen=value;syncScreenReading()};
+ export const profile=(value,hasTitle=false)=>{chosen=value;named=hasTitle;syncScreenReading()};
  export const label=id=>$(id).textContent;
  export const track=value=>screenReadingTrack=value;
  export const active=value=>moments.active=value;
@@ -85,4 +85,11 @@ test('drama discloses local scene selection at both host controls and renews onl
  for(const id of ['entry-score-label','screen-reading-label'])assert.equal(f.label(id),'Read the scoreboard or round number on this device');
  assert.match(f.label('screen-reading-help'),/add a score update to the room/);
  assert.equal(f.state().enabled,true);assert.equal(f.state().dramaTrack,undefined);
+});
+
+test('a named general programme uses scene reading after host consent',async()=>{
+ const f=await scoreRecovery(),track={readyState:'live'};
+ f.track(track);f.profile('general',true);f.toggle(true);
+ assert.equal(f.state().dramaTrack,track);
+ f.toggle(false);assert.equal(f.state().dramaTrack,undefined);
 });

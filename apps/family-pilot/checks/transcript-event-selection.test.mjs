@@ -19,12 +19,12 @@ test('superseded in-flight request retains its slot until settlement, then lates
 test('individually signed positions with inconsistent source offsets are rejected',async()=>{const f=await fixture(),e=f.batch[1].entry;const p=await f.positions.publish('transcript',e.id,{recordingId:f.ctx.recordingId,startMs:13100,endMs:14100,precision:'estimated',uncertaintyMs:200});await assert.rejects(createTranscriptEventSelection().select([f.batch[0],{...f.batch[1],position:p}],f.ctx,pick),/clock/)});
 
 
-async function editorCutFixture(accept = () => true, includeNotable = () => false) {
+async function editorCutFixture(accept = () => true, sparseNonFootball = () => false) {
   const f = await fixture();
   const offers = [];
   let validWindow = true;
   const cutter = createEditorClipSource({
-    includeNotable,
+    sparseNonFootball,
     context: () => f.ctx,
     standing: post => desk.list().includes(post),
     offer: (event, current) => { if (!accept()) return false; offers.push({event, current}); return true; },
@@ -130,4 +130,81 @@ test('two cited windows retain their own bounds across intervening observed spee
   assert.deepEqual([f.offers[0].event.transcriptStartMs,f.offers[0].event.transcriptEndMs],[1000,21800]);
   await f.room.correct(middle.id,'This was earlier in the game.');
   assert.equal(f.offers[0].current(),false);
+});
+
+test('the measured delayed music post selects only its still-retained closing notes', async () => {
+  const f = await editorCutFixture(() => true, () => true);
+  const arrived = 95072, retainedFrom = arrived - 60_000;
+  f.ctx.retained = (id, start, end) => id === f.ctx.recordingId && start >= retainedFrom && end <= arrived;
+  const rows = [];
+  for (const [text, startMs, endMs, windowStart] of [
+    ['Iris invites her brother to the piano to play Home Signal.', 25735, 30235, 25000],
+    ['It is their first time playing it in public.', 30695, 40695, 30695],
+    ['Together in public.', 40695, 42695, 40000],
+    ['The bell rings.', 50695, 53275, 50000],
+    ['They play the closing notes together.', 66715, 69715, 65000],
+  ]) {
+    const entry = await f.room.publish(text, startMs, endMs);
+    const position = await f.positions.publish('transcript',entry.id,{
+      recordingId:f.ctx.recordingId, startMs, endMs, precision:'estimated', uncertaintyMs:1000,
+    });
+    const row = {entry, position, window:{continuity:7,startMs:windowStart,endMs:windowStart+10000,omittedSegments:0}};
+    rows.push(row);
+    f.observe(row);
+  }
+  await f.publish({...f.post, kind:'update', significance:2, headline:'Iris calls her brother to the piano',
+    text:'Iris brings her brother to the piano to play Home Signal. They finish the piece together.',
+    evidence:[rows[0],rows.at(-1)].map(({entry})=>({id:entry.id,revision:entry.revision,quote:entry.text})),
+  });
+  assert.equal(f.offers.length,1);
+  const {event,current}=f.offers[0];
+  assert.deepEqual([event.startMs,event.endMs],[66715,69715]);
+  assert.deepEqual(event.evidence.map(item=>item.id),[rows.at(-1).entry.id]);
+  assert.equal(current(),true);
+  f.cutter.retry();
+  assert.equal(f.offers.length,1);
+  await f.room.correct(rows.at(-1).entry.id,'They have yet to play the closing notes.');
+  assert.equal(current(),false);
+});
+
+test('a sparse non-football excerpt still requires a common continuity and recording clock', async () => {
+  const f = await editorCutFixture(() => true, () => true);
+  const [first, second] = f.batch;
+  f.observe(first);
+  f.observe({...second, window:{...second.window,continuity:8}});
+  await f.publish();
+  assert.equal(f.offers.length,0);
+  f.cutter.clear();
+  f.observe(first);
+  const position = await f.positions.publish('transcript',second.entry.id,{
+    recordingId:f.ctx.recordingId,startMs:13100,endMs:14100,precision:'estimated',uncertaintyMs:200,
+  });
+  f.observe({...second,position});
+  await f.publish();
+  assert.equal(f.offers.length,0);
+});
+
+test('a retained vote outranks the later move to the minutes when both are cited', async () => {
+  const f = await editorCutFixture(() => true, () => true);
+  const arrived = 94254;
+  f.ctx.retained = (_,start,end) => start >= arrived-90_000 && end <= arrived;
+  const entries = [];
+  for (const [text,startMs,endMs] of [
+    ['The Civic Assembly has voted to reopen the footbridge in March.',25750,30490],
+    ['The chair moves to the minutes of the previous meeting.',66750,70490],
+  ]) {
+    const entry = await f.room.publish(text,startMs,endMs);
+    const position = await f.positions.publish('transcript',entry.id,{
+      recordingId:f.ctx.recordingId,startMs,endMs,precision:'estimated',uncertaintyMs:1000,
+    });
+    entries.push(entry);
+    f.observe({entry,position,window:{continuity:7,startMs,endMs,omittedSegments:0}});
+  }
+  await f.publish({...f.post,kind:'update',significance:2,headline:'Assembly votes to reopen footbridge in March',
+    text:'The Civic Assembly votes to reopen the footbridge in March. The chair goes on to the minutes.',
+    evidence:entries.map(entry=>({id:entry.id,revision:entry.revision,quote:entry.text})),
+  });
+  assert.equal(f.offers.length,1);
+  assert.deepEqual(f.offers[0].event.evidence.map(item=>item.id),[entries[0].id]);
+  assert.deepEqual([f.offers[0].event.startMs,f.offers[0].event.endMs],[25750,30490]);
 });

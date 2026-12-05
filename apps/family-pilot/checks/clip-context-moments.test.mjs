@@ -960,3 +960,25 @@ test('outside football the sparse page cuts a sound surge once, keeps to two ord
   assert.equal(h.publications.length,3);
   h.controller.stop();
 });
+
+test('sparse Editor capture can still cut the recorded vote at the measured publication time',async()=>{
+ for(const longer of [false,true]){
+  let recording;
+  const h=harness({retainEditorContext:()=>longer,recordingStarted:r=>recording=r.recordingId,
+   pacing:{baselineMs:600000,openingHoldMs:600000,firstBaselineMs:600000,limit:3,windowMs:900000}});
+  h.controller.start();await tick();await h.fragments(1,47,80000);h.setTime(94254);
+  const vote={kind:'other',recordingId:recording,continuity:7,startMs:25750,endMs:30490,
+   transcriptStartMs:25750,transcriptEndMs:30490,precision:'estimated',uncertaintyMs:1000,
+   evidence:[{transcriptSignature:'vote-proof'}]};
+  assert.equal(h.controller.retainsEvent(recording,24750,31490),longer);
+  assert.equal(h.controller.offerEvent(vote,()=>true),longer);
+  await tick();
+  assert.equal(h.publications.length,longer?1:0);
+  if(longer){
+   const context=h.publications[0][4];
+   assert.ok(context.sourceStartMs<=25750&&context.sourceEndMs>=30490);
+   assert.ok(context.sourceEndMs<66750,'the agenda change stays outside the vote cut');
+  }
+  h.controller.stop();
+ }
+});

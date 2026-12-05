@@ -26,6 +26,7 @@ type Dependencies = Omit<Base,'publish'> & {
   publish:(caption:string, objects:MediaInput[], duration:number, signal:AbortSignal, context?:ClipLocalContext, stillCurrent?:()=>boolean)=>Promise<unknown>;
   captureAccepted?:(stream:MediaStream)=>void;
   retainedFragment?:()=>void;
+  retainEditorContext?:()=>boolean;
   fusedGoals?:()=>boolean;
   /** False when words such as "goal" or "penalty" are not cues, as in a film or drama (ADR-080). Sound and the Editor still cut clips. */
   spokenCues?:()=>boolean;
@@ -59,7 +60,7 @@ type Session = {
   fallback?:ReturnType<typeof createClipMoments>; fallbackRestarts:RoundClock[]; fallbackEndTimer?:ReturnType<typeof setTimeout>; fallbackSourceOffsetMs?:number; nativeVideoFallback?:boolean;
   transitioning:boolean; transitionGeneration:number; baselineRefusal?:'budget'|'missing';
 };
-const LOCAL_LIMIT=6*1024*1024, RING_MS=60000, FRAGMENTS=64, MAX_CUES=2;
+const LOCAL_LIMIT=6*1024*1024, RING_MS=60000, EDITOR_RING_MS=90000, FRAGMENTS=64, MAX_CUES=2;
 const GOAL_PADDING={beforeMs:14_000,afterMs:11_000};
 const GOAL_FOLLOW_UP_PADDING={beforeMs:24_000,afterMs:5_000};
 const SCORE_CHANGE_LEAD_MS=12_000, SCORE_CHANGE_MIN_LEAD_MS=5_000;
@@ -129,7 +130,8 @@ export function createClipContextMoments(deps:Dependencies) {
     r.timer=set(()=>{r.timer=undefined;wake()},Math.max(1,delay));
   }
   function evict(r:Session,additional=0){
-    while(r.ring.length>1 && (retained(r)+additional>LOCAL_LIMIT || r.ring.length>FRAGMENTS+1 || end(r.ring.at(-1)!)-r.ring[1].mediaStartMs>RING_MS)) r.ring.splice(1,1);
+    const ringMs=deps.retainEditorContext?.()?EDITOR_RING_MS:RING_MS;
+    while(r.ring.length>1 && (retained(r)+additional>LOCAL_LIMIT || r.ring.length>FRAGMENTS+1 || end(r.ring.at(-1)!)-r.ring[1].mediaStartMs>ringMs)) r.ring.splice(1,1);
     return retained(r)+additional<=LOCAL_LIMIT;
   }
   function retireRecording(r:Session,reason:'ended'|'error'){
