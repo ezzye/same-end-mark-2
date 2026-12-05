@@ -1,4 +1,4 @@
-import {isFootballChanceCue,isFootballMomentCue} from './moment-speech-hint';
+import {isFootballChanceCue,isFootballChanceSetupOnly,isFootballMomentCue} from './moment-speech-hint';
 import {readableCorrection,readableNarrative} from './public-narrative';
 import {isSharerEditorAdvertising} from './editor-ad-policy';
 import {isGoalEventCue} from './goal-event-cue';
@@ -131,7 +131,14 @@ export function createCommentaryController(){
   const v=generation,a=abort=new AbortController(),requestId=randomKey();
   const limits=c.editor?{frames:EDITOR_LIMITS.excerpts,spanMs:EDITOR_LIMITS.windowMs}:undefined,validateInput=c.editor?validateEditorInput:validateCommentaryInput;
   // The Editor may read earlier, already handled excerpts of this source as context, never from before a correction.
-  const availableAccepted=()=>(c.editor?session.list().filter(t=>!queued.has(t.id)&&t.startMs>correctionFence&&!transcriptNeedsReview(t)&&(!c.editor||!isSharerEditorAdvertising(t.text))&&t.endMs-t.startMs<=MAX_COMMENTARY_WINDOW_MS):accepted).filter(t=>currentSnapshot(c,[t]));
+  const availableAccepted=()=>{
+   const recent=(c.editor?session.list().filter(t=>!queued.has(t.id)&&t.startMs>correctionFence&&!transcriptNeedsReview(t)&&!isSharerEditorAdvertising(t.text)&&t.endMs-t.startMs<=MAX_COMMENTARY_WINDOW_MS):accepted).filter(t=>currentSnapshot(c,[t]));
+   if(c.editor?.momentsOnly?.()!==true||c.editor.profile()!=='football')return recent;
+   const fresh=[...queued.values()];
+   if(!fresh.some(t=>isFootballChanceCue(t.text)))return recent;
+   const opening=Math.min(...fresh.map(t=>t.startMs));
+   return recent.filter(t=>t.endMs>=opening-10_000);
+  };
   let snapshot=editorialWindow(availableAccepted(),[...queued.values()],limits),freshIds=new Set(queued.keys()),prepared=false,snapshotCorrectionEpoch=correctionEpoch;
   const job:{state:'queued'|'inflight'|'retryable'|'completed'|'superseded'}={state:'queued'};
   // Background only: a faulty context supplier fails this attempt before any provider call.
@@ -216,9 +223,12 @@ export function createCommentaryController(){
     let roundUps=true;try{roundUps=desk.roundUps?.()!==false}catch{roundUps=true}
     let notableGapMs=0;try{notableGapMs=Number(desk.notableGapMs?.())||0}catch{notableGapMs=0}
     const decision=momentsOnly&&post.text?momentDecision(post,{profile:desk.profile(),roundUps,revisesPublished:!!target||post.kind==='correction'&&correctsPublished(post,desk.story()),sinceNotableMs:performance.now()-lastNotableAt,notableGapMs}):'send';
-    const heldBack=decision==='hold';
+    const setupOnly=sparseFootball&&post.kind==='key-moment'&&
+     post.evidence.some(e=>isFootballChanceSetupOnly(e.quote))&&
+     !post.evidence.some(e=>isFootballMomentCue(e.quote)&&!isFootballChanceSetupOnly(e.quote));
+    const heldBack=decision==='hold'||setupOnly;
     const retryChance=sparseFootball&&(!post.text||heldBack||thin||verbatim)&&!protectedResult.guarded&&
-     snapshot.some(t=>freshIds.has(t.id)&&!transcriptNeedsReview(t)&&!unsafeEvidence(t)&&isFootballChanceCue(t.text));
+     snapshot.some(t=>freshIds.has(t.id)&&!transcriptNeedsReview(t)&&!unsafeEvidence(t)&&isFootballChanceCue(t.text)&&!isFootballChanceSetupOnly(t.text));
     if(retryChance)faults.unshift(CHANCE_RETRY_NOTE);
     // A source clip is a separate decision from the wording. Keep an exact
     // fresh citation when both drafts judge the same live development significant.

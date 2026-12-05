@@ -147,8 +147,37 @@ test('a fresh near chance omitted by the Editor gets one retry without publishin
   await d.say(recap,16000,20000);await d.until(()=>d.c.heldBack()===1);
   assert.equal(d.bodies.length,3);assert.equal(d.f.host.list().length,1);
   assert.equal(m.isFootballChanceCue('The shot clips the near post.'),true);
+  assert.equal(m.isFootballChanceCue('A clean hit from Patel. It cannons off the upright and the keeper gathers the rebound.'),true);
+  assert.equal(m.isFootballChanceCue('She drives her shot against the post. Back out it comes.'),true);
+  assert.equal(m.isFootballChanceCue('She did not drive her shot against the post.'),false);
+  assert.equal(m.momentSpeechHint('Here is the replay. She drives her shot against the post.',true),undefined);
+  assert.equal(m.momentSpeechHint('Did she hit the post?',true),undefined);
+  assert.equal(m.momentSpeechHint('She drives her shot against the post. Back out it comes.',true),'chance');
+  assert.equal(m.momentSpeechHint('Goal for Marsh Rovers!',true),'goal');
   assert.equal(m.isFootballChanceCue('The shot might hit the far post.'),false);
   assert.equal(m.isFootballChanceCue(recap),false);
+ }finally{d.close()}
+});
+
+test('a staggered chance stays out until the signed outcome arrives',async()=>{
+ const setup='Kerr is through on goal for Harbor City.';
+ const outcome='The shot is saved by Valdez with both hands. Valdez holds on.';
+ const d=await desk((body,n)=>{
+  if(n===1)return result(body,{headline:'Old play'});
+  const evidence=body.transcripts.map(t=>({id:t.id,revision:t.revision,quote:t.text}));
+  const text=n===2?'Kerr gets beyond the defence. There is only the goalkeeper left to beat.':
+   'Valdez keeps Kerr’s effort out. The goalkeeper catches the ball cleanly.';
+  return result(body,{kind:'key-moment',headline:n===2?'Kerr gets clear':'Valdez stops Kerr',significance:3,text,evidence});
+ },{momentsOnly:()=>true,liveText:true,ownWords:true});
+ try{
+  await d.say('Rossi takes the throw-in near the halfway line.',2000,6000);
+  await d.until(()=>d.c.heldBack()===1);
+  await d.say(setup,62000,66000);await d.until(()=>d.c.heldBack()===2);
+  assert.equal(d.f.host.list().length,0);
+  await d.say(outcome,67000,71000);await d.until(()=>d.f.host.list().length===1);
+  assert.deepEqual(d.bodies[2].transcripts.map(t=>t.text),[setup,outcome]);
+  assert.deepEqual(d.f.host.list()[0].evidence.map(e=>e.quote),[setup,outcome]);
+  assert.equal(d.bodies.length,3);
  }finally{d.close()}
 });
 

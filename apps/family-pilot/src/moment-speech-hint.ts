@@ -1,3 +1,4 @@
+import {isFootballChanceOutcome} from '../football-chance-outcome.mjs';
 import {isGoalEventCue} from './goal-event-cue';
 import {isScoreReportCue} from './score-report-cue';
 
@@ -7,9 +8,9 @@ export type SpeechHint='goal'|'score'|'penalty'|'red card'|'final whistle'|'chan
 /** An affirmative chance in live play, rather than pressure, a hypothetical shot or a replay. */
 export function isFootballChanceCue(text:string):boolean{
  if(/\b(?:replay(?:ed|ing)?|looking back|previously|yesterday|last (?:time|night|week|month|season|match|game|year)|back then|\d+ (?:minutes?|days?|years?) ago)\b/iu.test(text))return false;
- return text.split(/[.!?;]+/u).some(clause=>
-  !/\b(?:if|unless|would|might|may|should|perhaps|could|no|not|never|earlier)\b|n['’]t\b/iu.test(clause)&&
-  /\b(?:one[ -]on[ -]one|through on goal|with only (?:the )?(?:keeper|goalkeeper) to beat|off (?:the )?(?:(?:(?:near|far)[ -])?post|crossbar|woodwork)|(?:hits?|strikes?|clips?) (?:the )?(?:(?:(?:near|far)[ -])?post|crossbar|woodwork)|(?:just|inches) (?:wide|over)|(?:great|brilliant|point[ -]blank|superb|fine) save|(?:shot|header|effort|strike) (?:is |was )?(?:saved|blocked)|(?:saved|blocked) (?:the |his |her )?(?:shot|header|effort|strike))\b/iu.test(clause));
+ return isFootballChanceOutcome(text)||(text.match(/[^.!?;]+[.!?;]?/gu)??[]).some(clause=>
+  !/\b(?:if|unless|would|might|may|should|perhaps|could|no|not|never|earlier)\b|n['’]t\b|\?/iu.test(clause)&&
+  /\b(?:one[ -]on[ -]one|through on goal|with only (?:the )?(?:keeper|goalkeeper) to beat)\b/iu.test(clause));
 }
 
 /** A decision or ending the programme is watched for: a penalty given, a player sent off, the final whistle. */
@@ -31,13 +32,19 @@ export function isFootballMomentCue(text:string):boolean{
   !/\b(?:if|maybe|might|could|no|not|never|replay|earlier|last (?:week|season|match|game))\b/iu.test(clause)&&
   (isGoalEventCue(clause)||/^\s*goal\s*$/iu.test(clause)||/\b(?:scores (?:for|to (?:put|give|make))|scores!|fires? (?:it )?into the net)\b/iu.test(clause)));
 }
+/** A run can announce a chance before the same play's result is spoken. */
+export function isFootballChanceSetupOnly(text:string):boolean {
+ return isFootballChanceCue(text)&&!isFootballMomentCue(text.replace(
+  /\b(?:one[ -]on[ -]one|through on goal|with only (?:the )?(?:keeper|goalkeeper) to beat)\b/giu,' '));
+}
+
 export function momentSpeechHint(text:string,sparseFootball=false):SpeechHint|undefined {
  if(sparseFootball){
    for(const clause of text.split(/[.!?;]+/u)){
      const decision=footballDecisionHint(clause);
      if(decision)return decision;
-     if(isFootballChanceCue(clause))return 'chance';
    }
+   if(isFootballChanceCue(text))return 'chance';
    if(isGoalEventCue(text))return 'goal';
    if(isScoreReportCue(text))return 'score';
    return;
