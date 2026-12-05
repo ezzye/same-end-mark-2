@@ -8,7 +8,7 @@ import shipped from '../streaming-config.json' with {type:'json'};
 import {REPORT_LIMITS,REPORT_PLACEHOLDER,anchorQuote,isReportPlaceholder,validateReportContext} from '../report-contract.mjs';
 import {createReportWriter,reportPrompt} from '../report-writer.mjs';
 const {build}=createRequire(process.cwd()+'/package.json')('esbuild');
-const client=await build({stdin:{contents:"export * from './src/transcript-room.ts';export * from './src/authority.ts';export * from './src/commentary-room.ts';export * from './src/commentary-controller.ts';export * from './src/report-desk.ts';export {publicCommentary} from './src/public-narrative.ts';export * from './src/editor-context.ts';export * from './src/break-cue.ts';export * from './src/moment-speech-hint.ts';export * from './src/streaming-config.ts';export {highlightPacing,RICHER_PACING} from './src/clip-policy.ts'",resolveDir:process.cwd()},bundle:true,platform:'node',format:'esm',write:false});
+const client=await build({stdin:{contents:"export * from './src/transcript-room.ts';export * from './src/programme-position.ts';export * from './src/editor-clip-source.ts';export * from './src/authority.ts';export * from './src/commentary-room.ts';export * from './src/commentary-controller.ts';export * from './src/report-desk.ts';export {publicCommentary} from './src/public-narrative.ts';export * from './src/editor-context.ts';export * from './src/break-cue.ts';export * from './src/moment-speech-hint.ts';export * from './src/streaming-config.ts';export {highlightPacing,RICHER_PACING} from './src/clip-policy.ts'",resolveDir:process.cwd()},bundle:true,platform:'node',format:'esm',write:false});
 const m=await import('data:text/javascript;base64,'+Buffer.from(client.outputFiles[0].contents).toString('base64'));
 const edited=change=>{const copy=structuredClone(shipped);change(copy);return copy};
 
@@ -540,4 +540,77 @@ test('a linked significance-two correction reaches the readable feed with its sp
   assert.equal(post.text,correction);
   assert.equal(m.publicCommentary(post),true);
  }finally{d.close()}
+});
+
+test('the measured civic drafts can select a signed source clip while both copied posts stay out of the feed',async()=>{
+ const votes='The Civic Assembly has voted to reopen the Footbridge in March.';
+ const hours='The foot bridge will open only in daytime for its first two weeks.';
+ const headline='Assembly votes to reopen footbridge in March';
+ const drafts=[
+  votes+' For its first two weeks the bridge will open only in daytime.',
+  votes+' For its first two weeks, the footbridge opens in daytime only.',
+ ];
+ const clipOffers=[];
+ let cutter;
+ const d=await desk((body,n)=>n<=2?{
+  ...result(body,{kind:'update',significance:2,headline,text:drafts[n-1]}),
+  evidence:body.transcripts.filter(t=>t.text===votes||t.text===hours).map(t=>({id:t.id,revision:t.revision,quote:t.text})),
+ }:result(body,{kind:'update',significance:2,headline:'Another decision'}),{
+  momentsOnly:()=>true,notableGapMs:()=>300_000,liveText:true,ownWords:true,profile:()=>'general',
+  heldClip:(judgment,snapshot,current)=>cutter.checked(judgment,snapshot,current),
+ });
+ try{
+  const recordingId=Buffer.alloc(32,4).toString('base64url'),positions=m.createProgrammePositions();
+  const base={roomId:'room',sourceKey:d.f.source.publicKey,privateKey:d.f.source.privateKey,current:()=>true,peers:()=>[],send:()=>true,changed:()=>{}};
+  const subject=id=>d.f.transcripts.list().find(entry=>entry.id===id);
+  positions.attach({...base,subject:(_kind,id)=>subject(id)});
+  cutter=m.createEditorClipSource({sparseNonFootball:()=>true,standing:()=>false,
+   context:()=>({...base,recordingId,subject,position:id=>positions.get('transcript',id),
+    retained:(_id,start,end)=>start>=5000&&end<=95000,now:()=>Date.now()}),
+   offer:(event,current)=>{clipOffers.push({event,current});return current()},
+  });
+  for(const [text,startMs,endMs] of [
+   ['The panel has taken its seats, the microphone is ready.',2742,7382],
+   [votes,25742,30502],[hours,36742,40982],
+   ['The chair moves to the minutes of the previous meeting.',66742,70482],
+  ]){
+   const entry=await d.f.transcripts.publish(text,startMs,endMs);
+   const position=await positions.publish('transcript',entry.id,{recordingId,startMs,endMs,precision:'estimated',uncertaintyMs:1000});
+   cutter.observe({entry,position,window:{continuity:1,startMs,endMs,omittedSegments:0}},()=>true);
+  }
+  d.c.observe();
+  await d.until(()=>clipOffers.length===1);
+  assert.equal(d.bodies.length,2);
+  assert.equal(d.f.host.list().length,0,'no copied draft or neutral quote is signed as commentary');
+  assert.ok(clipOffers[0].event.evidence.some(e=>e.quote===votes));
+  assert.ok(clipOffers[0].event.evidence.every(e=>e.quote===votes||e.quote===hours));
+  cutter.retry();
+  assert.equal(clipOffers.length,1);
+  await d.say('The assembly makes another decision about opening the library.',78000,83000);
+  await d.until(()=>d.c.heldBack()===1);
+  assert.equal(clipOffers.length,1,'the shared notable cadence prevents another immediate clip');
+  await d.f.transcripts.correct(clipOffers[0].event.evidence[0].id,'Correction: The vote was postponed.');
+  assert.equal(clipOffers[0].current(),false,'a changed source invalidates any unfinished export');
+ }finally{d.close()}
+});
+
+test('ordinary, quoted, replayed or differently cited copied drafts do not select clips',async()=>{
+ const copied='The chair asks the panel to check the microphone. Everyone waits while it is adjusted.';
+ for(const mode of ['routine','quote','replay','replay-introduction','changed-citation']){
+  let clips=0;
+  const speech=mode==='replay'?'Replay of the earlier decision. '+copied:copied;
+  const d=await desk((body,n)=>{
+   const t=body.transcripts.at(-1),quote=mode==='changed-citation'&&n>1?
+    'Everyone waits while it is adjusted.':speech;
+   return result(body,{kind:mode==='quote'?'quote':'update',significance:mode==='routine'||mode==='quote'?1:2,
+    headline:'The panel waits',text:speech,evidence:[{id:t.id,revision:t.revision,quote}]});
+  },{momentsOnly:()=>true,notableGapMs:()=>300_000,liveText:true,ownWords:true,profile:()=>'general',heldClip:()=>{clips++;return true}});
+  try{
+   if(mode==='replay-introduction')await d.f.transcripts.publish('Here is the replay of the earlier vote.',100,1800);
+   await d.say(speech,2000,6000);
+   await d.until(()=>d.bodies.length===(mode==='routine'||mode==='quote'?1:2)&&d.statuses.at(-1)==='Waiting');
+   assert.equal(clips,0,mode);
+   assert.equal(d.f.host.list().length,0,mode);
+  }finally{d.close()}
+ }
 });

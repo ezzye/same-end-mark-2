@@ -1,30 +1,34 @@
 import type {CommentaryEntry} from './commentary-room';
+import type {EditorPost} from './commentary-contract';
+import type {TranscriptEntry} from './transcript-room';
 import {isDeskVersion} from './desk-version';
 import {eventFromEditorCitations, type EventEvidence, type EventSelectionContext, type TranscriptEvent} from './transcript-event-selection';
 
+export type EditorClipJudgment = Pick<EditorPost, 'kind' | 'significance' | 'headline' | 'evidence'>;
+type ClipProof = Pick<CommentaryEntry, 'kind' | 'significance' | 'headline' | 'evidence'>;
 type Source = {
   context: (recordingId: string) => EventSelectionContext;
   standing: (post: CommentaryEntry) => boolean;
   sparseNonFootball?: () => boolean;
-  offer: (event: TranscriptEvent, current: () => boolean, post: CommentaryEntry) => boolean;
+  offer: (event: TranscriptEvent, current: () => boolean, post: ClipProof) => boolean;
 };
 type Observed = {item: EventEvidence; validWindow: () => boolean};
 
 const headlineWords = (text: string) => new Set((text.toLowerCase().match(/[\p{L}\p{N}]{4,}/gu) ?? [])
   .map(word => word.replace(/(?:ing|ed|es|s)$/u,'')));
 
-/** One capture session. Only the local signing path offers a post. Remember just
- * enough recent speech observations for an Editor reply to arrive after signing. */
+/** One capture session. A local signed post or a checked local judgment can
+ * select media, using only current signed speech and recording positions. */
 export function createEditorClipSource(source: Source) {
   const observed = new Map<string, Observed>();
   type Prepared = {event: TranscriptEvent; current: () => boolean; retained: () => boolean};
-  type Candidate = {post: CommentaryEntry; until: number; prepared?: Prepared[]};
+  type Candidate = {post: ClipProof; current: () => boolean; until: number; prepared?: Prepared[]};
   const pending = new Map<string, Candidate>();
   // Two recent decisions can wait for a position signature or a busy recorder.
   // The capture ring itself checks whether any usable video still exists.
   const waitMs = 30_000;
 
-  function prepare(post: CommentaryEntry): Prepared[] | undefined {
+  function prepare({post,current:stillCurrent}: Candidate): Prepared[] | undefined {
     const cited: Observed[] = [];
     for (const proof of post.evidence) {
       const row = observed.get(proof.transcript.id);
@@ -41,7 +45,7 @@ export function createEditorClipSource(source: Source) {
     const ctx = source.context(recordingId);
     const citations = cited.map((row, i) => ({item:row.item, quote:post.evidence[i].quote}));
     function prepareEvent(event: TranscriptEvent, supporting: Observed[]): Prepared {
-      const current = () => ctx.current() && source.standing(post) && supporting.every(row => {
+      const current = () => ctx.current() && stillCurrent() && supporting.every(row => {
         const {entry, position} = row.item;
         return observed.get(entry.id) === row && row.validWindow() && ctx.subject(entry.id)?.signature === entry.signature &&
           ctx.position(entry.id)?.signature === position.signature && position.expiresAtMs > ctx.now();
@@ -79,19 +83,31 @@ export function createEditorClipSource(source: Source) {
     catch {return excerpts;}
   }
 
-  function retry() {
+  function retry(offering?: string) {
+    let offered = false;
     for (const [id, item] of pending) {
-      if (performance.now() >= item.until || !source.standing(item.post)) {pending.delete(id); continue;}
+      if (performance.now() >= item.until || !item.current()) {pending.delete(id); continue;}
       // Cache validation of signatures. Subsequent fragments recheck the live
       // references and the recorder's capacity without redoing cryptography.
-      try {item.prepared ??= prepare(item.post);}
+      try {item.prepared ??= prepare(item);}
       catch {pending.delete(id); continue;}
       if (!item.prepared) continue;
       const current = item.prepared.filter(option => option.current());
       if (!current.length) {pending.delete(id); continue;}
       const selected = current.find(option => option.retained());
-      if (selected && source.offer(selected.event, selected.current, item.post)) pending.delete(id);
+      if (selected && source.offer(selected.event, selected.current, item.post)) {
+        pending.delete(id);
+        if (offering === id) offered = true;
+      }
     }
+    return offered;
+  }
+
+  function queue(id: string, post: ClipProof, current: () => boolean) {
+    if (pending.has(id)) return false;
+    if (pending.size >= 2) pending.delete(pending.keys().next().value!);
+    pending.set(id, {post, current, until:performance.now()+waitMs});
+    return retry(id) || pending.has(id);
   }
 
   return {
@@ -109,9 +125,20 @@ export function createEditorClipSource(source: Source) {
         ? keyMoment || (post.kind === 'update' && (post.significance ?? 0) >= 2)
         : keyMoment && post.significance === 3;
       if (!selected) return;
-      if (pending.size >= 2) pending.delete(pending.keys().next().value!);
-      pending.set(post.id, {post, until:performance.now()+waitMs});
-      retry();
+      queue(post.id, post, () => source.standing(post));
+    },
+    checked(judgment: EditorClipJudgment, snapshot: readonly TranscriptEntry[], current: () => boolean) {
+      if (!source.sparseNonFootball?.() || !current() || pending.size >= 2 || judgment.significance < 2 ||
+          (judgment.kind !== 'key-moment' && judgment.kind !== 'update')) return false;
+      const evidence: ClipProof['evidence'] = [];
+      for (const citation of judgment.evidence) {
+        const transcript = snapshot.find(entry => entry.id === citation.id && entry.revision === citation.revision);
+        if (!transcript || !transcript.text.includes(citation.quote)) return false;
+        evidence.push({transcript, quote:citation.quote});
+      }
+      if (!evidence.length) return false;
+      const key = 'judgment:' + evidence.map(item => item.transcript.signature).sort().join(':');
+      return queue(key, {...judgment, evidence}, () => source.sparseNonFootball?.() === true && current());
     },
     retry,
     clear() { observed.clear(); pending.clear(); },
