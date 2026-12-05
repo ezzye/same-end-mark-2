@@ -22,22 +22,23 @@ test('a report is told the latest posts; a summary at the break retells the mome
  assert.deepEqual(summaryStory([...firstHalf,half,...secondHalf],'so-far').map(p=>p.headline),['Brennan levels from the spot','Lindqvist sent off, not booked','Okafor wins it late'],'a timed round-up starts after the last summary');
  assert.deepEqual(summaryStory([],'half'),[]);
 });
-test('the summary at the end covers the whole programme, with what half-time already told cut to a sentence each',()=>{
+test('the summary at the end keeps earlier outcomes and the account of what followed',()=>{
  const story=summaryStory([...firstHalf,half,...secondHalf],'full');
  assert.deepEqual(story.map(p=>p.headline),['Okafor hits the post','Lindqvist scores','Brennan levels from the spot','Lindqvist sent off, not booked','Okafor wins it late']);
- assert.equal(story[0].text,'Okafor gets clear down the right and shoots across the goalkeeper.','one sentence for a first-half moment');
- assert.equal(story[1].text,'Marsh Rovers lead.');
+ assert.equal(story[0].text,firstHalf[0].text,'a dependent rebound needs the shot to make sense');
+ assert.equal(story[1].text,'Lindqvist meets a corner at the near post and heads it in.','keep the goal, not the bare lead');
  assert.equal(story[2].text,secondHalf[0].text,'and the full account of what followed');
  const firstChars=story.slice(0,2).reduce((n,p)=>n+p.text.length,0),fullChars=firstHalf.filter(p=>p.kind==='key-moment').reduce((n,p)=>n+p.text.length,0);
- assert.ok(firstChars<fullChars/2,'the first half takes less than half the room it took at half-time');
+ assert.ok(firstChars<fullChars,'the first half loses the repeated state of play');
  // With no earlier summary the whole programme is told in full, and the newest ten moments are the ones kept.
  assert.equal(summaryStory([...firstHalf,...secondHalf],'full')[0].text,firstHalf[0].text);
  const many=Array.from({length:14},(_,i)=>post('key-moment','Moment '+i,'Moment '+i+' happened. More about it.'));
  assert.deepEqual(summaryStory([...many.slice(0,8),half,...many.slice(8)],'full').map(p=>p.headline),['Moment 4','Moment 5','Moment 6','Moment 7','Moment 8','Moment 9','Moment 10','Moment 11','Moment 12','Moment 13']);
+ assert.deepEqual(summaryStory([...many.slice(0,4),half,...many.slice(4)],'full').map(p=>p.headline),many.slice(4).map(p=>p.headline),'a full later window leaves no slots for earlier events');
 });
 test('the timed round-up is a third summary kind: it never says anything has ended, and states a lead but not a result',async()=>{
  assert.deepEqual([...REPORT_SUMMARIES],['half','full','so-far']);
- const base={profile:'football',names:[],story:[],answers:[],asked:[]};
+ const base={profile:'football',names:['Marsh Rovers'],story:[],answers:[],asked:[]};
  assert.equal(validateReportContext({...base,summary:'so-far'}).summary,'so-far');
  assert.match(reportPrompt('football','so-far'),/the programme so far, which is still going on\. Nothing has ended/);
  assert.equal(reportPrompt('general'),reportPrompt('general',undefined));
@@ -52,6 +53,9 @@ test('the timed round-up is a third summary kind: it never says anything has end
  assert.match(lead.out.text,/^Marsh Rovers lead 1–0\. Okafor gets clear/);
  assert.equal(/half-time|full-time/i.test(lead.out.text+lead.out.headline),false);
  assert.equal(JSON.parse(lead.sent.messages[1].content).summary,'so-far');
+ assert.ok(!lead.out.text.includes('Marsh Rovers lead.'),'the explicit score replaces the bare lead');
+ const noOpening=await call('so-far','Marsh Rovers lead by one goal to nil as we pass the half hour.',null);
+ assert.equal(noOpening.out.headline,'Marsh Rovers lead 1–0','the latest excerpt states the current score directly');
  const won=await call('so-far','Marsh Rovers won by one goal to nil the last time these two met.',{ref:'1',team:'Marsh Rovers'});
  assert.equal(won.out.headline,'The story so far','a result is not stated while play goes on');
  assert.equal(/\bwon\b/.test(won.out.text),false);

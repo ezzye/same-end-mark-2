@@ -215,3 +215,56 @@ test('malformed drafts cannot recover a stale, replayed, conditional or denied s
   await assert.rejects(generate({purpose:'editor',transcripts,freshRefs,context}),{code:'COMMENTARY_RESPONSE',safeDetail:'EVIDENCE_SHAPE'});
  }
 });
+
+test('general-programme evidence options resolve to bounded signed text for the source verifier',async()=>{
+ const first='The Civic Assembly has voted to reopen the footbridge in March.';
+ const second='The opening will be limited to daytime for the first two weeks.';
+ const source=first+' '+second;
+ const draft={...post('q2','For its first fortnight, the bridge will only open during the day.','Daytime crossings only'),notes:[]};
+ const requests=[];
+ const run=(body,verdict,log)=>createDeepseekCommentary({apiKey:'fixture',fetchImpl:provider(body,verdict,log)})({
+  purpose:'editor',transcripts:sample(source),freshRefs:[1],context:{...context,profile:'general'},
+ });
+ const accepted=await run(draft,{supported:true},requests);
+ const sent=JSON.parse(requests[0].body.messages[1].content).excerpts[0];
+ assert.equal(sent.text,source);
+ assert.deepEqual(sent.quoteChoices,{q1:first,q2:second});
+ assert.deepEqual(accepted.evidence,[{id:'private-id',revision:0,quote:second}]);
+ const checked=JSON.parse(requests[1].body.messages[1].content);
+ assert.deepEqual(checked.quotations,[second]);
+ assert.deepEqual(checked.fullPassages,[source]);
+ const invalid={...draft,evidence:[{ref:'1',quote:'q3'}]};
+ await assert.rejects(run(invalid,{supported:true},[]),{code:'COMMENTARY_RESPONSE',safeDetail:'UNMATCHED_QUOTE'});
+ await assert.rejects(run(draft,{supported:false},[]),{code:'COMMENTARY_POLICY'});
+});
+
+test('an explicit general-programme correction retains its complete signed wording',async()=>{
+ const source='Correction. The panel did not choose Bell Street Hall for the winter music series. The final vote selected Green Lane Theatre. The opening concert will still be free.';
+ const overlongQuote='Correction. The panel did not choose Bell Street Hall for the winter music series. The final vote selected Green Lane Theatre.';
+ const draft={...post(overlongQuote,source,'Correction'),kind:'correction',notes:[]};
+ const requests=[];
+ const generate=createDeepseekCommentary({apiKey:'fixture',fetchImpl:provider(draft,{supported:true},requests)});
+ const result=await generate({purpose:'editor',transcripts:sample(source),freshRefs:[1],context:{...context,profile:'general'}});
+ assert.equal(result.text,source);
+ assert.equal(result.kind,'correction');
+ assert.equal(result.significance,2);
+ assert.ok(result.evidence[0].quote.length<=120);
+ assert.ok(source.includes(result.evidence[0].quote));
+ assert.equal(JSON.parse(requests[0].body.messages[1].content).excerpts[0].quoteChoices,undefined);
+ assert.equal(requests.length,2,'the full correction is still checked against its exact signed passage');
+});
+
+test('an unsupported significant general-programme draft gets one narrower checked revision',async()=>{
+ const transcripts=sample('The Assembly voted to reopen the bridge in March.');
+ const first=post('q1','The Assembly voted to reopen the bridge in March and to hold a celebration.','Assembly approves a celebration');
+ const revised=post('q1','The Assembly backs a March reopening for the bridge.','Assembly votes to reopen bridge');
+ const replies=[first,{supported:false},revised,{supported:true}], requests=[];
+ const generate=createDeepseekCommentary({apiKey:'fixture',standard:'gist',fetchImpl:async(_url,init)=>{
+  requests.push(JSON.parse(init.body));return envelope(replies.shift(),{prompt_tokens:10,completion_tokens:3});
+ }});
+ const output=await generate({purpose:'editor',transcripts,freshRefs:[1],context:{...context,profile:'general'}});
+ assert.equal(output.text,revised.text);
+ assert.equal(requests.length,4);
+ assert.match(requests[2].messages[0].content,/previous draft added facts outside/);
+ assert.deepEqual(output.usage,{promptTokens:40,completionTokens:12});
+});

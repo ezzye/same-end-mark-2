@@ -53,9 +53,10 @@ import {createOwnerRoomStore,matchesOwnerSigningKey} from './owner-room-store';
 import {createAudioExcitement} from './audio-excitement';
 import {RICHER_PACING,dramaSoundCue,highlightPacing} from './clip-policy';
 import {isFootballMomentCue} from './moment-speech-hint';
-import {coveredByScoreClip,scoreCandidateDue,scoreClipWanted} from './score-candidate-policy';
+import {callMatchesScoreFrames,coveredByScoreClip,scoreCandidateDue,scoreClipWanted,type ScoreClipEvidence} from './score-candidate-policy';
 import {summaryStory} from './summary-story';
 import {feedKeptNote} from './feed-note';
+import {createMomentPictureBudget} from './moment-picture-budget';
 import {breakCueIn,type BreakCue} from './break-cue';
 import {createScoreHighlightDelivery, SCORE_HIGHLIGHT_LIFETIME_MS} from './score-highlight-delivery';
 import type {ScoreChangeReading, ScreenScoreObservation} from './score-change-detector';
@@ -1549,8 +1550,10 @@ async function publishProgrammePhoto(...args:Parameters<typeof programmeStills.p
  directoryCoverPublisher.offer({roomId:card.roomId,capturedAtMs:card.capturedAtMs,bytes:args[0].bytes});
  return card;
 }
+const momentPictureSlot=createMomentPictureBudget(highlights.pictureGapMs);
+const reserveMomentPicture=highlights.enabled?()=>momentPictureSlot(roomId):undefined;
 const programmeStillCapture=createProgrammeStillCapture({pacing:highlights.enabled?momentStillPacing(highlights.pictureGapMs,highlights.routinePictures):RICHER_STILL_PACING,
- publish:publishProgrammePhoto,
+ reservePicture:reserveMomentPicture,publish:publishProgrammePhoto,
  current:()=>matchCurrent()&&storyOwnerCurrent()&&moments.active&&$<HTMLInputElement>('clip-still-opt-in').checked,
  busy:()=>moments.inspect().publishing||clips.busy,
  advertising:programmeAdActive,overlapsAdvertising:programmeAdOverlaps,
@@ -2238,8 +2241,8 @@ type HostProgrammeEvents={
  id:string; startedAt:number; signal:AbortSignal; owner:StoryOwner;
  detector:ReturnType<typeof createProgrammeEventFusion>; queue:ProgrammeEvent[]; sending:boolean;
  scoreCandidates:Map<string,ScoreDeliveryCandidate>; handledScores:Map<string,number>;
- /** When each scoreboard change that was given a clip happened, so the detector's later report of the same goal is not cut twice. */
- scoreClips:number[];
+ /** Score transitions offered to the recorder, indexed by the frames that bracket the change. */
+ scoreClips:ScoreClipEvidence[];
 };
 let hostProgrammeEvents:HostProgrammeEvents|undefined;
 const programmeEventsCurrent=(scope:HostProgrammeEvents)=>scope===hostProgrammeEvents&&!scope.signal.aborted&&storyOwnerCurrent(scope.owner);
@@ -2251,10 +2254,22 @@ function setProgrammeEventSource(source?:TranscriptSource,programmeChanged=false
  const capture:HostProgrammeEvents={
   id:randomKey(),startedAt:source.startedAt,signal:source.signal,owner:storyOwner,queue:[],sending:false,
   scoreCandidates:new Map(),handledScores:new Map(),scoreClips:[],
-  detector:createProgrammeEventFusion({football:footballEventProfile(),onScoringHighlight:(at,span)=>{
+  detector:createProgrammeEventFusion({football:footballEventProfile(),spokenLeadHighlights:footballMoments,onScoringHighlight:(at,span)=>{
    if(!programmeEventsCurrent(capture))return;
    const origin=capture.startedAt;
-   moments.observeScoringCall(origin+at,{startMs:origin+span.startMs,endMs:origin+span.endMs});
+   const callAt=origin+at;
+   if(coveredByScoreClip(capture.scoreClips,callAt))return;
+   if(!moments.observeScoringCall(callAt,{startMs:origin+span.startMs,endMs:origin+span.endMs}))return;
+   // Let the existing recorder combine the board and the fuller spoken cut
+   // when both independently belong to this play.
+   if(!footballMoments()||!matchCurrent())return;
+   const matching=[...capture.scoreCandidates].filter(([,candidate])=>
+    candidate.highlight&&callMatchesScoreFrames(callAt,candidate.lastOld,candidate.highlight.firstChanged));
+   if(matching.length!==1)return;
+   const [key,candidate]=matching[0];
+   capture.scoreCandidates.delete(key);
+   rememberScoreDelivery(capture,key,callAt);
+   offerScreenScore(capture,candidate);
   },onEvent:(event,frames,followUp)=>{
    if(!programmeEventsCurrent(capture))return;
    if(event.kind==='goal'){
@@ -2265,7 +2280,7 @@ function setProgrammeEventSource(source?:TranscriptSource,programmeChanged=false
      rememberScoreDelivery(capture,key,origin+event.atMs);
     }
     if(highlights.enabled)programmeStillCapture.noteMoment();
-    if(!coveredByScoreClip(capture.scoreClips,origin+event.atMs))moments.observeFusedGoal(origin+event.atMs,frames&&score?{
+    if(!coveredByScoreClip(capture.scoreClips,origin+event.atMs,score))moments.observeFusedGoal(origin+event.atMs,frames&&score?{
      score,lastOldMonoMs:origin+frames.lastOldMs,firstChangedMonoMs:origin+frames.firstChangedMs,
     }:undefined,{startMs:origin+event.startMs,endMs:origin+event.endMs},followUp);
    }
@@ -2311,9 +2326,13 @@ function offerScreenScore(capture:HostProgrammeEvents,candidate:ScoreDeliveryCan
  scoreDelivery.start(current,deadline,guard=>publishScreenReading(observation,guard),
   highlight&&scoreClipWanted({sparse:highlights.enabled,hasSpeechTrack:!!source.track,hasHighlight:true}) ? (guard,outcome)=>{
    // Remembered from the offer, not the commit, so a detector report that arrives while the clip is exporting is not cut again.
-   const forget=()=>{const at=capture.scoreClips.indexOf(highlight.firstChanged);if(at>=0)capture.scoreClips.splice(at,1)};
-   const accepted=moments.observeScoreChange(lastOld,highlight.firstChanged,confirmed,guard,highlight.score,outcome?{committed:()=>outcome.committed(),unavailable:()=>{forget();outcome.unavailable()}}:undefined);
-   if(accepted){capture.scoreClips.push(highlight.firstChanged);while(capture.scoreClips.length>16)capture.scoreClips.shift()}
+   let committed=false;
+   const evidence={lastOld,firstChanged:highlight.firstChanged,score:highlight.score,available:()=>committed||guard()};
+   const accepted=moments.observeScoreChange(lastOld,highlight.firstChanged,confirmed,guard,highlight.score,{
+    committed:()=>{committed=true;outcome.committed()},
+    unavailable:()=>outcome.unavailable(),
+   });
+   if(accepted){capture.scoreClips.push(evidence);while(capture.scoreClips.length>16)capture.scoreClips.shift()}
    return accepted;
   } : undefined);
 }
@@ -2383,14 +2402,16 @@ async function loadScreenReader(signal:AbortSignal, parameters?:Record<string,st
  const module=await import(url(OCR_RUNTIME.engine));
  return module.createScreenReadingEngine({worker:url(OCR_RUNTIME.worker),core:url(OCR_RUNTIME.core),lang:url(OCR_RUNTIME.lang)},parameters,{signal});
 }
+// A named music or talk programme can have visual transitions even when dialogue offers no cue.
+const scenePictureProfile=()=>dramaProfile()||(highlights.enabled&&programmeListing.profile()==='general'&&!!programmeListing.active());
 const dramaScreen=createDramaScreen({
  load:signal=>loadScreenReader(signal,{}),
  observe:(scene,current)=>{
-  const sameProgramme=()=>current()&&dramaProfile();
+  const sameProgramme=()=>current()&&scenePictureProfile();
   if(sameProgramme())programmeStillCapture.noteMoment();
   moments.observeScene(scene,sameProgramme);
  },
- status:text=>{const status=$('screen-reading-status');if(dramaProfile()&&status)status.textContent=text},
+ status:text=>{const status=$('screen-reading-status');if(scenePictureProfile()&&status)status.textContent=text},
 });
 const screenReading=createScreenReading({
  grab:grabScoreboardStrip,captureIdentity:()=>screenReadingTrack,relaxedPolling:()=>visualReadingPolicy.relaxed(footballEventProfile(),localSpeechCoversProgramme(),visualScorePending()),scoreCueEnabled,onScreenScore:registerScreenScore,onScoreChange:selectScoreHighlight,
@@ -2408,17 +2429,17 @@ const screenReading=createScreenReading({
  load:loadScreenReader
 });
 function syncScreenReading(){
- const drama=dramaProfile(),read=$<HTMLInputElement>('screen-reading-opt-in').checked;
- const label=drama?'Use picture changes and title cards to find scene clips on this device':'Read the scoreboard or round number on this device';
+ const scenes=scenePictureProfile(),read=$<HTMLInputElement>('screen-reading-opt-in').checked;
+ const label=scenes?'Use picture changes and title cards to find scene clips on this device':'Read the scoreboard or round number on this device';
  $('screen-reading-label').textContent=label;
  const entryLabel=$('entry-score-label');
  if(entryLabel)entryLabel.textContent=label;
  const enabled=role==='host'&&moments.active&&screenReadingTrack?.readyState==='live'&&read;
- $('screen-reading-help').textContent=drama?'This device checks for picture changes and uses a local reader (about 7 MB) to look for centred title cards. These observations can select and label scene clips in the room.':'A local recogniser (about 7 MB) checks the edges of the picture for a score, clock or round number. It can label a goal heard in the commentary or add a score update to the room. With shared sound, commentary and crowd reaction determine clip timing. If the host shares a silent picture, a confirmed score change can suggest a replay. Small or old scoreboards can give misleading readings.';
+ $('screen-reading-help').textContent=scenes?'This device checks for picture changes and uses a local reader (about 7 MB) to look for centred title cards. These observations can select and label scene clips in the room.':'A local recogniser (about 7 MB) checks the edges of the picture for a score, clock or round number. It can label a goal heard in the commentary or add a score update to the room. A confirmed scoreboard change can select a clip when the goal call is unclear. Small or old scoreboards can give misleading readings.';
  const wasReading=screenReading.state().enabled;
- screenReading.enable(!!enabled&&!drama);
- if(wasReading&&drama){$('screen-reading-status').textContent='';$('screen-reading-result').hidden=true;}
- dramaScreen.sync(enabled&&drama?screenReadingTrack:undefined,read,programmeListing.active()?.title);
+ screenReading.enable(!!enabled&&!scenes);
+ if(wasReading&&scenes){$('screen-reading-status').textContent='';$('screen-reading-result').hidden=true;}
+ dramaScreen.sync(enabled&&scenes?screenReadingTrack:undefined,read,programmeListing.active()?.title);
 }
 function showScreenReading(){
  const status=document.getElementById('screen-reading-status'),result=document.getElementById('screen-reading-result'),text=document.getElementById('screen-reading-text');if(!status||!result||!text)return;
@@ -2732,7 +2753,7 @@ const excitement=createAudioExcitement({onEvent:event=>{
  if(dramaProfile()&&!dramaSoundCue(event))return;
  if(transcriptSource)programmeAudioObservation(transcriptSource,{kind:'crowd',startMs:event.startMs,endMs:event.endMs});
  if(programmeAdActive())return;
- programmeStillCapture.noteMoment();
+ if(!footballMoments())programmeStillCapture.noteMoment();
  if(!footballEventProfile())moments.observeExcitement(event.startMs,event.endMs);
  commentaryController.hurry();
 }});
@@ -2805,7 +2826,7 @@ function finishBreakAudio(id:string,reason:'ended'|'error'){
  });
 }
 const hostSharing=createHostSharingState();
-const moments=createClipContextMoments({fusedGoals:footballEventProfile,chanceCues:footballMoments,spokenCues:()=>!dramaProfile(),eventPadding:(start,end)=>dramaProfile()?dramaScreen.padding(start,end):undefined,pacing:highlights.enabled?highlightPacing(highlights,()=>true,{suppressed:programmeAdActive,blocked:programmeAdOverlaps}):{...RICHER_PACING,suppressed:programmeAdActive,blocked:programmeAdOverlaps},retainedFragment:()=>editorClipSource?.retry(),captureEnded:kind=>{if(kind==='video')hostSharing.set(roomId,'stopped');captureEndedKind=kind;renderClips()},captureEarliest,captureAccepted:stream=>{
+const moments=createClipContextMoments({fusedGoals:footballEventProfile,chanceCues:footballMoments,spokenCues:()=>!dramaProfile()&&(!highlights.enabled||footballEventProfile()||programmeListing.profile()==='boxing'),eventPadding:(start,end)=>dramaProfile()?dramaScreen.padding(start,end):undefined,pacing:highlights.enabled?highlightPacing(highlights,()=>true,{suppressed:programmeAdActive,blocked:programmeAdOverlaps}):{...RICHER_PACING,suppressed:programmeAdActive,blocked:programmeAdOverlaps},retainedFragment:()=>editorClipSource?.retry(),captureEnded:kind=>{if(kind==='video')hostSharing.set(roomId,'stopped');captureEndedKind=kind;renderClips()},captureEarliest,captureAccepted:stream=>{
  captureEndedKind=undefined;
  hostSharing.set(roomId,'active');
  sharedTabSound.attach('story',stream);
@@ -2922,7 +2943,9 @@ async function startTranscript(source:TranscriptSource){
  if(config.commentary?.editor===1)editorClipSource=createEditorClipSource({
   context:recordingId=>selectionContext(recordingId,()=>current()&&activeRecordingId===recordingId&&!!config.commentary?.available&&$<HTMLInputElement>('commentary-opt-in').checked),
   standing:post=>post.roomId===roomId&&post.sourceKey===sourceKey&&commentary.list().some(entry=>entry.signature===post.signature),
-  offer:(event,valid)=>(!footballMoments()||event.evidence.some(e=>isFootballMomentCue(e.quote)))&&moments.offerEvent(event,valid),
+  includeNotable:()=>highlights.enabled&&momentWriting()&&!footballEventProfile(),
+  offer:(event,valid,post)=>(!footballMoments()||event.evidence.some(e=>isFootballMomentCue(e.quote)))&&
+    moments.offerEvent(event,valid,highlights.enabled&&!footballEventProfile()&&post.kind==='key-moment'&&post.significance===3),
  });
  const sourceEnded=()=>{if(generation===transcriptGeneration&&session===roomSession){stopTranscript();transcriptStatus('Transcription stopped when the shared source ended.')}};
  source.signal.addEventListener('abort',sourceEnded,{once:true});
@@ -3697,7 +3720,7 @@ async function connectRoom(info:RoomConnectionInfo,newRole:'host'|'viewer',forwa
       selected:()=>programmeStillIdFromReference(memberHistorySelected),
       retained:persistProgrammeStill,canOfferPost:offerPageMedia('photo'),
      });
-     replays.attach({roomId,sourceKey,privateKey:newRole==='host'?sourcePrivate:undefined,current:()=>generation===session&&ws===activeSocket&&activeSocket.readyState===WebSocket.OPEN,peers:()=>[...chatReady].filter(id=>peers.has(id)),isHostPeer:id=>peers.get(id)?.role==='host'&&chatReady.has(id),send:roomMessages.send,card:id=>clips.list().find(c=>c.clipId===id),changed:renderClips});stills.attach({retained:persistSavedStill,canOfferPost:offerPageMedia('image'),cards:()=>clips.list(),roomId,sourceKey,engine:engine!,keepObject:hash=>clips.ownsObject(hash)||audioAssets.ownsObject(hash),privateKey:newRole==='host'?sourcePrivate:undefined,current:()=>generation===session&&ws===activeSocket,peers:()=>[...chatReady].filter(id=>peers.has(id)),send:roomMessages.send,canForward:()=>newRole==='host'||selectedForwarding(),changed:renderClips,card:id=>clips.list().find(c=>c.clipId===id)});matchRoom.attach({roomId,sourceKey,privateKey:newRole==='host'?sourcePrivate:undefined,current:()=>generation===session&&ws===activeSocket,peers:()=>[...chatReady].filter(id=>peers.has(id)),isHostPeer:id=>peers.get(id)?.role==='host'&&chatReady.has(id),send:roomMessages.send,changed:renderTimeline});transcripts.attach({roomId,sourceKey,privateKey:newRole==='host'?sourcePrivate:undefined,current:()=>generation===session&&ws===activeSocket,peers:()=>[...chatReady].filter(id=>peers.has(id)),send:roomMessages.send,changed:renderEditorEvidence});commentary.attach({roomId,sourceKey,privateKey:newRole==='host'?sourcePrivate:undefined,current:()=>generation===session&&ws===activeSocket,peers:()=>[...chatReady].filter(id=>peers.has(id)),send:roomMessages.send,changed:renderEditorEvidence,transcripts:()=>transcripts.list(),transcriptVersion:transcripts.transcriptVersion});clipCaptions.attach({roomId,sourceKey,privateKey:newRole==='host'?sourcePrivate:undefined,current:()=>generation===session&&ws===activeSocket,peers:()=>[...chatReady].filter(id=>peers.has(id)),send:roomMessages.send,changed:renderTimeline,card:id=>clips.card(id)});if(newRole==='host'){clipStillController.attach({current:()=>generation===session&&ws===activeSocket,card:id=>clips.list().find(c=>c.clipId===id),read:clipReader.read,publish:(card,input,signal,current,isExtra)=>stills.publish(card,input,signal,current,isExtra),status:clipStillStatus});aiRequests.attach({url:config.commentary?.url||'/api/commentary',token:info.token,scope:roomId+':'+sourceKey,onPublicLimit:()=>message('The shared daily AI allowance is reached. Video and chat can continue.'),current:()=>generation===session&&ws===activeSocket});clipCaptionController.attach({roomId,sourceKey,privateKey:sourcePrivate!,available:!!config.commentary?.available,current:()=>generation===session&&ws===activeSocket,card:id=>clips.list().find(c=>c.clipId===id),read:clipReader.read,
+     replays.attach({roomId,sourceKey,privateKey:newRole==='host'?sourcePrivate:undefined,current:()=>generation===session&&ws===activeSocket&&activeSocket.readyState===WebSocket.OPEN,peers:()=>[...chatReady].filter(id=>peers.has(id)),isHostPeer:id=>peers.get(id)?.role==='host'&&chatReady.has(id),send:roomMessages.send,card:id=>clips.list().find(c=>c.clipId===id),changed:renderClips});stills.attach({retained:persistSavedStill,canOfferPost:offerPageMedia('image'),cards:()=>clips.list(),roomId,sourceKey,engine:engine!,keepObject:hash=>clips.ownsObject(hash)||audioAssets.ownsObject(hash),privateKey:newRole==='host'?sourcePrivate:undefined,current:()=>generation===session&&ws===activeSocket,peers:()=>[...chatReady].filter(id=>peers.has(id)),send:roomMessages.send,canForward:()=>newRole==='host'||selectedForwarding(),changed:renderClips,card:id=>clips.list().find(c=>c.clipId===id)});matchRoom.attach({roomId,sourceKey,privateKey:newRole==='host'?sourcePrivate:undefined,current:()=>generation===session&&ws===activeSocket,peers:()=>[...chatReady].filter(id=>peers.has(id)),isHostPeer:id=>peers.get(id)?.role==='host'&&chatReady.has(id),send:roomMessages.send,changed:renderTimeline});transcripts.attach({roomId,sourceKey,privateKey:newRole==='host'?sourcePrivate:undefined,current:()=>generation===session&&ws===activeSocket,peers:()=>[...chatReady].filter(id=>peers.has(id)),send:roomMessages.send,changed:renderEditorEvidence});commentary.attach({roomId,sourceKey,privateKey:newRole==='host'?sourcePrivate:undefined,current:()=>generation===session&&ws===activeSocket,peers:()=>[...chatReady].filter(id=>peers.has(id)),send:roomMessages.send,changed:renderEditorEvidence,transcripts:()=>transcripts.list(),transcriptVersion:transcripts.transcriptVersion});clipCaptions.attach({roomId,sourceKey,privateKey:newRole==='host'?sourcePrivate:undefined,current:()=>generation===session&&ws===activeSocket,peers:()=>[...chatReady].filter(id=>peers.has(id)),send:roomMessages.send,changed:renderTimeline,card:id=>clips.card(id)});if(newRole==='host'){clipStillController.attach({reservePicture:reserveMomentPicture,current:()=>generation===session&&ws===activeSocket,card:id=>clips.list().find(c=>c.clipId===id),read:clipReader.read,publish:(card,input,signal,current,isExtra)=>stills.publish(card,input,signal,current,isExtra),status:clipStillStatus});aiRequests.attach({url:config.commentary?.url||'/api/commentary',token:info.token,scope:roomId+':'+sourceKey,onPublicLimit:()=>message('The shared daily AI allowance is reached. Video and chat can continue.'),current:()=>generation===session&&ws===activeSocket});clipCaptionController.attach({roomId,sourceKey,privateKey:sourcePrivate!,available:!!config.commentary?.available,current:()=>generation===session&&ws===activeSocket,card:id=>clips.list().find(c=>c.clipId===id),read:clipReader.read,
      // With the Editor on, the sharer's own clip captions are written in its voice; the notebook's names are background for spelling only.
      request:(body,signal,purpose,current,options)=>{const context=config.commentary?.editor===1?commentaryController.captionContext():undefined;return aiRequests.request(context?{...(body as object),context}:body,signal,purpose,current,options)},publish:clipCaptions.publish,publishRecognition:clipCaptions.publishRecognition,publishPassages:clipCaptions.publishPassages,status:clipCaptionStatus});commentaryController.attach({roomId,sourceKey,token:info.token,request:aiRequests.request,config:{available:!!config.commentary?.available,url:config.commentary?.url||'/api/commentary'},current:()=>generation===session&&ws===activeSocket,active:()=>(transcriptEnabled()&&transcriptActive&&!!transcriptSource)||(!!config?.testMode&&fixtureEditor),publish:(result,snapshot,current,profile)=>commentary.publish(result,snapshot,current,profile),transcripts:()=>transcripts.list(),status:commentaryStatus,
      // The live-desk Editor is used only when this deployment's gateway advertises it; otherwise plain commentary continues.

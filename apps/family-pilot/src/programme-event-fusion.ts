@@ -1,6 +1,7 @@
 import {adCueScore} from '../ad-cues.mjs';
 import {programmeSpeech} from './visual-reading-policy';
 import {isGoalEventCue} from './goal-event-cue';
+import {isScoreReportCue} from './score-report-cue';
 import type {ScoreChangeReading} from './score-change-detector';
 import type {ScreenReading} from './screen-reading';
 
@@ -40,6 +41,7 @@ const ANALYSIS_MS = 90_000;
 const BOARD_PAIR_MS = 17_000;
 const BOARD_GAP_MS = 42_000;
 const GOAL_TEXT_WAIT_MS = 25_000;
+const SAME_CALL_WINDOW_MS = 22_000;
 const AD_WINDOW_MS = 32_000;
 const AD_HOLD_MS = 45_000;
 const LABEL = /^[A-Z0-9]{2,5}$/;
@@ -84,6 +86,31 @@ const scoredAtEnd = /\b(?:scores|has scored|have scored)\s*[!.…]*$/i;
 const teamOrdinalAtEnd = /(?:^|[,!.…]\s*|\band\s+)(?:a|the) (?:second|third|fourth|fifth) for (?:the )?[a-z][a-z' -]{0,35}[.!…]*$/i;
 const attackingPass = /\b(?:through ball|through on goal|one[ -]on[ -]one|(?:plays?|sends?|slips?|feeds?|feeding) (?:it|the ball|him|her) through)\b/i;
 const scoringReaction = /\b(?:what(?:'s| is)? (?:on earth|a finish|a goal)|unbelievable|what a moment|cannot believe|can't believe)\b/i;
+// A live call followed by a current scoreline can select the footage even
+// without crowd sound. The phonetic variant needs the recent spoken baseline
+// as well. Neither path turns recognised words into an observed score.
+const goalCount = '(?:[0-9]|zero|one|two|three|four|five|six|seven|eight|nine)';
+const goalSide = "([a-z][a-z' -]{1,41})";
+const spokenLeadChange = new RegExp(String.raw`^(goal for|gulfo) ${goalSide}[,.!] +\2 now (?:leads?|led|let) ${goalSide} by (${goalCount}) goals? to (${goalCount})[.!]?$`, 'i');
+const levelBaseline = new RegExp(String.raw`(?:^|[.!] +)${goalSide} and ${goalSide} (?:are|were) level at (${goalCount}) goals? each[.!]?$`, 'i');
+function goalNumber(word:string) {
+  return /^\d$/.test(word)?Number(word):['zero','one','two','three','four','five','six','seven','eight','nine'].indexOf(word);
+}
+function spokenLeadHighlight(call:TextCue, earlier:readonly TextCue[]) {
+  if(!isScoreReportCue(call.text))return false;
+  const result=spokenLeadChange.exec(call.text.toLowerCase());
+  if(!result)return false;
+  const [,cue,scoring,opposition,first,second] = result;
+  const home=goalNumber(first), away=goalNumber(second);
+  if(scoring===opposition||home!==away+1)return false;
+  if(cue==='goal for')return true;
+  return earlier.some(previous=>{
+    if(previous.replay||previous.veto||nonCurrent.test(previous.text)||previous.endMs>call.startMs||previous.startMs<call.startMs-60_000)return false;
+    const baseline=levelBaseline.exec(previous.text.toLowerCase());
+    if(!baseline||goalNumber(baseline[3])!==away)return false;
+    return (baseline[1]===scoring&&baseline[2]===opposition) || (baseline[1]===opposition&&baseline[2]===scoring);
+  });
+}
 const otherOrdinal = /\b(?:corners?|bookings?|cards?|fouls?|free[ -]kicks?|throw[ -]ins?|substitut(?:e|es|ion|ions)|saves?|attempts?|shots? on target)\b/i;
 // Whisper can split an action immediately before "goal lead". A following
 // present-tense lead statement must independently confirm the same margin.
@@ -211,6 +238,7 @@ function relatedWords(a:string,b:string) {
 export function createProgrammeEventFusion(options:{
   onEvent:(event:ProgrammeEvent,scoreFrames?:ScoreFrameTimes,followUp?:boolean)=>void;
   onScoringHighlight?:(atMs:number,span:Span)=>void;
+  spokenLeadHighlights?:()=>boolean;
   football?:boolean;
 }) {
   let football=options.football!==false, nowMs=0, lastBoardMs=-Infinity;
@@ -332,14 +360,17 @@ export function createProgrammeEventFusion(options:{
     return closest;
   }
   function reportGoal(atMs:number,span:Span,followUp=false) {
-    if(goalBlocked(atMs)||finishedGoals.some(goal=>Math.abs(atMs-goal)<22_000))return;
-    finishedGoals.push(atMs);
+    if(goalBlocked(atMs)||finishedGoals.some(goal=>goal===atMs))return;
 
-    // The audio decides the event and its full span. Only a single compatible
-    // confirmed scoreboard change can add an observed score to that event.
+    // Prefer a change bracket that contains the call when two scoreboard
+    // increments are close. A second nearby call needs its own bracket.
     const matches=pendingScore.filter(p=>p.strong && p.confirmed.atMs<=nowMs &&
       Math.abs(p.first.atMs-atMs)<=18_000 && !blocked(p.old.atMs,p.confirmed.atMs));
-    const score=matches.length===1 ? matches[0] : undefined;
+    const bracketed=matches.filter(p=>atMs>=p.old.atMs-2_000&&atMs<=p.first.atMs+2_000);
+    const score=bracketed.length===1?bracketed[0]:matches.length===1?matches[0]:undefined;
+    const nearby=finishedGoals.some(goal=>Math.abs(atMs-goal)<SAME_CALL_WINDOW_MS);
+    if(nearby&&(!score||bracketed.length!==1))return;
+    finishedGoals.push(atMs);
     if(!score){emit('goal',atMs,span,['asr','crowd'],undefined,undefined,followUp);return}
     pendingScore=pendingScore.filter(candidate=>candidate!==score);
     emit('goal',atMs,span,['scoreboard','asr','crowd'],score.score,{
@@ -354,6 +385,7 @@ export function createProgrammeEventFusion(options:{
       overlap(boardMs-24_000,boardMs+15_000,t) && !t.replay && !t.veto && !t.music && programmeSpeech(t.text));
     if(!near.length)return false;
     return near.some(t=>t.goal && t.outcome) ||
+      !!options.spokenLeadHighlights?.()&&near.some(t=>!goalBlocked(t.startMs)&&spokenLeadHighlight(t,texts)) ||
       crowds.some(s=>s.endMs<=nowMs && overlap(boardMs-18_000,boardMs+8_000,s));
   }
   function processGoals() {
@@ -404,6 +436,16 @@ export function createProgrammeEventFusion(options:{
       reportGoal(voiced.startMs,{startMs:Math.min(voiced.startMs,surge.startMs),
         endMs:Math.max(...nearby.map(t=>t.endMs),surge.endMs)},voiced.outcome==='extend' && /\binto (?:a|the) (?:[a-z]+|\d+)[- ]goal lead\b/i.test(voiced.text));
     }
+    if(!options.onScoringHighlight||!options.spokenLeadHighlights?.())return;
+    for(const call of narration){
+      if(call.startMs+GOAL_TEXT_WAIT_MS>nowMs ||
+        nowMs-call.endMs>GOAL_TEXT_WAIT_MS+14_000 || goalBlocked(call.startMs) ||
+        finishedGoals.some(goal=>Math.abs(goal-call.startMs)<SAME_CALL_WINDOW_MS) ||
+        scoringHighlights.some(at=>Math.abs(at-call.startMs)<SAME_CALL_WINDOW_MS) ||
+        !spokenLeadHighlight(call,narration))continue;
+      scoringHighlights.push(call.startMs);
+      options.onScoringHighlight(call.startMs,{startMs:call.startMs,endMs:call.endMs});
+    }
   }
   return {
     observe(input:ProgrammeEventInput) {
@@ -428,7 +470,7 @@ export function createProgrammeEventFusion(options:{
       texts=texts.filter(t=>t.endMs>=nowMs-ANALYSIS_MS);
       crowds=crowds.filter(t=>t.endMs>=nowMs-ANALYSIS_MS);
       pendingScore=pendingScore.filter(p=>p.confirmed.atMs>=nowMs-ANALYSIS_MS).slice(-8);
-      finishedGoals=finishedGoals.filter(at=>at>=nowMs-ANALYSIS_MS);
+      finishedGoals=finishedGoals.filter(goal=>goal>=nowMs-ANALYSIS_MS);
       scoringHighlights=scoringHighlights.filter(at=>at>=nowMs-ANALYSIS_MS);
       processAds();
       if(football)processGoals();

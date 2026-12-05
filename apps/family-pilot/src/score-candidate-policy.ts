@@ -7,6 +7,7 @@
 // On the sparse page a confirmed scoreboard change is enough to cut the footage, and it is offered while the
 // recording still holds the moment.
 import {SCORE_HIGHLIGHT_LIFETIME_MS} from './score-highlight-delivery';
+import type {ScoreChangeReading} from './score-change-detector';
 
 /** With a speech stream, recognised words about the goal can arrive this long after it. */
 export const SCORE_SPEECH_WAIT_MS=22_000;
@@ -14,8 +15,7 @@ export const SCORE_SPEECH_WAIT_MS=22_000;
 export const SCORE_QUIET_WAIT_MS=9_000;
 /** A clip must be offered this long before the recording can no longer place the change. */
 export const SCORE_CLIP_MARGIN_MS=4_000;
-/** A goal the detector reports this close to a scoreboard clip is the same goal. */
-export const SCORE_SAME_GOAL_MS=45_000;
+
 
 export type ScoreCandidateTiming={now:number;
   /** When the change was first seen, or when it was confirmed if no frame shows the change itself. */
@@ -38,5 +38,15 @@ export function scoreCandidateDue({now,anchor,speechCanArrive,awaitingAudioGoal,
  * corroborate it, and on the sparse page even when there is. */
 export const scoreClipWanted=({sparse,hasSpeechTrack,hasHighlight}:{sparse:boolean;hasSpeechTrack:boolean;hasHighlight:boolean})=>hasHighlight&&(sparse||!hasSpeechTrack);
 
-/** True when a goal reported at `at` already has its footage from a scoreboard clip. */
-export const coveredByScoreClip=(clips:readonly number[],at:number)=>clips.some(clip=>Math.abs(clip-at)<=SCORE_SAME_GOAL_MS);
+export type ScoreClipEvidence={lastOld:number;firstChanged:number;score:ScoreChangeReading;available?:()=>boolean};
+const scoreFields=['home','away','fromHome','fromAway','toHome','toAway'] as const;
+
+/** Match a verified transition exactly. For speech alone, use the actual
+ * frame bracket with a small offset for the fit between commentary and picture. */
+export function coveredByScoreClip(clips:readonly ScoreClipEvidence[],at:number,score?:ScoreChangeReading){
+  return clips.some(clip=>clip.available?.()!==false && (score ? scoreFields.every(field=>clip.score[field]===score[field]) :
+    callMatchesScoreFrames(at,clip.lastOld,clip.firstChanged)));
+}
+export function callMatchesScoreFrames(at:number,lastOld:number,firstChanged:number){
+  return at>=lastOld-5_000 && at<=firstChanged+2_000;
+}

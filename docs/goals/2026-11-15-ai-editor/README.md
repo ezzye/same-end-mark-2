@@ -56,6 +56,7 @@ The host may opt to search a published programme listing and select one fixture 
 | 5 | Profiles | Football and general built, chosen by the sharer. Optional local scoreboard trial in ADR-062 |
 | 6 | Local retention: stills, sound, more video | **Not started** (session transcript done in Phase 1) |
 | Reports | Longer writing filed behind a held place; the room asks viewers for names | Built and checked in Chrome and against the real provider. [ADR-114](../../decisions/114-reports-written-behind-a-held-place.md). Not yet run on a real match or real phones |
+| Moments and summaries | Sparse editing across profiles, with timed round-ups when no break is announced | [ADR-130](../../decisions/130-the-moments-and-a-call.md). Local signed-desk and provider checks cover the timed fallback, brief recaps, general-programme selection and exact corrections. Longer general evidence can still result in an omitted post. |
 | 7 | Bandwidth and significance-driven delivery | Viewer Save data released in PR #311 and measured on the public site. Fewer routine clips at the source and human experience comparisons remain open. |
 | — | Two-page browser run (Chromium, real provider) | Chrome and WebKit passed the earlier desktop checks. Firefox recovery now has a [dedicated outage test](../../verification/editor-reconnect-20261115.md). |
 | — | Real capture, local speech recognition and delivery to a physical Android phone | The [first production run](../../verification/editor-desk-mac-release-20261115.md) delivered a signed post. The independent reader flagged a team attribution, addressed by PR #305. |
@@ -287,3 +288,9 @@ Programme lookup checks the selected title and episode before passing verified n
 ### 4 December 2026 — Football moments and match summaries
 
 [ADR-130](../../decisions/130-the-moments-and-a-call.md) places the live stream first and keeps goals, major chances and their supported corrections in the football feed. The live desk keeps reading the transcript. The report desk looks for signed speech cues at half-time and full-time, then uses the matching programme’s earlier moments and closing speech. It waits for the coordinator to advertise the new summary context before requesting one. Qualification includes an adversarial review of the provider’s actual output.
+
+### 5 December — sparse Editor qualification
+
+The report desk writes a timed round-up without waiting for another excerpt, can file again after another period with new moments, and replaces an unfinished timed round-up when a break is announced. A single grounded sentence can fill a short recap. At full-time, the earlier story keeps a scorer or other outcome where simply taking the first sentence would lose the event.
+
+General-programme coverage uses compact writing and numbered choices for exact, bounded quotations. The source verifier still checks attribution and context, and can reject or request one narrower draft within the original timeout. Explicit corrections keep their complete signed ruling. In fictional live-provider trials, short music and discussion passages yielded readable posts, routine microphone adjustment yielded none, and a correction linked to the previous venue announcement. A longer music excerpt also exposed excess quotations that kept a post out of the sparse room. See [ADR-130](../../decisions/130-the-moments-and-a-call.md).

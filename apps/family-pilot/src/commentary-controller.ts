@@ -1,5 +1,5 @@
 import {isFootballMomentCue} from './moment-speech-hint';
-import {readableNarrative} from './public-narrative';
+import {readableCorrection,readableNarrative} from './public-narrative';
 import {isSharerEditorAdvertising} from './editor-ad-policy';
 import {isGoalEventCue} from './goal-event-cue';
 import {goalDecisionPending,protectUncertainScore} from './editor-uncertain-score';
@@ -193,11 +193,11 @@ export function createCommentaryController(){
     const latest=desk.story().at(-1);if(latest?.text.trim().endsWith('?')&&post.kind!=='quote'&&post.kind!=='explainer')post.text=dropClosingQuestion(post.text);
     // A developing post is compared with the others, not with the post it replaces.
     const target=!protectedResult.guarded&&r.revises?storyIds.get(r.revises):undefined;
-    const key=firstFresh(),faults=post.text&&!protectedResult.guarded&&!(desk.profile()==='drama'&&post.kind==='quote')?subedit(post,desk.story().filter(p=>p.entryId!==target),notebook.context().people.map(p=>p.name),{liveText:desk.liveText===true}):[];
+    const key=firstFresh(),faults=post.text&&post.kind!=='correction'&&!protectedResult.guarded&&!(desk.profile()==='drama'&&post.kind==='quote')?subedit(post,desk.story().filter(p=>p.entryId!==target),notebook.context().people.map(p=>p.name),{liveText:desk.liveText===true}):[];
     // Even important or guarded results must be readable; a recovered direct goal is safe to report immediately.
     const bareGoal=/^\s*goal\s*!+\s*$/iu.test(post.text);
     const directGoal=bareGoal&&post.evidence.some(e=>/^\s*goal\s*!+\s*$/iu.test(e.quote))&&!snapshot.some(t=>goalDecisionPending(t.text)||/\b(?:replay|replayed|earlier|if|would|could|might|no goal|not a goal)\b/iu.test(t.text));
-    const thin=desk.liveText===true&&!!post.text&&post.kind!=='explainer'&&desk.profile()!=='drama'&&!protectedResult.recoveredGoal&&(!readableNarrative(post.text)||(bareGoal&&!directGoal));
+    const thin=desk.liveText===true&&!!post.text&&post.kind!=='explainer'&&desk.profile()!=='drama'&&!protectedResult.recoveredGoal&&(!(post.kind==='correction'?readableCorrection(post.text):readableNarrative(post.text))||(bareGoal&&!directGoal));
     if(thin)faults.unshift('Write a complete standalone paragraph of at least two substantive sentences, using only supported details; otherwise return no post.');
     // The room reads reporting, not the transcript: copied speech gets one request for the Editor's own words and is never published (ADR-111).
     const verbatim=desk.ownWords===true&&isVerbatimPost(post,snapshot);

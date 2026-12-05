@@ -18,7 +18,7 @@ export const MOMENT_PUBLICATION_WINDOW_MS = 300_000;
 export type ClipPacing = {baselineMs:number; openingHoldMs:number; limit:number; windowMs:number; firstBaselineMs?:number; lowPriorityLimit?:number; suppressed?:()=>boolean; blocked?:(startMs:number,endMs:number)=>boolean;
   /** False: no routine clip at all. A clip is cut only for a moment: a goal, a near thing, a surge in the sound (ADR-130). */
   routine?:boolean;
-  /** True: only a goal or a scoreboard change may use the slots above lowPriorityLimit, so a goal always has room. */
+  /** Reserve the slots above lowPriorityLimit for goals, scoreboard changes and confirmed major programme moments. */
   keepRoomForGoals?:boolean};
 /** The original cadence: a clip at once, then one a minute. Kept as the default for callers that pass no pacing. */
 export const ROUTINE_PACING:ClipPacing = {baselineMs:MOMENT_BASELINE_MS, openingHoldMs:0, limit:MOMENT_PUBLICATION_LIMIT, windowMs:MOMENT_PUBLICATION_WINDOW_MS};

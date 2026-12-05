@@ -27,9 +27,13 @@ test('the reading waits for delayed speech, and waiting for the detector never o
  assert.equal(due(last+20_000,{...hopeful,clipWanted:false}),false,'with no clip at stake the text score still waits for the detector, as before');
  assert.equal(due(NaN),false);
 });
-test('a goal the detector reports after its scoreboard clip is the same goal, and a later goal is not',()=>{
- assert.equal(p.coveredByScoreClip([200_000],200_000+30_000),true);
- assert.equal(p.coveredByScoreClip([200_000],200_000-20_000),true,'the call usually comes before the scoreboard changes');
- assert.equal(p.coveredByScoreClip([200_000],200_000+p.SCORE_SAME_GOAL_MS+1),false);
+test('confirmed frames or the same exact score suppress duplicate footage without discarding a rapid second goal',()=>{
+ const score={home:'GRN',away:'BLU',fromHome:1,fromAway:1,toHome:2,toAway:1};
+ const clips=[{lastOld:195_000,firstChanged:200_000,score}];
+ assert.equal(p.coveredByScoreClip(clips,193_000),true);
+ assert.equal(p.coveredByScoreClip(clips,216_000),false);
+ assert.equal(p.coveredByScoreClip(clips,193_000,{...score,fromHome:2,toAway:2}),false);
+ assert.equal(p.coveredByScoreClip(clips,216_000,score),true);
  assert.equal(p.coveredByScoreClip([],200_000),false);
+ assert.equal(p.coveredByScoreClip([{...clips[0],available:()=>false}],200_000),false,'a refused offer does not claim the play');
 });

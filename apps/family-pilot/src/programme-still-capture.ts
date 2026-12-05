@@ -46,6 +46,7 @@ type TimedFrame={frame:ProgrammeStillFrame; mono:number; wall:number; context?:P
 type Pending=ProgrammeStillImage & {mono:number; wall:number; context?:ProgrammeStillContext; shown:Uint8Array[]; revision:number};
 type Timer=ReturnType<typeof setTimeout>;
 type Dependencies={
+  reservePicture?:import('./moment-picture-budget').ReserveMomentPicture;
   publish:(input:ProgrammeStillInput,signal:AbortSignal,current:()=>boolean)=>Promise<unknown>;
   current:()=>boolean;
   busy:()=>boolean;
@@ -213,11 +214,17 @@ export function createProgrammeStillCapture(deps:Dependencies){
             return !superseded;
           });
         };
-        try{await publish()}
-        catch(error){
-          if(!superseded||!current())throw error;
-          await publish();
-        }
+        const finish=deps.reservePicture?.();
+        if(deps.reservePicture&&!finish)return;
+        let published=false;
+        try{
+          try{await publish()}
+          catch(error){
+            if(!superseded||!current())throw error;
+            await publish();
+          }
+          published=true;
+        }finally{finish?.(published)}
         if(active(r)){
           r.earliestCueAt=Math.max(r.earliestCueAt,mono+pacing.intervalMs);
           r.recent.push(...shown);

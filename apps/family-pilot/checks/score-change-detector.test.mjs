@@ -531,23 +531,21 @@ test('only a committed caption suppresses score text, and a timed-out export can
   }
 });
 
-test('two rapid scores preserve the earlier score before offering the next highlight', async () => {
-  const h = deliveryHarness();
-  let finish;
-  h.start('0–1', {write:async current => {
-    await new Promise(resolve => { finish = resolve; });
-    if (current()) h.posts.push('0–1');
-  }});
-  const first = h.offers[0];
-  h.start('1–1');
-  assert.equal(first.current(), false);
-  assert.equal(h.offers.length, 1);
-  first.committed(); first.unavailable();
-  finish(); await h.tick();
-  assert.deepEqual(h.posts, ['0–1']);
-  assert.equal(h.offers[1].current(), true);
-  h.offers[1].committed(); h.expire(); await h.tick();
-  assert.deepEqual(h.posts, ['0–1']);
+test('rapid distinct scores keep both offers valid until each clip commits or expires', async () => {
+  for(const firstResult of ['committed','unavailable']){
+    const h = deliveryHarness();
+    h.start('0–1');
+    h.start('1–1');
+    const [first,second]=h.offers;
+    assert.equal(first.current(),true);
+    assert.equal(second.current(),true);
+    first[firstResult]();
+    assert.equal(first.current(),false);
+    assert.equal(second.current(),true);
+    second.committed();
+    h.expire(); await h.tick();
+    assert.deepEqual(h.posts,firstResult==='committed'?[]:['0–1']);
+  }
 });
 
 test('retired capture, consent and a newly detected ad fence both late video and score text', async () => {

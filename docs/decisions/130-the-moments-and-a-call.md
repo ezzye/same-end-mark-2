@@ -112,3 +112,17 @@ A physical Pixel 10 Pro XL received the same 200-second football programme four 
 - **One displayed picture per moment across the two signed picture formats** was not examined.
 - **Issue 7** is open, as above.
 - The correction rule matches on shared words between the correction and a standing post. It will sometimes hold a correction that uses none of the earlier post's words.
+
+### Editor qualification follow-up, 5 December 2026
+
+The sparse desk now wakes at the timed threshold even without a new transcript, can write a later round-up when new moments have arrived, and gives a break or ending priority over an unfinished timed round-up. When the same period has already been covered, a late announcement with no new moment confirms the round-up. A grounded single sentence can fill a sparse recap. The final account retains the outcome of previously covered moments and enough context for dependent sentences such as a rebound.
+
+Fictional live DeepSeek trials returned a half-time lead, a chronological full-time result, a timed summary that kept play ongoing, and a one-sentence half-time recap. In general programmes, the Editor can select consequential live music or talk from bounded exact quotations. In controlled trials a brief duet milestone and a civic vote produced readable posts, routine equipment adjustment yielded no post, and an exact venue correction matched the standing report. A longer music fixture still produced an excessive number of quotations in a late trial and was held. This evidence exercises the writer, verifier and local desk checks. It does not include programme listening or physical playback.
+
+### Mac and physical Android qualification, 4–5 December 2026
+
+On the original 200-second clockless fixture, the candidate initially missed the misheard goal even with on-device screen reading enabled. The screen reader returned no validated scores. With the repaired corroboration and screen reading switched off, the Pixel received the goal with a 16-second lead-in and played its sound and moving picture after the sharer stopped. The saved clip shows 1–1 and then 2–1. The Pixel received two clips, two accompanying audio cards and one picture, using 1.21 MB of automatic clip transfers and 6.85 MB of total data-channel payload. Earlier production on this fixture used 1.75 MB and 8.34 MB respectively.
+
+The advancing-clock control exposed two recordings of the first of two goals. The recorder’s completion cleanup discarded a committed score transition before later commentary reached the classifier. Score reservations now distinguish completion from abandonment and preserve the frame bracket for a committed change. Clip-derived and standalone pictures also share one reservation per room, including the time spent signing and publishing a picture. For other programmes a published notable update with signed source excerpts can select the footage.
+
+The earlier 62-second receiver had nearly 20 seconds buffered at second 30. Its slow-delivery estimate kept the startup threshold at 40 seconds, and a missing fragment prevented later verified material from extending the contiguous buffer. Other viewers that started earlier stalled in that trial. A separate end check found a paused player during a picture break. These cases require separate startup, stall, sound and end-state measurements on a matched production and candidate.

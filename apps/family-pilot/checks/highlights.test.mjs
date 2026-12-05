@@ -8,7 +8,7 @@ import shipped from '../streaming-config.json' with {type:'json'};
 import {REPORT_LIMITS,REPORT_PLACEHOLDER,anchorQuote,isReportPlaceholder,validateReportContext} from '../report-contract.mjs';
 import {createReportWriter,reportPrompt} from '../report-writer.mjs';
 const {build}=createRequire(process.cwd()+'/package.json')('esbuild');
-const client=await build({stdin:{contents:"export * from './src/transcript-room.ts';export * from './src/authority.ts';export * from './src/commentary-room.ts';export * from './src/commentary-controller.ts';export * from './src/report-desk.ts';export * from './src/editor-context.ts';export * from './src/break-cue.ts';export * from './src/moment-speech-hint.ts';export * from './src/streaming-config.ts';export {highlightPacing,RICHER_PACING} from './src/clip-policy.ts'",resolveDir:process.cwd()},bundle:true,platform:'node',format:'esm',write:false});
+const client=await build({stdin:{contents:"export * from './src/transcript-room.ts';export * from './src/authority.ts';export * from './src/commentary-room.ts';export * from './src/commentary-controller.ts';export * from './src/report-desk.ts';export {publicCommentary} from './src/public-narrative.ts';export * from './src/editor-context.ts';export * from './src/break-cue.ts';export * from './src/moment-speech-hint.ts';export * from './src/streaming-config.ts';export {highlightPacing,RICHER_PACING} from './src/clip-policy.ts'",resolveDir:process.cwd()},bundle:true,platform:'node',format:'esm',write:false});
 const m=await import('data:text/javascript;base64,'+Buffer.from(client.outputFiles[0].contents).toString('base64'));
 const edited=change=>{const copy=structuredClone(shipped);change(copy);return copy};
 
@@ -384,6 +384,56 @@ test('forty-five minutes with nothing announced gets one timed round-up of the m
  assert.equal(k.requests.length,1);
  k.d.detach();
 });
+test('the timer can start a timed recap without more speech and repeat after a second period with new moments',async()=>{
+ const f=await room();let story=MOMENTS;
+ const k=reports(f,{timing:()=>'breaks',respond:async body=>good(body),moments:()=>story,pacing:{summarySettleMs:0,summaryAfterMs:2_700_000}});
+ try{
+  k.d.enable(true);await speak(f,play(1));k.d.observe();
+  k.tick(2_699_998);k.d.observe(); // Arms a timer without making anything due.
+  k.tick(2); // Advance the desk clock without observing any new transcript.
+  await settle(()=>k.events.filter(e=>e==='fill').length===1);
+  await settle(()=>!k.d.state().busy);
+  story=[{headline:'A late save',text:'Pickford turns a header away.'}];
+  k.tick(2_700_001);k.d.observe();
+  await settle(()=>k.events.filter(e=>e==='fill').length===2);
+  assert.deepEqual(k.requests.map(body=>body.context.summary),['so-far','so-far']);
+  assert.deepEqual(k.requests[1].context.story,story);
+  await settle(()=>!k.d.state().busy);
+  k.tick(15_000);await speak(f,["There's the final whistle!"],1);k.d.observe();
+  assert.deepEqual(k.d.state().summarised.sort(),['full','half']);
+  assert.equal(k.requests.length,2);
+ }finally{k.d.detach()}
+});
+test('a break arriving during a timed write replaces its held place without a duplicate recap',async()=>{
+ const f=await room();let finishTimed;
+ const waiting=new Promise(resolve=>{finishTimed=resolve});
+ const k=reports(f,{timing:()=>'breaks',pacing:{summarySettleMs:0,summaryAfterMs:2_700_000},
+  respond:async body=>{if(body.context.summary==='so-far')await waiting;return good(body)}});
+ try{
+  k.d.enable(true);await speak(f,play(1));k.d.observe();
+  k.tick(2_700_001);k.d.observe();
+  await settle(()=>k.requests.length===1);
+  await speak(f,["It's half-time. Spain lead from a corner."],1);k.d.observe();
+  finishTimed();
+  await settle(()=>k.events.filter(e=>e==='fill').length===1);
+  assert.deepEqual(k.requests.map(body=>body.context.summary),['so-far','half']);
+  assert.deepEqual(k.events,['hold','request','abandon','hold','request','fill']);
+  assert.equal(f.host.list().filter(entry=>!entry.withdrawn).length,1);
+ }finally{k.d.detach();finishTimed()}
+});
+test('a grounded single sentence fills a summary and remains publicly readable',async()=>{
+ const f=await room(),text='Pickford tips the header over the bar.';
+ const k=reports(f,{timing:()=>'breaks',respond:async body=>{
+  const reply=good(body);reply.result.text=text;return reply;
+ }});
+ try{
+  k.d.enable(true);await speak(f,["It's half-time."]);k.d.observe();
+  await settle(()=>k.events.includes('fill'));
+  const post=f.host.list().at(-1);
+  assert.equal(post.text,text);
+  assert.equal(m.publicCommentary(post),true);
+ }finally{k.d.detach()}
+});
 test('a timed round-up waits for something to round up, an announced break replaces a pending one, and the end is still summarised when more has happened',async()=>{
  // Nothing posted: no round-up, and the check comes round again later.
  const f=await room();let story=[];
@@ -472,4 +522,22 @@ test('outside football the desk sends its own key moments and a notable developm
  assert.equal(m.correctsPublished({headline:'Penalty overturned',text:'The penalty to Spain is cancelled.'},[{headline:'Penalty to Spain',text:'Rossi is brought down.'}]),true);
  assert.equal(m.correctsPublished({headline:'Attendance corrected',text:'The crowd is forty-one thousand.'},[{headline:'Penalty to Spain',text:'Rossi is brought down.'}]),false);
  assert.equal(m.correctsPublished({headline:'Penalty overturned',text:'The penalty is cancelled.'},[]),false,'nothing told, nothing to correct');
+});
+
+test('a linked significance-two correction reaches the readable feed with its spoken label and whole ruling',async()=>{
+ const correction='Correction. The panel did not choose Bell Street Hall for the winter music series. The final vote selected Green Lane Theatre. The opening concert will still be free.';
+ const quote='Correction. The panel did not choose Bell Street Hall for the winter music series.';
+ const d=await desk((body,n)=>n===1?
+  result(body,{kind:'key-moment',headline:'Bell Street Hall gets the series',significance:3,text:'Bell Street Hall will host the winter music series. The panel has made its venue choice.'}):
+  result(body,{kind:'correction',headline:'Correction',significance:2,text:correction,evidence:[{id:fresh(body).id,revision:0,quote}]}),
+  {momentsOnly:()=>true,liveText:true,ownWords:true,profile:()=>'general'});
+ try{
+  await d.say('The panel has selected Bell Street Hall for the winter music series.',2000,6000);
+  await d.until(()=>d.f.host.list().length===1);
+  await d.say(correction,8000,12000);await d.until(()=>d.f.host.list().length===2);
+  const post=d.f.host.list().at(-1);
+  assert.equal(d.bodies.length,2,'the desk never asks the provider to rewrite exact correction wording');
+  assert.equal(post.text,correction);
+  assert.equal(m.publicCommentary(post),true);
+ }finally{d.close()}
 });

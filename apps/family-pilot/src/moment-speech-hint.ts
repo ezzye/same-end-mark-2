@@ -12,13 +12,17 @@ export function isFootballChanceCue(text:string):boolean{
 }
 
 /** A decision or ending the programme is watched for: a penalty given, a player sent off, the final whistle. */
+function footballDecisionHint(clause:string):SpeechHint|undefined{
+ if(/\b(?:if|maybe|might|could|would|should|no|not|never|replay|earlier|last (?:week|season|match|game)|appeals? for|wants? a|claims? for|shouts? for)\b/iu.test(clause)||/n['’]t\b|\b(?:looking back|during the replay|last time|last night|back then)\b/iu.test(clause))return;
+ if(/\bfinal\s+whistle\b/iu.test(clause)){
+   if(/\b(?:after|before|following|since|until|awaiting|waiting for|ahead of)\s+(?:the\s+)?final\s+whistle\b/iu.test(clause))return;
+   return 'final whistle';
+ }
+ if(/\b(?:red\s+card|second\s+yellow|sent\s+off|sending[- ]off|sends?\s+(?:him|her|them)\s+off|(?:is|has been|gets?|been)\s+dismissed|(?:shown|shows|given)\s+(?:a\s+)?(?:straight\s+)?red|down\s+to\s+ten(?:\s+men)?)\b/iu.test(clause))return 'red card';
+ if(/\b(?:referee|ref)\b[^.!?]{0,35}\bpoints?\s+to\s+(?:the\s+)?(?:penalty\s+)?spot\b/iu.test(clause)||/\b(?:penalty\s+(?:to|for|given|awarded|it\s+is)|(?:it(?:'|’)?s|that(?:'|’)?s|it\s+is|that\s+is|gives?|given|awards?|awarded|wins?|won|concedes?|conceded)\s+(?:a\s+|the\s+)?penalty|scores?\s+(?:from\s+)?the\s+penalty|(?:converts?|misses?|saves?|saved)\s+(?:the\s+|a\s+)?penalty|penalty\s+(?:is\s+)?(?:saved|missed|scored|converted|overturned|rescinded))\b/iu.test(clause))return 'penalty';
+}
 export function isFootballDecisionCue(text:string):boolean{
- return text.split(/[.!?;]+/u).some(clause=>
-  !/\b(?:if|maybe|might|could|would|should|no|not|never|n(?:'|’)t|replay|earlier|last (?:week|season|match|game)|appeals? for|wants? a|claims? for|shouts? for)\b/iu.test(clause)&&
-  (/\bfinal\s+whistle\b/iu.test(clause)||
-   /\b(?:red\s+card|second\s+yellow|sent\s+off|sending[- ]off|sends?\s+(?:him|her|them)\s+off|(?:is|has been|gets?|been)\s+dismissed|(?:shown|shows|given)\s+(?:a\s+)?(?:straight\s+)?red|down\s+to\s+ten(?:\s+men)?)\b/iu.test(clause)||
-   /\b(?:referee|ref)\b[^.!?]{0,35}\bpoints?\s+to\s+(?:the\s+)?(?:penalty\s+)?spot\b/iu.test(clause)||
-   /\b(?:penalty\s+(?:to|for|given|awarded|it\s+is)|(?:it(?:'|’)?s|that(?:'|’)?s|it\s+is|that\s+is|gives?|given|awards?|awarded|wins?|won|concedes?|conceded)\s+(?:a\s+|the\s+)?penalty|scores?\s+(?:from\s+)?the\s+penalty|(?:converts?|misses?|saves?|saved)\s+(?:the\s+|a\s+)?penalty|penalty\s+(?:is\s+)?(?:saved|missed|scored|converted|overturned|rescinded))\b/iu.test(clause)));
+ return text.split(/[.!?;]+/u).some(clause=>footballDecisionHint(clause)!==undefined);
 }
 
 export function isFootballMomentCue(text:string):boolean{
@@ -26,7 +30,17 @@ export function isFootballMomentCue(text:string):boolean{
   !/\b(?:if|maybe|might|could|no|not|never|replay|earlier|last (?:week|season|match|game))\b/iu.test(clause)&&
   (isGoalEventCue(clause)||/^\s*goal\s*$/iu.test(clause)||/\b(?:scores (?:for|to (?:put|give|make))|scores!|fires? (?:it )?into the net)\b/iu.test(clause)));
 }
-export function momentSpeechHint(text:string):SpeechHint|undefined {
+export function momentSpeechHint(text:string,sparseFootball=false):SpeechHint|undefined {
+ if(sparseFootball){
+   for(const clause of text.split(/[.!?;]+/u)){
+     const decision=footballDecisionHint(clause);
+     if(decision)return decision;
+     if(isFootballChanceCue(clause))return 'chance';
+   }
+   if(isGoalEventCue(text))return 'goal';
+   if(isScoreReportCue(text))return 'score';
+   return;
+ }
  if(/\bfinal\s+whistle\b/i.test(text))return 'final whistle';
  if(/\bred\s+card\b/i.test(text))return 'red card';
  // The penalty area, box, arc and spot are locations. Their mention alone is

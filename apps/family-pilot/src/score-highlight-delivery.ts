@@ -8,14 +8,14 @@ export function createScoreHighlightDelivery(
   cancel = (timer: ReturnType<typeof setTimeout>) => clearTimeout(timer),
 ) {
   let generation = 0;
-  let pending: { fallback(): void; clear(): void } | undefined;
+  const pending = new Set<{ clear(): void }>();
   let writing: Promise<void> | undefined;
 
   return {
     reset() {
       generation++;
-      pending?.clear();
-      pending = undefined;
+      for(const attempt of pending)attempt.clear();
+      pending.clear();
       writing = undefined;
     },
     start(current: () => boolean, videoDeadline: number, sendText: (current: () => boolean) => void | Promise<void>,
@@ -23,14 +23,12 @@ export function createScoreHighlightDelivery(
       const id = generation;
       const eligible = () => id === generation && current();
       if (!eligible()) return;
-      // A second change can arrive while the previous clip is exporting. Give
-      // the first reading its own post, then give the new clip its turn.
-      pending?.fallback();
+      // Each score keeps its own deadline while other clips are exporting.
       let timer: ReturnType<typeof setTimeout> | undefined;
       const attempt = {
         clear() { if (timer !== undefined) cancel(timer); },
         fallback() {
-          if (pending !== attempt) return;
+          if (!pending.has(attempt)) return;
           close();
           // Preserve the order of scoreboard readings when a signer is busy.
           const write = async () => { if (eligible()) await sendText(eligible); };
@@ -40,21 +38,21 @@ export function createScoreHighlightDelivery(
         },
       };
       function close() {
-        if (pending === attempt) { attempt.clear(); pending = undefined; }
+        if (pending.delete(attempt)) attempt.clear();
       }
-      pending = attempt;
+      pending.add(attempt);
       const remaining = videoDeadline - now();
       if (!offer || remaining <= 0) { attempt.fallback(); return; }
       timer = schedule(attempt.fallback, remaining);
-      const videoCurrent = () => pending === attempt && eligible() && now() < videoDeadline;
+      const videoCurrent = () => pending.has(attempt) && eligible() && now() < videoDeadline;
       const offerVideo = () => {
         if (!videoCurrent()) { attempt.fallback(); return; }
         try {
           if (!offer(videoCurrent, { committed: close, unavailable: attempt.fallback })) attempt.fallback();
         } catch { attempt.fallback(); }
       };
-      // A rapid second highlight must not reach the feed before the earlier
-      // score that it just displaced. Recheck its original deadline after signing.
+      // Finish an already-started text fallback before offering a clip.
+      // The clip still uses its original deadline.
       if (writing) void writing.then(offerVideo);
       else offerVideo();
     },

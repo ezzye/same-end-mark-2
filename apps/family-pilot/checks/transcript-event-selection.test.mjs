@@ -19,11 +19,12 @@ test('superseded in-flight request retains its slot until settlement, then lates
 test('individually signed positions with inconsistent source offsets are rejected',async()=>{const f=await fixture(),e=f.batch[1].entry;const p=await f.positions.publish('transcript',e.id,{recordingId:f.ctx.recordingId,startMs:13100,endMs:14100,precision:'estimated',uncertaintyMs:200});await assert.rejects(createTranscriptEventSelection().select([f.batch[0],{...f.batch[1],position:p}],f.ctx,pick),/clock/)});
 
 
-async function editorCutFixture(accept = () => true) {
+async function editorCutFixture(accept = () => true, includeNotable = () => false) {
   const f = await fixture();
   const offers = [];
   let validWindow = true;
   const cutter = createEditorClipSource({
+    includeNotable,
     context: () => f.ctx,
     standing: post => desk.list().includes(post),
     offer: (event, current) => { if (!accept()) return false; offers.push({event, current}); return true; },
@@ -70,6 +71,14 @@ test('only a standing highest-significance key moment triggers the editor cut', 
   assert.equal(f.offers.length, 1);
   f.invalidate();
   assert.equal(f.offers[0].current(), false);
+});
+
+test('a published notable update can select cited non-football footage on a sparse page', async () => {
+  const f = await editorCutFixture(() => true, () => true);
+  f.batch.forEach(f.observe);
+  await f.publish({...f.post, kind:'update', significance:2});
+  assert.equal(f.offers.length,1);
+  assert.equal(f.offers[0].current(),true);
 });
 
 test('capture restarts, discontinuous observations and corrected source words fence editor cuts', async () => {

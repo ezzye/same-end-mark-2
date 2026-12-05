@@ -116,9 +116,8 @@ export function reportContext(background:ReportBackground,answers:readonly {ques
 /** Why a returned report cannot go to the room as it stands, as notes for one more attempt. */
 export function reportFaults(report:{headline:string;text:string;evidence:readonly Evidence[]},snapshot:readonly TranscriptEntry[],summary?:SummaryKind):string[] {
  const faults:string[]=[];
- const minimum=summary?REPORT_LIMITS.summaryMinChars:REPORT_LIMITS.minChars;
- if(report.text.length<minimum)faults.push(summary?'Too short: include the supported score and key moments.':'Too short: write three or four full paragraphs about these minutes.');
- if(!readableReport(report.text))faults.push('Each paragraph needs two or more finished sentences, each starting with a capital letter and ending with a full stop.');
+ if(!summary&&report.text.length<REPORT_LIMITS.minChars)faults.push('Too short: write three or four full paragraphs about these minutes.');
+ if(!readableReport(report.text,summary?1:2))faults.push(summary?'Use complete sentences.':'Each paragraph needs two or more finished sentences, each starting with a capital letter and ending with a full stop.');
  if(isVerbatimPost({kind:'recap',headline:report.headline,text:report.text,evidence:report.evidence},snapshot))faults.push('Do not copy the speakers’ words: tell it in your own words.');
  return faults;
 }
@@ -167,7 +166,7 @@ export function createReportDesk(){
    .filter(t=>!beforeProgramme.has(t.id)&&t.startMs>=start&&t.startMs<=end&&usable(t)));
  }
  function dueIn(c:ReportDeskContext){
-  const {minWords,firstAfterMs,everyMs,summarySettleMs,summaryMinWords,summaryGiveUpMs}=pace();
+  const {minWords,firstAfterMs,everyMs,summarySettleMs,summaryGiveUpMs}=pace();
   const queued=[...fresh.values()],mode=timing();
   if(mode==='never')return Infinity;
   if(mode==='breaks'){
@@ -205,11 +204,11 @@ export function createReportDesk(){
  async function open(){
   const c=ctx,v=generation;if(!c||!enabled||busy)return;
   const live=()=>ctx===c&&enabled&&v===generation;
+  if(dueIn(c)>0){schedule();return}
   const summary=timing()==='breaks'?nextCue():undefined;
   const pending=summary?cues.get(summary):undefined;
-  const valid=()=>live()&&c.current()&&(pending!==undefined||active(c));
+  const valid=()=>live()&&c.current()&&(pending?cues.get(summary!)===pending:active(c));
   if(!valid())return;
-  if(dueIn(c)>0||pending&&pending!==cues.get(summary!)){schedule();return}
   const present=new Map(c.transcripts().map(t=>[t.id,JSON.stringify(t)]));
   for(const [id,t] of fresh)if(present.get(id)!==JSON.stringify(t))fresh.delete(id);
   const snapshot=pending?summaryWindow(c,pending):reportWindow([...fresh.values()]);
@@ -226,7 +225,7 @@ export function createReportDesk(){
   const prior:Evidence[]=(pending?.proofs??[snapshot.at(-1)!]).map(anchor=>({id:anchor.id,revision:anchor.revision,quote:anchorQuote(anchor.text)}));
   const a=abort=new AbortController(),giveUp=setTimeout(()=>a.abort(),pace().giveUpMs);
   const writing=()=>valid()&&!a.signal.aborted;
-  let place:string|undefined,filled=false,empty=false;
+  let place:string|undefined,filled=false,empty=false,timedMoment='';
   const unchanged=()=>{const list=c.transcripts();return snapshot.every(t=>{const n=list.find(x=>x.id===t.id);return !n||JSON.stringify(n)===JSON.stringify(t)})};
   try{
    status('Report: holding a place');
@@ -239,6 +238,7 @@ export function createReportDesk(){
     const attemptAbort=new AbortController(),onAbort=()=>attemptAbort.abort();a.signal.addEventListener('abort',onAbort,{once:true});
     const limit=setTimeout(()=>attemptAbort.abort(),pace().attemptMs);
     try{
+     if(summary==='so-far')timedMoment=lastMoment(c);
      const requestId=randomKey(),body={roomId:c.roomId,sourceKey:c.sourceKey,requestId,transcripts:snapshot,purpose:'report' as const,context:reportContext(c.background(asSummary?summary:undefined),c.answers(),asked,notes,asSummary?summary:undefined)};
      const data=await c.request(body,attemptAbort.signal,writing) as {requestId?:unknown;result?:unknown};
      if(!data||Object.keys(data).sort().join(',')!=='requestId,result'||data.requestId!==requestId)throw Error('Invalid response');
@@ -267,10 +267,10 @@ export function createReportDesk(){
    clearTimeout(giveUp);if(abort===a)abort=undefined;
    if(place&&!filled)try{await c.abandon(place)}catch{/* A reader drops an unfilled place after a few minutes anyway. */}
    if(live()){
-    if(summary&&pending){
+    if(summary&&pending&&cues.get(summary)===pending){
      if(filled){
       cues.delete(summary);periodAt=now();
-      if(summary==='so-far')timed={at:now(),last:lastMoment(c)};
+      if(summary==='so-far')timed={at:now(),last:timedMoment};
       else{summarised.add(summary);timed=undefined}
      }
      else if(empty||++pending.attempts>=2){
@@ -325,11 +325,11 @@ export function createReportDesk(){
       const at=now();
       // A break announced soon after the timed round-up is the period that round-up covered. It is confirmed, not
       // written again. An ending is confirmed the same way unless something has happened since.
-      const confirms=!!timed&&at-timed.at<pace().summaryConfirmMs&&(cue.kind==='half'||timed.last===lastMoment(c));
-      if(confirms){summarised.add(cue.kind);if(cue.kind==='full')summarised.add('half');periodAt=at}
+      const confirms=!!timed&&at-timed.at<pace().summaryConfirmMs&&timed.last===lastMoment(c);
+      if(confirms){timed=undefined;summarised.add(cue.kind);if(cue.kind==='full')summarised.add('half');periodAt=at}
       else{
        // The announced summary takes the place of a timed one that has not been written yet.
-       if(!busy)cues.delete('so-far');
+       if(cues.delete('so-far')&&busy)abort?.abort();
        cues.set(cue.kind,{at,notBefore:at,attempts:0,proofs:cue.split?[previous!,t]:[t]});
       }
      }

@@ -1,6 +1,6 @@
 import {createAdjacentScoreCue} from './adjacent-score-cue';
 import {MOMENT_DRAFT_MS,ROUTINE_PACING,createClipPublicationBudget,type ClipPacing,type ClipPublicationBudget} from './clip-policy';
-import {isFootballChanceCue,momentSpeechHint,type SpeechHint} from './moment-speech-hint';
+import {momentSpeechHint,type SpeechHint} from './moment-speech-hint';
 import type { MediaInput, Publisher, PublisherOptions } from "./contracts";
 import { CLIP_MAX_BYTES, CLIP_MAX_OBJECTS } from "./clip-contract";
 import { ownCaptureTracks, selectCaptureTracks } from "./capture-lifetime";
@@ -472,7 +472,7 @@ export function createClipMoments(deps: Dependencies) {
     r.ids.set(entry.id, offset);
     while (r.ids.size > 256) r.ids.delete(r.ids.keys().next().value!);
     if (deps.spokenCues?.() === false) { r.adjacentScore.reset(); return; }
-    const individual:SpeechHint|undefined = momentSpeechHint(entry.text)??(deps.chanceCues?.()===true&&isFootballChanceCue(entry.text)?'chance':undefined);
+    const individual:SpeechHint|undefined = momentSpeechHint(entry.text,deps.chanceCues?.()===true);
     const suppressed = r.adjacentScore.suppressIndividual(entry, offset);
     const combined = r.adjacentScore.observe(entry, offset, !!individual);
     if (suppressed && (!individual || individual === "score" || individual === "goal")) return;

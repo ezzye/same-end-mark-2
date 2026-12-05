@@ -5,7 +5,8 @@ import {eventFromEditorCitations, type EventEvidence, type EventSelectionContext
 type Source = {
   context: (recordingId: string) => EventSelectionContext;
   standing: (post: CommentaryEntry) => boolean;
-  offer: (event: TranscriptEvent, current: () => boolean) => boolean;
+  includeNotable?: () => boolean;
+  offer: (event: TranscriptEvent, current: () => boolean, post: CommentaryEntry) => boolean;
 };
 type Observed = {item: EventEvidence; validWindow: () => boolean};
 
@@ -55,7 +56,7 @@ export function createEditorClipSource(source: Source) {
       try {item.prepared ??= prepare(item.post);}
       catch {pending.delete(id); continue;}
       const prepared = item.prepared;
-      if (prepared && (!prepared.current() || source.offer(prepared.event, prepared.current))) pending.delete(id);
+      if (prepared && (!prepared.current() || source.offer(prepared.event, prepared.current, item.post))) pending.delete(id);
     }
   }
 
@@ -68,8 +69,12 @@ export function createEditorClipSource(source: Source) {
     },
     issued(post: CommentaryEntry) {
       pending.delete(post.id);
-      if (!isDeskVersion(post.version) || post.edited || post.withdrawn ||
-          post.kind !== 'key-moment' || post.significance !== 3) return;
+      if (!isDeskVersion(post.version) || post.edited || post.withdrawn) return;
+      const keyMoment = post.kind === 'key-moment';
+      const selected = source.includeNotable?.()
+        ? keyMoment || (post.kind === 'update' && (post.significance ?? 0) >= 2)
+        : keyMoment && post.significance === 3;
+      if (!selected) return;
       if (pending.size >= 2) pending.delete(pending.keys().next().value!);
       pending.set(post.id, {post, until:performance.now()+waitMs});
       retry();

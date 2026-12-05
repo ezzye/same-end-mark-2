@@ -311,3 +311,39 @@ test('a penalty record and reaction before the kick do not publish a goal, inclu
    tick(78);assert.equal(goals().length,1);assert.equal(goals()[0].atMs,52_000);
  }
 });
+
+test('a misheard goal call and its scoreline select footage only with the recent matching spoken baseline',()=>{
+  const line='Gulfo Green United, Green United now let Blue City by two goals to one.';
+  const baseline='This is a fictional football match. Green United and Blue City are level at one goal each.';
+  for(const [prior,call,veto,expected] of [
+    [baseline,line,'',true],
+    ['',line,'',false],
+    [baseline.replace('one','two'),line,'',false],
+    [baseline,line.replace('let Blue City','let Red Town'),'',false],
+    [baseline,'Green United now lead Blue City by two goals to one.','',false],
+    [baseline,line,'Here comes a replay.',false],
+    [baseline,line,'The goal has been ruled out.',false],
+  ]){
+    const clips=[],events=[];
+    const d=createProgrammeEventFusion({spokenLeadHighlights:()=>true,onEvent:event=>events.push(event),onScoringHighlight:(at,span)=>clips.push({at,span})});
+    if(prior)d.observe(words('asr',1,prior,6));
+    if(veto)d.observe(words('asr',23,veto,24));
+    d.observe(words('asr',24,call,29));
+    d.observe(words('asr',25,call,30)); // The next recognition window can repeat a call.
+    d.advance(47_000);
+    assert.equal(d.awaitingAudioGoal(25_000),expected,'the board gives a corroborated spoken cut time to claim the same play');
+    d.advance(50_000);d.advance(70_000);
+    assert.deepEqual(clips,expected?[{at:24_000,span:{startMs:24_000,endMs:29_000}}]:[],JSON.stringify([prior,call,veto]));
+    assert.deepEqual(events,[]);
+  }
+});
+
+test('two crowd-backed calls inside the old time-only duplicate window retain two verified transitions',()=>{
+  const {fusion,feed,tick,goals}=detector();
+  feed(reading(5),reading(9),reading(14,1),reading(18,1),reading(24,1),
+    reading(29,1,{score:score(1,1)}),reading(33,1,{score:score(1,1)}));
+  for(const input of [words('asr',12,'The hosts strike first!'),crowd(11,15),
+    words('asr',27,'They level the scores!'),crowd(26,31)])fusion.observe(input);
+  tick(38);tick(53);tick(54);
+  assert.deepEqual(goals().map(event=>[event.atMs,event.score?.toHome,event.score?.toAway]),[[12_000,1,0],[27_000,1,1]]);
+});
