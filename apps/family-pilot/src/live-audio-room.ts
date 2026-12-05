@@ -672,7 +672,8 @@ export function createLiveAudioRoom(o: Options) {
             const m = JSON.parse(raw);
             if (m.type === 'live-audio-history-request' || m.type === 'live-audio-history-grant' || m.type === 'live-audio-history-unavailable') { expireHistory(); return !!peers.get(id)?.hello && (outbound.get(JSON.stringify([id,raw]))??0)>historyNow(); }
             if (m.type === 'live-audio-hello')
-                return exact(m, ['type', 'version']) && (m.version === 1 || m.version === 2 && !!o.compactAudioHeads);
+                return exact(m, ['type', 'version']) && (m.version === 1 ||
+                    m.version === 2 && !!o.compactAudioHeads && peers.get(id)?.compactReceiveDisabled !== true);
             if (m.type === 'live-audio-signal')
                 return !!peers.get(id)?.hello && exact(m, ['type', 'version', 'round', 'signal']) && m.version === 1 && m.round === peers.get(id)?.round;
             if (m.type === 'live-audio-reset' || m.type === 'live-audio-reset-request')
@@ -771,7 +772,11 @@ export function createLiveAudioRoom(o: Options) {
                     let candidate: LiveAudioHead;
                     if (m.version === 2) {
                         if (!o.compactAudioHeads || p.compactReceiveDisabled) return true;
-                        try { candidate = verifyCompactAudioHead(m, o.roomId, o.sourceKey, now()); }
+                        const wallTime = now();
+                        // Ordinary delay can expire either encoding. It is not
+                        // evidence that the negotiated format needs downgrading.
+                        if (Number.isSafeInteger(m.expires) && m.expires <= wallTime) return true;
+                        try { candidate = verifyCompactAudioHead(m, o.roomId, o.sourceKey, wallTime); }
                         catch {
                             const at = helloClock();
                             if (at !== undefined && at - (p.compactFallbackAt ?? -Infinity) >= HELLO_RETRY_MS) {
