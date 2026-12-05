@@ -56,7 +56,7 @@ type Session = {
   ring:MediaInput[]; cues:Cue[]; ids:Map<string,number>; adjacentScore:ReturnType<typeof createAdjacentScoreCue>; timer?:ReturnType<typeof setTimeout>;
   queue:Job[]; pendingEvent?:{value:TranscriptEvent;current:()=>boolean;major:boolean;key:string;received:RoundClock}; pinned?:Job; output?:MediaInput[]; workOperation?:Promise<void>; baselineDone:boolean; lastSelection:RoundClock;
   recording?:CaptureRecording; audioTap?:ExperimentalAudioRemux; recordingRetired?:boolean; suspended?:boolean; suspendOperation?:Promise<void>;
-  shared:Array<{cue?:SourceInterval; source:SourceInterval; scoreboard?:boolean; scene?:boolean}>;
+  shared:Array<{cue?:SourceInterval; source:SourceInterval; scoreboard?:boolean; scene?:boolean; editor?:boolean}>;
   fallback?:ReturnType<typeof createClipMoments>; fallbackRestarts:RoundClock[]; fallbackEndTimer?:ReturnType<typeof setTimeout>; fallbackSourceOffsetMs?:number; nativeVideoFallback?:boolean;
   transitioning:boolean; transitionGeneration:number; baselineRefusal?:'budget'|'missing';
 };
