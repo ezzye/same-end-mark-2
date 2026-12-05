@@ -70,6 +70,8 @@ type Peer = {
     headRetries: Map<string, {raw:string; nextAt:number|null}>;
     helloAttempt: number;
     helloRetry?: {nextAt: number | null; generation: number};
+    compactHelloRetry?: Peer['helloRetry'];
+    compactHelloRetries?: number;
     connected: boolean;
     generation: number;
     round: number;
@@ -545,13 +547,27 @@ export function createLiveAudioRoom(o: Options) {
         broadcast();
     };
     const helloClock = () => { try { const time = clock(); return Number.isFinite(time) && time >= 0 ? time : undefined; } catch { return undefined; } };
+    const deferCompactHello = (id: string, p: Peer) => {
+        if (!active() || peers.get(id) !== p || !o.compactAudioHeads || p.compactReceiveDisabled ||
+            p.compactHelloRetry || (p.compactHelloRetries ?? 0) >= 3) return;
+        const time = helloClock();
+        p.compactHelloRetries = (p.compactHelloRetries ?? 0) + 1;
+        p.compactHelloRetry = {nextAt: time === undefined ? null : time + HELLO_RETRY_MS, generation: p.generation};
+    };
+    const sendCompactHello = (id: string, p: Peer) => {
+        if (!active() || peers.get(id) !== p || !o.compactAudioHeads || p.compactReceiveDisabled) return;
+        p.compactHelloRetry = undefined;
+        const generation = p.generation;
+        if (!send(id, { type: 'live-audio-hello', version: 2 }) && p.generation === generation)
+            deferCompactHello(id, p);
+    };
     const sendHello = (id: string, p: Peer) => {
         if (!active() || peers.get(id) !== p) return false;
         const attempt = ++p.helloAttempt, peerGeneration = p.generation;
         p.helloRetry = undefined;
         const accepted = send(id, { type: 'live-audio-hello', version: 1 });
         if (!active() || peers.get(id) !== p || p.helloAttempt !== attempt || p.generation !== peerGeneration) return accepted;
-        if (accepted && o.compactAudioHeads && !p.compactReceiveDisabled) send(id, { type: 'live-audio-hello', version: 2 });
+        if (accepted) sendCompactHello(id, p);
         if (!accepted) {
             const time = helloClock();
             if (!active() || peers.get(id) !== p || p.helloAttempt !== attempt || p.generation !== peerGeneration) return accepted;
@@ -648,6 +664,8 @@ export function createLiveAudioRoom(o: Options) {
             if (p?.hello) {
                 p.compactEpoch = undefined;
                 p.compactReceiveDisabled = false;
+                p.compactHelloRetries = 0;
+                p.compactHelloRetry = undefined;
                 for (const state of Object.values(p.renditionReplies)) if (state) state.lastKey = '';
                 if (p.legacyReply) p.legacyReply.sequence = -1;
             }
@@ -659,8 +677,11 @@ export function createLiveAudioRoom(o: Options) {
             return false; p.lastPathReset = now(); p.attempts = 0; p.nextRetry = 0; return reconnect(id); },
         queueExpired(id: string, raw: string) {
             const p = peers.get(id); if (!active() || !p) return;
-            try { const m = JSON.parse(raw); if (m.type === 'live-audio-hello' && exact(m, ['type', 'version']) && m.version === 1) {
-                const at = helloClock(); p.helloRetry = {nextAt: at === undefined ? null : at + HELLO_RETRY_MS, generation: p.generation}; return;
+            try { const m = JSON.parse(raw); if (m.type === 'live-audio-hello' && exact(m, ['type', 'version'])) {
+                if (m.version === 2) { deferCompactHello(id, p); return; }
+                if (m.version === 1) {
+                    const at = helloClock(); p.helloRetry = {nextAt: at === undefined ? null : at + HELLO_RETRY_MS, generation: p.generation}; return;
+                }
             }
             if (p.hello && m.version === 1 && m.round === p.round && ((m.type === 'live-audio-signal' && exact(m, ['type','version','round','signal'])) || ((m.type === 'live-audio-reset' || m.type === 'live-audio-reset-request') && exact(m, ['type','version','round'])))) { deferLocalRecovery(id, p); return; }
             } catch { return; }
@@ -712,7 +733,7 @@ export function createLiveAudioRoom(o: Options) {
                 if (m.type === 'live-audio-history-grant' && p.hello) { receiveHistoryGrant(id,m); return true; }
                 if (m.type === 'live-audio-history-unavailable' && p.hello) { receiveHistoryUnavailable(id,m); return true; }
                 if (m.type === 'live-audio-hello' && exact(m, ['type', 'version']) && m.version === 2) {
-                    if (o.compactAudioHeads && p.hello) p.compactHeads = true;
+                    if (o.compactAudioHeads) p.compactHeads = true;
                     return true;
                 }
                 if (m.type === 'live-audio-hello' && exact(m, ['type', 'version']) && m.version === 1) {
@@ -723,6 +744,7 @@ export function createLiveAudioRoom(o: Options) {
                         if (o.enableRenditions) sendSubscription(id);
                         const token = ++p.generation;
                         if (p.helloRetry) p.helloRetry.generation = token;
+                        if (p.compactHelloRetry) p.compactHelloRetry.generation = token;
                         void engine.connect(id, o.selfId < id).then(() => { if (active() && peers.get(id) === p && p.generation === token)
                             sendHeads(id); }).catch(() => { if (peers.get(id) === p) {
                             p.connected = false;
@@ -939,6 +961,14 @@ export function createLiveAudioRoom(o: Options) {
             else if (retry && active() && peers.get(id) === p && p.helloRetry === retry && time !== undefined) {
                 if (retry.nextAt === null) retry.nextAt = time + HELLO_RETRY_MS;
                 else if (time >= retry.nextAt) sendHello(id, p);
+            }
+            const compactRetry = p.compactHelloRetry, compactTime = compactRetry ? helloClock() : undefined;
+            if (compactRetry && active() && peers.get(id) === p && p.compactHelloRetry === compactRetry) {
+                if (compactRetry.generation !== p.generation || p.compactReceiveDisabled) p.compactHelloRetry = undefined;
+                else if (compactTime !== undefined) {
+                    if (compactRetry.nextAt === null) compactRetry.nextAt = compactTime + HELLO_RETRY_MS;
+                    else if (compactTime >= compactRetry.nextAt) sendCompactHello(id, p);
+                }
             }
             const retryTime = p.headRetries.size ? helloClock() : undefined;
             if (retryTime !== undefined && active() && peers.get(id) === p) for (const [key, retry] of p.headRetries) {
