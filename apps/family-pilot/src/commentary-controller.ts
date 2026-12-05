@@ -1,4 +1,4 @@
-import {isFootballMomentCue} from './moment-speech-hint';
+import {isFootballChanceCue,isFootballMomentCue} from './moment-speech-hint';
 import {readableCorrection,readableNarrative} from './public-narrative';
 import {isSharerEditorAdvertising} from './editor-ad-policy';
 import {isGoalEventCue} from './goal-event-cue';
@@ -24,6 +24,7 @@ import type {EditorClipJudgment} from './editor-clip-source';
 const MAX_PENDING_FRAMES=48,MAX_PENDING_AGE_MS=10*60*1000;
 // After a key moment the desk holds routine posts briefly so the big one can be read.
 const KEY_MOMENT_QUIET_MS=40000,MAX_EXPLAINED=24;
+const CHANCE_RETRY_NOTE='Report the fresh live chance as a key moment only if clear. Cite the outcome itself and write one paragraph of two distinct sentences in your own words.';
 // Explainers are a garnish: at most one every three minutes, and never on the heels of a correction.
 const EXPLAINER_GAP_MS=180000;
 /** "Worth knowing" cards (ADR-081): at most one in three minutes, and never the same page twice in a room. */
@@ -184,6 +185,14 @@ export function createCommentaryController(){
     const protectedResult=protectUncertainScore({kind:r.kind,headline:r.headline,significance:r.significance,text:r.text,evidence:r.evidence,model:r.model},desk.profile(),snapshot,freshIds);
     if(protectedResult.recoveredGoal)recoveredFrom=snapshot.at(-1)?.startMs;
     const post:EditorPost=protectedResult.post;
+    let momentsOnly=false;try{momentsOnly=desk.momentsOnly?.()===true}catch{momentsOnly=false}
+    const sparseFootball=momentsOnly&&desk.profile()==='football';
+    // A sound account sometimes has its last sentence set off in its own paragraph.
+    // Rejoin it before applying the existing sentence and own-words checks.
+    if(sparseFootball&&post.kind==='key-moment'&&post.evidence.some(e=>freshIds.has(e.id)&&isFootballMomentCue(e.quote))&&post.text.includes('\n')){
+     const joined=post.text.replace(/\n\s*\n/gu,' ');
+     if(!readableNarrative(post.text)&&readableNarrative(joined))post.text=joined;
+    }
     const unsafeEvidence=(e:{id:string;revision:number})=>isSharerEditorAdvertising(snapshot.find(t=>t.id===e.id&&t.revision===e.revision)?.text);
     if(post.text&&(isSharerEditorAdvertising(post.text)||isSharerEditorAdvertising(post.headline)||post.evidence.some(unsafeEvidence))){
      // Retry the same signed source once; if the model repeats the mistake the
@@ -203,12 +212,14 @@ export function createCommentaryController(){
     // The room reads reporting, not the transcript: copied speech gets one request for the Editor's own words and is never published (ADR-111).
     const verbatim=desk.ownWords===true&&isVerbatimPost(post,snapshot);
     if(verbatim)faults.unshift(OWN_WORDS_NOTE);
-    let momentsOnly=false;try{momentsOnly=desk.momentsOnly?.()===true}catch{momentsOnly=false}
     // The passage was read and noted, and is not sent: the page keeps only the moments.
     let roundUps=true;try{roundUps=desk.roundUps?.()!==false}catch{roundUps=true}
     let notableGapMs=0;try{notableGapMs=Number(desk.notableGapMs?.())||0}catch{notableGapMs=0}
     const decision=momentsOnly&&post.text?momentDecision(post,{profile:desk.profile(),roundUps,revisesPublished:!!target||post.kind==='correction'&&correctsPublished(post,desk.story()),sinceNotableMs:performance.now()-lastNotableAt,notableGapMs}):'send';
     const heldBack=decision==='hold';
+    const retryChance=sparseFootball&&(!post.text||heldBack||thin||verbatim)&&!protectedResult.guarded&&
+     snapshot.some(t=>freshIds.has(t.id)&&!transcriptNeedsReview(t)&&!unsafeEvidence(t)&&isFootballChanceCue(t.text));
+    if(retryChance)faults.unshift(CHANCE_RETRY_NOTE);
     // A source clip is a separate decision from the wording. Keep an exact
     // fresh citation when both drafts judge the same live development significant.
     const replay=/\b(?:replay(?:ed|ing)?|looking back|archive footage|yesterday|last (?:week|month|year|time))\b/iu;
@@ -220,7 +231,7 @@ export function createCommentaryController(){
        return !!cited&&!snapshot.some(t=>replay.test(t.text)&&(t===cited||t.endMs<=cited.startMs&&cited.startMs-t.endMs<=4000));
       }):[];
     // Sub-editing: one more attempt at the same excerpts with the specific notes. A passage that will not be sent is not asked for twice.
-    if(faults.length&&!heldBack&&key&&reviseNotes?.key!==key){reviseNotes={key,notes:faults};retryJob={snapshot:[...snapshot],freshIds:new Set(freshIds),clipEvidence};job.state='retryable';status(c,'Waiting');return}
+    if(faults.length&&(!heldBack||retryChance)&&key&&reviseNotes?.key!==key){reviseNotes={key,notes:faults};retryJob={snapshot:[...snapshot],freshIds:new Set(freshIds),clipEvidence};job.state='retryable';status(c,'Waiting');return}
     const agreed=clipEvidence.filter(e=>retryJob?.clipEvidence?.some(prior=>prior.id===e.id&&prior.revision===e.revision&&prior.quote===e.quote));
     const failedTwice=faults.length>0;reviseNotes=undefined;job.state='completed';retryJob=undefined;
     for(const t of snapshot)if(freshIds.has(t.id)&&queued.get(t.id)===t&&(!(desk.profile()==='drama'&&post.kind==='quote'&&post.text)||post.evidence.some(e=>e.id===t.id&&e.revision===t.revision)))removeQueued(t.id);

@@ -133,6 +133,39 @@ test('a held-back passage is not asked for twice, the glossary card waits, and t
  try{await noRoundUp.say('The referee blows for half-time.',2000,6000);await noRoundUp.until(()=>noRoundUp.c.heldBack()===1);assert.equal(noRoundUp.f.host.list().length,0,'the report desk writes the summary instead')}finally{noRoundUp.close()}
 });
 
+test('a fresh near chance omitted by the Editor gets one retry without publishing routine or replay speech',async()=>{
+ const chance='Okafor shoots. The shot hits the far post and bounces back into play.';
+ const recap='Here is the replay. The shot hits the near post and bounces back.';
+ const text='Okafor comes within inches of scoring when his effort strikes the upright. The rebound stays on the pitch.';
+ const d=await desk((body,n)=>n===2?result(body,{kind:'key-moment',headline:'Okafor goes close',text,significance:3}):
+  result(body,{kind:'quote',headline:'From the commentary'}),{momentsOnly:()=>true,liveText:true,ownWords:true});
+ try{
+  await d.say(chance,2000,6000);await d.until(()=>d.f.host.list().length===1);
+  assert.equal(d.bodies.length,2);
+  assert.match(d.bodies[1].context.revise[0],/fresh live chance/);
+  assert.equal(d.f.host.list()[0].text,text);
+  await d.say(recap,16000,20000);await d.until(()=>d.c.heldBack()===1);
+  assert.equal(d.bodies.length,3);assert.equal(d.f.host.list().length,1);
+  assert.equal(m.isFootballChanceCue('The shot clips the near post.'),true);
+  assert.equal(m.isFootballChanceCue('The shot might hit the far post.'),false);
+  assert.equal(m.isFootballChanceCue(recap),false);
+ }finally{d.close()}
+});
+
+test('a grounded goal with a separate final sentence is published as one readable paragraph',async()=>{
+ const quote='Goal for Marsh Rovers! Lindqvist headed the corner in at the near post.';
+ const first='Lindqvist meets the corner at the front of the goal.';
+ const last='His header gives Marsh Rovers the advantage.';
+ const d=await desk(body=>result(body,{kind:'key-moment',headline:'Lindqvist heads Rovers ahead',significance:3,text:first+'\n\n'+last}),
+  {momentsOnly:()=>true,liveText:true,ownWords:true});
+ try{
+  await d.say(quote,2000,6000);await d.until(()=>d.f.host.list().length===1);
+  assert.equal(d.f.host.list()[0].text,first+' '+last);
+  assert.equal(d.bodies.length,1);
+  assert.equal(m.publicCommentary(d.f.host.list()[0]),true);
+ }finally{d.close()}
+});
+
 // The report desk, as async-reports.test.mjs drives it.
 const PARAGRAPHS=['Spain go in ahead at the break after a half they controlled from the first whistle. The lead is one goal and, on the chances made, it could easily have been more than that.',
  'Morata had the first big chance, sliding a shot just wide of the far post after a patient move down the left. Pickford then turned away a header from close in to keep England level a while longer.',
