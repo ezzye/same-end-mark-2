@@ -54,6 +54,11 @@ const GENERAL_COPY = COPY
   .replace('Cite the two quotations that carry the most of the passage so the post can say more', 'Before writing, pick one or two precise quotations that prove the most important facts, one per cited excerpt. Omit any claim that needs a third excerpt, extra words outside the quote, or an inference. Use the quoted facts');
 const GENERAL_SHAPE = SHAPE.replace('"quote":"exact excerpt substring"', '"quote":"q1"')
   .replace('an exact nonblank substring quote of at most 120 characters and 160 UTF-8 bytes', 'a q-number from that excerpt’s quoteChoices in each quote field');
+const FOOTBALL_COPY = COPY.replace(
+  'Write fully, the way a good live text page does: aim for 450 to 1,200 characters in two to four paragraphs, with at least two substantive sentences in every paragraph, and give key moments your longest, richest account.',
+  'For one goal or clear chance, lead with its outcome in one paragraph of two short, complete sentences. Let the second sentence add a distinct detail from the excerpts. For several related developments, use another paragraph only if it contains two substantive sentences.'
+) + ' Change the sentence structure and verbs as well as the word choice. A shot rebounding off the far post is a clear chance: cite the spoken outcome, then report it with different words (for example, the upright kept the effort out) if supported. For a goal, lead with the scorer and finish, then give one supported detail of how it came about. Use surnames or roles when the source does not establish a pronoun. Leave out any closing question, wrap-up, repeated verdict or score.';
+
 export function editorPrompt(profile = 'football', dialogueEnabled = true, numberedEvidence = true) {
   const drama = profile === 'drama', general = profile === 'general' || drama, boxing = profile === 'boxing';
   if (drama) {
@@ -67,7 +72,7 @@ export function editorPrompt(profile = 'football', dialogueEnabled = true, numbe
       'For a narrative, return this structure: {"kind":"update","headline":"The letters are gone","text":"The search for the letters ends with an admission: someone burned them.","significance":2,"evidence":[{"ref":"1","quote":"I came for the letters."},{"ref":"3","quote":"I burned them."}],"notes":[],"explain":"","revises":""}. This is a fictional example: use only the supplied excerpts. Each citation fits 120 characters and 160 UTF-8 bytes. At least one ref is fresh.',
       format, 'If the words cannot sustain a clear development, return {"kind":"update","headline":"","text":"","significance":1,"evidence":[],"notes":[],"explain":"","revises":""}. Return only JSON.'].join(' ');
   }
-  return [ROLE, general ? SUBJECT_GENERAL : boxing ? SUBJECT_BOXING : SUBJECT_FOOTBALL, general ? GENERAL_VOICE : VOICE, general ? GENERAL_COPY : COPY, AUDIO_EVIDENCE, SELECT,
+  return [ROLE, general ? SUBJECT_GENERAL : boxing ? SUBJECT_BOXING : SUBJECT_FOOTBALL, general ? GENERAL_VOICE : VOICE, general ? GENERAL_COPY : boxing ? COPY : FOOTBALL_COPY, AUDIO_EVIDENCE, SELECT,
     general || boxing ? GENERAL_CAUTION : EDITOR_CAUTION, SOURCE_ORDER, STORY, LISTING, general ? KINDS_GENERAL : boxing ? KINDS_BOXING : KINDS_FOOTBALL,
     EXPLAIN, NOTES, REVISES, HEADLINE, general ? 'Publish the chosen development without a closing question or reaction. You never receive or answer messages from the room.' : ROOM, QUOTED_SUPPORT, 'Do not add independent facts, visual claims, score verification, or invented names or events.', CORRECTION, general && numberedEvidence ?
     GENERAL_SHAPE + ' Read the full excerpts for context. Put only the q-number (like q1) in quote. Before returning the post, remove any detail those choices cannot support. For the body, write one paragraph in two distinctly rephrased sentences, without a wrap-up. A speaker naming a finished track does not establish who introduced it. An invitation to play is not a performance unless a quote confirms it. Do not infer who spoke or the order of events from the order in which the speakers mention them. Flip the order of clauses and use your own verbs so the post does not reproduce long phrases from the source.' : general ?
