@@ -16,6 +16,31 @@ function fixture(extra={}){
 test('buffers before muted autoplay; explicit pause remains authoritative',async()=>{
  const f=fixture();f.viewer.setStreamAvailable(true);f.viewer.setCaughtUp(true);f.buffer(19);assert.equal(f.plays(),0);assert.equal(f.viewer.snapshot().state,'filling');f.buffer(19.96);await Promise.resolve();assert.equal(f.plays(),1);assert.equal(f.element.muted,true);f.viewer.pause();f.buffer(25);await Promise.resolve();assert.equal(f.plays(),1);await f.viewer.play();assert.equal(f.plays(),2);await f.viewer.close();
 });
+test('startup allows the first muxed range to begin one frame after the source timestamp',async()=>{
+ for(const scenario of ['fast','slow','gap']){
+  let time=0;const f=fixture({now:()=>time});
+  try{
+   f.viewer.setStreamAvailable(true);
+   for(let sequence=1;sequence<=10;sequence++){
+    const began=time;time+=scenario==='slow'?4000:1800;
+    await f.viewer.append({kind:'media',sequence,mediaStartMs:(sequence-1)*2000,durationMs:2000},
+     new Uint8Array(90000),{beganMs:began,endedMs:time});
+   }
+   // The exact contiguous range from the slowest startup in the constrained lab's first candidate room.
+   f.element.currentTime=0.04;
+   f.element.buffered={length:scenario==='gap'?2:1,start:i=>i===0?0.04:21,end:i=>i===0?19.967708:23};
+   f.buffer(19.927708);
+   assert.equal(f.viewer.snapshot().bufferedSeconds,19.927708);
+   if(scenario!=='fast'){
+    assert.equal(f.viewer.snapshot().state,scenario==='slow'?'slow':'filling');
+    assert.equal(f.plays(),0);
+   }else{
+    assert.equal(f.plays(),1);
+    assert.equal(f.element.muted,true);
+   }
+  }finally{await f.viewer.close();}
+ }
+});
 test('a stall raises the delay rung but resumes once three fragments are buffered',async()=>{
  const f=fixture();f.viewer.setStreamAvailable(true);f.viewer.setCaughtUp(true);f.buffer(20);await Promise.resolve();f.buffer(10);assert.equal(f.nodes.get('room-live-overlay').hidden,true);f.buffer(0);f.options.onState('buffering');assert.equal(f.viewer.snapshot().rung,3);assert.equal(f.nodes.get('room-live-overlay').hidden,false);assert.match(f.nodes.get('room-live-overlay').textContent,/0 of 6 seconds/);f.buffer(5.9);await Promise.resolve();assert.equal(f.plays(),1);f.buffer(6);await Promise.resolve();assert.equal(f.plays(),2);await f.viewer.close();
 });

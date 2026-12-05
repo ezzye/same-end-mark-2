@@ -28,6 +28,7 @@ export function createStreamViewer(o:{element:HTMLVideoElement;config:StreamingC
  const meter=createDeliveryMeter({now:o.now}),now=o.now??(()=>performance.now()),advise=createStepAdvisor({config:o.config,now});
  let available=false,suppliers=0,pausedByUser=!!o.initialPaused,closed=false,playing=false,blocked=false,buffering=false,climbed=false,caughtUp=false,soundActive=false,networkPaused=false,failure='',qualityAdvice:'hold'|'lower-quality'='hold',steadySince:number|undefined;
  let waitingForPicture:PictureWaitReason=null,refilling=false;
+ let initialMediaStart:number|undefined,started=false;
  const startupBuffer=o.config.delayLadderSeconds[o.config.devices[o.device].startRung-1]*o.config.ready.bufferFraction;
  let presentedFrames=0,lastPresented=-Infinity;
  const memory=createChoiceMemory({read:()=>o.storage?.read()??null,write:value=>o.storage?.write(value),after:o.config.break.rememberAfter});
@@ -55,12 +56,21 @@ export function createStreamViewer(o:{element:HTMLVideoElement;config:StreamingC
   // Rejoin at the smallest configured delay rather than filling the whole startup buffer again.
   return refilling?o.config.delayLadderSeconds[0]*o.config.ready.bufferFraction:target;
  };
- const ready=(seconds=buffered())=>{
+ const ready=(seconds=buffered(),currentRange=true)=>{
   const target=bufferTarget();
   // Audio and video sample boundaries rarely produce the exact nominal
   // fragment duration in MSE, even when every expected fragment is present.
   const timingAllowance=Math.min(0.05,target*0.01);
-  return streamButton({config:o.config,hasStream:available,bufferedSeconds:seconds+timingAllowance,
+  let availableSeconds=seconds+timingAllowance;
+  const ranges=o.element.buffered;
+  // MSE can trim the start of the first muxed range to the first common audio/video sample.
+  // Count that measured prefix only at the initial playhead, bounded by the same timing allowance.
+  if(currentRange&&!started&&!buffering&&!refilling&&o.element.paused&&availableSeconds<target&&
+     initialMediaStart!==undefined&&ranges.length===1&&o.element.currentTime===ranges.start(0)){
+   const initialTrim=Math.max(0,ranges.start(0)-initialMediaStart);
+   availableSeconds+=Math.min(initialTrim,timingAllowance);
+  }
+  return streamButton({config:o.config,hasStream:available,bufferedSeconds:availableSeconds,
    delaySeconds:target/o.config.ready.bufferFraction,deliveryBitsPerSecond:meter.bitsPerSecond(),
    streamBitsPerSecond:streamBits(),caughtUp,recovering:buffering||refilling});
  };
@@ -70,7 +80,7 @@ export function createStreamViewer(o:{element:HTMLVideoElement;config:StreamingC
    const start=ranges.start(index);
    if(start<=o.element.currentTime)break;
    const target=start+0.001;
-   if(ready(ranges.end(index)-target).state==='ready')return target;
+   if(ready(ranges.end(index)-target,false).state==='ready')return target;
   }
   return undefined;
  }
@@ -175,6 +185,7 @@ export function createStreamViewer(o:{element:HTMLVideoElement;config:StreamingC
   if(closed)return;
   if(state==='buffering'&&!buffering&&!pausedByUser){buffering=true;steadySince=undefined;const speed=caughtUp?streamBits():meter.bitsPerSecond();const step=nextStep({state:'stalled',deliveryBitsPerSecond:speed,streamBitsPerSecond:streamBits(),rung:ladder.rung(),topRung:ladder.topRung()});climbed=(step==='raise-delay'||step==='lower-quality'&&o.config.climb.whenSlow)&&ladder.stall();playout.pause();}
   if(state==='playing'){
+   started=true;
    if(refilling)waitingForPicture=null;
    buffering=false;climbed=false;refilling=false;steadySince=now();
   }
@@ -211,7 +222,16 @@ export function createStreamViewer(o:{element:HTMLVideoElement;config:StreamingC
  render();
  return {
   tick,
-  async append(descriptor:ObjectDescriptor,bytes:Uint8Array,transfer?:{beganMs:number;endedMs:number}){if(closed)throw Error('Stream viewer closed');await playout.append(descriptor,bytes);if(descriptor?.kind==='media'){sizes.push(bytes.length);if(sizes.length>15)sizes.shift()}if(transfer)meter.add(transfer.beganMs,transfer.endedMs,bytes.length);render();void maybePlay()},
+  async append(descriptor:ObjectDescriptor,bytes:Uint8Array,transfer?:{beganMs:number;endedMs:number}){
+   if(closed)throw Error('Stream viewer closed');
+   await playout.append(descriptor,bytes);
+   if(descriptor?.kind==='media'){
+    initialMediaStart??=descriptor.mediaStartMs/1000;
+    sizes.push(bytes.length);if(sizes.length>15)sizes.shift();
+   }
+   if(transfer)meter.add(transfer.beganMs,transfer.endedMs,bytes.length);
+   render();void maybePlay();
+  },
   setStreamAvailable(value:boolean){available=value;render();void maybePlay()},
   setNetworkPaused(value:boolean){if(networkPaused===value)return;networkPaused=value;if(value){steadySince=undefined;playout.pause()}render();if(!value)void maybePlay()},
   setSuppliers(value:number){suppliers=Math.max(0,Math.floor(value));render()},
