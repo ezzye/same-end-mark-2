@@ -243,6 +243,9 @@ export function createObjectPeerEngine<T extends ObjectTrack>(options: ObjectPee
   w.on('data',(chunk:Uint8Array)=>{
    if(t.finished||t.servingDrainTimer!==undefined)return;
    const copy=new Uint8Array(chunk);
+   const descriptor=servingEntry?.descriptor;
+   const liveCopy=t.liveStream&&descriptor?.kind==='media'
+    ?{hash:descriptor.infoHash,sequence:descriptor.sequence}:undefined;
    t.queued+=copy.length;
    if(t.queued>LIMIT*4){failure(t,Error('wire queue exceeded'));return;}
    t.pending=t.pending.then(async()=>{
@@ -270,7 +273,7 @@ export function createObjectPeerEngine<T extends ObjectTrack>(options: ObjectPee
        if(t.servingDrainTimer!==undefined)return;
        throw Error('object authorization revoked');
       }
-      if(handle)await handle.send(data,authorized,priority);
+      if(handle)await handle.send(data,authorized,priority,liveCopy);
       else ch.send(data);
       count('bytesSent',size);l.bytesSent+=size;offset+=size;
      }

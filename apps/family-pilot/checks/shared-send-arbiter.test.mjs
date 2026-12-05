@@ -116,3 +116,108 @@ test('combined pending plus native bytes cannot exceed explicit total cap',async
  const held=arbiter.register(block,'A','essential'),work=arbiter.register(ch,'A','essential');
  try{const jobs=Array.from({length:3},()=>work.send(new Uint8Array(65536),()=>true)),settled=Promise.allSettled(jobs);await assert.rejects(work.send(new Uint8Array(65536),()=>true),/unavailable/);arbiter.close();assert.ok((await settled).every(x=>x.status==='rejected'));assert.deepEqual(out,[])}finally{held.close();arbiter.close()}
 });
+
+function liveCopyFixture() {
+ const out = [];
+ const arbiter = createSharedSendArbiter();
+ const blocker = Object.assign(new EventTarget(), channel('blocker', out), {bufferedAmount: 2048});
+ arbiter.register(blocker, 'budget', 'essential');
+ const peers = ['A', 'B', 'older-device'].map(id => arbiter.register(channel(id, out), id, 'optional'));
+ const release = () => {
+  blocker.bufferedAmount = 0;
+  blocker.dispatchEvent(new Event('bufferedamountlow'));
+ };
+ const send = (index, count, metadata, current = () => true) =>
+  Array.from({length: count}, (_, i) =>
+   peers[index].send(new Uint8Array(1024).fill(i), current, 'realtime', metadata));
+ return {arbiter, out, peers, release, send};
+}
+
+test('oldest duplicate live fragment gets bounded first-copy priority, then restores realtime peer rotation', async () => {
+ const f = liveCopyFixture();
+ const later = {hash: 'later', sequence: 14};
+ const earlier = {hash: 'earlier', sequence: 12};
+ try {
+  const jobs = [...f.send(0, 4, later), ...f.send(1, 69, earlier), ...f.send(2, 36, earlier)];
+  f.release();
+  await Promise.all(jobs);
+  assert.deepEqual(f.out.slice(0, 16).map(([id]) => id), Array(16).fill('B'));
+  assert.equal(f.out[16][0], 'A', 'the later live object receives its normal turn between bursts');
+  assert(f.out.findIndex(([id]) => id === 'older-device') < 51, 'normal turns still rotate onto the sibling');
+  const after64 = f.out.findIndex(([id, frame]) => id === 'B' && frame === 63);
+  assert(after64 > 63);
+  assert(f.out.slice(after64 + 1).some(([id]) => id === 'older-device'), 'the sibling keeps progressing after the lead budget');
+ } finally { f.arbiter.close(); }
+});
+
+test('a first-copy recipient which loses authorization leaves other recipients eligible immediately', async () => {
+ const f = liveCopyFixture();
+ const fragment = {hash: 'duplicate', sequence: 12};
+ let current = true;
+ const leader = f.peers[0].send(new Uint8Array(1024), () => {
+  const stillCurrent = current;
+  if (f.out.length) current = false;
+  return stillCurrent;
+ }, 'realtime', fragment);
+ try {
+  const results = Promise.allSettled([leader, ...f.send(0, 22, fragment, () => {
+   if (f.out.length >= 4) current = false;
+   return current;
+  }), ...f.send(1, 20, fragment), ...f.send(2, 2)]);
+  f.release();
+  const outcomes = await results;
+  assert(outcomes.slice(1, 23).some(result => result.status === 'rejected'));
+  assert.equal(f.out.filter(([id]) => id === 'B').length, 20);
+  assert.equal(f.out.filter(([id]) => id === 'older-device').length, 2);
+ } finally { f.arbiter.close(); }
+});
+
+test('an older device without the live copy scheduling hint retains ordinary realtime service', async () => {
+ const f = liveCopyFixture();
+ const fragment = {hash: 'no-metadata-from-old-device', sequence: 12};
+ try {
+  const jobs = [...f.send(0, 3, fragment), ...f.send(1, 3, fragment), ...f.send(2, 3)];
+  f.release();
+  await Promise.all(jobs);
+  assert.deepEqual(f.out.filter(([id]) => id === 'older-device').map(([, value]) => value), [0, 1, 2]);
+  assert.deepEqual(f.out.map(([id]) => id), ['A', 'A', 'A', 'B', 'older-device', 'B', 'older-device', 'B', 'older-device']);
+ } finally { f.arbiter.close(); }
+});
+
+test('independent non-duplicate live objects and old peers keep baseline rotation', async () => {
+ const f = liveCopyFixture();
+ try {
+  const jobs = [...f.send(0, 2, {hash: 'distinct1', sequence: 1}),
+   ...f.send(1, 2, {hash: 'distinct2', sequence: 2}), ...f.send(2, 2)];
+  f.release();
+  await Promise.all(jobs);
+  assert.deepEqual(f.out.map(([id]) => id), ['A', 'B', 'older-device', 'A', 'B', 'older-device']);
+ } finally { f.arbiter.close(); }
+});
+
+test('an expired first-copy turn immediately falls back to normal realtime ordering', async t => {
+ let now = 1000;
+ t.mock.method(Date, 'now', () => now);
+ const out = [];
+ const arbiter = createSharedSendArbiter();
+ const backlog = Object.assign(new EventTarget(), channel('backlog', out), { bufferedAmount: 2048 });
+ arbiter.register(backlog, 'budget', 'essential');
+ const first = channel('first', out);
+ const originalSend = first.send.bind(first);
+ first.send = bytes => {
+  originalSend(bytes);
+  now += 600;
+ };
+ const leader = arbiter.register(first, 'A', 'optional');
+ const sibling = arbiter.register(channel('sibling', out), 'B', 'optional');
+ const fragment = {hash: 'oldest', sequence: 12};
+ try {
+  const jobs = Array.from({length: 7}, (_, i) =>
+   leader.send(new Uint8Array([i]), () => true, 'realtime', fragment));
+  jobs.push(sibling.send(new Uint8Array([9]), () => true, 'realtime', fragment));
+  backlog.bufferedAmount = 0;
+  backlog.dispatchEvent(new Event('bufferedamountlow'));
+  await Promise.all(jobs);
+  assert.deepEqual(out.slice(0, 5).map(([id]) => id), ['first','first','first','first','sibling']);
+ } finally { arbiter.close(); }
+});

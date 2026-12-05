@@ -5,10 +5,12 @@ export type SendClass = 'essential' | 'playback-repair' | 'optional';
 type SlotPriority = boolean | 'realtime';
 type Turn = SendClass | 'preferred' | 'realtime';
 type Payload = string | Uint8Array;
+export type LiveCopy = Readonly<{hash: string; sequence: number}>;
 type Job = {
   payload: Payload;
   bytes: number;
   priority: SlotPriority;
+  liveCopy?: LiveCopy;
   deadline: number;
   current: () => boolean;
   resolve: () => void;
@@ -27,7 +29,7 @@ type Entry = {
 export interface SharedSendHandle {
   /** Keep the link available between frames of a live wire chunk already in hand. */
   beginLiveWrite?(): () => void;
-  send(payload: Payload, current: () => boolean, priority?: SlotPriority): Promise<void>;
+  send(payload: Payload, current: () => boolean, priority?: SlotPriority, liveCopy?: LiveCopy): Promise<void>;
   trySend(payload: Payload, current: () => boolean): boolean;
   close(): void;
 }
@@ -52,6 +54,9 @@ export class SenderQueueTimeout extends Error {
 const MAX_CHANNELS_PER_PEER = 9, MAX_JOBS = 128, MAX_PENDING = 256 * 1024;
 const MAX_NATIVE = 64 * 1024, MAX_OPTIONAL_NATIVE = 2 * 1024;
 const MAX_RETIRED = 256 * 1024, MAX_TOTAL = MAX_PENDING + MAX_NATIVE + MAX_RETIRED;
+// Give one scheduled copy a bounded lead without suspending any other transfer.
+const FIRST_COPY_BYTES = 64 * 1024, FIRST_COPY_TURN = 16 * 1024, FIRST_COPY_MS = 1500;
+const RECENT_FIRST_COPIES = 64;
 const OPTIONAL_FRAME = 1024, ESSENTIAL_FRAME = 64 * 1024, QUEUE_TIMEOUT_MS = 12000;
 const bytes = (payload: Payload) => typeof payload === 'string'
   ? new TextEncoder().encode(payload).length : payload.byteLength;
@@ -65,6 +70,38 @@ export function createSharedSendArbiter(): SharedSendArbiter {
   const lastPeer = new Map<Turn, string>();
   const lastChannel = new Map<string, Entry>();
   let preferTurn = true;
+  const triedCopies = new Set<string>();
+  let firstCopy: {entry: Entry; hash: string; deadline: number; total: number; turn: number} | undefined;
+
+  function chooseFirstCopy(available: number, ordinary: Entry): Entry | undefined {
+    const fits = (entry: Entry) => entry.queue[0]?.priority === 'realtime' &&
+      entry.queue[0].bytes <= available;
+    if (firstCopy && (firstCopy.entry.closed || firstCopy.deadline <= Date.now() || firstCopy.total >= FIRST_COPY_BYTES)) {
+      firstCopy = undefined;
+      return undefined;
+    }
+    if (firstCopy && firstCopy.turn >= FIRST_COPY_TURN) {
+      firstCopy.turn = 0;
+      return undefined;
+    }
+    if (!firstCopy) {
+      const ready = [...entries].filter(entry => fits(entry) && entry.queue[0].liveCopy);
+      ready.sort((a, b) => a.queue[0].liveCopy!.sequence - b.queue[0].liveCopy!.sequence);
+      const lead = ready[0];
+      const hash = lead?.queue[0].liveCopy?.hash;
+      if (!hash || triedCopies.has(hash) ||
+          !ready.some(entry => entry.peer !== lead.peer && entry.queue[0].liveCopy?.hash === hash)) {
+        return undefined;
+      }
+      const entry = ordinary.queue[0].liveCopy?.hash === hash ? ordinary : lead;
+      firstCopy = {entry, hash, deadline: Date.now() + FIRST_COPY_MS, total: 0, turn: 0};
+      triedCopies.add(hash);
+      if (triedCopies.size > RECENT_FIRST_COPIES) triedCopies.delete(triedCopies.values().next().value!);
+    }
+    const {entry, hash} = firstCopy;
+    const head = entry.queue[0];
+    return fits(entry) && head.liveCopy?.hash === hash ? entry : undefined;
+  }
   // Native bytes on a retired channel cannot be proved delivered. Keep their
   // last known upper bound for this whole session, including channel churn.
   let closed = false, count = 0, pending = 0, retiredNative = 0;
@@ -166,14 +203,22 @@ export function createSharedSendArbiter(): SharedSendArbiter {
       }
       entry ??= choose(turn, available);
       if (!entry) break;
+      const preferredCopy = turn === 'realtime' ? chooseFirstCopy(available, entry) : undefined;
+      entry = preferredCopy ?? entry;
       const job = entry.queue[0];
       remove(entry, job);
       try {
         if (!isCurrent(entry, job)) throw new SenderWriteStale();
         sendNative(entry.channel, job.payload);
         entry.lastNative += job.bytes;
-        lastPeer.set(turn, entry.peer);
-        lastChannel.set(`${turn}:${entry.peer}`, entry);
+        if (firstCopy?.entry === entry && job.liveCopy?.hash === firstCopy.hash) {
+          firstCopy.total += job.bytes;
+          firstCopy.turn += job.bytes;
+        }
+        if (!preferredCopy) {
+          lastPeer.set(turn, entry.peer);
+          lastChannel.set(`${turn}:${entry.peer}`, entry);
+        }
         if (turn === 'preferred' || turn === 'optional') preferTurn = turn === 'optional';
         job.resolve();
       } catch (error) {
@@ -221,7 +266,7 @@ export function createSharedSendArbiter(): SharedSendArbiter {
             if (--entry.liveWrites === 0 && count) pump();
           };
         },
-        send(payload, isStillCurrent, priority = false) {
+        send(payload, isStillCurrent, priority = false, liveCopy) {
           const n = bytes(payload);
           const buffered = nativeBytes();
           if (closed || entry.closed || !Number.isFinite(buffered) || !Number.isSafeInteger(n) || n <= 0 ||
@@ -233,7 +278,7 @@ export function createSharedSendArbiter(): SharedSendArbiter {
           try { snapshot = typeof payload === 'string' ? payload : new Uint8Array(payload); }
           catch { return Promise.reject(Error('sender payload unavailable')); }
           return new Promise<void>((resolve, reject) => {
-            entry.queue.push({payload: snapshot, bytes: n, priority: kind === 'essential' ? false : priority, deadline: Date.now() + QUEUE_TIMEOUT_MS, current: isStillCurrent, resolve, reject});
+            entry.queue.push({payload: snapshot, bytes: n, priority: kind === 'essential' ? false : priority, liveCopy: kind !== 'essential' && priority === 'realtime' && liveCopy ? {...liveCopy} : undefined, deadline: Date.now() + QUEUE_TIMEOUT_MS, current: isStillCurrent, resolve, reject});
             count++;
             pending += n;
             pump();
