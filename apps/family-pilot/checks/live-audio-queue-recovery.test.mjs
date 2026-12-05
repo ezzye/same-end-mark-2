@@ -153,11 +153,17 @@ test('legacy heads use compact wire only after opt-in and keep full fallback on 
   assert.equal(newest.version,2);
   viewer.receive('a',newest.raw);
   assert.deepEqual(received.at(-1),source.currentHead());
+  at=newest.expires;
+  const beforeDelayed=heads('b').length;
+  viewer.receive('a',newest.raw);
+  assert.equal(heads('b').length,beforeDelayed,'expiry does not request a legacy replacement');
   at+=500;await publish(4);
+  assert.equal(heads('b').at(-1).version,2,'the peer continues using compact heads after ordinary expiry');
   const malformed={...JSON.parse(heads('b').at(-1).raw),proof:'A'.repeat(86)};
   viewer.receive('a',JSON.stringify(malformed));
   assert.equal(received.at(-1).media.at(-1).sequence,3);
   assert.equal(heads('b').at(-1).version,1);
+  assert.equal(viewer.canSend('a',JSON.stringify({type:'live-audio-hello',version:2})),false,'queued capability is invalid after downgrade');
   viewer.receive('a',heads('b').at(-1).raw);
   assert.deepEqual(received.at(-1),source.currentHead());
   at+=500;await publish(5);
