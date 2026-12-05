@@ -16,13 +16,17 @@ const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 async function bounded(promise,ms=5000){let timer;try{return await Promise.race([promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('bounded fixture timeout')),ms)})])}finally{clearTimeout(timer)}}
 async function until(fn){for(let n=0;n<1000;n++){if(fn())return;await pause(5)}throw Error('shared outbound integration fixture timed out')}
 const payload=(length,seed)=>Uint8Array.from({length},(_,i)=>(i*17+seed*29)%251);
-async function fixture({pressureAudio=false,chat=false,roomId='r',serveOptions={}}={}){
- const oldPC=globalThis.RTCPeerConnection,pcs=[],events=[],channels=[],chats=[],closes=[];let blocked=true,clock=0,armed=false,forcedNative=0,largePending=0;
+async function fixture({pressureAudio=false,chat=false,roomId='r',serveOptions={},sharedReaders=false,onReaderFrame}={}){
+ const oldPC=globalThis.RTCPeerConnection,pcs=[],events=[],channels=[],chats=[],closes=[],readerFrames=[];let blocked=true,clock=0,armed=false,forcedNative=0,largePending=0;
  class Channel{
   constructor(label,source,peer){this.label=label;this.source=source;this.peerId=peer;this.readyState='open';this.ordered=true;this.maxRetransmits=null;this.maxPacketLifeTime=null;this.nativeBytes=0;channels.push(this)}
   get bufferedAmount(){return this.nativeBytes+(blocked&&this.source&&this.label.startsWith('base-')&&this.label.endsWith('slot-1')?8192:0)+(this.source&&this.peerId==='b'&&this.label==='audio-slot-1'?forcedNative:0)}
   send(data){const size=typeof data==='string'?Buffer.byteLength(data):data.byteLength;const nativeBefore=channels.filter(c=>c.source&&c.readyState==='open').reduce((total,c)=>total+c.bufferedAmount,0);this.nativeBytes+=size;let type='data',generation=null;if(data instanceof Uint8Array&&data.length>=5){type=data[4]===1?'FIN':'data';generation=new DataView(data.buffer,data.byteOffset,data.byteLength).getUint32(0)}else if(typeof data==='string'){try{type=JSON.parse(data).op??'chat'}catch{type='chat'}}
    if(this.source)events.push({clock:++clock,peer:this.peerId,label:this.label,size,type,generation,nativeBefore});
+   else if(generation!==null){
+    const frame={peer:this.peerId,label:this.label,type,generation};
+    readerFrames.push(frame);onReaderFrame?.(frame);
+   }
    if(armed&&this.source&&this.peerId==='b'&&this.label==='audio-slot-1'&&data instanceof Uint8Array&&data[4]===0&&data[9]===7){armed=false;forcedNative=65024;events.push({clock:++clock,type:'synthetic-pressure'})}
    // Each channel delivers in send order. The fake native queue drains only at
    // this explicit scheduled delivery; the optional gate can remain closed.
@@ -35,14 +39,17 @@ async function fixture({pressureAudio=false,chat=false,roomId='r',serveOptions={
   createDataChannel(label){const ch=new Channel(label,true,this.peerId);this.channels.push(ch);return ch}
   async createOffer(){return {type:'offer',sdp:'x'}}async setLocalDescription(d){this.localDescription={...d,toJSON:()=>d}}close(){this.closed=true}
  }
- globalThis.RTCPeerConnection=PC;const shared=createSharedSendArbiter(),engines=[];
+ globalThis.RTCPeerConnection=PC;const shared=createSharedSendArbiter(),engines=[],readerSenders=[];
  // Transparent observer: all handoffs, queueing and decisions remain in the
  // real shared sender; it only counts outstanding large essential promises.
  const observedShared=pressureAudio?{register(channel,peer,kind){const h=shared.register(channel,peer,kind);return {close:()=>h.close(),trySend:(...args)=>h.trySend(...args),send(data,current){const tracked=kind==='essential'&&channel.label==='audio-slot-1'&&peer==='b'&&data instanceof Uint8Array&&data.byteLength>512;const result=h.send(data,current);if(tracked){largePending++;result.then(()=>largePending--,()=>largePending--)}return result}}},close:()=>shared.close()}:shared;
  const opts=(id,sharedSender)=>({selfId:id,roomId,...(id==='a'?serveOptions:{}),iceServers:[],sendSignal(){},onState(peer,state,reason){if(state==='closed')closes.push({id,peer,reason})},...(chat?{chatAllowed:()=>true,onChatMessage:(peer,raw)=>chats.push({id,peer,raw})}:{}),...(sharedSender?{sharedSender}:{})});
  const writer=track=>{const e=createObjectPeerEngine(opts('a',observedShared),track,track==='audio'?'audio-':'base-');engines.push(e);return e};
  const sourceBase=writer('muxed'),sourceAudio=writer('audio');
- async function connect(source,track,id){const reader=createObjectPeerEngine(opts(id),track,track==='audio'?'audio-':'base-');engines.push(reader);await reader.connect('a',false);const remotePC=pcs.at(-1);await source.connect(id,true);const sourcePC=pcs.at(-1);sourcePC.peerId=id;
+ async function connect(source,track,id){
+  const readerSender=sharedReaders?createSharedSendArbiter():undefined;
+  if(readerSender)readerSenders.push(readerSender);
+  const reader=createObjectPeerEngine(opts(id,readerSender),track,track==='audio'?'audio-':'base-');engines.push(reader);await reader.connect('a',false);const remotePC=pcs.at(-1);await source.connect(id,true);const sourcePC=pcs.at(-1);sourcePC.peerId=id;
   for(const c of sourcePC.channels){c.peerId=id;const remote=new Channel(c.label,false,id);c.peer=remote;remote.peer=c;remotePC.channels.push(remote);remotePC.ondatachannel({channel:remote})}
   return reader;
  }
@@ -51,8 +58,8 @@ async function fixture({pressureAudio=false,chat=false,roomId='r',serveOptions={
   const video=payload(100000,1),sound1=payload(4500,2),sound2=payload(4600,3),tiny=payload(96,4);
   const put=(engine,track,sequence,bytes)=>engine.put({kind:'media',track,sequence,mediaStartMs:sequence*500,durationMs:500,mime:track==='audio'?'audio/mp4':'video/mp4',codecConfigId:'test',bytes});
   const clip=await put(sourceBase,'muxed',1,video),a1=await put(sourceAudio,'audio',1,sound1),a2=await put(sourceAudio,'audio',2,sound2),small=pressureAudio?await put(sourceAudio,'audio',3,tiny):null;
-  return {sourceBase,sourceAudio,baseB,baseC,audioB,audioC,clip,a1,a2,small,video,sound1,sound2,tiny,events,channels,chats,closes,get largePending(){return largePending},get pressured(){return forcedNative>0},armPressure(){armed=true},drainPressure(){forcedNative=0;clock++},release(){blocked=false;clock++},close(){for(const e of engines)e.close();shared.close();globalThis.RTCPeerConnection=oldPC}};
- }catch(error){for(const e of engines)e.close();shared.close();globalThis.RTCPeerConnection=oldPC;throw error}
+  return {sourceBase,sourceAudio,baseB,baseC,audioB,audioC,clip,a1,a2,small,video,sound1,sound2,tiny,events,channels,chats,closes,readerFrames,get largePending(){return largePending},get pressured(){return forcedNative>0},armPressure(){armed=true},drainPressure(){forcedNative=0;clock++},release(){blocked=false;clock++},close(){for(const e of engines)e.close();for(const sender of readerSenders)sender.close();shared.close();globalThis.RTCPeerConnection=oldPC}};
+ }catch(error){for(const e of engines)e.close();for(const sender of readerSenders)sender.close();shared.close();globalThis.RTCPeerConnection=oldPC;throw error}
 }
 
 function assertFrameOrder(events){
@@ -169,4 +176,79 @@ test('replacing a signed page cancels its queued object bytes and drains FIN on 
   assert.equal(f.sourceBase.peekPeers().find(p=>p.id==='b')?.identity,connection.identity);
   assert.equal(f.sourceBase.stats().objectsServed,1);
  }finally{replica?.close();f.release();f.close()}
+});
+
+test('abort after sending a handshake suppresses the automatic wire reply to a handshake received after FIN', async () => {
+ const f = await fixture({sharedReaders:true});
+ try {
+  const abort = new AbortController();
+  const reading = f.baseB.fetch(f.clip, ['a'], abort.signal);
+  reading.catch(() => {});
+  const readerTransfer = () => f.readerFrames.filter(frame =>
+   frame.peer === 'b' && frame.label === 'base-slot-1' && frame.generation === 1);
+  await until(() => readerTransfer().some(frame => frame.type === 'data'));
+  assert(!f.events.some(frame => frame.peer === 'b' && frame.label === 'base-slot-1' && frame.type === 'data'),
+   'the serving handshake is still behind native backpressure');
+  abort.abort();
+  await until(() => readerTransfer().some(frame => frame.type === 'FIN'));
+  const identity = f.sourceBase.peekPeers().find(peer => peer.id === 'b')?.identity;
+  assert(identity);
+  f.release();
+  await assert.rejects(bounded(reading), error => error?.name === 'AbortError');
+  await until(() => f.closes.length ||
+   f.events.some(frame => frame.peer === 'b' && frame.label === 'base-slot-1' && frame.type === 'FIN'));
+  assert.deepEqual(f.closes, []);
+  assert.deepEqual(readerTransfer().map(frame => frame.type), ['data', 'FIN']);
+  assert.deepEqual(await bounded(f.baseB.fetch(f.clip, ['a'])), f.video);
+  assert.equal(f.sourceBase.peekPeers().find(peer => peer.id === 'b')?.identity, identity);
+ } finally {
+  f.release();
+  f.close();
+ }
+});
+
+test('a peer-supplied payload after the ordered FIN is still rejected', async () => {
+ const f = await fixture({sharedReaders:true});
+ try {
+  const abort = new AbortController();
+  const reading = f.baseB.fetch(f.clip, ['a'], abort.signal);
+  reading.catch(() => {});
+  const frames = () => f.readerFrames.filter(frame =>
+   frame.peer === 'b' && frame.label === 'base-slot-1' && frame.generation === 1);
+  await until(() => frames().some(frame => frame.type === 'data'));
+  abort.abort();
+  await until(() => frames().some(frame => frame.type === 'FIN'));
+  const slot = f.channels.find(channel => !channel.source && channel.peerId === 'b' && channel.label === 'base-slot-1');
+  assert(slot);
+  const bad = new Uint8Array(6);
+  new DataView(bad.buffer).setUint32(0, 1);
+  bad[5] = 1;
+  slot.send(bad);
+  await until(() => f.closes.some(event => event.id === 'a' && event.peer === 'b'));
+  assert(f.closes.some(event => event.id === 'a' && event.peer === 'b' && event.reason === 'bad frame'));
+  await assert.rejects(bounded(reading), error => error?.name === 'AbortError');
+ } finally {
+  f.release();
+  f.close();
+ }
+});
+
+test('abort during normal FIN handoff joins the same cancellation cleanup', async () => {
+ const abort = new AbortController();
+ const f = await fixture({sharedReaders:true,onReaderFrame(frame){
+  if(frame.peer==='b'&&frame.label==='base-slot-1'&&frame.generation===1&&frame.type==='FIN')abort.abort();
+ }});
+ try {
+  f.release();
+  const identity = f.sourceBase.peekPeers().find(peer => peer.id === 'b')?.identity;
+  assert(identity);
+  await assert.rejects(bounded(f.baseB.fetch(f.clip, ['a'], abort.signal)), error => error?.name === 'AbortError');
+  assert.equal(f.readerFrames.filter(frame => frame.peer === 'b' && frame.label === 'base-slot-1' &&
+    frame.generation === 1 && frame.type === 'FIN').length, 1);
+  assert.deepEqual(f.closes, []);
+  assert.deepEqual(await bounded(f.baseB.fetch(f.clip, ['a'])), f.video);
+  assert.equal(f.sourceBase.peekPeers().find(peer => peer.id === 'b')?.identity, identity);
+ } finally {
+  f.close();
+ }
 });

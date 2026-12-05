@@ -88,7 +88,7 @@ const b64 = (b: Uint8Array) => { let s = ''; for (let i = 0; i < b.length; i += 
 const unb64 = (s: string) => Uint8Array.from(atob(s), c => c.charCodeAt(0));
 const frame = (g: number, type: number, bytes = new Uint8Array()) => { const a = new Uint8Array(5 + bytes.length); new DataView(a.buffer).setUint32(0, g); a[4] = type; a.set(bytes, 5); return a; };
 interface Entry<T extends ObjectTrack> { bytes: Uint8Array; info: Uint8Array; hashes: Uint8Array; descriptor: WireDescriptor<T>; touched: number }
-interface Transfer { completeUpload?:()=>void; liveStream?: boolean; servingDrainTimer?: ReturnType<typeof setTimeout>; gen: number; hash: string; wire: any; serving: boolean; pending: Promise<void>; queued: number; failed?: Error; remoteFin: boolean; closeAck: boolean; ownFin: boolean; handshake: boolean; ack: boolean; finished: boolean; releaseServing?:()=>void; clearServingEntry?:()=>void }
+interface Transfer { completeUpload?:()=>void; liveStream?: boolean; servingDrainTimer?: ReturnType<typeof setTimeout>; gen: number; hash: string; wire: any; serving: boolean; pending: Promise<void>; queued: number; failed?: Error; remoteFin: boolean; closeAck: boolean; ownFin: boolean; finishWrite?: Promise<void>; handshake: boolean; ack: boolean; finished: boolean; releaseServing?:()=>void; clearServingEntry?:()=>void }
 interface QueueJob { run: (onePieceTurn:boolean) => void; reject: (error: Error) => void; signal?: AbortSignal; abort?: () => void; live:boolean; urgent?:()=>boolean }
 interface Slot { channel?: RTCDataChannel; gen: number; transfer?: Transfer; active: boolean; queue: QueueJob[]; verifiedLiveTurn?:boolean; retiredAck?:number }
 interface Link { liveAnnounced?:boolean; liveCap?:boolean; liveV2?:boolean; liveReady?:boolean; token: object; bytesSent:number;bytesReceived:number; pathEpoch:number; pathMonitor?:RTCIceTransport; senders: Map<RTCDataChannel,SharedSendHandle>; pc: RTCPeerConnection; control?: RTCDataChannel; chat?: RTCDataChannel; chatQueue?:ReturnType<typeof createChatReceiveQueue>; slots: [Slot, Slot]; candidates: RTCIceCandidateInit[]; makingOffer: boolean; signalGeneration: number; iceUfrag?: string; oldIceUfrags: Set<string>; iceSuperseded: boolean; closed: boolean; closeCause?:Error; metas: Map<string, {resolve: (v: Uint8Array) => void; reject: (e: Error) => void}>; signalChain: Promise<void>; controlChain:Promise<void>; controlQueued:number }
@@ -241,7 +241,7 @@ export function createObjectPeerEngine<T extends ObjectTrack>(options: ObjectPee
  const attach = (id: string, l: Link, slotIndex: number, gen: number, hash: string, serving: boolean, entry?: Entry<T>, permit:()=>boolean=()=>true, releaseServing?:()=>void) => { const s=l.slots[slotIndex], w=new Wire('webrtc'); let preferred=false; if(serving)try{preferred=options.preferUploadObject?.(hash,id)===true}catch{/* Optional hint fails closed. */} let servingEntry=entry; entry=undefined; const t: Transfer = {gen,hash,wire:w,serving,pending:Promise.resolve(),queued:0,remoteFin:false,closeAck:false,ownFin:false,handshake:false,ack:false,finished:false,releaseServing,clearServingEntry:()=>{servingEntry=undefined}}; s.transfer=t;
   w.on('error',(e: Error)=>failure(t,e));
   w.on('data',(chunk:Uint8Array)=>{
-   if(t.finished||t.servingDrainTimer!==undefined)return;
+   if(t.finished||t.finishWrite||t.servingDrainTimer!==undefined)return;
    const copy=new Uint8Array(chunk);
    const descriptor=servingEntry?.descriptor;
    const liveCopy=t.liveStream&&descriptor?.kind==='media'
@@ -303,18 +303,21 @@ export function createObjectPeerEngine<T extends ObjectTrack>(options: ObjectPee
     if(t.liveStream&&!t.failed&&t.ownFin&&t.remoteFin&&t.closeAck){try{t.completeUpload?.();}catch{/* Optional observation. */}}
    }disposeTransfer(t);if(s.transfer===t)s.transfer=undefined;};
  const finish = async (l: Link, s: Slot, t: Transfer, signal?: AbortSignal) => {
-  await t.pending;
-  if(t.failed)throw t.failed;
-  if(l.closed)throw l.closeCause ?? Error('peer closed');
-  if(s.transfer!==t && !t.finished)throw Error('transfer replaced');
-  if(!t.ownFin){
+  // Seal new wire output before draining already-accepted writes. Inbound
+  // handshake replies can make the wire emit more data during cancellation.
+  // All finish callers share one FIN write for this generation.
+  t.finishWrite??=(async()=>{
+   await t.pending;
+   if(t.failed)throw t.failed;
+   if(l.closed)throw l.closeCause ?? Error('peer closed');
+   if(s.transfer!==t)throw Error('transfer replaced');
    const ch=s.channel!,handle=l.senders.get(ch),fin=frame(t.gen,1);
-   // The preceding data is already in order. Let even a bulk FIN release its
-   // slot for a waiting live fragment without waiting behind unrelated copies.
+   // Let even a bulk FIN release its slot for a waiting live fragment.
    if(handle)await handle.send(fin,()=>!closed&&!l.closed&&s.channel===ch&&s.transfer===t&&!t.failed,'realtime');
    else ch.send(fin);
    t.ownFin=true;
-  }
+  })();
+  await t.finishWrite;
   await until(()=>t.finished||t.remoteFin&&t.closeAck,l,t,signal,TIMEOUT,'finish');
   retire(s,t);
  };
