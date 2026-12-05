@@ -15,7 +15,19 @@ const offers=new Map();let serial=0;
 class Pc extends EventTarget{
  localDescription=null;iceGatheringState='new';connectionState='new';tracks=[];candidates=[];closed=false;
  constructor(configuration,owner){super();this.configuration=configuration;this.owner=owner;this.n=++serial;owner.pcs.push(this)}
- addTrack(track){this.tracks.push(track)}
+ addTrack(track){
+  const index=this.tracks.push(track)-1;
+  return {replaceTrack:async next=>{
+   if(this.owner.replaceGate)await this.owner.replaceGate;
+   if(this.closed||this.owner.rejectReplace)throw Error('Cannot replace track');
+   this.tracks[index]=next;
+  }};
+ }
+ addTransceiver(kind,{direction}){
+  const t={sender:this.addTrack(null),receiver:{track:{kind}},direction};
+  this.transceiver=t;return t;
+ }
+ getTransceivers(){return this.transceiver?[this.transceiver]:[]}
  async createOffer(){return {type:'offer',sdp:'v=0 offer '+this.n+' '+'x'.repeat(this.owner.sdpPadding)}}
  async createAnswer(){return {type:'answer',sdp:'v=0 answer '+this.n+' to '+this.remote.sdp.split(' ')[2]}}
  async setLocalDescription(d){if(this.owner.failLocal)throw Error('no');this.localDescription=d;if(d.type==='offer')offers.set(String(this.n),this);if(this.owner.earlyCandidate)this.candidate('early');if(!this.owner.delayGather){this.iceGatheringState='complete';this.dispatchEvent(new Event('icegatheringstatechange'))}}
@@ -24,7 +36,7 @@ class Pc extends EventTarget{
   if(this.owner.remoteGate)await this.owner.remoteGate;
   if(this.closed)throw Error('closed');
   this.remote=d;
-  if(d.type==='offer'){this.peer=offers.get(d.sdp.split(' ')[2]);this.dispatchEvent(Object.assign(new Event('track'),{streams:[{from:this.peer.owner.id}]}))}
+  if(d.type==='offer'){if(!this.tracks.length)this.addTransceiver('audio',{direction:'recvonly'});this.peer=offers.get(d.sdp.split(' ')[2]);this.dispatchEvent(Object.assign(new Event('track'),{streams:[{from:this.peer.owner.id}]}))}
   else{
    const other=[...this.owner.world.values()].flatMap(o=>o.pcs).find(pc=>pc.peer===this&&!pc.closed);
    if(!other)throw Error('no answerer');
@@ -40,13 +52,13 @@ class Pc extends EventTarget{
 function world(ids,{deny=[],sdpPadding=0}={}){
  const people=new Map(),log=[];
  for(const id of ids){
-  const me={id,pcs:[],playing:new Map(),changes:0,world:people,sdpPadding,mics:[],reachable:new Set(ids.filter(x=>x!==id)),blocked:false};
+  const me={id,pcs:[],playing:new Map(),changes:0,world:people,sdpPadding,mics:[],micRequests:0,reachable:new Set(ids.filter(x=>x!==id)),blocked:false};
   let sessions=0;
   me.voice=createVoiceRoom({selfId:()=>id,peers:()=>[...me.reachable],iceServers:()=>[{urls:'stun:stun.example:3478'}],
    send:(peer,raw)=>{if(me.blocked)return false;assert.ok(raw.length<=4096,'a room message is at most 4,096 characters');log.push({from:id,to:peer,m:JSON.parse(raw)});const other=people.get(peer);
     if(other&&other.reachable.has(id))setImmediate(()=>other.voice.receive(id,raw));return true},
    play:(peer,stream)=>{if(stream)me.playing.set(peer,stream);else me.playing.delete(peer)},changed:()=>{me.changes++},
-   microphone:async()=>{if(deny.includes(id))throw Object.assign(new Error('denied'),{name:'NotAllowedError'});const mic=new Mic();me.mics.push(mic);return mic},
+   microphone:async()=>{me.micRequests++;if(me.micGate)await me.micGate;if(deny.includes(id)||me.denyMic)throw Object.assign(new Error('denied'),{name:'NotAllowedError'});const mic=new Mic();me.mics.push(mic);return mic},
    connection:configuration=>new Pc(configuration,me),session:()=>`${id}-session-${++sessions}`.padEnd(12,'0')});
   people.set(id,me);
  }
@@ -122,13 +134,17 @@ test('mute silences the microphone and tells the call; leaving stops the microph
  await a.voice.join();await b.voice.join();await flush();
  const track=a.mics[0].tracks[0];
  a.voice.press();await flush();
- assert.equal(track.enabled,false);assert.equal(a.voice.state().muted,true);
+ assert.equal(track.readyState,'ended');assert.equal(a.voice.state().muted,true);
  assert.equal(b.voice.state().people[0].muted,true,'Bob sees that Alice is muted');
- assert.equal(track.readyState,'live','muted, not gone: the link stays up');assert.equal(live(a).length,1);
- a.voice.press();await flush();
- assert.equal(track.enabled,true);assert.equal(b.voice.state().people[0].muted,false);
+ assert.equal(a.micRequests,1,'Mute did not ask for the mic');assert.equal(live(a).length,1);
+ const before=live(a)[0],sdp=w.log.filter(row=>row.m.op==='sdp').length;
+ await a.voice.press();await flush();
+ const replacement=a.mics[1].tracks[0];
+ assert.equal(replacement.enabled,true);assert.equal(b.voice.state().people[0].muted,false);
+ assert.equal(live(a)[0],before);assert.equal(before.tracks[0],replacement);
+ assert.equal(w.log.filter(row=>row.m.op==='sdp').length,sdp,'Unmute keeps the old connection and protocol');
  a.voice.leave();await flush();
- assert.equal(track.readyState,'ended','the microphone is released');
+ assert.equal(replacement.readyState,'ended','the new microphone is released');
  assert.equal(live(a).length,0);assert.equal(live(b).length,0,'Bob’s side of the link closes too');
  assert.equal(a.playing.size,0);assert.equal(b.playing.size,0);
  assert.equal(a.voice.state().phase,'off');assert.equal(a.voice.state().others,1,'Bob is still in the call');
@@ -137,6 +153,78 @@ test('mute silences the microphone and tells the call; leaving stops the microph
  await a.voice.join();await flush();
  assert.equal(live(a).length,1);assert.deepEqual(b.voice.state().people,[{id:'alice',muted:false,connected:true}]);
  assert.notEqual(w.log.filter(e=>e.from==='alice'&&e.m.op==='in').at(-1).m.from,w.log.find(e=>e.from==='alice'&&e.m.op==='in').m.from);
+});
+
+test('a peer joining a muted member can listen and talk once that member chooses Unmute',async()=>{
+ for(const [mutedId,joiningId] of [['alice','bob'],['bob','alice']]){
+  const w=world(['alice','bob']),a=w.get(mutedId),b=w.get(joiningId);
+  await a.voice.join();a.voice.setMuted(true);
+  await b.voice.join();await flush();
+  const pc=live(a)[0];assert.ok(pc);
+  assert.deepEqual(pc.tracks,[null]);
+  assert.equal(pc.transceiver.direction,'sendrecv');
+  assert.equal(a.playing.has(joiningId),true);
+  assert.equal(b.voice.state().people[0].muted,true);
+  assert.equal(a.micRequests,1);
+  await a.voice.press();await flush();
+  assert.equal(pc.tracks[0],a.mics[1].tracks[0]);
+  assert.equal(b.voice.state().people[0].muted,false);
+  a.voice.close();b.voice.close();
+ }
+});
+
+test('Unmute stays private and retryable if permission or sender replacement fails',async()=>{
+ const w=world(['alice','bob']),a=w.get('alice'),b=w.get('bob');
+ await a.voice.join();await b.voice.join();await flush();a.voice.setMuted(true);
+ const pc=live(a)[0];a.denyMic=true;
+ await a.voice.press();
+ assert.match(a.voice.state().problem,/site settings, then choose Unmute again/);
+ assert.equal(a.voice.state().phase,'on');assert.equal(a.voice.state().muted,true);
+ a.denyMic=false;a.rejectReplace=true;
+ await a.voice.press();await flush();
+ assert.equal(a.mics[1].tracks[0].readyState,'ended');
+ assert.equal(b.voice.state().people[0].muted,true);
+ a.rejectReplace=false;
+ await a.voice.press();await flush();
+ assert.equal(pc.tracks[0],a.mics[2].tracks[0]);assert.equal(b.voice.state().people[0].muted,false);
+ a.voice.close();b.voice.close();
+});
+
+test('leaving during an Unmute prompt stops a late track and cannot affect the rejoined session',async()=>{
+ const w=world(['alice','bob']),a=w.get('alice'),b=w.get('bob');
+ await a.voice.join();await b.voice.join();await flush();a.voice.setMuted(true);
+ let release;a.micGate=new Promise(resolve=>{release=resolve});
+ const pending=a.voice.press();
+ assert.equal(voiceButton(a.voice.state()).busy,true);
+ await a.voice.press();assert.equal(a.micRequests,2,'a second press does not ask twice');
+ a.voice.leave();a.micGate=undefined;
+ await a.voice.join();await flush();
+ const active=a.mics[1].tracks[0];
+ release();await pending;await flush();
+ assert.equal(a.mics[2].tracks[0].readyState,'ended');
+ assert.equal(live(a)[0].tracks[0],active);
+ assert.equal(b.voice.state().people[0].muted,false);
+ a.voice.close();b.voice.close();
+});
+
+test('muting during sender replacement fences every track until the next explicit Unmute',async()=>{
+ const w=world(['alice','bob']),a=w.get('alice'),b=w.get('bob');
+ let unblock;b.remoteGate=new Promise(resolve=>{unblock=resolve});
+ await a.voice.join();await b.voice.join();await flush();
+ const pc=live(a)[0];assert.equal(pc.connectionState,'new');a.voice.setMuted(true);
+ assert.equal(a.mics[0].tracks[0].readyState,'ended');
+ let release;a.replaceGate=new Promise(resolve=>{release=resolve});
+ const pending=a.voice.press();await flush();
+ const pendingTrack=a.mics[1].tracks[0];
+ assert.equal(pendingTrack.enabled,false);
+ a.voice.setMuted(true);assert.equal(pendingTrack.readyState,'ended');
+ release();await pending;unblock();await flush();
+ assert.equal(a.voice.state().muted,true);
+ assert.equal(b.voice.state().people[0].muted,true);
+ a.replaceGate=undefined;await a.voice.press();await flush();
+ assert.equal(pc.tracks[0],a.mics[2].tracks[0]);
+ assert.equal(b.voice.state().people[0].muted,false);
+ a.voice.close();b.voice.close();
 });
 
 test('four people form one link per pair; someone who has not chosen Talk sends and hears nothing',async()=>{
@@ -242,7 +330,7 @@ test('a call holds as many people as a room, the room message queue is bounded, 
  assert.equal(last.voice.state().phase,'off');assert.equal(last.voice.state().problem,'The call is full.');
  // A blocked channel does not grow an unbounded queue.
  const x=world(['alice','bob']),a=x.get('alice');a.blocked=true;
- await a.voice.join();for(let i=0;i<200;i++)a.voice.setMuted(i%2===0);
+ await a.voice.join();for(let i=0;i<200;i++)await a.voice.setMuted(i%2===0);
  assert.equal(a.voice.state().phase,'on');a.voice.close();
  assert.equal(voicePeopleLine({phase:'on',muted:false,people:[],others:0,problem:''},()=>''),'Nobody else is in the call yet. They join with Talk.');
  assert.equal(voicePeopleLine({phase:'on',muted:false,people:[{id:'b',muted:false,connected:true},{id:'c',muted:false,connected:true}],others:0,problem:''},id=>id==='b'?'Bea':''),'In the call with Bea and Someone.');

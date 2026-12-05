@@ -60,8 +60,9 @@ export function createVoiceView(parts:Parts,options:Options){
       if(!shown)return;
       const button=voiceButton(state);
       inCall=state.phase==='on';showControls();
-      status.textContent=(state.muted?'Microphone muted':'Microphone on')+(state.problem?' — '+state.problem:'');
-      mute.textContent=state.muted?'Unmute':'Mute';
+      status.textContent=(state.startingMicrophone?button.hint:state.muted?'Microphone muted':'Microphone on')+(state.problem?' — '+state.problem:'');
+      mute.textContent=button.label;
+      mute.disabled=button.busy;
       mute.setAttribute('aria-pressed',String(state.muted));
       placeControls();
       parts.label.textContent=button.label;
@@ -69,9 +70,9 @@ export function createVoiceView(parts:Parts,options:Options){
       parts.talk.disabled=button.busy;
       parts.talk.dataset.voice=state.phase==='on'?(state.muted?'muted':'live'):state.phase;
       parts.talk.setAttribute('aria-pressed',String(button.pressed));
-      parts.talk.setAttribute('aria-label',state.phase==='on'?(state.muted?'Unmute your microphone':'Mute your microphone'):button.hint);
+      parts.talk.setAttribute('aria-label',state.phase==='on'&&!button.busy?(state.muted?'Unmute your microphone':'Mute your microphone'):button.hint);
       parts.leave.hidden=state.phase!=='on';
-      const line=state.problem||voicePeopleLine(state,options.name);
+      const line=state.problem||(state.startingMicrophone?button.hint:'')||voicePeopleLine(state,options.name);
       parts.status.textContent=line;
       parts.status.dataset.kind=state.problem?'problem':'';
       parts.people.replaceChildren(...(state.phase==='on'?[{id:'',muted:state.muted,connected:true},...state.people]:[]).map(person=>{

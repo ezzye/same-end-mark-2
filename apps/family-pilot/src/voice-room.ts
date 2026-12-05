@@ -16,15 +16,15 @@ const SESSION=/^[A-Za-z0-9_-]{8,32}$/u;
 
 export type VoicePhase='off'|'asking'|'on';
 export type VoicePerson={id:string;muted:boolean;connected:boolean};
-export type VoiceState={phase:VoicePhase;muted:boolean;
+export type VoiceState={phase:VoicePhase;muted:boolean;startingMicrophone?:true;
   /** People in the call other than this one. */
   people:VoicePerson[];
   /** People in the call this device can see, when it is not in it. */
   others:number;
-  /** Why Talk did not start, in words for the person, or ''. */
+  /** Why Talk or Unmute could not finish, in words for the person, or ''. */
   problem:string};
 
-type Connection=Pick<RTCPeerConnection,'addTrack'|'createOffer'|'createAnswer'|'setLocalDescription'|'setRemoteDescription'|'addIceCandidate'|'close'|'addEventListener'|'removeEventListener'>&{localDescription:RTCSessionDescription|null;iceGatheringState:string;connectionState:string};
+type Connection=Pick<RTCPeerConnection,'addTrack'|'addTransceiver'|'getTransceivers'|'createOffer'|'createAnswer'|'setLocalDescription'|'setRemoteDescription'|'addIceCandidate'|'close'|'addEventListener'|'removeEventListener'>&{localDescription:RTCSessionDescription|null;iceGatheringState:string;connectionState:string};
 export type VoiceDeps={
   selfId:()=>string;
   /** People this device can exchange room messages with now. */
@@ -45,15 +45,16 @@ export type VoiceDeps={
   now?:()=>number;
 };
 type Candidate={candidate:string;sdpMid:string|null;sdpMLineIndex:number|null;usernameFragment?:string|null};
-type Link={pc:Connection;remoteSession:string;tries:number;connected:boolean;answerTimer?:unknown;stop:()=>void;generation:number;id:string;sentDescription:boolean;localIce:Candidate[];localCount:number;remoteIce:Candidate[];remoteCount:number;remoteReady:boolean;draining:boolean};
+type Link={pc:Connection;sender?:RTCRtpSender;remoteSession:string;tries:number;connected:boolean;answerTimer?:unknown;stop:()=>void;generation:number;id:string;sentDescription:boolean;localIce:Candidate[];localCount:number;remoteIce:Candidate[];remoteCount:number;remoteReady:boolean;draining:boolean};
 type Member={session:string;muted:boolean;link?:Link;tries:number;retry?:unknown;seenOffers:string[];incoming?:{id:string;kind:'offer'|'answer';parts:string[];total:number}};
 type Outgoing={raw:string;deadline:number;current:()=>boolean};
 
+const ADMISSION_PROBLEM='Talking is for people the room’s owner has accepted.';
 const text=(value:unknown,max:number):value is string=>typeof value==='string'&&value.length>0&&value.length<=max;
 
-export function microphoneProblem(error:unknown):string{
+export function microphoneProblem(error:unknown,action:'Talk'|'Unmute'='Talk'):string{
   const name=(error as {name?:string}|undefined)?.name;
-  if(name==='NotAllowedError'||name==='SecurityError')return 'The microphone is blocked for this site. Allow it in the browser’s site settings, then choose Talk again.';
+  if(name==='NotAllowedError'||name==='SecurityError')return `The microphone is blocked for this site. Allow it in the browser’s site settings, then choose ${action} again.`;
   if(name==='NotFoundError'||name==='OverconstrainedError')return 'No microphone was found on this device.';
   if(name==='NotReadableError'||name==='AbortError')return 'The microphone is in use by something else, or could not be started.';
   return 'The microphone could not be started.';
@@ -61,6 +62,7 @@ export function microphoneProblem(error:unknown):string{
 
 /** The words on the one voice button, and what pressing it does next. */
 export function voiceButton(state:VoiceState):{label:string;hint:string;pressed:boolean;busy:boolean}{
+  if(state.startingMicrophone)return {label:'Starting…',hint:'Waiting for the microphone',pressed:true,busy:true};
   if(state.phase==='asking')return {label:'Starting…',hint:'Waiting for the microphone',pressed:false,busy:true};
   if(state.phase==='off')return {label:state.others?`Talk · ${state.others} in`:'Talk',hint:state.others?'Join the people talking in this room':'Talk out loud with the people in this room',pressed:false,busy:false};
   return state.muted?{label:'Unmute',hint:'You are muted. Others cannot hear you.',pressed:true,busy:false}:{label:'Mute',hint:'Your microphone is on. Others in the call can hear you.',pressed:false,busy:false};
@@ -73,6 +75,7 @@ export function createVoiceRoom(deps:VoiceDeps){
   const microphone=deps.microphone??(()=>navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true},video:false}));
   const connection=deps.connection??((configuration:RTCConfiguration)=>new RTCPeerConnection(configuration) as unknown as Connection);
   let phase:VoicePhase='off',muted=false,problem='',session='',mic:MediaStream|undefined,generation=0,closed=false;
+  let unmuteRequest:{cancelled:boolean}|undefined;
   /** Everyone this device believes is in the call, whether or not it is. */
   const members=new Map<string,Member>();
   const outgoing=new Map<string,{queue:Outgoing[];timer?:unknown}>();
@@ -123,7 +126,8 @@ export function createVoiceRoom(deps:VoiceDeps){
   const initiator=(peer:string)=>deps.selfId()<peer;
   // Asked through a function so a check after an await is not narrowed away by one before it.
   const holds=(member:Member,link:Link)=>member.link===link;
-  const inCall=()=>phase==='on'&&!!mic;
+  const inCall=()=>phase==='on';
+  const allowed=()=>{try{return deps.allowed?.()!==false}catch{return false}};
 
   // Each offer and its answer share a fresh negotiation id. Candidates are sent only after all SDP parts,
   // and are applied only to the matching link after its remote description has finished setting.
@@ -150,10 +154,15 @@ export function createVoiceRoom(deps:VoiceDeps){
     link.draining=false;
   }
   function openLink(peer:string,member:Member,id:string):Link|undefined{
-    if(!mic)return;
-    let pc:Connection;
-    try{pc=connection({iceServers:deps.iceServers(),bundlePolicy:'max-bundle'})}catch{return}
-    const link:Link={pc,remoteSession:member.session,tries:member.tries,connected:false,generation,id,sentDescription:false,localIce:[],localCount:0,remoteIce:[],remoteCount:0,remoteReady:false,draining:false,stop:()=>{}};
+    let pc:Connection|undefined,sender:RTCRtpSender|undefined;
+    try{
+      pc=connection({iceServers:deps.iceServers(),bundlePolicy:'max-bundle'});
+      // A muted participant can still negotiate both directions with a new peer.
+      const track=mic?.getAudioTracks()[0];
+      if(track)sender=pc.addTrack(track,mic!);
+      else if(initiator(peer))sender=pc.addTransceiver('audio',{direction:'sendrecv'}).sender;
+    }catch{try{pc?.close()}catch{/* Already closed. */}return}
+    const link:Link={pc,sender,remoteSession:member.session,tries:member.tries,connected:false,generation,id,sentDescription:false,localIce:[],localCount:0,remoteIce:[],remoteCount:0,remoteReady:false,draining:false,stop:()=>{}};
     const state=()=>{
       if(member.link!==link)return;
       const s=pc.connectionState;
@@ -178,7 +187,6 @@ export function createVoiceRoom(deps:VoiceDeps){
     pc.addEventListener('connectionstatechange',state);
     pc.addEventListener('track',track);
     link.stop=()=>{pc.removeEventListener('icecandidate',ice);pc.removeEventListener('connectionstatechange',state);pc.removeEventListener('track',track);link.localIce=[];link.remoteIce=[]};
-    try{for(const t of mic.getAudioTracks())pc.addTrack(t,mic)}catch{link.stop();try{pc.close()}catch{/* Closed. */}return}
     member.link=link;
     return link;
   }
@@ -208,6 +216,16 @@ export function createVoiceRoom(deps:VoiceDeps){
     try{
       await link.pc.setRemoteDescription({type:'offer',sdp});
       if(!holds(member,link))return;
+      if(!link.sender){
+        // Use the offered audio transceiver on a muted answerer. A locally
+        // created transceiver would not be paired with the remote offer.
+        const audio=link.pc.getTransceivers().find(t=>t.receiver.track.kind==='audio');
+        if(!audio)throw Error('No voice transceiver');
+        audio.direction='sendrecv';link.sender=audio.sender;
+        const track=mic?.getAudioTracks()[0];
+        if(track)await link.sender.replaceTrack(track);
+      }
+      if(!holds(member,link))return;
       link.remoteReady=true;void drainIce(member,link);
       await link.pc.setLocalDescription(await link.pc.createAnswer());
       if(!holds(member,link))return;
@@ -217,14 +235,69 @@ export function createVoiceRoom(deps:VoiceDeps){
   function announce(peer:string,reply=false){
     if(phase==='on')post(peer,{op:'in',from:session,muted,...(reply?{reply:true}:{})},()=>phase==='on');
   }
+  function stopStream(stream:MediaStream){
+    for(const track of stream.getTracks())try{track.stop()}catch{/* Already stopped. */}
+  }
   function stopMicrophone(){
     const stream=mic;mic=undefined;
-    if(stream)for(const track of stream.getTracks())try{track.stop()}catch{/* Already stopped. */}
+    if(stream)stopStream(stream);
+  }
+  function watchMicrophone(stream:MediaStream,track:MediaStreamTrack){
+    track.addEventListener?.('ended',()=>{
+      if(mic===stream&&!muted)leave('The microphone stopped. Choose Talk to start again.');
+    },{once:true});
+  }
+  function announceMute(){
+    const from=session;
+    for(const peer of members.keys())post(peer,{op:'mute',from,muted},()=>inCall()&&session===from);
+    changed();
+  }
+  async function unmute(){
+    if(unmuteRequest)return;
+    const request={cancelled:false};
+    unmuteRequest=request;problem='';changed();
+    const current=()=>unmuteRequest===request&&!request.cancelled&&inCall();
+    try{
+      if(!allowed()){problem=ADMISSION_PROBLEM;return}
+      const stream=await microphone();
+      if(!current()){stopStream(stream);return}
+      if(!allowed()){stopStream(stream);problem=ADMISSION_PROBLEM;return}
+      const track=stream.getAudioTracks()[0];
+      if(track?.readyState!=='live'){stopStream(stream);throw Object.assign(new Error('No microphone'),{name:'NotFoundError'})}
+      // Keep every sender silent until the replacement is installed. Links
+      // negotiated while this is pending are created with the same disabled track.
+      track.enabled=false;
+      mic=stream;
+      const replacements=[...members.values()].flatMap(member=>{
+        const link=member.link,sender=link?.sender;
+        return link&&sender?[{member,link,result:Promise.resolve().then(()=>{
+          if(current()&&holds(member,link))return sender.replaceTrack(track);
+        })}]:[];
+      });
+      const outcomes=await Promise.allSettled(replacements.map(replacement=>replacement.result));
+      if(!current())return;
+      if(outcomes.some((result,index)=>result.status==='rejected'&&holds(replacements[index].member,replacements[index].link))){
+        stopMicrophone();problem='The microphone could not reconnect to this call. Choose Unmute to retry, or leave the call and choose Talk.';
+        return;
+      }
+      if(!allowed()){stopMicrophone();problem=ADMISSION_PROBLEM;return}
+      if(track.readyState!=='live')throw Error('Microphone unavailable');
+      watchMicrophone(stream,track);
+      track.enabled=true;muted=false;
+    }catch(error){
+      if(current()){stopMicrophone();problem=microphoneProblem(error,'Unmute')}
+    }finally{
+      if(unmuteRequest===request){
+        unmuteRequest=undefined;
+        if(!muted)announceMute();
+        else changed();
+      }
+    }
   }
   function leave(reason=''){
     if(phase==='off'&&!problem&&!reason)return;
     const was=phase,old=session;
-    generation++;phase='off';problem=reason;
+    generation++;phase='off';problem=reason;unmuteRequest=undefined;
     for(const [peer,member] of members){
       if(member.retry!==undefined){clear(member.retry);member.retry=undefined}
       closeLink(peer,member);member.tries=0;member.incoming=undefined;
@@ -238,36 +311,42 @@ export function createVoiceRoom(deps:VoiceDeps){
   return {
     state():VoiceState{
       const people=[...members].map(([id,m])=>({id,muted:m.muted,connected:m.link?.connected===true}));
-      return {phase,muted,people:phase==='on'?people:[],others:phase==='on'?0:people.length,problem};
+      return {phase,muted,...(unmuteRequest?{startingMicrophone:true as const}:{}),people:phase==='on'?people:[],others:phase==='on'?0:people.length,problem};
     },
     /** Asks for the microphone and joins the call. Must follow a press, so the browser will show its prompt. */
     async join(){
       if(closed||phase!=='off')return;
-      let may=true;try{may=deps.allowed?.()!==false}catch{may=false}
-      if(!may){problem='Talking is for people the room’s owner has accepted.';changed();return}
+      if(!allowed()){problem=ADMISSION_PROBLEM;changed();return}
       if(members.size>=VOICE_MAX_PEOPLE){problem='The call is full.';changed();return}
       const mine=++generation;phase='asking';problem='';changed();
       let stream:MediaStream;
       try{stream=await microphone()}catch(error){if(generation===mine){phase='off';problem=microphoneProblem(error);changed()}return}
-      if(generation!==mine||closed){for(const t of stream.getTracks())try{t.stop()}catch{/* Stopped. */}return}
-      if(!stream.getAudioTracks().length){for(const t of stream.getTracks())try{t.stop()}catch{/* Stopped. */}phase='off';problem='No microphone was found on this device.';changed();return}
+      if(generation!==mine||closed){stopStream(stream);return}
+      const track=stream.getAudioTracks()[0];
+      if(track?.readyState!=='live'||!allowed()){
+        const stillHasTrack=track?.readyState==='live';
+        stopStream(stream);phase='off';
+        problem=stillHasTrack?ADMISSION_PROBLEM:'No microphone was found on this device.';
+        changed();return;
+      }
       mic=stream;session=newSession();muted=false;phase='on';
-      // A microphone unplugged or taken away ends the call for this person, plainly.
-      for(const t of stream.getAudioTracks())t.addEventListener?.('ended',()=>{if(mic===stream)leave('The microphone stopped. Choose Talk to start again.')},{once:true});
+      watchMicrophone(stream,track);
       let known:string[]=[];try{known=deps.peers()}catch{known=[]}
       for(const peer of known){announce(peer);const member=members.get(peer);if(member)void offer(peer,member)}
       changed();
     },
     leave(){leave()},
     setMuted(value:boolean){
-      if(phase!=='on'||!mic||muted===value)return;
-      muted=value;
-      for(const t of mic.getAudioTracks())t.enabled=!value;
-      for(const peer of members.keys())post(peer,{op:'mute',from:session,muted},()=>phase==='on');
-      changed();
+      if(!inCall())return;
+      if(!value){if(muted)return unmute();return}
+      if(unmuteRequest)unmuteRequest.cancelled=true;
+      stopMicrophone();
+      if(muted)return;
+      muted=true;problem='';
+      announceMute();
     },
     /** The one button: Talk, then Mute and Unmute. */
-    press(){if(phase==='off')return this.join();if(phase==='on')this.setMuted(!muted)},
+    press(){if(phase==='off')return this.join();if(inCall())return this.setMuted(!muted)},
     /** A person became reachable: tell them, if this device is in the call. */
     peerReady(peer:string){if(!closed)announce(peer)},
     /** A person can no longer be reached. */
