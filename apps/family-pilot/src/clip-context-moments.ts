@@ -84,7 +84,7 @@ export function sourceNoteCaption(note:string, automaticCaption:string){
   if(note.length>71 || /[\r\n]/.test(note))throw Error('Invalid source note');
   const match=/^Recorded moment · (?:about )?(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}):\d{2}(?:\.\d{3})?Z.*?( · partial (?:clip|context))?$/.exec(automaticCaption);
   if(!match)throw Error('Automatic caption unavailable');
-  const possible=/ · (?:Audio suggests a possible moment|Possible goal detected|audio hint: )/.test(automaticCaption);
+  const possible=/ · (?:Selected from programme commentary|Audio suggests a possible moment|Possible goal detected|audio hint: )/.test(automaticCaption);
   const scoreChange=automaticCaption.includes(SCORE_CHANGE_CAPTION);
   const caption=`${match[1]}Z${match[2]?' · partial':''}${possible?' · possible':''}${scoreChange?SCORE_CHANGE_NOTE_MARKER:''} · Source: ${note}`;
   if(caption.length>120)throw Error('Source note does not fit');
@@ -500,7 +500,7 @@ export function createClipContextMoments(deps:Dependencies) {
         if(!budget.reserve(ordinaryJob(job)))return;
         const coverage = job.coverage === 'partial' || !sourceWindowContains(actual,job.requested) || (!job.cue && result.durationMs < MOMENT_DRAFT_MS - 100) ? 'partial' : 'complete';
         const hint=job.cue?.hint==='detected goal'&&job.cue.commentaryOnly?'goal':job.cue?.hint;
-        const observation=score?` · ${SCORE_CHANGE_CAPTION}`:hint==='detected goal'?' · Possible goal detected':job.event||hint==='excitement'?' · Audio suggests a possible moment':hint?` · audio hint: ${hint}`:'';
+        const observation=score?` · ${SCORE_CHANGE_CAPTION}`:hint==='detected goal'?' · Possible goal detected':job.event?' · Selected from programme commentary':hint==='excitement'?' · Audio suggests a possible moment':hint?` · audio hint: ${hint}`:'';
         const suffix=observation+(coverage==='partial'?' · partial context':'');
         // Capture media zero is only known within the measured interval. Use
         // its midpoint and label the wall-clock time as an approximation.

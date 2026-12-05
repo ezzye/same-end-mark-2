@@ -2440,7 +2440,7 @@ function syncScreenReading(){
  const wasReading=screenReading.state().enabled;
  screenReading.enable(!!enabled&&!scenes);
  if(wasReading&&scenes){$('screen-reading-status').textContent='';$('screen-reading-result').hidden=true;}
- dramaScreen.sync(enabled&&scenes?screenReadingTrack:undefined,read,programmeListing.active()?.title);
+ dramaScreen.sync(enabled&&scenes?screenReadingTrack:undefined,read,programmeListing.active()?.title,highlights.enabled&&programmeListing.profile()==='general');
 }
 function showScreenReading(){
  const status=document.getElementById('screen-reading-status'),result=document.getElementById('screen-reading-result'),text=document.getElementById('screen-reading-text');if(!status||!result||!text)return;

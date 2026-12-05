@@ -54,6 +54,10 @@ test('limits title evidence to confident, repeat-confirmed screen text', () => {
   assert.equal(dramaTitleCard('THREE YEARS LATER',94),'THREE YEARS LATER');
   assert.equal(dramaTitleCard('HONG KONG, 1995',89),'HONG KONG, 1995');
   assert.equal(dramaTitleCard('WINTER HOUSE',80,'Winter House (1998 film)'),'WINTER HOUSE');
+  assert.equal(dramaTitleCard('NOW PLAYING Home Signal',94,'Late Night Sessions',true),'Home Signal');
+  assert.equal(dramaTitleCard('NOW PLAYING Home Signal',94,'A film',false),undefined);
+  assert.equal(dramaTitleCard('Home Signal',94,'Late Night Sessions',true),undefined);
+  assert.equal(dramaTitleCard('NOW PLAYING',94,'Late Night Sessions',true),undefined);
   assert.equal(dramaTitleCard('DIRECTED BY ALICE',97),undefined);
   assert.equal(dramaTitleCard('Nora, I left the key on the desk',96),undefined);
   assert.equal(dramaTitleCard('THREE YEARS LATER',58),undefined);

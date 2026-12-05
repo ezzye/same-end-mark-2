@@ -61,7 +61,7 @@ export function sharedClipTime(value:number,clock?:Intl.DateTimeFormat){
 
 /** Recognise producer-shaped text, without claiming who created the caption. */
 function recordedCaptionInfo(caption:string){
- const match=/^Recorded moment · (?:about )?(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z)(?:( · (?:Audio suggests a possible moment|Possible goal detected))| · audio hint: (?:goal|score|penalty|red card|final whistle)|( · The score changed on the shared screen\.))?( · partial (?:clip|context))?$/.exec(caption);
+ const match=/^Recorded moment · (?:about )?(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z)(?:( · (?:Selected from programme commentary|Audio suggests a possible moment|Possible goal detected))| · audio hint: (?:goal|score|penalty|red card|final whistle)|( · The score changed on the shared screen\.))?( · partial (?:clip|context))?$/.exec(caption);
  if(!match)return;
  const parsed=new Date(match[1]);
  if(!Number.isFinite(parsed.getTime())||parsed.toISOString().replace('.000Z','Z')!==match[1].replace('.000Z','Z'))return;

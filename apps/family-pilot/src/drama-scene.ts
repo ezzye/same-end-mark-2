@@ -128,12 +128,16 @@ const PLACE_DATE = /^[\p{L}][\p{L}\p{M} .'-]{1,32},\s*(?:1[0-9]{3}|20[0-9]{2})$/
 const normalizeTitle = (text: string) => text.normalize('NFKC').replace(/[^\p{L}\p{N}]+/gu, ' ').trim().toLocaleLowerCase('en');
 
 /** Restrict this to single centred cards. The bottom subtitle band is never read. */
-export function dramaTitleCard(text: string, confidence: number, programmeTitle?: string): string | undefined {
-  const card = text.trim().replace(/[^\S\r\n]+/g, ' ');
+export function dramaTitleCard(text: string, confidence: number, programmeTitle?: string, programmeTracks = false): string | undefined {
+  const line = text.trim().replace(/[^\S\r\n]+/g, ' ');
+  // An explicit now-playing label identifies a track on a music programme.
+  // Ordinary subtitles and arbitrary words on screen do not identify songs.
+  const track = programmeTracks && /^now playing(?: *[:–—-] *| +)(.+)$/iu.exec(line);
+  const card = track ? track[1].trim() : line;
   if (!Number.isFinite(confidence) || confidence < 80 || card.length < 4 || card.length > 58 ||
       !/^[\p{L}\p{N}][\p{L}\p{M}\p{N} ,.'’!?-]*$/u.test(card) || CREDITS.test(card)) return;
   const titleMatch = programmeTitle && normalizeTitle(card) === normalizeTitle(programmeTitle.replace(/\s+\((?:\d{4}\s+)?film\)$/i, ''));
-  if (titleMatch || TIME_CARD.test(card) || PLACE_DATE.test(card)) return card;
+  if (track || titleMatch || TIME_CARD.test(card) || PLACE_DATE.test(card)) return card;
 }
 
 export function createDramaTitleConfirmation() {

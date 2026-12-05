@@ -33,6 +33,7 @@ export function createDramaScreen(options: Options) {
     detector: ReturnType<typeof createDramaSceneDetector>;
     programmeTitle?: string;
     readTitles: boolean;
+    programmeTracks: boolean;
   } | undefined;
 
   function stop() {
@@ -42,9 +43,9 @@ export function createDramaScreen(options: Options) {
     options.status('');
   }
 
-  function sync(track: MediaStreamTrack | undefined, readTitles: boolean, programmeTitle?: string) {
+  function sync(track: MediaStreamTrack | undefined, readTitles: boolean, programmeTitle?: string, programmeTracks = false) {
     if (!track || track.readyState !== 'live') { if (run) stop(); return; }
-    if (run?.track === track && run.readTitles === readTitles && run.programmeTitle === programmeTitle) return;
+    if (run?.track === track && run.readTitles === readTitles && run.programmeTitle === programmeTitle && run.programmeTracks === programmeTracks) return;
     stop();
     const ImageCapture = (globalThis as unknown as {ImageCapture?: new (track:MediaStreamTrack) => Capture}).ImageCapture;
     if (!ImageCapture || typeof OffscreenCanvas !== 'function') {
@@ -54,7 +55,7 @@ export function createDramaScreen(options: Options) {
     const canvas = new OffscreenCanvas(DRAMA_SAMPLE_SIZE.width, DRAMA_SAMPLE_SIZE.height);
     const ctx = canvas.getContext('2d', {willReadFrequently: true});
     if (!ctx) return;
-    const owner = run = {track, controller: new AbortController(), detector: createDramaSceneDetector(), programmeTitle, readTitles};
+    const owner = run = {track, controller: new AbortController(), detector: createDramaSceneDetector(), programmeTitle, readTitles, programmeTracks};
     const {signal} = owner.controller;
     const active = () => run === owner && track.readyState === 'live' && !signal.aborted;
     const valid = () => active() && !track.muted && track.enabled;
@@ -101,7 +102,7 @@ export function createDramaScreen(options: Options) {
         const result = await current.recognise(blob, {tessedit_pageseg_mode:'7',
           tessedit_char_whitelist:"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 ,.'’-!?"});
         if (!valid() || stamp !== titleContinuity || titleFailed) return;
-        const scene = titles.observe(dramaTitleCard(result.text, result.confidence, programmeTitle), at);
+        const scene = titles.observe(dramaTitleCard(result.text, result.confidence, programmeTitle, programmeTracks), at);
         if (scene) options.observe(scene, valid);
       })().catch(() => {
         if (active()) options.status('The title reader is unavailable. Picture changes can still select clips.');
