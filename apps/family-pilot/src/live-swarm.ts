@@ -11,6 +11,8 @@ export type LiveSwarmOptions<T>={
   /** Call `flowing` once the first bytes arrive: until then the request may only be waiting in that person's queue. */
   fetch:(peer:string,fragment:LiveFragment,signal:AbortSignal,flowing:()=>void)=>Promise<T>;
   deliver:(fragment:LiveFragment,value:T,peer:string,began:number,ended:number)=>void;
+  /** New wire bytes in the completed attempt, excluding any locally reverified pieces. */
+  wireBytes?:(fragment:LiveFragment,value:T)=>number;
   /**
    * True for a fragment that is about to play. Without this, the earliest few wanted fragments count as urgent.
    * A viewer who is still filling the buffer has nothing urgent, and should say so: then everyone fetches in a
@@ -108,8 +110,11 @@ export function createLiveSwarm<T>(o:LiveSwarmOptions<T>):LiveSwarm{
       if(closed||signal.aborted||!wanted.has(fragment.id))return;
       const ended=now();
       wanted.delete(fragment.id);wantedAt.delete(fragment.id);
-      remember(pace,peer,[...(pace.get(peer)??[]).slice(-7),(ended-attempt.began)/Math.max(1,fragment.bytes)]);
-      remember(carried,peer,(carried.get(peer)??0)+fragment.bytes);
+      const bytes=o.wireBytes?.(fragment,value)??fragment.bytes;
+      if(Number.isFinite(bytes)&&bytes>0&&bytes<=fragment.bytes){
+        remember(pace,peer,[...(pace.get(peer)??[]).slice(-7),(ended-attempt.began)/bytes]);
+        remember(carried,peer,(carried.get(peer)??0)+bytes);
+      }
       for(const other of [...(flights.get(fragment.id)??[])])other.controller.abort();
       o.deliver(fragment,value,peer,attempt.began,ended);
     },()=>{

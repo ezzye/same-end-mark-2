@@ -25,7 +25,7 @@ async function fixture({firstCopy}={}){
    revokeServe(peer,hash){state.revoked.push({peer,hash})},
    sendLiveUrgent(peer,epoch,d){state.urgent.push(d.sequence);if(state.wireUrgency)queueMicrotask(()=>nodes.get(peer)?.room.message(id,{op:'LIVE_URGENT',epochId:epoch,sequence:d.sequence,infoHash:d.infoHash}));return true},
   };
-  const sink={async append(d,b){if(state.blockInit&&d.sequence===0)await state.blockInit;if(state.failOn===d.sequence)throw Error('decoder failure');assert.equal(hash('sha256',b),d.sha256);if(state.growBuffer&&d.kind==='media')state.buffered=(state.buffered??0)+d.durationMs/1000;items.push(d.sequence)},fail(){state.failed=true},setStreamAvailable(){},setSuppliers(){},setCaughtUp(){},setNetworkPaused(value){state.networkPaused=value},setWaitingForPicture(value){state.waiting=value},pause(){state.paused=true},restoreBreak(mode,chosen){state.restored=[mode,chosen]},snapshot(){return {bufferedSeconds:state.buffered??0,pausedByUser:!!state.paused,state:state.readyAt===undefined?state.readiness:(state.buffered??0)>=state.readyAt?'ready':'filling',bufferTargetSeconds:state.readyAt,qualityAdvice:state.advice??'hold',stalled:!!state.stalled,playing:!!state.playing,away:!!state.away,breakMode:state.breakMode,breakSoundChosen:state.breakSoundChosen}},async close(){state.closed++}};
+  const sink={async append(d,b,timing){if(state.timings)state.timings.set(d.sequence,timing);if(state.blockInit&&d.sequence===0)await state.blockInit;if(state.failOn===d.sequence)throw Error('decoder failure');assert.equal(hash('sha256',b),d.sha256);if(state.growBuffer&&d.kind==='media')state.buffered=(state.buffered??0)+d.durationMs/1000;items.push(d.sequence)},fail(){state.failed=true},setStreamAvailable(){},setSuppliers(){},setCaughtUp(){},setNetworkPaused(value){state.networkPaused=value},setWaitingForPicture(value){state.waiting=value},pause(){state.paused=true},restoreBreak(mode,chosen){state.restored=[mode,chosen]},snapshot(){return {bufferedSeconds:state.buffered??0,pausedByUser:!!state.paused,state:state.readyAt===undefined?state.readiness:(state.buffered??0)>=state.readyAt?'ready':'filling',bufferTargetSeconds:state.readyAt,qualityAdvice:state.advice??'hold',stalled:!!state.stalled,playing:!!state.playing,away:!!state.away,breakMode:state.breakMode,breakSoundChosen:state.breakSoundChosen}},async close(){state.closed++}};
   room=createEdgeStreamRoom({roomId:'room',sourceKey:identity.publicKey,...(host?{privateKey:identity.privateKey}:{}),selfId:id,engine,config:firstCopy===config.firstCopy.enabled?config:{...config,firstCopy:{...config.firstCopy,enabled:firstCopy}},device:'phone',now:()=>state.now??performance.now(),current:()=>true,isHost:p=>p==='host',forward:()=>state.forward,firstCopyVisible:()=>!state.hidden,openPicture:()=>sink});
   const result={room,engine,cache,items,state};nodes.set(id,result);return result;
  }
@@ -1120,4 +1120,39 @@ test('source offers the next startup fragment to all when only the first unmeasu
   assert.deepEqual(offers.filter(([,seq])=>seq===2).map(([id])=>id).sort(),['a','b','c']);
   unblock();await until(()=>['a','b','c'].every(id=>f.nodes.get(id).items.includes(2)));
  }finally{unblock();f.close()}
+});
+
+
+test('a resumed cursor adds only new wire bytes and sends no full-fragment timing sample to playback',async()=>{
+ const f=await fixture({firstCopy:false});
+ try{
+  const {host,viewer,head,announce}=await gapFixture(f,50000);
+  viewer.state.timings=new Map();
+  const base=viewer.room.snapshot().receivedFromHost;
+  const target=await host.engine.put({...input('media',2),bytes:new Uint8Array(50000).fill(2)});
+  const original=viewer.engine.fetch;
+  let calls=0;
+  viewer.engine.fetch=async(d,suppliers,signal,progress,lease)=>{
+   if(d.infoHash!==target.infoHash)return original(d,suppliers,signal,progress,lease);
+   calls++;
+   assert.ok(lease);
+   const bytes=host.cache.get(d.infoHash).bytes;
+   if(calls===1){
+    assert.equal(lease.get(0),undefined);
+    assert.equal(lease.put(0,bytes.slice(0,16384)),true);
+    progress({verifiedBytes:16384,remoteVerifiedBytes:16384,totalBytes:d.lengthBytes});
+    throw Object.assign(new Error('interrupted'),{name:'AbortError'});
+   }
+   assert.deepEqual(lease.get(0),bytes.slice(0,16384));
+   progress({verifiedBytes:16384,remoteVerifiedBytes:0,totalBytes:d.lengthBytes});
+   progress({verifiedBytes:d.lengthBytes,remoteVerifiedBytes:d.lengthBytes-16384,totalBytes:d.lengthBytes});
+   return bytes.slice();
+  };
+  await head([target]);announce(target);
+  await until(()=>viewer.items.includes(2));
+  assert.equal(calls,2);
+  assert.equal(viewer.room.snapshot().receivedFromHost-base,33616);
+  assert.equal(viewer.state.timings.has(2),true);
+  assert.equal(viewer.state.timings.get(2),undefined,'a resumed object does not masquerade as a full wire rate sample');
+ }finally{f.close()}
 });
