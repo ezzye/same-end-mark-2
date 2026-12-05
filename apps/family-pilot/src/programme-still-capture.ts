@@ -9,7 +9,16 @@ import {
   type ProgrammeStillFrame,type ProgrammeStillImage,
 } from './programme-still-frame';
 
-export type ProgrammeStillPacing={openingMs:number; intervalMs:number; afterClipMs:number; adHoldMs:number};
+export type ProgrammeStillPacing={openingMs:number; intervalMs:number; afterClipMs:number; adHoldMs:number;
+  /** False: no picture just because time has passed. One is taken only when noteMoment() says something is happening,
+   * and intervalMs is then the shortest gap between two of them (ADR-130). */
+  routine?:boolean};
+/** The page beside the stream (ADR-130): a picture for a moment, and none between moments. */
+export const momentStillPacing=(gapMs:number,routine:boolean,reduced=()=>true):ProgrammeStillPacing=>routine?RICHER_STILL_PACING:Object.freeze({
+  ...RICHER_STILL_PACING,
+  get intervalMs(){return reduced()?gapMs:RICHER_STILL_PACING.intervalMs},
+  get routine(){return !reduced()},
+});
 /** The original cadence: a picture a minute. Kept as the default for callers that pass no pacing. */
 export const PROGRAMME_STILL_PACING:ProgrammeStillPacing=Object.freeze({
   openingMs:22_000,
@@ -37,6 +46,7 @@ type TimedFrame={frame:ProgrammeStillFrame; mono:number; wall:number; context?:P
 type Pending=ProgrammeStillImage & {mono:number; wall:number; context?:ProgrammeStillContext; shown:Uint8Array[]; revision:number};
 type Timer=ReturnType<typeof setTimeout>;
 type Dependencies={
+  reservePicture?:import('./moment-picture-budget').ReserveMomentPicture;
   publish:(input:ProgrammeStillInput,signal:AbortSignal,current:()=>boolean)=>Promise<unknown>;
   current:()=>boolean;
   busy:()=>boolean;
@@ -82,10 +92,12 @@ export function createProgrammeStillCapture(deps:Dependencies){
     const start=Math.max(0,at-AD_MARGIN_MS),end=at+AD_MARGIN_MS;
     return at>=0&&!r.adSpeech.some(cue=>cue.startMs<end&&cue.endMs>start)&&!deps.overlapsAdvertising(start,end);
   };
+  // With no routine pictures the next one has no time until a moment sets it.
+  const routineGap=()=>pacing.routine===false?Infinity:pacing.intervalMs;
   function schedule(r:Run,at:number){
     if(r.timer!==undefined)clear(r.timer);
     r.timer=undefined;
-    if(!active(r))return;
+    if(!active(r)||!Number.isFinite(at))return;
     r.timer=set(()=>{
       r.timer=undefined;
       void tick(r);
@@ -179,7 +191,7 @@ export function createProgrammeStillCapture(deps:Dependencies){
         };
         if(!current())return;
         const {bytes,width,height,wall,mono,context,shown}=candidate;
-        r.nextAt=Math.max(r.nextAt,at+pacing.intervalMs-pacing.adHoldMs);
+        r.nextAt=Math.max(r.nextAt,at+routineGap()-pacing.adHoldMs);
         const captionAt=()=>{
           const latest=frameContext(r,mono);
           const sameContext=latest&&latest.title===context?.title&&latest.fixtureNote===context?.fixtureNote&&latest.football===context?.football;
@@ -202,18 +214,24 @@ export function createProgrammeStillCapture(deps:Dependencies){
             return !superseded;
           });
         };
-        try{await publish()}
-        catch(error){
-          if(!superseded||!current())throw error;
-          await publish();
-        }
+        const finish=deps.reservePicture?.();
+        if(deps.reservePicture&&!finish)return;
+        let published=false;
+        try{
+          try{await publish()}
+          catch(error){
+            if(!superseded||!current())throw error;
+            await publish();
+          }
+          published=true;
+        }finally{finish?.(published)}
         if(active(r)){
           r.earliestCueAt=Math.max(r.earliestCueAt,mono+pacing.intervalMs);
           r.recent.push(...shown);
           r.recent=r.recent.slice(-RECENT_COUNT);
         }
       }else{
-        r.nextAt=at+pacing.intervalMs;
+        r.nextAt=at+routineGap();
         r.earliestCueAt=Math.max(r.earliestCueAt,at+RETRY_MS);
         await collect(r,r.revision);
       }
@@ -233,7 +251,7 @@ export function createProgrammeStillCapture(deps:Dependencies){
       try{if(track.getSettings().displaySurface==='browser')sample=openProgrammeStillSampler(track)}catch{return}
       if(!sample)return;
       const r:Run={
-        track,source,sample,abort:new AbortController(),nextAt:now()+pacing.openingMs,
+        track,source,sample,abort:new AbortController(),nextAt:pacing.routine===false?Infinity:now()+pacing.openingMs,
         earliestCueAt:now()+5_000,revision:0,speechFromMs:0,speech:[],adSpeech:[],recent:[],
         removeListeners(){
           track.removeEventListener('ended',end);
@@ -293,6 +311,8 @@ export function createProgrammeStillCapture(deps:Dependencies){
     resetContext(){
       if(!run)return;
       run.speechFromMs=Math.max(0,now()-run.source.startedAt);
+      if(pacing.routine===false)run.nextAt=Infinity;
+      else if(!Number.isFinite(run.nextAt))run.nextAt=now()+pacing.openingMs;
       clearSpeech(run);
       invalidate(run);
     },

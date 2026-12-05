@@ -15,17 +15,33 @@ const jpeg=Uint8Array.from([255,216,...segment(0xdb,[0,...Array(64).fill(1)]),..
 const photo=(name,time)=>({stillId:name.repeat(43),sourceKey:'S'.repeat(43),capturedAtMs:time,issuedAtMs:time,
   expiresAtMs:Date.now()+60_000,width:32,height:18,imageDescriptor:{lengthBytes:jpeg.length}});
 
-function fixture(t,{bulkClock,read}={}) {
+function fixture(t,{bulkClock,read,holdRemoteAutomatic}={}) {
   let list=[], current=true, decoder=async()=>({width:32,height:18,close(){}});
   const downloads=[], offers=new Map();
   const previous=Object.getOwnPropertyDescriptor(globalThis,'createImageBitmap');
   Object.defineProperty(globalThis,'createImageBitmap',{configurable:true,value:blob=>decoder(blob)});
   t.after(()=>{if(previous)Object.defineProperty(globalThis,'createImageBitmap',previous);else delete globalThis.createImageBitmap});
-  const viewer=createProgrammeStillViewer({list:()=>list,has:()=>false,available:id=>offers.get(id)??0,current:()=>current,bulkClock,
+  const viewer=createProgrammeStillViewer({list:()=>list,has:()=>false,available:id=>offers.get(id)??0,current:()=>current,bulkClock,holdRemoteAutomatic,
     async download(id,signal,localOnly){downloads.push({id,signal,localOnly});return read?read(signal):jpeg.slice()},changed(){}});
   t.after(()=>viewer.clear());
   return {viewer,downloads,offer(...photos){for(const card of photos)offers.set(card.stillId,1);list=photos;viewer.refresh()},decoder:fn=>{decoder=fn},leave(){current=false;viewer.suspend()}};
 }
+
+test('live picture delays automatic photo downloads and permits a deliberate request',async t=>{
+  let hold=true;
+  const f=fixture(t,{holdRemoteAutomatic:()=>hold}),now=Date.now();
+  const older=photo('A',now-1000),latest=photo('B',now);
+  f.offer(latest,older);
+  f.viewer.enableAuto(true);
+  await delay(250);
+  assert.equal(f.downloads.length,0);
+  f.viewer.request(older.stillId);
+  await waitFor(()=>f.viewer.get(older.stillId));
+  assert.deepEqual(f.downloads.map(job=>job.id),[older.stillId]);
+  hold=false;
+  f.viewer.refresh();
+  await waitFor(()=>f.viewer.get(latest.stillId));
+});
 
 async function waitFor(check, timeout=1500){
   const until=Date.now()+timeout;

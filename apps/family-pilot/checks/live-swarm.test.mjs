@@ -244,3 +244,14 @@ test('switching to a focused probe retains its running attempt and drains unrela
  assert.equal(w.swarm.stats().inFlight,0);
  assert.equal(w.swarm.stats().wanted,1,'ordinary backlog is available after recovery');
 });
+
+test('supplier pace and load count only new wire bytes from resumed fragments',async()=>{
+  const w=world({
+    a:{ms:()=>50,has:seq=>seq!==2},
+    b:{ms:()=>100,has:seq=>seq!==1},
+  },{},{wireBytes:f=>f.sequence===1?10000:f.bytes});
+  w.want(1,2);await w.run();
+  assert.deepEqual(w.swarm.stats().carried,new Map([['a',10000],['b',100000]]));
+  w.want(3);await w.run();
+  assert.equal(w.got.at(-1).peer,'b','a short resumed fragment is not a fast full-size sample');
+});

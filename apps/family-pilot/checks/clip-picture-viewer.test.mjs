@@ -14,9 +14,18 @@ function setup(n=5,options={}){
  globalThis.URL={createObjectURL(){const u=`blob:${h.created.length}`;h.created.push(u);return u},revokeObjectURL(u){h.revoked.push(u)}};
  globalThis.createImageBitmap=async()=>({width:32,height:18,close(){h.closed++}});
  h.download=async id=>{h.downloads.push(id);return bytes};
- const viewer=createClipPictureViewer({cards:()=>h.cards,available:id=>options.available?options.available(id):h.peers,has:()=>!!options.local,delivery:options.delivery,download:(id,signal,localOnly)=>h.download(id,signal,localOnly),current:()=>h.current,changed:()=>{h.changes++},status:s=>h.status.push(s)});
+ const viewer=createClipPictureViewer({cards:()=>h.cards,available:id=>options.available?options.available(id):h.peers,has:()=>!!options.local,delivery:options.delivery,download:(id,signal,localOnly)=>h.download(id,signal,localOnly),current:()=>h.current,holdRemoteAutomatic:options.holdRemoteAutomatic,changed:()=>{h.changes++},status:s=>h.status.push(s)});
  h.restore=()=>{viewer.clear();globalThis.URL=oldURL;globalThis.createImageBitmap=oldBitmap};return {h,viewer};
 }
+test('live picture delays automatic clip pictures while explicit loading still works',async()=>{
+ let hold=true;
+ const {h,viewer}=setup(2,{holdRemoteAutomatic:()=>hold});
+ try{
+  viewer.enableAuto(true);await tick();assert.deepEqual(h.downloads,[]);
+  await viewer.open('c0');assert.deepEqual(h.downloads,['c0']);
+  hold=false;viewer.refresh();await tick();assert.deepEqual(h.downloads,['c0','c1']);
+ }finally{h.restore()}
+});
 test('manual pending request takes priority over automatic download',async()=>{const {h,viewer}=setup();try{const d=deferred();h.download=(id,signal)=>{h.downloads.push(id);if(id==='c4')return d.promise;return Promise.resolve(bytes)};viewer.enableAuto(true);await tick();const p=viewer.open('c0');await tick();assert.deepEqual(h.downloads,['c4']);d.resolve(bytes);await p;assert.deepEqual(h.downloads.slice(0,2),['c4','c0']);await tick();assert(viewer.get('c0'));assert.equal(h.created.includes('blob:0'),true)}finally{h.restore()}});
 test('rejects corrupt data and mismatched bitmap, caches failure until manual retry',async()=>{const {h,viewer}=setup(1);try{h.download=async id=>{h.downloads.push(id);return Uint8Array.of(1)};viewer.enableAuto(true);for(let i=0;i<5;i++)await tick();assert.equal(h.downloads.length,1);assert.equal(h.created.length,0);globalThis.createImageBitmap=async()=>({width:33,height:18,close(){h.closed++}});h.download=async id=>{h.downloads.push(id);return bytes};await viewer.open('c0');assert.equal(h.closed,1);assert.equal(h.created.length,0);assert.equal(h.status.length,1)}finally{h.restore()}});
 test('clear cancels and closes late bitmap without creating a URL',async()=>{const {h,viewer}=setup(1);try{const d=deferred();globalThis.createImageBitmap=()=>d.promise;const p=viewer.open('c0');await tick();viewer.clear();await p;d.resolve({width:32,height:18,close(){h.closed++}});await tick();assert.equal(h.closed,1);assert.equal(h.created.length,0)}finally{h.restore()}});

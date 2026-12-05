@@ -25,16 +25,23 @@ export function readableProgrammeExcerpt(text:string):boolean {
  return readablePassage(text,1);
 }
 
+/** A correction may begin with the speaker's standalone label. Keep its
+ * signed wording and check the actual correction for a complete sentence. */
+export function readableCorrection(text:string):boolean {
+ return readableProgrammeExcerpt(text.replace(/^(?:Correction|Clarification|Retraction)[.!]\s+/iu,''));
+}
+
+
 /** A report is several paragraphs of written prose, not repaired recognition, so ordinary English that the fragment
  * checks would refuse (a sentence opening with Where, or ending on a preposition) is allowed. It still has to be
  * whole: paragraphs of two or more finished sentences, with no recognition markers or stuck words (ADR-114). */
-export function readableReport(text:string):boolean {
+export function readableReport(text:string,minimumSentences=2):boolean {
  const value=typeof text==='string'?text.trim():'';
  if(!value||markers.test(value)||repeated.test(value))return false;
  return value.split(/\n\s*\n/u).every(paragraph=>{
   const p=paragraph.trim().replace(/\b(?:Mr|Mrs|Ms|Dr|Prof|St|vs)\./giu,m=>m.slice(0,-1)+'\uE000');
   const sentences=p.match(/[^.!?]+[.!?]+["'”’)]*(?=\s|$)/gu)??[];
-  if(sentences.length<2||sentences.join('').replace(/\s+/gu,'')!==p.replace(/\s+/gu,''))return false;
+  if(sentences.length<minimumSentences||sentences.join('').replace(/\s+/gu,'')!==p.replace(/\s+/gu,''))return false;
   return sentences.every(sentence=>{const s=sentence.trim();return (s.match(/[\p{L}\p{N}]+(?:['’][\p{L}]+)?/gu)??[]).length>=3&&/^["'“‘(]?[\p{Lu}\p{N}]/u.test(s)});
  });
 }
@@ -74,12 +81,12 @@ export function publicCommentary(e:CommentaryEntry):boolean {
  // exchange. Its signed source, rather than a sports prose heuristic, is the check.
  if(e.kind==='quote'&&(e.version==='semk2-commentary/4'||e.headline==='From the scene'))return e.evidence.some(p=>p.transcript.text.includes(e.text));
  const body=splitScoreLine(e.text).body;
- const singleSentence=e.kind==='correction'||(e.version==='semk2-commentary/4'&&e.profile==='drama');
+ if(/^\s*goal\s*!+\s*$/iu.test(body))return e.evidence.some(p=>/^\s*goal\s*!+\s*$/iu.test(p.quote))&&!e.evidence.some(p=>/\b(?:replay|replayed|earlier|if|would|could|might|no goal|not a goal|disallowed|offside|under review)\b/iu.test(p.transcript.text));
+ if(e.kind==='correction')return readableCorrection(body);
+ const singleSentence=e.version==='semk2-commentary/4'&&e.profile==='drama';
  // The Editor's own long form: a report that has replaced its held place, or a recap.
- if(e.kind==='recap'&&readableReport(body))return true;
- if(!(singleSentence?readableProgrammeExcerpt(body):readableNarrative(body)))return false;
- if(!/^\s*goal\s*!+\s*$/iu.test(body))return true;
- return e.evidence.some(p=>/^\s*goal\s*!+\s*$/iu.test(p.quote))&&!e.evidence.some(p=>/\b(?:replay|replayed|earlier|if|would|could|might|no goal|not a goal|disallowed|offside|under review)\b/iu.test(p.transcript.text));
+ if(e.kind==='recap'&&readableReport(body,e.updated?1:2))return true;
+ return singleSentence?readableProgrammeExcerpt(body):readableNarrative(body);
 }
 
 export function commentaryPublishable(entry:CommentaryEntry,state:'current'|'unknown'|'stale', reportingOnly=false):boolean {

@@ -15,6 +15,7 @@ type Options = {
   changed: () => void;
   delivery?: () => AdaptiveDeliveryPolicy | undefined;
   bulkClock?: () => (()=>number)|undefined;
+  holdRemoteAutomatic?: () => boolean;
 };
 
 const MANUAL_LOAD_TIMEOUT_MS = 10_000;
@@ -122,6 +123,7 @@ export function createProgrammeStillViewer(options: Options) {
     if (!card || cardFor(card.stillId) !== card || pictures.has(card.stillId) ||
         availability(card.stillId) <= 0 || (!deliberate && failed.has(card.stillId))) return;
     const id = card.stillId, local = options.has(id);
+    if (!deliberate && !local && options.holdRemoteAutomatic?.()) return;
     const policy = deliberate ? undefined : options.delivery?.();
     const at = performance.now();
     const decision = policy?.decide({kind:'image', bytes:card.imageDescriptor.lengthBytes, local, atMs:at});

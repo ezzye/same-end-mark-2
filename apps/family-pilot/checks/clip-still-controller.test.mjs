@@ -61,3 +61,33 @@ test('bounded burst preserves four newest waiting pictures without parallel extr
  assert.deepEqual(f.calls.read.map(x=>x.id),['first-burst']);d.resolve({card:first,parts:[]});await tick();await tick();
  assert.deepEqual(f.calls.read.map(x=>x.id),['first-burst','burst-2','burst-3','burst-4','burst-5']);f.controller.detach();
 });
+
+test('sparse page makes one picture per clip and shares the allowance with programme photos', async () => {
+  const {outputFiles} = await build({entryPoints:['src/moment-picture-budget.ts'],bundle:true,format:'esm',write:false});
+  const {createMomentPictureBudget} = await import('data:text/javascript;base64,' + Buffer.from(outputFiles[0].text).toString('base64'));
+  let now = 0;
+  const reserve = createMomentPictureBudget(120_000, () => now);
+  const f = fixture();
+  f.context.reservePicture = () => reserve('room');
+  f.controller.enable(true);
+  const standalone = reserve('room');
+  f.controller.enqueue(f.add('while-photo-signs'));
+  await tick();
+  assert.equal(f.calls.read.length, 0);
+  standalone(false);
+  f.controller.enqueue(f.add('goal'));
+  await tick();
+  await tick();
+  assert.equal(f.calls.publish.length, 1);
+  now = 119_999;
+  assert.equal(reserve('room'), undefined);
+  f.controller.enqueue(f.add('close-chance'));
+  await tick();
+  assert.equal(f.calls.read.length, 1);
+  now = 120_000;
+  const nextPhoto = reserve('room');
+  assert.equal(typeof nextPhoto,'function');
+  nextPhoto(true);
+  assert.equal(typeof reserve('another-room'),'function');
+  f.controller.detach();
+});

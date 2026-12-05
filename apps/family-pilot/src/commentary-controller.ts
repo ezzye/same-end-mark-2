@@ -1,4 +1,5 @@
-import {readableNarrative} from './public-narrative';
+import {isFootballChanceCue,isFootballChanceSetupOnly,isFootballMomentCue} from './moment-speech-hint';
+import {readableCorrection,readableNarrative} from './public-narrative';
 import {isSharerEditorAdvertising} from './editor-ad-policy';
 import {isGoalEventCue} from './goal-event-cue';
 import {goalDecisionPending,protectUncertainScore} from './editor-uncertain-score';
@@ -19,15 +20,41 @@ import {boundedRequest,CommentaryPublicLimitError,CommentaryRateLimitError,Comme
 import {randomKey} from './authority';
 import {validateCommentaryInput,validateCommentaryResult,validateEditorInput,validateEditorResult,EDITOR_LIMITS} from './commentary-contract';
 import type {TranscriptEntry} from './transcript-room';
+import type {EditorClipJudgment} from './editor-clip-source';
 const MAX_PENDING_FRAMES=48,MAX_PENDING_AGE_MS=10*60*1000;
 // After a key moment the desk holds routine posts briefly so the big one can be read.
 const KEY_MOMENT_QUIET_MS=40000,MAX_EXPLAINED=24;
+const CHANCE_RETRY_NOTE='Report the fresh live chance as a key moment only if clear. Cite the outcome itself and write one paragraph of two distinct sentences in your own words.';
 // Explainers are a garnish: at most one every three minutes, and never on the heels of a correction.
 const EXPLAINER_GAP_MS=180000;
 /** "Worth knowing" cards (ADR-081): at most one in three minutes, and never the same page twice in a room. */
 const BACKGROUND_GAP_MS=180000;
 /** "Hot take" (ADR-081): the Editor's opinion, at most one in three minutes. */
 const TAKE_GAP_MS=180000;
+/** What the room is sent while the page keeps only the moments (ADR-130): a key moment, a correction that overturns one,
+ * and the round-up the Editor writes when the speakers announce a break or the end. */
+/** Whether a written post is sent while the page keeps only the moments (ADR-130).
+ * - A round-up is sent unless the report desk writes the summaries.
+ * - A correction is sent when it corrects something the room was told, whatever its significance, or is itself a
+ *   reversal of a key moment.
+ * - Football has a stated list of key moments, and each must rest on words that name one.
+ * - Every other kind of programme has no such list, so the Editor judges: its key moments are sent, and so is a
+ *   notable development (an update of significance 2 or more), at most once in `notableGapMs`. */
+const COMMON=new Set('about after again against also another back been before being between both call came come could does down each even every first from game give gone have here into just last made make many match more most much never next once only other over play said same says should since some still such take than that their them then there these they this those time under very want well were what when where which while will with would your'.split(' '));
+const contentWords=(text:string)=>new Set((text.toLowerCase().match(/[\p{L}\p{N}]{4,}/gu)??[]).filter(word=>!COMMON.has(word)));
+/** A correction carries no pointer to what it corrects. It is taken to correct something the room was told when it
+ * shares two or more content words (a name, "penalty", "offside") with a post the room still has. */
+export function correctsPublished(post:{headline?:string;text:string},story:readonly {headline?:string;text:string}[]):boolean{
+ const words=contentWords((post.headline??'')+' '+post.text);
+ return story.some(told=>{let shared=0;for(const word of contentWords((told.headline??'')+' '+told.text))if(words.has(word)&&++shared>=2)return true;return false});
+}
+export function momentDecision(post:{kind:string;significance:number;evidence:readonly {quote:string}[]},rule:{profile:EditorProfile;roundUps:boolean;revisesPublished:boolean;sinceNotableMs:number;notableGapMs:number}):'send'|'send-notable'|'hold'{
+ if(post.kind==='recap')return rule.roundUps?'send':'hold';
+ if(post.kind==='correction')return rule.revisesPublished||post.significance===3?'send':'hold';
+ if(post.kind==='key-moment')return rule.profile!=='football'||post.evidence.some(e=>isFootballMomentCue(e.quote))?'send':'hold';
+ if(rule.profile!=='football'&&post.kind==='update'&&post.significance>=2&&rule.notableGapMs>0&&rule.sinceNotableMs>=rule.notableGapMs)return 'send-notable';
+ return 'hold';
+}
 // Words that mean the room should hear now, not when the passage is full.
 export function isUrgentCommentary(text:string):boolean {
  if(typeof text!=='string'||!text.trim()||text.length>2000)return false;
@@ -44,7 +71,7 @@ export function isUrgentCommentary(text:string):boolean {
  });
 }
 /** What the app supplies for the live-desk Editor: the standing posts, the sharer's note and profile, and a way to replace a post. */
-export type EditorDesk={listing?:(fresh:readonly TranscriptEntry[])=>import('./commentary-contract').EditorContext['listing']|null;story:()=>StoryPost[];brief:()=>string;profile:()=>EditorProfile;/** Hold posts to the live-text house rules: full sentences, two to four of them. */liveText?:boolean;/** Publish only the Editor's own account, never the speakers' recognised words (ADR-111). */ownWords?:boolean;/** Gather this many fresh words, or wait this long, before writing; a decisive cue is written at once (ADR-072). */gather?:{words:number;maxMs:number};/** The score currently read from the sharer's screen, as a ready sentence, or ''. */scoreLine?:(post:EditorPost,snapshot:TranscriptEntry[])=>string;/** True while the sharer wants background from Wikipedia about names the programme says (ADR-081). */background?:()=>boolean;/** The sharer's chosen listing, for cards about the programme and its cast. Cast names leave this device one at a time, only as a lookup. */programme?:()=>{title:string;kind:string;people:readonly string[];peopleContext?:string;competition?:string;dateScope?:string}|null;/** True while the sharer wants the Editor's opinions as separate posts (ADR-081). */takes?:()=>boolean;revise:(entryId:string,post:EditorPost,snapshot:TranscriptEntry[],current:()=>boolean)=>Promise<unknown>};
+export type EditorDesk={listing?:(fresh:readonly TranscriptEntry[])=>import('./commentary-contract').EditorContext['listing']|null;story:()=>StoryPost[];brief:()=>string;profile:()=>EditorProfile;/** Hold posts to the live-text house rules: full sentences, two to four of them. */liveText?:boolean;/** Publish only the Editor's own account, never the speakers' recognised words (ADR-111). */ownWords?:boolean;/** Gather this many fresh words, or wait this long, before writing; a decisive cue is written at once (ADR-072). */gather?:{words:number;maxMs:number};/** The score currently read from the sharer's screen, as a ready sentence, or ''. */scoreLine?:(post:EditorPost,snapshot:TranscriptEntry[])=>string;/** True while the sharer wants background from Wikipedia about names the programme says (ADR-081). */background?:()=>boolean;/** The sharer's chosen listing, for cards about the programme and its cast. Cast names leave this device one at a time, only as a lookup. */programme?:()=>{title:string;kind:string;people:readonly string[];peopleContext?:string;competition?:string;dateScope?:string}|null;/** True while the sharer wants the Editor's opinions as separate posts (ADR-081). */takes?:()=>boolean;/** True while the page keeps only the moments (ADR-130): the desk still reads everything and keeps its notebook, and publishes a key moment, a correction of one, and the round-up at a break or at the end. */momentsOnly?:()=>boolean;/** Outside football, the shortest gap in milliseconds between two notable developments that are not key moments. 0: none are sent. */notableGapMs?:()=>number;/** False while the summary at a break and at the end is written by the report desk instead, so the Editor's own round-up is not sent as well. */roundUps?:()=>boolean;/** Admit a corroborated moment whose copied wording was withheld. */heldClip?:(judgment:EditorClipJudgment,snapshot:readonly TranscriptEntry[],current:()=>boolean)=>boolean;revise:(entryId:string,post:EditorPost,snapshot:TranscriptEntry[],current:()=>boolean)=>Promise<unknown>};
 const glossaryKey=(headline:string)=>{for(const glossary of Object.values(EDITOR_GLOSSARIES as Record<string,Record<string,{headline:string}>>))for(const [key,entry] of Object.entries(glossary))if(entry.headline===headline)return key};
 type Config={available:boolean;url:string;editorialBatchMs?:number};
 type Context={roomId:string;sourceKey:string;token:string;config:Config;current:()=>boolean;active:()=>boolean;transcripts:()=>TranscriptEntry[];publish:(result:CommentaryResult|EditorPost,snapshot:TranscriptEntry[],current:()=>boolean,profile?:'drama')=>Promise<unknown>;status:(s:string)=>void;editor?:EditorDesk;request?:(body:unknown,signal:AbortSignal,purpose:'commentary',current?:()=>boolean,options?:{prepare?:()=>unknown})=>Promise<unknown>};
@@ -57,10 +84,11 @@ type Context={roomId:string;sourceKey:string;token:string;config:Config;current:
  * notebook, the session transcript and the sub-editor's notes never leave this device
  * except as request context. */
 export function createCommentaryController(){
- let ctx:Context|undefined,enabled=false,generation=0,abort:AbortController|undefined,timer:ReturnType<typeof setTimeout>|undefined,last=0,retryNotBefore=0;const queued=new Map<string,TranscriptEntry>(),queuedAt=new Map<string,number>(),observed=new Map<string,string>();let accepted:TranscriptEntry[]=[],lastResult:CommentaryResult|undefined,omitted=false,phase='Off',correctionFence=-1,correctionEpoch=0;const attempts=new Map<string,number>();let retryJob:{snapshot:TranscriptEntry[];freshIds:Set<string>}|undefined;
+ let ctx:Context|undefined,enabled=false,generation=0,abort:AbortController|undefined,timer:ReturnType<typeof setTimeout>|undefined,last=0,retryNotBefore=0;const queued=new Map<string,TranscriptEntry>(),queuedAt=new Map<string,number>(),observed=new Map<string,string>();let accepted:TranscriptEntry[]=[],lastResult:CommentaryResult|undefined,omitted=false,phase='Off',correctionFence=-1,correctionEpoch=0;const attempts=new Map<string,number>();let retryJob:{snapshot:TranscriptEntry[];freshIds:Set<string>;clipEvidence?:EditorPost['evidence']}|undefined;
  // Keep a source-switch fence through reconnects to the same room/source.
  const excludedBeforeSource=new Set<string>();let excludedScope='';
  const notebook=createEditorNotebook(),session=createSessionTranscript();
+ let held=0,lastNotableAt=-Infinity;
  let explained:string[]=[],reviseNotes:{key:string;notes:string[]}|undefined,lastKeyAt=-Infinity,lastExplainerAt=-Infinity;
  let enrichmentRoom='',lookedUp=new Map<string,string>(),suggested=new Set<string>(),lastBackgroundAt=-Infinity,lastTakeAt=-Infinity;
  const wantsTake=(desk:EditorDesk)=>desk.takes?.()===true&&performance.now()-lastTakeAt>=TAKE_GAP_MS;
@@ -80,7 +108,7 @@ export function createCommentaryController(){
    &&!/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(s.term)&&!suggested.has(suggestionKey(s))&&!lookedUp.has(s.term.toLowerCase()));
  }
  const wantsBackground=(desk:EditorDesk)=>desk.background?.()===true&&performance.now()-lastBackgroundAt>=BACKGROUND_GAP_MS;
- function resetEditor(){notebook.clear();session.clear();if(ctx)session.reset(ctx.roomId,ctx.sourceKey);explained=[];reviseNotes=undefined;lastKeyAt=-Infinity;lastExplainerAt=-Infinity}
+ function resetEditor(){notebook.clear();session.clear();if(ctx)session.reset(ctx.roomId,ctx.sourceKey);explained=[];reviseNotes=undefined;lastKeyAt=-Infinity;lastExplainerAt=-Infinity;lastNotableAt=-Infinity}
  function selectEnrichmentRoom(roomId:string){
   if(enrichmentRoom===roomId)return;
   enrichmentRoom=roomId;lookedUp=new Map();suggested=new Set();lastBackgroundAt=-Infinity;lastTakeAt=-Infinity;
@@ -103,7 +131,14 @@ export function createCommentaryController(){
   const v=generation,a=abort=new AbortController(),requestId=randomKey();
   const limits=c.editor?{frames:EDITOR_LIMITS.excerpts,spanMs:EDITOR_LIMITS.windowMs}:undefined,validateInput=c.editor?validateEditorInput:validateCommentaryInput;
   // The Editor may read earlier, already handled excerpts of this source as context, never from before a correction.
-  const availableAccepted=()=>(c.editor?session.list().filter(t=>!queued.has(t.id)&&t.startMs>correctionFence&&!transcriptNeedsReview(t)&&(!c.editor||!isSharerEditorAdvertising(t.text))&&t.endMs-t.startMs<=MAX_COMMENTARY_WINDOW_MS):accepted).filter(t=>currentSnapshot(c,[t]));
+  const availableAccepted=()=>{
+   const recent=(c.editor?session.list().filter(t=>!queued.has(t.id)&&t.startMs>correctionFence&&!transcriptNeedsReview(t)&&!isSharerEditorAdvertising(t.text)&&t.endMs-t.startMs<=MAX_COMMENTARY_WINDOW_MS):accepted).filter(t=>currentSnapshot(c,[t]));
+   if(c.editor?.momentsOnly?.()!==true||c.editor.profile()!=='football')return recent;
+   const fresh=[...queued.values()];
+   if(!fresh.some(t=>isFootballChanceCue(t.text)))return recent;
+   const opening=Math.min(...fresh.map(t=>t.startMs));
+   return recent.filter(t=>t.endMs>=opening-10_000);
+  };
   let snapshot=editorialWindow(availableAccepted(),[...queued.values()],limits),freshIds=new Set(queued.keys()),prepared=false,snapshotCorrectionEpoch=correctionEpoch;
   const job:{state:'queued'|'inflight'|'retryable'|'completed'|'superseded'}={state:'queued'};
   // Background only: a faulty context supplier fails this attempt before any provider call.
@@ -113,7 +148,8 @@ export function createCommentaryController(){
    const desk=c.editor;
    if(!desk)return {};
    const key=firstFresh(),profile=desk.profile();
-   askedBackground=wantsBackground(desk);askedTake=wantsTake(desk);suggestion=askedBackground?nextSuggestion(desk):undefined;
+   const supplements=desk.momentsOnly?.()!==true;
+   askedBackground=supplements&&wantsBackground(desk);askedTake=supplements&&wantsTake(desk);suggestion=askedBackground?nextSuggestion(desk):undefined;
    const composed=composeEditorContext({listing:desk.listing?.(snapshot.filter(t=>freshIds.has(t.id)))??undefined,
     brief:desk.brief(),story:desk.story(),profile,notebook:notebook.context(),revise:reviseNotes&&reviseNotes.key===key?reviseNotes.notes:undefined,
     explained,lookedUp:askedBackground?[...lookedUp.values()].slice(-BACKGROUND_LIMITS.lookedUp):undefined,suggest:suggestion,take:askedTake});
@@ -156,6 +192,14 @@ export function createCommentaryController(){
     const protectedResult=protectUncertainScore({kind:r.kind,headline:r.headline,significance:r.significance,text:r.text,evidence:r.evidence,model:r.model},desk.profile(),snapshot,freshIds);
     if(protectedResult.recoveredGoal)recoveredFrom=snapshot.at(-1)?.startMs;
     const post:EditorPost=protectedResult.post;
+    let momentsOnly=false;try{momentsOnly=desk.momentsOnly?.()===true}catch{momentsOnly=false}
+    const sparseFootball=momentsOnly&&desk.profile()==='football';
+    // A sound account sometimes has its last sentence set off in its own paragraph.
+    // Rejoin it before applying the existing sentence and own-words checks.
+    if(sparseFootball&&post.kind==='key-moment'&&post.evidence.some(e=>freshIds.has(e.id)&&isFootballMomentCue(e.quote))&&post.text.includes('\n')){
+     const joined=post.text.replace(/\n\s*\n/gu,' ');
+     if(!readableNarrative(post.text)&&readableNarrative(joined))post.text=joined;
+    }
     const unsafeEvidence=(e:{id:string;revision:number})=>isSharerEditorAdvertising(snapshot.find(t=>t.id===e.id&&t.revision===e.revision)?.text);
     if(post.text&&(isSharerEditorAdvertising(post.text)||isSharerEditorAdvertising(post.headline)||post.evidence.some(unsafeEvidence))){
      // Retry the same signed source once; if the model repeats the mistake the
@@ -166,34 +210,64 @@ export function createCommentaryController(){
     const latest=desk.story().at(-1);if(latest?.text.trim().endsWith('?')&&post.kind!=='quote'&&post.kind!=='explainer')post.text=dropClosingQuestion(post.text);
     // A developing post is compared with the others, not with the post it replaces.
     const target=!protectedResult.guarded&&r.revises?storyIds.get(r.revises):undefined;
-    const key=firstFresh(),faults=post.text&&!protectedResult.guarded&&!(desk.profile()==='drama'&&post.kind==='quote')?subedit(post,desk.story().filter(p=>p.entryId!==target),notebook.context().people.map(p=>p.name),{liveText:desk.liveText===true}):[];
+    const key=firstFresh(),faults=post.text&&post.kind!=='correction'&&!protectedResult.guarded&&!(desk.profile()==='drama'&&post.kind==='quote')?subedit(post,desk.story().filter(p=>p.entryId!==target),notebook.context().people.map(p=>p.name),{liveText:desk.liveText===true}):[];
     // Even important or guarded results must be readable; a recovered direct goal is safe to report immediately.
     const bareGoal=/^\s*goal\s*!+\s*$/iu.test(post.text);
     const directGoal=bareGoal&&post.evidence.some(e=>/^\s*goal\s*!+\s*$/iu.test(e.quote))&&!snapshot.some(t=>goalDecisionPending(t.text)||/\b(?:replay|replayed|earlier|if|would|could|might|no goal|not a goal)\b/iu.test(t.text));
-    const thin=desk.liveText===true&&!!post.text&&post.kind!=='explainer'&&desk.profile()!=='drama'&&!protectedResult.recoveredGoal&&(!readableNarrative(post.text)||(bareGoal&&!directGoal));
+    const thin=desk.liveText===true&&!!post.text&&post.kind!=='explainer'&&desk.profile()!=='drama'&&!protectedResult.recoveredGoal&&(!(post.kind==='correction'?readableCorrection(post.text):readableNarrative(post.text))||(bareGoal&&!directGoal));
     if(thin)faults.unshift('Write a complete standalone paragraph of at least two substantive sentences, using only supported details; otherwise return no post.');
     // The room reads reporting, not the transcript: copied speech gets one request for the Editor's own words and is never published (ADR-111).
     const verbatim=desk.ownWords===true&&isVerbatimPost(post,snapshot);
     if(verbatim)faults.unshift(OWN_WORDS_NOTE);
-    // Sub-editing: one more attempt at the same excerpts with the specific notes.
-    if(faults.length&&key&&reviseNotes?.key!==key){reviseNotes={key,notes:faults};retryJob={snapshot:[...snapshot],freshIds:new Set(freshIds)};job.state='retryable';status(c,'Waiting');return}
+    // The passage was read and noted, and is not sent: the page keeps only the moments.
+    let roundUps=true;try{roundUps=desk.roundUps?.()!==false}catch{roundUps=true}
+    let notableGapMs=0;try{notableGapMs=Number(desk.notableGapMs?.())||0}catch{notableGapMs=0}
+    const decision=momentsOnly&&post.text?momentDecision(post,{profile:desk.profile(),roundUps,revisesPublished:!!target||post.kind==='correction'&&correctsPublished(post,desk.story()),sinceNotableMs:performance.now()-lastNotableAt,notableGapMs}):'send';
+    const setupOnly=sparseFootball&&post.kind==='key-moment'&&
+     post.evidence.some(e=>isFootballChanceSetupOnly(e.quote))&&
+     !post.evidence.some(e=>isFootballMomentCue(e.quote)&&!isFootballChanceSetupOnly(e.quote));
+    const heldBack=decision==='hold'||setupOnly;
+    const retryChance=sparseFootball&&(!post.text||heldBack||thin||verbatim)&&!protectedResult.guarded&&
+     snapshot.some(t=>freshIds.has(t.id)&&!transcriptNeedsReview(t)&&!unsafeEvidence(t)&&isFootballChanceCue(t.text)&&!isFootballChanceSetupOnly(t.text));
+    if(retryChance)faults.unshift(CHANCE_RETRY_NOTE);
+    // A source clip is a separate decision from the wording. Keep an exact
+    // fresh citation when both drafts judge the same live development significant.
+    const replay=/\b(?:replay(?:ed|ing)?|looking back|archive footage|yesterday|last (?:week|month|year|time))\b/iu;
+    const clipEvidence=desk.heldClip&&momentsOnly&&desk.profile()!=='football'&&!heldBack&&verbatim&&!thin&&
+     !target&&!protectedResult.guarded&&post.significance>=2&&(post.kind==='key-moment'||post.kind==='update')
+      ?post.evidence.filter(e=>{
+       if(!freshIds.has(e.id))return false;
+       const cited=snapshot.find(t=>t.id===e.id);
+       return !!cited&&!snapshot.some(t=>replay.test(t.text)&&(t===cited||t.endMs<=cited.startMs&&cited.startMs-t.endMs<=4000));
+      }):[];
+    // Sub-editing: one more attempt at the same excerpts with the specific notes. A passage that will not be sent is not asked for twice.
+    if(faults.length&&(!heldBack||retryChance)&&key&&reviseNotes?.key!==key){reviseNotes={key,notes:faults};retryJob={snapshot:[...snapshot],freshIds:new Set(freshIds),clipEvidence};job.state='retryable';status(c,'Waiting');return}
+    const agreed=clipEvidence.filter(e=>retryJob?.clipEvidence?.some(prior=>prior.id===e.id&&prior.revision===e.revision&&prior.quote===e.quote));
     const failedTwice=faults.length>0;reviseNotes=undefined;job.state='completed';retryJob=undefined;
     for(const t of snapshot)if(freshIds.has(t.id)&&queued.get(t.id)===t&&(!(desk.profile()==='drama'&&post.kind==='quote'&&post.text)||post.evidence.some(e=>e.id===t.id&&e.revision===t.revision)))removeQueued(t.id);
     const now=performance.now(),routine=post.significance===1&&post.kind!=='correction'&&!(desk.profile()==='drama'&&post.kind==='quote');
     // A second style failure is published only when the substance matters more than the style.
-    const publishable=!!post.text&&!verbatim&&post.evidence.some(e=>freshIds.has(e.id))&&!repeatsAcceptedResult(post,lastResult)&&!(failedTwice&&(thin||post.significance<3&&post.kind!=='correction'))&&!(routine&&now-lastKeyAt<KEY_MOMENT_QUIET_MS);
+    const publishable=!heldBack&&!!post.text&&!verbatim&&post.evidence.some(e=>freshIds.has(e.id))&&!repeatsAcceptedResult(post,lastResult)&&!(failedTwice&&(thin||post.significance<3&&post.kind!=='correction'))&&!(routine&&now-lastKeyAt<KEY_MOMENT_QUIET_MS);
     if(publishable&&valid()){
      // A developing post replaces the earlier one in place; if that is no longer possible it is published as new.
      // The app, not the model, states the score, and only from the sharer's own screen. Corrections and quotes are the speakers' words and stay untouched.
      let line='';try{line=post.kind==='correction'||post.kind==='quote'?'':desk.scoreLine?.(post,snapshot)??''}catch{line=''}
      const sent=line?{...post,text:withScoreLine(post.text,line,1500,2400)}:post;
      if(target)await desk.revise(target,sent,snapshot,valid);else await c.publish(sent,snapshot,valid,desk.profile()==='drama'?'drama':undefined);
-     if(valid()){if(!protectedResult.guarded&&r.notes?.length)notebook.apply(r.notes);accepted=snapshot;lastResult=post;posted=true;if(post.significance===3)lastKeyAt=now}else if(ctx===c&&enabled&&v===generation&&c.current()&&c.active())markOmitted(c);
-    }else if(!post.text){if(valid()&&!protectedResult.guarded&&r.notes?.length)notebook.apply(r.notes);accepted=[];lastResult=undefined}
+     if(valid()){if(!protectedResult.guarded&&r.notes?.length)notebook.apply(r.notes);accepted=snapshot;lastResult=post;posted=true;if(post.significance===3)lastKeyAt=now;if(decision==='send-notable')lastNotableAt=now}else if(ctx===c&&enabled&&v===generation&&c.current()&&c.active())markOmitted(c);
+    }else if(agreed.length&&!repeatsAcceptedResult(post,lastResult)&&valid()&&
+     desk.heldClip?.({kind:post.kind,significance:post.significance,headline:post.headline,evidence:agreed},snapshot,valid)){
+     if(decision==='send-notable')lastNotableAt=now;
+     lastResult=post;
+    }else if(!post.text||heldBack){
+     // A held-back passage still feeds the notebook, which is what the later round-up is written from.
+     if(valid()&&!protectedResult.guarded&&!verbatim&&r.notes?.length)notebook.apply(r.notes);
+     if(!heldBack){accepted=[];lastResult=undefined}
+     else held++}
     // The glossary explainer follows the news as its own post, once per term per source.
-    if(!protectedResult.guarded&&r.explainer&&!isSharerEditorAdvertising(r.explainer.text)&&!isSharerEditorAdvertising(r.explainer.headline)&&!r.explainer.evidence.some(unsafeEvidence)&&post.kind!=='correction'&&now-lastExplainerAt>=EXPLAINER_GAP_MS&&valid()){const term=glossaryKey(r.explainer.headline);if(term&&!explained.includes(term)){lastExplainerAt=now;explained=[...explained,term].slice(-MAX_EXPLAINED);await c.publish({kind:'explainer',headline:r.explainer.headline,significance:1,text:r.explainer.text,evidence:r.explainer.evidence,model:r.model},snapshot,valid).catch(()=>{})}}
+    if(!protectedResult.guarded&&r.explainer&&!isSharerEditorAdvertising(r.explainer.text)&&!isSharerEditorAdvertising(r.explainer.headline)&&!r.explainer.evidence.some(unsafeEvidence)&&post.kind!=='correction'&&!momentsOnly&&now-lastExplainerAt>=EXPLAINER_GAP_MS&&valid()){const term=glossaryKey(r.explainer.headline);if(term&&!explained.includes(term)){lastExplainerAt=now;explained=[...explained,term].slice(-MAX_EXPLAINED);await c.publish({kind:'explainer',headline:r.explainer.headline,significance:1,text:r.explainer.text,evidence:r.explainer.evidence,model:r.model},snapshot,valid).catch(()=>{})}}
     // Supplements follow a published report. Recheck the room switches at signature time as well.
-    if(posted&&!protectedResult.guarded&&askedTake&&r.take&&wantsTake(desk)&&!isHotTake(post)
+    if(!momentsOnly&&posted&&!protectedResult.guarded&&askedTake&&r.take&&wantsTake(desk)&&!isHotTake(post)
        &&!isSharerEditorAdvertising(r.take.text)&&!r.take.evidence.some(unsafeEvidence)
        &&['key-moment','update','atmosphere','scene'].includes(post.kind)&&valid()
        &&(!desk.ownWords||!isVerbatimPost({kind:'atmosphere',headline:HOT_TAKE_HEADLINE,text:r.take.text,evidence:r.take.evidence},snapshot))){
@@ -204,7 +278,7 @@ export function createCommentaryController(){
      }catch{/* The report stands without the opinion. */}
     }
     const background=r.background,source=background?backgroundSource(background.text):undefined;
-    if(posted&&!protectedResult.guarded&&askedBackground&&background&&source?.title===background.headline
+    if(!momentsOnly&&posted&&!protectedResult.guarded&&askedBackground&&background&&source?.title===background.headline
        &&wantsBackground(desk)&&!lookedUp.has(source.title.toLowerCase())
        &&!isSharerEditorAdvertising(background.text)&&!background.evidence.some(unsafeEvidence)&&post.kind!=='correction'&&valid()){
      const allowed=()=>valid()&&wantsBackground(desk);
@@ -226,7 +300,9 @@ export function createCommentaryController(){
     if(job.state==='completed')markOmitted(c);status(c,'Error')}}}
   finally{clearTimeout(timeout);if(abort===a)abort=undefined;if(ctx===c&&enabled&&v===generation){last=performance.now();stopTimer();schedule()}}
  }
- return {/** Something is happening now (the sound of the programme says so): write up what has been gathered without waiting for more. */
+ return {/** For checks: how many written passages were read and not sent because the page keeps only the moments. */
+  heldBack(){return held},
+  /** Something is happening now (the sound of the programme says so): write up what has been gathered without waiting for more. */
   hurry(){if(!ctx?.editor?.gather||!enabled||!queued.size)return;urgent=true;schedule()},
   /** Background for a clip caption in the Editor's voice: the sharer's note, the profile and the names the notebook holds, for spelling only. Undefined when the desk is off. */
   captionContext(){const c=ctx;if(!c?.editor||!enabled)return;try{const n=notebook.context();return composeEditorContext({brief:c.editor.brief(),story:[],profile:c.editor.profile(),notebook:{programme:n.programme,people:n.people,threads:[],settled:[]}}).context}catch{return}},

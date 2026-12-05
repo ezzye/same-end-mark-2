@@ -33,7 +33,7 @@ test('a caption the sharer typed is shown exactly as typed', () => {
 
 test('an automatic clip with no words says nothing, whatever cue made it', () => {
   const cues = ['', ' · Possible goal detected', ' · audio hint: red card · partial context', ' · partial clip', ' · Audio suggests a possible moment',
-    ' · Audio suggests a possible moment · partial context'];
+    ' · Audio suggests a possible moment · partial context', ' · Selected from programme commentary'];
   for (const cue of cues) {
     const clip = card(automatic + cue);
     assert.equal(clipPresentation(clip).caption, '', cue);

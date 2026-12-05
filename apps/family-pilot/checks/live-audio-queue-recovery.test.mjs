@@ -117,3 +117,138 @@ test('paced legacy heads send first, newest and terminal promptly to the right p
   assert.deepEqual(sent.slice(beforeUnpaced).map(row => [row.id, row.head.sequence]), [['b', 2], ['b', 3]]);
  } finally { room.close(); }
 });
+
+test('legacy heads use compact wire only after opt-in and keep full fallback on rejoin and termination',async()=>{
+ const keys=await crypto.subtle.generateKey('Ed25519',true,['sign','verify']);
+ const sourceKey=Buffer.from(await crypto.subtle.exportKey('raw',keys.publicKey)).toString('base64url');
+ let at=100000, rejectCompact=false;
+ const outbound=[],received=[];
+ const source=createLiveAudioRoom({selfId:'a',roomId:'r',sourceKey,privateKey:keys.privateKey,iceServers:[],compactAudioHeads:true,
+  current:()=>true,canForward:()=>false,now:()=>at,clock:()=>at,send:(id,raw)=>{assert.equal(source.canSend(id,raw),true);
+   const wire=JSON.parse(raw);
+   if(rejectCompact&&id==='b'&&wire.type==='live-audio-head'&&wire.version===2)return false;
+   outbound.push({id,raw,...wire});return true}});
+ const viewer=createLiveAudioRoom({selfId:'b',roomId:'r',sourceKey,iceServers:[],compactAudioHeads:true,
+  current:()=>true,canForward:()=>false,now:()=>at,clock:()=>at,onHead:head=>received.push(head),send:(id,raw)=>source.receive('b',raw)});
+ const heads=id=>outbound.filter(x=>x.type==='live-audio-head'&&x.id===id);
+ const hello=(room,id,version=1)=>room.receive(id,JSON.stringify({type:'live-audio-hello',version}));
+ try{
+  source.ready('b');source.ready('c');viewer.ready('a');hello(source,'c');hello(viewer,'a');
+  await Promise.resolve();
+  source.beginCapture(Buffer.alloc(32,1).toString('base64url'));
+  await source.publish({kind:'init',sequence:0,bytes:Uint8Array.of(1),mapping:map});
+  const publish=n=>source.publish({kind:'media',sequence:n,bytes:Uint8Array.of(n+1),mapping:map,fragment:{startTicks:(n-1)*24000,durationTicks:24000}});
+  await publish(1);
+  assert.equal(heads('b').at(-1).version,1);
+  assert.equal(heads('c').at(-1).version,1);
+  viewer.receive('a',heads('b').at(-1).raw);
+  assert.equal(received.at(-1).media.at(-1).sequence,1);
+  at+=500;await publish(2);
+  const compact=heads('b').at(-1);
+  assert.equal(compact.version,2);
+  assert.equal(heads('c').at(-1).version,1);
+  // A missing compact update does not accumulate state or block decoding the newest one.
+  at+=500;await publish(3);
+  const newest=heads('b').at(-1);
+  assert.equal(newest.version,2);
+  viewer.receive('a',newest.raw);
+  assert.deepEqual(received.at(-1),source.currentHead());
+  at=newest.expires;
+  const beforeDelayed=heads('b').length;
+  viewer.receive('a',newest.raw);
+  assert.equal(heads('b').length,beforeDelayed,'expiry does not request a legacy replacement');
+  at+=500;await publish(4);
+  assert.equal(heads('b').at(-1).version,2,'the peer continues using compact heads after ordinary expiry');
+  const malformed={...JSON.parse(heads('b').at(-1).raw),proof:'A'.repeat(86)};
+  viewer.receive('a',JSON.stringify(malformed));
+  assert.equal(received.at(-1).media.at(-1).sequence,3);
+  assert.equal(heads('b').at(-1).version,1);
+  assert.equal(viewer.canSend('a',JSON.stringify({type:'live-audio-hello',version:2})),false,'queued capability is invalid after downgrade');
+  viewer.receive('a',heads('b').at(-1).raw);
+  assert.deepEqual(received.at(-1),source.currentHead());
+  at+=500;await publish(5);
+  assert.equal(heads('b').at(-1).version,1,'the downgraded peer stays on v1');
+  at+=500;source.ready('b');viewer.ready('a');
+  assert.equal(heads('b').at(-1).version,1);
+  at+=500;await publish(6);
+  assert.equal(heads('b').at(-1).version,2,'a new ready event negotiates again');
+  rejectCompact=true;at+=500;await publish(7);
+  assert.equal(heads('b').at(-1).sequence,6,'a rejected send is not delivered');
+  at+=3000;source.tick();
+  assert.equal(heads('b').at(-1).version,1,'the existing retry deadline sends v1');
+  assert.equal(heads('b').at(-1).sequence,7);
+  at+=500;await source.finish();
+  assert.equal(heads('b').at(-1).version,1);
+  assert.equal(heads('b').at(-1).state,'ended');
+  at+=500;source.beginCapture(Buffer.alloc(32,2).toString('base64url'));
+  await source.publish({kind:'init',sequence:0,bytes:Uint8Array.of(1),mapping:map});
+  await publish(1);
+  assert.equal(heads('b').at(-1).version,1,'a new epoch starts with v1');
+ }finally{viewer.close();source.close()}
+});
+
+for (const lost of ['admission', 'expiry']) test(`a lost compact capability recovers after ${lost} without repeating the legacy hello`, async () => {
+ const pair = await crypto.subtle.generateKey('Ed25519', true, ['sign','verify']);
+ const sourceKey = Buffer.from(await crypto.subtle.exportKey('raw', pair.publicKey)).toString('base64url');
+ let at = 100000, loseCompact = true;
+ const heads = [], helloAttempts = [];
+ const source = createLiveAudioRoom({selfId:'a',roomId:'r',sourceKey,privateKey:pair.privateKey,
+  iceServers:[],compactAudioHeads:true,current:()=>true,canForward:()=>false,now:()=>at,clock:()=>at,
+  send(_id,raw){const message=JSON.parse(raw);if(message.type==='live-audio-head')heads.push(message);return true;}});
+ const viewer = createLiveAudioRoom({selfId:'b',roomId:'r',sourceKey,iceServers:[],
+  compactAudioHeads:true,current:()=>true,canForward:()=>false,now:()=>at,clock:()=>at,
+  send(_id,raw){
+   const message=JSON.parse(raw);
+   if(message.type==='live-audio-hello')helloAttempts.push(message.version);
+   if(loseCompact&&message.type==='live-audio-hello'&&message.version===2)return lost==='expiry';
+   return source.receive('b',raw);
+  }});
+ const hello1 = JSON.stringify({type:'live-audio-hello',version:1});
+ const hello2 = JSON.stringify({type:'live-audio-hello',version:2});
+ try {
+  source.ready('b');viewer.ready('a');viewer.receive('a',hello1);
+  if(lost==='expiry')viewer.queueExpired('a',hello2);
+  await Promise.resolve();
+  source.beginCapture(Buffer.alloc(32,1).toString('base64url'));
+  await source.publish({kind:'init',sequence:0,bytes:Uint8Array.of(1),mapping:map});
+  const publish=n=>source.publish({kind:'media',sequence:n,bytes:Uint8Array.of(n+1),mapping:map,
+   fragment:{startTicks:(n-1)*24000,durationTicks:24000}});
+  await publish(1);
+  assert.equal(heads.at(-1).version,1);
+  loseCompact=false;
+  const before=helloAttempts.length;
+  at+=2999;viewer.tick();
+  assert.equal(helloAttempts.length,before);
+  at++;viewer.tick();
+  assert.deepEqual(helloAttempts.slice(before),[2]);
+  await publish(2);
+  assert.equal(heads.at(-1).version,2);
+  at+=3000;viewer.tick();
+  assert.deepEqual(helloAttempts.slice(before),[2],'a successful retry is not repeated');
+ } finally { viewer.close();source.close(); }
+});
+
+test('a compact capability received before a retried legacy hello is remembered without starting audio early', async () => {
+ const pair=await crypto.subtle.generateKey('Ed25519',true,['sign','verify']);
+ const sourceKey=Buffer.from(await crypto.subtle.exportKey('raw',pair.publicKey)).toString('base64url');
+ let at=100000;
+ const heads=[];
+ const source=createLiveAudioRoom({selfId:'a',roomId:'r',sourceKey,privateKey:pair.privateKey,iceServers:[],
+  compactAudioHeads:true,current:()=>true,canForward:()=>false,now:()=>at,clock:()=>at,
+  send(_id,raw){const message=JSON.parse(raw);if(message.type==='live-audio-head')heads.push(message);return true;}});
+ const publish=n=>source.publish({kind:'media',sequence:n,bytes:Uint8Array.of(n+1),mapping:map,
+  fragment:{startTicks:(n-1)*24000,durationTicks:24000}});
+ try {
+  source.ready('b');
+  source.receive('b',JSON.stringify({type:'live-audio-hello',version:2}));
+  source.beginCapture(Buffer.alloc(32,1).toString('base64url'));
+  await source.publish({kind:'init',sequence:0,bytes:Uint8Array.of(1),mapping:map});
+  await publish(1);
+  assert.deepEqual(heads,[],'the legacy hello still guards the audio handshake and head');
+  source.receive('b',JSON.stringify({type:'live-audio-hello',version:1}));
+  await Promise.resolve();
+  assert.equal(heads.at(-1).version,1);
+  at+=500;await publish(2);
+  assert.equal(heads.at(-1).version,2);
+ } finally { source.close(); }
+});

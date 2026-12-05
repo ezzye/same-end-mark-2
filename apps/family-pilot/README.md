@@ -6,6 +6,10 @@ Browser publishers capture a user-selected tab/screen with optional shared audio
 
 This is a limited pilot profile, not the fully qualified Mark 2 baseline. See [the pilot profile decision](../../docs/decisions/007-family-pilot.md). Qualification claims are configuration-specific; failed tests are retained. A public URL or a successful ICE connection alone is not playback evidence.
 
+## The page beside the stream
+
+[ADR-130](../../docs/decisions/130-the-moments-and-a-call.md) gives the live tab priority while viewers build a playback buffer. In a football room, name the match in host chat to keep goal and big-chance highlights and a summary at half-time and full-time. **Talk** in the chat panel opts in to the separate voice call. Typed chat remains available.
+
 ## Current alpha homepage
 
 At [www.sameend.com](https://www.sameend.com/), the primary action is **Share a tab and create private room** when the coordinator enables public creation. A second action creates an unlisted room before capture. Sharers can issue a separate one-use invitation for each person. After the rights undertaking, they can also list the room and accept follow requests. A complete viewer invitation opens its scrolling feed automatically; browsers can still require a sound gesture. No room media is exposed by its directory listing.

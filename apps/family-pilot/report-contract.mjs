@@ -5,7 +5,10 @@ const line=(v,max)=>typeof v==='string'&&v.trim()===v&&v.length<=max&&!control.t
 const exact=(v,required,optional=[])=>!!v&&typeof v==='object'&&!Array.isArray(v)&&required.every(k=>Object.hasOwn(v,k))&&Object.keys(v).every(k=>required.includes(k)||optional.includes(k));
 
 /** A report covers several minutes: up to thirty-six signed excerpts spanning seven minutes (ADR-114, ADR-115). */
-export const REPORT_LIMITS=Object.freeze({excerpts:36,windowMs:420000,textBytes:20000,bodyBytes:46000,targetMin:1200,targetMax:3600,minChars:400,chars:REPORT_TEXT_LIMITS.chars,bytes:REPORT_TEXT_LIMITS.bytes,headlineChars:60,headlineBytes:120,contextBytes:5000,titleChars:120,names:40,nameChars:60,story:6,storyChars:240,answers:6,answerChars:160,questionChars:140,asked:6,revise:3,reviseChars:160});
+/** A summary at a break or at the end may be told more of the room's earlier posts, since retelling them in order is its job (ADR-130). */
+// half and full follow an announced break and ending. so-far is the timed round-up written when neither was announced.
+export const REPORT_SUMMARIES=Object.freeze(['half','full','so-far']);
+export const REPORT_LIMITS=Object.freeze({summaryStory:10,excerpts:36,windowMs:420000,textBytes:20000,bodyBytes:46000,targetMin:1200,targetMax:3600,minChars:400,chars:REPORT_TEXT_LIMITS.chars,bytes:REPORT_TEXT_LIMITS.bytes,headlineChars:60,headlineBytes:120,contextBytes:5000,titleChars:120,names:40,nameChars:60,story:6,storyChars:240,answers:6,answerChars:160,questionChars:140,asked:6,revise:3,reviseChars:160});
 export const REPORT_PROFILES=Object.freeze(['football','boxing','drama','general']);
 
 /** What holds a report's place in the feed while it is written. It is an ordinary signed post, so older readers
@@ -49,12 +52,13 @@ export function cleanQuestion(text){
 
 /** Host-asserted background for one report. Unsigned; never evidence. */
 export function validateReportContext(value){
- if(!exact(value,['profile','names','story','answers','asked'],['title','revise']))throw Error('Invalid report context');
+ if(!exact(value,['profile','names','story','answers','asked'],['title','revise','summary']))throw Error('Invalid report context');
  const v=value;
  if(!REPORT_PROFILES.includes(v.profile))throw Error('Invalid report context');
+ if(Object.hasOwn(v,'summary')&&!REPORT_SUMMARIES.includes(v.summary))throw Error('Invalid report context');
  if(Object.hasOwn(v,'title')&&(!line(v.title,REPORT_LIMITS.titleChars)||!v.title))throw Error('Invalid report context');
  if(!Array.isArray(v.names)||v.names.length>REPORT_LIMITS.names||v.names.some(n=>!line(n,REPORT_LIMITS.nameChars)||!n))throw Error('Invalid report context');
- if(!Array.isArray(v.story)||v.story.length>REPORT_LIMITS.story||v.story.some(p=>!exact(p,['headline','text'])||!line(p.headline,REPORT_LIMITS.headlineChars)||typeof p.text!=='string'||p.text.length>REPORT_LIMITS.storyChars))throw Error('Invalid report context');
+ if(!Array.isArray(v.story)||v.story.length>(Object.hasOwn(v,'summary')?REPORT_LIMITS.summaryStory:REPORT_LIMITS.story)||v.story.some(p=>!exact(p,['headline','text'])||!line(p.headline,REPORT_LIMITS.headlineChars)||typeof p.text!=='string'||p.text.length>REPORT_LIMITS.storyChars))throw Error('Invalid report context');
  if(!Array.isArray(v.answers)||v.answers.length>REPORT_LIMITS.answers||v.answers.some(a=>!exact(a,['question','answer'])||!a.question||cleanQuestion(a.question)!==a.question||!a.answer||cleanAnswer(a.answer)!==a.answer))throw Error('Invalid report context');
  if(!Array.isArray(v.asked)||v.asked.length>REPORT_LIMITS.asked||v.asked.some(q=>!q||cleanQuestion(q)!==q))throw Error('Invalid report context');
  if(Object.hasOwn(v,'revise')&&(!Array.isArray(v.revise)||!v.revise.length||v.revise.length>REPORT_LIMITS.revise||v.revise.some(n=>!line(n,REPORT_LIMITS.reviseChars)||!n)))throw Error('Invalid report context');

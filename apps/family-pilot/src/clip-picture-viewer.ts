@@ -4,7 +4,7 @@ import {CLIP_ROOM_CARD_LIMIT} from './clip-policy';
 import {validateClipJpeg} from './clip-jpeg';
 
 type Picture={url:string;width:number;height:number};
-type Context={cards:()=>ClipStillCard[];available:(id:string)=>number;has:(id:string)=>boolean;download:(id:string,signal:AbortSignal,localOnly?:boolean)=>Promise<Uint8Array>;delivery?:()=>AdaptiveDeliveryPolicy|undefined;current:()=>boolean;changed:()=>void;status:(text:string)=>void};
+type Context={cards:()=>ClipStillCard[];available:(id:string)=>number;has:(id:string)=>boolean;download:(id:string,signal:AbortSignal,localOnly?:boolean)=>Promise<Uint8Array>;delivery?:()=>AdaptiveDeliveryPolicy|undefined;current:()=>boolean;holdRemoteAutomatic?:()=>boolean;changed:()=>void;status:(text:string)=>void};
 type Pending={id:string;resolve:()=>void};
 type Cached={cardKey:string;picture:Picture};
 // Give previously waiting available pictures a turn without bypassing delivery admission.
@@ -112,7 +112,8 @@ export function createClipPictureViewer(ctx:Context) {
     const now=mono();
     // Bound bookkeeping by the existing room limit; ties retain newest-first order.
     for(const c of list){const id=stillId(c),seen=waitingSince.get(id);if(seen&&seen.signature!==c.signature)waitingSince.delete(id);if(!cache.has(id)&&!waitingSince.has(id)&&waitingSince.size<CLIP_ROOM_CARD_LIMIT)waitingSince.set(id,{signature:c.signature,at:now})}
-    const eligible=(c:ClipStillCard)=>fits(c)&&!cache.has(stillId(c))&&(failed.get(stillId(c))?.next??0)<=Date.now()&&usable(stillId(c));
+    const holdRemote=ctx.holdRemoteAutomatic?.()===true;
+    const eligible=(c:ClipStillCard)=>{const id=stillId(c);return (!holdRemote||ctx.has(id))&&fits(c)&&!cache.has(id)&&(failed.get(id)?.next??0)<=Date.now()&&usable(id)};
     const aged=list.filter(c=>{const seen=waitingSince.get(stillId(c));return !!seen&&now-seen.at>=AUTO_PICTURE_AGING_MS}).sort((a,b)=>(waitingSince.get(stillId(a))?.at??now)-(waitingSince.get(stillId(b))?.at??now));
     // Consider each eligible picture at most once. A denied large object must
     // not hide a smaller object the same real policy would admit.

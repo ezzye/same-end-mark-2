@@ -15,7 +15,11 @@ export const MOMENT_PUBLICATION_WINDOW_MS = 300_000;
  * baselineMs: a routine clip only after this long with no clip at all. openingHoldMs: no routine clip this soon after
  * capture starts, so the words lead. limit per windowMs bounds every kind of clip. suppressed(): true during an
  * advertising break, when nothing is cut. */
-export type ClipPacing = {baselineMs:number; openingHoldMs:number; limit:number; windowMs:number; firstBaselineMs?:number; lowPriorityLimit?:number; suppressed?:()=>boolean; blocked?:(startMs:number,endMs:number)=>boolean};
+export type ClipPacing = {baselineMs:number; openingHoldMs:number; limit:number; windowMs:number; firstBaselineMs?:number; lowPriorityLimit?:number; suppressed?:()=>boolean; blocked?:(startMs:number,endMs:number)=>boolean;
+  /** False: no routine clip at all. A clip is cut only for a moment: a goal, a near thing, a surge in the sound (ADR-130). */
+  routine?:boolean;
+  /** Reserve the slots above lowPriorityLimit for goals, scoreboard changes and confirmed major programme moments. */
+  keepRoomForGoals?:boolean};
 /** The original cadence: a clip at once, then one a minute. Kept as the default for callers that pass no pacing. */
 export const ROUTINE_PACING:ClipPacing = {baselineMs:MOMENT_BASELINE_MS, openingHoldMs:0, limit:MOMENT_PUBLICATION_LIMIT, windowMs:MOMENT_PUBLICATION_WINDOW_MS};
 /** A first look after two quiet minutes, then five minutes since the last published clip.
@@ -33,6 +37,18 @@ export const RICHER_PACING:ClipPacing = {
   limit:8, windowMs:600_000, lowPriorityLimit:5,
 };
 
+/** The page beside the stream (ADR-130): nothing routine, and a small allowance with room kept for goals.
+ * With the shipped settings that is at most three clips in fifteen minutes, two of them for moments that are not goals. */
+export function highlightPacing(settings:{routineClips:boolean;clipsPerWindow:number;ordinaryClipsPerWindow:number;windowMs:number},reduced=()=>true,guards:Pick<ClipPacing,'suppressed'|'blocked'>={}):ClipPacing{
+  return {...RICHER_PACING,...guards,
+    get limit(){return reduced()?settings.clipsPerWindow:RICHER_PACING.limit},
+    get lowPriorityLimit(){return reduced()?settings.ordinaryClipsPerWindow:RICHER_PACING.lowPriorityLimit},
+    get windowMs(){return reduced()?settings.windowMs:RICHER_PACING.windowMs},
+    get routine(){return !reduced()||settings.routineClips},
+    get keepRoomForGoals(){return reduced()},
+  };
+}
+
 /** In a film or drama the score swells often, so only a long, strong rise in the sound asks for a clip (ADR-080).
  * The numbers come from one film, Sintel, where they keep the long loud passages and drop the short swells. */
 export const DRAMA_SOUND_CUE = {minRiseDb:15, minMs:5_000} as const;
@@ -40,9 +56,13 @@ export const dramaSoundCue = (event:{startMs:number; endMs:number; levelRiseDb:n
 
 /** Shared across continuous and fallback capture, including recorder restarts. */
 export function createClipPublicationBudget(pacing:ClipPacing,now:()=>RoundClock){
- let entries:RoundClock[]=[];
- const prune=()=>{const clock=now();entries=entries.filter(at=>roundElapsed(at,clock)<pacing.windowMs)};
- const canReserve=(low:boolean)=>{prune();return entries.length<pacing.limit&&(!low||pacing.lowPriorityLimit===undefined||entries.length<pacing.lowPriorityLimit)};
- return {canReserve,reserve(low:boolean){if(!canReserve(low))return false;entries.push(now());return true},count(){prune();return entries.length}};
+ let entries:{at:RoundClock;ordinary:boolean}[]=[];
+ const prune=()=>{const clock=now();entries=entries.filter(({at})=>roundElapsed(at,clock)<pacing.windowMs)};
+ const canReserve=(low:boolean)=>{
+  prune();
+  const used=pacing.keepRoomForGoals===true?entries.filter(entry=>entry.ordinary).length:entries.length;
+  return entries.length<pacing.limit&&(!low||pacing.lowPriorityLimit===undefined||used<pacing.lowPriorityLimit);
+ };
+ return {canReserve,reserve(low:boolean){if(!canReserve(low))return false;entries.push({at:now(),ordinary:low});return true},count(){prune();return entries.length}};
 }
 export type ClipPublicationBudget=ReturnType<typeof createClipPublicationBudget>;

@@ -1,6 +1,6 @@
 import {createAdjacentScoreCue} from './adjacent-score-cue';
 import {MOMENT_DRAFT_MS,ROUTINE_PACING,createClipPublicationBudget,type ClipPacing,type ClipPublicationBudget} from './clip-policy';
-import {momentSpeechHint} from './moment-speech-hint';
+import {momentSpeechHint,type SpeechHint} from './moment-speech-hint';
 import type { MediaInput, Publisher, PublisherOptions } from "./contracts";
 import { CLIP_MAX_BYTES, CLIP_MAX_OBJECTS } from "./clip-contract";
 import { ownCaptureTracks, selectCaptureTracks } from "./capture-lifetime";
@@ -29,13 +29,14 @@ type Dependencies = {
   pacing?: ClipPacing;
   /** False when sport words in the speech are not cues, as in a film or drama (ADR-080). */
   spokenCues?: () => boolean;
+  chanceCues?:()=>boolean;
   budget?: ClipPublicationBudget;
   fusedGoals?:()=>boolean;
   now?: () => RoundClock;
   setTimer?: (fn: () => void, delay: number) => ReturnType<typeof setTimeout>;
   clearTimer?: (id: ReturnType<typeof setTimeout>) => void;
 };
-type Hint = "score" | "goal" | "penalty" | "red card" | "final whistle" | "excitement";
+type Hint = SpeechHint | "excitement";
 type Draft = {
   start: RoundClock;
   end: RoundClock;
@@ -87,6 +88,7 @@ export function createClipMoments(deps: Dependencies) {
   const blocked = (start:number,end:number) => { try { return pacing.blocked?.(start,end) === true } catch { return true } };
   const now = deps.now || (() => ({ mono: performance.now(), wall: Date.now() }));
   const budget=deps.budget??createClipPublicationBudget(pacing,now);
+  const ordinary=(hint?:Hint)=>!hint||hint==='excitement'||pacing.keepRoomForGoals===true&&hint!=='goal'&&hint!=='score';
   const set = deps.setTimer || ((fn, delay) => setTimeout(fn, delay)),
     clear = deps.clearTimer || ((id) => clearTimeout(id));
   let run: Run | undefined,
@@ -160,10 +162,10 @@ export function createClipMoments(deps: Dependencies) {
   }
   function select(r: Run, draft: Draft, reason: "baseline" | Hint) {
     prune(r);
-    const low=reason === "baseline" || reason === "excitement";
+    const low=ordinary(reason==="baseline"?undefined:reason);
     if (pacing.lowPriorityLimit!==undefined && !budget.canReserve(low)) return false;
     if (!valid(r) || expired(draft) || blocked(draft.startOffset,draft.endOffset))return false;
-    if (!low && r.pending.length >= 2){const i=r.pending.findIndex(d=>!d.hint||d.hint==="excitement");if(i>=0)r.pending.splice(i,1)}
+    if (!low && r.pending.length >= 2){const i=r.pending.findIndex(d=>ordinary(d.hint));if(i>=0)r.pending.splice(i,1)}
     if (
       r.pending.length >= 2 ||
       reason!=="baseline" && pacing.lowPriorityLimit===undefined && lastEventSelection &&
@@ -192,9 +194,9 @@ export function createClipMoments(deps: Dependencies) {
     prune(r);
     if (!r.pending.length || !deps.ready()) return;
     const clock = now();
-    while(pacing.lowPriorityLimit!==undefined && r.pending.length && (!r.pending[0].hint || r.pending[0].hint === "excitement") && !budget.canReserve(true))r.pending.shift();
+    while(pacing.lowPriorityLimit!==undefined && r.pending.length && ordinary(r.pending[0].hint) && !budget.canReserve(true))r.pending.shift();
     if(!r.pending.length)return;
-    const low=!r.pending[0].hint || r.pending[0].hint === "excitement";
+    const low=ordinary(r.pending[0].hint);
     if (!budget.canReserve(low)) {
       say("Waiting for the next automatic clip allowance. Cards and chat continue.");
       return;
@@ -268,7 +270,7 @@ export function createClipMoments(deps: Dependencies) {
       r.drafts.push(draft);
       prune(r);
       const selectedByHint = !adBreak() && draft.hint && select(r, draft, draft.hint);
-      if (!selectedByHint && !adBreak() && (!r.firstQueued ? !r.source || roundElapsed(r.source, end) >= Math.max(pacing.openingHoldMs, pacing.firstBaselineMs ?? 0) : roundElapsed(r.lastBaseline, end) >= INTERVAL)) {
+      if (pacing.routine !== false && !selectedByHint && !adBreak() && (!r.firstQueued ? !r.source || roundElapsed(r.source, end) >= Math.max(pacing.openingHoldMs, pacing.firstBaselineMs ?? 0) : roundElapsed(r.lastBaseline, end) >= INTERVAL)) {
         select(r, draft, "baseline");
       }
       if (valid(r)) void startRound(r);
@@ -470,7 +472,7 @@ export function createClipMoments(deps: Dependencies) {
     r.ids.set(entry.id, offset);
     while (r.ids.size > 256) r.ids.delete(r.ids.keys().next().value!);
     if (deps.spokenCues?.() === false) { r.adjacentScore.reset(); return; }
-    const individual = momentSpeechHint(entry.text);
+    const individual:SpeechHint|undefined = momentSpeechHint(entry.text,deps.chanceCues?.()===true);
     const suppressed = r.adjacentScore.suppressIndividual(entry, offset);
     const combined = r.adjacentScore.observe(entry, offset, !!individual);
     if (suppressed && (!individual || individual === "score" || individual === "goal")) return;

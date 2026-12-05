@@ -1,9 +1,54 @@
+import {isFootballChanceOutcome} from '../football-chance-outcome.mjs';
 import {isGoalEventCue} from './goal-event-cue';
 import {isScoreReportCue} from './score-report-cue';
 
 /** Audio hints suggest a moment; they do not establish that an event happened. */
-export type SpeechHint='goal'|'score'|'penalty'|'red card'|'final whistle';
-export function momentSpeechHint(text:string):SpeechHint|undefined {
+export type SpeechHint='goal'|'score'|'penalty'|'red card'|'final whistle'|'chance';
+
+/** An affirmative chance in live play, rather than pressure, a hypothetical shot or a replay. */
+export function isFootballChanceCue(text:string):boolean{
+ if(/\b(?:replay(?:ed|ing)?|looking back|previously|yesterday|last (?:time|night|week|month|season|match|game|year)|back then|\d+ (?:minutes?|days?|years?) ago)\b/iu.test(text))return false;
+ return isFootballChanceOutcome(text)||(text.match(/[^.!?;]+[.!?;]?/gu)??[]).some(clause=>
+  !/\b(?:if|unless|would|might|may|should|perhaps|could|no|not|never|earlier)\b|n['’]t\b|\?/iu.test(clause)&&
+  /\b(?:one[ -]on[ -]one|through on goal|with only (?:the )?(?:keeper|goalkeeper) to beat)\b/iu.test(clause));
+}
+
+/** A decision or ending the programme is watched for: a penalty given, a player sent off, the final whistle. */
+function footballDecisionHint(clause:string):SpeechHint|undefined{
+ if(/\b(?:if|maybe|might|could|would|should|no|not|never|replay|earlier|last (?:week|season|match|game)|appeals? for|wants? a|claims? for|shouts? for)\b/iu.test(clause)||/n['’]t\b|\b(?:looking back|during the replay|last time|last night|back then)\b/iu.test(clause))return;
+ if(/\bfinal\s+whistle\b/iu.test(clause)){
+   if(/\b(?:after|before|following|since|until|awaiting|waiting for|ahead of)\s+(?:the\s+)?final\s+whistle\b/iu.test(clause))return;
+   return 'final whistle';
+ }
+ if(/\b(?:red\s+card|second\s+yellow|sent\s+off|sending[- ]off|sends?\s+(?:him|her|them)\s+off|(?:is|has been|gets?|been)\s+dismissed|(?:shown|shows|given)\s+(?:a\s+)?(?:straight\s+)?red|down\s+to\s+ten(?:\s+men)?)\b/iu.test(clause))return 'red card';
+ if(/\b(?:referee|ref)\b[^.!?]{0,35}\bpoints?\s+to\s+(?:the\s+)?(?:penalty\s+)?spot\b/iu.test(clause)||/\b(?:penalty\s+(?:to|for|given|awarded|it\s+is)|(?:it(?:'|’)?s|that(?:'|’)?s|it\s+is|that\s+is|gives?|given|awards?|awarded|wins?|won|concedes?|conceded)\s+(?:a\s+|the\s+)?penalty|scores?\s+(?:from\s+)?the\s+penalty|(?:converts?|misses?|saves?|saved)\s+(?:the\s+|a\s+)?penalty|penalty\s+(?:is\s+)?(?:saved|missed|scored|converted|overturned|rescinded))\b/iu.test(clause))return 'penalty';
+}
+export function isFootballDecisionCue(text:string):boolean{
+ return text.split(/[.!?;]+/u).some(clause=>footballDecisionHint(clause)!==undefined);
+}
+
+export function isFootballMomentCue(text:string):boolean{
+ return isFootballChanceCue(text)||isFootballDecisionCue(text)||text.split(/[.!?;]+/u).some(clause=>
+  !/\b(?:if|maybe|might|could|no|not|never|replay|earlier|last (?:week|season|match|game))\b/iu.test(clause)&&
+  (isGoalEventCue(clause)||/^\s*goal\s*$/iu.test(clause)||/\b(?:scores (?:for|to (?:put|give|make))|scores!|fires? (?:it )?into the net)\b/iu.test(clause)));
+}
+/** A run can announce a chance before the same play's result is spoken. */
+export function isFootballChanceSetupOnly(text:string):boolean {
+ return isFootballChanceCue(text)&&!isFootballMomentCue(text.replace(
+  /\b(?:one[ -]on[ -]one|through on goal|with only (?:the )?(?:keeper|goalkeeper) to beat)\b/giu,' '));
+}
+
+export function momentSpeechHint(text:string,sparseFootball=false):SpeechHint|undefined {
+ if(sparseFootball){
+   for(const clause of text.split(/[.!?;]+/u)){
+     const decision=footballDecisionHint(clause);
+     if(decision)return decision;
+   }
+   if(isFootballChanceCue(text))return 'chance';
+   if(isGoalEventCue(text))return 'goal';
+   if(isScoreReportCue(text))return 'score';
+   return;
+ }
  if(/\bfinal\s+whistle\b/i.test(text))return 'final whistle';
  if(/\bred\s+card\b/i.test(text))return 'red card';
  // The penalty area, box, arc and spot are locations. Their mention alone is

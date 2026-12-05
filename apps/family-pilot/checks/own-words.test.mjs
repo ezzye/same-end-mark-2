@@ -46,14 +46,23 @@ test('signed legacy dialogue and extractive editor or clip descriptions remain c
  assert.equal(reportingClipDescription(caption),caption);
 });
 
-test('the Editor is told to write full posts in its own words and never to quote',()=>{
- for(const profile of ['football','boxing','general','drama']){
+test('the Editor gives each profile its own length guidance and writes in its own words',()=>{
+ const lengthRules={
+  football:/For one goal or clear chance, lead with its outcome and write exactly two short, complete sentences in one paragraph/,
+  boxing:/two to four paragraphs[^.]*give key moments your longest, richest account/,
+  general:/one short paragraph of two or three substantive sentences when that is all the words support/,
+  drama:/one to three natural paragraphs IN YOUR OWN WORDS, without quotation marks/,
+ };
+ for(const [profile,lengthRule] of Object.entries(lengthRules)){
   const prompt=editorPrompt(profile,true);
   assert.match(prompt,/Never use the quote kind/);assert.doesNotMatch(prompt,/"quote": a striking line/);
   assert.doesNotMatch(prompt,/Use the quote kind even for many lines|set text to FULL_DIALOGUE and list/);
-  assert.match(prompt,profile==='drama'?/one to three natural paragraphs IN YOUR OWN WORDS, without quotation marks/:/two to four paragraphs[^.]*give key moments your longest, richest account/);
+  assert.match(prompt,lengthRule);
  }
- assert.match(editorPrompt('football'),/aim for 450 to 1,200 characters/);assert.doesNotMatch(editorPrompt('general'),/how the speakers reacted/);
+ assert.match(editorPrompt('football'),/Let the second sentence add a distinct detail from the excerpts/);
+ assert.doesNotMatch(editorPrompt('football'),/aim for 450 to 1,200 characters/);
+ assert.match(editorPrompt('boxing'),/aim for 450 to 1,200 characters/);
+ assert.doesNotMatch(editorPrompt('general'),/how the speakers reacted/);
 });
 
 test('lasting pages keep no transcript posts unless asked',()=>{
@@ -80,6 +89,7 @@ test('the room gets more video and pictures, within the existing retention bound
  assert.equal(RICHER_STILL_PACING.intervalMs*2,PROGRAMME_STILL_PACING.intervalMs);
  assert.equal(PROGRAMME_STILL_LIMIT,96);
  const app=fs.readFileSync('src/app.ts','utf8');
- assert.match(app,/pacing:\{\.\.\.RICHER_PACING,/);assert.match(app,/createProgrammeStillCapture\(\{pacing:RICHER_STILL_PACING,/);
+ // ADR-130 puts the page beside the stream first; the fuller cadence is what a room gets when that is switched off.
+ assert.match(app,/pacing:highlights\.enabled\?highlightPacing\(highlights,\(\)=>true,\{suppressed:programmeAdActive,blocked:programmeAdOverlaps\}\):\{\.\.\.RICHER_PACING,suppressed:programmeAdActive,blocked:programmeAdOverlaps\}/);assert.match(app,/createProgrammeStillCapture\(\{pacing:highlights\.enabled\?momentStillPacing\(highlights\.pictureGapMs,highlights\.routinePictures\):RICHER_STILL_PACING,/);
  assert.match(app,/timelineView\.setTranscriptPosts\(transcriptPostsWanted\(\)\);/);assert.match(app,/localStorage\.getItem\('same-end-transcript-posts'\)==='1'/);assert.match(app,/editor:\{liveText:true,ownWords:true,/);
 });

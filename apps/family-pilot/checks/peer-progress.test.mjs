@@ -5,11 +5,11 @@ import Module from 'node:module';
 import {webcrypto} from 'node:crypto';
 import 'fake-indexeddb/auto';
 if(!globalThis.crypto)globalThis.crypto=webcrypto;
-const out=await build({stdin:{contents:"export {createObjectPeerEngine} from './src/peer-engine'; export {openSocialFeedDisk,deleteSocialFeedDisk} from './src/social-feed-disk'; export {markAutomaticClipTimeout,isAutomaticClipTimeout,isClipResumableError} from './src/audio-safety-cancellation';",resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'cjs',write:false});
+const out=await build({stdin:{contents:"export {createObjectPeerEngine} from './src/peer-engine'; export {createLiveFragmentResume} from './src/live-fragment-resume'; export {openSocialFeedDisk,deleteSocialFeedDisk} from './src/social-feed-disk'; export {markAutomaticClipTimeout,isAutomaticClipTimeout,isClipResumableError} from './src/audio-safety-cancellation';",resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'cjs',write:false});
 const mod=new Module(process.cwd()+'/peer-cancel-bundle.cjs');mod.filename=process.cwd()+'/peer-cancel-bundle.cjs';mod.paths=Module._nodeModulePaths(process.cwd());mod._compile(out.outputFiles[0].text,mod.filename);
 const pause=ms=>new Promise(r=>setTimeout(r,ms));
 async function until(fn){for(let i=0;i<200;i++){if(fn())return;await pause(5)}throw Error('fixture timeout')}
-async function fixture(pieceWindow=1,liveUpload=false){
+async function fixture(pieceWindow=1,liveUpload=false,liveReceive=false){
  const pcs=[],received=[];let heldAck,onRequest,mutate,mutateControl,reentrant;
  class Channel{constructor(label){this.label=label;this.readyState='open';this.bufferedAmount=0;this.ordered=true;this.maxRetransmits=null;this.maxPacketLifeTime=null;this.sent=[]}
   send(data){if(mutateControl && !this.requester && this.label==='control' && typeof data==='string')data=mutateControl(data);if(mutate && !this.requester && this.label==='slot-0' && data instanceof Uint8Array)data=mutate(data);this.sent.push(data);if(this.label==='slot-0' && this.requester && data instanceof Uint8Array && data[4]===0 && data[9]===6)onRequest?.();if(typeof data==='string'&&this.label==='control'&&JSON.parse(data).op==='OPEN_ACK'&&!heldAck){heldAck=()=>this.peer.onmessage?.({data});return}queueMicrotask(()=>this.peer.onmessage?.({data:typeof data==='string'?data:data.slice().buffer}))}
@@ -17,7 +17,7 @@ async function fixture(pieceWindow=1,liveUpload=false){
  class PC{constructor(){this.channels=[];this.signalingState='stable';this.sctp={maxMessageSize:16384};this.closed=false;pcs.push(this)}createDataChannel(label){const c=new Channel(label);this.channels.push(c);return c}async createOffer(){return {type:'offer',sdp:'x'}}async setLocalDescription(d){this.localDescription={...d,toJSON:()=>d}}close(){this.closed=true}}
  globalThis.RTCPeerConnection=PC;
  const opts=id=>({selfId:id,roomId:'room',iceServers:[],sendSignal(){},onState(){},chatAllowed:()=>true,onChatMessage:(_id,m)=>received.push(m),onChatState:(_id,ready)=>{if(!ready&&reentrant){const fn=reentrant;reentrant=undefined;fn()}}});
- const reader=mod.exports.createObjectPeerEngine({...opts('a'),pieceWindow},'muxed'),writer=mod.exports.createObjectPeerEngine({...opts('b'),pieceWindow,...(liveUpload?{liveControl:{isStreamHash:()=>true,allowed:()=>true,onReady(){},onMessage(){}}}:{})},'muxed');
+ const reader=mod.exports.createObjectPeerEngine({...opts('a'),pieceWindow,...(liveReceive?{isLiveReceiveHash:()=>true}:{})},'muxed'),writer=mod.exports.createObjectPeerEngine({...opts('b'),pieceWindow,...(liveUpload?{liveControl:{isStreamHash:()=>true,allowed:()=>true,onReady(){},onMessage(){}}}:{})},'muxed');
  await writer.connect('a',false);await reader.connect('b',true);
  for(const c of pcs[1].channels){c.requester=true;const remote=new Channel(c.label);c.peer=remote;remote.peer=c;pcs[0].channels.push(remote);pcs[0].ondatachannel({channel:remote})}
  const bytes=new Uint8Array(50000).map((_,i)=>i%251);
@@ -216,5 +216,112 @@ for(const mode of ['cancel','partial resume'])test('the live upload observer exc
   }
   await until(()=>f.writer.stats().objectsServed>=1);
   assert.deepEqual(uploads,[]);
+ }finally{f.close()}
+});
+
+
+test('an interrupted live fetch without a lease downloads the verified first piece again',async()=>{
+ const f=await fixture(1,true,true);
+ try{
+  const first=new AbortController();
+  const interrupted=[];
+  const start=f.reader.fetch(f.d,['b'],first.signal,progress=>{
+   interrupted.push(progress);
+   first.abort();
+  });
+  start.catch(()=>{});
+  await until(f.hasAck);f.ack();
+  await assert.rejects(start,{name:'AbortError'});
+  assert.equal(interrupted.length,1);
+  assert.equal(interrupted[0].remoteVerifiedBytes,16384);
+  assert.equal(f.reader.has(f.d.infoHash),false,'incomplete fragments are not cache objects');
+  const reopened=[];
+  const bytes=await f.reader.fetch(f.d,['b'],undefined,progress=>reopened.push(progress));
+  assert.deepEqual(bytes,f.bytes);
+  assert.deepEqual(reopened.map(item=>item.remoteVerifiedBytes),[16384,32768,49152,50000]);
+ }finally{f.close()}
+});
+
+
+test('a scoped live lease reuses an authenticated piece and keeps its bytes out of remote progress',async()=>{
+ const f=await fixture(1,true,true);
+ try{
+  const pool=mod.exports.createLiveFragmentResume(100000);
+  const scope={epoch:'epoch',peer:'b',descriptor:f.d,expiresAtMs:Date.now()+15000,permitted:()=>true};
+  const first=pool.open(scope),stop=new AbortController();
+  const broken=f.reader.fetch(f.d,['b'],stop.signal,p=>{
+   assert.equal(p.remoteVerifiedBytes,16384);
+   stop.abort();
+  },first.lease);
+  broken.catch(()=>{});
+  await until(f.hasAck);f.ack();
+  await assert.rejects(broken,{name:'AbortError'});
+  first.finish(false);
+  assert.equal(f.reader.has(f.d.infoHash),false);
+  const current=pool.open(scope),progress=[];
+  first.lease.invalidate();
+  assert.equal(current.lease.alive(),true,'late invalidation cannot affect the reopened attempt');
+  assert.deepEqual(await f.reader.fetch(f.d,['b'],undefined,p=>progress.push(p),current.lease),f.bytes);
+  assert.deepEqual(progress.map(p=>p.remoteVerifiedBytes),[0,16384,32768,33616]);
+  assert.equal(progress.at(-1).verifiedBytes,50000);
+  assert.equal(f.reader.has(f.d.infoHash),true,'full SHA-256 still gates caching');
+  current.finish(true);
+  assert.equal(pool.open(scope).lease.get(0),undefined);
+ }finally{f.close()}
+});
+
+test('live leases isolate competitors, descriptor identity, epoch, permissions and expiry',async()=>{
+ const f=await fixture(1,true,true);
+ try{
+  let now=1000,epoch='first';
+  const pool=mod.exports.createLiveFragmentResume(200000,()=>now,()=>now);
+  const scope=(peer,descriptor=f.d)=>{const recording=epoch;return {epoch,peer,descriptor,expiresAtMs:2000,permitted:()=>recording===epoch}};
+  const piece=f.bytes.slice(0,16384);
+  const b=pool.open(scope('b')), c=pool.open(scope('c'));
+  assert.equal(b.lease.put(0,piece),true);
+  assert.equal(c.lease.get(0),undefined);
+  assert.equal(c.lease.put(0,piece),true);
+  b.lease.invalidate();b.finish(false);
+  assert.deepEqual(c.lease.get(0),piece);
+  c.finish(false);
+
+  const changed=pool.open(scope('c',{...f.d,sha256:'f'.repeat(64)}));
+  assert.equal(changed.lease.get(0),undefined);
+  changed.finish(true);
+  pool.withdraw('c',0,f.d.infoHash);
+  const authorisedAgain=pool.open(scope('c'));
+  assert.equal(authorisedAgain.lease.get(0),undefined);
+  authorisedAgain.lease.put(0,piece);authorisedAgain.finish(false);
+
+  epoch='second';
+  const next=pool.open(scope('c'));
+  assert.equal(next.lease.get(0),undefined);
+  next.lease.put(0,piece);
+  now=2000;
+  assert.equal(next.lease.get(0),undefined,'expired bytes are never reused');
+  assert.equal(next.lease.put(1,piece),true,'temporary storage expiry does not interrupt an otherwise authorised transfer');
+  next.finish(false);
+  assert.equal(pool.open(scope('c')),undefined);
+ }finally{f.close()}
+});
+
+test('a live resume with every piece verified still fails on an incorrect complete SHA-256',async()=>{
+ const f=await fixture(1,true,true);
+ try{
+  const pool=mod.exports.createLiveFragmentResume(100000);
+  const descriptor={...f.d,sha256:'0'.repeat(64)};
+  const scope={epoch:'epoch',peer:'b',descriptor,expiresAtMs:Date.now()+15000,permitted:()=>true};
+  const staged=pool.open(scope);
+  assert.equal(staged.lease.put(0,f.bytes.slice(0,16384)),true);
+  const progress=[];
+  const fetched=f.reader.fetch(descriptor,['b'],undefined,p=>progress.push(p),staged.lease);
+  fetched.catch(()=>{});
+  await until(f.hasAck);f.ack();
+  await assert.rejects(fetched,/clip resume invalidated/);
+  assert.equal(f.reader.stats().integrityRejected,1);
+  assert.equal(progress.at(-1).verifiedBytes,50000);
+  assert.equal(progress.at(-1).remoteVerifiedBytes,33616);
+  assert.equal(staged.lease.alive(),false);
+  assert.equal(f.reader.has(f.d.infoHash),false);
  }finally{f.close()}
 });
