@@ -982,3 +982,30 @@ test('sparse Editor capture can still cut the recorded vote at the measured publ
   h.controller.stop();
  }
 });
+
+test('a signed civic clip suppresses queued sound from its retained context only',async()=>{
+ let recording,release,started=false;
+ const h=harness({retainEditorContext:()=>true,pacing:SPARSE(),recordingStarted:r=>recording=r.recordingId,
+  publish:async(...args)=>{
+   if(args[4]?.event){started=true;await new Promise(resolve=>{release=resolve})}
+   h.publications.push(args);return true;
+  }});
+ try{
+  h.controller.start();await tick();await h.fragments(1,24);
+  const vote={kind:'other',recordingId:recording,continuity:7,startMs:25689,endMs:30449,
+   transcriptStartMs:25689,transcriptEndMs:30449,precision:'estimated',uncertaintyMs:1000,
+   evidence:[{transcriptSignature:'vote-evidence'}]};
+  assert.equal(h.controller.offerEvent(vote,()=>true,true),true);
+  await tick();assert.equal(started,true);
+  assert.equal(h.controller.observeExcitement(36689,40929),true);
+  await h.fragments(25,30);
+  release();await tick();h.controller.wake();await tick();
+  assert.equal(h.publications.length,1,'the sound cue was already covered by the verified vote clip');
+  assert.ok(h.publications[0][4].sourceEndMs>=40929);
+  assert.equal(h.controller.observeExcitement(36800,40700),false,'a later copy of the sound cue is covered too');
+  await h.fragments(31,36);
+  assert.equal(h.controller.observeExcitement(66689,70449),true);
+  await h.fragments(37,45);
+  assert.equal(h.publications.length,2,'a later sound cue outside the clip still gets a selection');
+ }finally{release?.();h.controller.stop()}
+});

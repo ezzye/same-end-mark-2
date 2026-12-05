@@ -533,8 +533,15 @@ export function createClipContextMoments(deps:Dependencies) {
               r.ids.set(key,now().mono);
               while(r.ids.size>256)r.ids.delete(r.ids.keys().next().value!);
             }
-            r.shared.push({cue:jobCue(job),source:transcriptRange(r.clock,actual),scoreboard:score,scene:!!scene});
+            const editor=!!job.event&&deps.retainEditorContext?.()===true;
+            r.shared.push({cue:jobCue(job),source:interior,scoreboard:score,scene:!!scene,editor});
             if(r.shared.length>256)r.shared.shift();
+            // The signed Editor cut may already include a later sound rise in
+            // its context even though the two original cues do not overlap.
+            if(editor){
+              r.cues=r.cues.filter(cue=>cue.hint!=='excitement'||!sourceWindowContains(interior,cue.interval));
+              r.queue=r.queue.filter(job=>job.cue?.hint!=='excitement'||!sourceWindowContains(interior,job.cue.interval));
+            }
             say(score?'Scoreboard clip shared.':scene?'Scene clip shared.':'Recorded moment shared. Audio hints may be wrong.');
           }
         }
@@ -778,7 +785,8 @@ export function createClipContextMoments(deps:Dependencies) {
     const offset=Math.max(0,now().mono-r.source.mono);if(endMs>offset+1000||offset-endMs>30000)return false;
     if(r.fallback){const offset=r.fallbackSourceOffsetMs??0;return r.fallback.observeExcitement(startMs-offset,endMs-offset)}
     const interval={startMs,endMs};
-    if(alreadyShared(r,interval)||queuedCues(r).some(c=>overlap(interval,c))||r.cues.length>=MAX_CUES)return false;
+    if(alreadyShared(r,interval)||r.shared.some(cut=>cut.editor&&sourceWindowContains(cut.source,interval))||
+      queuedCues(r).some(c=>overlap(interval,c))||r.cues.length>=MAX_CUES)return false;
     r.cues.push({interval,hint:'excitement',received:now()});wake();return true;
   }
   /** A bounded visual cue leaves slots available for higher-priority semantic moments. */
