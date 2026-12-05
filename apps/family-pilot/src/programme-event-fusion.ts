@@ -1,4 +1,6 @@
 import {adCueScore} from '../ad-cues.mjs';
+import {createGoalTension} from '../football-goal-tension.mjs';
+import {GOAL_TENSION_WEIGHTS} from '../football-goal-tension-weights.mjs';
 import {programmeSpeech} from './visual-reading-policy';
 import {isGoalEventCue} from './goal-event-cue';
 import {isScoreReportCue} from './score-report-cue';
@@ -239,6 +241,9 @@ export function createProgrammeEventFusion(options:{
   onEvent:(event:ProgrammeEvent,scoreFrames?:ScoreFrameTimes,followUp?:boolean)=>void;
   onScoringHighlight?:(atMs:number,span:Span)=>void;
   spokenLeadHighlights?:()=>boolean;
+  /** When it answers true, commentary that sounds like a goal selects footage through onScoringHighlight (ADR-131).
+   * It selects a clip only. A goal still reaches the feed through the corroborated paths below. */
+  goalTension?:()=>boolean;
   football?:boolean;
 }) {
   let football=options.football!==false, nowMs=0, lastBoardMs=-Infinity;
@@ -247,6 +252,13 @@ export function createProgrammeEventFusion(options:{
   let ad:Ad|undefined, floor=-Infinity, ranges:Span[]=[];
   const highs = new Map<string,{score:BoardScore;atMs:number}>();
 
+  const tension=createGoalTension({weights:GOAL_TENSION_WEIGHTS,thresholds:GOAL_TENSION_WEIGHTS.thresholds,onEvent:(event:{stage:string;atMs:number})=>{
+    if(event.stage!=='provisional'||!football||!options.onScoringHighlight||!options.goalTension?.())return;
+    const at=event.atMs;
+    if(goalBlocked(at)||[...finishedGoals,...scoringHighlights].some(other=>Math.abs(other-at)<SAME_CALL_WINDOW_MS))return;
+    scoringHighlights.push(at);
+    options.onScoringHighlight(at,{startMs:Math.max(0,at-12_000),endMs:at+12_000});
+  }});
   function emit(kind:ProgrammeEvent['kind'], atMs:number, span:Span, evidence:readonly ActiveSignal[], score?:ScoreChangeReading, scoreFrames?:ScoreFrameTimes, followUp=false) {
     const startMs=Math.round(span.startMs), endMs=Math.max(startMs+1,Math.round(span.endMs));
     try{options.onEvent({kind,atMs:Math.round(atMs),detectedAtMs:Math.round(nowMs),startMs,endMs,signals:signals(evidence),...(score?{score:{...score}}:{})},scoreFrames,followUp)}
@@ -461,6 +473,8 @@ export function createProgrammeEventFusion(options:{
         const cue=textCue(input);
         if(cue && !texts.some(t=>t.words===cue.words && t.startMs===cue.startMs)){
           texts.push(cue);texts.sort((a,b)=>a.startMs-b.startMs);texts=texts.slice(-320);
+          // Advertising and replays are left out of the reading, as they are above.
+          if(options.goalTension && cue.ad<2 && !cue.replay)tension.observe({startMs:cue.startMs,endMs:cue.endMs,text:cue.text});
         }
       }
     },
@@ -474,6 +488,7 @@ export function createProgrammeEventFusion(options:{
       scoringHighlights=scoringHighlights.filter(at=>at>=nowMs-ANALYSIS_MS);
       processAds();
       if(football)processGoals();
+      if(football&&options.goalTension)tension.advance(nowMs);
     },
     resetFootball(on:boolean) {
       if(on===football)return;

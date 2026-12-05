@@ -2258,7 +2258,7 @@ function setProgrammeEventSource(source?:TranscriptSource,programmeChanged=false
  const capture:HostProgrammeEvents={
   id:randomKey(),startedAt:source.startedAt,signal:source.signal,owner:storyOwner,queue:[],sending:false,
   scoreCandidates:new Map(),handledScores:new Map(),scoreClips:[],
-  detector:createProgrammeEventFusion({football:footballEventProfile(),spokenLeadHighlights:footballMoments,onScoringHighlight:(at,span)=>{
+  detector:createProgrammeEventFusion({football:footballEventProfile(),spokenLeadHighlights:footballMoments,goalTension:()=>footballMoments()&&highlights.goalTension===true,onScoringHighlight:(at,span)=>{
    if(!programmeEventsCurrent(capture))return;
    const origin=capture.startedAt;
    const callAt=origin+at;

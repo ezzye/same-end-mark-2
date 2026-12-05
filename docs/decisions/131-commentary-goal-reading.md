@@ -1,0 +1,44 @@
+# ADR-131 · A goal is heard in the shape of the commentary, measured on real matches
+
+5 December 2026. The owner described how he knows a goal has been scored from commentary alone. The words place the ball. Tension builds as it nears the goal and is released when it goes in. There can be a wait for a ruling, which builds and releases it again. Then play restarts, from a free kick if there was no goal and from the centre circle if there was. He asked for this to be planned, implemented and tested on real commentary with real results, and iterated. The test material is for testing only and is never published.
+
+## What was measured first
+
+`apps/family-pilot/scripts/goal-tension-bench.mjs` joins two public research sets: Whisper transcripts of broadcast commentary (SoccerNet-Echoes) and hand-marked times of every goal, shot and kick-off (SoccerNet-v2). Only halves whose commentary was English in the broadcast are used: 340 halves of 170 matches. A third of the matches, chosen by a hash of the fixture name, are held out and were not read while the detector was written or fitted. Neither set is kept in this repository.
+
+A report counts for a goal from twenty seconds before it to a minute after. On the held-out matches, as Whisper v1 heard them (97 usable halves, 156 goals):
+
+| Detector | Goals found | Other reports per match | Of its reports, at a goal |
+|---|---|---|---|
+| Spoken goal cue in use (`isGoalEventCue`) | 22% | 1.9 | 30% |
+| Fused goal in use, given a crowd surge at every real goal and nowhere else | 12% | 0 | 100% |
+| New reading, provisional (about 30 seconds after the moment) | 58% | 2.8 | 42% |
+| New reading, confirmed (about 106 seconds after) | 65% | 0.9 | 72% |
+
+The cues in use were written against generated commentary such as "Goal for Green United". Real commentators rarely announce a goal that way. They say "and turned in", "he's off the mark for the season", "one back", "2-0!", and then spend a minute on the finish, the scoreline and the defending. No single phrase carries it. The evidence is spread over the minute and a half.
+
+## Decision
+
+1. **A reading of the transcript, in the owner's shape.** `apps/family-pilot/football-goal-tension.mjs` scores every two seconds of the programme on what was said in four windows around it: the twenty seconds before (build-up, and the commentator going quiet), the call, the next half minute, and the half minute after that. It counts nineteen families of wording (scoring verbs, the net, the finish, the lead, a scoreline, a tally, praise, the keeper beaten, defending at fault, a miss, a ruling, a restart and others) and the first time each scoreline is spoken. It holds no names and no teams.
+2. **Four reports.** `provisional`: the words at the moment sound like a goal. `confirmed`: the talk that followed sounds like a goal was scored; it names the provisional call it settles. `overturned`: a provisional call followed by a ruling against it. `unconfirmed`: a provisional call the following talk did not bear out, which is often a chance or a save. None of them is a score.
+3. **Weights are data, fitted on the tuning matches.** `football-goal-tension-weights.mjs` is written by `goal-tension-bench.mjs fit`. The fit is a sparse logistic model over the families and pairs of families heard together, on the tuning matches as three Whisper models heard them. Thresholds allow about four other provisional reports a match and about one confirmed, chosen by a three-fold check by match before the held-out matches were run.
+4. **In the app it can only ask for footage, and it is switched off.** `createProgrammeEventFusion` takes `goalTension`. When that answers true a provisional report asks for a clip through the existing `onScoringHighlight`, which selects footage and does not tell the room a goal was scored. Replays, advertising and a ruling near the moment are excluded as they are for the other cues. `highlights.goalTension` in `streaming-config.json` is `false`. A goal still reaches the feed only through the corroborated paths of ADR-072 and ADR-130.
+
+The Editor does not yet use `confirmed` or `overturned`. Marking a post "Updated" from them is the next step and needs its own review of delivered content.
+
+## Why it is switched off
+
+- **The app's recogniser has not been measured.** The transcripts are from large Whisper models. The app runs `tiny.en` on the sharer's laptop, which hears worse. The fitted weights were also run on Whisper v2 and v3 transcripts of the held-out matches: confirmed found 69% and 63% of goals, with 0.9 and 1.4 other reports a match.
+- **The sound has not been measured.** No broadcast audio was available to this work. The sound cue of ADR-072 (`src/audio-excitement.ts`) is still untested on real matches. `goal-tension-bench.mjs sound` runs it over the SoccerNet broadcast videos and reports it alone and with the words. Those videos are released by their owners under a signed agreement.
+- **Rulings are rare in the data.** `overturned` fired three times or fewer in the tuning matches. Its behaviour is proved on written passages only.
+- **The data's terms.** Both sets are published for research and education. The weights are fitted to them. Before the reading is switched on in anything commercial, ask the sets' owners or refit on recordings the project may use.
+
+## Checks
+
+- `checks/football-goal-tension.test.mjs`, on passages written for the check: the families; spoken scorelines; ordinary play reports nothing; a goal is called within about half a minute and confirmed; a save is not confirmed; a goal ruled out is overturned; two goals are two calls; the live reading equals scoring the finished transcript; late, repeated and malformed lines; memory over a long programme; in the fusion it asks for one clip only when switched on and never reports a goal; the setting is off unless the config says true.
+- `checks/highlights.test.mjs`: the settings now carry `goalTension: false`.
+- TypeScript and the build pass. The Node suite in a Linux workspace: 5,908 tests. The failures are in files that fail the same way on unchanged `main` there (the pinned transcription model is absent, and load-dependent timeouts): run alone, four fail with and without this change.
+
+## Not verified
+
+Nothing here ran in a browser, on the Mac or on a phone. No provider call was made. No clip was cut by the new path outside the fusion check. Mac release qualification (AGENTS.md) has not been run. [Evidence and how to repeat it](../verification/commentary-goal-reading-20261205.md).
