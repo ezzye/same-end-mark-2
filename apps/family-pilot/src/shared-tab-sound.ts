@@ -1,11 +1,12 @@
 type CaptureScope = 'story' | 'cast';
+export type LocalTabSoundState = 'hidden' | 'unavailable' | 'starting' | 'blocked' | 'on' | 'muted';
 
 /** Give the source the speakers until a sound-bearing post is playing. */
 export function createSharedTabSound(deps: {
   document: Pick<Document, 'hidden' | 'addEventListener'>;
   setRoomQuiet: () => void;
   postPlaying: () => boolean;
-  retryChanged?: (state: 'hidden' | 'ready' | 'retrying') => void;
+  controlChanged?: (state: LocalTabSoundState) => void;
   audio?: () => HTMLAudioElement;
   audioStream?: (track: MediaStreamTrack) => MediaStream;
 }) {
@@ -20,12 +21,23 @@ export function createSharedTabSound(deps: {
     starting?: boolean;
   } | undefined;
   let quiet = false, muteApplied = true;
+  // This preference belongs to this sharing page, including a replacement tab.
+  // The capture track is also the programme sent to peers. Never mute it here.
+  let localMuted = false;
+
+  function controlState(): LocalTabSoundState {
+    if (!capture) return 'hidden';
+    if (!capture.monitor) return 'unavailable';
+    if (localMuted) return 'muted';
+    if (capture.starting) return 'starting';
+    return capture.blocked ? 'blocked' : 'on';
+  }
 
   function sync() {
     const monitor = capture?.monitor;
     const roomQuiet = !!capture && (!capture.suppressed ||
       (capture.scope === 'cast' ? deps.document.hidden : !deps.postPlaying()));
-    const sourceAudible = !!monitor && roomQuiet && !capture?.blocked && !capture?.starting;
+    const sourceAudible = !!monitor && !localMuted && roomQuiet && !capture?.blocked && !capture?.starting;
     // Silence the output losing ownership before enabling the other one.
     if (monitor && !sourceAudible) monitor.muted = true;
     if (roomQuiet !== quiet || !muteApplied) {
@@ -53,7 +65,7 @@ export function createSharedTabSound(deps: {
       current.monitor.srcObject = null;
     }
     sync();
-    deps.retryChanged?.('hidden');
+    deps.controlChanged?.('hidden');
   }
 
   function ended() { detach(); }
@@ -62,13 +74,13 @@ export function createSharedTabSound(deps: {
     const monitor = current.monitor;
     if (!monitor || current.starting) return;
     current.starting = true;
-    if (current.blocked) deps.retryChanged?.('retrying');
+    deps.controlChanged?.(controlState());
     function settled(blocked: boolean) {
       if (capture !== current) return;
       current.starting = false;
       current.blocked = blocked;
       sync();
-      deps.retryChanged?.(blocked ? 'ready' : 'hidden');
+      deps.controlChanged?.(controlState());
     }
     try { void monitor.play().then(() => settled(false), () => settled(true)); }
     catch { settled(true); }
@@ -88,13 +100,17 @@ export function createSharedTabSound(deps: {
         monitor = deps.audio?.() ?? new Audio();
         monitor.muted = true;
         monitor.srcObject = deps.audioStream?.(audio) ?? new MediaStream([audio]);
-      } catch { /* Monitoring is optional when the capture remains available. */ }
+      } catch {
+        // A browser can create the element and still reject its stream.
+        monitor = undefined;
+      }
     }
     capture = {scope, stream, video, audio, suppressed, monitor};
     video.addEventListener('ended', ended);
     audio.addEventListener('ended', ended);
     // Begin muted so the picker and autoplay never grant an audible output.
-    startMonitor(capture);
+    if (monitor && !localMuted) startMonitor(capture);
+    else deps.controlChanged?.(controlState());
     sync();
   }
 
@@ -103,7 +119,20 @@ export function createSharedTabSound(deps: {
     attach, detach, refresh: sync,
     get quietRoom() { return quiet; },
     get monitoring() { return !!capture?.monitor; },
-    retry() { if (capture?.blocked) startMonitor(capture); },
+    toggleLocalSound() {
+      if (!capture?.monitor) return;
+      if (!localMuted && !capture.blocked) {
+        localMuted = true;
+      } else {
+        localMuted = false;
+        if (capture.blocked || capture.monitor.paused) {
+          startMonitor(capture);
+          return;
+        }
+      }
+      sync();
+      deps.controlChanged?.(controlState());
+    },
   };
 }
 

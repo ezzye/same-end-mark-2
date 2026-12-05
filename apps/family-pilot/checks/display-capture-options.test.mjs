@@ -21,13 +21,13 @@ const {createRetainedTabSoundHold,createSharedTabSound}=await import('data:text/
 
 function setup({play=()=>Promise.resolve()}={}) {
  const document=Object.assign(new EventTarget(),{hidden:false});
- const log=[],monitors=[],retryStates=[];
+ const log=[],monitors=[],controlStates=[];
  let failRoomMute=false, post=false;
- const handoff=createSharedTabSound({document,postPlaying:()=>post,audioStream:track=>({track}),retryChanged:state=>retryStates.push(state),audio:()=>{
+ const handoff=createSharedTabSound({document,postPlaying:()=>post,audioStream:track=>({track}),controlChanged:state=>controlStates.push(state),audio:()=>{
   const monitor={paused:true,srcObject:null,play(){this.paused=false;return play()},pause(){this.paused=true},get muted(){return this.quiet},set muted(value){if(value!==this.quiet)log.push(['source',value]);this.quiet=value}};
   monitors.push(monitor);return monitor;
  },setRoomQuiet:()=>{if(failRoomMute)throw Error('Native output failed');log.push(['room',handoff.quietRoom])}});
- return {handoff,monitors,log,retryStates,post(value){post=value;handoff.refresh()},failRoomMute(value){failRoomMute=value},hide(value){document.hidden=value;document.dispatchEvent(new Event('visibilitychange'))}};
+ return {handoff,monitors,log,controlStates,post(value){post=value;handoff.refresh()},failRoomMute(value){failRoomMute=value},hide(value){document.hidden=value;document.dispatchEvent(new Event('visibilitychange'))}};
 }
 function captured({surface='browser',suppressed=true,audio=true}={}) {
  const track=settings=>Object.assign(new EventTarget(),{readyState:'live',getSettings:()=>settings});
@@ -80,25 +80,78 @@ test('failure to silence the room never enables the source monitor',async()=>{
  assert.equal(rig.monitors[0].muted,false);
 });
 
+test('host mute changes only the local output and follows source replacements',async()=>{
+ const rig=setup(), stream=captured(), track=stream.getAudioTracks()[0];
+ Object.defineProperty(track,'enabled',{value:true,writable:false});
+ rig.handoff.attach('story',stream);
+ await Promise.resolve();
+ rig.handoff.toggleLocalSound();
+ assert.equal(rig.controlStates.at(-1),'muted');
+ assert.equal(rig.handoff.quietRoom,true);
+ rig.hide(true);rig.hide(false);rig.post(true);rig.post(false);
+ assert.equal(rig.monitors[0].muted,true);
+ assert.equal(rig.monitors[0].srcObject.track,track);
+ assert.equal(track.readyState,'live');
+ const replacement=captured();
+ rig.handoff.attach('story',replacement);
+ assert.equal(rig.monitors[1].muted,true);
+ assert.equal(rig.monitors[1].paused,true);
+ rig.handoff.detach('story',stream);
+ assert.equal(rig.controlStates.at(-1),'muted');
+ rig.handoff.toggleLocalSound();
+ await Promise.resolve();
+ assert.equal(rig.monitors[1].muted,false);
+ assert.equal(rig.controlStates.at(-1),'on');
+ rig.handoff.detach('story',replacement);
+ assert.equal(rig.controlStates.at(-1),'hidden');
+});
+
+test('mute wins over a pending monitor start and unsupported capture never offers a working toggle',async()=>{
+ let finish;
+ const rig=setup({play:()=>new Promise(resolve=>{finish=resolve})});
+ rig.handoff.attach('story',captured());
+ rig.handoff.toggleLocalSound();finish();await Promise.resolve();
+ assert.equal(rig.monitors[0].muted,true);
+ assert.equal(rig.controlStates.at(-1),'muted');
+ rig.handoff.attach('cast',captured({suppressed:false}));
+ assert.equal(rig.controlStates.at(-1),'unavailable');
+ rig.handoff.toggleLocalSound();
+ assert.equal(rig.monitors.length,1);
+ rig.handoff.attach('story',captured({audio:false}));
+ assert.equal(rig.controlStates.at(-1),'hidden');
+});
+
 test('a denied monitor start exposes one explicit retry and discards late starts after cleanup',async()=>{
  let calls=0,finishRetry;
  const rig=setup({play:()=>++calls===1 ? Promise.reject(new DOMException('Autoplay blocked','NotAllowedError')) : new Promise(resolve=>{finishRetry=resolve;})});
  const stream=captured();
  rig.handoff.attach('story',stream);
  await Promise.resolve();
- assert.deepEqual(rig.retryStates,['ready']);
+ assert.deepEqual(rig.controlStates,['starting','blocked']);
  rig.hide(true);
  assert.equal(rig.monitors[0].muted,true);
  assert.equal(calls,1,'visibility never retries a denied audio start');
- rig.handoff.retry();rig.handoff.retry();
+ rig.handoff.toggleLocalSound();rig.handoff.toggleLocalSound();
  assert.equal(calls,2);
- assert.deepEqual(rig.retryStates,['ready','retrying']);
+ assert.deepEqual(rig.controlStates,['starting','blocked','starting']);
  rig.handoff.detach('story',stream);
  finishRetry();
  await Promise.resolve();
- assert.deepEqual(rig.retryStates,['ready','retrying','hidden']);
+ assert.deepEqual(rig.controlStates,['starting','blocked','starting','hidden']);
  assert.equal(rig.monitors[0].muted,true);
  assert.equal(rig.monitors[0].srcObject,null);
+});
+
+test('a rejected monitor stream leaves capture live and the local control unavailable',()=>{
+ const states=[],stream=captured();
+ const handoff=createSharedTabSound({document:Object.assign(new EventTarget(),{hidden:false}),
+  postPlaying:()=>false,setRoomQuiet:()=>{},controlChanged:state=>states.push(state),
+  audioStream:track=>({track}),audio:()=>({set srcObject(_){throw Error('Unsupported local stream')}})});
+ handoff.attach('story',stream);
+ handoff.toggleLocalSound();
+ assert.deepEqual(states,['unavailable']);
+ assert.equal(handoff.monitoring,false);
+ assert.equal(stream.getAudioTracks()[0].readyState,'live');
 });
 
 test('retry success restores programme sound while reading the room',async()=>{
@@ -106,9 +159,9 @@ test('retry success restores programme sound while reading the room',async()=>{
  const rig=setup({play:()=>++calls===1 ? Promise.reject(Error('Autoplay blocked')) : Promise.resolve()});
  rig.handoff.attach('story',captured());
  await Promise.resolve();
- rig.handoff.retry();
+ rig.handoff.toggleLocalSound();
  await Promise.resolve();
- assert.deepEqual(rig.retryStates,['ready','retrying','hidden']);
+ assert.deepEqual(rig.controlStates,['starting','blocked','starting','on']);
  assert.equal(rig.monitors[0].muted,false);
  rig.hide(true);
  assert.equal(rig.monitors[0].muted,false);

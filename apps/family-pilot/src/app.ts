@@ -994,15 +994,23 @@ const postHasSound = {
  video: observePostSound(clipVideo, () => sharedTabSound.refresh()),
  audio: observePostSound(clipAudio, () => sharedTabSound.refresh()),
 };
+const sharedTabToggle=document.getElementById('shared-tab-sound-toggle') as HTMLButtonElement|null;
+const sharedTabNote=document.getElementById('shared-tab-sound-note');
 const sharedTabSound=createSharedTabSound({document,postPlaying:()=>{
  const owner=programme.state.owner;
  return programmeSoundEnabled() && (!!savedPlaying || (owner==='video'||owner==='audio') && postHasSound[owner]());
-},setRoomQuiet:syncProgrammeOutputMute,retryChanged:state=>{
- const button=document.getElementById('shared-tab-sound-retry') as HTMLButtonElement|null;
- if(button){button.hidden=state==='hidden';button.disabled=state==='retrying';}
- renderStreamControls();
+},setRoomQuiet:syncProgrammeOutputMute,controlChanged:state=>{
+ if(sharedTabToggle){
+  sharedTabToggle.hidden=state==='hidden'||state==='unavailable';
+  sharedTabToggle.dataset.state=state;
+  sharedTabToggle.textContent=state==='muted'?'Unmute shared tab here':state==='blocked'?'Play shared tab here':'Mute shared tab here';
+ }
+ if(sharedTabNote){
+  sharedTabNote.hidden=state==='hidden';
+  sharedTabNote.textContent=state==='unavailable'?'Separate tab sound control is unavailable for this share.':'Only affects this device. Other people still receive the shared sound.';
+ }
 }});
-document.getElementById('shared-tab-sound-retry')?.addEventListener('click',()=>sharedTabSound.retry());
+sharedTabToggle?.addEventListener('click',()=>sharedTabSound.toggleLocalSound());
 const programme=createProgrammePlayback({clickOnly:true,ports:{
  live:{mute:value=>{if(retainedAudio)retainedAudio.setMuted(value||edgeAudible||!programmeSoundEnabled()||!hostMonitorSafe()||sharedTabSound.quietRoom);else if(modernAudio)modernAudio.controller.setMuted(value||edgeAudible||!programmeSoundEnabled()||!hostMonitorSafe()||sharedTabSound.quietRoom);else programmeMute(liveAudio,value)},pause:()=>{if(retainedAudio){retainedTabSoundHold.cancel();retainedAudio.pause();return}modernAudio?.controller.setProgrammeIntent(deriveProgrammeAudioIntent(programme.state,streamSoundEnabled));activeViewer()?.pause({keepLatest:programme.state.intent!=='paused'});},play:()=>{if(!hostMonitorSafe()){setStreamSound(false);throw Error('Local sound requires a browser-tab share')}modernAudio?.controller.setProgrammeIntent(deriveProgrammeAudioIntent(programme.state,streamSoundEnabled));const a=activeViewer();if(!a)throw Error('Waiting for live sound');return a.play()},seekLatest:()=>{if(modernAudio){modernAudio.controller.seekLatest();return}const ranges=liveAudio.buffered;if(ranges.length){const end=ranges.end(ranges.length-1);liveAudio.currentTime=liveReturnPosition(ranges.start(ranges.length-1),end)}}},
  video:{mute:value=>programmeMute(clipVideo,value),pause:()=>clipVideo.pause(),play:()=>{requireSocialPlaybackAuthority();return clipVideo.play()}},
