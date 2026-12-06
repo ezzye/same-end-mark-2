@@ -24,6 +24,9 @@ The cues in use were written against generated commentary such as "Goal for Gree
 3. **Weights are data, fitted on the tuning matches.** `football-goal-tension-weights.mjs` is written by `goal-tension-bench.mjs fit`. The fit is a sparse logistic model over the families and pairs of families heard together, on the tuning matches as three Whisper models heard them. Thresholds allow about four other provisional reports a match and about one confirmed, chosen by a three-fold check by match before the held-out matches were run.
 4. **In the app it can only ask for footage, and it is switched off.** `createProgrammeEventFusion` takes `goalTension`. When that answers true a provisional report asks for a clip through the existing `onScoringHighlight`, which selects footage and does not tell the room a goal was scored. Replays, advertising and a ruling near the moment are excluded as they are for the other cues. `highlights.goalTension` in `streaming-config.json` is `false`. A goal still reaches the feed only through the corroborated paths of ADR-072 and ADR-130.
 
+5. **The crowd, heard underneath the commentary (6 December).** `apps/family-pilot/src/crowd-bed.ts` takes the quietest tenth of each second as the crowd bed and reports when it stands 8 dB above its median for the previous 90 seconds for 6 seconds or more. With `highlights.crowdBed` true it replaces the level listener of ADR-072 as the sound that corroborates a spoken goal in football. It is `false`. The level listener keeps its other work either way.
+6. **A page to measure recognisers in the browser.** `experiments/stt-browser-speed/index.html` times Moonshine Base, Moonshine Tiny and Whisper `tiny.en` on ten-second pieces of a chosen sound file, in the browser it is opened in. It is an experiment, loads its library and models from public hosts, and is not part of the app.
+
 The Editor does not yet use `confirmed` or `overturned`. Marking a post "Updated" from them is the next step and needs its own review of delivered content.
 
 ## Why it is switched off
@@ -40,7 +43,8 @@ The owner supplied a private recording of Spain v England with five marked goals
 ## Checks
 
 - `checks/football-goal-tension.test.mjs`, on passages written for the check: the families; spoken scorelines; ordinary play reports nothing; a goal is called within about half a minute and confirmed; a save is not confirmed; a goal ruled out is overturned; two goals are two calls; the live reading equals scoring the finished transcript; late, repeated and malformed lines; memory over a long programme; in the fusion it asks for one clip only when switched on and never reports a goal; the setting is off unless the config says true.
-- `checks/highlights.test.mjs`: the settings now carry `goalTension: false`.
+- `checks/crowd-bed.test.mjs`, on generated sound: steady commentary is not an event; a roar under the commentary is one event; a commentator who gets louder over the same crowd is not, though the level listener reports it; a short roar is not; nothing before a minute and a half; a crowd that stays up is reported once; times follow the programme clock and a break starts again; bad input; the setting is off unless the config says true.
+- `checks/highlights.test.mjs`: the settings now carry `goalTension: false` and `crowdBed: false`.
 - TypeScript and the build pass. The Node suite in a Linux workspace: 5,908 tests. The failures are in files that fail the same way on unchanged `main` there (the pinned transcription model is absent, and load-dependent timeouts): run alone, four fail with and without this change.
 
 ## Not verified

@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en-GB"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="dark"><title>Speech recogniser speed test · Same End</title>
+<style>
+*{box-sizing:border-box}html{background:#111713;color:#edf2e9;font:17px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}body{margin:0}
+main{max-width:900px;margin:auto;padding:0 clamp(16px,4vw,42px) 40px}
+header{padding:24px 0 17px;border-bottom:1px solid #39443a;font-size:19px;font-weight:800;letter-spacing:-.045em}header span{color:#b8eb8c}
+h1{font-size:clamp(30px,5vw,44px);letter-spacing:-.05em;line-height:1.1;margin:26px 0 8px}h2{font-size:20px;margin:28px 0 8px}
+p{margin:0 0 10px;color:#c4cfc1}label{display:block;margin:6px 0}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:14px 0}
+button,select{background:#29332b;color:#f1f5ed;border:1px solid #62705e;border-radius:8px;padding:10px 15px;font:650 16px/1.3 inherit}
+button{cursor:pointer}button.primary{background:#b9ea87;color:#142710;border-color:#b9ea87}button:disabled{opacity:.4;cursor:default}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid #b9ea87;outline-offset:3px}
+.card{background:#1a231d;border:1px solid #404d41;border-radius:13px;padding:14px 16px;margin:14px 0}
+#status{color:#e2f0db}#status[data-error=true]{color:#ffd09f}
+.scroll{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:15px}th,td{text-align:left;padding:7px 10px;border-bottom:1px solid #334035;white-space:nowrap}
+th{color:#b9c6b5;font-weight:600}td.num{font-variant-numeric:tabular-nums}.yes{color:#b9ea87;font-weight:700}.no{color:#ffb38a;font-weight:700}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#0d130f;border:1px solid #334035;border-radius:8px;padding:10px;font:13px/1.45 ui-monospace,Menlo,monospace;color:#cfdccb;max-height:260px;overflow:auto}
+small{color:#b9c6b5}
+</style></head><body><main>
+<header>Same End <span>Mk2</span></header>
+<h1>Speech recogniser speed test</h1>
+<p>Measures how fast three small speech recognisers turn match commentary into words in this browser, on this computer. Nothing is uploaded: the sound stays in this tab. The recogniser files are downloaded once from Hugging Face.</p>
+<div class="card">
+ <div class="row"><input type="file" id="file" accept="audio/*,video/*,.opus,.ogg,.mp4,.m4a,.wav,.mp3"></div>
+ <div class="row">
+  <label>Use the first <select id="minutes"><option>2</option><option selected>5</option><option>10</option></select> minutes</label>
+  <label><input type="checkbox" id="gpu" checked> also try the graphics processor (WebGPU)</label>
+ </div>
+ <div class="row"><button id="run" class="primary" disabled>Run the test</button><button id="copy" disabled>Copy results</button></div>
+ <p id="status" role="status">Choose a sound file. A few minutes of match commentary is enough.</p>
+</div>
+<h2>Results</h2>
+<p><small>Same End hears the match in ten-second pieces. A recogniser keeps up when each piece takes well under ten seconds. The app also captures and sends the match at the same time, so leave a wide margin: under three seconds a piece is comfortable.</small></p>
+<div class="scroll"><table><thead><tr><th>Recogniser</th><th>Runs on</th><th>Loaded in</th><th>Typical piece</th><th>Slowest piece</th><th>Times faster than live</th><th>Keeps up</th></tr></thead><tbody id="rows"></tbody></table></div>
+<h2>What it heard</h2>
+<pre id="heard">Nothing yet.</pre>
+<h2>Text to send back</h2>
+<pre id="report">Nothing yet.</pre>
+</main>
+<script type="module">
+const params = new URLSearchParams(location.search);
+const LIB = params.get('lib') ?? 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2';
+const MODELS = [
+  {id: 'onnx-community/moonshine-base-ONNX', name: 'Moonshine Base'},
+  {id: 'onnx-community/moonshine-tiny-ONNX', name: 'Moonshine Tiny'},
+  {id: 'onnx-community/whisper-tiny.en', name: 'Whisper tiny.en (in Mk 2 today)'},
+];
+const RATE = 16000, PIECE_S = 10;
+const $ = id => document.getElementById(id);
+const say = (text, error = false) => { $('status').textContent = text; $('status').dataset.error = String(error); };
+let samples, results = [], heard = [];
+
+$('file').onchange = async () => {
+  const file = $('file').files[0]; if (!file) return;
+  $('run').disabled = true; say('Reading ' + file.name + '…');
+  try {
+    const context = new AudioContext({sampleRate: RATE}), decoded = await context.decodeAudioData(await file.arrayBuffer());
+    await context.close();
+    const mono = new Float32Array(decoded.length);
+    for (let c = 0; c < decoded.numberOfChannels; c++) { const data = decoded.getChannelData(c); for (let i = 0; i < data.length; i++) mono[i] += data[i] / decoded.numberOfChannels; }
+    samples = mono;
+    say(`Ready: ${(mono.length / RATE / 60).toFixed(1)} minutes of sound from ${file.name}.`);
+    $('run').disabled = false;
+  } catch (error) { say('This browser could not read that file as sound. Try an audio file such as .opus, .m4a or .wav. ' + error.message, true); }
+};
+
+function row(r) {
+  const tr = document.createElement('tr'), cell = (text, cls) => { const td = document.createElement('td'); td.textContent = text; if (cls) td.className = cls; tr.append(td); };
+  cell(r.name); cell(r.device);
+  if (r.error) { cell('did not run'); cell('—'); cell('—'); cell('—'); cell(r.error.slice(0, 60), 'no'); }
+  else { cell(r.loadS.toFixed(1) + ' s', 'num'); cell(r.medianS.toFixed(2) + ' s', 'num'); cell(r.worstS.toFixed(2) + ' s', 'num'); cell(r.factor.toFixed(1) + '×', 'num'); cell(r.verdict, r.worstS < 3 ? 'yes' : r.worstS < 10 ? '' : 'no'); }
+  $('rows').append(tr);
+}
+function report() {
+  const lines = [`Speech recogniser speed test · ${new Date().toISOString().slice(0, 16)}Z`, navigator.userAgent, `Processor threads: ${navigator.hardwareConcurrency} · WebGPU: ${'gpu' in navigator ? 'present' : 'absent'} · isolated: ${crossOriginIsolated}`, `Sound: ${$('file').files[0]?.name}, first ${$('minutes').value} minutes, ${PIECE_S}-second pieces`];
+  for (const r of results) lines.push(r.error ? `${r.name} | ${r.device} | did not run: ${r.error}` : `${r.name} | ${r.device} | loaded ${r.loadS.toFixed(1)} s | typical ${r.medianS.toFixed(2)} s | slowest ${r.worstS.toFixed(2)} s | ${r.factor.toFixed(1)}x live | ${r.pieces} pieces | ${r.words} words | ${r.verdict}`);
+  $('report').textContent = lines.join('\n'); $('copy').disabled = false;
+}
+
+$('run').onclick = async () => {
+  $('run').disabled = true; $('file').disabled = true; results = []; heard = []; $('rows').replaceChildren(); $('heard').textContent = '';
+  let lib;
+  try { say('Fetching the recogniser library…'); lib = await import(LIB); }
+  catch (error) { say('The recogniser library could not be downloaded. Check the connection and try again. ' + error.message, true); $('run').disabled = false; $('file').disabled = false; return; }
+  // A page opened straight from a file has no cache it can use.
+  if (location.protocol === 'file:') lib.env.useBrowserCache = false;
+  const count = Math.min(Math.floor(samples.length / RATE / PIECE_S), +$('minutes').value * 60 / PIECE_S);
+  const pieces = Array.from({length: count}, (_, i) => samples.subarray(i * PIECE_S * RATE, (i + 1) * PIECE_S * RATE));
+  const devices = ['wasm', ...($('gpu').checked && 'gpu' in navigator ? ['webgpu'] : [])];
+  for (const model of MODELS) for (const device of devices) {
+    const r = {name: model.name, device: device === 'wasm' ? 'processor' : 'graphics processor'};
+    try {
+      say(`${model.name} on the ${r.device}: loading…`);
+      let t = performance.now();
+      const asr = await lib.pipeline('automatic-speech-recognition', model.id, {device, dtype: device === 'wasm' ? 'q8' : 'fp32'});
+      r.loadS = (performance.now() - t) / 1000;
+      await asr(pieces[0].slice()); // the first run includes one-off preparation
+      const times = [], text = [];
+      for (let i = 0; i < pieces.length; i++) {
+        say(`${model.name} on the ${r.device}: piece ${i + 1} of ${pieces.length}…`);
+        t = performance.now(); const out = await asr(pieces[i].slice()); times.push((performance.now() - t) / 1000); text.push(out.text.trim());
+        await new Promise(resolve => setTimeout(resolve)); // let the page repaint
+      }
+      const sorted = [...times].sort((a, b) => a - b);
+      r.medianS = sorted[sorted.length >> 1]; r.worstS = sorted.at(-1); r.factor = pieces.length * PIECE_S / times.reduce((a, b) => a + b, 0); r.pieces = pieces.length; r.words = text.join(' ').split(/\s+/).filter(Boolean).length;
+      r.verdict = r.worstS < 3 ? 'Yes, comfortably' : r.worstS < 10 ? 'Only just' : 'No';
+      heard.push(`${model.name}, ${r.device}:\n${text.slice(0, 6).join(' ')}`); $('heard').textContent = heard.join('\n\n');
+      await asr.dispose?.();
+    } catch (error) { r.error = String(error?.message ?? error); }
+    results.push(r); row(r); report();
+  }
+  say('Finished. Press Copy results and paste them into the chat.'); $('run').disabled = false; $('file').disabled = false;
+};
+$('copy').onclick = async () => { try { await navigator.clipboard.writeText($('report').textContent); say('Copied. Paste the results into the chat.'); } catch { say('Select the text under “Text to send back” and copy it.', true); } };
+</script></body></html>

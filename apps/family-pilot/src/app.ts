@@ -51,6 +51,7 @@ import {createLocalScoreEvidence} from './local-score-evidence';
 import {editorShareCaption} from './editor-share-caption';
 import {createOwnerRoomStore,matchesOwnerSigningKey} from './owner-room-store';
 import {createAudioExcitement} from './audio-excitement';
+import {createCrowdBed} from './crowd-bed';
 import {RICHER_PACING,dramaSoundCue,highlightPacing} from './clip-policy';
 import {isFootballMomentCue} from './moment-speech-hint';
 import {callMatchesScoreFrames,coveredByScoreClip,scoreCandidateDue,scoreClipWanted,type ScoreClipEvidence} from './score-candidate-policy';
@@ -2751,11 +2752,17 @@ function startClipPublisher(stream: MediaStream, options: PublisherOptions) {
     onObject:async part=>{await options.onObject(part);edgeCapture.observe(part,options.signal);}});
 }
 // Clips are highlights that follow the words, and nothing is cut from an advertising break (ADR-072).
+// With the setting on, football's corroborating sound is the crowd heard in the pauses of the commentary (ADR-131).
+// It only corroborates: clips, pictures and the hurry of the writing stay with the listener below.
+const crowdBedCorroborates=()=>footballEventProfile()&&highlights.crowdBed===true;
+const crowdBed=createCrowdBed({onEvent:event=>{
+ if(crowdBedCorroborates()&&transcriptSource)programmeAudioObservation(transcriptSource,{kind:'crowd',startMs:event.startMs,endMs:event.endMs});
+}});
 // The crowd, the commentator's voice and the whistle, heard on this laptop, ask for a clip and hurry the writing.
 // In a film or drama the words are dialogue: sport words are not cues, and only a long, strong rise in the sound is (ADR-080).
 const excitement=createAudioExcitement({onEvent:event=>{
  if(dramaProfile()&&!dramaSoundCue(event))return;
- if(transcriptSource)programmeAudioObservation(transcriptSource,{kind:'crowd',startMs:event.startMs,endMs:event.endMs});
+ if(transcriptSource&&!crowdBedCorroborates())programmeAudioObservation(transcriptSource,{kind:'crowd',startMs:event.startMs,endMs:event.endMs});
  if(programmeAdActive())return;
  if(!footballMoments())programmeStillCapture.noteMoment();
  if(!footballEventProfile())moments.observeExcitement(event.startMs,event.endMs);
@@ -2856,7 +2863,7 @@ function resetProgrammeStillContext(){
 function resetListingEditor(){
  programmeChatChangedAt=performance.now();
  transcriptPublisher.resetContext();
- excitement.reset();
+ excitement.reset();crowdBed.reset();
  // Retire the old event queue and pending OCR before evaluating the new subject.
  setProgrammeEventSource(transcriptSource,true);
  screenReading.enable(false);
@@ -2988,7 +2995,7 @@ async function startTranscript(source:TranscriptSource){
   },
   status:text=>{if(current()){transcriptPublicationStatus=text;renderTranscriptStatus()}}
  });
- try{excitement.reset();await transcriptLifetime.start(source.signal,signal=>createLocalTranscriber({track:source.track!,sourceStartedAt:source.startedAt,signal,speechHints:programmeListing.speechHints,onPcm:(block,startMs)=>{if(current()&&source.startedAt+startMs>=programmeChatChangedAt)excitement.push(block,startMs)},onSegment:(s,evidence)=>{if(current()&&source.startedAt+(evidence?.startMs??s.startMs)>=programmeChatChangedAt){const cue=cueContext.observe(evidence);if(!cue.usable&&evidence)programmeStillCapture.discardSpeech(evidence.startMs,evidence.endMs);if(cue.reset){if(!cue.usable||cueContinuity!==undefined&&cueContinuity!==evidence?.continuity)transcriptPublisher.invalidateEvidence();moments.resetTranscriptContext()}cueContinuity=cue.usable?evidence?.continuity:undefined;if(cue.usable)programmeAudioObservation(source,{kind:'asr',...s});if(cue.usable)moments.observeTranscript({id:`${generation}:${s.startMs}:${s.endMs}`,...s});transcriptPublisher.enqueue(s,evidence)}},onState:state=>{if(generation===transcriptGeneration&&session===roomSession){if(state==='behind'||state==='incomplete'){transcriptPublisher.invalidateEvidence();cueContext.reset();cueContinuity=undefined;moments.resetTranscriptContext()}if(state==='listening')transcriptActive=true;transcriptStatus(state==='behind'?'Transcription fell behind and some shared audio was skipped.':state==='incomplete'?'Some speech could not be timed and was left out. Transcription is continuing.':state==='timing-adjusted'?'Some word times were trimmed to the shared audio window. Transcription is continuing.':state==='listening'?'Transcribing shared audio locally in English.':'Transcription: '+state)}},onError:()=>{if(generation===transcriptGeneration&&session===roomSession){stopTranscript();transcriptStatus('Local transcription stopped after an error. Clips can continue.')}}}));}catch{if(generation===transcriptGeneration&&session===roomSession){stopTranscript();transcriptStatus('Local transcription could not start. Clips can continue.')}}finally{if(generation===transcriptGeneration&&session===roomSession)transcriptStarting=false}
+ try{excitement.reset();crowdBed.reset();await transcriptLifetime.start(source.signal,signal=>createLocalTranscriber({track:source.track!,sourceStartedAt:source.startedAt,signal,speechHints:programmeListing.speechHints,onPcm:(block,startMs)=>{if(current()&&source.startedAt+startMs>=programmeChatChangedAt){excitement.push(block,startMs);crowdBed.push(block,startMs)}},onSegment:(s,evidence)=>{if(current()&&source.startedAt+(evidence?.startMs??s.startMs)>=programmeChatChangedAt){const cue=cueContext.observe(evidence);if(!cue.usable&&evidence)programmeStillCapture.discardSpeech(evidence.startMs,evidence.endMs);if(cue.reset){if(!cue.usable||cueContinuity!==undefined&&cueContinuity!==evidence?.continuity)transcriptPublisher.invalidateEvidence();moments.resetTranscriptContext()}cueContinuity=cue.usable?evidence?.continuity:undefined;if(cue.usable)programmeAudioObservation(source,{kind:'asr',...s});if(cue.usable)moments.observeTranscript({id:`${generation}:${s.startMs}:${s.endMs}`,...s});transcriptPublisher.enqueue(s,evidence)}},onState:state=>{if(generation===transcriptGeneration&&session===roomSession){if(state==='behind'||state==='incomplete'){transcriptPublisher.invalidateEvidence();cueContext.reset();cueContinuity=undefined;moments.resetTranscriptContext()}if(state==='listening')transcriptActive=true;transcriptStatus(state==='behind'?'Transcription fell behind and some shared audio was skipped.':state==='incomplete'?'Some speech could not be timed and was left out. Transcription is continuing.':state==='timing-adjusted'?'Some word times were trimmed to the shared audio window. Transcription is continuing.':state==='listening'?'Transcribing shared audio locally in English.':'Transcription: '+state)}},onError:()=>{if(generation===transcriptGeneration&&session===roomSession){stopTranscript();transcriptStatus('Local transcription stopped after an error. Clips can continue.')}}}));}catch{if(generation===transcriptGeneration&&session===roomSession){stopTranscript();transcriptStatus('Local transcription could not start. Clips can continue.')}}finally{if(generation===transcriptGeneration&&session===roomSession)transcriptStarting=false}
 }
 function transcriptStatus(text:string){transcriptActivityStatus=text;renderTranscriptStatus()}
 function renderTranscriptStatus(){const el=$('transcript-status');if(el)el.textContent=transcriptActivityStatus+(transcriptActive&&transcriptPublicationStatus?' '+transcriptPublicationStatus:'')}

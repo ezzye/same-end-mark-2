@@ -111,6 +111,22 @@ Run on 6 December on the same sound, after both recordings had been seen. Moonsh
 - YAMNet, a 4 MB sound-event model with Cheering, Crowd and Applause classes, was not useful on a broadcast mix. It scored Speech at 0.94 or more at every goal and the crowd classes at 0.06 or less. At its best low setting it was at 6 of 8 goals with 269 other events; the crowd-bed measure was at 7 of 8 with 87.
 - These are eight goals in two matches. The weights were not refitted for any recogniser.
 
+## The crowd-bed listener in the app, and recogniser speed in a browser
+
+6 December. `src/crowd-bed.ts` was run over the sound of both recordings in the blocks the app delivers. It reported the same events as the measurement script, second for second: 56 on Spain v England and 38 on Chelsea v Liverpool, with an event at 7 of the 8 goals. It read 2 h 47 min of sound in 1.3 seconds.
+
+Given to the fused goal in use as its crowd signal in place of the level listener, it found no more goals: two of eight either way, and a different two. The level listener fires so often that it is nearly always true, so the words decide. The crowd-bed measure is the tighter signal, but nothing here yet turns that into goals found. That is why the setting is off.
+
+`experiments/stt-browser-speed/index.html`, opened from the file in headless Chrome 158 on two processor cores in a Linux workspace, 12 ten-second pieces of commentary, WebAssembly:
+
+| Recogniser | Typical piece | Slowest piece | Times faster than live |
+|---|---|---|---|
+| Moonshine Base | 1.76 s | 2.05 s | 5.9 |
+| Moonshine Tiny | 0.96 s | 1.07 s | 10.7 |
+| Whisper `tiny.en` | 2.21 s | 2.39 s | 5.0 |
+
+This is the recogniser alone in an idle tab, through a different runtime from the app's own. It has not been run on the owner's Mac or beside a live capture.
+
 ## What was tried and set aside
 
 - A single linear weighting of the families: 35% of goals at one other report a match in the three-fold check.
