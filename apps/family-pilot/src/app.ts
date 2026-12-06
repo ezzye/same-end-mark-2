@@ -2924,7 +2924,14 @@ let transcriptSource:TranscriptSource|undefined,transcriptGeneration=0;
 let transcriptAbortCleanup:(()=>void)|undefined,transcriptActivityStatus='',transcriptPublicationStatus='';
 const transcriptLifetime=createTranscriptLifetime();
 function transcriptEnabled(){return !!$<HTMLInputElement>('transcript-opt-in')?.checked}
-let hostedTranscriptionRoom:string|undefined;
+// A host can change either default before capture or while the tab is shared.
+function hostPreference(control:string){
+ try{return localStorage.getItem('same-end-'+control)!=='off'}catch{return true}
+}
+function rememberHostPreference(control:string,on:boolean){
+ try{localStorage.setItem('same-end-'+control,on?'on':'off')}catch{/* Keep the choice for this page. */}
+}
+let hostedSpeechPreferred=hostPreference('hosted-transcription');
 function hostedTranscriptionEndpoint(){return programmeTranscriptionConfig(config?.transcription,config?.commentary?.url,location.origin)}
 function showHostedTranscriptionChoice(){
  const available=!!hostedTranscriptionEndpoint();
@@ -2934,17 +2941,17 @@ function showHostedTranscriptionChoice(){
   if(!entry||!label||!note)continue;
   label.hidden=note.hidden=!available;
   entry.disabled=!available;
-  if(scope==='hosted-transcription')entry.checked=role==='host'&&hostedTranscriptionRoom===roomId;
+  entry.checked=available&&hostedSpeechPreferred&&(scope==='entry-hosted-transcription'||role==='host');
  }
 }
 function hostedTranscriptionFor(source:TranscriptSource){
  const endpoint=hostedTranscriptionEndpoint(), capture=hostMonitorStream;
- if(!endpoint||role!=='host'||leaving||hostedTranscriptionRoom!==roomId||!token||!sourceKey||
+ if(!endpoint||role!=='host'||leaving||!hostedSpeechPreferred||!roomId||!token||!sourceKey||
     !capture||!hostMonitorSupported(capture)||capture.getVideoTracks()[0]?.readyState!=='live'||
     !source.track||!capture.getAudioTracks().some(track=>track===source.track))return;
  const host={roomId,sourceKey,token}, request=requestProgrammeSpeech(endpoint,host,randomKey);
  return (pcm:Float32Array,signal:AbortSignal)=>{
-  if(leaving||role!=='host'||hostedTranscriptionRoom!==host.roomId||roomId!==host.roomId||
+  if(leaving||role!=='host'||!hostedSpeechPreferred||roomId!==host.roomId||
      sourceKey!==host.sourceKey||token!==host.token||source!==transcriptSource||source.signal.aborted||
      hostMonitorStream!==capture||!hostMonitorSupported(capture)||capture.getVideoTracks()[0]?.readyState!=='live'||
      source.track?.readyState!=='live')
@@ -3350,11 +3357,21 @@ $('watch-resume').onclick=()=>{clearRetainedClipCue();director.rearm();audioPlay
 $('clip-caption-opt-in').onchange=()=>{clipCaptionController.enable($<HTMLInputElement>('clip-caption-opt-in').checked);speechReadiness.update(transcriptSource)};
 $('commentary-opt-in').onchange=()=>{editorClipSource?.clear();transcriptEventSelection.cancel();commentaryController.enable($<HTMLInputElement>('commentary-opt-in').checked);reportDesk.enable($<HTMLInputElement>('commentary-opt-in').checked);};
 $('transcript-opt-in').onchange=()=>{stopTranscript();prepareSourceSpeech(transcriptSource);if(!transcriptEnabled())transcriptStatus('Automatic live transcription is off.');else if(!transcriptSource)transcriptStatus('Share a tab with sound to start automatic transcription.');};
-$('hosted-transcription')?.addEventListener('change',()=>{
- if(role!=='host')return;
- hostedTranscriptionRoom=$<HTMLInputElement>('hosted-transcription').checked&&hostedTranscriptionEndpoint()?roomId:undefined;
- stopTranscript();prepareSourceSpeech(transcriptSource);
-});
+for(const id of ['entry-hosted-transcription','hosted-transcription']){
+ const box=document.getElementById(id) as HTMLInputElement|null;
+ box?.addEventListener?.('change',()=>{
+  if(!hostedTranscriptionEndpoint()||(id==='hosted-transcription'&&role!=='host'))return;
+  hostedSpeechPreferred=box.checked;
+  rememberHostPreference('hosted-transcription',box.checked);
+  showHostedTranscriptionChoice();
+  if(role==='host'){stopTranscript();prepareSourceSpeech(transcriptSource)}
+ });
+}
+const hostScoreChoice=document.getElementById('screen-reading-opt-in') as HTMLInputElement|null;
+if(hostScoreChoice){
+ hostScoreChoice.checked=hostPreference('screen-reading');
+ hostScoreChoice.addEventListener?.('change',()=>rememberHostPreference('screen-reading',hostScoreChoice.checked));
+}
 // Entry choices mirror the existing controls; their defaults remain authoritative.
 for(const [entryId,actualId] of [['entry-transcript','transcript-opt-in'],['entry-commentary','commentary-opt-in'],['entry-captions','clip-caption-opt-in'],['entry-score','screen-reading-opt-in'],['entry-export','clip-export-opt-in'],['entry-cloud','cloud-ladder-enabled']]){
  const entry=document.getElementById(entryId) as HTMLInputElement|null,actual=document.getElementById(actualId) as HTMLInputElement|null;
@@ -4313,7 +4330,7 @@ async function leave(preserveFeed=false,deleteDisk=false,keepStory=false,viewerA
  if(initialRetainedTimer!==undefined){clearTimeout(initialRetainedTimer);initialRetainedTimer=undefined;}
  retainedSourceChoice?.close();retainedSourceChoice=undefined;sourceChoiceBridge=undefined;
  if(preserveFeed)automaticFollowing.update(false);else automaticFollowing.veto();
- if(!preserveFeed){hostedTranscriptionRoom=undefined;showHostedTranscriptionChoice();localEventProvenance.clear();representationWindow.clear();}
+ if(!preserveFeed){showHostedTranscriptionChoice();localEventProvenance.clear();representationWindow.clear();}
  composerScrollReserve.clear();
  if(preserveFeed)director.cancel();else director.reset();directorScroll.cancel();
  const keepMoments=keepStory&&preserveFeed&&!!storyOwner&&moments.active;
@@ -5103,7 +5120,7 @@ async function ui(action:()=>Promise<unknown>,homeCreate=false){if(uiBusy)return
   }else failure(error);
  }}finally{directorScroll.write(()=>{uiBusy=false;if(setting)setting.disabled=role==='host';$('cancel-action').classList.add('hidden');updateWelcomeControls();inviteEntryView.restoreFocus()});if(welcomeLocationPending)syncWelcomeLocation()}}
 $('start').onclick=()=>{cancelRecovery();void ui(async()=>{if(typeof navigator.mediaDevices?.getDisplayMedia!=='function')throw Error('Screen sharing is unavailable here. Use a computer with an up-to-date regular browser to start the cast.');const picture=picturePreset($<HTMLSelectElement>('picture-preset')?.value);const soundPriority=$<HTMLInputElement>('independent-audio')?.checked===true;const request=++captureRequest;const generation=session;const returned=await navigator.mediaDevices.getDisplayMedia(displayCaptureOptions(30));const stream=selectCaptureTracks(returned),releaseCapture=ownCaptureTracks(returned);const profile=(soundPriority&&stream.getAudioTracks().length>0)?INDEPENDENT_AUDIO_PROFILE:undefined;if(request!==captureRequest||generation!==session){releaseCapture();return}try{await leave(false,true);await beginPublishing(stream,returned,releaseCapture,profile,picture)}catch(error){releaseCapture();throw error}})};
-$('share-create').onclick=()=>{const name=requireRoomName('entry-room-name');if(!name||!homepageSourceNote.check())return;cancelRecovery();void ui(async()=>{if(typeof navigator.mediaDevices?.getDisplayMedia!=='function')throw Error('To share a tab, use Chrome or Edge on a computer. You can still start a room and chat on this device.');const request=++captureRequest,generation=session,sourceNote=$<HTMLInputElement>('homepage-source-note').value,listing=newListing('entry'),hosted=$<HTMLInputElement>('entry-hosted-transcription')?.checked&&!!hostedTranscriptionEndpoint();await shareTabAndCreateRoom({choose:chooseTimedMomentsCapture,current:()=>request===captureRequest&&generation===session,create:()=>startChatRoom(name,listing),attach:stream=>{hostedTranscriptionRoom=hosted?roomId:undefined;showHostedTranscriptionChoice();const choice=$<HTMLInputElement>('entry-hosted-transcription');if(choice)choice.checked=false;homepageCapture=stream;try{$<HTMLInputElement>('moments-source-note').value=sourceNote;startRoomMoments(sourceNote);if(homepageCapture)throw Error('The room is ready. Choose Share screen and sound in your room to start sharing.');}finally{homepageCapture=undefined;}}});},true);};
+$('share-create').onclick=()=>{const name=requireRoomName('entry-room-name');if(!name||!homepageSourceNote.check())return;cancelRecovery();void ui(async()=>{if(typeof navigator.mediaDevices?.getDisplayMedia!=='function')throw Error('To share a tab, use Chrome or Edge on a computer. You can still start a room and chat on this device.');const request=++captureRequest,generation=session,sourceNote=$<HTMLInputElement>('homepage-source-note').value,listing=newListing('entry');await shareTabAndCreateRoom({choose:chooseTimedMomentsCapture,current:()=>request===captureRequest&&generation===session,create:()=>startChatRoom(name,listing),attach:stream=>{homepageCapture=stream;try{$<HTMLInputElement>('moments-source-note').value=sourceNote;startRoomMoments(sourceNote);if(homepageCapture)throw Error('The room is ready. Choose Share screen and sound in your room to start sharing.');}finally{homepageCapture=undefined;}}});},true);};
 $('start-chat').onclick=()=>{const name=requireRoomName('entry-room-name');if(!name)return;cancelRecovery();const listing=newListing('entry');void ui(()=>startChatRoom(name,listing),true)};
 $('join').onclick=()=>{
  cancelRecovery();

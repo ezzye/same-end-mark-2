@@ -18,7 +18,7 @@ Until now programme sound left the host's device only over peer connections (AGE
 
 ## Implementation
 
-The host chooses OpenAI transcription for the current room. The browser takes mono sound from the shared programme tab and makes short WAV chunks. Microphones, guest conversation, images and video stay outside this route. The host can turn the option off during sharing.
+Following the owner’s 6 December request, OpenAI transcription of shared-tab sound and local scoreboard reading start enabled. Each browser remembers the host’s explicit choices across reloads and later rooms. The browser still requests a new tab capture after the host reloads. The browser takes mono sound from the shared programme tab and makes short WAV chunks. Microphones, guest conversation, images and video stay outside this route. The host can turn the option off during sharing.
 
 The existing commentary Lambda accepts audio at `POST /api/transcription`. It checks the frontend origin, a live room, a ready host, its token and its current source key. Before sending any audio it atomically reserves time against the room’s UTC-day allowance, the request identity and cost against the same verified grant used for OpenAI text calls. A room can send up to 120 minutes per UTC day. Runtime settings on the server keep the OpenAI credential out of the browser.
 
