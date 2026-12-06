@@ -4,7 +4,7 @@ import type {TranscriptionSegment} from './transcription-segments';
 type Counts = {published:number; failed:number; omitted:number; invalid:number; stale:number};
 type Context = {
   current: () => boolean;
-  publish: (text:string, startMs:number, endMs:number, current:()=>boolean, concern?:'repetitive-speech') => Promise<unknown>;
+  publish: (text:string, startMs:number, endMs:number, current:()=>boolean, concern?:'repetitive-speech', window?:SpeechWindowEvidence) => Promise<unknown>;
   status: (message:string, counts:Counts) => void;
   published?: (entry:unknown, window:SpeechWindowEvidence, current:()=>boolean) => void;
 };
@@ -47,7 +47,7 @@ export function createLiveTranscriptPublisher(options:Timers = {}) {
     const group=queue.shift()!;queueChars-=group.text.length;activeChars=group.text.length;inFlight=true;lastAttempt=t;watchStall();
     const current=()=>valid(c,v);let invoked=false;
     // Promise.resolve().then catches synchronous throws and keeps ownership until settlement.
-    void Promise.resolve().then(()=>{if(!current()){counts.omitted++;return}invoked=true;return c.publish(group.text,group.startMs,group.endMs,current,group.concern)}).then(entry=>{
+    void Promise.resolve().then(()=>{if(!current()){counts.omitted++;return}invoked=true;return c.publish(group.text,group.startMs,group.endMs,current,group.concern,group.window)}).then(entry=>{
       if(invoked&&current()&&entry&&group.window&&group.evidenceGeneration===evidenceGeneration){try{c.published?.(entry,{...group.window},()=>current()&&group.evidenceGeneration===evidenceGeneration)}catch{/* observers cannot undo publication */}}
       if(invoked&&current()){counts.published++;report(counts.omitted?`Transcription published locally. ${counts.omitted} transcription segments or groups omitted.`:'Transcription published locally.',c)}
     },()=>{counts.failed++;counts.omitted++;if(current())report('A transcription segment could not be shared; transcription is continuing.',c)}).finally(()=>{

@@ -400,6 +400,26 @@ export function parseScoreStrip(text: string) {
   };
 }
 
+/** Some broadcasters print the two totals in separate boxes with nothing between them (ADR-131). Only single
+ * digits are read that way. Where a total must stand, a letter O is a zero. The caller accepts such a ribbon only
+ * when a second reading of the uncleaned ribbon gives the same totals and a programme clock stands beside it. */
+export function parseSpacedScoreStrip(text: string) {
+  if (typeof text !== 'string' || text.length > 100) return;
+  const match = /^([A-Z]{2,4})[ \t]*([0-9O])[ \t]+([0-9O])[ \t]*([A-Z]{2,4})$/.exec(
+    text.trim(),
+  );
+  if (!match || match[1] === match[4]) return;
+  const total = (field: string) => (field === 'O' ? 0 : Number(field));
+  return {
+    score: {
+      home: match[1],
+      homeGoals: total(match[2]),
+      away: match[4],
+      awayGoals: total(match[3]),
+    },
+  };
+}
+
 // Remove cut-off border decoration and the picture outside the ribbon. All
 // fully enclosed glyphs remain, including words before or after a score.
 function cleanRibbon(pixels: ImageData) {
@@ -468,7 +488,28 @@ export async function readScoreStrip(blob: Blob, engine: StripReader) {
       tessedit_pageseg_mode: '7',
     });
     const first = parseScoreStrip(text);
-    if (!first || confidence < 50) return;
+    if (!first) {
+      // No punctuation between the totals. The uncleaned ribbon supplies the reading, because cleaning can thin
+      // small lettering (LIV read as LW). A cleaned ribbon that reads as a score must give the same totals; one that
+      // does not read as a score at all leaves the decision to a firmer uncleaned reading.
+      const cleaned = confidence >= 40 ? parseSpacedScoreStrip(text) : undefined;
+      const other = await engine.recognise(blob, {
+        tessedit_pageseg_mode: '7',
+        tessedit_char_whitelist: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789- ',
+      });
+      const punctuated = parseScoreStrip(other.text);
+      const second = punctuated ?? parseSpacedScoreStrip(other.text);
+      if (
+        !second ||
+        other.confidence < (cleaned ? 30 : 45) ||
+        (cleaned &&
+          (second.score.homeGoals !== cleaned.score.homeGoals ||
+            second.score.awayGoals !== cleaned.score.awayGoals))
+      )
+        return;
+      return punctuated ? second : { ...second, spaced: true as const };
+    }
+    if (confidence < 50) return;
     if (confidence >= 62) return first;
     // Binarisation sometimes joins a digit to a letter. Require a second
     // complete, higher-confidence reading from the original colour pixels.

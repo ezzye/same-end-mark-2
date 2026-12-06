@@ -20,6 +20,14 @@ export type FirstCopySettings={enabled:boolean;
   tryOthersEvery:number};
 /** The page beside the stream holds only the moments (ADR-130). */
 export type HighlightSettings={enabled:boolean;
+  /** Football only: commentary that sounds like a goal can select footage (ADR-131). Off unless the config says true. */
+  goalTension?:boolean;
+  /** Football only: the crowd is heard underneath the commentary (src/crowd-bed.ts) in place of the overall level, as the
+   * sound that corroborates a spoken goal (ADR-131). Off unless the config says true. */
+  crowdBed?:boolean;
+  /** Football only: a rise of one in the score on screen, settled by vote across samples, asks for footage (ADR-131).
+   * On unless the config says false. It needs the scoreboard reading, which the host can untick. */
+  scoreWatch?:boolean;
   /** False: no clip is cut just because time has passed. */
   routineClips:boolean;
   /** False: no picture is taken just because time has passed. */
@@ -158,7 +166,10 @@ export function readStreamingConfig(input:unknown=raw):StreamingConfig{
     return {enabled:flag(h.enabled,'highlights.enabled'),routineClips:flag(h.routineClips,'highlights.routineClips'),routinePictures:flag(h.routinePictures,'highlights.routinePictures'),
       clipsPerWindow,ordinaryClipsPerWindow,windowMs:number(h.windowMinutes,'highlights.windowMinutes',1,240)*60_000,
       pictureGapMs:number(h.picturesAtLeastSecondsApart,'highlights.picturesAtLeastSecondsApart',10,3600)*1000,writing:h.writing as 'moments'|'all',
-      notableGapMs:number(h.notableEveryMinutes,'highlights.notableEveryMinutes',1,240)*60_000,summaryAfterMs:number(h.summaryAfterMinutes,'highlights.summaryAfterMinutes',5,600)*60_000};
+      notableGapMs:number(h.notableEveryMinutes,'highlights.notableEveryMinutes',1,240)*60_000,summaryAfterMs:number(h.summaryAfterMinutes,'highlights.summaryAfterMinutes',5,600)*60_000,
+      goalTension:h.goalTension===undefined?false:flag(h.goalTension,'highlights.goalTension'),
+      crowdBed:h.crowdBed===undefined?false:flag(h.crowdBed,'highlights.crowdBed'),
+      scoreWatch:h.scoreWatch===undefined?true:flag(h.scoreWatch,'highlights.scoreWatch')};
   })(record(c.highlights,'highlights'));
   if(typeof c.serveOnMobileData!=='boolean')fail('serveOnMobileData must be true or false');
   const maxRoomPeople=c.maxRoomPeople===null?null:whole(c.maxRoomPeople,'maxRoomPeople',2);

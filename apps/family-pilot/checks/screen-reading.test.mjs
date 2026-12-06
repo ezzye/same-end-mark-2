@@ -246,3 +246,14 @@ test('a later replay reading keeps its original frame time for photos and stays 
  reader.enable(false);
  assert.deepEqual(reader.recentPhotoScores(),[]);
 });
+
+test('disabling the football score watch skips side OCR while retaining normal screen reading', async () => {
+ const top = new Blob(['top']), bottom = new Blob(['bottom']), side = new Blob(['side']);
+ const calls = [];
+ const engine = {recognise: async blob => {
+  calls.push(blob);
+  return {text: '', confidence: 0};
+ }};
+ await readScreenReadingFrame({top, bottom, sideStrips: [side], watchRibbons: false}, engine);
+ assert.deepEqual(calls, [top, bottom]);
+});

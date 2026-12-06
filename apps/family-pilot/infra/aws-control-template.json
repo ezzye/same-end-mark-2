@@ -164,6 +164,24 @@
       ],
       "Description": "Enable only after checking free balance, no Auto Recharge, and no unrelated usage of this allowance."
     },
+    "ProgrammeTranscriptionMode": {
+      "Type": "String",
+      "Default": "off",
+      "AllowedValues": ["off", "free-only"],
+      "Description": "Allow programme audio transcription against the verified shared OpenAI credit grant."
+    },
+    "ProgrammeTranscriptionModel": {
+      "Type": "String",
+      "Default": "gpt-transcribe",
+      "AllowedValues": ["gpt-transcribe", "whisper-1"],
+      "Description": "File transcription model. Whisper is available only until its provider shutdown."
+    },
+    "ProgrammeTranscriptionRoomMinutes": {
+      "Type": "String",
+      "Default": "120",
+      "AllowedPattern": "([1-9][0-9]?|1[01][0-9]|120)",
+      "Description": "Maximum programme audio minutes accepted per room per UTC day."
+    },
     "MediaLadderEnabled": {
       "Type": "String",
       "AllowedValues": [
@@ -444,6 +462,9 @@
                 "false"
               ]
             },
+            "PROGRAMME_TRANSCRIPTION_MODE": {
+              "Fn::If": ["HasOpenaiKey", {"Ref": "ProgrammeTranscriptionMode"}, "off"]
+            },
             "ADDITIONAL_FRONTEND_ORIGINS": {
               "Ref": "AdditionalFrontendOrigins"
             },
@@ -665,7 +686,7 @@
         },
         "Policies": [
           {
-            "PolicyName": "text-commentary-only",
+            "PolicyName": "room-ai",
             "PolicyDocument": {
               "Version": "2012-10-17",
               "Statement": [
@@ -685,6 +706,7 @@
                     "ForAllValues:StringLike": {
                       "dynamodb:LeadingKeys": [
                         "ROOM#*",
+                        "NOTE#SITE",
                         "AI_PROVIDER_OPENAI#*"
                       ]
                     }
@@ -706,6 +728,8 @@
                     "ForAllValues:StringLike": {
                       "dynamodb:LeadingKeys": [
                         "AI_REQ#*",
+                        "AI_TRANSCRIBE_REQ#*",
+                        "AI_TRANSCRIBE_ROOM#*",
                         "AI_CREDIT_GRANT#*",
                         "AI_PROVIDER_OPENAI#*"
                       ]
@@ -783,6 +807,15 @@
             },
             "OPENAI_FREE_CREDITS_ONLY": {
               "Ref": "OpenaiFreeCreditsOnly"
+            },
+            "PROGRAMME_TRANSCRIPTION_MODE": {
+              "Ref": "ProgrammeTranscriptionMode"
+            },
+            "PROGRAMME_TRANSCRIPTION_MODEL": {
+              "Ref": "ProgrammeTranscriptionModel"
+            },
+            "PROGRAMME_TRANSCRIPTION_ROOM_MINUTES": {
+              "Ref": "ProgrammeTranscriptionRoomMinutes"
             }
           }
         }

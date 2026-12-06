@@ -46,7 +46,7 @@ JS
 node --input-type=module - "$work/control-meta.json" "$work/commentary-meta.json" <<'JS'
 import {readFile} from 'node:fs/promises';
 const meta=JSON.parse(await readFile(process.argv[3],'utf8'));
-for(const required of ['clip-caption-evidence.mjs','editor-caption-policy.mjs','background-card.mjs','background-lookup.mjs','hot-take.mjs','report-writer.mjs','report-contract.mjs']){
+for(const required of ['clip-caption-evidence.mjs','editor-caption-policy.mjs','background-card.mjs','background-lookup.mjs','hot-take.mjs','report-writer.mjs','report-contract.mjs','infra/programme-transcription.mjs']){
  if(!Object.hasOwn(meta.inputs,required))throw Error(`Missing commentary bundle input: ${required}`);
 }
 const control=JSON.parse(await readFile(process.argv[2],'utf8'));
@@ -175,6 +175,10 @@ elif 'DeepseekKey' in previous: params.append({'ParameterKey':'DeepseekKey','Use
 else: params.append({'ParameterKey':'DeepseekKey','ParameterValue':''})
 # Preserve explicit grant configuration; never manufacture a fresh monthly allowance.
 for name,env in [('OpenaiKey','OPENAI_API_KEY'),('OpenaiCreditGrantJson','OPENAI_CREDIT_GRANT_JSON'),('OpenaiFreeCreditsOnly','OPENAI_FREE_CREDITS_ONLY')]:
+ value=os.environ.get(env)
+ if value is not None: params.append({'ParameterKey':name,'ParameterValue':value})
+ elif name in previous: params.append({'ParameterKey':name,'UsePreviousValue':True})
+for name,env in [('ProgrammeTranscriptionMode','PROGRAMME_TRANSCRIPTION_MODE'),('ProgrammeTranscriptionModel','PROGRAMME_TRANSCRIPTION_MODEL'),('ProgrammeTranscriptionRoomMinutes','PROGRAMME_TRANSCRIPTION_ROOM_MINUTES')]:
  value=os.environ.get(env)
  if value is not None: params.append({'ParameterKey':name,'ParameterValue':value})
  elif name in previous: params.append({'ParameterKey':name,'UsePreviousValue':True})

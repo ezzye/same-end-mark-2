@@ -7,7 +7,7 @@ import {remuxClipWindow} from './clip-window-source';
 import {sourceWindowContains,type SourceInterval} from './clip-window-coverage';
 import {roundElapsed, type RoundClock} from './clip-clock';
 import {MOMENT_DRAFT_MS, ROUTINE_PACING, createClipPublicationBudget} from './clip-policy';
-import {momentSpeechHint,type SpeechHint} from './moment-speech-hint';
+import {momentSpeechHint,type SpeechHint,type SpokenLine} from './moment-speech-hint';
 import {clipSceneCaption, clipScoreChangeCaption, SCORE_CHANGE_CAPTION, SCORE_CHANGE_NOTE_MARKER, validClipScoreTransition, type ClipScoreTransition} from './clip-presentation';
 import {ownCaptureTracks} from './capture-lifetime';
 import type {MediaInput, Publisher} from './contracts';
@@ -53,7 +53,7 @@ type Session = {
   sourceNote:string; abort:AbortController; childAbort:AbortController; master?:MediaStream; releaseMaster?:()=>void;
   child?:MediaStream; releaseChild?:()=>void; publisher?:Publisher; publisherOperation?:Promise<void>;
   listeners:Array<()=>void>; captureEarliest?:number; source?:RoundClock; earliest?:number; clock?:CaptureMediaClock;
-  ring:MediaInput[]; cues:Cue[]; ids:Map<string,number>; adjacentScore:ReturnType<typeof createAdjacentScoreCue>; timer?:ReturnType<typeof setTimeout>;
+  ring:MediaInput[]; cues:Cue[]; ids:Map<string,number>; adjacentScore:ReturnType<typeof createAdjacentScoreCue>; lastLine?:SpokenLine; timer?:ReturnType<typeof setTimeout>;
   queue:Job[]; pendingEvent?:{value:TranscriptEvent;current:()=>boolean;major:boolean;key:string;received:RoundClock}; pinned?:Job; output?:MediaInput[]; workOperation?:Promise<void>; baselineDone:boolean; lastSelection:RoundClock;
   recording?:CaptureRecording; audioTap?:ExperimentalAudioRemux; recordingRetired?:boolean; suspended?:boolean; suspendOperation?:Promise<void>;
   shared:Array<{cue?:SourceInterval; source:SourceInterval; scoreboard?:boolean; scene?:boolean; editor?:boolean}>;
@@ -642,7 +642,7 @@ export function createClipContextMoments(deps:Dependencies) {
     if(r.transitioning)return Promise.resolve(false);
     r.suspended=true;r.transitioning=true;if(r.timer!==undefined){clear(r.timer);r.timer=undefined}
     retireRecording(r,'ended');r.childAbort.abort();r.releaseChild?.();r.child=undefined;r.releaseChild=undefined;
-    r.ring=[];r.cues=[];r.queue=[];r.pendingEvent=undefined;r.clock=undefined;r.ids.clear();r.shared=[];r.adjacentScore.reset();
+    r.ring=[];r.cues=[];r.queue=[];r.pendingEvent=undefined;r.clock=undefined;r.ids.clear();r.shared=[];clearTranscriptContext(r);
     const operation=(async()=>{await Promise.resolve();if(r.publisherOperation)await r.publisherOperation;const publisher=r.publisher;r.publisher=undefined;if(publisher)await publisher.stop().catch(()=>{});if(r.workOperation)await r.workOperation;})();
     r.suspendOperation=operation;return operation.then(()=>{if(run!==r)return false;r.transitioning=false;return true},()=>false);
   }
@@ -663,7 +663,7 @@ export function createClipContextMoments(deps:Dependencies) {
       r.transitioning=false;fallback(r,'Reconnected. Resuming recording.');return true;
     }
     r.transitioning=true;retireRecording(r,'error');r.childAbort.abort();r.releaseChild?.();r.child=undefined;r.releaseChild=undefined;
-    r.ring=[];r.cues=[];r.queue=[];r.pendingEvent=undefined;r.clock=undefined;r.ids.clear();r.shared=[];r.adjacentScore.reset();
+    r.ring=[];r.cues=[];r.queue=[];r.pendingEvent=undefined;r.clock=undefined;r.ids.clear();r.shared=[];clearTranscriptContext(r);
     closing++;
     try{
       // Let any synchronous publisher callback install its tracked operation.
@@ -709,13 +709,19 @@ export function createClipContextMoments(deps:Dependencies) {
       }catch(error){stop(error instanceof Error?error.message:'Sharing could not start.')}
     },error=>{picker=false;if(run===r)stop(error instanceof Error?error.message:'Sharing could not start.')});
   }
+  function clearTranscriptContext(r:Session){
+    r.adjacentScore.reset();
+    r.lastLine=undefined;
+  }
   function observeTranscript(entry:MomentTranscript){
     const r=run;if(!r||!valid(r)||r.suspended||r.transitioning)return;if(r.fallback){if(!entry)return;const offset=r.fallbackSourceOffsetMs??0;r.fallback.observeTranscript({...entry,startMs:entry.startMs-offset,endMs:entry.endMs-offset});return}
-    if(!r.source||!entry||typeof entry.id!=='string'||!entry.id||entry.id.length>128||typeof entry.text!=='string'||entry.text.length>500||!Number.isFinite(entry.startMs)||!Number.isFinite(entry.endMs)||entry.startMs<0||entry.endMs<=entry.startMs||entry.endMs-entry.startMs>30000){r.adjacentScore.reset();return;}
-    const offset=Math.max(0,now().mono-r.source.mono);if(entry.endMs>offset+1000||offset-entry.endMs>30000||r.ids.has(entry.id)){r.adjacentScore.reset();return;}
+    if(!r.source||!entry||typeof entry.id!=='string'||!entry.id||entry.id.length>128||typeof entry.text!=='string'||entry.text.length>500||!Number.isFinite(entry.startMs)||!Number.isFinite(entry.endMs)||entry.startMs<0||entry.endMs<=entry.startMs||entry.endMs-entry.startMs>30000){clearTranscriptContext(r);return;}
+    const offset=Math.max(0,now().mono-r.source.mono);if(entry.endMs>offset+1000||offset-entry.endMs>30000||r.ids.has(entry.id)){clearTranscriptContext(r);return;}
     r.ids.set(entry.id,offset);while(r.ids.size>256)r.ids.delete(r.ids.keys().next().value!);
-    if(deps.spokenCues?.()===false){r.adjacentScore.reset();return}
-    const individual=momentSpeechHint(entry.text,deps.chanceCues?.()===true);
+    if(deps.spokenCues?.()===false){clearTranscriptContext(r);return}
+    const chanceCues=deps.chanceCues?.()===true;
+    const individual=momentSpeechHint(entry.text,chanceCues,entry,r.lastLine);
+    r.lastLine=chanceCues?{startMs:entry.startMs,endMs:entry.endMs,text:entry.text}:undefined;
     // A penalty, a red card and the final whistle are moments in their own right. On the sparse football page a
     // clear chance is one too (ADR-130); a goal comes from the event detector or the scoreboard.
     const suppressed=r.adjacentScore.suppressIndividual(entry,offset);
@@ -849,7 +855,7 @@ export function createClipContextMoments(deps:Dependencies) {
     r.queue=r.queue.filter(job=>!lowJob(job)||(!!job.cue&&!overlap(job.cue.interval,interval)));
     wake();return true;
   }
-  return {start,stop,wake,observeExcitement,observeScene,observeFusedGoal,observeScoringCall,observeScoreChange,restartRecording,suspendRecording,resumeRecording,canRetainCapture:()=>!!run?.master&&!picker&&!run.fallback&&(!run.transitioning||!!run.suspended)&&run.master.getVideoTracks().some(t=>t.readyState==='live')&&run.master.getTracks().every(t=>t.readyState==='live'),observeTranscript,offerEvent,retainsEvent,inspect(){const last=run?.ring.at(-1);return {active:!!run,picker,publishing,publisherPending:!!closing,pending:run?.queue.length??0,latestMs:last&&last.kind==='media'?last.mediaStartMs+last.durationMs:null}},resetTranscriptContext(){run?.adjacentScore.reset();run?.fallback?.resetTranscriptContext()},stats(){
+  return {start,stop,wake,observeExcitement,observeScene,observeFusedGoal,observeScoringCall,observeScoreChange,restartRecording,suspendRecording,resumeRecording,canRetainCapture:()=>!!run?.master&&!picker&&!run.fallback&&(!run.transitioning||!!run.suspended)&&run.master.getVideoTracks().some(t=>t.readyState==='live')&&run.master.getTracks().every(t=>t.readyState==='live'),observeTranscript,offerEvent,retainsEvent,inspect(){const last=run?.ring.at(-1);return {active:!!run,picker,publishing,publisherPending:!!closing,pending:run?.queue.length??0,latestMs:last&&last.kind==='media'?last.mediaStartMs+last.durationMs:null}},resetTranscriptContext(){if(!run)return;clearTranscriptContext(run);run.fallback?.resetTranscriptContext()},stats(){
     const legacy=run?.fallback?.stats();
     const retiredBytes=retiredFallbacks.reduce((sum,old)=>sum+old.stats().retainedBytes,0);
     return {active:!!run,picker,drafts:(run?.ring.length?1:0)+(legacy?.drafts||0),

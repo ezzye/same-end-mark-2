@@ -4,8 +4,8 @@ const shortRound={name:'short-round-regressions',setup(b){b.onLoad({filter:/\/cl
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {build} from 'esbuild';
-const built=await build({stdin:{contents:"export * from './src/clip-context-moments'; export * from './src/clip-presentation'; export {HIGHLIGHT_PACING,RICHER_PACING,highlightPacing,createClipPublicationBudget} from './src/clip-policy'",resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',write:false,plugins:[shortRound]});
-const {HIGHLIGHT_PACING,RICHER_PACING,highlightPacing,createClipPublicationBudget,createClipContextMoments,clipPresentation,clipSourceNote,clipContextNote,displayClipCaption,sourceNoteCaption}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'));
+const built=await build({stdin:{contents:"export * from './src/clip-context-moments'; export * from './src/clip-presentation'; export {requestProgrammeSpeech} from './src/programme-transcription'; export {HIGHLIGHT_PACING,RICHER_PACING,highlightPacing,createClipPublicationBudget} from './src/clip-policy'",resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',write:false,plugins:[shortRound]});
+const {HIGHLIGHT_PACING,RICHER_PACING,highlightPacing,createClipPublicationBudget,createClipContextMoments,requestProgrammeSpeech,clipPresentation,clipSourceNote,clipContextNote,displayClipCaption,sourceNoteCaption}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'));
 class Track extends EventTarget { constructor(kind){super();this.kind=kind;this.readyState='live'} stop(){this.readyState='ended'} }
 class Stream extends EventTarget {
   constructor(tracks=[new Track('video'),new Track('audio')]){super();this.tracks=tracks;this.clones=[]}
@@ -230,6 +230,63 @@ test('transcript reset clears the previous entry in continuous and active fallba
   if(fallback){h.setTime(origin+10000);h.controller.wake();await tick();await tick()}else{await h.fragments(6,13)}
   assert(!h.publications.some(p=>p[4]?.hint==='score'||String(p[0]).includes('audio hint: score')),String(fallback));h.controller.stop();
  }
+});
+test('a save can pair with a shot only before a transcript reset, in either recording mode', async()=>{
+  for(const fallback of [false,true]){
+    for(const reset of [false,true]){
+      let rejectExport;
+      const h=harness({
+        chanceCues:()=>true,
+        ...(fallback?{remux:()=>new Promise((_,reject)=>{rejectExport=reject}),fallbackMedia:true}:{}),
+      });
+      try{
+        h.controller.start();
+        await tick();
+        await h.fragments(1,5);
+        if(fallback){
+          rejectExport(Error('unsupported'));
+          await tick();
+          await tick();
+          assert.equal(h.calls.length,2,'a fallback publisher is active');
+        }else{
+          await h.fragments(6,7);
+        }
+        h.setTime(14_000);
+        h.controller.observeTranscript({id:'shot',startMs:11_000,endMs:12_000,text:'Marwick lines up the shot from distance'});
+        if(reset)h.controller.resetTranscriptContext();
+        h.controller.observeTranscript({id:'save',startMs:12_500,endMs:14_000,text:'gathers it comfortably.'});
+        if(fallback){
+          h.setTime(20_000);
+          h.controller.wake();
+          await tick();
+          await tick();
+        }else{
+          await h.fragments(8,16);
+        }
+        assert.equal(h.publications.some(p=>p[4]?.hint==='chance'||p[0].includes('audio hint: chance')), !reset,
+          (fallback?'fallback recording':'continuous recording')+(reset?' after a reset':' in the same transcript'));
+      }finally{h.controller.stop()}
+    }
+  }
+});
+test('hosted words without word offsets can select a save clip from their real audio window',async()=>{
+  const h=harness({chanceCues:()=>true});
+  const endpoint={available:true,url:'https://ai.example.org/api/transcription',maxDurationMs:15000};
+  const recognise=requestProgrammeSpeech(endpoint,{roomId:'room',sourceKey:'source',token:'host'},()=>'fixture',
+    async()=>Response.json({requestId:'fixture',text:'The keeper parries the shot.',model:'gpt-transcribe'}));
+  const abort=new AbortController();
+  try{
+    h.controller.start();await tick();await h.fragments(1,8);
+    const result=await recognise(new Float32Array(64_000),abort.signal);
+    assert.equal(result.timing,'window');
+    const segment=result.segments[0],startMs=12_000;
+    h.controller.observeTranscript({id:'hosted-save',text:segment.text,startMs:startMs+segment.startMs,endMs:startMs+segment.endMs});
+    await h.fragments(9,20);
+    const clips=h.publications.filter(p=>p[4]?.hint==='chance');
+    assert.equal(clips.length,1);
+    assert.equal(clips[0][4].cueMediaStartMs,12_000);
+    assert.equal(clips[0][4].cueMediaEndMs,16_000);
+  }finally{abort.abort();h.controller.stop()}
 });
 test('historical ASR qualifier split cannot select an individual score cue',async()=>{const h=harness();h.controller.start();await tick();await h.fragments(1,25);h.setTime(51000);h.controller.observeTranscript({id:'history-a',startMs:48176,endMs:50176,text:'earlier, the commentator said, "Go'});await h.fragments(26,27);h.setTime(55000);h.controller.observeTranscript({id:'history-b',startMs:50176,endMs:54096,text:'Also Green United, Green United now led by two goals to one.'});await h.fragments(28,36);await tick();assert(!h.publications.some(p=>p[4]?.hint==='score'));h.controller.stop()});
 test('three adjacent historical fragments cannot manufacture a score hint',async()=>{const h=harness();h.controller.start();await tick();await h.fragments(1,25);h.setTime(51000);h.controller.observeTranscript({id:'a',startMs:48176,endMs:50176,text:'earlier, the commentator said, "Go'});h.controller.observeTranscript({id:'b',startMs:50176,endMs:51176,text:'the commentator continued'});await h.fragments(26,27);h.setTime(55000);h.controller.observeTranscript({id:'c',startMs:51176,endMs:54096,text:'Green United now led by two goals to one.'});await h.fragments(28,36);await tick();assert(!h.publications.some(p=>p[4]?.hint==='score'));h.controller.stop()});

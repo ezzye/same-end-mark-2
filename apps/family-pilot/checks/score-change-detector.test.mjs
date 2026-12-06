@@ -231,11 +231,16 @@ test('a conflicting adjacent clock preserves only a uniquely grounded legacy sco
     ['7:00\nACTION REPLAY', ''],
     ['7:00\nESP 0-0 ENG\nITA 1-0 FRA', ''],
   ]) {
-    assert.deepEqual(await read(top, bottom), {}, `${top} / ${bottom}`);
+    // Nothing is shown or cued. What the located ribbon read is still carried for the score watch (ADR-131).
+    const { ribbons, ...shown } = await read(top, bottom);
+    assert.deepEqual(shown, {}, `${top} / ${bottom}`);
+    assert.deepEqual(ribbons, [{ home: 'ESP', homeGoals: 0, away: 'ENG', awayGoals: 0 }], `${top} / ${bottom}`);
   }
-  assert.deepEqual(await read('7:00', '', [
+  const { ribbons, ...shown } = await read('7:00', '', [
     adjacentClock, { side: 'after', blob: ocr('20:13') },
-  ]), {});
+  ]);
+  assert.deepEqual(shown, {});
+  assert.deepEqual(ribbons, [{ home: 'ESP', homeGoals: 0, away: 'ENG', awayGoals: 0 }]);
 });
 
 function producer({ enabled = true, onCue, onScreenScore, relaxedPolling } = {}) {

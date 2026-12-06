@@ -13,6 +13,16 @@ export const validAiCreditGrant=g=>g && typeof g==='object' && !Array.isArray(g)
 const validLedger=d=>d && typeof d==='object' && !Array.isArray(d) && d.schema===1 && validAiCreditGrant(d.grant) && int(d.reservedMicroUsd) && d.reservedMicroUsd>=0 && d.reservedMicroUsd<=d.grant.budgetMicroUsd;
 const same=(a,b)=>a.id===b.id && a.startMs===b.startMs && a.endMs===b.endMs && a.budgetMicroUsd===b.budgetMicroUsd;
 
+export function openaiGrantBlockKey(grant){
+ return grant&&typeof grant.id==='string'?'AI_PROVIDER_OPENAI#'+createHash('sha256').update(grant.id).digest('hex'):undefined;
+}
+
+export async function blockOpenaiGrant({store,grant}){
+ const key=openaiGrantBlockKey(grant);
+ try{if(await store.get(key)===null)await store.transact([{key,data:{blocked:true},expiresAtMs:grant.endMs+RETENTION}]);}
+ catch{/* Ledger still applies; failed quota calls do not gain budget. */}
+}
+
 // An optional transaction preparation function rereads related records on each
 // conflict. Its writes must commit with the grant increment or all fail together.
 export async function reserveAiCredit({store,grant,maxMicroUsd,nowMs,now=Date.now,prepareTransaction}={}){

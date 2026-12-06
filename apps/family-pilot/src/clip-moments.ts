@@ -1,6 +1,6 @@
 import {createAdjacentScoreCue} from './adjacent-score-cue';
 import {MOMENT_DRAFT_MS,ROUTINE_PACING,createClipPublicationBudget,type ClipPacing,type ClipPublicationBudget} from './clip-policy';
-import {momentSpeechHint,type SpeechHint} from './moment-speech-hint';
+import {momentSpeechHint,type SpeechHint,type SpokenLine} from './moment-speech-hint';
 import type { MediaInput, Publisher, PublisherOptions } from "./contracts";
 import { CLIP_MAX_BYTES, CLIP_MAX_OBJECTS } from "./clip-contract";
 import { ownCaptureTracks, selectCaptureTracks } from "./capture-lifetime";
@@ -74,6 +74,7 @@ type Run = {
   firstQueued: boolean;
   ids: Map<string, number>;
   adjacentScore: ReturnType<typeof createAdjacentScoreCue>;
+  lastLine?: SpokenLine;
 };
 const MIB = 1024 * 1024,
   MAX_LOCAL = 6 * MIB,
@@ -459,6 +460,11 @@ export function createClipMoments(deps: Dependencies) {
       fail(r, error);
     });
   }
+  function clearTranscriptContext(r: Run | undefined) {
+    if (!r) return;
+    r.adjacentScore.reset();
+    r.lastLine = undefined;
+  }
   function observeTranscript(entry: MomentTranscript) {
     const r = run;
     if (
@@ -466,13 +472,15 @@ export function createClipMoments(deps: Dependencies) {
       entry.id.length > 128 || typeof entry.text !== "string" || entry.text.length > 500 ||
       !Number.isFinite(entry.startMs) || !Number.isFinite(entry.endMs) || entry.startMs < 0 ||
       entry.endMs <= entry.startMs
-    ) { r?.adjacentScore.reset(); return; }
+    ) { clearTranscriptContext(r); return; }
     const offset = Math.max(0, now().mono - r.source.mono);
-    if (entry.endMs > offset + 1000 || offset - entry.endMs > 30000 || r.ids.has(entry.id)) { r.adjacentScore.reset(); return; }
+    if (entry.endMs > offset + 1000 || offset - entry.endMs > 30000 || r.ids.has(entry.id)) { clearTranscriptContext(r); return; }
     r.ids.set(entry.id, offset);
     while (r.ids.size > 256) r.ids.delete(r.ids.keys().next().value!);
-    if (deps.spokenCues?.() === false) { r.adjacentScore.reset(); return; }
-    const individual:SpeechHint|undefined = momentSpeechHint(entry.text,deps.chanceCues?.()===true);
+    if (deps.spokenCues?.() === false) { clearTranscriptContext(r); return; }
+    const chanceCues = deps.chanceCues?.() === true;
+    const individual:SpeechHint|undefined = momentSpeechHint(entry.text,chanceCues,entry,r.lastLine);
+    r.lastLine = chanceCues ? {startMs:entry.startMs,endMs:entry.endMs,text:entry.text} : undefined;
     const suppressed = r.adjacentScore.suppressIndividual(entry, offset);
     const combined = r.adjacentScore.observe(entry, offset, !!individual);
     if (suppressed && (!individual || individual === "score" || individual === "goal")) return;
@@ -520,7 +528,7 @@ export function createClipMoments(deps: Dependencies) {
       const offset=Math.max(0,now().mono-r.source.mono);if(endMs>offset+1000||offset-endMs>30000)return false;
       selectInterval(r,{startMs,endMs},'excitement',offset);return true;
     },
-    resetTranscriptContext(){run?.adjacentScore.reset()},
+    resetTranscriptContext(){clearTranscriptContext(run)},
     stats() {
       const r = run;
       return {

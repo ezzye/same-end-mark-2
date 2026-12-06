@@ -14,7 +14,7 @@ const edited=change=>{const copy=structuredClone(shipped);change(copy);return co
 
 test('the shipped settings keep only the moments, and a config without the block is the fuller page',()=>{
  const h=m.readStreamingConfig().highlights;
- assert.deepEqual(h,{enabled:true,routineClips:false,routinePictures:false,clipsPerWindow:3,ordinaryClipsPerWindow:2,windowMs:900_000,pictureGapMs:120_000,writing:'moments',notableGapMs:300_000,summaryAfterMs:2_700_000});
+ assert.deepEqual(h,{enabled:true,routineClips:false,routinePictures:false,clipsPerWindow:3,ordinaryClipsPerWindow:2,windowMs:900_000,pictureGapMs:120_000,writing:'moments',notableGapMs:300_000,summaryAfterMs:2_700_000,goalTension:false,crowdBed:false,scoreWatch:true});
  assert.equal(m.readStreamingConfig(edited(c=>{delete c.highlights})).highlights,m.FULL_PAGE);
  assert.equal(m.readStreamingConfig(edited(c=>{c.highlights.enabled=false})).highlights,m.FULL_PAGE,'switched off, every other setting in the block is ignored');
  assert.equal(m.FULL_PAGE.writing,'all');assert.equal(m.FULL_PAGE.routineClips,true);

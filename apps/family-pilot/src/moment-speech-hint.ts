@@ -1,3 +1,4 @@
+import {footballChanceCommentary} from '../football-chance-commentary.mjs';
 import {isFootballChanceOutcome} from '../football-chance-outcome.mjs';
 import {isGoalEventCue} from './goal-event-cue';
 import {isScoreReportCue} from './score-report-cue';
@@ -38,7 +39,15 @@ export function isFootballChanceSetupOnly(text:string):boolean {
   /\b(?:one[ -]on[ -]one|through on goal|with only (?:the )?(?:keeper|goalkeeper) to beat)\b/giu,' '));
 }
 
-export function momentSpeechHint(text:string,sparseFootball=false):SpeechHint|undefined {
+export type SpokenLine={startMs:number;endMs:number;text:string};
+/** A save or a near miss called in live commentary, read with the line before it when that ran straight into this one. */
+export function footballSaveOrNearMiss(line:SpokenLine,previous?:SpokenLine):'save'|'near miss'|undefined{
+ const cue=(l:SpokenLine)=>({start:l.startMs/1000,end:l.endMs/1000,body:l.text});
+ const outcome=footballChanceCommentary(cue(line),previous&&cue(previous))?.outcome;
+ return outcome==='save'?'save':outcome==='near-miss'?'near miss':undefined;
+}
+
+export function momentSpeechHint(text:string,sparseFootball=false,line?:SpokenLine,previous?:SpokenLine):SpeechHint|undefined {
  if(sparseFootball){
    for(const clause of text.split(/[.!?;]+/u)){
      const decision=footballDecisionHint(clause);
@@ -47,6 +56,8 @@ export function momentSpeechHint(text:string,sparseFootball=false):SpeechHint|un
    if(isFootballChanceCue(text))return 'chance';
    if(isGoalEventCue(text))return 'goal';
    if(isScoreReportCue(text))return 'score';
+   // Footage only: the room is told nothing on the strength of this (ADR-131).
+   if(line&&footballSaveOrNearMiss(line,previous))return 'chance';
    return;
  }
  if(/\bfinal\s+whistle\b/i.test(text))return 'final whistle';
