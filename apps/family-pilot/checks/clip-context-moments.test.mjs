@@ -269,11 +269,15 @@ test('a save can pair with a shot only before a transcript reset, in either reco
     }
   }
 });
-test('hosted words without word offsets can select a save clip from their real audio window',async()=>{
+for (const text of [
+  'The keeper parries the shot.',
+  'Ainsley looking to get there, and Clarke and the goalkeeper combining well.',
+  'She is still going, across the box, and Rathbone can’t quite turn it home.',
+]) test(`hosted words can select a chance clip from their audio window: ${text}`,async()=>{
   const h=harness({chanceCues:()=>true});
   const endpoint={available:true,url:'https://ai.example.org/api/transcription',maxDurationMs:15000};
   const recognise=requestProgrammeSpeech(endpoint,{roomId:'room',sourceKey:'source',token:'host'},()=>'fixture',
-    async()=>Response.json({requestId:'fixture',text:'The keeper parries the shot.',model:'gpt-transcribe'}));
+    async()=>Response.json({requestId:'fixture',text,model:'gpt-transcribe'}));
   const abort=new AbortController();
   try{
     h.controller.start();await tick();await h.fragments(1,8);
@@ -287,6 +291,20 @@ test('hosted words without word offsets can select a save clip from their real a
     assert.equal(clips[0][4].cueMediaStartMs,12_000);
     assert.equal(clips[0][4].cueMediaEndMs,16_000);
   }finally{abort.abort();h.controller.stop()}
+});
+test('two adjacent hosted-size windows can select a keeper intervention in the sparse football feed',async()=>{
+  const h=harness({chanceCues:()=>true,fusedGoals:()=>true,pacing:{...HIGHLIGHT_PACING,routine:false,keepRoomForGoals:true}});
+  try{
+    h.controller.start();await tick();await h.fragments(1,10);
+    h.controller.observeTranscript({id:'pursuit',text:'Ainsley looking.',startMs:10000,endMs:20000});
+    await h.fragments(11,15);
+    h.controller.observeTranscript({id:'keeper',text:'to get there, and Clarke and the goalkeeper combining well.',startMs:20000,endMs:30000});
+    await h.fragments(16,24);await tick();
+    const [clip,...rest]=h.publications;
+    assert.equal(rest.length,0);
+    assert.equal(clip[4].hint,'chance');
+    assert(clip[4].sourceStartMs<=20000&&clip[4].sourceEndMs>=30000);
+  }finally{h.controller.stop()}
 });
 test('historical ASR qualifier split cannot select an individual score cue',async()=>{const h=harness();h.controller.start();await tick();await h.fragments(1,25);h.setTime(51000);h.controller.observeTranscript({id:'history-a',startMs:48176,endMs:50176,text:'earlier, the commentator said, "Go'});await h.fragments(26,27);h.setTime(55000);h.controller.observeTranscript({id:'history-b',startMs:50176,endMs:54096,text:'Also Green United, Green United now led by two goals to one.'});await h.fragments(28,36);await tick();assert(!h.publications.some(p=>p[4]?.hint==='score'));h.controller.stop()});
 test('three adjacent historical fragments cannot manufacture a score hint',async()=>{const h=harness();h.controller.start();await tick();await h.fragments(1,25);h.setTime(51000);h.controller.observeTranscript({id:'a',startMs:48176,endMs:50176,text:'earlier, the commentator said, "Go'});h.controller.observeTranscript({id:'b',startMs:50176,endMs:51176,text:'the commentator continued'});await h.fragments(26,27);h.setTime(55000);h.controller.observeTranscript({id:'c',startMs:51176,endMs:54096,text:'Green United now led by two goals to one.'});await h.fragments(28,36);await tick();assert(!h.publications.some(p=>p[4]?.hint==='score'));h.controller.stop()});
