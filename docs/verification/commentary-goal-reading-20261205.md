@@ -206,6 +206,8 @@ The original PR's 90-second test forced the Editor retention flag on. In the rel
 
 The archived Spain–England commentary also contained a reference to time elapsed since a red card, immediately before a substitution. The former speech rules treated the reference as a new sending-off. The revised rules distinguish earlier decisions, departing players' scoring records and time remaining from new action in the same transcript. A football substitution alone is excluded from the hosted selection prompt. The cause of the two goals missed on the host's separate live broadcast has not been established.
 
+With the scoreboard, cached hosted commentary and crowd evidence offered together, the standard three-clip budget also excluded an independently voted score advance in each match. The continuous full-recording replay used the production polling, clip selection and publication budgets with simulated 2-second encoded fragments. A goal counted only if a goal-cued clip contained the reference ball-in timestamp. On the same two recordings #569 covered 6 of 8 with 1.5-second scoreboard reads and 5 of 8 with 3-second reads. With bounded admission for voted goals the reviewed code covered 8 of 8 at both speeds. Actual live behaviour depends on scoreboard readability, capture, device load and available retained media.
+
 ## What was tried and set aside
 
 - A single linear weighting of the families: 35% of goals at one other report a match in the three-fold check.

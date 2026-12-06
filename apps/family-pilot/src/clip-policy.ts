@@ -13,7 +13,7 @@ export const MOMENT_PUBLICATION_WINDOW_MS = 300_000;
 
 /** How often the sharer's laptop offers clips to the room.
  * baselineMs: a routine clip only after this long with no clip at all. openingHoldMs: no routine clip this soon after
- * capture starts, so the words lead. limit per windowMs bounds every kind of clip. suppressed(): true during an
+ * capture starts, so the words lead. limit per windowMs bounds normal clips and separately caps football score-watch cuts. suppressed(): true during an
  * advertising break, when nothing is cut. */
 export type ClipPacing = {baselineMs:number; openingHoldMs:number; limit:number; windowMs:number; firstBaselineMs?:number; lowPriorityLimit?:number; suppressed?:()=>boolean; blocked?:(startMs:number,endMs:number)=>boolean;
   /** False: no routine clip at all. A clip is cut only for a moment: a goal, a near thing, a surge in the sound (ADR-130). */
@@ -38,7 +38,8 @@ export const RICHER_PACING:ClipPacing = {
 };
 
 /** The page beside the stream (ADR-130): nothing routine, and a small allowance with room kept for goals.
- * With the shipped settings that is at most three clips in fifteen minutes, two of them for moments that are not goals. */
+ * With the shipped settings that is three standard clips in fifteen minutes, two for ordinary moments.
+ * An independently observed score advance can still request footage when speech has spent those slots. */
 export function highlightPacing(settings:{routineClips:boolean;clipsPerWindow:number;ordinaryClipsPerWindow:number;windowMs:number},reduced=()=>true,guards:Pick<ClipPacing,'suppressed'|'blocked'>={}):ClipPacing{
   return {...RICHER_PACING,...guards,
     get limit(){return reduced()?settings.clipsPerWindow:RICHER_PACING.limit},
@@ -56,13 +57,24 @@ export const dramaSoundCue = (event:{startMs:number; endMs:number; levelRiseDb:n
 
 /** Shared across continuous and fallback capture, including recorder restarts. */
 export function createClipPublicationBudget(pacing:ClipPacing,now:()=>RoundClock){
- let entries:{at:RoundClock;ordinary:boolean}[]=[];
- const prune=()=>{const clock=now();entries=entries.filter(({at})=>roundElapsed(at,clock)<pacing.windowMs)};
- const canReserve=(low:boolean)=>{
-  prune();
-  const used=pacing.keepRoomForGoals===true?entries.filter(entry=>entry.ordinary).length:entries.length;
-  return entries.length<pacing.limit&&(!low||pacing.lowPriorityLimit===undefined||used<pacing.lowPriorityLimit);
+ let entries:{at:RoundClock;ordinary:boolean;watch:boolean;extra:boolean}[]=[];
+ function slot(ordinary:boolean,watch:boolean):'standard'|'extra'|undefined{
+  const clock=now();
+  entries=entries.filter(({at})=>roundElapsed(at,clock)<pacing.windowMs);
+  const standard=entries.filter(entry=>!entry.extra);
+  const lowCount=pacing.keepRoomForGoals===true?standard.filter(entry=>entry.ordinary).length:standard.length;
+  const goalWatch=watch&&!ordinary&&pacing.keepRoomForGoals===true;
+  if(goalWatch&&entries.filter(entry=>entry.watch).length>=pacing.limit)return;
+  if(standard.length<pacing.limit&&(!ordinary||pacing.lowPriorityLimit===undefined||lowCount<pacing.lowPriorityLimit))return 'standard';
+  if(goalWatch)return 'extra';
+ }
+ return {
+  canReserve(ordinary:boolean,watch=false){return slot(ordinary,watch)!==undefined},
+  reserve(ordinary:boolean,watch=false){
+   const available=slot(ordinary,watch);if(!available)return false;
+   entries.push({at:now(),ordinary,watch,extra:available==='extra'});return true;
+  },
+  count(){const clock=now();return entries.filter(({at})=>roundElapsed(at,clock)<pacing.windowMs).length}
  };
- return {canReserve,reserve(low:boolean){if(!canReserve(low))return false;entries.push({at:now(),ordinary:low});return true},count(){prune();return entries.length}};
 }
 export type ClipPublicationBudget=ReturnType<typeof createClipPublicationBudget>;

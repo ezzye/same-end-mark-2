@@ -32,6 +32,11 @@ const near=(a:string,b:string)=>a===b||(a[0]===b[0]&&Math.abs(a.length-b.length)
 export const sameFixture=(a:{home:string;away:string},b:{home:string;away:string})=>
   (a.home===b.home&&near(a.away,b.away))||(a.away===b.away&&near(a.home,b.home));
 
+type ScoreTransition=Pick<ScoreWatchChange,'home'|'away'|'fromHome'|'fromAway'|'toHome'|'toAway'>;
+export function sameScoreTransition(a:ScoreTransition,b:ScoreTransition){
+  return sameFixture(a,b)&&a.fromHome===b.fromHome&&a.fromAway===b.fromAway&&a.toHome===b.toHome&&a.toAway===b.toAway;
+}
+
 export function createScoreWatch(options:{onChange:(change:ScoreWatchChange)=>void; onWithdrawn?:(change:ScoreWatchChange)=>void}) {
   type Read={atMs:number; homeGoals:number; awayGoals:number};
   type Settled=Read&{lastSeenMs:number};

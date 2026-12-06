@@ -1,5 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {build} from 'esbuild';
-const built=await build({stdin:{contents:"export {createClipContextMoments} from './src/clip-context-moments';export {createClipMoments} from './src/clip-moments';export {planBaselineWindow} from './src/clip-window-plan';",resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',write:false});const {createClipContextMoments,createClipMoments,planBaselineWindow}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].text).toString('base64'));
+const built=await build({stdin:{contents:"export {createClipContextMoments} from './src/clip-context-moments';export {createClipMoments} from './src/clip-moments';export {createClipPublicationBudget} from './src/clip-policy';export {planBaselineWindow} from './src/clip-window-plan';",resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',write:false});const {createClipContextMoments,createClipMoments,createClipPublicationBudget,planBaselineWindow}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].text).toString('base64'));
 class Track extends EventTarget{constructor(kind){super();this.kind=kind;this.readyState='live'}stop(){this.readyState='ended'}}class Stream extends EventTarget{constructor(tracks=[new Track('video'),new Track('audio')]){super();this.tracks=tracks}getTracks(){return this.tracks}getVideoTracks(){return this.tracks.filter(x=>x.kind==='video')}getAudioTracks(){return this.tracks.filter(x=>x.kind==='audio')}clone(){return new Stream()}}globalThis.MediaStream=Stream;
 const tick=async()=>{for(let i=0;i<16;i++)await Promise.resolve()},base={track:'muxed',mime:'video/mp4; codecs="avc1.42001e, mp4a.40.2"',codecConfigId:'synthetic'};const obj=(n,size=128)=>({...base,kind:n?'media':'init',sequence:n,mediaStartMs:n?(n-1)*2000:0,durationMs:n?2000:0,bytes:new Uint8Array(size)});
 function harness(mode,extra={}){let time=0,options,busy=false,current=true;const publications=[],statuses=[],master=new Stream();const deps={captureEarliest:()=>time,choose:async()=>master,publisher:async(_stream,o)=>{options=o;await o.onObject(obj(0));return {stop:async()=>{if(mode==='legacy')for(let i=1;i<=15;i++)await o.onObject(obj(i))}}},publish:async(...x)=>publications.push(x),capacity:()=>({used:0,count:0,busy}),current:()=>current,ready:()=>true,changed:s=>statuses.push(s),now:()=>({mono:time,wall:1700000000000+time}),setTimer:()=>1,clearTimer:()=>{},remux:async os=>({objects:os,durationMs:os.at(-1).mediaStartMs+os.at(-1).durationMs-os[1].mediaStartMs,sourceStartMs:os[1].mediaStartMs,sourceEndMs:os.at(-1).mediaStartMs+os.at(-1).durationMs}),...extra};const controller=mode==='legacy'?createClipMoments(deps):createClipContextMoments(deps);return {controller,master,publications,statuses,get options(){return options},setTime:t=>time=t,setBusy:v=>busy=v,setCurrent:v=>current=v,async fragments(a,b,size=128){for(let i=a;i<=b;i++){time=i*2000;await options.onObject(obj(i,size));await tick()}}}}
@@ -27,11 +27,11 @@ test('the football score watch publishes a late goal with the ball-in interval e
     await tick();
     await h.fragments(1, 61, 90_000);
     const call = 62_000;
-    assert.equal(h.controller.observeScoringCall(call, {startMs:call-10_000,endMs:call+12_000}), true);
+    assert.equal(h.controller.observeScoreWatch(scoreChange(0,call-2000,122_000)), true);
     await tick();
     assert.equal(h.publications.length, 1);
     const context = h.publications[0][4];
-    assert.equal(context.hint, 'goal');
+    assert.equal(context.hint, 'score watch');
     assert.ok(context.sourceStartMs <= call-10_000 && context.sourceEndMs >= call+12_000);
     assert.ok(h.controller.stats().retainedBytes <= 6*1024*1024);
 
@@ -39,9 +39,86 @@ test('the football score watch publishes a late goal with the ball-in interval e
     await h.fragments(62, 110, 90_000);
     watch = true;
     // The setting changed just now. A 65-second-old call refers to footage already evicted.
-    assert.equal(h.controller.observeScoringCall(155_000, {startMs:145_000,endMs:160_000}), false);
+    assert.equal(h.controller.observeScoreWatch(scoreChange(1,153_000,220_000)), false);
     assert.equal(h.publications.length, 1);
   } finally {
     h.controller.stop();
   }
+});
+
+const footballPacing={routine:false,openingHoldMs:0,baselineMs:60000,limit:3,lowPriorityLimit:2,windowMs:900000,keepRoomForGoals:true};
+function scoreChange(fromHome,lastOldMs,settledMs){
+  return {home:'CHE',away:'LIV',fromHome,fromAway:0,toHome:fromHome+1,toAway:0,lastOldMs,firstNewMs:lastOldMs+4000,settledMs};
+}
+
+test('a settled score still publishes real action after three spoken clips, once per transition and at most three times',async()=>{
+  const h=harness('context',{pacing:footballPacing,retainScoreContext:()=>true});
+  h.controller.start();
+  let fragment=0;
+  async function feedTo(ms){await h.fragments(fragment+1,ms/2000);fragment=ms/2000}
+  try{
+    await tick();
+    for(const anchor of [40000,80000,120000]){
+      await feedTo(anchor+20000);
+      assert.equal(h.controller.observeScoringCall(anchor,{startMs:anchor-2000,endMs:anchor+2000}),true);
+      await tick();
+    }
+    assert.deepEqual(h.publications.map(p=>p[4].hint),['goal','goal','goal']);
+    // The latest spoken goal was already published with its action in the actual export.
+    assert.equal(h.controller.observeScoreWatch(scoreChange(0,118000,140000)),false);
+    for(const [i,lastOld] of [160000,176000,218000].entries()){
+      const settle=lastOld+28000;
+      await feedTo(settle);
+      // The last call restores the very same numeric score after a withdrawal.
+      const change=scoreChange(i===2?1:i+1,lastOld,settle);
+      assert.equal(h.controller.observeScoreWatch(change),true);
+      await tick();
+      const [caption,,,,context]=h.publications.at(-1);
+      assert.equal(context.hint,'score watch');
+      assert.ok(context.sourceStartMs<=lastOld-6000&&context.sourceEndMs>=lastOld+8000);
+      assert.match(caption,/Possible goal detected/);
+      assert.doesNotMatch(caption,/audio hint|CHE|LIV/);
+      assert.equal(h.controller.observeScoreWatch({...change,lastOldMs:lastOld+4000,firstNewMs:lastOld+8000}),false);
+    }
+    await feedTo(288000);
+    assert.equal(h.controller.observeScoreWatch(scoreChange(4,264000,288000)),false);
+    assert.equal(h.publications.length,6);
+    assert.equal(h.controller.stats().publicationReservations,6);
+  }finally{h.controller.stop()}
+});
+
+test('score-watch cuts take a standard slot first and cannot reopen standard speech capacity',()=>{
+  let t=0;const b=createClipPublicationBudget(footballPacing,()=>({mono:t,wall:t}));
+  assert.equal(b.reserve(false,true),true);
+  assert.equal(b.reserve(true),true);
+  assert.equal(b.reserve(true),true);
+  assert.equal(b.reserve(false),false);
+  assert.equal(b.reserve(false,true),true);
+  assert.equal(b.reserve(false,true),true);
+  assert.equal(b.reserve(false,true),false);
+  assert.equal(b.count(),5);
+  t+=footballPacing.windowMs;
+  assert.equal(b.count(),0);
+  assert.equal(b.reserve(false),true);
+  const other=createClipPublicationBudget({...footballPacing,keepRoomForGoals:false},()=>({mono:t,wall:t}));
+  for(let i=0;i<3;i++)assert.equal(other.reserve(false),true);
+  assert.equal(other.reserve(false,true),false);
+});
+
+test('fallback publishes a scoreboard goal with its own caption after speech has spent standard slots', async()=>{
+  const budget=createClipPublicationBudget(footballPacing,()=>({mono:0,wall:0}));
+  for(let i=0;i<3;i++)assert.equal(budget.reserve(false),true);
+  const h=harness('legacy',{pacing:footballPacing,budget});
+  h.controller.start();
+  try{
+    await tick();
+    h.setTime(24000);
+    const change=scoreChange(0,10000,24000);
+    assert.equal(h.controller.observeFusedGoal(2000,22000,change),true);
+    h.setTime(30000);h.controller.wake();await tick();await tick();
+    assert.equal(h.publications.length,1);
+    assert.match(h.publications[0][0],/Possible goal detected/);
+    assert.equal(h.controller.observeFusedGoal(2000,22000,change),false);
+    assert.equal(budget.count(),4);
+  }finally{h.controller.stop()}
 });

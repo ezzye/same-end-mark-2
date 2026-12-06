@@ -2429,8 +2429,10 @@ function scoreWatchHighlight(change:ScoreWatchChange){
  const capture=hostProgrammeEvents;
  if(!capture||!programmeEventsCurrent(capture)||!scoreWatchOn()||!matchCurrent())return;
  const call=scoreWatchCall(change);
- if(!call||call.callMs<capture.startedAt||coveredByScoreClip(capture.scoreClips,call.callMs))return;
- moments.observeScoringCall(call.callMs,{startMs:Math.max(capture.startedAt,call.startMs),endMs:call.endMs});
+ // The recorder compares this transition to footage actually published. A pending
+ // numeric-score offer can still fail, and a withdrawn goal can recur much later.
+ if(!call||call.callMs<capture.startedAt)return;
+ moments.observeScoreWatch(change);
 }
 const screenReading=createScreenReading({
  onRibbons(atMonoMs,ribbons){
