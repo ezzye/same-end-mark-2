@@ -127,6 +127,23 @@ Given to the fused goal in use as its crowd signal in place of the level listene
 
 This is the recogniser alone in an idle tab, through a different runtime from the app's own. It has not been run on the owner's Mac or beside a live capture.
 
+## The scoreboard reader on the two recordings
+
+6 December. `src/screen-reading.ts` with its pinned recogniser was run in headless Chrome over saved frames of both recordings: one every 30 seconds, and one every 2 seconds from 40 seconds before each goal to a minute after. The recordings are 1280 pixels wide. The reader was not changed.
+
+| Recording | Scoreboard | Frames | Frames with a score | Wrong scores in match play | Score changes read |
+|---|---|---|---|---|---|
+| Spain v England | top left, `ESP 0-1 ENG`, clock before | 602 | 257 | 0 of 495 | 5 of 5, first read 4 to 10 seconds after the marked goal |
+| Chelsea v Liverpool | bottom left, `CHE 1 0 LIV` in two boxes, clock after | 386 | 0 | 0 | 0 of 3 |
+
+On Chelsea v Liverpool the reader found the ribbon in every frame looked at and then withheld it, for three reasons seen on single frames:
+
+- The totals have no punctuation between them, and `parseScoreStrip` requires a dash. That rule is deliberate.
+- After the ribbon is cleaned to black and white the small lettering was misread (`LIV` as `LW`, `0` as `O`), in one case at a confidence the reader accepts. The uncleaned ribbon read correctly at a confidence it does not accept.
+- The clock beside the ribbon was not taken as a clock: its thin digits fall outside the gap the search allows, and when the search was widened the colon was not read.
+
+A trial that accepted an unpunctuated ribbon only beside a programme clock still read nothing, for the second and third reasons, and was not kept. The reader looks in the top and bottom 28% of the picture, across the full width; a scoreboard half-way up a side is outside it. In the app the reader runs only when the host ticks "Read the scoreboard or round number on this device". The live capture may be larger than these recordings, which would help small lettering; that was not measured.
+
 ## What was tried and set aside
 
 - A single linear weighting of the families: 35% of goals at one other report a match in the three-fold check.
