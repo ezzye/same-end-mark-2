@@ -21,6 +21,7 @@ export type ScreenReadingCrops = {
   splitEdges?: Edge[];
   /** Light ribbons found at the left and right of the picture, between the two bands. Read for the score watch only. */
   sideStrips?: Blob[];
+  watchRibbons?: boolean;
 };
 export type ScreenReadingState={enabled:boolean;phase:'off'|'loading'|'watching'|'failed';reading?:ScreenReading&{atMs:number;sampleMonoMs:number};round?:{value:number;atMs:number};history:(ScreenReading&{atMs:number;sampleMonoMs:number;confirmed:boolean})[];
  metrics:{loadMs?:number;grabs:number;reads:number;withScore:number;lastReadMs?:number;totalReadMs:number;lastGrabMs?:number;totalGrabMs:number}};
@@ -166,7 +167,7 @@ function stillLooksLikeRibbon(pixels:ImageData,box:ScoreStripBox):boolean {
  return count>0&&interior/count>=.35&&left<edgeCount*.8&&right<edgeCount*.8;
 }
 /** Take both bands and localised fields from one frame. Caller owns and closes the frame. */
-export async function cropScreenReadingFrame(frame:ImageBitmap,hint?:ScoreRibbonHint):Promise<ScreenReadingCrops|undefined> {
+export async function cropScreenReadingFrame(frame:ImageBitmap,hint?:ScoreRibbonHint,watchRibbons=true):Promise<ScreenReadingCrops|undefined> {
  const size=screenReadingCropSize(frame.width,frame.height);if(!size)return;
  const band=Math.max(1,Math.round(frame.height*.28)),canvas=document.createElement('canvas');canvas.width=size.width;canvas.height=size.height;
  const context=canvas.getContext('2d');if(!context)return;
@@ -230,7 +231,7 @@ export async function cropScreenReadingFrame(frame:ImageBitmap,hint?:ScoreRibbon
  const middle=frame.height-2*band,sideWidth=Math.round(frame.width*.3);
  // Each side is taken in three overlapping tiles, so a ribbon is not lost among other light shapes in a tall strip.
  const tile=Math.round(middle/2);
- if(localContext&&tile>=40&&sideWidth>=200){
+ if(watchRibbons&&localContext&&tile>=40&&sideWidth>=200){
   const sideScale=Math.min(1,960/sideWidth,360/tile);
   for(const [x,y] of [0,frame.width-sideWidth].flatMap(x=>[0,.5,1].map(step=>[x,band+Math.round((middle-tile)*step)]))){
    if(sideStrips.length>=4)break;
@@ -249,7 +250,7 @@ export async function cropScreenReadingFrame(frame:ImageBitmap,hint?:ScoreRibbon
    if(blob)sideStrips.push(blob);
   }
  }
- return top&&bottom?{top,bottom,strips,splitEdges,sideStrips}:undefined;
+ return top&&bottom?{top,bottom,strips,splitEdges,sideStrips,watchRibbons}:undefined;
 }
 /** Decide from same-frame strips; only structured, bounded fields leave this function. */
 export function decideScreenReading(topText:string,bottomText?:string):ScreenReadingDecision {
@@ -276,8 +277,9 @@ export async function readScreenReadingFrame(image:Blob|ScreenReadingCrops, engi
   return reading;
  };
  const decision=await decideFrame(image,engine,current,readStrip);
- const ribbons:RibbonScore[]=[];
  const crops='top' in image?image:undefined;
+ if(crops?.watchRibbons===false)return decision;
+ const ribbons:RibbonScore[]=[];
  for(const strip of crops?.strips??[]){
   if(!current())return decision;
   const score=(await readStrip(strip.blob))?.score;
