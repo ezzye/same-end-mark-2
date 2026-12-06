@@ -1,13 +1,11 @@
-import {createHash} from 'node:crypto';
 import {createDeepseekCommentary} from '../deepseek-commentary.mjs';
 import {lookupBackground} from '../background-lookup.mjs';
 import {createOpenaiCommentary} from '../openai-commentary.mjs';
 import {createReportWriter} from '../report-writer.mjs';
 import {roomStorageKey} from '../room-storage-key.mjs';
-import {reserveAiCredit} from './ai-credit-budget.mjs';
+import {blockOpenaiGrant,openaiGrantBlockKey,reserveAiCredit} from './ai-credit-budget.mjs';
 
 const unavailable=()=>Object.assign(new Error('COMMENTARY_UNAVAILABLE'),{code:'COMMENTARY_UNAVAILABLE'});
-const hash=value=>createHash('sha256').update(value).digest('hex');
 // Pricing verified 17 Nov 2026: Luna standard short-context $0.10 input,
 // $0.50 output per million tokens; even 12-hour cache writes are $0.25.
 // Complete JSON body <=48k UTF-8 bytes + 4096 framing-token allowance and
@@ -75,14 +73,11 @@ export async function deepseekHasBalance({apiKey,fetchImpl=fetch,signal,timeoutM
  * enable only after checking free balance, purchased credits and Auto Recharge.
  */
 export function createAiProviderRouter({store,openaiApiKey,deepseekApiKey,grant,fetchImpl=fetch,now=Date.now,openaiFactory=createOpenaiCommentary,deepseekFactory=createDeepseekCommentary,checkDeepseekBalance=deepseekHasBalance,standard='gist',backgroundLookup=lookupBackground,reportFactory=createReportWriter}={}){
- const blockKey=grant&&typeof grant.id==='string'?'AI_PROVIDER_OPENAI#'+hash(grant.id):undefined;
+ const blockKey=openaiGrantBlockKey(grant);
  const active=()=>grant&&Number.isSafeInteger(grant.startMs)&&Number.isSafeInteger(grant.endMs)&&now()>=grant.startMs&&now()<grant.endMs;
  async function openaiAllowed(){
   if(!openaiApiKey||!active()||!blockKey)return false;
   try{return (await store.get(blockKey))===null}catch{return false}
- }
- async function blockOpenai(){
-  try{const current=await store.get(blockKey);if(current===null)await store.transact([{key:blockKey,data:{blocked:true},expiresAtMs:grant.endMs+366*86400000}])}catch{/* ledger still applies; failed quota calls do not gain budget */}
  }
  return async (input,roomAuthorization)=>{
   const roomId=roomAuthorization?.roomId;
@@ -128,7 +123,7 @@ export function createAiProviderRouter({store,openaiApiKey,deepseekApiKey,grant,
     if(['COMMENTARY_POLICY','COMMENTARY_RESPONSE','COMMENTARY_INPUT','COMMENTARY_ABORTED'].includes(error?.code))throw error;
     // Fail closed for either quota exhaustion or a 429 rate-limit response until
     // an operator verifies the account. A fresh billing grant uses a fresh latch.
-    if(provider==='openai'&&[401,402,403,429].includes(error?.status))await blockOpenai();
+    if(provider==='openai'&&[401,402,403,429].includes(error?.status))await blockOpenaiGrant({store,grant});
    }
   }
   throw unavailable();

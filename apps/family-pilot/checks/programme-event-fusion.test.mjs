@@ -47,6 +47,17 @@ test('a confirmed local scoreboard can label a late audio event without changing
   }]);
   assert.deepEqual(overlay.frames[0],{lastOldMs:7_000,firstChangedMs:14_000,confirmedMs:18_000});
 });
+test('coarse hosted speech requests goal footage but cannot verify a score',()=>{
+  const clips=[], events=[];
+  const fusion=createProgrammeEventFusion({spokenLeadHighlights:()=>true,onEvent:event=>events.push(event),
+    onScoringHighlight:(at,span,coarse)=>clips.push({at,span,coarse})});
+  fusion.observe(reading(3));fusion.observe(reading(7));
+  fusion.observe({...words('asr',11,"What a goal! It's one nil!",15),coarse:true});
+  fusion.observe(crowd(11,17));
+  fusion.observe(reading(15,1));fusion.observe(reading(20,1));fusion.advance(23_000);fusion.advance(42_000);
+  assert.deepEqual(clips,[{at:13000,span:{startMs:11000,endMs:15000},coarse:true}]);
+  assert.deepEqual(events,[]);
+});
 test('an immediate goal call followed by a spoken scoreline needs independent support',()=>{
   for(const [line,surge,expected] of [
     ["It's in and it's two one!",true,1],["It's in and it's two one!",false,0],

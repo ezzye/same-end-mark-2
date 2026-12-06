@@ -1,6 +1,6 @@
 # ADR-133: Programme sound may go to OpenAI for transcription, with the device's recogniser as the fallback
 
-6 December 2026. Status: owner decision recorded. Not designed in detail, not built.
+6 December 2026. Status: implemented for the family pilot.
 
 ## The decision, in the owner's words
 
@@ -16,16 +16,12 @@ ADR-132 measured it: the save and near-miss rules found 4 of 17 listed actions o
 
 Until now programme sound left the host's device only over peer connections (AGENTS.md), and the hosting settings say "With shared sound, your device transcribes English." With this decision the host's device may send short pieces of programme sound to OpenAI through the coordinator, and receive text back. Video and stills are not covered. Viewers still receive sound only from peers.
 
-## To settle before building
+## Implementation
 
-- Which model. OpenAI lists `whisper-1` and the `gpt-4o` transcription models for retirement on 26 February 2027; the choice should be one that outlives that date.
-- Cost. Published file-transcription rates are about $0.003 to $0.006 a minute, so about $0.36 to $0.72 for a two-hour match. The room-day budget for paid image reading is 15p. Transcription needs its own allowance or the credit grant.
-- What the host is told and agrees to: the hosting settings text, a tick box, and the privacy statements on the site.
+The host chooses OpenAI transcription for the current room. The browser takes mono sound from the shared programme tab and makes short WAV chunks. Microphones, guest conversation, images and video stay outside this route. The host can turn the option off during sharing.
 
-## To build
+The existing commentary Lambda accepts audio at `POST /api/transcription`. It checks the frontend origin, a live room, a ready host, its token and its current source key. Before sending any audio it atomically reserves time against the room’s UTC-day allowance, the request identity and cost against the same verified grant used for OpenAI text calls. A room can send up to 120 minutes per UTC day. Runtime settings on the server keep the OpenAI credential out of the browser.
 
-- A coordinator endpoint beside `/api/commentary`, with the same origin, host and room checks, a size limit on each piece of sound, the credit grant and a per-room allowance.
-- In the app, sound sent in pieces with the on-device recogniser taking over when the endpoint refuses, fails or is slow, and going back when it recovers. Lines marked with which recogniser produced them.
-- Checks for each refusal and for the hand-over in both directions; the AWS template; the Mac qualification; a live run.
+The production choice is `gpt-transcribe` at OpenAI’s audio transcriptions endpoint. Its published rate on 6 December 2026 was $0.0045 per minute. The service rounds reservations up to whole seconds. The [grant policy](074-capped-ai-providers.md) reserves $10 headroom on a verified $200 award and stops at expiry. Only the app's own calls are within its ledger. [OpenAI transcription pricing](https://developers.openai.com/api/docs/models/gpt-transcribe)
 
-Nothing in this record is implemented. The site's present statement stays true until it is.
+If a cloud request fails, times out or cannot use the grant, the browser passes the same programme samples to its local recogniser. Subsequent eligible chunks can use the service again after backoff. The event recogniser can use the captured time window to request footage. A transcript with no word timestamps supplies no word-level timing or verified score. Live viewers keep receiving programme sound over their existing peer connections.

@@ -13,7 +13,7 @@ export type ProgrammeEventSignal = typeof PROGRAMME_EVENT_SIGNALS[number];
 type ActiveSignal = Exclude<ProgrammeEventSignal, 'subtitle'|'graphic'>;
 type BoardScore = NonNullable<ScreenReading['score']>;
 type BoardInput = {kind:'scoreboard'; atMs:number; score?:BoardScore; clock?:string; layout?:string};
-type TextInput = {kind:'asr'; startMs:number; endMs:number; text:string};
+type TextInput = {kind:'asr'; startMs:number; endMs:number; text:string; coarse?:true};
 type CrowdInput = {kind:'crowd'; startMs:number; endMs:number};
 export type ProgrammeEventInput = BoardInput | TextInput | CrowdInput;
 export type ProgrammeEvent = {
@@ -223,7 +223,7 @@ function textCue(input:TextInput):TextCue|undefined {
     }
     if(!outcome&&!nonCurrent.test(text)&&ordinalCall.test(text))outcome='extend';
   }
-  return {...input,text,words,goal:direct||!!outcome,outcome,replay:isReplay,veto,ad:returns ? 0 : ad,breaks,returns,
+  return {...input,text,words,goal:direct||!input.coarse&&!!outcome,outcome,replay:isReplay,veto,ad:returns ? 0 : ad,breaks,returns,
     sponsorIdent:sponsorIdent.test(text), transitionContext:transitionContext.test(text),
     music:musicCue.test(text), competition:competitionIntro.test(text),
     prize:prizeOffer.test(text), competitionEnd:competitionClose.test(text)};
@@ -239,7 +239,7 @@ function relatedWords(a:string,b:string) {
 /** One instance per capture. Observations use its source clock, regardless of OCR/ASR completion order. */
 export function createProgrammeEventFusion(options:{
   onEvent:(event:ProgrammeEvent,scoreFrames?:ScoreFrameTimes,followUp?:boolean)=>void;
-  onScoringHighlight?:(atMs:number,span:Span)=>void;
+  onScoringHighlight?:(atMs:number,span:Span,coarse?:true)=>void;
   spokenLeadHighlights?:()=>boolean;
   /** When it answers true, commentary that sounds like a goal selects footage through onScoringHighlight (ADR-131).
    * It selects a clip only. A goal still reaches the feed through the corroborated paths below. */
@@ -393,20 +393,33 @@ export function createProgrammeEventFusion(options:{
   // arrives. Hold its fallback briefly only when the audio has a plausible cue.
   function awaitingAudioGoal(boardMs:number) {
     if(!football || nowMs-boardMs>42_000)return false;
-    const near=texts.filter(t=>t.endMs<=nowMs &&
+    const near=texts.filter(t=>!t.coarse && t.endMs<=nowMs &&
       overlap(boardMs-24_000,boardMs+15_000,t) && !t.replay && !t.veto && !t.music && programmeSpeech(t.text));
     if(!near.length)return false;
     return near.some(t=>t.goal && t.outcome) ||
-      !!options.spokenLeadHighlights?.()&&near.some(t=>!goalBlocked(t.startMs)&&spokenLeadHighlight(t,texts)) ||
+      !!options.spokenLeadHighlights?.()&&near.some(t=>!goalBlocked(t.startMs)&&spokenLeadHighlight(t,texts.filter(line=>!line.coarse))) ||
       crowds.some(s=>s.endMs<=nowMs && overlap(boardMs-18_000,boardMs+8_000,s));
   }
   function processGoals() {
-    const calls=texts.filter(t=>t.goal && t.endMs<=nowMs && !replayAt(t.startMs) &&
+    // A window without speech offsets can suggest footage. Its midpoint is
+    // a cut anchor, with the entire captured window still required.
+    if(options.onScoringHighlight&&options.spokenLeadHighlights?.()){
+      for(const call of texts){
+        if(!call.coarse||!call.goal||call.endMs>nowMs||nowMs-call.endMs>25_000)continue;
+        const anchor=Math.round((call.startMs+call.endMs)/2);
+        if(goalBlocked(anchor)||blocked(call.startMs,call.endMs)||
+           [...finishedGoals,...scoringHighlights].some(at=>Math.abs(at-anchor)<SAME_CALL_WINDOW_MS))continue;
+        scoringHighlights.push(anchor);
+        options.onScoringHighlight(anchor,{startMs:call.startMs,endMs:call.endMs},true);
+      }
+    }
+    const timed=texts.filter(t=>!t.coarse);
+    const calls=timed.filter(t=>t.goal && t.endMs<=nowMs && !replayAt(t.startMs) &&
       !(!t.outcome && /\b(?:scored|converted)[.!… ]*$/i.test(t.text) &&
-        texts.some(next=>next!==t && next.startMs>=t.endMs-200 &&
+        timed.some(next=>next!==t && next.startMs>=t.endMs-200 &&
           next.startMs<=t.endMs+2_000 && next.endMs<=nowMs && statisticalCount.test(next.text))));
     // Adjacent spoken clauses can describe the action and its result separately.
-    const narration=texts.filter(t=>!t.replay&&!t.veto&&!nonCurrent.test(t.text)&&t.endMs<=nowMs&&!replayAt(t.startMs));
+    const narration=timed.filter(t=>!t.replay&&!t.veto&&!nonCurrent.test(t.text)&&t.endMs<=nowMs&&!replayAt(t.startMs));
     for(const call of narration){
       if((teamOrdinalAtEnd.test(call.text) || (call.goal && scoredAtEnd.test(call.text))) &&
          call.startMs+GOAL_TEXT_WAIT_MS<=nowMs &&
@@ -474,7 +487,7 @@ export function createProgrammeEventFusion(options:{
         if(cue && !texts.some(t=>t.words===cue.words && t.startMs===cue.startMs)){
           texts.push(cue);texts.sort((a,b)=>a.startMs-b.startMs);texts=texts.slice(-320);
           // Advertising and replays are left out of the reading, as they are above.
-          if(football && options.goalTension?.() && cue.ad<2 && !cue.replay)tension.observe({startMs:cue.startMs,endMs:cue.endMs,text:cue.text});
+          if(football && !cue.coarse && options.goalTension?.() && cue.ad<2 && !cue.replay)tension.observe({startMs:cue.startMs,endMs:cue.endMs,text:cue.text});
         }
       }
     },
