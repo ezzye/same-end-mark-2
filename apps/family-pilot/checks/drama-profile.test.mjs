@@ -54,15 +54,19 @@ test('a drama passage the check does not support is not published',async()=>{
 
 test('in a film, sport words in the dialogue do not cut clips; the host choice decides',async()=>{
  const source=await readFile(new URL('../src/clip-context-moments.ts',import.meta.url),'utf8'),older=await readFile(new URL('../src/clip-moments.ts',import.meta.url),'utf8'),app=await readFile(new URL('../src/app.ts',import.meta.url),'utf8');
- assert.match(source,/if\(deps\.spokenCues\?\.\(\)===false\)\{r\.adjacentScore\.reset\(\);return\}\n\s*const individual=momentSpeechHint/);assert.match(older,/deps\.spokenCues\?\.\(\) === false/);
+ const speechGate=/if\s*\(deps\.spokenCues\?\.\(\)\s*===\s*false\)\s*\{\s*clearTranscriptContext\(r\);\s*return;?\s*\}/;
+ for(const implementation of [source,older]){
+  const observer=implementation.slice(implementation.indexOf('function observeTranscript('));
+  const gate=observer.search(speechGate), hint=observer.indexOf('momentSpeechHint(');
+  assert.ok(gate>=0&&gate<hint,'disabled spoken cues must return before interpreting dialogue');
+ }
  assert.match(app,/spokenCues:\(\)=>!dramaProfile\(\)/);assert.match(app,/const dramaProfile=\(\)=>programmeListing\.profile\(\)==='drama'/);
- const built=await build({stdin:{contents:"export {momentSpeechHint} from './src/clip-moments'",resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',write:false}).catch(()=>null);
  assert.match(app,/if\(dramaProfile\(\)&&!dramaSoundCue\(event\)\)return;/);
- const policy=await build({stdin:{contents:"export {dramaSoundCue} from './src/clip-policy'",resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',write:false});
- const {dramaSoundCue}=await import('data:text/javascript;base64,'+Buffer.from(policy.outputFiles[0].contents).toString('base64'));
+ const policy=await build({stdin:{contents:"export {dramaSoundCue} from './src/clip-policy'; export {momentSpeechHint} from './src/moment-speech-hint'",resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',write:false});
+ const {dramaSoundCue,momentSpeechHint}=await import('data:text/javascript;base64,'+Buffer.from(policy.outputFiles[0].contents).toString('base64'));
  // A short swell of the score is not a clip; a long, loud passage is.
  assert.equal(dramaSoundCue({startMs:0,endMs:4000,levelRiseDb:8.3}),false);assert.equal(dramaSoundCue({startMs:0,endMs:2000,levelRiseDb:15.4}),false);assert.equal(dramaSoundCue({startMs:0,endMs:20000,levelRiseDb:26.8}),true);
- if(built){const {momentSpeechHint}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'));if(momentSpeechHint)assert.ok(momentSpeechHint('That is a penalty!'),'the same words are still a cue in a football match')}
+ assert.equal(momentSpeechHint('That is a penalty!',true),'penalty','the same words are still a cue in a football match');
 });
 
 test('when the draft cannot be used, the fallback is a line from the scene, not from the commentary',async()=>{
