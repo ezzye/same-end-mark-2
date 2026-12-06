@@ -47,6 +47,20 @@ test('a confirmed local scoreboard can label a late audio event without changing
   }]);
   assert.deepEqual(overlay.frames[0],{lastOldMs:7_000,firstChangedMs:14_000,confirmedMs:18_000});
 });
+test('hosted commentary can describe a departing scorer and a new goal in the same window',()=>{
+  for(const [text,expected] of [
+    ['Their striker, who has scored their only goal, is coming off.',0],
+    ['She has scored tonight and now goes off to applause.',0],
+    ['The substitute has just scored!',1],
+    ['Lee, who scored the opener, goes off. Her replacement scores for Town!',1],
+  ]){
+    const clips=[];
+    const f=createProgrammeEventFusion({spokenLeadHighlights:()=>true,onEvent:()=>{},onScoringHighlight:at=>clips.push(at)});
+    f.observe({...words('asr',11,text,15),coarse:true});f.advance(15000);
+    assert.equal(clips.length,expected,text);
+  }
+});
+
 test('coarse hosted speech requests goal footage but cannot verify a score',()=>{
   const clips=[], events=[];
   const fusion=createProgrammeEventFusion({spokenLeadHighlights:()=>true,onEvent:event=>events.push(event),

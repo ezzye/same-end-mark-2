@@ -439,6 +439,17 @@ test('while the score watch follows the ribbon, healthy speech does not rest the
  await watched.sample('');assert.equal(watched.delay(),20_000,'without the watch the rest returns');
 });
 
+test('football polling counts OCR work once and gives a slow laptop time between reads', async () => {
+ const h=producer({relaxedPolling:()=>true,ribbonWatch:()=>true});
+ await h.sample('HAL 0-0 MAR 12:00',{ocrMs:1_500});
+ assert.equal(h.delay(),4_500,'six seconds from the start of the previous frame');
+ await h.sample('HAL 0-0 MAR 12:10',{ocrMs:3_000});
+ assert.equal(h.delay(),7_000,'ten seconds from the start of the previous frame');
+ await h.sample('',{ocrMs:9_000});
+ assert.equal(h.delay(),7_000,'a slow read still leaves idle time for streaming');
+ h.reader.enable(false);
+});
+
 test('a plausible first change earns one faster confirmation sample', async () => {
   const h = producer();
   await h.sample('HAL 0-0 MAR 12:00');

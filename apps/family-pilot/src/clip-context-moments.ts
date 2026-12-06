@@ -27,6 +27,7 @@ type Dependencies = Omit<Base,'publish'> & {
   captureAccepted?:(stream:MediaStream)=>void;
   retainedFragment?:()=>void;
   retainEditorContext?:()=>boolean;
+  retainScoreContext?:()=>boolean;
   fusedGoals?:()=>boolean;
   /** False when words such as "goal" or "penalty" are not cues, as in a film or drama (ADR-080). Sound and the Editor still cut clips. */
   spokenCues?:()=>boolean;
@@ -60,7 +61,7 @@ type Session = {
   fallback?:ReturnType<typeof createClipMoments>; fallbackRestarts:RoundClock[]; fallbackEndTimer?:ReturnType<typeof setTimeout>; fallbackSourceOffsetMs?:number; nativeVideoFallback?:boolean;
   transitioning:boolean; transitionGeneration:number; baselineRefusal?:'budget'|'missing';
 };
-const LOCAL_LIMIT=6*1024*1024, RING_MS=60000, EDITOR_RING_MS=90000, FRAGMENTS=64, MAX_CUES=2;
+const LOCAL_LIMIT=6*1024*1024, RING_MS=60000, LONG_RING_MS=90000, FRAGMENTS=64, MAX_CUES=2;
 const GOAL_PADDING={beforeMs:14_000,afterMs:11_000};
 const GOAL_FOLLOW_UP_PADDING={beforeMs:24_000,afterMs:5_000};
 const SCORE_CHANGE_LEAD_MS=12_000, SCORE_CHANGE_MIN_LEAD_MS=5_000;
@@ -129,8 +130,9 @@ export function createClipContextMoments(deps:Dependencies) {
     if(r.timer!==undefined)clear(r.timer);
     r.timer=set(()=>{r.timer=undefined;wake()},Math.max(1,delay));
   }
+  const ringDuration=()=>deps.retainScoreContext?.()||deps.retainEditorContext?.()?LONG_RING_MS:RING_MS;
   function evict(r:Session,additional=0){
-    const ringMs=deps.retainEditorContext?.()?EDITOR_RING_MS:RING_MS;
+    const ringMs=ringDuration();
     while(r.ring.length>1 && (retained(r)+additional>LOCAL_LIMIT || r.ring.length>FRAGMENTS+1 || end(r.ring.at(-1)!)-r.ring[1].mediaStartMs>ringMs)) r.ring.splice(1,1);
     return retained(r)+additional<=LOCAL_LIMIT;
   }
@@ -745,10 +747,8 @@ export function createClipContextMoments(deps:Dependencies) {
     const r=run;
     if(!r?.source||!valid(r)||r.suspended||r.transitioning||adBreak()||!Number.isFinite(monoMs))return false;
     const center=monoMs-r.source.mono, age=now().mono-monoMs;
-    // The cut reaches back from the call, so the call may be as old as the footage held allows: 38 seconds with
-    // the ordinary minute, and the half-minute more that is kept while the Editor is given context. A scoreboard
-    // hidden by replays settles its new score late.
-    const oldest=38_000+(deps.retainEditorContext?.()?EDITOR_RING_MS-RING_MS:0);
+    // Leave room for the approach to the goal when the broadcaster updates its score late.
+    const oldest=38_000+(ringDuration()-RING_MS);
     if(center<0||age<0||age>oldest)return false;
     const observed=evidence?{startMs:Math.max(0,evidence.startMs-r.source.mono),endMs:evidence.endMs-r.source.mono}:
       {startMs:Math.max(0,center-1_500),endMs:center+2_000};
@@ -761,6 +761,11 @@ export function createClipContextMoments(deps:Dependencies) {
     // post-roll still preserves the first reaction beyond this editorial core.
     const interval={startMs:Math.max(observed.startMs,center-12_000),endMs:Math.min(observed.endMs,center+12_000)};
     if(interval.endMs<=interval.startMs)return false;
+    if(age>38_000){
+      // Turning on score reading cannot restore evicted footage. The byte cap, a recorder restart
+      // or a gap may also have shortened the ring. Only offer this late cut if its core survives.
+      if(r.fallback||!r.clock||planContextWindow(safeRing(r),interval,r.clock,true,followUp?GOAL_FOLLOW_UP_PADDING:GOAL_PADDING).state!=='ready')return false;
+    }
     if(r.fallback){
       const offset=r.fallbackSourceOffsetMs??0;
       return r.fallback.observeFusedGoal(Math.max(0,interval.startMs-offset),interval.endMs-offset);

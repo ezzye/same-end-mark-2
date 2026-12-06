@@ -2437,6 +2437,7 @@ const screenReading=createScreenReading({
   if(scoreWatchTrack!==screenReadingTrack){scoreWatchTrack=screenReadingTrack;scoreWatch.reset()}
   if(scoreWatchOn())scoreWatch.observe(atMonoMs,ribbons);else scoreWatch.reset();
  },
+ onScoreCueReset:scoreWatch.reset,
  ribbonVotePending:()=>scoreWatchOn()&&scoreWatch.pending(),ribbonWatch:scoreWatchOn,
  grab:grabScoreboardStrip,captureIdentity:()=>screenReadingTrack,relaxedPolling:()=>visualReadingPolicy.relaxed(footballEventProfile(),localSpeechCoversProgramme(),visualScorePending()),scoreCueEnabled,onScreenScore:registerScreenScore,onScoreChange:selectScoreHighlight,
  onProgrammeFrame(atMonoMs,decision){
@@ -2469,6 +2470,10 @@ function showScreenReading(){
  const status=document.getElementById('screen-reading-status'),result=document.getElementById('screen-reading-result'),text=document.getElementById('screen-reading-text');if(!status||!result||!text)return;
  const s=screenReading.state(),m=s.metrics,seconds=(ms:number)=>(ms/1000).toFixed(1);
  status.textContent=s.phase==='off'?'':s.phase==='loading'?'Downloading the text recogniser to this laptop…':s.phase==='failed'?'Screen reading stopped. Turn the trial off and on to try again.':typeof (window as any).ImageCapture!=='function'?'This browser cannot take a still from the shared screen, so nothing is being read.':!m.reads?`Recogniser ready in ${seconds(m.loadMs??0)} s. Waiting for a shared screen to read.`:`Checking both edges of the shared picture on this laptop. Football scores are checked more often when a board is visible and the laptop can keep up. Recogniser ready in ${seconds(m.loadMs??0)} s; last read took ${m.lastReadMs} ms (average ${Math.round(m.totalReadMs/m.reads)} ms over ${m.reads}); ${m.withScore} of those pictures contained a recognisable score.`;
+ if(s.phase==='watching'&&m.reads&&scoreWatchOn()){
+  const following=scoreWatchTrack===screenReadingTrack&&scoreWatch.tracking(performance.now());
+  status.textContent=(following?'Following the scoreboard for goal clips. ':'Waiting for a readable scoreboard for goal clips. ')+status.textContent;
+ }
  const graphic=currentScreenGraphic(s,Date.now());
  result.hidden=!graphic;text.textContent=graphic?`On screen: ${screenReadingText(graphic)}.`:'';
 }
@@ -2856,7 +2861,7 @@ function finishBreakAudio(id:string,reason:'ended'|'error'){
  });
 }
 const hostSharing=createHostSharingState();
-const moments=createClipContextMoments({fusedGoals:footballEventProfile,chanceCues:footballMoments,spokenCues:()=>!dramaProfile()&&(!highlights.enabled||footballEventProfile()||programmeListing.profile()==='boxing'),eventPadding:(start,end)=>dramaProfile()?dramaScreen.padding(start,end):undefined,pacing:highlights.enabled?highlightPacing(highlights,()=>true,{suppressed:programmeAdActive,blocked:programmeAdOverlaps}):{...RICHER_PACING,suppressed:programmeAdActive,blocked:programmeAdOverlaps},retainedFragment:()=>editorClipSource?.retry(),retainEditorContext:()=>!!editorClipSource&&sparseNonFootballWriting()&&$<HTMLInputElement>('commentary-opt-in').checked,captureEnded:kind=>{if(kind==='video')hostSharing.set(roomId,'stopped');captureEndedKind=kind;renderClips()},captureEarliest,captureAccepted:stream=>{
+const moments=createClipContextMoments({fusedGoals:footballEventProfile,chanceCues:footballMoments,spokenCues:()=>!dramaProfile()&&(!highlights.enabled||footballEventProfile()||programmeListing.profile()==='boxing'),eventPadding:(start,end)=>dramaProfile()?dramaScreen.padding(start,end):undefined,pacing:highlights.enabled?highlightPacing(highlights,()=>true,{suppressed:programmeAdActive,blocked:programmeAdOverlaps}):{...RICHER_PACING,suppressed:programmeAdActive,blocked:programmeAdOverlaps},retainedFragment:()=>editorClipSource?.retry(),retainScoreContext:scoreWatchOn,retainEditorContext:()=>!!editorClipSource&&sparseNonFootballWriting()&&$<HTMLInputElement>('commentary-opt-in').checked,captureEnded:kind=>{if(kind==='video')hostSharing.set(roomId,'stopped');captureEndedKind=kind;renderClips()},captureEarliest,captureAccepted:stream=>{
  captureEndedKind=undefined;
  hostSharing.set(roomId,'active');
  sharedTabSound.attach('story',stream);

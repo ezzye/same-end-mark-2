@@ -114,6 +114,8 @@ export function createScoreWatch(options:{onChange:(change:ScoreWatchChange)=>vo
     },
     /** A score other than the settled one has been read and is short of the votes to settle it. */
     pending:()=>!!settled&&reads.length>0&&(reads.at(-1)!.homeGoals!==settled.homeGoals||reads.at(-1)!.awayGoals!==settled.awayGoals),
+    /** A previously settled score can remain in memory while a replay or a new layout hides the board. */
+    tracking:(atMs:number)=>!!settled&&atMs>=settled.lastSeenMs&&atMs-settled.lastSeenMs<=30_000,
     state:()=>({fixture:fixture&&{...fixture},score:settled&&{homeGoals:settled.homeGoals,awayGoals:settled.awayGoals},readings:reads.length}),
   };
 }

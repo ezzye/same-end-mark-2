@@ -1,6 +1,15 @@
+// A departing player's earlier finish can be described in the same breath as a change.
+// Strip the retrospective phrase only, so another scoring call in the window still counts.
+export function withoutDepartingScorerRecap(text: string): string {
+  return text.replace(/[^.!?;]+/gu, clause => {
+    if (!/\b(?:com(?:es|ing) off|go(?:es|ing) off|taken off|makes? way|(?:is|being) replaced|leaves? the (?:field|pitch))\b/iu.test(clause)) return clause;
+    return clause.replace(/\b(?:who (?:has |had )?scored|having scored|after scoring|(?:has|had) scored (?:today|tonight))\b(?:(?!\b(?:and|but|now)\b)[^,;.!?])*/giu, ' ');
+  });
+}
+
 /** A conservative speech hint, not confirmation that a goal or score is real. */
 export function isGoalEventCue(text: string): boolean {
-  const s = text.toLowerCase().replace(/[’]/g, "'");
+  const s = withoutDepartingScorerRecap(text).toLowerCase().replace(/[’]/g, "'");
   if (
     /\b(?:no|not|never|without|disallowed|ruled out|denied)\b/.test(s) ||
     /\bgoal[ -]?kicks?\b/.test(s)

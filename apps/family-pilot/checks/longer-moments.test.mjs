@@ -14,3 +14,34 @@ test('production fallback rejects overrun and cancellation prevents late publica
 test('production baseline labels a short actual remux partial',async()=>{const h=harness('context',{remux:async os=>({objects:os,durationMs:20000,sourceStartMs:0,sourceEndMs:20000})});h.controller.start();await tick();await h.fragments(1,15);assert.equal(h.publications[0][2],20000);assert.equal(h.publications[0][4].coverage,'partial');assert.match(h.publications[0][0],/partial context/);h.controller.stop()});
 test('production budget refusal is reported once and a later affordable window retries',async()=>{const h=harness('context',{remux:async os=>({objects:os.map(o=>({...o,bytes:new Uint8Array(128)})),durationMs:30000,sourceStartMs:os[1].mediaStartMs,sourceEndMs:os[1].mediaStartMs+30000})});h.controller.start();await tick();await h.fragments(1,14,220000);assert(!h.statuses.some(s=>s.includes('size limit')));await h.fragments(15,17,220000);assert.equal(h.statuses.filter(s=>s.includes('size limit')).length,1);assert.equal(h.publications.length,0);await h.fragments(18,32,128);assert.equal(h.publications.length,1,JSON.stringify({statuses:h.statuses,stats:h.controller.stats()}));assert.equal(h.publications[0][2],30000);h.controller.stop()});
 test('production 30-second held publication prevents fallback ring overlap and retains bounded ownership',async()=>{let finish,calls=0,opts;const gate=new Promise(resolve=>finish=resolve);const h=harness('context',{publisher:async(_stream,o)=>{opts=o;calls++;await o.onObject(obj(0));return {stop:async()=>{}}},publish:()=>gate});h.controller.start();await tick();for(let i=1;i<=15;i++){h.setTime(i*2000);await opts.onObject(obj(i,150000));await tick()}assert(h.controller.stats().publishing);assert(h.controller.stats().retainedBytes<=6*1024*1024);opts.onState('error','Capture failed');await tick();assert.equal(calls,1);assert(h.controller.stats().retainedBytes>0);assert(h.controller.stats().retainedBytes<=6*1024*1024);finish();await tick();await tick();assert.equal(calls,2);assert(h.controller.stats().retainedBytes<=6*1024*1024);h.controller.stop()});
+
+test('the football score watch publishes a late goal with the ball-in interval even without the Editor', async () => {
+  let watch = true;
+  const h = harness('context', {
+    retainScoreContext: () => watch,
+    retainEditorContext: () => false,
+    pacing: {routine:false, openingHoldMs:0, baselineMs:60000, limit:3, windowMs:900000},
+  });
+  h.controller.start();
+  try {
+    await tick();
+    await h.fragments(1, 61, 90_000);
+    const call = 62_000;
+    assert.equal(h.controller.observeScoringCall(call, {startMs:call-10_000,endMs:call+12_000}), true);
+    await tick();
+    assert.equal(h.publications.length, 1);
+    const context = h.publications[0][4];
+    assert.equal(context.hint, 'goal');
+    assert.ok(context.sourceStartMs <= call-10_000 && context.sourceEndMs >= call+12_000);
+    assert.ok(h.controller.stats().retainedBytes <= 6*1024*1024);
+
+    watch = false;
+    await h.fragments(62, 110, 90_000);
+    watch = true;
+    // The setting changed just now. A 65-second-old call refers to footage already evicted.
+    assert.equal(h.controller.observeScoringCall(155_000, {startMs:145_000,endMs:160_000}), false);
+    assert.equal(h.publications.length, 1);
+  } finally {
+    h.controller.stop();
+  }
+});

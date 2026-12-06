@@ -200,6 +200,12 @@ Two changes:
 
 Not known: whether this is the whole reason for the live miss. The broadcast's scoreboard has not been seen. A dark scoreboard, or one the ribbon finder does not locate, would also give no clip, and nothing in the app says so to the host. The substitution clips came from another path and were not looked into here.
 
+### PR review on 6 December
+
+The original PR's 90-second test forced the Editor retention flag on. In the released app that flag required a non-football programme. The reviewed change enables the longer buffer directly for the football score watch, checks retained fragments before accepting a late call, and counts the time spent on OCR towards the next poll. The clip size and local memory limits still apply. A production-duration regression test follows a late call through clip publication and checks the interval in the result.
+
+The archived Spain–England commentary also contained a reference to time elapsed since a red card, immediately before a substitution. The former speech rules treated the reference as a new sending-off. The revised rules distinguish earlier decisions, departing players' scoring records and time remaining from new action in the same transcript. A football substitution alone is excluded from the hosted selection prompt. The cause of the two goals missed on the host's separate live broadcast has not been established.
+
 ## What was tried and set aside
 
 - A single linear weighting of the families: 35% of goals at one other report a match in the three-fold check.

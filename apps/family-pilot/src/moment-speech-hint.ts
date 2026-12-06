@@ -16,6 +16,8 @@ export function isFootballChanceCue(text:string):boolean{
 
 /** A decision or ending the programme is watched for: a penalty given, a player sent off, the final whistle. */
 function footballDecisionHint(clause:string):SpeechHint|undefined{
+ // A time since a decision often accompanies a substitution. Keep any new decision in the same sentence.
+ clause=clause.replace(/\b(?:since|after|following|before|until|ahead of)\s+(?:(?:that|the|his|her|their|a|an|first|second|straight)\s+)*(?:red card|yellow card|sending[- ]off|dismissal|penalty|final whistle)\b/giu,' ');
  if(/\b(?:if|maybe|might|could|would|should|no|not|never|replay|earlier|last (?:week|season|match|game)|appeals? for|wants? a|claims? for|shouts? for)\b/iu.test(clause)||/n['’]t\b|\b(?:looking back|during the replay|last time|last night|back then)\b/iu.test(clause))return;
  if(/\bfinal\s+whistle\b/iu.test(clause)){
    if(/\b(?:after|before|following|since|until|awaiting|waiting for|ahead of)\s+(?:the\s+)?final\s+whistle\b/iu.test(clause))return;
