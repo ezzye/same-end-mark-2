@@ -97,6 +97,20 @@ On 6 December the owner supplied a tab recording of Chelsea v Liverpool (2 h 1 m
 - The crowd-bed measure held on a recording it was not chosen on: every goal, with about a sixth of the other events of the cue in use. Across both recordings it was at 7 of 8 goals.
 - Looked at afterwards, and therefore not a test: requiring a crowd-bed event and a provisional score of 0.5 or more gave 5 of the 8 goals across both recordings with 10 other events in match play. Either that or the shipped provisional threshold gave 6 of 8. These thresholds were read off the same eight goals.
 
+## Other small models on the two recordings
+
+Run on 6 December on the same sound, after both recordings had been seen. Moonshine is an English recogniser built for small devices; it was run through its ONNX package in ten-second windows, each sentence placed through its window in proportion to where it falls in the text. Other reports are counted in match play only. Eight goals in all.
+
+| Recogniser | Speed on two processor cores | Fused goal in use | New provisional | Other provisional | Fused or provisional |
+|---|---|---|---|---|---|
+| Whisper `tiny.en` | about 21 times real time | 2 | 4 | 9 | 5 |
+| Moonshine Tiny | about 38 times | 2 | 4 | 7 | 5 |
+| Moonshine Base | about 18 times | 2 | 5 | 6 | 7 |
+
+- Moonshine Base, at about the cost of `tiny.en`, found one more goal by the new reading with fewer other reports. With the fused goal in use it found seven of the eight. Moonshine Tiny matched `tiny.en` and was nearly twice as fast.
+- YAMNet, a 4 MB sound-event model with Cheering, Crowd and Applause classes, was not useful on a broadcast mix. It scored Speech at 0.94 or more at every goal and the crowd classes at 0.06 or less. At its best low setting it was at 6 of 8 goals with 269 other events; the crowd-bed measure was at 7 of 8 with 87.
+- These are eight goals in two matches. The weights were not refitted for any recogniser.
+
 ## What was tried and set aside
 
 - A single linear weighting of the families: 35% of goals at one other report a match in the three-fold check.
