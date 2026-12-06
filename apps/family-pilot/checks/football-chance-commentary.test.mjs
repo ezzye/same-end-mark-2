@@ -88,6 +88,14 @@ test('a live denied finish or keeper intervention can be called without shot or 
   assert.equal(footballSaveOrNearMiss({...response, startMs: 70_000, endMs: 71_000}, approach), undefined);
 });
 
+test('a partial pursuit can run over a contiguous text-only audio window', () => {
+  const lead = line('He did not get there. Ainsley looking.', 60_000, 70_000);
+  const next = line('to get there, and Clarke and the goalkeeper combining well.', 70_000, 80_000);
+  assert.equal(footballSaveOrNearMiss(next, lead), 'save');
+  assert.equal(footballSaveOrNearMiss({...next, startMs: 72_000}, lead), undefined, 'a pause may start a different move');
+  assert.equal(footballSaveOrNearMiss(next, {...lead, text:'Earlier, Ainsley was looking.'}), undefined);
+});
+
 test('keeper build-up, hypothetical play and retrospective finishes do not ask for footage', () => {
   for (const text of [
     'Clarke and the goalkeeper combining well again.',

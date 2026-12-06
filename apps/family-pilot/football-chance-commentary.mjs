@@ -107,7 +107,12 @@ export function footballChanceCommentary(cue, previous) {
     if (!hit && shooting.test(text)) hit = detect([closeAfterShot, woodworkAfterShot], text, at);
   }
   if (!hit) {
-    const finish = liveFinish(cue, prefix);
+    // A text-only recognition window may put a full stop after an unfinished phrase. Treat it as a
+    // space only when the next, contiguous window starts with the missing infinitive.
+    const continuedPursuit = previous && Math.abs(cue.start - previous.end) <= 0.002 &&
+      /^\s*to (?:get there|get (?:on the end of it|a touch)|reach (?:it|the ball))\b/iu.test(cue.body);
+    const finishPrefix = continuedPursuit ? prefix.replace(/\b(looking|trying|racing|stretching)\. $/iu, '$1  ') : prefix;
+    const finish = liveFinish(cue, finishPrefix);
     if (finish) {
       outcome = finish.outcome;
       hit = finish.hit;
