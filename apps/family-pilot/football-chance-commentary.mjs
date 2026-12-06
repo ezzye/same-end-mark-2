@@ -49,6 +49,31 @@ function repeatedAttacker(cue, previous) {
 }
 const missedFinish = /\b(?:how (?:[\w'-]+ ){1,3}(?:didn'?t|did not) score|should (?:really )?have (?:buried|finished) (?:it|that)|somehow stays out)\b/i;
 
+const finishDenied = /\b(?:can(?:not|['’]t)|could not|couldn['’]t|(?:does|did) not|(?:doesn|didn)['’]t|fails? to|failed to) (?:quite )?(?:turn|poke|tap|slide|steer|bundle|nod|head) (?:it|that|the ball) home\b/iu;
+const keeperCombines = /\b(?:goalkeeper|keeper) combin(?:es|ed|ing) (?:well|brilliantly|to (?:clear|intervene|smother|deny))\b/iu;
+const racingForTheBall = /\b(?:(?:looking|trying|racing|stretching) to (?:get there|reach (?:it|the ball)|get (?:on the end of it|a touch))|(?:races?|racing|runs?|running) (?:onto|on to) (?:it|the ball)|(?:through on goal|one[ -]on[ -]one))\b/iu;
+const retrospectiveFinish = /\b(?:replay(?:ed|ing)?|looking back|previously|earlier|yesterday|last (?:time|night|week|month|season|match|game|year)|back then|\d+ (?:minutes?|days?|years?) ago)\b/iu;
+const hypotheticalFinish = /\b(?:if|unless|would|might|may|should|perhaps|maybe|imagine|suppose|could they|could he|could she)\b|\?/iu;
+const routineKeeperPlay = /\b(?:backpass|back pass|pass(?:es|ed)? (?:it |the ball )?back|plays? (?:it |the ball )?back|out from the back|in training|in midfield|keep possession|build(?:ing)? (?:up|from the back))\b/iu;
+
+function liveFinish(cue, prefix) {
+  if (retrospectiveFinish.test(cue.body)) return;
+  const text = prefix + cue.body;
+  for (const {0: clause, index: before} of text.matchAll(/[^.!?;]+[.!?;]?/gu)) {
+    if (before + clause.length <= prefix.length || hypotheticalFinish.test(clause)) continue;
+    const finish = finishDenied.exec(clause);
+    if (finish && before + finish.index + finish[0].length > prefix.length)
+      return {outcome: 'near-miss', hit: finish, index: before + finish.index};
+    const keeper = keeperCombines.exec(clause);
+    if (!keeper || before + keeper.index + keeper[0].length <= prefix.length || routineKeeperPlay.test(clause)) continue;
+    // A keeper working with a teammate is ordinarily just possession. Require a live race for the ball
+    // in this passage, before the intervention. A sentence break is common at the handover.
+    const approach = text.slice(Math.max(0, before + keeper.index - 105), before + keeper.index);
+    if (racingForTheBall.test(approach) && !hypotheticalFinish.test(approach) && !retrospectiveFinish.test(approach) && !routineKeeperPlay.test(approach))
+      return {outcome: 'save', hit: keeper, index: before + keeper.index};
+  }
+}
+
 function detect(patterns, text, boundary) {
   for (const pattern of patterns) {
     const match = pattern.exec(text);
@@ -80,6 +105,14 @@ export function footballChanceCommentary(cue, previous) {
     hit = detect(missCalls, text, at);
     if (hit && /^just over$/i.test(hit[0]) && timeOrDistanceOver.test(cue.body)) hit = undefined;
     if (!hit && shooting.test(text)) hit = detect([closeAfterShot, woodworkAfterShot], text, at);
+  }
+  if (!hit) {
+    const finish = liveFinish(cue, prefix);
+    if (finish) {
+      outcome = finish.outcome;
+      hit = finish.hit;
+      hit.index = finish.index;
+    }
   }
   if (!hit) {
     outcome = 'attempt';

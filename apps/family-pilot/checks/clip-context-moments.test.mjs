@@ -269,11 +269,15 @@ test('a save can pair with a shot only before a transcript reset, in either reco
     }
   }
 });
-test('hosted words without word offsets can select a save clip from their real audio window',async()=>{
+for (const text of [
+  'The keeper parries the shot.',
+  'Ainsley looking to get there, and Clarke and the goalkeeper combining well.',
+  'She is still going, across the box, and Rathbone can’t quite turn it home.',
+]) test(`hosted words can select a chance clip from their audio window: ${text}`,async()=>{
   const h=harness({chanceCues:()=>true});
   const endpoint={available:true,url:'https://ai.example.org/api/transcription',maxDurationMs:15000};
   const recognise=requestProgrammeSpeech(endpoint,{roomId:'room',sourceKey:'source',token:'host'},()=>'fixture',
-    async()=>Response.json({requestId:'fixture',text:'The keeper parries the shot.',model:'gpt-transcribe'}));
+    async()=>Response.json({requestId:'fixture',text,model:'gpt-transcribe'}));
   const abort=new AbortController();
   try{
     h.controller.start();await tick();await h.fragments(1,8);

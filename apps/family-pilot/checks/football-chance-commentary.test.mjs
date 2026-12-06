@@ -71,3 +71,31 @@ test('the reading keeps what triggered it and when in the line it fell', () => {
   assert.match(read.trigger, /saved by/i);
   assert.ok(read.time > 100 && read.time < 110);
 });
+
+test('a live denied finish or keeper intervention can be called without shot or save', () => {
+  const stop = line('Ainsley looking to get there, and Clarke and the goalkeeper combining well.');
+  const miss = line('She is still going, across the box, and Rathbone can’t quite turn it home.');
+  assert.equal(footballSaveOrNearMiss(stop), 'save');
+  assert.equal(footballSaveOrNearMiss(miss), 'near miss');
+  assert.equal(momentSpeechHint(stop.text, true, stop), 'chance');
+  assert.equal(momentSpeechHint(miss.text, true, miss), 'chance');
+  assert.equal(isFootballMomentCue(stop.text), false, 'footage cue only');
+  assert.equal(isFootballMomentCue(miss.text), false, 'footage cue only');
+
+  const approach = line('Ainsley is racing to reach it.', 60_000, 64_000);
+  const response = line('Clarke and the goalkeeper combining well.', 64_500, 66_000);
+  assert.equal(footballSaveOrNearMiss(response, approach), 'save');
+  assert.equal(footballSaveOrNearMiss({...response, startMs: 70_000, endMs: 71_000}, approach), undefined);
+});
+
+test('keeper build-up, hypothetical play and retrospective finishes do not ask for footage', () => {
+  for (const text of [
+    'Clarke and the goalkeeper combining well again.',
+    'He is looking to get there on the backpass and the goalkeeper combines well.',
+    'If Ainsley were racing to reach it, Clarke and the goalkeeper would combine well.',
+    'On the replay Rathbone can’t quite turn it home.',
+    'Ainsley can’t quite turn it on.',
+    'If Rathbone can’t quite turn it home, somebody else will.',
+    'Might Rathbone not be able to turn it home?',
+  ]) assert.equal(footballSaveOrNearMiss(line(text)), undefined, text);
+});
