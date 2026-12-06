@@ -2437,7 +2437,7 @@ const screenReading=createScreenReading({
   if(scoreWatchTrack!==screenReadingTrack){scoreWatchTrack=screenReadingTrack;scoreWatch.reset()}
   if(scoreWatchOn())scoreWatch.observe(atMonoMs,ribbons);else scoreWatch.reset();
  },
- ribbonVotePending:()=>scoreWatchOn()&&scoreWatch.pending(),
+ ribbonVotePending:()=>scoreWatchOn()&&scoreWatch.pending(),ribbonWatch:scoreWatchOn,
  grab:grabScoreboardStrip,captureIdentity:()=>screenReadingTrack,relaxedPolling:()=>visualReadingPolicy.relaxed(footballEventProfile(),localSpeechCoversProgramme(),visualScorePending()),scoreCueEnabled,onScreenScore:registerScreenScore,onScoreChange:selectScoreHighlight,
  onProgrammeFrame(atMonoMs,decision){
   const capture=hostProgrammeEvents;

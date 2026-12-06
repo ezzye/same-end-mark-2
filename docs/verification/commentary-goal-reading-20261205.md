@@ -176,6 +176,30 @@ The side search was tried only on made-up frames: the Chelsea v Liverpool ribbon
 
 Nothing was posted or clipped in these runs: they show what the watch would ask for, not a clip made.
 
+## Correction, 6 December evening: the score watch missed goals in live use
+
+The owner ran the release on a live match. At 1-1 neither goal had been clipped.
+
+The whole-loop runs above were wrong in one respect that mattered. The simulated clock did not move while a frame was read, and the loop was never told that speech was healthy. In the app a read takes time, and healthy speech rests the samples for 12 or 20 seconds (`relaxedPolling`). Hosted transcription was switched on by default in the same release, so the rest applied for the whole match. The clip path refuses a call older than 38 seconds.
+
+Run again around each of the eight goals with a read taking 1.5 seconds of simulated time and the rest applied, as released:
+
+| | Changes reported | Clip asked for in time, with the goal in it |
+|---|---|---|
+| As released | 8 of 8 | 2 of 8 |
+| Samples not rested while the watch runs | 8 of 8 | 7 of 8 |
+| The same, and the reach extended while Editor context is kept | 8 of 8 | 8 of 8 |
+| The same, with reads taking 3 seconds | 8 of 8 | 5 of 8 with the ordinary minute; 7 of 8 with Editor context |
+
+"Seven of the eight goals would be asked for inside the 38 seconds" above should read two of eight for the release as it shipped.
+
+Two changes:
+
+- `createScreenReading` takes `ribbonWatch`. While the score watch follows the ribbon, healthy speech no longer rests the samples.
+- `observeGoalCut` accepts a call as old as the footage held allows: 38 seconds with the ordinary minute, 68 while the longer footage is kept for the Editor.
+
+Not known: whether this is the whole reason for the live miss. The broadcast's scoreboard has not been seen. A dark scoreboard, or one the ribbon finder does not locate, would also give no clip, and nothing in the app says so to the host. The substitution clips came from another path and were not looked into here.
+
 ## What was tried and set aside
 
 - A single linear weighting of the families: 35% of goals at one other report a match in the three-fold check.

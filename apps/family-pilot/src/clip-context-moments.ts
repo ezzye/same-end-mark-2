@@ -745,7 +745,11 @@ export function createClipContextMoments(deps:Dependencies) {
     const r=run;
     if(!r?.source||!valid(r)||r.suspended||r.transitioning||adBreak()||!Number.isFinite(monoMs))return false;
     const center=monoMs-r.source.mono, age=now().mono-monoMs;
-    if(center<0||age<0||age>38_000)return false;
+    // The cut reaches back from the call, so the call may be as old as the footage held allows: 38 seconds with
+    // the ordinary minute, and the half-minute more that is kept while the Editor is given context. A scoreboard
+    // hidden by replays settles its new score late.
+    const oldest=38_000+(deps.retainEditorContext?.()?EDITOR_RING_MS-RING_MS:0);
+    if(center<0||age<0||age>oldest)return false;
     const observed=evidence?{startMs:Math.max(0,evidence.startMs-r.source.mono),endMs:evidence.endMs-r.source.mono}:
       {startMs:Math.max(0,center-1_500),endMs:center+2_000};
     if(!Number.isFinite(observed.startMs)||!Number.isFinite(observed.endMs)||observed.startMs>center||observed.endMs<center||

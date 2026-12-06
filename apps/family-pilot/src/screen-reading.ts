@@ -400,6 +400,8 @@ export function createScreenReading(deps:{grab:(hint?:ScoreRibbonHint)=>Promise<
  /** True while the score watch has seen a new score and wants the next samples soon. */
  ribbonVotePending?:()=>boolean;
  awaitingProgrammeConfirmation?:()=>boolean;relaxedPolling?:()=>boolean;
+ /** The score watch is following the ribbon. Its clip must be asked for while the footage is held, so samples are not rested. */
+ ribbonWatch?:()=>boolean;
  setTimer?:(run:()=>void,ms:number)=>unknown;clearTimer?:(timer:unknown)=>void}) {
  const now=deps.now??(()=>performance.now()),interval=Math.max(10000,deps.intervalMs??10000),setTimer=deps.setTimer??((run,ms)=>setTimeout(run,ms)),clearTimer=deps.clearTimer??(timer=>clearTimeout(timer as ReturnType<typeof setTimeout>));
  let generation=0,engine:ScreenReadingEngine|undefined,timer:unknown,candidate:ScreenReading['score'];
@@ -568,7 +570,9 @@ export function createScreenReading(deps:{grab:(hint?:ScoreRibbonHint)=>Promise<
   let votePending=false;
   try{votePending=deps.ribbonVotePending?.()===true}catch{/* Optional consumer. */}
   if(votePending)nextDelay=Math.min(nextDelay,3_000);
-  if(deps.relaxedPolling?.() && !scoreChange?.awaitingConfirmation() && !votePending){
+  let watching=false;
+  try{watching=deps.ribbonWatch?.()===true}catch{/* Optional consumer. */}
+  if(deps.relaxedPolling?.() && !scoreChange?.awaitingConfirmation() && !votePending && !watching){
    // A readable match clock needs a second sample within the 16s validation
    // window. Longer rests suit unseen boards, where there is nothing to track.
    nextDelay=Math.max(nextDelay,clockVisible?12_000:20_000);
