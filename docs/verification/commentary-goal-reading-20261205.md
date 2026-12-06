@@ -79,6 +79,24 @@ Later on 5 December the owner supplied a private recording of Spain v England (2
 - **The sound cue fires about 1.6 times a minute on this broadcast.** A surge is opened by the commentator starting to speak over a quiet crowd bed as readily as by the crowd. As a corroborating signal it currently says little. The third goal had no surge of its own because an earlier surge had closed 12 seconds before it.
 - A different measure was tried on this recording and not adopted: the level of the quietest tenth of each second (what is left when the voice pauses) against its median over the previous 90 seconds. A rise of 8 dB held for 6 seconds was at 4 of the 5 goals with 52 other events, against 262. It should be tested on a recording it was not chosen on before it replaces anything.
 
+## A second recording, not seen before the run
+
+On 6 December the owner supplied a tab recording of Chelsea v Liverpool (2 h 1 min, three goals) with its key moments by match minute. The detectors were run exactly as committed. Goal times were taken from the second the score changed in the on-screen scoreboard, which follows the ball by a few seconds. Sound and recogniser as for the first recording. Nothing from it is in this repository.
+
+| Detector | Three goals | Other reports |
+|---|---|---|
+| Sound cue alone (`src/audio-excitement.ts`) | a surge at 3 | 225 |
+| Crowd-bed measure chosen on the first recording (8 dB for 6 s) | an event at 3 | 35 |
+| Spoken goal cue in use | 0 | 1 |
+| Fused goal in use, with the real surges | 0 | 0 |
+| New reading, provisional | 1 | 5 |
+| New reading, confirmed | 1 | 2 |
+
+- Three of the five other provisional reports fell in the half-time programme. Two fell in play.
+- The two goals the new reading missed scored 0.70 and 0.73 against a provisional threshold of 1.5. The `tiny.en` text at both was badly garbled.
+- The crowd-bed measure held on a recording it was not chosen on: every goal, with about a sixth of the other events of the cue in use. Across both recordings it was at 7 of 8 goals.
+- Looked at afterwards, and therefore not a test: requiring a crowd-bed event and a provisional score of 0.5 or more gave 5 of the 8 goals across both recordings with 10 other events in match play. Either that or the shipped provisional threshold gave 6 of 8. These thresholds were read off the same eight goals.
+
 ## What was tried and set aside
 
 - A single linear weighting of the families: 35% of goals at one other report a match in the three-fold check.
