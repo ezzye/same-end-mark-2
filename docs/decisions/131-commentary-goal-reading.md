@@ -53,6 +53,8 @@ Decision: a second, looser use of the same located ribbon, for footage only.
 
 It is on by default, unlike the commentary reading, because on both recordings it reported every change and nothing else (8 of 8, none false, none withdrawn), and a wrong report costs one unneeded clip.
 
+During football score tracking the host retains up to 90 seconds of media under the existing 6 MiB and fragment limits. A late change can request footage up to 68 seconds after the estimated goal, provided the cue is still coverable. The sample interval includes the time taken to read the previous picture. A slow reader always gives the encoder time before its next scheduled read. The host sees whether the watch has recently established a score on the current capture.
+
 ## Checks
 
 - `checks/football-goal-tension.test.mjs`, on passages written for the check: the families; spoken scorelines; ordinary play reports nothing; a goal is called within about half a minute and confirmed; a save is not confirmed; a goal ruled out is overturned; two goals are two calls; the live reading equals scoring the finished transcript; late, repeated and malformed lines; memory over a long programme; in the fusion it asks for one clip only when switched on and never reports a goal; the setting is off unless the config says true.

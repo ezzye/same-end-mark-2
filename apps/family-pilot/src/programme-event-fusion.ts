@@ -2,7 +2,7 @@ import {adCueScore} from '../ad-cues.mjs';
 import {createGoalTension} from '../football-goal-tension.mjs';
 import {GOAL_TENSION_WEIGHTS} from '../football-goal-tension-weights.mjs';
 import {programmeSpeech} from './visual-reading-policy';
-import {isGoalEventCue} from './goal-event-cue';
+import {isGoalEventCue, withoutDepartingScorerRecap} from './goal-event-cue';
 import {isScoreReportCue} from './score-report-cue';
 import type {ScoreChangeReading} from './score-change-detector';
 import type {ScreenReading} from './screen-reading';
@@ -214,7 +214,7 @@ function textCue(input:TextInput):TextCue|undefined {
   if(sponsor.test(text)&&ad<=2)ad=0;
   let direct=false, outcome:Outcome|undefined;
   if(!isReplay&&!veto&&!breaks&&ad<2){
-    for(const clause of text.match(/[^.!?]+[.!?]?/g)??[]){
+    for(const clause of withoutDepartingScorerRecap(text).match(/[^.!?]+[.!?]?/g)??[]){
       if(nonCurrent.test(clause)||scoringStatistic(clause))continue;
       direct ||= isGoalEventCue(clause) || presentCall.test(clause) || scoringWithOrdinal.test(clause);
       outcome ??= outcomes.find(rule=>rule.pattern.test(clause))?.name;

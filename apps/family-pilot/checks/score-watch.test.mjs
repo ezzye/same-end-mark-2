@@ -135,3 +135,14 @@ test('the clip is placed on the last sample of the old score, whatever the wait 
   assert.equal(scoreWatchCall({...change, settledMs: 101_000}), undefined);
   assert.equal(scoreWatchCall({...change, lastOldMs: NaN}), undefined);
 });
+
+test('host feedback needs a recently confirmed board and clears on a capture reset', () => {
+  const {w} = watch(['0-0','0-0','0-0']);
+  assert.equal(w.tracking(15_000), true);
+  w.observe(50_000, []);
+  assert.equal(w.tracking(50_000), false);
+  w.observe(55_000, [board(0,0)]);
+  assert.equal(w.tracking(55_000), true);
+  w.reset();
+  assert.equal(w.tracking(55_000), false);
+});

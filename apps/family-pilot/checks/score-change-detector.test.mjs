@@ -243,12 +243,13 @@ test('a conflicting adjacent clock preserves only a uniquely grounded legacy sco
   assert.deepEqual(ribbons, [{ home: 'ESP', homeGoals: 0, away: 'ENG', awayGoals: 0 }]);
 });
 
-function producer({ enabled = true, onCue, onScreenScore, relaxedPolling } = {}) {
+function producer({ enabled = true, onCue, onScreenScore, relaxedPolling, ribbonWatch } = {}) {
   const cues = [], observations = [];
   let monoMs = -10_000, frame, timer, nextDelay, capture = {}, gate = enabled;
   const reader = createScreenReading({
     captureIdentity: () => capture,
     relaxedPolling,
+    ribbonWatch,
     scoreCueEnabled: () => gate,
     onScreenScore,
     onScoreChange: (old, first, confirmed, score, observation) => { cues.push([old, first, confirmed, score]); observations.push(observation); return onCue?.(); },
@@ -424,6 +425,29 @@ test('speech-covered polls preserve the two-frame score check and rest when the 
  await h.sample('HAL 0-1 MAR 12:30');assert.equal(h.delay(),12_000);
  assert.equal(h.cues.length,1);
  await h.sample('');assert.equal(h.delay(),20_000);
+});
+
+test('while the score watch follows the ribbon, healthy speech does not rest the samples',async()=>{
+ let watching=true;
+ const watched=producer({relaxedPolling:()=>true,ribbonWatch:()=>watching}),ordinary=producer();
+ for(const frame of ['HAL 0-0 MAR 12:00','HAL 0-0 MAR 12:10','HAL 0-0 MAR 12:20','','']){
+  await watched.sample(frame);await ordinary.sample(frame);
+  assert.equal(watched.delay(),ordinary.delay(),frame||'an unread board');
+  assert(watched.delay()<=10_000);
+ }
+ watching=false;
+ await watched.sample('');assert.equal(watched.delay(),20_000,'without the watch the rest returns');
+});
+
+test('football polling counts OCR work once and gives a slow laptop time between reads', async () => {
+ const h=producer({relaxedPolling:()=>true,ribbonWatch:()=>true});
+ await h.sample('HAL 0-0 MAR 12:00',{ocrMs:1_500});
+ assert.equal(h.delay(),4_500,'six seconds from the start of the previous frame');
+ await h.sample('HAL 0-0 MAR 12:10',{ocrMs:3_000});
+ assert.equal(h.delay(),7_000,'ten seconds from the start of the previous frame');
+ await h.sample('',{ocrMs:9_000});
+ assert.equal(h.delay(),7_000,'a slow read still leaves idle time for streaming');
+ h.reader.enable(false);
 });
 
 test('a plausible first change earns one faster confirmation sample', async () => {

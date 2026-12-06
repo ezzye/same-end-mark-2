@@ -23,6 +23,8 @@ The host sets the football context through the existing programme message in roo
 | Standalone programme photos | Scheduled and brought forward by crowd cues | Goal or score-change cue, at least two minutes apart |
 | Highlight images and sound | Produced from clips | Produced from the selected clips |
 
+On 6 December a replay with commentary and scoreboard reading showed that two chances and an earlier goal could exhaust that allowance before the next goal. A newly voted one-goal score advance now uses a standard slot when one is available. If the standard slots are spent, the vote can still select footage. Across both paths the number of score-watch reservations is bounded by the configured clip limit per window (three in fifteen minutes with the shipped settings). A previously covered goal does not need a second clip. Other ordinary and spoken cues retain their existing allowance.
+
 Crowd sound can speed up the Editor and support the fused goal detector. The Editor needs supporting words to select an automatic football clip. A penalty award, sending-off or final whistle alone does not select one.
 
 While the picture is starting or refilling, the viewer defers new background downloads of football or other feed media. Cached media and deliberate requests remain available. Verified live and feed media still travel over peer links. The existing room retention and keeper options apply to the smaller set of posts.

@@ -58,6 +58,22 @@ test('on the football page such a line asks for a clip as a chance, and only the
   assert.equal(momentSpeechHint(red.text, true, red), 'red card', 'a decision still comes first');
 });
 
+test('substitution and elapsed-time commentary can surround a live football action', () => {
+  for (const [text, expected] of [
+    ["It's been 14 minutes since the red card. The double substitution is ready.", undefined],
+    ['Just over ten minutes left and White is coming off.', undefined],
+    ['The substitution board is up. Their striker, who has scored their only goal, is coming off.', undefined],
+    ['Just over ten minutes left. The substitute fires just over!', 'chance'],
+    ['Since the red card, the referee awards a penalty.', 'penalty'],
+    ['A second yellow and Brown is sent off. The manager makes a change.', 'red card'],
+    ['The substitute has just scored!', 'goal'],
+    ['Their substitute is on, and what a great save by the keeper!', 'chance'],
+  ]) {
+    assert.equal(momentSpeechHint(text, true, line(text)), expected, text);
+    if (!expected) assert.equal(isFootballMomentCue(text), false, text);
+  }
+});
+
 test('what the Editor may post is unchanged: these lines are not key-moment evidence', () => {
   for (const text of ['What a save that is from Halloran.', 'Side netting from Marwick.']) {
     assert.equal(isFootballMomentCue(text), false, text);

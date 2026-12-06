@@ -400,6 +400,9 @@ export function createScreenReading(deps:{grab:(hint?:ScoreRibbonHint)=>Promise<
  /** True while the score watch has seen a new score and wants the next samples soon. */
  ribbonVotePending?:()=>boolean;
  awaitingProgrammeConfirmation?:()=>boolean;relaxedPolling?:()=>boolean;
+ /** The score watch is following the ribbon. Its clip must be asked for while the footage is held, so samples are not rested. */
+ ribbonWatch?:()=>boolean;
+ onScoreCueReset?:()=>void;
  setTimer?:(run:()=>void,ms:number)=>unknown;clearTimer?:(timer:unknown)=>void}) {
  const now=deps.now??(()=>performance.now()),interval=Math.max(10000,deps.intervalMs??10000),setTimer=deps.setTimer??((run,ms)=>setTimeout(run,ms)),clearTimer=deps.clearTimer??(timer=>clearTimeout(timer as ReturnType<typeof setTimeout>));
  let generation=0,engine:ScreenReadingEngine|undefined,timer:unknown,candidate:ScreenReading['score'];
@@ -412,6 +415,7 @@ export function createScreenReading(deps:{grab:(hint?:ScoreRibbonHint)=>Promise<
   scoreCueRevision++;
   lastFootballBoardMs = -Infinity;
   scoreChange?.resetStreak();
+  deps.onScoreCueReset?.();
  }
  function scoreCueEnabled(){
   try{return !!scoreChange && deps.scoreCueEnabled?.()===true}
@@ -506,7 +510,7 @@ export function createScreenReading(deps:{grab:(hint?:ScoreRibbonHint)=>Promise<
     const {reading:parsed,round,edge,roundEdge:sampleRoundEdge,layout,hint}=decision;
     if(run!==generation)return;
     if(!isCurrent())throw Error('Scoreboard capture changed');
-    if(deps.onRibbons&&capturedByMonoMs-grabbed<=1_000){try{deps.onRibbons(grabbed,decision.ribbons??[])}catch{/* Optional consumer. */}}
+    if(deps.onRibbons&&cueRevision===scoreCueRevision&&capturedByMonoMs-grabbed<=1_000){try{deps.onRibbons(grabbed,decision.ribbons??[])}catch{/* Optional consumer. */}}
     clockVisible=!!(parsed?.score && parsed.clock && decision.scoreCueLayout);
     state.metrics.reads++;
     state.metrics.lastReadMs=Math.round(now()-started);state.metrics.totalReadMs+=state.metrics.lastReadMs;
@@ -568,9 +572,15 @@ export function createScreenReading(deps:{grab:(hint?:ScoreRibbonHint)=>Promise<
   let votePending=false;
   try{votePending=deps.ribbonVotePending?.()===true}catch{/* Optional consumer. */}
   if(votePending)nextDelay=Math.min(nextDelay,3_000);
-  if(deps.relaxedPolling?.() && !scoreChange?.awaitingConfirmation() && !votePending){
-   // A readable match clock needs a second sample within the 16s validation
-   // window. Longer rests suit unseen boards, where there is nothing to track.
+  let watching=false;
+  try{watching=deps.ribbonWatch?.()===true}catch{/* Optional consumer. */}
+  if(watching){
+   // The vote is timed from the grabbed frames. Count OCR time towards the sample interval,
+   // with idle time between reads even when a slow laptop overruns the interval.
+   const workMs=Math.max(0,now()-grabbed);
+   nextDelay=Math.max(1_000,workMs-2_000,nextDelay-workMs);
+  }else if(deps.relaxedPolling?.() && !scoreChange?.awaitingConfirmation() && !votePending){
+   // A readable match clock needs a second sample within the 16s validation window.
    nextDelay=Math.max(nextDelay,clockVisible?12_000:20_000);
   }
   deps.changed();timer=setTimer(()=>{void read(run)},nextDelay);

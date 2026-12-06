@@ -1084,3 +1084,17 @@ test('a signed civic clip suppresses queued sound from its retained context only
   assert.equal(h.publications.length,2,'a later sound cue outside the clip still gets a selection');
  }finally{release?.();h.controller.stop()}
 });
+
+test('a scoring call settled late is cut for as long as the footage is held: 38 seconds, or 68 with Editor context',async()=>{
+ const call=async(options,callMs)=>{
+  const h=harness({pacing:HIGHLIGHT_PACING,fusedGoals:()=>true,...options});
+  h.controller.start();await tick();await h.fragments(1,40);h.setTime(80_000);
+  const asked=h.controller.observeScoringCall(callMs,{startMs:callMs-10_000,endMs:callMs+12_000});
+  h.controller.stop();
+  return asked;
+ };
+ assert.equal(await call({},45_000),true,'35 seconds old');
+ assert.equal(await call({},36_000),false,'44 seconds old: the ordinary minute no longer holds the approach');
+ assert.equal(await call({retainEditorContext:()=>true},36_000),true,'44 seconds old, with the longer footage kept for the Editor');
+ assert.equal(await call({retainEditorContext:()=>true},10_000),false,'70 seconds old');
+});

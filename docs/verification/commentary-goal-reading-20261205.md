@@ -176,6 +176,38 @@ The side search was tried only on made-up frames: the Chelsea v Liverpool ribbon
 
 Nothing was posted or clipped in these runs: they show what the watch would ask for, not a clip made.
 
+## Correction, 6 December evening: the score watch missed goals in live use
+
+The owner ran the release on a live match. At 1-1 neither goal had been clipped.
+
+The whole-loop runs above were wrong in one respect that mattered. The simulated clock did not move while a frame was read, and the loop was never told that speech was healthy. In the app a read takes time, and healthy speech rests the samples for 12 or 20 seconds (`relaxedPolling`). Hosted transcription was switched on by default in the same release, so the rest applied for the whole match. The clip path refuses a call older than 38 seconds.
+
+Run again around each of the eight goals with a read taking 1.5 seconds of simulated time and the rest applied, as released:
+
+| | Changes reported | Clip asked for in time, with the goal in it |
+|---|---|---|
+| As released | 8 of 8 | 2 of 8 |
+| Samples not rested while the watch runs | 8 of 8 | 7 of 8 |
+| The same, and the reach extended while Editor context is kept | 8 of 8 | 8 of 8 |
+| The same, with reads taking 3 seconds | 8 of 8 | 5 of 8 with the ordinary minute; 7 of 8 with Editor context |
+
+"Seven of the eight goals would be asked for inside the 38 seconds" above should read two of eight for the release as it shipped.
+
+Two changes:
+
+- `createScreenReading` takes `ribbonWatch`. While the score watch follows the ribbon, healthy speech no longer rests the samples.
+- `observeGoalCut` accepts a call as old as the footage held allows: 38 seconds with the ordinary minute, 68 while the longer footage is kept for the Editor.
+
+Not known: whether this is the whole reason for the live miss. The broadcast's scoreboard has not been seen. A dark scoreboard, or one the ribbon finder does not locate, would also give no clip, and nothing in the app says so to the host. The substitution clips came from another path and were not looked into here.
+
+### PR review on 6 December
+
+The original PR's 90-second test forced the Editor retention flag on. In the released app that flag required a non-football programme. The reviewed change enables the longer buffer directly for the football score watch, checks retained fragments before accepting a late call, and counts the time spent on OCR towards the next poll. The clip size and local memory limits still apply. A production-duration regression test follows a late call through clip publication and checks the interval in the result.
+
+The archived Spain–England commentary also contained a reference to time elapsed since a red card, immediately before a substitution. The former speech rules treated the reference as a new sending-off. The revised rules distinguish earlier decisions, departing players' scoring records and time remaining from new action in the same transcript. A football substitution alone is excluded from the hosted selection prompt. The cause of the two goals missed on the host's separate live broadcast has not been established.
+
+With the scoreboard, cached hosted commentary and crowd evidence offered together, the standard three-clip budget also excluded an independently voted score advance in each match. The continuous full-recording replay used the production polling, clip selection and publication budgets with simulated 2-second encoded fragments. A goal counted only if a goal-cued clip contained the reference ball-in timestamp. On the same two recordings #569 covered 6 of 8 with 1.5-second scoreboard reads and 5 of 8 with 3-second reads. With bounded admission for voted goals the reviewed code covered 8 of 8 at both speeds. Actual live behaviour depends on scoreboard readability, capture, device load and available retained media.
+
 ## What was tried and set aside
 
 - A single linear weighting of the families: 35% of goals at one other report a match in the three-fold check.
