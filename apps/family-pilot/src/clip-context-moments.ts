@@ -7,7 +7,7 @@ import {remuxClipWindow} from './clip-window-source';
 import {sourceWindowContains,type SourceInterval} from './clip-window-coverage';
 import {roundElapsed, type RoundClock} from './clip-clock';
 import {MOMENT_DRAFT_MS, ROUTINE_PACING, createClipPublicationBudget} from './clip-policy';
-import {momentSpeechHint,type SpeechHint} from './moment-speech-hint';
+import {momentSpeechHint,type SpeechHint,type SpokenLine} from './moment-speech-hint';
 import {clipSceneCaption, clipScoreChangeCaption, SCORE_CHANGE_CAPTION, SCORE_CHANGE_NOTE_MARKER, validClipScoreTransition, type ClipScoreTransition} from './clip-presentation';
 import {ownCaptureTracks} from './capture-lifetime';
 import type {MediaInput, Publisher} from './contracts';
@@ -53,7 +53,7 @@ type Session = {
   sourceNote:string; abort:AbortController; childAbort:AbortController; master?:MediaStream; releaseMaster?:()=>void;
   child?:MediaStream; releaseChild?:()=>void; publisher?:Publisher; publisherOperation?:Promise<void>;
   listeners:Array<()=>void>; captureEarliest?:number; source?:RoundClock; earliest?:number; clock?:CaptureMediaClock;
-  ring:MediaInput[]; cues:Cue[]; ids:Map<string,number>; adjacentScore:ReturnType<typeof createAdjacentScoreCue>; timer?:ReturnType<typeof setTimeout>;
+  ring:MediaInput[]; cues:Cue[]; ids:Map<string,number>; adjacentScore:ReturnType<typeof createAdjacentScoreCue>; lastLine?:SpokenLine; timer?:ReturnType<typeof setTimeout>;
   queue:Job[]; pendingEvent?:{value:TranscriptEvent;current:()=>boolean;major:boolean;key:string;received:RoundClock}; pinned?:Job; output?:MediaInput[]; workOperation?:Promise<void>; baselineDone:boolean; lastSelection:RoundClock;
   recording?:CaptureRecording; audioTap?:ExperimentalAudioRemux; recordingRetired?:boolean; suspended?:boolean; suspendOperation?:Promise<void>;
   shared:Array<{cue?:SourceInterval; source:SourceInterval; scoreboard?:boolean; scene?:boolean; editor?:boolean}>;
@@ -715,7 +715,8 @@ export function createClipContextMoments(deps:Dependencies) {
     const offset=Math.max(0,now().mono-r.source.mono);if(entry.endMs>offset+1000||offset-entry.endMs>30000||r.ids.has(entry.id)){r.adjacentScore.reset();return;}
     r.ids.set(entry.id,offset);while(r.ids.size>256)r.ids.delete(r.ids.keys().next().value!);
     if(deps.spokenCues?.()===false){r.adjacentScore.reset();return}
-    const individual=momentSpeechHint(entry.text,deps.chanceCues?.()===true);
+    const individual=momentSpeechHint(entry.text,deps.chanceCues?.()===true,entry,r.lastLine);
+    r.lastLine={startMs:entry.startMs,endMs:entry.endMs,text:entry.text};
     // A penalty, a red card and the final whistle are moments in their own right. On the sparse football page a
     // clear chance is one too (ADR-130); a goal comes from the event detector or the scoreboard.
     const suppressed=r.adjacentScore.suppressIndividual(entry,offset);

@@ -1,6 +1,6 @@
 import {createAdjacentScoreCue} from './adjacent-score-cue';
 import {MOMENT_DRAFT_MS,ROUTINE_PACING,createClipPublicationBudget,type ClipPacing,type ClipPublicationBudget} from './clip-policy';
-import {momentSpeechHint,type SpeechHint} from './moment-speech-hint';
+import {momentSpeechHint,type SpeechHint,type SpokenLine} from './moment-speech-hint';
 import type { MediaInput, Publisher, PublisherOptions } from "./contracts";
 import { CLIP_MAX_BYTES, CLIP_MAX_OBJECTS } from "./clip-contract";
 import { ownCaptureTracks, selectCaptureTracks } from "./capture-lifetime";
@@ -74,6 +74,7 @@ type Run = {
   firstQueued: boolean;
   ids: Map<string, number>;
   adjacentScore: ReturnType<typeof createAdjacentScoreCue>;
+  lastLine?: SpokenLine;
 };
 const MIB = 1024 * 1024,
   MAX_LOCAL = 6 * MIB,
@@ -472,7 +473,8 @@ export function createClipMoments(deps: Dependencies) {
     r.ids.set(entry.id, offset);
     while (r.ids.size > 256) r.ids.delete(r.ids.keys().next().value!);
     if (deps.spokenCues?.() === false) { r.adjacentScore.reset(); return; }
-    const individual:SpeechHint|undefined = momentSpeechHint(entry.text,deps.chanceCues?.()===true);
+    const individual:SpeechHint|undefined = momentSpeechHint(entry.text,deps.chanceCues?.()===true,entry,r.lastLine);
+    r.lastLine={startMs:entry.startMs,endMs:entry.endMs,text:entry.text};
     const suppressed = r.adjacentScore.suppressIndividual(entry, offset);
     const combined = r.adjacentScore.observe(entry, offset, !!individual);
     if (suppressed && (!individual || individual === "score" || individual === "goal")) return;

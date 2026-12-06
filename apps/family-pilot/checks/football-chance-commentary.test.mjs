@@ -1,0 +1,73 @@
+// Saves and near misses called in live commentary ask for footage (football-chance-commentary.mjs, ADR-131).
+// Every line here is invented for the check.
+import {build} from 'esbuild';
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {footballChanceCommentary} from '../football-chance-commentary.mjs';
+
+const {outputFiles} = await build({entryPoints: ['src/moment-speech-hint.ts'], bundle: true, format: 'esm', platform: 'node', write: false});
+const {momentSpeechHint, footballSaveOrNearMiss, isFootballMomentCue, isFootballChanceCue} = await import('data:text/javascript;base64,' + Buffer.from(outputFiles[0].contents).toString('base64'));
+const line = (text, startMs = 60_000, endMs = startMs + 5_000) => ({text, startMs, endMs});
+
+test('a save called in live play is a save, in the common ways of saying it', () => {
+  for (const text of [
+    'What a save that is from Halloran.',
+    'Brilliant save from the keeper, down low to his left.',
+    'Marwick shoots, saved by Halloran.',
+    'Marwick shoots, save by Halloran.',
+    'Tipped over the bar by the goalkeeper.',
+    'And it is held on to by Halloran.',
+    'It took a deflection and that made it straight forward for Halloran.',
+  ]) assert.equal(footballSaveOrNearMiss(line(text)), 'save', text);
+});
+
+test('a shot that stays out without the keeper is a near miss', () => {
+  for (const text of [
+    'Marwick hits the post!',
+    'The header goes just wide.',
+    'Side netting from Marwick.',
+    'The volley flies inches over the bar.',
+  ]) assert.equal(footballSaveOrNearMiss(line(text)), 'near miss', text);
+});
+
+test('talk about a save that is not happening now asks for nothing', () => {
+  for (const text of [
+    'He has not had to make a save all afternoon.',
+    'On the replay you can see it was a great save.',
+    'Last season he made a brilliant save in this fixture.',
+    'They will save money on the post-match travel.',
+    'The wide players have been just over the halfway line all half.',
+    'A long ball forward, and the keeper collects the cross.',
+    'Marwick passes back to Dorrell in midfield.',
+  ]) assert.equal(footballSaveOrNearMiss(line(text)), undefined, text);
+});
+
+test('a shot in one line and the stop in the next are read together, but only when they run on', () => {
+  const shot = line('Marwick lines up the shot from distance', 60_000, 64_000);
+  assert.equal(footballSaveOrNearMiss(line('gathers it comfortably.', 64_500, 66_000)), undefined, 'the stop alone names no shot');
+  assert.equal(footballSaveOrNearMiss(line('gathers it comfortably.', 64_500, 66_000), shot), 'save');
+  assert.equal(footballSaveOrNearMiss(line('gathers it comfortably.', 90_000, 92_000), shot), undefined, 'half a minute later is another passage');
+});
+
+test('on the football page such a line asks for a clip as a chance, and only there', () => {
+  const save = line('What a save that is from Halloran.');
+  assert.equal(momentSpeechHint(save.text, true, save), 'chance');
+  assert.equal(momentSpeechHint(save.text, true), undefined, 'without its timing the earlier rule stands');
+  assert.equal(momentSpeechHint(save.text, false, save), undefined, 'not outside the football page');
+  const red = line('That is a red card for Marwick. What a save from Halloran.');
+  assert.equal(momentSpeechHint(red.text, true, red), 'red card', 'a decision still comes first');
+});
+
+test('what the Editor may post is unchanged: these lines are not key-moment evidence', () => {
+  for (const text of ['What a save that is from Halloran.', 'Side netting from Marwick.']) {
+    assert.equal(isFootballMomentCue(text), false, text);
+    assert.equal(isFootballChanceCue(text), false, text);
+  }
+});
+
+test('the reading keeps what triggered it and when in the line it fell', () => {
+  const read = footballChanceCommentary({start: 100, end: 110, body: 'A long spell of passing and then Marwick shoots, saved by Halloran.'});
+  assert.equal(read.outcome, 'save');
+  assert.match(read.trigger, /saved by/i);
+  assert.ok(read.time > 100 && read.time < 110);
+});

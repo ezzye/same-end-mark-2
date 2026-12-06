@@ -166,3 +166,5 @@ These decisions are proposed for Mark 2. “Accepted baseline” means the docum
 - [ADR-129: A chat panel in the room: the conversation and the message box together](129-chat-panel.md)
 - [ADR-130: The page keeps the moments, and the room can talk: no routine clips or pictures, writing for key moments and summaries, and a voice call](130-the-moments-and-a-call.md)
 - [ADR-131: A goal is heard in the shape of the commentary, measured on real matches: a provisional and a confirmed reading of the transcript, switched off](131-commentary-goal-reading.md)
+- [ADR-132: Saves and near misses are clipped from the commentary, with the rules MOTD developed](132-save-and-near-miss-cues.md)
+- [ADR-133: Programme sound may go to OpenAI for transcription, with the device's recogniser as the fallback: owner decision recorded, not built](133-openai-transcription.md)
