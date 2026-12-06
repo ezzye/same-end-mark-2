@@ -474,7 +474,7 @@ export function createProgrammeEventFusion(options:{
         if(cue && !texts.some(t=>t.words===cue.words && t.startMs===cue.startMs)){
           texts.push(cue);texts.sort((a,b)=>a.startMs-b.startMs);texts=texts.slice(-320);
           // Advertising and replays are left out of the reading, as they are above.
-          if(options.goalTension && cue.ad<2 && !cue.replay)tension.observe({startMs:cue.startMs,endMs:cue.endMs,text:cue.text});
+          if(football && options.goalTension?.() && cue.ad<2 && !cue.replay)tension.observe({startMs:cue.startMs,endMs:cue.endMs,text:cue.text});
         }
       }
     },
@@ -488,7 +488,7 @@ export function createProgrammeEventFusion(options:{
       scoringHighlights=scoringHighlights.filter(at=>at>=nowMs-ANALYSIS_MS);
       processAds();
       if(football)processGoals();
-      if(football&&options.goalTension)tension.advance(nowMs);
+      if(football&&options.goalTension?.())tension.advance(nowMs);
     },
     resetFootball(on:boolean) {
       if(on===football)return;

@@ -460,6 +460,11 @@ export function createClipMoments(deps: Dependencies) {
       fail(r, error);
     });
   }
+  function clearTranscriptContext(r: Run | undefined) {
+    if (!r) return;
+    r.adjacentScore.reset();
+    r.lastLine = undefined;
+  }
   function observeTranscript(entry: MomentTranscript) {
     const r = run;
     if (
@@ -467,14 +472,15 @@ export function createClipMoments(deps: Dependencies) {
       entry.id.length > 128 || typeof entry.text !== "string" || entry.text.length > 500 ||
       !Number.isFinite(entry.startMs) || !Number.isFinite(entry.endMs) || entry.startMs < 0 ||
       entry.endMs <= entry.startMs
-    ) { r?.adjacentScore.reset(); return; }
+    ) { clearTranscriptContext(r); return; }
     const offset = Math.max(0, now().mono - r.source.mono);
-    if (entry.endMs > offset + 1000 || offset - entry.endMs > 30000 || r.ids.has(entry.id)) { r.adjacentScore.reset(); return; }
+    if (entry.endMs > offset + 1000 || offset - entry.endMs > 30000 || r.ids.has(entry.id)) { clearTranscriptContext(r); return; }
     r.ids.set(entry.id, offset);
     while (r.ids.size > 256) r.ids.delete(r.ids.keys().next().value!);
-    if (deps.spokenCues?.() === false) { r.adjacentScore.reset(); return; }
-    const individual:SpeechHint|undefined = momentSpeechHint(entry.text,deps.chanceCues?.()===true,entry,r.lastLine);
-    r.lastLine={startMs:entry.startMs,endMs:entry.endMs,text:entry.text};
+    if (deps.spokenCues?.() === false) { clearTranscriptContext(r); return; }
+    const chanceCues = deps.chanceCues?.() === true;
+    const individual:SpeechHint|undefined = momentSpeechHint(entry.text,chanceCues,entry,r.lastLine);
+    r.lastLine = chanceCues ? {startMs:entry.startMs,endMs:entry.endMs,text:entry.text} : undefined;
     const suppressed = r.adjacentScore.suppressIndividual(entry, offset);
     const combined = r.adjacentScore.observe(entry, offset, !!individual);
     if (suppressed && (!individual || individual === "score" || individual === "goal")) return;
@@ -522,7 +528,7 @@ export function createClipMoments(deps: Dependencies) {
       const offset=Math.max(0,now().mono-r.source.mono);if(endMs>offset+1000||offset-endMs>30000)return false;
       selectInterval(r,{startMs,endMs},'excitement',offset);return true;
     },
-    resetTranscriptContext(){run?.adjacentScore.reset()},
+    resetTranscriptContext(){clearTranscriptContext(run)},
     stats() {
       const r = run;
       return {

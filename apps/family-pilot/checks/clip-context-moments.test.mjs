@@ -231,6 +231,44 @@ test('transcript reset clears the previous entry in continuous and active fallba
   assert(!h.publications.some(p=>p[4]?.hint==='score'||String(p[0]).includes('audio hint: score')),String(fallback));h.controller.stop();
  }
 });
+test('a save can pair with a shot only before a transcript reset, in either recording mode', async()=>{
+  for(const fallback of [false,true]){
+    for(const reset of [false,true]){
+      let rejectExport;
+      const h=harness({
+        chanceCues:()=>true,
+        ...(fallback?{remux:()=>new Promise((_,reject)=>{rejectExport=reject}),fallbackMedia:true}:{}),
+      });
+      try{
+        h.controller.start();
+        await tick();
+        await h.fragments(1,5);
+        if(fallback){
+          rejectExport(Error('unsupported'));
+          await tick();
+          await tick();
+          assert.equal(h.calls.length,2,'a fallback publisher is active');
+        }else{
+          await h.fragments(6,7);
+        }
+        h.setTime(14_000);
+        h.controller.observeTranscript({id:'shot',startMs:11_000,endMs:12_000,text:'Marwick lines up the shot from distance'});
+        if(reset)h.controller.resetTranscriptContext();
+        h.controller.observeTranscript({id:'save',startMs:12_500,endMs:14_000,text:'gathers it comfortably.'});
+        if(fallback){
+          h.setTime(20_000);
+          h.controller.wake();
+          await tick();
+          await tick();
+        }else{
+          await h.fragments(8,16);
+        }
+        assert.equal(h.publications.some(p=>p[4]?.hint==='chance'||p[0].includes('audio hint: chance')), !reset,
+          (fallback?'fallback recording':'continuous recording')+(reset?' after a reset':' in the same transcript'));
+      }finally{h.controller.stop()}
+    }
+  }
+});
 test('historical ASR qualifier split cannot select an individual score cue',async()=>{const h=harness();h.controller.start();await tick();await h.fragments(1,25);h.setTime(51000);h.controller.observeTranscript({id:'history-a',startMs:48176,endMs:50176,text:'earlier, the commentator said, "Go'});await h.fragments(26,27);h.setTime(55000);h.controller.observeTranscript({id:'history-b',startMs:50176,endMs:54096,text:'Also Green United, Green United now led by two goals to one.'});await h.fragments(28,36);await tick();assert(!h.publications.some(p=>p[4]?.hint==='score'));h.controller.stop()});
 test('three adjacent historical fragments cannot manufacture a score hint',async()=>{const h=harness();h.controller.start();await tick();await h.fragments(1,25);h.setTime(51000);h.controller.observeTranscript({id:'a',startMs:48176,endMs:50176,text:'earlier, the commentator said, "Go'});h.controller.observeTranscript({id:'b',startMs:50176,endMs:51176,text:'the commentator continued'});await h.fragments(26,27);h.setTime(55000);h.controller.observeTranscript({id:'c',startMs:51176,endMs:54096,text:'Green United now led by two goals to one.'});await h.fragments(28,36);await tick();assert(!h.publications.some(p=>p[4]?.hint==='score'));h.controller.stop()});
 test('explicit replay remains an eligible goal hint after unfinished history context',async()=>{const h=harness();h.controller.start();await tick();await h.fragments(1,8);h.controller.observeTranscript({id:'history',startMs:12000,endMs:13000,text:'Earlier the commentator said "Go'});h.controller.observeTranscript({id:'replay',startMs:13000,endMs:14000,text:'Replay of the goal for Green!'});await h.fragments(9,15);await tick();assert(h.publications.some(p=>p[4]?.hint==='goal'));h.controller.stop()});
