@@ -40,6 +40,19 @@ The Editor does not yet use `confirmed` or `overturned`. Marking a post "Updated
 
 The owner supplied a private recording of Spain v England with five marked goals. With a `tiny.en` recogniser in ten-second windows the spoken cue in use found none, the fused goal in use found two, and the new provisional reading found three, with ten other reports in 2 h 47 min that included the studio programmes. Together the two paths found four. The sound cue opened 267 surges, about 1.6 a minute. The [evidence page](../verification/commentary-goal-reading-20261205.md) has the table. This is one match: it does not settle the reasons above, and nothing was tuned on it.
 
+## The score watch, 6 December
+
+The host is not always there to press a button, and on the second recording the scoreboard reader read nothing: its ribbon has no dash between the totals, and the reader's checks for showing a score (a dash, a clock in a box beside it, four clocked samples in a row) are stricter than a clip needs.
+
+Decision: a second, looser use of the same located ribbon, for footage only.
+
+- `src/score-strip.ts` also reads a ribbon whose totals are separated by space alone. Such a reading never reaches the display or the score-change cue unless a boxed programme clock sits beside it.
+- `readScreenReadingFrame` returns what every located ribbon read (`ribbons`), whether or not the frame passed the display checks. The left and right of the picture between the bands are searched too, and read when the bands give nothing.
+- `src/score-watch.ts` settles a score by vote across samples and reports a rise of one. The app turns that into `moments.observeScoringCall`, the same footage-only path as a spoken call: no score is posted, no goal is reported, and the existing reader's checks are unchanged.
+- `highlights.scoreWatch` is on unless the config says false. It runs only with the football profile and with "Read the scoreboard or round number on this device" ticked, which is the default.
+
+It is on by default, unlike the commentary reading, because on both recordings it reported every change and nothing else (8 of 8, none false, none withdrawn), and a wrong report costs one unneeded clip.
+
 ## Checks
 
 - `checks/football-goal-tension.test.mjs`, on passages written for the check: the families; spoken scorelines; ordinary play reports nothing; a goal is called within about half a minute and confirmed; a save is not confirmed; a goal ruled out is overturned; two goals are two calls; the live reading equals scoring the finished transcript; late, repeated and malformed lines; memory over a long programme; in the fusion it asks for one clip only when switched on and never reports a goal; the setting is off unless the config says true.
@@ -47,6 +60,9 @@ The owner supplied a private recording of Spain v England with five marked goals
 - `checks/highlights.test.mjs`: the settings now carry `goalTension: false` and `crowdBed: false`.
 - TypeScript and the build pass. The Node suite in a Linux workspace: 5,908 tests. The failures are in files that fail the same way on unchanged `main` there (the pinned transcription model is absent, and load-dependent timeouts): run alone, four fail with and without this change.
 
+- `checks/score-watch.test.mjs`, on invented fixtures: a rise of one is reported once with the samples either side; unread samples and a stray misreading; each goal of a match; one or two readings are not enough; a jump of two, a lower score and another fixture; a later replay; a change never seen again is withdrawn; labels by vote; two ribbons that disagree; old readings, bad input and a failing listener; the unpunctuated ribbon; the setting; where the clip is placed. `checks/score-change-detector.test.mjs` now expects the `ribbons` field on a frame that shows nothing.
+- With the score watch: TypeScript and the build pass; the Node suite in the Linux workspace ran 5,876 tests, 5,858 passing. None of the failures is in a scoreboard file; the four that fail when run alone fail the same way without this change, and the rest are sixty-second timeouts under load.
+
 ## Not verified
 
-Nothing here ran in a browser, on the Mac or on a phone. No provider call was made. No clip was cut by the new path outside the fusion check. Mac release qualification (AGENTS.md) has not been run. [Evidence and how to repeat it](../verification/commentary-goal-reading-20261205.md).
+The score watch has not run in the app against a live capture, and no clip has been cut by it. The side search has not seen a real scoreboard at a side. Nothing else here ran in a browser, on the Mac or on a phone. No provider call was made. No clip was cut by the new path outside the fusion check. Mac release qualification (AGENTS.md) has not been run. [Evidence and how to repeat it](../verification/commentary-goal-reading-20261205.md).

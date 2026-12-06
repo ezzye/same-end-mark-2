@@ -63,6 +63,7 @@ import {createScoreHighlightDelivery, SCORE_HIGHLIGHT_LIFETIME_MS} from './score
 import type {ScoreChangeReading, ScreenScoreObservation} from './score-change-detector';
 import {createProgrammeEventFusion,type ProgrammeEvent,type ProgrammeEventInput} from './programme-event-fusion';
 import {createDramaScreen} from './drama-screen';
+import {createScoreWatch,scoreWatchCall,type ScoreWatchChange} from './score-watch';
 import {createScreenReading,currentScreenGraphic,screenReadingText,appendScreenReadingDraft,cropScreenReadingFrame,type ScoreRibbonHint,type ScreenReadingEngine} from './screen-reading';
 import {OCR_RUNTIME} from '../ocr-assets.mjs';
 import type {CommentaryEntry} from './commentary-room';
@@ -2418,7 +2419,24 @@ const dramaScreen=createDramaScreen({
  },
  status:text=>{const status=$('screen-reading-status');if(scenePictureProfile()&&status)status.textContent=text},
 });
+// The score watch (ADR-131) votes across samples of the located ribbon and asks for footage when the score goes up
+// by one. It never posts a score: that stays with the checks of the reader above.
+const scoreWatchOn=()=>highlights.scoreWatch!==false&&footballMoments()&&scoreCueEnabled();
+let scoreWatchTrack:unknown;
+const scoreWatch=createScoreWatch({onChange:scoreWatchHighlight});
+function scoreWatchHighlight(change:ScoreWatchChange){
+ const capture=hostProgrammeEvents;
+ if(!capture||!programmeEventsCurrent(capture)||!scoreWatchOn()||!matchCurrent())return;
+ const call=scoreWatchCall(change);
+ if(!call||call.callMs<capture.startedAt||coveredByScoreClip(capture.scoreClips,call.callMs))return;
+ moments.observeScoringCall(call.callMs,{startMs:Math.max(capture.startedAt,call.startMs),endMs:call.endMs});
+}
 const screenReading=createScreenReading({
+ onRibbons(atMonoMs,ribbons){
+  if(scoreWatchTrack!==screenReadingTrack){scoreWatchTrack=screenReadingTrack;scoreWatch.reset()}
+  if(scoreWatchOn())scoreWatch.observe(atMonoMs,ribbons);else scoreWatch.reset();
+ },
+ ribbonVotePending:()=>scoreWatchOn()&&scoreWatch.pending(),
  grab:grabScoreboardStrip,captureIdentity:()=>screenReadingTrack,relaxedPolling:()=>visualReadingPolicy.relaxed(footballEventProfile(),localSpeechCoversProgramme(),visualScorePending()),scoreCueEnabled,onScreenScore:registerScreenScore,onScoreChange:selectScoreHighlight,
  onProgrammeFrame(atMonoMs,decision){
   const capture=hostProgrammeEvents;

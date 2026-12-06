@@ -142,7 +142,39 @@ On Chelsea v Liverpool the reader found the ribbon in every frame looked at and 
 - After the ribbon is cleaned to black and white the small lettering was misread (`LIV` as `LW`, `0` as `O`), in one case at a confidence the reader accepts. The uncleaned ribbon read correctly at a confidence it does not accept.
 - The clock beside the ribbon was not taken as a clock: its thin digits fall outside the gap the search allows, and when the search was widened the colon was not read.
 
-A trial that accepted an unpunctuated ribbon only beside a programme clock still read nothing, for the second and third reasons, and was not kept. The reader looks in the top and bottom 28% of the picture, across the full width; a scoreboard half-way up a side is outside it. In the app the reader runs only when the host ticks "Read the scoreboard or round number on this device". The live capture may be larger than these recordings, which would help small lettering; that was not measured.
+A trial that accepted an unpunctuated ribbon only beside a programme clock still read nothing, for the second and third reasons, and was not kept. The reader looks in the top and bottom 28% of the picture, across the full width; a scoreboard half-way up a side is outside it. In the app the reader runs unless the host unticks "Read the scoreboard or round number on this device"; the box is ticked when the page opens. (An earlier version of this note said the host had to tick it. That was wrong.) The live capture may be larger than these recordings, which would help small lettering; that was not measured.
+
+## The score watch on the two recordings
+
+6 December. Three changes, then the same frames again. This time the whole loop ran (`createScreenReading` with its own timing, on a simulated clock, taking the first saved frame at or after each time it asked to look), with `src/score-watch.ts` attached as the app attaches it. Frames: one every 30 seconds, and one every 10 seconds from a minute before each goal to a minute and a half after.
+
+1. A ribbon with nothing between its totals (`CHE 1 0 LIV`) is read: letters, one digit, one digit, letters, with a letter O between the names taken as a zero. It is accepted when the uncleaned ribbon reads the same, and only passed to the score watch; the reader's own display still needs a programme clock in a box beside it. `parseScoreStrip` still requires a dash.
+2. The score watch takes what the located ribbon reads at each sample and settles a score by vote: three of the last five readings, within ninety seconds. Team labels are the pair most samples read, and a near miss (`LI` for `LIV`) counts for the fixture. It reports a rise of exactly one, once, never a score at or below the most it has settled. While a new score has votes but not enough, the reader looks again within three seconds.
+3. The left and right 30% of the picture between the two bands are searched for a ribbon in three overlapping tiles each. They are read only when neither band gave a score.
+
+| Recording | Samples | Samples with a ribbon read | Changes the old strict chain cued | Changes the score watch reported | False or withdrawn |
+|---|---|---|---|---|---|
+| Chelsea v Liverpool | 277 | 218 | 0 of 3 | 3 of 3 | 0 |
+| Spain v England | 449 | 203 | 1 of 5 | 5 of 5 | 0 |
+
+Seconds into each recording:
+
+| Goal | Last sample of old score | First of new | Settled | Clip asked for |
+|---|---|---|---|---|
+| Chelsea 1-0, board changed about 1179 | 1170 | 1190 | 1197 | 1160 to 1184 |
+| Chelsea 2-0, about 6329 | 6320 | 6340 | 6347 | 6310 to 6334 |
+| Chelsea 3-0, about 6659 | 6660 | 6670 | 6680 | 6650 to 6674 |
+| England 0-1, ball in at 4912 | 4910 | 4918 | 4930 | 4900 to 4924 |
+| England 0-2, 6353 | 6360 | 6363 | 6369 | 6350 to 6369 |
+| England 0-3, 6626 | 6634 | 6650 | 6658 | 6624 to 6648 |
+| Spain 1-3, 7113 | 7113 | 7117 | 7123 | 7103 to 7123 |
+| Spain 2-3, 7671 | 7657 | 7730 | 7750 | none: settled 90 seconds after the goal |
+
+On Spain v England, where the ball-in times are known, the ball went in from 8 seconds before the last sample of the old score to 14 after it. The clip is therefore placed on that sample (`scoreWatchCall`: two seconds after it, ten before to fourteen after), not on the first sample of the new score, which came 4 to 59 seconds after the goal. Seven of the eight goals would be asked for inside the 38 seconds the clip path allows. For the last, replays hid the board for 73 seconds; the watch reported the change but too late for a clip. For Chelsea v Liverpool only the time the board changed is known, not the ball-in time.
+
+The side search was tried only on made-up frames: the Chelsea v Liverpool ribbon cut out and pasted at six places down the left and right of one frame. It was read at four (three on the right, one on the left). At the other two the pasted ribbon touched a white pitch line or a light stand and was not separated from it. The unaltered frame and a frame with no ribbon gave the same result as before. No recording with a scoreboard half-way up a side was available.
+
+Nothing was posted or clipped in these runs: they show what the watch would ask for, not a clip made.
 
 ## What was tried and set aside
 

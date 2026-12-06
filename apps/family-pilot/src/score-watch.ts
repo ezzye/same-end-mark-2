@@ -1,0 +1,130 @@
+/** Notices that the score on screen has gone up by one, on the sharer's laptop (ADR-131). The scoreboard reader
+ * (src/screen-reading.ts) shows or posts a score only when one frame passes every check, and a small scoreboard
+ * often fails one of them in any single frame. This watch takes what the located ribbon read in each sample and
+ * decides by vote across samples. A change is settled when the new score has been read in three of the last five
+ * readings, by one team and one goal, over a score settled the same way. It needs no clock and no punctuation.
+ *
+ * It asks for footage and nothing else. It never tells the room a score, so a wrong vote costs one unwanted clip.
+ * Pure: no pictures, no network, no clock of its own. */
+export type WatchedScore = {home:string; away:string; homeGoals:number; awayGoals:number};
+export type ScoreWatchChange = {
+  home:string; away:string; fromHome:number; fromAway:number; toHome:number; toAway:number;
+  /** The last sample that read the old score, and the first that read the new one. The goal lies between, or a
+   * little before the first: a broadcaster changes the board some seconds after the ball goes in. */
+  lastOldMs:number; firstNewMs:number; settledMs:number;
+};
+
+export const SCORE_WATCH_VOTES=3, SCORE_WATCH_WINDOW=5, SCORE_WATCH_SPAN_MS=90_000;
+const WITHDRAW_MS=180_000, RESETTLE_MS=120_000, MAX_PAIRS=16;
+
+function distance(a:string,b:string) {
+  let row=Array.from({length:b.length+1},(_,i)=>i);
+  for(let i=1;i<=a.length;i++){
+    const next=[i];
+    for(let j=1;j<=b.length;j++)next[j]=Math.min(row[j]+1,next[j-1]+1,row[j-1]+(a[i-1]===b[j-1]?0:1));
+    row=next;
+  }
+  return row[b.length];
+}
+/** Small lettering is misread a letter at a time: LIV as LV or LW. */
+const near=(a:string,b:string)=>a===b||(a[0]===b[0]&&Math.abs(a.length-b.length)<=1&&distance(a,b)<=2);
+/** The same fixture: one label matches exactly and the other is the same or a near miss. */
+export const sameFixture=(a:{home:string;away:string},b:{home:string;away:string})=>
+  (a.home===b.home&&near(a.away,b.away))||(a.away===b.away&&near(a.home,b.home));
+
+export function createScoreWatch(options:{onChange:(change:ScoreWatchChange)=>void; onWithdrawn?:(change:ScoreWatchChange)=>void}) {
+  type Read={atMs:number; homeGoals:number; awayGoals:number};
+  type Settled=Read&{lastSeenMs:number};
+  let labels=new Map<string,number>(), recent:(WatchedScore&{atMs:number})[]=[], reads:Read[]=[], lastMs=-Infinity;
+  let fixture:{home:string;away:string}|undefined;
+  let settled:Settled|undefined, last:{change:ScoreWatchChange; before:Settled}|undefined;
+  // The most goals settled for this fixture. A replay of an earlier passage can show a lower score and then the
+  // same goal again; only a score above this is reported.
+  let high=-1;
+  const tell=(listener:((change:ScoreWatchChange)=>void)|undefined,change:ScoreWatchChange)=>{try{listener?.({...change})}catch{/* The listener is an observer. */}};
+  function reset(){labels=new Map();recent=[];reads=[];lastMs=-Infinity;fixture=undefined;settled=undefined;last=undefined;high=-1}
+  /** The pair of labels most samples have read, once two samples agree and it leads. */
+  function leading() {
+    let pair:string|undefined,most=0,tied=false;
+    for(const [key,count] of labels){if(count>most){pair=key;most=count;tied=false}else if(count===most)tied=true}
+    if(!pair||tied||most<2)return;
+    const [home,away]=pair.split('/');
+    return {home,away};
+  }
+  const votes=(homeGoals:number,awayGoals:number)=>reads.filter(r=>r.homeGoals===homeGoals&&r.awayGoals===awayGoals);
+  const total=(score:{homeGoals:number;awayGoals:number})=>score.homeGoals+score.awayGoals;
+  const same=(a:{homeGoals:number;awayGoals:number},b:{homeGoals:number;awayGoals:number})=>a.homeGoals===b.homeGoals&&a.awayGoals===b.awayGoals;
+  return {
+    reset,
+    /** What the located ribbons read in one sample, on any steady clock. A sample with no ribbon is not a vote. */
+    observe(atMs:number,ribbons:readonly WatchedScore[]|undefined) {
+      if(!Number.isFinite(atMs)||atMs<=lastMs)return;
+      lastMs=atMs;
+      const valid=(ribbons??[]).filter(r=>r&&typeof r.home==='string'&&typeof r.away==='string'&&/^[A-Z]{2,4}$/.test(r.home)&&/^[A-Z]{2,4}$/.test(r.away)&&r.home!==r.away&&
+        [r.homeGoals,r.awayGoals].every(n=>Number.isInteger(n)&&n>=0&&n<=19));
+      for(const r of valid){
+        const key=r.home+'/'+r.away;
+        if(labels.has(key)||labels.size<MAX_PAIRS)labels.set(key,(labels.get(key)??0)+1);
+        recent.push({home:r.home,away:r.away,homeGoals:r.homeGoals,awayGoals:r.awayGoals,atMs});
+      }
+      recent=recent.filter(r=>atMs-r.atMs<=SCORE_WATCH_SPAN_MS).slice(-4*SCORE_WATCH_WINDOW);
+      const lead=leading();
+      // The fixture is the leading pair. It moves only when the board has long shown another one.
+      if(lead&&fixture&&sameFixture(lead,fixture))fixture=lead;
+      else if(lead&&(!fixture||!settled||atMs-settled.lastSeenMs>RESETTLE_MS)){
+        if(fixture){settled=undefined;last=undefined;high=-1}
+        fixture=lead;
+      }
+      if(!fixture)return;
+      // One vote a sample: the ribbons of this fixture in it, when they agree. Readings taken before the fixture
+      // was known count too.
+      const bySample=new Map<number,WatchedScore[]>();
+      for(const r of recent)if(sameFixture(r,fixture))bySample.set(r.atMs,[...bySample.get(r.atMs)??[],r]);
+      reads=[...bySample].filter(([,list])=>list.every(r=>same(r,list[0]))).map(([at,list])=>({atMs:at,homeGoals:list[0].homeGoals,awayGoals:list[0].awayGoals})).slice(-SCORE_WATCH_WINDOW);
+      const now=reads.at(-1);
+      if(!now||now.atMs!==atMs)return;
+      const agree=votes(now.homeGoals,now.awayGoals);
+      if(!settled){
+        if(agree.length>=SCORE_WATCH_VOTES){settled={...now,lastSeenMs:atMs};high=Math.max(high,total(now))}
+        return;
+      }
+      if(same(now,settled)){settled.lastSeenMs=atMs;return}
+      if(agree.length<SCORE_WATCH_VOTES)return;
+      const home=now.homeGoals-settled.homeGoals,away=now.awayGoals-settled.awayGoals;
+      if(home>=0&&away>=0&&home+away===1){
+        const before=settled;
+        settled={...now,lastSeenMs:atMs};
+        if(total(now)<=high){last=undefined;return}
+        high=total(now);
+        const change:ScoreWatchChange={...fixture,fromHome:before.homeGoals,fromAway:before.awayGoals,toHome:now.homeGoals,toAway:now.awayGoals,
+          lastOldMs:before.lastSeenMs,firstNewMs:Math.max(before.lastSeenMs,agree[0].atMs),settledMs:atMs};
+        last={change,before};
+        tell(options.onChange,change);
+        return;
+      }
+      // Any other score the vote holds is taken up only when the settled one has long gone unseen: a replay of an
+      // earlier passage, or a programme joined late. Nothing is reported.
+      if(atMs-settled.lastSeenMs<=RESETTLE_MS)return;
+      // If it is the score just left, and the new one was never seen again, the change was a misreading.
+      if(last&&same(settled,{homeGoals:last.change.toHome,awayGoals:last.change.toAway})&&same(now,last.before)&&atMs-last.change.settledMs<=WITHDRAW_MS){
+        high=total(last.before);
+        tell(options.onWithdrawn,last.change);
+      }
+      settled={...now,lastSeenMs:atMs};last=undefined;
+    },
+    /** A score other than the settled one has been read and is short of the votes to settle it. */
+    pending:()=>!!settled&&reads.length>0&&(reads.at(-1)!.homeGoals!==settled.homeGoals||reads.at(-1)!.awayGoals!==settled.awayGoals),
+    state:()=>({fixture:fixture&&{...fixture},score:settled&&{homeGoals:settled.homeGoals,awayGoals:settled.awayGoals},readings:reads.length}),
+  };
+}
+
+/**
+ * Where the goal behind a change lies. The board changes some seconds after the ball goes in, and replays can hide
+ * it for longer, so the last sample of the old score places the goal better than the first of the new one: in the
+ * recordings measured the ball went in from eight seconds before that sample to fourteen after it.
+ */
+export function scoreWatchCall(change:ScoreWatchChange) {
+  const callMs=change.lastOldMs+2_000, endMs=Math.min(change.lastOldMs+14_000,change.settledMs);
+  if(![change.lastOldMs,change.settledMs].every(Number.isFinite)||endMs<=callMs)return;
+  return {callMs,startMs:change.lastOldMs-10_000,endMs};
+}
