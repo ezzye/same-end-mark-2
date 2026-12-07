@@ -121,18 +121,18 @@ export function createRoomShellView(document: Document) {
       hide('host-capture-actions', !host);
       const start = element<HTMLButtonElement>('moments-start');
       if (start) {
-        start.hidden = active || !!ended || source?.tab === false;
+        start.hidden = active || (!!ended && (source?.current ?? 'display') === 'display') || source?.tab === false;
         start.disabled = unavailable;
       }
       const cameraStart = element<HTMLButtonElement>('moments-camera');
       if (cameraStart) {
-        cameraStart.hidden = active || !!ended || !source?.camera;
+        cameraStart.hidden = active || (!!ended && source?.current === 'camera') || !source?.camera;
         cameraStart.disabled = unavailable;
       }
-      hide('camera-choice-row', active || !!ended || !source?.camera);
+      hide('camera-choice-row', active || !source?.camera);
       const fileStart = element<HTMLButtonElement>('moments-file');
       if (fileStart) {
-        fileStart.hidden = active || !!ended || !source?.file;
+        fileStart.hidden = active || (!!ended && source?.current === 'file') || !source?.file;
         fileStart.disabled = unavailable;
       }
       hide('capture-ended-bar', !ended || !host);

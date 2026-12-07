@@ -150,6 +150,7 @@ test('a host who can play a video file is offered it, and the bar and notices ar
 
   view.hostCapture({host:true, active:false, picker:false, unavailable:false, ended:'video', source:phone});
   assert.equal(get('capture-ended-message').textContent, 'The video finished. Your room is still open.');
+  assert.equal(get('moments-camera').hidden, false, 'the host may switch to a camera after the file ends');
   assert.equal(get('capture-reselect').textContent, 'Choose a video file');
   view.hostCapture({host:true, active:false, picker:false, unavailable:false, ended:'error', source:phone});
   assert.equal(get('capture-ended-message').textContent, 'Recording stopped. Your room is still open.');

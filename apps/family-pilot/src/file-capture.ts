@@ -30,14 +30,21 @@ export function createFileShare(deps: {
   shown?: (visible: boolean) => void;
   openMs?: number;
   trackMs?: number;
+  /** Injectable in tests; production creates a dedicated 48 kHz file-audio graph. */
+  audioContext?: () => AudioContext;
+  mediaStream?: (tracks: MediaStreamTrack[]) => MediaStream;
 }) {
   let state: State = 'idle', turn = 0, url: string | undefined, stream: MediaStream | undefined, unlisten: (() => void) | undefined;
 
+  let cancelPending: (() => void) | undefined;
+  let original: MediaStream | undefined, audioContext: AudioContext | undefined, audioSource: MediaStreamAudioSourceNode | undefined, audioDestination: MediaStreamAudioDestinationNode | undefined;
+
   function pick(input: HTMLInputElement): Promise<File> {
     return new Promise((resolve, reject) => {
-      const done = () => { input.removeEventListener('change', changed); input.removeEventListener('cancel', cancelled); };
+      const done = () => { cancelPending = undefined; input.removeEventListener('change', changed); input.removeEventListener('cancel', cancelled); };
       const changed = () => { done(); const file = input.files?.[0]; if (file) resolve(file); else reject(new Error('No file was chosen.')); };
       const cancelled = () => { done(); reject(new Error('No file was chosen.')); };
+      cancelPending = () => { done(); reject(new DOMException('File selection stopped.', 'AbortError')); };
       input.addEventListener('change', changed);
       input.addEventListener('cancel', cancelled);
       // The same file chosen twice must still report a change.
@@ -49,9 +56,10 @@ export function createFileShare(deps: {
   function opened(player: HTMLVideoElement): Promise<void> {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => finish(new Error('This video took too long to open.')), deps.openMs ?? OPEN_MS);
-      const finish = (error?: Error) => { clearTimeout(timer); player.removeEventListener('loadedmetadata', ready); player.removeEventListener('error', failed); if (error) reject(error); else resolve(); };
+      const finish = (error?: Error) => { cancelPending = undefined; clearTimeout(timer); player.removeEventListener('loadedmetadata', ready); player.removeEventListener('error', failed); if (error) reject(error); else resolve(); };
       const ready = () => finish();
       const failed = () => finish(new Error('This video cannot be played on this device. Try an MP4.'));
+      cancelPending = () => finish(new DOMException('File selection stopped.', 'AbortError'));
       player.addEventListener('loadedmetadata', ready);
       player.addEventListener('error', failed);
     });
@@ -76,13 +84,23 @@ export function createFileShare(deps: {
       track.stop();
       track.dispatchEvent(new Event('ended'));
     }
+    release();
   }
 
   function release() {
     turn++;
     state = 'idle';
+    cancelPending?.();
     unlisten?.(); unlisten = undefined;
-    stream = undefined;
+    for (const track of stream?.getTracks() ?? []) track.stop();
+    for (const track of original?.getTracks() ?? []) track.stop();
+    for (const track of audioDestination?.stream.getTracks() ?? []) track.stop();
+    stream = undefined; original = undefined;
+    try { audioSource?.disconnect(); } catch { /* Already disconnected. */ }
+    try { audioDestination?.disconnect(); } catch { /* Already disconnected. */ }
+    audioSource = undefined; audioDestination = undefined;
+    const context = audioContext; audioContext = undefined;
+    if (context) void context.close().catch(() => {});
     const player = deps.player();
     if (player) {
       try { player.pause(); player.removeAttribute('src'); player.load(); } catch { /* A detached player needs no reset. */ }
@@ -92,7 +110,7 @@ export function createFileShare(deps: {
   }
 
   /** Let the person pick a file, start it playing, and return the stream of what it shows and sounds. */
-  async function choose(): Promise<MediaStream> {
+  async function choose(beforePlayback?: () => Promise<void>): Promise<MediaStream> {
     release();
     const input = deps.input(), player = deps.player() as CapturingVideo | null;
     if (!input || !player || typeof player.captureStream !== 'function') throw new Error('This browser cannot play a video file to the room.');
@@ -107,16 +125,32 @@ export function createFileShare(deps: {
       player.loop = false; player.muted = false; player.src = url;
       await ready; current();
       if (!player.videoWidth || !player.videoHeight) throw new Error('This file has no picture to share.');
+      // A room started from Home may take seconds to open. Keep the file at its first frame until then.
+      if (beforePlayback) { await beforePlayback(); current(); }
       const captured = player.captureStream();
+      stream = captured; original = captured;
+      // Short files can finish while playback or audio preparation is still pending.
+      player.addEventListener('ended', finished);
+      unlisten = () => player.removeEventListener('ended', finished);
       try { await player.play(); } catch { throw new Error('The video could not start playing. Choose it again.'); }
       current();
       await pictureLive(captured); current();
-      stream = captured;
-      player.addEventListener('ended', finished);
-      unlisten = () => player.removeEventListener('ended', finished);
+      // Chrome can capture a file's native 16 kHz mono audio, which its AAC encoder cannot accept.
+      // Resample only file audio; the host's player keeps its ordinary direct output.
+      if (captured.getAudioTracks().length) {
+        const context = audioContext = deps.audioContext?.() ?? new AudioContext({sampleRate: 48000});
+        if (context.sampleRate !== 48000) throw new Error('This device cannot prepare the video sound for sharing.');
+        const source = audioSource = context.createMediaStreamSource(captured);
+        const destination = audioDestination = context.createMediaStreamDestination();
+        source.connect(destination);
+        await context.resume(); current();
+        const sound = destination.stream.getAudioTracks()[0];
+        if (!sound || sound.readyState !== 'live') throw new Error('The video sound could not be prepared for sharing.');
+        stream = deps.mediaStream?.([...captured.getVideoTracks(), sound]) ?? new MediaStream([...captured.getVideoTracks(), sound]);
+      }
       try { deps.shown?.(true); } catch { /* The page is an observer. */ }
       state = 'handed';
-      return captured;
+      return stream;
     } catch (error) {
       if (turn === mine) release();
       throw error;

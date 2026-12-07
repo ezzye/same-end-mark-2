@@ -23,7 +23,8 @@ type Hint = SpeechHint | 'excitement' | 'scoreboard' | 'detected goal' | 'score 
 export type CaptureRecording = {recordingId:string; sourceMonoMs:number; originEarliestMonoMs:number; originLatestMonoMs?:number};
 export type ClipLocalContext = {recordingId?:string; cueMediaStartMs:number; cueMediaEndMs:number; sourceStartMs:number; sourceEndMs:number; coverage:'complete'|'partial'; hint?:Hint; eventCurrent?:()=>boolean; event?:TranscriptEvent; captionCommitted?:()=>void; positionCurrent?:()=>boolean; scoreCaption?:()=>PendingClipCaption|undefined};
 type ExportResult = Awaited<ReturnType<typeof remuxClipWindow>>;
-type Dependencies = Omit<Base,'publish'> & {
+type Dependencies = Omit<Base,'publish'|'choose'> & {
+  choose:(signal:AbortSignal)=>Promise<MediaStream>;
   publish:(caption:string, objects:MediaInput[], duration:number, signal:AbortSignal, context?:ClipLocalContext, stillCurrent?:()=>boolean)=>Promise<unknown>;
   captureAccepted?:(stream:MediaStream)=>void;
   /** What to say while the source is being chosen and when it ends; a shared camera words these differently (ADR-134). */
@@ -725,7 +726,7 @@ export function createClipContextMoments(deps:Dependencies) {
     if(!canStart())return;
     const clock=now();const r:Session={sourceNote,abort:new AbortController(),childAbort:new AbortController(),listeners:[],ring:[],cues:[],ids:new Map(),adjacentScore:createAdjacentScoreCue(),queue:[],shared:[],baselineDone:false,lastSelection:clock,transitioning:false,transitionGeneration:0,fallbackRestarts:[]};run=r;
     picker=true;let selected:Promise<MediaStream>;
-    try{selected=deps.choose()}catch(error){picker=false;stop(error instanceof Error?error.message:'Could not choose a source.');return}
+    try{selected=deps.choose(r.abort.signal)}catch(error){picker=false;stop(error instanceof Error?error.message:'Could not choose a source.');return}
     say(sourceChoosing());
     void selected.then(stream=>{
       picker=false;if(!valid(r)){release(stream);return}
