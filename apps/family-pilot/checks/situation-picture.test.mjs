@@ -1,21 +1,49 @@
-import test from 'node:test';import assert from 'node:assert/strict';import {build} from 'esbuild';
-const out=await build({entryPoints:['src/situation-picture.ts'],bundle:true,platform:'node',format:'esm',write:false});const {createSituationPicture}=await import('data:text/javascript;base64,'+Buffer.from(out.outputFiles[0].contents).toString('base64'));
-function fixture(){let t=0;const c=createSituationPicture(400000,()=>t);return {c,set:v=>t=v,at:()=>t,produce(seq,at){t=at;c.produced(seq,2000)},complete(seq,at,elapsed=1000){t=at;c.completed(seq,elapsed);return c.update()}}}
-test('sustained accumulating completion lag lowers; no completions or disconnection hold the working rate',()=>{
- const f=fixture();for(let n=1;n<=15;n++)f.produce(n,n*2000);
- for(let n=1;n<=3;n++)assert.equal(f.complete(n,4000+n*3500,2500),400000);
- assert.equal(f.complete(4,18000,2500),220000);f.set(200000);assert.equal(f.c.update(),220000);f.c.audienceChanged();f.set(300000);assert.equal(f.c.update(),220000);
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {build} from 'esbuild';
+
+const compiled=await build({entryPoints:['src/situation-picture.ts'],bundle:true,platform:'node',format:'esm',write:false});
+const {createSituationPicture}=await import('data:text/javascript;base64,'+Buffer.from(compiled.outputFiles[0].contents).toString('base64'));
+
+function fixture(){
+  let time=0, next=1;
+  const control=createSituationPicture(400_000,()=>time,96_000);
+  function advance(to){
+    assert(to>=time);
+    while(next*2000<=to){time=next*2000;control.produced(next++,2000);}
+    time=to;
+  }
+  function send(seq,at,duration=3500,bytes=90_000){advance(at);control.completed(seq,duration,bytes);return control.update();}
+  return {control,advance,send};
+}
+function congest(f){
+  // At least one original is sent in each interval. Gaps in sequence do not credit missing video.
+  for(const [n,at] of [[1,6000],[2,10000],[4,14400],[5,18400],[7,22400]]) f.send(n,at);
+}
+test('busy sender with repeated late first copies lowers even when sequence order is incomplete',()=>{
+  const f=fixture();congest(f);assert.equal(f.control.update(),150000);
 });
-test('fast delivery without growing age does not downshift',()=>{
- const f=fixture();for(let n=1;n<=20;n++){f.produce(n,n*2000);assert.equal(f.complete(n,n*2000+400,400),400000)}
+test('ample sender keeps its working target during a blackout and a fast backlog drain',()=>{
+  const f=fixture();
+  for(let n=1;n<=12;n++)f.send(n,n*2000+450,400);
+  f.advance(46500);assert.equal(f.control.update(),400000);
+  f.send(13,46600,20500);for(let n=14;n<=23;n++)f.send(n,46600+(n-13)*420,400);
+  assert.equal(f.control.update(),400000);
 });
-test('duplicates, unknown fragments and a future sequence gap cannot manufacture sustained pressure',()=>{
- const f=fixture();for(let n=1;n<=20;n++)f.produce(n,n*2000);
- for(const [n,t] of [[1,12000],[3,16000],[5,20000],[7,24000],[9,28000]]){assert.equal(f.complete(n,t,3500),400000);assert.equal(f.complete(n,t+1,3500),400000)}
- f.c.completed(100,1000);f.set(35000);assert.equal(f.c.update(),400000);
+test('duplicate and unknown completions consume no extra original delivery credit',()=>{
+  const f=fixture();f.send(1,8000);
+  for(let i=1;i<=10;i++){f.send(1,8000+4000*i);f.control.completed(9999,3500,90000);}
+  assert.equal(f.control.update(),400000);
 });
-test('rate rises only with sustained fresh headroom; stale data cannot raise',()=>{
- const f=fixture();for(let n=1;n<=15;n++)f.produce(n,n*2000);for(let n=1;n<=5;n++)f.complete(n,4000+n*3500,2500);assert.equal(f.c.snapshot().videoBitsPerSecond,220000);
- f.c.audienceChanged();for(let n=20;n<=36;n++){f.produce(n,40000+(n-20)*2000);f.complete(n,40400+(n-20)*2000,400)}assert.equal(f.c.snapshot().videoBitsPerSecond,300000);
+test('hold the reduced target through loss; sustained timely recovery allows a cautious one-level raise',()=>{
+  const f=fixture();congest(f);f.advance(48500);assert.equal(f.control.update(),150000);
+  f.send(15,49000,26000);
+  for(let n=25;n<=41;n++)f.send(n,n*2000+400,400,40_000);
+  assert.equal(f.control.update(),220000);
 });
-test('epoch reset restores nominal and clears prior evidence',()=>{const f=fixture();for(let n=1;n<=15;n++)f.produce(n,n*2000);for(let n=1;n<=5;n++)f.complete(n,4000+n*3500,2500);f.c.reset();assert.equal(f.c.update(),400000);assert.equal(f.c.snapshot().samples,0)});
+test('a cold, idle or absent audience supplies no evidence; a new epoch restores nominal',()=>{
+  const f=fixture();f.advance(35000);assert.equal(f.control.update(),400000);
+  f.control.audienceChanged();f.control.completed(5,6000,90000);
+  assert.equal(f.control.snapshot().samples,0);
+  f.control.reset();assert.equal(f.control.update(),400000);
+});

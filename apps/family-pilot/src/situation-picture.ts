@@ -1,40 +1,82 @@
-/** Sender-only control from distinct, completed original fragments. All times use the same monotonic clock. */
-export function createSituationPicture(top:number,now:()=>number){
- const levels=[top,300_000,220_000,150_000].filter((v,i,a)=>v>0&&v<=top&&a.indexOf(v)===i).sort((a,b)=>b-a);
- type Sample={at:number;age:number;duration:number;elapsed:number;sequence:number};
- const pending=new Map<number,{at:number;duration:number}>();let samples:Sample[]=[],level=0,lastSequence=-1,reason='nominal';
- const clearEvidence=()=>{pending.clear();samples=[];lastSequence=-1};
- return {
-  produced(sequence:number,durationMs:number){if(!Number.isSafeInteger(sequence)||sequence<1||!(durationMs>0))return;pending.set(sequence,{at:now(),duration:durationMs});while(pending.size>128)pending.delete(pending.keys().next().value!);},
-  completed(sequence:number,elapsedMs:number){
-   const at=now(),item=pending.get(sequence);
-   // Ignore duplicates, old uploads, untracked material and invalid timings. A sequence gap starts a new measurement;
-   // a future fragment is not credit for missing fragments, even though it can become the new live edge.
-   if(!item||sequence<=lastSequence||!Number.isFinite(elapsedMs)||elapsedMs<=0||elapsedMs>120000)return;
-   if(lastSequence>=0&&sequence!==lastSequence+1)samples=[];
-   if(samples.length&&at-samples.at(-1)!.at>8000)samples=[];
-   for(const key of pending.keys())if(key<=sequence)pending.delete(key);
-   lastSequence=sequence;samples.push({at,age:Math.max(0,at-item.at),duration:item.duration,elapsed:elapsedMs,sequence});
-   samples=samples.filter(s=>at-s.at<=40000).slice(-24);
-  },
-  update(){
-   const at=now(),last=samples.at(-1);if(!last||at-last.at>8000)return levels[level];
-   const recent=samples.filter(s=>at-s.at<=40000),first=recent[0];if(!first||recent.length<4)return levels[level];
-   const span=last.at-first.at;if(span<8000)return levels[level];
-   const programme=recent.slice(1).reduce((n,s)=>n+s.duration,0),pace=programme/span;
-   // Slow completed first copies must both fall behind real time and show growing measured age.
-   if(level<levels.length-1&&last.age>=6000&&last.age-first.age>=3000&&pace<0.90){
-    const step=pace<0.65?2:1;level=Math.min(levels.length-1,level+step);reason='completed copies fell behind';samples=[];return levels[level];
-   }
-   // Fast completed uploads over a full 30-second period give conservative evidence for one step up.
-   if(level>0&&span>=30000&&recent.length>=8&&last.age<=3000&&pace>=0.95&&
-      recent.every(s=>s.elapsed<=s.duration*0.6)){
-    level--;reason='sustained completed-upload headroom';samples=[];
-   }
-   return levels[level];
-  },
-  audienceChanged(){clearEvidence()},
-  reset(){clearEvidence();level=0;reason='nominal'},
-  snapshot(){const last=samples.at(-1);return {videoBitsPerSecond:levels[level],level,reason,lastCompletedAgeMs:last?.age??null,lastCompletionMs:last?.at??null,samples:samples.length}},
- };
+import {createUploadPressure} from './upload-pressure';
+
+type Original = {madeAt:number; durationMs:number; sent:boolean};
+type Receipt = {at:number; ageMs:number; durationMs:number; elapsedMs:number};
+
+/** Control the live picture from local sending pressure. Playback reserve and clip recording are independent. */
+export function createSituationPicture(top:number, now:()=>number, soundBitsPerSecond:number) {
+  const levels = [top,300_000,220_000,150_000].filter((rate,i,all)=>rate<=top && all.indexOf(rate)===i);
+  const originals = new Map<number,Original>();
+  const pressure = createUploadPressure();
+  let recent:Receipt[] = [];
+  let level = 0, reason = 'nominal', lastTransfer = -Infinity, lastChange = -Infinity;
+  let retryRaiseMs = 30_000, lastRaise = -Infinity;
+  const rateCost = (i:number)=>(levels[i]+soundBitsPerSecond)*1.15;
+
+  function clearEvidence() {
+    pressure.reset();
+    recent = [];
+    lastTransfer = -Infinity;
+  }
+  function produced(sequence:number, durationMs:number) {
+    if (!Number.isSafeInteger(sequence) || sequence<1 || !Number.isFinite(durationMs) || durationMs<=0 || originals.has(sequence)) return;
+    originals.set(sequence,{madeAt:now(),durationMs,sent:false});
+    if (originals.size>128) originals.delete(originals.keys().next().value!);
+  }
+  function completed(sequence:number, elapsedMs:number, bytes:number) {
+    const item = originals.get(sequence);
+    if (!item || !Number.isFinite(elapsedMs) || elapsedMs<=0 || elapsedMs>120_000 || !Number.isFinite(bytes) || bytes<=0) return;
+    const at = now();
+    const gap = at-lastTransfer;
+    if (Number.isFinite(lastTransfer) && gap>8000) {
+      // The returning transfer may have waited through the outage. Its duration cannot price the restored path.
+      clearEvidence();
+      lastTransfer=at;
+      item.sent=true;
+      return;
+    }
+    lastTransfer=at;
+    pressure.add(at,elapsedMs,bytes);
+    // Duplicate copies consumed real uplink, but cannot stand in for further programme delivery.
+    if (item.sent) return;
+    item.sent=true;
+    const receipt={at,ageMs:Math.max(0,at-item.madeAt),durationMs:item.durationMs,elapsedMs};
+    recent=recent.filter(x=>at-x.at<=60_000);
+    recent.push(receipt);
+    const seen=pressure.snapshot(at);
+    const previous=recent.slice(0,-1).reverse().find(x=>at-x.at>=item.durationMs && at-x.at<=8000);
+    const late=(r:Receipt)=>r.ageMs>=3*r.durationMs;
+    if (previous && late(previous) && late(receipt) && seen.pressed && seen.bitsPerSecond!==null &&
+        rateCost(level)>0.90*seen.bitsPerSecond && at-lastChange>=6000) {
+      const budget=0.90*seen.bitsPerSecond;
+      const fits=levels.findIndex((_,i)=>i>level && rateCost(i)<=budget);
+      const next=fits>=0?fits:levels.length-1;
+      if (next>level) {
+        if (at-lastRaise<60_000) retryRaiseMs=Math.min(10*60_000,retryRaiseMs*2);
+        level=next; lastChange=at; recent=[]; reason='late first copies on a busy sender';
+      }
+      return;
+    }
+    if (!level) return;
+    const timely=(r:Receipt)=>r.ageMs<=1.5*r.durationMs && r.elapsedMs<=0.6*r.durationMs;
+    if (!timely(receipt)) {recent=[receipt]; return;}
+    const timelyWindow=recent.filter(x=>timely(x));
+    // Begin the continuous window after the last late receipt, even if old backlog is draining quickly.
+    const lastLate=recent.filter(x=>!timely(x)).at(-1)?.at ?? -Infinity;
+    const calm=timelyWindow.filter(x=>x.at>lastLate);
+    if (calm.length>=8 && at-calm[0].at>=30_000 && at-lastChange>=retryRaiseMs &&
+        seen.uploads>=4 && seen.busyShare*rateCost(level-1)/rateCost(level)<0.75) {
+      level--; lastChange=at; lastRaise=at; recent=[]; reason='sustained timely copies with sending headroom';
+    }
+  }
+  function audienceChanged(){originals.clear();clearEvidence();}
+  return {
+    produced,completed,audienceChanged,update:()=>levels[level],
+    reset(){audienceChanged();level=0;lastChange=-Infinity;lastRaise=-Infinity;retryRaiseMs=30_000;reason='nominal';},
+    snapshot(){
+      const last=recent.at(-1);
+      return {videoBitsPerSecond:levels[level],level,reason,samples:recent.length,lastCompletedAgeMs:last?.ageMs??null,
+        lastCompletionMs:last?.at??null,upload:pressure.snapshot(now())};
+    },
+  };
 }

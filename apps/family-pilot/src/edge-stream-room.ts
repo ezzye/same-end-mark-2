@@ -154,7 +154,7 @@ export function createEdgeStreamRoom(o:Options){
       ...(ready&&d?{sequence:d.sequence,infoHash:d.infoHash,...received}:{})}))announcedReady=ready;
   }
   // Only completed original media copies can establish sender pressure. No completions means unknown, not slow.
-  const situation=o.privateKey&&o.setPictureBits?createSituationPicture(config.renditions.video360.bitsPerSecond,clock):undefined;
+  const situation=o.privateKey&&o.setPictureBits?createSituationPicture(config.renditions.video360.bitsPerSecond,clock,config.renditions[device.sound].bitsPerSecond):undefined;
   let pictureActive=false,pictureApplied:number|null=null,pictureForwarded:number|null=null;
   function pricePicture(){
     if(!pictureActive||!situation)return;
@@ -163,7 +163,7 @@ export function createEdgeStreamRoom(o:Options){
   }
   const stopUploadReports=(situation||(!o.privateKey&&config.firstCopy.enabled))?engine.observeLiveUploads?.((receiver,hash,elapsedMs)=>{
     const d=known.get(hash),host=links().find(o.isHost);
-    if(situation&&pictureActive&&peers.has(receiver)&&d?.kind==='media')situation.completed(d.sequence,elapsedMs);
+    if(situation&&pictureActive&&peers.has(receiver)&&d?.kind==='media')situation.completed(d.sequence,elapsedMs,d.lengthBytes);
     if(o.privateKey||!config.firstCopy.enabled||!host||receiver===host||!d||d.kind!=='media'||!compact(host)||!canTakeFirstCopy())return;
     engine.sendLiveHead?.(host,{capability:RELAY_UPLOAD,epochId:epoch,sequence:d.sequence,infoHash:hash,receiver,elapsedMs});
   }):undefined;
