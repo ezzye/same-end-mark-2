@@ -1785,8 +1785,7 @@ function writeTimeline(){
  savedFeedOrder.record(assembled);
  const pageRows=keptPage?.record(assembled,feed.entries)??assembled;
  timelineView.render(pageRows,true,writingPosition,keptPage?.layout);
- {const onPage=new Set<unknown>();for(const row of pageRows)if(row.type==='text')onPage.add(row.value);
-  chatPanel.render(feed.entries.filter(entry=>entry.parent?!keptPage||keptPage.visibleReply(entry):onPage.has(entry)),role?peers.size+1:0)}
+ chatPanel.render(keptPage?.chatEntries(feed.entries)??feed.entries,role?peers.size+1:0);
  {const wait=nextReportPlaceCheck(commentary.list());if(reportPlaceTimer)clearTimeout(reportPlaceTimer);reportPlaceTimer=wait===undefined?undefined:setTimeout(()=>{reportPlaceTimer=undefined;renderTimeline()},Math.max(250,wait))}
  selectedMediaShare?.sourceChanged();
  renderStorySoFar();catchUp.sync();const savedSelection=durableViewing?.snapshot().selected;if(savedSelection&&allClips().some(c=>c.clipId===savedSelection.post&&c.manifest.sha256===savedSelection.asset&&c.expiresAtMs===savedSelection.expires))timelineView.selectDurablePost(savedSelection.post);renderClipContext();
@@ -5172,6 +5171,10 @@ $('leave').onclick=()=>{
   if(leavingRoom&&currentPageConnection()?.roomId!==leavingRoom&&selfId&&config.roomAwayListing===1){
    try{await hostRoomAccess.withdrawOnLeave({roomId:leavingRoom,hostToken:leavingToken},selfId)}
    catch{throw Error('Could not remove the room from the homepage. Try Leave room again.')}
+  }
+  if(generation!==session)return;
+  if(keptPage?.pendingText()&&!await keptPage.flushPending()){
+   if(!confirm('Some chat could not be saved. Leave the room anyway?'))return;
   }
   if(generation!==session)return;
   try{clearDirectViewerSession(sessionStorage)}catch{}

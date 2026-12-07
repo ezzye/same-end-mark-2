@@ -17,7 +17,7 @@ The room composer (`#room-composer`) becomes the chat panel. It holds the conver
 | Desktop, 920px and wider | The panel stands beside the feed, 31% of the room and at least 300px wide, as tall as the window allows, and stays in place while the feed scrolls. |
 | Phones and narrow windows | The panel sits above the feed with a list of limited height. Once it is scrolled out of view a **Chat** button shows the number of unread messages and opens the chat over the whole screen, sized to what the keyboard leaves. |
 
-The panel reads the room feed's existing chat store (`feed.entries`) and sends through the existing `feed.send`. It adds no message type, no storage and no network traffic. Recently used emoji are kept in `localStorage` under `same-end-chat-emoji`.
+The panel sends through `feed.send`. It reads accepted messages from `feed.entries` and, on a lasting page, also reads available text posts and replies from the verified page. The panel orders them by the original message time, with the observed arrival time as a fallback. Recently used emoji are kept in `localStorage` under `same-end-chat-emoji`.
 
 ## What did not change
 
@@ -29,7 +29,7 @@ Taking plain chat out of the feed is a separate decision. It changes paging ([AD
 
 - A reply needs at least one connected person, as replies in the feed do. A host alone in a room can post but not reply.
 - Colours are given per conversation on each device. Two devices can show the same person in different colours.
-- The panel holds the most recent 200 messages, the feed's own limit.
+- The panel shows up to 200 available messages. When live and saved copies exist, the live copy supplies the delivery state. Returning readers can see a message from an earlier live session if its words still exist on the lasting page. Older saved copies can lack a role, so they show a nickname without a host badge.
 - Links in a message are shown as text in the panel. The feed still brings a pasted link in.
 - On a phone, the browser's Back button leaves the room from full-screen chat, as it does anywhere else in a room. Close is the ✕ at the top of the panel.
 - The desktop side column is now at least 300px (it was 250px). `checks/room-composer-browser.mjs` asserts the new width.
@@ -37,6 +37,7 @@ Taking plain chat out of the feed is a separate decision. It changes paging ([AD
 ## Checks
 
 - `checks/chat-panel.test.mjs`: grouping, quoting, emoji detection and insertion, colours, the quick row, the emoji set, behaviour without a real page, and the page markup.
+- `checks/chat-history-reopen-browser.mjs` tests closing both tabs, returning after live session expiry, reading the conversation and its reply, and posting again.
 - `checks/chat-panel-browser.mjs`: a host on a desktop, a guest on a phone and a second guest on a desktop, through the ordinary controls on local loopback.
 
 ### Sending with the keyboard open, 3 December 2026

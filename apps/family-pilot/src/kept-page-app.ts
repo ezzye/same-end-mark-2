@@ -10,7 +10,8 @@ import type {GridView} from './grid-view';
 import {currentEngine} from './current-engine';
 import type {PostMedia} from './post-media';
 import {createPageContributions,type PageAnswer,type PageAsk} from './page-contribution';
-import {textPost,timelinePost,type StoryAccess,type SourcePost} from './kept-page-post';
+import {createKeptPageChat} from './kept-page-chat';
+import {textPost,timelinePost,shouldCapturePageText,type StoryAccess,type SourcePost} from './kept-page-post';
 import {createPageWriter,type PageWriter} from './kept-page-writer';
 import {pageContentHash,type PageEntry,type PageManifest} from '../page-manifest.mjs';
 import type {TimelineItem} from './room-timeline';
@@ -60,16 +61,21 @@ export function mountKeptPage(o:Options){
   let heldCheck:ReturnType<typeof setTimeout>|undefined;
   let journal:Awaited<ReturnType<typeof openPruningJournal>>|undefined;
   let buffer=new Map<string,{post:SourcePost;sessionId:string;sessionName:string}>();
+  const observedText=new Set<string>(); // Queued or awaiting confirmation in the current writer batch.
   let alarm:ReturnType<typeof setTimeout>|undefined,writing=false;
+  let inFlight:Promise<boolean>|undefined,writingText=false;
   let sessionId='',lastCapture='';
+  const retainedChat=createKeptPageChat({read:entry=>link?.readPost(entry.id,false)??Promise.resolve(null),changed:()=>o.render()});
   let lastGuestCopyRoom='';
   const purging=new Map<string,Promise<void>>();
   function stop(keepScreen=false){
+    globalThis.document?.defaultView?.removeEventListener('beforeunload',warnPending);
+    if(keepScreen)retainedChat.suspend();else retainedChat.reset();
     const hadComposer=!!contributions;
     controller?.abort();controller=undefined;contributions?.stop();contributions=undefined;o.asked([]);
     replica?.close();replica=undefined;writer=undefined;link=undefined;
-    if(alarm)clearTimeout(alarm);alarm=undefined;writing=false;buffer=new Map();
-    journal?.close();journal=undefined;manifest=null;ctx=null;pageChanged=undefined;localLink=undefined;
+    if(alarm)clearTimeout(alarm);alarm=undefined;writing=false;inFlight=undefined;writingText=false;buffer=new Map();
+    journal?.close();journal=undefined;manifest=null;ctx=null;pageChanged=undefined;localLink=undefined;observedText.clear();
     clearTimeout(choiceAlarm);choiceAlarm=undefined;refreshChoices=undefined;
     if(keepScreen&&view)learn({kind:'waiting'});
     else{
@@ -80,16 +86,57 @@ export function mountKeptPage(o:Options){
     if(hadComposer)o.composerChanged();
   }
   function report(error:unknown){view?.say(error instanceof Error?error.message:'The saved page could not be updated.');}
+  const pendingText=()=>writingText||[...buffer.values()].some(item=>item.post.kind==='text');
+  function warnPending(event:BeforeUnloadEvent){
+    if(!pendingText())return;
+    event.preventDefault();event.returnValue='';
+  }
+  function watchPending(){
+    const view=globalThis.document?.defaultView;
+    if(pendingText())view?.addEventListener('beforeunload',warnPending);
+    else view?.removeEventListener('beforeunload',warnPending);
+  }
+  function writeBatch():Promise<boolean>{
+    if(inFlight)return inFlight;
+    if(!writer||!buffer.size)return Promise.resolve(!pendingText());
+    const active=controller,author=writer,batch=buffer;
+    buffer=new Map();writing=true;writingText=[...batch.values()].some(item=>item.post.kind==='text');
+    const task=(async()=>{
+      try{
+        await author.append([...batch.values()]);
+        if(active===controller)for(const id of batch.keys())observedText.delete(id);
+        return true;
+      }
+      catch(e){
+        if(active===controller){if(writingText)view?.say('Some chat is not saved to the page yet. Stay in the room and try again.');else report(e);for(const [id,value] of batch)if(!buffer.has(id))buffer.set(id,value);}
+        return false;
+      }
+    })();
+    inFlight=task;
+    void task.finally(()=>{
+      if(inFlight!==task)return;
+      inFlight=undefined;writingText=false;watchPending();
+      if(active===controller){writing=false;schedule(buffer.size?1500:180);}
+    });
+    return task;
+  }
   function schedule(delay=180){
     if(!writer||!buffer.size||writing||alarm)return;
-    const active=controller,author=writer;
-    alarm=setTimeout(async()=>{
-      alarm=undefined;if(active!==controller)return;
-      const batch=buffer;buffer=new Map();writing=true;
-      try{await author.append([...batch.values()]);}
-      catch(e){if(active===controller){report(e);for(const [id,value] of batch)if(!buffer.has(id))buffer.set(id,value);}}
-      finally{if(active===controller){writing=false;schedule(buffer.size?1500:180);}}
-    },delay);
+    const active=controller;
+    alarm=setTimeout(()=>{alarm=undefined;if(active===controller)void writeBatch();},delay);
+  }
+  /** Normal leave can wait for the signed page, without silently discarding a failed save. */
+  async function flushPending(){
+    if(alarm)clearTimeout(alarm);alarm=undefined;
+    while(pendingText()){
+      const current=inFlight??writeBatch();
+      if(!await current)return false;
+      // Let the completion handler release the in-flight slot before another batch.
+      await Promise.resolve();
+      if(!writer)return false;
+      if(alarm)clearTimeout(alarm);alarm=undefined;
+    }
+    return true;
   }
   const mayKeepLive=(id:string)=>!hiddenHere(id)&&display.mayKeepLive(id)&&(!ownerScreen||!journal?.has(id));
   const refreshHeldLayout=()=>o.preserveReading?o.preserveReading(refreshLiveNodes):refreshLiveNodes();
@@ -284,7 +331,7 @@ export function mountKeptPage(o:Options){
       automaticAsset:o.automaticAsset,holdBackgroundMedia:o.holdBackgroundMedia,holdBackgroundVideo:o.holdBackgroundVideo,fullReplica:()=>isOwner||(keeper&&o.forwarding()),
       keepEntry:ownChoices&&persist?entry=>localKeep.kept(room,entry.id):undefined,
       skipEntry:ownChoices?entry=>localKeep.hidden(room,entry.id):undefined,
-      changed:m=>{if(m&&active()){visible(m);if(ownChoices)void storage().catch(report);}},
+      changed:m=>{if(m&&active()){visible(m);retainedChat.available();if(ownChoices)void storage().catch(report);}},
       unavailable:kind=>{if(active()&&!isOwner)learn({kind});},
       availabilityChanged:()=>{if(active())view?.availability();}});
     contributions=createPageContributions({roomId:page.roomId,engine,live:active,owner:()=>isOwner&&!!writer,ownerPeer:o.ownerPeer,send:o.send,asked:o.asked,answered:o.answered,add:post});
@@ -308,8 +355,25 @@ export function mountKeptPage(o:Options){
     const capture=o.capture();
     if(capture.id&&capture.id!==lastCapture){sessionId=crypto.randomUUID();lastCapture=capture.id;}
     const sessionName=capture.name.trim().slice(0,100)||'Room conversation';
+    let newText=false;
+    const listedText=new Set(manifest?.entries.filter(e=>e.kind==='text').map(e=>e.id));
+    // A participant can speak while the owner's verified page is still opening.
+    // The writer rechecks the removal journal before committing these observations.
+    if(ctx?.privateKey&&(!writer||!manifest)){
+      for(const entry of replies)if(currentChat(entry)){
+        const post=textPost(entry);
+        if(!observedText.has(post.id)){
+          observedText.add(post.id);buffer.set(post.id,{post,sessionId,sessionName});newText=true;
+        }
+      }
+    }
     const observe=(post:SourcePost)=>{
-      if(writer&&!journal?.has(post.id))buffer.set(post.id,{post,sessionId,sessionName});
+      if(writer&&!journal?.has(post.id)){
+        if(post.kind!=='text')buffer.set(post.id,{post,sessionId,sessionName});
+        else if(manifest&&shouldCapturePageText(post.id,listedText,observedText,!!journal?.has(post.id))){
+          observedText.add(post.id);buffer.set(post.id,{post,sessionId,sessionName});newText=true;
+        }
+      }
       return writer?!journal?.has(post.id):display.includes(post.id);
     };
     for(const e of replies)if(e.parent&&e.author)observe(textPost(e));
@@ -325,7 +389,8 @@ export function mountKeptPage(o:Options){
       }
       return true;
     });
-    schedule();return selected;
+    if(newText){watchPending();if(alarm){clearTimeout(alarm);alarm=undefined;}}
+    schedule(newText?0:180);return selected;
   }
   function purgeGuest(roomId:string){
     const existing=purging.get(roomId);if(existing)return existing;
@@ -383,15 +448,21 @@ export function mountKeptPage(o:Options){
     canSendContribution:(peer:string,frame:Parameters<NonNullable<typeof contributions>['canSend']>[1])=>contributions?.canSend(peer,frame)??false,
     attachmentScope:()=>contributions&&ctx&&o.valid()?ctx:undefined,
     accepts:()=>!!ctx&&!!contributions&&o.valid()&&(!!writer||!!o.ownerPeer()),
-    decide:(key:string,add:boolean)=>contributions?.decide(key,add)??Promise.resolve(false),layout:refreshLiveNodes,stop,keepOnScreen,
+    decide:(key:string,add:boolean)=>contributions?.decide(key,add)??Promise.resolve(false),layout:refreshLiveNodes,stop,keepOnScreen,pendingText,flushPending,
     videoState:(id:string)=>view?.videoState(id),playVideo:(id:string)=>view?.playVideo(id)??false,
     legacyCurrent:(id:string)=>!hiddenHere(id)&&(display.newChat(id)||!!ctx?.privateKey&&!!journal&&!journal.has(id)||
       link?.currentDisplay()===true&&display.includes(id)),
     allowsLegacyMedia:(roomId:string,id:string)=>ctx?.roomId===roomId&&o.valid()&&!hiddenHere(id)&&
       (ctx.privateKey?!!journal&&!journal.has(id):link?.currentDisplay()===true&&display.includes(id)),
+    chatEntries:(live:readonly FeedEntry[])=>{
+      if(!ctx&&!readerWaiting())return [...live];
+      const eligible=live.filter(e=>{const id=textPost(e).id;return !hiddenHere(id)&&(ctx?.privateKey&&journal?!journal.has(id):display.includes(id)||currentChat(e));});
+      const entries=display.page()?.entries.filter(e=>!hiddenHere(e.id))??[];
+      return retainedChat.project(entries,eligible,link?.currentDisplay()===true);
+    },
     visibleReply:(e:FeedEntry)=>{
       const id=textPost(e).id;
-      return !hiddenHere(id)&&((!ctx&&!readerWaiting())||!e.parent||(ctx?.privateKey?!journal?.has(id):display.includes(id)||currentChat(e)));
+      return !hiddenHere(id)&&((!ctx&&!readerWaiting())||!e.parent||(ctx?.privateKey&&journal?!journal.has(id):display.includes(id)||currentChat(e)));
     },
     pause:()=>view?.pause(),syncSound:()=>view?.syncSound(),refresh:()=>replica?.refresh().catch(report),
     deliveryChanged:()=>replica?.deliveryChanged(),
