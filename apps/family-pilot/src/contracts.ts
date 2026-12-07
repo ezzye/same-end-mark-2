@@ -127,7 +127,7 @@ export interface PublisherOptions {
   onMediaOrigin?: (bound:'earliest'|'latest')=>void;
 }
 export interface MuxedTimingStatus {state:'inactive'|'finished'|'failed'|'cancelled';detail?:string}
-export interface Publisher {stop(): Promise<void>; muxedTimingSettled?():Promise<MuxedTimingStatus>}
+export interface Publisher {stop(): Promise<void>; muxedTimingSettled?():Promise<MuxedTimingStatus>; setVideoBitrate?(bitsPerSecond:number):boolean}
 export interface PlayoutOptions {
   element: HTMLVideoElement; onState: (state: string, detail?: string) => void;
   onStats?: (stats: Record<string, number | string | boolean>) => void;

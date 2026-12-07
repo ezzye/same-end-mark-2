@@ -12,3 +12,8 @@ test('capture continues across an outlet replacement and retires on explicit sto
  c.attach(undefined);c.observe(part(2),signal.signal);c.attach(outlet('second'));c.observe(part(3),signal.signal);await settle();signal.abort();c.observe(part(4),signal.signal);await settle();
  assert.deepEqual(arrivals,[['first',0],['first',1],['second',0],['second',3]]);assert.equal(stops.at(-1),'second');
 });
+test('a stale encoder failure cannot stop a newer capture epoch',async()=>{
+ const c=createEdgeStreamCapture(),old=new AbortController(),fresh=new AbortController(),arrivals=[],stops=[];c.attach({publish:async p=>arrivals.push(p.codecConfigId),stop:()=>stops.push('stop')});
+ c.observe(part(0,'old'),old.signal);await settle();c.observe(part(0,'new'),fresh.signal);await settle();const before=stops.length;
+ assert.equal(c.finish(old.signal),false);old.abort();c.observe(part(1,'new'),fresh.signal);await settle();assert.equal(stops.length,before);assert.deepEqual(arrivals,['old','new','new']);
+});

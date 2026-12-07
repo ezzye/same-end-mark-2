@@ -165,3 +165,65 @@ test('a source change keeps a guest’s explicit pause and sound controls within
  assert.equal(otherRoom.element.muted,true);
  await otherRoom.viewer.close();
 });
+
+test('initial playback can start with the reserve and two windows of contiguous growth',async()=>{
+ let clock=0;
+ const f=fixture({now:()=>clock});
+ try{
+  f.viewer.setStreamAvailable(true);
+  for(let t=0;t<=16;t++){
+   clock=t*1000;f.buffer(t<8?16:t<16?20:24);
+   if(t<16)assert.equal(f.plays(),0);
+  }
+  await Promise.resolve();
+  assert.equal(f.plays(),1);
+  assert.equal(f.viewer.snapshot().startupReason,'reserve');
+  assert.equal(f.viewer.snapshot().startupReserveStarts,1);
+  assert.equal(f.viewer.snapshot().startupPlayableSeconds,24);
+  f.options.onState('buffering');f.buffer(6);await Promise.resolve();
+  assert.equal(f.plays(),2,'the release refill still works');
+  assert.equal(f.viewer.snapshot().startupReserveStarts,1);
+ }finally{await f.viewer.close();}
+});
+
+test('a burst, a full reserve with stale growth, or partial windows cannot trigger a start',async()=>{
+ for(const mode of ['burst','stale','below','timer gap','seek','network','hidden','user pause','different range','slow growth','disconnected with reserve']){
+  let clock=0,hidden=false;
+  const f=fixture({now:()=>clock,hidden:()=>hidden});
+  try{
+   f.viewer.setStreamAvailable(true);
+   for(let t=0;t<=16;t++){
+    clock=t*1000;
+    if(mode==='timer gap'&&t>=9&&t<=12)continue;
+    if(mode==='seek'&&t===12)f.element.currentTime=2;
+    if(mode==='network'&&t===12){f.viewer.setNetworkPaused(true);f.viewer.setNetworkPaused(false);}
+    if(mode==='hidden')hidden=t===12;
+    if(mode==='user pause'&&t===12)f.viewer.pause();
+    let seconds=t<8?16:t<16?20:24;
+    if(mode==='burst')seconds=t<16?21:30;
+    if(mode==='stale')seconds=t<8?19:27;
+    if(mode==='slow growth')seconds=t<8?21:t<16?23:25;
+    if(mode==='disconnected with reserve')seconds=t<3?16:t<10?20:25;
+    if(mode==='below')seconds-=0.2;
+    if(mode==='different range'){
+     seconds=t<8?1:t<16?3:5;f.element.buffered={length:1,start:()=>50,end:()=>80};
+    }
+    f.buffer(seconds);
+   }
+   assert.equal(f.plays(),0,mode);
+   assert.equal(f.viewer.snapshot().startupReason,null,mode);
+   if(mode==='different range')assert.equal(f.element.currentTime,0,'growth at this position cannot approve a different range');
+  }finally{await f.viewer.close();}
+ }
+});
+
+test('ordinary start wins immediately when available, even without reserve history',async()=>{
+ let clock=0;
+ const f=fixture({now:()=>clock});
+ try{
+  f.viewer.setStreamAvailable(true);f.viewer.setCaughtUp(true);f.buffer(20);
+  await Promise.resolve();
+  assert.equal(f.plays(),1);assert.equal(f.viewer.snapshot().startupReason,'ordinary');
+  assert.equal(f.viewer.snapshot().startupReserveStarts,0);
+ }finally{await f.viewer.close();}
+});

@@ -12,7 +12,7 @@ async function until(f,ms=2500){const end=Date.now()+ms;while(Date.now()<end){if
 async function fixture({firstCopy}={}){
  const identity=await createSourceIdentity(),config=readStreamingConfig(),nodes=new Map(),deliveries=[],heads=[];config.swarm.askSharerAfterMs=0;config.swarm.retryMs=100;config.swarm.moveAfterMs=100;
  if(firstCopy!==undefined)config.firstCopy.enabled=firstCopy;
- function node(id,{host=false,forward=true,firstCopy=config.firstCopy.enabled}={}){
+ function node(id,{host=false,forward=true,firstCopy=config.firstCopy.enabled,setPictureBits}={}){
   const cache=new Map(),items=[],state={forward,closed:0,withdrawals:[],revoked:[],heads:[],urgent:[]};let room;
   const engine={
    async put(input){const {info}=await buildObjectInfo(input.bytes);const d={kind:input.kind,track:'muxed',sequence:input.sequence,mediaStartMs:input.mediaStartMs,durationMs:input.durationMs,mime:input.mime,codecConfigId:input.codecConfigId,lengthBytes:input.bytes.length,infoHash:hash('sha1',info),sha256:hash('sha256',input.bytes)};cache.set(d.infoHash,{d,bytes:input.bytes.slice()});return d},
@@ -26,7 +26,7 @@ async function fixture({firstCopy}={}){
    sendLiveUrgent(peer,epoch,d){state.urgent.push(d.sequence);if(state.wireUrgency)queueMicrotask(()=>nodes.get(peer)?.room.message(id,{op:'LIVE_URGENT',epochId:epoch,sequence:d.sequence,infoHash:d.infoHash}));return true},
   };
   const sink={async append(d,b,timing){if(state.timings)state.timings.set(d.sequence,timing);if(state.blockInit&&d.sequence===0)await state.blockInit;if(state.failOn===d.sequence)throw Error('decoder failure');assert.equal(hash('sha256',b),d.sha256);if(state.growBuffer&&d.kind==='media')state.buffered=(state.buffered??0)+d.durationMs/1000;items.push(d.sequence)},fail(){state.failed=true},setStreamAvailable(){},setSuppliers(){},setCaughtUp(){},setNetworkPaused(value){state.networkPaused=value},setWaitingForPicture(value){state.waiting=value},pause(){state.paused=true},restoreBreak(mode,chosen){state.restored=[mode,chosen]},snapshot(){return {bufferedSeconds:state.buffered??0,pausedByUser:!!state.paused,state:state.readyAt===undefined?state.readiness:(state.buffered??0)>=state.readyAt?'ready':'filling',bufferTargetSeconds:state.readyAt,qualityAdvice:state.advice??'hold',stalled:!!state.stalled,playing:!!state.playing,away:!!state.away,breakMode:state.breakMode,breakSoundChosen:state.breakSoundChosen}},async close(){state.closed++}};
-  room=createEdgeStreamRoom({roomId:'room',sourceKey:identity.publicKey,...(host?{privateKey:identity.privateKey}:{}),selfId:id,engine,config:firstCopy===config.firstCopy.enabled?config:{...config,firstCopy:{...config.firstCopy,enabled:firstCopy}},device:'phone',now:()=>state.now??performance.now(),current:()=>true,isHost:p=>p==='host',forward:()=>state.forward,firstCopyVisible:()=>!state.hidden,openPicture:()=>sink});
+  room=createEdgeStreamRoom({roomId:'room',sourceKey:identity.publicKey,...(host?{privateKey:identity.privateKey}:{}),selfId:id,engine,config:firstCopy===config.firstCopy.enabled?config:{...config,firstCopy:{...config.firstCopy,enabled:firstCopy}},device:'phone',now:()=>state.now??performance.now(),current:()=>true,isHost:p=>p==='host',forward:()=>state.forward,firstCopyVisible:()=>!state.hidden,setPictureBits,openPicture:()=>sink});
   const result={room,engine,cache,items,state};nodes.set(id,result);return result;
  }
  function connect(a,b){nodes.get(a).room.readyPeer(b,true);nodes.get(b).room.readyPeer(a,true)}
@@ -750,6 +750,60 @@ for(const situation of ['already requesting','scheduled probe','silent supplier'
  });
 }
 
+for(const accepted of [true,false])test(`a lookahead already in flight receives a bounded urgency claim when it becomes the current gap (send ${accepted})`,async()=>{
+ const f=await fixture();try{
+  f.config.swarm.startRequests=1;f.config.swarm.maxRequests=1;
+  const {host,viewer,head,announce}=await gapFixture(f);
+  const send=viewer.engine.sendLiveUrgent;viewer.engine.sendLiveUrgent=(...args)=>{send(...args);return accepted};
+  const cursor=await host.engine.put(input('media',2));const original=viewer.engine.fetch,asked=[];
+  viewer.engine.fetch=(d,peers,signal,progress)=>{
+   if(d.infoHash!==cursor.infoHash)return original(d,peers,signal,progress);
+   asked.push(d.sequence);return new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(Error('aborted')),{once:true}));
+  };
+  viewer.state.now=1000;viewer.state.buffered=10;viewer.state.playing=true;viewer.state.urgent=[];
+  await head([cursor]);announce(cursor);await until(()=>asked.length===1);
+  assert.deepEqual(viewer.state.urgent,[],'ordinary lookahead is not urgent yet');
+  viewer.state.buffered=3;viewer.room.tick();assert.deepEqual(viewer.state.urgent,[2]);
+  viewer.state.now=3499;viewer.room.tick();assert.deepEqual(viewer.state.urgent,[2]);
+  viewer.state.now=3500;viewer.room.tick();assert.deepEqual(viewer.state.urgent,[2,2]);
+  viewer.state.paused=true;viewer.room.tick();viewer.state.paused=false;viewer.room.tick();
+  assert.deepEqual(viewer.state.urgent,[2,2,2],'pause clears the claim identity');
+  viewer.room.message('host',{op:'DROPPED',track:'muxed',below:3});viewer.room.tick();
+  viewer.room.tick();assert.deepEqual(viewer.state.urgent,[2,2,2],'withdrawn offer is never promoted');
+  announce(cursor);viewer.room.tick();assert.deepEqual(viewer.state.urgent,[2,2,2,2]);
+  assert.deepEqual(asked,[2],'promotion issues no additional fetch');
+ }finally{f.close()}
+});
+
+for(const scenario of ['opening','recovery','playing','user paused','chosen sound','words'])test(`playable cursor is preferred only while opening or recovering (${scenario})`,async()=>{
+ const f=await fixture();try{
+  f.config.swarm.startRequests=1;f.config.swarm.maxRequests=1;
+  const {host,viewer,head,announce}=await gapFixture(f);
+  const cursor=await host.engine.put(input('media',2)),later=await host.engine.put(input('media',4));
+  const original=viewer.engine.fetch,asked=[];let cancelled=false;
+  viewer.engine.fetch=(d,peers,signal,progress)=>{
+   asked.push(d.sequence);
+   if(d.infoHash===later.infoHash)return new Promise((_,reject)=>signal.addEventListener('abort',()=>{cancelled=true;reject(Error('aborted'))},{once:true}));
+   return original(d,peers,signal,progress);
+  };
+  viewer.state.buffered=10;viewer.state.playing=scenario==='playing';viewer.state.stalled=false;
+  viewer.state.paused=scenario==='user paused';viewer.state.away=scenario==='away';
+  viewer.state.breakSoundChosen=scenario==='chosen sound';viewer.state.breakMode=scenario==='words'?'words':scenario==='recovery'?'waiting':'picture';
+  await head([later]);announce(later);await until(()=>asked.includes(4));
+  await head([cursor]);await until(()=>viewer.room.snapshot().receiveProgress.hasNext);
+  assert.equal(viewer.room.snapshot().receiveProgress.priorityCursor,null,'signed metadata alone is not an eligible offer');
+  announce(cursor);
+  if(scenario==='opening'||scenario==='recovery'){
+   await until(()=>viewer.items.includes(2));
+   assert.deepEqual(asked.slice(0,2),[4,2]);assert(cancelled);
+   assert(!viewer.state.urgent.includes(2),'priority is local and does not create urgent wire claims');
+  }else{
+   await sleep(70);assert.deepEqual(asked,[4]);assert.equal(cancelled,false);
+   assert.equal(viewer.room.snapshot().receiveProgress.priorityCursor,null);
+  }
+ }finally{f.close()}
+});
+
 for(const scenario of ['sole holder near the cursor','ample buffer','another holder','transfer cannot fit'])test(`verified lookahead prefers the exact cursor only within the bounded lead (${scenario})`,async()=>{
  const f=await fixture();try{
   f.config.swarm.startRequests=1;f.config.swarm.maxRequests=1;
@@ -1155,4 +1209,38 @@ test('a resumed cursor adds only new wire bytes and sends no full-fragment timin
   assert.equal(viewer.state.timings.has(2),true);
   assert.equal(viewer.state.timings.get(2),undefined,'a resumed object does not masquerade as a full wire rate sample');
  }finally{f.close()}
+});
+
+
+test('sender holds through silence and lowers on distinct late originals under measured pressure',async()=>{
+ const f=await fixture();
+ try {
+  const requests=[];
+  const host=f.node('host',{host:true,setPictureBits:rate=>{requests.push(rate);return true}});
+  f.node('viewer');host.state.now=0;f.connect('host','viewer');
+  await host.room.publish(input('init',0));host.room.tick();
+  for(let n=1;n<=6;n++){host.state.now=n*2000;await host.room.publish(input('media',n));}
+  host.state.now=30000;host.room.tick();
+  assert.equal(requests.at(-1),400000,'no delivery during an outage supplies no new rate');
+  await host.room.publish(input('init',0,2));
+  const receipts=new Map([[6000,1],[10000,2],[14400,4],[18400,5],[22400,7]]);
+  const times=new Set([...Array.from({length:11},(_,i)=>(i+1)*2000),...receipts.keys()]);
+  for(const time of [...times].sort((a,b)=>a-b)){
+   host.state.now=30000+time;
+   if(time%2000===0){
+    const n=time/2000;
+    await host.room.publish({...input('media',n,2),bytes:new Uint8Array(90000).fill(n)});
+   }
+   if(receipts.has(time)){
+    const n=receipts.get(time),part=[...host.cache.values()].find(x=>x.d.sequence===n&&x.d.lengthBytes===90000);
+    host.state.uploaded('viewer',part.d.infoHash,3500);
+   }
+   host.room.tick();
+  }
+  const pic=host.room.snapshot().controller.picture;
+  assert.equal(pic.requestedTargetBitsPerSecond,150000);
+  assert.equal(pic.appliedTargetBitsPerSecond,150000);
+  host.state.now+=60000;host.room.tick();
+  assert.equal(requests.at(-1),150000,'hold the working rate if the link drops again');
+ } finally {f.close();}
 });
