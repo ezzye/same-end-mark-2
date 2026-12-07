@@ -8,7 +8,7 @@ import {createChoiceMemory,createStreamBreak,type BreakChoice,type BreakMode} fr
 type PictureWaitReason='gap'|'refilling'|null;
 export type StreamViewerSnapshot={available:boolean;bufferedSeconds:number;bufferTargetSeconds:number;delaySeconds:number;rung:number;suppliers:number;state:string;pausedByUser:boolean;playing:boolean;hasPlaybackReserve:boolean;muted:boolean;networkPaused:boolean;qualityAdvice:'hold'|'lower-quality';stalled:boolean;failed:boolean;
  /** What the viewer is doing instead of watching, if anything, and whether the page is out of sight (stream-break.ts). */
- startupReason:'ordinary'|'reserve'|null;startupReserveStarts:number;breakMode:BreakMode;breakSoundChosen:boolean;away:boolean;stalls:number;surpriseStops:number;warning:boolean};
+ startupReason:'ordinary'|'reserve'|null;startupReserveStarts:number;startupPlayableSeconds:number|null;breakMode:BreakMode;breakSoundChosen:boolean;away:boolean;stalls:number;surpriseStops:number;warning:boolean};
 /** Feed only verified, ordered objects from one signed source epoch. Sound is muted by default. */
 export function createStreamViewer(o:{element:HTMLVideoElement;config:StreamingConfig;device:DeviceClass;bitsPerSecond:number;onChange?:(state:StreamViewerSnapshot)=>void;onSoundChange?:(unmuted:boolean)=>void;initialPaused?:boolean;playoutFactory?:typeof createPlayout;now?:()=>number;
  /** Whether the page is out of sight. Defaults to the document's own answer. */
@@ -32,7 +32,8 @@ export function createStreamViewer(o:{element:HTMLVideoElement;config:StreamingC
  const startupBuffer=o.config.delayLadderSeconds[o.config.devices[o.device].startRung-1]*o.config.ready.bufferFraction;
  const opening=createOpeningReserve(o.config.fragmentSeconds);
  type StartReason='ordinary'|'reserve';
- let startupReason:StartReason|null=null, requestedStart:StartReason|null=null;
+ let startupReason:StartReason|null=null, startupPlayableSeconds:number|null=null;
+ let requestedStart:{reason:StartReason;seconds:number}|null=null;
  let presentedFrames=0,lastPresented=-Infinity;
  const memory=createChoiceMemory({read:()=>o.storage?.read()??null,write:value=>o.storage?.write(value),after:o.config.break.rememberAfter});
  const brk=createStreamBreak({config:o.config,now,offers:!!card&&!!backButton,remembered:memory.remembered,remember:memory.remember});
@@ -97,7 +98,7 @@ export function createStreamViewer(o:{element:HTMLVideoElement;config:StreamingC
  const snapshot=():StreamViewerSnapshot=>{
   const seconds=buffered(),view=brk.view();
   return {available,bufferedSeconds:seconds,bufferTargetSeconds:bufferTarget(),delaySeconds:ladder.delaySeconds(),rung:ladder.rung(),suppliers,state:ready(seconds).state,
-   startupReason,startupReserveStarts:startupReason==='reserve'?1:0,pausedByUser,playing:available&&!o.element.paused&&!buffering,hasPlaybackReserve:activePlayback()&&seconds>=startupBuffer&&now()-lastPresented<=o.config.fragmentSeconds*1000,
+   startupReason,startupPlayableSeconds,startupReserveStarts:startupReason==='reserve'?1:0,pausedByUser,playing:available&&!o.element.paused&&!buffering,hasPlaybackReserve:activePlayback()&&seconds>=startupBuffer&&now()-lastPresented<=o.config.fragmentSeconds*1000,
    muted:o.element.muted,networkPaused,qualityAdvice,stalled:buffering,failed:!!failure,
    breakMode:view.mode,breakSoundChosen:view.soundChosen,away:view.away,stalls:brk.counts().stalls,surpriseStops:brk.counts().surprises,warning:!!view.warning};
  };
@@ -192,14 +193,18 @@ export function createStreamViewer(o:{element:HTMLVideoElement;config:StreamingC
   }
   const reason:StartReason=state==='ready'?'ordinary':'reserve';
   if(reason==='reserve'&&(state!=='slow'||!reserveAllowsStart(seconds)))return;
-  if(!startupReason)requestedStart=reason;
+  if(!startupReason)requestedStart={reason,seconds};
   playing=true;try{await playout.play();buffering=false;climbed=false}catch{blocked=true;requestedStart=null}finally{playing=false;render()}
  }
  playout=(o.playoutFactory??createPlayout)({element:o.element,maxForwardSeconds:o.config.delayLadderSeconds[ladder.topRung()-1]+o.config.fragmentSeconds*2,onState:(state)=>{
   if(closed)return;
   if(state==='buffering'&&!buffering&&!pausedByUser){buffering=true;steadySince=undefined;const speed=caughtUp?streamBits():meter.bitsPerSecond();const step=nextStep({state:'stalled',deliveryBitsPerSecond:speed,streamBitsPerSecond:streamBits(),rung:ladder.rung(),topRung:ladder.topRung()});climbed=(step==='raise-delay'||step==='lower-quality'&&o.config.climb.whenSlow)&&ladder.stall();playout.pause();}
   if(state==='playing'){
-   startupReason??=requestedStart??'ordinary';requestedStart=null;opening.reset();
+   if(!startupReason){
+    startupReason=requestedStart?.reason??'ordinary';
+    startupPlayableSeconds=requestedStart?.seconds??buffered();
+   }
+   requestedStart=null;opening.reset();
    if(refilling)waitingForPicture=null;
    buffering=false;climbed=false;refilling=false;steadySince=now();
   }
