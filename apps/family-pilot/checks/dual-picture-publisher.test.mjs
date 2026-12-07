@@ -3,13 +3,14 @@ const built=await build({entryPoints:['src/dual-picture-publisher.ts'],bundle:tr
 const part=(kind,sequence,id)=>({kind,sequence,codecConfigId:id,bytes:new Uint8Array(100),track:'muxed',mediaStartMs:sequence*2000,durationMs:2000,mime:'video/mp4'});
 function setup({failLive=false}={}){
  const originalTracks=[{stops:0,stop(){this.stops++}}],cloneTracks=[{stops:0,stop(){this.stops++}}];const clone={getTracks:()=>cloneTracks},stream={getTracks:()=>originalTracks,clone:()=>clone};const saved=[],seen=[],calls=[],stops=[],added=[],removed=[],failed=[],finished=[],ctl=new AbortController();
- const opts={signal:ctl.signal,width:640,height:360,videoBitrate:400000,audioBitrate:96000,onObject:async o=>saved.push(o),onState:()=>{},onAudioPacket:()=>{},onAudioSample:()=>{},onMediaOrigin:()=>{},experimentalAudio:{}};
+ const opts={signal:ctl.signal,width:640,height:360,videoBitrate:400000,audioBitrate:96000,videoFrameTiming:'native',onObject:async o=>saved.push(o),onState:()=>{},onAudioPacket:()=>{},onAudioSample:()=>{},onMediaOrigin:()=>{},experimentalAudio:{}};
  const deps={start:async(s,o)=>{const type=s===clone?'live':'saved';calls.push({type,o});if(type==='live'&&failLive)throw Error('second encoder unavailable');await o.onObject(part('init',0,type));return {stop:async()=>stops.push(type),setVideoBitrate:()=>true}},observe:(o,signal)=>seen.push({id:o.codecConfigId,seq:o.sequence,signal}),finish:s=>{finished.push(s);return true},addLive:p=>added.push(p),removeLive:p=>removed.push(p),syncLive:()=>{},liveFailed:e=>failed.push(e)};
  return {stream,opts,deps,saved,seen,calls,stops,added,removed,failed,finished,ctl,cloneTracks,originalTracks};
 }
 test('separates live and nominal streams, retains hooks only on nominal, and releases only clones',async()=>{
  const x=setup(),p=await startDualPicturePublisher(x.stream,x.opts,x.deps);assert.deepEqual(x.saved.map(o=>o.codecConfigId),['saved']);assert.deepEqual(x.seen.map(o=>o.id),['live']);assert.equal(x.added.length,1);
  const live=x.calls.find(x=>x.type==='live').o,normal=x.calls.find(x=>x.type==='saved').o;for(const hook of ['onAudioPacket','onAudioSample','onMediaOrigin','experimentalAudio']){assert.equal(live[hook],undefined);assert.ok(normal[hook])}
+ assert.equal(live.videoFrameTiming,'native');assert.equal(normal.videoFrameTiming,'native');
  await live.onObject(part('media',1,'live'));await normal.onObject(part('media',1,'saved'));assert.deepEqual(x.seen.map(o=>o.id),['live','live']);assert.deepEqual(x.saved.map(o=>o.codecConfigId),['saved','saved']);
  await p.stop();assert.deepEqual(x.stops.sort(),['live','saved']);assert.equal(x.cloneTracks[0].stops,1);assert.equal(x.originalTracks[0].stops,0);assert.equal(x.removed.length,1);
 });

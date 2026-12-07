@@ -41,7 +41,7 @@ export async function startDualPicturePublisher(stream:MediaStream,options:Publi
     try{
       clone=stream.clone();
       const liveOptions:PublisherOptions={width:options.width,height:options.height,frameRate:options.frameRate,videoBitrate:options.videoBitrate,
-        audioBitrate:options.audioBitrate,fragmentSeconds:options.fragmentSeconds,signal:liveAbort.signal,
+        audioBitrate:options.audioBitrate,videoFrameTiming:options.videoFrameTiming,fragmentSeconds:options.fragmentSeconds,signal:liveAbort.signal,
         onState:(state,detail)=>{if(state==='error'||state==='capture-ended')liveError(detail||'Live picture stopped.')},
         onObject:async part=>{if(mode==='pending')buffer('live',part);else if(mode==='live'){if(live)deps.syncLive(live);deps.observe(part,liveAbort.signal)}}};
       liveStart=deps.start(clone,liveOptions);
