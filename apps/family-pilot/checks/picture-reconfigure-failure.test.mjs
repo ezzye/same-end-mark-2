@@ -10,7 +10,7 @@ const stubs={
  export class Output{constructor({format}){this.f=format.o}addVideoTrack(){}addAudioTrack(){}getMimeType(){return Promise.resolve('video/mp4')}async start(){this.f.onFtyp(box('ftyp'));this.f.onMoov(box('moov'))}async finalize(){}async cancel(){globalThis.cancelled=true}}`
 };
 const built=await build({entryPoints:['src/media-source.ts'],bundle:true,platform:'node',format:'esm',write:false,plugins:[{name:'stub',setup(b){b.onResolve({filter:/^(mediabunny|\.\/(encoder-preparation|encoder-profile|capture-lifetime))$/},a=>({path:a.path,namespace:'stub'}));b.onLoad({filter:/.*/,namespace:'stub'},a=>({contents:stubs[a.path],loader:'js'}))}}]});
-const {startPublisher}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'));globalThis.MediaSource={isTypeSupported:()=>true};globalThis.crypto??=(await import('node:crypto')).webcrypto;
+const {startPublisher}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'));globalThis.MediaSource=class {static isTypeSupported(){return true}};globalThis.window={MediaSource:globalThis.MediaSource};globalThis.crypto??=(await import('node:crypto')).webcrypto;
 const track={readyState:'live',getSettings:()=>({width:640,height:360})},stream={getVideoTracks:()=>[track],getAudioTracks:()=>[]};
 const wait=()=>new Promise(r=>setTimeout(r,0));
 const make=async()=>{globalThis.configs=[];globalThis.cancelled=false;const states=[];const p=await startPublisher(stream,{signal:new AbortController().signal,videoBitrate:400000,onObject:async()=>{},onState:(...s)=>states.push(s)});return {p,states}};
