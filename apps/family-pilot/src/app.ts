@@ -2866,7 +2866,11 @@ function changeStorySource(source?: TranscriptSource) {
  const sound = $('moments-audio-status');
  if (sound) {
   let description = '';
-  if (source?.track) {
+  if (source && captureChoice !== 'display') {
+   description = !source.track ? captureWords(captureChoice).soundless : captureChoice === 'camera'
+    ? 'Sharing camera picture and microphone sound with the room.'
+    : 'Sharing the picture and sound from your video file.';
+  } else if (source?.track) {
    description = hostMonitorAllowed
     ? 'Browser tab selected. Posts are prepared from the shared picture and sound.'
     : 'Local sound is available when sharing a browser tab. Screen and window sharing continue for other people without local sound.';
@@ -3063,7 +3067,8 @@ function changeTranscriptSource(source?:TranscriptSource){
  programmeStillCapture.clearSpeech();
  pendingSpeechCaptions.clear();clipCaptionController.resetSource();visualReadingPolicy.reset();
  setProgrammeEventSource(source);transcriptSource=source;stopTranscript();prepareSourceSpeech(source);
- if(!source&&transcriptEnabled())transcriptStatus('Transcription stopped when screen sharing stopped.');
+ if(source&&captureChoice==='camera')transcriptStatus('Transcription is off while a camera is shared.');
+ else if(!source&&transcriptEnabled())transcriptStatus('Transcription stopped when screen sharing stopped.');
 }
 function enableHostEnrichment(){
  if(role!=='host')return;
@@ -3965,11 +3970,12 @@ async function connectRoom(info:RoomConnectionInfo,newRole:'host'|'viewer',forwa
       activeSocket.readyState===WebSocket.OPEN && Date.now()<m.expiresAtMs && peers.has(id)}:{})});
     if(roomProfile===CHAT_ROOM_PROFILE){
      const device=edgeDevice();
+     const guestIntent=newRole==='viewer'?{paused:false,muted:true}:undefined;
      edgeRoom=createEdgeStreamRoom({roomId,sourceKey,selfId,engine:engine!,config:edgeConfig,device,privateKey:newRole==='host'?sourcePrivate:undefined,
        current:()=>generation===session&&ws===activeSocket&&!sessionSignal.aborted&&Date.now()<m.expiresAtMs&&localSocialPlaybackCurrent()&&
          (activeSocket.readyState===WebSocket.OPEN||interruptedRoomSockets.has(activeSocket)),
        isHost:id=>peers.get(id)?.role==='host',forward:edgeForwarding,forwards:id=>peers.get(id)?.forwarding===true,firstCopyVisible:()=>!document.hidden,
-       openPicture:()=>edgePlayer=createStreamViewer({element:$<HTMLVideoElement>('room-live-video'),config:edgeConfig,device,
+       openPicture:()=>edgePlayer=createStreamViewer({element:$<HTMLVideoElement>('room-live-video'),config:edgeConfig,device,guestIntent,
          bitsPerSecond:edgeConfig.renditions.video360.bitsPerSecond+edgeConfig.renditions.sound96.bitsPerSecond,
          onChange:s=>{updatePictureBreakAudio(s);setPictureDeliveryPriority(s)},
          // The device sharing a camera must not play the room's sound back into its own microphone.
