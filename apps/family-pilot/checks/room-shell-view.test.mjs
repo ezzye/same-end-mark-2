@@ -128,6 +128,33 @@ test('a host is offered what the browser can share, and a shared camera is worde
   assert.equal(get('capture-reselect').textContent, 'Choose tab again');
 });
 
+test('a host who can play a video file is offered it, and the bar and notices are worded for a file (ADR-134)', () => {
+  const {view, get, hidden} = fixture();
+  view.enter('host', true);
+  view.hostCapture({host:true, active:false, picker:false, unavailable:false, source:{tab:true, camera:true, current:'display'}});
+  assert.equal(get('moments-file').hidden, true, 'no file offer unless the page says the browser can');
+
+  const phone = {tab:false, camera:true, file:true, current:'file'};
+  view.hostCapture({host:true, active:false, picker:false, unavailable:true, source:phone});
+  assert.equal(get('moments-file').hidden, false);
+  assert.equal(get('moments-file').disabled, true, 'waits for earlier capture cleanup');
+  assert.equal(get('moments-camera').hidden, false);
+  assert.equal(get('moments-start').hidden, true);
+
+  view.hostCapture({host:true, active:true, picker:true, unavailable:true, source:phone});
+  assert.equal(get('capture-bar-label').textContent, 'Choose a video file');
+  assert.equal(get('moments-file').hidden, true);
+  view.hostCapture({host:true, active:true, picker:false, unavailable:true, source:phone});
+  assert.equal(get('capture-bar-label').textContent, 'Playing your video to the room');
+  assert.equal(hidden('story-capture-bar'), false);
+
+  view.hostCapture({host:true, active:false, picker:false, unavailable:false, ended:'video', source:phone});
+  assert.equal(get('capture-ended-message').textContent, 'The video finished. Your room is still open.');
+  assert.equal(get('capture-reselect').textContent, 'Choose a video file');
+  view.hostCapture({host:true, active:false, picker:false, unavailable:false, ended:'error', source:phone});
+  assert.equal(get('capture-ended-message').textContent, 'Recording stopped. Your room is still open.');
+});
+
 test('cast hosts keep the separate Stop cast control', () => {
   const {view, hidden} = fixture();
   view.enter('host', true);

@@ -2,7 +2,7 @@
 // the microphone's sound, in place of a tab. The picture and sound then travel exactly as a shared tab's do.
 // Whether a device may share is decided by what its browser can do, never by what kind of device it is.
 
-export type CaptureKind = 'display' | 'camera';
+export type CaptureKind = 'display' | 'camera' | 'file';
 export type CameraChoice = {deviceId?: string; facing?: 'environment' | 'user'};
 export type CameraOption = {value: string; label: string};
 
@@ -94,11 +94,23 @@ export async function listCameras(devices: Partial<Pick<MediaDevices, 'enumerate
   }
 }
 
-/** The few words on the page that differ between a shared tab and a shared camera. */
+/** The few words on the page that differ between a shared tab, a shared camera and a video file. */
 export function captureWords(kind: CaptureKind) {
-  return kind === 'camera' ? {
+  return kind === 'file' ? {
+    choosing: 'Choose a video file. It plays to the room until it ends or you stop.',
+    asking: 'Choose a video file to play to the room.',
+    picking: 'Choose a video file',
+    sharing: 'Playing your video to the room',
+    ended: 'The video finished. Choose Share a video file to play another.',
+    endedBar: 'The video finished. Your room is still open.',
+    reselect: 'Choose a video file',
+    stopped: 'The video stopped playing to the room.',
+    soundless: 'This video has no sound.',
+    unavailable: 'This browser cannot play a video file to the room. Use an up-to-date Chrome or Edge.',
+  } : kind === 'camera' ? {
     choosing: 'Allow the camera and microphone. Sharing stays active until you stop.',
     asking: 'Allow the camera and microphone to share.',
+    picking: 'Allow the camera to share',
     sharing: 'Sharing your camera',
     ended: 'Camera sharing ended. Choose Share a camera to resume.',
     endedBar: 'Camera sharing ended. Your room is still open.',
@@ -109,6 +121,7 @@ export function captureWords(kind: CaptureKind) {
   } : {
     choosing: 'Choose a tab or screen. Sharing stays active until you stop.',
     asking: 'Choose the programme tab and share its audio.',
+    picking: 'Choose what to share',
     sharing: 'Sharing your screen',
     ended: 'Browser sharing ended. Choose the tab again to resume sharing.',
     endedBar: 'Browser sharing ended. Your room is still open.',

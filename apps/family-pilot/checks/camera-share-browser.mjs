@@ -3,6 +3,8 @@
 // recorded and no provider is used. This checks the host's side: what is offered, what is asked of the camera, that
 // the room reports a shared camera, and that no sound is sent for transcription. Delivery to viewers is the existing
 // stream path and is covered by the stream checks and the device runs in the ADR.
+// Set CAMERA_SHARE_VIDEO to the absolute path of a short MP4 with sound (H.264 and AAC, 20 seconds or more) to also
+// check playing a video file to the room; without it that part is skipped and the report says so.
 // Run after npm run build. Set CAMERA_SHARE_REPORT to a fresh private absolute path.
 // CAMERA_SHARE_SHOTS, an existing absolute folder, also keeps screenshots of each stage.
 import assert from 'node:assert/strict';
@@ -11,6 +13,8 @@ import {chromium} from 'playwright';
 import {createControlServer} from '../server.mjs';
 
 const reportPath=process.env.CAMERA_SHARE_REPORT,shots=process.env.CAMERA_SHARE_SHOTS;
+const videoPath=process.env.CAMERA_SHARE_VIDEO;
+assert(!videoPath||videoPath.startsWith('/'),'CAMERA_SHARE_VIDEO must be an absolute path');
 assert(reportPath?.startsWith('/'),'Set CAMERA_SHARE_REPORT to an absolute private path');
 assert(!shots||shots.startsWith('/'),'CAMERA_SHARE_SHOTS must be an absolute folder');
 const report={checks:{},passed:false};
@@ -101,6 +105,27 @@ try{
  assert.equal('facingMode' in deskAsk.video,false,'A desktop asks for its default camera');
  await shot(desk,'4-desktop-sharing');
  report.checks.desktopShares=true;
+
+ at('a video file plays to the room from a phone browser');
+ if(videoPath){
+  const filer=await newPage({viewport:{width:393,height:852},isMobile:true,hasTouch:true},true);await filer.goto(origin);
+  await filer.waitForFunction(()=>!document.querySelector('#file-create').disabled,null,{timeout});
+  await filer.locator('#entry-room-name').fill('File check');
+  const chooser=filer.waitForEvent('filechooser');
+  await filer.locator('#file-create').click();
+  await (await chooser).setFiles(videoPath);
+  await inRoom(filer);
+  await filer.waitForFunction(()=>document.querySelector('#capture-bar-label')?.textContent==='Playing your video to the room'&&!document.querySelector('#story-capture-bar').classList.contains('hidden'),null,{timeout});
+  await filer.locator('#file-player').waitFor({state:'visible'});
+  const playing=await filer.evaluate(async()=>{const player=document.querySelector('#file-player'),from=player.currentTime;await new Promise(r=>setTimeout(r,2000));return {moved:player.currentTime-from,paused:player.paused,muted:player.muted,blob:player.src.startsWith('blob:')}});
+  assert(playing.moved>1&&!playing.paused&&!playing.muted&&playing.blob,'The file plays on the host with its own sound');
+  assert.deepEqual(await filer.evaluate(()=>window.__cameraAsks),[],'A file asks for no camera or microphone');
+  await shot(filer,'5-phone-file');
+  await filer.locator('#moments-stop-global').click();
+  await filer.waitForFunction(()=>{const player=document.querySelector('#file-player');return !player.getAttribute('src')&&document.querySelector('#file-player-row').classList.contains('hidden')},null,{timeout});
+  await filer.locator('#moments-file').waitFor({state:'visible'});
+  report.checks.filePlays=true;
+ }else report.checks.filePlays='skipped: CAMERA_SHARE_VIDEO not set';
 
  at('a camera\'s sound is never sent for transcription');
  await desk.waitForTimeout(8000);

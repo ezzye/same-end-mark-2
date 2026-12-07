@@ -87,6 +87,7 @@ import {createHostSoundIntent,forwardOwnHostAudioHead,hostLiveStartReady,hostMon
 import {createRetainedTabSoundHold,createSharedTabSound} from './shared-tab-sound';
 import {displayCaptureOptions} from './display-capture-options';
 import {cameraPossible,captureWords,chooseCamera,displayPossible,listCameras,parseCameraChoice,type CaptureKind} from './camera-capture';
+import {createFileShare,filePossible} from './file-capture';
 import {DAY_ROOM_HOURS, ROOM_LIFETIME_MS} from '../room-lifetime.mjs';
 import {collectExpiredClips} from './clip-storage';
 import {collectExpiredProgrammeStills, collectExpiredRoomFeedState, openSocialFeedDisk} from './social-feed-disk';
@@ -2749,8 +2750,16 @@ function retryHostConnection(){
 let homepageCapture:MediaStream|undefined;
 // Provenance belongs to the exact stream returned by the picker, never its clones.
 const captureRequestStarts=new WeakMap<MediaStream,number>();
-// What the host is sharing or last asked to share: a tab or screen, or one of the device's cameras (ADR-134).
+// What the host is sharing or last asked to share: a tab or screen, one of the device's cameras, or a video file
+// played from the device (ADR-134).
 let captureChoice:CaptureKind=displayPossible()||!cameraPossible()?'display':'camera';
+const sourcePossible=(kind:CaptureKind)=>kind==='camera'?cameraPossible():kind==='file'?filePossible():displayPossible();
+const fileShare=createFileShare({
+ input:()=>document.getElementById('file-choice') as HTMLInputElement|null,
+ player:()=>document.getElementById('file-player') as HTMLVideoElement|null,
+ createUrl:file=>URL.createObjectURL(file),revokeUrl:url=>URL.revokeObjectURL(url),
+ shown:visible=>{document.getElementById('file-player-row')?.classList?.toggle('hidden',!visible)},
+});
 const handheld=()=>typeof matchMedia==='function'&&navigator.maxTouchPoints>0&&matchMedia('(pointer: coarse)').matches;
 let cameraChoicesShown='';
 async function showCameraChoices(){
@@ -2766,6 +2775,7 @@ async function chooseTimedMomentsCapture(kind:CaptureKind=captureChoice){
  const start=performance.now();
  const stream=kind==='camera'
   ?await chooseCamera(navigator.mediaDevices,parseCameraChoice((document.getElementById('camera-choice') as HTMLSelectElement|null)?.value),15)
+  :kind==='file'?await fileShare.choose()
   :await navigator.mediaDevices.getDisplayMedia(displayCaptureOptions(15));
  captureRequestStarts.set(stream,start);
  // A browser names its cameras only once one has been allowed.
@@ -3186,8 +3196,10 @@ function writeClips(){
   picker:captureStats.picker,
   unavailable:!matchCurrent()||!moments.canStart()||clips.busy,
   ended:captureEndedKind,
-  source:{tab:displayPossible(),camera:cameraPossible(),current:captureChoice},
+  source:{tab:displayPossible(),camera:cameraPossible(),file:filePossible(),current:captureChoice},
  });
+ // The host's own player is let go when a file is no longer being played to the room.
+ fileShare.sync(moments.active&&captureChoice==='file');
  renderClipContext();const visibleCards=clips.list();lastClipCount=visibleCards.length;pictures.refresh();programmePictures.refresh();
  const cancelDownload=$('clip-download-cancel'),hideCancel=!viewer.busy;
  if(cancelDownload.classList.contains('hidden')!==hideCancel){const update=()=>cancelDownload.classList.toggle('hidden',hideCancel);if(director.waiting)directorScroll.layout(update);else update()}
@@ -3202,9 +3214,10 @@ $('clip-storage-delete').onclick=()=>storageController.delete();
 $('clip-storage-retry').onclick=()=>{savedFeedOrder.retry();storageController.retry();if(archiveMissing&&archiveWaitReason==='missing'){archiveRetryRepair?.();return}if(archiveMissing||archiveStatus?.readiness!=='ready'){const old=archiveController;archiveController=undefined;archiveScope=undefined;archiveStore=undefined;if(old)void old.close().finally(()=>archiveStart?.());else archiveStart?.()}}
 $('clip-download-cancel').onclick=()=>{if(!viewer.cancelGet())stopWatching();clipNotice('Download cancelled.');renderClips()};
 
-function startRoomMoments(sourceNote=$<HTMLInputElement>('moments-source-note').value,kind:CaptureKind=captureChoice){if(!momentsSourceNote.check())return;if(hostRestore||hostLeavePending||!matchCurrent()||moments.active||(clips.busy&&!homepageCapture))return;if(!(kind==='camera'?cameraPossible():displayPossible())){clipNotice(captureWords(kind).unavailable);return}captureChoice=kind;$('moments-audio-status').textContent=captureWords(kind).asking;storyOwner={roomId,sourceKey,privateKey:sourcePrivate!,token,invitation:lastInvitation,expiresAt:chatRoomExpiresAt,deadlineMono:chatRoomDeadlineMono};clipStillController.enable($<HTMLInputElement>('clip-still-opt-in').checked);audioController.enable($<HTMLInputElement>('clip-audio-opt-in').checked);$<HTMLInputElement>('moments-source-note').value=sourceNote;moments.start(sourceNote);$<HTMLInputElement>('moments-source-note').disabled=moments.active;if(moments.active){storyConnection.start(chatRoomExpiresAt,chatRoomDeadlineMono);if($<HTMLInputElement>('stream-video-auto').checked&&!viewer.userPaused)startStreamWatching();}else{hostSoundIntent.cancel();storyOwner=undefined}};
+function startRoomMoments(sourceNote=$<HTMLInputElement>('moments-source-note').value,kind:CaptureKind=captureChoice){if(!momentsSourceNote.check())return;if(hostRestore||hostLeavePending||!matchCurrent()||moments.active||(clips.busy&&!homepageCapture))return;if(!sourcePossible(kind)){clipNotice(captureWords(kind).unavailable);return}captureChoice=kind;$('moments-audio-status').textContent=captureWords(kind).asking;storyOwner={roomId,sourceKey,privateKey:sourcePrivate!,token,invitation:lastInvitation,expiresAt:chatRoomExpiresAt,deadlineMono:chatRoomDeadlineMono};clipStillController.enable($<HTMLInputElement>('clip-still-opt-in').checked);audioController.enable($<HTMLInputElement>('clip-audio-opt-in').checked);$<HTMLInputElement>('moments-source-note').value=sourceNote;moments.start(sourceNote);$<HTMLInputElement>('moments-source-note').disabled=moments.active;if(moments.active){storyConnection.start(chatRoomExpiresAt,chatRoomDeadlineMono);if($<HTMLInputElement>('stream-video-auto').checked&&!viewer.userPaused)startStreamWatching();}else{hostSoundIntent.cancel();storyOwner=undefined}};
 $('moments-start').onclick=()=>startRoomMoments(undefined,'display');
 {const camera=document.getElementById('moments-camera');if(camera)camera.onclick=()=>startRoomMoments(undefined,'camera');}
+{const file=document.getElementById('moments-file');if(file)file.onclick=()=>startRoomMoments(undefined,'file');}
 $('capture-reselect').onclick=()=>{if(!captureEndedKind)return;startRoomMoments();renderClips()};
 $('moments-stop-global').onclick=()=>{captureEndedKind=undefined;if(moments.active)hostSharing.set(roomId,'stopped');moments.stop(captureWords(captureChoice).stopped);};
 $('clip-still-opt-in').onchange=()=>{
@@ -3448,7 +3461,7 @@ function newListing(section:'entry'|'page'): NewListing {
  return {listed, askFirst:listed && document.querySelector<HTMLInputElement>(`input[name="${section}-join"]:checked`)?.value==='ask',
   cover:listed && config?.directoryCover===1 && coverSetting?.hidden===false && cover?.checked===true, undertaking};
 }
-const entryDeviceHint=document.getElementById('entry-device-hint');if(entryDeviceHint){entryDeviceHint.hidden=displayPossible();if(cameraPossible())entryDeviceHint.textContent='You can host, chat and share a camera on this device. To share a tab, use desktop Chrome or Edge.';}
+const entryDeviceHint=document.getElementById('entry-device-hint');if(entryDeviceHint){entryDeviceHint.hidden=displayPossible();const here=[cameraPossible()?'a camera':'',filePossible()?'a video file':''].filter(Boolean).join(' or ');if(here)entryDeviceHint.textContent=`You can host, chat and share ${here} on this device. To share a tab, use desktop Chrome or Edge.`;}
 void showCameraChoices();navigator.mediaDevices?.addEventListener?.('devicechange',()=>{void showCameraChoices()});
 
 $('transcript-prepare').onclick=()=>{if(role!=='host'||speechReadiness.busy)return;if(!transcriptSource?.track){transcriptStatus('Share a tab with sound to prepare transcription automatically.');return}prepareSourceSpeech(transcriptSource)};
@@ -5011,6 +5024,7 @@ function updateWelcomeControls(){
  $('host-start-controls').classList.remove('hidden');
  $<HTMLButtonElement>('share-create').disabled=uiBusy||!canHost||!displayPossible();
  {const camera=document.getElementById('camera-create') as HTMLButtonElement|null;if(camera){camera.hidden=!cameraPossible();camera.disabled=uiBusy||!canHost||!cameraPossible();}}
+ {const file=document.getElementById('file-create') as HTMLButtonElement|null;if(file){file.hidden=!filePossible();file.disabled=uiBusy||!canHost||!filePossible();}}
  $('private-host-guidance').classList.toggle('hidden',canHost);(document.querySelectorAll?.<HTMLButtonElement>('[data-start-tab]')??[]).forEach(button=>{button.disabled=$<HTMLButtonElement>('share-create').disabled});
  for(const id of ['start','start-chat'])$<HTMLButtonElement>(id).disabled=uiBusy||!canHost;
  $<HTMLButtonElement>('join').disabled=uiBusy||!config;
@@ -5158,11 +5172,13 @@ async function ui(action:()=>Promise<unknown>,homeCreate=false){if(uiBusy)return
 $('start').onclick=()=>{cancelRecovery();void ui(async()=>{if(typeof navigator.mediaDevices?.getDisplayMedia!=='function')throw Error('Screen sharing is unavailable here. Use a computer with an up-to-date regular browser to start the cast.');const picture=picturePreset($<HTMLSelectElement>('picture-preset')?.value);const soundPriority=$<HTMLInputElement>('independent-audio')?.checked===true;const request=++captureRequest;const generation=session;const returned=await navigator.mediaDevices.getDisplayMedia(displayCaptureOptions(30));const stream=selectCaptureTracks(returned),releaseCapture=ownCaptureTracks(returned);const profile=(soundPriority&&stream.getAudioTracks().length>0)?INDEPENDENT_AUDIO_PROFILE:undefined;if(request!==captureRequest||generation!==session){releaseCapture();return}try{await leave(false,true);await beginPublishing(stream,returned,releaseCapture,profile,picture)}catch(error){releaseCapture();throw error}})};
 function createRoomSharing(kind:CaptureKind){const name=requireRoomName('entry-room-name');if(!name||!homepageSourceNote.check())return;cancelRecovery();void ui(async()=>{
  if(kind==='camera'&&!cameraPossible())throw Error('This browser cannot share a camera. You can still start a room and chat on this device.');
+ if(kind==='file'&&!filePossible())throw Error('This browser cannot play a video file to the room. You can still start a room and chat on this device.');
  if(kind==='display'&&!displayPossible())throw Error('To share a tab, use Chrome or Edge on a computer. You can still start a room and chat on this device.');
  const request=++captureRequest,generation=session,sourceNote=$<HTMLInputElement>('homepage-source-note').value,listing=newListing('entry');
- await shareTabAndCreateRoom({choose:()=>chooseTimedMomentsCapture(kind),current:()=>request===captureRequest&&generation===session,create:()=>startChatRoom(name,listing),attach:stream=>{homepageCapture=stream;try{$<HTMLInputElement>('moments-source-note').value=sourceNote;startRoomMoments(sourceNote,kind);if(homepageCapture)throw Error(kind==='camera'?'The room is ready. Choose Share a camera in your room to start sharing.':'The room is ready. Choose Share screen and sound in your room to start sharing.');}finally{homepageCapture=undefined;}}});},true);}
+ await shareTabAndCreateRoom({choose:()=>chooseTimedMomentsCapture(kind),current:()=>request===captureRequest&&generation===session,create:()=>startChatRoom(name,listing),attach:stream=>{homepageCapture=stream;try{$<HTMLInputElement>('moments-source-note').value=sourceNote;startRoomMoments(sourceNote,kind);if(homepageCapture)throw Error(kind==='camera'?'The room is ready. Choose Share a camera in your room to start sharing.':kind==='file'?'The room is ready. Choose Share a video file in your room to play it.':'The room is ready. Choose Share screen and sound in your room to start sharing.');}finally{homepageCapture=undefined;}}}).catch(error=>{if(kind==='file'&&!moments.active)fileShare.release();throw error});},true);}
 $('share-create').onclick=()=>createRoomSharing('display');
 {const camera=document.getElementById('camera-create');if(camera)camera.onclick=()=>createRoomSharing('camera');}
+{const file=document.getElementById('file-create');if(file)file.onclick=()=>createRoomSharing('file');}
 $('start-chat').onclick=()=>{const name=requireRoomName('entry-room-name');if(!name)return;cancelRecovery();const listing=newListing('entry');void ui(()=>startChatRoom(name,listing),true)};
 $('join').onclick=()=>{
  cancelRecovery();
@@ -5273,7 +5289,7 @@ function updateRoom() {
     // Encoder teardown can finish after the last capture event.
     const ready=matchCurrent()&&moments.canStart()&&!clips.busy;
     $<HTMLButtonElement>(captureEndedKind?'capture-reselect':'moments-start').disabled=!ready;
-    const camera=document.getElementById('moments-camera') as HTMLButtonElement|null;if(camera&&!captureEndedKind)camera.disabled=!ready;
+    for(const id of ['moments-camera','moments-file']){const start=document.getElementById(id) as HTMLButtonElement|null;if(start&&!captureEndedKind)start.disabled=!ready;}
   }
   if (roomProfile === CHAT_ROOM_PROFILE) {
     queueManifestScan();
