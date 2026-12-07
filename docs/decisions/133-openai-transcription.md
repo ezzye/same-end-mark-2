@@ -1,5 +1,7 @@
 # ADR-133: Programme sound may go to OpenAI for transcription, with the device's recogniser as the fallback
 
+7 December 2026: [ADR-134](134-sharing-a-camera.md) extends this from a shared tab to a video file the host plays to the room. A camera's microphone remains excluded.
+
 6 December 2026. Status: implemented for the family pilot.
 
 ## The decision, in the owner's words
