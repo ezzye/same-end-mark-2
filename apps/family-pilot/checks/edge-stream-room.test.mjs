@@ -1158,13 +1158,35 @@ test('a resumed cursor adds only new wire bytes and sends no full-fragment timin
 });
 
 
-test('sender changes picture only after distinct completed copies show accumulating delay',async()=>{
- const f=await fixture();try{const requests=[],h=f.node('host',{host:true,setPictureBits:n=>{requests.push(n);return true}}),v=f.node('viewer');h.state.now=0;f.connect('host','viewer');await h.room.publish(input('init',0));h.room.tick();
- for(let n=1;n<=6;n++){h.state.now=n*2000;await h.room.publish(input('media',n));}
- h.state.now=30000;h.room.tick();assert.equal(requests.at(-1),400000,'outage alone is not a bandwidth measurement');
- // A fresh epoch avoids mixing the outage into a later measured run.
- await h.room.publish(input('init',0,2));for(let n=1;n<=6;n++){h.state.now=30000+n*2000;await h.room.publish(input('media',n,2));}
- for(let n=1;n<=4;n++){h.state.now=34000+n*3500;const d=[...h.cache.values()].find(x=>x.d.sequence===n&&x.bytes[0]===2).d;h.state.uploaded('viewer',d.infoHash,2500);h.room.tick();}
- const pic=h.room.snapshot().controller.picture;assert.equal(pic.requestedTargetBitsPerSecond,220000);assert.equal(pic.appliedTargetBitsPerSecond,220000);h.state.now+=60000;h.room.tick();assert.equal(requests.at(-1),220000);
- }finally{f.close()}
+test('sender holds through silence and lowers on distinct late originals under measured pressure',async()=>{
+ const f=await fixture();
+ try {
+  const requests=[];
+  const host=f.node('host',{host:true,setPictureBits:rate=>{requests.push(rate);return true}});
+  f.node('viewer');host.state.now=0;f.connect('host','viewer');
+  await host.room.publish(input('init',0));host.room.tick();
+  for(let n=1;n<=6;n++){host.state.now=n*2000;await host.room.publish(input('media',n));}
+  host.state.now=30000;host.room.tick();
+  assert.equal(requests.at(-1),400000,'no delivery during an outage supplies no new rate');
+  await host.room.publish(input('init',0,2));
+  const receipts=new Map([[6000,1],[10000,2],[14400,4],[18400,5],[22400,7]]);
+  const times=new Set([...Array.from({length:11},(_,i)=>(i+1)*2000),...receipts.keys()]);
+  for(const time of [...times].sort((a,b)=>a-b)){
+   host.state.now=30000+time;
+   if(time%2000===0){
+    const n=time/2000;
+    await host.room.publish({...input('media',n,2),bytes:new Uint8Array(90000).fill(n)});
+   }
+   if(receipts.has(time)){
+    const n=receipts.get(time),part=[...host.cache.values()].find(x=>x.d.sequence===n&&x.d.lengthBytes===90000);
+    host.state.uploaded('viewer',part.d.infoHash,3500);
+   }
+   host.room.tick();
+  }
+  const pic=host.room.snapshot().controller.picture;
+  assert.equal(pic.requestedTargetBitsPerSecond,150000);
+  assert.equal(pic.appliedTargetBitsPerSecond,150000);
+  host.state.now+=60000;host.room.tick();
+  assert.equal(requests.at(-1),150000,'hold the working rate if the link drops again');
+ } finally {f.close();}
 });
