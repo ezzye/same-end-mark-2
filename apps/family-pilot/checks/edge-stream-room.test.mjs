@@ -12,7 +12,7 @@ async function until(f,ms=2500){const end=Date.now()+ms;while(Date.now()<end){if
 async function fixture({firstCopy}={}){
  const identity=await createSourceIdentity(),config=readStreamingConfig(),nodes=new Map(),deliveries=[],heads=[];config.swarm.askSharerAfterMs=0;config.swarm.retryMs=100;config.swarm.moveAfterMs=100;
  if(firstCopy!==undefined)config.firstCopy.enabled=firstCopy;
- function node(id,{host=false,forward=true,firstCopy=config.firstCopy.enabled}={}){
+ function node(id,{host=false,forward=true,firstCopy=config.firstCopy.enabled,setPictureBits}={}){
   const cache=new Map(),items=[],state={forward,closed:0,withdrawals:[],revoked:[],heads:[],urgent:[]};let room;
   const engine={
    async put(input){const {info}=await buildObjectInfo(input.bytes);const d={kind:input.kind,track:'muxed',sequence:input.sequence,mediaStartMs:input.mediaStartMs,durationMs:input.durationMs,mime:input.mime,codecConfigId:input.codecConfigId,lengthBytes:input.bytes.length,infoHash:hash('sha1',info),sha256:hash('sha256',input.bytes)};cache.set(d.infoHash,{d,bytes:input.bytes.slice()});return d},
@@ -26,7 +26,7 @@ async function fixture({firstCopy}={}){
    sendLiveUrgent(peer,epoch,d){state.urgent.push(d.sequence);if(state.wireUrgency)queueMicrotask(()=>nodes.get(peer)?.room.message(id,{op:'LIVE_URGENT',epochId:epoch,sequence:d.sequence,infoHash:d.infoHash}));return true},
   };
   const sink={async append(d,b,timing){if(state.timings)state.timings.set(d.sequence,timing);if(state.blockInit&&d.sequence===0)await state.blockInit;if(state.failOn===d.sequence)throw Error('decoder failure');assert.equal(hash('sha256',b),d.sha256);if(state.growBuffer&&d.kind==='media')state.buffered=(state.buffered??0)+d.durationMs/1000;items.push(d.sequence)},fail(){state.failed=true},setStreamAvailable(){},setSuppliers(){},setCaughtUp(){},setNetworkPaused(value){state.networkPaused=value},setWaitingForPicture(value){state.waiting=value},pause(){state.paused=true},restoreBreak(mode,chosen){state.restored=[mode,chosen]},snapshot(){return {bufferedSeconds:state.buffered??0,pausedByUser:!!state.paused,state:state.readyAt===undefined?state.readiness:(state.buffered??0)>=state.readyAt?'ready':'filling',bufferTargetSeconds:state.readyAt,qualityAdvice:state.advice??'hold',stalled:!!state.stalled,playing:!!state.playing,away:!!state.away,breakMode:state.breakMode,breakSoundChosen:state.breakSoundChosen}},async close(){state.closed++}};
-  room=createEdgeStreamRoom({roomId:'room',sourceKey:identity.publicKey,...(host?{privateKey:identity.privateKey}:{}),selfId:id,engine,config:firstCopy===config.firstCopy.enabled?config:{...config,firstCopy:{...config.firstCopy,enabled:firstCopy}},device:'phone',now:()=>state.now??performance.now(),current:()=>true,isHost:p=>p==='host',forward:()=>state.forward,firstCopyVisible:()=>!state.hidden,openPicture:()=>sink});
+  room=createEdgeStreamRoom({roomId:'room',sourceKey:identity.publicKey,...(host?{privateKey:identity.privateKey}:{}),selfId:id,engine,config:firstCopy===config.firstCopy.enabled?config:{...config,firstCopy:{...config.firstCopy,enabled:firstCopy}},device:'phone',now:()=>state.now??performance.now(),current:()=>true,isHost:p=>p==='host',forward:()=>state.forward,firstCopyVisible:()=>!state.hidden,setPictureBits,openPicture:()=>sink});
   const result={room,engine,cache,items,state};nodes.set(id,result);return result;
  }
  function connect(a,b){nodes.get(a).room.readyPeer(b,true);nodes.get(b).room.readyPeer(a,true)}
@@ -1154,5 +1154,17 @@ test('a resumed cursor adds only new wire bytes and sends no full-fragment timin
   assert.equal(viewer.room.snapshot().receivedFromHost-base,33616);
   assert.equal(viewer.state.timings.has(2),true);
   assert.equal(viewer.state.timings.get(2),undefined,'a resumed object does not masquerade as a full wire rate sample');
+ }finally{f.close()}
+});
+
+
+test('sender changes picture only after distinct completed copies show accumulating delay',async()=>{
+ const f=await fixture();try{const requests=[],h=f.node('host',{host:true,setPictureBits:n=>{requests.push(n);return true}}),v=f.node('viewer');h.state.now=0;f.connect('host','viewer');await h.room.publish(input('init',0));h.room.tick();
+ for(let n=1;n<=6;n++){h.state.now=n*2000;await h.room.publish(input('media',n));}
+ h.state.now=30000;h.room.tick();assert.equal(requests.at(-1),400000,'outage alone is not a bandwidth measurement');
+ // A fresh epoch avoids mixing the outage into a later measured run.
+ await h.room.publish(input('init',0,2));for(let n=1;n<=6;n++){h.state.now=30000+n*2000;await h.room.publish(input('media',n,2));}
+ for(let n=1;n<=4;n++){h.state.now=34000+n*3500;const d=[...h.cache.values()].find(x=>x.d.sequence===n&&x.bytes[0]===2).d;h.state.uploaded('viewer',d.infoHash,2500);h.room.tick();}
+ const pic=h.room.snapshot().controller.picture;assert.equal(pic.requestedTargetBitsPerSecond,220000);assert.equal(pic.appliedTargetBitsPerSecond,220000);h.state.now+=60000;h.room.tick();assert.equal(requests.at(-1),220000);
  }finally{f.close()}
 });

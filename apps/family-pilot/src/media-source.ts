@@ -45,7 +45,7 @@ export async function startPublisher(stream: MediaStream, options: PublisherOpti
     const publisher = await startCapturePublisher(stream, {...options, signal: lifetime.signal});
     lifetime.assertLive();
     const activeLifetime = lifetime;
-    return {stop: async () => { try { await publisher.stop(); } finally {
+    return {setVideoBitrate:bits=>publisher.setVideoBitrate?.(bits)??false, stop: async () => { try { await publisher.stop(); } finally {
       // Metadata callbacks may outlive stop(); keep parent cancellation wired
       // until their bounded chain settles, without holding up the caller.
       const settled = publisher.muxedTimingSettled?.();
@@ -224,7 +224,41 @@ async function startCapturePublisher(stream: MediaStream, options: PublisherOpti
     if (options.signal.aborted) throw abortReason(options.signal);
     await deadline(startup, 15000, 'Live encoder startup', options.signal);
     if (options.signal.aborted) throw abortReason(options.signal);
-    options.onState('encoding'); return {stop,muxedTimingSettled:()=>timingSettled};
+    // ADR-131: the same encoder, the same picture size and codec, a different target. The browser's encoder takes
+    // a new target without starting again; Mediabunny has no call for it, so its encoder is reached directly.
+    let videoTarget=videoBitrate,requestedTarget=videoBitrate,probeGeneration=0;
+    const support=new Map<number,boolean|'pending'>();
+    // A support probe may omit unrecognized fields. Do not silently configure a different profile.
+    const preserves=(requested:unknown,reported:unknown):boolean=>{
+      if(requested===undefined)return true;
+      if(requested===null||typeof requested!=='object')return requested===reported;
+      if(reported===null||typeof reported!=='object')return false;
+      return Object.entries(requested).every(([key,value])=>preserves(value,(reported as Record<string,unknown>)[key]));
+    };
+    const setVideoBitrate=(bitsPerSecond:number)=>{
+      try{
+        if(stopping||error||!Number.isFinite(bitsPerSecond)||bitsPerSecond<50_000||bitsPerSecond>videoBitrate)return false;
+        const target=Math.round(bitsPerSecond);
+        if(target!==requestedTarget){requestedTarget=target;probeGeneration++;for(const [key,value] of support)if(value==='pending')support.delete(key);}
+        if(target===videoTarget)return true;
+        const wrapper=(v as unknown as {_encoder?:{encoder?:VideoEncoder|null;encoderConfig?:VideoEncoderConfig|null}})._encoder;
+        const encoder=wrapper?.encoder,config=wrapper?.encoderConfig;
+        if(!wrapper||!encoder||encoder.state!=='configured'||!config||typeof VideoEncoder?.isConfigSupported!=='function')return false;
+        const next={...config,bitrate:target},checked=support.get(target);
+        if(checked===undefined){
+          const generation=probeGeneration;support.set(target,'pending');
+          void Promise.resolve().then(()=>VideoEncoder.isConfigSupported(next)).then(result=>{
+            if(stopping||error||generation!==probeGeneration||requestedTarget!==target)return;
+            support.set(target,!!result.supported&&preserves(next,result.config));
+          },()=>{if(generation===probeGeneration&&requestedTarget===target)support.delete(target);});
+          return false;
+        }
+        if(checked!==true)return false;
+        encoder.configure(next);wrapper.encoderConfig=next;videoTarget=target;
+        return true;
+      }catch{return false;}
+    };
+    options.onState('encoding'); return {stop,muxedTimingSettled:()=>timingSettled,setVideoBitrate};
   } catch (e) {
     cleanup(); if(options.onMuxedTimingObject&&!timingDone)timingError(e); experimentalAudio?.cancel(); rejectStartup(e);
     if (!error) { error = e; if (!(e instanceof CaptureEndedError) && !(e instanceof DOMException && e.name === 'AbortError')) options.onState('error', e instanceof Error ? e.message : String(e)); }

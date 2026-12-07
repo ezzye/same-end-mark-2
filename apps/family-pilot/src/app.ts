@@ -252,6 +252,8 @@ import {createPlayout} from './playout';
 import {abortReason,CaptureEndedError,createCaptureLifetime,selectCaptureTracks,ownCaptureTracks,type CaptureLifetime} from './capture-lifetime';
 import {createEdgeStreamRoom} from './edge-stream-room';
 import {createEdgeStreamCapture} from './edge-stream-capture';
+import {createClipPictureRate} from './clip-picture-rate';
+import {startDualPicturePublisher} from './dual-picture-publisher';
 import {createStreamViewer,type StreamViewerSnapshot} from './stream-viewer';
 import {readStreamingConfig} from './streaming-config';
 import {createSourceIdentity,randomKey,signHead,verifyHead} from './authority';
@@ -2770,11 +2772,18 @@ const captureHealth = createCaptureHealthMonitor((state, text) => {
   if (line) line.hidden = !text;
   (window as Window & {sameEndCaptureHealth?: CaptureHealth}).sameEndCaptureHealth = state;
 });
-function startClipPublisher(stream: MediaStream, options: PublisherOptions) {
+const clipPictureRate=createClipPictureRate(edgeConfig.renditions.video360.bitsPerSecond);
+async function startClipPublisher(stream: MediaStream, options: PublisherOptions) {
   const picture=edgeConfig.renditions.video360;
-  return startPublisher(stream, {...options, width:picture.width, height:picture.height, videoBitrate:picture.bitsPerSecond,
-    fragmentSeconds:edgeConfig.fragmentSeconds, onAudioPacket: captureHealth.packetObserver(options.signal),
-    onObject:async part=>{await options.onObject(part);edgeCapture.observe(part,options.signal);}});
+  const nominal:PublisherOptions={...options,width:picture.width,height:picture.height,videoBitrate:picture.bitsPerSecond,
+    fragmentSeconds:edgeConfig.fragmentSeconds,onAudioPacket:captureHealth.packetObserver(options.signal)};
+  if(role==='host'&&edgeRoom){
+    return startDualPicturePublisher(stream,nominal,{start:startPublisher,
+      observe:(part,signal)=>edgeCapture.observe(part,signal),finish:signal=>edgeCapture.finish(signal),
+      addLive:p=>clipPictureRate.add(p),removeLive:p=>clipPictureRate.remove(p),syncLive:p=>clipPictureRate.sync(p),
+      liveFailed:()=>roomShell.captureNotice('Live picture stopped. Your clips can continue; start sharing again to restore the live picture.')});
+  }
+  return startPublisher(stream,{...nominal,onObject:async part=>{await options.onObject(part);edgeCapture.observe(part,options.signal)}});
 }
 // Clips are highlights that follow the words, and nothing is cut from an advertising break (ADR-072).
 // With the setting on, football's corroborating sound is the crowd heard in the pauses of the commentary (ADR-131).
@@ -3796,6 +3805,7 @@ async function connectRoom(info:RoomConnectionInfo,newRole:'host'|'viewer',forwa
     if(roomProfile===CHAT_ROOM_PROFILE){
      const device=edgeDevice();
      edgeRoom=createEdgeStreamRoom({roomId,sourceKey,selfId,engine:engine!,config:edgeConfig,device,privateKey:newRole==='host'?sourcePrivate:undefined,
+       setPictureBits:bits=>clipPictureRate.set(bits),
        current:()=>generation===session&&ws===activeSocket&&!sessionSignal.aborted&&Date.now()<m.expiresAtMs&&localSocialPlaybackCurrent()&&
          (activeSocket.readyState===WebSocket.OPEN||interruptedRoomSockets.has(activeSocket)),
        isHost:id=>peers.get(id)?.role==='host',forward:edgeForwarding,forwards:id=>peers.get(id)?.forwarding===true,firstCopyVisible:()=>!document.hidden,
@@ -4319,6 +4329,7 @@ function stopPublishing():Promise<void>{
  return stoppingPublisher;
 }
 async function leave(preserveFeed=false,deleteDisk=false,keepStory=false,viewerAlreadySuspended=false,closeForSwitch=false){
+ clipPictureRate.reset();
  $('room-live-waiting').hidden=true;edgeCapture.attach(undefined);if(!keepStory)edgeCapture.finish();edgeRoom?.close();edgeRoom=undefined;edgePlayer=undefined;edgeAudible=false;setPictureDeliveryPriority();
  reachNotice.reset();
  homeDirectory.clearHostReview();

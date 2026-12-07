@@ -1,4 +1,5 @@
 import {randomKey, signHead, verifyHead} from './authority';
+import {createSituationPicture} from './situation-picture';
 import type {LiveControlMessage, LiveHead, MediaInput, ObjectDescriptor, PeerEngine} from './contracts';
 import {createFirstCopies} from './first-copy';
 import {createHaveMap} from './have-map';
@@ -32,6 +33,7 @@ type Options = {
   forwards?(id:string):boolean;
   /** A hidden viewer may still serve cached objects, but cannot receive fresh reservations. */
   firstCopyVisible?():boolean;
+  setPictureBits?(bitsPerSecond:number):boolean;
 };
 type StreamTransfer={bytes:Uint8Array;remote:boolean;reused:boolean;remoteBytes:number};
 type Ready = StreamTransfer & {d:ObjectDescriptor; beganMs:number; endedMs:number; arrivedAt:number};
@@ -151,9 +153,18 @@ export function createEdgeStreamRoom(o:Options){
     if(engine.sendLiveHead?.(host,{capability:FIRST_COPY_READY,epochId:epoch,ready,
       ...(ready&&d?{sequence:d.sequence,infoHash:d.infoHash,...received}:{})}))announcedReady=ready;
   }
-  const stopUploadReports=!o.privateKey&&config.firstCopy.enabled?engine.observeLiveUploads?.((receiver,hash,elapsedMs)=>{
+  // Only completed original media copies can establish sender pressure. No completions means unknown, not slow.
+  const situation=o.privateKey&&o.setPictureBits?createSituationPicture(config.renditions.video360.bitsPerSecond,clock):undefined;
+  let pictureActive=false,pictureApplied:number|null=null,pictureForwarded:number|null=null;
+  function pricePicture(){
+    if(!pictureActive||!situation)return;
+    const want=situation.update();
+    if(want!==pictureApplied||want!==pictureForwarded){pictureForwarded=want;if(o.setPictureBits!(want))pictureApplied=want;}
+  }
+  const stopUploadReports=(situation||(!o.privateKey&&config.firstCopy.enabled))?engine.observeLiveUploads?.((receiver,hash,elapsedMs)=>{
     const d=known.get(hash),host=links().find(o.isHost);
-    if(!host||receiver===host||!d||d.kind!=='media'||!compact(host)||!canTakeFirstCopy())return;
+    if(situation&&pictureActive&&peers.has(receiver)&&d?.kind==='media')situation.completed(d.sequence,elapsedMs);
+    if(o.privateKey||!config.firstCopy.enabled||!host||receiver===host||!d||d.kind!=='media'||!compact(host)||!canTakeFirstCopy())return;
     engine.sendLiveHead?.(host,{capability:RELAY_UPLOAD,epochId:epoch,sequence:d.sequence,infoHash:hash,receiver,elapsedMs});
   }):undefined;
   function observeRelay(side:'upload'|'download',d:ObjectDescriptor,supplier:unknown,receiver:unknown,elapsed:unknown){
@@ -652,8 +663,9 @@ export function createEdgeStreamRoom(o:Options){
     }
   }
   function readyPeer(id:string,up:boolean){
-    const previous=new Set(links());
+    const previous=new Set(links()),hadAudience=peers.size>0;
     if(up)peers.add(id);else{peers.delete(id);resume.withdraw(id,Infinity);have.forget(id);pendingHave.delete(id);relay.forget(id);adverts.forget(id);urgentClaims.delete(id);available.delete(id);firstCopies?.forget(id);}
+    if(hadAudience!==(peers.size>0))situation?.audienceChanged();
     settleFirstCopies();
     for(const peer of links())if(!previous.has(peer)||up&&peer===id){relay.restart(peer);relay.sendCurrent(peer);}
     swarm.wake();
@@ -684,13 +696,13 @@ export function createEdgeStreamRoom(o:Options){
   }
   async function publish(input:MediaInput){
     if(!o.privateKey||!current())return;
-    if(input.kind==='init'){publication++;reset();epoch=randomKey();}
+    if(input.kind==='init'){publication++;reset();epoch=randomKey();pictureActive=true;situation?.reset();pictureForwarded=null;pictureApplied=null;}
     else if(!init||init.codecConfigId!==input.codecConfigId||head?.ended)return;
     const fence=publication,d=await engine.put(input);if(!current()||publication!==fence)return;
-    retain(d);published++;await sign(false,fence);
+    retain(d);published++;if(situation&&peers.size&&d.kind==='media')situation.produced(d.sequence,d.durationMs);await sign(false,fence);
     if(config.sharerSeesPicture&&current()&&publication===fence&&known.has(d.infoHash))preview(d,input.bytes);
   }
-  function stop(){const fence=++publication;restartViewer();localInit=undefined;localLatest=undefined;wasAway=false;void sign(true,fence).catch(()=>{});}
+  function stop(){pictureActive=false;const fence=++publication;restartViewer();localInit=undefined;localLatest=undefined;wasAway=false;void sign(true,fence).catch(()=>{});}
   function slowEnoughToPause(){
     const s=sink?.snapshot(),when=config.slowPicture.pauseWhen;
     // An estimated slow rate can coexist with steadily growing playable video.
@@ -700,6 +712,7 @@ export function createEdgeStreamRoom(o:Options){
   }
   function tick(){
     resume.purge();if(!current())return;
+    pricePicture();
     reportReadiness();
     askForStalledOffer();
     reconcile();
@@ -746,8 +759,8 @@ export function createEdgeStreamRoom(o:Options){
         next,hasNext:media.has(next),nextHolders:have.holders(next,links()).length,inFlight:stats.inFlight,
         ready:[...ready.keys()].sort((a,b)=>a-b).slice(0,25),replacement:replacement&&{first:replacement.first,last:replacement.last}
       };
-      return {published,receivedFromHost,receivedFromViewers,network:network.snapshot(),headSequence:head?.sequence??0,mediaSequence:head?.objects.at(-1)?.sequence??0,peers:peers.size,wanted:stats.wanted,delivered:appended,firstCopies:firstCopies?.snapshot()??null,player:sink?.snapshot()??null,receiveProgress};
+      return {published,receivedFromHost,receivedFromViewers,network:network.snapshot(),headSequence:head?.sequence??0,mediaSequence:head?.objects.at(-1)?.sequence??0,peers:peers.size,wanted:stats.wanted,delivered:appended,firstCopies:firstCopies?.snapshot()??null,controller:situation?{picture:{...situation.snapshot(),requestedTargetBitsPerSecond:situation.snapshot().videoBitsPerSecond,appliedTargetBitsPerSecond:pictureApplied}}:null,player:sink?.snapshot()??null,receiveProgress};
     },
-    close(){closed=true;stopUploadReports?.();publication++;clearInterval(timer);reset();relay.close();swarm.close();peers.clear();pendingHave.clear();}
+    close(){closed=true;pictureActive=false;stopUploadReports?.();publication++;clearInterval(timer);reset();relay.close();swarm.close();peers.clear();pendingHave.clear();}
   };
 }
