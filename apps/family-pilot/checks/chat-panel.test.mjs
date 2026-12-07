@@ -54,6 +54,17 @@ test('a run from one person is grouped until someone else speaks, time passes or
  assert.deepEqual(rows.map(row=>row.lead),[true,false,true,true,true,true,true]);
 });
 
+test('a reopened conversation follows message times, even when history arrived newest first',()=>{
+ const early=entry('1',A,'Ama','First',{issuedAtMs:1000,arrivedAtMs:6000});
+ const middle=entry('2',B,'Ben','Second',{arrivedAtMs:2000});
+ const late=entry('3',B,'Ben','Third',{issuedAtMs:3000,arrivedAtMs:5000});
+ const history=[late,middle,early];
+ const rows=chatRows(history);
+ assert.deepEqual(rows.map(row=>row.entry.id),['1','2','3']);
+ assert.deepEqual(rows.map(row=>row.lead),[true,true,false]);
+ assert.deepEqual(history.map(e=>e.id),['3','2','1']);
+});
+
 test('the issue time decides grouping when a message carries one',()=>{
  const rows=chatRows([entry('1',A,'Ama','one',{issuedAtMs:1000,arrivedAtMs:9_000_000}),entry('2',A,'Ama','two',{issuedAtMs:2000,arrivedAtMs:1})]);
  assert.deepEqual(rows.map(row=>row.lead),[true,false]);

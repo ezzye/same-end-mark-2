@@ -7,7 +7,7 @@ import {reportingPhotoCaption} from './programme-still-caption';
 export type PageMedia = 'image/jpeg' | 'audio/mp4' | 'video/mp4';
 export type PageStory = {
   title:string; text:string; by:string; session:string;
-  parent?:string; mime?:PageMedia;
+  parent?:string; mime?:PageMedia; role?:'host'|'viewer'; editor?:'question'|'answer';
 };
 export type SourcePost = {
   id:string; kind:string; revision:string; at?:number; story:Omit<PageStory,'session'>;
@@ -27,7 +27,7 @@ export type StoryAccess = {
 export function textPost(e:FeedEntry):SourcePost {
   const parent=e.parent;
   return {id:'text:'+ (e.author||'room')+':'+e.id,kind:'text',revision:e.text,at:e.issuedAtMs??e.arrivedAtMs,
-    story:{title:'',text:e.text,by:e.name|| (e.role==='host'?'Host':'Guest'),
+    story:{title:'',text:e.text,by:e.name|| (e.role==='host'?'Host':'Guest'),role:e.role,...(e.editor?{editor:e.editor}:{}),
       ...(parent?{parent:parent.kind+':'+(parent.kind==='text'?(parent.author||'room')+':':'')+parent.id}:{})}};
 }
 export function timelinePost(row:TimelineItem,access:StoryAccess):SourcePost|null {
@@ -82,7 +82,7 @@ export function decodeStory(bytes:Uint8Array):PageStory {
   if(!bytes.length||bytes.length>65536)throw Error('Invalid saved post');
   const s=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));
   if(!s||['title','text','by','session'].some(k=>typeof s[k]!=='string')||
-    s.parent!==undefined&&typeof s.parent!=='string'||s.mime!==undefined&&!['image/jpeg','audio/mp4','video/mp4'].includes(s.mime))throw Error('Invalid saved post');
+    s.parent!==undefined&&typeof s.parent!=='string'||s.role!==undefined&&!['host','viewer'].includes(s.role)||s.editor!==undefined&&!['question','answer'].includes(s.editor)||s.mime!==undefined&&!['image/jpeg','audio/mp4','video/mp4'].includes(s.mime))throw Error('Invalid saved post');
   return s;
 }
 
@@ -96,4 +96,9 @@ export function reportingKeptStory(kind:string,story:PageStory):PageStory|null {
   if(isKeptReportReservation(kind,story)||kind==='transcript'||kind==='commentary'&&
     ['From the scene','From the commentary'].includes(story.title))return null;
   return kind==='photo'?{...story,text:reportingPhotoCaption(story.text)}:story;
+}
+
+/** Existing signed text is immutable: repeated renders must not create a pending save. */
+export function shouldCapturePageText(id:string,listed:ReadonlySet<string>,observed:ReadonlySet<string>,removed:boolean){
+  return !removed&&!listed.has(id)&&!observed.has(id);
 }

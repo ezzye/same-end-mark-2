@@ -68,12 +68,13 @@ const at=(entry:FeedEntry)=>entry.issuedAtMs??entry.arrivedAtMs;
 
 export type ChatRow={entry:FeedEntry;/** First of a run from one person: shows the nickname. */lead:boolean;quote?:{name:string;text:string}|'post'};
 
-/** Chat in the order it was accepted here, with runs from one person within five minutes grouped. */
+/** Chat from oldest to newest, using the signed time or the original local observation, with runs from one person within five minutes grouped. */
 export function chatRows(entries:readonly FeedEntry[],gapMs=5*60_000):ChatRow[]{
  const texts=new Map<string,FeedEntry>();
  for(const entry of entries)if(entry.author)texts.set(entry.author+':'+entry.id,entry);
  let previous:FeedEntry|undefined;
- return entries.map(entry=>{
+ const chronological=[...entries].sort((a,b)=>(at(a)??Infinity)-(at(b)??Infinity));
+ return chronological.map(entry=>{
   const parent=entry.parent,quoted=parent?.kind==='text'?texts.get(parent.author+':'+parent.id):undefined;
   const quote:ChatRow['quote']=quoted?{name:quoted.own?'You':quoted.name||'Someone',text:quoted.text}:parent?'post':undefined;
   const a=at(entry),b=previous&&at(previous);
@@ -123,6 +124,8 @@ export function createChatPanel(root:HTMLElement|null,options:ChatPanelOptions):
  const rendered=new Map<FeedEntry,HTMLLIElement>();
  let hueOf=createHues();
  let replyTo:FeedEntry|undefined,follow=true,unseen=0,shown:readonly FeedEntry[]=[],initialised=false;
+ // A signed copy can add the original time to an already displayed message in place.
+ let shownTimes:(number|undefined)[]=[];
  let replyAvailable=true;
  // A message can be held again as a new object once its signed copy arrives; it is still one message.
  const counted=new Set<string>();
@@ -275,12 +278,12 @@ export function createChatPanel(root:HTMLElement|null,options:ChatPanelOptions):
   const added=entries.filter(entry=>!counted.has(keyOf(entry)));for(const entry of added)counted.add(keyOf(entry));
   const fresh=added.filter(entry=>!entry.own).length,own=added.some(entry=>entry.own);
   // Rebuilt only when the conversation itself changed, so reading and selection are left alone.
-  const same=entries.length===shown.length&&entries.every((entry,index)=>entry===shown[index]);
+  const same=entries.length===shown.length&&entries.every((entry,index)=>entry===shown[index]&&at(entry)===shownTimes[index]);
   if(!same){
    const items=chatRows(entries).map(row=>{
     let item=rendered.get(row.entry);
-    const quote=JSON.stringify(row.quote??null);
-    if(!item||item.dataset.lead!==String(row.lead)||item.dataset.quote!==quote){item=message(row);item.dataset.lead=String(row.lead);item.dataset.quote=quote;rendered.set(row.entry,item)}
+    const quote=JSON.stringify(row.quote??null),time=String(at(row.entry)??'');
+    if(!item||item.dataset.lead!==String(row.lead)||item.dataset.quote!==quote||item.dataset.time!==time){item=message(row);item.dataset.lead=String(row.lead);item.dataset.quote=quote;item.dataset.time=time;rendered.set(row.entry,item)}
     return item;
    });
    const kept=new Set(entries);for(const entry of rendered.keys())if(!kept.has(entry))rendered.delete(entry);
@@ -288,7 +291,7 @@ export function createChatPanel(root:HTMLElement|null,options:ChatPanelOptions):
    let cursor=log.firstElementChild;
    for(const item of items){if(item===cursor)cursor=cursor.nextElementSibling;else log.insertBefore(item,cursor)}
    while(cursor){const next=cursor.nextElementSibling;cursor.remove();cursor=next}
-   shown=[...entries];
+   shown=[...entries];shownTimes=entries.map(at);
    if(replyTo&&!kept.has(replyTo)){const key=keyOf(replyTo);replyTo=entries.find(entry=>keyOf(entry)===key);showReply()}
    if(wasFollowing||own)pin();else{boxHeight=log.clientHeight;fullHeight=log.scrollHeight}
    if(!first)unseen+=wasFollowing&&inView()?0:fresh;
@@ -304,6 +307,6 @@ export function createChatPanel(root:HTMLElement|null,options:ChatPanelOptions):
   replyParent:()=>replyTo?.author?{kind:'text',id:replyTo.id,author:replyTo.author}:undefined,
   clearReply,
   close(){if(body.classList.contains('chat-full'))full(false)},
-  reset(){rendered.clear();counted.clear();hueOf=createHues();shown=[];initialised=false;unseen=0;follow=true;clearReply();log.replaceChildren();if(empty)empty.hidden=false;showPicker(false);if(body.classList.contains('chat-full'))full(false);showUnseen()},
+  reset(){rendered.clear();counted.clear();hueOf=createHues();shown=[];shownTimes=[];initialised=false;unseen=0;follow=true;clearReply();log.replaceChildren();if(empty)empty.hidden=false;showPicker(false);if(body.classList.contains('chat-full'))full(false);showUnseen()},
  };
 }
