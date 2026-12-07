@@ -17,7 +17,7 @@ export type PictureSink = {
   setStreamAvailable(value:boolean):void;
   setSuppliers(n:number):void;
   setCaughtUp(value:boolean):void;
-  snapshot():{bufferedSeconds:number;bufferTargetSeconds?:number;pausedByUser:boolean;state?:string;qualityAdvice?:'hold'|'lower-quality';stalled?:boolean;playing?:boolean;away?:boolean;breakMode?:string;breakSoundChosen?:boolean};
+  snapshot():{bufferedSeconds:number;bufferTargetSeconds?:number;pausedByUser:boolean;state?:string;qualityAdvice?:'hold'|'lower-quality';stalled?:boolean;playing?:boolean;away?:boolean;breakMode?:string;breakSoundChosen?:boolean;startupReason?:'ordinary'|'reserve'|null};
   restoreBreak?(mode:'sound'|'words',chosen:boolean):void;
   setNetworkPaused?(paused:boolean):void;
   setWaitingForPicture?(reason:'gap'|'refilling'|null):void;
@@ -299,13 +299,13 @@ export function createEdgeStreamRoom(o:Options){
     const s=sink.snapshot();
     return s.stalled===true||missingSequence===sequence||s.bufferedSeconds<config.swarm.urgentFragments*config.fragmentSeconds;
   }
-  // An opening or recovering player cannot use later verified fragments until
-  // this cursor arrives. This is below true urgency and does not hedge it.
+  // During opening, keep source requests staggered so relays get distinct first
+  // copies. Apply this extra cursor priority after playback has actually begun.
   function priorityCursor():number|null{
     if(o.privateKey||!fresh()||!initAppended||!next||!sink||failedDecoder||ready.has(next)||replacement||
        network.state()!=='normal'||!media.has(next))return null;
     const state=sink.snapshot();
-    if(state.playing!==false||state.pausedByUser||state.away||
+    if(!state.startupReason||state.playing!==false||state.pausedByUser||state.away||
        state.breakSoundChosen||state.breakMode==='words')return null;
     return have.holders(next,links()).length?next:null;
   }
@@ -314,7 +314,7 @@ export function createEdgeStreamRoom(o:Options){
   // sends no fetch and cannot invent a holder or bypass verification.
   function refreshCursorUrgency(){
     const state=sink?.snapshot(),d=media.get(next);
-    if(o.privateKey||!fresh()||!initAppended||!state||state.pausedByUser||state.away||
+    if(o.privateKey||!fresh()||!initAppended||!state?.startupReason||state.pausedByUser||state.away||
        state.breakSoundChosen||state.breakMode==='words'||network.state()!=='normal'||
        !d||known.get(d.infoHash)!==d||ready.has(next)||!waitingFor(next)){
       cursorUrgency=undefined;return;
