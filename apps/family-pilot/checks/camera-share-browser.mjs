@@ -52,10 +52,13 @@ try{
 
  at('a phone browser is offered a camera, not a tab');
  const phone=await newPage({viewport:{width:393,height:852},isMobile:true,hasTouch:true},true);await phone.goto(origin);
- await phone.locator('#camera-create').waitFor({state:'visible'});
- await phone.waitForFunction(()=>!document.querySelector('#camera-create').disabled,null,{timeout});
- assert(await phone.locator('#share-create').isHidden(),'No tab offer where the browser cannot capture a screen');
- assert.match(await text(phone,'#entry-device-hint'),/share a camera or a video file on this device/);
+ // One menu and one button on Home (ADR-135): a phone's menu holds a camera and a video file, never a tab.
+ const pick=(page,menu,kind)=>page.locator(menu).selectOption(kind);
+ await phone.locator('#share-create').waitFor({state:'visible'});
+ await phone.waitForFunction(()=>!document.querySelector('#share-create').disabled,null,{timeout});
+ assert.deepEqual(await phone.locator('#entry-source option').evaluateAll(options=>options.map(option=>option.value)),['camera','file'],'No tab offer where the browser cannot capture a screen');
+ assert.equal(await text(phone,'#share-create'),'Start with a camera');
+ assert.match(await text(phone,'#entry-device-hint'),/To share a tab, use desktop Chrome or Edge/);
  assert.deepEqual(await phone.evaluate(()=>window.__cameraAsks),[],'Nothing asks for the camera before the person does');
  await shot(phone,'1-phone-home');
  report.checks.phoneOffer=true;
@@ -63,23 +66,24 @@ try{
  at('the phone starts a room with its back camera and microphone');
  await phone.waitForFunction(()=>document.querySelector('#camera-choice')?.options[0]?.value==='environment',null,{timeout});
  await phone.locator('#entry-room-name').fill('Camera check');
- await phone.locator('#camera-create').click();
+ await phone.locator('#share-create').click();
  await inRoom(phone);await sharing(phone);
  const asks=await phone.evaluate(()=>window.__cameraAsks);
  assert.equal(asks.length,1,'One request covers the camera and the microphone');
  assert.deepEqual(asks[0].video.facingMode,{ideal:'environment'});
  assert.deepEqual(asks[0].audio,{echoCancellation:true,noiseSuppression:false,autoGainControl:true});
  assert.deepEqual(await liveTracks(phone),['audio','video']);
- assert(await phone.locator('#moments-camera').isHidden(),'The offer gives way to the sharing bar');
+ assert(await phone.locator('#moments-start').isHidden(),'The offer gives way to the sharing bar');
+ assert(await phone.locator('#capture-change').isVisible()&&await phone.locator('#camera-flip').isVisible(),'The bar offers Change and Flip camera');
  await shot(phone,'2-phone-sharing');
  report.checks.phoneShares=true;
 
  at('stopping releases the camera and microphone, and the room stays open');
  await phone.locator('#moments-stop-global').click();
  await phone.waitForFunction(()=>window.__cameraStreams.every(stream=>stream.getTracks().every(track=>track.readyState==='ended')),null,{timeout});
- await phone.locator('#moments-camera').waitFor({state:'visible'});
+ await phone.locator('#moments-start').waitFor({state:'visible'});
  assert.equal(await phone.evaluate(()=>document.body.dataset.view),'room');
- assert(await phone.locator('#moments-start').isHidden(),'Still no tab offer on the phone');
+ assert.deepEqual(await phone.locator('#source-choice option').evaluateAll(options=>options.map(option=>option.value)),['camera','file'],'Still no tab offer on the phone');
  await phone.waitForFunction(()=>document.querySelector('#camera-choice').options.length>2,null,{timeout});
  report.checks.cameraNames=await phone.locator('#camera-choice option').allTextContents();
  assert.deepEqual(report.checks.cameraNames.slice(0,2),['Back camera','Front camera']);
@@ -87,20 +91,53 @@ try{
 
  at('the phone shares a camera it picked by name');
  await phone.locator('#camera-choice').selectOption({index:2});
- await phone.waitForFunction(()=>!document.querySelector('#moments-camera').disabled,null,{timeout});
- await phone.locator('#moments-camera').click();
+ await phone.waitForFunction(()=>!document.querySelector('#moments-start').disabled,null,{timeout});
+ await phone.locator('#moments-start').click();
  await sharing(phone);
  const named=(await phone.evaluate(()=>window.__cameraAsks)).at(-1);
  assert.equal(typeof named.video.deviceId?.exact,'string');assert.equal('facingMode' in named.video,false);
  await shot(phone,'3-phone-named-camera');
  report.checks.namedCamera=true;
 
+ at('the phone flips between its cameras and changes source without leaving the room (ADR-135)');
+ const room=await phone.evaluate(()=>location.hash),asked=()=>phone.evaluate(()=>window.__cameraAsks.length);
+ const before=await asked();
+ await phone.locator('#camera-flip').click();
+ await phone.waitForFunction(count=>window.__cameraAsks.length>count,before,{timeout});await sharing(phone);
+ const flipped=(await phone.evaluate(()=>window.__cameraAsks)).at(-1);
+ assert(flipped.video.facingMode||flipped.video.deviceId,'The flip opens another camera');
+ assert.deepEqual(await liveTracks(phone),['audio','video'],'The earlier camera was let go before the next was opened');
+ assert.equal(await phone.evaluate(()=>document.body.dataset.view),'room');assert.equal(await phone.evaluate(()=>location.hash),room,'Same room');
+ report.checks.flips=true;
+ if(videoPath){
+  const playing=()=>phone.waitForFunction(()=>document.querySelector('#capture-bar-label')?.textContent==='Playing your video to the room'&&document.querySelector('#file-player').currentTime>1,null,{timeout});
+  await phone.locator('#capture-change').click();await pick(phone,'#source-choice','file');
+  assert.equal(await text(phone,'#moments-start'),'Switch');
+  let chooser=phone.waitForEvent('filechooser');await phone.locator('#moments-start').click();await (await chooser).setFiles(videoPath);
+  await playing();
+  assert.deepEqual(await liveTracks(phone),[],'The camera and microphone are released when a file takes over');
+  // A cancelled picker changes nothing: the file keeps playing to the room.
+  await phone.locator('#capture-change').click();
+  chooser=phone.waitForEvent('filechooser');await phone.locator('#moments-start').click();await (await chooser).setFiles([]);
+  const at1=await phone.evaluate(()=>document.querySelector('#file-player').currentTime);await phone.waitForTimeout(1500);
+  assert(await phone.evaluate(from=>document.querySelector('#file-player').currentTime>from,at1),'Still playing after a cancelled picker');
+  assert.equal(await text(phone,'#capture-bar-label'),'Playing your video to the room');
+  await pick(phone,'#source-choice','camera');await phone.locator('#moments-start').click();await sharing(phone);
+  await phone.waitForFunction(()=>!document.querySelector('#file-player').getAttribute('src'),null,{timeout});
+  assert.equal(await phone.evaluate(()=>location.hash),room,'Same room after three changes');
+  report.checks.switches=true;
+ }else report.checks.switches='skipped: CAMERA_SHARE_VIDEO not set';
+
  at('a desktop is offered both a tab and a camera');
  const desk=await newPage({viewport:{width:1280,height:800}});await desk.goto(origin);
- await desk.waitForFunction(()=>!document.querySelector('#share-create').disabled&&!document.querySelector('#camera-create').disabled,null,{timeout});
- assert(await desk.locator('#share-create').isVisible());assert(await desk.locator('#camera-create').isVisible());
+ await desk.waitForFunction(()=>!document.querySelector('#share-create').disabled,null,{timeout});
+ const offered=await desk.locator('#entry-source option').evaluateAll(options=>options.map(option=>option.value));
+ assert(offered.includes('display')&&offered.includes('camera'),'A desktop is offered a tab and a camera');
+ assert.equal(await text(desk,'#share-create'),'Start with a tab','A tab is the default where one can be shared');
  await desk.locator('#entry-room-name').fill('Desk camera check');
- await desk.locator('#camera-create').click();
+ await pick(desk,'#entry-source','camera');
+ assert.equal(await text(desk,'#share-create'),'Start with a camera');
+ await desk.locator('#share-create').click();
  await inRoom(desk);await sharing(desk);
  const deskAsk=(await desk.evaluate(()=>window.__cameraAsks))[0];
  assert.equal('facingMode' in deskAsk.video,false,'A desktop asks for its default camera');
@@ -110,10 +147,11 @@ try{
  at('a video file plays to the room from a phone browser');
  if(videoPath){
   const filer=await newPage({viewport:{width:393,height:852},isMobile:true,hasTouch:true},true);await filer.goto(origin);
-  await filer.waitForFunction(()=>!document.querySelector('#file-create').disabled,null,{timeout});
+  await filer.waitForFunction(()=>!document.querySelector('#share-create').disabled,null,{timeout});
   await filer.locator('#entry-room-name').fill('File check');
+  await pick(filer,'#entry-source','file');
   const chooser=filer.waitForEvent('filechooser');
-  await filer.locator('#file-create').click();
+  await filer.locator('#share-create').click();
   await (await chooser).setFiles(videoPath);
   await inRoom(filer);
   await filer.waitForFunction(()=>document.querySelector('#capture-bar-label')?.textContent==='Playing your video to the room'&&!document.querySelector('#story-capture-bar').classList.contains('hidden'),null,{timeout});
@@ -123,7 +161,7 @@ try{
   await shot(filer,'5-phone-file');
   await filer.locator('#moments-stop-global').click();
   await filer.waitForFunction(()=>{const player=document.querySelector('#file-player');return !player.getAttribute('src')&&document.querySelector('#file-player-row').classList.contains('hidden')},null,{timeout});
-  await filer.locator('#moments-file').waitFor({state:'visible'});
+  await filer.locator('#moments-start').waitFor({state:'visible'});
   report.checks.filePlays=true;
  }else report.checks.filePlays='skipped: CAMERA_SHARE_VIDEO not set';
 

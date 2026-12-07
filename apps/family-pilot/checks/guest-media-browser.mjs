@@ -60,11 +60,12 @@ try {
     stage = kind + " host";
     const host = await page(), guest = await page();
     await host.locator("#entry-room-name").fill("Synthetic " + kind);
-    await host.waitForFunction(() => !document.querySelector("#camera-create").disabled && !document.querySelector("#file-create").disabled);
-    if (kind === "camera") await host.click("#camera-create");
+    await host.waitForFunction(() => !document.querySelector("#share-create").disabled && document.querySelector("#entry-source").options.length > 1);
+    await host.selectOption("#entry-source", kind);
+    if (kind === "camera") await host.click("#share-create");
     else {
       const choose = host.waitForEvent("filechooser");
-      await host.click("#file-create");
+      await host.click("#share-create");
       await (await choose).setFiles(file);
     }
     await host.waitForFunction(() => document.body.dataset.view === "room" && !!document.querySelector("#invite-output")?.value, null, { timeout });

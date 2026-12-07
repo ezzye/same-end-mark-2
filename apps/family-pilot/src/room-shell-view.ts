@@ -1,5 +1,5 @@
 import {peerConnectionsLabel, roomPeopleLabel} from './room-presence';
-import {captureWords} from './camera-capture';
+import {captureWords, sourceAction} from './camera-capture';
 
 type RoomRole = 'host' | 'viewer';
 
@@ -10,7 +10,9 @@ type HostCapture = {
   unavailable: boolean;
   ended?: 'video' | 'error';
   /** What this browser can share, and which source is current or was last (ADR-134). */
-  source?: {tab: boolean; camera: boolean; file?: boolean; current: 'display' | 'camera' | 'file'};
+  source?: {tab: boolean; camera: boolean; file?: boolean; current: 'display' | 'camera' | 'file';
+    /** The source picked in the menu, whether a switch is under way, and whether another camera can be flipped to (ADR-135). */
+    selected?: 'display' | 'camera' | 'file'; switching?: boolean; flip?: boolean};
 };
 
 /** Room shell only. Session ownership, playback and settings values stay with their existing controllers. */
@@ -22,6 +24,7 @@ export function createRoomShellView(document: Document) {
     if (label && label.textContent !== text) label.textContent = text;
   };
   let inRoom = false;
+  let changeOpen = false;
   let lastRole: RoomRole | null = null;
   let recovery: 'connecting' | 'waiting' | 'expired' | 'denied' | null = null;
 
@@ -113,27 +116,50 @@ export function createRoomShellView(document: Document) {
       hide('welcome', false);
       for (const id of ['host-panel', 'viewer-panel', 'session-panel']) hide(id, true);
     },
+    /** Open or close the source controls in the sharing bar. */
+    toggleChange() {
+      changeOpen = !changeOpen;
+      hide('capture-change-slot', !changeOpen);
+      element('capture-change')?.setAttribute?.('aria-expanded', String(changeOpen));
+    },
     hostCapture({host, active, picker, unavailable, ended, source}: HostCapture) {
       const words = captureWords(source?.current ?? 'display');
       hide('story-capture-bar', !active);
       setText('capture-bar-label', picker ? words.picking : words.sharing);
       setText('moments-stop-global', picker ? 'Cancel sharing' : 'Stop sharing');
       hide('host-capture-actions', !host);
+      // One menu and one button share anything this browser can. While something is shared they sit behind
+      // Change in the sharing bar and switch the source without leaving the room (ADR-135).
+      const selected = source?.selected ?? source?.current ?? 'display';
+      const shareable = !source || source.tab || source.camera || !!source.file;
+      const sharing = active && !picker;
+      if (!sharing) changeOpen = false;
+      move('source-controls', sharing ? 'capture-change-slot' : 'source-controls-home');
+      hide('capture-change-slot', !sharing || !changeOpen);
+      const change = element<HTMLButtonElement>('capture-change');
+      if (change) {
+        change.hidden = !sharing || !source;
+        change.disabled = !!source?.switching;
+        change.setAttribute?.('aria-expanded', String(sharing && changeOpen));
+      }
+      const flip = element<HTMLButtonElement>('camera-flip');
+      if (flip) {
+        flip.hidden = !sharing || source?.current !== 'camera' || !source?.flip;
+        flip.disabled = !!source?.switching;
+      }
       const start = element<HTMLButtonElement>('moments-start');
       if (start) {
-        start.hidden = active || (!!ended && (source?.current ?? 'display') === 'display') || source?.tab === false;
-        start.disabled = unavailable;
+        start.hidden = (active && !sharing) || (!source && !!ended) || !shareable;
+        start.disabled = sharing ? !!source?.switching : unavailable;
+        const choices = [source?.tab, source?.camera, source?.file].filter(Boolean).length;
+        if (source) start.textContent = source.switching ? 'Switching…' : sourceAction(selected, source.current, sharing, choices > 1);
       }
-      const cameraStart = element<HTMLButtonElement>('moments-camera');
-      if (cameraStart) {
-        cameraStart.hidden = active || (!!ended && source?.current === 'camera') || !source?.camera;
-        cameraStart.disabled = unavailable;
-      }
-      hide('camera-choice-row', active || !source?.camera);
-      const fileStart = element<HTMLButtonElement>('moments-file');
-      if (fileStart) {
-        fileStart.hidden = active || (!!ended && source?.current === 'file') || !source?.file;
-        fileStart.disabled = unavailable;
+      const menu = element<HTMLSelectElement>('source-choice');
+      if (menu) menu.disabled = !!source?.switching;
+      const cameras = element<HTMLSelectElement>('camera-choice');
+      if (cameras) {
+        cameras.hidden = selected !== 'camera' || !source?.camera;
+        cameras.disabled = !!source?.switching;
       }
       hide('capture-ended-bar', !ended || !host);
       if (ended) captureNotice('');

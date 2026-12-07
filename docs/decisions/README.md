@@ -169,3 +169,4 @@ These decisions are proposed for Mark 2. “Accepted baseline” means the docum
 - [ADR-132: Saves and near misses are clipped from the commentary, with the rules MOTD developed](132-save-and-near-miss-cues.md)
 - [ADR-133: Programme sound may go to OpenAI for transcription, with the device's recogniser as the fallback: owner decision recorded, not built](133-openai-transcription.md)
 - [ADR-134: A host shares a camera or a video file, on a phone or a computer: decided by what the browser can do; a camera's sound is never transcribed, a file is treated as a programme and transcribed as a shared tab is](134-sharing-a-camera.md)
+- [ADR-135: The host changes what is shared without leaving the room, flips between cameras, and a phone's sharing controls fit its screen: one menu and one button in place of three](135-changing-the-source.md)

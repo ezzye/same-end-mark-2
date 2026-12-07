@@ -65,8 +65,7 @@ test('each sharing action checks its note before starting',async()=>{
  const app=await readFile('src/app.ts','utf8');
  // A tab and a camera start a room through the same checked path (ADR-134).
  assert.match(app,/function createRoomSharing\(kind:CaptureKind\)\{const name=requireRoomName\('entry-room-name'\);if\(!name\|\|!homepageSourceNote\.check\(\)\)return;/);
- assert.match(app,/\$\('share-create'\)\.onclick=\(\)=>createRoomSharing\('display'\);/);
- assert.match(app,/camera\.onclick=\(\)=>createRoomSharing\('camera'\);/);
+ assert.match(app,/\$\('share-create'\)\.onclick=\(\)=>createRoomSharing\(chosenSource\('entry-source'\)\);/);
  assert.match(app,/function startRoomMoments\([^\n]+\{if\(!momentsSourceNote\.check\(\)\)return;/);
 });
 

@@ -111,15 +111,19 @@ export function createFileShare(deps: {
 
   /** Let the person pick a file, start it playing, and return the stream of what it shows and sounds. */
   async function choose(beforePlayback?: () => Promise<void>): Promise<MediaStream> {
-    release();
+    // A file now playing to the room keeps playing until another has been picked, so a cancelled picker changes
+    // nothing (ADR-135). Anything else in progress is abandoned at once.
+    const keep = state === 'live';
+    if (!keep) release();
     const input = deps.input(), player = deps.player() as CapturingVideo | null;
     if (!input || !player || typeof player.captureStream !== 'function') throw new Error('This browser cannot play a video file to the room.');
-    const mine = ++turn;
-    state = 'choosing';
+    let mine = ++turn, replaced = !keep;
+    if (!keep) state = 'choosing';
     const current = () => { if (turn !== mine) throw new DOMException('Another file was chosen.', 'AbortError'); };
     try {
       const file = await pick(input); current();
       if (!looksLikeVideo(file)) throw new Error('Choose a video file, such as an MP4.');
+      if (keep) { release(); mine = turn; replaced = true; state = 'choosing'; }
       url = deps.createUrl(file);
       const ready = opened(player);
       player.loop = false; player.muted = false; player.src = url;
@@ -152,7 +156,7 @@ export function createFileShare(deps: {
       state = 'handed';
       return stream;
     } catch (error) {
-      if (turn === mine) release();
+      if (turn === mine && replaced) release();
       throw error;
     }
   }
