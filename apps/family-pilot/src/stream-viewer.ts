@@ -6,7 +6,7 @@ import type {DeviceClass,StreamingConfig} from './streaming-config';
 import type {ObjectDescriptor,Playout} from './contracts';
 import {createChoiceMemory,createStreamBreak,type BreakChoice,type BreakMode} from './stream-break';
 type PictureWaitReason='gap'|'refilling'|null;
-export type StreamViewerSnapshot={available:boolean;bufferedSeconds:number;bufferTargetSeconds:number;delaySeconds:number;rung:number;suppliers:number;state:string;pausedByUser:boolean;playing:boolean;hasPlaybackReserve:boolean;muted:boolean;networkPaused:boolean;qualityAdvice:'hold'|'lower-quality';stalled:boolean;failed:boolean;
+export type StreamViewerSnapshot={available:boolean;bufferedSeconds:number;bufferTargetSeconds:number;delaySeconds:number;rung:number;suppliers:number;state:string;pausedByUser:boolean;playing:boolean;presentedFrames:number;presentedPlayback:boolean;hasPlaybackReserve:boolean;muted:boolean;networkPaused:boolean;qualityAdvice:'hold'|'lower-quality';stalled:boolean;failed:boolean;
  /** What the viewer is doing instead of watching, if anything, and whether the page is out of sight (stream-break.ts). */
  startupReason:'ordinary'|'reserve'|null;startupReserveStarts:number;startupPlayableSeconds:number|null;breakMode:BreakMode;breakSoundChosen:boolean;away:boolean;stalls:number;surpriseStops:number;warning:boolean};
 /** Feed only verified, ordered objects from one signed source epoch. Sound is muted by default. */
@@ -36,7 +36,7 @@ export function createStreamViewer(o:{element:HTMLVideoElement;config:StreamingC
  type StartReason='ordinary'|'reserve';
  let startupReason:StartReason|null=null, startupPlayableSeconds:number|null=null;
  let requestedStart:{reason:StartReason;seconds:number}|null=null;
- let presentedFrames=0,lastPresented=-Infinity;
+ let presentedFrames=0,lastPresented=-Infinity,presentedPlayback=false;
  const memory=createChoiceMemory({read:()=>o.storage?.read()??null,write:value=>o.storage?.write(value),after:o.config.break.rememberAfter});
  const brk=createStreamBreak({config:o.config,now,offers:!!card&&!!backButton,remembered:memory.remembered,remember:memory.remember});
  const activePlayback=()=>{
@@ -100,7 +100,7 @@ export function createStreamViewer(o:{element:HTMLVideoElement;config:StreamingC
  const snapshot=():StreamViewerSnapshot=>{
   const seconds=buffered(),view=brk.view();
   return {available,bufferedSeconds:seconds,bufferTargetSeconds:bufferTarget(),delaySeconds:ladder.delaySeconds(),rung:ladder.rung(),suppliers,state:ready(seconds).state,
-   startupReason,startupPlayableSeconds,startupReserveStarts:startupReason==='reserve'?1:0,pausedByUser,playing:available&&!o.element.paused&&!buffering,hasPlaybackReserve:activePlayback()&&seconds>=startupBuffer&&now()-lastPresented<=o.config.fragmentSeconds*1000,
+   startupReason,startupPlayableSeconds,startupReserveStarts:startupReason==='reserve'?1:0,pausedByUser,playing:available&&!o.element.paused&&!buffering,presentedFrames,presentedPlayback,hasPlaybackReserve:activePlayback()&&seconds>=startupBuffer&&now()-lastPresented<=o.config.fragmentSeconds*1000,
    muted:o.element.muted,networkPaused,qualityAdvice,stalled:buffering,failed:!!failure,
    breakMode:view.mode,breakSoundChosen:view.soundChosen,away:view.away,stalls:brk.counts().stalls,surpriseStops:brk.counts().surprises,warning:!!view.warning};
  };
@@ -216,7 +216,7 @@ export function createStreamViewer(o:{element:HTMLVideoElement;config:StreamingC
   step();render();
  },onStats:stats=>{
   const frames=Number(stats.presentedFrames);
-  if(frames>presentedFrames){presentedFrames=frames;if(activePlayback())lastPresented=now();}
+  if(frames>presentedFrames){presentedFrames=frames;if(activePlayback()){lastPresented=now();presentedPlayback=true;}}
   step();render();void maybePlay();
  }});
  playButton.onclick=()=>{if(o.guestIntent)o.guestIntent.paused=false;pausedByUser=false;blocked=false;render();void maybePlay()};

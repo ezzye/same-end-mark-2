@@ -17,7 +17,7 @@ export type PictureSink = {
   setStreamAvailable(value:boolean):void;
   setSuppliers(n:number):void;
   setCaughtUp(value:boolean):void;
-  snapshot():{bufferedSeconds:number;bufferTargetSeconds?:number;pausedByUser:boolean;state?:string;qualityAdvice?:'hold'|'lower-quality';stalled?:boolean;playing?:boolean;away?:boolean;breakMode?:string;breakSoundChosen?:boolean;startupReason?:'ordinary'|'reserve'|null};
+  snapshot():{bufferedSeconds:number;bufferTargetSeconds?:number;pausedByUser:boolean;state?:string;qualityAdvice?:'hold'|'lower-quality';stalled?:boolean;playing?:boolean;presentedFrames?:number;presentedPlayback?:boolean;away?:boolean;breakMode?:string;breakSoundChosen?:boolean;startupReason?:'ordinary'|'reserve'|null};
   restoreBreak?(mode:'sound'|'words',chosen:boolean):void;
   setNetworkPaused?(paused:boolean):void;
   setWaitingForPicture?(reason:'gap'|'refilling'|null):void;
@@ -83,6 +83,9 @@ export function createEdgeStreamRoom(o:Options){
   let pendingProbe:PendingProbe|undefined,probeOnly:string|undefined;
   let localInit:Ready|undefined, localLatest:Ready|undefined, verifiedInit:Ready|undefined, lastPlayableProgress=clock();
   let wasAway=false;
+  let everPresented=false,refillPlayer:PictureSink|undefined,refillFrame=0,refillActive=false;
+  let refillTelemetry={activations:0,resumptions:0,requestedSequences:[] as number[],verifiedSequences:[] as number[],appendedSequences:[] as number[]};
+  const noteRefill=(list:number[],value:number)=>{if(!list.includes(value)){list.push(value);if(list.length>64)list.shift();}};
   const receivedSizes:number[]=[];
   const pictureRate=()=>receivedSizes.length<3?config.renditions[device.video].bitsPerSecond:receivedSizes.reduce((a,b)=>a+b,0)*8/(receivedSizes.length*config.fragmentSeconds);
   const current=()=>!closed&&o.current();
@@ -266,6 +269,8 @@ export function createEdgeStreamRoom(o:Options){
   function reset(){
     available.clear();initCreditSeen.clear();announcedReady=false;unofferedCursor=undefined;cursorUrgency=undefined;
     restartViewer();swarm.close();swarm=makeSwarm();head=undefined;init=undefined;media.clear();known.clear();resume.clear();
+    everPresented=false;refillPlayer=undefined;refillFrame=0;refillActive=false;
+    refillTelemetry={activations:0,resumptions:0,requestedSequences:[],verifiedSequences:[],appendedSequences:[]};
     clearTimeout(repairWake);repairWake=undefined;repairEvidence=undefined;activeDirectRepair=undefined;directRepairs.clear();
     epoch='';next=0;sequence=0;approximateBytes=0;missingSequence=0;missingSince=0;replacement=undefined;relay.reset();urgentClaims.clear();spreadStarted.clear();firstCopies?.reset();keptForMe.clear();failedDecoder=false;localInit=undefined;localLatest=undefined;verifiedInit=undefined;wasAway=false;receivedSizes.length=0;have=createHaveMap();meter=createDeliveryMeter();probeOnly=undefined;network.reset();
   }
@@ -283,6 +288,7 @@ export function createEdgeStreamRoom(o:Options){
         if(player!==sink||generation!==changing||!current())return;
         const after=player.snapshot(),grew=after.bufferedSeconds>bufferedBefore;
         if(grew)lastPlayableProgress=clock();
+        if(slot>0&&refillActive&&refillTelemetry.requestedSequences.includes(slot))noteRefill(refillTelemetry.appendedSequences,slot);
         ready.delete(slot);appended++;if(slot===0){initAppended=true;if(!next)next=1;}else next++;
         if(grew&&after.state==='ready'&&!after.pausedByUser&&network.state()==='cooldown'){
           resumePictureNetwork();updateViewer();
@@ -298,6 +304,41 @@ export function createEdgeStreamRoom(o:Options){
     if(sequence!==next||!sink)return false;
     const s=sink.snapshot();
     return s.stalled===true||missingSequence===sequence||s.bufferedSeconds<config.swarm.urgentFragments*config.fragmentSeconds;
+  }
+  function observeProtectedRefill(){
+    if(o.privateKey||!sink||!fresh()||failedDecoder){refillActive=false;refillPlayer=undefined;return;}
+    const state=sink.snapshot(),frames=state.presentedFrames;
+    if(state.presentedPlayback===true)everPresented=true;
+    if(refillPlayer!==sink){refillPlayer=sink;refillFrame=typeof frames==='number'?frames:0;}
+    if(state.pausedByUser||state.away||state.breakSoundChosen||state.breakMode==='words'){
+      refillActive=false;return;
+    }
+    if(refillActive&&state.playing===true&&typeof frames==='number'&&frames>refillFrame){
+      refillActive=false;refillTelemetry.resumptions++;return;
+    }
+    if(!refillActive&&everPresented&&state.playing===false&&
+       (state.stalled===true||missingSequence===next&&next>0)){
+      refillActive=true;refillFrame=typeof frames==='number'?frames:0;refillTelemetry.activations++;
+    }
+  }
+  function protectedRefill(sequence:number){
+    if(!refillActive||!sink||!fresh()||!initAppended||!next||replacement||network.state()!=='normal')return false;
+    const state=sink.snapshot();
+    if(state.pausedByUser||state.away||state.breakSoundChosen||state.breakMode==='words')return false;
+    if(refillPlayer===sink&&state.playing===true&&typeof state.presentedFrames==='number'&&state.presentedFrames>refillFrame)return false;
+    const target=state.bufferTargetSeconds;
+    if(typeof target!=='number'||!Number.isFinite(target)||target<=0)return false;
+    let needed=Math.min(3*config.fragmentSeconds,target)-Math.max(0,state.bufferedSeconds);
+    let previousEnd:number|undefined;
+    for(let seq=next,count=0;needed>0.05&&count<6;seq++,count++){
+      const part=media.get(seq);
+      if(!part||known.get(part.infoHash)!==part||!Number.isFinite(part.durationMs)||part.durationMs<=0)break;
+      if(previousEnd!==undefined&&Math.abs(part.mediaStartMs-previousEnd)>100)break;
+      if(seq===sequence)return !ready.has(seq);
+      needed-=part.durationMs/1000;
+      previousEnd=part.mediaStartMs+part.durationMs;
+    }
+    return false;
   }
   // During opening, keep source requests staggered so relays get distinct first
   // copies. Apply this extra cursor priority after playback has actually begun.
@@ -389,6 +430,7 @@ export function createEdgeStreamRoom(o:Options){
     parallel:()=>network.state()==='probing'?1:parallelRequests({deliveryBitsPerSecond:meter.bitsPerSecond(),fragmentBytes:sampleBytes,settings:config.swarm}),
     urgent:f=>f.sequence===0||waitingFor(f.sequence),
     cursor:f=>f.sequence===priorityCursor(),
+    refill:f=>protectedRefill(f.sequence),
     // A lone holder may need one more fragment of lead. Keep this below
     // actual urgency, with ordinary spreading, hedging and upload limits.
     granted:isKeptForMe,
@@ -406,7 +448,8 @@ export function createEdgeStreamRoom(o:Options){
         const accepted=engine.sendLiveUrgent?.(peer,epoch,d)===true;
         if(f.sequence===next&&offered.includes(peer))cursorUrgency={epoch,hash:d.infoHash,peer,at:clock(),accepted};
       }
-      const requestedCursor=next,requestedEpoch=epoch;
+      const requestedCursor=next,requestedEpoch=epoch,protectedRequest=protectedRefill(f.sequence);
+      if(protectedRequest)noteRefill(refillTelemetry.requestedSequences,f.sequence);
       const staged=!direct&&d.kind==='media'&&d.sequence===next&&network.state()!=='probing'&&!engine.has(d.infoHash)
         ? resume.open({epoch:requestedEpoch,peer,descriptor:d,expiresAtMs:head!.expiresAtMs,permitted:()=>
             fresh()&&epoch===requestedEpoch&&known.get(d.infoHash)===d&&media.get(d.sequence)===d&&
@@ -420,6 +463,7 @@ export function createEdgeStreamRoom(o:Options){
         if(staged&&progress.remoteVerifiedBytes!==undefined&&progress.verifiedBytes>freshBytes)reused=true;
       },staged?.lease).then(bytes=>{
         completed=true;
+        if(protectedRequest&&!signal.aborted&&fresh()&&epoch===requestedEpoch&&known.get(d.infoHash)===d)noteRefill(refillTelemetry.verifiedSequences,f.sequence);
         // A stale signed head or cached hit does not show that the link can
         // deliver anything. Require an entire later fragment verified from a peer.
         const remote=remoteBytes===d.lengthBytes;
@@ -766,6 +810,7 @@ export function createEdgeStreamRoom(o:Options){
       void drain();
     }else{
       // Leave downloads active while a verified local replacement is waiting out the gap grace.
+      observeProtectedRefill();
       const localRepair=recoverViewerGap();
       const before=network.state(),slow=!localRepair&&slowEnoughToPause();
       const recoveryTarget=before==='normal'&&slow?recoveryProbeTarget():undefined;
@@ -778,7 +823,7 @@ export function createEdgeStreamRoom(o:Options){
         if(after!=='cooldown'&&head)updateViewer();
       }
       refreshCursorUrgency();
-      if(priorityCursor()!==null)swarm.wake();
+      if(priorityCursor()!==null||refillActive)swarm.wake();
       void drain();
     }
   }
@@ -792,6 +837,7 @@ export function createEdgeStreamRoom(o:Options){
       const stats=swarm.stats();
       const receiveProgress=o.privateKey||!sink?null:{
         next,hasNext:media.has(next),nextHolders:have.holders(next,links()).length,inFlight:stats.inFlight,priorityCursor:priorityCursor(),
+        protectedRefill:{active:refillActive,...refillTelemetry,eligibleSequences:[...media.keys()].filter(protectedRefill).sort((a,b)=>a-b),requestedSequences:[...refillTelemetry.requestedSequences],verifiedSequences:[...refillTelemetry.verifiedSequences],appendedSequences:[...refillTelemetry.appendedSequences]},
         ready:[...ready.keys()].sort((a,b)=>a-b).slice(0,25),replacement:replacement&&{first:replacement.first,last:replacement.last}
       };
       return {published,receivedFromHost,receivedFromViewers,network:network.snapshot(),headSequence:head?.sequence??0,mediaSequence:head?.objects.at(-1)?.sequence??0,peers:peers.size,wanted:stats.wanted,delivered:appended,firstCopies:firstCopies?.snapshot()??null,controller:situation?{picture:{...situation.snapshot(),requestedTargetBitsPerSecond:situation.snapshot().videoBitsPerSecond,appliedTargetBitsPerSecond:pictureApplied}}:null,player:sink?.snapshot()??null,receiveProgress};

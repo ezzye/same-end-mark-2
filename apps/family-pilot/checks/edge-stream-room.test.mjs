@@ -25,7 +25,7 @@ async function fixture({firstCopy}={}){
    revokeServe(peer,hash){state.revoked.push({peer,hash})},
    sendLiveUrgent(peer,epoch,d){state.urgent.push(d.sequence);if(state.wireUrgency)queueMicrotask(()=>nodes.get(peer)?.room.message(id,{op:'LIVE_URGENT',epochId:epoch,sequence:d.sequence,infoHash:d.infoHash}));return true},
   };
-  const sink={async append(d,b,timing){if(state.timings)state.timings.set(d.sequence,timing);if(state.blockInit&&d.sequence===0)await state.blockInit;if(state.failOn===d.sequence)throw Error('decoder failure');assert.equal(hash('sha256',b),d.sha256);if(state.growBuffer&&d.kind==='media')state.buffered=(state.buffered??0)+d.durationMs/1000;items.push(d.sequence)},fail(){state.failed=true},setStreamAvailable(){},setSuppliers(){},setCaughtUp(){},setNetworkPaused(value){state.networkPaused=value},setWaitingForPicture(value){state.waiting=value},pause(){state.paused=true},restoreBreak(mode,chosen){state.restored=[mode,chosen]},snapshot(){return {bufferedSeconds:state.buffered??0,pausedByUser:!!state.paused,state:state.readyAt===undefined?state.readiness:(state.buffered??0)>=state.readyAt?'ready':'filling',bufferTargetSeconds:state.readyAt,qualityAdvice:state.advice??'hold',stalled:!!state.stalled,playing:!!state.playing,startupReason:state.startupReason,away:!!state.away,breakMode:state.breakMode,breakSoundChosen:state.breakSoundChosen}},async close(){state.closed++}};
+  const sink={async append(d,b,timing){if(state.timings)state.timings.set(d.sequence,timing);if(state.blockInit&&d.sequence===0)await state.blockInit;if(state.failOn===d.sequence)throw Error('decoder failure');assert.equal(hash('sha256',b),d.sha256);if(state.growBuffer&&d.kind==='media')state.buffered=(state.buffered??0)+d.durationMs/1000;items.push(d.sequence)},fail(){state.failed=true},setStreamAvailable(){},setSuppliers(){},setCaughtUp(){},setNetworkPaused(value){state.networkPaused=value},setWaitingForPicture(value){state.waiting=value},pause(){state.paused=true},restoreBreak(mode,chosen){state.restored=[mode,chosen]},snapshot(){return {bufferedSeconds:state.buffered??0,pausedByUser:!!state.paused,state:state.readyAt===undefined?state.readiness:(state.buffered??0)>=state.readyAt?'ready':'filling',bufferTargetSeconds:state.readyAt,qualityAdvice:state.advice??'hold',stalled:!!state.stalled,playing:!!state.playing,presentedFrames:state.frames??0,presentedPlayback:!!state.hadPlayback,startupReason:state.startupReason,away:!!state.away,breakMode:state.breakMode,breakSoundChosen:state.breakSoundChosen}},async close(){state.closed++}};
   room=createEdgeStreamRoom({roomId:'room',sourceKey:identity.publicKey,...(host?{privateKey:identity.privateKey}:{}),selfId:id,engine,config:firstCopy===config.firstCopy.enabled?config:{...config,firstCopy:{...config.firstCopy,enabled:firstCopy}},device:'phone',now:()=>state.now??performance.now(),current:()=>true,isHost:p=>p==='host',forward:()=>state.forward,firstCopyVisible:()=>!state.hidden,setPictureBits,openPicture:()=>sink});
   const result={room,engine,cache,items,state};nodes.set(id,result);return result;
  }
@@ -773,6 +773,119 @@ for(const accepted of [true,false])test(`a lookahead already in flight receives 
   viewer.room.tick();assert.deepEqual(viewer.state.urgent,[2,2,2],'withdrawn offer is never promoted');
   announce(cursor);viewer.room.tick();assert.deepEqual(viewer.state.urgent,[2,2,2,2]);
   assert.deepEqual(asked,[2],'promotion issues no additional fetch');
+ }finally{f.close()}
+});
+
+test('protected refill waits for prior presented picture, fills only the target and ends on renewed frames',async()=>{
+ const f=await fixture();try{
+  f.config.swarm.startRequests=1;f.config.swarm.maxRequests=1;
+  const {host,viewer,head,announce}=await gapFixture(f);
+  viewer.state.startupReason='ordinary';viewer.state.playing=false;viewer.state.stalled=true;viewer.state.readyAt=6;viewer.state.buffered=0;
+  viewer.room.tick();assert.equal(viewer.room.snapshot().receiveProgress.protectedRefill.active,false,'a play promise without frames is not prior playback');
+  viewer.state.playing=true;viewer.state.stalled=false;viewer.state.frames=4;viewer.state.hadPlayback=true;viewer.room.tick();
+  viewer.state.playing=false;viewer.state.stalled=true;viewer.state.growBuffer=true;viewer.room.tick();
+  assert.equal(viewer.room.snapshot().receiveProgress.protectedRefill.active,true);
+  for(let seq=2;seq<=4;seq++){
+   const d=await host.engine.put(input('media',seq));await head([d]);announce(d);await until(()=>viewer.items.includes(seq));
+  }
+  const before=viewer.room.snapshot().receiveProgress.protectedRefill;
+  assert.deepEqual(before.requestedSequences,[2,3,4]);assert.deepEqual(before.verifiedSequences,[2,3,4]);assert.deepEqual(before.appendedSequences,[2,3,4]);
+  viewer.state.stalled=false;viewer.state.playing=true;viewer.room.tick();
+  assert.equal(viewer.room.snapshot().receiveProgress.protectedRefill.active,true,'a play promise alone is not resumed movement');
+  viewer.state.frames=5;viewer.room.tick();
+  const after=viewer.room.snapshot().receiveProgress.protectedRefill;
+  assert.equal(after.active,false);assert.equal(after.activations,1);assert.equal(after.resumptions,1);
+ }finally{f.close()}
+});
+
+test('protected refill stops at missing metadata and accounts for playable reserve already buffered',async()=>{
+ const f=await fixture();try{
+  f.config.swarm.startRequests=1;f.config.swarm.maxRequests=1;
+  const {host,viewer,head,announce}=await gapFixture(f);const original=viewer.engine.fetch,asked=[];
+  viewer.engine.fetch=(d,peers,signal,progress)=>{
+   if(d.sequence===2){asked.push(2);return new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(Error('aborted')),{once:true}));}
+   return original(d,peers,signal,progress);
+  };
+  viewer.state.startupReason='ordinary';viewer.state.frames=4;viewer.state.hadPlayback=true;viewer.state.playing=true;viewer.room.tick();
+  viewer.state.playing=false;viewer.state.stalled=true;viewer.state.readyAt=6;viewer.state.buffered=0;viewer.room.tick();
+  const parts={};for(const seq of [2,4,5,3])parts[seq]=await host.engine.put(input('media',seq));
+  await head([parts[2]]);announce(parts[2]);await until(()=>asked.length===1);
+  await head([parts[4]]);announce(parts[4]);await head([parts[5]]);announce(parts[5]);
+  assert.deepEqual(viewer.room.snapshot().receiveProgress.protectedRefill.eligibleSequences,[2]);
+  await head([parts[3]]);announce(parts[3]);
+  assert.deepEqual(viewer.room.snapshot().receiveProgress.protectedRefill.eligibleSequences,[2,3,4]);
+  viewer.state.buffered=3;
+  assert.deepEqual(viewer.room.snapshot().receiveProgress.protectedRefill.eligibleSequences,[2,3]);
+  viewer.state.buffered=6;
+  assert.deepEqual(viewer.room.snapshot().receiveProgress.protectedRefill.eligibleSequences,[]);
+  viewer.state.buffered=0;viewer.state.stalled=false;viewer.state.playing=true;viewer.state.frames=5;
+  assert.deepEqual(viewer.room.snapshot().receiveProgress.protectedRefill.eligibleSequences,[],'movement stops new protected work before the next timer tick');
+ }finally{f.close()}
+});
+
+test('protected refill does not cross a signed timeline discontinuity',async()=>{
+ const f=await fixture();try{
+  f.config.swarm.startRequests=1;f.config.swarm.maxRequests=1;
+  const {host,viewer,head,announce}=await gapFixture(f);const original=viewer.engine.fetch;
+  viewer.engine.fetch=(d,peers,signal,progress)=>d.sequence===2
+   ?new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(Error('aborted')),{once:true}))
+   :original(d,peers,signal,progress);
+  viewer.state.frames=4;viewer.state.hadPlayback=true;viewer.state.playing=true;viewer.room.tick();
+  viewer.state.playing=false;viewer.state.stalled=true;viewer.state.readyAt=6;viewer.room.tick();
+  for(const seq of [2,3,4]){
+   const d=await host.engine.put({...input('media',seq),...(seq===4?{mediaStartMs:9000}:{})});await head([d]);announce(d);
+  }
+  assert.deepEqual(viewer.room.snapshot().receiveProgress.protectedRefill.eligibleSequences,[2,3]);
+ }finally{f.close()}
+});
+
+test('protected refill keeps verified later bytes and appends them after the missing cursor',async()=>{
+ const f=await fixture();try{
+  f.config.swarm.startRequests=1;f.config.swarm.maxRequests=1;
+  const {host,viewer,head,announce}=await gapFixture(f);const original=viewer.engine.fetch,asked=[];let release;
+  viewer.engine.fetch=(d,peers,signal,progress)=>{
+   asked.push(d.sequence);
+   if(d.sequence===2)return new Promise((resolve,reject)=>{release=()=>resolve(host.cache.get(d.infoHash).bytes.slice());signal.addEventListener('abort',()=>reject(Error('aborted')),{once:true})});
+   return original(d,peers,signal,progress);
+  };
+  viewer.state.frames=4;viewer.state.hadPlayback=true;viewer.state.playing=true;viewer.state.buffered=10;viewer.room.tick();
+  const parts={};for(const seq of [2,3,4])parts[seq]=await host.engine.put(input('media',seq));
+  await head([parts[3]]);announce(parts[3]);await until(()=>viewer.cache.has(parts[3].infoHash));
+  await head([parts[2]]);announce(parts[2]);await until(()=>!!release);
+  await head([parts[4]]);announce(parts[4]);
+  viewer.state.playing=false;viewer.state.stalled=true;viewer.state.readyAt=6;viewer.state.buffered=0;viewer.state.growBuffer=true;viewer.room.tick();
+  const progress=viewer.room.snapshot().receiveProgress;
+  assert(progress.ready.includes(3));assert.deepEqual(progress.protectedRefill.eligibleSequences,[2,4]);
+  release();await until(()=>viewer.items.includes(3));
+  assert.equal(asked.filter(seq=>seq===3).length,1,'the verified part is reused, not fetched again');
+  assert.deepEqual(viewer.items.slice(0,4),[0,1,2,3]);
+ }finally{f.close()}
+});
+
+test('protected refill evidence is reset with the verified source epoch',async()=>{
+ const f=await fixture();try{
+  const {viewer,init}=await gapFixture(f);viewer.state.frames=4;viewer.state.hadPlayback=true;viewer.state.playing=true;viewer.room.tick();
+  viewer.state.playing=false;viewer.state.stalled=true;viewer.state.readyAt=6;viewer.room.tick();
+  assert.equal(viewer.room.snapshot().receiveProgress.protectedRefill.activations,1);
+  const now=Date.now(),nextEpoch=randomKey();
+  const signed=await signHead({version:'semk2-pilot/1',roomId:'room',epochId:nextEpoch,sequence:0,issuedAtMs:now+100,
+   expiresAtMs:now+30000,ended:false,objects:[init]},f.identity.privateKey);
+  viewer.room.message('host',{op:'LIVE_HEAD',head:signed});
+  await until(()=>viewer.room.snapshot().receiveProgress?.protectedRefill.activations===0);
+  const data=viewer.room.snapshot().receiveProgress.protectedRefill;
+  assert.equal(data.active,false);assert.deepEqual(data.requestedSequences,[]);assert.equal(data.resumptions,0);
+ }finally{f.close()}
+});
+
+for(const choice of ['pause','away','sound','words'])test(`protected refill respects ${choice}`,async()=>{
+ const f=await fixture();try{
+  const {viewer}=await gapFixture(f);viewer.state.frames=4;viewer.state.hadPlayback=true;viewer.state.playing=true;viewer.room.tick();
+  viewer.state.playing=false;viewer.state.stalled=true;viewer.state.readyAt=6;
+  if(choice==='pause')viewer.state.paused=true;
+  if(choice==='away')viewer.state.away=true;
+  if(choice==='sound'){viewer.state.breakMode='sound';viewer.state.breakSoundChosen=true;}
+  if(choice==='words')viewer.state.breakMode='words';
+  viewer.room.tick();assert.equal(viewer.room.snapshot().receiveProgress.protectedRefill.active,false);
  }finally{f.close()}
 });
 

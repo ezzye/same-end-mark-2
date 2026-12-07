@@ -21,6 +21,8 @@ export type LiveSwarmOptions<T>={
   urgent?:(fragment:LiveFragment)=>boolean;
   /** First playable gap while opening or recovering: prefer it without duplicate urgent hedges. */
   cursor?:(fragment:LiveFragment)=>boolean;
+  /** Bounded contiguous work needed to refill a previously playing viewer. */
+  refill?:(fragment:LiveFragment)=>boolean;
   /** Fill a selected contiguous section before unrelated lookahead, without bypassing the sharer's pacing. */
   prefer?:(fragment:LiveFragment)=>boolean;
   /** The sharer has kept this fragment for this viewer: take it without waiting for a turn, so it can be passed on. */
@@ -147,7 +149,7 @@ export function createLiveSwarm<T>(o:LiveSwarmOptions<T>):LiveSwarm{
     const urgent=o.urgent?inOrder.filter(o.urgent).slice(0,settings.urgentFragments):inOrder.slice(0,settings.urgentFragments);
     const holders=new Map(inOrder.map(fragment=>[fragment.id,o.holders(fragment)] as const));
     const rest=inOrder.filter(fragment=>!urgent.includes(fragment));
-    const priority=(fragment:LiveFragment)=>urgent.includes(fragment)?0:o.cursor?.(fragment)?1:o.prefer?.(fragment)||o.granted?.(fragment)?2:3;
+    const priority=(fragment:LiveFragment)=>urgent.includes(fragment)?0:o.cursor?.(fragment)||o.refill?.(fragment)?1:o.prefer?.(fragment)||o.granted?.(fragment)?2:3;
     rest.sort((a,b)=>priority(a)-priority(b)||(priority(a)<3||settings.fillOrder==='earliest'
       ?a.sequence-b.sequence
       :holders.get(a.id)!.length-holders.get(b.id)!.length||shuffled(a.sequence)-shuffled(b.sequence)));

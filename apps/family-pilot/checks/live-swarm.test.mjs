@@ -191,6 +191,27 @@ test('a playable cursor does not displace a granted first-copy transfer',async()
   await w.run();assert.deepEqual(w.got.map(g=>g.seq),[9,1]);
 });
 
+test('a contiguous refill takes occupied queued slots in order without duplicate direct requests',async()=>{
+  const w=world({relay:{queued:true,ms:seq=>seq>=8?Infinity:100},host:{queued:true,ms:seq=>seq>=8?Infinity:300}},
+    {maxRequests:2,requestsPerPeer:1},{urgent:()=>false,cursor:f=>f.sequence===2,
+      refill:f=>f.sequence>=2&&f.sequence<=4,rank:peer=>peer==='host'?1:0});
+  w.want(8,9);await w.run(10);assert.equal(w.log.length,2);
+  w.want(2,3,4,5);await w.run(500);
+  const requested=w.log.filter(([, ,seq])=>seq>=2&&seq<=4);
+  assert.deepEqual(requested.map(x=>x[2]),[2,3,4]);
+  assert.equal(requested[0][1],'relay','healthy relay remains preferred');
+  assert.equal(new Set(requested.map(x=>x[2])).size,3,'no duplicate refill copies');
+  assert.equal(w.swarm.stats().hedges,0);w.swarm.close();
+});
+
+for(const kind of ['flowing','granted'])test(`protected refill retains an already ${kind} transfer`,async()=>{
+  const w=world({relay:{queued:kind==='granted',ms:seq=>seq===9?200:100}},
+    {maxRequests:1},{urgent:()=>false,refill:f=>f.sequence===2,granted:f=>kind==='granted'&&f.sequence===9});
+  w.want(9);await w.run(10);w.want(2);await w.run(150);
+  assert.deepEqual(asked(w),['relay:9']);assert.equal(w.swarm.stats().moves,0);
+  await w.run();assert.deepEqual(w.got.map(x=>x.seq),[9,2]);
+});
+
 test('a playable cursor does not interrupt a flowing lookahead or hedge on a second holder',async()=>{
   const w=world({a:{ms:seq=>seq===9?300:100},b:{ms:()=>100}},
     {maxRequests:1},{urgent:()=>false,cursor:f=>f.sequence===1,rank:peer=>peer==='a'?0:1});
