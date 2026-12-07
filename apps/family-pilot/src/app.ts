@@ -3969,6 +3969,7 @@ async function connectRoom(info:RoomConnectionInfo,newRole:'host'|'viewer',forwa
       peerOptions.maxCacheBytes=edgeConfig.devices[edgeDevice()].cacheBytes;
       peerOptions.isLiveReceiveHash=hash=>!!edgeRoom?.isLiveObject(hash);
       peerOptions.isUrgentLiveReceiveHash=hash=>!!edgeRoom?.isUrgentLiveObject(hash);
+      peerOptions.keepLiveRelayRequest=(hash,id)=>!!edgeRoom?.keepLiveRelayRequest(hash,id);
       const earlier=peerOptions.canServeHash!,authorize=peerOptions.authorizeObject!,priority=peerOptions.preferUploadObject!;
       peerOptions.canServeHash=(hash,peer)=>!!edgeRoom?.canServe(hash,peer)||earlier(hash,peer);
       peerOptions.authorizeObject=(hash,peer)=>edgeRoom?.canServe(hash,peer)?Promise.resolve(true):authorize(hash,peer);

@@ -15,7 +15,7 @@ mod._compile(outputFiles[0].text,mod.filename);
 if(!globalThis.crypto)globalThis.crypto=webcrypto;
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 
-function peerFixture({version='v1',selfId='a',initialState='open',onMetadata=()=>{}}={}) {
+function peerFixture({version='v1',selfId='a',initialState='open',onMetadata=()=>{},readerOptions={}}={}) {
   const pcs=[],requests=[];
   class Channel {
     constructor(pc,label){this.pc=pc;this.label=label;this.readyState=initialState;this.bufferedAmount=0;}
@@ -41,7 +41,7 @@ function peerFixture({version='v1',selfId='a',initialState='open',onMetadata=()=
   globalThis.RTCPeerConnection=FakePeerConnection;
   const make=version==='v1'?mod.exports.createPeerEngine:mod.exports.createPeerEngineV2;
   const options={selfId,roomId:'room',iceServers:[],sendSignal(){},onState(){}};
-  const writer=make(options),reader=make(options),abort=new AbortController();
+  const writer=make(options),reader=make({...options,...readerOptions}),abort=new AbortController();
   return {
     pcs,requests,reader,abort,
     async object(track='muxed'){
@@ -86,6 +86,27 @@ for(const version of ['v1','v2']){
     }finally{f.close();}
   });
 }
+
+test('the exact live relay request survives the normal timeout but keeps an absolute limit',async t=>{
+  let now=Date.now(),onRequest,onGrace;
+  t.mock.method(Date,'now',()=>now);
+  const requested=new Promise(resolve=>{onRequest=resolve;});
+  const granted=new Promise(resolve=>{onGrace=resolve;});
+  const f=peerFixture({onMetadata:onRequest,readerOptions:{
+    isLiveReceiveHash:()=>true,
+    keepLiveRelayRequest:(hash,peer)=>{onGrace({hash,peer});return true;},
+  }});
+  try{
+    const descriptor=await f.object();await f.connect();
+    const pending=f.reader.fetch(descriptor,['b'],f.abort.signal);pending.catch(()=>{});
+    await requested;
+    now+=12001;
+    assert.deepEqual(await granted,{hash:descriptor.infoHash,peer:'b'});
+    now+=15999;
+    await assert.rejects(pending,{name:'PeerFetchTimeout',phase:'metadata'});
+    assert.equal(f.pcs[0].closed,false);
+  }finally{f.close();}
+});
 
 test('all-unready preserves caller order; abort retires the held queue',async()=>{
   const f=peerFixture({initialState:'connecting'});

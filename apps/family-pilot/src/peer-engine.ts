@@ -75,6 +75,7 @@ function selectedPairKey(ice: RTCIceTransport | undefined): string | undefined {
 }
 const LIVE_CONTROL_LIMIT = 65536;
 const PIECE = 16384, TTL = 120000, TIMEOUT = 12000, CANCEL_TIMEOUT = TIMEOUT, LIMIT = 65536;
+const LIVE_RELAY_GRACE_MS = 16000;
 const bulkYield=Error('bulk transfer yielded to live picture');
 class OpenRejected extends PeerFetchUnavailable {
  constructor(){super('object unavailable');}
@@ -187,7 +188,18 @@ export function createObjectPeerEngine<T extends ObjectTrack>(options: ObjectPee
   // outage. Revoked writes and malformed frames still take the terminal path.
   if(cause instanceof SenderQueueTimeout&&repair?.canRepair(id,l.token))cause=new PeerFetchUnavailable(cause.message);
   l.closeCause=cause;l.closed=true;unregisterIcePeer(options.iceServers,l.pc);supplierSelection.reset(l);links.delete(id);if(l.liveReady){l.liveReady=false;try{options.liveControl?.onReady(id,false)}catch{}}if(repair){if(cause instanceof PeerFetchUnavailable && reason!=='archive permission revoked')repair.closed(id,l.token,repairDelayMs);else repair.forget(id);}for(const handle of l.senders.values())handle.close();l.senders.clear();l.chatQueue?.close();l.chatQueue=undefined;if(l.chat)try{options.onChatState?.(id,false)}catch{} delivery.resetPath(); for (const m of l.metas.values()) m.reject(cause); l.metas.clear(); for (const slot of l.slots) { for (const job of slot.queue.splice(0)) { if(job.abort)job.signal?.removeEventListener('abort',job.abort); job.reject(cause); } failure(slot.transfer,cause); disposeTransfer(slot.transfer); slot.transfer=undefined; try {slot.channel?.close();} catch {} } try {l.chat?.close();l.control?.close();l.pc.close();} catch {} try{options.onLinkClosed?.(id,l.token)}catch{} counters.activePC = Math.max(0,Number(counters.activePC)-1); options.onState(id,'closed',reason); report(); };
- const until = async (predicate: () => boolean, l: Link, t?: Transfer, signal?: AbortSignal, ms=TIMEOUT, phase='unknown') => { const end=Date.now()+ms; while (true) { if (signal?.aborted) throw engineAbort(); if (t?.failed) throw t.failed; if (l.closed) throw l.closeCause ?? Error('peer closed'); if (predicate()) return; if (Date.now()>end) throw new PeerFetchTimeout(phase); await wait(10); } };
+ const until = async (predicate: () => boolean, l: Link, t?: Transfer, signal?: AbortSignal, ms=TIMEOUT, phase='unknown', keepLiveRelay?:()=>boolean) => {
+  const end=Date.now()+ms, graceEnd=end+LIVE_RELAY_GRACE_MS;
+  while(true){
+   if(signal?.aborted)throw engineAbort();
+   if(t?.failed)throw t.failed;
+   if(l.closed)throw l.closeCause??Error('peer closed');
+   if(predicate())return;
+   const at=Date.now();
+   if(at>end&&(at>graceEnd||!keepLiveRelay?.()))throw new PeerFetchTimeout(phase);
+   await wait(10);
+  }
+ };
  // A closed page or cancelled request can leave WebCrypto work outstanding.
  // Disk and wire verification draw from the same permits and drain together.
  function hashPiece(bytes:Uint8Array, link:Link, transfer:Transfer|undefined, signal:AbortSignal|undefined, checkCurrent:()=>void, onDigestError?:()=>void) {
@@ -667,6 +679,11 @@ export function createObjectPeerEngine<T extends ObjectTrack>(options: ObjectPee
     const turnAvailable=()=>onePieceTurn&&receiveBandwidth?.canShareBusyLink()===true;
     const yieldToPicture=()=>yieldBulk(s,undefined,turnAvailable());
     yieldToPicture();const receivePermit=options.captureReceive?.(d.infoHash,id);const permitted=()=>!options.captureReceive||!!receivePermit&&receivePermit();const checkReceive=()=>{if(!permitted())throw Error('object authorization revoked')};checkReceive();await until(()=>l.control?.readyState==='open'&&s.channel?.readyState==='open',l,undefined,signal,TIMEOUT,'channels');checkReceive();checkResume();
+    const keepRelayUntil=Date.now()+TIMEOUT+LIVE_RELAY_GRACE_MS;
+    const keepLiveRelayRequest=options.keepLiveRelayRequest;
+    const keepLiveRelay=live&&d.kind==='media'&&keepLiveRelayRequest
+     ?()=>Date.now()<keepRelayUntil&&permitted()&&keepLiveRelayRequest(d.infoHash,id)
+     :undefined;
     if(live&&!releaseLive)releaseLive=receiveBandwidth?.beginLive();
     yieldToPicture();
     measureStart=performance.now();
@@ -682,7 +699,7 @@ export function createObjectPeerEngine<T extends ObjectTrack>(options: ObjectPee
        // Release a borrowed busy slot promptly when picture needs it again.
        if(onePieceTurn)yieldToPicture();
        return false;
-      },l,undefined,signal,TIMEOUT,'metadata');
+      },l,undefined,signal,TIMEOUT,'metadata',keepLiveRelay);
       checkReceive();checkResume();if(metaError)throw metaError;
      }finally{l.metas.delete(req);}
      return {info:info!,hashes:await parseInfo(info!,d)};
@@ -727,7 +744,15 @@ export function createObjectPeerEngine<T extends ObjectTrack>(options: ObjectPee
     }
     yieldToPicture();
     let requestedFirstPiece=false;
-    if(s.gen>=0xfffffffe)throw Error('generation exhausted');const gen=++s.gen,t=attach(id,l,slotIndex,gen,d.infoHash,false,undefined,permitted);try{sendControl(l,{op:'OPEN',slot:slotIndex,g:gen,hash:d.infoHash},permitted);await until(()=>t.ack,l,t,signal,TIMEOUT,'open-ack');checkReceive();checkResume();startHandshake(t);await until(()=>t.handshake,l,t,signal,TIMEOUT,'handshake');checkResume();t.wire.interested();await until(()=>!t.wire.peerChoking,l,t,signal,TIMEOUT,'unchoke');checkResume();
+    if(s.gen>=0xfffffffe)throw Error('generation exhausted');
+    const gen=++s.gen,t=attach(id,l,slotIndex,gen,d.infoHash,false,undefined,permitted);
+    try{
+    sendControl(l,{op:'OPEN',slot:slotIndex,g:gen,hash:d.infoHash},permitted);
+    await until(()=>t.ack,l,t,signal,TIMEOUT,'open-ack',keepLiveRelay);checkReceive();checkResume();
+    startHandshake(t);
+    await until(()=>t.handshake,l,t,signal,TIMEOUT,'handshake',keepLiveRelay);checkResume();
+    t.wire.interested();
+    await until(()=>!t.wire.peerChoking,l,t,signal,TIMEOUT,'unchoke',keepLiveRelay);checkResume();
     // With a healthy moving picture, let an admitted transfer request at most
     // one piece before reconsidering a live request that arrived during OPEN.
     const window=onePieceTurn||!live&&receiveBandwidth?.hasHeadroom()?1:pieceWindow;
@@ -763,7 +788,7 @@ export function createObjectPeerEngine<T extends ObjectTrack>(options: ObjectPee
        if(!reportedPieces.has(index)){reportedPieces.add(index);verifiedBytes+=owned.length;remoteVerifiedBytes+=owned.length;if(rankSuppliers){measuredBytes+=owned.length;if(!Number.isFinite(firstPiece))firstPiece=performance.now()} observation.piece(index,owned.length);try{onProgress?.({verifiedBytes,totalBytes:d.lengthBytes,remoteVerifiedBytes});}catch{}}
       }).catch(error=>{if(!closed && !signal?.aborted && !l.closed && links.get(id)===l && s.transfer===t && s.gen===gen && !t.failed)callback(error instanceof Error?error:Error('piece digest failed'));});
      });
-    },predicate=>until(predicate,l,t,signal,TIMEOUT,'piece'),()=>{ensureFetchOpen();checkResume();if(signal?.aborted)throw engineAbort();if(t.failed)throw t.failed;if(l.closed)throw l.closeCause ?? Error('peer closed');},initial,receiveBandwidth&&!live?(preserve,inflight)=>{
+    },predicate=>until(predicate,l,t,signal,TIMEOUT,'piece',keepLiveRelay),()=>{ensureFetchOpen();checkResume();if(signal?.aborted)throw engineAbort();if(t.failed)throw t.failed;if(l.closed)throw l.closeCause ?? Error('peer closed');},initial,receiveBandwidth&&!live?(preserve,inflight)=>{
       // A confirmed index has exactly one piece. Once OPEN has succeeded it
       // can finish on the ordinary sender lane, even if live arrived meanwhile.
       if(smallManifest||!onePieceTurn&&!requestedFirstPiece&&window===1&&receiveBandwidth.hasHeadroom()&&

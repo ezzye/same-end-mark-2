@@ -776,6 +776,38 @@ for(const accepted of [true,false])test(`a lookahead already in flight receives 
  }finally{f.close()}
 });
 
+test('a forwarding viewer keeps only the advertised first gap after playback supply stops',async()=>{
+ const f=await fixture();try{
+  const {host,viewer,head,announce}=await gapFixture(f);
+  const relay=f.node('relay');f.connect('relay','viewer');
+  const missing=await host.engine.put(input('media',2));
+  const later=await host.engine.put(input('media',3));
+  const fetch=viewer.engine.fetch;
+  viewer.engine.fetch=(d,peers,signal,progress)=>d.sequence===2
+   ?new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(Error('aborted')),{once:true}))
+   :fetch(d,peers,signal,progress);
+  viewer.state.now=performance.now()+6001;viewer.state.buffered=9;viewer.state.playing=true;
+  await head([missing,later]);announce(missing);
+  await until(()=>viewer.room.snapshot().receiveProgress.nextHolders===1);
+  assert.equal(viewer.room.keepLiveRelayRequest(missing.infoHash,'host'),false,'no prior frame');
+  viewer.state.hadPlayback=true;viewer.state.frames=1;viewer.state.startupReason='ordinary';viewer.room.tick();
+  assert.equal(viewer.room.keepLiveRelayRequest(later.infoHash,'host'),false);
+  assert.equal(viewer.room.keepLiveRelayRequest(missing.infoHash,'relay'),false);
+  viewer.state.buffered=12;
+  assert.equal(viewer.room.keepLiveRelayRequest(missing.infoHash,'host'),false);
+  viewer.state.buffered=9;viewer.state.forward=false;
+  assert.equal(viewer.room.keepLiveRelayRequest(missing.infoHash,'host'),false);
+  viewer.state.forward=true;
+  assert.equal(viewer.room.keepLiveRelayRequest(missing.infoHash,'host'),true);
+  assert.deepEqual(viewer.room.snapshot().receiveProgress.keptRelaySequences,[2]);
+  viewer.state.paused=true;
+  assert.equal(viewer.room.keepLiveRelayRequest(missing.infoHash,'host'),false);
+  viewer.state.paused=false;
+  viewer.room.message('relay',{op:'HAVE',track:'muxed',from:2,to:2,infoHash:missing.infoHash});
+  assert.equal(viewer.room.keepLiveRelayRequest(missing.infoHash,'host'),false,'the relay can now supply the gap');
+ }finally{f.close()}
+});
+
 test('protected refill waits for prior presented picture, fills only the target and ends on renewed frames',async()=>{
  const f=await fixture();try{
   f.config.swarm.startRequests=1;f.config.swarm.maxRequests=1;

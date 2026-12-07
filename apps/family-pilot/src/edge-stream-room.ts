@@ -85,6 +85,7 @@ export function createEdgeStreamRoom(o:Options){
   let wasAway=false;
   let everPresented=false,refillPlayer:PictureSink|undefined,refillFrame=0,refillActive=false;
   let refillTelemetry={activations:0,resumptions:0,requestedSequences:[] as number[],verifiedSequences:[] as number[],appendedSequences:[] as number[]};
+  const keptRelaySequences:number[]=[],verifiedRelaySequences:number[]=[];
   const noteRefill=(list:number[],value:number)=>{if(!list.includes(value)){list.push(value);if(list.length>64)list.shift();}};
   const receivedSizes:number[]=[];
   const pictureRate=()=>receivedSizes.length<3?config.renditions[device.video].bitsPerSecond:receivedSizes.reduce((a,b)=>a+b,0)*8/(receivedSizes.length*config.fragmentSeconds);
@@ -271,6 +272,7 @@ export function createEdgeStreamRoom(o:Options){
     restartViewer();swarm.close();swarm=makeSwarm();head=undefined;init=undefined;media.clear();known.clear();resume.clear();
     everPresented=false;refillPlayer=undefined;refillFrame=0;refillActive=false;
     refillTelemetry={activations:0,resumptions:0,requestedSequences:[],verifiedSequences:[],appendedSequences:[]};
+    keptRelaySequences.length=0;verifiedRelaySequences.length=0;
     clearTimeout(repairWake);repairWake=undefined;repairEvidence=undefined;activeDirectRepair=undefined;directRepairs.clear();
     epoch='';next=0;sequence=0;approximateBytes=0;missingSequence=0;missingSince=0;replacement=undefined;relay.reset();urgentClaims.clear();spreadStarted.clear();firstCopies?.reset();keptForMe.clear();failedDecoder=false;localInit=undefined;localLatest=undefined;verifiedInit=undefined;wasAway=false;receivedSizes.length=0;have=createHaveMap();meter=createDeliveryMeter();probeOnly=undefined;network.reset();
   }
@@ -350,6 +352,22 @@ export function createEdgeStreamRoom(o:Options){
        state.breakSoundChosen||state.breakMode==='words')return null;
     return have.holders(next,links()).length?next:null;
   }
+  function relayRequestAtRisk(hash:string,peer:string,neighbours=links()){
+    const d=media.get(next),state=sink?.snapshot();
+    if(o.privateKey||!fresh()||!initAppended||!everPresented||!state||failedDecoder||replacement||
+       !o.isHost(peer)||!o.forward()||network.state()!=='normal'||state.pausedByUser||state.away||
+       state.breakSoundChosen||state.breakMode==='words'||d?.infoHash!==hash||known.get(hash)!==d||ready.has(next))return false;
+    // Wait for an interruption in verified playback supply, as well as a
+    // dwindling reserve. This leaves opening and normal lookahead unchanged.
+    if(clock()-lastPlayableProgress<3*fragmentMs||state.bufferedSeconds>5*config.fragmentSeconds)return false;
+    const offered=have.holders(next,neighbours);
+    return offered.length===1&&offered[0]===peer;
+  }
+  function keepLiveRelayRequest(hash:string,peer:string){
+    if(!relayRequestAtRisk(hash,peer))return false;
+    noteRefill(keptRelaySequences,next);
+    return true;
+  }
   // Promote a request that was issued as lookahead once it becomes the
   // urgent play cursor. Only refresh an existing offered supplier; this
   // sends no fetch and cannot invent a holder or bypass verification.
@@ -357,11 +375,11 @@ export function createEdgeStreamRoom(o:Options){
     const state=sink?.snapshot(),d=media.get(next);
     if(o.privateKey||!fresh()||!initAppended||!state?.startupReason||state.pausedByUser||state.away||
        state.breakSoundChosen||state.breakMode==='words'||network.state()!=='normal'||
-       !d||known.get(d.infoHash)!==d||ready.has(next)||!waitingFor(next)){
+       !d||known.get(d.infoHash)!==d||ready.has(next)){
       cursorUrgency=undefined;return;
     }
-    const offered=have.holders(next,links()),peer=swarm.activeSupplier(d.infoHash,offered);
-    if(!peer){cursorUrgency=undefined;return;}
+    const neighbours=links(),offered=have.holders(next,neighbours),peer=swarm.activeSupplier(d.infoHash,offered);
+    if(!peer||!waitingFor(next)&&!relayRequestAtRisk(d.infoHash,peer,neighbours)){cursorUrgency=undefined;return;}
     const at=clock();
     if(cursorUrgency?.epoch===epoch&&cursorUrgency.hash===d.infoHash&&cursorUrgency.peer===peer&&
        at>=cursorUrgency.at&&at-cursorUrgency.at<2500)return;
@@ -474,7 +492,10 @@ export function createEdgeStreamRoom(o:Options){
     deliver:(f,{bytes,remote,reused,remoteBytes},id,beganMs,endedMs)=>{const d=known.get(f.id);if(!d||!fresh())return;
       keptForMe.delete(f.id);
       const transferBytes=reused?remoteBytes:bytes.length;
-      if(o.isHost(id))receivedFromHost+=transferBytes;else receivedFromViewers+=transferBytes;
+      if(o.isHost(id)){
+        receivedFromHost+=transferBytes;
+        if(d.sequence===next&&o.forward()&&remoteBytes>0)noteRefill(verifiedRelaySequences,d.sequence);
+      }else receivedFromViewers+=transferBytes;
       if(transferBytes>0)meter.add(beganMs,endedMs,transferBytes);
       announce(d);
       if(remote&&(d.kind==='media'||(d===init&&o.isHost(id)))){
@@ -829,7 +850,7 @@ export function createEdgeStreamRoom(o:Options){
   }
   const timer=setInterval(tick,1000);
   return {publish,stop,message,readyPeer,canServe,urgent,defer,tick,forwardingChanged,
-    hasLivePicture:()=>fresh(),
+    hasLivePicture:()=>fresh(),keepLiveRelayRequest,
     isLiveObject:(hash:string)=>fresh()&&known.has(hash),
     isUrgentLiveObject(hash:string){const d=known.get(hash);return fresh()&&!!d&&(d.kind==='init'||waitingFor(d.sequence));},
     sharingPicture:()=>!!o.privateKey&&fresh()&&head?.objects.some(d=>d.kind==='media')===true,
@@ -837,6 +858,7 @@ export function createEdgeStreamRoom(o:Options){
       const stats=swarm.stats();
       const receiveProgress=o.privateKey||!sink?null:{
         next,hasNext:media.has(next),nextHolders:have.holders(next,links()).length,inFlight:stats.inFlight,priorityCursor:priorityCursor(),
+        keptRelaySequences:[...keptRelaySequences],verifiedRelaySequences:[...verifiedRelaySequences],
         protectedRefill:{active:refillActive,...refillTelemetry,eligibleSequences:[...media.keys()].filter(protectedRefill).sort((a,b)=>a-b),requestedSequences:[...refillTelemetry.requestedSequences],verifiedSequences:[...refillTelemetry.verifiedSequences],appendedSequences:[...refillTelemetry.appendedSequences]},
         ready:[...ready.keys()].sort((a,b)=>a-b).slice(0,25),replacement:replacement&&{first:replacement.first,last:replacement.last}
       };

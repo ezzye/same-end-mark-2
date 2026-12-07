@@ -37,6 +37,8 @@ export interface PeerOptions {
   isLiveReceiveHash?: (hash:string)=>boolean;
   /** A signed fragment that the local live player needs immediately. */
   isUrgentLiveReceiveHash?: (hash:string)=>boolean;
+  /** Give an existing source-to-relay request for the first playable gap a bounded extra wait. */
+  keepLiveRelayRequest?: (hash:string,peerId:string)=>boolean;
   /** Local-only advisory classification, captured once per accepted serving transfer. */
   preferUploadObject?: (hash:string,peerId:string)=>boolean;
   chatAllowed?: (peerId:string)=>boolean;
