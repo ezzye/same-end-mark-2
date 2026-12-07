@@ -1,12 +1,14 @@
 # ADR-134: A host shares a camera or a video file, on a phone or a computer
 
-7 December 2026. Status: built as two patches on `origin/main` at `8edb9ef6` (the camera, then the video file). Unit checks run. No browser, phone or camera has run either yet.
+7 December 2026. Status: built as three patches on `origin/main` at `8edb9ef6` (the camera, the video file, then the file's sound to OpenAI). Unit checks run. No browser, phone or camera has run either yet.
 
 ## The decision, in the owner's words
 
 "As a first step, I want phones and laptop hosts, all hosts with sufficient processing power and bandwidth, to be able to share footage from any camera."
 
 Later the same morning, having read the first patch: "I think transcription should be off for camera. Bandwidth and processing are not measured before sharing. I am ok with the camera can only be changed between shares. I am ok with keeper apps are unchanged." And: "Both mobile and laptop should be able to load an mp4 and play it to people in the room, which then as normal picks clips and key moments as if it is a live stream. So this allows a mobile to share in two new ways, from camera or from file. The laptop should also be able to do this. This could also help me with testing. Instead of waiting for live events I can share saved mp4 files from mobile or laptop."
+
+Asked whether a file's sound should go to OpenAI: "The file's sound, as it is a stand-in for live streaming, definitely should go to OpenAI and the rules should be changed to accommodate that."
 
 ## Why
 
@@ -45,13 +47,13 @@ A host may also pick a video file from the device and play it to the room. It is
 | Controls | The player has the browser's own controls. Pausing holds the room on the last picture; seeking jumps the room too. **Stop sharing** stops the file. |
 | The end | When the file reaches its end, sharing ends as it does when a shared tab is closed: the room stays open, the notice reads "The video finished", and **Choose a video file** plays another. The picture is ended before the sound, because the room treats lost sound alone as a soundless share. |
 | Treated as a programme | Clips, key moments, crowd-sound cues, the score watch and screen reading all run as for a tab. This is the point: a recorded match behaves like a live one, at the pace it plays. |
-| Transcription | On the host's device only. A file's sound is programme sound, not a microphone, so the device's recogniser transcribes it and the writing follows. It is **not** sent to OpenAI: the rule in `AGENTS.md` is that only sound from the shared programme tab reaches the transcription service, and the hosted recogniser still accepts a confirmed browser tab only. Extending that to a file is an owner decision and a small change. |
+| Transcription | As for a shared tab, by the owner's decision of 7 December: short pieces of the file's sound go to OpenAI through Same End, with the device's recogniser as the fallback, under the same host choice, grant and room allowance ([ADR-133](133-openai-transcription.md)). The hosted recogniser now accepts a confirmed browser tab or the stream of the file the host is playing, and nothing else: not a camera, a screen or a window. `AGENTS.md` records the changed rule. The second patch alone transcribed a file on the device only; the third makes this change. |
 | Sound on the host | The file is heard from its own player. No microphone is involved, so there is no feedback to guard against. |
 | Permissions | None. A file asks for no camera, microphone or screen. |
 
 `src/file-capture.ts` holds the capability test, the picker, the player's lifetime and the end of the file.
 
-For testing, this means a saved match can stand in for a live one on the Mac or the Pixel. Two differences from a live tab remain and matter when reading results: speech is recognised by the device's model, not OpenAI's, and the picture is whatever frame rate and size the file has, fitted into the room's frame.
+For testing, this means a saved match can stand in for a live one on the Mac or the Pixel, with the same recogniser a live tab uses. One difference from a live tab remains and matters when reading results: the picture is whatever frame rate and size the file has, fitted into the room's frame. Playing saved matches also spends the OpenAI allowance as live ones do.
 
 ## What this does not do
 
@@ -66,7 +68,7 @@ For testing, this means a saved match can stand in for a live one on the Mac or 
 ## Checked
 
 - `checks/camera-capture.test.mjs`: the capability test with and without an encoder or camera access; the menu value read back as a camera, a facing or the default; the exact request; the retry without a microphone; a refused, missing, busy and dead camera, with nothing left running; the menu for a phone and a computer, with unnamed, duplicate and overlong entries; the wording; and, read from source, the `Permissions-Policy` on both servers, both transcription routes stopping for a camera, screen reading off, and the host's picture sound held off.
-- `checks/file-capture.test.mjs`: the capability test; what counts as a video; the order of opening, taking the stream and playing; the player kept while a room is being made and let go when sharing is over or a handed-over stream is stopped unshared; the end of the file ending picture then sound, once; a cancelled picker, a non-video, an unplayable file, a file that never opens, one with no picture, a refused play and a stream with no picture, each leaving nothing behind; a second choice superseding the first; and, read from source, that only a camera is kept from the device's recogniser and a file's picture is still read.
+- `checks/file-capture.test.mjs`: the capability test; what counts as a video; the order of opening, taking the stream and playing; the player kept while a room is being made and let go when sharing is over or a handed-over stream is stopped unshared; the end of the file ending picture then sound, once; a cancelled picker, a non-video, an unplayable file, a file that never opens, one with no picture, a refused play and a stream with no picture, each leaving nothing behind; a second choice superseding the first; that only the stream of the file now playing counts as the file's; and, read from source, that only a camera is kept from the device's recogniser, that the hosted recogniser takes a confirmed tab or the playing file and nothing else, and that a file's picture is still read.
 - `checks/room-shell-view.test.mjs`: a phone is offered the camera and not a tab; a computer is offered both; a file is offered only where the page says it can be; all wait for earlier capture cleanup; the bar, the ended notice and the retry button are worded for each source.
 - `checks/source-note-input.test.mjs` and `checks/screen-reading.test.mjs` were updated where they read the changed lines of `src/app.ts`: a tab and a camera start a room through one checked function, and screen reading is skipped for a camera.
 - The whole unit suite (590 files) on a 4 GB Linux machine: 584 pass. The other six fail identically on unchanged `8edb9ef6` there: two run out of memory, two time out, and two need the pinned speech model that machine does not have. `tsc --noEmit` and `npm run build` pass.

@@ -99,8 +99,10 @@ test('the page allows the camera for the site itself and never transcribes a cam
   // Both routes into transcription stop before any sound is read while a camera is shared.
   assert.match(app,/async function startTranscript\(source:TranscriptSource\)\{\n stopTranscript\(\);\n const generation=transcriptGeneration,roomSession=session;\n if\(captureChoice==='camera'\)\{transcriptStatus\('Transcription is off while a camera is shared\.'\);return\}/);
   assert.match(app,/if\(source&&captureChoice!=='camera'&&transcriptEnabled\(\)&&!transcriptStarting&&!transcriptActive&&hostedTranscriptionFor\(source\)\)/);
-  // The hosted recogniser still accepts a confirmed browser tab only, which a camera can never be.
-  assert.match(app,/!capture\|\|!hostMonitorSupported\(capture\)\|\|capture\.getVideoTracks\(\)\[0\]\?\.readyState!=='live'/);
+  // The hosted recogniser accepts a confirmed browser tab or the video file being played, neither of which a camera can be.
+  assert.match(app,/function hostedSoundSource\(capture:MediaStream\)\{return hostMonitorSupported\(capture\)\|\|\(captureChoice==='file'&&fileShare\.shares\(capture\)\)\}/);
+  assert.equal((app.match(/!hostedSoundSource\(capture\)/g)??[]).length,2,'checked when transcription starts and again before every piece of sound is sent');
+  assert.doesNotMatch(app,/captureChoice==='camera'&&fileShare|hostedSoundSource\([^)]*\)\|\|captureChoice==='camera'/);
   assert.match(app,/screenReadingTrack=captureChoice==='camera'\?undefined:stream\.getVideoTracks\(\)\[0\]/);
   assert.match(app,/if\(value&&role==='host'&&captureChoice==='camera'&&moments\.active\)\{edgePlayer\?\.mute\(\)/);
   for(const id of ['camera-create','moments-camera','camera-choice','camera-choice-row'])assert(page.includes(`id="${id}"`),id);

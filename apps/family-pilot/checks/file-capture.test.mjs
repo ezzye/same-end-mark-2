@@ -105,6 +105,19 @@ test('a cancelled picker, a file that is not a video, and a file the browser can
  await assert.rejects(f.share.choose(),/did not start playing/);assert.equal(f.player.paused,true);assert.equal(f.shown.includes(true),false);
 });
 
+test('only the stream of the file now playing counts as the file\'s, so nothing else can borrow its standing',async()=>{
+ const {share}=fixture();
+ assert.equal(share.shares(undefined),false);assert.equal(share.shares(new Stream([new Track('video')])),false);
+ const stream=await share.choose();
+ assert.equal(share.shares(stream),true,'handed over');
+ assert.equal(share.shares(new Stream(stream.getTracks())),false,'another stream of the same tracks is not it');
+ share.sync(true);assert.equal(share.shares(stream),true,'playing to the room');
+ share.sync(false);assert.equal(share.shares(stream),false,'no longer once let go');
+ const next=await share.choose();
+ assert.equal(share.shares(stream),false,'an earlier file\'s stream is not the current one');assert.equal(share.shares(next),true);
+ share.release();assert.equal(share.shares(next),false);
+});
+
 test('a second choice supersedes the first and a browser without the ability is refused before any picker',async()=>{
  const f=fixture();f.input.next=undefined;
  const first=f.share.choose();await tick();
@@ -122,16 +135,24 @@ test('a second choice supersedes the first and a browser without the ability is 
  await assert.rejects(createFileShare({input:()=>null,player:()=>null,createUrl:()=>'x',revokeUrl(){}}).choose(),/cannot play a video file/);
 });
 
-test('the page offers a file beside a tab and a camera, and a file is transcribed on the device only',async()=>{
+test('the page offers a file beside a tab and a camera, and a file is transcribed as a shared tab is',async()=>{
  const [app,page]=await Promise.all(['src/app.ts','index.html'].map(f=>readFile(f,'utf8')));
  for(const id of ['file-create','moments-file','file-choice','file-player','file-player-row'])assert(page.includes(`id="${id}"`),id);
  assert.match(page,/<input id="file-choice" type="file" accept="video\/mp4,video\/\*" hidden>/);
  assert.match(app,/:kind==='file'\?await fileShare\.choose\(\)/);
  assert.match(app,/fileShare\.sync\(moments\.active&&captureChoice==='file'\);/);
- // Only a camera is kept from the device's recogniser; only a confirmed browser tab reaches the hosted one.
+ // Only a camera is kept from the device's recogniser. The hosted one takes a confirmed browser tab or the file
+ // now playing to the room (owner decision, 7 December 2026), checked at the start and before every piece is sent.
  assert.match(app,/if\(captureChoice==='camera'\)\{transcriptStatus\('Transcription is off while a camera is shared\.'\);return\}/);
  assert.doesNotMatch(app,/captureChoice==='file'\)\{transcriptStatus/);
- assert.match(app,/!capture\|\|!hostMonitorSupported\(capture\)\|\|capture\.getVideoTracks\(\)\[0\]\?\.readyState!=='live'/);
+ assert.match(app,/function hostedSoundSource\(capture:MediaStream\)\{return hostMonitorSupported\(capture\)\|\|\(captureChoice==='file'&&fileShare\.shares\(capture\)\)\}/);
+ assert.match(app,/!capture\|\|!hostedSoundSource\(capture\)\|\|capture\.getVideoTracks\(\)\[0\]\?\.readyState!=='live'/);
+ assert.match(app,/hostMonitorStream!==capture\|\|!hostedSoundSource\(capture\)/);
+ assert.doesNotMatch(page,/shared tab's sound<|not sent to OpenAI; the file/);
+ assert.equal((page.match(/shared browser tab, or from a video file you play to the room, are sent via Same End to OpenAI/g)??[]).length,2);
+ assert.match(page,/id="private-sharing-disclaimer">[^<]*or playing a video file to the room, sends short pieces of programme audio to OpenAI[^<]*A video file is treated as a shared programme/);
+ const agents=await readFile('../../AGENTS.md','utf8');
+ assert.match(agents,/a video file the host plays to the room stands in for a live programme, so its sound may reach the transcription service/);assert.match(agents,/A camera's microphone, a screen and a window still may not\./);
  // A file's picture is read for a score like a tab's; a camera's is not.
  assert.match(app,/screenReadingTrack=captureChoice==='camera'\?undefined:stream\.getVideoTracks\(\)\[0\]/);
  const words=captureWords('file');assert.deepEqual(Object.keys(words),Object.keys(captureWords('display')));

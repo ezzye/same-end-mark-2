@@ -133,5 +133,10 @@ export function createFileShare(deps: {
     else if (state === 'handed' && stream?.getVideoTracks()[0]?.readyState !== 'live') release();
   }
 
-  return {choose, sync, release, get state() { return state; }};
+  /** True only for the stream of the file now playing to the room, or handed over to be. */
+  function shares(candidate: MediaStream | undefined): boolean {
+    return !!stream && candidate === stream && (state === 'handed' || state === 'live');
+  }
+
+  return {choose, sync, release, shares, get state() { return state; }};
 }

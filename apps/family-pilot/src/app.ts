@@ -2984,16 +2984,19 @@ function showHostedTranscriptionChoice(){
   entry.checked=available&&hostedSpeechPreferred&&(scope==='entry-hosted-transcription'||role==='host');
  }
 }
+// The sound the hosted recogniser may be given: a confirmed browser tab, or a video file the host is playing to the
+// room as a stand-in for a live programme (owner decision, 7 December 2026; ADR-134). Never a camera, a screen or a window.
+function hostedSoundSource(capture:MediaStream){return hostMonitorSupported(capture)||(captureChoice==='file'&&fileShare.shares(capture))}
 function hostedTranscriptionFor(source:TranscriptSource){
  const endpoint=hostedTranscriptionEndpoint(), capture=hostMonitorStream;
  if(!endpoint||role!=='host'||leaving||!hostedSpeechPreferred||!roomId||!token||!sourceKey||
-    !capture||!hostMonitorSupported(capture)||capture.getVideoTracks()[0]?.readyState!=='live'||
+    !capture||!hostedSoundSource(capture)||capture.getVideoTracks()[0]?.readyState!=='live'||
     !source.track||!capture.getAudioTracks().some(track=>track===source.track))return;
  const host={roomId,sourceKey,token}, request=requestProgrammeSpeech(endpoint,host,randomKey);
  return (pcm:Float32Array,signal:AbortSignal)=>{
   if(leaving||role!=='host'||!hostedSpeechPreferred||roomId!==host.roomId||
      sourceKey!==host.sourceKey||token!==host.token||source!==transcriptSource||source.signal.aborted||
-     hostMonitorStream!==capture||!hostMonitorSupported(capture)||capture.getVideoTracks()[0]?.readyState!=='live'||
+     hostMonitorStream!==capture||!hostedSoundSource(capture)||capture.getVideoTracks()[0]?.readyState!=='live'||
      source.track?.readyState!=='live')
    return Promise.reject(new DOMException('The shared tab changed.','AbortError'));
   return request(pcm,signal);
@@ -3135,8 +3138,8 @@ async function startTranscript(source:TranscriptSource){
      incomplete:'Some speech could not be timed and was left out. Transcription is continuing.',
      'timing-adjusted':'Some word times were trimmed to the shared audio window. Transcription is continuing.',
      listening:'Transcribing shared audio locally in English.',
-     'hosted-ready':'Ready to transcribe shared tab sound with OpenAI.',
-     hosted:'Transcribing shared tab sound with OpenAI.',
+     'hosted-ready':'Ready to transcribe shared programme sound with OpenAI.',
+     hosted:'Transcribing shared programme sound with OpenAI.',
      'local-fallback':'OpenAI transcription is unavailable. Transcribing shared audio on this device.',
      'fallback-preparing':'OpenAI transcription is unavailable. Waiting briefly for this device’s English model.',
      'fallback-unavailable':'This device could not transcribe some shared audio while OpenAI was unavailable. Clips can continue.',
