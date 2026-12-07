@@ -124,8 +124,8 @@ export function createRoomShellView(document: Document) {
     },
     hostCapture({host, active, picker, unavailable, ended, source}: HostCapture) {
       const words = captureWords(source?.current ?? 'display');
-      hide('story-capture-bar', !active);
-      setText('capture-bar-label', picker ? words.picking : words.sharing);
+      hide('story-capture-bar', !active && !source?.switching);
+      setText('capture-bar-label', source?.switching ? 'Changing source…' : picker ? words.picking : words.sharing);
       setText('moments-stop-global', picker ? 'Cancel sharing' : 'Stop sharing');
       hide('host-capture-actions', !host);
       // One menu and one button share anything this browser can. While something is shared they sit behind
@@ -150,7 +150,7 @@ export function createRoomShellView(document: Document) {
       const start = element<HTMLButtonElement>('moments-start');
       if (start) {
         start.hidden = (active && !sharing) || (!source && !!ended) || !shareable;
-        start.disabled = sharing ? !!source?.switching : unavailable;
+        start.disabled = !!source?.switching || (!sharing && unavailable);
         const choices = [source?.tab, source?.camera, source?.file].filter(Boolean).length;
         if (source) start.textContent = source.switching ? 'Switching…' : sourceAction(selected, source.current, sharing, choices > 1);
       }

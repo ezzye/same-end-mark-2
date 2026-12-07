@@ -32,7 +32,11 @@ test('a flip swaps back and front on a phone, and otherwise goes round the camer
  assert.equal(nextCamera(phone,'environment'),'user');
  assert.equal(nextCamera(phone,'user'),'environment');
  assert.equal(nextCamera(phone,'id:b'),'environment','from a named camera a phone goes to the back camera');
+ assert.equal(nextCamera(phone,'id:b',{facingMode:'environment',deviceId:'b'}),'user');
+ assert.equal(nextCamera(phone,'environment',{facingMode:'user',deviceId:'a'}),'environment');
  const desk=['','id:a','id:b','id:c'];
+ assert.equal(nextCamera(desk,'',{deviceId:'a'}),'id:b','flip starts from the actual default camera');
+ assert.equal(nextCamera(desk,'id:c',{deviceId:'a'}),'id:b','an uncommitted menu choice is not the active camera');
  assert.equal(nextCamera(desk,''),'id:a');assert.equal(nextCamera(desk,'id:a'),'id:b');assert.equal(nextCamera(desk,'id:c'),'id:a');
  assert.equal(nextCamera(['','id:a'],'id:a'),undefined,'one camera has nothing to flip to');
  assert.equal(nextCamera([''],''),undefined);assert.equal(nextCamera([],''),undefined);
@@ -41,7 +45,7 @@ test('a flip swaps back and front on a phone, and otherwise goes round the camer
 class Track extends EventTarget{constructor(kind){super();this.kind=kind;this.readyState='live'}stop(){this.readyState='ended'}}
 class Stream{constructor(tracks){this.tracks=tracks}getTracks(){return this.tracks}getVideoTracks(){return this.tracks.filter(t=>t.kind==='video')}getAudioTracks(){return this.tracks.filter(t=>t.kind==='audio')}}
 class Input extends EventTarget{files=[];value='';next=undefined;click(){const next=this.next;queueMicrotask(()=>{if(next==='cancel')this.dispatchEvent(new Event('cancel'));else if(next){this.files=[next];this.dispatchEvent(new Event('change'))}})}}
-class Player extends EventTarget{videoWidth=640;videoHeight=360;paused=true;set src(v){this._src=v;queueMicrotask(()=>this.dispatchEvent(new Event('loadedmetadata')))}get src(){return this._src}removeAttribute(){this._src=undefined}load(){}pause(){this.paused=true}captureStream(){return this.stream=new Stream([new Track('video')])}async play(){this.paused=false}}
+class Player extends EventTarget{ownerDocument={createElement:()=>new Player()};videoWidth=640;videoHeight=360;paused=true;set src(v){this._src=v;queueMicrotask(()=>this.dispatchEvent(new Event('loadedmetadata')))}get src(){return this._src}removeAttribute(){this._src=undefined}load(){}pause(){this.paused=true}captureStream(){return this.stream=new Stream([new Track('video')])}async play(){this.paused=false}}
 function fixture(){
  const input=new Input(),player=new Player(),revoked=[];let made=0;input.next={name:'first.mp4',type:'video/mp4'};
  const share=createFileShare({input:()=>input,player:()=>player,createUrl:()=>'blob:'+(++made),revokeUrl:u=>revoked.push(u),openMs:60,trackMs:120});
@@ -84,21 +88,31 @@ test('stopping while the picker is open for a second file leaves nothing behind 
  assert.equal(share.state,'idle');assert.equal(player.src,undefined);
 });
 
+test('an unreadable replacement keeps the original file and releases the candidate URL',async()=>{
+ const {input,player,revoked,share}=fixture();
+ const first=await share.choose();share.sync(true);
+ player.ownerDocument.createElement=()=>{
+  const probe=new Player();
+  Object.defineProperty(probe,'src',{set(){queueMicrotask(()=>probe.dispatchEvent(new Event('error')))}});
+  return probe;
+ };
+ input.next={name:'broken.mp4',type:'video/mp4'};
+ await assert.rejects(share.choose(),/cannot be played/);
+ assert.equal(share.shares(first),true);
+ assert.equal(player.src,'blob:1');
+ assert.equal(first.getVideoTracks()[0].readyState,'live');
+ assert.deepEqual(revoked,['blob:2']);
+});
+
 test('the page switches in an order that keeps the current share when a picker is cancelled',async()=>{
  const [app,page]=await Promise.all(['src/app.ts','index.html'].map(f=>readFile(f,'utf8')));
- const body=app.match(/async function switchSource\(kind:CaptureKind\)\{[\s\S]*?\n\}\n/)?.[0];
- assert(body,'switchSource');
- // A file and a tab are chosen before the current share is stopped; a camera replacing a camera is not.
- assert.match(body,/if\(kind==='file'\)\{stream=await fileShare\.choose\(stopCurrent\)/);
- assert.match(body,/else if\(kind==='camera'&&from==='camera'\)\{await stopCurrent\(\);stream=await chooseTimedMomentsCapture\('camera'\)\}/);
- assert.match(body,/else\{stream=await chooseTimedMomentsCapture\(kind\);await stopCurrent\(\)\}/);
- // The room is never left: only the capture is stopped and started, and a failed switch releases what it opened.
+ const body=app.slice(app.indexOf('async function switchSource('),app.indexOf('function flipCamera()'));
+ assert.match(body,/fileShare\.choose\(stopCurrent\)/);
+ assert.match(body,/previous==='camera'\)\{\s*await stopCurrent\(\);\s*stream=await chooseTimedMomentsCapture\('camera'\)/);
+ assert.match(body,/stream=await chooseTimedMomentsCapture\(kind\);\s*await stopCurrent\(\)/);
  assert.doesNotMatch(body,/leave\(|startChatRoom|location\./);
- assert.match(body,/for\(const track of stream\?\.getTracks\(\)\?\?\[\]\)track\.stop\(\);/);
- assert.match(body,/clipNotice\(kept\?'Still sharing as before\.'/);
- assert.match(body,/if\(role!=='host'\|\|roomProfile!==CHAT_ROOM_PROFILE\|\|sourceSwitching\|\|!moments\.active\|\|moments\.stats\(\)\.picker\)return;/);
- assert.match(app,/\$\('moments-start'\)\.onclick=\(\)=>\{const kind=chosenSource\('source-choice'\);if\(moments\.active\)void switchSource\(kind\);else startRoomMoments\(undefined,kind\)\};/);
- assert.match(app,/menu\.value=next;void switchSource\('camera'\);/);
+ assert.match(body,/requireCurrent\(\);\s*if\(!stream.getVideoTracks/);
+ assert.match(body,/for\(const track of stream\?\.getTracks\(\)\?\?\[\]\)track.stop\(\)/);
  // The three separate buttons on Home and in the room are gone.
  for(const id of ['camera-create','file-create','moments-camera','moments-file','camera-choice-row'])assert(!page.includes(`id="${id}"`)&&!app.includes(`'${id}'`),id);
  assert.match(page,/<select id="entry-source" aria-label="What to share"/);assert.match(page,/<select id="source-choice" aria-label="What to share"/);

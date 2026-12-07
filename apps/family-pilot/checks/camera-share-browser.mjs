@@ -30,7 +30,7 @@ try{
  await new Promise((resolve,reject)=>server.server.once('error',reject).listen(0,'127.0.0.1',resolve));
  const origin=`http://127.0.0.1:${server.server.address().port}`;
  const launch=process.env.PILOT_BROWSER?{executablePath:process.env.PILOT_BROWSER}:{channel:'chrome'};
- browser=await chromium.launch({...launch,args:['--allow-loopback-in-peer-connection','--disable-features=WebRtcHideLocalIpsWithMdns','--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream','--autoplay-policy=no-user-gesture-required']});
+ browser=await chromium.launch({...launch,args:['--allow-loopback-in-peer-connection','--disable-features=WebRtcHideLocalIpsWithMdns','--use-fake-device-for-media-stream=device-count=2','--use-fake-ui-for-media-stream','--autoplay-policy=no-user-gesture-required']});
  const newPage=async(options={},phoneBrowser=false)=>{
   const context=await browser.newContext({serviceWorkers:'block',locale:'en-GB',...options});
   await context.grantPermissions(['camera','microphone'],{origin});
@@ -102,10 +102,13 @@ try{
  at('the phone flips between its cameras and changes source without leaving the room (ADR-135)');
  const room=await phone.evaluate(()=>location.hash),asked=()=>phone.evaluate(()=>window.__cameraAsks.length);
  const before=await asked();
+ const liveCameraId=()=>phone.evaluate(()=>window.__cameraStreams.at(-1).getVideoTracks()[0].getSettings().deviceId);
+ const originalCamera=await liveCameraId();
  await phone.locator('#camera-flip').click();
  await phone.waitForFunction(count=>window.__cameraAsks.length>count,before,{timeout});await sharing(phone);
  const flipped=(await phone.evaluate(()=>window.__cameraAsks)).at(-1);
  assert(flipped.video.facingMode||flipped.video.deviceId,'The flip opens another camera');
+ assert(originalCamera&&await liveCameraId()!==originalCamera,'A different camera delivered the accepted stream');
  assert.deepEqual(await liveTracks(phone),['audio','video'],'The earlier camera was let go before the next was opened');
  assert.equal(await phone.evaluate(()=>document.body.dataset.view),'room');assert.equal(await phone.evaluate(()=>location.hash),room,'Same room');
  report.checks.flips=true;
@@ -125,6 +128,18 @@ try{
   await pick(phone,'#source-choice','camera');await phone.locator('#moments-start').click();await sharing(phone);
   await phone.waitForFunction(()=>!document.querySelector('#file-player').getAttribute('src'),null,{timeout});
   assert.equal(await phone.evaluate(()=>location.hash),room,'Same room after three changes');
+  // A picker that completes after the host stopped sharing cannot reopen the camera or the file.
+  await phone.locator('#capture-change').click();await pick(phone,'#source-choice','file');
+  chooser=phone.waitForEvent('filechooser');await phone.locator('#moments-start').click();
+  const latePicker=await chooser;
+  await phone.locator('#moments-stop-global').click();
+  await latePicker.setFiles(videoPath);
+  await phone.waitForTimeout(500);
+  assert(await phone.locator('#story-capture-bar').isHidden());
+  assert.deepEqual(await liveTracks(phone),[]);
+  assert.equal(await phone.locator('#file-player').getAttribute('src'),null);
+  assert.equal(await phone.evaluate(()=>location.hash),room);
+  report.checks.stopDuringSwitch=true;
   report.checks.switches=true;
  }else report.checks.switches='skipped: CAMERA_SHARE_VIDEO not set';
 

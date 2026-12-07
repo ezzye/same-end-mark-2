@@ -110,8 +110,14 @@ export function sourceStart(selected: CaptureKind): string {
 export const sourceName = (kind: CaptureKind) => kind === 'camera' ? 'Camera' : kind === 'file' ? 'Video file' : 'Tab or screen';
 
 /** The camera after this one: back and front swap on a phone; otherwise the next camera the browser names. */
-export function nextCamera(values: readonly string[], current: string): string | undefined {
-  if (values.includes('environment') && values.includes('user')) return current === 'environment' ? 'user' : 'environment';
+export function nextCamera(values: readonly string[], selection: string, settings?: MediaTrackSettings): string | undefined {
+  if (values.includes('environment') && values.includes('user')) {
+    const facing = settings?.facingMode || selection;
+    if (facing === 'user') return 'environment';
+    if (facing === 'environment') return 'user';
+    if (!settings?.deviceId) return 'environment';
+  }
+  const current = settings?.deviceId ? 'id:' + settings.deviceId : selection;
   const named = values.filter(value => value.startsWith('id:'));
   if (named.length < 2) return undefined;
   return named[(named.indexOf(current) + 1) % named.length];

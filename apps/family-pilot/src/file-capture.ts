@@ -123,8 +123,30 @@ export function createFileShare(deps: {
     try {
       const file = await pick(input); current();
       if (!looksLikeVideo(file)) throw new Error('Choose a video file, such as an MP4.');
-      if (keep) { release(); mine = turn; replaced = true; state = 'choosing'; }
-      url = deps.createUrl(file);
+      const selectedUrl = deps.createUrl(file);
+      // Verify a replacement before detaching the player that is still feeding guests.
+      if (keep) {
+        const probe = player.ownerDocument.createElement('video');
+        try {
+          const ready = opened(probe);
+          probe.preload = 'metadata';
+          probe.src = selectedUrl;
+          await ready;
+          current();
+          if (!probe.videoWidth || !probe.videoHeight) throw new Error('This file has no picture to share.');
+        } catch (error) {
+          deps.revokeUrl(selectedUrl);
+          throw error;
+        } finally {
+          probe.removeAttribute('src');
+          probe.load();
+        }
+        release();
+        mine = turn;
+        replaced = true;
+        state = 'choosing';
+      }
+      url = selectedUrl;
       const ready = opened(player);
       player.loop = false; player.muted = false; player.src = url;
       await ready; current();
