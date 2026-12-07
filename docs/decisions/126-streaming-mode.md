@@ -231,3 +231,9 @@ Keep the ordinary start available, including for viewers already keeping up. If 
 A seek, interrupted observation, buffer shrink or leaving picture viewing clears the evidence. Recovery, explicit pause, the delay ladder and the current playback rate retain the ordinary rules. Startup diagnostics record the reason and playable reserve at the decision, so a later player replacement does not have to stand in for the initial event in test results.
 
 For this candidate, adaptive encoding is confined to display sharing. Camera and video-file sharing continue using their original nominal encoder for both live picture and clips. The viewer start rule uses the same contiguous picture check for every host source.
+
+### Deliver the ordinary reserve and restore the first missing piece
+
+During the initial 24 seconds of observed media for an audience, the display sender may lower its live target sooner when four completed uploads show heavy use and insufficient capacity, and distinct original media has taken progressively longer to leave. The sender takes one step on borderline evidence. A severe measured shortage can use the existing floor. Silence and the first completion after a long delivery gap do not establish a speed. The independent nominal-quality recording continues to supply saved clips.
+
+A viewer waiting for the rest of its opening or refill gives its current signed, offered, first missing fragment priority over queued lookahead. A transfer already making progress and a first copy granted for relaying keep their slots. When that same cursor becomes urgent on an active offered request, renew the existing supplier's signed urgency hint at most once every 2.5 seconds. No fetch is needed to renew a hint. The usual reserve, recovery retry, hard-urgent hedging and sender fairness rules apply.
