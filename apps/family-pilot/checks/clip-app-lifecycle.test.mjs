@@ -172,10 +172,21 @@ test('audio sharing choice follows capture and survives teardown and explicit le
  await f.api.leave(false);assert.equal(choice.checked,false);assert(events.includes('assets-clear'));
 });
 
+test('a camera clip publishes with its still and never enters the speech caption queue',async()=>{
+ const f=await fixture(),signal=new AbortController().signal;
+ f.api.setCaptureSource('camera',{track:f.track,startedAt:performance.now(),signal});
+ const card={clipId:'camera-clip',signature:'signed-camera',durationMs:10000};
+ f.room.publish=async()=>card;
+ await f.api.publishClip('Camera moment',[],10000,signal,()=>true);
+ assert.equal(globalThis.__clip.stillJobs.at(-1)[0],card);
+ assert.equal(globalThis.__clip.captionJobs.length,0);
+});
+
 // Fractional monotonic capture clocks must still reach the integer-millisecond sampler.
 test('the picture and sampled caption share the event focus clipped to the signed duration',async()=>{
  const f=await fixture(),published=[];f.room.publish=async(_caption,_parts,duration)=>{const card={clipId:'context-'+published.length,signature:'signed-context',durationMs:duration};published.push(card);return card};
  const signal=new AbortController().signal;
+ f.api.setCaptureSource('display',{track:f.track,startedAt:performance.now(),signal});
  const cases=[
   {duration:30000,context:{cueMediaStartMs:18000.25,cueMediaEndMs:21000.75,sourceStartMs:10000,sourceEndMs:40000,coverage:'complete',hint:'goal'},focus:{startMs:8000,endMs:11001}},
   {duration:30000,context:{cueMediaStartMs:9999.25,cueMediaEndMs:40000.75,sourceStartMs:10000,sourceEndMs:40000,coverage:'partial',hint:'score'},focus:{startMs:0,endMs:30000}},

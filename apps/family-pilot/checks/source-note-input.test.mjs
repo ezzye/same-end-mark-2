@@ -63,7 +63,10 @@ test('all source note inputs accept full pasted drafts',async()=>{
 
 test('each sharing action checks its note before starting',async()=>{
  const app=await readFile('src/app.ts','utf8');
- assert.match(app,/\$\('share-create'\)\.onclick=\(\)=>\{const name=requireRoomName\('entry-room-name'\);if\(!name\|\|!homepageSourceNote\.check\(\)\)return;/);
+ // A tab and a camera start a room through the same checked path (ADR-134).
+ assert.match(app,/function createRoomSharing\(kind:CaptureKind\)\{const name=requireRoomName\('entry-room-name'\);if\(!name\|\|!homepageSourceNote\.check\(\)\)return;/);
+ assert.match(app,/\$\('share-create'\)\.onclick=\(\)=>createRoomSharing\('display'\);/);
+ assert.match(app,/camera\.onclick=\(\)=>createRoomSharing\('camera'\);/);
  assert.match(app,/function startRoomMoments\([^\n]+\{if\(!momentsSourceNote\.check\(\)\)return;/);
 });
 

@@ -168,3 +168,4 @@ These decisions are proposed for Mark 2. “Accepted baseline” means the docum
 - [ADR-131: A goal is heard in the shape of the commentary, measured on real matches: a provisional and a confirmed reading of the transcript, switched off](131-commentary-goal-reading.md)
 - [ADR-132: Saves and near misses are clipped from the commentary, with the rules MOTD developed](132-save-and-near-miss-cues.md)
 - [ADR-133: Programme sound may go to OpenAI for transcription, with the device's recogniser as the fallback: owner decision recorded, not built](133-openai-transcription.md)
+- [ADR-134: A host shares a camera or a video file, on a phone or a computer: decided by what the browser can do; a camera's sound is never transcribed, a file is treated as a programme and transcribed as a shared tab is](134-sharing-a-camera.md)

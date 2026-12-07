@@ -1,4 +1,5 @@
 import {peerConnectionsLabel, roomPeopleLabel} from './room-presence';
+import {captureWords} from './camera-capture';
 
 type RoomRole = 'host' | 'viewer';
 
@@ -8,6 +9,8 @@ type HostCapture = {
   picker: boolean;
   unavailable: boolean;
   ended?: 'video' | 'error';
+  /** What this browser can share, and which source is current or was last (ADR-134). */
+  source?: {tab: boolean; camera: boolean; file?: boolean; current: 'display' | 'camera' | 'file'};
 };
 
 /** Room shell only. Session ownership, playback and settings values stay with their existing controllers. */
@@ -110,21 +113,36 @@ export function createRoomShellView(document: Document) {
       hide('welcome', false);
       for (const id of ['host-panel', 'viewer-panel', 'session-panel']) hide(id, true);
     },
-    hostCapture({host, active, picker, unavailable, ended}: HostCapture) {
+    hostCapture({host, active, picker, unavailable, ended, source}: HostCapture) {
+      const words = captureWords(source?.current ?? 'display');
       hide('story-capture-bar', !active);
-      setText('capture-bar-label', picker ? 'Choose what to share' : 'Sharing your screen');
+      setText('capture-bar-label', picker ? words.picking : words.sharing);
       setText('moments-stop-global', picker ? 'Cancel sharing' : 'Stop sharing');
       hide('host-capture-actions', !host);
       const start = element<HTMLButtonElement>('moments-start');
       if (start) {
-        start.hidden = active || !!ended;
+        start.hidden = active || (!!ended && (source?.current ?? 'display') === 'display') || source?.tab === false;
         start.disabled = unavailable;
+      }
+      const cameraStart = element<HTMLButtonElement>('moments-camera');
+      if (cameraStart) {
+        cameraStart.hidden = active || (!!ended && source?.current === 'camera') || !source?.camera;
+        cameraStart.disabled = unavailable;
+      }
+      hide('camera-choice-row', active || !source?.camera);
+      const fileStart = element<HTMLButtonElement>('moments-file');
+      if (fileStart) {
+        fileStart.hidden = active || (!!ended && source?.current === 'file') || !source?.file;
+        fileStart.disabled = unavailable;
       }
       hide('capture-ended-bar', !ended || !host);
       if (ended) captureNotice('');
-      setText('capture-ended-message', ended === 'error' ? 'Recording stopped. Your room is still open.' : 'Browser sharing ended. Your room is still open.');
+      setText('capture-ended-message', ended === 'error' ? 'Recording stopped. Your room is still open.' : words.endedBar);
       const reselect = element<HTMLButtonElement>('capture-reselect');
-      if (reselect) reselect.disabled = unavailable;
+      if (reselect) {
+        reselect.disabled = unavailable;
+        if (source) reselect.textContent = words.reselect;
+      }
     },
   };
 }

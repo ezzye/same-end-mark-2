@@ -92,6 +92,70 @@ test('hosts have one capture entry point and can stop or recover while settings 
   assert.equal(get('room-controls').open, false);
 });
 
+test('a host is offered what the browser can share, and a shared camera is worded as a camera (ADR-134)', () => {
+  const {view, get, hidden} = fixture();
+  view.enter('host', true);
+  view.hostCapture({host:true, active:false, picker:false, unavailable:false});
+  assert.equal(get('moments-camera').hidden, true, 'no camera offer unless the page says the browser can');
+
+  const phone = {tab:false, camera:true, current:'camera'};
+  view.hostCapture({host:true, active:false, picker:false, unavailable:false, source:phone});
+  assert.equal(get('moments-start').hidden, true, 'a phone is not offered a tab it cannot share');
+  assert.equal(get('moments-camera').hidden, false);
+  assert.equal(get('moments-camera').disabled, false);
+  assert.equal(hidden('camera-choice-row'), false);
+
+  view.hostCapture({host:true, active:true, picker:true, unavailable:true, source:phone});
+  assert.equal(get('capture-bar-label').textContent, 'Allow the camera to share');
+  view.hostCapture({host:true, active:true, picker:false, unavailable:true, source:phone});
+  assert.equal(get('capture-bar-label').textContent, 'Sharing your camera');
+  assert.equal(get('moments-camera').hidden, true);
+  assert.equal(hidden('camera-choice-row'), true);
+
+  view.hostCapture({host:true, active:false, picker:false, unavailable:false, ended:'video', source:phone});
+  assert.equal(get('capture-ended-message').textContent, 'Camera sharing ended. Your room is still open.');
+  assert.equal(get('capture-reselect').textContent, 'Share the camera again');
+
+  const laptop = {tab:true, camera:true, current:'display'};
+  view.hostCapture({host:true, active:false, picker:false, unavailable:true, source:laptop});
+  assert.equal(get('moments-start').hidden, false);
+  assert.equal(get('moments-camera').hidden, false);
+  assert.equal(get('moments-camera').disabled, true, 'both wait for earlier capture cleanup');
+  view.hostCapture({host:true, active:true, picker:false, unavailable:false, source:laptop});
+  assert.equal(get('capture-bar-label').textContent, 'Sharing your screen');
+  view.hostCapture({host:true, active:false, picker:false, unavailable:false, ended:'video', source:laptop});
+  assert.equal(get('capture-ended-message').textContent, 'Browser sharing ended. Your room is still open.');
+  assert.equal(get('capture-reselect').textContent, 'Choose tab again');
+});
+
+test('a host who can play a video file is offered it, and the bar and notices are worded for a file (ADR-134)', () => {
+  const {view, get, hidden} = fixture();
+  view.enter('host', true);
+  view.hostCapture({host:true, active:false, picker:false, unavailable:false, source:{tab:true, camera:true, current:'display'}});
+  assert.equal(get('moments-file').hidden, true, 'no file offer unless the page says the browser can');
+
+  const phone = {tab:false, camera:true, file:true, current:'file'};
+  view.hostCapture({host:true, active:false, picker:false, unavailable:true, source:phone});
+  assert.equal(get('moments-file').hidden, false);
+  assert.equal(get('moments-file').disabled, true, 'waits for earlier capture cleanup');
+  assert.equal(get('moments-camera').hidden, false);
+  assert.equal(get('moments-start').hidden, true);
+
+  view.hostCapture({host:true, active:true, picker:true, unavailable:true, source:phone});
+  assert.equal(get('capture-bar-label').textContent, 'Choose a video file');
+  assert.equal(get('moments-file').hidden, true);
+  view.hostCapture({host:true, active:true, picker:false, unavailable:true, source:phone});
+  assert.equal(get('capture-bar-label').textContent, 'Playing your video to the room');
+  assert.equal(hidden('story-capture-bar'), false);
+
+  view.hostCapture({host:true, active:false, picker:false, unavailable:false, ended:'video', source:phone});
+  assert.equal(get('capture-ended-message').textContent, 'The video finished. Your room is still open.');
+  assert.equal(get('moments-camera').hidden, false, 'the host may switch to a camera after the file ends');
+  assert.equal(get('capture-reselect').textContent, 'Choose a video file');
+  view.hostCapture({host:true, active:false, picker:false, unavailable:false, ended:'error', source:phone});
+  assert.equal(get('capture-ended-message').textContent, 'Recording stopped. Your room is still open.');
+});
+
 test('cast hosts keep the separate Stop cast control', () => {
   const {view, hidden} = fixture();
   view.enter('host', true);
