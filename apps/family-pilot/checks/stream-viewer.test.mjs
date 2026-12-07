@@ -136,3 +136,32 @@ test('only recently presented picture with the whole initial buffer may share a 
   assert.equal(reserve(),false,'recovery must present a fresh frame before borrowing');
  }finally{await f.viewer.close();}
 });
+
+test('a source change keeps a guest’s explicit pause and sound controls within this room', async () => {
+ const guestIntent={paused:false,muted:true};
+ const first=fixture({guestIntent});
+ first.nodes.get('room-live-sound').click();
+ first.nodes.get('room-live-pause').click();
+ await first.viewer.close();
+ assert.deepEqual(guestIntent,{paused:true,muted:false});
+ const next=fixture({guestIntent});
+ next.viewer.setStreamAvailable(true);next.viewer.setCaughtUp(true);next.buffer(25);
+ await Promise.resolve();
+ assert.equal(next.plays(),0);
+ assert.equal(next.element.muted,false);
+ next.nodes.get('room-live-play').click();
+ await Promise.resolve();
+ assert.equal(next.plays(),1);
+ await next.viewer.close();
+ const third=fixture({guestIntent});
+ third.viewer.setStreamAvailable(true);third.viewer.setCaughtUp(true);third.buffer(25);
+ await Promise.resolve();
+ assert.equal(third.plays(),1);
+ assert.equal(third.element.muted,false);
+ third.nodes.get('room-live-sound').click();
+ await third.viewer.close();
+ assert.equal(guestIntent.muted,true);
+ const otherRoom=fixture();
+ assert.equal(otherRoom.element.muted,true);
+ await otherRoom.viewer.close();
+});

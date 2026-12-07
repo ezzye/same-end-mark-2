@@ -10,6 +10,8 @@ export type StreamViewerSnapshot={available:boolean;bufferedSeconds:number;buffe
  breakMode:BreakMode;breakSoundChosen:boolean;away:boolean;stalls:number;surpriseStops:number;warning:boolean};
 /** Feed only verified, ordered objects from one signed source epoch. Sound is muted by default. */
 export function createStreamViewer(o:{element:HTMLVideoElement;config:StreamingConfig;device:DeviceClass;bitsPerSecond:number;onChange?:(state:StreamViewerSnapshot)=>void;onSoundChange?:(unmuted:boolean)=>void;initialPaused?:boolean;playoutFactory?:typeof createPlayout;now?:()=>number;
+ /** Explicit controls selected by this guest for this room, shared across source replacements. */
+ guestIntent?:{paused:boolean;muted:boolean};
  /** Whether the page is out of sight. Defaults to the document's own answer. */
  hidden?:()=>boolean;
  /** Where the viewer's usual choice is kept. */
@@ -26,7 +28,7 @@ export function createStreamViewer(o:{element:HTMLVideoElement;config:StreamingC
  const choiceButtons:Record<BreakChoice,HTMLButtonElement|null>={sound:maybe<HTMLButtonElement>('room-live-break-sound'),words:maybe<HTMLButtonElement>('room-live-break-words'),wait:maybe<HTMLButtonElement>('room-live-break-wait')};
  const ladder=createDelayLadder({config:o.config,device:o.device,bitsPerSecond:o.bitsPerSecond,now:o.now});
  const meter=createDeliveryMeter({now:o.now}),now=o.now??(()=>performance.now()),advise=createStepAdvisor({config:o.config,now});
- let available=false,suppliers=0,pausedByUser=!!o.initialPaused,closed=false,playing=false,blocked=false,buffering=false,climbed=false,caughtUp=false,soundActive=false,networkPaused=false,failure='',qualityAdvice:'hold'|'lower-quality'='hold',steadySince:number|undefined;
+ let available=false,suppliers=0,pausedByUser=o.guestIntent?.paused??!!o.initialPaused,closed=false,playing=false,blocked=false,buffering=false,climbed=false,caughtUp=false,soundActive=false,networkPaused=false,failure='',qualityAdvice:'hold'|'lower-quality'='hold',steadySince:number|undefined;
  let waitingForPicture:PictureWaitReason=null,refilling=false;
  const startupBuffer=o.config.delayLadderSeconds[o.config.devices[o.device].startRung-1]*o.config.ready.bufferFraction;
  let presentedFrames=0,lastPresented=-Infinity;
@@ -39,7 +41,7 @@ export function createStreamViewer(o:{element:HTMLVideoElement;config:StreamingC
  };
  const pageHidden=o.hidden??(()=>typeof document.visibilityState==='string'&&document.visibilityState==='hidden');
  let breakMode:BreakMode='picture',postsAtBreak=0,arrived='',arrivedUntil=0;
- o.element.muted=true;
+ o.element.muted=o.guestIntent?.muted??true;
  // What the picture really costs, from the fragments that have arrived. The rendition's figure is a ceiling the
  // encoder often stays under, and a viewer keeping up with the real picture is not a slow one.
  const sizes:number[]=[];
@@ -187,9 +189,9 @@ export function createStreamViewer(o:{element:HTMLVideoElement;config:StreamingC
   if(frames>presentedFrames){presentedFrames=frames;if(activePlayback())lastPresented=now();}
   step();render();void maybePlay();
  }});
- playButton.onclick=()=>{pausedByUser=false;blocked=false;render();void maybePlay()};
- pauseButton.onclick=()=>{pausedByUser=true;buffering=false;clearBreak();playout.pause();render()};
- soundButton.onclick=()=>{o.element.muted=!o.element.muted;render()};
+ playButton.onclick=()=>{if(o.guestIntent)o.guestIntent.paused=false;pausedByUser=false;blocked=false;render();void maybePlay()};
+ pauseButton.onclick=()=>{if(o.guestIntent)o.guestIntent.paused=true;pausedByUser=true;buffering=false;clearBreak();playout.pause();render()};
+ soundButton.onclick=()=>{o.element.muted=!o.element.muted;if(o.guestIntent)o.guestIntent.muted=o.element.muted;render()};
  liveButton.onclick=()=>{toLive();render();void maybePlay()};
  for(const choice of ['sound','words','wait'] as const){const button=choiceButtons[choice];if(button)button.onclick=()=>choose(choice);}
  if(backButton)backButton.onclick=()=>{brk.back();returned(true);render();void maybePlay()};

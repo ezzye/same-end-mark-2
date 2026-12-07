@@ -24,7 +24,13 @@ export function validAvcDescription(value:unknown,codec:string):boolean {
     if(!((profile===100&&compatibility===0)||(profile===66&&compatibility===0x40)))return false;
     const requested=AVC_LEVELS.indexOf(requestedLevel as typeof AVC_LEVELS[number]);
     const actual=AVC_LEVELS.indexOf(copy[3] as typeof AVC_LEVELS[number]);
-    return copy[0]===1&&copy[1]===profile&&copy[2]===compatibility&&requested>=0&&actual>=0&&actual<=requested;
+    // Safari sets extra constraint_set0 and constraint_set2 bits on its
+    // constrained Baseline output. RFC 6184 table 5 permits both.
+    const actualFlags = copy[2];
+    const flagsMatch = profile === 66
+      ? (actualFlags & 0x5f) === compatibility
+      : actualFlags === compatibility;
+    return copy[0]===1 && copy[1]===profile && flagsMatch && requested>=0 && actual>=0 && actual<=requested;
   } catch { return false; }
 }
 

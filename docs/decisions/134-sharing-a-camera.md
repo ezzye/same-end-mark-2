@@ -58,7 +58,7 @@ For testing, this means a saved match can stand in for a live one on the Mac or 
 ## What this does not do
 
 - **Automatic highlights and writing from speech.** With no transcript, a camera room has no commentary to write from and no spoken cues. Camera sharing keeps the room live and leaves sound-level cues available. Whether a camera's sound may ever be transcribed is a separate owner decision; it is other people's conversation, not a broadcast.
-- **Changing camera while sharing.** Stop, pick, share again. Confirmed by the owner.
+- **Changing camera while sharing.** Stop, pick, share again. ([ADR-135](135-changing-the-source.md) adds Flip camera and changing source from the sharing bar.) Confirmed by the owner.
 - **Measuring bandwidth or processing before sharing.** Confirmed by the owner.
 - **Looping a file, or a playlist.** One file plays once.
 - **The keeper apps.** The Android keeper refuses every permission request and the desktop keeper has its own permission list. Neither is changed, so camera sharing is for the browser. In a shell that refuses, the person is told the camera is blocked. Confirmed by the owner.

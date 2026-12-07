@@ -69,7 +69,7 @@ test('both host capture entry points reach the accepted stream and teardown clea
  const app=await readFile(new URL('../src/app.ts',import.meta.url),'utf8');
  assert.match(app,/const selected=homepageCapture;homepageCapture=undefined;[\s\S]*?return checkHostCapture\(selected\?\?await chooseTimedMomentsCapture\(/);
  assert.match(app,/choose:selectMomentsCapture/);
- const accepted=app.match(/captureAccepted:stream=>\{([^}]+)\}/)?.[1];
+ const accepted=app.match(/captureAccepted:stream=>\{([\s\S]*?)\n\},recordingStarted:/)?.[1];
  assert(accepted,'accepted tab handler');
  // A shared tab or screen is read; a shared camera has no scoreboard and is never read (ADR-134).
  assert.match(accepted,/screenReadingTrack=captureChoice==='camera'\?undefined:stream\.getVideoTracks\(\)\[0\];\s*syncScreenReading\(\)/);

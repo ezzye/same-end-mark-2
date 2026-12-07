@@ -94,6 +94,35 @@ export async function listCameras(devices: Partial<Pick<MediaDevices, 'enumerate
   }
 }
 
+/** What the one sharing button says: what it will share, or what it will switch to while something is shared. */
+export function sourceAction(selected: CaptureKind, current: CaptureKind, active: boolean, menu = false): string {
+  // Beside a menu that already names the source, the button only needs its verb.
+  if (menu) return !active ? 'Share' : selected !== current ? 'Switch' : selected === 'camera' ? 'Switch camera' : selected === 'file' ? 'Play another' : 'Share another';
+  if (!active) return selected === 'camera' ? 'Share a camera' : selected === 'file' ? 'Share a video file' : 'Share screen and sound';
+  if (selected === current) return selected === 'camera' ? 'Switch camera' : selected === 'file' ? 'Play another video' : 'Share another tab';
+  return selected === 'camera' ? 'Switch to a camera' : selected === 'file' ? 'Switch to a video file' : 'Switch to a tab';
+}
+
+export function sourceStart(selected: CaptureKind): string {
+  return selected === 'camera' ? 'Start with a camera' : selected === 'file' ? 'Start with a video file' : 'Start with a tab';
+}
+
+export const sourceName = (kind: CaptureKind) => kind === 'camera' ? 'Camera' : kind === 'file' ? 'Video file' : 'Tab or screen';
+
+/** The camera after this one: back and front swap on a phone; otherwise the next camera the browser names. */
+export function nextCamera(values: readonly string[], selection: string, settings?: MediaTrackSettings): string | undefined {
+  if (values.includes('environment') && values.includes('user')) {
+    const facing = settings?.facingMode || selection;
+    if (facing === 'user') return 'environment';
+    if (facing === 'environment') return 'user';
+    if (!settings?.deviceId) return 'environment';
+  }
+  const current = settings?.deviceId ? 'id:' + settings.deviceId : selection;
+  const named = values.filter(value => value.startsWith('id:'));
+  if (named.length < 2) return undefined;
+  return named[(named.indexOf(current) + 1) % named.length];
+}
+
 /** The few words on the page that differ between a shared tab, a shared camera and a video file. */
 export function captureWords(kind: CaptureKind) {
   return kind === 'file' ? {

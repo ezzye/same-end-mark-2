@@ -169,7 +169,7 @@ test('cancelling an open picker settles immediately and ignores a later native s
 
 test('the page offers a file beside a tab and a camera, and a file is transcribed as a shared tab is',async()=>{
  const [app,page]=await Promise.all(['src/app.ts','index.html'].map(f=>readFile(f,'utf8')));
- for(const id of ['file-create','moments-file','file-choice','file-player','file-player-row'])assert(page.includes(`id="${id}"`),id);
+ for(const id of ['entry-source','source-choice','file-choice','file-player','file-player-row'])assert(page.includes(`id="${id}"`),id);
  assert.match(page,/<input id="file-choice" type="file" accept="video\/mp4,video\/\*" hidden>/);
  assert.match(app,/:kind==='file'\?await fileShare\.choose\(\)/);
  assert.match(app,/fileShare\.sync\(moments\.active&&captureChoice==='file'\);/);

@@ -45,3 +45,18 @@ test('higher actual AVC level remains rejected', () => {
   header[3] = 30;
   assert.equal(validAvcDescription(header,'avc1.64001e'), true);
 });
+
+test('Safari constrained Baseline output preserves the requested profile and level', () => {
+  const header = new Uint8Array([1, 66, 0xe0, 30, 255, 225, 0]);
+  for (const flags of [0x40, 0x60, 0xc0, 0xe0]) {
+    header[2] = flags;
+    assert.equal(validAvcDescription(header, 'avc1.42401e'), true);
+  }
+  for (const flags of [0, 0xa0, 0xe1, 0xf0]) {
+    header[2] = flags;
+    assert.equal(validAvcDescription(header, 'avc1.42401e'), false);
+  }
+  header[2] = 0xe0;
+  header[3] = 31;
+  assert.equal(validAvcDescription(header, 'avc1.42401e'), false);
+});

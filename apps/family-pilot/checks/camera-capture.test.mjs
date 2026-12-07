@@ -105,6 +105,6 @@ test('the page allows the camera for the site itself and never transcribes a cam
   assert.doesNotMatch(app,/captureChoice==='camera'&&fileShare|hostedSoundSource\([^)]*\)\|\|captureChoice==='camera'/);
   assert.match(app,/screenReadingTrack=captureChoice==='camera'\?undefined:stream\.getVideoTracks\(\)\[0\]/);
   assert.match(app,/if\(value&&role==='host'&&captureChoice==='camera'&&moments\.active\)\{edgePlayer\?\.mute\(\)/);
-  for(const id of ['camera-create','moments-camera','camera-choice','camera-choice-row'])assert(page.includes(`id="${id}"`),id);
+  for(const id of ['entry-source','source-choice','camera-choice','camera-flip','capture-change','capture-change-slot','source-controls'])assert(page.includes(`id="${id}"`),id);
   assert(moments.includes('captureWords?:()=>{choosing:string;ended:string}'));
 });

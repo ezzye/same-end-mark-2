@@ -2,6 +2,7 @@ import {createNativeFrameCadence} from './native-frame-cadence';
 import {TerminalAacFragment} from './terminal-aac-fragment';
 import {TerminalAudioGuard} from './terminal-audio-guard';
 import {trace} from './pipeline-trace';
+import {selectMediaSource} from './viewing-capability';
 import {MuxedVideoMp4Timing,verifyVideoSamplePts} from './video-mp4-timing';
 import {fragmentMinimumSeconds} from './fragment-timing';
 import {prepareVideoEncoder} from './encoder-preparation';
@@ -130,7 +131,7 @@ async function startCapturePublisher(stream: MediaStream, options: PublisherOpti
     delivery = delivery.then(async () => {
       if (error) throw error;
       const mime = await deadline(output.getMimeType(), DELIVERY_TIMEOUT_MS, 'Codec configuration');
-      if (!MediaSource.isTypeSupported(mime)) throw new Error(`The muxed output MIME type is not supported: ${mime}`);
+      selectMediaSource(mime);
       const object: MediaInput = {kind, track: 'muxed', sequence: currentSequence, mediaStartMs: Math.max(0, Math.round(start * 1000)), durationMs: Math.max(0, Math.round(duration * 1000)), mime, codecConfigId: configId, bytes};
       await deadline(Promise.resolve(options.onObject(object)), DELIVERY_TIMEOUT_MS, 'Media delivery');
       if(timing)publishTiming({sequence:currentSequence,...timing});

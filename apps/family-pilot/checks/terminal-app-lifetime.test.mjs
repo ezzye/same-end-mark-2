@@ -12,7 +12,9 @@ const stubs={
  export class Output {constructor({format}){this.f=format.o;globalThis.mockOutput=this} addVideoTrack(s){this.v=s} addAudioTrack(s){this.a=s} getMimeType(){return Promise.resolve('video/mp4')} async start(){this.v.c.onEncodedPacket({timestamp:0,duration:5,type:'key'});this.f.onFtyp(box('ftyp'));this.f.onMoov(box('moov'))} emit(type,time){this.f.onMoof(box('moof',type),0,time);this.f.onMdat(box('mdat'))} async finalize(){this.emit(2,4);if(globalThis.mockFinalizeError)throw Error('finalize failed')} async cancel(){} }`
 };
 const built=await build({entryPoints:['src/media-source.ts'],bundle:true,platform:'node',format:'esm',write:false,plugins:[{name:'stub',setup(b){b.onResolve({filter:/^(mediabunny|\.\/(terminal-aac-fragment|video-mp4-timing|encoder-preparation|encoder-profile))$/},a=>({path:a.path,namespace:'stub'}));b.onLoad({filter:/.*/,namespace:'stub'},a=>({contents:stubs[a.path],loader:'js'}));}}]});
-const {startPublisher}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'));globalThis.MediaSource={isTypeSupported:()=>true};if(!globalThis.crypto)globalThis.crypto=(await import('node:crypto')).webcrypto;
+const {startPublisher}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'));
+globalThis.window = {MediaSource: class { static isTypeSupported() { return true; } }};
+if(!globalThis.crypto)globalThis.crypto=(await import('node:crypto')).webcrypto;
 const tick=()=>new Promise(r=>setTimeout(r,0));class Track extends EventTarget{constructor(kind){super();this.kind=kind;this.readyState='live'}getSettings(){return {width:320,height:180}}};globalThis.MediaStream=class {constructor(tracks){this.tracks=tracks}getVideoTracks(){return this.tracks.filter(x=>x.kind==='video')}getAudioTracks(){return this.tracks.filter(x=>x.kind==='audio')}getTracks(){return this.tracks}};const stream=new MediaStream([new Track('video'),new Track('audio')]);
 
 

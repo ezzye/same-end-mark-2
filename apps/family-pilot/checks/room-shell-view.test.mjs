@@ -92,68 +92,82 @@ test('hosts have one capture entry point and can stop or recover while settings 
   assert.equal(get('room-controls').open, false);
 });
 
-test('a host is offered what the browser can share, and a shared camera is worded as a camera (ADR-134)', () => {
+test('one menu and one button share what the browser can, worded for the source (ADR-134, ADR-135)', () => {
   const {view, get, hidden} = fixture();
   view.enter('host', true);
-  view.hostCapture({host:true, active:false, picker:false, unavailable:false});
-  assert.equal(get('moments-camera').hidden, true, 'no camera offer unless the page says the browser can');
-
-  const phone = {tab:false, camera:true, current:'camera'};
+  const phone = {tab:false, camera:true, file:true, current:'camera', selected:'camera', flip:true};
   view.hostCapture({host:true, active:false, picker:false, unavailable:false, source:phone});
-  assert.equal(get('moments-start').hidden, true, 'a phone is not offered a tab it cannot share');
-  assert.equal(get('moments-camera').hidden, false);
-  assert.equal(get('moments-camera').disabled, false);
-  assert.equal(hidden('camera-choice-row'), false);
+  assert.equal(get('moments-start').hidden, false);
+  assert.equal(get('moments-start').disabled, false);
+  assert.equal(get('moments-start').textContent, 'Share', 'beside a menu the button needs only its verb');
+  assert.equal(get('camera-choice').hidden, false, 'the camera menu shows while Camera is picked');
+  assert.equal(get('source-controls').parentElement, get('source-controls-home'));
+  assert.equal(get('capture-change').hidden, true);
+  assert.equal(get('camera-flip').hidden, true);
+
+  view.hostCapture({host:true, active:false, picker:false, unavailable:true, source:{...phone, selected:'file'}});
+  assert.equal(get('camera-choice').hidden, true, 'no camera menu while a file is picked');
+  assert.equal(get('moments-start').disabled, true, 'waits for earlier capture cleanup');
+
+  const only = {tab:false, camera:true, file:false, current:'camera', selected:'camera'};
+  view.hostCapture({host:true, active:false, picker:false, unavailable:false, source:only});
+  assert.equal(get('moments-start').textContent, 'Share a camera', 'with one source and no menu the button names it');
+  view.hostCapture({host:true, active:false, picker:false, unavailable:false, source:{tab:false, camera:false, file:false, current:'display'}});
+  assert.equal(get('moments-start').hidden, true, 'nothing to share, nothing offered');
 
   view.hostCapture({host:true, active:true, picker:true, unavailable:true, source:phone});
   assert.equal(get('capture-bar-label').textContent, 'Allow the camera to share');
-  view.hostCapture({host:true, active:true, picker:false, unavailable:true, source:phone});
-  assert.equal(get('capture-bar-label').textContent, 'Sharing your camera');
-  assert.equal(get('moments-camera').hidden, true);
-  assert.equal(hidden('camera-choice-row'), true);
+  assert.equal(get('moments-start').hidden, true, 'nothing to switch while the picker is open');
+  assert.equal(get('capture-change').hidden, true);
 
   view.hostCapture({host:true, active:false, picker:false, unavailable:false, ended:'video', source:phone});
   assert.equal(get('capture-ended-message').textContent, 'Camera sharing ended. Your room is still open.');
   assert.equal(get('capture-reselect').textContent, 'Share the camera again');
-
-  const laptop = {tab:true, camera:true, current:'display'};
-  view.hostCapture({host:true, active:false, picker:false, unavailable:true, source:laptop});
-  assert.equal(get('moments-start').hidden, false);
-  assert.equal(get('moments-camera').hidden, false);
-  assert.equal(get('moments-camera').disabled, true, 'both wait for earlier capture cleanup');
-  view.hostCapture({host:true, active:true, picker:false, unavailable:false, source:laptop});
-  assert.equal(get('capture-bar-label').textContent, 'Sharing your screen');
-  view.hostCapture({host:true, active:false, picker:false, unavailable:false, ended:'video', source:laptop});
+  assert.equal(get('moments-start').hidden, false, 'another source can be chosen after one ends');
+  view.hostCapture({host:true, active:false, picker:false, unavailable:false, ended:'video', source:{...phone, current:'file'}});
+  assert.equal(get('capture-ended-message').textContent, 'The video finished. Your room is still open.');
+  assert.equal(get('capture-reselect').textContent, 'Choose a video file');
+  view.hostCapture({host:true, active:false, picker:false, unavailable:false, ended:'video', source:{tab:true, camera:true, current:'display'}});
   assert.equal(get('capture-ended-message').textContent, 'Browser sharing ended. Your room is still open.');
   assert.equal(get('capture-reselect').textContent, 'Choose tab again');
 });
 
-test('a host who can play a video file is offered it, and the bar and notices are worded for a file (ADR-134)', () => {
+test('while sharing, the source can be changed from the sharing bar without leaving the room (ADR-135)', () => {
   const {view, get, hidden} = fixture();
   view.enter('host', true);
-  view.hostCapture({host:true, active:false, picker:false, unavailable:false, source:{tab:true, camera:true, current:'display'}});
-  assert.equal(get('moments-file').hidden, true, 'no file offer unless the page says the browser can');
+  const camera = {tab:false, camera:true, file:true, current:'camera', selected:'camera', flip:true};
+  view.hostCapture({host:true, active:true, picker:false, unavailable:true, source:camera});
+  assert.equal(get('capture-bar-label').textContent, 'Sharing your camera');
+  assert.equal(get('camera-flip').hidden, false);
+  assert.equal(get('capture-change').hidden, false);
+  assert.equal(get('source-controls').parentElement, get('capture-change-slot'), 'the same controls move into the bar');
+  assert.equal(hidden('capture-change-slot'), true, 'closed until Change is pressed');
+  assert.equal(get('moments-start').disabled, false, 'a switch does not wait for capture cleanup');
+  assert.equal(get('moments-start').textContent, 'Switch camera');
 
-  const phone = {tab:false, camera:true, file:true, current:'file'};
-  view.hostCapture({host:true, active:false, picker:false, unavailable:true, source:phone});
-  assert.equal(get('moments-file').hidden, false);
-  assert.equal(get('moments-file').disabled, true, 'waits for earlier capture cleanup');
-  assert.equal(get('moments-camera').hidden, false);
-  assert.equal(get('moments-start').hidden, true);
+  view.toggleChange();
+  assert.equal(hidden('capture-change-slot'), false);
+  view.hostCapture({host:true, active:true, picker:false, unavailable:true, source:{...camera, selected:'file'}});
+  assert.equal(hidden('capture-change-slot'), false, 'stays open across redraws');
+  assert.equal(get('moments-start').textContent, 'Switch');
+  assert.equal(get('camera-choice').hidden, true);
 
-  view.hostCapture({host:true, active:true, picker:true, unavailable:true, source:phone});
-  assert.equal(get('capture-bar-label').textContent, 'Choose a video file');
-  assert.equal(get('moments-file').hidden, true);
-  view.hostCapture({host:true, active:true, picker:false, unavailable:true, source:phone});
+  view.hostCapture({host:true, active:true, picker:false, unavailable:true, source:{...camera, selected:'file', switching:true}});
+  assert.equal(get('moments-start').textContent, 'Switching…');
+  for (const id of ['moments-start', 'capture-change', 'camera-flip', 'source-choice']) assert.equal(get(id).disabled, true, id);
+
+  view.hostCapture({host:true, active:true, picker:false, unavailable:true, source:{...camera, current:'file', selected:'file', flip:true}});
   assert.equal(get('capture-bar-label').textContent, 'Playing your video to the room');
-  assert.equal(hidden('story-capture-bar'), false);
+  assert.equal(get('camera-flip').hidden, true, 'no flip unless a camera is shared');
+  assert.equal(get('moments-start').textContent, 'Play another');
+  view.hostCapture({host:true, active:true, picker:false, unavailable:true, source:{...camera, flip:false}});
+  assert.equal(get('camera-flip').hidden, true, 'no flip with one camera');
 
-  view.hostCapture({host:true, active:false, picker:false, unavailable:false, ended:'video', source:phone});
-  assert.equal(get('capture-ended-message').textContent, 'The video finished. Your room is still open.');
-  assert.equal(get('moments-camera').hidden, false, 'the host may switch to a camera after the file ends');
-  assert.equal(get('capture-reselect').textContent, 'Choose a video file');
-  view.hostCapture({host:true, active:false, picker:false, unavailable:false, ended:'error', source:phone});
-  assert.equal(get('capture-ended-message').textContent, 'Recording stopped. Your room is still open.');
+  view.hostCapture({host:true, active:false, picker:false, unavailable:false, source:camera});
+  assert.equal(get('source-controls').parentElement, get('source-controls-home'), 'back beside the room once sharing stops');
+  assert.equal(hidden('capture-change-slot'), true);
+  view.hostCapture({host:true, active:true, picker:false, unavailable:true, source:camera});
+  assert.equal(hidden('capture-change-slot'), true, 'Change starts closed for the next share');
 });
 
 test('cast hosts keep the separate Stop cast control', () => {

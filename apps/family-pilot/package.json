@@ -15,7 +15,7 @@
     "test:media": "node checks/media-continuous.mjs",
     "test:capture": "node checks/capture-browser.mjs",
     "test:app": "node checks/app-browser.mjs",
-    "test:camera": "node --test checks/camera-capture.test.mjs checks/file-capture.test.mjs && node checks/camera-share-browser.mjs",
+    "test:camera": "node --test checks/camera-capture.test.mjs checks/file-capture.test.mjs checks/source-switch.test.mjs && node checks/camera-share-browser.mjs",
     "test:camera:peers": "node checks/guest-media-browser.mjs",
     "test:chat": "node --test checks/chat-panel.test.mjs && node checks/chat-panel-browser.mjs",
     "test:steady": "node checks/feed-steady-browser.mjs",
