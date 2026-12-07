@@ -55,12 +55,13 @@ try{
  await phone.locator('#camera-create').waitFor({state:'visible'});
  await phone.waitForFunction(()=>!document.querySelector('#camera-create').disabled,null,{timeout});
  assert(await phone.locator('#share-create').isHidden(),'No tab offer where the browser cannot capture a screen');
- assert.match(await text(phone,'#entry-device-hint'),/share a camera on this device/);
+ assert.match(await text(phone,'#entry-device-hint'),/share a camera or a video file on this device/);
  assert.deepEqual(await phone.evaluate(()=>window.__cameraAsks),[],'Nothing asks for the camera before the person does');
  await shot(phone,'1-phone-home');
  report.checks.phoneOffer=true;
 
  at('the phone starts a room with its back camera and microphone');
+ await phone.waitForFunction(()=>document.querySelector('#camera-choice')?.options[0]?.value==='environment',null,{timeout});
  await phone.locator('#entry-room-name').fill('Camera check');
  await phone.locator('#camera-create').click();
  await inRoom(phone);await sharing(phone);
@@ -117,8 +118,7 @@ try{
   await inRoom(filer);
   await filer.waitForFunction(()=>document.querySelector('#capture-bar-label')?.textContent==='Playing your video to the room'&&!document.querySelector('#story-capture-bar').classList.contains('hidden'),null,{timeout});
   await filer.locator('#file-player').waitFor({state:'visible'});
-  const playing=await filer.evaluate(async()=>{const player=document.querySelector('#file-player'),from=player.currentTime;await new Promise(r=>setTimeout(r,2000));return {moved:player.currentTime-from,paused:player.paused,muted:player.muted,blob:player.src.startsWith('blob:')}});
-  assert(playing.moved>1&&!playing.paused&&!playing.muted&&playing.blob,'The file plays on the host with its own sound');
+  await filer.waitForFunction(()=>{const p=document.querySelector('#file-player');return p.currentTime>1&&!p.paused&&!p.muted&&p.src.startsWith('blob:')},null,{timeout});
   assert.deepEqual(await filer.evaluate(()=>window.__cameraAsks),[],'A file asks for no camera or microphone');
   await shot(filer,'5-phone-file');
   await filer.locator('#moments-stop-global').click();

@@ -16,6 +16,7 @@
     "test:capture": "node checks/capture-browser.mjs",
     "test:app": "node checks/app-browser.mjs",
     "test:camera": "node --test checks/camera-capture.test.mjs checks/file-capture.test.mjs && node checks/camera-share-browser.mjs",
+    "test:camera:peers": "node checks/guest-media-browser.mjs",
     "test:chat": "node --test checks/chat-panel.test.mjs && node checks/chat-panel-browser.mjs",
     "test:steady": "node checks/feed-steady-browser.mjs",
     "test:stream": "node --test checks/streaming-units.test.mjs checks/grant-order.test.mjs checks/stream-break.test.mjs checks/live-swarm.test.mjs checks/stream-swarm-sim.test.mjs checks/stream-swarm-large.test.mjs checks/stream-swarm-rooms.test.mjs checks/edge-stream*.test.mjs checks/stream-viewer.test.mjs checks/live-control-transport.test.mjs checks/stream-network-policy.test.mjs checks/stream-serve-gate.test.mjs checks/stream-links.test.mjs checks/first-copy.test.mjs",
