@@ -82,3 +82,9 @@ test('a cautious opening step may fall further only on renewed sustained late-co
   assert.equal(f.send(5,20000,4000,110000),150000);
   f.advance(40000);assert.equal(f.control.update(),150000);
 });
+
+test('the opening shortcut expires even if the encoder never changed rate',()=>{
+  const f=fixture();f.advance(32000);
+  f.send(16,34000,2000,100000);f.send(17,36000,2000,100000);f.send(18,39000,3000,100000);
+  assert.equal(f.send(19,43000,4000,100000),400000);
+});

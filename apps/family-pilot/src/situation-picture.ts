@@ -11,13 +11,14 @@ export function createSituationPicture(top:number, now:()=>number, soundBitsPerS
   let recent:Receipt[] = [];
   let level = 0, reason = 'nominal', lastTransfer = -Infinity, lastChange = -Infinity;
   let retryRaiseMs = 30_000, lastRaise = -Infinity;
+  let openingSince:number|undefined;
   const rateCost = (i:number)=>(levels[i]+soundBitsPerSecond)*1.15;
 
   // Opening only, on a just-completed upload: require multiple distinct originals over five seconds,
   // rising measured age, and four completed transfers showing sustained constrained capacity.
   // A duplicate can demonstrate real uplink occupancy, but never counts as another original.
   function openingPressure(at:number):boolean {
-    if (level!==0 || Number.isFinite(lastChange) || recent.length<2) return false;
+    if (openingSince===undefined || at-openingSince>24_000 || level!==0 || Number.isFinite(lastChange) || recent.length<2) return false;
     const last=recent.at(-1)!;
     if (at-last.at>2*last.durationMs || last.ageMs<2*last.durationMs) return false;
     const growing=recent.slice(0,-1).some(previous=>
@@ -40,7 +41,9 @@ export function createSituationPicture(top:number, now:()=>number, soundBitsPerS
   }
   function produced(sequence:number, durationMs:number) {
     if (!Number.isSafeInteger(sequence) || sequence<1 || !Number.isFinite(durationMs) || durationMs<=0 || originals.has(sequence)) return;
-    originals.set(sequence,{madeAt:now(),durationMs,sent:false});
+    const madeAt=now();
+    openingSince??=madeAt;
+    originals.set(sequence,{madeAt,durationMs,sent:false});
     if (originals.size>128) originals.delete(originals.keys().next().value!);
   }
   function completed(sequence:number, elapsedMs:number, bytes:number) {
@@ -90,7 +93,7 @@ export function createSituationPicture(top:number, now:()=>number, soundBitsPerS
       level--; lastChange=at; lastRaise=at; recent=[]; reason='sustained timely copies with sending headroom';
     }
   }
-  function audienceChanged(){originals.clear();clearEvidence();}
+  function audienceChanged(){openingSince=undefined;originals.clear();clearEvidence();}
   return {
     produced,completed,audienceChanged,update:()=>levels[level],
     reset(){audienceChanged();level=0;lastChange=-Infinity;lastRaise=-Infinity;retryRaiseMs=30_000;reason='nominal';},
