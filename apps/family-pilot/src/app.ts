@@ -2814,7 +2814,7 @@ async function startClipPublisher(stream: MediaStream, options: PublisherOptions
   const picture=edgeConfig.renditions.video360;
   const nominal:PublisherOptions={...options,width:picture.width,height:picture.height,videoBitrate:picture.bitsPerSecond,
     fragmentSeconds:edgeConfig.fragmentSeconds,onAudioPacket:captureHealth.packetObserver(options.signal)};
-  if(role==='host'&&edgeRoom){
+  if(role==='host'&&edgeRoom&&captureChoice==='display'){
     return startDualPicturePublisher(stream,nominal,{start:startPublisher,
       observe:(part,signal)=>edgeCapture.observe(part,signal),finish:signal=>edgeCapture.finish(signal),
       addLive:p=>clipPictureRate.add(p),removeLive:p=>clipPictureRate.remove(p),syncLive:p=>clipPictureRate.sync(p),
