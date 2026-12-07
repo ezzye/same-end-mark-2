@@ -47,3 +47,38 @@ test('a cold, idle or absent audience supplies no evidence; a new epoch restores
   assert.equal(f.control.snapshot().samples,0);
   f.control.reset();assert.equal(f.control.update(),400000);
 });
+
+test('opening 300-like completed transfers lower while original ages grow, before the old repeated-late gate',()=>{
+  const f=fixture();
+  assert.equal(f.send(1,5000,3000),400000);assert.equal(f.send(1,8000,3000),400000);
+  assert.equal(f.send(2,10750,2750),400000);
+  assert.equal(f.send(2,12000,3000),150000);
+  assert.equal(f.control.snapshot().reason,'opening first-copy age rising on a busy sender');
+});
+test('opening 450-like slow originals trigger without waiting for two six-second-old copies',()=>{
+  const f=fixture();f.send(1,4000,2000,110000);f.send(1,6000,2000,110000);f.send(2,8000,2000,110000);
+  assert.equal(f.send(3,11000,3000,110000),300000);
+  assert.equal(f.control.snapshot().reason,'opening first-copy age rising on a busy sender');
+});
+test('no further upload cannot turn prior pressure into a speculative opening downshift',()=>{
+  const f=fixture();f.send(1,5000,3000);f.send(1,8000,3000);f.send(2,11000,3000);
+  for(const t of [12000,13000,20000,60000]){f.advance(t);assert.equal(f.control.update(),400000)}
+  // The first returning copy was delayed through the outage and cannot price the restored path.
+  assert.equal(f.send(3,61000,50000),400000);
+});
+test('duplicate uploads cannot replace distinct growing original ages',()=>{
+  const f=fixture();f.send(1,6000,2500);f.send(1,7000,2500);f.send(2,8000,2500);
+  for(let n=3;n<=9;n++)f.send(n,n*2000+4000,2000);
+  assert.equal(f.control.update(),400000);
+});
+test('a brief growing delay with only three completed uploads does not establish sender pressure',()=>{
+  const f=fixture();f.send(1,5000,3000);f.send(1,8000,3000);f.send(2,11000,3000);
+  assert.equal(f.control.snapshot().upload.uploads,3);assert.equal(f.control.update(),400000);
+});
+test('a cautious opening step may fall further only on renewed sustained late-copy evidence',()=>{
+  const f=fixture();f.send(1,4000,2000,110000);f.send(1,6000,2000,110000);f.send(2,8000,2000,110000);
+  assert.equal(f.send(3,11000,3000,110000),300000);
+  assert.equal(f.send(4,16000,4000,110000),300000);
+  assert.equal(f.send(5,20000,4000,110000),150000);
+  f.advance(40000);assert.equal(f.control.update(),150000);
+});
