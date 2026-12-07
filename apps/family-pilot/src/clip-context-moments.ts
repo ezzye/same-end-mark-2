@@ -26,6 +26,8 @@ type ExportResult = Awaited<ReturnType<typeof remuxClipWindow>>;
 type Dependencies = Omit<Base,'publish'> & {
   publish:(caption:string, objects:MediaInput[], duration:number, signal:AbortSignal, context?:ClipLocalContext, stillCurrent?:()=>boolean)=>Promise<unknown>;
   captureAccepted?:(stream:MediaStream)=>void;
+  /** What to say while the source is being chosen and when it ends; a shared camera words these differently (ADR-134). */
+  captureWords?:()=>{choosing:string;ended:string};
   retainedFragment?:()=>void;
   retainEditorContext?:()=>boolean;
   retainScoreContext?:()=>boolean;
@@ -107,6 +109,8 @@ export function createClipContextMoments(deps:Dependencies) {
   const retiredFallbacks:Array<ReturnType<typeof createClipMoments>>=[];
 
   const say=(message:string)=>{try{deps.changed(message)}catch{/* UI is an observer */}};
+  const sourceChoosing=()=>{try{return deps.captureWords?.().choosing??'Choose a tab or screen. Sharing stays active until you stop.'}catch{return 'Choose a tab or screen. Sharing stays active until you stop.'}};
+  const sourceEnded=()=>{try{return deps.captureWords?.().ended??'Browser sharing ended. Choose the tab again to resume sharing.'}catch{return 'Browser sharing ended. Choose the tab again to resume sharing.'}};
   const source=(value:Parameters<NonNullable<Base['sourceChanged']>>[0])=>{try{deps.sourceChanged?.(value)}catch{/* observer */}};
   const budget=createClipPublicationBudget(pacing,now);
   const spokenCue=(cue:Cue)=>cue.hint!=='scoreboard'&&cue.hint!=='excitement'&&cue.hint!=='scene';
@@ -207,7 +211,7 @@ export function createClipContextMoments(deps:Dependencies) {
       r.fallbackEndTimer=undefined;
       if(!valid(r)||r.transitionGeneration!==transition||r.fallback!==old)return;
       r.transitioning=false;
-      if(!r.master?.getVideoTracks().some(t=>t.readyState==='live')){stop('Browser sharing ended. Choose the tab again to resume sharing.');try{deps.captureEnded?.('video')}catch{/* Observer */}}
+      if(!r.master?.getVideoTracks().some(t=>t.readyState==='live')){stop(sourceEnded());try{deps.captureEnded?.('video')}catch{/* Observer */}}
       else if(r.master?.getAudioTracks().some(t=>t.readyState!=='live'))recoverSilent(r);
       else recoverFallback(r,old);
     },100);
@@ -227,7 +231,7 @@ export function createClipContextMoments(deps:Dependencies) {
     const settled=()=>{
       r.fallbackEndTimer=undefined;
       if(!valid(r)||r.suspended||r.transitionGeneration!==transition||r.fallback!==old)return;
-      if(!r.master?.getVideoTracks().some(t=>t.readyState==='live')){stop('Browser sharing ended. Choose the tab again to resume sharing.');try{deps.captureEnded?.('video')}catch{/* Observer */}return}
+      if(!r.master?.getVideoTracks().some(t=>t.readyState==='live')){stop(sourceEnded());try{deps.captureEnded?.('video')}catch{/* Observer */}return}
       if(r.master.getAudioTracks().some(t=>t.readyState!=='live')){r.transitioning=false;recoverSilent(r);return}
       const stats=old.stats();
       if(stats.publisherPending||stats.publishing){
@@ -722,14 +726,14 @@ export function createClipContextMoments(deps:Dependencies) {
     const clock=now();const r:Session={sourceNote,abort:new AbortController(),childAbort:new AbortController(),listeners:[],ring:[],cues:[],ids:new Map(),adjacentScore:createAdjacentScoreCue(),queue:[],shared:[],baselineDone:false,lastSelection:clock,transitioning:false,transitionGeneration:0,fallbackRestarts:[]};run=r;
     picker=true;let selected:Promise<MediaStream>;
     try{selected=deps.choose()}catch(error){picker=false;stop(error instanceof Error?error.message:'Could not choose a source.');return}
-    say('Choose a tab or screen. Sharing stays active until you stop.');
+    say(sourceChoosing());
     void selected.then(stream=>{
       picker=false;if(!valid(r)){release(stream);return}
       try{
         r.master=stream;r.releaseMaster=ownCaptureTracks(stream);
         for(const track of stream.getTracks()){
           if(track.readyState!=='live')throw Error('Sharing ended.');
-          const ended=()=>{if(run!==r)return;if(track.kind==='audio'&&r.master?.getVideoTracks().some(t=>t.readyState==='live')){recoverSilent(r);return}stop('Browser sharing ended. Choose the tab again to resume sharing.');try{deps.captureEnded?.('video')}catch{/* Observer */}};track.addEventListener('ended',ended,{once:true});r.listeners.push(()=>track.removeEventListener('ended',ended));
+          const ended=()=>{if(run!==r)return;if(track.kind==='audio'&&r.master?.getVideoTracks().some(t=>t.readyState==='live')){recoverSilent(r);return}stop(sourceEnded());try{deps.captureEnded?.('video')}catch{/* Observer */}};track.addEventListener('ended',ended,{once:true});r.listeners.push(()=>track.removeEventListener('ended',ended));
         }
         r.source=now();r.lastSelection=r.source;
         const earliest=deps.captureEarliest?.(stream);r.captureEarliest=Number.isFinite(earliest)&&earliest!<=r.source.mono?earliest:undefined;

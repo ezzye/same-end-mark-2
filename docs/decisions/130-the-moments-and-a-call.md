@@ -54,7 +54,7 @@ A **Talk** button in the chat panel's heading. Pressing it asks for the micropho
 | Sound | The browser's echo cancellation, noise suppression and automatic gain are asked for. |
 | Typed chat | Unchanged. It does not depend on the call. |
 
-`src/voice-room.ts` holds the call and `src/voice-view.ts` the button and the list. `Permissions-Policy` on the local server and the AWS control now allows the microphone for the site itself (`microphone=(self)`); it was refused outright. The camera is still refused.
+`src/voice-room.ts` holds the call and `src/voice-view.ts` the button and the list. `Permissions-Policy` on the local server and the AWS control now allows the microphone for the site itself (`microphone=(self)`); it was refused outright. The camera is still refused. (7 December 2026: [ADR-134](134-sharing-a-camera.md) allows the camera for the site itself, for a host who shares one.)
 
 ### Look and feel
 
