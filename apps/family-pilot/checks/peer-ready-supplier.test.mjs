@@ -108,6 +108,30 @@ test('the exact live relay request survives the normal timeout but keeps an abso
   }finally{f.close();}
 });
 
+test('returning live control ends extra waiting on a relay request with no response',async t=>{
+  let now=Date.now(),onRequest,onGrace;
+  t.mock.method(Date,'now',()=>now);
+  const requested=new Promise(resolve=>{onRequest=resolve;});
+  const granted=new Promise(resolve=>{onGrace=resolve;});
+  const f=peerFixture({onMetadata:onRequest,readerOptions:{
+    isLiveReceiveHash:()=>true,
+    keepLiveRelayRequest:()=>{onGrace();return true;},
+    liveControl:{allowed:()=>true,onReady(){},onMessage(){}},
+  }});
+  try{
+    const descriptor=await f.object();await f.connect();
+    const pending=f.reader.fetch(descriptor,['b'],f.abort.signal);pending.catch(()=>{});
+    const channel=await requested;
+    now+=12001;
+    await granted;
+    now+=2000;
+    channel.onmessage({data:JSON.stringify({op:'LIVE_HEAD',head:{padding:'x'.repeat(2100)}})});
+    await pause(20);
+    now+=1500;
+    await assert.rejects(pending,{name:'PeerFetchTimeout',phase:'metadata'});
+  }finally{f.close();}
+});
+
 test('all-unready preserves caller order; abort retires the held queue',async()=>{
   const f=peerFixture({initialState:'connecting'});
   try{

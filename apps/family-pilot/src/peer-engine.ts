@@ -76,6 +76,7 @@ function selectedPairKey(ice: RTCIceTransport | undefined): string | undefined {
 const LIVE_CONTROL_LIMIT = 65536;
 const PIECE = 16384, TTL = 120000, TIMEOUT = 12000, CANCEL_TIMEOUT = TIMEOUT, LIMIT = 65536;
 const LIVE_RELAY_GRACE_MS = 16000;
+const LIVE_CONTROL_WINDOW_MS = 1000, LIVE_CONTROL_RESUMED_BYTES = 2048, LIVE_RELAY_RESPONSE_MS = 1500;
 const bulkYield=Error('bulk transfer yielded to live picture');
 class OpenRejected extends PeerFetchUnavailable {
  constructor(){super('object unavailable');}
@@ -90,10 +91,10 @@ const b64 = (b: Uint8Array) => { let s = ''; for (let i = 0; i < b.length; i += 
 const unb64 = (s: string) => Uint8Array.from(atob(s), c => c.charCodeAt(0));
 const frame = (g: number, type: number, bytes = new Uint8Array()) => { const a = new Uint8Array(5 + bytes.length); new DataView(a.buffer).setUint32(0, g); a[4] = type; a.set(bytes, 5); return a; };
 interface Entry<T extends ObjectTrack> { bytes: Uint8Array; info: Uint8Array; hashes: Uint8Array; descriptor: WireDescriptor<T>; touched: number }
-interface Transfer { duplicate?:ReturnType<ReturnType<typeof createLiveDuplicateYield>['admit']>; completeUpload?:()=>void; liveStream?: boolean; servingDrainTimer?: ReturnType<typeof setTimeout>; gen: number; hash: string; wire: any; serving: boolean; pending: Promise<void>; queued: number; failed?: Error; remoteFin: boolean; closeAck: boolean; ownFin: boolean; finishWrite?: Promise<void>; handshake: boolean; ack: boolean; finished: boolean; releaseServing?:()=>void; clearServingEntry?:()=>void }
+interface Transfer { duplicate?:ReturnType<ReturnType<typeof createLiveDuplicateYield>['admit']>; completeUpload?:()=>void; liveStream?: boolean; servingDrainTimer?: ReturnType<typeof setTimeout>; gen: number; hash: string; wire: any; serving: boolean; pending: Promise<void>; queued: number; receivedAt?:number; failed?: Error; remoteFin: boolean; closeAck: boolean; ownFin: boolean; finishWrite?: Promise<void>; handshake: boolean; ack: boolean; finished: boolean; releaseServing?:()=>void; clearServingEntry?:()=>void }
 interface QueueJob { run: (onePieceTurn:boolean) => void; reject: (error: Error) => void; signal?: AbortSignal; abort?: () => void; live:boolean; urgent?:()=>boolean }
 interface Slot { channel?: RTCDataChannel; gen: number; transfer?: Transfer; active: boolean; queue: QueueJob[]; verifiedLiveTurn?:boolean; retiredAck?:number }
-interface Link { liveAnnounced?:boolean; liveCap?:boolean; liveV2?:boolean; liveReady?:boolean; token: object; bytesSent:number;bytesReceived:number; pathEpoch:number; pathMonitor?:RTCIceTransport; senders: Map<RTCDataChannel,SharedSendHandle>; pc: RTCPeerConnection; control?: RTCDataChannel; chat?: RTCDataChannel; chatQueue?:ReturnType<typeof createChatReceiveQueue>; slots: [Slot, Slot]; candidates: RTCIceCandidateInit[]; makingOffer: boolean; signalGeneration: number; iceUfrag?: string; oldIceUfrags: Set<string>; iceSuperseded: boolean; closed: boolean; closeCause?:Error; metas: Map<string, {resolve: (v: Uint8Array) => void; reject: (e: Error) => void}>; signalChain: Promise<void>; controlChain:Promise<void>; controlQueued:number }
+interface Link { liveAnnounced?:boolean; liveCap?:boolean; liveV2?:boolean; liveReady?:boolean; liveControlWindow?:{since:number;bytes:number}; liveControlResumedAt?:number; token: object; bytesSent:number;bytesReceived:number; pathEpoch:number; pathMonitor?:RTCIceTransport; senders: Map<RTCDataChannel,SharedSendHandle>; pc: RTCPeerConnection; control?: RTCDataChannel; chat?: RTCDataChannel; chatQueue?:ReturnType<typeof createChatReceiveQueue>; slots: [Slot, Slot]; candidates: RTCIceCandidateInit[]; makingOffer: boolean; signalGeneration: number; iceUfrag?: string; oldIceUfrags: Set<string>; iceSuperseded: boolean; closed: boolean; closeCause?:Error; metas: Map<string, {resolve: (v: Uint8Array) => void; reject: (e: Error) => void}>; signalChain: Promise<void>; controlChain:Promise<void>; controlQueued:number }
 
 export type ObjectPeerOptions<T extends ObjectTrack = 'muxed'> = Omit<PeerOptions,'loadObject'> & {
  pieceWindow?:number;
@@ -436,7 +437,7 @@ export function createObjectPeerEngine<T extends ObjectTrack>(options: ObjectPee
     try{const m=JSON.parse(e.data);if((m.op==='META_REQ'||m.op==='OPEN')&&validHash(m.hash,40))captured=options.captureServe(m.hash,id,m.op==='OPEN'?'open':'metadata')}catch{captured=null}
    }
    if(++l.controlQueued>16){stop(id,'control queue exceeded',l);return}l.controlChain=l.controlChain.then(()=>controlMessage(id,l,e.data,captured)).finally(()=>{l.controlQueued--})}; ch.onopen=()=>{if(closed||l.closed||links.get(id)!==l)return;options.onState(id,'connected');reportDataReady(id,l);report();}; ch.onclose=()=>stop(id,'control closed',l,new PeerFetchUnavailable('control closed')); ch.onerror=()=>stop(id,'control error',l,new PeerFetchUnavailable('control error')); }
-  else { const match=/^slot-([01])$/.exec(label); if(!match){ch.close();stop(id,'invalid channel',l);return;} const index=Number(match[1]),s=l.slots[index]; if(s.channel){ch.close();stop(id,'duplicate slot',l);return;} s.channel=ch;try{if(options.sharedSender)l.senders.set(ch,options.sharedSender.register(ch,id,options.dataSendClass ?? (track==='audio'?'essential':'optional')))}catch{ch.close();stop(id,'sender registration failed',l);return}ch.binaryType='arraybuffer';ch.onopen=()=>reportDataReady(id,l);ch.onclose=()=>stop(id,'slot closed',l,new PeerFetchUnavailable('slot closed'));ch.onerror=()=>stop(id,'slot error',l,new PeerFetchUnavailable('slot error'));ch.onmessage=e=>{if(closed||l.closed||links.get(id)!==l)return;try {if(!(e.data instanceof ArrayBuffer)||e.data.byteLength<5||e.data.byteLength>16384)throw Error('bad frame');const a=new Uint8Array(e.data),g=new DataView(a.buffer).getUint32(0),t=s.transfer;if(g<s.gen){count('staleFrames');return;}if(g!==s.gen||!t||t.gen!==g)throw Error('unexpected generation');if(a[4]===0&&a.length>5&&!t.remoteFin){count('bytesReceived',a.length-5);l.bytesReceived+=a.length-5;t.wire.write(a.subarray(5));}else if(a[4]===1&&a.length===5&&!t.remoteFin){t.remoteFin=true;sendControl(l,{op:'CLOSE_ACK',slot:index,g}); if(t.serving)void finish(l,s,t).catch(err=>stop(id,err.message,l,err instanceof Error?err:Error(String(err))));}else throw Error('bad frame');}catch(err){const cause=err instanceof Error?err:Error(String(err));stop(id,cause.message,l,cause);}}; }
+  else { const match=/^slot-([01])$/.exec(label); if(!match){ch.close();stop(id,'invalid channel',l);return;} const index=Number(match[1]),s=l.slots[index]; if(s.channel){ch.close();stop(id,'duplicate slot',l);return;} s.channel=ch;try{if(options.sharedSender)l.senders.set(ch,options.sharedSender.register(ch,id,options.dataSendClass ?? (track==='audio'?'essential':'optional')))}catch{ch.close();stop(id,'sender registration failed',l);return}ch.binaryType='arraybuffer';ch.onopen=()=>reportDataReady(id,l);ch.onclose=()=>stop(id,'slot closed',l,new PeerFetchUnavailable('slot closed'));ch.onerror=()=>stop(id,'slot error',l,new PeerFetchUnavailable('slot error'));ch.onmessage=e=>{if(closed||l.closed||links.get(id)!==l)return;try {if(!(e.data instanceof ArrayBuffer)||e.data.byteLength<5||e.data.byteLength>16384)throw Error('bad frame');const a=new Uint8Array(e.data),g=new DataView(a.buffer).getUint32(0),t=s.transfer;if(g<s.gen){count('staleFrames');return;}if(g!==s.gen||!t||t.gen!==g)throw Error('unexpected generation');if(a[4]===0&&a.length>5&&!t.remoteFin){count('bytesReceived',a.length-5);l.bytesReceived+=a.length-5;t.receivedAt=Date.now();t.wire.write(a.subarray(5));}else if(a[4]===1&&a.length===5&&!t.remoteFin){t.remoteFin=true;sendControl(l,{op:'CLOSE_ACK',slot:index,g}); if(t.serving)void finish(l,s,t).catch(err=>stop(id,err.message,l,err instanceof Error?err:Error(String(err))));}else throw Error('bad frame');}catch(err){const cause=err instanceof Error?err:Error(String(err));stop(id,cause.message,l,cause);}}; }
  };
  const within=async<T>(work:Promise<T>,ms=5000):Promise<T>=>{let timer:ReturnType<typeof setTimeout>|undefined;try{return await Promise.race([work,new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(Error('Object storage timed out')),ms)})])}finally{if(timer)clearTimeout(timer)}};
  function loadVerified(hash:string,id:string,permit:()=>boolean=()=>true):Promise<void>{
@@ -466,10 +467,18 @@ export function createObjectPeerEngine<T extends ObjectTrack>(options: ObjectPee
   if(!current())return undefined;try{if(options.authorizeObject&&!await within(options.authorizeObject(hash,id)))return undefined}catch{return undefined}if(!current())return undefined;
   return entry;
  }
+ function observeLiveControl(l:Link,bytes:number){
+  if(!options.keepLiveRelayRequest)return;
+  const at=Date.now();
+  const previous=l.liveControlWindow;
+  if(!previous||at<previous.since||at-previous.since>=LIVE_CONTROL_WINDOW_MS)l.liveControlWindow={since:at,bytes};
+  else previous.bytes+=bytes;
+  if(l.liveControlWindow!.bytes>=LIVE_CONTROL_RESUMED_BYTES)l.liveControlResumedAt=at;
+ }
  async function controlMessage(id: string,l: Link,raw: unknown,captured?:ReturnType<NonNullable<typeof options.captureServe>>) { if(closed||l.closed||links.get(id)!==l)return; try { if(typeof raw!=='string'||raw.length>Math.max(LIVE_CONTROL_LIMIT,Math.ceil(maxObject/PIECE)*30+1024))throw Error('invalid control'); const m=JSON.parse(raw); if(!m||typeof m!=='object'||typeof m.op!=='string')throw Error('invalid control');
    if(m.op==='HAVE'||m.op==='DROPPED'||m.op==='LIVE_HEAD'||m.op==='LIVE_WITHDRAW'||m.op==='LIVE_URGENT'){
     if(track!=='muxed'||!options.liveControl?.allowed(id))return;
-    if(m.op==='LIVE_HEAD'){if(m.head?.capability==='edge-stream/2'&&Object.keys(m.head).length===1&&Object.keys(m).length===2){if(!l.liveV2){l.liveV2=true;l.liveAnnounced=false;announceLiveReady(id,l)}return}if(raw.length>LIVE_CONTROL_LIMIT||Object.keys(m).length!==2||!m.head||typeof m.head!=='object'||Array.isArray(m.head))return;if(!m.head.capability)announceLiveReady(id,l);try{options.liveControl.onMessage(id,{op:'LIVE_HEAD',head:m.head})}catch{}return;}
+    if(m.op==='LIVE_HEAD'){if(m.head?.capability==='edge-stream/2'&&Object.keys(m.head).length===1&&Object.keys(m).length===2){if(!l.liveV2){l.liveV2=true;l.liveAnnounced=false;announceLiveReady(id,l)}return}if(raw.length>LIVE_CONTROL_LIMIT||Object.keys(m).length!==2||!m.head||typeof m.head!=='object'||Array.isArray(m.head))return;if(!m.head.capability){observeLiveControl(l,raw.length);announceLiveReady(id,l);}try{options.liveControl.onMessage(id,{op:'LIVE_HEAD',head:m.head})}catch{}return;}
     if(m.op==='LIVE_WITHDRAW'||m.op==='LIVE_URGENT'){if(!l.liveV2||Object.keys(m).length!==4||typeof m.epochId!=='string'||!/^[A-Za-z0-9_-]{43}$/.test(m.epochId)||!Number.isSafeInteger(m.sequence)||m.sequence<0||!validHash(m.infoHash,40))return;try{options.liveControl.onMessage(id,{op:m.op,epochId:m.epochId,sequence:m.sequence,infoHash:m.infoHash})}catch{}return;}
     if(m.op==='HAVE'){
      if(Object.keys(m).length!==5||m.track!=='muxed'||!Number.isSafeInteger(m.from)||m.from<0||m.to!==m.from||!validHash(m.infoHash,40))return;
@@ -681,8 +690,19 @@ export function createObjectPeerEngine<T extends ObjectTrack>(options: ObjectPee
     yieldToPicture();const receivePermit=options.captureReceive?.(d.infoHash,id);const permitted=()=>!options.captureReceive||!!receivePermit&&receivePermit();const checkReceive=()=>{if(!permitted())throw Error('object authorization revoked')};checkReceive();await until(()=>l.control?.readyState==='open'&&s.channel?.readyState==='open',l,undefined,signal,TIMEOUT,'channels');checkReceive();checkResume();
     const keepRelayUntil=Date.now()+TIMEOUT+LIVE_RELAY_GRACE_MS;
     const keepLiveRelayRequest=options.keepLiveRelayRequest;
+    let graceStarted:number|undefined,controlReturned:number|undefined;
     const keepLiveRelay=live&&d.kind==='media'&&keepLiveRelayRequest
-     ?()=>Date.now()<keepRelayUntil&&permitted()&&keepLiveRelayRequest(d.infoHash,id)
+     ?()=>{
+       const at=Date.now();
+       if(at>=keepRelayUntil||!permitted()||!keepLiveRelayRequest(d.infoHash,id))return false;
+       graceStarted??=at-LIVE_CONTROL_WINDOW_MS;
+       if(controlReturned===undefined&&(l.liveControlResumedAt??-Infinity)>=graceStarted)controlReturned=l.liveControlResumedAt;
+       if(controlReturned===undefined)return true;
+       // Returning heads show that the connection is receiving again. Keep
+       // waiting only while this exact wire is also starting to respond.
+       const wireProgress=s.transfer?.hash===d.infoHash?s.transfer.receivedAt??-Infinity:-Infinity;
+       return at-Math.max(controlReturned,wireProgress)<LIVE_RELAY_RESPONSE_MS;
+     }
      :undefined;
     if(live&&!releaseLive)releaseLive=receiveBandwidth?.beginLive();
     yieldToPicture();
