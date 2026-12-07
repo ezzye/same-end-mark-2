@@ -173,6 +173,33 @@ test('an urgent fragment replaces queued lookahead even when there is only one r
   w.swarm.close();
 });
 
+test('a playable cursor displaces queued lookahead without duplicate requests or sharer delay',async()=>{
+  // A merely preferred, not-yet-flowing lookahead yields to the playable cursor.
+  const w2=world({sharer:{queued:true,ms:seq=>seq===9?Infinity:100}},
+    {maxRequests:1,askSharerAfterMs:20_000},{urgent:()=>false,cursor:f=>f.sequence===1,rank:()=>0,prefer:f=>f.sequence===9});
+  w2.want(9);await w2.run(10);w2.want(1);await w2.run(150);
+  assert.deepEqual(asked(w2),['sharer:9','sharer:1']);
+  assert.equal(w2.got[0].seq,1);assert.equal(w2.swarm.stats().moves,1);assert.equal(w2.swarm.stats().hedges,0);
+  w2.swarm.close();
+});
+
+test('a playable cursor does not displace a granted first-copy transfer',async()=>{
+  const w=world({a:{queued:true,ms:seq=>seq===9?200:100}},
+    {maxRequests:1},{urgent:()=>false,cursor:f=>f.sequence===1,granted:f=>f.sequence===9});
+  w.want(9);await w.run(10);w.want(1);await w.run(150);
+  assert.deepEqual(asked(w),['a:9']);assert.equal(w.swarm.stats().moves,0);
+  await w.run();assert.deepEqual(w.got.map(g=>g.seq),[9,1]);
+});
+
+test('a playable cursor does not interrupt a flowing lookahead or hedge on a second holder',async()=>{
+  const w=world({a:{ms:seq=>seq===9?300:100},b:{ms:()=>100}},
+    {maxRequests:1},{urgent:()=>false,cursor:f=>f.sequence===1,rank:peer=>peer==='a'?0:1});
+  w.want(9);await w.run(10);w.want(1);await w.run();
+  assert.deepEqual(w.got.map(x=>x.seq),[9,1]);assert.equal(w.swarm.stats().moves,0);assert.equal(w.swarm.stats().hedges,0);
+  assert.equal(w.log.filter(x=>x[2]===1).length,1);
+});
+
+
 test('a single stalled urgent transfer can move to an available alternate at the request limit',async()=>{
   let available=false;
   const w=world({a:{queued:true,ms:()=>Infinity},b:{has:()=>available,ms:()=>200}},

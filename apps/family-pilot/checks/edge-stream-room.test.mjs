@@ -750,6 +750,60 @@ for(const situation of ['already requesting','scheduled probe','silent supplier'
  });
 }
 
+for(const accepted of [true,false])test(`a lookahead already in flight receives a bounded urgency claim when it becomes the current gap (send ${accepted})`,async()=>{
+ const f=await fixture();try{
+  f.config.swarm.startRequests=1;f.config.swarm.maxRequests=1;
+  const {host,viewer,head,announce}=await gapFixture(f);
+  const send=viewer.engine.sendLiveUrgent;viewer.engine.sendLiveUrgent=(...args)=>{send(...args);return accepted};
+  const cursor=await host.engine.put(input('media',2));const original=viewer.engine.fetch,asked=[];
+  viewer.engine.fetch=(d,peers,signal,progress)=>{
+   if(d.infoHash!==cursor.infoHash)return original(d,peers,signal,progress);
+   asked.push(d.sequence);return new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(Error('aborted')),{once:true}));
+  };
+  viewer.state.now=1000;viewer.state.buffered=10;viewer.state.playing=true;viewer.state.urgent=[];
+  await head([cursor]);announce(cursor);await until(()=>asked.length===1);
+  assert.deepEqual(viewer.state.urgent,[],'ordinary lookahead is not urgent yet');
+  viewer.state.buffered=3;viewer.room.tick();assert.deepEqual(viewer.state.urgent,[2]);
+  viewer.state.now=3499;viewer.room.tick();assert.deepEqual(viewer.state.urgent,[2]);
+  viewer.state.now=3500;viewer.room.tick();assert.deepEqual(viewer.state.urgent,[2,2]);
+  viewer.state.paused=true;viewer.room.tick();viewer.state.paused=false;viewer.room.tick();
+  assert.deepEqual(viewer.state.urgent,[2,2,2],'pause clears the claim identity');
+  viewer.room.message('host',{op:'DROPPED',track:'muxed',below:3});viewer.room.tick();
+  viewer.room.tick();assert.deepEqual(viewer.state.urgent,[2,2,2],'withdrawn offer is never promoted');
+  announce(cursor);viewer.room.tick();assert.deepEqual(viewer.state.urgent,[2,2,2,2]);
+  assert.deepEqual(asked,[2],'promotion issues no additional fetch');
+ }finally{f.close()}
+});
+
+for(const scenario of ['opening','recovery','playing','user paused','chosen sound','words'])test(`playable cursor is preferred only while opening or recovering (${scenario})`,async()=>{
+ const f=await fixture();try{
+  f.config.swarm.startRequests=1;f.config.swarm.maxRequests=1;
+  const {host,viewer,head,announce}=await gapFixture(f);
+  const cursor=await host.engine.put(input('media',2)),later=await host.engine.put(input('media',4));
+  const original=viewer.engine.fetch,asked=[];let cancelled=false;
+  viewer.engine.fetch=(d,peers,signal,progress)=>{
+   asked.push(d.sequence);
+   if(d.infoHash===later.infoHash)return new Promise((_,reject)=>signal.addEventListener('abort',()=>{cancelled=true;reject(Error('aborted'))},{once:true}));
+   return original(d,peers,signal,progress);
+  };
+  viewer.state.buffered=10;viewer.state.playing=scenario==='playing';viewer.state.stalled=false;
+  viewer.state.paused=scenario==='user paused';viewer.state.away=scenario==='away';
+  viewer.state.breakSoundChosen=scenario==='chosen sound';viewer.state.breakMode=scenario==='words'?'words':scenario==='recovery'?'waiting':'picture';
+  await head([later]);announce(later);await until(()=>asked.includes(4));
+  await head([cursor]);await until(()=>viewer.room.snapshot().receiveProgress.hasNext);
+  assert.equal(viewer.room.snapshot().receiveProgress.priorityCursor,null,'signed metadata alone is not an eligible offer');
+  announce(cursor);
+  if(scenario==='opening'||scenario==='recovery'){
+   await until(()=>viewer.items.includes(2));
+   assert.deepEqual(asked.slice(0,2),[4,2]);assert(cancelled);
+   assert(!viewer.state.urgent.includes(2),'priority is local and does not create urgent wire claims');
+  }else{
+   await sleep(70);assert.deepEqual(asked,[4]);assert.equal(cancelled,false);
+   assert.equal(viewer.room.snapshot().receiveProgress.priorityCursor,null);
+  }
+ }finally{f.close()}
+});
+
 for(const scenario of ['sole holder near the cursor','ample buffer','another holder','transfer cannot fit'])test(`verified lookahead prefers the exact cursor only within the bounded lead (${scenario})`,async()=>{
  const f=await fixture();try{
   f.config.swarm.startRequests=1;f.config.swarm.maxRequests=1;

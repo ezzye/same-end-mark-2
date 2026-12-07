@@ -19,6 +19,8 @@ export type LiveSwarmOptions<T>={
    * different order and has something to give each other.
    */
   urgent?:(fragment:LiveFragment)=>boolean;
+  /** First playable gap while opening or recovering: prefer it without duplicate urgent hedges. */
+  cursor?:(fragment:LiveFragment)=>boolean;
   /** Fill a selected contiguous section before unrelated lookahead, without bypassing the sharer's pacing. */
   prefer?:(fragment:LiveFragment)=>boolean;
   /** The sharer has kept this fragment for this viewer: take it without waiting for a turn, so it can be passed on. */
@@ -145,8 +147,8 @@ export function createLiveSwarm<T>(o:LiveSwarmOptions<T>):LiveSwarm{
     const urgent=o.urgent?inOrder.filter(o.urgent).slice(0,settings.urgentFragments):inOrder.slice(0,settings.urgentFragments);
     const holders=new Map(inOrder.map(fragment=>[fragment.id,o.holders(fragment)] as const));
     const rest=inOrder.filter(fragment=>!urgent.includes(fragment));
-    const priority=(fragment:LiveFragment)=>urgent.includes(fragment)?0:o.prefer?.(fragment)||o.granted?.(fragment)?1:2;
-    rest.sort((a,b)=>priority(a)-priority(b)||(priority(a)===1||settings.fillOrder==='earliest'
+    const priority=(fragment:LiveFragment)=>urgent.includes(fragment)?0:o.cursor?.(fragment)?1:o.prefer?.(fragment)||o.granted?.(fragment)?2:3;
+    rest.sort((a,b)=>priority(a)-priority(b)||(priority(a)<3||settings.fillOrder==='earliest'
       ?a.sequence-b.sequence
       :holders.get(a.id)!.length-holders.get(b.id)!.length||shuffled(a.sequence)-shuffled(b.sequence)));
     let active=0,wakeIn=Infinity;
@@ -169,6 +171,7 @@ export function createLiveSwarm<T>(o:LiveSwarmOptions<T>):LiveSwarm{
       if(attempts.some(attempt=>attempt.controller.signal.aborted))return false;
       const candidates=holders.get(fragment.id)!.filter(peer=>!retryAt.has(key(peer,fragment)));
       const replace=attempts.find(attempt=>!attempt.flowing&&priority(attempt.fragment)>priority(fragment)&&
+        !(priority(fragment)===1&&o.granted?.(attempt.fragment))&&
         candidates.some(peer=>busy(peer)-Number(peer===attempt.peer)<settings.requestsPerPeer));
       if(!replace)return false;
       release(replace);
@@ -176,18 +179,18 @@ export function createLiveSwarm<T>(o:LiveSwarmOptions<T>):LiveSwarm{
     }
     for(const fragment of [...urgent,...rest]){
       const flight=flights.get(fragment.id),isUrgent=urgent.includes(fragment);
-      if(active>=limit&&priority(fragment)===2)break;
+      if(active>=limit&&priority(fragment)===3)break;
       if(!flight?.size){
         const candidates=free(fragment);
         if(active>=limit||!candidates.length){
           // A queued lookahead must not starve the fragment or section needed to resume.
           // Wait for the aborted request to release its slot before issuing a replacement.
-          if(priority(fragment)<2&&makeRoom(fragment))return;
+          if(priority(fragment)<3&&makeRoom(fragment))return;
           continue;
         }
         // When only the sharer has a fragment, viewers take turns to ask: whoever asks first can pass it on,
         // and the sharer sends it once instead of once per viewer. What is about to play does not wait.
-        if(!isUrgent&&!o.granted?.(fragment)&&candidates.every(peer=>rank(peer)>0)){
+        if(!isUrgent&&!o.cursor?.(fragment)&&!o.granted?.(fragment)&&candidates.every(peer=>rank(peer)>0)){
           const turn=wantedAt.get(fragment.id)!+settings.askSharerAfterMs*shuffled(fragment.sequence)/0x100000000-t;
           if(turn>0){wakeIn=Math.min(wakeIn,turn);continue;}
         }
