@@ -12,6 +12,9 @@ async function until(f,ms=2500){const end=Date.now()+ms;while(Date.now()<end){if
 async function fixture({firstCopy}={}){
  const identity=await createSourceIdentity(),config=readStreamingConfig(),nodes=new Map(),deliveries=[],heads=[];config.swarm.askSharerAfterMs=0;config.swarm.retryMs=100;config.swarm.moveAfterMs=100;
  if(firstCopy!==undefined)config.firstCopy.enabled=firstCopy;
+ // Explicit scenario timestamps and real elapsed time share the same origin.
+ const startedAt=performance.now();
+ const now=()=>performance.now()-startedAt;
  function node(id,{host=false,forward=true,firstCopy=config.firstCopy.enabled,setPictureBits}={}){
   const cache=new Map(),items=[],state={forward,closed:0,withdrawals:[],revoked:[],heads:[],urgent:[]};let room;
   const engine={
@@ -26,11 +29,11 @@ async function fixture({firstCopy}={}){
    sendLiveUrgent(peer,epoch,d){state.urgent.push(d.sequence);if(state.wireUrgency)queueMicrotask(()=>nodes.get(peer)?.room.message(id,{op:'LIVE_URGENT',epochId:epoch,sequence:d.sequence,infoHash:d.infoHash}));return true},
   };
   const sink={async append(d,b,timing){if(state.timings)state.timings.set(d.sequence,timing);if(state.blockInit&&d.sequence===0)await state.blockInit;if(state.failOn===d.sequence)throw Error('decoder failure');assert.equal(hash('sha256',b),d.sha256);if(state.growBuffer&&d.kind==='media')state.buffered=(state.buffered??0)+d.durationMs/1000;items.push(d.sequence)},fail(){state.failed=true},setStreamAvailable(){},setSuppliers(){},setCaughtUp(){},setNetworkPaused(value){state.networkPaused=value},setWaitingForPicture(value){state.waiting=value},pause(){state.paused=true},restoreBreak(mode,chosen){state.restored=[mode,chosen]},snapshot(){return {bufferedSeconds:state.buffered??0,pausedByUser:!!state.paused,state:state.readyAt===undefined?state.readiness:(state.buffered??0)>=state.readyAt?'ready':'filling',bufferTargetSeconds:state.readyAt,qualityAdvice:state.advice??'hold',stalled:!!state.stalled,playing:!!state.playing,presentedFrames:state.frames??0,presentedPlayback:!!state.hadPlayback,startupReason:state.startupReason,away:!!state.away,breakMode:state.breakMode,breakSoundChosen:state.breakSoundChosen}},async close(){state.closed++}};
-  room=createEdgeStreamRoom({roomId:'room',sourceKey:identity.publicKey,...(host?{privateKey:identity.privateKey}:{}),selfId:id,engine,config:firstCopy===config.firstCopy.enabled?config:{...config,firstCopy:{...config.firstCopy,enabled:firstCopy}},device:'phone',now:()=>state.now??performance.now(),current:()=>true,isHost:p=>p==='host',forward:()=>state.forward,firstCopyVisible:()=>!state.hidden,setPictureBits,openPicture:()=>sink});
+  room=createEdgeStreamRoom({roomId:'room',sourceKey:identity.publicKey,...(host?{privateKey:identity.privateKey}:{}),selfId:id,engine,config:firstCopy===config.firstCopy.enabled?config:{...config,firstCopy:{...config.firstCopy,enabled:firstCopy}},device:'phone',now:()=>state.now??now(),current:()=>true,isHost:p=>p==='host',forward:()=>state.forward,firstCopyVisible:()=>!state.hidden,setPictureBits,openPicture:()=>sink});
   const result={room,engine,cache,items,state};nodes.set(id,result);return result;
  }
  function connect(a,b){nodes.get(a).room.readyPeer(b,true);nodes.get(b).room.readyPeer(a,true)}
- return {identity,config,nodes,node,connect,deliveries,heads,close(){for(const n of nodes.values())n.room.close()}};
+ return {identity,config,nodes,node,connect,deliveries,heads,now,close(){for(const n of nodes.values())n.room.close()}};
 }
 const input=(kind,sequence,seed=1)=>({kind,track:'muxed',sequence,mediaStartMs:kind==='init'?0:(sequence-1)*2000,durationMs:kind==='init'?0:2000,mime:'video/mp4; codecs="avc1.42E01E"',codecConfigId:'c',bytes:Uint8Array.from([seed,sequence,3])});
 async function gapFixture(f,mediaSize,initialSequence=1){
@@ -68,7 +71,7 @@ for(const [sequence,seconds,verifiedLater,elected] of [[9,16,true,'a'],[10,18,fa
    const viewers=[viewer,alternate],attempts=[];
    f.config.swarm.askSharerAfterMs=600;
    for(const [index,{state,engine}] of viewers.entries()){
-    Object.assign(state,{buffered:seconds,readyAt:20,now:performance.now()+3000});
+    Object.assign(state,{buffered:seconds,readyAt:20,now:f.now()+3000});
     const fetch=engine.fetch;
     engine.fetch=(d,peers,signal,...rest)=>{
      if(d.sequence!==sequence)return fetch(d,peers,signal,...rest);
@@ -836,7 +839,7 @@ test('a forwarding viewer keeps only the advertised first gap after playback sup
   viewer.engine.fetch=(d,peers,signal,progress)=>d.sequence===2
    ?new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(Error('aborted')),{once:true}))
    :fetch(d,peers,signal,progress);
-  viewer.state.now=performance.now()+6001;viewer.state.buffered=9;viewer.state.playing=true;
+  viewer.state.now=f.now()+6001;viewer.state.buffered=9;viewer.state.playing=true;
   await head([missing,later]);announce(missing);
   await until(()=>viewer.room.snapshot().receiveProgress.nextHolders===1);
   assert.equal(viewer.room.keepLiveRelayRequest(missing.infoHash,'host'),false,'no prior frame');
@@ -1134,7 +1137,7 @@ test('an expired, replayed startup credit leaves the first fragment unrestricted
   const {host,publish,keptFor}=await meshFixture(f,['a']);
   await until(()=>f.heads.some(h=>h.head.capability===FIRST_COPY_READY&&h.head.sequence===0));
   const initial=f.heads.find(h=>h.head.capability===FIRST_COPY_READY&&h.head.sequence===0).head;
-  host.state.now=performance.now()+10_000;
+  host.state.now=f.now()+10_000;
   host.room.message('a',{op:'LIVE_HEAD',head:initial});
   await publish(1);assert.deepEqual(keptFor(1),[]);
  }finally{f.close()}
@@ -1240,7 +1243,7 @@ test('a first copy the chosen neighbour does not take goes to another, and the r
   await publish(5);
   assert.equal(keptFor(5).at(-1),other);
   // A neighbour who has said nothing for a while is no longer taken to pass the stream on.
-  host.state.now=performance.now()+60_000;f.nodes.get(other).state.forward=false;
+  host.state.now=f.now()+60_000;f.nodes.get(other).state.forward=false;
   await publish(6);
   assert.deepEqual(keptFor(6),[],'with nobody known to pass it on, everyone is told at once');
  }finally{f.close()}
@@ -1378,7 +1381,7 @@ test('a matched transfer during expired readiness cannot admit its supplier to t
   const receipt=f.heads.find(h=>h.head.capability===FIRST_COPY_READY&&h.head.supplier);
   assert(receipt);const supplier=receipt.head.supplier;
   // Readiness expires after nine seconds. Paired transfer reports remain fresh for twelve.
-  host.state.now=performance.now()+9500;
+  host.state.now=f.now()+9500;
   f.nodes.get(supplier).state.uploaded(receipt.from,receipt.head.infoHash,250);
   await until(()=>host.room.snapshot().firstCopies.relayCapacity[supplier]>=2);
   await publish(2);assert.deepEqual(keptFor(2),[],'only an independent current readiness report can admit a seed');
@@ -1399,7 +1402,7 @@ test('source offers the next startup fragment to all when only the first unmeasu
   await host.room.publish(input('media',1));
   await until(()=>f.heads.some(h=>h.from==='a'&&h.head.capability===FIRST_COPY_READY&&h.head.sequence===1));
   assert.deepEqual(keptFor(1),['a']);
-  host.state.now=performance.now()+3500; // The unused 3-second init credits expired, the 9-second media readiness is current.
+  host.state.now=f.now()+3500; // The unused 3-second init credits expired, the 9-second media readiness is current.
   await host.room.publish(input('media',2));
   assert.deepEqual(keptFor(2),[]);
   assert.deepEqual(offers.filter(([,seq])=>seq===2).map(([id])=>id).sort(),['a','b','c']);
