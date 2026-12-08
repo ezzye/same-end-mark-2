@@ -36,6 +36,61 @@ async function fixture({firstCopy}={}){
  return {identity,config,nodes,node,connect,deliveries,heads,now,close(){for(const n of nodes.values())n.room.close()}};
 }
 const input=(kind,sequence,seed=1)=>({kind,track:'muxed',sequence,mediaStartMs:kind==='init'?0:(sequence-1)*2000,durationMs:kind==='init'?0:2000,mime:'video/mp4; codecs="avc1.42E01E"',codecConfigId:'c',bytes:Uint8Array.from([seed,sequence,3])});
+test('a blocked live HAVE retries the exact gap without retransmitting the signed window',async()=>{
+ const f=await fixture();try{
+  const host=f.node('host',{host:true}),viewer=f.node('viewer');
+  f.connect('host','viewer');
+  await host.room.publish(input('init',0));
+  await until(()=>viewer.items.includes(0));
+  let blocked=true;
+  const posted=[],announce=host.engine.announceLiveHave;
+  host.engine.announceLiveHave=(peer,d)=>{
+   if(d.sequence===1&&blocked)return false;
+   if(d.sequence>0)posted.push(d.sequence);
+   return announce(peer,d);
+  };
+  await host.room.publish(input('media',1));
+  await host.room.publish(input('media',2));
+  const signed=()=>f.heads.filter(h=>h.from==='host'&&h.to==='viewer'&&h.head.objects);
+  await until(()=>signed().length===3&&viewer.cache.size===2);
+  host.room.tick();
+  assert.deepEqual(viewer.items,[0],'the later fragment must wait for the exact missing one');
+  const haveCount=posted.length;
+  blocked=false;
+  host.room.tick();
+  await until(()=>viewer.items.length===3);
+  assert.deepEqual(posted.slice(haveCount),[1]);
+  assert.deepEqual(viewer.items,[0,1,2]);
+  await sleep(60);
+  assert.deepEqual(signed().map(h=>h.head.objects.at(-1).sequence),[0,1,2]);
+ }finally{f.close()}
+});
+
+test('paused live-head handoff preserves the cursor and rotates a shared sender across peers',async()=>{
+ const f=await fixture();try{
+  const host=f.node('host',{host:true}),peers=['a','b','c'];
+  for(const id of peers){f.node(id);f.connect('host',id);}
+  let nextWrite=Infinity;
+  const send=host.engine.sendLiveHead;
+  host.engine.sendLiveHead=(peer,h)=>{
+   if(!h.objects)return send(peer,h);
+   if(Date.now()<nextWrite)return false;
+   nextWrite=Date.now()+35;
+   return send(peer,h);
+  };
+  await host.room.publish(input('init',0));
+  await host.room.publish(input('media',1));
+  await host.room.publish(input('media',2));
+  await sleep(60);
+  assert.equal(f.heads.length,0);
+  nextWrite=0;
+  const sent=()=>f.heads.filter(h=>h.from==='host'&&h.head.objects);
+  await until(()=>sent().length===9);
+  for(const id of peers)assert.deepEqual(sent().filter(h=>h.to===id).map(h=>h.head.objects.at(-1).sequence),[0,1,2]);
+  assert.equal(new Set(sent().slice(0,3).map(h=>h.to)).size,3,'one available handoff per pass must rotate');
+ }finally{f.close()}
+});
+
 async function gapFixture(f,mediaSize,initialSequence=1){
  const host=f.node('host',{host:true}),viewer=f.node('viewer');
  host.state.forceServe=true;f.connect('host','viewer');

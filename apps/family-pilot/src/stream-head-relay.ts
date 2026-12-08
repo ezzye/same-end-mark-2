@@ -17,8 +17,8 @@ export function createHeadRelay(o:{engine:PeerEngine;roomId:string;sourceKey:str
   retention:number;windowSize:number;
   current:()=>boolean;links:()=>string[];hasPeer:(id:string)=>boolean;
   head:()=>LiveHead|undefined;epoch:()=>string;
-  /** A head has reached a neighbour. Returns false if they could not then be told what is held here. */
-  delivered:(peer:string,head:LiveHead)=>boolean}){
+  /** A head has been handed to the transport. Its matching HAVEs may require their own retry. */
+  delivered:(peer:string,head:LiveHead)=>void}){
   const {engine}=o;
   const history=new Map<number,LiveHead>(),outbound=new Map<string,LiveHead[]>();
   const routes=new Map<string,{from:string;until:number}>(),stale=new Set<string>();
@@ -40,15 +40,19 @@ export function createHeadRelay(o:{engine:PeerEngine;roomId:string;sourceKey:str
   function pump(){
     pumpTimer=undefined;
     if(!o.current())return;
-    for(const [peer,queue] of outbound){
-      if(!o.links().includes(peer)){outbound.delete(peer);continue;}
+    const neighbours=new Set(o.links());
+    for(const [peer,queue] of [...outbound]){
+      if(!neighbours.has(peer)){outbound.delete(peer);continue;}
       while(queue.length&&(queue[0].expiresAtMs<=Date.now()||queue[0].epochId!==o.epoch()))queue.shift();
       const h=queue[0];
       if(!h){outbound.delete(peer);continue;}
       if(!engine.sendLiveHead?.(peer,h))continue;
       queue.shift();
-      if(!o.delivered(peer,h))stale.add(peer);
-      if(!queue.length)outbound.delete(peer);
+      o.delivered(peer,h);
+      // If the shared sender fits only one head this pass, start the next pass
+      // with the peers which are still waiting for their turn.
+      outbound.delete(peer);
+      if(queue.length)outbound.set(peer,queue);
     }
     if(outbound.size)schedulePump();
   }

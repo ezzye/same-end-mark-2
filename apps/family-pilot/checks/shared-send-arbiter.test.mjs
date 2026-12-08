@@ -101,6 +101,27 @@ test('essential control can use available headroom despite another peer queued',
  const blocker=arbiter.register(block,'A','essential'),waiting=arbiter.register(large,'A','essential'),control=arbiter.register(chat,'B','essential');
  try{const job=waiting.send(new Uint8Array(100),()=>true);assert.equal(control.trySend('ok',()=>true),true);assert.deepEqual(out,[['chat','ok']]);arbiter.close();await assert.rejects(job,/closed/)}finally{blocker.close();arbiter.close()}
 });
+test('signed heads use a small shared native allowance while essential transfer control still fits',()=>{
+ const out=[],arbiter=createSharedSendArbiter();
+ const channelWithBacklog=(label)=>({readyState:'open',bufferedAmount:0,send(value){
+  this.bufferedAmount+=Buffer.byteLength(value);out.push(label);
+ }});
+ const first=channelWithBacklog('first'),second=channelWithBacklog('second');
+ const a=arbiter.register(first,'A','essential'),b=arbiter.register(second,'B','essential');
+ const head='h'.repeat(1024),legacy='w'.repeat(8192);
+ try {
+  for(let i=0;i<4;i++)assert.equal(a.trySend(head,()=>true,'live-head'),true);
+  assert.equal(b.trySend(head,()=>true,'live-head'),false,'all peers share the head allowance');
+  assert.equal(b.trySend('OPEN_ACK',()=>true),true,'transfer acknowledgements still have headroom');
+  first.bufferedAmount=1024;
+  assert.equal(b.trySend(head,()=>false,'live-head'),false,'native admission still checks the grant');
+  assert.equal(b.trySend(head,()=>true,'live-head'),true,'retry can send when there is measured room');
+  assert.equal(a.trySend(legacy,()=>true,'live-head'),false);
+  first.bufferedAmount=second.bufferedAmount=0;
+  assert.equal(a.trySend(legacy,()=>true,'live-head'),true,'an older peer can receive a full window once native drains');
+  assert.deepEqual(out,['first','first','first','first','second','second','first']);
+ } finally {arbiter.close();}
+});
 test('small essential queued frame progresses when another essential head cannot fit',async()=>{
  const out=[],arbiter=createSharedSendArbiter(),block=channel('block',out),large=channel('large',out),small=channel('small',out);block.bufferedAmount=65536;
  const blocker=arbiter.register(block,'A','essential'),one=arbiter.register(large,'A','essential'),two=arbiter.register(small,'B','essential');

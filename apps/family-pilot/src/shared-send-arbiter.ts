@@ -30,7 +30,7 @@ export interface SharedSendHandle {
   /** Keep the link available between frames of a live wire chunk already in hand. */
   beginLiveWrite?(): () => void;
   send(payload: Payload, current: () => boolean, priority?: SlotPriority, liveCopy?: LiveCopy): Promise<void>;
-  trySend(payload: Payload, current: () => boolean): boolean;
+  trySend(payload: Payload, current: () => boolean, purpose?: 'live-head'): boolean;
   close(): void;
 }
 export interface SharedSendArbiter {
@@ -53,6 +53,7 @@ export class SenderQueueTimeout extends Error {
 
 const MAX_CHANNELS_PER_PEER = 9, MAX_JOBS = 128, MAX_PENDING = 256 * 1024;
 const MAX_NATIVE = 64 * 1024, MAX_OPTIONAL_NATIVE = 2 * 1024;
+const MAX_HEAD_NATIVE = 2 * MAX_OPTIONAL_NATIVE;
 const MAX_RETIRED = 256 * 1024, MAX_TOTAL = MAX_PENDING + MAX_NATIVE + MAX_RETIRED;
 // Give one scheduled copy a bounded lead without suspending any other transfer.
 const FIRST_COPY_BYTES = 64 * 1024, FIRST_COPY_TURN = 16 * 1024, FIRST_COPY_MS = 1500;
@@ -284,14 +285,18 @@ export function createSharedSendArbiter(): SharedSendArbiter {
             pump();
           });
         },
-        trySend(payload, isStillCurrent) {
+        trySend(payload, isStillCurrent, purpose) {
           const n = bytes(payload);
           if (closed || entry.closed || entry.queue.length ||
               !Number.isSafeInteger(n) || n <= 0 || n > ESSENTIAL_FRAME || kind !== 'essential') return false;
           try {
             const buffered = nativeBytes();
+            // Signed heads have a retry queue above the transport. Keep them out of
+            // the shared native backlog when a link stops draining. A large legacy
+            // window can still send in one frame once the sender has drained.
+            const limit = purpose === 'live-head' ? Math.max(MAX_HEAD_NATIVE, n) : MAX_NATIVE;
             if (!isStillCurrent() || channel.readyState !== 'open' || !Number.isFinite(buffered) ||
-                buffered + n > MAX_NATIVE || pending + buffered + retiredNative + n > MAX_TOTAL) return false;
+                buffered + n > limit || pending + buffered + retiredNative + n > MAX_TOTAL) return false;
             sendNative(channel, payload);
             entry.lastNative += n;
             return true;

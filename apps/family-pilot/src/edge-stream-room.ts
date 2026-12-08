@@ -129,14 +129,18 @@ export function createEdgeStreamRoom(o:Options){
     const d=known.get(hash);
     if(d&&firstCopies?.held(hash,peer))tellTheRest(d);
   }
-  const adverts=createStreamAdverts({engine,epoch:()=>epoch,backfill:peer=>relay.backfill(peer)});
+  const adverts=createStreamAdverts({engine,epoch:()=>epoch,retention,backfill:peer=>relay.backfill(peer),
+    mayRetry:(peer,d)=>canServe(d.infoHash,peer)&&links().includes(peer)&&holds(d)&&!keptFromPeer(d.infoHash,peer)});
   const relay=createHeadRelay({engine,roomId:o.roomId,sourceKey:o.sourceKey,source:!!o.privateKey,retention,windowSize,
     current,links,hasPeer:id=>peers.has(id),head:()=>head,epoch:()=>epoch,
     // A neighbour who has just been sent a head can be told which of its fragments are already held here.
-    delivered:(peer,h)=>h.ended||!o.forward()||h.objects.filter(d=>holds(d)&&!keptFromPeer(d.infoHash,peer)).map(d=>adverts.offer(peer,d)).every(Boolean)});
+    delivered:(peer,h)=>{
+      if(h.ended||!o.forward())return;
+      for(const d of h.objects)if(holds(d)&&!keptFromPeer(d.infoHash,peer))adverts.announce(peer,d);
+    }});
   const compact=relay.compact;
-  function announce(d:ObjectDescriptor){if(o.forward())for(const id of links())if(!adverts.offer(id,d))relay.backfill(id);}
-  function tellTheRest(d:ObjectDescriptor){for(const id of links())if(!adverts.has(id,d.infoHash)&&!adverts.offer(id,d))relay.backfill(id);}
+  function announce(d:ObjectDescriptor){if(o.forward())for(const id of links())adverts.announce(id,d);}
+  function tellTheRest(d:ObjectDescriptor){for(const id of links())if(!adverts.has(id,d.infoHash))adverts.announce(id,d);}
   // Ordinary HAVEs, including repeated advertisements for the init object, are not readiness signals.
   const spreaders=()=>links().filter(compact).map(id=>{
     const report=available.get(id),initCredit=report?.initCredit;
@@ -831,7 +835,7 @@ export function createEdgeStreamRoom(o:Options){
     }
     if(m.op==='LIVE_URGENT'&&m.epochId===epoch&&known.get(m.infoHash)?.sequence===m.sequence&&fresh()){
       urgentClaims.set(id,{hash:m.infoHash,until:Date.now()+3000});
-      if(links().includes(id)&&firstCopies?.offerUrgent(m.infoHash,id)&&!adverts.offer(id,known.get(m.infoHash)!))relay.backfill(id);
+      if(links().includes(id)&&firstCopies?.offerUrgent(m.infoHash,id))adverts.announce(id,known.get(m.infoHash)!);
     }
     if(m.op==='DROPPED'){resume.withdraw(id,m.below);have.dropped(id,m.below);const claims=pendingHave.get(id);if(claims)for(const [hash,seq] of claims)if(seq<m.below)claims.delete(hash);swarm.wake();}
     if(m.op==='LIVE_WITHDRAW'){
@@ -895,6 +899,7 @@ export function createEdgeStreamRoom(o:Options){
     reportReadiness();
     askForStalledOffer();
     reconcile();
+    adverts.retry();
     relay.refresh();
     settleFirstCopies();
     if(head&&head.expiresAtMs<=Date.now()){if(!o.privateKey&&sink){reset();lastSignature='';}return;}
