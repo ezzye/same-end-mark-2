@@ -254,6 +254,8 @@ import {createPlayout} from './playout';
 import {abortReason,CaptureEndedError,createCaptureLifetime,selectCaptureTracks,ownCaptureTracks,type CaptureLifetime} from './capture-lifetime';
 import {createEdgeStreamRoom} from './edge-stream-room';
 import {createEdgeStreamCapture} from './edge-stream-capture';
+import {createClipPictureRate} from './clip-picture-rate';
+import {startDualPicturePublisher} from './dual-picture-publisher';
 import {createStreamViewer,type StreamViewerSnapshot} from './stream-viewer';
 import {readStreamingConfig} from './streaming-config';
 import {createSourceIdentity,randomKey,signHead,verifyHead} from './authority';
@@ -2831,11 +2833,18 @@ const captureHealth = createCaptureHealthMonitor((state, text) => {
   if (line) line.hidden = !text;
   (window as Window & {sameEndCaptureHealth?: CaptureHealth}).sameEndCaptureHealth = state;
 });
-function startClipPublisher(stream: MediaStream, options: PublisherOptions) {
+const clipPictureRate=createClipPictureRate(edgeConfig.renditions.video360.bitsPerSecond);
+async function startClipPublisher(stream: MediaStream, options: PublisherOptions) {
   const picture=edgeConfig.renditions.video360;
-  return startPublisher(stream, {...options, width:picture.width, height:picture.height, videoBitrate:picture.bitsPerSecond,
-    fragmentSeconds:edgeConfig.fragmentSeconds, onAudioPacket: captureHealth.packetObserver(options.signal),
-    onObject:async part=>{await options.onObject(part);edgeCapture.observe(part,options.signal);}});
+  const nominal:PublisherOptions={...options,width:picture.width,height:picture.height,videoBitrate:picture.bitsPerSecond,
+    fragmentSeconds:edgeConfig.fragmentSeconds,onAudioPacket:captureHealth.packetObserver(options.signal)};
+  if(role==='host'&&edgeRoom&&captureChoice==='display'){
+    return startDualPicturePublisher(stream,nominal,{start:startPublisher,
+      observe:(part,signal)=>edgeCapture.observe(part,signal),finish:signal=>edgeCapture.finish(signal),
+      addLive:p=>clipPictureRate.add(p),removeLive:p=>clipPictureRate.remove(p),syncLive:p=>clipPictureRate.sync(p),
+      liveFailed:()=>roomShell.captureNotice('Live picture stopped. Your clips can continue; start sharing again to restore the live picture.')});
+  }
+  return startPublisher(stream,{...nominal,onObject:async part=>{await options.onObject(part);edgeCapture.observe(part,options.signal)}});
 }
 // Clips are highlights that follow the words, and nothing is cut from an advertising break (ADR-072).
 // With the setting on, football's corroborating sound is the crowd heard in the pauses of the commentary (ADR-131).
@@ -3261,7 +3270,8 @@ $('clip-storage-delete').onclick=()=>storageController.delete();
 $('clip-storage-retry').onclick=()=>{savedFeedOrder.retry();storageController.retry();if(archiveMissing&&archiveWaitReason==='missing'){archiveRetryRepair?.();return}if(archiveMissing||archiveStatus?.readiness!=='ready'){const old=archiveController;archiveController=undefined;archiveScope=undefined;archiveStore=undefined;if(old)void old.close().finally(()=>archiveStart?.());else archiveStart?.()}}
 $('clip-download-cancel').onclick=()=>{if(!viewer.cancelGet())stopWatching();clipNotice('Download cancelled.');renderClips()};
 
-function startRoomMoments(sourceNote=$<HTMLInputElement>('moments-source-note').value,kind:CaptureKind=captureChoice){if(!momentsSourceNote.check())return;if(hostRestore||hostLeavePending||!matchCurrent()||moments.active||(clips.busy&&!homepageCapture))return;if(!sourcePossible(kind)){clipNotice(captureWords(kind).unavailable);return}captureChoice=kind;$('moments-audio-status').textContent=captureWords(kind).asking;storyOwner={roomId,sourceKey,privateKey:sourcePrivate!,token,invitation:lastInvitation,expiresAt:chatRoomExpiresAt,deadlineMono:chatRoomDeadlineMono};clipStillController.enable($<HTMLInputElement>('clip-still-opt-in').checked);audioController.enable($<HTMLInputElement>('clip-audio-opt-in').checked);$<HTMLInputElement>('moments-source-note').value=sourceNote;moments.start(sourceNote);$<HTMLInputElement>('moments-source-note').disabled=moments.active;if(moments.active){storyConnection.start(chatRoomExpiresAt,chatRoomDeadlineMono);if($<HTMLInputElement>('stream-video-auto').checked&&!viewer.userPaused)startStreamWatching();}else{hostSoundIntent.cancel();storyOwner=undefined}};
+// A new capture starts at the nominal live target after the old publisher has closed.
+function startRoomMoments(sourceNote=$<HTMLInputElement>('moments-source-note').value,kind:CaptureKind=captureChoice){if(!momentsSourceNote.check())return;if(hostRestore||hostLeavePending||!matchCurrent()||moments.active||(clips.busy&&!homepageCapture))return;if(!sourcePossible(kind)){clipNotice(captureWords(kind).unavailable);return}captureChoice=kind;$('moments-audio-status').textContent=captureWords(kind).asking;storyOwner={roomId,sourceKey,privateKey:sourcePrivate!,token,invitation:lastInvitation,expiresAt:chatRoomExpiresAt,deadlineMono:chatRoomDeadlineMono};clipStillController.enable($<HTMLInputElement>('clip-still-opt-in').checked);audioController.enable($<HTMLInputElement>('clip-audio-opt-in').checked);$<HTMLInputElement>('moments-source-note').value=sourceNote;if(moments.canStart())clipPictureRate.reset();moments.start(sourceNote);$<HTMLInputElement>('moments-source-note').disabled=moments.active;if(moments.active){storyConnection.start(chatRoomExpiresAt,chatRoomDeadlineMono);if($<HTMLInputElement>('stream-video-auto').checked&&!viewer.userPaused)startStreamWatching();}else{hostSoundIntent.cancel();storyOwner=undefined}};
 // Changing what is shared without leaving the room (ADR-135). The capture path fixes its tracks when sharing starts,
 // so a change is an orderly stop and start in one press. A tab or a file is chosen first, inside the press, so a
 // cancelled picker leaves the current share running. A phone cannot open two cameras at once, so one camera is let go
@@ -3955,10 +3965,11 @@ async function connectRoom(info:RoomConnectionInfo,newRole:'host'|'viewer',forwa
     if(roomProfile===CHAT_ROOM_PROFILE){
       const current=()=>generation===session&&ws===activeSocket&&Date.now()<m.expiresAtMs&&!sessionSignal.aborted&&localSocialPlaybackCurrent()&&
         (activeSocket.readyState===WebSocket.OPEN||interruptedRoomSockets.has(activeSocket));
-      peerOptions.liveControl={yieldDuplicateSourceCopies:newRole==='host',isStreamHash:hash=>!!edgeRoom?.canServe(hash),preferredReceiver:id=>peers.get(id)?.forwarding===true,urgent:(hash,id)=>!!edgeRoom?.urgent(hash,id),defer:(hash,id)=>!!edgeRoom?.defer(hash,id),maxServing:edgeConfig.swarm.serveAtOnce,allowed:id=>current()&&peers.has(id),onReady:(id,up)=>edgeRoom?.readyPeer(id,up),onMessage:(id,msg)=>edgeRoom?.message(id,msg)};
+      peerOptions.liveControl={yieldDuplicateSourceCopies:newRole==='host',serialServing:()=>newRole==='host'&&!!edgeRoom?.shortOfUpload(),isStreamHash:hash=>!!edgeRoom?.canServe(hash),preferredReceiver:id=>peers.get(id)?.forwarding===true,urgent:(hash,id)=>!!edgeRoom?.urgent(hash,id),defer:(hash,id)=>!!edgeRoom?.defer(hash,id),maxServing:edgeConfig.swarm.serveAtOnce,allowed:id=>current()&&peers.has(id),onReady:(id,up)=>edgeRoom?.readyPeer(id,up),onMessage:(id,msg)=>edgeRoom?.message(id,msg)};
       peerOptions.maxCacheBytes=edgeConfig.devices[edgeDevice()].cacheBytes;
       peerOptions.isLiveReceiveHash=hash=>!!edgeRoom?.isLiveObject(hash);
       peerOptions.isUrgentLiveReceiveHash=hash=>!!edgeRoom?.isUrgentLiveObject(hash);
+      peerOptions.keepLiveRelayRequest=(hash,id)=>!!edgeRoom?.keepLiveRelayRequest(hash,id);
       const earlier=peerOptions.canServeHash!,authorize=peerOptions.authorizeObject!,priority=peerOptions.preferUploadObject!;
       peerOptions.canServeHash=(hash,peer)=>!!edgeRoom?.canServe(hash,peer)||earlier(hash,peer);
       peerOptions.authorizeObject=(hash,peer)=>edgeRoom?.canServe(hash,peer)?Promise.resolve(true):authorize(hash,peer);
@@ -3972,9 +3983,11 @@ async function connectRoom(info:RoomConnectionInfo,newRole:'host'|'viewer',forwa
      const device=edgeDevice();
      const guestIntent=newRole==='viewer'?{paused:false,muted:true}:undefined;
      edgeRoom=createEdgeStreamRoom({roomId,sourceKey,selfId,engine:engine!,config:edgeConfig,device,privateKey:newRole==='host'?sourcePrivate:undefined,
+       setPictureBits:bits=>clipPictureRate.set(bits),
        current:()=>generation===session&&ws===activeSocket&&!sessionSignal.aborted&&Date.now()<m.expiresAtMs&&localSocialPlaybackCurrent()&&
          (activeSocket.readyState===WebSocket.OPEN||interruptedRoomSockets.has(activeSocket)),
        isHost:id=>peers.get(id)?.role==='host',forward:edgeForwarding,forwards:id=>peers.get(id)?.forwarding===true,firstCopyVisible:()=>!document.hidden,
+       hasAudience:()=>peers.size>0,hasMember:id=>peers.has(id),
        openPicture:()=>edgePlayer=createStreamViewer({element:$<HTMLVideoElement>('room-live-video'),config:edgeConfig,device,guestIntent,
          bitsPerSecond:edgeConfig.renditions.video360.bitsPerSecond+edgeConfig.renditions.sound96.bitsPerSecond,
          onChange:s=>{updatePictureBreakAudio(s);setPictureDeliveryPriority(s)},
@@ -4497,6 +4510,7 @@ function stopPublishing():Promise<void>{
 }
 async function leave(preserveFeed=false,deleteDisk=false,keepStory=false,viewerAlreadySuspended=false,closeForSwitch=false){
  cancelSourceSwitch();
+ clipPictureRate.reset();
  $('room-live-waiting').hidden=true;edgeCapture.attach(undefined);if(!keepStory)edgeCapture.finish();edgeRoom?.close();edgeRoom=undefined;edgePlayer=undefined;edgeAudible=false;setPictureDeliveryPriority();
  reachNotice.reset();
  homeDirectory.clearHostReview();

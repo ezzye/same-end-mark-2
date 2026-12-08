@@ -44,3 +44,32 @@ test('an urgent flood cannot overtake a request aged one second',async()=>{
   let granted=false;const urgent=gate.acquire('new',()=>true,false,()=>true).then(x=>{granted=true;return x});held();const a=await old;await Promise.resolve();assert.equal(granted,false);a();(await urgent)();
  }finally{gate.close()}
 });
+test('short of upload, the gate sends one fragment at a time and the earliest waiting one next',async()=>{
+ let short=true;const gate=createStreamServeGate(2,500,()=>short);try{
+  const order=[];const ask=(peer,seq)=>gate.acquire(peer,()=>true,false,()=>false,()=>false,undefined,seq).then(r=>(order.push(seq),r));
+  const first=await ask('a',14);const later=ask('b',16),sooner=ask('c',15);
+  await new Promise(r=>setTimeout(r,20));assert.deepEqual(order,[14]);
+  first();const r15=await sooner;assert.deepEqual(order,[14,15]);r15();const r16=await later;assert.deepEqual(order,[14,15,16]);
+  // With upload to spare the configured limit applies again.
+  short=false;const other=await ask('d',17);assert.deepEqual(order,[14,15,16,17]);r16();other();
+ }finally{gate.close()}
+});
+test('with upload to spare the gate keeps its ordinary order and limit',async()=>{
+ const gate=createStreamServeGate(2,500,()=>false);try{
+  const a=await gate.acquire('a',()=>true,false,()=>false,()=>false,undefined,20);const b=await gate.acquire('b',()=>true,false,()=>false,()=>false,undefined,19);a();b();
+ }finally{gate.close()}
+});
+test('serial serving gives an aged peer its turn before newly queued earlier media',async()=>{
+ const gate=createStreamServeGate(2,3000,()=>true);
+ try {
+  const ask=(id,seq,urgent=false)=>gate.acquire(id,()=>true,false,()=>urgent,undefined,undefined,seq);
+  const held=await ask('relay',4);
+  const receiveOnly=ask('receive-only',20);
+  await new Promise(r=>setTimeout(r,1050));
+  let earlyGranted=false;
+  const early=ask('other relay',5,true).then(release=>{earlyGranted=true;return release;});
+  held();const leaf=await receiveOnly;
+  assert.equal(earlyGranted,false);
+  leaf();(await early)();
+ } finally {gate.close();}
+});

@@ -108,6 +108,9 @@ test('the page switches in an order that keeps the current share when a picker i
  const [app,page]=await Promise.all(['src/app.ts','index.html'].map(f=>readFile(f,'utf8')));
  const body=app.slice(app.indexOf('async function switchSource('),app.indexOf('function flipCamera()'));
  assert.match(body,/fileShare\.choose\(stopCurrent\)/);
+ const start=app.slice(app.indexOf('function startRoomMoments('),app.indexOf('// Changing what is shared')) ;
+ assert.match(start,/if\(moments\.canStart\(\)\)clipPictureRate\.reset\(\);moments\.start\(sourceNote\)/);
+ assert.ok(body.indexOf('await stopCurrent()')<body.indexOf('startRoomMoments(note,kind)'), 'the prior publisher closes before the new source resets its target');
  assert.match(body,/previous==='camera'\)\{\s*await stopCurrent\(\);\s*stream=await chooseTimedMomentsCapture\('camera'\)/);
  assert.match(body,/stream=await chooseTimedMomentsCapture\(kind\);\s*await stopCurrent\(\)/);
  assert.doesNotMatch(body,/leave\(|startChatRoom|location\./);

@@ -1,9 +1,12 @@
-/** Completion-based, bounded admission for live-stream uploads. */
-export function createStreamServeGate(limit:number, waitMs=3000){
+/**
+ * Completion-based, bounded admission for live uploads. A constrained source sends one at a time.
+ * Urgent and aged requests keep their existing priority before ordinary media goes in playback order.
+ */
+export function createStreamServeGate(limit:number, waitMs=3000, earliestFirst?:()=>boolean){
  if(!Number.isSafeInteger(limit)||limit<1||limit>64)throw Error('invalid stream serving limit');
  if(!Number.isFinite(waitMs)||waitMs<0)throw Error('invalid stream serving wait');
  waitMs=Math.min(waitMs,3000);
- type Waiter={peer:string;preferred:boolean;urgent:()=>boolean;defer:()=>boolean;current:()=>boolean;admitted?:()=>void;resolve:(release:(()=>void)|null)=>void;since:number;deadline:number};
+ type Waiter={peer:string;order:number;preferred:boolean;urgent:()=>boolean;defer:()=>boolean;current:()=>boolean;admitted?:()=>void;resolve:(release:(()=>void)|null)=>void;since:number;deadline:number};
  const queue:Waiter[]=[];let active=0,closed=false,lastPeer='',timer:ReturnType<typeof setTimeout>|undefined;
  const safe=(w:Waiter)=>{try{return w.current()}catch{return false}};
  function pump(){
@@ -11,12 +14,20 @@ export function createStreamServeGate(limit:number, waitMs=3000){
   const now=Date.now();
   for(let i=queue.length-1;i>=0;i--)if(closed||queue[i].deadline<=now||!safe(queue[i]))queue.splice(i,1)[0].resolve(null);
   const flag=(fn:()=>boolean)=>{try{return fn()===true}catch{return false}};
-  while(!closed&&active<limit&&queue.length){
+  // Short of upload, one fragment at a time: two sent side by side both arrive late, and the earlier one is the
+  // one every waiting viewer needs before it can show anything.
+  const inTurn=!!earliestFirst&&flag(earliestFirst);
+  while(!closed&&active<(inTurn?1:limit)&&queue.length){
    // Deferral is advisory and bounded independently of the admission timeout.
    const eligible=(w:Waiter)=>flag(w.urgent)||now-w.since>=Math.min(2000,waitMs/2)||!flag(w.defer);
-   const aged=queue.findIndex(w=>eligible(w)&&now-w.since>=1000);
-   let i=aged;
+   let i=queue.findIndex(w=>eligible(w)&&now-w.since>=1000);
    if(i<0)i=queue.findIndex(w=>eligible(w)&&flag(w.urgent));
+   if(i<0&&inTurn){
+    for(let j=0;j<queue.length;j++){
+     const w=queue[j],selected=queue[i];
+     if(eligible(w)&&(!selected||w.order<selected.order||w.order===selected.order&&selected.peer===lastPeer&&w.peer!==lastPeer))i=j;
+    }
+   }
    if(i<0)i=queue.findIndex(w=>eligible(w)&&w.preferred&&w.peer!==lastPeer);
    if(i<0)i=queue.findIndex(w=>eligible(w)&&w.preferred);
    if(i<0)i=queue.findIndex(w=>eligible(w)&&w.peer!==lastPeer);
@@ -30,9 +41,9 @@ export function createStreamServeGate(limit:number, waitMs=3000){
   if(queue.length)timer=setTimeout(pump,Math.max(0,Math.min(100,Math.min(...queue.map(w=>w.deadline))-Date.now())));
  }
  return {
-  acquire(peer:string,current:()=>boolean,preferred=false,urgent:()=>boolean=()=>false,defer:()=>boolean=()=>false,admitted?:()=>void):Promise<(()=>void)|null>{
+  acquire(peer:string,current:()=>boolean,preferred=false,urgent:()=>boolean=()=>false,defer:()=>boolean=()=>false,admitted?:()=>void,order=Infinity):Promise<(()=>void)|null>{
    if(closed||queue.length>=64)return Promise.resolve(null);
-   return new Promise(resolve=>{const now=Date.now();queue.push({peer,current,preferred,urgent,defer,admitted,resolve,since:now,deadline:now+waitMs});pump();});
+   return new Promise(resolve=>{const now=Date.now();queue.push({peer,order:Number.isFinite(order)?order:Infinity,current,preferred,urgent,defer,admitted,resolve,since:now,deadline:now+waitMs});pump();});
   },
   wake:pump,
   close(){closed=true;pump();},

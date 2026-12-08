@@ -196,6 +196,7 @@ const sample = async () => {
     published: hook?.published ?? 0,
     mediaSequence: hook?.mediaSequence ?? 0,
     delivered: hook?.delivered ?? 0,
+    picture: hook?.controller?.picture ?? null,
     uplinkSent: window.__uplink?.sent ?? 0,
     panel: (() => {
       const e = document.getElementById('room-live-player');

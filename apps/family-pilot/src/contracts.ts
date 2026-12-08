@@ -29,14 +29,19 @@ export interface PeerDeliveryObservation {
   remoteVerifiedBytes: number; pathEpoch: number;
 }
 export type LiveControlMessage = {op:'HAVE';track:'muxed';from:number;to:number;infoHash:string}|{op:'DROPPED';track:'muxed';below:number}|{op:'LIVE_HEAD';head:unknown}|{op:'LIVE_WITHDRAW';epochId:string;sequence:number;infoHash:string}|{op:'LIVE_URGENT';epochId:string;sequence:number;infoHash:string};
+export type LiveUploadDemand = {piece():void;end(interrupted:boolean):void};
 export interface PeerOptions {
   selfId: string; roomId: string; iceServers: RTCIceServer[];
-  liveControl?: {maxServing?:number;yieldDuplicateSourceCopies?:boolean;preferredReceiver?:(peerId:string)=>boolean;urgent?:(hash:string,peerId:string)=>boolean;defer?:(hash:string,peerId:string)=>boolean;isStreamHash?:(hash:string)=>boolean;allowed:(peerId:string)=>boolean;onReady:(peerId:string,ready:boolean)=>void;onMessage:(peerId:string,message:LiveControlMessage)=>void};
+  liveControl?: {maxServing?:number;yieldDuplicateSourceCopies?:boolean;
+  /** While the source is short of upload, admit one live transfer at a time. */
+  serialServing?:()=>boolean;preferredReceiver?:(peerId:string)=>boolean;urgent?:(hash:string,peerId:string)=>boolean;defer?:(hash:string,peerId:string)=>boolean;isStreamHash?:(hash:string)=>boolean;allowed:(peerId:string)=>boolean;onReady:(peerId:string,ready:boolean)=>void;onMessage:(peerId:string,message:LiveControlMessage)=>void};
   sharedSender?: SharedSendArbiter;
   /** Locally authenticated live picture identity, independent of this device holding its bytes. */
   isLiveReceiveHash?: (hash:string)=>boolean;
   /** A signed fragment that the local live player needs immediately. */
   isUrgentLiveReceiveHash?: (hash:string)=>boolean;
+  /** Give an existing source-to-relay request for the first playable gap a bounded extra wait. */
+  keepLiveRelayRequest?: (hash:string,peerId:string)=>boolean;
   /** Local-only advisory classification, captured once per accepted serving transfer. */
   preferUploadObject?: (hash:string,peerId:string)=>boolean;
   chatAllowed?: (peerId:string)=>boolean;
@@ -77,6 +82,8 @@ export interface PeerEngine {
   sendLiveUrgent?(peerId:string,epochId:string,descriptor:ObjectDescriptor):boolean;
   /** Reports a complete live upload after the ordered transfer closes. */
   observeLiveUploads?(listener:(peer:string,hash:string,elapsedMs:number)=>void):()=>void;
+  /** Tracks a live media request while queued or serving and its verified piece acknowledgements. */
+  observeLiveUploadDemand?(listener:(peer:string,hash:string)=>LiveUploadDemand|undefined):()=>void;
   livePeers?():string[];
   liveCompact?(peerId:string):boolean;
   handleSignal(peerId: string, data: unknown): Promise<void>;
@@ -127,7 +134,7 @@ export interface PublisherOptions {
   onMediaOrigin?: (bound:'earliest'|'latest')=>void;
 }
 export interface MuxedTimingStatus {state:'inactive'|'finished'|'failed'|'cancelled';detail?:string}
-export interface Publisher {stop(): Promise<void>; muxedTimingSettled?():Promise<MuxedTimingStatus>}
+export interface Publisher {stop(): Promise<void>; muxedTimingSettled?():Promise<MuxedTimingStatus>; setVideoBitrate?(bitsPerSecond:number):boolean}
 export interface PlayoutOptions {
   element: HTMLVideoElement; onState: (state: string, detail?: string) => void;
   onStats?: (stats: Record<string, number | string | boolean>) => void;

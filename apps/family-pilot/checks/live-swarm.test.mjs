@@ -72,6 +72,49 @@ test('in "earliest" order the buffer is filled front to back instead',async()=>{
   assert.deepEqual(w.got.map(g=>g.seq),[1,2,3]);
 });
 
+test('low reserve prefers chronological lookahead without changing opening order or sharer pacing',async()=>{
+  let short=false;
+  const w=world({a:{ms:()=>100},b:{ms:()=>100,has:seq=>seq%3!==0}},{maxRequests:1},{urgent:()=>false,inOrder:()=>short});
+  w.want(1,2,3);await w.run();
+  assert.equal(w.got[0].seq,3,'ordinary opening spreads the rarest fragment');
+  short=true;w.want(6,5,4);await w.run();
+  assert.deepEqual(w.got.slice(3).map(g=>g.seq),[4,5,6]);
+
+  const paced=world({sharer:{ms:()=>100}},{maxRequests:1,askSharerAfterMs:3000},
+    {urgent:()=>false,inOrder:()=>true,rank:()=>1});
+  paced.want(4);await paced.run(0);
+  assert.deepEqual(asked(paced),[],'ordinary recovery lookahead still waits its turn');
+  await paced.run();
+  assert.deepEqual(asked(paced),['sharer:4']);
+});
+
+test('restarting quiet playback requests preserves recent progress and unrelated flights',async()=>{
+  const attempts=[];
+  const w=world({},{maxRequests:3},{
+    urgent:()=>false,holders:f=>[f.id],
+    fetch:(peer,fragment,signal,flowing)=>{
+      const {sequence}=fragment;
+      const retry=attempts.some(attempt=>attempt.sequence===sequence);
+      attempts.push({sequence,signal,flowing});
+      if(retry)return Promise.resolve(peer);
+      return new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(Error('aborted')),{once:true}));
+    }
+  });
+  try{
+    w.want(1,2,3);await w.run(2500);
+    attempts.find(a=>a.sequence===2).flowing();
+    await w.run(3100);
+    assert.equal(w.swarm.restartQuiet(3000,f=>f.sequence<=2),1);
+    assert.equal(w.swarm.restartQuiet(3000,f=>f.sequence<=2),0,'an abort still being settled is counted once');
+    await w.run(3101);
+    assert.deepEqual(w.got.map(x=>x.seq),[1]);
+    assert.equal(w.got[0].began,3100,'the retry has no failure backoff');
+    assert.equal(attempts.find(a=>a.sequence===2).signal.aborted,false);
+    assert.equal(attempts.find(a=>a.sequence===3).signal.aborted,false);
+    assert.equal(w.swarm.stats().failures,0);
+  }finally{w.swarm.close();}
+});
+
 test('what is about to play goes before the rest, to the fastest known holder',async()=>{
   const w=world({fast:{ms:()=>100},slow:{ms:()=>900}},{},{urgent:f=>f.sequence===9});
   w.want(1,2);await w.run();                       // both now have a measured speed
@@ -172,6 +215,94 @@ test('an urgent fragment replaces queued lookahead even when there is only one r
   assert.equal(w.swarm.stats().inFlight,0);
   w.swarm.close();
 });
+
+test('a playable cursor displaces queued lookahead without duplicate requests or sharer delay',async()=>{
+  // A merely preferred, not-yet-flowing lookahead yields to the playable cursor.
+  const w2=world({sharer:{queued:true,ms:seq=>seq===9?Infinity:100}},
+    {maxRequests:1,askSharerAfterMs:20_000},{urgent:()=>false,cursor:f=>f.sequence===1,rank:()=>0,prefer:f=>f.sequence===9});
+  w2.want(9);await w2.run(10);w2.want(1);await w2.run(150);
+  assert.deepEqual(asked(w2),['sharer:9','sharer:1']);
+  assert.equal(w2.got[0].seq,1);assert.equal(w2.swarm.stats().moves,1);assert.equal(w2.swarm.stats().hedges,0);
+  w2.swarm.close();
+});
+
+test('a playable cursor does not displace a granted first-copy transfer',async()=>{
+  const w=world({a:{queued:true,ms:seq=>seq===9?200:100}},
+    {maxRequests:1},{urgent:()=>false,cursor:f=>f.sequence===1,granted:f=>f.sequence===9});
+  w.want(9);await w.run(10);w.want(1);await w.run(150);
+  assert.deepEqual(asked(w),['a:9']);assert.equal(w.swarm.stats().moves,0);
+  await w.run();assert.deepEqual(w.got.map(g=>g.seq),[9,1]);
+});
+
+for(const mode of ['prompt','staggered'])test(`opening gap with a ${mode} turn displaces queued lookahead only when it can start`,async()=>{
+  let relayHasGap=false;
+  const w=world({
+    relay:{queued:true,ms:seq=>seq===9?Infinity:100,has:seq=>seq===9||relayHasGap},
+    host:{ms:()=>100,has:seq=>seq===2}
+  },{maxRequests:1,askSharerAfterMs:3000},{
+    urgent:f=>f.sequence===2,openingCursor:f=>f.sequence===2?mode:undefined,rank:peer=>peer==='host'?1:0
+  });
+  try{
+    w.want(9);await w.run(1);w.want(2);await w.run(10);
+    if(mode==='staggered'){
+      assert.deepEqual(asked(w),['relay:9'],'no early host request or cancellation while waiting');
+      relayHasGap=true;w.swarm.wake();
+    }
+    await w.run(150);
+    assert.deepEqual(asked(w),['relay:9',`${mode==='prompt'?'host':'relay'}:2`]);
+    assert.equal(w.swarm.stats().hedges,0);
+    assert.equal(w.got[0].seq,2);
+  }finally{w.swarm.close();}
+});
+
+test('an opening gap keeps lookahead already delivering verified pieces',async()=>{
+  const w=world({a:{ms:seq=>seq===9?200:100}},{maxRequests:1},
+    {urgent:()=>false,openingCursor:f=>f.sequence===2?'prompt':undefined});
+  w.want(9);await w.run(1);w.want(2);await w.run(350);
+  assert.deepEqual(w.got.map(g=>g.seq),[9,2]);
+  assert.equal(w.swarm.stats().moves,0);
+});
+
+test('an opening cursor already receiving pieces keeps its attempt when a new relay offers',async()=>{
+  let relayOffered=false;
+  const w=world({host:{ms:()=>15_000},relay:{has:()=>relayOffered,ms:()=>100}},{maxRequests:2},
+    {urgent:()=>true,openingCursor:()=> 'prompt',rank:peer=>peer==='host'?1:0});
+  w.want(2);await w.run(3000);
+  relayOffered=true;w.swarm.wake();await w.run();
+  assert.deepEqual(asked(w),['host:2']);
+  assert.equal(w.got[0].ended,15000);
+  assert.equal(w.swarm.stats().hedges,0);
+});
+
+test('a contiguous refill takes occupied queued slots in order without duplicate direct requests',async()=>{
+  const w=world({relay:{queued:true,ms:seq=>seq>=8?Infinity:100},host:{queued:true,ms:seq=>seq>=8?Infinity:300}},
+    {maxRequests:2,requestsPerPeer:1},{urgent:()=>false,cursor:f=>f.sequence===2,
+      refill:f=>f.sequence>=2&&f.sequence<=4,rank:peer=>peer==='host'?1:0});
+  w.want(8,9);await w.run(10);assert.equal(w.log.length,2);
+  w.want(2,3,4,5);await w.run(500);
+  const requested=w.log.filter(([, ,seq])=>seq>=2&&seq<=4);
+  assert.deepEqual(requested.map(x=>x[2]),[2,3,4]);
+  assert.equal(requested[0][1],'relay','healthy relay remains preferred');
+  assert.equal(new Set(requested.map(x=>x[2])).size,3,'no duplicate refill copies');
+  assert.equal(w.swarm.stats().hedges,0);w.swarm.close();
+});
+
+for(const kind of ['flowing','granted'])test(`protected refill retains an already ${kind} transfer`,async()=>{
+  const w=world({relay:{queued:kind==='granted',ms:seq=>seq===9?200:100}},
+    {maxRequests:1},{urgent:()=>false,refill:f=>f.sequence===2,granted:f=>kind==='granted'&&f.sequence===9});
+  w.want(9);await w.run(10);w.want(2);await w.run(150);
+  assert.deepEqual(asked(w),['relay:9']);assert.equal(w.swarm.stats().moves,0);
+  await w.run();assert.deepEqual(w.got.map(x=>x.seq),[9,2]);
+});
+
+test('a playable cursor does not interrupt a flowing lookahead or hedge on a second holder',async()=>{
+  const w=world({a:{ms:seq=>seq===9?300:100},b:{ms:()=>100}},
+    {maxRequests:1},{urgent:()=>false,cursor:f=>f.sequence===1,rank:peer=>peer==='a'?0:1});
+  w.want(9);await w.run(10);w.want(1);await w.run();
+  assert.deepEqual(w.got.map(x=>x.seq),[9,1]);assert.equal(w.swarm.stats().moves,0);assert.equal(w.swarm.stats().hedges,0);
+  assert.equal(w.log.filter(x=>x[2]===1).length,1);
+});
+
 
 test('a single stalled urgent transfer can move to an available alternate at the request limit',async()=>{
   let available=false;

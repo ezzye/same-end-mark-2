@@ -8,7 +8,7 @@ export type LiveSwarmOptions<T>={
   settings:Pick<SwarmSettings,'urgentFragments'|'requestsPerPeer'|'maxRequests'|'hedgeFirstMs'|'hedgeMinMs'|'retryMs'|'askSharerAfterMs'|'fillOrder'|'moveAfterMs'>;
   /** Peers known to hold this fragment and willing to serve it, right now. */
   holders:(fragment:LiveFragment)=>readonly string[];
-  /** Call `flowing` once the first bytes arrive: until then the request may only be waiting in that person's queue. */
+  /** Call `flowing` whenever new bytes arrive. Until the first call, the request may only be queued. */
   fetch:(peer:string,fragment:LiveFragment,signal:AbortSignal,flowing:()=>void)=>Promise<T>;
   deliver:(fragment:LiveFragment,value:T,peer:string,began:number,ended:number)=>void;
   /** New wire bytes in the completed attempt, excluding any locally reverified pieces. */
@@ -19,6 +19,17 @@ export type LiveSwarmOptions<T>={
    * different order and has something to give each other.
    */
   urgent?:(fragment:LiveFragment)=>boolean;
+  /** First playable gap while opening or recovering: prefer it without duplicate urgent hedges. */
+  cursor?:(fragment:LiveFragment)=>boolean;
+  /** The opening gap gets cursor priority. Only the selected relay skips the sharer turn. */
+  openingCursor?:(fragment:LiveFragment)=>'prompt'|'staggered'|undefined;
+  /**
+   * Prefer the earliest missing lookahead when a viewer who has played has little in reserve.
+   * Urgency, first-copy reservations, and each viewer's turn with the sharer still apply.
+   */
+  inOrder?:()=>boolean;
+  /** Bounded contiguous work needed to refill a previously playing viewer. */
+  refill?:(fragment:LiveFragment)=>boolean;
   /** Fill a selected contiguous section before unrelated lookahead, without bypassing the sharer's pacing. */
   prefer?:(fragment:LiveFragment)=>boolean;
   /** The sharer has kept this fragment for this viewer: take it without waiting for a turn, so it can be passed on. */
@@ -37,6 +48,8 @@ export type LiveSwarm={
   want(fragment:LiveFragment):void;
   /** Stop caring about fragments before this one: they have played, or the viewer skipped ahead. */
   dropBelow(sequence:number,keepInit?:boolean):void;
+  /** Withdraw selected requests that have seen no new bytes for `quietMs` so they can be asked again. */
+  restartQuiet(quietMs:number,needed:(fragment:LiveFragment)=>boolean):number;
   /** An in-flight request from a currently eligible supplier, preferring one already receiving pieces. */
   activeSupplier(id:string,eligible:readonly string[]):string|undefined;
   /** Keep at most one running attempt for the selected fragment. */
@@ -47,7 +60,9 @@ export type LiveSwarm={
   stats():LiveSwarmStats;
 };
 
-type Attempt={peer:string;fragment:LiveFragment;began:number;controller:AbortController;flowing:boolean};
+type Attempt={peer:string;fragment:LiveFragment;began:number;controller:AbortController;flowing:boolean;
+  /** When bytes last arrived, or when the request began. */
+  heardAt:number};
 const median=(values:number[])=>[...values].sort((a,b)=>a-b)[values.length>>1];
 
 /**
@@ -100,12 +115,13 @@ export function createLiveSwarm<T>(o:LiveSwarmOptions<T>):LiveSwarm{
     if(left>0)load.set(attempt.peer,left);else load.delete(attempt.peer);
   }
   function start(peer:string,fragment:LiveFragment){
-    const attempt:Attempt={peer,fragment,began:now(),controller:new AbortController(),flowing:false};
+    const began=now();
+    const attempt:Attempt={peer,fragment,began,controller:new AbortController(),flowing:false,heardAt:began};
     const flight=flights.get(fragment.id)??new Set<Attempt>();
     flight.add(attempt);flights.set(fragment.id,flight);
     load.set(peer,busy(peer)+1);requests++;
     const signal=attempt.controller.signal;
-    void Promise.resolve().then(()=>o.fetch(peer,fragment,signal,()=>{attempt.flowing=true;})).then(value=>{
+    void Promise.resolve().then(()=>o.fetch(peer,fragment,signal,()=>{attempt.flowing=true;attempt.heardAt=now();})).then(value=>{
       settle(attempt);
       if(closed||signal.aborted||!wanted.has(fragment.id))return;
       const ended=now();
@@ -142,11 +158,13 @@ export function createLiveSwarm<T>(o:LiveSwarmOptions<T>):LiveSwarm{
     const t=now();
     for(const [pairing,at] of retryAt)if(at<=t)retryAt.delete(pairing);
     const inOrder=[...wanted.values()].sort((a,b)=>a.sequence-b.sequence);
-    const urgent=o.urgent?inOrder.filter(o.urgent).slice(0,settings.urgentFragments):inOrder.slice(0,settings.urgentFragments);
+    const opening=new Map(inOrder.map(fragment=>[fragment.id,o.openingCursor?.(fragment)] as const));
+    const urgent=(o.urgent?inOrder.filter(o.urgent):inOrder).filter(fragment=>!opening.get(fragment.id)).slice(0,settings.urgentFragments);
     const holders=new Map(inOrder.map(fragment=>[fragment.id,o.holders(fragment)] as const));
     const rest=inOrder.filter(fragment=>!urgent.includes(fragment));
-    const priority=(fragment:LiveFragment)=>urgent.includes(fragment)?0:o.prefer?.(fragment)||o.granted?.(fragment)?1:2;
-    rest.sort((a,b)=>priority(a)-priority(b)||(priority(a)===1||settings.fillOrder==='earliest'
+    const priority=(fragment:LiveFragment)=>urgent.includes(fragment)?0:opening.get(fragment.id)||o.cursor?.(fragment)||o.refill?.(fragment)?1:o.prefer?.(fragment)||o.granted?.(fragment)?2:3;
+    const earliest=settings.fillOrder==='earliest'||o.inOrder?.()===true;
+    rest.sort((a,b)=>priority(a)-priority(b)||(priority(a)<3||earliest
       ?a.sequence-b.sequence
       :holders.get(a.id)!.length-holders.get(b.id)!.length||shuffled(a.sequence)-shuffled(b.sequence)));
     let active=0,wakeIn=Infinity;
@@ -163,12 +181,13 @@ export function createLiveSwarm<T>(o:LiveSwarmOptions<T>):LiveSwarm{
       retryAt.set(key(attempt.peer,attempt.fragment),t+settings.retryMs);
       moves++;
     };
-    function makeRoom(fragment:LiveFragment){
+    function makeRoom(fragment:LiveFragment,canStart:(peer:string)=>boolean){
       if(active>limit)return false; // A reduced limit already needs existing attempts to settle.
       const attempts=[...flights.values()].flatMap(group=>[...group]);
       if(attempts.some(attempt=>attempt.controller.signal.aborted))return false;
-      const candidates=holders.get(fragment.id)!.filter(peer=>!retryAt.has(key(peer,fragment)));
+      const candidates=holders.get(fragment.id)!.filter(peer=>!retryAt.has(key(peer,fragment))&&canStart(peer));
       const replace=attempts.find(attempt=>!attempt.flowing&&priority(attempt.fragment)>priority(fragment)&&
+        !(priority(fragment)===1&&o.granted?.(attempt.fragment))&&
         candidates.some(peer=>busy(peer)-Number(peer===attempt.peer)<settings.requestsPerPeer));
       if(!replace)return false;
       release(replace);
@@ -176,19 +195,24 @@ export function createLiveSwarm<T>(o:LiveSwarmOptions<T>):LiveSwarm{
     }
     for(const fragment of [...urgent,...rest]){
       const flight=flights.get(fragment.id),isUrgent=urgent.includes(fragment);
-      if(active>=limit&&priority(fragment)===2)break;
+      if(active>=limit&&priority(fragment)===3)break;
+      const openingTurn=opening.get(fragment.id);
+      const turn=wantedAt.get(fragment.id)!+settings.askSharerAfterMs*shuffled(fragment.sequence)/0x100000000-t;
+      const canStart=(peer:string)=>{
+        if(openingTurn!=='staggered'||rank(peer)<=0||turn<=0||o.granted?.(fragment))return true;
+        wakeIn=Math.min(wakeIn,turn);return false;
+      };
       if(!flight?.size){
-        const candidates=free(fragment);
+        const candidates=free(fragment).filter(canStart);
         if(active>=limit||!candidates.length){
           // A queued lookahead must not starve the fragment or section needed to resume.
           // Wait for the aborted request to release its slot before issuing a replacement.
-          if(priority(fragment)<2&&makeRoom(fragment))return;
+          if(priority(fragment)<3&&makeRoom(fragment,canStart))return;
           continue;
         }
         // When only the sharer has a fragment, viewers take turns to ask: whoever asks first can pass it on,
         // and the sharer sends it once instead of once per viewer. What is about to play does not wait.
-        if(!isUrgent&&!o.granted?.(fragment)&&candidates.every(peer=>rank(peer)>0)){
-          const turn=wantedAt.get(fragment.id)!+settings.askSharerAfterMs*shuffled(fragment.sequence)/0x100000000-t;
+        if(!isUrgent&&openingTurn!=='prompt'&&!o.cursor?.(fragment)&&!o.granted?.(fragment)&&candidates.every(peer=>rank(peer)>0)){
           if(turn>0){wakeIn=Math.min(wakeIn,turn);continue;}
         }
         const peer=choose(candidates,fragment,isUrgent);
@@ -198,19 +222,20 @@ export function createLiveSwarm<T>(o:LiveSwarmOptions<T>):LiveSwarm{
       }
       if(flight.size!==1)continue;
       const first=flight.values().next().value!;
+      if(openingTurn&&first.flowing)continue;
       // Still waiting in one person's queue when someone else who holds it is free: go to them instead.
       if(!first.flowing){
         const waited=t-first.began-settings.moveAfterMs;
         if(waited<0)wakeIn=Math.min(wakeIn,-waited);
         else{
-          const idle=free(fragment,first.peer).filter(peer=>!busy(peer));
+          const idle=free(fragment,first.peer).filter(peer=>!busy(peer)&&canStart(peer));
           if(idle.length&&!first.controller.signal.aborted){release(first);return;}
         }
       }
       if(active>=limit)continue;
       const due=first.began+patience(first.peer,fragment,isUrgent)-t;
       if(due>0){wakeIn=Math.min(wakeIn,due);continue;}
-      const candidates=free(fragment,first.peer);
+      const candidates=free(fragment,first.peer).filter(canStart);
       if(!candidates.length)continue;
       // What is about to play is asked for twice and the first copy wins. Anything else is moved instead:
       // the stuck request is withdrawn, so no one sends the same fragment here twice.
@@ -244,6 +269,15 @@ export function createLiveSwarm<T>(o:LiveSwarmOptions<T>):LiveSwarm{
         for(const attempt of [...(flights.get(id)??[])])attempt.controller.abort();
       }
       wake();
+    },
+    restartQuiet(quietMs,needed){
+      const t=now();let restarted=0;
+      for(const flight of flights.values())for(const attempt of flight){
+        if(attempt.controller.signal.aborted||t-attempt.heardAt<quietMs||!needed(attempt.fragment))continue;
+        attempt.controller.abort();retryAt.delete(key(attempt.peer,attempt.fragment));restarted++;moves++;
+      }
+      if(restarted)wake();
+      return restarted;
     },
     activeSupplier(id,eligible){return activeAttempt(id,peer=>eligible.includes(peer))?.peer;},
     focus(id,peer){

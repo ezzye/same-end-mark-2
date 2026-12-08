@@ -1,13 +1,17 @@
 import {createPlayout} from './playout';
+import {createOpeningReserve} from './opening-reserve';
 import {createDelayLadder,createStepAdvisor,nextStep} from './delay-ladder';
 import {createDeliveryMeter,streamButton} from './stream-readiness';
 import type {DeviceClass,StreamingConfig} from './streaming-config';
 import type {ObjectDescriptor,Playout} from './contracts';
 import {createChoiceMemory,createStreamBreak,type BreakChoice,type BreakMode} from './stream-break';
 type PictureWaitReason='gap'|'refilling'|null;
-export type StreamViewerSnapshot={available:boolean;bufferedSeconds:number;bufferTargetSeconds:number;delaySeconds:number;rung:number;suppliers:number;state:string;pausedByUser:boolean;playing:boolean;hasPlaybackReserve:boolean;muted:boolean;networkPaused:boolean;qualityAdvice:'hold'|'lower-quality';stalled:boolean;failed:boolean;
+type TransferTiming={beganMs:number;endedMs:number;remote?:boolean};
+type RefillReceipt={sequence:number;mediaStartMs:number;durationMs:number;beganMs:number;endedMs:number};
+const FAST_REFILL_MARGIN=1.25;
+export type StreamViewerSnapshot={available:boolean;bufferedSeconds:number;bufferTargetSeconds:number;delaySeconds:number;rung:number;suppliers:number;state:string;pausedByUser:boolean;playing:boolean;presentedFrames:number;presentedPlayback:boolean;hasPlaybackReserve:boolean;muted:boolean;networkPaused:boolean;qualityAdvice:'hold'|'lower-quality';stalled:boolean;failed:boolean;
  /** What the viewer is doing instead of watching, if anything, and whether the page is out of sight (stream-break.ts). */
- breakMode:BreakMode;breakSoundChosen:boolean;away:boolean;stalls:number;surpriseStops:number;warning:boolean};
+ startupReason:'ordinary'|'reserve'|null;startupReserveStarts:number;startupPlayableSeconds:number|null;breakMode:BreakMode;breakSoundChosen:boolean;away:boolean;stalls:number;surpriseStops:number;warning:boolean};
 /** Feed only verified, ordered objects from one signed source epoch. Sound is muted by default. */
 export function createStreamViewer(o:{element:HTMLVideoElement;config:StreamingConfig;device:DeviceClass;bitsPerSecond:number;onChange?:(state:StreamViewerSnapshot)=>void;onSoundChange?:(unmuted:boolean)=>void;initialPaused?:boolean;playoutFactory?:typeof createPlayout;now?:()=>number;
  /** Explicit controls selected by this guest for this room, shared across source replacements. */
@@ -31,7 +35,11 @@ export function createStreamViewer(o:{element:HTMLVideoElement;config:StreamingC
  let available=false,suppliers=0,pausedByUser=o.guestIntent?.paused??!!o.initialPaused,closed=false,playing=false,blocked=false,buffering=false,climbed=false,caughtUp=false,soundActive=false,networkPaused=false,failure='',qualityAdvice:'hold'|'lower-quality'='hold',steadySince:number|undefined;
  let waitingForPicture:PictureWaitReason=null,refilling=false;
  const startupBuffer=o.config.delayLadderSeconds[o.config.devices[o.device].startRung-1]*o.config.ready.bufferFraction;
- let presentedFrames=0,lastPresented=-Infinity;
+ const opening=createOpeningReserve(o.config.fragmentSeconds);
+ type StartReason='ordinary'|'reserve';
+ let startupReason:StartReason|null=null, startupPlayableSeconds:number|null=null;
+ let requestedStart:{reason:StartReason;seconds:number}|null=null;
+ let presentedFrames=0,lastPresented=-Infinity,presentedPlayback=false;
  const memory=createChoiceMemory({read:()=>o.storage?.read()??null,write:value=>o.storage?.write(value),after:o.config.break.rememberAfter});
  const brk=createStreamBreak({config:o.config,now,offers:!!card&&!!backButton,remembered:memory.remembered,remember:memory.remember});
  const activePlayback=()=>{
@@ -46,19 +54,43 @@ export function createStreamViewer(o:{element:HTMLVideoElement;config:StreamingC
  // encoder often stays under, and a viewer keeping up with the real picture is not a slow one.
  const sizes:number[]=[];
  const streamBits=()=>sizes.length<3?o.bitsPerSecond:sizes.reduce((a,b)=>a+b,0)*8/(sizes.length*o.config.fragmentSeconds);
+ let stalledAt:number|undefined;
+ let refillReceipts:RefillReceipt[]=[];
+ function clearFastRefill(){stalledAt=undefined;refillReceipts=[];}
+ function recordRefill(d:ObjectDescriptor,transfer?:TransferTiming){
+  if(stalledAt===undefined)return;
+  if(!transfer?.remote||!Number.isFinite(transfer.beganMs)||!Number.isFinite(transfer.endedMs)||
+     transfer.beganMs<stalledAt||transfer.endedMs<=transfer.beganMs||transfer.endedMs>now()){
+   refillReceipts=[];return;
+  }
+  const previous=refillReceipts.at(-1);
+  if(!previous||d.sequence!==previous.sequence+1||Math.abs(d.mediaStartMs-previous.mediaStartMs-previous.durationMs)>100)refillReceipts=[];
+  refillReceipts.push({sequence:d.sequence,mediaStartMs:d.mediaStartMs,durationMs:d.durationMs,beganMs:transfer.beganMs,endedMs:transfer.endedMs});
+  if(refillReceipts.length>2)refillReceipts.shift();
+ }
+ function arrivingFast(){
+  const [first,second]=refillReceipts,view=brk.view();
+  if(!first||!second||pausedByUser||networkPaused||refilling||pageHidden()||view.away||view.holdPicture)return false;
+  const receivedAt=Math.max(first.endedMs,second.endedMs);
+  if(now()-receivedAt>o.config.fragmentSeconds*1000)return false;
+  // Measure two adjacent, freshly received fragments in wall time, including
+  // the gaps between their transfers and any time spent waiting for a supplier.
+  const wireMs=receivedAt-Math.min(first.beganMs,second.beganMs);
+  return wireMs*FAST_REFILL_MARGIN<=first.durationMs+second.durationMs;
+ }
  let playout:Playout;
  const buffered=()=>Math.max(0,Number(playout?.stats().bufferedSeconds)||0);
- const bufferTarget=()=>{
+ const bufferTarget=(allowFastRefill=true)=>{
   const target=ladder.delaySeconds()*o.config.ready.bufferFraction;
   // A stall can move the target further behind live. Refill enough to resume
   // without waiting to accumulate that entire delay at the stopped playhead.
-  if(buffering)return Math.min(target,3*o.config.fragmentSeconds);
+  if(buffering)return Math.min(target,(allowFastRefill&&arrivingFast()?2:3)*o.config.fragmentSeconds);
   // The room already selected a verified replacement for a missing segment.
   // Rejoin at the smallest configured delay rather than filling the whole startup buffer again.
   return refilling?o.config.delayLadderSeconds[0]*o.config.ready.bufferFraction:target;
  };
- const ready=(seconds=buffered())=>{
-  const target=bufferTarget();
+ const ordinaryReady=(seconds:number,allowFastRefill=true)=>{
+  const target=bufferTarget(allowFastRefill);
   // Audio and video sample boundaries rarely produce the exact nominal
   // fragment duration in MSE, even when every expected fragment is present.
   const timingAllowance=Math.min(0.05,target*0.01);
@@ -66,27 +98,44 @@ export function createStreamViewer(o:{element:HTMLVideoElement;config:StreamingC
    delaySeconds:target/o.config.ready.bufferFraction,deliveryBitsPerSecond:meter.bitsPerSecond(),
    streamBitsPerSecond:streamBits(),caughtUp,recovering:buffering||refilling});
  };
+ function observingOpening(){
+  return !startupReason&&available&&!closed&&!failure&&!pausedByUser&&!networkPaused&&!blocked&&!refilling&&!buffering&&
+   o.element.paused&&!o.element.ended&&!o.element.seeking&&!pageHidden()&&brk.view().mode==='picture'&&!brk.view().away;
+ }
+ function observeOpening(){
+  if(startupReason)return;
+  if(observingOpening())opening.observe(now(),o.element.currentTime,buffered());
+  else opening.reset();
+ }
+ function reserveAllowsStart(seconds:number){
+  return observingOpening()&&opening.eligible(now(),seconds,Math.max(startupBuffer,bufferTarget()));
+ }
+ function ready(seconds=buffered()){
+  const normal=ordinaryReady(seconds);
+  return normal.state==='slow'&&reserveAllowsStart(seconds)?{...normal,state:'ready' as const,label:'Play stream'}:normal;
+ }
  function laterReadyRange(){
   const ranges=o.element.buffered;
   for(let index=ranges.length-1;index>=0;index--){
    const start=ranges.start(index);
    if(start<=o.element.currentTime)break;
    const target=start+0.001;
-   if(ready(ranges.end(index)-target).state==='ready')return target;
+   if(ordinaryReady(ranges.end(index)-target,false).state==='ready')return target;
   }
   return undefined;
  }
  const snapshot=():StreamViewerSnapshot=>{
   const seconds=buffered(),view=brk.view();
   return {available,bufferedSeconds:seconds,bufferTargetSeconds:bufferTarget(),delaySeconds:ladder.delaySeconds(),rung:ladder.rung(),suppliers,state:ready(seconds).state,
-   pausedByUser,playing:available&&!o.element.paused&&!buffering,hasPlaybackReserve:activePlayback()&&seconds>=startupBuffer&&now()-lastPresented<=o.config.fragmentSeconds*1000,
+   startupReason,startupPlayableSeconds,startupReserveStarts:startupReason==='reserve'?1:0,pausedByUser,playing:available&&!o.element.paused&&!buffering,presentedFrames,presentedPlayback,hasPlaybackReserve:activePlayback()&&seconds>=startupBuffer&&now()-lastPresented<=o.config.fragmentSeconds*1000,
    muted:o.element.muted,networkPaused,qualityAdvice,stalled:buffering,failed:!!failure,
    breakMode:view.mode,breakSoundChosen:view.soundChosen,away:view.away,stalls:brk.counts().stalls,surpriseStops:brk.counts().surprises,warning:!!view.warning};
  };
  function syncSound(){const next=!closed&&!failure&&!buffering&&!networkPaused&&!pausedByUser&&!brk.view().holdPicture&&!o.element.paused&&!o.element.muted;if(next!==soundActive){soundActive=next;o.onSoundChange?.(next)}}
- const toLive=()=>{ladder.goLive();const ranges=o.element.buffered;if(ranges.length){const i=ranges.length-1;const target=Math.max(ranges.start(i),ranges.end(i)-ladder.delaySeconds());if(target>o.element.currentTime)o.element.currentTime=target;}buffering=false;climbed=false;};
+ const toLive=()=>{clearFastRefill();ladder.goLive();const ranges=o.element.buffered;if(ranges.length){const i=ranges.length-1;const target=Math.max(ranges.start(i),ranges.end(i)-ladder.delaySeconds());if(target>o.element.currentTime)o.element.currentTime=target;}buffering=false;climbed=false;};
  /** Coming back from sound or words: the room has moved on, so rejoin it where it is now. */
  function returned(chosen:boolean){
+  clearFastRefill();
   const posts=o.postCount?Math.max(0,o.postCount()-postsAtBreak):0;
   arrived=posts?`${posts} new ${posts===1?'post':'posts'} while you were away from the picture.`:'';arrivedUntil=now()+15_000;
   // They were told the picture was ready on the terms of a restart, so it restarts on those terms.
@@ -108,6 +157,7 @@ export function createStreamViewer(o:{element:HTMLVideoElement;config:StreamingC
    bufferedSeconds:buffered(),waitSeconds:Math.max(0,bufferTarget()-buffered())/inflow,ready:!networkPaused&&(ready().state==='ready'||laterReadyRange()!==undefined),hidden:pageHidden()});
   const view=brk.view();
   if(view.away){
+   clearFastRefill();
    steadySince=undefined;
    if(!o.element.paused)playout.pause();
   }
@@ -116,6 +166,7 @@ export function createStreamViewer(o:{element:HTMLVideoElement;config:StreamingC
   const before=breakMode;
   breakMode=view.mode;
   if(view.mode==='sound'||view.mode==='words'){
+   clearFastRefill();
    if(before!=='sound'&&before!=='words')postsAtBreak=o.postCount?.()??0;
    steadySince=undefined;
    if(!o.element.paused)playout.pause();
@@ -127,11 +178,12 @@ export function createStreamViewer(o:{element:HTMLVideoElement;config:StreamingC
   const view=brk.view();
   if(view.mode===breakMode){render();return;}
   breakMode=view.mode;
-  if(view.holdPicture){postsAtBreak=o.postCount?.()??0;steadySince=undefined;if(!o.element.paused)playout.pause();}
+  if(view.holdPicture){clearFastRefill();postsAtBreak=o.postCount?.()??0;steadySince=undefined;if(!o.element.paused)playout.pause();}
   o.onBreakChange?.(view.mode,true);render();void maybePlay();
  }
  function render(){
   if(closed)return;
+  observeOpening();
   if(!activePlayback())lastPresented=-Infinity;
   const state=ready(),seconds=Math.floor(buffered());panel.hidden=!available;
   const view=brk.view(),aside=!failure&&!pausedByUser&&(view.holdPicture||!!view.card);
@@ -164,19 +216,32 @@ export function createStreamViewer(o:{element:HTMLVideoElement;config:StreamingC
  }
  async function maybePlay(){
   if(closed||failure||!available||pausedByUser||networkPaused||blocked||playing||!o.element.paused||o.element.seeking||brk.view().holdPicture)return;
-  const state=ready().state;
+  observeOpening();
+  const seconds=buffered(),state=ordinaryReady(seconds).state;
   if(state==='filling'){
    // Later contiguous media can be ready across a gap in the current range.
    const target=laterReadyRange();if(target!==undefined)o.element.currentTime=target;
    return;
   }
-  if(state!=='ready')return;
-  playing=true;try{await playout.play();buffering=false;climbed=false}catch{blocked=true}finally{playing=false;render()}
+  const reason:StartReason=state==='ready'?'ordinary':'reserve';
+  if(reason==='reserve'&&(state!=='slow'||!reserveAllowsStart(seconds)))return;
+  if(!startupReason)requestedStart={reason,seconds};
+  playing=true;try{await playout.play();buffering=false;climbed=false}catch{blocked=true;requestedStart=null}finally{playing=false;render()}
  }
  playout=(o.playoutFactory??createPlayout)({element:o.element,maxForwardSeconds:o.config.delayLadderSeconds[ladder.topRung()-1]+o.config.fragmentSeconds*2,onState:(state)=>{
   if(closed)return;
-  if(state==='buffering'&&!buffering&&!pausedByUser){buffering=true;steadySince=undefined;const speed=caughtUp?streamBits():meter.bitsPerSecond();const step=nextStep({state:'stalled',deliveryBitsPerSecond:speed,streamBitsPerSecond:streamBits(),rung:ladder.rung(),topRung:ladder.topRung()});climbed=(step==='raise-delay'||step==='lower-quality'&&o.config.climb.whenSlow)&&ladder.stall();playout.pause();}
+  if(state==='buffering'&&!buffering&&!pausedByUser){
+   clearFastRefill();
+   if(presentedPlayback&&!networkPaused&&!refilling&&!pageHidden()&&!brk.view().holdPicture)stalledAt=now();
+   buffering=true;steadySince=undefined;const speed=caughtUp?streamBits():meter.bitsPerSecond();const step=nextStep({state:'stalled',deliveryBitsPerSecond:speed,streamBitsPerSecond:streamBits(),rung:ladder.rung(),topRung:ladder.topRung()});climbed=(step==='raise-delay'||step==='lower-quality'&&o.config.climb.whenSlow)&&ladder.stall();playout.pause();
+  }
   if(state==='playing'){
+   clearFastRefill();
+   if(!startupReason){
+    startupReason=requestedStart?.reason??'ordinary';
+    startupPlayableSeconds=requestedStart?.seconds??buffered();
+   }
+   requestedStart=null;opening.reset();
    if(refilling)waitingForPicture=null;
    buffering=false;climbed=false;refilling=false;steadySince=now();
   }
@@ -186,11 +251,11 @@ export function createStreamViewer(o:{element:HTMLVideoElement;config:StreamingC
   step();render();
  },onStats:stats=>{
   const frames=Number(stats.presentedFrames);
-  if(frames>presentedFrames){presentedFrames=frames;if(activePlayback())lastPresented=now();}
+  if(frames>presentedFrames){presentedFrames=frames;if(activePlayback()){lastPresented=now();presentedPlayback=true;}}
   step();render();void maybePlay();
  }});
  playButton.onclick=()=>{if(o.guestIntent)o.guestIntent.paused=false;pausedByUser=false;blocked=false;render();void maybePlay()};
- pauseButton.onclick=()=>{if(o.guestIntent)o.guestIntent.paused=true;pausedByUser=true;buffering=false;clearBreak();playout.pause();render()};
+ pauseButton.onclick=()=>{if(o.guestIntent)o.guestIntent.paused=true;pausedByUser=true;buffering=false;clearFastRefill();clearBreak();playout.pause();render()};
  soundButton.onclick=()=>{o.element.muted=!o.element.muted;if(o.guestIntent)o.guestIntent.muted=o.element.muted;render()};
  liveButton.onclick=()=>{toLive();render();void maybePlay()};
  for(const choice of ['sound','words','wait'] as const){const button=choiceButtons[choice];if(button)button.onclick=()=>choose(choice);}
@@ -213,25 +278,32 @@ export function createStreamViewer(o:{element:HTMLVideoElement;config:StreamingC
  render();
  return {
   tick,
-  async append(descriptor:ObjectDescriptor,bytes:Uint8Array,transfer?:{beganMs:number;endedMs:number}){if(closed)throw Error('Stream viewer closed');await playout.append(descriptor,bytes);if(descriptor?.kind==='media'){sizes.push(bytes.length);if(sizes.length>15)sizes.shift()}if(transfer)meter.add(transfer.beganMs,transfer.endedMs,bytes.length);render();void maybePlay()},
+  async append(descriptor:ObjectDescriptor,bytes:Uint8Array,transfer?:TransferTiming){
+   if(closed)throw Error('Stream viewer closed');
+   if(descriptor?.kind==='init'){opening.reset();clearFastRefill();}
+   await playout.append(descriptor,bytes);
+   if(descriptor?.kind==='media'){sizes.push(bytes.length);if(sizes.length>15)sizes.shift();recordRefill(descriptor,transfer);}
+   if(transfer)meter.add(transfer.beganMs,transfer.endedMs,bytes.length);
+   render();void maybePlay();
+  },
   setStreamAvailable(value:boolean){available=value;render();void maybePlay()},
-  setNetworkPaused(value:boolean){if(networkPaused===value)return;networkPaused=value;if(value){steadySince=undefined;playout.pause()}render();if(!value)void maybePlay()},
+  setNetworkPaused(value:boolean){if(networkPaused===value)return;networkPaused=value;if(value){clearFastRefill();steadySince=undefined;playout.pause()}render();if(!value)void maybePlay()},
   setSuppliers(value:number){suppliers=Math.max(0,Math.floor(value));render()},
   setCaughtUp(value:boolean){caughtUp=value;render();void maybePlay()},
   setWaitingForPicture(reason:PictureWaitReason){
    if(waitingForPicture===reason)return;
    waitingForPicture=reason;
-   if(reason==='refilling')refilling=true;
+   if(reason==='refilling'){clearFastRefill();refilling=true;}
    render();void maybePlay();
   },
   snapshot,
   mute(){o.element.muted=true;render()},
   fail(detail?:string){clearBreak();failure=detail||'Picture unavailable on this device. Sound and posts can continue.';buffering=false;o.element.muted=true;playout.pause();render()},
   play(){pausedByUser=false;blocked=false;render();return maybePlay()},
-  pause(){pausedByUser=true;clearBreak();playout.pause();render()},
+  pause(){pausedByUser=true;clearFastRefill();clearBreak();playout.pause();render()},
   goLive(){liveButton.click()},
   restoreBreak(mode:'sound'|'words',chosen:boolean){
-   brk.restore(mode,chosen);breakMode=mode;buffering=true;
+   clearFastRefill();brk.restore(mode,chosen);breakMode=mode;buffering=true;
    postsAtBreak=o.postCount?.()??0;o.onBreakChange?.(mode,brk.view().soundChosen);render();
   },
   /** Take one of the choices offered when the picture runs short, as the buttons do. */

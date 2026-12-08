@@ -1,5 +1,6 @@
 /** Assemble one bounded object while limiting outstanding BEP 3 piece requests. */
 export type PreservePieces=(save:(index:number,bytes:Uint8Array)=>void)=>void;
+export const MAX_PIECE_WINDOW=4;
 
 export async function fetchPieceWindow(
   length: number,
@@ -11,7 +12,7 @@ export async function fetchPieceWindow(
   initial?: ReadonlyMap<number,Uint8Array>,
   beforeBatch?: (preserve:PreservePieces,inflight:number)=>boolean|void,
 ): Promise<Uint8Array> {
-  if(!Number.isSafeInteger(length)||length<1||!Number.isSafeInteger(pieceSize)||pieceSize<1||!Number.isInteger(window)||window<1||window>4)throw Error('invalid piece window');
+  if(!Number.isSafeInteger(length)||length<1||!Number.isSafeInteger(pieceSize)||pieceSize<1||!Number.isInteger(window)||window<1||window>MAX_PIECE_WINDOW)throw Error('invalid piece window');
   const bytes=new Uint8Array(length), count=Math.ceil(length/pieceSize);
   let next=0,inflight=0,completed=0,active=true,failed:Error|undefined;
   const seeded=new Set<number>();
