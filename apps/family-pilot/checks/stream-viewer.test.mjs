@@ -44,13 +44,59 @@ test('two fresh adjacent wire receipts allow resume once four playable seconds a
  }finally{await f.viewer.close();}
 });
 
-for(const scenario of ['before stall','cache hit','separate bursts','timeline gap','stale receipts','no presented picture']){
+test('a kept fragment plus a fast new successor resumes at four seconds after a long outage',async()=>{
+ let clock=10000;const f=fixture({now:()=>clock});const bytes=new Uint8Array(87000);
+ try{
+  await beginRefill(f);
+  f.nodes.get('room-live-sound').click();
+  clock=25100;f.buffer(2);
+  await f.viewer.append(refillFragment(13),bytes,{beganMs:5650,endedMs:25000,remote:true});
+  assert.equal(f.plays(),1,'the original may have waited through the outage');
+  clock=25800;f.buffer(4);
+  await f.viewer.append(refillFragment(14),bytes,{beganMs:25050,endedMs:25750,remote:true});
+  assert.equal(f.plays(),2);
+  assert.equal(f.element.muted,false);
+
+  f.options.onStats({presentedFrames:2});
+  clock=29800;f.buffer(0);f.options.onState('buffering');
+  clock=31000;f.buffer(2);
+  await f.viewer.append(refillFragment(15),bytes,{beganMs:29100,endedMs:31000,remote:true});
+  clock=31700;f.buffer(4);
+  await f.viewer.append(refillFragment(16),bytes,{beganMs:31100,endedMs:31700,remote:true});
+  assert.equal(f.viewer.snapshot().bufferTargetSeconds,6,'a quick second stall uses the ordinary reserve');
+  assert.equal(f.plays(),2);
+  f.buffer(6);await Promise.resolve();assert.equal(f.plays(),3);
+ }finally{await f.viewer.close();}
+});
+
+for(const [scenario,beganMs,endedMs] of [
+ ['two carried completions',9500,11100],
+ ['a successor requested before the carried fragment finished',10500,11600],
+ ['a slow new successor',11100,13000],
+ ['a long gap before a fast successor',12900,13200],
+]){
+ test(`a kept fragment keeps the ordinary refill reserve with ${scenario}`,async()=>{
+  let clock=10000;const f=fixture({now:()=>clock});const bytes=new Uint8Array(87000);
+  try{
+   await beginRefill(f);
+   clock=11000;f.buffer(2);
+   await f.viewer.append(refillFragment(13),bytes,{beganMs:5650,endedMs:clock,remote:true});
+   clock=endedMs;f.buffer(4);
+   await f.viewer.append(refillFragment(14),bytes,{beganMs,endedMs,remote:true});
+   assert.equal(f.viewer.snapshot().bufferTargetSeconds,6);
+   assert.equal(f.plays(),1);
+  }finally{await f.viewer.close();}
+ });
+}
+
+for(const scenario of ['completed before stall','cache hit','separate bursts','timeline gap','stale receipts','no presented picture']){
  test(`the ordinary refill target remains for ${scenario}`,async()=>{
   let clock=10000;const f=fixture({now:()=>clock});const bytes=new Uint8Array(50000);
   try{
    await beginRefill(f,scenario!=='no presented picture');
    clock=11000;f.buffer(2);
-   await f.viewer.append(refillFragment(11),bytes,{beganMs:scenario==='before stall'?9900:10100,endedMs:11000,remote:true});
+   await f.viewer.append(refillFragment(11),bytes,scenario==='completed before stall'
+    ?{beganMs:9000,endedMs:9900,remote:true}:{beganMs:10100,endedMs:11000,remote:true});
    const slow=scenario==='separate bursts';
    clock=slow?14800:12100;
    await f.viewer.append(refillFragment(12,scenario==='timeline gap'?24500:22000),bytes,

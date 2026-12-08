@@ -55,12 +55,13 @@ export function createStreamViewer(o:{element:HTMLVideoElement;config:StreamingC
  const sizes:number[]=[];
  const streamBits=()=>sizes.length<3?o.bitsPerSecond:sizes.reduce((a,b)=>a+b,0)*8/(sizes.length*o.config.fragmentSeconds);
  let stalledAt:number|undefined;
+ let lastCarryOverRefill=-Infinity;
  let refillReceipts:RefillReceipt[]=[];
  function clearFastRefill(){stalledAt=undefined;refillReceipts=[];}
  function recordRefill(d:ObjectDescriptor,transfer?:TransferTiming){
   if(stalledAt===undefined)return;
   if(!transfer?.remote||!Number.isFinite(transfer.beganMs)||!Number.isFinite(transfer.endedMs)||
-     transfer.beganMs<stalledAt||transfer.endedMs<=transfer.beganMs||transfer.endedMs>now()){
+     transfer.endedMs<=stalledAt||transfer.endedMs<=transfer.beganMs||transfer.endedMs>now()){
    refillReceipts=[];return;
   }
   const previous=refillReceipts.at(-1);
@@ -70,13 +71,24 @@ export function createStreamViewer(o:{element:HTMLVideoElement;config:StreamingC
  }
  function arrivingFast(){
   const [first,second]=refillReceipts,view=brk.view();
-  if(!first||!second||pausedByUser||networkPaused||refilling||pageHidden()||view.away||view.holdPicture)return false;
+  if(!first||!second||stalledAt===undefined||pausedByUser||networkPaused||refilling||pageHidden()||view.away||view.holdPicture)return false;
   const receivedAt=Math.max(first.endedMs,second.endedMs);
   if(now()-receivedAt>o.config.fragmentSeconds*1000)return false;
+  const programmeMs=first.durationMs+second.durationMs;
+  if(first.beganMs<stalledAt){
+   // A request kept through the cut says nothing about the restored rate.
+   // Require a complete, fast successor requested after the carried fragment finished.
+   // A quick repeat stall must accumulate the ordinary refill reserve.
+   const successorMs=second.endedMs-first.endedMs;
+   return stalledAt-lastCarryOverRefill>=startupBuffer*1000&&second.beganMs>=first.endedMs&&
+    successorMs*FAST_REFILL_MARGIN<=second.durationMs
+    ?'carry-over' as const:false;
+  }
+  if(second.beganMs<stalledAt)return false;
   // Measure two adjacent, freshly received fragments in wall time, including
   // the gaps between their transfers and any time spent waiting for a supplier.
   const wireMs=receivedAt-Math.min(first.beganMs,second.beganMs);
-  return wireMs*FAST_REFILL_MARGIN<=first.durationMs+second.durationMs;
+  return wireMs*FAST_REFILL_MARGIN<=programmeMs?'fresh' as const:false;
  }
  let playout:Playout;
  const buffered=()=>Math.max(0,Number(playout?.stats().bufferedSeconds)||0);
@@ -217,7 +229,8 @@ export function createStreamViewer(o:{element:HTMLVideoElement;config:StreamingC
  async function maybePlay(){
   if(closed||failure||!available||pausedByUser||networkPaused||blocked||playing||!o.element.paused||o.element.seeking||brk.view().holdPicture)return;
   observeOpening();
-  const seconds=buffered(),state=ordinaryReady(seconds).state;
+  const fastRefill=buffering&&arrivingFast();
+  const seconds=buffered(),state=ordinaryReady(seconds,!!fastRefill).state;
   if(state==='filling'){
    // Later contiguous media can be ready across a gap in the current range.
    const target=laterReadyRange();if(target!==undefined)o.element.currentTime=target;
@@ -226,6 +239,7 @@ export function createStreamViewer(o:{element:HTMLVideoElement;config:StreamingC
   const reason:StartReason=state==='ready'?'ordinary':'reserve';
   if(reason==='reserve'&&(state!=='slow'||!reserveAllowsStart(seconds)))return;
   if(!startupReason)requestedStart={reason,seconds};
+  if(fastRefill==='carry-over'&&ordinaryReady(seconds,false).state!=='ready')lastCarryOverRefill=now();
   playing=true;try{await playout.play();buffering=false;climbed=false}catch{blocked=true;requestedStart=null}finally{playing=false;render()}
  }
  playout=(o.playoutFactory??createPlayout)({element:o.element,maxForwardSeconds:o.config.delayLadderSeconds[ladder.topRung()-1]+o.config.fragmentSeconds*2,onState:(state)=>{
