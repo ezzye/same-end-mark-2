@@ -234,6 +234,46 @@ test('a playable cursor does not displace a granted first-copy transfer',async()
   await w.run();assert.deepEqual(w.got.map(g=>g.seq),[9,1]);
 });
 
+for(const mode of ['prompt','staggered'])test(`opening gap with a ${mode} turn displaces queued lookahead only when it can start`,async()=>{
+  let relayHasGap=false;
+  const w=world({
+    relay:{queued:true,ms:seq=>seq===9?Infinity:100,has:seq=>seq===9||relayHasGap},
+    host:{ms:()=>100,has:seq=>seq===2}
+  },{maxRequests:1,askSharerAfterMs:3000},{
+    urgent:f=>f.sequence===2,openingCursor:f=>f.sequence===2?mode:undefined,rank:peer=>peer==='host'?1:0
+  });
+  try{
+    w.want(9);await w.run(1);w.want(2);await w.run(10);
+    if(mode==='staggered'){
+      assert.deepEqual(asked(w),['relay:9'],'no early host request or cancellation while waiting');
+      relayHasGap=true;w.swarm.wake();
+    }
+    await w.run(150);
+    assert.deepEqual(asked(w),['relay:9',`${mode==='prompt'?'host':'relay'}:2`]);
+    assert.equal(w.swarm.stats().hedges,0);
+    assert.equal(w.got[0].seq,2);
+  }finally{w.swarm.close();}
+});
+
+test('an opening gap keeps lookahead already delivering verified pieces',async()=>{
+  const w=world({a:{ms:seq=>seq===9?200:100}},{maxRequests:1},
+    {urgent:()=>false,openingCursor:f=>f.sequence===2?'prompt':undefined});
+  w.want(9);await w.run(1);w.want(2);await w.run(350);
+  assert.deepEqual(w.got.map(g=>g.seq),[9,2]);
+  assert.equal(w.swarm.stats().moves,0);
+});
+
+test('an opening cursor already receiving pieces keeps its attempt when a new relay offers',async()=>{
+  let relayOffered=false;
+  const w=world({host:{ms:()=>15_000},relay:{has:()=>relayOffered,ms:()=>100}},{maxRequests:2},
+    {urgent:()=>true,openingCursor:()=> 'prompt',rank:peer=>peer==='host'?1:0});
+  w.want(2);await w.run(3000);
+  relayOffered=true;w.swarm.wake();await w.run();
+  assert.deepEqual(asked(w),['host:2']);
+  assert.equal(w.got[0].ended,15000);
+  assert.equal(w.swarm.stats().hedges,0);
+});
+
 test('a contiguous refill takes occupied queued slots in order without duplicate direct requests',async()=>{
   const w=world({relay:{queued:true,ms:seq=>seq>=8?Infinity:100},host:{queued:true,ms:seq=>seq>=8?Infinity:300}},
     {maxRequests:2,requestsPerPeer:1},{urgent:()=>false,cursor:f=>f.sequence===2,

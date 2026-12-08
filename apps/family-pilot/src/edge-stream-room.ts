@@ -90,6 +90,7 @@ export function createEdgeStreamRoom(o:Options){
   let localInit:Ready|undefined, localLatest:Ready|undefined, verifiedInit:Ready|undefined, lastPlayableProgress=clock();
   let wasAway=false;
   let everPresented=false,refillPlayer:PictureSink|undefined,refillFrame=0,refillActive=false;
+  let openingRequests=0,openingVerified=0,openingPromotions=0;
   let refillTelemetry={activations:0,resumptions:0,requestedSequences:[] as number[],verifiedSequences:[] as number[],appendedSequences:[] as number[]};
   const keptRelaySequences:number[]=[],verifiedRelaySequences:number[]=[];
   const noteRefill=(list:number[],value:number)=>{if(!list.includes(value)){list.push(value);if(list.length>64)list.shift();}};
@@ -288,6 +289,7 @@ export function createEdgeStreamRoom(o:Options){
     available.clear();initCreditSeen.clear();announcedReady=false;unofferedCursor=undefined;cursorUrgency=undefined;
     restartViewer();swarm.close();swarm=makeSwarm();head=undefined;init=undefined;media.clear();known.clear();resume.clear();
     everPresented=false;refillPlayer=undefined;refillFrame=0;refillActive=false;lastAdvanceAt=undefined;
+    openingRequests=0;openingVerified=0;openingPromotions=0;
     refillTelemetry={activations:0,resumptions:0,requestedSequences:[],verifiedSequences:[],appendedSequences:[]};
     keptRelaySequences.length=0;verifiedRelaySequences.length=0;
     clearTimeout(repairWake);repairWake=undefined;repairEvidence=undefined;activeDirectRepair=undefined;directRepairs.clear();
@@ -366,8 +368,33 @@ export function createEdgeStreamRoom(o:Options){
     }
     return false;
   }
-  // During opening, keep source requests staggered so relays get distinct first
-  // copies. Apply this extra cursor priority after playback has actually begun.
+  /** During a nearly complete opening, one connected relay can fill an advertised gap promptly. */
+  function openingCursor(sequence:number){
+    if(sequence!==next||o.privateKey||!sink||!fresh()||!initAppended||failedDecoder||everPresented||replacement||
+       network.state()!=='normal'||ready.has(sequence)||
+       (head?.objects.at(-1)?.sequence??0)<=sequence)return;
+    const state=sink.snapshot(),part=media.get(sequence);
+    if(!part||known.get(part.infoHash)!==part||state.startupReason||state.playing||state.presentedPlayback||state.stalled||
+       state.state!=='filling'||state.pausedByUser||state.away||state.breakSoundChosen||state.breakMode==='words'||
+       o.firstCopyVisible?.()===false)return;
+    const target=config.delayLadderSeconds[device.startRung-1]*config.ready.bufferFraction;
+    const remaining=target-state.bufferedSeconds;
+    if(state.bufferTargetSeconds!==target||remaining<=0.05||remaining>target/2+0.05)return;
+    // One signed successor is enough when this is the last piece needed.
+    // Earlier in the opening, wait for a persistent gap or more lookahead.
+    if(remaining>config.fragmentSeconds+0.05&&!ready.has(sequence+1)&&!ready.has(sequence+2)&&
+       !(media.has(sequence+1)&&media.has(sequence+2))&&clock()-lastPlayableProgress<fragmentMs)return;
+    const offered=have.holders(sequence,links());
+    if(!offered.some(id=>o.isHost(id)||o.forwards?.(id)!==false))return;
+    if(o.forward()&&offered.some(o.isHost)){
+      const willing=[o.selfId,...[...peers].filter(id=>!o.isHost(id)&&o.forwards?.(id)!==false)].sort();
+      if(willing[(sequence-1)%willing.length]===o.selfId)return 'prompt' as const;
+    }
+    // The normal per-viewer turn still expires if the selected relay is paused,
+    // no longer connected, or was selected from a different view of the room.
+    return 'staggered' as const;
+  }
+  // The ordinary cursor priority applies once playback has actually begun.
   function priorityCursor():number|null{
     if(o.privateKey||!fresh()||!initAppended||!next||!sink||failedDecoder||ready.has(next)||replacement||
        network.state()!=='normal'||!media.has(next))return null;
@@ -396,18 +423,19 @@ export function createEdgeStreamRoom(o:Options){
   // urgent play cursor. Only refresh an existing offered supplier; this
   // sends no fetch and cannot invent a holder or bypass verification.
   function refreshCursorUrgency(){
-    const state=sink?.snapshot(),d=media.get(next);
-    if(o.privateKey||!fresh()||!initAppended||!state?.startupReason||state.pausedByUser||state.away||
+    const state=sink?.snapshot(),d=media.get(next),opening=openingCursor(next)==='prompt';
+    if(o.privateKey||!fresh()||!initAppended||!state||(!state.startupReason&&!opening)||state.pausedByUser||state.away||
        state.breakSoundChosen||state.breakMode==='words'||network.state()!=='normal'||
        !d||known.get(d.infoHash)!==d||ready.has(next)){
       cursorUrgency=undefined;return;
     }
     const neighbours=links(),offered=have.holders(next,neighbours),peer=swarm.activeSupplier(d.infoHash,offered);
-    if(!peer||!waitingFor(next)&&!relayRequestAtRisk(d.infoHash,peer,neighbours)){cursorUrgency=undefined;return;}
+    if(!peer||(opening?!o.isHost(peer):!waitingFor(next)&&!relayRequestAtRisk(d.infoHash,peer,neighbours))){cursorUrgency=undefined;return;}
     const at=clock();
     if(cursorUrgency?.epoch===epoch&&cursorUrgency.hash===d.infoHash&&cursorUrgency.peer===peer&&
        at>=cursorUrgency.at&&at-cursorUrgency.at<2500)return;
     const accepted=engine.sendLiveUrgent?.(peer,epoch,d)===true;
+    if(opening&&accepted)openingPromotions++;
     cursorUrgency={epoch,hash:d.infoHash,peer,at,accepted};
   }
   function preferBufferedCursor(sequence:number){
@@ -472,6 +500,7 @@ export function createEdgeStreamRoom(o:Options){
     parallel:()=>network.state()==='probing'?1:parallelRequests({deliveryBitsPerSecond:meter.bitsPerSecond(),fragmentBytes:sampleBytes,settings:config.swarm}),
     urgent:f=>f.sequence===0||waitingFor(f.sequence),
     cursor:f=>f.sequence===priorityCursor(),
+    openingCursor:f=>openingCursor(f.sequence),
     refill:f=>protectedRefill(f.sequence),
     inOrder:shortOfReserve,
     // A lone holder may need one more fragment of lead. Keep this below
@@ -487,7 +516,9 @@ export function createEdgeStreamRoom(o:Options){
         if(repairOwner(f.id,offered,neighbours)!==peer)return Promise.reject(Error('Stream supplier unavailable'));
         directRepairs.add(f.id);activeDirectRepair=direct={hash:f.id};
       }
-      if(f.sequence===0||waitingFor(f.sequence)){
+      const opening=openingCursor(f.sequence);
+      if(opening)openingRequests++;
+      if(f.sequence===0||(!opening&&waitingFor(f.sequence))||opening==='prompt'&&o.isHost(peer)){
         const accepted=engine.sendLiveUrgent?.(peer,epoch,d)===true;
         if(f.sequence===next&&offered.includes(peer))cursorUrgency={epoch,hash:d.infoHash,peer,at:clock(),accepted};
       }
@@ -511,6 +542,7 @@ export function createEdgeStreamRoom(o:Options){
         // A stale signed head or cached hit does not show that the link can
         // deliver anything. Require an entire later fragment verified from a peer.
         const remote=remoteBytes===d.lengthBytes;
+        if(opening&&remote&&!signal.aborted&&fresh()&&epoch===requestedEpoch&&known.get(d.infoHash)===d)openingVerified++;
         if(!signal.aborted&&remote)noteRepairEvidence(d,requestedCursor,requestedEpoch);
         return {bytes,remote,reused,remoteBytes};
       }).finally(()=>{staged?.finish(completed);if(direct&&activeDirectRepair===direct)activeDirectRepair=undefined;});},
@@ -882,7 +914,7 @@ export function createEdgeStreamRoom(o:Options){
         if(after!=='cooldown'&&head)updateViewer();
       }
       refreshCursorUrgency();
-      if(priorityCursor()!==null||refillActive)swarm.wake();
+      if(priorityCursor()!==null||refillActive||openingCursor(next))swarm.wake();
       void drain();
     }
   }
@@ -898,6 +930,7 @@ export function createEdgeStreamRoom(o:Options){
       const stats=swarm.stats();
       const receiveProgress=o.privateKey||!sink?null:{
         next,hasNext:media.has(next),nextHolders:have.holders(next,links()).length,inFlight:stats.inFlight,priorityCursor:priorityCursor(),
+        openingCursor:openingCursor(next)??null,openingRequests,openingVerified,openingPromotions,
         keptRelaySequences:[...keptRelaySequences],verifiedRelaySequences:[...verifiedRelaySequences],
         protectedRefill:{active:refillActive,...refillTelemetry,eligibleSequences:[...media.keys()].filter(protectedRefill).sort((a,b)=>a-b),requestedSequences:[...refillTelemetry.requestedSequences],verifiedSequences:[...refillTelemetry.verifiedSequences],appendedSequences:[...refillTelemetry.appendedSequences]},
         ready:[...ready.keys()].sort((a,b)=>a-b).slice(0,25),replacement:replacement&&{first:replacement.first,last:replacement.last}

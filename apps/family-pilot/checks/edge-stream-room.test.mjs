@@ -39,13 +39,13 @@ async function gapFixture(f,mediaSize,initialSequence=1){
  const media=sequence=>mediaSize?{...input('media',sequence),bytes:new Uint8Array(mediaSize).fill(sequence)}:input('media',sequence);
  const init=await host.engine.put(input('init',0)),first=await host.engine.put(media(initialSequence));
  const now=Date.now(),epoch=randomKey();
- async function head(parts){
+ async function head(parts,targets=[viewer]){
   const sequence=parts.at(-1).sequence;
   const signed=await signHead({version:'semk2-pilot/1',roomId:'room',epochId:epoch,sequence,issuedAtMs:now+sequence,expiresAtMs:now+30000,ended:false,objects:[init,...parts]},f.identity.privateKey);
-  viewer.room.message('host',{op:'LIVE_HEAD',head:signed});
+  for(const target of targets)target.room.message('host',{op:'LIVE_HEAD',head:signed});
  }
- function announce(d){
-  viewer.room.message('host',{op:'HAVE',track:'muxed',from:d.sequence,to:d.sequence,infoHash:d.infoHash});
+ function announce(d,targets=[viewer]){
+  for(const target of targets)target.room.message('host',{op:'HAVE',track:'muxed',from:d.sequence,to:d.sequence,infoHash:d.infoHash});
  }
  await head([first]);for(const d of [init,first])announce(d);
  await until(()=>viewer.items.includes(initialSequence));
@@ -55,8 +55,58 @@ async function gapFixture(f,mediaSize,initialSequence=1){
   await head(parts);for(const d of parts)announce(d);
   await until(()=>parts.every(d=>viewer.cache.has(d.infoHash)));
  }
- return {host,viewer,head,offer,announce,init,epoch,now};
+ return {host,viewer,head,offer,announce,init,first,epoch,now};
 }
+
+for(const [sequence,seconds,verifiedLater,elected] of [[9,16,true,'a'],[10,18,false,'viewer']]){
+ test(`a ${seconds}-second opening reserve elects one relay for the signed cursor`,async()=>{
+  const f=await fixture();try{
+   const {host,viewer,head,announce,init,first}=await gapFixture(f,undefined,sequence-1);
+   const alternate=f.node('a');f.connect('host','a');f.connect('a','viewer');
+   await head([first],[alternate]);announce(init,[alternate]);announce(first,[alternate]);
+   await until(()=>alternate.items.includes(sequence-1));
+   const viewers=[viewer,alternate],attempts=[];
+   f.config.swarm.askSharerAfterMs=600;
+   for(const [index,{state,engine}] of viewers.entries()){
+    Object.assign(state,{buffered:seconds,readyAt:20,now:performance.now()+3000});
+    const fetch=engine.fetch;
+    engine.fetch=(d,peers,signal,...rest)=>{
+     if(d.sequence!==sequence)return fetch(d,peers,signal,...rest);
+     attempts.push(index===0?'viewer':'a');
+     return new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(Error('aborted')),{once:true}));
+    };
+   }
+   const missing=await host.engine.put(input('media',sequence));
+   const later=await host.engine.put(input('media',sequence+1));
+   const mode=n=>n.room.snapshot().receiveProgress.openingCursor;
+   await head([missing],viewers);
+   // This advertisement cannot activate the rule while the cursor is still the live edge.
+   announce(missing,viewers);
+   await until(()=>viewers.every(n=>n.room.snapshot().receiveProgress.nextHolders===1));
+   assert.deepEqual(viewers.map(mode),[null,null]);
+   for(const n of viewers)n.room.message('host',{op:'DROPPED',below:sequence+1});
+   await head([later],viewers);
+   if(verifiedLater){announce(later,viewers);await until(()=>viewers.every(n=>n.cache.has(later.infoHash)));}
+   else await until(()=>viewers.every(n=>n.room.snapshot().mediaSequence===sequence+1));
+   assert.deepEqual(viewers.map(mode),[null,null],'no current signed holder of the cursor');
+   announce({...missing,infoHash:'b'.repeat(40)},viewers);
+   assert.deepEqual(viewers.map(mode),[null,null],'a mismatched HAVE cannot activate the rule');
+   announce(missing,viewers);
+   const winner=elected==='viewer'?viewer:alternate,other=winner===viewer?alternate:viewer;
+   assert.equal(mode(winner),'prompt');assert.equal(mode(other),'staggered');
+   winner.state.paused=true;assert.equal(mode(winner),null);
+   await until(()=>attempts.includes(winner===viewer?'a':'viewer'),1500);
+   assert.equal(mode(other),'staggered','a paused winner does not block the fallback');
+   winner.state.paused=false;winner.state.away=true;assert.equal(mode(winner),null);
+   winner.state.away=false;winner.state.hidden=true;assert.equal(mode(winner),null);
+   winner.state.hidden=false;winner.state.startupReason='ordinary';assert.equal(mode(winner),null);
+   winner.state.startupReason=null;
+   f.nodes.get('viewer').room.readyPeer('a',false);
+   if(elected==='a')assert.equal(mode(viewer),'prompt','a departed relay is not eligible in the next decision');
+  }finally{f.close();}
+ });
+}
+
 test('a stalled cursor tries the unadvertised owner once after actual verified later bytes',async()=>{
  const f=await fixture();try{
   const {host,viewer,head,offer}=await gapFixture(f);

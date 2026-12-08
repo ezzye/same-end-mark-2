@@ -21,6 +21,8 @@ export type LiveSwarmOptions<T>={
   urgent?:(fragment:LiveFragment)=>boolean;
   /** First playable gap while opening or recovering: prefer it without duplicate urgent hedges. */
   cursor?:(fragment:LiveFragment)=>boolean;
+  /** The opening gap gets cursor priority. Only the selected relay skips the sharer turn. */
+  openingCursor?:(fragment:LiveFragment)=>'prompt'|'staggered'|undefined;
   /**
    * Prefer the earliest missing lookahead when a viewer who has played has little in reserve.
    * Urgency, first-copy reservations, and each viewer's turn with the sharer still apply.
@@ -156,10 +158,11 @@ export function createLiveSwarm<T>(o:LiveSwarmOptions<T>):LiveSwarm{
     const t=now();
     for(const [pairing,at] of retryAt)if(at<=t)retryAt.delete(pairing);
     const inOrder=[...wanted.values()].sort((a,b)=>a.sequence-b.sequence);
-    const urgent=o.urgent?inOrder.filter(o.urgent).slice(0,settings.urgentFragments):inOrder.slice(0,settings.urgentFragments);
+    const opening=new Map(inOrder.map(fragment=>[fragment.id,o.openingCursor?.(fragment)] as const));
+    const urgent=(o.urgent?inOrder.filter(o.urgent):inOrder).filter(fragment=>!opening.get(fragment.id)).slice(0,settings.urgentFragments);
     const holders=new Map(inOrder.map(fragment=>[fragment.id,o.holders(fragment)] as const));
     const rest=inOrder.filter(fragment=>!urgent.includes(fragment));
-    const priority=(fragment:LiveFragment)=>urgent.includes(fragment)?0:o.cursor?.(fragment)||o.refill?.(fragment)?1:o.prefer?.(fragment)||o.granted?.(fragment)?2:3;
+    const priority=(fragment:LiveFragment)=>urgent.includes(fragment)?0:opening.get(fragment.id)||o.cursor?.(fragment)||o.refill?.(fragment)?1:o.prefer?.(fragment)||o.granted?.(fragment)?2:3;
     const earliest=settings.fillOrder==='earliest'||o.inOrder?.()===true;
     rest.sort((a,b)=>priority(a)-priority(b)||(priority(a)<3||earliest
       ?a.sequence-b.sequence
@@ -178,11 +181,11 @@ export function createLiveSwarm<T>(o:LiveSwarmOptions<T>):LiveSwarm{
       retryAt.set(key(attempt.peer,attempt.fragment),t+settings.retryMs);
       moves++;
     };
-    function makeRoom(fragment:LiveFragment){
+    function makeRoom(fragment:LiveFragment,canStart:(peer:string)=>boolean){
       if(active>limit)return false; // A reduced limit already needs existing attempts to settle.
       const attempts=[...flights.values()].flatMap(group=>[...group]);
       if(attempts.some(attempt=>attempt.controller.signal.aborted))return false;
-      const candidates=holders.get(fragment.id)!.filter(peer=>!retryAt.has(key(peer,fragment)));
+      const candidates=holders.get(fragment.id)!.filter(peer=>!retryAt.has(key(peer,fragment))&&canStart(peer));
       const replace=attempts.find(attempt=>!attempt.flowing&&priority(attempt.fragment)>priority(fragment)&&
         !(priority(fragment)===1&&o.granted?.(attempt.fragment))&&
         candidates.some(peer=>busy(peer)-Number(peer===attempt.peer)<settings.requestsPerPeer));
@@ -193,18 +196,23 @@ export function createLiveSwarm<T>(o:LiveSwarmOptions<T>):LiveSwarm{
     for(const fragment of [...urgent,...rest]){
       const flight=flights.get(fragment.id),isUrgent=urgent.includes(fragment);
       if(active>=limit&&priority(fragment)===3)break;
+      const openingTurn=opening.get(fragment.id);
+      const turn=wantedAt.get(fragment.id)!+settings.askSharerAfterMs*shuffled(fragment.sequence)/0x100000000-t;
+      const canStart=(peer:string)=>{
+        if(openingTurn!=='staggered'||rank(peer)<=0||turn<=0||o.granted?.(fragment))return true;
+        wakeIn=Math.min(wakeIn,turn);return false;
+      };
       if(!flight?.size){
-        const candidates=free(fragment);
+        const candidates=free(fragment).filter(canStart);
         if(active>=limit||!candidates.length){
           // A queued lookahead must not starve the fragment or section needed to resume.
           // Wait for the aborted request to release its slot before issuing a replacement.
-          if(priority(fragment)<3&&makeRoom(fragment))return;
+          if(priority(fragment)<3&&makeRoom(fragment,canStart))return;
           continue;
         }
         // When only the sharer has a fragment, viewers take turns to ask: whoever asks first can pass it on,
         // and the sharer sends it once instead of once per viewer. What is about to play does not wait.
-        if(!isUrgent&&!o.cursor?.(fragment)&&!o.granted?.(fragment)&&candidates.every(peer=>rank(peer)>0)){
-          const turn=wantedAt.get(fragment.id)!+settings.askSharerAfterMs*shuffled(fragment.sequence)/0x100000000-t;
+        if(!isUrgent&&openingTurn!=='prompt'&&!o.cursor?.(fragment)&&!o.granted?.(fragment)&&candidates.every(peer=>rank(peer)>0)){
           if(turn>0){wakeIn=Math.min(wakeIn,turn);continue;}
         }
         const peer=choose(candidates,fragment,isUrgent);
@@ -214,19 +222,20 @@ export function createLiveSwarm<T>(o:LiveSwarmOptions<T>):LiveSwarm{
       }
       if(flight.size!==1)continue;
       const first=flight.values().next().value!;
+      if(openingTurn&&first.flowing)continue;
       // Still waiting in one person's queue when someone else who holds it is free: go to them instead.
       if(!first.flowing){
         const waited=t-first.began-settings.moveAfterMs;
         if(waited<0)wakeIn=Math.min(wakeIn,-waited);
         else{
-          const idle=free(fragment,first.peer).filter(peer=>!busy(peer));
+          const idle=free(fragment,first.peer).filter(peer=>!busy(peer)&&canStart(peer));
           if(idle.length&&!first.controller.signal.aborted){release(first);return;}
         }
       }
       if(active>=limit)continue;
       const due=first.began+patience(first.peer,fragment,isUrgent)-t;
       if(due>0){wakeIn=Math.min(wakeIn,due);continue;}
-      const candidates=free(fragment,first.peer);
+      const candidates=free(fragment,first.peer).filter(canStart);
       if(!candidates.length)continue;
       // What is about to play is asked for twice and the first copy wins. Anything else is moved instead:
       // the stuck request is withdrawn, so no one sends the same fragment here twice.
