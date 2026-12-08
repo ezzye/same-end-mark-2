@@ -1,5 +1,9 @@
 import {createUploadPressure} from './upload-pressure';
 
+// Three fragments' time with nothing leaving. Steady rooms on a slow link complete a copy every two or three seconds.
+const STOPPED_MS = 6000;
+// The share of the last half minute spent sending, silence included, above which a sender counts as short.
+const BUSY_BEFORE_STOP = 0.5;
 type Original = {madeAt:number; durationMs:number; sent:boolean};
 type Receipt = {at:number; ageMs:number; durationMs:number; elapsedMs:number};
 
@@ -34,6 +38,26 @@ export function createSituationPicture(top:number, now:()=>number, soundBitsPerS
     level=next;lastChange=at;recent=[];reason='opening first-copy age rising on a busy sender';return true;
   }
 
+  // An upload that has stopped completes nothing, so completions cannot report it. This is the one decision made
+  // on the clock: fragments made for people who are there have been waiting, and nothing at all has left for
+  // STOPPED_MS. Whatever the cause, everything made from now until it returns has to be sent afterwards on top of
+  // the live picture, so it is made as cheap as it can be. Fragments already made keep their size.
+  //
+  // It needs a delivery before the silence (so a room nobody has fetched from yet is left alone), and two waiting
+  // fragments (so one slow transfer, or a pause between fragments, is not an outage).
+  function stoppedSending(at:number):boolean {
+    if (level===levels.length-1 || !Number.isFinite(lastTransfer) || at-lastTransfer<STOPPED_MS) return false;
+    let waiting=0, oldest=Infinity;
+    for (const item of originals.values()) if (!item.sent && item.madeAt>lastTransfer-item.durationMs) {waiting++; oldest=Math.min(oldest,item.madeAt);}
+    if (waiting<2 || at-oldest<STOPPED_MS) return false;
+    // A sender with upload to spare clears what it missed in a few seconds once it is back, at full quality.
+    // Only one that was already short, or already busy most of the time, is helped by cheaper fragments.
+    const seen=pressure.snapshot(at);
+    if (level===0 && !(seen.uploads>=4 && seen.busyShare>=BUSY_BEFORE_STOP)) return false;
+    if (at-lastRaise<60_000) retryRaiseMs=Math.min(10*60_000,retryRaiseMs*2);
+    level=levels.length-1; lastChange=at; recent=[]; reason='fragments waiting and nothing sent';
+    return true;
+  }
   function clearEvidence() {
     pressure.reset();
     recent = [];
@@ -95,7 +119,7 @@ export function createSituationPicture(top:number, now:()=>number, soundBitsPerS
   }
   function audienceChanged(){openingSince=undefined;originals.clear();clearEvidence();}
   return {
-    produced,completed,audienceChanged,update:()=>levels[level],
+    produced,completed,audienceChanged,update:()=>{stoppedSending(now());return levels[level];},
     reset(){audienceChanged();level=0;lastChange=-Infinity;lastRaise=-Infinity;retryRaiseMs=30_000;reason='nominal';},
     snapshot(){
       const last=recent.at(-1);

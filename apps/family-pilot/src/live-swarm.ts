@@ -21,6 +21,11 @@ export type LiveSwarmOptions<T>={
   urgent?:(fragment:LiveFragment)=>boolean;
   /** First playable gap while opening or recovering: prefer it without duplicate urgent hedges. */
   cursor?:(fragment:LiveFragment)=>boolean;
+  /**
+   * True while a viewer who has been playing holds little ahead of the picture. Then everything is fetched in the
+   * order it plays, whatever fillOrder says: what few people hold is worth spreading only once there is time for it.
+   */
+  inOrder?:()=>boolean;
   /** Bounded contiguous work needed to refill a previously playing viewer. */
   refill?:(fragment:LiveFragment)=>boolean;
   /** Fill a selected contiguous section before unrelated lookahead, without bypassing the sharer's pacing. */
@@ -42,6 +47,8 @@ export type LiveSwarm={
   /** Stop caring about fragments before this one: they have played, or the viewer skipped ahead. */
   dropBelow(sequence:number,keepInit?:boolean):void;
   /** An in-flight request from a currently eligible supplier, preferring one already receiving pieces. */
+  /** Ask again, at once, for everything whose request has brought no bytes for `quietMs`. Returns how many. */
+  restartQuiet(quietMs:number):number;
   activeSupplier(id:string,eligible:readonly string[]):string|undefined;
   /** Keep at most one running attempt for the selected fragment. */
   focus(id:string,peer?:string):void;
@@ -51,7 +58,9 @@ export type LiveSwarm={
   stats():LiveSwarmStats;
 };
 
-type Attempt={peer:string;fragment:LiveFragment;began:number;controller:AbortController;flowing:boolean};
+type Attempt={peer:string;fragment:LiveFragment;began:number;controller:AbortController;flowing:boolean;
+  /** When bytes last arrived, or when the request began. */
+  heardAt:number};
 const median=(values:number[])=>[...values].sort((a,b)=>a-b)[values.length>>1];
 
 /**
@@ -104,12 +113,12 @@ export function createLiveSwarm<T>(o:LiveSwarmOptions<T>):LiveSwarm{
     if(left>0)load.set(attempt.peer,left);else load.delete(attempt.peer);
   }
   function start(peer:string,fragment:LiveFragment){
-    const attempt:Attempt={peer,fragment,began:now(),controller:new AbortController(),flowing:false};
+    const attempt:Attempt={peer,fragment,began:now(),controller:new AbortController(),flowing:false,heardAt:now()};
     const flight=flights.get(fragment.id)??new Set<Attempt>();
     flight.add(attempt);flights.set(fragment.id,flight);
     load.set(peer,busy(peer)+1);requests++;
     const signal=attempt.controller.signal;
-    void Promise.resolve().then(()=>o.fetch(peer,fragment,signal,()=>{attempt.flowing=true;})).then(value=>{
+    void Promise.resolve().then(()=>o.fetch(peer,fragment,signal,()=>{attempt.flowing=true;attempt.heardAt=now();})).then(value=>{
       settle(attempt);
       if(closed||signal.aborted||!wanted.has(fragment.id))return;
       const ended=now();
@@ -150,7 +159,8 @@ export function createLiveSwarm<T>(o:LiveSwarmOptions<T>):LiveSwarm{
     const holders=new Map(inOrder.map(fragment=>[fragment.id,o.holders(fragment)] as const));
     const rest=inOrder.filter(fragment=>!urgent.includes(fragment));
     const priority=(fragment:LiveFragment)=>urgent.includes(fragment)?0:o.cursor?.(fragment)||o.refill?.(fragment)?1:o.prefer?.(fragment)||o.granted?.(fragment)?2:3;
-    rest.sort((a,b)=>priority(a)-priority(b)||(priority(a)<3||settings.fillOrder==='earliest'
+    const earliest=settings.fillOrder==='earliest'||o.inOrder?.()===true;
+    rest.sort((a,b)=>priority(a)-priority(b)||(priority(a)<3||earliest
       ?a.sequence-b.sequence
       :holders.get(a.id)!.length-holders.get(b.id)!.length||shuffled(a.sequence)-shuffled(b.sequence)));
     let active=0,wakeIn=Infinity;
@@ -249,6 +259,17 @@ export function createLiveSwarm<T>(o:LiveSwarmOptions<T>):LiveSwarm{
         for(const attempt of [...(flights.get(id)??[])])attempt.controller.abort();
       }
       wake();
+    },
+    restartQuiet(quietMs){
+      // Requests that were under way when the supply stopped can sit on a transfer nobody is sending any more,
+      // until their own time runs out. When the room hears the sharer again, they are asked afresh at once.
+      const t=now();let restarted=0;
+      for(const flight of flights.values())for(const attempt of flight){
+        if(attempt.controller.signal.aborted||t-attempt.heardAt<quietMs)continue;
+        attempt.controller.abort();retryAt.delete(key(attempt.peer,attempt.fragment));restarted++;moves++;
+      }
+      if(restarted)wake();
+      return restarted;
     },
     activeSupplier(id,eligible){return activeAttempt(id,peer=>eligible.includes(peer))?.peer;},
     focus(id,peer){

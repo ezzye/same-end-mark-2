@@ -1,5 +1,9 @@
 import {randomKey, signHead, verifyHead} from './authority';
 import {createSituationPicture} from './situation-picture';
+// Three fragments missed at once is a silence from the sharer, not a late message.
+const SILENCE_FRAGMENTS=3;
+// A request that has brought no bytes for this long when the sharer returns is asked again.
+const QUIET_REQUEST_MS=3000;
 import type {LiveControlMessage, LiveHead, MediaInput, ObjectDescriptor, PeerEngine} from './contracts';
 import {createFirstCopies} from './first-copy';
 import {createHaveMap} from './have-map';
@@ -323,6 +327,18 @@ export function createEdgeStreamRoom(o:Options){
       refillActive=true;refillFrame=typeof frames==='number'?frames:0;refillTelemetry.activations++;
     }
   }
+  /**
+   * A viewer who has had a picture and now holds less than half its starting delay ahead of it. After a break in supply
+   * the fragments it missed have to arrive in the order they play; fetching the rarest first spends the sharer's
+   * returning upload on footage that is seconds away while the picture waits for the next two.
+   */
+  let lastHeadAt=-Infinity;
+  function shortOfReserve(){
+    if(o.privateKey||!sink||!everPresented||!initAppended||failedDecoder)return false;
+    const state=sink.snapshot();
+    if(state.pausedByUser||state.away)return false;
+    return state.bufferedSeconds<0.5*config.delayLadderSeconds[Math.min(device.startRung,config.delayLadderSeconds.length)-1];
+  }
   function protectedRefill(sequence:number){
     if(!refillActive||!sink||!fresh()||!initAppended||!next||replacement||network.state()!=='normal')return false;
     const state=sink.snapshot();
@@ -449,6 +465,7 @@ export function createEdgeStreamRoom(o:Options){
     urgent:f=>f.sequence===0||waitingFor(f.sequence),
     cursor:f=>f.sequence===priorityCursor(),
     refill:f=>protectedRefill(f.sequence),
+    inOrder:shortOfReserve,
     // A lone holder may need one more fragment of lead. Keep this below
     // actual urgency, with ordinary spreading, hedging and upload limits.
     granted:isKeptForMe,
@@ -721,6 +738,11 @@ export function createEdgeStreamRoom(o:Options){
       if(h.issuedAtMs<lastIssued)return;
       if(h.epochId!==epoch){if(lastIssued&&h.issuedAtMs<=lastIssued)return;reset();epoch=h.epochId;}
       if(init&&initial.infoHash!==init.infoHash||head?.ended)return;
+      // The sharer has been silent and is back: several fragments have appeared at once, or none had for a
+      // while. Requests left over from before it went quiet are asked again now, not when their time runs out.
+      const newest=parts.at(-1)?.sequence??0,before=head?.objects.at(-1)?.sequence??0,heardAt=clock();
+      if(head&&h.epochId===epoch&&sink&&(newest-before>=SILENCE_FRAGMENTS||heardAt-lastHeadAt>=SILENCE_FRAGMENTS*config.fragmentSeconds*1000))swarm.restartQuiet(QUIET_REQUEST_MS);
+      lastHeadAt=heardAt;
       head=h;lastIssued=h.issuedAtMs;lastSignature=h.signature;if(!compact(id)||h.objects.length>2)relay.setWhole(h);relay.remember(h);relay.fanout(id);
       if(h.ended){engine.endLiveServing?.();restartViewer();swarm.close();resume.clear();return;}
       for(const d of h.objects)retain(d);
@@ -854,6 +876,8 @@ export function createEdgeStreamRoom(o:Options){
     isLiveObject:(hash:string)=>fresh()&&known.has(hash),
     isUrgentLiveObject(hash:string){const d=known.get(hash);return fresh()&&!!d&&(d.kind==='init'||waitingFor(d.sequence));},
     sharingPicture:()=>!!o.privateKey&&fresh()&&head?.objects.some(d=>d.kind==='media')===true,
+    /** The sharer only: true while its picture is lowered because it could not send one copy as fast as it was made. */
+    shortOfUpload(){return !!situation&&pictureActive&&situation.snapshot().level>0;},
     snapshot(){
       const stats=swarm.stats();
       const receiveProgress=o.privateKey||!sink?null:{

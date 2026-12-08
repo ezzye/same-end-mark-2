@@ -31,7 +31,9 @@ export interface PeerDeliveryObservation {
 export type LiveControlMessage = {op:'HAVE';track:'muxed';from:number;to:number;infoHash:string}|{op:'DROPPED';track:'muxed';below:number}|{op:'LIVE_HEAD';head:unknown}|{op:'LIVE_WITHDRAW';epochId:string;sequence:number;infoHash:string}|{op:'LIVE_URGENT';epochId:string;sequence:number;infoHash:string};
 export interface PeerOptions {
   selfId: string; roomId: string; iceServers: RTCIceServer[];
-  liveControl?: {maxServing?:number;yieldDuplicateSourceCopies?:boolean;preferredReceiver?:(peerId:string)=>boolean;urgent?:(hash:string,peerId:string)=>boolean;defer?:(hash:string,peerId:string)=>boolean;isStreamHash?:(hash:string)=>boolean;allowed:(peerId:string)=>boolean;onReady:(peerId:string,ready:boolean)=>void;onMessage:(peerId:string,message:LiveControlMessage)=>void};
+  liveControl?: {maxServing?:number;yieldDuplicateSourceCopies?:boolean;
+  /** True while the source is short of upload. Then a second request for a fragment whose first copy is on its way to a forwarding viewer is refused at once, so the asker spends its turn on the next fragment and takes this one from that viewer. */
+  refuseDuplicate?:()=>boolean;preferredReceiver?:(peerId:string)=>boolean;urgent?:(hash:string,peerId:string)=>boolean;defer?:(hash:string,peerId:string)=>boolean;isStreamHash?:(hash:string)=>boolean;allowed:(peerId:string)=>boolean;onReady:(peerId:string,ready:boolean)=>void;onMessage:(peerId:string,message:LiveControlMessage)=>void};
   sharedSender?: SharedSendArbiter;
   /** Locally authenticated live picture identity, independent of this device holding its bytes. */
   isLiveReceiveHash?: (hash:string)=>boolean;

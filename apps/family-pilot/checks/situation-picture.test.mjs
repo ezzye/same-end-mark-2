@@ -88,3 +88,31 @@ test('the opening shortcut expires even if the encoder never changed rate',()=>{
   f.send(16,34000,2000,100000);f.send(17,36000,2000,100000);f.send(18,39000,3000,100000);
   assert.equal(f.send(19,43000,4000,100000),400000);
 });
+
+// 7 December 2026: on the Mac the picture stayed at 300 through a 20 second cut and reached 150 only 18 seconds
+// after upload returned, because nothing completes during a cut and only completions were consulted.
+test('a short sender whose upload stops makes its fragments as cheap as it can within six seconds',()=>{
+  const f=fixture();
+  // 450 kbit/s carrying about 400: a copy every two seconds, each taking most of that time.
+  for(let n=1;n<=11;n++)f.send(n,n*2000+1900,1800);
+  assert.equal(f.control.update(),400000,'keeping up, and left alone');
+  f.advance(24000+5900);assert.equal(f.control.update(),400000,'not before six seconds of silence');
+  f.advance(24000+8100);assert.equal(f.control.update(),150000);
+  assert.equal(f.control.snapshot().reason,'fragments waiting and nothing sent');
+  // It stays cheap through the cut and the return; the fragment that waited through the cut prices nothing.
+  f.advance(45000);assert.equal(f.control.update(),150000);
+  assert.equal(f.send(12,46800,21000),150000);
+  for(let n=13;n<=20;n++)f.send(n,46800+(n-12)*900,850,40_000);
+  assert.equal(f.control.update(),150000,'not raised while what it missed is still going out');
+});
+test('one slow transfer, a quiet moment between fragments, or a room nobody has fetched from is not an outage',()=>{
+  const f=fixture();
+  for(let n=1;n<=11;n++)f.send(n,n*2000+1900,1800);
+  // One fragment waiting for five seconds while its copy is still going: one waiting, not two.
+  f.advance(24000+3900);assert.equal(f.control.update(),400000);
+  f.send(12,24000+5800,5500);assert.equal(f.control.update(),400000);
+  // Nothing has ever been delivered: no silence to measure.
+  const g=fixture();g.advance(60000);assert.equal(g.control.update(),400000);
+  // The audience changing wipes what was waiting.
+  const h=fixture();for(let n=1;n<=11;n++)h.send(n,n*2000+1900,1800);h.control.audienceChanged();h.advance(60000);assert.equal(h.control.update(),400000);
+});

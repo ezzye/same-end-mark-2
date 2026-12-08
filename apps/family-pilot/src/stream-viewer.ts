@@ -51,13 +51,21 @@ export function createStreamViewer(o:{element:HTMLVideoElement;config:StreamingC
  // encoder often stays under, and a viewer keeping up with the real picture is not a slow one.
  const sizes:number[]=[];
  const streamBits=()=>sizes.length<3?o.bitsPerSecond:sizes.reduce((a,b)=>a+b,0)*8/(sizes.length*o.config.fragmentSeconds);
+ const FAST_REFILL=1.25;
+ const arrivingFast=()=>{
+  const speed=meter.bitsPerSecond();if(speed===null||sizes.length<2)return false;
+  const latest=(sizes[sizes.length-1]+sizes[sizes.length-2])*8/(2*o.config.fragmentSeconds);
+  return speed>=latest*FAST_REFILL;
+ };
  let playout:Playout;
  const buffered=()=>Math.max(0,Number(playout?.stats().bufferedSeconds)||0);
  const bufferTarget=()=>{
   const target=ladder.delaySeconds()*o.config.ready.bufferFraction;
   // A stall can move the target further behind live. Refill enough to resume
   // without waiting to accumulate that entire delay at the stopped playhead.
-  if(buffering)return Math.min(target,3*o.config.fragmentSeconds);
+  // Two fragments are enough when what is arriving comes clearly faster than it plays: the third lands before
+  // the first two have been shown, and the viewer gets the picture back a fragment sooner.
+  if(buffering)return Math.min(target,(arrivingFast()?2:3)*o.config.fragmentSeconds);
   // The room already selected a verified replacement for a missing segment.
   // Rejoin at the smallest configured delay rather than filling the whole startup buffer again.
   return refilling?o.config.delayLadderSeconds[0]*o.config.ready.bufferFraction:target;

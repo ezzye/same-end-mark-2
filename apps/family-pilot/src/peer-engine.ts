@@ -122,7 +122,7 @@ export function createObjectPeerEngine<T extends ObjectTrack>(options: ObjectPee
  const receiveBandwidth=track==='muxed'&&options.isLiveReceiveHash?createLiveObjectBandwidth(maxObject):undefined;
  let uploadListener:((peer:string,hash:string,elapsedMs:number)=>void)|undefined;
  const duplicateYield=options.liveControl?.yieldDuplicateSourceCopies?createLiveDuplicateYield():undefined;
- const serveGate=options.liveControl?.isStreamHash?createStreamServeGate(options.liveControl.maxServing??2):undefined;
+ const serveGate=options.liveControl?.isStreamHash?createStreamServeGate(options.liveControl.maxServing??2,undefined,()=>options.liveControl?.refuseDuplicate?.()===true):undefined;
  const digestTasks=new Set<Promise<unknown>>();
  const drainDigests=async()=>{while(digestTasks.size)await Promise.allSettled([...digestTasks])};
  const preparingPeers = new Map<string, object>();
@@ -494,10 +494,14 @@ export function createObjectPeerEngine<T extends ObjectTrack>(options: ObjectPee
    if(serveGate&&options.liveControl?.isStreamHash?.(m.hash)){
     const current=()=>!closed&&!l.closed&&links.get(id)===l&&servingAllowed(m.hash,id)&&permit();
     const preferred=options.liveControl.preferredReceiver?.(id)===true, media=entry.descriptor.kind==='media';
+    // A source short of upload sends each fragment once. The copy already going to a forwarding viewer will be
+    // offered on within moments of arriving; a second copy from here would halve the speed of both.
+    if(media&&duplicateYield?.defer(m.hash,id)&&options.liveControl.refuseDuplicate?.()===true){sendControl(l,{op:'OPEN_FAIL',slot:m.slot,g:m.g});s.gen=m.g;return;}
     const acquired=await serveGate.acquire(id,current,preferred,
       ()=>options.liveControl?.urgent?.(m.hash,id)===true,
       ()=>options.liveControl?.defer?.(m.hash,id)===true||!!(media&&duplicateYield?.defer(m.hash,id)),
-      media&&preferred&&duplicateYield?()=>{duplicate=duplicateYield.admit(m.hash,id,()=>current()&&options.liveControl?.preferredReceiver?.(id)===true);}:undefined);
+      media&&preferred&&duplicateYield?()=>{duplicate=duplicateYield.admit(m.hash,id,()=>current()&&options.liveControl?.preferredReceiver?.(id)===true);}:undefined,
+      media?entry.descriptor.sequence:undefined);
     if(closed||l.closed||links.get(id)!==l){duplicate?.release(false);acquired?.();return;}
     if(!acquired){sendControl(l,{op:'OPEN_FAIL',slot:m.slot,g:m.g});s.gen=m.g;return;}
     // Waiting must not keep an evicted, expired or revoked cache entry servable.
