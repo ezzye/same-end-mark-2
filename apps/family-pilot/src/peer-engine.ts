@@ -24,7 +24,7 @@ import 'core-js-typed-arrays/modules/es.uint8-array.from-hex.js';
 import Wire from 'bittorrent-protocol';
 // @ts-ignore packages ship JavaScript without TypeScript declarations
 import bencode from 'bencode';
-import type {MediaInput, ObjectDescriptor, ObjectFetchProgress, ObjectResumeLease, KeptPageFetchPolicy, LiveObjectCapacity, LiveUploadDemand, PeerEngine, PeerOptions} from './contracts';
+import type {MediaInput, ObjectDescriptor, ObjectFetchProgress, ObjectResumeLease, KeptPageFetchPolicy, LiveHead, LiveObjectCapacity, LiveUploadDemand, PeerEngine, PeerOptions} from './contracts';
 
 /** The wire protocol moves immutable objects; each instance owns exactly one media track. */
 export type ObjectTrack = 'muxed' | 'audio';
@@ -168,7 +168,19 @@ export function createObjectPeerEngine<T extends ObjectTrack>(options: ObjectPee
  const getInfo = buildObjectInfo;
  const parseInfo = async (info: Uint8Array, d: WireDescriptor<T>) => { if (info.length > Math.ceil(maxObject / PIECE)*20 + 256 || hex(await digest('SHA-1',info)) !== d.infoHash) throw Error('invalid info hash'); let parsed: any; try {parsed = bencode.decode(info);} catch {throw Error('invalid metadata');} if (!parsed || parsed.length !== d.lengthBytes || parsed['piece length'] !== PIECE || !(parsed.pieces instanceof Uint8Array) || parsed.pieces.length !== Math.ceil(d.lengthBytes / PIECE)*20 || new TextDecoder().decode(parsed.name) !== 'object' || hex(new Uint8Array(bencode.encode(parsed))) !== hex(info)) throw Error('invalid metadata'); return new Uint8Array(parsed.pieces); };
  const verify = async (bytes: Uint8Array, d: WireDescriptor<T>, hashes: Uint8Array) => { if (bytes.length !== d.lengthBytes) throw Error('object length mismatch'); for (let i=0;i<bytes.length;i+=PIECE) if (hex(await digest('SHA-1',bytes.subarray(i,i+PIECE))) !== hex(hashes.subarray(i/PIECE*20,i/PIECE*20+20))) throw Error('piece hash mismatch'); if (hex(await digest('SHA-256',bytes)) !== d.sha256) throw Error('object hash mismatch'); };
- const sendControl = (l: Link, data: object, permit:()=>boolean=()=>true) => { if (l.control?.readyState !== 'open') throw new PeerFetchUnavailable('control unavailable'); if (l.control.bufferedAmount > LIMIT) throw new PeerFetchUnavailable('control backpressure'); const raw=JSON.stringify(data), handle=l.senders.get(l.control); if(handle){if(!handle.trySend(raw,()=>!closed&&!l.closed&&l.control?.readyState==='open'&&permit()))throw new PeerFetchUnavailable('control backpressure');}else {if(!permit())throw Error('object authorization revoked');l.control.send(raw);} };
+ const sendControl = (l: Link, data: object, permit:()=>boolean=()=>true, purpose?:'live-head') => {
+  const ch=l.control;
+  if(ch?.readyState!=='open')throw new PeerFetchUnavailable('control unavailable');
+  if(ch.bufferedAmount>LIMIT)throw new PeerFetchUnavailable('control backpressure');
+  const raw=JSON.stringify(data),handle=l.senders.get(ch);
+  if(handle){
+   const current=()=>!closed&&!l.closed&&l.control===ch&&ch.readyState==='open'&&permit();
+   if(!handle.trySend(raw,current,purpose))throw new PeerFetchUnavailable('control backpressure');
+  }else{
+   if(!permit())throw Error('object authorization revoked');
+   ch.send(raw);
+  }
+ };
  const failure = (t: Transfer | undefined, error: Error) => {
   if(!t||t.failed)return;
   t.failed=error;
@@ -708,7 +720,13 @@ export function createObjectPeerEngine<T extends ObjectTrack>(options: ObjectPee
   sendLiveHead(id,head){
    if(track!=='muxed'||closed||!options.liveControl?.allowed(id))return false;
    const l=links.get(id);if(!l?.liveReady)return false;
-   try{const message={op:'LIVE_HEAD',head};if(new TextEncoder().encode(JSON.stringify(message)).length>Math.min(LIVE_CONTROL_LIMIT,l.pc.sctp?.maxMessageSize||16384))return false;sendControl(l,message,()=>!closed&&links.get(id)===l&&!!l.liveCap&&!!options.liveControl?.allowed(id));return true}catch{return false}
+   try{
+    const message={op:'LIVE_HEAD',head};
+    if(new TextEncoder().encode(JSON.stringify(message)).length>Math.min(LIVE_CONTROL_LIMIT,l.pc.sctp?.maxMessageSize||16384))return false;
+    const purpose=Array.isArray((head as Partial<LiveHead>|null)?.objects)?'live-head':undefined;
+    sendControl(l,message,()=>!closed&&links.get(id)===l&&!!l.liveCap&&!!options.liveControl?.allowed(id),purpose);
+    return true;
+   }catch{return false}
   },
   async put(input){trace('put-start',{seq:input.sequence,bytes:input.bytes.length});if(closed)throw Error('engine closed');const bytes=new Uint8Array(input.bytes);if(!bytes.length||bytes.length>maxObject)throw Error('object too large or empty');const {info,hashes}=await getInfo(bytes);ensureOpen();const descriptor: WireDescriptor<T>={kind:input.kind,track:input.track,sequence:input.sequence,mediaStartMs:input.mediaStartMs,durationMs:input.durationMs,mime:input.mime,codecConfigId:input.codecConfigId,lengthBytes:bytes.length,infoHash:hex(await digest('SHA-1',info)),sha256:hex(await digest('SHA-256',bytes))};ensureOpen();validateDescriptor(descriptor);store({bytes,info,hashes,descriptor:Object.freeze({...descriptor}),touched:Date.now()});ensureOpen();trace('put-end',{seq:input.sequence,bytes:bytes.length});return Object.freeze(descriptor);},
   bulkClock:receiveBandwidth?.clock,

@@ -1,6 +1,6 @@
 import {randomKey, signHead, verifyHead} from './authority';
 import {createSituationPicture} from './situation-picture';
-import type {LiveControlMessage, LiveHead, MediaInput, ObjectDescriptor, PeerEngine} from './contracts';
+import type {LiveControlMessage, LiveHead, MediaInput, ObjectDescriptor, PeerEngine, PictureRefillProgress} from './contracts';
 import {createFirstCopies} from './first-copy';
 import {createHaveMap} from './have-map';
 import {createHeadRelay} from './stream-head-relay';
@@ -13,7 +13,8 @@ import {createStreamNetworkPolicy} from './stream-network-policy';
 import type {DeviceClass, StreamingConfig} from './streaming-config';
 
 export type PictureSink = {
-  append(d:ObjectDescriptor, bytes:Uint8Array, timing?:{beganMs:number;endedMs:number;remote?:boolean}):Promise<void>;
+  append(d:ObjectDescriptor, bytes:Uint8Array, timing?:{beganMs:number;endedMs:number;remote?:boolean;fromSource?:boolean}):Promise<void>;
+  observeRefillProgress?(d:ObjectDescriptor, progress:PictureRefillProgress):void;
   setStreamAvailable(value:boolean):void;
   setSuppliers(n:number):void;
   setCaughtUp(value:boolean):void;
@@ -39,7 +40,7 @@ type Options = {
   setPictureBits?(bitsPerSecond:number):boolean;
 };
 type StreamTransfer={bytes:Uint8Array;remote:boolean;reused:boolean;remoteBytes:number};
-type Ready = StreamTransfer & {d:ObjectDescriptor; beganMs:number; endedMs:number; arrivedAt:number};
+type Ready = StreamTransfer & {d:ObjectDescriptor; beganMs:number; endedMs:number; arrivedAt:number;fromSource?:boolean};
 type PendingProbe={item:Ready;before:number;exact:boolean};
 type ProbeTarget={part:ObjectDescriptor;peer?:string};
 /** Sent by the sharer with a first copy: this fragment is being kept for you, take it now (first-copy.ts). */
@@ -128,14 +129,18 @@ export function createEdgeStreamRoom(o:Options){
     const d=known.get(hash);
     if(d&&firstCopies?.held(hash,peer))tellTheRest(d);
   }
-  const adverts=createStreamAdverts({engine,epoch:()=>epoch,backfill:peer=>relay.backfill(peer)});
+  const adverts=createStreamAdverts({engine,epoch:()=>epoch,retention,backfill:peer=>relay.backfill(peer),
+    mayRetry:(peer,d)=>canServe(d.infoHash,peer)&&links().includes(peer)&&holds(d)&&!keptFromPeer(d.infoHash,peer)});
   const relay=createHeadRelay({engine,roomId:o.roomId,sourceKey:o.sourceKey,source:!!o.privateKey,retention,windowSize,
     current,links,hasPeer:id=>peers.has(id),head:()=>head,epoch:()=>epoch,
     // A neighbour who has just been sent a head can be told which of its fragments are already held here.
-    delivered:(peer,h)=>h.ended||!o.forward()||h.objects.filter(d=>holds(d)&&!keptFromPeer(d.infoHash,peer)).map(d=>adverts.offer(peer,d)).every(Boolean)});
+    delivered:(peer,h)=>{
+      if(h.ended||!o.forward())return;
+      for(const d of h.objects)if(holds(d)&&!keptFromPeer(d.infoHash,peer))adverts.announce(peer,d);
+    }});
   const compact=relay.compact;
-  function announce(d:ObjectDescriptor){if(o.forward())for(const id of links())if(!adverts.offer(id,d))relay.backfill(id);}
-  function tellTheRest(d:ObjectDescriptor){for(const id of links())if(!adverts.has(id,d.infoHash)&&!adverts.offer(id,d))relay.backfill(id);}
+  function announce(d:ObjectDescriptor){if(o.forward())for(const id of links())adverts.announce(id,d);}
+  function tellTheRest(d:ObjectDescriptor){for(const id of links())if(!adverts.has(id,d.infoHash))adverts.announce(id,d);}
   // Ordinary HAVEs, including repeated advertisements for the init object, are not readiness signals.
   const spreaders=()=>links().filter(compact).map(id=>{
     const report=available.get(id),initCredit=report?.initCredit;
@@ -523,6 +528,7 @@ export function createEdgeStreamRoom(o:Options){
         if(f.sequence===next&&offered.includes(peer))cursorUrgency={epoch,hash:d.infoHash,peer,at:clock(),accepted};
       }
       const requestedCursor=next,requestedEpoch=epoch,protectedRequest=protectedRefill(f.sequence);
+      const requestedAt=clock(),player=sink,generation=changing;
       if(protectedRequest)noteRefill(refillTelemetry.requestedSequences,f.sequence);
       const staged=!direct&&d.kind==='media'&&d.sequence===next&&network.state()!=='probing'&&!engine.has(d.infoHash)
         ? resume.open({epoch:requestedEpoch,peer,descriptor:d,expiresAtMs:head!.expiresAtMs,permitted:()=>
@@ -530,12 +536,21 @@ export function createEdgeStreamRoom(o:Options){
             links().includes(peer)&&have.has(peer,d.sequence)})
         : undefined;
       let remoteBytes=0,progressedBytes=0,reused=false,completed=false;
+      let firstPieceAt:number|undefined;
       return engine.fetch(d,[peer],signal,progress=>{
         const freshBytes=progress.remoteVerifiedBytes??0;
         const verified=progress.remoteVerifiedBytes??progress.verifiedBytes;
         if(verified>progressedBytes){progressedBytes=verified;flowing();}
+        const newRemote=freshBytes>remoteBytes;
         remoteBytes=freshBytes;
         if(staged&&progress.remoteVerifiedBytes!==undefined&&progress.verifiedBytes>freshBytes)reused=true;
+        if(player?.observeRefillProgress&&newRemote&&progress.verifiedBytes===freshBytes&&freshBytes<d.lengthBytes&&
+           progress.totalBytes===d.lengthBytes&&d.kind==='media'&&!signal.aborted&&player===sink&&generation===changing&&
+           fresh()&&epoch===requestedEpoch&&media.get(next)===d&&network.state()==='normal'&&!replacement){
+          const observedAt=clock();
+          firstPieceAt??=observedAt;
+          player.observeRefillProgress(d,{requestedAt,firstPieceAt,observedAt,bytes:freshBytes});
+        }
       },staged?.lease).then(bytes=>{
         completed=true;
         if(protectedRequest&&!signal.aborted&&fresh()&&epoch===requestedEpoch&&known.get(d.infoHash)===d)noteRefill(refillTelemetry.verifiedSequences,f.sequence);
@@ -550,7 +565,8 @@ export function createEdgeStreamRoom(o:Options){
     deliver:(f,{bytes,remote,reused,remoteBytes},id,beganMs,endedMs)=>{const d=known.get(f.id);if(!d||!fresh())return;
       keptForMe.delete(f.id);
       const transferBytes=reused?remoteBytes:bytes.length;
-      if(o.isHost(id)){
+      const fromSource=o.isHost(id);
+      if(fromSource){
         receivedFromHost+=transferBytes;
         if(d.sequence===next&&o.forward()&&remoteBytes>0)noteRefill(verifiedRelaySequences,d.sequence);
       }else receivedFromViewers+=transferBytes;
@@ -561,7 +577,7 @@ export function createEdgeStreamRoom(o:Options){
         reportReadiness(d,received);
       }
       if(d.kind==='media'){receivedSizes.push(bytes.length);if(receivedSizes.length>15)receivedSizes.shift();}
-      const item={d,bytes,remote,reused,remoteBytes,beganMs,endedMs,arrivedAt:clock()};
+      const item={d,bytes,remote,reused,remoteBytes,beganMs,endedMs,arrivedAt:clock(),fromSource};
       if(network.state()==='probing'&&d.kind==='media'&&(!probeOnly||probeOnly===d.infoHash)){
         // Decide from the resulting in-order buffer before dropping the supplier.
         const fillingReplacement=probeOnly===d.infoHash&&replacement&&d.sequence>=replacement.first&&d.sequence<=replacement.last;
@@ -820,7 +836,7 @@ export function createEdgeStreamRoom(o:Options){
     }
     if(m.op==='LIVE_URGENT'&&m.epochId===epoch&&known.get(m.infoHash)?.sequence===m.sequence&&fresh()){
       urgentClaims.set(id,{hash:m.infoHash,until:Date.now()+3000});
-      if(links().includes(id)&&firstCopies?.offerUrgent(m.infoHash,id)&&!adverts.offer(id,known.get(m.infoHash)!))relay.backfill(id);
+      if(links().includes(id)&&firstCopies?.offerUrgent(m.infoHash,id))adverts.announce(id,known.get(m.infoHash)!);
     }
     if(m.op==='DROPPED'){resume.withdraw(id,m.below);have.dropped(id,m.below);const claims=pendingHave.get(id);if(claims)for(const [hash,seq] of claims)if(seq<m.below)claims.delete(hash);swarm.wake();}
     if(m.op==='LIVE_WITHDRAW'){
@@ -884,6 +900,7 @@ export function createEdgeStreamRoom(o:Options){
     reportReadiness();
     askForStalledOffer();
     reconcile();
+    adverts.retry();
     relay.refresh();
     settleFirstCopies();
     if(head&&head.expiresAtMs<=Date.now()){if(!o.privateKey&&sink){reset();lastSignature='';}return;}

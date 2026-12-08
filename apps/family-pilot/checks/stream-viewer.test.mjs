@@ -44,13 +44,119 @@ test('two fresh adjacent wire receipts allow resume once four playable seconds a
  }finally{await f.viewer.close();}
 });
 
-for(const scenario of ['before stall','cache hit','separate bursts','timeline gap','stale receipts','no presented picture']){
+test('a kept fragment plus a fast new successor resumes at four seconds after a long outage',async()=>{
+ let clock=10000;const f=fixture({now:()=>clock});const bytes=new Uint8Array(87000);
+ try{
+  await beginRefill(f);
+  f.nodes.get('room-live-sound').click();
+  clock=25100;f.buffer(2);
+  await f.viewer.append(refillFragment(13),bytes,{beganMs:5650,endedMs:25000,remote:true});
+  assert.equal(f.plays(),1,'the original may have waited through the outage');
+  clock=25800;f.buffer(4);
+  await f.viewer.append(refillFragment(14),bytes,{beganMs:25050,endedMs:25750,remote:true});
+  assert.equal(f.plays(),2);
+  assert.equal(f.element.muted,false);
+
+  f.options.onStats({presentedFrames:2});
+  clock=29800;f.buffer(0);f.options.onState('buffering');
+  clock=31000;f.buffer(2);
+  await f.viewer.append(refillFragment(15),bytes,{beganMs:29100,endedMs:31000,remote:true});
+  clock=31700;f.buffer(4);
+  await f.viewer.append(refillFragment(16),bytes,{beganMs:31100,endedMs:31700,remote:true});
+  assert.equal(f.viewer.snapshot().bufferTargetSeconds,6,'a quick second stall uses the ordinary reserve');
+  assert.equal(f.plays(),2);
+  f.buffer(6);await Promise.resolve();assert.equal(f.plays(),3);
+ }finally{await f.viewer.close();}
+});
+
+const successor={...refillFragment(14),lengthBytes:85000};
+const strongProgress={requestedAt:25100,firstPieceAt:25250,observedAt:25450,bytes:49152};
+async function deliverFirstRefill(f,clock){
+ clock(25000);f.buffer(2.065);
+ await f.viewer.append(refillFragment(13),new Uint8Array(87000),{beganMs:5650,endedMs:25000,remote:true});
+ assert.equal(f.plays(),1,'the carried fragment alone does not prove a quick successor');
+}
+
+test('a first playable fragment can resume when distinct verified pieces show a fast exact successor',async()=>{
+ let clock=10000;const setClock=value=>{clock=value;};const f=fixture({now:()=>clock});
+ try{
+  await beginRefill(f);
+  f.nodes.get('room-live-sound').click();
+  await deliverFirstRefill(f,setClock);
+  clock=strongProgress.observedAt;f.viewer.observeRefillProgress(successor,strongProgress);
+  assert.equal(f.plays(),2);
+  assert.equal(f.element.muted,false);
+  assert.equal(f.viewer.snapshot().singleFragmentRefillAttempts,1);
+  // If the link fails again, a second carried fragment must refill normally.
+  await Promise.resolve();f.options.onStats({presentedFrames:2});
+  clock=26600;f.buffer(0);f.options.onState('buffering');
+  clock=27000;f.buffer(2);
+  await f.viewer.append(refillFragment(14),new Uint8Array(85000),{beganMs:25100,endedMs:clock,remote:true});
+  clock=27450;f.viewer.observeRefillProgress({...refillFragment(15),lengthBytes:85000},
+   {requestedAt:27100,firstPieceAt:27250,observedAt:clock,bytes:49152});
+  assert.equal(f.plays(),2);
+  assert.equal(f.viewer.snapshot().bufferTargetSeconds,6);
+ }finally{await f.viewer.close();}
+});
+
+for(const [scenario,change] of [
+ ['lookahead pieces', {descriptor:refillFragment(19)}],
+ ['a timeline gap', {descriptor:refillFragment(14,27000)}],
+ ['no full appended fragment', {buffer:1.86}],
+ ['an older request', {progress:{requestedAt:24990}}],
+ ['a single coalesced burst', {progress:{firstPieceAt:25449}}],
+ ['too little verified data', {progress:{bytes:32768}}],
+ ['an estimate barely keeping pace', {progress:{observedAt:26200}}],
+ ['queued observation', {clock:25600}],
+ ['the page out of sight', {hidden:true}],
+ ['a deliberate pause', {pause:true}],
+]){
+ test(`the player keeps refilling with ${scenario}`,async()=>{
+  let clock=10000,hidden=false;
+  const f=fixture({now:()=>clock,hidden:()=>hidden});
+  try{
+   await beginRefill(f);
+   await deliverFirstRefill(f,value=>{clock=value;});
+   if(change.buffer)f.buffer(change.buffer);
+   if(change.pause)f.viewer.pause();
+   hidden=!!change.hidden;
+   const progress={...strongProgress,...change.progress};
+   clock=change.clock??progress.observedAt;
+   f.viewer.observeRefillProgress({...successor,...change.descriptor},progress);
+   assert.equal(f.viewer.snapshot().singleFragmentRefillAttempts,0);
+   assert.equal(f.plays(),1);
+  }finally{await f.viewer.close();}
+ });
+}
+
+for(const [scenario,beganMs,endedMs] of [
+ ['two carried completions',9500,11100],
+ ['a successor requested before the carried fragment finished',10500,11600],
+ ['a slow new successor',11100,13000],
+ ['a long gap before a fast successor',12900,13200],
+]){
+ test(`a kept fragment keeps the ordinary refill reserve with ${scenario}`,async()=>{
+  let clock=10000;const f=fixture({now:()=>clock});const bytes=new Uint8Array(87000);
+  try{
+   await beginRefill(f);
+   clock=11000;f.buffer(2);
+   await f.viewer.append(refillFragment(13),bytes,{beganMs:5650,endedMs:clock,remote:true});
+   clock=endedMs;f.buffer(4);
+   await f.viewer.append(refillFragment(14),bytes,{beganMs,endedMs,remote:true});
+   assert.equal(f.viewer.snapshot().bufferTargetSeconds,6);
+   assert.equal(f.plays(),1);
+  }finally{await f.viewer.close();}
+ });
+}
+
+for(const scenario of ['completed before stall','cache hit','separate bursts','timeline gap','stale receipts','no presented picture']){
  test(`the ordinary refill target remains for ${scenario}`,async()=>{
   let clock=10000;const f=fixture({now:()=>clock});const bytes=new Uint8Array(50000);
   try{
    await beginRefill(f,scenario!=='no presented picture');
    clock=11000;f.buffer(2);
-   await f.viewer.append(refillFragment(11),bytes,{beganMs:scenario==='before stall'?9900:10100,endedMs:11000,remote:true});
+   await f.viewer.append(refillFragment(11),bytes,scenario==='completed before stall'
+    ?{beganMs:9000,endedMs:9900,remote:true}:{beganMs:10100,endedMs:11000,remote:true});
    const slow=scenario==='separate bursts';
    clock=slow?14800:12100;
    await f.viewer.append(refillFragment(12,scenario==='timeline gap'?24500:22000),bytes,
@@ -221,6 +327,7 @@ test('a source change keeps a guest’s explicit pause and sound controls within
  third.nodes.get('room-live-sound').click();
  await third.viewer.close();
  assert.equal(guestIntent.muted,true);
+ const fourth=fixture({guestIntent});assert.equal(fourth.element.muted,true);await fourth.viewer.close();
  const otherRoom=fixture();
  assert.equal(otherRoom.element.muted,true);
  await otherRoom.viewer.close();
@@ -286,4 +393,164 @@ test('ordinary start wins immediately when available, even without reserve histo
   assert.equal(f.plays(),1);assert.equal(f.viewer.snapshot().startupReason,'ordinary');
   assert.equal(f.viewer.snapshot().startupReserveStarts,0);
  }finally{await f.viewer.close();}
+});
+
+async function fillOpening(f,clock,{first=1,wallSpan=18000,sourceTransfer=1500,remote=true,fromSource=true}={}){
+ const bytes=new Uint8Array(87500),firstAt=4000;
+ f.viewer.setStreamAvailable(true);f.viewer.setCaughtUp(true);
+ for(let i=0;i<10;i++){
+  const at=firstAt+i*wallSpan/9;
+  clock(at);
+  await f.viewer.append(refillFragment(first+i),bytes,{beganMs:at-sourceTransfer,endedMs:at,remote,fromSource:fromSource&&(i===2||i===5)});
+  f.buffer((i+1)*2);
+ }
+ return firstAt+wallSpan;
+}
+
+test('an early constrained opening spends at most one fragment interval on a real additional reserve',async()=>{
+ let now=0;const setClock=at=>{now=at;};const f=fixture({now:()=>now});
+ try{
+  f.element.playbackRate=1;
+  const at=await fillOpening(f,setClock);
+  assert.equal(f.plays(),0);
+  assert.equal(f.viewer.snapshot().state,'filling');
+  assert.match(f.nodes.get('room-live-overlay').textContent,/20 of 22 seconds/);
+  now=at+1200;f.buffer(21.9);assert.equal(f.plays(),0,'only contiguous playable reserve qualifies');
+  f.buffer(21.98);
+  assert.equal(f.plays(),1);
+  assert.equal(f.viewer.snapshot().startupPlayableSeconds,21.98);
+  assert.equal(f.viewer.snapshot().startupReserveWaitMs,1200);
+  assert.equal(f.element.playbackRate,1);
+ }finally{await f.viewer.close();}
+});
+
+test('the opening reserve wait falls back on time when an additional fragment does not arrive',async()=>{
+ let now=0;const setClock=at=>{now=at;};const f=fixture({now:()=>now});
+ try{
+  const at=await fillOpening(f,setClock);
+  f.viewer.setCaughtUp(false);
+  now=at+1999;f.viewer.tick();assert.equal(f.plays(),0);
+  now=at+2000;f.viewer.tick();assert.equal(f.plays(),1);
+  assert.equal(f.viewer.snapshot().startupPlayableSeconds,20);
+  assert.equal(f.viewer.snapshot().startupReserveWaitMs,2000);
+ }finally{await f.viewer.close();}
+});
+
+test('a constrained opening only spends the startup allowance it has left',async()=>{
+ let now=0;const f=fixture({now:()=>now});
+ try{
+  const at=await fillOpening(f,time=>{now=time;},{wallSpan:19500});
+  assert.equal(f.plays(),0);
+  now=at+499;f.viewer.tick();assert.equal(f.plays(),0);
+  now=at+500;f.viewer.tick();assert.equal(f.plays(),1);
+  assert.equal(f.viewer.snapshot().startupReserveWaitMs,500);
+ }finally{await f.viewer.close();}
+});
+
+const ordinaryOpenings=[
+ ['strong source path',{sourceTransfer:500}],['rapid catch-up',{wallSpan:6000}],
+ ['late first fragment',{first:5}],['an already slow opening',{wallSpan:25000}],
+ ['cached receipts',{remote:false}],['relay-only timing',{fromSource:false}],
+];
+for(const [label,options] of ordinaryOpenings)test(`normal startup reserve with ${label}`,async()=>{
+ let now=0;const f=fixture({now:()=>now});
+ try{
+  await fillOpening(f,at=>{now=at;},options);
+  assert.equal(f.plays(),1);
+  assert.equal(f.viewer.snapshot().startupPlayableSeconds,20);
+  assert.equal(f.viewer.snapshot().startupReserveWaitMs,null);
+ }finally{await f.viewer.close();}
+});
+
+test('explicit playback intent takes precedence during the extra opening reserve wait',async()=>{
+ let now=0;const f=fixture({now:()=>now});
+ try{
+  await fillOpening(f,at=>{now=at;});
+  assert.equal(f.plays(),0);
+  f.viewer.pause();now+=2000;f.viewer.tick();assert.equal(f.plays(),0);
+  await f.viewer.play();assert.equal(f.plays(),1);
+ }finally{await f.viewer.close();}
+});
+
+function nativeOpeningFixture(start){
+ let clock=0,plays=0,position=0;
+ const element=Object.assign(new EventTarget(),{
+  src:'',paused:true,ended:false,seeking:false,muted:true,buffered:{length:0},
+  play(){plays++;this.paused=false;this.dispatchEvent(new Event('playing'));return Promise.resolve();},
+  pause(){this.paused=true;},removeAttribute(){this.src='';},load(){},
+ });
+ Object.defineProperty(element,'currentTime',{get:()=>position,set:value=>{
+  position=value;element.seeking=true;
+  setImmediate(()=>{element.seeking=false;element.dispatchEvent(new Event('seeked'));});
+ }});
+ class Source extends EventTarget {
+  static isTypeSupported(){return true;}
+  readyState='open';
+  addSourceBuffer(){
+   const buffer=Object.assign(new EventTarget(),{updating:false,buffered:element.buffered,
+    appendBuffer(bytes){
+     this.updating=true;
+     queueMicrotask(()=>{
+      if(bytes[0])element.buffered=this.buffered={length:1,start:()=>start,end:()=>start+bytes[0]*2};
+      this.updating=false;this.dispatchEvent(new Event('updateend'));
+     });
+    },
+   });
+   return buffer;
+  }
+ }
+ const original={window:globalThis.window,create:URL.createObjectURL,revoke:URL.revokeObjectURL};
+ globalThis.window={MediaSource:Source};URL.createObjectURL=()=> 'blob:opening';URL.revokeObjectURL=()=>{};
+ const f=fixture({element,playoutFactory:undefined,now:()=>clock});
+ const descriptor={kind:'init',sequence:0,mediaStartMs:0,durationMs:0,track:'muxed',mime:'video/mp4; codecs="avc1.42E01E"',codecConfigId:'opening',lengthBytes:87500};
+ async function append(sequence,at){
+  clock=at;const data=new Uint8Array(descriptor.lengthBytes);data[0]=sequence;
+  await f.viewer.append(sequence?{...descriptor,...refillFragment(sequence)}:descriptor,data,
+   {beganMs:at-1600,endedMs:at,remote:true,fromSource:true});
+ }
+ return {element,viewer:f.viewer,append,plays:()=>plays,close:async()=>{
+  try{await f.viewer.close();}finally{globalThis.window=original.window;URL.createObjectURL=original.create;URL.revokeObjectURL=original.revoke;}
+ }};
+}
+
+for(const start of [0.04,0])test(`native startup counts the threshold append at media start ${start}`,async()=>{
+ const f=nativeOpeningFixture(start);
+ try{
+  f.viewer.setStreamAvailable(true);f.viewer.setCaughtUp(true);
+  await f.append(0,500);
+  for(let seq=1;seq<=9;seq++){
+   await f.append(seq,4000+(seq-1)*(start>0?2000:1875));
+   if(seq===1)assert.equal(f.element.seeking,start>0,'native first append starts its positioning before returning');
+   await new Promise(resolve=>setImmediate(resolve));
+  }
+  // Without an initial seek, the separate three-second gap checks that native
+  // onStats still waits for the current append's receipt before deciding.
+  await f.append(10,22000);
+  assert.equal(f.plays(),0,'the native threshold update must allow the extra reserve decision');
+  await f.append(11,23400);
+  assert.equal(f.plays(),1);
+  assert.equal(f.viewer.snapshot().startupReserveWaitMs,1400);
+  assert.equal(f.viewer.snapshot().startupPlayableSeconds,22);
+ }finally{await f.close();}
+});
+
+
+test('clip focus silences picture sound across a same-room sink replacement',async()=>{
+ const guestIntent={paused:false,muted:true};
+ const first=fixture({guestIntent});first.nodes.get('room-live-sound').click();
+ assert.equal(first.element.muted,false);first.viewer.mute();await first.viewer.close();
+ const replacement=fixture({guestIntent});
+ try{assert.equal(replacement.element.muted,true);assert.equal(guestIntent.muted,true)}finally{await replacement.viewer.close()}
+});
+
+test('an autoplay refusal keeps the sound choice and waits for an explicit retry',async()=>{
+ let calls=0;const guestIntent={paused:false,muted:false};
+ const factory=o=>{return {stats:()=>({bufferedSeconds:25}),append:async()=>{},play:async()=>{calls++;if(calls===1){o.onState('play-blocked');throw Error('autoplay blocked')}o.element.paused=false;o.onState('playing')},pause:()=>{o.element.paused=true;o.onState('paused')},close:async()=>{},end(){}}};
+ const f=fixture({guestIntent,playoutFactory:factory});
+ try{
+  f.viewer.setCaughtUp(true);f.viewer.setStreamAvailable(true);await new Promise(r=>setImmediate(r));
+  assert.equal(calls,1);assert.equal(f.element.muted,false);assert.equal(guestIntent.muted,false);
+  f.viewer.tick();await new Promise(r=>setImmediate(r));assert.equal(calls,1);
+  f.nodes.get('room-live-play').click();await new Promise(r=>setImmediate(r));assert.equal(calls,2);assert.equal(f.element.muted,false);assert.equal(f.element.paused,false);
+ }finally{await f.viewer.close()}
 });

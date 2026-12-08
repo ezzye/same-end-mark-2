@@ -20,24 +20,36 @@ export function createSituationPicture(top:number, now:()=>number, soundBitsPerS
   let openingSince:number|undefined;
   const rateCost = (i:number)=>(levels[i]+soundBitsPerSecond)*1.15;
 
-  // Opening only, on a just-completed upload: require multiple distinct originals over five seconds,
-  // rising measured age, and four completed transfers showing sustained constrained capacity.
-  // A duplicate can demonstrate real uplink occupancy, but never counts as another original.
+  // Opening only, on a just-completed upload: require delayed first copies and four completed
+  // transfers showing constrained capacity. A duplicate demonstrates uplink occupancy only.
   function openingPressure(at:number):boolean {
     if (openingSince===undefined || at-openingSince>24_000 || level!==0 || Number.isFinite(lastChange) || recent.length<2) return false;
     const last=recent.at(-1)!;
-    if (at-last.at>2*last.durationMs || last.ageMs<2*last.durationMs) return false;
-    const growing=recent.slice(0,-1).some(previous=>
+    if (at-last.at>2*last.durationMs) return false;
+    const previousReceipts=recent.slice(0,-1);
+    const growing=last.ageMs>=2*last.durationMs && previousReceipts.some(previous=>
       last.at-previous.at>=5000 && last.at-previous.at<=8000 &&
       last.ageMs-previous.ageMs>=0.75*last.durationMs);
-    if(!growing)return false;
+    // First copies can keep missing a production interval by a material amount without
+    // getting progressively later. That delay still erodes the viewers' playable lead.
+    const lateForOpening=(receipt:Receipt)=>receipt.ageMs>=1.15*receipt.durationMs;
+    const lingering=recent.length>=3 && lateForOpening(last) && previousReceipts.some(previous=>{
+      const elapsed=last.at-previous.at;
+      return elapsed>=0.75*last.durationMs && elapsed<=3*last.durationMs && lateForOpening(previous);
+    });
+    if(!growing&&!lingering)return false;
     const seen=pressure.snapshot(at);
-    if(seen.uploads<4 || seen.busyShare<0.70 || seen.bitsPerSecond===null || rateCost(level)<=0.90*seen.bitsPerSecond)return false;
+    if(seen.uploads<4 || seen.busyShare<0.70 || seen.bitsPerSecond===null)return false;
     const budget=0.90*seen.bitsPerSecond;
-    // Borderline pressure gets one cautious step; only severe measured shortfall goes straight to the floor.
-    const next=budget<rateCost(level)*0.50?levels.length-1:Math.min(level+1,levels.length-1);
+    if(rateCost(level)<=budget)return false;
+    // The new target needs room to deliver the originals still outstanding as
+    // well as the next fragment. Step as far as the measured opening budget needs.
+    const fits=levels.findIndex((_,i)=>i>level&&rateCost(i)<=budget);
+    const next=fits>=0?fits:levels.length-1;
     if(next<=level)return false;
-    level=next;lastChange=at;recent=[];reason='opening first-copy age rising on a busy sender';return true;
+    level=next;lastChange=at;recent=[];
+    reason=growing?'opening first-copy age rising on a busy sender':'opening first copies stay late on a busy sender';
+    return true;
   }
 
   function pruneDemand(at:number){

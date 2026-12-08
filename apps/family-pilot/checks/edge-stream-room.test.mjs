@@ -30,12 +30,67 @@ async function fixture({firstCopy}={}){
   };
   const sink={async append(d,b,timing){if(state.timings)state.timings.set(d.sequence,timing);if(state.blockInit&&d.sequence===0)await state.blockInit;if(state.failOn===d.sequence)throw Error('decoder failure');assert.equal(hash('sha256',b),d.sha256);if(state.growBuffer&&d.kind==='media')state.buffered=(state.buffered??0)+d.durationMs/1000;items.push(d.sequence)},fail(){state.failed=true},setStreamAvailable(){},setSuppliers(){},setCaughtUp(){},setNetworkPaused(value){state.networkPaused=value},setWaitingForPicture(value){state.waiting=value},pause(){state.paused=true},restoreBreak(mode,chosen){state.restored=[mode,chosen]},snapshot(){return {bufferedSeconds:state.buffered??0,pausedByUser:!!state.paused,state:state.readyAt===undefined?state.readiness:(state.buffered??0)>=state.readyAt?'ready':'filling',bufferTargetSeconds:state.readyAt,qualityAdvice:state.advice??'hold',stalled:!!state.stalled,playing:!!state.playing,presentedFrames:state.frames??0,presentedPlayback:!!state.hadPlayback,startupReason:state.startupReason,away:!!state.away,breakMode:state.breakMode,breakSoundChosen:state.breakSoundChosen}},async close(){state.closed++}};
   room=createEdgeStreamRoom({roomId:'room',sourceKey:identity.publicKey,...(host?{privateKey:identity.privateKey}:{}),selfId:id,engine,config:firstCopy===config.firstCopy.enabled?config:{...config,firstCopy:{...config.firstCopy,enabled:firstCopy}},device:'phone',now:()=>state.now??now(),current:()=>true,isHost:p=>p==='host',forward:()=>state.forward,firstCopyVisible:()=>!state.hidden,setPictureBits,openPicture:()=>sink});
-  const result={room,engine,cache,items,state};nodes.set(id,result);return result;
+  const result={room,engine,cache,items,state,sink};nodes.set(id,result);return result;
  }
  function connect(a,b){nodes.get(a).room.readyPeer(b,true);nodes.get(b).room.readyPeer(a,true)}
  return {identity,config,nodes,node,connect,deliveries,heads,now,close(){for(const n of nodes.values())n.room.close()}};
 }
 const input=(kind,sequence,seed=1)=>({kind,track:'muxed',sequence,mediaStartMs:kind==='init'?0:(sequence-1)*2000,durationMs:kind==='init'?0:2000,mime:'video/mp4; codecs="avc1.42E01E"',codecConfigId:'c',bytes:Uint8Array.from([seed,sequence,3])});
+test('a blocked live HAVE retries the exact gap without retransmitting the signed window',async()=>{
+ const f=await fixture();try{
+  const host=f.node('host',{host:true}),viewer=f.node('viewer');
+  f.connect('host','viewer');
+  await host.room.publish(input('init',0));
+  await until(()=>viewer.items.includes(0));
+  let blocked=true;
+  const posted=[],announce=host.engine.announceLiveHave;
+  host.engine.announceLiveHave=(peer,d)=>{
+   if(d.sequence===1&&blocked)return false;
+   if(d.sequence>0)posted.push(d.sequence);
+   return announce(peer,d);
+  };
+  await host.room.publish(input('media',1));
+  await host.room.publish(input('media',2));
+  const signed=()=>f.heads.filter(h=>h.from==='host'&&h.to==='viewer'&&h.head.objects);
+  await until(()=>signed().length===3&&viewer.cache.size===2);
+  host.room.tick();
+  assert.deepEqual(viewer.items,[0],'the later fragment must wait for the exact missing one');
+  const haveCount=posted.length;
+  blocked=false;
+  host.room.tick();
+  await until(()=>viewer.items.length===3);
+  assert.deepEqual(posted.slice(haveCount),[1]);
+  assert.deepEqual(viewer.items,[0,1,2]);
+  await sleep(60);
+  assert.deepEqual(signed().map(h=>h.head.objects.at(-1).sequence),[0,1,2]);
+ }finally{f.close()}
+});
+
+test('paused live-head handoff preserves the cursor and rotates a shared sender across peers',async()=>{
+ const f=await fixture();try{
+  const host=f.node('host',{host:true}),peers=['a','b','c'];
+  for(const id of peers){f.node(id);f.connect('host',id);}
+  let nextWrite=Infinity;
+  const send=host.engine.sendLiveHead;
+  host.engine.sendLiveHead=(peer,h)=>{
+   if(!h.objects)return send(peer,h);
+   if(Date.now()<nextWrite)return false;
+   nextWrite=Date.now()+35;
+   return send(peer,h);
+  };
+  await host.room.publish(input('init',0));
+  await host.room.publish(input('media',1));
+  await host.room.publish(input('media',2));
+  await sleep(60);
+  assert.equal(f.heads.length,0);
+  nextWrite=0;
+  const sent=()=>f.heads.filter(h=>h.from==='host'&&h.head.objects);
+  await until(()=>sent().length===9);
+  for(const id of peers)assert.deepEqual(sent().filter(h=>h.to===id).map(h=>h.head.objects.at(-1).sequence),[0,1,2]);
+  assert.equal(new Set(sent().slice(0,3).map(h=>h.to)).size,3,'one available handoff per pass must rotate');
+ }finally{f.close()}
+});
+
 async function gapFixture(f,mediaSize,initialSequence=1){
  const host=f.node('host',{host:true}),viewer=f.node('viewer');
  host.state.forceServe=true;f.connect('host','viewer');
@@ -58,7 +113,7 @@ async function gapFixture(f,mediaSize,initialSequence=1){
   await head(parts);for(const d of parts)announce(d);
   await until(()=>parts.every(d=>viewer.cache.has(d.infoHash)));
  }
- return {host,viewer,head,offer,announce,init,first,epoch,now};
+ return {host,viewer,media,head,offer,announce,init,first,epoch,now};
 }
 
 for(const [sequence,seconds,verifiedLater,elected] of [[9,16,true,'a'],[10,18,false,'viewer']]){
@@ -282,6 +337,35 @@ test('later verified fragments must form a playable section before a viewer skip
 test('network cooldown stops picture requests, respects user pause, and a fast probe resumes',async()=>{
  const f=await fixture();try{const h=f.node('host',{host:true}),v=f.node('viewer');v.state.now=1000;f.connect('host','viewer');await h.room.publish(input('init',0));await h.room.publish(input('media',1));await until(()=>v.items.includes(1));v.state.now=1000+f.config.slowPicture.probeSeconds*1000;v.state.advice='lower-quality';v.room.tick();assert.equal(v.room.snapshot().network.state,'normal','slow with picture still playing is not a reason to stop asking');v.state.stalled=true;v.room.tick();assert.equal(v.room.snapshot().network.state,'cooldown');assert.equal(v.state.networkPaused,true);const next={...input('media',2),bytes:new Uint8Array(100000).fill(2)};await h.room.publish(next);await sleep(40);assert(!v.items.includes(2));v.state.now+=f.config.slowPicture.pauseSeconds*1000+1;v.state.paused=true;v.room.tick();assert.equal(v.room.snapshot().network.state,'cooldown');v.state.paused=false;v.room.tick();await until(()=>v.items.includes(2));assert.equal(v.room.snapshot().network.state,'normal');assert.equal(v.state.networkPaused,false);assert.equal(v.room.snapshot().network.recoveries,1);}finally{f.close()}
 });
+
+for(const scenario of ['exact successor','locally seeded successor','lookahead']){
+ test(`only freshly verified exact cursor pieces reach the player during ${scenario}`,async()=>{
+  const f=await fixture();let finish;
+  try{
+   const {host,viewer,media,head,announce}=await gapFixture(f,85000);
+   const received=[];
+   viewer.sink.observeRefillProgress=(d,reading)=>received.push({sequence:d.sequence,...reading});
+   const first=await host.engine.put(media(2)),later=await host.engine.put(media(3));
+   const target=scenario==='lookahead'?later:first;
+   const fetch=viewer.engine.fetch;
+   let report;
+   viewer.engine.fetch=(d,peers,signal,progress,...rest)=>d.infoHash===target.infoHash
+    ?new Promise(resolve=>{report=progress;finish=()=>resolve(fetch(d,peers,signal,progress,...rest));})
+    :fetch(d,peers,signal,progress,...rest);
+   viewer.state.now=10000;
+   await head([first,later]);announce(target);
+   await until(()=>!!report);
+   const seeds=scenario==='locally seeded successor'?16384:0;
+   viewer.state.now=10100;
+   report({verifiedBytes:16384+seeds,totalBytes:85000,remoteVerifiedBytes:16384});
+   viewer.state.now=10250;
+   report({verifiedBytes:49152+seeds,totalBytes:85000,remoteVerifiedBytes:49152});
+   assert.deepEqual(received,scenario==='exact successor'?
+    [{sequence:2,requestedAt:10000,firstPieceAt:10100,observedAt:10100,bytes:16384},
+     {sequence:2,requestedAt:10000,firstPieceAt:10100,observedAt:10250,bytes:49152}]:[]);
+  }finally{f.close();finish?.();}
+ });
+}
 
 test('recent playable append defers cooldown until progress has stopped for the probe interval',async()=>{
  const f=await fixture();try{
