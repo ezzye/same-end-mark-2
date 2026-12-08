@@ -13,7 +13,7 @@ import {createStreamNetworkPolicy} from './stream-network-policy';
 import type {DeviceClass, StreamingConfig} from './streaming-config';
 
 export type PictureSink = {
-  append(d:ObjectDescriptor, bytes:Uint8Array, timing?:{beganMs:number;endedMs:number;remote?:boolean}):Promise<void>;
+  append(d:ObjectDescriptor, bytes:Uint8Array, timing?:{beganMs:number;endedMs:number;remote?:boolean;fromSource?:boolean}):Promise<void>;
   observeRefillProgress?(d:ObjectDescriptor, progress:PictureRefillProgress):void;
   setStreamAvailable(value:boolean):void;
   setSuppliers(n:number):void;
@@ -40,7 +40,7 @@ type Options = {
   setPictureBits?(bitsPerSecond:number):boolean;
 };
 type StreamTransfer={bytes:Uint8Array;remote:boolean;reused:boolean;remoteBytes:number};
-type Ready = StreamTransfer & {d:ObjectDescriptor; beganMs:number; endedMs:number; arrivedAt:number};
+type Ready = StreamTransfer & {d:ObjectDescriptor; beganMs:number; endedMs:number; arrivedAt:number;fromSource?:boolean};
 type PendingProbe={item:Ready;before:number;exact:boolean};
 type ProbeTarget={part:ObjectDescriptor;peer?:string};
 /** Sent by the sharer with a first copy: this fragment is being kept for you, take it now (first-copy.ts). */
@@ -565,7 +565,8 @@ export function createEdgeStreamRoom(o:Options){
     deliver:(f,{bytes,remote,reused,remoteBytes},id,beganMs,endedMs)=>{const d=known.get(f.id);if(!d||!fresh())return;
       keptForMe.delete(f.id);
       const transferBytes=reused?remoteBytes:bytes.length;
-      if(o.isHost(id)){
+      const fromSource=o.isHost(id);
+      if(fromSource){
         receivedFromHost+=transferBytes;
         if(d.sequence===next&&o.forward()&&remoteBytes>0)noteRefill(verifiedRelaySequences,d.sequence);
       }else receivedFromViewers+=transferBytes;
@@ -576,7 +577,7 @@ export function createEdgeStreamRoom(o:Options){
         reportReadiness(d,received);
       }
       if(d.kind==='media'){receivedSizes.push(bytes.length);if(receivedSizes.length>15)receivedSizes.shift();}
-      const item={d,bytes,remote,reused,remoteBytes,beganMs,endedMs,arrivedAt:clock()};
+      const item={d,bytes,remote,reused,remoteBytes,beganMs,endedMs,arrivedAt:clock(),fromSource};
       if(network.state()==='probing'&&d.kind==='media'&&(!probeOnly||probeOnly===d.infoHash)){
         // Decide from the resulting in-order buffer before dropping the supplier.
         const fillingReplacement=probeOnly===d.infoHash&&replacement&&d.sequence>=replacement.first&&d.sequence<=replacement.last;

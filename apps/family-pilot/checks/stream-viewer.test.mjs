@@ -395,6 +395,83 @@ test('ordinary start wins immediately when available, even without reserve histo
  }finally{await f.viewer.close();}
 });
 
+async function fillOpening(f,clock,{first=1,wallSpan=18000,sourceTransfer=1500,remote=true,fromSource=true}={}){
+ const bytes=new Uint8Array(87500),firstAt=4000;
+ f.viewer.setStreamAvailable(true);f.viewer.setCaughtUp(true);
+ for(let i=0;i<10;i++){
+  const at=firstAt+i*wallSpan/9;
+  clock(at);
+  await f.viewer.append(refillFragment(first+i),bytes,{beganMs:at-sourceTransfer,endedMs:at,remote,fromSource:fromSource&&(i===2||i===5)});
+  f.buffer((i+1)*2);
+ }
+ return firstAt+wallSpan;
+}
+
+test('an early constrained opening spends at most one fragment interval on a real additional reserve',async()=>{
+ let now=0;const setClock=at=>{now=at;};const f=fixture({now:()=>now});
+ try{
+  f.element.playbackRate=1;
+  const at=await fillOpening(f,setClock);
+  assert.equal(f.plays(),0);
+  assert.equal(f.viewer.snapshot().state,'filling');
+  assert.match(f.nodes.get('room-live-overlay').textContent,/20 of 22 seconds/);
+  now=at+1200;f.buffer(21.9);assert.equal(f.plays(),0,'only contiguous playable reserve qualifies');
+  f.buffer(21.98);
+  assert.equal(f.plays(),1);
+  assert.equal(f.viewer.snapshot().startupPlayableSeconds,21.98);
+  assert.equal(f.viewer.snapshot().startupReserveWaitMs,1200);
+  assert.equal(f.element.playbackRate,1);
+ }finally{await f.viewer.close();}
+});
+
+test('the opening reserve wait falls back on time when an additional fragment does not arrive',async()=>{
+ let now=0;const setClock=at=>{now=at;};const f=fixture({now:()=>now});
+ try{
+  const at=await fillOpening(f,setClock);
+  f.viewer.setCaughtUp(false);
+  now=at+1999;f.viewer.tick();assert.equal(f.plays(),0);
+  now=at+2000;f.viewer.tick();assert.equal(f.plays(),1);
+  assert.equal(f.viewer.snapshot().startupPlayableSeconds,20);
+  assert.equal(f.viewer.snapshot().startupReserveWaitMs,2000);
+ }finally{await f.viewer.close();}
+});
+
+test('a constrained opening only spends the startup allowance it has left',async()=>{
+ let now=0;const f=fixture({now:()=>now});
+ try{
+  const at=await fillOpening(f,time=>{now=time;},{wallSpan:19500});
+  assert.equal(f.plays(),0);
+  now=at+499;f.viewer.tick();assert.equal(f.plays(),0);
+  now=at+500;f.viewer.tick();assert.equal(f.plays(),1);
+  assert.equal(f.viewer.snapshot().startupReserveWaitMs,500);
+ }finally{await f.viewer.close();}
+});
+
+const ordinaryOpenings=[
+ ['strong source path',{sourceTransfer:500}],['rapid catch-up',{wallSpan:6000}],
+ ['late first fragment',{first:5}],['an already slow opening',{wallSpan:25000}],
+ ['cached receipts',{remote:false}],['relay-only timing',{fromSource:false}],
+];
+for(const [label,options] of ordinaryOpenings)test(`normal startup reserve with ${label}`,async()=>{
+ let now=0;const f=fixture({now:()=>now});
+ try{
+  await fillOpening(f,at=>{now=at;},options);
+  assert.equal(f.plays(),1);
+  assert.equal(f.viewer.snapshot().startupPlayableSeconds,20);
+  assert.equal(f.viewer.snapshot().startupReserveWaitMs,null);
+ }finally{await f.viewer.close();}
+});
+
+test('explicit playback intent takes precedence during the extra opening reserve wait',async()=>{
+ let now=0;const f=fixture({now:()=>now});
+ try{
+  await fillOpening(f,at=>{now=at;});
+  assert.equal(f.plays(),0);
+  f.viewer.pause();now+=2000;f.viewer.tick();assert.equal(f.plays(),0);
+  await f.viewer.play();assert.equal(f.plays(),1);
+ }finally{await f.viewer.close();}
+});
+
 
 test('clip focus silences picture sound across a same-room sink replacement',async()=>{
  const guestIntent={paused:false,muted:true};
