@@ -319,6 +319,8 @@ function showFeedKeptNote(){const note=document.getElementById('feed-kept-note')
 const edgeDevice=()=>navigator.maxTouchPoints>0&&matchMedia('(pointer: coarse)').matches?'phone' as const:'laptop' as const;
 const edgeCapture=createEdgeStreamCapture();
 let edgeRoom:ReturnType<typeof createEdgeStreamRoom>|undefined,edgePlayer:ReturnType<typeof createStreamViewer>|undefined;
+// This visit survives a same-room network reconnection, but never a departure.
+let guestPictureIntent:{paused:boolean;muted:boolean}|undefined;
 // Leave room for initial playback and a refill. A deep moving buffer also
 // leaves one piece between signed live lookahead requests on the same link.
 let pictureHoldsAutomatic=false, liveHoldsVideo=false,livePictureAvailable=false;
@@ -3981,7 +3983,7 @@ async function connectRoom(info:RoomConnectionInfo,newRole:'host'|'viewer',forwa
       activeSocket.readyState===WebSocket.OPEN && Date.now()<m.expiresAtMs && peers.has(id)}:{})});
     if(roomProfile===CHAT_ROOM_PROFILE){
      const device=edgeDevice();
-     const guestIntent=newRole==='viewer'?{paused:false,muted:true}:undefined;
+     const guestIntent=newRole==='viewer'?(guestPictureIntent??={paused:false,muted:true}):undefined;
      edgeRoom=createEdgeStreamRoom({roomId,sourceKey,selfId,engine:engine!,config:edgeConfig,device,privateKey:newRole==='host'?sourcePrivate:undefined,
        setPictureBits:bits=>clipPictureRate.set(bits),
        current:()=>generation===session&&ws===activeSocket&&!sessionSignal.aborted&&Date.now()<m.expiresAtMs&&localSocialPlaybackCurrent()&&
@@ -4510,6 +4512,7 @@ function stopPublishing():Promise<void>{
 }
 async function leave(preserveFeed=false,deleteDisk=false,keepStory=false,viewerAlreadySuspended=false,closeForSwitch=false){
  cancelSourceSwitch();
+ if(!preserveFeed)guestPictureIntent=undefined;
  clipPictureRate.reset();
  $('room-live-waiting').hidden=true;edgeCapture.attach(undefined);if(!keepStory)edgeCapture.finish();edgeRoom?.close();edgeRoom=undefined;edgePlayer=undefined;edgeAudible=false;setPictureDeliveryPriority();
  reachNotice.reset();

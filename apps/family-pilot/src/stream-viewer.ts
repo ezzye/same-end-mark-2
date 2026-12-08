@@ -297,7 +297,7 @@ export function createStreamViewer(o:{element:HTMLVideoElement;config:StreamingC
    render();void maybePlay();
   },
   snapshot,
-  mute(){o.element.muted=true;render()},
+  mute(){o.element.muted=true;if(o.guestIntent)o.guestIntent.muted=true;render()},
   fail(detail?:string){clearBreak();failure=detail||'Picture unavailable on this device. Sound and posts can continue.';buffering=false;o.element.muted=true;playout.pause();render()},
   play(){pausedByUser=false;blocked=false;render();return maybePlay()},
   pause(){pausedByUser=true;clearFastRefill();clearBreak();playout.pause();render()},

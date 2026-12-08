@@ -221,6 +221,7 @@ test('a source change keeps a guest’s explicit pause and sound controls within
  third.nodes.get('room-live-sound').click();
  await third.viewer.close();
  assert.equal(guestIntent.muted,true);
+ const fourth=fixture({guestIntent});assert.equal(fourth.element.muted,true);await fourth.viewer.close();
  const otherRoom=fixture();
  assert.equal(otherRoom.element.muted,true);
  await otherRoom.viewer.close();
@@ -286,4 +287,25 @@ test('ordinary start wins immediately when available, even without reserve histo
   assert.equal(f.plays(),1);assert.equal(f.viewer.snapshot().startupReason,'ordinary');
   assert.equal(f.viewer.snapshot().startupReserveStarts,0);
  }finally{await f.viewer.close();}
+});
+
+
+test('clip focus silences picture sound across a same-room sink replacement',async()=>{
+ const guestIntent={paused:false,muted:true};
+ const first=fixture({guestIntent});first.nodes.get('room-live-sound').click();
+ assert.equal(first.element.muted,false);first.viewer.mute();await first.viewer.close();
+ const replacement=fixture({guestIntent});
+ try{assert.equal(replacement.element.muted,true);assert.equal(guestIntent.muted,true)}finally{await replacement.viewer.close()}
+});
+
+test('an autoplay refusal keeps the sound choice and waits for an explicit retry',async()=>{
+ let calls=0;const guestIntent={paused:false,muted:false};
+ const factory=o=>{return {stats:()=>({bufferedSeconds:25}),append:async()=>{},play:async()=>{calls++;if(calls===1){o.onState('play-blocked');throw Error('autoplay blocked')}o.element.paused=false;o.onState('playing')},pause:()=>{o.element.paused=true;o.onState('paused')},close:async()=>{},end(){}}};
+ const f=fixture({guestIntent,playoutFactory:factory});
+ try{
+  f.viewer.setCaughtUp(true);f.viewer.setStreamAvailable(true);await new Promise(r=>setImmediate(r));
+  assert.equal(calls,1);assert.equal(f.element.muted,false);assert.equal(guestIntent.muted,false);
+  f.viewer.tick();await new Promise(r=>setImmediate(r));assert.equal(calls,1);
+  f.nodes.get('room-live-play').click();await new Promise(r=>setImmediate(r));assert.equal(calls,2);assert.equal(f.element.muted,false);assert.equal(f.element.paused,false);
+ }finally{await f.viewer.close()}
 });
