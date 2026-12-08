@@ -67,15 +67,40 @@ test('an opening one step down still holds when it fits the observed sending bud
   const f=fixture();f.send(1,4000,2000,145000);f.send(1,6000,2000,145000);f.send(2,8000,2000,145000);
   assert.equal(f.send(3,11000,3000,145000),300000);
 });
+test('persistent first-copy lag also opens the measured budget before delay reaches two fragments',()=>{
+  const f=fixture();
+  f.send(1,3900,1800,76000);
+  f.send(1,5850,1950,77000);
+  assert.equal(f.send(2,6380,2100,77000),400000,'two originals are too little evidence');
+  assert.equal(f.send(3,8430,2050,77000),150000);
+  assert.equal(f.control.snapshot().reason,'opening first copies stay late on a busy sender');
+});
+test('the same first-copy age on a sender with spare capacity keeps the picture target',()=>{
+  const f=fixture();
+  f.send(1,3900,500,76000);
+  f.send(1,5850,500,77000);
+  f.send(2,6380,500,77000);
+  assert.equal(f.send(3,8430,500,77000),400000);
+  assert.equal(f.control.snapshot().upload.uploads,4);
+});
+test('an isolated opening delay cannot combine with duplicate copies to price the picture',()=>{
+  const f=fixture();
+  f.send(1,3900,1800,76000);
+  f.send(1,5850,1950,77000);
+  f.send(2,6200,2100,77000);
+  assert.equal(f.send(3,8450,2250,77000),400000);
+  assert.equal(f.send(3,9100,1600,77000),400000);
+});
 test('no further upload cannot turn prior pressure into a speculative opening downshift',()=>{
   const f=fixture();f.send(1,5000,3000);f.send(1,8000,3000);f.send(2,11000,3000);
   for(const t of [12000,13000,20000,60000]){f.advance(t);assert.equal(f.control.update(),400000)}
   // The first returning copy was delayed through the outage and cannot price the restored path.
   assert.equal(f.send(3,61000,50000),400000);
 });
-test('duplicate uploads cannot replace distinct growing original ages',()=>{
-  const f=fixture();f.send(1,6000,2500);f.send(1,7000,2500);f.send(2,8000,2500);
-  for(let n=3;n<=9;n++)f.send(n,n*2000+4000,2000);
+test('ordinary one-fragment latency at opening does not trigger the cheaper target',()=>{
+  const f=fixture();f.send(1,4000,1800);f.send(1,4100,1800);f.send(2,6000,1800);
+  for(let n=3;n<=9;n++)f.send(n,n*2000+2000,1800);
+  assert(f.control.snapshot().upload.busyShare>=0.70);
   assert.equal(f.control.update(),400000);
 });
 test('a brief growing delay with only three completed uploads does not establish sender pressure',()=>{
