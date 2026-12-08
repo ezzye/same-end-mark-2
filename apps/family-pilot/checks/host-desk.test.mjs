@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {build} from 'esbuild';
 const built=await build({stdin:{contents:"export * from './src/host-desk';export {cameraOptions} from './src/camera-capture'",resolveDir:process.cwd(),loader:'ts'},bundle:true,format:'esm',platform:'node',write:false});
-const {deskTiles,onAirCamera,deskStateWords,createHostDeskView,cameraOptions}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].text).toString('base64'));
+const {deskTiles,onAirCamera,deskStateWords,createHostDeskView,cameraOptions,guestTile}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].text).toString('base64'));
 
 const phoneCameras=cameraOptions([],true),laptopUnnamed=cameraOptions([],false);
 const named=[{kind:'videoinput',deviceId:'a',label:'FaceTime HD'},{kind:'videoinput',deviceId:'b',label:'Desk cam'}];
@@ -116,11 +116,37 @@ test('a camera that is unplugged loses its tile, a new one takes its place in or
  assert.equal(box.children.length,0);assert.equal(view.size,0);
 });
 
+test('guests have tiles of their own: someone asking comes first, the rest after the host’s sources (ADR-137)',()=>{
+ const guest=(peer,name,kind,extra={})=>({peer,name,kind,state:'ready',connected:true,cued:false,onAir:false,...extra});
+ const guests=[guest('p1','Ama','camera'),guest('p2','Kofi','display',{state:'asking',connected:false}),guest('p3','','file',{connected:false}),guest('p4','Priya','camera',{cued:true})];
+ const sharing=deskTiles({tab:true,camera:false,file:true,cameras:[],current:'display',guests});
+ assert.equal(summary(sharing),'guest:p2=asking display=on-air file=ready guest:p1=ready guest:p3=connecting guest:p4=next');
+ assert.deepEqual(sharing.filter(t=>t.kind==='guest').map(t=>t.label),['Kofi · Tab','Ama · Camera','A guest · Video file','Priya · Camera']);
+ assert.equal(sharing[0].peer,'p2');assert.equal(sharing[0].action,'Open to accept or decline');
+ // A guest on air: none of the host's own tiles is, and exactly one tile says so.
+ const onAir=deskTiles({tab:true,camera:true,file:true,cameras:cameraOptions(named,false),current:'guest',activeCamera:{choice:'id:a'},guests:[guest('p1','Ama','camera',{onAir:true,cued:true})]});
+ assert.equal(summary(onAir),'display=ready camera:id:a=ready camera:id:b=ready file=ready guest:p1=on-air');
+ assert.equal(guestTile(guest('p1','Ama','camera',{onAir:true})).action,'Open to take off air');
+ // Nothing shared: only the guests, because the menu and its button start the host's own share.
+ assert.equal(summary(deskTiles({tab:true,camera:true,file:true,cameras:[],current:'display',own:false,guests})),'guest:p2=asking guest:p1=ready guest:p3=connecting guest:p4=next');
+ assert.deepEqual(deskTiles({tab:true,camera:true,file:true,cameras:[],current:'display',own:false}),[]);
+ assert.deepEqual(['asking','next','connecting'].map(deskStateWords),['Asking','Next','Connecting…']);
+ // The row draws them like any other tile, and reports a press with the person it belongs to.
+ const box=deskBox(),pressed=[];const view=createHostDeskView(box,tile=>pressed.push(tile.peer??tile.key));
+ view.update(sharing,false);box.children[0].onclick();box.children.at(-1).onclick();
+ assert.deepEqual(pressed,['p2','p4']);
+ assert.equal(box.children[0].getAttribute('aria-label'),'Kofi · Tab. Asking. Open to accept or decline');
+});
+
 test('the page has the desk in the sharing bar and the room draws it from the same switch as the menu',async()=>{
  const page=await readFile(new URL('../index.html',import.meta.url),'utf8'),app=await readFile(new URL('../src/app.ts',import.meta.url),'utf8');
- assert.match(page,/<div id="story-capture-bar"[^>]*>.*<div id="host-desk" class="host-desk hidden" role="group" aria-label="The desk: what you can put on air"><\/div><\/div>/);
+ assert.match(page,/<div id="story-capture-bar"[^>]*>.*<div id="host-desk" class="host-desk hidden" role="group" aria-label="The desk: what you can put on air"><\/div><div id="desk-next" class="desk-next hidden"/);
+ for(const id of ['desk-next-video','desk-accept','desk-decline','desk-air','desk-off-air','desk-remove','guest-offer','guest-open','guest-ask','guest-offer-terms','guest-undo','guest-flip','guest-self'])assert(page.includes(`id="${id}"`),id);
+ assert.match(page,/By asking, you agree that what goes on air can be transcribed and can appear in the room’s posts\./);
+ assert.match(app,/if\(roomProfile===CHAT_ROOM_PROFILE&&desk\.receive\(id,raw\)\)return;/);
+ assert.match(app,/voice\.interrupted\(preserveFeed\);[^\n]*desk\.reset\(preserveFeed\);/,'a reconnection ends every request');
  assert.match(page,/#host-desk\{[^}]*overflow-x:auto/,'a phone scrolls the row sideways');
  assert.match(page,/\.source-controls\[hidden\]\{display:none\}/);
- assert.match(app,/function pressDeskTile\(tile:DeskTile\)\{\n if\(sourceSwitch\|\|!moments\.active\|\|role!=='host'\)return;/);
+ assert.match(app,/\n if\(sourceSwitch\|\|!moments\.active\|\|role!=='host'\)return;\n const sources=document\.getElementById\('source-choice'\)/,'the host’s own tiles act only while something is shared');
  assert.match(app,/if\(sources\)sources\.value=tile\.kind;\n void switchSource\(tile\.kind\);/,'a tile goes through the one switch');
 });

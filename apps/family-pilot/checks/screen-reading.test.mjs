@@ -72,7 +72,7 @@ test('both host capture entry points reach the accepted stream and teardown clea
  const accepted=app.match(/captureAccepted:stream=>\{([\s\S]*?)\n\},recordingStarted:/)?.[1];
  assert(accepted,'accepted tab handler');
  // A shared tab or screen is read; a shared camera has no scoreboard and is never read (ADR-134).
- assert.match(accepted,/screenReadingTrack=captureChoice==='camera'\?undefined:stream\.getVideoTracks\(\)\[0\];\s*syncScreenReading\(\)/);
+ assert.match(accepted,/screenReadingTrack=cameraLike\(\)\?undefined:stream\.getVideoTracks\(\)\[0\];\s*syncScreenReading\(\)/);
  const changeStorySource=app.match(/function changeStorySource\([\s\S]*?\n\}/)?.[0];
  assert(changeStorySource,'host capture source handler');
  assert.match(changeStorySource,/if\s*\(!source\)\s*\{\s*screenReadingTrack\s*=\s*undefined;\s*dramaScreen\.stop\(\);\s*screenReading\.enable\(false\)/);

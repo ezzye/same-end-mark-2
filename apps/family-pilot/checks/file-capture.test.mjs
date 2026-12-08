@@ -172,21 +172,22 @@ test('the page offers a file beside a tab and a camera, and a file is transcribe
  for(const id of ['entry-source','source-choice','file-choice','file-player','file-player-row'])assert(page.includes(`id="${id}"`),id);
  assert.match(page,/<input id="file-choice" type="file" accept="video\/mp4,video\/\*" hidden>/);
  assert.match(app,/:kind==='file'\?await fileShare\.choose\(\)/);
- assert.match(app,/fileShare\.sync\(moments\.active&&captureChoice==='file'\);/);
+ // The player is kept while a file plays to the room, or while a guest is offering one to the host (ADR-137).
+ assert.match(app,/fileShare\.sync\(moments\.active&&captureChoice==='file'\|\|\(offer\.kind==='file'&&offer\.phase!=='idle'\)\);/);
  // Only a camera is kept from the device's recogniser. The hosted one takes a confirmed browser tab or the file
  // now playing to the room (owner decision, 7 December 2026), checked at the start and before every piece is sent.
  assert.match(app,/if\(captureChoice==='camera'\)\{transcriptStatus\('Transcription is off while a camera is shared\.'\);return\}/);
  assert.doesNotMatch(app,/captureChoice==='file'\)\{transcriptStatus/);
- assert.match(app,/function hostedSoundSource\(capture:MediaStream\)\{return hostMonitorSupported\(capture\)\|\|\(captureChoice==='file'&&fileShare\.shares\(capture\)\)\}/);
+ assert.match(app,/function hostedSoundSource\(capture:MediaStream\)\{return hostMonitorSupported\(capture\)\|\|\(captureChoice==='file'&&fileShare\.shares\(capture\)\)\|\|/);
  assert.match(app,/!capture\|\|!hostedSoundSource\(capture\)\|\|capture\.getVideoTracks\(\)\[0\]\?\.readyState!=='live'/);
  assert.match(app,/hostMonitorStream!==capture\|\|!hostedSoundSource\(capture\)/);
  assert.doesNotMatch(page,/shared tab's sound<|not sent to OpenAI; the file/);
  assert.equal((page.match(/shared browser tab, or from a video file you play to the room, are sent via Same End to OpenAI/g)??[]).length,2);
  assert.match(page,/id="private-sharing-disclaimer">[^<]*or playing a video file to the room, sends short pieces of programme audio to OpenAI[^<]*A video file is treated as a shared programme/);
  const agents=await readFile('../../AGENTS.md','utf8');
- assert.match(agents,/a video file the host plays to the room stands in for a live programme, so its sound may reach the transcription service/);assert.match(agents,/A camera's microphone, a screen and a window still may not\./);
+ assert.match(agents,/a video file the host plays to the room stands in for a live programme, so its sound may reach the transcription service/);assert.match(agents,/The host's own camera's microphone, a screen and a window still may not, and a guest's source that is not on air never may\./);
  // A file's picture is read for a score like a tab's; a camera's is not.
- assert.match(app,/screenReadingTrack=captureChoice==='camera'\?undefined:stream\.getVideoTracks\(\)\[0\]/);
+ assert.match(app,/screenReadingTrack=cameraLike\(\)\?undefined:stream\.getVideoTracks\(\)\[0\]/);
  const words=captureWords('file');assert.deepEqual(Object.keys(words),Object.keys(captureWords('display')));
  for(const text of Object.values(words))assert.doesNotMatch(text,/\btab\b|screen|camera/i);
 });

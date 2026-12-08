@@ -11,8 +11,10 @@ export type DeskTile = {
   kind: CaptureKind;
   /** The camera menu's value for a camera tile. */
   camera?: string;
+  /** The person whose source this is, for a guest's tile (ADR-137). */
+  peer?: string;
   label: string;
-  state: 'on-air' | 'ready';
+  state: 'on-air' | 'ready' | 'asking' | 'next' | 'connecting';
   /** What a press does, in words for a screen reader. Empty when a press does nothing. */
   action: string;
 };
@@ -27,7 +29,20 @@ export type DeskSources = {
   current: CaptureKind;
   /** The camera menu's value when the shared camera was opened, and what the browser says it opened. */
   activeCamera?: {choice: string; settings?: Pick<MediaTrackSettings, 'deviceId' | 'facingMode'>};
+  /** False when nothing is shared: then only guests' tiles are drawn, because the menu starts the host's own share. */
+  own?: boolean;
+  /** Guests' requests, oldest first (ADR-137). */
+  guests?: readonly DeskGuest[];
 };
+export type DeskGuest = {peer: string; name: string; kind: 'camera' | 'display' | 'file'; state: 'asking' | 'ready'; connected: boolean; cued: boolean; onAir: boolean};
+const guestKind = (kind: DeskGuest['kind']) => kind === 'camera' ? 'Camera' : kind === 'file' ? 'Video file' : 'Tab';
+/** A guest's tile: who and what, and where it has got to. */
+export function guestTile(guest: DeskGuest): DeskTile {
+  const state: DeskTile['state'] = guest.state === 'asking' ? 'asking' : guest.onAir ? 'on-air' : !guest.connected ? 'connecting' : guest.cued ? 'next' : 'ready';
+  const who = guest.name || 'A guest';
+  return {key: 'guest:' + guest.peer, kind: 'guest', peer: guest.peer, label: `${who} · ${guestKind(guest.kind)}`, state,
+    action: state === 'asking' ? 'Open to accept or decline' : state === 'on-air' ? 'Open to take off air' : 'Open to look at it'};
+}
 
 const MAX_CAMERA_TILES = 6;
 
@@ -53,6 +68,10 @@ export function onAirCamera(values: readonly string[], active: DeskSources['acti
 export function deskTiles(sources: DeskSources): DeskTile[] {
   const tiles: DeskTile[] = [];
   const state = (on: boolean): DeskTile['state'] => on ? 'on-air' : 'ready';
+  const guests = (sources.guests ?? []).map(guestTile);
+  // Someone asking comes first, so a phone's host sees them without scrolling the row.
+  const asking = guests.filter(tile => tile.state === 'asking'), others = guests.filter(tile => tile.state !== 'asking');
+  if (sources.own === false) return [...asking, ...others];
   if (sources.tab) {
     const on = sources.current === 'display';
     tiles.push({key: 'display', kind: 'display', label: 'Tab or screen', state: state(on), action: on ? 'Choose another tab or screen' : 'Put a tab or screen on air'});
@@ -74,10 +93,10 @@ export function deskTiles(sources: DeskSources): DeskTile[] {
     const on = sources.current === 'file';
     tiles.push({key: 'file', kind: 'file', label: 'Video file', state: state(on), action: on ? 'Play another video' : 'Play a video file to the room'});
   }
-  return tiles;
+  return [...asking, ...tiles, ...others];
 }
 
-export const deskStateWords = (state: DeskTile['state']) => state === 'on-air' ? 'On air' : 'Ready';
+export const deskStateWords = (state: DeskTile['state']) => state === 'on-air' ? 'On air' : state === 'asking' ? 'Asking' : state === 'next' ? 'Next' : state === 'connecting' ? 'Connecting…' : 'Ready';
 
 type Entry = {button: HTMLButtonElement; label: HTMLElement; state: HTMLElement; tile: DeskTile};
 

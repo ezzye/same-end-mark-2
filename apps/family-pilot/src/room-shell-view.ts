@@ -10,11 +10,13 @@ type HostCapture = {
   unavailable: boolean;
   ended?: 'video' | 'error';
   /** What this browser can share, and which source is current or was last (ADR-134). */
-  source?: {tab: boolean; camera: boolean; file?: boolean; current: 'display' | 'camera' | 'file';
+  source?: {tab: boolean; camera: boolean; file?: boolean; current: 'display' | 'camera' | 'file' | 'guest';
     /** The source picked in the menu, whether a switch is under way, and whether another camera can be flipped to (ADR-135). */
-    selected?: 'display' | 'camera' | 'file'; switching?: boolean; flip?: boolean};
+    selected?: 'display' | 'camera' | 'file' | 'guest'; switching?: boolean; flip?: boolean};
   /** True when the host's desk draws the sources as tiles in the sharing bar, in place of Change (ADR-136). */
   desk?: boolean;
+  /** How many guests' requests are open on the desk. With any, the bar shows even when nothing is shared (ADR-137). */
+  guests?: number;
 };
 
 /** Room shell only. Session ownership, playback and settings values stay with their existing controllers. */
@@ -124,11 +126,17 @@ export function createRoomShellView(document: Document) {
       hide('capture-change-slot', !changeOpen);
       element('capture-change')?.setAttribute?.('aria-expanded', String(changeOpen));
     },
-    hostCapture({host, active, picker, unavailable, ended, source, desk}: HostCapture) {
+    hostCapture({host, active, picker, unavailable, ended, source, desk, guests}: HostCapture) {
       const words = captureWords(source?.current ?? 'display');
-      hide('story-capture-bar', !active && !source?.switching);
-      setText('capture-bar-label', source?.switching ? 'Changing source…' : picker ? words.picking : words.sharing);
+      // A guest waiting on the desk needs the bar even when the host is sharing nothing.
+      const waiting = !!desk && host && !!guests && !active && !source?.switching;
+      hide('story-capture-bar', !active && !source?.switching && !waiting);
+      // Red means on air. A desk with guests waiting and nothing shared is not.
+      element('story-capture-bar')?.classList.toggle('desk-waiting', waiting);
+      setText('capture-bar-label', source?.switching ? 'Changing source…' : waiting ? 'Nothing on air' : picker ? words.picking : words.sharing);
       setText('moments-stop-global', picker ? 'Cancel sharing' : 'Stop sharing');
+      const stop = element<HTMLButtonElement>('moments-stop-global');
+      if (stop) stop.hidden = waiting;
       hide('host-capture-actions', !host);
       // One menu and one button share anything this browser can. While something is shared they sit behind
       // Change in the sharing bar and switch the source without leaving the room (ADR-135).
@@ -139,7 +147,7 @@ export function createRoomShellView(document: Document) {
       // With the desk, each source is a tile in the bar and the menu is not needed while something is shared.
       move('source-controls', sharing && !desk ? 'capture-change-slot' : 'source-controls-home');
       hide('capture-change-slot', !!desk || !sharing || !changeOpen);
-      hide('host-desk', !desk || !(sharing || !!source?.switching));
+      hide('host-desk', !desk || !(sharing || !!source?.switching || waiting));
       const controls = element('source-controls');
       if (controls) controls.hidden = !!desk && (sharing || !!source?.switching);
       const change = element<HTMLButtonElement>('capture-change');

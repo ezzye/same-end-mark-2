@@ -86,7 +86,8 @@ import {createTransferDashboard,type TransferSnapshot} from './transfer-dashboar
 import {createHostSoundIntent,forwardOwnHostAudioHead,hostLiveStartReady,hostMonitorSupported} from './host-sound-intent';
 import {createRetainedTabSoundHold,createSharedTabSound} from './shared-tab-sound';
 import {displayCaptureOptions} from './display-capture-options';
-import {createHostDeskView,deskTiles,type DeskTile} from './host-desk';
+import {createHostDeskView,deskTiles,type DeskGuest,type DeskTile} from './host-desk';
+import {createDeskRoom,deskKindWords,type DeskSourceKind} from './desk-room';
 import {cameraOptions,cameraPossible,captureWords,chooseCamera,displayPossible,listCameras,type CameraOption,nextCamera,parseCameraChoice,sourceName,sourceStart,type CaptureKind} from './camera-capture';
 import {createFileShare,filePossible} from './file-capture';
 import {DAY_ROOM_HOURS, ROOM_LIFETIME_MS} from '../room-lifetime.mjs';
@@ -1296,8 +1297,21 @@ const voiceName=(id:string)=>[...feed.entries].reverse().find(entry=>entry.autho
 const voiceView=createVoiceView({talk:$<HTMLButtonElement>('voice-talk'),label:$('voice-talk-label'),leave:$<HTMLButtonElement>('voice-leave'),bar:$('voice-bar'),people:$('voice-people'),status:$('voice-status'),audio:$('voice-audio')},
  {name:voiceName,press:()=>{void voice.press()},leave:()=>voice.leave()});
 const voice=createVoiceRoom({selfId:()=>selfId,peers:()=>role&&roomProfile===CHAT_ROOM_PROFILE?[...chatReady].filter(id=>peers.has(id)):[],send:(peer,raw)=>activeEngine()?.sendChat(peer,raw)??false,
- iceServers:()=>currentIceServers(roomIceServers).slice(),play:(peer,stream)=>voiceView.play(peer,stream),changed:()=>voiceView.render(voice.state())});
+ iceServers:()=>currentIceServers(roomIceServers).slice(),play:(peer,stream)=>voiceView.play(peer,stream),changed:()=>{voiceView.render(voice.state());
+  // Whether the host hears a guest in the Next panel depends on whether they are heard in Talk (ADR-137).
+  if(role==='host'&&deskOpen)renderDeskNext(deskGuests())}});
 const voicePossible=typeof RTCPeerConnection==='function'&&typeof navigator.mediaDevices?.getUserMedia==='function';
+// Guests' sources on the host's desk (ADR-137). A guest's picture and sound come to the host over one direct link;
+// the host shares what arrives as it shares its own camera.
+const deskPossible=typeof RTCPeerConnection==='function';
+// Host: the guest chosen to go on air, the one whose source is being shared, and the tracks given to the capture path.
+let guestPick:string|undefined,guestPending:{peer:string;kind:DeskSourceKind;at:number}|undefined,guestOnAir:{peer:string;kind:DeskSourceKind}|undefined,guestCaptureStream:MediaStream|undefined,deskOpen:string|undefined,deskSyncing=false;
+// Guest: whether the offer form is open, which way a phone's camera faces, and whether going on air muted Talk.
+let guestFormOpen=false,guestFacing:'environment'|'user'='environment',deskMutedTalk=false;
+const desk=createDeskRoom({selfId:()=>selfId,isHost:()=>role==='host',
+ host:()=>role==='viewer'&&roomProfile===CHAT_ROOM_PROFILE?[...chatReady].find(id=>peers.get(id)?.role==='host'):undefined,
+ peers:()=>role&&roomProfile===CHAT_ROOM_PROFILE?[...chatReady].filter(id=>peers.has(id)):[],send:(peer,raw)=>activeEngine()?.sendChat(peer,raw)??false,
+ iceServers:()=>currentIceServers(roomIceServers).slice(),changed:()=>deskChanged(),stream:()=>deskChanged(),lost:peer=>guestLost(peer),air:(on,kind)=>guestAir(on,kind)});
 const clipStage=createClipCardStage({
  playback:$('clip-playback'),media:clipVideo,parking:$('clip-player-parking'),timeline:$('room-timeline'),
  jump:$<HTMLButtonElement>('stream-playing-jump'),target:selection=>timelineView.mediaTarget(selection),
@@ -2758,7 +2772,9 @@ const captureRequestStarts=new WeakMap<MediaStream,number>();
 // What the host is sharing or last asked to share: a tab or screen, one of the device's cameras, or a video file
 // played from the device (ADR-134).
 let captureChoice:CaptureKind=displayPossible()||!cameraPossible()?'display':'camera';
-const sourcePossible=(kind:CaptureKind)=>kind==='camera'?cameraPossible():kind==='file'?filePossible():displayPossible();
+const sourcePossible=(kind:CaptureKind)=>kind==='guest'?!!guestPick&&!!desk.streamOf(guestPick):kind==='camera'?cameraPossible():kind==='file'?filePossible():displayPossible();
+// A camera's microphone is in the room with its loudspeaker, whoever's camera it is.
+const cameraLike=()=>captureChoice==='camera'||(captureChoice==='guest'&&(guestPending??guestOnAir)?.kind==='camera');
 const fileShare=createFileShare({
  input:()=>document.getElementById('file-choice') as HTMLInputElement|null,
  player:()=>document.getElementById('file-player') as HTMLVideoElement|null,
@@ -2807,7 +2823,7 @@ async function showCameraChoices(){
 }
 async function chooseTimedMomentsCapture(kind:CaptureKind=captureChoice){
  const start=performance.now();
- const stream=kind==='camera'
+ const stream=kind==='guest'?guestCapture():kind==='camera'
   ?await chooseCamera(navigator.mediaDevices,parseCameraChoice((document.getElementById('camera-choice') as HTMLSelectElement|null)?.value),15)
   :kind==='file'?await fileShare.choose()
   :await navigator.mediaDevices.getDisplayMedia(displayCaptureOptions(15));
@@ -2884,7 +2900,8 @@ function changeStorySource(source?: TranscriptSource) {
  if (sound) {
   let description = '';
   if (source && captureChoice !== 'display') {
-   description = !source.track ? captureWords(captureChoice).soundless : captureChoice === 'camera'
+   description = !source.track ? captureWords(captureChoice).soundless : captureChoice === 'guest'
+    ? 'Sharing a guest’s picture and sound with the room.' : captureChoice === 'camera'
     ? 'Sharing camera picture and microphone sound with the room.'
     : 'Sharing the picture and sound from your video file.';
   } else if (source?.track) {
@@ -2948,18 +2965,19 @@ const moments=createClipContextMoments({fusedGoals:footballEventProfile,chanceCu
  captureEndedKind=undefined;
  hostSharing.set(roomId,'active');
  const sourceMenu=document.getElementById('source-choice') as HTMLSelectElement|null;
- if(sourceMenu)sourceMenu.value=captureChoice;
+ if(sourceMenu&&captureChoice!=='guest')sourceMenu.value=captureChoice;
+ if(captureChoice==='guest'&&guestPending){guestOnAir={peer:guestPending.peer,kind:guestPending.kind};guestPending=undefined;deskOpen=guestOnAir.peer}
  if(captureChoice==='camera'){
   const track=stream.getVideoTracks()[0];
   activeCamera={choice:(document.getElementById('camera-choice') as HTMLSelectElement|null)?.value??'',settings:track?.getSettings?.()};
  }
  // The host may already have enabled the room loudspeaker during a previous share.
- if(captureChoice==='camera')edgePlayer?.mute();
+ if(cameraLike())edgePlayer?.mute();
  sharedTabSound.attach('story',stream);
  roomShell.captureNotice(stream.getAudioTracks().length?'':captureWords(captureChoice).soundless);
  renderClips();screenReading.enable(false);
  // A camera's picture has no scoreboard to read.
- screenReadingTrack=captureChoice==='camera'?undefined:stream.getVideoTracks()[0];syncScreenReading();
+ screenReadingTrack=cameraLike()?undefined:stream.getVideoTracks()[0];syncScreenReading();
 },recordingStarted:startBreakAudio,recordingClock:recording=>{recordingClocks.set(recording.recordingId,recording);while(recordingClocks.size>64)recordingClocks.delete(recordingClocks.keys().next().value!)},recordingEnded:finishBreakAudio,choose:selectMomentsCapture,publisher:startClipPublisher,publish:(caption,objects,duration,signal,context,stillCurrent)=>{const owner=storyOwner;return publishClip(caption,objects,duration,signal,()=>storyOwnerCurrent(owner)&&(!context?.eventCurrent||context.eventCurrent())&&(!stillCurrent||stillCurrent()),context)},capacity:()=>({used:clips.used,count:clips.list().length,busy:clips.busy}),current:storyOwnerCurrent,ready:matchCurrent,sourceChanged:changeStorySource,changed:text=>{const e=$('moments-status');if(e)e.textContent=text;if(role==='host'&&!moments.active&&!captureEndedKind)roomShell.captureNotice(text);renderClips()}});
 
 function showHostLadderOption(){
@@ -3042,8 +3060,10 @@ function showHostedTranscriptionChoice(){
  }
 }
 // The sound the hosted recogniser may be given: a confirmed browser tab, or a video file the host is playing to the
-// room as a stand-in for a live programme (owner decision, 7 December 2026; ADR-134). Never a camera, a screen or a window.
-function hostedSoundSource(capture:MediaStream){return hostMonitorSupported(capture)||(captureChoice==='file'&&fileShare.shares(capture))}
+// room as a stand-in for a live programme (owner decision, 7 December 2026; ADR-134), or a guest's source while the
+// host has it on air, which the guest agreed to by asking (owner decision, 8 December 2026; ADR-137). Never the
+// host's own camera, a screen or a window.
+function hostedSoundSource(capture:MediaStream){return hostMonitorSupported(capture)||(captureChoice==='file'&&fileShare.shares(capture))||(captureChoice==='guest'&&!!guestOnAir&&capture===guestCaptureStream)}
 function hostedTranscriptionFor(source:TranscriptSource){
  const endpoint=hostedTranscriptionEndpoint(), capture=hostMonitorStream;
  if(!endpoint||role!=='host'||leaving||!hostedSpeechPreferred||!roomId||!token||!sourceKey||
@@ -3261,12 +3281,18 @@ function writeClips(){
   ended:captureEndedKind,
   source:{tab:displayPossible(),camera:cameraPossible(),file:filePossible(),current:captureChoice,selected:chosenSource('source-choice'),switching:!!sourceSwitch,
    flip:nextActiveCamera()!==undefined},
-  desk:!!hostDesk,
+  desk:!!hostDesk,guests:hostDesk?deskGuests().length:0,
  });
- hostDesk?.update(moments.active&&!captureStats.picker||sourceSwitch?deskTiles({tab:displayPossible(),camera:cameraPossible(),file:filePossible(),
-  cameras:cameraChoiceList??cameraOptions([],handheld()),current:captureChoice,activeCamera}):[],!!sourceSwitch);
- // The host's own player is let go when a file is no longer being played to the room.
- fileShare.sync(moments.active&&captureChoice==='file');
+ syncGuestAir();renderGuestOffer();
+ {
+  const guests=hostDesk?deskGuests():[],sharingNow=moments.active&&!captureStats.picker||!!sourceSwitch;
+  hostDesk?.update(sharingNow||guests.length?deskTiles({tab:displayPossible(),camera:cameraPossible(),file:filePossible(),
+   cameras:cameraChoiceList??cameraOptions([],handheld()),current:captureChoice,activeCamera,own:sharingNow,guests}):[],!!sourceSwitch);
+  renderDeskNext(guests);
+  if(hostDesk&&moments.active&&captureChoice==='guest'&&guestOnAir&&!sourceSwitch&&!captureStats.picker)$('capture-bar-label').textContent=`On air: ${guestName(guestOnAir.peer)}’s ${deskKindWords(guestOnAir.kind)}`;
+ }
+ // The player is let go when a file is no longer being played to the room, or offered to the host.
+ {const offer=desk.guest();fileShare.sync(moments.active&&captureChoice==='file'||(offer.kind==='file'&&offer.phase!=='idle'));}
  renderClipContext();const visibleCards=clips.list();lastClipCount=visibleCards.length;pictures.refresh();programmePictures.refresh();
  const cancelDownload=$('clip-download-cancel'),hideCancel=!viewer.busy;
  if(cancelDownload.classList.contains('hidden')!==hideCancel){const update=()=>cancelDownload.classList.toggle('hidden',hideCancel);if(director.waiting)directorScroll.layout(update);else update()}
@@ -3364,8 +3390,165 @@ function flipCamera(){
  menu.value=next;
  void switchSource('camera');
 }
+// Guests' sources (ADR-137), on the host's device. A guest's source is one more thing the desk can put on air.
+const guestName=(peer:string)=>voiceName(peer)||'A guest';
+function deskGuests():DeskGuest[]{return role==='host'&&roomProfile===CHAT_ROOM_PROFILE?desk.requests().map(request=>({...request,name:voiceName(request.peer)})):[]}
+function guestCapture(){
+ const peer=guestPick,request=peer?desk.requests().find(entry=>entry.peer===peer):undefined,stream=peer?desk.air(peer):undefined;
+ if(!peer||!request||!stream)throw Error(captureWords('guest').unavailable);
+ guestPending={peer,kind:request.kind,at:performance.now()};
+ // The capture path stops the tracks it is given when sharing stops. The guest's own tracks must outlive that, so
+ // the same guest can go on air again.
+ guestCaptureStream=new MediaStream(stream.getTracks().map(track=>track.clone()));
+ return guestCaptureStream;
+}
+function putGuestOnAir(peer:string){
+ if(role!=='host'||sourceSwitch||!matchCurrent()||!desk.streamOf(peer))return;
+ guestPick=peer;
+ if(moments.active)void switchSource('guest');else startRoomMoments(undefined,'guest');
+ renderClips();
+}
+function guestLost(peer:string){
+ if(guestOnAir?.peer!==peer&&guestPending?.peer!==peer)return;
+ const sharing=moments.active&&captureChoice==='guest'&&guestOnAir?.peer===peer;
+ if(guestPending?.peer===peer)guestPending=undefined;
+ if(guestOnAir?.peer===peer)guestOnAir=undefined;
+ if(!sharing)return;
+ cancelSourceSwitch();hostSharing.set(roomId,'stopped');moments.stop('The guest’s source ended.');
+ roomShell.captureNotice(`${guestName(peer)} is off air: their source stopped.`);
+}
+// What the desk says is on air follows what is being shared, so a change that fails part-way cannot leave a guest
+// believing they are on air.
+function syncGuestAir(){
+ if(role!=='host'||sourceSwitch||deskSyncing)return;
+ // A guest told they are on air a moment before their picture starts being shared is not corrected mid-start.
+ if(guestPending&&performance.now()-guestPending.at<15000&&(!moments.active||captureChoice==='guest'))return;
+ const on=moments.active&&captureChoice==='guest'?(guestOnAir??guestPending)?.peer:undefined,marked=desk.requests().find(request=>request.onAir)?.peer;
+ if(!on){guestOnAir=undefined;guestPending=undefined;guestCaptureStream=undefined}
+ if(marked===on)return;
+ deskSyncing=true;
+ try{if(!desk.air(on)&&on)guestLost(on)}finally{deskSyncing=false}
+}
+function deskChanged(){
+ if(deskSyncing)return;
+ renderGuestOffer();
+ if(role&&roomProfile===CHAT_ROOM_PROFILE)renderClips();
+}
+function renderDeskNext(guests:DeskGuest[]){
+ const box=document.getElementById('desk-next'),video=document.getElementById('desk-next-video') as HTMLVideoElement|null;
+ if(!box?.classList||!video)return;
+ const guest=guests.find(entry=>entry.peer===deskOpen);
+ const show=(stream?:MediaStream,sound=false)=>{
+  if((video.srcObject??null)===(stream??null)){if(stream&&video.muted!==!sound)video.muted=!sound;return}
+  video.srcObject=stream??null;
+  if(!stream)return;
+  video.muted=!sound;
+  void video.play?.().catch(()=>{video.muted=true;void video.play?.().catch(()=>{})});
+ };
+ if(!guest){deskOpen=undefined;box.classList.toggle('hidden',true);show();return}
+ const who=guestName(guest.peer),what=deskKindWords(guest.kind),asking=guest.state==='asking';
+ box.classList.toggle('hidden',false);
+ const write=(id:string,value:string)=>{const el=document.getElementById(id);if(el&&el.textContent!==value)el.textContent=value};
+ write('desk-next-title',asking?`${who} wants to share a ${what}`:guest.onAir?`On air: ${who}’s ${what}`:`Next: ${who}’s ${what}`);
+ write('desk-next-note',asking?'No picture until you accept. They have agreed that what goes on air can be transcribed and can appear in the room’s posts.'
+  :guest.onAir?'The room sees and hears this about 20 seconds after you.'
+  :guest.connected?'Live to you only. Nobody else sees it yet.':'Connecting to their device…');
+ const picture=video.parentElement;if(picture)picture.hidden=asking;
+ // A guest's camera is heard here as it happens, so the host can talk with them: unless they are already heard in
+ // Talk, where hearing them here too would be an echo. On air they are muted in Talk, so this is how the host hears
+ // them. A tab or a file is heard on air.
+ const heardInTalk=voice.state().people.some(person=>person.id===guest.peer&&!person.muted);
+ show(asking?undefined:desk.streamOf(guest.peer),guest.kind==='camera'&&!heardInTalk);
+ const button=(id:string,visible:boolean,enabled=true)=>{const el=document.getElementById(id) as HTMLButtonElement|null;if(el){el.hidden=!visible;el.disabled=!enabled}};
+ button('desk-accept',asking);button('desk-decline',asking);
+ button('desk-air',!asking&&!guest.onAir,guest.connected&&!sourceSwitch&&matchCurrent());
+ button('desk-off-air',guest.onAir,!sourceSwitch);
+ button('desk-remove',!asking&&!guest.onAir,!sourceSwitch);
+}
+{
+ const bind=(id:string,action:(peer:string)=>void)=>{const el=document.getElementById(id);if(el)el.onclick=()=>{if(role==='host'&&deskOpen)action(deskOpen)}};
+ bind('desk-accept',peer=>{desk.accept(peer);desk.cue(peer)});
+ bind('desk-decline',peer=>desk.decline(peer));
+ bind('desk-remove',peer=>desk.decline(peer));
+ bind('desk-air',peer=>putGuestOnAir(peer));
+ bind('desk-off-air',()=>stopSharing());
+ bind('desk-next-close',peer=>{deskOpen=undefined;if(!desk.requests().find(request=>request.peer===peer)?.onAir)desk.cue(undefined);renderClips()});
+}
+
+// Guests' sources (ADR-137), on the guest's device.
+const guestSources=()=>possibleSources().filter((kind):kind is DeskSourceKind=>kind!=='guest');
+const guestCameraOnAir=()=>{const offer=desk.guest();return offer.phase==='air'&&offer.kind==='camera'};
+function openGuestSource(kind:DeskSourceKind){
+ return kind==='camera'?chooseCamera(navigator.mediaDevices,handheld()?{facing:guestFacing}:{},15)
+  :kind==='file'?fileShare.choose():navigator.mediaDevices.getDisplayMedia(displayCaptureOptions(15));
+}
+function guestAir(on:boolean,kind:DeskSourceKind){
+ if(kind!=='camera')return;
+ // On air, a camera's sound reaches the room with its picture. Heard in Talk as well it would be heard twice, and
+ // the room's own sound must not play into the microphone that is sending it.
+ if(on){
+  edgePlayer?.mute();
+  const call=voice.state();
+  if(call.phase==='on'&&(!call.muted||call.startingMicrophone)){deskMutedTalk=true;void voice.setMuted(true)}
+ }else if(deskMutedTalk){deskMutedTalk=false;if(voice.state().phase==='on')void voice.setMuted(false)}
+}
+function renderGuestOffer(){
+ const box=document.getElementById('guest-offer');
+ if(!box?.classList||!box.dataset)return;
+ const sources=role==='viewer'&&roomProfile===CHAT_ROOM_PROFILE&&deskPossible?guestSources():[];
+ box.classList.toggle('hidden',!sources.length);
+ if(!sources.length)return;
+ const offer=desk.guest(),idle=offer.phase==='idle'||offer.phase==='opening';
+ box.dataset.desk=offer.phase==='air'?'air':idle?'idle':'desk';
+ const get=<T extends HTMLElement>(id:string)=>document.getElementById(id) as T|null;
+ const write=(id:string,value:string)=>{const el=get(id);if(el&&el.textContent!==value)el.textContent=value};
+ const open=get<HTMLButtonElement>('guest-open'),form=get('guest-offer-form'),menu=get<HTMLSelectElement>('guest-source-choice'),ask=get<HTMLButtonElement>('guest-ask');
+ if(open){open.hidden=!idle;open.setAttribute('aria-expanded',String(idle&&guestFormOpen))}
+ if(form)form.hidden=!idle||!guestFormOpen;
+ if(menu&&typeof menu.replaceChildren==='function'){
+  const shown=sources.join(',');
+  if(menu.dataset.sources!==shown){
+   const chosen=menu.value;
+   menu.replaceChildren(...sources.map(kind=>{const entry=document.createElement('option');entry.value=kind;entry.textContent=sourceName(kind);return entry}));
+   if(sources.some(kind=>kind===chosen))menu.value=chosen;
+   menu.dataset.sources=shown;
+  }
+  menu.hidden=sources.length<2;menu.disabled=offer.phase==='opening';
+ }
+ if(ask){ask.disabled=offer.phase==='opening';const words=offer.phase==='opening'?'Starting…':'Ask the host';if(ask.textContent!==words)ask.textContent=words}
+ const card=get('guest-offer-card');if(card)card.hidden=idle;
+ const what=offer.kind?deskKindWords(offer.kind):'source';
+ write('guest-offer-title',offer.phase==='air'?'You are on air':offer.phase==='asking'?'Waiting for the host':offer.sending?`The host is looking at your ${what}`:`Your ${what} is on the desk`);
+ write('guest-offer-detail',offer.phase==='air'?(offer.kind==='camera'
+   ?'The room sees and hears this device, about 20 seconds from now. You are muted in Talk for the room while you are on air.'
+   :`The room sees and hears your ${what}, about 20 seconds from now.`)
+  :offer.phase==='asking'?'Nobody can see it yet. Your request stays open until you undo it.'
+  :offer.sending?'Only the host can see it. The room cannot.':'The host can put it on air when they choose. This turns red the moment they do.');
+ const self=get<HTMLVideoElement>('guest-self'),stream=idle?undefined:desk.offering();
+ if(self&&(self.srcObject??null)!==(stream??null)){self.srcObject=stream??null;if(stream){self.muted=true;void self.play?.().catch(()=>{})}}
+ const flip=get<HTMLButtonElement>('guest-flip');if(flip)flip.hidden=idle||offer.kind!=='camera'||!handheld();
+ const problem=get('guest-offer-problem');if(problem){problem.hidden=!offer.problem;if(problem.textContent!==offer.problem)problem.textContent=offer.problem}
+}
+{
+ const on=(id:string,action:()=>void)=>{const el=document.getElementById(id);if(el)el.onclick=()=>{if(role==='viewer')action()}};
+ on('guest-open',()=>{guestFormOpen=!guestFormOpen;renderGuestOffer()});
+ on('guest-ask',()=>{
+  const menu=document.getElementById('guest-source-choice') as HTMLSelectElement|null,sources=guestSources();
+  const kind=sources.find(entry=>entry===menu?.value)??sources[0];
+  if(!kind)return;
+  guestFormOpen=false;
+  void desk.ask(kind,()=>openGuestSource(kind));
+ });
+ on('guest-undo',()=>desk.undo());
+ on('guest-flip',()=>{guestFacing=guestFacing==='environment'?'user':'environment';void desk.swap(()=>chooseCamera(navigator.mediaDevices,{facing:guestFacing},15))});
+}
 // The host's desk (ADR-136): a tile is the source menu and its button in one press.
 function pressDeskTile(tile:DeskTile){
+ if(tile.kind==='guest'){
+  if(role!=='host'||!tile.peer)return;
+  // Opening a guest's tile asks for their picture, for the host alone. Only one guest is looked at at a time.
+  deskOpen=tile.peer;desk.cue(tile.peer);renderClips();return;
+ }
  if(sourceSwitch||!moments.active||role!=='host')return;
  const sources=document.getElementById('source-choice') as HTMLSelectElement|null,cameras=document.getElementById('camera-choice') as HTMLSelectElement|null;
  if(tile.kind==='camera'){
@@ -3386,8 +3569,9 @@ $('moments-start').onclick=()=>{
 {const change=document.getElementById('capture-change');if(change)change.onclick=()=>roomShell.toggleChange();}
 {const menu=document.getElementById('source-choice');if(menu)menu.onchange=()=>renderClips();}
 {const menu=document.getElementById('entry-source');if(menu)menu.onchange=showEntrySource;}
-$('capture-reselect').onclick=()=>{if(!captureEndedKind)return;startRoomMoments();renderClips()};
-$('moments-stop-global').onclick=()=>{cancelSourceSwitch();captureEndedKind=undefined;if(moments.active)hostSharing.set(roomId,'stopped');moments.stop(captureWords(captureChoice).stopped);};
+$('capture-reselect').onclick=()=>{if(!captureEndedKind)return;if(captureChoice==='guest')startRoomMoments(undefined,chosenSource('source-choice'));else startRoomMoments();renderClips()};
+function stopSharing(){cancelSourceSwitch();captureEndedKind=undefined;if(moments.active)hostSharing.set(roomId,'stopped');moments.stop(captureWords(captureChoice).stopped);}
+$('moments-stop-global').onclick=stopSharing;
 $('clip-still-opt-in').onchange=()=>{
  const enabled=$<HTMLInputElement>('clip-still-opt-in').checked;
  clipStillController.enable(enabled);
@@ -3922,7 +4106,7 @@ async function connectRoom(info:RoomConnectionInfo,newRole:'host'|'viewer',forwa
    roomMessages.forget(id);reachNotice.forget(id);
    feed.unready(id);
    chatReady.delete(id);
-   peers.delete(id);voice.peerGone(id);
+   peers.delete(id);voice.peerGone(id);desk.peerGone(id);
    peerStates.delete(id);
    laneStates.delete(id);
    forgetPending(id);
@@ -3985,7 +4169,7 @@ async function connectRoom(info:RoomConnectionInfo,newRole:'host'|'viewer',forwa
      earlyDescription=createEarlyDescription({roomId,sourceKey,expiresAtMs:m.expiresAtMs,role:newRole,enabled:true,lookup:new URL(location.href).searchParams.get('earlyDescription')!=='off',current:()=>generation===session&&ws===activeSocket&&activeSocket.readyState===WebSocket.OPEN&&!signal.aborted&&!membershipBroken,send:frame=>activeSocket.send(JSON.stringify(frame)),ingest:card=>clips.ingestDescription(card),observe});
      earlyDescription.start();
     }
-    iceConfig=createRoomIceConfig(m,()=>{if(generation===session&&ws===activeSocket&&activeSocket.readyState===WebSocket.OPEN)activeSocket.send(JSON.stringify({type:'ice-config-request'}))});disposeIce=()=>{iceConfig?.close();sessionSignal.removeEventListener('abort',disposeIce)};sessionSignal.addEventListener('abort',disposeIce,{once:true});m.iceServers=iceConfig.pool;selfId=m.selfId;renderFeed();roomIceServers=m.iceServers;if(roomProfile===CHAT_ROOM_PROFILE){archiveStart=undefined}const peerOptions:PeerOptions={selfId,roomId,sharedSender,chatAllowed:id=>config.roomChatVersion===1&&peers.get(id)?.roomChatVersion===1,onChatState:(id,ready)=>{if(generation!==session||!peers.has(id))return;reachNotice.forget(id);if(ready){chatReady.add(id);voice.peerReady(id);keptPage?.replica?.ready(id);sendPlaybackReport(id);if(waitingForPeerPath.has(id))renderRoomPeerLabel();manifestDiscovery?.peerReady(id);archiveChatState(id,true);if(roomProfile===CHAT_ROOM_PROFILE){feed.ready(id,selfId);memberHistory?.ready(id);writingHistory?.ready(id)}if(roomProfile===CHAT_ROOM_PROFILE){liveAudioRoom?.ready(id);programmePositions.ready(id);audioAssets.ready(id);clips.ready(id);clipCaptions.ready(id);stills.ready(id);programmeStills.ready(id);matchRoom.ready(id);commentary.ready(id);if(newRole==='host'||peers.get(id)?.role==='host')replays.ready(id)}if(roomProfile===CHAT_ROOM_PROFILE&&ws?.readyState===WebSocket.OPEN)cancelRecoveryTimer()}else{manifestDiscovery?.forget(id);archiveChatState(id,false);chatReady.delete(id);voice.peerGone(id);keptPage?.replica?.forget(id);writingHistory?.forget(id);videoReport.forget(id);commentary.forgetPeer(id);programmeStills.forgetPeer(id);feed.unready(id);roomMessages.forget(id);if(roomProfile===CHAT_ROOM_PROFILE&&newRole==='viewer'&&peers.size&&!hasUsablePeer())scheduleRecovery()}if(roomProfile===CHAT_ROOM_PROFILE)renderClips();renderFeed()},onChatMessage:(id,raw)=>{const p=peers.get(id);if(generation===session&&p&&chatReady.has(id)){if(roomProfile===CHAT_ROOM_PROFILE&&voice.receive(id,raw))return;if(roomProfile===CHAT_ROOM_PROFILE&&keptPage?.replica?.receive(id,raw))return;if(roomProfile===CHAT_ROOM_PROFILE&&videoReport.receive(id,raw))return;if(manifestDiscovery?.receive(id,raw))return;const progressed=roomProfile===CHAT_ROOM_PROFILE&&(writingHistory?.receive(id,raw)||memberHistory?.receive(id,raw)||archiveReceive(id,raw)||!!liveAudioRoom?.receive(id,raw)||programmePositions.receive(id,raw)||audioAssets.receive(id,raw)||replays.receive(id,raw)||stills.receive(id,raw)||programmeStills.receive(id,raw)||matchRoom.receive(id,raw)||transcripts.receive(id,raw)||commentary.receive(id,raw)||clipCaptions.receive(id,raw)||clips.receive(id,raw)||exportPermissions.receive(id,raw))?false:feed.receive(id,p.role,raw);if(progressed&&roomProfile===CHAT_ROOM_PROFILE)recoveryAttempts=0}},iceServers:m.iceServers,canServe:()=>roomProfile===CHAT_ROOM_PROFILE||newRole==='host'||forwarding,...(roomProfile===CHAT_ROOM_PROFILE?{cacheTtlMs:Math.min(ROOM_LIFETIME_MS,m.expiresAtMs-Date.now()),expireInit:true,cacheEviction:'lru' as const,preferUploadObject:uploadObjectPriority,canServeHash:(hash:string,peerId:string)=>!!keptPage?.offers(hash,peerId)||(newRole==='host'||selectedForwarding())&&(!!keptPage?.replica?.canServeHash(hash,peerId)||audioAssets.canServeHash(hash)||clips.canServeHash(hash)||stills.canServeHash(hash)||programmeStills.canServeHash(hash)),authorizeObject:(hash:string,peerId:string)=>keptPage?.replica?.canServeHash(hash,peerId)?keptPage.replica.authorizeObject(hash,peerId):(newRole==='host'||selectedForwarding())&&audioAssets.canServeHash(hash)?audioAssets.authorizeObject(hash):(newRole==='host'||selectedForwarding())&&programmeStills.canServeHash(hash)?programmeStills.authorizeObject(hash):(newRole==='host'||selectedForwarding())&&stills.canServeHash(hash)?stills.authorizeObject(hash):(newRole==='host'||selectedForwarding())&&clips.canServeHash(hash)?clips.authorizeObject(hash):Promise.resolve(false),loadObject:(hash:string,peerId:string)=>keptPage?.replica?.canServeHash(hash,peerId)?keptPage.replica.loadObject(hash,peerId):(newRole==='host'||selectedForwarding())&&programmeStills.canServeHash(hash)?programmeStills.loadObject(hash):(newRole==='host'||selectedForwarding())&&stills.canServeHash(hash)?stills.loadObject(hash):(newRole==='host'||selectedForwarding())&&clips.canServeHash(hash)?clips.loadObject(hash):Promise.resolve(undefined)}:{}),onSignalError:()=>{if(generation===session&&ws===activeSocket)failure(Error('A peer connection could not be set up. If it stays disconnected, rejoin the room.'))},sendSignal:(to,data,current)=>{const member=peers.get(to);if(generation===session&&ws===activeSocket&&peersEnabled&&member)outgoing.enqueue(to,data,()=>peers.get(to)===member&&(!current||current()))},onState:(id,state,detail)=>{if(generation!==session||!peers.has(id))return;peerStates.set(id,state);const states=['new','connecting','connected','disconnected','failed','closed'],reasons=['closed','duplicate control','control closed','control error','chat closed','failed','offer failed','signalling failed','transfer failed','slot unavailable','unexpected ack','unexpected generation','bad frame','slot closed','object unavailable','peer timeout'];peerEvents.push((states.includes(state)?state:'other')+(detail?':'+(reasons.includes(detail)?detail:'other'):''));if(peerEvents.length>32)peerEvents.shift();display();if(state==='connected'&&hasUsablePeer()){if(!pictureTimer&&(roomProfile!==CHAT_ROOM_PROFILE||ws?.readyState===WebSocket.OPEN))cancelRecoveryTimer();markStableLater()}else if(newRole==='viewer'&&['failed','closed','disconnected'].includes(state)&&!hasUsablePeer())scheduleRecovery();if(state==='connected')void processActiveMedia().catch(error=>{if(generation===session)failure(error)})},onStats:()=>{if(generation===session)display()},maxObjectBytes:8*1024*1024,maxCacheBytes:64*1024*1024};
+    iceConfig=createRoomIceConfig(m,()=>{if(generation===session&&ws===activeSocket&&activeSocket.readyState===WebSocket.OPEN)activeSocket.send(JSON.stringify({type:'ice-config-request'}))});disposeIce=()=>{iceConfig?.close();sessionSignal.removeEventListener('abort',disposeIce)};sessionSignal.addEventListener('abort',disposeIce,{once:true});m.iceServers=iceConfig.pool;selfId=m.selfId;renderFeed();roomIceServers=m.iceServers;if(roomProfile===CHAT_ROOM_PROFILE){archiveStart=undefined}const peerOptions:PeerOptions={selfId,roomId,sharedSender,chatAllowed:id=>config.roomChatVersion===1&&peers.get(id)?.roomChatVersion===1,onChatState:(id,ready)=>{if(generation!==session||!peers.has(id))return;reachNotice.forget(id);if(ready){chatReady.add(id);voice.peerReady(id);desk.peerReady(id);keptPage?.replica?.ready(id);sendPlaybackReport(id);if(waitingForPeerPath.has(id))renderRoomPeerLabel();manifestDiscovery?.peerReady(id);archiveChatState(id,true);if(roomProfile===CHAT_ROOM_PROFILE){feed.ready(id,selfId);memberHistory?.ready(id);writingHistory?.ready(id)}if(roomProfile===CHAT_ROOM_PROFILE){liveAudioRoom?.ready(id);programmePositions.ready(id);audioAssets.ready(id);clips.ready(id);clipCaptions.ready(id);stills.ready(id);programmeStills.ready(id);matchRoom.ready(id);commentary.ready(id);if(newRole==='host'||peers.get(id)?.role==='host')replays.ready(id)}if(roomProfile===CHAT_ROOM_PROFILE&&ws?.readyState===WebSocket.OPEN)cancelRecoveryTimer()}else{manifestDiscovery?.forget(id);archiveChatState(id,false);chatReady.delete(id);voice.peerGone(id);keptPage?.replica?.forget(id);writingHistory?.forget(id);videoReport.forget(id);commentary.forgetPeer(id);programmeStills.forgetPeer(id);feed.unready(id);roomMessages.forget(id);if(roomProfile===CHAT_ROOM_PROFILE&&newRole==='viewer'&&peers.size&&!hasUsablePeer())scheduleRecovery()}if(roomProfile===CHAT_ROOM_PROFILE)renderClips();renderFeed()},onChatMessage:(id,raw)=>{const p=peers.get(id);if(generation===session&&p&&chatReady.has(id)){if(roomProfile===CHAT_ROOM_PROFILE&&voice.receive(id,raw))return;if(roomProfile===CHAT_ROOM_PROFILE&&desk.receive(id,raw))return;if(roomProfile===CHAT_ROOM_PROFILE&&keptPage?.replica?.receive(id,raw))return;if(roomProfile===CHAT_ROOM_PROFILE&&videoReport.receive(id,raw))return;if(manifestDiscovery?.receive(id,raw))return;const progressed=roomProfile===CHAT_ROOM_PROFILE&&(writingHistory?.receive(id,raw)||memberHistory?.receive(id,raw)||archiveReceive(id,raw)||!!liveAudioRoom?.receive(id,raw)||programmePositions.receive(id,raw)||audioAssets.receive(id,raw)||replays.receive(id,raw)||stills.receive(id,raw)||programmeStills.receive(id,raw)||matchRoom.receive(id,raw)||transcripts.receive(id,raw)||commentary.receive(id,raw)||clipCaptions.receive(id,raw)||clips.receive(id,raw)||exportPermissions.receive(id,raw))?false:feed.receive(id,p.role,raw);if(progressed&&roomProfile===CHAT_ROOM_PROFILE)recoveryAttempts=0}},iceServers:m.iceServers,canServe:()=>roomProfile===CHAT_ROOM_PROFILE||newRole==='host'||forwarding,...(roomProfile===CHAT_ROOM_PROFILE?{cacheTtlMs:Math.min(ROOM_LIFETIME_MS,m.expiresAtMs-Date.now()),expireInit:true,cacheEviction:'lru' as const,preferUploadObject:uploadObjectPriority,canServeHash:(hash:string,peerId:string)=>!!keptPage?.offers(hash,peerId)||(newRole==='host'||selectedForwarding())&&(!!keptPage?.replica?.canServeHash(hash,peerId)||audioAssets.canServeHash(hash)||clips.canServeHash(hash)||stills.canServeHash(hash)||programmeStills.canServeHash(hash)),authorizeObject:(hash:string,peerId:string)=>keptPage?.replica?.canServeHash(hash,peerId)?keptPage.replica.authorizeObject(hash,peerId):(newRole==='host'||selectedForwarding())&&audioAssets.canServeHash(hash)?audioAssets.authorizeObject(hash):(newRole==='host'||selectedForwarding())&&programmeStills.canServeHash(hash)?programmeStills.authorizeObject(hash):(newRole==='host'||selectedForwarding())&&stills.canServeHash(hash)?stills.authorizeObject(hash):(newRole==='host'||selectedForwarding())&&clips.canServeHash(hash)?clips.authorizeObject(hash):Promise.resolve(false),loadObject:(hash:string,peerId:string)=>keptPage?.replica?.canServeHash(hash,peerId)?keptPage.replica.loadObject(hash,peerId):(newRole==='host'||selectedForwarding())&&programmeStills.canServeHash(hash)?programmeStills.loadObject(hash):(newRole==='host'||selectedForwarding())&&stills.canServeHash(hash)?stills.loadObject(hash):(newRole==='host'||selectedForwarding())&&clips.canServeHash(hash)?clips.loadObject(hash):Promise.resolve(undefined)}:{}),onSignalError:()=>{if(generation===session&&ws===activeSocket)failure(Error('A peer connection could not be set up. If it stays disconnected, rejoin the room.'))},sendSignal:(to,data,current)=>{const member=peers.get(to);if(generation===session&&ws===activeSocket&&peersEnabled&&member)outgoing.enqueue(to,data,()=>peers.get(to)===member&&(!current||current()))},onState:(id,state,detail)=>{if(generation!==session||!peers.has(id))return;peerStates.set(id,state);const states=['new','connecting','connected','disconnected','failed','closed'],reasons=['closed','duplicate control','control closed','control error','chat closed','failed','offer failed','signalling failed','transfer failed','slot unavailable','unexpected ack','unexpected generation','bad frame','slot closed','object unavailable','peer timeout'];peerEvents.push((states.includes(state)?state:'other')+(detail?':'+(reasons.includes(detail)?detail:'other'):''));if(peerEvents.length>32)peerEvents.shift();display();if(state==='connected'&&hasUsablePeer()){if(!pictureTimer&&(roomProfile!==CHAT_ROOM_PROFILE||ws?.readyState===WebSocket.OPEN))cancelRecoveryTimer();markStableLater()}else if(newRole==='viewer'&&['failed','closed','disconnected'].includes(state)&&!hasUsablePeer())scheduleRecovery();if(state==='connected')void processActiveMedia().catch(error=>{if(generation===session)failure(error)})},onStats:()=>{if(generation===session)display()},maxObjectBytes:8*1024*1024,maxCacheBytes:64*1024*1024};
     if(roomProfile===CHAT_ROOM_PROFILE){
       const current=()=>generation===session&&ws===activeSocket&&Date.now()<m.expiresAtMs&&!sessionSignal.aborted&&localSocialPlaybackCurrent()&&
         (activeSocket.readyState===WebSocket.OPEN||interruptedRoomSockets.has(activeSocket));
@@ -4016,7 +4200,7 @@ async function connectRoom(info:RoomConnectionInfo,newRole:'host'|'viewer',forwa
          bitsPerSecond:edgeConfig.renditions.video360.bitsPerSecond+edgeConfig.renditions.sound96.bitsPerSecond,
          onChange:s=>{updatePictureBreakAudio(s);setPictureDeliveryPriority(s)},
          // The device sharing a camera must not play the room's sound back into its own microphone.
-         onSoundChange:value=>{if(value&&role==='host'&&captureChoice==='camera'&&moments.active){edgePlayer?.mute();clipNotice('Picture sound stays off on the device that is sharing a camera.');return}edgeAudible=value;syncProgrammeOutputMute();},
+         onSoundChange:value=>{if(value&&(role==='host'&&cameraLike()&&moments.active||guestCameraOnAir())){edgePlayer?.mute();clipNotice('Picture sound stays off on the device that is sharing a camera.');return}edgeAudible=value;syncProgrammeOutputMute();},
          onBreakChange:pictureBreakSound,postCount:()=>document.querySelectorAll('[data-entry-type]').length,
          storage:{read:()=>{try{return localStorage.getItem('same-end-picture-break')}catch{return null}},write:value=>{try{localStorage.setItem('same-end-picture-break',value)}catch{/* asked again next time */}}}})});
      if(newRole==='host')edgeCapture.attach(edgeRoom);
@@ -4585,7 +4769,7 @@ async function leave(preserveFeed=false,deleteDisk=false,keepStory=false,viewerA
  $<HTMLInputElement>('homepage-source-note').value='';if(!keepMoments){$<HTMLInputElement>('moments-source-note').value='';$<HTMLInputElement>('moments-source-note').disabled=false}cancelClipOperation(keepMoments);if(preserveFeed){audioAssets.detach();clips.detach();transcripts.detach();commentary.detach();clipCaptions.detach();stills.detach();programmeStills.detach();matchRoom.detach();replays.detach()}else{audioAssets.clear();clips.clear();transcripts.clear();commentary.clear();clipCaptions.clear();stills.clear();programmeStills.clear();matchRoom.clearLeave();replays.clearLeave();timeline.clear();historicalPassages.clear();historyPositions.clear();timelineView.clear();clipOwners.clear()}renderClips();
  if(preserveFeed)for(const id of chatReady)keptPage?.replica?.forget(id);
  else feedGrid.reset();
- chatReady.clear();voice.interrupted(preserveFeed);if(!preserveFeed)voiceView.clear();if(!preserveFeed){dramaScreen.stop();screenReading.enable(false);screenReadingTrack=undefined;showScreenReading();feed.clear();chatPanel.reset();$<HTMLInputElement>('chat-text').value='';person.reset();}
+ chatReady.clear();voice.interrupted(preserveFeed);guestPick=undefined;guestPending=undefined;guestOnAir=undefined;guestCaptureStream=undefined;deskOpen=undefined;guestFormOpen=false;desk.reset(preserveFeed);if(!preserveFeed)voiceView.clear();if(!preserveFeed){dramaScreen.stop();screenReading.enable(false);screenReadingTrack=undefined;showScreenReading();feed.clear();chatPanel.reset();$<HTMLInputElement>('chat-text').value='';person.reset();}
  pictureWatchdog.reset();
  leaving=true;session++;const generation=session;captureRequest++;forgetPending();
  const oldPublisher=publisher,oldSocket=ws,oldEngine=engine,oldPlayout=playout,oldAudio=testAudio,oldPlayer=player;

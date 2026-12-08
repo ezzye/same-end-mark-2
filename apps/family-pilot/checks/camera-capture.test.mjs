@@ -99,12 +99,14 @@ test('the page allows the camera for the site itself and never transcribes a cam
   // Both routes into transcription stop before any sound is read while a camera is shared.
   assert.match(app,/async function startTranscript\(source:TranscriptSource\)\{\n stopTranscript\(\);\n const generation=transcriptGeneration,roomSession=session;\n if\(captureChoice==='camera'\)\{transcriptStatus\('Transcription is off while a camera is shared\.'\);return\}/);
   assert.match(app,/if\(source&&captureChoice!=='camera'&&transcriptEnabled\(\)&&!transcriptStarting&&!transcriptActive&&hostedTranscriptionFor\(source\)\)/);
-  // The hosted recogniser accepts a confirmed browser tab or the video file being played, neither of which a camera can be.
-  assert.match(app,/function hostedSoundSource\(capture:MediaStream\)\{return hostMonitorSupported\(capture\)\|\|\(captureChoice==='file'&&fileShare\.shares\(capture\)\)\}/);
+  // The hosted recogniser accepts a confirmed browser tab or the video file being played, neither of which the
+  // host's own camera can be, or a guest's source while the host has it on air (owner decision, 8 December 2026; ADR-137).
+  assert.match(app,/function hostedSoundSource\(capture:MediaStream\)\{return hostMonitorSupported\(capture\)\|\|\(captureChoice==='file'&&fileShare\.shares\(capture\)\)\|\|\(captureChoice==='guest'&&!!guestOnAir&&capture===guestCaptureStream\)\}/);
   assert.equal((app.match(/!hostedSoundSource\(capture\)/g)??[]).length,2,'checked when transcription starts and again before every piece of sound is sent');
   assert.doesNotMatch(app,/captureChoice==='camera'&&fileShare|hostedSoundSource\([^)]*\)\|\|captureChoice==='camera'/);
-  assert.match(app,/screenReadingTrack=captureChoice==='camera'\?undefined:stream\.getVideoTracks\(\)\[0\]/);
-  assert.match(app,/if\(value&&role==='host'&&captureChoice==='camera'&&moments\.active\)\{edgePlayer\?\.mute\(\)/);
+  assert.match(app,/screenReadingTrack=cameraLike\(\)\?undefined:stream\.getVideoTracks\(\)\[0\]/);
+  assert.match(app,/const cameraLike=\(\)=>captureChoice==='camera'\|\|\(captureChoice==='guest'&&\(guestPending\?\?guestOnAir\)\?\.kind==='camera'\);/);
+  assert.match(app,/if\(value&&\(role==='host'&&cameraLike\(\)&&moments\.active\|\|guestCameraOnAir\(\)\)\)\{edgePlayer\?\.mute\(\)/);
   for(const id of ['entry-source','source-choice','camera-choice','camera-flip','capture-change','capture-change-slot','source-controls'])assert(page.includes(`id="${id}"`),id);
   assert(moments.includes('captureWords?:()=>{choosing:string;ended:string}'));
 });
