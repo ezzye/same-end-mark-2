@@ -16,6 +16,8 @@ export type TraceEvent =
   | 'append-start'
   | 'append-end'
   | 'update-end'
+  | 'opening-reserve-decision'
+  | 'opening-reserve-receipt'
   | 'waiting'
   | 'playing';
 type Fields = {
@@ -28,6 +30,14 @@ type Fields = {
   head?: number;
   sampleRate?: number;
   channels?: number;
+  outcome?: string;
+  sourceCrossings?: number;
+  receiptAgeMs?: number;
+  fillElapsedMs?: number;
+  budgetRemainingMs?: number;
+  transferMs?: number;
+  fromSource?: boolean;
+  seeking?: boolean;
 };
 type Entry = Fields & {event: TraceEvent; at: number};
 const LIMIT = 4096;

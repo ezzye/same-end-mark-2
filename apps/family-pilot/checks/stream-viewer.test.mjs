@@ -472,6 +472,68 @@ test('explicit playback intent takes precedence during the extra opening reserve
  }finally{await f.viewer.close();}
 });
 
+function nativeOpeningFixture(start){
+ let clock=0,plays=0,position=0;
+ const element=Object.assign(new EventTarget(),{
+  src:'',paused:true,ended:false,seeking:false,muted:true,buffered:{length:0},
+  play(){plays++;this.paused=false;this.dispatchEvent(new Event('playing'));return Promise.resolve();},
+  pause(){this.paused=true;},removeAttribute(){this.src='';},load(){},
+ });
+ Object.defineProperty(element,'currentTime',{get:()=>position,set:value=>{
+  position=value;element.seeking=true;
+  setImmediate(()=>{element.seeking=false;element.dispatchEvent(new Event('seeked'));});
+ }});
+ class Source extends EventTarget {
+  static isTypeSupported(){return true;}
+  readyState='open';
+  addSourceBuffer(){
+   const buffer=Object.assign(new EventTarget(),{updating:false,buffered:element.buffered,
+    appendBuffer(bytes){
+     this.updating=true;
+     queueMicrotask(()=>{
+      if(bytes[0])element.buffered=this.buffered={length:1,start:()=>start,end:()=>start+bytes[0]*2};
+      this.updating=false;this.dispatchEvent(new Event('updateend'));
+     });
+    },
+   });
+   return buffer;
+  }
+ }
+ const original={window:globalThis.window,create:URL.createObjectURL,revoke:URL.revokeObjectURL};
+ globalThis.window={MediaSource:Source};URL.createObjectURL=()=> 'blob:opening';URL.revokeObjectURL=()=>{};
+ const f=fixture({element,playoutFactory:undefined,now:()=>clock});
+ const descriptor={kind:'init',sequence:0,mediaStartMs:0,durationMs:0,track:'muxed',mime:'video/mp4; codecs="avc1.42E01E"',codecConfigId:'opening',lengthBytes:87500};
+ async function append(sequence,at){
+  clock=at;const data=new Uint8Array(descriptor.lengthBytes);data[0]=sequence;
+  await f.viewer.append(sequence?{...descriptor,...refillFragment(sequence)}:descriptor,data,
+   {beganMs:at-1600,endedMs:at,remote:true,fromSource:true});
+ }
+ return {element,viewer:f.viewer,append,plays:()=>plays,close:async()=>{
+  try{await f.viewer.close();}finally{globalThis.window=original.window;URL.createObjectURL=original.create;URL.revokeObjectURL=original.revoke;}
+ }};
+}
+
+for(const start of [0.04,0])test(`native startup counts the threshold append at media start ${start}`,async()=>{
+ const f=nativeOpeningFixture(start);
+ try{
+  f.viewer.setStreamAvailable(true);f.viewer.setCaughtUp(true);
+  await f.append(0,500);
+  for(let seq=1;seq<=9;seq++){
+   await f.append(seq,4000+(seq-1)*(start>0?2000:1875));
+   if(seq===1)assert.equal(f.element.seeking,start>0,'native first append starts its positioning before returning');
+   await new Promise(resolve=>setImmediate(resolve));
+  }
+  // Without an initial seek, the separate three-second gap checks that native
+  // onStats still waits for the current append's receipt before deciding.
+  await f.append(10,22000);
+  assert.equal(f.plays(),0,'the native threshold update must allow the extra reserve decision');
+  await f.append(11,23400);
+  assert.equal(f.plays(),1);
+  assert.equal(f.viewer.snapshot().startupReserveWaitMs,1400);
+  assert.equal(f.viewer.snapshot().startupPlayableSeconds,22);
+ }finally{await f.close();}
+});
+
 
 test('clip focus silences picture sound across a same-room sink replacement',async()=>{
  const guestIntent={paused:false,muted:true};

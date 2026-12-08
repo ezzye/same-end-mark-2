@@ -2,6 +2,7 @@ import {createPlayout} from './playout';
 import {createOpeningReserve} from './opening-reserve';
 import {createDelayLadder,createStepAdvisor,nextStep} from './delay-ladder';
 import {createDeliveryMeter,streamButton} from './stream-readiness';
+import {trace} from './pipeline-trace';
 import type {DeviceClass,StreamingConfig} from './streaming-config';
 import type {ObjectDescriptor,PictureRefillProgress,Playout} from './contracts';
 import {createChoiceMemory,createStreamBreak,type BreakChoice,type BreakMode} from './stream-break';
@@ -40,10 +41,11 @@ export function createStreamViewer(o:{element:HTMLVideoElement;config:StreamingC
  const startupBuffer=o.config.delayLadderSeconds[o.config.devices[o.device].startRung-1]*o.config.ready.bufferFraction;
  const opening=createOpeningReserve(o.config.fragmentSeconds);
  const fragmentMs=o.config.fragmentSeconds*1000;
- let firstOpeningMedia:{at:number;sequence:number}|undefined;
+ let firstOpeningMedia:{at:number;sequence:number;position:number}|undefined;
  let sourceCrossings=0,lastOpeningReceipt=-Infinity,openingAvailableAt:number|undefined;
  let openingWait:{at:number;until:number}|undefined;
  let openingTimer:ReturnType<typeof setTimeout>|undefined,startupReserveWaitMs:number|null=null;
+ let pendingOpeningAppends=0;
  type StartReason='ordinary'|'reserve';
  let startupReason:StartReason|null=null, startupPlayableSeconds:number|null=null;
  let requestedStart:{reason:StartReason;seconds:number}|null=null;
@@ -138,10 +140,11 @@ export function createStreamViewer(o:{element:HTMLVideoElement;config:StreamingC
    delaySeconds:target/o.config.ready.bufferFraction,deliveryBitsPerSecond:meter.bitsPerSecond(),
    streamBitsPerSecond:streamBits(),caughtUp,recovering:buffering||refilling});
  };
- function observingOpening(){
+ function inOpening(){
   return !startupReason&&available&&!closed&&!failure&&!pausedByUser&&!networkPaused&&!blocked&&!refilling&&!buffering&&
-   o.element.paused&&!o.element.ended&&!o.element.seeking&&!pageHidden()&&brk.view().mode==='picture'&&!brk.view().away;
+   o.element.paused&&!o.element.ended&&!pageHidden()&&brk.view().mode==='picture'&&!brk.view().away;
  }
+ const observingOpening=()=>inOpening()&&!o.element.seeking;
  function observeOpening(){
   if(startupReason)return;
   if(observingOpening())opening.observe(now(),o.element.currentTime,buffered());
@@ -151,13 +154,18 @@ export function createStreamViewer(o:{element:HTMLVideoElement;config:StreamingC
   return observingOpening()&&opening.eligible(now(),seconds,Math.max(startupBuffer,bufferTarget()));
  }
  function recordOpeningReceipt(d:ObjectDescriptor,transfer?:TransferTiming){
-  if(!observingOpening())return;
+  // The first successful native append may position the paused element at the
+  // exact start of its MSE range. That seek does not discard the verified receipt.
+  if(!inOpening())return;
   const at=now();
-  firstOpeningMedia??={at,sequence:d.sequence};
+  firstOpeningMedia??={at,sequence:d.sequence,position:o.element.currentTime};
   if(!transfer?.remote||!Number.isFinite(transfer.beganMs)||!Number.isFinite(transfer.endedMs)||
      transfer.endedMs<transfer.beganMs||transfer.endedMs>at)return;
   lastOpeningReceipt=at;
-  if(transfer.fromSource&&transfer.endedMs-transfer.beganMs>=0.65*d.durationMs)sourceCrossings++;
+  const transferMs=transfer.endedMs-transfer.beganMs;
+  if(transfer.fromSource&&transferMs>=0.65*d.durationMs)sourceCrossings++;
+  trace('opening-reserve-receipt',{seq:d.sequence,durationMs:d.durationMs,transferMs,fromSource:!!transfer.fromSource,
+   seeking:o.element.seeking,sourceCrossings});
  }
  const openingReserveTarget=startupBuffer+o.config.fragmentSeconds;
  const hasExtraReserve=(seconds:number)=>seconds+0.05>=openingReserveTarget;
@@ -170,10 +178,16 @@ export function createStreamViewer(o:{element:HTMLVideoElement;config:StreamingC
   const at=now(),elapsed=at-(firstOpeningMedia?.at??at);
   // Only an opening at the original start, filling close to programme pace, can spend
   // one fragment interval on extra reserve. Catch-up bursts and late/slow starts use the normal target.
-  if(openingAvailableAt===undefined||firstOpeningMedia?.sequence!==1||sourceCrossings<2||at-lastOpeningReceipt>fragmentMs||
-     elapsed<startupBuffer*1000-2*fragmentMs||elapsed>startupBuffer*1000+fragmentMs)return false;
-  const until=Math.min(at+fragmentMs,openingAvailableAt+startupBuffer*1000+2*fragmentMs);
-  if(until<=at)return false;
+  const receiptAgeMs=at-lastOpeningReceipt;
+  const until=Math.min(at+fragmentMs,(openingAvailableAt??at)+startupBuffer*1000+2*fragmentMs);
+  const outcome=openingAvailableAt===undefined||firstOpeningMedia?.sequence!==1?'source-start':
+   Math.abs(o.element.currentTime-firstOpeningMedia.position)>0.05?'position-changed':
+   sourceCrossings<2?'source-samples':receiptAgeMs>fragmentMs?'stale-receipt':
+   elapsed<startupBuffer*1000-2*fragmentMs||elapsed>startupBuffer*1000+fragmentMs?'fill-pace':
+   until<=at?'startup-budget':'hold';
+  trace('opening-reserve-decision',{outcome,seq:firstOpeningMedia?.sequence,buffer:seconds,sourceCrossings,
+   receiptAgeMs:Number.isFinite(receiptAgeMs)?receiptAgeMs:undefined,fillElapsedMs:elapsed,budgetRemainingMs:until-at});
+  if(outcome!=='hold')return false;
   openingWait={at,until};
   openingTimer=setTimeout(()=>{openingTimer=undefined;void maybePlay();},until-at);
   render();
@@ -287,6 +301,9 @@ export function createStreamViewer(o:{element:HTMLVideoElement;config:StreamingC
  }
  async function maybePlay(trigger?:'successor'|'manual'){
   if(closed||failure||!available||pausedByUser||networkPaused||blocked||playing||!o.element.paused||o.element.seeking||brk.view().holdPicture)return;
+  // MSE reports its larger range through onStats before append() resolves.
+  // Choose the initial reserve after adding that same append's receipt.
+  if(trigger===undefined&&pendingOpeningAppends>0&&!openingWait&&inOpening())return;
   observeOpening();
   const withSuccessorProgress=trigger==='successor';
   const fastRefill=buffering&&arrivingFast();
@@ -367,7 +384,9 @@ export function createStreamViewer(o:{element:HTMLVideoElement;config:StreamingC
     opening.reset();clearFastRefill();clearTimeout(openingTimer);openingTimer=undefined;
     firstOpeningMedia=undefined;sourceCrossings=0;lastOpeningReceipt=-Infinity;openingWait=undefined;
    }
-   await playout.append(descriptor,bytes);
+   const openingAppend=descriptor?.kind==='media'&&!startupReason;
+   if(openingAppend)pendingOpeningAppends++;
+   try{await playout.append(descriptor,bytes);}finally{if(openingAppend)pendingOpeningAppends--;}
    if(descriptor?.kind==='media'){sizes.push(bytes.length);if(sizes.length>15)sizes.shift();recordRefill(descriptor,transfer);recordOpeningReceipt(descriptor,transfer);}
    if(transfer)meter.add(transfer.beganMs,transfer.endedMs,bytes.length);
    render();void maybePlay();
