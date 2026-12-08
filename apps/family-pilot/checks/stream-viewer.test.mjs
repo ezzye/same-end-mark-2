@@ -69,6 +69,66 @@ test('a kept fragment plus a fast new successor resumes at four seconds after a 
  }finally{await f.viewer.close();}
 });
 
+const successor={...refillFragment(14),lengthBytes:85000};
+const strongProgress={requestedAt:25100,firstPieceAt:25250,observedAt:25450,bytes:49152};
+async function deliverFirstRefill(f,clock){
+ clock(25000);f.buffer(2.065);
+ await f.viewer.append(refillFragment(13),new Uint8Array(87000),{beganMs:5650,endedMs:25000,remote:true});
+ assert.equal(f.plays(),1,'the carried fragment alone does not prove a quick successor');
+}
+
+test('a first playable fragment can resume when distinct verified pieces show a fast exact successor',async()=>{
+ let clock=10000;const setClock=value=>{clock=value;};const f=fixture({now:()=>clock});
+ try{
+  await beginRefill(f);
+  f.nodes.get('room-live-sound').click();
+  await deliverFirstRefill(f,setClock);
+  clock=strongProgress.observedAt;f.viewer.observeRefillProgress(successor,strongProgress);
+  assert.equal(f.plays(),2);
+  assert.equal(f.element.muted,false);
+  assert.equal(f.viewer.snapshot().singleFragmentRefillAttempts,1);
+  // If the link fails again, a second carried fragment must refill normally.
+  await Promise.resolve();f.options.onStats({presentedFrames:2});
+  clock=26600;f.buffer(0);f.options.onState('buffering');
+  clock=27000;f.buffer(2);
+  await f.viewer.append(refillFragment(14),new Uint8Array(85000),{beganMs:25100,endedMs:clock,remote:true});
+  clock=27450;f.viewer.observeRefillProgress({...refillFragment(15),lengthBytes:85000},
+   {requestedAt:27100,firstPieceAt:27250,observedAt:clock,bytes:49152});
+  assert.equal(f.plays(),2);
+  assert.equal(f.viewer.snapshot().bufferTargetSeconds,6);
+ }finally{await f.viewer.close();}
+});
+
+for(const [scenario,change] of [
+ ['lookahead pieces', {descriptor:refillFragment(19)}],
+ ['a timeline gap', {descriptor:refillFragment(14,27000)}],
+ ['no full appended fragment', {buffer:1.86}],
+ ['an older request', {progress:{requestedAt:24990}}],
+ ['a single coalesced burst', {progress:{firstPieceAt:25449}}],
+ ['too little verified data', {progress:{bytes:32768}}],
+ ['an estimate barely keeping pace', {progress:{observedAt:26200}}],
+ ['queued observation', {clock:25600}],
+ ['the page out of sight', {hidden:true}],
+ ['a deliberate pause', {pause:true}],
+]){
+ test(`the player keeps refilling with ${scenario}`,async()=>{
+  let clock=10000,hidden=false;
+  const f=fixture({now:()=>clock,hidden:()=>hidden});
+  try{
+   await beginRefill(f);
+   await deliverFirstRefill(f,value=>{clock=value;});
+   if(change.buffer)f.buffer(change.buffer);
+   if(change.pause)f.viewer.pause();
+   hidden=!!change.hidden;
+   const progress={...strongProgress,...change.progress};
+   clock=change.clock??progress.observedAt;
+   f.viewer.observeRefillProgress({...successor,...change.descriptor},progress);
+   assert.equal(f.viewer.snapshot().singleFragmentRefillAttempts,0);
+   assert.equal(f.plays(),1);
+  }finally{await f.viewer.close();}
+ });
+}
+
 for(const [scenario,beganMs,endedMs] of [
  ['two carried completions',9500,11100],
  ['a successor requested before the carried fragment finished',10500,11600],

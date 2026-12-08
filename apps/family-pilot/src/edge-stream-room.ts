@@ -1,6 +1,6 @@
 import {randomKey, signHead, verifyHead} from './authority';
 import {createSituationPicture} from './situation-picture';
-import type {LiveControlMessage, LiveHead, MediaInput, ObjectDescriptor, PeerEngine} from './contracts';
+import type {LiveControlMessage, LiveHead, MediaInput, ObjectDescriptor, PeerEngine, PictureRefillProgress} from './contracts';
 import {createFirstCopies} from './first-copy';
 import {createHaveMap} from './have-map';
 import {createHeadRelay} from './stream-head-relay';
@@ -14,6 +14,7 @@ import type {DeviceClass, StreamingConfig} from './streaming-config';
 
 export type PictureSink = {
   append(d:ObjectDescriptor, bytes:Uint8Array, timing?:{beganMs:number;endedMs:number;remote?:boolean}):Promise<void>;
+  observeRefillProgress?(d:ObjectDescriptor, progress:PictureRefillProgress):void;
   setStreamAvailable(value:boolean):void;
   setSuppliers(n:number):void;
   setCaughtUp(value:boolean):void;
@@ -523,6 +524,7 @@ export function createEdgeStreamRoom(o:Options){
         if(f.sequence===next&&offered.includes(peer))cursorUrgency={epoch,hash:d.infoHash,peer,at:clock(),accepted};
       }
       const requestedCursor=next,requestedEpoch=epoch,protectedRequest=protectedRefill(f.sequence);
+      const requestedAt=clock(),player=sink,generation=changing;
       if(protectedRequest)noteRefill(refillTelemetry.requestedSequences,f.sequence);
       const staged=!direct&&d.kind==='media'&&d.sequence===next&&network.state()!=='probing'&&!engine.has(d.infoHash)
         ? resume.open({epoch:requestedEpoch,peer,descriptor:d,expiresAtMs:head!.expiresAtMs,permitted:()=>
@@ -530,12 +532,21 @@ export function createEdgeStreamRoom(o:Options){
             links().includes(peer)&&have.has(peer,d.sequence)})
         : undefined;
       let remoteBytes=0,progressedBytes=0,reused=false,completed=false;
+      let firstPieceAt:number|undefined;
       return engine.fetch(d,[peer],signal,progress=>{
         const freshBytes=progress.remoteVerifiedBytes??0;
         const verified=progress.remoteVerifiedBytes??progress.verifiedBytes;
         if(verified>progressedBytes){progressedBytes=verified;flowing();}
+        const newRemote=freshBytes>remoteBytes;
         remoteBytes=freshBytes;
         if(staged&&progress.remoteVerifiedBytes!==undefined&&progress.verifiedBytes>freshBytes)reused=true;
+        if(player?.observeRefillProgress&&newRemote&&progress.verifiedBytes===freshBytes&&freshBytes<d.lengthBytes&&
+           progress.totalBytes===d.lengthBytes&&d.kind==='media'&&!signal.aborted&&player===sink&&generation===changing&&
+           fresh()&&epoch===requestedEpoch&&media.get(next)===d&&network.state()==='normal'&&!replacement){
+          const observedAt=clock();
+          firstPieceAt??=observedAt;
+          player.observeRefillProgress(d,{requestedAt,firstPieceAt,observedAt,bytes:freshBytes});
+        }
       },staged?.lease).then(bytes=>{
         completed=true;
         if(protectedRequest&&!signal.aborted&&fresh()&&epoch===requestedEpoch&&known.get(d.infoHash)===d)noteRefill(refillTelemetry.verifiedSequences,f.sequence);

@@ -66,6 +66,8 @@ export interface ObjectResumeLease {
 }
 /** Piece hashes are verified; the complete object is not verified until fetch resolves. */
 export type ObjectFetchProgress = {verifiedBytes:number; totalBytes:number; remoteVerifiedBytes?:number};
+/** Verified remote pieces of one ongoing live picture transfer, on the receiver's monotonic clock. */
+export type PictureRefillProgress = {requestedAt:number; firstPieceAt:number; observedAt:number; bytes:number};
 /** Receiver policy supplied by the current authenticated kept-page request. */
 export interface KeptPageFetchPolicy {
   expectedManifest?: boolean;
