@@ -32,10 +32,13 @@ export function createSituationPicture(top:number, now:()=>number, soundBitsPerS
       last.ageMs-previous.ageMs>=0.75*last.durationMs);
     if(!growing)return false;
     const seen=pressure.snapshot(at);
-    if(seen.uploads<4 || seen.busyShare<0.70 || seen.bitsPerSecond===null || rateCost(level)<=0.90*seen.bitsPerSecond)return false;
+    if(seen.uploads<4 || seen.busyShare<0.70 || seen.bitsPerSecond===null)return false;
     const budget=0.90*seen.bitsPerSecond;
-    // Borderline pressure gets one cautious step; only severe measured shortfall goes straight to the floor.
-    const next=budget<rateCost(level)*0.50?levels.length-1:Math.min(level+1,levels.length-1);
+    if(rateCost(level)<=budget)return false;
+    // The new target needs room to deliver the originals still outstanding as
+    // well as the next fragment. Step as far as the measured opening budget needs.
+    const fits=levels.findIndex((_,i)=>i>level&&rateCost(i)<=budget);
+    const next=fits>=0?fits:levels.length-1;
     if(next<=level)return false;
     level=next;lastChange=at;recent=[];reason='opening first-copy age rising on a busy sender';return true;
   }
