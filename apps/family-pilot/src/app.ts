@@ -3409,11 +3409,17 @@ function putGuestOnAir(peer:string){
  renderClips();
 }
 function guestLost(peer:string){
- if(guestOnAir?.peer!==peer&&guestPending?.peer!==peer)return;
+ const pending=guestPending?.peer===peer;
  const sharing=moments.active&&captureChoice==='guest'&&guestOnAir?.peer===peer;
- if(guestPending?.peer===peer)guestPending=undefined;
+ if(!pending&&!sharing)return;
+ if(pending){
+  guestPending=undefined;
+  for(const track of guestCaptureStream?.getTracks()??[])track.stop();
+  guestCaptureStream=undefined;
+  cancelSourceSwitch();
+ }
  if(guestOnAir?.peer===peer)guestOnAir=undefined;
- if(!sharing)return;
+ if(!sharing&&!(pending&&moments.active&&captureChoice==='guest'&&!guestOnAir))return;
  cancelSourceSwitch();hostSharing.set(roomId,'stopped');moments.stop('The guest’s source ended.');
  roomShell.captureNotice(`${guestName(peer)} is off air: their source stopped.`);
 }

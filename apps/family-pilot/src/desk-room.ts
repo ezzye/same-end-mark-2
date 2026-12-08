@@ -8,8 +8,8 @@
 // leaves. While it is open the host may put the source on air and take it off as often as they like. Asking is the
 // guest's permission for what goes on air to be transcribed and to appear in the room's posts.
 //
-// The room's chat channel carries only the few messages that set this up. Each visit has a fresh random session on
-// both sides, so words from an earlier visit cannot open, change or close anything in this one.
+// The room's chat channel carries the messages that set this up. The host uses a fresh session for each visit
+// and the guest uses a fresh session for each request.
 
 export const DESK_TYPE = 'semk2-desk/1';
 /** How many guests' requests a desk holds at once, asking or accepted, unless the room says otherwise. */
@@ -309,6 +309,7 @@ export function createDeskRoom(deps: DeskDeps) {
       if (stream.getVideoTracks()[0]?.readyState !== 'live' || deps.host() !== peer || !ready(peer)) {
         stopTracks(stream); phase = 'idle'; kind = undefined; problem = `Your ${deskKindWords(which)} could not be started.`; changed(); return;
       }
+      session = newSession();
       mine = stream; sending = false; applySending(); watchMine(stream, which);
       hostPeer = peer; hostSession = undefined; phase = 'asking'; tries = 0;
       sendAsk(); changed();
@@ -346,7 +347,8 @@ export function createDeskRoom(deps: DeskDeps) {
     decline(peer: string) {
       const request = held.get(peer);
       if (!deps.isHost() || !request) return;
-      tell(peer, request, {op: 'drop', reason: request.state === 'asking' ? 'declined' : 'removed'});
+      post(peer, {op: 'drop', from: session, to: request.session,
+        reason: request.state === 'asking' ? 'declined' : 'removed'});
       forget(peer); changed();
     },
     /** Ask one accepted guest for their picture, to look at it; everyone else who is not on air stops sending. */

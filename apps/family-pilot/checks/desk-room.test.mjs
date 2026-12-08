@@ -39,7 +39,10 @@ function room(names=['host','ama','kofi'],options={}){
   const log={changed:0,streams:[],lost:[],air:[]};
   const desk=createDeskRoom({selfId:()=>name,isHost:()=>name==='host',host:()=>name==='host'||gone.has('host')?undefined:'host',
    peers:()=>[...people.keys()].filter(other=>other!==name&&!gone.has(other)),
-   send:(peer,raw)=>{if(gone.has(peer))return false;queueMicrotask(()=>people.get(peer)?.desk.receive(name,raw));return true},
+   send:(peer,raw)=>{
+    if(gone.has(peer)||options.blockSend?.(name,peer,raw))return false;
+    queueMicrotask(()=>people.get(peer)?.desk.receive(name,raw));return true
+   },
    iceServers:()=>[],changed:()=>{log.changed++},stream:(peer,stream)=>log.streams.push([peer,!!stream]),lost:peer=>log.lost.push(peer),air:(on,kind)=>log.air.push([on,kind]),
    connection:net.connection,session:()=>'session'+String(++sessions).padStart(4,'0'),...(options.maxRequests?{maxRequests:()=>options.maxRequests}:{})});
   people.set(name,{desk,log});
@@ -126,6 +129,35 @@ test('a desk holds eight requests unless the room says otherwise, and the next p
  r.desk('ama').undo();await settle();
  await r.desk('priya').ask('camera',async()=>camera());await settle();
  assert.equal(states(host),'kofi:camera:asking priya:camera:asking');
+});
+
+test('a delayed decline releases the camera and cannot affect a later request',async()=>{
+ let blocked=true, firstSession;
+ const delivered=[];
+ const r=room(['host','ama'],{blockSend:(name,peer,raw)=>{
+  const message=JSON.parse(raw);
+  if(message.op==='ask')firstSession??=message.from;
+  if(message.op!=='drop')return false;
+  if(blocked)return true;
+  delivered.push(raw);
+  return false;
+ }});
+ const host=r.desk('host'),ama=r.desk('ama'),offered=camera();
+ await ama.ask('camera',async()=>offered);await settle();
+ host.decline('ama');
+ assert.equal(states(host),'');
+ blocked=false;
+ for(let tries=0;tries<20&&ama.guest().phase!=='idle';tries++){
+  await new Promise(resolve=>setTimeout(resolve,20));
+ }
+ assert.equal(ama.guest().phase,'idle');
+ assert(offered.getTracks().every(track=>track.readyState==='ended'));
+
+ await ama.ask('camera',async()=>camera());await settle();
+ ama.receive('host',delivered[0]);
+ host.receive('ama',JSON.stringify({type:DESK_TYPE,op:'undo',from:firstSession}));
+ assert.equal(ama.guest().phase,'asking');
+ assert.equal(states(host),'ama:camera:asking');
 });
 
 test('only one guest is looked at at a time, and only one is on air',async()=>{
@@ -222,7 +254,7 @@ test('words from the wrong person, an earlier visit or another kind of message c
  assert.equal(host.receive('ama',`{"type":"${DESK_TYPE}","op":"ask","from":"session9999","kind":"microphone"}`),true);
  assert.equal(states(host),'');
  await ama.ask('camera',async()=>offered);await settle();
- const guestSession=JSON.parse(JSON.stringify(host.requests())).length&&'session0004';
+ const guestSession='session0004';
  // Another guest cannot accept, cue or put Ama on air, even with the right session names.
  for(const op of [{op:'accept'},{op:'cue',send:true},{op:'air',on:true},{op:'drop',reason:'removed'}])
   ama.receive('kofi',JSON.stringify({type:DESK_TYPE,...op,from:'session0001',to:guestSession}));
