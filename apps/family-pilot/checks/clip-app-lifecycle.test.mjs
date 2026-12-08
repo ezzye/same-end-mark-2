@@ -40,6 +40,35 @@ test('Stop sharing cancels the pending picker and releases late tracks',async()=
  assert.equal(f.options,undefined);
  assert.equal(f.api.moments.active,false);
 });
+test('starting a room stream with a guest camera keeps the guest on air during the desk redraw',async()=>{
+ const f=await fixture();
+ const previousMediaStream=globalThis.MediaStream;
+ globalThis.MediaStream=class {
+  constructor(tracks){this.tracks=tracks}
+  clone(){return new MediaStream(this.tracks.map(track=>track.clone()))}
+  getTracks(){return this.tracks}
+  getVideoTracks(){return this.tracks.filter(track=>track.kind==='video')}
+  getAudioTracks(){return this.tracks.filter(track=>track.kind==='audio')}
+ };
+ class CameraTrack extends EventTarget {
+  kind='video';
+  readyState='live';
+  stop(){this.readyState='ended'}
+  clone(){return new CameraTrack()}
+ }
+ try{
+  const track=new CameraTrack();
+  const transitions=[];
+  f.api.openCaptureRoom();
+  f.api.testGuestCapture(new MediaStream([track]),peer=>transitions.push(peer??null));
+  await tick();
+  assert.deepEqual(transitions,['guest']);
+  assert.equal(f.api.moments.active,true);
+  f.elements('moments-stop-global').onclick();
+  assert.deepEqual(transitions,['guest',null]);
+  assert.equal(track.readyState,'live');
+ }finally{globalThis.MediaStream=previousMediaStream}
+});
 test('Start sharing becomes available on the room update after encoder teardown',async()=>{
  const setInterval=globalThis.setInterval;
  let refreshRoom,f;

@@ -1305,7 +1305,7 @@ const voicePossible=typeof RTCPeerConnection==='function'&&typeof navigator.medi
 // the host shares what arrives as it shares its own camera.
 const deskPossible=typeof RTCPeerConnection==='function';
 // Host: the guest chosen to go on air, the one whose source is being shared, and the tracks given to the capture path.
-let guestPick:string|undefined,guestPending:{peer:string;kind:DeskSourceKind;at:number}|undefined,guestOnAir:{peer:string;kind:DeskSourceKind}|undefined,guestCaptureStream:MediaStream|undefined,deskOpen:string|undefined,deskSyncing=false;
+let guestPick:string|undefined,guestPending:{peer:string;kind:DeskSourceKind}|undefined,guestOnAir:{peer:string;kind:DeskSourceKind}|undefined,guestCaptureStream:MediaStream|undefined,deskOpen:string|undefined,deskSyncing=false;
 // Guest: whether the offer form is open, which way a phone's camera faces, and whether going on air muted Talk.
 let guestFormOpen=false,guestFacing:'environment'|'user'='environment',deskMutedTalk=false;
 const desk=createDeskRoom({selfId:()=>selfId,isHost:()=>role==='host',
@@ -3394,13 +3394,22 @@ function flipCamera(){
 const guestName=(peer:string)=>voiceName(peer)||'A guest';
 function deskGuests():DeskGuest[]{return role==='host'&&roomProfile===CHAT_ROOM_PROFILE?desk.requests().map(request=>({...request,name:voiceName(request.peer)})):[]}
 function guestCapture(){
- const peer=guestPick,request=peer?desk.requests().find(entry=>entry.peer===peer):undefined,stream=peer?desk.air(peer):undefined;
- if(!peer||!request||!stream)throw Error(captureWords('guest').unavailable);
- guestPending={peer,kind:request.kind,at:performance.now()};
- // The capture path stops the tracks it is given when sharing stops. The guest's own tracks must outlive that, so
- // the same guest can go on air again.
- guestCaptureStream=new MediaStream(stream.getTracks().map(track=>track.clone()));
- return guestCaptureStream;
+ const peer=guestPick,request=peer?desk.requests().find(entry=>entry.peer===peer):undefined,stream=peer?desk.streamOf(peer):undefined;
+ if(!peer||!request||!stream||!stream.getVideoTracks().some(track=>track.readyState==='live'))throw Error(captureWords('guest').unavailable);
+ // Clone before announcing the change. The desk redraws synchronously when air() marks the guest.
+ const tracks:MediaStreamTrack[]=[];
+ try{
+  for(const track of stream.getTracks())tracks.push(track.clone());
+  guestCaptureStream=new MediaStream(tracks);
+  guestPending={peer,kind:request.kind};
+  if(!desk.air(peer)||!guestCaptureStream)throw Error(captureWords('guest').unavailable);
+  return guestCaptureStream;
+ }catch(error){
+  for(const track of tracks)track.stop();
+  guestPending=undefined;
+  guestCaptureStream=undefined;
+  throw error;
+ }
 }
 function putGuestOnAir(peer:string){
  if(role!=='host'||sourceSwitch||!matchCurrent()||!desk.streamOf(peer))return;
@@ -3427,8 +3436,8 @@ function guestLost(peer:string){
 // believing they are on air.
 function syncGuestAir(){
  if(role!=='host'||sourceSwitch||deskSyncing)return;
- // A guest told they are on air a moment before their picture starts being shared is not corrected mid-start.
- if(guestPending&&performance.now()-guestPending.at<15000&&(!moments.active||captureChoice==='guest'))return;
+ // A synchronous desk redraw can happen while the capture picker is handing off the guest stream.
+ if(guestPending&&moments.active&&captureChoice==='guest'&&moments.stats().picker)return;
  const on=moments.active&&captureChoice==='guest'?(guestOnAir??guestPending)?.peer:undefined,marked=desk.requests().find(request=>request.onAir)?.peer;
  if(!on){guestOnAir=undefined;guestPending=undefined;guestCaptureStream=undefined}
  if(marked===on)return;
