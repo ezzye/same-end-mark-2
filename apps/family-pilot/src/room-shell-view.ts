@@ -13,6 +13,8 @@ type HostCapture = {
   source?: {tab: boolean; camera: boolean; file?: boolean; current: 'display' | 'camera' | 'file';
     /** The source picked in the menu, whether a switch is under way, and whether another camera can be flipped to (ADR-135). */
     selected?: 'display' | 'camera' | 'file'; switching?: boolean; flip?: boolean};
+  /** True when the host's desk draws the sources as tiles in the sharing bar, in place of Change (ADR-136). */
+  desk?: boolean;
 };
 
 /** Room shell only. Session ownership, playback and settings values stay with their existing controllers. */
@@ -122,7 +124,7 @@ export function createRoomShellView(document: Document) {
       hide('capture-change-slot', !changeOpen);
       element('capture-change')?.setAttribute?.('aria-expanded', String(changeOpen));
     },
-    hostCapture({host, active, picker, unavailable, ended, source}: HostCapture) {
+    hostCapture({host, active, picker, unavailable, ended, source, desk}: HostCapture) {
       const words = captureWords(source?.current ?? 'display');
       hide('story-capture-bar', !active && !source?.switching);
       setText('capture-bar-label', source?.switching ? 'Changing source…' : picker ? words.picking : words.sharing);
@@ -134,11 +136,15 @@ export function createRoomShellView(document: Document) {
       const shareable = !source || source.tab || source.camera || !!source.file;
       const sharing = active && !picker;
       if (!sharing) changeOpen = false;
-      move('source-controls', sharing ? 'capture-change-slot' : 'source-controls-home');
-      hide('capture-change-slot', !sharing || !changeOpen);
+      // With the desk, each source is a tile in the bar and the menu is not needed while something is shared.
+      move('source-controls', sharing && !desk ? 'capture-change-slot' : 'source-controls-home');
+      hide('capture-change-slot', !!desk || !sharing || !changeOpen);
+      hide('host-desk', !desk || !(sharing || !!source?.switching));
+      const controls = element('source-controls');
+      if (controls) controls.hidden = !!desk && (sharing || !!source?.switching);
       const change = element<HTMLButtonElement>('capture-change');
       if (change) {
-        change.hidden = !sharing || !source;
+        change.hidden = !!desk || !sharing || !source;
         change.disabled = !!source?.switching;
         change.setAttribute?.('aria-expanded', String(sharing && changeOpen));
       }

@@ -86,7 +86,8 @@ import {createTransferDashboard,type TransferSnapshot} from './transfer-dashboar
 import {createHostSoundIntent,forwardOwnHostAudioHead,hostLiveStartReady,hostMonitorSupported} from './host-sound-intent';
 import {createRetainedTabSoundHold,createSharedTabSound} from './shared-tab-sound';
 import {displayCaptureOptions} from './display-capture-options';
-import {cameraPossible,captureWords,chooseCamera,displayPossible,listCameras,nextCamera,parseCameraChoice,sourceName,sourceStart,type CaptureKind} from './camera-capture';
+import {createHostDeskView,deskTiles,type DeskTile} from './host-desk';
+import {cameraOptions,cameraPossible,captureWords,chooseCamera,displayPossible,listCameras,type CameraOption,nextCamera,parseCameraChoice,sourceName,sourceStart,type CaptureKind} from './camera-capture';
 import {createFileShare,filePossible} from './file-capture';
 import {DAY_ROOM_HOURS, ROOM_LIFETIME_MS} from '../room-lifetime.mjs';
 import {collectExpiredClips} from './clip-storage';
@@ -2790,6 +2791,8 @@ const cameraValues=()=>[...((document.getElementById('camera-choice') as HTMLSel
 let activeCamera: {choice: string; settings?: MediaTrackSettings} = {choice:''};
 const nextActiveCamera=()=>nextCamera(cameraValues(),activeCamera.choice,activeCamera.settings);
 let cameraChoicesShown='';
+// The camera menu's entries as last drawn, for the desk. Until then: what the menu starts with on this kind of device.
+let cameraChoiceList:CameraOption[]|undefined;
 async function showCameraChoices(){
  const menu=document.getElementById('camera-choice') as HTMLSelectElement|null;if(!menu)return;
  if(typeof menu.replaceChildren!=='function')return;
@@ -2798,6 +2801,9 @@ async function showCameraChoices(){
  menu.replaceChildren(...options.map(option=>{const entry=document.createElement('option');entry.value=option.value;entry.textContent=option.label;return entry}));
  if(options.some(option=>option.value===chosen))menu.value=chosen;
  cameraChoicesShown=shown;
+ cameraChoiceList=options;
+ // The desk has one tile for each camera.
+ if(moments.active)renderClips();
 }
 async function chooseTimedMomentsCapture(kind:CaptureKind=captureChoice){
  const start=performance.now();
@@ -3255,7 +3261,10 @@ function writeClips(){
   ended:captureEndedKind,
   source:{tab:displayPossible(),camera:cameraPossible(),file:filePossible(),current:captureChoice,selected:chosenSource('source-choice'),switching:!!sourceSwitch,
    flip:nextActiveCamera()!==undefined},
+  desk:!!hostDesk,
  });
+ hostDesk?.update(moments.active&&!captureStats.picker||sourceSwitch?deskTiles({tab:displayPossible(),camera:cameraPossible(),file:filePossible(),
+  cameras:cameraChoiceList??cameraOptions([],handheld()),current:captureChoice,activeCamera}):[],!!sourceSwitch);
  // The host's own player is let go when a file is no longer being played to the room.
  fileShare.sync(moments.active&&captureChoice==='file');
  renderClipContext();const visibleCards=clips.list();lastClipCount=visibleCards.length;pictures.refresh();programmePictures.refresh();
@@ -3279,6 +3288,7 @@ function startRoomMoments(sourceNote=$<HTMLInputElement>('moments-source-note').
 // cancelled picker leaves the current share running. A phone cannot open two cameras at once, so one camera is let go
 // before the next is opened.
 let sourceSwitch: AbortController | undefined;
+let hostDesk: ReturnType<typeof createHostDeskView> | undefined;
 function cancelSourceSwitch(){
  const pending=sourceSwitch;
  sourceSwitch=undefined;
@@ -3354,6 +3364,18 @@ function flipCamera(){
  menu.value=next;
  void switchSource('camera');
 }
+// The host's desk (ADR-136): a tile is the source menu and its button in one press.
+function pressDeskTile(tile:DeskTile){
+ if(sourceSwitch||!moments.active||role!=='host')return;
+ const sources=document.getElementById('source-choice') as HTMLSelectElement|null,cameras=document.getElementById('camera-choice') as HTMLSelectElement|null;
+ if(tile.kind==='camera'){
+  if(!cameras||tile.camera===undefined||!cameraValues().includes(tile.camera))return;
+  cameras.value=tile.camera;
+ }
+ if(sources)sources.value=tile.kind;
+ void switchSource(tile.kind);
+}
+hostDesk=(()=>{const box=document.getElementById('host-desk');return box?.ownerDocument&&typeof box.prepend==='function'?createHostDeskView(box,pressDeskTile):undefined})();
 $('moments-start').onclick=()=>{
  if(sourceSwitch)return;
  const kind=chosenSource('source-choice');

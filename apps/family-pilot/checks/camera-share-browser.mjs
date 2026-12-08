@@ -74,7 +74,16 @@ try{
  assert.deepEqual(asks[0].audio,{echoCancellation:true,noiseSuppression:false,autoGainControl:true});
  assert.deepEqual(await liveTracks(phone),['audio','video']);
  assert(await phone.locator('#moments-start').isHidden(),'The offer gives way to the sharing bar');
- assert(await phone.locator('#capture-change').isVisible()&&await phone.locator('#camera-flip').isVisible(),'The bar offers Change and Flip camera');
+ // The desk (ADR-136): every source this browser can share is a tile in the bar, and the one on air says so.
+ const tiles=page=>page.locator('#host-desk .desk-tile').evaluateAll(buttons=>buttons.map(button=>`${button.querySelector('strong').textContent}/${button.querySelector('.desk-state').textContent}`));
+ const tile=(page,label)=>page.locator('#host-desk .desk-tile').filter({has:page.locator('strong',{hasText:new RegExp('^'+label+'$')})});
+ const fileTile=page=>page.locator('#host-desk .desk-tile[data-desk-kind=file]');
+ await phone.locator('#host-desk').waitFor({state:'visible'});
+ assert.deepEqual((await tiles(phone)).filter(words=>!/^fake_device/.test(words)),['Back camera/On air','Front camera/Ready','Video file/Ready'],'A phone desk: back and front cameras and a file, no tab');
+ assert(await phone.locator('#camera-flip').isVisible(),'The bar keeps Flip camera');
+ assert(await phone.locator('#capture-change').isHidden(),'Tiles take the place of Change');
+ assert.equal(await phone.evaluate(()=>{const desk=document.querySelector('#host-desk');return desk.scrollHeight<=desk.clientHeight+1&&getComputedStyle(desk).overflowX}),'auto','One row that scrolls sideways');
+ const fits=page=>page.evaluate(()=>{const bar=document.querySelector('#story-capture-bar').getBoundingClientRect();return document.documentElement.scrollWidth<=innerWidth&&bar.right<=innerWidth});
  await shot(phone,'2-phone-sharing');
  report.checks.phoneShares=true;
 
@@ -99,8 +108,37 @@ try{
  await shot(phone,'3-phone-named-camera');
  report.checks.namedCamera=true;
 
- at('the phone flips between its cameras and changes source without leaving the room (ADR-135)');
+ at('a press on another camera tile puts it on air, in the same room (ADR-136)');
  const room=await phone.evaluate(()=>location.hash),asked=()=>phone.evaluate(()=>window.__cameraAsks.length);
+ {
+  const names=await tiles(phone);
+  assert.equal(names.filter(words=>words.endsWith('/On air')).length,1,'Exactly one tile is on air: '+names.join(', '));
+  assert.equal(names.at(-1),'Video file/Ready');
+  const count=await asked();
+  await tile(phone,'Front camera').click();
+  await phone.waitForFunction(count=>window.__cameraAsks.length>count,count,{timeout});await sharing(phone);
+  assert.deepEqual((await phone.evaluate(()=>window.__cameraAsks)).at(-1).video.facingMode,{ideal:'user'},'The tile asks for the camera it names');
+  await phone.waitForFunction(()=>[...document.querySelectorAll('#host-desk .desk-tile')].filter(button=>button.dataset.deskState==='on-air').length===1&&[...document.querySelectorAll('#host-desk .desk-tile')].every(button=>!button.disabled),null,{timeout});
+  assert.deepEqual(await liveTracks(phone),['audio','video'],'The earlier camera was let go');
+  assert.equal(await phone.evaluate(()=>location.hash),room,'Same room');
+  // The tile on air has nothing to press for: no new camera is opened.
+  const steady=await asked();
+  await phone.locator('#host-desk .desk-tile[data-desk-state=on-air]').click();await phone.waitForTimeout(400);
+  assert.equal(await asked(),steady);
+  assert(await fits(phone),'Five tiles scroll inside the bar: the page is no wider than the phone');
+  assert(await phone.evaluate(()=>{const desk=document.querySelector('#host-desk');return desk.scrollWidth>desk.clientWidth}),'The row itself scrolls');
+  await shot(phone,'3b-phone-desk');
+  report.checks.deskTiles=await tiles(phone);
+  // Back to the camera that was shared by name, by its own tile.
+  const wasOn=names.find(words=>words.endsWith('/On air')).replace(/\/On air$/,''),again=await asked();
+  await phone.locator('#host-desk .desk-tile').filter({hasText:wasOn}).click();
+  await phone.waitForFunction(count=>window.__cameraAsks.length>count,again,{timeout});await sharing(phone);
+  assert.equal(typeof (await phone.evaluate(()=>window.__cameraAsks)).at(-1).video.deviceId?.exact,'string','A named tile asks for that camera exactly');
+  await phone.waitForFunction(label=>[...document.querySelectorAll('#host-desk .desk-tile')].some(button=>button.dataset.deskState==='on-air'&&button.textContent.includes(label))&&[...document.querySelectorAll('#host-desk .desk-tile')].every(button=>!button.disabled),wasOn,{timeout});
+  report.checks.deskSwitches=true;
+ }
+
+ at('the phone flips between its cameras and changes source without leaving the room (ADR-135)');
  const before=await asked();
  const liveCameraId=()=>phone.evaluate(()=>window.__cameraStreams.at(-1).getVideoTracks()[0].getSettings().deviceId);
  const originalCamera=await liveCameraId();
@@ -114,23 +152,20 @@ try{
  report.checks.flips=true;
  if(videoPath){
   const playing=()=>phone.waitForFunction(()=>document.querySelector('#capture-bar-label')?.textContent==='Playing your video to the room'&&document.querySelector('#file-player').currentTime>1,null,{timeout});
-  await phone.locator('#capture-change').click();await pick(phone,'#source-choice','file');
-  assert.equal(await text(phone,'#moments-start'),'Switch');
-  let chooser=phone.waitForEvent('filechooser');await phone.locator('#moments-start').click();await (await chooser).setFiles(videoPath);
+  let chooser=phone.waitForEvent('filechooser');await fileTile(phone).click();await (await chooser).setFiles(videoPath);
   await playing();
+  await phone.waitForFunction(()=>document.querySelector('#host-desk .desk-tile[data-desk-kind=file]')?.dataset.deskState==='on-air',null,{timeout});
   assert.deepEqual(await liveTracks(phone),[],'The camera and microphone are released when a file takes over');
   // A cancelled picker changes nothing: the file keeps playing to the room.
-  await phone.locator('#capture-change').click();
-  chooser=phone.waitForEvent('filechooser');await phone.locator('#moments-start').click();await (await chooser).setFiles([]);
+  chooser=phone.waitForEvent('filechooser');await fileTile(phone).click();await (await chooser).setFiles([]);
   const at1=await phone.evaluate(()=>document.querySelector('#file-player').currentTime);await phone.waitForTimeout(1500);
   assert(await phone.evaluate(from=>document.querySelector('#file-player').currentTime>from,at1),'Still playing after a cancelled picker');
   assert.equal(await text(phone,'#capture-bar-label'),'Playing your video to the room');
-  await pick(phone,'#source-choice','camera');await phone.locator('#moments-start').click();await sharing(phone);
+  await tile(phone,'Back camera').click();await sharing(phone);
   await phone.waitForFunction(()=>!document.querySelector('#file-player').getAttribute('src'),null,{timeout});
   assert.equal(await phone.evaluate(()=>location.hash),room,'Same room after three changes');
   // A picker that completes after the host stopped sharing cannot reopen the camera or the file.
-  await phone.locator('#capture-change').click();await pick(phone,'#source-choice','file');
-  chooser=phone.waitForEvent('filechooser');await phone.locator('#moments-start').click();
+  chooser=phone.waitForEvent('filechooser');await fileTile(phone).click();
   const latePicker=await chooser;
   await phone.locator('#moments-stop-global').click();
   await latePicker.setFiles(videoPath);
@@ -156,6 +191,13 @@ try{
  await inRoom(desk);await sharing(desk);
  const deskAsk=(await desk.evaluate(()=>window.__cameraAsks))[0];
  assert.equal('facingMode' in deskAsk.video,false,'A desktop asks for its default camera');
+ await desk.locator('#host-desk').waitFor({state:'visible'});
+ const deskNames=await tiles(desk);
+ assert.equal(deskNames[0],'Tab or screen/Ready','A desktop desk starts with the tab');
+ assert.equal(deskNames.at(-1),'Video file/Ready');
+ assert.equal(deskNames.filter(words=>words.endsWith('/On air')).length,1,'The shared camera is the one tile on air: '+deskNames.join(', '));
+ assert(await desk.locator('#capture-change').isHidden()&&await desk.locator('#source-controls').isHidden(),'No menu beside the desk');
+ report.checks.desktopDesk=deskNames;
  await shot(desk,'4-desktop-sharing');
  report.checks.desktopShares=true;
 
