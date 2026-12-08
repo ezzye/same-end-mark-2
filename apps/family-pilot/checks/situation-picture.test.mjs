@@ -96,8 +96,10 @@ test('a short sender whose upload stops makes its fragments as cheap as it can w
   // 450 kbit/s carrying about 400: a copy every two seconds, each taking most of that time.
   for(let n=1;n<=11;n++)f.send(n,n*2000+1900,1800);
   assert.equal(f.control.update(),400000,'keeping up, and left alone');
+  f.advance(24000);const demand=f.control.requested('viewer',12,()=>true);
   f.advance(24000+5900);assert.equal(f.control.update(),400000,'not before six seconds of silence');
-  f.advance(24000+8100);assert.equal(f.control.update(),150000);
+  demand.end(true); // The viewer remains a member while its link reconnects.
+  f.advance(24000+6100);assert.equal(f.control.update(),150000);
   assert.equal(f.control.snapshot().reason,'fragments waiting and nothing sent');
   // It stays cheap through the cut and the return; the fragment that waited through the cut prices nothing.
   f.advance(45000);assert.equal(f.control.update(),150000);
@@ -105,14 +107,23 @@ test('a short sender whose upload stops makes its fragments as cheap as it can w
   for(let n=13;n<=20;n++)f.send(n,46800+(n-12)*900,850,40_000);
   assert.equal(f.control.update(),150000,'not raised while what it missed is still going out');
 });
-test('one slow transfer, a quiet moment between fragments, or a room nobody has fetched from is not an outage',()=>{
+test('verified pieces keep a long moving upload out of blackout pricing',()=>{
   const f=fixture();
   for(let n=1;n<=11;n++)f.send(n,n*2000+1900,1800);
-  // One fragment waiting for five seconds while its copy is still going: one waiting, not two.
-  f.advance(24000+3900);assert.equal(f.control.update(),400000);
-  f.send(12,24000+5800,5500);assert.equal(f.control.update(),400000);
-  // Nothing has ever been delivered: no silence to measure.
-  const g=fixture();g.advance(60000);assert.equal(g.control.update(),400000);
-  // The audience changing wipes what was waiting.
-  const h=fixture();for(let n=1;n<=11;n++)h.send(n,n*2000+1900,1800);h.control.audienceChanged();h.advance(60000);assert.equal(h.control.update(),400000);
+  f.advance(24000);const demand=f.control.requested('viewer',12,()=>true);
+  for(const at of [27000,31000,35000]){
+    f.advance(at);demand.piece();assert.equal(f.control.update(),400000);
+  }
+  demand.end(false);
+  f.advance(48000);assert.equal(f.control.update(),400000,'an idle audience supplies no outstanding demand');
+});
+test('a request that ends or loses membership stops counting as demand',()=>{
+  const f=fixture();
+  for(let n=1;n<=11;n++)f.send(n,n*2000+1900,1800);
+  f.advance(24000);let member=true;const lost=f.control.requested('viewer',12,()=>member);
+  lost.end(true);member=false;
+  f.advance(30000);assert.equal(f.control.update(),400000);
+  f.control.requested('next viewer',14,()=>true);
+  f.control.audienceChanged();lost.piece();
+  f.advance(36000);assert.equal(f.control.update(),400000);
 });

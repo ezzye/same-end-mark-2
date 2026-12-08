@@ -59,3 +59,17 @@ test('with upload to spare the gate keeps its ordinary order and limit',async()=
   const a=await gate.acquire('a',()=>true,false,()=>false,()=>false,undefined,20);const b=await gate.acquire('b',()=>true,false,()=>false,()=>false,undefined,19);a();b();
  }finally{gate.close()}
 });
+test('serial serving gives an aged peer its turn before newly queued earlier media',async()=>{
+ const gate=createStreamServeGate(2,3000,()=>true);
+ try {
+  const ask=(id,seq,urgent=false)=>gate.acquire(id,()=>true,false,()=>urgent,undefined,undefined,seq);
+  const held=await ask('relay',4);
+  const receiveOnly=ask('receive-only',20);
+  await new Promise(r=>setTimeout(r,1050));
+  let earlyGranted=false;
+  const early=ask('other relay',5,true).then(release=>{earlyGranted=true;return release;});
+  held();const leaf=await receiveOnly;
+  assert.equal(earlyGranted,false);
+  leaf();(await early)();
+ } finally {gate.close();}
+});

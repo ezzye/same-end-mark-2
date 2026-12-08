@@ -808,6 +808,40 @@ test('a forwarding viewer keeps only the advertised first gap after playback sup
  }finally{f.close()}
 });
 
+test('a signed return after head silence restarts the quiet cursor when the viewer wants picture',async()=>{
+ const f=await fixture();try{
+  const {host,viewer,head,announce}=await gapFixture(f);
+  viewer.state.now=1000;viewer.state.hadPlayback=true;viewer.state.startupReason='ordinary';
+  viewer.state.stalled=true;viewer.state.readyAt=6;
+  const fetch=viewer.engine.fetch,attempts=[];
+  viewer.engine.fetch=(d,peers,signal,...rest)=>{
+   if(d.sequence!==2)return fetch(d,peers,signal,...rest);
+   attempts.push(signal);
+   if(attempts.length>1)return fetch(d,peers,signal,...rest);
+   return new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(Error('aborted')),{once:true}));
+  };
+  const missing=await host.engine.put(input('media',2));
+  await head([missing]);announce(missing);await until(()=>attempts.length===1);
+  await sleep(3050);
+
+  async function advance(seq,time){
+   viewer.state.now=time;
+   await head([await host.engine.put(input('media',seq))]);
+   await until(()=>viewer.room.snapshot().mediaSequence===seq);
+  }
+  await advance(5,3000);
+  assert.equal(attempts[0].aborted,false,'a compact sequence jump alone is ordinary delivery');
+  viewer.state.breakSoundChosen=true;
+  await advance(6,10000);
+  assert.equal(attempts[0].aborted,false,'a deliberate sound break does not renew picture requests');
+  viewer.state.breakSoundChosen=false;
+  await advance(7,17000);
+  await until(()=>viewer.items.includes(2));
+  assert.equal(attempts[0].aborted,true);
+  assert.equal(attempts.length,2);
+ }finally{f.close()}
+});
+
 test('protected refill waits for prior presented picture, fills only the target and ends on renewed frames',async()=>{
  const f=await fixture();try{
   f.config.swarm.startRequests=1;f.config.swarm.maxRequests=1;

@@ -1,8 +1,6 @@
-/** Completion-based, bounded admission for live-stream uploads. */
 /**
- * `earliestFirst` is true while the source is short of upload. Then the waiting request for the earliest fragment
- * goes next: after a break everyone needs the fragments in the order they play, and a later one sent first is
- * upload spent on footage nobody can show yet.
+ * Completion-based, bounded admission for live uploads. A constrained source sends one at a time.
+ * Urgent and aged requests keep their existing priority before ordinary media goes in playback order.
  */
 export function createStreamServeGate(limit:number, waitMs=3000, earliestFirst?:()=>boolean){
  if(!Number.isSafeInteger(limit)||limit<1||limit>64)throw Error('invalid stream serving limit');
@@ -22,12 +20,14 @@ export function createStreamServeGate(limit:number, waitMs=3000, earliestFirst?:
   while(!closed&&active<(inTurn?1:limit)&&queue.length){
    // Deferral is advisory and bounded independently of the admission timeout.
    const eligible=(w:Waiter)=>flag(w.urgent)||now-w.since>=Math.min(2000,waitMs/2)||!flag(w.defer);
-   let i=-1;
-   if(inTurn){
-    for(let j=0;j<queue.length;j++)if(eligible(queue[j])&&(i<0||queue[j].order<queue[i].order))i=j;
-   }
-   if(i<0)i=queue.findIndex(w=>eligible(w)&&now-w.since>=1000);
+   let i=queue.findIndex(w=>eligible(w)&&now-w.since>=1000);
    if(i<0)i=queue.findIndex(w=>eligible(w)&&flag(w.urgent));
+   if(i<0&&inTurn){
+    for(let j=0;j<queue.length;j++){
+     const w=queue[j],selected=queue[i];
+     if(eligible(w)&&(!selected||w.order<selected.order||w.order===selected.order&&selected.peer===lastPeer&&w.peer!==lastPeer))i=j;
+    }
+   }
    if(i<0)i=queue.findIndex(w=>eligible(w)&&w.preferred&&w.peer!==lastPeer);
    if(i<0)i=queue.findIndex(w=>eligible(w)&&w.preferred);
    if(i<0)i=queue.findIndex(w=>eligible(w)&&w.peer!==lastPeer);

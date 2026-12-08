@@ -1,19 +1,21 @@
 import {createUploadPressure} from './upload-pressure';
 
-// Three fragments' time with nothing leaving. Steady rooms on a slow link complete a copy every two or three seconds.
 const STOPPED_MS = 6000;
-// The share of the last half minute spent sending, silence included, above which a sender counts as short.
-const BUSY_BEFORE_STOP = 0.5;
+const INTERRUPTED_DEMAND_MS = 2 * STOPPED_MS;
+const BUSY_BEFORE_STOP = 0.65;
 type Original = {madeAt:number; durationMs:number; sent:boolean};
 type Receipt = {at:number; ageMs:number; durationMs:number; elapsedMs:number};
+type Demand = {current:()=>boolean; until:number};
 
 /** Control the live picture from local sending pressure. Playback reserve and clip recording are independent. */
 export function createSituationPicture(top:number, now:()=>number, soundBitsPerSecond:number) {
   const levels = [top,300_000,220_000,150_000].filter((rate,i,all)=>rate<=top && all.indexOf(rate)===i);
   const originals = new Map<number,Original>();
   const pressure = createUploadPressure();
+  const demands = new Map<string,Demand>();
   let recent:Receipt[] = [];
   let level = 0, reason = 'nominal', lastTransfer = -Infinity, lastChange = -Infinity;
+  let lastProgress = -Infinity, wasPressed = false;
   let retryRaiseMs = 30_000, lastRaise = -Infinity;
   let openingSince:number|undefined;
   const rateCost = (i:number)=>(levels[i]+soundBitsPerSecond)*1.15;
@@ -38,22 +40,34 @@ export function createSituationPicture(top:number, now:()=>number, soundBitsPerS
     level=next;lastChange=at;recent=[];reason='opening first-copy age rising on a busy sender';return true;
   }
 
-  // An upload that has stopped completes nothing, so completions cannot report it. This is the one decision made
-  // on the clock: fragments made for people who are there have been waiting, and nothing at all has left for
-  // STOPPED_MS. Whatever the cause, everything made from now until it returns has to be sent afterwards on top of
-  // the live picture, so it is made as cheap as it can be. Fragments already made keep their size.
-  //
-  // It needs a delivery before the silence (so a room nobody has fetched from yet is left alone), and two waiting
-  // fragments (so one slow transfer, or a pause between fragments, is not an outage).
+  function pruneDemand(at:number){
+    for(const [peer,demand] of demands)if(demand.until<=at||!demand.current())demands.delete(peer);
+  }
+  function requested(peer:string,sequence:number,current:()=>boolean){
+    if(!originals.has(sequence)||!current())return;
+    pruneDemand(now());
+    if(demands.size>=128&&!demands.has(peer))return;
+    const demand:Demand={current,until:Infinity};
+    demands.set(peer,demand);
+    return {
+      piece(){if(demands.get(peer)===demand&&demand.until===Infinity&&current())lastProgress=now();},
+      end(interrupted:boolean){
+        if(demands.get(peer)!==demand||demand.until!==Infinity)return;
+        if(interrupted&&current())demand.until=now()+INTERRUPTED_DEMAND_MS;
+        else demands.delete(peer);
+      },
+    };
+  }
+
+  // A picture with outstanding requests and a recent delivery can still be making new fragments while the
+  // uplink has stopped. Verified piece progress prevents a slow, moving transfer from counting as silence.
   function stoppedSending(at:number):boolean {
-    if (level===levels.length-1 || !Number.isFinite(lastTransfer) || at-lastTransfer<STOPPED_MS) return false;
+    pruneDemand(at);
+    if (level===levels.length-1 || !demands.size || !Number.isFinite(lastTransfer) || at-lastProgress<STOPPED_MS) return false;
     let waiting=0, oldest=Infinity;
     for (const item of originals.values()) if (!item.sent && item.madeAt>lastTransfer-item.durationMs) {waiting++; oldest=Math.min(oldest,item.madeAt);}
     if (waiting<2 || at-oldest<STOPPED_MS) return false;
-    // A sender with upload to spare clears what it missed in a few seconds once it is back, at full quality.
-    // Only one that was already short, or already busy most of the time, is helped by cheaper fragments.
-    const seen=pressure.snapshot(at);
-    if (level===0 && !(seen.uploads>=4 && seen.busyShare>=BUSY_BEFORE_STOP)) return false;
+    if (level===0 && !wasPressed) return false;
     if (at-lastRaise<60_000) retryRaiseMs=Math.min(10*60_000,retryRaiseMs*2);
     level=levels.length-1; lastChange=at; recent=[]; reason='fragments waiting and nothing sent';
     return true;
@@ -62,6 +76,8 @@ export function createSituationPicture(top:number, now:()=>number, soundBitsPerS
     pressure.reset();
     recent = [];
     lastTransfer = -Infinity;
+    lastProgress = -Infinity;
+    wasPressed = false;
   }
   function produced(sequence:number, durationMs:number) {
     if (!Number.isSafeInteger(sequence) || sequence<1 || !Number.isFinite(durationMs) || durationMs<=0 || originals.has(sequence)) return;
@@ -78,12 +94,14 @@ export function createSituationPicture(top:number, now:()=>number, soundBitsPerS
     if (Number.isFinite(lastTransfer) && gap>8000) {
       // The returning transfer may have waited through the outage. Its duration cannot price the restored path.
       clearEvidence();
-      lastTransfer=at;
+      lastTransfer=lastProgress=at;
       item.sent=true;
       return;
     }
-    lastTransfer=at;
+    lastTransfer=lastProgress=at;
     pressure.add(at,elapsedMs,bytes);
+    const seen=pressure.snapshot(at);
+    wasPressed=seen.uploads>=4&&seen.busyShare>=BUSY_BEFORE_STOP&&seen.bitsPerSecond!==null&&rateCost(level)>0.90*seen.bitsPerSecond;
     // Duplicate copies consumed real uplink, but cannot stand in for further programme delivery.
     if (item.sent) {openingPressure(at);return;}
     item.sent=true;
@@ -91,7 +109,6 @@ export function createSituationPicture(top:number, now:()=>number, soundBitsPerS
     recent=recent.filter(x=>at-x.at<=60_000);
     recent.push(receipt);
     if(openingPressure(at))return;
-    const seen=pressure.snapshot(at);
     const previous=recent.slice(0,-1).reverse().find(x=>at-x.at>=item.durationMs && at-x.at<=8000);
     const late=(r:Receipt)=>r.ageMs>=3*r.durationMs;
     if (previous && late(previous) && late(receipt) && seen.pressed && seen.bitsPerSecond!==null &&
@@ -117,9 +134,9 @@ export function createSituationPicture(top:number, now:()=>number, soundBitsPerS
       level--; lastChange=at; lastRaise=at; recent=[]; reason='sustained timely copies with sending headroom';
     }
   }
-  function audienceChanged(){openingSince=undefined;originals.clear();clearEvidence();}
+  function audienceChanged(){openingSince=undefined;originals.clear();demands.clear();clearEvidence();}
   return {
-    produced,completed,audienceChanged,update:()=>{stoppedSending(now());return levels[level];},
+    produced,requested,completed,audienceChanged,update:()=>{stoppedSending(now());return levels[level];},
     reset(){audienceChanged();level=0;lastChange=-Infinity;lastRaise=-Infinity;retryRaiseMs=30_000;reason='nominal';},
     snapshot(){
       const last=recent.at(-1);

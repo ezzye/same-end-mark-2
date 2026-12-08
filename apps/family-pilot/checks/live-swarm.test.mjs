@@ -72,6 +72,49 @@ test('in "earliest" order the buffer is filled front to back instead',async()=>{
   assert.deepEqual(w.got.map(g=>g.seq),[1,2,3]);
 });
 
+test('low reserve prefers chronological lookahead without changing opening order or sharer pacing',async()=>{
+  let short=false;
+  const w=world({a:{ms:()=>100},b:{ms:()=>100,has:seq=>seq%3!==0}},{maxRequests:1},{urgent:()=>false,inOrder:()=>short});
+  w.want(1,2,3);await w.run();
+  assert.equal(w.got[0].seq,3,'ordinary opening spreads the rarest fragment');
+  short=true;w.want(6,5,4);await w.run();
+  assert.deepEqual(w.got.slice(3).map(g=>g.seq),[4,5,6]);
+
+  const paced=world({sharer:{ms:()=>100}},{maxRequests:1,askSharerAfterMs:3000},
+    {urgent:()=>false,inOrder:()=>true,rank:()=>1});
+  paced.want(4);await paced.run(0);
+  assert.deepEqual(asked(paced),[],'ordinary recovery lookahead still waits its turn');
+  await paced.run();
+  assert.deepEqual(asked(paced),['sharer:4']);
+});
+
+test('restarting quiet playback requests preserves recent progress and unrelated flights',async()=>{
+  const attempts=[];
+  const w=world({},{maxRequests:3},{
+    urgent:()=>false,holders:f=>[f.id],
+    fetch:(peer,fragment,signal,flowing)=>{
+      const {sequence}=fragment;
+      const retry=attempts.some(attempt=>attempt.sequence===sequence);
+      attempts.push({sequence,signal,flowing});
+      if(retry)return Promise.resolve(peer);
+      return new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(Error('aborted')),{once:true}));
+    }
+  });
+  try{
+    w.want(1,2,3);await w.run(2500);
+    attempts.find(a=>a.sequence===2).flowing();
+    await w.run(3100);
+    assert.equal(w.swarm.restartQuiet(3000,f=>f.sequence<=2),1);
+    assert.equal(w.swarm.restartQuiet(3000,f=>f.sequence<=2),0,'an abort still being settled is counted once');
+    await w.run(3101);
+    assert.deepEqual(w.got.map(x=>x.seq),[1]);
+    assert.equal(w.got[0].began,3100,'the retry has no failure backoff');
+    assert.equal(attempts.find(a=>a.sequence===2).signal.aborted,false);
+    assert.equal(attempts.find(a=>a.sequence===3).signal.aborted,false);
+    assert.equal(w.swarm.stats().failures,0);
+  }finally{w.swarm.close();}
+});
+
 test('what is about to play goes before the rest, to the fastest known holder',async()=>{
   const w=world({fast:{ms:()=>100},slow:{ms:()=>900}},{},{urgent:f=>f.sequence===9});
   w.want(1,2);await w.run();                       // both now have a measured speed

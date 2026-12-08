@@ -8,7 +8,7 @@ export type LiveSwarmOptions<T>={
   settings:Pick<SwarmSettings,'urgentFragments'|'requestsPerPeer'|'maxRequests'|'hedgeFirstMs'|'hedgeMinMs'|'retryMs'|'askSharerAfterMs'|'fillOrder'|'moveAfterMs'>;
   /** Peers known to hold this fragment and willing to serve it, right now. */
   holders:(fragment:LiveFragment)=>readonly string[];
-  /** Call `flowing` once the first bytes arrive: until then the request may only be waiting in that person's queue. */
+  /** Call `flowing` whenever new bytes arrive. Until the first call, the request may only be queued. */
   fetch:(peer:string,fragment:LiveFragment,signal:AbortSignal,flowing:()=>void)=>Promise<T>;
   deliver:(fragment:LiveFragment,value:T,peer:string,began:number,ended:number)=>void;
   /** New wire bytes in the completed attempt, excluding any locally reverified pieces. */
@@ -22,8 +22,8 @@ export type LiveSwarmOptions<T>={
   /** First playable gap while opening or recovering: prefer it without duplicate urgent hedges. */
   cursor?:(fragment:LiveFragment)=>boolean;
   /**
-   * True while a viewer who has been playing holds little ahead of the picture. Then everything is fetched in the
-   * order it plays, whatever fillOrder says: what few people hold is worth spreading only once there is time for it.
+   * Prefer the earliest missing lookahead when a viewer who has played has little in reserve.
+   * Urgency, first-copy reservations, and each viewer's turn with the sharer still apply.
    */
   inOrder?:()=>boolean;
   /** Bounded contiguous work needed to refill a previously playing viewer. */
@@ -46,9 +46,9 @@ export type LiveSwarm={
   want(fragment:LiveFragment):void;
   /** Stop caring about fragments before this one: they have played, or the viewer skipped ahead. */
   dropBelow(sequence:number,keepInit?:boolean):void;
+  /** Withdraw selected requests that have seen no new bytes for `quietMs` so they can be asked again. */
+  restartQuiet(quietMs:number,needed:(fragment:LiveFragment)=>boolean):number;
   /** An in-flight request from a currently eligible supplier, preferring one already receiving pieces. */
-  /** Ask again, at once, for everything whose request has brought no bytes for `quietMs`. Returns how many. */
-  restartQuiet(quietMs:number):number;
   activeSupplier(id:string,eligible:readonly string[]):string|undefined;
   /** Keep at most one running attempt for the selected fragment. */
   focus(id:string,peer?:string):void;
@@ -113,7 +113,8 @@ export function createLiveSwarm<T>(o:LiveSwarmOptions<T>):LiveSwarm{
     if(left>0)load.set(attempt.peer,left);else load.delete(attempt.peer);
   }
   function start(peer:string,fragment:LiveFragment){
-    const attempt:Attempt={peer,fragment,began:now(),controller:new AbortController(),flowing:false,heardAt:now()};
+    const began=now();
+    const attempt:Attempt={peer,fragment,began,controller:new AbortController(),flowing:false,heardAt:began};
     const flight=flights.get(fragment.id)??new Set<Attempt>();
     flight.add(attempt);flights.set(fragment.id,flight);
     load.set(peer,busy(peer)+1);requests++;
@@ -260,12 +261,10 @@ export function createLiveSwarm<T>(o:LiveSwarmOptions<T>):LiveSwarm{
       }
       wake();
     },
-    restartQuiet(quietMs){
-      // Requests that were under way when the supply stopped can sit on a transfer nobody is sending any more,
-      // until their own time runs out. When the room hears the sharer again, they are asked afresh at once.
+    restartQuiet(quietMs,needed){
       const t=now();let restarted=0;
       for(const flight of flights.values())for(const attempt of flight){
-        if(attempt.controller.signal.aborted||t-attempt.heardAt<quietMs)continue;
+        if(attempt.controller.signal.aborted||t-attempt.heardAt<quietMs||!needed(attempt.fragment))continue;
         attempt.controller.abort();retryAt.delete(key(attempt.peer,attempt.fragment));restarted++;moves++;
       }
       if(restarted)wake();

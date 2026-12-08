@@ -20,6 +20,66 @@ test('a stall raises the delay rung but resumes once three fragments are buffere
  const f=fixture();f.viewer.setStreamAvailable(true);f.viewer.setCaughtUp(true);f.buffer(20);await Promise.resolve();f.buffer(10);assert.equal(f.nodes.get('room-live-overlay').hidden,true);f.buffer(0);f.options.onState('buffering');assert.equal(f.viewer.snapshot().rung,3);assert.equal(f.nodes.get('room-live-overlay').hidden,false);assert.match(f.nodes.get('room-live-overlay').textContent,/0 of 6 seconds/);f.buffer(5.9);await Promise.resolve();assert.equal(f.plays(),1);f.buffer(6);await Promise.resolve();assert.equal(f.plays(),2);await f.viewer.close();
 });
 
+function refillFragment(sequence,mediaStartMs=(sequence-1)*2000){
+ return {kind:'media',sequence,mediaStartMs,durationMs:2000};
+}
+async function beginRefill(f,presented=true){
+ f.viewer.setStreamAvailable(true);f.viewer.setCaughtUp(true);f.buffer(20);await Promise.resolve();
+ if(presented)f.options.onStats({presentedFrames:1});
+ f.buffer(0);f.options.onState('buffering');
+ assert.equal(f.viewer.snapshot().bufferTargetSeconds,6);
+}
+test('two fresh adjacent wire receipts allow resume once four playable seconds are buffered',async()=>{
+ let clock=10000;const f=fixture({now:()=>clock});const bytes=new Uint8Array(50000);
+ try{
+  await beginRefill(f);
+  clock=11000;f.buffer(2);
+  await f.viewer.append(refillFragment(11),bytes,{beganMs:10100,endedMs:11000,remote:true});
+  assert.equal(f.viewer.snapshot().bufferTargetSeconds,6,'one arrival is insufficient');
+  clock=12100;f.buffer(3.7);
+  await f.viewer.append(refillFragment(12),bytes,{beganMs:11100,endedMs:12100,remote:true});
+  assert.equal(f.viewer.snapshot().bufferTargetSeconds,4);
+  assert.equal(f.plays(),1,'transfer speed does not substitute for playable reserve');
+  f.buffer(4);await Promise.resolve();assert.equal(f.plays(),2);
+ }finally{await f.viewer.close();}
+});
+
+for(const scenario of ['before stall','cache hit','separate bursts','timeline gap','stale receipts','no presented picture']){
+ test(`the ordinary refill target remains for ${scenario}`,async()=>{
+  let clock=10000;const f=fixture({now:()=>clock});const bytes=new Uint8Array(50000);
+  try{
+   await beginRefill(f,scenario!=='no presented picture');
+   clock=11000;f.buffer(2);
+   await f.viewer.append(refillFragment(11),bytes,{beganMs:scenario==='before stall'?9900:10100,endedMs:11000,remote:true});
+   const slow=scenario==='separate bursts';
+   clock=slow?14800:12100;
+   await f.viewer.append(refillFragment(12,scenario==='timeline gap'?24500:22000),bytes,
+    {beganMs:slow?14000:11100,endedMs:clock,remote:scenario!=='cache hit'});
+   if(scenario==='stale receipts')clock+=2100;
+   f.buffer(4);await Promise.resolve();
+   assert.equal(f.viewer.snapshot().bufferTargetSeconds,6);
+   assert.equal(f.plays(),1);
+   f.buffer(6);await Promise.resolve();assert.equal(f.plays(),2);
+  }finally{await f.viewer.close();}
+ });
+}
+
+test('an explicit picture pause clears fast refill evidence before the viewer asks to play',async()=>{
+ let clock=10000;const f=fixture({now:()=>clock});const bytes=new Uint8Array(50000);
+ try{
+  await beginRefill(f);
+  clock=11000;f.buffer(2);
+  await f.viewer.append(refillFragment(11),bytes,{beganMs:10100,endedMs:11000,remote:true});
+  f.viewer.pause();
+  clock=12100;f.buffer(4);
+  await f.viewer.append(refillFragment(12),bytes,{beganMs:11100,endedMs:12100,remote:true});
+  assert.equal(f.plays(),1,'the pause still takes precedence');
+  await f.viewer.play();
+  assert.equal(f.viewer.snapshot().bufferTargetSeconds,6);
+  assert.equal(f.plays(),1,'use the ordinary reserve when returning from a deliberate pause');
+ }finally{await f.viewer.close();}
+});
+
 test('sound ownership follows audible picture, stalls, resume and external mute',async()=>{
  const changes=[];const f=fixture({onSoundChange:value=>changes.push(value)});f.viewer.setStreamAvailable(true);f.viewer.setCaughtUp(true);f.buffer(20);await Promise.resolve();f.nodes.get('room-live-sound').click();assert.deepEqual(changes,[true]);f.options.onState('buffering');assert.deepEqual(changes,[true,false]);f.buffer(40);await Promise.resolve();assert.deepEqual(changes,[true,false,true]);f.viewer.mute();assert.deepEqual(changes,[true,false,true,false]);await f.viewer.close();
 });

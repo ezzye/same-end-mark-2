@@ -53,7 +53,8 @@ test('a deferred duplicate leaves a slot for independent work and never blocks a
  gate.close();
 });
 
-for(const yielding of [false,true])test(`real peer slots with duplicate yield ${yielding?'enabled':'disabled'}`,async testContext=>{
+for(const mode of ['parallel','advisory','serial with legacy viewer'])test(`real peer slots with ${mode} admission`,async testContext=>{
+ const yielding=mode!=='parallel',legacy=mode==='serial with legacy viewer';
  const previous=globalThis.RTCPeerConnection, pcs=[], engines=[];
  const channels=new Map();
  class Channel {
@@ -61,6 +62,7 @@ for(const yielding of [false,true])test(`real peer slots with duplicate yield ${
   constructor(label){this.label=label;this.sent=[];}
   close(){this.readyState='closed';}
   send(data){
+   if(legacy&&data instanceof Uint8Array&&data.length===14&&data[4]===0&&data[9]===4)return;
    this.sent.push(data);
    const body=typeof data==='string'?data:data.slice().buffer;
    queueMicrotask(()=>this.partner.onmessage?.({data:body}));
@@ -76,14 +78,15 @@ for(const yielding of [false,true])test(`real peer slots with duplicate yield ${
  }
  globalThis.RTCPeerConnection=PC;
  try{
-  const media=new Set();
+  const media=new Set(),pieceProgress=new Map();
   const make=(id,host=false)=>{
    const engine=createObjectPeerEngine({selfId:id,roomId:'room',iceServers:[],sendSignal(){},onState(){},pieceWindow:1,
-    ...(host?{liveControl:{yieldDuplicateSourceCopies:yielding,preferredReceiver:id=>id==='a',isStreamHash:h=>media.has(h),allowed:()=>true,onReady(){},onMessage(){}}}:{}),
+    ...(host?{liveControl:{yieldDuplicateSourceCopies:yielding,serialServing:()=>legacy,preferredReceiver:id=>id==='a',isStreamHash:h=>media.has(h),allowed:()=>true,onReady(){},onMessage(){}}}:{}),
     ...(!host?{isLiveReceiveHash:h=>media.has(h)}:{})},'muxed');
    engines.push(engine);return engine;
   };
   const source=make('s',true), a=make('a'), b=make('b'), c=make('c');
+  source.observeLiveUploadDemand(peer=>({piece(){pieceProgress.set(peer,(pieceProgress.get(peer)??0)+1);},end(){}}));
   async function connect(viewer,id,provider,peer){
    const viewerStarts=id<peer;
    const listener=viewerStarts?provider:viewer,listenerPeer=viewerStarts?id:peer;
@@ -98,7 +101,7 @@ for(const yielding of [false,true])test(`real peer slots with duplicate yield ${
    channels.set(peer+'-'+id,owned);
   }
   await connect(a,'a',source,'s');await connect(b,'b',source,'s');await connect(c,'c',source,'s');await connect(b,'b',a,'a');
-  const bytes=Uint8Array.from({length:50000},(_,i)=>i%251);
+  const bytes=Uint8Array.from({length:100000},(_,i)=>i%251);
   const part=await source.put({kind:'media',track:'muxed',sequence:1,mediaStartMs:0,durationMs:2000,mime:'video/mp4',codecConfigId:'x',bytes});
   const other=await source.put({kind:'media',track:'muxed',sequence:2,mediaStartMs:2000,durationMs:2000,mime:'video/mp4',codecConfigId:'x',bytes:Uint8Array.of(1,2,3)});
   media.add(part.infoHash);media.add(other.infoHash);
@@ -111,8 +114,9 @@ for(const yielding of [false,true])test(`real peer slots with duplicate yield ${
    }
   });
   assert.deepEqual(await copy,bytes);assert(relayStart);
+  assert.equal(pieceProgress.get('a'),legacy?3:7,'only distinct acknowledged pieces count, with a bounded legacy fallback');
   assert.deepEqual(await independent,Uint8Array.of(1,2,3));
-  if(yielding){
+  if(yielding&&!legacy){
    const control=channels.get('s-b').find(c=>c.label==='control');
    const requested=()=>control.partner.sent.some(frame=>typeof frame==='string'&&JSON.parse(frame).op==='OPEN');
    for(let i=0;i<20&&!requested();i++)await new Promise(resolve=>setTimeout(resolve,5));
@@ -127,7 +131,7 @@ for(const yielding of [false,true])test(`real peer slots with duplicate yield ${
   const first=payload('s-a'),duplicate=payload('s-b'),relayed=payload('a-b');
   testContext.diagnostic(JSON.stringify({yielding,firstSourceSlot:first,secondSourceSlot:duplicate,relaySlot:relayed}));
   assert(first>=50000);
-  if(yielding){
+  if(yielding&&!legacy){
    assert(relayed>=50000);
    assert(duplicate<1024,'the source did not send media payload on the deferred duplicate');
   }else{
