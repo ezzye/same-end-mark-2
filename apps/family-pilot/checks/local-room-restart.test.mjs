@@ -1,7 +1,7 @@
 import {syntheticFollowOwner,signedDirectory} from './follow-request-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createHash, generateKeyPairSync, sign} from 'node:crypto';
+import {createHash, generateKeyPairSync, randomBytes, sign} from 'node:crypto';
 import {mkdtempSync, readFileSync, rmSync, statSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -11,7 +11,8 @@ import {createControlServer} from '../server.mjs';
 import {publisherPayload} from '../publisher-contract.mjs';
 import {publisherPostPayload} from '../publisher-post-contract.mjs';
 
-const secret = 'stable-test-secret-123456';
+const newTestSecret = () => randomBytes(32).toString('base64url');
+const secret = newTestSecret();
 const sourceKey = 'A'.repeat(43);
 const profile = 'semk2-room/1';
 const nonce = 'A'.repeat(43);
@@ -139,7 +140,7 @@ test('local social room survives restart with an owner invitation and member key
   f = await start(state.path);
   assert.equal((await f.post('/api/directory', {action: 'direct-resolve', roomId: room.roomId, token: link.token}))[1].code, 'invitation-used');
   assert.equal((await f.post('/api/directory', {action: 'direct-resolve', roomId: room.roomId, token: link.token, viewerSessionKey: 'B'.repeat(43)}))[0], 200);
-  assert.throws(() => createControlServer({testMode: true, createSecret: 'wrong-secret-123456', stateFile: state.path, iceServers: []}), /snapshot/);
+  assert.throws(() => createControlServer({testMode: true, createSecret: newTestSecret(), stateFile: state.path, iceServers: []}), /snapshot/);
  } finally { await cleanup(f, state); }
 });
 
@@ -172,7 +173,7 @@ test('local expiry keeps only temporary proof that the old direct link ended', a
   assert.equal((await resolve())[1].code, 'approval-needed');
   clock.mock.mockImplementation(() => room.expiresAtMs);
   const directory = await fetch(f.base + '/api/directory');
-  assert.deepEqual(await directory.json(), {rooms: [], plans: [], followers: 1, report: 1});
+  assert.deepEqual(await directory.json(), {rooms: [], plans: [], guests: 1, followers: 1, report: 1});
   assert.deepEqual(await resolve(), [410, {code: 'room-expired', error: 'This room has ended.'}]);
   assert.equal((await resolve('Z'.repeat(43)))[0], 400);
   assert.deepEqual(JSON.parse(JSON.parse(readFileSync(state.path, 'utf8')).payload), []);

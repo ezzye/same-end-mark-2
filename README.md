@@ -16,6 +16,8 @@ Music in the video is [“Everybody Knows” by Ezzye](https://soundcloud.com/ez
 2. On your computer, share the browser tab with the video you want to watch.
 3. Your friend can join and chat from a browser on a phone or computer.
 
+To arrange a room in advance, pick a nickname under **People**, then open **Home → Plan a room**. Choose a date and time. Untick **Show it on Home** for an invitation-only plan. Open **Invite people** on its card and send each person their own link using your usual messaging or email app. Guests can add the event to their calendar and reply **Going** or **Can’t make it**. Reopen the card in the browser where you planned it to see their replies.
+
 A public listing helps people find your room. To join, they need an invite from you or your approval of their follow request.
 
 Same End is in alpha and is for adults aged 18 and over. Tell me what you’re watching, what worked and what could be better. [Share feedback](https://github.com/ezzye/same-end-mark-2/issues/new).

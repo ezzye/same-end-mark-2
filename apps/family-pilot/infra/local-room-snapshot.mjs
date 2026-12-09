@@ -35,7 +35,8 @@ function validRoom(room) {
  if (room.listing !== undefined && !object(room.listing)) return false;
  if (room.viewerInviteSession !== undefined && !(hex(room.viewerInviteSession) || room.viewerInviteSession === 'spent')) return false;
  if (room.invites !== undefined && (!Array.isArray(room.invites) || room.invites.length > 200 || room.invites.some(invite => !object(invite) || !hex(invite.hash)
-  || (invite.session !== undefined && !(hex(invite.session) || invite.session === 'spent')) || Object.keys(invite).some(key => key !== 'hash' && key !== 'session')))) return false;
+  || (invite.session !== undefined && !(hex(invite.session) || invite.session === 'spent')) || (invite.plan !== undefined && !hex(invite.plan))
+  || (invite.untilMs !== undefined && (!hex(invite.plan) || !integer(invite.untilMs))) || Object.keys(invite).some(key => !['hash','session','plan','untilMs'].includes(key))))) return false;
  if (room.undertakings !== undefined && (!object(room.undertakings) || room.undertakings.ownContent !== true || !integer(room.undertakings.atMs)
   || Object.keys(room.undertakings).length !== 2)) return false;
  if (room.directoryRequests !== undefined && (!Array.isArray(room.directoryRequests) || room.directoryRequests.filter(request => request?.status === 'pending').length > 24)) return false;
