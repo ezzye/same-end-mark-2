@@ -206,32 +206,95 @@ try {
     await visitor.getByRole('button', {name:'Come in', exact:true}).waitFor(wait);
     return {row, visitor, url};
   };
-  const proveUnusedIsClosed = async ({visitor, url}) => {
-    // A guest might have left the door open before withdrawal or cancellation.
-    await visitor.locator('#invitation-enter').evaluate(button => { if (!button.hidden) button.click(); });
-    await visitor.waitForFunction(() => {
-      const door = document.querySelector('#invitation-state');
-      const notice = document.querySelector('#home-ended-notice');
-      return (door?.textContent.includes('no longer available') && door.closest('dialog')?.open) ||
-        (notice && !notice.hidden && /unavailable|no longer available|has ended|new invitation/i.test(notice.textContent));
-    }, null, wait);
-    assert.notEqual(await visitor.locator('body').getAttribute('data-view'), 'room');
-    await visitor.goto(url);
-    await visitor.locator('#invitation-state').filter({hasText:'no longer available'}).waitFor(wait);
-    assert.equal(await visitor.getByRole('button', {name:'Come in', exact:true}).isVisible(), false);
+  const pageLookup = request => new URL(request.url()).pathname === '/api/page' &&
+    request.method() === 'POST' && request.postDataJSON()?.action === 'viewer';
+  const proveUnusedIsClosed = async ({visitor, url}, remove, duringPageLookup) => {
+    const observed = {pageResponses:[], invitationResponses:[], receivedRoomWelcome:false};
+    const watchSocket = socket => socket.on('framereceived',({payload}) => {
+      if (typeof payload !== 'string') return;
+      try { if (JSON.parse(payload)?.type === 'welcome') observed.receivedRoomWelcome = true; } catch {}
+    });
+    const record = response => {
+      const request = response.request();
+      if (pageLookup(request)) observed.pageResponses.push(response.status());
+      if (new URL(request.url()).pathname === '/api/directory' && request.method() === 'POST' && request.postDataJSON()?.action === 'invitation')
+        observed.invitationResponses.push(response.status());
+    };
+    visitor.on('response',record);
+    visitor.on('websocket',watchSocket);
+    let resumePageLookup;
+    try {
+      if (duringPageLookup) {
+        // The invitation is valid at the click. Hold only the subsequent room lookup until cancellation commits.
+        const gate = new Promise(resolve => { resumePageLookup = resolve; });
+        await visitor.route('**/api/page',async route => {
+          if (pageLookup(route.request())) await gate;
+          await route.fallback();
+        });
+        await Promise.all([
+          visitor.waitForRequest(pageLookup,wait),
+          visitor.getByRole('button',{name:'Come in',exact:true}).click()
+        ]);
+        await remove();
+        resumePageLookup();
+      } else {
+        await remove();
+        // The invitation may already have refreshed and shown the withdrawal notice.
+        await visitor.locator('#invitation-enter').evaluate(button => { if (!button.hidden) button.click(); });
+      }
+      const result = await visitor.waitForFunction(() => {
+        const dialog = document.querySelector('#invitation-dialog'), notice = document.querySelector('#home-ended-notice');
+        if (dialog?.open && dialog.querySelector('#invitation-state')?.textContent.includes('no longer available')) return 'invitation';
+        if (notice && !notice.hidden && /unavailable|no longer available|has ended|new invitation/i.test(notice.textContent)) return 'home';
+        if (document.body.dataset.view === 'room') return 'entered';
+        return false;
+      },null,{...wait,polling:200});
+      assert.notEqual(await result.jsonValue(),'entered','The withdrawn or cancelled invitation admitted its guest');
+      if (duringPageLookup) assert.ok(observed.pageResponses.length && observed.pageResponses.every(status => status === 403),'The room lookup rejected the delayed admission');
+      assert.equal(observed.receivedRoomWelcome,false,'The coordinator never admitted this guest');
+      const fresh = await open(await person('Europe/London'),url);
+      await fresh.locator('#invitation-state').filter({hasText:'no longer available'}).waitFor(wait);
+      assert.equal(await fresh.getByRole('button',{name:'Come in',exact:true}).isVisible(),false);
+      await fresh.context().close();
+    } catch (error) {
+      // Keep diagnostics usable in release reports without including URLs, credentials, guest names or message bodies.
+      const ui = await visitor.evaluate(() => {
+        const dialog=document.querySelector('#invitation-dialog'), notice=document.querySelector('#home-ended-notice');
+        const tuneIn=document.querySelector('#tune-in');
+        return {
+          documentView:document.body.dataset.view,
+          dialogOpen:!!dialog?.open,
+          doorVisible:!!document.querySelector('#invitation-enter')?.getClientRects().length,
+          invitationGone:dialog?.querySelector('#invitation-state')?.textContent.includes('no longer available'),
+          homeNoticeVisible:!!notice?.getClientRects().length,
+          homeNoticeGone:/unavailable|no longer available|has ended/i.test(notice?.textContent??''),
+          tuneInState:tuneIn?.dataset?.state,
+          documentVisible:!document.hidden
+        };
+      }).catch(() => ({pageClosed:true}));
+      report.doorFailure = {...observed,...ui};
+      throw error;
+    } finally {
+      resumePageLookup?.();
+      visitor.off('response',record);
+      visitor.off('websocket',watchSocket);
+    }
   };
   const withdrawn = await addWhileOpen('Guest Willow');
-  await withdrawn.row.getByRole('button', {name:'Remove', exact:true}).click();
-  await withdrawn.row.waitFor({state:'detached'});
-  await proveUnusedIsClosed(withdrawn);
+  at('withdrawing an invitation before the guest clicks the already-open door');
+  await proveUnusedIsClosed(withdrawn,async () => {
+    await withdrawn.row.getByRole('button',{name:'Remove',exact:true}).click();
+    await withdrawn.row.waitFor({state:'detached'});
+  },false);
   report.checked.push('An invitation created after the room opened offered Come in. Withdrawal closed both the already-open door and a fresh visit.');
 
-  at('taking down the plan closes an unused invitation');
+  at('taking down the plan between the guest’s click and the room lookup');
   const unused = await addWhileOpen('Guest Fern');
-  await card.getByRole('button', {name:'Take down', exact:true}).click();
-  await card.waitFor({state:'detached'});
-  await proveUnusedIsClosed(unused);
-  report.checked.push('Taking down the plan removed the host card and closed a different unused invitation, including an already-open door.');
+  await proveUnusedIsClosed(unused,async () => {
+    await card.getByRole('button',{name:'Take down',exact:true}).click();
+    await card.waitFor({state:'detached'});
+  },true);
+  report.checked.push('Cancelling the plan while a guest was entering rejected the pending room lookup, explained the denial, and closed the invitation for a fresh browser.');
 
   at('what the coordinator could read');
   const all = traffic.join('\n');

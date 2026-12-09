@@ -116,7 +116,7 @@ test('failed live-room update is retried on the heartbeat, including after remov
   assert.equal(state.linked.length, 2);
 });
 
-test('an invitation retries offline, discovers manual early admission and hides a withdrawn room while open', async t => {
+async function invitationFixture(t, read) {
   const plan = await signPlan(me, 'Family lunch', Date.now() + 7 * 86_400_000, true);
   const ticket = newTicket(), {seal, sealProof} = await signGuest(me, plan.id, 1, {add:'0'.repeat(64)});
   const doc = new EventTarget();
@@ -127,18 +127,25 @@ test('an invitation retries offline, discovers manual early admission and hides 
   const dialog = Object.assign(new EventTarget(), {open:false, showModal() { this.open = true; }, close() { this.open = false; this.dispatchEvent(new Event('close')); }});
   const parts = Object.fromEntries(['title','when','state','enter','calendar','google','form','name','yes','no','status','close']
     .map(key => [key, {removeAttribute(name) { delete this[name]; }}]));
-  let roomId, gone = false, online = false;
-  const page = createInvitationPage({...parts, dialog, origin, zone:() => 'Europe/London', nickname:() => 'Mum', download:() => {}, join:() => {},
-    request:async () => {
-      if (!online) throw Error('Offline');
-      if (gone) throw Object.assign(Error('Withdrawn'), {code:'invitation-gone'});
-      return {plan, seal, sealProof, roomId};
-    }});
+  const joined = [];
+  const page = createInvitationPage({...parts, dialog, origin, zone:() => 'Europe/London', nickname:() => 'Mum', download:() => {},
+    join:(...args) => joined.push(args), request:async () => ({plan, seal, sealProof, roomId:await read()})});
   async function until(check) {
     for (let n = 0; n < 5000 && !check(); n++) await tick();
     assert.ok(check());
   }
-  page.open(new URL(invitationLink(origin, plan.id, ticket)).hash);
+  const open = () => page.open(new URL(invitationLink(origin, plan.id, ticket)).hash);
+  return {open, parts, dialog, doc, until, plan, ticket, joined};
+}
+
+test('an invitation retries offline, discovers manual early admission and hides a withdrawn room while open', async t => {
+  let roomId, gone = false, online = false;
+  const {open, parts, doc, until, plan, dialog} = await invitationFixture(t, () => {
+    if (!online) throw Error('Offline');
+    if (gone) throw Object.assign(Error('Withdrawn'), {code:'invitation-gone'});
+    return roomId;
+  });
+  open();
   await until(() => parts.state.textContent === invitationCopy.unreachable);
   online = true; doc.dispatchEvent(new Event('visibilitychange'));
   await until(() => parts.title.textContent === plan.title);
@@ -151,4 +158,38 @@ test('an invitation retries offline, discovers manual early admission and hides 
   assert.equal(parts.enter.onclick, null);
   assert.equal(parts.google.href, undefined);
   dialog.close();
+});
+
+
+test('Come in confirms the current door before joining, even with an older poll outstanding', async t => {
+  const old = gate(), started = gate();
+  let look = () => 'room';
+  const {open, parts, doc, until, dialog, ticket, joined} = await invitationFixture(t, () => look());
+  open();
+  await until(() => parts.enter.hidden === false);
+  look = () => { started.resolve(); return old.promise; };
+  doc.dispatchEvent(new Event('visibilitychange'));
+  await started.promise;
+
+  look = () => { throw Object.assign(Error('Withdrawn'), {code:'invitation-gone'}); };
+  parts.enter.onclick();
+  await until(() => parts.state.textContent === invitationCopy.gone);
+  old.resolve('room');
+  await tick();
+  assert.deepEqual(joined, []);
+  assert.equal(dialog.open, true);
+  assert.equal(parts.enter.hidden, true);
+
+  dialog.close();
+  look = () => 'another';
+  open();
+  await until(() => parts.enter.hidden === false);
+  const confirmed = gate();
+  look = () => confirmed.promise;
+  parts.enter.onclick();
+  assert.deepEqual(joined, []);
+  confirmed.resolve('another');
+  await until(() => joined.length === 1);
+  assert.deepEqual(joined, [['another', ticket]]);
+  assert.equal(dialog.open, false);
 });

@@ -4148,7 +4148,7 @@ async function connectRoom(info:RoomConnectionInfo,newRole:'host'|'viewer',forwa
   }
   const receive=async(event:MessageEvent<string>)=>{if(!opened)receivedBeforeOpen=true;await(async()=>{
    if(generation!==session||ws!==activeSocket||membershipBroken||signal.aborted||joinFailed)return;
-   let m=JSON.parse(event.data);if(!m||typeof m!=='object'||Array.isArray(m))throw Error('Invalid room message');if(m.type==='error'){if(!joined&&preserved&&isRecoveryAccessDenied(m.code))retireDeniedRecovery(403,info.roomId);lastControlError=m.message==='Control request rejected'?'Control request rejected':'other';if(!joined&&m.code==='invitation-gone')throw new RoomTicketError(404,invitationCopy.gone,m.code);if(!joined&&m.code==='invitation-used')throw new RoomTicketError(403,m.message||'This invitation has been used.',m.code);if(!joined&&m.code==='room-expired')throw new RoomTicketError(410,'This room has expired.',m.code);if(!joined&&isRecoveryAccessDenied(m.code))throw new RoomTicketError(403,'Room access ended.',m.code);if(!joined&&m.code==='room-sharing-stopped')throw new RoomTicketError(410,'The host has stopped sharing.',m.code);if(!joined&&['room-host-away','room-waiting-for-share'].includes(m.code))throw new RoomTicketError(503,m.message,m.code);if(!joined&&['owner-active','room-full','room-unavailable'].includes(m.code))throw new RoomTicketError(403,m.message||'Room request rejected',m.code);throw Error(m.message||'Room request rejected')}
+   let m=JSON.parse(event.data);if(!m||typeof m!=='object'||Array.isArray(m))throw Error('Invalid room message');if(m.type==='error'){if(!joined&&preserved&&isRecoveryAccessDenied(m.code))retireDeniedRecovery(403,info.roomId);lastControlError=m.message==='Control request rejected'?'Control request rejected':'other';if(!joined&&m.code==='link-unavailable')throw new RoomTicketError(403,'This room link is unavailable.',m.code);if(!joined&&m.code==='invitation-gone')throw new RoomTicketError(404,invitationCopy.gone,m.code);if(!joined&&m.code==='invitation-used')throw new RoomTicketError(403,m.message||'This invitation has been used.',m.code);if(!joined&&m.code==='room-expired')throw new RoomTicketError(410,'This room has expired.',m.code);if(!joined&&isRecoveryAccessDenied(m.code))throw new RoomTicketError(403,'Room access ended.',m.code);if(!joined&&m.code==='room-sharing-stopped')throw new RoomTicketError(410,'The host has stopped sharing.',m.code);if(!joined&&['room-host-away','room-waiting-for-share'].includes(m.code))throw new RoomTicketError(503,m.message,m.code);if(!joined&&['owner-active','room-full','room-unavailable'].includes(m.code))throw new RoomTicketError(403,m.message||'Room request rejected',m.code);throw Error(m.message||'Room request rejected')}
    if(m.type==='page-deleted'&&m.roomId===info.roomId&&info.page){
     if(!joined)throw new RoomTicketError(410,'This room has been deleted.','page-deleted');
     inviteEntryAttempt++;cancelRecovery();viewerSessionKey='';lastInvitation='';
@@ -4939,9 +4939,14 @@ async function joinInvitation(invitation: string, forwarding = true, options: { 
    try{
     invitedPage=await openInvitedPage(id,key,join,{controlOrigin,signal},config.approvalEntry===1?joinViewerKey:undefined);
    }catch(error){
-    if(error instanceof Error&&'status' in error&&typeof error.status==='number'&&'code' in error&&
-     (error.code==='page-deleted'||error.code==='invitation-used'||error.code==='invitation-gone'))
-     throw new RoomTicketError(error.status,error.message,error.code);
+    if(error instanceof Error&&'status' in error&&typeof error.status==='number'){
+     const code='code' in error?error.code:undefined;
+     if(code==='page-deleted'||code==='invitation-used'||code==='invitation-gone'||code==='link-unavailable')
+      throw new RoomTicketError(error.status,error.message,code);
+     // Older coordinators use this uncoded denial once a removed invitation is absent from the room.
+     if(!code&&error.status===403&&error.message==='Page credentials required')
+      throw new RoomTicketError(403,'This room link is unavailable.','link-unavailable');
+    }
     if(error instanceof Error&&'code' in error&&error.code==='approval-needed'){
      if(!entryCurrent())throw new DOMException('Join cancelled','AbortError');
      homeDirectory.linked('room' in error?error.room:undefined,join,id);
@@ -5463,7 +5468,7 @@ function writeTuneIn(state:'off'|'joining'|'failed'){
  inviteEntryView.set(state,role==='viewer'?(roomProfile===CHAT_ROOM_PROFILE?$('programme-orientation'):$('play')):$('join'));
 }
 function isUnavailableRoomLink(error:RoomTicketError){
- return error.code==='invitation-gone' || (error.status===400&&error.message==='Room link unavailable') ||
+ return error.code==='link-unavailable' || error.code==='invitation-gone' || (error.status===400&&error.message==='Room link unavailable') ||
    (error.status===403&&(error.message==='Invitation unavailable'||error.code==='room-unavailable')) ||
    (error.status===410&&['room-expired','room-sharing-stopped','page-deleted'].includes(error.code??'')) ||
    (error.status===503&&['room-host-away','room-waiting-for-share'].includes(error.code??''));

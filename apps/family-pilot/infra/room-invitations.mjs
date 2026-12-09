@@ -6,6 +6,11 @@ export const admissionToken=value=>typeof value==='string'&&/^[A-Za-z0-9_-]{43}$
 export const viewerSessionHash=value=>admissionToken(value)?tokenHash(value):undefined;
 const hashText=value=>typeof value==='string'?value:value?.toString('hex');
 
+/** The page credential grants no current admission. The same response covers unknown and withdrawn links. */
+export class RoomLinkUnavailableError extends Error {
+ constructor(){super('This room link is unavailable.');this.status=403;this.code='link-unavailable';}
+}
+
 export class InvitationUsedError extends Error {
  constructor(){super('This invitation has been used. Ask the sharer for a new one.');this.code='invitation-used';this.status=403;}
 }

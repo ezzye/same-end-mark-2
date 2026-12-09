@@ -13,7 +13,7 @@ import {localRoomSnapshot} from './infra/local-room-snapshot.mjs';
 import {makeRoomDirectory,roomTitleMetadata,viewerAdmission,rememberRequestSession,RoomCapacityError,roomFullForViewer,
  RoomExpiredError,RoomClosedError,RoomSharingUnavailableError,roomSharingMessage,reportRoomSharing} from './infra/room-directory.mjs';
 import {plannedClaim,readPlannedClaim} from './infra/plan-invitations.mjs';
-import {invitationAccess,useInvitation,InvitationUsedError} from './infra/room-invitations.mjs';
+import {invitationAccess,useInvitation,InvitationUsedError,RoomLinkUnavailableError} from './infra/room-invitations.mjs';
 import {DIRECTORY_COVER_PATH,DIRECTORY_COVER_REQUEST_BYTES} from './infra/directory-cover.mjs';
 import {legacyPublisherResponse} from './infra/legacy-publisher-control.mjs';
 import {registerMemberBinding,memberBindingSnapshot} from './infra/member-bindings.mjs';
@@ -386,6 +386,7 @@ export function createControlServer(options={}){
      const role=isHost?'host':grant?'viewer':undefined;
      const claim=grant==='invitation'?plannedClaim(room,m.token,sessionHash,Date.now()):undefined;
      const claimOp=claim?.operation(pageStore.get(claim.key));
+     if(!role&&room.pageEpoch)throw new RoomLinkUnavailableError();
      if(sessionHash&&role!=='viewer')throw Error('Join unavailable');const previous=sessionHash?[...room.members.values()].find(p=>p.role==='viewer'&&p.sessionHash===sessionHash):undefined;if(!role){if(room.profile===CHAT_ROOM_PROFILE)throw new RoomUnavailableError('This room is unavailable.');throw Error('Join unavailable')}if(role==='host'&&[...room.members.values()].some(p=>p.role==='host')){if(room.profile===CHAT_ROOM_PROFILE)throw new OwnerActiveError('Your room is open in another tab. Close that tab and try again.');throw Error('Join unavailable')}if(maxPeers!==undefined?room.members.size-(previous?1:0)>=maxPeers:role==='viewer'&&roomFullForViewer(room,previous?1:0))throw new RoomCapacityError();
      if(claimOp&&!pageStore.transact([claimOp]))throw Error('The guest list has changed. Try again.');
      if(previous){room.members.delete(previous.id);room.membershipRevision++;for(const p of room.members.values())send(p.ws,{type:'peer-left',id:previous.id,revision:room.membershipRevision});previous.ws.close(1000,'Viewer replaced');}
@@ -475,7 +476,7 @@ export function createControlServer(options={}){
      }
     }
     throw Error('Operation denied');
-   }catch(error){send(ws,error.code==='invitation-gone'||error instanceof RoomSharingUnavailableError||error instanceof RoomExpiredError||error instanceof RoomClosedError||error instanceof InvitationUsedError?{type:'error',message:error.message,code:error.code}:error instanceof RoomCapacityError||error instanceof RoomUnavailableError||error instanceof OwnerActiveError?{type:'error',message:error.message,code:error instanceof RoomCapacityError?'room-full':error instanceof OwnerActiveError?'owner-active':'room-unavailable'}:{type:'error',message:'Control request rejected'});ws.close(1008,'Request rejected')}
+   }catch(error){send(ws,error instanceof RoomLinkUnavailableError||error.code==='invitation-gone'||error instanceof RoomSharingUnavailableError||error instanceof RoomExpiredError||error instanceof RoomClosedError||error instanceof InvitationUsedError?{type:'error',message:error.message,code:error.code}:error instanceof RoomCapacityError||error instanceof RoomUnavailableError||error instanceof OwnerActiveError?{type:'error',message:error.message,code:error instanceof RoomCapacityError?'room-full':error instanceof OwnerActiveError?'owner-active':'room-unavailable'}:{type:'error',message:'Control request rejected'});ws.close(1008,'Request rejected')}
   });
   ws.on('close',()=>{release();clearTimeout(authDeadline);if(member&&room&&rooms.get(room.roomId)===room&&room.members.get(member.id)===member){room.members.delete(member.id);room.membershipRevision++;for(const p of room.members.values())send(p.ws,{type:'peer-left',id:member.id,revision:room.membershipRevision});if(room.started&&room.members.size===0&&room.profile!==CHAT_ROOM_PROFILE){rooms.delete(room.roomId);try{persist()}catch{}}}});
  });

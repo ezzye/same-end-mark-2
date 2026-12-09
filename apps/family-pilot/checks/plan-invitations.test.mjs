@@ -27,7 +27,7 @@ const sourceKey = 'A'.repeat(43), origin = 'https://example.lambda-url.eu-west-2
 const key = () => randomBytes(32).toString('base64url');
 
 function coordinator({beforeCommit}={}) {
-  const clock = {now:START}, db = new Map(), sizes = [];
+  const clock = {now:START}, db = new Map(), sizes = [], messages=[];
   const store = {
     async *listedRoomKeys() { yield [...db.entries()].filter(([, row]) => row.listedDirectory).map(([key]) => key); },
     async get(key) { return structuredClone(db.get(key) || null); },
@@ -39,7 +39,7 @@ function coordinator({beforeCommit}={}) {
         else db.set(op.key, {version:(op.expected ?? 0) + 1, data:structuredClone(op.data), listedDirectory:op.listedDirectory, expiresAtMs:op.expiresAtMs});
       return true;
     }};
-  const run = makeAdapter({store, secret, signalUrl:'wss://example.execute-api.eu-west-2.amazonaws.com/pilot', post:async () => {}, disconnect:async () => {},
+  const run = makeAdapter({store, secret, signalUrl:'wss://example.execute-api.eu-west-2.amazonaws.com/pilot', post:async(id,frame)=>{messages.push({id,frame:JSON.parse(frame)});}, disconnect:async () => {},
     readAsset:async () => '<html></html>', now:() => clock.now});
   const http = async (path, body, extra = {}) => {
     const sent = body && JSON.stringify(body);
@@ -55,15 +55,16 @@ function coordinator({beforeCommit}={}) {
     return data;
   };
   const create = async () => (await http('/api/rooms', {sourceKey}, {'x-create-key':secret})).data;
-  const join = async (id, room, token, viewerSessionKey) => {
+  const join = async (id, room, token, viewerSessionKey, beforeAuth) => {
     const credentials = {roomId:room.roomId, token, sourceKey:room.sourceKey ?? sourceKey, forwarding:true, ...(room.profile ? {profile:room.profile,roomChatVersion:1} : {})};
     const answer = await http('/api/socket-ticket', {...credentials, ...(viewerSessionKey ? {viewerSessionKey} : {})});
     if (answer.status !== 200) return answer.status;
     const opened = await run({requestContext:{routeKey:'$connect', connectionId:id}, headers:{origin, 'sec-websocket-protocol':`semk2, ${answer.data.ticket}`}});
     if (opened.statusCode !== 200) return opened.statusCode;
+    if(beforeAuth)await beforeAuth();
     return (await run({requestContext:{routeKey:'$default', connectionId:id}, body:JSON.stringify({type:'auth', ...credentials})})).statusCode;
   };
-  return {clock, sizes, http, directory, request, create, join, leave:id=>run({requestContext:{routeKey:'$disconnect',connectionId:id}}), plans:async () => (await directory()).data.plans};
+  return {clock, sizes, http, messages, directory, request, create, join, leave:id=>run({requestContext:{routeKey:'$disconnect',connectionId:id}}), plans:async () => (await directory()).data.plans};
 }
 
 test('the calendar entry is one any calendar reads: the instant, the title and the guest\'s own link', async () => {
@@ -212,6 +213,19 @@ test('when the host opens the room for the plan, each guest\'s link lets one bro
   assert.equal(await home.join('mum-third', room, mum, mumBrowser), 200);
 });
 
+async function lastingRoom(home){
+  const keys=await crypto.subtle.generateKey('Ed25519',false,['sign','verify']);
+  const sourceKey=Buffer.from(await crypto.subtle.exportKey('raw',keys.publicKey)).toString('base64url');
+  const roomId=await pageRoomId(sourceKey);
+  const proof=pageProof(await signPageManifest({roomId,revision:1,previousHash:null,entries:[]},keys.privateKey));
+  const createKey={'x-create-key':secret};
+  const {challenge}=(await home.http('/api/page',{action:'challenge',roomId},createKey)).data;
+  const signature=await signPageBytes(keys.privateKey,pageChallengeBytes(challenge,proof));
+  const opened=await home.http('/api/page',{action:'open',roomId,sourceKey,challenge,proof,signature},createKey);
+  assert.equal(opened.status,200);
+  return opened.data;
+}
+
 test('taking down a plan while a guest is claiming a lasting page keeps the unused link out', async () => {
   let withdrawOnClaim, unavailableRoomWrite=false;
   const home = coordinator({beforeCommit:async ops=>{
@@ -226,16 +240,7 @@ test('taking down a plan while a guest is claiming a lasting page keeps the unus
   const ada=await person('Ada'), plan=await signPlan(ada,'Family room',AT,true), ticket=newTicket();
   await home.request({action:'plan',plan});
   await home.request(await signGuest(ada,plan.id,1,{add:await ticketHash(ticket)}));
-  const keys=await crypto.subtle.generateKey('Ed25519',false,['sign','verify']);
-  const sourceKey=Buffer.from(await crypto.subtle.exportKey('raw',keys.publicKey)).toString('base64url');
-  const roomId=await pageRoomId(sourceKey);
-  const proof=pageProof(await signPageManifest({roomId,revision:1,previousHash:null,entries:[]},keys.privateKey));
-  const createKey={'x-create-key':secret};
-  const {challenge}=(await home.http('/api/page',{action:'challenge',roomId},createKey)).data;
-  const signature=await signPageBytes(keys.privateKey,pageChallengeBytes(challenge,proof));
-  const opened=await home.http('/api/page',{action:'open',roomId,sourceKey,challenge,proof,signature},createKey);
-  assert.equal(opened.status,200);
-  const room=opened.data;
+  const room=await lastingRoom(home), {roomId}=room;
   assert.equal(await home.join('host',room,room.hostToken),200);
   await home.request(await signPlanRoom(ada,plan.id,roomId,room.hostToken));
   const viewerSessionKey=key(), readPage=()=>home.http('/api/page',{action:'viewer',roomId,viewerToken:ticket,viewerSessionKey});
@@ -245,6 +250,38 @@ test('taking down a plan while a guest is claiming a lasting page keeps the unus
   assert.equal(withdrawOnClaim,undefined);
   assert.equal((await readPage()).data.code,'invitation-gone','the cached lasting-page link cannot reopen the page');
   assert.equal((await home.directory({action:'direct-resolve',roomId,token:ticket,viewerSessionKey})).data.code,'invitation-gone');
+});
+
+test('a withdrawn or cancelled late invitation is visibly refused at every lasting-page door',async()=>{
+  for(const change of ['withdraw','unplan']){
+    const home=coordinator(),ada=await person('Ada'),plan=await signPlan(ada,'Family room',AT,true);
+    await home.request({action:'plan',plan});
+    const room=await lastingRoom(home), {roomId,sourceKey,profile}=room;
+    assert.equal(await home.join('host',room,room.hostToken),200);
+    await home.request(await signPlanRoom(ada,plan.id,roomId,room.hostToken));
+    const ticket=newTicket(),session=key(),hash=await ticketHash(ticket);
+    await home.request(await signGuest(ada,plan.id,1,{add:hash}));
+    const invitation={action:'invitation',id:plan.id,ticket};
+    assert.equal((await home.request(invitation)).roomId,roomId,'the late guest has the open door');
+    const page=viewerToken=>home.http('/api/page',{action:'viewer',roomId,viewerToken,viewerSessionKey:session});
+    assert.equal((await page(ticket)).status,200,'page credentials alone do not admit a visitor');
+    const closeDoor=async()=>{
+      if(change==='withdraw')await home.request(await signGuest(ada,plan.id,2,{withdraw:hash}));
+      else await home.request({action:'unplan',...await signUnplan(ada,plan.id)});
+    };
+    assert.equal(await home.join('late',room,ticket,session,closeDoor),403,'closure between page lookup and final socket auth takes effect');
+    assert.deepEqual(home.messages.filter(({id,frame})=>id==='late' && frame.type==='error').map(({frame})=>frame.code),['link-unavailable']);
+    assert.ok(!home.messages.some(({id,frame})=>id==='late' && frame.type==='welcome'));
+    assert.equal((await home.directory(invitation)).data.code,'invitation-gone','fresh visit');
+    const cachedPage=await page(ticket);
+    assert.equal(cachedPage.status,403);
+    assert.equal(cachedPage.data.code,'link-unavailable','the clicked door has a typed denial after successful room cleanup');
+    assert.deepEqual(cachedPage,await page(newTicket()),'the response does not disclose previous guest membership');
+    assert.equal((await home.directory({action:'direct-resolve',roomId,token:ticket,viewerSessionKey:session})).status,400);
+    const socket=await home.http('/api/socket-ticket',{roomId,sourceKey,profile,token:ticket,roomChatVersion:1,viewerSessionKey:session,forwarding:true});
+    assert.equal(socket.status,403);
+    assert.equal(socket.data.code,'link-unavailable');
+  }
 });
 
 test('one browser claims a planned invitation across rooms and a full room leaves a ticket unused',async()=>{

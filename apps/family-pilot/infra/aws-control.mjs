@@ -12,7 +12,7 @@ import {holderInventoryValid,holderLookupValid,replaceHolderInventory,holderLook
 import {makeRoomDirectory,roomTitleMetadata,roomFullForViewer,viewerAdmission,rememberRequestSession,matchesFollowerRequest,
  RoomExpiredError,RoomClosedError,RoomSharingUnavailableError,roomSharingMessage,reportRoomSharing,approvedRequest} from './room-directory.mjs';
 import {readPlannedClaim} from './plan-invitations.mjs';
-import {invitationAccess,useInvitation,InvitationUsedError} from './room-invitations.mjs';
+import {invitationAccess,useInvitation,InvitationUsedError,RoomLinkUnavailableError} from './room-invitations.mjs';
 import {DIRECTORY_COVER_PATH,DIRECTORY_COVER_REQUEST_BYTES} from './directory-cover.mjs';
 import {legacyPublisherResponse} from './legacy-publisher-control.mjs';
 import {registerMemberBinding,memberBindingSnapshot} from './member-bindings.mjs';
@@ -452,6 +452,7 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
      if(error.code==='invitation-gone'||error instanceof InvitationUsedError||error instanceof RoomSharingUnavailableError)return answer(error.status,{code:error.code,error:error.message});
      throw error;
     }
+    if(!role&&room.pageEpoch)return answer(403,{error:'Join unavailable',code:'link-unavailable'});
     if(sessionHash&&role!=='viewer')return answer(403,{error:'Join unavailable'});const matches=sessionHash?Object.entries(room.members).filter(([,m])=>m.role==='viewer'&&m.sessionHash===sessionHash):[];if(matches.length>1)return answer(403,{error:'Join unavailable'});const previous=matches[0];if(!role)return answer(403,{error:'Join unavailable'});let previousConnection;if(previous){previousConnection=await store.get(`CONN#${previous[0]}`);if(!previousConnection||previousConnection.data.roomId!==room.roomId||previousConnection.data.memberId!==previous[1].id||previousConnection.data.sessionHash!==sessionHash)return answer(403,{error:'Join unavailable'});}const host=role==='host'&&Object.entries(room.members).find(([,m])=>m.role==='host'&&(m.ready||m.joinedAt+10000>at));
     // A private room has four device slots and an unlocked room eight; one is the owner's (ADR-127).
     if(role==='viewer'&&roomFullForViewer(room,previous?1:0,at))return answer(403,{error:'This room is full. Try again when someone leaves.',code:'room-full'});
@@ -531,13 +532,14 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
    const readTurn=()=>turnProvider?Promise.resolve().then(()=>turnProvider(`${item.data.roomId}:${current.id}`)).catch(()=>null):null;
    // Resolve TURN before admitting a page guest. The room CAS checks the
    // current grant and spends an invitation alongside the ready membership.
-   if(pageViewer&&!access(item.data,current))throw Error('invalid credentials');
+   if(pageViewer&&!access(item.data,current))throw new RoomLinkUnavailableError();
    if(pageViewer&&await safety.closed(conn.data.roomId))throw new RoomClosedError();
    const pageTurn=pageViewer?await readTurn():null;
    const {room,result:admission}=await mutateRoom(conn.data.roomId,r=>{
     const member=r.members[id];
     if(!member||member.ready||member.id!==conn.data.memberId)throw Error('invalid member');
     const grant=member.role==='viewer'?access(r,member):undefined;
+    if(r.pageEpoch&&member.role==='viewer'&&!grant)throw new RoomLinkUnavailableError();
     if(member.role==='host'?!equal(m.token,r.hostHash):!grant)throw Error('invalid credentials');
     member.ready=true;
     if(grant){
@@ -644,7 +646,7 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
    }else throw Error('operation denied');
    return response(200,'');
   }catch(error){
-   const entryError=error.code==='invitation-gone'||error instanceof RoomSharingUnavailableError||error instanceof RoomExpiredError||
+   const entryError=error instanceof RoomLinkUnavailableError||error.code==='invitation-gone'||error instanceof RoomSharingUnavailableError||error instanceof RoomExpiredError||
     error instanceof RoomClosedError||error instanceof InvitationUsedError;
    await send(id,entryError?{type:'error',message:error.message,code:error.code}:{type:'error',message:'Control request rejected'}).catch(()=>{});
    await disconnect(id).catch(()=>{});

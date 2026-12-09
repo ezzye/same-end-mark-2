@@ -35,7 +35,7 @@ export function createInvitationPage(options:Parts & {
   now?:()=>number;
 }) {
   const {dialog, state, enter, status} = options;
-  let looking:number|undefined;
+  let looking:number|undefined, requestNumber = 0;
   let held:{id:string; ticket:string; plan?:RoomPlan; seal?:string; roomId?:string}|undefined, timer:ReturnType<typeof setInterval>|undefined, visit = 0;
   const controls = [options.calendar, options.google, options.form, enter];
   const say = (words:string) => { status.textContent = words; };
@@ -57,28 +57,42 @@ export function createInvitationPage(options:Parts & {
     options.calendar.onclick = () => {
       if (options.download(calendarFileFor(plan, link)) === false) say('Could not download the calendar file. Try again or choose Google Calendar.');
     };
-    enter.onclick = roomId ? () => { stop(); dialog.close?.(); options.join(roomId, ticket); } : null;
+    enter.onclick = roomId ? () => {
+      if (enter.disabled) return;
+      enter.disabled = true;
+      void look(roomId);
+    } : null;
   }
   function stop() { clearInterval(timer); timer = undefined; }
 
-  async function look() {
+  async function look(enterRoom?:string) {
     const mine = visit, link = held;
-    if (!link || looking === mine) return;
+    if (!link || (!enterRoom && looking === mine)) return;
+    // Pressing Come in takes a fresh reading even when an older poll is in flight.
+    // Its answer owns the door until a newer reading or a different visit takes over.
+    const request = ++requestNumber;
+    const current = () => mine === visit && request === requestNumber && dialog.open;
     looking = mine;
     const first = !link.plan;
     try {
       const data = await options.request({action:'invitation', id:link.id, ticket:link.ticket}) as {plan?:RoomPlan; seal?:string; sealProof?:string; roomId?:unknown; replied?:unknown};
-      if (mine !== visit) return;
+      if (!current()) return;
       if (!data.plan || data.plan.id !== link.id || !await provedPlan(data.plan) || !await provedGuestSeal(data.plan, data.seal, data.sealProof)) throw Object.assign(Error(), {code:'invitation-gone'});
-      if (mine !== visit) return;
+      if (!current()) return;
       held = {id:link.id, ticket:link.ticket, plan:data.plan, seal:data.seal, ...(typeof data.roomId === 'string' ? {roomId:data.roomId} : {})};
       draw();
+      if (enterRoom && held.roomId === enterRoom) {
+        stop();
+        dialog.close();
+        options.join(enterRoom, link.ticket);
+        return;
+      }
       if (first) {
         options.name.value = options.nickname();
         say(data.replied === true ? invitationCopy.replied : '');
       }
     } catch (error) {
-      if (mine !== visit) return;
+      if (!current()) return;
       const gone = (error as {code?:string}).code === 'invitation-gone';
       if (gone) {
         visit++; stop();
@@ -93,7 +107,10 @@ export function createInvitationPage(options:Parts & {
       draw();
       state.textContent = gone ? invitationCopy.gone : invitationCopy.unreachable;
     } finally {
-      if (looking === mine) looking = undefined;
+      if (request === requestNumber) {
+        looking = undefined;
+        enter.disabled = false;
+      }
     }
   }
 
@@ -136,7 +153,7 @@ export function createInvitationPage(options:Parts & {
       options.when.textContent = '';
       state.textContent = invitationCopy.opening;
       say('');
-      options.yes.disabled = options.no.disabled = false;
+      options.yes.disabled = options.no.disabled = enter.disabled = false;
       if (!dialog.open) dialog.showModal?.();
       held = link;
       void look();
