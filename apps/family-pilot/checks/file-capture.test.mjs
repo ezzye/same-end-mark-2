@@ -178,7 +178,7 @@ test('the page offers a file beside a tab and a camera, and a file is transcribe
  // now playing to the room (owner decision, 7 December 2026), checked at the start and before every piece is sent.
  assert.match(app,/if\(captureChoice==='camera'\)\{transcriptStatus\('Transcription is off while a camera is shared\.'\);return\}/);
  assert.doesNotMatch(app,/captureChoice==='file'\)\{transcriptStatus/);
- assert.match(app,/function hostedSoundSource\(capture:MediaStream\)\{return hostMonitorSupported\(capture\)\|\|\(captureChoice==='file'&&fileShare\.shares\(capture\)\)\|\|/);
+ assert.match(app,/return hostMonitorSupported\(capture\)\|\|\(captureChoice==='file'&&fileShare\.shares\(capture\)\)/);
  assert.match(app,/!capture\|\|!hostedSoundSource\(capture\)\|\|capture\.getVideoTracks\(\)\[0\]\?\.readyState!=='live'/);
  assert.match(app,/hostMonitorStream!==capture\|\|!hostedSoundSource\(capture\)/);
  assert.doesNotMatch(page,/shared tab's sound<|not sent to OpenAI; the file/);

@@ -90,6 +90,28 @@ test('a guest asks once; the host accepts, looks, puts them on air and takes the
  assert.deepEqual(r.log('host').lost,[]);
 });
 
+test('only a camera, file, or confirmed browser tab is eligible for hosted transcription on air',async()=>{
+ for(const [kind,surface,eligible] of [
+  ['camera',undefined,true],
+  ['file',undefined,true],
+  ['display','browser',true],
+  ['display','monitor',false],
+  ['display','window',false],
+  ['display',undefined,false],
+ ]){
+  const r=room(['host','ama']),host=r.desk('host'),ama=r.desk('ama'),stream=camera();
+  if(surface)stream.getVideoTracks()[0].getSettings=()=>({displaySurface:surface});
+  await ama.ask(kind,async()=>stream);await settle();
+  host.accept('ama');host.cue('ama');await settle();
+  assert.equal(host.allowsHostedTranscription('ama'),false,'preview only');
+  assert(host.air('ama'));
+  assert.equal(host.allowsHostedTranscription('ama'),eligible,`${kind}: ${surface}`);
+  host.air(undefined);
+  assert.equal(host.allowsHostedTranscription('ama'),false,'off air');
+  ama.undo();await settle();
+ }
+});
+
 test('undoing the request lets the camera go and takes the source off the desk, and off air',async()=>{
  const r=room(),host=r.desk('host'),ama=r.desk('ama'),offered=camera();
  await ama.ask('camera',async()=>offered);await settle();host.accept('ama');await settle();host.air('ama');await settle();

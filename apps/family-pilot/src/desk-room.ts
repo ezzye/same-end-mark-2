@@ -11,6 +11,8 @@
 // The room's chat channel carries the messages that set this up. The host uses a fresh session for each visit
 // and the guest uses a fresh session for each request.
 
+import {hostMonitorSupported} from './host-sound-intent';
+
 export const DESK_TYPE = 'semk2-desk/1';
 /** How many guests' requests a desk holds at once, asking or accepted, unless the room says otherwise. */
 export const DESK_MAX_REQUESTS = 8;
@@ -72,7 +74,7 @@ export type DeskDeps = {
 
 type Link = {pc: Connection; id: string; connected: boolean; stop: () => void; answerTimer?: unknown};
 type Incoming = {id: string; kind: 'offer' | 'answer'; parts: string[]; total: number};
-type Held = {session: string; kind: DeskSourceKind; state: 'asking' | 'ready'; cued: boolean; onAir: boolean; link?: Link; stream?: MediaStream; incoming?: Incoming; seenOffers: string[]};
+type Held = {session: string; kind: DeskSourceKind; browserTab: boolean; state: 'asking' | 'ready'; cued: boolean; onAir: boolean; link?: Link; stream?: MediaStream; incoming?: Incoming; seenOffers: string[]};
 type Outgoing = {raw: string; deadline: number; current: () => boolean};
 
 const text = (value: unknown, max: number): value is string => typeof value === 'string' && value.length > 0 && value.length <= max;
@@ -183,9 +185,12 @@ export function createDeskRoom(deps: DeskDeps) {
   }
   function sendAsk() {
     const peer = hostPeer;
-    if (!peer || !kind || phase === 'idle' || phase === 'opening') return;
+    if (!peer || !kind || !mine || phase === 'idle' || phase === 'opening') return;
     const from = session, which = kind;
-    post(peer, {op: 'ask', from, kind: which}, () => session === from && hostPeer === peer && phase !== 'idle');
+    // The host receives WebRTC tracks and cannot inspect the original display surface.
+    const browserTab = which === 'display' && hostMonitorSupported(mine);
+    post(peer, {op: 'ask', from, kind: which, ...(browserTab ? {browserTab: true} : {})},
+      () => session === from && hostPeer === peer && phase !== 'idle');
   }
   async function offer() {
     const peer = hostPeer, to = hostSession, stream = mine, mineNow = generation;
@@ -378,6 +383,11 @@ export function createDeskRoom(deps: DeskDeps) {
       return stream;
     },
     streamOf(peer: string): MediaStream | undefined { return held.get(peer)?.stream; },
+    /** Hosted transcription accepts an on-air camera, file, or display explicitly identified as a browser tab. */
+    allowsHostedTranscription(peer: string): boolean {
+      const request = held.get(peer);
+      return !!request?.onAir && (request.kind !== 'display' || request.browserTab);
+    },
     /** True when this stream is a guest's, as received on this device. */
     shares(stream: MediaStream | undefined): boolean { return !!stream && [...held.values()].some(request => request.stream === stream); },
 
@@ -402,7 +412,8 @@ export function createDeskRoom(deps: DeskDeps) {
           if (request && request.session === from) return true;
           if (request) forget(peer);
           if (held.size >= limit()) { post(peer, {op: 'drop', from: session, to: from, reason: 'full'}); changed(); return true; }
-          held.set(peer, {session: from, kind: m.kind as DeskSourceKind, state: 'asking', cued: false, onAir: false, seenOffers: []});
+          held.set(peer, {session: from, kind: m.kind as DeskSourceKind, browserTab: m.kind === 'display' && m.browserTab === true,
+            state: 'asking', cued: false, onAir: false, seenOffers: []});
           changed(); return true;
         }
         if (!request || request.session !== from) return true;

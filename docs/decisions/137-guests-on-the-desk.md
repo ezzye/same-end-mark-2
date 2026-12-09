@@ -68,7 +68,7 @@ A link that fails is tried again by the guest, three times. Meanwhile the host i
 
 Whatever is on air is the host's capture, so clips, key moments, the feed's writing and the card photo come from it with no further change. Transcription follows the same path as for a tab or a file, including a guest's camera: the device's recogniser, and OpenAI where the host has it on, under the host's grant and the room's allowance. The hosted recogniser now accepts a guest's source while the host has it on air (`hostedSoundSource`), and `AGENTS.md` says so. The host's own camera is still not transcribed (7 December decision, unchanged). A guest's source that is not on air is never read.
 
-The privacy disclosure and both transcription notes say this.
+The guest browser identifies a display capture as a browser tab before it offers it. Hosted transcription requires that identification for guest display captures. Screen, window and unidentified display audio stay out of OpenAI. The privacy disclosure and both transcription notes describe the eligible sources.
 
 ## Limits and what is not done
 

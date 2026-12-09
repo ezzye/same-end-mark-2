@@ -3061,9 +3061,12 @@ function showHostedTranscriptionChoice(){
 }
 // The sound the hosted recogniser may be given: a confirmed browser tab, or a video file the host is playing to the
 // room as a stand-in for a live programme (owner decision, 7 December 2026; ADR-134), or a guest's source while the
-// host has it on air, which the guest agreed to by asking (owner decision, 8 December 2026; ADR-137). Never the
-// host's own camera, a screen or a window.
-function hostedSoundSource(capture:MediaStream){return hostMonitorSupported(capture)||(captureChoice==='file'&&fileShare.shares(capture))||(captureChoice==='guest'&&!!guestOnAir&&capture===guestCaptureStream)}
+// host has an eligible source on air, which the guest agreed to by asking (ADR-137).
+// Hosted transcription excludes screen and window sound from either browser and sound from the host's camera.
+function hostedSoundSource(capture:MediaStream){
+ if(captureChoice==='guest')return !!guestOnAir&&capture===guestCaptureStream&&desk.allowsHostedTranscription(guestOnAir.peer);
+ return hostMonitorSupported(capture)||(captureChoice==='file'&&fileShare.shares(capture));
+}
 function hostedTranscriptionFor(source:TranscriptSource){
  const endpoint=hostedTranscriptionEndpoint(), capture=hostMonitorStream;
  if(!endpoint||role!=='host'||leaving||!hostedSpeechPreferred||!roomId||!token||!sourceKey||
@@ -4733,6 +4736,12 @@ function stopPublishing():Promise<void>{
 }
 async function leave(preserveFeed=false,deleteDisk=false,keepStory=false,viewerAlreadySuspended=false,closeForSwitch=false){
  cancelSourceSwitch();
+ // Rebuilding the room closes the desk peer link. A guest capture cannot be restarted from its old clones.
+ if(captureChoice==='guest'&&moments.active){
+  if(preserveFeed&&keepStory)idleHostOwner=storyOwner;
+  keepStory=false;
+  stopSharing();
+ }
  if(!preserveFeed)guestPictureIntent=undefined;
  clipPictureRate.reset();
  $('room-live-waiting').hidden=true;edgeCapture.attach(undefined);if(!keepStory)edgeCapture.finish();edgeRoom?.close();edgeRoom=undefined;edgePlayer=undefined;edgeAudible=false;setPictureDeliveryPriority();

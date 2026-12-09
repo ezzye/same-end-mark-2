@@ -101,7 +101,7 @@ test('the page allows the camera for the site itself and never transcribes a cam
   assert.match(app,/if\(source&&captureChoice!=='camera'&&transcriptEnabled\(\)&&!transcriptStarting&&!transcriptActive&&hostedTranscriptionFor\(source\)\)/);
   // The hosted recogniser accepts a confirmed browser tab or the video file being played, neither of which the
   // host's own camera can be, or a guest's source while the host has it on air (owner decision, 8 December 2026; ADR-137).
-  assert.match(app,/function hostedSoundSource\(capture:MediaStream\)\{return hostMonitorSupported\(capture\)\|\|\(captureChoice==='file'&&fileShare\.shares\(capture\)\)\|\|\(captureChoice==='guest'&&!!guestOnAir&&capture===guestCaptureStream\)\}/);
+  assert.match(app,/if\(captureChoice==='guest'\)return !!guestOnAir&&capture===guestCaptureStream&&desk\.allowsHostedTranscription\(guestOnAir\.peer\)/);
   assert.equal((app.match(/!hostedSoundSource\(capture\)/g)??[]).length,2,'checked when transcription starts and again before every piece of sound is sent');
   assert.doesNotMatch(app,/captureChoice==='camera'&&fileShare|hostedSoundSource\([^)]*\)\|\|captureChoice==='camera'/);
   assert.match(app,/screenReadingTrack=cameraLike\(\)\?undefined:stream\.getVideoTracks\(\)\[0\]/);

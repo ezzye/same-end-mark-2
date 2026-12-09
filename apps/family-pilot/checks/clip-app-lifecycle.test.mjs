@@ -67,6 +67,15 @@ test('starting a room stream with a guest camera keeps the guest on air during t
   f.elements('moments-stop-global').onclick();
   assert.deepEqual(transitions,['guest',null]);
   assert.equal(track.readyState,'live');
+
+  await tick();
+  f.api.testGuestCapture(new MediaStream([track]),peer=>transitions.push(peer??null));
+  await tick();
+  assert.equal(f.api.moments.active,true);
+  await f.api.leave(true,false,true);
+  assert.equal(f.api.moments.active,false,'reconnecting closes the desk link and cannot retain the guest capture');
+  assert.deepEqual(transitions,['guest',null,'guest',null]);
+  assert.equal(track.readyState,'live');
  }finally{globalThis.MediaStream=previousMediaStream}
 });
 test('Start sharing becomes available on the room update after encoder teardown',async()=>{
