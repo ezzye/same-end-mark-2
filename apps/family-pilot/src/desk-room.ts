@@ -244,8 +244,26 @@ export function createDeskRoom(deps: DeskDeps) {
     if (had) try { deps.stream?.(peer, null); } catch { /* The page is an observer. */ }
     if (wasOnAir && lost) try { deps.lost?.(peer); } catch { /* The page is an observer. */ }
   }
-  async function answer(peer: string, request: Held, id: string, sdp: string) {
+  function tellAirAndCue(peer: string, request: Held) {
+    tell(peer, request, {op: 'air', on: request.onAir});
+    tell(peer, request, {op: 'cue', send: request.cued || request.onAir});
+  }
+  function retireHostLink(peer: string, request: Held) {
     closeLinkOf(request);
+    const had = request.stream, wasOnAir = request.onAir;
+    request.stream = undefined;
+    request.onAir = false;
+    if (wasOnAir) {
+      // Tell the guest before repainting the desk. A source switch can defer that repaint.
+      tellAirAndCue(peer, request);
+      try { deps.lost?.(peer); } catch { /* The page is an observer. */ }
+    }
+    if (had) try { deps.stream?.(peer, null); } catch { /* The page is an observer. */ }
+  }
+  async function answer(peer: string, request: Held, id: string, sdp: string) {
+    // The guest can notice a failure and retry before the host's original link reports it.
+    retireHostLink(peer, request);
+    if (held.get(peer) !== request) return;
     let pc: Connection;
     try { pc = connection({iceServers: deps.iceServers(), bundlePolicy: 'max-bundle'}); } catch { return; }
     const made: Link = {pc, id, connected: false, stop: () => {}};
@@ -258,10 +276,7 @@ export function createDeskRoom(deps: DeskDeps) {
         made.connected = false;
         if (s !== 'disconnected') {
           // The guest tries again; until then there is no picture, and a source on air has gone.
-          closeLinkOf(request);
-          const had = request.stream; request.stream = undefined;
-          if (had) try { deps.stream?.(peer, null); } catch { /* The page is an observer. */ }
-          if (request.onAir) { request.onAir = false; try { deps.lost?.(peer); } catch { /* The page is an observer. */ } }
+          retireHostLink(peer, request);
         }
         changed();
       }
@@ -284,8 +299,10 @@ export function createDeskRoom(deps: DeskDeps) {
       await pc.setLocalDescription(await pc.createAnswer());
       const local = await gathered(pc, current);
       if (!current()) return;
+      // A failed media link can coincide with a chat interruption. Reassert the host's state on the new link.
+      tellAirAndCue(peer, request);
       if (!local || !sendDescription(peer, request.session, id, 'answer', local, current)) throw Error('No description');
-    } catch { if (current()) { closeLinkOf(request); changed(); } }
+    } catch { if (current()) { retireHostLink(peer, request); changed(); } }
   }
   const tell = (peer: string, request: Held, message: Record<string, unknown>) => post(peer, {...message, from: session, to: request.session}, () => held.get(peer) === request);
 

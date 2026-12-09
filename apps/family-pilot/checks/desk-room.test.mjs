@@ -235,24 +235,35 @@ test('when the guest leaves the host forgets them; when the host leaves the gues
  assert.equal(kofi.guest().problem,'The host is not connected just now. Try again in a moment.');
 });
 
-test('a link that fails is tried again by the guest, and a source on air is reported gone meanwhile',async()=>{
- const timers=[];
- const net=network(),people=new Map();let sessions=0;
- const make=name=>{const log={lost:[]};people.set(name,{log,desk:createDeskRoom({selfId:()=>name,isHost:()=>name==='host',host:()=>name==='host'?undefined:'host',peers:()=>[...people.keys()].filter(o=>o!==name),
-  send:(peer,raw)=>{queueMicrotask(()=>people.get(peer).desk.receive(name,raw));return true},iceServers:()=>[],changed:()=>{},lost:peer=>log.lost.push(peer),connection:net.connection,
-  session:()=>'session'+String(++sessions).padStart(4,'0'),setTimer:(task,ms)=>{const t={task,ms};timers.push(t);return t},clearTimer:t=>{const i=timers.indexOf(t);if(i>=0)timers.splice(i,1)}})})};
- make('host');make('ama');
- const host=people.get('host').desk,ama=people.get('ama').desk;
- await ama.ask('camera',async()=>camera());await settle();host.accept('ama');await settle();host.air('ama');await settle();
- const [guestPc,hostPc]=[...net.pcs];
- hostPc.drop();guestPc.drop();await settle();
- assert.deepEqual(people.get('host').log.lost,['ama']);
- assert.equal(states(host),'ama:camera:ready','still on the desk, with no picture and not on air');
- assert.equal(ama.guest().connected,false);assert.notEqual(ama.guest().phase,'idle');
- const retry=timers.find(t=>t.ms===2500);assert(retry,'the guest waits, then offers again');
- timers.splice(timers.indexOf(retry),1);retry.task();await settle();
- assert.equal(states(host),'ama:camera:ready:connected');assert.equal(ama.guest().connected,true);
-});
+for (const failure of ['host first', 'guest first', 'with chat interrupted']) {
+ test(`a failed on-air link returns the guest to the desk and can reconnect (${failure})`,async()=>{
+  const timers=[];
+  const net=network(),people=new Map();let sessions=0,hostChatReady=true;
+  const make=name=>{const log={lost:[],air:[]};people.set(name,{log,desk:createDeskRoom({selfId:()=>name,isHost:()=>name==='host',host:()=>name==='host'?undefined:'host',
+   peers:()=>name==='host'&&!hostChatReady?[]:[...people.keys()].filter(o=>o!==name),
+   send:(peer,raw)=>{queueMicrotask(()=>people.get(peer).desk.receive(name,raw));return true},iceServers:()=>[],changed:()=>{},
+   lost:peer=>log.lost.push([peer,people.get(name).desk.streamOf(peer),states(people.get(name).desk)]),air:on=>log.air.push(on),connection:net.connection,
+   session:()=>'session'+String(++sessions).padStart(4,'0'),setTimer:(task,ms)=>{const t={task,ms};timers.push(t);return t},clearTimer:t=>{const i=timers.indexOf(t);if(i>=0)timers.splice(i,1)}})})};
+  make('host');make('ama');
+  const host=people.get('host').desk,ama=people.get('ama').desk,offered=camera();
+  await ama.ask('camera',async()=>offered);await settle();host.accept('ama');await settle();host.air('ama');await settle();
+  assert.equal(ama.guest().phase,'air');
+  const [guestPc,hostPc]=[...net.pcs];
+  if(failure==='with chat interrupted')hostChatReady=false;
+  if(failure!=='guest first')hostPc.drop();
+  guestPc.drop();await settle();
+  assert.equal(ama.guest().connected,false);
+  if(failure==='host first')assert.equal(ama.guest().phase,'desk','the guest comes off air without waiting for a reconnect');
+  hostChatReady=true;
+  const retry=timers.find(t=>t.ms===2500);assert(retry,'the guest waits, then offers again');
+  timers.splice(timers.indexOf(retry),1);retry.task();await settle();
+  assert.deepEqual(people.get('host').log.lost,[['ama',undefined,'ama:camera:ready']],'the old stream is retired before listeners redraw or stop capture');
+  assert.deepEqual(people.get('ama').log.air,[true,false]);
+  assert.equal(states(host),'ama:camera:ready:connected');assert.equal(ama.guest().connected,true);
+  assert.equal(ama.guest().phase,'desk');
+  assert(offered.getTracks().every(track=>!track.enabled),'an off-air guest without a cue stops sending');
+ });
+}
 
 test('a phone flips its camera without asking again',async()=>{
  const r=room(),host=r.desk('host'),ama=r.desk('ama'),back=camera(),front=camera();
