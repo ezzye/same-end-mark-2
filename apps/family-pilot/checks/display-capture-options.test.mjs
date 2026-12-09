@@ -213,6 +213,7 @@ test('every actual app capture call uses the shared options with its original fr
  // Both host entry paths use the same timed picker.
  assert.match(source,/choose:selectMomentsCapture/);
  assert.match(source,/selected\s*\?\?\s*await chooseTimedMomentsCapture\(\)/);
- assert.equal(calls.length,2);
- assert.deepEqual(calls.map(c=>c.arguments.map(a=>a.getText(file)).join(',')),['displayCaptureOptions(15)','displayCaptureOptions(30)']);
+ // The third is a guest offering a tab to the host (ADR-137), at the room's frame rate.
+ assert.equal(calls.length,3);
+ assert.deepEqual(calls.map(c=>c.arguments.map(a=>a.getText(file)).join(',')).sort(),['displayCaptureOptions(15)','displayCaptureOptions(15)','displayCaptureOptions(30)']);
 });

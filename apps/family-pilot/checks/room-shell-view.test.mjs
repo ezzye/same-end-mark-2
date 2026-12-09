@@ -214,3 +214,66 @@ test('room presence renders a singular membership count, zero links, and an unav
   assert.equal(get('room-people').textContent,'Room count unavailable');
   assert.equal(get('room-peer-connections').textContent,'2 peer connections from this device');
 });
+
+test('with the desk, tiles in the bar take the place of Change and the menu while something is shared (ADR-136)', () => {
+  const {view, get, hidden} = fixture();
+  view.enter('host', true);
+  const camera = {tab:true, camera:true, file:true, current:'camera', selected:'camera', flip:true};
+  view.hostCapture({host:true, active:false, picker:false, unavailable:false, source:camera, desk:true});
+  assert.equal(hidden('host-desk'), true, 'no desk until something is shared');
+  assert.equal(get('source-controls').hidden, false, 'the menu and its button start a share as before');
+  assert.equal(get('moments-start').hidden, false);
+
+  view.hostCapture({host:true, active:true, picker:false, unavailable:true, source:camera, desk:true});
+  assert.equal(hidden('host-desk'), false);
+  assert.equal(get('capture-change').hidden, true, 'no Change: every source is already a tile');
+  assert.equal(hidden('capture-change-slot'), true);
+  assert.equal(get('source-controls').hidden, true);
+  assert.equal(get('source-controls').parentElement, get('source-controls-home'), 'the menu stays where it starts a share');
+  assert.equal(get('camera-flip').hidden, false, 'a phone keeps its one-press flip');
+  view.toggleChange();
+  view.hostCapture({host:true, active:true, picker:false, unavailable:true, source:camera, desk:true});
+  assert.equal(hidden('capture-change-slot'), true, 'the slot never opens beside the desk');
+
+  view.hostCapture({host:true, active:true, picker:true, unavailable:true, source:camera, desk:true});
+  assert.equal(hidden('host-desk'), true, 'not while the browser is asking what to share');
+
+  // Between the old share stopping and the new one starting, the desk stays so the row does not jump.
+  view.hostCapture({host:true, active:false, picker:false, unavailable:true, source:{...camera, switching:true}, desk:true});
+  assert.equal(hidden('host-desk'), false);
+  assert.equal(hidden('story-capture-bar'), false);
+  assert.equal(get('source-controls').hidden, true);
+
+  view.hostCapture({host:true, active:false, picker:false, unavailable:false, source:camera, desk:true});
+  assert.equal(hidden('host-desk'), true);
+  assert.equal(get('source-controls').hidden, false, 'back to the menu once sharing stops');
+});
+
+test('a guest waiting on the desk shows the bar even when the host shares nothing, and it is not red (ADR-137)', () => {
+  const {view, get, hidden} = fixture();
+  view.enter('host', true);
+  const laptop = {tab:true, camera:true, file:true, current:'display', selected:'display'};
+  view.hostCapture({host:true, active:false, picker:false, unavailable:false, source:laptop, desk:true, guests:0});
+  assert.equal(hidden('story-capture-bar'), true);
+
+  view.hostCapture({host:true, active:false, picker:false, unavailable:false, source:laptop, desk:true, guests:1});
+  assert.equal(hidden('story-capture-bar'), false);
+  assert.equal(get('capture-bar-label').textContent, 'Nothing on air');
+  assert.equal(get('story-capture-bar').classList.contains('desk-waiting'), true);
+  assert.equal(hidden('host-desk'), false);
+  assert.equal(get('moments-stop-global').hidden, true, 'nothing to stop');
+  assert.equal(get('source-controls').hidden, false, 'the host can still start a share of their own');
+  assert.equal(get('moments-start').hidden, false);
+
+  view.hostCapture({host:true, active:true, picker:false, unavailable:true, source:{...laptop, current:'guest'}, desk:true, guests:1});
+  assert.equal(get('capture-bar-label').textContent, 'A guest is on air');
+  assert.equal(get('story-capture-bar').classList.contains('desk-waiting'), false);
+  assert.equal(get('moments-stop-global').hidden, false);
+  assert.equal(get('camera-flip').hidden, true, 'the host cannot flip a guest’s camera');
+
+  // A viewer never sees the bar, whatever the count says, and without the desk the count changes nothing.
+  view.hostCapture({host:false, active:false, picker:false, unavailable:false, source:laptop, desk:true, guests:2});
+  assert.equal(hidden('story-capture-bar'), true);
+  view.hostCapture({host:true, active:false, picker:false, unavailable:false, source:laptop, guests:2});
+  assert.equal(hidden('story-capture-bar'), true);
+});

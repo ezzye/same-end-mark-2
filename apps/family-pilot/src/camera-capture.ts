@@ -2,7 +2,8 @@
 // the microphone's sound, in place of a tab. The picture and sound then travel exactly as a shared tab's do.
 // Whether a device may share is decided by what its browser can do, never by what kind of device it is.
 
-export type CaptureKind = 'display' | 'camera' | 'file';
+// 'guest' is a source another person in the room is sending to the host, who shares it as their own (ADR-137).
+export type CaptureKind = 'display' | 'camera' | 'file' | 'guest';
 export type CameraChoice = {deviceId?: string; facing?: 'environment' | 'user'};
 export type CameraOption = {value: string; label: string};
 
@@ -107,7 +108,7 @@ export function sourceStart(selected: CaptureKind): string {
   return selected === 'camera' ? 'Start with a camera' : selected === 'file' ? 'Start with a video file' : 'Start with a tab';
 }
 
-export const sourceName = (kind: CaptureKind) => kind === 'camera' ? 'Camera' : kind === 'file' ? 'Video file' : 'Tab or screen';
+export const sourceName = (kind: CaptureKind) => kind === 'camera' ? 'Camera' : kind === 'file' ? 'Video file' : kind === 'guest' ? 'Guest' : 'Tab or screen';
 
 /** The camera after this one: back and front swap on a phone; otherwise the next camera the browser names. */
 export function nextCamera(values: readonly string[], selection: string, settings?: MediaTrackSettings): string | undefined {
@@ -125,7 +126,18 @@ export function nextCamera(values: readonly string[], selection: string, setting
 
 /** The few words on the page that differ between a shared tab, a shared camera and a video file. */
 export function captureWords(kind: CaptureKind) {
-  return kind === 'file' ? {
+  return kind === 'guest' ? {
+    choosing: 'Putting a guest on air.',
+    asking: 'Putting a guest on air.',
+    picking: 'Putting a guest on air',
+    sharing: 'A guest is on air',
+    ended: 'The guest’s source ended. Choose what to share next.',
+    endedBar: 'The guest’s source ended. Your room is still open.',
+    reselect: 'Share again',
+    stopped: 'The guest is off air.',
+    soundless: 'The guest’s source has no sound.',
+    unavailable: 'That guest’s picture has not arrived yet. Try again in a moment.',
+  } : kind === 'file' ? {
     choosing: 'Choose a video file. It plays to the room until it ends or you stop.',
     asking: 'Choose a video file to play to the room.',
     picking: 'Choose a video file',

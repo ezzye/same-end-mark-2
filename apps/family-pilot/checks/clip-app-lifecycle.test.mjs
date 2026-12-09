@@ -40,6 +40,88 @@ test('Stop sharing cancels the pending picker and releases late tracks',async()=
  assert.equal(f.options,undefined);
  assert.equal(f.api.moments.active,false);
 });
+test('starting a room stream with a guest camera keeps the guest on air during the desk redraw',async()=>{
+ const f=await fixture();
+ const previousMediaStream=globalThis.MediaStream;
+ globalThis.MediaStream=class {
+  constructor(tracks){this.tracks=tracks}
+  clone(){return new MediaStream(this.tracks.map(track=>track.clone()))}
+  getTracks(){return this.tracks}
+  getVideoTracks(){return this.tracks.filter(track=>track.kind==='video')}
+  getAudioTracks(){return this.tracks.filter(track=>track.kind==='audio')}
+ };
+ class CameraTrack extends EventTarget {
+  kind='video';
+  readyState='live';
+  stop(){this.readyState='ended'}
+  clone(){return new CameraTrack()}
+ }
+ try{
+  const track=new CameraTrack();
+  const transitions=[];
+  f.api.openCaptureRoom();
+  f.api.testGuestCapture(new MediaStream([track]),peer=>transitions.push(peer??null));
+  await tick();
+  assert.deepEqual(transitions,['guest']);
+  assert.equal(f.api.moments.active,true);
+  f.elements('moments-stop-global').onclick();
+  assert.deepEqual(transitions,['guest',null]);
+  assert.equal(track.readyState,'live');
+
+  await tick();
+  f.api.testGuestCapture(new MediaStream([track]),peer=>transitions.push(peer??null));
+  await tick();
+  assert.equal(f.api.moments.active,true);
+  await f.api.leave(true,false,true);
+  assert.equal(f.api.moments.active,false,'reconnecting closes the desk link and cannot retain the guest capture');
+  assert.deepEqual(transitions,['guest',null,'guest',null]);
+  assert.equal(track.readyState,'live');
+ }finally{globalThis.MediaStream=previousMediaStream}
+});
+test('closing an on-air guest preview clears the cue so it cannot stay open after the guest goes off air',async()=>{
+ const f=await fixture();
+ const cued=f.api.testOnAirPreview();
+ f.elements('desk-next-close').onclick();
+ assert.equal(cued(),undefined);
+});
+test('guest camera keeps Talk silent until it goes off air, including an open microphone prompt',async()=>{
+ const f=await fixture(),talk=f.elements('voice-talk'),prompt=defer();
+ const audio=()=>Object.assign(new EventTarget(),{kind:'audio',readyState:'live',stop(){this.readyState='ended'}});
+ const media=track=>({getTracks:()=>[track],getAudioTracks:()=>[track]});
+ const late=audio(),tracks=[];
+ let microphoneRequests=0;
+ navigator.mediaDevices.getUserMedia=()=>{
+  if(++microphoneRequests===1)return prompt.promise;
+  const track=audio();tracks.push(track);return Promise.resolve(media(track));
+ };
+ f.api.testVoiceAvailable();
+ talk.onclick();
+ assert.equal(f.api.testVoiceState().phase,'asking');
+ f.api.testGuestAir(true);
+ prompt.resolve(media(late));
+ await tick();
+ assert.equal(late.readyState,'ended');
+ assert.equal(f.api.testVoiceState().phase,'off');
+ assert.equal(talk.disabled,true);
+ talk.onclick();
+ assert.equal(microphoneRequests,1);
+ f.api.testGuestAir(false);
+ assert.equal(talk.disabled,false);
+ talk.onclick();
+ await tick();
+ assert.equal(f.api.testVoiceState().muted,false);
+ f.api.testGuestAir(true);
+ assert.equal(tracks[0].readyState,'ended');
+ assert.equal(f.api.testVoiceState().muted,true);
+ assert.equal(talk.disabled,true);
+ talk.onclick();
+ assert.equal(microphoneRequests,2);
+ f.api.testGuestAir(false);
+ await tick();
+ assert.equal(talk.disabled,false);
+ assert.equal(f.api.testVoiceState().muted,false);
+ assert.equal(microphoneRequests,3);
+});
 test('Start sharing becomes available on the room update after encoder teardown',async()=>{
  const setInterval=globalThis.setInterval;
  let refreshRoom,f;
