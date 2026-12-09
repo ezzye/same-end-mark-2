@@ -1,3 +1,4 @@
+import {sameContinuityHead} from './saved-clip-continuity';
 import {createFeedDisplay,createHeldRows,savedCovers,type PageNews} from './feed-display';
 import {openPruningJournal} from './kept-page-pruning';
 import {currentPageConnection,onPageConnection,rememberOwnerPageManifest,keeperShell,type PageConnection} from './persistent-page-entry';
@@ -67,6 +68,30 @@ export function mountKeptPage(o:Options){
   let sessionId='',lastCapture='';
   const retainedChat=createKeptPageChat({read:entry=>link?.readPost(entry.id,false)??Promise.resolve(null),changed:()=>o.render()});
   let lastGuestCopyRoom='';
+  let preparedHead:{page:PageConnection;hash:string;revision:number;until:number;storage:boolean}|undefined;
+  const online=()=>globalThis.navigator?.onLine!==false;
+  async function prepareContinuity(next:PageConnection,signal:AbortSignal){
+    preparedHead=undefined;
+    const old=ctx,shown=manifest,candidate=view?.continuityCandidate(),storage=o.storage();
+    if(!old||old.privateKey||next.privateKey||old.roomId!==next.roomId||old.sourceKey!==next.sourceKey||old.viewerToken!==next.viewerToken||!shown||!candidate||!link?.currentDisplay()||!online())return;
+    const deny=(kind:'waiting'|'gone')=>{if(ctx===old&&currentPageConnection()===old&&manifest===shown){preparedHead=undefined;view?.cancelContinuity();learn({kind});}};
+    const timeout=new AbortController(),timer=setTimeout(()=>timeout.abort(),2500);
+    const abort=()=>timeout.abort();signal.addEventListener('abort',abort,{once:true});
+    try{
+      const head=await readPageHead(old.roomId,{controlOrigin:o.controlOrigin,signal:timeout.signal});
+      if(signal.aborted||ctx!==old||currentPageConnection()!==old||manifest!==shown)return;
+      if(!head){deny('gone');return;}
+      if(!sameContinuityHead(old,next,shown,head)||!display.accepts(head)){deny('waiting');return;}
+      if(!link?.currentDisplay()||o.storage()!==storage||!online()||!shown.entries.some(entry=>matches(entry,candidate.entry))||hiddenHere(candidate.entry.id))return;
+      const provedAt=Date.now();
+      // Called synchronously only after the replacement welcome authenticates.
+      return ()=>{
+        if(Date.now()-provedAt>=2000||signal.aborted||ctx!==old||currentPageConnection()!==old||manifest!==shown||!link?.currentDisplay()||o.storage()!==storage||!online()||hiddenHere(candidate.entry.id))return;
+        if(view?.allowContinuity(candidate,provedAt+2000))preparedHead={page:next,hash:head.hash,revision:head.revision,until:provedAt+2000,storage};
+      };
+    }catch(error){if(!signal.aborted)deny([401,403,404,410].includes((error as {status?:number})?.status??0)?'gone':'waiting');}
+    finally{clearTimeout(timer);signal.removeEventListener('abort',abort);}
+  }
   const purging=new Map<string,Promise<void>>();
   function stop(keepScreen=false){
     globalThis.document?.defaultView?.removeEventListener('beforeunload',warnPending);
@@ -197,6 +222,11 @@ export function mountKeptPage(o:Options){
     const privateKey=page.privateKey;
     const head=async()=>{
       const next=await readPageHead(page.roomId,{controlOrigin:o.controlOrigin,signal});
+      const proof=preparedHead;
+      if(proof?.page===page){
+        preparedHead=undefined;
+        if(!next||next.roomId!==page.roomId||next.sourceKey!==page.sourceKey||next.hash!==proof.hash||next.revision!==proof.revision||proof.until<=Date.now()||proof.storage!==o.storage()||!online())view?.cancelContinuity();
+      }
       return next&&active()&&display.accepts(next)?next:null;
     };
     const publish=(m:PageManifest)=>publishPageHead(m,{controlOrigin:o.controlOrigin,signal});
@@ -332,7 +362,7 @@ export function mountKeptPage(o:Options){
       keepEntry:ownChoices&&persist?entry=>localKeep.kept(room,entry.id):undefined,
       skipEntry:ownChoices?entry=>localKeep.hidden(room,entry.id):undefined,
       changed:m=>{if(m&&active()){visible(m);retainedChat.available();if(ownChoices)void storage().catch(report);}},
-      unavailable:kind=>{if(active()&&!isOwner)learn({kind});},
+      unavailable:kind=>{if(active()&&!isOwner){preparedHead=undefined;view?.cancelContinuity();learn({kind});}},
       availabilityChanged:()=>{if(active())view?.availability();}});
     contributions=createPageContributions({roomId:page.roomId,engine,live:active,owner:()=>isOwner&&!!writer,ownerPeer:o.ownerPeer,send:o.send,asked:o.asked,answered:o.answered,add:post});
     o.composerChanged();
@@ -449,6 +479,7 @@ export function mountKeptPage(o:Options){
     attachmentScope:()=>contributions&&ctx&&o.valid()?ctx:undefined,
     accepts:()=>!!ctx&&!!contributions&&o.valid()&&(!!writer||!!o.ownerPeer()),
     decide:(key:string,add:boolean)=>contributions?.decide(key,add)??Promise.resolve(false),layout:refreshLiveNodes,stop,keepOnScreen,pendingText,flushPending,
+    prepareContinuity,
     videoState:(id:string)=>view?.videoState(id),playVideo:(id:string)=>view?.playVideo(id)??false,
     legacyCurrent:(id:string)=>!hiddenHere(id)&&(display.newChat(id)||!!ctx?.privateKey&&!!journal&&!journal.has(id)||
       link?.currentDisplay()===true&&display.includes(id)),

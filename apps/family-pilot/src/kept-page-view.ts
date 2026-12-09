@@ -41,6 +41,9 @@ export function createPageView(o:Options) {
  const suppressedStories=new Map<string,string>();
  // The viewer's choice owns the row, including the wait for its verified bytes.
  let selection:PlaybackRequest|undefined;
+ let continuity:PlaybackRequest|undefined,continuityUntil=0,continuityTimer:ReturnType<typeof setTimeout>|undefined;
+ const cancelContinuity=()=>{continuity=undefined;continuityUntil=0;clearTimeout(continuityTimer);continuityTimer=undefined;};
+ const continuing=()=>!!continuity&&continuity===selection&&Date.now()<continuityUntil&&globalThis.navigator?.onLine!==false&&!!continuity.player&&!continuity.player.paused;
  const clipLinks=new Map<string,HTMLButtonElement>();
  let replacementTimer:ReturnType<typeof setTimeout>|undefined;
  const cards=new Map<string,Card>(), cached=new Map<string,PageStory>(), tools=new Map<string,HTMLElement>();
@@ -112,6 +115,7 @@ export function createPageView(o:Options) {
  function storage(bytes:number,capacity:number){usage.textContent=`${(bytes/1e6).toFixed(1)} MB used of a ${+(capacity/1e9).toFixed(3)} GB limit.`;if(document.activeElement!==input)input.value=String(capacity/1e9);}
  function releasePlayback(){
    if(!selection)return;
+   cancelContinuity();
    const {card,player,abort}=selection;
    selection=undefined;
    abort.abort();
@@ -271,10 +275,15 @@ export function createPageView(o:Options) {
    if(!displayCurrent()){
      if(selection?.player){
        const player=selection.player;
-       selection.resumeWhenVerified ||= !player.paused;
-       player.inert=true;
-       player.pause();
-       if(playing===player){playing=null;o.sound(null);}
+       if(continuing()){
+         // Only this already-playing verified blob may finish the handover.
+         // Other reads, sharing and new play remain fenced by displayCurrent().
+         selection.resumeWhenVerified=false;
+       }else{
+         cancelContinuity();selection.resumeWhenVerified ||= !player.paused;
+         player.inert=true;player.pause();
+         if(playing===player){playing=null;o.sound(null);}
+       }
      }else releasePlayback();
      sharing.close();
    }else if(selection){
@@ -337,6 +346,7 @@ export function createPageView(o:Options) {
        playing=player;o.sound(player);player.muted=o.muted();
      });
      player.addEventListener('pause',()=>{
+       if(continuity===request)cancelContinuity();
        if(playing===player){playing=null;o.sound(null);}
      });
      player.addEventListener('ended',()=>{if(current())pause();});
@@ -525,6 +535,18 @@ export function createPageView(o:Options) {
    if(generation===version)preserveReading(arrange);
  }
  return {update,availability,authorityChanged,say,storage,pause,syncSound,pictureShare,
+   continuityCandidate(){
+     const request=selection,player=request?.player,entry=request?.card.entry;
+     if(!request||!player||!entry||request.card.story.mime!=='video/mp4'||!request.card.url||player.paused||!currentEntry(entry))return undefined;
+     return {entry,request};
+   },
+   allowContinuity(candidate:{entry:PageEntry;request:PlaybackRequest},until:number){
+     if(selection!==candidate.request||!candidate.request.player||candidate.request.player.paused||!currentEntry(candidate.entry))return false;
+     if(until<=Date.now())return false;
+     cancelContinuity();continuity=candidate.request;continuityUntil=until;
+     continuityTimer=setTimeout(()=>{cancelContinuity();authorityChanged();},Math.max(0,until-Date.now()));return true;
+   },
+   cancelContinuity(){cancelContinuity();authorityChanged();},
    /** This person kept, removed or restored something on their own device. */
    localChanged(){localStale=true;return update(page);},
    videoState(id:string){const card=savedVideo(id);return card?{local:allHeld(card),available:o.reachable()}:undefined;},
