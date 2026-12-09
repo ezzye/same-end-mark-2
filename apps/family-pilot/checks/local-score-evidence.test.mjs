@@ -18,3 +18,12 @@ test('foreign, revised, forged or old-room evidence never inherits timing',()=>{
 test('registry bounds retention and demands every cited member',()=>{
  const r=createLocalScoreEvidence();r.begin(scope);for(let n=0;n<201;n++)assert(r.record(scope,{...entry,id:String(n)}));assert.equal(r.positions(scope,[{...entry,id:'0'}]),undefined);assert(r.positions(scope,[{...entry,id:'200'}]));assert.equal(r.positions(scope,[{...entry,id:'200'},entry]),undefined);
 });
+
+test('a programme declaration clears earlier evidence while the current capture can still record',()=>{
+ const r=createLocalScoreEvidence();r.begin(scope);
+ assert(r.record(scope,entry));r.clearIntervals();
+ assert.equal(r.positions(scope,[entry]),undefined);
+ const next={...entry,id:'after-declaration'};
+ assert(r.record(scope,next));assert(r.positions(scope,[next]));
+ r.clear();assert.equal(r.record(scope,next),false);
+});

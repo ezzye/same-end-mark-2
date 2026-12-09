@@ -3,6 +3,7 @@ import {listingDate} from '../programme-listing-lookup.mjs';
 import {programmeNamesReference,validateProgrammeReference} from '../programme-reference.mjs';
 
 import {programmeSpeechHints} from './programme-speech-hints';
+import {createFootballSpeech} from './football-speech';
 
 export type ProgrammeReference = {
   title:string; kind:'football'|'programme'; teams:string[]; people:string[];
@@ -127,6 +128,8 @@ export function createProgrammeListingController(options:Options) {
   let key='', selected:Selection|null=null;
   let request:AbortController|undefined, timer:ReturnType<typeof setTimeout>|undefined;
   let names:readonly string[]=[];
+  // Until the host names the programme, its own commentary can show that it is football.
+  const speech=createFootballSpeech();
   function savedRecord(){
     try{
       const raw=options.storage?.getItem(storageSlot);
@@ -143,7 +146,7 @@ export function createProgrammeListingController(options:Options) {
     if(savedRecord()?.key?.startsWith(prefix)){
       try{options.storage?.removeItem(storageSlot)}catch{}
     }
-    if(key.startsWith(prefix)){cancel();key='';selected=null;names=[];}
+    if(key.startsWith(prefix)){cancel();key='';selected=null;names=[];speech.reset();}
   }
   function cancel(){
     request?.abort();request=undefined;
@@ -153,7 +156,7 @@ export function createProgrammeListingController(options:Options) {
     const scope=options.scope();
     const identity=scope&&scope.expiresAt>Date.now()?scope.roomId+':'+scope.sourceKey:'';
     if(identity===key)return;
-    cancel();key=identity;selected=null;names=[];
+    cancel();key=identity;selected=null;names=[];speech.reset();
     const saved=savedRecord();
     if(key){
       selected=saved?.key===key?checkedSelection(saved.selection):previousSelection(options.storage,key);
@@ -204,6 +207,12 @@ export function createProgrammeListingController(options:Options) {
     options.onChange();
     if(selected)void enrich(selected);
   }
+  /** Programme speech heard on the host's device. Answers true when it has just shown the programme to be football. */
+  function hear(text:string,atMs:number){
+    sync();
+    return !!key&&!selected&&speech.observe(text,atMs);
+  }
+  const heardFootball=()=>!selected&&speech.concluded();
   function active():ProgrammeReference|null {
     sync();if(!selected)return null;
     const {reference}=selected.context;
@@ -222,5 +231,5 @@ export function createProgrammeListingController(options:Options) {
   function editorReference():ProgrammeReference|null {
     return active()?.kind==='programme'?dramaReference():active();
   }
-  return {observe,active,forget,dramaReference,editorReference,enriched(){sync();return !!selected?.listing},profile(){sync();return selected?.context.profile??'general'},speechHints(){sync();return names}};
+  return {observe,active,forget,dramaReference,editorReference,enriched(){sync();return !!selected?.listing},profile(){sync();return selected?.context.profile??(speech.concluded()?'football':'general')},hear,heardFootball(){sync();return heardFootball()},resetSpeech:speech.reset,speechHints(){sync();return names}};
 }

@@ -3002,7 +3002,7 @@ function resetListingEditor(){
  // Retire the old event queue and pending OCR before evaluating the new subject.
  setProgrammeEventSource(transcriptSource,true);
  screenReading.enable(false);
- localScoreEvidence.clear();
+ localScoreEvidence.clearIntervals();
  pendingSpeechCaptions.clear();
  clipCaptionController.resetSource();
  resetProgrammeStillContext();
@@ -3031,7 +3031,7 @@ function renderRoomProgramme(){
  const subject=programmeListing.active();
  // A series without an episode only lists the regular cast; the episode brings the guest characters (ADR-110).
  const episodeHint=subject?.peopleContext==='series cast'?' · Add the episode in chat, e.g. “'+subject.title+' S3 E9”, so names come out right.':'';
- const label=subject?'Watching '+[subject.title,subject.episode,subject.date?.length===4?subject.date:undefined,subject.competition].filter(Boolean).join(' · ')+episodeHint:'What’s on? Try “We’re watching Spain v England” in chat.';
+ const label=subject?'Watching '+[subject.title,subject.episode,subject.date?.length===4?subject.date:undefined,subject.competition].filter(Boolean).join(' · ')+episodeHint:programmeListing.heardFootball()?'Sounds like football. Say who is playing in chat, e.g. “Spain v England”, so names come out right.':'What’s on? Try “Spain v England” in chat.';
  if(field.textContent!==label)field.textContent=label;
  field.dataset.enriched=String(programmeListing.enriched());
 }
@@ -3107,7 +3107,9 @@ function prepareSourceSpeech(source?:TranscriptSource){
 function changeTranscriptSource(source?:TranscriptSource){
  programmeStillCapture.clearSpeech();
  pendingSpeechCaptions.clear();clipCaptionController.resetSource();visualReadingPolicy.reset();
+ if(source?.signal!==transcriptSource?.signal)programmeListing.resetSpeech();
  setProgrammeEventSource(source);transcriptSource=source;stopTranscript();prepareSourceSpeech(source);
+ renderRoomProgramme();
  if(source&&captureChoice==='camera')transcriptStatus('Transcription is off while a camera is shared.');
  else if(!source&&transcriptEnabled())transcriptStatus('Transcription stopped when screen sharing stopped.');
 }
@@ -3206,6 +3208,13 @@ async function startTranscript(source:TranscriptSource){
     }
     cueContinuity=cue.usable?evidence?.continuity:undefined;
     if(cue.usable){
+     // Keep the current capture, recorder and Editor history when its sport becomes known.
+     // The deciding words may themselves describe a goal.
+     if(evidence&&programmeListing.hear(s.text,source.startedAt+evidence.startMs)){
+      hostProgrammeEvents?.detector.resetFootball(true);
+      renderRoomProgramme();
+      syncScreenReading();
+     }
      programmeAudioObservation(source,{kind:'asr',...s,...(evidence?.timing==='window'?{coarse:true}:{})});
      moments.observeTranscript({id:`${generation}:${s.startMs}:${s.endMs}`,...s});
     }

@@ -1,0 +1,38 @@
+# ADR-138: A room finds out it is football without being told
+
+8 December 2026. Status: implemented in a release candidate. The played-file comparisons and Mac release qualification are pending.
+
+## What happened
+
+Aston Villa v PSG, 8 December, hosted from 19:42 to about 22:00. Villa scored at about 20:35. The room wrote "Goretzka puts Villa ahead" at 20:36 and posted a photo. It cut no video of the goal. Ten clips were cut that evening and every one is captioned "Audio suggests a possible moment": the loudness cue. None says "Possible goal detected" or that the score changed.
+
+The host's first chat line was `AVFC vsPSG`. The room reads the programme from the host's chat, and that line was not read as a match: it has no "We're watching", and no space after "vs". The room header still read "What's on? Try "We're watching Spain v England" in chat." at 23:00. With no programme the room is on the general profile, and on that profile these are all off:
+
+- the score watch (ADR-131), which found 8 of 8 score changes on the two test recordings;
+- the spoken goal cues and the fused goal;
+- the save and near-miss cues (ADR-132).
+
+What is left is the loudness cue and the Editor's own choice of a key moment, which can only cut footage still held when its post is issued (the recorder holds 90 seconds). The Editor also had no team names, and wrote "Villarreal lead PSG at the interval".
+
+## Decision
+
+1. **A line that is only a fixture names the match.** Before any programme is declared, the host's `Aston Villa v PSG`, `AVFC vs PSG` or `Champions League: Aston Villa v PSG` is a declaration. Each side must be written as a name (capitals), as before. Once a programme is known, the same words are ordinary chat and a change still needs "Correction:".
+2. **"vs" may run into the next name** when a capital follows it: `AVFC vsPSG`.
+3. **The commentary can show it is football.** While nothing is declared, the host's device counts football terms in the programme speech it already transcribes (`src/football-speech.ts`). Within five minutes: at least three separate transcription windows, at least two terms that are rare outside football (goalkeeper, offside, free kick, midfield and so on) and at least five distinct terms in all. Two windows with another sport's words (scrum, wicket, touchdown) rule it out. When it concludes, the profile becomes football through the same path as a declaration. The classifier accepts hosted transcripts timed to their audio window. Recognising the sport keeps the existing capture, the Editor history and the scoreboard evidence. The deciding words are evaluated immediately under the football profile. Clip cues keep their existing timing checks. Inferred football is reset when the capture changes. No title, team or player is invented; the header asks the host to say who is playing.
+4. **What the host declared always wins.** A declared film, drama or programme is never overridden by what is heard.
+
+## Measured
+
+| Material | Result |
+|---|---|
+| 92 halves of English commentary (SoccerNet-Echoes, Premier League 2016-17, Whisper large) | all concluded; half within 2 min 16 s, nine in ten within 4 min 47 s, slowest 12 min 4 s |
+| 6 halves with Russian commentary | none concluded |
+| 236 episodes of a sitcom, one line every 4 s | none concluded |
+| Rugby, cricket and other sports | made-up lines only |
+
+## Not known
+
+- Whether the 20:35 goal would have been clipped with football on. The score watch has not yet cut a clip in the app against a live capture, and this broadcaster's scoreboard has not been read.
+- How the terms fare on the app's own recognisers. The fit used large-Whisper transcripts.
+- A goal in the minutes before the commentary settles it still depends on the loudness cue.
+- Commentary in other languages.

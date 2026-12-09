@@ -25,6 +25,7 @@ export function createLocalScoreEvidence() {
       entries.clear();
       active = {...scope};
     },
+    clearIntervals() { entries.clear(); },
     clear() {
       entries.clear();
       active = undefined;

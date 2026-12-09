@@ -23,7 +23,12 @@ const episodeWords = /,?\s+(?:season|series) (\d{1,2})[ ,]+episode (\d{1,3})$/i;
 const qualifier = /\b(?:cup|league|championship|trophy|euro|euros|copa|liga|bundesliga)\b/i;
 const competitionBefore = /^(?:(?:a|the)\s+)?(.+?)(?:\s+(?:game|match|fixture))?\s*[:,]\s*(.+)$/i;
 const competitionAfter = /^(.*?)(?:\s+in\s+|,\s*)(?:the\s+)?(.+)$/i;
-const pairing = /^(.+?)\s+(?:v(?:s)?\.?|versus|against)\s+(.+)$/i;
+const spacedPairing = /^(.+?)\s+(?:vs?\.?|versus|against)\s+(.+)$/i;
+// Keep the Unicode capital test case-sensitive even when the separator is written as "VS".
+const joinedPairing = /^(.+?)\s+[vV][sS]\.?(\p{Lu}.*)$/u;
+function pairing(subject: string) {
+  return spacedPairing.exec(subject) ?? joinedPairing.exec(subject);
+}
 const months = String.raw`(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?` +
   String.raw`|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)`;
 const namedDate = String.raw`\d{1,2}(?:st|nd|rd|th)? ${months} (?:19|20)\d{2}`;
@@ -59,7 +64,7 @@ function unquote(text: string): string | undefined {
   return match?.slice(1).find(value => value !== undefined)?.trim();
 }
 
-function validName(name: string, max: number, { quoted = false, named = false } = {}): boolean {
+function validName(name: string, max: number, { quoted = false, named = false, filmTitle = false } = {}): boolean {
   if (!name || name.length > max || !nameCharacters.test(name) || !quoted && emptyName.test(name)) return false;
   const words = name.match(wordsInName) ?? [];
   if (!words.some(word => /\p{L}/u.test(word))) return false;
@@ -68,7 +73,8 @@ function validName(name: string, max: number, { quoted = false, named = false } 
     sentenceBreak.test(name) || privateAside.test(name)) return false;
   if (named && name === name.toLowerCase()) return !proseWords.test(name);
   return words.some(word => /^\p{Lu}/u.test(word) && !connectors.test(word)) &&
-    words.every(word => /^[\p{Lu}\p{N}]/u.test(word) || connectors.test(word));
+    words.every(word => /^[\p{Lu}\p{N}]/u.test(word) || connectors.test(word) ||
+      filmTitle && /^(?:v|vs|versus|against)$/i.test(word));
 }
 
 function ambiguousTitle(name: string): boolean {
@@ -85,10 +91,10 @@ const key = (value: string) => value.normalize('NFKD').replace(/\p{M}/gu, '').to
   .replace(/\b(?:vs|versus|against)\b/g, 'v').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 
 function participantPair(subject: string, named: boolean): string[] | null {
-  const match = pairing.exec(subject);
+  const match = pairing(subject);
   if (!match) return null;
   const teams = [match[1].trim(), match[2].trim()];
-  if (teams.some(team => !validName(team, 100, { named }) || pairing.test(team) ||
+  if (teams.some(team => !validName(team, 100, { named }) || pairing(team) ||
     /\b(?:and|or|in|on|at|near|with|from)\b|\b\d+\s*[-–—:]\s*\d+\b/i.test(team)) ||
     key(teams[0]) === key(teams[1])) return null;
   return teams;
@@ -132,8 +138,21 @@ export function interpretSharerProgrammeChat(
   let body = change ? line.slice(change[0].length) : line;
   const assertion = identification.exec(body);
   if (assertion) body = body.slice(assertion[0].length);
-  const namedHeader = /^(?:film|movie|tv drama|football|boxing)\s*:/i.test(body);
-  if (!assertion && (!change || !current) && !namedHeader) return null;
+  const namedHeader = /^(?:film|movie|(?:tv )?drama|football|boxing)\s*:/i.test(body);
+  if (!assertion && (!change || !current) && !namedHeader) {
+    // Before anything is declared, a line that is only a fixture ("Aston Villa v PSG") names the match.
+    // Once a programme is known the same words are ordinary chat, and a change needs "Correction:".
+    if (current || change) return null;
+    const plain = line.replace(/[.!]$/, '').trim();
+    const prefix = competitionBefore.exec(plain);
+    const competition = prefix && validCompetition(prefix[1]) ? prefix[1] : undefined;
+    const subject = prefix && competition ? prefix[2] : plain;
+    // Only a recognised competition can introduce a fixture. A chat heading is not a team name.
+    if (subject.includes(':') || /^(?:I|we|you|they)\b/i.test(subject)) return null;
+    const match = fixture(subject, competition, false);
+    if (match?.reference.teams.some(team => team.includes(','))) return null;
+    return match;
+  }
   body = body.replace(/[.!]$/, '').trim();
   const insideCorrection = /^actually\s+/i.exec(body);
   if (insideCorrection && assertion) body = body.slice(insideCorrection[0].length);
@@ -154,7 +173,7 @@ export function interpretSharerProgrammeChat(
   if (labelled) body = body.slice(labelled[0].length).trim();
   let profile: EditorProfile = label && film.test(label) ? 'drama' : label?.startsWith('boxing') ? 'boxing' :
     /^(?:football|soccer)/.test(label ?? '') ? 'football' : 'general';
-  const withCompetition = !label && pairing.test(body) && competitionBefore.exec(body);
+  const withCompetition = !label && pairing(body) && competitionBefore.exec(body);
   const competition = withCompetition && validCompetition(withCompetition[1]) ? withCompetition[1] : undefined;
   if (competition && withCompetition) body = withCompetition[2];
 
@@ -166,7 +185,7 @@ export function interpretSharerProgrammeChat(
   if ((profile === 'football' || !label && profile === 'general' && !quoted) && inherited !== 'boxing') {
     const match = fixture(body, competition, profile === 'football' || !!competition);
     if (match) return match;
-    if (profile === 'football' || competition || pairing.test(body)) return null;
+    if (profile === 'football' || competition || pairing(body)) return null;
   }
   if (!assertion && !label && !explicitCorrection.test(line) && !comparison) return null;
   if (!label && profile === 'general' && (inherited === 'boxing' || inherited === 'drama')) profile = inherited;
@@ -181,7 +200,7 @@ export function interpretSharerProgrammeChat(
   const fighters = profile === 'boxing' && !quotedTitle ? participantPair(body, true) : null;
   const title = fighters?.join(' v ') ?? quotedTitle ?? body;
   if (!label && !quotedTitle && /\b(?:final|match|game|fixture)$/i.test(title) && validCompetition(title)) return null;
-  if (!fighters && (!validName(title, 240, { quoted: !!quotedTitle, named }) ||
+  if (!fighters && (!validName(title, 240, { quoted: !!quotedTitle, named, filmTitle: profile === 'drama' }) ||
     !quotedTitle && ambiguousTitle(title))) return null;
   const query = [fighters?.join(' ') ?? title, year, episode, profile === 'boxing' ? 'boxing' : ''];
   return {
