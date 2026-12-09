@@ -1295,7 +1295,8 @@ $('tab-home').addEventListener('click',()=>chatPanel.close());
 // Talking in the room (ADR-130): a live call between the people who choose Talk, on its own peer links.
 const voiceName=(id:string)=>[...feed.entries].reverse().find(entry=>entry.author===id&&!!entry.name)?.name??(peers.get(id)?.role==='host'?'The host':'');
 const voiceView=createVoiceView({talk:$<HTMLButtonElement>('voice-talk'),label:$('voice-talk-label'),leave:$<HTMLButtonElement>('voice-leave'),bar:$('voice-bar'),people:$('voice-people'),status:$('voice-status'),audio:$('voice-audio')},
- {name:voiceName,press:()=>{void voice.press()},leave:()=>voice.leave()});
+ {name:voiceName,press:()=>{if(!guestCameraOnAir())void voice.press()},leave:()=>voice.leave(),
+  pressBlocked:()=>guestCameraOnAir()?'Your Talk microphone is muted while your camera is on air.':''});
 const voice=createVoiceRoom({selfId:()=>selfId,peers:()=>role&&roomProfile===CHAT_ROOM_PROFILE?[...chatReady].filter(id=>peers.has(id)):[],send:(peer,raw)=>activeEngine()?.sendChat(peer,raw)??false,
  iceServers:()=>currentIceServers(roomIceServers).slice(),play:(peer,stream)=>voiceView.play(peer,stream),changed:()=>{voiceView.render(voice.state());
   // Whether the host hears a guest in the Next panel depends on whether they are heard in Talk (ADR-137).
@@ -3490,12 +3491,12 @@ function renderDeskNext(guests:DeskGuest[]){
  bind('desk-remove',peer=>desk.decline(peer));
  bind('desk-air',peer=>putGuestOnAir(peer));
  bind('desk-off-air',()=>stopSharing());
- bind('desk-next-close',peer=>{deskOpen=undefined;if(!desk.requests().find(request=>request.peer===peer)?.onAir)desk.cue(undefined);renderClips()});
+ bind('desk-next-close',()=>{deskOpen=undefined;desk.cue(undefined)});
 }
 
 // Guests' sources (ADR-137), on the guest's device.
 const guestSources=()=>possibleSources().filter((kind):kind is DeskSourceKind=>kind!=='guest');
-const guestCameraOnAir=()=>{const offer=desk.guest();return offer.phase==='air'&&offer.kind==='camera'};
+function guestCameraOnAir(){const offer=desk.guest();return offer.phase==='air'&&offer.kind==='camera'}
 function openGuestSource(kind:DeskSourceKind){
  return kind==='camera'?chooseCamera(navigator.mediaDevices,handheld()?{facing:guestFacing}:{},15)
   :kind==='file'?fileShare.choose():navigator.mediaDevices.getDisplayMedia(displayCaptureOptions(15));
@@ -3507,8 +3508,10 @@ function guestAir(on:boolean,kind:DeskSourceKind){
  if(on){
   edgePlayer?.mute();
   const call=voice.state();
-  if(call.phase==='on'&&(!call.muted||call.startingMicrophone)){deskMutedTalk=true;void voice.setMuted(true)}
+  if(call.phase==='asking')voice.leave();
+  else if(call.phase==='on'&&(!call.muted||call.startingMicrophone)){deskMutedTalk=true;void voice.setMuted(true)}
  }else if(deskMutedTalk){deskMutedTalk=false;if(voice.state().phase==='on')void voice.setMuted(false)}
+ voiceView.render(voice.state());
 }
 function renderGuestOffer(){
  const box=document.getElementById('guest-offer');

@@ -48,6 +48,18 @@ const built=await build({stdin:{contents:source+`\nglobalThis.__clip.playAudio=p
  desk.requests=()=>[{peer:'guest',kind:'camera',state:'ready',onAir:marked==='guest',connected:true,cued:true}];
  desk.air=peer=>{if(marked!==peer){marked=peer;onAir(peer);renderClips()}return peer==='guest'?stream:undefined};
  putGuestOnAir('guest');
+},testOnAirPreview:()=>{
+ let cued:string|undefined='guest';
+ deskOpen='guest';
+ desk.requests=()=>[{peer:'guest',kind:'camera',state:'ready',onAir:true,connected:true,cued:cued==='guest'}];
+ desk.cue=peer=>{cued=peer};
+ return ()=>cued;
+},testGuestAir:(on)=>{
+ role='viewer';roomProfile=CHAT_ROOM_PROFILE;
+ desk.guest=()=>({phase:on?'air':'desk',kind:'camera',sending:on,connected:true,problem:''});
+ voiceView.available(true);
+ guestAir(on,'camera');
+},testVoiceState:()=>voice.state(),testVoiceAvailable:()=>{voiceView.available(true);voiceView.render(voice.state());
 }};`,resolveDir:process.cwd()+'/src',sourcefile:'app.ts',loader:'ts'},bundle:true,platform:'node',format:'esm',write:false,alias:{punycode:'punycode/'},plugins:[{name:'boundaries',setup(b){b.onResolve({filter:/^\.\//},a=>stubs[a.path]?{path:a.path,namespace:'stub'}:undefined);b.onLoad({filter:/.*/,namespace:'stub'},a=>({contents:stubs[a.path],loader:'js'}))}}]});
 globalThis.setInterval=()=>0;globalThis.clearInterval=()=>{};
 const url='data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64');

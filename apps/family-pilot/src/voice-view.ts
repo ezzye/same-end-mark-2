@@ -9,6 +9,7 @@ type Options={
   name:(id:string)=>string;
   press:()=>void;
   leave:()=>void;
+  pressBlocked?:()=>string;
 };
 
 export function voicePeopleLine(state:VoiceState,name:(id:string)=>string):string{
@@ -64,20 +65,22 @@ export function createVoiceView(parts:Parts,options:Options){
     render(state:VoiceState){
       if(!shown)return;
       const button=voiceButton(state);
+      const blockedReason=options.pressBlocked?.()??'';
+      const disabled=button.busy||!!blockedReason;
       inCall=state.phase==='on';showControls();
-      status.textContent=(state.startingMicrophone?button.hint:state.muted?'Microphone muted':'Microphone on')+(state.problem?' — '+state.problem:'');
+      status.textContent=blockedReason||((state.startingMicrophone?button.hint:state.muted?'Microphone muted':'Microphone on')+(state.problem?' — '+state.problem:''));
       mute.textContent=button.label;
-      mute.disabled=button.busy;
+      mute.disabled=disabled;
       mute.setAttribute('aria-pressed',String(state.muted));
       placeControls();
       parts.label.textContent=button.label;
-      parts.talk.title=button.hint;
-      parts.talk.disabled=button.busy;
+      parts.talk.title=blockedReason||button.hint;
+      parts.talk.disabled=disabled;
       parts.talk.dataset.voice=state.phase==='on'?(state.muted?'muted':'live'):state.phase;
       parts.talk.setAttribute('aria-pressed',String(button.pressed));
-      parts.talk.setAttribute('aria-label',state.phase==='on'&&!button.busy?(state.muted?'Unmute your microphone':'Mute your microphone'):button.hint);
+      parts.talk.setAttribute('aria-label',blockedReason||(state.phase==='on'&&!button.busy?(state.muted?'Unmute your microphone':'Mute your microphone'):button.hint));
       parts.leave.hidden=state.phase!=='on';
-      const line=state.problem||(state.startingMicrophone?button.hint:'')||voicePeopleLine(state,options.name);
+      const line=blockedReason||state.problem||(state.startingMicrophone?button.hint:'')||voicePeopleLine(state,options.name);
       parts.status.textContent=line;
       parts.status.dataset.kind=state.problem?'problem':'';
       parts.people.replaceChildren(...(state.phase==='on'?[{id:'',muted:state.muted,connected:true},...state.people]:[]).map(person=>{
