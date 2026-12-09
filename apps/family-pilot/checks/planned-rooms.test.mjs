@@ -213,10 +213,11 @@ async function home(zone, extra = {}) {
   const me = await store.rename(extra.nickname ?? 'Me');
   const saved = new Map(), sent = [];
   const parts = Object.fromEntries(['section', 'list', 'planner', 'form', 'title', 'when', 'zoneNote', 'status'].map(name => [name, new Node()]));
+  if (extra.invites) Object.assign(parts, {onHome:Object.assign(new Node('input'), {checked:true}), note:new Node('p'), submit:new Node('button')});
   const clock = {now:Date.UTC(2026, 10, 28, 12)};
   let refreshed = 0;
   const plans = createHomePlans({...parts, request:async body => { sent.push(body); if (extra.wait) await extra.wait; if (extra.fail) throw Error(extra.fail); return {saved:true}; },
-    person:() => store.load(), zone:() => zone.name, follows:extra.follows, now:() => clock.now, refresh:() => refreshed++,
+    person:() => store.load(), zone:() => zone.name, follows:extra.follows, invites:extra.invites, now:() => clock.now, refresh:() => refreshed++,
     storage:extra.storage ?? {getItem:key => saved.get(key) ?? null, setItem:(key, value) => saved.set(key, value)}});
   return {plans, parts, me, sent, saved, clock, refreshed:() => refreshed};
 }
@@ -262,6 +263,28 @@ test('Home shows planned rooms in the reader\'s own time and a reminder kept in 
   assert.match(card().children[2].textContent, /01:00|1:00/, 'a new time zone redraws the times');
   card().children[3].onclick();
   assert.equal(card().children[3].textContent, plansCopy.remind);
+  delete globalThis.document;
+});
+
+test('an unchecked Home choice stays private across a coordinator change', async () => {
+  const view = await home({name:'Europe/London'}, {invites:{own:() => []}});
+  const stranger = await createPersonStore({factory:new IDBFactory()}).rename('Guest');
+  const privatePlan = await signPlan(stranger, 'Family party', view.clock.now + HOUR, true);
+  await view.plans.show([privatePlan], true);
+  assert.equal(view.parts.list.children.length, 0, 'an invited-only card must never appear from the public list');
+
+  view.parts.onHome.checked = false;
+  view.parts.title.value = 'Family party';
+  view.parts.when.value = '2026-11-28T19:00';
+  await view.plans.show([], false);
+  await view.parts.form.onsubmit({});
+  assert.deepEqual(view.sent, []);
+  assert.equal(view.parts.status.textContent, plansCopy.invitesUnavailable);
+
+  view.parts.onHome.checked = true;
+  await view.parts.form.onsubmit({});
+  assert.equal(view.sent.length, 1);
+  assert.equal(view.sent[0].plan.invited, undefined, 'only an explicit switch publishes the plan');
   delete globalThis.document;
 });
 

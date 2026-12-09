@@ -103,7 +103,7 @@ type DirectoryOptions={
  /** Opens the report form for a room on Home (ADR-124). */
  report?:(room:{roomId:string;title:string;person?:string;name:string})=>void;
  /** Planned rooms, when this Home shows them (ADR-121). */
- plans?:{show(plans:unknown):Promise<void>;reminded(owner:unknown,title:unknown):boolean};
+ plans?:{show(plans:unknown,guests?:boolean):Promise<void>;reminded(owner:unknown,title:unknown):boolean};
  canAutoJoin?:(roomId:string)=>Promise<boolean>;
  sendInvitation?:InvitationHandoff;
  approvalEntry?:()=>boolean;
@@ -505,7 +505,7 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
    // Owners this person follows, whose rooms are live now, can be given this browser's notification address.
    if(tell&&!host())tell.seen(listed.filter(room=>followsOwner(room.roomId)&&roomState(room)==='live').map(room=>{
     const owner=owners.get(room.roomId)!;return {key:owner.key,seal:owner.seal,roomId:room.roomId,...(room.handle?{handle:room.handle}:{})}}));
-   await plans?.show(route.kind==='none'?data.plans:undefined);
+   await plans?.show(route.kind==='none'?data.plans:undefined,data.guests===1);
    if (!stillNeeded()) return;
    const target=route.kind==='target'?listed.find(room=>room.roomId===route.roomId):undefined;
    const rooms=route.kind==='invalid'?[]:target&&!target.availability?[target]:

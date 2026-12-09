@@ -19,6 +19,7 @@
     "test:camera:peers": "node checks/guest-media-browser.mjs",
     "test:desk": "node --test checks/host-desk.test.mjs checks/desk-room.test.mjs checks/room-shell-view.test.mjs && node checks/desk-guest-browser.mjs",
     "test:chat": "node --test checks/chat-panel.test.mjs && node checks/chat-panel-browser.mjs",
+    "test:invitations": "node --test checks/planned-rooms.test.mjs checks/plan-invitations.test.mjs checks/plan-guest-client.test.mjs && node checks/plan-invitations-browser.mjs",
     "test:steady": "node checks/feed-steady-browser.mjs",
     "test:stream": "node --test checks/streaming-units.test.mjs checks/grant-order.test.mjs checks/stream-break.test.mjs checks/live-swarm.test.mjs checks/stream-swarm-sim.test.mjs checks/stream-swarm-large.test.mjs checks/stream-swarm-rooms.test.mjs checks/edge-stream*.test.mjs checks/stream-viewer.test.mjs checks/live-control-transport.test.mjs checks/stream-network-policy.test.mjs checks/stream-serve-gate.test.mjs checks/stream-links.test.mjs checks/first-copy.test.mjs",
     "test:stream:gap": "node checks/stream-gap-browser.mjs",

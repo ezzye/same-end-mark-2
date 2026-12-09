@@ -30,8 +30,11 @@ export function useInvitation(room,token,sessionHash){
  return true;
 }
 
-export function createInvitation(room){
- const invites=[...(room.invites??[])];
+// DynamoDB TTL and a closed host browser can leave expired, unused plan grants in a lasting room.
+const retainedInvitations=(room,at)=>(room.invites??[]).filter(invite=>invite.session!==undefined||invite.untilMs===undefined||invite.untilMs>at);
+
+export function createInvitation(room,at=Date.now()){
+ const invites=retainedInvitations(room,at);
  const unused=invites.filter(invite=>invite.session===undefined).length+Number(room.viewerInviteSession===undefined);
  if(unused>=INVITE_LIMITS.unused)throw Object.assign(new Error('This room already has 64 unused invitations. Share one you have already made, or ask new guests to follow.'),{status:409,code:'invitation-limit'});
  if(invites.length>=INVITE_LIMITS.kept-1){
@@ -43,4 +46,17 @@ export function createInvitation(room){
  invites.push({hash:tokenHash(token)});
  room.invites=invites;
  return token;
+}
+
+/** Makes a planned room's guest tickets into this room's one-use invitations, and takes back unused ones that were withdrawn (ADR-138). */
+export function adoptInvitations(room,hashes,plan,untilMs,at){
+ const invites=retainedInvitations(room,at).filter(invite=>invite.plan!==plan||invite.session!==undefined||hashes.includes(invite.hash));
+ if(hashes.includes(hashText(room.viewerHash))||invites.some(invite=>invite.plan!==plan&&hashes.includes(invite.hash)))
+  throw Error('This invitation already belongs to another guest list. Create a fresh invitation.');
+ const fresh=hashes.filter(hash=>!invites.some(invite=>invite.hash===hash));
+ const unused=invites.filter(invite=>invite.session===undefined).length+Number(room.viewerInviteSession===undefined);
+ if(unused+fresh.length>INVITE_LIMITS.unused||invites.length+fresh.length>INVITE_LIMITS.kept-1)
+  throw Object.assign(new Error('This room has too many unused invitations to take your guests. Start a new room for them.'),{status:409,code:'invitation-limit'});
+ room.invites=[...invites,...fresh.map(hash=>({hash,plan,untilMs}))];
+ return fresh.length;
 }

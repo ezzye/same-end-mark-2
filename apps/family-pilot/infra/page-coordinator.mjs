@@ -1,6 +1,7 @@
 import {createHmac, randomBytes, timingSafeEqual} from 'node:crypto';
 import {pageRoomId,pageChallengeBytes,pageDeleteBytes,verifyPageProof,verifyPageBytes} from '../page-manifest.mjs';
 import {approvalNeeded,memberLink} from './room-directory.mjs';
+import {readPlannedClaim} from './plan-invitations.mjs';
 import {admissionToken,invitationAccess,InvitationUsedError,tokenHash,viewerSessionHash} from './room-invitations.mjs';
 import {pageDirectoryKey,pageInboxKey,pageFollowersKey} from './page-directory-state.mjs';
 import {CHAT_ROOM_PROFILE} from '../room-profile.mjs';
@@ -57,7 +58,11 @@ export function makePageCoordinator({store,secret,epoch,requestedEpoch,deletion,
         const error=new InvitationUsedError();
         return result(error.status,{code:error.code,error:error.message});
       }
-      if (invitation) return credentials(record,false,viewerToken,true);
+      if (invitation) {
+        try { await readPlannedClaim(store,{...access,roomId},viewerToken,sessionHash,now()); }
+        catch (error) { if(error.status===403)return result(403,{code:error.code,error:error.message});throw error; }
+        return credentials(record,false,viewerToken,true);
+      }
       const expiresAtMs=await requestedEpoch?.(record,viewerToken,sessionHash);
       if (expiresAtMs && expiresAtMs>now())return result(200,{roomId,sourceKey:record.sourceKey,viewerToken,expiresAtMs,profile:CHAT_ROOM_PROFILE});
       if (access&&memberLink(access,viewerToken))return result(403,approvalNeeded({...access,roomId}));

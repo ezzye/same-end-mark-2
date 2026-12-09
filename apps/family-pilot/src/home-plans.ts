@@ -4,6 +4,7 @@ import {PLAN_AHEAD_MS, cleanPlanTitle, isRoomPlan, provedPlan, signPlan, signUnp
 
 export const plansCopy = {
   badge: 'Planned',
+  invitedBadge: 'Planned · invited only',
   remind: 'Remind me',
   reminding: 'Reminder set',
   remindHow: 'When a room with this title opens, it will be at the top of Home in this browser.',
@@ -18,6 +19,12 @@ export const plansCopy = {
   far: 'Pick a time in the next sixty days.',
   key: 'This browser cannot sign a planned room.',
   saved: 'It is on Home.',
+  invitesUnavailable: 'Invitations are temporarily unavailable. Try again, or tick Show it on Home to make the plan public.',
+  savedInvited: 'Planned. Invite people from its card above.',
+  submit: 'Put it on Home',
+  submitInvited: 'Plan it for invited people',
+  open: 'Anyone can see a planned room. It stays until a day after its time. You can plan three at a time.',
+  invitedOnly: 'Only people you invite can see it. It stays until a day after its time. You can plan three at a time.',
   removed: 'Taken down.',
   failed: 'Could not save that. Try again.',
   reminded: 'You asked for a reminder',
@@ -34,6 +41,9 @@ type PlansOptions = {
   follows?:{has(list:'following'|'blocked', key:unknown):boolean};
   storage?:Pick<Storage,'getItem'|'setItem'>|null;
   now?:()=>number;
+  /** The tick box that puts a plan on Home, the button and the note that follow it, and the planner's guest lists (ADR-138). */
+  onHome?:HTMLInputElement; submit?:HTMLElement; note?:HTMLElement;
+  invites?:{own(me:string|undefined):RoomPlan[]; planned(plan:RoomPlan):void; forget(plan:RoomPlan):void; panel(plan:RoomPlan):HTMLElement};
   /** Asks Home to read the list again after a change. */
   refresh():void;
 };
@@ -49,7 +59,7 @@ export function createHomePlans(options:PlansOptions) {
   if (storage === undefined) try { storage = globalThis.localStorage; } catch { storage = null; }
   let reminders:Reminder[] = [];
   let submitting = false;
-  let shown:RoomPlan[] = [], drawn = '', me:string|undefined, revision = 0;
+  let shown:RoomPlan[] = [], drawn = '', me:string|undefined, revision = 0, guestsKept = false;
 
   function readReminders() {
     if (!storage) return;
@@ -66,10 +76,12 @@ export function createHomePlans(options:PlansOptions) {
 
   function draw() {
     const zone = options.zone();
-    const plans = shown.filter(plan => !options.follows?.has('blocked', plan.person));
+    // A plan kept off Home is known only to its planner's browser and to the people invited.
+    const invited = guestsKept ? options.invites?.own(me).filter(plan => plan.atMs + DAY_MS > now()) ?? [] : [];
+    const plans = [...shown.filter(plan => !options.follows?.has('blocked', plan.person)), ...invited];
     const followed = (plan:RoomPlan) => !!options.follows?.has('following', plan.person);
     plans.sort((a, b) => Number(followed(b)) - Number(followed(a)) || a.atMs - b.atMs || a.id.localeCompare(b.id));
-    const signature = JSON.stringify([zone, me, plans.map(plan => [plan.id, plan.proof, followed(plan), reminding(plan)])]);
+    const signature = JSON.stringify([zone, me, guestsKept, plans.map(plan => [plan.id, plan.proof, followed(plan), reminding(plan)])]);
     if (signature === drawn) return;
     drawn = signature;
     section.hidden = !plans.length;
@@ -80,7 +92,7 @@ export function createHomePlans(options:PlansOptions) {
       card.className = 'directory-card directory-plan-card';
       title.textContent = plan.title;
       badge.className = 'directory-plan-badge';
-      badge.textContent = plansCopy.badge;
+      badge.textContent = plan.invited ? plansCopy.invitedBadge : plansCopy.badge;
       when.className = 'directory-room-presence';
       when.textContent = `${plansCopy.by(plan.host, followed(plan), mine)} · ${sayWhen(plan.atMs, zone)}`;
       note.setAttribute('role', 'status');
@@ -106,6 +118,7 @@ export function createHomePlans(options:PlansOptions) {
       }
       card.setAttribute('data-plan', plan.id);
       card.append(title, badge, when, button, note);
+      if (mine && guestsKept && options.invites) card.append(options.invites.panel(plan));
       return card;
     }));
   }
@@ -117,6 +130,8 @@ export function createHomePlans(options:PlansOptions) {
       if (!unplan) throw Error(plansCopy.key);
       await options.request({action:'unplan', ...unplan});
       shown = shown.filter(other => other !== plan);
+      options.invites?.forget(plan);
+      drawn = '';
       draw();
       status.textContent = plansCopy.removed;
       options.refresh();
@@ -126,19 +141,26 @@ export function createHomePlans(options:PlansOptions) {
     }
   }
 
+  const invitedOnly = () => !!options.invites && options.onHome?.checked === false;
   function prepareForm() {
     const zone = options.zone();
+    if (options.onHome) (options.onHome.closest?.('label') as HTMLElement|null ?? options.onHome).hidden = !options.invites || (!guestsKept && !invitedOnly());
+    if (options.submit) options.submit.textContent = invitedOnly() ? plansCopy.submitInvited : plansCopy.submit;
+    if (options.note) options.note.textContent = invitedOnly() ? (guestsKept ? plansCopy.invitedOnly : plansCopy.invitesUnavailable) : plansCopy.open;
     options.zoneNote.textContent = plansCopy.zone(zone);
     options.when.min = fieldTime(now(), zone);
     options.when.max = fieldTime(now() + PLAN_AHEAD_MS, zone);
   }
   planner.addEventListener?.('toggle', prepareForm);
+  options.onHome?.addEventListener?.('change', prepareForm);
   form.onsubmit = event => {
     event.preventDefault?.();
     if (submitting) return;
     submitting = true;
     return (async () => {
       const say = (words:string) => { status.textContent = words; };
+      const invited = invitedOnly();
+      if (invited && !guestsKept) return say(plansCopy.invitesUnavailable);
       const zone = options.zone(), title = cleanPlanTitle(options.title.value);
       if (!title) return say(plansCopy.title);
       if (!options.when.value) return say(plansCopy.when);
@@ -148,13 +170,14 @@ export function createHomePlans(options:PlansOptions) {
       if (atMs > now() + PLAN_AHEAD_MS) return say(plansCopy.far);
       const person = await options.person();
       if (!person.nickname) return say(plansCopy.nickname);
-      const plan = await signPlan(person, title, atMs);
+      const plan = await signPlan(person, title, atMs, invited);
       if (!plan) return say(plansCopy.key);
       try {
         await options.request({action:'plan', plan});
+        if (invited) { options.invites!.planned(plan); drawn = ''; draw(); }
         options.title.value = '';
         options.when.value = '';
-        say(plansCopy.saved);
+        say(invited ? plansCopy.savedInvited : plansCopy.saved);
         options.refresh();
       } catch (error) { say((error as Error).message || plansCopy.failed); }
     })().finally(() => { submitting = false; });
@@ -163,15 +186,16 @@ export function createHomePlans(options:PlansOptions) {
   readReminders();
   return {
     /** Shows the plans the coordinator sent. Anything other than a list means it keeps none, and planning stays out of sight. */
-    async show(plans:unknown) {
+    async show(plans:unknown, guests = false) {
       const mine = ++revision;
-      if (!Array.isArray(plans)) { planner.hidden = true; shown = []; draw(); return; }
+      if (!Array.isArray(plans)) { planner.hidden = true; shown = []; guestsKept = false; draw(); return; }
       const person = await options.person().catch(() => undefined);
       const checked = await Promise.all(plans.filter(isRoomPlan).slice(0, 200).map(async plan => {
-        return await provedPlan(plan) ? plan : undefined;
+        return !plan.invited && await provedPlan(plan) ? plan : undefined;
       }));
       if (mine !== revision) return;
       me = person?.publicKey;
+      guestsKept = guests;
       planner.hidden = !me;
       shown = checked.filter((plan):plan is RoomPlan => !!plan);
       readReminders();
@@ -179,7 +203,7 @@ export function createHomePlans(options:PlansOptions) {
       draw();
     },
     /** Draws again after the time zone or the lists of people change. */
-    redraw() { prepareForm(); draw(); },
+    redraw() { prepareForm(); drawn = ''; draw(); },
     /** Match an extant, verified plan to its verified owner and room title. */
     reminded(owner:unknown, title:unknown) {
       const time = now();

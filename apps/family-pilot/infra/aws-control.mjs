@@ -11,6 +11,7 @@ import {makeKinesisTurnProvider} from './turn-provider.mjs';
 import {holderInventoryValid,holderLookupValid,replaceHolderInventory,holderLookupAllowed,findHolders} from './holder-directory.mjs';
 import {makeRoomDirectory,roomTitleMetadata,roomFullForViewer,viewerAdmission,rememberRequestSession,matchesFollowerRequest,
  RoomExpiredError,RoomClosedError,RoomSharingUnavailableError,roomSharingMessage,reportRoomSharing,approvedRequest} from './room-directory.mjs';
+import {readPlannedClaim} from './plan-invitations.mjs';
 import {invitationAccess,useInvitation,InvitationUsedError} from './room-invitations.mjs';
 import {DIRECTORY_COVER_PATH,DIRECTORY_COVER_REQUEST_BYTES} from './directory-cover.mjs';
 import {legacyPublisherResponse} from './legacy-publisher-control.mjs';
@@ -49,7 +50,7 @@ const available=(room,now)=>room&&room.expiresAtMs>now&&(!room.pendingUntil||roo
 const copy=x=>structuredClone(x);
 const coverKey=id=>`DIRECTORY-COVER#${id}`;
 const ROOM_CAS_ATTEMPTS=32;
-const durableDirectoryActions=new Set(['undertakings','invite-create','direct-create','direct-revoke','direct-enable','room-title','listing','followers','viewer-auth']);
+const durableDirectoryActions=new Set(['undertakings','invite-create','invite-adopt','direct-create','direct-revoke','direct-enable','room-title','listing','followers','viewer-auth']);
 
 // Storage contract supports optimistic, multi-item compare-and-swap; tests inject a memory implementation.
 export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup=false,probeConnection,iceServers=[],turnProvider,now=()=>Date.now(),readAsset,readTranscriptionAsset,readFontAsset,commentary,programmeTranscriptionMode,programmeLookup,additionalFrontendOrigins=[],publicCreation=false,publicIdentitySecret,deliveryPolicy,audioDeliveryPolicy,renditionAssets,previousRenditionAsset,mediaLadder:mediaLadderConfiguration,logAdmission=entry=>console.log(JSON.stringify(entry)),pushRelay,ownerKey,reportAlert,contact,company}={}){
@@ -87,7 +88,10 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
  };
  const requestedEpoch=async({roomId,sourceKey},token,sessionHash)=>{
   const room=(await getRoom(roomId))?.data,at=now();
-  if(room?.pageEpoch&&room.sourceKey===sourceKey&&available(room,at)&&viewerAdmission(room,token,sessionHash,undefined,at))return room.expiresAtMs;
+  if(room?.pageEpoch&&room.sourceKey===sourceKey&&available(room,at)&&viewerAdmission(room,token,sessionHash,undefined,at)){
+   await readPlannedClaim(store,room,token,sessionHash,at);
+   return room.expiresAtMs;
+  }
  };
  const pages=makePageCoordinator({store,secret,now,requestedEpoch,deletion:async(roomId,sourceKey)=>{
   const key=keyForRoom(roomId), item=await getRoom(roomId), room=item?.data;
@@ -133,7 +137,7 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
   }
   return null;
  }});
- async function mutateRoom(id,fn,directoryAction,joinGuard=false){
+ async function mutateRoom(id,fn,directoryAction,joinGuard=false,guest){
   for(let attempt=0;attempt<ROOM_CAS_ATTEMPTS;attempt++){
    const item=await getRoom(id);
    if(!item||!available(item.data,now()))throw Error('Room unavailable');
@@ -145,6 +149,7 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
    const tellRow=isTellAction?await store.get(tellKey):undefined;
    if(isTellAction)room.tells=(tellRow?.data?.epoch===room.expiresAtMs?tellRow.data.tells:[]).filter(note=>note.expiresAtMs>now());
    else delete room.tells; // discard any legacy inline queue on the next room write
+   const claim=guest?await readPlannedClaim(store,room,guest.token,guest.sessionHash,now()):undefined;
    const result=fn(room,bytes=>{jpegBase64=bytes});
    if(result===skipWrite)return {room,result:false};
    if((result===false&&directoryAction==='request')||['review','status','direct-status'].includes(directoryAction))return {room,result};
@@ -171,6 +176,7 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
     else if(previous)writes.push({key,expected:previous.version,remove:true});
    }
    if(joinGuard)writes.push(await roomAdmissionCondition(id));
+   if(claim)writes.push(claim);
    if(await store.transact(writes))return {room,result};
   }
   throw Error('Concurrent room update');
@@ -438,9 +444,12 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
     let role;
     try{
      if(equal(body.token,room.hostHash))role='host';
-     else if(viewerAdmission(room,body.token,sessionHash,body.resume,at))role='viewer';
+     else if(viewerAdmission(room,body.token,sessionHash,body.resume,at)){
+      await readPlannedClaim(store,room,body.token,sessionHash,at);
+      role='viewer';
+     }
     }catch(error){
-     if(error instanceof InvitationUsedError||error instanceof RoomSharingUnavailableError)return answer(error.status,{code:error.code,error:error.message});
+     if(error.code==='invitation-gone'||error instanceof InvitationUsedError||error instanceof RoomSharingUnavailableError)return answer(error.status,{code:error.code,error:error.message});
      throw error;
     }
     if(sessionHash&&role!=='viewer')return answer(403,{error:'Join unavailable'});const matches=sessionHash?Object.entries(room.members).filter(([,m])=>m.role==='viewer'&&m.sessionHash===sessionHash):[];if(matches.length>1)return answer(403,{error:'Join unavailable'});const previous=matches[0];if(!role)return answer(403,{error:'Join unavailable'});let previousConnection;if(previous){previousConnection=await store.get(`CONN#${previous[0]}`);if(!previousConnection||previousConnection.data.roomId!==room.roomId||previousConnection.data.memberId!==previous[1].id||previousConnection.data.sessionHash!==sessionHash)return answer(403,{error:'Join unavailable'});}const host=role==='host'&&Object.entries(room.members).find(([,m])=>m.role==='host'&&(m.ready||m.joinedAt+10000>at));
@@ -539,7 +548,7 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
     r.membershipRevision=(r.membershipRevision||0)+1;
     if(member.role==='host'){r.started=true;r.pendingUntil=null;if(r.profile===CHAT_ROOM_PROFILE)r.lastHostId=member.id;}
     return grant;
-   },'viewer-auth',true);
+   },'viewer-auth',true,current.role==='viewer'?{token:m.token,sessionHash:current.sessionHash}:undefined);
    const turn=pageViewer?pageTurn:await readTurn();
    const activeConn=await store.get(`CONN#${id}`),active=await getRoom(room.roomId);
    if(!active||!available(active.data,now())||active.data.members[id]?.id!==current.id||!active.data.members[id]?.ready||activeConn?.data.memberId!==current.id)return response(403,'Denied');
@@ -635,7 +644,7 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
    }else throw Error('operation denied');
    return response(200,'');
   }catch(error){
-   const entryError=error instanceof RoomSharingUnavailableError||error instanceof RoomExpiredError||
+   const entryError=error.code==='invitation-gone'||error instanceof RoomSharingUnavailableError||error instanceof RoomExpiredError||
     error instanceof RoomClosedError||error instanceof InvitationUsedError;
    await send(id,entryError?{type:'error',message:error.message,code:error.code}:{type:'error',message:'Control request rejected'}).catch(()=>{});
    await disconnect(id).catch(()=>{});
