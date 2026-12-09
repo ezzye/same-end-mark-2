@@ -277,6 +277,12 @@ test('a withdrawn or cancelled late invitation is visibly refused at every lasti
     assert.equal(cachedPage.status,403);
     assert.equal(cachedPage.data.code,'link-unavailable','the clicked door has a typed denial after successful room cleanup');
     assert.deepEqual(cachedPage,await page(newTicket()),'the response does not disclose previous guest membership');
+    const unknownPage=await home.http('/api/page',{action:'viewer',roomId:'Z'.repeat(21)+'A',viewerToken:newTicket(),viewerSessionKey:session});
+    assert.deepEqual(unknownPage,cachedPage,'the refusal for a session does not reveal whether the page exists');
+    for(const id of [roomId,'Z'.repeat(21)+'A']){
+      const withoutSession=await home.http('/api/page',{action:'viewer',roomId:id,viewerToken:newTicket()});
+      assert.deepEqual(withoutSession,{status:403,data:{error:'Page credentials required'}},'older callers keep the same opaque refusal');
+    }
     assert.equal((await home.directory({action:'direct-resolve',roomId,token:ticket,viewerSessionKey:session})).status,400);
     const socket=await home.http('/api/socket-ticket',{roomId,sourceKey,profile,token:ticket,roomChatVersion:1,viewerSessionKey:session,forwarding:true});
     assert.equal(socket.status,403);
