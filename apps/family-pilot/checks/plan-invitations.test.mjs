@@ -20,6 +20,7 @@ const {calendarFile, calendarFileName, googleCalendarLink, invitationMessage, EV
 const {invitationLink, parseInvitationLink, newTicket, ticketHash, sealReply, openReply, signGuest, signGuestReplies, signPlanRoom, provedGuestSeal} = await load('plan-invite.ts');
 const {createPlanGuests, guestsCopy, GUESTS_MOST} = await load('plan-guests.ts');
 const {createHomePlans, plansCopy} = await load('home-plans.ts');
+const {createGuestPanels} = await load('plan-guests-view.ts');
 
 const person = name => createPersonStore({factory:new IDBFactory()}).rename(name);
 const START = Date.UTC(2026, 11, 8, 12), AT = Date.UTC(2026, 11, 12, 19, 30), DAY = 86_400_000;
@@ -377,6 +378,40 @@ class Node {
   setAttribute(name, value) { this.attributes[name] = value; }
   addEventListener() {}
 }
+
+test('Share hands the guest link to the device on the click; Calendar file downloads that guest’s event separately', async t => {
+  const oldDocument = globalThis.document;
+  globalThis.document = {createElement:tag => new Node(tag)};
+  t.after(() => { if (oldDocument) globalThis.document = oldDocument; else delete globalThis.document; });
+  const plan = await signPlan(await person('Ada'), 'Family quiz', AT, true);
+  const guest = {name:'Mum', ticket:newTicket()}, link = invitationLink(origin, plan.id, guest.ticket);
+  const calls = [], files = [], sent = [];
+  const guests = {guests:() => [guest], link:() => link, inRoom:() => false, hosting:() => false,
+    sent:(_plan, _guest, shared) => sent.push(shared)};
+  const panel = createGuestPanels(guests, {zone:() => 'Europe/London',
+    // Some devices report support for sharing files, then reject text/calendar before opening the chooser.
+    canShare:() => true, share:async payload => { calls.push(payload); }, download:file => files.push(file)}).panel(plan);
+  const controls = () => {
+    const nodes = [panel], buttons = new Map();
+    for (const node of nodes) {
+      nodes.push(...node.children);
+      if (node.tagName === 'button') buttons.set(node.textContent, node);
+    }
+    return buttons;
+  };
+  controls().get('Send').onclick();
+  controls().get('Share…').onclick();
+  const message = invitationMessage(plan, link, 'Europe/London');
+  assert.deepEqual(calls, [{title:message.subject, text:message.body, url:link}]);
+  assert.equal(message.body.includes(link), false);
+  assert.deepEqual(files, []);
+  await Promise.resolve();
+  assert.deepEqual(sent, [true]);
+  controls().get('Calendar file').onclick();
+  assert.equal(calls.length, 1);
+  assert.equal(files[0].type, 'text/calendar');
+  assert.ok((await files[0].text()).replace(/\r\n /g, '').includes('URL:' + link + '\r\n'));
+});
 
 test('planning with Show it on Home unticked makes a plan only its planner and guests see', async () => {
   globalThis.document = {createElement:tag => new Node(tag)};
