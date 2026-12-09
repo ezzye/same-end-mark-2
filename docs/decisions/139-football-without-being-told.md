@@ -1,4 +1,4 @@
-# ADR-138: A room finds out it is football without being told
+# ADR-139: A room finds out it is football without being told
 
 8 December 2026. Status: implemented in a release candidate. The played-file comparisons and Mac release qualification are pending.
 

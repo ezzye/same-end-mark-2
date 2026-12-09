@@ -121,6 +121,11 @@ import {createPeopleLists} from './people-lists';
 import {createPersonView,personCopy} from './person-view';
 import {createTimeZoneView} from './time-zone-view';
 import {createHomePlans} from './home-plans';
+import {createPlanGuests} from './plan-guests';
+import {createGuestPanels} from './plan-guests-view';
+import {createInvitationPage, invitationCopy} from './invitation-page';
+import {parseInvitationLink} from './plan-invite';
+import {startShareDownload,openShareLink} from './share-download';
 import {hereCopy,whoIsHere} from './room-presence';
 import {createRoomMembershipReader, isRoomPeer} from './room-membership';
 import {mountRoomDirectory} from './room-directory';
@@ -4152,7 +4157,7 @@ async function connectRoom(info:RoomConnectionInfo,newRole:'host'|'viewer',forwa
   }
   const receive=async(event:MessageEvent<string>)=>{if(!opened)receivedBeforeOpen=true;await(async()=>{
    if(generation!==session||ws!==activeSocket||membershipBroken||signal.aborted||joinFailed)return;
-   let m=JSON.parse(event.data);if(!m||typeof m!=='object'||Array.isArray(m))throw Error('Invalid room message');if(m.type==='error'){if(!joined&&preserved&&isRecoveryAccessDenied(m.code))retireDeniedRecovery(403,info.roomId);lastControlError=m.message==='Control request rejected'?'Control request rejected':'other';if(!joined&&m.code==='invitation-used')throw new RoomTicketError(403,m.message||'This invitation has been used.',m.code);if(!joined&&m.code==='room-expired')throw new RoomTicketError(410,'This room has expired.',m.code);if(!joined&&isRecoveryAccessDenied(m.code))throw new RoomTicketError(403,'Room access ended.',m.code);if(!joined&&m.code==='room-sharing-stopped')throw new RoomTicketError(410,'The host has stopped sharing.',m.code);if(!joined&&['room-host-away','room-waiting-for-share'].includes(m.code))throw new RoomTicketError(503,m.message,m.code);if(!joined&&['owner-active','room-full','room-unavailable'].includes(m.code))throw new RoomTicketError(403,m.message||'Room request rejected',m.code);throw Error(m.message||'Room request rejected')}
+   let m=JSON.parse(event.data);if(!m||typeof m!=='object'||Array.isArray(m))throw Error('Invalid room message');if(m.type==='error'){if(!joined&&preserved&&isRecoveryAccessDenied(m.code))retireDeniedRecovery(403,info.roomId);lastControlError=m.message==='Control request rejected'?'Control request rejected':'other';if(!joined&&m.code==='link-unavailable')throw new RoomTicketError(403,'This room link is unavailable.',m.code);if(!joined&&m.code==='invitation-gone')throw new RoomTicketError(404,invitationCopy.gone,m.code);if(!joined&&m.code==='invitation-used')throw new RoomTicketError(403,m.message||'This invitation has been used.',m.code);if(!joined&&m.code==='room-expired')throw new RoomTicketError(410,'This room has expired.',m.code);if(!joined&&isRecoveryAccessDenied(m.code))throw new RoomTicketError(403,'Room access ended.',m.code);if(!joined&&m.code==='room-sharing-stopped')throw new RoomTicketError(410,'The host has stopped sharing.',m.code);if(!joined&&['room-host-away','room-waiting-for-share'].includes(m.code))throw new RoomTicketError(503,m.message,m.code);if(!joined&&['owner-active','room-full','room-unavailable'].includes(m.code))throw new RoomTicketError(403,m.message||'Room request rejected',m.code);throw Error(m.message||'Room request rejected')}
    if(m.type==='page-deleted'&&m.roomId===info.roomId&&info.page){
     if(!joined)throw new RoomTicketError(410,'This room has been deleted.','page-deleted');
     inviteEntryAttempt++;cancelRecovery();viewerSessionKey='';lastInvitation='';
@@ -4402,10 +4407,10 @@ async function connectRoom(info:RoomConnectionInfo,newRole:'host'|'viewer',forwa
      const retryBinding=()=>{if(bindingRetries>=3||memberHistory!==h||generation!==session||ws!==activeSocket||activeSocket.readyState!==WebSocket.OPEN||h.isReady())return;bindingRetries++;activeSocket.send(JSON.stringify({type:'member-bindings-sync'}));bindingTimer=setTimeout(retryBinding,1200)};
      bindingTimer=setTimeout(retryBinding,1200);sessionSignal.addEventListener('abort',()=>{if(bindingTimer!==undefined)clearTimeout(bindingTimer)},{once:true});
     }
-    if(info.page)setPageConnection(info.page);
     const savedTitle=applyRoomTitle(m.roomTitle);
     const fallbackTitle=info.pageTitle&&!isPlaceholderName(info.pageTitle)?info.pageTitle:'';
     if(!savedTitle&&fallbackTitle)setUnifiedRoomName(fallbackTitle);
+    if(info.page)setPageConnection(info.page);
     if(newRole==='host'&&info.page?.privateKey){
      showOwnRoomName(savedTitle??info.pageTitle??'',info.page);
      if(savedTitle)renameOwnRoom(savedTitle);
@@ -4759,7 +4764,7 @@ async function leave(preserveFeed=false,deleteDisk=false,keepStory=false,viewerA
  $('room-live-waiting').hidden=true;edgeCapture.attach(undefined);if(!keepStory)edgeCapture.finish();edgeRoom?.close();edgeRoom=undefined;edgePlayer=undefined;edgeAudible=false;setPictureDeliveryPriority();
  reachNotice.reset();
  homeDirectory.clearHostReview();
- if(!preserveFeed){pageRenewal?.abort();pageRenewal=undefined;setPageConnection(null);authenticatedRoomTitle=false;showOwnRoomName('');}
+ if(!preserveFeed){pageRenewal?.abort();pageRenewal=undefined;setPageConnection(null);authenticatedRoomTitle=false;reportRoomName='';showOwnRoomName('');}
  if(!preserveFeed){archiveSharedTarget={canScroll:()=>false};catchUp.clear();priorListingPosts.clear();}
  writingHistory?.close();writingHistory=undefined;memberHistory?.close();memberHistory=undefined;suspendMemberHistory(feed,config.memberHistory===1&&roomProfile===CHAT_ROOM_PROFILE);if(!preserveFeed)memberHistorySelected=undefined;
  if(!preserveFeed){captureEndedKind=undefined;memberWrites.reset();memberHydrateFailed=false;idleHostConnection.stop();idleHostOwner=undefined;}
@@ -4943,9 +4948,14 @@ async function joinInvitation(invitation: string, forwarding = true, options: { 
    try{
     invitedPage=await openInvitedPage(id,key,join,{controlOrigin,signal},config.approvalEntry===1?joinViewerKey:undefined);
    }catch(error){
-    if(error instanceof Error&&'status' in error&&typeof error.status==='number'&&'code' in error&&
-     (error.code==='page-deleted'||error.code==='invitation-used'))
-     throw new RoomTicketError(error.status,error.message,error.code);
+    if(error instanceof Error&&'status' in error&&typeof error.status==='number'){
+     const code='code' in error?error.code:undefined;
+     if(code==='page-deleted'||code==='invitation-used'||code==='invitation-gone'||code==='link-unavailable')
+      throw new RoomTicketError(error.status,error.message,code);
+     // Older coordinators use this uncoded denial once a removed invitation is absent from the room.
+     if(!code&&error.status===403&&error.message==='Page credentials required')
+      throw new RoomTicketError(403,'This room link is unavailable.','link-unavailable');
+    }
     if(error instanceof Error&&'code' in error&&error.code==='approval-needed'){
      if(!entryCurrent())throw new DOMException('Join cancelled','AbortError');
      homeDirectory.linked('room' in error?error.room:undefined,join,id);
@@ -5157,7 +5167,7 @@ async function offerOwnerReturn(){
  const version=++ownerReturnVersion,record=await ownerRooms.load(route.kind==='target'?route.roomId:undefined);
  if(version!==ownerReturnVersion||href!==location.href)return;
  hideOwnerReturn();
- if(!record||role||route.kind==='invalid'||isCompleteInvitation(location.hash)||parseDirectRoomLink(location.hash))return;
+ if(!record||role||route.kind==='invalid'||parseInvitationLink(location.hash)||isCompleteInvitation(location.hash)||parseDirectRoomLink(location.hash))return;
  offeredOwnerRoom=record.roomId;
  const end=new Date(record.expiresAt),day=end.toDateString()===new Date().toDateString()?'':end.toLocaleDateString([],{weekday:'long'});
  $('owner-return-text').textContent=`Scheduled to end at ${end.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})}${day?' on '+day:''}.`;
@@ -5415,7 +5425,7 @@ const refreshPageHome=pageHome({
 function updateWelcomeControls(){
  showKeeperRelease(document.getElementById('keeper-download'),keeperRelease,{desktop:keeperShell()&&!androidShell(),android:androidShellVersion()});
  const canHost=!!config&&(config.testMode||config.publicCreation===true||(parsePublicRoomRoute(location.search||'',location.hash).kind==='none'&&!!new URLSearchParams(location.hash.slice(1)).get('host')));
- void refreshPageHome(config?.persistentPages===1,canHost,!role&&!location.search&&!isCompleteInvitation(location.hash)&&!parseDirectRoomLink(location.hash));
+ void refreshPageHome(config?.persistentPages===1,canHost,!role&&!location.search&&!parseInvitationLink(location.hash)&&!isCompleteInvitation(location.hash)&&!parseDirectRoomLink(location.hash));
  $('host-start-controls').classList.remove('hidden');
  $<HTMLButtonElement>('share-create').disabled=uiBusy||!canHost||!possibleSources().length;$<HTMLButtonElement>('share-create').hidden=!possibleSources().length;
  {const menu=document.getElementById('entry-source') as HTMLSelectElement|null;if(menu)menu.disabled=uiBusy||!canHost;}
@@ -5426,6 +5436,7 @@ function updateWelcomeControls(){
 function syncWelcomeLocation(){
  if(!config||uiBusy||role||leaving){welcomeLocationPending=true;return}
  welcomeLocationPending=false;updateWelcomeControls();
+ if(location.pathname==='/'&&!location.search&&invitationPage.open(location.hash))return;
  if(checkPastedOnStartup){
   checkPastedOnStartup=false;
   const navigation=performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming|undefined;
@@ -5466,7 +5477,7 @@ function writeTuneIn(state:'off'|'joining'|'failed'){
  inviteEntryView.set(state,role==='viewer'?(roomProfile===CHAT_ROOM_PROFILE?$('programme-orientation'):$('play')):$('join'));
 }
 function isUnavailableRoomLink(error:RoomTicketError){
- return (error.status===400&&error.message==='Room link unavailable') ||
+ return error.code==='link-unavailable' || error.code==='invitation-gone' || (error.status===400&&error.message==='Room link unavailable') ||
    (error.status===403&&(error.message==='Invitation unavailable'||error.code==='room-unavailable')) ||
    (error.status===410&&['room-expired','room-sharing-stopped','page-deleted'].includes(error.code??'')) ||
    (error.status===503&&['room-host-away','room-waiting-for-share'].includes(error.code??''));
@@ -5477,7 +5488,7 @@ function showEndedRoomHome(code='room-expired',href=''){
  const canRetry=code==='room-host-away'||code==='room-waiting-for-share';
  history.replaceState(null,'',canRetry&&href?href:location.pathname);
  const notice=$('home-ended-notice');
- notice.textContent=code==='approval-needed'?'The sharer decides who comes in. See the room below.':code==='invitation-used'?'This invitation has been used. Each one lets one person in. Ask the sharer for a new one, or ask to follow them if the room is on Home.':(code==='link-unavailable'||code==='room-unavailable')?'This room link is unavailable.':code==='room-sharing-stopped'?'The host has stopped sharing.':code==='page-deleted'?'This room has been deleted.':code==='room-host-away'?'The host is away. ':code==='room-waiting-for-share'?'Waiting for screen sharing. ':'This room has ended.';
+ notice.textContent=code==='invitation-gone'?invitationCopy.gone:code==='approval-needed'?'The sharer decides who comes in. See the room below.':code==='invitation-used'?'This invitation has been used. Each one lets one person in. Ask the sharer for a new one, or ask to follow them if the room is on Home.':(code==='link-unavailable'||code==='room-unavailable')?'This room link is unavailable.':code==='room-sharing-stopped'?'The host has stopped sharing.':code==='page-deleted'?'This room has been deleted.':code==='room-host-away'?'The host is away. ':code==='room-waiting-for-share'?'Waiting for screen sharing. ':'This room has ended.';
  if(canRetry&&href){
   const retry=document.createElement('button');retry.type='button';retry.className='secondary';
   retry.textContent='Try this room again';retry.onclick=()=>openInvitation(href);notice.append(retry);
@@ -5600,7 +5611,17 @@ $('start-chat').onclick=()=>{const name=requireRoomName('entry-room-name');if(!n
 $('join').onclick=()=>{
  cancelRecovery();
  const href=$<HTMLInputElement>('invite-input').value;
- try{const {hash}=new URL(href);if(isCompleteInvitation(hash)||parseDirectRoomLink(hash)){openInvitation(href);return}}catch{/* Existing join validation explains malformed invitations. */}
+ let pasted:URL|undefined;
+ try{pasted=new URL(href)}catch{/* joinInvitation reports an invalid URL. */}
+ if(pasted&&parseInvitationLink(pasted.hash)){
+  try{
+   const link=roomEntryUrl(href,location.origin);
+   if(link.pathname!=='/'||link.search)throw Error('This planned room invitation is unavailable.');
+   invitationPage.open(link.hash);
+  }catch(error){failure(error)}
+  return;
+ }
+ if(pasted&&(isCompleteInvitation(pasted.hash)||parseDirectRoomLink(pasted.hash))){openInvitation(href);return}
  setTuneIn('off');
  void ui(()=>joinInvitation(href,selectedForwarding()));
 };
@@ -5767,10 +5788,29 @@ $('room-join-requests').onclick=()=>{
  appTabs.select('people',$('room-join-requests'));
  $('join-requests-heading').focus({preventScroll:true});
 };
+// Invitations to a planned room (ADR-138): the planner's guest lists, and the page a guest's link opens.
+const planGuests=createPlanGuests({request:directoryRequest,person:()=>personStore.load(),origin:location.origin,
+ hostRoom:()=>role==='host'&&!leaving&&token&&currentPageConnection()?.roomId===roomId&&ws?.readyState===WebSocket.OPEN
+  ? {roomId,hostToken:token,title:reportRoomName} : undefined});
+const guestPanels=createGuestPanels(planGuests,{zone:()=>timeZone.zone(),copy:text=>navigator.clipboard.writeText(text),
+ share:typeof navigator.share==='function'?data=>navigator.share(data):undefined,
+ download:file=>startShareDownload(file),open:openShareLink,changed:()=>redrawPlans()});
 const homePlans=createHomePlans({section:$('directory-plans-section'),list:$('directory-plans'),planner:$('plan-room'),form:$<HTMLFormElement>('plan-form'),
  title:$<HTMLInputElement>('plan-title'),when:$<HTMLInputElement>('plan-when'),zoneNote:$('plan-zone'),status:$('plan-status'),
+ onHome:$<HTMLInputElement>('plan-on-home'),submit:$('plan-submit'),note:$('plan-note'),invites:{...planGuests,panel:guestPanels.panel},
  request:directoryRequest,person:()=>personStore.load(),zone:()=>timeZone.zone(),follows,refresh:()=>$('directory-refresh').click?.()});
-redrawPlans=()=>homePlans.redraw();
+const invitationPage=createInvitationPage({dialog:$<HTMLDialogElement>('invitation-dialog'),title:$('invitation-title'),when:$('invitation-when'),state:$('invitation-state'),
+ enter:$<HTMLButtonElement>('invitation-enter'),calendar:$<HTMLButtonElement>('invitation-calendar'),google:$<HTMLAnchorElement>('invitation-google'),
+ form:$<HTMLFormElement>('invitation-form'),name:$<HTMLInputElement>('invitation-name'),yes:$<HTMLButtonElement>('invitation-yes'),no:$<HTMLButtonElement>('invitation-no'),
+ status:$('invitation-status'),close:$<HTMLButtonElement>('invitation-close'),request:directoryRequest,zone:()=>timeZone.zone(),nickname:()=>person.nickname(),
+ origin:location.origin,download:file=>startShareDownload(file),join:(room,ticket)=>{
+  // The address becomes the room's own link, so reloading stays in the room as it does for any invitation.
+  const href=shortPageLink(location.origin,room,ticket);history.replaceState(null,'',href);openInvitation(href);
+ }});
+redrawPlans=()=>{homePlans.redraw();invitationPage.redraw()};
+// While this browser hosts a room, the guests of the plan whose time it is are let into it.
+const admitPlanGuests=()=>{void planGuests.due().then(plan=>{if(plan)redrawPlans()}).catch(()=>{/* Tried again shortly, and from the plan's card. */})};
+(setInterval(admitPlanGuests,30_000) as unknown as {unref?():void}).unref?.();
 // Report, About, House rules and the site owner's page (ADR-124).
 const reporter=createReporter({dialog:$<HTMLDialogElement>('report-dialog'),heading:$('report-heading'),form:$<HTMLFormElement>('report-form'),reasons:$('report-reasons'),
  note:$<HTMLTextAreaElement>('report-note'),send:$<HTMLButtonElement>('report-send'),close:$<HTMLButtonElement>('report-close'),status:$('moderation-report-status'),request:directoryRequest});
@@ -5779,7 +5819,7 @@ const ownerPage=createOwnerPage({dialog:$<HTMLDialogElement>('owner-dialog'),for
  when:at=>sayWhen(at,timeZone.zone())});
 const screenAwake=createScreenAwake({box:$<HTMLInputElement>('stay-awake'),row:$('stay-awake-row'),status:$('stay-awake-status'),
  inRoom:()=>!!currentPageConnection(),offered:!androidShell()});
-onPageConnection(()=>{updateAndroidKeeping();void screenAwake.sync()});
+onPageConnection(page=>{updateAndroidKeeping();void screenAwake.sync();if(page){homePlans.redraw();admitPlanGuests()}});
 globalThis.addEventListener?.('same-end-shell-stop',()=>{void leave().catch(failure)});
 const sitePages=createSitePages({pages:{about:$<HTMLDialogElement>('about-dialog'),rules:$<HTMLDialogElement>('rules-dialog'),apps:$<HTMLDialogElement>('apps-dialog')},openOwner:()=>ownerPage.open(),
  ownerLink:$('owner-open'),reportRoom:$<HTMLButtonElement>('report-room'),

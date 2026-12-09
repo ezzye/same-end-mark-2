@@ -1,4 +1,5 @@
 import {OWNED_RESOURCE_INPUTS} from './owned-resource-inputs.mjs';
+import {freshInvitation} from './fresh-invitation-browser.mjs';
 // Three-context synthetic playback regression in an owned browser and local test server.
 // Run after build with PILOT_BROWSER, PILOT_VERSION and a fresh absolute PILOT_REPORT.
 import assert from 'node:assert/strict';
@@ -16,7 +17,7 @@ const bounded=async(p,label,ms=15000)=>{let timer;try{return await Promise.race(
 const contexts=[],pages=[],pageErrors=[],cleanupErrors=[],samples=[],failureStates=[];
 let files,before,after,control,owned,audit,summary,failure,stage='setup',base;
 try{
- files=[...new Set([...await walk('src'),...await walk('dist'),...(await readdir('.')).filter(n=>n.endsWith('.mjs')||n.endsWith('.mts')),'infra/aws-control.mjs','index.html','package-lock.json','checks/app-browser.mjs','checks/owned-resource-browser.mjs','checks/owned-runtime-census.mjs','checks/owned-process-memory.mjs','checks/owned-process-memory.c','checks/owned-memory-admission.mjs','checks/audio-now-memory-diagnostics.mjs',...OWNED_RESOURCE_INPUTS,'checks/owned-browser-safety.mjs','checks/owned-process-native.c','checks/owned-process-native-state.mjs',executablePath,process.execPath])];
+ files=[...new Set([...await walk('src'),...await walk('dist'),...(await readdir('.')).filter(n=>n.endsWith('.mjs')||n.endsWith('.mts')),'infra/aws-control.mjs','index.html','package-lock.json','checks/app-browser.mjs','checks/fresh-invitation-browser.mjs','checks/owned-resource-browser.mjs','checks/owned-runtime-census.mjs','checks/owned-process-memory.mjs','checks/owned-process-memory.c','checks/owned-memory-admission.mjs','checks/audio-now-memory-diagnostics.mjs',...OWNED_RESOURCE_INPUTS,'checks/owned-browser-safety.mjs','checks/owned-process-native.c','checks/owned-process-native-state.mjs',executablePath,process.execPath])];
  const hashes=async()=>Object.fromEntries(await Promise.all(files.map(async f=>[f,hash(await readFile(f))])));
  before=await hashes();
  control=createControlServer({testMode:true,maxPeers:8,iceServers:[]});
@@ -29,11 +30,16 @@ try{
  for(const context of contexts)pages.push(await context.newPage());
  for(const p of pages){p.on('pageerror',e=>pageErrors.push(e.name));await p.goto(base);await p.waitForFunction(()=>!!window.sameEndPilotTest)}
  stage='publish';
- const {inviteUrl}=await pages[0].evaluate(()=>window.sameEndPilotTest.createAndPublish());
- stage='join';
- await pages[1].evaluate(url=>window.sameEndPilotTest.join(url,{forwarding:true}),inviteUrl);
+ const host=pages[0];
+ await host.evaluate(()=>window.sameEndPilotTest.createAndPublish());
+ stage='first viewer admission';
+ const firstInvitation=await freshInvitation(host,{legacyCast:true});
+ await pages[1].evaluate(url=>window.sameEndPilotTest.join(url,{forwarding:true}),firstInvitation);
  await pages[1].waitForFunction(()=>window.sameEndPilotTest.snapshot().presentedFrames>20,null,{timeout:40000});
- await pages[2].evaluate(url=>window.sameEndPilotTest.join(url,{forwarding:true}),inviteUrl);
+ stage='second viewer admission';
+ const secondInvitation=await freshInvitation(host,{legacyCast:true});
+ assert(firstInvitation!==secondInvitation,'The host must hand each viewer a distinct invitation');
+ await pages[2].evaluate(url=>window.sameEndPilotTest.join(url,{forwarding:true}),secondInvitation);
  await pages[2].waitForFunction(()=>window.sameEndPilotTest.snapshot().presentedFrames>20,null,{timeout:40000});
  stage='playback';
  for(let n=0;n<12;n++){samples.push(await Promise.all(pages.map(p=>p.evaluate(()=>window.sameEndPilotTest.snapshot()))));await new Promise(r=>setTimeout(r,2000))}

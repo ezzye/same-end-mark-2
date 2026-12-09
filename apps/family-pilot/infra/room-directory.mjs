@@ -29,7 +29,8 @@ import {ECDH,createHash,createHmac,createPublicKey,randomBytes,verify as verifyS
 import {CHAT_ROOM_PROFILE} from '../room-profile.mjs';
 import {standaloneRoomId} from '../room-storage-key.mjs';
 import {sanitizeDirectoryCover,validCoverRevision} from './directory-cover.mjs';
-import {admissionToken,createInvitation,invitationAccess,InvitationUsedError,viewerSessionHash} from './room-invitations.mjs';
+import {admissionToken,adoptInvitations,createInvitation,invitationAccess,InvitationUsedError,viewerSessionHash} from './room-invitations.mjs';
+import {guestActions,makePlanInvitations,planGuestKey,readPlannedClaim} from './plan-invitations.mjs';
 const digest=s=>createHash('sha256').update(s).digest('hex');
 const text=(s,n)=>typeof s==='string'&&s.trim().length>0&&s.length<=n&&!/[\x00-\x1f\x7f]/.test(s);
 // The directory carries the owner's public keys and room-bound proof. Browsers verify it before sealing
@@ -58,10 +59,12 @@ export const FOLLOWER_LIMITS={handles:100,rooms:3,owners:16};
 const REQUEST_LIMITS={pending:24,active:200,declined:24};
 const ownerWords=(roomId,seal)=>`same-end-owner-v2\0${roomId}\0${seal}`;
 const planId=s=>typeof s==='string'&&/^[A-Za-z0-9_-]{16}$/.test(s);
-export const planWords=plan=>JSON.stringify(['same-end-plan-v1',plan.id,plan.person,plan.host,plan.title,plan.atMs]);
+// A plan for invited people only is signed as such, so nobody can put it on Home or take one off it (ADR-138).
+export const planWords=plan=>JSON.stringify(plan.invited===true?['same-end-plan-v2',plan.id,plan.person,plan.host,plan.title,plan.atMs,'invited']
+ :['same-end-plan-v1',plan.id,plan.person,plan.host,plan.title,plan.atMs]);
 export const unplanWords=plan=>JSON.stringify(['same-end-unplan-v1',plan.id,plan.person]);
 const planShape=plan=>!!plan&&typeof plan==='object'&&planId(plan.id)&&canonicalBytes(plan.person,32)&&text(plan.host,40)&&text(plan.title,80)&&
- plan.host===plan.host.trim()&&plan.title===plan.title.trim()&&!/https?:|www\.|:\/\//i.test(plan.title+' '+plan.host)&&Number.isSafeInteger(plan.atMs)&&signature(plan.proof);
+ plan.host===plan.host.trim()&&plan.title===plan.title.trim()&&!/https?:|www\.|:\/\//i.test(plan.title+' '+plan.host)&&Number.isSafeInteger(plan.atMs)&&signature(plan.proof)&&(plan.invited===undefined||plan.invited===true);
 // A follower's notification address, sealed to the owner (ADR-123). It waits on the room only until the owner's browser collects it.
 const sealedTell=s=>typeof s==='string'&&/^[A-Za-z0-9_-]{60,1500}$/.test(s);
 export const TELL_LIMITS={waiting:24,perRoom:150,waitingMs:5*60*1000};
@@ -208,10 +211,10 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
  // Planned rooms are small public cards, each signed by the person planning it (ADR-121). One bounded record holds them all.
  const currentPlans=(item,at=now())=>(Array.isArray(item?.data?.plans)?item.data.plans:[])
   .filter(plan=>planShape(plan)&&plan.atMs+PLAN_LIMITS.keptMs>at);
- const publicPlan=({id,person,host,title,atMs,proof})=>({id,person,host,title,atMs,proof});
+ const publicPlan=({id,person,host,title,atMs,proof,invited})=>({id,person,host,title,atMs,proof,...(invited?{invited:true}:{})});
  const samePlan=(a,b)=>a.id===b.id&&a.person===b.person;
  async function changePlans(plan,action){
-  const key='PLAN-WITHDRAWN#'+digest(plan.person+'\0'+plan.id);
+  const key='PLAN-WITHDRAWN#'+planGuestKey(plan);
   for(let attempt=0;attempt<5;attempt++){
    const [item,withdrawal]=await Promise.all([planNotes.get('PLANS'),planNotes.get(key)]);
    const at=now(),plans=currentPlans(item,at);
@@ -233,10 +236,18 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
     if(others.length>=PLAN_LIMITS.all)throw Error('Home has no space for another planned room right now.');
     const lastScheduledMs=Math.max(previous?.lastScheduledMs??previous?.atMs??0,plan.atMs);
     others.push({...publicPlan(plan),lastScheduledMs});
+    if(previous&&previous.atMs!==plan.atMs&&withdrawal?.data.tickets){
+     delete marker.check;
+     marker.expiresAtMs=plan.atMs+PLAN_LIMITS.keptMs;
+     marker.data={...withdrawal.data,guestsUntilMs:marker.expiresAtMs};
+    }
    }
    const expiresAtMs=Math.max(at,...others.map(plan=>plan.atMs+PLAN_LIMITS.keptMs));
    const update={key:'PLANS',expected:item?.version,data:{plans:others},expiresAtMs};
-   if(await planNotes.transact([update,marker]))return;
+   if(await planNotes.transact([update,marker])){
+    if(action==='unplan'&&withdrawal?.data.roomId)await retirePlanInvitations(withdrawal.data.roomId,planGuestKey(plan));
+    return;
+   }
   }
   throw Error('Home is busy. Try again.');
  }
@@ -254,6 +265,42 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
   }
   return {status:200,data:{saved:true}};
  }
+ // Guests of a planned room (ADR-138). Their tickets become the room's one-use invitations when its host opens it for them.
+ async function retirePlanInvitations(roomId,planKey,hash){
+  // Admission already honours withdrawal. Reclaim unused places in the room's bounded invitation list, if it still exists.
+  try{await mutate(roomId,room=>{
+   room.invites=(room.invites??[]).filter(invite=>invite.session!==undefined||invite.plan!==planKey||(hash&&invite.hash!==hash));
+  },'invite-adopt');}catch{ /* Expired unused entries are also pruned when the room issues its next invitation. */ }
+ }
+ const planGuests=planNotes&&makePlanInvitations({notes:planNotes,now,keptMs:PLAN_LIMITS.keptMs,signedBy,sealKey:realSealingKey,retire:retirePlanInvitations,
+  plans:async id=>{
+   const site=await siteState();
+   return planId(id)?currentPlans(await planNotes.get('PLANS')).filter(plan=>plan.id===id&&!refused(site,plan.person)):[];
+  },
+  roomFor:async(plan,data,ticket)=>{
+   const id=data.roomId,room=await read(id);
+   if(!unexpiredStarted(room,now())||!members(room).some(ready)||roomClosed(await siteState(),id))return;
+   const planKey=planGuestKey(plan);
+   if(!room.invites?.some(invite=>invite.hash===ticket.hash&&invite.plan===planKey)){
+    // Opening the invitation completes a late addition even if its planner closed their browser
+    // after saving it. The plan's existing room binding is the host's authorisation.
+    try{
+     await mutate(id,current=>{
+      if(!unexpiredStarted(current,now())||!members(current).some(ready))throw Error('Room unavailable');
+      adoptInvitations(current,data.tickets.map(guest=>guest.hash),planKey,data.guestsUntilMs,now());
+     },'invite-adopt');
+    }catch(error){if(error.code==='invitation-limit')return;throw error;}
+   }
+   return id;
+  },
+  adopt:async(roomId,hostToken,hashes,planKey,untilMs)=>{
+   if(roomClosed(await siteState(),roomId))throw new RoomClosedError();
+   await mutate(roomId,room=>{
+    if(!active(room,now()))throw Error('This room is no longer available');
+    if(!hostAuthorised(room,hostToken))throw Error('Host access required');
+    adoptInvitations(room,hashes,planKey,untilMs,now());
+   },'invite-adopt');
+  }});
  // A lookup can miss without disclosing whom the reader follows. Index only
  // expiring room pointers; the live room authorizes every result independently.
  const handleNote=handle=>'FOLLOW#'+digest(handle);
@@ -320,6 +367,9 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
    return {status:403,data:approvalNeeded(room)};
   const admission=viewerAdmission(room,token,sessionHash,resume,at);
   if(admission!=='invitation'&&admission!=='legacy')return unavailable;
+  if(planNotes&&admission==='invitation'){
+   await readPlannedClaim({get:key=>planNotes.get(key.slice(5))},room,token,sessionHash,at);
+  }
   return {status:200,data:{sourceKey:room.sourceKey,...(room.profile?{profile:room.profile}:{}),...(invitation?{ownerInvite:true}:{})}};
  }
  async function directory(method,body={},includeAway=false){
@@ -346,10 +396,14 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
      });
     }
     // A coordinator that keeps planned rooms says so by sending the list, even when it is empty.
-    const plans=planNotes?currentPlans(await planNotes.get('PLANS').catch(()=>null)).filter(plan=>!refused(site,plan.person)).map(publicPlan).sort((a,b)=>a.atMs-b.atMs):undefined;
-    return {status:200,data:{rooms,...(plans?{plans}:{}),...(notes?{followers:1}:{}),...(safety?{report:1}:{})}};
+    const plans=planNotes?currentPlans(await planNotes.get('PLANS').catch(()=>null)).filter(plan=>!plan.invited&&!refused(site,plan.person)).map(publicPlan).sort((a,b)=>a.atMs-b.atMs):undefined;
+    return {status:200,data:{rooms,...(plans?{plans,guests:1}:{}),...(notes?{followers:1}:{}),...(safety?{report:1}:{})}};
    }
    if(method==='POST'&&body&&typeof body==='object'&&(body.action==='plan'||body.action==='unplan'))return await planned(body);
+   if(method==='POST'&&body&&typeof body==='object'&&guestActions.has(body.action)){
+    if(!planGuests)throw Error('Planned rooms are not available');
+    return {status:200,data:await planGuests(body)};
+   }
    if(method==='POST'&&body&&typeof body==='object'&&body.action==='followed')return await followed(body);
    if(method==='POST'&&body&&typeof body==='object'&&!Array.isArray(body)&&(body.action==='report'||String(body.action).startsWith('owner-'))){
     if(!safety)throw Error('Reports are not available');
@@ -398,7 +452,7 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
      // Each issued invitation stays available until someone uses it (ADR-128).
      if(!host)throw Error('Host access required');
      if(Object.keys(body).some(key=>!['action','roomId','hostToken'].includes(key)))throw Error('Invalid invitation request');
-     result={token:createInvitation(r)};
+     result={token:createInvitation(r,at)};
     }else if(body.action==='direct-create'){
      if(!unlocked||r.directDisabled===true)throw Error('Shared room links are disabled by the host');
      const sessionHash=viewerSessionHash(body.viewerSessionKey), tokenHash=admissionToken(body.token)?digest(body.token):undefined;
