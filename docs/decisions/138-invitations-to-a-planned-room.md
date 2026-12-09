@@ -23,7 +23,7 @@ A planned room ([ADR-121](121-planned-rooms.md)) was a public card and a reminde
 
 **What the link opens.** The guest's browser shows the ticket to the coordinator and is given the plan, which it checks was signed by the planner. The page shows the title, the host and the time in the guest's own time zone; Add to calendar (an `.ics` file) and Google Calendar; and Going / Can't make it with a name. While the invitation is visible it checks every twenty seconds and on reconnection. Come in appears when the host opens the room.
 
-**The calendar entry** is a standard iCalendar file: the instant in UTC, two hours long because a plan has no end, an alert fifteen minutes before, and the guest's own link as its URL and location. It is made in the browser. The host can also download it to attach to an email.
+**The calendar entry** is a standard iCalendar file: the instant in UTC, two hours long because a plan has no end, an alert fifteen minutes before, and the guest's own link as its URL and location. It is made in the browser. **Share…** opens the device’s share sheet with the invitation message and the guest’s link. **Calendar file** downloads the same guest’s event for attaching to a message or email.
 
 **The reply** is sealed in the guest's browser to the planner's sealing key (ECDH P-256, HKDF, AES-GCM, padded to one length) and kept by the coordinator against the ticket's hash. The planner signs the sealing key for the plan, so a guest never seals to a key the planner did not name. Only the planner's browser opens replies. The coordinator holds no guest's name, in either direction.
 

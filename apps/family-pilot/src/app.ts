@@ -5784,7 +5784,7 @@ const planGuests=createPlanGuests({request:directoryRequest,person:()=>personSto
  hostRoom:()=>role==='host'&&!leaving&&token&&currentPageConnection()?.roomId===roomId&&ws?.readyState===WebSocket.OPEN
   ? {roomId,hostToken:token,title:reportRoomName} : undefined});
 const guestPanels=createGuestPanels(planGuests,{zone:()=>timeZone.zone(),copy:text=>navigator.clipboard.writeText(text),
- share:typeof navigator.share==='function'?data=>navigator.share(data):undefined,canShare:data=>!!navigator.canShare?.(data),
+ share:typeof navigator.share==='function'?data=>navigator.share(data):undefined,
  download:file=>startShareDownload(file),open:openShareLink,changed:()=>redrawPlans()});
 const homePlans=createHomePlans({section:$('directory-plans-section'),list:$('directory-plans'),planner:$('plan-room'),form:$<HTMLFormElement>('plan-form'),
  title:$<HTMLInputElement>('plan-title'),when:$<HTMLInputElement>('plan-when'),zoneNote:$('plan-zone'),status:$('plan-status'),

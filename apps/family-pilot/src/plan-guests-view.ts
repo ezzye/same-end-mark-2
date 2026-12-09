@@ -30,8 +30,7 @@ export const guestPanelCopy = {
 type Deps = {
   zone():string;
   /** The device's own share sheet, when it has one. */
-  share?:(data:{title:string; text:string; url:string; files?:File[]})=>Promise<void>;
-  canShare?:(data:{files:File[]})=>boolean;
+  share?:(data:{title:string; text:string; url:string})=>Promise<void>;
   copy(text:string):Promise<void>;
   download(file:File):boolean|void;
   open(href:string):void;
@@ -80,7 +79,6 @@ export function createGuestPanels(guests:PlanGuests, deps:Deps) {
     function sendRow(guest:Guest) {
       const row = make('div', '', 'invite-send'), link = guests.link(plan, guest);
       const message = invitationMessage(plan, link, deps.zone());
-      const file = () => calendarFileFor(plan, link);
       const done = (words = '', shared = false) => { guests.sent(plan, guest, shared); say(words); draw(); };
       const copyByHand = () => {
         say('Select and copy the invitation below, then paste it into your message.');
@@ -96,9 +94,8 @@ export function createGuestPanels(guests:PlanGuests, deps:Deps) {
         field.select();
       };
       if (deps.share) row.append(button(guestPanelCopy.share, async () => {
-        const files = [file()];
         try {
-          await deps.share!({title:message.subject, text:message.body, url:link, ...(deps.canShare?.({files}) ? {files} : {})});
+          await deps.share!({title:message.subject, text:message.body, url:link});
           done('', true);
         } catch (error) {
           if ((error as Error)?.name !== 'AbortError') say('The share sheet could not open. Choose a messaging app or Copy.');
@@ -115,7 +112,7 @@ export function createGuestPanels(guests:PlanGuests, deps:Deps) {
         try { await deps.copy(message.text); done(guestPanelCopy.copied); }
         catch { copyByHand(); }
       }), button(guestPanelCopy.file, () => {
-        if (download(file())) done('Attach the calendar file to your message.');
+        if (download(calendarFileFor(plan, link))) done('Attach the calendar file to your message.');
       }));
       return row;
     }
