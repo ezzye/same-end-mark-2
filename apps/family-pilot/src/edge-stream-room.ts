@@ -531,19 +531,43 @@ export function createEdgeStreamRoom(o:Options){
     }
     return false;
   }
+  function onlyHostOffers(sequence:number){
+    const offered=have.holders(sequence,links());
+    return offered.length===1&&o.isHost(offered[0])&&o.hasMember?.(offered[0])!==false&&
+      o.onlyOriginalSupplier?.(offered[0])===true;
+  }
   /** Prefer the verified opening gap when the sole source can finish it, or elect a connected relay to spread it. */
   function openingCursor(sequence:number){
+    if(o.privateKey||everPresented)return;
+    // Verification frees the host slot before MSE finishes appending. A verified
+    // prefix already waiting for append doesn't need another network request.
+    if(sequence!==next){
+      if(sequence<next||o.webSource||!ready.has(next)||o.forward())return;
+      let missing=next;
+      while(missing<sequence&&ready.has(missing))missing++;
+      if(missing!==sequence)return;
+    }
     const latest=head?.objects.at(-1)?.sequence??0;
     const helperUnavailable=!!o.webSource?.fetch&&!webReady;
-    if(sequence!==next||o.privateKey||!sink||!fresh()||!initAppended||failedDecoder||everPresented||replacement||
+    if(!sink||!fresh()||!initAppended||failedDecoder||replacement||
        network.state()!=='normal'||ready.has(sequence)||latest<sequence||(latest===sequence&&!helperUnavailable))return;
     const state=sink.snapshot(),part=media.get(sequence);
     if(!part||known.get(part.infoHash)!==part||state.startupReason||state.playing||state.presentedPlayback||state.stalled||
-       state.state!=='filling'||state.pausedByUser||state.away||state.breakSoundChosen||state.breakMode==='words'||
+       state.pausedByUser||state.away||state.breakSoundChosen||state.breakMode==='words'||
        o.firstCopyVisible?.()===false)return;
     const target=config.delayLadderSeconds[device.startRung-1]*config.ready.bufferFraction;
+    if(state.bufferTargetSeconds!==target)return;
+    if(state.state==='slow'){
+      // Full nominal buffer, still waiting for a sustainable start. Only contiguous
+      // programme can grow that reserve. There is no benefit to spreading lookahead
+      // when every viewer is receive-only and the host is the only source.
+      if(!o.webSource&&!o.forward()&&(!state.breakMode||state.breakMode==='picture')&&
+         state.bufferedSeconds+Math.min(0.05,target*0.01)>=target&&onlyHostOffers(sequence))return 'prompt' as const;
+      return;
+    }
+    if(state.state!=='filling'||sequence!==next)return;
     const remaining=target-state.bufferedSeconds;
-    if(state.bufferTargetSeconds!==target||remaining<=0.05||remaining>target/2+0.05)return;
+    if(remaining<=0.05||remaining>target/2+0.05)return;
     // During a helper outage with no possible relay, a later object taking the host slot postpones first play.
     if(helperUnavailable&&!o.forward()&&(!state.breakMode||state.breakMode==='picture')){
       // Match the signed prefix and native buffer. The player's opening alignment is bounded by two sample allowances.
@@ -551,11 +575,7 @@ export function createEdgeStreamRoom(o:Options){
       if(span&&span.sequence===sequence-1&&Math.abs(span.endMs-part.mediaStartMs)<=1&&
          (span.endMs-span.startMs)/1000<target&&
          (part.mediaStartMs+part.durationMs-span.startMs)/1000+allowance>=target&&
-         remaining<=part.durationMs/1000+2*allowance){
-        const offered=have.holders(sequence,links());
-        if(offered.length===1&&o.isHost(offered[0])&&o.hasMember?.(offered[0])!==false&&
-           o.onlyOriginalSupplier?.(offered[0]))return 'prompt' as const;
-      }
+         remaining<=part.durationMs/1000+2*allowance&&onlyHostOffers(sequence))return 'prompt' as const;
     }
     if(latest===sequence)return;
     // One signed successor is enough when this is the last piece needed.

@@ -91,8 +91,8 @@ test('paused live-head handoff preserves the cursor and rotates a shared sender 
  }finally{f.close()}
 });
 
-async function gapFixture(f,mediaSize,initialSequence=1){
- const host=f.node('host',{host:true}),viewer=f.node('viewer');
+async function gapFixture(f,mediaSize,initialSequence=1,viewerOptions){
+ const host=f.node('host',{host:true}),viewer=f.node('viewer',viewerOptions);
  host.state.forceServe=true;f.connect('host','viewer');
  const media=sequence=>mediaSize?{...input('media',sequence),bytes:new Uint8Array(mediaSize).fill(sequence)}:input('media',sequence);
  const init=await host.engine.put(input('init',0)),first=await host.engine.put(media(initialSequence));
@@ -115,6 +115,77 @@ async function gapFixture(f,mediaSize,initialSequence=1){
  }
  return {host,viewer,media,head,offer,announce,init,first,epoch,now};
 }
+
+// With salt 14, #13 has an immediate ordinary turn while #11 and #12 wait >2 s.
+// The held Mac run verified #13 before #11/#12 and waited at a full, slow opening.
+for(const flowing of [false,true])test(`slow host-only opening fetches the missing prefix with a ${flowing?'flowing':'queued'} later transfer`,async t=>{
+ t.mock.method(Math,'random',()=>14/0x100000000);
+ const f=await fixture({firstCopy:false}),later=Promise.withResolvers(),appendEleven=Promise.withResolvers();
+ try{
+  let sole=true;
+  const {host,viewer,head,announce,media}=await gapFixture(f,undefined,10,{
+   forward:false,onlyOriginalSupplier:id=>sole&&id==='host',
+  });
+  const native=viewer.sink.snapshot;
+  Object.assign(viewer.state,{readiness:'slow',buffered:20.014148});
+  viewer.sink.snapshot=()=>({...native(),bufferTargetSeconds:20});
+  const append=viewer.sink.append;
+  viewer.sink.append=async(d,...rest)=>{if(d.sequence===11)await appendEleven.promise;return append(d,...rest);};
+  const reads=[],fetch=viewer.engine.fetch;
+  viewer.engine.fetch=async(d,peers,signal,progress,...rest)=>{
+   reads.push({seq:d.sequence,signal});
+   if(d.sequence===13){
+    if(flowing)progress({verifiedBytes:1,remoteVerifiedBytes:1,totalBytes:d.lengthBytes});
+    await Promise.race([later.promise,new Promise(resolve=>signal.addEventListener('abort',resolve,{once:true}))]);
+   }
+   return fetch(d,peers,signal,progress,...rest);
+  };
+  f.config.swarm.requestsPerPeer=1;f.config.swarm.askSharerAfterMs=3000;
+  viewer.state.now=28_820;
+  const parts=[];
+  for(let seq=11;seq<=14;seq++)parts.push(await host.engine.put(media(seq)));
+  await head(parts);
+  await until(()=>viewer.room.snapshot().mediaSequence===14);
+  viewer.state.now+=50;
+  announce(parts[2]);await until(()=>reads.length===1);
+  assert.equal(reads[0].seq,13);
+  sole=false;announce(parts[0]);announce(parts[1]);announce(parts[3]);
+  await until(()=>viewer.room.snapshot().receiveProgress.nextHolders===1);
+  const cursor=()=>viewer.room.snapshot().receiveProgress.openingCursor;
+  assert.equal(cursor(),null,'a partial or relay-capable roster retains normal scheduling');
+  sole=true;
+  viewer.state.buffered=18;assert.equal(cursor(),null);viewer.state.buffered=20.014148;
+  viewer.state.paused=true;assert.equal(cursor(),null);viewer.state.paused=false;
+  viewer.state.hidden=true;assert.equal(cursor(),null);viewer.state.hidden=false;
+  viewer.state.breakMode='sound';assert.equal(cursor(),null);viewer.state.breakMode='picture';
+  viewer.state.readiness='ready';assert.equal(cursor(),null);viewer.state.readiness='slow';
+  viewer.state.forward=true;assert.equal(cursor(),null);viewer.state.forward=false;
+  viewer.state.startupReason='ordinary';assert.equal(cursor(),null);viewer.state.startupReason=null;
+  assert.equal(cursor(),'prompt','only the missing contiguous fragment at this slow opening takes the host turn');
+  viewer.room.tick();await new Promise(resolve=>setImmediate(resolve));
+  if(flowing){assert.equal(reads[0].signal.aborted,false);later.resolve();}
+  await until(()=>reads.some(r=>r.seq===12),400);
+  assert.deepEqual(reads.slice(0,3).map(r=>r.seq),[13,11,12],
+   'while verified #11 waits for MSE append, #12 must get the next free host slot before later lookahead');
+  assert.equal(reads[0].signal.aborted,!flowing);
+  appendEleven.resolve();await until(()=>viewer.items.includes(12));
+ }finally{later.resolve();appendEleven.resolve();f.close();}
+});
+
+test('a configured helper keeps its own scheduling when the opening has a full but slow buffer',async()=>{
+ const f=await fixture({firstCopy:false});
+ try{
+  const {host,viewer,media,head,announce}=await gapFixture(f,undefined,10,{forward:false,onlyOriginalSupplier:()=>true,
+   webSource:{fetch:{get:async()=>{throw Error('connection refused');},stats:()=>({})},lifetimeSeconds:180}});
+  const snapshot=viewer.sink.snapshot;
+  viewer.sink.snapshot=()=>({...snapshot(),state:'slow',bufferedSeconds:20.014148,bufferTargetSeconds:20});
+  const gap=await host.engine.put(media(11)),later=await host.engine.put(media(12));
+  f.config.swarm.askSharerAfterMs=3000;viewer.state.now=28_820;
+  await head([gap,later]);await until(()=>viewer.room.snapshot().mediaSequence===12);
+  announce(gap);await until(()=>viewer.room.snapshot().receiveProgress.nextHolders===1);
+  assert.equal(viewer.room.snapshot().receiveProgress.openingCursor,null);
+ }finally{f.close();}
+});
 
 // The retained Mac trace reached 17.930792s after #9, with signed coverage to 18.003s.
 // Use a real signed room and the production 3s stagger. Salt 52 gives #11 a 374ms

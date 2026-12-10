@@ -100,6 +100,12 @@ Two changes intended for helper-enabled rooms could also affect rooms with the f
 
 The lab also gave the first channel in its bandwidth queue repeated opportunities to spend the shared upload budget before another backlogged channel. The revised lab shares bandwidth across active queues by bytes and applies the same shaping to the released and candidate players. The old measurements cannot establish how much either difference contributed to the native results. Acceptance still compares actual moving frames, freezes and the host's applied picture rate in every profile.
 
+## Peer-only startup with a slow delivery rate
+
+A viewer can fill its initial buffer and still be waiting for first play because its measured delivery rate is low. Later fragments can arrive before the next fragment that would extend the playable buffer. With Bunny switched off, a receive-only viewer gives that missing fragment the next host request when the host advertises it and the room roster confirms that nobody else can supply it. A transfer already delivering bytes can finish. The player still decides when it has enough playable media to start.
+
+Native qualification covers this case alongside the host-upload interruption. In the interruption scenario, the released player also exceeded the freeze limits when compared with itself. Keep the original comparisons and repeat the same acceptance checks on any revised player.
+
 ## Operations
 
 The control stack accepts a London zone, its pull origin, a Secrets Manager ARN for that zone's password and the `WebSourceEnabled` parameter. Its default, `auto`, advertises the helper when storage, the secret and the pull origin are all configured. A previously set `false` is preserved across ordinary stack updates. For the first rollout, explicitly stage with publishing off, prove that cleanup runs, then activate the qualified configuration. The room service checks for a recent successful sweep before signing. An explicit `false` remains the rollback switch. Package the Pages policy with the chosen pull origin before switching the coordinator on. Use the London test zone for synthetic qualification. A production zone requires its own short edge and browser expiry settings, CORS for `.m4s`, S3 compatibility and a tested cleanup path. The production site and the qualification origin must be able to submit browser PUTs with the signed headers.
