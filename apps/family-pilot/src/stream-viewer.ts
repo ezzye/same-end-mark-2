@@ -9,11 +9,14 @@ import {createChoiceMemory,createStreamBreak,type BreakChoice,type BreakMode} fr
 type PictureWaitReason='gap'|'refilling'|null;
 type TransferTiming={beganMs:number;endedMs:number;remote?:boolean;fromSource?:boolean};
 type RefillReceipt={sequence:number;mediaStartMs:number;durationMs:number;beganMs:number;endedMs:number};
+type OpeningSignedSpan={startMs:number;endMs:number;sequence:number};
 const FAST_REFILL_MARGIN=1.25;
 const SINGLE_FRAGMENT_RATE_MARGIN=2;
 const DISTINCT_PIECE_INTERVAL_MS=75;
 const APPEND_HEADROOM_MS=500;
 export type StreamViewerSnapshot={available:boolean;bufferedSeconds:number;bufferTargetSeconds:number;delaySeconds:number;rung:number;suppliers:number;state:string;pausedByUser:boolean;playing:boolean;presentedFrames:number;presentedPlayback:boolean;hasPlaybackReserve:boolean;muted:boolean;networkPaused:boolean;qualityAdvice:'hold'|'lower-quality';stalled:boolean;failed:boolean;
+ /** The contiguous signed window appended during opening, retained at its last value after first play. */
+ openingSignedSpan?:OpeningSignedSpan;
  /** What the viewer is doing instead of watching, if anything, and whether the page is out of sight (stream-break.ts). */
  startupReason:'ordinary'|'reserve'|null;startupReserveStarts:number;startupPlayableSeconds:number|null;startupReserveWaitMs:number|null;singleFragmentRefillAttempts:number;breakMode:BreakMode;breakSoundChosen:boolean;away:boolean;stalls:number;surpriseStops:number;warning:boolean};
 /** Feed only verified, ordered objects from one signed source epoch. Sound is muted by default. */
@@ -42,6 +45,7 @@ export function createStreamViewer(o:{element:HTMLVideoElement;config:StreamingC
  const opening=createOpeningReserve(o.config.fragmentSeconds);
  const fragmentMs=o.config.fragmentSeconds*1000;
  let firstOpeningMedia:{at:number;sequence:number;position:number}|undefined;
+ let openingSpan:OpeningSignedSpan|undefined;
  let sourceCrossings=0,lastOpeningReceipt=-Infinity,openingAvailableAt:number|undefined;
  let openingWait:{at:number;until:number}|undefined;
  let openingTimer:ReturnType<typeof setTimeout>|undefined,startupReserveWaitMs:number|null=null;
@@ -131,12 +135,25 @@ export function createStreamViewer(o:{element:HTMLVideoElement;config:StreamingC
   // Rejoin at the smallest configured delay rather than filling the whole startup buffer again.
   return refilling?o.config.delayLadderSeconds[0]*o.config.ready.bufferFraction:target;
  };
- const ordinaryReady=(seconds:number,allowFastRefill=true)=>{
-  const target=bufferTarget(allowFastRefill);
+ function secondsForTarget(seconds:number,target:number){
   // Audio and video sample boundaries rarely produce the exact nominal
   // fragment duration in MSE, even when every expected fragment is present.
   const timingAllowance=Math.min(0.05,target*0.01);
-  return streamButton({config:o.config,hasStream:available,bufferedSeconds:seconds+timingAllowance,
+  const usual=seconds+timingAllowance;
+  if(usual>=target||!openingSpan||!observingOpening()||waitingForPicture||
+     (openingSpan.endMs-openingSpan.startMs)/1000+timingAllowance<target)return usual;
+  // A muxed opening can begin at the later track's first sample. The player has already moved to that
+  // sample. Account for its measured offset only at the original playhead of one continuous native range.
+  const ranges=o.element.buffered,position=o.element.currentTime;
+  if(ranges.length!==1)return usual;
+  const start=ranges.start(0),offset=start-openingSpan.startMs/1000;
+  if(offset<=0||offset>timingAllowance||position<start||position-start>0.001||
+     Math.abs(ranges.end(0)-position-seconds)>0.001)return usual;
+  return usual+offset>=target?target:usual;
+ }
+ const ordinaryReady=(seconds:number,allowFastRefill=true)=>{
+  const target=bufferTarget(allowFastRefill);
+  return streamButton({config:o.config,hasStream:available,bufferedSeconds:secondsForTarget(seconds,target),
    delaySeconds:target/o.config.ready.bufferFraction,deliveryBitsPerSecond:meter.bitsPerSecond(),
    streamBitsPerSecond:streamBits(),caughtUp,recovering:buffering||refilling});
  };
@@ -159,6 +176,11 @@ export function createStreamViewer(o:{element:HTMLVideoElement;config:StreamingC
   if(!inOpening())return;
   const at=now();
   firstOpeningMedia??={at,sequence:d.sequence,position:o.element.currentTime};
+  if(d.sequence===1)openingSpan={startMs:d.mediaStartMs,endMs:d.mediaStartMs+d.durationMs,sequence:1};
+  else if(openingSpan&&d.sequence===openingSpan.sequence+1&&Math.abs(d.mediaStartMs-openingSpan.endMs)<=1){
+   // Descriptor start and duration are rounded independently to the nearest millisecond.
+   openingSpan.endMs=d.mediaStartMs+d.durationMs;openingSpan.sequence=d.sequence;
+  }else openingSpan=undefined;
   if(!transfer?.remote||!Number.isFinite(transfer.beganMs)||!Number.isFinite(transfer.endedMs)||
      transfer.endedMs<transfer.beganMs||transfer.endedMs>at)return;
   lastOpeningReceipt=at;
@@ -168,7 +190,7 @@ export function createStreamViewer(o:{element:HTMLVideoElement;config:StreamingC
    seeking:o.element.seeking,sourceCrossings});
  }
  const openingReserveTarget=startupBuffer+o.config.fragmentSeconds;
- const hasExtraReserve=(seconds:number)=>seconds+0.05>=openingReserveTarget;
+ const hasExtraReserve=(seconds:number)=>secondsForTarget(seconds,openingReserveTarget)>=openingReserveTarget;
  function waitingForOpeningReserve(seconds=buffered()){
   return observingOpening()&&openingWait!==undefined&&now()<openingWait.until&&!hasExtraReserve(seconds);
  }
@@ -211,6 +233,7 @@ export function createStreamViewer(o:{element:HTMLVideoElement;config:StreamingC
  const snapshot=():StreamViewerSnapshot=>{
   const seconds=buffered(),view=brk.view();
   return {available,bufferedSeconds:seconds,bufferTargetSeconds:bufferTarget(),delaySeconds:ladder.delaySeconds(),rung:ladder.rung(),suppliers,state:ready(seconds).state,
+   ...(openingSpan&&{openingSignedSpan:{...openingSpan}}),
    startupReason,startupPlayableSeconds,startupReserveWaitMs,startupReserveStarts:startupReason==='reserve'?1:0,singleFragmentRefillAttempts,pausedByUser,playing:available&&!o.element.paused&&!buffering,presentedFrames,presentedPlayback,hasPlaybackReserve:activePlayback()&&seconds>=startupBuffer&&now()-lastPresented<=o.config.fragmentSeconds*1000,
    muted:o.element.muted,networkPaused,qualityAdvice,stalled:buffering,failed:!!failure,
    breakMode:view.mode,breakSoundChosen:view.soundChosen,away:view.away,stalls:brk.counts().stalls,surpriseStops:brk.counts().surprises,warning:!!view.warning};
@@ -308,7 +331,7 @@ export function createStreamViewer(o:{element:HTMLVideoElement;config:StreamingC
   const withSuccessorProgress=trigger==='successor';
   const fastRefill=buffering&&arrivingFast();
   const seconds=buffered();
-  const openingAlreadyReady=observingOpening()&&!!openingWait&&seconds+0.05>=startupBuffer;
+  const openingAlreadyReady=observingOpening()&&!!openingWait&&secondsForTarget(seconds,startupBuffer)>=startupBuffer;
   const state=withSuccessorProgress||openingAlreadyReady?'ready':ordinaryReady(seconds,!!fastRefill).state;
   if(state==='filling'){
    // Later contiguous media can be ready across a gap in the current range.
@@ -382,7 +405,7 @@ export function createStreamViewer(o:{element:HTMLVideoElement;config:StreamingC
    if(closed)throw Error('Stream viewer closed');
    if(descriptor?.kind==='init'){
     opening.reset();clearFastRefill();clearTimeout(openingTimer);openingTimer=undefined;
-    firstOpeningMedia=undefined;sourceCrossings=0;lastOpeningReceipt=-Infinity;openingWait=undefined;
+    firstOpeningMedia=undefined;openingSpan=undefined;sourceCrossings=0;lastOpeningReceipt=-Infinity;openingWait=undefined;
    }
    const openingAppend=descriptor?.kind==='media'&&!startupReason;
    if(openingAppend)pendingOpeningAppends++;

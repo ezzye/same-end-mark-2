@@ -50,19 +50,52 @@ test('counts completed viewer responses from the measured prefix after the first
     'viewer-4': { samples: [{ webSource: { fetch: { fetched: 1 } } }] },
   });
   assert.deepEqual(report.objects.map(o => [o.kind, o.putAckMsAfterPictureStart]), [['init',-5],['media',10],['media',20],['unknown',25]]);
-  assert.deepEqual(report.objects[1], { ordinal: 2, kind: 'media', acknowledgedPuts: 2, putAckMsAfterPictureStart: 10, completedGets: 3,
-    distinctViewers: 2, firstGetMsAfterPutAckByViewer: { 1: 14, 4: 40 } });
-  assert.deepEqual(report.firstTenMediaByDistinctViewers, [1,0,1,0,0]);
+  assert.deepEqual(report.objects[1], { ordinal: 2, kind: 'media', acknowledgedPuts: 2, putAckMsAfterPictureStart: 10, completedHttpGets: 3,
+    distinctHttpViewers: 2, firstHttpGetMsAfterPutAckByViewer: { 1: 14, 4: 40 }, verifiedGets: 0, distinctVerifiedViewers: 0,
+    firstVerifiedMsAfterPutAckByViewer: {} });
+  assert.deepEqual(report.firstTenMediaByHttpViewers, [1,0,1,0,0]);
   assert.equal(report.mediaObjects, 2);
   assert.equal(report.unclassifiedObjects, 1);
   assert.equal(report.unmatchedGets, 2);
   assert.deepEqual(report.counterComparison, { sharer: { acknowledgedPuts: 5, applicationUploads: 5 },
-    'viewer-1': { completedHttpGets: 4, applicationVerifiedGets: 3 },
-    'viewer-4': { completedHttpGets: 1, applicationVerifiedGets: 1 } });
-  assert.equal(report.objects[2].distinctViewers, 0);
+    'viewer-1': { completedHttpGets: 4, recordedVerifiedGets: 0, applicationVerifiedGets: 3 },
+    'viewer-4': { completedHttpGets: 1, recordedVerifiedGets: 0, applicationVerifiedGets: 1 } });
+  assert.equal(report.objects[2].distinctHttpViewers, 0);
   for (const privateValue of [hash(1), hash(2), prefix, bucket, pullBase, uploadOrigin, 'signed-only-in-memory']) {
     assert.equal(JSON.stringify(report).includes(privateValue), false);
   }
+});
+
+test('maps verified application reads to anonymous upload ordinals independently of browser completion events', () => {
+  const origin = 'http://127.0.0.1:9820';
+  const fanout = observeFragmentGets({ pullBase: origin, uploadOrigin: origin, prefix: 'live', viewerCount: 2 });
+  const host = new EventEmitter(), viewer = new EventEmitter();
+  fanout.attach(host, 'sharer'); fanout.attach(viewer, 'viewer-1');
+  const url = n => origin + '/live/' + hash(n) + '.m4s';
+  event(host,'PUT',url(1),1000,{ body: init, failed: true });
+  event(host,'PUT',url(2),1010,{ body: media, failed: true });
+  event(host,'PUT',url(3),1020,{ body: media });
+  event(viewer,'GET',url(2),1025,{ failed: true });
+  fanout.verified('viewer-1',{ reads:[{ hash:hash(2), at:1031 },{ hash:hash(2), at:1026 },{ hash:hash(3), at:1200 }], omitted:0 });
+  fanout.verified('viewer-2',{ reads:[{ hash:hash(2), at:1030 }], omitted:0 });
+  const people = {
+    sharer:{ samples:[{ webSource:{ upload:{ uploaded:3 } } }] },
+    'viewer-1':{ samples:[{ webSource:{ fetch:{ fetched:2 } } }] },
+    'viewer-2':{ samples:[{ webSource:{ fetch:{ fetched:1 } } }] },
+  };
+  const summary = () => fanout.summary(990,1100,people);
+  const report = summary();
+  assert.equal(report.verifiedCoverageComplete,true);
+  assert.deepEqual(report.firstTenMediaByVerifiedViewers,[1,0,1]);
+  assert.deepEqual(report.firstTenMediaByHttpViewers,[2,0,0]);
+  assert.equal(report.objects[1].verifiedGets,3);
+  assert.deepEqual(report.objects[1].firstVerifiedMsAfterPutAckByViewer,{'1':16,'2':20});
+  assert.equal(JSON.stringify(report).includes(hash(2)),false);
+  people['viewer-1'].samples[0].webSource.fetch.fetched = 3;
+  assert.equal(summary().firstTenMediaByVerifiedViewers,null);
+  fanout.verified('viewer-1',{ reads:[{ hash:hash(4), at:1040 }], omitted:0 });
+  assert.equal(summary().unmatchedVerified,1);
+  assert.equal(summary().verifiedCoverageComplete,false);
 });
 
 test('local store separates the first ten media uploads and flags truncation', () => {
@@ -74,8 +107,8 @@ test('local store separates the first ten media uploads and flags truncation', (
   for (let n = 1; n <= 11; n++) event(host, 'PUT', url(n), 1000 + n, { body: media });
   event(viewer, 'GET', url(11), 1090);
   const report = fanout.summary(1000, 1100);
-  assert.deepEqual(report.firstTenMediaByDistinctViewers, [10, 0]);
-  assert.deepEqual(report.allMediaByDistinctViewers, [10, 1]);
+  assert.deepEqual(report.firstTenMediaByHttpViewers, [10, 0]);
+  assert.deepEqual(report.allMediaByHttpViewers, [10, 1]);
   assert.equal(report.omittedCompletions, 0);
   for (let i = 0; i < 8200; i++) event(viewer, 'GET', url(11), 1090);
   assert.ok(fanout.summary(1000, 1100).omittedCompletions > 0);

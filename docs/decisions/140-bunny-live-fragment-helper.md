@@ -63,6 +63,14 @@ If an upload succeeds but a viewer loses its connection while fetching the progr
 
 These changes keep the existing default and release criteria. Fresh London playback trials are required for this revision.
 
+## London playback on c7612afd
+
+The three healthy four-viewer trials saved 804,975, 972,793 and 777,457 bytes of total host upload. The helper-off controls varied by 171,251 bytes. All twelve priority runs had zero frozen viewer-seconds. With CDN reads refused, the slowest viewer started at 27 → 28, 27 → 25 and 26 → 28 seconds. The third pair exceeded the one-second range of its own controls. This held the release before the rest of the matrix.
+
+The held run exposed an opening boundary in the common player. The host preview also waited for another fragment. After ten fragments the paused native playhead was at 40 ms and showed 19.928 seconds of video ahead. The control showed 19.951 seconds. The revised opening check can account for the measured offset between the signed programme origin and the start of the browser's continuous playable range. This requires a contiguous sequence from the first signed fragment, enough programme time and adequate delivery. The full player still measures actual first picture and freezes. New native runs record the signed and browser timelines together to test the explanation.
+
+The earlier per-object HTTP counts missed successful downloads. Across the three healthy rooms they observed 6, 6 and 7 completions while the players verified 40, 44 and 42 downloads including initialisation. The lab now attributes a verified download to an acknowledged upload after the player checks the complete bytes and digest. Separate HTTP and application totals expose incomplete observations. Programme playback and total host traffic continue to determine the release verdict.
+
 ## Operations
 
 The control stack accepts a London zone, its pull origin, a Secrets Manager ARN for that zone's password and the `WebSourceEnabled` parameter. Its default, `auto`, advertises the helper when storage, the secret and the pull origin are all configured. A previously set `false` is preserved across ordinary stack updates. For the first rollout, explicitly stage with publishing off, prove that cleanup runs, then activate the qualified configuration. The room service checks for a recent successful sweep before signing. An explicit `false` remains the rollback switch. Package the Pages policy with the chosen pull origin before switching the coordinator on. Use the London test zone for synthetic qualification. A production zone requires its own short edge and browser expiry settings, CORS for `.m4s`, S3 compatibility and a tested cleanup path. The production site and the qualification origin must be able to submit browser PUTs with the signed headers.

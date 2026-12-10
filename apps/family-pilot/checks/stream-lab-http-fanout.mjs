@@ -18,6 +18,19 @@ export function observeFragmentGets({ pullBase, uploadOrigin, prefix, bucket, vi
   const pulls = '/' + prefix + '/';
   const completions = [];
   let omitted = 0;
+  const verifiedReads = [], sampledViewers = new Set();
+  let omittedVerified = 0;
+
+  function verified(id, batch) {
+    const viewer = Number(/^viewer-([1-7])$/.exec(id)?.[1]);
+    if (!(viewer >= 1 && viewer <= viewerCount)) return;
+    sampledViewers.add(viewer);
+    omittedVerified += batch.omitted;
+    for (const { hash, at } of batch.reads) {
+      if (verifiedReads.length >= MAX_COMPLETIONS || !/^[0-9a-f]{64}$/.test(hash) || !Number.isFinite(at)) omittedVerified++;
+      else verifiedReads.push({ hash, viewer, at });
+    }
+  }
 
   function attach(page, id) {
     const host = id === 'sharer', viewer = host ? null : Number(/^viewer-([1-7])$/.exec(id)?.[1]);
@@ -56,6 +69,7 @@ export function observeFragmentGets({ pullBase, uploadOrigin, prefix, bucket, vi
   function summary(pictureBegan, observedUntil, participants = {}) {
     const rows = new Map();
     const viewerGets = new Map();
+    const viewerVerified = new Map();
     let fallbackTimings = 0, unmatchedGets = 0;
     const events = completions.filter(e => e.at <= observedUntil).sort((a, b) => a.at - b.at);
     for (const event of events) {
@@ -65,7 +79,8 @@ export function observeFragmentGets({ pullBase, uploadOrigin, prefix, bucket, vi
         if (row) {
           row.puts++;
           if (row.kind === 'unknown') row.kind = event.kind;
-        } else rows.set(event.hash, { ordinal: rows.size + 1, kind: event.kind, at: event.at, puts: 1, gets: 0, viewers: new Map() });
+        } else rows.set(event.hash, { ordinal: rows.size + 1, kind: event.kind, at: event.at, puts: 1,
+          gets: 0, viewers: new Map(), verified: 0, verifiedViewers: new Map() });
       }
     }
     for (const { hash, viewer, at } of events) {
@@ -76,16 +91,28 @@ export function observeFragmentGets({ pullBase, uploadOrigin, prefix, bucket, vi
       row.gets++;
       if (!row.viewers.has(viewer)) row.viewers.set(viewer, Math.round(at - row.at));
     }
+    let unmatchedVerified = 0;
+    for (const { hash, viewer, at } of verifiedReads) {
+      if (at > observedUntil) continue;
+      viewerVerified.set(viewer, (viewerVerified.get(viewer) ?? 0) + 1);
+      const row = rows.get(hash);
+      if (!row || at < row.at) { unmatchedVerified++; continue; }
+      row.verified++;
+      const delay = Math.round(at - row.at);
+      row.verifiedViewers.set(viewer, Math.min(delay, row.verifiedViewers.get(viewer) ?? Infinity));
+    }
     const objects = Array.from(rows.values(), row => ({
       ordinal: row.ordinal, kind: row.kind, acknowledgedPuts: row.puts,
       putAckMsAfterPictureStart: pictureBegan == null ? null : Math.round(row.at - pictureBegan),
-      completedGets: row.gets, distinctViewers: row.viewers.size,
-      firstGetMsAfterPutAckByViewer: Object.fromEntries(row.viewers),
+      completedHttpGets: row.gets, distinctHttpViewers: row.viewers.size,
+      firstHttpGetMsAfterPutAckByViewer: Object.fromEntries(row.viewers),
+      verifiedGets: row.verified, distinctVerifiedViewers: row.verifiedViewers.size,
+      firstVerifiedMsAfterPutAckByViewer: Object.fromEntries(row.verifiedViewers),
     }));
     const media = objects.filter(o => o.kind === 'media');
-    function histogram(objects) {
+    function histogram(objects, field) {
       const counts = Array(viewerCount + 1).fill(0);
-      for (const object of objects) counts[object.distinctViewers]++;
+      for (const object of objects) counts[object[field]]++;
       return counts;
     }
     // The application counts only verified downloads. Keep both measurements when timings or byte verification differ.
@@ -96,14 +123,26 @@ export function observeFragmentGets({ pullBase, uploadOrigin, prefix, bucket, vi
         counterComparison[id] = { acknowledgedPuts: objects.reduce((sum, row) => sum + row.acknowledgedPuts, 0),
           applicationUploads: stats.upload.uploaded };
       } else if (/^viewer-[1-7]$/.test(id) && Number.isInteger(stats?.fetch?.fetched)) {
-        counterComparison[id] = { completedHttpGets: viewerGets.get(Number(id.slice(7))) ?? 0,
+        const viewer = Number(id.slice(7));
+        counterComparison[id] = { completedHttpGets: viewerGets.get(viewer) ?? 0, recordedVerifiedGets: viewerVerified.get(viewer) ?? 0,
           applicationVerifiedGets: stats.fetch.fetched };
       }
     }
+    const source = counterComparison.sharer;
+    const verifiedCoverageComplete = Boolean(source && source.acknowledgedPuts === source.applicationUploads
+      && !omitted && !omittedVerified && !unmatchedVerified && sampledViewers.size === viewerCount
+      && [...sampledViewers].every(viewer => {
+        const counts = counterComparison['viewer-' + viewer];
+        return counts && counts.recordedVerifiedGets === counts.applicationVerifiedGets;
+      }));
     return { objects, mediaObjects: media.length, unclassifiedObjects: objects.filter(o => o.kind === 'unknown').length,
-      firstTenMediaByDistinctViewers: histogram(media.slice(0, 10)), allMediaByDistinctViewers: histogram(media),
+      firstTenMediaByHttpViewers: histogram(media.slice(0, 10), 'distinctHttpViewers'),
+      allMediaByHttpViewers: histogram(media, 'distinctHttpViewers'),
+      firstTenMediaByVerifiedViewers: verifiedCoverageComplete ? histogram(media.slice(0, 10), 'distinctVerifiedViewers') : null,
+      allMediaByVerifiedViewers: verifiedCoverageComplete ? histogram(media, 'distinctVerifiedViewers') : null,
+      verifiedCoverageComplete, unmatchedVerified, omittedVerified,
       observationEndMsAfterPictureStart: pictureBegan == null ? null : Math.round(observedUntil - pictureBegan),
       unmatchedGets, fallbackTimings, omittedCompletions: omitted, counterComparison };
   }
-  return { attach, summary };
+  return { attach, summary, verified };
 }

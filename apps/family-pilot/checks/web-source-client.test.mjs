@@ -16,6 +16,22 @@ const fragment=(text,sequence=1)=>{
 const grant=hash=>({url:'https://store.example.net/live/'+hash,contentType:'application/octet-stream',checksumSha256:Buffer.from(hash,'hex').toString('base64')});
 const tick=()=>new Promise(resolve=>setTimeout(resolve,0));
 
+test('the optional lab observer sees only accepted bytes after digest verification and cancellation checks',async()=>{
+  const {d,bytes}=fragment('live fixture'), verified=[];
+  const onVerified=hash=>{verified.push(hash);throw Error('test recorder unavailable');};
+  const fetcher=(body, digest)=>createWebSourceFetcher({place,fetchImpl:async()=>new Response(body),digest,onVerified});
+  const live=new AbortController();
+  const accepted=fetcher(bytes);
+  assert.deepEqual(await accepted.get(d,live.signal),bytes);
+  assert.equal(accepted.stats().fetched,1);
+  await assert.rejects(fetcher(bytes.slice(1)).get(d,live.signal),/other bytes/);
+  await assert.rejects(fetcher(new Uint8Array(bytes.length)).get(d,live.signal),/other bytes/);
+  const aborting=fetcher(bytes,async()=>{live.abort();return d.sha256;});
+  await assert.rejects(aborting.get(d,live.signal),/withdrawn/);
+  assert.equal(aborting.stats().fetched,0);
+  assert.deepEqual(verified,[d.sha256]);
+});
+
 test('one corroborated PUT tells enrolled and late receive-only leaves once and withdraws on failure',async()=>{
   const {createWebDemandSource,WEB_SENDING,WEB_CANCEL,WEB_READY}=mod.exports;
   const init=fragment('init',0).d,{d:part,bytes}=fragment('live');part.infoHash=part.sha256;

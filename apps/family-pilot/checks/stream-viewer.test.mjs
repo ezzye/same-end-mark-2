@@ -472,7 +472,7 @@ test('explicit playback intent takes precedence during the extra opening reserve
  }finally{await f.viewer.close();}
 });
 
-function nativeOpeningFixture(start){
+function nativeOpeningFixture(start,rangesFor=sequence=>[[start,start+sequence*2]]){
  let clock=0,plays=0,position=0;
  const element=Object.assign(new EventTarget(),{
   src:'',paused:true,ended:false,seeking:false,muted:true,buffered:{length:0},
@@ -491,7 +491,10 @@ function nativeOpeningFixture(start){
     appendBuffer(bytes){
      this.updating=true;
      queueMicrotask(()=>{
-      if(bytes[0])element.buffered=this.buffered={length:1,start:()=>start,end:()=>start+bytes[0]*2};
+      if(bytes[0]){
+       const ranges=rangesFor(bytes[0]);
+       element.buffered=this.buffered={length:ranges.length,start:i=>ranges[i][0],end:i=>ranges[i][1]};
+      }
       this.updating=false;this.dispatchEvent(new Event('updateend'));
      });
     },
@@ -503,15 +506,117 @@ function nativeOpeningFixture(start){
  globalThis.window={MediaSource:Source};URL.createObjectURL=()=> 'blob:opening';URL.revokeObjectURL=()=>{};
  const f=fixture({element,playoutFactory:undefined,now:()=>clock});
  const descriptor={kind:'init',sequence:0,mediaStartMs:0,durationMs:0,track:'muxed',mime:'video/mp4; codecs="avc1.42E01E"',codecConfigId:'opening',lengthBytes:87500};
- async function append(sequence,at){
+ async function append(sequence,at,timing){
   clock=at;const data=new Uint8Array(descriptor.lengthBytes);data[0]=sequence;
-  await f.viewer.append(sequence?{...descriptor,...refillFragment(sequence)}:descriptor,data,
+  await f.viewer.append(sequence?{...descriptor,...refillFragment(sequence),...timing}:descriptor,data,
    {beganMs:at-1600,endedMs:at,remote:true,fromSource:true});
  }
  return {element,viewer:f.viewer,append,plays:()=>plays,close:async()=>{
   try{await f.viewer.close();}finally{globalThis.window=original.window;URL.createObjectURL=original.create;URL.revokeObjectURL=original.revoke;}
  }};
 }
+
+// Playable seconds with the Mac capture held at its first video timestamp (0.04 s).
+// Chromium reported these seconds ahead of the paused playhead in the third matched refusal run.
+// The receipt records a 40 ms playhead, but not the native range start or signed timestamps.
+// Replay a range starting at that playhead and a signed programme starting at zero.
+const refusedOpening=[1.932243,3.929160,5.926076,7.946212,9.943128,11.940044,13.936960,15.933876,17.930792,19.927708];
+const controlOpening=[1.955463,3.952379,5.949296,7.946212,9.966348,11.963264,13.960180,15.957096,17.954012,19.950928];
+
+async function replayNativeOpening(f,{through=10,timing,before}={}){
+ f.viewer.setStreamAvailable(true);f.viewer.setCaughtUp(true);
+ await f.append(0,500);
+ for(let seq=1;seq<=through;seq++){
+  before?.(seq);
+  await f.append(seq,4000+(seq-1)*2500,timing?.(seq));
+  // The native first append positions the video at the beginning of its MSE range.
+  await new Promise(resolve=>setImmediate(resolve));
+  if(seq<10)assert.equal(f.plays(),0,'partial openings cannot use the full signed programme duration');
+ }
+}
+
+for(const [name,samples] of [['refused CDN',refusedOpening],['direct control',controlOpening]]){
+ test(`the Mac ${name} capture starts at its tenth complete fragment despite A/V sample boundaries`,async()=>{
+  const f=nativeOpeningFixture(0.04,seq=>[[0.04,0.04+samples[seq-1]]]);
+  try{
+   await replayNativeOpening(f);
+   assert.equal(f.element.currentTime,0.04);
+   assert.equal(f.plays(),1);
+   const player=f.viewer.snapshot();
+   assert.equal(player.startupReason,'ordinary');
+   assert.deepEqual(player.openingSignedSpan,{startMs:0,endMs:20000,sequence:10});
+   assert.ok(Math.abs(player.startupPlayableSeconds-samples[9])<1e-6,'reported playable seconds reflect the browser range');
+  }finally{await f.close();}
+ });
+}
+
+// Fragment boundaries from two H.264/44.1 kHz AAC fixtures emitted by Mediabunny 1.65.
+// The muxer's earliest timestamp starts at zero; the overlap of both tracks starts at the later sample.
+for(const {trackStart,edges,starts} of [
+ {trackStart:0.04,edges:[0,1.973696,3.970612,5.967528,7.964444,9.961361,11.981497,13.978413,15.975329,17.972245,19.969161],starts:true},
+ {trackStart:0,edges:[0,1.927256,3.924172,5.921088,7.941224,9.938141,11.935057,13.931973,15.928889,17.925805,19.922721],starts:false},
+]){
+ test(`Muxed opening uses the signed timestamps with a ${trackStart*1000} ms track offset`,async()=>{
+  const f=nativeOpeningFixture(trackStart,seq=>[[trackStart,edges[seq]]]);
+  try{
+   await replayNativeOpening(f,{timing:seq=>({
+    mediaStartMs:Math.round(edges[seq-1]*1000),durationMs:Math.round((edges[seq]-edges[seq-1])*1000)
+   })});
+   const snapshot=f.viewer.snapshot();
+   assert.equal(snapshot.openingSignedSpan.endMs,Math.round(edges[10]*1000));
+   assert.equal(f.plays(),starts?1:0);
+   if(starts)assert.ok(Math.abs(snapshot.startupPlayableSeconds-(edges[10]-trackStart))<1e-6);
+  }finally{await f.close();}
+ });
+}
+
+test('signed opening diagnostics are detached and a gap invalidates the recorded span',async()=>{
+ const f=nativeOpeningFixture(0.04);
+ try{
+  f.viewer.setStreamAvailable(true);await f.append(0,500);
+  assert.equal(f.viewer.snapshot().openingSignedSpan,undefined);
+  await f.append(1,4000);await new Promise(resolve=>setImmediate(resolve));
+  const span=f.viewer.snapshot().openingSignedSpan;
+  assert.deepEqual(span,{startMs:0,endMs:2000,sequence:1});
+  span.endMs=70000;
+  assert.equal(f.viewer.snapshot().openingSignedSpan.endMs,2000);
+  await f.append(2,6500,{mediaStartMs:2400});
+  assert.equal(f.viewer.snapshot().openingSignedSpan,undefined);
+ }finally{await f.close();}
+});
+
+const incompleteOpenings=[
+ {name:'unshifted range below the existing allowance',start:0},
+ {name:'signed timeline shorter than the opening target',timing:seq=>seq===10?{durationMs:1700}:undefined},
+ {name:'timestamp gap between signed fragments',timing:seq=>seq>=6?{mediaStartMs:(seq-1)*2000+300}:undefined},
+ {name:'first nine descriptors even if the browser range looks longer',through:9,range:seq=>[[0.04,0.04+refusedOpening[seq===9?9:seq-1]]]},
+ {name:'separate browser ranges around a real hole',range:seq=>seq===10?[[0.04,18],[18.8,19.967708]]:[[0.04,0.04+refusedOpening[seq-1]]]},
+ {name:'native range still a quarter second short',range:seq=>[[0.04,0.04+(seq===10?19.75:refusedOpening[seq-1])]]},
+ {name:'deliberate pause before the final append',pause:true},
+];
+for(const scenario of incompleteOpenings){
+ test(`A/V opening alignment keeps the player waiting for ${scenario.name}`,async()=>{
+  const start=scenario.start??0.04;
+  const f=nativeOpeningFixture(start,scenario.range??(seq=>[[start,start+refusedOpening[seq-1]]]));
+  try{
+   await replayNativeOpening(f,{through:scenario.through,timing:scenario.timing,before:seq=>{if(scenario.pause&&seq===10)f.viewer.pause();}});
+   assert.equal(f.plays(),0);
+   assert.equal(f.viewer.snapshot().startupReason,null);
+  }finally{await f.close();}
+ });
+}
+
+test('the first timestamp offset does not lower a later refill target',async()=>{
+ const f=nativeOpeningFixture(0.04,seq=>[[0.04,0.04+controlOpening[seq-1]]]);
+ try{
+  await replayNativeOpening(f);assert.equal(f.plays(),1);
+  f.element.currentTime=f.element.buffered.end(0)-5.927708;
+  await new Promise(resolve=>setImmediate(resolve));
+  f.element.dispatchEvent(new Event('waiting'));f.viewer.tick();
+  assert.equal(f.viewer.snapshot().bufferTargetSeconds,6);
+  assert.equal(f.plays(),1,'a later stall still needs the ordinary refill reserve');
+ }finally{await f.close();}
+});
 
 for(const start of [0.04,0])test(`native startup counts the threshold append at media start ${start}`,async()=>{
  const f=nativeOpeningFixture(start);

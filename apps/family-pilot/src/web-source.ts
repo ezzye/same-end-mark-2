@@ -62,6 +62,7 @@ export type WebSourceFetcher={
  * its way, so the fetch asks again for a short while before giving up and leaving the fragment to the peers.
  */
 export function createWebSourceFetcher(o:{place:WebSourcePlace;settings?:Partial<WebSourceSettings>;fetchImpl?:typeof fetch;
+  onVerified?:(sha256:string)=>void;
   digest?:(bytes:Uint8Array)=>Promise<string>;now?:()=>number;sleep?:(ms:number,signal:AbortSignal)=>Promise<void>}):WebSourceFetcher{
   const settings={...WEB_SOURCE_DEFAULTS,...o.settings},fetchImpl=o.fetchImpl??fetch,digest=o.digest??defaultDigest,now=o.now??(()=>performance.now());
   const sleep=o.sleep??((ms,signal)=>new Promise<void>((resolve,reject)=>{
@@ -95,7 +96,9 @@ export function createWebSourceFetcher(o:{place:WebSourcePlace;settings?:Partial
               if(await digest(body)!==d.sha256)throw Error('Web source returned other bytes');
             }catch(error){if(!request.signal.aborted)rejected++;throw error;}
             if(request.signal.aborted)break;
-            fetched++;bytes+=body.length;return body;
+            fetched++;bytes+=body.length;
+            if(o.onVerified)try{o.onVerified(d.sha256);}catch{/* An optional lab observation cannot affect playback. */}
+            return body;
           }
           await response?.body?.cancel();
           if(request.signal.aborted||response&&response.status!==404||now()+settings.retryMs>deadline)break;

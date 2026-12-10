@@ -413,7 +413,8 @@ function liveWebSource(host:boolean,signal:AbortSignal){
       const {response,data}=await roomRequest('/api/web-source',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({roomId:hostRoom,hostToken,sha256,bytes}),redirect:'error',credentials:'omit',referrerPolicy:'no-referrer'},AbortSignal.any([signal,uploadSignal]));
       if(!response.ok||typeof data?.url!=='string'||typeof data?.contentType!=='string'||typeof data?.checksumSha256!=='string')throw Error('Web source unavailable');
       return {url:data.url,contentType:data.contentType,checksumSha256:data.checksumSha256};}})}
-  : {lifetimeSeconds:place.lifetimeSeconds,fetch:createWebSourceFetcher({place})};
+  : {lifetimeSeconds:place.lifetimeSeconds,fetch:createWebSourceFetcher({place,
+     onVerified:config.testMode?(window as Window & {__sameEndLabFragmentReads?:{record:(sha256:string)=>void}}).__sameEndLabFragmentReads?.record:undefined})};
 }
 async function roomRequest(path:string,init:RequestInit,signal:AbortSignal){
  const request=new AbortController();let timer:ReturnType<typeof setTimeout>|undefined,onAbort:()=>void=()=>{};

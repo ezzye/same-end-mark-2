@@ -211,14 +211,30 @@ function shape(stopDuringTransfer) {
     if (!timer && queues.size) timer = setTimeout(pump, 0);
   };
 }
-const sample = async () => {
+const sample = async (captureOpening) => {
   const v = document.querySelector('#room-live-video'),
     hook = window.sameEndPilotTest?.edgeStream?.() ?? null,
     player = hook?.player ?? null;
+  // Take these in the same browser turn as the player's aggregate fetch counter.
+  const verifiedBatch = window.__sameEndLabFragmentReads?.drain();
   const buffered = v && v.buffered.length ? v.buffered.end(v.buffered.length - 1) - v.currentTime : 0;
+  // Record the native and signed timelines together. The matrix still scores observed moving frames.
+  const opening = captureOpening && player?.available && v ? {
+    rangeCount: v.buffered.length,
+    firstRangeStartSeconds: v.buffered.length ? v.buffered.start(0) : null,
+    firstRangeEndSeconds: v.buffered.length ? v.buffered.end(0) : null,
+    playheadSeconds: v.currentTime,
+    playableSeconds: player.bufferedSeconds,
+    targetSeconds: player.bufferTargetSeconds,
+    signedSpan: player.openingSignedSpan ?? null,
+    startReason: player.startupReason,
+    playableSecondsAtStart: player.startupPlayableSeconds,
+  } : undefined;
   const storage = await navigator.storage.estimate();
   const quality = v?.getVideoPlaybackQuality();
   return {
+    opening,
+    verifiedBatch,
     t: performance.now(),
     time: v?.currentTime ?? 0,
     paused: v ? v.paused : true,
@@ -435,6 +451,20 @@ async function open(id, kbit) {
   }
   contexts.push(context);
   await context.addInitScript(shape, stopDuringTransfer && id === 'sharer');
+  if (fragmentGets && id !== 'sharer') await context.addInitScript(() => {
+    let reads = [], omitted = 0;
+    window.__sameEndLabFragmentReads = {
+      record(hash) {
+        if (reads.length < 128) reads.push({hash, at: performance.timeOrigin + performance.now()});
+        else omitted++;
+      },
+      drain() {
+        const batch = { reads, omitted };
+        reads = []; omitted = 0;
+        return batch;
+      },
+    };
+  });
   // Every page in the bench counts as in sight unless --hide says otherwise: a headless page may report itself hidden.
   await context.addInitScript(() => {
     Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => (window.__labHidden ? 'hidden' : 'visible') });
@@ -747,13 +777,16 @@ try {
     await Promise.all(
       Object.entries(pages).map(async ([id, page]) => {
         try {
-          const s = await page.evaluate(sample);
+          const person = result.people[id];
+          const { verifiedBatch, ...s } = await page.evaluate(sample, !person.startup);
+          if (verifiedBatch) fragmentGets?.verified(id, verifiedBatch);
+          if (s.opening?.startReason) person.startup = { second, ...s.opening };
           if (second % 5 === 0) {
             const heap = await pageSessions[id].send('Runtime.getHeapUsage');
             s.jsHeapBytes = heap.usedSize;
             s.embedderHeapBytes = heap.embedderHeapUsedSize;
           }
-          result.people[id].samples.push({ second, ...s });
+          person.samples.push({ second, ...s });
         } catch (error) {
           result.errors.push(id + ' sample ' + second + ' ' + error.name);
         }
@@ -1043,7 +1076,7 @@ th,td{text-align:left;padding:5px 8px;border-bottom:1px solid #dde2e8;font-size:
 <p class="note">Real Chrome pages running the built app on one computer (${esc(result.browser)}). ${result.limits.map(esc).join('. ')}.</p>
 <p>${viewerCount} viewers, ${seconds} seconds. Viewer CPU slowdown ${cpuRate}×. Sharer upload ${sharerKbit ? sharerKbit + ' kbit/s' : 'not capped'}; viewer upload ${viewerKbit.some(Boolean) ? viewerKbit.join(', ') + ' kbit/s' : 'not capped'}${late ? `; ${late[1]} joined at ${late[2]} s` : ''}${cut ? `; ${cut[1]} upload cut from ${cut[2]} to ${cut[3]} s` : ''}${leave ? `; ${leave[1]} left at ${leave[2]} s` : ''}${clipsOff ? `; viewers joined with automatic posts set to ${clipsMode}` : ''}.
 Sharer made ${result.sharer.fragments} fragments and sent ${result.sharer.megabytesSent} MB in all.</p>
-${result.fragmentHttp ? `<p>Of ${result.fragmentHttp.mediaObjects} identified programme fragments, the first ${Math.min(result.fragmentHttp.mediaObjects, 10)} had the following completed HTTP 200 downloads by the final sample. ${result.fragmentHttp.firstTenMediaByDistinctViewers.map((count, viewers) => `${count} with ${viewers} distinct viewer${viewers === 1 ? '' : 's'}`).join(' · ')}. ${result.fragmentHttp.unclassifiedObjects ? `${result.fragmentHttp.unclassifiedObjects} uploads had an unknown fragment type.` : ''} ${result.fragmentHttp.omittedCompletions ? 'The observation limit was reached.' : ''}</p>` : ''}
+${result.fragmentHttp ? `<p>${result.fragmentHttp.verifiedCoverageComplete ? `For the first ${Math.min(result.fragmentHttp.mediaObjects, 10)} identified programme fragments, the numbers of viewers that downloaded and verified the bytes were as follows. ${result.fragmentHttp.firstTenMediaByVerifiedViewers.map((count, viewers) => `${count} with ${viewers} distinct viewer${viewers === 1 ? '' : 's'}`).join(' · ')}.` : 'The captured uploads and verified downloads could not be fully reconciled per fragment.'} ${result.fragmentHttp.unclassifiedObjects ? `${result.fragmentHttp.unclassifiedObjects} uploads had an unknown fragment type.` : ''}</p>` : ''}
 ${result.failure ? `<p><b>The run did not finish:</b> ${esc(result.failure)}</p>` : ''}
 <table><tr><th>Viewer</th><th>Seconds to picture</th><th>Stalls</th><th>Seconds stalled</th><th>Highest rung</th><th>From the sharer</th><th>Received</th><th>Told picture is slow</th></tr>
 ${Object.entries(summary)
@@ -1062,7 +1095,8 @@ ${result.errors.length ? `<h2>Page errors</h2><pre>${esc(result.errors.join('\n'
 await writeFile(path(out, `stream-lab-${name}.html`), html);
 console.log(
   JSON.stringify({ name, failure: result.failure ?? null, sharer: result.sharer, summary,
-    ...(result.fragmentHttp && { firstTenMediaByDistinctViewers: result.fragmentHttp.firstTenMediaByDistinctViewers,
+    ...(result.fragmentHttp && { firstTenMediaByVerifiedViewers: result.fragmentHttp.firstTenMediaByVerifiedViewers,
+      verifiedCoverageComplete: result.fragmentHttp.verifiedCoverageComplete,
       fragmentHttpCounterComparison: result.fragmentHttp.counterComparison,
       unclassifiedFragmentObjects: result.fragmentHttp.unclassifiedObjects,
       omittedFragmentHttpCompletions: result.fragmentHttp.omittedCompletions }) }, null, 1),
