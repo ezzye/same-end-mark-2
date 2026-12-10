@@ -51,17 +51,25 @@ def save(path, data):
     tmp.replace(path)
 
 
-def plan(phase, selected=()):
+def plan(phase, selected=(), refused_first=False):
     cases = [(name, config) for name, config in ROOMS.items()]
     modes = ['release', 'candidate-off'] if phase == 'dark' else ['off', 'on']
     if phase == 'live':
         cases.extend((name, ROOMS['receive']) for name in FAULTS)
-    for repeat in range(1, 4):
-        for room, config in cases:
-            if selected and room not in selected:
-                continue
-            for mode in (modes if repeat % 2 else modes[::-1]):
-                yield room, config, repeat, mode
+    cases = [(room, config) for room, config in cases if not selected or room in selected]
+    groups = [[case for case in cases if case[0] == 'connection-refused'],
+              [case for case in cases if case[0] != 'connection-refused']] if refused_first else [cases]
+    for group in groups:
+        for repeat in range(1, 4):
+            for room, config in group:
+                for mode in (modes if repeat % 2 else modes[::-1]):
+                    yield room, config, repeat, mode
+
+
+def completed_capture(report):
+    viewers = [v for k, v in report.get('people', {}).items() if k != 'sharer']
+    return (report.get('browserClosed') and viewers and len(viewers) == report.get('settings', {}).get('viewers')
+            and all(len(v.get('samples', [])) >= 100 for v in viewers))
 
 
 def metrics(run):
@@ -313,14 +321,46 @@ def run_matrix(args):
     thread = None
     rows = {}
     failed_cases = []
+    refused_problems = []
+    hashes_file = out/'completed-room-hashes.json'
+    completed_hashes = json.loads(hashes_file.read_text()) if hashes_file.is_file() else {}
+
+    def retain(name, path, failed=False):
+        if name not in completed_hashes:
+            completed_hashes[name] = {'sha256': digest(path), 'playbackFailed': failed}
+            save(hashes_file, completed_hashes)
+
+    def recorded_rows():
+        return [dict(room=k[0], repeat=k[1], mode=k[2], **v) for k, v in rows.items()]
+
+    def record_failure(name, path, room, repeat, mode):
+        retain(name, path, failed=True)
+        failed_cases.append(name + ': completed room failed its playback check; see room result')
+        if args.screen_first_pair and room == 'receive' and repeat == 1:
+            raise FirstPairFailed(f'First receive-only {mode} run failed its playback check')
+
     try:
         if provider_env:
             sweep()
             thread = threading.Thread(target=sweep_loop, daemon=True)
             thread.start()
-        for room, flags, repeat, mode in plan(args.phase, args.room):
+        checkpoint_pending = args.screen_refused_first
+        for room, flags, repeat, mode in plan(args.phase, args.room, args.screen_refused_first):
             if sweep_error.is_set():
                 raise RuntimeError('Scheduled expiry failed during the measurement.')
+            if checkpoint_pending and room != 'connection-refused':
+                checkpoint_pending = False
+                refused_problems = failed_cases + compare(rows, 'live', ('connection-refused',))
+                if refused_problems:
+                    save(verdict_path, {'passed': False, 'scope': args.room, 'refusedCheckpointHeld': True,
+                                        'cleanupPending': True, 'problems': refused_problems, 'rows': recorded_rows()})
+                    print('Refused CDN fallback held. ' + ' '.join(refused_problems), flush=True)
+                    for n in (1, 2, 3):
+                        off, on = rows.get(('connection-refused', n, 'off')), rows.get(('connection-refused', n, 'on'))
+                        if off and on:
+                            print(f"  Refused repeat {n}, last viewer started {off['startup']} → {on['startup']} s (off → on).", flush=True)
+                    break
+                print('All three refused CDN comparisons passed. Continuing with healthy playback.', flush=True)
             name = f'{room}-{repeat}-{mode}'
             source = ref if mode == 'release' else APP
             live = mode == 'on'
@@ -330,10 +370,22 @@ def run_matrix(args):
                 if room == 'cached-errors' and args.error_pull_base:
                     env['WEB_SOURCE_PULL_BASE'] = args.error_pull_base
             path = out / ('stream-lab-' + name + '.json')
+            if name in completed_hashes:
+                locked = completed_hashes[name]
+                if not path.is_file() or digest(path) != locked['sha256']:
+                    raise RuntimeError(f'Completed room {name} is missing or changed. Restore its original capture.')
+                if locked['playbackFailed']:
+                    record_failure(name, path, room, repeat, mode)
+                    continue
             if path.exists():
+                prior = json.loads(path.read_text())
                 try:
-                    summary = metrics(json.loads(path.read_text()))
+                    summary = metrics(prior)
                 except (ValueError, KeyError, IndexError):
+                    if completed_capture(prior):
+                        # A completed failure is evidence on this pinned tree. Keep the original room report.
+                        record_failure(name, path, room, repeat, mode)
+                        continue
                     summary = None
             else:
                 summary = None
@@ -342,10 +394,10 @@ def run_matrix(args):
                 command = ['node', str(APP / 'checks/stream-lab.mjs'), '--name', name,
                            '--app-dir', str(source), '--out', str(out), '--seconds', '120',
                            '--viewer-kbit', '5000', '--check-sound', *flags]
+                if room == 'connection-refused':
+                    command.append('--refuse-pull')
                 if live:
                     command.append('--web-source-real')
-                    if room == 'connection-refused':
-                        command.append('--refuse-pull')
                     if room == 'cached-errors' and not args.error_pull_base:
                         command.append('--cache-pull-misses')
                     if room == 'cached-errors' and args.error_pull_base:
@@ -357,19 +409,21 @@ def run_matrix(args):
                     # A complete room with a failing end-of-run playback assertion
                     # is evidence for that case. Continue measuring unrelated rooms.
                     # Infrastructure failures still abort and clean the prefix.
-                    viewers = [v for k,v in report.get('people', {}).items() if k != 'sharer']
-                    if (report.get('failure') and report.get('browserClosed') and
-                            len(viewers) == report.get('settings', {}).get('viewers') and viewers and
-                            all(len(v.get('samples', [])) >= 100 for v in viewers)):
-                        failed_cases.append(name + ': browser playback assertion failed; see room result')
-                        if args.screen_first_pair and room == 'receive' and repeat == 1:
-                            raise FirstPairFailed(f'First receive-only {mode} run failed its playback check')
+                    if completed_capture(report):
+                        record_failure(name, path, room, repeat, mode)
                         print('Playback check failed in ' + name + '; continuing independent room comparisons.', flush=True)
                         continue
                     run.check_returncode()
-                summary = metrics(report)
+                try:
+                    summary = metrics(report)
+                except (ValueError, KeyError, IndexError):
+                    if not completed_capture(report):
+                        raise
+                    record_failure(name, path, room, repeat, mode)
+                    continue
             if summary['bundleSha256'] != (release_hash if mode == 'release' else dark_hash):
                 raise ValueError('The browser lab tested an unexpected bundle.')
+            retain(name, path)
             rows[room, repeat, mode] = summary
             if args.screen_first_pair and (room, repeat, mode) == ('receive', 1, 'on'):
                 problem = receive_only_pair_problem(rows['receive', 1, 'off'], summary)
@@ -388,11 +442,11 @@ def run_matrix(args):
         # The raw provider exception can contain an address. Store no exception text here.
         if isinstance(exc, FirstPairFailed):
             save(verdict_path, {'passed': False, 'scope': args.room or 'all rooms', 'firstPairStopped': True,
-                                'problems': [str(exc)], 'rows': [
-                                    dict(room=k[0], repeat=k[1], mode=k[2], **v) for k, v in rows.items()]})
+                                'problems': [str(exc)], 'rows': recorded_rows()})
             print('Stopping before the remaining playback runs: ' + str(exc), flush=True)
         else:
-            save(verdict_path, {'passed': False, 'problems': ['Matrix interrupted or failed: ' + type(exc).__name__]})
+            save(verdict_path, {'passed': False, 'scope': args.room or 'all rooms', 'rows': recorded_rows(),
+                                'problems': (refused_problems or failed_cases) + ['Matrix interrupted or failed: ' + type(exc).__name__]})
         if provider_env:
             stop.set()
             if thread:
@@ -421,12 +475,14 @@ def run_matrix(args):
         stop.set()
         if thread:
             thread.join()
-    problems = failed_cases + compare(rows, args.phase, args.room)
+    problems = refused_problems or failed_cases + compare(rows, args.phase, args.room)
     fault_evidence = ('real separate pull zone' if args.error_pull_base else
                       '12-second cached 404 injected only in the viewer; real London signed uploads')
     verdict = {'passed': not problems, 'scope': args.room or 'all rooms',
-               'cachedErrorCoverage': fault_evidence if provider_env and (not args.room or 'cached-errors' in args.room) else None, 'problems': problems, 'rows': [
-        dict(room=k[0], repeat=k[1], mode=k[2], **v) for k, v in rows.items()]}
+               'cachedErrorCoverage': fault_evidence if provider_env and (not args.room or 'cached-errors' in args.room) else None,
+               'problems': problems, 'rows': recorded_rows()}
+    if refused_problems:
+        verdict['refusedCheckpointHeld'] = True
     save(verdict_path, verdict)
     print('PASS' if verdict['passed'] else 'HOLD', verdict_path)
     return 0 if verdict['passed'] else 1
@@ -444,14 +500,18 @@ def main():
                         help='Run and judge the three matched repeats of one room; may be repeated. Full qualification reuses matching rows.')
     parser.add_argument('--screen-first-pair', action='store_true',
                         help='Stop a live comparison early if its first receive-only pair cannot meet a non-statistical requirement.')
+    parser.add_argument('--screen-refused-first', action='store_true',
+                        help='Judge all three refused-CDN pairs before measuring the healthy receive-only pairs in the same sweep.')
     parser.add_argument('--plan', action='store_true', help='List runs without touching the browser or provider')
     args = parser.parse_args()
+    if args.screen_refused_first and (args.phase != 'live' or set(args.room or ()) != {'connection-refused', 'receive'}):
+        parser.error('--screen-refused-first requires the two live priority rooms: connection-refused and receive.')
     if args.screen_first_pair and (args.phase != 'live' or args.room and 'receive' not in args.room):
         parser.error('--screen-first-pair requires live mode including the receive-only room.')
     if args.phase == 'dark' and any(room in FAULTS for room in args.room):
         parser.error('Provider-failure rooms are exercised in the live phase.')
     if args.plan:
-        for room, _, repeat, mode in plan(args.phase, args.room):
+        for room, _, repeat, mode in plan(args.phase, args.room, args.screen_refused_first):
             print(room, repeat, mode)
         return 0
     os.umask(0o077)

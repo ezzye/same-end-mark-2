@@ -13,6 +13,7 @@ import {createLiveFragmentResume} from './live-fragment-resume';
 import {createDeliveryMeter} from './stream-readiness';
 import {createStreamNetworkPolicy} from './stream-network-policy';
 import type {DeviceClass, StreamingConfig} from './streaming-config';
+import type {StreamViewerSnapshot} from './stream-viewer';
 
 export type PictureSink = {
   append(d:ObjectDescriptor, bytes:Uint8Array, timing?:{beganMs:number;endedMs:number;remote?:boolean;fromSource?:boolean}):Promise<void>;
@@ -20,7 +21,7 @@ export type PictureSink = {
   setStreamAvailable(value:boolean):void;
   setSuppliers(n:number):void;
   setCaughtUp(value:boolean):void;
-  snapshot():{bufferedSeconds:number;bufferTargetSeconds?:number;pausedByUser:boolean;state?:string;qualityAdvice?:'hold'|'lower-quality';stalled?:boolean;playing?:boolean;presentedFrames?:number;presentedPlayback?:boolean;hasPlaybackReserve?:boolean;away?:boolean;breakMode?:string;breakSoundChosen?:boolean;startupReason?:'ordinary'|'reserve'|null};
+  snapshot():{bufferedSeconds:number;bufferTargetSeconds?:number;pausedByUser:boolean;state?:string;qualityAdvice?:'hold'|'lower-quality';stalled?:boolean;playing?:boolean;presentedFrames?:number;presentedPlayback?:boolean;hasPlaybackReserve?:boolean;away?:boolean;breakMode?:string;breakSoundChosen?:boolean;startupReason?:'ordinary'|'reserve'|null;openingSignedSpan?:StreamViewerSnapshot['openingSignedSpan']};
   restoreBreak?(mode:'sound'|'words',chosen:boolean):void;
   setNetworkPaused?(paused:boolean):void;
   setWaitingForPicture?(reason:'gap'|'refilling'|null):void;
@@ -34,6 +35,8 @@ type Options = {
   forward():boolean; openPicture():PictureSink; now?:()=>number;
   /** Whether a neighbour has chosen to pass the stream on. Everyone, unless told. */
   forwards?(id:string):boolean;
+  /** A current complete room roster confirms that nobody else can pass on the host's stream. */
+  onlyOriginalSupplier?(host:string):boolean;
   /** Room membership survives an interrupted live link. */
   hasAudience?():boolean;
   hasMember?(id:string):boolean;
@@ -521,11 +524,11 @@ export function createEdgeStreamRoom(o:Options){
     }
     return false;
   }
-  /** During a nearly complete opening, one connected relay can fill an advertised gap promptly. */
+  /** Prefer the verified opening gap when the sole source can finish it, or elect a connected relay to spread it. */
   function openingCursor(sequence:number){
+    const latest=head?.objects.at(-1)?.sequence??0;
     if(sequence!==next||o.privateKey||!sink||!fresh()||!initAppended||failedDecoder||everPresented||replacement||
-       network.state()!=='normal'||ready.has(sequence)||
-       (head?.objects.at(-1)?.sequence??0)<=sequence)return;
+       network.state()!=='normal'||ready.has(sequence)||latest<sequence)return;
     const state=sink.snapshot(),part=media.get(sequence);
     if(!part||known.get(part.infoHash)!==part||state.startupReason||state.playing||state.presentedPlayback||state.stalled||
        state.state!=='filling'||state.pausedByUser||state.away||state.breakSoundChosen||state.breakMode==='words'||
@@ -533,11 +536,21 @@ export function createEdgeStreamRoom(o:Options){
     const target=config.delayLadderSeconds[device.startRung-1]*config.ready.bufferFraction;
     const remaining=target-state.bufferedSeconds;
     if(state.bufferTargetSeconds!==target||remaining<=0.05||remaining>target/2+0.05)return;
+    const offered=have.holders(sequence,links()),span=state.openingSignedSpan;
+    // With no possible relay or verified helper, letting a later object take the host slot only postpones first play.
+    // Match the signed prefix and native buffer. The player's opening alignment is bounded by two sample allowances.
+    const allowance=Math.min(0.05,target*0.01);
+    if(!webReady&&!o.forward()&&(!state.breakMode||state.breakMode==='picture')&&
+       span&&span.sequence===sequence-1&&Math.abs(span.endMs-part.mediaStartMs)<=1&&
+       (span.endMs-span.startMs)/1000<target&&
+       (part.mediaStartMs+part.durationMs-span.startMs)/1000+allowance>=target&&
+       remaining<=part.durationMs/1000+2*allowance&&offered.length===1&&o.isHost(offered[0])&&
+       o.hasMember?.(offered[0])!==false&&o.onlyOriginalSupplier?.(offered[0]))return 'prompt' as const;
+    if(latest===sequence)return;
     // One signed successor is enough when this is the last piece needed.
     // Earlier in the opening, wait for a persistent gap or more lookahead.
     if(remaining>config.fragmentSeconds+0.05&&!ready.has(sequence+1)&&!ready.has(sequence+2)&&
        !(media.has(sequence+1)&&media.has(sequence+2))&&clock()-lastPlayableProgress<fragmentMs)return;
-    const offered=have.holders(sequence,links());
     if(!offered.some(id=>o.isHost(id)||o.forwards?.(id)!==false))return;
     if(o.forward()&&offered.some(o.isHost)){
       const willing=[o.selfId,...[...peers].filter(id=>!o.isHost(id)&&o.forwards?.(id)!==false)].sort();

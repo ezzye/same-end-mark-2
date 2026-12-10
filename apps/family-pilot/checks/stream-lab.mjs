@@ -78,8 +78,8 @@ const primePullMisses = process.argv.includes('--prime-pull-misses');
 const phoneLast = Number(arg('phone-last', '0'));
 assert(!(webSourceOn && realWebSource), 'Choose the local store or the real provider');
 assert([refusePull, cachedMisses, primePullMisses].filter(Boolean).length <= 1 &&
-  (!(refusePull || cachedMisses || primePullMisses) || realWebSource),
-  'Choose one pull fault and enable the real provider');
+  (!(cachedMisses || primePullMisses) || realWebSource),
+  'Choose one pull fault; cached-error tests require the real provider');
 for (const n of [receiveOnlyLast, phoneLast]) assert(Number.isInteger(n) && n >= 0 && n <= viewerCount, 'Invalid viewer count');
 const provider = realWebSource ? webSourceSettings(process.env) : null;
 assert(!realWebSource || provider, '--web-source-real requires the room service provider settings');
@@ -211,7 +211,7 @@ function shape(stopDuringTransfer) {
     if (!timer && queues.size) timer = setTimeout(pump, 0);
   };
 }
-const sample = async (captureOpening) => {
+const sample = async ({ captureOpening, traceOpening, lastSample, pictureBeganMs }) => {
   const v = document.querySelector('#room-live-video'),
     hook = window.sameEndPilotTest?.edgeStream?.() ?? null,
     player = hook?.player ?? null;
@@ -230,10 +230,25 @@ const sample = async (captureOpening) => {
     startReason: player.startupReason,
     playableSecondsAtStart: player.startupPlayableSeconds,
   } : undefined;
+  if (opening && traceOpening && hook.receiveProgress) {
+    const progress = hook.receiveProgress;
+    opening.nextSequence = progress.next;
+    opening.nextHolders = progress.nextHolders;
+    opening.cursorPriority = progress.openingCursor;
+    opening.verifiedAhead = progress.ready;
+  }
+  // Copy only sequence numbers and relative timings once, at first play or the end of the run.
+  const openingTransfers = traceOpening && captureOpening && (opening?.startReason || lastSample)
+    ? window.sameEndPilotTest?.traceSnapshot?.()
+        .filter(({ seq, event }) => Number.isInteger(seq) && seq > 0 &&
+          ['fetch-start', 'fetch-end', 'append-start', 'append-end'].includes(event))
+        .map(({ seq, event, at }) => ({ seq, event, msAfterPictureStart: Math.round(at - pictureBeganMs) }))
+    : undefined;
   const storage = await navigator.storage.estimate();
   const quality = v?.getVideoPlaybackQuality();
   return {
     opening,
+    openingTransfers,
     verifiedBatch,
     t: performance.now(),
     time: v?.currentTime ?? 0,
@@ -440,7 +455,9 @@ async function open(id, kbit) {
   }
   if (id !== 'sharer' && (refusePull || cachedMisses)) {
     const expires = new Map();
-    await context.route(provider.pullBase + '/**', async (route) => {
+    // Install interception on both refused comparison arms. The helper-off app has no web source.
+    const pullOrigin = labSource?.pullBase ?? 'https://sameend-test-london.b-cdn.net';
+    await context.route(pullOrigin + '/**', async (route) => {
       if (refusePull) return route.abort('connectionrefused');
       // Reproduce a viewer's early 404 remaining at the edge for the window measured in London.
       const url = route.request().url();
@@ -557,6 +574,7 @@ async function open(id, kbit) {
   await page.goto(base);
   await page.waitForFunction(() => !document.querySelector('#start-chat').disabled, null, { timeout: 30000 });
   await page.evaluate((k) => window.__setUplink(k), kbit);
+  if (receiveOnly && id !== 'sharer') await page.evaluate(() => window.sameEndPilotTest?.enableTrace?.());
   result.people[id] = { uplinkKbit: kbit || null, samples: [] };
   return page;
 }
@@ -778,7 +796,11 @@ try {
       Object.entries(pages).map(async ([id, page]) => {
         try {
           const person = result.people[id];
-          const { verifiedBatch, ...s } = await page.evaluate(sample, !person.startup);
+          const { verifiedBatch, openingTransfers, ...s } = await page.evaluate(sample, {
+            captureOpening: !person.startup, traceOpening: receiveOnly && id !== 'sharer',
+            lastSample: second === seconds - 1, pictureBeganMs,
+          });
+          if (openingTransfers) person.openingTransfers = openingTransfers;
           if (verifiedBatch) fragmentGets?.verified(id, verifiedBatch);
           if (s.opening?.startReason) person.startup = { second, ...s.opening };
           if (second % 5 === 0) {

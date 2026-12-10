@@ -7,7 +7,7 @@ import json
 import os
 import tempfile
 import threading
-from contextlib import redirect_stdout
+from contextlib import ExitStack, redirect_stdout
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -127,7 +127,7 @@ class ReceiveOnlyBenefitTests(unittest.TestCase):
             browser.write_bytes(b'test')
             out = app/'output'
             args = SimpleNamespace(error_pull_base=None,phase='live',browser=browser,reference=None,out=out,
-                                   room=['receive','connection-refused'], screen_first_pair=True)
+                                   room=['receive','connection-refused'], screen_first_pair=True, screen_refused_first=False)
             names = []
             def invoke(command, **kwargs):
                 if command[1].endswith('stream-lab.mjs'):
@@ -167,6 +167,123 @@ class ReceiveOnlyBenefitTests(unittest.TestCase):
         problems = matrix.compare(rows, 'live', ['receive'])
         self.assertEqual(3, len(problems))
         self.assertTrue(all('startup regression' in problem for problem in problems))
+
+
+class PriorityTests(unittest.TestCase):
+    def setUp(self):
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        self.app = root/'app'
+        (self.app/'dist').mkdir(parents=True)
+        (self.app/'checks').mkdir()
+        (self.app/'dist/app.js').write_text('candidate')
+        (self.app/'checks/stream-lab.mjs').write_text('lab')
+        browser = root/'Chrome'
+        browser.touch()
+        self.args = SimpleNamespace(phase='live', browser=browser, out=root/'evidence', reference=None, release_sha256=None,
+                                    error_pull_base=None, room=['receive','connection-refused'],
+                                    screen_first_pair=True, screen_refused_first=True)
+        self.names = []
+        self.fail_room = self.regression = self.interrupt_expiry = False
+        stack.enter_context(patch.object(matrix,'APP',self.app))
+        stack.enter_context(patch.object(matrix.sys,'platform','darwin'))
+        stack.enter_context(patch.dict(os.environ,{'WEB_SOURCE_SECRET':'fixture','BUNNY_PULLZONE_UPDATE_KEY':'private-fixture'}))
+        stack.enter_context(patch.object(matrix.socket,'socket',return_value=MagicMock()))
+        stack.enter_context(patch.object(matrix.subprocess,'check_output',return_value='pinned-tree'))
+        stack.enter_context(patch.object(matrix.subprocess,'run',side_effect=self.subprocess))
+        stack.enter_context(patch.object(matrix.threading,'Thread'))
+        self.expiry_event = MagicMock()
+        self.expiry_event.is_set.return_value = False
+        self.expiry_event.wait.side_effect = lambda seconds: self.interrupt_expiry
+        stack.enter_context(patch.object(matrix.threading,'Event',return_value=self.expiry_event))
+        stack.enter_context(patch.object(matrix.time,'sleep'))
+        stack.enter_context(redirect_stdout(io.StringIO()))
+
+    def capture(self, name):
+        live = name.endswith('-on')
+        refused = name.startswith('connection-refused')
+        start = 8 if self.regression and name == 'connection-refused-1-on' else 6
+        person = [{'second':i, 'frames':max(0,i-start+1), 'paused':i<start, 'decodedAudio':10,
+                   'fromHost':100, 'fromViewers':0, 'fromWeb':int(live and not refused),
+                   'appendedWebMediaBytes':int(live and not refused)} for i in range(120)]
+        host = [{'second':i,'mediaSequence':59, 'uplinkSent':5000-int(live and not refused)*1000,
+                 'picture':{'appliedTargetBitsPerSecond':400000}, 'webSource':{'upload':{'uploaded':int(live)}}} for i in range(120)]
+        return {'name':name, 'browserClosed':True, 'browser':'Chrome', 'bundleSha256':matrix.digest(self.app/'dist/app.js'),
+                'errors':[], 'withSound':True, 'sound':{'additionalDecodedAudioBytes':4000}, 'settings':{'viewers':4},
+                'providerHttp':{'viewer-1':{'get':{'failed':1} if live and refused else {}}},
+                'people':{'sharer':{'samples':host}, **{f'viewer-{n}':{'samples':person} for n in range(1,5)}}}
+
+    def subprocess(self, command, **options):
+        status, output = 0, ''
+        if '--name' in command:
+            name = command[command.index('--name')+1]
+            self.names.append(name)
+            self.assertEqual('--refuse-pull' in command, name.startswith('connection-refused'))
+            self.assertEqual('--web-source-real' in command, name.endswith('-on'))
+            self.assertEqual('WEB_SOURCE_SECRET' in options['env'],name.endswith('-on'))
+            self.assertNotIn('BUNNY_PULLZONE_UPDATE_KEY',options['env'])
+            receipt = self.capture(name)
+            if self.fail_room and name == 'connection-refused-1-on':
+                receipt['failure'] = 'playback assertion failed'
+                status = 1
+            (self.args.out/f'stream-lab-{name}.json').write_text(json.dumps(receipt))
+        elif 'infra/web-source-sweep.mjs' in command:
+            output = json.dumps({'failed':0,'seen':0,'oldestAgeSeconds':None})
+        elif 'checks/web-source-matrix-cleanup.mjs' in command:
+            output = json.dumps({'remaining':0})
+        else:
+            self.fail(f'Unexpected subprocess: {command[1]}')
+        return SimpleNamespace(returncode=status, stdout=output)
+
+    def verdict(self):
+        return json.loads((self.args.out/'verdict-connection-refused-receive.json').read_text())
+
+    def test_all_rows_continue_in_one_sweep_and_reuse_immutable_captures(self):
+        self.assertEqual(matrix.run_matrix(self.args),0)
+        self.assertEqual(self.names[:6],['connection-refused-'+arm for arm in ['1-off','1-on','2-on','2-off','3-off','3-on']])
+        self.assertEqual(len(self.names),12)
+        self.assertEqual(len(self.verdict()['rows']),12)
+        self.assertEqual(self.expiry_event.wait.call_args_list[0].args,(600,))
+        self.expiry_event.wait.assert_called_once()
+        self.names.clear()
+        self.assertEqual(matrix.run_matrix(self.args),0)
+        self.assertFalse(self.names)
+
+    def test_refusal_hold_retains_six_rows_and_runs_one_final_expiry(self):
+        self.regression = True
+        self.assertEqual(matrix.run_matrix(self.args),1)
+        self.assertTrue(self.verdict()['refusedCheckpointHeld'])
+        self.assertIn('startup regression 2 exceeds control spread 0', self.verdict()['problems'][0])
+        self.assertEqual(len(self.verdict()['rows']),6)
+        self.assertEqual(len(self.names),6)
+        self.expiry_event.wait.assert_called_once_with(600)
+
+    def test_failed_completed_capture_is_retained_and_removal_is_detected(self):
+        self.fail_room = True
+        self.assertEqual(matrix.run_matrix(self.args),1)
+        bad = self.args.out/'stream-lab-connection-refused-1-on.json'
+        original = bad.read_bytes()
+        self.fail_room = False
+        self.names.clear()
+        self.assertEqual(matrix.run_matrix(self.args),1)
+        self.assertFalse(self.names)
+        self.assertEqual(original,bad.read_bytes())
+        bad.unlink()
+        with self.assertRaisesRegex(RuntimeError,'missing or changed'):
+            matrix.run_matrix(self.args)
+        self.assertFalse(self.names)
+        self.assertTrue(json.loads((self.args.out/'interrupted-cleanup.json').read_text())['confirmedEmpty'])
+
+    def test_expiry_failure_preserves_the_scored_hold_and_runs_cleanup(self):
+        self.regression = self.interrupt_expiry = True
+        with self.assertRaisesRegex(RuntimeError,'Expiry failed'):
+            matrix.run_matrix(self.args)
+        verdict = self.verdict()
+        self.assertIn('startup regression',verdict['problems'][0])
+        self.assertIn('Matrix interrupted',verdict['problems'][1])
+        self.assertEqual(len(verdict['rows']),6)
+        self.assertTrue(json.loads((self.args.out/'interrupted-cleanup.json').read_text())['confirmedEmpty'])
 
 
 if __name__ == '__main__':

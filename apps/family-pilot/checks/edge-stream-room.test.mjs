@@ -15,7 +15,7 @@ async function fixture({firstCopy}={}){
  // Explicit scenario timestamps and real elapsed time share the same origin.
  const startedAt=performance.now();
  const now=()=>performance.now()-startedAt;
- function node(id,{host=false,forward=true,firstCopy=config.firstCopy.enabled,setPictureBits,webSource,forwards}={}){
+ function node(id,{host=false,forward=true,firstCopy=config.firstCopy.enabled,setPictureBits,webSource,forwards,onlyOriginalSupplier}={}){
   const cache=new Map(),items=[],state={forward,closed:0,withdrawals:[],revoked:[],heads:[],urgent:[]};let room;
   const engine={
    async put(input){const {info}=await buildObjectInfo(input.bytes);const d={kind:input.kind,track:'muxed',sequence:input.sequence,mediaStartMs:input.mediaStartMs,durationMs:input.durationMs,mime:input.mime,codecConfigId:input.codecConfigId,lengthBytes:input.bytes.length,infoHash:hash('sha1',info),sha256:hash('sha256',input.bytes)};cache.set(d.infoHash,{d,bytes:input.bytes.slice()});return d},
@@ -29,7 +29,7 @@ async function fixture({firstCopy}={}){
    sendLiveUrgent(peer,epoch,d){state.urgent.push(d.sequence);if(state.wireUrgency)queueMicrotask(()=>nodes.get(peer)?.room.message(id,{op:'LIVE_URGENT',epochId:epoch,sequence:d.sequence,infoHash:d.infoHash}));return true},
   };
   const sink={async append(d,b,timing){if(state.timings)state.timings.set(d.sequence,timing);if(state.blockInit&&d.sequence===0)await state.blockInit;if(state.failOn===d.sequence)throw Error('decoder failure');assert.equal(hash('sha256',b),d.sha256);if(state.growBuffer&&d.kind==='media')state.buffered=(state.buffered??0)+d.durationMs/1000;items.push(d.sequence)},fail(){state.failed=true},setStreamAvailable(){},setSuppliers(){},setCaughtUp(){},setNetworkPaused(value){state.networkPaused=value},setWaitingForPicture(value){state.waiting=value},pause(){state.paused=true},restoreBreak(mode,chosen){state.restored=[mode,chosen]},snapshot(){return {bufferedSeconds:state.buffered??0,pausedByUser:!!state.paused,state:state.readyAt===undefined?state.readiness:(state.buffered??0)>=state.readyAt?'ready':'filling',bufferTargetSeconds:state.readyAt,qualityAdvice:state.advice??'hold',stalled:!!state.stalled,playing:!!state.playing,presentedFrames:state.frames??0,presentedPlayback:!!state.hadPlayback,startupReason:state.startupReason,away:!!state.away,breakMode:state.breakMode,breakSoundChosen:state.breakSoundChosen}},async close(){state.closed++}};
-  room=createEdgeStreamRoom({roomId:'room',sourceKey:identity.publicKey,...(host?{privateKey:identity.privateKey}:{}),selfId:id,engine,config:firstCopy===config.firstCopy.enabled?config:{...config,firstCopy:{...config.firstCopy,enabled:firstCopy}},device:'phone',now:()=>state.now??now(),current:()=>true,isHost:p=>p==='host',forward:()=>state.forward,firstCopyVisible:()=>!state.hidden,setPictureBits,webSource,forwards,openPicture:()=>sink});
+  room=createEdgeStreamRoom({roomId:'room',sourceKey:identity.publicKey,...(host?{privateKey:identity.privateKey}:{}),selfId:id,engine,config:firstCopy===config.firstCopy.enabled?config:{...config,firstCopy:{...config.firstCopy,enabled:firstCopy}},device:'phone',now:()=>state.now??now(),current:()=>true,isHost:p=>p==='host',forward:()=>state.forward,firstCopyVisible:()=>!state.hidden,setPictureBits,webSource,forwards,onlyOriginalSupplier,openPicture:()=>sink});
   const result={room,engine,cache,items,state,sink};nodes.set(id,result);return result;
  }
  function connect(a,b){nodes.get(a).room.readyPeer(b,true);nodes.get(b).room.readyPeer(a,true)}
@@ -114,6 +114,119 @@ async function gapFixture(f,mediaSize,initialSequence=1){
   await until(()=>parts.every(d=>viewer.cache.has(d.infoHash)));
  }
  return {host,viewer,media,head,offer,announce,init,first,epoch,now};
+}
+
+// The retained Mac trace reached 17.930792s after #9, with signed coverage to 18.003s.
+// Use a real signed room and the production 3s stagger. Salt 52 gives #11 a 374ms
+// turn and #10 a 2626ms turn, reproducing a later fragment winning the same host slot.
+const openingHostCases=[
+  ['both offers','off'],['both offers','refused'],['live edge','off'],
+  ['queued successor','off'],['flowing successor','refused'],
+  ['unknown suppliers','off'],['working helper','healthy'],['forwarding peer','off'],
+];
+for(const [scenario,helper] of openingHostCases){
+ test(`last opening fragment at the sole host (${scenario}, helper ${helper})`,async t=>{
+  t.mock.method(Math,'random',()=>52/0x100000000);
+  const f=await fixture({firstCopy:false}),release=Promise.withResolvers(),opening=Promise.withResolvers();
+  const source=f.node('host',{host:true}),reads=[],attempts=[];
+  const relay=scenario==='forwarding peer'?f.node('relay'):undefined;
+  const relayHave=relay?.engine.announceLiveHave;
+  if(relay)relay.engine.announceLiveHave=(peer,d)=>peer==='viewer'&&d.sequence>=10?true:relayHave(peer,d);
+  const fetch={get:async d=>{
+    reads.push(d.kind);
+    if(helper==='refused')throw new TypeError('connection refused');
+    return source.engine.readCached(d);
+  },stats:()=>({})};
+  const viewer=f.node('viewer',{forward:false,onlyOriginalSupplier:peer=>!relay&&scenario!=='unknown suppliers'&&peer==='host',
+    webSource:helper==='off'?undefined:{fetch,lifetimeSeconds:180}});
+  const range=[1.932243,3.929160,5.926076,7.946212,9.943128,11.940044,13.936960,15.933876,17.930792,19.927708,21.947844];
+  Object.assign(viewer.state,{readyAt:20,breakMode:'picture',buffered:0});
+  let span;
+  const snapshot=viewer.sink.snapshot,append=viewer.sink.append;
+  viewer.sink.snapshot=()=>({...snapshot(),openingSignedSpan:span});
+  viewer.sink.append=async(d,...rest)=>{
+    await append(d,...rest);
+    if(d.kind==='media'){
+      viewer.state.buffered=range[d.sequence-1];
+      span={startMs:0,endMs:d.mediaStartMs+d.durationMs,sequence:d.sequence};
+    }
+  };
+  const read=viewer.engine.fetch;
+  viewer.engine.fetch=async(d,peers,signal,progress,...rest)=>{
+    if(d.sequence===1&&helper!=='off')await opening.promise;
+    if(d.sequence>=10){
+      attempts.push({sequence:d.sequence,signal,peer:peers[0]});
+      if(d.sequence===11&&(scenario==='queued successor'||scenario==='flowing successor'||relay)){
+        if(scenario==='flowing successor')progress({verifiedBytes:16384,remoteVerifiedBytes:16384,totalBytes:d.lengthBytes});
+        await new Promise(resolve=>{signal.addEventListener('abort',resolve,{once:true});void release.promise.then(resolve);});
+      }
+    }
+    return read(d,peers,signal,progress,...rest);
+  };
+  const announce=source.engine.announceLiveHave;
+  source.engine.announceLiveHave=(peer,d)=>peer==='viewer'&&d.sequence>=10?true:announce(peer,d);
+  const media=sequence=>({...input('media',sequence),mediaStartMs:sequence===1?0:(sequence-1)*2000+3,
+    durationMs:sequence===1?2003:2000,bytes:new Uint8Array(sequence===10?64294:sequence===11?63694:65_000).fill(sequence)});
+  const at=time=>{source.state.now=time;viewer.state.now=time;};
+  const descriptor=seq=>[...source.cache.values()].find(x=>x.d.sequence===seq).d;
+  const offer=seq=>assert.ok(announce('viewer',descriptor(seq)));
+  try{
+    at(0);f.connect('host','viewer');
+    if(relay){relay.state.now=0;f.connect('host','relay');}
+    await source.room.publish(input('init',0));
+    for(let seq=1;seq<=9;seq++){
+      at(seq*2000);await source.room.publish(media(seq));
+      if(seq===1&&helper!=='off'){
+        await until(()=>{viewer.room.tick();return reads.includes('init');});opening.resolve();
+      }
+      await until(()=>{viewer.room.tick();return viewer.items.includes(seq);});
+    }
+    if(relay){await until(()=>relay.items.includes(9));f.connect('relay','viewer');}
+    assert.equal(viewer.sink.snapshot().openingSignedSpan.endMs,18003);
+    if(helper!=='off')assert.ok(reads.includes('init'),'the viewer has attempted its helper check');
+    f.config.swarm.askSharerAfterMs=3000;at(18100);await source.room.publish(media(10));
+    if(scenario!=='live edge')await source.room.publish(media(11));
+    await until(()=>viewer.room.snapshot().mediaSequence===(scenario==='live edge'?10:11));
+    at(18600);
+    if(relay){
+      // The forwarding room first receives the actual signed successor from the host.
+      const later=descriptor(11);
+      relay.state.now=22000;announce('relay',later);
+      await until(()=>{relay.room.tick();return relay.cache.has(later.infoHash);});
+      assert.ok(relayHave('viewer',later));await until(()=>attempts.length===1);
+      assert.deepEqual([attempts[0].peer,attempts[0].sequence],['relay',11]);
+      at(22000);offer(10);
+      // The forwarding room retains its ordinary host stagger (up to three real seconds).
+      await until(()=>{viewer.room.tick();return viewer.items.includes(10);},3500);
+      assert.ok(!attempts[0].signal.aborted,'the direct cursor may travel beside an active relay on another link');
+      assert.equal(viewer.items.includes(11),false);
+      release.resolve();
+    }else if(scenario==='queued successor'||scenario==='flowing successor'){
+      offer(11);await until(()=>attempts.length===1);
+      assert.equal(attempts[0].sequence,11,'another fragment can travel while the host has not offered the cursor');
+      offer(10);
+      if(scenario==='queued successor'){
+        await until(()=>{viewer.room.tick();return viewer.items.includes(10);});
+        assert.ok(attempts[0].signal.aborted,'the sole host can dequeue an unstarted successor');
+      }else{
+        await new Promise(resolve=>setImmediate(resolve));viewer.room.tick();
+        assert.ok(!attempts[0].signal.aborted,'verified data already flowing from the host is retained');
+        assert.equal(attempts.length,1);
+      }
+      at(22000);release.resolve();
+    }else{
+      offer(10);if(scenario!=='live edge')offer(11);
+      await until(()=>{viewer.room.tick();return attempts.length>0;});
+      const ordinary=scenario==='unknown suppliers'||scenario==='working helper';
+      assert.equal(attempts[0].sequence,ordinary?11:10,'the real source selection must use the appropriate turn');
+      at(22000);offer(10);
+      if(scenario!=='live edge')offer(11);
+    }
+    await until(()=>{viewer.room.tick();return viewer.items.includes(scenario==='live edge'?10:11);});
+    assert.equal(attempts.filter(a=>a.sequence===10).length,1);
+    assert.ok(attempts.every(a=>a.peer===(relay&&a.sequence===11?'relay':'host')));
+  }finally{opening.resolve();release.resolve();f.close();}
+ });
 }
 
 for(const [sequence,seconds,verifiedLater,elected] of [[9,16,true,'a'],[10,18,false,'viewer']]){

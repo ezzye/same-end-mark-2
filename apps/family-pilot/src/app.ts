@@ -4255,6 +4255,8 @@ async function connectRoom(info:RoomConnectionInfo,newRole:'host'|'viewer',forwa
        current:()=>generation===session&&ws===activeSocket&&!sessionSignal.aborted&&Date.now()<m.expiresAtMs&&localSocialPlaybackCurrent()&&
          (activeSocket.readyState===WebSocket.OPEN||interruptedRoomSockets.has(activeSocket)),
        isHost:id=>peers.get(id)?.role==='host',forward:edgeForwarding,forwards:id=>peers.get(id)?.forwarding===true,firstCopyVisible:()=>!document.hidden,
+       onlyOriginalSupplier:host=>joined&&peersEnabled&&!membershipBroken&&!rosterRefresh&&activeSocket.readyState===WebSocket.OPEN&&
+         peers.get(host)?.role==='host'&&[...peers.values()].every(peer=>peer.id===host||peer.role==='viewer'&&peer.forwarding===false),
        hasAudience:()=>peers.size>0,hasMember:id=>peers.has(id),
        openPicture:()=>edgePlayer=createStreamViewer({element:$<HTMLVideoElement>('room-live-video'),config:edgeConfig,device,guestIntent,
          bitsPerSecond:edgeConfig.renditions.video360.bitsPerSecond+edgeConfig.renditions.sound96.bitsPerSecond,
