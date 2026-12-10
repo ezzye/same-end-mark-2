@@ -4,7 +4,7 @@ import {createHash} from 'node:crypto';
 import Module from 'node:module';
 import {build} from 'esbuild';
 
-const bundle=await build({stdin:{contents:"export * from './src/web-source'; export {createPeerEngine} from './src/peer-engine';",resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'cjs',write:false});
+const bundle=await build({stdin:{contents:"export * from './src/web-source'; export * from './src/web-source-demand'; export {createPeerEngine} from './src/peer-engine';",resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'cjs',write:false});
 const mod=new Module(process.cwd()+'/web-source-client-test.cjs');
 mod.filename=mod.id;mod.paths=Module._nodeModulePaths(process.cwd());mod._compile(bundle.outputFiles[0].text,mod.id);
 const {createWebSourceFetcher,createWebSourceUploader}=mod.exports;
@@ -15,6 +15,43 @@ const fragment=(text,sequence=1)=>{
 };
 const grant=hash=>({url:'https://store.example.net/live/'+hash,contentType:'application/octet-stream',checksumSha256:Buffer.from(hash,'hex').toString('base64')});
 const tick=()=>new Promise(resolve=>setTimeout(resolve,0));
+
+test('one corroborated PUT tells enrolled and late receive-only leaves once and withdraws on failure',async()=>{
+  const {createWebDemandSource,WEB_SENDING,WEB_CANCEL,WEB_READY}=mod.exports;
+  const init=fragment('init',0).d,{d:part,bytes}=fragment('live');part.infoHash=part.sha256;
+  const signed=Promise.withResolvers(),put=Promise.withResolvers(),started=Promise.withResolvers();
+  let now=0,putCount=0;
+  const upload=createWebSourceUploader({
+    sign:()=>signed.promise,
+    fetchImpl:()=>{putCount++;started.resolve();return put.promise;},
+  });
+  const sent=[];
+  const source=createWebDemandSource({upload,lifetimeSeconds:180,fragmentMs:2000,now:()=>now,
+    epoch:()=>'epoch',current:()=>true,member:()=>true,init:()=>init,receiveOnly:()=>true,
+    worthwhile:()=>true,short:()=>true,opening:()=>true,read:()=>bytes,
+    send:(id,h)=>{sent.push({id,h});return true;},
+  });
+  const events=cap=>sent.filter(x=>x.h.capability===cap);
+  try{
+    for(const id of ['one','two','healthy'])source.join(id,true);
+    source.want('one',part,true);source.want('two',part,true);
+    assert.equal(upload.stats().offered,1);assert.equal(events(WEB_SENDING).length,0);
+    signed.resolve(grant(part.sha256));await started.promise;
+    assert.deepEqual(events(WEB_SENDING).map(x=>x.id),['one','two','healthy']);
+    now=3300;source.join('late',true);source.want('late',part,true);
+    source.join('healthy',true);source.pump();
+    assert.deepEqual(events(WEB_SENDING).map(x=>[x.id,x.h.shared,x.h.remainingMs]),[
+      ['one',true,4000],['two',true,4000],['healthy',true,4000],['late',true,700],
+    ]);
+    assert.equal(putCount,1);assert.equal(events(WEB_READY).length,0);
+    source.forget('two');put.resolve(new Response(null,{status:503}));await tick();
+    assert.deepEqual(events(WEB_CANCEL).map(x=>x.id),['one','healthy','late']);
+    assert.ok(events(WEB_CANCEL).every(x=>x.h.shared&&x.h.infoHash===part.infoHash));
+    source.join('after-failure',true);source.pump();
+    assert.equal(events(WEB_SENDING).length,4);assert.equal(events(WEB_READY).length,0);
+    assert.equal(upload.stats().failed,1);
+  }finally{upload.close();}
+});
 
 test('a helper body cannot exceed the signed size, with or without a useful header',async()=>{
   const {d}=fragment('x');

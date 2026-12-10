@@ -1661,6 +1661,43 @@ test('a refusing pull zone consumes only the init upload and peers keep serving 
   } finally { openPeer.resolve(); f.close(); }
 });
 
+test('a reordered shared READY waits for the matching signed head and an old higher hint cannot hide it',async()=>{
+  const f=await fixture({firstCopy:false}),store=demandStore(),first=Promise.withResolvers();
+  const target=input('media',2),reads=[];
+  try{
+    const source=f.node('host',{host:true,forwards:()=>false,webSource:{upload:store.upload,lifetimeSeconds:180}});
+    const viewers=['view','second'].map(id=>{
+      const viewer=f.node(id,{forward:false,webSource:{lifetimeSeconds:180,fetch:{
+        get:async d=>{reads.push([id,d.sequence]);const bytes=store.bytesByHash.get(d.sha256);if(!bytes)throw Error('missing');return bytes.slice();},
+        stats:()=>({}),
+      }}});
+      const read=viewer.engine.fetch;
+      viewer.engine.fetch=async(d,...args)=>{if(d.sequence===1)await first.promise;return read(d,...args);};
+      viewer.state.now=0;f.connect('host',id);return viewer;
+    });
+    await source.room.publish(input('init',0));await source.room.publish(input('media',1));
+    await until(()=>{
+      for(const viewer of viewers)viewer.room.tick();
+      return f.heads.filter(x=>x.head.capability==='edge-stream/web-group'&&x.head.enabled).length===2;
+    });
+    const group=f.heads.find(x=>x.to==='view'&&x.head.capability==='edge-stream/web-group').head;
+    const viewer=viewers[0],deliver=(h)=>viewer.room.message('host',{op:'LIVE_HEAD',head:h});
+    const ready=(sequence,infoHash)=>({capability:'edge-stream/web-ready',epochId:group.epochId,sequence,infoHash,shared:true});
+    for(const v of viewers)Object.assign(v.state,{hadPlayback:true,playing:true,buffered:18});
+    const higher=ready(3,'a'.repeat(40));
+    deliver(higher);deliver({...higher,capability:'edge-stream/web-sending',remainingMs:4000});
+    for(const v of viewers)v.state.now=4100;
+    const d=await source.engine.put(target);store.bytesByHash.set(d.sha256,target.bytes);
+    deliver(ready(2,d.infoHash));viewer.room.tick();
+    assert.equal(reads.some(([,seq])=>seq>0),false,'unverified controls cannot fetch media');
+    await source.room.publish(target);
+    await until(()=>viewer.room.snapshot().receivedFromWeb===target.bytes.length);
+    first.resolve();await until(()=>viewer.items.includes(2));
+    assert.deepEqual(reads.filter(([,seq])=>seq>0),[['view',2]]);
+    assert.equal(viewer.room.snapshot().appendedWebMediaBytes,target.bytes.length);
+  }finally{first.resolve();f.close();}
+});
+
 test('an exact helper request waits for the host PUT while an independently served peer keeps playing', async () => {
   const f = await fixture({firstCopy:false});
   const completePut = Promise.withResolvers();
@@ -1802,6 +1839,8 @@ async function receiveOnlyHelperRoom({stallHelper=false,revokeHelper=false,recov
       readyToRead.resolve();
       await until(()=>guests.every(g=>g.items.includes(2)));
       assert.equal(aborted.size,4,'withdrawal cancels each in-flight body');
+      assert.ok(!f.heads.some(x=>x.head.capability==='edge-stream/web-join'&&x.head.ready===false),
+        'a locally aborted read must not report a programme outage or deregister the viewer');
       for(const [index,guest] of guests.entries()){
         assert.equal(fetches.get('leaf-'+index+targetHash),1,'a stale READY must not reopen a withdrawn grant');
         assert.equal(guest.room.snapshot().appendedWebMediaBytes,0);
@@ -1840,6 +1879,84 @@ async function receiveOnlyHelperRoom({stallHelper=false,revokeHelper=false,recov
   }finally{readyToRead.resolve();f.close();}
 }
 
+test('a working init cannot re-enrol viewers during a programme outage, and an already-paid programme copy can prove recovery',async()=>{
+  const f=await fixture({firstCopy:false}),store=demandStore(),viewers=[],reads=[],holds=new Map();
+  const lifetimeSeconds=300,source=f.node('host',{host:true,forwards:()=>false,webSource:{lifetimeSeconds,upload:store.upload}});
+  const media=seq=>({...input('media',seq),bytes:new Uint8Array(40_000).fill(seq)});
+  const mediaHash=seq=>hash('sha256',media(seq).bytes),initHash=hash('sha256',input('init',0).bytes);
+  let now=0,refusing=false;
+  function at(t){now=t;source.state.now=t;for(const v of viewers)v.state.now=t;}
+  function tick(){for(const v of viewers)v.room.tick();source.room.tick();}
+  const wait=condition=>until(()=>{tick();return condition();});
+  const members=ready=>f.heads.filter(x=>x.head.capability==='edge-stream/web-join'&&x.head.ready===ready);
+  async function peerPair(first,t){
+    const hold=Promise.withResolvers();holds.set(first,hold);
+    at(t);await source.room.publish(media(first));await source.room.publish(media(first+1));
+    await wait(()=>viewers.every(v=>v.room.snapshot().mediaSequence===first+1));
+    hold.resolve();await wait(()=>viewers.every(v=>v.items.includes(first+1)));
+    assert.ok([first,first+1].every(seq=>f.deliveries.filter(([,peer,n])=>peer==='host'&&n===seq).length===viewers.length));
+  }
+  try{
+    for(const id of ['connection-a','connection-b','http-a','http-b']){
+      const reader=mod.exports.createWebSourceFetcher({place:{pullBase:'https://fixture.invalid',prefix:'live',lifetimeSeconds},
+        fetchImpl:async url=>{
+          const sha=new URL(url).pathname.split('/').at(-1).slice(0,-4);
+          if(refusing&&sha!==initHash){
+            if(id.startsWith('connection-'))throw new TypeError('connection refused');
+            return new Response(null,{status:503});
+          }
+          const bytes=store.bytesByHash.get(sha);
+          return new Response(bytes??null,{status:bytes?200:404});
+        }});
+      const fetch={...reader,get:async(d,...args)=>{
+        const read={id,seq:d.sequence,at:now};reads.push(read);
+        try{const bytes=await reader.get(d,...args);read.ok=true;return bytes;}
+        catch(error){read.ok=false;throw error;}
+      }};
+      const v=f.node(id,{forward:false,webSource:{lifetimeSeconds,fetch}}),fromPeer=v.engine.fetch;
+      v.engine.fetch=async(d,...args)=>{if(holds.has(d.sequence))await holds.get(d.sequence).promise;return fromPeer(d,...args);};
+      viewers.push(v);f.connect('host',id);
+    }
+    const opening=Promise.withResolvers();holds.set(1,opening);
+    at(0);await source.room.publish(input('init',0));await source.room.publish(media(1));
+    await wait(()=>members(true).length===viewers.length);
+    at(100);await source.room.publish(media(2));
+    await wait(()=>reads.filter(r=>r.seq===2&&r.ok).length===viewers.length);
+    opening.resolve();await wait(()=>viewers.every(v=>v.items.includes(2)));
+    for(const v of viewers)assert.equal(v.room.snapshot().appendedWebMediaBytes,media(2).bytes.length);
+
+    const earlier=Promise.withResolvers();holds.set(3,earlier);refusing=true;
+    at(2200);await source.room.publish(media(3));at(2300);await source.room.publish(media(4));
+    await wait(()=>members(false).length===viewers.length);
+    assert.equal(reads.filter(r=>r.seq===4&&r.ok===false).length,viewers.length);
+    earlier.resolve();await wait(()=>viewers.every(v=>v.items.includes(4)));
+    const joinsAtFailure=members(true).length,paid=store.puts.slice();
+    assert.deepEqual(paid,[initHash,mediaHash(2),mediaHash(4)]);
+    for(const [first,t] of [[5,4500],[7,6500],[9,10500]])await peerPair(first,t);
+    assert.equal(members(true).length,joinsAtFailure,'healthy init bytes cannot re-enrol failed programme readers');
+    assert.ok(!f.heads.some(x=>x.head.capability==='edge-stream/web-want'&&x.head.sequence>4));
+    assert.deepEqual(store.puts,paid,'the programme outage must not keep spending host uploads');
+    assert.equal(reads.filter(r=>r.seq===4).length,viewers.length,'no media reprobe during the initial cooldown');
+
+    await peerPair(11,32500);
+    await wait(()=>reads.filter(r=>r.seq===4&&r.at===32500&&r.ok===false).length===viewers.length);
+    assert.equal(members(true).length,joinsAtFailure);
+    refusing=false;
+    await peerPair(13,62500);
+    assert.ok(!reads.some(r=>r.seq===4&&r.at===62500),'another failed proof doubles the interval');
+    assert.deepEqual(store.puts,paid);
+
+    const recovering=Promise.withResolvers();holds.set(15,recovering);
+    at(93000);await source.room.publish(media(15));
+    await wait(()=>reads.filter(r=>r.seq===4&&r.at===93000&&r.ok).length===viewers.length&&members(true).length>=joinsAtFailure+viewers.length);
+    assert.deepEqual(store.puts,paid,'proof of recovery consumed only already-paid bytes');
+    await source.room.publish(media(16));
+    await wait(()=>reads.filter(r=>r.seq===16&&r.ok).length===viewers.length);
+    recovering.resolve();await wait(()=>viewers.every(v=>v.items.includes(16)));
+    assert.deepEqual(store.puts,[...paid,mediaHash(16)]);
+  }finally{for(const hold of holds.values())hold.resolve();f.close();}
+});
+
 test('four receive-only viewers play an advertised programme fragment from one confirmed helper PUT',async()=>{
   await receiveOnlyHelperRoom();
 });
@@ -1855,7 +1972,206 @@ test('withdrawing a shared grant cancels in-flight CDN reads and ignores a repla
   await receiveOnlyHelperRoom({revokeHelper:true});
 });
 
-test('a confirmed in-flight shared PUT survives a new head but never holds the play cursor or renews its deadline',async()=>{
+// Two viewers request a common lookahead. The other two already have a request queued at the
+// host before it can announce the completed PUT. Exercise both sources through the real room.
+async function paidCopyWithQueuedHost({outage=false,progressing=false}={}){
+  const f=await fixture({firstCopy:false});
+  const finishPut=Promise.withResolvers(),openQueue=Promise.withResolvers(),openEarlier=Promise.withResolvers(),warmup=Promise.withResolvers();
+  const target={...input('media',2),bytes:new Uint8Array(65_000).fill(7)},targetHash=hash('sha256',target.bytes);
+  const store=demandStore({beforePut:h=>h===targetHash?finishPut.promise:undefined});
+  const source=f.node('host',{host:true,forwards:()=>false,webSource:{lifetimeSeconds:180,upload:store.upload}});
+  const pay=['pay-a','pay-b'],queued=['queued-a','queued-b'],all=[...pay,...queued];
+  const guests=new Map(),hostReads=new Map(),edgeReads=new Map(),abortSignals=new Map();
+  // A missed in-flight announcement must not prevent the later READY from reaching a queued leaf.
+  const send=source.engine.sendLiveHead;
+  source.engine.sendLiveHead=(to,h)=>queued.includes(to)&&h.capability==='edge-stream/web-sending'?true:send(to,h);
+  const tick=()=>{for(const g of guests.values())g.room.tick();source.room.tick();};
+  const at=ms=>{source.state.now=ms;for(const g of guests.values())g.state.now=ms;};
+  try{
+    for(const id of all){
+      const fetch=mod.exports.createWebSourceFetcher({place:{pullBase:'https://fixture.invalid',prefix:'live',lifetimeSeconds:180},
+        fetchImpl:async url=>{
+          const sha=new URL(url).pathname.split('/').at(-1).slice(0,-4);
+          if(sha===targetHash){
+            edgeReads.set(id,(edgeReads.get(id)??0)+1);
+            if(outage&&queued.includes(id))return new Response(null,{status:503});
+          }
+          const bytes=store.bytesByHash.get(sha);
+          return new Response(bytes??null,{status:bytes?200:404});
+        }});
+      const g=f.node(id,{forward:false,webSource:{lifetimeSeconds:180,fetch}});
+      const read=g.engine.fetch;
+      g.engine.fetch=async(d,peers,signal,progress,...rest)=>{
+        if(d.sequence===1)await (pay.includes(id)?openEarlier:warmup).promise;
+        if(queued.includes(id)&&d.sha256===targetHash&&peers.includes('host')){
+          hostReads.set(id,(hostReads.get(id)??0)+1);abortSignals.set(id,signal);
+          if(progressing&&id==='queued-b')progress({verifiedBytes:16384,remoteVerifiedBytes:16384,totalBytes:d.lengthBytes});
+          // Preserve receive cancellation as the native peer engine would when dequeuing a request.
+          if(!signal.aborted)await new Promise(resolve=>{
+            signal.addEventListener('abort',resolve,{once:true});
+            void openQueue.promise.then(resolve);
+          });
+        }
+        return read(d,peers,signal,progress,...rest);
+      };
+      guests.set(id,g);f.connect('host',id);
+    }
+    at(0);await source.room.publish(input('init',0));await source.room.publish(input('media',1));
+    await until(()=>{tick();return f.heads.filter(x=>x.head.capability==='edge-stream/web-group'&&x.head.enabled).length>=4;});
+    warmup.resolve();
+    await until(()=>queued.every(id=>guests.get(id).items.includes(1)));
+    for(const id of queued)Object.assign(guests.get(id).state,{hadPlayback:true,playing:true,buffered:18,frames:100});
+    at(100);tick();await source.room.publish(target);
+    await until(()=>{tick();return queued.every(id=>hostReads.get(id)===1)&&store.puts.includes(targetHash);});
+    assert.equal(edgeReads.size,0,'a queued host GET is preserved until the shared copy exists');
+    at(2300);finishPut.resolve();
+    const promoted=progressing?['queued-a']:queued;
+    await until(()=>{tick();return promoted.every(id=>edgeReads.has(id));});
+    await until(()=>pay.every(id=>edgeReads.has(id)));
+    openEarlier.resolve();
+    await until(()=>pay.every(id=>guests.get(id).items.includes(2)));
+    for(const id of pay)assert.equal(guests.get(id).room.snapshot().appendedWebMediaBytes,target.bytes.length);
+    assert.equal(store.puts.filter(h=>h===targetHash).length,1);
+    if(outage){
+      await until(()=>queued.every(id=>f.heads.some(x=>x.from===id&&x.head.capability==='edge-stream/web-join'&&x.head.ready===false)));
+      assert.ok(queued.every(id=>!abortSignals.get(id).aborted),'a terminal CDN failure preserves both original RTC requests');
+      openQueue.resolve();at(2400);
+      await until(()=>{tick();return queued.every(id=>guests.get(id).items.includes(2));});
+      for(const id of queued){
+        assert.equal(hostReads.get(id),1,'a failed alternate must preserve the queued host request');
+        assert.ok(f.deliveries.some(([receiver,peer,seq])=>receiver===id&&peer==='host'&&seq===2));
+      }
+    }else{
+      await until(()=>promoted.every(id=>guests.get(id).items.includes(2)));
+      for(const id of promoted){
+        assert.ok(abortSignals.get(id).aborted,'once the shared copy is verified the host can discard its queued transfer');
+        assert.equal(guests.get(id).room.snapshot().appendedWebMediaBytes,target.bytes.length);
+        assert.ok(!f.deliveries.some(([receiver,peer,seq])=>receiver===id&&peer==='host'&&seq===2));
+      }
+      if(progressing){
+        assert.ok(!edgeReads.has('queued-b'),'a progressing host transfer does not spend a duplicate GET');
+        assert.ok(!abortSignals.get('queued-b').aborted);
+        openQueue.resolve();
+        await until(()=>guests.get('queued-b').items.includes(2));
+      }
+    }
+    const hostCopies=f.deliveries.filter(([,peer,seq])=>peer==='host'&&seq===2).length;
+    assert.equal(hostCopies,outage?2:progressing?1:0);
+    const appendedBytes=[...guests.values()].reduce((sum,g)=>sum+g.room.snapshot().appendedWebMediaBytes,0);
+    assert.equal(appendedBytes,(all.length-hostCopies)*target.bytes.length);
+    assert.ok([...edgeReads.values()].every(count=>count===1),'at most one alternate per confirmed copy and viewer');
+  }finally{finishPut.resolve();openQueue.resolve();openEarlier.resolve();warmup.resolve();f.close();}
+}
+
+test('four leaves reuse one paid copy while two host requests are queued',async()=>{
+  await paidCopyWithQueuedHost();
+});
+test('a paid copy can replace queued host work while progressing host pieces stay on their source',async()=>{
+  await paidCopyWithQueuedHost({progressing:true});
+});
+test('a failed confirmed alternate leaves queued host requests live without restarting them',async()=>{
+  await paidCopyWithQueuedHost({outage:true});
+});
+
+const cursorProfiles=[
+  {condition:'opening with ten of twenty seconds buffered',outcome:'ready',defer:true,player:{buffered:10}},
+  {condition:'playing with a verified reserve',outcome:'failed',defer:true,player:{buffered:22,playing:true,hadPlayback:true,frames:100,hasPlaybackReserve:true}},
+  {condition:'losing its verified reserve while the upload is in flight',outcome:'pending',defer:true,player:{buffered:22,playing:true,hadPlayback:true,frames:100,hasPlaybackReserve:true}},
+  {condition:'opening with eight of twenty seconds buffered',outcome:'expired',defer:true,player:{buffered:8}},
+  {condition:'opening one fragment from first picture',outcome:'ready',defer:false,player:{buffered:18}},
+  {condition:'playing with a depleted buffer',outcome:'failed',defer:false,player:{buffered:0.3,playing:true,hadPlayback:true,frames:100}},
+  {condition:'stalled during protected refill',outcome:'ready',defer:false,player:{buffered:2,stalled:true,hadPlayback:true,frames:100}},
+  {condition:'playing without recent frame progress',outcome:'expired',defer:false,player:{buffered:22,playing:true,hadPlayback:true,frames:100,hasPlaybackReserve:false}},
+];
+for(const {condition,outcome,defer,player} of cursorProfiles){
+  test(`shared PUT ${outcome} with a queued append cursor ${condition}`,async()=>{
+    const f=await fixture({firstCopy:false});
+    const sign=Promise.withResolvers(),put=Promise.withResolvers(),first=Promise.withResolvers(),cursorFirst=Promise.withResolvers(),queue=Promise.withResolvers();
+    const target={...input('media',2),bytes:new Uint8Array(65_000).fill(11)},sha=hash('sha256',target.bytes);
+    const store=demandStore({beforeSign:h=>h===sha?sign.promise:undefined,beforePut:h=>h===sha?put.promise:undefined});
+    const source=f.node('host',{host:true,forwards:()=>false,webSource:{lifetimeSeconds:180,upload:store.upload}});
+    const payers=['pay-a','pay-b'],buffered=['healthy','lost-hint','flowing','cursor'];
+    const viewers=new Map(),requests=new Map(),webReads=[];
+    const send=source.engine.sendLiveHead,have=source.engine.announceLiveHave;
+    source.engine.sendLiveHead=(to,h)=>to==='lost-hint'&&h.capability==='edge-stream/web-sending'?true:send(to,h);
+    // Keep the playback cursor one fragment behind the target except at the viewer testing the append cursor.
+    source.engine.announceLiveHave=(to,d)=>buffered.includes(to)&&to!=='cursor'&&d.sequence===1?true:have(to,d);
+    function at(ms){source.state.now=ms;for(const v of viewers.values())v.state.now=ms;}
+    function tick(){for(const v of viewers.values())v.room.tick();source.room.tick();}
+    const heads=kind=>f.heads.filter(x=>x.head.capability==='edge-stream/web-'+kind&&x.head.sequence===2);
+    try{
+      for(const id of [...payers,...buffered]){
+        const fetch={get:async d=>{
+          if(d.sequence===2)webReads.push(id);
+          return store.bytesByHash.get(d.sha256).slice();
+        },stats:()=>({})};
+        const v=f.node(id,{forward:false,webSource:{lifetimeSeconds:180,fetch}});
+        const read=v.engine.fetch;
+        v.engine.fetch=async(d,peers,signal,progress,...rest)=>{
+          if(d.sequence===1)await (id==='cursor'?cursorFirst:first).promise;
+          if(d.sequence===2&&buffered.includes(id)){
+            const attempts=requests.get(id)??[];attempts.push(signal);requests.set(id,attempts);
+            if(id==='flowing')progress({verifiedBytes:16384,remoteVerifiedBytes:16384,totalBytes:d.lengthBytes});
+            if(attempts.length===1&&!signal.aborted)await new Promise(resolve=>{
+              signal.addEventListener('abort',resolve,{once:true});void queue.promise.then(resolve);
+            });
+          }
+          return read(d,peers,signal,progress,...rest);
+        };
+        viewers.set(id,v);f.connect('host',id);
+      }
+      at(0);await source.room.publish(input('init',0));await source.room.publish(input('media',1));
+      await until(()=>{tick();return f.heads.filter(x=>x.head.capability==='edge-stream/web-group'&&x.head.enabled).length===viewers.size;});
+      cursorFirst.resolve();await until(()=>viewers.get('cursor').items.includes(1));
+      for(const id of buffered.filter(id=>id!=='cursor'))Object.assign(viewers.get(id).state,{hadPlayback:true,playing:true,buffered:18,frames:100});
+      const cursor=viewers.get('cursor');
+      Object.assign(cursor.state,{readyAt:20,breakMode:'picture',buffered:0.1,startupReason:null});
+      const snapshot=cursor.sink.snapshot;
+      cursor.sink.snapshot=()=>({...snapshot(),hasPlaybackReserve:cursor.state.hasPlaybackReserve===true});
+      at(100);tick();await source.room.publish(target);
+      await until(()=>{tick();return buffered.every(id=>requests.get(id)?.length===1)&&heads('want').length===2;});
+      assert.deepEqual(heads('want').map(x=>x.from).sort(),payers);
+      assert.equal(heads('sending').length,0,'signing has not finished');
+      Object.assign(cursor.state,player);tick();
+      sign.resolve();
+      await until(()=>{tick();return store.puts.includes(sha);});
+      const notice=heads('sending').find(x=>x.to==='healthy')?.head;
+      assert.ok(notice,'the non-requesting group member receives the in-flight shared PUT announcement');
+      assert.ok(requests.get('healthy')[0].aborted,'a nonurgent queued host request releases its slot on the actual PUT');
+      for(const id of ['lost-hint','flowing'])assert.ok(!requests.get(id)[0].aborted,id+' retains its original peer request');
+      assert.equal(requests.get('cursor')[0].aborted,defer,'deferral must follow the displayed player reserve at the append cursor');
+      assert.deepEqual(webReads,[],'the in-flight notice never starts a speculative GET');
+      const deferred=defer?['healthy','cursor']:['healthy'];
+      if(outcome==='pending'){
+        at(200);Object.assign(cursor.state,{buffered:0.3,playing:false,stalled:true,hasPlaybackReserve:false});
+        await until(()=>{tick();return cursor.items.includes(2);});
+        assert.ok(f.deliveries.some(([to,peer,seq])=>to==='cursor'&&peer==='host'&&seq===2));
+        assert.equal(requests.get('cursor').length,2,'a playback stall returns to the host before the upload deadline');
+        assert.deepEqual(webReads,[]);
+      }else if(outcome==='ready'){
+        put.resolve();
+        await until(()=>{tick();return deferred.every(id=>webReads.includes(id));});
+        for(const id of deferred)assert.equal(requests.get(id).length,1,'READY avoids restarting the deferred host request');
+      }else{
+        if(outcome==='failed'){
+          at(150);put.reject(Error('signed PUT failed'));
+          await until(()=>heads('cancel').some(x=>x.to==='healthy'&&x.head.shared));
+        }else{
+          at(3950);viewers.get('healthy').room.message('host',{op:'LIVE_HEAD',head:notice});tick();
+          assert.equal(requests.get('healthy').length,1);
+          at(4200);
+        }
+        await until(()=>{tick();return deferred.every(id=>f.deliveries.some(([to,peer,seq])=>to===id&&peer==='host'&&seq===2));});
+        for(const id of deferred)assert.equal(requests.get(id).length,2,'the host immediately resumes the deferred transfer');
+        assert.deepEqual(webReads,[],'return to the host needs no speculative CDN read');
+      }
+      assert.deepEqual(heads('want').map(x=>x.from).sort(),payers,'buffered leaves never requested a paid copy');
+      assert.equal(store.puts.filter(h=>h===sha).length,1);
+    }finally{sign.resolve();put.resolve();cursorFirst.resolve();first.resolve();queue.resolve();f.close();}
+  });
+}
+
+test('a confirmed shared PUT survives a new head, releases a depleted cursor and cannot renew its deadline',async()=>{
   const f=await fixture({firstCopy:false});
   const finishSign=Promise.withResolvers(),finishPut=Promise.withResolvers();
   const target=hash('sha256',input('media',2).bytes);
@@ -1891,9 +2207,10 @@ test('a confirmed in-flight shared PUT survives a new head but never holds the p
     finishSign.resolve();
     await until(()=>signalled('sending',2).length===2&&store.puts.includes(target));
     at(2100);await source.room.publish(input('media',3));
-    await until(()=>{tick();return signalled('want',3).some(x=>x.from==='without-hint');});
-    assert.deepEqual(signalled('want',3).map(x=>x.from),['without-hint'],
+    await until(()=>{tick();return signalled('cancel',2).some(x=>x.from==='without-hint');});
+    assert.deepEqual(signalled('cancel',2).map(x=>x.from),['without-hint'],
       'only a viewer that heard the actual PUT start reserves the original lookahead for longer');
+    assert.equal(signalled('want',3).length,0,'an expired reservation grants the host one fragment interval');
     assert.equal(fetches.some(x=>x.seq===2),false,'the sending hint cannot start a CDN GET');
     earlier.get('cursor').resolve();
     await until(()=>{tick();return viewers.get('cursor').items.includes(2);});
@@ -1902,8 +2219,14 @@ test('a confirmed in-flight shared PUT survives a new head but never holds the p
     const lateHint=signalled('sending',2).find(x=>x.to==='deadline').head;
     at(3950);viewers.get('deadline').room.message('host',{op:'LIVE_HEAD',head:lateHint});
     at(4100);tick();
-    await until(()=>signalled('want',3).some(x=>x.from==='deadline'));
-    assert.ok(signalled('cancel',2).some(x=>x.from==='deadline'),'replaying a hint cannot renew a reservation');
+    await until(()=>signalled('cancel',2).some(x=>x.from==='deadline'));
+    assert.ok(!signalled('want',3).some(x=>x.from==='deadline'),'a replay cannot renew the deadline or skip the host interval');
+    at(4200);
+    await until(()=>{tick();return signalled('want',3).some(x=>x.from==='without-hint');});
+    assert.ok(!signalled('want',3).some(x=>x.from==='deadline'),'the later timeout still gives the host its interval');
+    at(6200);
+    await until(()=>{tick();return signalled('want',3).some(x=>x.from==='deadline');});
+    assert.equal(signalled('cancel',2).filter(x=>x.from==='deadline').length,1);
     assert.equal(fetches.some(x=>x.seq===2),false);
   }finally{for(const hold of earlier.values())hold.resolve();finishSign.resolve();finishPut.resolve();f.close();}
 });

@@ -13,6 +13,25 @@ const fragment=(text,sequence=1,kind='media')=>{const bytes=new TextEncoder().en
 const answer=(status,bytes)=>new Response(bytes,{status});
 const settle=()=>new Promise(resolve=>setTimeout(resolve,5));
 
+test('a refused media connection releases immediately while an init check can survive a transient connection failure',async()=>{
+  for(const kind of ['media','init']){
+    const {d,bytes}=fragment('stream',kind==='init'?0:1,kind);
+    let clock=0,calls=0;
+    const web=createWebSourceFetcher({place,now:()=>clock,sleep:async ms=>{clock+=ms;},fetchImpl:async()=>{
+      if(++calls===1)throw new TypeError('connection refused');
+      return answer(200,bytes);
+    }});
+    const read=web.get(d,new AbortController().signal);
+    if(kind==='media'){
+      await assert.rejects(read,/does not have/);
+      assert.equal(calls,1);assert.equal(clock,0);
+    }else{
+      assert.deepEqual(await read,bytes);
+      assert.equal(calls,2);assert.ok(clock>0);
+    }
+  }
+});
+
 test('browser and server agree on where a fragment lives',()=>{
   const hash='ab'.repeat(32);
   assert.equal(webSourceUrl(place,hash),`https://cdn.example.net/${webSourceKey('live',hash)}`);

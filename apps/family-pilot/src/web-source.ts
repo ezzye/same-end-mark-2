@@ -54,7 +54,7 @@ const defaultDigest=async(bytes:Uint8Array)=>hex(await crypto.subtle.digest('SHA
 
 export type WebSourceFetcher={
   /** Resolves with bytes whose SHA-256 is the descriptor's. Rejects when the store does not have it in time. */
-  get(descriptor:Pick<ObjectDescriptor,'sha256'|'lengthBytes'>,signal:AbortSignal,flowing?:()=>void):Promise<Uint8Array>;
+  get(descriptor:Pick<ObjectDescriptor,'sha256'|'lengthBytes'>&{kind?:ObjectDescriptor['kind']},signal:AbortSignal,flowing?:()=>void):Promise<Uint8Array>;
   stats():{asked:number;fetched:number;missing:number;rejected:number;bytes:number};
 };
 /**
@@ -82,7 +82,12 @@ export function createWebSourceFetcher(o:{place:WebSourcePlace;settings?:Partial
         while(!request.signal.aborted){
           let response:Response|undefined;
           try{response=await fetchImpl(url,{signal:request.signal,cache:'no-store',credentials:'omit',mode:'cors',referrerPolicy:'no-referrer',redirect:'error'});}
-          catch(error){if(request.signal.aborted)throw error;}
+          catch(error){
+            if(request.signal.aborted)throw error;
+            // A confirmed media PUT has already finished. A failed connection should free the peer immediately;
+            // a received 404 may still clear as the new object reaches this edge.
+            if(d.kind==='media')break;
+          }
           if(response?.ok){
             let body:Uint8Array;
             try{
@@ -110,7 +115,7 @@ export function createWebSourceFetcher(o:{place:WebSourcePlace;settings?:Partial
 
 export type WebSourceUploader={
   /** Hand over a fragment the host has just made. Returns at once; the upload happens in turn. */
-  offer(descriptor:Pick<ObjectDescriptor,'sha256'|'lengthBytes'|'sequence'|'kind'>,bytes:Uint8Array,again?:boolean,permitted?:()=>boolean,onUploaded?:()=>void,onSending?:()=>void):void;
+  offer(descriptor:Pick<ObjectDescriptor,'sha256'|'lengthBytes'|'sequence'|'kind'>,bytes:Uint8Array,again?:boolean,permitted?:()=>boolean,onUploaded?:()=>void,onSending?:()=>void,onFailed?:()=>void):void;
   lastUpload(sha256:string):number|undefined;
   reset():void;
   close():void;
@@ -125,7 +130,7 @@ export type WebSourceUploader={
 export function createWebSourceUploader(o:{sign:(sha256:string,bytes:number,signal:AbortSignal)=>Promise<{url:string;contentType:string;checksumSha256:string}>;
   mayUpload?:()=>boolean;settings?:Partial<WebSourceSettings>;fetchImpl?:typeof fetch;now?:()=>number}):WebSourceUploader{
   const settings={...WEB_SOURCE_DEFAULTS,...o.settings},fetchImpl=o.fetchImpl??fetch,now=o.now??(()=>performance.now());
-  type Item={sha256:string;kind:'init'|'media';bytes:Uint8Array;offeredAt:number;permitted?:()=>boolean;onUploaded?:()=>void;onSending?:()=>void};
+  type Item={sha256:string;kind:'init'|'media';bytes:Uint8Array;offeredAt:number;permitted?:()=>boolean;onUploaded?:()=>void;onSending?:()=>void;onFailed?:()=>void};
   const queue:Item[]=[],done=new Map<string,number>();
   let active:{item:Item;controller:AbortController}|undefined;
   let busy=false,closed=false,offered=0,uploaded=0,skipped=0,failed=0,sent=0,lastMs:number|null=null;
@@ -152,16 +157,16 @@ export function createWebSourceUploader(o:{sign:(sha256:string,bytes:number,sign
           uploaded++;sent+=item.bytes.length;lastMs=now()-began;done.delete(item.sha256);done.set(item.sha256,now());
           if(done.size>512)done.delete(done.keys().next().value as string);
           item.onUploaded?.();
-        }catch{if(!closed&&active?.controller===controller)failed++;}
+        }catch{if(!closed&&active?.controller===controller){failed++;item.onFailed?.();}}
         finally{clearTimeout(timer);active=undefined;}
       }
     }finally{busy=false;}
   }
   return {
-    offer(d,bytes,again=false,permitted,onUploaded,onSending){
+    offer(d,bytes,again=false,permitted,onUploaded,onSending,onFailed){
       // `again` sends a fragment the store already had, so that the store's clock for it starts afresh.
       if(closed||!(/^[0-9a-f]{64}$/).test(d.sha256)||bytes.length!==d.lengthBytes||!bytes.length||bytes.length>MAX_FRAGMENT_BYTES||(!again&&done.has(d.sha256))||active?.item.sha256===d.sha256||queue.some(item=>item.sha256===d.sha256))return;
-      offered++;const item={sha256:d.sha256,kind:d.kind,bytes,offeredAt:now(),permitted,onUploaded,onSending};
+      offered++;const item={sha256:d.sha256,kind:d.kind,bytes,offeredAt:now(),permitted,onUploaded,onSending,onFailed};
       if(d.kind==='init')queue.unshift(item);else queue.push(item);
       while(queue.length>settings.uploadQueue){
         const stale=queue.findIndex(item=>item.kind==='media');

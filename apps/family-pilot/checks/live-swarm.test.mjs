@@ -415,6 +415,29 @@ test('a confirmed helper gets 400 ms before an available host backs up the play 
   }
 });
 
+test('a late shared grant respects a busy viewer’s request limit and its choice of forwarding peer',async()=>{
+  for(const {incumbent,maxRequests,withHelper} of [
+    {incumbent:'host',maxRequests:2,withHelper:true},
+    {incumbent:'host',maxRequests:1,withHelper:false},
+    {incumbent:'relay',maxRequests:2,withHelper:false},
+  ]){
+    let confirmed=false;
+    const w=world({[incumbent]:{queued:true,ms:()=>200},helper:{ms:()=>20}},{maxRequests},{
+      holders:()=>confirmed?[incumbent,'helper']:[incumbent],
+      urgent:()=>false,granted:()=>confirmed,fallback:id=>id==='helper',
+      preferred:(id,fragment,over)=>confirmed&&id==='helper'&&(over===undefined||over==='host'),
+    });
+    try{
+      w.want(1);await w.run(10);
+      confirmed=true;w.swarm.wake();await w.run(30);
+      assert.deepEqual(asked(w),withHelper?['host:1','helper:1']:[incumbent+':1']);
+      await w.run();
+      assert.equal(w.got.length,1);
+      assert.equal(w.got[0].peer,withHelper?'helper':incumbent);
+    }finally{w.swarm.close();}
+  }
+});
+
 test('a hanging helper can reclaim a queued host slot and preserves an already flowing host transfer',async()=>{
   for(const queued of [true,false]){
     const w=world({helper:{ms:()=>Infinity,has:seq=>seq===1},host:{ms:seq=>seq===2?800:80,queued}},

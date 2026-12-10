@@ -1,4 +1,5 @@
 import { freshInvitation } from './fresh-invitation-browser.mjs';
+import { observeFragmentGets } from './stream-lab-http-fanout.mjs';
 // A bench for the room's live picture (ADR-126). It runs the built app in real Chrome pages on this computer: one
 // sharer with a generated moving tab, and viewers who join by invitation. Each page's upload can be capped, and
 // cut for a while, by slowing what its data channels send. Once a second it records what every viewer's player is
@@ -341,7 +342,13 @@ if (webSourceOn) {
   const origin = `http://127.0.0.1:${webStore.server.address().port}`;
   webStore.settings = { pullBase: origin, uploadOrigin: origin, prefix: 'live', lifetimeSeconds: 180, maxBytes: 4 * 1024 * 1024, sign: (sha256) => `${origin}/live/${sha256}.m4s` };
 }
-const server = createControlServer({ testMode: true, maxPeers: viewerCount + 2, iceServers: [], webSource: provider ?? webStore?.settings ?? null });
+const labSource = provider ?? webStore?.settings ?? null;
+const fragmentGets = labSource && observeFragmentGets({
+  pullBase: labSource.pullBase, uploadOrigin: labSource.uploadOrigin, prefix: labSource.prefix,
+  bucket: realWebSource ? process.env.WEB_SOURCE_BUCKET : null, viewerCount,
+});
+let pictureBeganMs, lastSampleMs;
+const server = createControlServer({ testMode: true, maxPeers: viewerCount + 2, iceServers: [], webSource: labSource });
 await new Promise((ok, no) => {
   server.server.once('error', no);
   server.server.listen(0, '127.0.0.1', ok);
@@ -489,6 +496,7 @@ async function open(id, kbit) {
       };
     });
   const page = await context.newPage();
+  fragmentGets?.attach(page, id);
   if (realWebSource) {
     const traffic = { get: {}, put: {} };
     (result.providerHttp ??= {})[id] = traffic;
@@ -695,6 +703,7 @@ try {
     timeout: 90000,
   });
   const began = Date.now();
+  pictureBeganMs = began;
   result.pictureBeganAfterJoinMs = Object.fromEntries(
     Object.entries(joinedAt).map(([id, at]) => [id, began - at]),
   );
@@ -750,6 +759,7 @@ try {
         }
       }),
     );
+    lastSampleMs = Date.now();
     await wait(Math.max(0, tick - Date.now()));
   }
   result.resource = resource;
@@ -994,6 +1004,7 @@ result.sharer = {
 };
 await mkdir(out, { recursive: true });
 if (webStore) result.webStore = { puts: webStore.puts, putBytes: webStore.putBytes, gets: webStore.gets, getBytes: webStore.getBytes, misses: webStore.misses, lagMs: webSourceLagMs };
+if (fragmentGets && lastSampleMs !== undefined) result.fragmentHttp = fragmentGets.summary(pictureBeganMs, lastSampleMs, result.people);
 await writeFile(path(out, `stream-lab-${name}.json`), JSON.stringify(result) + '\n');
 
 const esc = (s) =>
@@ -1032,6 +1043,7 @@ th,td{text-align:left;padding:5px 8px;border-bottom:1px solid #dde2e8;font-size:
 <p class="note">Real Chrome pages running the built app on one computer (${esc(result.browser)}). ${result.limits.map(esc).join('. ')}.</p>
 <p>${viewerCount} viewers, ${seconds} seconds. Viewer CPU slowdown ${cpuRate}×. Sharer upload ${sharerKbit ? sharerKbit + ' kbit/s' : 'not capped'}; viewer upload ${viewerKbit.some(Boolean) ? viewerKbit.join(', ') + ' kbit/s' : 'not capped'}${late ? `; ${late[1]} joined at ${late[2]} s` : ''}${cut ? `; ${cut[1]} upload cut from ${cut[2]} to ${cut[3]} s` : ''}${leave ? `; ${leave[1]} left at ${leave[2]} s` : ''}${clipsOff ? `; viewers joined with automatic posts set to ${clipsMode}` : ''}.
 Sharer made ${result.sharer.fragments} fragments and sent ${result.sharer.megabytesSent} MB in all.</p>
+${result.fragmentHttp ? `<p>Of ${result.fragmentHttp.mediaObjects} identified programme fragments, the first ${Math.min(result.fragmentHttp.mediaObjects, 10)} had the following completed HTTP 200 downloads by the final sample. ${result.fragmentHttp.firstTenMediaByDistinctViewers.map((count, viewers) => `${count} with ${viewers} distinct viewer${viewers === 1 ? '' : 's'}`).join(' · ')}. ${result.fragmentHttp.unclassifiedObjects ? `${result.fragmentHttp.unclassifiedObjects} uploads had an unknown fragment type.` : ''} ${result.fragmentHttp.omittedCompletions ? 'The observation limit was reached.' : ''}</p>` : ''}
 ${result.failure ? `<p><b>The run did not finish:</b> ${esc(result.failure)}</p>` : ''}
 <table><tr><th>Viewer</th><th>Seconds to picture</th><th>Stalls</th><th>Seconds stalled</th><th>Highest rung</th><th>From the sharer</th><th>Received</th><th>Told picture is slow</th></tr>
 ${Object.entries(summary)
@@ -1049,7 +1061,11 @@ ${Object.entries(result.people)
 ${result.errors.length ? `<h2>Page errors</h2><pre>${esc(result.errors.join('\n'))}</pre>` : ''}</html>`;
 await writeFile(path(out, `stream-lab-${name}.html`), html);
 console.log(
-  JSON.stringify({ name, failure: result.failure ?? null, sharer: result.sharer, summary }, null, 1),
+  JSON.stringify({ name, failure: result.failure ?? null, sharer: result.sharer, summary,
+    ...(result.fragmentHttp && { firstTenMediaByDistinctViewers: result.fragmentHttp.firstTenMediaByDistinctViewers,
+      fragmentHttpCounterComparison: result.fragmentHttp.counterComparison,
+      unclassifiedFragmentObjects: result.fragmentHttp.unclassifiedObjects,
+      omittedFragmentHttpCompletions: result.fragmentHttp.omittedCompletions }) }, null, 1),
 );
 
 // Browser and HTTP server have exited. Do not keep Playwright's client transport alive.

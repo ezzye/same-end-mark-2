@@ -18,6 +18,16 @@ export function createWebDemandSource(o:HostOptions){
   const requests=new Map<string,{d:ObjectDescriptor;at:number;ahead:boolean}>(),attempts=new Map<string,number>();
   const lastHint=new Map<string,number>();
   const leaves=new Map<string,number>(),announcedGroup=new Set<string>();
+  // The uploader sends one object at a time. A new group member can join that same in-flight copy.
+  const holdMs=Math.min(2*o.fragmentMs,WEB_PUT_TIMEOUT_MS);
+  let inFlight:{d:ObjectDescriptor;until:number;notified:Set<string>}|undefined;
+  function notifySending(id:string){
+    if(!inFlight||inFlight.notified.has(id)||!announcedGroup.has(id))return;
+    const {d,until,notified}=inFlight,remainingMs=Math.ceil(until-o.now());
+    if(remainingMs<=0||!o.current(d))return;
+    if(o.send(id,{capability:WEB_SENDING,epochId:o.epoch(),sequence:d.sequence,infoHash:d.infoHash,shared:true,remainingMs}))
+      notified.add(id);
+  }
   function activeLeaf(id:string){
     return o.member(id)&&o.receiveOnly(id)&&o.now()-(leaves.get(id)??-Infinity)<=30_000;
   }
@@ -31,12 +41,15 @@ export function createWebDemandSource(o:HostOptions){
     for(const id of new Set([...group,...announcedGroup])){
       const enabled=group.has(id);
       if(!enabled&&requests.get(id)?.ahead)requests.delete(id);
-      if(enabled===announcedGroup.has(id))continue;
-      if(o.member(id)&&!o.send(id,{capability:WEB_GROUP,epochId:o.epoch(),sequence:0,infoHash:init.infoHash,enabled}))continue;
-      if(enabled)announcedGroup.add(id);else announcedGroup.delete(id);
+      if(enabled!==announcedGroup.has(id)){
+        if(o.member(id)&&!o.send(id,{capability:WEB_GROUP,epochId:o.epoch(),sequence:0,infoHash:init.infoHash,enabled}))continue;
+        if(enabled)announcedGroup.add(id);else{announcedGroup.delete(id);inFlight?.notified.delete(id);}
+      }
+      if(enabled)notifySending(id);
     }
   }
   function finished(d:ObjectDescriptor){
+    if(inFlight?.d===d)inFlight=undefined;
     updateGroup();
     if(o.current(d)){
       // A completed PUT can still serve another admitted leaf after its first requester found a peer copy.
@@ -61,12 +74,16 @@ export function createWebDemandSource(o:HostOptions){
     return interested.length>=2||interested.length===1&&!o.short()&&!(interested[0][1].ahead&&o.opening());
   }
   function sending(d:ObjectDescriptor){
-    // Sent after signing, when these viewers' common copy is starting its actual PUT. Only ready permits a GET.
-    const interested=currentRequests(d);
-    if(interested.length<2)return;
-    for(const [peer,request] of interested)if(request.ahead){
-      o.send(peer,{capability:WEB_SENDING,epochId:o.epoch(),sequence:d.sequence,infoHash:d.infoHash});
-    }
+    // Two independent requests paid for this PUT. Every live leaf may save its next direct host copy.
+    if(currentRequests(d).length<2)return;
+    inFlight={d,until:o.now()+holdMs,notified:new Set()};
+    updateGroup();
+  }
+  function failed(d:ObjectDescriptor){
+    if(inFlight?.d!==d)return;
+    const {notified}=inFlight;inFlight=undefined;
+    if(o.current(d))for(const peer of notified)if(o.member(peer)&&announcedGroup.has(peer))
+      o.send(peer,{capability:WEB_CANCEL,epochId:o.epoch(),sequence:d.sequence,infoHash:d.infoHash,shared:true});
   }
   function pump(){
     updateGroup();const now=o.now();
@@ -82,7 +99,7 @@ export function createWebDemandSource(o:HostOptions){
       const bytes=o.read(d);
       if(!bytes){requests.delete(peer);continue;}
       nextPut=now+o.fragmentMs;attempts.set(d.sha256,now);
-      o.upload.offer(d,bytes,true,()=>wanted(d),()=>finished(d),()=>sending(d));
+      o.upload.offer(d,bytes,true,()=>wanted(d),()=>finished(d),()=>sending(d),()=>failed(d));
     }
   }
   return {
@@ -100,8 +117,8 @@ export function createWebDemandSource(o:HostOptions){
       lastHint.set(peer,now);requests.set(peer,{d,at:now,ahead:ahead??announcedGroup.has(peer)});pump();
     },
     cancel(peer:string,hash:string){if(requests.get(peer)?.d.infoHash===hash)requests.delete(peer);},
-    forget(peer:string){requests.delete(peer);lastHint.delete(peer);leaves.delete(peer);announcedGroup.delete(peer);updateGroup();},
+    forget(peer:string){requests.delete(peer);lastHint.delete(peer);leaves.delete(peer);announcedGroup.delete(peer);inFlight?.notified.delete(peer);updateGroup();},
     pump,
-    reset(){requests.clear();attempts.clear();lastHint.clear();leaves.clear();announcedGroup.clear();nextPut=-Infinity;},
+    reset(){requests.clear();attempts.clear();lastHint.clear();leaves.clear();announcedGroup.clear();inFlight=undefined;nextPut=-Infinity;},
   };
 }
