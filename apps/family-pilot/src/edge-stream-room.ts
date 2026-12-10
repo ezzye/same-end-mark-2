@@ -536,48 +536,52 @@ export function createEdgeStreamRoom(o:Options){
     return offered.length===1&&o.isHost(offered[0])&&o.hasMember?.(offered[0])!==false&&
       o.onlyOriginalSupplier?.(offered[0])===true;
   }
-  /** Prefer the verified opening gap when the sole source can finish it, or elect a connected relay to spread it. */
-  function openingCursor(sequence:number){
-    if(o.privateKey||everPresented)return;
-    // Verification frees the host slot before MSE finishes appending. A verified
-    // prefix already waiting for append doesn't need another network request.
-    if(sequence!==next){
-      if(sequence<next||o.webSource||!ready.has(next)||o.forward())return;
-      let missing=next;
-      while(missing<sequence&&ready.has(missing))missing++;
-      if(missing!==sequence)return;
-    }
+  // A peer-only room uses the released opening decision throughout its lifetime.
+  const openingCursor=o.webSource?.fetch?webOpeningCursor:peerOpeningCursor;
+  function webOpeningCursor(sequence:number){
+    if(!webReady&&canPromptSoleHost(sequence))return 'prompt' as const;
+    return peerOpeningCursor(sequence);
+  }
+  function canPromptSoleHost(sequence:number){
+    if(sequence<next||o.privateKey||everPresented||!sink||!fresh()||!initAppended||failedDecoder||replacement||
+       network.state()!=='normal'||ready.has(sequence)||o.forward())return false;
     const latest=head?.objects.at(-1)?.sequence??0;
-    const helperUnavailable=!!o.webSource?.fetch&&!webReady;
-    if(!sink||!fresh()||!initAppended||failedDecoder||replacement||
-       network.state()!=='normal'||ready.has(sequence)||latest<sequence||(latest===sequence&&!helperUnavailable))return;
+    if(sequence>latest)return false;
+    const state=sink.snapshot();
+    if(state.startupReason||state.playing||state.presentedPlayback||state.stalled||state.pausedByUser||state.away||
+       state.breakSoundChosen||(state.breakMode&&state.breakMode!=='picture')||o.firstCopyVisible?.()===false)return false;
+    const target=config.delayLadderSeconds[device.startRung-1]*config.ready.bufferFraction;
+    const part=media.get(sequence);
+    if(state.bufferTargetSeconds!==target||!part||known.get(part.infoHash)!==part)return false;
+    const allowance=Math.min(0.05,target*0.01);
+    if(state.state==='slow'){
+      // After an observed helper failure, reserve the sole host for the first missing
+      // fragment. Verified fragments still awaiting MSE append already have their bytes.
+      if(webCheckAt===-Infinity||latest===sequence||state.bufferedSeconds+allowance<target)return false;
+      for(let seq=next;seq<sequence;seq++)if(!ready.has(seq))return false;
+      return onlyHostOffers(sequence);
+    }
+    // When the helper cannot yet supply the final piece needed for first play, the
+    // signed prefix and native buffer can identify it even at the live edge.
+    if(sequence!==next||state.state!=='filling')return false;
+    const remaining=target-state.bufferedSeconds,span=state.openingSignedSpan;
+    return remaining>0.05&&remaining<=target/2+0.05&&remaining<=part.durationMs/1000+2*allowance&&
+      !!span&&span.sequence===sequence-1&&Math.abs(span.endMs-part.mediaStartMs)<=1&&
+      (span.endMs-span.startMs)/1000<target&&(part.mediaStartMs+part.durationMs-span.startMs)/1000+allowance>=target&&
+      onlyHostOffers(sequence);
+  }
+  /** During a nearly complete opening, one connected relay can fill an advertised gap promptly. */
+  function peerOpeningCursor(sequence:number){
+    if(sequence!==next||o.privateKey||!sink||!fresh()||!initAppended||failedDecoder||everPresented||replacement||
+       network.state()!=='normal'||ready.has(sequence)||
+       (head?.objects.at(-1)?.sequence??0)<=sequence)return;
     const state=sink.snapshot(),part=media.get(sequence);
     if(!part||known.get(part.infoHash)!==part||state.startupReason||state.playing||state.presentedPlayback||state.stalled||
-       state.pausedByUser||state.away||state.breakSoundChosen||state.breakMode==='words'||
+       state.state!=='filling'||state.pausedByUser||state.away||state.breakSoundChosen||state.breakMode==='words'||
        o.firstCopyVisible?.()===false)return;
     const target=config.delayLadderSeconds[device.startRung-1]*config.ready.bufferFraction;
-    if(state.bufferTargetSeconds!==target)return;
-    if(state.state==='slow'){
-      // Full nominal buffer, still waiting for a sustainable start. Only contiguous
-      // programme can grow that reserve. There is no benefit to spreading lookahead
-      // when every viewer is receive-only and the host is the only source.
-      if(!o.webSource&&!o.forward()&&(!state.breakMode||state.breakMode==='picture')&&
-         state.bufferedSeconds+Math.min(0.05,target*0.01)>=target&&onlyHostOffers(sequence))return 'prompt' as const;
-      return;
-    }
-    if(state.state!=='filling'||sequence!==next)return;
     const remaining=target-state.bufferedSeconds;
-    if(remaining<=0.05||remaining>target/2+0.05)return;
-    // During a helper outage with no possible relay, a later object taking the host slot postpones first play.
-    if(helperUnavailable&&!o.forward()&&(!state.breakMode||state.breakMode==='picture')){
-      // Match the signed prefix and native buffer. The player's opening alignment is bounded by two sample allowances.
-      const span=state.openingSignedSpan,allowance=Math.min(0.05,target*0.01);
-      if(span&&span.sequence===sequence-1&&Math.abs(span.endMs-part.mediaStartMs)<=1&&
-         (span.endMs-span.startMs)/1000<target&&
-         (part.mediaStartMs+part.durationMs-span.startMs)/1000+allowance>=target&&
-         remaining<=part.durationMs/1000+2*allowance&&onlyHostOffers(sequence))return 'prompt' as const;
-    }
-    if(latest===sequence)return;
+    if(state.bufferTargetSeconds!==target||remaining<=0.05||remaining>target/2+0.05)return;
     // One signed successor is enough when this is the last piece needed.
     // Earlier in the opening, wait for a persistent gap or more lookahead.
     if(remaining>config.fragmentSeconds+0.05&&!ready.has(sequence+1)&&!ready.has(sequence+2)&&

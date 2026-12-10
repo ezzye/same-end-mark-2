@@ -118,13 +118,14 @@ async function gapFixture(f,mediaSize,initialSequence=1,viewerOptions){
 
 // With salt 14, #13 has an immediate ordinary turn while #11 and #12 wait >2 s.
 // The held Mac run verified #13 before #11/#12 and waited at a full, slow opening.
-for(const flowing of [false,true])test(`slow host-only opening fetches the missing prefix with a ${flowing?'flowing':'queued'} later transfer`,async t=>{
+for(const flowing of [false,true])test(`slow host-only opening after a refused helper fetches the missing prefix with a ${flowing?'flowing':'queued'} later transfer`,async t=>{
  t.mock.method(Math,'random',()=>14/0x100000000);
  const f=await fixture({firstCopy:false}),later=Promise.withResolvers(),appendEleven=Promise.withResolvers();
  try{
-  let sole=true;
+  let sole=true,refused=0;
   const {host,viewer,head,announce,media}=await gapFixture(f,undefined,10,{
    forward:false,onlyOriginalSupplier:id=>sole&&id==='host',
+   webSource:{lifetimeSeconds:180,fetch:{async get(d){assert.equal(d.kind,'init');refused++;throw new TypeError('connection refused')},stats:()=>({})}},
   });
   const native=viewer.sink.snapshot;
   Object.assign(viewer.state,{readiness:'slow',buffered:20.014148});
@@ -149,6 +150,8 @@ for(const flowing of [false,true])test(`slow host-only opening fetches the missi
   viewer.state.now+=50;
   announce(parts[2]);await until(()=>reads.length===1);
   assert.equal(reads[0].seq,13);
+  await until(()=>{viewer.room.tick();return refused>0;});
+  await new Promise(resolve=>setImmediate(resolve));
   sole=false;announce(parts[0]);announce(parts[1]);announce(parts[3]);
   await until(()=>viewer.room.snapshot().receiveProgress.nextHolders===1);
   const cursor=()=>viewer.room.snapshot().receiveProgress.openingCursor;
@@ -172,20 +175,50 @@ for(const flowing of [false,true])test(`slow host-only opening fetches the missi
  }finally{later.resolve();appendEleven.resolve();f.close();}
 });
 
-test('a configured helper keeps its own scheduling when the opening has a full but slow buffer',async()=>{
- const f=await fixture({firstCopy:false});
- try{
-  const {host,viewer,media,head,announce}=await gapFixture(f,undefined,10,{forward:false,onlyOriginalSupplier:()=>true,
-   webSource:{fetch:{get:async()=>{throw Error('connection refused');},stats:()=>({})},lifetimeSeconds:180}});
-  const snapshot=viewer.sink.snapshot;
-  viewer.sink.snapshot=()=>({...snapshot(),state:'slow',bufferedSeconds:20.014148,bufferTargetSeconds:20});
-  const gap=await host.engine.put(media(11)),later=await host.engine.put(media(12));
-  f.config.swarm.askSharerAfterMs=3000;viewer.state.now=28_820;
-  await head([gap,later]);await until(()=>viewer.room.snapshot().mediaSequence===12);
-  announce(gap);await until(()=>viewer.room.snapshot().receiveProgress.nextHolders===1);
-  assert.equal(viewer.room.snapshot().receiveProgress.openingCursor,null);
- }finally{f.close();}
-});
+for(const helper of ['off','healthy','awaiting first read']){
+ test(`a slow host-only opening retains ordinary peer scheduling with helper ${helper}`,async t=>{
+  t.mock.method(Math,'random',()=>14/0x100000000);
+  const f=await fixture({firstCopy:false});
+  const probe=Promise.withResolvers(),appendEleven=Promise.withResolvers();
+  let probes=0,appending=false,sole=false;
+  const reads=[];
+  try{
+   const {host,viewer,media,head,announce}=await gapFixture(f,undefined,10,{
+    forward:false,onlyOriginalSupplier:id=>sole&&id==='host',
+    webSource:helper==='off'?undefined:{lifetimeSeconds:180,fetch:{async get(d){
+     assert.equal(d.kind,'init');probes++;
+     if(helper==='awaiting first read')await probe.promise;
+     return f.nodes.get('host').engine.readCached(d);
+    },stats:()=>({})}},
+   });
+   const snapshot=viewer.sink.snapshot,append=viewer.sink.append,fetch=viewer.engine.fetch;
+   viewer.sink.snapshot=()=>({...snapshot(),state:'slow',bufferedSeconds:20.014148,bufferTargetSeconds:20});
+   viewer.sink.append=async(d,...rest)=>{
+    if(d.sequence===11){appending=true;await appendEleven.promise;}
+    return append(d,...rest);
+   };
+   viewer.engine.fetch=(d,...rest)=>{reads.push(d.sequence);return fetch(d,...rest);};
+   const gap=await host.engine.put(media(11)),following=await host.engine.put(media(12)),later=await host.engine.put(media(13));
+   f.config.swarm.askSharerAfterMs=3000;viewer.state.now=28_820;
+   await head([gap,following,later]);
+   await until(()=>viewer.room.snapshot().mediaSequence===13);
+   if(helper!=='off'){
+    await until(()=>{viewer.room.tick();return probes>0;});
+    await new Promise(resolve=>setImmediate(resolve));
+   }
+   announce(gap);await until(()=>viewer.room.snapshot().receiveProgress.nextHolders===1);
+   sole=true;viewer.room.tick();await new Promise(resolve=>setImmediate(resolve));
+   assert.equal(viewer.room.snapshot().receiveProgress.openingCursor,null);
+   assert.deepEqual(reads,[],'the missing fragment waits its ordinary peer turn');
+   f.config.swarm.askSharerAfterMs=0;announce(gap);
+   await until(()=>appending);
+   f.config.swarm.askSharerAfterMs=3000;announce(following);
+   await new Promise(resolve=>setImmediate(resolve));
+   viewer.room.tick();await new Promise(resolve=>setImmediate(resolve));
+   assert.deepEqual(reads,[11],'a verified fragment awaiting append does not promote its successor');
+  }finally{probe.resolve();appendEleven.resolve();f.close();}
+ });
+}
 
 // The retained Mac trace reached 17.930792s after #9, with signed coverage to 18.003s.
 // Use a real signed room and the production 3s stagger. Salt 52 gives #11 a 374ms

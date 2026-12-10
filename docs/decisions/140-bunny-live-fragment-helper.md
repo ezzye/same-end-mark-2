@@ -102,9 +102,11 @@ The lab also gave the first channel in its bandwidth queue repeated opportunitie
 
 ## Peer-only startup with a slow delivery rate
 
-A viewer can fill its initial buffer and still be waiting for first play because its measured delivery rate is low. Later fragments can arrive before the next fragment that would extend the playable buffer. With Bunny switched off, a receive-only viewer gives that missing fragment the next host request when the host advertises it and the room roster confirms that nobody else can supply it. A transfer already delivering bytes can finish. The player still decides when it has enough playable media to start.
+A viewer can fill its initial buffer and still wait for first play when its measured delivery rate is low. In revision `ecec999e`, a receive-only viewer could give the sole host an urgent request for the first missing fragment even in rooms with no helper configured. That changed ordinary peer scheduling in the same rooms used for the release comparison.
 
-Native qualification covers this case alongside the host-upload interruption. In the interruption scenario, the released player also exceeded the freeze limits when compared with itself. Keep the original comparisons and repeat the same acceptance checks on any revised player.
+Rooms without a configured helper now take the released player's opening-fragment decision directly. A viewer with a configured helper can still prioritise its final playable fragment during discovery. Once it has observed a cache failure, a receive-only viewer waiting with a full buffer can ask for its first missing fragment when the room confirms that the host is the sole supplier. Any fragments already verified and waiting for the decoder are skipped.
+
+The helper-off startup and host-interruption results on the previous revision remain on hold. The interruption involved forwarding viewers, so the receive-only change cannot establish the cause of its late picture-quality recovery. The revised player requires fresh paired Mac qualification under the existing criteria.
 
 ## Operations
 
