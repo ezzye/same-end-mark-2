@@ -122,7 +122,7 @@ test('before anything is declared, a line that is only a fixture names the match
   });
   assert.deepEqual(interpret('Aston Villa v PSG.').reference.teams, ['Aston Villa', 'PSG']);
   assert.equal(interpret('Champions League: Aston Villa vs Paris Saint-Germain').reference.competition, 'Champions League');
-  assert.equal(interpret('Spain v England in the Nations League').query, 'Spain v England Nations League');
+  assert.equal(interpret('Spain v England in the UEFA Nations League').query, 'Spain v England UEFA Nations League');
   validateProgrammeReference(interpret('AVFC vsPSG').reference);
 });
 
@@ -144,7 +144,7 @@ test('a conversational heading or personal comparison is not part of a team name
     'Champions League: Preview: Villa v PSG', 'Villa v PSG: Predictions', 'I v You', 'I Prefer Villa v PSG',
   ]) assert.equal(interpret(line), null, line);
   assert.equal(interpret('Champions League, Aston Villa v PSG').reference.competition, 'Champions League');
-  assert.equal(interpret('Spain v England, Nations League').reference.competition, 'Nations League');
+  assert.equal(interpret('Spain v England, UEFA Nations League').reference.competition, 'UEFA Nations League');
   assert.equal(interpret('Drama: Kramer v Kramer').profile, 'drama');
   assert.equal(interpret('Film: Batman v Superman').reference.title, 'Batman v Superman');
 });
@@ -153,6 +153,19 @@ test('a separator joined to the next team needs a capital, even after an explici
   for (const line of ['Aston Villa vsde Paris', 'Football: Villa vspsg']) {
     assert.equal(interpret(line), null, line);
   }
-  assert.deepEqual(interpret('AVFC VSÉtoile').reference.teams, ['AVFC', 'Étoile']);
+  assert.deepEqual(interpret('Football: AVFC VSÉtoile').reference.teams, ['AVFC', 'Étoile']);
   assert.deepEqual(interpret('Football: villa versus psg').reference.teams, ['villa', 'psg']);
+});
+
+test('bare chat needs football evidence for multi-sport names and competitions', () => {
+  for (const line of ['Sinner v Alcaraz', 'Harlequins v Saracens', 'Boston Celtics vs Miami Heat',
+    'Ford v Ferrari', 'Real Madrid v Barcelona', 'AVFC v Boston Celtics', 'Rugby World Cup: England v Wales',
+    'Basketball Champions League: Rangers v Union', 'ICC Champions Trophy: India v Australia',
+    'Spain v England, Nations League']) {
+    assert.equal(interpret(line), null, line);
+  }
+  for (const line of ['Arsenal vs Real Madrid', 'Chelsea vs Liverpool', 'Chelsea Women v Arsenal Women',
+    'UEFA Women’s Champions League: Wolfsburg v Lyon', 'FIFA Women’s World Cup: Japan v Sweden']) {
+    assert.equal(interpret(line)?.profile, 'football', line);
+  }
 });

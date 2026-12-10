@@ -114,3 +114,62 @@ test('switching capture clears inferred football and preserves the host declarat
   c.resetSpeech();
   assert.equal(c.profile(), 'drama');
 });
+
+test('bare names stay provisional until live commentary or a football competition supports them', () => {
+  for (const host of [['Union v Rangers','UEFA Champions League'],['UEFA Champions League','Union v Rangers']]){
+    const {controller:c}=harness();
+    c.observe(host[0]);assert.equal(c.profile(),'general');assert.equal(c.active(),null);
+    c.observe(host[1]);assert.equal(c.active().title,'Union v Rangers');
+    assert.equal(c.active().competition,'UEFA Champions League');
+  }
+  const {controller:c, changes}=harness();
+  c.observe('Union v Rangers');
+  c.observe('The Champions League');assert.equal(c.profile(),'general');
+  commentary.forEach((line,i)=>c.hear(line,i*10000));
+  assert.equal(c.active().title,'Union v Rangers');assert.deepEqual(changes,[]);
+  c.resetSpeech();assert.equal(c.profile(),'general');assert.equal(c.active(),null);
+});
+
+test('an explicitly football room can corroborate its own host fixture; stale evidence and another sport cannot', () => {
+  const {controller:c,state}=harness();state.scope.roomTitle='European Football Night Watch along';
+  assert.equal(c.profile(),'general');
+  c.observe('Rugby World Cup: England v Wales');assert.equal(c.profile(),'general');
+  c.observe('Arsenal vs Real Madrid');assert.equal(c.active().title,'Arsenal v Real Madrid');
+  const other=harness();
+  other.state.scope.roomTitle='American Football Night';other.controller.observe('Union v Rangers');
+  assert.equal(other.controller.profile(),'general');
+  other.controller.resetSpeech();other.controller.observe('UEFA Champions League');
+  assert.equal(other.controller.profile(),'general');
+  other.controller.observe('Drama: Ford v Ferrari');assert.equal(other.controller.profile(),'drama');
+});
+
+test('a hockey penalty corner and a character recalling a former match do not establish live football', () => {
+  for(const lines of [
+    ['The goalkeeper saves that shot at the near post.', 'The midfielder passes it round the defending player. Here comes a penalty corner.', 'The defender clears it off the line. That was a certain goal.'],
+    ['I used to be a goalkeeper before the accident. Miss that clean sheet.', 'We used to score from a free kick, you know. Send the striker on.', 'Remember the corner? My header hit the crossbar. That was my last match.']
+  ]){
+    const c=createFootballSpeech();feed(c,lines);assert.equal(c.concluded(),false);
+  }
+});
+
+test('a conflicting room title blocks automatic football but its host can still declare a change', () => {
+  for(const [title,line] of [['European handball night','PSG v Real Madrid'],['Football documentary','Arsenal v Chelsea']]){
+    const {controller:c,state}=harness();state.scope.roomTitle=title;
+    c.observe(line);c.observe('UEFA Champions League');
+    commentary.forEach((words,i)=>c.hear(words,i*10000));
+    assert.equal(c.profile(),'general');assert.equal(c.active(),null);
+    c.observe('Football: Arsenal v Chelsea');assert.equal(c.profile(),'football');
+  }
+  const {controller:c,state}=harness();
+  commentary.forEach((words,i)=>c.hear(words,i*10000));assert.equal(c.profile(),'football');
+  state.scope.roomTitle='Friday film night';assert.equal(c.profile(),'general');
+});
+
+test('tentative host names and unattended competitions expire after five minutes', t => {
+  t.mock.timers.enable({apis:['Date'],now:Date.now()});
+  for(const [first,second] of [['Union v Rangers','UEFA Champions League'],['UEFA Champions League','Union v Rangers']]){
+    const {controller:c}=harness();c.observe(first);
+    t.mock.timers.tick(5*60_000+1);c.observe(second);
+    assert.equal(c.active(),null);assert.equal(c.profile(),'general');
+  }
+});

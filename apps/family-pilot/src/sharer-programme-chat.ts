@@ -90,6 +90,29 @@ function ambiguousTitle(name: string): boolean {
 const key = (value: string) => value.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase()
   .replace(/\b(?:vs|versus|against)\b/g, 'v').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 
+// A bare "X v Y" can also name a film, tennis match, rugby fixture or a comparison.
+const familiarClubs = new Set(['arsenal','real madrid','chelsea','liverpool','aston villa','avfc','psg',
+  'paris saint germain','manchester city','manchester united','tottenham hotspur','spurs']);
+const qualifiedCompetition = /^(?:uefa (?:(?:women['’]s|youth) )?(?:champions league|europa league|conference league|nations league|euros?(?:pean championship)?)|fifa (?:women['’]s )?(?:world cup|club world cup)|(?:women['’]s )?fa cup|fa women['’]s cup|copa (?:américa|america|libertadores))(?: (?:\d{4}|final|semi[- ]final))?$/i;
+const sharedCompetition = /^(?:(?:women['’]s )?(?:champions league|nations league|super league|euros?)|wsl|premier league|bundesliga|la liga)(?: (?:\d{4}|final|semi[- ]final))?$/i;
+const differentSport = /\b(?:rugby|cricket|basketball|hockey|netball|volleyball|tennis|baseball|handball|fiba|cev|nfl|american football|australian (?:rules|football)|gaelic football|icc)\b/i;
+export function roomFootballHint(name:string):'football'|'other'|'unknown' {
+  if (differentSport.test(name) || /\b(?:films?|cinema|movies?|documentar(?:y|ies)|drama|podcast|gaming)\b/i.test(name)) return 'other';
+  return /\b(?:football|soccer)\b/i.test(name) ? 'football' : 'unknown';
+}
+export function footballCompetitionInChat(line:string, footballContext=false):string|null {
+  const name=line.trim().replace(/^the\s+/i,'').replace(/[.!]$/,'');
+  return qualifiedCompetition.test(name) || (footballContext && sharedCompetition.test(name)) ? name : null;
+}
+const clubName = (team:string) => key(team).replace(/(?: (?:fc|wfc|women|ladies))+$/,'').trim();
+function clearFootballFixture(match:SharerProgrammeDeclaration,footballRoom:boolean) {
+  const teams=match.reference.teams.map(clubName);
+  const known=teams.every(team=>familiarClubs.has(team));
+  const competition=match.reference.competition;
+  if (competition) return !!footballCompetitionInChat(competition,footballRoom||known);
+  return known || footballRoom;
+}
+
 function participantPair(subject: string, named: boolean): string[] | null {
   const match = pairing(subject);
   if (!match) return null;
@@ -130,6 +153,7 @@ function fixture(body: string, competition: string | undefined, footballNamed: b
 export function interpretSharerProgrammeChat(
   text: string,
   current?: SharerProgrammeContext | null,
+  hints?: {roomHint:ReturnType<typeof roomFootballHint>; onUnconfirmed:(context:SharerProgrammeDeclaration)=>void},
 ): SharerProgrammeDeclaration | null {
   if (!text || text.length > 500 || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}@?#;]/u.test(text)) return null;
   const line = text.trim().replace(/\s+/g, ' ');
@@ -142,7 +166,7 @@ export function interpretSharerProgrammeChat(
   if (!assertion && (!change || !current) && !namedHeader) {
     // Before anything is declared, a line that is only a fixture ("Aston Villa v PSG") names the match.
     // Once a programme is known the same words are ordinary chat, and a change needs "Correction:".
-    if (current || change) return null;
+    if (current || change || hints?.roomHint==='other') return null;
     const plain = line.replace(/[.!]$/, '').trim();
     const prefix = competitionBefore.exec(plain);
     const competition = prefix && validCompetition(prefix[1]) ? prefix[1] : undefined;
@@ -150,8 +174,13 @@ export function interpretSharerProgrammeChat(
     // Only a recognised competition can introduce a fixture. A chat heading is not a team name.
     if (subject.includes(':') || /^(?:I|we|you|they)\b/i.test(subject)) return null;
     const match = fixture(subject, competition, false);
-    if (match?.reference.teams.some(team => team.includes(','))) return null;
-    return match;
+    if (!match || match.reference.teams.some(team => team.includes(','))) return null;
+    if (clearFootballFixture(match,hints?.roomHint==='football')) return match;
+    // A competition explicitly naming another sport cannot corroborate football later.
+    if (!match.reference.competition || !differentSport.test(match.reference.competition)) {
+      hints?.onUnconfirmed(match);
+    }
+    return null;
   }
   body = body.replace(/[.!]$/, '').trim();
   const insideCorrection = /^actually\s+/i.exec(body);

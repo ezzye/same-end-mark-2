@@ -23,6 +23,10 @@ const WEAK: readonly [string, RegExp][] = [
 ];
 
 // Other sports share the referee, the penalty and half-time. Their own words rule football out.
+// A penalty corner is a field-hockey restart. A single explicit hockey restart
+// outweighs shared vocabulary such as "goalkeeper", "near post" and "midfielder".
+const HOCKEY_RESTART = /\bpenalty corner\b/i;
+const PERSONAL_MEMORY = /\b(?:I|we) (?:used to|remember when)|\b(?:my last match|when I was (?:young|a kid))\b/i;
 const OTHER_SPORT = /\bscrum\b|\bline[- ]?outs?\b|\bruck\b|\bfly[- ]half\b|\bwickets?\b|\binnings\b|\bbowler\b|\btouchdown\b|\bquarterback\b|\bthree[- ]pointer\b|\brebound\b|\bbreak point\b|\bdeuce\b|\bpuck\b/i;
 
 // Fitted on 92 halves of English commentary (SoccerNet-Echoes, Premier League 2016-17): every half concluded,
@@ -37,21 +41,22 @@ export function footballSpeechTerms(text: string) {
 
 /** Concludes football once, when recent speech holds enough distinct football terms across separate pieces. */
 export function createFootballSpeech(rule = FOOTBALL_SPEECH) {
-  let heard: {at: number; strong: string[]; weak: string[]; other: boolean}[] = [], concluded = false;
+  let heard: {at: number; strong: string[]; weak: string[]; other: boolean; hockeyRestart:boolean}[] = [], concluded = false;
   return {
     /** True on the piece of speech that settles it, and never again until reset. */
     observe(text: string, atMs: number) {
       if (concluded || typeof text !== 'string' || !Number.isFinite(atMs)) return false;
       const piece = text.slice(0, 2000), terms = footballSpeechTerms(piece), other = OTHER_SPORT.test(piece);
       heard = heard.filter(piece => atMs - piece.at <= rule.windowMs && piece.at <= atMs);
-      if (!terms.strong.length && !terms.weak.length && !other) return false;
-      heard.push({at: atMs, ...terms, other});
+      const hockeyRestart=HOCKEY_RESTART.test(piece);
+      if (PERSONAL_MEMORY.test(piece) || (!terms.strong.length && !terms.weak.length && !other && !hockeyRestart)) return false;
+      heard.push({at: atMs, ...terms, other, hockeyRestart});
       if (heard.length > 48) heard.shift();
       const strong = new Set(heard.flatMap(piece => piece.strong));
       const all = new Set([...strong, ...heard.flatMap(piece => piece.weak)]);
       const football = new Set(heard.filter(piece => piece.strong.length || piece.weak.length).map(piece => piece.at)).size;
       concluded = football >= rule.pieces && strong.size >= rule.strong && all.size >= rule.terms &&
-        new Set(heard.filter(piece => piece.other).map(piece => piece.at)).size < 2;
+        !heard.some(piece=>piece.hockeyRestart) && new Set(heard.filter(piece => piece.other).map(piece => piece.at)).size < 2;
       if (concluded) heard = [];
       return concluded;
     },

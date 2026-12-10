@@ -1,4 +1,4 @@
-import {interpretSharerProgrammeChat, type SharerProgrammeDeclaration} from './sharer-programme-chat';
+import {footballCompetitionInChat, roomFootballHint, interpretSharerProgrammeChat, type SharerProgrammeDeclaration} from './sharer-programme-chat';
 import {listingDate} from '../programme-listing-lookup.mjs';
 import {programmeNamesReference,validateProgrammeReference} from '../programme-reference.mjs';
 
@@ -46,7 +46,7 @@ function candidate(value:unknown):Candidate|null {
 }
 
 
-type Scope = {roomId:string; sourceKey:string; expiresAt:number};
+type Scope = {roomId:string; sourceKey:string; expiresAt:number; roomTitle?:string};
 type Options = {
   scope:()=>Scope|null;
   lookup:(query:string,signal:AbortSignal)=>Promise<unknown>;
@@ -130,6 +130,17 @@ export function createProgrammeListingController(options:Options) {
   let names:readonly string[]=[];
   // Until the host names the programme, its own commentary can show that it is football.
   const speech=createFootballSpeech();
+  let tentative:{fixture:SharerProgrammeDeclaration;at:number}|null=null;
+  let recentCompetition:{name:string;at:number}|null=null;
+  let heardFixture:ProgrammeReference|null=null;
+  let roomHint:ReturnType<typeof roomFootballHint>='unknown';
+  function resetSpeech() {
+    speech.reset();tentative=null;recentCompetition=null;heardFixture=null;
+  }
+  function recentFixture(){
+    if(tentative && Date.now()-tentative.at>5*MINUTE)tentative=null;
+    return tentative?.fixture;
+  }
   function savedRecord(){
     try{
       const raw=options.storage?.getItem(storageSlot);
@@ -146,7 +157,7 @@ export function createProgrammeListingController(options:Options) {
     if(savedRecord()?.key?.startsWith(prefix)){
       try{options.storage?.removeItem(storageSlot)}catch{}
     }
-    if(key.startsWith(prefix)){cancel();key='';selected=null;names=[];speech.reset();}
+    if(key.startsWith(prefix)){cancel();key='';selected=null;names=[];resetSpeech();}
   }
   function cancel(){
     request?.abort();request=undefined;
@@ -155,8 +166,11 @@ export function createProgrammeListingController(options:Options) {
   function sync(){
     const scope=options.scope();
     const identity=scope&&scope.expiresAt>Date.now()?scope.roomId+':'+scope.sourceKey:'';
+    const hint=roomFootballHint(scope?.roomTitle??'');
+    if(hint==='other' && hint!==roomHint)resetSpeech();
+    roomHint=hint;
     if(identity===key)return;
-    cancel();key=identity;selected=null;names=[];speech.reset();
+    cancel();key=identity;selected=null;names=[];resetSpeech();
     const saved=savedRecord();
     if(key){
       selected=saved?.key===key?checkedSelection(saved.selection):previousSelection(options.storage,key);
@@ -200,21 +214,36 @@ export function createProgrammeListingController(options:Options) {
   }
   function observe(text:string){
     sync();if(!key)return;
-    const context=interpretSharerProgrammeChat(text,selected?.context);
+    let context=interpretSharerProgrammeChat(text,selected?.context,{roomHint,onUnconfirmed(fixture){
+      if(speech.concluded()){heardFixture=fixture.reference;options.onEnriched?.();}
+      else tentative={fixture,at:Date.now()};
+    }});
+    if(!context&&!selected&&roomHint!=='other'){
+      const competition=footballCompetitionInChat(text,roomHint==='football'||speech.concluded());
+      if(competition)recentCompetition={name:competition,at:Date.now()};
+      if(recentCompetition && Date.now()-recentCompetition.at>5*MINUTE)recentCompetition=null;
+      const fixture=recentFixture();
+      if(fixture && recentCompetition) {
+        const name=recentCompetition.name;
+        context={...fixture,reference:{...fixture.reference,competition:name},query:fixture.reference.title+' '+name};
+      }
+    }
     if(!context)return;
     if(JSON.stringify(context)===JSON.stringify(selected?.context))return;
-    cancel();selected={context,listing:null,refresh:{attempts:0,last:0}};names=[];save();
+    tentative=null;recentCompetition=null;heardFixture=null;cancel();selected={context,listing:null,refresh:{attempts:0,last:0}};names=[];save();
     options.onChange();
     if(selected)void enrich(selected);
   }
   /** Programme speech heard on the host's device. Answers true when it has just shown the programme to be football. */
   function hear(text:string,atMs:number){
     sync();
-    return !!key&&!selected&&speech.observe(text,atMs);
+    if(!key||selected||roomHint==='other'||!speech.observe(text,atMs))return false;
+    heardFixture=recentFixture()?.reference??null;tentative=null;
+    return true;
   }
   const heardFootball=()=>!selected&&speech.concluded();
   function active():ProgrammeReference|null {
-    sync();if(!selected)return null;
+    sync();if(!selected)return heardFixture;
     const {reference}=selected.context;
     if(!selected.listing)return reference;
     const {roles,url,source,...online}=selected.listing;
@@ -231,5 +260,5 @@ export function createProgrammeListingController(options:Options) {
   function editorReference():ProgrammeReference|null {
     return active()?.kind==='programme'?dramaReference():active();
   }
-  return {observe,active,forget,dramaReference,editorReference,enriched(){sync();return !!selected?.listing},profile(){sync();return selected?.context.profile??(speech.concluded()?'football':'general')},hear,heardFootball(){sync();return heardFootball()},resetSpeech:speech.reset,speechHints(){sync();return names}};
+  return {observe,active,forget,dramaReference,editorReference,enriched(){sync();return !!selected?.listing},profile(){sync();return selected?.context.profile??(speech.concluded()?'football':'general')},hear,heardFootball(){sync();return heardFootball()},resetSpeech,speechHints(){sync();return names}};
 }

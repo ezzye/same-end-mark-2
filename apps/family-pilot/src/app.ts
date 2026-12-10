@@ -3024,7 +3024,7 @@ function resetListingEditor(){
 }
 let programmeListingStorage:Storage|undefined;try{programmeListingStorage=sessionStorage}catch{}
 const programmeListing=createProgrammeListingController({
- scope:()=>role==='host'&&sourcePrivate&&joinedRoom?.roomId===roomId&&joinedRoom?.sourceKey===sourceKey&&chatRoomDeadlineMono>performance.now()?{roomId,sourceKey,expiresAt:chatRoomExpiresAt}:null,
+ scope:()=>role==='host'&&sourcePrivate&&joinedRoom?.roomId===roomId&&joinedRoom?.sourceKey===sourceKey&&chatRoomDeadlineMono>performance.now()?{roomId,sourceKey,expiresAt:chatRoomExpiresAt,roomTitle:reportRoomName}:null,
  storage:programmeListingStorage,onChange:resetListingEditor,onEnriched:renderRoomProgramme,
  lookup:async(query,signal)=>{const {response,data}=await roomRequest('/api/programme-listing',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({roomId,hostToken:token,query})},signal);if(!response.ok)throw Error('Listing search unavailable');return data;}
 });
@@ -3036,7 +3036,7 @@ function renderRoomProgramme(){
  const subject=programmeListing.active();
  // A series without an episode only lists the regular cast; the episode brings the guest characters (ADR-110).
  const episodeHint=subject?.peopleContext==='series cast'?' · Add the episode in chat, e.g. “'+subject.title+' S3 E9”, so names come out right.':'';
- const label=subject?'Watching '+[subject.title,subject.episode,subject.date?.length===4?subject.date:undefined,subject.competition].filter(Boolean).join(' · ')+episodeHint:programmeListing.heardFootball()?'Sounds like football. Say who is playing in chat, e.g. “Spain v England”, so names come out right.':'What’s on? Try “Spain v England” in chat.';
+ const label=subject?'Watching '+[subject.title,subject.episode,subject.date?.length===4?subject.date:undefined,subject.competition].filter(Boolean).join(' · ')+episodeHint:programmeListing.heardFootball()?'Sounds like football. Say who is playing in chat, e.g. “Spain v England”, so names come out right.':'What’s on? Try “We’re watching Spain v England” in chat.';
  if(field.textContent!==label)field.textContent=label;
  field.dataset.enriched=String(programmeListing.enriched());
 }
@@ -4020,13 +4020,19 @@ function retireDeniedRecovery(status:number,expectedRoom:string){
 async function withRecoverySocket(info:RoomConnectionInfo,newRole:'host'|'viewer',forwarding:boolean,viewerKey:string,
                                  replace:(prepared?:ReadyRoomSocket)=>Promise<void>){
  const previous=ws, generation=session, signal=controller.signal;
- if(!previous||!interruptedRoomSockets.has(previous)||!peersEnabled||!hasUsablePeer()||
-    info.profile!==CHAT_ROOM_PROFILE||info.roomId!==roomId||info.sourceKey!==sourceKey||!localSocialPlaybackCurrent())return replace();
+ const canKeepPeer=!!previous&&interruptedRoomSockets.has(previous)&&peersEnabled&&hasUsablePeer();
+ const savedGuest=newRole==='viewer'&&!!info.page&&!!previous;
+ if((!canKeepPeer&&!savedGuest)||!previous||info.profile!==CHAT_ROOM_PROFILE||info.roomId!==roomId||info.sourceKey!==sourceKey||!localSocialPlaybackCurrent())return replace();
  const previousEngine=activeEngine();
  const sameRoom=()=>!signal.aborted&&generation===session&&ws===previous&&role===newRole&&roomId===info.roomId&&
     sourceKey===info.sourceKey&&(newRole!=='host'||!hostLeavePending);
  let socket:WebSocket|undefined,welcome:RecoveryWelcome|undefined;
  try{
+   // Check before a replacement welcome can revoke old membership. The head
+   // request is bounded; handover itself performs no asynchronous work.
+   const continuity=newRole==='viewer'&&info.page?await keptPage?.prepareContinuity(info.page,signal):undefined;
+   if(!canKeepPeer&&!continuity)return replace();
+   if(!sameRoom())throw new DOMException('Room reconnection cancelled','AbortError');
    const ticket=config.socketAuth==='ticket'?await requestRoomTicket(info,newRole,forwarding,viewerKey,signal):undefined;
    if(!sameRoom())throw new DOMException('Room reconnection cancelled','AbortError');
    socket=new WebSocket(signalUrl(),ticket?['semk2',ticket]:undefined);
@@ -4043,6 +4049,7 @@ async function withRecoverySocket(info:RoomConnectionInfo,newRole:'host'|'viewer
     },
     (id,revision)=>{if(sameRoom()&&peers.has(id)&&revision>Math.max(membershipFloor,membershipRevisions.get(id)??0))previousEngine?.closePeer(id)});
    if(!sameRoom()||!localSocialPlaybackCurrent()||candidate.readyState!==WebSocket.OPEN)throw new DOMException('Room reconnection cancelled','AbortError');
+   continuity?.();
    // The new membership is authoritative. Retire every old lane before teardown can
    // await pending disk or player work, including peers missing from the new roster.
    interruptedRoomSockets.delete(previous);

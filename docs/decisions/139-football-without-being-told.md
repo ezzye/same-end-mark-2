@@ -16,18 +16,26 @@ What is left is the loudness cue and the Editor's own choice of a key moment, wh
 
 ## Decision
 
-1. **A line that is only a fixture names the match.** Before any programme is declared, the host's `Aston Villa v PSG`, `AVFC vs PSG` or `Champions League: Aston Villa v PSG` is a declaration. Each side must be written as a name (capitals), as before. Once a programme is known, the same words are ordinary chat and a change still needs "Correction:".
+1. **A bare fixture can name the match.** Before any programme is declared, the host's `Aston Villa v PSG`, `AVFC vs PSG` or `Champions League: Aston Villa v PSG` is a declaration. Each side must be written as a name (capitals), as before. Once a programme is known, the same words are ordinary chat and a change still needs "Correction:".
 2. **"vs" may run into the next name** when a capital follows it: `AVFC vsPSG`.
 3. **The commentary can show it is football.** While nothing is declared, the host's device counts football terms in the programme speech it already transcribes (`src/football-speech.ts`). Within five minutes: at least three separate transcription windows, at least two terms that are rare outside football (goalkeeper, offside, free kick, midfield and so on) and at least five distinct terms in all. Two windows with another sport's words (scrum, wicket, touchdown) rule it out. When it concludes, the profile becomes football through the same path as a declaration. The classifier accepts hosted transcripts timed to their audio window. Recognising the sport keeps the existing capture, the Editor history and the scoreboard evidence. The deciding words are evaluated immediately under the football profile. Clip cues keep their existing timing checks. Inferred football is reset when the capture changes. No title, team or player is invented; the header asks the host to say who is playing.
 4. **What the host declared always wins.** A declared film, drama or programme is never overridden by what is heard.
+
+## Refinement after the Arsenal room, 10 December
+
+The host wrote **Arsenal vs Real Madrid**. A four-minute control on the released application, using a different match, separated recognition from recording. With **Chelsea vs Liverpool**, neither of two sound-triggered clips included the labelled goal. With **We’re watching Chelsea v Liverpool**, the single 38-second clip showed the corner, Caicedo’s finish 16 seconds into the clip, and his celebration. These were local file-sharing rooms with on-device transcription.
+
+Bare pairings also occur in films and other sports. The first candidate treated **Ford v Ferrari**, **Sinner v Alcaraz** and **Rugby World Cup: England v Wales** as football. The revised parser accepts familiar football club pairings, a named football competition such as the UEFA Women’s Champions League, or an explicitly football room paired with its host’s fixture. A bare **Real Madrid v Barcelona** stays undecided in an unnamed room. **Champions League** and **Nations League** without a governing body each need separate football context. A room named for another sport or a film blocks automatic recognition while still accepting an explicit host declaration. The short club list includes the observed host fixtures; it is intentionally incomplete.
+
+In an unnamed room, an otherwise plausible pairing stays on the host for up to five minutes. A football-specific competition can corroborate the pairing in either order. Live commentary may corroborate the names without changing the source or resetting the recorder. Switching source clears the inferred names. A hockey penalty corner vetoes the shared football vocabulary in that window. A speaker’s explicit recollection of their own past match does not add evidence. These distinctions still depend on the words the recogniser heard.
 
 ## Measured
 
 | Material | Result |
 |---|---|
-| 92 halves of English commentary (SoccerNet-Echoes, Premier League 2016-17, Whisper large) | all concluded; half within 2 min 16 s, nine in ten within 4 min 47 s, slowest 12 min 4 s |
+| Original classifier: 92 halves of English commentary (SoccerNet-Echoes, Premier League 2016-17, Whisper large) | all concluded; half within 2 min 16 s, nine in ten within 4 min 47 s, slowest 12 min 4 s |
 | 6 halves with Russian commentary | none concluded |
-| 236 episodes of a sitcom, one line every 4 s | none concluded |
+| Original classifier: 236 episodes of a sitcom, one line every 4 s | none concluded |
 | Rugby, cricket and other sports | made-up lines only |
 
 ## Not known
