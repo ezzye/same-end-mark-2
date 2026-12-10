@@ -173,3 +173,4 @@ These decisions are proposed for Mark 2. “Accepted baseline” means the docum
 - [ADR-136: The host's desk, first step: while something is shared, each source the host's browser can share is a tile in the sharing bar, the one on air is marked, and a press on another puts it on air](136-the-hosts-desk.md)
 - [ADR-137: Guests on the host's desk: someone in the room asks once to stream their camera, tab or file; it reaches the host alone over one direct link; the host looks, puts it on air and takes it off; the host's device shares what arrives as its own](137-guests-on-the-desk.md)
 - [ADR-138: A host invites people to a planned room: each guest gets a calendar entry and a link of their own that takes their reply and lets them in once; a plan can be kept off Home for the people invited](138-invitations-to-a-planned-room.md)
+- [ADR-139: Recognise football from the host’s fixture or the programme commentary](139-football-without-being-told.md)

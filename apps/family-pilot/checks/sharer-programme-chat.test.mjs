@@ -113,3 +113,59 @@ test('mentions, predictions, quotations, uncertain and underspecified messages d
     assert.equal(interpret(line, interpret(film)), null, line);
   }
 });
+
+test('before anything is declared, a line that is only a fixture names the match', () => {
+  // The owner's own first chat line on 8 December 2026: no "watching", and no space after "vs".
+  assert.deepEqual(interpret('AVFC vsPSG'), {
+    profile: 'football', reference: { title: 'AVFC v PSG', kind: 'football', teams: ['AVFC', 'PSG'], people: [] },
+    query: 'AVFC v PSG',
+  });
+  assert.deepEqual(interpret('Aston Villa v PSG.').reference.teams, ['Aston Villa', 'PSG']);
+  assert.equal(interpret('Champions League: Aston Villa vs Paris Saint-Germain').reference.competition, 'Champions League');
+  assert.equal(interpret('Spain v England in the UEFA Nations League').query, 'Spain v England UEFA Nations League');
+  validateProgrammeReference(interpret('AVFC vsPSG').reference);
+});
+
+test('a bare fixture is ordinary chat once a programme is known, and talk about a match never declares one', () => {
+  const current = interpret('We’re watching Aston Villa v PSG');
+  assert.equal(interpret('Arsenal v Spurs', current), null);
+  assert.equal(interpret('Correction: Arsenal v Spurs', current).reference.title, 'Arsenal v Spurs');
+  for (const line of [
+    'I am looking forward to this win or lose, I just want us to play well.', 'What is football?', 'It\'s not winning.',
+    'PSG are looking good', 'But Villa are looking better!', 'Goal, the old man has done it.', '1-0',
+    'Villa vs PSG is going to be great', 'villa v psg', 'Villa v PSG again', 'Villa 1-0 v PSG', 'Villa vspsg',
+    'Kids v the dog again', 'I think Villa v PSG',
+  ]) assert.equal(interpret(line), null, line);
+});
+
+test('a conversational heading or personal comparison is not part of a team name', () => {
+  for (const line of [
+    'Prediction, Arsenal v Chelsea', 'Reminder, Aston Villa v PSG', 'Prediction: Arsenal v Chelsea', 'Reminder: Aston Villa v PSG', 'Notes, Arsenal v Chelsea',
+    'Champions League: Preview: Villa v PSG', 'Villa v PSG: Predictions', 'I v You', 'I Prefer Villa v PSG',
+  ]) assert.equal(interpret(line), null, line);
+  assert.equal(interpret('Champions League, Aston Villa v PSG').reference.competition, 'Champions League');
+  assert.equal(interpret('Spain v England, UEFA Nations League').reference.competition, 'UEFA Nations League');
+  assert.equal(interpret('Drama: Kramer v Kramer').profile, 'drama');
+  assert.equal(interpret('Film: Batman v Superman').reference.title, 'Batman v Superman');
+});
+
+test('a separator joined to the next team needs a capital, even after an explicit football label', () => {
+  for (const line of ['Aston Villa vsde Paris', 'Football: Villa vspsg']) {
+    assert.equal(interpret(line), null, line);
+  }
+  assert.deepEqual(interpret('Football: AVFC VSÉtoile').reference.teams, ['AVFC', 'Étoile']);
+  assert.deepEqual(interpret('Football: villa versus psg').reference.teams, ['villa', 'psg']);
+});
+
+test('bare chat needs football evidence for multi-sport names and competitions', () => {
+  for (const line of ['Sinner v Alcaraz', 'Harlequins v Saracens', 'Boston Celtics vs Miami Heat',
+    'Ford v Ferrari', 'Real Madrid v Barcelona', 'AVFC v Boston Celtics', 'Rugby World Cup: England v Wales',
+    'Basketball Champions League: Rangers v Union', 'ICC Champions Trophy: India v Australia',
+    'Spain v England, Nations League']) {
+    assert.equal(interpret(line), null, line);
+  }
+  for (const line of ['Arsenal vs Real Madrid', 'Chelsea vs Liverpool', 'Chelsea Women v Arsenal Women',
+    'UEFA Women’s Champions League: Wolfsburg v Lyon', 'FIFA Women’s World Cup: Japan v Sweden']) {
+    assert.equal(interpret(line)?.profile, 'football', line);
+  }
+});
