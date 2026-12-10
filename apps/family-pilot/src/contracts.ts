@@ -14,6 +14,12 @@ export interface ObjectDescriptor {
   mediaStartMs: number; durationMs: number; mime: string;
   codecConfigId: string; lengthBytes: number; infoHash: string; sha256: string;
 }
+// Conditional insertion for a copy received from an external helper, after its hashes are computed.
+export interface VerifiedObjectWrite {
+  infoHash:string;
+  sha256:string;
+  current():boolean;
+}
 export interface LiveHead {
   version: 'semk2-pilot/1'; roomId: string; epochId: string; sequence: number;
   issuedAtMs: number; expiresAtMs: number; ended: boolean;
@@ -89,7 +95,7 @@ export interface PeerEngine {
   livePeers?():string[];
   liveCompact?(peerId:string):boolean;
   handleSignal(peerId: string, data: unknown): Promise<void>;
-  put(input: MediaInput): Promise<ObjectDescriptor>;
+  put(input: MediaInput, expected?:VerifiedObjectWrite): Promise<ObjectDescriptor>;
   fetch(descriptor: ObjectDescriptor, suppliers: string[], signal?: AbortSignal, onProgress?: (progress:ObjectFetchProgress)=>void, resume?:ObjectResumeLease,
     onVerifiedRemote?: (current:()=>boolean)=>void, keptPage?:KeptPageFetchPolicy): Promise<Uint8Array>;
   /** Monotonic link time excluding deliberate live priority waits. */
@@ -97,6 +103,8 @@ export interface PeerEngine {
   setLiveObjectCapacity?(capacity:LiveObjectCapacity):void;
   /** Resolves when already-started piece digest work has actually settled. */
   whenDigestsSettled?():Promise<void>;
+  /** Reads a verified local object without starting a transfer or crediting a peer. */
+  readCached?(descriptor:ObjectDescriptor):Uint8Array|undefined;
   has(infoHash: string): boolean;
   /** Inspect cache without extending an entry lifetime or changing LRU order. */
   peek?(infoHash: string): boolean;

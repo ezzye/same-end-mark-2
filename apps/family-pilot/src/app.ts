@@ -265,6 +265,7 @@ import {createClipPictureRate} from './clip-picture-rate';
 import {startDualPicturePublisher} from './dual-picture-publisher';
 import {createStreamViewer,type StreamViewerSnapshot} from './stream-viewer';
 import {readStreamingConfig} from './streaming-config';
+import {createWebSourceFetcher,createWebSourceUploader,validWebSourcePlace} from './web-source';
 import {createSourceIdentity,randomKey,signHead,verifyHead} from './authority';
 import {createInviteEntry,isCompleteInvitation,pastedInviteEntry,swarmLabel} from './invite-entry';
 import {createInviteEntryView} from './invite-entry-view';
@@ -399,6 +400,21 @@ forwardingControl?.addEventListener('change',()=>{
 let player=$<HTMLVideoElement>('player');const preview=$<HTMLVideoElement>('preview');
 const wait=(ms:number)=>new Promise<void>(r=>setTimeout(r,ms));
 const limit=<T>(p:Promise<T>,label:string,ms=15000)=>new Promise<T>((resolve,reject)=>{const timer=setTimeout(()=>reject(Error(label+' timed out')),ms);p.then(v=>{clearTimeout(timer);resolve(v)},e=>{clearTimeout(timer);reject(e)})});
+/**
+ * The store behind a CDN that helps a room carry its stream, when the room service offers one (web-source.ts).
+ * The host asks the room service for an address for each fragment, with the room's host token; a viewer only reads.
+ */
+function liveWebSource(host:boolean,signal:AbortSignal){
+ const place=config.webSource;
+ if(!validWebSourcePlace(place))return undefined;
+ const hostRoom=roomId,hostToken=token;
+ return host
+  ? {lifetimeSeconds:place.lifetimeSeconds,upload:createWebSourceUploader({sign:async(sha256,bytes,uploadSignal)=>{
+      const {response,data}=await roomRequest('/api/web-source',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({roomId:hostRoom,hostToken,sha256,bytes}),redirect:'error',credentials:'omit',referrerPolicy:'no-referrer'},AbortSignal.any([signal,uploadSignal]));
+      if(!response.ok||typeof data?.url!=='string'||typeof data?.contentType!=='string'||typeof data?.checksumSha256!=='string')throw Error('Web source unavailable');
+      return {url:data.url,contentType:data.contentType,checksumSha256:data.checksumSha256};}})}
+  : {lifetimeSeconds:place.lifetimeSeconds,fetch:createWebSourceFetcher({place})};
+}
 async function roomRequest(path:string,init:RequestInit,signal:AbortSignal){
  const request=new AbortController();let timer:ReturnType<typeof setTimeout>|undefined,onAbort:()=>void=()=>{};
  const cancelled=new Promise<never>((_,reject)=>{onAbort=()=>{request.abort();reject(new DOMException('Room request cancelled','AbortError'))};signal.addEventListener('abort',onAbort,{once:true});if(signal.aborted)onAbort();timer=setTimeout(()=>{request.abort();reject(Error('The room request timed out. Please try again.'))},15000)});
@@ -406,7 +422,7 @@ async function roomRequest(path:string,init:RequestInit,signal:AbortSignal){
  catch(error){if(signal.aborted)throw abortReason(signal);throw error}
  finally{clearTimeout(timer);signal.removeEventListener('abort',onAbort)}
 }
-type Config={transcription?:unknown;ownerPage?:1;report?:1;contact?:string;company?:{number?:string;place?:string;office?:string};pushKey?:string;persistentPages?:1;directoryCover?:1;membershipPages?:1;roomSharing?:1;roomAwayListing?:1;roomUndertakings?:1;approvalEntry?:1;roomLifetimeHours?:number;publisherLadderIndex?:2;mediaLadder?:{version:2;storageOrigin:string};holderLookup?:1;audioDeliveryPolicy?:unknown;deliveryPolicy?:unknown;renditionWorker?:unknown;testMode:boolean;publicCreation?:boolean;signalPath?:string;signalUrl?:string;socketAuth?:'ticket';viewerResume?:boolean;publisherAuthority?:number;memberHistory?:number;publisherPostIndex?:number;publisherPostPerSource?:32;publisherCaptionIndex?:1;publisherRenditionIndex?:1;publisherAudioIndex?:1;publisherStillIndex?:1;roomChatVersion?:number;chatRoomProfile?:string;commentary?:{available:boolean;url:string;intervalMs?:number;maxRequests?:number;requestPolicy?:'unmetered';editor?:1;richerFeed?:1;reports?:1;/** The report writer takes summary: 'half' or 'full' (ADR-130). */summaries?:1}};
+type Config={webSource?:unknown;transcription?:unknown;ownerPage?:1;report?:1;contact?:string;company?:{number?:string;place?:string;office?:string};pushKey?:string;persistentPages?:1;directoryCover?:1;membershipPages?:1;roomSharing?:1;roomAwayListing?:1;roomUndertakings?:1;approvalEntry?:1;roomLifetimeHours?:number;publisherLadderIndex?:2;mediaLadder?:{version:2;storageOrigin:string};holderLookup?:1;audioDeliveryPolicy?:unknown;deliveryPolicy?:unknown;renditionWorker?:unknown;testMode:boolean;publicCreation?:boolean;signalPath?:string;signalUrl?:string;socketAuth?:'ticket';viewerResume?:boolean;publisherAuthority?:number;memberHistory?:number;publisherPostIndex?:number;publisherPostPerSource?:32;publisherCaptionIndex?:1;publisherRenditionIndex?:1;publisherAudioIndex?:1;publisherStillIndex?:1;roomChatVersion?:number;chatRoomProfile?:string;commentary?:{available:boolean;url:string;intervalMs?:number;maxRequests?:number;requestPolicy?:'unmetered';editor?:1;richerFeed?:1;reports?:1;/** The report writer takes summary: 'half' or 'full' (ADR-130). */summaries?:1}};
 function validConfig(value:unknown): value is Config {
  if(!value || typeof value!=='object')return false;
  const c=value as Record<string,unknown>;
@@ -4233,6 +4249,7 @@ async function connectRoom(info:RoomConnectionInfo,newRole:'host'|'viewer',forwa
      const device=edgeDevice();
      const guestIntent=newRole==='viewer'?(guestPictureIntent??={paused:false,muted:true}):undefined;
      edgeRoom=createEdgeStreamRoom({roomId,sourceKey,selfId,engine:engine!,config:edgeConfig,device,privateKey:newRole==='host'?sourcePrivate:undefined,
+       webSource:liveWebSource(newRole==='host',sessionSignal),
        setPictureBits:bits=>clipPictureRate.set(bits),
        current:()=>generation===session&&ws===activeSocket&&!sessionSignal.aborted&&Date.now()<m.expiresAtMs&&localSocialPlaybackCurrent()&&
          (activeSocket.readyState===WebSocket.OPEN||interruptedRoomSockets.has(activeSocket)),

@@ -7,6 +7,8 @@ import {createHeadRelay} from './stream-head-relay';
 import {createStreamAdverts} from './stream-adverts';
 import {ringNeighbours} from './stream-links';
 import {createLiveSwarm, parallelRequests} from './live-swarm';
+import {createWebDemandSource, WEB_JOIN, WEB_GROUP, WEB_WANT, WEB_SENDING, WEB_READY, WEB_CANCEL} from './web-source-demand';
+import {WEB_SOURCE_PEER, WEB_SOURCE_DEFAULTS, WEB_PUT_TIMEOUT_MS, type WebSourceFetcher, type WebSourceUploader} from './web-source';
 import {createLiveFragmentResume} from './live-fragment-resume';
 import {createDeliveryMeter} from './stream-readiness';
 import {createStreamNetworkPolicy} from './stream-network-policy';
@@ -38,8 +40,13 @@ type Options = {
   /** A hidden viewer may still serve cached objects, but cannot receive fresh reservations. */
   firstCopyVisible?():boolean;
   setPictureBits?(bitsPerSecond:number):boolean;
+  /**
+   * A store behind a CDN that holds each fragment for a few minutes (web-source.ts). The host gives `upload`;
+   * a viewer gives `fetch`. Peers are still asked first.
+   */
+  webSource?:{upload?:WebSourceUploader;fetch?:WebSourceFetcher;lifetimeSeconds:number};
 };
-type StreamTransfer={bytes:Uint8Array;remote:boolean;reused:boolean;remoteBytes:number};
+type StreamTransfer={bytes:Uint8Array;remote:boolean;reused:boolean;remoteBytes:number;web?:boolean};
 type Ready = StreamTransfer & {d:ObjectDescriptor; beganMs:number; endedMs:number; arrivedAt:number;fromSource?:boolean};
 type PendingProbe={item:Ready;before:number;exact:boolean};
 type ProbeTarget={part:ObjectDescriptor;peer?:string};
@@ -84,7 +91,79 @@ export function createEdgeStreamRoom(o:Options){
   let head:LiveHead|undefined, epoch='', init:ObjectDescriptor|undefined, next=0, sequence=0, lastIssued=0;
   let lastAdvanceAt:number|undefined;
   let sink:PictureSink|undefined, draining=false, closed=false, initAppended=false, failedDecoder=false;
-  let lastSignature='', published=0, receivedFromHost=0, receivedFromViewers=0, appended=0, approximateBytes=0;
+  let lastSignature='', published=0, receivedFromHost=0, receivedFromViewers=0, receivedFromWeb=0, appendedWebMediaBytes=0, appended=0, approximateBytes=0;
+  /** When this viewer first wanted each fragment: the store is asked only after the host has had time to upload it. */
+  const webWantedAt=new Map<string,number>();
+  let webInit:{d:ObjectDescriptor;bytes:Uint8Array}|undefined;
+  let webRequest:{d:ObjectDescriptor;host:string;at:number;ahead?:boolean;sending?:boolean}|undefined;
+  let webGroup=false,webGroupHost:string|undefined,webRegistered:string|undefined,webReserve=true,webHelloAt=-Infinity,lastPlanned=0;
+  type WebGrant={host:string;until:number;shared:boolean};
+  const webAvailable=new Map<string,WebGrant>();
+  function revokeWebGrants(match:(grant:WebGrant)=>boolean){
+    for(const [hash,grant] of webAvailable)if(match(grant)){
+      webAvailable.delete(hash);
+      swarm.cancelSupplier(hash,WEB_SOURCE_PEER);
+    }
+  }
+  function leaveWebGroup(){
+    webGroup=false;webGroupHost=undefined;revokeWebGrants(g=>g.shared);
+    if(webRequest?.ahead)cancelWebRequest();
+  }
+  let probedInit:{d:ObjectDescriptor;bytes:Uint8Array}|undefined;
+  /**
+   * A viewer uses the store only once it has found the init fragment there, which the host sends whenever it is
+   * sending anything. The check runs on its own, so a host that sends nothing to the store costs a viewer no
+   * place among its requests to peers. A fragment that is not there afterwards means the host has stopped:
+   * the viewer checks again later, and waits twice as long each time, from 2 seconds up to 4 minutes.
+   */
+  const WEB_CHECK_MS=2000,WEB_CHECK_MAX_MS=240_000;
+  let webReady=false,webCheckAt=-Infinity,webCheckEvery=WEB_CHECK_MS,webChecking:AbortController|undefined;
+  function hello(ready:boolean){
+    if(!init||!fresh())return;
+    const host=webRegistered??links().find(o.isHost);
+    if(host&&engine.sendLiveHead?.(host,{capability:WEB_JOIN,epochId:epoch,sequence:0,infoHash:init.infoHash,ready})){
+      webHelloAt=clock();webRegistered=ready?host:undefined;
+    }
+  }
+  function eligibleWebLeaf(player=sink?.snapshot()){
+    return webReady&&fresh()&&!failedDecoder&&!o.forward()&&!!player&&!player.away&&!player.pausedByUser&&
+      !player.breakSoundChosen&&player.breakMode!=='words'&&network.state()==='normal';
+  }
+  function needsWebUpload(){
+    const player=sink?.snapshot();
+    return !!player&&eligibleWebLeaf(player)&&(!everPresented&&!player.presentedPlayback||shortOfReserve()||waitingFor(next));
+  }
+  function useShared(hash:string){
+    const grant=webAvailable.get(hash);
+    return !!grant?.shared&&grant.until>clock()&&webGroup&&webGroupHost===grant.host&&eligibleWebLeaf();
+  }
+  function reservingLookahead(){
+    if(!webRequest?.ahead)return false;
+    // Never renew this deadline on another host message or a newer signed head.
+    const limit=webRequest.sending?Math.min(2*fragmentMs,WEB_PUT_TIMEOUT_MS):fragmentMs;
+    return clock()-webRequest.at<limit;
+  }
+  function updateWebParticipation(){
+    // A recovered reserve can still use a copy the host has already paid to publish.
+    const active=eligibleWebLeaf();
+    if(active&&(!webRegistered||clock()-webHelloAt>=10_000))hello(true);
+    if(!active&&webRegistered){hello(false);leaveWebGroup();}
+  }
+  function webMissing(){if(webRegistered)hello(false);leaveWebGroup();revokeWebGrants(()=>true);cancelWebRequest();webReady=false;webCheckAt=clock()+webCheckEvery;webCheckEvery=Math.min(WEB_CHECK_MAX_MS,webCheckEvery*2);}
+  function checkWebSource(){
+    const web=o.webSource?.fetch,part=init;
+    const player=sink?.snapshot();
+    if(!web||o.privateKey||webReady||webChecking||!part||!fresh()||clock()<webCheckAt||
+      !player||player.away||player.pausedByUser||network.state()!=='normal'||!swarm.stats().wanted)return;
+    const checking=webChecking=new AbortController();
+    web.get(part,checking.signal).then(bytes=>{if(webChecking===checking&&init===part&&fresh()){
+      if(!initAppended)probedInit={d:part,bytes};
+      webReady=true;updateWebParticipation();requestHelper();swarm.wake();}},
+      ()=>{if(webChecking===checking)webMissing();}).finally(()=>{if(webChecking===checking)webChecking=undefined;});
+  }
+  /** A sharer does not know in its first seconds whether it is short of upload. */
+  const WEB_HOLD_MS=15_000;
+  let webFirstMediaAt:number|undefined;
   let sampleBytes=100_000, changing=0, publication=0, missingSequence=0, missingSince=0;
   let replacement:{first:number;last:number;until:number}|undefined;
   let pendingProbe:PendingProbe|undefined,probeOnly:string|undefined;
@@ -283,7 +362,7 @@ export function createEdgeStreamRoom(o:Options){
     media.set(d.sequence,d);approximateBytes+=d.lengthBytes;sampleBytes=d.lengthBytes;
     while(media.size>retention||approximateBytes>byteLimit){
       const seq=Math.min(...media.keys()),old=media.get(seq)!;
-      media.delete(seq);known.delete(old.infoHash);directRepairs.delete(old.infoHash);ready.delete(seq);approximateBytes-=old.lengthBytes;swarm.dropBelow(seq+1,true);
+      media.delete(seq);known.delete(old.infoHash);if(o.webSource?.fetch){webAvailable.delete(old.infoHash);}directRepairs.delete(old.infoHash);ready.delete(seq);approximateBytes-=old.lengthBytes;swarm.dropBelow(seq+1,true);
     }
   }
   function restartViewer(){
@@ -292,6 +371,9 @@ export function createEdgeStreamRoom(o:Options){
   }
   function reset(){
     available.clear();initCreditSeen.clear();announcedReady=false;unofferedCursor=undefined;cursorUrgency=undefined;
+    webDemand?.reset();webRequest=undefined;webAvailable.clear();webGroup=false;webGroupHost=undefined;webRegistered=undefined;webReserve=true;webHelloAt=-Infinity;lastPlanned=0;
+    o.webSource?.upload?.reset();webInit=undefined;probedInit=undefined;webFirstMediaAt=undefined;
+    webReady=false;webChecking?.abort();webChecking=undefined;webCheckAt=-Infinity;webCheckEvery=WEB_CHECK_MS;webWantedAt.clear();
     restartViewer();swarm.close();swarm=makeSwarm();head=undefined;init=undefined;media.clear();known.clear();resume.clear();
     everPresented=false;refillPlayer=undefined;refillFrame=0;refillActive=false;lastAdvanceAt=undefined;
     openingRequests=0;openingVerified=0;openingPromotions=0;
@@ -315,12 +397,14 @@ export function createEdgeStreamRoom(o:Options){
         const after=player.snapshot(),grew=after.bufferedSeconds>bufferedBefore;
         if(grew)lastPlayableProgress=clock();
         if(slot>0&&refillActive&&refillTelemetry.requestedSequences.includes(slot))noteRefill(refillTelemetry.appendedSequences,slot);
+        if(item.web&&item.d.kind==='media')appendedWebMediaBytes+=item.bytes.length;
         ready.delete(slot);appended++;if(slot===0){initAppended=true;if(!next)next=1;}else next++;
         if(grew&&after.state==='ready'&&!after.pausedByUser&&network.state()==='cooldown'){
           resumePictureNetwork();updateViewer();
         }
       }
       player.setCaughtUp(initAppended&&next>(head?.objects.at(-1)?.sequence??0));
+      if(webReady)requestHelper();
     }catch{
       if(player===sink){failedDecoder=true;player.fail?.();swarm.close();}
     }finally{if(generation===changing){draining=false;settlePendingProbe();}}
@@ -500,8 +584,119 @@ export function createEdgeStreamRoom(o:Options){
     const neighbours=links(),offered=have.holders(f.sequence,neighbours),owner=repairOwner(f.id,offered,neighbours);
     return owner?[owner]:offered;
   }
+  /**
+   * A viewer that needs a fragment can use the store as a fallback. Eligible leaves can also share a
+   * completed upload even when playback has recovered. The swarm only asks about fragments it still needs.
+   */
+  function withWebSource(f:{id:string;sequence:number},peers:readonly string[]):readonly string[]{
+    const web=o.webSource?.fetch;
+    if(!web||o.privateKey||!fresh()||network.state()!=='normal')return peers;
+    const d=known.get(f.id),wantedAt=webWantedAt.get(f.id);
+    if(webGroup&&webRegistered&&d?.kind==='media'&&!peers.some(id=>!o.isHost(id))&&eligibleWebLeaf()){
+      // Only a non-urgent lookahead can wait for an upload. The play cursor and any already active peer stay live.
+      if(useShared(f.id))return [...peers,WEB_SOURCE_PEER];
+      if(webRequest?.d===d&&(webRequest.sending||webReserve&&needsWebUpload())&&reservingLookahead()&&
+         d.sequence>next&&!protectedRefill(d.sequence)&&!swarm.activeSupplier(d.infoHash,peers))return [];
+    }
+    if(!webReady||!d||wantedAt===undefined||clock()-wantedAt<WEB_SOURCE_DEFAULTS.askAfterMs)return peers;
+    // Past its lifetime the store has let it go.
+    if(clock()-wantedAt>o.webSource!.lifetimeSeconds*1000)return peers;
+    if(d.kind==='media'&&(webAvailable.get(d.infoHash)?.until??-Infinity)<=clock())return peers;
+    if(!(peers.length===0||d.kind==='init'||waitingFor(f.sequence)||shortOfReserve()))return peers;
+    return [...peers,WEB_SOURCE_PEER];
+  }
+  /**
+   * The sharer only. A copy for the store is one more copy to send. With upload to spare it is always worth
+   * sending. Short of upload, it is worth it only when two or more people in the room do not pass the stream on:
+   * then one copy to the store stands in for several the sharer would send them one by one. For a single such
+   * viewer it would only move their copy to the store and cost the others some picture, so the sharer keeps it.
+   */
+  function webSourceWorthwhile(){
+    if(!pictureActive||!fresh()||!peers.size)return false;
+    const receiveOnly=[...peers].filter(id=>!o.isHost(id)&&o.forwards?.(id)===false).length;
+    if(receiveOnly>=2)return true;
+    if(webFirstMediaAt===undefined||clock()-webFirstMediaAt<WEB_HOLD_MS)return false;
+    return situation?.snapshot().level===0;
+  }
+  const webDemand=o.webSource?.upload?createWebDemandSource({
+    upload:o.webSource.upload,lifetimeSeconds:o.webSource.lifetimeSeconds,fragmentMs,now:clock,epoch:()=>epoch,
+    init:()=>init,receiveOnly:id=>o.forwards?.(id)===false,
+    current:d=>fresh()&&known.get(d.infoHash)===d,worthwhile:webSourceWorthwhile,
+    short:()=>{const picture=situation?.snapshot();return !!picture&&(picture.level>0||picture.upload.pressed);},
+    opening:()=>webFirstMediaAt===undefined||clock()-webFirstMediaAt<WEB_HOLD_MS,
+    member:id=>peers.has(id)&&o.hasMember?.(id)!==false&&compact(id),
+    read:d=>engine.readCached?.(d),send:(id,h)=>engine.sendLiveHead?.(id,h)===true,
+  }):undefined;
+  function cancelWebRequest(){
+    if(!webRequest)return;
+    const {d,host}=webRequest;webRequest=undefined;
+    if(fresh()&&peers.has(host))engine.sendLiveHead?.(host,{capability:WEB_CANCEL,epochId:epoch,sequence:d.sequence,infoHash:d.infoHash});
+  }
+  // Request one missing cursor fragment only after the viewer itself proved CDN access.
+  // No swarm download slot is taken while the host decides or while its signed PUT is in flight.
+  function requestHelper(){
+    const player=sink?.snapshot(),now=clock();
+    if(!webReady||!fresh()||!player||player.away||player.pausedByUser||player.breakSoundChosen||player.breakMode==='words'||network.state()!=='normal'){
+      cancelWebRequest();return;
+    }
+    const host=links().find(o.isHost);if(!host)return;
+    if(webGroup&&webRegistered){
+      if(webRequest?.ahead&&!reservingLookahead())webReserve=false;
+      const needsUpload=needsWebUpload();
+      if(webRequest?.ahead&&(webRequest.sending||needsUpload)&&reservingLookahead()&&
+          known.has(webRequest.d.infoHash)&&!ready.has(webRequest.d.sequence)&&webRequest.d.sequence>=next)return;
+      if(!needsUpload){cancelWebRequest();return;}
+      // The newest signed lookahead is common to the leaves. They can share one PUT before four host transfers begin.
+      const d=media.get(head!.objects.at(-1)?.sequence??0);
+      if(d&&d.sequence>next&&d.sequence>lastPlanned&&!ready.has(d.sequence)&&!engine.has(d.infoHash)&&
+         !fragmentSuppliers({id:d.infoHash,sequence:d.sequence}).some(id=>!o.isHost(id))&&
+         !swarm.activeSupplier(d.infoHash,links())){
+        cancelWebRequest();
+        if(engine.sendLiveHead?.(host,{capability:WEB_WANT,epochId:epoch,sequence:d.sequence,infoHash:d.infoHash,ahead:true})){
+          webRequest={d,host,at:now,ahead:true};lastPlanned=d.sequence;return;
+        }
+      }
+    }
+    const d=media.get(next);
+    if(!d||ready.has(next)||((webGroup&&!player.stalled||!waitingFor(next))&&fragmentSuppliers({id:d.infoHash,sequence:next}).length>0)){
+      if(!webRequest?.ahead)cancelWebRequest();
+      return;
+    }
+    const wantedAt=webWantedAt.get(d.infoHash);
+    if(wantedAt===undefined||now-wantedAt<WEB_SOURCE_DEFAULTS.askAfterMs||now-wantedAt>o.webSource!.lifetimeSeconds*1000)return;
+    if((webAvailable.get(d.infoHash)?.until??-Infinity)>now)return;
+    if(webRequest?.d===d&&now-webRequest.at<10_000)return;
+    if(webRequest?.d!==d)cancelWebRequest();
+    if(engine.sendLiveHead?.(host,{capability:WEB_WANT,epochId:epoch,sequence:d.sequence,infoHash:d.infoHash,ahead:false}))
+      webRequest={d,host,at:now};
+  }
+  async function fetchFromWeb(d:ObjectDescriptor,signal:AbortSignal,flowing:()=>void):Promise<StreamTransfer>{
+    const grant=webAvailable.get(d.infoHash);
+    const current=()=>!signal.aborted&&fresh()&&known.get(d.infoHash)===d&&(d.kind==='init'||
+      !!grant&&webAvailable.get(d.infoHash)===grant&&grant.until>clock()&&o.isHost(grant.host)&&peers.has(grant.host)&&
+      o.hasMember?.(grant.host)!==false&&(!grant.shared||useShared(d.infoHash)));
+    if(!current())throw Error('Stream fragment expired');
+    let bytes:Uint8Array;
+    try{bytes=probedInit?.d===d?probedInit.bytes:await o.webSource!.fetch!.get(d,signal,flowing);webCheckEvery=WEB_CHECK_MS;}
+    catch(error){if(!signal.aborted)webMissing();throw error;}
+    if(!current())throw Error('Stream fragment expired');
+    // Check both signed hashes and the room generation immediately before inserting into the relay cache.
+    await engine.put({kind:d.kind,track:d.track,sequence:d.sequence,mediaStartMs:d.mediaStartMs,durationMs:d.durationMs,
+      mime:d.mime,codecConfigId:d.codecConfigId,bytes},{infoHash:d.infoHash,sha256:d.sha256,current});
+    if(!current())throw Error('Stream fragment expired');
+    if(grant?.shared&&d.kind==='media')webReserve=true;
+    return {bytes,remote:true,reused:false,remoteBytes:bytes.length,web:true};
+  }
   function makeSwarm(){return createLiveSwarm<StreamTransfer>({settings:config.swarm,
-    holders:f=>pendingProbe||probeOnly&&f.id!==probeOnly?[]:fragmentSuppliers(f),rank:id=>o.isHost(id)?1:0,
+    holders:o.webSource?.fetch
+      ? f=>pendingProbe||probeOnly&&f.id!==probeOnly?[]:withWebSource(f,fragmentSuppliers(f))
+      : f=>pendingProbe||probeOnly&&f.id!==probeOnly?[]:fragmentSuppliers(f),
+    rank:o.webSource?.fetch?id=>id===WEB_SOURCE_PEER?2:o.isHost(id)?1:0:id=>o.isHost(id)?1:0,
+    fallback:o.webSource?.fetch?id=>id===WEB_SOURCE_PEER:undefined,
+    preferred:o.webSource?.fetch?(id,f)=>id===WEB_SOURCE_PEER&&useShared(f.id)&&
+      !have.holders(f.sequence,links()).some(peer=>!o.isHost(peer)):undefined,
+    peerBackupMs:o.webSource?.fetch?(id,f)=>id===WEB_SOURCE_PEER&&webAvailable.get(f.id)?.shared===true&&
+      (f.sequence===next||protectedRefill(f.sequence))?WEB_SOURCE_DEFAULTS.retryMs:undefined:undefined,
     parallel:()=>network.state()==='probing'?1:parallelRequests({deliveryBitsPerSecond:meter.bitsPerSecond(),fragmentBytes:sampleBytes,settings:config.swarm}),
     urgent:f=>f.sequence===0||waitingFor(f.sequence),
     cursor:f=>f.sequence===priorityCursor(),
@@ -510,9 +705,10 @@ export function createEdgeStreamRoom(o:Options){
     inOrder:shortOfReserve,
     // A lone holder may need one more fragment of lead. Keep this below
     // actual urgency, with ordinary spreading, hedging and upload limits.
-    granted:isKeptForMe,
+    granted:o.webSource?.fetch?f=>isKeptForMe(f)||useShared(f.id):isKeptForMe,
     prefer:f=>preferBufferedCursor(f.sequence)||!!replacement&&f.sequence>=replacement.first&&f.sequence<=replacement.last,
     fetch:(peer,f,signal,flowing)=>{const d=known.get(f.id);if(!d||!fresh()||signal.aborted)return Promise.reject(Error('Stream fragment expired'));
+      if(peer===WEB_SOURCE_PEER)return fetchFromWeb(d,signal,flowing);
       const neighbours=links(),offered=have.holders(f.sequence,neighbours);
       let direct:{hash:string}|undefined;
       if(!offered.includes(peer)){
@@ -562,22 +758,25 @@ export function createEdgeStreamRoom(o:Options){
         return {bytes,remote,reused,remoteBytes};
       }).finally(()=>{staged?.finish(completed);if(direct&&activeDirectRepair===direct)activeDirectRepair=undefined;});},
     wireBytes:(fragment,value)=>value.reused?value.remoteBytes:fragment.bytes,
-    deliver:(f,{bytes,remote,reused,remoteBytes},id,beganMs,endedMs)=>{const d=known.get(f.id);if(!d||!fresh())return;
+    deliver:(f,{bytes,remote,reused,remoteBytes,web},id,beganMs,endedMs)=>{const d=known.get(f.id);if(!d||!fresh())return;
+      if(webRequest?.d===d)cancelWebRequest();
+      if(o.webSource?.fetch){webAvailable.delete(f.id);}
       keptForMe.delete(f.id);
       const transferBytes=reused?remoteBytes:bytes.length;
       const fromSource=o.isHost(id);
       if(fromSource){
         receivedFromHost+=transferBytes;
         if(d.sequence===next&&o.forward()&&remoteBytes>0)noteRefill(verifiedRelaySequences,d.sequence);
-      }else receivedFromViewers+=transferBytes;
+      }else if(web)receivedFromWeb+=transferBytes;
+      else receivedFromViewers+=transferBytes;
       if(transferBytes>0)meter.add(beganMs,endedMs,transferBytes);
       announce(d);
       if(remote&&(d.kind==='media'||(d===init&&o.isHost(id)))){
-        const received=d.kind==='media'&&!o.isHost(id)?{supplier:id,elapsedMs:Math.max(1,Math.ceil(endedMs-beganMs))}:undefined;
+        const received=d.kind==='media'&&!o.isHost(id)&&!web?{supplier:id,elapsedMs:Math.max(1,Math.ceil(endedMs-beganMs))}:undefined;
         reportReadiness(d,received);
       }
       if(d.kind==='media'){receivedSizes.push(bytes.length);if(receivedSizes.length>15)receivedSizes.shift();}
-      const item={d,bytes,remote,reused,remoteBytes,beganMs,endedMs,arrivedAt:clock(),fromSource};
+      const item={d,bytes,remote,reused,remoteBytes,beganMs,endedMs,arrivedAt:clock(),fromSource,web};
       if(network.state()==='probing'&&d.kind==='media'&&(!probeOnly||probeOnly===d.infoHash)){
         // Decide from the resulting in-order buffer before dropping the supplier.
         const fillingReplacement=probeOnly===d.infoHash&&replacement&&d.sequence>=replacement.first&&d.sequence<=replacement.last;
@@ -585,7 +784,7 @@ export function createEdgeStreamRoom(o:Options){
           pendingProbe={item,before:sink.snapshot().bufferedSeconds,exact:d.sequence===next};
         else finishProbe(item);
       }
-      if(d.kind==='init')verifiedInit=item;
+      if(d.kind==='init'){verifiedInit=item;probedInit=undefined;}
       if(d.sequence===0&&!initAppended||d.sequence>=next)ready.set(d.sequence,item);
       void drain();}
   });}
@@ -593,7 +792,8 @@ export function createEdgeStreamRoom(o:Options){
   // A viewer whose page is out of sight asks for no more picture: what it would have taken is left for the others.
   function request(d:ObjectDescriptor){if(d.kind==='init'?initAppended:d.sequence<next)return;
     if(sink?.snapshot().away)return;
-    if(!ready.has(d.sequence))swarm.want({id:d.infoHash,sequence:d.sequence,bytes:d.lengthBytes});}
+    if(!ready.has(d.sequence)){if(o.webSource?.fetch&&!webWantedAt.has(d.infoHash)){webWantedAt.set(d.infoHash,clock());if(webWantedAt.size>512)webWantedAt.delete(webWantedAt.keys().next().value as string);}
+      swarm.want({id:d.infoHash,sequence:d.sequence,bytes:d.lengthBytes});}}
   function updateViewer(){
     if(failedDecoder||network.state()==='cooldown')return;
     if(!sink){sink=o.openPicture();sink.setStreamAvailable(true);}
@@ -602,6 +802,7 @@ export function createEdgeStreamRoom(o:Options){
     sink.setSuppliers(links().filter(id=>[...known.values()].some(d=>have.has(id,d.sequence))).length);
     sink.setCaughtUp(false);
     if(!next)next=[...media.keys()][0]??1;
+    if(webReady)requestHelper();
     if(init)request(init);
     for(const d of media.values())request(d);
     swarm.wake();void drain();
@@ -821,6 +1022,37 @@ export function createEdgeStreamRoom(o:Options){
     if(m.op==='LIVE_HEAD'){
       const h=m.head as Record<string,unknown>;
       if(typeof h?.capability==='string'&&h.capability.startsWith('edge-stream/window-')){if(compact(id))void relay.control(id,h);return;}
+      if(h?.capability===WEB_JOIN||h?.capability===WEB_GROUP){
+        if(!init||!fresh()||o.hasMember?.(id)===false||h.epochId!==epoch||h.sequence!==0||h.infoHash!==init.infoHash)return;
+        if(h.capability===WEB_JOIN){
+          if(typeof h.ready==='boolean'&&o.webSource?.upload?.lastUpload(init.sha256)!==undefined)webDemand?.join(id,h.ready);
+        }else if(webReady&&webRegistered===id&&o.isHost(id)&&typeof h.enabled==='boolean'){
+          if(h.enabled){if(!eligibleWebLeaf())return;webGroup=true;webGroupHost=id;}
+          else leaveWebGroup();
+          swarm.wake();
+        }
+        return;
+      }
+      if(h?.capability===WEB_WANT||h?.capability===WEB_SENDING||h?.capability===WEB_READY||h?.capability===WEB_CANCEL){
+        const d=typeof h.infoHash==='string'?known.get(h.infoHash):undefined;
+        if(!fresh()||!d||h.epochId!==epoch||h.sequence!==d.sequence||d.kind!=='media')return;
+        if(h.capability===WEB_WANT){
+          if(init&&o.webSource?.upload?.lastUpload(init.sha256)!==undefined)webDemand?.want(id,d,typeof h.ahead==='boolean'?h.ahead:undefined);
+        }
+        else if(h.capability===WEB_CANCEL)webDemand?.cancel(id,d.infoHash);
+        else if(h.capability===WEB_SENDING){
+          if(webGroup&&webGroupHost===id&&o.isHost(id)&&o.hasMember?.(id)!==false&&eligibleWebLeaf()&&
+             webRequest?.ahead&&webRequest.host===id&&webRequest.d===d&&reservingLookahead())webRequest.sending=true;
+        }
+        else if(webReady&&o.isHost(id)&&o.hasMember?.(id)!==false&&(h.shared===true?webGroup&&id===webGroupHost:webRequest?.host===id&&webRequest.d===d)){
+          if(webRequest?.d===d)webRequest=undefined;
+          const until=clock()+o.webSource!.lifetimeSeconds*500,existing=webAvailable.get(d.infoHash);
+          if(existing?.host===id&&existing.shared===(h.shared===true))existing.until=until;
+          else webAvailable.set(d.infoHash,{host:id,shared:h.shared===true,until});
+          swarm.wake();
+        }
+        return;
+      }
       if(h?.capability===RELAY_UPLOAD||h?.capability===RELAY_DOWNLOAD){noteTransfer(id,h);return;}
       if(h?.capability===FIRST_COPY_READY){noteReadiness(id,h);return;}
       if(h?.capability===FIRST_COPY){noteKeptForMe(id,h);return;}
@@ -848,7 +1080,7 @@ export function createEdgeStreamRoom(o:Options){
   }
   function readyPeer(id:string,up:boolean){
     const previous=new Set(links());
-    if(up)peers.add(id);else{peers.delete(id);resume.withdraw(id,Infinity);have.forget(id);pendingHave.delete(id);relay.forget(id);adverts.forget(id);urgentClaims.delete(id);available.delete(id);firstCopies?.forget(id);}
+    if(up)peers.add(id);else{peers.delete(id);webDemand?.forget(id);if(o.webSource?.fetch){revokeWebGrants(g=>g.host===id);if(id===webRegistered){webRegistered=undefined;webHelloAt=-Infinity;leaveWebGroup();}}resume.withdraw(id,Infinity);have.forget(id);pendingHave.delete(id);relay.forget(id);adverts.forget(id);urgentClaims.delete(id);available.delete(id);firstCopies?.forget(id);}
     if(situation)syncPictureAudience();
     settleFirstCopies();
     for(const peer of links())if(!previous.has(peer)||up&&peer===id){relay.restart(peer);relay.sendCurrent(peer);}
@@ -884,9 +1116,25 @@ export function createEdgeStreamRoom(o:Options){
     else if(!init||init.codecConfigId!==input.codecConfigId||head?.ended)return;
     const fence=publication,d=await engine.put(input);if(!current()||publication!==fence)return;
     retain(d);published++;if(situation&&d.kind==='media'&&syncPictureAudience())situation.produced(d.sequence,d.durationMs);await sign(false,fence);
+    // After the signed head has gone out: the peers come first, and the store's copy is for whoever falls short.
+    const web=o.webSource?.upload;
+    if(web&&current()&&publication===fence&&known.has(d.infoHash)){
+      if(d.kind==='init')webInit={d,bytes:input.bytes};
+      else{
+        webFirstMediaAt??=clock();
+        const permitted=()=>publication===fence&&webSourceWorthwhile();
+        if(permitted()){
+          // A late viewer needs the init even after the store's first copy has expired.
+          if(webInit&&known.get(webInit.d.infoHash)===webInit.d){
+            const last=web.lastUpload(webInit.d.sha256);
+            if(last===undefined||clock()-last>=o.webSource!.lifetimeSeconds*1000/3)web.offer(webInit.d,webInit.bytes,true,permitted);
+          }
+        }
+      }
+    }
     if(config.sharerSeesPicture&&current()&&publication===fence&&known.has(d.infoHash))preview(d,input.bytes);
   }
-  function stop(){pictureActive=false;const fence=++publication;restartViewer();localInit=undefined;localLatest=undefined;wasAway=false;void sign(true,fence).catch(()=>{});}
+  function stop(){pictureActive=false;webDemand?.reset();o.webSource?.upload?.reset();webInit=undefined;const fence=++publication;restartViewer();localInit=undefined;localLatest=undefined;wasAway=false;void sign(true,fence).catch(()=>{});}
   function slowEnoughToPause(){
     const s=sink?.snapshot(),when=config.slowPicture.pauseWhen;
     // An estimated slow rate can coexist with steadily growing playable video.
@@ -896,6 +1144,11 @@ export function createEdgeStreamRoom(o:Options){
   }
   function tick(){
     resume.purge();if(!current())return;
+    // The store becomes a supplier with the passing of time, not with a message, so look again.
+    if(o.webSource?.fetch){
+      checkWebSource();
+      if(webReady){updateWebParticipation();requestHelper();if(swarm.stats().wanted>0)swarm.wake();}
+    }else webDemand?.pump();
     pricePicture();
     reportReadiness();
     askForStalledOffer();
@@ -952,8 +1205,8 @@ export function createEdgeStreamRoom(o:Options){
         protectedRefill:{active:refillActive,...refillTelemetry,eligibleSequences:[...media.keys()].filter(protectedRefill).sort((a,b)=>a-b),requestedSequences:[...refillTelemetry.requestedSequences],verifiedSequences:[...refillTelemetry.verifiedSequences],appendedSequences:[...refillTelemetry.appendedSequences]},
         ready:[...ready.keys()].sort((a,b)=>a-b).slice(0,25),replacement:replacement&&{first:replacement.first,last:replacement.last}
       };
-      return {published,receivedFromHost,receivedFromViewers,network:network.snapshot(),headSequence:head?.sequence??0,mediaSequence:head?.objects.at(-1)?.sequence??0,peers:peers.size,wanted:stats.wanted,delivered:appended,firstCopies:firstCopies?.snapshot()??null,controller:situation?{picture:{...situation.snapshot(),requestedTargetBitsPerSecond:situation.snapshot().videoBitsPerSecond,appliedTargetBitsPerSecond:pictureApplied}}:null,player:sink?.snapshot()??null,receiveProgress};
+      return {published,receivedFromHost,receivedFromViewers,receivedFromWeb,appendedWebMediaBytes,webSource:o.webSource?{upload:o.webSource.upload?.stats()??null,fetch:o.webSource.fetch?.stats()??null}:null,network:network.snapshot(),headSequence:head?.sequence??0,mediaSequence:head?.objects.at(-1)?.sequence??0,peers:peers.size,wanted:stats.wanted,delivered:appended,firstCopies:firstCopies?.snapshot()??null,controller:situation?{picture:{...situation.snapshot(),requestedTargetBitsPerSecond:situation.snapshot().videoBitsPerSecond,appliedTargetBitsPerSecond:pictureApplied}}:null,player:sink?.snapshot()??null,receiveProgress};
     },
-    close(){closed=true;pictureActive=false;stopUploadReports?.();stopUploadDemand?.();publication++;clearInterval(timer);reset();relay.close();swarm.close();peers.clear();pendingHave.clear();}
+    close(){closed=true;pictureActive=false;o.webSource?.upload?.close();stopUploadReports?.();stopUploadDemand?.();publication++;clearInterval(timer);reset();relay.close();swarm.close();peers.clear();pendingHave.clear();}
   };
 }

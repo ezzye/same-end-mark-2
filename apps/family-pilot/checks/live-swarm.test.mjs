@@ -386,3 +386,47 @@ test('supplier pace and load count only new wire bytes from resumed fragments',a
   w.want(3);await w.run();
   assert.equal(w.got.at(-1).peer,'b','a short resumed fragment is not a fast full-size sample');
 });
+
+test('a quick web helper never displaces an available host and a failed hedge leaves the host request running',async()=>{
+ const helper='web-source';
+ const notFirst=world({[helper]:{ms:()=>1},host:{ms:()=>60}},{maxRequests:1},
+   {urgent:()=>true,rank:id=>id==='host'?1:0,fallback:id=>id===helper});
+ notFirst.want(1);await notFirst.run();
+ assert.deepEqual(asked(notFirst),['host:1']);
+ const retry=world({[helper]:{ms:()=>20,fail:()=>true},host:{queued:true,ms:()=>350}},
+   {maxRequests:2,hedgeFirstMs:80,moveAfterMs:50,retryMs:1000},
+   {urgent:()=>true,rank:id=>id==='host'?1:0,fallback:id=>id===helper});
+ retry.want(1);await retry.run();
+ assert.deepEqual(asked(retry),['host:1','web-source:1']);
+ assert.equal(retry.got[0].peer,'host');
+ assert.equal(retry.swarm.stats().moves,0);
+});
+
+test('a confirmed helper gets 400 ms before an available host backs up the play cursor',async()=>{
+  for(const maxRequests of [1,2]){
+    const w=world({helper:{ms:()=>Infinity},host:{ms:()=>80}},{maxRequests,hedgeFirstMs:4000},{
+      urgent:()=>true,fallback:id=>id==='helper',preferred:id=>id==='helper',peerBackupMs:id=>id==='helper'?400:undefined,
+    });
+    try{
+      w.want(1);await w.run(500);
+      assert.deepEqual(w.log,[[0,'helper',1],[401,'host',1]]);
+      assert.deepEqual(w.got.map(g=>[g.seq,g.peer,g.ended]),[[1,'host',481]]);
+    }finally{w.swarm.close();}
+  }
+});
+
+test('a hanging helper can reclaim a queued host slot and preserves an already flowing host transfer',async()=>{
+  for(const queued of [true,false]){
+    const w=world({helper:{ms:()=>Infinity,has:seq=>seq===1},host:{ms:seq=>seq===2?800:80,queued}},
+      {maxRequests:2,requestsPerPeer:1,hedgeFirstMs:4000,moveAfterMs:3000},{
+        urgent:f=>f.sequence===1,fallback:id=>id==='helper',preferred:id=>id==='helper',peerBackupMs:id=>id==='helper'?400:undefined,
+      });
+    try{
+      w.want(2);await w.run(1);w.want(1);await w.run(1000);
+      const host=w.log.find(([,id,seq])=>id==='host'&&seq===1);
+      assert.deepEqual(host,[queued?402:800,'host',1]);
+      assert.ok(w.got.some(g=>g.seq===1&&g.peer==='host'));
+      assert.equal(w.got.some(g=>g.seq===2),!queued);
+    }finally{w.swarm.close();}
+  }
+});

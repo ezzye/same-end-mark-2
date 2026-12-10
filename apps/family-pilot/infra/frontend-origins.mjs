@@ -7,3 +7,11 @@ export function parseFrontendOrigins(value='[]') {
 export function validOrigin(value) {
  try { const u=new URL(value);return u.protocol==='https:'&&u.origin===value&&!u.username&&!u.password&&!value.includes('*'); } catch { return false; }
 }
+
+export const londonUploadOrigin = 'https://uk-s3.storage.bunnycdn.com';
+export function checkBunnyPullOrigin(value) {
+  if (typeof value !== 'string' || !/^https:\/\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.b-cdn\.net$/.test(value)) {
+    throw Error('Expected the exact HTTPS origin of the Bunny pull zone');
+  }
+  return value;
+}

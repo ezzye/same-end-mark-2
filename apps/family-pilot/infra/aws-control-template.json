@@ -213,6 +213,34 @@
     "MediaLadderPolicyArn": {
       "Type": "String",
       "Default": ""
+    },
+    "WebSourceSecretArn": {
+      "Type": "String",
+      "Default": "",
+      "AllowedPattern": "^$|^arn:aws[a-z-]*:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:[A-Za-z0-9/_+=.@-]+$",
+      "Description": "Full ARN of the London zone password (plaintext in same-region Secrets Manager, default encryption key). Keep set while draining."
+    },
+    "WebSourceBucket": {
+      "Type": "String",
+      "Default": "",
+      "AllowedPattern": "^$|^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+      "Description": "Dedicated London Bunny storage zone with S3 compatibility enabled. Only its live/ hash objects are swept."
+    },
+    "WebSourcePullBase": {
+      "Type": "String",
+      "Default": "",
+      "AllowedPattern": "^$|^https://[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.b-cdn\\.net$",
+      "Description": "Exact HTTPS origin of the linked London Bunny pull zone; pass the same origin to the Pages renderer."
+    },
+    "WebSourceEnabled": {
+      "Type": "String",
+      "AllowedValues": [
+        "auto",
+        "true",
+        "false"
+      ],
+      "Default": "auto",
+      "Description": "Auto enables eligible live rooms when a London zone, secret and pull origin are configured. Use false to stage or drain with cleanup active. True requires complete settings."
     }
   },
   "Resources": {
@@ -375,6 +403,29 @@
                 "Ref": "AWS::NoValue"
               }
             ]
+          },
+          {
+            "Fn::If": [
+              "WebSourcePublishing",
+              {
+                "PolicyName": "read-web-source-key",
+                "PolicyDocument": {
+                  "Version": "2012-10-17",
+                  "Statement": [
+                    {
+                      "Effect": "Allow",
+                      "Action": "secretsmanager:GetSecretValue",
+                      "Resource": {
+                        "Ref": "WebSourceSecretArn"
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "Ref": "AWS::NoValue"
+              }
+            ]
           }
         ],
         "ManagedPolicyArns": {
@@ -524,6 +575,39 @@
             },
             "MEDIA_LADDER_STATE_TABLE": {
               "Ref": "MediaLadderStateTable"
+            },
+            "WEB_SOURCE_SECRET_ARN": {
+              "Fn::If": [
+                "WebSourcePublishing",
+                {
+                  "Ref": "WebSourceSecretArn"
+                },
+                {
+                  "Ref": "AWS::NoValue"
+                }
+              ]
+            },
+            "WEB_SOURCE_BUCKET": {
+              "Fn::If": [
+                "WebSourcePublishing",
+                {
+                  "Ref": "WebSourceBucket"
+                },
+                {
+                  "Ref": "AWS::NoValue"
+                }
+              ]
+            },
+            "WEB_SOURCE_PULL_BASE": {
+              "Fn::If": [
+                "WebSourcePublishing",
+                {
+                  "Ref": "WebSourcePullBase"
+                },
+                {
+                  "Ref": "AWS::NoValue"
+                }
+              ]
             }
           }
         }
@@ -852,6 +936,162 @@
         "Principal": "*",
         "InvokedViaFunctionUrl": true
       }
+    },
+    "WebSourceSweepLog": {
+      "Type": "AWS::Logs::LogGroup",
+      "Condition": "HasWebSourceStorage",
+      "Properties": {
+        "LogGroupName": {
+          "Fn::Sub": "/aws/lambda/${AWS::StackName}-web-source-sweep"
+        },
+        "RetentionInDays": 7
+      }
+    },
+    "WebSourceSweepRole": {
+      "Type": "AWS::IAM::Role",
+      "Condition": "HasWebSourceStorage",
+      "Properties": {
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Service": "lambda.amazonaws.com"
+              },
+              "Action": "sts:AssumeRole"
+            }
+          ]
+        },
+        "Policies": [
+          {
+            "PolicyName": "sweep-live-fragments",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Action": "secretsmanager:GetSecretValue",
+                  "Resource": {
+                    "Ref": "WebSourceSecretArn"
+                  }
+                },
+                {
+                  "Effect": "Allow",
+                  "Action": "dynamodb:PutItem",
+                  "Resource": {
+                    "Fn::GetAtt": [
+                      "State",
+                      "Arn"
+                    ]
+                  },
+                  "Condition": {
+                    "ForAllValues:StringEquals": {
+                      "dynamodb:LeadingKeys": [
+                        "WEB_SOURCE#SWEEP"
+                      ]
+                    }
+                  }
+                },
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "logs:CreateLogStream",
+                    "logs:PutLogEvents"
+                  ],
+                  "Resource": {
+                    "Fn::GetAtt": [
+                      "WebSourceSweepLog",
+                      "Arn"
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "WebSourceSweep": {
+      "Type": "AWS::Lambda::Function",
+      "Condition": "HasWebSourceStorage",
+      "Properties": {
+        "FunctionName": {
+          "Fn::Sub": "${AWS::StackName}-web-source-sweep"
+        },
+        "Runtime": "nodejs22.x",
+        "Handler": "web-source-aws.handler",
+        "Timeout": 55,
+        "MemorySize": 256,
+        "Role": {
+          "Fn::GetAtt": [
+            "WebSourceSweepRole",
+            "Arn"
+          ]
+        },
+        "ReservedConcurrentExecutions": 1,
+        "Code": {
+          "S3Bucket": {
+            "Ref": "ArtifactBucket"
+          },
+          "S3Key": {
+            "Ref": "ArtifactKey"
+          }
+        },
+        "Environment": {
+          "Variables": {
+            "TABLE_NAME": {
+              "Ref": "State"
+            },
+            "WEB_SOURCE_SECRET_ARN": {
+              "Ref": "WebSourceSecretArn"
+            },
+            "WEB_SOURCE_BUCKET": {
+              "Ref": "WebSourceBucket"
+            }
+          }
+        }
+      }
+    },
+    "WebSourceSweepSchedule": {
+      "Type": "AWS::Events::Rule",
+      "Condition": "HasWebSourceStorage",
+      "Properties": {
+        "ScheduleExpression": "rate(1 minute)",
+        "State": "ENABLED",
+        "Targets": [
+          {
+            "Arn": {
+              "Fn::GetAtt": [
+                "WebSourceSweep",
+                "Arn"
+              ]
+            },
+            "Id": "Sweep",
+            "RetryPolicy": {
+              "MaximumRetryAttempts": 0,
+              "MaximumEventAgeInSeconds": 60
+            }
+          }
+        ]
+      }
+    },
+    "WebSourceSweepPermission": {
+      "Type": "AWS::Lambda::Permission",
+      "Condition": "HasWebSourceStorage",
+      "Properties": {
+        "Action": "lambda:InvokeFunction",
+        "FunctionName": {
+          "Ref": "WebSourceSweep"
+        },
+        "Principal": "events.amazonaws.com",
+        "SourceArn": {
+          "Fn::GetAtt": [
+            "WebSourceSweepSchedule",
+            "Arn"
+          ]
+        }
+      }
     }
   },
   "Outputs": {
@@ -875,6 +1115,112 @@
         {
           "Assert": {"Fn::Equals": [{"Ref": "ReportEmailTo"}, {"Ref": "ReportEmailFrom"}]},
           "AssertDescription": "Set both report email addresses to the verified mailbox or leave both empty."
+        }
+      ]
+    },
+    "WebSourceConfiguration": {
+      "Assertions": [
+        {
+          "Assert": {
+            "Fn::Or": [
+              {
+                "Fn::And": [
+                  {
+                    "Fn::Equals": [
+                      {
+                        "Ref": "WebSourceBucket"
+                      },
+                      ""
+                    ]
+                  },
+                  {
+                    "Fn::Equals": [
+                      {
+                        "Ref": "WebSourceSecretArn"
+                      },
+                      ""
+                    ]
+                  }
+                ]
+              },
+              {
+                "Fn::And": [
+                  {
+                    "Fn::Not": [
+                      {
+                        "Fn::Equals": [
+                          {
+                            "Ref": "WebSourceBucket"
+                          },
+                          ""
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "Fn::Not": [
+                      {
+                        "Fn::Equals": [
+                          {
+                            "Ref": "WebSourceSecretArn"
+                          },
+                          ""
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          "AssertDescription": "Configure the storage zone and existing secret ARN together."
+        },
+        {
+          "Assert": {
+            "Fn::Or": [
+              {
+                "Fn::Not": [
+                  {
+                    "Fn::Equals": [
+                      {
+                        "Ref": "WebSourceEnabled"
+                      },
+                      "true"
+                    ]
+                  }
+                ]
+              },
+              {
+                "Fn::And": [
+                  {
+                    "Fn::Not": [
+                      {
+                        "Fn::Equals": [
+                          {
+                            "Ref": "WebSourceBucket"
+                          },
+                          ""
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "Fn::Not": [
+                      {
+                        "Fn::Equals": [
+                          {
+                            "Ref": "WebSourcePullBase"
+                          },
+                          ""
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          "AssertDescription": "Explicitly enabling requires a configured storage zone, secret and exact pull origin."
         }
       ]
     }
@@ -934,6 +1280,49 @@
               "Ref": "MediaLadderPolicyArn"
             },
             ""
+          ]
+        }
+      ]
+    },
+    "HasWebSourceStorage": {
+      "Fn::Not": [
+        {
+          "Fn::Equals": [
+            {
+              "Ref": "WebSourceSecretArn"
+            },
+            ""
+          ]
+        }
+      ]
+    },
+    "WebSourcePublishing": {
+      "Fn::And": [
+        {
+          "Condition": "HasWebSourceStorage"
+        },
+        {
+          "Fn::Not": [
+            {
+              "Fn::Equals": [
+                {
+                  "Ref": "WebSourcePullBase"
+                },
+                ""
+              ]
+            }
+          ]
+        },
+        {
+          "Fn::Not": [
+            {
+              "Fn::Equals": [
+                {
+                  "Ref": "WebSourceEnabled"
+                },
+                "false"
+              ]
+            }
           ]
         }
       ]

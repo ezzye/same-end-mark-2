@@ -4,7 +4,7 @@ import {webcrypto,createHash} from 'node:crypto';
 import {build} from 'esbuild';
 import Module from 'node:module';
 if(!globalThis.crypto)globalThis.crypto=webcrypto;
-const built=await build({stdin:{contents:"export {createEdgeStreamRoom} from './src/edge-stream-room';export {createSourceIdentity,signHead,randomKey} from './src/authority';export {readStreamingConfig} from './src/streaming-config';export {buildObjectInfo} from './src/object-integrity'",resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'cjs',write:false});
+const built=await build({stdin:{contents:"export {createEdgeStreamRoom} from './src/edge-stream-room';export {createSourceIdentity,signHead,randomKey} from './src/authority';export {readStreamingConfig} from './src/streaming-config';export {buildObjectInfo} from './src/object-integrity';export {createWebSourceUploader,createWebSourceFetcher} from './src/web-source'",resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'cjs',write:false});
 const mod=new Module(process.cwd()+'/edge-room-test.cjs');mod.filename=process.cwd()+'/edge-room-test.cjs';mod.paths=Module._nodeModulePaths(process.cwd());mod._compile(built.outputFiles[0].text,mod.filename);
 const {createEdgeStreamRoom,createSourceIdentity,signHead,randomKey,readStreamingConfig,buildObjectInfo}=mod.exports;
 const hash=(algo,b)=>createHash(algo).update(b).digest('hex'), sleep=ms=>new Promise(r=>setTimeout(r,ms));
@@ -15,12 +15,12 @@ async function fixture({firstCopy}={}){
  // Explicit scenario timestamps and real elapsed time share the same origin.
  const startedAt=performance.now();
  const now=()=>performance.now()-startedAt;
- function node(id,{host=false,forward=true,firstCopy=config.firstCopy.enabled,setPictureBits}={}){
+ function node(id,{host=false,forward=true,firstCopy=config.firstCopy.enabled,setPictureBits,webSource,forwards}={}){
   const cache=new Map(),items=[],state={forward,closed:0,withdrawals:[],revoked:[],heads:[],urgent:[]};let room;
   const engine={
    async put(input){const {info}=await buildObjectInfo(input.bytes);const d={kind:input.kind,track:'muxed',sequence:input.sequence,mediaStartMs:input.mediaStartMs,durationMs:input.durationMs,mime:input.mime,codecConfigId:input.codecConfigId,lengthBytes:input.bytes.length,infoHash:hash('sha1',info),sha256:hash('sha256',input.bytes)};cache.set(d.infoHash,{d,bytes:input.bytes.slice()});return d},
    observeLiveUploads(listener){state.uploaded=listener;return ()=>{delete state.uploaded;}},
-   has:key=>cache.has(key),liveCompact:peer=>!nodes.get(peer)?.state.legacy,
+   has:key=>cache.has(key),readCached:d=>cache.get(d.infoHash)?.bytes.slice(),liveCompact:peer=>!nodes.get(peer)?.state.legacy,
    async fetch(d,[peer],signal,progress){if(signal?.aborted)throw Error('aborted');const n=nodes.get(peer);if(n?.state.slow)await sleep(n.state.slow);if(signal?.aborted)throw Error('aborted');if(!n||!n.state.forceServe&&!n.room.canServe(d.infoHash,id))throw Error('not served');const value=n.cache.get(d.infoHash);if(!value||hash('sha256',value.bytes)!==d.sha256)throw Error('integrity');const copy=value.bytes.slice();cache.set(d.infoHash,{d,bytes:copy});progress?.({verifiedBytes:copy.length,totalBytes:copy.length,remoteVerifiedBytes:state.localCache?.has(d.sequence)?0:copy.length});deliveries.push([id,peer,d.sequence]);return copy},
    sendLiveHead(peer,head){heads.push({from:id,to:peer,head:structuredClone(head),at:Date.now(),bytes:new TextEncoder().encode(JSON.stringify({op:'LIVE_HEAD',head})).length});queueMicrotask(()=>nodes.get(peer)?.room.message(id,{op:'LIVE_HEAD',head:structuredClone(head)}));return true},
    announceLiveHave(peer,d){if(!cache.has(d.infoHash)||!room.canServe(d.infoHash,peer))return false;queueMicrotask(()=>nodes.get(peer)?.room.message(id,{op:'HAVE',track:'muxed',from:d.sequence,to:d.sequence,infoHash:d.infoHash}));return true},sendLiveDropped(){return true},
@@ -29,7 +29,7 @@ async function fixture({firstCopy}={}){
    sendLiveUrgent(peer,epoch,d){state.urgent.push(d.sequence);if(state.wireUrgency)queueMicrotask(()=>nodes.get(peer)?.room.message(id,{op:'LIVE_URGENT',epochId:epoch,sequence:d.sequence,infoHash:d.infoHash}));return true},
   };
   const sink={async append(d,b,timing){if(state.timings)state.timings.set(d.sequence,timing);if(state.blockInit&&d.sequence===0)await state.blockInit;if(state.failOn===d.sequence)throw Error('decoder failure');assert.equal(hash('sha256',b),d.sha256);if(state.growBuffer&&d.kind==='media')state.buffered=(state.buffered??0)+d.durationMs/1000;items.push(d.sequence)},fail(){state.failed=true},setStreamAvailable(){},setSuppliers(){},setCaughtUp(){},setNetworkPaused(value){state.networkPaused=value},setWaitingForPicture(value){state.waiting=value},pause(){state.paused=true},restoreBreak(mode,chosen){state.restored=[mode,chosen]},snapshot(){return {bufferedSeconds:state.buffered??0,pausedByUser:!!state.paused,state:state.readyAt===undefined?state.readiness:(state.buffered??0)>=state.readyAt?'ready':'filling',bufferTargetSeconds:state.readyAt,qualityAdvice:state.advice??'hold',stalled:!!state.stalled,playing:!!state.playing,presentedFrames:state.frames??0,presentedPlayback:!!state.hadPlayback,startupReason:state.startupReason,away:!!state.away,breakMode:state.breakMode,breakSoundChosen:state.breakSoundChosen}},async close(){state.closed++}};
-  room=createEdgeStreamRoom({roomId:'room',sourceKey:identity.publicKey,...(host?{privateKey:identity.privateKey}:{}),selfId:id,engine,config:firstCopy===config.firstCopy.enabled?config:{...config,firstCopy:{...config.firstCopy,enabled:firstCopy}},device:'phone',now:()=>state.now??now(),current:()=>true,isHost:p=>p==='host',forward:()=>state.forward,firstCopyVisible:()=>!state.hidden,setPictureBits,openPicture:()=>sink});
+  room=createEdgeStreamRoom({roomId:'room',sourceKey:identity.publicKey,...(host?{privateKey:identity.privateKey}:{}),selfId:id,engine,config:firstCopy===config.firstCopy.enabled?config:{...config,firstCopy:{...config.firstCopy,enabled:firstCopy}},device:'phone',now:()=>state.now??now(),current:()=>true,isHost:p=>p==='host',forward:()=>state.forward,firstCopyVisible:()=>!state.hidden,setPictureBits,webSource,forwards,openPicture:()=>sink});
   const result={room,engine,cache,items,state,sink};nodes.set(id,result);return result;
  }
  function connect(a,b){nodes.get(a).room.readyPeer(b,true);nodes.get(b).room.readyPeer(a,true)}
@@ -1561,4 +1561,428 @@ test('sender holds through silence and lowers on distinct late originals under m
   host.state.now+=60000;host.room.tick();
   assert.equal(requests.at(-1),150000,'hold the working rate if the link drops again');
  } finally {f.close();}
+});
+
+test('a signed stream with no peer offer uses the verified init probe once and can relay its helper copy',async()=>{
+ const f=await fixture({firstCopy:false});
+ try{
+  const recorded=new Map(),reads=[];
+  const upload={offer(d){recorded.set(d.sha256,performance.now());},lastUpload:hash=>recorded.get(hash),reset(){recorded.clear();},close(){},stats:()=>({})};
+  const host=f.node('host',{host:true,setPictureBits:()=>true,forwards:()=>false,webSource:{lifetimeSeconds:180,upload}});
+  const viewer=f.node('viewer',{webSource:{lifetimeSeconds:180,fetch:{
+    get:async d=>{reads.push(d.sequence);return host.cache.get(d.infoHash).bytes.slice();},
+    stats:()=>({}),
+  }}});
+  host.engine.announceLiveHave=()=>false;
+  f.connect('host','viewer');f.node('other',{forward:false});f.connect('host','other');
+  viewer.state.now=0;
+  await host.room.publish(input('init',0));
+  await host.room.publish(input('media',1));
+  await until(()=>viewer.room.snapshot().mediaSequence===1);
+  viewer.state.now=2000;viewer.room.tick();
+  await until(()=>f.heads.some(row=>row.head?.capability==='edge-stream/web-want'));
+  host.room.tick();
+  await until(()=>viewer.items.length===2);
+  assert.deepEqual(viewer.items,[0,1]);
+  assert.deepEqual(reads,[0,1]);
+  assert.equal(viewer.room.snapshot().receivedFromWeb,6);
+  assert.equal(viewer.room.snapshot().receivedFromViewers,0);
+  assert.equal(viewer.room.canServe([...viewer.cache.keys()].at(-1),'host'),true);
+ }finally{f.close();}
+});
+
+test('a host alone leaves the web source idle; the peer head can advance while helper uploads are stalled',async()=>{
+ const f=await fixture({firstCopy:false});
+ const offered=[];
+ const upload={offer:(d,b,again,permitted)=>{offered.push({sequence:d.sequence,permitted});},lastUpload:()=>undefined,reset(){},close(){},stats:()=>({})};
+ try{
+  const host=f.node('host',{host:true,setPictureBits:()=>true,forwards:()=>false,webSource:{lifetimeSeconds:180,upload}});
+  host.state.now=0;
+  await host.room.publish(input('init',0));await host.room.publish(input('media',1));
+  host.state.now=20_000;await host.room.publish(input('media',2));assert.deepEqual(offered,[]);
+  for(const id of ['a','b']){f.node(id);f.connect('host',id);}
+  await host.room.publish(input('media',3));
+  assert.deepEqual(offered.map(x=>x.sequence),[0], 'only an initialisation probe is seeded without a request');
+  assert.equal(offered[0].permitted(),true);
+  await until(()=>f.nodes.get('b').room.snapshot().mediaSequence===3);
+  host.room.stop();
+  assert.equal(offered[0].permitted(),false);
+ }finally{f.close();}
+});
+
+function demandStore({beforePut = async () => {}, beforeSign = async () => {}} = {}) {
+  const bytesByHash = new Map();
+  const puts = [];
+  const upload = mod.exports.createWebSourceUploader({
+    sign: async hash => {
+      await beforeSign(hash);
+      return {url:'https://fixture.invalid/' + hash, contentType:'application/octet-stream',
+        checksumSha256:Buffer.from(hash,'hex').toString('base64')};
+    },
+    fetchImpl: async (url, request) => {
+      const hash = new URL(url).pathname.slice(1);
+      puts.push(hash);
+      await beforePut(hash, request.signal);
+      if (request.signal.aborted) throw Error('aborted');
+      bytesByHash.set(hash, Uint8Array.from(request.body));
+      return new Response(null, {status:201});
+    },
+  });
+  return {bytesByHash, puts, upload};
+}
+
+test('a refusing pull zone consumes only the init upload and peers keep serving the picture', async () => {
+  const f = await fixture({firstCopy:false});
+  const store = demandStore(), probes = [];
+  const openPeer = Promise.withResolvers();
+  try {
+    const source = f.node('host', {host:true, forwards:() => false, webSource:{lifetimeSeconds:180,upload:store.upload}});
+    const viewer = f.node('viewer', {forward:false, webSource:{lifetimeSeconds:180, fetch:{
+      get:async d => { probes.push(d.sequence); throw Error('offline'); }, stats:() => ({}),
+    }}});
+    f.node('second', {forward:false});
+    f.connect('host','viewer');
+    f.connect('host','second');
+    const read = viewer.engine.fetch;
+    viewer.engine.fetch = async (d,...args) => {
+      if (d.sequence === 1) await openPeer.promise;
+      return read(d,...args);
+    };
+    await source.room.publish(input('init',0));
+    for (let sequence=1; sequence<=3; sequence++) await source.room.publish(input('media',sequence));
+    await until(() => {viewer.room.tick(); return probes.length > 0 && f.nodes.get('second').items.includes(3);});
+    openPeer.resolve();
+    await until(() => viewer.items.includes(3));
+    const init = [...source.cache.values()].find(item => item.d.kind === 'init').d;
+    assert.deepEqual(store.puts,[init.sha256]);
+    assert.ok(probes.every(sequence => sequence === 0));
+    assert.ok(!f.heads.some(message => message.head.capability === 'edge-stream/web-want'));
+    assert.deepEqual(viewer.items,[0,1,2,3]);
+  } finally { openPeer.resolve(); f.close(); }
+});
+
+test('an exact helper request waits for the host PUT while an independently served peer keeps playing', async () => {
+  const f = await fixture({firstCopy:false});
+  const completePut = Promise.withResolvers();
+  const targetBytes = input('media',1).bytes;
+  const targetHash = hash('sha256',targetBytes);
+  const store = demandStore({beforePut:hash => hash === targetHash ? completePut.promise : Promise.resolve()});
+  const reads = [];
+  try {
+    const source = f.node('host',{host:true, forwards:() => false, webSource:{lifetimeSeconds:180,upload:store.upload}});
+    const viewer = f.node('viewer',{forward:false, webSource:{lifetimeSeconds:180,fetch:{
+      get:async d => {
+        reads.push(d.sequence);
+        const bytes = store.bytesByHash.get(d.sha256);
+        if (!bytes) throw Error('unavailable');
+        return bytes.slice();
+      }, stats:() => ({}),
+    }}});
+    const second = f.node('second',{forward:false});
+    const announce = source.engine.announceLiveHave;
+    source.engine.announceLiveHave = (id,d) => id !== 'viewer' || d.kind === 'init' ? announce(id,d) : false;
+    f.connect('host','viewer');
+    f.connect('host','second');
+    viewer.state.now = 0;
+    await source.room.publish(input('init',0));
+    await source.room.publish(input('media',1));
+    await until(() => viewer.room.snapshot().mediaSequence === 1 && store.bytesByHash.size > 0);
+    viewer.state.now = 2500;
+    await until(() => {viewer.room.tick();return store.puts.includes(targetHash);});
+    await until(() => second.items.includes(1));
+    assert.ok(f.heads.some(message => message.from === 'viewer' && message.head.capability === 'edge-stream/web-want'));
+    assert.equal(reads.filter(sequence => sequence === 1).length,0, 'an in-flight PUT must not trigger an early GET');
+    assert.ok(!f.heads.some(message => message.head.capability === 'edge-stream/web-ready' && message.head.sequence === 1));
+    await source.room.publish(input('media',2));
+    await until(() => second.items.includes(2));
+    completePut.resolve();
+    await until(() => {viewer.room.tick();source.room.tick();return viewer.items.includes(1);});
+    assert.ok(f.heads.some(message => message.from === 'host' && message.to === 'viewer' &&
+      message.head.capability === 'edge-stream/web-ready' && message.head.sequence === 1));
+    assert.equal(store.puts.filter(hash => hash === targetHash).length,1);
+    assert.equal(reads.filter(sequence => sequence === 1).length,1);
+    assert.ok(viewer.room.snapshot().receivedFromWeb >= targetBytes.length);
+  } finally { completePut.resolve(); f.close(); }
+});
+
+test('a delayed helper request cannot publish a matching hash from a retired epoch or departed viewer', async () => {
+  const f = await fixture({firstCopy:false});
+  const store = demandStore();
+  try {
+    const source = f.node('host',{host:true, forwards:() => false, webSource:{lifetimeSeconds:180,upload:store.upload}});
+    for (const id of ['viewer','second']) {
+      f.node(id,{forward:false});
+      f.connect('host',id);
+    }
+    await source.room.publish(input('init',0));
+    await source.room.publish(input('media',1));
+    const epochOfSource = () => f.heads.findLast(message => message.from === 'host' && message.head.objects)?.head.epochId;
+    await until(() => !!epochOfSource());
+    const retired = epochOfSource();
+    await source.room.publish(input('init',0,4));
+    // This source intentionally repeats identical bytes and sequence in its new epoch.
+    await source.room.publish(input('media',1));
+    await until(() => epochOfSource() && epochOfSource() !== retired);
+    const current = epochOfSource();
+    const part = [...source.cache.values()].find(item => item.d.sequence === 1).d;
+    const want = epochId => ({op:'LIVE_HEAD',head:{capability:'edge-stream/web-want',epochId,sequence:part.sequence,infoHash:part.infoHash}});
+    source.room.message('viewer',want(retired));
+    source.room.message('not-in-room',want(current));
+    source.room.readyPeer('viewer',false);
+    source.room.message('viewer',want(current));
+    await sleep(35);
+    assert.equal(store.puts.includes(part.sha256),false);
+    assert.ok(!f.heads.some(message => message.head.capability === 'edge-stream/web-ready' && message.head.infoHash === part.infoHash));
+  } finally {f.close();}
+});
+
+async function receiveOnlyHelperRoom({stallHelper=false,revokeHelper=false,recoverReserve=false}={}){
+  const f=await fixture({firstCopy:false});
+  const store=demandStore(),fetches=new Map(),guests=[],target=input('media',2),targetHash=hash('sha256',target.bytes);
+  const readyToRead=Promise.withResolvers(),began=new Map(),peerBegan=new Map(),aborted=new Set();
+  const source=f.node('host',{host:true,forwards:()=>false,webSource:{lifetimeSeconds:180,upload:store.upload}});
+  try{
+    // The source advertises every object normally and can always deliver it. Its one live slot per viewer
+    // is currently occupied by an earlier fragment. Four viewers can use a single copy of the lookahead.
+    source.state.slow=350;
+    for(let i=0;i<4;i++){
+      const id='leaf-'+i;
+      const reader=mod.exports.createWebSourceFetcher({place:{pullBase:'https://fixture.invalid',prefix:'live',lifetimeSeconds:180},
+        fetchImpl:async (url,options)=>{
+          const hash=new URL(url).pathname.split('/').at(-1).slice(0,-4);
+          fetches.set(id+hash,(fetches.get(id+hash)??0)+1);
+          if(hash===targetHash){
+            began.set(id,Date.now());
+            if(revokeHelper||recoverReserve){
+              options.signal.addEventListener('abort',()=>aborted.add(id),{once:true});
+              await readyToRead.promise;
+            }
+            if(stallHelper)return new Response(new ReadableStream({}));
+          }
+          return new Response(store.bytesByHash.get(hash)??null,{status:store.bytesByHash.has(hash)?200:404});
+        }});
+      const guest=f.node(id,{forward:false,webSource:{lifetimeSeconds:180,fetch:reader}});
+      const read=guest.engine.fetch;
+      guest.engine.fetch=(d,ids,...rest)=>{
+        if(ids.includes('host')&&d.sha256===targetHash)peerBegan.set(id,Date.now());
+        return read(d,ids,...rest);
+      };
+      guest.state.now=0;
+      guests.push(guest);f.connect('host',id);
+    }
+    await source.room.publish(input('init',0));
+    await source.room.publish(input('media',1));
+    await until(()=>{
+      for(const g of guests)g.room.tick();
+      return new Set(f.heads.filter(x=>x.from==='host'&&x.head?.capability==='edge-stream/web-group'&&x.head.enabled).map(x=>x.to)).size===4;
+    });
+    function recovered(guests){
+      for(const g of guests){
+        Object.assign(g.state,{hadPlayback:true,playing:true,buffered:18,frames:100});
+        g.room.tick();
+      }
+    }
+    // Two viewers have just filled their playback reserves. The other two still need a shared copy.
+    if(recoverReserve)recovered(guests.slice(0,2));
+    // Let a small earlier fragment use the host first. The target is still lookahead at every viewer.
+    await source.room.publish(target);
+    await until(()=>{
+      for(const g of guests)g.room.tick();
+      source.room.tick();
+      return guests.every((_,i)=>fetches.has('leaf-'+i+targetHash));
+    },3000);
+    if(revokeHelper){
+      for(const [index,g] of guests.entries()){
+        const to='leaf-'+index;
+        const enabled=f.heads.find(x=>x.to===to&&x.head.capability==='edge-stream/web-group'&&x.head.enabled).head;
+        const ready=f.heads.find(x=>x.to===to&&x.head.capability==='edge-stream/web-ready'&&x.head.shared&&x.head.sequence===2).head;
+        g.room.message('host',{op:'LIVE_HEAD',head:{...enabled,enabled:false}});
+        g.room.message('host',{op:'LIVE_HEAD',head:ready});
+      }
+      readyToRead.resolve();
+      await until(()=>guests.every(g=>g.items.includes(2)));
+      assert.equal(aborted.size,4,'withdrawal cancels each in-flight body');
+      for(const [index,guest] of guests.entries()){
+        assert.equal(fetches.get('leaf-'+index+targetHash),1,'a stale READY must not reopen a withdrawn grant');
+        assert.equal(guest.room.snapshot().appendedWebMediaBytes,0);
+        assert.ok(f.deliveries.some(([id,peer,seq])=>id==='leaf-'+index&&peer==='host'&&seq===2));
+      }
+    }else if(stallHelper){
+      const recoverAt=Date.now();
+      await until(()=>guests.every(g=>g.items.includes(2)),3300);
+      assert.ok(Date.now()-recoverAt<3300,'a stalled confirmed CDN GET must return promptly to the advertised host');
+      for(let i=0;i<guests.length;i++){
+        const leaf='leaf-'+i;
+        assert.ok(peerBegan.get(leaf)-began.get(leaf)<1200,'the host must be contacted before the full CDN read timeout');
+        assert.ok(f.deliveries.some(([id,peer,sequence])=>id===leaf&&peer==='host'&&sequence===2));
+      }
+    }else{
+      if(recoverReserve){
+        assert.ok(!f.heads.some(x=>['leaf-0','leaf-1'].includes(x.from)&&
+          x.head.capability==='edge-stream/web-want'&&x.head.sequence===2),
+          'buffered viewers must not ask the host to pay for the target');
+        recovered(guests.slice(2));
+        readyToRead.resolve();
+        assert.equal(aborted.size,0,'a recovered reserve must not cancel an already confirmed GET');
+      }
+      await until(()=>guests.every(g=>g.items.includes(2)),3500);
+      assert.equal(store.puts.filter(k=>k===targetHash).length,1);
+      for(const guest of guests)assert.ok(guest.room.snapshot().appendedWebMediaBytes>=target.bytes.length);
+      assert.ok(!f.deliveries.some(([,peer,seq])=>peer==='host'&&seq===2),'the successful shared copy displaces four host copies');
+      if(recoverReserve){
+        const next=input('media',3);
+        await source.room.publish(next);
+        await until(()=>{for(const g of guests)g.room.tick();return guests.every(g=>g.items.includes(3));});
+        assert.ok(!f.heads.some(x=>x.head.capability==='edge-stream/web-want'&&x.head.sequence===3));
+        assert.ok(!store.puts.includes(hash('sha256',next.bytes)),'four healthy viewers create no fresh paid media upload');
+      }
+    }
+  }finally{readyToRead.resolve();f.close();}
+}
+
+test('four receive-only viewers play an advertised programme fragment from one confirmed helper PUT',async()=>{
+  await receiveOnlyHelperRoom();
+});
+test('receive-only viewers reuse a paid shared upload across buffer recovery without requesting the next upload',async()=>{
+  await receiveOnlyHelperRoom({recoverReserve:true});
+});
+
+test('four receive-only viewers return to the same live host if the confirmed programme GET hangs',async()=>{
+  await receiveOnlyHelperRoom({stallHelper:true});
+});
+
+test('withdrawing a shared grant cancels in-flight CDN reads and ignores a replayed READY',async()=>{
+  await receiveOnlyHelperRoom({revokeHelper:true});
+});
+
+test('a confirmed in-flight shared PUT survives a new head but never holds the play cursor or renews its deadline',async()=>{
+  const f=await fixture({firstCopy:false});
+  const finishSign=Promise.withResolvers(),finishPut=Promise.withResolvers();
+  const target=hash('sha256',input('media',2).bytes);
+  const store=demandStore({beforeSign:h=>h===target?finishSign.promise:undefined,
+    beforePut:h=>h===target?finishPut.promise:undefined});
+  const source=f.node('host',{host:true,forwards:()=>false,webSource:{lifetimeSeconds:180,upload:store.upload}});
+  const viewers=new Map(),earlier=new Map(),fetches=[];
+  const ids=['cursor','deadline','without-hint'];
+  const send=source.engine.sendLiveHead;
+  source.engine.sendLiveHead=(to,h)=>to==='without-hint'&&h.capability==='edge-stream/web-sending'?true:send(to,h);
+  function at(ms){source.state.now=ms;for(const v of viewers.values())v.state.now=ms;}
+  function tick(){for(const v of viewers.values())v.room.tick();source.room.tick();}
+  const signalled=(cap,seq)=>f.heads.filter(x=>x.head.capability==='edge-stream/web-'+cap&&x.head.sequence===seq);
+  try{
+    for(const id of ids){
+      const hold=Promise.withResolvers();earlier.set(id,hold);
+      const fetch={get:async d=>{
+        fetches.push({id,seq:d.sequence});
+        const bytes=store.bytesByHash.get(d.sha256);
+        if(!bytes)throw Error('object missing');
+        return bytes.slice();
+      },stats:()=>({})};
+      const v=f.node(id,{forward:false,webSource:{lifetimeSeconds:180,fetch}});
+      const read=v.engine.fetch;
+      v.engine.fetch=async(d,...args)=>{if(d.sequence===1)await hold.promise;return read(d,...args);};
+      viewers.set(id,v);f.connect('host',id);
+    }
+    at(0);await source.room.publish(input('init',0));await source.room.publish(input('media',1));
+    await until(()=>{tick();return f.heads.filter(x=>x.head.capability==='edge-stream/web-group'&&x.head.enabled).length>=3;});
+    await source.room.publish(input('media',2));
+    await until(()=>{tick();return signalled('want',2).length===3;});
+    assert.equal(signalled('sending',2).length,0,'signing alone never promises an in-flight PUT');
+    finishSign.resolve();
+    await until(()=>signalled('sending',2).length===2&&store.puts.includes(target));
+    at(2100);await source.room.publish(input('media',3));
+    await until(()=>{tick();return signalled('want',3).some(x=>x.from==='without-hint');});
+    assert.deepEqual(signalled('want',3).map(x=>x.from),['without-hint'],
+      'only a viewer that heard the actual PUT start reserves the original lookahead for longer');
+    assert.equal(fetches.some(x=>x.seq===2),false,'the sending hint cannot start a CDN GET');
+    earlier.get('cursor').resolve();
+    await until(()=>{tick();return viewers.get('cursor').items.includes(2);});
+    assert.ok(f.deliveries.some(([id,peer,seq])=>id==='cursor'&&peer==='host'&&seq===2),
+      'an urgent cursor can use the host before the PUT finishes');
+    const lateHint=signalled('sending',2).find(x=>x.to==='deadline').head;
+    at(3950);viewers.get('deadline').room.message('host',{op:'LIVE_HEAD',head:lateHint});
+    at(4100);tick();
+    await until(()=>signalled('want',3).some(x=>x.from==='deadline'));
+    assert.ok(signalled('cancel',2).some(x=>x.from==='deadline'),'replaying a hint cannot renew a reservation');
+    assert.equal(fetches.some(x=>x.seq===2),false);
+  }finally{for(const hold of earlier.values())hold.resolve();finishSign.resolve();finishPut.resolve();f.close();}
+});
+
+test('a full-rate picture on a busy uplink shares a media PUT only while two distinct viewers need it',{timeout:12_000},async()=>{
+  const f=await fixture({firstCopy:false}),signing=Promise.withResolvers(),finishSign=Promise.withResolvers();
+  const media=n=>({...input('media',n),bytes:new Uint8Array(65_000).fill(n)});
+  const lastHash=hash('sha256',media(10).bytes);
+  const store=demandStore({beforeSign:async h=>{if(h===lastHash){signing.resolve();await finishSign.promise;}}});
+  try{
+    const source=f.node('host',{host:true,setPictureBits:()=>true,forwards:()=>false,
+      webSource:{lifetimeSeconds:180,upload:store.upload}});
+    source.state.slow=30;
+    const names=['a','b','direct'],viewers=[],wants=new Map();
+    for(const name of names){
+      const reader=mod.exports.createWebSourceFetcher({place:{pullBase:'https://fixture.invalid',prefix:'live',lifetimeSeconds:180},
+        fetchImpl:async url=>{
+          const sha=new URL(url).pathname.split('/').at(-1).slice(0,-4),bytes=store.bytesByHash.get(sha);
+          return new Response(bytes??null,{status:bytes?200:404});
+        }});
+      const guest=f.node(name,{forward:false,webSource:name==='direct'?undefined:{lifetimeSeconds:180,fetch:reader}});
+      const send=guest.engine.sendLiveHead;
+      guest.engine.sendLiveHead=(to,h)=>{
+        // Hold actual viewer hints so the trace can deliver them independently, including a cancellation during signing.
+        if(h.capability==='edge-stream/web-want'){wants.set(name+h.sequence,h);return true;}
+        return send(to,h);
+      };
+      viewers.push(guest);f.connect('host',name);
+    }
+    const descriptor=n=>[...source.cache.values()].find(item=>item.d.sequence===n).d;
+    const at=t=>{source.state.now=t;for(const guest of viewers)guest.state.now=t;};
+    const tick=()=>{source.room.tick();for(const g of viewers)g.room.tick();};
+    const control=(name,h)=>source.room.message(name,{op:'LIVE_HEAD',head:h});
+    const send=(name,n)=>control(name,wants.get(name+n));
+    at(0);await source.room.publish(input('init',0));
+    for(let n=1;n<=8;n++){
+      const t=(n-1)*2000;at(t);await source.room.publish(media(n));
+      if(n===1)await until(()=>{tick();return f.heads.filter(x=>x.head.capability==='edge-stream/web-group'&&x.head.enabled).length===2;});
+      await until(()=>viewers.every(v=>v.items.includes(n)));
+      if(n===2){
+        const group=f.heads.find(x=>x.head.capability==='edge-stream/web-group').head;
+        const hint={capability:'edge-stream/web-want',epochId:group.epochId,infoHash:descriptor(n).infoHash,sequence:n,ahead:true};
+        control('a',hint);tick();await sleep(10);
+        assert.equal(store.puts.includes(descriptor(n).sha256),false,'two group members do not imply two matching demands during opening');
+        control('a',{...hint,capability:'edge-stream/web-cancel'});
+      }
+      // London reported two-second originals of about 65 kB and a busy uplink at the 400 kbit/s picture rate.
+      at(t+1800);for(const name of names)source.state.uploaded(name,descriptor(n).infoHash,1700);
+    }
+    const pressure=source.room.snapshot().controller.picture;
+    assert.equal(pressure.level,0);assert.equal(pressure.upload.pressed,true);
+    assert.equal(pressure.videoBitsPerSecond,400000);
+    const announce=source.engine.announceLiveHave;
+    source.engine.announceLiveHave=(id,d)=>id==='direct'||d.sequence<9?announce(id,d):false;
+    for(const n of [9,10]){
+      const t=(n-1)*2000;at(t);await source.room.publish(media(n));
+      await until(()=>viewers.every(v=>v.room.snapshot().mediaSequence===n));
+      at(t+1800);
+      await until(()=>{tick();return wants.has('a'+n)&&wants.has('b'+n)&&viewers[2].items.includes(n);});
+      const d=descriptor(n);
+      assert.ok(f.deliveries.some(([who,from,seq])=>who==='direct'&&from==='host'&&seq===n));
+      source.state.uploaded('direct',d.infoHash,1700);
+      assert.equal(source.room.snapshot().controller.picture.upload.pressed,true);
+      send('a',n);send('a',n);tick();await sleep(10);
+      assert.equal(store.puts.includes(d.sha256),false,'one current viewer or a replay cannot spend the pressured uplink');
+      send('b',n);
+      if(n===9){
+        await until(()=>viewers.every(v=>v.items.includes(n)));
+        assert.equal(store.puts.filter(h=>h===d.sha256).length,1);
+        for(const guest of viewers.slice(0,2))assert.equal(guest.room.snapshot().appendedWebMediaBytes,d.lengthBytes);
+      }else{
+        await signing.promise;
+        control('b',{...wants.get('b'+n),capability:'edge-stream/web-cancel'});
+        finishSign.resolve();
+        await until(()=>store.upload.stats().skipped===1);
+        assert.equal(store.puts.includes(d.sha256),false,'remaining singleton demand must not PUT an already signed object');
+        for(const name of names)announce(name,d);
+        await until(()=>viewers.every(v=>v.items.includes(n)));
+      }
+    }
+  }finally{finishSign.resolve();f.close();}
 });

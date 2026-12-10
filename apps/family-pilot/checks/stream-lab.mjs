@@ -13,18 +13,25 @@ import { freshInvitation } from './fresh-invitation-browser.mjs';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { createHash } from 'node:crypto';
+import { createServer } from 'node:http';
 import { execFileSync } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { writeFile, mkdir } from 'node:fs/promises';
-import { join as path } from 'node:path';
-import { chromium } from 'playwright';
-import { createControlServer } from '../server.mjs';
+import { join as path, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { chromium, devices } from 'playwright';
+import { webSourceSettings } from '../infra/web-source.mjs';
 import { verifyPageManifest } from '../page-manifest.mjs';
 
 const arg = (name, fallback) => {
   const i = process.argv.indexOf('--' + name);
   return i < 0 ? fallback : process.argv[i + 1];
 };
+// Drive the reference and candidate through the same participant, impairment and measurement code.
+const appDir = process.argv.includes('--app-dir')
+  ? pathToFileURL(resolve(arg('app-dir')) + '/')
+  : new URL('../', import.meta.url);
+const { createControlServer } = await import(new URL('server.mjs', appDir));
 const name = arg('name', 'run'),
   viewerCount = Number(arg('viewers', '3')),
   seconds = Number(arg('seconds', '120')),
@@ -58,6 +65,27 @@ const checkRetention = process.argv.includes('--check-retention');
 const checkSound = process.argv.includes('--check-sound');
 const stopDuringTransfer = process.argv.includes('--stop-during-transfer');
 const receiveOnly = process.argv.includes('--receive-only');
+// --receive-only-last N: only the last N viewers keep what they get to themselves, as phones on mobile data do.
+const receiveOnlyLast = Number(arg('receive-only-last', '0'));
+// A stand-in on this computer for the store behind a CDN (src/web-source.ts). The sharer's uploads to it draw on
+// the same limited uplink as its sends to peers; --web-source-lag is how long after an upload a fetch first finds it.
+const webSourceOn = process.argv.includes('--web-source');
+const realWebSource = process.argv.includes('--web-source-real');
+const refusePull = process.argv.includes('--refuse-pull');
+const cachedMisses = process.argv.includes('--cache-pull-misses');
+const primePullMisses = process.argv.includes('--prime-pull-misses');
+const phoneLast = Number(arg('phone-last', '0'));
+assert(!(webSourceOn && realWebSource), 'Choose the local store or the real provider');
+assert([refusePull, cachedMisses, primePullMisses].filter(Boolean).length <= 1 &&
+  (!(refusePull || cachedMisses || primePullMisses) || realWebSource),
+  'Choose one pull fault and enable the real provider');
+for (const n of [receiveOnlyLast, phoneLast]) assert(Number.isInteger(n) && n >= 0 && n <= viewerCount, 'Invalid viewer count');
+const provider = realWebSource ? webSourceSettings(process.env) : null;
+assert(!realWebSource || provider, '--web-source-real requires the room service provider settings');
+if (primePullMisses) assert(process.env.WEB_SOURCE_BUCKET === 'sameend-test-london' &&
+  /^ws-lab-[0-9a-f]{12}$/.test(provider.prefix) && /^https:\/\/[a-z0-9-]+\.b-cdn\.net$/.test(provider.pullBase),
+  'Real negative-cache priming requires the isolated London qualification prefix');
+const webSourceLagMs = Number(arg('web-source-lag', '150'));
 const storageGb = Number(arg('storage-gb', '0'));
 assert(
   storageGb === 0 || (storageGb >= 0.001 && storageGb <= 1),
@@ -111,6 +139,12 @@ function shape(stopDuringTransfer) {
           state.byLabel[k] = (state.byLabel[k] ?? 0) + bytes;
         }
         const data = queue.shift();
+        if (channel.webUpload) {
+          // Part of an upload to the web source: it has had its share of the uplink.
+          data.done?.();
+          moved = true;
+          continue;
+        }
         try {
           nativeSend.call(channel, data);
         } catch {
@@ -149,6 +183,27 @@ function shape(stopDuringTransfer) {
       return native.call(this) + (queues.get(this) ?? []).reduce((a, d) => a + size(d), 0);
     },
   });
+  // An HTTP upload takes its turn with the data channels, a piece at a time, and goes once all of it has had room.
+  const webChannel = { webUpload: true, readyState: 'open', label: 'web-source', bufferedAmountLowThreshold: 0 };
+  window.__uplinkHttp = (bytes) =>
+    new Promise((done) => {
+      if (!state.kbit) {
+        state.sent += bytes;
+        state.byLabel['web-source'] = (state.byLabel['web-source'] ?? 0) + bytes;
+        return done();
+      }
+      const queue = queues.get(webChannel) ?? [];
+      for (let left = bytes; left > 0; left -= 16384)
+        queue.push({ byteLength: Math.min(16384, left), done: left <= 16384 ? done : undefined });
+      queues.set(webChannel, queue);
+      state.queued += bytes;
+      if (!timer) timer = setTimeout(pump, 0);
+    });
+  const nativeFetch = window.fetch;
+  window.fetch = async function (input, init) {
+    if (init?.method === 'PUT' && init.body?.byteLength) await window.__uplinkHttp(init.body.byteLength);
+    return nativeFetch.call(this, input, init);
+  };
   window.__setUplink = (kbit) => {
     state.kbit = kbit;
     last = performance.now();
@@ -189,6 +244,9 @@ const sample = async () => {
     statusText: document.querySelector('#room-live-status')?.textContent ?? '',
     fromHost: hook?.receivedFromHost ?? 0,
     fromViewers: hook?.receivedFromViewers ?? 0,
+    fromWeb: hook?.receivedFromWeb ?? 0,
+    appendedWebMediaBytes: hook?.appendedWebMediaBytes ?? 0,
+    webSource: hook?.webSource ?? null,
     posts: [...document.querySelectorAll('[data-entry-type]')].reduce(
       (a, e) => ((a[e.dataset.entryType] = (a[e.dataset.entryType] ?? 0) + 1), a),
       {},
@@ -217,7 +275,7 @@ const sample = async () => {
 };
 
 const bundleSha256 = createHash('sha256')
-  .update(await readFile(new URL('../dist/app.js', import.meta.url)))
+  .update(await readFile(new URL('dist/app.js', appDir)))
   .digest('hex');
 const result = {
   name,
@@ -235,7 +293,9 @@ const result = {
     cut: cut?.[0] ?? null,
     leave: leave?.[0] ?? null,
     automaticClips: clipsMode,
-    receiveOnly, stopDuringTransfer,
+    receiveOnly, receiveOnlyLast, phoneLast, stopDuringTransfer,
+    webSource: realWebSource ? 'provider' : webSourceOn ? 'local' : 'off',
+    refusedPull: refusePull, injectedCachedMisses: cachedMisses, primedRealCachedMisses: primePullMisses,
   },
   limits: [
     'One computer; pages in one Chrome',
@@ -245,7 +305,43 @@ const result = {
   people: {},
   errors: [],
 };
-const server = createControlServer({ testMode: true, maxPeers: viewerCount + 2, iceServers: [] });
+let webStore;
+if (webSourceOn) {
+  const held = new Map(),
+    cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'GET, PUT, OPTIONS', 'Access-Control-Allow-Headers': 'content-type,x-amz-checksum-sha256' };
+  const stats = (webStore = { puts: 0, putBytes: 0, gets: 0, getBytes: 0, misses: 0 });
+  webStore.server = createServer(async (request, response) => {
+    const name = /^\/live\/([0-9a-f]{64})\.m4s$/.exec(request.url ?? '')?.[1];
+    if (request.method === 'OPTIONS') return response.writeHead(204, cors).end();
+    if (!name) return response.writeHead(404, cors).end();
+    if (request.method === 'PUT') {
+      const chunks = [];
+      for await (const chunk of request) chunks.push(chunk);
+      const bytes = Buffer.concat(chunks);
+      const supplied = request.headers['x-amz-checksum-sha256'];
+      const checksum = createHash('sha256').update(bytes).digest('base64');
+      if (supplied !== checksum || Buffer.from(checksum, 'base64').toString('hex') !== name) {
+        return response.writeHead(400, cors).end();
+      }
+      stats.puts++;
+      stats.putBytes += bytes.length;
+      setTimeout(() => held.set(name, bytes), webSourceLagMs);
+      return response.writeHead(201, cors).end();
+    }
+    const bytes = held.get(name);
+    if (!bytes) {
+      stats.misses++;
+      return response.writeHead(404, cors).end();
+    }
+    stats.gets++;
+    stats.getBytes += bytes.length;
+    response.writeHead(200, { ...cors, 'Content-Type': 'application/octet-stream', 'Content-Length': bytes.length }).end(bytes);
+  });
+  await new Promise((ok) => webStore.server.listen(0, '127.0.0.1', ok));
+  const origin = `http://127.0.0.1:${webStore.server.address().port}`;
+  webStore.settings = { pullBase: origin, uploadOrigin: origin, prefix: 'live', lifetimeSeconds: 180, maxBytes: 4 * 1024 * 1024, sign: (sha256) => `${origin}/live/${sha256}.m4s` };
+}
+const server = createControlServer({ testMode: true, maxPeers: viewerCount + 2, iceServers: [], webSource: provider ?? webStore?.settings ?? null });
 await new Promise((ok, no) => {
   server.server.once('error', no);
   server.server.listen(0, '127.0.0.1', ok);
@@ -294,9 +390,42 @@ const contexts = [],
   joinedAt = {},
   pageSessions = {};
 async function open(id, kbit) {
-  const context = await browser.newContext(
-    id.startsWith('phone') ? { viewport: { width: 412, height: 915 }, isMobile: true, hasTouch: true } : {},
-  );
+  const phone = id.startsWith('phone') || (id.startsWith('viewer-') && Number(id.slice(7)) > viewerCount - phoneLast);
+  const context = await browser.newContext(phone ? devices['Pixel 7'] : {});
+  if (id === 'sharer' && primePullMisses) {
+    const attempted = new Set();
+    result.realCachePriming = { attempts: 0, early404: 0 };
+    await context.route(provider.uploadOrigin + '/**', async route => {
+      const request = route.request();
+      const path = new URL(request.url()).pathname;
+      const start = '/sameend-test-london/' + provider.prefix + '/';
+      const name = path.startsWith(start) ? path.slice(start.length) : '';
+      const witnessed = Object.values(result.providerHttp ?? {}).some(row => row.get.cached404 > 0);
+      if (request.method() === 'PUT' && /^[a-f0-9]{64}\.m4s$/.test(name) &&
+          !witnessed && attempted.size < 16 && !attempted.has(name)) {
+        attempted.add(name);
+        result.realCachePriming.attempts++;
+        try {
+          const response = await fetch(provider.pullBase + '/' + provider.prefix + '/' + name,
+            { redirect:'error', signal:AbortSignal.timeout(2000) });
+          if (response.status === 404) result.realCachePriming.early404++;
+          await response.body?.cancel();
+        } catch { /* The viewer's actual CDN responses determine whether the fault was observed. */ }
+      }
+      await route.continue();
+    });
+  }
+  if (id !== 'sharer' && (refusePull || cachedMisses)) {
+    const expires = new Map();
+    await context.route(provider.pullBase + '/**', async (route) => {
+      if (refusePull) return route.abort('connectionrefused');
+      // Reproduce a viewer's early 404 remaining at the edge for the window measured in London.
+      const url = route.request().url();
+      if (!expires.has(url)) expires.set(url, Date.now() + 12_000);
+      if (Date.now() >= expires.get(url)) return route.continue();
+      return route.fulfill({ status: 404, headers: { 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' } });
+    });
+  }
   contexts.push(context);
   await context.addInitScript(shape, stopDuringTransfer && id === 'sharer');
   // Every page in the bench counts as in sight unless --hide says otherwise: a headless page may report itself hidden.
@@ -360,16 +489,33 @@ async function open(id, kbit) {
       };
     });
   const page = await context.newPage();
+  if (realWebSource) {
+    const traffic = { get: {}, put: {} };
+    (result.providerHttp ??= {})[id] = traffic;
+    const observe = (request, outcome) => {
+      const origin = new URL(request.url()).origin;
+      const counters = request.method() === 'GET' && origin === provider.pullBase ? traffic.get
+        : request.method() === 'PUT' && origin === provider.uploadOrigin ? traffic.put : null;
+      if (counters) counters[outcome] = (counters[outcome] ?? 0) + 1;
+    };
+    page.on('response', (response) => {
+      observe(response.request(), String(response.status()));
+      if (response.status() === 404 && response.headers()['cdn-cache']?.toUpperCase() === 'HIT') {
+        observe(response.request(), 'cached404');
+      }
+    });
+    page.on('requestfailed', (request) => observe(request, 'failed'));
+  }
   pages[id] = page;
   const cdp = await context.newCDPSession(page);
   pageSessions[id] = cdp;
   if (id !== 'sharer' && cpuRate > 1) await cdp.send('Emulation.setCPUThrottlingRate', { rate: cpuRate });
-  if (process.env.LAB_DEBUG)
+  if (process.env.LAB_DEBUG && !realWebSource)
     page.on('console', (m) => {
       if (m.type() === 'error' || m.type() === 'warning')
         (result.console ??= []).push(`${id}: ${m.text().slice(0, 200)}`);
     });
-  page.on('pageerror', (e) => result.errors.push(`${id}: ${String(e.message).slice(0, 200)}`));
+  page.on('pageerror', (e) => result.errors.push(`${id}: ${realWebSource ? e.name : String(e.message).slice(0, 200)}`));
   await page.goto(base);
   await page.waitForFunction(() => !document.querySelector('#start-chat').disabled, null, { timeout: 30000 });
   await page.evaluate((k) => window.__setUplink(k), kbit);
@@ -468,7 +614,7 @@ async function join(host, id, kbit) {
         }
       }
     }, clipBoxes);
-  if (receiveOnly) {
+  if (receiveOnly || (/^viewer-(\d+)$/.test(id) && Number(id.slice(7)) > viewerCount - receiveOnlyLast)) {
     await page.locator('#forwarding').evaluate((box) => { box.checked = false; box.dispatchEvent(new Event('change')); });
   }
   await page.fill('#invite-input', await freshInvitation(host));
@@ -494,6 +640,7 @@ async function join(host, id, kbit) {
 try {
   browserServer = await chromium.launchServer({
     host: '127.0.0.1',
+    env: Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(WEB_SOURCE_|BUNNY_)/.test(key))),
     executablePath,
     headless: process.env.LAB_HEADFUL !== '1',
     args: [
@@ -776,6 +923,10 @@ try {
   try {
     await closeBrowser();
   } finally {
+    if (webStore) {
+      webStore.server.close();
+      webStore.server.closeAllConnections();
+    }
     const stopped = new Promise((ok) => server.server.close(ok));
     server.server.closeAllConnections();
     await stopped;
@@ -803,7 +954,7 @@ for (const [id, person] of Object.entries(result.people)) {
     inStall = stuck;
   }
   const lastSample = s[s.length - 1],
-    total = lastSample.fromHost + lastSample.fromViewers;
+    total = lastSample.fromHost + lastSample.fromViewers + lastSample.fromWeb;
   summary[id] = {
     joinedAtSecond: joinSecond,
     secondsToPicture: first < 0 ? null : s[first].second - joinSecond,
@@ -842,6 +993,7 @@ result.sharer = {
   playerInViewport: sharer.some((x) => x.panel?.shown && x.panel.top >= 0 && x.panel.top < x.panel.window[1]),
 };
 await mkdir(out, { recursive: true });
+if (webStore) result.webStore = { puts: webStore.puts, putBytes: webStore.putBytes, gets: webStore.gets, getBytes: webStore.getBytes, misses: webStore.misses, lagMs: webSourceLagMs };
 await writeFile(path(out, `stream-lab-${name}.json`), JSON.stringify(result) + '\n');
 
 const esc = (s) =>
