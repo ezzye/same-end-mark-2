@@ -15,7 +15,7 @@ async function fixture({firstCopy}={}){
  // Explicit scenario timestamps and real elapsed time share the same origin.
  const startedAt=performance.now();
  const now=()=>performance.now()-startedAt;
- function node(id,{host=false,forward=true,firstCopy=config.firstCopy.enabled,setPictureBits,webSource,forwards,onlyOriginalSupplier}={}){
+ function node(id,{host=false,forward=true,firstCopy=config.firstCopy.enabled,setPictureBits,webSource,forwards,onlyOriginalSupplier,pictureFactory}={}){
   const cache=new Map(),items=[],state={forward,closed:0,withdrawals:[],revoked:[],heads:[],urgent:[]};let room;
   const engine={
    async put(input){const {info}=await buildObjectInfo(input.bytes);const d={kind:input.kind,track:'muxed',sequence:input.sequence,mediaStartMs:input.mediaStartMs,durationMs:input.durationMs,mime:input.mime,codecConfigId:input.codecConfigId,lengthBytes:input.bytes.length,infoHash:hash('sha1',info),sha256:hash('sha256',input.bytes)};cache.set(d.infoHash,{d,bytes:input.bytes.slice()});return d},
@@ -29,7 +29,7 @@ async function fixture({firstCopy}={}){
    sendLiveUrgent(peer,epoch,d){state.urgent.push(d.sequence);if(state.wireUrgency)queueMicrotask(()=>nodes.get(peer)?.room.message(id,{op:'LIVE_URGENT',epochId:epoch,sequence:d.sequence,infoHash:d.infoHash}));return true},
   };
   const sink={async append(d,b,timing){if(state.timings)state.timings.set(d.sequence,timing);if(state.blockInit&&d.sequence===0)await state.blockInit;if(state.failOn===d.sequence)throw Error('decoder failure');assert.equal(hash('sha256',b),d.sha256);if(state.growBuffer&&d.kind==='media')state.buffered=(state.buffered??0)+d.durationMs/1000;items.push(d.sequence)},fail(){state.failed=true},setStreamAvailable(){},setSuppliers(){},setCaughtUp(){},setNetworkPaused(value){state.networkPaused=value},setWaitingForPicture(value){state.waiting=value},pause(){state.paused=true},restoreBreak(mode,chosen){state.restored=[mode,chosen]},snapshot(){return {bufferedSeconds:state.buffered??0,pausedByUser:!!state.paused,state:state.readyAt===undefined?state.readiness:(state.buffered??0)>=state.readyAt?'ready':'filling',bufferTargetSeconds:state.readyAt,qualityAdvice:state.advice??'hold',stalled:!!state.stalled,playing:!!state.playing,presentedFrames:state.frames??0,presentedPlayback:!!state.hadPlayback,startupReason:state.startupReason,away:!!state.away,breakMode:state.breakMode,breakSoundChosen:state.breakSoundChosen}},async close(){state.closed++}};
-  room=createEdgeStreamRoom({roomId:'room',sourceKey:identity.publicKey,...(host?{privateKey:identity.privateKey}:{}),selfId:id,engine,config:firstCopy===config.firstCopy.enabled?config:{...config,firstCopy:{...config.firstCopy,enabled:firstCopy}},device:'phone',now:()=>state.now??now(),current:()=>true,isHost:p=>p==='host',forward:()=>state.forward,firstCopyVisible:()=>!state.hidden,setPictureBits,webSource,forwards,onlyOriginalSupplier,openPicture:()=>sink});
+  room=createEdgeStreamRoom({roomId:'room',sourceKey:identity.publicKey,...(host?{privateKey:identity.privateKey}:{}),selfId:id,engine,config:firstCopy===config.firstCopy.enabled?config:{...config,firstCopy:{...config.firstCopy,enabled:firstCopy}},device:'phone',now:()=>state.now??now(),current:()=>true,isHost:p=>p==='host',forward:()=>state.forward,firstCopyVisible:()=>!state.hidden,setPictureBits,webSource,forwards,onlyOriginalSupplier,openPicture:()=>pictureFactory?pictureFactory(sink):sink});
   const result={room,engine,cache,items,state,sink};nodes.set(id,result);return result;
  }
  function connect(a,b){nodes.get(a).room.readyPeer(b,true);nodes.get(b).room.readyPeer(a,true)}
@@ -120,9 +120,9 @@ async function gapFixture(f,mediaSize,initialSequence=1){
 // Use a real signed room and the production 3s stagger. Salt 52 gives #11 a 374ms
 // turn and #10 a 2626ms turn, reproducing a later fragment winning the same host slot.
 const openingHostCases=[
-  ['both offers','off'],['both offers','refused'],['live edge','off'],
-  ['queued successor','off'],['flowing successor','refused'],
-  ['unknown suppliers','off'],['working helper','healthy'],['forwarding peer','off'],
+  ['both offers','off'],['both offers','refused'],['live edge','off'],['live edge','refused'],
+  ['queued successor','refused'],['flowing successor','refused'],
+  ['unknown suppliers','refused'],['working helper','healthy'],['forwarding peer','refused'],
 ];
 for(const [scenario,helper] of openingHostCases){
  test(`last opening fragment at the sole host (${scenario}, helper ${helper})`,async t=>{
@@ -156,6 +156,7 @@ for(const [scenario,helper] of openingHostCases){
     if(d.sequence===1&&helper!=='off')await opening.promise;
     if(d.sequence>=10){
       attempts.push({sequence:d.sequence,signal,peer:peers[0]});
+      if(scenario==='live edge'&&d.sequence===10)await release.promise;
       if(d.sequence===11&&(scenario==='queued successor'||scenario==='flowing successor'||relay)){
         if(scenario==='flowing successor')progress({verifiedBytes:16384,remoteVerifiedBytes:16384,totalBytes:d.lengthBytes});
         await new Promise(resolve=>{signal.addEventListener('abort',resolve,{once:true});void release.promise.then(resolve);});
@@ -216,9 +217,15 @@ for(const [scenario,helper] of openingHostCases){
       at(22000);release.resolve();
     }else{
       offer(10);if(scenario!=='live edge')offer(11);
-      await until(()=>{viewer.room.tick();return attempts.length>0;});
-      const ordinary=scenario==='unknown suppliers'||scenario==='working helper';
-      assert.equal(attempts[0].sequence,ordinary?11:10,'the real source selection must use the appropriate turn');
+      if(scenario==='live edge'){
+        await until(()=>viewer.room.snapshot().receiveProgress.nextHolders===1);
+        assert.equal(viewer.room.snapshot().receiveProgress.openingCursor,helper==='off'?null:'prompt',
+          'only a configured, unavailable helper changes the released priority at the live head');
+        release.resolve();
+      }
+      await until(()=>{viewer.room.tick();return attempts.length>0;},3500);
+      const successorFirst=scenario==='unknown suppliers'||scenario==='working helper'||(scenario==='both offers'&&helper==='off');
+      assert.equal(attempts[0].sequence,successorFirst?11:10,'the real source selection must use the appropriate turn');
       at(22000);offer(10);
       if(scenario!=='live edge')offer(11);
     }
@@ -415,9 +422,44 @@ test('the source can seed its only relay across the opposite side of the eight-d
 test('untrusted and expired signed heads do not start a viewer',async()=>{
  const f=await fixture();try{const h=f.node('host',{host:true}),v=f.node('viewer');f.connect('host','viewer');const d=await h.engine.put(input('init',0));const now=Date.now();const unsigned={version:'semk2-pilot/1',roomId:'room',epochId:randomKey(),sequence:1,issuedAtMs:now-5000,expiresAtMs:now-1,ended:false,objects:[d]};const expired=await signHead(unsigned,f.identity.privateKey);v.room.message('host',{op:'LIVE_HEAD',head:expired});v.room.message('host',{op:'LIVE_HEAD',head:{...expired,expiresAtMs:now+10000}});await sleep(50);assert.equal(v.room.snapshot().headSequence,0);assert.deepEqual(v.items,[])}finally{f.close()}
 });
-test('restarting source opens a fresh picture and rejects old epoch data',async()=>{
- const f=await fixture();try{const h=f.node('host',{host:true}),v=f.node('viewer');f.connect('host','viewer');await h.room.publish(input('init',0,1));await h.room.publish(input('media',1,1));await until(()=>v.items.length>=2);await h.room.publish(input('init',0,2));await h.room.publish(input('media',1,2));await until(()=>v.items.length>=4);assert(v.state.closed>=1);assert.deepEqual(v.items,[0,1,0,1]);}finally{f.close()}
-});
+for(const configured of [false,true]){
+ test(`restarting a source reopens both pictures with the room's helper ${configured?'configured':'off'}`,async()=>{
+  const f=await fixture();
+  function pictures(){
+   const openings=[];
+   return {openings,pictureFactory:sink=>{
+    const calls=[];openings.push(calls);
+    return {...sink,
+     setWebSourceConfigured(value){calls.push(['helper',value]);},
+     setStreamAvailable(value){calls.push(['available',value]);sink.setStreamAvailable(value);},
+     append(d,...rest){calls.push(['append',d.sequence]);return sink.append(d,...rest);},
+    };
+   }};
+  }
+  const preview=pictures(),playback=pictures();
+  const unavailable=async()=>{throw Error('unavailable');};
+  try{
+   const h=f.node('host',{host:true,pictureFactory:preview.pictureFactory,
+    webSource:configured?{lifetimeSeconds:180,upload:mod.exports.createWebSourceUploader({sign:unavailable})}:undefined});
+   const v=f.node('viewer',{pictureFactory:playback.pictureFactory,
+    webSource:configured?{lifetimeSeconds:180,fetch:{get:unavailable,stats:()=>({})}}:undefined});
+   f.connect('host','viewer');
+   for(const seed of [1,2]){
+    await h.room.publish(input('init',0,seed));await h.room.publish(input('media',1,seed));
+    await until(()=>v.items.length===2*seed&&h.items.length===2*seed);
+   }
+   for(const {openings} of [preview,playback]){
+    assert.equal(openings.length,2);
+    for(const calls of openings){
+     assert.deepEqual(calls.slice(0,2),[['helper',configured],['available',true]]);
+     assert.deepEqual(calls.filter(([event])=>event==='append'),[['append',0],['append',1]]);
+    }
+   }
+   assert(v.state.closed>=1);
+   assert.deepEqual(v.items,[0,1,0,1]);
+  }finally{f.close();}
+ });
+}
 test('late viewer can bootstrap from a forwarding viewer without a host link',async()=>{
  const f=await fixture();try{const h=f.node('host',{host:true}),relay=f.node('relay'),leaf=f.node('leaf');f.connect('host','relay');await h.room.publish(input('init',0));await h.room.publish(input('media',1));await until(()=>relay.items.includes(1));f.connect('relay','leaf');await until(()=>leaf.items.includes(1));assert.deepEqual(leaf.items,[0,1]);assert(f.deliveries.some(([a,b])=>a==='leaf'&&b==='relay'));}finally{f.close()}
 });

@@ -81,6 +81,25 @@ The default peer scheduler staggers requests to give another viewer time to supp
 
 The Mac runner now checks all three refused pairs first, with identical browser request interception in both arms. It reports that comparison before starting the healthy pairs and retains the measurements for the full matrix. Receive-only viewers record the sequence and relative timings of peer fetch and append events through first play. This revision still needs fresh native playback qualification.
 
+## London qualification on eb5bf755
+
+All three refused-CDN comparisons passed. The last viewer started at 25 → 25, 26 → 25 and 26 → 26 seconds with the helper off → on. Healthy CDN delivery saved 570,978, 1,013,230 and 301,921 bytes of total host upload. All twelve priority runs had zero frozen viewer-seconds. Real uploads, Chrome and Safari reads, edge expiry after deletion and the final storage check passed.
+
+The subsequent comparison exercised seven room profiles with both players using peers alone. All 42 native runs finished and transferred zero bytes from Bunny. Six checks held the release, all in the first repeat of three profiles. The later repeats are shown to distinguish a measured regression from a consistent change across a room type.
+
+| Room and measurement | Repeat 1, release → candidate | Repeat 2 | Repeat 3 |
+| --- | --- | --- | --- |
+| Four receive-only viewers, slowest startup (s) | 26 → 28 | 25 → 25 | 25 → 26 |
+| Host upload cut from 25 to 45 s, total frozen viewer-seconds | 4 → 13 | 8 → 4 | 10 → 3 |
+| Same cut, longest single freeze (s) | 2 → 5 | 3 → 2 | 4 → 2 |
+| Two relays and one receive-only viewer, slowest startup (s) | 25 → 26 | 25 → 25 | 25 → 23 |
+| Same mixed room, final host picture target (kbit/s) | 400 → 150 | 300 → 400 | 400 → 400 |
+| Same mixed room, mean host picture target (kbit/s, rounded) | 313 → 175 | 235 → 309 | 238 → 241 |
+
+Two changes intended for helper-enabled rooms could also affect rooms with the feature switched off. The revised player uses the released startup-buffer calculation and peer-request ordering when the room service supplies no helper configuration. It still prioritises the final missing startup fragment when a configured cache is unreachable and only the host can supply it.
+
+The lab also gave the first channel in its bandwidth queue repeated opportunities to spend the shared upload budget before another backlogged channel. The revised lab shares bandwidth across active queues by bytes and applies the same shaping to the released and candidate players. The old measurements cannot establish how much either difference contributed to the native results. Acceptance still compares actual moving frames, freezes and the host's applied picture rate in every profile.
+
 ## Operations
 
 The control stack accepts a London zone, its pull origin, a Secrets Manager ARN for that zone's password and the `WebSourceEnabled` parameter. Its default, `auto`, advertises the helper when storage, the secret and the pull origin are all configured. A previously set `false` is preserved across ordinary stack updates. For the first rollout, explicitly stage with publishing off, prove that cleanup runs, then activate the qualified configuration. The room service checks for a recent successful sweep before signing. An explicit `false` remains the rollback switch. Package the Pages policy with the chosen pull origin before switching the coordinator on. Use the London test zone for synthetic qualification. A production zone requires its own short edge and browser expiry settings, CORS for `.m4s`, S3 compatibility and a tested cleanup path. The production site and the qualification origin must be able to submit browser PUTs with the signed headers.

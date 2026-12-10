@@ -106,59 +106,71 @@ function shape(stopDuringTransfer) {
   const state = (window.__uplink = { kbit: 0, queued: 0, sent: 0, byLabel: {}, channels: new Set() });
   const nativeSend = RTCDataChannel.prototype.send,
     native = Object.getOwnPropertyDescriptor(RTCDataChannel.prototype, 'bufferedAmount').get;
-  const size = (d) => (typeof d === 'string' ? d.length : (d.byteLength ?? d.size ?? 0));
-  let tokens = 0,
-    last = performance.now(),
-    timer;
+  const encoder = new TextEncoder();
+  const size = (data) => typeof data === 'string' ? encoder.encode(data).byteLength : data.byteLength ?? data.size ?? 0;
+  const sliceBytes = 16384; // At least one service slice always fits the token bucket.
+  let tokens = 0, last = performance.now(), timer, virtualTime = 0;
   const queues = new Map();
-  function pump() {
-    timer = undefined;
-    const now = performance.now(),
-      rate = state.kbit * 125; // bytes per second
-    tokens = Math.min(Math.max(16384, rate / 4), tokens + ((now - last) * rate) / 1000);
-    last = now;
-    let moved = true;
-    while (moved) {
-      moved = false;
-      for (const [channel, queue] of queues) {
-        if (!queue.length) {
-          queues.delete(channel);
-          continue;
-        }
-        if (channel.readyState !== 'open') {
-          state.queued -= queue.reduce((a, d) => a + size(d), 0);
-          queues.delete(channel);
-          continue;
-        }
-        const bytes = size(queue[0]);
-        if (bytes > tokens && state.kbit > 0) continue;
-        tokens -= bytes;
-        state.queued -= bytes;
-        state.sent += bytes;
-        {
-          const k = String(channel.label).replace(/[0-9a-f]{8,}|\d+/gi, '#');
-          state.byLabel[k] = (state.byLabel[k] ?? 0) + bytes;
-        }
-        const data = queue.shift();
-        if (channel.webUpload) {
-          // Part of an upload to the web source: it has had its share of the uplink.
-          data.done?.();
-          moved = true;
-          continue;
-        }
-        try {
-          nativeSend.call(channel, data);
-        } catch {
-          state.queued -= queue.reduce((total, entry) => total + size(entry), 0);
-          queues.delete(channel);
-          continue;
-        }
-        moved = true;
-        if (!queue.length && native.call(channel) <= channel.bufferedAmountLowThreshold)
-          channel.dispatchEvent(new Event('bufferedamountlow'));
-      }
+  function enqueue(channel, data) {
+    let flow = queues.get(channel);
+    if (!flow) {
+      flow = { frames: [], amount: 0, paid: 0, finish: virtualTime };
+      queues.set(channel, flow);
     }
-    if (queues.size) timer = setTimeout(pump, 20);
+    const bytes = size(data);
+    flow.frames.push({ data, bytes });
+    flow.amount += bytes;
+    state.queued += bytes;
+    if (timer === undefined) timer = setTimeout(pump, 0);
+  }
+  function drop(channel, flow) {
+    state.queued -= flow.amount;
+    queues.delete(channel);
+  }
+  function pump() {
+    const now = performance.now(), rate = state.kbit * 125;
+    tokens = Math.min(Math.max(sliceBytes, rate / 4), tokens + (now - last) * rate / 1000);
+    last = now;
+    // One shared bottleneck for all peer channels and HTTP. Schedule by bytes served to each
+    // backlogged flow, retaining FIFO within it. Waiting for the earliest finish lets a large
+    // frame collect tokens even while another channel keeps sending smaller messages.
+    while (queues.size) {
+      let next;
+      for (const [channel, flow] of queues) {
+        if (channel.readyState !== 'open') {
+          drop(channel, flow);
+          continue;
+        }
+        const charge = Math.min(sliceBytes, flow.frames[0].bytes - flow.paid);
+        const finish = flow.finish + charge;
+        if (!next || finish < next.finish) next = { channel, flow, charge, finish };
+      }
+      if (!next || (state.kbit && next.charge > tokens)) break;
+      const { channel, flow, charge, finish } = next;
+      if (state.kbit) tokens -= charge;
+      virtualTime = flow.finish = finish;
+      flow.paid += charge;
+      const { data, bytes } = flow.frames[0];
+      // Charge larger legal RTC messages in slices, then send the original message once.
+      if (flow.paid < bytes) continue;
+      flow.paid = 0;
+      flow.frames.shift();
+      flow.amount -= bytes;
+      state.queued -= bytes;
+      if (!flow.frames.length) queues.delete(channel);
+      if (channel.webUpload) {
+        data.done?.();
+      } else {
+        try { nativeSend.call(channel, data); }
+        catch { drop(channel, flow); continue; }
+      }
+      state.sent += bytes;
+      const label = String(channel.label).replace(/[0-9a-f]{8,}|\d+/gi, '#');
+      state.byLabel[label] = (state.byLabel[label] ?? 0) + bytes;
+      if (!channel.webUpload && !flow.frames.length && native.call(channel) <= channel.bufferedAmountLowThreshold)
+        channel.dispatchEvent(new Event('bufferedamountlow'));
+    }
+    timer = queues.size ? setTimeout(pump, 20) : undefined;
   }
   RTCDataChannel.prototype.send = function (data) {
     if (stopDuringTransfer && typeof data === 'string' && this.label === 'control') {
@@ -173,32 +185,24 @@ function shape(stopDuringTransfer) {
       state.sent += size(data);
       return nativeSend.call(this, data);
     }
-    const queue = queues.get(this) ?? [];
-    queue.push(data);
-    queues.set(this, queue);
-    state.queued += size(data);
-    if (!timer) timer = setTimeout(pump, 0);
+    enqueue(this, data);
   };
   Object.defineProperty(RTCDataChannel.prototype, 'bufferedAmount', {
     get() {
-      return native.call(this) + (queues.get(this) ?? []).reduce((a, d) => a + size(d), 0);
+      return native.call(this) + (queues.get(this)?.amount ?? 0);
     },
   });
   // An HTTP upload takes its turn with the data channels, a piece at a time, and goes once all of it has had room.
   const webChannel = { webUpload: true, readyState: 'open', label: 'web-source', bufferedAmountLowThreshold: 0 };
   window.__uplinkHttp = (bytes) =>
     new Promise((done) => {
-      if (!state.kbit) {
+      if (!bytes || (!state.kbit && !queues.has(webChannel))) {
         state.sent += bytes;
         state.byLabel['web-source'] = (state.byLabel['web-source'] ?? 0) + bytes;
         return done();
       }
-      const queue = queues.get(webChannel) ?? [];
-      for (let left = bytes; left > 0; left -= 16384)
-        queue.push({ byteLength: Math.min(16384, left), done: left <= 16384 ? done : undefined });
-      queues.set(webChannel, queue);
-      state.queued += bytes;
-      if (!timer) timer = setTimeout(pump, 0);
+      for (let left = bytes; left > 0; left -= sliceBytes)
+        enqueue(webChannel, { byteLength: Math.min(sliceBytes, left), done: left <= sliceBytes ? done : undefined });
     });
   const nativeFetch = window.fetch;
   window.fetch = async function (input, init) {
@@ -208,7 +212,7 @@ function shape(stopDuringTransfer) {
   window.__setUplink = (kbit) => {
     state.kbit = kbit;
     last = performance.now();
-    if (!timer && queues.size) timer = setTimeout(pump, 0);
+    if (timer === undefined && queues.size) timer = setTimeout(pump, 0);
   };
 }
 const sample = async ({ captureOpening, traceOpening, lastSample, pictureBeganMs }) => {

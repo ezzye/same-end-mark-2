@@ -45,7 +45,7 @@ export function createStreamViewer(o:{element:HTMLVideoElement;config:StreamingC
  const opening=createOpeningReserve(o.config.fragmentSeconds);
  const fragmentMs=o.config.fragmentSeconds*1000;
  let firstOpeningMedia:{at:number;sequence:number;position:number}|undefined;
- let openingSpan:OpeningSignedSpan|undefined;
+ let openingSpan:OpeningSignedSpan|undefined,webSourceConfigured=false;
  let sourceCrossings=0,lastOpeningReceipt=-Infinity,openingAvailableAt:number|undefined;
  let openingWait:{at:number;until:number}|undefined;
  let openingTimer:ReturnType<typeof setTimeout>|undefined,startupReserveWaitMs:number|null=null;
@@ -176,11 +176,13 @@ export function createStreamViewer(o:{element:HTMLVideoElement;config:StreamingC
   if(!inOpening())return;
   const at=now();
   firstOpeningMedia??={at,sequence:d.sequence,position:o.element.currentTime};
-  if(d.sequence===1)openingSpan={startMs:d.mediaStartMs,endMs:d.mediaStartMs+d.durationMs,sequence:1};
-  else if(openingSpan&&d.sequence===openingSpan.sequence+1&&Math.abs(d.mediaStartMs-openingSpan.endMs)<=1){
-   // Descriptor start and duration are rounded independently to the nearest millisecond.
-   openingSpan.endMs=d.mediaStartMs+d.durationMs;openingSpan.sequence=d.sequence;
-  }else openingSpan=undefined;
+  if(webSourceConfigured){
+   if(d.sequence===1)openingSpan={startMs:d.mediaStartMs,endMs:d.mediaStartMs+d.durationMs,sequence:1};
+   else if(openingSpan&&d.sequence===openingSpan.sequence+1&&Math.abs(d.mediaStartMs-openingSpan.endMs)<=1){
+    // Descriptor start and duration are rounded independently to the nearest millisecond.
+    openingSpan.endMs=d.mediaStartMs+d.durationMs;openingSpan.sequence=d.sequence;
+   }else openingSpan=undefined;
+  }
   if(!transfer?.remote||!Number.isFinite(transfer.beganMs)||!Number.isFinite(transfer.endedMs)||
      transfer.endedMs<transfer.beganMs||transfer.endedMs>at)return;
   lastOpeningReceipt=at;
@@ -190,7 +192,10 @@ export function createStreamViewer(o:{element:HTMLVideoElement;config:StreamingC
    seeking:o.element.seeking,sourceCrossings});
  }
  const openingReserveTarget=startupBuffer+o.config.fragmentSeconds;
- const hasExtraReserve=(seconds:number)=>secondsForTarget(seconds,openingReserveTarget)>=openingReserveTarget;
+ // The peer-only player allows a fixed 50 ms at these two reserve boundaries.
+ const meetsOpeningReserve=(seconds:number,target:number)=>webSourceConfigured
+  ? secondsForTarget(seconds,target)>=target : seconds+0.05>=target;
+ const hasExtraReserve=(seconds:number)=>meetsOpeningReserve(seconds,openingReserveTarget);
  function waitingForOpeningReserve(seconds=buffered()){
   return observingOpening()&&openingWait!==undefined&&now()<openingWait.until&&!hasExtraReserve(seconds);
  }
@@ -331,7 +336,7 @@ export function createStreamViewer(o:{element:HTMLVideoElement;config:StreamingC
   const withSuccessorProgress=trigger==='successor';
   const fastRefill=buffering&&arrivingFast();
   const seconds=buffered();
-  const openingAlreadyReady=observingOpening()&&!!openingWait&&secondsForTarget(seconds,startupBuffer)>=startupBuffer;
+  const openingAlreadyReady=observingOpening()&&!!openingWait&&meetsOpeningReserve(seconds,startupBuffer);
   const state=withSuccessorProgress||openingAlreadyReady?'ready':ordinaryReady(seconds,!!fastRefill).state;
   if(state==='filling'){
    // Later contiguous media can be ready across a gap in the current range.
@@ -414,6 +419,7 @@ export function createStreamViewer(o:{element:HTMLVideoElement;config:StreamingC
    if(transfer)meter.add(transfer.beganMs,transfer.endedMs,bytes.length);
    render();void maybePlay();
   },
+  setWebSourceConfigured(enabled:boolean){webSourceConfigured=enabled;if(!enabled)openingSpan=undefined;},
   setStreamAvailable(value:boolean){if(value&&!available)openingAvailableAt=now();available=value;render();void maybePlay()},
   setNetworkPaused(value:boolean){if(networkPaused===value)return;networkPaused=value;if(value){clearFastRefill();steadySince=undefined;playout.pause()}render();if(!value)void maybePlay()},
   setSuppliers(value:number){suppliers=Math.max(0,Math.floor(value));render()},

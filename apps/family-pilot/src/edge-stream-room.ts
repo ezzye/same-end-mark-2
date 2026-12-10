@@ -18,6 +18,7 @@ import type {StreamViewerSnapshot} from './stream-viewer';
 export type PictureSink = {
   append(d:ObjectDescriptor, bytes:Uint8Array, timing?:{beganMs:number;endedMs:number;remote?:boolean;fromSource?:boolean}):Promise<void>;
   observeRefillProgress?(d:ObjectDescriptor, progress:PictureRefillProgress):void;
+  setWebSourceConfigured?(enabled:boolean):void;
   setStreamAvailable(value:boolean):void;
   setSuppliers(n:number):void;
   setCaughtUp(value:boolean):void;
@@ -420,7 +421,7 @@ export function createEdgeStreamRoom(o:Options){
     if(d.kind==='init'){init=d;return;}
     media.set(d.sequence,d);approximateBytes+=d.lengthBytes;sampleBytes=d.lengthBytes;
     // The host's helper control can overtake asynchronous verification of the signed head.
-    const notice=pendingWebReady.get(d.infoHash);
+    const notice=o.webSource?.fetch&&pendingWebReady.get(d.infoHash);
     if(notice){
       pendingWebReady.delete(d.infoHash);
       if(notice.sequence===d.sequence&&notice.until>clock()&&webGroupHost===notice.host&&eligibleWebLeaf())grantWeb(d,notice.host,true);
@@ -429,6 +430,12 @@ export function createEdgeStreamRoom(o:Options){
       const seq=Math.min(...media.keys()),old=media.get(seq)!;
       media.delete(seq);known.delete(old.infoHash);if(o.webSource?.fetch){webAvailable.delete(old.infoHash);}directRepairs.delete(old.infoHash);ready.delete(seq);approximateBytes-=old.lengthBytes;swarm.dropBelow(seq+1,true);
     }
+  }
+  // A replacement sink inherits the same room policy before receiving its first fragment.
+  function openPicture(){
+    const player=o.openPicture();
+    player.setWebSourceConfigured?.(!!o.webSource);
+    return player;
   }
   function restartViewer(){
     const old=sink;sink=undefined;if(old)void old.close().catch(()=>{});
@@ -527,8 +534,9 @@ export function createEdgeStreamRoom(o:Options){
   /** Prefer the verified opening gap when the sole source can finish it, or elect a connected relay to spread it. */
   function openingCursor(sequence:number){
     const latest=head?.objects.at(-1)?.sequence??0;
+    const helperUnavailable=!!o.webSource?.fetch&&!webReady;
     if(sequence!==next||o.privateKey||!sink||!fresh()||!initAppended||failedDecoder||everPresented||replacement||
-       network.state()!=='normal'||ready.has(sequence)||latest<sequence)return;
+       network.state()!=='normal'||ready.has(sequence)||latest<sequence||(latest===sequence&&!helperUnavailable))return;
     const state=sink.snapshot(),part=media.get(sequence);
     if(!part||known.get(part.infoHash)!==part||state.startupReason||state.playing||state.presentedPlayback||state.stalled||
        state.state!=='filling'||state.pausedByUser||state.away||state.breakSoundChosen||state.breakMode==='words'||
@@ -536,21 +544,25 @@ export function createEdgeStreamRoom(o:Options){
     const target=config.delayLadderSeconds[device.startRung-1]*config.ready.bufferFraction;
     const remaining=target-state.bufferedSeconds;
     if(state.bufferTargetSeconds!==target||remaining<=0.05||remaining>target/2+0.05)return;
-    const offered=have.holders(sequence,links()),span=state.openingSignedSpan;
-    // With no possible relay or verified helper, letting a later object take the host slot only postpones first play.
-    // Match the signed prefix and native buffer. The player's opening alignment is bounded by two sample allowances.
-    const allowance=Math.min(0.05,target*0.01);
-    if(!webReady&&!o.forward()&&(!state.breakMode||state.breakMode==='picture')&&
-       span&&span.sequence===sequence-1&&Math.abs(span.endMs-part.mediaStartMs)<=1&&
-       (span.endMs-span.startMs)/1000<target&&
-       (part.mediaStartMs+part.durationMs-span.startMs)/1000+allowance>=target&&
-       remaining<=part.durationMs/1000+2*allowance&&offered.length===1&&o.isHost(offered[0])&&
-       o.hasMember?.(offered[0])!==false&&o.onlyOriginalSupplier?.(offered[0]))return 'prompt' as const;
+    // During a helper outage with no possible relay, a later object taking the host slot postpones first play.
+    if(helperUnavailable&&!o.forward()&&(!state.breakMode||state.breakMode==='picture')){
+      // Match the signed prefix and native buffer. The player's opening alignment is bounded by two sample allowances.
+      const span=state.openingSignedSpan,allowance=Math.min(0.05,target*0.01);
+      if(span&&span.sequence===sequence-1&&Math.abs(span.endMs-part.mediaStartMs)<=1&&
+         (span.endMs-span.startMs)/1000<target&&
+         (part.mediaStartMs+part.durationMs-span.startMs)/1000+allowance>=target&&
+         remaining<=part.durationMs/1000+2*allowance){
+        const offered=have.holders(sequence,links());
+        if(offered.length===1&&o.isHost(offered[0])&&o.hasMember?.(offered[0])!==false&&
+           o.onlyOriginalSupplier?.(offered[0]))return 'prompt' as const;
+      }
+    }
     if(latest===sequence)return;
     // One signed successor is enough when this is the last piece needed.
     // Earlier in the opening, wait for a persistent gap or more lookahead.
     if(remaining>config.fragmentSeconds+0.05&&!ready.has(sequence+1)&&!ready.has(sequence+2)&&
        !(media.has(sequence+1)&&media.has(sequence+2))&&clock()-lastPlayableProgress<fragmentMs)return;
+    const offered=have.holders(sequence,links());
     if(!offered.some(id=>o.isHost(id)||o.forwards?.(id)!==false))return;
     if(o.forward()&&offered.some(o.isHost)){
       const willing=[o.selfId,...[...peers].filter(id=>!o.isHost(id)&&o.forwards?.(id)!==false)].sort();
@@ -888,7 +900,7 @@ export function createEdgeStreamRoom(o:Options){
       swarm.want({id:d.infoHash,sequence:d.sequence,bytes:d.lengthBytes});}}
   function updateViewer(){
     if(failedDecoder||network.state()==='cooldown')return;
-    if(!sink){sink=o.openPicture();sink.setStreamAvailable(true);}
+    if(!sink){sink=openPicture();sink.setStreamAvailable(true);}
     if(sink.snapshot().away){pauseAway();return;}
     if(wasAway){resumeAway();return;}
     sink.setSuppliers(links().filter(id=>[...known.values()].some(d=>have.has(id,d.sequence))).length);
@@ -1025,7 +1037,7 @@ export function createEdgeStreamRoom(o:Options){
     restartViewer();next=rejoin;missingSequence=0;replacement=undefined;swarm.dropBelow(next,true);
     ready.set(0,verifiedInit);
     for(const [seq,item] of newer)if(seq>=next)ready.set(seq,item);
-    sink=o.openPicture();
+    sink=openPicture();
     if(state.breakMode==='sound'||state.breakMode==='words')sink.restoreBreak?.(state.breakMode,!!state.breakSoundChosen);
     // A local repair also proves we have playable work, even during a network cooldown.
     resumePictureNetwork();
@@ -1049,7 +1061,7 @@ export function createEdgeStreamRoom(o:Options){
       const recent=[...ready.entries()].filter(([seq])=>seq>0).sort((a,b)=>a[0]-b[0]);
       let start=recent.length-1;while(start>0&&recent[start-1][0]+1===recent[start][0])start--;
       const suffix=recent.slice(start);if(!suffix.length)return;
-      restartViewer();next=suffix[0][0];sink=o.openPicture();if(state?.breakMode==='sound'||state?.breakMode==='words')sink.restoreBreak?.(state.breakMode,!!state.breakSoundChosen);if(state?.pausedByUser)sink.pause?.();sink.setStreamAvailable(true);ready.set(0,initial);for(const [seq,item] of suffix)ready.set(seq,item);void drain();
+      restartViewer();next=suffix[0][0];sink=openPicture();if(state?.breakMode==='sound'||state?.breakMode==='words')sink.restoreBreak?.(state.breakMode,!!state.breakSoundChosen);if(state?.pausedByUser)sink.pause?.();sink.setStreamAvailable(true);ready.set(0,initial);for(const [seq,item] of suffix)ready.set(seq,item);void drain();
     }else if(head&&fresh()){
       const sequences=[...media.keys()],newest=sequences.length?Math.max(...sequences):undefined;
       resetViewerWindow(newest===undefined?undefined:Math.max(Math.min(...sequences),newest-windowSize+1));updateViewer();
@@ -1057,7 +1069,7 @@ export function createEdgeStreamRoom(o:Options){
   }
   function resetViewerWindow(start?:number){
     const state=sink?.snapshot();restartViewer();swarm.close();swarm=makeSwarm();next=start??[...media.keys()][0]??1;
-    sink=o.openPicture();if(state?.breakMode==='sound'||state?.breakMode==='words')sink.restoreBreak?.(state.breakMode,!!state.breakSoundChosen);if(state?.pausedByUser)sink.pause?.();sink.setStreamAvailable(true);
+    sink=openPicture();if(state?.breakMode==='sound'||state?.breakMode==='words')sink.restoreBreak?.(state.breakMode,!!state.breakSoundChosen);if(state?.pausedByUser)sink.pause?.();sink.setStreamAvailable(true);
   }
   // Relay paths can deliver two valid compact heads in a different order. The latest head
   // still controls the stream. An earlier signature can identify a single missing object.
@@ -1116,7 +1128,7 @@ export function createEdgeStreamRoom(o:Options){
       const h=m.head as Record<string,unknown>;
       if(typeof h?.capability==='string'&&h.capability.startsWith('edge-stream/window-')){if(compact(id))void relay.control(id,h);return;}
       if(h?.capability===WEB_JOIN||h?.capability===WEB_GROUP){
-        if(!init||!fresh()||o.hasMember?.(id)===false||h.epochId!==epoch||h.sequence!==0||h.infoHash!==init.infoHash)return;
+        if(!o.webSource||!init||!fresh()||o.hasMember?.(id)===false||h.epochId!==epoch||h.sequence!==0||h.infoHash!==init.infoHash)return;
         if(h.capability===WEB_JOIN){
           if(typeof h.ready==='boolean'&&o.webSource?.upload?.lastUpload(init.sha256)!==undefined)webDemand?.join(id,h.ready);
         }else if(webReady&&webRegistered===id&&o.isHost(id)&&typeof h.enabled==='boolean'){
@@ -1127,6 +1139,7 @@ export function createEdgeStreamRoom(o:Options){
         return;
       }
       if(h?.capability===WEB_WANT||h?.capability===WEB_SENDING||h?.capability===WEB_READY||h?.capability===WEB_CANCEL){
+        if(!o.webSource)return;
         const hash=h.infoHash,seq=h.sequence;
         if(!fresh()||h.epochId!==epoch||typeof hash!=='string'||!INFO_HASH.test(hash)||
           typeof seq!=='number'||!Number.isSafeInteger(seq)||seq<1)return;
@@ -1220,7 +1233,7 @@ export function createEdgeStreamRoom(o:Options){
   /** The sharer watches the same picture, at the same delay, in the same pinned player as everyone else. */
   function preview(d:ObjectDescriptor,bytes:Uint8Array){
     if(failedDecoder)return;
-    if(!sink){sink=o.openPicture();sink.setStreamAvailable(true);}
+    if(!sink){sink=openPicture();sink.setStreamAvailable(true);}
     sink.setSuppliers(links().length);
     const at=clock(),item={d,bytes,remote:false,reused:false,remoteBytes:0,beganMs:at,endedMs:at,arrivedAt:at};
     if(d.kind==='init')localInit=item;else localLatest=item;
@@ -1287,7 +1300,7 @@ export function createEdgeStreamRoom(o:Options){
       if(sink&&!sink.snapshot().pausedByUser&&!draining&&localInit&&oldest!==undefined&&next>0&&next<oldest){
         const state=sink.snapshot(),initial=localInit,remaining=[...ready.entries()].filter(([seq])=>seq>=oldest);
         restartViewer();next=oldest;for(const [seq,item] of remaining)ready.set(seq,item);
-        sink=o.openPicture();if(state.breakMode==='sound'||state.breakMode==='words')sink.restoreBreak?.(state.breakMode,!!state.breakSoundChosen);if(state.pausedByUser)sink.pause?.();sink.setStreamAvailable(true);ready.set(0,initial);
+        sink=openPicture();if(state.breakMode==='sound'||state.breakMode==='words')sink.restoreBreak?.(state.breakMode,!!state.breakSoundChosen);if(state.pausedByUser)sink.pause?.();sink.setStreamAvailable(true);ready.set(0,initial);
       }
       void drain();
     }else{
