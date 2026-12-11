@@ -118,6 +118,56 @@ test('paced legacy heads send first, newest and terminal promptly to the right p
  } finally { room.close(); }
 });
 
+for (const [replyMs,compact] of [[30,true],[80,true],[30,false]]) {
+ test(`paced audio handshake with a ${compact?'compact':'legacy'} viewer replying at ${replyMs} ms`,async()=>{
+  const keys=await crypto.subtle.generateKey('Ed25519',true,['sign','verify']);
+  const sourceKey=Buffer.from(await crypto.subtle.exportKey('raw',keys.publicKey)).toString('base64url');
+  let now=100000,id=0;
+  const timers=new Map(),hellos=[],heads=[],accepted=[];
+  function advance(ms){
+   const until=now+ms;
+   while(true){
+    const due=[...timers].sort((a,b)=>a[1].at-b[1].at)[0];
+    if(!due||due[1].at>until)break;
+    timers.delete(due[0]);now=due[1].at;due[1].fn();
+   }
+   now=until;
+  }
+  const common={roomId:'r',sourceKey,iceServers:[],current:()=>true,canForward:()=>false,now:()=>now,clock:()=>now};
+  const source=createLiveAudioRoom({...common,selfId:'a',privateKey:keys.privateKey,compactAudioHeads:true,
+   send(_id,raw){if(JSON.parse(raw).type==='live-audio-head')heads.push(raw);return true}});
+  const budget=createRoomMessageBudget((_id,raw)=>{
+   const message=JSON.parse(raw);
+   if(message.type==='live-audio-hello')hellos.push([now-100000,message.version]);
+   return source.receive('b',raw);
+  },()=>now,{
+   setTimeout(fn,ms){timers.set(++id,{at:now+ms,fn});return id},
+   clearTimeout:id=>timers.delete(id),valid:(peer,raw)=>viewer.canSend(peer,raw),
+  });
+  const viewer=createLiveAudioRoom({...common,selfId:'b',compactAudioHeads:compact,send:budget.send,
+   onHead:head=>accepted.push(head)});
+  try{
+   source.ready('b');viewer.ready('a');
+   // The first v1 has gone out. Its v2 is still queued when the reply arrives at 30 ms.
+   advance(replyMs);viewer.receive('a',JSON.stringify({type:'live-audio-hello',version:1}));
+   advance(500);await Promise.resolve();
+   source.beginCapture(Buffer.alloc(32,1).toString('base64url'));
+   await source.publish({kind:'init',sequence:0,bytes:Uint8Array.of(1),mapping:map});
+   for(let n=1;n<=8;n++){
+    advance(500);
+    await source.publish({kind:'media',sequence:n,bytes:Uint8Array.of(n),mapping:map,
+     fragment:{startTicks:(n-1)*24000,durationTicks:24000}});
+    viewer.receive('a',heads.at(-1));
+   }
+   assert.equal(JSON.parse(heads[0]).version,1,'the first signed head remains full');
+   assert.equal(JSON.parse(heads.at(-1)).version,compact?2:1,'the last negotiated capability survives pacing');
+   assert.deepEqual(accepted.at(-1),source.currentHead(),'the viewer verifies the latest signed head');
+   assert.deepEqual(hellos,compact?[[0,1],[65,2],[130,1],[195,2]]:[[0,1],[65,1]]);
+   assert.equal(budget.inspect().frames,0);
+  }finally{viewer.close();source.close();budget.clear()}
+ });
+}
+
 test('legacy heads use compact wire only after opt-in and keep full fallback on rejoin and termination',async()=>{
  const keys=await crypto.subtle.generateKey('Ed25519',true,['sign','verify']);
  const sourceKey=Buffer.from(await crypto.subtle.exportKey('raw',keys.publicKey)).toString('base64url');

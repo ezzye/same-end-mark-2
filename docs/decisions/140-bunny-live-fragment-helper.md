@@ -124,6 +124,16 @@ For each seed subtract the first designated released player's startup from the c
 
 This decision applies only to startup in the four-viewer receive-only room with the helper off. All other peer-only playback measurements, helper-on benefit, refused-CDN fallback, real cached errors and expiry still require their own passing results. The operator stages and checks the separate London production service before enabling it by default.
 
+## 11 December 2026 · Correcting the programme sound comparison
+
+The original Mac room lab asked for sound but left headless Chromium’s mute flag in place. It checked decoded bytes after pressing the first viewer’s sound button. Silent AAC also produces decoded bytes. In 66 helper-off rooms the host’s decoded audio counter advanced by about 4.48 kbit/s after 40 seconds of playback, and the end check always counted 1,001 more bytes. These recordings have no waveform measurement. Keep the old results for diagnosis and require fresh qualification.
+
+In a separate diagnostic with the mute flag removed, each of three seeds ran the released player twice and the candidate once. The host upload limit was 300 kbit/s, shared by all traffic. With a verified 440 Hz programme tone, the host’s audio counter advanced by 92.4–92.6 kbit/s. All nine rooms ended at a 150 kbit/s picture target with zero sampled freezes. A picture target is an encoder setting. The observation does not establish a minimum quality or show the effect of enabling Bunny.
+
+The corrected lab uses the same sound settings for both players. It checks four consecutive 100 ms windows of the synthetic tone on the captured tab and, after the timed measurement, on every playing viewer. It keeps the byte and mute checks. The signal samples establish sound at those points only. The tone check runs solely in the loopback test room. The release limits on startup, freezes, picture levels, benefit and fallback are unchanged.
+
+The shared room queue also coalesced a compact audio capability announcement with one already queued before a later legacy greeting. In a paced handshake a quick reply could therefore leave compatible peers sending full audio metadata. Preserve the final compact announcement after that greeting under the existing rate and capacity limits. Legacy peers can still request full updates. The benefit on a real connection requires fresh measurement.
+
 ## Operations
 
 The control stack accepts a London zone, its pull origin, a Secrets Manager ARN for that zone's password and the `WebSourceEnabled` parameter. Its default, `auto`, advertises the helper when storage, the secret and the pull origin are all configured. A previously set `false` is preserved across ordinary stack updates. For the first rollout, explicitly stage with publishing off, prove that cleanup runs, then activate the qualified configuration. The room service checks for a recent successful sweep before signing. An explicit `false` remains the rollback switch. Package the Pages policy with the chosen pull origin before switching the coordinator on. Use the London test zone for synthetic qualification. A production zone requires its own short edge and browser expiry settings, CORS for `.m4s`, S3 compatibility and a tested cleanup path. The production site and the qualification origin must be able to submit browser PUTs with the signed headers.

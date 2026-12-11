@@ -1,3 +1,4 @@
+import {checkViewerSound, installToneProbe, programmeToneWorkletPath, serveProgrammeToneWorklet} from './stream-lab-tone.mjs';
 import { freshInvitation } from './fresh-invitation-browser.mjs';
 import { createPairing, loadPairedServer, measurePairingClock } from './stream-lab-pairing.mjs';
 import { observeFirstMotion, firstMotionResult } from './stream-lab-first-motion.mjs';
@@ -65,6 +66,7 @@ const withSound = process.env.LAB_KEEP_SOUND === '1';
 const cpuRate = Number(arg('viewer-cpu', '1'));
 const checkRetention = process.argv.includes('--check-retention');
 const checkSound = process.argv.includes('--check-sound');
+if (checkSound) assert(withSound, 'Sound check requires LAB_KEEP_SOUND=1');
 const stopDuringTransfer = process.argv.includes('--stop-during-transfer');
 const receiveOnly = process.argv.includes('--receive-only');
 // --receive-only-last N: only the last N viewers keep what they get to themselves, as phones on mobile data do.
@@ -101,11 +103,18 @@ assert(
   'Invalid fixture name or upload rate',
 );
 
-// The matched receive-only comparison supplies the same public IDs and scheduling RNG to both real builds.
+// The paired coordinator expects the same forwarding setting the viewer uses when joining.
+const viewerForwards = number => !receiveOnly && number <= viewerCount - receiveOnlyLast;
 const paired = process.argv.includes('--pair-seed');
-if (paired) assert(viewerCount === 4 && receiveOnly && !leave && !late && !realWebSource && !webSourceOn,
-  'Matched rooms require four receive-only viewers and a peer-only coordinator');
-const pairing = paired ? createPairing(arg('pair-seed'), Array(viewerCount).fill(false)) : null;
+if (paired) {
+  const fourLeaves = viewerCount === 4 && receiveOnly;
+  const forwardingRoom = viewerCount === 3 && !receiveOnly &&
+    ((receiveOnlyLast === 0 && cut?.[0] === 'sharer@25-45') || (receiveOnlyLast === 1 && !cut));
+  assert((fourLeaves || forwardingRoom) && !leave && !late && !realWebSource && !webSourceOn,
+    'Matched rooms require a supported peer-only receive, early-cut or mixed-one profile');
+}
+const pairing = paired ? createPairing(arg('pair-seed'), Array.from({length:viewerCount}, (_, i) => viewerForwards(i + 1))) : null;
+const traceViewerOpening = id => (receiveOnly || paired) && id !== 'sharer';
 const serverUrl = new URL('server.mjs', appDir);
 const { createControlServer } = pairing ? await loadPairedServer(serverUrl) : await import(serverUrl);
 
@@ -396,6 +405,7 @@ let pictureBeganMs, lastSampleMs;
 const server = createControlServer({ testMode: true, maxPeers: viewerCount + 2, iceServers: [], webSource: labSource,
   ...(pairing ? { pairedMemberId: pairing.admit } : {}),
 });
+if (checkSound) serveProgrammeToneWorklet(server.server);
 await new Promise((ok, no) => {
   server.server.once('error', no);
   server.server.listen(0, '127.0.0.1', ok);
@@ -568,6 +578,7 @@ async function open(id, kbit) {
       };
     });
   const page = await context.newPage();
+  if (checkSound) await page.addInitScript(installToneProbe, {capture: id === 'sharer', path: programmeToneWorkletPath});
   fragmentGets?.attach(page, id);
   if (realWebSource) {
     const traffic = { get: {}, put: {} };
@@ -610,7 +621,7 @@ async function open(id, kbit) {
   }
   await page.waitForFunction(() => !document.querySelector('#start-chat').disabled, null, { timeout: 30000 });
   await page.evaluate((k) => window.__setUplink(k), kbit);
-  if (receiveOnly && id !== 'sharer') await page.evaluate(() => window.sameEndPilotTest?.enableTrace?.());
+  if (traceViewerOpening(id)) await page.evaluate(() => window.sameEndPilotTest?.enableTrace?.());
   result.people[id] = { uplinkKbit: kbit || null, samples: [] };
   return page;
 }
@@ -706,7 +717,7 @@ async function join(host, id, kbit) {
         }
       }
     }, clipBoxes);
-  if (receiveOnly || (/^viewer-(\d+)$/.test(id) && Number(id.slice(7)) > viewerCount - receiveOnlyLast)) {
+  if (!viewerForwards(Number(id.slice(7)))) {
     await page.locator('#forwarding').evaluate((box) => { box.checked = false; box.dispatchEvent(new Event('change')); });
   }
   await page.fill('#invite-input', await freshInvitation(host));
@@ -731,6 +742,8 @@ async function join(host, id, kbit) {
 }
 try {
   browserServer = await chromium.launchServer({
+    // Headless Chromium otherwise captures a near-silent track that still decodes as AAC.
+    ...(withSound ? {ignoreDefaultArgs: ['--mute-audio']} : {}),
     host: '127.0.0.1',
     env: Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(WEB_SOURCE_|BUNNY_)/.test(key))),
     executablePath,
@@ -805,12 +818,19 @@ try {
     Object.entries(joinedAt).map(([id, at]) => [id, began - at]),
   );
   for (const id of Object.keys(joinedAt)) joinedAt[id] = began; // viewers already in the room count from when the picture began
+  let captureTone;
   let lateDone = !late,
     cutOn = false,
     hideOn = false,
     left = false;
   for (let second = 0; second < seconds; second++) {
     const tick = began + (second + 1) * 1000;
+    if (checkSound && !captureTone) {
+      const proof = await host.evaluate(() => window.__labProgrammeTone);
+      assert(proof && !proof.error, 'Shared tab sound probe failed. ' + (proof?.error ?? 'Probe missing'));
+      if (proof.windows.length === 4) captureTone = proof.windows;
+      else assert(second < 5, 'Shared tab lacks four consecutive 100 ms windows of 440 Hz programme tone');
+    }
     if (!lateDone && second >= Number(late[2])) {
       lateDone = true;
       for (const [i, id] of ids.entries()) if (i >= viewerCount - lateCount) await join(host, id, kbitFor(i));
@@ -847,7 +867,7 @@ try {
           const person = result.people[id];
           const { verifiedBatch, openingTransfers, firstMotion, ...s } = await page.evaluate(sample, {
             captureFirstMotion: paired && id !== 'sharer' && !person.firstMotion,
-            captureOpening: !person.startup, traceOpening: receiveOnly && id !== 'sharer',
+            captureOpening: !person.startup, traceOpening: traceViewerOpening(id),
             lastSample: second === seconds - 1, pictureBeganMs,
           });
           if (firstMotion) person.firstMotion = firstMotion;
@@ -881,29 +901,16 @@ try {
     }));
   }
   const viewer = pages['viewer-1'];
-  if (checkSound) {
-    assert(withSound && viewer, 'Sound check requires a viewer and LAB_KEEP_SOUND=1');
-    const player = viewer.locator('#room-live-video');
-    assert(
-      await player.evaluate((v) => v.muted && !v.paused),
-      'The viewer must start muted and keep playing',
-    );
-    const before = await player.evaluate((v) => v.webkitAudioDecodedByteCount);
-    await viewer.locator('#room-live-sound').click();
-    await viewer.waitForFunction(
-      (n) => {
-        const v = document.querySelector('#room-live-video');
-        return v && !v.muted && v.webkitAudioDecodedByteCount > n + 1000;
-      },
-      before,
-      { timeout: 15000 },
-    );
-    const after = await player.evaluate((v) => v.webkitAudioDecodedByteCount);
-    await viewer.locator('#room-live-sound').click();
-    assert(await player.evaluate((v) => v.muted));
-    result.sound = { additionalDecodedAudioBytes: after - before };
-  }
   const activeViewers = ids.filter((id) => pages[id]);
+  if (checkSound) {
+    assert(viewer && captureTone, 'Missing viewer or shared tab audio evidence');
+    const played = await Promise.all(activeViewers.map(async id => [id, await checkViewerSound(pages[id], id)]));
+    result.sound = {
+      additionalDecodedAudioBytes: Object.fromEntries(played)['viewer-1'].additionalDecodedAudioBytes,
+      programmeTone: {version: 1, frequencyHz: 440, capture: captureTone,
+        viewers: Object.fromEntries(played.map(([id, proof]) => [id, proof.windows]))},
+    };
+  }
   let beforeSource, beforeViewer, connectionsAtStop;
   async function connections() {
     return Object.fromEntries(await Promise.all(Object.entries(pages).map(async ([id, page]) => {

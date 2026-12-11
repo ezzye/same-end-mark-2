@@ -75,7 +75,7 @@ def manifest_for(reference, release_sha256, browser, policy, app):
                 release=release, candidate=source(app), browser=str(browser),
                 browserHash=matrix().digest(browser), frameworks=frameworks,
                 labSources={name:matrix().digest(app/'checks'/name) for name in
-                            ('stream-lab.mjs','stream-lab-pairing.mjs','stream-lab-first-motion.mjs',
+                            ('stream-lab.mjs','stream-lab-tone.mjs','stream-lab-pairing.mjs','stream-lab-first-motion.mjs',
                              'stream-lab-http-fanout.mjs','fresh-invitation-browser.mjs')},
                 metricsHash=matrix().digest(APP/'checks/web-source-matrix.py'),
                 calibrationHash=matrix().digest(__file__),

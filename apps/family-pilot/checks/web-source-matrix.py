@@ -14,6 +14,7 @@ import getpass
 import hashlib
 import importlib.util
 import json
+import math
 import os
 import re
 import signal
@@ -73,11 +74,48 @@ def completed_capture(report):
             and all(len(v.get('samples', [])) >= 100 for v in viewers))
 
 
+def verify_programme_tone(run):
+    """Require measured 440 Hz PCM at the captured tab and every viewer. Silent AAC still decodes."""
+    sound = run.get('sound')
+    decoded = sound.get('additionalDecodedAudioBytes') if isinstance(sound, dict) else None
+    if run.get('withSound') is not True or type(decoded) is not int or decoded <= 1000:
+        raise ValueError('Programme sound did not pass the viewer playback check')
+    tone = sound.get('programmeTone')
+    if (not isinstance(tone, dict) or type(tone.get('version')) is not int or tone['version'] != 1
+            or tone.get('frequencyHz') != 440):
+        raise ValueError('Missing or unsupported 440 Hz programme tone evidence')
+    people, viewers = run.get('people'), tone.get('viewers')
+    if (not isinstance(people, dict) or 'sharer' not in people or not isinstance(viewers, dict)
+            or not viewers or set(viewers) != set(people) - {'sharer'}):
+        raise ValueError('Programme tone measurements must cover every viewer')
+
+    def finite_number(x):
+        return (type(x) is int and abs(x) <= 2**53-1) or (type(x) is float and math.isfinite(x))
+
+    def check_windows(role, windows):
+        if not isinstance(windows, list) or len(windows) != 4:
+            raise ValueError(f'{role}: expected four programme tone windows')
+        previous = None
+        for window in windows:
+            if not isinstance(window, dict):
+                raise ValueError(f'{role}: invalid programme tone window')
+            end, rms, amplitude = (window.get(key) for key in ('endSeconds', 'rms', 'toneAmplitude'))
+            if (not all(map(finite_number, (end, rms, amplitude))) or end <= 0 or rms < 0.00025
+                    or amplitude < max(0.0003, rms * 0.65)):
+                raise ValueError(f'{role}: programme tone missing or invalid')
+            if previous is not None and not math.isclose(end - previous, 0.1, rel_tol=0, abs_tol=1e-5):
+                raise ValueError(f'{role}: programme tone windows must be consecutive at 100 ms')
+            previous = end
+
+    check_windows('capture', tone.get('capture'))
+    for role, windows in viewers.items():
+        check_windows(role, windows)
+
+
 def metrics(run):
     if run.get('failure') or run['errors'] or not run.get('browserClosed'):
         raise ValueError('Browser run failed or had missing samples')
-    if not run.get('withSound') or run.get('sound', {}).get('additionalDecodedAudioBytes', 0) <= 1000:
-        raise ValueError('Programme sound did not pass the viewer playback check')
+    verify_programme_tone(run)
     viewers = {}
     for name, person in run['people'].items():
         if name == 'sharer':
@@ -293,7 +331,8 @@ def run_matrix(args):
     if not re.fullmatch(r'ws-lab-[0-9a-f]{12}', prefix):
         raise ValueError('Invalid test prefix in the saved manifest.')
     source_files = ('server.mjs', 'index.html', 'streaming-config.json', 'infra/web-source.mjs',
-                    'infra/web-source-sweep.mjs', 'package-lock.json', 'checks/web-source-matrix-cleanup.mjs')
+                    'infra/web-source-sweep.mjs', 'package-lock.json', 'checks/web-source-matrix-cleanup.mjs',
+                    'checks/stream-lab-tone.mjs')
     def source_hashes(root):
         return {name: digest(root / name) for name in source_files if (root / name).is_file()}
     manifest = dict(candidateSource=source_hashes(APP), releaseSource=source_hashes(ref), phase=args.phase, candidate=dark_hash, release=release_hash,

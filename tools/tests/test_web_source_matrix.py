@@ -18,6 +18,14 @@ matrix = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(matrix)
 
 
+def programme_tone(people):
+    """Synthetic PCM evidence, one independent four-window series per measurement."""
+    def windows():
+        return [dict(endSeconds=n/10, rms=0.014, toneAmplitude=0.02) for n in range(1, 5)]
+    return dict(version=1, frequencyHz=440, capture=windows(),
+                viewers={name: windows() for name in people if name != 'sharer'})
+
+
 def observation():
     return {
         'startup': 25, 'frozen': 0, 'longest': 0, 'minimumBitrate': 400000, 'meanBitrate': 400000,
@@ -99,7 +107,8 @@ class ReceiveOnlyBenefitTests(unittest.TestCase):
         host[-1]['webSource'] = {'upload':{'uploaded':1,'bytes':1100}}
         viewer = [tick(i, appendedWebMediaBytes=0) for i in range(3)]
         run = {'browserClosed':True, 'browser':'test', 'bundleSha256':'test',
-               'withSound':True, 'sound':{'additionalDecodedAudioBytes':1001}, 'errors':[],
+               'withSound':True, 'sound':{'additionalDecodedAudioBytes':1001,
+                                          'programmeTone':programme_tone(['viewer-1'])}, 'errors':[],
                'settings':{'viewers':1}, 'people':{'sharer':{'samples':host}, 'viewer-1':{'samples':viewer}}}
         row = matrix.metrics(run)
         self.assertEqual(row['hostUplinkBytes'], 1400, 'total shaped egress already includes Bunny PUTs')
@@ -206,6 +215,7 @@ class PriorityTests(unittest.TestCase):
         (self.app/'checks').mkdir()
         (self.app/'dist/app.js').write_text('candidate')
         (self.app/'checks/stream-lab.mjs').write_text('lab')
+        (self.app/'checks/stream-lab-tone.mjs').write_text('tone')
         browser = root/'Chrome'
         browser.touch()
         self.args = SimpleNamespace(phase='live', browser=browser, out=root/'evidence', reference=None, release_sha256=None,
@@ -236,10 +246,56 @@ class PriorityTests(unittest.TestCase):
                    'appendedWebMediaBytes':int(live and not refused)} for i in range(120)]
         host = [{'second':i,'mediaSequence':59, 'uplinkSent':5000-int(live and not refused)*1000,
                  'picture':{'appliedTargetBitsPerSecond':400000}, 'webSource':{'upload':{'uploaded':int(live)}}} for i in range(120)]
+        viewers = {f'viewer-{n}':{'samples':person} for n in range(1,5)}
         return {'name':name, 'browserClosed':True, 'browser':'Chrome', 'bundleSha256':matrix.digest(self.app/'dist/app.js'),
-                'errors':[], 'withSound':True, 'sound':{'additionalDecodedAudioBytes':4000}, 'settings':{'viewers':4},
+                'errors':[], 'withSound':True, 'sound':{'additionalDecodedAudioBytes':4000,
+                                                       'programmeTone':programme_tone(viewers)}, 'settings':{'viewers':4},
                 'providerHttp':{'viewer-1':{'get':{'failed':1} if live and refused else {}}},
-                'people':{'sharer':{'samples':host}, **{f'viewer-{n}':{'samples':person} for n in range(1,5)}}}
+                'people':{'sharer':{'samples':host}, **viewers}}
+
+    def test_tone_proof_requires_capture_and_every_viewer_even_when_bytes_decode(self):
+        run = self.capture('receive-1-off')
+        matrix.metrics(run)
+        for key, value in [('sound', None), ('sound', {'additionalDecodedAudioBytes':1001}), ('withSound', False)]:
+            with self.subTest(key=key, value=value), self.assertRaisesRegex(ValueError, 'sound|tone'):
+                matrix.metrics(dict(run, **{key:value}))
+        for count in (None, '2000', float('nan'), 1000):
+            with self.subTest(count=count), self.assertRaisesRegex(ValueError, 'sound'):
+                matrix.metrics(dict(run, sound=dict(run['sound'], additionalDecodedAudioBytes=count)))
+        for change in (
+            lambda t: t.update(version=True),
+            lambda t: t.update(frequencyHz=880),
+            lambda t: t.pop('capture'),
+            lambda t: t.update(viewers=None),
+            lambda t: t['viewers'].pop('viewer-4'),
+            lambda t: t['viewers'].update(unexpected=t['capture']),
+            lambda t: t['viewers']['viewer-2'].pop(),
+            lambda t: t['capture'].append(t['capture'][-1]),
+            lambda t: t['capture'].__setitem__(0, None),
+        ):
+            damaged = copy.deepcopy(run)
+            change(damaged['sound']['programmeTone'])
+            with self.assertRaisesRegex(ValueError, 'tone'):
+                matrix.metrics(damaged)
+
+    def test_tone_windows_measure_real_values_and_consecutive_timing_at_both_ends(self):
+        run = self.capture('receive-1-on')
+        for role in ('capture', 'viewer-4'):
+            for change in (dict(endSeconds=0), dict(endSeconds=0.2), dict(endSeconds=0.10002),
+                           dict(rms=0.00024), dict(rms=0.00025, toneAmplitude=0.00029),
+                           dict(rms=0.01, toneAmplitude=0.00649), dict(rms=0, toneAmplitude=0),
+                           dict(rms='0.01'), dict(toneAmplitude=True), dict(toneAmplitude=None),
+                           dict(rms=float('nan')), dict(toneAmplitude=float('inf')), dict(endSeconds=float('nan'))):
+                damaged = copy.deepcopy(run)
+                tone = damaged['sound']['programmeTone']
+                windows = tone['capture'] if role == 'capture' else tone['viewers'][role]
+                windows[0].update(change)
+                with self.subTest(role=role, change=change), self.assertRaisesRegex(ValueError, 'tone'):
+                    matrix.metrics(damaged)
+        proof = run['sound']['programmeTone']
+        proof['capture'][0].update(endSeconds=0.100009, rms=0.00025, toneAmplitude=0.0003)
+        proof['viewers']['viewer-4'][1].update(rms=0.01, toneAmplitude=0.01*0.65)
+        matrix.metrics(run)
 
     def subprocess(self, command, **options):
         status, output = 0, ''
@@ -275,6 +331,10 @@ class PriorityTests(unittest.TestCase):
         self.expiry_event.wait.assert_called_once()
         self.names.clear()
         self.assertEqual(matrix.run_matrix(self.args),0)
+        self.assertFalse(self.names)
+        (self.app/'checks/stream-lab-tone.mjs').write_text('changed tone detector')
+        with self.assertRaisesRegex(SystemExit, 'Inputs have changed'):
+            matrix.run_matrix(self.args)
         self.assertFalse(self.names)
 
     def test_refusal_hold_retains_six_rows_and_runs_one_final_expiry(self):

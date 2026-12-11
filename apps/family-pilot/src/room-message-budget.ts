@@ -14,6 +14,18 @@ type Peer={attempts:number[];transcripts:number[];frames:Frame[];bytes:number;ne
 const ROOM_QUEUE_FRAMES=512,ROOM_QUEUE_BYTES=1024*1024;
 const WINDOW=1000,MAX_ATTEMPTS=16,TRANSCRIPT_WINDOW=10000,MAX_TRANSCRIPTS=30,PACE_MS=65,MAX_FRAMES=64,MAX_BYTES=128*1024,DEADLINE=10000,RETRY=50;
 
+// A repeated v1 hello asks for full audio heads. A v2 already ahead of it in
+// the queue cannot advertise compact support for the new handshake.
+const legacyHello=JSON.stringify({type:'live-audio-hello',version:1});
+const compactHello=JSON.stringify({type:'live-audio-hello',version:2});
+function alreadyQueued(frames:Frame[],raw:string) {
+  for(let i=frames.length-1;i>=0;i--){
+    if(frames[i].raw===raw)return true;
+    if(raw===compactHello&&frames[i].raw===legacyHello)return false;
+  }
+  return false;
+}
+
 // Repeated history can be retried. Leave room for chat, receipts and withdrawals.
 function transcriptFrame(raw:string){try{const frame=JSON.parse(raw);return {transcript:frame?.type==='automatic-transcript',correction:frame?.type==='automatic-transcript'&&Number.isInteger(frame.revision)&&frame.revision>0}}catch{return {transcript:false,correction:false}}}
 function backgroundFrame(raw:string){
@@ -66,7 +78,7 @@ export function createRoomMessageBudget(engineSend:(id:string,raw:string)=>boole
       const time=readTime();if(time===undefined){reportClock();return false}clean(time);
       let peer=peers.get(id);
       if(!peer){peer={attempts:[],transcripts:[],frames:[],bytes:0,nextAt:time};peers.set(id,peer)}
-      if(peer.frames.some(frame=>frame.raw===raw))return true;
+      if(alreadyQueued(peer.frames,raw))return true;
       const background=backgroundFrame(raw);
       if(peer.frames.length>=(background?MAX_FRAMES-8:MAX_FRAMES)||peer.bytes+bytes>(background?MAX_BYTES-16384:MAX_BYTES)){report('queue-full');return false;}
       if(queuedFrames>=ROOM_QUEUE_FRAMES||queuedBytes+bytes>ROOM_QUEUE_BYTES){report('queue-full');return false}

@@ -5,6 +5,7 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import runpy
 import subprocess
 import tempfile
 from types import SimpleNamespace
@@ -15,6 +16,7 @@ ENTRY = Path(__file__).resolve().parents[2]/'apps/family-pilot/checks/web-source
 spec = importlib.util.spec_from_file_location('calibration', ENTRY)
 cal = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(cal)
+programme_tone = runpy.run_path(str(Path(__file__).with_name('test_web_source_matrix.py')))['programme_tone']
 POLICY = 'paired-under-2s'
 
 
@@ -53,7 +55,8 @@ def fixture(case):
             'cpuRate':1, 'storageGb':0, 'withSound':True, 'browserClosed':True,'browser':'test Chrome','errors':[],
             'people':people, 'pictureBeganEpochMs':start,
             'pairingClocks':{role:[{'hostSendMs':2, 'hostReceiveMs':6, 'rendererMs':5000*i+4}]
-                             for i,role in enumerate(cal.ROLES) if role != 'sharer'}, 'sound':{'additionalDecodedAudioBytes':5000},
+                             for i,role in enumerate(cal.ROLES) if role != 'sharer'},
+            'sound':{'additionalDecodedAudioBytes':5000, 'programmeTone':programme_tone(people)},
             'settings':dict(viewers=4,seconds=120,sharerKbit=1000,viewerKbit=[5000],webSource='off',
                             receiveOnly=True,receiveOnlyLast=0,automaticClips='on',stopDuringTransfer=False,phoneLast=0,late=None,cut=None,leave=None,
                             refusedPull=False,injectedCachedMisses=False,primedRealCachedMisses=False),
@@ -136,6 +139,8 @@ class NativeCaptures(unittest.TestCase):
             lambda r:r['pairingClocks']['viewer-1'][0].update(hostReceiveMs=9999999),
             lambda r:r['pairingClocks']['viewer-1'].append(dict(hostSendMs=20,hostReceiveMs=21,rendererMs=5100)),
             lambda r:r['pairingClocks'].pop('viewer-2'),
+            lambda r:r['sound'].pop('programmeTone'),
+            lambda r:r['sound']['programmeTone']['viewers']['viewer-3'][2].update(toneAmplitude=0),
             lambda r:r['people']['viewer-2']['samples'][-1].update(fromWeb=100),
             lambda r:r['people']['viewer-1']['samples'].pop(64),
         ):
