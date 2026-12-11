@@ -12,6 +12,7 @@ from contextlib import contextmanager
 import fcntl
 import getpass
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -173,7 +174,31 @@ def receive_only_problem(before, after, controls):
     return 'neither net host upload savings nor earlier startup exceeded control variability at zero freezes'
 
 
-def compare(rows, phase, selected=()):
+def startup_inputs(matrix_directory, reference, release_sha256, browser, policy):
+    return dict(directory=matrix_directory.parent / 'matched-receive-startup',
+                reference=reference, release_sha256=release_sha256, browser=browser, policy=policy)
+
+
+def verified_startup(directory, *, reference, release_sha256, browser, policy):
+    path = APP / 'checks/web-source-startup-calibration.py'
+    spec = importlib.util.spec_from_file_location('web_source_startup_calibration', path)
+    calibration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(calibration)
+    verdict = calibration.verify(directory, reference=reference, release_sha256=release_sha256,
+                                 browser=browser, policy=policy, app=APP)
+    if verdict['passed'] is not True or verdict['policy'] != policy:
+        raise ValueError('The proposed startup policy has no passing recording.')
+    return dict(policy=policy, manifestSha256=digest(directory/'manifest.json'),
+                capturesSha256=digest(directory/'captures.json'), verdictSha256=digest(directory/'verdict.json'))
+
+
+def compare(rows, phase, selected=(), *, matched_startup=None):
+    if matched_startup is not None:
+        if phase != 'dark' or (selected and 'receive' not in selected):
+            raise ValueError('Matched startup evidence applies only to the dark receive room.')
+        inputs, expected = matched_startup
+        if verified_startup(**inputs) != expected:
+            raise ValueError('The matched receive startup evidence differs from the dark matrix manifest.')
     problems = []
     rooms = list(ROOMS) + (list(FAULTS) if phase == 'live' else [])
     control, treatment = ('release', 'candidate-off') if phase == 'dark' else ('off', 'on')
@@ -186,6 +211,8 @@ def compare(rows, phase, selected=()):
             problems.append(room + ': missing repeats')
             continue
         for key in ('startup', 'frozen', 'longest', 'minimumBitrate', 'finalBitrate', 'meanBitrate'):
+            if matched_startup is not None and room == 'receive' and key == 'startup':
+                continue
             values = [x[key] for x in controls]
             spread = max(values) - min(values)
             for i, (before, after) in enumerate(zip(values, treatment_rows), 1):
@@ -275,6 +302,13 @@ def run_matrix(args):
                     releaseTree=subprocess.check_output(['git', 'rev-parse', 'HEAD^{tree}'], cwd=ref, text=True).strip(),
                     browser=str(args.browser.resolve()), browserSha256=digest(args.browser), frameworks=framework_hashes,
                     prefix=prefix, errorZone=args.error_pull_base)
+    matched = None
+    if getattr(args, 'matched_startup_policy', None):
+        if args.phase != 'dark' or (args.room and 'receive' not in args.room):
+            raise ValueError('Matched startup evidence applies only to the dark receive room.')
+        inputs = startup_inputs(out, ref, args.release_sha256, args.browser, args.matched_startup_policy)
+        manifest['matchedReceiveStartup'] = verified_startup(**inputs)
+        matched = (inputs, manifest['matchedReceiveStartup'])
     # This folder is a resumable run for one immutable set of inputs.
     if manifest_path.exists() and json.loads(manifest_path.read_text()) != manifest:
         raise SystemExit('Inputs have changed. Use a new result directory.')
@@ -475,7 +509,7 @@ def run_matrix(args):
         stop.set()
         if thread:
             thread.join()
-    problems = refused_problems or failed_cases + compare(rows, args.phase, args.room)
+    problems = refused_problems or failed_cases + compare(rows, args.phase, args.room, matched_startup=matched)
     fault_evidence = ('real separate pull zone' if args.error_pull_base else
                       '12-second cached 404 injected only in the viewer; real London signed uploads')
     verdict = {'passed': not problems, 'scope': args.room or 'all rooms',
@@ -494,6 +528,8 @@ def main():
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--reference', type=Path, help='Built release apps/family-pilot directory')
     parser.add_argument('--release-sha256', help='Expected public app.js hash for the released reference')
+    parser.add_argument('--matched-startup-policy', choices=('paired-under-2s',),
+                        help='Verify the sibling matched-receive-startup recordings under the predeclared policy for dark receive startup.')
     parser.add_argument('--browser', type=Path, default=Path(os.getenv('PILOT_BROWSER', CHROME)))
     parser.add_argument('--error-pull-base', help='Dedicated test pull zone for the same London objects with cached errors enabled')
     parser.add_argument('--room', action='append', default=[], choices=[*ROOMS, *FAULTS],

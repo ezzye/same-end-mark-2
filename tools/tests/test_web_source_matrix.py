@@ -169,6 +169,33 @@ class ReceiveOnlyBenefitTests(unittest.TestCase):
         self.assertTrue(all('startup regression' in problem for problem in problems))
 
 
+class MatchedDarkStartupTests(unittest.TestCase):
+    def test_only_verified_receive_startup_is_judged_from_the_matched_captures(self):
+        rows = {}
+        for room in ('receive', 'early-cut'):
+            for repeat in range(1, 4):
+                rows[room,repeat,'release'] = observation()
+                rows[room,repeat,'candidate-off'] = dict(observation(), startup=28)
+        rows['receive',2,'candidate-off']['longest'] = 2
+        rooms = ['receive','early-cut']
+        original = matrix.compare(rows, 'dark', rooms)
+        self.assertEqual(len(original), 7)
+        inputs = matrix.startup_inputs(Path('/results/dark'), Path('/control'), 'release', Path('/chrome'), 'paired-under-2s')
+        seal = {'policy':'paired-under-2s', 'verdictSha256':'sealed'}
+        with patch.object(matrix,'verified_startup',return_value=seal) as verify:
+            actual = matrix.compare(rows, 'dark', rooms, matched_startup=(inputs,seal))
+            verify.assert_called_once_with(**inputs)
+            self.assertEqual(actual,[p for p in original if not (p.startswith('receive ') and 'startup' in p)])
+            with self.assertRaisesRegex(ValueError,'differs'):
+                matrix.compare(rows, 'dark', rooms, matched_startup=(inputs,{}))
+            for phase, selected in [('dark',['early-cut']), ('live',['receive'])]:
+                with self.subTest(phase=phase), self.assertRaisesRegex(ValueError,'only to the dark receive'):
+                    matrix.compare(rows, phase, selected, matched_startup=(inputs,seal))
+        with patch.object(matrix,'verified_startup',side_effect=ValueError('unsealed recorded room')):
+            with self.assertRaisesRegex(ValueError,'unsealed recorded room'):
+                matrix.compare(rows, 'dark', rooms, matched_startup=(inputs,seal))
+
+
 class PriorityTests(unittest.TestCase):
     def setUp(self):
         stack = ExitStack()

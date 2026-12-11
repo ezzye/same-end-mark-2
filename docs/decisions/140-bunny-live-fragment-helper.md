@@ -108,6 +108,18 @@ Rooms without a configured helper now take the released player's opening-fragmen
 
 The helper-off startup and host-interruption results on the previous revision remain on hold. The interruption involved forwarding viewers, so the receive-only change cannot establish the cause of its late picture-quality recovery. The revised player requires fresh paired Mac qualification under the existing criteria.
 
+## Four-viewer startup comparison, 11 December 2026
+
+With the helper off, the last of four receive-only viewers started at 26, 25 and 26 seconds on the release. On candidate `19bd3b0f` the times were 26, 28 and 28 seconds. A replay of the released player gave 27, 36 and 27 seconds. The largest difference between two runs of the same release was 11 seconds. The three original controls spanned only one second. All four viewers in each of these nine rooms played without freezes. Those observations retain their original HOLD.
+
+For fresh qualification, the owner accepts **under two seconds of extra startup time** in this room. The reference is the time taken by the released player to show moving video in the matching room. The approximately 20-second playable buffer forms part of that time.
+
+Use eight predeclared room seeds. For each seed run the released player twice and the candidate once, varying their order. All four viewers have forwarding disabled. Both builds use the same test member IDs and per-participant random seeds within each triplet. Each viewer records two frames with advancing media time in the programme video. The lab starts the clock when it observes the host publish its first fragment. Startup is the elapsed time from that point to the second advancing frame. Take the slowest of the four viewers in each run.
+
+For each seed subtract the first designated released player's startup from the candidate's. At least seven of the eight differences must be strictly below 2,000 ms. Apply the same check to the two released-player runs in both directions. If either control comparison fails, the measurement is inconclusive and qualification stops. Report all eight differences, the worst case and the comparison with the second release run. The scoring check also adds exactly 2,000 ms to a copy of the release measurements and verifies that this reaches the hold threshold.
+
+This decision applies only to startup in the four-viewer receive-only room with the helper off. All other peer-only playback measurements, helper-on benefit, refused-CDN fallback, real cached errors and expiry still require their own passing results. The operator stages and checks the separate London production service before enabling it by default.
+
 ## Operations
 
 The control stack accepts a London zone, its pull origin, a Secrets Manager ARN for that zone's password and the `WebSourceEnabled` parameter. Its default, `auto`, advertises the helper when storage, the secret and the pull origin are all configured. A previously set `false` is preserved across ordinary stack updates. For the first rollout, explicitly stage with publishing off, prove that cleanup runs, then activate the qualified configuration. The room service checks for a recent successful sweep before signing. An explicit `false` remains the rollback switch. Package the Pages policy with the chosen pull origin before switching the coordinator on. Use the London test zone for synthetic qualification. A production zone requires its own short edge and browser expiry settings, CORS for `.m4s`, S3 compatibility and a tested cleanup path. The production site and the qualification origin must be able to submit browser PUTs with the signed headers.

@@ -1,4 +1,6 @@
 import { freshInvitation } from './fresh-invitation-browser.mjs';
+import { createPairing, loadPairedServer, measurePairingClock } from './stream-lab-pairing.mjs';
+import { observeFirstMotion, firstMotionResult } from './stream-lab-first-motion.mjs';
 import { observeFragmentGets } from './stream-lab-http-fanout.mjs';
 // A bench for the room's live picture (ADR-126). It runs the built app in real Chrome pages on this computer: one
 // sharer with a generated moving tab, and viewers who join by invitation. Each page's upload can be capped, and
@@ -17,7 +19,7 @@ import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { execFileSync } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
-import { writeFile, mkdir } from 'node:fs/promises';
+import { writeFile, mkdir, rename } from 'node:fs/promises';
 import { join as path, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { chromium, devices } from 'playwright';
@@ -32,7 +34,6 @@ const arg = (name, fallback) => {
 const appDir = process.argv.includes('--app-dir')
   ? pathToFileURL(resolve(arg('app-dir')) + '/')
   : new URL('../', import.meta.url);
-const { createControlServer } = await import(new URL('server.mjs', appDir));
 const name = arg('name', 'run'),
   viewerCount = Number(arg('viewers', '3')),
   seconds = Number(arg('seconds', '120')),
@@ -99,6 +100,14 @@ assert(
   /^[a-zA-Z0-9_-]+$/.test(name) && [sharerKbit, ...viewerKbit].every((n) => Number.isFinite(n) && n >= 0),
   'Invalid fixture name or upload rate',
 );
+
+// The matched receive-only comparison supplies the same public IDs and scheduling RNG to both real builds.
+const paired = process.argv.includes('--pair-seed');
+if (paired) assert(viewerCount === 4 && receiveOnly && !leave && !late && !realWebSource && !webSourceOn,
+  'Matched rooms require four receive-only viewers and a peer-only coordinator');
+const pairing = paired ? createPairing(arg('pair-seed'), Array(viewerCount).fill(false)) : null;
+const serverUrl = new URL('server.mjs', appDir);
+const { createControlServer } = pairing ? await loadPairedServer(serverUrl) : await import(serverUrl);
 
 /** Runs in every page before the app. Caps what this page's data channels send, by a token bucket. */
 function shape(stopDuringTransfer) {
@@ -383,7 +392,9 @@ const fragmentGets = labSource && observeFragmentGets({
   bucket: realWebSource ? process.env.WEB_SOURCE_BUCKET : null, viewerCount,
 });
 let pictureBeganMs, lastSampleMs;
-const server = createControlServer({ testMode: true, maxPeers: viewerCount + 2, iceServers: [], webSource: labSource });
+const server = createControlServer({ testMode: true, maxPeers: viewerCount + 2, iceServers: [], webSource: labSource,
+  ...(pairing ? { pairedMemberId: pairing.admit } : {}),
+});
 await new Promise((ok, no) => {
   server.server.once('error', no);
   server.server.listen(0, '127.0.0.1', ok);
@@ -431,6 +442,12 @@ const contexts = [],
   pages = {},
   joinedAt = {},
   pageSessions = {};
+async function capturePairingClocks(stage) {
+  result.pairingClocks ??= {};
+  await Promise.all(Object.entries(pages).map(async ([role, page]) => {
+    (result.pairingClocks[role] ??= {})[stage] = await measurePairingClock(role, page);
+  }));
+}
 async function open(id, kbit) {
   const phone = id.startsWith('phone') || (id.startsWith('viewer-') && Number(id.slice(7)) > viewerCount - phoneLast);
   const context = await browser.newContext(phone ? devices['Pixel 7'] : {});
@@ -575,7 +592,18 @@ async function open(id, kbit) {
         (result.console ??= []).push(`${id}: ${m.text().slice(0, 200)}`);
     });
   page.on('pageerror', (e) => result.errors.push(`${id}: ${realWebSource ? e.name : String(e.message).slice(0, 200)}`));
-  await page.goto(base);
+  if (pairing) {
+    await pairing.attach(page, id, base);
+    if (id !== 'sharer') await page.addInitScript(observeFirstMotion);
+    const [asset] = await Promise.all([
+      page.waitForResponse(response => response.url() === base + 'app.js'),
+      page.goto(base),
+    ]);
+    assert(asset.ok() && createHash('sha256').update(await asset.body()).digest('hex') === bundleSha256,
+      'Participant must run the selected player bundle');
+  } else {
+    await page.goto(base);
+  }
   await page.waitForFunction(() => !document.querySelector('#start-chat').disabled, null, { timeout: 30000 });
   await page.evaluate((k) => window.__setUplink(k), kbit);
   if (receiveOnly && id !== 'sharer') await page.evaluate(() => window.sameEndPilotTest?.enableTrace?.());
@@ -750,12 +778,21 @@ try {
     await source.waitForFunction(() => window.tone?.state === 'running');
   }
   await host.bringToFront();
+  if (pairing) {
+    await capturePairingClocks('before');
+    // A failed click or missing first publication counts as a playback attempt when the matrix resumes.
+    await mkdir(out, { recursive: true });
+    await writeFile(path(out, `programme-start-attempted-${name}.json`),
+      JSON.stringify({ name, seed: arg('pair-seed') }) + '\n', { flag: 'wx' });
+  }
   await host.click('#moments-start');
   await host.waitForFunction(() => window.sameEndPilotTest?.edgeStream?.()?.published > 0, null, {
     timeout: 90000,
   });
   const began = Date.now();
   pictureBeganMs = began;
+  // Same host epoch used by the original transfer trace: the first observed publication from the sharer.
+  if (pairing) result.pictureBeganEpochMs = pictureBeganMs;
   result.pictureBeganAfterJoinMs = Object.fromEntries(
     Object.entries(joinedAt).map(([id, at]) => [id, began - at]),
   );
@@ -822,6 +859,17 @@ try {
     await wait(Math.max(0, tick - Date.now()));
   }
   result.resource = resource;
+  if (pairing) {
+    await capturePairingClocks('after');
+    result.pairing = await pairing.receipt();
+    await Promise.all(Object.entries(pages).filter(([role]) => role !== 'sharer').map(async ([role, page]) => {
+      try {
+        result.people[role].firstMotion = await page.evaluate(firstMotionResult, pictureBeganMs);
+      } catch (error) {
+        throw new Error(role + ' first moving-picture measurement failed: ' + error.message);
+      }
+    }));
+  }
   const viewer = pages['viewer-1'];
   if (checkSound) {
     assert(withSound && viewer, 'Sound check requires a viewer and LAB_KEEP_SOUND=1');
@@ -1064,7 +1112,10 @@ result.sharer = {
 await mkdir(out, { recursive: true });
 if (webStore) result.webStore = { puts: webStore.puts, putBytes: webStore.putBytes, gets: webStore.gets, getBytes: webStore.getBytes, misses: webStore.misses, lagMs: webSourceLagMs };
 if (fragmentGets && lastSampleMs !== undefined) result.fragmentHttp = fragmentGets.summary(pictureBeganMs, lastSampleMs, result.people);
-await writeFile(path(out, `stream-lab-${name}.json`), JSON.stringify(result) + '\n');
+const resultPath = path(out, `stream-lab-${name}.json`);
+const writePath = pairing ? resultPath + '.part-' + process.pid : resultPath;
+await writeFile(writePath, JSON.stringify(result) + '\n');
+if (pairing) await rename(writePath, resultPath);
 
 const esc = (s) =>
   String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
