@@ -49,21 +49,30 @@ export function installRoomRandom({ origin, randomSeed }) {
   window.__labRoomRandom = () => ({ randomSeed, draws, intact: Math.random === next });
 }
 
-// The browser uses a monotonic performance clock for frames; the host timestamps the first observed publication.
-// Bracket a page reading at both ends of the run so neither browser IPC delay nor an epoch jump goes unnoticed.
-export async function measurePairingClock(role, page, now = Date.now) {
-  let best;
+// A viewer reads the same local monotonic clock as its video-frame presentation timestamps.
+// Node brackets that reading relative to its first observation of a published fragment.
+export async function measurePairingClock(page, publicationMs, now = () => performance.now()) {
+  const probes = [];
+  const limitMs = 100;
   for (let i = 0; i < 3; i++) {
-    const sentEpochMs = now();
-    const rendererEpochMs = await page.evaluate(() => performance.timeOrigin + performance.now());
-    const receivedEpochMs = now();
-    const span = receivedEpochMs - sentEpochMs;
-    assert(Number.isFinite(rendererEpochMs) && span >= 0, role + ' did not return a monotonic clock sample');
-    if (!best || span < best.receivedEpochMs - best.sentEpochMs) best = { sentEpochMs, rendererEpochMs, receivedEpochMs };
+    const hostSendMs = now() - publicationMs;
+    let rendererMs;
+    try {
+      rendererMs = await page.evaluate(() => performance.now());
+    } catch (error) {
+      probes.push({hostSendMs, hostReceiveMs:now() - publicationMs, rendererMs:null});
+      return {probes, error:'The viewer clock could not be read: ' + error.message};
+    }
+    const hostReceiveMs = now() - publicationMs;
+    probes.push({hostSendMs, hostReceiveMs, rendererMs});
+    if (![hostSendMs, hostReceiveMs, rendererMs].every(Number.isFinite) ||
+        hostSendMs < 0 || hostReceiveMs < hostSendMs || rendererMs < 0) {
+      return {probes, error:'Invalid monotonic timestamp in the viewer clock probe.'};
+    }
+    if (hostReceiveMs - hostSendMs <= limitMs) return {probes};
   }
-  assert(best.receivedEpochMs - best.sentEpochMs <= 100 && best.rendererEpochMs >= best.sentEpochMs - 2 &&
-    best.rendererEpochMs <= best.receivedEpochMs + 2, role + ' renderer and host clocks could not be matched within 100 ms');
-  return best;
+  const times = probes.map(p => (p.hostReceiveMs - p.hostSendMs).toFixed(1)).join(', ');
+  return {probes, error:`All three viewer clock round trips exceeded ${limitMs} ms (${times} ms).`};
 }
 
 export function createPairing(seed, forwardingByViewer) {

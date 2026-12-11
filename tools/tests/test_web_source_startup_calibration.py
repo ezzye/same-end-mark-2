@@ -20,12 +20,12 @@ POLICY = 'paired-under-2s'
 
 def seed_triples(candidate, duplicate):
     def obs(ms):
-        return {'startMs':26000+ms, 'sampledStartup':round((26000+ms)/1000)}
+        return {'startMs':26000+ms, 'startLowerMs':26000+ms, 'startUpperMs':26000+ms}
     return [dict(r1=obs(0), r2=obs(r), candidate=obs(c)) for c,r in zip(candidate,duplicate)]
 
 
 def manifest():
-    return {'version':1, 'policy':POLICY, 'cases':list(cal.plan(POLICY)), 'browser':'/test/native-chrome',
+    return {'version':2, 'policy':POLICY, 'cases':list(cal.plan(POLICY)), 'browser':'/test/native-chrome',
             'release':{'bundle':'release','tree':'baseTree'}, 'candidate':{'bundle':'candidate','tree':'prTree'}}
 
 
@@ -43,16 +43,17 @@ def fixture(case):
         samples = [{'second':n,'paused':n<24,'frames':max(0,n-23),'fromHost':1000,'fromViewers':0,
                     'decodedAudio':1300,'uplinkSent':n*10,'mediaSequence':n//2,
                     'picture':{'appliedTargetBitsPerSecond':400000}} for n in range(120)]
-        t = start+24000+i*5
-        people[role] = {'samples':samples, 'firstMotion':dict(elapsedMs=t-start,firstEpochMs=t-30,
-                            presentationEpochMs=t,firstMediaTime=0.04,mediaTime=0.074,
-                            firstPresentedFrames=9,presentedFrames=10)}
+        people[role] = {'samples':samples}
+        if role != 'sharer':
+            t = 5000*i+24000+i*5
+            people[role]['firstMotion'] = dict(firstPresentationMs=t-30, presentationMs=t,
+                                                firstMediaTime=0.04, mediaTime=0.074,
+                                                firstPresentedFrames=9, presentedFrames=10)
     return {'name':case['name'], 'bundleSha256': 'candidate' if case['arm']=='candidate' else 'release',
             'cpuRate':1, 'storageGb':0, 'withSound':True, 'browserClosed':True,'browser':'test Chrome','errors':[],
             'people':people, 'pictureBeganEpochMs':start,
-            'pairingClocks':{role:{'before':{'sentEpochMs':start-80,'rendererEpochMs':start-70,'receivedEpochMs':start-60},
-                                    'after':{'sentEpochMs':start+121000,'rendererEpochMs':start+121004,'receivedEpochMs':start+121010}}
-                             for role in cal.ROLES}, 'sound':{'additionalDecodedAudioBytes':5000},
+            'pairingClocks':{role:[{'hostSendMs':2, 'hostReceiveMs':6, 'rendererMs':5000*i+4}]
+                             for i,role in enumerate(cal.ROLES) if role != 'sharer'}, 'sound':{'additionalDecodedAudioBytes':5000},
             'settings':dict(viewers=4,seconds=120,sharerKbit=1000,viewerKbit=[5000],webSource='off',
                             receiveOnly=True,receiveOnlyLast=0,automaticClips='on',stopDuringTransfer=False,phoneLast=0,late=None,cut=None,leave=None,
                             refusedPull=False,injectedCachedMisses=False,primedRealCachedMisses=False),
@@ -92,6 +93,27 @@ class Scoring(unittest.TestCase):
         self.assertEqual(result['crosscheck']['upperMs'],1180)
         self.assertEqual(result['status'],'HOLD')
 
+    def test_measurement_intervals_govern_candidate_and_release_comparisons(self):
+        groups = seed_triples([1997]*8,[0]*8)
+        for group in groups:
+            for row in group.values():
+                row['startLowerMs'] -= 2
+                row['startUpperMs'] += 2
+        near = cal.score(POLICY,groups)
+        self.assertEqual((near['bound']['lowerMs'], near['bound']['midpointMs'], near['bound']['upperMs']),
+                         (1993,1997,2001))
+        self.assertEqual(near['status'],'INCONCLUSIVE')
+        for group in groups:
+            group['candidate'].update(startLowerMs=28002,startMs=28004,startUpperMs=28006)
+        self.assertEqual(cal.score(POLICY,groups)['status'],'HOLD')
+        for group in groups:
+            group['candidate'].update(startLowerMs=27991,startMs=27993,startUpperMs=27995)
+        self.assertEqual(cal.score(POLICY,groups)['status'],'PASS')
+        for group in groups[:2]:
+            group['r2'].update(startLowerMs=24003,startMs=24005,startUpperMs=24007)
+            group['r1']['startUpperMs'] = 26003
+        self.assertEqual(cal.score(POLICY,groups)['status'],'INCONCLUSIVE')
+
     def test_sub_millisecond_boundary_is_preserved(self):
         just_inside=cal.score(POLICY,seed_triples([1999.9998]*8,[0]*8))
         self.assertTrue(just_inside['passed'])
@@ -105,18 +127,37 @@ class NativeCaptures(unittest.TestCase):
         for change in (
             lambda r:r['pairing']['roles'][2].update(memberId='wrong'),
             lambda r:r['pairing']['roles'][2].update(randomSeed='00000000'),
-            lambda r:r['people']['viewer-4']['firstMotion'].update(elapsedMs=25000),
+            lambda r:r['people']['viewer-4']['firstMotion'].update(presentationMs=0),
             lambda r:r['people']['viewer-4']['firstMotion'].update(presentedFrames=9),
             lambda r:r['people']['viewer-4']['firstMotion'].update(mediaTime=0.01),
             lambda r:r['settings'].update(webSource='provider'),
             lambda r:r['settings'].update(stopDuringTransfer=True),
-            lambda r:r['pairingClocks']['viewer-4']['before'].update(rendererEpochMs=4000000),
-            lambda r:r['pairingClocks']['viewer-1']['before'].update(receivedEpochMs=9999999),
+            lambda r:r['pairingClocks']['viewer-4'][0].update(rendererMs=float('nan')),
+            lambda r:r['pairingClocks']['viewer-1'][0].update(hostReceiveMs=9999999),
+            lambda r:r['pairingClocks']['viewer-1'].append(dict(hostSendMs=20,hostReceiveMs=21,rendererMs=5100)),
+            lambda r:r['pairingClocks'].pop('viewer-2'),
             lambda r:r['people']['viewer-2']['samples'][-1].update(fromWeb=100),
             lambda r:r['people']['viewer-1']['samples'].pop(64),
         ):
             invalid=copy.deepcopy(good); change(invalid)
             with self.assertRaises(ValueError): cal.validated_observation(invalid,case,m)
+
+    def test_extent_of_slowest_viewer_and_same_renderer_clock(self):
+        m=manifest(); case=m['cases'][0]; r=fixture(case)
+        # Viewer 4 has the latest midpoint, but viewer 3 sets the latest possible onset.
+        r['pairingClocks']['viewer-3'] = [dict(hostSendMs=0, hostReceiveMs=120, rendererMs=15060),
+                                         dict(hostSendMs=121, hostReceiveMs=141, rendererMs=15131)]
+        row=cal.validated_observation(r,case,m)
+        self.assertEqual((row['startLowerMs'],row['startMs'],row['startUpperMs']),(24018,24020,24025))
+        # Epoch and tab origin can move independently; only differences inside a single clock matter.
+        r['pictureBeganEpochMs'] += 170000
+        r['pairingClocks']['viewer-3'][0]['rendererMs'] += 190000
+        r['pairingClocks']['viewer-3'][1]['rendererMs'] += 190000
+        for key in ('presentationMs','firstPresentationMs'):
+            r['people']['viewer-3']['firstMotion'][key] += 190000
+        self.assertEqual(cal.validated_observation(r,case,m),row)
+        r['pairingClocks']['viewer-3'][1]['hostSendMs'] = 119
+        with self.assertRaises(ValueError): cal.validated_observation(r,case,m)
 
     def test_resume_rehash_and_verify_every_observation(self):
         m=manifest()
@@ -144,8 +185,10 @@ class NativeCaptures(unittest.TestCase):
             self.assertEqual(executed,[c['name'] for c in m['cases']])
             verify_args=dict(reference=args.reference,release_sha256='release',browser=args.browser,policy=POLICY)
             result=cal.verify(d,**verify_args)
-            self.assertEqual(result['sensitivity']['status'],'HOLD')
-            self.assertEqual(result['sensitivity']['upperMs'],2000)
+            self.assertEqual(result['sensitivity']['status'],'INCONCLUSIVE')
+            self.assertEqual(result['sensitivity']['midpointMs'],2000)
+            self.assertEqual(result['sensitivity']['lowerMs'],1996)
+            self.assertEqual(result['sensitivity']['upperMs'],2004)
             saved=(d/'verdict.json').read_bytes()
             changed=cal.read(d/'verdict.json');changed['bound']['upperMs']=-1
             cal.matrix().save(d/'verdict.json',changed)

@@ -224,7 +224,7 @@ function shape(stopDuringTransfer) {
     if (timer === undefined && queues.size) timer = setTimeout(pump, 0);
   };
 }
-const sample = async ({ captureOpening, traceOpening, lastSample, pictureBeganMs }) => {
+const sample = async ({ captureOpening, traceOpening, captureFirstMotion, lastSample, pictureBeganMs }) => {
   const v = document.querySelector('#room-live-video'),
     hook = window.sameEndPilotTest?.edgeStream?.() ?? null,
     player = hook?.player ?? null;
@@ -263,6 +263,7 @@ const sample = async ({ captureOpening, traceOpening, lastSample, pictureBeganMs
     opening,
     openingTransfers,
     verifiedBatch,
+    firstMotion: captureFirstMotion ? window.__sameEndLabFirstMotion?.() : undefined,
     t: performance.now(),
     time: v?.currentTime ?? 0,
     paused: v ? v.paused : true,
@@ -442,10 +443,13 @@ const contexts = [],
   pages = {},
   joinedAt = {},
   pageSessions = {};
-async function capturePairingClocks(stage) {
-  result.pairingClocks ??= {};
-  await Promise.all(Object.entries(pages).map(async ([role, page]) => {
-    (result.pairingClocks[role] ??= {})[stage] = await measurePairingClock(role, page);
+const timingProblems = [];
+async function capturePairingClocks(publicationMs) {
+  result.pairingClocks = {};
+  await Promise.all(Object.entries(pages).filter(([role]) => role !== 'sharer').map(async ([role, page]) => {
+    const {probes, error} = await measurePairingClock(page, publicationMs);
+    result.pairingClocks[role] = probes;
+    if (error) timingProblems.push(role + ': ' + error);
   }));
 }
 async function open(id, kbit) {
@@ -779,7 +783,6 @@ try {
   }
   await host.bringToFront();
   if (pairing) {
-    await capturePairingClocks('before');
     // A failed click or missing first publication counts as a playback attempt when the matrix resumes.
     await mkdir(out, { recursive: true });
     await writeFile(path(out, `programme-start-attempted-${name}.json`),
@@ -789,10 +792,15 @@ try {
   await host.waitForFunction(() => window.sameEndPilotTest?.edgeStream?.()?.published > 0, null, {
     timeout: 90000,
   });
+  const publicationMs = pairing ? performance.now() : undefined;
   const began = Date.now();
   pictureBeganMs = began;
   // Same host epoch used by the original transfer trace: the first observed publication from the sharer.
-  if (pairing) result.pictureBeganEpochMs = pictureBeganMs;
+  if (pairing) {
+    result.pictureBeganEpochMs = pictureBeganMs;
+    result.pairingTimingProblems = timingProblems;
+    await capturePairingClocks(publicationMs);
+  }
   result.pictureBeganAfterJoinMs = Object.fromEntries(
     Object.entries(joinedAt).map(([id, at]) => [id, began - at]),
   );
@@ -837,10 +845,12 @@ try {
       Object.entries(pages).map(async ([id, page]) => {
         try {
           const person = result.people[id];
-          const { verifiedBatch, openingTransfers, ...s } = await page.evaluate(sample, {
+          const { verifiedBatch, openingTransfers, firstMotion, ...s } = await page.evaluate(sample, {
+            captureFirstMotion: paired && id !== 'sharer' && !person.firstMotion,
             captureOpening: !person.startup, traceOpening: receiveOnly && id !== 'sharer',
             lastSample: second === seconds - 1, pictureBeganMs,
           });
+          if (firstMotion) person.firstMotion = firstMotion;
           if (openingTransfers) person.openingTransfers = openingTransfers;
           if (verifiedBatch) fragmentGets?.verified(id, verifiedBatch);
           if (s.opening?.startReason) person.startup = { second, ...s.opening };
@@ -860,13 +870,13 @@ try {
   }
   result.resource = resource;
   if (pairing) {
-    await capturePairingClocks('after');
-    result.pairing = await pairing.receipt();
+    try { result.pairing = await pairing.receipt(); }
+    catch (error) { timingProblems.push('Room identity: ' + error.message); }
     await Promise.all(Object.entries(pages).filter(([role]) => role !== 'sharer').map(async ([role, page]) => {
       try {
-        result.people[role].firstMotion = await page.evaluate(firstMotionResult, pictureBeganMs);
+        result.people[role].firstMotion ??= await page.evaluate(firstMotionResult);
       } catch (error) {
-        throw new Error(role + ' first moving-picture measurement failed: ' + error.message);
+        timingProblems.push(role + ' first moving-picture measurement failed: ' + error.message);
       }
     }));
   }
@@ -1018,6 +1028,7 @@ try {
     Object.assign(result.retention, { verified: primary.verified, bytes: primary.bytes,
       verifiedAfterDeparture: primary.verifiedAfterDeparture, departureElapsedMs: Date.now() - started });
   }
+  if (timingProblems.length) throw new Error(timingProblems.join(' '));
 } catch (e) {
   result.failure = String(e?.message ?? e)
     .split('\n')[0]

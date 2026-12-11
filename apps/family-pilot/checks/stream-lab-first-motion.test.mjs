@@ -3,8 +3,6 @@ import test from 'node:test';
 import vm from 'node:vm';
 import {observeFirstMotion, firstMotionResult} from './stream-lab-first-motion.mjs';
 
-const origin = 1_700_000_000_000;
-
 function mockVideo() {
   const callbacks = new Map();
   let id = 0;
@@ -31,7 +29,7 @@ function viewer() {
     addEventListener(type, handler, capture) { assert.equal(capture, true); listeners.set(type, handler); },
     removeEventListener(type, handler, capture) { assert.equal(capture, true); assert.equal(listeners.get(type),handler); listeners.delete(type); },
   };
-  const context = vm.createContext({window, document, performance:{timeOrigin:origin}});
+  const context = vm.createContext({window, document, performance:{get timeOrigin() { throw Error('Frame timing must use the viewer monotonic clock'); }}});
   vm.runInContext('('+observeFirstMotion.toString()+')()',context);
   const read = vm.runInContext('('+firstMotionResult.toString()+')',context);
   return {
@@ -48,16 +46,14 @@ test('records two advancing programme frames from presentation times, and then s
   room.event('play');
   v.present(420.25,0.040,1);
   v.present(435.5,0.040,2);
-  assert.throws(()=>room.read(origin+100), /two advancing/);
+  assert.throws(()=>room.read(), /two advancing/);
   v.present(451.75,0.072,3);
-  assert.deepEqual({...room.read(origin+100)}, {
-    firstEpochMs:origin+420.25, firstMediaTime:0.040, firstPresentedFrames:1,
-    presentationEpochMs:origin+451.75, mediaTime:0.072, presentedFrames:3, elapsedMs:351.75,
+  assert.deepEqual({...room.read()}, {
+    firstPresentationMs:420.25, firstMediaTime:0.040, firstPresentedFrames:1,
+    presentationMs:451.75, mediaTime:0.072, presentedFrames:3,
   });
   room.event('playing');
   assert.equal(v.pending(),0);
-  assert.throws(()=>room.read(origin+430), /programme start/);
-  assert.throws(()=>room.read(NaN), /programme start/);
 });
 
 test('pause and seek each require a fresh pair in the same run of playback', () => {
@@ -75,9 +71,9 @@ test('pause and seek each require a fresh pair in the same run of playback', () 
   v.seeking = false;
   room.event('seeked');
   v.present(300,0.2,4);
-  assert.throws(()=>room.read(origin),/two advancing/);
+  assert.throws(()=>room.read(),/two advancing/);
   v.present(330,0.23,5);
-  assert.equal(room.read(origin).firstEpochMs,origin+300);
+  assert.equal(room.read().firstPresentationMs,300);
 });
 
 test('ignores a paused poster, missing frame data, and callbacks from a replaced video', () => {
@@ -93,10 +89,10 @@ test('ignores a paused poster, missing frame data, and callbacks from a replaced
   room.event('playing');
   current.present(200,0,1,{width:0});
   current.present(220,0.02,2);
-  assert.throws(()=>room.read(origin),/two advancing/);
+  assert.throws(()=>room.read(),/two advancing/);
   current.currentSrc = 'blob:other';
   current.present(300,0.04,3);
-  assert.throws(()=>room.read(origin),/two advancing/);
+  assert.throws(()=>room.read(),/two advancing/);
   current.present(333,0.07,4);
-  assert.equal(room.read(origin).firstEpochMs,origin+300);
+  assert.equal(room.read().firstPresentationMs,300);
 });

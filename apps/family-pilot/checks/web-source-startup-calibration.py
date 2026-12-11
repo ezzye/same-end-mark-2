@@ -71,7 +71,7 @@ def manifest_for(reference, release_sha256, browser, policy, app):
         raise ValueError('The native Chrome framework could not be verified.')
     node = Path(shutil.which('node') or '').resolve(strict=True)
     require(node.is_file(), 'Node executable missing from the qualification environment.')
-    return dict(version=1, policy=policy, cases=list(plan(policy)),
+    return dict(version=2, policy=policy, cases=list(plan(policy)),
                 release=release, candidate=source(app), browser=str(browser),
                 browserHash=matrix().digest(browser), frameworks=frameworks,
                 labSources={name:matrix().digest(app/'checks'/name) for name in
@@ -89,6 +89,41 @@ def require(ok, message):
 
 def participant_tag(seed, role, purpose):
     return hashlib.sha256(f'sameend-lab-{purpose}-v1/{seed}/{role}'.encode()).digest()
+
+
+def finite(value):
+    return type(value) in (int, float) and math.isfinite(value)
+
+
+def viewer_start(role, probes, frame):
+    require(isinstance(probes, list) and 1 <= len(probes) <= 3,
+            f'Missing native timing probes for {role}.')
+    last_received = last_renderer = 0
+    for index, probe in enumerate(probes):
+        sent, received, renderer = (probe.get(k) for k in ('hostSendMs', 'hostReceiveMs', 'rendererMs'))
+        require(all(finite(value) for value in (sent, received, renderer)) and
+                last_received <= sent <= received and last_renderer <= renderer,
+                f'The {role} timing probes are inconsistent.')
+        require((received - sent <= 100) == (index == len(probes) - 1),
+                f'The {role} timing probe lacks a verified round trip of 100 ms or less.')
+        last_received, last_renderer = received, renderer
+
+    first, presented = (frame.get(k) for k in ('firstPresentationMs', 'presentationMs'))
+    media_first, media = (frame.get(k) for k in ('firstMediaTime', 'mediaTime'))
+    first_count, count = (frame.get(k) for k in ('firstPresentedFrames', 'presentedFrames'))
+    require(all(finite(value) for value in (first, presented, media_first, media)) and
+            0 <= first < presented and media_first < media and
+            type(first_count) is int and type(count) is int and 0 < first_count < count,
+            f'Missing or inconsistent native advancing frames for {role}.')
+
+    # During the host round trip, the tab sampled its own monotonic clock.
+    # Subtract that sample from the tab's frame timestamp, then bound delivery
+    # of the sample by the host's send and receive times since publication.
+    lower = sent + (presented - renderer)
+    upper = received + (presented - renderer)
+    require(sent + (first - renderer) >= 0 and 0 < lower <= upper <= 120000,
+            f'The {role} advancing frames are outside the observation window.')
+    return lower, (lower + upper) / 2, upper
 
 
 def validated_observation(report, case, manifest):
@@ -120,69 +155,56 @@ def validated_observation(report, case, manifest):
             not summary['uploads'] and not summary['http'] and
             all(v['webBytes'] == 0 and v['appendedWebMediaBytes'] == 0 for v in summary['viewers'].values()),
             'The complete helper-off observation window was not recorded.')
-    began = report['pictureBeganEpochMs']
-    require(type(began) in (int,float) and math.isfinite(began), 'Missing recorded programme start.')
-    clocks = report['pairingClocks']
-    require(set(clocks) == set(ROLES), 'A native browser clock check is missing.')
-    for role, bounds in clocks.items():
-        for when in ('before','after'):
-            probe = bounds[when]
-            sent, browser_time, received = (probe[k] for k in ('sentEpochMs','rendererEpochMs','receivedEpochMs'))
-            require(all(type(t) in (int,float) and math.isfinite(t) for t in (sent,browser_time,received)) and
-                    0 <= received-sent <= 100 and sent-2 <= browser_time <= received+2,
-                    f'The {role} native browser clock was not verified.')
-        require(bounds['before']['receivedEpochMs'] <= began <= bounds['after']['sentEpochMs'],
-                'Programme start falls outside the native clock checks.')
-    moving = {}
-    for role in ROLES[1:]:
-        first = report['people'][role].get('firstMotion') or {}
-        fields = ('elapsedMs', 'presentationEpochMs', 'firstEpochMs', 'firstMediaTime', 'mediaTime')
-        require(all(type(first.get(k)) in (int, float) and math.isfinite(first[k]) for k in fields),
-                'Native advancing-frame timestamps are missing.')
-        require(0 < first['elapsedMs'] <= 120000 and first['presentationEpochMs'] > first['firstEpochMs']
-                and began <= first['firstEpochMs'] < first['presentationEpochMs'] <= clocks[role]['after']['rendererEpochMs']
-                and first['mediaTime'] > first['firstMediaTime']
-                and type(first['firstPresentedFrames']) is int and type(first['presentedFrames']) is int
-                and first['presentedFrames'] > first['firstPresentedFrames'] > 0
-                and abs(first['presentationEpochMs'] - began - first['elapsedMs']) <= 0.001,
-                'Native advancing-frame timestamps are inconsistent.')
-        moving[role] = first['elapsedMs']
-    return {'startMs': max(moving.values()), 'viewersMs': moving, 'sampledStartup': summary['startup'],
-            'frozen': summary['frozen'], 'longest': summary['longest'], 'browser': summary['browser']}
+    clocks = report.get('pairingClocks', {})
+    require(set(clocks) == set(ROLES[1:]), 'The four viewer clock receipts are required.')
+    starts = {role: viewer_start(role, probes, report['people'][role].get('firstMotion') or {})
+              for role, probes in clocks.items()}
+    # Either endpoint of the slowest viewer's interval may come from another viewer.
+    return {'startMs': max(v[1] for v in starts.values()),
+            'startLowerMs': max(v[0] for v in starts.values()),
+            'startUpperMs': max(v[2] for v in starts.values()),
+            'viewersMs': {role:v[1] for role,v in starts.items()},
+            'viewerRangesMs': {role:[v[0],v[2]] for role,v in starts.items()},
+            'sampledStartup': summary['startup'], 'frozen': summary['frozen'],
+            'longest': summary['longest'], 'browser': summary['browser']}
 
 
-def paired_bound(values):
-    require(len(values) == 8, 'The paired margin check needs all eight triplets.')
-    ordered = sorted(values)
-    return {'upperMs': ordered[6], 'medianMs': statistics.median(ordered), 'worstMs': ordered[-1]}
-
-
-def differences(observations, first, second, field):
-    return [float(Decimal(str(group[first][field])) - Decimal(str(group[second][field]))) for group in observations]
+def comparison(observations, first, second):
+    def differences(a, b):
+        return [float(Decimal(str(group[first][a])) - Decimal(str(group[second][b]))) for group in observations]
+    midpoint = differences('startMs', 'startMs')
+    lower = differences('startLowerMs', 'startUpperMs')
+    upper = differences('startUpperMs', 'startLowerMs')
+    return {'deltasMs':midpoint, 'intervalsMs':list(map(list, zip(lower, upper))),
+            'lowerMs':sorted(lower)[6], 'midpointMs':sorted(midpoint)[6], 'upperMs':sorted(upper)[6],
+            'medianMs':statistics.median(midpoint), 'worstMs':max(midpoint)}
 
 
 def score(policy, observations):
     require(policy == POLICY and len(observations) == 8 and
             all(set(group) == {'r1','r2','candidate'} for group in observations), 'Missing matched playback trials.')
-    replay = differences(observations, 'r2', 'r1', 'startMs')
-    candidate = differences(observations, 'candidate', 'r1', 'startMs')
-    cross = differences(observations, 'candidate', 'r2', 'startMs')
-    base = {'policy': policy, 'candidateMinusR1Ms': candidate, 'candidateMinusR2Ms': cross,
-            'r2MinusR1Ms': replay, 'triplets': observations, 'problems': []}
+    candidate = comparison(observations, 'candidate', 'r1')
+    cross = comparison(observations, 'candidate', 'r2')
+    replay = comparison(observations, 'r2', 'r1')
+    reverse = comparison(observations, 'r1', 'r2')
     margin = MARGIN_MS
-    reverse = [-v for v in replay]
-    base.update(marginMs=margin, bound=paired_bound(candidate), crosscheck=paired_bound(cross),
-                nominalOneSidedMedianCoverage=247/256, orderStatistic='7th smallest of 8',
-                worstObservedStartMs={arm:max(group[arm]['startMs'] for group in observations)
-                                      for arm in ('r1','r2','candidate')},
-                releaseRepeatForward=paired_bound(replay), releaseRepeatReverse=paired_bound(reverse),
-                seedsAtOrAboveMargin=[i for i,v in enumerate(candidate,1) if v >= margin])
-    if max(base['releaseRepeatForward']['upperMs'], base['releaseRepeatReverse']['upperMs']) >= margin:
+    base = {'policy':policy, 'marginMs':margin, 'triplets':observations, 'problems':[],
+            'candidateMinusR1Ms':candidate['deltasMs'], 'candidateMinusR2Ms':cross['deltasMs'],
+            'r2MinusR1Ms':replay['deltasMs'], 'bound':candidate, 'crosscheck':cross,
+            'nominalOneSidedMedianCoverage':247/256, 'orderStatistic':'7th smallest of 8',
+            'worstObservedStartMs':{arm:max(group[arm]['startMs'] for group in observations)
+                                    for arm in ('r1','r2','candidate')},
+            'releaseRepeatForward':replay, 'releaseRepeatReverse':reverse,
+            'seedsAtOrAboveMargin':[i for i,v in enumerate(candidate['deltasMs'],1) if v >= margin]}
+    if max(replay['upperMs'], reverse['upperMs']) >= margin:
         base['status'] = 'INCONCLUSIVE'
         base['problems'].append('The two released-player controls could not establish repeatability within the margin.')
-    elif base['bound']['upperMs'] >= margin:
+    elif candidate['lowerMs'] >= margin:
         base['status'] = 'HOLD'
-        base['problems'].append('The upper bound on the typical delay is at or above the startup margin.')
+        base['problems'].append('The matched differences establish a startup delay at or above the margin.')
+    elif candidate['upperMs'] >= margin:
+        base['status'] = 'INCONCLUSIVE'
+        base['problems'].append('Measurement uncertainty crosses the startup margin.')
     else:
         base['status'] = 'PASS'
     base['passed'] = base['status'] == 'PASS'
@@ -216,19 +238,20 @@ def summarise(directory, manifest, captures):
     result = score(manifest['policy'], ordered)
     result.update(candidate=manifest['candidate'], release=manifest['release'],
                   seeds=[case['seed'] for case in manifest['cases'] if case['arm'] == 'r1'])
-    # Feed the same scoring path an exact-margin regression derived from the actual released observations.
-    margin = MARGIN_MS
+    # Shifting copies of measured release starts preserves their actual precision.
+    # At exactly the margin an uncertain comparison may be inconclusive; it must never pass.
     delayed = []
     for group in ordered:
         original = group['r1']
-        moving = {role: Decimal(str(t)) + margin for role, t in original['viewersMs'].items()}
-        delayed.append(dict(r1=original, r2=original,
-                            candidate={**original, 'viewersMs':moving, 'startMs':max(moving.values())}))
+        timing = {k:Decimal(str(original[k])) + MARGIN_MS for k in ('startMs', 'startLowerMs', 'startUpperMs')}
+        delayed.append(dict(r1=original, r2=original, candidate=timing))
     test = score(manifest['policy'], delayed)
-    require(test['status'] == 'HOLD' and test['bound']['upperMs'] == margin,
-            'The startup scorer did not reject the exact-margin positive control.')
-    result['sensitivity'] = {'scope':'in-memory delayed release measurements', 'delayMs':margin,
-                             'status':test['status'], 'upperMs':test['bound']['upperMs']}
+    require(not test['passed'] and test['bound']['midpointMs'] == MARGIN_MS and
+            test['bound']['lowerMs'] <= MARGIN_MS <= test['bound']['upperMs'],
+            'The startup scorer did not block the exact-margin positive control.')
+    result['sensitivity'] = {'scope':'in-memory delayed release measurements', 'delayMs':MARGIN_MS,
+                             'status':test['status'], 'midpointMs':test['bound']['midpointMs'],
+                             'lowerMs':test['bound']['lowerMs'], 'upperMs':test['bound']['upperMs']}
     return result
 
 
@@ -343,8 +366,11 @@ def measure(args, *, app=APP):
     matrix().save(folder/'verdict.json', result)
     for i,(seed,group,delta) in enumerate(zip(result['seeds'], result['triplets'], result['candidateMinusR1Ms']), 1):
         times = ' / '.join(format(group[arm]['startMs'], '.1f') for arm in ('r1','r2','candidate'))
-        print(f"  Seed {i} ({seed}): R1 / R2 / candidate {times} ms; candidate minus R1 {delta:+.1f} ms.")
-    print(f"  Seventh of eight candidate delays {result['bound']['upperMs']:.3f} ms; "
+        low, high = result['bound']['intervalsMs'][i - 1]
+        print(f"  Seed {i} ({seed}): R1 / R2 / candidate {times} ms; "
+              f"candidate minus R1 {delta:+.1f} ms (range {low:+.1f} to {high:+.1f} ms).")
+    print(f"  Seventh of eight candidate delays {result['bound']['midpointMs']:.3f} ms "
+          f"(range {result['bound']['lowerMs']:.3f} to {result['bound']['upperMs']:.3f} ms); "
           f"worst {result['bound']['worstMs']:.3f} ms; required upper bound < {MARGIN_MS} ms.")
     print(f"  Released-player repeatability bounds in each direction: "
           f"{result['releaseRepeatForward']['upperMs']:.3f} / {result['releaseRepeatReverse']['upperMs']:.3f} ms.")

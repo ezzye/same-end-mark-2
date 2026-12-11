@@ -135,14 +135,37 @@ test('mismatched welcomes, reconnects and unexpected admissions invalidate a pai
   }
 });
 
-test('bracketed renderer timing uses the shortest trip and rejects poor clock agreement', async () => {
-  async function measure(pairs, stamps) {
-    const page = { evaluate: async () => stamps.shift() };
-    return measurePairingClock('viewer-1', page, () => pairs.shift());
-  }
-  const pairs = () => [100, 110, 120, 123, 130, 141];
-  assert.deepEqual(await measure(pairs(), [105, 122, 139]), { sentEpochMs:120, rendererEpochMs:122, receivedEpochMs:123 });
-  await assert.rejects(measure(pairs(), [105, 126, 139]), /viewer-1 renderer and host clocks/);
-  await assert.rejects(measure([10,120,130,260,270,400], [60,180,330]), /within 100 ms/);
-  await assert.rejects(measure([120,110], [115]), /monotonic clock/);
+test('a local renderer mark is bounded by IPC latency regardless of the Node or renderer epoch', async () => {
+  let reads = 0;
+  const page = { evaluate(fn) {
+    reads++;
+    return runInContext('(' + fn + ')()', createContext({
+      performance:{ now:() => 9200000.25, get timeOrigin() { throw Error('Unexpected wall clock'); } },
+    }));
+  } };
+  const hostTimes = [145, 255, 256, 258, 259, 260];
+  const result = await measurePairingClock(page, 143, () => hostTimes.shift());
+  assert.deepEqual(result, {probes:[
+    {hostSendMs:2, hostReceiveMs:112, rendererMs:9200000.25},
+    {hostSendMs:113, hostReceiveMs:115, rendererMs:9200000.25},
+  ]});
+  assert.equal(reads, 2);
+  const first = await measurePairingClock(page, 259, () => hostTimes.shift());
+  assert.equal(first.probes.length, 1);
+  assert.equal(reads, 3);
+});
+
+test('keeps raw clock probes and distinguishes latency, clock data and renderer failure', async () => {
+  const page = { evaluate:async () => 400 };
+  const times = [50, 165, 166, 300, 301, 510];
+  const late = await measurePairingClock(page, 50, () => times.shift());
+  assert.equal(late.probes.length, 3);
+  assert.match(late.error, /exceeded 100 ms.*115.0, 134.0, 209.0/);
+  const backwards = [180, 170];
+  const invalid = await measurePairingClock(page, 50, () => backwards.shift());
+  assert.match(invalid.error, /Invalid monotonic/);
+  assert.deepEqual(invalid.probes[0], {hostSendMs:130, hostReceiveMs:120, rendererMs:400});
+  const missing = await measurePairingClock({evaluate() { throw Error('page closed'); }}, 0, () => 1);
+  assert.deepEqual(missing.probes, [{hostSendMs:1, hostReceiveMs:1, rendererMs:null}]);
+  assert.match(missing.error, /could not be read: page closed/);
 });
