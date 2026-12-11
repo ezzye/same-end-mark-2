@@ -220,6 +220,53 @@ for(const helper of ['off','healthy','awaiting first read']){
  });
 }
 
+// Salt 14 puts #13 before #11 when both have the same rarity. Let a single
+// transfer occupy the host until the rest of the signed offers are known.
+for(const scenario of ['slow', 'append pending', 'unknown suppliers', 'forwarding', 'already playing', 'hidden', 'paused', 'below target', 'sound break']){
+ test('sole-host reserve orders eligible turns without urgent requests: '+scenario,async t=>{
+  t.mock.method(Math,'random',()=>14/0x100000000);
+  const f=await fixture({firstCopy:false}),release=Promise.withResolvers(),appending=Promise.withResolvers();
+  try{
+   const {host,viewer,media,head,announce}=await gapFixture(f,undefined,9,{
+    forward:scenario==='forwarding',onlyOriginalSupplier:id=>id==='host'&&scenario!=='unknown suppliers',
+   });
+   f.config.swarm.requestsPerPeer=1;
+   const pending=scenario==='append pending';
+   const snapshot=viewer.sink.snapshot,append=viewer.sink.append,fetch=viewer.engine.fetch;
+   const reads=[];
+   Object.assign(viewer.state,{readiness:pending?'filling':'slow',buffered:pending?17.97:scenario==='below target'?12:19.97,
+    paused:scenario==='paused',hidden:scenario==='hidden',breakMode:scenario==='sound break'?'sound':'picture',
+    startupReason:scenario==='already playing'?'reserve':null,playing:scenario==='already playing',hadPlayback:scenario==='already playing'});
+   viewer.sink.snapshot=()=>({...snapshot(),bufferTargetSeconds:20});
+   viewer.sink.append=async(d,...rest)=>{if(pending&&d.sequence===10)await appending.promise;return append(d,...rest);};
+   viewer.engine.fetch=async(d,peers,signal,progress,...rest)=>{
+    reads.push(d.sequence);
+    if(d.sequence===10){
+     progress({verifiedBytes:1,remoteVerifiedBytes:1,totalBytes:d.lengthBytes});
+     await release.promise;
+     assert.equal(signal.aborted,false);
+    }
+    return fetch(d,peers,signal,progress,...rest);
+   };
+   const parts=await Promise.all([10,11,12,13].map(seq=>host.engine.put(media(seq))));
+   await head(parts);
+   await until(()=>viewer.room.snapshot().mediaSequence===13);
+   announce(parts[0]);await until(()=>reads.length===1);
+   viewer.state.urgent=[];
+   for(const part of parts.slice(1))announce(part);
+   await new Promise(resolve=>setImmediate(resolve));
+   release.resolve();
+   await until(()=>reads.length===4);
+   if(scenario==='slow'||pending)assert.deepEqual(reads,[10,11,12,13]);
+   else assert.equal(reads[1],13,'retain the existing choice outside the sole-host reserve');
+   assert.deepEqual(viewer.state.urgent,[]);
+   appending.resolve();
+   await until(()=>viewer.items.includes(13));
+   assert.deepEqual(viewer.items.slice(-4),[10,11,12,13]);
+  }finally{release.resolve();appending.resolve();f.close();}
+ });
+}
+
 // The retained Mac trace reached 17.930792s after #9, with signed coverage to 18.003s.
 // Use a real signed room and the production 3s stagger. Salt 52 gives #11 a 374ms
 // turn and #10 a 2626ms turn, reproducing a later fragment winning the same host slot.

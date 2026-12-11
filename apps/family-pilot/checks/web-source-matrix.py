@@ -609,7 +609,7 @@ def main():
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--reference', type=Path, help='Built release apps/family-pilot directory')
     parser.add_argument('--release-sha256', help='Expected public app.js hash for the released reference')
-    parser.add_argument('--matched-startup-policy', choices=('paired-under-2s',),
+    parser.add_argument('--matched-startup-policy', choices=('paired-faster-under-2s',),
                         help='Verify the sibling matched-receive-startup recordings under the predeclared policy for dark receive startup.')
     parser.add_argument('--browser', type=Path, default=Path(os.getenv('PILOT_BROWSER', CHROME)))
     parser.add_argument('--error-pull-base', help='Dedicated test pull zone for the same London objects with cached errors enabled')

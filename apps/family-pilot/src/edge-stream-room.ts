@@ -536,7 +536,29 @@ export function createEdgeStreamRoom(o:Options){
     return offered.length===1&&o.isHost(offered[0])&&o.hasMember?.(offered[0])!==false&&
       o.onlyOriginalSupplier?.(offered[0])===true;
   }
-  // A peer-only room uses the released opening decision throughout its lifetime.
+  // Rarity cannot create another supplier in a receive-only room. When the
+  // opening reserve needs consecutive media, order eligible requests by time.
+  // Leave each host turn, queued transfer, grant and readiness test intact.
+  function orderedHostOpening(){
+    if(o.privateKey||o.webSource?.fetch||o.forward()||!o.onlyOriginalSupplier||everPresented||!sink||
+       !fresh()||!initAppended||!next||failedDecoder||replacement||network.state()!=='normal'||
+       o.firstCopyVisible?.()===false)return false;
+    const state=sink.snapshot();
+    if(state.startupReason||state.playing||state.presentedPlayback||state.stalled||state.pausedByUser||
+       state.away||state.breakSoundChosen||(state.breakMode&&state.breakMode!=='picture')||
+       (state.state!=='slow'&&state.state!=='filling'))return false;
+    const target=config.delayLadderSeconds[device.startRung-1]*config.ready.bufferFraction;
+    if(state.bufferTargetSeconds!==target)return false;
+    // Verification frees the host slot while MSE can still be appending the
+    // last fragment of the nominal reserve. Never count these bytes as playable.
+    const pending=ready.get(next);
+    const pendingSeconds=pending&&pending.d===media.get(next)?pending.d.durationMs/1000:0;
+    if(state.bufferedSeconds+pendingSeconds+Math.min(0.05,target*0.01)<target)return false;
+    let missing=next;
+    while(ready.has(missing))missing++;
+    return onlyHostOffers(missing);
+  }
+  // Only rooms with a configured helper may bypass an ordinary host turn here.
   const openingCursor=o.webSource?.fetch?webOpeningCursor:peerOpeningCursor;
   function webOpeningCursor(sequence:number){
     if(!webReady&&canPromptSoleHost(sequence))return 'prompt' as const;
@@ -830,7 +852,7 @@ export function createEdgeStreamRoom(o:Options){
     cursor:f=>f.sequence===priorityCursor(),
     openingCursor:f=>openingCursor(f.sequence),
     refill:f=>protectedRefill(f.sequence),
-    inOrder:shortOfReserve,
+    inOrder:()=>shortOfReserve()||orderedHostOpening(),
     // A lone holder may need one more fragment of lead. Keep this below
     // actual urgency, with ordinary spreading, hedging and upload limits.
     granted:o.webSource?.fetch?f=>isKeptForMe(f)||useShared(f.id):isKeptForMe,

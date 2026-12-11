@@ -17,7 +17,7 @@ spec = importlib.util.spec_from_file_location('calibration', ENTRY)
 cal = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(cal)
 programme_tone = runpy.run_path(str(Path(__file__).with_name('test_web_source_matrix.py')))['programme_tone']
-POLICY = 'paired-under-2s'
+POLICY = 'paired-faster-under-2s'
 
 
 def seed_triples(candidate, duplicate):
@@ -27,7 +27,7 @@ def seed_triples(candidate, duplicate):
 
 
 def manifest():
-    return {'version':2, 'policy':POLICY, 'cases':list(cal.plan(POLICY)), 'browser':'/test/native-chrome',
+    return {'version':3, 'policy':POLICY, 'cases':list(cal.plan(POLICY)), 'browser':'/test/native-chrome',
             'release':{'bundle':'release','tree':'baseTree'}, 'candidate':{'bundle':'candidate','tree':'prTree'}}
 
 
@@ -67,6 +67,13 @@ class Scoring(unittest.TestCase):
     def test_fixed_distinct_seeds_are_balanced_and_reproducible(self):
         cases = list(cal.plan(POLICY))
         self.assertEqual(cases,list(cal.plan(POLICY)))
+        old_seeds = {hashlib.sha256(f'sameend-lab-startup-v1/{i}'.encode()).hexdigest()[:16] for i in range(1, 9)}
+        self.assertTrue({c['seed'] for c in cases}.isdisjoint(old_seeds))
+        for case in cases:
+            expected = hashlib.sha256(f"sameend-lab-startup/{POLICY}/{case['number']}".encode()).hexdigest()[:16]
+            self.assertEqual(case['seed'], expected)
+        with self.assertRaises(ValueError):
+            list(cal.plan('paired-under-2s'))
         self.assertEqual(len(cases),24)
         self.assertEqual(len({case['seed'] for case in cases}),8)
         for index in range(0,24,3):
@@ -86,15 +93,34 @@ class Scoring(unittest.TestCase):
         self.assertEqual(boundary['status'],'HOLD')
         self.assertEqual(boundary['bound']['upperMs'],2000)
 
-    def test_duplicate_controls_fail_inconclusively_in_either_direction_without_pooling(self):
-        for direction in (1,-1):
-            result = cal.score(POLICY,seed_triples([0]*8,[0]*6+[direction*2100]*2))
-            self.assertEqual(result['status'],'INCONCLUSIVE')
-            self.assertFalse(result['passed'])
-        result = cal.score(POLICY,seed_triples([2080]*8,[900]*8))
-        self.assertEqual(result['bound']['upperMs'],2080)
-        self.assertEqual(result['crosscheck']['upperMs'],1180)
-        self.assertEqual(result['status'],'HOLD')
+    def test_different_release_runs_are_diagnostic_when_candidate_meets_both(self):
+        groups = seed_triples([-6200, 1800] * 4, [-8000, 8000] * 4)
+        result = cal.score(POLICY, groups)
+        self.assertEqual(result['status'], 'PASS')
+        self.assertEqual(result['releaseRepeatForward']['upperMs'], 8000)
+        self.assertEqual(result['releaseRepeatReverse']['upperMs'], 8000)
+        self.assertEqual(result['candidateMinusFasterMs'], [1800]*8)
+        self.assertEqual(result['candidateMinusR1Ms'], [-6200, 1800]*4)
+        self.assertEqual(result['candidateMinusR2Ms'], [1800, -6200]*4)
+        for group in groups:
+            group['r1'], group['r2'] = group['r2'], group['r1']
+        self.assertEqual(cal.score(POLICY, groups)['bound'], result['bound'])
+
+    def test_choose_faster_in_each_group_before_taking_seventh_difference(self):
+        # Each separate comparison has seven good seeds but only six meet both.
+        result = cal.score(POLICY, seed_triples([0]*6+[2000, 0], [0]*6+[5000, -2000]))
+        self.assertEqual(result['bound']['upperMs'], 2000)
+        self.assertEqual(result['seedsAtOrAboveMargin'], [7, 8])
+        self.assertEqual(result['status'], 'HOLD')
+
+    def test_faster_release_interval_can_draw_endpoints_from_different_runs(self):
+        groups = seed_triples([1998]*8, [1]*8)
+        for group in groups:
+            group['r2'].update(startLowerMs=25998, startUpperMs=26004)
+        result = cal.score(POLICY, groups)
+        self.assertEqual(result['bound']['intervalsMs'], [[1998, 2000]]*8)
+        self.assertEqual(result['status'], 'INCONCLUSIVE')
+        self.assertEqual(result['seedsUnderMargin'], [])
 
     def test_measurement_intervals_govern_candidate_and_release_comparisons(self):
         groups = seed_triples([1997]*8,[0]*8)
@@ -115,7 +141,7 @@ class Scoring(unittest.TestCase):
         for group in groups[:2]:
             group['r2'].update(startLowerMs=24003,startMs=24005,startUpperMs=24007)
             group['r1']['startUpperMs'] = 26003
-        self.assertEqual(cal.score(POLICY,groups)['status'],'INCONCLUSIVE')
+        self.assertEqual(cal.score(POLICY,groups)['status'],'HOLD')
 
     def test_sub_millisecond_boundary_is_preserved(self):
         just_inside=cal.score(POLICY,seed_triples([1999.9998]*8,[0]*8))
@@ -124,6 +150,14 @@ class Scoring(unittest.TestCase):
 
 
 class NativeCaptures(unittest.TestCase):
+    def test_reject_previously_scored_plan_before_reading_or_regrading_any_capture(self):
+        for change in [lambda m: m.update(version=2), lambda m: m.update(policy='paired-under-2s'),
+                       lambda m: m['cases'][0].update(seed='423f0cccff0bfc97')]:
+            old = manifest()
+            change(old)
+            with self.assertRaisesRegex(ValueError, 'plan'):
+                cal.summarise(Path('unused'), old, {})
+
     def test_require_real_pairing_and_native_first_motion(self):
         m=manifest();case=m['cases'][0]; good=fixture(case)
         self.assertEqual(cal.validated_observation(good,case,m)['startMs'],24020)
@@ -189,7 +223,7 @@ class NativeCaptures(unittest.TestCase):
 
     def test_resume_rehash_and_verify_every_observation(self):
         m=manifest()
-        with tempfile.TemporaryDirectory() as tmp, patch.object(cal,'manifest_for',return_value=m), redirect_stdout(io.StringIO()):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(cal,'manifest_for',return_value=m), redirect_stdout(io.StringIO()) as output:
             d=Path(tmp); args=SimpleNamespace(out=d,reference=d/'ref',release_sha256='release',browser=d/'chrome',policy=POLICY)
             executed=[]
             def simulate(cmd,**kwargs):
@@ -211,6 +245,11 @@ class NativeCaptures(unittest.TestCase):
                 self.assertEqual(cal.measure(args),0)
                 self.assertEqual(cal.measure(args),0)
             self.assertEqual(executed,[c['name'] for c in m['cases']])
+            for i in range(1,9):
+                self.assertIn(f'Seed {i} (', output.getvalue())
+            self.assertIn('candidate minus faster release', output.getvalue())
+            self.assertIn('R2 minus R1', output.getvalue())
+            self.assertIn('Worst extra delay', output.getvalue())
             verify_args=dict(reference=args.reference,release_sha256='release',browser=args.browser,policy=POLICY)
             result=cal.verify(d,**verify_args)
             self.assertEqual(result['sensitivity']['status'],'INCONCLUSIVE')

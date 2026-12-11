@@ -189,8 +189,8 @@ class MatchedDarkStartupTests(unittest.TestCase):
         rooms = ['receive','early-cut']
         original = matrix.compare(rows, 'dark', rooms)
         self.assertEqual(len(original), 7)
-        inputs = matrix.startup_inputs(Path('/results/dark'), Path('/control'), 'release', Path('/chrome'), 'paired-under-2s')
-        seal = {'policy':'paired-under-2s', 'verdictSha256':'sealed'}
+        inputs = matrix.startup_inputs(Path('/results/dark'), Path('/control'), 'release', Path('/chrome'), 'paired-faster-under-2s')
+        seal = {'policy':'paired-faster-under-2s', 'verdictSha256':'sealed'}
         with patch.object(matrix,'verified_startup',return_value=seal) as verify:
             actual = matrix.compare(rows, 'dark', rooms, matched_startup=(inputs,seal))
             verify.assert_called_once_with(**inputs)

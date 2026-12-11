@@ -18,7 +18,8 @@ import sys
 
 APP = Path(__file__).resolve().parents[1]
 ROLES = ('sharer', 'viewer-1', 'viewer-2', 'viewer-3', 'viewer-4')
-POLICY = 'paired-under-2s'
+POLICY = 'paired-faster-under-2s'
+MANIFEST_VERSION = 3
 MARGIN_MS = 2000
 # The first three and the full eight balance where the candidate appears inside its triplet.
 ORDERS = (
@@ -40,7 +41,8 @@ def plan(policy):
     if policy != POLICY:
         raise ValueError('Select the approved startup policy.')
     for number, order in enumerate(ORDERS, 1):
-        seed = hashlib.sha256(f'sameend-lab-startup-v1/{number}'.encode()).hexdigest()[:16]
+        # Predeclare a fresh set for this policy. Every candidate gets the same eight seeds.
+        seed = hashlib.sha256(f'sameend-lab-startup/{policy}/{number}'.encode()).hexdigest()[:16]
         for arm in order:
             yield dict(number=number, name=f'calibration-{number}-{arm}', seed=seed, arm=arm)
 
@@ -71,7 +73,7 @@ def manifest_for(reference, release_sha256, browser, policy, app):
         raise ValueError('The native Chrome framework could not be verified.')
     node = Path(shutil.which('node') or '').resolve(strict=True)
     require(node.is_file(), 'Node executable missing from the qualification environment.')
-    return dict(version=2, policy=policy, cases=list(plan(policy)),
+    return dict(version=MANIFEST_VERSION, policy=policy, cases=list(plan(policy)),
                 release=release, candidate=source(app), browser=str(browser),
                 browserHash=matrix().digest(browser), frameworks=frameworks,
                 labSources={name:matrix().digest(app/'checks'/name) for name in
@@ -170,9 +172,12 @@ def validated_observation(report, case, manifest):
             'longest': summary['longest'], 'browser': summary['browser']}
 
 
-def comparison(observations, first, second):
+def comparison(observations, first, *references):
+    # Take the faster reference within each triplet before ranking the eight
+    # differences. Overlapping clock intervals can switch which run is faster.
     def differences(a, b):
-        return [float(Decimal(str(group[first][a])) - Decimal(str(group[second][b]))) for group in observations]
+        return [float(Decimal(str(group[first][a])) - min(Decimal(str(group[ref][b])) for ref in references))
+                for group in observations]
     midpoint = differences('startMs', 'startMs')
     lower = differences('startLowerMs', 'startUpperMs')
     upper = differences('startUpperMs', 'startLowerMs')
@@ -184,23 +189,24 @@ def comparison(observations, first, second):
 def score(policy, observations):
     require(policy == POLICY and len(observations) == 8 and
             all(set(group) == {'r1','r2','candidate'} for group in observations), 'Missing matched playback trials.')
-    candidate = comparison(observations, 'candidate', 'r1')
-    cross = comparison(observations, 'candidate', 'r2')
+    candidate = comparison(observations, 'candidate', 'r1', 'r2')
+    against_r1 = comparison(observations, 'candidate', 'r1')
+    against_r2 = comparison(observations, 'candidate', 'r2')
     replay = comparison(observations, 'r2', 'r1')
     reverse = comparison(observations, 'r1', 'r2')
     margin = MARGIN_MS
     base = {'policy':policy, 'marginMs':margin, 'triplets':observations, 'problems':[],
-            'candidateMinusR1Ms':candidate['deltasMs'], 'candidateMinusR2Ms':cross['deltasMs'],
-            'r2MinusR1Ms':replay['deltasMs'], 'bound':candidate, 'crosscheck':cross,
+            'candidateMinusR1Ms':against_r1['deltasMs'], 'candidateMinusR2Ms':against_r2['deltasMs'],
+            'candidateMinusFasterMs':candidate['deltasMs'], 'bound':candidate,
+            'r2MinusR1Ms':replay['deltasMs'],
             'nominalOneSidedMedianCoverage':247/256, 'orderStatistic':'7th smallest of 8',
             'worstObservedStartMs':{arm:max(group[arm]['startMs'] for group in observations)
                                     for arm in ('r1','r2','candidate')},
             'releaseRepeatForward':replay, 'releaseRepeatReverse':reverse,
-            'seedsAtOrAboveMargin':[i for i,v in enumerate(candidate['deltasMs'],1) if v >= margin]}
-    if max(replay['upperMs'], reverse['upperMs']) >= margin:
-        base['status'] = 'INCONCLUSIVE'
-        base['problems'].append('The two released-player controls could not establish repeatability within the margin.')
-    elif candidate['lowerMs'] >= margin:
+            'seedsUnderMargin':[i for i,(_,high) in enumerate(candidate['intervalsMs'],1) if high < margin],
+            'seedsAtOrAboveMargin':[i for i,(low,_) in enumerate(candidate['intervalsMs'],1) if low >= margin],
+            'seedsUncertain':[i for i,(low,high) in enumerate(candidate['intervalsMs'],1) if low < margin <= high]}
+    if candidate['lowerMs'] >= margin:
         base['status'] = 'HOLD'
         base['problems'].append('The matched differences establish a startup delay at or above the margin.')
     elif candidate['upperMs'] >= margin:
@@ -213,6 +219,8 @@ def score(policy, observations):
 
 
 def summarise(directory, manifest, captures):
+    require(manifest['version'] == MANIFEST_VERSION and manifest['policy'] == POLICY
+            and manifest['cases'] == list(plan(POLICY)), 'The recorded startup plan differs from the approved plan.')
     groups = {}
     names = [case['name'] for case in manifest['cases']]
     require(set(captures) == set(names), 'The capture index does not match the planned trial set.')
@@ -243,9 +251,9 @@ def summarise(directory, manifest, captures):
     # At exactly the margin an uncertain comparison may be inconclusive; it must never pass.
     delayed = []
     for group in ordered:
-        original = group['r1']
+        original = min((group['r1'], group['r2']), key=lambda row: row['startMs'])
         timing = {k:Decimal(str(original[k])) + MARGIN_MS for k in ('startMs', 'startLowerMs', 'startUpperMs')}
-        delayed.append(dict(r1=original, r2=original, candidate=timing))
+        delayed.append(dict(group, candidate=timing))
     test = score(manifest['policy'], delayed)
     require(not test['passed'] and test['bound']['midpointMs'] == MARGIN_MS and
             test['bound']['lowerMs'] <= MARGIN_MS <= test['bound']['upperMs'],
@@ -367,15 +375,17 @@ def measure(args, *, app=APP):
               f"Paused at the end – {', '.join(row['pausedAtEnd']) or 'none'}.", flush=True)
     result = summarise(folder, manifest, captures)
     matrix().save(folder/'verdict.json', result)
-    for i,(seed,group,delta) in enumerate(zip(result['seeds'], result['triplets'], result['candidateMinusR1Ms']), 1):
+    for i,(seed,group,delta) in enumerate(zip(result['seeds'], result['triplets'], result['candidateMinusFasterMs']), 1):
         times = ' / '.join(format(group[arm]['startMs'], '.1f') for arm in ('r1','r2','candidate'))
         low, high = result['bound']['intervalsMs'][i - 1]
-        print(f"  Seed {i} ({seed}): R1 / R2 / candidate {times} ms; "
-              f"candidate minus R1 {delta:+.1f} ms (range {low:+.1f} to {high:+.1f} ms).")
-    print(f"  Seventh of eight candidate delays {result['bound']['midpointMs']:.3f} ms "
-          f"(range {result['bound']['lowerMs']:.3f} to {result['bound']['upperMs']:.3f} ms); "
-          f"worst {result['bound']['worstMs']:.3f} ms; required upper bound < {MARGIN_MS} ms.")
-    print(f"  Released-player repeatability bounds in each direction: "
+        print(f"  Seed {i} ({seed}) R1 / R2 / candidate {times} ms. "
+              f"R2 minus R1 {result['r2MinusR1Ms'][i - 1]:+.1f} ms, "
+              f"candidate minus faster release {delta:+.1f} ms (range {low:+.1f} to {high:+.1f} ms).")
+    print(f"  {len(result['seedsUnderMargin'])} of 8 groups clearly under {MARGIN_MS} ms extra. At least 7 required.")
+    print(f"  Seventh delay {result['bound']['midpointMs']:.3f} ms "
+          f"(range {result['bound']['lowerMs']:.3f} to {result['bound']['upperMs']:.3f} ms). "
+          f"Worst extra delay {result['bound']['worstMs']:.3f} ms.")
+    print(f"  Release repeatability bounds in each direction (diagnostic only) "
           f"{result['releaseRepeatForward']['upperMs']:.3f} / {result['releaseRepeatReverse']['upperMs']:.3f} ms.")
     print(f"{result['status']} {folder/'verdict.json'}", flush=True)
     for problem in result['problems']:
