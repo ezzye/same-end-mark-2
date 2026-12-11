@@ -1,4 +1,4 @@
-import {checkViewerSound, installToneProbe, programmeToneWorkletPath, serveProgrammeToneWorklet} from './stream-lab-tone.mjs';
+import {observeViewerSound, installToneProbe, programmeToneWorkletPath, serveProgrammeToneWorklet} from './stream-lab-tone.mjs';
 import { freshInvitation } from './fresh-invitation-browser.mjs';
 import { createPairing, loadPairedServer, measurePairingClock } from './stream-lab-pairing.mjs';
 import { observeFirstMotion, firstMotionResult } from './stream-lab-first-motion.mjs';
@@ -276,6 +276,7 @@ const sample = async ({ captureOpening, traceOpening, captureFirstMotion, lastSa
     t: performance.now(),
     time: v?.currentTime ?? 0,
     paused: v ? v.paused : true,
+    muted: v?.muted ?? null,
     frames: quality?.totalVideoFrames ?? 0,
     droppedFrames: quality?.droppedVideoFrames ?? 0,
     decodedAudio: v?.webkitAudioDecodedByteCount ?? null,
@@ -818,18 +819,20 @@ try {
     Object.entries(joinedAt).map(([id, at]) => [id, began - at]),
   );
   for (const id of Object.keys(joinedAt)) joinedAt[id] = began; // viewers already in the room count from when the picture began
-  let captureTone;
+  let soundProbe;
   let lateDone = !late,
     cutOn = false,
     hideOn = false,
     left = false;
   for (let second = 0; second < seconds; second++) {
     const tick = began + (second + 1) * 1000;
-    if (checkSound && !captureTone) {
+    if (checkSound && !soundProbe) {
       const proof = await host.evaluate(() => window.__labProgrammeTone);
       assert(proof && !proof.error, 'Shared tab sound probe failed. ' + (proof?.error ?? 'Probe missing'));
-      if (proof.windows.length === 4) captureTone = proof.windows;
-      else assert(second < 5, 'Shared tab lacks four consecutive 100 ms windows of 440 Hz programme tone');
+      if (proof.windows.length === 4) {
+        result.sound = {programmeTone: {version: 1, frequencyHz: 440, capture: proof.windows, viewers: {}}};
+        soundProbe = observeViewerSound(result.sound);
+      } else assert(second < 5, 'Shared tab lacks four consecutive 100 ms windows of 440 Hz programme tone');
     }
     if (!lateDone && second >= Number(late[2])) {
       lateDone = true;
@@ -886,6 +889,9 @@ try {
       }),
     );
     lastSampleMs = Date.now();
+    // Provider events after the timed capture cannot supply evidence for a fault.
+    if (second === seconds - 1 && result.providerHttp) result.providerHttp = structuredClone(result.providerHttp);
+    soundProbe?.sample(second, pages, result.people);
     await wait(Math.max(0, tick - Date.now()));
   }
   result.resource = resource;
@@ -903,13 +909,8 @@ try {
   const viewer = pages['viewer-1'];
   const activeViewers = ids.filter((id) => pages[id]);
   if (checkSound) {
-    assert(viewer && captureTone, 'Missing viewer or shared tab audio evidence');
-    const played = await Promise.all(activeViewers.map(async id => [id, await checkViewerSound(pages[id], id)]));
-    result.sound = {
-      additionalDecodedAudioBytes: Object.fromEntries(played)['viewer-1'].additionalDecodedAudioBytes,
-      programmeTone: {version: 1, frequencyHz: 440, capture: captureTone,
-        viewers: Object.fromEntries(played.map(([id, proof]) => [id, proof.windows]))},
-    };
+    assert(viewer && soundProbe, 'Missing viewer or shared tab audio evidence');
+    await soundProbe.finish(activeViewers);
   }
   let beforeSource, beforeViewer, connectionsAtStop;
   async function connections() {

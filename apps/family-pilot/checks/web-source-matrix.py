@@ -69,9 +69,24 @@ def plan(phase, selected=(), refused_first=False):
 
 
 def completed_capture(report):
-    viewers = [v for k, v in report.get('people', {}).items() if k != 'sharer']
-    return (report.get('browserClosed') and viewers and len(viewers) == report.get('settings', {}).get('viewers')
-            and all(len(v.get('samples', [])) >= 100 for v in viewers))
+    """Keep completed playback failures, including the shorter scheduled late joins."""
+    settings = report.get('settings', {})
+    viewers = {k: v.get('samples', []) for k, v in report.get('people', {}).items() if k != 'sharer'}
+    if not report.get('browserClosed') or not viewers or len(viewers) != settings.get('viewers'):
+        return False
+    if settings.get('late') is not None:
+        late = re.fullmatch(r'(\d+)@(\d+)', str(settings['late']))
+        if not late:
+            return False
+        count, start = map(int, late.groups())
+        if not 0 < count <= len(viewers) or settings.get('seconds', 120) != 120 or not 0 <= start < 120:
+            return False
+        # stream-lab joins the last N viewers at the start of the specified tick.
+        for i in range(len(viewers) - count + 1, len(viewers) + 1):
+            samples = viewers.pop(f'viewer-{i}', [])
+            if [s.get('second') for s in samples] != list(range(start, 120)):
+                return False
+    return all(len(samples) >= 100 for samples in viewers.values())
 
 
 def verify_programme_tone(run):
@@ -110,6 +125,27 @@ def verify_programme_tone(run):
     check_windows('capture', tone.get('capture'))
     for role, windows in viewers.items():
         check_windows(role, windows)
+
+    # Older recordings did not sample mute state. Once recorded, require the
+    # sound click to be tied to a moving picture in each viewer's own timeline.
+    if 'checks' not in sound and not any('muted' in s for p in people.values() for s in p['samples']):
+        return
+    checks = sound.get('checks')
+    if not isinstance(checks, dict) or set(checks) != set(viewers):
+        raise ValueError('Programme sound checks must cover every viewer')
+    for role, check in checks.items():
+        if not isinstance(check, dict) or 'error' in check:
+            raise ValueError(f'{role}: missing programme sound check')
+        second, decoded = check.get('second'), check.get('additionalDecodedAudioBytes')
+        if type(second) is not int or second <= 0 or type(decoded) is not int or decoded <= 1000:
+            raise ValueError(f'{role}: invalid programme sound check')
+        samples = {s['second']: s for s in people[role]['samples']}
+        prior, now = samples.get(second - 1), samples.get(second)
+        if (not prior or not now or prior.get('paused') is not False or now.get('paused') is not False
+                or now.get('muted') is not True or now.get('breakMode', 'picture') != 'picture'
+                or not all(finite_number(prior.get(k)) and finite_number(now.get(k))
+                           and now[k] > prior[k] for k in ('time', 'frames'))):
+            raise ValueError(f'{role}: sound check requires a muted, advancing picture')
 
 
 def metrics(run):
@@ -406,11 +442,11 @@ def run_matrix(args):
     def recorded_rows():
         return [dict(room=k[0], repeat=k[1], mode=k[2], **v) for k, v in rows.items()]
 
-    def record_failure(name, path, room, repeat, mode):
+    def record_failure(name, path, room, repeat, mode, reason='failed its playback check'):
         retain(name, path, failed=True)
-        failed_cases.append(name + ': completed room failed its playback check; see room result')
+        failed_cases.append(f'{name}: completed room {reason}; see room result')
         if args.screen_first_pair and room == 'receive' and repeat == 1:
-            raise FirstPairFailed(f'First receive-only {mode} run failed its playback check')
+            raise FirstPairFailed(f'First receive-only {mode} run {reason}')
 
     try:
         if provider_env:
@@ -496,10 +532,16 @@ def run_matrix(args):
                     continue
             if summary['bundleSha256'] != (release_hash if mode == 'release' else dark_hash):
                 raise ValueError('The browser lab tested an unexpected bundle.')
+            screen = args.screen_first_pair and (room, repeat) == ('receive', 1)
+            if screen and any(window != [0, 119] for window in summary['windows'].values()):
+                record_failure(name, path, room, repeat, mode, 'had an incomplete 120-second recording')
             retain(name, path)
             rows[room, repeat, mode] = summary
-            if args.screen_first_pair and (room, repeat, mode) == ('receive', 1, 'on'):
-                problem = receive_only_pair_problem(rows['receive', 1, 'off'], summary)
+            if screen and mode == 'on':
+                before = rows.get(('receive', 1, 'off'))
+                if not before:
+                    raise FirstPairFailed('First receive-only off control is missing')
+                problem = receive_only_pair_problem(before, summary)
                 if problem:
                     raise FirstPairFailed(problem)
                 print('First pair shows useful media and meets the single-pair checks. Continuing the full comparisons.', flush=True)

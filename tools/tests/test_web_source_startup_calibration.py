@@ -147,6 +147,29 @@ class NativeCaptures(unittest.TestCase):
             invalid=copy.deepcopy(good); change(invalid)
             with self.assertRaises(ValueError): cal.validated_observation(invalid,case,m)
 
+    def test_late_stalls_remain_visible_after_early_tone_verification(self):
+        m = manifest()
+        case = m['cases'][0]
+        r = fixture(case)
+        checks = r['sound']['checks'] = {}
+        for role in cal.ROLES[1:]:
+            samples = r['people'][role]['samples']
+            for s in samples:
+                s.update(muted=True, time=s['frames'] / 25, breakMode='picture')
+            checks[role] = {'second':48, 'additionalDecodedAudioBytes':5000}
+        for role, windows in [('viewer-1', [(113,120)]), ('viewer-2', [(113,120)]),
+                              ('viewer-3', [(99,106),(118,120)])]:
+            for start, end in windows:
+                for s in r['people'][role]['samples'][start:end]:
+                    s.update(paused=True, breakMode='choosing')
+        row = cal.validated_observation(r, case, m)
+        self.assertEqual(row['startMs'], 24020)
+        self.assertEqual((row['frozen'], row['longest']), (23, 7))
+        self.assertEqual(row['pausedAtEnd'], ['viewer-1', 'viewer-2', 'viewer-3'])
+        checks['viewer-3']['second'] = 119
+        with self.assertRaises(ValueError):
+            cal.validated_observation(r, case, m)
+
     def test_extent_of_slowest_viewer_and_same_renderer_clock(self):
         m=manifest(); case=m['cases'][0]; r=fixture(case)
         # Viewer 4 has the latest midpoint, but viewer 3 sets the latest possible onset.

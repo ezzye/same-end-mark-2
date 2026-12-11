@@ -3,7 +3,7 @@ import {EventEmitter} from 'node:events';
 import test from 'node:test';
 import {runInNewContext} from 'node:vm';
 import {readFile} from 'node:fs/promises';
-import {installToneProbe, programmeToneWorklet, programmeToneWorkletPath as path, serveProgrammeToneWorklet} from './stream-lab-tone.mjs';
+import {checkViewerSound, observeViewerSound, installToneProbe, programmeToneWorklet, programmeToneWorkletPath as path, serveProgrammeToneWorklet} from './stream-lab-tone.mjs';
 
 function frames(sampleRate, frequency, amplitude = 0.02) {
   const windows = [];
@@ -105,5 +105,107 @@ test('the observer module is only served to the loopback test browser', () => {
 test('the real harness removes the default mute flag in sound rooms and checks every viewer', async () => {
   const harness = await readFile(new URL('./stream-lab.mjs', import.meta.url), 'utf8');
   assert.match(harness, /withSound \? \{ignoreDefaultArgs: \['--mute-audio'\]\}/);
-  assert.match(harness, /activeViewers\.map\(async id => \[id, await checkViewerSound/);
+  assert.match(harness, /soundProbe\?\.sample\(second/);
+  assert.match(harness, /await soundProbe\.finish\(activeViewers\)/);
+});
+
+const moving = second => ({second, frames:second * 25, time:second, muted:true, paused:false, breakMode:'picture'});
+const evidence = {windows: frames(48000, 440), additionalDecodedAudioBytes: 4200};
+
+test('measure on moving picture after startup, without blocking sampling or losing a later pause', async () => {
+  const calls = [], pending = {};
+  const pages = {a:{}, b:{}}, people = {a:{samples:[]}, b:{samples:[]}};
+  const sound = {programmeTone:{viewers:{}}};
+  const probe = observeViewerSound(sound, (page, id) => {
+    assert.equal(page, pages[id]);
+    calls.push(id);
+    return new Promise(resolve => {pending[id] = resolve});
+  });
+  for (let second = 0; second < 120; second++) {
+    people.a.samples.push({...moving(second), paused:second >= 46 && second < 56 || second >= 118});
+    people.b.samples.push({...moving(second), paused:second < 47});
+    probe.sample(second, pages, people);
+    if (second === 46) assert.deepEqual(calls, []);
+    if (second === 51) assert.deepEqual(calls, ['b']);
+  }
+  assert.deepEqual(calls, ['b', 'a']);
+  pending.a(evidence);
+  pending.b(evidence);
+  await probe.finish(['a','b']);
+  assert.equal(sound.checks.a.second, 57);
+  assert.equal(sound.checks.b.second, 48);
+  assert.equal(sound.checks.a.additionalDecodedAudioBytes, 4200);
+  assert.deepEqual(sound.programmeTone.viewers, {a:evidence.windows, b:evidence.windows});
+  assert.equal(people.a.samples.length, 120);
+  assert.equal(people.a.samples.at(-1).paused, true);
+});
+
+test('one failed viewer never erases a successful proof or causes another click attempt', async () => {
+  const sound = {programmeTone:{viewers:{}, capture:evidence.windows}};
+  const pages = {a:{}, b:{}}, people = {a:{samples:[]}, b:{samples:[]}};
+  let clicks = 0;
+  const probe = observeViewerSound(sound, async (_, id) => {
+    clicks++;
+    if (id === 'a') throw Error('no tone');
+    return evidence;
+  });
+  for (let second = 0; second < 10; second++) {
+    for (const person of Object.values(people)) person.samples.push(moving(second));
+    probe.sample(second, pages, people);
+  }
+  await assert.rejects(probe.finish(['a','b']), /a.*no tone/);
+  assert.equal(clicks, 2);
+  assert.equal(sound.checks.a.error, 'no tone');
+  assert.deepEqual(sound.programmeTone.viewers, {b:evidence.windows});
+  assert.deepEqual(sound.programmeTone.capture, evidence.windows);
+});
+
+test('no sound credit for missing motion, a muted-state error or fallback', async () => {
+  for (const defect of [{paused:true}, {time:0}, {frames:0}, {muted:false}, {breakMode:'sound'}]) {
+    const sound = {programmeTone:{viewers:{}}};
+    const probe = observeViewerSound(sound, () => assert.fail('unexpected click'));
+    probe.sample(1, {a:{}}, {a:{samples:[moving(0), {...moving(1), ...defect}]}});
+    await assert.rejects(probe.finish(['a']), /a.*moving/);
+    assert.deepEqual(sound.programmeTone.viewers, {});
+  }
+});
+
+test('the sound button must unmute, verify the tone and new bytes, then mute even after failure', async () => {
+  for (const defect of ['none','silent','no bytes','cannot mute','paused','unmuted']) {
+    let clicks = 0;
+    const v = {muted:defect !== 'unmuted', paused:defect === 'paused', volume:1, webkitAudioDecodedByteCount:45};
+    const scope = {document:{getElementById: () => v},
+      window:{__labProgrammeTone:{windows:defect === 'silent' ? [] : evidence.windows}}};
+    const page = {
+      locator: key => key === '#room-live-video' ? {evaluate: fn => fn(v)} : {
+        click() { if (++clicks === 1 || defect !== 'cannot mute') v.muted = !v.muted },
+      },
+      waitForFunction(fn, n) {
+        v.webkitAudioDecodedByteCount += defect === 'no bytes' ? 1000 : 4200;
+        if (!runInNewContext('(' + fn + ')(' + n + ')', scope)) throw Error('timeout');
+      },
+      evaluate: fn => runInNewContext('(' + fn + ')()', scope),
+    };
+    const proof = checkViewerSound(page, 'viewer');
+    if (defect === 'none') assert.deepEqual(await proof, evidence);
+    else await assert.rejects(proof, /viewer/);
+    assert.equal(clicks, ['paused','unmuted'].includes(defect) ? 0 : 2);
+    if (!['cannot mute','unmuted'].includes(defect)) assert.equal(v.muted, true);
+  }
+});
+
+test('a viewer joining at second 60 needs its own motion and sound proof', async () => {
+  const sound = {programmeTone:{viewers:{}}}, pages = {sharer:{}, a:{}};
+  const people = {a:{samples:[]}, b:{samples:[]}};
+  const calls = [];
+  const probe = observeViewerSound(sound, async (_, id) => {calls.push(id); return evidence});
+  for (let second = 0; second < 120; second++) {
+    people.a.samples.push(moving(second));
+    if (second === 60) pages.b = {};
+    if (second >= 60) people.b.samples.push({...moving(second), paused:second < 81});
+    probe.sample(second, pages, people);
+  }
+  await probe.finish(['a', 'b']);
+  assert.deepEqual(calls, ['a','b']);
+  assert.equal(sound.checks.b.second, 82);
 });

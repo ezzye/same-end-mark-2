@@ -58,7 +58,7 @@ export function serveProgrammeToneWorklet(server) {
 
 // Playwright serialises this function into the participant tab. The host probe
 // listens to the actual display stream. Each viewer probe follows its normal
-// sound button click, after the timed room has finished. No PCM is saved.
+// sound button click during moving playback. No PCM is saved.
 export function installToneProbe({capture, path}) {
   const state = window.__labProgrammeTone = {windows: [], error: null};
   let started = false;
@@ -135,4 +135,49 @@ export async function checkViewerSound(page, role) {
     if (!await player.evaluate(v => v.muted)) await soundButton.click();
     if (!await player.evaluate(v => v.muted)) throw Error(role + ' could not be muted again');
   }
+}
+
+// Wait for the joined viewers' initial pictures before clicking any sound buttons.
+// Once started, each viewer gets its own window. Sampling, network cuts and the
+// other viewers' checks must continue while a tab is verifying its signal.
+export function observeViewerSound(sound, verify = checkViewerSound) {
+  const started = new Set(), tasks = [];
+  const checks = sound.checks = {};
+  return {
+    sample(second, pages, people) {
+      const roles = Object.keys(pages).filter(role => role !== 'sharer');
+      const ready = [];
+      for (const role of roles) {
+        const samples = people[role].samples;
+        const now = samples.at(-1), prior = samples.at(-2);
+        if (now?.second !== second || prior?.second !== second - 1 || now.paused !== false ||
+            !(now.time > prior.time && now.frames > prior.frames) || now.breakMode !== 'picture') continue;
+        started.add(role);
+        if (!checks[role] && prior.paused === false && now.muted === true) ready.push(role);
+      }
+      if (!roles.every(role => started.has(role))) return;
+      for (const role of ready) {
+        const record = checks[role] = {second};
+        tasks.push((async () => {
+          try {
+            const proof = await verify(pages[role], role);
+            record.additionalDecodedAudioBytes = proof.additionalDecodedAudioBytes;
+            sound.programmeTone.viewers[role] = proof.windows;
+          } catch (error) {
+            record.error = String(error.message ?? error).split('\n')[0].slice(0, 180);
+          }
+        })());
+      }
+    },
+    async finish(roles) {
+      await Promise.all(tasks);
+      const failures = [];
+      for (const role of roles) {
+        const record = checks[role] ??= {error:'no muted, moving picture window for the sound check'};
+        if (record.error) failures.push(role + ': ' + record.error);
+      }
+      if (failures.length) throw Error(failures.join(' | '));
+      sound.additionalDecodedAudioBytes = Math.min(...roles.map(role => checks[role].additionalDecodedAudioBytes));
+    },
+  };
 }

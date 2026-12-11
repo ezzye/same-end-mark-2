@@ -297,6 +297,59 @@ class PriorityTests(unittest.TestCase):
         proof['viewers']['viewer-4'][1].update(rms=0.01, toneAmplitude=0.01*0.65)
         matrix.metrics(run)
 
+    def test_sound_checks_must_match_each_viewers_advancing_muted_sample(self):
+        run = self.capture('receive-1-off')
+        checks = run['sound']['checks'] = {}
+        for i, role in enumerate(run['sound']['programmeTone']['viewers'], 1):
+            samples = run['people'][role]['samples'] = copy.deepcopy(run['people'][role]['samples'])
+            for sample in samples:
+                sample.update(time=sample['frames']/25, muted=True)
+            checks[role] = dict(second=10+i, additionalDecodedAudioBytes=4000)
+        # A later pause remains a freeze even when the earlier sound proof was valid.
+        run['people']['viewer-3']['samples'][-1]['paused'] = True
+        self.assertEqual(matrix.metrics(run)['frozen'], 1)
+        for change in (
+            lambda r: r['sound'].pop('checks'),
+            lambda r: r['sound'].update(checks=None),
+            lambda r: r['sound']['checks'].pop('viewer-3'),
+            lambda r: r['sound']['checks'].update(extra=checks['viewer-3']),
+            lambda r: r['sound']['checks'].update({'viewer-3':None}),
+        ):
+            damaged = copy.deepcopy(run)
+            change(damaged)
+            with self.assertRaisesRegex(ValueError, 'sound'):
+                matrix.metrics(damaged)
+        for change in (dict(second=0), dict(second=120), dict(second=13.0), dict(second=True), dict(error='failed'),
+                       dict(additionalDecodedAudioBytes=1000), dict(additionalDecodedAudioBytes='4000')):
+            damaged = copy.deepcopy(run)
+            damaged['sound']['checks']['viewer-3'].update(change)
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, 'viewer-3'):
+                matrix.metrics(damaged)
+        previous = run['people']['viewer-3']['samples'][12]
+        for change in (dict(muted=False), dict(muted=1), dict(paused=True), dict(paused=0), dict(breakMode='sound'),
+                       dict(time=previous['time']), dict(time=float('inf')), dict(frames=previous['frames'])):
+            damaged = copy.deepcopy(run)
+            damaged['people']['viewer-3']['samples'][13].update(change)
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, 'viewer-3'):
+                matrix.metrics(damaged)
+        previous['paused'] = True
+        with self.assertRaisesRegex(ValueError, 'viewer-3'):
+            matrix.metrics(run)
+
+    def test_late_phone_completed_failures_use_the_planned_join_window(self):
+        run = self.capture('late-phone-1-on')
+        run['settings'].update(seconds=120, late='1@60')
+        run['failure'] = 'failed sound check'
+        samples = run['people']['viewer-4']['samples'] = run['people']['viewer-4']['samples'][60:]
+        self.assertTrue(matrix.completed_capture(run))
+        run['people']['viewer-4']['samples'] = samples[:-1]
+        self.assertFalse(matrix.completed_capture(run))
+        run['people']['viewer-4']['samples'] = run['people']['viewer-1']['samples'][:60]
+        self.assertFalse(matrix.completed_capture(run))
+        run['people']['viewer-4']['samples'] = samples
+        run['people']['viewer-2']['samples'] = samples
+        self.assertFalse(matrix.completed_capture(run))
+
     def subprocess(self, command, **options):
         status, output = 0, ''
         if '--name' in command:
@@ -345,6 +398,35 @@ class PriorityTests(unittest.TestCase):
         self.assertEqual(len(self.verdict()['rows']),6)
         self.assertEqual(len(self.names),6)
         self.expiry_event.wait.assert_called_once_with(600)
+
+    def test_first_pair_stops_and_seals_a_partial_control_without_running_on(self):
+        self.args.screen_refused_first = False
+        original = self.capture
+        def partial(name):
+            report = original(name)
+            report['people']['viewer-4']['samples'] = report['people']['viewer-4']['samples'][:-1]
+            return report
+        with patch.object(self, 'capture', side_effect=partial):
+            self.assertEqual(matrix.run_matrix(self.args), 1)
+        self.assertEqual(self.names, ['receive-1-off'])
+        self.assertTrue(self.verdict()['firstPairStopped'])
+        self.assertEqual(self.verdict()['rows'], [])
+        self.assertIn('off', self.verdict()['problems'][0])
+        self.assertTrue(json.loads((self.args.out/'interrupted-cleanup.json').read_text())['confirmedEmpty'])
+        self.names.clear()
+        self.assertEqual(matrix.run_matrix(self.args), 1)
+        self.assertFalse(self.names)
+        self.assertTrue(self.verdict()['firstPairStopped'])
+
+    def test_failed_off_control_stops_before_helper_delivery(self):
+        self.args.screen_refused_first = False
+        failed = self.capture('receive-1-off')
+        failed['failure'] = 'viewer-3 did not verify sound'
+        with patch.object(self, 'capture', return_value=failed):
+            self.assertEqual(matrix.run_matrix(self.args), 1)
+        self.assertEqual(self.names, ['receive-1-off'])
+        self.assertTrue(self.verdict()['firstPairStopped'])
+        self.assertIn('off run failed', self.verdict()['problems'][0])
 
     def test_failed_completed_capture_is_retained_and_removal_is_detected(self):
         self.fail_room = True

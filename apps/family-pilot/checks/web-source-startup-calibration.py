@@ -166,6 +166,7 @@ def validated_observation(report, case, manifest):
             'viewersMs': {role:v[1] for role,v in starts.items()},
             'viewerRangesMs': {role:[v[0],v[2]] for role,v in starts.items()},
             'sampledStartup': summary['startup'], 'frozen': summary['frozen'],
+            'pausedAtEnd': [role for role in ROLES[1:] if report['people'][role]['samples'][-1]['paused']],
             'longest': summary['longest'], 'browser': summary['browser']}
 
 
@@ -361,7 +362,9 @@ def measure(args, *, app=APP):
             attempt = captures.get(case['name'], {}).get('attempt', 1)
             location = folder/f"{case['name']}-attempt-{attempt}"
             raise ValueError(f'{error} Native evidence: {location}') from error
-        print(f"  {case['name']}: last viewer first moving frame {row['startMs']:.1f} ms.", flush=True)
+        print(f"  {case['name']}: last viewer first moving frame {row['startMs']:.1f} ms. "
+              f"Tone verified on the host and all four viewers. Frozen viewer-seconds {row['frozen']}. "
+              f"Paused at the end – {', '.join(row['pausedAtEnd']) or 'none'}.", flush=True)
     result = summarise(folder, manifest, captures)
     matrix().save(folder/'verdict.json', result)
     for i,(seed,group,delta) in enumerate(zip(result['seeds'], result['triplets'], result['candidateMinusR1Ms']), 1):

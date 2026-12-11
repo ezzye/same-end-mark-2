@@ -134,6 +134,16 @@ The corrected lab uses the same sound settings for both players. It checks four 
 
 The shared room queue also coalesced a compact audio capability announcement with one already queued before a later legacy greeting. In a paced handshake a quick reply could therefore leave compatible peers sending full audio metadata. Preserve the final compact announcement after that greeting under the existing rate and capacity limits. Legacy peers can still request full updates. The benefit on a real connection requires fresh measurement.
 
+## 11 December 2026 · Checking sound while the picture is moving
+
+The first released-player control on the sound-aware lab at `ba63dad7` started all four receive-only viewers. The final sound check encountered a paused player. Three viewers were paused in the last sample. The formal freeze metric counted 23 frozen viewer-seconds over 120 seconds. The recording has no complete viewer tone evidence and remains a failed attempt. Neither the candidate nor the helper ran in this comparison.
+
+Four direct copies of the measured programme required about 1.38 Mbit/s before other traffic. Each viewer received about 3.18 MB for the first 74 seconds of media. The simulated host had 1 Mbit/s of upload capacity. The host kept a 400 kbit/s picture target. This run highlights a capacity limit for direct delivery and leaves the effect of the helper open.
+
+For fresh tests, wait until the joined viewers have shown moving pictures. Then check each independently during advancing, muted picture playback. Use the ordinary sound button, require more than 1,000 newly decoded audio bytes and four consecutive 100 ms windows of the 440 Hz tone, and verify re-muting. Retain each result and the host measurement even if another viewer fails. Never resume a stalled player for the test. Record the full timed sample series including all pauses, the final state and the original startup clocks. Only provider requests observed through the last sample count towards the fault checks.
+
+A late phone joining at second 60 has 60 scheduled samples. Retain a completed failed check for that phone. Stop the first receive-only comparison if either recording is incomplete. No startup, freeze, picture-quality, benefit or fallback thresholds change.
+
 ## Operations
 
 The control stack accepts a London zone, its pull origin, a Secrets Manager ARN for that zone's password and the `WebSourceEnabled` parameter. Its default, `auto`, advertises the helper when storage, the secret and the pull origin are all configured. A previously set `false` is preserved across ordinary stack updates. For the first rollout, explicitly stage with publishing off, prove that cleanup runs, then activate the qualified configuration. The room service checks for a recent successful sweep before signing. An explicit `false` remains the rollback switch. Package the Pages policy with the chosen pull origin before switching the coordinator on. Use the London test zone for synthetic qualification. A production zone requires its own short edge and browser expiry settings, CORS for `.m4s`, S3 compatibility and a tested cleanup path. The production site and the qualification origin must be able to submit browser PUTs with the signed headers.
