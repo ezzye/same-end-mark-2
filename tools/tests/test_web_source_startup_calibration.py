@@ -17,17 +17,11 @@ spec = importlib.util.spec_from_file_location('calibration', ENTRY)
 cal = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(cal)
 programme_tone = runpy.run_path(str(Path(__file__).with_name('test_web_source_matrix.py')))['programme_tone']
-POLICY = 'paired-faster-under-2s'
-
-
-def seed_triples(candidate, duplicate):
-    def obs(ms):
-        return {'startMs':26000+ms, 'startLowerMs':26000+ms, 'startUpperMs':26000+ms}
-    return [dict(r1=obs(0), r2=obs(r), candidate=obs(c)) for c,r in zip(candidate,duplicate)]
+POLICY = 'paired-interruptions-v1'
 
 
 def manifest():
-    return {'version':3, 'policy':POLICY, 'cases':list(cal.plan(POLICY)), 'browser':'/test/native-chrome',
+    return {'version':4, 'policy':POLICY, 'cases':list(cal.plan(POLICY)), 'browser':'/test/native-chrome',
             'release':{'bundle':'release','tree':'baseTree'}, 'candidate':{'bundle':'candidate','tree':'prTree'}}
 
 
@@ -44,6 +38,7 @@ def fixture(case):
     for i,role in enumerate(cal.ROLES):
         samples = [{'second':n,'paused':n<24,'frames':max(0,n-23),'fromHost':1000,'fromViewers':0,
                     'decodedAudio':1300,'uplinkSent':n*10,'mediaSequence':n//2,
+                    'muted':True, 'time':max(0,n-23)/25, 'breakMode':'picture',
                     'picture':{'appliedTargetBitsPerSecond':400000}} for n in range(120)]
         people[role] = {'samples':samples}
         if role != 'sharer':
@@ -53,10 +48,11 @@ def fixture(case):
                                                 firstPresentedFrames=9, presentedFrames=10)
     return {'name':case['name'], 'bundleSha256': 'candidate' if case['arm']=='candidate' else 'release',
             'cpuRate':1, 'storageGb':0, 'withSound':True, 'browserClosed':True,'browser':'test Chrome','errors':[],
-            'people':people, 'pictureBeganEpochMs':start,
+            'people':people, 'pictureBeganEpochMs':start,'pairingTimingProblems':[],
             'pairingClocks':{role:[{'hostSendMs':2, 'hostReceiveMs':6, 'rendererMs':5000*i+4}]
                              for i,role in enumerate(cal.ROLES) if role != 'sharer'},
-            'sound':{'additionalDecodedAudioBytes':5000, 'programmeTone':programme_tone(people)},
+            'sound':{'additionalDecodedAudioBytes':5000, 'programmeTone':programme_tone(people),
+                     'checks':{role:{'second':48,'additionalDecodedAudioBytes':5000} for role in cal.ROLES[1:]}},
             'settings':dict(viewers=4,seconds=120,sharerKbit=1000,viewerKbit=[5000],webSource='off',
                             receiveOnly=True,receiveOnlyLast=0,automaticClips='on',stopDuringTransfer=False,phoneLast=0,late=None,cut=None,leave=None,
                             refusedPull=False,injectedCachedMisses=False,primedRealCachedMisses=False),
@@ -66,92 +62,41 @@ def fixture(case):
 class Scoring(unittest.TestCase):
     def test_fixed_distinct_seeds_are_balanced_and_reproducible(self):
         cases = list(cal.plan(POLICY))
-        self.assertEqual(cases,list(cal.plan(POLICY)))
-        old_seeds = {hashlib.sha256(f'sameend-lab-startup-v1/{i}'.encode()).hexdigest()[:16] for i in range(1, 9)}
-        self.assertTrue({c['seed'] for c in cases}.isdisjoint(old_seeds))
-        for case in cases:
-            expected = hashlib.sha256(f"sameend-lab-startup/{POLICY}/{case['number']}".encode()).hexdigest()[:16]
-            self.assertEqual(case['seed'], expected)
-        with self.assertRaises(ValueError):
-            list(cal.plan('paired-under-2s'))
-        self.assertEqual(len(cases),24)
-        self.assertEqual(len({case['seed'] for case in cases}),8)
-        for index in range(0,24,3):
-            block = cases[index:index+3]
-            self.assertEqual(len({c['seed'] for c in block}),1)
-            self.assertEqual({c['arm'] for c in block},{'r1','r2','candidate'})
-        for arm in ('candidate','r1','r2'):
-            counts = [sum(c['arm']==arm for c in cases[offset::3]) for offset in range(3)]
-            self.assertLessEqual(max(counts)-min(counts),1)
+        self.assertEqual(cases, list(cal.plan(POLICY)))
+        self.assertEqual(len(cases), 16)
+        self.assertEqual(len({c['seed'] for c in cases}), 8)
+        for previous in ('paired-under-2s', 'paired-faster-under-2s'):
+            old_seeds = {hashlib.sha256(f'sameend-lab-startup/{previous}/{i}'.encode()).hexdigest()[:16]
+                         for i in range(1, 9)}
+            self.assertTrue({c['seed'] for c in cases}.isdisjoint(old_seeds))
+            with self.assertRaises(ValueError):
+                list(cal.plan(previous))
+        for number, (first, second) in enumerate(zip(cases[::2], cases[1::2]), 1):
+            expected = hashlib.sha256(f'sameend-lab-startup/{POLICY}/{number}'.encode()).hexdigest()[:16]
+            self.assertEqual((first['number'], second['number']), (number, number))
+            self.assertEqual((first['seed'], second['seed']), (expected, expected))
+            self.assertEqual({first['arm'], second['arm']}, {'release', 'candidate'})
+        self.assertEqual([c['number'] for c in cases[::2] if c['arm']=='candidate'], [2, 3, 5, 8])
 
-    def test_strict_upper_order_stat_and_visible_late_tail(self):
-        one = cal.score(POLICY,seed_triples([1999.999]*7+[9210],[0]*8))
-        self.assertTrue(one['passed'])
-        self.assertEqual(one['bound']['worstMs'],9210)
-        self.assertEqual(one['seedsAtOrAboveMargin'],[8])
-        boundary = cal.score(POLICY,seed_triples([1999]*6+[2000,2000],[0]*8))
-        self.assertEqual(boundary['status'],'HOLD')
-        self.assertEqual(boundary['bound']['upperMs'],2000)
-
-    def test_different_release_runs_are_diagnostic_when_candidate_meets_both(self):
-        groups = seed_triples([-6200, 1800] * 4, [-8000, 8000] * 4)
-        result = cal.score(POLICY, groups)
-        self.assertEqual(result['status'], 'PASS')
-        self.assertEqual(result['releaseRepeatForward']['upperMs'], 8000)
-        self.assertEqual(result['releaseRepeatReverse']['upperMs'], 8000)
-        self.assertEqual(result['candidateMinusFasterMs'], [1800]*8)
-        self.assertEqual(result['candidateMinusR1Ms'], [-6200, 1800]*4)
-        self.assertEqual(result['candidateMinusR2Ms'], [1800, -6200]*4)
-        for group in groups:
-            group['r1'], group['r2'] = group['r2'], group['r1']
-        self.assertEqual(cal.score(POLICY, groups)['bound'], result['bound'])
-
-    def test_choose_faster_in_each_group_before_taking_seventh_difference(self):
-        # Each separate comparison has seven good seeds but only six meet both.
-        result = cal.score(POLICY, seed_triples([0]*6+[2000, 0], [0]*6+[5000, -2000]))
-        self.assertEqual(result['bound']['upperMs'], 2000)
-        self.assertEqual(result['seedsAtOrAboveMargin'], [7, 8])
-        self.assertEqual(result['status'], 'HOLD')
-
-    def test_faster_release_interval_can_draw_endpoints_from_different_runs(self):
-        groups = seed_triples([1998]*8, [1]*8)
-        for group in groups:
-            group['r2'].update(startLowerMs=25998, startUpperMs=26004)
-        result = cal.score(POLICY, groups)
-        self.assertEqual(result['bound']['intervalsMs'], [[1998, 2000]]*8)
-        self.assertEqual(result['status'], 'INCONCLUSIVE')
-        self.assertEqual(result['seedsUnderMargin'], [])
-
-    def test_measurement_intervals_govern_candidate_and_release_comparisons(self):
-        groups = seed_triples([1997]*8,[0]*8)
-        for group in groups:
-            for row in group.values():
-                row['startLowerMs'] -= 2
-                row['startUpperMs'] += 2
-        near = cal.score(POLICY,groups)
-        self.assertEqual((near['bound']['lowerMs'], near['bound']['midpointMs'], near['bound']['upperMs']),
-                         (1993,1997,2001))
-        self.assertEqual(near['status'],'INCONCLUSIVE')
-        for group in groups:
-            group['candidate'].update(startLowerMs=28002,startMs=28004,startUpperMs=28006)
-        self.assertEqual(cal.score(POLICY,groups)['status'],'HOLD')
-        for group in groups:
-            group['candidate'].update(startLowerMs=27991,startMs=27993,startUpperMs=27995)
-        self.assertEqual(cal.score(POLICY,groups)['status'],'PASS')
-        for group in groups[:2]:
-            group['r2'].update(startLowerMs=24003,startMs=24005,startUpperMs=24007)
-            group['r1']['startUpperMs'] = 26003
-        self.assertEqual(cal.score(POLICY,groups)['status'],'HOLD')
-
-    def test_sub_millisecond_boundary_is_preserved(self):
-        just_inside=cal.score(POLICY,seed_triples([1999.9998]*8,[0]*8))
-        self.assertTrue(just_inside['passed'])
-        self.assertFalse(cal.score(POLICY,seed_triples([2000.0001]*8,[0]*8))['passed'])
+    def test_synthetic_severe_control_challenges_the_same_scorer_without_changing_native_metrics(self):
+        m = manifest()
+        rows = []
+        for i, first in enumerate(m['cases'][::2], 1):
+            actual = cal.matrix().metrics(fixture(first))
+            rows.append(dict(number=i, treatmentFirst=first['arm']=='candidate',
+                             control=actual, treatment=copy.deepcopy(actual)))
+        saved = copy.deepcopy(rows)
+        self.assertEqual(cal.positive_control(rows)['status'], 'HOLD')
+        self.assertEqual(saved, rows)
+        with patch.object(cal.statistics_driver(), 'judge_pairs', return_value={'status':'PASS','passed':True}):
+            with self.assertRaisesRegex(ValueError, 'missed'):
+                cal.positive_control(rows)
 
 
 class NativeCaptures(unittest.TestCase):
     def test_reject_previously_scored_plan_before_reading_or_regrading_any_capture(self):
-        for change in [lambda m: m.update(version=2), lambda m: m.update(policy='paired-under-2s'),
+        for change in [lambda m: m.update(version=3), lambda m: m.update(policy='paired-faster-under-2s'),
+                       lambda m: m['cases'].reverse(),
                        lambda m: m['cases'][0].update(seed='423f0cccff0bfc97')]:
             old = manifest()
             change(old)
@@ -174,6 +119,10 @@ class NativeCaptures(unittest.TestCase):
             lambda r:r['pairingClocks']['viewer-1'].append(dict(hostSendMs=20,hostReceiveMs=21,rendererMs=5100)),
             lambda r:r['pairingClocks'].pop('viewer-2'),
             lambda r:r['sound'].pop('programmeTone'),
+            lambda r:r['sound'].pop('checks'),
+            lambda r:r['pairingTimingProblems'].append('No clock'),
+            lambda r:r['people']['viewer-2']['samples'][37].update(fromViewers=110),
+            lambda r:r['people']['viewer-2']['samples'][37].update(webSource={'fetch':{}}),
             lambda r:r['sound']['programmeTone']['viewers']['viewer-3'][2].update(toneAmplitude=0),
             lambda r:r['people']['viewer-2']['samples'][-1].update(fromWeb=100),
             lambda r:r['people']['viewer-1']['samples'].pop(64),
@@ -230,6 +179,9 @@ class NativeCaptures(unittest.TestCase):
                 name=cmd[cmd.index('--name')+1]
                 case=next(c for c in m['cases'] if c['name']==name)
                 self.assertEqual(cmd[cmd.index('--pair-seed')+1],case['seed'])
+                self.assertEqual(cmd[cmd.index('--seconds')+1], '120')
+                self.assertEqual(cmd[cmd.index('--app-dir')+1], str(cal.APP if case['arm']=='candidate' else args.reference))
+                self.assertIn('--check-sound',cmd)
                 self.assertNotIn('--web-source-real',cmd)
                 self.assertNotIn('WEB_SOURCE_SECRET',kwargs['env'])
                 if len(executed)==5 and not (d/'interrupted').exists():
@@ -245,27 +197,95 @@ class NativeCaptures(unittest.TestCase):
                 self.assertEqual(cal.measure(args),0)
                 self.assertEqual(cal.measure(args),0)
             self.assertEqual(executed,[c['name'] for c in m['cases']])
-            for i in range(1,9):
-                self.assertIn(f'Seed {i} (', output.getvalue())
-            self.assertIn('candidate minus faster release', output.getvalue())
-            self.assertIn('R2 minus R1', output.getvalue())
-            self.assertIn('Worst extra delay', output.getvalue())
+            for i in range(1, 9):
+                self.assertIn(f'Pair {i} (', output.getvalue())
+            self.assertIn('Startup times are diagnostic', output.getvalue())
+            self.assertIn('frozen viewer-seconds', output.getvalue())
+            self.assertIn('Time frozen after startup',output.getvalue())
+            self.assertIn('Time without moving picture including startup',output.getvalue())
+            self.assertIn('95% CI',output.getvalue())
+            self.assertIn('one-sided harm p=',output.getvalue())
             verify_args=dict(reference=args.reference,release_sha256='release',browser=args.browser,policy=POLICY)
             result=cal.verify(d,**verify_args)
-            self.assertEqual(result['sensitivity']['status'],'INCONCLUSIVE')
-            self.assertEqual(result['sensitivity']['midpointMs'],2000)
-            self.assertEqual(result['sensitivity']['lowerMs'],1996)
-            self.assertEqual(result['sensitivity']['upperMs'],2004)
+            self.assertEqual(result['policy'], POLICY)
+            self.assertEqual(result['sensitivity']['status'],'HOLD')
+            self.assertEqual(result['sensitivity']['extraFrozenSecondsPerViewer'],40)
+            self.assertEqual([p['number'] for p in result['pairs'] if p['treatmentFirst']], [2,3,5,8])
+            self.assertTrue(all(p[a]['startMs']==24020 for p in result['pairs'] for a in ['release','candidate']))
             saved=(d/'verdict.json').read_bytes()
-            changed=cal.read(d/'verdict.json');changed['bound']['upperMs']=-1
+            changed=cal.read(d/'verdict.json')
+            changed['pairs'][0]['candidate']['frozen']=47
             cal.matrix().save(d/'verdict.json',changed)
             with self.assertRaises(ValueError):cal.verify(d,**verify_args)
             (d/'verdict.json').write_bytes(saved)
+            index=cal.read(d/'captures.json')
+            name=m['cases'][0]['name']
+            attempted=d/f'{name}-attempt-1'/f'stream-lab-{name}.json'
+            # Replace the original attempt without altering its retained hard link.
+            attempted.unlink()
+            attempted.write_text('{}')
+            with self.assertRaisesRegex(ValueError, 'Original native attempt'):
+                cal.verify(d,**verify_args)
+            attempted.write_bytes((d/attempted.name).read_bytes())
+            with self.assertRaisesRegex(ValueError, 'order'):
+                cal.summarise(d,m,dict(reversed(list(index.items()))))
+            changed=copy.deepcopy(index)
+            changed[m['cases'][5]['name']]['preflightFailures']=[]
+            with self.assertRaisesRegex(ValueError, 'attempt history'):
+                cal.summarise(d,m,changed)
+            changed=copy.deepcopy(index)
+            changed[m['cases'][5]['name']]['preflightFailures'][0]['logSha256']='changed'
+            with self.assertRaisesRegex(ValueError, 'pre-playback'):
+                cal.summarise(d,m,changed)
+            with patch.object(cal.statistics_driver(), 'judge_pairs', return_value={'status':'PASS','passed':True}):
+                with self.assertRaisesRegex(ValueError, 'missed'):
+                    cal.verify(d,**verify_args)
             path=d/f"stream-lab-{m['cases'][3]['name']}.json"
             path.write_bytes(path.read_bytes()+b' ')
             with self.assertRaises(ValueError):cal.verify(d,**verify_args)
             with patch.object(cal.subprocess,'run',side_effect=AssertionError('must never remeasure a completed trial')):
                 with self.assertRaises(ValueError):cal.measure(args)
+
+    def test_diagnostic_start_time_and_real_interruptions_are_separate(self):
+        m=manifest()
+        with tempfile.TemporaryDirectory() as tmp:
+            d=Path(tmp)
+            def run(stalls, delay_all=False):
+                index={}
+                for case in m['cases']:
+                    name=case['name']
+                    report=fixture(case)
+                    if case['arm']=='candidate':
+                        # One unusually late start cannot veto the study. A repeatable loss of
+                        # opening time across every room can trip the no-picture guard.
+                        delay=10 if delay_all or case['number']==1 else 0
+                        for role in cal.ROLES[1:]:
+                            person=report['people'][role]
+                            for key in ('presentationMs','firstPresentationMs'):
+                                person['firstMotion'][key]+=delay*1000
+                            for sample in person['samples']:
+                                sample['frames']=max(0, sample['second']-23-delay)
+                                sample['time']=sample['frames']/25
+                                sample['paused']=sample['second']<24+delay or (stalls and sample['second']>=80)
+                    attempt=d/f'{name}-attempt-1'
+                    attempt.mkdir(exist_ok=True)
+                    cal.matrix().save(attempt/f'programme-start-attempted-{name}.json', {'name':name,'seed':case['seed']})
+                    capture=d/f'stream-lab-{name}.json'
+                    cal.matrix().save(capture,report)
+                    cal.matrix().save(attempt/capture.name,report)
+                    index[name]=dict(state='finished',attempt=1,preflightFailures=[],exit=0,sha256=cal.matrix().digest(capture))
+                return cal.summarise(d,m,index)
+            clean=run(False)
+            self.assertEqual(clean['pairs'][0]['candidate']['startMs'],34020)
+            self.assertEqual(clean['status'],'PASS')
+            late=run(False,delay_all=True)
+            self.assertEqual(late['status'],'HOLD')
+            self.assertGreater(late['metrics']['withoutPicturePercent']['mean'],0)
+            self.assertEqual(late['metrics']['frozenPercent']['mean'],0)
+            slow=run(True)
+            self.assertEqual(slow['pairs'][0]['candidate']['frozen'],160)
+            self.assertEqual(slow['status'],'HOLD')
+            self.assertFalse(slow['passed'])
 
     def test_browser_launch_failure_retained_and_measured_playback_failure_is_final(self):
         m=manifest(); first=m['cases'][0]

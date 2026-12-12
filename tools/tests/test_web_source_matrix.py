@@ -196,23 +196,35 @@ class ReceiveOnlyBenefitTests(unittest.TestCase):
         self.assertTrue(all('startup regression' in problem for problem in problems))
 
 
-class MatchedDarkStartupTests(unittest.TestCase):
-    def test_only_verified_receive_startup_is_judged_from_the_matched_captures(self):
+class MatchedDarkInterruptionTests(unittest.TestCase):
+    def test_old_policy_cannot_authorise_the_interruption_comparison(self):
+        inputs = matrix.startup_inputs(Path('/results/dark'), Path('/control'), 'release', Path('/chrome'),
+                                       'paired-faster-under-2s')
+        with self.assertRaisesRegex(ValueError, 'interruption'):
+            matrix.verified_startup(**inputs)
+
+    def test_only_verified_receive_startup_and_frozen_time_use_the_matched_captures(self):
         rows = {}
         for room in ('receive', 'early-cut'):
             for repeat in range(1, 4):
                 rows[room,repeat,'release'] = observation()
-                rows[room,repeat,'candidate-off'] = dict(observation(), startup=28)
-        rows['receive',2,'candidate-off']['longest'] = 2
+                rows[room,repeat,'candidate-off'] = dict(observation(), startup=28, frozen=4)
+        rows['receive',2,'candidate-off'].update(longest=2, minimumBitrate=150000, finalBitrate=220000,
+                                                meanBitrate=300000)
         rooms = ['receive','early-cut']
         original = matrix.compare(rows, 'dark', rooms)
-        self.assertEqual(len(original), 7)
-        inputs = matrix.startup_inputs(Path('/results/dark'), Path('/control'), 'release', Path('/chrome'), 'paired-faster-under-2s')
-        seal = {'policy':'paired-faster-under-2s', 'verdictSha256':'sealed'}
+        self.assertEqual(len(original), 16)
+        inputs = matrix.startup_inputs(Path('/results/dark'), Path('/control'), 'release', Path('/chrome'),
+                                       'paired-interruptions-v1')
+        seal = {'policy':'paired-interruptions-v1', 'verdictSha256':'sealed'}
         with patch.object(matrix,'verified_startup',return_value=seal) as verify:
             actual = matrix.compare(rows, 'dark', rooms, matched_startup=(inputs,seal))
             verify.assert_called_once_with(**inputs)
-            self.assertEqual(actual,[p for p in original if not (p.startswith('receive ') and 'startup' in p)])
+            self.assertEqual(actual, [p for p in original if not (
+                p.startswith('receive ') and ('startup' in p or 'frozen' in p))])
+            self.assertEqual(len(actual), 10)
+            for key in ('minimumBitrate','meanBitrate','finalBitrate','longest'):
+                self.assertTrue(any(p.startswith('receive ') and key in p for p in actual))
             with self.assertRaisesRegex(ValueError,'differs'):
                 matrix.compare(rows, 'dark', rooms, matched_startup=(inputs,{}))
             for phase, selected in [('dark',['early-cut']), ('live',['receive'])]:
@@ -392,6 +404,49 @@ class PriorityTests(unittest.TestCase):
 
     def verdict(self):
         return json.loads((self.args.out/'verdict-connection-refused-receive.json').read_text())
+
+    def test_receive_rates_count_the_same_window_for_four_viewers_and_host(self):
+        report = self.capture('receive-1-on')
+        # Give each viewer independent samples and nonzero pre-window traffic.
+        for name in ('viewer-1', 'viewer-2', 'viewer-3', 'viewer-4'):
+            samples = report['people'][name]['samples'] = copy.deepcopy(report['people'][name]['samples'])
+            for i, sample in enumerate(samples):
+                sample.update(fromHost=500+i*1000, fromViewers=i*500, fromWeb=i*1000,
+                              appendedWebMediaBytes=i*500)
+        for i, sample in enumerate(report['people']['sharer']['samples']):
+            sample['uplinkSent'] = 5000+i*5000
+        self.assertEqual(matrix.receive_rates(report),
+                         dict(deliveredKbps=80, appendedWebKbps=16, hostUplinkKbps=40))
+        # Never print a misleading rate for missing, malformed or reset counters.
+        for field, value in [('fromWeb', -1), ('fromViewers', True), ('fromHost', 1),
+                             ('appendedWebMediaBytes', 0), ('second', 2)]:
+            broken = copy.deepcopy(report)
+            broken['people']['viewer-2']['samples'][12][field] = value
+            with self.subTest(field=field):
+                self.assertIsNone(matrix.receive_rates(broken))
+        report['people']['sharer']['samples'].pop()
+        self.assertIsNone(matrix.receive_rates(report))
+
+    def test_receive_rate_deltas_logged_in_both_pair_orders_without_altering_receipts(self):
+        original = self.capture
+        def growing(name):
+            report = original(name)
+            on = int(name.endswith('-on') and name.startswith('receive-'))
+            for i, sample in enumerate(report['people']['sharer']['samples']):
+                sample['uplinkSent'] += (2000 - on*500)*i
+            for i, sample in enumerate(report['people']['viewer-1']['samples']):
+                sample.update(fromHost=500*i, fromWeb=250*i*on, appendedWebMediaBytes=125*i*on)
+            return report
+        with patch.object(self, 'capture', side_effect=growing), redirect_stdout(io.StringIO()) as log:
+            self.assertEqual(matrix.run_matrix(self.args),0)
+        lines = [line for line in log.getvalue().splitlines() if 'kbit/s' in line]
+        self.assertEqual(len(lines), 3)
+        for repeat,line in enumerate(lines, 1):
+            self.assertIn(f'receive {repeat}', line)
+            self.assertIn('delivered +8.0', line)
+            self.assertIn('Bunny appended 4.0', line)
+            self.assertIn('host upload -4.0', line)
+        self.assertFalse(any('deliveredKbps' in row for row in self.verdict()['rows']))
 
     def test_all_rows_continue_in_one_sweep_and_reuse_immutable_captures(self):
         self.assertEqual(matrix.run_matrix(self.args),0)

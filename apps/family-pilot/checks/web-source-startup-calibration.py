@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Measure four-viewer first picture with matched rooms and two runs of the released player."""
+"""Compare playback interruptions in eight matched peer-only pairs. Retain first-picture timings."""
 import argparse
 import base64
-from decimal import Decimal
+from copy import deepcopy
 from functools import cache
 import hashlib
 import importlib.util
@@ -12,21 +12,24 @@ import os
 from pathlib import Path
 import shutil
 import socket
-import statistics
 import subprocess
 import sys
 
 APP = Path(__file__).resolve().parents[1]
 ROLES = ('sharer', 'viewer-1', 'viewer-2', 'viewer-3', 'viewer-4')
-POLICY = 'paired-faster-under-2s'
-MANIFEST_VERSION = 3
-MARGIN_MS = 2000
-# The first three and the full eight balance where the candidate appears inside its triplet.
-ORDERS = (
-    ('r1', 'r2', 'candidate'), ('r2', 'candidate', 'r1'), ('candidate', 'r1', 'r2'),
-    ('candidate', 'r2', 'r1'), ('r2', 'r1', 'candidate'), ('r1', 'candidate', 'r2'),
-    ('r1', 'r2', 'candidate'), ('candidate', 'r1', 'r2'),
-)
+POLICY = 'paired-interruptions-v1'
+MANIFEST_VERSION = 4
+# Drawn before collecting any rooms. Both players run first four times.
+CANDIDATE_FIRST = (2, 3, 5, 8)
+
+
+@cache
+def statistics_driver():
+    path = APP/'checks/web_source_statistics.py'
+    spec = importlib.util.spec_from_file_location('web_source_statistics', path)
+    driver = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(driver)
+    return driver
 
 
 @cache
@@ -39,8 +42,9 @@ def matrix():
 
 def plan(policy):
     if policy != POLICY:
-        raise ValueError('Select the approved startup policy.')
-    for number, order in enumerate(ORDERS, 1):
+        raise ValueError('Select the approved interruption policy.')
+    for number in range(1, 9):
+        order = ('candidate', 'release') if number in CANDIDATE_FIRST else ('release', 'candidate')
         # Predeclare a fresh set for this policy. Every candidate gets the same eight seeds.
         seed = hashlib.sha256(f'sameend-lab-startup/{policy}/{number}'.encode()).hexdigest()[:16]
         for arm in order:
@@ -80,6 +84,7 @@ def manifest_for(reference, release_sha256, browser, policy, app):
                             ('stream-lab.mjs','stream-lab-tone.mjs','stream-lab-pairing.mjs','stream-lab-first-motion.mjs',
                              'stream-lab-http-fanout.mjs','fresh-invitation-browser.mjs')},
                 metricsHash=matrix().digest(APP/'checks/web-source-matrix.py'),
+                statisticsHash=matrix().digest(APP/'checks/web_source_statistics.py'),
                 calibrationHash=matrix().digest(__file__),
                 node={'sha256':matrix().digest(node), 'version':subprocess.check_output([node, '--version'], text=True).strip()})
 
@@ -129,6 +134,10 @@ def viewer_start(role, probes, frame):
 
 
 def validated_observation(report, case, manifest):
+    return validated_capture(report, case, manifest)[0]
+
+
+def validated_capture(report, case, manifest):
     bundle = manifest['candidate' if case['arm'] == 'candidate' else 'release']['bundle']
     require(report.get('name') == case['name'] and report.get('bundleSha256') == bundle,
             'Room name or served bundle differs from the manifest.')
@@ -152,7 +161,12 @@ def validated_observation(report, case, manifest):
         require(p['memberId'] == member and p['randomSeed'] == random_seed and
                 p['forwarding'] is (role == 'sharer') and type(p['draws']) is int and p['draws'] > 0,
                 'The actual participant identity, forwarding flag or random fixture differs from the plan.')
+    require(report.get('pairingTimingProblems') == [] and (report.get('sound') or {}).get('checks'),
+            'Missing native clock or programme sound evidence.')
     summary = matrix().metrics(report)
+    require(not any(s.get('fromWeb') or s.get('appendedWebMediaBytes') or s.get('webSource') or s.get('fromViewers')
+                    for p in report['people'].values() for s in p['samples']),
+            'Unexpected relay or helper traffic in a receive-only room.')
     require(all(window == [0,119] for window in summary['windows'].values()) and
             not summary['uploads'] and not summary['http'] and
             all(v['webBytes'] == 0 and v['appendedWebMediaBytes'] == 0 for v in summary['viewers'].values()),
@@ -169,68 +183,43 @@ def validated_observation(report, case, manifest):
             'viewerRangesMs': {role:[v[0],v[2]] for role,v in starts.items()},
             'sampledStartup': summary['startup'], 'frozen': summary['frozen'],
             'pausedAtEnd': [role for role in ROLES[1:] if report['people'][role]['samples'][-1]['paused']],
-            'longest': summary['longest'], 'browser': summary['browser']}
+            'longest': summary['longest'], 'browser': summary['browser']}, summary
 
 
-def comparison(observations, first, *references):
-    # Take the faster reference within each triplet before ranking the eight
-    # differences. Overlapping clock intervals can switch which run is faster.
-    def differences(a, b):
-        return [float(Decimal(str(group[first][a])) - min(Decimal(str(group[ref][b])) for ref in references))
-                for group in observations]
-    midpoint = differences('startMs', 'startMs')
-    lower = differences('startLowerMs', 'startUpperMs')
-    upper = differences('startUpperMs', 'startLowerMs')
-    return {'deltasMs':midpoint, 'intervalsMs':list(map(list, zip(lower, upper))),
-            'lowerMs':sorted(lower)[6], 'midpointMs':sorted(midpoint)[6], 'upperMs':sorted(upper)[6],
-            'medianMs':statistics.median(midpoint), 'worstMs':max(midpoint)}
-
-
-def score(policy, observations):
-    require(policy == POLICY and len(observations) == 8 and
-            all(set(group) == {'r1','r2','candidate'} for group in observations), 'Missing matched playback trials.')
-    candidate = comparison(observations, 'candidate', 'r1', 'r2')
-    against_r1 = comparison(observations, 'candidate', 'r1')
-    against_r2 = comparison(observations, 'candidate', 'r2')
-    replay = comparison(observations, 'r2', 'r1')
-    reverse = comparison(observations, 'r1', 'r2')
-    margin = MARGIN_MS
-    base = {'policy':policy, 'marginMs':margin, 'triplets':observations, 'problems':[],
-            'candidateMinusR1Ms':against_r1['deltasMs'], 'candidateMinusR2Ms':against_r2['deltasMs'],
-            'candidateMinusFasterMs':candidate['deltasMs'], 'bound':candidate,
-            'r2MinusR1Ms':replay['deltasMs'],
-            'nominalOneSidedMedianCoverage':247/256, 'orderStatistic':'7th smallest of 8',
-            'worstObservedStartMs':{arm:max(group[arm]['startMs'] for group in observations)
-                                    for arm in ('r1','r2','candidate')},
-            'releaseRepeatForward':replay, 'releaseRepeatReverse':reverse,
-            'seedsUnderMargin':[i for i,(_,high) in enumerate(candidate['intervalsMs'],1) if high < margin],
-            'seedsAtOrAboveMargin':[i for i,(low,_) in enumerate(candidate['intervalsMs'],1) if low >= margin],
-            'seedsUncertain':[i for i,(low,high) in enumerate(candidate['intervalsMs'],1) if low < margin <= high]}
-    if candidate['lowerMs'] >= margin:
-        base['status'] = 'HOLD'
-        base['problems'].append('The matched differences establish a startup delay at or above the margin.')
-    elif candidate['upperMs'] >= margin:
-        base['status'] = 'INCONCLUSIVE'
-        base['problems'].append('Measurement uncertainty crosses the startup margin.')
-    else:
-        base['status'] = 'PASS'
-    base['passed'] = base['status'] == 'PASS'
-    return base
+def positive_control(rows):
+    """Challenge the same judge with interruptions in all eight synthetic treatments."""
+    probe = deepcopy(rows)
+    for pair in probe:
+        for key, frozen, longest in (('control', 0, 0), ('treatment', 40, 10)):
+            arm = pair[key]
+            for viewer in arm['viewers'].values():
+                viewer.update(startup=35, frozen=frozen, longest=longest, withoutPicture=35+frozen)
+            arm.update(startup=35, frozen=4*frozen, longest=longest)
+    check = statistics_driver().judge_pairs(probe)
+    require(check['status'] == 'HOLD' and check['passed'] is False,
+            'The interruption scorer missed a severe synthetic regression.')
+    return {'scope':'synthetic interruptions', 'extraFrozenSecondsPerViewer':40,
+            'longestSeconds':10, 'status':check['status']}
 
 
 def summarise(directory, manifest, captures):
     require(manifest['version'] == MANIFEST_VERSION and manifest['policy'] == POLICY
-            and manifest['cases'] == list(plan(POLICY)), 'The recorded startup plan differs from the approved plan.')
-    groups = {}
+            and manifest['cases'] == list(plan(POLICY)), 'The recorded comparison plan differs from the approved plan.')
+    groups, rooms = {}, {}
     names = [case['name'] for case in manifest['cases']]
-    require(set(captures) == set(names), 'The capture index does not match the planned trial set.')
+    require(list(captures) == names, 'The capture index does not match the planned room order.')
     for case in manifest['cases']:
         name = case['name']
         path = directory/f'stream-lab-{name}.json'
         item = captures[name]
         require(item['state'] == 'finished' and item['exit'] == 0 and
                 item['sha256'] == matrix().digest(path), f'Incomplete or changed native capture for {name}.')
+        require(type(item['attempt']) is int and item['attempt'] > 0 and
+                [f['attempt'] for f in item['preflightFailures']] == list(range(1, item['attempt'])),
+                'Incomplete pre-playback attempt history.')
         attempt = directory/f"{name}-attempt-{item['attempt']}"
+        require((attempt/path.name).is_file() and matrix().digest(attempt/path.name) == item['sha256'],
+                'Original native attempt differs from the indexed recording.')
         require(read(attempt/f'programme-start-attempted-{name}.json') == {'name':name,'seed':case['seed']},
                 'Native attempt-to-start marker mismatch.')
         for failure in item['preflightFailures']:
@@ -240,36 +229,27 @@ def summarise(directory, manifest, captures):
                     (matrix().digest(log) if log.exists() else None) == failure['logSha256'] and
                     (matrix().digest(raw) if raw.exists() else None) == failure['reportSha256'] and
                     (not raw.exists() or before_programme(read(raw))), 'Retained pre-playback evidence changed.')
-        groups.setdefault(case['number'], {})[case['arm']] = validated_observation(read(path), case, manifest)
-    require(len({row['browser'] for group in groups.values() for row in group.values()}) == 1,
+        number, arm = case['number'], case['arm']
+        observation, metrics = validated_capture(read(path), case, manifest)
+        groups.setdefault(number, dict(number=number, seed=case['seed'], treatmentFirst=arm=='candidate'))[arm] = observation
+        rooms.setdefault(number, dict(number=number, treatmentFirst=arm=='candidate'))[
+            'treatment' if arm=='candidate' else 'control'] = metrics
+    require(len({group[arm]['browser'] for group in groups.values() for arm in ('release', 'candidate')}) == 1,
             'The reported browser version differs across rooms.')
-    ordered = [groups[n] for n in sorted(groups)]
-    result = score(manifest['policy'], ordered)
-    result.update(candidate=manifest['candidate'], release=manifest['release'],
-                  seeds=[case['seed'] for case in manifest['cases'] if case['arm'] == 'r1'])
-    # Shifting copies of measured release starts preserves their actual precision.
-    # At exactly the margin an uncertain comparison may be inconclusive; it must never pass.
-    delayed = []
-    for group in ordered:
-        original = min((group['r1'], group['r2']), key=lambda row: row['startMs'])
-        timing = {k:Decimal(str(original[k])) + MARGIN_MS for k in ('startMs', 'startLowerMs', 'startUpperMs')}
-        delayed.append(dict(group, candidate=timing))
-    test = score(manifest['policy'], delayed)
-    require(not test['passed'] and test['bound']['midpointMs'] == MARGIN_MS and
-            test['bound']['lowerMs'] <= MARGIN_MS <= test['bound']['upperMs'],
-            'The startup scorer did not block the exact-margin positive control.')
-    result['sensitivity'] = {'scope':'in-memory delayed release measurements', 'delayMs':MARGIN_MS,
-                             'status':test['status'], 'midpointMs':test['bound']['midpointMs'],
-                             'lowerMs':test['bound']['lowerMs'], 'upperMs':test['bound']['upperMs']}
-    return result
+    rows = list(rooms.values())
+    study = statistics_driver().judge_pairs(rows)
+    return {**study, 'policy':POLICY, 'pairs':list(groups.values()),
+            'candidate':manifest['candidate'], 'release':manifest['release'],
+            'sensitivity':positive_control(rows)}
 
 
 def verify(directory, *, reference, release_sha256, browser, policy, app=APP):
     directory = Path(directory)
     expected = manifest_for(reference, release_sha256, browser, policy, app)
-    require(read(directory/'manifest.json') == expected, 'The calibration inputs differ from the current build.')
+    require(read(directory/'manifest.json') == expected, 'The interruption comparison inputs differ from the current build.')
     result = summarise(directory, expected, read(directory/'captures.json'))
-    require(read(directory/'verdict.json') == result and result['passed'], 'The startup calibration has no verified pass.')
+    require(read(directory/'verdict.json') == result and result['passed'] is True and result['status'] == 'PASS',
+            'The interruption comparison has no verified pass.')
     return result
 
 
@@ -322,10 +302,9 @@ def native_observation(folder, index, captures, case, manifest, args, app, env):
     if entry and entry['state'] == 'started':
         prior = folder/f'{name}-attempt-{entry["attempt"]}'
         received = prior/path.name
-        if received.is_file() or (prior/f'programme-start-attempted-{name}.json').exists():
-            code = 0 if received.is_file() and not read(received).get('failure') else 1
-            report = keep_capture(folder,index,captures,case,prior,code)
-            return validated_observation(report,case,manifest)
+        code = 0 if received.is_file() and not read(received).get('failure') else 1
+        report = keep_capture(folder,index,captures,case,prior,code)
+        return validated_observation(report,case,manifest)
     require(not path.exists(), f'Unbound native capture for {name}.')
     number = entry['attempt']+1 if entry else 1
     attempt = folder/f'{name}-attempt-{number}'
@@ -355,12 +334,14 @@ def measure(args, *, app=APP):
     manifest = manifest_for(args.reference, args.release_sha256, args.browser, args.policy, app)
     marker, index = folder/'manifest.json', folder/'captures.json'
     if marker.exists():
-        require(read(marker) == manifest, 'Inputs have changed since this native calibration began.')
+        require(read(marker) == manifest, 'Inputs have changed since this comparison began.')
     else:
         require(not any(folder.glob('stream-lab-*.json')) and not index.exists(),
                 'Native captures without their original manifest cannot be used.')
         matrix().save(marker, manifest)
     captures = read(index) if index.exists() else {}
+    require(list(captures) == [case['name'] for case in manifest['cases']][:len(captures)],
+            'Retained rooms differ from the predeclared measurement order.')
     env = {k:v for k,v in os.environ.items() if not k.startswith(('LAB_', 'WEB_SOURCE_', 'BUNNY_'))}
     env.update(PILOT_BROWSER=manifest['browser'], LAB_KEEP_SOUND='1')
     for case in manifest['cases']:
@@ -373,20 +354,24 @@ def measure(args, *, app=APP):
         print(f"  {case['name']}: last viewer first moving frame {row['startMs']:.1f} ms. "
               f"Tone verified on the host and all four viewers. Frozen viewer-seconds {row['frozen']}. "
               f"Paused at the end – {', '.join(row['pausedAtEnd']) or 'none'}.", flush=True)
-    result = summarise(folder, manifest, captures)
+    require(manifest_for(args.reference, args.release_sha256, args.browser, args.policy, app) == manifest,
+            'Comparison inputs changed during measurement.')
+    result = summarise(folder, manifest, read(index))
     matrix().save(folder/'verdict.json', result)
-    for i,(seed,group,delta) in enumerate(zip(result['seeds'], result['triplets'], result['candidateMinusFasterMs']), 1):
-        times = ' / '.join(format(group[arm]['startMs'], '.1f') for arm in ('r1','r2','candidate'))
-        low, high = result['bound']['intervalsMs'][i - 1]
-        print(f"  Seed {i} ({seed}) R1 / R2 / candidate {times} ms. "
-              f"R2 minus R1 {result['r2MinusR1Ms'][i - 1]:+.1f} ms, "
-              f"candidate minus faster release {delta:+.1f} ms (range {low:+.1f} to {high:+.1f} ms).")
-    print(f"  {len(result['seedsUnderMargin'])} of 8 groups clearly under {MARGIN_MS} ms extra. At least 7 required.")
-    print(f"  Seventh delay {result['bound']['midpointMs']:.3f} ms "
-          f"(range {result['bound']['lowerMs']:.3f} to {result['bound']['upperMs']:.3f} ms). "
-          f"Worst extra delay {result['bound']['worstMs']:.3f} ms.")
-    print(f"  Release repeatability bounds in each direction (diagnostic only) "
-          f"{result['releaseRepeatForward']['upperMs']:.3f} / {result['releaseRepeatReverse']['upperMs']:.3f} ms.")
+    print('Each pair shows release → candidate. Startup times are diagnostic.', flush=True)
+    for pair in result['pairs']:
+        before, after = pair['release'], pair['candidate']
+        print(f"Pair {pair['number']} ({pair['seed']}) · frozen viewer-seconds {before['frozen']} → {after['frozen']}, "
+              f"longest freeze {before['longest']} → {after['longest']} s, "
+              f"last start {before['startMs']/1000:.2f} → {after['startMs']/1000:.2f} s.", flush=True)
+    for key, label in (('frozenPercent', 'Time frozen after startup'),
+                       ('withoutPicturePercent', 'Time without moving picture including startup')):
+        estimate = result['metrics'][key]
+        low, high = estimate['ci95']
+        print(f"{label} · release {estimate['controlMean']:.2f}% → candidate {estimate['treatmentMean']:.2f}%. "
+              f"Paired change {estimate['mean']:+.2f} percentage points, SD {estimate['sd']:.2f}, "
+              f"95% CI [{low:+.2f}, {high:+.2f}], one-sided harm p={estimate['oneSidedHarmP']:.5f}.", flush=True)
+    print(result['interpretation'], flush=True)
     print(f"{result['status']} {folder/'verdict.json'}", flush=True)
     for problem in result['problems']:
         print(' ', problem)
@@ -409,7 +394,7 @@ def main():
     if not args.out or not args.reference or not args.release_sha256:
         p.error('Native comparison requires --out, --reference and --release-sha256.')
     if sys.platform != 'darwin':
-        raise ValueError('The release calibration requires native Mac Chrome with its H.264 encoder.')
+        raise ValueError('The interruption comparison requires native Mac Chrome with its H.264 encoder.')
     with socket.socket() as trial:
         trial.bind(('127.0.0.1',0))
     os.umask(0o077)
@@ -421,4 +406,4 @@ if __name__ == '__main__':
     try:
         sys.exit(main())
     except (ValueError, OSError, KeyError, TypeError, subprocess.SubprocessError) as error:
-        sys.exit(f'Startup calibration stopped. {error}')
+        sys.exit(f'Interruption comparison stopped. {error}')

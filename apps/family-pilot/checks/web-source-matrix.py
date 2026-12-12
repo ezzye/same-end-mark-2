@@ -40,6 +40,7 @@ ROOMS = {
     'mixed-two': ['--viewers', '4', '--sharer-kbit', '450', '--receive-only-last', '2'],
 }
 FAULTS = ('connection-refused', 'cached-errors')
+MATCHED_POLICY = 'paired-interruptions-v1'
 CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
 
 
@@ -228,6 +229,41 @@ def metrics(run):
     }
 
 
+def receive_rates(report):
+    """Diagnostic after metrics(). Four viewers, samples 0 to 119, no setup bytes.
+
+    Aggregate delivery includes buffered data. Appending media from Bunny is
+    distinct from rendering it. The host shaper charges HTTP PUTs and peer data.
+    These application rates do not measure maximum network capacity.
+    """
+    people = report.get('people', {})
+    if len(people) != 5 or 'sharer' not in people:
+        return None
+    host = delivered = appended = 0
+    ticks = 120
+    for name, person in people.items():
+        samples = person['samples']
+        if len(samples) != ticks or any(s['second'] != i for i, s in enumerate(samples)):
+            return None
+        keys = ('uplinkSent',) if name == 'sharer' else ('fromHost', 'fromViewers', 'fromWeb', 'appendedWebMediaBytes')
+        for key in keys:
+            values = [sample.get(key) for sample in samples]
+            if (any(type(v) is not int or v < 0 or v >= 2**53 for v in values)
+                    or any(b < a for a, b in zip(values, values[1:]))):
+                return None
+            delta = values[-1] - values[0]
+            if key == 'uplinkSent':
+                host = delta
+            elif key == 'appendedWebMediaBytes':
+                appended += delta
+            else:
+                delivered += delta
+    # One-second samples provide one fewer elapsed interval than ticks.
+    divisor = (ticks - 1) * 1000
+    return dict(deliveredKbps=delivered * 8 / divisor, appendedWebKbps=appended * 8 / divisor,
+                hostUplinkKbps=host * 8 / divisor)
+
+
 def receive_only_pair_problem(before, after):
     """Only conditions that cannot be repaired by a wider control spread."""
     if not (after['uploads'] or {}).get('uploaded') or not any(
@@ -274,6 +310,8 @@ def startup_inputs(matrix_directory, reference, release_sha256, browser, policy)
 
 
 def verified_startup(directory, *, reference, release_sha256, browser, policy):
+    if policy != MATCHED_POLICY:
+        raise ValueError('The dark receive comparison requires the paired interruption policy.')
     path = APP / 'checks/web-source-startup-calibration.py'
     spec = importlib.util.spec_from_file_location('web_source_startup_calibration', path)
     calibration = importlib.util.module_from_spec(spec)
@@ -281,7 +319,7 @@ def verified_startup(directory, *, reference, release_sha256, browser, policy):
     verdict = calibration.verify(directory, reference=reference, release_sha256=release_sha256,
                                  browser=browser, policy=policy, app=APP)
     if verdict['passed'] is not True or verdict['policy'] != policy:
-        raise ValueError('The proposed startup policy has no passing recording.')
+        raise ValueError('The paired interruption policy has no passing recording.')
     return dict(policy=policy, manifestSha256=digest(directory/'manifest.json'),
                 capturesSha256=digest(directory/'captures.json'), verdictSha256=digest(directory/'verdict.json'))
 
@@ -289,10 +327,10 @@ def verified_startup(directory, *, reference, release_sha256, browser, policy):
 def compare(rows, phase, selected=(), *, matched_startup=None):
     if matched_startup is not None:
         if phase != 'dark' or (selected and 'receive' not in selected):
-            raise ValueError('Matched startup evidence applies only to the dark receive room.')
+            raise ValueError('Matched interruption evidence applies only to the dark receive room.')
         inputs, expected = matched_startup
         if verified_startup(**inputs) != expected:
-            raise ValueError('The matched receive startup evidence differs from the dark matrix manifest.')
+            raise ValueError('The matched receive interruption evidence differs from the dark matrix manifest.')
     problems = []
     rooms = list(ROOMS) + (list(FAULTS) if phase == 'live' else [])
     control, treatment = ('release', 'candidate-off') if phase == 'dark' else ('off', 'on')
@@ -305,7 +343,9 @@ def compare(rows, phase, selected=(), *, matched_startup=None):
             problems.append(room + ': missing repeats')
             continue
         for key in ('startup', 'frozen', 'longest', 'minimumBitrate', 'finalBitrate', 'meanBitrate'):
-            if matched_startup is not None and room == 'receive' and key == 'startup':
+            # The verified paired study replaces these two noisy comparisons
+            # only for dark receive. Keep longest freeze and all picture checks.
+            if matched_startup is not None and room == 'receive' and key in ('startup', 'frozen'):
                 continue
             values = [x[key] for x in controls]
             spread = max(values) - min(values)
@@ -400,7 +440,7 @@ def run_matrix(args):
     matched = None
     if getattr(args, 'matched_startup_policy', None):
         if args.phase != 'dark' or (args.room and 'receive' not in args.room):
-            raise ValueError('Matched startup evidence applies only to the dark receive room.')
+            raise ValueError('Matched interruption evidence applies only to the dark receive room.')
         inputs = startup_inputs(out, ref, args.release_sha256, args.browser, args.matched_startup_policy)
         manifest['matchedReceiveStartup'] = verified_startup(**inputs)
         matched = (inputs, manifest['matchedReceiveStartup'])
@@ -449,6 +489,7 @@ def run_matrix(args):
 
     thread = None
     rows = {}
+    rates = {}
     failed_cases = []
     refused_problems = []
     hashes_file = out/'completed-room-hashes.json'
@@ -560,6 +601,14 @@ def run_matrix(args):
                 record_failure(name, path, room, repeat, mode, 'had an incomplete 120-second recording')
             retain(name, path)
             rows[room, repeat, mode] = summary
+            if args.phase == 'live' and room == 'receive':
+                rates[repeat, mode] = receive_rates(report)
+                off, on = rates.get((repeat, 'off')), rates.get((repeat, 'on'))
+                if off and on:
+                    print(f"  receive {repeat} · kbit/s, on minus off · "
+                          f"delivered {on['deliveredKbps'] - off['deliveredKbps']:+.1f}, "
+                          f"host upload {on['hostUplinkKbps'] - off['hostUplinkKbps']:+.1f}. "
+                          f"Bunny appended {on['appendedWebKbps']:.1f} kbit/s across four viewers.", flush=True)
             if screen and mode == 'on':
                 before = rows.get(('receive', 1, 'off'))
                 if not before:
@@ -632,8 +681,8 @@ def main():
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--reference', type=Path, help='Built release apps/family-pilot directory')
     parser.add_argument('--release-sha256', help='Expected public app.js hash for the released reference')
-    parser.add_argument('--matched-startup-policy', choices=('paired-faster-under-2s',),
-                        help='Verify the sibling matched-receive-startup recordings under the predeclared policy for dark receive startup.')
+    parser.add_argument('--matched-startup-policy', choices=(MATCHED_POLICY,),
+                        help='Verify the sibling matched-receive-startup interruption study for dark receive playback.')
     parser.add_argument('--browser', type=Path, default=Path(os.getenv('PILOT_BROWSER', CHROME)))
     parser.add_argument('--error-pull-base', help='Dedicated test pull zone for the same London objects with cached errors enabled')
     parser.add_argument('--room', action='append', default=[], choices=[*ROOMS, *FAULTS],
