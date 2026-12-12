@@ -1474,7 +1474,7 @@ for(const scenario of ['sole holder near the cursor','ample buffer','another hol
 const FIRST_COPY='edge-stream/first-copy';
 const FIRST_COPY_READY='edge-stream/first-copy-ready';
 async function openingMesh(f,mode='mixed'){
- const ids=['phone','relay','other','tablet'];
+ const ids=mode==='mixed-one'?['relay','other','phone']:['phone','relay','other','tablet'];
  const forwards=id=>mode==='all-forward'||(mode!=='all-receive'&&(id==='relay'||id==='other'));
  const host=f.node('host',{host:true,forwards,webSource:mode==='helper'?{lifetimeSeconds:30}:undefined});
  for(const id of ids){
@@ -1494,8 +1494,45 @@ async function openingMesh(f,mode='mixed'){
  return {host,ids,forwards,grants,start,complete};
 }
 
-test('a mixed peer-only opening gives just fragment one to a ready relay before the phones',async()=>{
+for(const mode of ['mixed-one','mixed-two']){
+ test(`default ${mode} offers the first fragment to every neighbour before any relay delivers it`,async()=>{
+  const f=await fixture();
+  try{
+   const {host,ids,grants,start,complete}=await openingMesh(f,mode);
+   // Hold every download at the first media fragment so a rapid completion
+   // cannot disguise a reservation by triggering a second round of adverts.
+   const announced=new Set(),announce=host.engine.announceLiveHave;
+   host.engine.announceLiveHave=(peer,d)=>{
+    if(d.sequence===1)announced.add(peer);
+    return announce(peer,d);
+   };
+   let resume;
+   const blocked=new Promise(resolve=>{resume=resolve});
+   for(const id of ids){
+    const viewer=f.nodes.get(id),fetch=viewer.engine.fetch;
+    viewer.engine.fetch=async(d,...args)=>{
+     if(d.sequence===1)await blocked;
+     return fetch(d,...args);
+    };
+   }
+   try{
+    await start();
+    assert.deepEqual(announced,new Set(ids));
+    assert.deepEqual(grants(),[]);
+    assert.equal(host.room.snapshot().openingOffer,null);
+    assert.equal(host.room.snapshot().firstCopies.waiting,0);
+    assert.ok(!f.heads.some(h=>h.head.capability===FIRST_COPY_READY));
+   }finally{resume()}
+   await complete(1);
+   await host.room.publish(input('media',2));await complete(2);
+   for(const id of ids)assert.deepEqual(f.nodes.get(id).items,[0,1,2]);
+  }finally{f.close()}
+ });
+}
+
+test('an explicit mixed opening experiment gives just fragment one to a ready relay before the phones',async()=>{
  const f=await fixture();try{
+  f.config.firstCopy.mixedOpeningMs=1500;
   const {host,forwards,grants,start,complete}=await openingMesh(f);
   host.state.slow=60;
   await start();
@@ -1517,7 +1554,7 @@ test('a mixed peer-only opening gives just fragment one to a ready relay before 
 test('no opening reservation in ordinary rooms, helper rooms, or without current remote init evidence',async()=>{
  for(const mode of ['all-forward','all-receive','helper','disabled','hidden','cached','legacy','expired']){
   const f=await fixture();try{
-   if(mode==='disabled')f.config.firstCopy.mixedOpeningMs=0;
+   f.config.firstCopy.mixedOpeningMs=mode==='disabled'?0:1500;
    const {host,grants,start,complete}=await openingMesh(f,mode);
    if(mode==='expired')host.state.now=f.now()+10000;
    await start();await complete(1);

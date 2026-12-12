@@ -28,10 +28,12 @@ function round(k,hash,seq,neighbours,takes,spread){
   return to;
 }
 
-test('the full-stream policy remains off and only a bounded opening is enabled',()=>{
+test('peer-only reservations stay off by default and an explicit opening experiment is bounded',()=>{
   assert.equal(readStreamingConfig().firstCopy.enabled,false);
   const config=JSON.parse(readFileSync('streaming-config.json','utf8'));
-  assert.equal(readStreamingConfig(config).firstCopy.mixedOpeningMs,1500);
+  assert.equal(readStreamingConfig().firstCopy.mixedOpeningMs,0);
+  assert.equal(readStreamingConfig(config).firstCopy.mixedOpeningMs,0);
+  assert.equal(readStreamingConfig({...config,firstCopy:{...config.firstCopy,mixedOpeningMs:1500}}).firstCopy.mixedOpeningMs,1500);
   for(const invalid of [-1,2001,0.5,'1500'])assert.throws(()=>readStreamingConfig({...config,firstCopy:{...config.firstCopy,mixedOpeningMs:invalid}}),/mixedOpeningMs/);
   delete config.firstCopy.mixedOpeningMs;
   assert.equal(readStreamingConfig(config).firstCopy.mixedOpeningMs,0);
