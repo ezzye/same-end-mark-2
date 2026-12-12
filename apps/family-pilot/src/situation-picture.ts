@@ -3,9 +3,12 @@ import {createUploadPressure} from './upload-pressure';
 const STOPPED_MS = 6000;
 const INTERRUPTED_DEMAND_MS = 2 * STOPPED_MS;
 const BUSY_BEFORE_STOP = 0.65;
+const RECOVERY_WINDOW_MS = 30_000;
+const RECOVERY_HISTORY_MS = 36_000;
 type Original = {madeAt:number; durationMs:number; sent:boolean};
-type Receipt = {at:number; ageMs:number; durationMs:number; elapsedMs:number};
+type Receipt = {sequence:number; at:number; ageMs:number; durationMs:number; elapsedMs:number};
 type Demand = {current:()=>boolean; until:number};
+const timely = (r:Receipt)=>r.ageMs<=1.5*r.durationMs && r.elapsedMs<=0.6*r.durationMs;
 
 /** Control the live picture from local sending pressure. Playback reserve and clip recording are independent. */
 export function createSituationPicture(top:number, now:()=>number, soundBitsPerSecond:number) {
@@ -18,7 +21,33 @@ export function createSituationPicture(top:number, now:()=>number, soundBitsPerS
   let lastProgress = -Infinity, wasPressed = false;
   let retryRaiseMs = 30_000, lastRaise = -Infinity;
   let openingSince:number|undefined;
+  let floorRecovery:Receipt[]|undefined;
   const rateCost = (i:number)=>(levels[i]+soundBitsPerSecond)*1.15;
+
+  function recoveredThroughReordering(receipt:Receipt, seen:ReturnType<typeof pressure.snapshot>):boolean {
+    if (!floorRecovery) return false;
+    const at=receipt.at;
+    const window=floorRecovery.filter(copy=>at-copy.at<=RECOVERY_HISTORY_MS);
+    // Keep a timely start after old receipts age out of this bounded window.
+    if (window.length && !timely(window[0])) window.shift();
+    const tail=window.at(-1);
+    const last=tail && !timely(tail)?window.at(-2):tail;
+    const headroom=seen.bitsPerSecond!==null && !seen.pressed &&
+      rateCost(level-1)<=0.90*seen.bitsPerSecond && seen.busyShare*rateCost(level-1)/rateCost(level)<0.65;
+    if (!timely(receipt)) {
+      // A slightly late copy that followed its already delivered successor is weak
+      // evidence of congestion. Give it no credit and retain only one such miss.
+      const overtaken=last?.sequence===receipt.sequence+1 && receipt.ageMs<=1.625*receipt.durationMs &&
+        receipt.elapsedMs<=0.6*receipt.durationMs;
+      floorRecovery=headroom && overtaken && window.every(timely)?[...window,receipt]:[];
+      return false;
+    }
+    floorRecovery=window;
+    if (last && receipt.sequence<=last.sequence) return false;
+    window.push(receipt);
+    return headroom && window.some(copy=>!timely(copy)) && window.filter(timely).length>=8 &&
+      at-window[0].at>=RECOVERY_WINDOW_MS;
+  }
 
   // Opening only, on a just-completed upload: require delayed first copies and four completed
   // transfers showing constrained capacity. A duplicate demonstrates uplink occupancy only.
@@ -87,6 +116,7 @@ export function createSituationPicture(top:number, now:()=>number, soundBitsPerS
   function clearEvidence() {
     pressure.reset();
     recent = [];
+    floorRecovery=undefined;
     lastTransfer = -Infinity;
     lastProgress = -Infinity;
     wasPressed = false;
@@ -106,6 +136,7 @@ export function createSituationPicture(top:number, now:()=>number, soundBitsPerS
     if (Number.isFinite(lastTransfer) && gap>8000) {
       // The returning transfer may have waited through the outage. Its duration cannot price the restored path.
       clearEvidence();
+      if (level>0 && level===levels.length-1) floorRecovery=[];
       lastTransfer=lastProgress=at;
       item.sent=true;
       return;
@@ -117,7 +148,7 @@ export function createSituationPicture(top:number, now:()=>number, soundBitsPerS
     // Duplicate copies consumed real uplink, but cannot stand in for further programme delivery.
     if (item.sent) {openingPressure(at);return;}
     item.sent=true;
-    const receipt={at,ageMs:Math.max(0,at-item.madeAt),durationMs:item.durationMs,elapsedMs};
+    const receipt={sequence,at,ageMs:Math.max(0,at-item.madeAt),durationMs:item.durationMs,elapsedMs};
     recent=recent.filter(x=>at-x.at<=60_000);
     recent.push(receipt);
     if(openingPressure(at))return;
@@ -125,6 +156,7 @@ export function createSituationPicture(top:number, now:()=>number, soundBitsPerS
     const late=(r:Receipt)=>r.ageMs>=3*r.durationMs;
     if (previous && late(previous) && late(receipt) && seen.pressed && seen.bitsPerSecond!==null &&
         rateCost(level)>0.90*seen.bitsPerSecond && at-lastChange>=6000) {
+      if (floorRecovery) floorRecovery=[];
       const budget=0.90*seen.bitsPerSecond;
       const fits=levels.findIndex((_,i)=>i>level && rateCost(i)<=budget);
       const next=fits>=0?fits:levels.length-1;
@@ -135,15 +167,16 @@ export function createSituationPicture(top:number, now:()=>number, soundBitsPerS
       return;
     }
     if (!level) return;
-    const timely=(r:Receipt)=>r.ageMs<=1.5*r.durationMs && r.elapsedMs<=0.6*r.durationMs;
+    const reorderedRecovery=recoveredThroughReordering(receipt,seen);
     if (!timely(receipt)) {recent=[receipt]; return;}
     const timelyWindow=recent.filter(x=>timely(x));
     // Begin the continuous window after the last late receipt, even if old backlog is draining quickly.
     const lastLate=recent.filter(x=>!timely(x)).at(-1)?.at ?? -Infinity;
     const calm=timelyWindow.filter(x=>x.at>lastLate);
-    if (calm.length>=8 && at-calm[0].at>=30_000 && at-lastChange>=retryRaiseMs &&
+    if ((reorderedRecovery || (calm.length>=8 && at-calm[0].at>=RECOVERY_WINDOW_MS)) && at-lastChange>=retryRaiseMs &&
         seen.uploads>=4 && seen.busyShare*rateCost(level-1)/rateCost(level)<0.75) {
-      level--; lastChange=at; lastRaise=at; recent=[]; reason='sustained timely copies with sending headroom';
+      level--; lastChange=at; lastRaise=at; recent=[]; floorRecovery=undefined;
+      reason='sustained timely copies with sending headroom';
     }
   }
   function audienceChanged(){openingSince=undefined;originals.clear();demands.clear();clearEvidence();}

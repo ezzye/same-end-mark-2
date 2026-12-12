@@ -6,6 +6,7 @@ import {WIKIMEDIA_PICTURE_CSP} from './background-card.mjs';
 import {createAiProviderRouter,openaiGrantFromEnv} from './infra/ai-provider-router.mjs';
 import {makeStateStore} from './infra/state-store.mjs';
 import {makeProgrammeListingHandler} from './infra/programme-listing.mjs';
+import {makeWebSourceHandler,publicWebSource,webSourceOrigins,webSourceSettings,WEB_SOURCE_PATH,WEB_SOURCE_REQUEST_BYTES} from './infra/web-source.mjs';
 import {createMediaLadderService} from './infra/media-ladder-service.mjs';
 import {DAY_ROOM_HOURS, LEGACY_ROOM_LIFETIME_MS, ROOM_LIFETIME_MS} from './room-lifetime.mjs';
 import {holderInventoryValid,holderLookupValid,replaceHolderInventory,holderLookupAllowed,findHolders} from './infra/holder-directory.mjs';
@@ -108,8 +109,11 @@ export function createControlServer(options={}){
  let pendingSockets=0; const pendingByIp=new Map();
  const iceServers=options.iceServers??JSON.parse(process.env.PILOT_ICE_SERVERS||'[{"urls":"stun:stun.l.google.com:19302"}]');
  const allowedOrigins=new Set(options.allowedOrigins??(process.env.PILOT_ALLOWED_ORIGINS||'').split(',').filter(Boolean));
+ // Off unless the settings are given: a store behind a CDN that helps a room carry its stream (infra/web-source.mjs).
+ const webSource = options.webSource === undefined ? webSourceSettings(options.env ?? process.env) : options.webSource;
  const security={ 'X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','Cache-Control':'no-store','Permissions-Policy':'camera=(self), microphone=(self), display-capture=(self)','Content-Security-Policy':`default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; media-src 'self' blob:; connect-src 'self' ws: wss: ${WIKIMEDIA_PICTURE_CSP}; img-src 'self' data: blob: ${WIKIMEDIA_PICTURE_CSP}; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`};
  if(mediaLadder)security['Content-Security-Policy']=security['Content-Security-Policy'].replace("connect-src 'self' ws: wss:","connect-src 'self' ws: wss: "+mediaLadder.config.storageOrigin);
+ if(webSource)security['Content-Security-Policy']=security['Content-Security-Policy'].replace("connect-src 'self' ws: wss:","connect-src 'self' ws: wss: "+webSourceOrigins(webSource));
  const isLoopback=req=>['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress);
  const allowed=(req)=>{const address=server.address();if(!address||typeof address==='string')return false;const port=address.port;const host=req.headers.host;if(typeof host!=='string')return false;const validHosts=new Set([`127.0.0.1:${port}`,`localhost:${port}`,`[::1]:${port}`]);for(const origin of allowedOrigins){try{validHosts.add(new URL(origin).host)}catch{}}if(!validHosts.has(host))return false;const origin=req.headers.origin;if(!origin)return true;return allowedOrigins.has(origin)||((host===`127.0.0.1:${port}`||host===`localhost:${port}`||host===`[::1]:${port}`)&&origin===`http://${host}`);};
  const expireRooms=()=>{
@@ -163,6 +167,11 @@ export function createControlServer(options={}){
   const room = rooms.get(id);
   return !!room && equal(token, room.hostHash);
  }, options.programmeLookup);
+ const webSourceSign = makeWebSourceHandler((id, token) => {
+  expireRooms();
+  const room = rooms.get(id);
+  return !!room && equal(token, room.hostHash);
+ }, webSource);
  // Test and operator coordinators keep cover bytes for the running process.
  // The authenticated local room snapshot remains a metadata record.
  const pageSecret=createSecret||encode(32);
@@ -294,22 +303,22 @@ export function createControlServer(options={}){
     res.writeHead(200,{...security,'Content-Type':'image/jpeg','Content-Length':bytes.length});res.end(bytes);return;
    }
    const includeAway=req.method==='GET'&&req.url==='/api/directory?includeAway=1';
-   if((req.url===PAGE_ENDPOINT&&req.method==='POST')||includeAway||(req.url==='/api/directory'&&['GET','POST'].includes(req.method))||((req.url==='/api/programme-listing'||coverRoute)&&req.method==='POST')){
+   if((req.url===PAGE_ENDPOINT&&req.method==='POST')||includeAway||(req.url==='/api/directory'&&['GET','POST'].includes(req.method))||((req.url==='/api/programme-listing'||req.url===WEB_SOURCE_PATH||coverRoute)&&req.method==='POST')){
     let body={};
     if(req.method==='POST'){
-     const limit=coverRoute?DIRECTORY_COVER_REQUEST_BYTES:2048;
+     const limit=coverRoute?DIRECTORY_COVER_REQUEST_BYTES:req.url===WEB_SOURCE_PATH?WEB_SOURCE_REQUEST_BYTES:2048;
      let size=0;const chunks=[];
      for await(const chunk of req){size+=chunk.length;if(size>limit)return reply(res,413,{error:'Request too large'});chunks.push(chunk)}
      try{body=JSON.parse(Buffer.concat(chunks).toString())}catch{return reply(res,400,{error:'Invalid request'})}
     }
-    if(body.action==='followed')await restoredFollowers;
-    const result=req.url===PAGE_ENDPOINT?await pages(body,{canRegister:(testMode&&isLoopback(req))||!!(createHashValue&&equal(req.headers['x-create-key'],createHashValue))}):req.url==='/api/programme-listing'?await programmeListing(body):await directory(coverRoute?'COVER-POST':req.method,body,includeAway);
+    if(body?.action==='followed')await restoredFollowers;
+    const result=req.url===PAGE_ENDPOINT?await pages(body,{canRegister:(testMode&&isLoopback(req))||!!(createHashValue&&equal(req.headers['x-create-key'],createHashValue))}):req.url==='/api/programme-listing'?await programmeListing(body):req.url===WEB_SOURCE_PATH?await webSourceSign(body):await directory(coverRoute?'COVER-POST':req.method,body,includeAway);
     return reply(res,result.status,result.data);
    }
    if(req.method==='GET'&&req.url==='/health')return reply(res,200,{ok:true,mediaServer:false});
  // Older cached pages require these historical wire values to recognise the coordinator.
    // Older cached clients require maxPeers in config before connecting.
-   if(req.method==='GET'&&req.url==='/api/config'){const built=await renditionAssets;return reply(res,200,{testMode,screenVisionAvailable:false,...(safety?{report:1}:{}),...(safety?.hasOwner?{ownerPage:1}:{}),...(siteContact(options.contact)?{contact:options.contact}:{}),...(siteCompany(options.company)?{company:siteCompany(options.company)}:{}),...(pushRelay?{pushKey:pushRelay.publicKey}:{}),deliveryPolicy,audioDeliveryPolicy,...(mediaLadder?{mediaLadder:mediaLadder.config}:{}),...(holderLookup?{holderLookup:1}:{}),...(built?{renditionWorker:built.asset}:{}),signalPath:'/signal',viewerResume:true,persistentPages:1,roomSharing:1,roomAwayListing:1,directoryCover:1,memberHistory:1,roomChatVersion:1,chatRoomProfile:CHAT_ROOM_PROFILE,roomLifetimeHours:DAY_ROOM_HOURS,maxPeers:maxPeers??8,roomUndertakings:1,approvalEntry:1,membershipPages:1,...(options.commentaryGenerate?{commentary:{available:true,url:`http://${req.headers.host}/api/commentary`,requestPolicy:'unmetered',intervalMs:30000,maxRequests:240,...(options.commentaryEditor===true?{editor:1,richerFeed:1,reports:1,summaries:1}:{})}}:{})});}
+   if(req.method==='GET'&&req.url==='/api/config'){const built=await renditionAssets;return reply(res,200,{testMode,screenVisionAvailable:false,...(safety?{report:1}:{}),...(safety?.hasOwner?{ownerPage:1}:{}),...(siteContact(options.contact)?{contact:options.contact}:{}),...(siteCompany(options.company)?{company:siteCompany(options.company)}:{}),...(pushRelay?{pushKey:pushRelay.publicKey}:{}),deliveryPolicy,audioDeliveryPolicy,...(mediaLadder?{mediaLadder:mediaLadder.config}:{}),...publicWebSource(webSource),...(holderLookup?{holderLookup:1}:{}),...(built?{renditionWorker:built.asset}:{}),signalPath:'/signal',viewerResume:true,persistentPages:1,roomSharing:1,roomAwayListing:1,directoryCover:1,memberHistory:1,roomChatVersion:1,chatRoomProfile:CHAT_ROOM_PROFILE,roomLifetimeHours:DAY_ROOM_HOURS,maxPeers:maxPeers??8,roomUndertakings:1,approvalEntry:1,membershipPages:1,...(options.commentaryGenerate?{commentary:{available:true,url:`http://${req.headers.host}/api/commentary`,requestPolicy:'unmetered',intervalMs:30000,maxRequests:240,...(options.commentaryEditor===true?{editor:1,richerFeed:1,reports:1,summaries:1}:{})}}:{})});}
    if(req.method==='POST'&&req.url==='/api/commentary'&&options.commentaryGenerate){
     const chunks=[];let size=0;for await(const chunk of req){size+=chunk.length;if(size>48000)return reply(res,413,{code:'COMMENTARY_SIZE'});chunks.push(chunk)}
     const body=Buffer.concat(chunks).toString('utf8');
