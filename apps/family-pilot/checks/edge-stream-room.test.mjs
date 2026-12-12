@@ -15,6 +15,8 @@ async function fixture({firstCopy}={}){
  // Explicit scenario timestamps and real elapsed time share the same origin.
  const startedAt=performance.now();
  const now=()=>performance.now()-startedAt;
+ // Pass the previous sole-host hint in regression fixtures to reproduce the
+ // old scheduling bug even if that override is accidentally restored.
  function node(id,{host=false,forward=true,firstCopy=config.firstCopy.enabled,setPictureBits,webSource,forwards,onlyOriginalSupplier,pictureFactory}={}){
   const cache=new Map(),items=[],state={forward,closed:0,withdrawals:[],revoked:[],heads:[],urgent:[]};let room;
   const engine={
@@ -118,7 +120,7 @@ async function gapFixture(f,mediaSize,initialSequence=1,viewerOptions){
 
 // With salt 14, #13 has an immediate ordinary turn while #11 and #12 wait >2 s.
 // The held Mac run verified #13 before #11/#12 and waited at a full, slow opening.
-for(const flowing of [false,true])test(`slow host-only opening after a refused helper fetches the missing prefix with a ${flowing?'flowing':'queued'} later transfer`,async t=>{
+for(const flowing of [false,true])test(`slow host-only opening after a refused helper preserves the peer turn with a ${flowing?'flowing':'queued'} later transfer`,async t=>{
  t.mock.method(Math,'random',()=>14/0x100000000);
  const f=await fixture({firstCopy:false}),later=Promise.withResolvers(),appendEleven=Promise.withResolvers();
  try{
@@ -164,18 +166,21 @@ for(const flowing of [false,true])test(`slow host-only opening after a refused h
   viewer.state.readiness='ready';assert.equal(cursor(),null);viewer.state.readiness='slow';
   viewer.state.forward=true;assert.equal(cursor(),null);viewer.state.forward=false;
   viewer.state.startupReason='ordinary';assert.equal(cursor(),null);viewer.state.startupReason=null;
-  assert.equal(cursor(),'prompt','only the missing contiguous fragment at this slow opening takes the host turn');
+  assert.equal(cursor(),null,'failed discovery must not promote the sole host over the ordinary peer turn');
   viewer.room.tick();await new Promise(resolve=>setImmediate(resolve));
-  if(flowing){assert.equal(reads[0].signal.aborted,false);later.resolve();}
-  await until(()=>reads.some(r=>r.seq===12),400);
-  assert.deepEqual(reads.slice(0,3).map(r=>r.seq),[13,11,12],
-   'while verified #11 waits for MSE append, #12 must get the next free host slot before later lookahead');
-  assert.equal(reads[0].signal.aborted,!flowing);
-  appendEleven.resolve();await until(()=>viewer.items.includes(12));
+  assert.equal(reads[0].signal.aborted,false,'refusal must not displace an existing peer attempt');
+  assert.deepEqual(reads.map(r=>r.seq),[13]);
+  assert.equal(viewer.room.snapshot().receiveProgress.openingPromotions,0);
+  viewer.state.now+=3100;later.resolve();viewer.room.tick();
+  await until(()=>{viewer.room.tick();return [11,12,14].every(seq=>reads.some(r=>r.seq===seq));},3500);
+  assert.equal(viewer.items.includes(13),false);
+  appendEleven.resolve();await until(()=>viewer.items.includes(14));
+  assert.deepEqual(viewer.items.slice(-4),[11,12,13,14]);
+  assert.equal(reads.filter(r=>r.seq===13).length,1);
  }finally{later.resolve();appendEleven.resolve();f.close();}
 });
 
-for(const helper of ['off','healthy','awaiting first read']){
+for(const helper of ['off','healthy','awaiting first read','refused']){
  test(`a slow host-only opening retains ordinary peer scheduling with helper ${helper}`,async t=>{
   t.mock.method(Math,'random',()=>14/0x100000000);
   const f=await fixture({firstCopy:false});
@@ -188,6 +193,7 @@ for(const helper of ['off','healthy','awaiting first read']){
     webSource:helper==='off'?undefined:{lifetimeSeconds:180,fetch:{async get(d){
      assert.equal(d.kind,'init');probes++;
      if(helper==='awaiting first read')await probe.promise;
+     if(helper==='refused')throw new TypeError('connection refused');
      return f.nodes.get('host').engine.readCached(d);
     },stats:()=>({})}},
    });
@@ -357,30 +363,25 @@ for(const [scenario,helper] of openingHostCases){
       offer(11);await until(()=>attempts.length===1);
       assert.equal(attempts[0].sequence,11,'another fragment can travel while the host has not offered the cursor');
       offer(10);
-      if(scenario==='queued successor'){
-        await until(()=>{viewer.room.tick();return viewer.items.includes(10);});
-        assert.ok(attempts[0].signal.aborted,'the sole host can dequeue an unstarted successor');
-      }else{
-        await new Promise(resolve=>setImmediate(resolve));viewer.room.tick();
-        assert.ok(!attempts[0].signal.aborted,'verified data already flowing from the host is retained');
-        assert.equal(attempts.length,1);
-      }
+      await new Promise(resolve=>setImmediate(resolve));viewer.room.tick();
+      assert.equal(attempts[0].signal.aborted,false,'the original peer keeps its turn even before payload arrives');
+      assert.equal(attempts.length,1);
       at(22000);release.resolve();
     }else{
       offer(10);if(scenario!=='live edge')offer(11);
       if(scenario==='live edge'){
         await until(()=>viewer.room.snapshot().receiveProgress.nextHolders===1);
-        assert.equal(viewer.room.snapshot().receiveProgress.openingCursor,helper==='off'?null:'prompt',
-          'only a configured, unavailable helper changes the released priority at the live head');
+        assert.equal(viewer.room.snapshot().receiveProgress.openingCursor,null,
+          'a refused helper keeps the ordinary peer priority at the live head');
         release.resolve();
       }
       await until(()=>{viewer.room.tick();return attempts.length>0;},3500);
-      const successorFirst=scenario==='unknown suppliers'||scenario==='working helper'||(scenario==='both offers'&&helper==='off');
-      assert.equal(attempts[0].sequence,successorFirst?11:10,'the real source selection must use the appropriate turn');
+      assert.equal(attempts[0].sequence,scenario==='live edge'?10:11,'the ordinary peer stagger determines the first free turn');
       at(22000);offer(10);
       if(scenario!=='live edge')offer(11);
     }
     await until(()=>{viewer.room.tick();return viewer.items.includes(scenario==='live edge'?10:11);});
+    assert.deepEqual(viewer.items.slice(9),scenario==='live edge'?[9,10]:[9,10,11]);
     assert.equal(attempts.filter(a=>a.sequence===10).length,1);
     assert.ok(attempts.every(a=>a.peer===(relay&&a.sequence===11?'relay':'host')));
   }finally{opening.resolve();release.resolve();f.close();}
@@ -581,7 +582,7 @@ for(const configured of [false,true]){
    return {openings,pictureFactory:sink=>{
     const calls=[];openings.push(calls);
     return {...sink,
-     setWebSourceConfigured(value){calls.push(['helper',value]);},
+     setWebSourceConfigured(value,ready){calls.push(['helper',value,ready]);},
      setStreamAvailable(value){calls.push(['available',value]);sink.setStreamAvailable(value);},
      append(d,...rest){calls.push(['append',d.sequence]);return sink.append(d,...rest);},
     };
@@ -602,7 +603,7 @@ for(const configured of [false,true]){
    for(const {openings} of [preview,playback]){
     assert.equal(openings.length,2);
     for(const calls of openings){
-     assert.deepEqual(calls.slice(0,2),[['helper',configured],['available',true]]);
+     assert.deepEqual(calls.slice(0,2),[['helper',configured,configured&&openings===preview.openings],['available',true]]);
      assert.deepEqual(calls.filter(([event])=>event==='append'),[['append',0],['append',1]]);
     }
    }
@@ -2102,6 +2103,36 @@ test('a refusing pull zone consumes only the init upload and peers keep serving 
   } finally { openPeer.resolve(); f.close(); }
 });
 
+test('a failed init stays peer-only through backoff and only a verified retry enables helper timing',async()=>{
+  const f=await fixture({firstCopy:false}),release=Promise.withResolvers(),states=[],probes=[];
+  try{
+    const source=f.node('host',{host:true});
+    const viewer=f.node('viewer',{forward:false,
+      pictureFactory:sink=>({...sink,setWebSourceConfigured(configured,ready){states.push([configured,ready]);}}),
+      webSource:{lifetimeSeconds:180,fetch:{async get(d){
+        assert.equal(d.kind,'init');probes.push(viewer.state.now);
+        if(probes.length<3)throw new TypeError('connection refused');
+        return source.engine.readCached(d);
+      },stats:()=>({})}}});
+    const read=viewer.engine.fetch;
+    viewer.engine.fetch=async(d,...args)=>{if(d.sequence===1)await release.promise;return read(d,...args);};
+    source.state.now=viewer.state.now=0;f.connect('host','viewer');
+    await source.room.publish(input('init',0));await source.room.publish(input('media',1));
+    await until(()=>{viewer.room.tick();return probes.length===1&&viewer.items.includes(0);});
+    const tick=async t=>{viewer.state.now=t;viewer.room.tick();await new Promise(resolve=>setImmediate(resolve));};
+    await tick(1999);assert.deepEqual(probes,[0]);
+    await tick(2000);await tick(5999);
+    assert.deepEqual(probes,[0,2000]);
+    assert.deepEqual(states,[[true,false]]);
+    assert.ok(!f.heads.some(m=>m.head.capability==='edge-stream/web-join'));
+    await tick(6000);assert.deepEqual(probes,[0,2000,6000]);
+    assert.deepEqual(states,[[true,false],[true,true]]);
+    assert.ok(f.heads.some(m=>m.head.capability==='edge-stream/web-join'&&m.head.ready));
+    release.resolve();await until(()=>viewer.items.includes(1));
+    assert.deepEqual(viewer.items,[0,1]);
+  }finally{release.resolve();f.close();}
+});
+
 test('a reordered shared READY waits for the matching signed head and an old higher hint cannot hide it',async()=>{
   const f=await fixture({firstCopy:false}),store=demandStore(),first=Promise.withResolvers();
   const target=input('media',2),reads=[];
@@ -2354,7 +2385,8 @@ test('a working init cannot re-enrol viewers during a programme outage, and an a
         try{const bytes=await reader.get(d,...args);read.ok=true;return bytes;}
         catch(error){read.ok=false;throw error;}
       }};
-      const v=f.node(id,{forward:false,webSource:{lifetimeSeconds,fetch}}),fromPeer=v.engine.fetch;
+      const v=f.node(id,{forward:false,webSource:{lifetimeSeconds,fetch},
+        pictureFactory:sink=>({...sink,setWebSourceConfigured(configured,ready){v.state.webReady=configured&&ready;}})}),fromPeer=v.engine.fetch;
       v.engine.fetch=async(d,...args)=>{if(holds.has(d.sequence))await holds.get(d.sequence).promise;return fromPeer(d,...args);};
       viewers.push(v);f.connect('host',id);
     }
@@ -2369,6 +2401,7 @@ test('a working init cannot re-enrol viewers during a programme outage, and an a
     const earlier=Promise.withResolvers();holds.set(3,earlier);refusing=true;
     at(2200);await source.room.publish(media(3));at(2300);await source.room.publish(media(4));
     await wait(()=>members(false).length===viewers.length);
+    assert.ok(viewers.every(v=>v.state.webReady===false),'a failed programme read restores peer timing');
     assert.equal(reads.filter(r=>r.seq===4&&r.ok===false).length,viewers.length);
     earlier.resolve();await wait(()=>viewers.every(v=>v.items.includes(4)));
     const joinsAtFailure=members(true).length,paid=store.puts.slice();
@@ -2390,6 +2423,7 @@ test('a working init cannot re-enrol viewers during a programme outage, and an a
     const recovering=Promise.withResolvers();holds.set(15,recovering);
     at(93000);await source.room.publish(media(15));
     await wait(()=>reads.filter(r=>r.seq===4&&r.at===93000&&r.ok).length===viewers.length&&members(true).length>=joinsAtFailure+viewers.length);
+    assert.ok(viewers.every(v=>v.state.webReady===true),'verified programme bytes restore helper timing');
     assert.deepEqual(store.puts,paid,'proof of recovery consumed only already-paid bytes');
     await source.room.publish(media(16));
     await wait(()=>reads.filter(r=>r.seq===16&&r.ok).length===viewers.length);

@@ -45,7 +45,7 @@ export function createStreamViewer(o:{element:HTMLVideoElement;config:StreamingC
  const opening=createOpeningReserve(o.config.fragmentSeconds);
  const fragmentMs=o.config.fragmentSeconds*1000;
  let firstOpeningMedia:{at:number;sequence:number;position:number}|undefined;
- let openingSpan:OpeningSignedSpan|undefined,webSourceConfigured=false;
+ let openingSpan:OpeningSignedSpan|undefined,webSourceConfigured=false,webSourceReady=false;
  let sourceCrossings=0,lastOpeningReceipt=-Infinity,openingAvailableAt:number|undefined;
  let openingWait:{at:number;until:number}|undefined;
  let openingTimer:ReturnType<typeof setTimeout>|undefined,startupReserveWaitMs:number|null=null;
@@ -140,7 +140,7 @@ export function createStreamViewer(o:{element:HTMLVideoElement;config:StreamingC
   // fragment duration in MSE, even when every expected fragment is present.
   const timingAllowance=Math.min(0.05,target*0.01);
   const usual=seconds+timingAllowance;
-  if(usual>=target||!openingSpan||!observingOpening()||waitingForPicture||
+  if(usual>=target||!webSourceReady||!openingSpan||!observingOpening()||waitingForPicture||
      (openingSpan.endMs-openingSpan.startMs)/1000+timingAllowance<target)return usual;
   // A muxed opening can begin at the later track's first sample. The player has already moved to that
   // sample. Account for its measured offset only at the original playhead of one continuous native range.
@@ -193,7 +193,7 @@ export function createStreamViewer(o:{element:HTMLVideoElement;config:StreamingC
  }
  const openingReserveTarget=startupBuffer+o.config.fragmentSeconds;
  // The peer-only player allows a fixed 50 ms at these two reserve boundaries.
- const meetsOpeningReserve=(seconds:number,target:number)=>webSourceConfigured
+ const meetsOpeningReserve=(seconds:number,target:number)=>webSourceReady
   ? secondsForTarget(seconds,target)>=target : seconds+0.05>=target;
  const hasExtraReserve=(seconds:number)=>meetsOpeningReserve(seconds,openingReserveTarget);
  function waitingForOpeningReserve(seconds=buffered()){
@@ -419,7 +419,14 @@ export function createStreamViewer(o:{element:HTMLVideoElement;config:StreamingC
    if(transfer)meter.add(transfer.beganMs,transfer.endedMs,bytes.length);
    render();void maybePlay();
   },
-  setWebSourceConfigured(enabled:boolean){webSourceConfigured=enabled;if(!enabled)openingSpan=undefined;},
+  setWebSourceConfigured(configured:boolean,ready:boolean){
+   // Keep recording the contiguous prefix during discovery so recovery can
+   // use it. Until a read succeeds the normal peer reserve applies.
+   const wasReady=webSourceReady;
+   webSourceConfigured=configured;webSourceReady=configured&&ready;
+   if(!configured)openingSpan=undefined;
+   if(!wasReady&&webSourceReady&&available&&!startupReason&&openingSpan)void maybePlay();
+  },
   setStreamAvailable(value:boolean){if(value&&!available)openingAvailableAt=now();available=value;render();void maybePlay()},
   setNetworkPaused(value:boolean){if(networkPaused===value)return;networkPaused=value;if(value){clearFastRefill();steadySince=undefined;playout.pause()}render();if(!value)void maybePlay()},
   setSuppliers(value:number){suppliers=Math.max(0,Math.floor(value));render()},

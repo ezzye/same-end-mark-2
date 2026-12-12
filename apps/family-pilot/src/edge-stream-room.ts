@@ -13,16 +13,15 @@ import {createLiveFragmentResume} from './live-fragment-resume';
 import {createDeliveryMeter} from './stream-readiness';
 import {createStreamNetworkPolicy} from './stream-network-policy';
 import type {DeviceClass, StreamingConfig} from './streaming-config';
-import type {StreamViewerSnapshot} from './stream-viewer';
 
 export type PictureSink = {
   append(d:ObjectDescriptor, bytes:Uint8Array, timing?:{beganMs:number;endedMs:number;remote?:boolean;fromSource?:boolean}):Promise<void>;
   observeRefillProgress?(d:ObjectDescriptor, progress:PictureRefillProgress):void;
-  setWebSourceConfigured?(enabled:boolean):void;
+  setWebSourceConfigured?(configured:boolean,ready:boolean):void;
   setStreamAvailable(value:boolean):void;
   setSuppliers(n:number):void;
   setCaughtUp(value:boolean):void;
-  snapshot():{bufferedSeconds:number;bufferTargetSeconds?:number;pausedByUser:boolean;state?:string;qualityAdvice?:'hold'|'lower-quality';stalled?:boolean;playing?:boolean;presentedFrames?:number;presentedPlayback?:boolean;hasPlaybackReserve?:boolean;away?:boolean;breakMode?:string;breakSoundChosen?:boolean;startupReason?:'ordinary'|'reserve'|null;openingSignedSpan?:StreamViewerSnapshot['openingSignedSpan']};
+  snapshot():{bufferedSeconds:number;bufferTargetSeconds?:number;pausedByUser:boolean;state?:string;qualityAdvice?:'hold'|'lower-quality';stalled?:boolean;playing?:boolean;presentedFrames?:number;presentedPlayback?:boolean;hasPlaybackReserve?:boolean;away?:boolean;breakMode?:string;breakSoundChosen?:boolean;startupReason?:'ordinary'|'reserve'|null};
   restoreBreak?(mode:'sound'|'words',chosen:boolean):void;
   setNetworkPaused?(paused:boolean):void;
   setWaitingForPicture?(reason:'gap'|'refilling'|null):void;
@@ -36,8 +35,6 @@ type Options = {
   forward():boolean; openPicture():PictureSink; now?:()=>number;
   /** Whether a neighbour has chosen to pass the stream on. Everyone, unless told. */
   forwards?(id:string):boolean;
-  /** A current complete room roster confirms that nobody else can pass on the host's stream. */
-  onlyOriginalSupplier?(host:string):boolean;
   /** Room membership survives an interrupted live link. */
   hasAudience?():boolean;
   hasMember?(id:string):boolean;
@@ -200,13 +197,19 @@ export function createEdgeStreamRoom(o:Options){
     if(!active&&webRegistered){hello(false);leaveWebGroup();}
   }
   function webMissing(){
+    const wasReady=webReady;
     if(webRegistered)hello(false);
     leaveWebGroup();revokeWebGrants(()=>true);cancelWebRequest();webReady=false;
     const delay=failedWebMedia?webMediaCheckEvery:webCheckEvery;
     webCheckAt=clock()+delay;
     if(failedWebMedia)webMediaCheckEvery=Math.min(WEB_CHECK_MAX_MS,delay*2);
     else webCheckEvery=Math.min(WEB_CHECK_MAX_MS,delay*2);
-    swarm.wake();
+    // An unsuccessful discovery probe has no supplier to withdraw. Leave peer
+    // turns and timers alone. Losing a working source must release its slots.
+    if(wasReady){
+      sink?.setWebSourceConfigured?.(true,false);
+      swarm.wake();
+    }
   }
   function checkWebSource(){
     const web=o.webSource?.fetch,initial=init;
@@ -229,7 +232,8 @@ export function createEdgeStreamRoom(o:Options){
       if(part===initial&&!initAppended)probedInit={d:initial,bytes};
       if(checkMedia)webMediaCheckEvery=WEB_MEDIA_CHECK_MS;
       failedWebMedia=undefined;
-      webReady=true;updateWebParticipation();requestHelper();swarm.wake();}},
+      webReady=true;sink?.setWebSourceConfigured?.(true,true);
+      updateWebParticipation();requestHelper();swarm.wake();}},
       ()=>{if(webChecking===checking)webMissing();}).finally(()=>{if(webChecking===checking)webChecking=undefined;});
   }
   /** A sharer does not know in its first seconds whether it is short of upload. */
@@ -467,7 +471,9 @@ export function createEdgeStreamRoom(o:Options){
   // A replacement sink inherits the same room policy before receiving its first fragment.
   function openPicture(){
     const player=o.openPicture();
-    player.setWebSourceConfigured?.(!!o.webSource);
+    // Host preview uses local fragments. Viewers need a verified read before
+    // applying helper timing, including when a sink is replaced during an outage.
+    player.setWebSourceConfigured?.(!!o.webSource,!!o.webSource&&(!!o.privateKey||webReady));
     return player;
   }
   function restartViewer(){
@@ -565,47 +571,9 @@ export function createEdgeStreamRoom(o:Options){
     }
     return false;
   }
-  function onlyHostOffers(sequence:number){
-    const offered=have.holders(sequence,links());
-    return offered.length===1&&o.isHost(offered[0])&&o.hasMember?.(offered[0])!==false&&
-      o.onlyOriginalSupplier?.(offered[0])===true;
-  }
-  // A peer-only room uses the released opening decision throughout its lifetime.
-  const openingCursor=o.webSource?.fetch?webOpeningCursor:peerOpeningCursor;
-  function webOpeningCursor(sequence:number){
-    if(!webReady&&canPromptSoleHost(sequence))return 'prompt' as const;
-    return peerOpeningCursor(sequence);
-  }
-  function canPromptSoleHost(sequence:number){
-    if(sequence<next||o.privateKey||everPresented||!sink||!fresh()||!initAppended||failedDecoder||replacement||
-       network.state()!=='normal'||ready.has(sequence)||o.forward())return false;
-    const latest=head?.objects.at(-1)?.sequence??0;
-    if(sequence>latest)return false;
-    const state=sink.snapshot();
-    if(state.startupReason||state.playing||state.presentedPlayback||state.stalled||state.pausedByUser||state.away||
-       state.breakSoundChosen||(state.breakMode&&state.breakMode!=='picture')||o.firstCopyVisible?.()===false)return false;
-    const target=config.delayLadderSeconds[device.startRung-1]*config.ready.bufferFraction;
-    const part=media.get(sequence);
-    if(state.bufferTargetSeconds!==target||!part||known.get(part.infoHash)!==part)return false;
-    const allowance=Math.min(0.05,target*0.01);
-    if(state.state==='slow'){
-      // After an observed helper failure, reserve the sole host for the first missing
-      // fragment. Verified fragments still awaiting MSE append already have their bytes.
-      if(webCheckAt===-Infinity||latest===sequence||state.bufferedSeconds+allowance<target)return false;
-      for(let seq=next;seq<sequence;seq++)if(!ready.has(seq))return false;
-      return onlyHostOffers(sequence);
-    }
-    // When the helper cannot yet supply the final piece needed for first play, the
-    // signed prefix and native buffer can identify it even at the live edge.
-    if(sequence!==next||state.state!=='filling')return false;
-    const remaining=target-state.bufferedSeconds,span=state.openingSignedSpan;
-    return remaining>0.05&&remaining<=target/2+0.05&&remaining<=part.durationMs/1000+2*allowance&&
-      !!span&&span.sequence===sequence-1&&Math.abs(span.endMs-part.mediaStartMs)<=1&&
-      (span.endMs-span.startMs)/1000<target&&(part.mediaStartMs+part.durationMs-span.startMs)/1000+allowance>=target&&
-      onlyHostOffers(sequence);
-  }
-  /** During a nearly complete opening, one connected relay can fill an advertised gap promptly. */
-  function peerOpeningCursor(sequence:number){
+  // Discovery, refusal and recovery never promote the host or displace a
+  // queued peer transfer. A verified helper copy competes via withWebSource.
+  function openingCursor(sequence:number){
     if(sequence!==next||o.privateKey||!sink||!fresh()||!initAppended||failedDecoder||everPresented||replacement||
        network.state()!=='normal'||ready.has(sequence)||
        (head?.objects.at(-1)?.sequence??0)<=sequence)return;

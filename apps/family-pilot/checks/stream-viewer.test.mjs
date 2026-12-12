@@ -505,7 +505,7 @@ function nativeOpeningFixture(start,rangesFor=sequence=>[[start,start+sequence*2
  const original={window:globalThis.window,create:URL.createObjectURL,revoke:URL.revokeObjectURL};
  globalThis.window={MediaSource:Source};URL.createObjectURL=()=> 'blob:opening';URL.revokeObjectURL=()=>{};
  const f=fixture({element,playoutFactory:undefined,now:()=>clock});
- if(webSourceConfigured)f.viewer.setWebSourceConfigured(true);
+ if(webSourceConfigured)f.viewer.setWebSourceConfigured(true,true);
  const descriptor={kind:'init',sequence:0,mediaStartMs:0,durationMs:0,track:'muxed',mime:'video/mp4; codecs="avc1.42E01E"',codecConfigId:'opening',lengthBytes:87500};
  async function append(sequence,at,timing){
   clock=at;const data=new Uint8Array(descriptor.lengthBytes);data[0]=sequence;
@@ -537,7 +537,7 @@ async function replayNativeOpening(f,{through=10,timing,before}={}){
 }
 
 for(const [name,samples,webSourceConfigured,firstPlayable] of [
- ['configured helper, refused reads',refusedOpening,true,10],
+ ['verified helper',refusedOpening,true,10],
  ['same capture without a helper',refusedOpening,false,11],
  ['ordinary peer control without a helper',controlOpening,false,10],
 ]){
@@ -561,6 +561,33 @@ for(const [name,samples,webSourceConfigured,firstPlayable] of [
   }finally{await f.close();}
  });
 }
+
+for(const recovered of [false,true]){
+ test('a configured but unavailable helper uses peer reserve until a verified read, recovered='+recovered,async()=>{
+  const lead=[...refusedOpening,21.924624];
+  const f=nativeOpeningFixture(0.04,seq=>[[0.04,0.04+lead[seq-1]]],true);
+  try{
+   f.viewer.setWebSourceConfigured(true,false);
+   await replayNativeOpening(f,{before:seq=>{if(recovered&&seq===10)f.viewer.setWebSourceConfigured(true,true);}});
+   assert.equal(f.plays(),recovered?1:0,'a failed helper cannot use the signed span to start early');
+   assert.equal(f.viewer.snapshot().openingSignedSpan.sequence,10,'track the signed prefix for possible recovery');
+   if(!recovered)await f.append(11,29000);
+   assert.equal(f.plays(),1);
+  }finally{await f.close();}
+ });
+}
+
+test('a verified helper returning after the last opening append rechecks the existing reserve',async()=>{
+ const f=nativeOpeningFixture(0.04,seq=>[[0.04,0.04+refusedOpening[seq-1]]],true);
+ try{
+  f.viewer.setWebSourceConfigured(true,false);
+  await replayNativeOpening(f);
+  assert.equal(f.plays(),0);
+  f.viewer.setWebSourceConfigured(true,true);
+  assert.equal(f.plays(),1,'no additional fragment or timer tick is needed after recovery');
+  assert.ok(Math.abs(f.viewer.snapshot().startupPlayableSeconds-refusedOpening[9])<1e-6);
+ }finally{await f.close();}
+});
 
 // Fragment boundaries from two H.264/44.1 kHz AAC fixtures emitted by Mediabunny 1.65.
 // The muxer's earliest timestamp starts at zero; the overlap of both tracks starts at the later sample.
