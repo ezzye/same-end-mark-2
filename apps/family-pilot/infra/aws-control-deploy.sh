@@ -10,7 +10,8 @@ fi
 work="$(mktemp -d "${TMPDIR:-/tmp}/semk2-package.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 npm run build >/dev/null
-./node_modules/.bin/esbuild infra/aws-control.mjs --bundle --platform=node --format=esm --target=node22 --external:@aws-sdk/client-dynamodb --external:@aws-sdk/client-apigatewaymanagementapi --banner:js="import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url);" --metafile="$work/control-meta.json" --outfile="$work/aws-control.mjs" >/dev/null
+./node_modules/.bin/esbuild infra/aws-control.mjs --bundle --platform=node --format=esm --target=node22 --external:@aws-sdk/client-dynamodb --external:@aws-sdk/client-apigatewaymanagementapi --external:@aws-sdk/client-secrets-manager --banner:js="import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url);" --metafile="$work/control-meta.json" --outfile="$work/aws-control.mjs" >/dev/null
+./node_modules/.bin/esbuild infra/web-source-aws.mjs --bundle --platform=node --format=esm --target=node22 --external:@aws-sdk/client-dynamodb --external:@aws-sdk/client-secrets-manager --banner:js="import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url);" --outfile="$work/web-source-aws.mjs" >/dev/null
 ./node_modules/.bin/esbuild infra/ai-commentary.mjs --bundle --platform=node --format=esm --target=node22 --external:@aws-sdk/* --banner:js="import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url);" --metafile="$work/commentary-meta.json" --outfile="$work/ai-commentary.mjs" >/dev/null
 cp index.html "$work/index.html"
 cp dist/app.js "$work/app.js"
@@ -58,12 +59,12 @@ for(const [file,entry] of [...Object.entries(meta.outputs),...Object.entries(con
  if(dependency.external && dependency.path==='@aws-sdk/client-sesv2')throw Error('SESv2 client resolved outside the control bundle');
 }
 JS
-(cd "$work" && zip -qr control.zip aws-control.mjs ai-commentary.mjs index.html app.js favicon.ico asr fonts photos rendition app.webmanifest icons notify)
+(cd "$work" && zip -qr control.zip aws-control.mjs web-source-aws.mjs ai-commentary.mjs index.html app.js favicon.ico asr fonts photos rendition app.webmanifest icons notify)
 # Load the actual ZIP member in a fresh directory outside the checkout. No
 # provider call or network access is made by this import-only smoke check.
 mkdir "$work/extracted-smoke"
-unzip -q "$work/control.zip" aws-control.mjs ai-commentary.mjs -d "$work/extracted-smoke"
-node --input-type=module - "$work/extracted-smoke/aws-control.mjs" "$work/extracted-smoke/ai-commentary.mjs" <<'JS'
+unzip -q "$work/control.zip" aws-control.mjs web-source-aws.mjs ai-commentary.mjs -d "$work/extracted-smoke"
+node --input-type=module - "$work/extracted-smoke/aws-control.mjs" "$work/extracted-smoke/web-source-aws.mjs" "$work/extracted-smoke/ai-commentary.mjs" <<'JS'
 import {pathToFileURL} from 'node:url';
 for(const path of process.argv.slice(2)){
  const gateway=await import(pathToFileURL(path).href);
@@ -179,6 +180,12 @@ for name,env in [('OpenaiKey','OPENAI_API_KEY'),('OpenaiCreditGrantJson','OPENAI
  if value is not None: params.append({'ParameterKey':name,'ParameterValue':value})
  elif name in previous: params.append({'ParameterKey':name,'UsePreviousValue':True})
 for name,env in [('ProgrammeTranscriptionMode','PROGRAMME_TRANSCRIPTION_MODE'),('ProgrammeTranscriptionModel','PROGRAMME_TRANSCRIPTION_MODEL'),('ProgrammeTranscriptionRoomMinutes','PROGRAMME_TRANSCRIPTION_ROOM_MINUTES')]:
+ value=os.environ.get(env)
+ if value is not None: params.append({'ParameterKey':name,'ParameterValue':value})
+ elif name in previous: params.append({'ParameterKey':name,'UsePreviousValue':True})
+# Only identifiers enter CloudFormation. The two Lambdas read the zone password directly.
+for name,env in [('WebSourceSecretArn','WEB_SOURCE_SECRET_ARN'),('WebSourceBucket','WEB_SOURCE_BUCKET'),
+                 ('WebSourcePullBase','WEB_SOURCE_PULL_BASE'),('WebSourceEnabled','WEB_SOURCE_ENABLED')]:
  value=os.environ.get(env)
  if value is not None: params.append({'ParameterKey':name,'ParameterValue':value})
  elif name in previous: params.append({'ParameterKey':name,'UsePreviousValue':True})

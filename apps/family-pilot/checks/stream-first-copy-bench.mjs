@@ -119,7 +119,7 @@ async function start({ id, publicKey, person, firstCopy, trial, startSeconds }) 
     source = host ? await Stream.createSourceIdentity() : undefined;
   const forward = () => host || person.forward;
   const config = Stream.readStreamingConfig();
-  if (firstCopy === false && config.firstCopy) config.firstCopy.enabled = false;
+  if (firstCopy === false && config.firstCopy) Object.assign(config.firstCopy, { enabled: false, mixedOpeningMs: 0 });
   if (firstCopy === true && config.firstCopy) Object.assign(config.firstCopy, trial);
   const arrived = [],
     supplied = [];
@@ -219,7 +219,7 @@ async function start({ id, publicKey, person, firstCopy, trial, startSeconds }) 
     finish() {
       advance();
       player.frozen = true;
-      return { player, arrived, supplied, sent: window.__uplink.sent, configuredFirstCopy: config.firstCopy?.enabled ?? false, firstCopies: room.snapshot().firstCopies ?? null, rejected: engine.stats().integrityRejected ?? 0 };
+      return { player, arrived, supplied, sent: window.__uplink.sent, configuredFirstCopy: config.firstCopy?.enabled ?? false, mixedOpeningMs: config.firstCopy?.mixedOpeningMs ?? 0, firstCopies: room.snapshot().firstCopies ?? null, rejected: engine.stats().integrityRejected ?? 0 };
     },
   });
   return source?.publicKey;
@@ -356,6 +356,7 @@ export async function runRoom({ name, room, arm, origin, script, seconds, trial 
       fragmentsWithCompletedHostFetch: sent.length,
       fragmentsPublished: fragments,
       configuredFirstCopy: figures.sharer.configuredFirstCopy,
+      mixedOpeningMs: figures.sharer.mixedOpeningMs,
       firstCopies: figures.sharer.firstCopies,
     };
   } catch (error) {

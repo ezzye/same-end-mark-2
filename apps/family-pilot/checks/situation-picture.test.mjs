@@ -41,6 +41,42 @@ test('hold the reduced target through loss; sustained timely recovery allows a c
   for(let n=25;n<=41;n++)f.send(n,n*2000+400,400,40_000);
   assert.equal(f.control.update(),220000);
 });
+
+function recoveryWithLateCopies(misses,{interrupted=true,bytes=40_000}={}){
+  const f=fixture();congest(f);
+  if(interrupted)f.send(15,49000,26000);
+  else for(let n=13;n<=23;n++)f.send(n,n*2000+3200,400,bytes);
+  const receipts=[];
+  for(let n=25;n<=40;n++){
+    const [age,elapsed]=misses.get(n)??[600,400];
+    receipts.push({n,at:n*2000+age,elapsed});
+  }
+  for(const {n,at,elapsed} of receipts.sort((a,b)=>a.at-b.at)) {
+    if(at<80600)assert.equal(f.send(n,at,elapsed,bytes),150000,'hold until the observation window is long enough');
+    else f.send(n,at,elapsed,bytes);
+  }
+  return f.control.update();
+}
+
+test('a timely successor and spare upload allow recovery across one marginally late older copy',()=>{
+  assert.equal(recoveryWithLateCopies(new Map([[34,[3212,400]]])),220000);
+});
+
+test('multiple marginal misses still break picture recovery',()=>{
+  assert.equal(recoveryWithLateCopies(new Map([[34,[3212,400]],[38,[3169,400]]])),150000);
+});
+
+test('a slow transfer, a substantially old copy or a newer copy arriving late still breaks recovery',()=>{
+  assert.equal(recoveryWithLateCopies(new Map([[34,[3212,1250]]])),150000);
+  assert.equal(recoveryWithLateCopies(new Map([[34,[3950,400]]])),150000);
+  assert.equal(recoveryWithLateCopies(new Map([[34,[3212,400]],[35,[1500,400]]])),150000);
+});
+
+test('the reordering allowance needs an interruption and capacity at the next bitrate',()=>{
+  const copies=new Map([[34,[3212,400]]]);
+  assert.equal(recoveryWithLateCopies(copies,{interrupted:false}),150000);
+  assert.equal(recoveryWithLateCopies(copies,{bytes:12_000}),150000);
+});
 test('a cold, idle or absent audience supplies no evidence; a new epoch restores nominal',()=>{
   const f=fixture();f.advance(35000);assert.equal(f.control.update(),400000);
   f.control.audienceChanged();f.control.completed(5,6000,90000);

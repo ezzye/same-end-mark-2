@@ -40,6 +40,12 @@ export type LiveSwarmOptions<T>={
   parallel?:()=>number;
   /** Lower is asked first when speed does not decide. The sharer gets a higher number so viewers lean on each other. */
   rank?:(peer:string)=>number;
+  /** Prefer an available peer to an optional fallback, even when the fallback was previously faster. */
+  fallback?:(peer:string)=>boolean;
+  /** Prefer a confirmed shared copy, optionally over an incumbent that has not delivered a piece. */
+  preferred?:(peer:string,fragment:LiveFragment,over?:string)=>boolean;
+  /** Time to try an ordinary peer when this confirmed copy is delaying the play cursor. */
+  peerBackupMs?:(peer:string,fragment:LiveFragment)=>number|undefined;
   now?:()=>number;
   timer?:(ms:number,run:()=>void)=>()=>void;
 };
@@ -51,7 +57,10 @@ export type LiveSwarm={
   /** Withdraw selected requests that have seen no new bytes for `quietMs` so they can be asked again. */
   restartQuiet(quietMs:number,needed:(fragment:LiveFragment)=>boolean):number;
   /** An in-flight request from a currently eligible supplier, preferring one already receiving pieces. */
-  activeSupplier(id:string,eligible:readonly string[]):string|undefined;
+  activeSupplier(id:string,eligible:readonly string[],flowingOnly?:boolean):string|undefined;
+  /** Withdraw a sole queued attempt while room policy defers this supplier, without penalising its next turn. */
+  deferQueuedSupplier(id:string,peer:string):void;
+  cancelSupplier(id:string,peer:string):void;
   /** Keep at most one running attempt for the selected fragment. */
   focus(id:string,peer?:string):void;
   /** Call when holders change. */
@@ -141,6 +150,9 @@ export function createLiveSwarm<T>(o:LiveSwarmOptions<T>):LiveSwarm{
     }).then(wake);
   }
   function choose(candidates:string[],fragment:LiveFragment,urgent:boolean){
+    const preferred=o.preferred&&candidates.find(peer=>o.preferred!(peer,fragment));
+    if(preferred)return preferred;
+    const primary=o.fallback?candidates.filter(peer=>!o.fallback!(peer)):candidates;
     const typical=[...pace.values()].flat();
     const guess=typical.length?median(typical)*fragment.bytes:0;
     const cost=(peer:string)=>{
@@ -148,7 +160,7 @@ export function createLiveSwarm<T>(o:LiveSwarmOptions<T>):LiveSwarm{
       const time=(expected(peer,fragment)??(urgent?guess*1.5:0))*(busy(peer)+1);
       return urgent?[time,rank(peer),busy(peer)]:[rank(peer),busy(peer),time];
     };
-    return candidates.map(peer=>({peer,cost:cost(peer)})).sort((a,b)=>
+    return (primary.length?primary:candidates).map(peer=>({peer,cost:cost(peer)})).sort((a,b)=>
       a.cost[0]-b.cost[0]||a.cost[1]-b.cost[1]||a.cost[2]-b.cost[2]||(carried.get(a.peer)??0)-(carried.get(b.peer)??0)||a.peer.localeCompare(b.peer))[0].peer;
   }
   function hand(){
@@ -217,18 +229,40 @@ export function createLiveSwarm<T>(o:LiveSwarmOptions<T>):LiveSwarm{
         }
         const peer=choose(candidates,fragment,isUrgent);
         start(peer,fragment);active++;
-        wakeIn=Math.min(wakeIn,patience(peer,fragment,isUrgent));
+        wakeIn=Math.min(wakeIn,patience(peer,fragment,isUrgent),o.peerBackupMs?.(peer,fragment)??Infinity);
         continue;
       }
       if(flight.size!==1)continue;
       const first=flight.values().next().value!;
+      // A shared copy can become available after the direct host request joined its queue.
+      // Keep that request until one supplier verifies the object, including if the helper fails.
+      if(o.preferred&&!first.flowing&&!first.controller.signal.aborted&&active<limit){
+        const shared=free(fragment,first.peer).find(peer=>canStart(peer)&&o.preferred!(peer,fragment,first.peer));
+        if(shared!==undefined){
+          hedges++;start(shared,fragment);active++;continue;
+        }
+      }
+      const backupMs=o.peerBackupMs?.(first.peer,fragment);
+      if(backupMs!==undefined){
+        const left=first.began+backupMs-t;
+        if(left>0)wakeIn=Math.min(wakeIn,left);
+        else{
+          const eligible=(peer:string)=>peer!==first.peer&&!o.fallback?.(peer)&&canStart(peer);
+          const backups=free(fragment,first.peer).filter(eligible);
+          if(!backups.length&&makeRoom(fragment,eligible))return;
+          if(backups.length&&!first.controller.signal.aborted){
+            if(active>=limit){release(first);return;}
+            hedges++;start(choose(backups,fragment,isUrgent),fragment);active++;continue;
+          }
+        }
+      }
       if(openingTurn&&first.flowing)continue;
       // Still waiting in one person's queue when someone else who holds it is free: go to them instead.
       if(!first.flowing){
         const waited=t-first.began-settings.moveAfterMs;
         if(waited<0)wakeIn=Math.min(wakeIn,-waited);
         else{
-          const idle=free(fragment,first.peer).filter(peer=>!busy(peer)&&canStart(peer));
+          const idle=free(fragment,first.peer).filter(peer=>!busy(peer)&&canStart(peer)&&!o.fallback?.(peer));
           if(idle.length&&!first.controller.signal.aborted){release(first);return;}
         }
       }
@@ -239,7 +273,11 @@ export function createLiveSwarm<T>(o:LiveSwarmOptions<T>):LiveSwarm{
       if(!candidates.length)continue;
       // What is about to play is asked for twice and the first copy wins. Anything else is moved instead:
       // the stuck request is withdrawn, so no one sends the same fragment here twice.
-      if(!isUrgent){release(first);return;}
+      if(!isUrgent){
+        // A helper outage should never cancel a peer transfer. Only ordinary peers replace queued lookahead.
+        if(!o.fallback||candidates.some(peer=>!o.fallback!(peer))){release(first);return;}
+        continue;
+      }
       hedges++;
       start(choose(candidates,fragment,isUrgent),fragment);active++;
     }
@@ -279,7 +317,23 @@ export function createLiveSwarm<T>(o:LiveSwarmOptions<T>):LiveSwarm{
       if(restarted)wake();
       return restarted;
     },
-    activeSupplier(id,eligible){return activeAttempt(id,peer=>eligible.includes(peer))?.peer;},
+    deferQueuedSupplier(id,peer){
+      const flight=flights.get(id);
+      if(flight?.size!==1)return;
+      const attempt=flight.values().next().value!;
+      if(attempt.peer!==peer||attempt.flowing||attempt.controller.signal.aborted)return;
+      attempt.controller.abort();
+      moves++;
+      wake();
+    },
+    cancelSupplier(id,peer){
+      for(const attempt of flights.get(id)??[])if(attempt.peer===peer)attempt.controller.abort();
+      wake();
+    },
+    activeSupplier(id,eligible,flowingOnly=false){
+      const attempt=activeAttempt(id,peer=>eligible.includes(peer));
+      if(attempt&&(!flowingOnly||attempt.flowing))return attempt.peer;
+    },
     focus(id,peer){
       const keep=activeAttempt(id,peer===undefined?undefined:id=>id===peer);
       for(const flight of flights.values())for(const attempt of flight)if(attempt!==keep)attempt.controller.abort();

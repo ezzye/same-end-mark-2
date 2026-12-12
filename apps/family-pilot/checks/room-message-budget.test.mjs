@@ -5,6 +5,25 @@ test('burst from all producers drains FIFO without duplication and respects roll
 test('failed engine sends count, remain queued and eventually deliver once',()=>{let accepts=false;const f=fixture(()=>accepts);assert(f.budget.send('p','one'));assert(f.budget.send('p','one'));assert.equal(f.calls.length,1);f.advance(800);assert.equal(f.calls.length,13);accepts=true;f.advance(200);assert.equal(f.calls.length,14);f.advance(500);assert.equal(f.calls.length,14)});
 test('bounded frames and bytes recover as engine accepts queued work',()=>{let accepts=false;const f=fixture(()=>accepts);for(let i=0;i<64;i++)assert(f.budget.send('p',String(i)));assert.equal(f.budget.send('p','overflow'),false);accepts=true;f.advance(1000);assert(f.budget.send('p','overflow'));const g=fixture(()=>false);for(let i=0;i<32;i++)assert(g.budget.send('p',String(i).padStart(4,'0')+'x'.repeat(4092)));assert.equal(g.budget.send('p','next'),false);assert.equal(g.budget.send('p','é'.repeat(2049)),false);assert.equal(g.budget.send('p','x'.repeat(4097)),false)});
 test('deadline discards failed frames; forget and clear cancel future attempts',()=>{const f=fixture(()=>false);assert(f.budget.send('p','old'));f.advance(10000);const count=f.calls.length;f.advance(1000);assert.equal(f.calls.length,count);assert(f.budget.send('p','new'));f.budget.forget('p');const after=f.calls.length;f.advance(1000);assert.equal(f.calls.length,after);assert(f.budget.send('a','a'));assert(f.budget.send('b','b'));f.budget.clear();const end=f.calls.length;f.advance(11000);assert.equal(f.calls.length,end);assert.equal(f.tasks.size,0)});
+test('only one fresh compact hello follows a pending legacy hello and it needs normal queue capacity',()=>{
+ const hello=version=>JSON.stringify({type:'live-audio-hello',version});
+ const f=fixture(),send=version=>f.budget.send('p',hello(version));
+ assert(send(1));
+ for(let i=0;i<20;i++)assert(send(2));
+ assert(send(1));
+ for(let i=0;i<20;i++)assert(send(2));
+ assert.deepEqual(f.budget.inspect(),{peers:1,frames:3,bytes:hello(1).length+2*hello(2).length});
+ f.advance(500);
+ assert.deepEqual(f.calls.map(x=>[x.time,x.raw]),[[0,hello(1)],[65,hello(2)],[130,hello(1)],[195,hello(2)]]);
+ const blocked=fixture(()=>false);
+ assert(blocked.budget.send('p',hello(2)));
+ for(let i=0;i<62;i++)assert(blocked.budget.send('p',String(i)));
+ assert(blocked.budget.send('p',hello(1)));
+ assert.equal(blocked.budget.send('p',hello(2)),false,'admission failure must reach the normal capability retry');
+ assert.equal(blocked.budget.inspect().frames,64);
+ blocked.budget.clear();
+});
+
 test('independent peer windows and aggregate backpressure allow more than eight recipients',()=>{
  const open=fixture();for(let i=0;i<70;i++)assert(open.budget.send(String(i),'message'));
  assert.equal(open.calls.length,70);

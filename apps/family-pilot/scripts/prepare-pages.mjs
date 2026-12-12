@@ -6,7 +6,7 @@ import {ASR_HTTP_ASSETS,ASR_MODEL} from '../asr-assets.mjs';
 import {OCR_HTTP_ASSETS} from '../ocr-assets.mjs';
 import {PAGE_ASSETS} from '../photo-assets.mjs';
 import {WIKIMEDIA_PICTURE_CSP} from '../background-card.mjs';
-import {validOrigin} from '../infra/frontend-origins.mjs';
+import {validOrigin, checkBunnyPullOrigin, londonUploadOrigin} from '../infra/frontend-origins.mjs';
 import {readRenditionAssets} from './read-rendition-assets.mjs';
 import {buildProvenancePath, cleanSourceCommit, isSourceCommit, sha256} from './build-provenance.mjs';
 const root=resolve(dirname(fileURLToPath(import.meta.url)),'..');
@@ -15,11 +15,12 @@ const root=resolve(dirname(fileURLToPath(import.meta.url)),'..');
 export const pagesIconPath = '/favicon-' + PAGE_ASSETS['/favicon.ico'].sha256.slice(0, 16) + '.ico';
 export const pagesRetirementWorkerPath = '/sw.js';
 
-export function renderPagesIndex({template,controlOrigin,aiOrigin,appPath,mediaLadderOrigin,sourceCommit}) {
+export function renderPagesIndex({template,controlOrigin,aiOrigin,appPath,mediaLadderOrigin,webSourcePullBase,sourceCommit}) {
  if(!validOrigin(controlOrigin)||!validOrigin(aiOrigin)||!/^\/app-[a-f0-9]{16}\.js$/.test(appPath))throw Error('Invalid static page configuration');
  if(mediaLadderOrigin!==undefined&&(!validOrigin(mediaLadderOrigin)||!/^https:\/\/[-a-z0-9]+\.s3\.[a-z0-9-]+\.amazonaws\.com$/.test(mediaLadderOrigin)))throw Error('Invalid media ladder storage origin');
  if(sourceCommit!==undefined&&sourceCommit!==null&&!isSourceCommit(sourceCommit))throw Error('Invalid source commit');
- const policy="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; media-src 'self' blob:; connect-src 'self' wss: "+[...new Set([controlOrigin,aiOrigin,...mediaLadderOrigin?[mediaLadderOrigin]:[]])].join(' ')+" "+WIKIMEDIA_PICTURE_CSP+"; img-src 'self' data: blob: "+WIKIMEDIA_PICTURE_CSP+"; base-uri 'none'; form-action 'self'";
+ const bunnyOrigins = webSourcePullBase === undefined ? [] : [checkBunnyPullOrigin(webSourcePullBase), londonUploadOrigin];
+ const policy="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; media-src 'self' blob:; connect-src 'self' wss: "+[...new Set([controlOrigin,aiOrigin,...bunnyOrigins,...mediaLadderOrigin?[mediaLadderOrigin]:[]])].join(' ')+" "+WIKIMEDIA_PICTURE_CSP+"; img-src 'self' data: blob: "+WIKIMEDIA_PICTURE_CSP+"; base-uri 'none'; form-action 'self'";
  const escape=s=>s.replaceAll('&','&amp;').replaceAll('"','&quot;').replaceAll('<','&lt;').replaceAll('>','&gt;');
  const marker='<meta name="same-end-control-origin" content="">';if(template.split(marker).length!==2)throw Error('Control origin marker missing or duplicated');
  const sourceMeta=sourceCommit===undefined?'':`<meta name="same-end-source-commit" content="${sourceCommit??'local-preview'}">`;
@@ -29,7 +30,7 @@ export function renderPagesIndex({template,controlOrigin,aiOrigin,appPath,mediaL
  html = html.replace(iconMarker, `href="${pagesIconPath}"`);
  if(html.split('src="/app.js"').length!==2)throw Error('App script marker missing or duplicated');return html.replace('src="/app.js"',`src="${appPath}"`);
 }
-export async function preparePages({output,controlOrigin,aiOrigin,domain,mediaLadderOrigin,release=false}) {
+export async function preparePages({output,controlOrigin,aiOrigin,domain,mediaLadderOrigin,webSourcePullBase,release=false}) {
  if(typeof domain!=='string'||!validOrigin('https://'+domain)||domain.includes(':'))throw Error('Expected exact frontend domain');
  if(!validOrigin(controlOrigin)||!validOrigin(aiOrigin))throw Error('Expected exact HTTPS control and AI origins');
  const target=resolve(output);if(target===root||target.startsWith(root+'/dist')||root.startsWith(target+'/'))throw Error('Unsafe output directory');
@@ -53,7 +54,7 @@ export async function preparePages({output,controlOrigin,aiOrigin,domain,mediaLa
  verifyBuildFile(provenance.sources,'package-lock.json',await readFile(join(root,'package-lock.json')));
  const app=await readFile(join(root,'dist/app.js'));const appPath='/app-'+sha256(app).slice(0,16)+'.js';
  verifyBuildFile(provenance.assets,'/app.js',app);
- const html=renderPagesIndex({template,controlOrigin,aiOrigin,appPath,mediaLadderOrigin,sourceCommit});
+ const html=renderPagesIndex({template,controlOrigin,aiOrigin,appPath,mediaLadderOrigin,webSourcePullBase,sourceCommit});
  const retirementWorker=await readFile(join(root,'pages-retirement-sw.js'));
  verifyBuildFile(provenance.sources,'pages-retirement-sw.js',retirementWorker);
  const entries=[['/index.html',Buffer.from(html)],[appPath,app],[pagesRetirementWorkerPath,retirementWorker]];
@@ -70,10 +71,10 @@ export async function preparePages({output,controlOrigin,aiOrigin,domain,mediaLa
  if(sourceCommit&&cleanSourceCommit(root)!==sourceCommit)throw Error('Git checkout changed during release preparation. Run npm run build again.');
  await mkdir(target,{recursive:true});if((await readdir(target)).length)throw Error('Output directory must be empty');
  const manifest=[];for(const [path,data] of entries){await mkdir(dirname(join(target,path)),{recursive:true});await writeFile(join(target,path),data);manifest.push({path,bytes:data.length,sha256:sha256(data)});}
- await writeFile(join(target,'CNAME'),domain+'\n');await writeFile(join(target,'.nojekyll'),'');await writeFile(join(target,'manifest.json'),JSON.stringify({version:1,domain,controlOrigin,aiOrigin,appPath,sourceCommit,...(mediaLadderOrigin?{mediaLadderOrigin}:{}),assets:manifest},null,2)+'\n');
+ await writeFile(join(target,'CNAME'),domain+'\n');await writeFile(join(target,'.nojekyll'),'');await writeFile(join(target,'manifest.json'),JSON.stringify({version:1,domain,controlOrigin,aiOrigin,appPath,sourceCommit,...(mediaLadderOrigin?{mediaLadderOrigin}:{}),...(webSourcePullBase?{webSourcePullBase}:{}),assets:manifest},null,2)+'\n');
  return manifest;
 }
 if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
  const [, ,output,controlOrigin,aiOrigin,domain,mediaLadderOrigin]=process.argv;if(!output||!controlOrigin||!aiOrigin||!domain)throw Error('Usage: node scripts/prepare-pages.mjs OUTPUT CONTROL_ORIGIN AI_ORIGIN DOMAIN [MEDIA_LADDER_STORAGE_ORIGIN]');
- await preparePages({output,controlOrigin,aiOrigin,domain,mediaLadderOrigin,release:true});console.log('Prepared static Pages assets locally; nothing was published.');
+ await preparePages({output,controlOrigin,aiOrigin,domain,mediaLadderOrigin,webSourcePullBase:process.env.WEB_SOURCE_PULL_BASE || undefined,release:true});console.log('Prepared static Pages assets locally; nothing was published.');
 }

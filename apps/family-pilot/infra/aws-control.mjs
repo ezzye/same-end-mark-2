@@ -3,6 +3,8 @@ import {pageDirectoryKey,pageInboxKey,pageFollowersKey,listedPageId,directorySta
 import {PAGE_ENDPOINT,makePageCoordinator,pageKey} from './page-coordinator.mjs';
 import {WIKIMEDIA_PICTURE_CSP} from '../background-card.mjs';
 import {makeProgrammeListingHandler} from './programme-listing.mjs';
+import {awsWebSource} from './web-source-aws.mjs';
+import {makeWebSourceHandler,publicWebSource,webSourceOrigins,WEB_SOURCE_PATH,WEB_SOURCE_REQUEST_BYTES} from './web-source.mjs';
 import {PROGRAMME_TRANSCRIPTION_PATH,programmeTranscriptionConfig} from './programme-transcription.mjs';
 import {createMediaLadderService} from './media-ladder-service.mjs';
 import {DAY_ROOM_HOURS, LEGACY_ROOM_LIFETIME_MS, ROOM_LIFETIME_MS} from '../room-lifetime.mjs';
@@ -53,7 +55,7 @@ const ROOM_CAS_ATTEMPTS=32;
 const durableDirectoryActions=new Set(['undertakings','invite-create','invite-adopt','direct-create','direct-revoke','direct-enable','room-title','listing','followers','viewer-auth']);
 
 // Storage contract supports optimistic, multi-item compare-and-swap; tests inject a memory implementation.
-export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup=false,probeConnection,iceServers=[],turnProvider,now=()=>Date.now(),readAsset,readTranscriptionAsset,readFontAsset,commentary,programmeTranscriptionMode,programmeLookup,additionalFrontendOrigins=[],publicCreation=false,publicIdentitySecret,deliveryPolicy,audioDeliveryPolicy,renditionAssets,previousRenditionAsset,mediaLadder:mediaLadderConfiguration,logAdmission=entry=>console.log(JSON.stringify(entry)),pushRelay,ownerKey,reportAlert,contact,company}={}){
+export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup=false,probeConnection,iceServers=[],turnProvider,now=()=>Date.now(),readAsset,readTranscriptionAsset,readFontAsset,commentary,programmeTranscriptionMode,programmeLookup,additionalFrontendOrigins=[],publicCreation=false,publicIdentitySecret,deliveryPolicy,audioDeliveryPolicy,renditionAssets,previousRenditionAsset,mediaLadder:mediaLadderConfiguration,logAdmission=entry=>console.log(JSON.stringify(entry)),pushRelay,ownerKey,reportAlert,contact,company,webSource}={}){
  deliveryPolicy=deliveryPolicy===undefined?deliverySettingsFromJson(process.env.PILOT_DELIVERY_POLICY_JSON):deliverySettings(deliveryPolicy);
  audioDeliveryPolicy=audioDeliveryPolicy===undefined?audioDeliverySettingsFromJson(process.env.PILOT_AUDIO_DELIVERY_POLICY_JSON):audioDeliverySettings(audioDeliveryPolicy);
  if(!store||!post||!disconnect||typeof secret!=='string'||secret.length<32||!/^wss:\/\//.test(signalUrl||''))throw Error('Invalid coordinator configuration');
@@ -67,6 +69,7 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
  const mediaLadder=createMediaLadderService({configuration:mediaLadderConfiguration,getRoom:async id=>(await getRoom(id))?.data,store,clock:now});
  const security=ai?{...headers,'Content-Security-Policy':headers['Content-Security-Policy'].replace("connect-src 'self' wss:","connect-src 'self' wss: "+new URL(ai.url).origin)}:{...headers};
  if(mediaLadder)security['Content-Security-Policy']=security['Content-Security-Policy'].replace("connect-src 'self' wss:","connect-src 'self' wss: "+mediaLadder.config.storageOrigin);
+ if(webSource)security['Content-Security-Policy']=security['Content-Security-Policy'].replace("connect-src 'self' wss:","connect-src 'self' wss: "+webSourceOrigins(webSource));
  const answerBase=(status,body,extra={})=>({...response(status,body,extra),headers:{...security,...extra}});
  const membership=makeRoomMembershipStore(store);
  async function getRoom(id){const key=keyForRoom(id);return key?membership.get(key,id):null;}
@@ -213,6 +216,10 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
   const room = (await getRoom(id))?.data;
   return available(room, now()) && equal(token, room.hostHash);
  }, programmeLookup);
+ const webSourceSign = makeWebSourceHandler(async (id, token) => {
+  const room = (await getRoom(id))?.data;
+  return available(room, now()) && equal(token, room.hostHash);
+ }, webSource);
  // Small shared records, such as planned rooms, sit beside the rooms in the same table and expire by its TTL.
  const writeNotes=ops=>store.transact(ops.map(op=>({...op,key:'NOTE#'+op.key})));
  const notes={get:key=>store.get('NOTE#'+key),transact:writeNotes,put:(key,data,expected,expiresAtMs)=>writeNotes([{key,expected,data,expiresAtMs}])};
@@ -339,7 +346,7 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
   if((method==='POST'||method==='OPTIONS')&&!trusted)return answer(403,{error:'Origin required'});
   if(method==='OPTIONS'){
    const requested=String(h['access-control-request-headers']||'').toLowerCase().split(',').map(x=>x.trim()).filter(Boolean), requestedMethod=h['access-control-request-method'];
-   const route=(['/api/config','/api/directory',DIRECTORY_COVER_PATH].includes(path)&&requestedMethod==='GET')||([PAGE_ENDPOINT,'/api/rooms','/api/pilot-rooms','/api/socket-ticket','/api/directory','/api/programme-listing',DIRECTORY_COVER_PATH].includes(path)&&requestedMethod==='POST');
+   const route=(['/api/config','/api/directory',DIRECTORY_COVER_PATH].includes(path)&&requestedMethod==='GET')||([PAGE_ENDPOINT,'/api/rooms','/api/pilot-rooms','/api/socket-ticket','/api/directory','/api/programme-listing',WEB_SOURCE_PATH,DIRECTORY_COVER_PATH].includes(path)&&requestedMethod==='POST');
    const validHeaders=requestedMethod==='GET'?requested.length===0:requested.every(x=>['content-type','x-create-key'].includes(x))&&([PAGE_ENDPOINT,'/api/rooms','/api/pilot-rooms'].includes(path)||!requested.includes('x-create-key'));
    if(!route||!validHeaders)return answer(403,{error:'Preflight denied'});
    return answer(204,'',{'Access-Control-Allow-Methods':requestedMethod,'Access-Control-Allow-Headers':[PAGE_ENDPOINT,'/api/rooms','/api/pilot-rooms'].includes(path)?'content-type, x-create-key':'content-type','Access-Control-Max-Age':'300'});
@@ -350,7 +357,7 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
    if(!cover)return answer(404,{error:'Room cover unavailable'});
    return {...answer(200,cover,{'Content-Type':'image/jpeg'}),isBase64Encoded:true};
   }
-  let body={};if(method==='POST'){const limit=path===DIRECTORY_COVER_PATH?DIRECTORY_COVER_REQUEST_BYTES:2048;if(event.isBase64Encoded||typeof event.body!=='string'||Buffer.byteLength(event.body)>limit)return answer(413,{error:'Request too large'});try{body=JSON.parse(event.body)}catch{return answer(400,{error:'Invalid request'})}}
+  let body={};if(method==='POST'){const limit=path===DIRECTORY_COVER_PATH?DIRECTORY_COVER_REQUEST_BYTES:path===WEB_SOURCE_PATH?WEB_SOURCE_REQUEST_BYTES:2048;if(event.isBase64Encoded||typeof event.body!=='string'||Buffer.byteLength(event.body)>limit)return answer(413,{error:'Request too large'});try{body=JSON.parse(event.body)}catch{return answer(400,{error:'Invalid request'})}}
   if(path===PAGE_ENDPOINT&&method==='POST'){
    const hasKey=Object.hasOwn(h,'x-create-key');
    if(hasKey&&!equal(h['x-create-key'],secretHash))return answer(403,{error:'Host access key required'});
@@ -360,6 +367,9 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
   }
   if(path===DIRECTORY_COVER_PATH&&method==='POST'){
    const result=await directory('COVER-POST',body);return answer(result.status,result.data);
+  }
+  if(path===WEB_SOURCE_PATH&&method==='POST'){
+   const result=await webSourceSign(body);return answer(result.status,result.data);
   }
   if(path==='/api/programme-listing'&&method==='POST'){
    const result=await programmeListing(body);return answer(result.status,result.data);
@@ -374,7 +384,7 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
   }
   if(method==='GET'&&path==='/health')return answer(200,{ok:true,mediaServer:false});
   // Cached clients require maxPeers to parse config. Actual admission uses the room's own limit.
-  if(method==='GET'&&path==='/api/config')return answer(200,{testMode:false,screenVisionAvailable:false,...(safety?{report:1}:{}),...(safety?.hasOwner?{ownerPage:1}:{}),...(contact?{contact}:{}),...(company?{company}:{}),...(pushRelay?{pushKey:pushRelay.publicKey}:{}),deliveryPolicy,audioDeliveryPolicy,...(mediaLadder?{mediaLadder:mediaLadder.config}:{}),...(holderLookup?{holderLookup:1}:{}),...(renditionAssets?{renditionWorker:renditionAssets.asset}:{}),publicCreation:admission.enabled,signalUrl,socketAuth:'ticket',viewerResume:true,persistentPages:1,roomSharing:1,roomAwayListing:1,directoryCover:1,memberHistory:1,roomChatVersion:1,chatRoomProfile:CHAT_ROOM_PROFILE,roomLifetimeHours:DAY_ROOM_HOURS,maxPeers:8,roomUndertakings:1,approvalEntry:1,membershipPages:1,...(ai?{commentary:ai}:{}),...(transcription?{transcription}:{})});
+  if(method==='GET'&&path==='/api/config')return answer(200,{testMode:false,screenVisionAvailable:false,...publicWebSource(webSource),...(safety?{report:1}:{}),...(safety?.hasOwner?{ownerPage:1}:{}),...(contact?{contact}:{}),...(company?{company}:{}),...(pushRelay?{pushKey:pushRelay.publicKey}:{}),deliveryPolicy,audioDeliveryPolicy,...(mediaLadder?{mediaLadder:mediaLadder.config}:{}),...(holderLookup?{holderLookup:1}:{}),...(renditionAssets?{renditionWorker:renditionAssets.asset}:{}),publicCreation:admission.enabled,signalUrl,socketAuth:'ticket',viewerResume:true,persistentPages:1,roomSharing:1,roomAwayListing:1,directoryCover:1,memberHistory:1,roomChatVersion:1,chatRoomProfile:CHAT_ROOM_PROFILE,roomLifetimeHours:DAY_ROOM_HOURS,maxPeers:8,roomUndertakings:1,approvalEntry:1,membershipPages:1,...(ai?{commentary:ai}:{}),...(transcription?{transcription}:{})});
   if(method==='GET'&&(path==='/'||path==='/app.js')){const data=await readAsset(path);return answer(200,data,{'Content-Type':path==='/'?'text/html; charset=utf-8':'text/javascript; charset=utf-8'});}
   const rendition=path===renditionAssets?.asset.path?renditionAssets:path===previousRenditionAsset?.asset.path?previousRenditionAsset:undefined;
   if(method==='GET'&&rendition)return {...answer(200,rendition.bytes.toString('base64'),{'Content-Type':rendition.asset.mime,'Cache-Control':'public, max-age=31536000, immutable'}),isBase64Encoded:true};
@@ -673,7 +683,7 @@ async function production(){
  const pushRelay=makePushRelay({privateKey:process.env.PUSH_VAPID_PRIVATE_KEY,subject:process.env.PUSH_CONTACT});
  // Reports (ADR-124): the owner page needs SITE_OWNER_KEY; the email alert needs both SES addresses.
  const reportAlert=makeReportAlert({to:process.env.REPORT_EMAIL_TO,from:process.env.REPORT_EMAIL_FROM,site:process.env.SITE_URL||undefined});
- return makeAdapter({ownerKey:process.env.SITE_OWNER_KEY,reportAlert,contact:siteContact(process.env.SITE_CONTACT),
+ return makeAdapter({webSource:awsWebSource({store}),ownerKey:process.env.SITE_OWNER_KEY,reportAlert,contact:siteContact(process.env.SITE_CONTACT),
   company:siteCompany({number:process.env.SITE_COMPANY_NUMBER,place:process.env.SITE_COMPANY_PLACE,office:process.env.SITE_COMPANY_OFFICE}),pushRelay,store,renditionAssets,previousRenditionAsset,mediaLadder,turnProvider,holderLookup:process.env.PILOT_HOLDER_LOOKUP==='1',publicCreation:process.env.PUBLIC_CREATION_ENABLED==='true',publicIdentitySecret:process.env.PUBLIC_IDENTITY_SECRET,additionalFrontendOrigins:process.env.ADDITIONAL_FRONTEND_ORIGINS||'[]',programmeTranscriptionMode:process.env.PROGRAMME_TRANSCRIPTION_MODE,commentary:process.env.PILOT_COMMENTARY_URL?{url:process.env.PILOT_COMMENTARY_URL,available:process.env.PILOT_COMMENTARY_ENABLED==='true'}:undefined,secret:process.env.PILOT_CREATE_SECRET,signalUrl:process.env.SIGNAL_URL,iceServers:JSON.parse(process.env.PILOT_ICE_SERVERS||'[]'),post:(id,data,options)=>api.send(new PostToConnectionCommand({ConnectionId:id,Data:Buffer.from(data)}),options),probeConnection:(id,options)=>api.send(new GetConnectionCommand({ConnectionId:id}),options),disconnect:(id,options)=>api.send(new DeleteConnectionCommand({ConnectionId:id}),options),readAsset:path=>readFile(new URL(path==='/'?'./index.html':'./app.js',import.meta.url),'utf8'),readTranscriptionAsset:path=>readFile(new URL('.'+path,import.meta.url)),readFontAsset:path=>readFile(new URL('.'+path,import.meta.url))});
 }
 export async function handler(event){cached??=production();return (await cached)(event);}

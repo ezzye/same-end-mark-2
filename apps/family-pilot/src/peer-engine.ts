@@ -24,7 +24,7 @@ import 'core-js-typed-arrays/modules/es.uint8-array.from-hex.js';
 import Wire from 'bittorrent-protocol';
 // @ts-ignore packages ship JavaScript without TypeScript declarations
 import bencode from 'bencode';
-import type {MediaInput, ObjectDescriptor, ObjectFetchProgress, ObjectResumeLease, KeptPageFetchPolicy, LiveHead, LiveObjectCapacity, LiveUploadDemand, PeerEngine, PeerOptions} from './contracts';
+import type {MediaInput, ObjectDescriptor, ObjectFetchProgress, ObjectResumeLease, KeptPageFetchPolicy, LiveHead, LiveObjectCapacity, LiveUploadDemand, PeerEngine, PeerOptions, VerifiedObjectWrite} from './contracts';
 
 /** The wire protocol moves immutable objects; each instance owns exactly one media track. */
 export type ObjectTrack = 'muxed' | 'audio';
@@ -43,11 +43,12 @@ export interface ObjectPeerEngine<T extends ObjectTrack> {
  livePeers():string[];
  liveCompact(peerId:string):boolean;
  handleSignal(peerId: string, data: unknown): Promise<void>;
- put(input: WireInput<T>): Promise<WireDescriptor<T>>;
+ put(input: WireInput<T>, expected?:VerifiedObjectWrite): Promise<WireDescriptor<T>>;
  fetch(descriptor: WireDescriptor<T>, suppliers: string[], signal?: AbortSignal, onProgress?: (progress:ObjectFetchProgress)=>void, resume?:ObjectResumeLease, onVerifiedRemote?: (current:()=>boolean)=>void, keptPage?:KeptPageFetchPolicy): Promise<Uint8Array>;
  bulkClock?:()=>number;
   setLiveObjectCapacity?(capacity:LiveObjectCapacity):void;
  whenDigestsSettled():Promise<void>;
+ readCached(descriptor:WireDescriptor<T>):Uint8Array|undefined;
  has(infoHash: string): boolean;
  peek(infoHash: string): boolean;
  inspectCache(infoHash:string):boolean;
@@ -728,7 +729,22 @@ export function createObjectPeerEngine<T extends ObjectTrack>(options: ObjectPee
     return true;
    }catch{return false}
   },
-  async put(input){trace('put-start',{seq:input.sequence,bytes:input.bytes.length});if(closed)throw Error('engine closed');const bytes=new Uint8Array(input.bytes);if(!bytes.length||bytes.length>maxObject)throw Error('object too large or empty');const {info,hashes}=await getInfo(bytes);ensureOpen();const descriptor: WireDescriptor<T>={kind:input.kind,track:input.track,sequence:input.sequence,mediaStartMs:input.mediaStartMs,durationMs:input.durationMs,mime:input.mime,codecConfigId:input.codecConfigId,lengthBytes:bytes.length,infoHash:hex(await digest('SHA-1',info)),sha256:hex(await digest('SHA-256',bytes))};ensureOpen();validateDescriptor(descriptor);store({bytes,info,hashes,descriptor:Object.freeze({...descriptor}),touched:Date.now()});ensureOpen();trace('put-end',{seq:input.sequence,bytes:bytes.length});return Object.freeze(descriptor);},
+  async put(input,expected){
+    trace('put-start',{seq:input.sequence,bytes:input.bytes.length});ensureOpen();
+    const bytes=new Uint8Array(input.bytes);
+    if(!bytes.length||bytes.length>maxObject)throw Error('object too large or empty');
+    const {info,hashes}=await getInfo(bytes);ensureOpen();
+    const descriptor: WireDescriptor<T>={kind:input.kind,track:input.track,sequence:input.sequence,mediaStartMs:input.mediaStartMs,
+      durationMs:input.durationMs,mime:input.mime,codecConfigId:input.codecConfigId,lengthBytes:bytes.length,
+      infoHash:hex(await digest('SHA-1',info)),sha256:hex(await digest('SHA-256',bytes))};
+    ensureOpen();validateDescriptor(descriptor);
+    if(expected){
+      if(!expected.current())throw engineAbort();
+      if(descriptor.infoHash!==expected.infoHash||descriptor.sha256!==expected.sha256)throw Error('Web source fragment does not match its signed descriptor');
+    }
+    store({bytes,info,hashes,descriptor:Object.freeze({...descriptor}),touched:Date.now()});
+    ensureOpen();trace('put-end',{seq:input.sequence,bytes:bytes.length});return Object.freeze(descriptor);
+  },
   bulkClock:receiveBandwidth?.clock,
   setLiveObjectCapacity:capacity=>receiveBandwidth?.setCapacity(capacity),
   async fetch(d,suppliers,signal,onProgress,resume,onVerifiedRemote,keptPage){trace('fetch-start',{seq:d.sequence,bytes:d.lengthBytes});const reconnecting=()=>reconnectClosing&&!!signal?.aborted&&isClipReconnect(signal);const ensureFetchOpen=()=>{if(closed&&reconnecting())throw engineAbort();ensureOpen()};const checkResume=()=>{if(resume&&!signal?.aborted&&!resume.alive())throw Error('clip resume invalidated')};ensureFetchOpen();checkResume();validateDescriptor(d);if(signal?.aborted)throw engineAbort();const observation=delivery.start(d.lengthBytes);
@@ -968,6 +984,10 @@ export function createObjectPeerEngine<T extends ObjectTrack>(options: ObjectPee
     if(!t?.serving||!t.liveStream||t.finished||t.ownFin&&t.remoteFin||t.servingDrainTimer!==undefined)continue;
     drainServing(id,link,slot,t,'live transfer did not finish');
    }
+  },
+  readCached(d){
+    const entry=!closed&&get(d.infoHash);
+    if(entry&&entry.descriptor.sha256===d.sha256&&entry.bytes.length===d.lengthBytes)return entry.bytes.slice();
   },
   has(hash){return !closed && !!get(hash);},peek(hash){if(closed)return false;purge();return cache.has(hash);},inspectCache(hash){if(closed)return false;const entry=cache.get(hash);return !!entry&&(!(options.expireInit||entry.descriptor.kind!=='init')||Date.now()-entry.touched<=(options.cacheTtlMs??TTL));},drop(hash){const e=cache.get(hash);if(e){cache.delete(hash);cacheBytes-=e.bytes.length;report()}},closePeer(id){preparingPeers.delete(id);repair?.forget(id);stop(id,'closed',undefined,new PeerFetchUnavailable('peer closed'));},revokeServe(id,hash){const l=links.get(id);if(!l)return;const s=l.slots.find(slot=>slot.transfer?.serving&&slot.transfer.hash===hash),t=s?.transfer;if(!s||!t)return;
    // Both ordered FINs prove the object exchange is complete. A final ACK may
