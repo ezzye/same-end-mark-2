@@ -35,6 +35,24 @@ def observation():
     }
 
 
+class MixedOpeningTests(unittest.TestCase):
+    def test_early_fallback_is_independent_of_which_viewer_finishes_first(self):
+        people = {'sharer': {'samples': [{'openingOffer': 'waiting'}, {'openingOffer': 'fallback'}]}}
+        for n in range(1, 5):
+            people[f'viewer-{n}'] = {'openingTransfers': [
+                dict(event='fetch-start', seq=1, msAfterPictureStart=1),
+                dict(event='fetch-end', seq=1, msAfterPictureStart=3000 + n)]}
+        report = {'people': people}
+        self.assertIn('fallback. First recorded fragment 1 completion relay', matrix.mixed_opening_observation(report))
+        people['viewer-3']['openingTransfers'][1]['msAfterPictureStart'] = 3000
+        self.assertIn('completion receive-only', matrix.mixed_opening_observation(report))
+        people['viewer-1']['openingTransfers'][1]['msAfterPictureStart'] = 3000
+        self.assertIn('completion tie', matrix.mixed_opening_observation(report))
+        del people['viewer-4']
+        self.assertIn('completion unknown', matrix.mixed_opening_observation(report))
+        self.assertIn('none observed', matrix.mixed_opening_observation({}))
+
+
 class ReceiveOnlyBenefitTests(unittest.TestCase):
     def setUp(self):
         self.controls = [observation() for _ in range(3)]

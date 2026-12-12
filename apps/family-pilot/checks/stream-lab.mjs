@@ -110,11 +110,13 @@ if (paired) {
   const fourLeaves = viewerCount === 4 && receiveOnly;
   const forwardingRoom = viewerCount === 3 && !receiveOnly &&
     ((receiveOnlyLast === 0 && cut?.[0] === 'sharer@25-45') || (receiveOnlyLast === 1 && !cut));
-  assert((fourLeaves || forwardingRoom) && !leave && !late && !realWebSource && !webSourceOn,
-    'Matched rooms require a supported peer-only receive, early-cut or mixed-one profile');
+  const mixedTwo = viewerCount === 4 && !receiveOnly && receiveOnlyLast === 2 &&
+    sharerKbit === 450 && !cut && phoneLast === 0;
+  assert((fourLeaves || forwardingRoom || mixedTwo) && !leave && !late && !realWebSource && !webSourceOn,
+    'Matched rooms require a supported peer-only receive, early-cut, mixed-one or mixed-two profile');
 }
 const pairing = paired ? createPairing(arg('pair-seed'), Array.from({length:viewerCount}, (_, i) => viewerForwards(i + 1))) : null;
-const traceViewerOpening = id => (receiveOnly || paired) && id !== 'sharer';
+const traceViewerOpening = id => (receiveOnly || paired || (receiveOnlyLast > 0 && receiveOnlyLast < viewerCount)) && id !== 'sharer';
 const serverUrl = new URL('server.mjs', appDir);
 const { createControlServer } = pairing ? await loadPairedServer(serverUrl) : await import(serverUrl);
 
@@ -307,6 +309,8 @@ const sample = async ({ captureOpening, traceOpening, captureFirstMotion, lastSa
       (a, e) => ((a[e.dataset.entryType] = (a[e.dataset.entryType] ?? 0) + 1), a),
       {},
     ),
+    // The host reports only whether the opening offer was used. No viewer identifiers.
+    openingOffer: hook?.openingOffer ?? null,
     published: hook?.published ?? 0,
     mediaSequence: hook?.mediaSequence ?? 0,
     delivered: hook?.delivered ?? 0,

@@ -220,10 +220,11 @@ for(const helper of ['off','healthy','awaiting first read']){
  });
 }
 
-// Salt 14 puts #13 before #11 when both have the same rarity. Let a single
-// transfer occupy the host until the rest of the signed offers are known.
+// The peer-only player should make the same choice with or without a hint
+// that the host is the only supplier. Salt 14 distinguishes the ordinary
+// rarity tie-break from forcing a sequential download. Appends stay ordered.
 for(const scenario of ['slow', 'append pending', 'unknown suppliers', 'forwarding', 'already playing', 'hidden', 'paused', 'below target', 'sound break']){
- test('sole-host reserve orders eligible turns without urgent requests: '+scenario,async t=>{
+ test('peer-only opening retains the ordinary host turn and appends in sequence: '+scenario,async t=>{
   t.mock.method(Math,'random',()=>14/0x100000000);
   const f=await fixture({firstCopy:false}),release=Promise.withResolvers(),appending=Promise.withResolvers();
   try{
@@ -257,8 +258,7 @@ for(const scenario of ['slow', 'append pending', 'unknown suppliers', 'forwardin
    await new Promise(resolve=>setImmediate(resolve));
    release.resolve();
    await until(()=>reads.length===4);
-   if(scenario==='slow'||pending)assert.deepEqual(reads,[10,11,12,13]);
-   else assert.equal(reads[1],13,'retain the existing choice outside the sole-host reserve');
+   assert.equal(reads[1],13,'a sole-host hint must not reorder the peer-only opening');
    assert.deepEqual(viewer.state.urgent,[]);
    appending.resolve();
    await until(()=>viewer.items.includes(13));
@@ -1473,6 +1473,104 @@ for(const scenario of ['sole holder near the cursor','ample buffer','another hol
 });
 const FIRST_COPY='edge-stream/first-copy';
 const FIRST_COPY_READY='edge-stream/first-copy-ready';
+async function openingMesh(f,mode='mixed'){
+ const ids=['phone','relay','other','tablet'];
+ const forwards=id=>mode==='all-forward'||(mode!=='all-receive'&&(id==='relay'||id==='other'));
+ const host=f.node('host',{host:true,forwards,webSource:mode==='helper'?{lifetimeSeconds:30}:undefined});
+ for(const id of ids){
+  const viewer=f.node(id,{forward:forwards(id),forwards});
+  if(mode==='hidden')viewer.state.hidden=true;
+  if(mode==='cached')viewer.state.localCache=new Set([0]);
+  if(mode==='legacy')viewer.state.legacy=true;
+  viewer.state.wireUrgency=true;
+  f.connect('host',id);
+ }
+ for(const [i,a] of ids.entries())for(const b of ids.slice(i+1))f.connect(a,b);
+ await host.room.publish(input('init',0));
+ await until(()=>ids.every(id=>f.nodes.get(id).items.includes(0)));
+ const grants=()=>f.heads.filter(h=>h.head.capability===FIRST_COPY);
+ const start=()=>host.room.publish(input('media',1));
+ const complete=seq=>until(()=>ids.every(id=>f.nodes.get(id).items.includes(seq)));
+ return {host,ids,forwards,grants,start,complete};
+}
+
+test('a mixed peer-only opening gives just fragment one to a ready relay before the phones',async()=>{
+ const f=await fixture();try{
+  const {host,forwards,grants,start,complete}=await openingMesh(f);
+  host.state.slow=60;
+  await start();
+  assert.equal(grants().length,1);
+  assert.equal(host.room.snapshot().openingOffer,'waiting');
+  const chosen=grants()[0].to;
+  assert.ok(forwards(chosen));
+  await complete(1);
+  assert.equal(host.room.snapshot().openingOffer,'holder');
+  assert.deepEqual(f.deliveries.find(([,from,seq])=>from==='host'&&seq===1),[chosen,'host',1]);
+  assert.equal(host.room.snapshot().firstCopies.waiting,0);
+  await host.room.publish(input('media',2));await complete(2);
+  assert.deepEqual(grants().map(x=>x.head.sequence),[1]);
+  assert.ok(!f.heads.some(h=>h.head.capability===FIRST_COPY_READY&&h.head.sequence>0));
+  assert.ok(!f.heads.some(h=>['edge-stream/relay-upload','edge-stream/relay-download'].includes(h.head.capability)));
+ }finally{f.close()}
+});
+
+test('no opening reservation in ordinary rooms, helper rooms, or without current remote init evidence',async()=>{
+ for(const mode of ['all-forward','all-receive','helper','disabled','hidden','cached','legacy','expired']){
+  const f=await fixture();try{
+   if(mode==='disabled')f.config.firstCopy.mixedOpeningMs=0;
+   const {host,grants,start,complete}=await openingMesh(f,mode);
+   if(mode==='expired')host.state.now=f.now()+10000;
+   await start();await complete(1);
+   assert.deepEqual(grants(),[],mode);
+   assert.equal(host.room.snapshot().openingOffer,null,mode);
+   if(['all-forward','all-receive','disabled'].includes(mode))assert.ok(!f.heads.some(h=>h.head.capability===FIRST_COPY_READY),mode);
+  }finally{f.close()}
+ }
+});
+
+test('mixed opening releases a failed, withdrawn, disconnected or silent relay without a second reservation',async()=>{
+ for(const reason of ['send','withdraw','disconnect','silent']){
+  const f=await fixture();try{
+   f.config.firstCopy.mixedOpeningMs=200;
+   const {host,grants,start}=await openingMesh(f);
+   const announced=new Set(),original=host.engine.announceLiveHave,send=host.engine.sendLiveHead;
+   host.engine.announceLiveHave=(peer,d)=>{if(d.sequence===1)announced.add(peer);return original(peer,d)};
+   host.engine.sendLiveHead=(peer,h)=>reason==='send'&&h.capability===FIRST_COPY?false:send(peer,h);
+   host.state.slow=400;
+   await start();
+   if(reason!=='send'){
+    const chosen=grants()[0].to;
+    assert.deepEqual([...announced],[chosen]);
+    if(reason==='disconnect')host.room.readyPeer(chosen,false);
+    if(reason==='withdraw'){
+     const relay=f.nodes.get(chosen);relay.state.hidden=true;relay.room.forwardingChanged();await sleep(0);
+    }
+    if(reason==='silent')await until(()=>announced.has('phone'),600);
+   }
+   assert.ok(announced.has('phone')&&announced.has('tablet'),reason);
+   assert.equal(host.room.snapshot().firstCopies.waiting,0);
+   assert.equal(host.room.snapshot().openingOffer,'fallback',reason);
+   assert.equal(grants().length,reason==='send'?0:1);
+  }finally{f.close()}
+ }
+});
+
+test('a superseded opening cannot release a fragment into a new epoch',async()=>{
+ const f=await fixture();try{
+  f.config.firstCopy.mixedOpeningMs=200;
+  const {host,start}=await openingMesh(f);
+  host.state.slow=400;
+  await start();
+  assert.equal(host.room.snapshot().openingOffer,'waiting');
+  const offers=[],announce=host.engine.announceLiveHave;
+  host.engine.announceLiveHave=(peer,d)=>{if(d.sequence===1)offers.push(peer);return announce(peer,d)};
+  await host.room.publish(input('init',0,4));
+  await sleep(280);
+  assert.deepEqual(offers,[]);
+  assert.equal(host.room.snapshot().openingOffer,null);
+ }finally{f.close()}
+});
+
 /** A sharer and viewers who are all neighbours of each other. */
 async function meshFixture(f,ids,options={}){
  const host=f.node('host',{host:true});

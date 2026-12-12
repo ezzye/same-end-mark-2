@@ -57,8 +57,8 @@ test('role RNG repeats its stream only in the assigned local main document', () 
 
 test('actual coordinator authenticates all five slots and sends the reproducible public roster', async t => {
   const { createControlServer } = await loadPairedServer(new URL('../server.mjs', import.meta.url));
-  async function run(roomSeed) {
-    const fixture = createPairing(roomSeed, [false, false, false, false]);
+  async function run(roomSeed, viewers = [false, false, false, false]) {
+    const fixture = createPairing(roomSeed, viewers);
     const coord = createControlServer({ testMode: true, maxPeers: 6, iceServers: [], pairedMemberId: fixture.admit });
     const listening = once(coord.server, 'listening');
     coord.server.listen(0, '127.0.0.1');
@@ -89,7 +89,7 @@ test('actual coordinator authenticates all five slots and sends the reproducible
       page.emit('websocket', observed);
       await once(socket, 'open');
       const response = once(socket, 'message');
-      socket.send(JSON.stringify({ type: 'auth', roomId: room.roomId, sourceKey, forwarding: index === 0,
+      socket.send(JSON.stringify({ type: 'auth', roomId: room.roomId, sourceKey, forwarding: index === 0 || viewers[index - 1],
         token: index === 0 ? room.hostToken : await inviteToken() }));
       const [payload] = await response;
       assert.equal(JSON.parse(payload).type, 'welcome');
@@ -98,7 +98,7 @@ test('actual coordinator authenticates all five slots and sends the reproducible
     }
     const receipt = await fixture.receipt();
     assert.deepEqual(receipt.roles.map(r => r.role), roles);
-    assert.deepEqual(receipt.roles.map(r => r.forwarding), [true, false, false, false, false]);
+    assert.deepEqual(receipt.roles.map(r => r.forwarding), [true, ...viewers]);
     assert(receipt.roles.every(r => /^[0-9a-f]{8}$/.test(r.randomSeed) && /^[A-Za-z0-9_-]{16}$/.test(r.memberId) && r.draws === 1));
     pages[2].navigate();
     await assert.rejects(fixture.receipt(), /viewer-2/);
@@ -106,6 +106,9 @@ test('actual coordinator authenticates all five slots and sends the reproducible
   }
   const first = await run(seed);
   const second = await run(seed);
+  const mixed = await run(seed, [true, true, false, false]);
+  assert.deepEqual(mixed.receipt.roles.map(r => r.forwarding), [true, true, true, false, false]);
+  assert.deepEqual(mixed.receipt.roles.map(r => r.memberId), first.receipt.roles.map(r => r.memberId));
   const alternate = await run('0123456789abcdee');
   assert.deepEqual(first.receipt, second.receipt);
   assert.notEqual(first.roomId, second.roomId);

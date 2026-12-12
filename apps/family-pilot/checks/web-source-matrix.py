@@ -68,6 +68,26 @@ def plan(phase, selected=(), refused_first=False):
                     yield room, config, repeat, mode
 
 
+def mixed_opening_observation(report):
+    """Diagnostic only. An offer and a completed download are different events."""
+    people = report.get('people', {})
+    offers = [sample.get('openingOffer') for sample in people.get('sharer', {}).get('samples', [])
+              if sample.get('openingOffer') in ('waiting', 'holder', 'fallback')]
+    completions = []
+    for number in range(1, 5):
+        events = people.get(f'viewer-{number}', {}).get('openingTransfers') or []
+        times = [e['msAfterPictureStart'] for e in events if e.get('event') == 'fetch-end'
+                 and e.get('seq') == 1 and type(e.get('msAfterPictureStart')) in (int, float)]
+        if times:
+            completions.append((min(times), 'relay' if number <= 2 else 'receive-only'))
+    first = 'unknown'
+    if len(completions) == 4:
+        earliest = min(t for t, _ in completions)
+        roles = {role for t, role in completions if t == earliest}
+        first = roles.pop() if len(roles) == 1 else 'tie'
+    return f"Opening offer {offers[-1] if offers else 'none observed'}. First recorded fragment 1 completion {first}."
+
+
 def completed_capture(report):
     """Keep completed playback failures, including the shorter scheduled late joins."""
     settings = report.get('settings', {})
@@ -488,6 +508,7 @@ def run_matrix(args):
                     continue
             if path.exists():
                 prior = json.loads(path.read_text())
+                report = prior
                 try:
                     summary = metrics(prior)
                 except (ValueError, KeyError, IndexError):
@@ -532,6 +553,8 @@ def run_matrix(args):
                     continue
             if summary['bundleSha256'] != (release_hash if mode == 'release' else dark_hash):
                 raise ValueError('The browser lab tested an unexpected bundle.')
+            if args.phase == 'dark' and room == 'mixed-two':
+                print(f'  {name} · {mixed_opening_observation(report)}', flush=True)
             screen = args.screen_first_pair and (room, repeat) == ('receive', 1)
             if screen and any(window != [0, 119] for window in summary['windows'].values()):
                 record_failure(name, path, room, repeat, mode, 'had an incomplete 120-second recording')

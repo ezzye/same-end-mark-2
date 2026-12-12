@@ -8,6 +8,8 @@ export type DeviceSettings={startRung:number;maxRung:number;cacheBytes:number;so
 export type SwarmSettings={maxNeighbours:number;sharerMaxNeighbours:number;leafNeighbours:number;keepFreeForNewcomers:number;strandedAfterSeconds:number;slotsPerLink:number;serveAtOnce:number;urgentFragments:number;requestsPerPeer:number;maxRequests:number;startRequests:number;targetFetchSeconds:number;hedgeFirstMs:number;hedgeMinMs:number;retryMs:number;askSharerAfterMs:number;sharerSpreadMs:number;moveAfterMs:number;fillOrder:'earliest'|'rarest'};
 /** How the sharer hands out the first copy of each fragment (first-copy.ts). */
 export type FirstCopySettings={enabled:boolean;
+  /** One provisional relay offer before ordinary mixed-room delivery. Zero leaves opening unchanged. */
+  mixedOpeningMs?:number;
   /** How long the chosen neighbour has to say they hold it before it is offered to someone else. */
   waitMs:number;
   /** How long after the first neighbour holds it the others are watched, to score how well it spread. */
@@ -157,7 +159,9 @@ export function readStreamingConfig(input:unknown=raw):StreamingConfig{
   if(swarm.requestsPerPeer>swarm.slotsPerLink)fail('swarm.requestsPerPeer cannot be more than swarm.slotsPerLink');
   // A config written before the sharer chose who gets the first copy has no such block: everyone is told at once.
   const firstCopy:FirstCopySettings=c.firstCopy===undefined?{enabled:false,waitMs:3000,judgeMs:4000,tries:2,remember:30,tryOthersEvery:0}:(f=>({
-    enabled:flag(f.enabled,'firstCopy.enabled'),waitMs:number(f.waitMs,'firstCopy.waitMs',200,60_000),judgeMs:number(f.judgeMs,'firstCopy.judgeMs',200,60_000),
+    enabled:flag(f.enabled,'firstCopy.enabled'),
+    mixedOpeningMs:f.mixedOpeningMs===undefined?0:whole(f.mixedOpeningMs,'firstCopy.mixedOpeningMs',0,2000),
+    waitMs:number(f.waitMs,'firstCopy.waitMs',200,60_000),judgeMs:number(f.judgeMs,'firstCopy.judgeMs',200,60_000),
     tries:whole(f.tries,'firstCopy.tries',1,8),remember:whole(f.remember,'firstCopy.remember',1,512),tryOthersEvery:whole(f.tryOthersEvery,'firstCopy.tryOthersEvery',0,1000)}))(record(c.firstCopy,'firstCopy'));
   const highlights:HighlightSettings=c.highlights===undefined?FULL_PAGE:(h=>{
     const clipsPerWindow=whole(h.clipsPerWindow,'highlights.clipsPerWindow',1,64),ordinaryClipsPerWindow=whole(h.ordinaryClipsPerWindow,'highlights.ordinaryClipsPerWindow',0,64);

@@ -28,8 +28,13 @@ function round(k,hash,seq,neighbours,takes,spread){
   return to;
 }
 
-test('the checked-in config and a config without the block both leave first copies off',()=>{
+test('the full-stream policy remains off and only a bounded opening is enabled',()=>{
   assert.equal(readStreamingConfig().firstCopy.enabled,false);
+  const config=JSON.parse(readFileSync('streaming-config.json','utf8'));
+  assert.equal(readStreamingConfig(config).firstCopy.mixedOpeningMs,1500);
+  for(const invalid of [-1,2001,0.5,'1500'])assert.throws(()=>readStreamingConfig({...config,firstCopy:{...config.firstCopy,mixedOpeningMs:invalid}}),/mixedOpeningMs/);
+  delete config.firstCopy.mixedOpeningMs;
+  assert.equal(readStreamingConfig(config).firstCopy.mixedOpeningMs,0);
   const old=JSON.parse(readFileSync('streaming-config.json','utf8'));delete old.firstCopy;
   assert.equal(readStreamingConfig(old).firstCopy.enabled,false);
   assert.throws(()=>readStreamingConfig({...old,firstCopy:{enabled:true,waitMs:1,judgeMs:4000,tries:2,remember:30,tryOthersEvery:0}}),/firstCopy\.waitMs/);

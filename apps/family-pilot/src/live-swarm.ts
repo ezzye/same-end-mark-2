@@ -24,7 +24,7 @@ export type LiveSwarmOptions<T>={
   /** The opening gap gets cursor priority. Only the selected relay skips the sharer turn. */
   openingCursor?:(fragment:LiveFragment)=>'prompt'|'staggered'|undefined;
   /**
-   * Prefer the earliest missing lookahead when building or refilling the playable reserve.
+   * Prefer the earliest missing lookahead when a viewer who has played has little in reserve.
    * Urgency, first-copy reservations, and each viewer's turn with the sharer still apply.
    */
   inOrder?:()=>boolean;
