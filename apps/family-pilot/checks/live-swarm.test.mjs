@@ -6,7 +6,7 @@ import {loadStreamModules} from './stream-swarm-sim.mjs';
 const m=await loadStreamModules();
 const base={...m.readStreamingConfig().swarm,askSharerAfterMs:0};
 
-/** people: {name:{ms, has?:(seq)=>boolean, fail?:(seq)=>boolean, queued?:boolean}}. A queued person takes the request but sends nothing yet. */
+/** people: {name:{ms, has?:(seq)=>boolean, fail?:(seq)=>boolean, queued?:boolean, abortMs?:number, lateSuccess?:boolean}}. A queued person takes the request but sends nothing yet. */
 function world(people,settings={},extra={}){
   let t=0;const events=[],log=[],got=[];
   const at=(ms,run)=>{const e={t:t+ms,run};events.push(e);return ()=>{const i=events.indexOf(e);if(i>=0)events.splice(i,1);};};
@@ -17,7 +17,11 @@ function world(people,settings={},extra={}){
       if(!people[peer].queued)flowing();
       const ms=people[peer].ms(f.sequence);
       const cancel=ms===Infinity?()=>{}:at(ms,()=>people[peer].fail?.(f.sequence)?no(Error('failed')):ok(peer));
-      signal.addEventListener('abort',()=>{cancel();no(Error('aborted'));},{once:true});
+      signal.addEventListener('abort',()=>{
+        cancel();
+        const finish=()=>people[peer].lateSuccess?ok(peer):no(Error('aborted'));
+        if(people[peer].abortMs)at(people[peer].abortMs,finish);else finish();
+      },{once:true});
     }),
     deliver:(f,value,peer,began,ended)=>got.push({seq:f.sequence,peer,began,ended}),...extra});
   const settle=async()=>{for(let i=0;i<30;i++)await Promise.resolve();};
@@ -416,4 +420,73 @@ test('an entire missing slow-start reserve leaves recovery to the player',async(
   ready=true;w.want(...Array.from({length:30},(_,i)=>i+2));w.swarm.wake();await w.run();
   assert.equal(w.got[0].seq,31);assert.equal(w.got[1].seq,1);
   assert.equal(w.got.length,31);
+});
+
+/** A wire can take time to finish closing a cancelled OPEN. Keep its slot charged until settlement. */
+function pendingHandoff({limit=2,urgent=false,lateSuccess=false}={}){
+  let available=false;
+  const w=world({
+    host:{queued:true,ms:()=>Infinity,has:n=>n===30,abortMs:2040,lateSuccess},
+    viewer:{ms:()=>124,has:()=>available}
+  },{maxRequests:limit,requestsPerPeer:1},{urgent:()=>urgent,inOrder:()=>true,rank:id=>id==='host'?1:0});
+  return {...w,offer(){available=true;w.swarm.wake();}};
+}
+
+for(const urgent of [false,true])test('queued handoff starts the oldest fragment on a spare peer while the old wire closes, urgent='+urgent,async()=>{
+  const w=pendingHandoff({urgent});
+  try{
+    w.want(30);await w.run(727);w.offer();await w.run(728);
+    assert.deepEqual(asked(w),['host:30','viewer:30']);
+    assert.equal(w.swarm.stats().inFlight,2,'both transport slots are occupied');
+    w.want(37);await w.run(850);
+    assert.equal(w.log.length,2,'later work cannot take the occupied viewer slot');
+    await w.run(852);assert.deepEqual(w.got,[{seq:30,peer:'viewer',began:727,ended:851}]);
+    await w.run(1000);assert.deepEqual(w.got.map(g=>g.seq),[30,37]);
+    assert.equal(w.swarm.stats().inFlight,1,'old host slot stays busy through cancellation');
+    await w.run();assert.equal(w.swarm.stats().inFlight,0);
+    assert.equal(w.swarm.stats().moves,1);assert.equal(w.swarm.stats().hedges,0);
+    assert.equal(w.swarm.stats().failures,0);
+  }finally{w.swarm.close();}
+});
+
+test('queued handoff with a full request budget waits for transport cleanup',async()=>{
+  const w=pendingHandoff({limit:1});
+  try{
+    w.want(30);await w.run(727);w.offer();await w.run(2766);
+    assert.deepEqual(asked(w),['host:30']);assert.equal(w.swarm.stats().inFlight,1);
+    await w.run();assert.deepEqual(w.got,[{seq:30,peer:'viewer',began:2767,ended:2891}]);
+    assert.equal(w.swarm.stats().moves,1);assert.equal(w.swarm.stats().hedges,0);
+  }finally{w.swarm.close();}
+});
+
+test('queued handoff ignores a late success from the old wire and counts the peer once',async()=>{
+  const w=pendingHandoff({lateSuccess:true});
+  try{
+    w.want(30);await w.run(727);w.offer();await w.run();
+    assert.deepEqual(w.got,[{seq:30,peer:'viewer',began:727,ended:851}]);
+    assert.deepEqual([...w.swarm.stats().carried],[['viewer',100000]]);
+    assert.equal(w.swarm.stats().inFlight,0);
+  }finally{w.swarm.close();}
+});
+
+test('queued handoff does not bypass the sharer turn when the alternate is the host',async()=>{
+  let hostReady=false;
+  const w=world({viewer:{queued:true,ms:()=>Infinity,abortMs:200},host:{has:()=>hostReady,ms:()=>100}},
+    {maxRequests:2,askSharerAfterMs:60000},{urgent:()=>false,inOrder:()=>true,rank:id=>id==='host'?1:0});
+  try{
+    w.want(30);await w.run(727);hostReady=true;w.swarm.wake();await w.run(1500);
+    assert.deepEqual(asked(w),['viewer:30']);await w.run();
+    assert.equal(w.got[0].peer,'host');assert(w.got[0].began>1500);
+  }finally{w.swarm.close();}
+});
+
+test('queued handoff never steals a busy peer or interrupts bytes already arriving',async()=>{
+  let peerReady=false;
+  const w=world({host:{ms:()=>2300,has:n=>n===30},viewer:{has:n=>n===37||peerReady,ms:()=>1100}},
+    {requestsPerPeer:1,maxRequests:2},{urgent:()=>false,inOrder:()=>true,rank:id=>id==='host'?1:0});
+  try{
+    w.want(30,37);await w.run(727);peerReady=true;w.swarm.wake();await w.run();
+    assert.deepEqual(asked(w),['host:30','viewer:37']);
+    assert.equal(w.swarm.stats().moves,0);assert.equal(w.got.at(-1).peer,'host');
+  }finally{w.swarm.close();}
 });
