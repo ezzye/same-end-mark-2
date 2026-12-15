@@ -640,6 +640,12 @@ body.room-story #swarm{margin:2px 0}
 #live-bunny[hidden],#live-bunny-test[hidden]{display:none}
 #live-bunny-status{overflow-wrap:anywhere}
 #live-bunny-test{min-height:44px;min-width:44px;font-size:.9rem;flex:none;margin:0}
+/* Give the floating Chat control its own space on a narrow player. */
+@media(max-width:919px){
+ #live-bunny{justify-content:flex-end;padding-inline:clamp(86px,24vw,108px) 2px;text-align:right}
+ #live-bunny-status{min-width:0}
+ .room-live-player:has(#live-bunny:not([hidden])) #room-live-status{text-align:right}
+}
 </style>
 <style id="unified-design">
 /* One visual language for arrival, watching, and returning. */
