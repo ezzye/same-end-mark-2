@@ -4,7 +4,8 @@ import {build} from 'esbuild';
 const bundle=await build({entryPoints:['src/stream-viewer.ts'],bundle:true,write:false,format:'esm',platform:'node',loader:{'.json':'json'}});
 const {createStreamViewer}=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].text).toString('base64'));
 const config=(await import('../streaming-config.json',{with:{type:'json'}})).default;
-const normalized={...config,devices:Object.fromEntries(Object.entries(config.devices).map(([k,v])=>[k,{...v,cacheBytes:v.cacheMiB*1024*1024}]))};
+// These boundary fixtures deliberately exercise the legacy 20 s rung. Q30 is tested separately.
+const normalized={...config,delayLadderSeconds:[10,20,40,80,160,320],devices:Object.fromEntries(Object.entries(config.devices).map(([k,v])=>[k,{...v,cacheBytes:v.cacheMiB*1024*1024}]))};
 function fixture(extra={}){
  const nodes=new Map();for(const id of ['room-live-player','room-live-play','room-live-pause','room-live-sound','room-live-go-live','room-live-overlay','room-live-status'])nodes.set(id,{hidden:false,dataset:{},style:{setProperty(){}},setAttribute(){},click(){this.onclick?.()}});
  globalThis.document={getElementById:id=>nodes.get(id)};
@@ -553,4 +554,14 @@ test('an autoplay refusal keeps the sound choice and waits for an explicit retry
   f.viewer.tick();await new Promise(r=>setImmediate(r));assert.equal(calls,1);
   f.nodes.get('room-live-play').click();await new Promise(r=>setImmediate(r));assert.equal(calls,2);assert.equal(f.element.muted,false);assert.equal(f.element.paused,false);
  }finally{await f.viewer.close()}
+});
+
+for(const device of ['phone','laptop'])test('Q30 starts at the configured 30-second threshold on '+device,async()=>{
+  const f=fixture({device,config:{...normalized,delayLadderSeconds:config.delayLadderSeconds}});
+  try{
+    f.viewer.setStreamAvailable(true);f.viewer.setCaughtUp(true);
+    assert.equal(f.viewer.snapshot().bufferTargetSeconds,30);
+    f.buffer(29);assert.equal(f.plays(),0);
+    f.buffer(30);await Promise.resolve();assert.equal(f.plays(),1);
+  }finally{await f.viewer.close();}
 });

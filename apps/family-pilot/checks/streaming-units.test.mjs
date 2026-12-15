@@ -10,7 +10,7 @@ const edited=(change)=>{const copy=structuredClone(shipped);change(copy);return 
 const clock=()=>{let t=0;return {now:()=>t,pass:ms=>{t+=ms;}};};
 
 test('the shipped config reads, and says what the design says',()=>{
-  assert.deepEqual(config.delayLadderSeconds,[10,20,40,80,160,320]);
+  assert.deepEqual(config.delayLadderSeconds,[10,30,40,80,160,320]);
   assert.equal(config.maxRoomPeople,null);
   assert.equal(config.headRetentionSeconds,380);
   assert.equal(m.streamBitsPerSecond(config,'laptop'),496_000);
@@ -47,7 +47,7 @@ test('a config that cannot work is refused, with the setting named',()=>{
 
 test('the delay ladder climbs a rung after a stall and stops at the top',()=>{
   const c=clock(),ladder=m.createDelayLadder({config,device:'laptop',bitsPerSecond:496_000,now:c.now});
-  assert.equal(ladder.rung(),2);assert.equal(ladder.delaySeconds(),20);
+  assert.equal(ladder.rung(),2);assert.equal(ladder.delaySeconds(),30);
   assert.equal(ladder.stall(),true);assert.equal(ladder.delaySeconds(),40);
   for(let i=0;i<10;i++){c.pass(1000);ladder.stall();}
   assert.equal(ladder.rung(),6);assert.equal(ladder.stall(),false);

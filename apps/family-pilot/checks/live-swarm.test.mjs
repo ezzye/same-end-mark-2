@@ -386,3 +386,34 @@ test('supplier pace and load count only new wire bytes from resumed fragments',a
   w.want(3);await w.run();
   assert.equal(w.got.at(-1).peer,'b','a short resumed fragment is not a fast full-size sample');
 });
+
+test('a missing piece that consumed half the playout target gets one turn ahead of rare pieces',async()=>{
+  for(const age of [14999,15000]){
+    let ready=false;
+    const w=world({a:{ms:()=>100,has:()=>ready},b:{ms:()=>100,has:seq=>ready&&seq!==3}},
+      {maxRequests:1},{urgent:()=>false,weighted:true,catchUp:m.catchUpWindow(30,2,2)});
+    w.want(1);await w.run(age);assert.equal(w.log.length,0);
+    ready=true;w.want(2,3);w.swarm.wake();await w.run();
+    assert.equal(w.got[0].seq,age<15000?3:1);
+    assert.deepEqual(w.got.map(g=>g.seq).sort(),[1,2,3]);
+    assert.equal(w.swarm.stats().hedges,0);
+  }
+});
+
+test('opportunistic weighting distributes requests across equally eligible relays before the host',async()=>{
+  const link={ms:()=>200};
+  const w=world({host:link,a:link,b:link},{maxRequests:1},{urgent:()=>false,weighted:true,rank:p=>p==='host'?1:0});
+  w.want(...Array.from({length:20},(_,i)=>i+1));await w.run();
+  assert.deepEqual([...new Set(w.got.map(g=>g.peer))].sort(),['a','b']);
+  assert.equal(w.got.length,20);
+});
+
+test('an entire missing slow-start reserve leaves recovery to the player',async()=>{
+  let ready=false;
+  const w=world({a:{ms:()=>100,has:()=>ready},b:{ms:()=>100,has:seq=>ready&&seq!==31}},
+    {maxRequests:1},{urgent:()=>false,weighted:true,catchUp:m.catchUpWindow(30,2,2)});
+  w.want(1);await w.run(15000);
+  ready=true;w.want(...Array.from({length:30},(_,i)=>i+2));w.swarm.wake();await w.run();
+  assert.equal(w.got[0].seq,31);assert.equal(w.got[1].seq,1);
+  assert.equal(w.got.length,31);
+});

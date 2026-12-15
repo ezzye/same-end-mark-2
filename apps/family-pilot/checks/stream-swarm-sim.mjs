@@ -301,7 +301,9 @@ export async function simulate({modules,config,seed=1,seconds=180,strategy='swar
       node.tell=tell;
     } else if(strategy==='swarm'){
       node.have=createHaveMap();
-      node.swarm=createLiveSwarm({settings:config.swarm,now,timer:at,rank:peer=>peer===SOURCE?1:0,salt:Math.floor(rand()*0x100000000),
+      node.swarm=createLiveSwarm({weighted:true,
+        catchUp:modules.catchUpWindow(config.delayLadderSeconds[config.devices[node.device].startRung-1],config.fragmentSeconds,config.ready.playWhenSlowAtFraction),
+        settings:config.swarm,now,timer:at,rank:peer=>peer===SOURCE?1:0,salt:Math.floor(rand()*0x100000000),
         urgent,parallel:()=>parallelRequests({deliveryBitsPerSecond:speed(),fragmentBytes:published[published.length-1],settings:config.swarm}),
         holders:f=>node.have.holders(f.sequence,node.neighbours),
         fetch:(peer,f,signal,flowing)=>transfer(peer,node,f.sequence,signal,urgent(f),flowing),

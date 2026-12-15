@@ -116,9 +116,11 @@ async function gapFixture(f,mediaSize,initialSequence=1){
  return {host,viewer,media,head,offer,announce,init,first,epoch,now};
 }
 
-for(const [sequence,seconds,verifiedLater,elected] of [[9,16,true,'a'],[10,18,false,'viewer']]){
+for(const [sequence,seconds,verifiedLater,elected] of [[9,16,true,'a'],[10,18,false,'viewer'],[14,26,true,'viewer'],[15,28,false,'a']]){
  test(`a ${seconds}-second opening reserve elects one relay for the signed cursor`,async()=>{
   const f=await fixture();try{
+   const readyAt=seconds>20?30:20;
+   f.config.delayLadderSeconds[1]=readyAt;
    const {host,viewer,head,announce,init,first}=await gapFixture(f,undefined,sequence-1);
    const alternate=f.node('a');f.connect('host','a');f.connect('a','viewer');
    await head([first],[alternate]);announce(init,[alternate]);announce(first,[alternate]);
@@ -126,7 +128,7 @@ for(const [sequence,seconds,verifiedLater,elected] of [[9,16,true,'a'],[10,18,fa
    const viewers=[viewer,alternate],attempts=[];
    f.config.swarm.askSharerAfterMs=600;
    for(const [index,{state,engine}] of viewers.entries()){
-    Object.assign(state,{buffered:seconds,readyAt:20,now:f.now()+3000});
+    Object.assign(state,{buffered:seconds,readyAt,now:f.now()+3000});
     const fetch=engine.fetch;
     engine.fetch=(d,peers,signal,...rest)=>{
      if(d.sequence!==sequence)return fetch(d,peers,signal,...rest);
@@ -1561,4 +1563,27 @@ test('sender holds through silence and lowers on distinct late originals under m
   host.state.now+=60000;host.room.tick();
   assert.equal(requests.at(-1),150000,'hold the working rate if the link drops again');
  } finally {f.close();}
+});
+
+test('a late neighbour never echoes the full signed replay to its signer, and can still feed a later viewer',async()=>{
+ const f=await fixture({firstCopy:false});try{
+  const host=f.node('host',{host:true}),relay=f.node('relay'),late=f.node('late',{forward:false});
+  f.connect('host','relay');
+  await host.room.publish(input('init',0));
+  for(let i=1;i<=18;i++)await host.room.publish(input('media',i));
+  await until(()=>relay.items.includes(18),7000);
+  f.connect('host','late');
+  f.connect('relay','late');
+  await until(()=>late.items.includes(18),7000);
+  // A reconnect asks the late viewer to backfill everything it has seen.
+  late.room.readyPeer('host',false);host.room.readyPeer('late',false);
+  f.connect('host','late');
+  const next=f.node('next',{forward:false});f.connect('late','next');f.connect('relay','next');
+  await until(()=>next.items.includes(18),7000);
+  await sleep(1050);
+  assert.deepEqual(f.heads.filter(h=>h.to==='host'&&!h.head.capability).map(h=>h.head.sequence),[]);
+  assert.equal(next.items[0],0);
+  assert.deepEqual([...new Set(next.items.slice(1))],Array.from({length:18},(_,i)=>i+1));
+  assert(f.heads.some(h=>h.to==='next'&&h.from==='late'&&!h.head.capability));
+ }finally{f.close()}
 });

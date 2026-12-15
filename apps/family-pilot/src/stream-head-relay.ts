@@ -13,11 +13,13 @@ const ROUTE_ID=/^[A-Za-z0-9_-]{43}$/,ROUTE_MS=10_000,MAX_ROUTES=128,MAX_HOPS=4,P
 export function createHeadRelay(o:{engine:PeerEngine;roomId:string;sourceKey:string;
   /** This person signs the heads. */
   source:boolean;
+  /** Membership knows who signs every ordinary head. Capability messages can still go there. */
+  isSigner:(peer:string)=>boolean;
   /** Heads kept for replaying to a new neighbour, and how many of them one neighbour is sent. */
   retention:number;windowSize:number;
   current:()=>boolean;links:()=>string[];hasPeer:(id:string)=>boolean;
   head:()=>LiveHead|undefined;epoch:()=>string;
-  /** A head has been handed to the transport. Its matching HAVEs may require their own retry. */
+  /** The neighbour has the head or was the original signer. Its matching HAVEs may require their own retry. */
   delivered:(peer:string,head:LiveHead)=>void}){
   const {engine}=o;
   const history=new Map<number,LiveHead>(),outbound=new Map<string,LiveHead[]>();
@@ -46,7 +48,10 @@ export function createHeadRelay(o:{engine:PeerEngine;roomId:string;sourceKey:str
       while(queue.length&&(queue[0].expiresAtMs<=Date.now()||queue[0].epochId!==o.epoch()))queue.shift();
       const h=queue[0];
       if(!h){outbound.delete(peer);continue;}
-      if(!engine.sendLiveHead?.(peer,h))continue;
+      // The signer already has this head. Feeding a late joiner's whole history
+      // back to it can exhaust the ordered control queue behind an OPEN.
+      // Keep the paced HAVE callback and the independent repair/receipt messages.
+      if((o.source||!o.isSigner(peer))&&!engine.sendLiveHead?.(peer,h))continue;
       queue.shift();
       o.delivered(peer,h);
       // If the shared sender fits only one head this pass, start the next pass

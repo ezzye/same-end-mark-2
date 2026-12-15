@@ -3,6 +3,9 @@
 // holder; the rest of the buffer is fetched rarest first, so that what few people hold gets spread around.
 import type {SwarmSettings} from './streaming-config';
 
+export function catchUpWindow(targetSeconds:number,fragmentSeconds:number,slowFraction:number){
+  return {afterMs:targetSeconds*500,maxPending:Math.floor(targetSeconds*slowFraction/fragmentSeconds)};
+}
 export type LiveFragment={id:string;sequence:number;bytes:number};
 export type LiveSwarmOptions<T>={
   settings:Pick<SwarmSettings,'urgentFragments'|'requestsPerPeer'|'maxRequests'|'hedgeFirstMs'|'hedgeMinMs'|'retryMs'|'askSharerAfterMs'|'fillOrder'|'moveAfterMs'>;
@@ -40,6 +43,11 @@ export type LiveSwarmOptions<T>={
   parallel?:()=>number;
   /** Lower is asked first when speed does not decide. The sharer gets a higher number so viewers lean on each other. */
   rank?:(peer:string)=>number;
+  // Spread non-urgent work over eligible relays using measured capacity.
+  weighted?:boolean;
+  // Promote only an isolated, recoverable gap. A full slow-start backlog
+  // needs the normal replacement/lower-quality path, not a catch-up burst.
+  catchUp?:{afterMs:number;maxPending:number};
   now?:()=>number;
   timer?:(ms:number,run:()=>void)=>()=>void;
 };
@@ -143,6 +151,21 @@ export function createLiveSwarm<T>(o:LiveSwarmOptions<T>):LiveSwarm{
   function choose(candidates:string[],fragment:LiveFragment,urgent:boolean){
     const typical=[...pace.values()].flat();
     const guess=typical.length?median(typical)*fragment.bytes:0;
+    // Each viewer has a distinct salt. For the same fragment the choice is
+    // repeatable. Use an exponential race (weight proportional to throughput).
+    // A near-deadline transfer keeps the fastest-completion rule below.
+    if(o.weighted&&!urgent&&candidates.length>1){
+      const tier=Math.min(...candidates.map(rank));
+      const eligible=candidates.filter(peer=>rank(peer)===tier);
+      const score=(peer:string)=>{
+        let h=shuffled(fragment.sequence);
+        for(const c of peer)h=Math.imul(h^c.charCodeAt(0),16777619);
+        h=Math.imul(h^(h>>>16),0x7feb352d);h=Math.imul(h^(h>>>15),0x846ca68b);
+        const u=(((h^(h>>>16))>>>0)+0.5)/4294967296;
+        return -Math.log(u)*Math.max(1,expected(peer,fragment)??(guess||500))*(1+busy(peer));
+      };
+      return eligible.map(peer=>({peer,s:score(peer)})).sort((a,b)=>a.s-b.s||a.peer.localeCompare(b.peer))[0].peer;
+    }
     const cost=(peer:string)=>{
       // A peer already sending something will be slower by about that much.
       const time=(expected(peer,fragment)??(urgent?guess*1.5:0))*(busy(peer)+1);
@@ -164,7 +187,13 @@ export function createLiveSwarm<T>(o:LiveSwarmOptions<T>):LiveSwarm{
     const rest=inOrder.filter(fragment=>!urgent.includes(fragment));
     const priority=(fragment:LiveFragment)=>urgent.includes(fragment)?0:opening.get(fragment.id)||o.cursor?.(fragment)||o.refill?.(fragment)?1:o.prefer?.(fragment)||o.granted?.(fragment)?2:3;
     const earliest=settings.fillOrder==='earliest'||o.inOrder?.()===true;
-    rest.sort((a,b)=>priority(a)-priority(b)||(priority(a)<3||earliest
+    // Keep the room trading rare pieces, but do not let a single old gap
+    // consume the whole reserve. Only the oldest missing piece moves ahead
+    // of other ordinary work. In-flight transfers keep their slots.
+    const oldest=inOrder[0];
+    const due=oldest&&o.catchUp&&inOrder.length<=o.catchUp.maxPending&&
+      t-(wantedAt.get(oldest.id)??t)>=o.catchUp.afterMs?oldest:undefined;
+    rest.sort((a,b)=>priority(a)-priority(b)||Number(b===due)-Number(a===due)||(priority(a)<3||earliest
       ?a.sequence-b.sequence
       :holders.get(a.id)!.length-holders.get(b.id)!.length||shuffled(a.sequence)-shuffled(b.sequence)));
     let active=0,wakeIn=Infinity;
