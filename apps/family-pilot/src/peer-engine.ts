@@ -400,7 +400,7 @@ export function createObjectPeerEngine<T extends ObjectTrack>(options: ObjectPee
    l.chat=ch;
    if(options.sharedSender)l.senders.set(ch,options.sharedSender.register(ch,id,'essential'));
    const liveHello='{"type":"edge-stream/1"}';
-   let helloWrites=0,receivedHello=false;
+   let helloWrites=0,receivedHello=false,lastHello=-Infinity;
    let helloTimer:ReturnType<typeof setTimeout>|undefined;
    const probeLive=()=>{
     if(!current()||ch.readyState!=='open'||!options.liveControl?.allowed(id))return;
@@ -408,7 +408,7 @@ export function createObjectPeerEngine<T extends ObjectTrack>(options: ObjectPee
     // A reliable channel only delivers writes it accepted. A busy sender can
     // refuse both our opening hello and our reply before it drains.
     if(api.sendChat(id,liveHello)){
-     helloWrites++;
+     helloWrites++;lastHello=Date.now();
      if(receivedHello){l.liveCap=true;reportDataReady(id,l);return}
     }
     if(helloTimer===undefined&&(receivedHello||helloWrites<5)){
@@ -444,6 +444,12 @@ export function createObjectPeerEngine<T extends ObjectTrack>(options: ObjectPee
    const queue=createChatReceiveQueue({current:()=>current()&&ch.readyState==='open',deliver:raw=>{
     if(raw===liveHello&&options.liveControl?.allowed(id)){
      if(!receivedHello){receivedHello=true;probeLive()}
+     // A locally accepted reply does not prove the other live handler heard it.
+     // Answer a later probe while the compact handshake is still one-sided.
+     // Share the opening budget and never reply to an immediate echo.
+     else if(l.liveCap&&!l.liveV2&&helloWrites<5&&Date.now()-lastHello>=500&&api.sendChat(id,liveHello)){
+      helloWrites++;lastHello=Date.now();
+     }
      return;
     }
     options.onChatMessage?.(id,raw);

@@ -102,3 +102,89 @@ test('legacy peer receives only recognized controls when it does not advertise w
   assert.equal(a.sendLiveWithdraw('b','a'.repeat(43),d),false);assert.equal(a.sendLiveUrgent('b','a'.repeat(43),d),false);await wait();assert(!sent.includes('LIVE_WITHDRAW'));assert(!sent.includes('LIVE_URGENT'));
  }finally{a.close();legacy.close();globalThis.RTCPeerConnection=previous}
 });
+
+for (const silentSide of ['a','b']) test('late live receiver '+silentSide+' can repeat a missed hello without a reply loop',async t=>{
+ const previous=globalThis.RTCPeerConnection,pcs=[],hellos=[],ready=[],received=[];
+ let enabled=true,skip=true,now=100;
+ t.mock.method(Date,'now',()=>now);
+ class Channel {
+  constructor(label,side){Object.assign(this,{label,side,readyState:'connecting',ordered:true,maxRetransmits:null,maxPacketLifeTime:null,bufferedAmount:0})}
+  send(data){
+   const hello=data==='{"type":"edge-stream/1"}';
+   if(hello)hellos.push(this.side);
+   // The live handler at one end was not accepting these messages yet.
+   if(hello&&this.peer.side===silentSide&&skip)return;
+   queueMicrotask(()=>this.peer.onmessage?.({data}));
+  }
+  close(){this.readyState='closed'}
+ }
+ class PC {
+  channels=[];sctp={maxMessageSize:16384};
+  constructor(){pcs.push(this)}
+  createDataChannel(label){const c=new Channel(label,'a');this.channels.push(c);return c}
+  async createOffer(){return {type:'offer',sdp:'x'}}
+  async setLocalDescription(d){this.localDescription={...d,toJSON:()=>d}}
+  close(){}
+ }
+ globalThis.RTCPeerConnection=PC;
+ const opts=id=>({selfId:id,roomId:'r',iceServers:[],sendSignal(){},onState(){},chatAllowed:()=>true,
+  liveControl:{allowed:()=>enabled,onReady:(p,on)=>ready.push([id,p,on]),onMessage:(p,m)=>received.push([id,p,m])}});
+ const a=createObjectPeerEngine(opts('a'),'muxed'),b=createObjectPeerEngine(opts('b'),'muxed');
+ try{
+  await b.connect('a',false);const bp=pcs.at(-1);
+  await a.connect('b',true);const ap=pcs.at(-1);
+  for(const c of ap.channels){
+   const other=new Channel(c.label,'b');c.peer=other;other.peer=c;bp.ondatachannel({channel:other});
+   c.readyState=other.readyState='open';other.onopen?.();c.onopen?.();
+  }
+  await wait();
+  const chat=ap.channels.find(c=>c.label.endsWith('room-chat-1')),probe=silentSide==='a'?chat:chat.peer;
+  const pending=silentSide==='a'?a:b,leader=pending===a?b:a;
+  assert.deepEqual(pending.livePeers(),[]);
+  assert.deepEqual(leader.livePeers(),[silentSide]);
+  const count=hellos.length;
+  enabled=false;now+=1100;probe.send('{"type":"edge-stream/1"}');await wait();assert.equal(hellos.length,count+1);
+  enabled=true;skip=false;now+=1100;
+  probe.send('{"type":"edge-stream/1"}');await wait();
+  assert.deepEqual(a.livePeers(),['b']);assert.deepEqual(b.livePeers(),['a']);
+  assert.ok(a.liveCompact('b')&&b.liveCompact('a'));
+  const n=hellos.length;assert.equal(n,count+4,'probe, answer and final acknowledgement after the disabled probe');
+  now+=1100;probe.send('{"type":"edge-stream/1"}');await wait();
+  assert.equal(hellos.length,n+1,'no more answers after full negotiation');
+  const obj=await a.put({kind:'media',track:'muxed',sequence:1,mediaStartMs:0,durationMs:2000,mime:'video/mp4',codecConfigId:'x',bytes:Uint8Array.of(1,2,3)});
+  assert.ok(a.announceLiveHave('b',obj));await wait();
+  assert(received.some(([id,,m])=>id==='b'&&m.op==='HAVE'&&m.infoHash===obj.infoHash));
+ }finally{a.close();b.close();globalThis.RTCPeerConnection=previous}
+});
+test('unconfirmed chat probes share one bounded reply budget and retain authorization',async t=>{
+ const previous=globalThis.RTCPeerConnection,pcs=[],sent=[];let now=100,allowed=true;
+ t.mock.method(Date,'now',()=>now);
+ class Channel {
+  constructor(label){Object.assign(this,{label,readyState:'open',ordered:true,maxRetransmits:null,maxPacketLifeTime:null,bufferedAmount:0})}
+  send(s){if(s==='{"type":"edge-stream/1"}')sent.push(s)}
+  close(){this.readyState='closed'}
+ }
+ class PC {
+  channels=[];sctp={maxMessageSize:16384};
+  constructor(){pcs.push(this)}
+  createDataChannel(label){const c=new Channel(label);this.channels.push(c);return c}
+  async createOffer(){return {type:'offer',sdp:'x'}}
+  async setLocalDescription(d){this.localDescription={...d,toJSON:()=>d}}
+  close(){}
+ }
+ globalThis.RTCPeerConnection=PC;
+ const a=createObjectPeerEngine({selfId:'a',roomId:'r',iceServers:[],sendSignal(){},onState(){},chatAllowed:()=>true,
+  liveControl:{allowed:()=>allowed,onReady(){},onMessage(){}}},'muxed');
+ try{
+  await a.connect('b',true);
+  const channels=pcs.at(-1).channels;for(const c of channels)c.onopen?.();
+  const chat=channels.find(c=>c.label.endsWith('room-chat-1'));
+  const probe=async()=>{chat.onmessage({data:'{"type":"edge-stream/1"}'});await wait()};
+  await probe();await probe();assert.equal(sent.length,2);
+  now+=1200;allowed=false;await probe();assert.equal(sent.length,2);
+  now+=1200;allowed=true;
+  for(let i=0;i<9;i++){await probe();now+=1200}
+  assert.equal(sent.length,5);
+  a.close();await probe();assert.equal(sent.length,5);
+ }finally{a.close();globalThis.RTCPeerConnection=previous}
+});
