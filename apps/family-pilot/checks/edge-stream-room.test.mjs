@@ -1587,3 +1587,77 @@ test('a late neighbour never echoes the full signed replay to its signer, and ca
   assert(f.heads.some(h=>h.to==='next'&&h.from==='late'&&!h.head.capability));
  }finally{f.close()}
 });
+
+for(const [mode,reserve,expected] of [
+ ['low',13.88,2],['just under half',14.99,2],['at half',15,10],['healthy',22,10],['opening',12,10]
+])test('first copy and next playable share one supplier, '+mode,async()=>{
+ const f=await fixture({firstCopy:true});try{
+  const {host,viewer,media,head,announce,epoch}=await gapFixture(f,65000);
+  viewer.state.hadPlayback=viewer.state.playing=mode!=='opening';
+  viewer.state.buffered=reserve;
+  const parts=await Promise.all(Array.from({length:9},(_,i)=>host.engine.put(media(i+2))));
+  await head(parts);await until(()=>viewer.room.snapshot().receiveProgress.hasNext);
+  const gap=parts[0],later=parts.at(-1),seen=[],fetch=viewer.engine.fetch;
+  viewer.engine.fetch=(d,...args)=>{seen.push(d.sequence);return fetch(d,...args)};
+  // Both signed offers are visible in the same scheduling pass. One request per host.
+  announce(later);announce(gap);
+  viewer.room.message('host',{op:'LIVE_HEAD',head:{capability:FIRST_COPY,epochId:epoch,sequence:later.sequence,infoHash:later.infoHash}});
+  await until(()=>viewer.items.includes(2)&&viewer.cache.has(later.infoHash));
+  assert.deepEqual(seen,expected===2?[2,10]:[10,2]);
+  assert.deepEqual(viewer.items,[0,1,2]);
+  assert(!viewer.state.urgent.includes(2),'this local preference sends no wire urgency');
+ }finally{f.close()}
+});
+
+test('low reserve still uses a separate source for new media while the gap is in flight',async()=>{
+ const f=await fixture({firstCopy:true});try{
+  f.config.swarm.maxRequests=f.config.swarm.startRequests=2;
+  const {host,viewer,media,head,announce,epoch}=await gapFixture(f,65000);
+  viewer.state.hadPlayback=viewer.state.playing=true;viewer.state.buffered=10;
+  const other=f.node('other');other.state.forceServe=true;f.connect('viewer','other');
+  const gap=await other.engine.put(media(2)),later=await host.engine.put(media(3));
+  await head([gap,later]);await until(()=>viewer.room.snapshot().receiveProgress.hasNext);
+  let resume;const waiting=new Promise(resolve=>{resume=resolve});
+  const seen=[],fetch=viewer.engine.fetch;
+  viewer.engine.fetch=async(d,peers,...args)=>{
+   seen.push([d.sequence,peers[0]]);if(d.sequence===2)await waiting;
+   return fetch(d,peers,...args);
+  };
+  viewer.room.message('other',{op:'HAVE',track:'muxed',from:2,to:2,infoHash:gap.infoHash});
+  announce(later);
+  viewer.room.message('host',{op:'LIVE_HEAD',head:{capability:FIRST_COPY,epochId:epoch,sequence:3,infoHash:later.infoHash}});
+  try{
+   await until(()=>viewer.cache.has(later.infoHash));
+   assert(seen.some(([n,p])=>n===2&&p==='other')&&seen.some(([n,p])=>n===3&&p==='host'));
+   assert.deepEqual(viewer.items,[0,1]);
+  }finally{resume()}
+  await until(()=>viewer.items.includes(3));assert.deepEqual(viewer.items,[0,1,2,3]);
+ }finally{f.close()}
+});
+
+test('the oldest missing piece wins while the previous one is still being appended',async()=>{
+ const f=await fixture({firstCopy:true});let finish;
+ try{
+  const {host,viewer,media,head,announce,epoch}=await gapFixture(f,65000);
+  viewer.state.hadPlayback=viewer.state.playing=true;viewer.state.buffered=1.26;
+  const parts=await Promise.all(Array.from({length:9},(_,i)=>host.engine.put(media(i+2))));
+  await head(parts);await until(()=>viewer.room.snapshot().receiveProgress.hasNext);
+  const [adding,gap]=parts,later=parts.at(-1),seen=[];
+  const fetch=viewer.engine.fetch,append=viewer.sink.append;
+  let pending=false;
+  const block=new Promise(ok=>{finish=ok});
+  viewer.sink.append=async(d,...a)=>{
+   if(d.sequence===2){pending=true;await block}
+   return append(d,...a);
+  };
+  viewer.engine.fetch=(d,...a)=>{seen.push(d.sequence);return fetch(d,...a)};
+  announce(adding);await until(()=>pending);
+  announce(later);announce(gap);
+  viewer.room.message('host',{op:'LIVE_HEAD',head:{capability:FIRST_COPY,epochId:epoch,sequence:later.sequence,infoHash:later.infoHash}});
+  await until(()=>viewer.cache.has(gap.infoHash)&&viewer.cache.has(later.infoHash));
+  assert.deepEqual(viewer.items,[0,1]);
+  assert.deepEqual(seen,[2,3,10]);
+  finish();await until(()=>viewer.items.includes(3));
+  assert.deepEqual(viewer.items,[0,1,2,3]);
+ }finally{finish?.();f.close()}
+});

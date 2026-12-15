@@ -185,8 +185,10 @@ export function createLiveSwarm<T>(o:LiveSwarmOptions<T>):LiveSwarm{
     const urgent=(o.urgent?inOrder.filter(o.urgent):inOrder).filter(fragment=>!opening.get(fragment.id)).slice(0,settings.urgentFragments);
     const holders=new Map(inOrder.map(fragment=>[fragment.id,o.holders(fragment)] as const));
     const rest=inOrder.filter(fragment=>!urgent.includes(fragment));
-    const priority=(fragment:LiveFragment)=>urgent.includes(fragment)?0:opening.get(fragment.id)||o.cursor?.(fragment)||o.refill?.(fragment)?1:o.prefer?.(fragment)||o.granted?.(fragment)?2:3;
-    const earliest=settings.fillOrder==='earliest'||o.inOrder?.()===true;
+    // The player may still be adding the previous piece. Use what is missing from the download queue.
+    const gap=o.inOrder?.()===true?inOrder[0]:undefined;
+    const priority=(fragment:LiveFragment)=>urgent.includes(fragment)?0:opening.get(fragment.id)||o.cursor?.(fragment)||o.refill?.(fragment)?1:fragment===gap||o.prefer?.(fragment)||o.granted?.(fragment)?2:3;
+    const earliest=settings.fillOrder==='earliest'||gap!==undefined;
     // Keep the room trading rare pieces, but do not let a single old gap
     // consume the whole reserve. Only the oldest missing piece moves ahead
     // of other ordinary work. In-flight transfers keep their slots.
