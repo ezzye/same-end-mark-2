@@ -2,6 +2,8 @@
 
 15 December 2026
 
+[ADR-141](141-public-bunny-test.md) extends eligibility for the owner’s public test and records the new verification control.
+
 The owner requested a private pilot of a short-lived Bunny seed alongside peer delivery. This is a narrow exception to the peer-only live media rule. The browser starts with a 30-second target. The room keeps its normal admission limit. When the coordinator is configured, the helper is on automatically. It can place no fragments at all.
 
 ## Eligibility and data

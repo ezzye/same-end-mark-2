@@ -11,7 +11,7 @@ import {DAY_ROOM_HOURS, LEGACY_ROOM_LIFETIME_MS, ROOM_LIFETIME_MS} from '../room
 import {descriptionAllowed,validDescription} from './description-relay.mjs';
 import {makeKinesisTurnProvider} from './turn-provider.mjs';
 import {holderInventoryValid,holderLookupValid,replaceHolderInventory,holderLookupAllowed,findHolders} from './holder-directory.mjs';
-import {makeRoomDirectory,roomTitleMetadata,roomUnlocked,roomFullForViewer,viewerAdmission,rememberRequestSession,matchesFollowerRequest,
+import {makeRoomDirectory,roomTitleMetadata,roomUnlocked,roomSlots,roomFullForViewer,viewerAdmission,rememberRequestSession,matchesFollowerRequest,
  RoomExpiredError,RoomClosedError,RoomSharingUnavailableError,roomSharingMessage,reportRoomSharing,approvedRequest} from './room-directory.mjs';
 import {readPlannedClaim} from './plan-invitations.mjs';
 import {invitationAccess,useInvitation,InvitationUsedError,RoomLinkUnavailableError} from './room-invitations.mjs';
@@ -218,11 +218,13 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
  }, programmeLookup);
  const webSourceSign = makeWebSourceHandler(async (id, token) => {
   const room = (await getRoom(id))?.data;
-  if(!available(room,now()) || !equal(token,room.hostHash) || roomUnlocked(room) || room.listing?.listed)return false;
-  // Private pilot. Do not issue storage writes against a vacant, single-guest or expanded room.
+  if(!available(room,now()) || !equal(token,room.hostHash))return false;
+  // A listed room admits guests by the ordinary room rules. The public card never grants storage access.
+  const listed=room.listing?.listed===true;
+  if(listed!==roomUnlocked(room))return false;
   const active=Object.values(room.members??{}).filter(m=>m.ready===true);
   const guests=active.filter(m=>m.role==='viewer').length;
-  return active.some(m=>m.role==='host') && guests>=2 && guests<=3;
+  return active.some(m=>m.role==='host') && guests>=(listed?1:2) && guests<roomSlots(room);
  }, webSource);
  // Small shared records, such as planned rooms, sit beside the rooms in the same table and expire by its TTL.
  const writeNotes=ops=>store.transact(ops.map(op=>({...op,key:'NOTE#'+op.key})));

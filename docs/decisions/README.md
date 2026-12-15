@@ -175,3 +175,4 @@ These decisions are proposed for Mark 2. “Accepted baseline” means the docum
 - [ADR-138: A host invites people to a planned room: each guest gets a calendar entry and a link of their own that takes their reply and lets them in once; a plan can be kept off Home for the people invited](138-invitations-to-a-planned-room.md)
 - [ADR-139: Recognise football from the host’s fixture or the programme commentary](139-football-without-being-told.md)
 - [ADR-140 · Partial live seeding for private rooms](140-partial-private-seed.md)
+- [ADR-141 · Testing the partial seed in a listed room](141-public-bunny-test.md)

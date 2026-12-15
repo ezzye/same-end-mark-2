@@ -409,7 +409,7 @@ function liveWebSource(host:boolean,signal:AbortSignal){
  if(!validWebSourcePlace(place))return undefined;
  const hostRoom=roomId,hostToken=token;
  return host
-  ? {lifetimeSeconds:place.lifetimeSeconds,upload:createWebSourceUploader({sign:async(sha256,bytes,uploadSignal)=>{
+  ? {lifetimeSeconds:place.lifetimeSeconds,listed:()=>hostRoomAccess.listed(hostRoom),upload:createWebSourceUploader({sign:async(sha256,bytes,uploadSignal)=>{
       const {response,data}=await roomRequest('/api/web-source',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({roomId:hostRoom,hostToken,sha256,bytes}),redirect:'error',credentials:'omit',referrerPolicy:'no-referrer'},AbortSignal.any([signal,uploadSignal]));
       if(!response.ok||typeof data?.url!=='string'||typeof data?.contentType!=='string'||typeof data?.checksumSha256!=='string')throw Error('Web source unavailable');
       return {url:data.url,contentType:data.contentType,checksumSha256:data.checksumSha256};}})}
@@ -3957,8 +3957,30 @@ let authenticatedRoomTitle=false;
 function message(text:string,error=false){const e=$('message');e.textContent=text;e.classList.toggle('hidden',!text);e.classList.toggle('error',error)}
 function failure(error:unknown){lastError=error instanceof Error?error.message:'The operation failed';message(lastError,true)}
 function send(value:unknown){if(ws?.readyState!==WebSocket.OPEN)throw Error('The room coordinator is unavailable');ws.send(JSON.stringify(value))}
+function showBunnyStatus(){
+ const panel=document.getElementById('live-bunny'),label=document.getElementById('live-bunny-status');
+ const test=document.getElementById('live-bunny-test') as HTMLButtonElement|null;
+ if(!panel||!label||!test)return;
+ const state=role&&edgeRoom?.seedStatus();
+ panel.hidden=!state;
+ if(!state){test.hidden=true;label.textContent='';return;}
+ const count=state.host?state.sent:state.received;
+ const activity=count?(state.host?'sent ':'buffered ')+count+(count===1?' fragment':' fragments'):'';
+ const summary=state.disabled?'Unavailable · using peers':
+   state.trial==='queued'?'Waiting for the next eligible fragment':
+   state.trial==='sending'?'Uploading a test fragment':
+   activity||'Automatic · using peers';
+ const next='Bunny · '+summary;
+ if(label.textContent!==next)label.textContent=next;
+ test.hidden=!state.canTest;
+}
+document.getElementById('live-bunny-test')?.addEventListener('click',()=>{
+ if(role==='host')edgeRoom?.requestSeedTest();
+ showBunnyStatus();
+});
 function display(){
  refreshAutomaticAnchoring();
+ showBunnyStatus();
  const setting=$<HTMLSelectElement>('picture-preset');if(setting)setting.disabled=uiBusy||role==='host';
  const connected=[...peerStates].filter(([id,state])=>peers.has(id)&&state==='connected').length;
  const participants=role&&peersEnabled&&ws?.readyState===WebSocket.OPEN?peers.size+1:null;

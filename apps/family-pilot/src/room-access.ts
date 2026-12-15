@@ -455,6 +455,8 @@ export function mountHostRoomAccess({document, origin, request, onTitle, closeSh
       render();
     },
     linkEpoch: () => linkEpoch,
+    listed: (roomId: string) => connection?.roomId === roomId && unlocked === true &&
+      (visibility === 'join' || visibility === 'request' || visibility === 'waiting-for-share'),
     linksDisabled: (roomId: string) => connection?.roomId === roomId && links === 'disabled',
     /** True only once the coordinator has confirmed the owner's undertaking for this room. */
     unlocked: (roomId: string) => connection?.roomId === roomId && unlocked === true,
