@@ -260,7 +260,15 @@ export function createLiveSwarm<T>(o:LiveSwarmOptions<T>):LiveSwarm{
         if(waited<0)wakeIn=Math.min(wakeIn,-waited);
         else{
           const idle=free(fragment,first.peer).filter(peer=>!busy(peer)&&canStart(peer));
-          if(idle.length&&!first.controller.signal.aborted){release(first);return;}
+          if(idle.length&&!first.controller.signal.aborted){
+            release(first);
+            // A cancelled OPEN can wait for the old wire to close. Keep it charged
+            // to both limits, but let an idle relay fill the gap in a spare slot.
+            const relays=idle.filter(peer=>rank(peer)<=0);
+            if(fragment!==oldest||active>=limit||!relays.length)return;
+            start(choose(relays,fragment,isUrgent),fragment);active++;
+            continue;
+          }
         }
       }
       if(active>=limit)continue;
