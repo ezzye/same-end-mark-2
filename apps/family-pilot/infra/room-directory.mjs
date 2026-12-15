@@ -29,7 +29,7 @@ import {ECDH,createHash,createHmac,createPublicKey,randomBytes,verify as verifyS
 import {CHAT_ROOM_PROFILE} from '../room-profile.mjs';
 import {standaloneRoomId} from '../room-storage-key.mjs';
 import {sanitizeDirectoryCover,validCoverRevision} from './directory-cover.mjs';
-import {admissionToken,adoptInvitations,createInvitation,invitationAccess,InvitationUsedError,viewerSessionHash} from './room-invitations.mjs';
+import {admissionToken,adoptInvitations,createInvitation,invitationAccess,personalInvitation,InvitationUsedError,viewerSessionHash} from './room-invitations.mjs';
 import {guestActions,makePlanInvitations,planGuestKey,readPlannedClaim} from './plan-invitations.mjs';
 const digest=s=>createHash('sha256').update(s).digest('hex');
 const text=(s,n)=>typeof s==='string'&&s.trim().length>0&&s.length<=n&&!/[\x00-\x1f\x7f]/.test(s);
@@ -141,11 +141,13 @@ const currentRequest=(room,request,at)=>{
   return (request.awayGrant===true||!publiclyListed(room))&&!!publication&&publication.person===request.followerOwner&&publication.handles.includes(request.followerHandle);
  }
  if(request.linkGeneration!==undefined)return directLinkCurrent(room)&&request.linkGeneration===(room.directGeneration||0);
+ // From a browser the sharer's invitation already let in: it asks only to follow, in any room, listed or private.
+ if(request.invited===true)return request.followOwner===ownerIdentity(room)?.person;
  return roomUnlocked(room)&&(room.pageEpoch!==true||(publiclyListed(room)&&request.listingGeneration===room.listingGeneration));
 };
 const matchingRequest=(room,hash)=>room.directoryRequests?.find(request=>request.tokenHash===hash);
 const admittedSession=(room,sessionHash,hash)=>sessionHash&&room.admittedViewerSessions?.find(entry=>entry.sessionHash===sessionHash&&entry.tokenHash===hash);
-const requestGrants=(room,request,sessionHash,at)=>!!sessionHash&&request?.status==='approved'&&currentRequest(room,request,at)&&
+const requestGrants=(room,request,sessionHash,at)=>!!sessionHash&&request?.status==='approved'&&!request.invited&&currentRequest(room,request,at)&&
  (request.sessionHash?request.sessionHash===sessionHash:!!admittedSession(room,sessionHash,request.tokenHash));
 export const approvedRequest=(room,token,at=Date.now(),sessionHash)=>admissionToken(token)&&requestGrants(room,matchingRequest(room,digest(token)),sessionHash,at);
 const legacySession=(room,sessionHash,hash)=>{
@@ -186,13 +188,17 @@ const publicIdentity=room=>{
  return owner?.person?{person:owner.person,personSeal:owner.personSeal,personProof:owner.personProof}:{};
 };
 
+/** The sharer's own question to anyone asking to follow them. Shown with the room wherever a request can be made. */
+export const FOLLOW_QUESTION_MAX=200;
+const followQuestion=room=>typeof room.followQuestion==='string'&&room.followQuestion?{followQuestion:room.followQuestion}:{};
+
 /** What the holder of a member or post link is shown: enough to ask the sharer, and nothing that lets them in. */
 export function linkedCard(room){
  const shown=room.directoryIdentity??room.followers,listed=room.listing?.listed===true;
  const present=room.members?members(room).filter(ready).length:0;
  return {roomId:room.roomId,title:room.roomTitle?.name??(listed?room.listing.title:'Room'),host:(listed?room.listing.host:shown?.host)??'',
   participants:room.participantCount??present,
-  ...publicIdentity(room),
+  ...publicIdentity(room),...followQuestion(room),
   ...(room.members&&hostPresent(room)?{}:{availability:'host-away'})};
 }
 export function approvalNeeded(room){
@@ -388,7 +394,7 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
      const coverRevision=coverState(room).coverRevision;
      rooms.push({
       roomId:room.roomId,title:room.listing.title,description:room.listing.description,host:room.listing.host,
-      ...publicIdentity(room),
+      ...publicIdentity(room),...followQuestion(room),
       participants,capacity:maxPeers??roomSlots(room),
       ...(room.pageEpoch?{pageSource:room.sourceKey}:{expiresAtMs:room.expiresAtMs}),...(availability?{availability}:{}),
       // A connected participant is evidence of presence only.
@@ -428,7 +434,7 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
     const directAction=['direct-create','direct-revoke','direct-enable','direct-status'].includes(body.action);
     // Leaving deliberately can unlist even if the host socket already closed.
     const unlist=body.action==='listing'&&body.listed===false;
-    const guestRequest=r?.profile===CHAT_ROOM_PROFILE&&(body.action==='request'||body.action==='status');
+    const guestRequest=r?.profile===CHAT_ROOM_PROFILE&&(body.action==='request'||body.action==='status'||body.action==='follow-owner');
     const mayBeAway=directAction||body.action==='cover-settings'||guestRequest||(unlist&&r?.profile===CHAT_ROOM_PROFILE);
     const at=now();
     if(!(guestRequest&&r.pageOffline)&&!(mayBeAway?unexpiredStarted(r,at):active(r,at)))throw Error('This room is no longer available');
@@ -451,8 +457,8 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
     }else if(body.action==='invite-create'){
      // Each issued invitation stays available until someone uses it (ADR-128).
      if(!host)throw Error('Host access required');
-     if(Object.keys(body).some(key=>!['action','roomId','hostToken'].includes(key)))throw Error('Invalid invitation request');
-     result={token:createInvitation(r,at)};
+     if((body.post!==undefined&&body.post!==true)||Object.keys(body).some(key=>!['action','roomId','hostToken','post'].includes(key)))throw Error('Invalid invitation request');
+     result={token:createInvitation(r,at,body.post===true)};
     }else if(body.action==='direct-create'){
      if(!unlocked||r.directDisabled===true)throw Error('Shared room links are disabled by the host');
      const sessionHash=viewerSessionHash(body.viewerSessionKey), tokenHash=admissionToken(body.token)?digest(body.token):undefined;
@@ -478,6 +484,14 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
      setRoomTitle(r,title);
      if(r.listing?.listed===true&&r.listing.title!==title)r.listing={...r.listing,title};
      result={saved:true,title};
+    }else if(body.action==='follow-question'){
+     // One question, in the sharer's words, for people asking to follow. Empty takes it away.
+     if(!host)throw Error('Host approval required');
+     if(typeof body.question!=='string'||body.question.length>FOLLOW_QUESTION_MAX||/[\x00-\x1f\x7f]/.test(body.question)||
+        Object.keys(body).some(key=>!['action','roomId','hostToken','question'].includes(key)))throw Error('Enter a question of up to 200 characters');
+     const question=body.question.trim();
+     if(question)r.followQuestion=question;else delete r.followQuestion;
+     result={saved:true,question};
     }else if(body.action==='listing'){
      if(!host)throw Error('Host approval required');
      if(body.leavingHostId!==undefined){
@@ -557,6 +571,14 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
      r.directoryCover.revision=randomBytes(16).toString('base64url');
      writeCover(jpegBase64);
      result=coverState(r);
+    }else if(body.action==='follow-owner'){
+     // Who to follow, for the browser that came in on one of the sharer's invitations (ADR-128). Nobody else is told.
+     if(Object.keys(body).some(key=>!['action','roomId','invitation','viewerSessionKey'].includes(key))||
+        !personalInvitation(r,body.invitation,viewerSessionHash(body.viewerSessionKey)))throw Error('Request unavailable');
+     const owner=ownerIdentity(r);
+     if(!owner?.person||!owner.personSeal||!owner.personProof)throw Object.assign(new Error('The sharer has not published who they are.'),{status:403,code:'follow-unavailable'});
+     result={person:owner.person,personSeal:owner.personSeal,personProof:owner.personProof,host:typeof owner.host==='string'?owner.host:''};
+     return false;
     }else if(body.action==='request'){
      // Private requests use the live room, where the owner can open the sealed proof.
      const publication=followerPublication(r,at);
@@ -568,8 +590,18 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
      const asFollower=awayGrant||!publiclyListed(r)&&accepted===body.handle&&!!accepted&&hostPresent(r);
      const linked=!asFollower&&memberLink(r,body.link);
      if(body.link!==undefined&&!linked&&!asFollower)throw Error('This room link is unavailable');
-     if(!publiclyListed(r)&&!asFollower&&!linked)throw Error('This room is not accepting requests');
+     // The sharer's invitation is their word for this browser: its request to follow needs no listing, link or answer,
+     // and the sharer's own browser accepts it without asking them. Only the browser that used the invitation can say so.
+     const invited=!asFollower&&body.invitation!==undefined&&personalInvitation(r,body.invitation,viewerSessionHash(body.viewerSessionKey));
+     const invitationHash=invited?digest(body.invitation):undefined;
+     if(invited&&(linked||body.message!==''||body.handle!==undefined||body.followerHandles!==undefined))throw Error('Request unavailable');
+     if(body.invitation!==undefined&&!invited&&!asFollower)throw Error('Request unavailable');
+     if(!publiclyListed(r)&&!asFollower&&!linked&&!invited)throw Error('This room is not accepting requests');
      if(!text(body.name,60)||typeof body.message!=='string'||body.message.length>300||/[\x00-\x1f\x7f]/.test(body.message))throw Error('Enter your name and a short message');
+     // Someone the sharer already accepted is not asked again.
+     const asked=!accepted&&!invited&&typeof r.followQuestion==='string'&&r.followQuestion?r.followQuestion:undefined;
+     if(!accepted&&!invited&&body.answerTo!==undefined&&body.answerTo!==digest(asked??''))throw Error('The question changed. Refresh the room and answer the new question.');
+     if(asked&&!body.message.trim())throw Error('Answer the sharer\u2019s question to ask to follow');
      const followOwner=asFollower?publication.person:ownerIdentity(r)?.person;
      if(!followOwner)throw Object.assign(new Error('The sharer needs to reopen and update this room before you can ask to follow. You can also ask them for an invitation.'),{status:403,code:'follow-unavailable'});
      const sessionHash=viewerSessionHash(body.viewerSessionKey);
@@ -582,21 +614,23 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
      if(previous){
       if(current.includes(previous)&&previous.sessionHash===sessionHash&&previous.sealed===body.sealed&&previous.sealKey===body.sealKey&&
          previous.name===body.name.trim()&&previous.message===body.message.trim()&&
-         previous.linkGeneration===(linked?(r.directGeneration||0):undefined)&&previous.followerHandle===(asFollower?accepted:undefined)){
+         previous.linkGeneration===(linked?(r.directGeneration||0):undefined)&&previous.followerHandle===(asFollower?accepted:undefined)&&previous.invitationHash===invitationHash){
        result={id:previous.id,token,status:previous.status};
        return false;
       }
       throw Error('Request unavailable');
      }
+     // Retry only the same sealed request. One invitation cannot enrol another identity.
+     if(invited&&current.some(q=>q.invitationHash===invitationHash))throw Error('Request unavailable');
      if(invitationAccess(r,token)||memberLink(r,token))throw Error('Request unavailable');
      if(!awayGrant&&current.filter(request=>request.status==='pending').length>=REQUEST_LIMITS.pending)throw Error('This room has too many pending requests');
      if(current.filter(request=>request.status!=='declined').length>=REQUEST_LIMITS.active)
       throw Error('This room has no space for more requests. Ask the sharer to send an invitation.');
-     if(maxPeers!==undefined&&members(r).length>=maxPeers)throw Error('This room is full');
+     if(!invited&&maxPeers!==undefined&&members(r).length>=maxPeers)throw Error('This room is full');
      const keepDeclines=new Set(current.filter(request=>request.status==='declined').slice(-REQUEST_LIMITS.declined));
      r.directoryRequests=current.filter(request=>request.status!=='declined'||keepDeclines.has(request));
      const id=randomBytes(12).toString('base64url');
-     r.directoryRequests.push({id,tokenHash,sessionHash,name:body.name.trim(),message:body.message.trim(),status:awayGrant?'approved':'pending',
+     r.directoryRequests.push({id,tokenHash,sessionHash,name:body.name.trim(),message:body.message.trim(),...(asked?{question:asked}:{}),...(invited?{invited:true,invitationHash}:{}),status:awayGrant?'approved':'pending',
       sealed:body.sealed,sealKey:body.sealKey,...(!asFollower?{followOwner}:{}),...(asFollower?{followerHandle:accepted,followerOwner:publication.person,...(awayGrant?{awayGrant:true}:{})}:linked?{linkGeneration:r.directGeneration||0}:{}),
       ...(r.pageEpoch&&publiclyListed(r)?{listingGeneration:r.listingGeneration}:{})});
      result={id,token,status:awayGrant?'approved':'pending'};
@@ -654,8 +688,8 @@ export function makeRoomDirectory({list,read,readCoverRoom=read,readCoverBytes,m
      // Keep routine host review responses small. Only the owner can see a sealed request's token commitment.
      const current=r.directoryRequests.filter(q=>currentRequest(r,q,at));
      const recent=new Set(current.filter(q=>q.status!=='pending').slice(-24));
-     result={requests:current.filter(q=>q.status==='pending'||recent.has(q)).map(({id,name,message,status,sealed,sealKey,tokenHash,followerHandle})=>
-      ({id,name,message,status,...(sealed?{sealed,sealKey,tokenHash}:{}),...(followerHandle?{forFollowers:true}:{})})),
+     result={requests:current.filter(q=>q.status==='pending'||recent.has(q)).map(({id,name,message,question,invited,invitationHash,status,sealed,sealKey,tokenHash,followerHandle})=>
+      ({id,name,message,...(question?{question}:{}),...(invited?{invited:true,invitationHash}:{}),status,...(sealed?{sealed,sealKey,tokenHash}:{}),...(followerHandle?{forFollowers:true}:{})})),
       ...(r.tells?.length?{tells:r.tells.length}:{})};
     }else throw Error('Unknown directory action');
     if(!publiclyListed(r)&&(body.action==='followers'||unlist)){

@@ -34,7 +34,9 @@ export function makePageRequestMutation({store,now=Date.now,readEpoch,commit,rea
    const priorIds=new Set(kept.map(q=>q.id));
    const pending=[],epochRequests=[];
    for(const q of room.directoryRequests){
-    if(q.status==='pending'&&!priorIds.has(q.id))pending.push({...q,expiresAtMs:q.expiresAtMs??at+lifetime});
+    // An invited guest already entered the live room. Keep their request with that room
+    // when the owner withdraws or changes the Home listing during the handshake.
+    if(!q.invited&&q.status==='pending'&&!priorIds.has(q.id))pending.push({...q,expiresAtMs:q.expiresAtMs??at+lifetime});
     else {
      const {expiresAtMs,...decision}=q;
      epochRequests.push(decision);

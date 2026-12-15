@@ -1,10 +1,11 @@
+import {followQuestionCopy} from './follow-question';
 import {inviteSend} from './invite-send';
 import type {InvitationHandoff} from './room-invitations';
 
 export type JoinDecision='approved'|'declined';
 export type FollowDecision=JoinDecision|'blocked';
 /** `sealed` and `sealKey` come with a request from a browser that has a person key: who is asking, readable only by the owner (ADR-119). */
-export type JoinRequest={id:string;name:string;message?:string;status:'pending'|JoinDecision;sealed?:string;sealKey?:string;tokenHash?:string;forFollowers?:true};
+export type JoinRequest={id:string;name:string;message?:string;question?:string;/** The coordinator saw this browser come in on one of the sharer's invitations. */invited?:true;invitationHash?:string;status:'pending'|JoinDecision;sealed?:string;sealKey?:string;tokenHash?:string;forFollowers?:true};
 
 export const joinRequestCopy={
   none:'Nobody is asking to join.',
@@ -52,7 +53,7 @@ export function joinRequestCards(requests:readonly JoinRequest[],o:{
     card.dataset.joinRequest=request.status;
     if(follows)card.dataset.followRequest='';
     state.className='join-request-state';
-    card.append(el('h3',request.name),el('p',request.message||joinRequestCopy.noNote),state);
+    card.append(el('h3',request.name),...(request.question?[el('p',followQuestionCopy.asked(request.question))]:[]),el('p',request.message||joinRequestCopy.noNote),state);
     if(request.status!=='pending')return card;
     let answering=o.busy?.(request.id)??false,answered=false;
     const actions:HTMLButtonElement[]=[];

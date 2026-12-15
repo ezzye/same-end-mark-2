@@ -1,4 +1,7 @@
 import {requestReceipts,type RequestReceipt} from './room-request-receipts';
+import {followQuestionCopy,showFollowQuestion} from './follow-question';
+import {UNNAMED_GUEST} from './invited-follow';
+import {ticketHash} from './plan-invite';
 import {joinRequestCards,joinRequestCopy,waitingRequests,type FollowDecision,type JoinRequest} from './join-requests';
 import {roomPeopleLabel} from './room-presence';
 import {cleanNickname,NICKNAME_LIMIT} from './nickname';
@@ -17,6 +20,7 @@ type Follows={
  has(list:PeopleList,key:unknown):boolean;
  list?(list:PeopleList):KnownPerson[];
  add(list:PeopleList,key:unknown,nickname:unknown,seal?:unknown):Promise<boolean>;
+ acceptInvited?(roomId:string, invitationHash:string, tokenHash:string, key:string, nickname:string, seal?:unknown):Promise<'approved'|'declined'|'retry'>;
  setSeal?(list:PeopleList,key:unknown,seal:unknown):Promise<boolean>;
  rememberFollowing(key:string,nickname:string,receiptId:string,expiresAtMs:number,seal?:unknown):Promise<boolean>;
 };
@@ -24,6 +28,8 @@ type Follows={
 type Host={roomId:string;hostToken:string};
 type ListedRoom = {
  roomId: string;
+ /** The sharer's question to anyone asking to follow them. */
+ followQuestion?: string;
  title: string;
  description: string;
  host: string;
@@ -159,11 +165,11 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
  const showPeople=(rooms:readonly ListedRoom[])=>drawPeople?.(homePeople(follows?.list?.('following')??[],
   rooms.map(room=>({roomId:room.roomId,owner:owners.get(room.roomId)?.key,state:roomState(room)}))));
  const askLabel=(roomId:string)=>pending.has(roomId)?(pending.get(roomId)?.followOwner&&!pending.get(roomId)?.followOwner?.joinOnly?directoryCopy.followAsked:directoryCopy.asked)
-  :followsOwner(roomId)&&nickname?.()?directoryCopy.join:owners.has(roomId)?directoryCopy.follow:directoryCopy.ask;
+  :followsOwner(roomId)?directoryCopy.join:owners.has(roomId)?directoryCopy.follow:directoryCopy.ask;
  let autoJoinRoom:string|undefined;
  const sendingRequests=new Set<string>();
  let provedRequests=new Map<string,{claim:string;key:string;seal?:string}>();
- const claimOf=(q:JoinRequest)=>JSON.stringify([q.tokenHash,q.sealed,q.sealKey,q.name,q.message]);
+ const claimOf=(q:JoinRequest)=>JSON.stringify([q.tokenHash,q.sealed,q.sealKey,q.name,q.message,q.invited,q.invitationHash]);
  function provedRequest(q:JoinRequest){
   const verified=provedRequests.get(q.id);
   return verified?.claim===claimOf(q)?verified.key:undefined;
@@ -204,7 +210,7 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
   notifyWaiting(0);
  }
  function syncReviewHost(){if(reviewHost&&!sameHost(reviewHost))clearReview();}
- function decideRequest(h:Host,id:string,answer:FollowDecision|'automatic'){
+ function decideRequest(h:Host,id:string,answer:FollowDecision|'automatic'|'invited'){
   if(!sameHost(h))return Promise.resolve();
   const epoch=reviewEpoch,isCurrent=()=>epoch===reviewEpoch&&sameHost(h);
   const pendingKey=answerKey(h,id);
@@ -218,12 +224,21 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
    const key=provedRequest(q);
    if(q.sealed&&!key)throw Error('Could not verify this follow request.');
    if(q.forFollowers&&answer!=='automatic')return;
-   let decision=answer;
+   // Someone the sharer invited is accepted as if the sharer had pressed Accept: the proof is opened and checked
+   // just the same, and a person the sharer blocked stays out.
+   if(answer==='invited'&&(q.invited!==true||!q.invitationHash||!key||!follows?.acceptInvited))return;
+   let decision:FollowDecision|'automatic'=answer==='invited'?'approved':answer;
    let acceptance:string|undefined;
    if(key&&follows){
     if(!await follows.load())throw Error('Could not read the saved follow list.');
     if(!isCurrent())return;
     const blocked=follows.has('blocked',key);
+    if(answer==='invited'){
+     if(!q.tokenHash||!q.invitationHash||!follows.acceptInvited)return;
+     const result=await follows.acceptInvited(h.roomId,q.invitationHash,q.tokenHash,key,q.name,sealOf(q));
+     if(result==='retry'||!isCurrent())return;
+     decision=result;
+    }
     if(answer==='automatic'){
      if(blocked)decision='declined';
      else if(follows.has('followers',key)){decision='approved';void follows.setSeal?.('followers',key,sealOf(q));}
@@ -244,7 +259,7 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
      }
     }
    }
-   if(answer==='automatic'&&key&&follows){
+   if((answer==='automatic'||answer==='invited'&&decision==='approved')&&key&&follows){
     if(!await follows.load())return;
     const stillBlocked=follows.has('blocked',key);
     if(decision==='approved'?(stillBlocked||!follows.has('followers',key)):!stillBlocked)return;
@@ -268,7 +283,7 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
   const busy=(id:string)=>pendingAnswers.has(answerKey(h,id));
   const visible=requests.filter(q=>{
    const key=provedRequest(q);
-   return !q.forFollowers&&(!q.sealed||!!key)&&(!approvalEntry()||q.status!=='pending'||!!key)&&!follows?.has('blocked',key)&&
+   return !q.forFollowers&&!(q.invited===true&&q.status==='pending'&&!!key)&&(!q.sealed||!!key)&&(!approvalEntry()||q.status!=='pending'||!!key)&&!follows?.has('blocked',key)&&
     !(q.status==='pending'&&follows?.has('followers',key)&&!manuallyAccepted.has(answerKey(h,q.id)));
   });
   const review=JSON.stringify([h,visible,visible.map(q=>[q.status==='pending'&&busy(q.id),!!provedRequest(q)])]);
@@ -300,7 +315,9 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
   if(!saved||!follows)return;
   for(const q of rows){
    const key=provedRequest(q);
-   if(q.status==='pending'&&key&&(follows.has('blocked',key)||follows.has('followers',key)&&!manuallyAccepted.has(answerKey(h,q.id)))){
+   if(q.status==='pending'&&key&&q.invited===true){
+    await decideRequest(h,q.id,'invited').catch(()=>{});
+   }else if(q.status==='pending'&&key&&(follows.has('blocked',key)||follows.has('followers',key)&&!manuallyAccepted.has(answerKey(h,q.id)))){
     await decideRequest(h,q.id,'automatic').catch(()=>{});
    }
   }
@@ -361,7 +378,7 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
     if (focused) el('directory-heading').focus();
     continue;
    }
-   if (next && (next.availability !== visible.room.availability || next.share !== visible.room.share ||
+   if (next && (next.availability !== visible.room.availability || next.share !== visible.room.share || next.followQuestion !== visible.room.followQuestion ||
     approvalEntry()&&visible.ownerVerified!==owners.has(id))) {
     const focused = document.activeElement?.closest('.directory-room-card') === visible.card;
     stopCard(visible);
@@ -441,7 +458,7 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
    ?{person:room.person,personSeal:room.personSeal,personProof:room.personProof}:{};
   const row={roomId:room.roomId,title:room.title,description:'',host:room.host||'The sharer',
    participants:Number.isSafeInteger(room.participants)&&room.participants!>=0?room.participants:undefined,
-   ...owner,...(room.availability==='host-away'?{availability:'host-away' as const}:{}),link} as ListedRoom;
+   ...owner,...(linkText(room.followQuestion,200)?{followQuestion:room.followQuestion}:{}),...(room.availability==='host-away'?{availability:'host-away' as const}:{}),link} as ListedRoom;
   linkedRooms=[...linkedRooms.filter(other=>other.roomId!==row.roomId),row].slice(-4);
  }
  async function followerOnly(data:{rooms:ListedRoom[];followers?:unknown},background:boolean):Promise<ListedRoom[]>{
@@ -622,9 +639,9 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
    const available=!follows||await follows.load();
    if(!browsing()||!visibleRooms.get(room.roomId)?.present)return;
    const known=cleanNickname(nickname?.());
-   if(available&&followsOwner(room.roomId)&&known){
+   if(available&&followsOwner(room.roomId)){
     if(host()){status.textContent=directoryCopy.hosting;ask.disabled=false;return}
-    await send(known,'',true);return}
+    await send(known||UNNAMED_GUEST,'',true);return}
    autoJoinRoom=undefined;
    how.textContent=owners.has(room.roomId)?directoryCopy.followHow(room.host):directoryCopy.how;
    form.hidden=false;ask.hidden=true;ask.disabled=false;if(!name.value)name.value=known;name.focus();
@@ -636,7 +653,11 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
   nameLabel.append(name);messageLabel.append(message);
   submit.textContent=directoryCopy.send;
   status.setAttribute('role','status');
-  form.append(how,nameLabel,messageLabel,submit);
+  // The sharer's own question takes the place of the optional note, and has to be answered.
+  const question=typeof room.followQuestion==='string'?room.followQuestion.trim():'';
+  const asked=node('p');asked.className='directory-question';
+  if(question){showFollowQuestion(asked,question);messageLabel.firstChild!.textContent=followQuestionCopy.answer;message.required=true;}
+  form.append(how,nameLabel,...(question?[asked]:[]),messageLabel,submit);
   form.onsubmit=e=>{e.preventDefault();return send(name.value,message.value)};
   async function send(asName:string,note:string,automatic=false){
    if(sendingRequests.has(room.roomId))return;
@@ -665,7 +686,7 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
     const handle=visibleRooms.get(room.roomId)?.room.handle,link=visibleRooms.get(room.roomId)?.room.link;
     const sessionKey=approvalEntry()?viewerSessionKey?.(room.roomId):undefined;
     if(approvalEntry()&&!sessionKey)throw Error('Could not keep your request in this browser. Try again.');
-    const result=await request({action:'request',roomId:room.roomId,name:requestedName,message:requestNote,...envelope,...(handle?{handle}:link?{link}:{}),
+    const result=await request({action:'request',roomId:room.roomId,name:requestedName,message:requestNote,...(!automatic&&question?{answerTo:await ticketHash(question)}:{}),...envelope,...(handle?{handle}:link?{link}:{}),
      ...(sessionKey?{viewerSessionKey:sessionKey}:{}),
      ...(handles?.length?{followerHandles:handles.slice(0,2)}:{})});
     const followOwner=owner&&envelope?.requestToken===result.token
@@ -684,6 +705,8 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
    }catch(e){
     if(autoJoinRoom===room.roomId)autoJoinRoom=undefined;
     status.textContent=(e as Error).message;
+    // Someone who thought they were already a follower is shown the question after all.
+    if(automatic&&question&&form.hidden){form.hidden=false;ask.hidden=true;if(!name.value)name.value=requestedName;message.focus();}
    }finally{
     sendingRequests.delete(room.roomId);
     ask.disabled=pending.has(room.roomId);submit.disabled=false;

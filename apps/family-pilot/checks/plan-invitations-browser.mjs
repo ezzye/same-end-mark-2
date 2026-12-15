@@ -177,6 +177,10 @@ try {
   await shot(guest, 'phone-4-guest-room-open');
   await enter.click();
   await inRoom(guest, 'Family quiz');
+  at('the host keeps the calendar name locally and the guest follows automatically');
+  await host.waitForFunction(()=>[...document.querySelectorAll('#people-followers-list li span')].some(node=>node.textContent==='Mum'),null,wait);
+  await guest.waitForFunction(()=>document.querySelector('#people-following-list li'),null,wait);
+  report.checked.push('The host saved Mum under the private calendar label and her browser followed the host.');
   report.checked.push('With no further press from the host, starting a room near the planned time let the guest in: Come in appeared on her open invitation and took her into the room.');
 
   at('the same link in another browser stays out, and her own browser can come back');

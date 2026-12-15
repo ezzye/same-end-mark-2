@@ -874,3 +874,118 @@ test('sealed tells expire separately when an owner goes away, and are never stor
  assert.equal((await tell()).statusCode,200,'the visitor can retry after expiry');
  assert.equal(data(await action('tells')).tells.length,1);
 });
+test('a sharer\'s question is shown with the room, must be answered to ask to follow, and comes back with the answer',async()=>{
+ const f=fixture(),r=await f.create();await f.connect('host',await f.ticket(r,r.hostToken));await f.auth('host',r,r.hostToken);await unlock(f,r);
+ const action=(a,extra={})=>f.http('/api/directory',{action:a,roomId:r.roomId,...extra});
+ assert.equal((await action('listing',{listed:true,title:'Friends',description:'An evening together',host:'Ez',openDirect:true,hostToken:r.hostToken})).statusCode,200);
+ const question='Follow me at https://instagram.com/ez then tell me your Instagram name.';
+ // Only the host sets it, and only as one bounded line.
+ assert.equal((await action('follow-question',{question,hostToken:r.viewerToken})).statusCode,400);
+ assert.equal((await action('follow-question',{question:'x'.repeat(201),hostToken:r.hostToken})).statusCode,400);
+ assert.equal((await action('follow-question',{question:'two\nlines',hostToken:r.hostToken})).statusCode,400);
+ assert.equal((await action('follow-question',{question,extra:1,hostToken:r.hostToken})).statusCode,400);
+ assert.equal('followQuestion' in data(await f.http('/api/directory')).rooms[0],false);
+ assert.deepEqual(data(await action('follow-question',{question:`  ${question} `,hostToken:r.hostToken})),{saved:true,question});
+ assert.equal(data(await f.http('/api/directory')).rooms[0].followQuestion,question);
+ // No answer, no request.
+ const empty=await action('request',{name:'Guest',message:'   '});
+ assert.equal(empty.statusCode,400);assert.match(data(empty).error,/Answer the sharer/);
+ const answerTo=createHash('sha256').update(question).digest('hex');
+ assert.equal((await action('request',{name:'Guest',message:'Answered another question',answerTo:'0'.repeat(64)})).statusCode,400);
+ const q=data(await action('request',{name:'Guest',message:'I am @guest_on_insta',answerTo}));assert.equal(q.status,'pending');
+ const seen=data(await action('review',{hostToken:r.hostToken})).requests.find(row=>row.id===q.id);
+ assert.equal(seen.question,question);assert.equal(seen.message,'I am @guest_on_insta');
+ // The sharer still decides.
+ assert.equal(data(await action('review',{id:q.id,decision:'declined',hostToken:r.hostToken})).requests.find(row=>row.id===q.id).status,'declined');
+ // A later change of question does not rewrite what an earlier person was asked; clearing it restores the plain request.
+ assert.deepEqual(data(await action('follow-question',{question:'',hostToken:r.hostToken})),{saved:true,question:''});
+ assert.equal('followQuestion' in data(await f.http('/api/directory')).rooms[0],false);
+ const plain=data(await action('request',{name:'Other',message:''}));assert.equal(plain.status,'pending');
+ const rows=data(await action('review',{hostToken:r.hostToken})).requests;
+ assert.equal('question' in rows.find(row=>row.id===plain.id),false);
+});
+test('the browser that came in on an invitation can ask to follow without answering the question, and is marked invited',async()=>{
+ const f=fixture(),r=await f.create();await f.connect('host',await f.ticket(r,r.hostToken));await f.auth('host',r,r.hostToken);await unlock(f,r);
+ const action=(a,extra={})=>f.http('/api/directory',{action:a,roomId:r.roomId,...extra});
+ // The sharer has said who they are, and set a question for strangers.
+ assert.equal((await action('listing',{listed:true,title:'Friends',description:'An evening together',host:'Ez',openDirect:true,hostToken:r.hostToken})).statusCode,200);
+ const shown=data(await f.http('/api/directory')).rooms[0];
+ assert.equal((await action('follow-question',{question:'How do we know each other?',hostToken:r.hostToken})).statusCode,200);
+ const invitation=await newInvite(f,r),sessionKey=randomBytes(32).toString('base64url'),otherKey=randomBytes(32).toString('base64url');
+ const enter=key=>f.http('/api/socket-ticket',{roomId:r.roomId,token:invitation,sourceKey,forwarding:true,viewerSessionKey:key});
+ // Before it is used, the invitation says nothing about who the sharer is.
+ assert.equal((await action('follow-owner',{invitation,viewerSessionKey:sessionKey})).statusCode,400);
+ const ticket=data(await enter(sessionKey)).ticket;assert.ok(ticket);
+ await f.connect('guest',ticket);assert.equal((await f.auth('guest',r,invitation)).statusCode,200);
+ // Only the browser that used it is told, and only that.
+ assert.equal((await action('follow-owner',{invitation,viewerSessionKey:otherKey})).statusCode,400);
+ assert.equal((await action('follow-owner',{invitation:r.hostToken,viewerSessionKey:sessionKey})).statusCode,400);
+ assert.equal((await action('follow-owner',{invitation,viewerSessionKey:sessionKey,extra:1})).statusCode,400);
+ const owner=data(await action('follow-owner',{invitation,viewerSessionKey:sessionKey}));
+ assert.deepEqual(owner,{person:shown.person,personSeal:shown.personSeal,personProof:shown.personProof,host:'Ez'});
+ // A stranger still has to answer, and another browser cannot borrow the invitation.
+ const envelope=()=>({sealed:'c'.repeat(100),sealKey:createECDH('prime256v1').generateKeys().toString('base64url'),requestToken:randomBytes(32).toString('base64url')});
+ assert.equal((await action('request',{name:'Stranger',message:'',...envelope(),viewerSessionKey:otherKey})).statusCode,400);
+ assert.equal((await action('request',{name:'Borrower',message:'',...envelope(),invitation,viewerSessionKey:otherKey})).statusCode,400);
+ const mine=envelope();
+ const asked=await action('request',{name:'Aunt May',message:'',...mine,invitation,viewerSessionKey:sessionKey});
+ assert.equal(asked.statusCode,200,asked.body);
+ const receipt=data(asked);assert.equal(receipt.status,'pending');assert.equal(receipt.token,mine.requestToken);
+ const row=data(await action('review',{hostToken:r.hostToken})).requests.find(q=>q.id===receipt.id);
+ assert.equal(row.invitationHash,createHash('sha256').update(invitation).digest('hex'));
+ assert.equal(data(await action('request',{name:'Aunt May',message:'',...mine,invitation,viewerSessionKey:sessionKey})).id,receipt.id);
+ assert.equal((await action('request',{name:'Someone else',message:'',...envelope(),invitation,viewerSessionKey:sessionKey})).statusCode,400);
+ assert.equal(row.invited,true);assert.equal('question' in row,false);assert.equal(row.name,'Aunt May');
+ // The sharer's browser accepts it with the same signed acceptance as any follow.
+ const approved=await action('review',{id:receipt.id,decision:'approved',hostToken:r.hostToken});
+ assert.equal(approved.statusCode,200,approved.body);
+ const status=data(await action('status',{id:receipt.id,token:mine.requestToken}));
+ assert.equal(status.status,'approved');assert.equal(typeof status.followAcceptance,'string');
+ // A follow receipt does not create another room credential.
+ assert.notEqual((await f.http('/api/socket-ticket',{roomId:r.roomId,token:mine.requestToken,sourceKey,forwarding:true,viewerSessionKey:sessionKey})).statusCode,200);
+ assert.equal((await action('request',{name:'New identity',message:'',...envelope(),invitation,viewerSessionKey:sessionKey})).statusCode,400);
+ // A request made the ordinary way is never marked invited.
+ const plain=data(await action('request',{name:'Stranger',message:'We met at the match'}));
+ assert.equal('invited' in data(await action('review',{hostToken:r.hostToken})).requests.find(q=>q.id===plain.id),false);
+});
+test('an invited browser can ask to follow in a private room that is not on Home, once the sharer has said who they are',async()=>{
+ const f=fixture(),r=await f.create();await f.connect('host',await f.ticket(r,r.hostToken));await f.auth('host',r,r.hostToken);
+ const action=(a,extra={})=>f.http('/api/directory',{action:a,roomId:r.roomId,...extra});
+ const invitation=await newInvite(f,r),sessionKey=randomBytes(32).toString('base64url');
+ const ticket=data(await f.http('/api/socket-ticket',{roomId:r.roomId,token:invitation,sourceKey,forwarding:true,viewerSessionKey:sessionKey})).ticket;
+ await f.connect('guest',ticket);assert.equal((await f.auth('guest',r,invitation)).statusCode,200);
+ // Nothing to follow yet.
+ const early=await action('follow-owner',{invitation,viewerSessionKey:sessionKey});
+ assert.equal(early.statusCode,403);assert.equal(data(early).code,'follow-unavailable');
+ const owner=ownerPerson();
+ assert.equal((await action('followers',{hostToken:r.hostToken,person:owner.person,personSeal:owner.personSeal,personProof:owner.proof(r.roomId),host:'Ez',handles:[],day:Math.floor(Date.now()/86_400_000)})).statusCode,200);
+ assert.deepEqual(data(await action('follow-owner',{invitation,viewerSessionKey:sessionKey})),{person:owner.person,personSeal:owner.personSeal,personProof:owner.proof(r.roomId),host:'Ez'});
+ const envelope={sealed:'c'.repeat(100),sealKey:createECDH('prime256v1').generateKeys().toString('base64url'),requestToken:randomBytes(32).toString('base64url')};
+ assert.equal((await action('request',{name:'Stranger',message:'hello',...envelope,viewerSessionKey:randomBytes(32).toString('base64url')})).statusCode,400);
+ const asked=await action('request',{name:'Aunt May',message:'',...envelope,invitation,viewerSessionKey:sessionKey});
+ assert.equal(asked.statusCode,200,asked.body);
+ assert.equal(data(await action('review',{hostToken:r.hostToken})).requests.find(q=>q.id===data(asked).id).invited,true);
+ assert.deepEqual(data(await action('status',{id:data(asked).id,token:envelope.requestToken})),{status:'pending'});
+});
+
+test('a host post invitation stays entry-only and an existing follower can return to a listed room with a question',async()=>{
+ const {f,r,action}=await coverFixture({profile:CHAT_ROOM_PROFILE,rawForms:true});
+ const identity=ownerPerson(),handle=randomBytes(8).toString('base64url');
+ const proof={person:identity.person,personSeal:identity.personSeal,personProof:identity.proof(r.roomId)};
+ assert.equal((await action('listing',{...listingFields,...proof})).statusCode,200);
+ assert.equal((await action('followers',{...proof,host:'Host',day:Math.floor(Date.now()/86_400_000),handles:[handle]})).statusCode,200);
+ assert.equal((await action('follow-question',{question:'How do we know each other?'})).statusCode,200);
+ const post=data(await action('invite-create',{post:true})).token,viewerSessionKey=randomBytes(32).toString('base64url');
+ const auth={roomId:r.roomId,token:post,sourceKey,forwarding:true,profile:CHAT_ROOM_PROFILE,roomChatVersion:1};
+ const {ticket}=data(await f.http('/api/socket-ticket',{...auth,viewerSessionKey}));
+ assert.ok(ticket);await f.connect('reader',ticket);
+ assert.equal((await f.message('reader',{type:'auth',...auth})).statusCode,200);
+ const send=(a,fields)=>f.http('/api/directory',{action:a,roomId:r.roomId,...fields});
+ assert.equal((await send('follow-owner',{invitation:post,viewerSessionKey})).statusCode,400);
+ const payload={...syntheticFollowOwner().request(),name:'Reader',message:'',viewerSessionKey};
+ assert.equal((await send('request',{...payload,invitation:post})).statusCode,400);
+ assert.equal((await send('request',{...payload,invited:true})).statusCode,400);
+ assert.equal((await send('request',{...payload,followerHandles:[handle]})).statusCode,200);
+ const [row]=data(await action('review')).requests;
+ assert.equal(row.status,'pending');assert.equal(row.invited,undefined);
+});

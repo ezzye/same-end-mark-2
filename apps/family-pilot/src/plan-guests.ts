@@ -22,6 +22,7 @@ const STORE = 'same-end-plan-guests-v1', DAY_MS = 86_400_000, EARLY_MS = 30 * 60
 /** The planner's side of invitations: who was invited, their links, their replies, and letting them into the room. */
 export function createPlanGuests(options:{
   request(body:object):Promise<unknown>;
+  registerInvitation?:(roomId:string, hash:string, name:string)=>Promise<boolean>;
   person():Promise<Person>;
   origin:string;
   /** The room this browser is hosting now, if any. */
@@ -157,6 +158,12 @@ export function createPlanGuests(options:{
     if (!room) throw Error(guestsCopy.noRoom);
     const signed = await signPlanRoom(await options.person(), plan.id, room.roomId, room.hostToken);
     if (!signed) throw Error(guestsCopy.key);
+    // Register in the planner's browser before opening the door. Guest names never leave this device.
+    if (options.registerInvitation) {
+      for (const guest of entry(plan).guests) {
+        await options.registerInvitation(room.roomId,await hashOf(guest.ticket),guest.name).catch(()=>false);
+      }
+    }
     await options.request(signed);
     read();
     const row = find(plan);

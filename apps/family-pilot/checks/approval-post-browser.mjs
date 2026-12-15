@@ -126,6 +126,8 @@ try {
   await clickChatPost(visitor);
   await member.locator('#room-timeline').getByText('Generated message from the accepted follower.',{exact:true}).first().waitFor();
   report.checks.memberPostNeedsAcceptedFollowAndEnablesPeerChat = true;
+  assert.equal(await recipient.locator('#people-following-list li').count(),0,'An owner post has no automatic follow');
+  report.checks.postDoesNotCreateFollower = true;
 } catch(error) {
   if(!source) report.localState = await Promise.all(peers.map(page => page.evaluate(() => ({
     view:document.body.dataset.view,

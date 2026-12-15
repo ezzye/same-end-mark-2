@@ -2,6 +2,8 @@
 
 2 December 2026. This changes the public entry policy in [ADR-063](063-listed-rooms-open-directly.md). The rights undertaking and device limits follow [ADR-127](127-private-by-default.md). Owner-approved follows use [ADR-118](118-follow.md), [sealed requests](119-sealed-requests.md) and [private follower handles](122-rooms-for-followers.md).
 
+**15 December update.** [ADR-142](142-personal-invitations.md) adds a persistent follow to a personal invitation, preserves entry-only post links and lets the host ask a question before reviewing other requests.
+
 ## Decision
 
 A public listing allows people to discover a room. Admission to its stream, posts and chat requires an invitation from the sharer or a follow the sharer has accepted. A room starts private and unlisted, with four device slots including the sharer. Giving the rights undertaking unlocks eight slots and makes listing optional.

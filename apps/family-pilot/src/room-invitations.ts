@@ -11,6 +11,8 @@ export function createRoomInvitations(options:{
  newOwnerToken:(room:Room)=>Promise<string>;
  memberLink:(room:Room)=>Promise<string>;
  renderStandby:(href:string)=>void;
+ /** One of the owner's one-use invitations has just been handed to someone. `link` is the full link, not the short one. */
+ handedOver?:(link:string,room:Room,fromRoomControls:boolean)=>void;
  busy:(value:boolean)=>void;
 }) {
  let owner:OwnerRoom|undefined;
@@ -44,7 +46,7 @@ export function createRoomInvitations(options:{
   render();
   void refresh(owner);
  }
- async function handoff(deliver:(href:string,stillInRoom:()=>boolean)=>void|Promise<void>,needsGesture=false):Promise<Outcome> {
+ async function handoff(deliver:(href:string,stillInRoom:()=>boolean)=>void|Promise<void>,needsGesture=false,fromRoomControls=false):Promise<Outcome> {
   const room=options.current();
   if(!room)return 'unavailable';
   if(same(sending,room))return 'busy';
@@ -64,8 +66,10 @@ export function createRoomInvitations(options:{
    if(!current(room)||state&&owner!==state)return 'cancelled';
    if(!href)return 'unavailable';
    if(state?.room.oneUse) {
+    const handed=state.ready;
     // Reserve before giving any surface the link. Clipboard fallbacks and messaging targets can also expose it.
     state.ready='';
+    try{options.handedOver?.(handed,room,fromRoomControls);}catch{/* Naming the invitation never stops it being sent. */}
     render();
     void refresh(state);
    }

@@ -6,6 +6,10 @@ Browser publishers capture a user-selected tab/screen with optional shared audio
 
 This is a limited pilot profile, not the fully qualified Mark 2 baseline. See [the pilot profile decision](../../docs/decisions/007-family-pilot.md). Qualification claims are configuration-specific; failed tests are retained. A public URL or a successful ICE connection alone is not playback evidence.
 
+## Personal invitations
+
+[ADR-142](../../docs/decisions/142-personal-invitations.md) explains local guest labels, the signed claim and manual follow questions. Use a separate personal link for each guest. A host's personal handoff or a planned guest ticket can start an automatic follow. An owner’s shared post grants one-browser room entry only.
+
 ## The page beside the stream
 
 [ADR-130](../../docs/decisions/130-the-moments-and-a-call.md) gives the live tab priority while viewers build a playback buffer. In a football room, name the match in host chat to keep goal and big-chance highlights and a summary at half-time and full-time. **Talk** in the chat panel opts in to the separate voice call. Typed chat remains available.
