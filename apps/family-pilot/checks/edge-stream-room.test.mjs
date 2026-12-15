@@ -4,12 +4,12 @@ import {webcrypto,createHash} from 'node:crypto';
 import {build} from 'esbuild';
 import Module from 'node:module';
 if(!globalThis.crypto)globalThis.crypto=webcrypto;
-const built=await build({stdin:{contents:"export {createEdgeStreamRoom} from './src/edge-stream-room';export {createSourceIdentity,signHead,randomKey} from './src/authority';export {readStreamingConfig} from './src/streaming-config';export {buildObjectInfo} from './src/object-integrity'",resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'cjs',write:false});
+const built=await build({stdin:{contents:"export {createStreamServeGate} from './src/stream-serve-gate';export {createEdgeStreamRoom} from './src/edge-stream-room';export {createSourceIdentity,signHead,randomKey} from './src/authority';export {readStreamingConfig} from './src/streaming-config';export {buildObjectInfo} from './src/object-integrity'",resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'cjs',write:false});
 const mod=new Module(process.cwd()+'/edge-room-test.cjs');mod.filename=process.cwd()+'/edge-room-test.cjs';mod.paths=Module._nodeModulePaths(process.cwd());mod._compile(built.outputFiles[0].text,mod.filename);
-const {createEdgeStreamRoom,createSourceIdentity,signHead,randomKey,readStreamingConfig,buildObjectInfo}=mod.exports;
+const {createStreamServeGate,createEdgeStreamRoom,createSourceIdentity,signHead,randomKey,readStreamingConfig,buildObjectInfo}=mod.exports;
 const hash=(algo,b)=>createHash(algo).update(b).digest('hex'), sleep=ms=>new Promise(r=>setTimeout(r,ms));
 async function until(f,ms=2500){const end=Date.now()+ms;while(Date.now()<end){if(f())return;await sleep(10)}throw Error('timeout waiting for room state')}
-async function fixture({firstCopy}={}){
+async function fixture({firstCopy,roles=false}={}){
  const identity=await createSourceIdentity(),config=readStreamingConfig(),nodes=new Map(),deliveries=[],heads=[];config.swarm.askSharerAfterMs=0;config.swarm.retryMs=100;config.swarm.moveAfterMs=100;
  if(firstCopy!==undefined)config.firstCopy.enabled=firstCopy;
  // Explicit scenario timestamps and real elapsed time share the same origin.
@@ -29,7 +29,7 @@ async function fixture({firstCopy}={}){
    sendLiveUrgent(peer,epoch,d){state.urgent.push(d.sequence);if(state.wireUrgency)queueMicrotask(()=>nodes.get(peer)?.room.message(id,{op:'LIVE_URGENT',epochId:epoch,sequence:d.sequence,infoHash:d.infoHash}));return true},
   };
   const sink={async append(d,b,timing){if(state.timings)state.timings.set(d.sequence,timing);if(state.blockInit&&d.sequence===0)await state.blockInit;if(state.failOn===d.sequence)throw Error('decoder failure');assert.equal(hash('sha256',b),d.sha256);if(state.growBuffer&&d.kind==='media')state.buffered=(state.buffered??0)+d.durationMs/1000;items.push(d.sequence)},fail(){state.failed=true},setStreamAvailable(){},setSuppliers(){},setCaughtUp(){},setNetworkPaused(value){state.networkPaused=value},setWaitingForPicture(value){state.waiting=value},pause(){state.paused=true},restoreBreak(mode,chosen){state.restored=[mode,chosen]},snapshot(){return {bufferedSeconds:state.buffered??0,pausedByUser:!!state.paused,state:state.readyAt===undefined?state.readiness:(state.buffered??0)>=state.readyAt?'ready':'filling',bufferTargetSeconds:state.readyAt,qualityAdvice:state.advice??'hold',stalled:!!state.stalled,playing:!!state.playing,presentedFrames:state.frames??0,presentedPlayback:!!state.hadPlayback,startupReason:state.startupReason,away:!!state.away,breakMode:state.breakMode,breakSoundChosen:state.breakSoundChosen}},async close(){state.closed++}};
-  room=createEdgeStreamRoom({roomId:'room',sourceKey:identity.publicKey,...(host?{privateKey:identity.privateKey}:{}),selfId:id,engine,config:firstCopy===config.firstCopy.enabled?config:{...config,firstCopy:{...config.firstCopy,enabled:firstCopy}},device:'phone',now:()=>state.now??now(),current:()=>true,isHost:p=>p==='host',forward:()=>state.forward,firstCopyVisible:()=>!state.hidden,setPictureBits,openPicture:()=>sink});
+  room=createEdgeStreamRoom({roomId:'room',sourceKey:identity.publicKey,...(host?{privateKey:identity.privateKey}:{}),selfId:id,engine,config:firstCopy===config.firstCopy.enabled?config:{...config,firstCopy:{...config.firstCopy,enabled:firstCopy}},device:'phone',now:()=>state.now??now(),current:()=>true,isHost:p=>p==='host',forward:()=>state.forward,forwards:roles?p=>nodes.get(p)?.state.forward===true:undefined,firstCopyVisible:()=>!state.hidden,setPictureBits,openPicture:()=>sink});
   const result={room,engine,cache,items,state,sink};nodes.set(id,result);return result;
  }
  function connect(a,b){nodes.get(a).room.readyPeer(b,true);nodes.get(b).room.readyPeer(a,true)}
@@ -1182,6 +1182,81 @@ async function meshFixture(f,ids,options={}){
  const keptFor=seq=>f.heads.filter(h=>h.from==='host'&&h.head.capability===FIRST_COPY&&h.head.sequence===seq).map(h=>h.to);
  return {host,publish,fromHost,keptFor};
 }
+// A signed offer may have lapsed while the source was offline. No viewer has this piece yet.
+async function missedOffer(t){
+ const f=await fixture({firstCopy:true,roles:true});t.after(()=>f.close());
+ const {host,publish}=await meshFixture(f,['relay','leaf'],{leaf:{forward:false}});
+ await publish(1);
+ await until(()=>f.heads.some(h=>h.from==='relay'&&h.head.capability===FIRST_COPY_READY&&h.head.sequence===1));
+ host.state.now=f.now()+15000; // the previous owner's exclusive first-copy window has expired
+ host.engine.announceLiveHave=()=>true; // control the arrival order of the next two requests
+ await host.room.publish(input('media',2));
+ const desc=n=>[...host.cache.values()].find(x=>x.d.sequence===n).d;
+ const head=f.heads.find(x=>x.from==='host'&&x.head.objects?.some(y=>y.infoHash===desc(1).infoHash)).head;
+ const hash=desc(2).infoHash;
+ assert(!f.heads.some(h=>h.head.capability===FIRST_COPY&&h.head.sequence===2));
+ assert(!host.room.urgent(hash,'leaf'));
+ return {f,host,desc,hash,epochId:head.epochId};
+}
+
+test('relay lead lets a forwarding request 44 ms later go first and keeps the old safety limit',async t=>{
+ const {host,hash}=await missedOffer(t);
+ const gate=createStreamServeGate(2);t.after(()=>gate.close());
+ const admitted=[];
+ t.mock.timers.enable({apis:['Date','setTimeout'],now:Date.now()});
+ const ask=id=>gate.acquire(id,()=>true,id==='relay',()=>host.room.urgent(hash,id),
+   ()=>host.room.defer(hash,id),()=>admitted.push(id),2);
+ const leaf=ask('leaf');
+ assert.deepEqual(admitted,[],'do not commit the first copy to a non-forwarder');
+ t.mock.timers.tick(44);const relay=await ask('relay');
+ assert.deepEqual(admitted,['relay']);
+ t.mock.timers.tick(1455);gate.wake();assert.deepEqual(admitted,['relay']);
+ t.mock.timers.tick(1);gate.wake();assert.deepEqual(admitted,['relay','leaf'],'a slow relay cannot block fallback');
+ (await leaf)();relay();
+});
+
+test('relay lead gives way immediately to authenticated playback urgency',async t=>{
+ const {host,hash,epochId}=await missedOffer(t);
+ const gate=createStreamServeGate(2);t.after(()=>gate.close());
+ let sent=false;
+ const leaf=gate.acquire('leaf',()=>true,false,()=>host.room.urgent(hash,'leaf'),
+  ()=>host.room.defer(hash,'leaf'),()=>{sent=true},2);
+ assert(!sent);
+ host.room.message('leaf',{op:'LIVE_URGENT',epochId,sequence:2,infoHash:hash});
+ gate.wake();assert(sent);(await leaf)();
+});
+
+test('relay lead applies only to media for a receiving neighbour with a connected, willing relay',async t=>{
+ const {f,host,hash,desc,epochId}=await missedOffer(t);
+ const delay=()=>host.room.defer(hash,'leaf');
+ assert.equal(host.room.defer(hash,'relay'),false);
+ const initHint=host.room.defer(desc(0).infoHash,'leaf');
+ assert.equal(delay(),true);
+ f.nodes.get('leaf').state.forward=true;assert.equal(delay(),false);
+ assert.equal(host.room.defer(desc(0).infoHash,'leaf'),initHint,'the existing hint for an already held init stays unchanged');
+ f.nodes.get('leaf').state.forward=false;
+ f.nodes.get('relay').state.forward=false;assert.equal(delay(),false);
+ f.nodes.get('relay').state.forward=true;assert.equal(delay(),true);
+ host.room.message('relay',{op:'LIVE_HEAD',head:{capability:FIRST_COPY_READY,ready:false,epochId}});
+ assert.equal(delay(),false);
+});
+
+test('relay lead ends when the relay disconnects and only the receiving viewer remains',async t=>{
+ const {host,hash}=await missedOffer(t);
+ assert.equal(host.room.defer(hash,'leaf'),true);
+ host.room.readyPeer('relay',false);
+ assert.equal(host.room.defer(hash,'leaf'),false);
+});
+
+test('relay lead does not wait for an unproven neighbour or delay initial playback',async t=>{
+ const f=await fixture({firstCopy:true,roles:true});t.after(()=>f.close());
+ const h=f.node('host',{host:true});f.node('leaf',{forward:false});f.node('passive',{firstCopy:false});
+ f.connect('host','leaf');f.connect('host','passive');
+ h.engine.announceLiveHave=()=>true;
+ await h.room.publish(input('init',0));await h.room.publish(input('media',1));
+ for(const {d} of h.cache.values())assert.equal(h.room.defer(d.infoHash,'leaf'),false);
+});
+
 test('once viewers pass the stream on, the sharer sends each new fragment once and they take it from each other',async()=>{
  const f=await fixture({firstCopy:true});try{
   const ids=['a','b','c'],{host,publish,fromHost,keptFor}=await meshFixture(f,ids);

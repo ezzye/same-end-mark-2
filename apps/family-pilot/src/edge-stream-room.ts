@@ -253,6 +253,15 @@ export function createEdgeStreamRoom(o:Options){
   function defer(hash:string,peer:string){
     const d=known.get(hash),started=spreadStarted.get(hash);
     if(d&&fresh()&&compact(peer)&&keptFromPeer(hash,peer))return true;
+    // Before the first HAVE, let a proven relay request the piece first. The serve
+    // gate still bypasses this hint for urgent or aged requests.
+    if(o.privateKey&&config.firstCopy.enabled&&started===undefined&&d?.kind==='media'&&
+       fresh()&&compact(peer)&&o.forwards?.(peer)===false){
+      return links().some(id=>{
+        const ready=available.get(id);
+        return id!==peer&&compact(id)&&o.forwards?.(id)===true&&!!ready&&ready.sequence>0&&ready.until!==-Infinity;
+      });
+    }
     return !!o.privateKey&&!!d&&fresh()&&compact(peer)&&started!==undefined&&Date.now()-started<config.swarm.sharerSpreadMs&&
       have.holders(d.sequence,links()).some(id=>id!==peer);
   }
