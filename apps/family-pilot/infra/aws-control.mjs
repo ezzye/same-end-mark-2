@@ -52,7 +52,7 @@ const available=(room,now)=>room&&room.expiresAtMs>now&&(!room.pendingUntil||roo
 const copy=x=>structuredClone(x);
 const coverKey=id=>`DIRECTORY-COVER#${id}`;
 const ROOM_CAS_ATTEMPTS=32;
-const durableDirectoryActions=new Set(['undertakings','invite-create','invite-adopt','direct-create','direct-revoke','direct-enable','room-title','listing','followers','viewer-auth']);
+const durableDirectoryActions=new Set(['undertakings','invite-create','invite-adopt','direct-create','direct-revoke','direct-enable','room-title','follow-question','listing','followers','viewer-auth']);
 
 // Storage contract supports optimistic, multi-item compare-and-swap; tests inject a memory implementation.
 export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup=false,probeConnection,iceServers=[],turnProvider,now=()=>Date.now(),readAsset,readTranscriptionAsset,readFontAsset,commentary,programmeTranscriptionMode,programmeLookup,additionalFrontendOrigins=[],publicCreation=false,publicIdentitySecret,deliveryPolicy,audioDeliveryPolicy,renditionAssets,previousRenditionAsset,mediaLadder:mediaLadderConfiguration,logAdmission=entry=>console.log(JSON.stringify(entry)),pushRelay,ownerKey,reportAlert,contact,company,webSource}={}){
@@ -155,7 +155,7 @@ export function makeAdapter({store,post,disconnect,secret,signalUrl,holderLookup
    const claim=guest?await readPlannedClaim(store,room,guest.token,guest.sessionHash,now()):undefined;
    const result=fn(room,bytes=>{jpegBase64=bytes});
    if(result===skipWrite)return {room,result:false};
-   if((result===false&&directoryAction==='request')||['review','status','direct-status'].includes(directoryAction))return {room,result};
+   if((result===false&&directoryAction==='request')||['review','status','direct-status','follow-owner'].includes(directoryAction))return {room,result};
    const tells=room.tells;
    delete room.tells;
    const writes=roomWrite(item,room,jpegBase64);

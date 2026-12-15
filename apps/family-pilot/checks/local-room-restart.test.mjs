@@ -118,12 +118,15 @@ test('local social room survives restart with an owner invitation and member key
   const [status, room] = await f.post('/api/rooms', {sourceKey, profile});
   assert.equal(status, 201);
   await f.join(room, room.hostToken);
+  const question='Where did we meet?';
+  assert.equal((await f.post('/api/directory',{action:'follow-question',roomId:room.roomId,hostToken:room.hostToken,question}))[0],200);
   const [code, link] = await f.post('/api/directory', {action: 'invite-create', roomId: room.roomId, hostToken: room.hostToken});
   assert.equal(code, 200);
   const [viewer] = await f.join(room, link.token, 'B'.repeat(43));
   const binding = await exchange(viewer, {type: 'member-bind', key: 'C'.repeat(42) + 'A'}, 'member-bindings');
   assert.equal(binding.records.length, 1);
   const saved = readFileSync(state.path, 'utf8');
+  assert.ok(saved.includes(question),'the question survives the local service restart');
   for (const token of [link.token, room.hostToken, room.viewerToken]) assert(!saved.includes(token));
   assert.equal(statSync(state.path).mode & 0o777, 0o600);
 

@@ -38,7 +38,13 @@ export function useInvitation(room,token,sessionHash){
 // DynamoDB TTL and a closed host browser can leave expired, unused plan grants in a lasting room.
 const retainedInvitations=(room,at)=>(room.invites??[]).filter(invite=>invite.session!==undefined||invite.untilMs===undefined||invite.untilMs>at);
 
-export function createInvitation(room,at=Date.now()){
+export function personalInvitation(room,token,sessionHash){
+ if(invitationAccess(room,token,sessionHash)!=='returning')return false;
+ const hash=tokenHash(token);
+ return !room.invites?.some(invite=>invite.hash===hash&&invite.post===true);
+}
+
+export function createInvitation(room,at=Date.now(),post=false){
  const invites=retainedInvitations(room,at);
  const unused=invites.filter(invite=>invite.session===undefined).length+Number(room.viewerInviteSession===undefined);
  if(unused>=INVITE_LIMITS.unused)throw Object.assign(new Error('This room already has 64 unused invitations. Share one you have already made, or ask new guests to follow.'),{status:409,code:'invitation-limit'});
@@ -48,7 +54,7 @@ export function createInvitation(room,at=Date.now()){
   invites.splice(retired,1);
  }
  const token=randomBytes(32).toString('base64url');
- invites.push({hash:tokenHash(token)});
+ invites.push({hash:tokenHash(token),...(post?{post:true}:{})});
  room.invites=invites;
  return token;
 }

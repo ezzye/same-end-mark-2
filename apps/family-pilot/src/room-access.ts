@@ -61,7 +61,9 @@ function directoryState(data: unknown, id: string) {
 }
 
 /** The settings show observed homepage availability separately from the host's invitation. */
-export function mountHostRoomAccess({document, origin, request, onTitle, closeSharePanels, coverSupported = () => false, onCover = () => {}, ownerProof, hostName, undertakingsSupported = () => false, approvalEntry = () => false, onAccess = () => {}}: {
+export function mountHostRoomAccess({document, origin, request, onTitle, closeSharePanels, coverSupported = () => false, onCover = () => {}, ownerProof, hostName, undertakingsSupported = () => false, approvalEntry = () => false, onAccess = () => {}, followQuestion}: {
+  /** The sharer's saved question for people asking to follow them (follow-question.ts). */
+  followQuestion?: () => string;
   /** The coordinator keeps rooms private until their owner gives the undertakings (ADR-127). */
   undertakingsSupported?: () => boolean;
   approvalEntry?: () => boolean;
@@ -354,6 +356,17 @@ export function mountHostRoomAccess({document, origin, request, onTitle, closeSh
     });
   };
 
+  // Seed before publishing. A second save must not race the earlier network write.
+  let questionQueue = Promise.resolve();
+  async function writeQuestion(host:Host,question:string) {
+    const write = questionQueue.then(async () => {
+      if (connection!==host) throw Error('Room changed');
+      const result=await hostRequest(host,{action:'follow-question',question}) as {saved?:boolean;question?:string};
+      if (connection!==host || result?.saved!==true || result.question!==question) throw Error('Question not confirmed');
+    });
+    questionQueue=write.catch(()=>{});
+    return write;
+  }
   function seedTitle(id: string, title: string) {
     if (connection?.roomId!==id || isPlaceholderName(title)) return;
     // A previous coordinator may reject the optional title. The room link still works.
@@ -396,6 +409,13 @@ export function mountHostRoomAccess({document, origin, request, onTitle, closeSh
       }
     },
     seedTitle,
+    /** Gives the room open now the sharer's question. False when this browser is not hosting a room. */
+    async followQuestion(question: string) {
+      const host=connection;
+      if (!host) return false;
+      await writeQuestion(host,question);
+      return true;
+    },
     refreshAvailability: () => check(),
     async connect(host: Host, listNewRoom?: boolean, pageTitle?:string, askToJoin = false, coverEnabled = false, undertaking = false) {
       revision++;
@@ -414,6 +434,16 @@ export function mountHostRoomAccess({document, origin, request, onTitle, closeSh
         if (undertaking) await giveUndertaking(host).catch(() => { undertakingMessage = 'Could not confirm your undertaking. The room is private. Try again here.'; });
         if (connection !== host) return;
         if (unlocked !== true) { setUnlocked(host, false); listNewRoom = false; knownPrivateRoom = host.roomId; }
+      }
+      const question = followQuestion?.();
+      if (question) {
+        try { await writeQuestion(host,question); }
+        catch {
+          if (connection !== host) return;
+          show('follow-question-status','Could not confirm the question. Save it again before sharing the room.');
+          if (listNewRoom) listNewRoom = false;
+        }
+        if (connection !== host) return;
       }
       if (listNewRoom === undefined) {
         if (pending.has(host.roomId)) render();

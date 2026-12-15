@@ -426,3 +426,15 @@ test('a coordinator from before the undertakings leaves rooms as they were', asy
   assert.equal(f.access.unlocked(roomId), true);
   assert.deepEqual(levels, [[roomId, true]]);
 });
+
+test('a saved question reaches new private, listed and reopened rooms before new listing writes',async()=>{
+ for(const listed of [false,true,undefined]){
+  const question='How do we know each other?';
+  const f=fixture(async body=>!body?{rooms:[room()]}:body.action==='follow-question'?{saved:true,question}:body.action==='direct-status'?{enabled:true}:{saved:true,direct:true},{followQuestion:()=>question});
+  await f.access.connect(host,listed);
+  const actions=f.calls.map(b=>b?.action);
+  assert.equal(actions[0],'follow-question');
+  assert.deepEqual(f.calls[0],{...host,action:'follow-question',question});
+  if(listed)assert.ok(actions.indexOf('listing')>0);
+ }
+});

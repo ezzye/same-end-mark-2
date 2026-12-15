@@ -283,3 +283,38 @@ test('an owner and a follower work out the same daily handle, and nobody else ca
   assert.deepEqual(await currentCard.handlesFor({...known(ada),seal:undefined}),[]);
   assert.equal((await asks(bo, Array.from({length:20}, (_, index) => known(ada, index)))).length, 16);
 });
+
+test('an invited proof cannot become a different invitation or an ordinary follow and vice versa',async()=>{
+ const host=await person(),guest=await person(),invitationHash=tokenHash('private invitation');
+ const owner=await proveOwner(host,roomA);
+ const sign=async hash=>{
+  const request=await sealFollow(guest,{roomId:roomA,...owner,invitationHash:hash},'May','');
+  return {...request,name:'May',message:'',tokenHash:tokenHash(request.requestToken),invitationHash:hash};
+ };
+ const invited=await sign(invitationHash);
+ assert.equal(await openFollow(host,invited,roomA),guest.publicKey);
+ assert.equal(await openFollow(host,{...invited,invitationHash:tokenHash('other')},roomA),undefined);
+ assert.equal(await openFollow(host,{...invited,invitationHash:undefined},roomA),undefined);
+ assert.equal(await openFollow(host,{...await sign(),invitationHash},roomA),undefined);
+});
+test('a local invitation records just one verified person and retry cannot undo removal or a block',async()=>{
+ const factory=new IDBFactory(),address=createFollowStore({factory}),hash=tokenHash('ticket'),claim=tokenHash('receipt');
+ const may=key('A'),other=key('B');
+ const accept=(who=may,id=claim,room=roomA)=>address.acceptInvited(room,hash,id,who,'may123');
+ assert.equal(await accept(),'declined');
+ assert.ok(await address.registerInvitation(roomA,hash,'Aunt May'));
+ assert.equal(await accept(may,claim,roomB),'declined');
+ assert.deepEqual(await Promise.all([accept(),accept(other,tokenHash('second'))]),['approved','declined']);
+ assert.equal(address.list('followers')[0].nickname,'Aunt May (may123)');
+ assert.equal(address.list('followers').length,1);
+ assert.equal(await accept(),'approved');
+ assert.ok(await address.remove('followers',may));
+ assert.ok(await address.registerInvitation(roomA,hash,'Reissued'));
+ assert.equal(await accept(),'declined');
+ assert.ok(await address.add('blocked',may,'May'));
+ assert.ok(await address.registerInvitation(roomB,hash,'Aunt May'));
+ assert.equal(await accept(may,claim,roomB),'declined');
+ assert.ok(await address.remove('blocked',may));
+ assert.equal(await accept(may,claim,roomB),'declined');
+ assert.equal(address.list('followers').length,0);
+});

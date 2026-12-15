@@ -176,3 +176,4 @@ These decisions are proposed for Mark 2. “Accepted baseline” means the docum
 - [ADR-139: Recognise football from the host’s fixture or the programme commentary](139-football-without-being-told.md)
 - [ADR-140 · Partial live seeding for private rooms](140-partial-private-seed.md)
 - [ADR-141 · Testing the partial seed in a listed room](141-public-bunny-test.md)
+- [ADR-142 · Personal invitations, private labels and follow questions](142-personal-invitations.md)

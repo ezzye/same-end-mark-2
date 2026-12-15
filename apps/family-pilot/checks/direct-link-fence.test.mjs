@@ -21,6 +21,6 @@ test('delayed creation after revocation cannot become a prepared or copied link'
  await assert.rejects(m.makeDirectRoomLink(room),/unavailable/);
  m.finish();
  await assert.rejects(m.makeDirectRoomLink(room),/disabled by the host/);
- assert.deepEqual(requests,[{action:'invite-create',roomId:room,hostToken:'H'.repeat(43)}],'only the pre-revocation creation reached the coordinator');
+ assert.deepEqual(requests,[{action:'invite-create',roomId:room,post:true,hostToken:'H'.repeat(43)}],'only the pre-revocation creation reached the coordinator');
  delete globalThis.__r80request;
 });

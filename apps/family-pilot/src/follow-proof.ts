@@ -3,7 +3,7 @@ import {isPersonKey, isSealKey, type Person} from './person-store';
 
 /** A proof of the requester's identity, sealed to the room's owner. */
 export type SealedFollow = {sealed:string; sealKey:string};
-export type FollowReview = SealedFollow & {tokenHash:string; name:string; message:string};
+export type FollowReview = SealedFollow & {invitationHash?:string; tokenHash:string; name:string; message:string};
 /** What an owner publishes with a listed room: their key, the key to seal requests to, and their signature over both and the room. */
 export type OwnerProof = {person:string; personSeal:string; personProof:string};
 
@@ -14,8 +14,9 @@ const text = (words:string) => new TextEncoder().encode(words);
 const tokenDigest = async (token:string) => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', text(token))),
   byte => byte.toString(16).padStart(2, '0')).join('');
 // Use the same normalized display fields the coordinator records. The token commitment binds admission to this proof.
-const followWords = (roomId:string, tokenHash:string, name:string, message:string) =>
-  text(JSON.stringify(['same-end-follow-v2', roomId, tokenHash, name, message]));
+const followWords = (roomId:string, tokenHash:string, name:string, message:string, invitationHash?:string) =>
+  text(JSON.stringify(invitationHash ? ['same-end-invited-follow-v1', roomId, tokenHash, name, message, invitationHash]
+    : ['same-end-follow-v2', roomId, tokenHash, name, message]));
 const followSealWords = (roomId:string, tokenHash:string, seal:string) =>
   text(JSON.stringify(['same-end-follow-seal-key-v1', roomId, tokenHash, seal]));
 const acceptanceWords = (roomId:string, tokenHash:string) => text(JSON.stringify(['same-end-follow-accept-v1', roomId, tokenHash]));
@@ -66,13 +67,14 @@ async function sealingKey(mine:CryptoKey, theirs:string, roomId:string, use:'enc
 }
 
 /** Produces a fresh admission token and seals the identity proof for its request. */
-export async function sealFollow(person:Person, room:{roomId:string; personSeal?:string}, name:string, message:string):
+export async function sealFollow(person:Person, room:{roomId:string; personSeal?:string; invitationHash?:string}, name:string, message:string):
   Promise<(SealedFollow & {requestToken:string})|undefined> {
   if (!isSealKey(room.personSeal)) return;
   try {
     const requestToken = b64(crypto.getRandomValues(new Uint8Array(32)));
     const tokenHash = await tokenDigest(requestToken);
-    const proof = await sign(person, followWords(room.roomId, tokenHash, name, message));
+    if (room.invitationHash !== undefined && !isTokenHash(room.invitationHash)) return;
+    const proof = await sign(person, followWords(room.roomId, tokenHash, name, message, room.invitationHash));
     if (!proof) return;
     // Keep the original proof so owners on the earlier release can still open and approve the request.
     const seal = isSealKey(person.sealPublic) ? person.sealPublic : undefined;
@@ -102,7 +104,8 @@ export async function openFollowRequest(owner:Person, request:Partial<FollowRevi
     const opened = await crypto.subtle.decrypt({name:'AES-GCM', iv:whole.slice(0, 12), additionalData:text(roomId)},
       await sealingKey(owner.sealPrivate, request.sealKey, roomId, 'decrypt'), whole.slice(12));
     const proof = JSON.parse(new TextDecoder().decode(opened)) as {person?:string; proof?:string; seal?:unknown; sealProof?:unknown};
-    if (!await verify(proof.person, proof.proof, followWords(roomId, request.tokenHash, request.name, request.message))) return;
+    if (request.invitationHash !== undefined && !isTokenHash(request.invitationHash)) return;
+    if (!await verify(proof.person, proof.proof, followWords(roomId, request.tokenHash, request.name, request.message, request.invitationHash))) return;
     const seal = isSealKey(proof.seal) && await verify(proof.person, proof.sealProof, followSealWords(roomId, request.tokenHash, proof.seal))
       ? proof.seal : undefined;
     if (seal) {

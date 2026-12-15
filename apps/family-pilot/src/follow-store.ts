@@ -1,4 +1,5 @@
-import {cleanNickname} from './nickname';
+import {cleanNickname, NICKNAME_LIMIT} from './nickname';
+import {invitedFollowerName} from './invited-follow';
 import {isPersonKey, isSealKey} from './person-store';
 import {isPushAddress, type PushAddress} from './push-seal';
 
@@ -11,7 +12,11 @@ export type KnownPerson = {key:string; nickname:string; since:number; seal?:stri
 const isKnownPush = (value:unknown):value is KnownPush => isPushAddress(value) && Number.isSafeInteger((value as KnownPush).at);
 type Saved = KnownPerson & {list:PeopleList; pushAt?:number};
 type Approval = {receiptId:string; key:string; expiresAtMs:number};
-type Snapshot = {people:Map<string,Saved>; approvals:Map<string,Approval>};
+// The sharer's private address book for issued invitations. Never store a bearer link here.
+type Invitation = {roomId:string; invitationHash:string; label:string; tokenHash?:string; person?:string; declined?:true};
+const digest = (value:unknown):value is string => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
+const invitationId = (roomId:string, hash:string) => 'invited:' + roomId + ':' + hash;
+type Snapshot = {invitations:Map<string,Invitation>; people:Map<string,Saved>; approvals:Map<string,Approval>};
 type Change = (snapshot:Snapshot, store?:IDBObjectStore) => boolean;
 
 const lists:readonly PeopleList[] = ['followers', 'following', 'blocked'];
@@ -28,7 +33,7 @@ const validApproval = (value:unknown):value is Approval => {
   return !!saved && typeof saved === 'object' && isReceiptId(saved.receiptId) && isPersonKey(saved.key) &&
     Number.isSafeInteger(saved.expiresAtMs);
 };
-const empty = ():Snapshot => ({people:new Map(), approvals:new Map()});
+const empty = ():Snapshot => ({people:new Map(), approvals:new Map(), invitations:new Map()});
 
 function openFollowDb(factory:IDBFactory):Promise<IDBDatabase> {
   return new Promise((resolve,reject) => {
@@ -78,6 +83,9 @@ export function createFollowStore(options:{factory?:IDBFactory|null; now?:()=>nu
               const time = now();
               for (const saved of read.result) {
                 if (validPerson(saved)) snapshot.people.set(personId(saved.list,saved.key),saved);
+                else if (saved && typeof saved.roomId === 'string' && digest(saved.invitationHash) && typeof saved.label === 'string') {
+                  snapshot.invitations.set(invitationId(saved.roomId,saved.invitationHash),saved);
+                }
                 else if (validApproval(saved)) {
                   if (saved.expiresAtMs <= time) store.delete(approvalId(saved.receiptId));
                   else snapshot.approvals.set(saved.receiptId,saved);
@@ -120,6 +128,41 @@ export function createFollowStore(options:{factory?:IDBFactory|null; now?:()=>nu
     list: (list:PeopleList):KnownPerson[] => [...known.people.values()].filter(person => person.list === list)
       .sort((a,b) => a.nickname.localeCompare(b.nickname) || a.key.localeCompare(b.key))
       .map(({key,nickname,since,seal,push}) => ({key,nickname,since,...(isSealKey(seal) ? {seal} : {}),...(isKnownPush(push) ? {push} : {})})),
+    /** Only a personal handoff or an adopted guest list authorises a future automatic follow. */
+    registerInvitation(roomId:string, invitationHash:string, label:string) {
+      if (!digest(invitationHash) || !roomId) return Promise.resolve(false);
+      return commit((snapshot, store) => {
+        if (!store) return false;
+        const id = invitationId(roomId,invitationHash);
+        // Calendar adoption can repeat. Never renew a consumed approval.
+        if (!snapshot.invitations.has(id)) store.put({roomId,invitationHash,label:cleanNickname(label)},id);
+        return true;
+      });
+    },
+    /** Claim and save together. A retry cannot undo a later removal, switch keys, or rename an existing follower. */
+    async acceptInvited(roomId:string, invitationHash:string, tokenHash:string, key:string, nickname:string, seal?:unknown) {
+      if (!digest(invitationHash) || !digest(tokenHash) || !isPersonKey(key)) return 'declined' as const;
+      let accepted = false;
+      const saved = await commit((snapshot,store) => {
+        if (!store) return false;
+        const id = invitationId(roomId,invitationHash), issued = snapshot.invitations.get(id);
+        if (!issued) return true;
+        const existing = snapshot.people.has(personId('followers',key));
+        const blocked = snapshot.people.has(personId('blocked',key));
+        if (issued.tokenHash) {
+          accepted = !blocked && !issued.declined && existing && issued.tokenHash === tokenHash && issued.person === key;
+          return true;
+        }
+        if (!blocked && !existing) {
+          const label = invitedFollowerName(issued.label,nickname,cleanNickname,NICKNAME_LIMIT);
+          addPerson(snapshot,store,'followers',key,label,seal);
+        }
+        store.put({roomId,invitationHash,label:'',tokenHash,person:key,...(blocked?{declined:true}:{})},id);
+        accepted = !blocked;
+        return true;
+      });
+      return !saved ? 'retry' as const : accepted ? 'approved' as const : 'declined' as const;
+    },
     /** Blocking also removes that follower in the same transaction. */
     add(list:PeopleList, key:unknown, nickname:unknown, seal?:unknown) {
       if (!isPersonKey(key)) return Promise.resolve(false);

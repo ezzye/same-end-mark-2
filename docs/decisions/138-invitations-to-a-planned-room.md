@@ -2,6 +2,8 @@
 
 8 December 2026 decision, integrated for release review on 9 December. The original patch was tested in Chrome with a phone-sized viewport. Calendar files from the integrated build also passed the native macOS iCalendar parser across both UK clock changes. A successful deployment and device acceptance are recorded separately.
 
+**15 December update.** [ADR-142](142-personal-invitations.md) uses the planner’s local guest label to record the follower after admission. An RSVP alone never grants a follow.
+
 ## The decision, in the owner's words
 
 "Host need to make/send calendar invites to friends and families for a room and event starting at a specified time and date. I suppose similar functionality to Eventbrite."
