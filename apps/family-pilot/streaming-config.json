@@ -7,7 +7,7 @@
     "video360": { "kind": "video", "bitsPerSecond": 400000, "width": 640, "height": 360 },
     "video720": { "kind": "video", "bitsPerSecond": 1800000, "width": 1280, "height": 720 }
   },
-  "delayLadderSeconds": [10, 20, 40, 80, 160, 320],
+  "delayLadderSeconds": [10, 30, 40, 80, 160, 320],
   "devices": {
     "laptop": { "about": "Computers, and any browser that does not say what it is.", "startRung": 2, "maxRung": 6, "cacheMiB": 128, "sound": "sound96", "video": "video360" },
     "phone": { "about": "Phones and tablets.", "startRung": 2, "maxRung": 4, "cacheMiB": 48, "sound": "sound48", "video": "video360" }
@@ -22,7 +22,7 @@
   "quality": { "lowerAfterSeconds": 15, "giveUpWaitingSeconds": 60 },
   "ready": { "bufferFraction": 1, "rateMargin": 1, "playWhenSlowAtFraction": 2 },
   "swarm": { "maxNeighbours": 6, "sharerMaxNeighbours": 12, "leafNeighbours": 2, "keepFreeForNewcomers": 2, "strandedAfterSeconds": 6, "slotsPerLink": 4, "serveAtOnce": 2, "urgentFragments": 2, "requestsPerPeer": 1, "maxRequests": 6, "startRequests": 2, "targetFetchSeconds": 4, "hedgeFirstMs": 4000, "hedgeMinMs": 1500, "retryMs": 2000, "askSharerAfterMs": 3000, "sharerSpreadMs": 4000, "moveAfterMs": 600, "fillOrder": "rarest" },
-  "firstCopy": { "about": "The sharer tells one neighbour about each new fragment first, so it sends it once (first-copy.ts). Set enabled to false to tell everyone at once, as before.", "enabled": false, "waitMs": 3000, "judgeMs": 4000, "tries": 2, "remember": 30, "tryOthersEvery": 20 },
+  "firstCopy": { "about": "The sharer tells one neighbour about each new fragment first, so it sends it once (first-copy.ts). Set enabled to false to tell everyone at once, as before.", "enabled": true, "waitMs": 3000, "judgeMs": 4000, "tries": 2, "remember": 30, "tryOthersEvery": 20 },
   "headRetentionExtraSeconds": 60,
   "serveOnMobileData": false,
   "sharerSeesPicture": true,

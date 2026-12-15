@@ -5,7 +5,8 @@ const bundle=async entry=>import('data:text/javascript;base64,'+Buffer.from((awa
 const {createStreamBreak,createChoiceMemory}=await bundle('src/stream-break.ts');
 const {createStreamViewer}=await bundle('src/stream-viewer.ts');
 const raw=(await import('../streaming-config.json',{with:{type:'json'}})).default;
-const config={...raw,devices:Object.fromEntries(Object.entries(raw.devices).map(([k,v])=>[k,{...v,cacheBytes:v.cacheMiB*1024*1024}]))};
+// These boundary fixtures deliberately exercise the legacy 20 s rung. Q30 is tested separately.
+const config={...raw,delayLadderSeconds:[10,20,40,80,160,320],devices:Object.fromEntries(Object.entries(raw.devices).map(([k,v])=>[k,{...v,cacheBytes:v.cacheMiB*1024*1024}]))};
 
 const playing=(bufferedSeconds=20)=>({playing:true,stalled:false,bufferedSeconds,waitSeconds:0,ready:true,hidden:false});
 const stalled=(waitSeconds,bufferedSeconds=0)=>({playing:false,stalled:true,bufferedSeconds,waitSeconds,ready:false,hidden:false});

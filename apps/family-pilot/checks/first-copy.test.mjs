@@ -28,8 +28,8 @@ function round(k,hash,seq,neighbours,takes,spread){
   return to;
 }
 
-test('the checked-in config and a config without the block both leave first copies off',()=>{
-  assert.equal(readStreamingConfig().firstCopy.enabled,false);
+test('first copies are enabled in Q30 and opt-in for legacy settings',()=>{
+  assert.equal(readStreamingConfig().firstCopy.enabled,true);
   const old=JSON.parse(readFileSync('streaming-config.json','utf8'));delete old.firstCopy;
   assert.equal(readStreamingConfig(old).firstCopy.enabled,false);
   assert.throws(()=>readStreamingConfig({...old,firstCopy:{enabled:true,waitMs:1,judgeMs:4000,tries:2,remember:30,tryOthersEvery:0}}),/firstCopy\.waitMs/);

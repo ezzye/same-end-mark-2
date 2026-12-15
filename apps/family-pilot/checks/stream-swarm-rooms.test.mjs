@@ -18,7 +18,7 @@ test('someone who joins a room already watching starts within a few seconds',asy
 test('a stream that has only just begun starts once a full buffer of it exists',async()=>{
   every(await runs('stream just started'),(r,label)=>{
     steady(r,label);
-    assert.ok(r.medianStartupMs>=15_000&&r.medianStartupMs<=26_000,`${label}: ${r.medianStartupMs} ms for a 20 second buffer`);
+    assert.ok(r.medianStartupMs>=25_000&&r.medianStartupMs<=36_000,`${label}: ${r.medianStartupMs} ms for a 30 second buffer`);
   });
 });
 
