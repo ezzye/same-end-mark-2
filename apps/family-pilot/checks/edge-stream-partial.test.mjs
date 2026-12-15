@@ -50,3 +50,17 @@ test('do not buy a second path when the original copy alone keeps the host busy'
   assert(Math.abs(fraction({...busy,relayStreams:2.7})-.1)<1e-9);
   assert.equal(fraction({...busy,busyShare:0,relayStreams:0}),.25);
 });
+
+test('a manual test may use spare supply but still respects the shared budget, idle and duplicate checks',()=>{
+  const ledger=seedLedger();
+  for(let n=1;n<4;n++)assert.equal(ledger.reserve(n,100,0,true,true),false);
+  assert.equal(ledger.reserve(4,100,0,false,true),false);
+  assert.equal(ledger.reserve(5,100,0,true,false),false);
+  assert.equal(ledger.reserve(6,100,0,true,true),true);
+  assert.equal(ledger.reserve(6,100,0,true,true),false);
+  assert.equal(ledger.reserve(7,100,0,true,true),false);
+  assert.deepEqual(ledger.snapshot(),{produced:700,reserved:100,attempts:1,target:0});
+  assert.equal(ledger.reserve(8,100,0,true,false),false);
+  ledger.reset();
+  assert.equal(ledger.reserve(1,100,0,true,true),false);
+});

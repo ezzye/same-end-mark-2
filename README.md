@@ -20,6 +20,8 @@ To arrange a room in advance, pick a nickname under **People**, then open **Home
 
 A public listing helps people find your room. To join, they need an invite from you or your approval of their follow request.
 
+When configured, the [Bunny helper](docs/decisions/141-public-bunny-test.md) can temporarily store a limited share of live video and sound. In a listed room, start sharing and wait for a guest to connect. **Test Bunny** requests one fragment. The host can check what was sent and guests can see what their players buffered. Anyone with a fragment address can fetch that fragment while it remains available.
+
 Same End is in alpha and is for adults aged 18 and over. Tell me what you’re watching, what worked and what could be better. [Share feedback](https://github.com/ezzye/same-end-mark-2/issues/new).
 
 ## Keeping a room open

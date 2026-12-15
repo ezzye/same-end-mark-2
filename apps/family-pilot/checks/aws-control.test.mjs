@@ -58,6 +58,37 @@ test('the Bunny route gives signed URLs only to an authorised host while cleanup
   assert.equal(signed, 1);
   assert.equal((await fixture().http(path,body)).statusCode, 404);
 });
+test('a listed public test requires the live host and a connected guest and stops immediately on unlisting',async()=>{
+  let signed=0;
+  const pullBase='https://sameend-test-london.b-cdn.net',uploadOrigin='https://uk-s3.storage.bunnycdn.com';
+  const f=fixture({adapter:{webSource:{pullBase,uploadOrigin,prefix:'live',lifetimeSeconds:180,maxBytes:2097152,
+    ready:async()=>true,sign:async hash=>{signed++;return uploadOrigin+'/test/live/'+hash+'.m4s';}}}});
+  const r=await f.create(),other=await f.create();
+  const request=async(hostToken=r.hostToken)=> (await f.http('/api/web-source',
+    {roomId:r.roomId,hostToken,sha256:'24'.repeat(32),bytes:44000})).statusCode;
+  const join=async(id,token)=>{
+    assert.equal((await f.connect(id,await f.ticket(r,token))).statusCode,200);
+    await f.auth(id,r,token);
+  };
+  await join('host',r.hostToken);
+  await director(f,r,'undertakings',{ownContent:true});
+  const publish=()=>director(f,r,'listing',{listed:true,title:'Generated video',description:'Playback check',host:'Host',coverEnabled:false});
+  await publish();
+  assert.equal(await request(),403);
+  await join('first',r.viewerToken);
+  assert.equal(await request(other.hostToken),403);
+  assert.equal(await request(r.viewerToken),403);
+  assert.equal(await request(),200);
+  for(let n=2;n<=7;n++)await join('guest'+n,await newInvite(f,r));
+  assert.equal(await request(),200);
+  await director(f,r,'listing',{listed:false});
+  assert.equal(await request(),403);
+  await publish();
+  await f.run({requestContext:{routeKey:'$disconnect',connectionId:'host'}});
+  assert.equal(await request(),403);
+  assert.equal(signed,2);
+});
+
 function fixture(options={}){let time=options.clock??Date.now(),hook,postHook;const db=new Map(),sent=[],disconnected=[];const store={async *listedRoomKeys(){yield* options.indexPages??[]},async get(k){await options.onGet?.(k);return structuredClone(db.get(k)||null)},async transact(ops){if(hook)await hook(ops);if(ops.some(o=>(db.get(o.key)?.version)!==o.expected))return false;for(const o of ops)if(o.check)continue;else if(o.remove)db.delete(o.key);else db.set(o.key,{version:(o.expected??0)+1,data:structuredClone(o.data)});return true}};const run=makeAdapter({store,secret,...options.adapter,signalUrl:'wss://example.execute-api.eu-west-2.amazonaws.com/pilot',post:async(id,data)=>{const value=JSON.parse(data);if(postHook)await postHook(id,value);sent.push([id,value])},disconnect:async id=>disconnected.push(id),readAsset:async()=>'<html></html>',now:()=>time});const http=async(path,body,extra={})=>run({rawPath:path,requestContext:{domainName:new URL(origin).host,http:{method:body?'POST':'GET',...(options.sourceIp?{sourceIp:options.sourceIp}:{})}},headers:{origin,...extra},...(body?{body:JSON.stringify(body)}:{})});const create=async()=>{const r=await http('/api/rooms',{sourceKey},{'x-create-key':secret});return JSON.parse(r.body)};const ticket=async(room,token)=>{const r=await http('/api/socket-ticket',{roomId:room.roomId,token,sourceKey,forwarding:true});return JSON.parse(r.body).ticket};const connect=async(id,t)=>run({requestContext:{routeKey:'$connect',connectionId:id},headers:{origin,'sec-websocket-protocol':`semk2, ${t}`}});const message=async(id,m)=>run({requestContext:{routeKey:'$default',connectionId:id},body:JSON.stringify(m)});const auth=(id,r,t)=>message(id,{type:'auth',roomId:r.roomId,token:t,sourceKey,forwarding:true});return {db,sent,disconnected,run,http,create,ticket,connect,message,auth,setHook:x=>hook=x,setPostHook:x=>postHook=x,advance:ms=>time+=ms,setTime:t=>time=t}}
 
 async function director(f,room,action,fields={}){

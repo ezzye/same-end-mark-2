@@ -31,7 +31,7 @@ export type PictureSink = {
 type Options = {
   roomId:string; sourceKey:string; privateKey?:CryptoKey; selfId:string; engine:PeerEngine;
   config:StreamingConfig; device:DeviceClass; current():boolean; isHost(id:string):boolean;
-  webSource?:{fetch?:WebSourceFetcher;upload?:WebSourceUploader;lifetimeSeconds:number};
+  webSource?:{fetch?:WebSourceFetcher;upload?:WebSourceUploader;lifetimeSeconds:number;listed?:()=>boolean};
   forward():boolean; openPicture():PictureSink; now?:()=>number;
   /** Whether a neighbour has chosen to pass the stream on. Everyone, unless told. */
   forwards?(id:string):boolean;
@@ -112,7 +112,21 @@ export function createEdgeStreamRoom(o:Options){
   function clearOffers(){grants.clear();reads.abort();reads=new AbortController();}
   let placing:{d:ObjectDescriptor;alarm:ReturnType<typeof setTimeout>}|undefined;
   let seedDisabled=false,receivedFromWeb=0,appendedWebMediaBytes=0,readyCount=0,missCount=0,readFailures=0;
+  let trial:'unused'|'queued'|'sending'|'sent'='unused',sentFragments=0,addedFragments=0;
+  const listed=()=>o.webSource?.listed?.()===true;
+  function canTestSeed(){
+    return !!o.privateKey&&!!o.webSource?.upload&&pictureActive&&fresh()&&!seedDisabled&&trial==='unused'&&listed()&&links().length>0;
+  }
+  function requestSeedTest(){
+    if(!canTestSeed())return false;
+    trial='queued';return true;
+  }
+  function seedStatus(){
+    if(!o.webSource||!fresh()||o.privateKey&&!pictureActive)return null;
+    return {host:!!o.privateKey,disabled:seedDisabled,trial,sent:sentFragments,received:addedFragments,canTest:canTestSeed()};
+  }
   function clearSeed(){
+    trial='unused';sentFragments=addedFragments=0;
     if(placing)clearTimeout(placing.alarm);
     placing=undefined;clearOffers();confirmed.clear();outputRates.length=0;ledger.reset();
     o.webSource?.upload?.reset();
@@ -142,13 +156,19 @@ export function createEdgeStreamRoom(o:Options){
       relayStreams:neighbours.reduce((sum,p)=>sum+((o.forwards?.(p)??true)?delivery?.[p]??0:0),0),
       mediaBps:outputRates.reduce((a,b)=>a+b,0)/outputRates.length,
     });
-    if(!ledger.reserve(d.sequence,d.lengthBytes,share,!placing))return false;
-    const permitted=()=>!seedDisabled&&placing?.d===d&&fresh()&&known.get(d.infoHash)===d&&links().length>=2;
+    if(trial==='queued'&&(!listed()||!neighbours.length))trial='unused';
+    const testing=trial==='queued'&&!seedDisabled;
+    if(!ledger.reserve(d.sequence,d.lengthBytes,share,!placing,testing))return false;
+    if(testing)trial='sending';
+    const permitted=()=>!seedDisabled&&placing?.d===d&&fresh()&&known.get(d.infoHash)===d&&
+      (testing?listed()&&links().length>0:links().length>=2);
     // At most one active upload. Timeout or a first hard failure releases that
     // copy and stops further placements for the epoch, with no catch-up burst.
     placing={d,alarm:setTimeout(()=>{if(placing?.d===d)retireSeed();},3*fragmentMs)};
     upload.offer(d,bytes,false,permitted,()=>{
       if(!permitted()){releaseSeed(d);return;}
+      sentFragments++;
+      if(testing)trial='sent';
       // Allow edge propagation before issuing the first content-addressed GET.
       // A miss is *not* a reason to PUT the same object again.
       if(placing?.d!==d)return;
@@ -431,7 +451,7 @@ export function createEdgeStreamRoom(o:Options){
         const after=player.snapshot(),grew=after.bufferedSeconds>bufferedBefore;
         if(grew)lastPlayableProgress=clock();
         if(slot>0&&refillActive&&refillTelemetry.requestedSequences.includes(slot))noteRefill(refillTelemetry.appendedSequences,slot);
-        if(item.web&&slot>0)appendedWebMediaBytes+=item.bytes.length;
+        if(item.web&&slot>0){appendedWebMediaBytes+=item.bytes.length;addedFragments++;}
         ready.delete(slot);appended++;if(slot===0){initAppended=true;if(!next)next=1;}else next++;
         if(grew&&after.state==='ready'&&!after.pausedByUser&&network.state()==='cooldown'){
           resumePictureNetwork();updateViewer();
@@ -1067,7 +1087,7 @@ export function createEdgeStreamRoom(o:Options){
     }
   }
   const timer=setInterval(tick,1000);
-  return {publish,stop,message,readyPeer,canServe,urgent,defer,tick,forwardingChanged,
+  return {publish,stop,message,readyPeer,canServe,urgent,defer,tick,forwardingChanged,seedStatus,requestSeedTest,
     hasLivePicture:()=>fresh(),keepLiveRelayRequest,
     isLiveObject:(hash:string)=>fresh()&&known.has(hash),
     isUrgentLiveObject(hash:string){const d=known.get(hash);return fresh()&&!!d&&(d.kind==='init'||waitingFor(d.sequence));},
