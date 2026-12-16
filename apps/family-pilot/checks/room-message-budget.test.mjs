@@ -65,3 +65,31 @@ test('retained video and caption replay preserve room for member chat',()=>{
  let blocked=true;const f=fixture(()=>!blocked),frame=(id)=>JSON.stringify({type:id%2?'source-retained-caption/1':'source-retained/1',source:{member:'m',sourceKey:'k',generation:1},payload:{type:id%2?'ai-clip-caption':'clip-card',id}});
  for(let i=0;i<56;i++)assert(f.budget.send('p',frame(i)));assert.equal(f.budget.send('p',frame(56)),false);assert(f.budget.send('p',JSON.stringify({type:'room-text',text:'Hello'})));blocked=false;f.advance(5000);assert(f.calls.some(x=>x.raw.includes('Hello')));assert.equal(f.tasks.size,0);
 });
+
+test('compact offers coalesce only until the next legacy hello and obey the same queue limits',()=>{
+ const hello=version=>JSON.stringify({type:'live-audio-hello',version});
+ const f=fixture();
+ const send=v=>f.budget.send('a',hello(v));
+ for(const v of [1,2,2,1,2,2,2])assert(send(v));
+ assert.equal(f.budget.inspect().frames,3);
+ assert(f.budget.send('b',hello(1)));
+ f.advance(700);
+ assert.deepEqual(f.calls.filter(x=>x.id==='a').map(x=>JSON.parse(x.raw).version),[1,2,1,2]);
+ assert.deepEqual(f.calls.filter(x=>x.id==='b').map(x=>JSON.parse(x.raw).version),[1]);
+ assert.equal(f.budget.inspect().bytes,0);
+ const full=fixture(()=>false);
+ for(const v of [2,1])assert(full.budget.send('a',hello(v)));
+ for(let i=0;i<62;i++)assert(full.budget.send('a','other-'+i));
+ assert.equal(full.budget.send('a',hello(2)),false);
+ assert.equal(full.budget.inspect().frames,64);
+ full.budget.clear();
+});
+test('a real fallback invalidates every pending compact offer, leaving the legacy request intact',()=>{
+ const hello=version=>JSON.stringify({type:'live-audio-hello',version});
+ let compact=true;
+ const f=fixture(()=>true,(_id,raw)=>raw!==hello(2)||compact);
+ for(const v of [1,2,1,2])assert(f.budget.send('a',hello(v)));
+ compact=false;f.advance(500);
+ assert.deepEqual(f.calls.map(x=>JSON.parse(x.raw).version),[1,1]);
+ assert.equal(f.budget.inspect().frames,0);
+});

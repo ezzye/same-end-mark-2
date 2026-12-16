@@ -20,6 +20,18 @@ function backgroundFrame(raw:string){
   try{const frame=JSON.parse(raw);const type=(frame?.type==='source-clip/1'||frame?.type==='source-asset/1'||frame?.type==='source-caption/1'||frame?.type==='source-retained-caption/1'||frame?.type==='source-retained-still/1'||frame?.type==='source-retained/1')?frame.payload?.type:frame?.type;return ['room-writing-history/1','clip-card','clip-have','clip-fragments','clip-audio-fragment-card','clip-audio-fragment-have','clip-rendition-card','clip-rendition-have','clip-still-card','clip-still-have','clip-still-v2-card','clip-still-v2-have','programme-still-card','programme-still-receipt','ai-clip-caption','clip-audio-asset-card','clip-audio-asset-have'].includes(type)}catch{return false}
 }
 
+const legacyHello=JSON.stringify({type:'live-audio-hello',version:1});
+const compactHello=JSON.stringify({type:'live-audio-hello',version:2});
+function alreadyQueued(frames:Frame[],raw:string){
+  // A legacy hello also requests a fallback. An earlier compact offer
+  // cannot confirm support after that request, even if its bytes match.
+  for(let i=frames.length-1;i>=0;i--){
+    if(frames[i].raw===raw)return true;
+    if(raw===compactHello&&frames[i].raw===legacyHello)break;
+  }
+  return false;
+}
+
 /** A bounded local queue; true means queued locally, not received or acknowledged. */
 export function createRoomMessageBudget(engineSend:(id:string,raw:string)=>boolean,now:()=>number=()=>performance.now(),timers:RoomMessageTimers={}) {
   const setTimer=timers.setTimeout??((fn:()=>void,ms:number)=>setTimeout(fn,ms));
@@ -66,7 +78,7 @@ export function createRoomMessageBudget(engineSend:(id:string,raw:string)=>boole
       const time=readTime();if(time===undefined){reportClock();return false}clean(time);
       let peer=peers.get(id);
       if(!peer){peer={attempts:[],transcripts:[],frames:[],bytes:0,nextAt:time};peers.set(id,peer)}
-      if(peer.frames.some(frame=>frame.raw===raw))return true;
+      if(alreadyQueued(peer.frames,raw))return true;
       const background=backgroundFrame(raw);
       if(peer.frames.length>=(background?MAX_FRAMES-8:MAX_FRAMES)||peer.bytes+bytes>(background?MAX_BYTES-16384:MAX_BYTES)){report('queue-full');return false;}
       if(queuedFrames>=ROOM_QUEUE_FRAMES||queuedBytes+bytes>ROOM_QUEUE_BYTES){report('queue-full');return false}
