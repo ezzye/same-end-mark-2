@@ -16,7 +16,8 @@ export function soundControlCopy(state: {
 }
 
 /** Only describe clip sound as playing when the current native playback is evidenced. */
-export function playingPictureStatus(sound: {owner: string | null; enabled: boolean; muted: boolean; volume: number; observedPlaying: boolean}, fallback: string): string {
+export function playingPictureStatus(sound: {owner: string | null; enabled: boolean; muted: boolean; volume: number; observedPlaying: boolean}, fallback: string, pictureOnly = false): string {
+    if (pictureOnly && sound.owner !== 'live') return 'Earlier clip playing · no sound in this clip';
     if (sound.owner !== 'video') return `Earlier clip playing · ${fallback}`;
     if (!sound.enabled || sound.muted || sound.volume <= 0) return 'Earlier clip playing · sound is muted';
     return sound.observedPlaying ? 'Earlier clip playing · clip sound playing' : 'Earlier clip playing · clip sound is not currently playing';
@@ -45,8 +46,9 @@ export function sourceSoundStatus(sound: SourceSoundStatus): string {
 }
 
 /** Describe the completed picture and the observed source audio separately. */
-export function finishedPictureStatus(reason: FinishedReason, sound: SourceSoundStatus): string {
+export function finishedPictureStatus(reason: FinishedReason, sound: SourceSoundStatus, pictureOnly = false): string {
     const clip = reason === 'error' ? 'Earlier clip unavailable' : reason === 'skipped' ? 'Earlier clip skipped' : 'Earlier clip finished';
+    if (pictureOnly && !sound.ownsLive) return clip + ' · no sound in this clip';
     return `${clip} · ${sourceSoundStatus(sound)}`;
 }
 

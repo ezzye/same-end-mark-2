@@ -835,3 +835,18 @@ test('a rescued goal picture gets a still but no speech work from the live progr
  assert.equal(globalThis.__clip.stillJobs.at(-1)[0],card);
  assert.equal(globalThis.__clip.captionJobs.length,0);
 });
+
+test('a silent goal has no mute control during playback or after it ends',async()=>{
+ const f=await fixture(),video=f.elements('clip-player');
+ f.api.connect();f.api.authenticatePlayback();
+ const card={clipId:'id',caption:'2026-11-04T12:34Z · goal? · no sound',durationMs:30000,expiresAtMs:Date.now()+60000,
+  totalBytes:1,manifest:{lengthBytes:1,sha256:'a'.repeat(64)}};
+ f.room.list=()=>[card];f.room.has=()=>true;f.room.download=async()=>[Uint8Array.of(1)];
+ video.play=()=>{video.paused=false;return Promise.resolve()};
+ f.api.addClip(card);f.api.renderClips();f.api.request('id','play');await tick();await tick();readyVideo(f);await tick();
+ assert.equal(f.api.programme().visual.playing,true);
+ assert.equal(f.elements('video-sound').hidden,true);
+ video.ended=true;video.dispatchEvent(new Event('ended'));await tick();
+ assert.equal(f.elements('video-sound').hidden,true);
+ assert.equal(f.elements('video-programme-position').textContent,'Earlier clip finished · no sound in this clip');
+});

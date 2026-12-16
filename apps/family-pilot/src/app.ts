@@ -1127,7 +1127,9 @@ function writeProgramme() {
     const observedSource = modernAudio ? modernAudio.playing() : (liveElement === alternateLiveAudio ? alternateLiveSoundEvidence.playing : liveSoundEvidence.playing);
     const videoPlaying=state.selection?.kind==='video'&&videoPlayingEvidence?.token===state.selection.token&&videoPlayingEvidence.src===clipVideo.src&&clipVideo.readyState>=3&&!clipVideo.paused&&!clipVideo.ended;
     const sourceSound = { ownsLive: state.owner === 'live', muted: !programmeSoundEnabled() || (liveControl?.muted??liveElement.muted), volume: liveControl?.volume??liveElement.volume, paused: liveElement.paused, ended: liveElement.ended, readyState: liveElement.readyState, nativeState: status?.native?.state, sourceState: status?.sourceState, stalled: status?.stalled, observedPlaying: observedSource };
-    const pictureFinished = (reason: 'ended'|'error'|'skipped'|undefined) => finishedPictureStatus(reason, sourceSound);
+    const selectedCard=state.selection&&clipOwner(state.selection.id)?.card;
+    const silentGoal=state.selection?.kind==='video'&&!!selectedCard&&pictureOnlyGoal(selectedCard.caption);
+    const pictureFinished = (reason: 'ended'|'error'|'skipped'|undefined) => finishedPictureStatus(reason, sourceSound, silentGoal);
     if (state.soundError)
         node.textContent = 'Sound could not be safely switched. Pause playback and try again.';
     else if (state.blocked)
@@ -1143,7 +1145,7 @@ function writeProgramme() {
     else if (terminalConsumed && !state.selection && !state.owner && !state.pending)
         node.textContent = 'Shared sound has ended.';
     else if (videoPlaying)
-        node.textContent = playingPictureStatus({owner: state.owner, enabled: programmeSoundEnabled(), muted: clipVideo.muted, volume: clipVideo.volume, observedPlaying: clipSoundEvidence.playing}, sourceSoundStatus(sourceSound));
+        node.textContent = playingPictureStatus({owner: state.owner, enabled: programmeSoundEnabled(), muted: clipVideo.muted, volume: clipVideo.volume, observedPlaying: clipSoundEvidence.playing}, sourceSoundStatus(sourceSound),silentGoal);
     else if (state.selection?.kind === 'video' && !state.selection.finished && state.visual.blocked)
         node.textContent = 'Clip playback blocked · press Play this clip to retry.';
     else if (state.selection?.kind === 'video' && !state.selection.finished && (state.visual.playing || state.visual.pending))
@@ -1171,7 +1173,7 @@ function writeProgramme() {
     if (note)
         note.textContent = [returnCopy.note, status?.detail].filter(Boolean).join(' ');
     const selection = state.selection;
-    const position = selection ? positionForClip(clipOwner(selection.id)?.card, programmePositions.get('clip', selection.id)) : undefined;
+    const position = selection ? positionForClip(selectedCard, programmePositions.get('clip', selection.id)) : undefined;
     const pos = $('programme-position');
     if (pos) {
         const age = selection ? formatProgrammeAge(position, status?.recordingId && typeof status.receivedEdgeMs === 'number' ? { recordingId: status.recordingId, edgeMs: Math.floor(status.receivedEdgeMs) } : undefined) : undefined;
@@ -1396,8 +1398,8 @@ function writeStreamControls(){
  const videoResume=$<HTMLButtonElement>('watch-resume'),canResumeVideo=p.intent!=='paused'&&(viewer.canResume||(p.selection?.kind==='video'&&!p.selection.finished&&p.visual.blocked));if(videoResume){videoResume.hidden=!canResumeVideo;videoResume.disabled=!canResumeVideo;}
  for(const [id,kind] of [['watch-pause-current','video'],['audio-pause-current','audio']] as const){const nearby=$<HTMLButtonElement>(id);if(nearby){nearby.hidden=needsPlay||(kind==='video'?(!p.visual.playing&&!p.visual.pending):(p.owner!==kind&&p.pending!==kind));nearby.disabled=nearby.hidden}}
  const button=$<HTMLButtonElement>('stream-sound');
- const selectedVideo=viewer.playbackSelection;
- const videoCard=selectedVideo&&clipOwner(selectedVideo.clipId)?.card;
+ const selectedVideo=viewer.playbackSelection?.clipId??(p.selection?.kind==='video'?p.selection.id:undefined);
+ const videoCard=selectedVideo?clipOwner(selectedVideo)?.card:undefined;
  $<HTMLButtonElement>('video-sound').hidden=!!videoCard&&pictureOnlyGoal(videoCard.caption);
  const soundCopy=roomProfile===CHAT_ROOM_PROFILE?{label:programmeSoundEnabled()?'Mute post':'Unmute post',note:''}:soundControlCopy(p,programmeSoundEnabled());
  button.textContent=soundCopy.label;

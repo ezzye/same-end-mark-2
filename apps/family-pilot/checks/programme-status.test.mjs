@@ -37,3 +37,11 @@ test('return copy distinguishes retained saved position, legacy jump and ended t
  assert.match(returnToSoundCopy(true,false,false,true,true).note,/no longer available/);
  assert.equal(returnToSoundCopy(true,true,true,false,false).label,'Back to stream');
 });
+
+test('a picture-only goal never claims recorded sound or obscures separate live sound',()=>{
+ const clip={owner:'video',enabled:true,muted:false,volume:1,observedPlaying:true};
+ assert.equal(playingPictureStatus(clip,'waiting',true),'Earlier clip playing · no sound in this clip');
+ assert.equal(playingPictureStatus({...clip,owner:'live'},'shared sound continues',true),'Earlier clip playing · shared sound continues');
+ assert.equal(finishedPictureStatus('skipped',{...playing,ownsLive:false,muted:true},true),'Earlier clip skipped · no sound in this clip');
+ assert.equal(finishedPictureStatus('ended',playing,true),'Earlier clip finished · buffered source sound continues');
+});
