@@ -131,6 +131,18 @@ function marginNumber(value:string|undefined) {
 // A noisy window often contains the attack but loses the finish. A subsequent
 // explanation can identify that attack without putting the celebration at the
 // centre of the video. The result alone is never a cut or a score report.
+// These descriptions often arrive during the celebration. They can locate
+// video with another signal, never assert a score or identify a scorer.
+const openingCall=/(?:^|[.!:,]\s*)(?:it(?:'s| is) )?first blood(?: (?:tonight|today|here))? (?:for|to) [\p{L}]/iu;
+const goalBack=/\b(?:(?:they|we)(?:'ve| have)|(?:he|she)(?:'s| has)|[\p{L}'-]+ (?:have|has)) (?:just |finally )?got (?:a|one) goal back\b/iu;
+const oldResult=/\b(?:cut|cuts|bloodied|bleeding|injur(?:y|ed)|head clash|nose|betting|odds|elsewhere|other game|in (?:the|that) (?:first|second) leg|against them|last (?:time|round)|already|had|was|were|would|could|should|may|might|if|before|after|needed?|needs|wanted?|wants|trying|hoping|can|must|not|never|without|but|flag|ruled out|taken away|check(?:ing)?|VAR)\b/i;
+const lostChance=/\b(?:saved?|saves|tipped (?:it )?(?:wide|over|away)|parried|held by|cleared (?:away|off the line)|wide of|over the bar|goal kick|disallowed|no goal|flag (?:is |has gone )?up|not going to count|ruled out|VAR|offside)\b/i;
+const finalPass=/\b(?:with (?:a|the) chance|squares? (?:it|the ball)|(?:plays?|slips?) (?:him|her) in|(?:low )?cross(?:ed)? (?:in|comes in|into the (?:box|area))|across (?:the )?(?:face of )?goal)\b/i;
+function freshResult(line:TextCue){
+  return (openingCall.test(line.text)||goalBack.test(line.text))&&describesFinish(line)&&
+    !nonCurrent.test(line.text)&&!notThisFinish.test(line.text)&&!deniedResult.test(line.text)&&
+    !oldResult.test(line.text)&&!line.music&&!line.prize&&!line.competition&&!line.sponsorIdent;
+}
 const attackingPlay=/\b(?:shoots?|shooting|shot|strikes? it|header|cross(?:es)?|corner|delivery|through ball|steps? up|sends? [^.!?]{1,28} the wrong way|(?:hits?|hit|off) the (?:post|bar|crossbar))\b/i;
 const playerCall=/\b(?:here['’]s|here is|to|for) ([\p{L}'-]{3,})\b[^!?]{0,40}\b\1!/iu;
 const resultCall=/\b(?:(?:gets?|claims?|bags?) (?:his|her|their) (?:first|second|third|fourth|\d+(?:st|nd|rd|th)) goal (?:of|for)|(?:just |has |have )(?:put|headed|smashed|fired|rolled|slotted|hammered|tucked) [^.!?]{0,40}into the (?:back of (?:the )?)?(?:[\p{L}'-]+ ){0,2}net|with the goal\b[^.!?]{0,50}\blead(?:s)? by \w+ goals?|(?:an? )?early lead for [\p{L}-]+)\b/iu;
@@ -435,8 +447,13 @@ export function createProgrammeEventFusion(options:{
   }
   // Select the play on the programme clock, even when recognition arrives late.
   // A sustained celebration can finish much later than the ball crossed the line.
+  function disputed(startMs:number,result:TextCue) {
+    return texts.some(t=>t.endMs<=nowMs&&overlap(startMs,result.endMs+10_000,t)&&
+      (t.veto||lostChance.test(t.text)));
+  }
   function supportedFinish(call:TextCue) {
-    if(!call.finish&&!(call.coarse?call.outcome&&call.outcome!=='scoreline':call.goal&&!call.outcome))return;
+    if(!call.finish&&!(call.coarse?call.outcome&&call.outcome!=='scoreline':call.goal&&!call.outcome)&&
+      (!freshResult(call)||disputed(call.startMs-6_000,call)))return;
     if(call.endMs>nowMs||goalBlocked(call.startMs)||blocked(call.startMs,call.endMs))return;
     const rise=nearestCrowd(call,6_000,4_000);
     if(!rise||rise.startMs<call.startMs-10_000)return;
@@ -446,18 +463,24 @@ export function createProgrammeEventFusion(options:{
   }
   function earlierAttack(result:TextCue) {
     if(!describesFinish(result)||deniedResult.test(result.text))return;
+    const fresh=freshResult(result);
     const detail=resultCall.test(result.text);
     const timedFinish=scoringTime.test(result.text);
     const celebrated=celebration.test(result.text);
     const scoreline=currentScoreline.test(result.text);
-    if(!detail&&!celebrated&&!scoreline&&!timedFinish)return;
+    if(!fresh&&!detail&&!celebrated&&!scoreline&&!timedFinish)return;
     const recent=texts.filter(t=>t.startMs>=result.startMs-31_000&&t.startMs<result.startMs&&t.endMs<=result.startMs+200);
     for(let i=recent.length-1;i>=0;i--){
       const move=recent[i];
       if(move.replay||move.veto||move.breaks||move.ad>=2)break;
       if(!describesFinish(move)||deniedResult.test(move.text)||goalBlocked(move.startMs)||blocked(move.startMs,result.endMs))continue;
       const age=result.startMs-move.startMs;
-      if(timedFinish&&age<=20_000&&move.finish&&attackingPlay.test(move.text)||
+      const directMove=fresh&&age<=22_000&&
+        (finalPass.test(move.text)||attempt.test(move.text)||attackingPass.test(move.text));
+      const scoreAfterPass=scoreline&&age<=10_000&&!nonCurrent.test(result.text)&&!oldResult.test(result.text)&&
+        finalPass.test(move.text)&&nearestCrowd(move,3_000,5_000);
+      if((directMove||scoreAfterPass)&&!nonCurrent.test(move.text)&&!disputed(move.startMs,result)||
+        timedFinish&&age<=20_000&&move.finish&&attackingPlay.test(move.text)||
         detail&&age<=24_000&&(attackingPlay.test(move.text)||playerCall.test(move.text))||
         scoreline&&age<=14_000&&penaltyFinish.test(move.text)&&comeback.test(move.text)||
         celebrated&&rebound.test(move.text)&&recent.slice(i+1).some(t=>describesFinish(t)&&finishingMove.test(t.text))){
@@ -578,7 +601,11 @@ export function createProgrammeEventFusion(options:{
     // Revisit the actual move when its result comes a window or two later.
     // Keeping this separate from onEvent prevents commentary becoming a score.
     for(const result of texts){
-      if(result.endMs>nowMs||nowMs-result.endMs>14_000||goalBlocked(result.startMs))continue;
+      if(result.endMs>nowMs||goalBlocked(result.startMs))continue;
+      // A result can be corrected in the next caption. Allow the decision to
+      // arrive before cutting, without moving the cut away from the attack.
+      const wait=freshResult(result)||currentScoreline.test(result.text)?10_000:0;
+      if(nowMs-result.endMs<wait||nowMs-result.endMs>wait+14_000)continue;
       const move=earlierAttack(result);
       if(!move||nowMs-move.startMs<10_000)continue;
       const at=Math.round((move.startMs+move.endMs)/2);

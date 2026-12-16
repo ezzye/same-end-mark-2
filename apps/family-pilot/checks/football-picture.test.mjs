@@ -36,7 +36,7 @@ test('a flash, a frozen camera, a replay, a real gap or resumed play do not move
   const clock=createFootballPictureClock();
   series(clock,125,wide);series(clock,133,close);
   assert.equal(clock.locate(change),undefined);
-  series(clock,135,[...wide,...close]);assert.equal(clock.locate(change),138_000);
+  series(clock,135,[...wide,...close]);assert.equal(clock.locate(change),134_000);
   clock.note(143_000,.7);assert.equal(clock.locate(change),undefined);
 });
 
@@ -81,7 +81,10 @@ test('disabled, missing and failed picture reads never interrupt encoding, no fr
 test('a quick score during play stays in the cut even if there was an earlier stoppage',()=>{
  const clock=createFootballPictureClock();
  series(clock,91,[...wide,...close,...Array(8).fill(20),...Array(8).fill(59),...close]);
- assert.equal(clock.locate({lastOldMs:101_000,firstNewMs:112_500,settledMs:121_000}),undefined);
+ const vote={lastOldMs:101_000,firstNewMs:112_500,settledMs:121_000};
+ assert.equal(clock.locate(vote),99_500);
+ assert.equal(clock.locate(vote,100_000),undefined,'leave an earlier goal alone');
+ assert.equal(clock.locate({...vote,lastOldMs:77_000}),undefined,'a long gap could hide a separate replay');
 });
 
 test('a slow zoom onto the scorer localises the end of wide play',()=>{
@@ -96,7 +99,7 @@ test('the first cut of one stoppage stays in reach when a second close-up follow
     const clock=createFootballPictureClock();
     series(clock,98,[55,...wide,12,second,...Array(13).fill(32),...wide,...close]);
     assert.equal(clock.locate(bracket),114_000);
-    assert.equal(clock.locate(bracket,109_000),122_000,'a previous goal stays outside the window');
+    assert.equal(clock.locate(bracket,109_000),119_000,'a previous goal stays outside the window');
   }
   const flash=createFootballPictureClock();
   series(flash,98,[55,...wide,12,54]);

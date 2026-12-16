@@ -367,7 +367,14 @@ export function mountKeptPage(o:Options){
     contributions=createPageContributions({roomId:page.roomId,engine,live:active,owner:()=>isOwner&&!!writer,ownerPeer:o.ownerPeer,send:o.send,asked:o.asked,answered:o.answered,add:post});
     o.composerChanged();
     for(const peer of o.peers())replica.ready(peer);
-    if(writer&&await store.readPage(page.roomId))await writer.sync();else await replica.refresh();
+    if(writer&&await store.readPage(page.roomId))await writer.sync();
+    else try{await replica.refresh()}catch(error){
+      // A temporary coordinator outage does not prevent live viewing. Let
+      // the existing replica retry. Only a verified page clears this notice.
+      const code=(error as {status?:number})?.status;
+      if(isOwner||!active()||!view||!(code!==undefined&&code>=500&&code<600))throw error;
+      if(!currentDisplay())view.pageDelayed();
+    }
     if(active()){await storage();o.render();}
   }
   onPageConnection(page=>{stop(!!page&&screenFor(page)===shownFor);if(page)void activate(page).catch(e=>{if(ctx===page){report(e);if(!view){o.controls.hidden=false;o.controls.textContent=(e as Error).message;}}});});

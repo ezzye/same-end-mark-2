@@ -7,6 +7,31 @@
  * It asks for footage and nothing else. It never tells the room a score, so a wrong vote costs one unwanted clip.
  * Pure: no pictures, no network, no clock of its own. */
 export type WatchedScore = {home:string; away:string; homeGoals:number; awayGoals:number};
+type ClockReading={score:WatchedScore;clock:string;layout:string};
+type ClockSample={atMs:number;clockMs:number;layout:string};
+type Read={atMs:number;homeGoals:number;awayGoals:number;time?:ClockSample};
+
+/** Only a reliable clock from this very scoreboard may qualify a vote. */
+function clockSample(atMs:number,r:WatchedScore,t?:ClockReading):ClockSample|undefined{
+  if(!t?.layout||!t.score||t.score.home!==r.home||t.score.away!==r.away||
+     t.score.homeGoals!==r.homeGoals||t.score.awayGoals!==r.awayGoals)return;
+  const match=/^(\d{1,3}):([0-5]\d)$/.exec(t.clock);
+  if(!match||Number(match[1])>150)return;
+  return {atMs,clockMs:(Number(match[1])*60+Number(match[2]))*1000,layout:t.layout};
+}
+// A recording can be wound forward through a goal. Require two independent,
+// advancing clocks on each side. Ambiguous or missing clocks never veto a cut.
+function skippedPlay(before:Read[],after:Read[]){
+  const a=before.at(-2)?.time,b=before.at(-1)?.time,c=after[0]?.time,d=after[1]?.time;
+  if(!a||!b||!c||!d||b.atMs>=c.atMs||b.layout!==c.layout)return false;
+  function running(x:ClockSample,y:ClockSample){
+    const elapsed=y.atMs-x.atMs,tick=y.clockMs-x.clockMs;
+    return x.layout===y.layout&&elapsed>=1000&&elapsed<=30_000&&tick>0&&Math.abs(tick-elapsed)<=2000;
+  }
+  // A third clock returning to the old timeline contradicts the apparent jump.
+  const e=after[2]?.time;
+  return running(a,b)&&running(c,d)&&(!e||running(d,e))&&c.clockMs-b.clockMs>c.atMs-b.atMs+120_000;
+}
 export type ScoreWatchChange = {
   home:string; away:string; fromHome:number; fromAway:number; toHome:number; toAway:number;
   /** The last sample that read the old score, and the first that read the new one. The goal lies between, or a
@@ -42,9 +67,8 @@ export function sameScoreTransition(a:ScoreTransition,b:ScoreTransition){
 }
 
 export function createScoreWatch(options:{onChange:(change:ScoreWatchChange)=>void; onWithdrawn?:(change:ScoreWatchChange)=>void}) {
-  type Read={atMs:number; homeGoals:number; awayGoals:number};
   type Settled=Read&{lastSeenMs:number};
-  let labels=new Map<string,number>(), recent:(WatchedScore&{atMs:number})[]=[], reads:Read[]=[], lastMs=-Infinity;
+  let labels=new Map<string,number>(), recent:(WatchedScore&Read)[]=[], reads:Read[]=[], lastMs=-Infinity;
   let fixture:{home:string;away:string}|undefined;
   let settled:Settled|undefined, last:{change:ScoreWatchChange; before:Settled}|undefined;
   // The most goals settled for this fixture. A replay of an earlier passage can show a lower score and then the
@@ -66,7 +90,7 @@ export function createScoreWatch(options:{onChange:(change:ScoreWatchChange)=>vo
   return {
     reset,
     /** What the located ribbons read in one sample, on any steady clock. A sample with no ribbon is not a vote. */
-    observe(atMs:number,ribbons:readonly WatchedScore[]|undefined) {
+    observe(atMs:number,ribbons:readonly WatchedScore[]|undefined,timing?:ClockReading) {
       if(!Number.isFinite(atMs)||atMs<=lastMs)return;
       lastMs=atMs;
       const valid=(ribbons??[]).filter(r=>r&&typeof r.home==='string'&&typeof r.away==='string'&&/^[A-Z]{2,4}$/.test(r.home)&&/^[A-Z]{2,4}$/.test(r.away)&&r.home!==r.away&&
@@ -74,7 +98,7 @@ export function createScoreWatch(options:{onChange:(change:ScoreWatchChange)=>vo
       for(const r of valid){
         const key=r.home+'/'+r.away;
         if(labels.has(key)||labels.size<MAX_PAIRS)labels.set(key,(labels.get(key)??0)+1);
-        recent.push({home:r.home,away:r.away,homeGoals:r.homeGoals,awayGoals:r.awayGoals,atMs});
+        recent.push({home:r.home,away:r.away,homeGoals:r.homeGoals,awayGoals:r.awayGoals,atMs,time:clockSample(atMs,r,timing)});
       }
       recent=recent.filter(r=>atMs-r.atMs<=SCORE_WATCH_SPAN_MS).slice(-4*SCORE_WATCH_WINDOW);
       const lead=leading();
@@ -87,9 +111,11 @@ export function createScoreWatch(options:{onChange:(change:ScoreWatchChange)=>vo
       if(!fixture)return;
       // One vote a sample: the ribbons of this fixture in it, when they agree. Readings taken before the fixture
       // was known count too.
-      const bySample=new Map<number,WatchedScore[]>();
+      const bySample=new Map<number,(WatchedScore&Read)[]>();
       for(const r of recent)if(sameFixture(r,fixture))bySample.set(r.atMs,[...bySample.get(r.atMs)??[],r]);
-      reads=[...bySample].filter(([,list])=>list.every(r=>same(r,list[0]))).map(([at,list])=>({atMs:at,homeGoals:list[0].homeGoals,awayGoals:list[0].awayGoals})).slice(-SCORE_WATCH_WINDOW);
+      reads=[...bySample].filter(([,list])=>list.every(r=>same(r,list[0]))).map(([at,list])=>({
+        atMs:at,homeGoals:list[0].homeGoals,awayGoals:list[0].awayGoals,time:list.find(r=>r.time)?.time
+      })).slice(-SCORE_WATCH_WINDOW);
       const now=reads.at(-1);
       if(!now||now.atMs!==atMs)return;
       const agree=votes(now.homeGoals,now.awayGoals);
@@ -105,6 +131,8 @@ export function createScoreWatch(options:{onChange:(change:ScoreWatchChange)=>vo
         settled={...now,lastSeenMs:atMs};
         if(total(now)<=high){last=undefined;return}
         high=total(now);
+        // Settle the new baseline even when the intervening footage is missing.
+        if(skippedPlay(votes(before.homeGoals,before.awayGoals),agree)){last=undefined;return}
         const change:ScoreWatchChange={...fixture,fromHome:before.homeGoals,fromAway:before.awayGoals,toHome:now.homeGoals,toAway:now.awayGoals,
           lastOldMs:before.lastSeenMs,firstNewMs:Math.max(before.lastSeenMs,agree[0].atMs),settledMs:atMs};
         last={change,before};
@@ -141,9 +169,9 @@ export function scoreWatchCall(change:ScoreWatchCut) {
   const located=playMs!==undefined&&Number.isFinite(playMs)&&playMs>=Math.max(0,lastOldMs-42_000)&&
     playMs<=firstNewMs+3_000&&playMs<settledMs;
   // A continuous board often keeps showing the old score during the celebration.
-  // With ~38s available, aim for ~32s before the new reading and ~6s after.
-  // Across a long gap or very late confirmation keep the old bracket instead.
-  const fallback=Math.max(0,Math.min(lastOldMs+2_000,Math.max(firstNewMs-13_000,lastOldMs-9_000,settledMs-62_000)));
+  // With ~38s available, aim for ~35s before the changed reading and
+  // ~3s after. A long gap or very late confirmation limits the rewind.
+  const fallback=Math.max(0,Math.min(lastOldMs+2_000,Math.max(firstNewMs-16_000,lastOldMs-9_000,settledMs-62_000)));
   const callMs=located?playMs:fallback;
   const endMs=Math.min(callMs+12_000,settledMs);
   if(endMs<=callMs)return;

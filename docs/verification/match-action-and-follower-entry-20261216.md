@@ -92,3 +92,64 @@ The design critic and the separate adversarial Editor used `shortcut.png`, `gues
 * **Read.** The Editor found “Possible goal” suitably cautious. “Shared” indicates arrival rather than the match minute. These were separate trials of the same goal. Different posting times must not be interpreted as distinct goals. “Partial context” is vague. No score, scorer or match-minute accuracy was inferred.
 * **Watch.** The sampled attack, goalmouth incident and celebration in both cuts give useful context consistent with the heading. Neither the shortcut poster nor the sample alone establishes a goal. The Editor did not watch a continuous playback.
 * **Listen.** The implementer listened to seconds 15–25 in the small export and 3–14 in the larger one. The corner, call and cheering were audible in both. The Editor could not hear sound in their interface. Independent listening, continuous sound quality, transcript accuracy and overall audience enjoyment remain unreviewed.
+
+## Follow-up on uninterrupted live playback and the action in a post
+
+The point of comparison was release `754e91a1f28f9dfe99778d09fca180fb48f27d15`. Its published application matched SHA-256 `fa1aaa215c9c86c50ec04443e4f63cc1a94488f992cd037b68376db4378f08e3`. The trials below used disposable local browser profiles and private source recordings. Source footage, transcripts, signed post identifiers and room details stay outside this repository.
+
+### Two ways to reproduce the buffer reset
+
+For each comparison, two isolated Chrome pages ran the same generated moving picture and sound through real encoders and players. One page used the release and one used the change. We forced either an uncertain recording start or a failure during playback. Delivery was in process and excluded WebRTC and the public service. The measurements below come from the third local trial of each condition.
+
+| Condition | Released player | Updated player |
+| --- | --- | --- |
+| Start on short drafts, 106 s | Four stream starts. The first three supplied about 26 s each. Playback never began. | One stream start. Play began at 32.46 s, reaching 73.65 s and 1,843 frames. |
+| Lose the continuous recorder while watching, 123 s | Four starts. Initial play ceased at 49.16 s. No subsequent start reached the buffer target. | One start. Playback continued to 90.63 s and 2,268 frames. |
+
+All four paths made a test clip. After shutdown all reported zero active live publishers and zero remaining tracks. This identifies one reproducible failure mode. These measurements cannot establish the cause of an individual remote stall. The fallback on hardware that only supports one encoder has no such continuity guarantee.
+
+### What was selected
+
+Repeat the two archived timelines above with the real selection code, precomputed recogniser readings, sound and picture samples, simulated delivery and remuxing. At both 1.5 and 3 seconds per read, the release and the final selector included all eight marked finishes in goal windows. Disabling screen reads also retained all eight with the recorded spoken cues. Across all 25 marked events, coverage moved from 20 to 21 with the same number of publications, 15 and 18 per recording. Four marked non-goals remained outside the clips. This small set was used in development. It cannot estimate accuracy on unseen broadcasts or the proportion of suggestions that are correct.
+
+A ball driven straight at an outfield player was displacing a genuine save. Removing that false cue alone traded one save for another. Giving a waiting chance a timestamp without pinning a draft kept both. A repeated head count had initially given the new save a red-card cue. Keeping the original dismissal and waiting for the shot produced the chance label. Overlapping commentary around one goal also created a second post in one intermediate build. The final comparison showed no extra publication.
+
+Use the eight annotated times with five scoreboard lags (3, 9, 18, 25 and 32 seconds), seven reading delays, four gaps, three confirmation times and four fragment alignments. Plan on the real window selector with 2-second fragments of 113,000 bytes and 350 ms origin uncertainty. Grade the proposed media for at least three seconds on each side of the marked action. The release passed 10,887 of 13,440 synthetic combinations. The change passed 11,016, adding 129 with no previously passing combination lost. At 32 seconds of lag only 1,066 of 2,688 passed. The timing assumptions and repeated use of the same eight events limit this result.
+
+An earlier change gave a fast scoreboard only 1.6 seconds of reaction in one archived run. Allowing for a cut to a close-up immediately after a quick score fixed it. With the final timing rule the smallest margins across the archived runs were 13.66 seconds of lead-up and 4.30 seconds of reaction. These are window predictions, separate from the exported video checks below.
+
+### Actual saved and live posts
+
+Each trial established following with a one-use test link, created a new unlisted room and checked it did not appear for an unrelated profile. The host ran hidden in its own Chrome process. A follower in a second process joined from the listing, watched, used Match clips and deliberately played the identified post. No hosted speech service was available. These are successive development builds on one Mac.
+
+| Trial and application digest prefix | What the host saved | What the viewer received |
+| --- | --- | --- |
+| v9, `f3deae02146d` | A real corner with a 25-second delayed score display and transcription off. Mark at 17.72 of 38.03 seconds. | Joined in 8.64 s. Saved player matched 18 of 18 sampled frames. |
+| v10key, `57a8c874d5fb` | Passing move, first-time attempt and block. Screen reading off. Mark at 15.96 of 36.01 seconds. | Joined in 8.67 s. Saved player matched 17 of 17 samples. |
+| v11speech, `07f661efac13` | Different single-camera recording with screen reading off. Reference at 16.76 of 32.06 seconds. | Joined in 8.65 s. Saved player matched 15 of 15 samples. |
+| v14restore, `9a0b0e19d0e4` | Both inputs enabled. Mark at 7.76 of 38.09 seconds. | Page verification recovered after 4.82 s. The ordinary feed player matched 18 of 18 samples, paused, then returned to the picture. |
+| v16restore, `d1aa41264938` | Both inputs enabled. Mark at 11.52 of 38.05 seconds. | Joined in 8.53 s. Page verification recovered after 5.20 s. The feed player matched 18 of 18 samples. The wait notice cleared. |
+| v16board, `d1aa41264938` | 25-second delayed graphic, transcription off. Mark at 11.68 of 38.05 seconds. | Joined in 8.67 s. Saved player matched 18 of 18 samples and decoded 937 frames by 37.29 seconds with no recorded drops. |
+
+The source checks compared seven samples from three seconds before through three seconds after the marker. Mean correlations were 0.996, 0.997, 0.994, 0.997, 0.997 and 0.997 respectively. The single-camera check used the known 960 by 540 picture inside the captured 1280 by 670 tab. A reference time indicates a passage. The video still needs visual review for the ball entering the goal. The automatic poster alone is not evidence.
+
+With the page service returning a test 503 throughout, the viewer still joined and saw the picture. No Match clips entry was exposed while the latest signed list could not be verified. The next trial restored the service, with no refresh, and tested keyboard selection, repeat playback and return. This checks recovery without allowing an unverified copy to play.
+
+### Independent editorial and design review
+
+* **Read.** The independent Editor examined the goal, save and single-camera samples above. “Possible goal” and “Chance or save” matched the available evidence and made no unsupported scorer claim. Sharing time is distinct from the clock in the recording. The vague context label was changed to “This clip may start late or end early.” for limited match posts.
+* **Watch.** Sampled approaches, goalmouth sequences and celebrations made the associations plausible. The Editor could not independently verify the single-camera goal from stills. There was one indexed clip per isolated trial. Full-match pacing, entertainment value and continuous viewing remain unreviewed.
+* **Listen.** The implementer heard short excerpts covering seconds 13–23 of the corner, 11–21 of the save and 13–25 of the single-camera clip. The calls and audience responses were audible. The independent Editor could not hear the samples in their interface. No independent audio acceptance is claimed.
+* **Design.** The separate critic found no visual blocker in the three saved examples. The pinned preview left Talk reachable. A shortcut could be obscured by the pinned picture. In the follow-up keyboard trial the focused button sat eight pixels below the picture. The critic noted possible ambiguity between Back to picture and Go to live. Return restores the picture without requesting a jump to the live edge. Touch on physical phones and assistive technology were not qualified here.
+
+### Final browser review
+
+The tested application digest was `d1aa4126493839bcb21b9ab760dfd979fa376bc7e06b47f93c83c9b3ee070756`. The local trial start times in UTC and source SHA-256 prefixes were 16:43:44 (`fc9bace1cd429c1a`), 16:51:41 (`a3173255da8f3d20`), 16:55:24 (`1a423515f99b7ca1`), 17:03:36, 17:10:07 and 17:17:01 (all three `fc9bace1cd429c1a`). The local records retain the full source and application digests. Each run used its own `clip-001.mp4` and sampled follower screenshots.
+
+* **Read and watch.** In v16restore the independent Editor checked `phone-start.png` and `clip-001-goal.jpg`. “Possible goal” accompanied a corner, play at the near goal and a celebration. The range 1:29–2:08 was identified as recording time. The delayed score was still visible. The selection makes sense for the sampled post. No continuous editorial viewing was claimed.
+* **Listen.** The implementer heard the corner call, kick, whistle, excited commentary and cheering in seconds 6–16 of both v16 exports. Independent listening remains open.
+* **Interaction.** The independent critic also inspected `waiting-page.png`, `keyboard.png`, `play-again.png` and `returned.png`. Focus and the position control were clear in the samples. Pausing retained a route back. Return resumed the live picture with the prior sound choice and stopped post sound. At phone width Chat can cover some lower download details until scrolling. The restored player can briefly obscure content. No blocker was found for deliberate playback. The separate layout suite passed 25 cases in each of Chromium, WebKit and Firefox. This does not qualify touch or assistive technology.
+
+The v16board saved card said “Possible goal” and “This clip may start late or end early.” Its sampled frames showed the same play. The follower’s live player advanced 126.10 seconds by the 158.77 second sample. Both v16 hosts remained hidden. The actor who verified the association in v16board was the implementer. The earlier independent verdict applies only to its named samples.
+
+The first complete local suite found two failures because the pre-join test element lacked the browser’s `toggleAttribute` operation. An intermediate test wrongly expected the route back to disappear on a native pause. The corrected test checks that it stays available during the pause, leaves the clip paused when screen capture starts and clears on exit. All 16 preference cases then passed. The full local run passed 6,436 tests with none skipped. The application under test did not change.

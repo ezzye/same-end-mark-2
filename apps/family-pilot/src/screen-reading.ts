@@ -441,7 +441,7 @@ export function createScreenReading(deps:{
  scoreCueEnabled?:()=>boolean;onScreenScore?:ReportScreenScore;onScoreChange?:(lastOldMonoMs:number,firstChangedMonoMs:number,confirmedMonoMs:number,score:ScoreChangeReading,observation:ScreenScoreObservation)=>void;
  onProgrammeFrame?:(atMonoMs:number,decision:ScreenReadingDecision)=>void;
  /** What the located score ribbons read in each sample, for the score watch. An empty list is a sample without one. */
- onRibbons?:(atMonoMs:number,ribbons:readonly RibbonScore[])=>void;
+ onRibbons?:(atMonoMs:number,ribbons:readonly RibbonScore[],timing?:{score:RibbonScore;clock:string;layout:string})=>void;
  /** True while the score watch has seen a new score and wants the next samples soon. */
  ribbonVotePending?:()=>boolean;
  awaitingProgrammeConfirmation?:()=>boolean;relaxedPolling?:()=>boolean;
@@ -564,7 +564,11 @@ export function createScreenReading(deps:{
     const {reading:parsed,round,edge,roundEdge:sampleRoundEdge,layout,hint}=decision;
     if(run!==generation)return;
     if(!isCurrent())throw Error('Scoreboard capture changed');
-    if(deps.onRibbons&&cueRevision===scoreCueRevision&&timelyFrame&&now()-grabbed<=15_000){try{deps.onRibbons(grabbed,decision.ribbons??[])}catch{/* Optional consumer. */}}
+    if(deps.onRibbons&&cueRevision===scoreCueRevision&&timelyFrame&&now()-grabbed<=15_000){
+     const timing=parsed?.score&&parsed.clock&&edge&&decision.scoreCueLayout
+       ? {score:parsed.score,clock:parsed.clock,layout:edge+'/'+decision.scoreCueLayout}:undefined;
+     try{deps.onRibbons(grabbed,decision.ribbons??[],timing)}catch{/* Optional consumer. */}
+    }
     clockVisible=!!(parsed?.score && parsed.clock && decision.scoreCueLayout);
     state.metrics.reads++;
     state.metrics.lastReadMs=Math.round(now()-started);state.metrics.totalReadMs+=state.metrics.lastReadMs;

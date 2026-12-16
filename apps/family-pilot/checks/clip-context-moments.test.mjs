@@ -600,7 +600,7 @@ test('scoreboard clip uses the retained lead-in and the first changed frame on t
  const captionWithoutNote='Recorded moment · about 2026-11-18T00:30:00Z · The score changed on the shared screen. · partial context';
  assert.equal(displayClipCaption(captionWithoutNote),SCORE_OBSERVATION);
  const partialWithNote=sourceNoteCaption(note,captionWithoutNote);
- assert.equal(clipContextNote({caption:partialWithNote}),'Partial context');
+ assert.equal(clipContextNote({caption:partialWithNote}),'This clip may start late or end early.');
  assert.equal(clipSourceNote({caption:partialWithNote}),note);
  assert.equal(h.controller.observeScoreChange(19000,28000,41000),false,'another confirmation does not select the clip twice');
  h.controller.stop();
@@ -616,7 +616,7 @@ test('structured scoreboard observations preserve the full note and partial mark
  const [caption,,,,context]=h.publications[0];
  assert.equal(caption.length,120);
  assert.equal(context.coverage,'partial');
- assert.equal(clipContextNote({caption}),'Partial context');
+ assert.equal(clipContextNote({caption}),'This clip may start late or end early.');
  assert.equal(clipSourceNote({caption}),note);
  assert.equal(displayClipCaption(caption),'The scoreboard showed ABCD 99–99 EFGH.');
  h.controller.stop();

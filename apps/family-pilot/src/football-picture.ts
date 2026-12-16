@@ -60,11 +60,14 @@ export function createFootballPictureClock(){
     locate(change:ScoreWatchChange,afterMs=0){
       const {firstNewMs,lastOldMs,settledMs}=change;
       if(firstNewMs<=lastOldMs||settledMs<firstNewMs)return;
-      // If the score changed during sustained play just as the camera
-      // went close, leave the ordinary window in place, including the
-      // finish. Never use a later replay to move the window forward.
+      // If a quick board changes while the camera is still on wide play,
+      // keep about six seconds for the finish and reaction. Never move a
+      // long-gap vote past its old score bracket on a later replay.
       if(history.some((cut,i)=>i>=6&&cut.at>firstNewMs&&cut.at<=firstNewMs+2_500&&
-        history[i+1]?.at<=settledMs&&cameraBreak(i)&&history.slice(i-6,i).every(s=>s.fraction>=.42)))return;
+        history[i+1]?.at<=settledMs&&cameraBreak(i)&&history.slice(i-6,i).every(s=>s.fraction>=.42))){
+        const quick=firstNewMs-13_000;
+        return quick>afterMs&&quick<=lastOldMs+2_000?quick:undefined;
+      }
       const earliest=Math.max(afterMs,lastOldMs-38_000,firstNewMs-50_000,settledMs-60_000);
       let wide=0, beforeOld=false;
       let latest:number|undefined, earliestCut:number|undefined;
@@ -97,7 +100,9 @@ export function createFootballPictureClock(){
         // for a long time, recover more play before the old reading.
         const limit=Math.min(firstNewMs-18_000,lastOldMs-14_000);
         const centre=Math.round((latest+earliestCut)/2);
-        return Math.max(afterMs,Math.min(firstNewMs-12_000,centre-2_000),limit);
+        // The latest close-up can show a replay or the celebration. Keep
+        // the same lead-in as a vote alone if that would place us earlier.
+        return Math.max(afterMs,Math.min(firstNewMs-16_000,centre-2_000),limit);
       }
     },
   };

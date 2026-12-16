@@ -536,7 +536,7 @@ for(const start of [0.04,0])test(`native startup counts the threshold append at 
 });
 
 
-test('clip focus silences picture sound across a same-room sink replacement',async()=>{
+test('an explicit mute silences picture sound across a same-room sink replacement',async()=>{
  const guestIntent={paused:false,muted:true};
  const first=fixture({guestIntent});first.nodes.get('room-live-sound').click();
  assert.equal(first.element.muted,false);first.viewer.mute();await first.viewer.close();
@@ -658,4 +658,55 @@ test('30 second opening does not use the offset to bypass the slow connection li
   f.fill();assert.equal(f.plays(),0);assert.equal(f.viewer.snapshot().state,'slow');
   f.viewer.setCaughtUp(true);assert.equal(f.plays(),1);
  }finally{await f.viewer.close();}
+});
+
+test('a post borrows sound, leaves the picture running and returns the same choice once',async()=>{
+ const changes=[],guestIntent={paused:false,muted:true};
+ const f=fixture({guestIntent,onSoundChange:v=>changes.push(v)});
+ try{
+  f.viewer.setStreamAvailable(true);f.viewer.setCaughtUp(true);f.buffer(25);await Promise.resolve();
+  const button=f.nodes.get('room-live-sound');
+  button.click();
+  assert.equal(guestIntent.muted,false);
+  f.viewer.setPostPlaying(true);f.viewer.setPostPlaying(true);
+  assert.equal(f.element.muted,true);
+  assert.equal(f.element.paused,false);
+  assert.equal(button.disabled,true);button.click();
+  assert.equal(f.element.muted,true);
+  assert.deepEqual(guestIntent,{paused:false,muted:false});
+  assert.deepEqual(changes,[true,false]);
+  f.viewer.setPostPlaying(false);f.viewer.setPostPlaying(false);
+  assert.equal(button.disabled,false);assert.equal(f.element.muted,false);
+  assert.deepEqual(changes,[true,false,true]);
+  assert.equal(f.plays(),1);
+ }finally{await f.viewer.close()}
+});
+
+test('a post across a picture change cannot briefly turn the new sound on or lose an explicit mute',async()=>{
+ const guestIntent={paused:false,muted:false};
+ const before=fixture({guestIntent});
+ before.viewer.setPostPlaying(true);
+ await before.viewer.close();
+ const after=fixture({guestIntent,postPlaying:true});
+ try{
+  after.viewer.setStreamAvailable(true);after.viewer.setCaughtUp(true);after.buffer(25);await Promise.resolve();
+  assert.equal(after.element.muted,true);assert.equal(guestIntent.muted,false);
+  after.viewer.setPostPlaying(false);assert.equal(after.element.muted,false);
+  after.viewer.setPostPlaying(true);after.viewer.mute();after.viewer.setPostPlaying(false);
+  assert.equal(after.element.muted,true);assert.equal(guestIntent.muted,true);
+  before.viewer.setPostPlaying(false);assert.equal(before.element.muted,true);
+ }finally{await after.viewer.close()}
+});
+
+test('a post never unmutes a quiet, paused or failed camera monitor',async()=>{
+ for(const guestIntent of [undefined,{paused:true,muted:true}]){
+  const f=fixture({guestIntent});
+  try{
+   f.viewer.setPostPlaying(true);f.viewer.setPostPlaying(false);
+   assert.equal(f.element.muted,true);assert.equal(f.plays(),0);
+   f.nodes.get('room-live-sound').click();assert.equal(f.element.muted,false);
+   f.viewer.setPostPlaying(true);f.viewer.fail();f.viewer.setPostPlaying(false);
+   assert.equal(f.element.muted,true);assert.equal(f.plays(),0);
+  }finally{await f.viewer.close()}
+ }
 });

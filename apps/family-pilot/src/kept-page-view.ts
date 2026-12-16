@@ -110,7 +110,13 @@ export function createPageView(o:Options) {
    label(restore,count===1?'Show the post I removed from this device':`Show the ${count} posts I removed from this device`);
  }
  removedHere();
- function say(words:string){if(!closed)status.textContent=words;}
+ let waitingForPage=false;
+ function say(words:string){if(!closed){waitingForPage=false;status.textContent=words;}}
+ function pageDelayed(){
+   if(closed||status.textContent)return;
+   say('Waiting for saved posts. The live picture can still play.');
+   waitingForPage=true;
+ }
  function execute(action:()=>Promise<void>){void action().catch(error=>say(error.message||'The page could not be updated.'));}
  function storage(bytes:number,capacity:number){usage.textContent=`${(bytes/1e6).toFixed(1)} MB used of a ${+(capacity/1e9).toFixed(3)} GB limit.`;if(document.activeElement!==input)input.value=String(capacity/1e9);}
  function releasePlayback(){
@@ -466,6 +472,7 @@ export function createPageView(o:Options) {
    if(next<Infinity)replacementTimer=setTimeout(checkReplacements,next);
  }
  async function update(next:PageManifest|null){
+   if(next&&waitingForPage&&displayCurrent())say('');
    const generation=++version;
    if(page?.hash!==next?.hash||localStale){
      localStale=false;removedHere();
@@ -534,7 +541,7 @@ export function createPageView(o:Options) {
    }
    if(generation===version)preserveReading(arrange);
  }
- return {update,availability,authorityChanged,say,storage,pause,syncSound,pictureShare,
+ return {update,availability,authorityChanged,say,pageDelayed,storage,pause,syncSound,pictureShare,
    continuityCandidate(){
      const request=selection,player=request?.player,entry=request?.card.entry;
      if(!request||!player||!entry||request.card.story.mime!=='video/mp4'||!request.card.url||player.paused||!currentEntry(entry))return undefined;

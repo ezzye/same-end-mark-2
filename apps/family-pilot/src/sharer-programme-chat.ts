@@ -100,10 +100,26 @@ export function roomFootballHint(name:string):'football'|'other'|'unknown' {
   if (differentSport.test(name) || /\b(?:films?|cinema|movies?|documentar(?:y|ies)|drama|podcast|gaming)\b/i.test(name)) return 'other';
   return /\b(?:football|soccer)\b/i.test(name) ? 'football' : 'unknown';
 }
-// A fixture explicitly labelled as football is enough to start the local
-// detectors. It is not a chat declaration or permission to look up the title.
+// An explicitly labelled match or a full replay between two recognised
+// clubs starts the local detectors. Never declare a programme or look it up.
+const replayClubs=new Map([
+  ['palace','crystal palace'],['crystal palace','crystal palace'],
+  ['man u','manchester united'],['man utd','manchester united'],['man city','manchester city'],
+  ['psg','paris saint germain'],['spurs','tottenham hotspur'],['avfc','aston villa']
+]);
+function replayClub(team:string){
+  const name=clubName(team);
+  return replayClubs.get(name)??(familiarClubs.has(name)?name:undefined);
+}
 export function footballFixtureTitle(title:string):boolean {
-  if(title.length>120 || roomFootballHint(title)!=='football' || /\b(?:fantasy|manager|discussion|debate|quiz|preview|predictions?|odds|interview)\b/i.test(title))return false;
+  if(title.length>120 || /\b(?:fantasy|manager|discussion|debate|quiz|preview|predictions?|odds|interview)\b/i.test(title))return false;
+  const hint=roomFootballHint(title);
+  if(hint==='other')return false;
+  if(hint==='unknown'){
+    const replay=/^(.+?)\s*[:–—-]\s*(?:full(?: match)?|match) replay(?: (?:room|test|watch[ -]?along))?$/i.exec(title.trim());
+    const clubs=replay&&participantPair(replay[1],true)?.map(replayClub);
+    return !!clubs?.[0]&&!!clubs[1]&&clubs[0]!==clubs[1];
+  }
   const label=/(?:^|\s+)(?:live\s+)?(?:football|soccer)(?:\s+(?:match|review|highlights|live|watch[ -]?along))?(?:\s*[:–—-]\s*|$)/i;
   const sides=title.trim().replace(label,' ').trim().replace(/^[:–—-]\s*|\s*[:–—-]$/g,'');
   return sides!==title.trim() && !sides.includes(':') && !!participantPair(sides,true);

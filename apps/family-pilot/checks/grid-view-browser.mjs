@@ -490,6 +490,45 @@ scene('the parts of a moment stay under its head',async page=>{
  assert.deepEqual(dom,order);
 });
 
+// Exercise the production picture markup and styles here. Playback, muting
+// and source changes are covered separately in the player checks.
+scene('a video post leaves a compact live picture, a return button and reachable chat',async page=>{
+ const picture=html.match(/<section id="room-live-player"[\s\S]*?<\/section>/)?.[0];
+ assert(picture);
+ await page.evaluate(markup=>{
+  const main=document.createElement('div'),feed=document.getElementById('room-feed');
+  main.id='room-main';main.className='room-main';feed.before(main);
+  main.innerHTML=markup;main.append(feed);
+  const composer=feed.querySelector('.composer');
+  composer.id='room-composer';composer.classList.add('chat-panel');
+  composer.innerHTML='<button style="float:right">Talk</button>';
+  document.getElementById('room-live-player').hidden=false;
+  feed.style.minHeight='2400px';
+ },picture);
+ const back=page.locator('#room-live-post-return');
+ assert(await back.isHidden());
+ for(const width of [320,390,1280]){
+  await page.setViewportSize({width,height:800});
+  for(const saved of [true,false]){
+   const boxes=await page.evaluate(saved=>{
+    const panel=document.getElementById('room-live-player'),list=document.getElementById('room-timeline');
+    panel.toggleAttribute('data-post-video',!saved);
+    list.innerHTML=saved?'<li class="kept-story"><video controls></video></li>':'<li><video controls></video></li>';
+    window.scrollTo({top:600,behavior:'instant'});
+    const box=s=>document.querySelector(s).getBoundingClientRect().toJSON();
+    return {panel:box('#room-live-player'),back:box('#room-live-post-return'),talk:box('#room-composer button')};
+   },saved);
+   assert(boxes.panel.height<=64&&boxes.back.height>=44&&boxes.back.left>=0&&boxes.back.right<=width);
+   if(width>=920)assert(boxes.talk.top>=boxes.panel.bottom,'chat must sit below the compact picture');
+   await page.evaluate(()=>{
+    document.getElementById('room-timeline').replaceChildren();
+    document.getElementById('room-live-player').removeAttribute('data-post-video');
+   });
+   assert(await back.isHidden());
+  }
+ }
+});
+
 for(const engine of engines){
  if(engine==='chromium'){
   const executablePath=process.env.PILOT_BROWSER,version=process.env.PILOT_VERSION;

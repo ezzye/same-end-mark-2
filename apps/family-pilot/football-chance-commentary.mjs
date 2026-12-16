@@ -11,7 +11,10 @@ const saveCalls = [
   /\b(?:parr(?:y|ies|ied)|palms?|palmed|tips?|tipped|push(?:es|ed)?) (?:[\w'-]+ ){0,4}(?:over the bar|round the post|around the post|onto the (?:post|bar)|behind for a corner)\b/i,
   /\b(?:tip|tipped|turned|pushed|palmed) (?:it )?away by\b/i,
   /\b(?:parries|parried|palms? (?:it|that) (?:away|out|over)|keeps? (?:it|that|him|her) out|kept (?:it|that|him|her) out|(?:goalkeeper|keeper) (?:saves|saved|blocks|blocked|denies|denied))\b/i,
-  /\b(?:straight|right) (?:at|into the (?:hands|arms) of) (?:the (?:goal)?keeper|[A-Z][\p{L}’'-]+)\b/u,
+  // A ball played straight at a named player could be a pass or a block.
+  // Without a shot, require the keeper or a catch to be described.
+  /\b(?:straight|right) at the (?:goal)?keeper\b/i,
+  /\b(?:[Ss]traight|[Rr]ight) into the (?:hands|arms) of (?:the (?:goal)?keeper|[A-Z][\p{L}’'-]+)\b/u,
   /\b(?:it's |it is |and )?held (?:on ?to|comfortably|safely) by\b/i,
   /\bdeflect(?:ed|ion)\b.{0,65}\b(?:easy|easier|comfortable|straight ?forward) for\b/i,
   /\b(?:(?:huge|brilliant|big|wonderful|great|good|fine) save)(?=[!.,\s]|$)/i,
@@ -27,7 +30,7 @@ const missCalls = [
   /\b(?:shot|strike|header|volley|effort|attempt) (?:[\w'-]+ ){0,5}(?:just over|wide of the (?:target|post)|over the (?:bar|top)|wide of goal|wide of the goal)\b/i,
 ];
 const shotContext = /\b(?:shot|shoots?|shooting|strikes?|struck|header|effort|attempt|drive|volley|chance|on target|for goal|at goal|to score|one.on.one|goalmouth)\b/i;
-const contextualSave = /\b(?:straight at|down (?:to (?:his|her) (?:left|right)|(?:well|quickly)|low)|(?:keeper|goalkeeper) (?:gets|got|is) (?:down|there)|(?:blocks?|block(?:ed)? by) .{0,15}(?:feet|legs)|saves?(?:[!.?,]|\s+it\b)|(?:gathers?|holds?|collects?) (?:it|that)|(?:beat(?:s|en)?|push(?:es|ed)?) (?:it|that) (?:away|out)|(?:too )?close to the (?:goal)?keeper)\b/i;
+const contextualSave = /\b(?:(?:straight|right) at|down (?:to (?:his|her) (?:left|right)|(?:well|quickly)|low)|(?:keeper|goalkeeper) (?:gets|got|is) (?:down|there)|(?:blocks?|block(?:ed)? by) .{0,15}(?:feet|legs)|saves?(?:[!.?,]|\s+it\b)|(?:gathers?|holds?|collects?) (?:it|that)|(?:beat(?:s|en)?|push(?:es|ed)?) (?:it|that) (?:away|out)|(?:too )?close to the (?:goal)?keeper)\b/i;
 const tentative = /\b(?:what a chance|(?:big|great|huge|clear|golden|glorious) (?:chance|opportunity)|(?:goes?|went) (?:for goal|close)|(?:has|had) (?:a )?(?:shot|go at goal)|(?:shot|effort) on (?:goal|target)|tries? (?:his|her) luck)\b/i;
 const retrospective = /\b(?:last (?:week|season|night|game)|all season|so far this season|on the replay|in the replay|watch (?:that|it) again|look(?:ing)? back at|earlier (?:in the|today)|would (?:have|need)|could have (?:made|been)|if (?:he|she|they) (?:can|could|had)|has(?:n't| not) (?:had|needed) to make a save|did(?:n't| not) (?:have to |need to )?(?:make a save|save it))\b/i;
 const matchSummary = /\b(?:what (?:a|an) (?:chance|opportunity) (?:that|it) was|(?:after|before) the break|(?:still )?waiting to (?:really )?(?:create|generate|fashion)|(?:have|has|'ve|'s) (?:also )?hit the (?:post|bar) (?:as well|earlier)|(?:were|was) able to stay in the game)\b/i;
