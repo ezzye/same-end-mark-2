@@ -93,3 +93,20 @@ test('the room gets more video and pictures, within the existing retention bound
  assert.match(app,/pacing:highlights\.enabled\?highlightPacing\(highlights,\(\)=>true,\{suppressed:programmeAdActive,blocked:programmeAdOverlaps\}\):\{\.\.\.RICHER_PACING,suppressed:programmeAdActive,blocked:programmeAdOverlaps\}/);assert.match(app,/createProgrammeStillCapture\(\{pacing:highlights\.enabled\?momentStillPacing\(highlights\.pictureGapMs,highlights\.routinePictures\):RICHER_STILL_PACING,/);
  assert.match(app,/timelineView\.setTranscriptPosts\(transcriptPostsWanted\(\)\);/);assert.match(app,/localStorage\.getItem\('same-end-transcript-posts'\)==='1'/);assert.match(app,/editor:\{liveText:true,ownWords:true,/);
 });
+
+test('a saved goal keeps its film and distinct tentative label across a return, including old archives',async()=>{
+ const caption='Recorded moment · about 2026-11-04T12:34:56Z · audio hint: goal';
+ const before=Object.freeze({by:'Video',title:'',text:caption,mime:'video/mp4',session:'Match'});
+ const display=reportingKeptStory('clip',before);
+ assert.equal(display.title,'Possible goal');
+ assert.equal(display.text,'');assert.equal(before.text,caption);
+ const row={type:'clip',value:{clipId:'abc',caption,signature:'signed',issuedAtMs:1000}};
+ const access={clipText:()=>'A corner comes in from the right.',read:async()=>[new Uint8Array([7,3,1])]};
+ const video=timelinePost(row,access);
+ assert.equal(video.id,'clip:abc');assert.equal(video.story.title,'Possible goal');assert.equal(video.story.text,access.clipText());
+ assert.equal(video.media.mime,'video/mp4');
+ assert.deepEqual(await video.media.read(new AbortController().signal),await access.read());
+ assert.equal(reportingKeptStory('audio',{...before,by:'Audio'}).title,'');
+ assert.equal(reportingKeptStory('clip',{...before,text:'An actual caption'}).text,'An actual caption');
+ assert.equal(reportingKeptStory('text',before),before);
+});

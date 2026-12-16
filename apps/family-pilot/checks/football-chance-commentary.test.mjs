@@ -123,3 +123,30 @@ test('keeper build-up, hypothetical play and retrospective finishes do not ask f
     'Might Rathbone not be able to turn it home?',
   ]) assert.equal(footballSaveOrNearMiss(line(text)), undefined, text);
 });
+
+test('a recap of a dismissal does not crowd out a live chance or a new decision',()=>{
+ for(const [text,expected] of [
+   ['They had a player sent off in an incident that changed the game.',undefined],
+   ['They have gone down to ten men. A brilliant double save!', 'chance'],
+   ['I thought it was a penalty.',undefined],
+   ['The sending off has made a big difference.',undefined],
+   ['They held on to win, down to ten men.',undefined],
+   ['Since Joe Hill was sent off.',undefined],
+   ['I think without the red card it was a different game.',undefined],
+   ['Remember they did miss a penalty to go two up.',undefined],
+   ['We dug in. The goalkeeper made some great saves.',undefined],
+   ['We got the result in the end. A brilliant double save.',undefined],
+   ['The red card and the penalty always influence a game.',undefined],
+   ['Since Taylor was sent off, the referee gives a penalty!', 'penalty'],
+   ['A straight red card. They are down to ten men.', 'red card'],
+   ['The red card has changed things. Vale win a corner. Fine save by Jones!', 'chance'],
+   ["That's the penalty from Reed. Her 23rd goal.",undefined],
+   ["That's the penalty from Reed. Vale have been given a penalty!",'penalty'],
+   ['Since then they have settled. The referee points to the spot.', 'penalty'],
+   ['His shot hits the post. It has stayed out.', 'chance'],
+   ['Gray hooks the ball off the goal line!', 'chance'],
+   ['What a triple save!', 'chance'],
+ ]){
+   assert.equal(momentSpeechHint(text,true,line(text)),expected,text);
+ }
+});

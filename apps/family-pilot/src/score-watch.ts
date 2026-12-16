@@ -14,6 +14,10 @@ export type ScoreWatchChange = {
   lastOldMs:number; firstNewMs:number; settledMs:number;
 };
 
+// An optional local timing estimate for the video cutter. It is never part
+// of a vote or transmitted as evidence for a score.
+export type ScoreWatchCut = ScoreWatchChange & {playMs?:number};
+
 export const SCORE_WATCH_VOTES=3, SCORE_WATCH_WINDOW=5, SCORE_WATCH_SPAN_MS=90_000;
 const WITHDRAW_MS=180_000, RESETTLE_MS=120_000, MAX_PAIRS=16;
 
@@ -126,12 +130,22 @@ export function createScoreWatch(options:{onChange:(change:ScoreWatchChange)=>vo
 }
 
 /**
- * Where the goal behind a change lies. The board changes some seconds after the ball goes in, and replays can hide
- * it for longer, so the last sample of the old score places the goal better than the first of the new one: in the
- * recordings measured the ball went in from eight seconds before that sample to fourteen after it.
+ * A vote can settle long after the action. An unambiguous call can locate it
+ * directly. Otherwise put most of the available footage before the first new
+ * score, limiting the move when the board disappeared during the attack.
+ * The centre guides a bounded cut. It is not the time of a verified goal.
  */
-export function scoreWatchCall(change:ScoreWatchChange) {
-  const callMs=change.lastOldMs+2_000, endMs=Math.min(change.lastOldMs+14_000,change.settledMs);
-  if(![change.lastOldMs,change.settledMs].every(Number.isFinite)||endMs<=callMs)return;
-  return {callMs,startMs:change.lastOldMs-10_000,endMs};
+export function scoreWatchCall(change:ScoreWatchCut) {
+  const {playMs,lastOldMs,firstNewMs,settledMs}=change;
+  if(![lastOldMs,firstNewMs,settledMs].every(Number.isFinite)||firstNewMs<=lastOldMs||settledMs<firstNewMs)return;
+  const located=playMs!==undefined&&Number.isFinite(playMs)&&playMs>=Math.max(0,lastOldMs-42_000)&&
+    playMs<=firstNewMs+3_000&&playMs<settledMs;
+  // A continuous board often keeps showing the old score during the celebration.
+  // With ~38s available, aim for ~32s before the new reading and ~6s after.
+  // Across a long gap or very late confirmation keep the old bracket instead.
+  const fallback=Math.max(0,Math.min(lastOldMs+2_000,Math.max(firstNewMs-13_000,lastOldMs-9_000,settledMs-62_000)));
+  const callMs=located?playMs:fallback;
+  const endMs=Math.min(callMs+12_000,settledMs);
+  if(endMs<=callMs)return;
+  return {callMs,startMs:callMs-12_000,endMs};
 }

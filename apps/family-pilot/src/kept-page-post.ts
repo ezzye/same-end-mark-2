@@ -1,3 +1,4 @@
+import {clipContextNote,displayClipCaption,matchClipLabel} from './clip-presentation';
 import type {TimelineItem} from './room-timeline';
 import type {FeedEntry} from './room-feed';
 import {REPORT_PLACEHOLDER} from '../report-contract.mjs';
@@ -68,7 +69,7 @@ export function timelinePost(row:TimelineItem,access:StoryAccess):SourcePost|nul
     case 'clip': case 'audio': {
       const p=row.value,text=access.clipText(p.clipId);
       return {id:row.type+':'+p.clipId,kind:row.type,revision:p.signature+text,at:p.issuedAtMs,
-        story:{by:row.type==='clip'?'Video':'Audio',title:'',text},media:media(row.type==='clip'?'video/mp4':'audio/mp4')};
+        story:{by:row.type==='clip'?'Video':'Audio',title:row.type==='clip'?matchClipLabel(row.value.caption)??'':'',text},media:media(row.type==='clip'?'video/mp4':'audio/mp4')};
     }
     case 'replay': {
       const p=row.value;
@@ -95,6 +96,15 @@ export function isKeptReportReservation(kind:string,story:PageStory):boolean {
 export function reportingKeptStory(kind:string,story:PageStory):PageStory|null {
   if(isKeptReportReservation(kind,story)||kind==='transcript'||kind==='commentary'&&
     ['From the scene','From the commentary'].includes(story.title))return null;
+  // Older saved videos used their machine timestamp and raw trigger as the
+  // body. Present them readably, leaving their signed bytes and links intact.
+  if(['clip','audio','image','replay'].includes(kind)){
+    const text=displayClipCaption(story.text);
+    if(text!==story.text){
+      const title=story.title||(kind==='clip'?matchClipLabel(story.text):undefined)||'';
+      return {...story,title,text:[text,clipContextNote({caption:story.text})].filter(Boolean).join(' · ')};
+    }
+  }
   return kind==='photo'?{...story,text:reportingPhotoCaption(story.text)}:story;
 }
 

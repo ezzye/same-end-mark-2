@@ -1,0 +1,91 @@
+import {strict as assert} from 'node:assert';
+import {test} from 'node:test';
+import {build} from 'esbuild';
+
+const {outputFiles}=await build({entryPoints:['src/football-picture.ts'],bundle:true,platform:'node',format:'esm',write:false});
+const {createFootballPictureClock,pitchFraction}=await import('data:text/javascript;base64,'+Buffer.from(outputFiles[0].contents).toString('base64'));
+
+const change={lastOldMs:130_000,firstNewMs:150_000,settledMs:159_000};
+const series=(clock,start,values)=>values.forEach((v,i)=>clock.note((start+i)*1000,v/100));
+const wide=[59,55,52,60,54],close=[12,9];
+
+test('a late vote can recover the attack even with a second close-up just after the new score',()=>{
+  const clock=createFootballPictureClock();
+  series(clock,99,[...wide,...close,...Array(40).fill(28),...wide,...close]);
+  assert.equal(clock.locate(change),116_000);
+  assert.equal(clock.locate(change,110_000),undefined,'the previous goal owns that close-up');
+  assert.equal(clock.recentBreak(106_000),true);
+  assert.equal(clock.recentBreak(144_000),false);
+  assert.equal(clock.recentBreak(151_000),false,'do not look ahead to the second low picture');
+  assert.equal(clock.recentBreak(152_000),true);
+  clock.reset();
+  assert.equal(clock.locate(change),undefined);
+  assert.equal(clock.recentBreak(159_000),false);
+});
+
+test('a flash, a frozen camera, a replay, a real gap or resumed play do not move a score cut',()=>{
+  for(const [start,values] of [
+    [129,[...wide,5,60,55]], [123,Array(25).fill(70)], [128,Array(18).fill(0)],
+    [110,[...wide,...close,...Array(18).fill(55)]], [150,[...wide,...close]],
+    [71,[...wide,...close]], [132,[...wide,30,27]], [131,[55,55,55,...close]],
+  ]){
+    const clock=createFootballPictureClock();
+    series(clock,start,values);
+    assert.equal(clock.locate(change),undefined,JSON.stringify([start,values]));
+  }
+  const clock=createFootballPictureClock();
+  series(clock,125,wide);series(clock,133,close);
+  assert.equal(clock.locate(change),undefined);
+  series(clock,135,[...wide,...close]);assert.equal(clock.locate(change),138_000);
+  clock.note(143_000,.7);assert.equal(clock.locate(change),undefined);
+});
+
+test('a cut is a timing hint only and stays bounded when the vote is quick',()=>{
+  const clock=createFootballPictureClock();
+  series(clock,99,[...wide,...close]);
+  assert.equal(clock.locate({lastOldMs:123_000,firstNewMs:128_000,settledMs:134_000}),109_000);
+  assert.equal(clock.locate({lastOldMs:128_000,firstNewMs:128_000,settledMs:134_000}),undefined);
+  assert.equal(clock.locate({...change,settledMs:140_000}),undefined);
+  assert.equal(clock.locate({...change,settledMs:165_000}),undefined);
+});
+
+test('disabled, missing and failed picture reads never interrupt encoding, no frame is kept',()=>{
+  const rgba=new Uint8ClampedArray([25,130,18,255,100,81,5,255,26,35,2,255,0,100,120,255]);
+  assert.equal(pitchFraction(rgba),.25);
+  let draws=0,clears=0;
+  const original=globalThis.OffscreenCanvas;
+  globalThis.OffscreenCanvas=class {
+    getContext(){return {getImageData:()=>({data:rgba}),clearRect(){clears++}}}
+  };
+  try{
+    const clock=createFootballPictureClock();
+    const sample={draw:()=>draws++};
+    clock.sample(sample,0,()=>false);
+    assert.equal(draws,0);
+    for(let t=1000;t<3000;t+=25)clock.sample(sample,t,()=>true);
+    assert.equal(draws,3);
+    assert.equal(clears,draws);
+    series(clock,110,[...wide,...close]);
+    assert.ok(clock.locate(change));
+    clock.sample(sample,118_000,()=>false);
+    assert.equal(clock.locate(change),undefined);
+    assert.doesNotThrow(()=>clock.sample({draw(){throw Error('frame closed')}},120_000,()=>true));
+    assert.equal(clock.locate(change),undefined);
+    clock.reset();delete globalThis.OffscreenCanvas;
+    assert.doesNotThrow(()=>clock.sample(sample,0,()=>true));
+  }finally{
+    if(original)globalThis.OffscreenCanvas=original;else delete globalThis.OffscreenCanvas;
+  }
+});
+
+test('a quick score during play stays in the cut even if there was an earlier stoppage',()=>{
+ const clock=createFootballPictureClock();
+ series(clock,91,[...wide,...close,...Array(8).fill(20),...Array(8).fill(59),...close]);
+ assert.equal(clock.locate({lastOldMs:101_000,firstNewMs:112_500,settledMs:121_000}),undefined);
+});
+
+test('a slow zoom onto the scorer localises the end of wide play',()=>{
+ const clock=createFootballPictureClock();
+ series(clock,130,[46,48,47,48,38,40,20,13]);
+ assert.equal(clock.locate(change),134_000);
+});

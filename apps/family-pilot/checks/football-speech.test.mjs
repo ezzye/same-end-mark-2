@@ -173,3 +173,34 @@ test('tentative host names and unattended competitions expire after five minutes
     assert.equal(c.active(),null);assert.equal(c.profile(),'general');
   }
 });
+
+test('an explicitly labelled fixture starts football clipping without chat, speech or a programme lookup', () => {
+  const {controller:c,state,changes}=harness();
+  for (const title of ['Rovers vs United Football Review','North Town v Blue City – Football Highlights',
+    'Football: town vs city','Soccer match — Rovers vsUnited']){
+    state.scope.roomTitle=title;
+    assert.equal(c.profile(),'football',title);
+    assert.equal(c.active(),null,'the room title is not a programme declaration');
+    assert.equal(c.heardFootball(),false);
+    c.resetSpeech();
+    assert.equal(c.profile(),'football');
+  }
+  assert.deepEqual(changes,[]);
+  state.scope.roomTitle='Film night';
+  assert.equal(c.profile(),'general');
+  state.scope.roomTitle='United v City Football Review';
+  c.observe('Drama: Ford v Ferrari');
+  assert.equal(c.profile(),'drama','explicit host choice takes precedence');
+  state.scope=null;
+  assert.equal(c.profile(),'general');
+});
+
+test('the room title needs both a fixture and an unambiguous football label', () => {
+  const {controller:c,state}=harness();
+  for(const title of ['Football Night','Football Review','United v City','Football: City v City',
+    'North v South American Football','Football documentary: North v South','Football Manager: North v South',
+    'Football: North vs South predictions','Rugby Football: North v South','Film: North v South Football Review']){
+    state.scope.roomTitle=title;
+    assert.equal(c.profile(),'general',title);
+  }
+});

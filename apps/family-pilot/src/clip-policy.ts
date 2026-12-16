@@ -58,7 +58,7 @@ export const dramaSoundCue = (event:{startMs:number; endMs:number; levelRiseDb:n
 /** Shared across continuous and fallback capture, including recorder restarts. */
 export function createClipPublicationBudget(pacing:ClipPacing,now:()=>RoundClock){
  let entries:{at:RoundClock;ordinary:boolean;watch:boolean;extra:boolean}[]=[];
- function slot(ordinary:boolean,watch:boolean):'standard'|'extra'|undefined{
+ function slot(ordinary:boolean,watch:boolean,described:boolean):'standard'|'extra'|undefined{
   const clock=now();
   entries=entries.filter(({at})=>roundElapsed(at,clock)<pacing.windowMs);
   const standard=entries.filter(entry=>!entry.extra);
@@ -66,12 +66,17 @@ export function createClipPublicationBudget(pacing:ClipPacing,now:()=>RoundClock
   const goalWatch=watch&&!ordinary&&pacing.keepRoomForGoals===true;
   if(goalWatch&&entries.filter(entry=>entry.watch).length>=pacing.limit)return;
   if(standard.length<pacing.limit&&(!ordinary||pacing.lowPriorityLimit===undefined||lowCount<pacing.lowPriorityLimit))return 'standard';
-  if(goalWatch)return 'extra';
+  // A separately described attack and result can rescue one missed goal
+  // when the board is unreadable. It shares the existing extra ceiling and
+  // leaves at least two of the default three places exclusively for votes.
+  const extra=entries.filter(entry=>entry.extra);
+  if(extra.length>=pacing.limit)return;
+  if(goalWatch||described&&!ordinary&&pacing.keepRoomForGoals===true&&pacing.limit>1&&!extra.some(entry=>!entry.watch))return 'extra';
  }
  return {
-  canReserve(ordinary:boolean,watch=false){return slot(ordinary,watch)!==undefined},
-  reserve(ordinary:boolean,watch=false){
-   const available=slot(ordinary,watch);if(!available)return false;
+  canReserve(ordinary:boolean,watch=false,described=false){return slot(ordinary,watch,described)!==undefined},
+  reserve(ordinary:boolean,watch=false,described=false){
+   const available=slot(ordinary,watch,described);if(!available)return false;
    entries.push({at:now(),ordinary,watch,extra:available==='extra'});return true;
   },
   count(){const clock=now();return entries.filter(({at})=>roundElapsed(at,clock)<pacing.windowMs).length}

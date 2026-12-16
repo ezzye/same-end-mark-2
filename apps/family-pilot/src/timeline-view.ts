@@ -31,7 +31,7 @@ import type {ClipAudioAssetCard} from './clip-audio-asset-contract';
 import type {ProgrammeStillCard} from './programme-still-contract';
 import {reportingPhotoCaption} from './programme-still-caption';
 import type {ProgrammePicture, ProgrammePictureState} from './programme-still-viewer';
-import {needsProgrammeWords,clipPresentation,clipMomentTitle,clipMomentReference,clipContextNote,clipSourceNote,clipScoreObservation,clipSceneObservation,clipScoreReadings,displayClipCaption,sharedClipTime,createClipClock} from './clip-presentation';
+import {matchClipLabel,needsProgrammeWords,clipPresentation,clipMomentTitle,clipMomentReference,clipContextNote,clipSourceNote,clipScoreObservation,clipSceneObservation,clipScoreReadings,displayClipCaption,sharedClipTime,createClipClock} from './clip-presentation';
 import {directorEntryEligible,directorWordCount,directorStillCurrent,type DirectorCandidate} from './stream-director-policy';
 import {captureTimelineScroll,restoreTimelineScroll,captureExplicitLayoutAnchor,captureSharedReplyAnchor} from './timeline-scroll-anchor';
 
@@ -815,7 +815,8 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
     const note=clipSourceNote(card);
     row.sourceNote.hidden=!note;setText(row.sourceNote,note??'');
     const score=clipScoreObservation(card.caption),scene=clipSceneObservation(card.caption);
-    const lead=score||scene||(socialFeed&&fallback===card.caption&&fallback.trim()?fallback:'');
+    const matchLabel=matchClipLabel(card.caption);
+    const lead=score||scene||(socialFeed&&matchLabel)||(socialFeed&&fallback===card.caption&&fallback.trim()?fallback:'');
     // One complete sentence from the clip's own sound can stand beside it; anything less is left unsaid.
     const heldDescription=!!(socialFeed&&description&&!readableProgrammeExcerpt(description.text));
     setText(row.description,description&&!heldDescription?`${lead?`${lead}\n\n`:''}${socialFeed?'':`${isRecognition(description)?'From the clip\'s sound':'Caption'}: `}${description.text}`:score||lead||(fallback===card.caption||note?'':fallback));const speech=transcriptPosts||canCorrect()?sampledSpeech(description,card):'';setText(row.sample,description?`${isRecognition(description)?'Transcript':'Caption'} from the clip's sound. Sampled audio ${[...new Set(description.evidence.map(p=>`${(p.transcript.sampleStartMs/1000).toFixed(1)}–${(p.transcript.sampleEndMs/1000).toFixed(1)}s`))].join(', ')} · This does not describe the whole clip.${heldDescription&&(transcriptPosts||canCorrect())?`\n${heldClipWords(description)}`:speech?`\n${speech}`:''}`:'');
@@ -847,6 +848,10 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
       // Once a playback control appears, a later poster occupies its reserved frame.
       const pictureId=clipPictureRequest(card.clipId,clipState),loadingPicture=momentPicture?.loading??picture?.busy;
       if(visual||pictureId||local||available||manualGet||manualFailed||sound?.local)row.media.setAttribute('data-poster-reserved','');
+      if(matchLabel&&(local||available)){
+        const seconds=Math.max(1,Math.round(card.durationMs/1000));
+        row.media.dataset.matchDuration='Video · '+Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0');
+      }else delete row.media.dataset.matchDuration;
       if(title===card.caption)setText(row.label,kind==='video'?'Shared video':kind==='audio'?'Shared audio':kind==='image'?'Shared image':'Shared post');
       row.element.dataset.postFormat=kind;row.element.dataset.readiness=kind==='video'||kind==='audio'?'verified-copy; playback readiness checked on play':kind==='image'?'image loaded':'text';
       const badge=row.element.querySelector?.('.card-kind');if(badge)setText(badge as HTMLElement,clipState.authorLabel||'Room sharer');
@@ -867,7 +872,7 @@ export function createTimelineView(container:HTMLOListElement, announce:HTMLElem
         // The signed interval covers the parent clip. Do not imply a still or shorter audio selection contains these words.
         const transcript=(kind==='video'||kind==='text')&&programmeWords;
         if(transcript)setText(row.sample,'Programme transcript matched by recording time. Automatic transcription can mishear words and names.');
-        setText(row.description,transcript?programmeWords:score||(note?'':fallback));
+        setText(row.description,transcript?programmeWords:score||matchLabel||(note?'':fallback));
       }
     }else{
       if(row.videoActions.parentElement!==row.details)row.details.append(row.videoActions);

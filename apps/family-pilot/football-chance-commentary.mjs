@@ -4,6 +4,7 @@
 import {narrowMiss} from './football-chance-outcome.mjs';
 
 const saveCalls = [
+  /\b(?:double|triple) save\b|\b(?:clears?|cleared|hooks?|headed|heads?|sweeps?|swept) (?:it |that |the ball )?(?:right )?off the (?:goal[ -]?)?line\b/i,
   /\b(?:what a|(?:a |another )(?:really )?(?:decent|good|great|fine|big|huge|smart|strong|brave|sharp|solid|routine|comfortable|straightforward|terrific|important|stunning|superb|spectacular|excellent|fantastic|outstanding|brilliant|wonderful|crucial)) save\b/i,
   /\b(?:makes?|made|forces?|forced|brings? out|brought out|produce[sd]?) (?:[\w'-]+ ){0,3}(?:a |the )?(?:[\w'-]+ ){0,2}save\b/i,
   /\b(?:saved|parried|repelled|denied|turned (?:away|behind|over)) by\b|\b(?:well|easily|comfortably|brilliantly) saved\b/i,

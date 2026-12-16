@@ -188,12 +188,28 @@ try {
   await again.locator('#directory-refresh').click();
   const join2 = card(again,'Follow check two').locator('.directory-ask > button');
   await join2.filter({hasText:/^Join room$/}).waitFor(wait);
+  // The host is watching the match in another tab. Headless browsers can keep
+  // every page visible, so exercise the document visibility gate explicitly.
+  await owner2.evaluate(() => {
+    Object.defineProperty(document,'hidden',{configurable:true,value:true});
+    Object.defineProperty(document,'visibilityState',{configurable:true,value:'hidden'});
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  const startReplies = directoryReplies.length;
   const pressedAt = performance.now();
   await join2.filter({hasText:/^Join room$/}).click(wait);
   await inRoom(again,'Follow check two');
   report.followerJoinWaitMs = Math.round(performance.now()-pressedAt);
+  assert.equal(await owner2.evaluate(() => document.hidden),true);
+  assert.ok(directoryReplies.slice(startReplies).some(r => r.who==='owner' && r.action==='review' &&
+    r.data.requests?.some(q => q.name==='Kit9' && q.status==='approved')), 'The hidden owner approved the sealed request');
+  await owner2.evaluate(() => {
+    delete document.hidden;
+    delete document.visibilityState;
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
   assert.equal(await asked(owner2,'Kit9').getByRole('button',{name:'Accept',exact:true}).count(),0,'The owner was not asked again');
-  report.checked.push('In the owner\'s next room the follower pressed Join once and was let in by the owner\'s browser, with nothing for the owner to press.');
+  report.checked.push('In the owner\'s next room with the host tab hidden, the follower pressed Join once and was let in by the owner\'s browser, with nothing for the owner to press.');
 
   at('a stranger is blocked');
   const mal = await person('stranger'), stranger = await open(mal);

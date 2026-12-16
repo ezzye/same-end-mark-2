@@ -1,4 +1,4 @@
-import {footballCompetitionInChat, roomFootballHint, interpretSharerProgrammeChat, type SharerProgrammeDeclaration} from './sharer-programme-chat';
+import {footballCompetitionInChat, footballFixtureTitle, roomFootballHint, interpretSharerProgrammeChat, type SharerProgrammeDeclaration} from './sharer-programme-chat';
 import {listingDate} from '../programme-listing-lookup.mjs';
 import {programmeNamesReference,validateProgrammeReference} from '../programme-reference.mjs';
 
@@ -133,6 +133,7 @@ export function createProgrammeListingController(options:Options) {
   let tentative:{fixture:SharerProgrammeDeclaration;at:number}|null=null;
   let recentCompetition:{name:string;at:number}|null=null;
   let heardFixture:ProgrammeReference|null=null;
+  let lastTitle='', footballTitle=false;
   let roomHint:ReturnType<typeof roomFootballHint>='unknown';
   function resetSpeech() {
     speech.reset();tentative=null;recentCompetition=null;heardFixture=null;
@@ -166,7 +167,9 @@ export function createProgrammeListingController(options:Options) {
   function sync(){
     const scope=options.scope();
     const identity=scope&&scope.expiresAt>Date.now()?scope.roomId+':'+scope.sourceKey:'';
-    const hint=roomFootballHint(scope?.roomTitle??'');
+    const title=identity?scope?.roomTitle??'':'';
+    if(title!==lastTitle){lastTitle=title;footballTitle=footballFixtureTitle(title)}
+    const hint=roomFootballHint(title);
     if(hint==='other' && hint!==roomHint)resetSpeech();
     roomHint=hint;
     if(identity===key)return;
@@ -260,5 +263,5 @@ export function createProgrammeListingController(options:Options) {
   function editorReference():ProgrammeReference|null {
     return active()?.kind==='programme'?dramaReference():active();
   }
-  return {observe,active,forget,dramaReference,editorReference,enriched(){sync();return !!selected?.listing},profile(){sync();return selected?.context.profile??(speech.concluded()?'football':'general')},hear,heardFootball(){sync();return heardFootball()},resetSpeech,speechHints(){sync();return names}};
+  return {observe,active,forget,dramaReference,editorReference,enriched(){sync();return !!selected?.listing},profile(){sync();return selected?.context.profile??(footballTitle||speech.concluded()?'football':'general')},hear,heardFootball(){sync();return heardFootball()},resetSpeech,speechHints(){sync();return names}};
 }

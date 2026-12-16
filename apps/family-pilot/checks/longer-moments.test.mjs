@@ -122,3 +122,79 @@ test('fallback publishes a scoreboard goal with its own caption after speech has
     assert.equal(budget.count(),4);
   }finally{h.controller.stop()}
 });
+
+// Synthetic marked frames exercise publication, including the actual selected
+// objects. A request to the detector or an ideal interval is not a saved clip.
+test('late board changes save the lead-in, finish and reaction within the existing media limits',async()=>{
+ for(const [delay,recognised] of [[2,false],[8,false],[15,false],[24,false],[35,true],[42,true]]){
+  const h=harness('context',{pacing:footballPacing,retainScoreContext:()=>true});
+  h.controller.start();
+  try{
+   await tick();
+   const goal=90_000,firstNewMs=goal+delay*1000,settledMs=firstNewMs+14_000;
+   const change={...scoreChange(0,firstNewMs-6_000,settledMs),firstNewMs};
+   await h.fragments(1,Math.ceil(settledMs/2000),90_000);
+   assert.ok(h.controller.observeScoreWatch(change,recognised?goal+1000:undefined),'accepted '+delay);
+   await h.fragments(Math.ceil(settledMs/2000)+1,Math.ceil(settledMs/2000)+8,90_000);
+   assert.equal(h.publications.length,1,'one real publication at delay '+delay);
+   const [caption,parts,duration,,context]=h.publications[0];
+   assert.match(caption,/Possible goal detected/);
+   assert.ok(duration<=40_000);
+   for(const at of [goal-4_000,goal,goal+4_000]){
+    assert.ok(parts.some(o=>o.kind==='media'&&o.mediaStartMs<=at&&o.mediaStartMs+o.durationMs>at),'no frame at '+at+' for delay '+delay);
+   }
+   assert.ok(context.sourceStartMs<=goal-4_000&&context.sourceEndMs>=goal+4_000);
+   assert.ok(h.controller.stats().retainedBytes<=6*1024*1024);
+  }finally{h.controller.stop()}
+ }
+});
+
+test('a second, late confirmation reuses a spoken clip of the same finish',async()=>{
+ const h=harness('context',{pacing:footballPacing,retainScoreContext:()=>true});
+ h.controller.start();
+ try{
+  await tick();await h.fragments(1,53);
+  assert.ok(h.controller.observeScoringCall(88_000,{startMs:87_000,endMs:90_000}));
+  await tick();await h.fragments(54,70);
+  assert.equal(h.publications.length,1);
+  assert.equal(h.controller.observeScoreWatch(scoreChange(0,124_000,140_000),88_000),false);
+  assert.equal(h.controller.stats().publicationReservations,1);
+ }finally{h.controller.stop()}
+});
+
+test('one separately described finish can share the extra allowance and leaves two reserved for votes',()=>{
+  let t=0;const b=createClipPublicationBudget(footballPacing,()=>({mono:t,wall:t}));
+  for(let i=0;i<3;i++)assert.equal(b.reserve(false),true);
+  assert.equal(b.canReserve(false),false);
+  assert.equal(b.reserve(true,false,true),false);
+  assert.equal(b.canReserve(false,false,true),true);
+  assert.equal(b.reserve(false,false,true),true);
+  assert.equal(b.reserve(false,false,true),false);
+  assert.equal(b.reserve(false,true),true);
+  assert.equal(b.reserve(false,true),true);
+  assert.equal(b.reserve(false,true),false);
+  assert.equal(b.count(),6);
+  t+=footballPacing.windowMs;assert.equal(b.count(),0);
+  for(const override of [{keepRoomForGoals:false},{limit:1}]){
+    const pacing={...footballPacing,...override};
+    const budget=createClipPublicationBudget(pacing,()=>({mono:t,wall:t}));
+    for(let i=0;i<pacing.limit;i++)assert.equal(budget.reserve(false),true);
+    assert.equal(budget.reserve(false,false,true),false);
+  }
+});
+
+test('a reacted shot publishes a chance with the action in it and leaves the goal reserve alone',async()=>{
+ const h=harness('context',{pacing:footballPacing,retainScoreContext:()=>true});
+ h.controller.start();
+ try{
+  await tick();await h.fragments(1,19,90_000);
+  assert.equal(h.controller.observeExcitement(21_000,26_000,'chance'),true);
+  await h.fragments(20,28,90_000);
+  assert.equal(h.publications.length,1);
+  const [caption,parts,,,context]=h.publications[0];
+  assert.match(caption,/audio hint: chance/);
+  assert.doesNotMatch(caption,/goal/i);
+  assert.equal(context.hint,'chance');
+  assert.ok(parts.some(p=>p.kind==='media'&&p.mediaStartMs<=23_000&&p.mediaStartMs+p.durationMs>23_000));
+ }finally{h.controller.stop()}
+});

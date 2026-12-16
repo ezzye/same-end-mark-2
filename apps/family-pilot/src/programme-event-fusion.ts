@@ -29,7 +29,7 @@ export type ProgrammeEvent = {
 type Span = {startMs:number; endMs:number};
 type Outcome = 'lead'|'level'|'first'|'reduce'|'extend'|'scoreline';
 type TextCue = TextInput & {
-  words:string; goal:boolean; outcome?:Outcome; replay:boolean; veto:boolean;
+  words:string; goal:boolean; finish:boolean; outcome?:Outcome; replay:boolean; veto:boolean;
   ad:number; breaks:boolean; returns:boolean; sponsorIdent:boolean; transitionContext:boolean;
   music:boolean; competition:boolean; prize:boolean; competitionEnd:boolean;
 };
@@ -48,13 +48,19 @@ const AD_WINDOW_MS = 32_000;
 const AD_HOLD_MS = 45_000;
 const LABEL = /^[A-Z0-9]{2,5}$/;
 
-const replay = /\b(?:replays?|another look|look at (?:it|that|the goal) again|look back at|action replay)\b/i;
+const replay = /\b(?:replays?|another look|look at (?:it|that|the goal) again|look back at|action replay|on the big screen)\b/i;
 const replayLive = /\b(?:back (?:with|to) (?:the )?live|live action (?:again|now))\b/i;
 const adjudication = /\b(?:no goal|goal (?:has been |is )?(?:ruled out|disallowed)|ruled it out|offside|checking (?:the|a) goal|VAR (?:check|review))\b/i;
 const breakAnnouncement = /\b(?:we(?:'ll| will) be (?:right )?back (?:after|in|shortly)|we(?:'ll| will) (?:take|be taking) (?:a|the) (?:short |quick )?break|time for (?:a|the) (?:short |quick |commercial )?break|(?:go|going) to (?:a|the) (?:short |quick |commercial )?break|after (?:these|the) (?:ads|adverts|commercials))\b/i;
 const backAnnouncement = /\b(?:welcome back|back (?:with|to) (?:the )?live (?:action|coverage|match)|back (?:at|with|to|in) (?:the|our) (?:stadium|match|studio|coverage)|we(?:'re| are) back (?:with|for|in))\b/i;
-const presentCall = /\b(?:it(?:'s| is) (?:in|a goal)|scores? (?:for|again)|(?:and|he|she|they) scores?\b|what a (?:goal|finish)|(?:has|have|just) scored|equalis(?:es|ed)|equaliz(?:es|ed))\b|^\s*goal[!.]|\b[A-Z][a-z'-]{2,}\s+scores\s*[!.]$/i;
+const presentCall = /\b(?:it(?:'s| is) (?:in(?=\s*(?:[!.]|$|and\b|(?:the (?:back of the )?net)\b|,\s*and\b))|a goal(?![ -]?kick))|scores? (?:for|again)|(?:and|he|she|they) scores?\b|what a goal|(?:has|have|just) scored|equalis(?:es|ed)|equaliz(?:es|ed))\b|^\s*goal[!.]|\b[A-Z][a-z'-]{2,}\s+scores\s*[!.]$/i;
 const nonCurrent = /\b(?:in(?:to)? the (?:arms|hands) of|(?:did not|didn't|fails? to|unable to|cannot|can't) scor(?:e|es)|if|could|might|would|almost|nearly|chance to|looking to|hopes? to|needs? to|looking for|ought to|whether|should|failed to|wanted to|going to|can (?:take|make|score)|who (?:will|can)|next goal|must (?:take|make|score)|chance of|saved|previously|earlier|back then|yesterday|last (?:season|match|week|year|time)|used to|ago|scored by|called (?:off|back)|no goal|not a goal|never scored)\b/i;
+// A broadcast can discuss somebody's record, another match or a keeper's
+// position. None of these should spend a clip slot, even in a loud stadium.
+const notThisFinish = /\b(?:goals?[ -]?kicks?|(?:starts?|starting|playing|plays?|back) in goal|(?:has|have) scored (?:the )?(?:most|fewest|more|fewer|less|many|lots of|plenty of)|(?:day|time) (?:that )?(?:he|she|they) scores?|(?:who|having|had) scored|(?:his|her|their) (?:first|last|previous) goal for|(?:this|last|all) season|career|highlights of|would have|not in|hasn't|haven't|wasn't|weren't|isn't|aren't|doesn't|didn't|won't|will|unless|never|denied|disallowed|not given)\b/i;
+// These are leads for finding footage only. A second, acoustic cue is required
+// and neither the words nor a crowd reaction may publish a score.
+const shortFinish = /\b(?:what a finish\b|(?:shot|header|strike)[,!\s-]+go+a+l(?:[!.]|$)|(?:takes?|have taken|has taken) (?:a |the )?(?:one|two|three|four|five|[1-5])[- ](?:to[- ])?(?:nil|nothing|zero|one|two|three|[0-3]) lead\b|(?:doubles?|extends?) (?:[\p{L}-]+ ){0,3}[\p{L}-]+'s lead\b|(?:fires?|heads?|volleys?|smashes?|tucks?|slots?|rifles?|slams?) (?:it |the ball )?(?:home\b|(?:in|into) (?:the )?(?:back of the )?net\b)|sends? [^.!?]{1,28} the wrong way[^.!?]{0,45}back in the (?:game|match)\b)/iu;
 // A penalty record can sound like a live goal, particularly when ASR splits
 // "has scored" from "27 of 32". Apply this to the scoring clause only.
 const countWord = String.raw`(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|[a-z]+teen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred)(?:[- ](?:one|two|three|four|five|six|seven|eight|nine))?`;
@@ -121,6 +127,29 @@ const spokenLeadMargin = /\bleads? by (one|two|three|four|five|[1-5]) goals?\b/i
 function marginNumber(value:string|undefined) {
   const names=['one','two','three','four','five'];
   return value && (Number(value) || names.indexOf(value.toLowerCase())+1);
+}
+// A noisy window often contains the attack but loses the finish. A subsequent
+// explanation can identify that attack without putting the celebration at the
+// centre of the video. The result alone is never a cut or a score report.
+const attackingPlay=/\b(?:shoots?|shooting|shot|strikes? it|header|cross(?:es)?|corner|delivery|through ball|steps? up|sends? [^.!?]{1,28} the wrong way|(?:hits?|hit|off) the (?:post|bar|crossbar))\b/i;
+const playerCall=/\b(?:here['’]s|here is|to|for) ([\p{L}'-]{3,})\b[^!?]{0,40}\b\1!/iu;
+const resultCall=/\b(?:(?:gets?|claims?|bags?) (?:his|her|their) (?:first|second|third|fourth|\d+(?:st|nd|rd|th)) goal (?:of|for)|(?:just |has |have )(?:put|headed|smashed|fired|rolled|slotted|hammered|tucked) [^.!?]{0,40}into the (?:back of (?:the )?)?(?:[\p{L}'-]+ ){0,2}net|with the goal\b[^.!?]{0,50}\blead(?:s)? by \w+ goals?|(?:an? )?early lead for [\p{L}-]+)\b/iu;
+// Some local commentators follow an emphatic finish by reading the game
+// clock. Match this only to an actual finish call from the preceding play.
+// A clock, a shot on goal or a spoken score in isolation is insufficient.
+const scoringTime=/\b(?:the|that) goal (?:came|comes|was scored|is scored) (?:with (?:\d{1,2}[:., ]+)?\d{1,2}(?: (?:minutes?|seconds?))? (?:to (?:go|play)|left|remaining)|at \d{1,2}[:., ]+\d{2}\b)/i;
+const rebound=/\b(?:hits?|hit|off|against) the (?:post|bar|crossbar|woodwork)\b/i;
+const finishingMove=/\b(?:easy|easier|simple|simplest|clinical|emphatic|brilliant) finish\b|\btap[ -]?in\b/i;
+const celebration=/\b(?:celebrat(?:es?|ing|ion|ions)|crowd goes wild)\b/i;
+const attempt=/\b(?:shot|shoots?|header|volley|across (?:the )?(?:goal|box)|(?:whips?|sends?|plays?|puts?) it across|it['’]s across|lets? (?:one |it )?fly|strikes? (?:it|the ball))\b/i;
+const immediateReaction=/\b(?:oh (?:yes|yeah|boy|wow|my|goodness)|what a chance|incredible|sensational|that was (?:so|too) easy)\b|[[(](?:crowd )?(?:cheering|cheers|applause)[\])]/i;
+const penaltyFinish=/\bsends? [^.!?]{1,28} the wrong way\b/i;
+// A delayed description can cover several sentences. Rule out a denied,
+// conditional or past result, even if the move itself sounded convincing.
+const deniedResult=/\b(?:didn't|doesn't|hasn't|haven't|did not|does not|has not|have not|not (?:a|the)|no (?:goal|early lead)|nearly|almost|side[ -]?net(?:ting)?|outside of the net|fails? to|won't (?:get|claim|score)|will (?:get|claim|score)|could get|looking to|denied|taken away)\b/i;
+const oldPlay=/\b(?:replay|last (?:season|week|night|match|game|year)|earlier|previously|ago|used to|would have|could have|should have|yesterday|in the first half|looking back|if|might|would|unless|disallowed|ruled out|goal kick)\b/i;
+function describesFinish(call:TextCue){
+  return !call.replay&&!call.veto&&!call.breaks&&call.ad<2&&!oldPlay.test(call.text)&&!call.text.endsWith('?');
 }
 const sponsor = /\b(?:sponsored by|sponsors? of|partners? of|brought to you by|in association with)\b/i;
 // These are transition clues, never sufficient on their own: sponsorship also
@@ -212,10 +241,11 @@ function textCue(input:TextInput):TextCue|undefined {
   let ad=adCueScore(text);
   // A sponsor line shown over live action is commonplace.
   if(sponsor.test(text)&&ad<=2)ad=0;
-  let direct=false, outcome:Outcome|undefined;
+  let direct=false, finish=false, outcome:Outcome|undefined;
   if(!isReplay&&!veto&&!breaks&&ad<2){
     for(const clause of withoutDepartingScorerRecap(text).match(/[^.!?]+[.!?]?/g)??[]){
-      if(nonCurrent.test(clause)||scoringStatistic(clause))continue;
+      if(nonCurrent.test(clause)||notThisFinish.test(clause)||scoringStatistic(clause)||clause.endsWith('?'))continue;
+      finish ||= shortFinish.test(clause.trim());
       direct ||= isGoalEventCue(clause) || presentCall.test(clause) || scoringWithOrdinal.test(clause);
       outcome ??= outcomes.find(rule=>rule.pattern.test(clause))?.name;
       if(!outcome&&compactScoreCall.test(clause))outcome='scoreline';
@@ -223,7 +253,7 @@ function textCue(input:TextInput):TextCue|undefined {
     }
     if(!outcome&&!nonCurrent.test(text)&&ordinalCall.test(text))outcome='extend';
   }
-  return {...input,text,words,goal:direct||!input.coarse&&!!outcome,outcome,replay:isReplay,veto,ad:returns ? 0 : ad,breaks,returns,
+  return {...input,text,words,goal:direct||!input.coarse&&!!outcome,finish,outcome,replay:isReplay,veto,ad:returns ? 0 : ad,breaks,returns,
     sponsorIdent:sponsorIdent.test(text), transitionContext:transitionContext.test(text),
     music:musicCue.test(text), competition:competitionIntro.test(text),
     prize:prizeOffer.test(text), competitionEnd:competitionClose.test(text)};
@@ -239,7 +269,9 @@ function relatedWords(a:string,b:string) {
 /** One instance per capture. Observations use its source clock, regardless of OCR/ASR completion order. */
 export function createProgrammeEventFusion(options:{
   onEvent:(event:ProgrammeEvent,scoreFrames?:ScoreFrameTimes,followUp?:boolean)=>void;
-  onScoringHighlight?:(atMs:number,span:Span,coarse?:true)=>void;
+  onScoringHighlight?:(atMs:number,span:Span,coarse?:true,support?:'attack-and-result')=>void;
+  /** An attempt, an immediate reaction and an acoustic rise can select footage, never a score. */
+  onReactedChance?:(span:Span)=>void;
   spokenLeadHighlights?:()=>boolean;
   /** When it answers true, commentary that sounds like a goal selects footage through onScoringHighlight (ADR-131).
    * It selects a clip only. A goal still reaches the feed through the corroborated paths below. */
@@ -248,6 +280,7 @@ export function createProgrammeEventFusion(options:{
 }) {
   let football=options.football!==false, nowMs=0, lastBoardMs=-Infinity;
   let lastRead:Read|undefined, stable:Stable|undefined, pendingScore:ScoreCandidate[]=[];
+  let lastReactedChance=-Infinity;
   let texts:TextCue[]=[], crowds:CrowdInput[]=[], finishedGoals:number[]=[], scoringHighlights:number[]=[];
   let ad:Ad|undefined, floor=-Infinity, ranges:Span[]=[];
   const highs = new Map<string,{score:BoardScore;atMs:number}>();
@@ -400,6 +433,77 @@ export function createProgrammeEventFusion(options:{
       !!options.spokenLeadHighlights?.()&&near.some(t=>!goalBlocked(t.startMs)&&spokenLeadHighlight(t,texts.filter(line=>!line.coarse))) ||
       crowds.some(s=>s.endMs<=nowMs && overlap(boardMs-18_000,boardMs+8_000,s));
   }
+  // Select the play on the programme clock, even when recognition arrives late.
+  // A sustained celebration can finish much later than the ball crossed the line.
+  function supportedFinish(call:TextCue) {
+    if(!call.finish&&!(call.coarse?call.outcome&&call.outcome!=='scoreline':call.goal&&!call.outcome))return;
+    if(call.endMs>nowMs||goalBlocked(call.startMs)||blocked(call.startMs,call.endMs))return;
+    const rise=nearestCrowd(call,6_000,4_000);
+    if(!rise||rise.startMs<call.startMs-10_000)return;
+    const startMs=Math.min(rise.startMs,call.startMs);
+    const at=Math.min(call.endMs,Math.max(call.startMs-4_000,rise.startMs));
+    return {at,startMs,endMs:call.endMs};
+  }
+  function earlierAttack(result:TextCue) {
+    if(!describesFinish(result)||deniedResult.test(result.text))return;
+    const detail=resultCall.test(result.text);
+    const timedFinish=scoringTime.test(result.text);
+    const celebrated=celebration.test(result.text);
+    const scoreline=currentScoreline.test(result.text);
+    if(!detail&&!celebrated&&!scoreline&&!timedFinish)return;
+    const recent=texts.filter(t=>t.startMs>=result.startMs-31_000&&t.startMs<result.startMs&&t.endMs<=result.startMs+200);
+    for(let i=recent.length-1;i>=0;i--){
+      const move=recent[i];
+      if(move.replay||move.veto||move.breaks||move.ad>=2)break;
+      if(!describesFinish(move)||deniedResult.test(move.text)||goalBlocked(move.startMs)||blocked(move.startMs,result.endMs))continue;
+      const age=result.startMs-move.startMs;
+      if(timedFinish&&age<=20_000&&move.finish&&attackingPlay.test(move.text)||
+        detail&&age<=24_000&&(attackingPlay.test(move.text)||playerCall.test(move.text))||
+        scoreline&&age<=14_000&&penaltyFinish.test(move.text)&&comeback.test(move.text)||
+        celebrated&&rebound.test(move.text)&&recent.slice(i+1).some(t=>describesFinish(t)&&finishingMove.test(t.text))){
+        return move;
+      }
+    }
+  }
+  // A voted score identifies the event. Locate its play independently on the
+  // same source clock. Do not rewind to an earlier match, a replay, two rival
+  // calls or an unsupported burst of noise. The recorder checks retention.
+  function scorePlayAt(lastOldMs:number,firstNewMs:number,afterMs=0) {
+    if(!football||!options.spokenLeadHighlights?.()||!timeValid(lastOldMs)||!timeValid(firstNewMs)||firstNewMs<=lastOldMs)return;
+    const start=Math.max(0,lastOldMs-42_000,afterMs);
+    const candidates:number[]=[];
+    for(const call of texts){
+      if(call.endMs>nowMs||call.endMs<start||call.startMs>firstNewMs+3_000||
+        call.replay||call.veto||goalBlocked(call.startMs)||blocked(call.startMs,firstNewMs))continue;
+      const supported=supportedFinish(call);
+      const move=earlierAttack(call);
+      if(!supported&&!call.goal&&!move)continue;
+      const at=move?Math.round((move.startMs+move.endMs)/2):
+        supported?.at??(call.coarse?Math.round((call.startMs+call.endMs)/2):call.startMs);
+      if(at>=start&&at<=firstNewMs+3_000&&!goalBlocked(at))candidates.push(at);
+    }
+    if(!candidates.length||Math.max(...candidates)-Math.min(...candidates)>12_000)return;
+    return Math.min(...candidates);
+  }
+  // A single-camera match may have no score graphic. A shot followed by a
+  // reaction can still be worth watching when the result was never spoken.
+  // Use the ordinary chance budget and wait for a clearer call to arrive.
+  function reactedChance(){
+    if(!options.onReactedChance||!options.spokenLeadHighlights?.())return;
+    for(const move of texts){
+      if(move.endMs>nowMs-9_000||move.endMs<nowMs-25_000||move.startMs<=lastReactedChance+15_000)continue;
+      if(!describesFinish(move)||nonCurrent.test(move.text)||!attempt.test(move.text)||goalBlocked(move.startMs))continue;
+      const rise=nearestCrowd(move,3_000,4_000);
+      if(!rise||rise.startMs<move.startMs-6_000)continue;
+      const nearby=texts.filter(t=>t.startMs>=move.startMs&&t.startMs<=move.endMs+6_000&&t.endMs<=nowMs);
+      if(nearby.some(t=>t.veto||t.replay||t.breaks||t.ad>=2||t.goal||t.finish||t.outcome))continue;
+      const response=nearby.find(t=>describesFinish(t)&&immediateReaction.test(t.text));
+      if(!response||blocked(move.startMs,response.endMs)||
+        [...finishedGoals,...scoringHighlights].some(t=>Math.abs(t-move.startMs)<SAME_CALL_WINDOW_MS))continue;
+      lastReactedChance=move.startMs;
+      options.onReactedChance({startMs:move.startMs,endMs:Math.max(move.endMs,response.endMs)});
+    }
+  }
   function processGoals() {
     // A window without speech offsets can suggest footage. Its midpoint is
     // a cut anchor, with the entire captured window still required.
@@ -471,6 +575,26 @@ export function createProgrammeEventFusion(options:{
       scoringHighlights.push(call.startMs);
       options.onScoringHighlight(call.startMs,{startMs:call.startMs,endMs:call.endMs});
     }
+    // Revisit the actual move when its result comes a window or two later.
+    // Keeping this separate from onEvent prevents commentary becoming a score.
+    for(const result of texts){
+      if(result.endMs>nowMs||nowMs-result.endMs>14_000||goalBlocked(result.startMs))continue;
+      const move=earlierAttack(result);
+      if(!move||nowMs-move.startMs<10_000)continue;
+      const at=Math.round((move.startMs+move.endMs)/2);
+      if(goalBlocked(at)||[...finishedGoals,...scoringHighlights].some(t=>Math.abs(t-at)<SAME_CALL_WINDOW_MS))continue;
+      scoringHighlights.push(at);
+      options.onScoringHighlight(at,{startMs:move.startMs,endMs:move.endMs},true,'attack-and-result');
+    }
+    // Give the fuller timed event and any early offside decision first refusal.
+    // This fallback makes a video only. It never becomes a signed goal event.
+    for(const call of texts){
+      if(call.endMs+10_000>nowMs||nowMs-call.endMs>35_000)continue;
+      const play=supportedFinish(call);
+      if(!play||goalBlocked(play.at)||[...finishedGoals,...scoringHighlights].some(at=>Math.abs(at-play.at)<SAME_CALL_WINDOW_MS))continue;
+      scoringHighlights.push(play.at);
+      options.onScoringHighlight(play.at,{startMs:play.startMs,endMs:play.endMs},true);
+    }
   }
   return {
     observe(input:ProgrammeEventInput) {
@@ -500,7 +624,7 @@ export function createProgrammeEventFusion(options:{
       finishedGoals=finishedGoals.filter(goal=>goal>=nowMs-ANALYSIS_MS);
       scoringHighlights=scoringHighlights.filter(at=>at>=nowMs-ANALYSIS_MS);
       processAds();
-      if(football)processGoals();
+      if(football){processGoals();reactedChance()}
       if(football&&options.goalTension?.())tension.advance(nowMs);
     },
     resetFootball(on:boolean) {
@@ -510,7 +634,7 @@ export function createProgrammeEventFusion(options:{
     resetScoreboard() {
       lastRead=stable=undefined;pendingScore=[];
     },
-    awaitingAudioGoal,
+    awaitingAudioGoal,scorePlayAt,
     awaitingScoreConfirmation:()=>!!stable?.old,
     active:()=>!!ad,
     suppressesGoal:goalBlocked,

@@ -402,6 +402,8 @@ export function createScreenReading(deps:{grab:(hint?:ScoreRibbonHint)=>Promise<
  awaitingProgrammeConfirmation?:()=>boolean;relaxedPolling?:()=>boolean;
  /** The score watch is following the ribbon. Its clip must be asked for while the footage is held, so samples are not rested. */
  ribbonWatch?:()=>boolean;
+ /** A pitch-to-close-up cut can precede a changed ribbon, even with an unreadable clock. */
+ recentPlayBreak?:()=>boolean;
  onScoreCueReset?:()=>void;
  setTimer?:(run:()=>void,ms:number)=>unknown;clearTimer?:(timer:unknown)=>void}) {
  const now=deps.now??(()=>performance.now()),interval=Math.max(10000,deps.intervalMs??10000),setTimer=deps.setTimer??((run,ms)=>setTimeout(run,ms)),clearTimer=deps.clearTimer??(timer=>clearTimeout(timer as ReturnType<typeof setTimeout>));
@@ -578,6 +580,11 @@ export function createScreenReading(deps:{grab:(hint?:ScoreRibbonHint)=>Promise<
    // The vote is timed from the grabbed frames. Count OCR time towards the sample interval,
    // with idle time between reads even when a slow laptop overruns the interval.
    const workMs=Math.max(0,now()-grabbed);
+   // After a break in play, recheck a recently settled ribbon while the
+   // action is retained. Cap the extra work at one quarter of the interval.
+   if(!votePending){
+    try{if(deps.recentPlayBreak?.())nextDelay=Math.min(nextDelay,Math.max(4_000,Math.ceil(4*workMs)))}catch{/* Optional cue. */}
+   }
    nextDelay=Math.max(1_000,workMs-2_000,nextDelay-workMs);
   }else if(deps.relaxedPolling?.() && !scoreChange?.awaitingConfirmation() && !votePending){
    // A readable match clock needs a second sample within the 16s validation window.

@@ -164,7 +164,11 @@ async function startCapturePublisher(stream: MediaStream, options: PublisherOpti
     if (Number.isFinite(packet.timestamp) && Number.isFinite(packet.duration)) lastEnd = Math.max(lastEnd, packet.timestamp + packet.duration - offset);
   }; };
   const observeVideo=packetObserver('video-packet');let originSeen=false;const observeOrigin=()=>{if(!originSeen){originSeen=true;try{options.onMediaOrigin?.('latest')}catch{/* observer */}}};
-  const v = new MediaStreamVideoTrackSource(video, {...videoConfig, onEncodedPacket: packet => { observeOrigin(); observeVideo(packet);if(options.onMuxedTimingObject&&!timingFailed){if(videoPackets.length>=512)timingError(Error('Muxed video timing queue exceeded'));else{videoFirst ??= packet.timestamp;videoPackets.push({timestamp:packet.timestamp});}} }}, {frameRate: options.videoFrameTiming === 'native' ? null : frameRate, timestampBase: 'synced-zero'});
+  const v = new MediaStreamVideoTrackSource(video, {...videoConfig,
+    ...(options.onVideoSample ? {onEncodedSample: sample=>{
+      if(!options.signal.aborted&&!error&&!stopping)try{options.onVideoSample!(sample)}catch{/* An observer cannot interrupt encoding. */}
+    }} : {}),
+    onEncodedPacket: packet => { observeOrigin(); observeVideo(packet);if(options.onMuxedTimingObject&&!timingFailed){if(videoPackets.length>=512)timingError(Error('Muxed video timing queue exceeded'));else{videoFirst ??= packet.timestamp;videoPackets.push({timestamp:packet.timestamp});}} }}, {frameRate: options.videoFrameTiming === 'native' ? null : frameRate, timestampBase: 'synced-zero'});
   // Preserve the live input format. Forcing a format transform here activates
   // Mediabunny's five-second batch resampler, starving this live muxed stream.
   const observeAudio = packetObserver('audio-packet');

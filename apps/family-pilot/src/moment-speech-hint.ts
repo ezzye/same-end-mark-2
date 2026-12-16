@@ -16,6 +16,15 @@ export function isFootballChanceCue(text:string):boolean{
 
 /** A decision or ending the programme is watched for: a penalty given, a player sent off, the final whistle. */
 function footballDecisionHint(clause:string):SpeechHint|undefined{
+ // Analysis long after a decision should not take the place of the next save.
+ if(/\b(?:sent off (?:in (?:a|an|the) incident|earlier|back in)|(?:now that|since) (?:they|we|you)(?:['’]re| are| were) down to ten|(?:went|gone) down to ten|(?:discussing|reviewing|talking about) (?:that|the) (?:penalty|red card)|(?:i|we) (?:thought|think) (?:it['’]s|it was|that was) a penalty)\b/iu.test(clause))return;
+ if(/\b(?:that(?:['’]s| is)|there(?:['’]s| is)) the penalty from\b/iu.test(clause))return;
+ // Discussion of an earlier decision often uses the same words as a
+ // fresh call. Strip the old phrase so another decision can still be heard.
+ clause=clause.replace(/\b(?:since|after|following) (?:[\p{L}'’-]+ ){1,5}(?:was|got|had been) sent off\b/giu,' ')
+   .replace(/\b(?:the |that )?(?:red card|sending[- ]off|dismissal) (?:has |had )?(?:made|changed|affected|cost)\b/giu,' ');
+ if(/\b(?:without (?:that |the |a )?(?:red card|sending[- ]off)|remember (?:we|they|he|she) (?:did |had )?miss(?:ed)? (?:a |the )?penalty|(?:red card|penalty) and (?:the |a )?(?:red card|penalty) (?:always|normally)|(?:talking about|discussing) (?:the |that )?sending[- ]off)\b/iu.test(clause))return;
+ if(/\b(?:survived|held on|won|finished|were|went)\b.{0,44}\bdown to ten\b/iu.test(clause))return;
  // A time since a decision often accompanies a substitution. Keep any new decision in the same sentence.
  clause=clause.replace(/\b(?:since|after|following|before|until|ahead of)\s+(?:(?:that|the|his|her|their|a|an|first|second|straight)\s+)*(?:red card|yellow card|sending[- ]off|dismissal|penalty|final whistle)\b/giu,' ');
  if(/\b(?:if|maybe|might|could|would|should|no|not|never|replay|earlier|last (?:week|season|match|game)|appeals? for|wants? a|claims? for|shouts? for)\b/iu.test(clause)||/n['’]t\b|\b(?:looking back|during the replay|last time|last night|back then)\b/iu.test(clause))return;
@@ -55,6 +64,10 @@ export function momentSpeechHint(text:string,sparseFootball=false,line?:SpokenLi
      const decision=footballDecisionHint(clause);
      if(decision)return decision;
    }
+   // A player or manager looking back at their performance can sound
+   // like a fresh save. This veto concerns automatic footage only.
+   if(/\b(?:we (?:dug in|got the result|played well)|we(?:['’]ve| have) (?:done it|come away with)|what (?:i|we) (?:needed|wanted)|what was going through your mind)\b/iu.test(text)&&
+     /\b(?:made (?:some |a few |several )?(?:good |great |big )?saves|have you (?:found|seen)|in the end|after the game|in the (?:first|second) half)\b/iu.test(text))return;
    if(isFootballChanceCue(text))return 'chance';
    if(isGoalEventCue(text))return 'goal';
    if(isScoreReportCue(text))return 'score';
