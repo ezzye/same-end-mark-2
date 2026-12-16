@@ -1,3 +1,5 @@
+import {corroborateDigits} from './score-digits';
+
 // Locate a self-contained, light scoreboard ribbon. The recogniser sees the
 // complete connected panel, including any surrounding words on that panel.
 export type ScoreStripBox = {
@@ -503,7 +505,19 @@ function watchLabels(
     return { ...a, away: b.away };
 }
 
-export async function readScoreStrip(blob: Blob, engine: StripReader) {
+function extraVote(whole:string,colour:string,pixels:ImageData,confidence:number) {
+  if(!Number.isFinite(confidence)||confidence<80||!/^([A-Z]{3}) +[0-9O] +[0-9O] +([A-Z]{3})$/.test(whole.trim()))return;
+  const clean=parseSpacedScoreStrip(whole)?.score;
+  if(!clean)return;
+  // Only the outer team letters may have dropped out. Do not recover
+  // a conflicting digit, a different label, a caption or a second line.
+  if(typeof colour!=='string'||colour.length>100)return;
+  const raw=colour.replace(/[ \t]/g,'').trim(),full=whole.replace(/\s/g,'');
+  if(raw&&(!/^[A-Z]{1,3}[0-9O]{2}[A-Z]{1,3}$/.test(raw)||raw.length<5||!full.includes(raw)))return;
+  return corroborateDigits(pixels,clean.homeGoals,clean.awayGoals)?{watch:clean,score:undefined}:undefined;
+}
+
+export async function readScoreStrip(blob: Blob, engine: StripReader, allowVote=false) {
   const bitmap = await createImageBitmap(blob);
   try {
     const w = bitmap.width,
@@ -537,6 +551,10 @@ export async function readScoreStrip(blob: Blob, engine: StripReader) {
       });
       const punctuated = parseScoreStrip(other.text);
       const second = punctuated ?? parseSpacedScoreStrip(other.text);
+      if(allowVote&&!second&&cleaned&&confidence>=80&&w*h<=120_000){
+        ctx.drawImage(bitmap,12,10);
+        return extraVote(text,other.text,ctx.getImageData(12,10,w,h),confidence);
+      }
       if (
         !second ||
         other.confidence < (cleaned ? 30 : 45) ||

@@ -400,3 +400,61 @@ test('a strong panel can restore one missing initial for a clip only, with both 
  assert.equal((await read('QXZ 1 0 NVR','XZ 1 0 NR')).ribbons[0].home,'QXZ');
  assert.deepEqual([sync,asyncWrites],[before+1,3]);
 });
+
+function progressCase(stall){
+ let loads=0,closes=0,time=0,watched=true,attempts=0,recognitions=0;
+ const held=deferred(),timers=[],votes=[];
+ const c=createScreenReading({
+  changed(){},now:()=>time,ribbonWatch:()=>watched,onRibbons:t=>votes.push(t),
+  setTimer:(fn,ms)=>{const timer={fn,ms};timers.push(timer);return timer},
+  clearTimer:timer=>{timer.cancelled=true},
+  grab:async()=>{attempts++;if(attempts===1&&stall==='capture')return held.promise;return new Blob()},
+  load:async()=>{loads++;return {loadMs:1,
+   recognise:async()=>{recognitions++;if(stall==='always'||recognitions===1&&(stall==='ocr'||stall==='bad-close'))return held.promise;
+    return {text:'HAL 1-0 MAR 34:23',confidence:95}},
+   close:async()=>{closes++;if(stall==='bad-close')throw Error('close')}
+  }},
+ });
+ return {c,held,timers,votes,watch:b=>{watched=b},pulse:async t=>{time=t;c.progress(t);await tick()},
+  counts:()=>[loads,closes,attempts,recognitions]};
+}
+
+test('new live frames recover a stuck grab or OCR, and a late answer can never vote',async()=>{
+ for(const stall of ['capture','ocr']){
+  const f=progressCase(stall);f.c.enable(true);await tick();
+  await f.pulse(19_900);
+  assert.deepEqual(f.counts(),[1,0,1,stall==='ocr'?1:0]);
+  await f.pulse(20_991);
+  assert.equal(f.c.state().metrics.recoveries,1);
+  assert.deepEqual(f.counts(),[2,1,2,stall==='ocr'?2:1]);
+  assert.deepEqual(f.votes,[20_991]);assert.equal(f.c.state().reading,undefined);
+  f.held.resolve(stall==='capture'?new Blob():{text:'XYZ 2-0 EAS 12:00',confidence:98});await tick();
+  assert.deepEqual(f.votes,[20_991]);assert.equal(f.timers.length,1);
+  f.c.enable(false);await f.pulse(100_000);assert.equal(f.counts()[0],2);
+ }
+});
+
+test('live progress only wakes overdue polling, never a disabled watch or a cancelled callback',async()=>{
+ const f=progressCase();f.c.enable(true);await tick();
+ const old=f.timers[0];await f.pulse(old.ms-1);assert.equal(f.votes.length,1);
+ f.watch(false);await f.pulse(55_000);assert.equal(f.votes.length,1);
+ f.watch(true);await f.pulse(56_100);assert.equal(f.votes.length,2);assert.ok(old.cancelled);
+ old.fn();await tick();assert.equal(f.votes.length,2);
+ assert.deepEqual(f.counts(),[1,0,2,2]);
+ f.c.enable(false);
+});
+
+test('two stalled attempts can recover, a third stops instead of leaking workers',async()=>{
+ const f=progressCase('always');f.c.enable(true);await tick();
+ for(const t of [21_000,42_000,63_000,84_000])await f.pulse(t);
+ assert.deepEqual(f.counts(),[3,3,3,3]);assert.equal(f.c.state().phase,'failed');
+ f.c.enable(false);assert.equal(f.c.state().metrics.recoveries,undefined);
+});
+
+test('a progress check cannot replace a worker whose termination failed',async()=>{
+ const f=progressCase('bad-close');f.c.enable(true);await tick();
+ await f.pulse(21_000);await f.pulse(120_000);
+ assert.equal(f.c.state().phase,'failed');
+ assert.deepEqual(f.counts(),[1,1,1,1]);
+ f.c.enable(false);
+});

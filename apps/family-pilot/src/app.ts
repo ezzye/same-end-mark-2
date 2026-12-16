@@ -221,6 +221,7 @@ import {createEditorClipSource} from './editor-clip-source';
 import {createCommentaryController} from './commentary-controller';
 import {editorStory,editorBrief} from './editor-context';
 import {storySoFar} from './story-so-far';
+import {keepReplayInView} from './replay-layout';
 import {createTranscriptLifetime} from './transcript-lifetime';
 import {createLiveTranscriptPublisher} from './live-transcript-publisher';
 import {prepareLocalTranscriber,localTranscriberPrepared,localTranscriberSupported,speechCaptureSupported,createLocalTranscriber} from './local-transcriber';
@@ -550,6 +551,7 @@ const timeline=createRoomTimeline(id=>savedFeedOrder.startsSavedPassage(id));
 const historicalPassages=createHistoricalPassages();
 const savedFeedOrder=createSavedFeedOrder(renderTimeline,()=>storageController.external('Could not save or read the order of posts on this device.',true));
 const directorScroll=createDirectorScroll($('room-timeline'));
+keepReplayInView(video=>directorScroll.move(video,'center'));
 // The feed is a book of pages (ADR-109, ADR-110). What a page holds is set in feed-pages.json; the template is fixed for the visit.
 const feedGrid=createGridView({list:$('room-timeline'),move:target=>directorScroll.move(target,'start'),template:(()=>{
  const n=navigator as Navigator&{deviceMemory?:number;connection?:{downlink?:number;effectiveType?:string;saveData?:boolean}};
@@ -2587,6 +2589,9 @@ function showScreenReading(){
  const status=document.getElementById('screen-reading-status'),result=document.getElementById('screen-reading-result'),text=document.getElementById('screen-reading-text');if(!status||!result||!text)return;
  const s=screenReading.state(),m=s.metrics,seconds=(ms:number)=>(ms/1000).toFixed(1);
  status.textContent=s.phase==='off'?'':s.phase==='loading'?'Downloading the text recogniser to this laptop…':s.phase==='failed'?'Screen reading stopped. Turn the trial off and on to try again.':typeof (window as any).ImageCapture!=='function'?'This browser cannot take a still from the shared screen, so nothing is being read.':!m.reads?`Recogniser ready in ${seconds(m.loadMs??0)} s. Waiting for a shared screen to read.`:`Checking both edges of the shared picture on this laptop. Football scores are checked more often when a board is visible and the laptop can keep up. Recogniser ready in ${seconds(m.loadMs??0)} s; last read took ${m.lastReadMs} ms (average ${Math.round(m.totalReadMs/m.reads)} ms over ${m.reads}); ${m.withScore} of those pictures contained a recognisable score.`;
+ if(s.phase==='watching'&&m.recoveries){
+  status.textContent+=' Scoreboard reader restarted '+(m.recoveries===1?'once.':'twice.');
+ }
  if(s.phase==='watching'&&m.reads&&scoreWatchOn()){
   const following=scoreWatchTrack===screenReadingTrack&&scoreWatch.tracking(performance.now());
   status.textContent=(following?'Following the scoreboard for goal clips. ':'Waiting for a readable scoreboard for goal clips. ')+status.textContent;
@@ -2972,7 +2977,11 @@ async function startClipPublisher(stream: MediaStream, options: PublisherOptions
     fragmentSeconds:edgeConfig.fragmentSeconds,onAudioPacket:captureHealth.packetObserver(options.signal),
     onVideoSample(sample){
       const capture=hostProgrammeEvents;
-      if(capture&&!capture.signal.aborted)capture.picture.sample(sample,performance.now(),scoreWatchOn);
+      if(capture&&!capture.signal.aborted){
+       const at=performance.now();
+       capture.picture.sample(sample,at,scoreWatchOn);
+       if(programmeEventsCurrent(capture))screenReading.progress(at);
+      }
     }};
   if(role==='host'&&edgeRoom&&(draft||captureChoice==='display')){
     return startDualPicturePublisher(stream,nominal,picturePublishers,selection);

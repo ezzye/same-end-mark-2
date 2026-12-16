@@ -1,6 +1,6 @@
 import {REPORT_LIMITS,REPORT_PLACEHOLDER,anchorQuote,cleanAnswer,cleanQuestion,validateReportContext,validateReportInput,validateReportResult} from '../report-contract.mjs';
 import {transcriptNeedsReview} from '../speech-concern.mjs';
-import {breakCueIn,type BreakCue} from './break-cue';
+import {breakCue,breakCueIn,type BreakCue} from './break-cue';
 import {randomKey} from './authority';
 import type {EditorPost,EditorProfile} from './commentary-contract';
 import {isSharerEditorAdvertising} from './editor-ad-policy';
@@ -111,6 +111,33 @@ export function reportContext(background:ReportBackground,answers:readonly {ques
    else throw error;
   }
  }
+}
+
+// The title may say “replay” even during the first half. Wall-clock offsets,
+// listing text, previous summaries and questions do not establish match time.
+export function footballTimingFaults(copy:string,quotes:readonly string[],summary?:SummaryKind){
+ const faults:string[]=[];
+ const finalClaim=/\b(?:the (?:result|win|draw|defeat) (?:leaves|puts|moves|takes|means|lifted|left)|(?:the )?(?:game|match) (?:ended|finished|ends|finishes|is over|has (?:ended|finished))|final (?:score|result)|full[- ]?time (?:result|score)|at (?:the )?final whistle|ran out \w+ winners|secured (?:a|the) (?:win|victory))\b/i;
+ const phaseClaim=/\b(?:second[- ]half|after (?:the )?(?:interval|break|restart)|since half[- ]?time)\b/i;
+ // A quoted preview, a negation and a different match are not announcements.
+ const other=/\b(?:another|other|previous|last|earlier|reverse) (?:match|game|fixture|ground|season|meeting|week|time|stadium)|\b(?:would|might|could|if|before|until|looking (?:ahead|forward)|yesterday|will|should|can|need(?:s)? to|never|not|yet|nearly|replay|elsewhere|to come|coming up|still to play|tomorrow)\b|n['’]t\b/i;
+ const relevant=quotes.flatMap(q=>q.split(/[.!?;]+/)).filter(s=>!other.test(s));
+ const underway=/\b(?:in(?:to)? (?:the |this )?second[- ]half|second[- ]half (?:(?:is |has |now )?(?:under ?way|started|begun)|goal|equaliser|winner)|(?:scored|scores|struck|equalised|equalises|took the lead) (?:after (?:the )?(?:interval|break|restart)|since half[- ]?time))\b/i;
+ if(phaseClaim.test(copy)&&(summary==='half'||!relevant.some(s=>underway.test(s))))
+  faults.push('The cited speech does not establish the second half. Remove that timing and describe just the supported play.');
+ if(finalClaim.test(copy)){
+  const standings=/\b(?:on points|in the table|in the league|(?:top|bottom) of the table|points (?:clear|behind|ahead)|relegation (?:zone|places))\b/i;
+  const tied=/\b(?:level|tied|equal) on points\b/i;
+  const draw=/\b(?:ended|finished|ends|finishes) (?:all square|level|in a draw)\b/i;
+  const levelScore=/\b(?:draw|all square|(?:finished|ended) level|(?:one|two|three|four|five|a|[1-9]) goals? each|([0-9]+)[-–]\1)\b/i;
+  if(summary==='half'||!relevant.some(s=>breakCue(s)==='full'))
+   faults.push('No final whistle is established. Do not claim a result or the effect of that result on the table.');
+  else if(draw.test(copy)&&!relevant.some(s=>levelScore.test(s)))
+   faults.push('A whistle alone does not establish a draw. Remove the unsupported result.');
+  else if(standings.test(copy)&&!relevant.some(s=>tied.test(copy)?tied.test(s):standings.test(s)))
+   faults.push('The cited speech does not give the effect of the result on the table. Remove that claim.');
+ }
+ return faults;
 }
 
 /** Why a returned report cannot go to the room as it stands, as notes for one more attempt. */
@@ -234,12 +261,13 @@ export function createReportDesk(){
    let notes:string[]|undefined;
    for(let attempt=0;attempt<2&&writing()&&unchanged();attempt++){
     status('Report: writing');
-    let report:Report;
+    let report:Report,football=false;
     const attemptAbort=new AbortController(),onAbort=()=>attemptAbort.abort();a.signal.addEventListener('abort',onAbort,{once:true});
     const limit=setTimeout(()=>attemptAbort.abort(),pace().attemptMs);
     try{
      if(summary==='so-far')timedMoment=lastMoment(c);
      const requestId=randomKey(),body={roomId:c.roomId,sourceKey:c.sourceKey,requestId,transcripts:snapshot,purpose:'report' as const,context:reportContext(c.background(asSummary?summary:undefined),c.answers(),asked,notes,asSummary?summary:undefined)};
+     football=body.context.profile==='football';
      const data=await c.request(body,attemptAbort.signal,writing) as {requestId?:unknown;result?:unknown};
      if(!data||Object.keys(data).sort().join(',')!=='requestId,result'||data.requestId!==requestId)throw Error('Invalid response');
      report=validateReportResult(data.result,snapshot) as Report;
@@ -254,6 +282,13 @@ export function createReportDesk(){
     // Nothing worth a report in these minutes: the place is given up, not padded.
     if(!report.text){empty=true;break}
     const faults=reportFaults(report,snapshot,summary);
+    if(football){
+     const words=report.evidence.map(q=>q.quote);
+     // A full-time cue can span two consecutive excerpts. Check the actual
+     // announcement retained with this summary, not the type of summary.
+     if(summary==='full'&&pending)words.push(pending.proofs.map(p=>p.text).join(' '));
+     faults.unshift(...footballTimingFaults(report.headline+'\n'+report.text,words,summary));
+    }
     if(faults.length){notes=faults;continue}
     // Keep the exact announcement so a resumed desk can identify a finished summary.
     const extra=prior.length===1?report.evidence.find(e=>e.id!==prior[0].id):undefined;

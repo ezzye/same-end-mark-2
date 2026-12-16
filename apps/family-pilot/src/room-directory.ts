@@ -1,3 +1,4 @@
+import {createHostReviewTimer} from './host-review-timer';
 import {requestReceipts,type RequestReceipt} from './room-request-receipts';
 import {followQuestionCopy,showFollowQuestion} from './follow-question';
 import {UNNAMED_GUEST} from './invited-follow';
@@ -701,6 +702,14 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
     form.hidden=true;ask.hidden=false;ask.textContent=askLabel(room.roomId);
     if(automatic&&autoJoinRoom===room.roomId&&!followOwner)autoJoinRoom=undefined;
     status.textContent=autoJoinRoom===room.roomId?directoryCopy.joining:saved?directoryCopy.waiting:directoryCopy.keepOpen;
+    // A returning follower can narrowly miss the host's ten-second check.
+    // Ask only for this receipt, at most twice, while the click is still current.
+    if(followOwner?.joinOnly&&autoJoinRoom===room.roomId){
+     for(const delay of [4_000,REFRESH_MS+1_500])setTimeout(()=>{
+      if(autoJoinRoom===room.roomId&&pending.get(room.roomId)===receipt&&
+        requestStatuses.get(room.roomId)?.status==='pending'&&!document.hidden&&!host()&&browsing()&&ready())void check(receipt);
+     },delay);
+    }
     void check();
    }catch(e){
     if(autoJoinRoom===room.roomId)autoJoinRoom=undefined;
@@ -772,10 +781,10 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
  }
  // The host signs a returning follower's request locally. Watching another
  // tab must not switch off that work. Keep browsing and viewer entry visible-only.
- async function check(){
+ async function check(only?:RequestReceipt){
  syncReviewHost();
  const h=host(),revision=reviewRevision;
- if(checking||(!h&&document.hidden))return;
+ if(checking||(!h&&document.hidden)||only&&h)return;
  checking=true;
  try{
  if(h){
@@ -789,6 +798,7 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
  }
  if(!document.hidden&&browsing()&&ready()){
   for(const [id,q] of pending){
+   if(only&&q!==only)continue;
    try{
     const result=await request({action:'status',roomId:id,id:q.id,token:q.token});
     if(pending.get(id)!==q)continue;
@@ -839,7 +849,11 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
  }
  }catch(error){if(h&&sameHost(h)&&revision===reviewRevision){if([400,403,404,410].includes((error as {status?:number}).status??0))clearReview();el('directory-request-status').textContent='Could not check people asking to join. Try again.';}}finally{checking=false;}}
  el('directory-refresh').onclick=()=>{void refresh();if(pending.size)void check();};el('directory-review').onclick=()=>void check();
+ const backgroundReviews=createHostReviewTimer({
+  ms:REFRESH_MS,needed:()=>document.hidden&&!!host(),review:()=>void check()
+ });
  function navigate() {
+  backgroundReviews.sync();
   navigationVersion++;
   autoJoinRoom=undefined;
   reviewRevision++;
@@ -867,11 +881,11 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
   renderPending();
   if(updated)void check();
  });
+ window.addEventListener('pagehide',backgroundReviews.stop);
+ window.addEventListener('pageshow',backgroundReviews.sync);
  document.addEventListener('visibilitychange', () => {
-  if (document.hidden) {
-   if(host())void check();
-   return;
-  }
+  backgroundReviews.sync();
+  if (document.hidden) return;
   expireCounts();
   void check();
   void refresh(true);
@@ -880,11 +894,12 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
  renderPending();
  if(pending.size)void check();
  void refresh();
+ backgroundReviews.sync();
  setInterval(() => {
+  if (document.hidden){backgroundReviews.tick();return}
   if (host() || pending.size || lastReview) void check();
-  if (document.hidden) return;
   expireCounts();
   void refresh(true);
  }, REFRESH_MS);
- return {navigate,clearHostReview:clearReview,linked,publishCurrentHost};
+ return {navigate,clearHostReview:()=>{backgroundReviews.stop();clearReview()},linked,publishCurrentHost};
 }

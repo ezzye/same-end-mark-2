@@ -299,3 +299,7 @@ General-programme coverage uses compact writing and numbered choices for exact, 
 ### 5 December 2026 — Commentary goal reading
 
 [ADR-131](../../decisions/131-commentary-goal-reading.md) adds `football-goal-tension.mjs`, its fitted weights and `scripts/goal-tension-bench.mjs`. The benchmark replays real English commentary with marked goal times through the detectors. The spoken goal cue in use found 22% of goals on held-out matches; the new confirmed reading found 65% with about one other report a match. In the app the reading can ask for footage through `onScoringHighlight` and is off (`highlights.goalTension`). Next: measure it with the app's own recogniser and with the sound cue on broadcast audio, then let the Editor mark a post "Updated" from `confirmed` and `overturned`. No browser, device, provider or Mac run.
+
+### 16 December 2026 — Match time and the action before the score
+
+[ADR-144](../../decisions/144-background-host-and-score-panels.md) records a first-half report that advanced play and inferred a result. In the family pilot, `src/report-desk.ts` checks football timing and result phrases against citations before filling a held place. `checks/async-reports.test.mjs` exercises revision and abandonment. `src/score-digits.ts`, `src/score-strip.ts` and `src/screen-reading.ts` add local corroboration only for the video watch. Use the [review and replay checks](../../verification/quiet-host-and-small-score-20261216.md) for scope and unresolved cases. Verify the delivered account and footage separately on the next programme.
