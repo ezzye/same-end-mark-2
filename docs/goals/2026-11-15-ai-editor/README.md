@@ -42,6 +42,7 @@ The host may opt to search a published programme listing and select one fixture 
 
 | Phase | What | State |
 | --- | --- | --- |
+| Football action and attribution | Protect the finish and hold unsupported scorer claims | [Local timing, playback and scripted review](../../verification/goal-window-recovery-20261216.md) |
 | Host programme listing | Host selects public fixture or episode metadata for the active passage | [Implemented on a feature branch and tested on five saved-footage passages](../../verification/programme-listing-context.md). No increase in published name accuracy on the trial. |
 | Team sheet during host speech recognition | Optional names in local Whisper decoding before the text reaches either provider | [Paired saved-footage trial](../../verification/programme-listing-context.md#team-sheet-hints-during-speech-recognition). Three primary names scored 1/3 without hints and 0/3 with hints. The switch defaults off. |
 | Slice 1 | Editor purpose, structured posts, signed version 2 posts, feed presentation, clip link | Integrated with current Mark 2. [ADR-057](../../decisions/057-live-desk-editor.md) |
@@ -76,7 +77,9 @@ All paths are under `apps/family-pilot/`.
 6. **Feed.** `src/timeline-view.ts` renders the post (`commentaryRow` and the `item.type==='commentary'` update). Styles are in `index.html`. "See the clip" uses `src/transcript-fragment-placement.ts` and signed programme positions.
 7. **Switch.** The Editor is used only when the coordinator config has `commentary.editor: 1` (`infra/aws-control.mjs`; `server.mjs` sets it only with `commentaryEditor: true`). Wiring is in `src/app.ts` at `commentaryController.attach`.
 
-Clip moments are a separate path: `src/transcript-event-selection.ts` and `src/clip-context-moments.ts`, cutting from a 60-second, 6 MiB recording ring.
+Clip moments use a separate path. `src/transcript-event-selection.ts` selects speech cues. `src/clip-context-moments.ts` keeps up to 60 seconds of footage, or 90 seconds when retaining score or Editor context, within 6 MiB. `src/clip-window-source.ts` checks packet timing. `src/clip-presentation.ts`, `src/app.ts` and `src/programme-status.ts` keep the sound label and playback controls consistent.
+
+For football reports, `src/break-cue.ts` and `src/report-desk.ts` separate announcements from forecasts. `src/editor-uncertain-score.ts` checks joint mentions. `src/commentary-controller.ts` and `src/commentary-contract.ts` apply the evidence check before publication. The cue for a video can remain useful when a name is uncertain.
 
 ## Working in this repository
 
@@ -308,3 +311,7 @@ General-programme coverage uses compact writing and numbered choices for exact, 
 ### 16 December 2026 — Checking the final whistle
 
 [ADR-145](../../decisions/145-when-a-match-ends.md) separates an actual call of the whistle from a preview, a question and news of a different match. The reader comparison reproduced a missing half-time report after a false full-time post. The checks cover the report desk, recovery and automatic football footage. See [the local qualification and its limits](../../verification/football-closing-call-20261216.md).
+
+### 16 December 2026 — Keeping the finish and checking the scorer
+
+[ADR-146](../../decisions/146-keeping-the-finish.md) records the response to a missing late goal and a report that credited the wrong player. The host checks the cited call before accepting a scorer from a joint mention. An unsupported repeat stays out of the feed. Separate [cut and playback tests](../../verification/goal-window-recovery-20261216.md) check actual action, including a delayed score and a damaged sound track. The scripted desk passed. The cause of the original loss remains uncertain.
