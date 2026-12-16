@@ -48,6 +48,7 @@ The host may opt to search a published programme listing and select one fixture 
 | 0 | House style; glossary explainers; provider runs and tuning | Done for author-created text. [Provider record](../../verification/editor-desk-provider-run-20261115.md) |
 | 1 | Session transcript, notebook, ninety-second window, selection | Built and checked. [ADR-058](../../decisions/058-editor-desk.md) |
 | 2 | Sub-editing with one retry, developing posts, pacing | Built and checked. The second model read of key moments was decided against |
+| Football breaks | Confirm the end of this game before the last summary or a whistle clip | [Local paired test and limits](../../verification/football-closing-call-20261216.md) |
 | Speech and scores | A damaged spoken football score can be withheld while the goal remains in the post | [Published capture and scope](../../verification/editor-score-speech-20261117.md) |
 | Corrections | Ruling, reason and restart from one signed source | [Matched capture, real provider and release evidence](../../verification/decision-passage-20261117.md) |
 | 3 | Scene, quote and recap kinds; "Key moments so far" | Built and checked in Chrome. The summary opens a displayed Editor card or the exact signed correction that represents it |
@@ -303,3 +304,7 @@ General-programme coverage uses compact writing and numbered choices for exact, 
 ### 16 December 2026 — Match time and the action before the score
 
 [ADR-144](../../decisions/144-background-host-and-score-panels.md) records a first-half report that advanced play and inferred a result. In the family pilot, `src/report-desk.ts` checks football timing and result phrases against citations before filling a held place. `checks/async-reports.test.mjs` exercises revision and abandonment. `src/score-digits.ts`, `src/score-strip.ts` and `src/screen-reading.ts` add local corroboration only for the video watch. Use the [review and replay checks](../../verification/quiet-host-and-small-score-20261216.md) for scope and unresolved cases. Verify the delivered account and footage separately on the next programme.
+
+### 16 December 2026 — Checking the final whistle
+
+[ADR-145](../../decisions/145-when-a-match-ends.md) separates an actual call of the whistle from a preview, a question and news of a different match. The reader comparison reproduced a missing half-time report after a false full-time post. The checks cover the report desk, recovery and automatic football footage. See [the local qualification and its limits](../../verification/football-closing-call-20261216.md).

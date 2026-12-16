@@ -9,6 +9,32 @@ const LEAD=String.raw`(?:it(?:'|’)?s|it is|that(?:'|’)?s|that is|there(?:'|�
 const HALF=new RegExp(String.raw`\b${LEAD}\s+(?:the\s+)?(?:half[- ]?time|interval)\b|\bhalf[- ]?time\s+(?:here|whistle|it is|score)\b|\b(?:end of the first half|first half (?:comes to an end|is over|ends|has ended)|that(?:'|’)?s the (?:end of the )?first half)\b`,'iu');
 const FULL=new RegExp(String.raw`\b${LEAD}\s+(?:the\s+)?(?:full[- ]?time|final whistle)\b|\bfull[- ]?time\s+(?:here|whistle|it is|score)\b|\b(?:final whistle (?:goes|blows|sounds|has gone|has blown)|it(?:'|’)?s all over|it is all over|(?:match|game|fight|contest) (?:is over|has ended|is finished)|end of the (?:match|game|second half)|second half (?:comes to an end|is over|has ended))\b`,'iu');
 
+// "The end of the game" is often still to come. In a football room the
+// match summary and a whistle clip both need an actual call about this match.
+const OTHER_GAME=/\b(?:earlier|tomorrow|yesterday|replay|elsewhere|last (?:week|season|night|time|year)|(?:other|another|previous|last|reverse) (?:match|game|fixture|stadium|ground|meeting))\b/iu;
+const UNSETTLED=/\b(?:if|when|unless|until|before|once|would|will|may|might|could|should|nearly|almost|waiting for|awaiting|still to come|(?:in|within) (?:[a-z0-9-]+ ){1,3}(?:seconds?|minutes?|hours?)|yet|later|preview|prediction|thinks?|thought|imagine|suppose|whether|not|never)\b|n['’]t\b/iu;
+const currentCall=(s:string)=>!s.includes('?')&&!OTHER_GAME.test(s)&&!UNSETTLED.test(s);
+const WHISTLE=/\b(?:there(?:['’]s| is| goes)|that(?:['’]s| is)|it(?:['’]s| is)|blows?|has blown|we hear) (?:the |his |her )?final whistle\b|\bfinal whistle (?:goes|sounds|blows|has (?:gone|blown|sounded))\b|^\s*(?:and )?(?:the )?final whistle\s*$/iu;
+const TIME_CALL=String.raw`(?:\b${LEAD}\s+(?:the\s+)?|^\s*)full[- ]?time(?=\s*(?:$|,|(?:here|now|at|in|and|it is|whistle|score)\b))`;
+const OVER=String.raw`it(?:['’]s| is) all over(?=\s*(?:$|,|(?:here|now|at)\b))|(?:game|match) (?:is over|has (?:ended|finished)|is finished)`;
+const END_CALL=String.raw`(?:that(?:['’]s| is)|we(?:['’]ve| have) reached) the end of the (?:match|game|second half)(?! plan)|second half (?:comes to an end|is over|has ended)`;
+const FINISH=new RegExp(String.raw`${TIME_CALL}|\b(?:${OVER}|${END_CALL})\b`,'iu');
+
+export function footballWhistle(clause:string):boolean{
+ const call=WHISTLE.exec(clause);
+ if(!call||clause.includes('?')||OTHER_GAME.test(clause))return false;
+ const end=call.index+call[0].length;
+ // "There goes the final whistle and Halden will celebrate." Qualify the
+ // call, keeping questions, conditions and other fixtures in scope.
+ const then=clause.slice(end);
+ if(/^\s*,?\s+and\s+(?:[\p{L}’'-]+\s+){1,4}will\b/iu.test(then)&&!/\b(?:if|when|unless)\b/iu.test(then))
+  return currentCall(clause.slice(0,end));
+ return currentCall(clause);
+}
+function footballEnd(text:string):boolean{
+ return (text.match(/[^.!?;\n]+\??/gu)??[]).some(s=>footballWhistle(s)||currentCall(s)&&announced(s,FINISH));
+}
+
 function announced(text:string,pattern:RegExp):boolean{
  for(const sentence of text.split(/[.!?;]+/u)){
   const match=pattern.exec(sentence);
@@ -23,18 +49,19 @@ function announced(text:string,pattern:RegExp):boolean{
 }
 
 /** The break or ending these recognised words announce as happening now, if any. The end wins over a break. */
-export function breakCue(text:string):BreakCue|undefined{
+export function breakCue(text:string,football=false):BreakCue|undefined{
  if(typeof text!=='string'||!text.trim()||text.length>2000)return;
- if(/^full[- ]?time[.!]?$/iu.test(text.trim())||announced(text,FULL))return 'full';
+ if(football?footballEnd(text):/^full[- ]?time[.!]?$/iu.test(text.trim())||announced(text,FULL))return 'full';
  if(/^half[- ]?time[.!]?$/iu.test(text.trim())||announced(text,HALF))return 'half';
 }
 
 type SpeechExcerpt={text:string;startMs:number;endMs:number};
 
 /** Speech can be split mid-announcement. Join adjacent excerpts only when their source intervals line up. */
-export function breakCueIn(current:SpeechExcerpt,previous?:SpeechExcerpt):{kind:BreakCue;split:boolean}|undefined{
+export function breakCueIn(current:SpeechExcerpt,previous?:SpeechExcerpt,football=false):{kind:BreakCue;split:boolean}|undefined{
  const close=previous&&current.startMs>=previous.startMs&&current.startMs<=previous.endMs+4_000;
- const kind=close?breakCue(previous.text+' '+current.text):breakCue(current.text);
- if(!kind||close&&breakCue(previous.text)===kind&&!breakCue(current.text))return;
- return {kind,split:!!close&&!breakCue(current.text)};
+ const own=breakCue(current.text,football);
+ const kind=close?breakCue(previous.text+' '+current.text,football):own;
+ if(!kind||close&&breakCue(previous.text,football)===kind&&!own)return;
+ return {kind,split:!!close&&!own};
 }

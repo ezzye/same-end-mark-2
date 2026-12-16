@@ -4494,11 +4494,12 @@ async function connectRoom(info:RoomConnectionInfo,newRole:'host'|'viewer',forwa
        hold:(post,snapshot,current)=>commentary.hold(post,snapshot,current),fill:(id,post,snapshot,current)=>commentary.fillReport(id,post,snapshot,current),abandon:id=>commentary.remove(id),
        orphans:()=>commentary.list().filter(isReportPlaceholder).map(entry=>entry.id),
        timing:()=>!momentWriting()?'paced':config?.commentary?.summaries===1?'breaks':'never',summaries:()=>config?.commentary?.summaries===1,
+       football:footballEventProfile,
        publishedSummaries:()=>commentary.list().flatMap(entry=>{
         if(entry.kind!=='recap'||entry.withdrawn||priorListingPosts.has(entry.id)||isReportPlaceholder(entry)||!commentaryPublishable(entry,commentary.proofState(entry),true))return [];
         const excerpts=entry.evidence.map(e=>e.transcript).sort((a,b)=>a.startMs-b.startMs);
         const kinds:BreakCue[]=[];
-        excerpts.forEach((excerpt,index)=>{const cue=breakCueIn(excerpt,excerpts[index-1]);if(cue)kinds.push(cue.kind)});
+        excerpts.forEach((excerpt,index)=>{const cue=breakCueIn(excerpt,excerpts[index-1],footballEventProfile());if(cue)kinds.push(cue.kind)});
         return kinds;
        }),
        background:summary=>{

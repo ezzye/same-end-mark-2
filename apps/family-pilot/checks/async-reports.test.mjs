@@ -472,3 +472,18 @@ test('a supported half-time preview is not evidence of a second-half goal',()=>{
  assert.equal(check('They scored after the break.',quotes).length,1);
  assert.equal(check(line+' The game ended level.',quotes,'half').length,1);
 });
+
+test('an earlier forecast and a whistle do not establish a drawn match',()=>{
+ const check=m.footballTimingFaults,copy='Full-time summary\nThe match ended level.';
+ for(const line of ['A draw is still possible.','A draw looks likely here.','Perhaps a draw.',
+   'The fans want a draw.','The scores were level at half-time.','One goal each before the break.',
+   'At half-time the score was 1–1.', 'One goal each?']){
+  assert.equal(check(copy,[line,'There goes the final whistle. Halden won 2–1.'],'full').length,1,line);
+ }
+ for(const line of ['The match ended in a draw.','A draw here.', 'Two goals each.','They finished level.',
+   'The final score is 1–1.', 'The final score was 1–1.']){
+  assert.deepEqual(check(copy,['There goes the final whistle.',line],'full'),[],line);
+ }
+ assert.equal(check('Full-time summary\nThe sides could still draw this one.',["That's full-time."],'full').length,1);
+ assert.deepEqual(check('Full-time summary\nA draw had looked likely before the late winner.',["That's full-time. The winning goal came at the end."],'full'),[]);
+});
