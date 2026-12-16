@@ -178,3 +178,4 @@ These decisions are proposed for Mark 2. “Accepted baseline” means the docum
 - [ADR-141 · Testing the partial seed in a listed room](141-public-bunny-test.md)
 - [ADR-142 · Personal invitations, private labels and follow questions](142-personal-invitations.md)
 - [ADR-143 · Finding the play behind a score change and admitting followers from a background room](143-match-action-and-background-entry.md)
+- [ADR-144 · A quiet host and a small scoreboard](144-background-host-and-score-panels.md)

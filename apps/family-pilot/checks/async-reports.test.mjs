@@ -396,3 +396,79 @@ test('a report near the signed byte limit retains its anchor when escaping would
  assert.equal(f.modern.list()[0].text,report.text);
  assert.equal(m.readableNarrative(f.legacy.list()[0].text),true);
 });
+
+test('unsupported second-half and result claims go back for revision before the room can see them',async()=>{
+ for(const repair of [false,true]){
+  const f=await room();await speak(f,1);
+  const unsafe='Early in the second half a pass released the scorer. The result leaves both teams level on points. ';
+  const k=desk(f,{respond:async(body,_signal,n)=>good(body,{headline:'A first goal',text:repair&&n===2?REPORT:unsafe+REPORT})});
+  try{
+   k.d.enable(true);await speak(f,13,1);k.d.observe();k.tick(91000);k.d.observe();
+   await settle(()=>k.events.includes('fill')||k.events.includes('abandon'));
+   assert.equal(k.requests.length,2);
+   assert.match(k.requests[1].context.revise.join(' '),/half/i);
+   assert.match(k.requests[1].context.revise.join(' '),/result/i);
+   assert.equal(k.events.includes('fill'),repair);
+   assert.equal(k.events.includes('abandon'),!repair);
+   assert.ok(f.host.list().every(e=>!e.text.includes(unsafe)));
+   if(repair)assert.equal(f.host.list()[0].text,REPORT);
+  }finally{k.d.detach()}
+ }
+});
+
+test('football phase checks distinguish an announcement from a preview, a title and a previous game',()=>{
+ const check=m.footballTimingFaults;
+ assert.equal(check('Early in the second half the visitors scored.', ['They score!']).length,1);
+ assert.equal(check('After the break they scored.', ['If they come out for the second half']).length,1);
+ assert.equal(check('Early in the second half they scored.', ['They have scored in the second half!']).length,0);
+ assert.equal(check('A second-half reply', ['Second half underway.'],'half').length,1);
+ assert.equal(check('The result leaves the hosts level.', ['The final whistle went last week.']).length,1);
+ assert.equal(check('The final score is one nil.', ['Six minutes until the final whistle.']).length,1);
+ assert.equal(check('The match ended level.', ['There goes the final whistle.']).length,1);
+ assert.equal(check('The match ended level.', ['There goes the final whistle. Two goals each.']).length,0);
+ assert.equal(check('The result leaves the sides level on points.', ['There goes the final whistle. Five points clear.']).length,1);
+ assert.equal(check('The match ended level.', ['A goal each.'],'full').length,1);
+ assert.equal(check('The match ended level.', ['That is full time. A draw here.'],'full').length,0);
+ for(const q of ['What a first half, second half to come.', 'The second half is not underway.',
+   'They scored in the second half last time.', 'They need to improve after the break.', 'Looking forward to the second half.',
+   'This is just like the second half of the previous game.', 'It is nearly time for the second half.']){
+  assert.equal(check('They scored in the second half.',[q]).length,1,q);
+ }
+ for(const q of ['It was full time at the other game.', 'In the previous game, there goes the final whistle.',
+   'This is a replay of the final whistle.', 'Full time here last season.', 'At the other ground it is full time.']){
+  assert.equal(check('The match ended level.',[q],'full').length,1,q);
+ }
+ assert.equal(check('Another goal after the break.', ['The second half is underway.']).length,0);
+ assert.equal(check('The result leaves the sides level on points.', ['There goes the final whistle.']).length,1);
+ assert.equal(check('The result leaves the sides level on points.', ['There goes the final whistle. They are level on points.']).length,0);
+ assert.equal(check('The striker put the ball away. The hosts lead.', ['A huge roar.']).length,0);
+});
+
+test('a supported half-time preview is not evidence of a second-half goal',()=>{
+ const check=m.footballTimingFaults;
+ const line='The visitors need to improve after the break.';
+ const quotes=[line];
+ for(const copy of [line,'They will have to play better in the second half.',
+  'After the break, they must improve.', 'If the visitors improve in the second half, they could be dangerous.',
+  'The visitors could create more chances after the interval.', 'The second half will be harder.',
+  'A second-half goal would bring the visitors level.', 'A tighter second half could follow.']){
+  assert.deepEqual(check(copy,quotes,'half'),[],copy);
+ }
+ for(const copy of ['The visitors scored after the break.', 'A second-half winner',
+   'They must improve. A goal arrived after the break.', line+' They scored in the second half.',
+   'A second-half goal means the hosts need to chase the game now.',
+   'After the break the visitors struck and they could score again.',
+   'After the break they scored, so the hosts will have to attack.',
+   'The second half has started and the visitors need to improve.',
+   'They will be happy they scored after the break.',
+   'They need to improve after the break, but they already scored in the second half.',
+   'Since half-time they have scored.', 'After the break they could not stop the goal.',
+   'They might have scored in the second half.', 'After the break they could have had three.']){
+  assert.equal(check(copy,quotes,'half').length,1,copy);
+ }
+ assert.equal(check(line,['The teams are leaving the pitch.'],'half').length,1);
+ assert.equal(check(line,['They needed to improve after the break last week.'],'half').length,1);
+ assert.equal(check(line,['In the other match they must improve in the second half.'],'half').length,1);
+ assert.equal(check('They scored after the break.',quotes).length,1);
+ assert.equal(check(line+' The game ended level.',quotes,'half').length,1);
+});

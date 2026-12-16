@@ -26,7 +26,7 @@ export type ScreenReadingCrops = {
   watchRibbons?: boolean;
 };
 export type ScreenReadingState={enabled:boolean;phase:'off'|'loading'|'watching'|'failed';reading?:ScreenReading&{atMs:number;sampleMonoMs:number};round?:{value:number;atMs:number};history:(ScreenReading&{atMs:number;sampleMonoMs:number;confirmed:boolean})[];
- metrics:{loadMs?:number;grabs:number;reads:number;withScore:number;lastReadMs?:number;totalReadMs:number;lastGrabMs?:number;totalGrabMs:number}};
+ metrics:{loadMs?:number;recoveries?:number;grabs:number;reads:number;withScore:number;lastReadMs?:number;totalReadMs:number;lastGrabMs?:number;totalGrabMs:number}};
 
 export type ConfirmedGraphic = ScreenReading | {round:number};
 
@@ -300,18 +300,21 @@ export function decideScreenReading(topText:string,bottomText?:string):ScreenRea
 export async function readScreenReadingFrame(image:Blob|ScreenReadingCrops, engine:ScreenReadingEngine, current=()=>true):Promise<ScreenReadingDecision> {
  // Each located ribbon is read once. The decision below may stop before reaching them (a split graphic, a replay
  // caption); the score watch still hears what they read.
+ const crops='top' in image?image:undefined;
+ let allowShapes=false;
  const reads=new Map<Blob,ReturnType<typeof readScoreStrip>>();
  const readStrip:StripRead=blob=>{
   let reading=reads.get(blob);
-  if(!reading){reading=readScoreStrip(blob,{recognise:(bitmap,parameters)=>current()?engine.recognise(bitmap,parameters):Promise.resolve({text:'',confidence:0})});reads.set(blob,reading)}
+  if(!reading){reading=readScoreStrip(blob,{recognise:(bitmap,parameters)=>current()?engine.recognise(bitmap,parameters):Promise.resolve({text:'',confidence:0})},allowShapes);reads.set(blob,reading)}
   return reading;
  };
  const vote=async(blob:Blob)=>{
   const read=await readStrip(blob);
   return read&&'watch' in read&&read.watch?read.watch:read?.score;
  };
- const decision=await decideFrame(image,engine,current,readStrip);
- const crops='top' in image?image:undefined;
+ const decision=await decideFrame(image,engine,current,readStrip,()=>{
+  allowShapes=crops?.watchRibbons===true;
+ });
  if(crops?.watchRibbons===false)return decision;
  const ribbons:RibbonScore[]=[];
  for(const strip of crops?.strips??[]){
@@ -332,10 +335,15 @@ export async function readScreenReadingFrame(image:Blob|ScreenReadingCrops, engi
   const score=await vote(retry);
   if(score)ribbons.push({...score});
  }
+ // The complete band can read both totals and the adjacent clock even when
+ // the panel's outline blends into a shirt or hoarding. Reuse only the
+ // high-confidence clock-qualified reading, never a second vote in a frame.
+ if(!ribbons.length&&decision.reading?.score&&decision.reading.clock&&decision.edge&&decision.scoreCueLayout)
+  ribbons.push({...decision.reading.score});
  return ribbons.length&&current()?{...decision,ribbons}:decision;
 }
 type StripRead=(blob:Blob)=>ReturnType<typeof readScoreStrip>;
-async function decideFrame(image:Blob|ScreenReadingCrops, engine:ScreenReadingEngine, current:()=>boolean, readStrip:StripRead):Promise<ScreenReadingDecision> {
+async function decideFrame(image:Blob|ScreenReadingCrops, engine:ScreenReadingEngine, current:()=>boolean, readStrip:StripRead, clearPanel:()=>void):Promise<ScreenReadingDecision> {
  const crops='top' in image?image:undefined;
  if(!current()||crops?.splitEdges?.length)return {};
  const top=await engine.recognise(crops?crops.top:image as Blob);
@@ -348,6 +356,8 @@ async function decideFrame(image:Blob|ScreenReadingCrops, engine:ScreenReadingEn
   {...inspectBand(bottom?.text??''),edge:'bottom',confidence:bottom?.confidence,reliable:bottom?.reliable},
  ];
  if(bands.some(band=>band.replay))return {};
+ // Only a complete, unsplit sample with no replay caption may use digit shapes.
+ clearPanel();
  const broad=decideScreenReading(top.text,bottom?.text);
  const evidence:{reading:ScreenReading;edge:Edge;layout:string;localized:boolean;clockSide?:ClockSide;hint?:ScoreRibbonHint}[]=[];
  if(broad.reading?.score&&broad.edge)evidence.push({reading:broad.reading,edge:broad.edge,layout:'line',localized:false});
@@ -453,6 +463,7 @@ export function createScreenReading(deps:{
  setTimer?:(run:()=>void,ms:number)=>unknown;clearTimer?:(timer:unknown)=>void}) {
  const now=deps.now??(()=>performance.now()),interval=Math.max(10000,deps.intervalMs??10000),setTimer=deps.setTimer??((run,ms)=>setTimeout(run,ms)),clearTimer=deps.clearTimer??(timer=>clearTimeout(timer as ReturnType<typeof setTimeout>));
  let generation=0,engine:ScreenReadingEngine|undefined,timer:unknown,candidate:ScreenReading['score'];
+ let nextPulse=-Infinity,startedAt=Infinity,scheduledFor=Infinity,alarm=0;
  let roundCandidate:number|undefined, candidateEdge:string|undefined, candidateLayout:string|undefined,roundEdge:string|undefined;
  let candidateCapture:unknown;
  const scoreChange=deps.onScoreChange && createScoreChangeDetector(deps.onScreenScore);
@@ -530,7 +541,8 @@ export function createScreenReading(deps:{
   });
  }
  async function read(run:number){
-  timer=undefined;if(run!==generation||!engine)return;
+  if(run!==generation||!engine)return;
+  timer=undefined;alarm++;startedAt=now();
   let nextDelay = interval;
   let clockVisible = false;
   if(state.reading || state.round){state.reading=undefined;state.round=undefined;deps.changed()}
@@ -646,17 +658,45 @@ export function createScreenReading(deps:{
    // A readable match clock needs a second sample within the 16s validation window.
    nextDelay=Math.max(nextDelay,clockVisible?12_000:20_000);
   }
-  deps.changed();timer=setTimer(()=>{void read(run)},nextDelay);
+  deps.changed();
+  if(run!==generation)return;
+  scheduledFor=now()+nextDelay;
+  const ticket=alarm;
+  timer=setTimer(()=>{if(ticket===alarm)void read(run)},nextDelay);
  }
  return {
   state:():ScreenReadingState=>({...state,history:state.history.map(r=>({...r})),metrics:{...state.metrics},...(state.reading?{reading:{...state.reading}}:{})}),
   recentPhotoScores:():Readonly<ScreenReadingState['history']>=>state.enabled&&photoCapture===deps.captureIdentity?.()?photoScores.slice():[],
   resetScoreCue,
+  // An active encoder provides a clock even if this tab is in the background.
+  // Don't retain a sample or start another read alongside an unfinished one.
+  progress(at:number){
+   if(!engine||state.phase!=='watching'||!Number.isFinite(at)||at<nextPulse)return;
+   nextPulse=at+1000;
+   if(!deps.ribbonWatch?.())return;
+   if(timer!==undefined){
+    if(at>=scheduledFor+1_000){clearTimer(timer);void read(generation)}
+    return;
+   }
+   // A sample older than 15 s cannot vote anyway. Lost worker replies or
+   // frame grabs must not leave the watch silently waiting for the whole game.
+   if(at-startedAt<20_000)return;
+   const count=state.metrics.recoveries??0;
+   if(count>=2){workerFailed();return}
+   state.metrics.recoveries=count+1;
+   ++generation;resetScoreCue();ribbonHint=undefined;
+   candidate=undefined;roundCandidate=undefined;photoScores=[];
+   state.reading=undefined;state.round=undefined;state.history=[];
+   stopEngine();state.phase='loading';deps.changed();
+   // ensure waits for the old worker to terminate, including on a slow device.
+   ensure();
+  },
   // Recheck promptly for a meaningful speech cue without overlapping OCR jobs.
   wake(){if(timer!==undefined && engine && state.enabled){clearTimer(timer);timer=undefined;void read(generation)}},
   /** Nothing is fetched or started until this is called with true. */
   enable(on:boolean){
    if(on===state.enabled)return;
+   nextPulse=-Infinity;startedAt=scheduledFor=Infinity;alarm++;
    photoScores=[];
    ++generation;resetScoreCue();ribbonHint=undefined;if(timer!==undefined){clearTimer(timer);timer=undefined}candidate=undefined;roundCandidate=undefined;
    if(!on){startup?.abort();stopEngine();state=fresh();deps.changed();return}
