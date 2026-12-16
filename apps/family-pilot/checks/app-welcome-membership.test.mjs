@@ -793,3 +793,39 @@ for(const muted of [false,true])test(`same-room reconnection retains picture sou
   assert.deepEqual(f.api.getGuestPictureIntent(),{paused:false,muted:true});
  }finally{await f.close()}
 });
+
+for(const outcome of ['ready','empty','departure','newer message'])test('automatic return clears just the finished wait on '+outcome, async t=>{
+ const savedFetch=globalThis.fetch;
+ const f=await recoveryFixture();
+ try{
+  f.api.cancelRecovery();
+  t.mock.timers.enable({apis:['setTimeout']});
+  const settle=async()=>{for(let i=0;i<3;i++)await new Promise(resolve=>setImmediate(resolve))};
+  const text=id=>document.getElementById(id).textContent;
+  const waiting='Back in the room. Reconnecting to other people…';
+  f.api.scheduleRecovery();
+  t.mock.timers.tick(2000);await settle();
+  const socket=Socket.instances.at(-1);
+  assert.notEqual(socket,f.socket);
+  if(!socket.sent.length){socket.onopen?.();await settle()}
+  assert.equal(socket.sent.filter(x=>x.type==='auth').length,1);
+  const members=outcome==='empty'?[]:[{...peer(A),roomChatVersion:1}];
+  socket.emit({...welcome(f,members,false),head:null});
+  await settle();
+  assert.equal(text('room-status'),'In the room');
+  if(outcome!=='empty'){
+   assert.equal(text('message'),waiting);
+   const engine=f.engines.at(-1);
+   engine.options.onState(A,'connected');
+   assert.equal(text('message'),waiting,'a peer connection alone does not prove the chat is ready');
+   if(outcome==='newer message')document.getElementById('message').textContent='New warning';
+   if(outcome==='departure')socket.emit({type:'peer-left',id:A});
+   else engine.options.onChatState(A,true);
+   await settle();
+  }
+  assert.equal(text('message'),outcome==='newer message'?'New warning':'');
+  for(const id of ['watch-status','stream-status'])assert.notEqual(text(id),'Reconnecting to the same room…');
+  t.mock.timers.tick(19_500);await settle();
+  assert.equal(Socket.instances.at(-1),socket);
+ }finally{f.api.cancelRecovery();await f.close();globalThis.fetch=savedFetch}
+});

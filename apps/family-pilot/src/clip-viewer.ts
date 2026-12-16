@@ -7,6 +7,8 @@ import {createClipProgressiveSource} from './clip-progressive-source';
 import type {AdaptiveDeliveryPolicy,VideoContinuation} from './adaptive-delivery';
 import {markAudioSafetyHold,markClipReconnect,markAutomaticClipTimeout,markManualClipStall} from './audio-safety-cancellation';
 
+export const CLIP_ROOM_WAIT='Reconnecting to the same room…';
+
 type Mode='pictures'|'highlights';
 type ReplayCue={id:string;clipId:string;issuedAtMs:number;expiresAtMs:number};
 type Request={id:string; action:'get'|'play'|'auto'|'preview'; replay?:ReplayCue; presentation?:ReplayCue; focused?:boolean; resumable?:boolean; continuation?:VideoContinuation;transfer?:ClipCard;fallbackEligible?:boolean;fallbackTried?:boolean;originalFallback?:{signature:string;completeOnly:boolean};adoptedReplay?:boolean;recoveryStage?:1|2;failureReported?:boolean;selectionSignature?:string};
@@ -743,7 +745,7 @@ export function createClipViewer(ctx:Context){
    // Preserve an explicit queued choice ahead of interrupted work. Automatic
    // discovery after reconnect may not replace a person's Play or Get request.
    const manual=[pending,active?.request,ready?.request].find(request=>request&&request.action!=='auto');
-   const retained=ctx.clickOnly?undefined:manual?{...manual}:pending?.replay?pending:active?.request.replay?active.request:pending?.resumable?pending:active?.request.resumable?active.request:current?.replay?{id:current.id,action:'auto' as const,replay:current.replay,presentation:current.presentation}:undefined;for(const queued of [pending,deferredAuto])if(queued?.action==='auto'&&!queued.replay)seen.delete(queued.id);const interrupted=current?.id||active?.request.id||ready?.request.id||pending?.id;if(interrupted&&!consumed.has(interrupted))seen.delete(interrupted);const latest=deferredAuto||(pending?.id!==retained?.id&&pending?.action==='auto'?pending:undefined);suspended=true;focusKey=undefined;invalidate(true);if(retained&&card(retained.id)&&(!retained.replay||retained.replay.expiresAtMs>now())){pending=retained;if(latest&&latest.id!==retained.id)deferredAuto=latest;}say('Reconnecting to the same room…');notify()},
+   const retained=ctx.clickOnly?undefined:manual?{...manual}:pending?.replay?pending:active?.request.replay?active.request:pending?.resumable?pending:active?.request.resumable?active.request:current?.replay?{id:current.id,action:'auto' as const,replay:current.replay,presentation:current.presentation}:undefined;for(const queued of [pending,deferredAuto])if(queued?.action==='auto'&&!queued.replay)seen.delete(queued.id);const interrupted=current?.id||active?.request.id||ready?.request.id||pending?.id;if(interrupted&&!consumed.has(interrupted))seen.delete(interrupted);const latest=deferredAuto||(pending?.id!==retained?.id&&pending?.action==='auto'?pending:undefined);suspended=true;focusKey=undefined;invalidate(true);if(retained&&card(retained.id)&&(!retained.replay||retained.replay.expiresAtMs>now())){pending=retained;if(latest&&latest.id!==retained.id)deferredAuto=latest;}say(CLIP_ROOM_WAIT);notify()},
   reattach(){const wasSuspended=suspended,retained=current;suspended=false;if(enabled){say(ctx.prepareOnly?'Reconnected. Choose a post to play.':paused?'Reconnected. Playback is paused; choose a clip to resume.':'Reconnected. Watching for highlights.');observe()}if(wasSuspended&&retained&&current===retained&&retained.played&&video.paused&&!video.ended&&!video.error&&retained.canPromote())ctx.onRetainedPausedReconnect?.();if(pending)schedule();notify()},
   setHeld(value:boolean,preserveAutomatic=false){
    if(held===value){

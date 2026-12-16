@@ -153,3 +153,16 @@ The tested application digest was `d1aa4126493839bcb21b9ab760dfd979fa376bc7e06b4
 The v16board saved card said “Possible goal” and “This clip may start late or end early.” Its sampled frames showed the same play. The follower’s live player advanced 126.10 seconds by the 158.77 second sample. Both v16 hosts remained hidden. The actor who verified the association in v16board was the implementer. The earlier independent verdict applies only to its named samples.
 
 The first complete local suite found two failures because the pre-join test element lacked the browser’s `toggleAttribute` operation. An intermediate test wrongly expected the route back to disappear on a native pause. The corrected test checks that it stays available during the pause, leaves the clip paused when screen capture starts and clears on exit. All 16 preference cases then passed. The full local run passed 6,436 tests with none skipped. The application under test did not change.
+
+### A return message can outlive a connection problem
+
+16 December · Compare `8054b14ee9b09257b0c2c83352422b659af45bb2` (application `d1aa41264938`) with the message correction (application `df43e863866dbf080579667fdc5c435dc2aa5b7c5215a84bd276dea4a9af8600`). In the controlled membership fixture, the room had one usable chat connection but continued to display both “Reconnecting to the same room…” and “Back in the room. Reconnecting to other people…”. The initial four tests all detected an obsolete notice. The correction passed all four. The room notice can clear on chat readiness, an empty room or departure of the outstanding peer. A newer warning stays. The player’s wait ends after the verified return even with automatic preparation off. No part of this UI fix changes a retry, access or playback decision.
+
+The browser comparison used local Chrome 156.0.8078.4, a real covering tab, a returning follower and a separate profile without access. Close only the test connection on the loopback coordinator with code 1012. Verify the old member was removed. Wait for ready chat on both devices, send a generated post from the follower and verify it appears on the hidden host. Repeat after closing the host connection. Each elapsed time includes post receipt.
+
+| Application | Entry | Follower interrupted | Hidden host interrupted | Result after both posts arrived |
+| --- | --- | --- | --- | --- |
+| Previous, 17:37:24 UTC | 9.26 s | 4.02 s | 3.00 s | Follower still reported reconnecting to other people. |
+| Correction, 17:38:05 UTC | 9.22 s | 4.28 s | 3.00 s | Both wait notices cleared. |
+
+Earlier tests routed both legs through a browser test proxy. That setup left a host registered at the coordinator after simulating a close. Re-entry timed out at 35 seconds in both trials and 110 seconds in a diagnostic run. Those results do not establish recovery time after an actual disconnect. The direct coordinator trials verified removal and left no test pages behind. Each duration is a single observation. These trials establish chat recovery and notice behaviour on loopback. They do not establish faster recovery, capture continuity or recovery from laptop sleep.

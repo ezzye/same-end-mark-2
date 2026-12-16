@@ -189,7 +189,7 @@ import {createStreamScrollIntent} from './stream-scroll-intent';
 import {createStreamControlHold} from './stream-control-hold';
 import {directorVersionMatches} from './stream-director-policy';
 import {createDirectorScroll} from './director-scroll';
-import {createClipViewer, type ClipReadyProof} from './clip-viewer';
+import {CLIP_ROOM_WAIT,createClipViewer, type ClipReadyProof} from './clip-viewer';
 import {createProgrammeMediaControls, formatClipPosition, type ClipIdentity} from './programme-media-controls';
 import {createClipCardStage} from './clip-card-stage';
 import {createMediaAnchoring,automaticFollowingEligible} from './media-anchoring';
@@ -4105,6 +4105,13 @@ function display(){
  roomShell.status(role);
  $('diagnostics').textContent=JSON.stringify(snapshot(),null,2);
 }
+// A successful room join and a usable peer path are separate milestones.
+// The player may have automatic preparation off and never emit a new status.
+function clearClipRoomWait(){
+ if(roomProfile!==CHAT_ROOM_PROFILE||viewer.suspended||ws?.readyState!==WebSocket.OPEN)return;
+ if($('watch-status')?.textContent===CLIP_ROOM_WAIT&&$('stream-status')?.textContent===CLIP_ROOM_WAIT)
+  streamStatus('Reconnected. Choose a post to play.');
+}
 function showSession(){
  directorScroll.write(writeSession);
  transferDashboard?.resume();
@@ -4115,6 +4122,7 @@ function writeSession(){
  renderRoomProgramme();
  unifiedEntry.room();
  roomShell.enter(role,roomProfile===CHAT_ROOM_PROFILE);
+ clearClipRoomWait();
  $('room-live-waiting').hidden=role!=='viewer'||roomProfile!==CHAT_ROOM_PROFILE;
  updateUnifiedInvite();
  renderClips();display();
@@ -5391,10 +5399,18 @@ async function renewIdleHostConnection(){
 }
 // Viewer recovery uses its own in-memory secret for this invitation.
 // Cancellation invalidates both pending timers and every awaited recovery step.
+const ROOM_PEER_WAIT='Back in the room. Reconnecting to other people…';
+function clearPeerWaitIfReady(){
+ const notice=$('message');
+ if(role!=='viewer'||!peersEnabled||ws?.readyState!==WebSocket.OPEN||
+     notice?.textContent!==ROOM_PEER_WAIT||notice.classList.contains('error'))return;
+ if(healthyEmptyChat()||hasUsablePeer())message('');
+}
 function cancelRecoveryTimer(){
  pictureTimer=false;
  if(recoveryTimer!==undefined)clearTimeout(recoveryTimer);
  recoveryTimer=undefined;
+ clearPeerWaitIfReady();
 }
 function cancelRecovery(){
  pictureJoining=false;
@@ -5470,11 +5486,14 @@ function scheduleRecovery(reason:'network'|'picture'='network'){
   recoveryAgain=false;
   recoveryAttempts++;
   $('cancel-action').classList.remove('hidden');
-  message(reason==='picture'?'Reconnecting picture. Sound may briefly stop.':'Reconnecting to the room…');
+  const prompt=reason==='picture'?'Reconnecting picture. Sound may briefly stop.':'Reconnecting to the room…';
+  message(prompt);
   void joinInvitation(invitation,recoveryForwarding,{recovery:true,epoch}).then(()=>{
    if(epoch!==recoveryEpoch)return;
    if(!uiBusy)$('cancel-action').classList.add('hidden');
-   message('Back in the room. Reconnecting to other people…');
+   if($('message').textContent===prompt){
+    message(healthyEmptyChat()||hasUsablePeer()?'':ROOM_PEER_WAIT);
+   }
    // A joined socket alone does not prove that a supplier path exists.
    if((!hasUsablePeer()&&!healthyEmptyChat())||recoveryAgain){
     recoveryTimer=setTimeout(()=>{
