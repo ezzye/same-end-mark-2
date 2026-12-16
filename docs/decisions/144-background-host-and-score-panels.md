@@ -14,7 +14,7 @@ Neither route writes a score or proves a goal. Both use the existing look back i
 
 ## Match time in reports
 
-For football, check claims about the second half, the final whistle, a draw and effects on the table against the cited words. A full-time summary can use the retained announcement as well. A title, elapsed capture time or a request for a summary cannot establish the result. Use the existing revision attempt and give up a place that still lacks support. These checks cover specific phrases. They cannot validate every sentence, score or reference to another game.
+For football, check claims about the second half, the final whistle, a draw and effects on the table against the cited words. A preview in the cited words can support an explicit forecast at half-time. Treat a claim that play has resumed separately, even in the same paragraph. A full-time summary can use the retained announcement as well. A title, elapsed capture time or a request for a summary cannot establish the result. Use the existing revision attempt and give up a place that still lacks support. These checks cover specific phrases. They cannot validate every sentence, score or reference to another game.
 
 See [separate observations for entry, detection, playback and reports](../verification/quiet-host-and-small-score-20261216.md).
 

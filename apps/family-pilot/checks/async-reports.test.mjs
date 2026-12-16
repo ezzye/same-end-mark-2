@@ -443,3 +443,32 @@ test('football phase checks distinguish an announcement from a preview, a title 
  assert.equal(check('The result leaves the sides level on points.', ['There goes the final whistle. They are level on points.']).length,0);
  assert.equal(check('The striker put the ball away. The hosts lead.', ['A huge roar.']).length,0);
 });
+
+test('a supported half-time preview is not evidence of a second-half goal',()=>{
+ const check=m.footballTimingFaults;
+ const line='The visitors need to improve after the break.';
+ const quotes=[line];
+ for(const copy of [line,'They will have to play better in the second half.',
+  'After the break, they must improve.', 'If the visitors improve in the second half, they could be dangerous.',
+  'The visitors could create more chances after the interval.', 'The second half will be harder.',
+  'A second-half goal would bring the visitors level.', 'A tighter second half could follow.']){
+  assert.deepEqual(check(copy,quotes,'half'),[],copy);
+ }
+ for(const copy of ['The visitors scored after the break.', 'A second-half winner',
+   'They must improve. A goal arrived after the break.', line+' They scored in the second half.',
+   'A second-half goal means the hosts need to chase the game now.',
+   'After the break the visitors struck and they could score again.',
+   'After the break they scored, so the hosts will have to attack.',
+   'The second half has started and the visitors need to improve.',
+   'They will be happy they scored after the break.',
+   'They need to improve after the break, but they already scored in the second half.',
+   'Since half-time they have scored.', 'After the break they could not stop the goal.',
+   'They might have scored in the second half.', 'After the break they could have had three.']){
+  assert.equal(check(copy,quotes,'half').length,1,copy);
+ }
+ assert.equal(check(line,['The teams are leaving the pitch.'],'half').length,1);
+ assert.equal(check(line,['They needed to improve after the break last week.'],'half').length,1);
+ assert.equal(check(line,['In the other match they must improve in the second half.'],'half').length,1);
+ assert.equal(check('They scored after the break.',quotes).length,1);
+ assert.equal(check(line+' The game ended level.',quotes,'half').length,1);
+});

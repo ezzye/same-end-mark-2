@@ -120,10 +120,26 @@ export function footballTimingFaults(copy:string,quotes:readonly string[],summar
  const finalClaim=/\b(?:the (?:result|win|draw|defeat) (?:leaves|puts|moves|takes|means|lifted|left)|(?:the )?(?:game|match) (?:ended|finished|ends|finishes|is over|has (?:ended|finished))|final (?:score|result)|full[- ]?time (?:result|score)|at (?:the )?final whistle|ran out \w+ winners|secured (?:a|the) (?:win|victory))\b/i;
  const phaseClaim=/\b(?:second[- ]half|after (?:the )?(?:interval|break|restart)|since half[- ]?time)\b/i;
  // A quoted preview, a negation and a different match are not announcements.
- const other=/\b(?:another|other|previous|last|earlier|reverse) (?:match|game|fixture|ground|season|meeting|week|time|stadium)|\b(?:would|might|could|if|before|until|looking (?:ahead|forward)|yesterday|will|should|can|need(?:s)? to|never|not|yet|nearly|replay|elsewhere|to come|coming up|still to play|tomorrow)\b|n['’]t\b/i;
- const relevant=quotes.flatMap(q=>q.split(/[.!?;]+/)).filter(s=>!other.test(s));
+ const elsewhere=/\b(?:another|other|previous|last|earlier|reverse) (?:match|game|fixture|ground|season|meeting|week|time|stadium)\b|\b(?:yesterday|replay|elsewhere|tomorrow)\b/i;
+ const prospective=/\b(?:would|might|could|if|will|should|can|must|need(?:s)? to|have to|has to|looking (?:ahead|forward)|to come|coming up|still to play)\b/i;
+ const uncertain=/\b(?:before|until|never|not|yet|nearly)\b|n['’]t\b/i;
+ const speech=quotes.flatMap(q=>q.split(/[.!?;\n]+/)).filter(s=>!elsewhere.test(s));
+ const relevant=speech.filter(s=>!prospective.test(s)&&!uncertain.test(s));
  const underway=/\b(?:in(?:to)? (?:the |this )?second[- ]half|second[- ]half (?:(?:is |has |now )?(?:under ?way|started|begun)|goal|equaliser|winner)|(?:scored|scores|struck|equalised|equalises|took the lead) (?:after (?:the )?(?:interval|break|restart)|since half[- ]?time))\b/i;
- if(phaseClaim.test(copy)&&(summary==='half'||!relevant.some(s=>underway.test(s))))
+ // A prediction can support another prediction, never an announcement. Check
+ // headline and clauses separately so a preview cannot excuse a later claim.
+ const preview=(s:string)=>{
+  if(!phaseClaim.test(s)||!prospective.test(s)||uncertain.test(s))return false;
+  if(/\b(?:would|might|could|should|must) have (?:had|been|done|got|won|lost|seen|made|taken|put|gone|[a-z]+ed)\b/i.test(s))return false;
+  if(/\b(?:since half[- ]?time|scored|struck|equalised|took|arrived|already|was|were|began|started|begun|under ?way|has been|have been|came|followed|witnessed|meant)\b/i.test(s))return false;
+  return s.search(prospective)<s.search(phaseClaim)||
+   /^\s*(?:after (?:the )?(?:interval|break|restart)|in (?:the )?second[- ]half)\b/i.test(s)||
+   /\bsecond[- ]half (?:\w+ )?(?:would|might|could|will|should|can|must)\b/i.test(s);
+ };
+ const previewCited=speech.some(preview);
+ const assertsPlay=copy.split(/[.!?;\n]+|\b(?:but|and|yet|while)\b/i).some(part=>
+  phaseClaim.test(part)&&!(previewCited&&preview(part)));
+ if(assertsPlay&&(summary==='half'||!relevant.some(s=>underway.test(s))))
   faults.push('The cited speech does not establish the second half. Remove that timing and describe just the supported play.');
  if(finalClaim.test(copy)){
   const standings=/\b(?:on points|in the table|in the league|(?:top|bottom) of the table|points (?:clear|behind|ahead)|relegation (?:zone|places))\b/i;
