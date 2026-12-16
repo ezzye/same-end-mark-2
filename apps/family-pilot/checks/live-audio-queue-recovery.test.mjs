@@ -252,3 +252,45 @@ test('a compact capability received before a retried legacy hello is remembered 
   assert.equal(heads.at(-1).version,2);
  } finally { source.close(); }
 });
+
+test('a repeated compact offer behind a later legacy greeting must survive the real chat queue',async()=>{
+ const keys=await crypto.subtle.generateKey('Ed25519',true,['sign','verify']);
+ const sourceKey=Buffer.from(await crypto.subtle.exportKey('raw',keys.publicKey)).toString('base64url');
+ let at=100000, timer, viewer;
+ const frames=[],heads=[],received=[];
+ const common={roomId:'r',sourceKey,iceServers:[],compactAudioHeads:true,current:()=>true,canForward:()=>false,now:()=>at,clock:()=>at};
+ const source=createLiveAudioRoom({...common,selfId:'a',privateKey:keys.privateKey,send(id,raw){
+  const frame=JSON.parse(raw);
+  if(frame.type==='live-audio-head')heads.push({raw,version:frame.version});
+  return true;
+ }});
+ const queue=createRoomMessageBudget((id,raw)=>{
+  frames.push(JSON.parse(raw).version);
+  return source.receive('b',raw);
+ },()=>at,{valid:(id,raw)=>viewer.canSend(id,raw),
+  setTimeout(fn,ms){timer={fn,ms};return 1},clearTimeout(){timer=undefined}});
+ viewer=createLiveAudioRoom({...common,selfId:'b',send:queue.send,onHead:h=>received.push(h)});
+ try{
+  source.ready('b');viewer.ready('a');
+  // v1 has left. The first v2 is still waiting when the other end replies.
+  assert.deepEqual(frames,[1]);
+  viewer.receive('a',JSON.stringify({type:'live-audio-hello',version:1}));
+  viewer.receive('a',JSON.stringify({type:'live-audio-hello',version:2}));
+  for(let n=0;timer&&n<10;n++){
+   const {fn,ms}=timer;timer=undefined;at+=ms;fn();
+  }
+  assert.equal(queue.inspect().frames,0);
+  await Promise.resolve();
+  source.beginCapture(Buffer.alloc(32,1).toString('base64url'));
+  await source.publish({kind:'init',sequence:0,bytes:Uint8Array.of(1),mapping:map});
+  for(let n=1;n<=3;n++){
+   at+=500;
+   await source.publish({kind:'media',sequence:n,bytes:Uint8Array.of(n+1),mapping:map,
+    fragment:{startTicks:(n-1)*24000,durationTicks:24000}});
+   viewer.receive('a',heads.at(-1).raw);
+   assert.deepEqual(received.at(-1),source.currentHead());
+  }
+  assert.deepEqual(heads.map(h=>h.version),[1,2,2],'an ordinary reply must not switch a capable peer to full heads');
+  assert.deepEqual(frames,[1,2,1,2]);
+ }finally{queue.clear();source.close();viewer.close();}
+});

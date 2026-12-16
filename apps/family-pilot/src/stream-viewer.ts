@@ -131,12 +131,27 @@ export function createStreamViewer(o:{element:HTMLVideoElement;config:StreamingC
   // Rejoin at the smallest configured delay rather than filling the whole startup buffer again.
   return refilling?o.config.delayLadderSeconds[0]*o.config.ready.bufferFraction:target;
  };
+ // A complete first fragment can put the paused playhead one video frame
+ // after zero. Compare its continuous end with the opening deadline so that
+ // this leading timestamp does not consume the allowance for the last sample.
+ // Keep the real playable duration for telemetry, rate checks and refills.
+ function readinessSeconds(seconds:number,target:number,allowance=0.05){
+  const span=seconds+allowance;
+  if(span>=target||span+0.05<target)return span;
+  const first=firstOpeningMedia;
+  if(!first||first.sequence!==1||!(first.position>0&&first.position<=0.05)||!observingOpening())return span;
+  const {currentTime,buffered:ranges}=o.element;
+  // Only resolve a borderline start. In particular, leave the larger
+  // threshold for starting on a slow connection alone.
+  return currentTime===first.position&&ranges.length===1&&ranges.start(0)===currentTime&&
+   span+currentTime>=target?target:span;
+ }
  const ordinaryReady=(seconds:number,allowFastRefill=true)=>{
   const target=bufferTarget(allowFastRefill);
   // Audio and video sample boundaries rarely produce the exact nominal
   // fragment duration in MSE, even when every expected fragment is present.
   const timingAllowance=Math.min(0.05,target*0.01);
-  return streamButton({config:o.config,hasStream:available,bufferedSeconds:seconds+timingAllowance,
+  return streamButton({config:o.config,hasStream:available,bufferedSeconds:readinessSeconds(seconds,target,timingAllowance),
    delaySeconds:target/o.config.ready.bufferFraction,deliveryBitsPerSecond:meter.bitsPerSecond(),
    streamBitsPerSecond:streamBits(),caughtUp,recovering:buffering||refilling});
  };
@@ -168,7 +183,7 @@ export function createStreamViewer(o:{element:HTMLVideoElement;config:StreamingC
    seeking:o.element.seeking,sourceCrossings});
  }
  const openingReserveTarget=startupBuffer+o.config.fragmentSeconds;
- const hasExtraReserve=(seconds:number)=>seconds+0.05>=openingReserveTarget;
+ const hasExtraReserve=(seconds:number)=>readinessSeconds(seconds,openingReserveTarget)>=openingReserveTarget;
  function waitingForOpeningReserve(seconds=buffered()){
   return observingOpening()&&openingWait!==undefined&&now()<openingWait.until&&!hasExtraReserve(seconds);
  }
@@ -308,7 +323,7 @@ export function createStreamViewer(o:{element:HTMLVideoElement;config:StreamingC
   const withSuccessorProgress=trigger==='successor';
   const fastRefill=buffering&&arrivingFast();
   const seconds=buffered();
-  const openingAlreadyReady=observingOpening()&&!!openingWait&&seconds+0.05>=startupBuffer;
+  const openingAlreadyReady=observingOpening()&&!!openingWait&&readinessSeconds(seconds,startupBuffer)>=startupBuffer;
   const state=withSuccessorProgress||openingAlreadyReady?'ready':ordinaryReady(seconds,!!fastRefill).state;
   if(state==='filling'){
    // Later contiguous media can be ready across a gap in the current range.

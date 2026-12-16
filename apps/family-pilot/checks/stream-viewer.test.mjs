@@ -473,7 +473,7 @@ test('explicit playback intent takes precedence during the extra opening reserve
  }finally{await f.viewer.close();}
 });
 
-function nativeOpeningFixture(start){
+function nativeOpeningFixture(start,{config=normalized,device='laptop',endAt=n=>start+n*2,fromSource=true}={}){
  let clock=0,plays=0,position=0;
  const element=Object.assign(new EventTarget(),{
   src:'',paused:true,ended:false,seeking:false,muted:true,buffered:{length:0},
@@ -492,7 +492,7 @@ function nativeOpeningFixture(start){
     appendBuffer(bytes){
      this.updating=true;
      queueMicrotask(()=>{
-      if(bytes[0])element.buffered=this.buffered={length:1,start:()=>start,end:()=>start+bytes[0]*2};
+      if(bytes[0])element.buffered=this.buffered={length:1,start:()=>start,end:()=>endAt(bytes[0])};
       this.updating=false;this.dispatchEvent(new Event('updateend'));
      });
     },
@@ -502,12 +502,12 @@ function nativeOpeningFixture(start){
  }
  const original={window:globalThis.window,create:URL.createObjectURL,revoke:URL.revokeObjectURL};
  globalThis.window={MediaSource:Source};URL.createObjectURL=()=> 'blob:opening';URL.revokeObjectURL=()=>{};
- const f=fixture({element,playoutFactory:undefined,now:()=>clock});
+ const f=fixture({config,device,element,playoutFactory:undefined,now:()=>clock});
  const descriptor={kind:'init',sequence:0,mediaStartMs:0,durationMs:0,track:'muxed',mime:'video/mp4; codecs="avc1.42E01E"',codecConfigId:'opening',lengthBytes:87500};
  async function append(sequence,at){
   clock=at;const data=new Uint8Array(descriptor.lengthBytes);data[0]=sequence;
   await f.viewer.append(sequence?{...descriptor,...refillFragment(sequence)}:descriptor,data,
-   {beganMs:at-1600,endedMs:at,remote:true,fromSource:true});
+   {beganMs:at-1600,endedMs:at,remote:true,fromSource});
  }
  return {element,viewer:f.viewer,append,plays:()=>plays,close:async()=>{
   try{await f.viewer.close();}finally{globalThis.window=original.window;URL.createObjectURL=original.create;URL.revokeObjectURL=original.revoke;}
@@ -564,4 +564,98 @@ for(const device of ['phone','laptop'])test('Q30 starts at the configured 30-sec
     f.buffer(29);assert.equal(f.plays(),0);
     f.buffer(30);await Promise.resolve();assert.equal(f.plays(),1);
   }finally{await f.viewer.close();}
+});
+
+const thirty={...normalized,delayLadderSeconds:[10,30,40,80,160,320]};
+const smallLead=0.04,firstEdge=29.975509;
+for(const device of ['phone','laptop'])test('30 second opening at the observed 40 ms media origin on '+device,async()=>{
+ const f=nativeOpeningFixture(smallLead,{config:thirty,device,endAt:n=>n*2-0.024491,fromSource:false});
+ try{
+  f.viewer.setStreamAvailable(true);f.viewer.setCaughtUp(true);
+  await f.append(0,500);
+  for(let n=1;n<=14;n++){await f.append(n,1000+n*2000);await new Promise(resolve=>setImmediate(resolve));}
+  assert.equal(f.plays(),0);
+  assert.equal(f.element.currentTime,smallLead);
+  await f.append(15,31000);
+  assert.equal(f.plays(),1,'a complete opening must not wait for fragment 16');
+  const s=f.viewer.snapshot();
+  assert.equal(s.startupReason,'ordinary');
+  assert.equal(s.bufferTargetSeconds,30);
+  assert(Math.abs(s.bufferedSeconds-29.935509)<1e-6);
+  assert.equal(s.startupPlayableSeconds,s.bufferedSeconds,'do not report the initial timestamp as buffered media');
+  assert.equal(s.startupReserveWaitMs,null);
+  await f.append(16,33000);assert.equal(f.plays(),1);
+ }finally{await f.close();}
+});
+
+test('30 second opening still gives a constrained source one additional reserve fragment',async()=>{
+ const f=nativeOpeningFixture(smallLead,{config:thirty,endAt:n=>n*2-0.024491});
+ try{
+  f.viewer.setStreamAvailable(true);f.viewer.setCaughtUp(true);
+  await f.append(0,500);
+  for(let n=1;n<=15;n++){await f.append(n,1000+n*2000);await new Promise(resolve=>setImmediate(resolve));}
+  assert.equal(f.plays(),0);
+  assert.equal(f.viewer.snapshot().state,'filling');
+  await f.append(16,32750);
+  assert.equal(f.plays(),1,'credit the same media origin when checking the extra reserve');
+  assert.equal(f.viewer.snapshot().startupReserveWaitMs,1750);
+  assert(Math.abs(f.viewer.snapshot().startupPlayableSeconds-31.935509)<1e-6);
+ }finally{await f.close();}
+});
+
+async function nearOpening({start=smallLead,seq=1,position=start,first=start,end=firstEdge,count=1,caughtUp=true}={}){
+ const f=fixture({config:thirty});
+ f.viewer.setStreamAvailable(true);f.viewer.setCaughtUp(caughtUp);
+ f.element.currentTime=start;
+ await f.viewer.append(refillFragment(seq),new Uint8Array(90000));
+ f.element.currentTime=position;
+ f.element.buffered={length:count,start:i=>i?end+1:first,end:i=>i?end+3:end};
+ return {...f,fill:()=>f.buffer(end-position)};
+}
+for(const [label,opts] of [
+ ['genuine shortfall',{end:29.949}],['no initial offset',{start:0,end:29.935509}],
+ ['offset beyond the existing sample allowance',{start:0.051,end:29.98}],
+ ['a missing opening fragment',{seq:2}],['a later join',{seq:17}],
+ ['a split range',{count:2}],['no native range',{count:0}],
+ ['a seek off the original edge',{position:0.055}],
+ ['a moving range start',{first:0.045,position:0.045}],
+])test('30 second opening keeps waiting for '+label,async()=>{
+ const f=await nearOpening(opts);
+ try{f.fill();assert.equal(f.plays(),0);assert.equal(f.viewer.snapshot().state,'filling');}
+ finally{await f.viewer.close();}
+});
+
+test('30 second opening honours pause, network loss and ordinary delivery checks',async()=>{
+ for(const mode of ['pause','network','speed']){
+  const f=await nearOpening({caughtUp:mode!=='speed'});
+  try{
+   if(mode==='pause')f.viewer.pause();
+   if(mode==='network')f.viewer.setNetworkPaused(true);
+   f.fill();assert.equal(f.plays(),0,mode);
+   if(mode==='pause')await f.viewer.play();
+   if(mode==='network')f.viewer.setNetworkPaused(false);
+   if(mode==='speed')f.viewer.setCaughtUp(true);
+   assert.equal(f.plays(),1,mode);
+  }finally{await f.viewer.close();}
+ }
+});
+
+test('30 second opening offset does not lower the refill threshold after a stall',async()=>{
+ const f=await nearOpening();
+ try{
+  f.buffer(30);await Promise.resolve();
+  f.buffer(0);f.options.onState('buffering');f.element.paused=true;
+  f.buffer(5.935509);
+  assert.equal(f.viewer.snapshot().bufferTargetSeconds,6);
+  assert.equal(f.plays(),1);
+  f.buffer(5.96);assert.equal(f.plays(),2);
+ }finally{await f.viewer.close();}
+});
+
+test('30 second opening does not use the offset to bypass the slow connection limit',async()=>{
+ const f=await nearOpening({end:59.975509,caughtUp:false});
+ try{
+  f.fill();assert.equal(f.plays(),0);assert.equal(f.viewer.snapshot().state,'slow');
+  f.viewer.setCaughtUp(true);assert.equal(f.plays(),1);
+ }finally{await f.viewer.close();}
 });
