@@ -150,7 +150,9 @@ export function clipMomentReference(card:ClipMoment,clock?:Intl.DateTimeFormat){
 
 /** Keep context loss visible even when a later AI description adds useful words. */
 export function clipContextNote(card:Pick<ClipCard,'caption'>){
- return automaticCaptionInfo(card.caption)?.partial?'Partial context':'';
+ const info=automaticCaptionInfo(card.caption);
+ if(!info?.partial)return '';
+ return info.matchHint||info.score?'This clip may start late or end early.':'Partial context';
 }
 
 /** Publication time is known; a caption's reported capture time is not inferred. */

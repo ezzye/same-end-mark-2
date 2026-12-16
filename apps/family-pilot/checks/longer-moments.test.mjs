@@ -198,3 +198,205 @@ test('a reacted shot publishes a chance with the action in it and leaves the goa
   assert.ok(parts.some(p=>p.kind==='media'&&p.mediaStartMs<=23_000&&p.mediaStartMs+p.durationMs>23_000));
  }finally{h.controller.stop()}
 });
+
+test('a long celebration across two drafts keeps the shorter overlap with the shot',async()=>{
+  const h=harness('legacy',{pacing:footballPacing});h.controller.start();
+  try{
+    await tick();h.setTime(30000);h.controller.wake();await tick();
+    h.setTime(44000);
+    assert.ok(h.controller.observeFusedGoal(27000,42000,undefined,28000));
+    await tick();
+    assert.equal(h.publications.length,1);
+    assert.match(h.publications[0][0],/22:13:20Z.*audio hint: goal/);
+    h.setTime(60000);h.controller.wake();await tick();
+    assert.equal(h.publications.length,1);
+  }finally{h.controller.stop()}
+});
+
+test('an overlapping celebration cannot replace footage lost before switching recorders',async()=>{
+  const h=harness('context',{pacing:footballPacing});h.controller.start();
+  try{
+    await tick();await h.fragments(1,15);h.options.onState('error','simulated switch');
+    await tick();await tick();h.setTime(39000);
+    assert.equal(h.controller.observeScoringCall(28000,{startMs:26000,endMs:37000}),false);
+    assert.equal(h.controller.observeScoreWatch(scoreChange(0,29000,39000),28000),false);
+    assert.equal(h.publications.length,0);
+  }finally{h.controller.stop()}
+});
+
+test('an early recording end suppresses a goal outside the actual saved frames before any reservation',async()=>{
+  const h=harness('legacy',{pacing:footballPacing,publisher:async(_s,o)=>{
+    await o.onObject(obj(0));return {stop:async()=>{for(let i=1;i<=8;i++)await o.onObject(obj(i))}};
+  }});
+  h.controller.start();
+  try{
+    await tick();h.setTime(25000);
+    assert.ok(h.controller.observeFusedGoal(20000,24000,undefined,22000));
+    h.setTime(30000);h.controller.wake();await tick();
+    assert.equal(h.publications.length,0);
+    assert.ok(h.statuses.some(s=>s.includes('ended before')));
+  }finally{h.controller.stop()}
+});
+
+function cutOf(parts){
+  const start=parts[1].mediaStartMs,last=parts.at(-1),end=last.mediaStartMs+last.durationMs;
+  return {objects:parts,sourceStartMs:start,sourceEndMs:end,durationMs:end-start};
+}
+test('one failed goal export retries only the earlier pinned play and spends one slot',async()=>{
+  const attempts=[];
+  const h=harness('context',{pacing:footballPacing,remux:async parts=>{
+    attempts.push(parts);if(attempts.length===1)throw Error('bad outer fragment');
+    return cutOf(parts);
+  }});
+  h.controller.start();
+  try{
+    await tick();await h.fragments(1,30);
+    assert.ok(h.controller.observeScoringCall(42_000,{startMs:39_000,endMs:46_000}));
+    await tick();await tick();
+    assert.equal(attempts.length,2);
+    assert.equal(h.publications.length,1);
+    assert.ok(attempts[1].length<attempts[0].length);
+    assert.ok(attempts[1].every(o=>attempts[0].includes(o)));
+    assert.equal(attempts[1][1],attempts[0][1],'keep the earliest action');
+    const [caption,parts,,,context]=h.publications[0];
+    assert.equal(context.coverage,'partial');
+    assert.match(caption,/partial context/);
+    assert.ok(context.sourceStartMs<=35_000&&context.sourceEndMs>=50_000);
+    assert.ok(parts.some(o=>o.mediaStartMs===42000));
+    assert.equal(h.controller.stats().publicationReservations,1);
+  }finally{h.controller.stop()}
+});
+
+test('one bad window after success keeps the same recording and the next play',async()=>{
+  let corrupt=false,tries=0;
+  const h=harness('context',{pacing:footballPacing,remux:async parts=>{
+    tries++;if(corrupt)throw Error('unsupported fragment');return cutOf(parts);
+  }});
+  h.controller.start();
+  try{
+    await tick();await h.fragments(1,30);const original=h.options;
+    const cut=async t=>{assert.ok(h.controller.observeScoringCall(t,{startMs:t-2000,endMs:t+3000}));await tick();await tick()};
+    await cut(40000);assert.equal(h.publications.length,1);
+    corrupt=true;await h.fragments(31,53);await cut(86000);
+    assert.equal(tries,3);assert.equal(h.options,original);
+    assert.equal(original.signal.aborted,false);
+    assert.equal(h.controller.stats().publicationReservations,1);
+    corrupt=false;await h.fragments(54,76);await cut(132000);
+    assert.equal(h.publications.length,2);assert.equal(h.options,original);
+    assert.ok(h.publications[1][1].some(o=>o.mediaStartMs===132000));
+  }finally{h.controller.stop()}
+});
+
+test('consecutive failed windows still retire the recorder without publishing invalid bytes',async()=>{
+  let n=0;
+  const h=harness('context',{pacing:footballPacing,remux:async parts=>{
+    if(++n===1)return cutOf(parts);return {...cutOf(parts),durationMs:40001};
+  }});
+  h.controller.start();
+  try{
+    await tick();const original=h.options;
+    let next=1;
+    for(const t of [40000,90000,140000]){
+      await h.fragments(next,t/2000+10);next=t/2000+11;
+      assert.ok(h.controller.observeScoringCall(t,{startMs:t-2000,endMs:t+3000}));
+      await tick();await tick();
+    }
+    assert.equal(h.publications.length,1);
+    assert.equal(original.signal.aborted,true);
+    assert.equal(n,5);
+    assert.equal(h.controller.stats().publicationReservations,1);
+  }finally{h.controller.stop()}
+});
+
+test('cancelling a rejected export never starts a second attempt or publishes it',async()=>{
+  let n=0,fail;
+  const h=harness('context',{pacing:footballPacing,remux:()=>{n++;return new Promise((_,reject)=>{fail=reject})}});
+  h.controller.start();await tick();await h.fragments(1,30);
+  h.controller.observeScoringCall(41000,{startMs:39000,endMs:43000});await tick();
+  h.controller.stop();fail(Error('bad window'));await tick();await tick();
+  assert.equal(n,1);assert.equal(h.publications.length,0);
+});
+
+test('a late vote can still select the exact retained backup draft instead of a later celebration',async()=>{
+  for(const keep of [true,false]){
+    const h=harness('context',{captureEarliest:()=>NaN,pacing:footballPacing,retainScoreContext:()=>keep,
+      publisher:async(_s,o)=>{
+        await o.onObject(obj(0));return {stop:async()=>{for(let i=1;i<=15;i++)await o.onObject(obj(i))}};
+      }});
+    h.controller.start();
+    try{
+      await tick();await tick();
+      for(const ms of [30000,60000]){h.setTime(ms);h.controller.wake();await tick();await tick()}
+      h.setTime(75000);
+      assert.equal(h.controller.observeScoreWatch(scoreChange(0,38000,75000),18000),keep);
+      await tick();
+      assert.equal(h.publications.length,keep?1:0);
+      if(keep)assert.match(h.publications[0][0],/22:13:20Z.*Possible goal detected/);
+      assert.equal(h.controller.observeScoreWatch(scoreChange(1,39000,75000),2000),false);
+    }finally{h.controller.stop()}
+  }
+});
+
+test('a later description does not spend a second goal slot on the same filmed play',async()=>{
+  const h=harness('context',{retainScoreContext:()=>true,pacing:footballPacing});
+  h.controller.start();
+  try {
+    await tick();
+    await h.fragments(1,51);
+    const change={...scoreChange(0,76_000,96_000),firstNewMs:88_000};
+    assert.equal(h.controller.observeScoreWatch(change),true);
+    await tick();
+    assert.equal(h.publications.length,1);
+    const end=h.publications[0][4].sourceEndMs;
+    // A coarse segment includes the start of the celebration beyond the cut.
+    // Its estimated play is already in the voted video.
+    const call=at=>h.controller.observeScoringCall(at,{startMs:at-5000,endMs:at+5000},true);
+    assert.equal(call(end-3000),false);
+    assert.equal(call(end-1000),true,'a move at the edge could still be cut off');
+    assert.equal(h.controller.observeScoreWatch({...scoreChange(1,88_000,102_000),firstNewMs:96_000}),true,
+      'retain a distinct scoreboard transition even when it overlaps');
+  }finally{h.controller.stop()}
+});
+
+test('a save can wait for an ordinary place without pinning video or using a goal reservation',async()=>{
+ for(const [delay,expected] of [[46_000,2],[66_000,1]]){
+  const h=harness('context',{retainScoreContext:()=>true,chanceCues:()=>true,fusedGoals:()=>true,
+    pacing:{...footballPacing,lowPriorityLimit:1,windowMs:60_000+delay}});
+  const save=(id,startMs)=>h.controller.observeTranscript({id,startMs,endMs:startMs+10_000,text:'A fine save!'});
+  h.controller.start();
+  try{
+   await tick();await h.fragments(1,15);
+   save('one',20_000);await h.fragments(16,25);
+   assert.equal(h.publications.length,1);
+   await h.fragments(26,50);
+   save('two',90_000);await h.fragments(51,65);
+   assert.equal(h.publications.length,1);
+   assert.equal(h.controller.stats().publicationReservations,1);
+   assert.equal(h.controller.stats().pending,0);
+   await h.fragments(66,88);
+   assert.equal(h.publications.length,expected);
+   if(expected===2){
+    const ctx=h.publications[1][4];
+    assert.equal(ctx.hint,'chance');
+    assert.ok(ctx.sourceStartMs<=90_000&&ctx.sourceEndMs>=100_000);
+   }
+   assert.ok(h.controller.stats().retainedBytes<=6*1024*1024);
+  }finally{h.controller.stop()}
+ }
+});
+
+test('a head count following a filmed dismissal leaves the next place for the actual save',async()=>{
+ const h=harness('context',{retainScoreContext:()=>true,chanceCues:()=>true,fusedGoals:()=>true,pacing:footballPacing});
+ const say=(id,startMs,text)=>h.controller.observeTranscript({id,startMs,endMs:startMs+10_000,text});
+ h.controller.start();
+ try{
+  await tick();await h.fragments(1,15);
+  say('red',20_000,'A straight red card for Hall.');
+  await h.fragments(16,45);
+  say('count',80_000,'The visitors down to ten.');
+  await h.fragments(46,50);
+  say('save',90_000,'A fine save by the goalkeeper!');
+  await h.fragments(51,65);
+  assert.deepEqual(h.publications.map(p=>p[4].hint),['red card','chance']);
+ }finally{h.controller.stop()}
+});

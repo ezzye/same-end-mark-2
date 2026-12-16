@@ -36,3 +36,25 @@ When the usual reads fail, try one complete small panel at a second scale, first
 A broadcast can cut from the goal to a close-up and then to another reaction. Centre on a group of breaks within 24 seconds, keeping the existing limits on age, competing play and previous goals. One brief transition can only extend an established group. A wide view that starts inside a gap in the score readings may be a replay. Look back before the unchanged score in that case, with a hard stop for sustained play. This timing estimate never selects a new goal by itself.
 
 When a saved movie replaces the live card, the Match clips shortcut focuses the visible row for that same signed post. It cannot transfer focus to a neighbouring post. Choosing a shortcut leaves playback to the viewer.
+
+## Keeping a picture running when recording changes
+
+A room can admit its follower while its video is still unavailable. Test admission, advancing pictures, audible programme sound and deliberate replay separately. In particular, restarting a short recorder every 30 seconds can reset a 30-second receiver buffer before it fills.
+
+The selected source owns the live encoder and its initialisation segment. On hosts supporting two encoders, a change from continuous capture to short drafts reuses the same live encoder. Stopping, changing or suspending the source releases it. A live encoder failure still ends its own stream. When a second encoder cannot start, the nominal recording can provide the picture with the existing limitations on continuity.
+
+Before switching recorders, retry one failed goal export with a smaller subset of the pinned fragments if it still covers the cue. Prefer keeping the lead-up. A single failed window after a verified export can be skipped. Consecutive failures can still select the backup recorder. A short draft must include the estimated play inside its actual recorded duration. An overlapping celebration cannot stand in for lost footage.
+
+## Balancing the approach and the reaction
+
+* Two distinct recognised clubs with a clear full-match replay title can enable local football cues. The title grants no lookup permission.
+* Prefer a current, supported description of the scoring play. Look for a specific attack followed by a result. Allow time for the next commentary segment to correct it. A disallowed goal, intervening save or unrelated recap can defeat a weak cue. A suggestion selects video without asserting who scored.
+* Without a dependable call, move the window earlier when the score display lags. With a quick change during wide play followed immediately by a close-up, keep room for the finish and reaction. Keep the old-score bound for long gaps. A reliable game clock advancing more than two minutes beyond elapsed recording time can indicate that a replay was wound forward. Require two consistent clocks on either side of that jump and reject contradictory timing before suppressing a vote. Settle the new baseline for the next goal.
+* A played ball at a named player needs evidence of a shot, a catch or the keeper to be a save cue. After a published dismissal, a reminder of player numbers alone does not trigger another dismissal for five minutes. A fresh decision remains eligible.
+* If ordinary places are full, keep at most one waiting chance in the existing cue list. Hold only its timing. The combined deadline is 60 seconds from receipt. Recheck retained footage, advertising, prior coverage and capacity. Leave priority with goals. Keep the original publication ceilings and the same 6 MiB local media budget.
+
+## Returning to the picture
+
+A viewer who chooses a video post gets a small pinned preview and a Back to picture button. Keep the live video mounted and let a selected post take sound temporarily. Honour the prior mute choice, including a new mute made while a post is playing. An expired, revoked or unverified page cannot release a copy through another path. A transient page check failure can leave live playback available while the existing reader tries again. Clear its notice on a verified update without overwriting later feedback.
+
+The displayed note for a limited match clip explains that it may start late or end early. Preserve the original signed caption and distinguish a video suggestion from a confirmed score.

@@ -29,3 +29,110 @@ test('nominal startup failure stops an already-started live encoder and releases
  const x=setup();let liveStop=0;x.deps.start=async(s,o)=>{if(s===x.stream)throw Error('nominal failed');await o.onObject(part('init',0,'live'));return {stop:async()=>{liveStop++}}};
  await assert.rejects(startDualPicturePublisher(x.stream,x.opts,x.deps),/nominal failed/);await new Promise(r=>setTimeout(r,0));assert.equal(liveStop,1);assert.equal(x.cloneTracks[0].stops,1);assert.equal(x.originalTracks[0].stops,0);
 });
+
+const makeDraft=deps=>(stream,options)=>startDualPicturePublisher(stream,options,deps,options.signal);
+test('three short drafts share one live init and keep filling the 30 second viewer buffer',async()=>{
+  const x=setup(),start=makeDraft(x.deps);
+  let sequence=0;
+  for(let round=0;round<3;round++){
+    const draft=await start(x.stream,x.opts);
+    const live=x.calls.find(c=>c.type==='live').o;
+    for(let i=0;i<14;i++)await live.onObject(part('media',++sequence,'live'));
+    await draft.stop();
+    assert.equal(live.signal.aborted,false);
+    assert.equal(x.cloneTracks[0].stops,0);
+    assert.equal(x.finished.length,0);
+    if(round===1)assert.ok(x.seen.filter(p=>p.seq>0).length*2>=30);
+  }
+  assert.deepEqual(x.calls.map(c=>c.type),['live','saved','saved','saved']);
+  assert.deepEqual(x.seen.map(p=>p.seq),Array.from({length:43},(_,i)=>i));
+  assert.deepEqual(x.saved.map(p=>p.codecConfigId),['saved','saved','saved']);
+  const live=x.calls[0].o;
+  for(const hook of ['onAudioPacket','onAudioSample','onMediaOrigin','experimentalAudio']){
+    assert.equal(live[hook],undefined);
+    assert.ok(x.calls.slice(1).every(({o})=>o[hook]===x.opts[hook]));
+  }
+  assert.equal(live.videoFrameTiming,'native');
+  x.ctl.abort();
+  assert.equal(live.signal.aborted,true);
+  assert.equal(x.seen[0].signal.aborted,true);
+  assert.deepEqual(x.removed,x.added);
+  assert.equal(x.cloneTracks[0].stops,1);
+  assert.equal(x.originalTracks[0].stops,0);
+  assert.deepEqual(x.stops,['saved','saved','saved','live']);
+  await live.onObject(part('media',44,'live'));
+  assert.equal(x.seen.length,43);
+  await assert.rejects(start(x.stream,x.opts),{name:'AbortError'});
+});
+
+test('a late live failure retries once on the next draft and stale callbacks cannot stop its replacement',async()=>{
+  const x=setup(),start=makeDraft(x.deps);
+  const first=await start(x.stream,x.opts);
+  const old=x.calls[0].o;
+  old.onState('error','encoder failed');
+  await first.stop();
+  const second=await start(x.stream,x.opts);
+  const current=x.calls[2].o;
+  assert.equal(old.signal.aborted,true);
+  assert.equal(current.signal.aborted,false);
+  old.onState('capture-ended');
+  await old.onObject(part('init',0,'stale'));
+  await current.onObject(part('media',1,'live'));
+  assert.deepEqual(x.seen.map(p=>p.id),['live','live','live']);
+  assert.equal(x.failed.length,1);
+  assert.equal(x.finished.length,1);
+  assert.equal(x.added.length,2);
+  assert.equal(x.removed.length,1);
+  await second.stop();x.ctl.abort();
+  assert.deepEqual(x.removed,x.added);
+});
+
+test('stop during draft live startup closes a late encoder without attaching it',async()=>{
+  const x=setup(),normal=x.deps.start;
+  let resolveLive,callbacks,closed=0;
+  x.deps.start=async(s,o)=>{if(s===x.stream)return normal(s,o);callbacks=o;return new Promise(r=>{resolveLive=r})};
+  const draft=makeDraft(x.deps)(x.stream,x.opts);
+  await new Promise(r=>setImmediate(r));
+  x.ctl.abort();
+  assert.equal(callbacks.signal.aborted,true);
+  await callbacks.onObject(part('init',0,'late'));
+  resolveLive({stop:async()=>{closed++}});
+  await assert.rejects(draft,{name:'AbortError'});
+  await new Promise(r=>setImmediate(r));
+  assert.equal(closed,1);
+  assert.equal(x.added.length,0);
+  assert.equal(x.seen.length,0);
+  assert.equal(x.failed.length,0);
+  assert.equal(x.cloneTracks[0].stops,1);
+});
+
+test('a device without a second encoder can still use the nominal recording',async()=>{
+  const x=setup({failLive:true}),start=makeDraft(x.deps);
+  const draft=await start(x.stream,x.opts);
+  assert.equal(x.failed.length,0);
+  assert.deepEqual(x.seen.map(p=>p.id),['saved']);
+  assert.equal(x.saved.length,1);
+  assert.equal(x.originalTracks[0].stops,0);
+  assert.equal(x.cloneTracks[0].stops,1);
+  await draft.stop();x.ctl.abort();
+});
+
+test('switching from continuous capture to short drafts preserves the live encoder until selection ends',async()=>{
+  const x=setup(),selection=new AbortController(),backup=new AbortController();
+  const regular=await startDualPicturePublisher(x.stream,x.opts,x.deps,selection.signal);
+  const live=x.calls[0].o;
+  await live.onObject(part('media',1,'live'));
+  x.ctl.abort();await regular.stop();
+  assert.equal(live.signal.aborted,false);
+  const draft=await startDualPicturePublisher(x.stream,{...x.opts,signal:backup.signal},x.deps,selection.signal);
+  await live.onObject(part('media',2,'live'));await draft.stop();
+  assert.deepEqual(x.seen.map(p=>p.seq),[0,1,2]);
+  assert.equal(x.added.length,1);
+  assert.deepEqual(x.stops,['saved','saved']);
+  selection.abort();
+  assert.deepEqual(x.stops,['saved','saved','live']);
+  assert.equal(live.signal.aborted,true);
+  assert.deepEqual(x.added,x.removed);
+  assert.equal(x.cloneTracks[0].stops,1);
+  assert.equal(x.originalTracks[0].stops,0);
+});

@@ -58,10 +58,12 @@ export function footballSaveOrNearMiss(line:SpokenLine,previous?:SpokenLine):'sa
  return outcome==='save'?'save':outcome==='near-miss'?'near miss':undefined;
 }
 
-export function momentSpeechHint(text:string,sparseFootball=false,line?:SpokenLine,previous?:SpokenLine):SpeechHint|undefined {
+export function momentSpeechHint(text:string,sparseFootball=false,line?:SpokenLine,previous?:SpokenLine,recentDismissal=false):SpeechHint|undefined {
  if(sparseFootball){
    for(const clause of text.split(/[.!?;]+/u)){
-     const decision=footballDecisionHint(clause);
+     // A reminder about numbers on the pitch is common after a red card.
+     // Keep explicit new decisions and check the original line for saves.
+     const decision=footballDecisionHint(recentDismissal?clause.replace(/\bdown\s+to\s+ten(?:\s+men)?\b/giu,' '):clause);
      if(decision)return decision;
    }
    // A player or manager looking back at their performance can sound

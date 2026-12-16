@@ -204,3 +204,25 @@ test('the room title needs both a fixture and an unambiguous football label', ()
     assert.equal(c.profile(),'general',title);
   }
 });
+
+test('a full replay between recognised clubs starts the local detector before the first spoken words',()=>{
+  const {controller:c,state,changes}=harness();
+  for(const title of ['Arsenal v Chelsea — Full Replay', 'Man U v Spurs - Full Match Replay',
+    'Palace vs Liverpool: Match replay', 'Man City v PSG — Full Replay Test']){
+    state.scope.roomTitle=title;
+    assert.equal(c.profile(),'football',title);
+    assert.equal(c.active(),null);
+    assert.equal(c.heardFootball(),false);
+  }
+  assert.deepEqual(changes,[]);
+  for(const title of ['Rovers v Town — Full Replay','A v Chelsea — Full Replay','Union v City — Match Replay',
+    'England v Wales — Full Replay','PSG v Paris Saint-Germain — Full Replay',
+    'Man U v Manchester United — Full Replay','Chelsea v Chelsea — Full Replay',
+    'Spurs v Chelsea — Full Replay Predictions','Chelsea v Liverpool — Film Replay']){
+    state.scope.roomTitle=title;
+    assert.equal(c.profile(),'general',title);
+  }
+  state.scope.roomTitle='Chelsea vs Arsenal — Full Replay';
+  c.observe('Drama: Ford v Ferrari');
+  assert.equal(c.profile(),'drama');
+});

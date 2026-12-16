@@ -129,7 +129,7 @@ test('the watch is on unless the config says false', async () => {
 
 test('a continuous score display reaches back before the first changed reading, a long gap stays near the old score', () => {
   const change = {home: 'HAL', away: 'MAR', fromHome: 0, fromAway: 0, toHome: 1, toAway: 0, lastOldMs: 100_000, firstNewMs: 110_000, settledMs: 120_000};
-  assert.deepEqual(scoreWatchCall(change), {callMs: 97_000, startMs: 85_000, endMs: 109_000});
+  assert.deepEqual(scoreWatchCall(change), {callMs: 94_000, startMs: 82_000, endMs: 106_000});
   assert.deepEqual(scoreWatchCall({...change, firstNewMs: 170_000, settledMs: 180_000}), {callMs: 102_000, startMs: 90_000, endMs: 114_000});
   assert.deepEqual(scoreWatchCall({...change, firstNewMs: 104_000, settledMs: 108_000}), {callMs: 91_000, startMs: 79_000, endMs: 103_000});
   assert.deepEqual(scoreWatchCall({...change,playMs:66_000}),{callMs:66_000,startMs:54_000,endMs:78_000});
@@ -148,4 +148,39 @@ test('host feedback needs a recently confirmed board and clears on a capture res
   assert.equal(w.tracking(55_000), true);
   w.reset();
   assert.equal(w.tracking(55_000), false);
+});
+
+test('skipping several minutes of a recording settles the new score without clipping a substitution',()=>{
+  const changes=[],w=createScoreWatch({onChange:c=>changes.push(c)});
+  const times=['23:00','23:05','23:10','62:15','62:20','62:25','62:30','62:35','62:40'];
+  times.forEach((clock,i)=>{
+    const score=board(i<3?0:1,i>=6?1:0);
+    w.observe(i*5000,[score],{clock,score,layout:'top/clock-right'});
+    if(i===5){
+      assert.deepEqual(w.state().score,{homeGoals:1,awayGoals:0});
+      assert.deepEqual(changes,[]);
+    }
+  });
+  assert.deepEqual(scores(changes),['1-0>1-1']);
+});
+
+test('one misread, other graphics, missing or frozen clocks do not invalidate score votes',()=>{
+  for(const [clockA,clockB,wrong] of [
+    ['23:15','23:20'],['99:15','23:20'],['72:15','72:15'],['72:15','72:20','layout'],
+    ['72:15','72:20','score'],['72:15','72:20','fixture'],['','72:20'],['72:85','72:90'],
+    ['72:15','72:20','prior'],['72:15','72:20'],['23:40','23:45']
+  ]){
+    const changes=[],w=createScoreWatch({onChange:c=>changes.push(c)});
+    ['23:00','23:05','23:10',clockA,clockB,'23:25'].forEach((clock,i)=>{
+      const score=board(i<3?0:1,0);
+      const timing={clock,score,layout:'top/clock-right'};
+      if(i===3){
+        if(wrong==='layout')timing.layout='bottom/clock-right';
+        if(wrong==='score')timing.score=board(2,0);
+        if(wrong==='fixture')timing.score=board(1,0,'XX','YY');
+      }
+      w.observe(i*5000,[score],i===2&&wrong==='prior'?undefined:timing);
+    });
+    assert.deepEqual(scores(changes),['0-0>1-0'],[clockA,clockB,wrong].join(' '));
+  }
 });

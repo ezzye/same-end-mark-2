@@ -20,6 +20,8 @@ export type StreamViewerSnapshot={available:boolean;bufferedSeconds:number;buffe
 export function createStreamViewer(o:{element:HTMLVideoElement;config:StreamingConfig;device:DeviceClass;bitsPerSecond:number;onChange?:(state:StreamViewerSnapshot)=>void;onSoundChange?:(unmuted:boolean)=>void;initialPaused?:boolean;playoutFactory?:typeof createPlayout;now?:()=>number;
  /** Explicit controls selected by this guest for this room, shared across source replacements. */
  guestIntent?:{paused:boolean;muted:boolean};
+ /** A post may already be playing when the picture starts or changes source. */
+ postPlaying?:boolean;
  /** Whether the page is out of sight. Defaults to the document's own answer. */
  hidden?:()=>boolean;
  /** Where the viewer's usual choice is kept. */
@@ -59,7 +61,9 @@ export function createStreamViewer(o:{element:HTMLVideoElement;config:StreamingC
  };
  const pageHidden=o.hidden??(()=>typeof document.visibilityState==='string'&&document.visibilityState==='hidden');
  let breakMode:BreakMode='picture',postsAtBreak=0,arrived='',arrivedUntil=0;
- o.element.muted=o.guestIntent?.muted??true;
+ let pictureMuted=o.guestIntent?.muted??true,postPlaying=!!o.postPlaying;
+ function applyMute(){o.element.muted=pictureMuted||postPlaying||!!failure;}
+ applyMute();
  // What the picture really costs, from the fragments that have arrived. The rendition's figure is a ceiling the
  // encoder often stays under, and a viewer keeping up with the real picture is not a slow one.
  const sizes:number[]=[];
@@ -288,7 +292,9 @@ export function createStreamViewer(o:{element:HTMLVideoElement;config:StreamingC
   const view=brk.view(),aside=!failure&&!pausedByUser&&(view.holdPicture||!!view.card);
   const advancing=!o.element.paused&&!buffering;const focusPlay=advancing&&document.activeElement===playButton,focusPause=pausedByUser&&document.activeElement===pauseButton;playButton.hidden=advancing||aside;pauseButton.hidden=pausedByUser||aside;liveButton.hidden=soundButton.hidden=aside;if(focusPlay)pauseButton.focus();if(focusPause)playButton.focus();
   playButton.dataset.state=state.state;playButton.style.setProperty('--buffer-fill',`${Math.round(state.fill*100)}%`);playButton.textContent=blocked?'Play picture':state.state==='ready'?'Play picture':state.label;
-  soundButton.textContent=o.element.muted?'Turn picture sound on':'Mute picture sound';soundButton.setAttribute('aria-pressed',String(!o.element.muted));
+  soundButton.disabled=postPlaying;
+  soundButton.textContent=postPlaying?'Picture sound paused for post':o.element.muted?'Turn picture sound on':'Mute picture sound';
+  soundButton.setAttribute('aria-pressed',String(!o.element.muted));
   overlay.hidden=!available||aside||(!failure&&(pausedByUser||(!networkPaused&&!buffering&&!blocked&&(!o.element.paused||state.state==='ready'))));
   if(warning){warning.hidden=!available||!!failure||pausedByUser||!view.warning;warning.textContent=view.warning??'';}
   if(card){const focused=card.contains?.(document.activeElement);card.hidden=!available||!!failure||pausedByUser||!view.card;if(view.card){if(cardTitle)cardTitle.textContent=view.card.title;if(cardDetail)cardDetail.textContent=view.card.detail;}else if(focused)status.focus?.();}
@@ -370,7 +376,12 @@ export function createStreamViewer(o:{element:HTMLVideoElement;config:StreamingC
  }});
  playButton.onclick=()=>{if(o.guestIntent)o.guestIntent.paused=false;pausedByUser=false;blocked=false;render();void maybePlay('manual')};
  pauseButton.onclick=()=>{if(o.guestIntent)o.guestIntent.paused=true;pausedByUser=true;buffering=false;clearFastRefill();clearBreak();playout.pause();render()};
- soundButton.onclick=()=>{o.element.muted=!o.element.muted;if(o.guestIntent)o.guestIntent.muted=o.element.muted;render()};
+ soundButton.onclick=()=>{
+  if(postPlaying||failure)return;
+  pictureMuted=!pictureMuted;
+  if(o.guestIntent)o.guestIntent.muted=pictureMuted;
+  applyMute();render();
+ };
  liveButton.onclick=()=>{toLive();render();void maybePlay('manual')};
  for(const choice of ['sound','words','wait'] as const){const button=choiceButtons[choice];if(button)button.onclick=()=>choose(choice);}
  if(backButton)backButton.onclick=()=>{brk.back();returned(true);render();void maybePlay()};
@@ -417,7 +428,13 @@ export function createStreamViewer(o:{element:HTMLVideoElement;config:StreamingC
    render();void maybePlay();
   },
   snapshot,
-  mute(){o.element.muted=true;if(o.guestIntent)o.guestIntent.muted=true;render()},
+  mute(){if(closed)return;pictureMuted=true;if(o.guestIntent)o.guestIntent.muted=true;applyMute();render()},
+  // Briefly yield sound to a post without pausing the buffer, overwriting a
+  // guest's choice or re-enabling a camera monitor muted during the post.
+  setPostPlaying(value:boolean){
+   if(closed||postPlaying===value)return;
+   postPlaying=value;applyMute();render();
+  },
   fail(detail?:string){clearBreak();failure=detail||'Picture unavailable on this device. Sound and posts can continue.';buffering=false;o.element.muted=true;playout.pause();render()},
   play(){pausedByUser=false;blocked=false;render();return maybePlay('manual')},
   pause(){pausedByUser=true;clearFastRefill();clearBreak();playout.pause();render()},

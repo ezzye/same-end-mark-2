@@ -21,6 +21,21 @@ test('a save called in live play is a save, in the common ways of saying it', ()
   ]) assert.equal(footballSaveOrNearMiss(line(text)), 'save', text);
 });
 
+test('a pass at a named defender needs shot context before it can cost a save slot',()=>{
+  for(const text of [
+    'Bale drives it straight at West.',
+    'The pass was right at Halloran.',
+    'The cross went straight at Walker in midfield.'
+  ])assert.equal(footballSaveOrNearMiss(line(text)),undefined,text);
+  for(const text of [
+    'Straight at the keeper.',
+    'She hits the shot straight at West.',
+    'Straight into the arms of Halloran.',
+    'The header is right at Halloran.'
+  ])assert.equal(footballSaveOrNearMiss(line(text)),'save',text);
+  assert.equal(footballSaveOrNearMiss(line('Straight at Halloran.'),line('A header!',55000)),'save');
+});
+
 test('a shot that stays out without the keeper is a near miss', () => {
   for (const text of [
     'Marwick hits the post!',
@@ -149,4 +164,14 @@ test('a recap of a dismissal does not crowd out a live chance or a new decision'
  ]){
    assert.equal(momentSpeechHint(text,true,line(text)),expected,text);
  }
+});
+
+test('a recent dismissal can be followed by a player count, a new save or another dismissal',()=>{
+  const call=text=>momentSpeechHint(text,true,line(text),undefined,true);
+  assert.equal(call('The visitors down to ten.'),undefined);
+  assert.equal(call('The visitors down to ten. A terrific save!'),'chance');
+  assert.equal(call('A second yellow for Hill. Both teams down to ten!'),'red card');
+  assert.equal(call('Down to ten men, but a penalty to the visitors!'),'penalty');
+  const initial='They are down to ten men.';
+  assert.equal(momentSpeechHint(initial,true,line(initial)),'red card');
 });

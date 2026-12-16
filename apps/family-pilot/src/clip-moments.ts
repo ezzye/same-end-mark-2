@@ -49,6 +49,7 @@ type Draft = {
   partial: boolean;
   hint?: Hint;
   watch?: ScoreWatchCut;
+  actionMs?: number;
 };
 type Round = {
   start: RoundClock;
@@ -61,6 +62,7 @@ type Round = {
   finishStarted?: RoundClock;
   hint?: Hint;
   watch?: ScoreWatchCut;
+  actionMs?: number;
 };
 type Run = {
   abort: AbortController;
@@ -198,7 +200,7 @@ export function createClipMoments(deps: Dependencies) {
   }
   function pump(r: Run) {
     if (!valid(r) || pendingPublication || r.inflight) return;
-    if (adBreak()) { r.pending.length = 0; if (r.round) r.round.hint = undefined; return; }
+    if (adBreak()) { r.pending.length = 0; if (r.round) {r.round.hint=undefined;r.round.actionMs=undefined;r.round.watch=undefined;} return; }
     prune(r);
     if (!r.pending.length || !deps.ready()) return;
     const clock = now();
@@ -211,7 +213,7 @@ export function createClipMoments(deps: Dependencies) {
     }
     const capacity = deps.capacity(), draft = r.pending[index];
     const low=ordinary(draft.hint);
-    if(blocked(draft.startOffset,draft.endOffset)){r.pending.splice(index,1);pump(r);return;}
+    if(blocked(draft.startOffset,draft.endOffset)||!coversAction(draft)){r.pending.splice(index,1);pump(r);return;}
     if (
       capacity.busy || draft.bytes + 65536 > CLIP_MAX_BYTES
     ) return;
@@ -279,9 +281,13 @@ export function createClipMoments(deps: Dependencies) {
           bytes: round.bytes,
           duration,
           partial: duration < ROUND - 100,
-          hint: round.hint,watch:round.watch,
+          hint: round.hint,watch:round.watch,actionMs:round.actionMs,
         };
       r.round = undefined;
+      if(!coversAction(draft)){
+        draft.hint=undefined;draft.watch=undefined;draft.actionMs=undefined;
+        say('The recording ended before the suggested play. No goal clip was shared.');
+      }
       r.drafts.push(draft);
       prune(r);
       const selectedByHint = !adBreak() && draft.hint && select(r, draft, draft.hint);
@@ -504,15 +510,22 @@ export function createClipMoments(deps: Dependencies) {
     if (combined) entry = combined;
     selectInterval(r,entry,hint,offset);
   }
-  function selectInterval(r:Run,entry:{startMs:number;endMs:number},hint:Hint,offset:number,watch?:ScoreWatchCut) {
+  // A late call can straddle two short recordings. The longer overlap may
+  // contain only the celebration. Require the chosen one to include the play.
+  function coversAction(draft:Draft){
+    return draft.actionMs===undefined||draft.startOffset<=draft.actionMs&&
+      draft.actionMs<Math.min(draft.endOffset,draft.startOffset+draft.duration);
+  }
+  function selectInterval(r:Run,entry:{startMs:number;endMs:number},hint:Hint,offset:number,watch?:ScoreWatchCut,actionMs?:number) {
     prune(r);
     let best: { overlap: number; draft?: Draft; round?: Round } | undefined;
     const consider = (start: number, end: number, candidate: { draft?: Draft; round?: Round }) => {
+      if(actionMs!==undefined&&(actionMs<start||actionMs>=end))return;
       const overlap = Math.min(entry.endMs, end) - Math.max(entry.startMs, start);
       // Candidates are visited oldest first, so a tie chooses the newest.
       if (overlap > 0 && (!best || overlap >= best.overlap)) best = { overlap, ...candidate };
     };
-    for (const draft of r.drafts) consider(draft.startOffset, draft.endOffset, { draft });
+    for (const draft of r.drafts) consider(draft.startOffset,Math.min(draft.endOffset,draft.startOffset+draft.duration),{draft});
     const round = r.round;
     if (round) {
       const endOffset = round.finishing && round.finishStarted
@@ -524,13 +537,15 @@ export function createClipMoments(deps: Dependencies) {
       consider(round.startOffset, endOffset, { round });
     }
     if(best?.round){
-      if(best.round.watch)return false;
+      if(best.round.watch||best.round.actionMs!==undefined&&actionMs===undefined)return false;
       if(hint!=="excitement"||!best.round.hint||best.round.hint==="excitement"){
-        best.round.hint=hint;best.round.watch=watch;return true;
+        best.round.hint=hint;best.round.watch=watch;best.round.actionMs=actionMs;return true;
       }
     }else if(best?.draft){
-      best.draft.watch=watch;
-      return select(r,best.draft,hint);
+      const draft=best.draft;
+      draft.watch=watch;draft.actionMs=actionMs;
+      if(select(r,draft,hint))return true;
+      draft.watch=undefined;draft.actionMs=undefined;
     }
     return false;
   }
@@ -539,14 +554,18 @@ export function createClipMoments(deps: Dependencies) {
     stop,
     wake,
     observeTranscript,
-    observeFusedGoal(startMs:number,endMs:number,watch?:ScoreWatchCut){
+    observeFusedGoal(startMs:number,endMs:number,watch?:ScoreWatchCut,actionMs?:number){
       const r=run;
       if(!r?.source||!valid(r)||adBreak()||!Number.isFinite(startMs)||!Number.isFinite(endMs)||startMs<0||endMs<=startMs)return false;
       const offset=Math.max(0,now().mono-r.source.mono);
-      if(endMs>offset+1000||offset-endMs>38_000)return false;
+      // A voted score with an explicit play time has already passed the
+      // parent recorder's retention limit. Only a surviving draft can match.
+      const lateVote=!!watch&&actionMs!==undefined&&actionMs>=startMs&&actionMs<endMs&&offset-actionMs<=68_000;
+      if(endMs>offset+1000||offset-endMs>38_000&&!lateVote)return false;
+      const anchor=actionMs??(watch?(scoreWatchCall(watch)?.callMs??watch.lastOldMs)-r.source.mono:(startMs+endMs)/2);
+      if(!Number.isFinite(anchor)||anchor<0||anchor>=offset)return false;
       if(watch){
         if(!budget.canReserve(false,true))return false;
-        const anchor=(scoreWatchCall(watch)?.callMs??watch.lastOldMs)-r.source.mono;
         if(r.sharedGoals.some(clip=>{
           if(clip.startOffset>anchor-4000||clip.endOffset<anchor+4000)return false;
           if(clip.watch)return sameScoreTransition(clip.watch,watch);
@@ -554,10 +573,9 @@ export function createClipMoments(deps: Dependencies) {
         })||[r.round,r.inflight,...r.pending].some(d=>d?.watch&&sameScoreTransition(d.watch,watch)&&Math.abs(d.watch.lastOldMs-watch.lastOldMs)<24000))return false;
         // An already selected draft has left the ring. Upgrade its provenance before publishing.
         const pending=r.pending.find(d=>d.hint==='goal'&&!d.watch&&d.startOffset<=anchor-4000&&d.startOffset+d.duration>=anchor+4000);
-        if(pending){pending.hint='score watch';pending.watch=watch;pump(r);return true}
+        if(pending){pending.hint='score watch';pending.watch=watch;pending.actionMs=anchor;pump(r);return true}
       }
-      const selected=selectInterval(r,{startMs,endMs},watch?'score watch':'goal',offset,watch);
-      return watch?selected:true;
+      return selectInterval(r,{startMs,endMs},watch?'score watch':'goal',offset,watch,anchor);
     },
     observeExcitement(startMs:number,endMs:number,hint:'chance'|'excitement'='excitement'){
       const r=run;if(!r||!valid(r)||!r.source||adBreak()||!budget.canReserve(true)||!Number.isFinite(startMs)||!Number.isFinite(endMs)||startMs<0||endMs<=startMs||endMs-startMs>30000)return false;

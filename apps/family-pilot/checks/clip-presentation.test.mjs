@@ -171,7 +171,9 @@ test('automatic match labels distinguish footage requests from a verified score 
  const caption=sourceNoteCaption(note,automatic+' · audio hint: goal · partial context');
  assert.ok(caption.length<=120);
  assert.equal(clipSourceNote({caption}),note);assert.equal(goalClipCandidate(caption),true);
- assert.equal(clipContextNote({caption}),'Partial context');
+ assert.equal(clipContextNote({caption}),'This clip may start late or end early.');
+ assert.equal(clipContextNote({caption:automatic+' · Possible goal detected · partial context'}),'This clip may start late or end early.');
+ assert.equal(clipContextNote({caption:automatic+' · audio hint: chance'}),'');
  assert.equal(matchClipLabel(caption),'Possible goal');
  assert.equal(matchClipLabel('Score: HAL MAR 0-0>1-0'),'Score change');
 });

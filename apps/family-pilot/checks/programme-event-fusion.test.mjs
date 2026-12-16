@@ -519,3 +519,88 @@ test('a chant, a replay, a recap or a single reaction cannot manufacture a chanc
    assert.deepEqual(chances,[],move+' '+reply);
  }
 });
+
+test('a delayed opener or goal back finds the earlier final ball even if recognition finishes late',()=>{
+  for(const [move,result] of [
+    ['Gray squares the ball.', 'First blood tonight for North Town!'],
+    ['She plays her in with a chance.', 'It’s first blood for the hosts!'],
+    ['He sends it across the face of goal!', 'They’ve got a goal back!'],
+    ['A low cross into the box.', 'South have just got one goal back!']
+  ])for(const coarse of [true,undefined]){
+    const clips=[],events=[];
+    const d=createProgrammeEventFusion({football:true,spokenLeadHighlights:()=>true,onEvent:e=>events.push(e),onScoringHighlight:(...a)=>clips.push(a)});
+    d.advance(43_000);
+    d.observe({...words('asr',34,result,37),coarse});d.advance(44_000);
+    assert.equal(clips.length,0,'a remark alone is not the play');
+    d.observe({...words('asr',18,move,22),coarse});d.advance(45_000);
+    d.advance(48_000);
+    assert.deepEqual(clips,[[20_000,{startMs:18_000,endMs:22_000},true,'attack-and-result']],result);
+    assert.deepEqual(events,[]);
+    assert.equal(d.scorePlayAt(45_000,48_000),20_000);
+  }
+});
+
+test('a new score description plus a crowd rise can request video only',()=>{
+  for(const text of ['First blood for East Vale!', 'They have got a goal back!']){
+    const clips=[],events=[];
+    const d=createProgrammeEventFusion({football:true,spokenLeadHighlights:()=>true,onEvent:e=>events.push(e),onScoringHighlight:t=>clips.push(t)});
+    d.observe(words('asr',24,text,27));d.advance(38_000);assert.deepEqual(clips,[]);
+    d.observe(crowd(22,28));d.advance(39_000);d.advance(45_000);
+    assert.deepEqual(clips,[22000]);assert.deepEqual(events,[]);
+  }
+});
+
+test('the score read after a chance needs a reaction and stays on the earlier play',()=>{
+  const clips=[],events=[];
+  const d=createProgrammeEventFusion({football:true,spokenLeadHighlights:()=>true,onEvent:e=>events.push(e),onScoringHighlight:t=>clips.push(t)});
+  d.observe(words('asr',17,'Reed with the chance!',21));
+  d.observe(words('asr',22,'It’s one-nil to the visitors!',24));d.advance(29_000);
+  assert.deepEqual(clips,[]);
+  d.observe(crowd(20,26));d.advance(30_000);assert.deepEqual(clips,[],'allow a correction');
+  d.advance(34_000);d.advance(51_000);
+  assert.deepEqual(clips,[19000]);assert.deepEqual(events,[]);
+});
+
+test('discussion, injury, offside, betting, negations and a recap do not earn a new goal clip',()=>{
+  for(const text of [
+    'First blood for the hosts last night.', 'First blood for the trainer after the head clash.',
+    'No first blood for Town.', 'First blood for the away side?', 'It was first blood for Green.',
+    'First blood for the visitors but the flag is up.', 'A replay of how they’ve got a goal back.',
+    'They could have got a goal back.', 'They have got a goal back, but he was offside.',
+    'They have not got a goal back.', 'They’ve got a goal back in the first leg.',
+    'First blood for Town. VAR is checking.', 'First blood for United. Betting odds are live.',
+    'First blood for the opposition earlier.', 'Last week they got a goal back.'
+  ]){
+    const seen=[];
+    const d=createProgrammeEventFusion({football:true,spokenLeadHighlights:()=>true,onEvent:e=>seen.push(e),onScoringHighlight:t=>seen.push(t)});
+    d.observe(words('asr',18,'He squares the ball.',21));
+    d.observe(words('asr',23,text,26));d.observe(crowd(21,25));d.advance(30_000);d.advance(41_000);d.advance(60_000);
+    assert.deepEqual(seen,[],text);assert.equal(d.scorePlayAt(36_000,40_000),undefined,text);
+  }
+});
+
+test('a separate decision, a save or a denial cannot turn an earlier pass into a goal',()=>{
+  for(const coarse of [true,undefined])for(const [at,text] of [
+    [23, 'The goalkeeper saved it.'], [26, 'He has put it wide of the post.'],
+    [36, 'The flag is up.'], [38, 'No goal.'], [39, 'Offside.'],
+    [39, 'VAR is checking.'], [40, 'The referee says it is not going to count.']
+  ]){
+    const seen=[];
+    const d=createProgrammeEventFusion({football:true,spokenLeadHighlights:()=>true,onEvent:e=>seen.push(e),onScoringHighlight:t=>seen.push(t)});
+    d.observe({...words('asr',18,'He squares the ball.',21),coarse});
+    d.observe({...words('asr',30,'First blood for Town!',33),coarse});
+    if(at>=36)d.advance(35_000);
+    d.observe({...words('asr',at,text,at+2),coarse});
+    d.advance(45_000);d.advance(62_000);
+    assert.deepEqual(seen,[],text);assert.equal(d.scorePlayAt(37_000,41_000),undefined,text);
+  }
+});
+
+test('a timely correction also rules out a clip supported only by crowd noise',()=>{
+  const seen=[];
+  const d=createProgrammeEventFusion({football:true,spokenLeadHighlights:()=>true,onEvent:e=>seen.push(e),onScoringHighlight:t=>seen.push(t)});
+  d.observe(crowd(28,33));d.observe(words('asr',30,'They have got a goal back!',33));
+  d.advance(40_000);d.observe(words('asr',40,'The flag has gone up.',42));
+  d.advance(45_000);d.advance(55_000);
+  assert.deepEqual(seen,[]);
+});
