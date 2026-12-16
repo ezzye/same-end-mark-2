@@ -243,13 +243,13 @@ test('a conflicting adjacent clock preserves only a uniquely grounded legacy sco
   assert.deepEqual(ribbons, [{ home: 'ESP', homeGoals: 0, away: 'ENG', awayGoals: 0 }]);
 });
 
-function producer({ enabled = true, onCue, onScreenScore, relaxedPolling, ribbonWatch, recentPlayBreak } = {}) {
+function producer({ enabled = true, onCue, onScreenScore, relaxedPolling, ribbonWatch, recentPlayBreak, onRibbons, onProgrammeFrame } = {}) {
   const cues = [], observations = [];
   let monoMs = -10_000, frame, timer, nextDelay, capture = {}, gate = enabled;
   const reader = createScreenReading({
     captureIdentity: () => capture,
     relaxedPolling,
-    ribbonWatch, recentPlayBreak,
+    ribbonWatch, recentPlayBreak, onRibbons, onProgrammeFrame,
     scoreCueEnabled: () => gate,
     onScreenScore,
     onScoreChange: (old, first, confirmed, score, observation) => { cues.push([old, first, confirmed, score]); observations.push(observation); return onCue?.(); },
@@ -257,9 +257,14 @@ function producer({ enabled = true, onCue, onScreenScore, relaxedPolling, ribbon
     changed() {},
     setTimer: (fn,ms) => { timer = fn; nextDelay=ms; return fn; },
     clearTimer: () => { timer = undefined; },
-    grab: async () => {
+    grab: async (_hint, frameCaptured) => {
       monoMs += frame.grabMs ?? 0;
       if (frame.captureMissing) return;
+      if (frame.prepareMs !== undefined) {
+        frameCaptured();
+        monoMs += frame.prepareMs;
+        frame.whilePreparing?.();
+      }
       return {
         top: { text: frame.top, recognise: frame.recognise, ocrMs: frame.ocrMs },
         bottom: { text: frame.bottom ?? '' },
@@ -326,6 +331,52 @@ test('the producer brackets bounded acquisition and clears the streak if a grab 
   await h.sample('HAL 1-1 MAR 12:50', { grabMs: 400 });
   assert.deepEqual(h.cues, [[10_000, 20_500, 31_000, scoreChange(0, 0, 1, 0)]]);
   assert.equal(h.reader.state().reading.clock, '12:50');
+  h.reader.enable(false);
+});
+
+test('a fast frame prepared in a hidden tab retains its original score timing and full processing cost', async () => {
+  const votes = [], frames = [];
+  const h = producer({
+    onRibbons: at => votes.push(at), onProgrammeFrame: at => frames.push(at),
+    ribbonWatch: () => true,
+  });
+  for (const line of ['HAL 0-0 MAR 12:00', 'HAL 0-0 MAR 12:10', 'HAL 1-0 MAR 12:20', 'HAL 1-0 MAR 12:30']) {
+    await h.sample(line, { grabMs: 8, prepareMs: 3_092, ocrMs: 1_400 });
+  }
+  assert.deepEqual(votes, [0, 10_000, 20_000, 30_000]);
+  assert.deepEqual(frames, votes);
+  assert.deepEqual(h.cues, [[10_000, 20_008, 30_008, scoreChange(0, 0, 1, 0)]]);
+  assert.equal(h.reader.state().metrics.lastGrabMs, 3_100);
+  assert.equal(h.delay(), 5_500, 'preparation and OCR still count against the polling budget');
+  h.reader.enable(false);
+});
+
+test('acquisition, age, a replaced source and a reset separately fence delayed picture processing', async () => {
+  for (const scenario of [
+    { grabMs: 1_001, prepareMs: 200 },
+    { grabMs: 8, prepareMs: 5_108, ocrMs: 10_000 },
+    { grabMs: 8, prepareMs: 3_091, change: h => h.replaceTrack() },
+    { grabMs: 8, prepareMs: 3_091, change: h => h.reader.resetScoreCue() },
+    { grabMs: 8, prepareMs: 3_091, change: h => h.reader.enable(false) },
+    { grabMs: 3_100 }, // A source with no explicit acquisition mark stays conservative.
+  ]) {
+    const observed = [];
+    const h = producer({ onRibbons: at => observed.push(at), onProgrammeFrame: at => observed.push(at) });
+    await h.sample('HAL 0-0 MAR 12:00', { ...scenario, whilePreparing: () => scenario.change?.(h) });
+    assert.deepEqual(observed, []);
+    h.reader.enable(false);
+  }
+});
+
+test('a delayed vote can select footage without reviving a stale match-clock observation', async () => {
+  const votes = [];
+  const h = producer({ onRibbons: at => votes.push(at) });
+  await h.sample('HAL 0-0 MAR 12:00');
+  await h.sample('HAL 0-0 MAR 12:10');
+  await h.sample('HAL 1-0 MAR 12:20');
+  await h.sample('HAL 1-0 MAR 12:30', { grabMs: 7, prepareMs: 5_101, ocrMs: 1_912 });
+  assert.deepEqual(votes, [0, 10_000, 20_000, 30_000]);
+  assert.deepEqual(h.cues, []);
   h.reader.enable(false);
 });
 

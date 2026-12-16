@@ -463,6 +463,46 @@ function cleanRibbon(pixels: ImageData) {
   }
 }
 
+// In a hidden tab each toBlob callback can take another second. Encode
+// only a small cleaned field synchronously. Full bands remain asynchronous.
+function panelPng(canvas: HTMLCanvasElement): Promise<Blob | null> {
+  if (document.hidden && canvas.width * canvas.height <= 120_000) {
+    try {
+      const png = canvas.toDataURL('image/png');
+      const prefix = 'data:image/png;base64,';
+      if (png.startsWith(prefix) && png.length > prefix.length) {
+        const bytes = atob(png.slice(prefix.length));
+        const data = new Uint8Array(bytes.length);
+        for (let i = 0; i < bytes.length; i++) data[i] = bytes.charCodeAt(i);
+        return Promise.resolve(new Blob([data], { type: 'image/png' }));
+      }
+    } catch { /* Use the ordinary asynchronous encoder below. */ }
+  }
+  return new Promise((ready) => canvas.toBlob(ready, 'image/png'));
+}
+
+// With a small board the background can swallow the initial of a
+// three-letter team. Only repair an exact two-letter suffix in a firm,
+// complete cleaned read, after the original passes the usual checks.
+// This affects fixture matching for footage only, never the score report.
+function watchLabels(
+  colour: NonNullable<ReturnType<typeof parseSpacedScoreStrip>>,
+  cleaned: ReturnType<typeof parseSpacedScoreStrip>,
+) {
+  if (!cleaned) return;
+  const a = colour.score, b = cleaned.score;
+  if (a.homeGoals !== b.homeGoals || a.awayGoals !== b.awayGoals) return;
+  const initial = (short: string, full: string) =>
+    short.length === 2 && full.length === 3 && full.endsWith(short);
+  const agrees = (short: string, full: string) =>
+    short === full || (short.length === 2 && full.length === 3 &&
+      short[0] === full[0] && short[1] === full[2]);
+  if (initial(a.home, b.home) && agrees(a.away, b.away))
+    return { ...a, home: b.home };
+  if (initial(a.away, b.away) && agrees(a.home, b.home))
+    return { ...a, away: b.away };
+}
+
 export async function readScoreStrip(blob: Blob, engine: StripReader) {
   const bitmap = await createImageBitmap(blob);
   try {
@@ -480,9 +520,7 @@ export async function readScoreStrip(blob: Blob, engine: StripReader) {
     const pixels = ctx.getImageData(12, 10, w, h);
     cleanRibbon(pixels);
     ctx.putImageData(pixels, 12, 10);
-    const cleaned = await new Promise<Blob | null>((ready) =>
-      canvas.toBlob(ready, 'image/png'),
-    );
+    const cleaned = await panelPng(canvas);
     if (!cleaned) return;
     const { text, confidence } = await engine.recognise(cleaned, {
       tessedit_pageseg_mode: '7',
@@ -507,16 +545,16 @@ export async function readScoreStrip(blob: Blob, engine: StripReader) {
             second.score.awayGoals !== cleaned.score.awayGoals))
       )
         return;
-      return punctuated ? second : { ...second, spaced: true as const };
+      const watch = !punctuated && confidence >= 60 && confidence > other.confidence
+        ? watchLabels(second, cleaned) : undefined;
+      return punctuated ? second : { ...second, spaced: true as const, watch };
     }
     if (confidence < 50) return;
     if (confidence >= 62) return first;
     // Binarisation sometimes joins a digit to a letter. Require a second
     // complete, higher-confidence reading from the original colour pixels.
     ctx.drawImage(bitmap, 12, 10);
-    const original = await new Promise<Blob | null>((ready) =>
-      canvas.toBlob(ready, 'image/png'),
-    );
+    const original = await panelPng(canvas);
     if (!original) return;
     const other = await engine.recognise(original, {
       tessedit_pageseg_mode: '7',

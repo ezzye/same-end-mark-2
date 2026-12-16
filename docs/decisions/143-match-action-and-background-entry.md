@@ -26,3 +26,13 @@ Keep the signed card in the room’s object stream. Protect host goal suggestion
 A running owner page continues to check for signed follower requests while hidden, and checks on visibility and connectivity changes. It still decrypts and verifies each request and checks the current local follower and block records. Other visitors still need approval. The joining browser must be visible to enter automatically. The directory cannot establish that the host is awake, executing, reachable or sharing a working picture. The waiting message gives a recovery step. This change does not wake a suspended Mac or give a server permission to let anyone in.
 
 The implementation changes the frontend only. See the [separate evidence for discovery, video and joining](../verification/match-action-and-follower-entry-20261216.md).
+
+## When the sharer is watching another tab
+
+Measure when the browser actually fixes the pixels. A hidden tab can wait seconds for successive picture encodings after acquisition. Prepare the bounded crops from the same frame together. Keep their reading order, record all elapsed work for pacing and reject a grab longer than one second or a score-watch result older than 15 seconds. The existing capture identity and opt-out checks still apply.
+
+When the usual reads fail, try one complete small panel at a second scale, first smoothed and then with the individual pixels preserved. Stop at the first usable reading. All attempts on one frame still count as one observation. Where the colour read loses an initial, a stronger cleaned reading may supply it for matching a fixture only after the two totals agree. Neither path changes the primary score report. The watch still requires three agreeing frames out of five at both scores.
+
+A broadcast can cut from the goal to a close-up and then to another reaction. Centre on a group of breaks within 24 seconds, keeping the existing limits on age, competing play and previous goals. One brief transition can only extend an established group. A wide view that starts inside a gap in the score readings may be a replay. Look back before the unchanged score in that case, with a hard stop for sustained play. This timing estimate never selects a new goal by itself.
+
+When a saved movie replaces the live card, the Match clips shortcut focuses the visible row for that same signed post. It cannot transfer focus to a neighbouring post. Choosing a shortcut leaves playback to the viewer.

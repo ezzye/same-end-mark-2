@@ -1,5 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {readFile} from 'node:fs/promises';import {build} from 'esbuild';
-const b=await build({entryPoints:['src/screen-reading.ts'],bundle:true,format:'esm',platform:'node',write:false});const {parseScreenReading,screenReadingText,screenReadingPost,currentScreenGraphic,appendScreenReadingDraft,createScreenReading,screenReadingScale,readScreenReadingFrame}=await import('data:text/javascript;base64,'+Buffer.from(b.outputFiles[0].contents).toString('base64'));
+const b=await build({entryPoints:['src/screen-reading.ts'],bundle:true,format:'esm',platform:'node',write:false});const {parseScreenReading,screenReadingText,screenReadingPost,currentScreenGraphic,appendScreenReadingDraft,createScreenReading,screenReadingScale,readScreenReadingFrame,cropScreenReadingFrame}=await import('data:text/javascript;base64,'+Buffer.from(b.outputFiles[0].contents).toString('base64'));
 const tick=async()=>{for(let i=0;i<20;i++)await Promise.resolve()};
 
 test('a scoreboard and a clock are read narrowly; other text is not a reading',()=>{
@@ -257,4 +257,146 @@ test('disabling the football score watch skips side OCR while retaining normal s
  }};
  await readScreenReadingFrame({top, bottom, sideStrips: [side], watchRibbons: false}, engine);
  assert.deepEqual(calls, [top, bottom]);
+});
+
+test('one frame starts both bands and both score crops before waiting, with stable order on reversed completion', async t => {
+ const prior = Object.getOwnPropertyDescriptor(globalThis, 'document');
+ t.after(() => {
+  if (prior) Object.defineProperty(globalThis, 'document', prior);
+  else delete globalThis.document;
+ });
+ const callbacks = [];
+ let onePanel = false;
+ globalThis.document = { createElement(tag) {
+  assert.equal(tag, 'canvas');
+  let sample;
+  return {
+   getContext() { return {
+    drawImage(_frame, _x, y, _w, _h, _dx, _dy, dw) {
+     sample = (y < 250 ? 'upper' : 'lower') + (dw === 1620 ? ' band' : ' field');
+    },
+    getImageData(_x, _y, width, height) {
+     const data = new Uint8ClampedArray(width*height*4);
+     if (onePanel && sample.startsWith('upper')) return {data,width,height};
+     for (let y = 0; y < 22; y++) for (let x = 0; x < 125; x++) {
+      const ink = y > 4 && y < 17 && x % 9 < 3 && x > 8 && x < 116;
+      const index = ((30+y)*width + 25+x)*4;
+      data.fill(ink ? 32 : 238, index, index+3);
+      data[index+3] = 255;
+     }
+     return {data, width, height};
+    },
+   }; },
+   toBlob(done, type) {
+    const snapshot = sample;
+    callbacks.push(() => done(new Blob([snapshot], {type})));
+   },
+  };
+ }};
+ const task = cropScreenReadingFrame({width:540, height:500}, undefined, false);
+ assert.equal(callbacks.length, 4);
+ callbacks.reverse().forEach(finish => finish());
+ const crops = await task;
+ assert.equal(await crops.top.text(), 'upper band');
+ assert.equal(await crops.bottom.text(), 'lower band');
+ assert.deepEqual(crops.strips.map(s => s.region.edge), ['top', 'bottom']);
+ assert.deepEqual(await Promise.all(crops.strips.map(s => s.blob.text())), ['upper field', 'lower field']);
+ assert.deepEqual(crops.sideStrips, []);
+ // Retry only one small complete panel in watch mode.
+ const retry = async (width, watch) => {
+  callbacks.length = 0;
+  const ready = cropScreenReadingFrame({width, height:500}, undefined, watch);
+  callbacks.reverse().forEach(finish => finish());
+  return (await ready).smallRibbons;
+ };
+ assert.deepEqual(await retry(540,true), [], 'two panels');
+ onePanel = true;
+ assert.deepEqual(await retry(540,false), [], 'watch off');
+ assert.deepEqual(await retry(1024,true), [], 'wide frame');
+ assert.deepEqual(await Promise.all((await retry(540,true)).map(b=>b.text())), ['lower field','lower field']);
+});
+
+test('a second scale can supply a missing clip vote, never replace a score or change the primary decision', async t => {
+ const replace = (name, value) => {
+  const saved = Object.getOwnPropertyDescriptor(globalThis, name);
+  t.after(() => saved ? Object.defineProperty(globalThis,name,saved) : delete globalThis[name]);
+  Object.defineProperty(globalThis,name,{value,configurable:true});
+ };
+ replace('createImageBitmap', async blob => ({width:96, height:30, blob, close(){}}));
+ replace('document', {createElement(){
+  let panel;
+  return {getContext:()=>({
+   fillRect(){},drawImage(bitmap){panel=bitmap.blob},putImageData(){},
+   getImageData(_x,_y,width,height){return {width,height,data:new Uint8ClampedArray(width*height*4)}},
+  }),toBlob:done=>done(panel)};
+ }});
+ const top=new Blob(),bottom=new Blob(),smallRibbon=new Blob(),other=new Blob();
+ const calls=[];
+ const engine={recognise:async blob=>{
+  calls.push(blob);
+  return {text:blob===smallRibbon?'QXZ 1-0 NVR':blob===other?'QXZ 0-0 NVR':'',confidence:90};
+ }};
+ const frame={top,bottom,smallRibbons:[smallRibbon,other],watchRibbons:true};
+ const primary=await readScreenReadingFrame({top,bottom},engine);
+ const {ribbons,...decision}=await readScreenReadingFrame(frame,engine);
+ assert.deepEqual(decision,primary);
+ assert(!calls.includes(other),'stop at the first successful read');
+ const lastTry=await readScreenReadingFrame({...frame,smallRibbons:[new Blob(),other]},engine);
+ assert.deepEqual(lastTry.ribbons,[{home:'QXZ',away:'NVR',homeGoals:0,awayGoals:0}]);
+ assert.deepEqual(ribbons,[{home:'QXZ',away:'NVR',homeGoals:1,awayGoals:0}]);
+ calls.length=0;
+ const existing=await readScreenReadingFrame({...frame,sideStrips:[other]},engine);
+ assert.deepEqual(existing.ribbons,[{home:'QXZ',away:'NVR',homeGoals:0,awayGoals:0}]);
+ assert.equal(calls.includes(smallRibbon),false);
+ assert.equal((await readScreenReadingFrame({...frame,watchRibbons:false},engine)).ribbons,undefined);
+ assert.equal(calls.includes(smallRibbon),false);
+});
+
+test('a strong panel can restore one missing initial for a clip only, with both totals corroborated', async t => {
+ const d=Object.getOwnPropertyDescriptor(globalThis,'document');
+ const b=Object.getOwnPropertyDescriptor(globalThis,'createImageBitmap');
+ t.after(()=>{
+  if(d)Object.defineProperty(globalThis,'document',d);else delete globalThis.document;
+  if(b)Object.defineProperty(globalThis,'createImageBitmap',b);else delete globalThis.createImageBitmap;
+ });
+ let size=[128,24], sync=0, asyncWrites=0, fail=false;
+ globalThis.createImageBitmap=async()=>({width:size[0],height:size[1],close(){}});
+ globalThis.document={hidden:true,createElement:()=>({
+  getContext:()=>({
+   fillRect(){},drawImage(){},putImageData(){},
+   getImageData:(_x,_y,width,height)=>({width,height,data:new Uint8ClampedArray(width*height*4)}),
+  }),
+  toDataURL(){sync++;if(fail)throw Error('unavailable');return 'data:image/png;base64,'+btoa('panel')},
+  toBlob(complete){asyncWrites++;complete(new Blob(['panel']))},
+ })};
+ const frame={top:new Blob(),bottom:new Blob(),strips:[{
+   region:{edge:'bottom',frameWidth:800,frameHeight:418,box:{x:40,y:50,width:88,height:20}},
+   blob:new Blob(['original']),clocks:[{side:'after',blob:new Blob(['clock'])}],
+ }]};
+ async function read(cleaned,colour,confidence=78){
+  return readScreenReadingFrame(frame,{recognise:async blob=>{
+   switch(await blob.text()){
+    case 'panel':return {text:cleaned,confidence};
+    case 'original':return {text:colour,confidence:48};
+    case 'clock':return {text:'36:42',confidence:98};
+    default:return {text:'',confidence:90};
+   }
+  }});
+ }
+ const corrected=await read('QXZ 1 0 NVR','XZ 1 0 NR');
+ assert.deepEqual(corrected.ribbons,[{home:'QXZ',away:'NR',homeGoals:1,awayGoals:0}]);
+ assert.equal(corrected.reading.score.home,'XZ','the ordinary reading keeps the original labels');
+ assert.deepEqual([sync,asyncWrites],[1,0]);
+ assert.equal((await read('QXZ 1 0 NVR','QXZ 1 0 VR')).ribbons[0].away,'NVR');
+ assert.equal((await read('QXZ 1 0 NVR','XZ 1 0 NR',59)).ribbons[0].home,'XZ');
+ assert.equal((await read('QXZ 1 0 NVR','XZ 1 0 AAA')).ribbons[0].home,'XZ');
+ assert.equal((await read('QXZ 1 0 NVR','XZ 2 0 NR')).ribbons,undefined);
+ assert.equal((await read('QXZ 1 0 NVR','1 0')).ribbons,undefined);
+ const before=sync;
+ document.hidden=false;await read('QXZ 1 0 NVR','XZ 1 0 NR');
+ document.hidden=true;size=[800,200];await read('QXZ 1 0 NVR','XZ 1 0 NR');
+ assert.deepEqual([sync,asyncWrites],[before,2]);
+ fail=true;size=[128,24];
+ assert.equal((await read('QXZ 1 0 NVR','XZ 1 0 NR')).ribbons[0].home,'QXZ');
+ assert.deepEqual([sync,asyncWrites],[before+1,3]);
 });

@@ -348,8 +348,15 @@ export function createGridView(o:Options){
   titles(next:Map<number,string>){for(const [index,text] of next)titles.set(index,text);},
   reveal(id:string){reveal(byId.get(id));},
   revealElement(row:HTMLElement){
-    const card=row.closest?.<HTMLElement>('#room-timeline > li');
-   if(card)reveal(rowPlaces.get(card));
+   const card=row.closest?.<HTMLElement>('#room-timeline > li');
+   if(!card)return;
+   const place=rowPlaces.get(card);
+   reveal(place);
+   // A signed post can have both a live row and its saved replacement.
+   // A shortcut must focus the one actually on the page, even during a swap.
+   if(real(card)&&!card.inert)return card;
+   if(!place?.id)return;
+   return [...place.rows].find(el=>el.dataset.savedPost===place.id&&real(el)&&!el.inert);
   },
   /** Turns to the latest page. */
   latest(){turn(available().at(-1),true);},

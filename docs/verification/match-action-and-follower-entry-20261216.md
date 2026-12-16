@@ -51,3 +51,44 @@ The reviews are separate from release qualification. Times below are UTC on 16 D
 * **Listen.** The implementer listened separately to seconds 3–18 of the delayed-board clip and 14–26 of the single-camera clip. The corner and goal call were audible over the crowd and the quieter match contained the shot call and cheers. The independent Editor did not listen. No continuous sound quality, real-device playback, independent score acceptance or owner enjoyment assessment is claimed.
 
 A full match can still have no usable evidence, a missed decision, an unrecognised language, late or wrong recognition, a full local store or no remaining peer copy. No test infers a new score from a single acoustic peak. No historical footage is reconstructed from text. Mac status and public deployment require separate readback against the corresponding Git commits.
+
+## Follow-up on hidden shared tabs and saved replacements
+
+A real tab revealed a failure after the first release. A follower could join and play, yet the hidden sharer could produce no clip. In the local instrumented test, taking an immutable picture lasted 1–8 ms. Preparing its crops took 3,084–5,108 ms. We were discarding that work as if the shutter had taken more than a second. The new tests separate acquisition, processing cost, age, opt-out and source identity. They also reject a second vote from rescaling a single frame.
+
+The base is `a5960ddadc43813beb688ee891e2e31c85f5e9e5` (PR #589). Its public app matched `bf995dc1116c7d735e5d043a8bdd764d4b2a5c6ba7507f71cff1692b3bb15389`. The reviewed build on that base is `fa1aaa215c9c86c50ec04443e4f63cc1a94488f992cd037b68376db4378f08e3`. All times below are UTC on 16 December 2026. Trials used Chrome for Testing 156.0.8078.4, separate temporary browser profiles on one Mac, a private local coordinator and a covered owner tab with ordinary background timers. The sharer captured a real tab with programme sound. The viewer had a 390 × 820 viewport. No hosted transcription or external Editor was available.
+
+### Timing and small pictures
+
+* In development an 800 × 418 trial saved a later camera angle. The original passage failed the frame comparison, even though the video played. Other intermediate trials made late cuts or no cut. On 61 selected small panels the original crop yielded 30 paired scores. Trying a lower magnification and then preserving individual pixels brought the total to 56. No incorrect totals were observed in that sample. Letters could still be wrong. These images were used to develop the change.
+* For the eight reference goals, vary the time to the score change (3, 9, 18, 25 or 32 seconds), the preceding read (1, 4, 8 or 15 seconds before), the next read (0, 2, 5, 8, 10, 15 or 20 seconds after) and the wait for confirmation (7, 14 or 23 seconds). Use one pitch sample per second and an assumed 38-second interval. Count an interval only if it contains the marked action with at least three seconds on each side.
+* Grouping nearby camera changes retained all 2,403 earlier passes and covered 2,729 of 3,360 cases. At a 25-second delay, coverage increased from 372 to 494 of 672. At 32 seconds it went from 135 to 255. These correlated simulations exercise timing only. They give neither a new-game success rate nor proof of exports.
+* The three fixed match comparisons above reproduced on the reviewed bundle. Type checks and 83 focused tests passed. The browser read seven positive and rejected twelve negative panels. The grid browser test passed including the saved replacement, stale-row and cross-post focus cases.
+
+### Actual video with a late scoreboard
+
+Use the same 162-second delayed-board source above. Turn speech recognition off for these trials. Require the exact signed clip when following the shortcut and leave playback paused until the viewer chooses it. Compare the decoded file against the marked source passage and independently compare samples decoded by the guest against the host file.
+
+| Local trial and start | Follower entry | Live frames and drops at about 160 s | First card | Action in exported file | Guest playback |
+| --- | ---: | ---: | ---: | --- | --- |
+| hidden-video-original589, 12:58, 1280 × 670 | 9.048 s | 3,156 / 0 | None | No movie | Unavailable |
+| hidden-video-v7-small, 13:00, 800 × 418 | 9.107 s | 3,178 / 0 | 145.11 s | 19.56 of 38.02 s, mean 0.994 | 37.23 s, 935 frames, 0 drops |
+| hidden-video-v7-hd, 13:01, 1280 × 670 | 9.123 s | 3,176 / 0 | 141.72 s | 7.64 of 38.06 s, mean 0.997 | 37.28 s, 936 frames, 6 drops |
+
+Both new trials matched 18 of 18 sampled guest frames. The shortcut reached a saved replacement for the same post. Both private rooms in each trial were closed. This is a functional comparison on this Mac. Timings vary and neither cross-network admission nor consistent performance follows from it.
+
+### Additional recordings on the same app
+
+* In `hidden-video-v7-both` (13:04, both enabled) the viewer received a single “Possible goal” clip. The original header at 102 s was 11.76 s into 38.05 s, with a mean frame correlation of 0.997. The card appeared at 144.44 s. The guest played 37.30 s, with 936 frames and five drops. This trial cannot identify which signal contributed most.
+* In `hidden-video-v7-save` (13:04, score reading off, fixture digest prefix `a3173255da8f`) the passing move and block at 80.2 s were in a “Chance or save” post by 101.36 s. The block was at 17.96 s in 38.05 s, mean 0.991. The guest reached 37.33 s with 937 frames and zero drops. All 18 sampled guest frames matched in each of these two tests.
+* In `hidden-video-v7-fox` (13:06, single-camera match, score reading off) the viewer received a “Possible goal” at 102.80 s. The shot was at 16.68 s in 32.06 s. The initial comparison failed at 0.753. The 16:9 programme was scaled into a 1280 × 670 shared tab and then into a 640 × 360 recording. Applying that known fit to the reference frames gave 0.997, with the same thresholds. All 15 sampled guest frames matched the export. Playback reached 31.32 s with 786 frames and zero drops.
+* The implementer checked the three action sequences and listened to seconds 7–17, 13–23 and 13–23 respectively. The corner and reaction, the call of a big save and the quieter shot and goal call were audible. These are short samples. Sampled sound landmarks and video matches do not establish continuous synchronisation.
+
+### Independent follow-up review at 13:05 UTC
+
+The design critic and the separate adversarial Editor used `shortcut.png`, `guest.png` and the two `clip-001-goal.jpg` sequences in the v7 folders above. Browser assertions are in each local `evidence.json`. Review covered the delivered clips only.
+
+* **Design.** The repaired shortcut brought the visible saved card and its picture into view. In both samples, choosing it left playback to the viewer. The pinned picture controls were separate. Fixed chat and navigation take space below. No visual blocker was identified. Screen-reader announcement and physical touch remain untested.
+* **Read.** The Editor found “Possible goal” suitably cautious. “Shared” indicates arrival rather than the match minute. These were separate trials of the same goal. Different posting times must not be interpreted as distinct goals. “Partial context” is vague. No score, scorer or match-minute accuracy was inferred.
+* **Watch.** The sampled attack, goalmouth incident and celebration in both cuts give useful context consistent with the heading. Neither the shortcut poster nor the sample alone establishes a goal. The Editor did not watch a continuous playback.
+* **Listen.** The implementer listened to seconds 15–25 in the small export and 3–14 in the larger one. The corner, call and cheering were audible in both. The Editor could not hear sound in their interface. Independent listening, continuous sound quality, transcript accuracy and overall audience enjoyment remain unreviewed.
