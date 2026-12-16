@@ -11,7 +11,7 @@ import {EDITOR_GLOSSARIES,EDITOR_PROFILES,glossaryMatches,glossaryQuote,isGlossa
 import {containsNumericalScore} from '../numerical-score-policy.mjs';
 const {build}=createRequire(process.cwd()+'/package.json')('esbuild');
 const client=await build({stdin:{contents:"export * from './src/transcript-room.ts';export * from './src/authority.ts';export * from './src/commentary-contract.ts';export * from './src/commentary-room.ts';export * from './src/commentary-controller.ts';export * from './src/commentary-gather.ts';export * from './src/editor-ad-policy.ts';export * from './src/editor-uncertain-score.ts';export * from './src/editor-context.ts';export * from './src/story-so-far.ts'",resolveDir:process.cwd()},bundle:true,platform:'node',format:'esm',write:false});
-const {protectUncertainScore,createTranscriptRoom,createSourceIdentity,createCommentaryRoom,createCommentaryController,isUrgentCommentary,hostEditorGather,isSharerEditorAdvertising,editorStory,editorBrief,composeEditorContext,storySoFar,validateCommentaryEntry}=await import('data:text/javascript;base64,'+Buffer.from(client.outputFiles[0].contents).toString('base64'));
+const {unsupportedJointScorer,protectUncertainScore,createTranscriptRoom,createSourceIdentity,createCommentaryRoom,createCommentaryController,isUrgentCommentary,hostEditorGather,isSharerEditorAdvertising,editorStory,editorBrief,composeEditorContext,storySoFar,validateCommentaryEntry}=await import('data:text/javascript;base64,'+Buffer.from(client.outputFiles[0].contents).toString('base64'));
 const server=await build({entryPoints:['infra/commentary-handler.mjs'],bundle:true,platform:'node',format:'esm',write:false});
 const {makeCommentaryHandler}=await import('data:text/javascript;base64,'+Buffer.from(server.outputFiles[0].contents).toString('base64'));
 
@@ -797,4 +797,49 @@ test('own words: a drama host no longer asks for verbatim dialogue posts (ADR-11
  try{await own.say([scene,2000,6000]);await own.until(()=>own.bodies.length>=1);assert.equal(own.bodies[0].context.dialogue,undefined)}finally{own.close()}
  const old=await desk(body=>({kind:'update',headline:'',significance:1,text:'',model:'deepseek-flash',evidence:[]}),'drama');
  try{await old.say([scene,2000,6000]);await old.until(()=>old.bodies.length>=1);assert.equal(old.bodies[0].context.dialogue,2)}finally{old.close()}
+});
+
+const jointCall='Goal! The away side has scored. A big goal for Ada and Liv. The ball came in from the left.';
+const guessedFinish={kind:'key-moment',significance:3,headline:'Visitors get a goal back',
+ text:'The visitors have a goal back, with Liv Ward getting on the end of a cross. It is her first goal in weeks.'};
+const anonymousFinish={kind:'key-moment',significance:3,headline:'Visitors score from a cross',
+ text:'The visitors have scored from a cross. The delivery came from the left wing.'};
+
+test('two names after a goal do not establish who scored, even for a top priority story',async()=>{
+ const d=await desk((body,n)=>result(body,n===1?guessedFinish:anonymousFinish),'football',{momentsOnly:()=>true,liveText:true,ownWords:true});
+ try{
+  await d.say([jointCall,1000,7500]);
+  await d.until(()=>d.f.host.list().length===1);
+  const [sent]=d.f.host.list();
+  assert.equal(sent.text,anonymousFinish.text);
+  assert.equal(sent.headline,anonymousFinish.headline);
+  assert.equal(d.bodies.length,2);
+  assert.match(d.bodies[1].context.revise.join(' '),/scorer/i);
+  assert.equal(sent.evidence[0].quote,jointCall);
+ }finally{d.close()}
+});
+
+test('a guessed scorer cannot survive the rewrite in a headline, the next goal can still be reported',async()=>{
+ const d=await desk((body,n)=>result(body,n===1?guessedFinish:n===2?{...anonymousFinish,headline:'Ward scores for the visitors'}:{...guessedFinish,headline:'Ward scores after the break',text:'Liv Ward finishes from a cross. The pass comes from the left wing.'}),'football',{momentsOnly:()=>true,liveText:true,ownWords:true});
+ try{
+  await d.say([jointCall,1000,7500]);
+  await d.until(()=>d.f.host.list().length||d.statuses.some(s=>s.includes('not written up')));
+  assert.equal(d.f.host.list().length,0);
+  assert.equal(d.bodies.length,2);
+  await d.say(['Goal! Liv Ward has scored. A big goal for Ada and Liv. A ball in from the left.',110000,116000]);
+  await d.until(()=>d.f.host.list().length===1);
+  assert.equal(d.f.host.list()[0].headline,'Ward scores after the break');
+ }finally{d.close()}
+});
+
+test('a shortened quote cannot hide an ambiguous pair or turn an old call into evidence',()=>{
+ const input=(text,quote,full=jointCall)=>unsupportedJointScorer({headline:'A goal',text,
+  evidence:[{id:'one',revision:0,quote}]},[{id:'one',revision:0,text:full}]);
+ assert.ok(input('Liv Ward has scored.','Goal!'));
+ for(const s of ['Liv Ward scored?','If Liv Ward scored, it would be level.','Liv Ward scored last week.','Liv Ward scored but was offside.']){
+  assert.ok(input('Liv Ward has scored.',s,jointCall+' '+s),s);
+ }
+ assert.ok(!input('The visitors have pulled a goal back.','Goal!'));
+ assert.ok(!input('Liv Ward has scored.','Liv Ward scores!',jointCall+' Liv Ward scores!'));
+ assert.ok(!input('Liv Ward has scored.','A goal for Halden and the crowd cheers.','A goal for Halden and the crowd cheers.'));
 });

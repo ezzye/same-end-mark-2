@@ -194,7 +194,7 @@ import {createProgrammeMediaControls, formatClipPosition, type ClipIdentity} fro
 import {createClipCardStage} from './clip-card-stage';
 import {createMediaAnchoring,automaticFollowingEligible} from './media-anchoring';
 import {createClipReplayRoom} from './clip-replay-room';
-import {clipPresentation,goalClipCandidate,matchClipLabel,sharedClipTime} from './clip-presentation';
+import {clipPresentation,goalClipCandidate,pictureOnlyGoal,matchClipLabel,sharedClipTime} from './clip-presentation';
 import {createProgrammeStillCapture,RICHER_STILL_PACING,momentStillPacing} from './programme-still-capture';
 import {programmeStillScoreAt,programmeStillTeamsAt,reportingPhotoCaption} from './programme-still-caption';
 import {createProgrammeStillRoom} from './programme-still-room';
@@ -1396,6 +1396,9 @@ function writeStreamControls(){
  const videoResume=$<HTMLButtonElement>('watch-resume'),canResumeVideo=p.intent!=='paused'&&(viewer.canResume||(p.selection?.kind==='video'&&!p.selection.finished&&p.visual.blocked));if(videoResume){videoResume.hidden=!canResumeVideo;videoResume.disabled=!canResumeVideo;}
  for(const [id,kind] of [['watch-pause-current','video'],['audio-pause-current','audio']] as const){const nearby=$<HTMLButtonElement>(id);if(nearby){nearby.hidden=needsPlay||(kind==='video'?(!p.visual.playing&&!p.visual.pending):(p.owner!==kind&&p.pending!==kind));nearby.disabled=nearby.hidden}}
  const button=$<HTMLButtonElement>('stream-sound');
+ const selectedVideo=viewer.playbackSelection;
+ const videoCard=selectedVideo&&clipOwner(selectedVideo.clipId)?.card;
+ $<HTMLButtonElement>('video-sound').hidden=!!videoCard&&pictureOnlyGoal(videoCard.caption);
  const soundCopy=roomProfile===CHAT_ROOM_PROFILE?{label:programmeSoundEnabled()?'Mute post':'Unmute post',note:''}:soundControlCopy(p,programmeSoundEnabled());
  button.textContent=soundCopy.label;
  button.setAttribute('aria-pressed',String(programmeSoundEnabled()));
@@ -1670,12 +1673,13 @@ async function publishClip(caption:string,objects:MediaInput[],duration:number,s
   if(provenance?.commit(card))renderTimeline();
   const focus=captureClipFocus(context,card.durationMs);
   clipStillController.enqueue(card,focus);
-  if(speechSource&&speechSource===transcriptSource&&!speechSource.signal.aborted){
+  const hasClipSound=!context?.pictureOnly;
+  if(hasClipSound&&speechSource&&speechSource===transcriptSource&&!speechSource.signal.aborted){
    for(const id of pendingSpeechCaptions.keys())if(!clips.list().some(c=>c.clipId===id))pendingSpeechCaptions.delete(id);
    if(pendingSpeechCaptions.size<128)pendingSpeechCaptions.set(card.clipId,{source:speechSource,focus});
   }
-  if(cameraSafeSpeechSource(speechSource))clipCaptionController.enqueue(card,focus);
-  audioController.enqueue(card);
+  if(hasClipSound&&cameraSafeSpeechSource(speechSource))clipCaptionController.enqueue(card,focus);
+  if(hasClipSound)audioController.enqueue(card);
   syncHostRenditionPressure();renditionController.enqueue(card);
   // The signed clip owns its position even if another score is read while the position is signed.
   const positionCurrent=context?.positionCurrent?()=>storyOwnerCurrent(owner)&&context.positionCurrent!():current;

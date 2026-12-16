@@ -41,7 +41,7 @@ function sceneCaptionInfo(caption:string):AutomaticCaption|undefined {
  return {scene:title?feedCopy.titleCard(title):'',sceneClip:true,partial:!!partial,note};
 }
 
-type AutomaticCaption={partial:boolean;matchHint?:string;possible?:boolean;note?:string;score?:string;scene?:string;sceneClip?:boolean;readings?:string};
+type AutomaticCaption={partial:boolean;pictureOnly?:boolean;matchHint?:string;possible?:boolean;note?:string;score?:string;scene?:string;sceneClip?:boolean;readings?:string};
 function scoreCaptionInfo(caption:string):AutomaticCaption|undefined {
  const match=/^Score: ([A-Z]{2,4}) ([A-Z]{2,4}) (0|[1-9]\d?)-(0|[1-9]\d?)>(0|[1-9]\d?)-(0|[1-9]\d?)( · partial)?(?: · Source: ([^\r\n]{1,71}))?$/.exec(caption);
  if(!match)return;
@@ -85,7 +85,17 @@ function sourceNoteInfo(caption:string){
  if(!match || !Number.isFinite(Date.parse(match[1])) || new Date(match[1]).toISOString().slice(0,16)+'Z'!==match[1])return;
  return {note:match[5],partial:!!match[2],possible:!!match[3],matchHint:[...matchMarkers].find(([,marker])=>marker===match[3])?.[0],score:match[4]?feedCopy.scoreChanged:undefined};
 }
+// A separate, compact form preserves a full source note on an older
+// peer. Never turn a silent rescue into a spoken or numeric score claim.
+export function pictureGoalCaption(at:number,note:string){
+ const caption=new Date(at).toISOString().slice(0,16)+'Z · goal? · no sound'+(note?' · Source: '+note:'');
+ if(note.length>71||/[\r\n]/.test(note)||caption.length>120)throw Error('Invalid source note');
+ return caption;
+}
 function automaticCaptionInfo(caption:string):AutomaticCaption|undefined {
+ const rescue=/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}Z) · goal\? · no sound(?: · Source: ([^\r\n]{1,71}))?$/.exec(caption);
+ if(rescue&&Number.isFinite(Date.parse(rescue[1]))&&new Date(rescue[1]).toISOString().slice(0,16)+'Z'===rescue[1])
+  return {partial:true,pictureOnly:true,matchHint:'goal',note:rescue[2]};
  return scoreCaptionInfo(caption)||sceneCaptionInfo(caption)||recordedCaptionInfo(caption)||sourceNoteInfo(caption);
 }
 export function clipSourceNote(card:Pick<ClipCard,'caption'>){return automaticCaptionInfo(card.caption)?.note}
@@ -100,13 +110,14 @@ export function matchClipLabel(caption:string) {
  const info=automaticCaptionInfo(caption);
  if(info?.score)return 'Score change';
  switch(info?.matchHint){
-  case 'goal':return 'Possible goal';
+  case 'goal':return info.pictureOnly?'Possible goal · No sound':'Possible goal';
   case 'chance':return 'Chance or save';
   case 'penalty':return 'Possible penalty';
   case 'red card':return 'Possible red card';
   case 'final whistle':return 'Possible final whistle';
  }
 }
+export function pictureOnlyGoal(caption:string){return automaticCaptionInfo(caption)?.pictureOnly===true}
 export function goalClipCandidate(caption:string){
  const info=automaticCaptionInfo(caption);
  return !!info?.score||info?.matchHint==='goal';
@@ -121,7 +132,7 @@ export function suggestedShareCaption(caption:string):string {
 /** Only system-generated captions without a score or sharer note need programme words. */
 export function needsProgrammeWords(caption:string):boolean {
  const info=automaticCaptionInfo(caption);
- return !!info && !info.score && !info.sceneClip && !info.note;
+ return !!info && !info.pictureOnly && !info.score && !info.sceneClip && !info.note;
 }
 
 export function clipScoreReadings(caption:string){
@@ -151,6 +162,7 @@ export function clipMomentReference(card:ClipMoment,clock?:Intl.DateTimeFormat){
 /** Keep context loss visible even when a later AI description adds useful words. */
 export function clipContextNote(card:Pick<ClipCard,'caption'>){
  const info=automaticCaptionInfo(card.caption);
+ if(info?.pictureOnly)return 'This video has no sound. It may start late or end early.';
  if(!info?.partial)return '';
  return info.matchHint||info.score?'This clip may start late or end early.':'Partial context';
 }

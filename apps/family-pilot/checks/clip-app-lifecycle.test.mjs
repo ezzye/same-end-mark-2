@@ -825,3 +825,13 @@ test('a failed read from an already-open store is retried for the same viewing o
  f.room._storage=true;f.room.viewingStore=()=>({viewing:async()=>{if(++reads===1)throw Error('blocked');return {version:1,until,draft:'recovered',muted:false,selected:null,anchor:null,positions:[],replyDrafts:[]}},saveViewing:async()=>{}});
  f.api.authenticatePlayback(until);f.api.testBeginDurable(until);f.api.attachStorage();await tick();await tick();assert.equal(reads,1);f.elements('clip-storage-retry').onclick();await tick();await tick();assert.equal(reads,2);assert.equal(f.api.testDurableState().draft,'recovered');
 });
+
+test('a rescued goal picture gets a still but no speech work from the live programme',async()=>{
+ const f=await fixture(),signal=new AbortController().signal;
+ f.api.setCaptureSource('display',{track:f.track,startedAt:performance.now(),signal});
+ const card={clipId:'rescued',signature:'signed-picture',durationMs:10000};
+ f.room.publish=async()=>card;
+ await f.api.publishClip('Possible goal',[],10000,signal,()=>true,{pictureOnly:true,coverage:'partial',hint:'goal',sourceStartMs:1000,sourceEndMs:11000,cueMediaStartMs:4200,cueMediaEndMs:7900});
+ assert.equal(globalThis.__clip.stillJobs.at(-1)[0],card);
+ assert.equal(globalThis.__clip.captionJobs.length,0);
+});

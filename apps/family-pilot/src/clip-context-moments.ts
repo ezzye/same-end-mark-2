@@ -4,12 +4,12 @@ import {SCORE_HIGHLIGHT_LIFETIME_MS, type ScoreClipOutcome} from './score-highli
 import type {PendingClipCaption} from './clip-room';
 import {createClipMoments, type MomentTranscript} from './clip-moments';
 import {CONTEXT_PADDING_MS, planBaselineWindow, planContextWindow, type CaptureMediaClock} from './clip-window-plan';
-import {remuxClipWindow} from './clip-window-source';
+import {remuxClipWindow, refusedPacketTime, soundTimingRefused} from './clip-window-source';
 import {sourceWindowContains,type SourceInterval} from './clip-window-coverage';
 import {roundElapsed, type RoundClock} from './clip-clock';
 import {MOMENT_DRAFT_MS, ROUTINE_PACING, createClipPublicationBudget} from './clip-policy';
 import {momentSpeechHint,type SpeechHint,type SpokenLine} from './moment-speech-hint';
-import {matchNoteMarker, clipSceneCaption, clipScoreChangeCaption, SCORE_CHANGE_CAPTION, SCORE_CHANGE_NOTE_MARKER, validClipScoreTransition, type ClipScoreTransition} from './clip-presentation';
+import {pictureGoalCaption, matchNoteMarker, clipSceneCaption, clipScoreChangeCaption, SCORE_CHANGE_CAPTION, SCORE_CHANGE_NOTE_MARKER, validClipScoreTransition, type ClipScoreTransition} from './clip-presentation';
 import {ownCaptureTracks} from './capture-lifetime';
 import type {MediaInput, Publisher} from './contracts';
 import type {TranscriptEvent} from './transcript-event-selection';
@@ -21,7 +21,7 @@ import type {SceneObservation} from './drama-scene';
 type Base = Parameters<typeof createClipMoments>[0];
 type Hint = SpeechHint | 'excitement' | 'scoreboard' | 'detected goal' | 'score watch' | 'scene';
 export type CaptureRecording = {recordingId:string; sourceMonoMs:number; originEarliestMonoMs:number; originLatestMonoMs?:number};
-export type ClipLocalContext = {recordingId?:string; cueMediaStartMs:number; cueMediaEndMs:number; sourceStartMs:number; sourceEndMs:number; coverage:'complete'|'partial'; hint?:Hint; eventCurrent?:()=>boolean; event?:TranscriptEvent; captionCommitted?:()=>void; positionCurrent?:()=>boolean; scoreCaption?:()=>PendingClipCaption|undefined};
+export type ClipLocalContext = {pictureOnly?:true; recordingId?:string; cueMediaStartMs:number; cueMediaEndMs:number; sourceStartMs:number; sourceEndMs:number; coverage:'complete'|'partial'; hint?:Hint; eventCurrent?:()=>boolean; event?:TranscriptEvent; captionCommitted?:()=>void; positionCurrent?:()=>boolean; scoreCaption?:()=>PendingClipCaption|undefined};
 type ExportResult = Awaited<ReturnType<typeof remuxClipWindow>>;
 type RecordPicture=(stream:MediaStream,options:Parameters<Base['publisher']>[1],selection:AbortSignal,draft?:boolean)=>Promise<Publisher>;
 type Dependencies = Omit<Base,'publish'|'choose'|'publisher'> & {
@@ -513,8 +513,9 @@ export function createClipContextMoments(deps:Dependencies) {
     makeRoomForEvent(r,eventCue(value));
     r.pendingEvent={value:structuredClone(value),current,major,key,received:now()};wake();return true;
   }
-  async function verifiedExport(objects:readonly MediaInput[],signal:AbortSignal):Promise<ExportResult>{
-    const result=await remux(objects,signal);
+  async function verifiedExport(objects:readonly MediaInput[],signal:AbortSignal,soundFailure?:unknown):Promise<ExportResult>{
+    const result=await remux(objects,signal,soundFailure);
+    if(!!result.pictureOnly!==(soundFailure!==undefined))throw Error('Unexpected clip track choice.');
     const bytes=Array.isArray(result.objects)
       ? result.objects.reduce((sum,o)=>sum+(o?.bytes instanceof Uint8Array?o.bytes.byteLength:Infinity),0)
       : Infinity;
@@ -527,7 +528,7 @@ export function createClipContextMoments(deps:Dependencies) {
     return result;
   }
   // A single rejected MP4 window is not proof that the shared tab failed.
-  // Retry a goal once using only a subset of the original pinned fragments.
+  // Retry a goal using only the original pinned fragments.
   // Keep the whole cue and at least four seconds on either side when trimming.
   function shorterGoal(job:Job){
     if(!goalJob(job)||job.objects.length<4)return;
@@ -537,30 +538,74 @@ export function createClipContextMoments(deps:Dependencies) {
     if(end(parts.at(-2)!)>=job.cueEnd+4000)return parts.slice(0,-1);
     if(parts[2].mediaStartMs<=job.cueStart-4000)return [parts[0],...parts.slice(2)];
   }
+  // A damaged first fragment also spoils a retry that just trims the end.
+  // Keep the whole uncertain interval and four seconds of play on each
+  // side, or every original fragment on a side already short of context.
+  function goalCore(job:Job){
+    const parts=job.objects;
+    let first=1,last=parts.length-1;
+    while(first<last&&parts[first+1].mediaStartMs<=job.cueStart-4000)first++;
+    while(last>first&&end(parts[last-1])>=job.cueEnd+4000)last--;
+    if(first===1&&last===parts.length-1)return;
+    return [parts[0],...parts.slice(first,last+1)];
+  }
+  // If the packet that failed the timing check is outside the play,
+  // trim on that side first. Its timestamp is only a hint about where
+  // to cut. The remaining fragments must pass all the usual checks.
+  function trimFault(job:Job,time:number|undefined){
+    if(time===undefined)return;
+    const parts=job.objects;
+    let first=1,last=parts.length-1;
+    if(time<job.cueStart-4000){
+      while(first<last&&parts[first].mediaStartMs<=time+250&&parts[first+1].mediaStartMs<=job.cueStart-4000)first++;
+    }else if(time>job.cueEnd+4000){
+      while(last>first&&end(parts[last])>=time-250&&end(parts[last-1])>=job.cueEnd+4000)last--;
+    }
+    if(first===1&&last===parts.length-1)return;
+    return [parts[0],...parts.slice(first,last+1)];
+  }
   async function exportWindow(r:Session,job:Job){
     const signal=r.childAbort.signal;
     const current=()=>valid(r)&&!signal.aborted&&!r.transitioning&&!adBreak()&&
       roundElapsed(job.at,now())<30000&&eventCurrent(r,job);
+    const retryAllowed=(parts:readonly MediaInput[])=>{
+      if(!current()||!r.clock||roundElapsed(job.at,now())>=15000)return false;
+      const span=possibleSourceRange(r.clock,{startMs:parts[1].mediaStartMs,endMs:end(parts.at(-1)!)});
+      return !blocked(span.startMs,span.endMs);
+    };
     try{
-      let result:ExportResult;
-      try{result=await verifiedExport(job.objects,signal)}
-      catch(error){
-        if(!current())return;
-        const smaller=shorterGoal(job);
-        if(!smaller||!r.clock||roundElapsed(job.at,now())>=15000)throw error;
-        const retrySpan=possibleSourceRange(r.clock,{startMs:smaller[1].mediaStartMs,endMs:end(smaller.at(-1)!)});
-        if(blocked(retrySpan.startMs,retrySpan.endMs))return;
-        result=await verifiedExport(smaller,signal);
+      try{return await verifiedExport(job.objects,signal)}
+      catch(original){
+        if(!goalJob(job)||!current())throw original;
+        // At most two extra checks. Prefer intact sound, then a newly
+        // validated picture only for a demonstrated fault in sound timing.
+        const sound=soundTimingRefused(original,job.objects);
+        const core=goalCore(job);
+        const first=trimFault(job,refusedPacketTime(original,job.objects))??(sound?core:shorterGoal(job));
+        if(first){
+          if(!retryAllowed(first))return;
+          try{return await verifiedExport(first,signal)}
+          catch(error){
+            if(!sound){
+              if(!core||core.length>=first.length)throw error;
+              if(!retryAllowed(core))return;
+              return await verifiedExport(core,signal);
+            }
+            if(!soundTimingRefused(error,first))throw error;
+          }
+        }
+        if(!sound)throw original;
+        if(!retryAllowed(job.objects))return;
+        return await verifiedExport(job.objects,signal,original);
       }
-      if(!current())return;
-      return result;
     }catch(error){
       if(!current())return;
       if(r.exportState!=='verified')throw error;
       // Preserve a proven recorder and its rolling history for the next cue.
       // Consecutive failed windows still switch to the backup recorder.
       r.exportState='missed';
-      say('This clip could not be checked. Recording continues.');
+      if(goalJob(job))say('Could not verify the video for this possible goal. Recording continues.');
+      else say('This clip could not be checked. Recording continues.');
     }
   }
   function pump(r:Session){
@@ -610,15 +655,15 @@ export function createClipContextMoments(deps:Dependencies) {
         const interior=transcriptRange(r.clock,actual);
         const scoreChange=job.cue?.hint==='scoreboard'?job.cue.score:
           screen && interior.startMs<=screen.span.startMs && interior.endMs>=screen.span.endMs ? screen.score : undefined;
-        const caption=scoreChange?clipScoreChangeCaption(scoreChange,coverage==='partial',r.sourceNote):
+        const caption=result.pictureOnly?pictureGoalCaption(startWall,r.sourceNote):scoreChange?clipScoreChangeCaption(scoreChange,coverage==='partial',r.sourceNote):
           scene?clipSceneCaption(scene,coverage==='partial',r.sourceNote):
           sourceNoteCaption(r.sourceNote,`Recorded moment · about ${new Date(startWall).toISOString().replace('.000Z','Z')}${suffix}`);
-        const context:ClipLocalContext={recordingId:r.recording?.recordingId,cueMediaStartMs:job.cueStart,cueMediaEndMs:job.cueEnd,sourceStartMs:result.sourceStartMs,sourceEndMs:result.sourceEndMs,coverage,hint,eventCurrent:()=>valid(r)&&!adBreak()&&!blocked(possible.startMs,possible.endMs)&&eventCurrent(r,job),...(job.event?{event:job.event.value}:{}),
+        const context:ClipLocalContext={...(result.pictureOnly?{pictureOnly:true}:{}),recordingId:r.recording?.recordingId,cueMediaStartMs:job.cueStart,cueMediaEndMs:job.cueEnd,sourceStartMs:result.sourceStartMs,sourceEndMs:result.sourceEndMs,coverage,hint,eventCurrent:()=>valid(r)&&!adBreak()&&!blocked(possible.startMs,possible.endMs)&&eventCurrent(r,job),...(job.event?{event:job.event.value}:{}),
           // A score can be confirmed while this clip is being decode-checked.
           captionCommitted:job.cue?.hint==='scoreboard'?job.cue.outcome?.committed:undefined,
           positionCurrent:score||scene?()=>valid(r)&&!r.recordingRetired&&r.recording?.recordingId===context.recordingId&&
             !adBreak()&&!blocked(possible.startMs,possible.endMs):undefined,
-          scoreCaption:()=>coveringScoreCaption(r,job,actual,coverage==='partial')
+          scoreCaption:result.pictureOnly?undefined:()=>coveringScoreCaption(r,job,actual,coverage==='partial')
         };
         publishing=true;
         try {
@@ -640,7 +685,7 @@ export function createClipContextMoments(deps:Dependencies) {
               r.cues=r.cues.filter(cue=>cue.hint!=='excitement'||!sourceWindowContains(interior,cue.interval));
               r.queue=r.queue.filter(job=>job.cue?.hint!=='excitement'||!sourceWindowContains(interior,job.cue.interval));
             }
-            say(score?'Scoreboard clip shared.':hint==='score watch'?'Possible goal clip shared from the scoreboard.':scene?'Scene clip shared.':'Recorded moment shared. Audio hints may be wrong.');
+            say(result.pictureOnly?'Possible goal shared without sound. The audio timing was uneven.':score?'Scoreboard clip shared.':hint==='score watch'?'Possible goal clip shared from the scoreboard.':scene?'Scene clip shared.':'Recorded moment shared. Audio hints may be wrong.');
           }
         }
         catch{if(valid(r))say('The selected moment could not be shared.')}
