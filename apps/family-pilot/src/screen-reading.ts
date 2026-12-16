@@ -21,6 +21,8 @@ export type ScreenReadingCrops = {
   splitEdges?: Edge[];
   /** Light ribbons found at the left and right of the picture, between the two bands. Read for the score watch only. */
   sideStrips?: Blob[];
+  /** Smoothed and pixel-preserving versions of one full small panel for a single clip vote. */
+  smallRibbons?: Blob[];
   watchRibbons?: boolean;
 };
 export type ScreenReadingState={enabled:boolean;phase:'off'|'loading'|'watching'|'failed';reading?:ScreenReading&{atMs:number;sampleMonoMs:number};round?:{value:number;atMs:number};history:(ScreenReading&{atMs:number;sampleMonoMs:number;confirmed:boolean})[];
@@ -177,9 +179,14 @@ export async function cropScreenReadingFrame(frame:ImageBitmap,hint?:ScoreRibbon
  local.width=Math.max(1,Math.round(frame.width*scale));
  local.height=Math.max(1,Math.round(band*scale));
  const localContext=local.getContext('2d',{willReadFrequently:true});
- const strips:NonNullable<ScreenReadingCrops['strips']>=[];
+ // toBlob snapshots the current pixels when called. In a background tab
+ // each separate callback can be delayed by a second. Start the bounded
+ // fields of this one frame together and keep the original reading order.
+ type Strip=NonNullable<ScreenReadingCrops['strips']>[number];
+ const pendingStrips:Promise<Strip|undefined>[]=[];
+ let compact:ScoreStripBox|undefined;
  const splitEdges:Edge[]=[];
- const crop=async(edge:Edge,y:number)=>{
+ const crop=(edge:Edge,y:number)=>{
   let darkPanel:ScoreStripBox|undefined;
   if(localContext&&local.width>=320&&local.height>=38){
    localContext.drawImage(frame,0,y,frame.width,band,0,0,local.width,local.height);
@@ -200,15 +207,21 @@ export async function cropScreenReadingFrame(frame:ImageBitmap,hint?:ScoreRibbon
      sampleContext.imageSmoothingQuality='high';
      const xScale=frame.width/local.width,yScale=band/local.height;
      sampleContext.drawImage(frame,strip.x*xScale,y+strip.y*yScale,strip.width*xScale,strip.height*yScale,0,0,sample.width,sample.height);
-     const blob=await png(sample);if(!blob)continue;
-     const clocks:{side:ClockSide;blob:Blob}[]=[];
-     for(const side of ['before','after'] as const){
+     const raw=png(sample);
+     // Strong magnification can turn a tiny letter into a border. Keep
+     // the entire panel at a second scale, never only its digits.
+     if(watchRibbons&&!prior&&frame.width<=960&&strip.width<=240&&strip.height<=28){
+      compact={x:strip.x*xScale,y:y+strip.y*yScale,width:strip.width*xScale,height:strip.height*yScale};
+     }
+     const fields=(['before','after'] as const).map(async side=>{
       const box=adjacentClockBox(pixels,strip,side);
       const field=box&&cropClockField(frame,box,xScale,yScale,y);
       const bitmap=field&&await png(field);
-      if(bitmap)clocks.push({side,blob:bitmap});
-     }
-     strips.push({region:{edge,frameWidth:frame.width,frameHeight:frame.height,box:strip},blob,prior,clocks});
+      return bitmap?{side,blob:bitmap}:undefined;
+     });
+     const region={edge,frameWidth:frame.width,frameHeight:frame.height,box:strip};
+     pendingStrips.push(Promise.all([raw,Promise.all(fields)]).then(([blob,clocks])=>
+      blob?{region,blob,prior,clocks:clocks.filter(c=>c!==undefined)}:undefined));
     }
    }
   }
@@ -224,17 +237,17 @@ export async function cropScreenReadingFrame(frame:ImageBitmap,hint?:ScoreRibbon
   }
   return png(canvas);
  };
- const top=await crop('top',0),bottom=await crop('bottom',frame.height-band);
+ const upper=crop('top',0),lower=crop('bottom',frame.height-band);
  // A scoreboard can sit half-way up a side. The left and right of the picture between the two bands are searched
  // for a ribbon in the same way. What it reads goes to the score watch and takes no part in the checks above.
- const sideStrips:Blob[]=[];
+ const pendingSides:Promise<Blob|undefined>[]=[];
  const middle=frame.height-2*band,sideWidth=Math.round(frame.width*.3);
  // Each side is taken in three overlapping tiles, so a ribbon is not lost among other light shapes in a tall strip.
  const tile=Math.round(middle/2);
  if(watchRibbons&&localContext&&tile>=40&&sideWidth>=200){
   const sideScale=Math.min(1,960/sideWidth,360/tile);
   for(const [x,y] of [0,frame.width-sideWidth].flatMap(x=>[0,.5,1].map(step=>[x,band+Math.round((middle-tile)*step)]))){
-   if(sideStrips.length>=4)break;
+   if(pendingSides.length>=4)break;
    local.width=Math.max(1,Math.round(sideWidth*sideScale));local.height=Math.max(1,Math.round(tile*sideScale));
    if(local.width<200||local.height<12)break;
    localContext.drawImage(frame,x,y,sideWidth,tile,0,0,local.width,local.height);
@@ -246,11 +259,28 @@ export async function cropScreenReadingFrame(frame:ImageBitmap,hint?:ScoreRibbon
    if(!sampleContext)continue;
    sampleContext.imageSmoothingQuality='high';
    sampleContext.drawImage(frame,x+strip.x/sideScale,y+strip.y/sideScale,strip.width/sideScale,strip.height/sideScale,0,0,sample.width,sample.height);
-   const blob=await png(sample);
-   if(blob)sideStrips.push(blob);
+   pendingSides.push(png(sample));
   }
  }
- return top&&bottom?{top,bottom,strips,splitEdges,sideStrips,watchRibbons}:undefined;
+ const small:Promise<Blob|undefined>[]=[];
+ if(compact&&pendingStrips.length===1&&!splitEdges.length){
+  const box=compact,sample=document.createElement('canvas');
+  sample.width=Math.floor(box.width*2);sample.height=Math.floor(box.height*2);
+  const ctx=sample.getContext('2d');
+  if(ctx){
+   // On tiny lettering, smoothing can close the space between two
+   // strokes. Both snapshots still include every word in the panel.
+   for(const smooth of [true,false]){
+    ctx.imageSmoothingEnabled=smooth;
+    ctx.imageSmoothingQuality='high';
+    ctx.drawImage(frame,box.x,box.y,box.width,box.height,0,0,sample.width,sample.height);
+    small.push(png(sample));
+   }
+  }
+ }
+ const [top,bottom,fields,sides,retries]=await Promise.all([upper,lower,Promise.all(pendingStrips),Promise.all(pendingSides),Promise.all(small)]);
+ const strips=fields.filter(s=>s!==undefined),sideStrips=sides.filter(s=>s!==undefined),smallRibbons=retries.filter(s=>s!==undefined);
+ return top&&bottom?{top,bottom,strips,splitEdges,sideStrips,watchRibbons,smallRibbons}:undefined;
 }
 /** Decide from same-frame strips; only structured, bounded fields leave this function. */
 export function decideScreenReading(topText:string,bottomText?:string):ScreenReadingDecision {
@@ -276,13 +306,17 @@ export async function readScreenReadingFrame(image:Blob|ScreenReadingCrops, engi
   if(!reading){reading=readScoreStrip(blob,{recognise:(bitmap,parameters)=>current()?engine.recognise(bitmap,parameters):Promise.resolve({text:'',confidence:0})});reads.set(blob,reading)}
   return reading;
  };
+ const vote=async(blob:Blob)=>{
+  const read=await readStrip(blob);
+  return read&&'watch' in read&&read.watch?read.watch:read?.score;
+ };
  const decision=await decideFrame(image,engine,current,readStrip);
  const crops='top' in image?image:undefined;
  if(crops?.watchRibbons===false)return decision;
  const ribbons:RibbonScore[]=[];
  for(const strip of crops?.strips??[]){
   if(!current())return decision;
-  const score=(await readStrip(strip.blob))?.score;
+  const score=await vote(strip.blob);
   if(score&&!ribbons.some(other=>sameScore(other,score)))ribbons.push({...score});
  }
  // The sides are read only when neither band gave a score, so an ordinary top or bottom board costs nothing more.
@@ -290,6 +324,13 @@ export async function readScreenReadingFrame(image:Blob|ScreenReadingCrops, engi
   if(!current())return decision;
   const score=(await readStrip(blob))?.score;
   if(score&&!ribbons.some(other=>sameScore(other,score)))ribbons.push({...score});
+ }
+ // A retry can replace an unreadable sample. It may never add a
+ // second vote, override a score, or supply the primary reading.
+ for(const retry of crops?.smallRibbons??[]){
+  if(ribbons.length||!current())break;
+  const score=await vote(retry);
+  if(score)ribbons.push({...score});
  }
  return ribbons.length&&current()?{...decision,ribbons}:decision;
 }
@@ -392,7 +433,11 @@ export function appendScreenReadingDraft(draft:string,reading:ConfirmedGraphic,m
  return Number.isSafeInteger(maxLength)&&maxLength>=0&&combined.length<=maxLength?combined:undefined;
 }
 
-export function createScreenReading(deps:{grab:(hint?:ScoreRibbonHint)=>Promise<Blob|ScreenReadingCrops|undefined>;load:(signal:AbortSignal)=>Promise<ScreenReadingEngine>;changed:()=>void;now?:()=>number;intervalMs?:number;captureIdentity?:()=>unknown;
+export function createScreenReading(deps:{
+ /** Mark the acquisition of an immutable picture before any asynchronous crop or encoding work.
+  * A source without a separate acquisition step uses the completion of grab instead. */
+ grab:(hint:ScoreRibbonHint|undefined,frameCaptured:()=>void)=>Promise<Blob|ScreenReadingCrops|undefined>;
+ load:(signal:AbortSignal)=>Promise<ScreenReadingEngine>;changed:()=>void;now?:()=>number;intervalMs?:number;captureIdentity?:()=>unknown;
  scoreCueEnabled?:()=>boolean;onScreenScore?:ReportScreenScore;onScoreChange?:(lastOldMonoMs:number,firstChangedMonoMs:number,confirmedMonoMs:number,score:ScoreChangeReading,observation:ScreenScoreObservation)=>void;
  onProgrammeFrame?:(atMonoMs:number,decision:ScreenReadingDecision)=>void;
  /** What the located score ribbons read in each sample, for the score watch. An empty list is a sample without one. */
@@ -504,15 +549,22 @@ export function createScreenReading(deps:{grab:(hint?:ScoreRibbonHint)=>Promise<
    if(!cueEnabled)scoreChange?.resetStreak();
    const recent=candidateCapture===capture && ribbonHint && grabbed-ribbonHint.at<=25000 ? ribbonHint.region : undefined;
    ribbonHint=undefined;
-   const image=await deps.grab(recent),capturedByMonoMs=now();if(run!==generation)return;
+   // A hidden tab can spend seconds waiting for canvas.toBlob after grabFrame
+   // has already fixed the pixels. Count preparation in the cost and age of
+   // this sample, but only acquisition in its match-clock uncertainty.
+   let acquired:number|undefined;
+   const image=await deps.grab(recent,()=>{acquired??=now()});
+   if(run!==generation)return;
    if(image&&isCurrent()){
-    state.metrics.grabs++;state.metrics.lastGrabMs=Math.round(capturedByMonoMs-grabbed);state.metrics.totalGrabMs+=state.metrics.lastGrabMs;
+    const prepared=now(),capturedByMonoMs=acquired??prepared;
+    const timelyFrame=capturedByMonoMs>=grabbed&&capturedByMonoMs<=prepared&&capturedByMonoMs-grabbed<=1_000;
+    state.metrics.grabs++;state.metrics.lastGrabMs=Math.round(prepared-grabbed);state.metrics.totalGrabMs+=state.metrics.lastGrabMs;
     const started=now();
     const decision=await readScreenReadingFrame(image,engine,isCurrent);
     const {reading:parsed,round,edge,roundEdge:sampleRoundEdge,layout,hint}=decision;
     if(run!==generation)return;
     if(!isCurrent())throw Error('Scoreboard capture changed');
-    if(deps.onRibbons&&cueRevision===scoreCueRevision&&capturedByMonoMs-grabbed<=1_000){try{deps.onRibbons(grabbed,decision.ribbons??[])}catch{/* Optional consumer. */}}
+    if(deps.onRibbons&&cueRevision===scoreCueRevision&&timelyFrame&&now()-grabbed<=15_000){try{deps.onRibbons(grabbed,decision.ribbons??[])}catch{/* Optional consumer. */}}
     clockVisible=!!(parsed?.score && parsed.clock && decision.scoreCueLayout);
     state.metrics.reads++;
     state.metrics.lastReadMs=Math.round(now()-started);state.metrics.totalReadMs+=state.metrics.lastReadMs;
@@ -535,7 +587,7 @@ export function createScreenReading(deps:{grab:(hint?:ScoreRibbonHint)=>Promise<
     if(deps.onProgrammeFrame && cueRevision===scoreCueRevision && isCurrent()){
      const finished=now();
      if(parsed?.score)lastFootballBoardMs=finished;
-     if(finished-grabbed<=15_000&&capturedByMonoMs-grabbed<=1_000){
+     if(finished-grabbed<=15_000&&timelyFrame){
       try{deps.onProgrammeFrame(grabbed,decision)}catch{/* Optional consumer. */}
      }
      if(finished-lastFootballBoardMs<=16_000)

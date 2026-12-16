@@ -89,3 +89,25 @@ test('a slow zoom onto the scorer localises the end of wide play',()=>{
  series(clock,130,[46,48,47,48,38,40,20,13]);
  assert.equal(clock.locate(change),134_000);
 });
+
+test('the first cut of one stoppage stays in reach when a second close-up follows the finish',()=>{
+  const bracket={lastOldMs:128_000,firstNewMs:135_000,settledMs:149_000};
+  for(const second of [9,54]){
+    const clock=createFootballPictureClock();
+    series(clock,98,[55,...wide,12,second,...Array(13).fill(32),...wide,...close]);
+    assert.equal(clock.locate(bracket),114_000);
+    assert.equal(clock.locate(bracket,109_000),122_000,'a previous goal stays outside the window');
+  }
+  const flash=createFootballPictureClock();
+  series(flash,98,[55,...wide,12,54]);
+  assert.equal(flash.locate(bracket),undefined);
+});
+
+test('a wide replay within the score gap can keep an earlier play, sustained new play cannot',()=>{
+  const bracket={lastOldMs:128_000,firstNewMs:150_000,settledMs:159_000};
+  for(const length of [14,18]){
+    const clock=createFootballPictureClock();
+    series(clock,99,[...wide,...close,...Array(24).fill(32),...Array(length).fill(55),24,28]);
+    assert.equal(clock.locate(bracket),length===14?114_000:undefined);
+  }
+});

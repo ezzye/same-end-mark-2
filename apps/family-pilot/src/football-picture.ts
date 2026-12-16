@@ -66,21 +66,38 @@ export function createFootballPictureClock(){
       if(history.some((cut,i)=>i>=6&&cut.at>firstNewMs&&cut.at<=firstNewMs+2_500&&
         history[i+1]?.at<=settledMs&&cameraBreak(i)&&history.slice(i-6,i).every(s=>s.fraction>=.42)))return;
       const earliest=Math.max(afterMs,lastOldMs-38_000,firstNewMs-50_000,settledMs-60_000);
-      let wide=0;
+      let wide=0, beforeOld=false;
+      let latest:number|undefined, earliestCut:number|undefined;
       for(let i=history.length-2;i>=4;i--){
         const cut=history[i];
         if(cut.at>firstNewMs||history[i+1].at>settledMs)continue;
-        if(cut.at<earliest)break;
-        // Twelve uninterrupted seconds back in wide play make an earlier
-        // stoppage ambiguous. Use the ordinary scoreboard window instead.
+        if(cut.at<earliest||latest!==undefined&&latest-cut.at>24_000)break;
+        // Don't bridge separate passages of play. During a gap between two
+        // score readings a shorter wide view may itself be a replay. In
+        // that case only use a break from before the last unchanged score.
         wide=cut.fraction>=.42?wide+1:0;
-        if(wide>=12)return;
-        if(!cameraBreak(i))continue;
+        if(wide>=12){
+          if(latest!==undefined||cut.at<=lastOldMs||wide>=18)break;
+          beforeOld=true;
+        }
+        if(beforeOld&&cut.at>lastOldMs)continue;
+        // A close-up can be shorter than two samples. Use one frame only
+        // to extend an already established group after six wide samples.
+        const brief=latest!==undefined&&i>=6&&cut.fraction<=.23&&
+          history.slice(i-6,i).every(s=>s.fraction>=.42);
+        if(!cameraBreak(i)&&!brief)continue;
+        latest??=cut.at;
+        earliestCut=cut.at;
+      }
+      if(latest!==undefined&&earliestCut!==undefined){
+        // A sequence of close-ups can end on a celebration. Keep the first
+        // and last breaks near the centre of the same bounded recording.
         // Hedge against a preceding stoppage. With frequent observations
         // keep the start of the new score in reach. When a graphic hid it
         // for a long time, recover more play before the old reading.
         const limit=Math.min(firstNewMs-18_000,lastOldMs-14_000);
-        return Math.max(afterMs,Math.min(firstNewMs-12_000,cut.at-2_000),limit);
+        const centre=Math.round((latest+earliestCut)/2);
+        return Math.max(afterMs,Math.min(firstNewMs-12_000,centre-2_000),limit);
       }
     },
   };

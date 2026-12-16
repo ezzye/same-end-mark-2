@@ -137,6 +137,27 @@ scene('a saved copy takes the place and the height of its live row',async page=>
  assert(r.height>=140,'the copy is shorter than the row it replaced: '+r.height);assert.equal(r.holds,0);
 });
 
+scene('a clip shortcut follows only the visible copy of the same signed post',async page=>{
+ const result=await page.evaluate(()=>{
+  const live=row('live'),saved=row('saved',{saved:'clip:one'}),other=row('other',{saved:'clip:two'});
+  grid.claim('clip:one','video',[live,saved]);
+  grid.claim('clip:two','video',[other]);
+  saved.hidden=true;grid.sync();
+  const go=()=>{
+   const shown=grid.revealElement(live);
+   if(!shown)return null;
+   shown.tabIndex=-1;shown.focus({preventScroll:true});
+   return document.activeElement.id;
+  };
+  const first=go();
+  live.toggleAttribute('data-kept-replaced',true);saved.hidden=false;grid.sync();
+  const second=go();
+  saved.hidden=true;grid.sync();
+  return [first,second,go()];
+ });
+ assert.deepEqual(result,['live','saved',null]);
+});
+
 scene('a row replaced in the same spot without a signed id keeps the position',async page=>{
  const r=await page.evaluate(()=>{row('a');const b=row('b');row('c');grid.sync();const before=tops();
   const again=document.createElement('li');again.id='b2';again.textContent='b2';again.style.height='60px';b.replaceWith(again);grid.sync();return {before,after:tops()}});

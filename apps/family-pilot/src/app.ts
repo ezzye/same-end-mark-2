@@ -1750,9 +1750,11 @@ function renderStorySoFar(pageRows:readonly import('./room-timeline').TimelineIt
   button.type='button';button.dataset.momentId=line.id;
   button.textContent=line.label;
   button.onclick=()=>{
-   const target=line.clip?timelineView.directorTarget(line.id):timelineView.storyTarget(line.id);
+   const original=line.clip?timelineView.directorTarget(line.id):timelineView.storyTarget(line.id);
+   if(!original)return;
+   const shown=feedGrid.revealElement(original);
+   const target=line.clip?shown:original;
    if(!target)return;
-   feedGrid.revealElement(target);
    if(target.dataset.heldCopy==='true'){const details=target.querySelector('details');if(details)details.open=true}
    target.tabIndex=-1;
    target.scrollIntoView({block:'center'});
@@ -2482,10 +2484,11 @@ function programmeAudioObservation(source:TranscriptSource,input:Exclude<Program
  capture.detector.observe({...input,startMs:offset+input.startMs,endMs:offset+input.endMs});
  programmeEventTick();
 }
-async function grabScoreboardStrip(hint?:ScoreRibbonHint){
+async function grabScoreboardStrip(hint:ScoreRibbonHint|undefined,frameCaptured:()=>void){
  const track=screenReadingTrack,Capture=(window as any).ImageCapture;if(!track||track.readyState!=='live'||!moments.active||typeof Capture!=='function')return;
  const frame:ImageBitmap=await new Capture(track).grabFrame();
  try{
+  frameCaptured();
   return await cropScreenReadingFrame(frame,hint,scoreWatchOn());
  }finally{frame.close()}
 }
