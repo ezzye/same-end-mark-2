@@ -124,3 +124,42 @@ export function protectUncertainScore(post:EditorPost,profile:EditorProfile,snap
   : safeCopy||goal||'';
  return {guarded:true,post:{...post,headline:unsafe(post.headline)||unsupportedGoal?'From the commentary':post.headline,text}};
 }
+
+// A transcription can split one surname into two people's names. A goal
+// said to matter to both of them doesn't identify the player who scored.
+// Check the full cited passage for that ambiguity, even when the quote
+// selected by the writer stops just before the conjunction.
+export const SCORER_NOTE='The call mentions two names together. Omit the scorer and personal statistics unless a separate cited clause identifies the finisher.';
+const jointCredit=/\bgoal\s+for\s+([\p{L}’'-]+)\s+(?:[\p{L}’'-]+\s+)?and\s+([\p{L}’'-]+)/giu;
+const commonWord=/^(?:a|an|the|their|this|that|in|it|it['’]s|there|then|what|now|i|we|you|she|he|they|both|his|her|him|them|us|so|here|one|another|two)$/iu;
+const nameWord=/[\p{L}’'-]+/gu;
+const keyWord=(word:string)=>word.toLowerCase().replace(/['’]s$/u,'');
+const subject=/\b([\p{Lu}][\p{L}’'-]+(?:\s+[\p{Lu}][\p{L}’'-]+)?)\s+(?:(?:has |just |has just )?(?:scores?|scored|finishes|finished|nets|netted|taps in|tapped in)|(?:getting|gets|got) on the end)\b/gu;
+export function unsupportedJointScorer(post:{headline:string;text:string;evidence:readonly {id:string;revision:number;quote:string}[]},snapshot:readonly TranscriptEntry[]):boolean{
+ const paired=new Set<string>();
+ for(const e of post.evidence){
+  const full=snapshot.find(t=>t.id===e.id&&t.revision===e.revision)?.text??e.quote;
+  for(const [,left,right] of full.matchAll(jointCredit)){
+   if(commonWord.test(left)||commonWord.test(right))continue;
+   paired.add(keyWord(left));paired.add(keyWord(right));
+  }
+ }
+ if(!paired.size)return false;
+ const copy=post.headline+'\n'+post.text;
+ const claimed=new Set((copy.match(nameWord)??[]).map(keyWord).filter(word=>paired.has(word)));
+ for(const [,who] of copy.matchAll(subject)){
+  if(!/^(?:the |home |away |visitors|hosts|they\b|we\b|he\b|she\b|it\b)/iu.test(who)){
+   claimed.add(keyWord(who.split(/\s+/u).at(-1)!));
+  }
+ }
+ if(!claimed.size)return false;
+ for(const e of post.evidence){
+  for(const clause of clauses(e.quote)){
+   if(conditional.test(clause)||retrospective.test(clause)||goalDecisionPending(clause)||clause.includes('?'))continue;
+   for(const [,who] of clause.matchAll(/\b([\p{L}’'-]+(?:\s+[\p{L}’'-]+)?)\s+(?:has )?(?:just )?(?:scores|scored|nets|netted)\b/giu)){
+    for(const word of who.split(/\s+/u))claimed.delete(keyWord(word));
+   }
+  }
+ }
+ return claimed.size>0;
+}

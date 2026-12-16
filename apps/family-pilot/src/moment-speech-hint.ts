@@ -1,5 +1,6 @@
 import {footballChanceCommentary} from '../football-chance-commentary.mjs';
 import {isFootballChanceOutcome} from '../football-chance-outcome.mjs';
+import {footballWhistle} from './break-cue';
 import {isGoalEventCue} from './goal-event-cue';
 import {isScoreReportCue} from './score-report-cue';
 
@@ -28,15 +29,12 @@ function footballDecisionHint(clause:string):SpeechHint|undefined{
  // A time since a decision often accompanies a substitution. Keep any new decision in the same sentence.
  clause=clause.replace(/\b(?:since|after|following|before|until|ahead of)\s+(?:(?:that|the|his|her|their|a|an|first|second|straight)\s+)*(?:red card|yellow card|sending[- ]off|dismissal|penalty|final whistle)\b/giu,' ');
  if(/\b(?:if|maybe|might|could|would|should|no|not|never|replay|earlier|last (?:week|season|match|game)|appeals? for|wants? a|claims? for|shouts? for)\b/iu.test(clause)||/n['’]t\b|\b(?:looking back|during the replay|last time|last night|back then)\b/iu.test(clause))return;
- if(/\bfinal\s+whistle\b/iu.test(clause)){
-   if(/\b(?:after|before|following|since|until|awaiting|waiting for|ahead of)\s+(?:the\s+)?final\s+whistle\b/iu.test(clause))return;
-   return 'final whistle';
- }
+ if(footballWhistle(clause))return 'final whistle';
  if(/\b(?:red\s+card|second\s+yellow|sent\s+off|sending[- ]off|sends?\s+(?:him|her|them)\s+off|(?:is|has been|gets?|been)\s+dismissed|(?:shown|shows|given)\s+(?:a\s+)?(?:straight\s+)?red|down\s+to\s+ten(?:\s+men)?)\b/iu.test(clause))return 'red card';
  if(/\b(?:referee|ref)\b[^.!?]{0,35}\bpoints?\s+to\s+(?:the\s+)?(?:penalty\s+)?spot\b/iu.test(clause)||/\b(?:penalty\s+(?:to|for|given|awarded|it\s+is)|(?:it(?:'|’)?s|that(?:'|’)?s|it\s+is|that\s+is|gives?|given|awards?|awarded|wins?|won|concedes?|conceded)\s+(?:a\s+|the\s+)?penalty|scores?\s+(?:from\s+)?the\s+penalty|(?:converts?|misses?|saves?|saved)\s+(?:the\s+|a\s+)?penalty|penalty\s+(?:is\s+)?(?:saved|missed|scored|converted|overturned|rescinded))\b/iu.test(clause))return 'penalty';
 }
 export function isFootballDecisionCue(text:string):boolean{
- return text.split(/[.!?;]+/u).some(clause=>footballDecisionHint(clause)!==undefined);
+ return (text.match(/[^.!?;]+\??/gu)??[]).some(clause=>footballDecisionHint(clause)!==undefined);
 }
 
 export function isFootballMomentCue(text:string):boolean{
@@ -60,7 +58,7 @@ export function footballSaveOrNearMiss(line:SpokenLine,previous?:SpokenLine):'sa
 
 export function momentSpeechHint(text:string,sparseFootball=false,line?:SpokenLine,previous?:SpokenLine,recentDismissal=false):SpeechHint|undefined {
  if(sparseFootball){
-   for(const clause of text.split(/[.!?;]+/u)){
+   for(const clause of text.match(/[^.!?;]+\??/gu)??[]){
      // A reminder about numbers on the pitch is common after a red card.
      // Keep explicit new decisions and check the original line for saves.
      const decision=footballDecisionHint(recentDismissal?clause.replace(/\bdown\s+to\s+ten(?:\s+men)?\b/giu,' '):clause);

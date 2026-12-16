@@ -2,7 +2,7 @@ import {isFootballChanceCue,isFootballChanceSetupOnly,isFootballMomentCue} from 
 import {readableCorrection,readableNarrative} from './public-narrative';
 import {isSharerEditorAdvertising} from './editor-ad-policy';
 import {isGoalEventCue} from './goal-event-cue';
-import {goalDecisionPending,protectUncertainScore} from './editor-uncertain-score';
+import {goalDecisionPending,protectUncertainScore,SCORER_NOTE,unsupportedJointScorer} from './editor-uncertain-score';
 import {correctionAfter,isCorrectionCue,MAX_COMMENTARY_WINDOW_MS} from './commentary-window';
 import {withScoreLine} from './score-line';
 import {editorialWindow,repeatsAcceptedResult} from './commentary-editorial';
@@ -219,6 +219,8 @@ export function createCommentaryController(){
     // The room reads reporting, not the transcript: copied speech gets one request for the Editor's own words and is never published (ADR-111).
     const verbatim=desk.ownWords===true&&isVerbatimPost(post,snapshot);
     if(verbatim)faults.unshift(OWN_WORDS_NOTE);
+    const disputedScorer=desk.profile()==='football'&&post.kind!=='quote'&&post.kind!=='correction'&&!!post.text&&unsupportedJointScorer(post,snapshot);
+    if(disputedScorer)faults.unshift(SCORER_NOTE);
     // The passage was read and noted, and is not sent: the page keeps only the moments.
     let roundUps=true;try{roundUps=desk.roundUps?.()!==false}catch{roundUps=true}
     let notableGapMs=0;try{notableGapMs=Number(desk.notableGapMs?.())||0}catch{notableGapMs=0}
@@ -241,13 +243,14 @@ export function createCommentaryController(){
        return !!cited&&!snapshot.some(t=>replay.test(t.text)&&(t===cited||t.endMs<=cited.startMs&&cited.startMs-t.endMs<=4000));
       }):[];
     // Sub-editing: one more attempt at the same excerpts with the specific notes. A passage that will not be sent is not asked for twice.
-    if(faults.length&&(!heldBack||retryChance)&&key&&reviseNotes?.key!==key){reviseNotes={key,notes:faults};retryJob={snapshot:[...snapshot],freshIds:new Set(freshIds),clipEvidence};job.state='retryable';status(c,'Waiting');return}
+    if(faults.length&&(!heldBack||retryChance)&&key&&reviseNotes?.key!==key){reviseNotes={key,notes:faults.slice(0,EDITOR_LIMITS.revise)};retryJob={snapshot:[...snapshot],freshIds:new Set(freshIds),clipEvidence};job.state='retryable';status(c,'Waiting');return}
     const agreed=clipEvidence.filter(e=>retryJob?.clipEvidence?.some(prior=>prior.id===e.id&&prior.revision===e.revision&&prior.quote===e.quote));
     const failedTwice=faults.length>0;reviseNotes=undefined;job.state='completed';retryJob=undefined;
     for(const t of snapshot)if(freshIds.has(t.id)&&queued.get(t.id)===t&&(!(desk.profile()==='drama'&&post.kind==='quote'&&post.text)||post.evidence.some(e=>e.id===t.id&&e.revision===t.revision)))removeQueued(t.id);
     const now=performance.now(),routine=post.significance===1&&post.kind!=='correction'&&!(desk.profile()==='drama'&&post.kind==='quote');
     // A second style failure is published only when the substance matters more than the style.
     const publishable=!heldBack&&!!post.text&&!verbatim&&post.evidence.some(e=>freshIds.has(e.id))&&!repeatsAcceptedResult(post,lastResult)&&!(failedTwice&&(thin||post.significance<3&&post.kind!=='correction'))&&!(routine&&now-lastKeyAt<KEY_MOMENT_QUIET_MS);
+    if(disputedScorer){markOmitted(c);status(c,'Waiting');return}
     if(publishable&&valid()){
      // A developing post replaces the earlier one in place; if that is no longer possible it is published as new.
      // The app, not the model, states the score, and only from the sharer's own screen. Corrections and quotes are the speakers' words and stay untouched.

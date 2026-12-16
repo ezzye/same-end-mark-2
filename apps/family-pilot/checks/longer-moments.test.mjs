@@ -278,7 +278,7 @@ test('one bad window after success keeps the same recording and the next play',a
     const cut=async t=>{assert.ok(h.controller.observeScoringCall(t,{startMs:t-2000,endMs:t+3000}));await tick();await tick()};
     await cut(40000);assert.equal(h.publications.length,1);
     corrupt=true;await h.fragments(31,53);await cut(86000);
-    assert.equal(tries,3);assert.equal(h.options,original);
+    assert.equal(tries,4,'one successful window, then at most three checks for a bad one');assert.equal(h.options,original);
     assert.equal(original.signal.aborted,false);
     assert.equal(h.controller.stats().publicationReservations,1);
     corrupt=false;await h.fragments(54,76);await cut(132000);
@@ -303,7 +303,7 @@ test('consecutive failed windows still retire the recorder without publishing in
     }
     assert.equal(h.publications.length,1);
     assert.equal(original.signal.aborted,true);
-    assert.equal(n,5);
+    assert.equal(n,7,'one success and two failures of three attempts each');
     assert.equal(h.controller.stats().publicationReservations,1);
   }finally{h.controller.stop()}
 });
@@ -398,5 +398,74 @@ test('a head count following a filmed dismissal leaves the next place for the ac
   say('save',90_000,'A fine save by the goalkeeper!');
   await h.fragments(51,65);
   assert.deepEqual(h.publications.map(p=>p[4].hint),['red card','chance']);
+ }finally{h.controller.stop()}
+});
+
+test('a defective opening fragment still leaves a continuous goal with the pass and reaction',async()=>{
+ const attempts=[];
+ const h=harness('context',{pacing:footballPacing,retainScoreContext:()=>true,remux:async parts=>{
+   attempts.push(parts);
+   if(parts.includes(attempts[0][1]))throw Error('Invalid first packet');
+   return cutOf(parts);
+ }});
+ h.controller.start();
+ try{
+  await tick();await h.fragments(1,32);
+  assert.ok(h.controller.observeScoreWatch(scoreChange(0,43_000,60_000),40_000));
+  await tick();await tick();
+  assert.equal(h.publications.length,1);
+  const [,parts,duration,,ctx]=h.publications[0];
+  assert.ok(attempts.length<=3&&parts.every(p=>attempts[0].includes(p)));
+  assert.ok(parts.slice(2).every((p,i)=>p.sequence===parts[i+1].sequence+1));
+  assert.ok(ctx.sourceStartMs<=24_000&&ctx.sourceEndMs>=56_000);
+  assert.ok(duration<=40_000&&ctx.coverage==='partial');
+  assert.equal(h.controller.stats().publicationReservations,1);
+ }finally{h.controller.stop()}
+});
+
+test('a late exclusion or deadline during a retry leaves the recorder and goal allowance intact',async()=>{
+ for(const reason of ['ad','expired','paused','stopped']){
+  let attempts=0,blocked=false,paused=false;
+  const h=harness('context',{
+   pacing:{...footballPacing,blocked:()=>blocked,suppressed:()=>paused},
+   remux:async()=>{
+    if(++attempts===2){
+     if(reason==='ad')blocked=true;
+     if(reason==='expired')h.setTime(75000);
+     if(reason==='paused')paused=true;
+     if(reason==='stopped')h.controller.stop();
+    }
+    throw Error('Rejected clip');
+   }
+  });
+  h.controller.start();
+  try{
+   await tick();await h.fragments(1,30);const original=h.options;
+   assert.ok(h.controller.observeScoringCall(41000,{startMs:39000,endMs:43000}));
+   await tick();await tick();
+   assert.equal(attempts,2,reason);
+   assert.equal(h.publications.length,0,reason);
+   assert.equal(h.controller.stats().publicationReservations,0,reason);
+   if(reason!=='stopped')assert.equal(original.signal.aborted,false,reason);
+  }finally{h.controller.stop()}
+ }
+});
+
+test('a late advert overlapping the recovered goal stops signing it',async()=>{
+ let attempts=0,blocked=false;
+ const h=harness('context',{pacing:{...footballPacing,blocked:()=>blocked},remux:async parts=>{
+  if(++attempts<3)throw Error('bad edge');
+  blocked=true;
+  return cutOf(parts);
+ }});
+ h.controller.start();
+ try{
+  await tick();await h.fragments(1,30);const original=h.options;
+  assert.ok(h.controller.observeScoringCall(41000,{startMs:39000,endMs:43000}));
+  await tick();await tick();
+  assert.equal(attempts,3);
+  assert.equal(h.publications.length,0);
+  assert.equal(h.controller.stats().publicationReservations,0);
+  assert.equal(original.signal.aborted,false);
  }finally{h.controller.stop()}
 });

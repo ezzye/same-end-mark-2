@@ -206,7 +206,7 @@ const MOMENTS=[{headline:'Morata goes close',text:'A shot slides just wide.'},{h
 function reports(f,{timing,summaries=()=>true,respond,pacing={summarySettleMs:0},active=()=>true,moments=()=>MOMENTS}={}){
  let clock=0;const events=[],requests=[],asked=[],backgrounds=[];
  const d=m.createReportDesk();
- const context={roomId:'room',sourceKey:f.source.publicKey,current:()=>true,active,pacing,transcripts:()=>f.transcripts.list(),now:()=>clock,timing,summaries,
+ const context={roomId:'room',sourceKey:f.source.publicKey,current:()=>true,football:()=>true,active,pacing,transcripts:()=>f.transcripts.list(),now:()=>clock,timing,summaries,
   request:async body=>{requests.push(body);events.push('request');return respond(body)},
   hold:async(post,snapshot,current)=>{const id=await f.host.hold(post,snapshot,current);events.push('hold');return id},
   fill:async(id,post,snapshot,current)=>{const filled=await f.host.fillReport(id,post,snapshot,current);if(filled)events.push('fill');return filled},
@@ -675,4 +675,56 @@ test('ordinary, quoted, replayed or differently cited copied drafts do not selec
    assert.equal(d.f.host.list().length,0,mode);
   }finally{d.close()}
  }
+});
+
+test('a football ending needs an announcement about this match, even when there is no score in the headline',()=>{
+ for(const line of [
+  'Stay with us to the end of the game.', 'He will give them a test right to the end of the match.',
+  "It's all over the pitch at the moment.",'It is all over the place in midfield.',
+  'At the other ground there goes the final whistle.', 'When the final whistle goes we will see.',
+  'Do they think the game is over?', 'They think it is all over.', 'The match is over if this goes in.',
+  'It is full time work keeping him quiet.', 'You need to be switched on until the final whistle goes.',
+  'In a replay of the last match, there goes the final whistle.', 'A full-time score prediction now.',
+  'If there goes the final whistle and Halden will celebrate, they have won.',
+  'At another ground there goes the final whistle and the crowd will celebrate.',
+  'Full time in three minutes.', 'There goes the final whistle?', "It's full-time in thirty seconds.",
+  "It's all over if they concede a second.", 'They say it is full-time at the other ground.',
+  'The end of the game is a long way off.', 'We have reached the end of the game plan.',
+ ]){
+  assert.equal(m.breakCue(line,true),undefined,line);
+  assert.equal(m.footballTimingFaults('Full-time summary\nThe sides have five attempts each.',[line],'full').length,1,line);
+  if(line.includes('final whistle'))assert.equal(m.isFootballDecisionCue(line),false,line);
+ }
+ for(const line of ["That's full-time.","It's all over at Wembley.",'The referee blows the final whistle.',
+  "There's the final whistle!",'There goes the final whistle.', 'The final whistle has gone!',
+  'There goes the final whistle and Halden will celebrate.',
+  'The game has ended.', 'And that is the end of the match.', 'Full time here. The home side have won.',
+  'Another effort is wide. And that is full time.']){
+  assert.equal(m.breakCue(line,true),'full',line);
+  assert.deepEqual(m.footballTimingFaults('Full-time summary\nThe sides have five attempts each.',[line],'full'),[],line);
+  if(line.includes('final whistle'))assert.equal(m.isFootballDecisionCue(line),true,line);
+ }
+ assert.equal(m.breakCue('The fight is over.'),'full');
+ assert.equal(m.breakCue('The fight is over.',true),undefined);
+ assert.equal(m.breakCue('A word on the end of the game. There goes the final whistle.',true),'full');
+ assert.equal(m.breakCue('At the end of the game he may tire. And that is half-time.',true),'half');
+});
+
+test('a spoken preview cannot consume the football summaries, even when the phrase is split',async()=>{
+ const f=await room(),k=reports(f,{timing:()=>'breaks',respond:async body=>good(body)});
+ try{
+  k.d.enable(true);
+  await speak(f,play(6));
+  await speak(f,['The centre backs will keep chasing him right to','the end of the game.', 'When the final','whistle goes we can discuss that.'],6);
+  k.d.observe();
+  assert.equal(k.d.state().cue,undefined);
+  assert.deepEqual(k.d.state().summarised,[]);
+  assert.deepEqual(k.events,[]);
+  await speak(f,["That is half-time."],10);k.d.observe();
+  await settle(()=>k.events.includes('fill'));
+  await speak(f,['The ball goes out of play. There goes the','final whistle!'],11);k.d.observe();
+  await settle(()=>k.events.filter(e=>e==='fill').length===2);
+  assert.deepEqual(k.requests.map(b=>b.context.summary),['half','full']);
+  assert.deepEqual(k.d.state().summarised,['half','full']);
+ }finally{k.d.detach()}
 });

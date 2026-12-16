@@ -825,3 +825,28 @@ test('a failed read from an already-open store is retried for the same viewing o
  f.room._storage=true;f.room.viewingStore=()=>({viewing:async()=>{if(++reads===1)throw Error('blocked');return {version:1,until,draft:'recovered',muted:false,selected:null,anchor:null,positions:[],replyDrafts:[]}},saveViewing:async()=>{}});
  f.api.authenticatePlayback(until);f.api.testBeginDurable(until);f.api.attachStorage();await tick();await tick();assert.equal(reads,1);f.elements('clip-storage-retry').onclick();await tick();await tick();assert.equal(reads,2);assert.equal(f.api.testDurableState().draft,'recovered');
 });
+
+test('a rescued goal picture gets a still but no speech work from the live programme',async()=>{
+ const f=await fixture(),signal=new AbortController().signal;
+ f.api.setCaptureSource('display',{track:f.track,startedAt:performance.now(),signal});
+ const card={clipId:'rescued',signature:'signed-picture',durationMs:10000};
+ f.room.publish=async()=>card;
+ await f.api.publishClip('Possible goal',[],10000,signal,()=>true,{pictureOnly:true,coverage:'partial',hint:'goal',sourceStartMs:1000,sourceEndMs:11000,cueMediaStartMs:4200,cueMediaEndMs:7900});
+ assert.equal(globalThis.__clip.stillJobs.at(-1)[0],card);
+ assert.equal(globalThis.__clip.captionJobs.length,0);
+});
+
+test('a silent goal has no mute control during playback or after it ends',async()=>{
+ const f=await fixture(),video=f.elements('clip-player');
+ f.api.connect();f.api.authenticatePlayback();
+ const card={clipId:'id',caption:'2026-11-04T12:34Z · goal? · no sound',durationMs:30000,expiresAtMs:Date.now()+60000,
+  totalBytes:1,manifest:{lengthBytes:1,sha256:'a'.repeat(64)}};
+ f.room.list=()=>[card];f.room.has=()=>true;f.room.download=async()=>[Uint8Array.of(1)];
+ video.play=()=>{video.paused=false;return Promise.resolve()};
+ f.api.addClip(card);f.api.renderClips();f.api.request('id','play');await tick();await tick();readyVideo(f);await tick();
+ assert.equal(f.api.programme().visual.playing,true);
+ assert.equal(f.elements('video-sound').hidden,true);
+ video.ended=true;video.dispatchEvent(new Event('ended'));await tick();
+ assert.equal(f.elements('video-sound').hidden,true);
+ assert.equal(f.elements('video-programme-position').textContent,'Earlier clip finished · no sound in this clip');
+});

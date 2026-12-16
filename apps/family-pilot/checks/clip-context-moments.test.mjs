@@ -1001,7 +1001,9 @@ test('on the sparse football page a penalty, a sending-off, the final whistle an
     assert.deepEqual(h.publications.map(p=>p[4].hint),[hint],text);
     h.controller.stop();
   }
-  for(const text of ['United are keeping the ball well in midfield.','Let us see that chance again on the replay, the shot was saved.','If he scores here it would be some story.','After the final whistle, the earlier passing move showed how Green United made space in midfield.','The home crowd wants a penalty.']){
+  for(const text of ['United are keeping the ball well in midfield.','Let us see that chance again on the replay, the shot was saved.','If he scores here it would be some story.','After the final whistle, the earlier passing move showed how Green United made space in midfield.','The home crowd wants a penalty.',
+    'When the final whistle goes we can look at the standings.','At the other ground there goes the final whistle.',
+    'There goes the final whistle?','They will keep pressing right to the final whistle.']){
     const h=sparseFootball();
     h.setTime(1000);h.controller.start();await tick();await h.fragments(1,13);
     h.setTime(26000);h.controller.observeTranscript({id:'quiet',startMs:23800,endMs:24200,text});await tick();

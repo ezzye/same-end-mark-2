@@ -177,3 +177,24 @@ test('automatic match labels distinguish footage requests from a verified score 
  assert.equal(matchClipLabel(caption),'Possible goal');
  assert.equal(matchClipLabel('Score: HAL MAR 0-0>1-0'),'Score change');
 });
+
+test('a verified goal picture without sound keeps its source note and tentative label',()=>{
+ const {pictureGoalCaption,pictureOnlyGoal}=modules.find(m=>m.pictureGoalCaption);
+ assert.equal(pictureOnlyGoal(automatic+" · audio hint: goal"),false);
+ for(const note of ['', 'x'.repeat(71)]){
+  const caption=pictureGoalCaption(Date.parse(utc),note);
+  assert.ok(caption.length<=120);
+  assert.equal(matchClipLabel(caption),'Possible goal · No sound');
+  assert.ok(pictureOnlyGoal(caption));
+  assert.equal(goalClipCandidate(caption),true);
+  assert.equal(clipSourceNote(card(caption)),note||undefined);
+  assert.equal(displayClipCaption(caption),note);
+  assert.equal(needsProgrammeWords(caption),false);
+  assert.match(clipContextNote(card(caption)),/has no sound/);
+ }
+ assert.throws(()=>pictureGoalCaption(Date.parse(utc),'x'.repeat(72)));
+ for(const text of ['Goal? · no sound','2026-99-99T12:34Z · goal? · no sound','2026-11-04T12:34Z · goal? · no sound tonight']){
+   assert.equal(matchClipLabel(text),undefined);
+   assert.equal(displayClipCaption(text),text);
+ }
+});

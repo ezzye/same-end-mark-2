@@ -99,32 +99,54 @@ function rawTimeOffsets(init: Uint8Array): Map<number, number> {
     return result;
 }
 
+// Only a timing failure on this input can permit a picture-only goal.
+// Keep the proof local. A decoder, MIME, byte, edit or format rejection
+// never grants the option and the new video is checked from scratch.
+class TrackTimeError extends Error {
+    constructor(readonly track:'audio'|'video', readonly timeMs:number, message:string){super(message)}
+}
+const sourceFault = new WeakMap<TrackTimeError,readonly MediaInput[]>();
+export function refusedPacketTime(error:unknown,objects:readonly MediaInput[]):number|undefined {
+    if (error instanceof TrackTimeError && sourceFault.get(error)===objects) return error.timeMs;
+}
+export function soundTimingRefused(error:unknown,objects:readonly MediaInput[]): error is TrackTimeError {
+    return error instanceof TrackTimeError && error.track==='audio' && sourceFault.get(error)===objects;
+}
+
 type TrackData = {
     track: InputTrack;
     config: VideoDecoderConfig | AudioDecoderConfig;
     packets: EncodedPacket[];
 };
-async function read(input: Input, check: () => void, allowEmptyVideo = false) { const vs = await input.getVideoTracks(), as = await input.getAudioTracks(), all = await input.getTracks(); check(); if (vs.length !== 1 || as.length > 1 || all.length !== 1 + as.length)
+async function read(input: Input, check: () => void, allowEmptyVideo = false, pictureOnly = false) { const vs = await input.getVideoTracks(), as = await input.getAudioTracks(), all = await input.getTracks(); check(); if (vs.length !== 1 || as.length > 1 || all.length !== 1 + as.length)
     throw Error('Unsupported clip track set'); const tracks: TrackData[] = []; for (const [track, kind] of [[vs[0], 'video'], ...(as.length ? [[as[0], 'audio'] as const] : [])] as const) {
     const codec = await track.getCodec(), config = await track.getDecoderConfig(), first = await track.getFirstTimestamp();
     check();
     if (!config || !Number.isFinite(first) || (kind === 'video' ? codec !== 'avc' || !config.codec.startsWith('avc1.') : codec !== 'aac' || config.codec !== 'mp4a.40.2'))
         throw Error('Unsupported clip codec');
     const packets: EncodedPacket[] = [];
+    // The original track and codec declarations must still agree in every
+    // fragment, even though none of the rejected sound will be copied.
+    if (pictureOnly && kind === 'audio') {
+        tracks.push({track,config,packets});
+        continue;
+    }
     let previous = -Infinity, bytes = 0;
     for await (const packet of new EncodedPacketSink(track).packets(undefined, undefined, { verifyKeyPackets: kind === 'video' })) {
         check();
-        if (packets.length >= MAX_PACKETS || !Number.isFinite(packet.timestamp) || !Number.isFinite(packet.duration) || packet.duration <= 0 || packet.timestamp < previous - 0.001 || (bytes += packet.data.byteLength) > LIMIT || !packet.data.byteLength)
+        if (packets.length >= MAX_PACKETS || !Number.isFinite(packet.timestamp) || !Number.isFinite(packet.duration) || packet.duration <= 0 || (bytes += packet.data.byteLength) > LIMIT || !packet.data.byteLength)
             throw Error('Unsupported packet timing or size');
+        if (packet.timestamp < previous - 0.001)
+            throw new TrackTimeError(kind,packet.timestamp*1000,'Unsupported packet timing or size');
         if (kind === 'video' && packet.duration > 0.25)
-            throw Error('Unsupported video packet duration');
+            throw new TrackTimeError(kind,packet.timestamp*1000,'Unsupported video packet duration');
         if (kind === 'audio' && 'sampleRate' in config &&
             Math.abs(packet.duration - 1024 / config.sampleRate) > 0.003)
-            throw Error('Unsupported AAC packet duration');
+            throw new TrackTimeError(kind,packet.timestamp*1000,'Unsupported AAC packet duration');
         // Timescale conversion may round each boundary by one tick. A 3 ms
         // allowance covers supported AVC/AAC timebases, not a missing sample.
         if (packets.length && Math.abs(packet.timestamp - previous - packets[packets.length - 1].duration) > 0.003)
-            throw Error('Gap or overlap in clip track');
+            throw new TrackTimeError(kind,packet.timestamp*1000,'Gap or overlap in clip track');
         previous = packet.timestamp;
         packets.push(packet);
     }
@@ -158,7 +180,8 @@ function inputFor(parts: Uint8Array[]): Input {
 }
 
 /** Copy a continuous, verified publisher window into a fresh fragmented timeline. */
-export async function remuxClipWindow(objects: readonly MediaInput[], signal: AbortSignal): Promise<{
+export async function remuxClipWindow(objects: readonly MediaInput[], signal: AbortSignal, soundFailure?:unknown): Promise<{
+    pictureOnly?: true;
     objects: MediaInput[];
     durationMs: number;
     sourceStartMs: number;
@@ -168,6 +191,9 @@ export async function remuxClipWindow(objects: readonly MediaInput[], signal: Ab
         throw cancelled();
     if (!Array.isArray(objects) || objects.length < 2 || objects.length > 24)
         throw Error('Invalid clip window');
+    const pictureOnly = soundFailure!==undefined;
+    if (pictureOnly && !soundTimingRefused(soundFailure,objects))
+        throw Error('Picture recovery needs a sound timing failure on the same window');
     const init = objects[0];
     let size = 0;
     for (let i = 0; i < objects.length; i++) {
@@ -198,14 +224,24 @@ export async function remuxClipWindow(objects: readonly MediaInput[], signal: Ab
         void output.cancel().catch(() => { }); }, TIMEOUT);
     const make = (parts: Uint8Array[]) => { const input = inputFor(parts); inputs.add(input); return input; };
     try {
+        const readSource = async (input:Input,allowEmptyVideo=false) => {
+            try {return await read(input,check,allowEmptyVideo,pictureOnly)}
+            catch(error) {
+                if (!pictureOnly && error instanceof TrackTimeError)
+                    sourceFault.set(error,objects);
+                throw error;
+            }
+        };
         const run = async () => {
-            const source = make(objects.map(x => x.bytes)), tracks = await read(source, check);
+            const source = make(objects.map(x => x.bytes)), original = await readSource(source);
             check();
-            const expectedMime = `video/mp4; codecs="${tracks.map(t => t.config.codec).join(', ')}"`;
+            const expectedMime = `video/mp4; codecs="${original.map(t => t.config.codec).join(', ')}"`;
             if (init.mime.toLowerCase().replace(/\s+/g, '') !== expectedMime.toLowerCase().replace(/\s+/g, ''))
                 throw Error('Clip MIME does not match codec configuration');
-            if (tracks.some(track => !offsets.has(track.track.id)) || offsets.size !== tracks.length)
+            if (original.some(track => !offsets.has(track.track.id)) || offsets.size !== original.length || (pictureOnly && original.length!==2))
                 throw Error('Track timebase mismatch');
+            const tracks = pictureOnly ? original.slice(0,1) : original;
+            const outputMime = pictureOnly ? `video/mp4; codecs="${tracks[0].config.codec}"` : init.mime;
             // Cue and caption clocks use the publisher video timeline. A video
             // edit would move that timeline relative to the returned PTS.
             if (offsets.get(tracks[0].track.id) !== 0)
@@ -221,9 +257,10 @@ export async function remuxClipWindow(objects: readonly MediaInput[], signal: Ab
             for (let i = 1; i < objects.length; i++) {
                 const part = make([init.bytes, objects[i].bytes]);
                 try {
-                    const ts = await read(part, check, i > 1 && i === objects.length - 1);
-                    if (ts.length !== tracks.length || ts.some((t, j) => !sameConfig(t.config, tracks[j].config)))
+                    const fragment = await readSource(part,!pictureOnly && i > 1 && i === objects.length - 1);
+                    if (fragment.length !== original.length || fragment.some((t, j) => t.track.id!==original[j].track.id || !sameConfig(t.config, original[j].config)))
                         throw Error('Incompatible fragment configuration');
+                    const ts = pictureOnly ? fragment.slice(0,1) : fragment;
                     if (ts.some(t => !offsets.has(t.track.id))) throw Error('Track timebase mismatch');
                     // A fragmented MP4 can finish with a few AAC packets after its final frame.
                     // The combined track and all earlier video packets are still mandatory.
@@ -274,7 +311,7 @@ export async function remuxClipWindow(objects: readonly MediaInput[], signal: Ab
             } | undefined, total = 0;
             const result: MediaInput[] = [];
             const push = (kind: 'init' | 'media', bytes: Uint8Array, start: number, duration: number) => { check(); if ((total += bytes.length) > OUTPUT_LIMIT)
-                throw Error('Clip window exceeds output limit'); result.push({ kind, track: 'muxed', sequence: kind === 'init' ? 0 : result.length, mediaStartMs: Math.max(0, Math.round(start * 1000)), durationMs: Math.round(duration * 1000), mime: init.mime, codecConfigId: init.codecConfigId, bytes }); };
+                throw Error('Clip window exceeds output limit'); result.push({ kind, track: 'muxed', sequence: kind === 'init' ? 0 : result.length, mediaStartMs: Math.max(0, Math.round(start * 1000)), durationMs: Math.round(duration * 1000), mime: outputMime, codecConfigId: init.codecConfigId, bytes }); };
             output = new Output({ format: new Mp4OutputFormat({ fastStart: 'fragmented', minimumFragmentDuration: 1.8, onFtyp(data) { ftyp = exactBox(data, 'ftyp'); }, onMoov(data) { if (!ftyp)
                         throw Error('Missing ftyp'); push('init', concat(ftyp, exactBox(data, 'moov')), 0, 0); ftyp = undefined; }, onMoof(data, _position, time) { if (moof || !Number.isFinite(time))
                         throw Error('Invalid fragment'); moof = { bytes: exactBox(data, 'moof'), time }; }, onMdat(data) { if (!moof)
@@ -325,7 +362,7 @@ export async function remuxClipWindow(objects: readonly MediaInput[], signal: Ab
                 }
             }
             check();
-            return { objects: result, durationMs: Math.ceil((end - origin) * 1000), sourceStartMs: Math.round(origin * 1000), sourceEndMs: Math.round(end * 1000) };
+            return { ...(pictureOnly ? { pictureOnly:true as const } : {}), objects: result, durationMs: Math.ceil((end - origin) * 1000), sourceStartMs: Math.round(origin * 1000), sourceEndMs: Math.round(end * 1000) };
         };
         return await Promise.race([run(), interrupted]);
     }

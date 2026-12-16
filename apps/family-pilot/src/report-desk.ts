@@ -4,6 +4,7 @@ import {breakCue,breakCueIn,type BreakCue} from './break-cue';
 import {randomKey} from './authority';
 import type {EditorPost,EditorProfile} from './commentary-contract';
 import {isSharerEditorAdvertising} from './editor-ad-policy';
+import {SCORER_NOTE,unsupportedJointScorer} from './editor-uncertain-score';
 import {isVerbatimPost} from './editor-own-words';
 import {readableReport} from './public-narrative';
 import type {TranscriptEntry} from './transcript-room';
@@ -67,6 +68,7 @@ export type ReportDeskContext={
  /** True when the writer accepts `summary` (the coordinator says so). Without it a summary is asked for as an ordinary report. */
  summaries?:()=>boolean;
  publishedSummaries?:()=>Iterable<BreakCue>;
+ football?:()=>boolean;
  /** What viewers said in reply to the room's questions, newest last. */
  answers:()=>{question:string;answer:string}[];
  /** Put a question to the room's chat. */
@@ -117,13 +119,13 @@ export function reportContext(background:ReportBackground,answers:readonly {ques
 // listing text, previous summaries and questions do not establish match time.
 export function footballTimingFaults(copy:string,quotes:readonly string[],summary?:SummaryKind){
  const faults:string[]=[];
- const finalClaim=/\b(?:the (?:result|win|draw|defeat) (?:leaves|puts|moves|takes|means|lifted|left)|(?:the )?(?:game|match) (?:ended|finished|ends|finishes|is over|has (?:ended|finished))|final (?:score|result)|full[- ]?time (?:result|score)|at (?:the )?final whistle|ran out \w+ winners|secured (?:a|the) (?:win|victory))\b/i;
+ const finalClaim=/\b(?:the (?:result|win|draw|defeat) (?:leaves|puts|moves|takes|means|lifted|left)|(?:the )?(?:game|match) (?:ended|finished|ends|finishes|is over|has (?:ended|finished))|final (?:score|result)|full[- ]?time (?:result|score|summary|report)|at (?:the )?final whistle|ran out \w+ winners|secured (?:a|the) (?:win|victory))\b/i;
  const phaseClaim=/\b(?:second[- ]half|after (?:the )?(?:interval|break|restart)|since half[- ]?time)\b/i;
  // A quoted preview, a negation and a different match are not announcements.
  const elsewhere=/\b(?:another|other|previous|last|earlier|reverse) (?:match|game|fixture|ground|season|meeting|week|time|stadium)\b|\b(?:yesterday|replay|elsewhere|tomorrow)\b/i;
  const prospective=/\b(?:would|might|could|if|will|should|can|must|need(?:s)? to|have to|has to|looking (?:ahead|forward)|to come|coming up|still to play)\b/i;
  const uncertain=/\b(?:before|until|never|not|yet|nearly)\b|n['’]t\b/i;
- const speech=quotes.flatMap(q=>q.split(/[.!?;\n]+/)).filter(s=>!elsewhere.test(s));
+ const speech=quotes.flatMap(q=>q.match(/[^.!?;\n]+\??/gu)??[]).filter(s=>!elsewhere.test(s)&&!s.endsWith('?'));
  const relevant=speech.filter(s=>!prospective.test(s)&&!uncertain.test(s));
  const underway=/\b(?:in(?:to)? (?:the |this )?second[- ]half|second[- ]half (?:(?:is |has |now )?(?:under ?way|started|begun)|goal|equaliser|winner)|(?:scored|scores|struck|equalised|equalises|took the lead) (?:after (?:the )?(?:interval|break|restart)|since half[- ]?time))\b/i;
  // A prediction can support another prediction, never an announcement. Check
@@ -141,14 +143,20 @@ export function footballTimingFaults(copy:string,quotes:readonly string[],summar
   phaseClaim.test(part)&&!(previewCited&&preview(part)));
  if(assertsPlay&&(summary==='half'||!relevant.some(s=>underway.test(s))))
   faults.push('The cited speech does not establish the second half. Remove that timing and describe just the supported play.');
- if(finalClaim.test(copy)){
+ // The summary itself tells the room that play ended, even if the writer
+ // supplies a headline without a result and retells only early chances.
+ if(summary==='full'||finalClaim.test(copy)){
   const standings=/\b(?:on points|in the table|in the league|(?:top|bottom) of the table|points (?:clear|behind|ahead)|relegation (?:zone|places))\b/i;
   const tied=/\b(?:level|tied|equal) on points\b/i;
   const draw=/\b(?:ended|finished|ends|finishes) (?:all square|level|in a draw)\b/i;
-  const levelScore=/\b(?:draw|all square|(?:finished|ended) level|(?:one|two|three|four|five|a|[1-9]) goals? each|([0-9]+)[-–]\1)\b/i;
-  if(summary==='half'||!relevant.some(s=>breakCue(s)==='full'))
+  const levelScore=/\b(?:all square|(?:finished|ended) level|(?:one|two|three|four|five|a|[1-9]) goals? each|([0-9]+)[-–]\1|(?:ended|ends|finished|finishes) in a draw|(?:it['’]s|it is|that['’]s|that is) a draw)\b|^\s*(?:a )?draw(?: here)?\s*$/i;
+  const earlierOrUnsettled=/\b(?:at (?:the )?break|half[- ]?time|first half|earlier|possible|possibly|likely|predicted|perhaps|chance of|hoping|wanted|was|were|looked)\b/i;
+  const stillOpen=/\b(?:could|might|may|can) (?:still )?(?:draw|win|lose) (?:this|it|the (?:game|match))\b|\b(?:a draw|victory|a win) (?:is|remains) (?:still )?possible\b/i;
+  if(summary==='half'||!speech.some(s=>breakCue(s,true)==='full'))
    faults.push('No final whistle is established. Do not claim a result or the effect of that result on the table.');
-  else if(draw.test(copy)&&!relevant.some(s=>levelScore.test(s)))
+  else if(summary==='full'&&stillOpen.test(copy))
+   faults.push('The closing report still forecasts an outcome. Remove the prediction.');
+  else if(draw.test(copy)&&!relevant.some(s=>!earlierOrUnsettled.test(s.replace(/\bfinal score was\b/i,'final score'))&&levelScore.test(s)))
    faults.push('A whistle alone does not establish a draw. Remove the unsupported result.');
   else if(standings.test(copy)&&!relevant.some(s=>tied.test(copy)?tied.test(s):standings.test(s)))
    faults.push('The cited speech does not give the effect of the result on the table. Remove that claim.');
@@ -303,6 +311,7 @@ export function createReportDesk(){
      // A full-time cue can span two consecutive excerpts. Check the actual
      // announcement retained with this summary, not the type of summary.
      if(summary==='full'&&pending)words.push(pending.proofs.map(p=>p.text).join(' '));
+     if(unsupportedJointScorer(report,snapshot))faults.unshift(SCORER_NOTE);
      faults.unshift(...footballTimingFaults(report.headline+'\n'+report.text,words,summary));
     }
     if(faults.length){notes=faults;continue}
@@ -371,7 +380,7 @@ export function createReportDesk(){
     }
     if(!usable(t)){previous=undefined;continue}
     if(timing()==='breaks'&&c.current()&&(isActive||nextCue())){
-     const cue=breakCueIn(t,previous);
+     const cue=breakCueIn(t,previous,c.football?.()??false);
      if(cue&&!summarised.has(cue.kind)&&!cues.has(cue.kind)&&!summarised.has('full')){
       const at=now();
       // A break announced soon after the timed round-up is the period that round-up covered. It is confirmed, not

@@ -5,8 +5,8 @@ import {execFileSync} from 'node:child_process';
 import {mkdtempSync,readFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-const built=await build({stdin:{contents:"export {remuxClipWindow} from './src/clip-window-source';export {planBaselineWindow} from './src/clip-window-plan';export {extractClipAudioAsset,inspectClipAudioAsset} from './src/clip-audio-asset-source';export {sourceWindowContains} from './src/clip-window-coverage';",resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',write:false});
-const {remuxClipWindow,planBaselineWindow,extractClipAudioAsset,inspectClipAudioAsset,sourceWindowContains}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'));
+const built=await build({stdin:{contents:"export {createClipContextMoments} from './src/clip-context-moments';export {matchClipLabel} from './src/clip-presentation';export {remuxClipWindow} from './src/clip-window-source';export {planBaselineWindow} from './src/clip-window-plan';export {extractClipAudioAsset,inspectClipAudioAsset} from './src/clip-audio-asset-source';export {sourceWindowContains} from './src/clip-window-coverage';",resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',write:false});
+const {createClipContextMoments,matchClipLabel,remuxClipWindow,planBaselineWindow,extractClipAudioAsset,inspectClipAudioAsset,sourceWindowContains}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'));
 function fixture(sampleRate=48000,durationSeconds=8){const dir=mkdtempSync(join(tmpdir(),'clip-window-'));try{const path=join(dir,'in.mp4');execFileSync('ffmpeg',['-hide_banner','-loglevel','error','-f','lavfi','-i','testsrc2=size=160x90:rate=10','-f','lavfi','-i',`sine=frequency=440:sample_rate=${sampleRate}`,'-t',String(durationSeconds),'-c:v','libx264','-pix_fmt','yuv420p','-g','20','-bf','0','-c:a','aac','-movflags','empty_moov+default_base_moof+frag_keyframe','-y',path]);const bytes=readFileSync(path),boxes=[];for(let p=0;p<bytes.length;){const size=bytes.readUInt32BE(p),type=bytes.toString('ascii',p+4,p+8);assert(size>=8);boxes.push({type,bytes:bytes.subarray(p,p+size)});p+=size}const init=Buffer.concat(boxes.filter(x=>x.type==='ftyp'||x.type==='moov').map(x=>x.bytes));const fragments=[];for(let i=0;i<boxes.length;i++)if(boxes[i].type==='moof'){assert.equal(boxes[i+1].type,'mdat');fragments.push(Buffer.concat([boxes[i].bytes,boxes[i+1].bytes]))}assert(fragments.length>=3);const base={track:'muxed',mime:'video/mp4; codecs="avc1.64000a, mp4a.40.2"',codecConfigId:'same'};return [{...base,kind:'init',sequence:0,mediaStartMs:0,durationMs:0,bytes:new Uint8Array(init)},...fragments.map((b,i)=>({...base,kind:'media',sequence:i+1,mediaStartMs:i*2000,durationMs:2000,bytes:new Uint8Array(b)}))]}finally{rmSync(dir,{recursive:true,force:true})}}
 test('copies real continuous audio and video fragments from a nonzero source origin',async()=>{const f=fixture(),result=await remuxClipWindow([f[0],...f.slice(2,4)],new AbortController().signal);assert(result.sourceStartMs>1000);assert(result.durationMs>3000);assert.equal(result.objects[0].kind,'init');assert(result.objects.length>=2);assert.equal(result.objects[1].sequence,1)});
 test('actual remux packet bounds qualify an interior cue without inventing missing edge coverage',async()=>{
@@ -27,16 +27,16 @@ test('rejects invented absolute start and final duration', async () => {
   await assert.rejects(remuxClipWindow(extended, new AbortController().signal), /end does not match/);
 });
 
-function changeAudioDecodeTime(fragment, delta) {
+function changeTrackDecodeTime(fragment, delta, trackId=2) {
   const result = Buffer.from(fragment);
-  function walk(start, end, audio = false) {
+  function walk(start, end, selected = false) {
     for (let p = start; p < end;) {
       const n = result.readUInt32BE(p), type = result.toString('ascii', p + 4, p + 8);
       if (type === 'traf') {
         const id = result.readUInt32BE(p + 8 + 12);
-        walk(p + 8, p + n, id === 2);
+        walk(p + 8, p + n, id === trackId);
       } else if (type === 'moof') walk(p + 8, p + n);
-      else if (type === 'tfdt' && audio) {
+      else if (type === 'tfdt' && selected) {
         const version = result[p + 8];
         if (version === 1) result.writeBigUInt64BE(result.readBigUInt64BE(p + 12) + BigInt(delta), p + 12);
         else result.writeUInt32BE(result.readUInt32BE(p + 12) + delta, p + 12);
@@ -51,7 +51,7 @@ function changeAudioDecodeTime(fragment, delta) {
 test('rejects gaps and overlaps at the AAC fragment boundary', async () => {
   const f = fixture();
   for (const delta of [3000, -3000]) {
-    const altered = [f[0], f[1], {...f[2], bytes: changeAudioDecodeTime(f[2].bytes, delta)}];
+    const altered = [f[0], f[1], {...f[2], bytes: changeTrackDecodeTime(f[2].bytes, delta)}];
     await assert.rejects(remuxClipWindow(altered, new AbortController().signal), /Gap or overlap|Unsupported packet timing/);
   }
 });
@@ -122,4 +122,98 @@ test('rejects a nonzero video edit that would shift the cue clock',async()=>{
 test('thirty-second selected parent remuxes real packets and produces full verified audio asset',async()=>{
  const objects=fixture(48000,32),plan=planBaselineWindow(objects,true);assert.equal(plan.state,'ready');assert.equal(plan.coverage,'complete');const out=await remuxClipWindow(plan.objects,new AbortController().signal);assert(out.durationMs>=29900&&out.durationMs<=32000);const parts=out.objects.map(o=>o.bytes),totalBytes=parts.reduce((n,b)=>n+b.length,0);assert(totalBytes<=3*1024*1024-65536);
  const parent={expiresAtMs:Date.now()+60000,durationMs:out.durationMs,objectCount:parts.length,totalBytes};const audio=await extractClipAudioAsset(parent,parts,new AbortController().signal);assert(audio);assert(audio.durationMs>=29500&&audio.durationMs<=parent.durationMs+250);const verified=await inspectClipAudioAsset(audio.bytes,parent.durationMs,new AbortController().signal);assert.equal(verified.durationMs,audio.durationMs);
+});
+
+test('a goal with a gap in the sound can keep its checked picture, with no sound bytes',async()=>{
+ const f=fixture(48000,16),c=new AbortController();
+ const damaged=f.map((v,i)=>i===4?{...v,bytes:changeTrackDecodeTime(v.bytes,2400)}:v);
+ const refusal=await remuxClipWindow(damaged,c.signal).catch(e=>e);
+ assert.equal(refusal.track,'audio');
+ assert.match(refusal.message,/Gap or overlap/);
+ const silent=await remuxClipWindow(damaged,c.signal,refusal);
+ assert.equal(silent.pictureOnly,true);
+ assert.ok(silent.durationMs>15_000&&silent.sourceStartMs<100&&silent.sourceEndMs>15_000);
+ assert.ok(silent.objects.every(o=>o.mime==='video/mp4; codecs="avc1.64000a"'));
+ const confirmed=await remuxClipWindow(silent.objects,c.signal);
+ assert.ok(Math.abs(confirmed.durationMs-silent.durationMs)<5);
+ await assert.rejects(remuxClipWindow(f,c.signal,refusal),/same window/);
+ await assert.rejects(remuxClipWindow(damaged,c.signal,new Error('audio')),/same window/);
+ await assert.rejects(remuxClipWindow(damaged,c.signal),/Gap or overlap/);
+ c.abort();
+ await assert.rejects(remuxClipWindow(damaged,c.signal,refusal),{name:'AbortError'});
+});
+
+test('rejecting audio never waives a wrong fragment time or damaged picture',async()=>{
+ const f=fixture(48000,16),s=new AbortController().signal;
+ const media=f.map((v,i)=>i===4?{...v,bytes:changeTrackDecodeTime(v.bytes,-2400)}:v);
+ const shifted=media.map((v,i)=>i?{...v,mediaStartMs:v.mediaStartMs+1_000}:v);
+ const refusal=await remuxClipWindow(shifted,s).catch(e=>e);
+ assert.equal(refusal.track,'audio');
+ await assert.rejects(remuxClipWindow(shifted,s,refusal),/start does not match/);
+ const changed=media.map((v,i)=>i===3?{...v,bytes:changeTrackDecodeTime(v.bytes,1200,1)}:v);
+ const wrong=await remuxClipWindow(changed,s).catch(e=>e);
+ assert.equal(wrong.track,'video');
+ await assert.rejects(remuxClipWindow(changed,s,wrong),/same window/);
+});
+
+test('the goal selector keeps a real encoded play through a bad edge or damaged audio, never a broken picture',async()=>{
+ class Track extends EventTarget{
+  readyState='live';
+  constructor(kind){super();this.kind=kind}
+  stop(){this.readyState='ended'}
+ }
+ class Stream extends EventTarget{
+  tracks=[new Track('video'),new Track('audio')];
+  getTracks(){return this.tracks}
+  getVideoTracks(){return this.tracks.slice(0,1)}
+  getAudioTracks(){return this.tracks.slice(1)}
+  clone(){return new Stream()}
+ }
+ const previous=globalThis.MediaStream,source=fixture(48000,46);
+ globalThis.MediaStream=Stream;
+ try{
+  for(const [part,track,expected] of [[7,2,'sound'],[20,2,'sound'],[14,2,'silent'],[14,1,'reject']]){
+   let time=0,writer,exporting=false;
+   const posts=[],attempts=[];
+   const unit=createClipContextMoments({
+    choose:async()=>new Stream(),captureEarliest:()=>0,now:()=>({mono:time,wall:1700000000000+time}),
+    publisher:async(_,options)=>{writer=options;await writer.onObject(source[0]);return {stop:async()=>{}}},
+    current:()=>true,ready:()=>true,capacity:()=>({busy:false,used:0,count:0}),
+    changed:()=>{},setTimer:()=>1,clearTimer:()=>{},
+    pacing:{routine:false,openingHoldMs:0,baselineMs:60000,limit:3,windowMs:900000,keepRoomForGoals:true},
+    remux:async(...args)=>{
+     attempts.push(args[0]);exporting=true;
+     try{return await remuxClipWindow(...args)}finally{exporting=false}
+    },
+    publish:async(caption,items,duration,signal,context)=>{posts.push({caption,items,context});return true}
+   });
+   const tick=()=>new Promise(done=>setImmediate(done));
+   unit.start();
+   try{
+    await tick();
+    for(let i=1;i<=22;i++){
+     const x=source[i];time=i*2000;
+     await writer.onObject(i===part?{...x,bytes:changeTrackDecodeTime(x.bytes,track===2?2400:1500,track)}:x);
+    }
+    assert.ok(unit.observeScoringCall(26500,{startMs:24500,endMs:28500}));
+    await tick();
+    for(let i=0;i<3000&&(exporting||unit.stats().publishing);i++)await new Promise(done=>setTimeout(done,2));
+    assert.ok(!exporting&&attempts.length>=2&&attempts.length<=3,'attempts for fragment '+part);
+    assert.equal(posts.length,expected==='reject'?0:1);
+    assert.equal(unit.stats().publicationReservations,posts.length);
+    if(!posts.length)continue;
+    const {caption,items,context}=posts[0];
+    assert.ok(context.sourceStartMs<=20500&&context.sourceEndMs>=32500);
+    assert.ok(items.every(x=>x.mime.includes('mp4a')===(expected==='sound')));
+    assert.equal(matchClipLabel(caption),expected==='sound'?'Possible goal':'Possible goal · No sound');
+    assert.equal(!!context.pictureOnly,expected==='silent');
+    if(expected==='silent')assert.equal(context.scoreCaption,undefined);
+    if(part===20)assert.ok(context.sourceStartMs<12000,'tail damage must preserve the approach');
+    if(part===7)assert.ok(context.sourceEndMs>39500,'early damage must preserve the reaction');
+   }finally{unit.stop()}
+  }
+ }finally{
+  if(previous===undefined)delete globalThis.MediaStream;
+  else globalThis.MediaStream=previous;
+ }
 });
