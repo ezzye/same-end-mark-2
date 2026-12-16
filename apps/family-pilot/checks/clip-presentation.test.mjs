@@ -11,7 +11,7 @@ const modules = await Promise.all(
   bundle.outputFiles.map(file => import('data:text/javascript;base64,' + Buffer.from(file.contents).toString('base64'))),
 );
 const {sourceNoteCaption} = modules.find(m => m.sourceNoteCaption);
-const {clipPresentation, sharedClipTime, clipMomentTitle, clipMomentReference, clipSourceNote, clipContextNote, displayClipCaption,
+const {matchClipLabel, goalClipCandidate, clipPresentation, sharedClipTime, clipMomentTitle, clipMomentReference, clipSourceNote, clipContextNote, displayClipCaption,
   suggestedShareCaption, needsProgrammeWords} = modules.find(m => m.clipSourceNote);
 
 const utc = '2026-11-04T12:34:56Z';
@@ -101,7 +101,9 @@ test('the sharer\'s own note is shown as the note and nothing else', () => {
   const note = 'Archive: Qatar v Ecuador, 2022. Same penalty replayed. Generated voice.';
   const caption = sourceNoteCaption(note, `${automatic} · audio hint: penalty · partial context`);
   assert(caption.length <= 120);
-  assert.match(caption, / · partial · possible · Source: /);
+  assert.match(caption, / · partial · penalty\? · Source: /);
+  assert.equal(matchClipLabel(caption),'Possible penalty');
+  assert.equal(clipSourceNote({caption:caption.replace('penalty?', 'possible')}),note,'old signed markers still parse');
   assert.equal(clipSourceNote({caption}), note);
   assert.equal(clipPresentation(card(caption)).caption, note);
   assert.equal(clipPresentation(card(caption)).original, note);
@@ -136,4 +138,40 @@ test('a scene clip says a title it read, and nothing for a cut or a fade', () =>
     assert.equal(clipMomentTitle(card(caption)), `Clip shared at ${sharedClipTime(1000)}`);
   }
   assert.equal(clipPresentation(card('Screen: picture change · Source: The Long Field')).caption, '');
+});
+
+test('automatic match labels distinguish footage requests from a verified score and a manually written caption',()=>{
+ for(const [marker,label,preferred] of [
+  ['Possible goal detected','Possible goal',true],
+  ['audio hint: goal','Possible goal',true],
+  ['audio hint: chance','Chance or save',false],
+  ['audio hint: penalty','Possible penalty',false],
+  ['audio hint: red card','Possible red card',false],
+  ['audio hint: final whistle','Possible final whistle',false],
+  ['The score changed on the shared screen.','Score change',true],
+  ['Audio suggests a possible moment',undefined,false],
+ ]){
+  for(const suffix of ['',' · partial context']){
+   const caption=automatic+' · '+marker+suffix;
+   assert.equal(matchClipLabel(caption),label,caption);
+   const withNote=sourceNoteCaption('A'.repeat(71),caption);
+   assert.ok(withNote.length<=120);
+   assert.equal(matchClipLabel(withNote),label,withNote);
+   assert.equal(clipSourceNote({caption:withNote}),'A'.repeat(71));
+   assert.equal(goalClipCandidate(caption),preferred);
+   assert.doesNotMatch(displayClipCaption(caption),/Recorded moment|audio hint/);
+  }
+ }
+ for(const text of ['Goal!', 'Their defender scores!', 'Possible goal detected', automatic+' · audio hint: goal and more',
+    automatic.replace('11-04','13-35')+' · audio hint: goal']){
+  assert.equal(matchClipLabel(text),undefined);assert.equal(goalClipCandidate(text),false);
+  assert.equal(displayClipCaption(text),text);
+ }
+ const note='n'.repeat(71);
+ const caption=sourceNoteCaption(note,automatic+' · audio hint: goal · partial context');
+ assert.ok(caption.length<=120);
+ assert.equal(clipSourceNote({caption}),note);assert.equal(goalClipCandidate(caption),true);
+ assert.equal(clipContextNote({caption}),'Partial context');
+ assert.equal(matchClipLabel(caption),'Possible goal');
+ assert.equal(matchClipLabel('Score: HAL MAR 0-0>1-0'),'Score change');
 });

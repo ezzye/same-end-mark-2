@@ -372,3 +372,150 @@ test('two crowd-backed calls inside the old time-only duplicate window retain tw
   tick(38);tick(53);tick(54);
   assert.deepEqual(goals().map(event=>[event.atMs,event.score?.toHome,event.score?.toAway]),[[12_000,1,0],[27_000,1,1]]);
 });
+
+test('a short live call plus a nearby rise can find the play without a readable board or any score claim',()=>{
+  for(const phrase of ['Lane takes a two-nothing lead!', 'Green doubles North Town’s lead.', 'Reed for a shot goal.',
+    'Jones heads it into the back of the net.', 'What a finish!', 'Sends the keeper the wrong way and the visitors are back in the game.']){
+    for(const coarse of [true,undefined]){
+      const clips=[],events=[];
+      const fusion=createProgrammeEventFusion({spokenLeadHighlights:()=>true,onEvent:e=>events.push(e),
+        onScoringHighlight:(at,span)=>clips.push({at,span})});
+      fusion.observe({...words('asr',42,phrase,46),coarse});fusion.advance(57_000);
+      assert.equal(clips.length,0,phrase);
+      fusion.observe(crowd(40,45));fusion.advance(58_000);fusion.advance(80_000);
+      assert.deepEqual(clips,[{at:40_000,span:{startMs:40_000,endMs:46_000}}],phrase);
+      assert.deepEqual(events,[],phrase);
+    }
+  }
+});
+
+test('blocked, historical, generic and non-scoring calls never spend a goal slot',()=>{
+  for(const text of ["It's in the area.", "It's in between the defenders.", "It is in such a mess.",
+    'Avery starts in goal for City.', 'One day he might score.', 'The day that he scores will be memorable.',
+    'They have scored the most goals at home.', 'Lane scored his first goal for his country.',
+    "It's a goal kick.", 'A shot on goal.', 'If he takes a two-nil lead.', 'A replay of a shot goal.',
+    'The goal has been ruled out.', 'He has not scored.', 'What a finish?']){
+    for(const coarse of [true,undefined]){
+      const seen=[];
+      const f=createProgrammeEventFusion({spokenLeadHighlights:()=>true,onEvent:e=>seen.push(e),onScoringHighlight:at=>seen.push(at)});
+      f.observe({...words('asr',20,text,24),coarse});f.observe(crowd(18,27));f.advance(27_000);f.advance(49_000);
+      assert.deepEqual(seen,[],text);assert.equal(f.scorePlayAt(44_000,49_000),undefined,text);
+    }
+  }
+  for(const veto of ['He was offside.', 'No goal.', 'There is a VAR check.']){
+    const seen=[];
+    const f=createProgrammeEventFusion({spokenLeadHighlights:()=>true,onEvent:e=>seen.push(e),onScoringHighlight:at=>seen.push(at)});
+    f.observe(words('asr',20,'Gray for a shot, goal!',22));f.observe(crowd(20,24));f.advance(24_000);
+    f.observe(words('asr',25,veto,27));f.advance(47_000);
+    assert.deepEqual(seen,[],veto);
+  }
+});
+
+test('a delayed board can locate an earlier play despite a late transcript, but cannot borrow a previous goal',()=>{
+  const f=createProgrammeEventFusion({spokenLeadHighlights:()=>true,onEvent:()=>{}});
+  f.observe(crowd(18,24));f.advance(31_000);
+  assert.equal(f.scorePlayAt(48_000,52_000),undefined,'noise alone is ambiguous');
+  f.observe(words('asr',20,'Lane for a shot goal.',23));f.advance(59_000);
+  assert.equal(f.scorePlayAt(48_000,52_000),18_000);
+  assert.equal(f.scorePlayAt(48_000,52_000,31_000),undefined,'already used by a previous change');
+  f.observe({...words('asr',42,'A second attack and Reed scores!',46),coarse:true});
+  assert.equal(f.scorePlayAt(48_000,52_000),undefined,'no choice between two distinct calls');
+  assert.equal(f.scorePlayAt(48_000,52_000,31_000),44_000);
+  f.resetFootball(false);
+  assert.equal(f.scorePlayAt(48_000,52_000,31_000),undefined);
+});
+
+test('attacking play and a distinct later result select the earlier footage once, without reporting a score',()=>{
+  const pairs=[
+    ['Reed rises to the header!', 'She gets her first goal of the season.'],
+    ['Reed for a shot goal. The defence could not clear it.', '(crowd chattering) The goal came with 23, 40 to go.'],
+    ['What a header, goal!', 'That goal was scored at 72:44.'],
+    ['The cross comes over.', 'He has just tucked it into the back of the net.'],
+    ['Here is Gray. Gray!', 'An early lead for Vale.'],
+    ['Jones steps up, sends the goalkeeper the wrong way. Town are back in the game.', "It's 2-1 to City."],
+    ['He hits the post!', 'A simple finish.', 'The celebrations continue.'],
+  ];
+  for(const pair of pairs){
+    for(const coarse of [true,undefined]){
+      const clips=[],events=[];
+      const f=createProgrammeEventFusion({spokenLeadHighlights:()=>true,onEvent:e=>events.push(e),
+        onScoringHighlight:(...args)=>clips.push(args)});
+      pair.forEach((text,i)=>f.observe({...words('asr',20+i*10,text,24+i*10),coarse}));
+      f.advance(46_000);f.advance(49_000);
+      assert.deepEqual(clips,[[22_000,{startMs:20_000,endMs:24_000},true,'attack-and-result']],pair.join(' '));
+      assert.deepEqual(events,[]);
+      assert.equal(f.scorePlayAt(44_000,48_000),22_000,'vote can reuse the attack, not the explanation');
+      assert.equal(f.scorePlayAt(44_000,48_000,27_000),undefined);
+    }
+  }
+});
+
+test('delayed remarks, replays and denials do not turn a chance into a goal clip',()=>{
+  for(const [move,result,offset=10,between] of [
+    ['The corner arrives.', 'She did not get her first goal of the season.'],
+    ['A shot on goal.', 'That goal was scored at 12:45.'],
+    ['A shot goal.', 'The goal came with 12 minutes remaining last week.'],
+    ['A shot goal.', 'The goal came with 12 minutes remaining.',25],
+    ['A shot goal.', 'That goal was scored at 12:45.',15,'There is a VAR check.'],
+    ['City take a two-nil lead.', 'The goal came with two minutes remaining.'],
+    ['He shoots.', 'He has just fired it into the side net.'],
+    ['She shoots.', 'She almost gets her first goal of the season.'],
+    ['They prepare a cross.', 'She got her first goal of the season last week.'],
+    ['The corner arrives.', 'She gets her first goal of the season?',10],
+    ['The corner arrives.', 'She gets her first goal of the season.',29],
+    ['The corner arrives.', 'She gets her first goal of the season.',19,'Another look at the replay.'],
+    ['The corner arrives.', 'She gets her first goal of the season.',19,'No goal.'],
+    ['Goal kick.', 'He claims his second goal for Town.'],
+    ['Just a free kick.', 'An early lead for Vale.'],
+    ['He hits the post.', 'The celebrations continue.'],
+    ['The cross comes over.', "It's 2-1 to City."],
+  ]){
+    const seen=[];
+    const f=createProgrammeEventFusion({spokenLeadHighlights:()=>true,onEvent:x=>seen.push(x),onScoringHighlight:x=>seen.push(x)});
+    f.observe({...words('asr',20,move,24),coarse:true});
+    if(between)f.observe({...words('asr',29,between,33),coarse:true});
+    f.observe({...words('asr',20+offset,result,24+offset),coarse:true});
+    f.advance(30_000+offset);
+    assert.deepEqual(seen,[],move+' '+result);assert.equal(f.scorePlayAt(50_000,55_000),undefined,result);
+  }
+});
+
+test('an effort, an immediate reaction and a separate sound rise select a chance once, never a goal',()=>{
+ for(const pair of [
+  ['And a shot on target!', '[Cheering]'],
+  ['The header comes in.', '(crowd cheering)'],
+  ["It's across. Oh boy. That was too easy."],
+  ['Reed lets fly.', 'Oh yes!'],
+ ]){
+   const chances=[],goals=[];
+   const f=createProgrammeEventFusion({spokenLeadHighlights:()=>true,onEvent:e=>goals.push(e),
+     onReactedChance:s=>chances.push(s),onScoringHighlight:at=>goals.push(at)});
+   pair.forEach((text,i)=>f.observe(words('asr',20+i*4,text,24+i*4)));
+   f.advance(32_000);assert.equal(chances.length,0,'no acoustic evidence');
+   f.observe(crowd(23,28));f.advance(34_000);f.advance(43_000);
+   assert.deepEqual(chances,[{startMs:20_000,endMs:pair.length===1?24_000:28_000}],pair.join(' '));
+   assert.equal(f.scorePlayAt(34_000,41_000),undefined);
+   assert.deepEqual(goals,[]);
+ }
+});
+
+test('a chant, a replay, a recap or a single reaction cannot manufacture a chance',()=>{
+ for(const [move,reply,second=25,enabled=true] of [
+   ['The crowd are standing up.','(cheering)'],
+   ['Another look at that shot.', '[applause]'],
+   ['He might have a shot.', 'Oh boy!'],
+   ['The shot is in the replay.', 'Oh yes!'],
+   ['She shoots!', 'Listen to the crowd.'],
+   ['They shoot!', '[cheering]',36],
+   ['Another header.', 'Offside. [cheering]'],
+   ['Another header.', 'He scores! Oh boy!'],
+   ['He shoots!', '[cheering]',25,false],
+ ]){
+   const chances=[];
+   const f=createProgrammeEventFusion({football:enabled,spokenLeadHighlights:()=>true,onEvent:()=>{},
+     onReactedChance:s=>chances.push(s)});
+   f.observe(words('asr',20,move,24));f.observe(words('asr',second,reply));f.observe(crowd(22,27));
+   f.advance(40_000);
+   assert.deepEqual(chances,[],move+' '+reply);
+ }
+});

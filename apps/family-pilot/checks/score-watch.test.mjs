@@ -127,11 +127,14 @@ test('the watch is on unless the config says false', async () => {
   assert.throws(() => readStreamingConfig(edited(c => { c.highlights.scoreWatch = 'no'; })), /highlights\.scoreWatch/);
 });
 
-test('the clip is placed on the last sample of the old score, whatever the wait for the new one', () => {
+test('a continuous score display reaches back before the first changed reading, a long gap stays near the old score', () => {
   const change = {home: 'HAL', away: 'MAR', fromHome: 0, fromAway: 0, toHome: 1, toAway: 0, lastOldMs: 100_000, firstNewMs: 110_000, settledMs: 120_000};
-  assert.deepEqual(scoreWatchCall(change), {callMs: 102_000, startMs: 90_000, endMs: 114_000});
+  assert.deepEqual(scoreWatchCall(change), {callMs: 97_000, startMs: 85_000, endMs: 109_000});
   assert.deepEqual(scoreWatchCall({...change, firstNewMs: 170_000, settledMs: 180_000}), {callMs: 102_000, startMs: 90_000, endMs: 114_000});
-  assert.deepEqual(scoreWatchCall({...change, firstNewMs: 104_000, settledMs: 108_000}), {callMs: 102_000, startMs: 90_000, endMs: 108_000});
+  assert.deepEqual(scoreWatchCall({...change, firstNewMs: 104_000, settledMs: 108_000}), {callMs: 91_000, startMs: 79_000, endMs: 103_000});
+  assert.deepEqual(scoreWatchCall({...change,playMs:66_000}),{callMs:66_000,startMs:54_000,endMs:78_000});
+  for(const playMs of [NaN,Infinity,0,57_999,114_000,122_000])assert.deepEqual(scoreWatchCall({...change,playMs}),scoreWatchCall(change));
+  for(const firstNewMs of [NaN,100_000,99_000,121_000])assert.equal(scoreWatchCall({...change,firstNewMs}),undefined);
   assert.equal(scoreWatchCall({...change, settledMs: 101_000}), undefined);
   assert.equal(scoreWatchCall({...change, lastOldMs: NaN}), undefined);
 });

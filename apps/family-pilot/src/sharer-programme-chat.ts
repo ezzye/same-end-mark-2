@@ -100,6 +100,14 @@ export function roomFootballHint(name:string):'football'|'other'|'unknown' {
   if (differentSport.test(name) || /\b(?:films?|cinema|movies?|documentar(?:y|ies)|drama|podcast|gaming)\b/i.test(name)) return 'other';
   return /\b(?:football|soccer)\b/i.test(name) ? 'football' : 'unknown';
 }
+// A fixture explicitly labelled as football is enough to start the local
+// detectors. It is not a chat declaration or permission to look up the title.
+export function footballFixtureTitle(title:string):boolean {
+  if(title.length>120 || roomFootballHint(title)!=='football' || /\b(?:fantasy|manager|discussion|debate|quiz|preview|predictions?|odds|interview)\b/i.test(title))return false;
+  const label=/(?:^|\s+)(?:live\s+)?(?:football|soccer)(?:\s+(?:match|review|highlights|live|watch[ -]?along))?(?:\s*[:–—-]\s*|$)/i;
+  const sides=title.trim().replace(label,' ').trim().replace(/^[:–—-]\s*|\s*[:–—-]$/g,'');
+  return sides!==title.trim() && !sides.includes(':') && !!participantPair(sides,true);
+}
 export function footballCompetitionInChat(line:string, footballContext=false):string|null {
   const name=line.trim().replace(/^the\s+/i,'').replace(/[.!]$/,'');
   return qualifiedCompetition.test(name) || (footballContext && sharedCompetition.test(name)) ? name : null;

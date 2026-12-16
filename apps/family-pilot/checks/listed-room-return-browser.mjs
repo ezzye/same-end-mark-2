@@ -20,6 +20,9 @@ const {
 assert(output?.startsWith('/'), 'Set RETURN_REPORT to a private absolute path');
 assert(!release || /^[a-f0-9]{40}$/.test(release), 'EXPECTED_RELEASE must be a full commit SHA');
 
+// The match journey uses only a generated local video, never a public room.
+const matchClips = process.env.RETURN_MATCH_CLIPS === '1';
+assert(!matchClips || (!release && RETURN_CONTENT !== '1'),'Use match clips only in a dedicated local trial');
 const content = RETURN_CONTENT === '1';
 assert(!(release && content),'Local content fixtures cannot run against production');
 const liveFeed = RETURN_LIVE_FEED === '1';
@@ -197,6 +200,38 @@ const fixturePhoto = page => page.evaluate(async caption => {
     caption,width:320,height:180,capturedAtMs:Date.now(),bytes:new Uint8Array(await jpeg.arrayBuffer()),
   });
 },fixtureWords.photo);
+// This generated movie tests signed clip discovery and playback, not event recognition.
+async function revealMatchClip(page,id) {
+  const summary=page.locator('#story-so-far-summary');
+  await page.waitForFunction(()=>document.querySelector('#story-so-far-summary')?.textContent.includes('Match clips (1)'),null,{timeout:deadline});
+  if(!await page.locator('#story-so-far').evaluate(details=>details.open))await summary.click();
+  const link=page.locator('#story-so-far-list button').filter({hasText:/^Possible goal · Video shared at /});
+  await link.click({timeout:deadline});
+  const clip=page.locator('#room-timeline > li[data-clip-id="'+id+'"]');
+  assert.equal(await clip.evaluate(el=>el===document.activeElement),true,'The shortcut must reach its own signed card');
+  assert.equal(await page.evaluate(()=>!document.querySelector('#clip-player')||document.querySelector('#clip-player').paused),true,
+    'Opening Match clips or selecting a card must not start playback');
+  const action=clip.locator('button:is([data-action="get"],[data-action="play"]):visible').first();
+  await action.waitFor();
+  assert(await clip.evaluate(el=>{
+    const box=el.getBoundingClientRect(),live=document.getElementById('room-live-player');
+    if(!live||live.hidden)return true;
+    const player=live.getBoundingClientRect();
+    return player.right<=box.left||player.left>=box.right||box.top>=player.bottom-1||box.bottom<=player.top;
+  }),'The live player covers the requested match card');
+  return clip;
+}
+async function playMatchClip(page,id){
+  const clip=await revealMatchClip(page,id);
+  const get=clip.locator('button[data-action="get"]:visible').first();
+  if(await get.count())await get.click();
+  await clip.locator('button[data-action="play"]:visible').first().click();
+  await page.waitForFunction(clipId=>{
+    const video=document.getElementById('clip-player');
+    return video?.closest('li')?.dataset.clipId===clipId&&!video.paused&&video.currentTime>.5&&
+      video.videoWidth>0&&video.getVideoPlaybackQuality().totalVideoFrames>3;
+  },id,{timeout:deadline});
+}
 const committedFeed = async (page,clipId) => {
   const checked=await page.waitForFunction(async ({clipId,words}) => {
     const opened=indexedDB.open('same-end-social-feed-v1',2);
@@ -323,6 +358,28 @@ try {
   assert.equal(await card(board).getByRole('link',{name:'Join room'}).count(),0);
   report.checks.nativeCaptureAndListingRequiresApproval = true;
 
+  if(matchClips){
+    stage = 'share a signed goal suggestion with a phone-width guest';
+    // An invited browser can remember the owner. Keep the public directory
+    // observer independent so it remains a stranger throughout the trial.
+    const guestProfile=await owned.browser.newContext({viewport:{width:390,height:820},serviceWorkers:'block'});
+    const guest=await pageFor(guestProfile);
+    await guest.goto(await freshInvitation(host));
+    await Promise.all([readyForChat(guest),readyForChat(host)]);
+    fixtureClipId=await host.evaluate(async objects=>{
+      const clip=await window.sameEndPilotTest.publishFixtureClip(
+        objects.map(object=>({...object,bytes:Uint8Array.from(object.bytes)})),6000,
+        'Recorded moment · about '+new Date().toISOString()+' · Possible goal detected · partial context');
+      return clip.clipId;
+    },fixtureMovie());
+    stage = 'guest requests and plays the suggested goal';
+    await playMatchClip(guest,fixtureClipId);
+    assert(!(await card(board).textContent()).includes('Possible goal'),'The private suggestion leaked to the public listing');
+    report.checks.matchClipGuestPlayed = true;
+    await guestProfile.close();
+    await waitPeople(host,1);
+  }
+
   if (content) {
     stage = 'stage generated feed entries and close the only guest';
     const earlyVisitor = await pageFor(visitors);
@@ -427,6 +484,12 @@ try {
   await card(board).getByText(/1 person in the room/).waitFor();
   report.checks.sameOwnerWithoutCapture = true;
 
+  if(matchClips){
+    stage = 'play the same saved goal after owner return without peers';
+    await playMatchClip(host,fixtureClipId);
+    report.checks.matchClipOwnerRestoredAndPlayed = true;
+  }
+
   if (content) {
     stage = 'restore mixed feed and verify the decoded photo with no peers';
     await Promise.all([sees(host,fixtureWords.owner),sees(host,fixtureWords.guest),sees(host,fixtureWords.editor)]);
@@ -490,7 +553,7 @@ try {
   }
 
   stage = 'withdraw the trial room from Home';
-  const observer = await pageFor(visitors);
+  const observer = await pageFor(matchClips?await owned.browser.newContext({serviceWorkers:'block'}):visitors);
   await observer.locator('#se-tabs [data-tab=home]').click();
   await card(observer).getByRole('button',{name:'Ask to follow'}).waitFor();
   await openRoomSettings(host,'#directory-host');

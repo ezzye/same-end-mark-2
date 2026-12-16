@@ -1,4 +1,4 @@
-import {sameScoreTransition,type ScoreWatchChange} from './score-watch';
+import {sameScoreTransition,scoreWatchCall,type ScoreWatchCut} from './score-watch';
 import {createAdjacentScoreCue} from './adjacent-score-cue';
 import {MOMENT_DRAFT_MS,ROUTINE_PACING,createClipPublicationBudget,type ClipPacing,type ClipPublicationBudget} from './clip-policy';
 import {momentSpeechHint,type SpeechHint,type SpokenLine} from './moment-speech-hint';
@@ -48,7 +48,7 @@ type Draft = {
   duration: number;
   partial: boolean;
   hint?: Hint;
-  watch?: ScoreWatchChange;
+  watch?: ScoreWatchCut;
 };
 type Round = {
   start: RoundClock;
@@ -60,7 +60,7 @@ type Round = {
   finishing: boolean;
   finishStarted?: RoundClock;
   hint?: Hint;
-  watch?: ScoreWatchChange;
+  watch?: ScoreWatchCut;
 };
 type Run = {
   abort: AbortController;
@@ -71,7 +71,7 @@ type Run = {
   drafts: Draft[];
   pending: Draft[];
   inflight?: Draft;
-  sharedGoals: {startOffset:number;endOffset:number;watch?:ScoreWatchChange}[];
+  sharedGoals: {startOffset:number;endOffset:number;watch?:ScoreWatchCut}[];
   timer?: ReturnType<typeof setTimeout>;
   listeners: (() => void)[];
   lastBaseline: RoundClock;
@@ -504,7 +504,7 @@ export function createClipMoments(deps: Dependencies) {
     if (combined) entry = combined;
     selectInterval(r,entry,hint,offset);
   }
-  function selectInterval(r:Run,entry:{startMs:number;endMs:number},hint:Hint,offset:number,watch?:ScoreWatchChange) {
+  function selectInterval(r:Run,entry:{startMs:number;endMs:number},hint:Hint,offset:number,watch?:ScoreWatchCut) {
     prune(r);
     let best: { overlap: number; draft?: Draft; round?: Round } | undefined;
     const consider = (start: number, end: number, candidate: { draft?: Draft; round?: Round }) => {
@@ -539,14 +539,14 @@ export function createClipMoments(deps: Dependencies) {
     stop,
     wake,
     observeTranscript,
-    observeFusedGoal(startMs:number,endMs:number,watch?:ScoreWatchChange){
+    observeFusedGoal(startMs:number,endMs:number,watch?:ScoreWatchCut){
       const r=run;
       if(!r?.source||!valid(r)||adBreak()||!Number.isFinite(startMs)||!Number.isFinite(endMs)||startMs<0||endMs<=startMs)return false;
       const offset=Math.max(0,now().mono-r.source.mono);
       if(endMs>offset+1000||offset-endMs>38_000)return false;
       if(watch){
         if(!budget.canReserve(false,true))return false;
-        const anchor=watch.lastOldMs+2000-r.source.mono;
+        const anchor=(scoreWatchCall(watch)?.callMs??watch.lastOldMs)-r.source.mono;
         if(r.sharedGoals.some(clip=>{
           if(clip.startOffset>anchor-4000||clip.endOffset<anchor+4000)return false;
           if(clip.watch)return sameScoreTransition(clip.watch,watch);
@@ -559,10 +559,10 @@ export function createClipMoments(deps: Dependencies) {
       const selected=selectInterval(r,{startMs,endMs},watch?'score watch':'goal',offset,watch);
       return watch?selected:true;
     },
-    observeExcitement(startMs:number,endMs:number){
+    observeExcitement(startMs:number,endMs:number,hint:'chance'|'excitement'='excitement'){
       const r=run;if(!r||!valid(r)||!r.source||adBreak()||!budget.canReserve(true)||!Number.isFinite(startMs)||!Number.isFinite(endMs)||startMs<0||endMs<=startMs||endMs-startMs>30000)return false;
       const offset=Math.max(0,now().mono-r.source.mono);if(endMs>offset+1000||offset-endMs>30000)return false;
-      selectInterval(r,{startMs,endMs},'excitement',offset);return true;
+      selectInterval(r,{startMs,endMs},hint,offset);return true;
     },
     resetTranscriptContext(){clearTranscriptContext(run)},
     stats() {

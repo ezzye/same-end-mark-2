@@ -41,7 +41,7 @@ function sceneCaptionInfo(caption:string):AutomaticCaption|undefined {
  return {scene:title?feedCopy.titleCard(title):'',sceneClip:true,partial:!!partial,note};
 }
 
-type AutomaticCaption={partial:boolean;possible?:boolean;note?:string;score?:string;scene?:string;sceneClip?:boolean;readings?:string};
+type AutomaticCaption={partial:boolean;matchHint?:string;possible?:boolean;note?:string;score?:string;scene?:string;sceneClip?:boolean;readings?:string};
 function scoreCaptionInfo(caption:string):AutomaticCaption|undefined {
  const match=/^Score: ([A-Z]{2,4}) ([A-Z]{2,4}) (0|[1-9]\d?)-(0|[1-9]\d?)>(0|[1-9]\d?)-(0|[1-9]\d?)( · partial)?(?: · Source: ([^\r\n]{1,71}))?$/.exec(caption);
  if(!match)return;
@@ -61,18 +61,29 @@ export function sharedClipTime(value:number,clock?:Intl.DateTimeFormat){
 
 /** Recognise producer-shaped text, without claiming who created the caption. */
 function recordedCaptionInfo(caption:string){
- const match=/^Recorded moment · (?:about )?(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z)(?:( · (?:Selected from programme commentary|Audio suggests a possible moment|Possible goal detected))| · audio hint: (?:goal|score|penalty|red card|final whistle)|( · The score changed on the shared screen\.))?( · partial (?:clip|context))?$/.exec(caption);
+ const match=/^Recorded moment · (?:about )?(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z)(?:( · (?:Selected from programme commentary|Audio suggests a possible moment|Possible goal detected))| · audio hint: (goal|chance|score|penalty|red card|final whistle)|( · The score changed on the shared screen\.))?( · partial (?:clip|context))?$/.exec(caption);
  if(!match)return;
  const parsed=new Date(match[1]);
  if(!Number.isFinite(parsed.getTime())||parsed.toISOString().replace('.000Z','Z')!==match[1].replace('.000Z','Z'))return;
- return {possible:!!match[2],score:match[3]?feedCopy.scoreChanged:undefined,partial:!!match[4]};
+ const matchHint=match[2]===' · Possible goal detected'?'goal':match[3];
+ return {possible:!!match[2],matchHint,score:match[4]?feedCopy.scoreChanged:undefined,partial:!!match[5]};
 }
 
+// Every compact marker must leave space for a 71-character source note
+// and a partial flag in the existing 120-character signed caption.
+const matchMarkers=new Map([
+ ['goal',' · goal?'],['penalty',' · penalty?'],['chance',' · chance?'],
+ ['red card',' · red?'],['final whistle',' · whistle?'],
+]);
+export function matchNoteMarker(caption:string){
+ const hint=recordedCaptionInfo(caption)?.matchHint;
+ return hint?matchMarkers.get(hint):undefined;
+}
 /** The dated marker is produced only for automatic clips with a sharer note. */
 function sourceNoteInfo(caption:string){
- const match=/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}Z)( · partial)?(?:( · possible)|( · score))? · Source: (.+)$/.exec(caption);
+ const match=/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}Z)( · partial)?(?:( · (?:possible|goal\?|penalty\?|chance\?|red\?|whistle\?))|( · score))? · Source: (.+)$/.exec(caption);
  if(!match || !Number.isFinite(Date.parse(match[1])) || new Date(match[1]).toISOString().slice(0,16)+'Z'!==match[1])return;
- return {note:match[5],partial:!!match[2],possible:!!match[3],score:match[4]?feedCopy.scoreChanged:undefined};
+ return {note:match[5],partial:!!match[2],possible:!!match[3],matchHint:[...matchMarkers].find(([,marker])=>marker===match[3])?.[0],score:match[4]?feedCopy.scoreChanged:undefined};
 }
 function automaticCaptionInfo(caption:string):AutomaticCaption|undefined {
  return scoreCaptionInfo(caption)||sceneCaptionInfo(caption)||recordedCaptionInfo(caption)||sourceNoteInfo(caption);
@@ -81,6 +92,24 @@ export function clipSourceNote(card:Pick<ClipCard,'caption'>){return automaticCa
 export function clipSceneObservation(caption:string){return sceneCaptionInfo(caption)?.scene}
 export function clipScoreObservation(caption:string){
  return automaticCaptionInfo(caption)?.score;
+}
+
+// A navigation label, separate from the Editor, spoken words and score reports.
+// Never treat an arbitrary user caption that mentions a goal as a match cue.
+export function matchClipLabel(caption:string) {
+ const info=automaticCaptionInfo(caption);
+ if(info?.score)return 'Score change';
+ switch(info?.matchHint){
+  case 'goal':return 'Possible goal';
+  case 'chance':return 'Chance or save';
+  case 'penalty':return 'Possible penalty';
+  case 'red card':return 'Possible red card';
+  case 'final whistle':return 'Possible final whistle';
+ }
+}
+export function goalClipCandidate(caption:string){
+ const info=automaticCaptionInfo(caption);
+ return !!info?.score||info?.matchHint==='goal';
 }
 
 /** The share composer presents a signed source note separately from the editable caption. */

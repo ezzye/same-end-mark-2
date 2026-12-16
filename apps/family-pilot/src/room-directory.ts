@@ -734,7 +734,7 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
  }
  /** Goes into a room whose owner approved this request. False means the join was tried and failed. */
  async function enterApproved(q:RequestReceipt,result:Extract<RequestStatus,{status:'approved'}>){
-  if(pending.get(q.roomId)!==q||!canEnter()||!browsing())return;
+  if(document.hidden||pending.get(q.roomId)!==q||!canEnter()||!browsing())return;
   let url:string;
   if(result.persistentPage===true)url=privatePageLink(location.origin,q.roomId,result.sourceKey,q.token);
   else{
@@ -757,6 +757,9 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
    card.className='directory-card';
    feedback.setAttribute('role','status');
    card.append(node('h3',q.title),node('p',result.status==='approved'&&result.followed?directoryCopy.followed(result.followed)+' '+requestStatusCopy.approved:requestStatusCopy[result.status]));
+   if(result.status==='pending'&&q.followOwner?.joinOnly){
+    card.append(node('p','We’ll keep checking while you’re here. If the wait continues, ask the host to wake their device and open Same End.'));
+   }
    if(result.status==='approved')card.append(button('Join room',async()=>{
     if(host()){feedback.textContent=directoryCopy.hosting;return}
     if(await enterApproved(q,result)===false)feedback.textContent='Could not join this room. Try again.';
@@ -767,7 +770,14 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
   });
   el('directory-pending').replaceChildren(...cards);
  }
- async function check(){syncReviewHost();if(checking||document.hidden)return;checking=true;const h=host(),revision=reviewRevision;try{
+ // The host signs a returning follower's request locally. Watching another
+ // tab must not switch off that work. Keep browsing and viewer entry visible-only.
+ async function check(){
+ syncReviewHost();
+ const h=host(),revision=reviewRevision;
+ if(checking||(!h&&document.hidden))return;
+ checking=true;
+ try{
  if(h){
   await publishFollowers(h);
   if(!sameHost(h))return;
@@ -777,7 +787,7 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
   // Notifications never hold up admissions, and a failure here is tried again at the next check.
   if(tell&&sameHost(h))void (async()=>{if(data.tells)await tell.collect(h,()=>sameHost(h));if(sameHost(h))await tell.announce(h,()=>sameHost(h))})().catch(()=>{});
  }
- if(browsing()&&ready()){
+ if(!document.hidden&&browsing()&&ready()){
   for(const [id,q] of pending){
    try{
     const result=await request({action:'status',roomId:id,id:q.id,token:q.token});
@@ -807,7 +817,7 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
      const approved={status:'approved' as const,sourceKey:result.sourceKey as string,profile:result.profile,
       persistentPage:result.persistentPage,...(followed?{followed}:{})};
      requestStatuses.set(id,approved);
-     if(autoJoinRoom===id){
+     if(!document.hidden&&autoJoinRoom===id){
       autoJoinRoom=undefined;
       if((confirmed&&followed||granted)&&await enterApproved(q,approved))continue;
      }
@@ -858,18 +868,22 @@ export function mountRoomDirectory({request,host,join,ready=()=>true,canEnter=()
   if(updated)void check();
  });
  document.addEventListener('visibilitychange', () => {
-  if (document.hidden) return;
+  if (document.hidden) {
+   if(host())void check();
+   return;
+  }
   expireCounts();
   void check();
   void refresh(true);
  });
+ window.addEventListener('online',()=>{if(host()||pending.size)void check()});
  renderPending();
  if(pending.size)void check();
  void refresh();
  setInterval(() => {
+  if (host() || pending.size || lastReview) void check();
   if (document.hidden) return;
   expireCounts();
-  if (host() || pending.size || lastReview) void check();
   void refresh(true);
  }, REFRESH_MS);
  return {navigate,clearHostReview:clearReview,linked,publishCurrentHost};

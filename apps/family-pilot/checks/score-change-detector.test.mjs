@@ -243,13 +243,13 @@ test('a conflicting adjacent clock preserves only a uniquely grounded legacy sco
   assert.deepEqual(ribbons, [{ home: 'ESP', homeGoals: 0, away: 'ENG', awayGoals: 0 }]);
 });
 
-function producer({ enabled = true, onCue, onScreenScore, relaxedPolling, ribbonWatch } = {}) {
+function producer({ enabled = true, onCue, onScreenScore, relaxedPolling, ribbonWatch, recentPlayBreak } = {}) {
   const cues = [], observations = [];
   let monoMs = -10_000, frame, timer, nextDelay, capture = {}, gate = enabled;
   const reader = createScreenReading({
     captureIdentity: () => capture,
     relaxedPolling,
-    ribbonWatch,
+    ribbonWatch, recentPlayBreak,
     scoreCueEnabled: () => gate,
     onScreenScore,
     onScoreChange: (old, first, confirmed, score, observation) => { cues.push([old, first, confirmed, score]); observations.push(observation); return onCue?.(); },
@@ -586,4 +586,20 @@ test('retired capture, consent and a newly detected ad fence both late video and
     h.offers[0].unavailable(); h.expire(); await h.tick();
     assert.deepEqual(h.posts, []);
   }
+});
+
+test('after play cuts away a watched ribbon can be checked sooner, bounded by measured OCR work',async()=>{
+  let recent=false;
+  const h=producer({ribbonWatch:()=>true,recentPlayBreak:()=>recent});
+  await h.sample('',{ocrMs:900});assert.equal(h.delay(),9100);
+  recent=true;
+  await h.sample('',{ocrMs:900});assert.equal(h.delay(),3100);
+  await h.sample('',{ocrMs:1500});assert.equal(h.delay(),4500);
+  await h.sample('',{ocrMs:3000});assert.equal(h.delay(),7000);
+  recent=false;
+  await h.sample('',{ocrMs:900});assert.equal(h.delay(),9100);
+  h.reader.enable(false);
+  const inactive=producer({ribbonWatch:()=>false,recentPlayBreak:()=>true});
+  await inactive.sample('');assert.equal(inactive.delay(),10_000);
+  inactive.reader.enable(false);
 });
