@@ -56,3 +56,24 @@ test('control queued before replacement cannot acquire a newer grant', async () 
   oldValid = false; currentGrant = { current: () => true, accepts: () => true }; release(); await tick(); await tick();
   assert.equal(control.sent.some(s => JSON.parse(s).op === 'OPEN_ACK'), false); e.close();
 });
+
+test('a local clip read copies bytes without extending stream expiry or changing eviction order',async()=>{
+  const start=Date.now;let now=start();
+  Date.now=()=>now;
+  const engine=createObjectPeerEngine({selfId:'a',roomId:'r',iceServers:[],sendSignal(){},onState(){},
+    cacheTtlMs:1000,maxCacheBytes:200,cacheEviction:'lru'},'muxed');
+  const add=n=>engine.put({kind:'media',track:'muxed',sequence:n,mediaStartMs:(n-1)*2000,durationMs:2000,
+    mime:'video/mp4',codecConfigId:'test',bytes:new Uint8Array(100).fill(n)});
+  try{
+    const first=await add(1);const second=await add(2);
+    now+=400;
+    const copy=engine.readCached(first);copy.fill(99);
+    assert.equal(engine.readCached(first)[0],1);
+    assert.equal(engine.readCached({...first,sha256:'a'.repeat(64)}),undefined);
+    await add(3);
+    assert.equal(engine.readCached(first),undefined,'discard oldest, even after reading a copy');
+    assert.equal(engine.readCached(second)[0],2);
+    now+=700;
+    assert.equal(engine.readCached(second),undefined,'expired without an intervening purge');
+  }finally{Date.now=start;engine.close()}
+});

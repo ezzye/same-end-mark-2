@@ -113,6 +113,22 @@ export function soundTimingRefused(error:unknown,objects:readonly MediaInput[]):
     return error instanceof TrackTimeError && error.track==='audio' && sourceFault.get(error)===objects;
 }
 
+/** Fixed, host-only explanations. Never render the encoder's exception,
+ * packet positions, capture names or any source text. This grants no retry. */
+export function goalCheckProblem(error:unknown){
+    if(error instanceof TrackTimeError)return error.track==='audio'?'The sound timing was uneven.':'The picture timing was uneven.';
+    const reason=error instanceof Error?error.message:'';
+    if(/^Fragment start does not match metadata|^Final fragment end does not match metadata$/.test(reason))
+        return 'The recording did not match its time markers.';
+    if(reason==='Clip does not start at a verified video keyframe')return 'The clip had no usable opening frame.';
+    if(reason==='Clip window timed out')return 'The video check ran out of time.';
+    if(reason==='Clip window exceeds output limit'||reason==='The exported context exceeds its duration or size limit.')
+        return 'The clip exceeded its size or time limit.';
+    if(reason==='Remux changed packet data or timing'||reason==='Remux packet mismatch')
+        return 'The saved copy differed from the recording.';
+    return 'The recorded video could not be checked.';
+}
+
 type TrackData = {
     track: InputTrack;
     config: VideoDecoderConfig | AudioDecoderConfig;

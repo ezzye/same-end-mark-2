@@ -1736,3 +1736,36 @@ test('the oldest missing piece wins while the previous one is still being append
   assert.deepEqual(viewer.items,[0,1,2,3]);
  }finally{finish?.();f.close()}
 });
+
+test('goal recovery uses only the current host’s locally held, published stream index',async()=>{
+ const f=await fixture();
+ try{
+   const host=f.node('host',{host:true}),viewer=f.node('viewer');
+   let selected=true,reads=0;
+   const clock={codecConfigId:'c',originEarliestMonoMs:100,originLatestMonoMs:300,current:()=>selected};
+   const read=d=>{reads++;return host.cache.get(d.infoHash)?.bytes.slice()};
+   host.engine.readCached=viewer.engine.readCached=read;
+   host.engine.inspectCache=hash=>host.cache.has(hash);
+   assert.equal(host.room.localGoalSource(clock),undefined);
+   await host.room.publish(input('init',0));await host.room.publish(input('media',1));
+   assert.equal(viewer.room.localGoalSource(clock),undefined);
+   assert.equal(host.room.localGoalSource({...clock,codecConfigId:'older'}),undefined);
+   const lookup=host.room.localGoalSource(clock);
+   assert.deepEqual(lookup.parts.map(p=>p.sequence),[0,1]);
+   assert.equal(lookup.read({...lookup.parts[1]}),undefined,'only indexed objects by identity');
+   assert.equal(reads,0);
+   assert.deepEqual(lookup.read(lookup.parts[1]),input('media',1).bytes);
+   assert.equal(reads,1);assert.deepEqual(f.deliveries,[]);
+   selected=false;assert.equal(lookup.current(),false);
+   assert.equal(lookup.read(lookup.parts[1]),undefined);selected=true;
+   host.cache.delete(lookup.parts[1].infoHash);
+   assert.equal(lookup.read(lookup.parts[1]),undefined);
+   assert.equal(reads,1);
+   await host.room.publish(input('init',0,2));await host.room.publish(input('media',1,2));
+   assert.equal(lookup.current(),false,'a new stream epoch invalidates even an identical configuration name');
+   const current=host.room.localGoalSource(clock);assert.equal(current.current(),true);
+   host.room.stop();
+   assert.equal(current.current(),false);assert.equal(current.read(current.parts[0]),undefined);
+   assert.equal(host.room.localGoalSource(clock),undefined);assert.equal(reads,1);
+ }finally{f.close()}
+});
