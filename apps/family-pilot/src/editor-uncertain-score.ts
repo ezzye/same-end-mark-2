@@ -1,5 +1,6 @@
 import {isAffirmativeGoalRuling,isGoalEventCue} from './goal-event-cue';
-import {levelResult} from '../clip-caption-evidence.mjs';
+import {doubledLead,levelResult} from '../clip-caption-evidence.mjs';
+import {isFootballChanceOutcome} from '../football-chance-outcome.mjs';
 import {isCorrectionCue,MAX_COMMENTARY_WINDOW_MS} from './commentary-window';
 import type {EditorPost,EditorProfile} from './commentary-contract';
 import type {TranscriptEntry} from './transcript-room';
@@ -41,14 +42,44 @@ function announcesLevel(line:string) {
  return !notLevel.test(line)&&!levelDisputed(line)&&!retrospective.test(line)&&
    (levelResult.test(line)||scoringNoun.test(line)||/\b(?:it['’]s|it is|that['’]s|that is|makes? it|now) (?:one|two|three|four|five)[ -]all\b/iu.test(line));
 }
-export function unsupportedEqualiser(post:Pick<EditorPost,'headline'|'text'|'evidence'>,snapshot:readonly TranscriptEntry[],freshIds?:ReadonlySet<string>){
+type ResultPost=Pick<EditorPost,'headline'|'text'|'evidence'>;
+export function unsupportedEqualiser(post:ResultPost,snapshot:readonly TranscriptEntry[],freshIds?:ReadonlySet<string>){
  if(![post.headline,...clauses(post.text)].some(s=>(levelResult.test(s)||levelNoun.test(s))&&!notLevel.test(s)&&!levelDisputed(s)))return false;
+ return !citedResult(post,snapshot,freshIds,announcesLevel);
+}
+
+export const GOAL_CHANGE_NOTE='Report the current play. A save or an earlier goal cannot support a new goal. Only say the lead doubled if the cited words confirm that change.';
+const recap=/\b(?:previously|before the break|in the (?:first|second) half|looking back|(?:minutes?|hours?|days?|weeks?) ago|back then|had doubled|earlier|elsewhere|yesterday|last (?:\w+day|game|match|week|season|night)|replays?)\b/iu;
+const hypothetical=/\b(?:almost|nearly|could|chance (?:of|to)|opportunity to|trying to|seeks? to|fail(?:s|ed)? to|hopes? to|needs? to|looking to|would|might|may|should|can|will|if|unless|no|not|never|den(?:y|ies|ied)|prevent(?:s|ed)?|keeps? out)\b|n['’]t\b|\?/iu;
+const liveFinish=/\b(?:scores(?! (?:are|were|remain|stand))|scored|goal for|nets|finds the net|opens? the scoring|takes? the lead|pulls? one back)\b/iu;
+const positive=(line:string)=>!hypothetical.test(line)&&!levelDisputed(line);
+const announcesDouble=(line:string)=>positive(line)&&doubledLead.test(line);
+// Accept a save followed by a genuine finish. A new goal claim cannot be
+// smuggled into the retry by dropping the words "doubled the lead".
+export function unsupportedGoalChange(post:ResultPost,snapshot:readonly TranscriptEntry[],freshIds?:ReadonlySet<string>){
+ const copy=[post.headline,...clauses(post.text)];
+ const double=copy.some(announcesDouble);
+ if(!double&&(!freshIds||!copy.some(s=>positive(s)&&liveFinish.test(s))))return false;
+ // A writer may cite just the first half of a sample. Check the rest of
+ // the play even when the save isn't included in the selected words.
+ const chance=freshIds&&snapshot.filter(t=>freshIds.has(t.id)&&clauses(t.text).some(isFootballChanceOutcome))
+   .sort((a,b)=>b.startMs-a.startMs)[0];
+ if(!double&&!chance)return false;
+ return !citedResult(post,snapshot,freshIds,s=>positive(s)&&(!freshIds||!recap.test(s))&&
+   (doubledLead.test(s)||!double&&(liveFinish.test(s)||isGoalEventCue(s)||announcesLevel(s)||isAffirmativeGoalRuling(s))),chance);
+}
+
+function citedResult(post:ResultPost,snapshot:readonly TranscriptEntry[],freshIds:ReadonlySet<string>|undefined,
+ announces:(line:string)=>boolean,chance?:TranscriptEntry){
  // A live call must concern the current play. A round-up can cite earlier passages.
- return !post.evidence.some(e=>{
+ return post.evidence.some(e=>{
   if(freshIds&&!freshIds.has(e.id))return false;
   const entry=snapshot.find(t=>t.id===e.id&&t.revision===e.revision);
   if(!entry||!e.quote||!entry.text.includes(e.quote)||levelDisputed(entry.text))return false;
+  if(chance&&entry.endMs<=chance.startMs)return false;
   const signed=clauses(entry.text);
+  // Save then finish is a rebound. Finish then save needs a new call.
+  const current=entry===chance?signed.slice(signed.map(isFootballChanceOutcome).lastIndexOf(true)):signed;
   // Compare the decision to the cited call, not the writer's batch boundary.
   // A later or simultaneous flag still prevents publishing a live result.
   if(freshIds&&snapshot.some(t=>freshIds.has(t.id)&&levelDisputed(t.text)&&
@@ -56,7 +87,7 @@ export function unsupportedEqualiser(post:Pick<EditorPost,'headline'|'text'|'evi
   const recentFlag=snapshot.some(t=>t!==entry&&t.startMs<entry.startMs&&
     entry.startMs-t.endMs<=MAX_COMMENTARY_WINDOW_MS&&levelDisputed(t.text));
   if(recentFlag&&!signed.some(s=>isAffirmativeGoalRuling(s)&&e.quote.includes(s)))return false;
-  return clauses(e.quote).some(q=>announcesLevel(q)&&signed.some(s=>s.includes(q)&&announcesLevel(s)));
+  return clauses(e.quote).some(q=>announces(q)&&current.some(s=>s.includes(q)&&announces(s)));
  });
 }
 

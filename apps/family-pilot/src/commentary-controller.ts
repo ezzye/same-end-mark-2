@@ -2,7 +2,7 @@ import {isFootballChanceCue,isFootballChanceSetupOnly,isFootballMomentCue} from 
 import {readableCorrection,readableNarrative} from './public-narrative';
 import {isSharerEditorAdvertising} from './editor-ad-policy';
 import {isGoalEventCue} from './goal-event-cue';
-import {goalDecisionPending,protectUncertainScore,SCORER_NOTE,unsupportedJointScorer,EQUALISER_NOTE,unsupportedEqualiser} from './editor-uncertain-score';
+import {goalDecisionPending,protectUncertainScore,SCORER_NOTE,unsupportedJointScorer,EQUALISER_NOTE,unsupportedEqualiser,GOAL_CHANGE_NOTE,unsupportedGoalChange} from './editor-uncertain-score';
 import {correctionAfter,isCorrectionCue,MAX_COMMENTARY_WINDOW_MS} from './commentary-window';
 import {withScoreLine} from './score-line';
 import {editorialWindow,repeatsAcceptedResult} from './commentary-editorial';
@@ -222,6 +222,8 @@ export function createCommentaryController(){
     const footballClaim=desk.profile()==='football'&&post.kind!=='quote'&&post.kind!=='correction'&&!!post.text;
     const disputedScorer=footballClaim&&unsupportedJointScorer(post,snapshot);
     const disputedLevel=footballClaim&&unsupportedEqualiser(post,snapshot,freshIds);
+    const disputedChange=footballClaim&&post.kind==='key-moment'&&unsupportedGoalChange(post,snapshot,freshIds);
+    if(disputedChange)faults.unshift(GOAL_CHANGE_NOTE);
     if(disputedScorer)faults.unshift(SCORER_NOTE);
     if(disputedLevel)faults.unshift(EQUALISER_NOTE);
     // The passage was read and noted, and is not sent: the page keeps only the moments.
@@ -253,7 +255,7 @@ export function createCommentaryController(){
     const now=performance.now(),routine=post.significance===1&&post.kind!=='correction'&&!(desk.profile()==='drama'&&post.kind==='quote');
     // A second style failure is published only when the substance matters more than the style.
     const publishable=!heldBack&&!!post.text&&!verbatim&&post.evidence.some(e=>freshIds.has(e.id))&&!repeatsAcceptedResult(post,lastResult)&&!(failedTwice&&(thin||post.significance<3&&post.kind!=='correction'))&&!(routine&&now-lastKeyAt<KEY_MOMENT_QUIET_MS);
-    if(disputedScorer||disputedLevel){markOmitted(c);status(c,'Waiting');return}
+    if(disputedScorer||disputedLevel||disputedChange){markOmitted(c);status(c,'Waiting');return}
     if(publishable&&valid()){
      // A developing post replaces the earlier one in place; if that is no longer possible it is published as new.
      // The app, not the model, states the score, and only from the sharer's own screen. Corrections and quotes are the speakers' words and stay untouched.

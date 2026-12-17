@@ -168,6 +168,17 @@ function desk(f,{respond,active=()=>true,pacing,transcriptVersion,onRead=()=>{}}
 const settle=async(until,ms=3000)=>{const end=Date.now()+ms;while(!until()){if(Date.now()>end)throw Error('timed out');await new Promise(r=>setTimeout(r,5))}};
 const good=(body,extra={})=>({requestId:body.requestId,result:{headline:'Spain lead at the break',text:REPORT,evidence:[{id:body.transcripts[0].id,revision:0,quote:anchorQuote(body.transcripts[0].text)}],model:'deepseek-flash',...extra}});
 
+test('a report cannot double a lead when its cited passage does not support that change',async()=>{
+ const f=await room();await speak(f,1);
+ const k=desk(f,{respond:async(body,_s,n)=>n===1?good(body,{headline:'A second strike doubles the lead'}):good(body)});
+ k.d.enable(true);await speak(f,12,1);k.d.observe();k.tick(91000);await speak(f,1,13);k.d.observe();
+ await settle(()=>k.events.includes('fill'));
+ assert.deepEqual(k.events,['hold','request','request','fill']);
+ assert.match(k.requests[1].context.revise.join(' '),/lead/iu);
+ assert.equal(f.host.list()[0].headline,'Spain lead at the break');
+ k.d.detach();
+});
+
 test('the desk holds a place at once, writes behind it, and fills it; media and posts never wait',async()=>{
  const f=await room();await speak(f,1);
  let release;const gate=new Promise(r=>{release=r});
