@@ -183,3 +183,4 @@ These decisions are proposed for Mark 2. “Accepted baseline” means the docum
 - [ADR-146 · Keeping the finish when a clip fails its timing checks](146-keeping-the-finish.md)
 - [ADR-147 · Another recording of the play](147-another-recording-of-the-play.md)
 - [ADR-148 · Keeping the play when the scoreboard flickers](148-keeping-the-play-when-the-scoreboard-flickers.md)
+- [ADR-149 · Reporting the current play](149-reporting-the-current-play.md)

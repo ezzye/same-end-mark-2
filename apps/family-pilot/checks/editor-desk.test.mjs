@@ -11,7 +11,7 @@ import {EDITOR_GLOSSARIES,EDITOR_PROFILES,glossaryMatches,glossaryQuote,isGlossa
 import {containsNumericalScore} from '../numerical-score-policy.mjs';
 const {build}=createRequire(process.cwd()+'/package.json')('esbuild');
 const client=await build({stdin:{contents:"export * from './src/transcript-room.ts';export * from './src/authority.ts';export * from './src/commentary-contract.ts';export * from './src/commentary-room.ts';export * from './src/commentary-controller.ts';export * from './src/commentary-gather.ts';export * from './src/editor-ad-policy.ts';export * from './src/editor-uncertain-score.ts';export * from './src/editor-context.ts';export * from './src/story-so-far.ts'",resolveDir:process.cwd()},bundle:true,platform:'node',format:'esm',write:false});
-const {unsupportedJointScorer,unsupportedEqualiser,protectUncertainScore,createTranscriptRoom,createSourceIdentity,createCommentaryRoom,createCommentaryController,isUrgentCommentary,hostEditorGather,isSharerEditorAdvertising,editorStory,editorBrief,composeEditorContext,storySoFar,validateCommentaryEntry}=await import('data:text/javascript;base64,'+Buffer.from(client.outputFiles[0].contents).toString('base64'));
+const {unsupportedJointScorer,unsupportedEqualiser,unsupportedGoalChange,protectUncertainScore,createTranscriptRoom,createSourceIdentity,createCommentaryRoom,createCommentaryController,isUrgentCommentary,hostEditorGather,isSharerEditorAdvertising,editorStory,editorBrief,composeEditorContext,storySoFar,validateCommentaryEntry}=await import('data:text/javascript;base64,'+Buffer.from(client.outputFiles[0].contents).toString('base64'));
 const server=await build({entryPoints:['infra/commentary-handler.mjs'],bundle:true,platform:'node',format:'esm',write:false});
 const {makeCommentaryHandler}=await import('data:text/javascript;base64,'+Buffer.from(server.outputFiles[0].contents).toString('base64'));
 
@@ -254,7 +254,93 @@ const savedAttempt='A chance for the equaliser. A brilliant save by the goalkeep
 const falseLevel={kind:'key-moment',significance:3,headline:'Visitors draw level',
  text:'A goal brings the game level. The equaliser follows a shot pushed away by the keeper.'};
 const savedChance={kind:'key-moment',significance:3,headline:'Keeper tips the ball over',
- text:'The keeper turns the attempt over the bar. The visitors have a corner.'};
+ text:'The keeper turns the attempt over the bar. It goes out for a corner.'};
+
+const chanceOnly='Turner hits the shot. A superb save by the goalkeeper, over the bar for a corner.';
+const wrongLead={kind:'key-moment',significance:3,headline:'Ward goal doubles North Town lead',
+ text:'Ward scores for the home team, and the lead is doubled. There is also action at the other end.'};
+const liveDouble='Goal for Ward! He has just scored from the rebound and doubled the lead!';
+
+test('the cited play must establish a doubled lead, including the parts the writer left out',()=>{
+ const check=(text,quote=text,post=wrongLead)=>unsupportedGoalChange({...post,evidence:[{id:'now',revision:1,quote}]},
+  [{id:'now',revision:1,text,startMs:9000,endMs:12000}],new Set(['now']));
+ for(const text of [chanceOnly,'Goal for Ward!','Ward has scored!','A chance to double their lead.',
+  'Could he double the lead?','Ward nearly doubles the lead.','They had doubled their lead before the break.',
+  'Ward doubles the lead! No goal.','They are showing a replay of how he doubled the lead.',
+  'It was fifteen minutes ago that Ward doubled the lead.','Last season Ward doubled their lead.',
+  'Ward doubled the lead in the first half. Now a superb save by the goalkeeper, over the bar for a corner.',
+  'Ward doubled the lead. A superb save at the other end.',
+  'The lead has doubled. Now a brilliant save by the visiting keeper.',
+  'Ward fails to double the lead. The header is saved.',
+  'They need to double that advantage.','The home side can double the lead.','The double save protects their lead.',
+  'They doubled the lead last Saturday.','Remember how Ward doubled the lead?','They had a chance to double the lead.']){
+  assert.equal(check(text),true,text);
+ }
+ assert.equal(check('If Ward doubles the lead, it is over.','Ward doubles the lead'),true);
+ assert.equal(check('Earlier, Ward doubled the lead. Now a superb save!','Ward doubled the lead.'),true);
+ assert.equal(check(liveDouble,'Goal for Ward!'),true);
+ for(const text of [liveDouble,'Ward doubles the lead!','Ward has doubled North Town’s lead!',
+  'The keeper saves it but Ward doubles the advantage on the rebound!',
+  'The lead is doubled!','The home side now lead by two goals.','Ward scores to double the lead!']){
+  assert.equal(check(text),false,text);
+ }
+ for(const headline of ['Keeper stops a goal','A chance to double their lead','Visitors nearly double the lead',
+  'A save denies Ward a goal','Ward scores no goal','The shot goes over','The lead stays intact',
+  'The double save keeps their lead intact','Ward goes through on goal','The keeper denies a second']){
+  assert.equal(check(chanceOnly,chanceOnly,{...savedChance,headline}),false,headline);
+ }
+ for(const headline of ['The lead doubles','Ward doubles the advantage','Ward scores','A goal for Ward',
+  'North Town go two goals ahead','Ward has scored again','Ward scores to double the lead',
+  'Lead doubled','The lead has doubled','Ward scored again','Ward finds the net']){
+  assert.equal(check(chanceOnly,chanceOnly,{...savedChance,headline}),true,headline);
+ }
+ const generic={...savedChance,headline:'Ward scores again'};
+ assert.equal(check('Earlier, Ward has scored. Now the shot is saved.','Earlier, Ward has scored.',generic),true);
+ assert.equal(check('A superb save. Ward scores on the rebound!','Ward scores on the rebound!',generic),false);
+ const after='Ward doubled the lead. Now the shot is saved.';
+ assert.equal(check(after,'Ward doubled the lead.'),true);
+ for(const side of ['hosts','visitors']){
+  const shot='A shot from the '+side+'. A superb save by the goalkeeper, over the bar for a corner.';
+  assert.equal(check(shot,shot,savedChance),false);
+  assert.equal(check(shot,shot,wrongLead),true);
+ }
+ assert.equal(check(chanceOnly,chanceOnly,{...savedChance,text:'The lead has been doubled. The crowd erupts.'}),true);
+ const former={id:'a',revision:0,text:liveDouble,startMs:0,endMs:4000};
+ const now={id:'b',revision:1,text:chanceOnly,startMs:19000,endMs:24000};
+ const evidence=[former,now].map(({id,revision,text:quote})=>({id,revision,quote}));
+ assert.equal(unsupportedGoalChange({...wrongLead,evidence},[former,now],new Set(['b'])),true);
+ assert.equal(unsupportedGoalChange({...wrongLead,evidence},[former,now],new Set(['a','b'])),true);
+ assert.equal(unsupportedGoalChange({...wrongLead,evidence},[now,{...former,startMs:26000,endMs:29000}],new Set(['a','b'])),false);
+ assert.equal(unsupportedGoalChange({...wrongLead,evidence},[former,now]),false,'a summary can cite the original call');
+ assert.equal(unsupportedGoalChange({...wrongLead,evidence},[{...former,revision:1},now]),true);
+ const flagged={...now,text:'The flag is up.'};
+ assert.equal(unsupportedGoalChange({...wrongLead,evidence},[former,flagged],new Set(['a','b'])),true);
+ const decision={...now,text:'The goal stands. Ward doubles the lead!'};
+ const cited=q=>unsupportedGoalChange({...wrongLead,evidence:[{id:'b',revision:1,quote:q}]},
+  [{...former,text:'The flag is up.'},decision],new Set(['a','b']));
+ assert.equal(cited('Ward doubles the lead!'),true);
+ assert.equal(cited(decision.text),false);
+});
+
+test('a save gets a revised headline. Another invented goal is withheld without hiding a real rebound',async()=>{
+ for(const corrected of [true,false]){
+  const d=await desk((body,n)=>result(body,n===1?wrongLead:n===2?corrected?savedChance:
+   {...wrongLead,headline:'Ward scores again',text:'The striker scores from close range. His side have a second.'}:
+   {...wrongLead,headline:'Ward doubles the lead',text:'Ward scores from the rebound. The lead is doubled.'}),
+   'football',{momentsOnly:()=>true,liveText:true,ownWords:true});
+  try{
+   await d.say([chanceOnly,1000,8100]);
+   await d.until(()=>d.f.host.list().length||d.statuses.some(s=>s.includes('not written up')));
+   assert.equal(d.bodies.length,2);
+   assert.match(d.bodies[1].context.revise.join(' '),/lead/iu);
+   assert.deepEqual(d.f.host.list().map(p=>p.headline),corrected?[savedChance.headline]:[]);
+   await d.say([liveDouble,14000,20000]);
+   await d.until(()=>d.f.host.list().some(p=>p.headline==='Ward doubles the lead'));
+   assert.equal(d.bodies.length,3);
+   assert.equal(d.f.host.list().at(-1).evidence[0].quote,liveDouble);
+  }finally{d.close()}
+ }
+});
 
 test('a reference to an equaliser, old call or disputed goal cannot confirm a new one',()=>{
  const check=(text,quote=text,revision=1,post=falseLevel)=>unsupportedEqualiser(
